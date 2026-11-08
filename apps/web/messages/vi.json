@@ -444,6 +444,31 @@
     }
   },
   "settings": {
+    "frame": {
+      "eyebrow": "Không gian của riêng {name}",
+      "description": "Thiết lập trải nghiệm phù hợp với spa của bạn.",
+      "tabs": "Mục cài đặt"
+    },
+    "tabs": {
+      "info": "Thông tin spa",
+      "branches": "Cơ sở",
+      "channel": "Kết nối Zalo",
+      "appearance": "Giao diện"
+    },
+    "brand": {
+      "title": "Thông tin thương hiệu",
+      "timeZone": "Múi giờ",
+      "timeZoneValue": "Việt Nam · {zone}"
+    },
+    "plan": {
+      "title": "Gói cước",
+      "usage": "{usedBranches} / {branchQuota} cơ sở · {usedUsers} / {userQuota} nhân viên",
+      "loadError": "Không tải được gói cước."
+    },
+    "appearance": {
+      "title": "Giao diện",
+      "body": "Chọn chế độ sáng hoặc tối cho thiết bị này. “Theo hệ thống” tự đổi theo cài đặt của máy."
+    },
     "title": "Cài đặt",
     "tenant": {
       "title": "Thông tin spa",
@@ -469,6 +494,7 @@
       "noColor": "Chưa chọn"
     },
     "branches": {
+      "emptyTitle": "Một khoảng lặng nhỏ",
       "title": "Cơ sở",
       "usage": "Đang dùng {used}/{quota} cơ sở của gói",
       "add": "Thêm cơ sở",

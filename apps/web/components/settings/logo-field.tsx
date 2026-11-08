@@ -86,11 +86,8 @@ export function LogoField() {
 
   const logoUrl = tenant.data?.logoUrl ?? null;
   return (
-    <section
-      aria-label={t('title')}
-      className="flex flex-col gap-3 rounded-lg border border-line bg-surface-raised p-5"
-    >
-      <h2 className="text-lg font-semibold">{t('title')}</h2>
+    <section aria-label={t('title')} className="flex flex-col gap-3">
+      <h3 className="text-lg font-semibold">{t('title')}</h3>
       {logoUrl ? (
         // A plain <img>: a short-lived signed URL of the tenant's own logo, nothing to optimise.
         <img

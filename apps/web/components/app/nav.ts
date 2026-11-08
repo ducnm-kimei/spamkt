@@ -4,16 +4,39 @@ import type { Permission } from '@spamkt/shared';
 import type { AppMessages } from '@/lib/i18n';
 import { can, type Me } from '@/lib/auth/use-me';
 
+export interface NavTab {
+  readonly key: string;
+  readonly href: string;
+  readonly permission?: Permission;
+  readonly exact?: boolean;
+}
+
+// Tabs without a permission are personal settings. Display only: the API still checks access.
+export const SETTINGS_TABS: readonly NavTab[] = [
+  { key: 'info', href: '/cai-dat', permission: 'tenant.settings', exact: true },
+  { key: 'branches', href: '/cai-dat/co-so', permission: 'tenant.settings' },
+  { key: 'channel', href: '/cai-dat/kenh-zalo', permission: 'channel.view' },
+  { key: 'appearance', href: '/cai-dat/giao-dien' },
+];
+
+export const visibleTabs = (tabs: readonly NavTab[], me: Pick<Me, 'permissions'>) =>
+  tabs.filter((tab) => tab.permission === undefined || can(me, tab.permission));
+
+export const tabMatches = (tab: NavTab, pathname: string): boolean =>
+  pathname === tab.href || (!tab.exact && pathname.startsWith(`${tab.href}/`));
+
 interface NavItemBase {
   readonly key: keyof AppMessages['shell']['nav'];
   readonly href: string;
   readonly group: 'workspace' | 'manage';
+  readonly tabs?: readonly NavTab[];
 }
 
 export type NavItem = NavItemBase &
   (
-    | { readonly permission?: Permission; readonly anyOf?: never }
-    | { readonly permission?: never; readonly anyOf: readonly Permission[] }
+    | { readonly permission?: Permission; readonly anyOf?: never; readonly tabs?: never }
+    | { readonly permission?: never; readonly anyOf: readonly Permission[]; readonly tabs?: never }
+    | { readonly permission?: never; readonly anyOf?: never; readonly tabs: readonly NavTab[] }
   );
 
 export const NAV_ITEMS: readonly NavItem[] = [
@@ -23,23 +46,29 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { key: 'roles', href: '/vai-tro', permission: 'role.manage', group: 'manage' },
   // Display only: the API decides who may read the trail (audit.view at scope all, the owner).
   { key: 'auditLog', href: '/cai-dat/nhat-ky', permission: 'audit.view', group: 'manage' },
-  // Owner and managers (Q-24 (a)); the API scopes the health board to the user's branches.
-  { key: 'channels', href: '/cai-dat/kenh-zalo', permission: 'channel.view', group: 'manage' },
-  { key: 'settings', href: '/cai-dat', permission: 'tenant.settings', group: 'manage' },
+  { key: 'settings', href: '/cai-dat', group: 'manage', tabs: SETTINGS_TABS },
 ];
 
 export const visibleNavItems = (
   me: Pick<Me, 'permissions'>,
   items: readonly NavItem[] = NAV_ITEMS,
 ) =>
-  items.filter((item) =>
-    item.anyOf !== undefined
-      ? item.anyOf.some((permission) => can(me, permission))
-      : item.permission === undefined || can(me, item.permission),
-  );
+  items.flatMap<NavItem>((item) => {
+    if (item.tabs !== undefined) {
+      const first = visibleTabs(item.tabs, me)[0];
+      return first ? [{ ...item, href: first.href }] : [];
+    }
+    const visible =
+      item.anyOf !== undefined
+        ? item.anyOf.some((permission) => can(me, permission))
+        : item.permission === undefined || can(me, item.permission);
+    return visible ? [item] : [];
+  });
 
 export const isNavCurrent = (item: NavItem, pathname: string): boolean =>
-  pathname === item.href || (item.href !== '/cai-dat' && pathname.startsWith(`${item.href}/`));
+  item.tabs !== undefined
+    ? item.tabs.some((tab) => tabMatches(tab, pathname))
+    : pathname === item.href || pathname.startsWith(`${item.href}/`);
 
 export const homePath = (me: Pick<Me, 'permissions'>): '/hop-chat' | '/tai-khoan' =>
   can(me, 'chat.view') ? '/hop-chat' : '/tai-khoan';

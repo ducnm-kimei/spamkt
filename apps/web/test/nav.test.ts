@@ -8,6 +8,9 @@ import {
   NAV_ITEMS,
   navGroups,
   visibleNavItems,
+  visibleTabs,
+  SETTINGS_TABS,
+  tabMatches,
   type NavItem,
 } from '../components/app/nav';
 import type { Me } from '../lib/auth/use-me';
@@ -27,23 +30,23 @@ const fromRole = (role: SystemRoleKey): Pick<Me, 'permissions'> => ({
     ]),
   ),
 });
-const ownerKeys = ['inbox', 'staff', 'roles', 'auditLog', 'channels', 'settings'];
+const ownerKeys = ['inbox', 'staff', 'roles', 'auditLog', 'settings'];
 
 describe('navigation', () => {
   it.each([
     ['owner', ownerKeys],
-    ['manager', ['inbox', 'staff', 'roles', 'channels']],
-    ['sale', ['inbox']],
-    ['technician', ['inbox']],
-    ['doctor', ['inbox']],
+    ['manager', ['inbox', 'staff', 'roles', 'settings']],
+    ['sale', ['inbox', 'settings']],
+    ['technician', ['inbox', 'settings']],
+    ['doctor', ['inbox', 'settings']],
   ] as const)('shows the ordered menu for %s', (role, keys) => {
     expect(visibleNavItems(fromRole(role)).map((item) => item.key)).toEqual(keys);
   });
 
   it.each([
-    [{ 'chat.view': { ...NONE, assigned: true } }, ['inbox']],
-    [{}, []],
-    [{ 'chat.view': NONE }, []],
+    [{ 'chat.view': { ...NONE, assigned: true } }, ['inbox', 'settings']],
+    [{}, ['settings']],
+    [{ 'chat.view': NONE }, ['settings']],
   ])('requires a nonempty scope: %j', (permissions, keys) => {
     expect(visibleNavItems({ permissions }).map((item) => item.key)).toEqual(keys);
   });
@@ -83,8 +86,8 @@ describe('navigation', () => {
     ['/hop-chat/id', 'inbox'],
     ['/hop-chatx', null],
     ['/cai-dat', 'settings'],
-    ['/cai-dat/kenh-zalo', 'channels'],
-    ['/cai-dat/kenh-zalo/huong-dan', 'channels'],
+    ['/cai-dat/kenh-zalo', 'settings'],
+    ['/cai-dat/kenh-zalo/huong-dan', 'settings'],
     ['/cai-dat/nhat-ky', 'auditLog'],
     ['/nhan-vien/id', 'staff'],
     ['/vai-tro/id', 'roles'],
@@ -111,11 +114,48 @@ describe('navigation', () => {
 
   it.each([
     [fromRole('owner'), ['workspace', 'manage']],
-    [fromRole('sale'), ['workspace']],
-    [{ permissions: {} }, []],
+    [fromRole('sale'), ['workspace', 'manage']],
+    [{ permissions: {} }, ['manage']],
   ])('omits empty groups and preserves item order: %j', (me, groups) => {
     const items = visibleNavItems(me);
     expect(navGroups(items).map((group) => group.key)).toEqual(groups);
     expect(navGroups(items).flatMap((group) => group.items)).toEqual(items);
+  });
+});
+
+// Display only: personal tabs remain available even without business permissions.
+describe('settings tabs', () => {
+  it.each([
+    ['owner', ['info', 'branches', 'channel', 'appearance']],
+    ['manager', ['channel', 'appearance']],
+    ['sale', ['appearance']],
+    ['technician', ['appearance']],
+    ['doctor', ['appearance']],
+  ] as const)('shows the permitted tabs for %s', (role, keys) => {
+    expect(visibleTabs(SETTINGS_TABS, fromRole(role)).map((tab) => tab.key)).toEqual(keys);
+  });
+  it('keeps the personal tab for an empty permission map', () => {
+    expect(visibleTabs(SETTINGS_TABS, { permissions: {} }).map((tab) => tab.key)).toEqual([
+      'appearance',
+    ]);
+  });
+  it.each([
+    ['/cai-dat', ['info']],
+    ['/cai-dat/nhat-ky', []],
+    ['/cai-dat/kenh-zalo/huong-dan', ['channel']],
+    ['/cai-dat/co-so', ['branches']],
+  ] as const)('matches route boundaries for %s', (pathname, keys) => {
+    expect(SETTINGS_TABS.filter((tab) => tabMatches(tab, pathname)).map((tab) => tab.key)).toEqual(
+      keys,
+    );
+  });
+  it.each([
+    ['owner', '/cai-dat'],
+    ['manager', '/cai-dat/kenh-zalo'],
+    ['sale', '/cai-dat/giao-dien'],
+  ] as const)('links settings to the first permitted tab for %s', (role, href) => {
+    expect(visibleNavItems(fromRole(role)).find((item) => item.key === 'settings')?.href).toBe(
+      href,
+    );
   });
 });

@@ -301,16 +301,20 @@ describe('AppShell', () => {
     );
   });
 
-  it('shows "Kênh Zalo" in the menu only with channel.view', async () => {
+  it('shows Cài đặt at the channel tab with channel.view only', async () => {
     mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }], { 'channel.view': ALL }) });
     const first = renderShell();
-    const link = await screen.findByRole('link', { name: 'Kênh Zalo' });
+    const link = await screen.findByRole('link', { name: 'Cài đặt' });
+    expect(screen.queryByRole('link', { name: 'Kênh Zalo' })).toBeNull();
     expect(link.getAttribute('href')).toBe('/cai-dat/kenh-zalo');
     first.unmount();
 
     mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }]) });
     renderShell();
     expect(await screen.findByText('Nội dung trang')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Cài đặt' }).getAttribute('href')).toBe(
+      '/cai-dat/giao-dien',
+    );
     expect(screen.queryByRole('link', { name: 'Kênh Zalo' })).toBeNull();
   });
 
@@ -342,7 +346,7 @@ describe('AppShell', () => {
         .getAllByRole('link')
         .filter((item) => item.getAttribute('aria-current') === 'page'),
     ).toEqual([link]);
-    expect(screen.getByRole('link', { name: 'Kênh Zalo' }).getAttribute('aria-current')).toBeNull();
+    expect(screen.getByRole('link', { name: 'Cài đặt' }).getAttribute('aria-current')).toBeNull();
   });
 
   it("shows the owner's Zalo alert bar in the frame", async () => {
@@ -430,14 +434,11 @@ describe('demo sidebar', () => {
   });
 
   it.each([
-    [
-      'owner',
-      ['Hộp chat Zalo', 'Nhân viên', 'Role và quyền', 'Nhật ký hoạt động', 'Kênh Zalo', 'Cài đặt'],
-    ],
-    ['manager', ['Hộp chat Zalo', 'Nhân viên', 'Role và quyền', 'Kênh Zalo']],
-    ['sale', ['Hộp chat Zalo']],
-    ['technician', ['Hộp chat Zalo']],
-    ['custom', ['Hộp chat Zalo']],
+    ['owner', ['Hộp chat Zalo', 'Nhân viên', 'Role và quyền', 'Nhật ký hoạt động', 'Cài đặt']],
+    ['manager', ['Hộp chat Zalo', 'Nhân viên', 'Role và quyền', 'Cài đặt']],
+    ['sale', ['Hộp chat Zalo', 'Cài đặt']],
+    ['technician', ['Hộp chat Zalo', 'Cài đặt']],
+    ['custom', ['Hộp chat Zalo', 'Cài đặt']],
   ] as const)('renders the ordered groups for %s', async (role, labels) => {
     const grants =
       role === 'custom'
@@ -470,7 +471,7 @@ describe('demo sidebar', () => {
     }
   });
 
-  it('marks only the channel item current inside settings', async () => {
+  it('marks only the settings item current on the channel tab', async () => {
     pathname = '/cai-dat/kenh-zalo';
     mockApi({ refresh: 200, me: me([], { 'channel.view': ALL, 'tenant.settings': ALL }) });
     renderShell();
@@ -479,6 +480,6 @@ describe('demo sidebar', () => {
       within(nav)
         .getAllByRole('link')
         .filter((link) => link.getAttribute('aria-current') === 'page'),
-    ).toEqual([within(nav).getByRole('link', { name: 'Kênh Zalo' })]);
+    ).toEqual([within(nav).getByRole('link', { name: 'Cài đặt' })]);
   });
 });

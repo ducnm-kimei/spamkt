@@ -9,7 +9,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(100); // Previous 76 + 3 fixture routes × 2 widths × 2 modes × 2 sides.
+    expect(shots).toHaveLength(116); // Previous 100 + 2 settings routes × 2 widths × 2 modes × 2 sides.
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -47,6 +47,17 @@ describe('ui-shots planner', () => {
         expect(['product', 'demo', 'both']).toContain(step.side);
       }
     }
+  });
+
+  it.each([
+    ['settings-branches', 2],
+    ['settings-appearance', 5],
+    ['channel', 3],
+    ['roles', 2],
+  ] as const)('selects the matching demo tab for %s', (id, index) => {
+    expect(routes.find((route) => route.id === id)?.steps).toEqual([
+      { side: 'demo', selector: `.tabs button:nth-child(${index})` },
+    ]);
   });
 
   it('filters routes, widths, modes and side and accepts an output directory', () => {
