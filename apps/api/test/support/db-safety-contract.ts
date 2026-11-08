@@ -291,6 +291,26 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       },
     },
 
+    // S3-03b, migration 0045.
+    'public.customer_tag_defs': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: ['archived_at', 'color', 'name', 'updated_at'] },
+    },
+    'public.customer_tags': { table: ['SELECT', 'INSERT', 'DELETE'] },
+    'public.customer_field_defs': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: ['archived_at', 'label', 'options', 'sort_order', 'updated_at', 'version'],
+      },
+    },
+    'public.customer_notes': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: ['author_user_id', 'body', 'customer_id', 'id', 'tenant_id'],
+        UPDATE: ['deleted_at', 'updated_at'],
+      },
+    },
+
     // S3-02b, migration 0043.
     'public.internal_notes': {
       table: ['SELECT'],
@@ -511,7 +531,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // otp_challenges, channel_accounts, channel_account_status_events, channel_events_raw, customers,
   // customer_identities, customer_assignees, conversations, conversation_reads, messages or
   // message_keys, attachments, customer_assignee_events, conversation_response_events,
-  // internal_notes, internal_note_mentions, quick_replies, notifications, customer_merges (erd.md §2).
+  // internal_notes, internal_note_mentions, quick_replies, notifications, customer_merges,
+  // customer_tag_defs, customer_tags, customer_field_defs, customer_notes (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT
