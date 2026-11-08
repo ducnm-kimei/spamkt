@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react';
+import { UserRound } from 'lucide-react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Avatar, avatarInitials, avatarTone } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -74,4 +75,12 @@ describe('Badge', () => {
     rerender(<Badge>Chờ quét lại</Badge>);
     expect(screen.getByText('Chờ quét lại').className).toBe(classes);
   });
+});
+
+it('replaces initials with a decorative icon while retaining the avatar accessible name', () => {
+  render(<Avatar name="Ngọc Anh" icon={UserRound} />);
+  const avatar = screen.getByRole('img', { name: 'Ngọc Anh' });
+  expect(avatar.textContent).toBe('');
+  expect(avatar.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
+  expect(screen.queryByText('NA')).toBeNull();
 });

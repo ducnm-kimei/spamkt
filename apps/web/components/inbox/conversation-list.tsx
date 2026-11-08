@@ -4,17 +4,18 @@
 // filters in the query string, a virtual list of fixed-height rows that reads the next page near
 // the end (brainstorm D7). Names and previews are shown exactly as the API returns them (a phone
 // as a name comes masked), as text.
-import {
-  INBOX_CONVERSATION_STATUSES,
-  type ConversationListItem,
-  type ConversationStatus,
-} from '@spamkt/shared';
+import { INBOX_CONVERSATION_STATUSES, type ConversationListItem } from '@spamkt/shared';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useId, useMemo, useRef, type ReactNode } from 'react';
 import { useFormatter, useNow, useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
+import { ConversationRow } from '@/components/inbox/conversation-row';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Notice } from '@/components/ui/notice';
+import { Skeleton } from '@/components/ui/skeleton';
+import { tabClassName } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/lib/api/client';
 import { can, useMe } from '@/lib/auth/use-me';
@@ -28,21 +29,15 @@ import {
 import { useChannelStatus, useConversationCounts, useConversationList } from '@/lib/inbox/queries';
 import { cn } from '@/lib/utils';
 
-const ROW_HEIGHT = 76;
+export const CONVERSATION_ROW_HEIGHT = 92;
 const OVERSCAN = 8;
 /** Read the next page once the last rendered row is this close to the end of what is loaded. */
 const PREFETCH_ROWS = 5;
 const SKELETON_ROWS = 6;
-const STATUS_GLYPH: Record<ConversationStatus, string> = {
-  new: '○',
-  open: '●',
-  waiting: '◐',
-  done: '✓',
-};
 const focusRing =
   'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand';
 const selectClass = cn(
-  'h-10 min-w-0 flex-1 rounded-md border border-line bg-surface-raised px-2 text-base text-ink',
+  'h-11 min-w-0 flex-1 rounded-control border border-line bg-surface-raised px-2 text-base text-ink',
   'pointer-fine:text-sm',
   focusRing,
 );
@@ -87,8 +82,12 @@ export function ConversationList({ activeId }: Readonly<{ activeId: string | nul
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-col gap-2 border-b border-line px-3 py-2">
-        <div role="tablist" aria-label={t('tabs.label')} className="flex flex-wrap gap-1">
+      <div className="flex flex-col gap-2 px-3 pt-4 pb-2">
+        <div
+          role="tablist"
+          aria-label={t('tabs.label')}
+          className="flex overflow-x-auto border-b border-line"
+        >
           {tabs.map((x) => (
             <Link
               key={x.key}
@@ -99,11 +98,7 @@ export function ConversationList({ activeId }: Readonly<{ activeId: string | nul
               href={`${pathname}?${inboxQueryString({ ...filters, tab: x.key })}`}
               replace
               scroll={false}
-              className={cn(
-                'rounded-md px-3 py-2 text-sm font-medium text-ink hover:bg-line/50',
-                focusRing,
-                x.key === filters.tab && 'bg-line/50',
-              )}
+              className={tabClassName(x.key === filters.tab)}
             >
               {tabLabel(x)}
             </Link>
@@ -151,22 +146,24 @@ export function ConversationList({ activeId }: Readonly<{ activeId: string | nul
             {Array.from({ length: SKELETON_ROWS }, (_, i) => (
               <li
                 key={i}
-                className="flex h-19 flex-col justify-center gap-2 border-b border-line px-3"
+                className="flex items-center gap-3 border-b border-line px-3"
+                style={{ height: CONVERSATION_ROW_HEIGHT }}
               >
-                <span className="h-3 w-2/3 rounded bg-line" />
-                <span className="h-3 w-1/2 rounded bg-line/60" />
+                <Skeleton className="size-[42px] shrink-0 rounded-full" />
+                <div className="flex flex-1 flex-col gap-2">
+                  <Skeleton className="h-3 w-2/3" />
+                  <Skeleton className="h-3 w-1/2" />
+                </div>
               </li>
             ))}
           </ul>
         ) : list.isError && !list.data ? (
-          <div className="flex flex-col items-start gap-2 p-4">
-            <p role="alert" className="text-sm font-medium">
-              {t('loadError')}
-            </p>
+          <Notice tone="danger" live>
+            <p className="mb-2 font-medium">{t('loadError')}</p>
             <Button variant="outline" size="sm" onClick={() => void list.refetch()}>
               {t('retry')}
             </Button>
-          </div>
+          </Notice>
         ) : (
           <Rows
             rows={rows}
@@ -178,14 +175,18 @@ export function ConversationList({ activeId }: Readonly<{ activeId: string | nul
             nextPageFailed={list.isFetchNextPageError}
             onNextPage={list.fetchNextPage}
             empty={
-              <div className="flex flex-col items-start gap-3 p-4 text-sm text-ink-muted">
-                <p>{filters.tab === 'unassigned' ? t('emptyQueue') : t('empty')}</p>
-                {owner && channels.data?.length === 0 ? (
-                  <Button asChild size="sm">
-                    <Link href="/cai-dat/kenh-zalo">{t('connect')}</Link>
-                  </Button>
-                ) : null}
-              </div>
+              <EmptyState
+                as="h2"
+                title={t('emptyTitle')}
+                description={filters.tab === 'unassigned' ? t('emptyQueue') : t('empty')}
+                actions={
+                  owner && channels.data?.length === 0 ? (
+                    <Button asChild size="sm">
+                      <Link href="/cai-dat/kenh-zalo">{t('connect')}</Link>
+                    </Button>
+                  ) : undefined
+                }
+              />
             }
           />
         )}
@@ -223,7 +224,7 @@ function Rows({
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => CONVERSATION_ROW_HEIGHT,
     overscan: OVERSCAN,
   });
   const visible = virtualizer.getVirtualItems();
@@ -257,7 +258,6 @@ function Rows({
         {visible.map((v) => {
           const row = rows[v.index];
           if (!row) return null;
-          const unread = unreadLabel(row.unreadCount);
           const active = row.id === activeId;
           return (
             <li
@@ -265,43 +265,7 @@ function Rows({
               className="absolute inset-x-0 top-0"
               style={{ height: v.size, transform: `translateY(${v.start}px)` }}
             >
-              <Link
-                href={`/hop-chat/${row.id}?${query}`}
-                aria-current={active ? 'page' : undefined}
-                className={cn(
-                  'flex h-full flex-col justify-center gap-0.5 border-b border-line px-3 hover:bg-line/30',
-                  focusRing,
-                  active && 'bg-line/50',
-                )}
-              >
-                <span className="flex items-baseline gap-2">
-                  <span className="min-w-0 flex-1 truncate font-medium text-ink">
-                    {row.threadType === 'group' ? <span>{t('group')} </span> : null}
-                    {row.name ?? t('unknownName')}
-                  </span>
-                  <time dateTime={row.lastMessageAt} className="shrink-0 text-xs text-ink-muted">
-                    {when(row.lastMessageAt)}
-                  </time>
-                </span>
-                <span className="flex items-center gap-2 text-sm text-ink-muted">
-                  <span className="min-w-0 flex-1 truncate">
-                    {row.branchName} · {row.lastMessagePreview ?? t('noPreview')}
-                  </span>
-                  {unread ? (
-                    <span
-                      role="img"
-                      aria-label={t('unread', { count: unread })}
-                      className="shrink-0 rounded-full bg-brand px-1.5 text-xs font-semibold text-brand-ink"
-                    >
-                      {unread}
-                    </span>
-                  ) : null}
-                </span>
-                <span className="text-xs text-ink-muted">
-                  <span aria-hidden="true">{STATUS_GLYPH[row.status]}</span>{' '}
-                  {t(`status.${row.status}`)}
-                </span>
-              </Link>
+              <ConversationRow row={row} query={query} active={active} when={when} />
             </li>
           );
         })}

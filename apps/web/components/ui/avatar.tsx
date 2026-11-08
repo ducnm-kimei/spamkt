@@ -1,3 +1,4 @@
+import type { LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 export function avatarInitials(name: string): string {
@@ -26,10 +27,12 @@ export function Avatar({
   name,
   size = 'md',
   decorative = false,
+  icon: Icon,
 }: {
   name: string;
   size?: 'sm' | 'md';
   decorative?: boolean;
+  icon?: LucideIcon;
 }) {
   return (
     <span
@@ -42,7 +45,7 @@ export function Avatar({
         backgrounds[avatarTone(name)],
       )}
     >
-      {avatarInitials(name)}
+      {Icon ? <Icon aria-hidden="true" className="size-[18px]" /> : avatarInitials(name)}
     </span>
   );
 }

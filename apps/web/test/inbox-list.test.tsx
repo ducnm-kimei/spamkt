@@ -8,6 +8,7 @@ import userEvent from '@testing-library/user-event';
 import type { MouseEvent, ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import InboxLayout from '../app/(main)/(app)/hop-chat/layout';
+import { CONVERSATION_ROW_HEIGHT } from '../components/inbox/conversation-list';
 import {
   json,
   managerMe,
@@ -77,7 +78,7 @@ vi.mock('next/link', () => ({
 
 // jsdom lays nothing out: give every element a 320×600 box so the virtualizer has a viewport.
 const VIEWPORT = 600;
-const ROW = 76;
+const ROW = CONVERSATION_ROW_HEIGHT;
 const saved = {
   offsetHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight'),
   offsetWidth: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth'),
@@ -203,12 +204,12 @@ const conversationList = () => screen.findByRole('list', { name: 'Danh sách h�
 const page = <p>Chọn ở đây</p>;
 
 describe('Hộp chat list', () => {
-  it('shows a sale "Của tôi" and "Chưa phân công (3)" and asks for queue=exclude', async () => {
+  it('shows a sale "Của tôi" and "Chưa gán (3)" and asks for queue=exclude', async () => {
     const calls = mockApi(routes(sale, { unassigned: 3 }));
     renderScreen(<InboxLayout>{page}</InboxLayout>);
     const mine = await screen.findByRole('tab', { name: 'Của tôi' });
     expect(mine.getAttribute('aria-selected')).toBe('true');
-    expect(await screen.findByRole('tab', { name: 'Chưa phân công (3)' })).toBeTruthy();
+    expect(await screen.findByRole('tab', { name: 'Chưa gán (3)' })).toBeTruthy();
     expect(screen.queryByRole('tab', { name: 'Tất cả' })).toBeNull();
     await conversationList();
     const first = queryOf(listCalls(calls)[0]);
@@ -220,20 +221,20 @@ describe('Hộp chat list', () => {
     const calls = mockApi(routes(sale, { unassigned: 3 }));
     renderScreen(<InboxLayout>{page}</InboxLayout>);
     await conversationList();
-    await userEvent.click(await screen.findByRole('tab', { name: 'Chưa phân công (3)' }));
+    await userEvent.click(await screen.findByRole('tab', { name: 'Chưa gán (3)' }));
     await waitFor(() =>
       expect(listCalls(calls).some((c) => queryOf(c).get('queue') === 'unassigned')).toBe(true),
     );
-    expect(
-      screen.getByRole('tab', { name: 'Chưa phân công (3)' }).getAttribute('aria-selected'),
-    ).toBe('true');
+    expect(screen.getByRole('tab', { name: 'Chưa gán (3)' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
   });
 
   it('shows the owner "Tất cả" and asks without queue', async () => {
     const calls = mockApi(routes(owner));
     renderScreen(<InboxLayout>{page}</InboxLayout>);
     expect(await screen.findByRole('tab', { name: 'Tất cả' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: 'Chưa phân công' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Chưa gán' })).toBeTruthy();
     await conversationList();
     expect(queryOf(listCalls(calls)[0]).has('queue')).toBe(false);
     expect(screen.getByText('Chọn ở đây')).toBeTruthy();
@@ -306,7 +307,7 @@ describe('Hộp chat list', () => {
     expect(link.getAttribute('href')).toBe('/cai-dat/kenh-zalo');
   });
 
-  it('has its own sentence for an empty "Chưa phân công" tab', async () => {
+  it('has its own sentence for an empty "Chưa gán" tab', async () => {
     nav.search = 'tab=unassigned';
     mockApi(routes(sale, { items: [] }));
     renderScreen(<InboxLayout>{page}</InboxLayout>);

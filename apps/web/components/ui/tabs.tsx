@@ -11,6 +11,10 @@ const selectedClasses = (selected: boolean) =>
     ? 'border-brand font-semibold text-brand'
     : 'border-transparent text-ink-muted hover:text-brand';
 
+export function tabClassName(selected: boolean): string {
+  return cn(tabClasses, selectedClasses(selected));
+}
+
 export function Tabs({
   label,
   items,
@@ -38,7 +42,7 @@ export function Tabs({
           aria-selected={item.value === value}
           aria-controls={item.panelId}
           tabIndex={item.value === value ? 0 : -1}
-          className={cn(tabClasses, selectedClasses(item.value === value))}
+          className={tabClassName(item.value === value)}
           onClick={() => onChange(item.value)}
           onKeyDown={(event) => {
             let next: number;
@@ -86,7 +90,7 @@ export function TabLinks({
           key={item.href}
           href={item.href}
           aria-current={value === item.href ? 'page' : undefined}
-          className={cn(tabClasses, selectedClasses(value === item.href))}
+          className={tabClassName(value === item.href)}
         >
           {item.label}
         </Link>

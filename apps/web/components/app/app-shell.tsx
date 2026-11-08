@@ -183,7 +183,8 @@ function Frame({
             tabIndex={-1}
             className={cn(
               'mx-auto w-full max-w-[1720px] flex-1 px-[34px] py-8 min-[761px]:max-[1350px]:px-[25px] min-[761px]:max-[1350px]:py-[27px]',
-              inbox && 'flex min-h-0 flex-col',
+              inbox &&
+                'flex min-h-0 flex-col min-[761px]:overflow-y-auto phone:px-0 phone:pt-5 phone:pb-0',
             )}
           >
             {children}

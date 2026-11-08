@@ -1015,13 +1015,22 @@
     }
   },
   "inbox": {
-    "pick": "Chọn một hội thoại để xem tin nhắn.",
+    "pick": "Chọn một hội thoại để bắt đầu chăm sóc khách hàng.",
+    "heading": {
+      "eyebrow": "Kết nối và chăm sóc",
+      "title": "Hộp chat Zalo"
+    },
+    "welcome": {
+      "title": "Mỗi lời hỏi thăm đều có ý nghĩa."
+    },
+    "you": "Bạn: ",
+    "emptyTitle": "Một khoảng lặng nhỏ",
     "tabs": {
       "label": "Nhóm hội thoại",
       "all": "Tất cả",
       "mine": "Của tôi",
-      "unassigned": "Chưa phân công",
-      "unassignedCount": "Chưa phân công ({count})"
+      "unassigned": "Chưa gán",
+      "unassignedCount": "Chưa gán ({count})"
     },
     "filter": {
       "status": "Trạng thái",
