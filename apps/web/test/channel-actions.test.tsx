@@ -213,7 +213,7 @@ describe('remove', () => {
     expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual([
       `/channel-accounts/${ID}`,
     ]);
-    const list = screen.getByRole('table', { name: 'Tài khoản Zalo theo cơ sở' });
+    const list = screen.getByRole('list', { name: 'Kết nối Zalo theo cơ sở' });
     expect(await within(list).findByText('Chưa kết nối')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
   });
@@ -290,7 +290,7 @@ describe('mobile', () => {
     mockApi(routes(owner));
     renderScreen(<ChannelPage />);
     expect(await screen.findByText('Không tải được.')).toBeTruthy();
-    const cards = await screen.findByRole('list', { name: 'Tài khoản Zalo theo cơ sở (thẻ)' });
+    const cards = await screen.findByRole('list', { name: 'Kết nối Zalo theo cơ sở' });
     expect(within(cards).getByRole('button', { name: 'Quét QR lại cho Cơ sở Q1' })).toBeTruthy();
     expect(within(cards).getByRole('button', { name: 'Gỡ Zalo khỏi Cơ sở Q1' })).toBeTruthy();
     expect(within(cards).getByText('Đã kết nối')).toBeTruthy();
@@ -386,7 +386,7 @@ describe('manager', () => {
   it('sees neither rescan nor remove', async () => {
     mockApi(routes(manager));
     renderScreen(<ChannelPage />);
-    await screen.findByRole('table', { name: 'Sức khỏe kết nối' });
+    await screen.findByRole('list', { name: 'Kết nối Zalo theo cơ sở' });
     expect(screen.queryAllByRole('button', { name: /Quét QR lại|^Gỡ/ })).toHaveLength(0);
   });
 });

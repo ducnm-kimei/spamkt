@@ -3,6 +3,13 @@
 // not know yet reads "Không rõ": the raw machine code is never shown. The state is never told by
 // colour alone: each label comes with a glyph.
 import type { SessionState } from '@spamkt/shared';
+import {
+  CircleCheck,
+  CircleDashed,
+  LoaderCircle,
+  TriangleAlert,
+  type LucideIcon,
+} from 'lucide-react';
 
 const KNOWN_REASONS = [
   'listener_closed',
@@ -36,4 +43,18 @@ export function stateGlyph(state: SessionState | null, unconfirmed = false): str
   if (state === null) return '○';
   if (state === 'connecting' || (state === 'connected' && unconfirmed)) return '◐';
   return state === 'connected' ? '●' : '⚠';
+}
+
+export function sessionTone(
+  state: SessionState | null,
+  unconfirmed = false,
+): 'success' | 'warning' | 'neutral' {
+  if (state === null) return 'neutral';
+  return state === 'connected' && !unconfirmed ? 'success' : 'warning';
+}
+
+export function sessionIcon(state: SessionState | null, unconfirmed = false): LucideIcon {
+  if (state === null) return CircleDashed;
+  if (state === 'connecting' || (state === 'connected' && unconfirmed)) return LoaderCircle;
+  return state === 'connected' ? CircleCheck : TriangleAlert;
 }
