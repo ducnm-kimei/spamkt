@@ -21,7 +21,8 @@ import { ApiError } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { readCredentialToken } from '@/lib/auth/credential-hash';
 import { useOnline } from '@/lib/use-online';
-import { AuthCard, FormError } from './auth-card';
+import { FormError } from './auth-card';
+import { AuthFrame } from './auth-frame';
 
 type Purpose = 'activation' | 'reset';
 type Problem =
@@ -53,7 +54,6 @@ function describe(error: unknown, online: boolean): Problem {
 
 export function CredentialForm({ purpose }: Readonly<{ purpose: Purpose }>) {
   const t = useTranslations('credential');
-  const login = useTranslations('login');
   const session = useAuthSession();
   const online = useOnline();
   const ids = { password: useId(), confirm: useId(), error: useId(), rules: useId() };
@@ -83,28 +83,22 @@ export function CredentialForm({ purpose }: Readonly<{ purpose: Purpose }>) {
   }, []);
 
   const strings = { title: t(`${purpose}.title`) };
-  const brand = login('brand');
-  if (token === undefined)
-    return (
-      <AuthCard title={strings.title} brand={brand}>
-        {null}
-      </AuthCard>
-    );
+  if (token === undefined) return <AuthFrame title={strings.title}>{null}</AuthFrame>;
   if (done) {
     return (
-      <AuthCard title={strings.title} brand={brand}>
+      <AuthFrame title={strings.title}>
         <p role="status">{t(`${purpose}.done`)}</p>
         <LoginLink label={t('toLogin')} />
-      </AuthCard>
+      </AuthFrame>
     );
   }
 
   if (token === null || problem === 'invalidLink') {
     return (
-      <AuthCard title={strings.title} brand={brand}>
+      <AuthFrame title={strings.title}>
         <FormError id={ids.error}>{t('errors.invalidLink')}</FormError>
         <LoginLink label={t('toLogin')} />
-      </AuthCard>
+      </AuthFrame>
     );
   }
   const lengthOk = passwordPolicyIssues(password).every((issue) => issue !== 'PASSWORD_TOO_SHORT');
@@ -141,7 +135,7 @@ export function CredentialForm({ purpose }: Readonly<{ purpose: Purpose }>) {
           : t('errors.rateLimited', { minutes: problem.rateLimitedMinutes });
 
   return (
-    <AuthCard title={strings.title} brand={brand}>
+    <AuthFrame title={strings.title}>
       <form onSubmit={submit} noValidate className="flex flex-col gap-4">
         <p className="text-sm text-ink-muted">{t(`${purpose}.lead`)}</p>
         <div className="flex flex-col gap-1">
@@ -201,7 +195,7 @@ export function CredentialForm({ purpose }: Readonly<{ purpose: Purpose }>) {
           {pending ? t('submitting') : t(`${purpose}.submit`)}
         </Button>
       </form>
-    </AuthCard>
+    </AuthFrame>
   );
 }
 
