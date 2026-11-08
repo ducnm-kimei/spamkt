@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { ChannelAlertBar } from '@/components/channel/channel-alert-bar';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useAuthSession, useAuthStatus } from '@/lib/auth/auth-provider';
 import {
   reconcileBranch,
@@ -19,7 +20,9 @@ import { useMe, type Me } from '@/lib/auth/use-me';
 import { RealtimeProvider } from '@/lib/realtime/realtime-provider';
 import { useTenantProfile } from '@/lib/tenant/queries';
 import { cn } from '@/lib/utils';
+import { ContentSkeleton } from './content-skeleton';
 import { Sidebar } from './sidebar';
+import { Topbar } from './topbar';
 
 export function AppShell({ children }: Readonly<{ children: ReactNode }>) {
   const t = useTranslations('shell');
@@ -76,9 +79,22 @@ export function AppShell({ children }: Readonly<{ children: ReactNode }>) {
   }
   if (status !== 'authenticated' || !me.data) {
     return (
-      <p role="status" className="p-6 text-ink-muted">
-        {t('loading')}
-      </p>
+      <div className="flex min-h-dvh">
+        <div
+          aria-hidden="true"
+          className="fixed inset-y-0 left-0 w-[236px] border-r border-line bg-surface-raised p-[18px] min-[761px]:max-[1350px]:w-[212px] phone:hidden"
+        >
+          <Skeleton className="mt-8 h-14" />
+          <Skeleton className="mt-7 h-20" />
+          <Skeleton className="mt-7 h-64" />
+        </div>
+        <div className="ml-[236px] min-w-0 flex-1 min-[761px]:max-[1350px]:ml-[212px] phone:ml-0">
+          <div aria-hidden="true" className="h-[76px] border-b border-line bg-surface-raised" />
+          <div className="mx-auto max-w-[1720px] px-[34px] py-8 min-[761px]:max-[1350px]:px-[25px] min-[761px]:max-[1350px]:py-[27px]">
+            <ContentSkeleton />
+          </div>
+        </div>
+      </div>
     );
   }
   return (
@@ -156,11 +172,17 @@ function Frame({
           onLogout={onLogout}
         />
         <div className="ml-[236px] flex min-h-0 flex-1 flex-col min-[761px]:max-[1350px]:ml-[212px] phone:ml-0">
-          <header>
-            {/* The owner's Zalo alert on every page (US-CH-07); nothing for anyone else. */}
-            <ChannelAlertBar me={me} />
-          </header>
-          <div id="main" tabIndex={-1} className={cn('flex-1', inbox && 'flex min-h-0 flex-col')}>
+          <Topbar userName={me.user.fullName} />
+          {/* The owner's Zalo alert on every page (US-CH-07); nothing for anyone else. */}
+          <ChannelAlertBar me={me} />
+          <div
+            id="main"
+            tabIndex={-1}
+            className={cn(
+              'mx-auto w-full max-w-[1720px] flex-1 px-[34px] py-8 min-[761px]:max-[1350px]:px-[25px] min-[761px]:max-[1350px]:py-[27px]',
+              inbox && 'flex min-h-0 flex-col',
+            )}
+          >
             {children}
           </div>
           <footer className="flex shrink-0 items-center justify-between gap-4 border-t border-line px-8 py-4 text-xs text-ink-muted phone:hidden">
