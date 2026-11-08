@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
+import { INBOX_FIXTURE_CONVERSATION_ID } from './ui-shots-fixtures.mjs';
 import { parseArgs, planShots, routes } from './ui-shots-plan.mjs';
 
 const credentials = { UI_SHOTS_EMAIL: 'owner@example.test', UI_SHOTS_PASSWORD: 'fake-secret-42' };
@@ -8,7 +9,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(76); // Previous 60 + 2 public routes × 2 widths × 2 modes × 2 sides.
+    expect(shots).toHaveLength(100); // Previous 76 + 3 fixture routes × 2 widths × 2 modes × 2 sides.
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -21,6 +22,31 @@ describe('ui-shots planner', () => {
     expect(shots.filter((shot) => shot.id === 'account')).toHaveLength(4);
     expect(shots.some((shot) => shot.id === 'account' && shot.side === 'demo')).toBe(false);
     expect(routes.find((route) => route.id === 'account')?.note).toBe('không có trong demo');
+  });
+
+  it('plans static inbox fixture routes and click steps without changing old routes', () => {
+    const fixtureId = INBOX_FIXTURE_CONVERSATION_ID;
+    for (const id of ['inbox-data', 'inbox-thread', 'inbox-panel']) {
+      const route = routes.find((item) => item.id === id);
+      expect(route).toMatchObject({ fixture: 'inbox', auth: 'tenant', demoHash: '#/chat' });
+      if (id !== 'inbox-data') expect(route?.productPath).toBe(`/hop-chat/${fixtureId}`);
+    }
+    expect(routes.find((route) => route.id === 'inbox-data')?.steps).toEqual([]);
+    expect(routes.find((route) => route.id === 'inbox-thread')?.steps).toEqual([
+      { side: 'demo', selector: '.conversation' },
+    ]);
+    expect(routes.find((route) => route.id === 'inbox-panel')?.steps).toEqual([
+      { side: 'demo', selector: '.conversation' },
+      { side: 'both', role: 'button', name: '^Thông tin khách', maxWidth: 1100 },
+    ]);
+    for (const route of routes) {
+      if (!['inbox-data', 'inbox-thread', 'inbox-panel'].includes(route.id)) {
+        expect(route.fixture).toBeUndefined();
+      }
+      for (const step of route.steps ?? []) {
+        expect(['product', 'demo', 'both']).toContain(step.side);
+      }
+    }
   });
 
   it('filters routes, widths, modes and side and accepts an output directory', () => {
