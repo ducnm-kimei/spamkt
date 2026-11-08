@@ -407,7 +407,7 @@ describe('Conversation: every message kind and state', () => {
     expect(await log.findByText('Hằng')).toBeTruthy();
     expect(log.getByText('Mai mở cửa không?')).toBeTruthy();
     expect(screen.getByRole('heading', { name: /Khách VIP/ })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Thông tin khách' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Thông tin khách hàng' })).toBeNull();
     expect(screen.queryByText('Tên Zalo')).toBeNull();
   });
 });
@@ -422,21 +422,23 @@ describe('Conversation: header and customer panel', () => {
     const back = screen.getByRole('link', { name: 'Quay lại danh sách' });
     expect(back.getAttribute('href')).toBe('/hop-chat?tab=all&status=open');
 
-    const panel = within(screen.getByRole('complementary', { name: 'Thông tin khách' }));
+    const panel = within(screen.getByRole('complementary', { name: 'Thông tin khách hàng' }));
     expect(panel.getByText('Thu Hà')).toBeTruthy();
     expect(panel.getByText('Cơ sở chính')).toBeTruthy();
     expect(panel.getByText('Hoa Mai Q1')).toBeTruthy();
     expect(panel.getByText('09xx xxx 123')).toBeTruthy();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Thông tin khách' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Thông tin khách' });
+    await userEvent.click(screen.getByRole('button', { name: 'Thông tin khách hàng' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Thông tin khách hàng' });
     expect(within(dialog).getByText('09xx xxx 123')).toBeTruthy();
   });
 
   it('leaves out the phone when the API sends none', async () => {
     mockApi(routes({ detail: () => json(detailOf({ customer: { ...CUSTOMER, phone: null } })) }));
     renderScreen(<ConversationView id={ID} />);
-    const panel = within(await screen.findByRole('complementary', { name: 'Thông tin khách' }));
+    const panel = within(
+      await screen.findByRole('complementary', { name: 'Thông tin khách hàng' }),
+    );
     expect(panel.getByText('Thu Hà')).toBeTruthy();
     expect(panel.queryByText('SĐT')).toBeNull();
   });

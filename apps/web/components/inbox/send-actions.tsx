@@ -45,7 +45,7 @@ export function SendActions({
         type="button"
         aria-disabled={retrying || undefined}
         onClick={retrying ? undefined : action}
-        className="rounded-sm font-medium text-brand underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+        className="inline-flex min-h-11 items-center rounded-sm px-1 font-medium text-brand underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
       >
         {t('retry')}
       </button>

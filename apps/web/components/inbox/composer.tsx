@@ -7,6 +7,7 @@
 // (same key) is the only retry, so a second Enter can never send the same text under a new key.
 import { SEND_MESSAGE_TEXT_MAX } from '@spamkt/shared';
 import { useQueryClient } from '@tanstack/react-query';
+import { Eye, Send, TriangleAlert } from 'lucide-react';
 import { useParams } from 'next/navigation';
 import {
   useEffect,
@@ -49,7 +50,8 @@ function useAccountDegraded(): boolean {
   );
 }
 
-const BAR = 'sticky bottom-0 border-t border-line bg-surface px-3 py-2';
+const BAR =
+  'shrink-0 border-t border-line bg-surface-raised px-4 pt-2.5 pb-3 phone:px-3 phone:py-2';
 
 export function Composer({
   state,
@@ -83,7 +85,10 @@ export function Composer({
   if (state === 'read_only') {
     return (
       <div className={cn(BAR, 'flex flex-col gap-1 py-3 text-sm text-ink-muted')}>
-        <p>{t('readOnly')}</p>
+        <p className="flex items-center gap-2">
+          <Eye aria-hidden="true" className="size-4" />
+          {t('readOnly')}
+        </p>
         {fromQueue ? <p>{t('queue')}</p> : null}
       </div>
     );
@@ -117,12 +122,7 @@ export function Composer({
 
   return (
     <form onSubmit={onSubmit} className={cn(BAR, 'flex flex-col gap-1')}>
-      {locked ? (
-        <p className="text-sm text-ink-muted">
-          <span aria-hidden="true">⚠</span> {t('removed')}
-        </p>
-      ) : null}
-      <div className="flex items-end gap-2">
+      <div className="flex items-end gap-2 rounded-control border border-line bg-surface p-1 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-brand">
         <label htmlFor={fieldId} className="sr-only">
           {t('label')}
         </label>
@@ -136,20 +136,20 @@ export function Composer({
           aria-describedby={count > COUNTER_FROM ? counterId : undefined}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={onKeyDown}
-          className="max-h-36 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto rounded-md border border-line bg-surface-raised px-3 py-2 text-sm text-ink placeholder:text-ink-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50"
+          className="max-h-36 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent px-3 py-2 text-sm text-ink placeholder:text-ink-muted focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
         />
-        <Button type="submit" aria-label={t('send')} disabled={blocked} className="px-3 md:px-4">
-          <span aria-hidden="true" className="md:hidden">
-            ➤
-          </span>
-          <span aria-hidden="true" className="hidden md:inline">
-            {t('send')}
-          </span>
+        <Button type="submit" size="icon" aria-label={t('send')} disabled={blocked}>
+          <Send aria-hidden="true" className="size-5" />
         </Button>
       </div>
+      {locked ? (
+        <p className="text-sm text-ink-muted">
+          <TriangleAlert aria-hidden="true" className="mr-1 inline-block size-4" /> {t('removed')}
+        </p>
+      ) : null}
       {degraded && !locked ? (
         <p className="text-xs text-ink-muted">
-          <span aria-hidden="true">⚠</span> {t('degraded')}
+          <TriangleAlert aria-hidden="true" className="mr-1 inline-block size-4" /> {t('degraded')}
         </p>
       ) : null}
       {count > COUNTER_FROM ? (
@@ -158,7 +158,7 @@ export function Composer({
           role="status"
           className={cn('text-right text-xs', over ? 'font-semibold text-ink' : 'text-ink-muted')}
         >
-          {over ? <span aria-hidden="true">⚠ </span> : null}
+          {over ? <TriangleAlert aria-hidden="true" className="mr-1 inline-block size-4" /> : null}
           {t('counter', {
             count: format.number(count),
             max: format.number(SEND_MESSAGE_TEXT_MAX),
@@ -166,6 +166,7 @@ export function Composer({
           {over ? ` · ${t('tooLong', { max: format.number(SEND_MESSAGE_TEXT_MAX) })}` : null}
         </p>
       ) : null}
+      {!locked ? <p className="text-xs text-ink-muted phone:hidden">{t('hint')}</p> : null}
     </form>
   );
 }
