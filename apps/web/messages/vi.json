@@ -86,6 +86,14 @@
     }
   },
   "shell": {
+    "mobileNav": {
+      "label": "Điều hướng nhanh",
+      "chat": "Chat",
+      "more": "Thêm"
+    },
+    "more": {
+      "title": "Không gian làm việc"
+    },
     "logoTagline": "SPA MARKETING",
     "logoHome": "spamkt, về trang đầu",
     "workspace": "Không gian làm việc",

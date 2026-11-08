@@ -1,0 +1,61 @@
+'use client';
+
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import { useEffect } from 'react';
+import { useTranslations } from 'use-intl';
+import { Button } from '@/components/ui/button';
+import { Dialog } from '@/components/ui/dialog';
+import type { BranchChoice } from '@/lib/auth/branch-selection';
+import type { Me } from '@/lib/auth/use-me';
+import { BranchSelector } from './branch-selector';
+import { visibleNavItems } from './nav';
+import { NavList } from './sidebar';
+
+export function MoreSheet({
+  me,
+  branch,
+  onChoose,
+  open,
+  onOpenChange,
+  onLogout,
+}: Readonly<{
+  me: Me;
+  branch: BranchChoice;
+  onChoose: (choice: BranchChoice) => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onLogout: () => void;
+}>) {
+  const t = useTranslations('shell');
+  const pathname = usePathname();
+  useEffect(() => {
+    onOpenChange(false);
+  }, [pathname, onOpenChange]);
+
+  const close = () => onOpenChange(false);
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t('more.title')}
+      footer={
+        <Button variant="outline" onClick={onLogout}>
+          {t('logout')}
+        </Button>
+      }
+    >
+      <div className="[&_ul]:grid [&_ul]:grid-cols-2 [&_ul]:gap-2 [&_ul]:space-y-0">
+        <NavList items={visibleNavItems(me)} onNavigate={close} />
+      </div>
+      <BranchSelector branches={me.branches} value={branch} onChange={onChoose} />
+      <Link
+        href="/tai-khoan"
+        onClick={close}
+        className="flex min-h-11 items-center rounded-control px-3 text-sm focus-visible:outline-2 focus-visible:outline-brand"
+      >
+        {t('nav.account')}
+      </Link>
+    </Dialog>
+  );
+}

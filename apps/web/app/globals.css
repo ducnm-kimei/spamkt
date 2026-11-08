@@ -12,6 +12,12 @@
   --app-bottom-offset: 0px;
 }
 
+@media (max-width: 760px) {
+  :root {
+    --app-bottom-offset: calc(70px + env(safe-area-inset-bottom));
+  }
+}
+
 :root[data-theme='light'] {
   color-scheme: light;
 }

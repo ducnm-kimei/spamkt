@@ -32,7 +32,11 @@ const icons = {
 
 export function NavList({
   items,
-}: Readonly<{ items: readonly (NavItem & { badge?: ReactNode })[] }>) {
+  onNavigate,
+}: Readonly<{
+  items: readonly (NavItem & { badge?: ReactNode })[];
+  onNavigate?: () => void;
+}>) {
   const t = useTranslations('shell');
   const pathname = usePathname();
   return navGroups(items).map((group) => (
@@ -48,6 +52,7 @@ export function NavList({
           <li key={item.key}>
             <Link
               href={item.href}
+              onClick={onNavigate}
               aria-current={current ? 'page' : undefined}
               className={cn(
                 'flex min-h-11 items-center gap-3 rounded-control px-3 py-2 text-sm text-ink-muted hover:bg-surface focus-visible:outline-2 focus-visible:outline-brand',

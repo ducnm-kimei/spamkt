@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { IntlProvider } from 'use-intl';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SYSTEM_ROLE_TEMPLATES, type SystemRoleKey } from '@spamkt/shared';
 import { AppShell } from '../components/app/app-shell';
 import { json } from './helpers/api-harness';
@@ -41,6 +41,17 @@ const me = (
   permissions,
 });
 const ALL = { all: true, branchIds: [], assigned: false, own: false };
+
+// jsdom does not implement the native dialog methods (see ui-dialog-toast.test.tsx).
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute('open', '');
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.removeAttribute('open');
+    this.dispatchEvent(new Event('close'));
+  };
+});
 
 function mockApi(options: {
   refresh: number;
@@ -105,6 +116,42 @@ afterEach(() => {
 });
 
 describe('AppShell', () => {
+  it('offers quick navigation and logs out from the workspace sheet without next', async () => {
+    pathname = '/hop-chat';
+    search = 'trang=2';
+    const calls = mockApi({ refresh: 200, me: me([], { 'chat.view': ALL }) });
+    renderShell();
+    const quick = await screen.findByRole('navigation', { name: 'Điều hướng nhanh' });
+    await userEvent.click(within(quick).getByRole('button', { name: 'Thêm' }));
+    const dialog = screen.getByRole('dialog', { name: 'Không gian làm việc' });
+    expect(screen.getAllByRole('navigation', { name: 'Menu chính' })).toHaveLength(1);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Đăng xuất' }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/dang-nhap'));
+    expect(calls).toContain('POST /api/auth/logout');
+    expect(replace).not.toHaveBeenCalledWith(expect.stringContaining('next='));
+  });
+
+  it('shares the remembered branch choice with the workspace sheet', async () => {
+    mockApi({
+      refresh: 200,
+      me: me([
+        { id: A, name: 'Cơ sở Q1' },
+        { id: B, name: 'Cơ sở Q7' },
+      ]),
+    });
+    renderShell();
+    await userEvent.click(await screen.findByRole('button', { name: 'Thêm' }));
+    const dialog = screen.getByRole('dialog', { name: 'Không gian làm việc' });
+    const select = within(dialog).getByRole('combobox', { name: 'Cơ sở' });
+    await userEvent.selectOptions(select, B);
+    expect(localStorage.getItem(`spamkt.branch.${USER}`)).toBe(B);
+    expect((select as HTMLSelectElement).value).toBe(B);
+    const sidebar = screen.getByRole('complementary');
+    expect(
+      (within(sidebar).getByRole('combobox', { name: 'Cơ sở' }) as HTMLSelectElement).value,
+    ).toBe(B);
+  });
+
   it('shows loading shapes without a permission menu while /me is pending', async () => {
     const calls = mockApi({
       refresh: 200,
@@ -291,7 +338,9 @@ describe('AppShell', () => {
     const link = await screen.findByRole('link', { name: 'Hộp chat Zalo' });
     expect(link.getAttribute('aria-current')).toBe('page');
     expect(
-      screen.getAllByRole('link').filter((item) => item.getAttribute('aria-current') === 'page'),
+      within(screen.getByRole('navigation', { name: 'Menu chính' }))
+        .getAllByRole('link')
+        .filter((item) => item.getAttribute('aria-current') === 'page'),
     ).toEqual([link]);
     expect(screen.getByRole('link', { name: 'Kênh Zalo' }).getAttribute('aria-current')).toBeNull();
   });
@@ -372,9 +421,11 @@ describe('demo sidebar', () => {
     await waitFor(() => expect(client.getQueryState(['tenant'])?.status).toBe('error'));
     expect(calls).toContain('GET /api/tenant');
     expect(screen.getByRole('complementary')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'spamkt, về trang đầu' }).getAttribute('href')).toBe(
-      '/',
-    );
+    expect(
+      within(screen.getByRole('complementary'))
+        .getByRole('link', { name: 'spamkt, về trang đầu' })
+        .getAttribute('href'),
+    ).toBe('/');
     expect(screen.getByRole('contentinfo').textContent).toBe('Được chăm chút bởi spamkt');
   });
 
