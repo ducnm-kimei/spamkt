@@ -8,7 +8,8 @@ import { PLATFORM_TOTP_DIGITS } from '@spamkt/shared';
 import { useRouter } from 'next/navigation';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { AuthCard, FormError } from '@/components/auth/auth-card';
+import { FormError } from '@/components/auth/auth-card';
+import { AuthFrame } from '@/components/auth/auth-frame';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { unwrap } from '@/lib/api/client';
@@ -87,7 +88,15 @@ export function PlatformLogin() {
     : null;
 
   return (
-    <AuthCard title={t('login.title')} brand={t('brand')}>
+    <AuthFrame
+      title={t('login.title')}
+      copy={{
+        tagline: t('shell.logoTagline'),
+        eyebrow: t('eyebrow'),
+        heroTitle: t('login.heroTitle'),
+        heroLead: t('shell.lock'),
+      }}
+    >
       <form onSubmit={submit} noValidate className="flex flex-col gap-4">
         <div className="flex flex-col gap-1">
           <label htmlFor={ids.email} className="text-sm font-medium">
@@ -165,6 +174,6 @@ export function PlatformLogin() {
           {pending ? t('login.submitting') : t('login.submit')}
         </Button>
       </form>
-    </AuthCard>
+    </AuthFrame>
   );
 }

@@ -11,30 +11,39 @@ export function AuthFrame({
   children,
   titleRef,
   welcome = false,
+  copy: given,
 }: Readonly<{
   title: string;
   children: ReactNode;
   titleRef?: Ref<HTMLHeadingElement>;
   welcome?: boolean;
+  /** The hero copy of another area (Super Admin); the tenant copy when left out. */
+  copy?: { tagline: string; eyebrow: string; heroTitle: string; heroLead: string };
 }>) {
   const t = useTranslations('authFrame');
+  const copy = given ?? {
+    tagline: t('logoTagline'),
+    eyebrow: t('eyebrow'),
+    heroTitle: t('heroTitle'),
+    heroLead: t('heroLead'),
+  };
   return (
     <div className="relative grid min-h-dvh grid-cols-[1.1fr_1fr] bg-surface-raised phone:grid-cols-1 phone:content-start">
       <div className="relative flex min-w-0 flex-col justify-between overflow-hidden bg-hero px-15 py-11 phone:px-6 phone:py-6">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-brand">
           <Flower2 aria-hidden="true" className="size-8" />
           <span className="text-3xl font-bold tracking-tighter">{t('logo')}</span>
-          <span className="self-end pb-1 text-xs tracking-widest">{t('logoTagline')}</span>
+          <span className="self-end pb-1 text-xs tracking-widest">{copy.tagline}</span>
         </div>
         <div className="relative my-auto py-16 phone:hidden">
           <p className="relative z-1 mb-5 text-xs font-bold tracking-[0.15em] text-brand uppercase">
-            {t('eyebrow')}
+            {copy.eyebrow}
           </p>
           <p className="relative z-1 max-w-110 font-display text-[64px] leading-[1.15] tracking-[-2px] text-brand-deep">
-            {t('heroTitle')}
+            {copy.heroTitle}
           </p>
           <p className="relative z-1 mt-6 max-w-100 text-sm leading-[1.8] text-ink-muted">
-            {t('heroLead')}
+            {copy.heroLead}
           </p>
         </div>
         <Flower2
