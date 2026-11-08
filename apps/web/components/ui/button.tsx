@@ -9,7 +9,7 @@
 //   (e.g. while an action runs): stays focusable so focus does not jump to <body>, but click,
 //   Enter, Space and form submission do nothing. With `asChild` either one marks the child
 //   aria-disabled, takes it out of the tab order and cancels its click (no navigation).
-// - No destructive variant yet: the theme has no danger token.
+// - No destructive variant in this phase.
 import { Slot } from '@radix-ui/react-slot';
 import { cva, type VariantProps } from 'class-variance-authority';
 import type { ComponentProps, MouseEvent } from 'react';
@@ -17,9 +17,9 @@ import { cn } from '@/lib/utils';
 
 export const buttonVariants = cva(
   [
-    'inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium',
-    'whitespace-nowrap transition-colors select-none',
-    'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand',
+    'inline-flex shrink-0 items-center justify-center gap-2 rounded-control text-sm font-semibold',
+    'whitespace-nowrap transition-colors select-none active:translate-y-px',
+    'focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand',
     // One look for both disabled states.
     'disabled:cursor-not-allowed disabled:opacity-50',
     'aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
@@ -30,15 +30,16 @@ export const buttonVariants = cva(
       variant: {
         default: 'bg-brand text-brand-ink hover:bg-brand/90',
         outline: 'border border-line bg-surface-raised text-ink hover:bg-surface',
-        ghost: 'text-ink hover:bg-line/50',
+        secondary: 'border border-line bg-surface-raised text-ink hover:bg-surface',
+        ghost: 'text-ink-muted hover:bg-brand-soft hover:text-brand',
         link: 'text-brand underline-offset-4 hover:underline',
       },
       size: {
-        // 40 px tall by default: comfortable touch targets on the phone-first screens.
-        default: 'h-10 px-4 py-2',
-        sm: 'h-9 px-3',
-        lg: 'h-11 px-6 text-base',
-        icon: 'size-10',
+        // 44 px touch targets; compact controls also expand on phones.
+        default: 'h-11 px-4 py-2',
+        sm: 'h-9 phone:h-11 px-3',
+        lg: 'h-12 px-6 text-base',
+        icon: 'size-11',
       },
     },
     defaultVariants: { variant: 'default', size: 'default' },

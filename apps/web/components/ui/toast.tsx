@@ -72,7 +72,7 @@ export function ToastProvider({ children }: Readonly<{ children: ReactNode }>) {
       {children}
       <section
         aria-label={t('notifications')}
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex flex-col items-center gap-2 p-4"
+        className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--app-bottom-offset)+env(safe-area-inset-bottom))] z-50 flex flex-col items-center gap-2 p-4"
       >
         {items.map((item) => (
           <ToastView key={item.id} item={item} onDismiss={dismiss} closeLabel={t('dismiss')} />
@@ -106,10 +106,15 @@ function ToastView({
       onFocus={() => setHeld(true)}
       onBlur={() => setHeld(false)}
       className={cn(
-        'pointer-events-auto flex w-full max-w-md items-start gap-3 rounded-lg border bg-surface-raised p-4 text-ink',
-        isError ? 'border-2 border-ink' : 'border-line',
+        'pointer-events-auto flex w-full max-w-md items-start gap-3 rounded-card shadow-toast border p-4 text-ink',
+        isError ? 'border-2 border-danger bg-danger-soft' : 'border-line bg-surface-raised',
       )}
     >
+      {isError ? (
+        <span aria-hidden="true" className="text-base font-semibold">
+          !
+        </span>
+      ) : null}
       <div className="flex flex-1 flex-col gap-1">
         <p className="text-sm font-semibold">{item.title}</p>
         {item.description ? <p className="text-sm text-ink-muted">{item.description}</p> : null}

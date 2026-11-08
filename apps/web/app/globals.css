@@ -47,6 +47,7 @@
   --radius-badge: 6px;
   --radius-dialog: 18px;
   --radius-menu: 8px;
+  --animate-sheet-up: sheet-up 0.2s ease-out;
   --shadow-card: 0 3px 8px var(--color-shadow);
   --shadow-dialog: 0 20px 80px var(--color-shadow);
   --shadow-toast: 0 12px 50px var(--color-shadow);
@@ -131,5 +132,14 @@
   *::after {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+@keyframes sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
   }
 }

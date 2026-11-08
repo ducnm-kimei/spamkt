@@ -65,12 +65,18 @@ export function Dialog({
       onClose={handleClose}
       onClick={handleBackdrop}
       className={cn(
-        'm-auto w-[calc(100%-2rem)] max-w-md rounded-lg border border-line bg-surface-raised p-0 text-ink',
-        'backdrop:bg-ink/50',
+        'm-auto w-[calc(100%-2rem)] max-w-md rounded-dialog shadow-dialog border border-line bg-surface-raised p-0 text-ink',
+        'backdrop:bg-overlay',
+        'phone:mt-auto phone:mb-0 phone:w-full phone:max-w-none phone:max-h-[90dvh] phone:overflow-y-auto phone:rounded-b-none phone:animate-sheet-up motion-reduce:animate-none',
         className,
       )}
     >
       <div className="flex flex-col gap-4 p-5">
+        <span
+          data-slot="dialog-handle"
+          aria-hidden="true"
+          className="hidden phone:mx-auto phone:block phone:h-1 phone:w-9 phone:shrink-0 phone:rounded-full phone:bg-line"
+        />
         <div className="flex items-start justify-between gap-3">
           <div className="flex flex-col gap-1">
             <h2 id={titleId} className="text-lg leading-tight font-semibold text-balance">
@@ -93,7 +99,11 @@ export function Dialog({
           </Button>
         </div>
         {children}
-        {footer ? <div className="flex flex-wrap justify-end gap-2">{footer}</div> : null}
+        {footer ? (
+          <footer className="flex flex-wrap justify-end gap-2 phone:sticky phone:-bottom-5 phone:-mx-5 phone:-mb-5 phone:bg-surface-raised phone:px-5 phone:pt-4 phone:pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
+            {footer}
+          </footer>
+        ) : null}
       </div>
     </dialog>
   );

@@ -21,6 +21,37 @@ describe('cn', () => {
 });
 
 describe('Button', () => {
+  it.each(
+    (['default', 'outline', 'ghost', 'link', 'secondary'] as const).flatMap((variant) =>
+      (['default', 'sm', 'lg', 'icon'] as const).map((size) => ({ variant, size })),
+    ),
+  )('uses demo control styles for $variant / $size', ({ variant, size }) => {
+    const classes = buttonVariants({ variant, size }).split(' ');
+    expect(classes).toEqual(
+      expect.arrayContaining([
+        'rounded-control',
+        'font-semibold',
+        'active:translate-y-px',
+        'focus-visible:outline-3',
+        'focus-visible:outline-offset-3',
+        ...(size === 'icon'
+          ? ['size-11']
+          : size === 'lg'
+            ? ['h-12']
+            : size === 'sm'
+              ? ['h-9', 'phone:h-11']
+              : ['h-11']),
+      ]),
+    );
+  });
+
+  it('makes secondary an alias of outline and gives ghost the demo hover', () => {
+    expect(buttonVariants({ variant: 'secondary' })).toBe(buttonVariants({ variant: 'outline' }));
+    expect(buttonVariants({ variant: 'ghost' }).split(' ')).toEqual(
+      expect.arrayContaining(['text-ink-muted', 'hover:bg-brand-soft', 'hover:text-brand']),
+    );
+  });
+
   it('is a native button that never submits a form unless asked to', async () => {
     const onSubmit = vi.fn((event: SubmitEvent) => event.preventDefault());
     const forwarded: { type?: 'submit' | 'button' } = {};
@@ -173,6 +204,20 @@ describe('Button', () => {
 });
 
 describe('Input', () => {
+  it('uses a 44 px control with a thick danger border when invalid', () => {
+    render(<Input aria-label="Tên" aria-invalid />);
+    expect(screen.getByRole('textbox').className.split(' ')).toEqual(
+      expect.arrayContaining([
+        'h-11',
+        'rounded-control',
+        'focus-visible:outline-3',
+        'focus-visible:outline-offset-3',
+        'aria-invalid:border-2',
+        'aria-invalid:border-danger',
+      ]),
+    );
+  });
+
   it('is named by its label and described by its error text', async () => {
     render(
       <>
