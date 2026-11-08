@@ -291,6 +291,40 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       },
     },
 
+    // S3-04a, migration 0046: append-only, no UPDATE or DELETE (CLAUDE.md invariants 7, 8).
+    'public.consents': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'branch_id',
+          'customer_id',
+          'id',
+          'kind',
+          'method',
+          'recorded_by',
+          'status',
+          'tenant_id',
+          'text_version',
+        ],
+      },
+    },
+    'public.customer_clinical_notes': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'appointment_id',
+          'author_user_id',
+          'body_enc',
+          'branch_id',
+          'customer_id',
+          'id',
+          'key_version',
+          'kind',
+          'tenant_id',
+        ],
+      },
+    },
+
     // S3-03b, migration 0045.
     'public.customer_tag_defs': {
       table: ['SELECT', 'INSERT'],
@@ -532,7 +566,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // customer_identities, customer_assignees, conversations, conversation_reads, messages or
   // message_keys, attachments, customer_assignee_events, conversation_response_events,
   // internal_notes, internal_note_mentions, quick_replies, notifications, customer_merges,
-  // customer_tag_defs, customer_tags, customer_field_defs, customer_notes (erd.md §2).
+  // customer_tag_defs, customer_tags, customer_field_defs, customer_notes, consents,
+  // customer_clinical_notes (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT

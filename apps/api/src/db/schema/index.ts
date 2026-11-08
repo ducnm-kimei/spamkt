@@ -2016,6 +2016,117 @@ export const customerNotes = pgTable(
   ],
 ).enableRLS();
 
+// S3-04a, migration 0046: both tables are append-only for every role via triggers.
+// spa_app has SELECT + column INSERT only: use raw SQL listing columns, excluding created_at.
+// body_enc is a platform/crypto envelope bound to customer_clinical_notes.body_enc:<id>.
+// Effective consent is the latest row ordered by consents_latest_idx.
+// S3 writes only method = 'staff_attested'; Q-28 remains open.
+export const CONSENT_KINDS = ['clinical_data'] as const;
+export const CONSENT_STATUSES = ['granted', 'withdrawn'] as const;
+export const CONSENT_METHODS = ['staff_attested', 'customer_link', 'paper'] as const;
+export const CLINICAL_NOTE_KINDS = ['doctor_note', 'session_note'] as const;
+
+export const consents = pgTable(
+  'consents',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    kind: text('kind', { enum: CONSENT_KINDS }).notNull(),
+    status: text('status', { enum: CONSENT_STATUSES }).notNull(),
+    textVersion: text('text_version').notNull(),
+    method: text('method', { enum: CONSENT_METHODS }).notNull(),
+    recordedBy: uuid('recorded_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    unique('consents_tenant_id_id_key').on(t.tenantId, t.id),
+    check('consents_kind', sql`${t.kind} IN ('clinical_data')`),
+    check('consents_status', sql`${t.status} IN ('granted','withdrawn')`),
+    check('consents_method', sql`${t.method} IN ('staff_attested','customer_link','paper')`),
+    check('consents_text_version_length', sql`char_length(${t.textVersion}) BETWEEN 1 AND 40`),
+    foreignKey({
+      name: 'consents_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'consents_branch_fk',
+      columns: [t.tenantId, t.branchId],
+      foreignColumns: [branches.tenantId, branches.id],
+    }),
+    foreignKey({
+      name: 'consents_recorded_by_fk',
+      columns: [t.tenantId, t.recordedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('consents_latest_idx').on(
+      t.tenantId,
+      t.customerId,
+      t.kind,
+      t.createdAt.desc(),
+      t.id.desc(),
+    ),
+    index('consents_recorded_by_idx').on(t.tenantId, t.recordedBy),
+    index('consents_branch_idx').on(t.tenantId, t.branchId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const customerClinicalNotes = pgTable(
+  'customer_clinical_notes',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    kind: text('kind', { enum: CLINICAL_NOTE_KINDS }).notNull(),
+    bodyEnc: bytea('body_enc').notNull(),
+    keyVersion: integer('key_version').notNull(),
+    authorUserId: uuid('author_user_id').notNull(),
+    appointmentId: uuid('appointment_id'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    unique('customer_clinical_notes_tenant_id_id_key').on(t.tenantId, t.id),
+    check('customer_clinical_notes_kind', sql`${t.kind} IN ('doctor_note','session_note')`),
+    check(
+      'customer_clinical_notes_body_envelope',
+      sql`octet_length(${t.bodyEnc}) BETWEEN 33 AND 16416`,
+    ),
+    check('customer_clinical_notes_key_version_positive', sql`${t.keyVersion} >= 1`),
+    foreignKey({
+      name: 'customer_clinical_notes_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_clinical_notes_branch_fk',
+      columns: [t.tenantId, t.branchId],
+      foreignColumns: [branches.tenantId, branches.id],
+    }),
+    foreignKey({
+      name: 'customer_clinical_notes_author_fk',
+      columns: [t.tenantId, t.authorUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('customer_clinical_notes_customer_recent_idx').on(
+      t.tenantId,
+      t.customerId,
+      t.createdAt.desc(),
+      t.id.desc(),
+    ),
+    index('customer_clinical_notes_author_idx').on(t.tenantId, t.authorUserId),
+    index('customer_clinical_notes_branch_idx').on(t.tenantId, t.branchId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 export const conversationResponseEvents = pgTable(
   'conversation_response_events',
   {
