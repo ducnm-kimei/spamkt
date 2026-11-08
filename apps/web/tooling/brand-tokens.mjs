@@ -1,7 +1,8 @@
 // Colour tokens of app/globals.css as sRGB, for the places that cannot use CSS variables: the web
 // manifest, <meta name="theme-color"> and the PWA icons. Used only at generation time by
 // tooling/generate-pwa-assets.mjs, which commits the results (lib/generated/brand-colors.ts, icons);
-// the app never reads or parses the stylesheet at runtime.
+// the app never reads or parses the stylesheet at runtime. Dark values come from the explicit
+// :root[data-theme='dark'] block, independently of the system media query.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,15 +33,12 @@ function cssBlock(css, opener) {
 }
 
 // Light values live in Tailwind's `@theme` block (with or without a modifier such as `inline` or
-// `static`), dark overrides in `:root` inside the dark media query. Each scheme is read from its own
+// `static`), dark overrides in the explicit manual dark root. Each scheme is read from its own
 // block, so the order of blocks in the file does not matter.
 /** @type {Record<'light' | 'dark', (css: string) => string | undefined>} */
 const SCHEME_BLOCKS = {
   light: (css) => cssBlock(css, /@theme(?:\s+[\w-]+)*\s*\{/),
-  dark: (css) => {
-    const media = cssBlock(css, /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{/);
-    return media === undefined ? undefined : cssBlock(media, /:root\s*\{/);
-  },
+  dark: (css) => cssBlock(css, /:root\[data-theme=['"]dark['"]\]\s*\{/),
 };
 
 // The OKLCH forms this converter understands: lightness as a percentage or a 0–1 number, a plain

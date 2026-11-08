@@ -54,8 +54,8 @@ describe('tokenHex', () => {
   // so no colour value is written here.
   const css = readTokenCss();
   const lightBlock = /@theme\s*\{[^}]*\}\n*/.exec(css)?.[0] ?? '';
-  const darkBlock = /@media \(prefers-color-scheme: dark\) \{[\s\S]*?\n\}\n*/.exec(css)?.[0] ?? '';
-  const darkRoot = /:root\s*\{[^}]*--color-[^}]*\}/.exec(darkBlock)?.[0] ?? '';
+  const darkBlock = /:root\[data-theme=['"]dark['"]\]\s*\{[^}]*\}\n*/.exec(css)?.[0] ?? '';
+  const darkRoot = darkBlock;
 
   it('reads each scheme from its own block, whatever the order of blocks in the file', () => {
     expect(lightBlock).toContain('--color-brand');
@@ -78,6 +78,14 @@ describe('tokenHex', () => {
     );
     expect(() => tokenHex(css.replace(darkBlock, ''), 'brand', 'dark')).toThrow(/brand \(dark\)/);
     expect(() => tokenHex(css, 'no-such-token', 'light')).toThrow(/not found/);
+  });
+
+  it('does not use the media override when the manual dark token is absent', () => {
+    const decl = /--color-brand\s*:[^;]*;/.exec(darkRoot)?.[0] ?? '';
+    expect(decl).not.toBe('');
+    expect(() =>
+      tokenHex(css.replace(darkRoot, darkRoot.replace(decl, '')), 'brand', 'dark'),
+    ).toThrow(/brand \(dark\)/);
   });
 
   it('ignores comments and accepts @theme modifiers', () => {

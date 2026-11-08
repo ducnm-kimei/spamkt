@@ -264,8 +264,11 @@ describe('registration', () => {
   });
 
   it('is mounted once by the root layout', () => {
-    const html = RootLayout({ children: 'page' }) as ReactElement<{ children: ReactElement }>;
-    const body = html.props.children as ReactElement<{ children: unknown[] }>;
+    const html = RootLayout({ children: 'page' }) as ReactElement<{ children: ReactElement[] }>;
+    // The theme init script adds a head sibling; select body instead of assuming a sole child.
+    const body = html.props.children.find((child) => child.type === 'body') as ReactElement<{
+      children: unknown[];
+    }>;
     const mounted = [body.props.children]
       .flat()
       .filter((child) => (child as ReactElement | undefined)?.type === PwaRegistration);
