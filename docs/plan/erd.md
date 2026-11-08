@@ -618,7 +618,7 @@ Ingest S2-09 phải đặt `source_url=NULL`, tạo dòng `failed` kèm `error_c
 
 **Đã chốt (Q-23 (a), 02/11):** gỡ theo phân vùng tháng, thời gian lưu từ 30 tới khoảng 62 ngày; nếu pháp lý đòi trần cứng 30 ngày thì đổi raw sang phân vùng ngày (cùng khóa, chỉ đổi hàm bảo trì).
 
-## 11. Truy vết story S2 → bảng / wireframe
+## 11. Truy vết story S2, S3 → bảng / wireframe
 
 | Story | Bảng (mục) | Wireframe |
 | --- | --- | --- |
@@ -638,6 +638,35 @@ Ingest S2-09 phải đặt `source_url=NULL`, tạo dòng `failed` kèm `error_c
 | US-INB-07 realtime | — (Socket.IO, outbox) | `inbox.md` (mất kết nối realtime) |
 | US-INB-08 trạng thái hội thoại | `conversations.status`, `status_at` (10) | `inbox.md` (bộ lọc, nút "Xong") |
 | US-ADM-07 sức khỏe toàn nền tảng | `platform_channel_health` (8) | `admin-channel-health.md` |
+| US-INB-09 tự gán khi trả lời đầu tiên | `customer_assignees`, `customer_assignee_events` (9), quyết định 21, 22 | `inbox.md` (S3: ô soạn trong hàng chờ) |
+| US-INB-10 chỉ định, chuyển người phụ trách | `customer_assignees`, `customer_assignee_events` (9), `notifications` (12) | `inbox.md` (S3: người phụ trách), `customer-profile.md` (chú thích 10) |
+| US-INB-11 ghi chú nội bộ | `internal_notes` (12), quyết định 26 | `inbox.md` (S3: chế độ Nội bộ) |
+| US-INB-12 @mention | `internal_note_mentions`, `notifications` (12) | `inbox.md` (S3: @mention, chuông) |
+| US-INB-13 tin mẫu có biến | `quick_replies` (12) | `inbox.md` (S3: Tin mẫu) |
+| US-INB-14 cảnh báo SLA | `conversations.awaiting_reply_since`, `sla_notified_since` (10), `notifications`, `tenants.settings` (12), quyết định 23 | `inbox.md` (S3: nhãn "Quá hạn trả lời") |
+| US-INB-15 báo cáo thời gian phản hồi | `conversation_response_events` (12) | chưa vẽ (màn báo cáo, Q-30) |
+| US-INB-16 xem nội dung gốc tin thu hồi | không có bảng mới: `messages.text`, `recalled_at` (10); Q-10 đã trả lời 08/11, quyền nhạy cảm chưa vào danh mục | `inbox.md` (chú thích 12) |
+| US-INB-17 lọc, panel khách S3 | `customer_tags` (9), `customer_assignees` (9), `conversations` (10) | `inbox.md` (S3: lọc, panel khách) |
+| US-PUSH-01 onboarding theo nền tảng | `push_subscriptions` (12) | `push-onboarding.md` (6 tình huống) |
+| US-PUSH-02 nhiều thiết bị, gỡ khi đăng xuất | `push_subscriptions` (12), `user_sessions` (4) | `push-onboarding.md` (danh sách thiết bị) |
+| US-PUSH-03 push theo quyền | `push_subscriptions`, `notifications`, `user_notification_settings` (12) | `push-onboarding.md` (màn hình khóa) |
+| US-PUSH-04 push khách lạ | `push_subscriptions` (12), `customer_assignees` (9) | `push-onboarding.md` (loại `queue`) |
+| US-PUSH-05 chống bão, chỉ tin live | — (cooldown, trần ở Redis; `messages.sent_at` (10)) | không có màn (luồng server) |
+| US-PUSH-06 riêng tư màn hình khóa | `tenants.settings` `push.privacyMode` (12) | `push-onboarding.md` (riêng tư, màn hình khóa) |
+| US-PUSH-07 bấm mở đúng chỗ | — (Service Worker dựng URL từ `kind` + id) | `inbox.md` (S3: chuông, 404) |
+| US-PUSH-08 giờ im lặng | `user_notification_settings` (12) | `push-onboarding.md` (giờ im lặng) |
+| US-PUSH-09 kiểm tra push | `push_subscriptions.last_success_at` (12) | `push-onboarding.md` (gửi thử) |
+| US-CUS-01 danh sách, tìm khách | `customers`, `customer_identities`, `customer_tags` (9) | `customer-profile.md` (danh sách) |
+| US-CUS-02 xem hồ sơ | `customers` (9) | `customer-profile.md` (Tổng quan) |
+| US-CUS-03 sửa hồ sơ, nhãn, trường tuỳ biến | `customers.version`, `customer_tag_defs`, `customer_tags`, `customer_field_defs`, `customer_notes` (9) | `customer-profile.md` (chú thích 7, 8) |
+| US-CUS-04 che SĐT, xem đầy đủ | `customer_identities.value_bidx` (9), audit `customer.phone_viewed` (7) | `customer-profile.md` (chú thích 5) |
+| US-CUS-05 định danh | `customer_identities` (9), quyết định 12 | `customer-profile.md` (chú thích 9) |
+| US-CUS-06 gộp hồ sơ | `customers.merged_into_id`, `customer_merges` (9), quyết định 29, 32 | `customer-profile.md` (chú thích 2, 11) |
+| US-CUS-07 timeline | `customer_assignee_events`, `customer_merges` (9), `internal_notes` (12), `consents` (13) | `customer-profile.md` (Lịch sử) |
+| US-CUS-08 đồng ý | `consents` (13), quyết định 30 | `customer-profile.md` (Đồng ý) |
+| US-CUS-09 xem da/sức khỏe có log | `customer_clinical_profiles` (13), quyết định 27 | `customer-profile.md` (Hồ sơ da & sức khỏe) |
+| US-CUS-10 ghi chú chuyên môn, ảnh | `customer_clinical_notes`, `customer_clinical_photos` (13), quyết định 31 | `customer-profile.md` (chú thích 15, 16) |
+| US-CUS-11 khách tạo từ Zalo | `customers`, `customer_identities` (9) | không có màn (luồng nền S2) |
 
 ## 12. Chat S3 + push (S3-01; migration dự kiến 0042+ ở S3-02 cho chat, S3-05 cho push)
 
