@@ -105,7 +105,7 @@ BEGIN
  JOIN pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=u.num)=ARRAY['tenant_id','id'])
  THEN RAISE EXCEPTION 'merge tenant-leading FK differs'; END IF;
  -- Stored projections keep non-leakproof functions out of query predicates under RLS.
- -- EXPLAIN as spa_app runs in isolation/customer-profile-merge.test.ts: this role cannot SET ROLE spa_app.
+ -- Planner checks below use this non-bypass owner under FORCE RLS; spa_app functional checks stay in isolation.
  FOREACH tbl IN ARRAY ARRAY['customers'::regclass,'customer_identities'::regclass] LOOP
   expected := CASE tbl WHEN 'customers'::regclass THEN 'name_fold' ELSE 'phone_tail' END;
   IF NOT EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
@@ -249,6 +249,27 @@ BEGIN
  IF NOT EXISTS (SELECT 1 FROM customer_identities WHERE customer_id=m AND kind='phone' AND phone_tail='0001')
  OR EXISTS (SELECT 1 FROM customer_identities WHERE kind='zalo_uid' AND phone_tail IS NOT NULL)
  THEN RAISE EXCEPTION 'stored phone tail differs'; END IF;
+ -- Isolate index usability from equal-cost plans on tiny fixtures. All DDL rolls back
+ -- in this exception block, even when a plan assertion fails; the entire suite also rolls back.
+ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=current_user AND (rolsuper OR rolbypassrls))
+  THEN RAISE EXCEPTION 'planner probe requires a non-bypass role'; END IF;
+  DROP INDEX public.customers_stage_idx, public.customers_tier_idx,
+   public.customers_recent_idx, public.customers_branch_recent_idx,
+   public.customers_primary_branch_idx, public.customer_identities_customer_idx;
+  SET LOCAL enable_seqscan = off;
+  EXECUTE format('EXPLAIN (FORMAT JSON) SELECT id FROM customers WHERE tenant_id=%L::uuid AND merged_into_id IS NULL AND name_fold ~>=~ ''nguyen'' AND name_fold ~<~ ''nguyeo''',a) INTO got;
+  IF got !~ '"Index Cond"[[:space:]]*:[[:space:]]*"[^"]*name_fold'
+  THEN RAISE EXCEPTION 'name range must appear in Index Cond'; END IF;
+  EXECUTE format('EXPLAIN (FORMAT JSON) SELECT id FROM customer_identities WHERE tenant_id=%L::uuid AND phone_tail IS NOT NULL AND phone_tail = ''0001''',a) INTO got;
+  IF got !~ '"Index Cond"[[:space:]]*:[[:space:]]*"[^"]*phone_tail'
+  THEN RAISE EXCEPTION 'phone tail must appear in Index Cond'; END IF;
+  RAISE EXCEPTION USING ERRCODE = 'ZP001', MESSAGE = 'rollback planner-only index drops';
+ EXCEPTION WHEN sqlstate 'ZP001' THEN NULL; END;
+ FOREACH expected IN ARRAY ARRAY['customers_stage_idx','customers_tier_idx','customers_recent_idx',
+  'customers_branch_recent_idx','customers_primary_branch_idx','customer_identities_customer_idx'] LOOP
+  IF to_regclass('public.' || expected) IS NULL THEN RAISE EXCEPTION 'planner probe did not restore its indexes'; END IF;
+ END LOOP;
  INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
  VALUES (cv,a,ca,ba,'user','m',m,now(),now()),(xv,a,ca,ba,'user','x',x,now(),now()),(grp,a,ca,ba,'group','g',NULL,now(),now());
  -- A late inbound thread must remain persistable for a merged customer (invariant 4).

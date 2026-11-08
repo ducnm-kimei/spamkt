@@ -186,8 +186,6 @@ describe('customers and conversations as spa_app', () => {
     ['customer_identities', 'value_bidx'],
     ['customer_identities', 'channel_account_id'],
     ['customers', 'tenant_id'],
-    ['customers', 'name_fold'],
-    ['customer_identities', 'phone_tail'],
   ])('cannot UPDATE %s.%s', async (table, column) => {
     const a = await fixture();
     expect(
@@ -198,6 +196,21 @@ describe('customers and conversations as spa_app', () => {
         ),
       ),
     ).toBe('42501');
+  });
+
+  it.each([
+    ['customers', 'name_fold'],
+    ['customer_identities', 'phone_tail'],
+  ])('cannot UPDATE generated %s.%s to a non-DEFAULT value', async (table, column) => {
+    const a = await fixture();
+    expect(
+      await sqlState(
+        asApp(
+          a.tenantId,
+          sql`UPDATE ${sql.identifier(table)} SET ${sql.identifier(column)} = ${sql.identifier(column)} WHERE tenant_id = ${a.tenantId}`,
+        ),
+      ),
+    ).toBe('428C9');
   });
 
   // The fixture has only zalo_uid identities: delete_guard rejects their deletion.
