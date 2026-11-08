@@ -186,6 +186,8 @@ describe('customers and conversations as spa_app', () => {
     ['customer_identities', 'value_bidx'],
     ['customer_identities', 'channel_account_id'],
     ['customers', 'tenant_id'],
+    ['customers', 'name_fold'],
+    ['customer_identities', 'phone_tail'],
   ])('cannot UPDATE %s.%s', async (table, column) => {
     const a = await fixture();
     expect(

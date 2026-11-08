@@ -82,11 +82,11 @@ BEGIN
  END LOOP;
  IF pg_get_indexdef('public.customers_recent_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customers_recent_idx ON public.customers USING btree (tenant_id, created_at DESC, id DESC) WHERE (merged_into_id IS NULL)' THEN RAISE EXCEPTION 'customers_recent_idx differs'; END IF;
  IF pg_get_indexdef('public.customers_branch_recent_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customers_branch_recent_idx ON public.customers USING btree (tenant_id, primary_branch_id, created_at DESC, id DESC) WHERE (merged_into_id IS NULL)' THEN RAISE EXCEPTION 'customers_branch_recent_idx differs'; END IF;
- IF pg_get_indexdef('public.customers_name_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customers_name_idx ON public.customers USING btree (tenant_id, customer_name_fold(COALESCE(full_name, display_name)) text_pattern_ops) WHERE (merged_into_id IS NULL)' THEN RAISE EXCEPTION 'customers_name_idx differs'; END IF;
- IF pg_get_indexdef('public.customers_tier_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customers_tier_idx ON public.customers USING btree (tenant_id, tier)' THEN RAISE EXCEPTION 'customers_tier_idx differs'; END IF;
- IF pg_get_indexdef('public.customers_stage_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customers_stage_idx ON public.customers USING btree (tenant_id, stage)' THEN RAISE EXCEPTION 'customers_stage_idx differs'; END IF;
+ IF pg_get_indexdef('public.customers_name_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customers_name_idx ON public.customers USING btree (tenant_id, name_fold text_pattern_ops) WHERE (merged_into_id IS NULL)' THEN RAISE EXCEPTION 'customers_name_idx differs'; END IF;
+ IF pg_get_indexdef('public.customers_tier_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customers_tier_idx ON public.customers USING btree (tenant_id, tier) WHERE (merged_into_id IS NULL)' THEN RAISE EXCEPTION 'customers_tier_idx differs'; END IF;
+ IF pg_get_indexdef('public.customers_stage_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customers_stage_idx ON public.customers USING btree (tenant_id, stage) WHERE (merged_into_id IS NULL)' THEN RAISE EXCEPTION 'customers_stage_idx differs'; END IF;
  IF pg_get_indexdef('public.customers_merged_into_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customers_merged_into_idx ON public.customers USING btree (tenant_id, merged_into_id) WHERE (merged_into_id IS NOT NULL)' THEN RAISE EXCEPTION 'customers_merged_into_idx differs'; END IF;
- IF pg_get_indexdef('public.customer_identities_phone_tail_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customer_identities_phone_tail_idx ON public.customer_identities USING btree (tenant_id, "right"(value, 4)) WHERE (kind = ''phone''::text)' THEN RAISE EXCEPTION 'customer_identities_phone_tail_idx differs'; END IF;
+ IF pg_get_indexdef('public.customer_identities_phone_tail_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customer_identities_phone_tail_idx ON public.customer_identities USING btree (tenant_id, phone_tail) WHERE (phone_tail IS NOT NULL)' THEN RAISE EXCEPTION 'customer_identities_phone_tail_idx differs'; END IF;
  IF pg_get_indexdef('public.customer_merges_kept_recent_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customer_merges_kept_recent_idx ON public.customer_merges USING btree (tenant_id, kept_customer_id, created_at DESC)' THEN RAISE EXCEPTION 'customer_merges_kept_recent_idx differs'; END IF;
  IF pg_get_indexdef('public.customer_identities_zalo_uid_key'::regclass) IS DISTINCT FROM 'CREATE UNIQUE INDEX customer_identities_zalo_uid_key ON public.customer_identities USING btree (tenant_id, channel_account_id, value) WHERE (kind = ''zalo_uid''::text)' THEN RAISE EXCEPTION 'customer_identities_zalo_uid_key differs'; END IF;
  IF pg_get_indexdef('public.customer_identities_phone_key'::regclass) IS DISTINCT FROM 'CREATE UNIQUE INDEX customer_identities_phone_key ON public.customer_identities USING btree (tenant_id, value_bidx) WHERE (kind = ''phone''::text)' THEN RAISE EXCEPTION 'customer_identities_phone_key differs'; END IF;
@@ -104,6 +104,27 @@ BEGIN
  AND (SELECT array_agg(a.attname::text ORDER BY u.ord) FROM unnest(c.confkey) WITH ORDINALITY u(num,ord)
  JOIN pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=u.num)=ARRAY['tenant_id','id'])
  THEN RAISE EXCEPTION 'merge tenant-leading FK differs'; END IF;
+ -- Stored projections keep non-leakproof functions out of query predicates under RLS.
+ -- EXPLAIN as spa_app runs in isolation/customer-profile-merge.test.ts: this role cannot SET ROLE spa_app.
+ FOREACH tbl IN ARRAY ARRAY['customers'::regclass,'customer_identities'::regclass] LOOP
+  expected := CASE tbl WHEN 'customers'::regclass THEN 'name_fold' ELSE 'phone_tail' END;
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+    WHERE a.attrelid=tbl AND a.attname=expected AND a.attgenerated='s' AND a.atttypid='text'::regtype
+    AND position(CASE WHEN expected='name_fold' THEN 'customer_name_fold' ELSE '"right"' END
+      IN pg_get_expr(d.adbin,d.adrelid))>0)
+  THEN RAISE EXCEPTION 'stored search projection differs'; END IF;
+  IF has_column_privilege('spa_app',tbl,expected,'UPDATE') THEN RAISE EXCEPTION 'generated search column is writable'; END IF;
+ END LOOP;
+ IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid='pg_catalog.right(text,integer)'::regprocedure AND provolatile='i')
+ THEN RAISE EXCEPTION 'phone tail function must be immutable'; END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='customer_identities'::regclass AND attname='kind' AND atttypid='text'::regtype)
+ THEN RAISE EXCEPTION 'phone kind must not require a mutable enum cast'; END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid='public.customers_merge_guard()'::regprocedure
+   AND prosrc ~ 'INTO parent[^;]+FOR SHARE' AND prosrc ~ 'INTO previous_target[^;]+FOR SHARE')
+ THEN RAISE EXCEPTION 'merge guard must lock both target reads FOR SHARE'; END IF;
+ IF (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid='customers'::regclass
+   AND conname='customers_custom_fields_size') NOT LIKE '%octet_length((custom_fields)::text)%16384%'
+ THEN RAISE EXCEPTION 'custom field size must measure serialized UTF-8 bytes'; END IF;
  IF customer_name_fold('Nguyễn Thị Hồng') IS DISTINCT FROM 'nguyen thi hong'
  OR customer_name_fold('ĐẶNG Văn Đức') IS DISTINCT FROM 'dang van duc'
  OR customer_name_fold(normalize('Hồng', NFD)) IS DISTINCT FROM 'hong'
@@ -172,25 +193,28 @@ BEGIN
   UPDATE customers SET source='import' WHERE id=x;
   RAISE EXCEPTION 'expected 23514';
  EXCEPTION WHEN sqlstate '23514' THEN NULL; END;
+ BEGIN
+  UPDATE customers SET custom_fields=jsonb_build_object('k',repeat('é',8192)) WHERE id=x;
+  RAISE EXCEPTION 'expected 23514 for serialized bytes';
+ EXCEPTION WHEN sqlstate '23514' THEN NULL; END;
  UPDATE customers SET full_name='Nguyễn Thị Hồng' WHERE id=k;
- -- Disabling sequential scans does not force a particular tenant-leading index.
- -- Keep the exact index definition assertion above; test search results under FORCE RLS here.
+ IF (SELECT name_fold FROM customers WHERE id=k) IS DISTINCT FROM 'nguyen thi hong'
+ THEN RAISE EXCEPTION 'stored name fold differs'; END IF;
  UPDATE customers SET display_name='Nguyễn Văn Tám',full_name='Lê Văn Tám' WHERE id=m;
  UPDATE customers SET full_name='XNguyễn Văn Tám' WHERE id=x;
  SELECT count(*), min(id::text) INTO n, got FROM customers
  WHERE tenant_id=a AND merged_into_id IS NULL
- AND customer_name_fold(COALESCE(full_name,display_name)) LIKE 'nguyen%';
+ AND name_fold ~>=~ 'nguyen' AND name_fold ~<~ 'nguyeo';
  IF n<>1 OR got IS DISTINCT FROM k::text THEN RAISE EXCEPTION 'prefix search result differs'; END IF;
  -- Display names remain searchable when full_name is absent.
  UPDATE customers SET display_name='Nguyễn Văn An' WHERE id=child;
  IF NOT EXISTS (SELECT 1 FROM customers WHERE tenant_id=a AND id=child AND merged_into_id IS NULL
-   AND customer_name_fold(COALESCE(full_name,display_name)) LIKE 'nguyen%')
+   AND name_fold ~>=~ 'nguyen' AND name_fold ~<~ 'nguyeo')
  THEN RAISE EXCEPTION 'display name prefix fallback differs'; END IF;
  -- Word-anywhere search is a tenant-scoped filter: array @> cannot be a GIN qual under RLS.
  SELECT count(*), min(id::text) INTO n, got FROM customers
  WHERE tenant_id=a AND merged_into_id IS NULL
- AND (customer_name_fold(COALESCE(full_name,display_name)) LIKE '% hong%'
-   OR customer_name_fold(COALESCE(full_name,display_name)) LIKE 'hong%');
+ AND (name_fold LIKE '% hong%' OR name_fold LIKE 'hong%');
  IF n<>1 OR got IS DISTINCT FROM k::text THEN RAISE EXCEPTION 'word search result differs'; END IF;
  UPDATE customers SET merged_into_id=m,merged_at=now() WHERE id=child;
  UPDATE customers SET merged_into_id=k,merged_at=now() WHERE id=m;
@@ -222,6 +246,9 @@ BEGIN
  UPDATE customers SET display_name=display_name WHERE id=m;
  INSERT INTO customer_identities (id,tenant_id,customer_id,kind,channel_account_id,value) VALUES (gen_random_uuid(),a,m,'zalo_uid',ca,'same'),(gen_random_uuid(),a,x,'zalo_uid',ca,'other');
  INSERT INTO customer_identities (id,tenant_id,customer_id,kind,value,value_bidx) VALUES (gen_random_uuid(),a,m,'phone','+84900000001',decode(repeat('aa',32),'hex'));
+ IF NOT EXISTS (SELECT 1 FROM customer_identities WHERE customer_id=m AND kind='phone' AND phone_tail='0001')
+ OR EXISTS (SELECT 1 FROM customer_identities WHERE kind='zalo_uid' AND phone_tail IS NOT NULL)
+ THEN RAISE EXCEPTION 'stored phone tail differs'; END IF;
  INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
  VALUES (cv,a,ca,ba,'user','m',m,now(),now()),(xv,a,ca,ba,'user','x',x,now(),now()),(grp,a,ca,ba,'group','g',NULL,now(),now());
  -- A late inbound thread must remain persistable for a merged customer (invariant 4).

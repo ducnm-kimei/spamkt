@@ -1495,6 +1495,7 @@ export const MESSAGE_DIRECTIONS = ['inbound', 'outbound'] as const;
 // S3-02a, migration 0042: customer_assignees INSERT/DELETE, never UPDATE;
 // conversations SLA columns UPDATE. Both event tables are append-only with
 // column INSERT grants and server-stamped created_at: write them using explicit raw SQL.
+// name_fold/phone_tail are STORED generated search projections, with no column UPDATE grant.
 // S3-03a, migration 0044: profile/merge/version column UPDATEs; identities UPDATE
 // customer_id/display_name/updated_at and DELETE only phone (delete_guard).
 // Set merged_into_id first, then move identities/conversations (customer_follows_merge),
@@ -1518,6 +1519,9 @@ export const customers = pgTable(
     mergedIntoId: uuid('merged_into_id'),
     mergedAt: timestamp('merged_at', { withTimezone: true }),
     version: integer('version').notNull().default(1),
+    nameFold: text('name_fold').generatedAlwaysAs(
+      sql`public.customer_name_fold(COALESCE(full_name, display_name))`,
+    ),
   },
   (t) => [
     unique('customers_tenant_id_id_key').on(t.tenantId, t.id),
@@ -1535,7 +1539,7 @@ export const customers = pgTable(
     check('customers_tier', sql`${t.tier} IN (${inList(CUSTOMER_TIERS)})`),
     check('customers_stage', sql`${t.stage} IN (${inList(CUSTOMER_STAGES)})`),
     check('customers_custom_fields_object', sql`jsonb_typeof(${t.customFields}) = 'object'`),
-    check('customers_custom_fields_size', sql`pg_column_size(${t.customFields}) <= 16384`),
+    check('customers_custom_fields_size', sql`octet_length(${t.customFields}::text) <= 16384`),
     check('customers_not_merged_into_self', sql`${t.mergedIntoId} <> ${t.id}`),
     check('customers_merged_pair', sql`(${t.mergedIntoId} IS NULL) = (${t.mergedAt} IS NULL)`),
     check('customers_version_positive', sql`${t.version} >= 1`),
@@ -1551,13 +1555,14 @@ export const customers = pgTable(
       .on(t.tenantId, t.primaryBranchId, t.createdAt.desc(), t.id.desc())
       .where(sql`${t.mergedIntoId} IS NULL`),
     index('customers_name_idx')
-      .on(
-        t.tenantId,
-        sql`public.customer_name_fold(COALESCE(${t.fullName}, ${t.displayName})) text_pattern_ops`,
-      )
+      .on(t.tenantId, t.nameFold.op('text_pattern_ops'))
       .where(sql`${t.mergedIntoId} IS NULL`),
-    index('customers_tier_idx').on(t.tenantId, t.tier),
-    index('customers_stage_idx').on(t.tenantId, t.stage),
+    index('customers_tier_idx')
+      .on(t.tenantId, t.tier)
+      .where(sql`${t.mergedIntoId} IS NULL`),
+    index('customers_stage_idx')
+      .on(t.tenantId, t.stage)
+      .where(sql`${t.mergedIntoId} IS NULL`),
     index('customers_merged_into_idx')
       .on(t.tenantId, t.mergedIntoId)
       .where(sql`${t.mergedIntoId} IS NOT NULL`),
@@ -1577,6 +1582,9 @@ export const customerIdentities = pgTable(
     valueBidx: bytea('value_bidx'),
     displayName: text('display_name'),
     ...timestamps(),
+    phoneTail: text('phone_tail').generatedAlwaysAs(
+      sql`CASE WHEN kind = 'phone' THEN right(value, 4) END`,
+    ),
   },
   (t) => [
     unique('customer_identities_tenant_id_id_key').on(t.tenantId, t.id),
@@ -1620,8 +1628,8 @@ export const customerIdentities = pgTable(
       .where(sql`${t.kind} = 'phone'`),
     index('customer_identities_customer_idx').on(t.tenantId, t.customerId),
     index('customer_identities_phone_tail_idx')
-      .on(t.tenantId, sql`right(${t.value}, 4)`)
-      .where(sql`${t.kind} = 'phone'`),
+      .on(t.tenantId, t.phoneTail)
+      .where(sql`${t.phoneTail} IS NOT NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();

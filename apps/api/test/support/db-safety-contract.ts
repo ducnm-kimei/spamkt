@@ -193,7 +193,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     // S2-04, migration 0033: tenant-scoped customer and conversation data.
     'public.customers': {
       table: ['SELECT', 'INSERT'],
-      // S3-03a, migration 0044: profile, merge and optimistic-lock columns; never source.
+      // S3-03a, migration 0044: profile, merge and optimistic-lock columns; never source or generated name_fold.
       columns: {
         UPDATE: [
           'address',
@@ -212,7 +212,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
-    // DELETE only phone rows (delete_guard); customer_id only follows merged_into_id (customer_follows_merge).
+    // Generated phone_tail has no UPDATE grant. DELETE only phone rows (delete_guard);
+    // customer_id only follows merged_into_id (customer_follows_merge).
     'public.customer_identities': {
       table: ['SELECT', 'INSERT', 'DELETE'],
       columns: { UPDATE: ['customer_id', 'display_name', 'updated_at'] },
