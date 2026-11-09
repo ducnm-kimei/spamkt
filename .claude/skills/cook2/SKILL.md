@@ -152,7 +152,7 @@ Sau khi mở: `scripts/cook2-progress.sh pr <target> <PR> opened`, `step=pr_open
 ### 6.5 Review độc lập (Claude)
 
 `step=reviewing`. Mức rủi ro: `pr_risk.py` (helper đã gắn nhãn; `cook-merge-check.sh` chấm lại).
-1. R1 trở lên: agent mới chạy skill `code-review` mức `medium` (R1) hoặc `high` (R2, R3) trên PR, model theo bảng §6.1. Agent chỉ nhận số PR, `CLAUDE.md` và skill dự án liên quan: **không** `plan.md`, **không** log Codex. **Không dùng Codex để review.** R0: chỉ đọc diff.
+1. R1 trở lên: agent mới chạy skill `code-review` mức `medium` (R1) hoặc `high` (R2, R3) trên PR, model theo bảng §6.1. **Chọn loại agent theo vùng chạm** (đã nạp sẵn skill và Gotchas): `zalo-reviewer` khi diff chạm `apps/zalo-gateway`, module `chat`/`channel`/`campaign`, hàng đợi gửi; `tenant-reviewer` khi chạm DB/migration/RLS/quyền/API/realtime/push/dữ liệu nhạy cảm; chạm cả hai thì chỉ `zalo-reviewer` (đã nạp cả `tenant-data`), để không có hai bộ luồng nhận xét trùng nhau; còn lại (web thuần, công cụ) dùng agent chung. Prompt chỉ gồm số PR và mức review. Agent chỉ nhận số PR, `CLAUDE.md` và skill dự án liên quan: **không** `plan.md`, **không** log Codex. **Không dùng Codex để review.** R0: chỉ đọc diff.
 2. R2 trở lên: thêm **một agent Claude mới** đánh giá rủi ro, chỉ có diff và quy tắc, trả JSON theo `docs/plan/workflow/risk-assessment.schema.json`.
 3. Bạn **đối chiếu kế hoạch với kết quả**: từng tiêu chí xong đạt/không, phần ngoài phạm vi, lệch hướng đã chọn. Ghi vào `metrics.md`.
 
