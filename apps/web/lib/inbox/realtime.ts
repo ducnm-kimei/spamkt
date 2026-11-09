@@ -128,6 +128,38 @@ export function useInboxRealtime(openConversationId: string | null): void {
     if (!found) reloadLists();
   });
 
+  // S3-06c: an assignee change moves threads between tabs ("Của tôi", the queue): reload.
+  useRealtimeEvent(REALTIME_EVENTS.conversationAssigneesChanged, ({ conversationId: id }) => {
+    reloadLists();
+    schedule('counts', () => client.invalidateQueries({ queryKey: INBOX_KEYS.counts }));
+    if (id === open.current) {
+      schedule(`conversation:${id}`, () =>
+        client.invalidateQueries({ queryKey: INBOX_KEYS.conversation(id) }),
+      );
+    }
+  });
+
+  // Out of this user's scope now: forget its row, detail and messages, then reload.
+  useRealtimeEvent(REALTIME_EVENTS.conversationAccessRevoked, ({ conversationId: id }) => {
+    for (const key of listKeys(client)) {
+      client.setQueryData<ListData>(
+        key,
+        (old) =>
+          old && {
+            ...old,
+            pages: old.pages.map((page) => ({
+              ...page,
+              items: page.items.filter((row) => row.id !== id),
+            })),
+          },
+      );
+    }
+    client.removeQueries({ queryKey: INBOX_KEYS.conversation(id), exact: true });
+    client.removeQueries({ queryKey: INBOX_KEYS.messages(id), exact: true });
+    reloadLists();
+    schedule('counts', () => client.invalidateQueries({ queryKey: INBOX_KEYS.counts }));
+  });
+
   // The first connect after mount brings nothing new (the screen has just loaded through the
   // API); every later one, and `realtime.resync`, may follow lost events. Mounted while already
   // connected, there is no such first connect: every sync counts.

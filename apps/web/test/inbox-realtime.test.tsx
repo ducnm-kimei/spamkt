@@ -566,6 +566,75 @@ describe('Inbox realtime: reloads without refetching whole lists', () => {
   });
 });
 
+describe('Inbox realtime: assignee changes (S3-06c)', () => {
+  it('conversation.assignees_changed reloads the lists, the counts and the open detail', async () => {
+    server.list = [conv(A, 'Chị Thu Hà'), conv(B, 'Anh Minh', { lastMessageAt: at(40) })];
+    server.messages = [msg(41)];
+    nav.go(`/hop-chat/${A}?tab=all`);
+    const calls = mockApi(routes);
+    renderInbox();
+    await messageLog();
+    await settle(100);
+    const before = {
+      list: listCalls(calls).length,
+      counts: countCalls(calls).length,
+      detail: detailReads(calls, A).length,
+    };
+
+    act(() => rt.emit('conversation.assignees_changed', { conversationId: A }));
+    await waitFor(() =>
+      expect({
+        list: listCalls(calls).length,
+        counts: countCalls(calls).length,
+        detail: detailReads(calls, A).length,
+      }).toEqual({ list: before.list + 1, counts: before.counts + 1, detail: before.detail + 1 }),
+    );
+    expect(cursorOf(listCalls(calls).at(-1))).toBeNull();
+    // Another conversation's change reloads the lists, never the open one's detail.
+    act(() => rt.emit('conversation.assignees_changed', { conversationId: B }));
+    await waitFor(() => expect(listCalls(calls)).toHaveLength(before.list + 2));
+    await settle();
+    expect(detailReads(calls, A)).toHaveLength(before.detail + 1);
+    expect(detailReads(calls, B)).toHaveLength(0);
+  });
+
+  it('conversation.access_revoked drops the row, the detail and the messages from the cache', async () => {
+    server.list = [conv(A, 'Chị Thu Hà'), conv(B, 'Anh Minh', { lastMessageAt: at(40) })];
+    server.messages = [msg(41)];
+    nav.go(`/hop-chat/${B}?tab=all`);
+    const calls = mockApi(routes);
+    const { client } = renderInbox();
+    await messageLog();
+    expect(rowIds()).toEqual([A, B]);
+    act(() => {
+      client.setQueryData(['inbox', 'conversation', A], detailOf(A));
+      client.setQueryData(['inbox', 'messages', A], {
+        pages: [{ items: [msg(41)], nextCursor: null }],
+        pageParams: [undefined],
+      });
+    });
+    await settle(100);
+    const before = { list: listCalls(calls).length, counts: countCalls(calls).length };
+
+    server.list = [conv(B, 'Anh Minh', { lastMessageAt: at(40) })];
+    act(() => rt.emit('conversation.access_revoked', { conversationId: A }));
+    await waitFor(() => expect(rowIds()).toEqual([B]));
+    expect(client.getQueryData(['inbox', 'conversation', A])).toBeUndefined();
+    expect(client.getQueryData(['inbox', 'messages', A])).toBeUndefined();
+    await waitFor(() =>
+      expect({ list: listCalls(calls).length, counts: countCalls(calls).length }).toEqual({
+        list: before.list + 1,
+        counts: before.counts + 1,
+      }),
+    );
+    await settle();
+    const cached = client.getQueryData<Cached>(LIST_KEY);
+    expect(cached?.pages.flatMap((p) => p.items).map((r) => r.id)).toEqual([B]);
+    expect(detailReads(calls, A)).toHaveLength(0);
+    expect(pageReads(calls, A)).toHaveLength(0);
+  });
+});
+
 describe('Inbox realtime: catch-up after a reconnect', () => {
   it('skips the first connect, then resets lists to one page and replaces a non-overlapping head', async () => {
     rt.connected = false; // mounted before the socket's first connect

@@ -618,6 +618,107 @@ describe('write scope beyond the conversation', () => {
   });
 });
 
+// S3-06c (US-INB-10; erd.md notifications; brainstorm §3 item 10): a manual assignment notifies the
+// assignee in the same transaction; never the actor, an automatic assignment, a removal or a 200.
+describe('notifications of kind assigned', () => {
+  type Note = Record<string, unknown>;
+  async function notesOf(customerId: string): Promise<Note[]> {
+    return withTenant(ta, async (tx) => {
+      const { rows } = await tx.execute<Note>(sql`SELECT * FROM notifications
+        WHERE ref_id = ${customerId} ORDER BY created_at, id`);
+      return rows;
+    });
+  }
+  async function assignedEventId(customerId: string, userId: string) {
+    return withTenant(ta, async (tx) => {
+      const { rows } = await tx.execute<{ id: string }>(sql`SELECT id FROM customer_assignee_events
+        WHERE customer_id = ${customerId} AND user_id = ${userId} AND action = 'assigned'`);
+      expect(rows).toHaveLength(1);
+      return rows[0]!.id;
+    });
+  }
+
+  it('POST notifies the assignee once: ids and codes only; a repeat (200) adds nothing', async () => {
+    const conv = await qB();
+    expect((await add(conv.id, u.mgrB, { userId: u.saleB2.userId, kind: 'sale' })).status).toBe(
+      201,
+    );
+    const notes = await notesOf(conv.customerId);
+    expect(notes).toHaveLength(1);
+    const [note] = notes;
+    expect(Object.keys(note!).sort()).toEqual(
+      [
+        'id',
+        'tenant_id',
+        'user_id',
+        'kind',
+        'conversation_id',
+        'ref_id',
+        'dedupe_key',
+        'read_at',
+        'created_at',
+        'updated_at',
+      ].sort(),
+    );
+    expect(note).toMatchObject({
+      tenant_id: ta,
+      user_id: u.saleB2.userId,
+      kind: 'assigned',
+      conversation_id: conv.id,
+      ref_id: conv.customerId,
+      read_at: null,
+      dedupe_key: `assigned:${await assignedEventId(conv.customerId, u.saleB2.userId)}`,
+    });
+    const raw = JSON.stringify(notes);
+    for (const name of [...Object.values(names), CUSTOMER_NAME]) expect(raw).not.toContain(name);
+    expect((await add(conv.id, u.mgrB, { userId: u.saleB2.userId, kind: 'sale' })).status).toBe(
+      200,
+    );
+    expect(await notesOf(conv.customerId)).toEqual(notes);
+  });
+
+  it('a manager assigning themselves is not notified', async () => {
+    const conv = await qB();
+    expect((await add(conv.id, u.mgrB, { userId: u.mgrB.userId, kind: 'sale' })).status).toBe(201);
+    expect(await notesOf(conv.customerId)).toEqual([]);
+  });
+
+  it('an upper-case id of the actor still counts as self-assignment (no notification)', async () => {
+    const conv = await qB();
+    const res = await add(conv.id, u.mgrB, { userId: u.mgrB.userId.toUpperCase(), kind: 'sale' });
+    expect(res.status).toBe(201);
+    expect(await notesOf(conv.customerId)).toEqual([]);
+  });
+
+  it('transfer notifies the new assignee only; DELETE notifies nobody', async () => {
+    const aB = await assignedB(['saleB1']);
+    const moved = await transfer(aB.id, u.mgrB, u.saleB1.userId, { toUserId: u.saleB2.userId });
+    expect(moved.status).toBe(200);
+    const notes = await notesOf(aB.customerId);
+    expect(notes.map((n) => [n.user_id, n.kind, n.conversation_id])).toEqual([
+      [u.saleB2.userId, 'assigned', aB.id],
+    ]);
+    expect(notes[0]!.dedupe_key).toBe(
+      `assigned:${await assignedEventId(aB.customerId, u.saleB2.userId)}`,
+    );
+    expect((await remove(aB.id, u.mgrB, u.saleB2.userId)).status).toBe(204);
+    expect(await notesOf(aB.customerId)).toEqual(notes);
+  });
+
+  it('the automatic assignment of a first reply notifies nobody', async () => {
+    const conv = await qB();
+    const reply = await call('POST', `/conversations/${conv.id}/messages`, u.saleB1, {
+      externalMessageId: uuidv7(),
+      text: 'Da em chao chi',
+    });
+    expect(reply.status).toBe(202);
+    expect((await rowsOf(conv.customerId)).assignees).toEqual([
+      { userId: u.saleB1.userId, kind: 'sale', assignedBy: null },
+    ]);
+    expect(await notesOf(conv.customerId)).toEqual([]);
+  });
+});
+
 describe('leaks', () => {
   it('no phone or email in a response; no name or phone in audit, outbox or the API log', async () => {
     const aB = await assignedB(['saleB1']);

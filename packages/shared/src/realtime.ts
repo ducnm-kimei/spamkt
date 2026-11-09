@@ -20,6 +20,8 @@ export const REALTIME_EVENTS = {
   conversationUpdated: 'conversation.updated',
   channelHealthChanged: 'channel.health_changed',
   channelStatusChanged: 'channel.status_changed',
+  conversationAssigneesChanged: 'conversation.assignees_changed',
+  conversationAccessRevoked: 'conversation.access_revoked',
   resync: 'realtime.resync',
 } as const;
 export type RealtimeEventName = (typeof REALTIME_EVENTS)[keyof typeof REALTIME_EVENTS];
@@ -50,6 +52,13 @@ export const realtimeConversationUpdatedSchema = z.strictObject({
   status: conversationStatusSchema,
   lastMessageAt: instant,
 });
+/** S3-06c: the customer's assignees changed; to who sees the conversation now (reload it). */
+export const realtimeConversationAssigneesChangedSchema = z.strictObject({
+  conversationId: z.uuid(),
+});
+/** S3-06c: to who no longer sees the conversation but did before the assignee change (a removed
+ * assignee, or a Sale of the queue it left): drop it. Never who was assigned or by whom. */
+export const realtimeConversationAccessRevokedSchema = z.strictObject({ conversationId: z.uuid() });
 /** To users with channel.view on the account (GET /channel-accounts/health): its item's fields. */
 export const realtimeChannelHealthChangedSchema = z.strictObject({
   channelAccountId: z.uuid(),
@@ -81,5 +90,7 @@ export interface RealtimeServerEvents {
   'conversation.updated': z.infer<typeof realtimeConversationUpdatedSchema>;
   'channel.health_changed': z.infer<typeof realtimeChannelHealthChangedSchema>;
   'channel.status_changed': z.infer<typeof realtimeChannelStatusChangedSchema>;
+  'conversation.assignees_changed': z.infer<typeof realtimeConversationAssigneesChangedSchema>;
+  'conversation.access_revoked': z.infer<typeof realtimeConversationAccessRevokedSchema>;
   'realtime.resync': z.infer<typeof realtimeResyncSchema>;
 }
