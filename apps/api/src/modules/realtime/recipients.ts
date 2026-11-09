@@ -11,7 +11,12 @@ import { type Tx, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { WARN_INTERVAL_MS } from '../../platform/tenant/host.js';
 import { LIVE_SESSION_IDS_MAX, liveSessionIds } from '../auth/sessions.repository.js';
-import { conversationAccessOf, findConversationInScope } from '../chat/conversation-scope.js';
+import {
+  conversationAccessOf,
+  findConversationInScope,
+  queueCovers,
+  queueReachOf,
+} from '../chat/conversation-scope.js';
 import type { PermissionsService } from '../rbac/permissions.service.js';
 
 export const REALTIME_MAX_CANDIDATES = 500;
@@ -107,4 +112,23 @@ export const conversationVisible =
       if (refused(error, 404)) return false;
       throw error;
     }
+  };
+
+/** What an assignee change did to the customer's threads (customer.assignees_changed). */
+export interface AssigneeLoss {
+  readonly removedUserIds: readonly string[];
+  readonly queueBefore: boolean;
+  readonly queueAfter: boolean;
+}
+
+/** S3-06c (brainstorm §3 item 11): who saw the conversation before an assignee change and no
+ * longer does: not visible now, and a removed assignee or, when the thread left the queue, a user
+ * whose queue reach (queueReachOf) covers its branch. Nobody else learns of the id. */
+export const lostConversation =
+  (conversationId: string, branchId: string, change: AssigneeLoss): Visible =>
+  async (tx, userId, effective) => {
+    const removed = change.removedUserIds.includes(userId);
+    const leftQueue = change.queueBefore && !change.queueAfter;
+    if (!removed && !(leftQueue && queueCovers(queueReachOf(effective), branchId))) return false;
+    return !(await conversationVisible(conversationId)(tx, userId, effective));
   };

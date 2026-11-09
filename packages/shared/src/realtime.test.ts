@@ -15,6 +15,8 @@ import {
   REALTIME_TRANSPORTS,
   realtimeChannelHealthChangedSchema,
   realtimeChannelStatusChangedSchema,
+  realtimeConversationAccessRevokedSchema,
+  realtimeConversationAssigneesChangedSchema,
   realtimeConversationUpdatedSchema,
   realtimeMessageReceivedSchema,
   realtimeMessageStatusChangedSchema,
@@ -41,6 +43,7 @@ const health = {
   statusChangedAt: at,
 };
 const availability = { channelAccountId: id, status: 'ok' };
+const conversationOnly = { conversationId: id };
 const LEAKS = ['text', 'phone', 'name', 'displayName', 'customerId', 'threadId', 'zaloUid'];
 // S2-15c: never more than the API item of /channel-accounts/health or /status gives.
 const CHANNEL_LEAKS = [
@@ -59,6 +62,9 @@ const cases: [string, z.ZodType, Record<string, unknown>][] = [
   ['conversation.updated', realtimeConversationUpdatedSchema, updated],
   ['channel.health_changed', realtimeChannelHealthChangedSchema, health],
   ['channel.status_changed', realtimeChannelStatusChangedSchema, availability],
+  // S3-06c: only the id, never who was assigned or removed.
+  ['conversation.assignees_changed', realtimeConversationAssigneesChangedSchema, conversationOnly],
+  ['conversation.access_revoked', realtimeConversationAccessRevokedSchema, conversationOnly],
 ];
 
 describe('realtime contract', () => {
@@ -72,6 +78,8 @@ describe('realtime contract', () => {
       conversationUpdated: 'conversation.updated',
       channelHealthChanged: 'channel.health_changed',
       channelStatusChanged: 'channel.status_changed',
+      conversationAssigneesChanged: 'conversation.assignees_changed',
+      conversationAccessRevoked: 'conversation.access_revoked',
       resync: 'realtime.resync',
     });
     expect(REALTIME_HANDSHAKE_CODES).toEqual([
@@ -160,6 +168,18 @@ describe('realtime contract', () => {
     }
     for (const status of CHANNEL_AVAILABILITIES) {
       expect(realtimeChannelStatusChangedSchema.parse({ ...availability, status })).toBeTruthy();
+    }
+  });
+
+  it('assignee events carry the conversation id alone: no user, kind, customer or flag', () => {
+    for (const schema of [
+      realtimeConversationAssigneesChangedSchema,
+      realtimeConversationAccessRevokedSchema,
+    ]) {
+      for (const key of ['userId', 'addedUserIds', 'removedUserIds', 'kind', 'queueAfter']) {
+        expect(schema.safeParse({ ...conversationOnly, [key]: [] }).success, key).toBe(false);
+      }
+      expect(schema.safeParse({}).success).toBe(false);
     }
   });
 

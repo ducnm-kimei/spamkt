@@ -10,6 +10,7 @@
 // arrive in order). The sweep is effectively off (sweepMs 3 600 000).
 import {
   REALTIME_EVENTS,
+  realtimeConversationAssigneesChangedSchema,
   realtimeConversationUpdatedSchema,
   realtimeMessageReceivedSchema,
   realtimeMessageStatusChangedSchema,
@@ -28,6 +29,7 @@ import { createChannelAccount } from '../../src/modules/channel/channel-account.
 import {
   CHAT_EVENT_VERSION,
   CONVERSATION_UPDATED_EVENT,
+  CUSTOMER_ASSIGNEES_CHANGED_EVENT,
   conversationUpdatedEventSchema,
   MESSAGE_RECEIVED_EVENT,
   MESSAGE_STATUS_CHANGED_EVENT,
@@ -83,6 +85,8 @@ let g1: Conv; // q1, group thread
 let sentinelA: Conv; // barriers only
 let cB: Conv; // tenant B
 let sentinelB: Conv;
+let accA1 = ''; // tenant A, q1
+let accA3 = ''; // tenant A, q3
 
 // ---- sockets ----------------------------------------------------------------------------------
 type Got = { event: string; payload: Record<string, unknown> };
@@ -259,6 +263,7 @@ beforeAll(async () => {
     await account(a, a.q3, ownerId),
     await account(b, b.q1, ownerB.userId),
   ];
+  [accA1, accA3] = [a1, a3];
   c1 = await conversation(a, a.q1, a1, { name: NAME, phone: PHONE, text: TEXT });
   c2 = await conversation(a, a.q1, a1);
   c3 = await conversation(a, a.q3, a3);
@@ -516,6 +521,166 @@ describe('delivery', () => {
     for (const h of [one, two]) {
       const raw = h.logs();
       for (const value of [...published, NAME, PHONE, TEXT]) expect(raw).not.toContain(value);
+    }
+  });
+});
+
+// S3-06c: customer.assignees_changed fans out per 1-1 conversation of the customer, to two
+// audiences: who sees it NOW (conversation.assignees_changed) and who no longer does but saw it
+// before, as a removed assignee or through the queue it left (conversation.access_revoked).
+describe('customer.assignees_changed', () => {
+  const CHANGED = 'conversation.assignees_changed';
+  const REVOKED = 'conversation.access_revoked';
+  let saleB1: SignedIn; // Sale of q1 (chat.queue q1, chat.view assigned)
+  let saleB2: SignedIn; // another Sale of q1
+  let manager: SignedIn; // Manager of q1 (chat.view branch)
+  let technician: SignedIn; // Technician of q1 (chat.view assigned, no queue)
+  let saleQ3: SignedIn; // Sale of q3: another branch's queue
+  beforeAll(async () => {
+    const actor = (key: string) => world.actors.find((x) => x.key === key)!.userId;
+    saleB1 = await staff(a, 'sale', 'q1');
+    saleB2 = await staff(a, 'sale', 'q1');
+    manager = await openSession(a.tenantId, actor('manager'));
+    technician = await openSession(a.tenantId, actor('technician'));
+    saleQ3 = await openSession(a.tenantId, actor('sale'));
+  });
+  /** Assignee rows as the schema owner (fixture): the state AFTER the change. */
+  const setAssignees = (customerId: string, rows: [SignedIn, string][]) =>
+    asOwnerTenant(a.tenantId, async (client) => {
+      await client.query(
+        'DELETE FROM customer_assignees WHERE tenant_id = $1 AND customer_id = $2',
+        [a.tenantId, customerId],
+      );
+      for (const [who, kind] of rows) {
+        await client.query(
+          'INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES ($1, $2, $3, $4)',
+          [a.tenantId, customerId, who.userId, kind],
+        );
+      }
+    });
+  const changeData = (conv: Conv, over: Record<string, unknown>) => ({
+    customerId: conv.customerId,
+    conversationId: conv.id,
+    addedUserIds: [],
+    removedUserIds: [],
+    queueBefore: false,
+    queueAfter: false,
+    ...over,
+  });
+  async function sockets() {
+    return {
+      b1: await connect(one, a, saleB1),
+      b2: await connect(two, a, saleB2),
+      mgr: await connect(one, a, manager),
+      tech: await connect(two, a, technician),
+      q3: await connect(one, a, saleQ3),
+    };
+  }
+  const counts = (conn: Conn, id: string) =>
+    `${copies(conn, CHANGED, id).length}/${copies(conn, REVOKED, id).length}`;
+
+  it('first reply into the queue: viewers get changed, the other Sales of the queue revoked', async () => {
+    const q = await conversation(a, a.q1, accA1);
+    await setAssignees(q.customerId!, [[saleB1, 'sale']]);
+    const s = await sockets();
+    reset();
+    const data = changeData(q, { addedUserIds: [saleB1.userId], queueBefore: true });
+    await publish(a.tenantId, CUSTOMER_ASSIGNEES_CHANGED_EVENT, data);
+    await settle();
+    expect({
+      b1: counts(s.b1, q.id),
+      mgr: counts(s.mgr, q.id),
+      b2: counts(s.b2, q.id),
+      tech: counts(s.tech, q.id),
+      q3: counts(s.q3, q.id),
+      ownerA: counts(sentinels[0]!.conn, q.id),
+      ownerB: counts(sentinels[1]!.conn, q.id),
+    }).toEqual({
+      b1: '1/0',
+      mgr: '1/0',
+      b2: '0/1',
+      tech: '0/0',
+      q3: '0/0',
+      ownerA: '1/0',
+      ownerB: '0/0',
+    });
+    // Changed = exactly what the API answers each of them now.
+    for (const [who, conn] of [
+      [saleB1, s.b1],
+      [saleB2, s.b2],
+      [manager, s.mgr],
+      [technician, s.tech],
+      [saleQ3, s.q3],
+    ] as const) {
+      expect(copies(conn, CHANGED, q.id).length).toBe((await visibleByApi(a, who, q.id)) ? 1 : 0);
+    }
+  });
+
+  it('removing the last Sale: the removed one without queue reach is revoked, the queue gets changed', async () => {
+    const q = await conversation(a, a.q1, accA1);
+    await setAssignees(q.customerId!, []);
+    const s = await sockets();
+    reset();
+    const data = changeData(q, { removedUserIds: [saleQ3.userId], queueAfter: true });
+    await publish(a.tenantId, CUSTOMER_ASSIGNEES_CHANGED_EVENT, data);
+    await settle();
+    expect({
+      q3: counts(s.q3, q.id),
+      b1: counts(s.b1, q.id),
+      b2: counts(s.b2, q.id),
+      mgr: counts(s.mgr, q.id),
+      tech: counts(s.tech, q.id),
+    }).toEqual({ q3: '0/1', b1: '1/0', b2: '1/0', mgr: '1/0', tech: '0/0' });
+  });
+
+  it('a removed assignee who still sees it (branch scope) gets changed, never revoked', async () => {
+    const q = await conversation(a, a.q1, accA1);
+    await setAssignees(q.customerId!, [[saleB1, 'sale']]);
+    const s = await sockets();
+    reset();
+    await publish(
+      a.tenantId,
+      CUSTOMER_ASSIGNEES_CHANGED_EVENT,
+      changeData(q, { removedUserIds: [manager.userId] }),
+    );
+    await settle();
+    expect({
+      mgr: counts(s.mgr, q.id),
+      b1: counts(s.b1, q.id),
+      b2: counts(s.b2, q.id), // neither removed nor did the thread leave the queue
+      q3: counts(s.q3, q.id),
+    }).toEqual({ mgr: '1/0', b1: '1/0', b2: '0/0', q3: '0/0' });
+  });
+
+  it('every 1-1 thread of the customer, payload { conversationId } only, a repeated eventId once', async () => {
+    const q = await conversation(a, a.q1, accA1, { name: NAME, phone: PHONE, text: TEXT });
+    const other = { id: uuidv7(), customerId: q.customerId, messageId: uuidv7() };
+    await withTenant(a.tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+          customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        VALUES (${other.id}, ${a.tenantId}, ${a.q3}, ${accA3}, ${q.customerId}, 'user',
+          ${`thr-${uuidv7()}`}, 'new', now(), now())`),
+    );
+    await setAssignees(q.customerId!, [[saleB1, 'sale']]);
+    const s = await sockets();
+    const owner = sentinels[0]!.conn;
+    reset();
+    const eventId = uuidv7();
+    const data = changeData(q, { addedUserIds: [saleB1.userId], queueBefore: true });
+    await publish(a.tenantId, CUSTOMER_ASSIGNEES_CHANGED_EVENT, data, { eventId });
+    await publish(a.tenantId, CUSTOMER_ASSIGNEES_CHANGED_EVENT, data, { eventId });
+    await settle();
+    expect([counts(owner, q.id), counts(owner, other.id)]).toEqual(['1/0', '1/0']);
+    expect([counts(s.b1, q.id), counts(s.b1, other.id)]).toEqual(['1/0', '1/0']); // assigned
+    expect([counts(s.mgr, q.id), counts(s.mgr, other.id)]).toEqual(['1/0', '0/0']); // q1 only
+    expect([counts(s.q3, q.id), counts(s.q3, other.id)]).toEqual(['0/0', '0/1']); // q3 queue left
+    for (const got of owner.got.filter((g) => g.event === CHANGED)) {
+      expect(Object.keys(got.payload)).toEqual(['conversationId']);
+      expect(realtimeConversationAssigneesChangedSchema.parse(got.payload)).toEqual(got.payload);
+    }
+    const raw = JSON.stringify([...owner.got, ...s.b1.got, ...s.q3.got]);
+    for (const secret of [NAME, PHONE, TEXT, q.customerId!, saleB1.userId]) {
+      expect(raw).not.toContain(secret);
     }
   });
 });

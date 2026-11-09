@@ -4,20 +4,28 @@
 // recomputed per event (recipients.ts); the payload picks named fields of the outbox data, parsed
 // by the strict client schema (no text, name, phone, Zalo id). At-least-once delivery: the last
 // REALTIME_SEEN_EVENTS ids are remembered; a tenant's events run one after the other.
+// S3-06c: customer.assignees_changed fans out per 1-1 conversation of the customer to two
+// audiences, both { conversationId } only: who sees it now (conversation.assignees_changed) and who
+// lost it (conversation.access_revoked, recipients.ts lostConversation).
 import { LOG } from '@spamkt/logger';
 import {
   REALTIME_EVENTS,
   type RealtimeEventName,
+  realtimeConversationAccessRevokedSchema as accessRevoked,
+  realtimeConversationAssigneesChangedSchema as assigneesChanged,
   realtimeConversationUpdatedSchema as conversationUpdated,
   realtimeMessageReceivedSchema as messageReceived,
   realtimeMessageStatusChangedSchema as messageStatusChanged,
 } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { EventSubscription } from '../../platform/outbox/subscriber.js';
 import {
   CHAT_EVENT_VERSION,
   CONVERSATION_UPDATED_EVENT,
+  CUSTOMER_ASSIGNEES_CHANGED_EVENT,
   conversationUpdatedEventSchema as updatedData,
+  customerAssigneesChangedEventSchema as assigneesData,
   MESSAGE_RECEIVED_EVENT,
   MESSAGE_STATUS_CHANGED_EVENT,
   messageReceivedEventSchema as receivedData,
@@ -27,6 +35,7 @@ import type { RealtimePayload, RealtimeServer } from './realtime.server.js';
 import {
   conversationVisible,
   liveRecipients,
+  lostConversation,
   type Plan,
   type RecipientDeps,
   type Visible,
@@ -97,6 +106,44 @@ function subscription<T extends { conversationId: string }>(
   return { type, version: CHAT_EVENT_VERSION, schema, handle };
 }
 
+/** At most this many 1-1 threads of one customer are told about an assignee change. */
+export const ASSIGNEE_FANOUT_THREADS = 50;
+
+/** customer.assignees_changed: the customer's 1-1 threads are read in the recipients' transaction
+ * (RLS of the channel's tenant), each with its two audiences. */
+function assigneesSubscription(fanOut: FanOut): EventSubscription {
+  const handle: EventSubscription['handle'] = async ({ eventId, tenantId, data }) => {
+    const change = assigneesData.parse(data); // before any read: a bad shape fails the handler
+    await fanOut(eventId, tenantId, async (tx) => {
+      const { rows } = await tx.execute<{ id: string; branchId: string }>(sql`SELECT id,
+          branch_id AS "branchId" FROM conversations
+        WHERE customer_id = ${change.customerId} AND thread_type = 'user'
+        ORDER BY id LIMIT ${ASSIGNEE_FANOUT_THREADS}`);
+      return rows.flatMap(({ id, branchId }) => {
+        const payload = { conversationId: id };
+        return [
+          {
+            visible: conversationVisible(id),
+            event: REALTIME_EVENTS.conversationAssigneesChanged,
+            payload: () => assigneesChanged.parse(payload),
+          },
+          {
+            visible: lostConversation(id, branchId, change),
+            event: REALTIME_EVENTS.conversationAccessRevoked,
+            payload: () => accessRevoked.parse(payload),
+          },
+        ];
+      });
+    });
+  };
+  return {
+    type: CUSTOMER_ASSIGNEES_CHANGED_EVENT,
+    version: CHAT_EVENT_VERSION,
+    schema: assigneesData,
+    handle,
+  };
+}
+
 export function createChatFanout(deps: FanoutDeps): { subscriptions: EventSubscription[] } {
   const fanOut = createFanout(deps);
   const ev = REALTIME_EVENTS;
@@ -128,6 +175,7 @@ export function createChatFanout(deps: FanoutDeps): { subscriptions: EventSubscr
           lastMessageAt: d.lastMessageAt,
         }),
       ),
+      assigneesSubscription(fanOut),
     ],
   };
 }

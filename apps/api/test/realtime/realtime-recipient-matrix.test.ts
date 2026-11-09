@@ -29,6 +29,7 @@ import {
   CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT,
   CHAT_EVENT_VERSION,
   CONVERSATION_UPDATED_EVENT,
+  CUSTOMER_ASSIGNEES_CHANGED_EVENT,
   MESSAGE_RECEIVED_EVENT,
   MESSAGE_STATUS_CHANGED_EVENT,
 } from '../../src/modules/chat/chat-events.js';
@@ -357,6 +358,51 @@ describe('realtime recipients = the model (chatReadable, reachesBranch, statusVi
     expect(want('technician', 'q1-tech')).toBe(1);
     expect(want('technician', 'q1-queue')).toBe(0);
     expect(want('ownerB', 'b-q1')).toBe(1);
+    expect(want('ownerB', 'q1-queue')).toBe(0);
+  }, 180_000);
+
+  // S3-06c: customer.assignees_changed reaches as conversation.assignees_changed exactly who reads
+  // the thread, never anyone else; with nobody removed and the queue unchanged, no access_revoked.
+  // A group has no customer: an event naming one (with an unknown customer) reaches nobody.
+  it('assignee changes: conversation.assignees_changed = chatReadable, no access_revoked', async () => {
+    const env = await connectAll(await stageReady());
+    const w = env.stage.cw;
+    reset(env);
+    for (const conv of w.convs) {
+      const tenantId = tenantOf(w, conv.tenant).tenantId;
+      await publish(tenantId, CUSTOMER_ASSIGNEES_CHANGED_EVENT, {
+        customerId: conv.customerId ?? uuidv7(),
+        conversationId: conv.id,
+        addedUserIds: [],
+        removedUserIds: [],
+        queueBefore: false,
+        queueAfter: false,
+      });
+    }
+    await settle(env);
+    const cells: Cell[] = [];
+    for (const conn of env.conns) {
+      for (const conv of w.convs) {
+        const readable =
+          conv.thread === 'user' &&
+          chatReadable(matrix, conn.who.tenant, conn.who, asSeenBy(conv, conn.who.key));
+        for (const [event, expected] of [
+          ['conversation.assignees_changed', readable ? 1 : 0],
+          ['conversation.access_revoked', 0],
+        ] as const) {
+          const actual = chatCopies(conn, event, conv.id);
+          cells.push({ event, who: conn.who.key, conv: conv.key, expected, actual });
+        }
+      }
+    }
+    ledger.push(...cells);
+    expect(deviations(cells)).toEqual([]);
+    expect(cells.some((c) => c.expected === 1)).toBe(true);
+    const want = (who: string, conv: string) =>
+      cells.find((c) => c.who === who && c.conv === conv)?.expected;
+    expect(want('saleQ1', 'q1-queue')).toBe(1);
+    expect(want('saleQ1', 'q1-other')).toBe(0);
+    expect(want('owner', 'q1-group')).toBe(0);
     expect(want('ownerB', 'q1-queue')).toBe(0);
   }, 180_000);
 

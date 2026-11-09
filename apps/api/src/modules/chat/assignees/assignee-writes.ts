@@ -12,6 +12,10 @@
 // S3-06b (US-INB-10; permissions.md §7.1 items 2b, 6; Q-36 default): managers (chat.assign) add,
 // remove and transfer (DELETE + INSERT, never UPDATE) through a 1-1 conversation: assignTarget
 // scopes and locks, changeAssignees writes; a 422/409 rolls the caller's transaction back.
+// S3-06c (brainstorm §3 item 10): a manual assignment notifies the assignee (notifications kind
+// `assigned`, ids only) in the same transaction, never the actor themselves; the automatic one,
+// a removal and a repeat (200) notify nobody. Not in the realtime consumer: every api instance
+// gets every event and would write it again.
 import { type Assignee, CHAT_ASSIGN_ERROR_CODES, scopeOf } from '@spamkt/shared';
 import { and, eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -52,16 +56,18 @@ export interface AssigneeChange {
   readonly queueAfter: boolean;
 }
 
-/** History row + audit of one assignee change (no outbox), in the caller's transaction. */
+/** History row + audit of one assignee change (no outbox), in the caller's transaction; returns
+ * the id of the history row. */
 async function recordAssigneeEvent(
   tx: Tx,
   audit: AuditWriter,
   change: Omit<AssigneeChange, 'queueBefore' | 'queueAfter'>,
-): Promise<void> {
+): Promise<string> {
   const { customerId, conversationId, userId, kind, action, source, actorUserId, mode } = change;
+  const eventId = uuidv7();
   await tx.execute(sql`INSERT INTO customer_assignee_events (id, tenant_id, customer_id, user_id,
       kind, action, source, actor_user_id, conversation_id)
-    VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${customerId}, ${userId},
+    VALUES (${eventId}, current_setting('app.tenant_id')::uuid, ${customerId}, ${userId},
       ${kind}, ${action}, ${source}, ${actorUserId}, ${conversationId})`);
   const fields = { userId, kind, mode, conversationId };
   const added = action === 'assigned';
@@ -71,6 +77,28 @@ async function recordAssigneeEvent(
     objectId: customerId,
     ...(added ? { after: fields } : { before: fields }),
   });
+  return eventId;
+}
+
+/** The `assigned` notification of a manual assignment (one per history row: dedupe_key), unless
+ * the assignee is the actor. Ids only: the reader resolves names through the API. */
+export async function notifyAssigned(
+  tx: Tx,
+  input: {
+    readonly targetUserId: string;
+    readonly actorUserId: string;
+    readonly conversationId: string;
+    readonly customerId: string;
+    readonly eventId: string;
+  },
+): Promise<void> {
+  const { targetUserId, actorUserId, conversationId, customerId, eventId } = input;
+  if (targetUserId === actorUserId) return;
+  await tx.execute(sql`INSERT INTO notifications (id, tenant_id, user_id, kind, conversation_id,
+      ref_id, dedupe_key)
+    VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${targetUserId}, 'assigned',
+      ${conversationId}, ${customerId}, ${`assigned:${eventId}`})
+    ON CONFLICT (tenant_id, user_id, dedupe_key) DO NOTHING`);
 }
 
 /** History row + audit + outbox of one assignee change, in the caller's transaction. */
@@ -266,7 +294,14 @@ export async function changeAssignees(
     if (rows[0]?.kind === kind && remove === undefined) return false;
     if (rows.length > 0) throw new AppException(409, ASSIGNEE_EXISTS);
     await insertEligible(tx, target, { userId: add.userId, kind, actorUserId });
-    await record(add.userId, kind, 'assigned');
+    const eventId = await record(add.userId, kind, 'assigned');
+    await notifyAssigned(tx, {
+      targetUserId: add.userId,
+      actorUserId,
+      conversationId,
+      customerId,
+      eventId,
+    });
   }
   await writeChatEvent(tx, CUSTOMER_ASSIGNEES_CHANGED_EVENT, {
     customerId,

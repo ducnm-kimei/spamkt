@@ -9,6 +9,8 @@ import {
   REALTIME_TRANSPORTS,
   realtimeChannelHealthChangedSchema,
   realtimeChannelStatusChangedSchema,
+  realtimeConversationAccessRevokedSchema,
+  realtimeConversationAssigneesChangedSchema,
   realtimeConversationUpdatedSchema,
   realtimeMessageReceivedSchema,
   realtimeMessageStatusChangedSchema,
@@ -45,6 +47,8 @@ export const REALTIME_PARSERS: Parsers = {
   'conversation.updated': realtimeConversationUpdatedSchema,
   'channel.health_changed': realtimeChannelHealthChangedSchema,
   'channel.status_changed': realtimeChannelStatusChangedSchema,
+  'conversation.assignees_changed': realtimeConversationAssigneesChangedSchema,
+  'conversation.access_revoked': realtimeConversationAccessRevokedSchema,
   'realtime.resync': realtimeResyncSchema,
 };
 
