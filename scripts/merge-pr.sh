@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Merge one PR into dev through the deterministic gate, outside cook2 (docs/plan/reports/harness-upgrade-plan.md P1).
+# The guard hook (.claude/hooks/guard.py) refuses a raw `gh pr merge`; this script and
+# scripts/cook2-helpers/finish.sh are the gated ways to merge.
+#
+#   scripts/merge-pr.sh <PR> --auto R0|R1|R2 [--reviewed <sha>]
+#   scripts/merge-pr.sh <PR> --owner [--reviewed <sha>]   # only after the owner approved this PR in the session
+#
+# Steps, each must pass: local CI green on the PR head (runs scripts/cook-local-ci.sh when no result exists,
+# ~15 min), scripts/cook-merge-check.sh with the same arguments prints "OK #<PR> …", then squash merge.
+set -uo pipefail
+PR=${1:?usage: merge-pr.sh <PR> --auto R0|R1|R2 | --owner [--reviewed <sha>]}; shift
+[[ "$PR" =~ ^[0-9]+$ ]] || { echo "merge-pr: PR must be a number" >&2; exit 2; }
+case "${1:-}" in --auto|--owner) ;; *) echo "merge-pr: --auto <level> or --owner required" >&2; exit 2 ;; esac
+cd "$(git rev-parse --show-toplevel)" || exit 2
+main=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
+
+head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || { echo "merge-pr: cannot read PR #$PR" >&2; exit 1; }
+if ! python3 -c 'import json,sys;sys.exit(0 if json.load(open(sys.argv[1])).get("ok") is True else 1)' \
+    "$main/.cook/local-ci/$head.json" 2>/dev/null; then
+  echo "local CI on ${head:0:7} (can take ~15 min, not a hang)…"
+  scripts/cook-local-ci.sh "$PR" || { echo "merge-pr: local CI failed, not merging" >&2; exit 1; }
+fi
+check=$(scripts/cook-merge-check.sh "$PR" "$@" 2>&1)
+rc=$?
+printf '%s\n' "$check" | tail -12
+if [ "$rc" -ne 0 ] || ! printf '%s\n' "$check" | grep -qE "^OK #$PR "; then
+  echo "merge-pr: merge check did not print OK, not merging" >&2; exit 1
+fi
+gh pr merge "$PR" --squash --delete-branch || { echo "merge-pr: gh pr merge failed" >&2; exit 1; }
+gh pr view "$PR" --json state,mergeCommit --jq '"PR #'"$PR"' \(.state) \(.mergeCommit.oid[0:7])"'
