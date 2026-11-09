@@ -1,10 +1,10 @@
 // S3-08b; US-INB-13; permissions.md §7.1 item 2f; CLAUDE.md invariants 1, 2, 6, 8.
 // Quick replies (message templates) inside the caller's withTenant (RLS): branch_id null is the
-// whole spa, a branch id one branch (never changed: trigger branch_final). Reads filter by branch in
-// SQL; the service decides who may write which place. Writes name only the granted columns
+// whole spa, a branch id one branch (never changed: trigger branch_final). The service decides who
+// may write which place. Writes name only the granted columns
 // (migration 0043: UPDATE title, body, updated_at, version). This module never imports the send
 // path, never queues a job and never writes messages: templates are only inserted into a composer.
-import { type SQL, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { z } from 'zod';
 import type { Tx } from '../../../platform/db/index.js';
@@ -17,11 +17,6 @@ export type QuickReplyRow = {
   version: number;
   updatedAt: string;
 };
-/** Branches whose replies the caller may read (besides the whole-spa ones). */
-export interface ReadableBranches {
-  all: boolean;
-  branchIds: readonly string[];
-}
 
 const TITLE_KEY = 'quick_replies_title_key';
 const isUuid = (id: string) => z.uuid().safeParse(id).success;
@@ -100,20 +95,4 @@ export async function deleteQuickReply(tx: Tx, id: string): Promise<boolean> {
     sql`DELETE FROM quick_replies WHERE id = ${id}::uuid RETURNING id`,
   );
   return rows.length > 0;
-}
-
-/** The whole-spa replies and those of `readable`, whole spa first, then by title (any case). */
-export async function listQuickReplies(
-  tx: Tx,
-  readable: ReadableBranches,
-): Promise<QuickReplyRow[]> {
-  const ids = readable.branchIds.map((id) => sql`${id}::uuid`);
-  const where: SQL = readable.all
-    ? sql`true`
-    : ids.length === 0
-      ? sql`branch_id IS NULL`
-      : sql`(branch_id IS NULL OR branch_id IN (${sql.join(ids, sql`, `)}))`;
-  const { rows } = await tx.execute<QuickReplyRow>(sql`SELECT ${COLUMNS} FROM quick_replies
-    WHERE ${where} ORDER BY branch_id IS NOT NULL, lower(title), id`);
-  return rows;
 }

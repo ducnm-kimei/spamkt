@@ -188,8 +188,8 @@ const CHAT_ROUTE_SPECS: Record<string, ChatRouteSpec> = {
   // S3-07b: who can be mentioned; the same scope as writing a note (chat.send ∪ the queue).
   'GET /conversations/:id/mentionable': { target: 'conversation', check: 'reply' },
   // S3-08b: quick reply management (no conversation target): the permission gate here; scope,
-  // whole spa (tenant.settings) and the four cases in test/chat/quick-replies-http.test.ts.
-  'GET /quick-replies': { target: 'quickReplies', check: 'send' },
+  // whole spa (tenant.settings) and the four cases in test/chat/quick-replies-http.test.ts. The
+  // list (GET /quick-replies, chat.send) comes with S3-08c.
   'POST /quick-replies': {
     target: 'quickReplies',
     check: 'assign',
@@ -631,7 +631,7 @@ describe.each(rowsOf(['conversation', 'message']))('$route', (row) => {
 
 describe.each(rowsOf(['quickReplies']))('quick replies $route', (row) => {
   const spec = CHAT_ROUTE_SPECS[row.route]!;
-  it('403 without the permission, else the permitted outcome (random id or branch)', async () => {
+  it('403 without chat.assign, else 404 after the gate (random id or branch)', async () => {
     const bad: string[] = [];
     for (const actor of cw.actors) {
       const token = await tokenOf(cw.a, actor.userId);

@@ -935,11 +935,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Whole spa first, then by title.
-     * @description Whole-spa replies and those of the branches of chat.send ∪ chat.assign (at most 200, no pages).
-     */
-    get: operations['listQuickReplies'];
+    get?: never;
     put?: never;
     /** Create a quick reply. */
     post: operations['createQuickReply'];
@@ -2205,9 +2201,6 @@ export interface components {
       /** Format: date-time */
       updatedAt: string;
       version: number;
-    };
-    QuickReplyListDto: {
-      items: components['schemas']['QuickReplyDto'][];
     };
     /** @description Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. Owner-only permissions are refused (422). */
     RoleCreateRequestDto: {
@@ -7261,65 +7254,6 @@ export interface operations {
       503: {
         headers: {
           /** @description Seconds to wait before retrying tenant resolution. */
-          'Retry-After'?: number;
-          [name: string]: unknown;
-        };
-        content: {
-          'application/problem+json': components['schemas']['ProblemDto'];
-        };
-      };
-    };
-  };
-  listQuickReplies: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['QuickReplyListDto'];
-        };
-      };
-      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
-      401: {
-        headers: {
-          /** @description Bearer challenge (RFC 6750). */
-          'WWW-Authenticate'?: string;
-          [name: string]: unknown;
-        };
-        content: {
-          'application/problem+json': components['schemas']['ProblemDto'];
-        };
-      };
-      /** @description Missing chat.send (PERMISSION_DENIED). The user lacks the functional permission chat.send at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/problem+json': components['schemas']['ProblemDto'];
-        };
-      };
-      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/problem+json': components['schemas']['ProblemDto'];
-        };
-      };
-      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
-      503: {
-        headers: {
-          /** @description Seconds to wait before retrying the permission check. */
           'Retry-After'?: number;
           [name: string]: unknown;
         };

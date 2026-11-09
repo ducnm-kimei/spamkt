@@ -13,8 +13,6 @@ import {
   QUICK_REPLY_ERROR_CODES,
   QUICK_REPLY_MAX_PER_TENANT,
   type QuickReply,
-  type QuickReplyList,
-  quickReplyListSchema,
   quickReplySchema,
   type Scope,
   scopeOf,
@@ -35,7 +33,6 @@ import {
   insertQuickReply,
   isActiveBranch,
   isTitleTaken,
-  listQuickReplies,
   lockTenantQuickReplies,
   type QuickReplyRow,
   updateQuickReply,
@@ -52,17 +49,12 @@ const { QUICK_REPLY_LIMIT_REACHED, QUICK_REPLY_TITLE_TAKEN, VERSION_CONFLICT } =
 export const covers = (scope: Scope | undefined, branchId: string): boolean =>
   scope !== undefined && (scope.all || scope.branchIds.includes(branchId.toLowerCase()));
 
-/** Whether `p` may write the place `branchId`: whole spa needs tenant.settings and chat.assign. */
-const canEdit = (p: EffectivePermissions, branchId: string | null): boolean =>
-  branchId === null
-    ? scopeOf(p, 'tenant.settings') !== undefined && scopeOf(p, 'chat.assign') !== undefined
-    : covers(scopeOf(p, 'chat.assign'), branchId);
-
 /** Write check of one place: 403 without chat.assign or (whole spa) tenant.settings; else 404. */
 function authorizeWrite(p: EffectivePermissions, branchId: string | null): void {
-  if (scopeOf(p, 'chat.assign') === undefined) throw denied();
+  const assign = scopeOf(p, 'chat.assign');
+  if (assign === undefined) throw denied();
   if (branchId === null && scopeOf(p, 'tenant.settings') === undefined) throw denied();
-  if (branchId !== null && !canEdit(p, branchId)) throw scopedNotFound();
+  if (branchId !== null && !covers(assign, branchId)) throw scopedNotFound();
 }
 
 const titleTaken = (error: unknown): never => {
@@ -90,19 +82,6 @@ export class QuickRepliesService {
       ...(action === 'deleted' ? { before: fields } : { after: fields }),
       ...withContext(c),
     });
-  }
-
-  /** The settings page: whole spa + the branches of chat.send ∪ chat.assign; canEdit per item. */
-  async list(actor: InboxActor): Promise<QuickReplyList> {
-    const items = await this.inTenant(actor, async (tx, p) => {
-      const scopes = [scopeOf(p, 'chat.send'), scopeOf(p, 'chat.assign')];
-      if (scopes[0] === undefined) throw denied();
-      const all = scopes.some((s) => s?.all === true);
-      const branchIds = [...new Set(scopes.flatMap((s) => s?.branchIds ?? []))];
-      const rows = await listQuickReplies(tx, { all, branchIds });
-      return rows.map((row) => ({ ...row, canEdit: canEdit(p, row.branchId) }));
-    });
-    return quickReplyListSchema.parse({ items });
   }
 
   /** Permission → tenant lock → limit (409) → active branch (404) → insert → audit. */

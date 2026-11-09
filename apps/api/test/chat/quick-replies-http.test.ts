@@ -1,14 +1,13 @@
 // S3-08b: quick reply management over HTTP (Compose only; US-INB-13; permissions.md §5, §7.1 item
 // 2f, §8; CLAUDE.md invariants 1, 2, 3, 6, 8). Four permission cases per route with the real system
 // roles, whole-spa replies need tenant.settings (403), a branch reply needs chat.assign over that
-// active branch (else the same 404), the list is the whole spa plus the branches of chat.send ∪
-// chat.assign with canEdit, case-insensitive titles per place (409), at most 200 per tenant under
-// two concurrent creates (409), optimistic version (409, identical edit writes nothing), body
-// validation, one quick_reply.changed audit per change, and the title/body never in the API log,
-// an audit row or an outbox payload.
+// active branch (else the same 404), case-insensitive titles per place (409), at most 200 per
+// tenant under two concurrent creates (409), optimistic version (409, identical edit writes
+// nothing), body validation, one quick_reply.changed audit per change, and the title/body never in
+// the API log, an audit row or an outbox payload. The list (GET /quick-replies) is S3-08c.
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
-import { type QuickReply, quickReplyListSchema, quickReplySchema } from '@spamkt/shared';
+import { quickReplySchema } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -62,13 +61,6 @@ async function created(key: Key, branchId: string | null, t = title(), body = 'C
   expect(reply.status).toBe(201);
   return quickReplySchema.parse(json(reply.text));
 }
-async function listOf(key: Key): Promise<QuickReply[]> {
-  const reply = await call('GET', '/quick-replies', key);
-  expect(reply.status).toBe(200);
-  expect(reply.headers['cache-control']).toBe('no-store');
-  return quickReplyListSchema.parse(json(reply.text)).items;
-}
-
 function problemOf(text: string) {
   const problem = json(text);
   delete problem.requestId;
@@ -185,43 +177,6 @@ afterAll(async () => {
   await closeDatabase();
 });
 
-describe('GET /quick-replies', () => {
-  it('four cases: 200 with chat.send, 403 without, no reply of another tenant', async () => {
-    for (const key of ['owner', 'mgrB', 'saleB', 'ktvB'] as const) await listOf(key);
-    expect(codeOf(await call('GET', '/quick-replies', 'noRole'))).toBe('403 PERMISSION_DENIED');
-    const ids = (await listOf('owner')).map((r) => r.id);
-    expect(ids).not.toContain(foreignReply);
-  });
-
-  it('whole spa + the branches of chat.send ∪ chat.assign, canEdit, whole spa first by title', async () => {
-    const tag = uuidv7().slice(-8);
-    const spaB = await created('owner', null, `${tag} B`);
-    const spaA = await created('owner', null, `${tag} a`);
-    const inB = await created('mgrB', B, `${tag} c`);
-    const inC = await created('mgrC', C, `${tag} d`);
-    const mine = (items: QuickReply[]) => items.filter((r) => r.title.startsWith(tag));
-    expect(mine(await listOf('saleB')).map((r) => r.id)).toEqual([spaA.id, spaB.id]);
-    expect(mine(await listOf('ktvB')).map((r) => r.id)).toEqual([spaA.id, spaB.id]);
-    const mgr = mine(await listOf('mgrB'));
-    expect(mgr.map((r) => [r.id, r.canEdit])).toEqual([
-      [spaA.id, false],
-      [spaB.id, false],
-      [inB.id, true],
-    ]);
-    const owner = mine(await listOf('owner'));
-    expect(owner.map((r) => [r.id, r.canEdit])).toEqual([
-      [spaA.id, true],
-      [spaB.id, true],
-      [inB.id, true],
-      [inC.id, true],
-    ]);
-    expect(owner[2]).toEqual({ ...inB, canEdit: true });
-    const all = await listOf('owner');
-    const firstBranch = all.findIndex((r) => r.branchId !== null);
-    expect(all.slice(firstBranch).every((r) => r.branchId !== null)).toBe(true);
-  });
-});
-
 describe('POST /quick-replies', () => {
   it('four cases: 201 at an own branch, 403 without chat.assign, 404 other branch / tenant', async () => {
     const reply = await create('mgrB', { branchId: B, title: title(), body: 'Chao {ten_khach}' });
@@ -234,8 +189,10 @@ describe('POST /quick-replies', () => {
       version: 1,
       canEdit: true,
     });
-    const denied = await create('saleB', { branchId: B, title: title(), body: 'x' });
-    expect(codeOf(denied)).toBe('403 PERMISSION_DENIED');
+    for (const key of ['saleB', 'ktvB', 'noRole'] as const) {
+      const denied = await create(key, { branchId: B, title: title(), body: 'x' });
+      expect(codeOf(denied)).toBe('403 PERMISSION_DENIED');
+    }
     sameMisses([
       await create('mgrB', { branchId: C, title: title(), body: 'x' }),
       await create('mgrB', { branchId: T2, title: title(), body: 'x' }),
@@ -365,7 +322,8 @@ describe('DELETE /quick-replies/:id', () => {
     expect(ok.status).toBe(204);
     expect(ok.headers['cache-control']).toBe('no-store');
     expect(codeOf(await remove('mgrB', mine.id))).toBe('404 NOT_FOUND');
-    expect((await listOf('owner')).map((r) => r.id)).not.toContain(mine.id);
+    const left = await tenantRows(ta, sql`SELECT 1 FROM quick_replies WHERE id = ${mine.id}::uuid`);
+    expect(left).toHaveLength(0);
   });
 
   it('a whole-spa reply needs tenant.settings (403 for a manager)', async () => {
@@ -397,7 +355,6 @@ describe('audit and leaks', () => {
 
   it('the title and body are in no log line, audit row or outbox payload', async () => {
     const made = await created('mgrB', B, MARKER, `Noi dung ${MARKER}`);
-    await listOf('mgrB');
     await patch('mgrB', made.id, { version: 1, body: `Sua ${MARKER}` });
     await create('mgrB', { branchId: B, title: MARKER, body: MARKER });
     expect((await remove('mgrB', made.id)).status).toBe(204);

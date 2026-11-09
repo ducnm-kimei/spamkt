@@ -138,7 +138,6 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /notifications': { kind: 'none' },
   'POST /notifications/read': { kind: 'none', body: () => ({ all: true }) },
   // S3-08b: quick replies; created at the caller's first branch (chain-wide: q1), unique title.
-  'GET /quick-replies': { kind: 'none' },
   'POST /quick-replies': {
     kind: 'none',
     body: ({ tenant, actor }) => ({
