@@ -617,6 +617,9 @@ describe('route access metadata', () => {
           'POST /conversations/:id/notes': 'permission:chat.send',
           'DELETE /conversations/:id/notes/:noteId': 'permission:chat.send',
           'GET /notifications': 'authenticated', // S3-07c
+          'POST /quick-replies': 'permission:chat.assign', // S3-08b
+          'PATCH /quick-replies/:id': 'permission:chat.assign',
+          'DELETE /quick-replies/:id': 'permission:chat.assign',
           'POST /notifications/read': 'authenticated',
           'POST /channel-accounts': 'permission:channel.connect',
           'GET /channel-accounts/:id/qr': 'permission:channel.connect',

@@ -71,7 +71,14 @@ import {
 const matrix = parsePermissionsDoc();
 
 type Target =
-  'conversation' | 'message' | 'list' | 'counts' | 'accountList' | 'accountStatus' | 'account';
+  | 'conversation'
+  | 'message'
+  | 'list'
+  | 'counts'
+  | 'accountList'
+  | 'accountStatus'
+  | 'account'
+  | 'quickReplies';
 type Check = 'read' | 'send' | 'reply' | 'assign' | 'connect' | 'health' | 'status';
 
 interface BodyContext {
@@ -180,6 +187,32 @@ const CHAT_ROUTE_SPECS: Record<string, ChatRouteSpec> = {
   },
   // S3-07b: who can be mentioned; the same scope as writing a note (chat.send ∪ the queue).
   'GET /conversations/:id/mentionable': { target: 'conversation', check: 'reply' },
+  // S3-08b: quick reply management (no conversation target): the permission gate here; scope,
+  // whole spa (tenant.settings) and the four cases in test/chat/quick-replies-http.test.ts. The
+  // list (GET /quick-replies, chat.send) comes with S3-08c.
+  'POST /quick-replies': {
+    target: 'quickReplies',
+    check: 'assign',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'a random branch id: 404 after the permission gate',
+    body: () => ({ branchId: uuidv7(), title: `Mau ${uuidv7()}`, body: 'Chao' }),
+  },
+  'PATCH /quick-replies/:id': {
+    target: 'quickReplies',
+    check: 'assign',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'a random reply id: 404 after the permission gate',
+    body: () => ({ version: 1, title: 'X' }),
+  },
+  'DELETE /quick-replies/:id': {
+    target: 'quickReplies',
+    check: 'assign',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'a random reply id: 404 after the permission gate',
+  },
   'GET /channel-accounts/health': { target: 'accountList', check: 'health' },
   'GET /channel-accounts/status': { target: 'accountStatus', check: 'status' },
   'GET /channel-accounts': { target: 'accountList', check: 'connect' },
@@ -594,6 +627,21 @@ describe.each(rowsOf(['conversation', 'message']))('$route', (row) => {
   it('403 / 2xx / 404 scope / 404 tenant for every user x conversation (the model)', async () => {
     expect(await conversationCases(row, spec, cw)).toEqual([]);
   }, 240_000);
+});
+
+describe.each(rowsOf(['quickReplies']))('quick replies $route', (row) => {
+  const spec = CHAT_ROUTE_SPECS[row.route]!;
+  it('403 without chat.assign, else 404 after the gate (random id or branch)', async () => {
+    const bad: string[] = [];
+    for (const actor of cw.actors) {
+      const token = await tokenOf(cw.a, actor.userId);
+      const want = holdsPermission(matrix, actor, row.permission!) ? okOf(row, spec) : DENIED;
+      const body = spec.body?.({ cw, tenant: cw.a });
+      const out = await callRoute(server, row, cw.a.host, token, { id: uuidv7() }, body);
+      check(bad, { route: row.route, who: actor.key, conv: '-' }, want, out, true);
+    }
+    expect(bad).toEqual([]);
+  }, 120_000);
 });
 
 describe.each(rowsOf(['accountList', 'account'], ['connect']))('channel.connect $route', (row) => {

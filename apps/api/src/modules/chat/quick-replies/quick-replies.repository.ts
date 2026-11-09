@@ -1,0 +1,98 @@
+// S3-08b; US-INB-13; permissions.md §7.1 item 2f; CLAUDE.md invariants 1, 2, 6, 8.
+// Quick replies (message templates) inside the caller's withTenant (RLS): branch_id null is the
+// whole spa, a branch id one branch (never changed: trigger branch_final). The service decides who
+// may write which place. Writes name only the granted columns
+// (migration 0043: UPDATE title, body, updated_at, version). This module never imports the send
+// path, never queues a job and never writes messages: templates are only inserted into a composer.
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { z } from 'zod';
+import type { Tx } from '../../../platform/db/index.js';
+
+export type QuickReplyRow = {
+  id: string;
+  branchId: string | null;
+  title: string;
+  body: string;
+  version: number;
+  updatedAt: string;
+};
+
+const TITLE_KEY = 'quick_replies_title_key';
+const isUuid = (id: string) => z.uuid().safeParse(id).success;
+const COLUMNS = sql`id::text AS "id", branch_id::text AS "branchId", title, body, version,
+  to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "updatedAt"`;
+
+/** True when `error` (or a driver cause, at most 5 levels) is the unique title of one place. */
+export function isTitleTaken(error: unknown): boolean {
+  let e: unknown = error;
+  for (let depth = 0; depth < 5 && typeof e === 'object' && e !== null; depth += 1) {
+    const x = e as { code?: string; constraint?: string; cause?: unknown };
+    if (x.code === '23505' && x.constraint === TITLE_KEY) return true;
+    e = x.cause;
+  }
+  return false;
+}
+
+/** Serializes creates of one tenant until commit (no lock on `tenants`: erd.md lock order). */
+export async function lockTenantQuickReplies(tx: Tx): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(
+    hashtextextended('quick_replies:' || current_setting('app.tenant_id'), 0))`);
+}
+
+export async function countQuickReplies(tx: Tx): Promise<number> {
+  const { rows } = await tx.execute<{ n: number }>(
+    sql`SELECT count(*)::int AS "n" FROM quick_replies`,
+  );
+  return rows[0]!.n;
+}
+
+/** The branch exists in this tenant (RLS) and is active. */
+export async function isActiveBranch(tx: Tx, branchId: string): Promise<boolean> {
+  const { rows } = await tx.execute(
+    sql`SELECT 1 FROM branches WHERE id = ${branchId}::uuid AND status = 'active'`,
+  );
+  return rows.length > 0;
+}
+
+export async function insertQuickReply(
+  tx: Tx,
+  input: { branchId: string | null; title: string; body: string; createdBy: string },
+): Promise<QuickReplyRow> {
+  const { rows } = await tx.execute<QuickReplyRow>(sql`INSERT INTO quick_replies
+      (id, tenant_id, branch_id, title, body, created_by)
+    VALUES (${uuidv7()}::uuid, current_setting('app.tenant_id')::uuid, ${input.branchId}::uuid,
+      ${input.title}, ${input.body}, ${input.createdBy}::uuid)
+    RETURNING ${COLUMNS}`);
+  return rows[0]!;
+}
+
+/** undefined: missing, another tenant's (RLS) or not a uuid. */
+export async function findQuickReply(tx: Tx, id: string): Promise<QuickReplyRow | undefined> {
+  if (!isUuid(id)) return undefined;
+  const { rows } = await tx.execute<QuickReplyRow>(
+    sql`SELECT ${COLUMNS} FROM quick_replies WHERE id = ${id}::uuid`,
+  );
+  return rows[0];
+}
+
+/** undefined: `version` is no longer the stored one (or the row is gone). */
+export async function updateQuickReply(
+  tx: Tx,
+  id: string,
+  version: number,
+  next: { title: string; body: string },
+): Promise<QuickReplyRow | undefined> {
+  const { rows } = await tx.execute<QuickReplyRow>(sql`UPDATE quick_replies
+    SET title = ${next.title}, body = ${next.body}, version = version + 1, updated_at = now()
+    WHERE id = ${id}::uuid AND version = ${version}
+    RETURNING ${COLUMNS}`);
+  return rows[0];
+}
+
+export async function deleteQuickReply(tx: Tx, id: string): Promise<boolean> {
+  const { rows } = await tx.execute(
+    sql`DELETE FROM quick_replies WHERE id = ${id}::uuid RETURNING id`,
+  );
+  return rows.length > 0;
+}

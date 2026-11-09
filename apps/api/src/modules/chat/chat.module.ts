@@ -1,6 +1,7 @@
 // S2-13: HTTP inbox API (conversations, messages, read marker, done); media links signed by the
 // optional MediaStorage (absent config.storage: null, links null). S2-14a: send and retry.
 // S3-06b: the assignees of a conversation's customer. S3-07a: internal notes. S3-07c: the bell.
+// S3-08b: quick reply management.
 import { Module } from '@nestjs/common';
 import { API_CONFIG, type ApiConfig } from '../../platform/config/config.module.js';
 import { MediaStorage } from '../../platform/storage/media-storage.js';
@@ -15,6 +16,8 @@ import { NotesController } from './notes/notes.controller.js';
 import { NotesService } from './notes/notes.service.js';
 import { NotificationsController } from './notifications/notifications.controller.js';
 import { NotificationsService } from './notifications/notifications.service.js';
+import { QuickRepliesController } from './quick-replies/quick-replies.controller.js';
+import { QuickRepliesService } from './quick-replies/quick-replies.service.js';
 import { OutboundController } from './send/outbound.controller.js';
 import { OutboundService } from './send/outbound.service.js';
 
@@ -28,12 +31,14 @@ export const INBOX_MEDIA_STORAGE = Symbol('INBOX_MEDIA_STORAGE');
     AssigneesController,
     NotesController,
     NotificationsController,
+    QuickRepliesController,
   ],
   providers: [
     OutboundService,
     AssigneesService,
     NotesService,
     NotificationsService,
+    QuickRepliesService,
     {
       provide: INBOX_MEDIA_STORAGE,
       inject: [API_CONFIG],

@@ -137,6 +137,33 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // S3-07c: the caller's own notifications (authenticated, no permission of their own).
   'GET /notifications': { kind: 'none' },
   'POST /notifications/read': { kind: 'none', body: () => ({ all: true }) },
+  // S3-08b: quick replies; created at the caller's first branch (chain-wide: q1), unique title.
+  'POST /quick-replies': {
+    kind: 'none',
+    body: ({ tenant, actor }) => ({
+      branchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+      title: `Mau ${randomInt(1e9)}`,
+      body: 'Chao {ten_khach}',
+    }),
+    foreignBody: ({ foreign }) => ({
+      branchId: foreign.q1,
+      title: `Mau ${randomInt(1e9)}`,
+      body: 'Chao {ten_khach}',
+    }),
+  },
+  'PATCH /quick-replies/:id': {
+    kind: 'none',
+    body: () => ({ version: 1, title: 'X' }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'literal :id is no reply (404 after the permission gate); four cases in test/chat/quick-replies-http.test.ts',
+  },
+  'DELETE /quick-replies/:id': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'literal :id is no reply (404 after the permission gate); four cases in test/chat/quick-replies-http.test.ts',
+  },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
   'POST /roles': {
