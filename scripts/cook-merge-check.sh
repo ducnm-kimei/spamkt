@@ -3,6 +3,7 @@
 # and merges only on exit 0. The rules live here, not in the prompt.
 #
 #   scripts/cook-merge-check.sh <PR> --auto R1|R2 [--reviewed <sha>]   # auto-merge by cook
+#   scripts/cook-merge-check.sh <PR> --auto R3 --reviewed <sha>        # R3 auto-merge (P5, owner decision 09/11/2026)
 #   scripts/cook-merge-check.sh <PR> --owner      [--reviewed <sha>]   # owner said `merge #<PR>` in the session
 #
 # Stack collapse (agent-workflow.md §2b, used by scripts/cook-stack-merge.sh), three extra flags:
@@ -16,12 +17,15 @@
 # passed on the CURRENT head SHA, or on any commit with the IDENTICAL tree (the tip of a stack whose children
 # were merged into the parent, a pure merge commit, a re-push of the same content); no unresolved
 # review threads; the PR is re-graded now with pr_risk.py taken from origin/dev (never the PR's copy or an
-# old label). --auto additionally requires level <= the given one and no needs-owner label. --reviewed: the
+# old label). --auto additionally requires level <= the given one and no needs-owner label. --auto R3 instead
+# ignores needs-owner (every R3 carries it) but requires --reviewed, a PR comment with the marker
+# "[security-review <reviewed sha7>]", and pr_risk.py owner_only=false (gates, rules, deploy, secrets, crypto,
+# Zalo session storage and weakened tests always wait for the owner). --reviewed: the
 # head's content must equal a clean merge of the reviewed SHA with the dev commit the branch last merged, so
 # syncing with dev (a stacked parent's squash included) passes and any other added content fails.
 # (Owner answers to "Cần chủ dự án quyết" are checked by /cook from the owner's own messages, not here.)
 set -uo pipefail
-PR=${1:?usage: cook-merge-check.sh <PR> --auto R1|R2 | --owner [--reviewed <sha>]}; shift
+PR=${1:?usage: cook-merge-check.sh <PR> --auto R1|R2|R3 | --owner [--reviewed <sha>]}; shift
 MODE="" ALLOW="" REVIEWED="" INTO_PARENT="" NO_CI="" COLLAPSED=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -91,15 +95,27 @@ open_threads=$(gh api graphql -f query="query{repository(owner:\"$owner\",name:\
 # Re-grade now with the base branch's classifier against the PR head.
 git fetch -q origin dev "pull/$PR/head" 2>/dev/null || fail+=("git fetch thất bại")
 tmp=$(mktemp -d); trap 'git worktree remove --force "$tmp/wt" >/dev/null 2>&1; rm -rf "$tmp"' EXIT
-level="?"
+level="?" owner_only="?"
 if git worktree add -q --detach "$tmp/wt" "$head" 2>/dev/null && git show origin/dev:.github/scripts/pr_risk.py > "$tmp/pr_risk.py"; then
-  level=$( cd "$tmp/wt" && python3 "$tmp/pr_risk.py" origin/dev 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["level"])' ) || level="?"
+  read -r level owner_only < <( cd "$tmp/wt" && python3 "$tmp/pr_risk.py" origin/dev 2>/dev/null \
+    | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["level"], {True:"yes",False:"no"}.get(d.get("owner_only"),"?"))' ) \
+    || { level="?"; owner_only="?"; }
 fi
 [ "$level" != "?" ] || fail+=("không phân loại lại được")
 if [ "$MODE" = auto ]; then
   rank() { case "$1" in R0) echo 0;; R1) echo 1;; R2) echo 2;; R3) echo 3;; *) echo 9;; esac; }
   [ "$(rank "$level")" -le "$(rank "$ALLOW")" ] || fail+=("mức hiện tại $level > cho phép $ALLOW")
-  case ",$labels," in *",needs-owner,"*) fail+=("có nhãn needs-owner: chỉ chủ dự án duyệt");; esac
+  if [ "$ALLOW" = R3 ]; then
+    [ "$owner_only" = no ] || fail+=("PR thuộc vùng luôn chờ chủ dự án (pr_risk owner_only=$owner_only)")
+    if [ -z "$REVIEWED" ]; then
+      fail+=("--auto R3 cần --reviewed <sha>")
+    else
+      gh pr view "$PR" --json comments --jq '.comments[].body' 2>/dev/null | grep -qF "[security-review ${REVIEWED:0:7}]" \
+        || fail+=("thiếu comment security review cho ${REVIEWED:0:7} (dấu [security-review ${REVIEWED:0:7}])")
+    fi
+  else
+    case ",$labels," in *",needs-owner,"*) fail+=("có nhãn needs-owner: chỉ chủ dự án duyệt");; esac
+  fi
 fi
 
 if [ -n "$COLLAPSED" ]; then

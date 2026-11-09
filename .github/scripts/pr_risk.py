@@ -50,6 +50,20 @@ R2_PATTERNS = [
     (r"(?i)(_enc\b|cookie|skin_|allerg|contraindic|health_|phone_full|consent)", "dữ liệu nhạy cảm"),
     (r"tenant_id|tenantId", "điều kiện tenant"),
 ]
+# Owner-only (P5, owner decision 09/11/2026): R3 PRs auto-merge into dev after the full gate
+# (cook-merge-check.sh --auto R3), EXCEPT these, which always wait for the owner: the auto flow's own gates
+# and rules, deployment and secrets, key handling and Zalo session storage, weakened tests.
+OWNER_ONLY_PATHS = [
+    (r"^scripts/(cook|merge-pr)", "cổng và script của luồng auto"),
+    (r"^\.github/", "CI, pr_risk.py"),
+    (r"^\.claude/(settings\.json$|hooks/|agents/|skills/)", "hook, agent, skill của harness"),
+    (r"^CLAUDE\.md$|^AGENTS\.md$|^docs/plan/workflow/", "quy tắc của agent"),
+    (r"^deploy/|^compose[^/]*\.ya?ml$", "triển khai"),
+    (r"(^|/)\.env", "biến môi trường"),
+    (r"^apps/api/src/platform/crypto/", "mã hóa và khóa"),
+    (r"^apps/zalo-gateway/src/session/", "lưu phiên/cookie Zalo"),
+]
+OWNER_ONLY_REASONS = ("xóa file test", "xóa ca test", "bỏ qua test")
 GENERATED = re.compile(r"((^|/)lib/api/schema|(^|/)generated/|^apps/api/db/migrations/meta/|^apps/api/openapi\.json$|package-lock\.json$|\.snap$)")
 DOC_ONLY = re.compile(r"\.(md|png|jpg|svg)$")
 # Tests do not count toward MAX_LINES: the limit must never push agents to drop tests to fit.
@@ -106,6 +120,8 @@ def main():
         if is_test and any(TEST_CASE.search(l) for l in removed):
             reasons3.add(f"xóa ca test: {path}")
 
+    owner_reasons = {f"{why}: {f}" for f in files for rx, why in OWNER_ONLY_PATHS if re.search(rx, f)}
+    owner_reasons |= {r for r in reasons3 if r.startswith(OWNER_ONLY_REASONS)}
     if reasons3:
         level = "R3"
     elif reasons2:
@@ -121,6 +137,8 @@ def main():
         "hand_written_lines": hand_lines,
         "test_lines": test_lines,
         "too_large": hand_files > MAX_FILES or hand_lines > MAX_LINES,
+        "owner_only": bool(owner_reasons),
+        "owner_reasons": sorted(owner_reasons),
         "files": files,
     }
     text = json.dumps(result, ensure_ascii=False, indent=2)
