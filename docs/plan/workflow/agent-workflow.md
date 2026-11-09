@@ -244,6 +244,8 @@ Mỗi PR ghi trong phần "Quy trình": planner (codex / claude-fallback), thờ
 
 ## 10a. Tự chạy lại khi hết limit
 
+> Mục 8a, 8b, 10a và 10 mô tả runner của `cook` bản 1, **ngừng dùng từ 09/11/2026**. Runner hiện tại: skill `cook2` §10, `make cook2*`. Giữ lại để tham khảo.
+
 Chạy luồng bằng `make cook T=S0` (hoặc `T=S0-03`) thay cho gõ `/cook` trực tiếp khi muốn để máy chạy lâu:
 
 1. `scripts/cook-runner.sh` khởi động `/cook` thành **phiên nền** của Claude Code (`claude --bg --remote-control cook-<T>`), bọc trong `caffeinate` để Mac không ngủ.
@@ -293,3 +295,12 @@ Luật áp cho `main` và `dev`: cấm xóa nhánh, cấm force push, bắt bu�
 5. Kiểm tra cho chế độ chạy nền: `make cook T=S0-01` rồi dừng ngay bằng `claude stop <id>` sau khi nhận thông báo đầu tiên. Không nhận được trên điện thoại thì báo lại để chuyển sang kênh thông báo khác.
 
 **d. Codex:** đăng nhập sẵn (`codex login status`). Tài khoản hiện ở gói Free, giới hạn lượt dùng thấp; hết lượt thì quy trình tự chuyển sang `claude-fallback`.
+
+## 11. Quản lý context (từ 09/11/2026)
+
+`cook2` đã mở một phiên mới cho mỗi phase (skill `cook2` §5; phiên S2 đầu tiên từng lên 488k token). Phiên làm tay với chủ dự án theo cùng tinh thần:
+- **Một việc mới, một phiên mới.** Việc liên quan ngay (viết tài liệu cho phần vừa làm) thì dùng tiếp phiên cũ.
+- Giữ context dưới khoảng 40%; quá khoảng 60% thì chốt việc, ghi trạng thái (PR, file, bước kế) rồi sang phiên mới. Chất lượng giảm rõ khi phiên dài, kể cả với model 1M token.
+- Chủ động `/compact` kèm gợi ý giữ gì, bỏ gì (ví dụ "giữ quyết định RLS và số PR, bỏ phần debug test"), không đợi auto-compact.
+- Một lần sửa trượt thì `/rewind` về trước lần thử rồi prompt lại với điều đã học, không chồng bản sửa lên bản hỏng. Trước khi rewind, có thể nhờ "tóm tắt từ đây" để có ghi chú bàn giao.
+- Việc chỉ cần kết luận (đọc log CI dài, dò nhiều file, đọc output review) giao cho agent con: các lượt đọc ở lại context của agent, chỉ kết luận quay về.

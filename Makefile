@@ -333,6 +333,7 @@ zalo-replay-dead: ## Re-drive one account's dead-lettered Zalo raw entries, idem
 
 cook: ## Run /cook in the background with Remote Control, auto-resume after Claude usage-limit resets (T=S0 or T=S0-03)
 	@test -n "$(T)" || (echo "usage: make cook T=S0" && exit 1)
+	@test "$(COOK_V1)" = 1 || (echo "make cook: cook v1 is retired since 09/11/2026, use make cook2 T=$(T) (COOK_V1=1 to force)" && exit 1)
 	@scripts/cook-runner.sh --check
 	@if command -v caffeinate >/dev/null 2>&1; then exec caffeinate -dims scripts/cook-runner.sh $(T); \
 	elif command -v systemd-inhibit >/dev/null 2>&1 && systemd-inhibit --what=idle:sleep true 2>/dev/null; then \
