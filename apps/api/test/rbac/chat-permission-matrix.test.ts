@@ -7,7 +7,8 @@
 //                          precedes any lookup)
 //   2xx                    held and the model reaches the target (chat.view ∪ chat.queue for the
 //                          read routes, chat.send alone for done/retry, chat.send ∪ the queue for
-//                          sending a message: S3-06a, chatRepliable)
+//                          sending a message: S3-06a, chatRepliable; chat.assign over the branch of
+//                          a 1-1 thread for the assignee writes: S3-06b, chatAssignable)
 //   404 NOT_FOUND          held and not reached, or a record of tenant B (same body, requestId aside)
 // Lists and counts: the fixture ids returned equal exactly the model's set. A mounted S2 route
 // without an entry in CHAT_ROUTE_SPECS, or an entry without a route, turns the suite red. Negative
@@ -24,6 +25,7 @@ import {
   asSeenBy,
   CHAT_COLUMNS,
   type ChatLoc,
+  chatAssignable,
   chatReadable,
   chatRepliable,
   chatSendable,
@@ -53,6 +55,7 @@ import {
 import {
   addBranch,
   addChannelAccount,
+  addStaff,
   parsePermissionsDoc,
   type TenantWorld,
 } from '../support/permission-world.js';
@@ -69,7 +72,7 @@ const matrix = parsePermissionsDoc();
 
 type Target =
   'conversation' | 'message' | 'list' | 'counts' | 'accountList' | 'accountStatus' | 'account';
-type Check = 'read' | 'send' | 'reply' | 'connect' | 'health' | 'status';
+type Check = 'read' | 'send' | 'reply' | 'assign' | 'connect' | 'health' | 'status';
 
 interface BodyContext {
   readonly cw: ChatWorld;
@@ -86,6 +89,8 @@ interface ChatRouteSpec {
   /** The route has side effects: every permitted call gets a freshCopy (or a fresh account). */
   readonly fresh?: boolean;
   readonly body?: (c: BodyContext) => unknown;
+  /** The `:userId` of the call on `target` (S3-06b: an assignee written for the call). */
+  readonly userParam?: (c: BodyContext, target: ChatFixture) => Promise<string>;
   /** Body pointing into tenant B (route without :id taking an id in the body) -> 404. */
   readonly foreignBody?: (c: BodyContext) => unknown;
 }
@@ -97,6 +102,8 @@ const PERMISSION_OF: Record<Check, string> = {
   send: 'chat.send',
   // S3-06a: sending a message = chat.send, plus the queue (§7.1 items 2b-2d).
   reply: 'chat.send',
+  // S3-06b: list = chat.view; assign, remove and transfer = chat.assign (§2, §7.1 items 2b, 6).
+  assign: 'chat.assign',
   connect: 'channel.connect',
   health: 'channel.view',
   status: 'chat.view',
@@ -126,6 +133,30 @@ const CHAT_ROUTE_SPECS: Record<string, ChatRouteSpec> = {
     body: () => ({ externalMessageId: uuidv7(), text: 'Da em nhan lich' }),
   },
   'POST /messages/:id/retry': { target: 'message', check: 'send', fresh: true },
+  'GET /conversations/:id/assignees': { target: 'conversation', check: 'read' },
+  // The owner of tenant A has chat.view `all` (eligible on every conversation of A) and is never a
+  // fixture assignee: a valid new assignee everywhere (201 on POST, 200 on transfer).
+  'POST /conversations/:id/assignees': {
+    target: 'conversation',
+    check: 'assign',
+    fresh: true,
+    body: ({ cw }) => ({ userId: cw.senders.a, kind: 'sale' }),
+  },
+  // :userId = an extra staff member written as a technician of the fresh copy (any 1-1 copy, both
+  // tenants; a group has no customer: a random id, 404 anyway since groups are never assignable).
+  'DELETE /conversations/:id/assignees/:userId': {
+    target: 'conversation',
+    check: 'assign',
+    fresh: true,
+    userParam: (c, target) => extraAssignee(c.cw, target),
+  },
+  'POST /conversations/:id/assignees/:userId/transfer': {
+    target: 'conversation',
+    check: 'assign',
+    fresh: true,
+    body: ({ cw }) => ({ toUserId: cw.senders.a }),
+    userParam: (c, target) => extraAssignee(c.cw, target),
+  },
   'GET /channel-accounts/health': { target: 'accountList', check: 'health' },
   'GET /channel-accounts/status': { target: 'accountStatus', check: 'status' },
   'GET /channel-accounts': { target: 'accountList', check: 'connect' },
@@ -158,6 +189,29 @@ const rowsOf = (targets: readonly Target[], checks?: readonly Check[]) =>
   });
 
 let cw: ChatWorld;
+const extras = new Map<string, string>();
+/** A staff member (per tenant, made once) written as a technician of `target`'s customer. */
+async function extraAssignee(w: ChatWorld, target: ChatFixture): Promise<string> {
+  if (target.customerId === null) return uuidv7();
+  const t = target.tenant === 'a' ? w.a : w.b;
+  let userId = extras.get(t.tenantId);
+  if (userId === undefined) {
+    userId = await addStaff(t, [{ loc: 'q1', role: 'sale' }]);
+    extras.set(t.tenantId, userId);
+  }
+  await asOwnerTenant(t.tenantId, (client) =>
+    client.query(
+      "INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES ($1, $2, $3, 'technician')",
+      [t.tenantId, target.customerId, userId],
+    ),
+  );
+  return userId;
+}
+/** `row` with `:userId` filled (callRoute fills :id and :sessionId only). */
+const withUser = (row: Row, userId: string | undefined): Row =>
+  userId === undefined
+    ? row
+    : { ...row, r: { ...row.r, path: row.r.path.replace(':userId', userId) } };
 const ledger: Record<string, unknown>[] = [];
 
 interface Expected {
@@ -247,7 +301,9 @@ function conversationExpected(
       ? chatReadable(m, 'a', actor, seen)
       : spec.check === 'reply'
         ? chatRepliable(m, 'a', actor, seen)
-        : chatSendable(m, 'a', actor, seen);
+        : spec.check === 'assign'
+          ? chatAssignable(m, 'a', actor, seen)
+          : chatSendable(m, 'a', actor, seen);
   return reached ? okOf(row, spec) : NOT_FOUND;
 }
 
@@ -284,7 +340,8 @@ async function conversationCases(
       const target = spec.fresh ? await freshCopy(w, conv) : conv;
       const id = spec.target === 'message' ? target.outboundId : target.id;
       const body = spec.body?.({ cw: w, tenant: w.a });
-      const out = await callRoute(server, row, w.a.host, token, { id }, body);
+      const userId = await spec.userParam?.({ cw: w, tenant: w.a }, target);
+      const out = await callRoute(server, withUser(row, userId), w.a.host, token, { id }, body);
       const cell = { route: row.route, who: actor.key, conv: conv.key, case: caseOf(want, conv) };
       check(bad, cell, want, out, record);
     }
