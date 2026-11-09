@@ -50,15 +50,11 @@ Rủi ro: hook lỗi có thể chặn nhầm cả luồng. Giảm thiểu: lỗi
 
 ### P2. Skill tự kích hoạt đúng chỗ + mục Gotchas (ưu tiên 2)
 
-1. Thêm `paths:` vào frontmatter:
-   - `zalo-channel`: `apps/zalo-gateway/**`, `apps/api/src/modules/{channel,chat,campaign}/**`
-   - `db-migration`: `apps/api/db/migrations/**`, `apps/api/src/db/**`
-   - `tenant-data`: `apps/api/src/**`, `apps/api/db/**`, `packages/shared/src/permissions/**`
-   Kiểm cú pháp `paths` với bản Claude Code đang chạy trước khi merge (thử trong một phiên: sửa file khớp glob, xem skill có nạp không).
+1. ~~Thêm `paths:` vào frontmatter~~: **bỏ**. Thử trên Claude Code 2.1.319 (09/11/2026): skill có `paths:` bị **ẩn khỏi danh sách** cho tới khi phiên đọc/sửa file khớp glob, nên `tenant-data`/`zalo-channel`/`db-migration` sẽ vắng mặt lúc lập kế hoạch và review (chưa mở file nào). `paths:` là cổng nạp trễ, không phải thêm điều kiện kích hoạt; chỉ hợp với skill thật sự chỉ dùng khi sửa một vùng file.
 2. Mục **"Gotchas"** cho `tenant-data`, `zalo-channel`, `db-migration`, `cook2`: rút từ các phát hiện **nghiêm trọng đã xác nhận** trong review của PR #472–#603 (đọc `gh api` các luồng review đã resolve `Fixed in …`), gom theo loại, mỗi mục một dòng + PR dẫn chứng. Giới hạn ~15 mục mỗi skill.
 3. Ghi vào `agent-workflow.md`: khi review bắt được lỗi lặp lại lần 2, thêm vào Gotchas trong cùng PR sửa.
 
-Kiểm chứng: `wc -l` mỗi skill vẫn dưới ~120 dòng; một phiên thử sửa migration thấy `db-migration` được nạp.
+Kiểm chứng: `wc -l` mỗi skill vẫn dưới ~120 dòng; mỗi mục Gotchas dẫn PR gốc.
 
 ### P3. Reviewer chuyên trách nạp sẵn skill (ưu tiên 3)
 
@@ -116,7 +112,7 @@ Ghi chú khi làm P1: bỏ hook `Stop` nhắc chạy local CI. Phiên cook2 ch�
 | Gói | Phụ thuộc | Kích thước ước tính | Ghi chú |
 | --- | --- | --- | --- |
 | P1 | — | 1 PR, ~5 file | Làm trước: mọi gói sau dựa vào hook |
-| P2 | — | 1–2 PR (paths; Gotchas) | Song song được với P1 |
+| P2 | — | 1 PR (Gotchas) | Song song được với P1 |
 | P3 | P2 | 1 PR | Cần Gotchas để reviewer có nội dung tốt |
 | P4 | — | 1 PR | Đo tốc độ trước/sau |
 | P5 | P1, P3, quyết định §3.2 | 1 PR docs + `release-digest` | Chỉ làm sau khi chủ dự án đồng ý |
