@@ -67,6 +67,8 @@ class OwnerRule(unittest.TestCase):
         "nice -n 5 scripts/cook-stack-merge.sh --owner --yes -r 1=none 1",
         "timeout 1800 env COOK2_GATE=--owner COOK2_REVIEWED=abc1234 scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
         "G=--owner; export COOK2_GATE=$G; scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
+        "bash -lc 'scripts/merge-pr.sh 12 --owner'",
+        "caffeinate -i timeout -s INT 1800 scripts/merge-pr.sh 12 --owner",
     )
     ALLOWED_IN_COOK2 = (
         "COOK2_NO_MERGE=1 COOK2_GATE=--owner COOK2_REVIEWED=abc1234 scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
@@ -74,6 +76,10 @@ class OwnerRule(unittest.TestCase):
         "scripts/merge-pr.sh 12 --auto R2",
         "scripts/cook-merge-check.sh 12 --owner --reviewed abc1234",
         "grep -n -- --owner scripts/merge-pr.sh",
+        # telling the owner the command to run is not running it (#628 re-review)
+        "gh pr comment 12 --body-file - <<EOF\nChủ dự án chạy: scripts/merge-pr.sh 12 --owner --reviewed abc1234\nEOF",
+        "echo scripts/merge-pr.sh 12 --owner",
+        "export COOK2_GATE=--owner; cat scripts/cook2-helpers/finish.sh",
     )
 
     def setUp(self):

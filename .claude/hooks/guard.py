@@ -283,13 +283,38 @@ def check_volumes(argv, env, cwd):
 OWNER_SCRIPTS = OWNER_MERGE_SCRIPTS + ("finish.sh",)
 
 
+# Commands that run the next word as a program: (name, options that take a value, positional args to skip).
+RUNNERS = {
+    "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1), "nice": ({"-n", "--adjustment"}, 0),
+    "env": ({"-u", "--unset", "-C", "--chdir"}, 0), "caffeinate": ({"-t", "-w"}, 0), "setsid": (set(), 0),
+    "stdbuf": (set(), 0), "command": (set(), 0), "exec": ({"-a"}, 0), "nohup": (set(), 0), "time": (set(), 0),
+    "sudo": ({"-u", "-g"}, 0), "bash": ({"-o", "-O"}, 0), "sh": ({"-o"}, 0), "zsh": ({"-o"}, 0),
+    "dash": ({"-o"}, 0), "source": (set(), 0), ".": (set(), 0),
+}
+
+
 def script_argv(argv):
-    """(assignments, argv) of the gated script a segment runs, wherever it sits behind wrappers:
-    `timeout 1800 env X=1 bash -x scripts/merge-pr.sh 12` gives ({'X': '1'}, ['merge-pr.sh', '12'])."""
-    for i, w in enumerate(argv):
-        if os.path.basename(w) in OWNER_SCRIPTS:
-            assigns = dict(a.split("=", 1) for a in argv[:i] if ASSIGN.match(a))
-            return assigns, [os.path.basename(w)] + argv[i + 1:]
+    """(assignments, argv) when the segment RUNS a gated script, behind runners and assignments:
+    `timeout 1800 env X=1 bash -x scripts/merge-pr.sh 12` gives ({'X': '1'}, ['merge-pr.sh', '12']).
+    The name only mentioned as an argument (echo, cat, a heredoc line) is not a run."""
+    assigns, i = {}, 0
+    while i < len(argv):
+        w = argv[i]
+        name = os.path.basename(w)
+        if ASSIGN.match(w):
+            k, v = w.split("=", 1)
+            assigns[k] = v
+            i += 1
+        elif name in OWNER_SCRIPTS:
+            return assigns, [name] + argv[i + 1:]
+        elif name in RUNNERS:
+            valued, positional = RUNNERS[name]
+            i += 1
+            while i < len(argv) and argv[i].startswith("-") and not ASSIGN.match(argv[i]):
+                i += 2 if argv[i] in valued else 1
+            i += positional
+        else:
+            return {}, []
     return {}, []
 
 
@@ -349,8 +374,9 @@ def check_bash(cmd, cwd, exported=None):
         if argv[0] == "cd" and len(argv) > 1:
             cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(argv[1])))
             continue
-        if argv[0] in ("bash", "sh", "zsh", "dash") and "-c" in argv[1:-1]:
-            check_bash(argv[argv.index("-c") + 1], cwd, dict(env))
+        c_flag = [k for k, a in enumerate(argv[1:-1], 1) if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", a)]
+        if argv[0] in ("bash", "sh", "zsh", "dash") and c_flag:  # -c, -lc, -ec …
+            check_bash(argv[c_flag[0] + 1], cwd, dict(env))
             continue
         if argv[0] == "eval":
             check_bash(" ".join(argv[1:]), cwd, exported)
