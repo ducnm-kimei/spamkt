@@ -42,6 +42,7 @@ import {
   primaryKey,
   smallint,
   text,
+  time,
   timestamp,
   unique,
   uniqueIndex,
@@ -904,6 +905,8 @@ export const userSessions = pgTable(
   },
   (t) => [
     unique('user_sessions_tenant_id_id_key').on(t.tenantId, t.id),
+    // S3-05a, migration 0048: target of the push_subscriptions (session, user) composite FK.
+    unique('user_sessions_tenant_id_id_user_id_key').on(t.tenantId, t.id, t.userId),
     check(
       'user_sessions_revoke_reason',
       sql`${t.revokeReason} IN (${inList(SESSION_REVOKE_REASONS)})`,
@@ -2437,6 +2440,114 @@ export const notifications = pgTable(
       sql`${t.createdAt} DESC`,
     ),
     index('notifications_conversation_idx').on(t.tenantId, t.conversationId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S3-05a, migration 0048 (erd.md §12, decision 25). push_subscriptions: one row per device endpoint
+// in a tenant. endpoint_enc, p256dh_enc, auth_enc are platform/crypto envelopes (AAD tenant_id + id,
+// one key_version for all three); endpoint_bidx = blindIndex('push_endpoint', endpoint) is the
+// immutable upsert key: INSERT ... ON CONFLICT (tenant_id, endpoint_bidx) DO UPDATE SET user_id,
+// session_id, ... when another user signs in on the device. The (tenant_id, session_id, user_id) FK
+// keeps the device bound to the session that registered it; deleting the session cascades. Endpoint
+// and keys never reach logs, audit or DTOs. spa_app: SELECT, INSERT, DELETE; UPDATE of every column
+// but id, tenant_id, endpoint_bidx, created_at. At most 10 per user (service, S3-14).
+export const PUSH_PLATFORMS = ['android', 'ios', 'desktop', 'other'] as const;
+export const PUSH_DEVICE_LABEL_MAX = 60;
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    sessionId: uuid('session_id').notNull(),
+    platform: text('platform', { enum: PUSH_PLATFORMS }).notNull(),
+    deviceLabel: text('device_label'),
+    endpointEnc: bytea('endpoint_enc').notNull(),
+    p256dhEnc: bytea('p256dh_enc').notNull(),
+    authEnc: bytea('auth_enc').notNull(),
+    keyVersion: integer('key_version').notNull(),
+    endpointBidx: bytea('endpoint_bidx').notNull(),
+    lastSuccessAt: timestamp('last_success_at', { withTimezone: true }),
+    lastFailureAt: timestamp('last_failure_at', { withTimezone: true }),
+    failureCount: integer('failure_count').notNull().default(0),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('push_subscriptions_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('push_subscriptions_endpoint_key').on(t.tenantId, t.endpointBidx),
+    check('push_subscriptions_platform', sql`${t.platform} IN (${inList(PUSH_PLATFORMS)})`),
+    check(
+      'push_subscriptions_device_label_length',
+      sql`char_length(${t.deviceLabel}) BETWEEN 1 AND ${sql.raw(String(PUSH_DEVICE_LABEL_MAX))}`,
+    ),
+    check(
+      'push_subscriptions_endpoint_envelope',
+      sql`octet_length(${t.endpointEnc}) BETWEEN 33 AND 16416`,
+    ),
+    check(
+      'push_subscriptions_p256dh_envelope',
+      sql`octet_length(${t.p256dhEnc}) BETWEEN 33 AND 16416`,
+    ),
+    check('push_subscriptions_auth_envelope', sql`octet_length(${t.authEnc}) BETWEEN 33 AND 16416`),
+    check('push_subscriptions_endpoint_bidx_length', sql`octet_length(${t.endpointBidx}) = 32`),
+    check('push_subscriptions_key_version_positive', sql`${t.keyVersion} >= 1`),
+    check('push_subscriptions_failure_count_nonnegative', sql`${t.failureCount} >= 0`),
+    foreignKey({
+      name: 'push_subscriptions_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    foreignKey({
+      name: 'push_subscriptions_session_fk',
+      columns: [t.tenantId, t.sessionId, t.userId],
+      foreignColumns: [userSessions.tenantId, userSessions.id, userSessions.userId],
+    }).onDelete('cascade'),
+    index('push_subscriptions_user_idx').on(t.tenantId, t.userId),
+    index('push_subscriptions_session_idx').on(t.tenantId, t.sessionId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S3-05a, migration 0048. One row per user; no row = defaults. Quiet hours are wall-clock times in
+// the fixed zone Asia/Ho_Chi_Minh (no zone column) and may cross midnight; quiet_mode 'shift' is for
+// S5 (S3 writes 'custom'). quiet_enabled defaults to false (Q-06 proposal, not settled). spa_app:
+// SELECT, INSERT; UPDATE of every column but tenant_id, user_id, created_at; no DELETE. The tenant
+// privacy mode is tenants.settings push.privacyMode (zod), not a column here.
+export const PUSH_NOTIFICATION_KINDS = ['message', 'queue', 'mention', 'assigned', 'sla'] as const;
+export const QUIET_MODES = ['custom', 'shift'] as const;
+export const userNotificationSettings = pgTable(
+  'user_notification_settings',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    pushEnabled: boolean('push_enabled').notNull().default(true),
+    kindsDisabled: text('kinds_disabled', { enum: PUSH_NOTIFICATION_KINDS })
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    quietEnabled: boolean('quiet_enabled').notNull().default(false),
+    quietStart: time('quiet_start'),
+    quietEnd: time('quiet_end'),
+    quietMode: text('quiet_mode', { enum: QUIET_MODES }).notNull().default('custom'),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ name: 'user_notification_settings_pkey', columns: [t.tenantId, t.userId] }),
+    check(
+      'user_notification_settings_kinds_disabled',
+      sql`${t.kindsDisabled} <@ ARRAY[${inList(PUSH_NOTIFICATION_KINDS)}]::text[]`,
+    ),
+    check(
+      'user_notification_settings_quiet_window',
+      sql`NOT ${t.quietEnabled} OR (${t.quietStart} IS NOT NULL AND ${t.quietEnd} IS NOT NULL AND ${t.quietStart} <> ${t.quietEnd})`,
+    ),
+    check('user_notification_settings_quiet_mode', sql`${t.quietMode} IN (${inList(QUIET_MODES)})`),
+    foreignKey({
+      name: 'user_notification_settings_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
     tenantIsolation(),
   ],
 ).enableRLS();

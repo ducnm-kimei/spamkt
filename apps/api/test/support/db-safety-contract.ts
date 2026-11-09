@@ -324,6 +324,41 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S3-05a, migration 0048: device subscriptions (endpoint and keys as envelopes; endpoint_bidx
+    // is the immutable upsert key) and per-user notification settings (no DELETE).
+    'public.push_subscriptions': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: {
+        UPDATE: [
+          'auth_enc',
+          'device_label',
+          'endpoint_enc',
+          'failure_count',
+          'key_version',
+          'last_failure_at',
+          'last_success_at',
+          'p256dh_enc',
+          'platform',
+          'session_id',
+          'updated_at',
+          'user_id',
+        ],
+      },
+    },
+    'public.user_notification_settings': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'kinds_disabled',
+          'push_enabled',
+          'quiet_enabled',
+          'quiet_end',
+          'quiet_mode',
+          'quiet_start',
+          'updated_at',
+        ],
+      },
+    },
     // S3-04b, migration 0047: encrypted clinical profile (no DELETE), photo metadata (no UPDATE).
     'public.customer_clinical_profiles': {
       table: ['SELECT'],
@@ -608,7 +643,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // message_keys, attachments, customer_assignee_events, conversation_response_events,
   // internal_notes, internal_note_mentions, quick_replies, notifications, customer_merges,
   // customer_tag_defs, customer_tags, customer_field_defs, customer_notes, consents,
-  // customer_clinical_notes, customer_clinical_profiles, customer_clinical_photos (erd.md §2).
+  // customer_clinical_notes, customer_clinical_profiles, customer_clinical_photos,
+  // push_subscriptions, user_notification_settings (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT

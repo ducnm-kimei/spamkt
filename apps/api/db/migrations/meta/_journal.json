@@ -337,6 +337,13 @@
       "when": 1793920000000,
       "tag": "0047_s3_clinical_profiles_photos",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1793930000000,
+      "tag": "0048_s3_push_subscriptions_settings",
+      "breakpoints": true
     }
   ]
 }

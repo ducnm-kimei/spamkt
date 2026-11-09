@@ -506,6 +506,30 @@ describe('migrations 0000-0003: tenant tables', () => {
           'kind',
           'tenant_id',
         ]),
+        // S3-05a, migration 0048: never endpoint_bidx (upsert key), tenant_id, id or created_at.
+        ...[
+          'auth_enc',
+          'device_label',
+          'endpoint_enc',
+          'failure_count',
+          'key_version',
+          'last_failure_at',
+          'last_success_at',
+          'p256dh_enc',
+          'platform',
+          'session_id',
+          'updated_at',
+          'user_id',
+        ].map((c) => ({ col: `push_subscriptions.${c}`, privileges: 'UPDATE' })),
+        ...[
+          'kinds_disabled',
+          'push_enabled',
+          'quiet_enabled',
+          'quiet_end',
+          'quiet_mode',
+          'quiet_start',
+          'updated_at',
+        ].map((c) => ({ col: `user_notification_settings.${c}`, privileges: 'UPDATE' })),
         // S3-04b, migration 0047.
         ...insert('customer_clinical_photos', [
           'customer_id',
