@@ -31,7 +31,11 @@ import {
   scopedNotFound,
   scopePredicate,
 } from '../../rbac/scope-sql.js';
-import { CUSTOMER_ASSIGNEES_CHANGED_EVENT, writeChatEvent } from '../chat-events.js';
+import {
+  CUSTOMER_ASSIGNEES_CHANGED_EVENT,
+  NOTIFICATIONS_CHANGED_EVENT,
+  writeChatEvent,
+} from '../chat-events.js';
 import { conversationAccessOf, findConversationInScope } from '../conversation-scope.js';
 
 type AssigneeKind = (typeof CUSTOMER_ASSIGNEE_KINDS)[number];
@@ -94,11 +98,15 @@ export async function notifyAssigned(
 ): Promise<void> {
   const { targetUserId, actorUserId, conversationId, customerId, eventId } = input;
   if (targetUserId === actorUserId) return;
-  await tx.execute(sql`INSERT INTO notifications (id, tenant_id, user_id, kind, conversation_id,
-      ref_id, dedupe_key)
+  const inserted = await tx.execute(sql`INSERT INTO notifications (id, tenant_id, user_id, kind,
+      conversation_id, ref_id, dedupe_key)
     VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${targetUserId}, 'assigned',
       ${conversationId}, ${customerId}, ${`assigned:${eventId}`})
     ON CONFLICT (tenant_id, user_id, dedupe_key) DO NOTHING`);
+  // S3-07b: the bell of the assignee changed (phase c fans it out).
+  if (inserted.rowCount === 1) {
+    await writeChatEvent(tx, NOTIFICATIONS_CHANGED_EVENT, { userIds: [targetUserId] });
+  }
 }
 
 /** History row + audit + outbox of one assignee change, in the caller's transaction. */

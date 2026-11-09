@@ -719,6 +719,42 @@ describe('notifications of kind assigned', () => {
   });
 });
 
+// S3-07b (brainstorm §3 item 13): every write of a notification row also writes the outbox event
+// notifications.changed { userIds } (phase c rings the bell); nothing else writes one.
+describe('outbox notifications.changed of an assigned notification', () => {
+  const changed = () =>
+    withTenant(ta, async (tx) => {
+      const { rows } = await tx.execute<{ payload: { userIds: string[] } }>(sql`SELECT payload
+        FROM outbox_events WHERE event_type = 'notifications.changed' ORDER BY created_at, id`);
+      return rows.map((r) => r.payload);
+    });
+
+  it('a manual assignment writes exactly one event naming the assignee', async () => {
+    const conv = await qB();
+    const before = await changed();
+    const res = await add(conv.id, u.mgrB, { userId: u.saleB2.userId, kind: 'sale' });
+    expect(res.status).toBe(201);
+    expect((await changed()).slice(before.length)).toEqual([{ userIds: [u.saleB2.userId] }]);
+  });
+
+  it('self-assignment, removal, a repeat (200) and the first-reply assignment write none', async () => {
+    const before = await changed();
+    const conv = await qB();
+    expect((await add(conv.id, u.mgrB, { userId: u.mgrB.userId, kind: 'sale' })).status).toBe(201);
+    expect((await remove(conv.id, u.mgrB, u.mgrB.userId)).status).toBe(204);
+    const again = await assignedB(['saleB1', 'sale']);
+    const repeat = await add(again.id, u.mgrB, { userId: u.saleB1.userId, kind: 'sale' });
+    expect(repeat.status).toBe(200);
+    const queue = await qB();
+    const reply = await call('POST', `/conversations/${queue.id}/messages`, u.saleB1, {
+      externalMessageId: uuidv7(),
+      text: 'Da em chao chi',
+    });
+    expect(reply.status).toBe(202);
+    expect(await changed()).toEqual(before);
+  });
+});
+
 describe('leaks', () => {
   it('no phone or email in a response; no name or phone in audit, outbox or the API log', async () => {
     const aB = await assignedB(['saleB1']);

@@ -180,11 +180,28 @@ export const sendMessageBodySchema = z.strictObject({
 // never sent to the customer. The page shares the message page's cursor codec and limits.
 export const INTERNAL_NOTE_BODY_MAX = 4000;
 export const NOTE_DELETE_WINDOW_MINUTES = 15;
-export const CHAT_NOTE_ERROR_CODES = { NOTE_DELETE_EXPIRED: 'NOTE_DELETE_EXPIRED' } as const;
+export const CHAT_NOTE_ERROR_CODES = {
+  NOTE_DELETE_EXPIRED: 'NOTE_DELETE_EXPIRED',
+  // S3-07b: one 422 body for every refused mention (out of scope, unknown, inactive, elsewhere).
+  MENTION_NOT_ALLOWED: 'MENTION_NOT_ALLOWED',
+} as const;
+// S3-07b; US-INB-12: mentions per note, and suggestions per request ("type more to narrow").
+export const MENTION_MAX = 10;
+export const MENTIONABLE_MAX = 20;
 /** `body`: the send text rule (not blank, 1..4000 code points, no NUL or lone surrogate), kept
- * exactly as written. */
+ * exactly as written. `mentionUserIds`: 0..10 ids, lower-cased, duplicates merged. */
 export const createNoteBodySchema = z.strictObject({
   body: z.string().refine(sendable, 'not a valid note body'),
+  mentionUserIds: z
+    .array(z.uuid().transform((v) => v.toLowerCase()))
+    .max(MENTION_MAX)
+    .default([])
+    .transform((ids) => [...new Set(ids)]),
+});
+const mentioned = z.strictObject({ userId: z.uuid(), name: z.string().min(1) });
+export const mentionableQuerySchema = z.strictObject({ q: chars(0, 100).optional() });
+export const mentionableListSchema = z.strictObject({
+  items: z.array(mentioned).max(MENTIONABLE_MAX),
 });
 const staff = z.strictObject({ id: z.uuid(), name: z.string().min(1) });
 /** `body` null once deleted; `canDelete` is a display flag (the delete route checks again). */
@@ -196,7 +213,7 @@ export const internalNoteSchema = z.strictObject({
   body: chars(1, INTERNAL_NOTE_BODY_MAX).nullable(),
   deleted: z.boolean(),
   canDelete: z.boolean(),
-  mentions: z.array(z.strictObject({ userId: z.uuid(), name: z.string().min(1) })).max(10),
+  mentions: z.array(mentioned).max(MENTION_MAX),
 });
 export const notePageSchema = pageOf(internalNoteSchema);
 export const notePageQuerySchema = messagePageQuerySchema;
@@ -204,6 +221,7 @@ export const notePageQuerySchema = messagePageQuerySchema;
 export type CreateNoteBody = z.input<typeof createNoteBodySchema>;
 export type InternalNote = z.infer<typeof internalNoteSchema>;
 export type NotePage = z.infer<typeof notePageSchema>;
+export type MentionableList = z.infer<typeof mentionableListSchema>;
 export type SendMessageBody = z.input<typeof sendMessageBodySchema>;
 export type ConversationListQuery = z.input<typeof conversationListQuerySchema>;
 export type MessagePageQuery = z.input<typeof messagePageQuerySchema>;

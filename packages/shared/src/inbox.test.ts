@@ -12,6 +12,10 @@ import {
   internalNoteSchema,
   markReadBodySchema,
   maskPhonesInText,
+  MENTION_MAX,
+  MENTIONABLE_MAX,
+  mentionableListSchema,
+  mentionableQuerySchema,
   NOTE_DELETE_WINDOW_MINUTES,
   notePageQuerySchema,
   notePageSchema,
@@ -223,7 +227,10 @@ describe('internal note schemas (S3-07a)', () => {
   it('fixes the limits and the error code', () => {
     expect(INTERNAL_NOTE_BODY_MAX).toBe(4000);
     expect(NOTE_DELETE_WINDOW_MINUTES).toBe(15);
-    expect(CHAT_NOTE_ERROR_CODES).toEqual({ NOTE_DELETE_EXPIRED: 'NOTE_DELETE_EXPIRED' });
+    expect(CHAT_NOTE_ERROR_CODES).toEqual({
+      NOTE_DELETE_EXPIRED: 'NOTE_DELETE_EXPIRED',
+      MENTION_NOT_ALLOWED: 'MENTION_NOT_ALLOWED',
+    });
   });
   it.each([
     ['1 code point', { body: 'a' }, true],
@@ -233,7 +240,7 @@ describe('internal note schemas (S3-07a)', () => {
     ['whitespace only', { body: ' \n\t ' }, false],
     ['NUL inside', { body: 'Ghi\u0000chu' }, false],
     ['lone surrogate', { body: 'Ghi\ud83d' }, false],
-    ['extra key', { body: 'x', mentionUserIds: [] }, false],
+    ['extra key', { body: 'x', mentions: [] }, false],
     ['missing body', {}, false],
     ['body not a string', { body: 1 }, false],
   ] as const)('createNoteBodySchema: %s', (_name, body, ok) => {
@@ -241,7 +248,7 @@ describe('internal note schemas (S3-07a)', () => {
   });
   it('keeps the body exactly as written', () => {
     const body = '  \n Goi lai chi luc 3h\n';
-    expect(parse({ body }).data).toEqual({ body });
+    expect(parse({ body }).data).toEqual({ body, mentionUserIds: [] });
   });
 
   const note = {
@@ -278,5 +285,43 @@ describe('internal note schemas (S3-07a)', () => {
     expect(notePageQuerySchema.safeParse({ limit: '51' }).success).toBe(false);
     expect(notePageQuerySchema.safeParse({ limit: '0' }).success).toBe(false);
     expect(notePageQuerySchema.safeParse({ before: 'x' }).success).toBe(false);
+  });
+});
+
+describe('mention schemas (S3-07b)', () => {
+  const uid = (n: number) => `01900000-0000-7000-8000-${String(n).padStart(12, '0')}`;
+  const parse = (body: unknown) => createNoteBodySchema.safeParse(body);
+  it('fixes the limits', () => {
+    expect(MENTION_MAX).toBe(10);
+    expect(MENTIONABLE_MAX).toBe(20);
+  });
+  it('mentionUserIds: default [], up to 10, lower-cased, duplicates merged', () => {
+    expect(parse({ body: 'x' }).data?.mentionUserIds).toEqual([]);
+    const ten = Array.from({ length: 10 }, (_, i) => uid(i));
+    expect(parse({ body: 'x', mentionUserIds: ten }).data?.mentionUserIds).toEqual(ten);
+    expect(parse({ body: 'x', mentionUserIds: [...ten, uid(10)] }).success).toBe(false);
+    const upper = 'ABCDEF00-0000-7000-8000-00000000000A';
+    expect(
+      parse({ body: 'x', mentionUserIds: [upper, upper.toLowerCase()] }).data?.mentionUserIds,
+    ).toEqual([upper.toLowerCase()]);
+    expect(parse({ body: 'x', mentionUserIds: ['sale-1'] }).success).toBe(false);
+    expect(parse({ body: 'x', mentionUserIds: uid(1) }).success).toBe(false);
+  });
+  it('mentionableQuerySchema: q is 0..100 code points, nothing else', () => {
+    expect(mentionableQuerySchema.parse({})).toEqual({});
+    expect(mentionableQuerySchema.parse({ q: '' })).toEqual({ q: '' });
+    expect(mentionableQuerySchema.safeParse({ q: '😀'.repeat(100) }).success).toBe(true);
+    expect(mentionableQuerySchema.safeParse({ q: 'a'.repeat(101) }).success).toBe(false);
+    expect(mentionableQuerySchema.safeParse({ q: ['a', 'b'] }).success).toBe(false);
+    expect(mentionableQuerySchema.safeParse({ limit: '5' }).success).toBe(false);
+  });
+  it('mentionableListSchema is strict, at most 20 items', () => {
+    const items = Array.from({ length: 20 }, (_, i) => ({ userId: uid(i), name: `NV ${i}` }));
+    expect(mentionableListSchema.safeParse({ items }).success).toBe(true);
+    const more = [...items, { userId: uid(20), name: 'NV 20' }];
+    expect(mentionableListSchema.safeParse({ items: more }).success).toBe(false);
+    expect(mentionableListSchema.safeParse({ items, nextCursor: null }).success).toBe(false);
+    const phone = [{ userId: uid(1), name: 'NV', phone: '0901234567' }];
+    expect(mentionableListSchema.safeParse({ items: phone }).success).toBe(false);
   });
 });

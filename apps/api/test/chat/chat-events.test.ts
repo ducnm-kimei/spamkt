@@ -11,6 +11,8 @@ import {
   NOTE_DELETED_EVENT,
   noteCreatedEventSchema,
   noteDeletedEventSchema,
+  NOTIFICATIONS_CHANGED_EVENT,
+  notificationsChangedEventSchema,
   writeChatEvent,
 } from '../../src/modules/chat/chat-events.js';
 import { retryOutcome } from '../../src/modules/channel/inbound/core-consumer.js';
@@ -204,6 +206,32 @@ describe('note.created / note.deleted (S3-07a)', () => {
     await expect(writeChatEvent(tx, NOTE_CREATED_EVENT, withBody)).rejects.toThrow();
     const gone = { ...deleted(), body: 'x' } as unknown as ReturnType<typeof deleted>;
     await expect(writeChatEvent(tx, NOTE_DELETED_EVENT, gone)).rejects.toThrow();
+    expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+describe('notifications.changed (S3-07b)', () => {
+  const ids = (n: number) => Array.from({ length: n }, () => uuidv7());
+  it('accepts the strict shape: 1..50 user ids', () => {
+    expect(NOTIFICATIONS_CHANGED_EVENT).toBe('notifications.changed');
+    expect(notificationsChangedEventSchema.safeParse({ userIds: ids(1) }).success).toBe(true);
+    expect(notificationsChangedEventSchema.safeParse({ userIds: ids(50) }).success).toBe(true);
+  });
+  it.each([
+    ['no id', { userIds: [] }],
+    ['51 ids', { userIds: ids(51) }],
+    ['a non-uuid id', { userIds: ['sale-1'] }],
+    ['an extra key', { userIds: ids(1), kind: 'mention' }],
+    ['a count', { userIds: ids(1), unreadCount: 3 }],
+  ])('refuses %s', (_name, value) => {
+    expect(notificationsChangedEventSchema.safeParse(value).success).toBe(false);
+  });
+  it('writeChatEvent refuses an empty list before touching the database', async () => {
+    const execute = vi.fn();
+    const tx = { execute } as unknown as Tx;
+    await expect(
+      writeChatEvent(tx, NOTIFICATIONS_CHANGED_EVENT, { userIds: [] }),
+    ).rejects.toThrow();
     expect(execute).not.toHaveBeenCalled();
   });
 });
