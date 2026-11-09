@@ -201,7 +201,7 @@ Khi hàng chờ đổi, gửi **một dòng khuôn cố định**: `cook2 <targe
 ## 8. Không bao giờ
 
 - Push thẳng `dev`/`main`; force push; rebase nhánh đã push.
-- Merge PR `needs-owner` trừ khi chủ dự án vừa gõ `merge #<đúng số đó>` trong phiên.
+- Merge PR `needs-owner` trừ khi chủ dự án vừa gõ `merge #<đúng số đó>` trong phiên, hoặc PR R2/R3 qua đủ cổng `--auto R3` của luật P5 (§6.6).
 - Merge PR con trước PR cha; merge `dev` vào `main` (chỉ chủ dự án).
 - Dùng `--dangerously-bypass-approvals-and-sandbox` cho Codex; dùng Codex để review.
 - Gọi dịch vụ thật (Zalo, push, S3 thật) từ test hoặc Codex.
