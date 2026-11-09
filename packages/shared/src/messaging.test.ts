@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import * as shared from '@spamkt/shared';
 import {
   DEFAULT_MEDIA_MAX_BYTES,
+  SEND_TEXT_MAX,
   SESSION_STATES,
   UNKNOWN_MSG_TYPE,
   UNKNOWN_STATUS_REASON,
@@ -469,6 +470,7 @@ describe('send commands and results', () => {
   });
 
   it('counts the outbound text limit in code points, like inbound', () => {
+    expect(SEND_TEXT_MAX).toBe(4000);
     const ok = command({ content: { type: 'text', text: '😀'.repeat(4000) } });
     expect(sendCommandSchema.safeParse(ok).success).toBe(true);
     const long = command({ content: { type: 'text', text: '😀'.repeat(4001) } });
