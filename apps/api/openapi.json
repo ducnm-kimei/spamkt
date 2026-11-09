@@ -20,6 +20,60 @@
         "required": ["accessToken", "tokenType", "expiresIn"],
         "type": "object"
       },
+      "AddAssigneeBodyDto": {
+        "properties": {
+          "kind": {
+            "enum": ["sale", "technician", "doctor"],
+            "type": "string"
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["userId", "kind"],
+        "type": "object"
+      },
+      "AssigneeDto": {
+        "properties": {
+          "assignedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["sale", "technician", "doctor"],
+            "type": "string"
+          },
+          "mode": {
+            "description": "auto: first reply into the queue.",
+            "enum": ["auto", "manual"],
+            "type": "string"
+          },
+          "name": {
+            "description": "Full name of the staff member.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["userId", "name", "kind", "mode", "assignedAt"],
+        "type": "object"
+      },
+      "AssigneeListDto": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AssigneeDto"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["items"],
+        "type": "object"
+      },
       "AuditLogActorDto": {
         "properties": {
           "id": {
@@ -2912,6 +2966,17 @@
           "endsAt"
         ],
         "type": "object"
+      },
+      "TransferAssigneeBodyDto": {
+        "properties": {
+          "toUserId": {
+            "description": "Takes the kind of the assignee removed.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["toUserId"],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -5489,6 +5554,512 @@
         "summary": "Get one scoped conversation.",
         "tags": ["conversations"],
         "x-permission": "chat.view",
+        "x-route-access": "permission"
+      }
+    },
+    "/conversations/{id}/assignees": {
+      "get": {
+        "operationId": "listConversationAssignees",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssigneeListDto"
+                }
+              }
+            },
+            "description": "A group conversation: an empty list."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing chat.view and chat.queue (PERMISSION_DENIED). The user lacks the functional permission chat.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing, out of scope or another tenant's (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List the assignees.",
+        "tags": ["conversations"],
+        "x-permission": "chat.view",
+        "x-route-access": "permission"
+      },
+      "post": {
+        "description": "201 when added; 200 when the same person is already assigned with the same kind (nothing written).",
+        "operationId": "addConversationAssignee",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddAssigneeBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssigneeDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssigneeDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing chat.assign (PERMISSION_DENIED), even to assign oneself. Not a same-origin request (FORBIDDEN). The user lacks the functional permission chat.assign at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing, out of scope or another tenant's (NOT_FOUND, same body). Also a group conversation, or chat.assign not covering the branch of every 1-1 conversation of the customer. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Already an assignee of the customer with another kind (ASSIGNEE_EXISTS)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not active, no role at the conversation's branch, or would not see the conversation (ASSIGNEE_NOT_ELIGIBLE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Assign a staff member to the conversation's customer.",
+        "tags": ["conversations"],
+        "x-permission": "chat.assign",
+        "x-route-access": "permission"
+      }
+    },
+    "/conversations/{id}/assignees/{userId}": {
+      "delete": {
+        "operationId": "removeConversationAssignee",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing chat.assign (PERMISSION_DENIED), even to assign oneself. Not a same-origin request (FORBIDDEN). The user lacks the functional permission chat.assign at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing, out of scope or another tenant's (NOT_FOUND, same body). Also a group conversation, or chat.assign not covering the branch of every 1-1 conversation of the customer. Also when userId is not an assignee. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Remove an assignee.",
+        "tags": ["conversations"],
+        "x-permission": "chat.assign",
+        "x-route-access": "permission"
+      }
+    },
+    "/conversations/{id}/assignees/{userId}/transfer": {
+      "post": {
+        "operationId": "transferConversationAssignee",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferAssigneeBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssigneeDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body or toUserId = userId (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing chat.assign (PERMISSION_DENIED), even to assign oneself. Not a same-origin request (FORBIDDEN). The user lacks the functional permission chat.assign at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing, out of scope or another tenant's (NOT_FOUND, same body). Also a group conversation, or chat.assign not covering the branch of every 1-1 conversation of the customer. Also when userId is not an assignee. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "toUserId: Already an assignee of the customer with another kind (ASSIGNEE_EXISTS)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "toUserId: Not active, no role at the conversation's branch, or would not see the conversation (ASSIGNEE_NOT_ELIGIBLE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Replace an assignee by another staff member with the same kind (one transaction).",
+        "tags": ["conversations"],
+        "x-permission": "chat.assign",
         "x-route-access": "permission"
       }
     },

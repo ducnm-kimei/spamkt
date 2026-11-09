@@ -1,0 +1,648 @@
+// S3-06b: the assignee API over HTTP (Compose only; US-INB-10; permissions.md §2 chat.assign, §5,
+// §7.1 items 2b and 6, §8; erd.md decisions 11, 21, 22). Four permission cases per route (real
+// system roles), eligibility (422), PK without kind (200 / 409), transfer atomicity, the queue
+// after a change, Q-36 (a customer with 1-1 threads in two branches), groups, two managers at once,
+// and no staff phone/email in a response, no staff or customer name or staff phone in an
+// audit/outbox row or the API log.
+import type { AddressInfo } from 'node:net';
+import { createLogger } from '@spamkt/logger';
+import { assigneeListSchema, assigneeSchema } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createApp } from '../../src/app.module.js';
+import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
+import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
+import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
+import { send } from '../support/http.js';
+import {
+  codeOf,
+  config,
+  json,
+  signedIn,
+  type Server,
+  type SignedIn,
+} from '../support/session-http.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
+
+const hostA = `assign-a-${uuidv7()}.spa.localhost`;
+const CUSTOMER_NAME = `Khach Hang ${uuidv7()}`;
+const logs: string[] = [];
+const names: Record<string, string> = {};
+let server: Server;
+let ta: string;
+let tb: string;
+let B: string;
+let C: string;
+let accB: string;
+let accC: string;
+let accT2: string;
+type Key =
+  | 'owner'
+  | 'mgrB'
+  | 'mgrC'
+  | 'saleB1'
+  | 'saleB2'
+  | 'techB'
+  | 'saleC'
+  | 'techC'
+  | 'disabled'
+  | 'noRole'
+  | 'queueOnly'
+  | 'ownerT2';
+let u: Record<Key, SignedIn>;
+let foreign: { id: string; customerId: string };
+
+async function branch(tenantId: string, name: string) {
+  const id = uuidv7();
+  await withTenant(tenantId, (tx) => tx.insert(branches).values({ id, tenantId, name }));
+  return id;
+}
+async function account(tenantId: string, branchId: string, userId: string) {
+  const made = await withTenant(tenantId, (tx) =>
+    createChannelAccount(tx, { tenantId, branchId, kind: 'zalo_personal', createdBy: userId }, 10),
+  );
+  if (!made.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+  return made.id;
+}
+/** A 1-1 conversation (a new customer unless `customerId`) or a group of `branchId`. */
+async function conversation(
+  tenantId: string,
+  branchId: string,
+  accountId: string,
+  opts: { customerId?: string; group?: boolean } = {},
+) {
+  const id = uuidv7();
+  const customerId = opts.group ? null : (opts.customerId ?? uuidv7());
+  await withTenant(tenantId, async (tx) => {
+    if (customerId !== null && opts.customerId === undefined) {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source,
+          display_name) VALUES (${customerId}, ${tenantId}, ${branchId}, 'zalo', ${CUSTOMER_NAME})`);
+    }
+    await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+      VALUES (${id}, ${tenantId}, ${branchId}, ${accountId}, ${customerId},
+        ${opts.group ? 'group' : 'user'}, ${`thr-${uuidv7()}`}, 'new', now(), now())`);
+  });
+  return { id, customerId: customerId! };
+}
+/** Assignee rows written as the schema owner (fixture), as outbound-http.test.ts does. */
+async function assign(tenantId: string, customerId: string, userId: string, kind = 'sale') {
+  await asOwnerTenant(tenantId, (client) =>
+    client.query(
+      'INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES ($1, $2, $3, $4)',
+      [tenantId, customerId, userId, kind],
+    ),
+  );
+}
+const qB = () => conversation(ta, B, accB);
+async function assignedB(...rows: [Key, string?][]) {
+  const conv = await qB();
+  for (const [key, kind] of rows) await assign(ta, conv.customerId, u[key].userId, kind);
+  return conv;
+}
+
+async function call(method: string, path: string, actor: SignedIn, body?: unknown) {
+  return send(server.port, method, `${hostA}:${server.port}`, path, {
+    lines: [['authorization', `Bearer ${actor.token}`]],
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+}
+const base = (conv: string) => `/conversations/${conv}/assignees`;
+const list = (conv: string, actor: SignedIn) => call('GET', base(conv), actor);
+const add = (conv: string, actor: SignedIn, body: unknown) => call('POST', base(conv), actor, body);
+const remove = (conv: string, actor: SignedIn, userId: string) =>
+  call('DELETE', `${base(conv)}/${userId}`, actor);
+const transfer = (conv: string, actor: SignedIn, userId: string, body: unknown) =>
+  call('POST', `${base(conv)}/${userId}/transfer`, actor, body);
+
+function problemOf(text: string) {
+  const problem = json(text);
+  delete problem.requestId;
+  delete problem.instance;
+  return problem;
+}
+/** Same 404 body (route pattern aside) for out of scope, another tenant's, unknown, malformed. */
+function sameMisses(replies: { status: number; text: string; headers: object }[]) {
+  for (const reply of replies) expect(codeOf(reply)).toBe('404 NOT_FOUND');
+  const first = problemOf(replies[0]!.text);
+  for (const reply of replies) expect(problemOf(reply.text)).toEqual(first);
+}
+
+async function rowsOf(customerId: string) {
+  return withTenant(ta, async (tx) => {
+    const assignees = await tx.execute<{ userId: string; kind: string; assignedBy: string | null }>(
+      sql`SELECT user_id AS "userId", kind, assigned_by AS "assignedBy" FROM customer_assignees
+        WHERE customer_id = ${customerId} ORDER BY created_at, user_id`,
+    );
+    const events = await tx.execute<Record<string, unknown>>(
+      sql`SELECT user_id AS "userId", kind, action, source, actor_user_id AS "actorUserId",
+          conversation_id AS "conversationId"
+        FROM customer_assignee_events WHERE customer_id = ${customerId} ORDER BY created_at, id`,
+    );
+    const audits = await tx.execute<Record<string, unknown>>(
+      sql`SELECT action, actor_id AS "actorId", before, after FROM audit_logs
+        WHERE object_id = ${customerId} AND action LIKE 'customer.assignee_%'
+        ORDER BY created_at, id`,
+    );
+    const outbox = await tx.execute<{ payload: Record<string, unknown> }>(
+      sql`SELECT payload FROM outbox_events WHERE event_type = 'customer.assignees_changed'
+        AND payload->>'customerId' = ${customerId} ORDER BY created_at, id`,
+    );
+    return {
+      assignees: assignees.rows,
+      events: events.rows,
+      audits: audits.rows,
+      outbox: outbox.rows.map((r) => r.payload),
+    };
+  });
+}
+async function unassignedIdsOf(actor: SignedIn) {
+  const reply = await call('GET', '/conversations?queue=unassigned&limit=50', actor);
+  expect(reply.status).toBe(200);
+  return (json(reply.text) as { items: { id: string }[] }).items.map((i) => i.id);
+}
+
+beforeAll(async () => {
+  ta = await createTestTenant(`Assign A ${uuidv7()}`);
+  tb = await createTestTenant(`Assign B ${uuidv7()}`);
+  const keys: Key[] = [
+    'owner',
+    'mgrB',
+    'mgrC',
+    'saleB1',
+    'saleB2',
+    'techB',
+    'saleC',
+    'techC',
+    'disabled',
+    'noRole',
+    'queueOnly',
+    'ownerT2',
+  ];
+  const entries: [Key, SignedIn][] = [];
+  for (const key of keys) {
+    names[key] = `Nhan Vien ${key} ${uuidv7()}`;
+    entries.push([key, await signedIn(key === 'ownerT2' ? tb : ta, names[key])]);
+  }
+  u = Object.fromEntries(entries) as Record<Key, SignedIn>;
+  [B, C] = [await branch(ta, 'Assign B'), await branch(ta, 'Assign C')];
+  const T2 = await branch(tb, 'Assign T2');
+  await withTenant(ta, async (tx) => {
+    const ids = await seedSystemRoles(tx, ta);
+    const queueRole = uuidv7();
+    await tx.insert(roles).values({ id: queueRole, tenantId: ta, name: `Queue only ${queueRole}` });
+    await tx.insert(rolePermissions).values({
+      tenantId: ta,
+      roleId: queueRole,
+      permissionKey: 'chat.queue',
+      scope: 'branch',
+    });
+    const plan: [Key, string, string | null][] = [
+      ['owner', ids.owner, null],
+      ['mgrB', ids.manager, B],
+      ['mgrC', ids.manager, C],
+      ['saleB1', ids.sale, B],
+      ['saleB2', ids.sale, B],
+      ['techB', ids.technician, B],
+      ['saleC', ids.sale, C],
+      ['techC', ids.technician, C],
+      ['disabled', ids.sale, B],
+      ['queueOnly', queueRole, B],
+    ];
+    for (const [key, roleId, branchId] of plan) {
+      await tx
+        .insert(userBranchRoles)
+        .values({ tenantId: ta, userId: u[key].userId, roleId, branchId });
+    }
+  });
+  await withTenant(tb, async (tx) => {
+    const ids = await seedSystemRoles(tx, tb);
+    await tx
+      .insert(userBranchRoles)
+      .values({ tenantId: tb, userId: u.ownerT2.userId, roleId: ids.owner, branchId: null });
+  });
+  await asOwnerTenant(ta, (client) =>
+    client.query(
+      "UPDATE users SET status = 'disabled', disabled_at = now() WHERE tenant_id = $1 AND id = $2",
+      [ta, u.disabled.userId],
+    ),
+  );
+  accB = await account(ta, B, u.owner.userId);
+  accC = await account(ta, C, u.owner.userId);
+  accT2 = await account(tb, T2, u.ownerT2.userId);
+  foreign = await conversation(tb, T2, accT2);
+  await assign(tb, foreign.customerId, u.ownerT2.userId);
+  const destination = { write: (line: string) => void logs.push(line) };
+  const app = await createApp(config, createLogger('debug', destination), [], {
+    tenantResolver: {
+      resolve: async (req) => {
+        if ((req.headers.host ?? '').startsWith(hostA)) return ta;
+        throw new Error('UNKNOWN_TEST_HOST');
+      },
+    },
+  });
+  await app.listen(0, '127.0.0.1');
+  server = { app, port: (app.getHttpServer().address() as AddressInfo).port };
+}, 60_000);
+afterAll(async () => {
+  await server?.app.close();
+  await closeDatabase();
+});
+
+describe('GET /conversations/:id/assignees', () => {
+  it('four cases: 200 in scope, 403 without chat.view, 404 out of scope / other tenant', async () => {
+    const aB = await assignedB(['saleB1']);
+    const ok = await list(aB.id, u.mgrB);
+    expect(ok.status).toBe(200);
+    expect(ok.headers['cache-control']).toBe('no-store');
+    const body = assigneeListSchema.parse(json(ok.text));
+    expect(body.items).toEqual([
+      {
+        userId: u.saleB1.userId,
+        name: names.saleB1,
+        kind: 'sale',
+        mode: 'auto',
+        assignedAt: expect.any(String),
+      },
+    ]);
+    // The assignee reads it too (chat.view assigned).
+    expect((await list(aB.id, u.saleB1)).status).toBe(200);
+    expect(codeOf(await list(aB.id, u.queueOnly))).toBe('403 PERMISSION_DENIED');
+    const misses = [
+      await list(aB.id, u.saleB2),
+      await list(aB.id, u.mgrC),
+      await list(foreign.id, u.owner),
+      await list(uuidv7(), u.owner),
+      await list('not-a-uuid', u.owner),
+    ];
+    sameMisses(misses);
+    for (const miss of misses) expect(miss.headers['cache-control']).toBe('no-store');
+  });
+
+  it('a group conversation in scope has no assignee: 200 with an empty list', async () => {
+    const group = await conversation(ta, B, accB, { group: true });
+    const reply = await list(group.id, u.mgrB);
+    expect(reply.status).toBe(200);
+    expect(assigneeListSchema.parse(json(reply.text))).toEqual({ items: [] });
+  });
+});
+
+describe('POST /conversations/:id/assignees', () => {
+  it('four cases: 201 in scope, 403 without chat.assign (even for oneself), 404 out of scope / other tenant', async () => {
+    const conv = await qB();
+    const ok = await add(conv.id, u.mgrB, { userId: u.saleB2.userId, kind: 'sale' });
+    expect(ok.status).toBe(201);
+    expect(ok.headers['cache-control']).toBe('no-store');
+    expect(assigneeSchema.parse(json(ok.text))).toEqual({
+      userId: u.saleB2.userId,
+      name: names.saleB2,
+      kind: 'sale',
+      mode: 'manual',
+      assignedAt: expect.any(String),
+    });
+    const other = await qB();
+    const self = { userId: u.saleB1.userId, kind: 'sale' };
+    expect(codeOf(await add(other.id, u.saleB1, self))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await add(other.id, u.techB, self))).toBe('403 PERMISSION_DENIED');
+    const body = { userId: u.saleB1.userId, kind: 'sale' };
+    const misses = [
+      await add(other.id, u.mgrC, body),
+      await add(foreign.id, u.owner, { userId: u.ownerT2.userId, kind: 'sale' }),
+      await add(uuidv7(), u.owner, body),
+      await add('not-a-uuid', u.owner, body),
+    ];
+    sameMisses(misses);
+    expect((await rowsOf(other.customerId)).assignees).toEqual([]);
+  });
+
+  it('writes the row, one manager event, one manual audit and one outbox event; queue left', async () => {
+    const conv = await qB();
+    expect(await unassignedIdsOf(u.saleB2)).toContain(conv.id);
+    const reply = await add(conv.id, u.mgrB, { userId: u.saleB1.userId, kind: 'sale' });
+    expect(reply.status).toBe(201);
+    const rows = await rowsOf(conv.customerId);
+    expect(rows.assignees).toEqual([
+      { userId: u.saleB1.userId, kind: 'sale', assignedBy: u.mgrB.userId },
+    ]);
+    expect(rows.events).toEqual([
+      {
+        userId: u.saleB1.userId,
+        kind: 'sale',
+        action: 'assigned',
+        source: 'manager',
+        actorUserId: u.mgrB.userId,
+        conversationId: conv.id,
+      },
+    ]);
+    const fields = {
+      userId: u.saleB1.userId,
+      kind: 'sale',
+      mode: 'manual',
+      conversationId: conv.id,
+    };
+    expect(rows.audits).toEqual([
+      { action: 'customer.assignee_added', actorId: u.mgrB.userId, before: null, after: fields },
+    ]);
+    expect(rows.outbox).toEqual([
+      {
+        customerId: conv.customerId,
+        conversationId: conv.id,
+        addedUserIds: [u.saleB1.userId],
+        removedUserIds: [],
+        queueBefore: true,
+        queueAfter: false,
+      },
+    ]);
+    expect(await unassignedIdsOf(u.saleB2)).not.toContain(conv.id);
+    // The same person with the same kind again: 200, nothing written.
+    const again = await add(conv.id, u.mgrB, { userId: u.saleB1.userId, kind: 'sale' });
+    expect(again.status).toBe(200);
+    expect(assigneeSchema.parse(json(again.text)).userId).toBe(u.saleB1.userId);
+    // The same person with another kind: 409 (the key has no kind).
+    const other = await add(conv.id, u.owner, { userId: u.saleB1.userId, kind: 'technician' });
+    expect(codeOf(other)).toBe('409 ASSIGNEE_EXISTS');
+    expect(await rowsOf(conv.customerId)).toEqual(rows);
+  });
+
+  it('422 ASSIGNEE_NOT_ELIGIBLE: disabled, no role at the branch, a technician of another branch, another tenant, unknown; nothing written', async () => {
+    const conv = await qB();
+    for (const userId of [
+      u.disabled.userId,
+      u.noRole.userId,
+      u.techC.userId,
+      u.saleC.userId,
+      u.ownerT2.userId,
+      uuidv7(),
+    ]) {
+      const reply = await add(conv.id, u.mgrB, { userId, kind: 'sale' });
+      expect(codeOf(reply), userId).toBe('422 ASSIGNEE_NOT_ELIGIBLE');
+    }
+    expect(await rowsOf(conv.customerId)).toEqual({
+      assignees: [],
+      events: [],
+      audits: [],
+      outbox: [],
+    });
+  });
+
+  it('a technician assignee keeps the conversation in the Sale queue', async () => {
+    const conv = await qB();
+    const reply = await add(conv.id, u.mgrB, { userId: u.techB.userId, kind: 'technician' });
+    expect(reply.status).toBe(201);
+    expect(await unassignedIdsOf(u.saleB2)).toContain(conv.id);
+    expect((await rowsOf(conv.customerId)).outbox).toMatchObject([
+      { queueBefore: true, queueAfter: true },
+    ]);
+    // The technician now reads it (chat.view assigned).
+    expect((await call('GET', `/conversations/${conv.id}`, u.techB)).status).toBe(200);
+  });
+
+  it('400 on an invalid body', async () => {
+    const conv = await qB();
+    for (const invalid of [
+      {},
+      { userId: u.saleB1.userId },
+      { kind: 'sale' },
+      { userId: 'x', kind: 'sale' },
+      { userId: u.saleB1.userId, kind: 'manager' },
+      { userId: u.saleB1.userId, kind: 'sale', mode: 'auto' },
+    ]) {
+      const reply = await add(conv.id, u.mgrB, invalid);
+      expect(codeOf(reply), JSON.stringify(invalid)).toBe('400 BAD_REQUEST');
+    }
+  });
+
+  it('two managers assign two Sales at once: both 201, two sale rows, no deadlock', async () => {
+    const conv = await qB();
+    const [a, b] = await Promise.all([
+      add(conv.id, u.owner, { userId: u.saleB1.userId, kind: 'sale' }),
+      add(conv.id, u.mgrB, { userId: u.saleB2.userId, kind: 'sale' }),
+    ]);
+    expect([a.status, b.status]).toEqual([201, 201]);
+    const rows = await rowsOf(conv.customerId);
+    expect(rows.assignees.map((r) => r.userId).sort()).toEqual(
+      [u.saleB1.userId, u.saleB2.userId].sort(),
+    );
+    expect(rows.assignees.every((r) => r.kind === 'sale')).toBe(true);
+    // Serialized by the customer lock: exactly one of them saw the queue.
+    expect(rows.outbox.map((o) => o.queueBefore).sort()).toEqual([false, true]);
+  });
+});
+
+describe('DELETE /conversations/:id/assignees/:userId', () => {
+  it('four cases: 204 in scope, 403 without chat.assign, 404 out of scope / other tenant', async () => {
+    const aB = await assignedB(['saleB1']);
+    expect(codeOf(await remove(aB.id, u.saleB1, u.saleB1.userId))).toBe('403 PERMISSION_DENIED');
+    const misses = [
+      await remove(aB.id, u.mgrC, u.saleB1.userId),
+      await remove(foreign.id, u.owner, u.ownerT2.userId),
+      await remove(uuidv7(), u.owner, u.saleB1.userId),
+      await remove('not-a-uuid', u.owner, u.saleB1.userId),
+      await remove(aB.id, u.mgrB, 'not-a-uuid'),
+      await remove(aB.id, u.mgrB, u.saleB2.userId),
+    ];
+    sameMisses(misses);
+    expect((await rowsOf(aB.customerId)).assignees).toHaveLength(1);
+    const ok = await remove(aB.id, u.mgrB, u.saleB1.userId);
+    expect(ok.status).toBe(204);
+    expect(ok.text).toBe('');
+    expect(ok.headers['cache-control']).toBe('no-store');
+  });
+
+  it('removing the last Sale puts the conversation back in the queue; audit before, one outbox', async () => {
+    const aB = await assignedB(['saleB1']);
+    expect((await call('GET', `/conversations/${aB.id}`, u.saleB1)).status).toBe(200);
+    expect(await unassignedIdsOf(u.saleB2)).not.toContain(aB.id);
+    expect((await remove(aB.id, u.mgrB, u.saleB1.userId)).status).toBe(204);
+    expect(await unassignedIdsOf(u.saleB2)).toContain(aB.id);
+    // Back in the queue, a Sale of B (default role: chat.queue branch) still reads it, the removed
+    // one included: losing it at once is shown where the customer keeps a Sale (below, transfer).
+    const rows = await rowsOf(aB.customerId);
+    expect(rows.assignees).toEqual([]);
+    expect(rows.events).toMatchObject([
+      {
+        userId: u.saleB1.userId,
+        action: 'unassigned',
+        source: 'manager',
+        actorUserId: u.mgrB.userId,
+      },
+    ]);
+    const fields = { userId: u.saleB1.userId, kind: 'sale', mode: 'manual', conversationId: aB.id };
+    expect(rows.audits).toEqual([
+      { action: 'customer.assignee_removed', actorId: u.mgrB.userId, before: fields, after: null },
+    ]);
+    expect(rows.outbox).toEqual([
+      {
+        customerId: aB.customerId,
+        conversationId: aB.id,
+        addedUserIds: [],
+        removedUserIds: [u.saleB1.userId],
+        queueBefore: false,
+        queueAfter: true,
+      },
+    ]);
+  });
+  it('a removed assignee without queue access to the thread loses it on the next request', async () => {
+    const aB = await assignedB(['saleB1'], ['saleB2']);
+    expect((await call('GET', `/conversations/${aB.id}`, u.saleB1)).status).toBe(200);
+    expect((await remove(aB.id, u.mgrB, u.saleB1.userId)).status).toBe(204);
+    // Another Sale remains: not in the queue, so the removed Sale has no way in.
+    expect(codeOf(await call('GET', `/conversations/${aB.id}`, u.saleB1))).toBe('404 NOT_FOUND');
+    expect(await unassignedIdsOf(u.saleB1)).not.toContain(aB.id);
+    expect((await rowsOf(aB.customerId)).outbox).toMatchObject([
+      { removedUserIds: [u.saleB1.userId], queueBefore: false, queueAfter: false },
+    ]);
+  });
+});
+
+describe('POST /conversations/:id/assignees/:userId/transfer', () => {
+  it('four cases: 200 in scope, 403 without chat.assign, 404 out of scope / other tenant', async () => {
+    const aB = await assignedB(['saleB1']);
+    const to = { toUserId: u.saleB2.userId };
+    expect(codeOf(await transfer(aB.id, u.saleB1, u.saleB1.userId, to))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+    const misses = [
+      await transfer(aB.id, u.mgrC, u.saleB1.userId, to),
+      await transfer(foreign.id, u.owner, u.ownerT2.userId, { toUserId: u.owner.userId }),
+      await transfer(uuidv7(), u.owner, u.saleB1.userId, to),
+      await transfer('not-a-uuid', u.owner, u.saleB1.userId, to),
+      await transfer(aB.id, u.mgrB, u.techB.userId, to),
+    ];
+    sameMisses(misses);
+    const ok = await transfer(aB.id, u.mgrB, u.saleB1.userId, to);
+    expect(ok.status).toBe(200);
+    expect(ok.headers['cache-control']).toBe('no-store');
+    expect(assigneeSchema.parse(json(ok.text))).toEqual({
+      userId: u.saleB2.userId,
+      name: names.saleB2,
+      kind: 'sale',
+      mode: 'manual',
+      assignedAt: expect.any(String),
+    });
+  });
+
+  it('one transaction: two events, two audits, one outbox event; the queue untouched', async () => {
+    const aB = await assignedB(['saleB1']);
+    expect(
+      (await transfer(aB.id, u.mgrB, u.saleB1.userId, { toUserId: u.saleB2.userId })).status,
+    ).toBe(200);
+    const rows = await rowsOf(aB.customerId);
+    expect(rows.assignees).toEqual([
+      { userId: u.saleB2.userId, kind: 'sale', assignedBy: u.mgrB.userId },
+    ]);
+    expect(rows.events.map((e) => [e.userId, e.action, e.source])).toEqual([
+      [u.saleB1.userId, 'unassigned', 'manager'],
+      [u.saleB2.userId, 'assigned', 'manager'],
+    ]);
+    expect(rows.audits.map((a) => a.action)).toEqual([
+      'customer.assignee_removed',
+      'customer.assignee_added',
+    ]);
+    expect(rows.outbox).toEqual([
+      {
+        customerId: aB.customerId,
+        conversationId: aB.id,
+        addedUserIds: [u.saleB2.userId],
+        removedUserIds: [u.saleB1.userId],
+        queueBefore: false,
+        queueAfter: false,
+      },
+    ]);
+    expect(codeOf(await call('GET', `/conversations/${aB.id}`, u.saleB1))).toBe('404 NOT_FOUND');
+    expect((await call('GET', `/conversations/${aB.id}`, u.saleB2)).status).toBe(200);
+  });
+
+  it('422 / 409 / 400 leave the old assignee in place with nothing written', async () => {
+    const aB = await assignedB(['saleB1'], ['techB', 'technician']);
+    const before = await rowsOf(aB.customerId);
+    const notEligible = await transfer(aB.id, u.mgrB, u.saleB1.userId, {
+      toUserId: u.disabled.userId,
+    });
+    expect(codeOf(notEligible)).toBe('422 ASSIGNEE_NOT_ELIGIBLE');
+    const otherBranch = await transfer(aB.id, u.mgrB, u.saleB1.userId, {
+      toUserId: u.saleC.userId,
+    });
+    expect(codeOf(otherBranch)).toBe('422 ASSIGNEE_NOT_ELIGIBLE');
+    const exists = await transfer(aB.id, u.mgrB, u.saleB1.userId, { toUserId: u.techB.userId });
+    expect(codeOf(exists)).toBe('409 ASSIGNEE_EXISTS');
+    const same = await transfer(aB.id, u.mgrB, u.saleB1.userId, { toUserId: u.saleB1.userId });
+    expect(codeOf(same)).toBe('400 BAD_REQUEST');
+    for (const invalid of [{}, { toUserId: 'x' }, { toUserId: u.saleB2.userId, kind: 'sale' }]) {
+      const reply = await transfer(aB.id, u.mgrB, u.saleB1.userId, invalid);
+      expect(codeOf(reply), JSON.stringify(invalid)).toBe('400 BAD_REQUEST');
+    }
+    expect(await rowsOf(aB.customerId)).toEqual(before);
+  });
+});
+
+describe('write scope beyond the conversation', () => {
+  it('Q-36 default: a customer with 1-1 threads in B and C needs chat.assign over both', async () => {
+    const inB = await qB();
+    const inC = await conversation(ta, C, accC, { customerId: inB.customerId });
+    const body = { userId: u.saleB1.userId, kind: 'sale' };
+    sameMisses([
+      await add(inB.id, u.mgrB, body),
+      await add(inC.id, u.mgrC, { userId: u.saleC.userId, kind: 'sale' }),
+      await add(uuidv7(), u.mgrB, body),
+    ]);
+    expect((await rowsOf(inB.customerId)).assignees).toEqual([]);
+    expect((await add(inB.id, u.owner, body)).status).toBe(201);
+    sameMisses([
+      await remove(inB.id, u.mgrB, u.saleB1.userId),
+      await transfer(inB.id, u.mgrB, u.saleB1.userId, { toUserId: u.saleB2.userId }),
+      await remove(uuidv7(), u.mgrB, u.saleB1.userId),
+    ]);
+  });
+
+  it('a group conversation: 404 on every write route', async () => {
+    const group = await conversation(ta, B, accB, { group: true });
+    const body = { userId: u.saleB1.userId, kind: 'sale' };
+    sameMisses([
+      await add(group.id, u.mgrB, body),
+      await add(group.id, u.owner, body),
+      await remove(group.id, u.owner, u.saleB1.userId),
+      await transfer(group.id, u.owner, u.saleB1.userId, { toUserId: u.saleB2.userId }),
+      await add(uuidv7(), u.owner, body),
+    ]);
+  });
+});
+
+describe('leaks', () => {
+  it('no phone or email in a response; no name or phone in audit, outbox or the API log', async () => {
+    const aB = await assignedB(['saleB1']);
+    const replies = [
+      await list(aB.id, u.mgrB),
+      await add(aB.id, u.mgrB, { userId: u.techB.userId, kind: 'technician' }),
+      await transfer(aB.id, u.mgrB, u.saleB1.userId, { toUserId: u.saleB2.userId }),
+      await list(aB.id, u.mgrB),
+    ];
+    const phones = await withTenant(ta, async (tx) => {
+      const { rows } = await tx.execute<{ phone: string; email: string }>(
+        sql`SELECT phone_e164 AS "phone", email FROM users`,
+      );
+      return rows.flatMap((r) => [r.phone, r.email]).filter(Boolean);
+    });
+    for (const reply of replies) {
+      expect(reply.status).toBeLessThan(300);
+      for (const p of phones) expect(reply.text).not.toContain(p);
+      expect(reply.text).not.toContain(CUSTOMER_NAME);
+    }
+    const stored = await withTenant(ta, async (tx) => {
+      const { rows } = await tx.execute<{ stored: string }>(sql`SELECT concat_ws(' ', a.action,
+          a.before::text, a.after::text) AS "stored" FROM audit_logs a
+        UNION ALL SELECT payload::text FROM outbox_events`);
+      return rows.map((r) => r.stored).join('\n');
+    });
+    const logged = logs.join('\n');
+    expect(logged.length).toBeGreaterThan(0);
+    for (const text of [stored, logged]) {
+      for (const name of Object.values(names)) expect(text).not.toContain(name);
+      for (const p of phones) expect(text).not.toContain(p);
+      expect(text).not.toContain(CUSTOMER_NAME);
+    }
+  });
+});

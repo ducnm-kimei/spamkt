@@ -9,6 +9,7 @@ import {
   type BuiltConv,
   CHAT_COLUMNS,
   type ChatActor,
+  chatAssignable,
   chatReadable,
   chatRepliable,
   chatSendable,
@@ -221,6 +222,45 @@ describe('reply model (permissions.md §7.1 items 2b-2d; US-INB-09)', () => {
     const foreign = BUILT.find((c) => c.key === 'b-q1')!;
     for (const a of ACTORS)
       expect(chatRepliable(matrix, 'a', a, asSeenBy(foreign, a.key))).toBe(false);
+  });
+});
+
+describe('assignee writes (S3-06b; permissions.md §2 chat.assign, §7.1 items 2b, 6)', () => {
+  const assignable = (key: string) =>
+    BUILT.filter((c) => chatAssignable(matrix, 'a', actor(key), asSeenBy(c, key)))
+      .map((c) => c.key)
+      .sort();
+  const Q1_USER = Q1_KEYS.filter((k) => k !== 'q1-group');
+
+  it('reads the chat.assign row from the document', () => {
+    expect(matrix['chat.assign']).toEqual(['all', 'branch', undefined, undefined, undefined]);
+  });
+
+  it.each([
+    // Every 1-1 thread of the tenant, never a group, never tenant B.
+    ['owner', A_KEYS.filter((k) => k !== 'q1-group')],
+    // The 1-1 threads of Q.1, whoever is assigned (a manager reassigns at any time).
+    ['manager', Q1_USER],
+    ['multi', Q1_USER],
+    // No chat.assign: nothing, not even their own customers.
+    ['doctor', []],
+    ['sale', []],
+    ['technician', []],
+    ['custom', []],
+    ['saleQ1', []],
+    ['saleNoQueue', []],
+  ] as const)('%s assigns on %j', (key, keys) => {
+    expect(assignable(key)).toEqual(sorted(keys));
+    expect(holdsPermission(matrix, actor(key), 'chat.assign')).toBe(keys.length > 0);
+  });
+
+  it('a group or another tenant is never assignable, even for chat.assign all', () => {
+    const owner = actor('owner');
+    const base = { key: 'x', tenant: 'a', loc: 'q3', thread: 'user', saleAssignee: null } as const;
+    expect(chatAssignable(matrix, 'a', owner, base)).toBe(true);
+    expect(chatAssignable(matrix, 'a', owner, { ...base, thread: 'group' })).toBe(false);
+    expect(chatAssignable(matrix, 'a', owner, { ...base, tenant: 'b' })).toBe(false);
+    expect(chatAssignable(matrix, 'a', actor('manager'), base)).toBe(false);
   });
 });
 

@@ -9,12 +9,26 @@
 //   rows); a sender already assigned with another kind stays as is (the PK has no kind).
 // - Every change writes its history row, its audit event and its outbox event in the same
 //   transaction: ids and closed codes only, never a name, a phone or a message text.
-import { sql } from 'drizzle-orm';
+// S3-06b (US-INB-10; permissions.md §7.1 items 2b, 6; Q-36 default): managers (chat.assign) add,
+// remove and transfer (DELETE + INSERT, never UPDATE) through a 1-1 conversation: assignTarget
+// scopes and locks, changeAssignees writes; a 422/409 rolls the caller's transaction back.
+import { type Assignee, CHAT_ASSIGN_ERROR_CODES } from '@spamkt/shared';
+import { and, eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import type { CUSTOMER_ASSIGNEE_KINDS } from '../../../db/schema/index.js';
+import { z } from 'zod';
+import { type CUSTOMER_ASSIGNEE_KINDS, conversations } from '../../../db/schema/index.js';
 import type { Tx } from '../../../platform/db/index.js';
+import { AppException } from '../../../platform/errors/problem.filter.js';
 import type { AuditWriter } from '../../audit/audit-writer.js';
+import { loadEffectivePermissions } from '../../rbac/permissions.repository.js';
+import {
+  foundInScope,
+  type ScopeAccess,
+  scopedNotFound,
+  scopePredicate,
+} from '../../rbac/scope-sql.js';
 import { CUSTOMER_ASSIGNEES_CHANGED_EVENT, writeChatEvent } from '../chat-events.js';
+import { conversationAccessOf, findConversationInScope } from '../conversation-scope.js';
 
 type AssigneeKind = (typeof CUSTOMER_ASSIGNEE_KINDS)[number];
 
@@ -38,11 +52,11 @@ export interface AssigneeChange {
   readonly queueAfter: boolean;
 }
 
-/** History row + audit + outbox of one assignee change, in the caller's transaction. */
-export async function recordAssigneeChange(
+/** History row + audit of one assignee change (no outbox), in the caller's transaction. */
+async function recordAssigneeEvent(
   tx: Tx,
   audit: AuditWriter,
-  change: AssigneeChange,
+  change: Omit<AssigneeChange, 'queueBefore' | 'queueAfter'>,
 ): Promise<void> {
   const { customerId, conversationId, userId, kind, action, source, actorUserId, mode } = change;
   await tx.execute(sql`INSERT INTO customer_assignee_events (id, tenant_id, customer_id, user_id,
@@ -57,11 +71,21 @@ export async function recordAssigneeChange(
     objectId: customerId,
     ...(added ? { after: fields } : { before: fields }),
   });
+}
+
+/** History row + audit + outbox of one assignee change, in the caller's transaction. */
+export async function recordAssigneeChange(
+  tx: Tx,
+  audit: AuditWriter,
+  change: AssigneeChange,
+): Promise<void> {
+  await recordAssigneeEvent(tx, audit, change);
+  const added = change.action === 'assigned';
   await writeChatEvent(tx, CUSTOMER_ASSIGNEES_CHANGED_EVENT, {
-    customerId,
-    conversationId,
-    addedUserIds: added ? [userId] : [],
-    removedUserIds: added ? [] : [userId],
+    customerId: change.customerId,
+    conversationId: change.conversationId,
+    addedUserIds: added ? [change.userId] : [],
+    removedUserIds: added ? [] : [change.userId],
     queueBefore: change.queueBefore,
     queueAfter: change.queueAfter,
   });
@@ -96,6 +120,161 @@ export async function autoAssignFirstReply(
     mode: 'auto',
     queueBefore: true,
     queueAfter: false,
+  });
+  return true;
+}
+
+// S3-06b: the list and the manager writes (chat.assign).
+const uuid = z.uuid();
+
+/** The customer's assignees, `sale` first, then oldest first: id, full name, kind, mode, since. */
+export async function listAssignees(tx: Tx, customerId: string): Promise<Assignee[]> {
+  type Row = Omit<Assignee, 'mode' | 'assignedAt'> & { auto: boolean; at: Date | string };
+  const { rows } = await tx.execute<Row>(sql`SELECT a.user_id AS "userId", u.full_name AS "name",
+      a.kind, a.assigned_by IS NULL AS "auto", a.created_at AS "at"
+    FROM customer_assignees a JOIN users u ON u.tenant_id = a.tenant_id AND u.id = a.user_id
+    WHERE a.customer_id = ${customerId}
+    ORDER BY array_position(ARRAY['sale', 'technician', 'doctor'], a.kind), a.created_at, a.user_id`);
+  return rows.map(({ auto, at, ...row }) => ({
+    ...row,
+    mode: auto ? 'auto' : 'manual',
+    assignedAt: new Date(at).toISOString(),
+  }));
+}
+
+/** A 1-1 conversation whose customer's assignees a manager may change (customer locked). */
+export interface AssignTarget {
+  readonly id: string;
+  readonly branchId: string;
+  readonly customerId: string;
+}
+
+/**
+ * The conversation `id` within `assign` (chat.assign: only `all`/`branch` can match, the resource
+ * has no assigned/own part), 1-1, with no other 1-1 thread of the customer outside that scope (Q-36
+ * default); otherwise the scoped 404. Then the customer lock, before any assignee read.
+ */
+export async function assignTarget(tx: Tx, assign: ScopeAccess, id: string): Promise<AssignTarget> {
+  if (!uuid.safeParse(id).success) throw scopedNotFound();
+  const otherInScope = scopePredicate({ branchId: sql`o.branch_id` }, assign);
+  const rows = await tx
+    .select({
+      id: conversations.id,
+      branchId: conversations.branchId,
+      customerId: conversations.customerId,
+    })
+    .from(conversations)
+    .where(
+      and(
+        eq(conversations.id, id),
+        eq(conversations.threadType, 'user'),
+        scopePredicate({ branchId: conversations.branchId }, assign),
+        sql`NOT EXISTS (SELECT 1 FROM conversations o WHERE o.tenant_id = ${conversations.tenantId}
+          AND o.customer_id = ${conversations.customerId} AND o.thread_type = 'user'
+          AND NOT ${otherInScope})`,
+      ),
+    )
+    .limit(1);
+  const { customerId, ...found } = foundInScope(rows);
+  if (customerId === null) throw scopedNotFound();
+  await lockCustomer(tx, customerId);
+  return { ...found, customerId };
+}
+
+const { ASSIGNEE_EXISTS, ASSIGNEE_NOT_ELIGIBLE } = CHAT_ASSIGN_ERROR_CODES;
+const notEligible = () => new AppException(422, ASSIGNEE_NOT_ELIGIBLE);
+
+/** True when the customer has no `sale` assignee (its 1-1 threads are in the queue). */
+async function inQueue(tx: Tx, customerId: string): Promise<boolean> {
+  const { rows } = await tx.execute(sql`SELECT 1 FROM customer_assignees
+    WHERE customer_id = ${customerId} AND kind = 'sale' LIMIT 1`);
+  return rows.length === 0;
+}
+
+/** Inserts an eligible assignee: active with a role at the branch or chain-wide (RLS hides another
+ * tenant's user), then, once inserted, its OWN effective permissions reach the conversation. */
+async function insertEligible(tx: Tx, target: AssignTarget, row: AssigneeRow): Promise<void> {
+  const { userId, kind, actorUserId } = row;
+  const { rows } = await tx.execute(sql`SELECT 1 FROM users u WHERE u.id = ${userId}
+    AND u.status = 'active' AND EXISTS (SELECT 1 FROM user_branch_roles r
+      WHERE r.tenant_id = u.tenant_id AND r.user_id = u.id
+        AND (r.branch_id = ${target.branchId} OR r.branch_id IS NULL))`);
+  if (rows.length === 0) throw notEligible();
+  await tx.execute(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind,
+      assigned_by)
+    VALUES (current_setting('app.tenant_id')::uuid, ${target.customerId}, ${userId}, ${kind},
+      ${actorUserId})`);
+  const loaded = await loadEffectivePermissions(tx, userId);
+  if (loaded === undefined) throw notEligible();
+  // conversationAccessOf: 403 (neither chat.view nor chat.queue); findConversationInScope: 404.
+  await findConversationInScope(
+    tx,
+    conversationAccessOf(loaded.effective, userId),
+    target.id,
+  ).catch((error: unknown) => {
+    const refused = error instanceof AppException && [403, 404].includes(error.getStatus());
+    throw refused ? notEligible() : error;
+  });
+}
+
+interface AssigneeRow {
+  readonly userId: string;
+  readonly kind: AssigneeKind;
+  readonly actorUserId: string;
+}
+
+/**
+ * One manager request on `target`'s customer, in the caller's transaction: remove `remove` (the
+ * scoped 404 when not an assignee), then add `add.userId` with `add.kind` or the removed kind
+ * (transfer). Adding an assignee again with the same kind and removing nothing writes nothing
+ * (false); already an assignee otherwise: 409; not eligible: 422. One history row and audit per
+ * change (`manager`, `manual`), one outbox event per request with the queue before and after.
+ */
+export async function changeAssignees(
+  tx: Tx,
+  audit: AuditWriter,
+  target: AssignTarget,
+  change: {
+    readonly actorUserId: string;
+    readonly remove?: string;
+    readonly add?: { readonly userId: string; readonly kind?: AssigneeKind };
+  },
+): Promise<boolean> {
+  const { customerId, id: conversationId } = target;
+  const { actorUserId, remove, add } = change;
+  const base = {
+    customerId,
+    conversationId,
+    actorUserId,
+    source: 'manager',
+    mode: 'manual',
+  } as const;
+  const record = (userId: string, kind: AssigneeKind, action: 'assigned' | 'unassigned') =>
+    recordAssigneeEvent(tx, audit, { ...base, userId, kind, action });
+  const queueBefore = await inQueue(tx, customerId);
+  let kind = add?.kind;
+  if (remove !== undefined) {
+    if (!uuid.safeParse(remove).success) throw scopedNotFound();
+    const { rows } = await tx.execute<{ kind: AssigneeKind }>(sql`DELETE FROM customer_assignees
+      WHERE customer_id = ${customerId} AND user_id = ${remove} RETURNING kind`);
+    kind = foundInScope(rows).kind;
+    await record(remove, kind, 'unassigned');
+  }
+  if (add !== undefined && kind !== undefined) {
+    const { rows } = await tx.execute<{ kind: AssigneeKind }>(sql`SELECT kind
+      FROM customer_assignees WHERE customer_id = ${customerId} AND user_id = ${add.userId}`);
+    if (rows[0]?.kind === kind && remove === undefined) return false;
+    if (rows.length > 0) throw new AppException(409, ASSIGNEE_EXISTS);
+    await insertEligible(tx, target, { userId: add.userId, kind, actorUserId });
+    await record(add.userId, kind, 'assigned');
+  }
+  await writeChatEvent(tx, CUSTOMER_ASSIGNEES_CHANGED_EVENT, {
+    customerId,
+    conversationId,
+    addedUserIds: add === undefined ? [] : [add.userId],
+    removedUserIds: remove === undefined ? [] : [remove],
+    queueBefore,
+    queueAfter: await inQueue(tx, customerId),
   });
   return true;
 }

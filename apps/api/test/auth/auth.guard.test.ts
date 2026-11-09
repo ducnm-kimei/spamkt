@@ -608,6 +608,10 @@ describe('route access metadata', () => {
           'POST /conversations/:id/done': 'permission:chat.send',
           'POST /conversations/:id/messages': 'permission:chat.send', // S2-14a
           'POST /messages/:id/retry': 'permission:chat.send',
+          'GET /conversations/:id/assignees': 'permission:chat.view', // S3-06b
+          'POST /conversations/:id/assignees': 'permission:chat.assign',
+          'DELETE /conversations/:id/assignees/:userId': 'permission:chat.assign',
+          'POST /conversations/:id/assignees/:userId/transfer': 'permission:chat.assign',
           'POST /channel-accounts': 'permission:channel.connect',
           'GET /channel-accounts/:id/qr': 'permission:channel.connect',
           'POST /channel-accounts/:id/rescan': 'permission:channel.connect',

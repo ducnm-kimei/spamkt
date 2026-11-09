@@ -169,6 +169,21 @@ export const chatRepliable = (
     (reachesBranch(matrix, actor, 'chat.queue', conv.loc) ||
       reachesBranch(matrix, actor, 'chat.view', conv.loc)));
 
+/** The assignee writes (S3-06b; US-INB-10; permissions.md §2 `chat.assign` all/branch, §7.1 items
+ * 2b and 6): chat.assign `all`, or `branch` at the conversation's branch, on a 1-1 thread of the
+ * same tenant (a group has no customer, so no assignee). Who is assigned does not matter (a
+ * manager reassigns at any time). The fixture gives each customer one conversation, so the Q-36
+ * default (every 1-1 thread of the customer covered) adds nothing here. */
+export const chatAssignable = (
+  matrix: DocMatrix,
+  tenant: TenantKey,
+  actor: ChatActor,
+  conv: ChatConv,
+): boolean =>
+  conv.tenant === tenant &&
+  conv.thread === 'user' &&
+  reachesBranch(matrix, actor, 'chat.assign', conv.loc);
+
 /** GET /channel-accounts/status: user story US-CH ("Nhân viên có `chat.view` ở cơ sở đó thấy dòng
  * trạng thái"): chat.view `all` = every branch; otherwise the branches of the assignments that
  * grant chat.view at any scope (a chain-wide one = every branch). */

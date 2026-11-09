@@ -103,6 +103,26 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     body: () => ({ externalMessageId: uuidv7(), text: 'Da em nhan lich' }),
   },
   'POST /messages/:id/retry': { kind: 'message' },
+  // S3-06b: the fresh conversation sits in a fresh branch, so only chain-wide (`all`) holders of
+  // chat.assign reach it; the assignee is the caller itself (chain-wide: eligible everywhere).
+  'GET /conversations/:id/assignees': { kind: 'conversation' },
+  'POST /conversations/:id/assignees': {
+    kind: 'conversation',
+    body: ({ actor }) => ({ userId: actor.userId, kind: 'sale' }),
+  },
+  'DELETE /conversations/:id/assignees/:userId': {
+    kind: 'conversation',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :userId is not an assignee (404 after the permission and scope gates). Success: test/chat/assignees-http.test.ts and the S2 chat matrix.',
+  },
+  'POST /conversations/:id/assignees/:userId/transfer': {
+    kind: 'conversation',
+    body: ({ actor }) => ({ toUserId: actor.userId }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :userId is not an assignee (404 after the permission and scope gates). Success: test/chat/assignees-http.test.ts and the S2 chat matrix.',
+  },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
   'POST /roles': {
