@@ -62,3 +62,11 @@ Trước khi đưa từng người nhận vào hàng đợi, kiểm và ghi lý 
 - không có hội thoại mở hoặc được nhắn tay trong 24h;
 - khách có trong CRM của tenant (không có tính năng nhập danh sách số lạ);
 - tự tạm dừng campaign khi tỉ lệ lỗi vượt ngưỡng; khách trả lời tin campaign → vào hộp chat của người phụ trách.
+
+## Gotchas (lỗi nghiêm trọng review đã bắt, thêm khi gặp lần 2)
+
+- **"Gửi lại" không bao giờ gửi tin đã có `zalo_msg_id`/`cli_msg_id`** (echo có thể tới sau khi tin bị đánh `failed`): trả 409 (#456).
+- **Composer: xóa ô nhập ngay khi tin tạm hiện**, "Gửi lại" dùng đúng khóa idempotency cũ; nếu không, Enter lần nữa tạo khóa mới và khách nhận hai lần. Tin tạm lỗi giữ ngoài cache để tải lại danh sách không làm mất nút Gửi lại (#484).
+- **Tin trả lời từ điện thoại Zalo của spa (`other_device`) chuyển hội thoại sang "chờ khách"** như tin gửi từ web (US-INB-08, #420).
+- **Lỗi một tài khoản không làm dừng consumer của tài khoản khác**: cô lập theo `channel_account_id`, có test (#416).
+- Không thêm khóa trên `channel_accounts` ở đường gửi: phía nhận tin cũng khóa, dễ deadlock; relay tự từ chối job của tài khoản đã gỡ (#456).

@@ -153,7 +153,7 @@ Sau khi mở: `scripts/cook2-progress.sh pr <target> <PR> opened`, `step=pr_open
 
 `step=reviewing`. Mức rủi ro: `pr_risk.py` (helper đã gắn nhãn; `cook-merge-check.sh` chấm lại).
 **Local CI chạy nền song song với review** (P4): khi các bước §6.4 có dùng Docker (`vt.sh`, `make web-check`, `make build-images`, smoke) đã xong và không còn stack nào của phase đang chạy, chạy `scripts/cook-local-ci.sh <PR> > <W>/local-ci-bg-<phase>.log 2>&1` bằng Bash `run_in_background` (không có thì `nohup … &`), rồi mới gọi agent review (agent không chạy Docker). `finish.sh` dùng lại kết quả khi head không đổi; lượt gọi sau chờ khóa CI rồi dùng luôn kết quả xanh vừa có. Có vòng sửa: **dừng lượt CI nền cũ trước** khi Codex sửa và `verify.sh` dựng stack (hai stack cùng lúc làm test thời gian đỏ giả); `finish.sh` tự chạy cho head mới. Phase R0 không cần chạy nền.
-1. R1 trở lên: agent mới chạy skill `code-review` mức `medium` (R1) hoặc `high` (R2, R3) trên PR, model theo bảng §6.1. Agent chỉ nhận số PR, `CLAUDE.md` và skill dự án liên quan: **không** `plan.md`, **không** log Codex. **Không dùng Codex để review.** R0: chỉ đọc diff.
+1. R1 trở lên: agent mới chạy skill `code-review` mức `medium` (R1) hoặc `high` (R2, R3) trên PR, model theo bảng §6.1. **Chọn loại agent theo vùng chạm** (đã nạp sẵn skill và Gotchas): `zalo-reviewer` khi diff chạm `apps/zalo-gateway`, module `chat`/`channel`/`campaign`, hàng đợi gửi; `tenant-reviewer` khi chạm DB/migration/RLS/quyền/API/realtime/push/dữ liệu nhạy cảm; chạm cả hai thì chỉ `zalo-reviewer` (đã nạp cả `tenant-data`), để không có hai bộ luồng nhận xét trùng nhau; còn lại (web thuần, công cụ) dùng agent chung. Prompt chỉ gồm số PR và mức review. Agent chỉ nhận số PR, `CLAUDE.md` và skill dự án liên quan: **không** `plan.md`, **không** log Codex. **Không dùng Codex để review.** R0: chỉ đọc diff.
 2. R2 trở lên: thêm **một agent Claude mới** đánh giá rủi ro, chỉ có diff và quy tắc, trả JSON theo `docs/plan/workflow/risk-assessment.schema.json`.
 3. Bạn **đối chiếu kế hoạch với kết quả**: từng tiêu chí xong đạt/không, phần ngoài phạm vi, lệch hướng đã chọn. Ghi vào `metrics.md`.
 
@@ -170,7 +170,7 @@ Trước khi báo chủ dự án hay merge: áp cổng của skill `verification
 ```bash
 COOK2_GATE="--auto R1" COOK2_REVIEWED=<reviewed_sha> scripts/cook2-helpers/finish.sh <task> <phase> <PR> "<review md>" ["<tiêu đề follow-up>" "<nội dung>"]
 ```
-Không bao giờ nối lệnh merge sau merge-check bằng `;`. Local CI có thể mất 15 phút: không phải treo.
+Tham số review của `finish.sh` là **nội dung** review (đường dẫn `.md` thì script đọc file; tới #607 có 17 PR chỉ đăng mỗi đường dẫn nên hồ sơ review trên GitHub trống). Không bao giờ nối lệnh merge sau merge-check bằng `;`. Local CI có thể mất 15 phút: không phải treo.
 - `mode=auto`: tự merge khi R0/R1 có review sạch (`COOK2_GATE="--auto R1"`), hoặc R2 khi review và đánh giá rủi ro **cùng đồng ý** và không có "cần quyết" (`--auto R2`). Cứ 1/5 PR R2 tự merge: gắn `owner-spot-check`.
 - Không đạt (R3, `needs-owner`, hai đánh giá bất đồng, `mode=owner`): **không merge**. Chạy `COOK2_NO_MERGE=1 COOK2_GATE=--owner …finish.sh` để đăng review, resolve và chạy local CI sẵn, rồi `cook2-progress.sh pr … needs-owner`, `step=needs_owner`, làm phase kế bằng xếp chồng (tối đa 3 tầng).
 - Hết phase: hoàn tất `metrics.md`. Task `done` (mọi PR merged): cập nhật bảng task và `docs/plan/sprint-plan.md` bằng một PR docs nhỏ (R0), rồi sang task kế.
