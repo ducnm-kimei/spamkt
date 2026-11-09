@@ -375,11 +375,18 @@ describe('POST /conversations/:id/assignees', () => {
       u.techC.userId,
       u.saleC.userId,
       u.ownerT2.userId,
+      u.queueOnly.userId,
       uuidv7(),
     ]) {
       const reply = await add(conv.id, u.mgrB, { userId, kind: 'sale' });
       expect(codeOf(reply), userId).toBe('422 ASSIGNEE_NOT_ELIGIBLE');
     }
+    // Queue-only access is not enough for any kind (a technician keeps the thread in the queue).
+    const queueOnly = await add(conv.id, u.mgrB, {
+      userId: u.queueOnly.userId,
+      kind: 'technician',
+    });
+    expect(codeOf(queueOnly)).toBe('422 ASSIGNEE_NOT_ELIGIBLE');
     expect(await rowsOf(conv.customerId)).toEqual({
       assignees: [],
       events: [],

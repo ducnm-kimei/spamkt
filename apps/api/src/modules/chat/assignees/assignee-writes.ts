@@ -12,7 +12,7 @@
 // S3-06b (US-INB-10; permissions.md §7.1 items 2b, 6; Q-36 default): managers (chat.assign) add,
 // remove and transfer (DELETE + INSERT, never UPDATE) through a 1-1 conversation: assignTarget
 // scopes and locks, changeAssignees writes; a 422/409 rolls the caller's transaction back.
-import { type Assignee, CHAT_ASSIGN_ERROR_CODES } from '@spamkt/shared';
+import { type Assignee, CHAT_ASSIGN_ERROR_CODES, scopeOf } from '@spamkt/shared';
 import { and, eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { z } from 'zod';
@@ -206,15 +206,15 @@ async function insertEligible(tx: Tx, target: AssignTarget, row: AssigneeRow): P
       ${actorUserId})`);
   const loaded = await loadEffectivePermissions(tx, userId);
   if (loaded === undefined) throw notEligible();
-  // conversationAccessOf: 403 (neither chat.view nor chat.queue); findConversationInScope: 404.
-  await findConversationInScope(
-    tx,
-    conversationAccessOf(loaded.effective, userId),
-    target.id,
-  ).catch((error: unknown) => {
+  // US-INB-10: the assignee needs chat.view (queue-only access is not enough: a sale assignee
+  // removes the thread from the queue). Any refusal below is 422, never the manager's 403.
+  if (scopeOf(loaded.effective, 'chat.view') === undefined) throw notEligible();
+  try {
+    await findConversationInScope(tx, conversationAccessOf(loaded.effective, userId), target.id);
+  } catch (error) {
     const refused = error instanceof AppException && [403, 404].includes(error.getStatus());
     throw refused ? notEligible() : error;
-  });
+  }
 }
 
 interface AssigneeRow {
