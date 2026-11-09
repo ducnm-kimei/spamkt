@@ -38,7 +38,11 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
 import { loadEffectivePermissions } from '../rbac/permissions.repository.js';
 import { verifiedScope } from '../rbac/scope-sql.js';
-import { type ConversationAccess, conversationAccessOf } from './conversation-scope.js';
+import {
+  type ConversationAccess,
+  conversationAccessOf,
+  queueReachOf,
+} from './conversation-scope.js';
 import { decodeInboxCursor, type InboxCursor } from './inbox-cursor.js';
 import {
   type ConversationRow,
@@ -110,6 +114,7 @@ export class InboxService {
       access: ConversationAccess,
       phone: Scope | undefined,
       send: Scope | undefined,
+      queueReach: Scope | undefined,
     ) => Promise<T>,
   ): Promise<T> {
     return withTenant(actor.tenantId, async (tx) => {
@@ -119,8 +124,10 @@ export class InboxService {
       const verified = (scope: Scope | undefined) =>
         scope === undefined ? undefined : verifiedScope(scope);
       const phone = verified(scopeOf(loaded.effective, 'customer.phone.full'));
-      // chat.send: only the detail's display flag canSend (the send routes read it again).
-      return fn(tx, access, phone, verified(scopeOf(loaded.effective, 'chat.send')));
+      // chat.send and the queue reach (S3-06a): only the detail's display flag canSend (the send
+      // routes read them again).
+      const send = verified(scopeOf(loaded.effective, 'chat.send'));
+      return fn(tx, access, phone, send, queueReachOf(loaded.effective));
     });
   }
 
@@ -162,8 +169,8 @@ export class InboxService {
   }
 
   async detail(actor: InboxActor, id: string, context?: AuditContext): Promise<ConversationDetail> {
-    return this.inTenant(actor, undefined, async (tx, access, phoneScope, sendScope) => {
-      const row = await findConversationDetail(tx, access, phoneScope, id, sendScope);
+    return this.inTenant(actor, undefined, async (tx, access, phoneScope, send, queueReach) => {
+      const row = await findConversationDetail(tx, access, phoneScope, id, send, queueReach);
       const {
         statusAt,
         phone: rawPhone,

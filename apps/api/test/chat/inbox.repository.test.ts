@@ -476,12 +476,18 @@ describe('phone flag and detail', () => {
 });
 
 // S2-17a (brainstorm D3): display flags of the detail. canSend uses the send route's predicate
-// (CONVERSATION_VIEW with the chat.send Scope, no branch filter); the row is still found through
-// chat.view ∪ chat.queue.
+// (sendScopeWhere: chat.send, or the unassigned queue of the queue reach since S3-06a; no branch
+// filter); the row is still found through chat.view ∪ chat.queue.
 describe('detail canSend and removed', () => {
-  const flagsOf = async (w: World, a: ConversationAccess, send: Scope | undefined, id: string) => {
+  const flagsOf = async (
+    w: World,
+    a: ConversationAccess,
+    send: Scope | undefined,
+    id: string,
+    queueReach?: Scope,
+  ) => {
     const d = await withTenant(w.tenantId, (tx) =>
-      findConversationDetail(tx, a, undefined, id, send),
+      findConversationDetail(tx, a, undefined, id, send, queueReach),
     );
     return { canSend: d.canSend, removed: d.channelAccountRemoved };
   };
@@ -504,6 +510,17 @@ describe('detail canSend and removed', () => {
     ['no chat.send', owner, none, 'c1', false],
   ] as const)('%s', async (_name, accessOf, sendOf, key, expected) => {
     const got = await flagsOf(A, accessOf(), sendOf(), c[key].id);
+    expect(got).toEqual({ canSend: expected, removed: false });
+  });
+
+  // S3-06a (permissions.md §7.1 item 2d): the queue reach opens sending into the unassigned queue.
+  it.each([
+    ['sale chat.send assigned + queue reach q1, q1 queue thread', sale, assigned, 'c3', q1, true],
+    ['sale chat.send assigned + queue reach q2, q1 queue thread', sale, assigned, 'c3', q2, false],
+    ['sale chat.send assigned + queue reach q1, own customer', sale, assigned, 'c1', q1, true],
+    ['no chat.send, queue reach q1, q1 queue thread', sale, none, 'c3', q1, false],
+  ] as const)('%s', async (_name, accessOf, sendOf, key, reachOf, expected) => {
+    const got = await flagsOf(A, accessOf(), sendOf(), c[key].id, reachOf());
     expect(got).toEqual({ canSend: expected, removed: false });
   });
 

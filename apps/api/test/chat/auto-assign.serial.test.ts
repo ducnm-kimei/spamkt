@@ -266,6 +266,53 @@ describe('first reply into the queue (S3-06a)', () => {
     ]);
   }, 60_000);
 
+  it('the loser of the race replays its own key: the stored message, not a 404', async () => {
+    const c = await conversation();
+    const [a, b, stranger] = [sales[9]!, sales[10]!, sales[11]!];
+    const keys = { [a]: uuidv7(), [b]: uuidv7() };
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let holding!: () => void;
+    const held = new Promise<void>((resolve) => (holding = resolve));
+    const blocker = withTenant(T, async (tx) => {
+      await tx.execute(sql`SELECT 1 FROM customers WHERE id = ${c.customerId} FOR NO KEY UPDATE`);
+      holding();
+      await released;
+    });
+    await held;
+    const settled = Promise.allSettled([a, b].map((u) => sendAs(u, c.id, keys[u])));
+    try {
+      await eventually(async () => {
+        const [row] = await read<{ n: number }>(sql`SELECT count(*)::int AS n
+          FROM pg_stat_activity WHERE usename = current_user AND wait_event_type = 'Lock'
+            AND pid <> pg_backend_pid()`);
+        expect(row!.n).toBeGreaterThanOrEqual(2);
+      });
+    } finally {
+      release();
+      await blocker;
+    }
+    const results = await settled;
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled']);
+    const [winner] = await salesOf(c.customerId!);
+    const loser = winner === a ? b : a;
+    const first = results[winner === a ? 1 : 0] as PromiseFulfilledResult<{ id: string }>;
+
+    // The loser's client retries the same request (same key, text, conversation): replayed.
+    const again = await sendAs(loser, c.id, keys[loser]);
+    expect(again.id).toBe(first.value.id);
+    expect(again.sentBy?.id).toBe(loser);
+    expect(await messagesOf(c.id)).toHaveLength(2);
+    expect(await jobsOf(c.id)).toHaveLength(2);
+    expect(await salesOf(c.customerId!)).toEqual([winner]);
+    // Nobody else gains anything from that key: another text, or another sender, is still 404.
+    await miss(sendAs(loser, c.id, keys[loser], `${TEXT}!`));
+    await miss(sendAs(stranger, c.id, keys[loser]));
+    // A new message of the loser is out of scope now (the thread left the queue).
+    await miss(sendAs(loser, c.id));
+    expect(await messagesOf(c.id)).toHaveLength(2);
+  });
+
   it('chat.view/chat.send `assigned` without chat.queue: 404, no message, no assignee', async () => {
     const c = await conversation();
     await miss(sendAs(staff.noQueue, c.id));

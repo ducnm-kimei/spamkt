@@ -26,9 +26,9 @@ import {
   scopePredicate,
 } from '../rbac/scope-sql.js';
 import {
-  CONVERSATION_VIEW,
   type ConversationAccess,
   conversationScopeWhere,
+  sendScopeWhere,
   unassignedUserThread,
 } from './conversation-scope.js';
 import { encodeInboxCursor, type InboxCursor } from './inbox-cursor.js';
@@ -171,20 +171,23 @@ const accountRemoved = sql<boolean>`${channelAccounts.lifecycle} = 'removed'`;
 const primaryBranchJoin = sameTenant(primaryBranch, customers.primaryBranchId, customers.tenantId);
 
 /** Same scope as the list (no tab filter); out of scope, another tenant's or malformed: 404.
- * `send` (the caller's verified chat.send Scope) only computes the display flag `canSend`. */
+ * `send` (the caller's verified chat.send Scope) and `queueReach` (queueReachOf, S3-06a) only
+ * compute the display flag `canSend`. */
 export async function findConversationDetail(
   tx: Tx,
   access: ConversationAccess,
   phone: Scope | undefined,
   id: string,
   send: Scope | undefined,
+  queueReach?: Scope,
 ) {
   if (!z.uuid().safeParse(id).success) throw scopedNotFound();
-  // The send routes' own predicate (markDone, queueOutboundMessage): no branch filter.
+  // The send message route's own predicate (queueOutboundMessage: chat.send, or the unassigned
+  // queue of the queue reach); no branch filter.
   const canSend: SQL =
     send === undefined
       ? sql<boolean>`false`
-      : scopePredicate(CONVERSATION_VIEW, { userId: access.userId, scope: send });
+      : sendScopeWhere({ userId: access.userId, send, queueReach });
   const rows = await tx
     .select({
       ...rowFields(access, phone),

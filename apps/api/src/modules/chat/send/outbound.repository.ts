@@ -96,6 +96,30 @@ type InputKey = 'tenantId' | 'userId' | 'conversationId' | 'externalMessageId' |
 export type QueueOutboundInput = Readonly<Record<InputKey, string>>;
 export type { SendAccess };
 
+/** The stored message of `key` when it is exactly the caller's own replay (same conversation,
+ * sender and text); otherwise undefined (the caller answers 404: no key or message is revealed). */
+async function ownReplay(
+  tx: Tx,
+  conversationId: string,
+  userId: string,
+  key: string,
+  text: string,
+): Promise<OutboundRow | undefined> {
+  const { rows } = await tx.execute<{ accountId: string }>(sql`SELECT
+      channel_account_id::text AS "accountId" FROM conversations WHERE id = ${conversationId}`);
+  const accountId = rows[0]?.accountId;
+  if (accountId === undefined) return undefined;
+  const existing = await findByKey(tx, accountId, 'external_message_id', key, null);
+  if (existing === null || 'placeholder' in existing) return undefined;
+  const row = await loadMessage(tx, existing.messageId, existing.sentAt);
+  const same =
+    row !== undefined &&
+    row.conversationId === conversationId &&
+    row.sentByUserId === userId &&
+    row.rawText === text;
+  return same ? row : undefined;
+}
+
 /** The staff message of `externalMessageId`, new (`queued` + one job) or replayed (no job). */
 export async function queueOutboundMessage(
   tx: Tx,
@@ -127,7 +151,13 @@ export async function queueOutboundMessage(
       ON ca.tenant_id = conversations.tenant_id AND ca.id = conversations.channel_account_id
     WHERE ${eq(conversations.id, conversationId)} AND ${sendScopeWhere(access)}`);
   const conversation = found.rows[0];
-  if (conversation === undefined) throw scopedNotFound();
+  if (conversation === undefined) {
+    // The caller's own retry of a message it already queued (e.g. the loser of the queue race,
+    // whose thread has since left the queue): replay it. Nothing else passes here.
+    const own = await ownReplay(tx, conversationId, userId, key, text);
+    if (own !== undefined) return { replayed: true, row: own };
+    throw scopedNotFound();
+  }
   const { accountId, customerId } = conversation;
   // A candidate for the first-reply self-assignment: the thread was in the queue at the check and
   // the sender's queue reach covers its branch (an assigned sender of a queue thread, e.g. its
