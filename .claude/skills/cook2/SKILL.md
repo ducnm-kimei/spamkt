@@ -138,7 +138,6 @@ COOK2_VERIFIED="…" COOK2_RISKS="…" scripts/cook2-helpers/ship.sh <task> <pha
 ```
 Helper tự gắn `cook2-trial`, `risk:R<n>` theo `pr_risk.py` của `origin/dev`, `needs-owner` khi R3, `stacked` khi có PR cha. **Vùng nhạy cảm luôn `needs-owner`** (chủ dự án duyệt 02/11/2026, kể cả khi `pr_risk.py` chấm thấp hơn): migration/RLS/quyền DB; đăng nhập, phiên, mật khẩu; phân quyền RBAC; mã hóa và khóa; Zalo gateway và hàng đợi gửi; audit log; dữ liệu da/sức khỏe và SĐT. Truyền `needs-owner` ở tham số nhãn thêm khi diff chạm các vùng này.
 Sau khi mở: `scripts/cook2-progress.sh pr <target> <PR> opened`, `step=pr_open`. Kiểm quy mô (`gh pr view <PR> --json additions,deletions,files`); vượt giới hạn thì Codex tách lại (tính một vòng sửa).
-**Chạy local CI nền ngay lúc này**, song song với review (§6.5): `scripts/cook-local-ci.sh <PR> > <W>/local-ci-<phase>.log 2>&1` bằng Bash `run_in_background` (không có thì `nohup … &`), rồi mới gọi agent review. `finish.sh` dùng lại kết quả khi head không đổi; lượt gọi sau chờ khóa CI rồi dùng luôn kết quả xanh vừa có, không chạy lại. Có vòng sửa thì head đổi: không cần dừng lượt cũ, `finish.sh` tự chạy cho head mới. Phase R0 (chỉ tài liệu) không cần chạy nền.
 
 ### 6.4 Kiểm chứng (Claude, trong worktree, bằng Docker)
 
@@ -153,6 +152,7 @@ Sau khi mở: `scripts/cook2-progress.sh pr <target> <PR> opened`, `step=pr_open
 ### 6.5 Review độc lập (Claude)
 
 `step=reviewing`. Mức rủi ro: `pr_risk.py` (helper đã gắn nhãn; `cook-merge-check.sh` chấm lại).
+**Local CI chạy nền song song với review** (P4): khi các bước §6.4 có dùng Docker (`vt.sh`, `make web-check`, `make build-images`, smoke) đã xong và không còn stack nào của phase đang chạy, chạy `scripts/cook-local-ci.sh <PR> > <W>/local-ci-bg-<phase>.log 2>&1` bằng Bash `run_in_background` (không có thì `nohup … &`), rồi mới gọi agent review (agent không chạy Docker). `finish.sh` dùng lại kết quả khi head không đổi; lượt gọi sau chờ khóa CI rồi dùng luôn kết quả xanh vừa có. Có vòng sửa: **dừng lượt CI nền cũ trước** khi Codex sửa và `verify.sh` dựng stack (hai stack cùng lúc làm test thời gian đỏ giả); `finish.sh` tự chạy cho head mới. Phase R0 không cần chạy nền.
 1. R1 trở lên: agent mới chạy skill `code-review` mức `medium` (R1) hoặc `high` (R2, R3) trên PR, model theo bảng §6.1. Agent chỉ nhận số PR, `CLAUDE.md` và skill dự án liên quan: **không** `plan.md`, **không** log Codex. **Không dùng Codex để review.** R0: chỉ đọc diff.
 2. R2 trở lên: thêm **một agent Claude mới** đánh giá rủi ro, chỉ có diff và quy tắc, trả JSON theo `docs/plan/workflow/risk-assessment.schema.json`.
 3. Bạn **đối chiếu kế hoạch với kết quả**: từng tiêu chí xong đạt/không, phần ngoài phạm vi, lệch hướng đã chọn. Ghi vào `metrics.md`.

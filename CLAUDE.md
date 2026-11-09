@@ -87,7 +87,7 @@ Brief ghi đã chốt hết, chỉ còn đo hạn mức gửi cho khách chưa k
 - `.claude/skills/`: skill của dự án.
   - Điều phối bộ tài liệu: `docs` (`/docs init|status|check`).
   - Tạo tài liệu kế hoạch: `user-story`, `erd`, `architecture`, `wireframe`, `sprint-plan`.
-  - Chạy tự động: `cook`.
+  - Chạy tự động: `cook2` (`cook` bản 1 ngừng dùng).
   - Quy tắc khi code: `tenant-data` (RLS, phân quyền, dữ liệu nhạy cảm, audit log), `zalo-channel` (zca-js, hàng đợi gửi, không mất tin, campaign). Phải dùng các skill này khi làm việc với vùng code tương ứng.
   - Kỷ luật kỹ thuật (lấy từ workshopman-ai-workspace, luật chung ở `docs/plan/workflow/engineering-rules.md`, bắt buộc cho mọi agent và mọi luồng cook): `verification-before-completion` (có bằng chứng mới báo xong), `systematic-debugging` (nguyên nhân gốc trước khi sửa, dừng sau 2 lần trượt), `test-driven-development` (sửa lỗi và logic thuần: test đỏ trước), `receiving-code-review` (kiểm phát hiện trên code trước khi sửa), `db-migration` (migration chạy chung một transaction, enum, journal, `erd.md`).
   - Skill bên thứ ba theo stack (nằm ở `.agents/skills/`, link sang `.claude/skills/`, khóa trong `skills-lock.json`): `react-best-practices`, `composition-patterns`, `next-best-practices`, `next-cache-components`, `tailwind-css-patterns`, `shadcn`, `typescript-advanced-types`, `playwright-best-practices`, `vitest`, `frontend-design`, `accessibility`. Cài thêm/cập nhật: `npx autoskills` (Node ≥ 22.6).

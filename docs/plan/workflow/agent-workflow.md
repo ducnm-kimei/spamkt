@@ -234,6 +234,8 @@ Mỗi PR ghi trong phần "Quy trình": planner (codex / claude-fallback), thờ
 
 ## 10a. Tự chạy lại khi hết limit
 
+> Mục 8a, 8b, 10a và 10 mô tả runner của `cook` bản 1, **ngừng dùng từ 09/11/2026**. Runner hiện tại: skill `cook2` §10, `make cook2*`. Giữ lại để tham khảo.
+
 Chạy luồng bằng `make cook T=S0` (hoặc `T=S0-03`) thay cho gõ `/cook` trực tiếp khi muốn để máy chạy lâu:
 
 1. `scripts/cook-runner.sh` khởi động `/cook` thành **phiên nền** của Claude Code (`claude --bg --remote-control cook-<T>`), bọc trong `caffeinate` để Mac không ngủ.
