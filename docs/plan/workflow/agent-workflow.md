@@ -173,6 +173,8 @@ Mỗi luồng nhận xét phải được **trả lời và resolve** trước k
 
 Hết số vòng sửa theo mục 5a mà vẫn còn phát hiện nghiêm trọng → `blocked`, gửi thông báo; agent thất bại 2 lần ở cùng PR thì nâng tầng (và hỏi chủ dự án nếu cần Opus).
 
+**Lớp 0: hook của harness (từ 09/11/2026).** `.claude/settings.json` gắn `.claude/hooks/guard.py` vào mọi lệnh `Bash`/`Edit`/`Write` của phiên Claude trong repo và worktree, nên các luật dưới đây do máy ép, không phụ thuộc agent nhớ prompt: không `gh pr merge` gọi thẳng (chỉ merge qua `finish.sh`, `merge-pr.sh`, `cook-stack-merge.sh`, đều chạy `cook-merge-check.sh` trước); không force push, không push thẳng `main`/`dev`; không `down -v`/xóa volume/`zalo-reset` trên project `spamkt`; không sửa `docs/brief/` hay migration đã có trên `origin/dev`; phiên cook2 (worktree `*-cook2-*` hoặc `COOK2_SESSION=1`) không sửa cổng merge, `pr_risk.py`, `.claude/settings.json`, `.claude/hooks/`. Hook là lan can chống nhầm, không phải sandbox; Codex không chạy qua hook (Codex vốn bị cấm merge/push ở `cook2` §6.2). Sửa hook hay settings là R3 (`pr_risk.py`).
+
 ## 7. Điều kiện dừng
 
 Dừng toàn bộ vòng lặp (không chuyển task) và gửi thông báo khi:

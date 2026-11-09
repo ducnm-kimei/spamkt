@@ -25,6 +25,7 @@ Mọi lệnh chạy trong Docker (macOS dùng OrbStack). Máy host chỉ cần D
 - **Luồng tự động: `cook2`** (`/cook2 <sprint|task>`, skill `cook2`): Claude brainstorm và lập kế hoạch, Codex viết code từng phase, Claude kiểm chứng trong Docker, reviewer độc lập (`.claude/agents/`), merge vào **`dev`** qua cổng script. Quy trình: `.claude/skills/cook2/SKILL.md` + `docs/plan/workflow/agent-workflow.md` (phân loại rủi ro, merge); chuẩn xong: `docs/plan/workflow/definition-of-done.md`; task: `docs/plan/tasks/<sprint>.md`. Mọi PR vào `dev`; chỉ chủ dự án merge `dev` → `main`.
 - `make cook2 T=S3` (hoặc `T=S3-07`, `MERGE=owner`), `make cook2-bg`, `make cook2-stop`, `make cook2-status`, `make cook2-check`: phiên nền với Remote Control (`cook2-<T>`), tự tiếp tục khi hết limit. Chủ dự án điều khiển từ app Claude trên điện thoại.
 - `cook` bản 1 (`/cook`, `make cook`) **ngừng dùng** từ 09/11/2026 (chủ dự án chốt); giữ file để tham khảo, không chạy.
+- **Hook chặn** (`.claude/settings.json` → `.claude/hooks/guard.py`, test: `make hooks-test`, chạy kèm `make lint`): từ chối `gh pr merge` gọi thẳng (merge qua `scripts/cook2-helpers/finish.sh` hoặc `scripts/merge-pr.sh <PR> --auto R1|R2|--owner`, đều chạy `cook-merge-check.sh` trước), force push, push thẳng vào `main`/`dev`, `down -v`/xóa volume/`zalo-reset` trên project `spamkt`, sửa `docs/brief/`, sửa migration đã có trên `origin/dev`; trong phiên cook2 còn chặn sửa cổng merge và hook. Bị chặn thì làm theo cách đúng trong thông báo, không tìm đường vòng.
 
 ## Tech stack (theo §2, chốt chi tiết ở `docs/plan/architecture.md`)
 

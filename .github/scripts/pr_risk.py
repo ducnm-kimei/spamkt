@@ -29,6 +29,7 @@ R3_PATHS = [
     (r"^scripts/", "script tự động hóa (chạy agent không cần xác nhận)"),
     (r"(^|/)\.env", "biến môi trường"),
     (r"^CLAUDE\.md$|^AGENTS\.md$|^docs/plan/workflow/|^\.claude/skills/", "quy tắc của agent"),
+    (r"^\.claude/(settings\.json$|hooks/|agents/)", "hook và agent của harness (cổng chạy tự động)"),
 ]
 R3_PATTERNS = [
     (r"(?i)\b(create|alter|drop)\s+policy\b", "đổi policy RLS"),
