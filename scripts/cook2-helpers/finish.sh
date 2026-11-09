@@ -33,7 +33,14 @@ W=$(cook2_dir "$TASK")
 mkdir -p "$W"
 gh pr view "$PR" --json labels --jq '.labels[].name' | grep -qx cook2-trial || cook2_die "PR #$PR has no cook2-trial label"
 
-# 1. review comment (idempotent: post once per content)
+# 1. review comment (idempotent: post once per content). The argument is the review TEXT; a file path is
+# accepted and read (17 PRs up to #607 got only ".cook2/…/review-….md" as their review comment).
+if [[ "$REVIEW" =~ ^[^[:space:]]+\.md[[:space:]]*$ ]]; then
+  f=$(printf '%s' "$REVIEW" | sed -E 's/[[:space:]]+$//')
+  [ -s "$f" ] || cook2_die "review argument looks like a file path but $f is missing or empty: pass the review text"
+  REVIEW=$(cat "$f")
+fi
+[ "${#REVIEW}" -ge 40 ] || cook2_die "review text too short (${#REVIEW} chars): post the actual findings"
 printf '%s\n' "$REVIEW" > "$W/review-$CODE.md"
 sum=$(cksum < "$W/review-$CODE.md" | awk '{print $1}')
 if [ "$(cat "$W/review-$CODE.posted" 2>/dev/null)" != "$sum" ]; then
