@@ -439,6 +439,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/conversations/{id}/messages/{messageId}/recalled-content': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Original content of a recalled message.
+     * @description Original content of one recalled message for chat.recalled.view in the conversation's branch; each call writes one message.recalled_viewed audit row. The message page never carries it.
+     */
+    post: operations['revealRecalledMessage'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/conversations/{id}/notes': {
     parameters: {
       query?: never;
@@ -2248,6 +2268,33 @@ export interface components {
     };
     QuickReplyListDto: {
       items: components['schemas']['QuickReplyDto'][];
+    };
+    RecalledContentBodyDto: Record<string, never>;
+    RecalledContentDto: {
+      attachments: components['schemas']['InboxAttachmentDto'][];
+      /** @enum {string} */
+      contentKind:
+        'text' | 'sticker' | 'photo' | 'video' | 'file' | 'voice' | 'link' | 'unsupported';
+      /** Format: uuid */
+      conversationId: string;
+      /** @enum {string} */
+      direction: 'inbound' | 'outbound';
+      /** Format: uuid */
+      id: string;
+      /**
+       * Format: uri
+       * @description link only: the shared http(s) page; absent if a phone would be masked.
+       */
+      linkUrl?: string;
+      /** @enum {string} */
+      origin: 'customer' | 'other_device' | 'staff' | 'campaign';
+      /** Format: date-time */
+      recalledAt: string;
+      senderName: string | null;
+      /** Format: date-time */
+      sentAt: string;
+      /** @description Phones masked without customer.phone.full. */
+      text: string | null;
     };
     /** @description Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. Owner-only permissions are refused (422). */
     RoleCreateRequestDto: {
@@ -4884,6 +4931,90 @@ export interface operations {
       };
       /** @description Zalo account removed (CHANNEL_ACCOUNT_REMOVED) or key used for another message (IDEMPOTENCY_KEY_REUSED). */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  revealRecalledMessage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        messageId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['RecalledContentBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RecalledContentDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing chat.recalled.view, or chat.view and chat.queue (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission chat.recalled.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a recalled message of this conversation, a merged echo, out of the chat.view or chat.recalled.view scope, or another tenant's (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };

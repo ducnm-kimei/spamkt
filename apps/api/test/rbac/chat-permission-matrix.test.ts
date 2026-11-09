@@ -79,7 +79,7 @@ type Target =
   | 'accountStatus'
   | 'account'
   | 'quickReplies';
-type Check = 'read' | 'send' | 'reply' | 'assign' | 'connect' | 'health' | 'status';
+type Check = 'read' | 'send' | 'reply' | 'assign' | 'recalled' | 'connect' | 'health' | 'status';
 
 interface BodyContext {
   readonly cw: ChatWorld;
@@ -117,6 +117,8 @@ const PERMISSION_OF: Record<Check, string> = {
   reply: 'chat.send',
   // S3-06b: list = chat.view; assign, remove and transfer = chat.assign (§2, §7.1 items 2b, 6).
   assign: 'chat.assign',
+  // S3-09b: the original content of a recalled message (Q-10), never implied by chat.view.
+  recalled: 'chat.recalled.view',
   connect: 'channel.connect',
   health: 'channel.view',
   status: 'chat.view',
@@ -187,6 +189,17 @@ const CHAT_ROUTE_SPECS: Record<string, ChatRouteSpec> = {
   },
   // S3-07b: who can be mentioned; the same scope as writing a note (chat.send ∪ the queue).
   'GET /conversations/:id/mentionable': { target: 'conversation', check: 'reply' },
+  // S3-09b: callRoute fills :id only; the literal :messageId is no recalled message, so a holder
+  // gets 404 in scope or not (same body); success and the four cases in
+  // test/chat/recalled-content-http.test.ts.
+  'POST /conversations/:id/messages/:messageId/recalled-content': {
+    target: 'conversation',
+    check: 'recalled',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'the literal :messageId: 404 after the permission and scope gates',
+    body: () => ({}),
+  },
   // S3-08c: quick replies rendered for the composer; the send scope (chat.send ∪ the queue).
   'GET /conversations/:id/quick-replies': { target: 'conversation', check: 'reply' },
   // S3-08b: quick reply management (no conversation target): the permission gate here; scope,

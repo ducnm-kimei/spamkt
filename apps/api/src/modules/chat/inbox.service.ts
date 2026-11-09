@@ -23,7 +23,6 @@ import {
   markReadBodySchema,
   markReadResultSchema,
   maskPhone,
-  maskPhonesInText,
   type MessagePage,
   messagePageQuerySchema,
   messagePageSchema,
@@ -50,6 +49,7 @@ import {
   findConversationDetail,
   listConversations,
 } from './inbox.repository.js';
+import { fileNameOf, linkOf, nameOf, textOf } from './content-mask.js';
 import { attachmentView } from './media/attachment-view.js';
 import {
   type AttachmentRow,
@@ -65,21 +65,6 @@ export interface InboxActor {
 }
 
 const badRequest = () => new AppException(400, API_ERROR_CODES.BAD_REQUEST);
-const nameOf = (name: string | null, phoneFull: boolean) =>
-  name === null || phoneFull ? name : maskPhonesInText(name);
-// A mask can be longer than the digits it hides: cut back to the code points of the schema
-// (message text 20000, attachment file name 2000).
-const cutOf =
-  (max: number) =>
-  (text: string | null, phoneFull: boolean): string | null => {
-    const shown = nameOf(text, phoneFull);
-    return shown === null || shown === text ? shown : [...shown].slice(0, max).join('');
-  };
-const textOf = cutOf(20000);
-/** A link with a phone in it is left out unless phoneFull (a masked address is no address). */
-const linkOf = (url: string | null, phoneFull: boolean) =>
-  url !== null && nameOf(url, phoneFull) === url ? { linkUrl: url } : {};
-const fileNameOf = cutOf(2000);
 
 function cursorOf(cursor: string | undefined): InboxCursor | undefined {
   if (cursor === undefined) return undefined;

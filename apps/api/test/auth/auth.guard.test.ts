@@ -604,6 +604,8 @@ describe('route access metadata', () => {
           'GET /conversations/counts': 'permission:chat.view',
           'GET /conversations/:id': 'permission:chat.view',
           'GET /conversations/:id/messages': 'permission:chat.view', // S2-13c
+          'POST /conversations/:id/messages/:messageId/recalled-content':
+            'permission:chat.recalled.view', // S3-09b
           'POST /conversations/:id/read': 'permission:chat.view',
           'POST /conversations/:id/done': 'permission:chat.send',
           'POST /conversations/:id/messages': 'permission:chat.send', // S2-14a

@@ -215,6 +215,8 @@ export const AUDIT_ACTIONS = Object.freeze({
   // S3-07a (US-INB-11): an internal note soft deleted by its author. objectId: the note; never
   // its body.
   'internal_note.deleted': define('internal_note', BY_USER, REQUIRED, { conversationId: uuid }),
+  // S3-09 (US-INB-16, Q-10): objectId the message; never its text, sender or file names.
+  'message.recalled_viewed': define('message', BY_USER, REQUIRED, { conversationId: uuid }),
   // S3-08b (US-INB-13): objectId the reply; never its title or body. branchId null: whole spa.
   'quick_reply.changed': define('quick_reply', BY_USER, REQUIRED, {
     action: z.enum(['created', 'updated', 'deleted']),

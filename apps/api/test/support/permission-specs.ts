@@ -132,6 +132,14 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'callRoute fills :id only; the literal :noteId is no note (404 after the permission and scope gates). Success: test/chat/notes-http.test.ts and the S2 chat matrix.',
   },
+  // S3-09b: the original content of one recalled message (chat.recalled.view in the branch).
+  'POST /conversations/:id/messages/:messageId/recalled-content': {
+    kind: 'conversation',
+    body: () => ({}),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :messageId is no recalled message (404 after the permission and scope gates). Four cases: test/chat/recalled-content-http.test.ts.',
+  },
   // S3-07b: mention suggestions, the note-writing scope.
   'GET /conversations/:id/mentionable': { kind: 'conversation' },
   // S3-07c: the caller's own notifications (authenticated, no permission of their own).
