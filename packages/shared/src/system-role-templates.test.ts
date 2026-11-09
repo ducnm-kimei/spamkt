@@ -19,6 +19,7 @@ chat.view               all branch all    assigned assigned
 chat.send               all branch all    assigned assigned
 chat.assign             all branch -      -        -
 chat.queue              all branch -      branch   -
+chat.recalled.view      all branch -      -        -
 user.manage             all branch -      -        -
 role.manage             all branch -      -        -
 channel.connect         all -      -      -        -
@@ -168,6 +169,19 @@ describe('system role templates', () => {
     expect(manager.grants['channel.view']).toBe('branch');
     for (const role of [sale, doctor, technician])
       expect(role.grants['channel.view']).toBeUndefined();
+  });
+
+  it('grants chat.recalled.view to the owner at all and Quản lý at branch only (Q-10, S3-09a)', () => {
+    const { owner, manager, doctor, sale, technician } = SYSTEM_ROLE_TEMPLATES;
+    expect(owner.grants['chat.recalled.view']).toBe('all');
+    expect(manager.grants['chat.recalled.view']).toBe('branch');
+    for (const role of [doctor, sale, technician])
+      expect(role.grants['chat.recalled.view'], role.key).toBeUndefined();
+    expect(PERMISSION_CATALOGUE['chat.recalled.view']).toMatchObject({
+      sensitive: true,
+      ownerOnly: false,
+      scopes: ['branch', 'all'],
+    });
   });
 
   it('cannot be changed at runtime', () => {

@@ -63,6 +63,11 @@ export const PERMISSION_CATALOGUE = Object.freeze({
    * Grants no assignment rights; automatic assignment when Sale first replies belongs to S3.
    */
   'chat.queue': p('chat', BRANCH),
+  /**
+   * Original content of one recalled message (Q-10, 08/11): owner and manager by default; each view
+   * audit-logged (message.recalled_viewed). Never part of the message page.
+   */
+  'chat.recalled.view': p('chat', BRANCH, SENSITIVE),
   'user.manage': p('user', BRANCH),
   'role.manage': p('role', BRANCH),
   /** Connect, re-scan the QR code of, or remove a Zalo account. */

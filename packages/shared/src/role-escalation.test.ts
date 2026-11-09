@@ -644,3 +644,120 @@ describe('chat.send within chat.view on a custom role (owner decision 05/11, opt
     ).toEqual(refused('ROLE_ESCALATION'));
   });
 });
+
+describe('chat.recalled.view: sensitive, delegated by ordinary escalation rules (Q-10, S3-09a)', () => {
+  const managerB = user([B, system('manager')]);
+  const recalled = (scope: string) => custom([['chat.recalled.view', scope]]);
+  /** Manages users and roles chain-wide and holds chat.view, but not chat.recalled.view. */
+  const viewer = (view: string) =>
+    user([
+      B,
+      custom([
+        ['user.manage', 'all'],
+        ['role.manage', 'all'],
+        ['chat.view', view],
+      ]),
+    ]);
+  /** Manages users chain-wide, holds chat.recalled.view at B only. */
+  const recalledAtB = user([
+    B,
+    custom([
+      ['user.manage', 'all'],
+      ['role.manage', 'all'],
+      ['chat.view', 'all'],
+      ['chat.recalled.view', 'branch'],
+    ]),
+  ]);
+  /** A Sale clone that may manage users and roles at B. */
+  const saleManager = user([
+    B,
+    custom([...saleGrants, ['user.manage', 'branch'], ['role.manage', 'branch']]),
+  ]);
+
+  it.each<[string, EffectivePermissions, readonly Grant[], EscalationVerdict]>([
+    ['Quản lý creates chat.recalled.view branch', managerB, [['chat.recalled.view', 'branch']], ok],
+    [
+      'Quản lý cannot create chat.recalled.view all',
+      managerB,
+      [['chat.recalled.view', 'all']],
+      refused('ROLE_ESCALATION'),
+    ],
+    ['the owner creates chat.recalled.view all', owner, [['chat.recalled.view', 'all']], ok],
+    [
+      'nobody creates chat.recalled.view assigned',
+      owner,
+      [['chat.recalled.view', 'assigned']],
+      refused('INVALID_GRANT'),
+    ],
+    [
+      'Sale cannot grant it',
+      saleManager,
+      [['chat.recalled.view', 'branch']],
+      refused('ROLE_ESCALATION'),
+    ],
+    [
+      'chat.view all does not imply it (unlike chat.queue)',
+      viewer('all'),
+      [['chat.recalled.view', 'branch']],
+      refused('ROLE_ESCALATION'),
+    ],
+  ])('canGrantRole: %s', (_, actor, grants, expected) => {
+    expect(
+      canGrantRole(actor, {
+        current: null,
+        next: grants.map(([permission, scope]) => ({ permission, scope })),
+        locations: [],
+      }),
+    ).toEqual(expected);
+  });
+
+  it.each<[string, EffectivePermissions, RoleGrants, string | null, EscalationVerdict]>([
+    ['Quản lý assigns it at its own branch', managerB, recalled('branch'), B, ok],
+    [
+      'Quản lý cannot assign it at another branch',
+      managerB,
+      recalled('branch'),
+      C,
+      refused('OUTSIDE_SCOPE'),
+    ],
+    [
+      'Quản lý cannot assign it chain-wide',
+      managerB,
+      recalled('branch'),
+      null,
+      refused('OUTSIDE_SCOPE'),
+    ],
+    [
+      'chain-wide user.manage with chat.recalled.view at B cannot assign it at C',
+      recalledAtB,
+      recalled('branch'),
+      C,
+      refused('ROLE_ESCALATION'),
+    ],
+    [
+      'chain-wide user.manage with chat.recalled.view at B assigns it at B',
+      recalledAtB,
+      recalled('branch'),
+      B,
+      ok,
+    ],
+    ['the owner assigns it anywhere', owner, recalled('all'), null, ok],
+    ['Sale cannot assign it', saleManager, recalled('branch'), B, refused('ROLE_ESCALATION')],
+    [
+      'chat.view branch does not imply it',
+      viewer('branch'),
+      recalled('branch'),
+      B,
+      refused('ROLE_ESCALATION'),
+    ],
+    [
+      'chat.view all does not imply it',
+      viewer('all'),
+      recalled('branch'),
+      B,
+      refused('ROLE_ESCALATION'),
+    ],
+  ])('canAssign: %s', (_, actor, role, location, expected) => {
+    expect(canAssign(actor, { role, location, target: { isOwner: false } })).toEqual(expected);
+  });
+});
