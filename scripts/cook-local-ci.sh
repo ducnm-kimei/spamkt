@@ -80,6 +80,11 @@ acquire_lock() {
 }
 release_lock() { [ -d "$LOCKD" ] && [ "$(cat "$LOCKD/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCKD"; return 0; }
 acquire_lock
+# A run of the same commit may have finished while this one waited for the lock (cook2 starts local CI in the
+# background as soon as the PR opens, and finish.sh asks again later): reuse its green result.
+if [ -z "${COOK_CI_FORCE:-}" ] && python3 -c 'import json,sys;sys.exit(0 if json.load(open(sys.argv[1])).get("ok") is True else 1)' "$OUT/$SHA.json" 2>/dev/null; then
+  release_lock; echo "OK local CI $SHORT (already green while waiting for the lock)"; exit 0
+fi
 
 cleanup() {
   (cd "$WT" 2>/dev/null && COMPOSE_PROJECT_NAME=$PROJECT docker compose -p "$PROJECT" down -v --remove-orphans >/dev/null 2>&1)

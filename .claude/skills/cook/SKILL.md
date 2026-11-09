@@ -1,6 +1,6 @@
 ---
 name: cook
-description: Chạy luồng tự động thực hiện task của một sprint (Claude điều phối, Codex lập kế hoạch, agent Claude thực thi, review bằng code-review, merge vào dev). Dùng khi user gõ /cook <sprint> hoặc /cook <task-id>, hoặc yêu cầu "cook S0", "chạy tự động các task", "làm tiếp task kế tiếp".
+description: NGỪNG DÙNG từ 09/11/2026: luồng tự động là cook2 (skill cook2). Chỉ dùng khi chủ dự án gõ đúng /cook và nói rõ muốn chạy bản 1. Bản cũ: Chạy luồng tự động thực hiện task của một sprint (Claude điều phối, Codex lập kế hoạch, agent Claude thực thi, review bằng code-review, merge vào dev). Dùng khi user gõ /cook <sprint> hoặc /cook <task-id>, hoặc yêu cầu "cook S0", "chạy tự động các task", "làm tiếp task kế tiếp".
 ---
 
 # Cook: thực hiện task tự động

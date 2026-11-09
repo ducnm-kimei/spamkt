@@ -138,6 +138,7 @@ COOK2_VERIFIED="…" COOK2_RISKS="…" scripts/cook2-helpers/ship.sh <task> <pha
 ```
 Helper tự gắn `cook2-trial`, `risk:R<n>` theo `pr_risk.py` của `origin/dev`, `needs-owner` khi R3, `stacked` khi có PR cha. **Vùng nhạy cảm luôn `needs-owner`** (chủ dự án duyệt 02/11/2026, kể cả khi `pr_risk.py` chấm thấp hơn): migration/RLS/quyền DB; đăng nhập, phiên, mật khẩu; phân quyền RBAC; mã hóa và khóa; Zalo gateway và hàng đợi gửi; audit log; dữ liệu da/sức khỏe và SĐT. Truyền `needs-owner` ở tham số nhãn thêm khi diff chạm các vùng này.
 Sau khi mở: `scripts/cook2-progress.sh pr <target> <PR> opened`, `step=pr_open`. Kiểm quy mô (`gh pr view <PR> --json additions,deletions,files`); vượt giới hạn thì Codex tách lại (tính một vòng sửa).
+**Chạy local CI nền ngay lúc này**, song song với review (§6.5): `scripts/cook-local-ci.sh <PR> > <W>/local-ci-<phase>.log 2>&1` bằng Bash `run_in_background` (không có thì `nohup … &`), rồi mới gọi agent review. `finish.sh` dùng lại kết quả khi head không đổi; lượt gọi sau chờ khóa CI rồi dùng luôn kết quả xanh vừa có, không chạy lại. Có vòng sửa thì head đổi: không cần dừng lượt cũ, `finish.sh` tự chạy cho head mới. Phase R0 (chỉ tài liệu) không cần chạy nền.
 
 ### 6.4 Kiểm chứng (Claude, trong worktree, bằng Docker)
 
