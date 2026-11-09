@@ -41,11 +41,13 @@ import {
   CoreStreamConsumer,
   createIngestLogger,
 } from '../../src/modules/channel/inbound/core-consumer.js';
+import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { createIngestProcessor } from '../../src/modules/channel/inbound/ingest.js';
 import { createMessageHandler } from '../../src/modules/chat/inbound/message-ingest.js';
 import {
   queueOutboundMessage,
   retryFailedMessage,
+  type SendAccess,
 } from '../../src/modules/chat/send/outbound.repository.js';
 import { type ScopeAccess, verifiedScope } from '../../src/modules/rbac/scope-sql.js';
 import {
@@ -286,19 +288,31 @@ const access = (userId: string): ScopeAccess => ({
   userId,
   scope: verifiedScope({ all: true, branchIds: [], assigned: false, own: false }),
 });
+// S3-06a: the send's access (chat.send `all`, no queue reach) and its audit writer.
+const sendAccess = (userId: string): SendAccess => ({
+  userId,
+  send: access(userId).scope!,
+  queueReach: undefined,
+});
+const audit = new AuditWriter();
 /** A staff message through the S2-14a repository: `queued` + its manual send job (outbox). */
 async function send(f: Fixture) {
   const text = `Hen chi 15h nhe ${uuidv7()}`;
   secrets.push(text);
   const externalMessageId = uuidv7();
   const { row } = await withTenant(f.tenantId, (tx) =>
-    queueOutboundMessage(tx, access(f.userId), {
-      tenantId: f.tenantId,
-      userId: f.userId,
-      conversationId: f.conversationId,
-      externalMessageId,
-      text,
-    }),
+    queueOutboundMessage(
+      tx,
+      sendAccess(f.userId),
+      {
+        tenantId: f.tenantId,
+        userId: f.userId,
+        conversationId: f.conversationId,
+        externalMessageId,
+        text,
+      },
+      audit,
+    ),
   );
   for (let attempt = 0; attempt < 10; attempt += 1) {
     keys.add(zaloSendClaimKey(f.accountId, externalMessageId, attempt));

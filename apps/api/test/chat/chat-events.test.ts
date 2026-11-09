@@ -3,6 +3,8 @@ import { v7 as uuidv7 } from 'uuid';
 import { DbAccessError, sqlStateOf, type Tx } from '../../src/platform/db/index.js';
 import {
   CONVERSATION_UPDATED_EVENT,
+  CUSTOMER_ASSIGNEES_CHANGED_EVENT,
+  customerAssigneesChangedEventSchema,
   MESSAGE_STATUS_CHANGED_EVENT,
   messageStatusChangedEventSchema,
   writeChatEvent,
@@ -113,6 +115,47 @@ describe('message.status_changed (S2-14a)', () => {
     const tx = { execute } as unknown as Tx;
     const payload = { ...status(), text: 'xin chao' } as unknown as ReturnType<typeof status>;
     await expect(writeChatEvent(tx, MESSAGE_STATUS_CHANGED_EVENT, payload)).rejects.toThrow();
+    expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+describe('customer.assignees_changed (S3-06a)', () => {
+  const changed = () => ({
+    customerId: uuidv7(),
+    conversationId: uuidv7(),
+    addedUserIds: [uuidv7()],
+    removedUserIds: [] as string[],
+    queueBefore: true,
+    queueAfter: false,
+  });
+  it('accepts the strict shape: ids and two flags', () => {
+    expect(CUSTOMER_ASSIGNEES_CHANGED_EVENT).toBe('customer.assignees_changed');
+    expect(customerAssigneesChangedEventSchema.safeParse(changed()).success).toBe(true);
+    const removed = { ...changed(), addedUserIds: [], removedUserIds: [uuidv7(), uuidv7()] };
+    expect(customerAssigneesChangedEventSchema.safeParse(removed).success).toBe(true);
+    const twenty = { ...changed(), addedUserIds: Array.from({ length: 20 }, () => uuidv7()) };
+    expect(customerAssigneesChangedEventSchema.safeParse(twenty).success).toBe(true);
+  });
+  it.each([
+    ['a name', { name: 'Nguyen Thi A' }],
+    ['a kind', { kind: 'sale' }],
+    ['non-uuid customer', { customerId: 'c-1' }],
+    ['non-uuid conversation', { conversationId: 'thr-1' }],
+    ['non-uuid added user', { addedUserIds: ['sale-1'] }],
+    ['non-uuid removed user', { removedUserIds: ['sale-1'] }],
+    ['21 added users', { addedUserIds: Array.from({ length: 21 }, () => uuidv7()) }],
+    ['21 removed users', { removedUserIds: Array.from({ length: 21 }, () => uuidv7()) }],
+    ['a non-boolean flag', { queueBefore: 'yes' }],
+    ['a missing flag', { queueAfter: undefined }],
+  ])('refuses %s', (_name, extra) => {
+    const parsed = customerAssigneesChangedEventSchema.safeParse({ ...changed(), ...extra });
+    expect(parsed.success).toBe(false);
+  });
+  it('writeChatEvent refuses an extra key before touching the database', async () => {
+    const execute = vi.fn();
+    const tx = { execute } as unknown as Tx;
+    const payload = { ...changed(), text: 'xin chao' } as unknown as ReturnType<typeof changed>;
+    await expect(writeChatEvent(tx, CUSTOMER_ASSIGNEES_CHANGED_EVENT, payload)).rejects.toThrow();
     expect(execute).not.toHaveBeenCalled();
   });
 });

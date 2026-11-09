@@ -1,8 +1,11 @@
 // S2-14a; US-INB-06; CLAUDE.md invariants 1, 2, 6, 7. Inside the caller's withTenant (RLS): a staff
 // message is written `queued` with its idempotency key, the conversation state and the
 // `message.send` job (outbox) in ONE transaction; nothing here reaches Redis or the gateway.
-// Scope: chat.send alone (no queue part), the same 404 for missing, out of scope or another
-// tenant's. Explicit columns only; the job carries ids, never the text.
+// Scope of a new message (S3-06a; US-INB-09; permissions.md §7.1 items 2b-2d): chat.send, OR an
+// unassigned user thread of a branch the sender's queue reach covers; the first sender into the
+// queue becomes the customer's `sale` in the same transaction (assignee-writes.ts). Retry keeps
+// chat.send alone. The same 404 for missing, out of scope or another tenant's. Explicit columns
+// only; the job carries ids, never the text.
 import {
   CHAT_SEND_ERROR_CODES,
   type InboxMessage,
@@ -17,13 +20,21 @@ import type { Tx } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { enqueue, verifyAccount } from '../../../platform/queue/index.js';
 import { accountBelongsToTenant } from '../../channel/channel-account.repository.js';
+import type { AuditWriter } from '../../audit/audit-writer.js';
 import { type ScopeAccess, scopedNotFound, scopedWhere } from '../../rbac/scope-sql.js';
+import { autoAssignFirstReply, lockCustomer } from '../assignees/assignee-writes.js';
 import {
   MESSAGE_RECEIVED_EVENT,
   MESSAGE_STATUS_CHANGED_EVENT,
   writeChatEvent,
 } from '../chat-events.js';
-import { CONVERSATION_VIEW } from '../conversation-scope.js';
+import {
+  CONVERSATION_VIEW,
+  queueCovers,
+  type SendAccess,
+  sendScopeWhere,
+  unassignedUserThread,
+} from '../conversation-scope.js';
 import { nextConversation, previewOf } from '../inbound/conversation-state.js';
 import { findByKey } from '../inbound/message.repository.js';
 import { applyConversation, lockConversationState } from '../inbound/thread.repository.js';
@@ -83,29 +94,54 @@ async function loadMessage(tx: Tx, id: string, sentAt: string) {
 export type OutboundRow = NonNullable<Awaited<ReturnType<typeof loadMessage>>>;
 type InputKey = 'tenantId' | 'userId' | 'conversationId' | 'externalMessageId' | 'text';
 export type QueueOutboundInput = Readonly<Record<InputKey, string>>;
+export type { SendAccess };
 
 /** The staff message of `externalMessageId`, new (`queued` + one job) or replayed (no job). */
 export async function queueOutboundMessage(
   tx: Tx,
-  sendAccess: ScopeAccess,
+  access: SendAccess,
   input: QueueOutboundInput,
+  audit: AuditWriter,
 ): Promise<{ replayed: boolean; row: OutboundRow }> {
   const { tenantId, userId, externalMessageId: key, text } = input;
   if (!isUuid(input.conversationId)) throw scopedNotFound();
   const conversationId = input.conversationId.toLowerCase();
-  // `conversations` unaliased: the scope predicate names its columns. The account row is
-  // deliberately NOT locked (ingest locks the account, then the conversation: a lock here would
-  // invert that order and delay raw ingest). A removal committing after this read is left to the
-  // relay, which refuses the job of a removed account.
-  const locked = await tx.execute<{ accountId: string; lifecycle: string }>(sql`SELECT
-      conversations.channel_account_id::text AS "accountId", ca.lifecycle
+  // The scope is checked ONCE, here, without a lock (permissions.md §7.1 item 2d: a request that
+  // passed it and then loses the self-assignment race still sends). `conversations` unaliased: the
+  // scope predicates name its columns. The account row is deliberately NOT locked (ingest locks the
+  // account, then the conversation: a lock here would invert that order and delay raw ingest). A
+  // removal committing after this read is left to the relay, which refuses the job of a removed
+  // account.
+  const found = await tx.execute<{
+    accountId: string;
+    lifecycle: string;
+    customerId: string | null;
+    branchId: string;
+    threadType: string;
+    inQueue: boolean;
+  }>(sql`SELECT conversations.channel_account_id::text AS "accountId", ca.lifecycle,
+      conversations.customer_id::text AS "customerId",
+      conversations.branch_id::text AS "branchId", conversations.thread_type AS "threadType",
+      ${unassignedUserThread} AS "inQueue"
     FROM conversations JOIN channel_accounts ca
       ON ca.tenant_id = conversations.tenant_id AND ca.id = conversations.channel_account_id
-    WHERE ${scopedWhere(CONVERSATION_VIEW, sendAccess, eq(conversations.id, conversationId))}
-    FOR UPDATE OF conversations`);
-  const conversation = locked.rows[0];
+    WHERE ${eq(conversations.id, conversationId)} AND ${sendScopeWhere(access)}`);
+  const conversation = found.rows[0];
   if (conversation === undefined) throw scopedNotFound();
-  const { accountId } = conversation;
+  const { accountId, customerId } = conversation;
+  // A candidate for the first-reply self-assignment: the thread was in the queue at the check and
+  // the sender's queue reach covers its branch (an assigned sender of a queue thread, e.g. its
+  // technician, is a candidate too: the insert then does nothing).
+  const candidate =
+    conversation.inQueue === true &&
+    conversation.threadType === 'user' &&
+    customerId !== null &&
+    queueCovers(access.queueReach, conversation.branchId);
+  // Lock order as ingest: the customer, then the conversation (erd.md decision 21). The
+  // conversation lock (by id, the scope is not checked again after waiting) serializes two
+  // requests of one idempotency key before findByKey.
+  if (candidate) await lockCustomer(tx, customerId);
+  await tx.execute(sql`SELECT 1 FROM conversations WHERE id = ${conversationId} FOR UPDATE`);
 
   const existing = await findByKey(tx, accountId, 'external_message_id', key, null);
   if (existing !== null) {
@@ -152,6 +188,9 @@ export async function queueOutboundMessage(
   });
   const account = await verifyAccount(tx, accountId, accountBelongsToTenant);
   await enqueue(tx, sendJob(tenantId, id), account);
+  // The first sender into the queue becomes the `sale`, in this transaction (one winner: the
+  // customer lock; a loser's message is still queued above).
+  if (candidate) await autoAssignFirstReply(tx, audit, { customerId, userId, conversationId });
   const row = await loadMessage(tx, id, sentAt);
   return { replayed: false, row: row! };
 }

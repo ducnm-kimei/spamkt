@@ -6,7 +6,8 @@
 //   403 PERMISSION_DENIED  the route's permission is not held at any scope (random id: the check
 //                          precedes any lookup)
 //   2xx                    held and the model reaches the target (chat.view ∪ chat.queue for the
-//                          read routes, chat.send alone for the send routes)
+//                          read routes, chat.send alone for done/retry, chat.send ∪ the queue for
+//                          sending a message: S3-06a, chatRepliable)
 //   404 NOT_FOUND          held and not reached, or a record of tenant B (same body, requestId aside)
 // Lists and counts: the fixture ids returned equal exactly the model's set. A mounted S2 route
 // without an entry in CHAT_ROUTE_SPECS, or an entry without a route, turns the suite red. Negative
@@ -24,6 +25,7 @@ import {
   CHAT_COLUMNS,
   type ChatLoc,
   chatReadable,
+  chatRepliable,
   chatSendable,
   type DocMatrix,
   holdsPermission,
@@ -67,7 +69,7 @@ const matrix = parsePermissionsDoc();
 
 type Target =
   'conversation' | 'message' | 'list' | 'counts' | 'accountList' | 'accountStatus' | 'account';
-type Check = 'read' | 'send' | 'connect' | 'health' | 'status';
+type Check = 'read' | 'send' | 'reply' | 'connect' | 'health' | 'status';
 
 interface BodyContext {
   readonly cw: ChatWorld;
@@ -93,6 +95,8 @@ interface ChatRouteSpec {
 const PERMISSION_OF: Record<Check, string> = {
   read: 'chat.view',
   send: 'chat.send',
+  // S3-06a: sending a message = chat.send, plus the queue (§7.1 items 2b-2d).
+  reply: 'chat.send',
   connect: 'channel.connect',
   health: 'channel.view',
   status: 'chat.view',
@@ -117,7 +121,7 @@ const CHAT_ROUTE_SPECS: Record<string, ChatRouteSpec> = {
   },
   'POST /conversations/:id/messages': {
     target: 'conversation',
-    check: 'send',
+    check: 'reply',
     fresh: true,
     body: () => ({ externalMessageId: uuidv7(), text: 'Da em nhan lich' }),
   },
@@ -239,7 +243,11 @@ function conversationExpected(
   if (!holdsPermission(m, actor, row.permission!)) return DENIED;
   const seen = asSeenBy(conv, actor.key);
   const reached =
-    spec.check === 'read' ? chatReadable(m, 'a', actor, seen) : chatSendable(m, 'a', actor, seen);
+    spec.check === 'read'
+      ? chatReadable(m, 'a', actor, seen)
+      : spec.check === 'reply'
+        ? chatRepliable(m, 'a', actor, seen)
+        : chatSendable(m, 'a', actor, seen);
   return reached ? okOf(row, spec) : NOT_FOUND;
 }
 

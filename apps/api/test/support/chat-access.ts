@@ -150,6 +150,25 @@ export const chatSendable = (
   conv: ChatConv,
 ): boolean => conversationReach(matrix, tenant, actor, conv, 'chat.send');
 
+/** POST /conversations/:id/messages (S3-06a; permissions.md §7.1 items 2b-2d, US-INB-09): what
+ * chatSendable reaches, OR an unassigned user thread of the queue (no `sale` assignee, decision 11)
+ * when the actor holds chat.send at any scope AND covers the branch with chat.queue `branch`/`all`
+ * or chat.view `branch`/`all` (2c: those count as the queue; never `assigned`/`own`). The first
+ * sender becomes its `sale`; `done` and retry keep chatSendable (the queue opens sending only). */
+export const chatRepliable = (
+  matrix: DocMatrix,
+  tenant: TenantKey,
+  actor: ChatActor,
+  conv: ChatConv,
+): boolean =>
+  chatSendable(matrix, tenant, actor, conv) ||
+  (conv.tenant === tenant &&
+    conv.thread === 'user' &&
+    conv.saleAssignee === null &&
+    holdsPermission(matrix, actor, 'chat.send') &&
+    (reachesBranch(matrix, actor, 'chat.queue', conv.loc) ||
+      reachesBranch(matrix, actor, 'chat.view', conv.loc)));
+
 /** GET /channel-accounts/status: user story US-CH ("Nhân viên có `chat.view` ở cơ sở đó thấy dòng
  * trạng thái"): chat.view `all` = every branch; otherwise the branches of the assignments that
  * grant chat.view at any scope (a chain-wide one = every branch). */

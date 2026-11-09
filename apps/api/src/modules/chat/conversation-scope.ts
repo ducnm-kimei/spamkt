@@ -1,4 +1,5 @@
 // conversation-scope: S2-04; erd.md decision 11; permissions.md §1, §4, §5, §7.1, §8; CLAUDE.md invariant 2.
+// S3-06a: the queue reach of a sender and the send route's predicate (queueReachOf, sendScopeWhere).
 // Runs inside the caller's withTenant transaction, with RLS underneath.
 // No endpoint or DTO here: S2-13 builds on this helper.
 import { type EffectivePermissions, type Scope, scopeOf } from '@spamkt/shared';
@@ -54,6 +55,43 @@ export const unassignedUserThread: SQL = sql`(${conversations.threadType} = 'use
   AND NOT EXISTS (SELECT 1 FROM customer_assignees a
     WHERE a.tenant_id = ${conversations.tenantId} AND a.customer_id = ${conversations.customerId}
       AND a.kind = ${'sale'}))`;
+
+/**
+ * S3-06a (permissions.md §7.1 items 2c, 2d; §6 last paragraph): the queue a user may reply into
+ * and be self-assigned from = chat.queue united with the `all`/`branch` part of chat.view. Never
+ * `assigned`/`own` (they cannot cover a branch's queue). undefined when neither has such a part.
+ */
+export function queueReachOf(effective: EffectivePermissions): Scope | undefined {
+  const parts = [scopeOf(effective, 'chat.queue'), scopeOf(effective, 'chat.view')];
+  if (parts.some((part) => part?.all === true)) {
+    return verifiedScope({ all: true, branchIds: [], assigned: false, own: false });
+  }
+  const branchIds = [...new Set(parts.flatMap((part) => part?.branchIds ?? []))].sort();
+  if (branchIds.length === 0) return undefined;
+  return verifiedScope({ all: false, branchIds, assigned: false, own: false });
+}
+
+/** Whether a queue reach (queueReachOf) covers `branchId`. */
+export function queueCovers(reach: Scope | undefined, branchId: string): boolean {
+  if (reach === undefined) return false;
+  return reach.all || reach.branchIds.includes(branchId.toLowerCase());
+}
+
+/** Who sends and how far: chat.send, and the queue reach (S3-06a). */
+export interface SendAccess {
+  readonly userId: string;
+  readonly send: Scope;
+  readonly queueReach: Scope | undefined;
+}
+
+/** POST /conversations/:id/messages only: chat.send, OR an unassigned user thread of a branch the
+ * queue reach covers (§7.1 item 2d). Retry and `done` keep chat.send alone. */
+export function sendScopeWhere(access: SendAccess): SQL {
+  const { userId, send, queueReach } = access;
+  const sendWhere = scopePredicate(CONVERSATION_VIEW, { userId, scope: send });
+  const queueWhere = scopePredicate(CONVERSATION_QUEUE, { userId, scope: queueReach });
+  return sql`(${sendWhere} OR (${queueWhere} AND ${unassignedUserThread}))`;
+}
 
 export function conversationScopeWhere(access: ConversationAccess): SQL {
   const { userId, view, queue, branchFilter } = access;

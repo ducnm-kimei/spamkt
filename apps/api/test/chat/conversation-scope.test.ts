@@ -18,6 +18,8 @@ import {
   conversationScopeWhere,
   findConversationInScope,
   listConversationIdsInScope,
+  queueCovers,
+  queueReachOf,
   unassignedUserThread,
 } from '../../src/modules/chat/conversation-scope.js';
 import { PERMISSION_DENIED } from '../../src/modules/rbac/permission.guard.js';
@@ -410,5 +412,70 @@ describe('conversation access and SQL shape (pure)', () => {
         `a.${column} = "conversations"."${column}"`,
       );
     }
+  });
+});
+
+// S3-06a; permissions.md §7.1 items 2c, 2d: the queue reach of a sender is chat.queue united with
+// the all/branch part of chat.view, never assigned/own.
+describe('queueReachOf / queueCovers (pure)', () => {
+  const [B, C] = [uuidv7(), uuidv7()].sort() as [string, string];
+  const eff = (permissions: EffectivePermissions['permissions']): EffectivePermissions => ({
+    isOwner: false,
+    permissions,
+  });
+  const reach = (parts: { all?: boolean; branches?: string[] }) => scope(parts);
+
+  it.each([
+    [
+      'Sale template (chat.queue branch [B], chat.view assigned)',
+      { 'chat.queue': scope({ branches: [B] }), 'chat.view': assigned },
+      reach({ branches: [B] }),
+    ],
+    [
+      'Manager (chat.view branch [B], chat.queue branch [B])',
+      { 'chat.view': scope({ branches: [B] }), 'chat.queue': scope({ branches: [B] }) },
+      reach({ branches: [B] }),
+    ],
+    ['Owner (chat.view all, chat.queue all)', { 'chat.view': all, 'chat.queue': all }, all],
+    ['technician (chat.view assigned, no queue)', { 'chat.view': assigned }, undefined],
+    ['custom chat.view all without chat.queue', { 'chat.view': all }, all],
+    [
+      'chat.queue [C] + chat.view branch [B, C] + assigned: sorted, distinct',
+      {
+        'chat.queue': scope({ branches: [C] }),
+        'chat.view': scope({ branches: [C, B], assigned: true }),
+      },
+      reach({ branches: [B, C] }),
+    ],
+    [
+      'chat.queue all + chat.view branch [B]',
+      { 'chat.queue': all, 'chat.view': scope({ branches: [B] }) },
+      all,
+    ],
+    ['no chat permission at all', { 'customer.view': all }, undefined],
+    [
+      'chat.view assigned + own only',
+      { 'chat.view': scope({ assigned: true, own: true }) },
+      undefined,
+    ],
+  ] as const)('%s', (_name, permissions, expected) => {
+    const got = queueReachOf(eff(permissions as EffectivePermissions['permissions']));
+    expect(got).toEqual(expected);
+    if (got === undefined) return;
+    expect(got.assigned).toBe(false);
+    expect(got.own).toBe(false);
+    // verifiedScope: frozen, so the predicate uses it without parsing again.
+    expect(Object.isFrozen(got)).toBe(true);
+    expect(Object.isFrozen(got.branchIds)).toBe(true);
+  });
+
+  it.each([
+    ['no reach', undefined, B, false],
+    ['all', all, B, true],
+    ['branch in the set', reach({ branches: [B] }), B, true],
+    ['branch outside the set', reach({ branches: [B] }), C, false],
+    ['upper-case id of a branch in the set', reach({ branches: [B] }), B.toUpperCase(), true],
+  ] as const)('queueCovers: %s', (_name, s, branchId, expected) => {
+    expect(queueCovers(s, branchId)).toBe(expected);
   });
 });

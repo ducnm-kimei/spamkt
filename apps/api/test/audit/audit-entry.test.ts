@@ -72,6 +72,8 @@ describe('audit action catalogue', () => {
       'channel.rescanned',
       'conversation.deleted',
       'conversation.phone_viewed',
+      'customer.assignee_added',
+      'customer.assignee_removed',
       'customer.clinical_viewed',
       'customer.exported',
       'customer.phone_viewed',
@@ -705,6 +707,67 @@ describe('credential link audit actions (S1-10a)', () => {
       { ...entry, actor: { kind: 'anonymous', id } },
     ]) {
       expect(() => sanitizeAuditEntry(bad)).toThrow(AuditError);
+    }
+  });
+});
+
+// S3-06a; US-INB-09, US-INB-10: an assignee change stores ids and closed codes only.
+describe('customer assignee audit actions (S3-06a)', () => {
+  const fields = () => ({
+    userId: uuidv7(),
+    kind: 'sale' as const,
+    mode: 'auto' as const,
+    conversationId: uuidv7(),
+  });
+
+  it.each(['customer.assignee_added', 'customer.assignee_removed'] as const)(
+    '%s keeps userId, kind, mode and conversationId on the customer',
+    (action) => {
+      const actor = user();
+      const customerId = uuidv7();
+      const values = fields();
+      const side = action === 'customer.assignee_added' ? 'after' : 'before';
+      expect(
+        sanitizeAuditEntry({ action, actor, objectId: customerId, [side]: values }),
+      ).toMatchObject({
+        action,
+        objectType: 'customer',
+        actor,
+        objectId: customerId,
+        [side]: values,
+      });
+      for (const kind of ['technician', 'doctor'] as const) {
+        const entry = { action, actor, objectId: customerId, [side]: { ...values, kind } };
+        expect(sanitizeAuditEntry(entry)[side]).toMatchObject({ kind });
+      }
+      const manual = { action, actor, objectId: customerId, [side]: { ...values, mode: 'manual' } };
+      expect(sanitizeAuditEntry(manual)[side]).toMatchObject({ mode: 'manual' });
+    },
+  );
+
+  it.each([
+    ['unknown kind', { kind: 'manager' }],
+    ['unknown mode', { mode: 'claimed' }],
+    ['non-uuid user', { userId: 'sale-1' }],
+    ['non-uuid conversation', { conversationId: 'thr-1' }],
+    ['a name', { name: 'Nguyen Thi A' }],
+    ['a phone', { phone: SENTINELS.phone }],
+    ['message text', { text: SENTINELS.message }],
+  ])('rejects %s', (_name, extra) => {
+    for (const action of ['customer.assignee_added', 'customer.assignee_removed']) {
+      rejection({ action, actor: user(), objectId: uuidv7(), after: { ...fields(), ...extra } });
+    }
+  });
+
+  it.each([
+    [{ kind: 'system' }],
+    [{ kind: 'system', id: uuidv7() }],
+    [{ kind: 'anonymous' }],
+    [{ kind: 'gateway', id: uuidv7() }],
+  ])('rejects actor %j and a missing customer id', (actor) => {
+    for (const action of ['customer.assignee_added', 'customer.assignee_removed']) {
+      rejection({ action, actor, objectId: uuidv7(), after: fields() });
+      rejection({ action, actor: user(), after: fields() });
     }
   });
 });

@@ -1,7 +1,9 @@
 // S2-14a; US-INB-06; permissions.md §5, §8; CLAUDE.md invariants 2, 6, 7. Send a staff message
 // (written `queued`, its send job in the outbox: never a direct gateway call) and retry a failed
-// one. chat.send on both, scoped by chat.send alone in the service's transaction; out of scope,
-// another tenant's or a malformed id: the same 404. no-store on every response.
+// one. chat.send on both, scoped in the service's transaction: retry by chat.send alone; a new
+// message by chat.send, or (S3-06a, permissions.md §7.1 items 2b-2d) an unassigned 1-1 thread of a
+// branch covered by chat.queue or chat.view branch/all, whose first sender becomes the customer's
+// `sale`. Out of scope, another tenant's or a malformed id: the same 404. no-store everywhere.
 import { Controller, Header, HttpCode, Inject, Param, Post, Req } from '@nestjs/common';
 import {
   ApiAcceptedResponse,
@@ -49,14 +51,22 @@ export class OutboundController {
   @HttpCode(202)
   @RequirePermission('chat.send')
   @Header('Cache-Control', 'no-store')
-  @ApiOperation({ operationId: 'sendConversationMessage', summary: 'Queue a staff message.' })
+  @ApiOperation({
+    operationId: 'sendConversationMessage',
+    summary: 'Queue a staff message.',
+    description:
+      "Allowed within the chat.send scope, or into an unassigned 1-1 conversation (no sale assignee) of a branch where the caller has chat.queue or chat.view branch/all. The first sender into such a conversation becomes the customer's sale assignee in the same transaction; a concurrent loser still sends.",
+  })
   @ApiParam(ID_PARAM)
   @ApiBody({ type: SendMessageBodyDto })
   @ApiAcceptedResponse({ type: InboxMessageDto })
   @ApiProblemResponse(400, `Invalid body (${API_ERROR_CODES.BAD_REQUEST}).`)
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, 'Missing chat.send (PERMISSION_DENIED).')
-  @ApiProblemResponse(404, `${NOT_FOUND} Outside the chat.send scope too.`)
+  @ApiProblemResponse(
+    404,
+    `${NOT_FOUND} Outside the chat.send scope and not an unassigned conversation of the caller's queue too.`,
+  )
   @ApiProblemResponse(
     409,
     `Zalo account removed (${CHANNEL_ACCOUNT_REMOVED}) or key used for another message (${IDEMPOTENCY_KEY_REUSED}).`,
