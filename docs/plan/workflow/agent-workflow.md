@@ -141,7 +141,7 @@ Mục tiêu: chỉ PR thật sự rủi ro mới cần chủ dự án; còn lạ
 
 | Mức | Khi nào | Merge |
 | --- | --- | --- |
-| **R3** | Đổi policy RLS, `GRANT/REVOKE`, role DB, `SECURITY DEFINER`; sửa `apps/api/src/platform/db`, `apps/api/src/platform/crypto`, `apps/api/src/modules/auth`, `apps/api/src/modules/rbac` (phạm vi, chống leo thang quyền), `apps/zalo-gateway/src/session` (lưu cookie Zalo); trigger append-only; `deploy/`, `.github/`, `scripts/`, `compose.yaml`, `Makefile`, `.env*`; quy tắc agent (`CLAUDE.md`, `AGENTS.md`, `docs/plan/workflow/`, `.claude/skills/`); xóa test, `.skip`/`.only` | **Chủ dự án duyệt**, có thông báo |
+| **R3** | Đổi policy RLS, `GRANT/REVOKE`, role DB, `SECURITY DEFINER`; sửa `apps/api/src/platform/db`, `apps/api/src/platform/crypto`, `apps/api/src/modules/auth`, `apps/api/src/modules/rbac` (phạm vi, chống leo thang quyền), `apps/zalo-gateway/src/session` (lưu cookie Zalo); trigger append-only; `deploy/`, `.github/`, `scripts/`, `compose.yaml`, `Makefile`, `.env*`; quy tắc agent (`CLAUDE.md`, `AGENTS.md`, `docs/plan/workflow/`, `.claude/skills/`); xóa test, `.skip`/`.only` | Chế độ `auto`: tự merge vào `dev` qua cổng `--auto R3` (luật P5 bên dưới); vùng `owner_only` **chủ dự án duyệt**, có thông báo |
 | **R2** | Migration, schema/truy vấn, module nhạy cảm (`audit`, `customer`, `chat`, `channel`, `campaign`, `tenant`, `booking`, `inventory`, hàng đợi/outbox), `apps/zalo-gateway`, dữ liệu nhạy cảm (`_enc`, cookie, da/sức khỏe, SĐT đầy đủ, consent), điều kiện `tenant_id` | Tự merge khi kiểm tra ở lớp 2 đạt; không thì chờ chủ dự án |
 | **R1** | Code thường | Tự merge sau kiểm tra theo tầng và test trên máy xanh |
 | **R0** | Chỉ tài liệu | Tự merge sau CI |
@@ -172,6 +172,16 @@ R2 chỉ tự merge khi `scripts/cook-merge-check.sh <PR> --auto R2` in `OK` (te
 Mỗi luồng nhận xét phải được **trả lời và resolve** trước khi báo chủ dự án: nhóm 1 → `Fixed in <sha>`; nhóm 2 → `Chờ chủ dự án quyết (xem mô tả PR)`; nhóm 3 → `Deferred → #<issue>`. Không để luồng mở.
 
 Hết số vòng sửa theo mục 5a mà vẫn còn phát hiện nghiêm trọng → `blocked`, gửi thông báo; agent thất bại 2 lần ở cùng PR thì nâng tầng (và hỏi chủ dự án nếu cần Opus).
+
+**Luật P5: tự merge R3 vào `dev` (chủ dự án chốt 09/11/2026).** Thay ủy quyền theo từng sprint. Ở chế độ `auto`, PR R3 hoặc `needs-owner` tự merge bằng `cook-merge-check.sh <PR> --auto R3 --reviewed <sha>` (cook2: `COOK2_GATE="--auto R3"`) khi đủ cả:
+- local CI xanh **toàn bộ** trên head (gồm `test-sql`, catalog gate), `make smoke-zalo` khi chạm đường nối Zalo;
+- review `high` bằng `tenant-reviewer` / `zalo-reviewer` không còn phát hiện nghiêm trọng;
+- agent `security-reviewer` (đọc `gh pr diff`, không dùng `/security-review` vì lệnh đó so với `main`) báo sạch, báo cáo đăng làm comment PR với dòng đầu `[security-review <sha7>]` (cổng kiểm dòng này đúng SHA đã review);
+- không còn "cần chủ dự án quyết" chưa ghi vào báo cáo của sprint (`OWNER-REPORT.md`).
+
+**Luôn chờ chủ dự án**, kể cả ở `auto` (`pr_risk.py` trả `owner_only=true`, cổng `--auto R3` tự từ chối): cổng và quy tắc của luồng auto (`scripts/cook*`, `scripts/merge-pr.sh`, `.github/`, `.claude/settings.json`, `.claude/hooks/`, `.claude/agents/`, `.claude/skills/`, `CLAUDE.md`, `AGENTS.md`, `docs/plan/workflow/`); `deploy/`, `compose*.yaml`, `.env*`; `apps/api/src/platform/crypto/`; `apps/zalo-gateway/src/session/`; xóa test, xóa ca test, `.skip`/`.only`. `--owner` chỉ dùng sau lệnh `merge #N` của chủ dự án trong phiên.
+
+**Điểm duyệt của chủ dự án dời sang `dev → main`:** trước mỗi lần merge `dev → main`, chạy `scripts/release-digest.sh` để có danh sách PR đã vào `dev` từ lần phát hành trước, PR R3 lên đầu, đánh dấu PR thiếu comment review hay security review; chủ dự án duyệt cả lô.
 
 **Lớp 0: hook của harness (từ 09/11/2026).** `.claude/settings.json` gắn `.claude/hooks/guard.py` vào mọi lệnh `Bash`/`Edit`/`Write` của phiên Claude trong repo và worktree, nên các luật dưới đây do máy ép, không phụ thuộc agent nhớ prompt: không `gh pr merge` gọi thẳng (chỉ merge qua `finish.sh`, `merge-pr.sh`, `cook-stack-merge.sh`, đều chạy `cook-merge-check.sh` trước); không force push, không push thẳng `main`/`dev`; không `down -v`/xóa volume/`zalo-reset` trên project `spamkt`; không sửa `docs/brief/` hay migration đã có trên `origin/dev`; phiên cook2 (worktree `*-cook2-*` hoặc `COOK2_SESSION=1`) không sửa cổng merge, `pr_risk.py`, `.claude/settings.json`, `.claude/hooks/`. Hook là lan can chống nhầm, không phải sandbox; Codex không chạy qua hook (Codex vốn bị cấm merge/push ở `cook2` §6.2). Sửa hook hay settings là R3 (`pr_risk.py`).
 

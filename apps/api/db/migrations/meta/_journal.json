@@ -344,6 +344,13 @@
       "when": 1793930000000,
       "tag": "0048_s3_push_subscriptions_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1793940000000,
+      "tag": "0049_s3_chat_recalled_view",
+      "breakpoints": true
     }
   ]
 }

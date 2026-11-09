@@ -574,7 +574,10 @@
       "view": "Xem hội thoại",
       "send": "Gửi tin",
       "assign": "Chỉ định hội thoại",
-      "queue": "Xem hàng chờ chưa phân công"
+      "queue": "Xem hàng chờ chưa phân công",
+      "recalled": {
+        "view": "Xem nội dung gốc tin bị thu hồi"
+      }
     },
     "user": {
       "manage": "Quản lý nhân viên"

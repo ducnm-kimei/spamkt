@@ -170,9 +170,10 @@ Trước khi báo chủ dự án hay merge: áp cổng của skill `verification
 ```bash
 COOK2_GATE="--auto R1" COOK2_REVIEWED=<reviewed_sha> scripts/cook2-helpers/finish.sh <task> <phase> <PR> "<review md>" ["<tiêu đề follow-up>" "<nội dung>"]
 ```
-Tham số review của `finish.sh` là **nội dung** review (đường dẫn `.md` thì script đọc file; tới #607 có 17 PR chỉ đăng mỗi đường dẫn nên hồ sơ review trên GitHub trống). Không bao giờ nối lệnh merge sau merge-check bằng `;`. Local CI có thể mất 15 phút: không phải treo.
-- `mode=auto`: tự merge khi R0/R1 có review sạch (`COOK2_GATE="--auto R1"`), hoặc R2 khi review và đánh giá rủi ro **cùng đồng ý** và không có "cần quyết" (`--auto R2`). Cứ 1/5 PR R2 tự merge: gắn `owner-spot-check`.
-- Không đạt (R3, `needs-owner`, hai đánh giá bất đồng, `mode=owner`): **không merge**. Chạy `COOK2_NO_MERGE=1 COOK2_GATE=--owner …finish.sh` để đăng review, resolve và chạy local CI sẵn, rồi `cook2-progress.sh pr … needs-owner`, `step=needs_owner`, làm phase kế bằng xếp chồng (tối đa 3 tầng).
+Tham số review của `finish.sh` là **nội dung** review (đối số một dòng là file có thật thì script đọc file; tới #607 có 17 PR chỉ đăng mỗi đường dẫn nên hồ sơ review trên GitHub trống). Không bao giờ nối lệnh merge sau merge-check bằng `;`. Local CI có thể mất 15 phút: không phải treo.
+- `mode=auto`: tự merge khi R0/R1 có review sạch (`COOK2_GATE="--auto R1"`), hoặc R2 không `needs-owner` khi review và đánh giá rủi ro **cùng đồng ý** và không có "cần quyết" (`--auto R2`). Cứ 1/5 PR R2 tự merge: gắn `owner-spot-check`.
+- `mode=auto`, **R3 hoặc `needs-owner`** (luật P5, chủ dự án chốt 09/11/2026; `agent-workflow.md` §6): tự merge bằng `COOK2_GATE="--auto R3"` khi đủ: review `high` bằng `tenant-reviewer`/`zalo-reviewer` sạch phát hiện nghiêm trọng; agent `security-reviewer` (số PR + `reviewed_sha`) báo `Kết luận: sạch` và báo cáo của nó **đã đăng nguyên văn làm comment PR** (dòng đầu `[security-review <sha7>]`, cổng tìm dòng này); toàn bộ `make test` xanh (local CI); `make smoke-zalo` khi chạm đường nối Zalo; mọi "cần quyết" đã ghi `OWNER-REPORT.md`. Cổng tự từ chối PR thuộc vùng luôn chờ chủ dự án (`pr_risk.py` `owner_only`: cổng/quy tắc của luồng auto, `deploy/`, `.env*`, `compose*.yaml`, crypto, lưu phiên Zalo, xóa hay bỏ qua test).
+- Không đạt (`owner_only`, hai đánh giá bất đồng, security review có phát hiện, `mode=owner`): **không merge**. Chạy `COOK2_NO_MERGE=1 COOK2_GATE=--owner …finish.sh` để đăng review, resolve và chạy local CI sẵn, rồi `cook2-progress.sh pr … needs-owner`, `step=needs_owner`, làm phase kế bằng xếp chồng (tối đa 3 tầng).
 - Hết phase: hoàn tất `metrics.md`. Task `done` (mọi PR merged): cập nhật bảng task và `docs/plan/sprint-plan.md` bằng một PR docs nhỏ (R0), rồi sang task kế.
 
 **Chế độ sprint:** lặp §6.1–6.6 cho từng task theo phụ thuộc, **tuần tự**. Task `blocked`: sang task không phụ thuộc vào nó. Task `needs_owner`: task phụ thuộc làm bằng xếp chồng; hết cách thì sang task độc lập hoặc dừng. Giữa các task: đồng bộ chồng PR (PR cha đã merge → `gh pr edit <con> --base dev`, `git merge origin/dev` vào nhánh con, **merge chứ không rebase, không force push**), `git fetch`, kiểm `dev` vẫn xanh (local CI trên `origin/dev` nếu vừa có merge).
@@ -201,7 +202,7 @@ Khi hàng chờ đổi, gửi **một dòng khuôn cố định**: `cook2 <targe
 ## 8. Không bao giờ
 
 - Push thẳng `dev`/`main`; force push; rebase nhánh đã push.
-- Merge PR `needs-owner` trừ khi chủ dự án vừa gõ `merge #<đúng số đó>` trong phiên.
+- Merge PR `needs-owner` trừ khi chủ dự án vừa gõ `merge #<đúng số đó>` trong phiên, hoặc PR R2/R3 qua đủ cổng `--auto R3` của luật P5 (§6.6).
 - Merge PR con trước PR cha; merge `dev` vào `main` (chỉ chủ dự án).
 - Dùng `--dangerously-bypass-approvals-and-sandbox` cho Codex; dùng Codex để review.
 - Gọi dịch vụ thật (Zalo, push, S3 thật) từ test hoặc Codex.
