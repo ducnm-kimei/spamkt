@@ -20,6 +20,7 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `chat.view`, `chat.send` | all | branch | all | assigned | assigned |
 | `chat.assign` | all | branch | — | — | — |
 | `chat.queue` (hàng chờ chưa phân công của cơ sở) | all | branch | — | branch | — |
+| `chat.recalled.view` (xem nội dung gốc tin bị thu hồi, Q-10) | all | branch | — | — | — |
 | `user.manage`, `role.manage` | all | branch (không vượt quyền mình) | — | — | — |
 | `channel.connect` (kết nối/QR/gỡ Zalo) | all (**không cấp được cho role khác**) | — | — | — | — |
 | `channel.view` (xem sức khỏe kết nối Zalo) | all | branch | — | — | — |
@@ -51,14 +52,14 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
 2. **Chống leo thang:** người tạo/sửa role không cấp được quyền hoặc phạm vi lớn hơn của chính mình (so theo từng quyền, thứ tự `own < assigned < branch < all`).
 3. Role "Chủ sở hữu" không sửa/xóa được; luôn còn ít nhất 1 user mang role này trong tenant.
 4. `channel.connect` chỉ thuộc Chủ sở hữu.
-5. Quyền nhạy cảm (`customer.export`, `customer.phone.full`, `conversation.delete`) mặc định tắt cho Sale/KTV. `customer.clinical.*` là quyền riêng (ghi log mỗi lần xem, cần đồng ý của khách): Sale không có; KTV có phạm vi `assigned` theo brief §5.
+5. Quyền nhạy cảm (`customer.export`, `customer.phone.full`, `conversation.delete`, `chat.recalled.view`) mặc định tắt cho Sale/KTV. `customer.clinical.*` là quyền riêng (ghi log mỗi lần xem, cần đồng ý của khách): Sale không có; KTV có phạm vi `assigned` theo brief §5.
 6. Mọi thay đổi quyền ghi audit log; cache quyền trong Redis bị xóa ngay.
 7. Mỗi quyền chỉ nhận các phạm vi có nghĩa với nó; danh sách nằm cùng danh mục ở `packages/shared/src/permissions.ts` (`scopes`), và schema cấp quyền từ chối cặp quyền/phạm vi không hợp lệ:
 
    | Phạm vi hợp lệ | Quyền |
    | --- | --- |
    | `all` | `channel.connect`, `tenant.settings`, `subscription.manage` |
-   | `branch`, `all` | `chat.assign`, `chat.queue`, `channel.view`, `user.manage`, `role.manage`, `customer.export`, `conversation.delete`, `appointment.approve`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `audit.view` |
+   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.view`, `user.manage`, `role.manage`, `customer.export`, `conversation.delete`, `appointment.approve`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `audit.view` |
    | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `appointment.create`, `inventory.consume` |
    | `own`, `branch`, `all` | `shift.view`, `report.view` |
    | `own`, `assigned`, `branch`, `all` | `appointment.view` |
@@ -70,7 +71,7 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
 
    **`audit.view` ở `branch`:** `audit_logs` chưa có `branch_id`. Cho tới khi S1-23 thêm gắn cơ sở cho bản ghi audit và bộ lọc theo cơ sở, API phải coi `audit.view` ở phạm vi `branch` là **không cấp được** (chỉ Chủ sở hữu `all` xem được).
 
-Mục 2 và 3 đã cập nhật theo quyết định của chủ dự án ngày 21/10/2026 (#83, #87): KTV `customer.clinical.*` `assigned`; Bác sỹ `inventory.view`; phạm vi hợp lệ theo từng quyền; `channel.connect` là một quyền, audit ghi rõ kết nối/quét lại/gỡ; thêm `shift.view`. Ngày 1/11/2026 (S1-14h): Quản lý được cấp `shift.register` ở `own` (phương án (a) của chủ dự án); nếu không, Quản lý gán KTV bị 403 ROLE_ESCALATION vì không được cấp quyền mình không có, và `own` là mức tối thiểu không leo thang. Ngày 24/10/2026 (S1-05d): thêm `audit.view` theo P-02 (a) (quyết định của chủ dự án). Các điểm sau do cook quyết theo ủy quyền của chủ dự án (24/10), chủ dự án có thể đổi: tách `inventory.*` thành hai quyền có phạm vi rõ (Chủ sở hữu/Quản lý cả hai quyền ở `all`/`branch`, Bác sỹ `inventory.view` `all`, KTV `inventory.consume` `assigned`); bảng phạm vi hợp lệ ở quy tắc 7. Ngày 02/11/2026 (S2-02): thêm `chat.queue` (P-03 (a)): Chủ sở hữu `all`, Quản lý `branch` (để gán được Sale, như `shift.register`), Sale `branch`, Bác sỹ/KTV tắt; thêm `channel.view` (Q-24 (a)): Chủ sở hữu `all`, Quản lý `branch`, role khác tắt, cấp được cho custom role (khác `channel.connect`). Tenant đã có nhận grant qua migration 0031.
+Mục 2 và 3 đã cập nhật theo quyết định của chủ dự án ngày 21/10/2026 (#83, #87): KTV `customer.clinical.*` `assigned`; Bác sỹ `inventory.view`; phạm vi hợp lệ theo từng quyền; `channel.connect` là một quyền, audit ghi rõ kết nối/quét lại/gỡ; thêm `shift.view`. Ngày 1/11/2026 (S1-14h): Quản lý được cấp `shift.register` ở `own` (phương án (a) của chủ dự án); nếu không, Quản lý gán KTV bị 403 ROLE_ESCALATION vì không được cấp quyền mình không có, và `own` là mức tối thiểu không leo thang. Ngày 24/10/2026 (S1-05d): thêm `audit.view` theo P-02 (a) (quyết định của chủ dự án). Các điểm sau do cook quyết theo ủy quyền của chủ dự án (24/10), chủ dự án có thể đổi: tách `inventory.*` thành hai quyền có phạm vi rõ (Chủ sở hữu/Quản lý cả hai quyền ở `all`/`branch`, Bác sỹ `inventory.view` `all`, KTV `inventory.consume` `assigned`); bảng phạm vi hợp lệ ở quy tắc 7. Ngày 02/11/2026 (S2-02): thêm `chat.queue` (P-03 (a)): Chủ sở hữu `all`, Quản lý `branch` (để gán được Sale, như `shift.register`), Sale `branch`, Bác sỹ/KTV tắt; thêm `channel.view` (Q-24 (a)): Chủ sở hữu `all`, Quản lý `branch`, role khác tắt, cấp được cho custom role (khác `channel.connect`). Tenant đã có nhận grant qua migration 0031. Ngày 09/11/2026 (S3-09a, Q-10): thêm `chat.recalled.view` (quyền nhạy cảm, phạm vi `branch`/`all`): Chủ sở hữu `all`, Quản lý `branch`, role khác tắt; cấp được cho custom role theo chống leo thang thường (`chat.view` không bao hàm quyền này, §6); custom role nhân bản trước đó không tự nhận. Tenant đã có nhận grant qua migration 0049.
 
 ## 4. Quyền hiệu lực (S1, `US-TEN-10`…`US-TEN-18`)
 
