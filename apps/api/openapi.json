@@ -849,6 +849,16 @@
             "maxLength": 4000,
             "minLength": 1,
             "type": "string"
+          },
+          "mentionUserIds": {
+            "default": [],
+            "description": "Staff to notify (duplicates merged); each must see the conversation.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "type": "array"
           }
         },
         "required": ["body"],
@@ -1202,6 +1212,7 @@
             "type": "string"
           },
           "mentions": {
+            "description": "By name.",
             "items": {
               "properties": {
                 "name": {
@@ -1213,6 +1224,7 @@
                   "type": "string"
                 }
               },
+              "required": ["userId", "name"],
               "type": "object"
             },
             "maxItems": 10,
@@ -1461,6 +1473,30 @@
           }
         },
         "required": ["id", "fullName", "email", "phoneMasked"],
+        "type": "object"
+      },
+      "MentionableListDto": {
+        "properties": {
+          "items": {
+            "items": {
+              "properties": {
+                "name": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "userId": {
+                  "format": "uuid",
+                  "type": "string"
+                }
+              },
+              "required": ["userId", "name"],
+              "type": "object"
+            },
+            "maxItems": 20,
+            "type": "array"
+          }
+        },
+        "required": ["items"],
         "type": "object"
       },
       "MessagePageDto": {
@@ -6287,6 +6323,120 @@
         "x-route-access": "permission"
       }
     },
+    "/conversations/{id}/mentionable": {
+      "get": {
+        "description": "Active staff whose own permissions see the conversation, the caller excluded; by name, at most 20 of the first 50 candidates: type more to narrow. q: part of the name (literal).",
+        "operationId": "listMentionableStaff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MentionableListDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid query (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing chat.send (PERMISSION_DENIED). The user lacks the functional permission chat.send at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing, out of scope or another tenant's (NOT_FOUND, same body). Scope: chat.send, or an unassigned 1-1 thread of the queue reach. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Who can be mentioned.",
+        "tags": ["conversations"],
+        "x-permission": "chat.send",
+        "x-route-access": "permission"
+      }
+    },
     "/conversations/{id}/messages": {
       "get": {
         "operationId": "listConversationMessages",
@@ -6757,6 +6907,16 @@
               }
             },
             "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "A mentioned id is not active staff who sees the conversation (MENTION_NOT_ALLOWED, one body for every reason); nothing is saved."
           },
           "503": {
             "content": {

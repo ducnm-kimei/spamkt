@@ -16,6 +16,7 @@ export const MESSAGE_STATUS_CHANGED_EVENT = 'message.status_changed';
 export const CUSTOMER_ASSIGNEES_CHANGED_EVENT = 'customer.assignees_changed';
 export const NOTE_CREATED_EVENT = 'note.created';
 export const NOTE_DELETED_EVENT = 'note.deleted';
+export const NOTIFICATIONS_CHANGED_EVENT = 'notifications.changed';
 export const CHAT_EVENT_VERSION = 1;
 const instant = z.iso.datetime();
 export const messageReceivedEventSchema = z.strictObject({
@@ -73,6 +74,10 @@ export const noteDeletedEventSchema = z.strictObject({
   conversationId: z.uuid(),
   noteId: z.uuid(),
 });
+// S3-07b: someone's in-app notifications changed (phase c rings their bell); ids only, no count.
+export const notificationsChangedEventSchema = z.strictObject({
+  userIds: z.array(z.uuid()).min(1).max(50),
+});
 const schemas = {
   [MESSAGE_RECEIVED_EVENT]: messageReceivedEventSchema,
   [MESSAGE_STATUS_CHANGED_EVENT]: messageStatusChangedEventSchema,
@@ -81,6 +86,7 @@ const schemas = {
   [CUSTOMER_ASSIGNEES_CHANGED_EVENT]: customerAssigneesChangedEventSchema,
   [NOTE_CREATED_EVENT]: noteCreatedEventSchema,
   [NOTE_DELETED_EVENT]: noteDeletedEventSchema,
+  [NOTIFICATIONS_CHANGED_EVENT]: notificationsChangedEventSchema,
 };
 class ChatEventError extends Error {
   readonly code = 'CHAT_EVENT_DB_FAILED';

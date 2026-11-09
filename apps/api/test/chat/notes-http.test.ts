@@ -303,7 +303,7 @@ describe('POST /conversations/:id/notes', () => {
       { body: '   ' },
       { body: 'a'.repeat(4001) },
       { body: 'Ghi\u0000chu' },
-      { body: 'x', mentionUserIds: [] },
+      { body: 'x', mentions: [] },
     ];
     for (const body of bodies) {
       expect(codeOf(await create(conv.id, u.saleB1, body))).toBe('400 BAD_REQUEST');

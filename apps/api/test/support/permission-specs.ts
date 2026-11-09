@@ -132,6 +132,8 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'callRoute fills :id only; the literal :noteId is no note (404 after the permission and scope gates). Success: test/chat/notes-http.test.ts and the S2 chat matrix.',
   },
+  // S3-07b: mention suggestions, the note-writing scope.
+  'GET /conversations/:id/mentionable': { kind: 'conversation' },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
   'POST /roles': {

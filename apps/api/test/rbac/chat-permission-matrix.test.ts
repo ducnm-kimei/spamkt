@@ -178,6 +178,8 @@ const CHAT_ROUTE_SPECS: Record<string, ChatRouteSpec> = {
     fresh: true,
     noteParam: (_c, target, actor) => ownNote(target, actor),
   },
+  // S3-07b: who can be mentioned; the same scope as writing a note (chat.send ∪ the queue).
+  'GET /conversations/:id/mentionable': { target: 'conversation', check: 'reply' },
   'GET /channel-accounts/health': { target: 'accountList', check: 'health' },
   'GET /channel-accounts/status': { target: 'accountStatus', check: 'status' },
   'GET /channel-accounts': { target: 'accountList', check: 'connect' },

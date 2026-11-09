@@ -1,6 +1,7 @@
 // S3-07a; US-INB-11; permissions.md §7.1 item 2g, §8: internal notes of a conversation. Page with
 // chat.view (the message page's scope); create and delete with chat.send (the send scope, queue
-// included; no assignment). Any miss is the same 404; no-store.
+// included; no assignment). Any miss is the same 404; no-store. S3-07b (US-INB-12): mentions on
+// create (422 MENTION_NOT_ALLOWED) and their suggestions, in the note-writing scope.
 import {
   Controller,
   Delete,
@@ -31,6 +32,9 @@ import {
   INBOX_PAGE_MAX_LIMIT as MAX,
   INTERNAL_NOTE_BODY_MAX as BODY_MAX,
   type InternalNote,
+  MENTION_MAX,
+  MENTIONABLE_MAX,
+  type MentionableList,
   NOTE_DELETE_WINDOW_MINUTES as MINUTES,
   type NotePage,
 } from '@spamkt/shared';
@@ -47,6 +51,11 @@ const STAFF = {
   id: { type: 'string', format: 'uuid' },
   name: { type: 'string', minLength: 1 },
 } as const;
+const MENTIONED = {
+  type: 'object' as const,
+  properties: { userId: STAFF.id, name: STAFF.name },
+  required: ['userId', 'name'],
+};
 export class InternalNoteDto implements InternalNote {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ format: 'uuid' }) conversationId!: string;
@@ -58,11 +67,7 @@ export class InternalNoteDto implements InternalNote {
   @ApiProperty() deleted!: boolean;
   @ApiProperty({ description: `Display only: own note, not deleted, under ${MINUTES} minutes.` })
   canDelete!: boolean;
-  @ApiProperty({
-    type: 'array',
-    maxItems: 10,
-    items: { type: 'object', properties: { userId: STAFF.id, name: STAFF.name } },
-  })
+  @ApiProperty({ type: 'array', maxItems: MENTION_MAX, items: MENTIONED, description: 'By name.' })
   mentions!: InternalNote['mentions'];
 }
 export class NotePageDto implements NotePage {
@@ -73,9 +78,22 @@ export class NotePageDto implements NotePage {
 export class CreateNoteBodyDto implements CreateNoteBody {
   @ApiProperty({ minLength: 1, maxLength: BODY_MAX, description: 'Not blank.' })
   body!: string;
+  @ApiProperty({
+    required: false,
+    type: 'array',
+    maxItems: MENTION_MAX,
+    default: [],
+    items: { type: 'string', format: 'uuid' },
+    description: 'Staff to notify (duplicates merged); each must see the conversation.',
+  })
+  mentionUserIds?: string[];
+}
+export class MentionableListDto implements MentionableList {
+  @ApiProperty({ type: 'array', maxItems: MENTIONABLE_MAX, items: MENTIONED })
+  items!: MentionableList['items'];
 }
 
-export const NOTE_MODELS = { InternalNoteDto, NotePageDto, CreateNoteBodyDto };
+export const NOTE_MODELS = { InternalNoteDto, NotePageDto, CreateNoteBodyDto, MentionableListDto };
 
 const uuidParam = (name: string) => ({ name, schema: { type: 'string', format: 'uuid' } }) as const;
 const LIMIT = { type: 'integer', minimum: 1, maximum: MAX, default: DEFAULT } as const;
@@ -83,16 +101,18 @@ const NOT_FOUND = `Missing, out of scope or another tenant's (${API_ERROR_CODES.
 const SEND_404 = `${NOT_FOUND} Scope: chat.send, or an unassigned 1-1 thread of the queue reach.`;
 const NO_SEND = 'Missing chat.send (PERMISSION_DENIED).';
 const OWN = `Soft delete one's own note within ${MINUTES} minutes; a repeat is 204.`;
-const { NOTE_DELETE_EXPIRED } = CHAT_NOTE_ERROR_CODES;
+const { NOTE_DELETE_EXPIRED, MENTION_NOT_ALLOWED } = CHAT_NOTE_ERROR_CODES;
+const REFUSED = `A mentioned id is not active staff who sees the conversation (${MENTION_NOT_ALLOWED}, one body for every reason); nothing is saved.`;
+const SUGGEST = `Active staff whose own permissions see the conversation, the caller excluded; by name, at most ${MENTIONABLE_MAX} of the first 50 candidates: type more to narrow. q: part of the name (literal).`;
 const MERGE =
   'Newest first, keyset cursor as the message page. A separate stream: the client merges two descending streams; render only items newer than the oldest loaded item of any stream that still has a next page.';
 
 @ApiTags('conversations')
-@Controller('conversations/:id/notes')
+@Controller('conversations/:id')
 export class NotesController {
   constructor(@Inject(NotesService) private readonly notes: NotesService) {}
 
-  @Get()
+  @Get('notes')
   @RequirePermission('chat.view')
   @Header('Cache-Control', 'no-store')
   @ApiOperation({
@@ -113,7 +133,7 @@ export class NotesController {
     return guarded(this.notes.list(actorOf(req), id, req.query, auditContextOf(req)));
   }
 
-  @Post()
+  @Post('notes')
   @HttpCode(201)
   @RequirePermission('chat.send')
   @Header('Cache-Control', 'no-store')
@@ -125,12 +145,13 @@ export class NotesController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, NO_SEND)
   @ApiProblemResponse(404, SEND_404)
+  @ApiProblemResponse(422, REFUSED)
   async create(@Req() req: Request, @Param('id') id: string): Promise<InternalNote> {
     scopeAccessOf(req, 'chat.send');
     return guarded(this.notes.create(actorOf(req), id, req.body as unknown));
   }
 
-  @Delete(':noteId')
+  @Delete('notes/:noteId')
   @HttpCode(204)
   @RequirePermission('chat.send')
   @Header('Cache-Control', 'no-store')
@@ -145,5 +166,25 @@ export class NotesController {
   async remove(@Req() req: Request, @Param('id') id: string, @Param('noteId') note: string) {
     scopeAccessOf(req, 'chat.send');
     await guarded(this.notes.remove(actorOf(req), id, note, auditContextOf(req)));
+  }
+
+  @Get('mentionable')
+  @RequirePermission('chat.send')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'listMentionableStaff',
+    summary: 'Who can be mentioned.',
+    description: SUGGEST,
+  })
+  @ApiParam(uuidParam('id'))
+  @ApiQuery({ name: 'q', required: false, schema: { type: 'string', maxLength: 100 } })
+  @ApiOkResponse({ type: MentionableListDto })
+  @ApiProblemResponse(400, `Invalid query (${API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_SEND)
+  @ApiProblemResponse(404, SEND_404)
+  async mentionable(@Req() req: Request, @Param('id') id: string): Promise<MentionableList> {
+    scopeAccessOf(req, 'chat.send');
+    return guarded(this.notes.mentionable(actorOf(req), id, req.query));
   }
 }

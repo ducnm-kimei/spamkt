@@ -30,8 +30,8 @@ const isUuid = (id: string) => z.uuid().safeParse(id).success;
 const deleteWindow = sql`make_interval(mins => ${NOTE_DELETE_WINDOW_MINUTES})`;
 
 /** Notes as shown to `userId`, newest first, built in SQL (the cursor keeps the microseconds):
- * a deleted note keeps no body; canDelete = the author, not deleted, within the window by the
- * database clock. Mentions arrive with S3-07b. */
+ * a deleted note keeps no body and no mentions (S3-07b: by name, then id); canDelete = the author,
+ * not deleted, within the window by the database clock. */
 async function selectNotes(tx: Tx, userId: string, where: SQL, limit: number) {
   const { rows } = await tx.execute<NoteRow>(sql`SELECT json_build_object('id', n.id,
       'conversationId', n.conversation_id,
@@ -41,7 +41,12 @@ async function selectNotes(tx: Tx, userId: string, where: SQL, limit: number) {
       'deleted', n.deleted_at IS NOT NULL,
       'canDelete', n.deleted_at IS NULL AND n.author_user_id = ${userId}::uuid
         AND n.created_at > now() - ${deleteWindow},
-      'mentions', '[]'::json) AS "note",
+      'mentions', CASE WHEN n.deleted_at IS NULL THEN (SELECT COALESCE(json_agg(
+          json_build_object('userId', m.user_id, 'name', mu.full_name)
+          ORDER BY mu.full_name, m.user_id), '[]'::json)
+        FROM internal_note_mentions m
+        JOIN users mu ON mu.tenant_id = m.tenant_id AND mu.id = m.user_id
+        WHERE m.tenant_id = n.tenant_id AND m.note_id = n.id) ELSE '[]'::json END) AS "note",
       to_char(n.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
     FROM internal_notes n JOIN users u ON u.tenant_id = n.tenant_id AND u.id = n.author_user_id
     WHERE ${where} ORDER BY n.created_at DESC, n.id DESC LIMIT ${limit}`);
@@ -57,17 +62,20 @@ export async function findNoteTarget(tx: Tx, access: SendAccess, conversationId:
   return foundInScope(rows);
 }
 
-export async function insertNote(
+/** Writes the note, then runs `then(noteId)` (S3-07b: the mentions) before reading it back. */
+export async function insertNote<T>(
   tx: Tx,
   input: { conversationId: string; branchId: string; authorUserId: string; body: string },
-): Promise<InternalNote> {
+  then: (noteId: string) => Promise<T>,
+): Promise<{ note: InternalNote; result: T }> {
   const id = uuidv7();
   await tx.execute(sql`INSERT INTO internal_notes (id, tenant_id, conversation_id, branch_id,
       author_user_id, body)
     VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${input.conversationId}::uuid,
       ${input.branchId}::uuid, ${input.authorUserId}::uuid, ${input.body})`);
+  const result = await then(id);
   const [row] = await selectNotes(tx, input.authorUserId, sql`n.id = ${id}::uuid`, 1);
-  return row!.note;
+  return { note: row!.note, result };
 }
 
 /** `phone`: the caller's customer.phone.full scope (the service masks bodies unless phoneFull). */
