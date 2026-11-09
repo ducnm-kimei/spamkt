@@ -23,13 +23,15 @@ def _grade(repo, files, delete):
     base = {"apps/api/test/a.test.ts": "it('a', () => {})\n", "README.md": "x\n"}
     for rel, body in base.items():
         os.makedirs(os.path.dirname(os.path.join(repo, rel)) or repo, exist_ok=True)
-        open(os.path.join(repo, rel), "w").write(body)
+        with open(os.path.join(repo, rel), "w") as f:
+            f.write(body)
     sh(repo, "git", "add", ".")
     sh(repo, "git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base")
     sh(repo, "git", "update-ref", "refs/remotes/origin/dev", "HEAD")
     for rel, body in files.items():
         os.makedirs(os.path.dirname(os.path.join(repo, rel)) or repo, exist_ok=True)
-        open(os.path.join(repo, rel), "w").write(body)
+        with open(os.path.join(repo, rel), "w") as f:
+            f.write(body)
     for rel in delete:
         os.remove(os.path.join(repo, rel))
     sh(repo, "git", "add", "-A")
