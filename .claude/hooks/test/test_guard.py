@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
+GUARD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "guard.py")
 
 
 def run(payload, env=None):
