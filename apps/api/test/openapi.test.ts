@@ -242,6 +242,7 @@ describe('OpenAPI generation', () => {
       '/conversations/{id}/messages',
       '/conversations/{id}/notes', // S3-07a
       '/conversations/{id}/notes/{noteId}',
+      '/conversations/{id}/quick-replies', // S3-08c
       '/conversations/{id}/read',
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',

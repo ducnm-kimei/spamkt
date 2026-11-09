@@ -1,10 +1,12 @@
 // S3-08b; US-INB-13; permissions.md §7.1 item 2f, §8: quick reply management (Settings → Quick
-// replies, S3-17c). Create, edit and delete with chat.assign over the branch (whole spa: also
-// tenant.settings). Any miss is the same 404; no-store. The list (chat.send) and composing for one
-// conversation are S3-08c; sending stays POST /conversations/{id}/messages.
+// replies, S3-17c). List with chat.send (S3-08c); create, edit and delete with chat.assign over the
+// branch (whole spa: also tenant.settings). Any miss is the same 404; no-store. Composing for one
+// conversation: conversation-quick-replies.controller.ts; sending stays POST
+// /conversations/{id}/messages.
 import {
   Controller,
   Delete,
+  Get,
   Header,
   HttpCode,
   Inject,
@@ -25,12 +27,17 @@ import {
 } from '@nestjs/swagger';
 import {
   API_ERROR_CODES,
+  type ConversationQuickReply,
+  type ConversationQuickReplyList,
   type CreateQuickReplyBody,
   QUICK_REPLY_BODY_MAX as BODY_MAX,
   QUICK_REPLY_ERROR_CODES,
   QUICK_REPLY_MAX_PER_TENANT as MAX,
   QUICK_REPLY_TITLE_MAX as TITLE_MAX,
+  QUICK_REPLY_VARIABLES,
   type QuickReply,
+  type QuickReplyList,
+  SEND_TEXT_MAX,
   type UpdateQuickReplyBody,
 } from '@spamkt/shared';
 import type { Request } from 'express';
@@ -53,6 +60,33 @@ export class QuickReplyDto implements QuickReply {
   @ApiProperty({ format: 'date-time' }) updatedAt!: string;
   @ApiProperty({ description: 'Display only: the server checks every write.' }) canEdit!: boolean;
 }
+export class QuickReplyListDto implements QuickReplyList {
+  @ApiProperty({ type: [QuickReplyDto], maxItems: MAX }) items!: QuickReplyDto[];
+}
+const TEXT =
+  "What the composer inserts. '' when nothing is to be inserted (blank after filling, or tooLong): never the raw template.";
+const MISSING = 'Variables without data, rendered as nothing (gio_hen until S4).';
+/** S3-08c: one reply rendered for a conversation (conversation-quick-replies.controller.ts). */
+export class ConversationQuickReplyDto implements ConversationQuickReply {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ type: String, format: 'uuid', nullable: true, description: BRANCH })
+  branchId!: string | null;
+  @ApiProperty({ minLength: 1, maxLength: TITLE_MAX }) title!: string;
+  @ApiProperty({ maxLength: SEND_TEXT_MAX, description: TEXT }) text!: string;
+  @ApiProperty({
+    type: 'array',
+    items: { type: 'string', enum: [...QUICK_REPLY_VARIABLES] },
+    uniqueItems: true,
+    description: MISSING,
+  })
+  missing!: ConversationQuickReply['missing'];
+  @ApiProperty({ description: `Filled result over ${SEND_TEXT_MAX} chars: text is ''.` })
+  tooLong!: boolean;
+}
+export class ConversationQuickReplyListDto implements ConversationQuickReplyList {
+  @ApiProperty({ type: [ConversationQuickReplyDto], maxItems: MAX })
+  items!: ConversationQuickReplyDto[];
+}
 export class CreateQuickReplyBodyDto implements CreateQuickReplyBody {
   @ApiProperty({ type: String, format: 'uuid', nullable: true, description: BRANCH })
   branchId!: string | null;
@@ -67,6 +101,9 @@ export class UpdateQuickReplyBodyDto implements UpdateQuickReplyBody {
 
 export const QUICK_REPLY_MODELS = {
   QuickReplyDto,
+  QuickReplyListDto,
+  ConversationQuickReplyDto,
+  ConversationQuickReplyListDto,
   CreateQuickReplyBodyDto,
   UpdateQuickReplyBodyDto,
 };
@@ -84,6 +121,22 @@ const TAKEN = `The title (any case) exists in the same place (${QUICK_REPLY_TITL
 @Controller('quick-replies')
 export class QuickRepliesController {
   constructor(@Inject(QuickRepliesService) private readonly replies: QuickRepliesService) {}
+
+  @Get()
+  @RequirePermission('chat.send')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'listQuickReplies',
+    summary: 'Whole spa first, then by title.',
+    description: `Whole-spa replies and those of the branches of chat.send ∪ chat.assign (at most ${MAX}, no pages).`,
+  })
+  @ApiOkResponse({ type: QuickReplyListDto })
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'Missing chat.send (PERMISSION_DENIED).')
+  async list(@Req() req: Request): Promise<QuickReplyList> {
+    scopeAccessOf(req, 'chat.send');
+    return guarded(this.replies.list(actorOf(req)));
+  }
 
   @Post()
   @HttpCode(201)

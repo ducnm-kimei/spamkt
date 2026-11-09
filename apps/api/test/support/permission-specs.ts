@@ -137,7 +137,10 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // S3-07c: the caller's own notifications (authenticated, no permission of their own).
   'GET /notifications': { kind: 'none' },
   'POST /notifications/read': { kind: 'none', body: () => ({ all: true }) },
+  // S3-08c: quick replies rendered for one conversation (the send scope incl. the queue).
+  'GET /conversations/:id/quick-replies': { kind: 'conversation' },
   // S3-08b: quick replies; created at the caller's first branch (chain-wide: q1), unique title.
+  'GET /quick-replies': { kind: 'none' },
   'POST /quick-replies': {
     kind: 'none',
     body: ({ tenant, actor }) => ({
