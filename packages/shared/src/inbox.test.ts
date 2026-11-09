@@ -10,6 +10,8 @@ import {
   inboxMessageSchema,
   INTERNAL_NOTE_BODY_MAX,
   internalNoteSchema,
+  markNotificationsReadBodySchema,
+  markNotificationsReadResultSchema,
   markReadBodySchema,
   maskPhonesInText,
   MENTION_MAX,
@@ -19,6 +21,10 @@ import {
   NOTE_DELETE_WINDOW_MINUTES,
   notePageQuerySchema,
   notePageSchema,
+  NOTIFICATION_KINDS,
+  notificationItemSchema,
+  notificationListQuerySchema,
+  notificationListSchema,
   sendMessageBodySchema,
 } from './inbox.ts';
 
@@ -323,5 +329,81 @@ describe('mention schemas (S3-07b)', () => {
     expect(mentionableListSchema.safeParse({ items, nextCursor: null }).success).toBe(false);
     const phone = [{ userId: uid(1), name: 'NV', phone: '0901234567' }];
     expect(mentionableListSchema.safeParse({ items: phone }).success).toBe(false);
+  });
+});
+
+describe('notification schemas (S3-07c)', () => {
+  const uid = (n: number) => `01900000-0000-7000-8000-${String(n).padStart(12, '0')}`;
+  const entry = {
+    id,
+    kind: 'mention',
+    createdAt: at,
+    readAt: null,
+    conversation: { id, name: 'Chi Lan' },
+    noteId: id,
+  };
+  it('names the kinds of the notifications table', () => {
+    expect(NOTIFICATION_KINDS).toEqual(['mention', 'assigned', 'queue', 'sla']);
+  });
+  it('the query: limit 1..50, default 20, an optional cursor, nothing else', () => {
+    expect(notificationListQuerySchema.parse({})).toEqual({ limit: 20 });
+    expect(notificationListQuerySchema.parse({ limit: '50', cursor: 'abc' })).toEqual({
+      limit: 50,
+      cursor: 'abc',
+    });
+    for (const limit of ['0', '51', '2.5', '-1', 'x']) {
+      expect(notificationListQuerySchema.safeParse({ limit }).success, limit).toBe(false);
+    }
+    expect(notificationListQuerySchema.safeParse({ unread: 'true' }).success).toBe(false);
+  });
+  it('an item is strict; out of scope it carries no conversation and no note', () => {
+    expect(notificationItemSchema.parse(entry)).toEqual(entry);
+    const hidden = { ...entry, kind: 'assigned', conversation: null, noteId: null };
+    expect(notificationItemSchema.parse(hidden)).toEqual(hidden);
+    expect(notificationItemSchema.safeParse({ ...entry, readAt: at }).success).toBe(true);
+    for (const key of ['customerId', 'title', 'body', 'refId', 'userId']) {
+      expect(notificationItemSchema.safeParse({ ...entry, [key]: 'x' }).success, key).toBe(false);
+    }
+    const leaky = { ...entry, conversation: { id, name: 'x', customerId: id } };
+    expect(notificationItemSchema.safeParse(leaky).success).toBe(false);
+    expect(notificationItemSchema.safeParse({ ...entry, kind: 'message' }).success).toBe(false);
+    const nameless = { ...entry, conversation: { id, name: null } };
+    expect(notificationItemSchema.safeParse(nameless).success).toBe(true);
+  });
+  it('the list: items, nextCursor, unreadCount 0..100', () => {
+    const list = { items: [entry], nextCursor: null, unreadCount: 100 };
+    expect(notificationListSchema.parse(list)).toEqual(list);
+    expect(notificationListSchema.safeParse({ ...list, unreadCount: 101 }).success).toBe(false);
+    expect(notificationListSchema.safeParse({ ...list, total: 3 }).success).toBe(false);
+  });
+  it('mark read: exactly one of { ids: 1..100 } or { all: true }', () => {
+    const ids = Array.from({ length: 100 }, (_, i) => uid(i));
+    expect(markNotificationsReadBodySchema.parse({ ids })).toEqual({ ids });
+    expect(markNotificationsReadBodySchema.parse({ all: true })).toEqual({ all: true });
+    const upper = 'ABCDEF00-0000-7000-8000-00000000000A';
+    expect(markNotificationsReadBodySchema.parse({ ids: [upper] })).toEqual({
+      ids: [upper.toLowerCase()],
+    });
+    const bad: unknown[] = [
+      {},
+      { ids: [] },
+      { ids: [...ids, uid(100)] },
+      { ids: ['x'] },
+      { all: false },
+      { all: 'true' },
+      { ids: [uid(1)], all: true },
+      { all: true, extra: 1 },
+      { ids: [uid(1)], extra: 1 },
+      null,
+    ];
+    for (const body of bad) {
+      expect(markNotificationsReadBodySchema.safeParse(body).success, JSON.stringify(body)).toBe(
+        false,
+      );
+    }
+    expect(markNotificationsReadResultSchema.parse({ unreadCount: 0 })).toEqual({ unreadCount: 0 });
+    expect(markNotificationsReadResultSchema.safeParse({ unreadCount: 0, x: 1 }).success).toBe(
+      false,
+    );
   });
 });

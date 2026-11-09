@@ -20,6 +20,9 @@ import {
   realtimeConversationUpdatedSchema,
   realtimeMessageReceivedSchema,
   realtimeMessageStatusChangedSchema,
+  realtimeNoteCreatedSchema,
+  realtimeNoteDeletedSchema,
+  realtimeNotificationsChangedSchema,
   realtimeResyncSchema,
 } from './realtime.ts';
 import * as barrel from './index.ts';
@@ -65,6 +68,10 @@ const cases: [string, z.ZodType, Record<string, unknown>][] = [
   // S3-06c: only the id, never who was assigned or removed.
   ['conversation.assignees_changed', realtimeConversationAssigneesChangedSchema, conversationOnly],
   ['conversation.access_revoked', realtimeConversationAccessRevokedSchema, conversationOnly],
+  // S3-07c: ids only, never the body, the author or who was mentioned.
+  ['note.created', realtimeNoteCreatedSchema, { conversationId: id, noteId: id }],
+  ['note.deleted', realtimeNoteDeletedSchema, { conversationId: id, noteId: id }],
+  ['notifications.changed', realtimeNotificationsChangedSchema, {}],
 ];
 
 describe('realtime contract', () => {
@@ -80,6 +87,9 @@ describe('realtime contract', () => {
       channelStatusChanged: 'channel.status_changed',
       conversationAssigneesChanged: 'conversation.assignees_changed',
       conversationAccessRevoked: 'conversation.access_revoked',
+      noteCreated: 'note.created',
+      noteDeleted: 'note.deleted',
+      notificationsChanged: 'notifications.changed',
       resync: 'realtime.resync',
     });
     expect(REALTIME_HANDSHAKE_CODES).toEqual([
@@ -100,6 +110,18 @@ describe('realtime contract', () => {
       const missing: Record<string, unknown> = { ...ok };
       delete missing[key];
       expect(schema.safeParse(missing).success, key).toBe(false);
+    }
+  });
+
+  it('note events refuse the outbox-only keys; notifications.changed refuses every key', () => {
+    const note = { conversationId: id, noteId: id };
+    for (const schema of [realtimeNoteCreatedSchema, realtimeNoteDeletedSchema]) {
+      for (const key of ['authorUserId', 'mentionedUserIds', 'body']) {
+        expect(schema.safeParse({ ...note, [key]: [id] }).success, key).toBe(false);
+      }
+    }
+    for (const key of ['userIds', 'unreadCount', 'count', 'id']) {
+      expect(realtimeNotificationsChangedSchema.safeParse({ [key]: 1 }).success, key).toBe(false);
     }
   });
 

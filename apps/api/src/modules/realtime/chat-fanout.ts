@@ -7,6 +7,8 @@
 // S3-06c: customer.assignees_changed fans out per 1-1 conversation of the customer to two
 // audiences, both { conversationId } only: who sees it now (conversation.assignees_changed) and who
 // lost it (conversation.access_revoked, recipients.ts lostConversation).
+// S3-07c: note.created / note.deleted { conversationId, noteId } to who sees the conversation now;
+// notifications.changed {} to exactly the users the event lists (no count, no id: they reload).
 import { LOG } from '@spamkt/logger';
 import {
   REALTIME_EVENTS,
@@ -16,6 +18,9 @@ import {
   realtimeConversationUpdatedSchema as conversationUpdated,
   realtimeMessageReceivedSchema as messageReceived,
   realtimeMessageStatusChangedSchema as messageStatusChanged,
+  realtimeNoteCreatedSchema as noteCreated,
+  realtimeNoteDeletedSchema as noteDeleted,
+  realtimeNotificationsChangedSchema as notificationsChanged,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { z } from 'zod';
@@ -30,6 +35,12 @@ import {
   MESSAGE_STATUS_CHANGED_EVENT,
   messageReceivedEventSchema as receivedData,
   messageStatusChangedEventSchema as statusData,
+  NOTE_CREATED_EVENT,
+  NOTE_DELETED_EVENT,
+  noteCreatedEventSchema as noteCreatedData,
+  noteDeletedEventSchema as noteDeletedData,
+  NOTIFICATIONS_CHANGED_EVENT,
+  notificationsChangedEventSchema as notificationsData,
 } from '../chat/chat-events.js';
 import type { RealtimePayload, RealtimeServer } from './realtime.server.js';
 import {
@@ -144,6 +155,23 @@ function assigneesSubscription(fanOut: FanOut): EventSubscription {
   };
 }
 
+/** notifications.changed: only the listed users, whatever they see; the payload is empty. */
+function notificationsSubscription(fanOut: FanOut): EventSubscription {
+  const handle: EventSubscription['handle'] = async ({ eventId, tenantId, data }) => {
+    const { userIds } = notificationsData.parse(data); // before any read: a bad shape fails
+    const payload = notificationsChanged.parse({});
+    const visible: Visible = async (_tx, userId) => userIds.includes(userId);
+    const event = REALTIME_EVENTS.notificationsChanged;
+    await fanOut(eventId, tenantId, async () => [{ visible, event, payload: () => payload }]);
+  };
+  return {
+    type: NOTIFICATIONS_CHANGED_EVENT,
+    version: CHAT_EVENT_VERSION,
+    schema: notificationsData,
+    handle,
+  };
+}
+
 export function createChatFanout(deps: FanoutDeps): { subscriptions: EventSubscription[] } {
   const fanOut = createFanout(deps);
   const ev = REALTIME_EVENTS;
@@ -176,6 +204,13 @@ export function createChatFanout(deps: FanoutDeps): { subscriptions: EventSubscr
         }),
       ),
       assigneesSubscription(fanOut),
+      subscription(fanOut, NOTE_CREATED_EVENT, noteCreatedData, ev.noteCreated, (d) =>
+        noteCreated.parse({ conversationId: d.conversationId, noteId: d.noteId }),
+      ),
+      subscription(fanOut, NOTE_DELETED_EVENT, noteDeletedData, ev.noteDeleted, (d) =>
+        noteDeleted.parse({ conversationId: d.conversationId, noteId: d.noteId }),
+      ),
+      notificationsSubscription(fanOut),
     ],
   };
 }

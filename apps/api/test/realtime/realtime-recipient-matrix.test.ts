@@ -32,6 +32,8 @@ import {
   CUSTOMER_ASSIGNEES_CHANGED_EVENT,
   MESSAGE_RECEIVED_EVENT,
   MESSAGE_STATUS_CHANGED_EVENT,
+  NOTE_CREATED_EVENT,
+  NOTE_DELETED_EVENT,
 } from '../../src/modules/chat/chat-events.js';
 import { redisOptions } from '../../src/platform/config/config.module.js';
 import { closeDatabase } from '../../src/platform/db/index.js';
@@ -220,6 +222,14 @@ const updatedData = (conversationId: string) => ({
   status: 'open',
   lastMessageAt: instant(),
 });
+// S3-07c: note events reach who reads the conversation, like the message events.
+const noteCreatedData = (conversationId: string) => ({
+  conversationId,
+  noteId: uuidv7(),
+  authorUserId: uuidv7(),
+  mentionedUserIds: [],
+});
+const noteDeletedData = (conversationId: string) => ({ conversationId, noteId: uuidv7() });
 const changedData = (channelAccountId: string) => ({
   channelAccountId,
   state: 'connected',
@@ -231,6 +241,8 @@ const CHAT_EVENTS = [
   [MESSAGE_RECEIVED_EVENT, receivedData],
   [MESSAGE_STATUS_CHANGED_EVENT, statusData],
   [CONVERSATION_UPDATED_EVENT, updatedData],
+  [NOTE_CREATED_EVENT, noteCreatedData],
+  [NOTE_DELETED_EVENT, noteDeletedData],
 ] as const;
 
 /** Publishes like relay.ts: `{eventId, tenantId, type, version, data}` on `t:<tenant>:<type>`. */

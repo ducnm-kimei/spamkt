@@ -35,12 +35,12 @@ export function maskPhonesInText(text: string): string {
     return maskPhone(d.startsWith('0') ? `+84${d.slice(1)}` : `+${d}`);
   });
 }
-const limit = z
+const limitValue = z
   .string()
   .regex(/^[1-9][0-9]{0,8}$/)
   .transform(Number)
-  .pipe(z.number().int().min(1).max(INBOX_PAGE_MAX_LIMIT))
-  .default(INBOX_PAGE_DEFAULT_LIMIT);
+  .pipe(z.number().int().min(1).max(INBOX_PAGE_MAX_LIMIT));
+const limit = limitValue.default(INBOX_PAGE_DEFAULT_LIMIT);
 /** `branchIds` is parsed apart (parseBranchFilter), never through this schema. */
 export const conversationListQuerySchema = z.strictObject({
   cursor: cursorSchema.optional(),
@@ -218,6 +218,35 @@ export const internalNoteSchema = z.strictObject({
 export const notePageSchema = pageOf(internalNoteSchema);
 export const notePageQuerySchema = messagePageQuerySchema;
 
+// S3-07c; US-INB-12; permissions.md §7.1 item 2g; erd.md decision 24: the caller's in-app bell.
+// An item names its conversation only while the caller sees it NOW (else null, with noteId).
+export const NOTIFICATION_KINDS = ['mention', 'assigned', 'queue', 'sla'] as const;
+export const NOTIFICATION_PAGE_DEFAULT_LIMIT = 20;
+export const NOTIFICATION_READ_MAX = 100;
+export const notificationListQuerySchema = z.strictObject({
+  cursor: cursorSchema.optional(),
+  limit: limitValue.default(NOTIFICATION_PAGE_DEFAULT_LIMIT),
+});
+export const notificationItemSchema = z.strictObject({
+  id: z.uuid(),
+  kind: z.enum(NOTIFICATION_KINDS),
+  createdAt: instant,
+  readAt: instant.nullable(),
+  conversation: z.strictObject({ id: z.uuid(), name: name.nullable() }).nullable(),
+  noteId: z.uuid().nullable(),
+});
+export const notificationListSchema = z.strictObject({
+  ...pageOf(notificationItemSchema).shape,
+  unreadCount,
+});
+const lowerUuid = z.uuid().transform((v) => v.toLowerCase());
+/** Exactly one of: up to 100 ids of the caller's rows (others ignored), or every row. */
+export const markNotificationsReadBodySchema = z.union([
+  z.strictObject({ ids: z.array(lowerUuid).min(1).max(NOTIFICATION_READ_MAX) }),
+  z.strictObject({ all: z.literal(true) }),
+]);
+export const markNotificationsReadResultSchema = z.strictObject({ unreadCount });
+
 export type CreateNoteBody = z.input<typeof createNoteBodySchema>;
 export type InternalNote = z.infer<typeof internalNoteSchema>;
 export type NotePage = z.infer<typeof notePageSchema>;
@@ -235,3 +264,8 @@ export type InboxMessage = z.infer<typeof inboxMessageSchema>;
 export type MessagePage = z.infer<typeof messagePageSchema>;
 export type MarkReadResult = z.infer<typeof markReadResultSchema>;
 export type ConversationDoneResult = z.infer<typeof conversationDoneResultSchema>;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+export type NotificationItem = z.infer<typeof notificationItemSchema>;
+export type NotificationList = z.infer<typeof notificationListSchema>;
+export type MarkNotificationsReadBody = z.input<typeof markNotificationsReadBodySchema>;
+export type MarkNotificationsReadResult = z.infer<typeof markNotificationsReadResultSchema>;

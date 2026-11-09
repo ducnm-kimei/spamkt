@@ -14,6 +14,8 @@ import {
   realtimeConversationUpdatedSchema,
   realtimeMessageReceivedSchema,
   realtimeMessageStatusChangedSchema,
+  realtimeNoteCreatedSchema,
+  realtimeNoteDeletedSchema,
   roleSchema,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
@@ -35,6 +37,9 @@ import {
   MESSAGE_STATUS_CHANGED_EVENT,
   messageReceivedEventSchema,
   messageStatusChangedEventSchema,
+  NOTE_CREATED_EVENT,
+  NOTE_DELETED_EVENT,
+  NOTIFICATIONS_CHANGED_EVENT,
 } from '../../src/modules/chat/chat-events.js';
 import { PermissionsService } from '../../src/modules/rbac/permissions.service.js';
 import { RealtimeLifecycle } from '../../src/modules/realtime/realtime.module.js';
@@ -682,6 +687,139 @@ describe('customer.assignees_changed', () => {
     for (const secret of [NAME, PHONE, TEXT, q.customerId!, saleB1.userId]) {
       expect(raw).not.toContain(secret);
     }
+  });
+});
+
+// S3-07c: note.created / note.deleted to who sees the conversation NOW, { conversationId, noteId }
+// only; notifications.changed { } to exactly the listed users, whatever they see.
+describe('notes and notifications', () => {
+  const CREATED = REALTIME_EVENTS.noteCreated;
+  const DELETED = REALTIME_EVENTS.noteDeleted;
+  const BELL = REALTIME_EVENTS.notificationsChanged;
+  let saleB1: SignedIn; // Sale of q1, assigned (sale) to the thread
+  let saleB2: SignedIn; // another Sale of q1 (chat.queue q1)
+  let manager: SignedIn; // Manager of q1
+  let techC: SignedIn; // Technician of q3
+  beforeAll(async () => {
+    const actor = (key: string) => world.actors.find((x) => x.key === key)!.userId;
+    saleB1 = await staff(a, 'sale', 'q1');
+    saleB2 = await staff(a, 'sale', 'q1');
+    manager = await openSession(a.tenantId, actor('manager'));
+    techC = await openSession(a.tenantId, await addStaff(a, [{ loc: 'q3', role: 'technician' }]));
+  });
+  const noteData = (conversationId: string, noteId = uuidv7()) => ({
+    conversationId,
+    noteId,
+    authorUserId: saleB1.userId,
+    mentionedUserIds: [manager.userId],
+  });
+  async function sockets() {
+    return {
+      b1: await connect(one, a, saleB1),
+      b2: await connect(two, a, saleB2),
+      mgr: await connect(one, a, manager),
+      tech: await connect(two, a, techC),
+      other: sentinels[1]!.conn, // owner of tenant B
+    };
+  }
+  const notes = (conn: Conn, id: string) =>
+    `${copies(conn, CREATED, id).length}/${copies(conn, DELETED, id).length}`;
+  const bells = (conn: Conn) => conn.got.filter((g) => g.event === BELL);
+
+  it('an assigned thread: its Sale and the manager get both, the queue and others nothing', async () => {
+    const q = await conversation(a, a.q1, accA1, { name: NAME, phone: PHONE, text: TEXT });
+    await asOwnerTenant(a.tenantId, (client) =>
+      client.query(
+        "INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES ($1, $2, $3, 'sale')",
+        [a.tenantId, q.customerId, saleB1.userId],
+      ),
+    );
+    const s = await sockets();
+    reset();
+    const data = noteData(q.id);
+    await publish(a.tenantId, NOTE_CREATED_EVENT, data);
+    await publish(a.tenantId, NOTE_DELETED_EVENT, { conversationId: q.id, noteId: data.noteId });
+    // The same conversation id on tenant B's channel reaches nobody (RLS of the channel's tenant).
+    await publish(b.tenantId, NOTE_CREATED_EVENT, noteData(q.id));
+    await settle();
+    expect({
+      b1: notes(s.b1, q.id),
+      mgr: notes(s.mgr, q.id),
+      b2: notes(s.b2, q.id),
+      tech: notes(s.tech, q.id),
+      other: notes(s.other, q.id),
+      ownerA: notes(sentinels[0]!.conn, q.id),
+    }).toEqual({ b1: '1/1', mgr: '1/1', b2: '0/0', tech: '0/0', other: '0/0', ownerA: '1/1' });
+    for (const [who, conn] of [
+      [saleB1, s.b1],
+      [saleB2, s.b2],
+      [manager, s.mgr],
+      [techC, s.tech],
+    ] as const) {
+      expect(copies(conn, CREATED, q.id).length).toBe((await visibleByApi(a, who, q.id)) ? 1 : 0);
+    }
+    const [created] = copies(s.mgr, CREATED, q.id);
+    const [deleted] = copies(s.mgr, DELETED, q.id);
+    expect(created!.payload).toEqual({ conversationId: q.id, noteId: data.noteId });
+    expect(deleted!.payload).toEqual({ conversationId: q.id, noteId: data.noteId });
+    expect(realtimeNoteCreatedSchema.parse(created!.payload)).toEqual(created!.payload);
+    expect(realtimeNoteDeletedSchema.parse(deleted!.payload)).toEqual(deleted!.payload);
+    const raw = JSON.stringify([...s.b1.got, ...s.mgr.got]);
+    for (const secret of [NAME, PHONE, TEXT, q.customerId!, saleB1.userId, manager.userId]) {
+      expect(raw).not.toContain(secret);
+    }
+  });
+
+  it('a queue thread: every Sale of the queue gets the note events', async () => {
+    const q = await conversation(a, a.q1, accA1);
+    const s = await sockets();
+    reset();
+    await publish(a.tenantId, NOTE_CREATED_EVENT, noteData(q.id));
+    await settle();
+    expect({
+      b1: notes(s.b1, q.id),
+      b2: notes(s.b2, q.id),
+      mgr: notes(s.mgr, q.id),
+      tech: notes(s.tech, q.id),
+    }).toEqual({ b1: '1/0', b2: '1/0', mgr: '1/0', tech: '0/0' });
+  });
+
+  it('notifications.changed: {} to exactly the listed users; a repeated eventId once', async () => {
+    const s = await sockets();
+    reset();
+    const eventId = uuidv7();
+    const data = { userIds: [saleB1.userId] };
+    await publish(a.tenantId, NOTIFICATIONS_CHANGED_EVENT, data, { eventId });
+    await publish(a.tenantId, NOTIFICATIONS_CHANGED_EVENT, data, { eventId });
+    // A listed user of tenant A on tenant B's channel: B has no such socket user.
+    await publish(b.tenantId, NOTIFICATIONS_CHANGED_EVENT, { userIds: [manager.userId] });
+    await settle();
+    expect(bells(s.b1)).toEqual([{ event: BELL, payload: {} }]);
+    for (const conn of [s.b2, s.mgr, s.tech, s.other, sentinels[0]!.conn]) {
+      expect(bells(conn)).toEqual([]);
+    }
+    reset();
+    await publish(a.tenantId, NOTIFICATIONS_CHANGED_EVENT, {
+      userIds: [manager.userId, techC.userId],
+    });
+    await settle();
+    expect([s.b1, s.b2, s.mgr, s.tech].map((c) => bells(c).length)).toEqual([0, 0, 1, 1]);
+  });
+
+  it('a repeated note eventId is delivered once; a malformed note event reaches nobody', async () => {
+    const q = await conversation(a, a.q1, accA1);
+    const s = await sockets();
+    reset();
+    const eventId = uuidv7();
+    const data = noteData(q.id);
+    await publish(a.tenantId, NOTE_CREATED_EVENT, data, { eventId });
+    await publish(a.tenantId, NOTE_CREATED_EVENT, data, { eventId });
+    await publish(a.tenantId, NOTE_CREATED_EVENT, { ...noteData(q.id), body: 'Ghi chu' });
+    await publish(a.tenantId, NOTIFICATIONS_CHANGED_EVENT, { userIds: [saleB1.userId], n: 1 });
+    await settle();
+    expect(notes(s.mgr, q.id)).toBe('1/0');
+    expect(copies(s.mgr, CREATED, q.id)[0]!.payload.noteId).toBe(data.noteId);
+    expect(bells(s.b1)).toEqual([]);
   });
 });
 

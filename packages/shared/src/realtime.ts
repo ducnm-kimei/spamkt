@@ -22,6 +22,9 @@ export const REALTIME_EVENTS = {
   channelStatusChanged: 'channel.status_changed',
   conversationAssigneesChanged: 'conversation.assignees_changed',
   conversationAccessRevoked: 'conversation.access_revoked',
+  noteCreated: 'note.created',
+  noteDeleted: 'note.deleted',
+  notificationsChanged: 'notifications.changed',
   resync: 'realtime.resync',
 } as const;
 export type RealtimeEventName = (typeof REALTIME_EVENTS)[keyof typeof REALTIME_EVENTS];
@@ -59,6 +62,19 @@ export const realtimeConversationAssigneesChangedSchema = z.strictObject({
 /** S3-06c: to who no longer sees the conversation but did before the assignee change (a removed
  * assignee, or a Sale of the queue it left): drop it. Never who was assigned or by whom. */
 export const realtimeConversationAccessRevokedSchema = z.strictObject({ conversationId: z.uuid() });
+/** S3-07c: a note was written / deleted; to who sees the conversation now (reload its notes).
+ * Never the body, the author or who was mentioned. */
+export const realtimeNoteCreatedSchema = z.strictObject({
+  conversationId: z.uuid(),
+  noteId: z.uuid(),
+});
+export const realtimeNoteDeletedSchema = z.strictObject({
+  conversationId: z.uuid(),
+  noteId: z.uuid(),
+});
+/** S3-07c: the recipient's own notifications changed (reload GET /notifications); only to the
+ * users concerned, no count, no id. */
+export const realtimeNotificationsChangedSchema = z.strictObject({});
 /** To users with channel.view on the account (GET /channel-accounts/health): its item's fields. */
 export const realtimeChannelHealthChangedSchema = z.strictObject({
   channelAccountId: z.uuid(),
@@ -92,5 +108,8 @@ export interface RealtimeServerEvents {
   'channel.status_changed': z.infer<typeof realtimeChannelStatusChangedSchema>;
   'conversation.assignees_changed': z.infer<typeof realtimeConversationAssigneesChangedSchema>;
   'conversation.access_revoked': z.infer<typeof realtimeConversationAccessRevokedSchema>;
+  'note.created': z.infer<typeof realtimeNoteCreatedSchema>;
+  'note.deleted': z.infer<typeof realtimeNoteDeletedSchema>;
+  'notifications.changed': z.infer<typeof realtimeNotificationsChangedSchema>;
   'realtime.resync': z.infer<typeof realtimeResyncSchema>;
 }
