@@ -77,6 +77,7 @@ describe('audit action catalogue', () => {
       'customer.clinical_viewed',
       'customer.exported',
       'customer.phone_viewed',
+      'internal_note.deleted',
       'role.created',
       'role.deleted',
       'role.updated',
@@ -769,5 +770,32 @@ describe('customer assignee audit actions (S3-06a)', () => {
       rejection({ action, actor, objectId: uuidv7(), after: fields() });
       rejection({ action, actor: user(), after: fields() });
     }
+  });
+});
+
+describe('internal note audit action (S3-07a)', () => {
+  const action = 'internal_note.deleted';
+  it('keeps conversationId on the note, never the body', () => {
+    const actor = user();
+    const noteId = uuidv7();
+    const conversationId = uuidv7();
+    expect(AUDIT_ACTIONS[action].objectType).toBe('internal_note');
+    expect(
+      sanitizeAuditEntry({ action, actor, objectId: noteId, before: { conversationId } }),
+    ).toMatchObject({ action, objectType: 'internal_note', actor, objectId: noteId });
+  });
+  it.each([
+    ['the body', { body: SENTINELS.message }],
+    ['a phone', { phone: SENTINELS.phone }],
+    ['an author name', { authorName: 'Nguyen Thi A' }],
+    ['a branch', { branchId: uuidv7() }],
+    ['non-uuid conversation', { conversationId: 'thr-1' }],
+  ])('rejects %s', (_name, extra) => {
+    rejection({ action, actor: user(), objectId: uuidv7(), before: { ...extra } });
+  });
+  it('rejects a system actor and a missing note id', () => {
+    const before = { conversationId: uuidv7() };
+    rejection({ action, actor: { kind: 'system' }, objectId: uuidv7(), before });
+    rejection({ action, actor: user(), before });
   });
 });

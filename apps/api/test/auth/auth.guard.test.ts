@@ -612,6 +612,9 @@ describe('route access metadata', () => {
           'POST /conversations/:id/assignees': 'permission:chat.assign',
           'DELETE /conversations/:id/assignees/:userId': 'permission:chat.assign',
           'POST /conversations/:id/assignees/:userId/transfer': 'permission:chat.assign',
+          'GET /conversations/:id/notes': 'permission:chat.view', // S3-07a
+          'POST /conversations/:id/notes': 'permission:chat.send',
+          'DELETE /conversations/:id/notes/:noteId': 'permission:chat.send',
           'POST /channel-accounts': 'permission:channel.connect',
           'GET /channel-accounts/:id/qr': 'permission:channel.connect',
           'POST /channel-accounts/:id/rescan': 'permission:channel.connect',

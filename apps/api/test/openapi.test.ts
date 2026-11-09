@@ -107,6 +107,7 @@ import { CHANNEL_ACCOUNT_MODELS } from '../src/modules/channel/channel-account.c
 import { CHANNEL_HEALTH_MODELS } from '../src/modules/channel/channel-health.controller.js';
 import { INBOX_MODELS } from '../src/modules/chat/inbox.dto.js';
 import { ASSIGNEE_MODELS } from '../src/modules/chat/assignees/assignees.controller.js';
+import { NOTE_MODELS } from '../src/modules/chat/notes/notes.controller.js';
 import { OUTBOUND_MODELS } from '../src/modules/chat/send/outbound.controller.js';
 import { BRANCH_MODELS } from '../src/modules/branch/branch.controller.js';
 import { AUDIT_LOG_MODELS } from '../src/modules/audit/audit-log.dto.js';
@@ -236,6 +237,8 @@ describe('OpenAPI generation', () => {
       '/conversations/{id}/assignees/{userId}/transfer',
       '/conversations/{id}/done', // S2-13c
       '/conversations/{id}/messages',
+      '/conversations/{id}/notes', // S3-07a
+      '/conversations/{id}/notes/{noteId}',
       '/conversations/{id}/read',
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
@@ -687,6 +690,7 @@ describe('pagination schemas', () => {
         ...Object.keys(INBOX_MODELS),
         ...Object.keys(OUTBOUND_MODELS),
         ...Object.keys(ASSIGNEE_MODELS),
+        ...Object.keys(NOTE_MODELS),
         ...Object.keys(ROLE_MODELS),
         ...Object.keys(STAFF_MODELS),
         ...Object.keys(AUDIT_LOG_MODELS),
