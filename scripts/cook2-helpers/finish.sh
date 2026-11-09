@@ -28,7 +28,7 @@ GATE=${COOK2_GATE:-}
 [ -n "$GATE" ] || cook2_die "COOK2_GATE required: \"--auto R1\", \"--auto R2\" or --owner"
 REVIEWED=${COOK2_REVIEWED:-}
 [[ "$REVIEWED" =~ ^[0-9a-f]{7,40}$ ]] || cook2_die "COOK2_REVIEWED required: the PR head SHA the review ran on"
-case "$GATE" in "--auto R0"|"--auto R1"|"--auto R2"|--owner) ;; *) cook2_die "bad COOK2_GATE '$GATE'" ;; esac
+case "$GATE" in "--auto R0"|"--auto R1"|"--auto R2"|"--auto R3"|--owner) ;; *) cook2_die "bad COOK2_GATE '$GATE'" ;; esac
 W=$(cook2_dir "$TASK")
 mkdir -p "$W"
 gh pr view "$PR" --json labels --jq '.labels[].name' | grep -qx cook2-trial || cook2_die "PR #$PR has no cook2-trial label"

@@ -4,6 +4,7 @@
 # scripts/cook2-helpers/finish.sh are the gated ways to merge.
 #
 #   scripts/merge-pr.sh <PR> --auto R0|R1|R2 [--reviewed <sha>]
+#   scripts/merge-pr.sh <PR> --auto R3 --reviewed <sha>   # P5: needs the [security-review <sha7>] comment
 #   scripts/merge-pr.sh <PR> --owner [--reviewed <sha>]   # only after the owner approved this PR in the session
 #
 # Steps, each must pass: local CI green on the PR head (runs scripts/cook-local-ci.sh when no result exists,
@@ -27,5 +28,9 @@ printf '%s\n' "$check" | tail -12
 if [ "$rc" -ne 0 ] || ! printf '%s\n' "$check" | grep -qE "^OK #$PR "; then
   echo "merge-pr: merge check did not print OK, not merging" >&2; exit 1
 fi
-gh pr merge "$PR" --squash --delete-branch || { echo "merge-pr: gh pr merge failed" >&2; exit 1; }
+# gh also tries to switch the local checkout off the deleted branch, which fails when this worktree is on the
+# PR branch and dev is checked out elsewhere: the PR state on GitHub is what counts.
+gh pr merge "$PR" --squash --delete-branch \
+  || [ "$(gh pr view "$PR" --json state --jq .state 2>/dev/null)" = MERGED ] \
+  || { echo "merge-pr: gh pr merge failed" >&2; exit 1; }
 gh pr view "$PR" --json state,mergeCommit --jq '"PR #'"$PR"' \(.state) \(.mergeCommit.oid[0:7])"'
