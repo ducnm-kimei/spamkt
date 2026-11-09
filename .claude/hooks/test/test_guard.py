@@ -31,6 +31,8 @@ def git(cwd, *args):
 class MergeRule(unittest.TestCase):
     def test_blocks_raw_merge(self):
         for cmd in ("gh pr merge 12 --squash", "cd x && gh pr merge 12", "FOO=1 gh pr merge 3",
+                    "gh -R o/r pr merge 1", "gh pr -R o/r merge 1", "bash -c 'gh pr merge 1'", "sh -c \"gh pr merge 2\"",
+                    "eval gh pr merge 3",
                     "echo hi\ngh pr merge 4", "command gh pr merge 5", "/opt/homebrew/bin/gh pr merge 6",
                     "gh api -X PUT repos/o/r/pulls/7/merge",
                     "gh api graphql -f query='mutation{mergePullRequest(input:{})}'"):
@@ -64,6 +66,22 @@ class PushRule(unittest.TestCase):
             self.assertEqual(bash(cmd)[0], 0, cmd)
 
 
+class PushOnProtectedBranch(unittest.TestCase):
+    def setUp(self):
+        self.repo = tempfile.mkdtemp()
+        git(self.repo, "init", "-q", "-b", "dev")
+        git(self.repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
+
+    def test_bare_push_on_dev_blocked(self):
+        for cmd in ("git push", "git push origin", "git push origin HEAD", "git push -u origin HEAD"):
+            self.assertEqual(bash(cmd, self.repo)[0], 2, cmd)
+
+    def test_feature_branch_allowed(self):
+        git(self.repo, "switch", "-q", "-c", "s3/x")
+        for cmd in ("git push", "git push -u origin HEAD", "git push origin s3/x"):
+            self.assertEqual(bash(cmd, self.repo)[0], 0, cmd)
+
+
 class VolumesRule(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
@@ -71,6 +89,10 @@ class VolumesRule(unittest.TestCase):
         self.wt = os.path.join(self.root, "spamkt-cook2-s3")
         os.makedirs(self.main)
         os.makedirs(self.wt)
+        self.bare = os.path.join(self.root, "harness-p5b")  # worktree without .env, compose.yaml says name: spamkt
+        os.makedirs(self.bare)
+        with open(os.path.join(self.bare, "compose.yaml"), "w") as f:
+            f.write("# dev stack\nname: spamkt\n\nservices: {}\n")
         with open(os.path.join(self.wt, ".env"), "w") as f:
             f.write("FOO=1\nCOMPOSE_PROJECT_NAME=spa-cook2-s3\n")
 
@@ -79,7 +101,9 @@ class VolumesRule(unittest.TestCase):
                          ("COMPOSE_PROJECT_NAME=spamkt docker compose down -v", self.wt),
                          ("cd %s && docker compose down -v" % self.main, self.wt),
                          ("docker volume rm spamkt_pgdata", self.wt), ("docker volume prune -f", self.wt),
-                         ("make zalo-reset", self.main)):
+                         ("make zalo-reset", self.main), ("make clean", self.main),
+                         ("docker compose down -v", self.bare), ("make zalo-reset", self.bare),
+                         ("docker compose down -v", os.path.join(self.bare, "apps"))):
             rc, err = bash(cmd, cwd)
             self.assertEqual(rc, 2, cmd)
             self.assertIn("guard[volumes]", err)
@@ -90,6 +114,12 @@ class VolumesRule(unittest.TestCase):
                          ("make zalo-reset", self.wt), ("docker volume rm spa-cook2-s3_pgdata", self.main),
                          ("make down", self.main)):
             self.assertEqual(bash(cmd, cwd)[0], 0, cmd)
+
+    def test_compose_file_without_name_uses_its_folder(self):
+        with open(os.path.join(self.wt, "compose.yaml"), "w") as f:
+            f.write("services: {}\n")
+        os.remove(os.path.join(self.wt, ".env"))
+        self.assertEqual(bash("docker compose down -v", self.wt)[0], 0)
 
     def test_env_var_project(self):
         self.assertEqual(bash("docker compose down -v", self.main, {"COMPOSE_PROJECT_NAME": "spa-x"})[0], 0)

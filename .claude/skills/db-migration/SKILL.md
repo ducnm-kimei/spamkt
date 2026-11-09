@@ -44,3 +44,10 @@ Schema khác `docs/plan/erd.md` thì cập nhật ngay: bảng/cột chính, qua
 ## Dấu hiệu dừng
 
 "Chạy riêng migration này thấy được"; dùng giá trị enum vừa thêm; `CONCURRENTLY`; sửa migration đã merge; `UPDATE` cả bảng lớn trong migration; quên cập nhật `erd.md`; tạo bảng nghiệp vụ mà chưa mở skill `tenant-data`.
+
+## Gotchas (lỗi nghiêm trọng review đã bắt, thêm khi gặp lần 2)
+
+- **CHECK độ dài không được chặt hơn nguồn dữ liệu**: tên Zalo tới 2000 ký tự mà CHECK 200 thì tin vào bị từ chối, mất tin (#385). Đối chiếu giới hạn của Zalo/đầu vào trước khi đặt CHECK.
+- **Bảng phân vùng (`messages`, `message_keys`)**: dòng tham chiếu được ghi **trước** dòng đích trong cùng transaction (`message_keys` trước `messages`, `erd.md` mục chống trùng) thì FK phải `DEFERRABLE INITIALLY DEFERRED`; tạo cả phân vùng tháng trước (tin lấy bù); phủ FK cho **mọi** cột tham chiếu, kể cả cột ít dùng như `merged_into_id` (#391, cần 3 vòng mới đủ).
+- Index phục vụ sắp xếp phải khớp chiều và `NULLS LAST` của truy vấn thật (#385).
+- Migration đổi vận hành (systemd, Makefile) cũng phải chạy thật một lần (`make audit-partitions`), không chỉ test SQL (#389).

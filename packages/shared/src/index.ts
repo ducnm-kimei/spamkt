@@ -45,6 +45,7 @@ export * from './channel-accounts.ts';
 export * from './channel-health.ts';
 export * from './platform-channel-health.ts';
 export * from './inbox.ts';
+export * from './quick-replies.ts';
 export * from './chat-assignees.ts';
 export * from './realtime.ts';
 export * from './media-fetch.ts';

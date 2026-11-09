@@ -78,6 +78,7 @@ describe('audit action catalogue', () => {
       'customer.exported',
       'customer.phone_viewed',
       'internal_note.deleted',
+      'quick_reply.changed',
       'role.created',
       'role.deleted',
       'role.updated',
@@ -797,5 +798,38 @@ describe('internal note audit action (S3-07a)', () => {
     const before = { conversationId: uuidv7() };
     rejection({ action, actor: { kind: 'system' }, objectId: uuidv7(), before });
     rejection({ action, actor: user(), before });
+  });
+});
+
+describe('quick reply audit action (S3-08b)', () => {
+  const action = 'quick_reply.changed';
+  it.each([
+    [{ action: 'created' as const, branchId: uuidv7() }],
+    [{ action: 'updated' as const, branchId: uuidv7() }],
+    [{ action: 'deleted' as const, branchId: null }],
+  ])('keeps %j on the reply, never its title or body', (fields) => {
+    const actor = user();
+    const replyId = uuidv7();
+    expect(AUDIT_ACTIONS[action].objectType).toBe('quick_reply');
+    expect(sanitizeAuditEntry({ action, actor, objectId: replyId, after: fields })).toMatchObject({
+      action,
+      objectType: 'quick_reply',
+      actor,
+      objectId: replyId,
+    });
+  });
+  it.each([
+    ['the title', { title: 'Chao chi' }],
+    ['the body', { body: SENTINELS.message }],
+    ['an unknown action', { action: 'renamed' }],
+    ['a non-uuid branch', { branchId: 'q1' }],
+  ])('rejects %s', (_name, extra) => {
+    const after = { action: 'created', branchId: null, ...extra };
+    rejection({ action, actor: user(), objectId: uuidv7(), after });
+  });
+  it('rejects a system actor and a missing reply id', () => {
+    const after = { action: 'deleted', branchId: null };
+    rejection({ action, actor: { kind: 'system' }, objectId: uuidv7(), after });
+    rejection({ action, actor: user(), after });
   });
 });

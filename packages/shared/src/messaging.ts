@@ -262,16 +262,19 @@ export const inboundEventSchema = z.discriminatedUnion('type', [
 ]);
 export type InboundEvent = z.infer<typeof inboundEventSchema>;
 
+/** Longest outgoing text, in Unicode code points (not UTF-16 units). */
+export const SEND_TEXT_MAX = 4000;
+
 // Outgoing commands stay strict: an unknown key there is a caller bug, not provider drift.
 export const sendContentSchema = z.discriminatedUnion('type', [
   // Sent exactly as written (leading indentation and newlines kept); only blank text is refused.
   z.strictObject({
     type: z.literal('text'),
-    // Not blank, at most 4000 code points (counted like inbound `cut`, not UTF-16 units); no NUL
-    // (PostgreSQL text cannot store it) and no lone surrogate (not valid UTF-8).
+    // Not blank, at most SEND_TEXT_MAX code points (counted like inbound `cut`, not UTF-16 units);
+    // no NUL (PostgreSQL text cannot store it) and no lone surrogate (not valid UTF-8).
     text: z
       .string()
-      .refine((t) => nonBlank(t) && [...t].length <= 4000, 'blank or too long')
+      .refine((t) => nonBlank(t) && [...t].length <= SEND_TEXT_MAX, 'blank or too long')
       .refine((t) => !t.includes('\u0000') && isWellFormedText(t), 'NUL or lone surrogate'),
   }),
 ]);
