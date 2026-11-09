@@ -100,6 +100,8 @@ BEGIN
 		'refresh_tokens_tenant_id_token_hash_key UNIQUE (tenant_id, token_hash);'
 		'user_sessions_pkey PRIMARY KEY (id);'
 		'user_sessions_tenant_id_id_key UNIQUE (tenant_id, id);'
+		-- S3-05a, migration 0048: target of the push_subscriptions (session, user) FK.
+		'user_sessions_tenant_id_id_user_id_key UNIQUE (tenant_id, id, user_id);'
 		'user_sessions_user_fk FOREIGN KEY (tenant_id, user_id) REFERENCES users(tenant_id, id)' THEN
 		RAISE EXCEPTION 'user_sessions / refresh_tokens: keys are %', got;
 	END IF;
