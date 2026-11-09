@@ -23,7 +23,7 @@ export TEST_DB
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
-.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-db test-sql test-migrate-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test web-build build-images ui-shots smoke-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-db test-sql test-migrate-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -193,8 +193,11 @@ test-db: ## Create (once) and migrate the test database TEST_DB (part of make te
 	  -c "ALTER DATABASE \"$(TEST_DB)\" SET app.environment = 'test'"
 	$(RUN_MIGRATOR_TEST) 'set -e; npm run db:migrate -w @spamkt/api; $(call AUDIT_MAINTENANCE,false)'
 
-lint: ## ESLint + Prettier check (workspace typecheck joins with the first workspace)
+lint: hooks-test ## ESLint + Prettier check (workspace typecheck joins with the first workspace), after the hook tests
 	$(TOOLS) npm run lint
+
+hooks-test: ## Tests of the Claude Code guard hook (.claude/hooks/guard.py), host python3, no Docker
+	python3 -m unittest discover -s .claude/hooks -p 'test_*.py'
 
 fmt: ## Prettier on maintained code and config
 	$(TOOLS) npm run fmt

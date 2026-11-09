@@ -1,0 +1,146 @@
+"""Tests for guard.py: one blocked and one allowed case per rule. Run: make hooks-test (host python3)."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
+
+
+def run(payload, env=None):
+    e = {k: v for k, v in os.environ.items() if k not in ("COMPOSE_PROJECT_NAME", "COOK2_SESSION")}
+    e.update(env or {})
+    p = subprocess.run([sys.executable, GUARD], input=json.dumps(payload), capture_output=True, text=True, env=e)
+    return p.returncode, p.stderr
+
+
+def bash(cmd, cwd="/tmp", env=None):
+    return run({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd}, env)
+
+
+def edit(path, env=None):
+    return run({"tool_name": "Edit", "tool_input": {"file_path": path, "old_string": "a", "new_string": "b"}}, env)
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True)
+
+
+class MergeRule(unittest.TestCase):
+    def test_blocks_raw_merge(self):
+        for cmd in ("gh pr merge 12 --squash", "cd x && gh pr merge 12", "FOO=1 gh pr merge 3",
+                    "echo hi\ngh pr merge 4", "command gh pr merge 5", "/opt/homebrew/bin/gh pr merge 6",
+                    "gh api -X PUT repos/o/r/pulls/7/merge",
+                    "gh api graphql -f query='mutation{mergePullRequest(input:{})}'"):
+            rc, err = bash(cmd)
+            self.assertEqual(rc, 2, cmd)
+            self.assertIn("guard[merge]", err)
+
+    def test_allows_gated_scripts_and_mentions(self):
+        for cmd in ("scripts/cook2-helpers/finish.sh S3-01 a 12 'review'", "scripts/merge-pr.sh 12 --auto R1",
+                    "grep -n 'gh pr merge' scripts/cook2-helpers/finish.sh", "gh pr view 12 --json state",
+                    "gh pr list --state merged", "echo \"gh pr merge 1\""):
+            self.assertEqual(bash(cmd)[0], 0, cmd)
+
+    def test_unparseable_still_checked(self):
+        self.assertEqual(bash("gh pr merge 1 'unbalanced")[0], 2)
+
+
+class PushRule(unittest.TestCase):
+    def test_blocks(self):
+        for cmd in ("git push --force origin s3/x", "git push -f", "git push -uf origin x", "git push --force-with-lease",
+                    "git push origin +s3/x", "git push origin main", "git push origin HEAD:main",
+                    "git push origin HEAD:refs/heads/dev", "git push origin :s3/x", "git push --delete origin s3/x",
+                    "git -C /repo push origin dev"):
+            rc, err = bash(cmd)
+            self.assertEqual(rc, 2, cmd)
+            self.assertIn("guard[push]", err)
+
+    def test_allows(self):
+        for cmd in ("git push -u origin s3/S3-07b-mentions", "git push -q -u origin harness/p1", "git push",
+                    "git status && git log -1", "git pull --ff-only origin dev"):
+            self.assertEqual(bash(cmd)[0], 0, cmd)
+
+
+class VolumesRule(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.main = os.path.join(self.root, "spamkt")
+        self.wt = os.path.join(self.root, "spamkt-cook2-s3")
+        os.makedirs(self.main)
+        os.makedirs(self.wt)
+        with open(os.path.join(self.wt, ".env"), "w") as f:
+            f.write("FOO=1\nCOMPOSE_PROJECT_NAME=spa-cook2-s3\n")
+
+    def test_blocks_shared_project(self):
+        for cmd, cwd in (("docker compose down -v", self.main), ("docker compose -p spamkt down --volumes", self.wt),
+                         ("COMPOSE_PROJECT_NAME=spamkt docker compose down -v", self.wt),
+                         ("cd %s && docker compose down -v" % self.main, self.wt),
+                         ("docker volume rm spamkt_pgdata", self.wt), ("docker volume prune -f", self.wt),
+                         ("make zalo-reset", self.main)):
+            rc, err = bash(cmd, cwd)
+            self.assertEqual(rc, 2, cmd)
+            self.assertIn("guard[volumes]", err)
+
+    def test_allows_own_project(self):
+        for cmd, cwd in (("docker compose down -v", self.wt), ("docker compose down", self.main),
+                         ("docker compose -p spa-localci-abc down -v --remove-orphans", self.main),
+                         ("make zalo-reset", self.wt), ("docker volume rm spa-cook2-s3_pgdata", self.main),
+                         ("make down", self.main)):
+            self.assertEqual(bash(cmd, cwd)[0], 0, cmd)
+
+    def test_env_var_project(self):
+        self.assertEqual(bash("docker compose down -v", self.main, {"COMPOSE_PROJECT_NAME": "spa-x"})[0], 0)
+
+
+class FileRules(unittest.TestCase):
+    def setUp(self):
+        base = tempfile.mkdtemp()
+        self.repo = os.path.join(base, "spamkt")
+        self.cook2 = os.path.join(base, "spamkt-cook2-s3")
+        os.makedirs(os.path.join(self.repo, "apps/api/db/migrations"))
+        os.makedirs(os.path.join(self.repo, "docs/brief"))
+        os.makedirs(os.path.join(self.repo, "scripts"))
+        for rel in ("apps/api/db/migrations/0001_old.sql", "docs/brief/brief.md", "scripts/cook-merge-check.sh"):
+            with open(os.path.join(self.repo, rel), "w") as f:
+                f.write("x\n")
+        git(self.repo, "init", "-q")
+        git(self.repo, "-c", "user.email=t@t", "-c", "user.name=t", "add", ".")
+        git(self.repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+        git(self.repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+        git(self.repo, "worktree", "add", "-q", "--detach", self.cook2)
+
+    def p(self, rel, root=None):
+        return os.path.join(root or self.repo, rel)
+
+    def test_brief_read_only(self):
+        rc, err = edit(self.p("docs/brief/brief.md"))
+        self.assertEqual(rc, 2)
+        self.assertIn("guard[brief]", err)
+        self.assertEqual(edit(self.p("docs/plan/notes.md"))[0], 0)
+
+    def test_merged_migration(self):
+        rc, err = edit(self.p("apps/api/db/migrations/0001_old.sql"))
+        self.assertEqual(rc, 2)
+        self.assertIn("guard[migration]", err)
+        self.assertEqual(edit(self.p("apps/api/db/migrations/0002_new.sql"))[0], 0)
+        self.assertEqual(edit(self.p("apps/api/db/migrations/meta/_journal.json"))[0], 0)
+
+    def test_gate_files_only_in_cook2(self):
+        self.assertEqual(edit(self.p("scripts/cook-merge-check.sh"))[0], 0)
+        rc, err = edit(self.p("scripts/cook-merge-check.sh", self.cook2))
+        self.assertEqual(rc, 2)
+        self.assertIn("guard[gate]", err)
+        self.assertEqual(edit(self.p(".claude/settings.json"), {"COOK2_SESSION": "1"})[0], 2)
+        self.assertEqual(edit(self.p("scripts/cook2-helpers/ship.sh", self.cook2))[0], 0)
+
+    def test_outside_git_and_bad_payload(self):
+        self.assertEqual(edit("/nonexistent/dir/file.sql")[0], 0)
+        p = subprocess.run([sys.executable, GUARD], input="not json", capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

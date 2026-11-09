@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""PreToolUse guard for spamkt (docs/plan/reports/harness-upgrade-plan.md P1).
+
+Turns rules that used to live only in prompts into checks the harness enforces. Reads the hook payload
+(JSON on stdin), exits 2 with a reason on stderr to block the tool call, 0 to let it through.
+
+Rules (each blocked call names the right way to do it):
+  merge     no raw `gh pr merge` / merge through `gh api`: merges go through the gated scripts
+            (scripts/cook2-helpers/finish.sh, scripts/merge-pr.sh, scripts/cook-stack-merge.sh), which run
+            cook-merge-check.sh first; their own `gh pr merge` runs in a subprocess the hook never sees.
+  push      no force push, no push that deletes a branch, no push straight into `main` or `dev`.
+  volumes   no `docker compose down -v`, `docker volume rm/prune`, `make zalo-reset` on the shared `spamkt`
+            Compose project (the owner's dev stack and its test Zalo session).
+  brief     docs/brief/ is read-only (CLAUDE.md "Cấu trúc thư mục").
+  migration a migration .sql already on origin/dev is never edited: add a new migration (skill db-migration).
+  gate      inside a cook2 session, the merge gate and the hooks themselves are not edited.
+
+This is a guard rail against mistakes, not a sandbox: a determined caller can still write a script.
+An internal error lets the call through (a broken hook must not stop all work), except that a Bash command
+the parser cannot read is still checked for a raw merge with a plain regex.
+Python 3.9 compatible (macOS system python).
+"""
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+MERGE_HELP = (
+    "merge chỉ đi qua script có cổng: scripts/cook2-helpers/finish.sh (cook2), "
+    "scripts/merge-pr.sh <PR> --auto R1|R2|--owner (ngoài cook2)"
+)
+GATE_FILES = re.compile(
+    r"^(scripts/cook-merge-check\.sh|scripts/cook-local-ci\.sh|scripts/merge-pr\.sh|scripts/cook-stack-merge\.sh"
+    r"|scripts/cook2-helpers/finish\.sh|\.github/scripts/pr_risk\.py|\.claude/settings\.json|\.claude/hooks/)"
+)
+PROTECTED_BRANCHES = ("main", "dev")
+SHARED_PROJECT = "spamkt"
+
+
+def block(rule, reason):
+    sys.stderr.write("guard[%s]: %s\n" % (rule, reason))
+    sys.exit(2)
+
+
+# ---------------------------------------------------------------- Bash parsing
+
+def split_newlines_outside_quotes(cmd):
+    """Turn newlines that separate commands into ';' (newlines inside quotes stay)."""
+    out, quote, i = [], None, 0
+    while i < len(cmd):
+        c = cmd[i]
+        if quote:
+            if c == "\\" and quote == '"' and i + 1 < len(cmd):
+                out.append(cmd[i:i + 2])
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+        elif c in ("'", '"'):
+            quote = c
+        elif c == "\\" and cmd[i + 1:i + 2] == "\n":
+            i += 2  # line continuation
+            continue
+        elif c == "\n":
+            c = " ; "
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def segments(cmd):
+    """Simple commands of a shell line: lists of words, split on ; & | ( ) and newlines."""
+    lex = shlex.shlex(split_newlines_outside_quotes(cmd), posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    seg, segs = [], []
+    for tok in lex:
+        if tok and set(tok) <= set(";&|()"):
+            if seg:
+                segs.append(seg)
+            seg = []
+        else:
+            seg.append(tok)
+    if seg:
+        segs.append(seg)
+    return segs
+
+
+ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+WRAPPERS = {"command", "exec", "nohup", "time", "sudo", "xargs", "env"}
+
+
+def strip_prefix(argv):
+    """Drop leading VAR=value assignments and wrappers; return (env, argv)."""
+    env = {}
+    i = 0
+    while i < len(argv):
+        w = argv[i]
+        if ASSIGN.match(w):
+            k, v = w.split("=", 1)
+            env[k] = v
+        elif os.path.basename(w) in WRAPPERS:
+            pass
+        elif w.startswith("-") and i > 0 and os.path.basename(argv[i - 1]) in ("env", "sudo", "xargs", "nohup"):
+            pass
+        else:
+            break
+        i += 1
+    rest = argv[i:]
+    if rest:
+        rest = [os.path.basename(rest[0])] + rest[1:]
+    return env, rest
+
+
+# ---------------------------------------------------------------- rules on Bash
+
+def check_merge(argv):
+    if len(argv) < 2 or argv[0] != "gh":
+        return
+    if argv[1] == "pr" and "merge" in argv[2:3]:
+        block("merge", "không gọi thẳng `gh pr merge`; " + MERGE_HELP)
+    if argv[1] == "api":
+        body = " ".join(argv[2:])
+        if re.search(r"pulls/[^/\s]+/merge\b", body) or re.search(r"(mergePullRequest|enablePullRequestAutoMerge)", body):
+            block("merge", "không merge qua `gh api`; " + MERGE_HELP)
+
+
+def git_subcommand(argv):
+    """argv after `git` and its global options (-C dir, -c k=v, --git-dir=…)."""
+    i = 1
+    while i < len(argv):
+        w = argv[i]
+        if w in ("-C", "-c", "--git-dir", "--work-tree", "--namespace"):
+            i += 2
+        elif w.startswith("-"):
+            i += 1
+        else:
+            return argv[i:]
+    return []
+
+
+def check_push(argv):
+    if not argv or argv[0] != "git":
+        return
+    sub = git_subcommand(argv)
+    if not sub or sub[0] != "push":
+        return
+    args = sub[1:]
+    for a in args:
+        if a in ("-f", "--force", "--mirror", "-d", "--delete", "--prune") or a.startswith("--force"):
+            block("push", "không force push / xóa nhánh từ xa (`%s`); sửa bằng commit mới, PR mới" % a)
+        if re.match(r"^-[a-zA-Z]*f", a) and not a.startswith("--"):
+            block("push", "không force push (`%s`)" % a)
+    positional = [a for a in args if not a.startswith("-")]
+    for ref in positional[1:]:  # first positional is the remote
+        if ref.startswith("+"):
+            block("push", "refspec `%s` là force push" % ref)
+        if ref.startswith(":"):
+            block("push", "refspec `%s` xóa nhánh từ xa" % ref)
+        dest = ref.split(":", 1)[1] if ":" in ref else ref
+        dest = re.sub(r"^refs/heads/", "", dest)
+        if dest in PROTECTED_BRANCHES:
+            block("push", "không push thẳng vào `%s`; mở PR vào dev (chỉ chủ dự án merge dev → main)" % dest)
+
+
+def read_env_file(path):
+    try:
+        with open(path) as f:
+            for line in f:
+                m = re.match(r"^\s*COMPOSE_PROJECT_NAME\s*=\s*['\"]?([^'\"\s#]+)", line)
+                if m:
+                    return m.group(1)
+    except OSError:
+        pass
+    return None
+
+
+def compose_project(argv, env, cwd):
+    for i, w in enumerate(argv):
+        if w in ("-p", "--project-name") and i + 1 < len(argv):
+            return argv[i + 1]
+        if w.startswith("--project-name="):
+            return w.split("=", 1)[1]
+    if "COMPOSE_PROJECT_NAME" in env:
+        return env["COMPOSE_PROJECT_NAME"]
+    if os.environ.get("COMPOSE_PROJECT_NAME"):
+        return os.environ["COMPOSE_PROJECT_NAME"]
+    from_file = read_env_file(os.path.join(cwd, ".env"))
+    if from_file:
+        return from_file
+    return os.path.basename(os.path.normpath(cwd)).lower()
+
+
+def check_volumes(argv, env, cwd):
+    if not argv:
+        return
+    if argv[0] == "docker":
+        rest = argv[1:]
+        if rest[:1] == ["compose"] and "down" in rest and any(a in ("-v", "--volumes") for a in rest):
+            if compose_project(rest, env, cwd) == SHARED_PROJECT:
+                block("volumes", "`docker compose down -v` trên project `spamkt` xóa dữ liệu dev của chủ dự án; "
+                      "chỉ dùng trên project riêng của worktree (COMPOSE_PROJECT_NAME=spa-<task>)")
+        if rest[:2] == ["volume", "prune"] or (rest[:2] == ["system", "prune"] and "--volumes" in rest):
+            block("volumes", "không prune volume: ảnh hưởng mọi project trên máy")
+        if rest[:2] in (["volume", "rm"], ["volume", "remove"]):
+            names = [a for a in rest[2:] if not a.startswith("-")]
+            if any(n.startswith(SHARED_PROJECT + "_") for n in names):
+                block("volumes", "không xóa volume của project `spamkt`")
+    if argv[0] == "make" and "zalo-reset" in argv[1:]:
+        if compose_project([], env, cwd) == SHARED_PROJECT:
+            block("volumes", "`make zalo-reset` trên project `spamkt` xóa phiên Zalo thử nghiệm của chủ dự án")
+
+
+def check_bash(cmd, cwd):
+    try:
+        segs = segments(cmd)
+    except ValueError:
+        # Unreadable (e.g. unbalanced quotes): still refuse an obvious raw merge.
+        if re.search(r"\bgh\s+pr\s+merge\b", cmd):
+            block("merge", "không gọi thẳng `gh pr merge`; " + MERGE_HELP)
+        return
+    for seg in segs:
+        env, argv = strip_prefix(seg)
+        if not argv:
+            continue
+        if argv[0] == "cd" and len(argv) > 1:
+            cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(argv[1])))
+            continue
+        check_merge(argv)
+        check_push(argv)
+        check_volumes(argv, env, cwd)
+
+
+# ---------------------------------------------------------------- rules on file edits
+
+def repo_relative(path):
+    """(toplevel, path relative to it) of the git checkout holding `path`, or (None, None)."""
+    d = os.path.dirname(os.path.abspath(path))
+    while d and not os.path.isdir(d):
+        d = os.path.dirname(d)
+    try:
+        top = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True,
+                             text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+    if not top:
+        return None, None
+    top = os.path.realpath(top)
+    full = os.path.realpath(os.path.abspath(path)) if os.path.exists(path) else os.path.join(
+        os.path.realpath(os.path.dirname(os.path.abspath(path))), os.path.basename(path))
+    rel = os.path.relpath(full, top)
+    if rel.startswith(".."):
+        return None, None
+    return top, rel.replace(os.sep, "/")
+
+
+def in_cook2_session(top):
+    if os.environ.get("COOK2_SESSION") == "1":
+        return True
+    return bool(top) and "-cook2-" in os.path.basename(top)
+
+
+def check_edit(path):
+    top, rel = repo_relative(path)
+    if rel is None:
+        return
+    if rel.startswith("docs/brief/"):
+        block("brief", "docs/brief/ chỉ đọc; brief mới là file mới do chủ dự án thêm")
+    if re.match(r"^apps/api/db/migrations/[^/]+\.sql$", rel):
+        r = subprocess.run(["git", "-C", top, "cat-file", "-e", "origin/dev:" + rel], capture_output=True, timeout=5)
+        if r.returncode == 0:
+            block("migration", "%s đã có trên origin/dev: không sửa migration đã merge, thêm migration mới "
+                  "(skill db-migration)" % rel)
+    if GATE_FILES.match(rel) and in_cook2_session(top):
+        block("gate", "phiên cook2 không sửa cổng merge hay hook (%s); ghi vào OWNER-REPORT để chủ dự án quyết" % rel)
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    tool = payload.get("tool_name", "")
+    inp = payload.get("tool_input") or {}
+    cwd = payload.get("cwd") or os.getcwd()
+    try:
+        if tool == "Bash":
+            check_bash(inp.get("command", ""), cwd)
+        elif tool in ("Edit", "Write", "MultiEdit"):
+            if inp.get("file_path"):
+                check_edit(inp["file_path"])
+        elif tool == "NotebookEdit":
+            if inp.get("notebook_path"):
+                check_edit(inp["notebook_path"])
+    except SystemExit:
+        raise
+    except Exception as e:  # noqa: BLE001 - a broken guard must not stop all work
+        sys.stderr.write("guard: internal error, call allowed: %r\n" % (e,))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
