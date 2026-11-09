@@ -55,7 +55,7 @@ function inboxScopeWhere(access: ConversationAccess, queue: QueueFilter | undefi
 }
 // No UI branch filter: the flag is about the customer, not the listed branch. A group has no
 // customer: only scope `all` (scopePredicate still fails closed on a malformed Scope).
-function phoneFullSql(access: ConversationAccess, phone: Scope | undefined): SQL<boolean> {
+export function phoneFullSql(access: ConversationAccess, phone: Scope | undefined): SQL<boolean> {
   const covers = scopePredicate(CUSTOMER_PHONE_RESOURCE, { userId: access.userId, scope: phone });
   const group = phone?.all === true ? covers : sql`false`;
   return sql<boolean>`CASE WHEN ${conversations.threadType} = 'group' THEN ${group}

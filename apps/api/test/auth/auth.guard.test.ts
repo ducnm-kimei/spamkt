@@ -616,6 +616,8 @@ describe('route access metadata', () => {
           'GET /conversations/:id/notes': 'permission:chat.view', // S3-07a
           'POST /conversations/:id/notes': 'permission:chat.send',
           'DELETE /conversations/:id/notes/:noteId': 'permission:chat.send',
+          'GET /notifications': 'authenticated', // S3-07c
+          'POST /notifications/read': 'authenticated',
           'POST /channel-accounts': 'permission:channel.connect',
           'GET /channel-accounts/:id/qr': 'permission:channel.connect',
           'POST /channel-accounts/:id/rescan': 'permission:channel.connect',

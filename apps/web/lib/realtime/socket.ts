@@ -14,6 +14,9 @@ import {
   realtimeConversationUpdatedSchema,
   realtimeMessageReceivedSchema,
   realtimeMessageStatusChangedSchema,
+  realtimeNoteCreatedSchema,
+  realtimeNoteDeletedSchema,
+  realtimeNotificationsChangedSchema,
   realtimeResyncSchema,
   type RealtimeEventName,
   type RealtimeServerEvents,
@@ -49,6 +52,9 @@ export const REALTIME_PARSERS: Parsers = {
   'channel.status_changed': realtimeChannelStatusChangedSchema,
   'conversation.assignees_changed': realtimeConversationAssigneesChangedSchema,
   'conversation.access_revoked': realtimeConversationAccessRevokedSchema,
+  'note.created': realtimeNoteCreatedSchema,
+  'note.deleted': realtimeNoteDeletedSchema,
+  'notifications.changed': realtimeNotificationsChangedSchema,
   'realtime.resync': realtimeResyncSchema,
 };
 

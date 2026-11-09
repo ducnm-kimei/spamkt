@@ -134,6 +134,9 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   },
   // S3-07b: mention suggestions, the note-writing scope.
   'GET /conversations/:id/mentionable': { kind: 'conversation' },
+  // S3-07c: the caller's own notifications (authenticated, no permission of their own).
+  'GET /notifications': { kind: 'none' },
+  'POST /notifications/read': { kind: 'none', body: () => ({ all: true }) },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
   'POST /roles': {
