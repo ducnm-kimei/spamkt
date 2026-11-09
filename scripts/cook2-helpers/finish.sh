@@ -80,7 +80,9 @@ fi
 [ -n "${COOK2_NO_MERGE:-}" ] && { echo "COOK2_NO_MERGE: gate passed, not merging"; exit 0; }
 
 # 6. merge
-gh pr merge "$PR" --squash --delete-branch || cook2_die "gh pr merge failed"
+gh pr merge "$PR" --squash --delete-branch --match-head-commit "$head" \
+  || [ "$(gh pr view "$PR" --json state --jq .state 2>/dev/null)" = MERGED ] \
+  || cook2_die "gh pr merge failed"
 gh pr view "$PR" --json state,mergeCommit --jq '"PR #\(.number // "'"$PR"'") \(.state) \(.mergeCommit.oid[0:7])"'
 
 # 7. bookkeeping

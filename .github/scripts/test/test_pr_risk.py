@@ -14,7 +14,11 @@ def sh(cwd, *args):
 
 
 def grade(files, delete=()):
-    repo = tempfile.mkdtemp()
+    with tempfile.TemporaryDirectory() as repo:
+        return _grade(repo, files, delete)
+
+
+def _grade(repo, files, delete):
     sh(repo, "git", "init", "-q")
     base = {"apps/api/test/a.test.ts": "it('a', () => {})\n", "README.md": "x\n"}
     for rel, body in base.items():
@@ -42,7 +46,9 @@ class OwnerOnly(unittest.TestCase):
         self.assertFalse(d["owner_only"], d["owner_reasons"])
 
     def test_owner_only_paths(self):
-        for rel in ("scripts/cook-merge-check.sh", "scripts/merge-pr.sh", ".github/scripts/pr_risk.py",
+        for rel in ("scripts/cook-merge-check.sh", "scripts/merge-pr.sh", "scripts/smoke-zalo.sh", "Makefile",
+                    "package.json", "vitest.config.ts", "apps/api/vitest.config.mts", ".agents/skills/x/SKILL.md",
+                    "skills-lock.json", ".claude/commands/docs/x.md", ".github/scripts/pr_risk.py",
                     ".claude/settings.json", ".claude/hooks/guard.py", ".claude/agents/x.md",
                     ".claude/skills/tenant-data/SKILL.md", "CLAUDE.md", "docs/plan/workflow/agent-workflow.md",
                     "deploy/server/caddy", "compose.yaml", ".env.example",
@@ -52,10 +58,19 @@ class OwnerOnly(unittest.TestCase):
 
     def test_weakened_tests_are_owner_only(self):
         self.assertTrue(grade({}, delete=["apps/api/test/a.test.ts"])["owner_only"])
-        self.assertTrue(grade({"apps/api/test/a.test.ts": "it.skip('a', () => {})\n"})["owner_only"])
+        for body in ("it.skip('a', () => {})\n", "it.todo('a')\n", "it.skipIf(true)('a', () => {})\n", "\n"):
+            self.assertTrue(grade({"apps/api/test/a.test.ts": body})["owner_only"], body)
+
+    def test_renamed_test_case_is_not_owner_only(self):
+        d = grade({"apps/api/test/a.test.ts": "it('a renamed', () => {})\n"})
+        self.assertFalse(d["owner_only"], d["owner_reasons"])
+
+    def test_npm_test_script_change_is_owner_only(self):
+        self.assertTrue(grade({"apps/api/package.json": '{\n  "scripts": {\n    "test": "true"\n  }\n}\n'})["owner_only"])
+        self.assertFalse(grade({"apps/api/package.json": '{\n  "dependencies": {\n    "zod": "4.1.0"\n  }\n}\n'})["owner_only"])
 
     def test_plain_code_and_tools(self):
-        for rel in ("apps/web/src/x.tsx", "scripts/ui-shots/run.mjs", "docs/plan/tasks/S3.md"):
+        for rel in ("apps/web/src/x.tsx", "docs/plan/tasks/S3.md", "packages/shared/src/x.ts"):
             self.assertFalse(grade({rel: "x\n"})["owner_only"], rel)
 
 

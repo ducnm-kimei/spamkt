@@ -38,7 +38,7 @@ R3_PATTERNS = [
     (r"(?i)\balter\s+role\b|\bbypassrls\b|\bsuperuser\b", "đổi role DB"),
     (r"(?i)\bsecurity\s+definer\b|\brow_security\b", "vượt RLS"),
     (r"(?i)\b(drop|alter)\s+trigger\b.*(append|audit|ledger|stock)", "đổi trigger append-only"),
-    (r"\b(it|test|describe)\.skip\(|\bx(it|describe)\(|\b(it|test|describe)\.only\(", "bỏ qua test"),
+    (r"\b(it|test|describe)\.(skip|only|todo|skipIf|runIf|fixme)\b|\bx(it|describe)\(", "bỏ qua test"),
 ]
 R2_PATHS = [
     (r"^apps/api/db/migrations/", "migration"),
@@ -55,16 +55,18 @@ R2_PATTERNS = [
 # (cook-merge-check.sh --auto R3), EXCEPT these, which always wait for the owner: the auto flow's own gates
 # and rules, deployment and secrets, key handling and Zalo session storage, weakened tests.
 OWNER_ONLY_PATHS = [
-    (r"^scripts/(cook|merge-pr)", "cổng và script của luồng auto"),
+    (r"^scripts/", "script tự động hóa (local CI chạy chúng từ chính PR)"),
+    (r"^Makefile$|^package\.json$|(^|/)vitest\.config\.[cm]?[jt]s$|^eslint\.config\.", "lệnh test/lint của local CI"),
     (r"^\.github/", "CI, pr_risk.py"),
-    (r"^\.claude/(settings\.json$|hooks/|agents/|skills/)", "hook, agent, skill của harness"),
+    (r"^\.claude/(settings\.json$|hooks/|agents/|skills/|commands/)|^\.agents/|^skills-lock\.json$", "hook, agent, skill của harness"),
     (r"^CLAUDE\.md$|^AGENTS\.md$|^docs/plan/workflow/", "quy tắc của agent"),
     (r"^deploy/|^compose[^/]*\.ya?ml$", "triển khai"),
     (r"(^|/)\.env", "biến môi trường"),
     (r"^apps/api/src/platform/crypto/", "mã hóa và khóa"),
     (r"^apps/zalo-gateway/src/session/", "lưu phiên/cookie Zalo"),
 ]
-OWNER_ONLY_REASONS = ("xóa file test", "xóa ca test", "bỏ qua test")
+OWNER_ONLY_REASONS = ("xóa file test", "bỏ qua test")
+NPM_SCRIPT = re.compile(r'^\s*"(test|lint|typecheck|build|pretest|posttest|prettier|format)[^"]*"\s*:')
 GENERATED = re.compile(r"((^|/)lib/api/schema|(^|/)generated/|^apps/api/db/migrations/meta/|^apps/api/openapi\.json$|package-lock\.json$|\.snap$)")
 DOC_ONLY = re.compile(r"\.(md|png|jpg|svg)$")
 # Tests do not count toward MAX_LINES: the limit must never push agents to drop tests to fit.
@@ -85,6 +87,7 @@ def main():
     status = dict((l.split("\t")[1], l.split("\t")[0]) for l in git("diff", "--no-renames", "--name-status", merge_base, "HEAD").splitlines() if "\t" in l)
 
     reasons3, reasons2 = set(), set()
+    net_test_loss, npm_scripts = set(), set()
     hand_files = hand_lines = test_lines = 0
     files = []
     for added, deleted, path in numstat:
@@ -120,9 +123,14 @@ def main():
                     reasons2.add(f"{why}: {path}")
         if is_test and any(TEST_CASE.search(l) for l in removed):
             reasons3.add(f"xóa ca test: {path}")
+            added = [l[1:] for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++")]
+            if sum(1 for l in removed if TEST_CASE.search(l)) > sum(1 for l in added if TEST_CASE.search(l)):
+                net_test_loss.add(f"giảm số ca test: {path}")
+        if path.endswith("package.json") and any(NPM_SCRIPT.search(l) for l in changed):
+            npm_scripts.add(f"đổi script npm: {path}")
 
     owner_reasons = {f"{why}: {f}" for f in files for rx, why in OWNER_ONLY_PATHS if re.search(rx, f)}
-    owner_reasons |= {r for r in reasons3 if r.startswith(OWNER_ONLY_REASONS)}
+    owner_reasons |= {r for r in reasons3 if r.startswith(OWNER_ONLY_REASONS)} | net_test_loss | npm_scripts
     if reasons3:
         level = "R3"
     elif reasons2:

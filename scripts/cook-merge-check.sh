@@ -18,8 +18,8 @@
 # were merged into the parent, a pure merge commit, a re-push of the same content); no unresolved
 # review threads; the PR is re-graded now with pr_risk.py taken from origin/dev (never the PR's copy or an
 # old label). --auto additionally requires level <= the given one and no needs-owner label. --auto R3 instead
-# ignores needs-owner (every R3 carries it) but requires --reviewed, a PR comment with the marker
-# "[security-review <reviewed sha7>]", and pr_risk.py owner_only=false (gates, rules, deploy, secrets, crypto,
+# waives needs-owner for R2/R3 (every sensitive PR carries it) but requires --reviewed, a PR comment whose first
+# line is "[security-review <reviewed sha7>]" and which has the line "Kết luận: sạch", and pr_risk.py owner_only=false (gates, rules, deploy, secrets, crypto,
 # Zalo session storage and weakened tests always wait for the owner). --reviewed: the
 # head's content must equal a clean merge of the reviewed SHA with the dev commit the branch last merged, so
 # syncing with dev (a stacked parent's squash included) passes and any other added content fails.
@@ -107,11 +107,20 @@ if [ "$MODE" = auto ]; then
   [ "$(rank "$level")" -le "$(rank "$ALLOW")" ] || fail+=("mức hiện tại $level > cho phép $ALLOW")
   if [ "$ALLOW" = R3 ]; then
     [ "$owner_only" = no ] || fail+=("PR thuộc vùng luôn chờ chủ dự án (pr_risk owner_only=$owner_only)")
-    if [ -z "$REVIEWED" ]; then
+    # needs-owner is waived only for what pr_risk grades as sensitive (R2/R3), never for R0/R1.
+    case "$level" in R2|R3) ;; *) case ",$labels," in *",needs-owner,"*) fail+=("có nhãn needs-owner ở mức $level: chỉ chủ dự án duyệt");; esac ;; esac
+    if [ -n "$COLLAPSED" ]; then
+      : # each member of the stack passed this gate with its own --reviewed SHA in cook-stack-merge.sh's pre-flight
+    elif [ -z "$REVIEWED" ]; then
       fail+=("--auto R3 cần --reviewed <sha>")
     else
-      gh pr view "$PR" --json comments --jq '.comments[].body' 2>/dev/null | grep -qF "[security-review ${REVIEWED:0:7}]" \
-        || fail+=("thiếu comment security review cho ${REVIEWED:0:7} (dấu [security-review ${REVIEWED:0:7}])")
+      # A comment whose FIRST line is exactly the marker for the reviewed SHA and which concludes clean.
+      gh pr view "$PR" --json comments --jq '[.comments[].body]' 2>/dev/null | python3 -c '
+import json, re, sys
+want = "[security-review %s]" % sys.argv[1]
+ok = any(b.strip().splitlines()[:1] == [want] and re.search(r"(?m)^Kết luận: sạch\s*$", b) for b in json.load(sys.stdin) if b.strip())
+sys.exit(0 if ok else 1)' "${REVIEWED:0:7}" \
+        || fail+=("chưa có security review sạch cho ${REVIEWED:0:7}: cần comment có dòng đầu đúng dấu của SHA này và dòng 'Kết luận: sạch'")
     fi
   else
     case ",$labels," in *",needs-owner,"*) fail+=("có nhãn needs-owner: chỉ chủ dự án duyệt");; esac
