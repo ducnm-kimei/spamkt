@@ -4,16 +4,27 @@
 // 403); a branch reply needs chat.assign over that branch (`all` or its branch list; assigned/own
 // cover no branch), else the same 404 as a missing or foreign one. Every change is audited (ids
 // and codes only). The title and body never reach a log, an audit row, an outbox or an error.
+// S3-08c: the list (chat.send) and the replies rendered for one conversation (send scope; names
+// masked without customer.phone.full, one conversation.phone_viewed when an unmasked name with a
+// phone is shown). `text` is '' when there is nothing to insert: the composer never gets the raw
+// template (blank result, or tooLong).
 import { Inject, Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
   AUTH_ERROR_CODES,
+  type ConversationQuickReply,
+  type ConversationQuickReplyList,
+  conversationQuickReplyListSchema,
   createQuickReplyBodySchema,
   type EffectivePermissions,
+  maskPhonesInText,
   QUICK_REPLY_ERROR_CODES,
   QUICK_REPLY_MAX_PER_TENANT,
   type QuickReply,
+  type QuickReplyList,
+  quickReplyListSchema,
   quickReplySchema,
+  renderQuickReply,
   type Scope,
   scopeOf,
   updateQuickReplyBodySchema,
@@ -24,15 +35,19 @@ import type { AuditContext } from '../../audit/audit-entry.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
 import { PERMISSION_DENIED } from '../../rbac/permission.guard.js';
 import { loadEffectivePermissions } from '../../rbac/permissions.repository.js';
-import { scopedNotFound } from '../../rbac/scope-sql.js';
+import { scopedNotFound, verifiedScope } from '../../rbac/scope-sql.js';
+import { queueReachOf } from '../conversation-scope.js';
 import type { InboxActor } from '../inbox.service.js';
 import {
   countQuickReplies,
   deleteQuickReply,
+  findComposeTarget,
   findQuickReply,
   insertQuickReply,
   isActiveBranch,
   isTitleTaken,
+  listForConversationBranch,
+  listQuickReplies,
   lockTenantQuickReplies,
   type QuickReplyRow,
   updateQuickReply,
@@ -48,6 +63,12 @@ const { QUICK_REPLY_LIMIT_REACHED, QUICK_REPLY_TITLE_TAKEN, VERSION_CONFLICT } =
 /** chat.assign (or any scope) covers this branch: `all` or the branch list only. */
 export const covers = (scope: Scope | undefined, branchId: string): boolean =>
   scope !== undefined && (scope.all || scope.branchIds.includes(branchId.toLowerCase()));
+
+/** Whether `p` may write the place `branchId`: whole spa needs tenant.settings and chat.assign. */
+const canEdit = (p: EffectivePermissions, branchId: string | null): boolean =>
+  branchId === null
+    ? scopeOf(p, 'tenant.settings') !== undefined && scopeOf(p, 'chat.assign') !== undefined
+    : covers(scopeOf(p, 'chat.assign'), branchId);
 
 /** Write check of one place: 403 without chat.assign or (whole spa) tenant.settings; else 404. */
 function authorizeWrite(p: EffectivePermissions, branchId: string | null): void {
@@ -82,6 +103,72 @@ export class QuickRepliesService {
       ...(action === 'deleted' ? { before: fields } : { after: fields }),
       ...withContext(c),
     });
+  }
+
+  /** The settings page: whole spa + the branches of chat.send ∪ chat.assign; canEdit per item. */
+  async list(actor: InboxActor): Promise<QuickReplyList> {
+    const items = await this.inTenant(actor, async (tx, p) => {
+      const scopes = [scopeOf(p, 'chat.send'), scopeOf(p, 'chat.assign')];
+      if (scopes[0] === undefined) throw denied();
+      const all = scopes.some((s) => s?.all === true);
+      const branchIds = [...new Set(scopes.flatMap((s) => s?.branchIds ?? []))];
+      const rows = await listQuickReplies(tx, { all, branchIds });
+      return rows.map((row) => ({ ...row, canEdit: canEdit(p, row.branchId) }));
+    });
+    return quickReplyListSchema.parse({ items });
+  }
+
+  /** S3-08c, the composer: chat.send (none = 403) in the send scope incl. the queue (else 404);
+   * whole spa + the conversation's branch, rendered. Reads only, plus the phone audit. */
+  async forConversation(
+    actor: InboxActor,
+    conversationId: string,
+    context?: AuditContext,
+  ): Promise<ConversationQuickReplyList> {
+    const items = await this.inTenant(actor, async (tx, p) => {
+      const send = scopeOf(p, 'chat.send');
+      if (send === undefined) throw denied();
+      const access = {
+        userId: actor.userId,
+        send: verifiedScope(send),
+        queueReach: queueReachOf(p),
+      };
+      const phone = scopeOf(p, 'customer.phone.full');
+      const target = await findComposeTarget(
+        tx,
+        access,
+        phone && verifiedScope(phone),
+        conversationId,
+      );
+      const name = target.threadType === 'group' ? null : target.customerName;
+      const ctx = { customerName: name, phoneFull: target.phoneFull, appointmentLabel: null };
+      const rows = await listForConversationBranch(tx, target.branchId);
+      const shown = rows.map((row) => ({ row, out: renderQuickReply(row.body, ctx) }));
+      const nameShown = shown.some(
+        ({ row, out }) => !out.tooLong && row.body.includes('{ten_khach}'),
+      );
+      if (target.phoneFull && name !== null && maskPhonesInText(name) !== name && nameShown) {
+        await this.audit.record(tx, {
+          action: 'conversation.phone_viewed',
+          actor: { kind: 'user', id: actor.userId },
+          objectId: target.id,
+          ...withContext(context),
+        });
+      }
+      return shown.map(({ row, out }): ConversationQuickReply => {
+        const empty = out.tooLong || out.text.trim() === '';
+        const { id, branchId, title } = row;
+        return {
+          id,
+          branchId,
+          title,
+          text: empty ? '' : out.text,
+          missing: out.missing,
+          tooLong: out.tooLong,
+        };
+      });
+    });
+    return conversationQuickReplyListSchema.parse({ items });
   }
 
   /** Permission → tenant lock → limit (409) → active branch (404) → insert → audit. */
