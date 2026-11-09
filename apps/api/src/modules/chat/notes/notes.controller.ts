@@ -75,6 +75,8 @@ export class CreateNoteBodyDto implements CreateNoteBody {
   body!: string;
 }
 
+export const NOTE_MODELS = { InternalNoteDto, NotePageDto, CreateNoteBodyDto };
+
 const uuidParam = (name: string) => ({ name, schema: { type: 'string', format: 'uuid' } }) as const;
 const LIMIT = { type: 'integer', minimum: 1, maximum: MAX, default: DEFAULT } as const;
 const NOT_FOUND = `Missing, out of scope or another tenant's (${API_ERROR_CODES.NOT_FOUND}, same body).`;
