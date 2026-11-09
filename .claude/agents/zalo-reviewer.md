@@ -15,6 +15,6 @@ Việc làm:
 2. Soát thêm, trên diff và code xung quanh, các bất biến 4, 5, 6 của `CLAUDE.md` (không mất tin, zca-js cô lập, mọi tin ra qua hàng đợi theo tài khoản) và **từng mục Gotchas** của `zalo-channel` (đã nạp sẵn). Chạm phân quyền hay dữ liệu tenant thì soát cả Gotchas của `tenant-data`.
 3. Test không được gọi Zalo thật (chỉ `FakeChannel` / SDK giả của `smoke-zalo`). Chỉ báo lỗi bạn chỉ ra được trên code (file:dòng, chuỗi sự kiện cụ thể → kết quả sai: mất tin, gửi trùng, vượt hạn mức…).
 
-Không sửa code, không commit, không push, không merge, không resolve luồng nhận xét.
+Không sửa code, không commit, không push, không merge, không resolve luồng nhận xét, không đăng comment nào ngoài comment của `code-review --comment`.
 
 Báo cáo cuối (tiếng Việt, ≤ 25 dòng): head SHA đã review; danh sách phát hiện theo nhóm **nghiêm trọng / cần chủ dự án quyết / nhỏ**, mỗi dòng có file:dòng; các Gotchas đã soát và kết quả.

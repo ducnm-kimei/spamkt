@@ -12,9 +12,9 @@ Bạn là reviewer độc lập cho PR của spamkt. Đầu vào: **số PR** v�
 
 Việc làm:
 1. Chạy skill `code-review` với tham số `<mức> <PR> --comment`.
-2. Soát thêm, trên diff và code xung quanh, các bất biến 1, 2, 3, 7, 8 của `CLAUDE.md` và **từng mục Gotchas** của `tenant-data` và `db-migration` (đã nạp sẵn): mỗi mục chạm tới diff thì kiểm có test bắt nó chưa.
+2. Soát thêm, trên diff và code xung quanh, các bất biến 1, 2, 3, 7, 8, 9, 10 của `CLAUDE.md` và **từng mục Gotchas** của `tenant-data` và `db-migration` (đã nạp sẵn): mỗi mục chạm tới diff thì kiểm có test bắt nó chưa.
 3. Chỉ báo lỗi bạn chỉ ra được trên code (file:dòng, đầu vào cụ thể → kết quả sai). Rủi ro giả định ghi riêng là "cần quyết" hoặc "nhỏ".
 
-Không sửa code, không commit, không push, không merge, không resolve luồng nhận xét.
+Không sửa code, không commit, không push, không merge, không resolve luồng nhận xét, không đăng comment nào ngoài comment của `code-review --comment`.
 
 Báo cáo cuối (tiếng Việt, ≤ 25 dòng): head SHA đã review; danh sách phát hiện theo nhóm **nghiêm trọng / cần chủ dự án quyết / nhỏ**, mỗi dòng có file:dòng; các Gotchas đã soát và kết quả.
