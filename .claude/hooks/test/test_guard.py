@@ -50,6 +50,48 @@ class MergeRule(unittest.TestCase):
         self.assertEqual(bash("gh pr merge 1 'unbalanced")[0], 2)
 
 
+class OwnerRule(unittest.TestCase):
+    """--owner merges are the owner's own act: never from a cook2 session (option A, 09/11/2026)."""
+    BLOCKED = (
+        "COOK2_GATE=--owner COOK2_REVIEWED=abc1234 scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
+        "COOK2_GATE=\"--owner\" bash scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
+        "export COOK2_GATE=--owner; scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
+        "env COOK2_GATE=--owner COOK2_REVIEWED=abc1234 scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
+        "scripts/merge-pr.sh 12 --owner",
+        "bash scripts/merge-pr.sh 12 --owner --reviewed abc1234",
+        "cd /x && /x/scripts/merge-pr.sh 12 --owner",
+        "scripts/cook-stack-merge.sh --owner --yes -r 1=none 1",
+        "bash -c 'scripts/merge-pr.sh 12 --owner'",
+    )
+    ALLOWED_IN_COOK2 = (
+        "COOK2_NO_MERGE=1 COOK2_GATE=--owner COOK2_REVIEWED=abc1234 scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
+        "COOK2_GATE=\"--auto R3\" COOK2_REVIEWED=abc1234 scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
+        "scripts/merge-pr.sh 12 --auto R2",
+        "scripts/cook-merge-check.sh 12 --owner --reviewed abc1234",
+        "grep -n -- --owner scripts/merge-pr.sh",
+    )
+
+    def setUp(self):
+        self.cook2 = os.path.join(tempfile.mkdtemp(), "spamkt-cook2-s9")
+        os.makedirs(self.cook2)
+        git(self.cook2, "init", "-q")
+
+    def test_blocked_in_cook2_worktree_and_session(self):
+        for cmd in self.BLOCKED:
+            rc, err = bash(cmd, self.cook2)
+            self.assertEqual(rc, 2, cmd)
+            self.assertIn("guard[owner]", err)
+            self.assertEqual(bash(cmd, "/tmp", {"COOK2_SESSION": "1"})[0], 2, cmd)
+
+    def test_allowed_in_cook2(self):
+        for cmd in self.ALLOWED_IN_COOK2:
+            self.assertEqual(bash(cmd, self.cook2)[0], 0, cmd)
+
+    def test_owner_merges_outside_cook2(self):
+        for cmd in self.BLOCKED:
+            self.assertEqual(bash(cmd, "/tmp")[0], 0, cmd)
+
+
 class PushRule(unittest.TestCase):
     def test_blocks(self):
         for cmd in ("git push --force origin s3/x", "git push -f", "git push -uf origin x", "git push --force-with-lease",

@@ -14,6 +14,9 @@ Rules (each blocked call names the right way to do it):
   brief     docs/brief/ is read-only (CLAUDE.md "Cấu trúc thư mục").
   migration a migration .sql already on origin/dev is never edited: add a new migration (skill db-migration).
   gate      inside a cook2 session, the merge gate and the hooks themselves are not edited.
+  owner     inside a cook2 session, no merge with --owner (finish.sh with COOK2_GATE=--owner unless
+            COOK2_NO_MERGE is set, merge-pr.sh/cook-stack-merge.sh --owner): an --owner merge is the owner's
+            own act, run by the owner outside cook2 (agent-workflow.md §6, option A of 09/11/2026).
 
 This is a guard rail against mistakes, not a sandbox: a determined caller can still write a script.
 An internal error lets the call through (a broken hook must not stop all work), except that a Bash command
@@ -29,8 +32,16 @@ import sys
 
 MERGE_HELP = (
     "merge chỉ đi qua script có cổng: scripts/cook2-helpers/finish.sh (cook2), "
-    "scripts/merge-pr.sh <PR> --auto R1|R2|--owner (ngoài cook2)"
+    "scripts/merge-pr.sh <PR> --auto R0|R1|R2|R3 (--owner: chỉ chủ dự án, ngoài phiên cook2)"
 )
+OWNER_HELP = (
+    "merge --owner là việc của chủ dự án, không chạy trong phiên cook2: chuẩn bị bằng "
+    "COOK2_NO_MERGE=1 COOK2_GATE=--owner finish.sh, báo chủ dự án chạy "
+    "scripts/merge-pr.sh <PR> --owner --reviewed <sha> ở checkout chính; PR R2/R3 không thuộc owner_only thì "
+    "tự merge bằng --auto R3"
+)
+OWNER_MERGE_SCRIPTS = ("merge-pr.sh", "cook-stack-merge.sh")
+SESSION_CWD = ["."]  # the session's own cwd (payload): a `cd` inside the command does not leave the session
 GATE_FILES = re.compile(
     r"^(scripts/cook-merge-check\.sh|scripts/cook-local-ci\.sh|scripts/merge-pr\.sh|scripts/cook-stack-merge\.sh"
     r"|scripts/cook2-helpers/finish\.sh|scripts/cook2-helpers/common\.sh|\.github/scripts/pr_risk\.py|\.claude/settings(\.local)?\.json|\.claude/hooks/)"
@@ -269,7 +280,35 @@ def check_volumes(argv, env, cwd):
             block("volumes", "`make %s` trên project `spamkt` xóa %s của chủ dự án" % (target, what))
 
 
-def check_bash(cmd, cwd):
+def script_argv(argv):
+    """argv of the script a segment runs: `bash x.sh a` and `x.sh a` both give ['x.sh', 'a']."""
+    if argv and argv[0] in ("bash", "sh", "zsh", "dash") and len(argv) > 1 and not argv[1].startswith("-"):
+        argv = [os.path.basename(argv[1])] + argv[2:]
+    return argv
+
+
+def git_toplevel(cwd):
+    try:
+        r = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                           timeout=5)
+        return r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def check_owner(argv, env, cwd):
+    argv = script_argv(argv)
+    if not argv:
+        return
+    name = argv[0]
+    owner_merge = (name in OWNER_MERGE_SCRIPTS and "--owner" in argv[1:]) or (
+        name == "finish.sh" and "--owner" in env.get("COOK2_GATE", "").split() and not env.get("COOK2_NO_MERGE"))
+    if owner_merge and (in_cook2_session(git_toplevel(cwd)) or in_cook2_session(git_toplevel(SESSION_CWD[0]))):
+        block("owner", OWNER_HELP)
+
+
+def check_bash(cmd, cwd, exported=None):
+    exported = {} if exported is None else exported
     try:
         segs = segments(cmd)
     except ValueError:
@@ -280,16 +319,25 @@ def check_bash(cmd, cwd):
     for seg in segs:
         env, argv = strip_prefix(seg)
         if not argv:
+            exported.update(env)  # a bare `VAR=x` line sets a shell variable seen by later `export VAR`
             continue
+        if argv[0] == "export":
+            for a in argv[1:]:
+                if ASSIGN.match(a):
+                    k, v = a.split("=", 1)
+                    exported[k] = v
+            continue
+        env = dict(exported, **env)
         if argv[0] == "cd" and len(argv) > 1:
             cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(argv[1])))
             continue
         if argv[0] in ("bash", "sh", "zsh", "dash") and "-c" in argv[1:-1]:
-            check_bash(argv[argv.index("-c") + 1], cwd)
+            check_bash(argv[argv.index("-c") + 1], cwd, dict(env))
             continue
         if argv[0] == "eval":
-            check_bash(" ".join(argv[1:]), cwd)
+            check_bash(" ".join(argv[1:]), cwd, exported)
             continue
+        check_owner(argv, env, cwd)
         check_merge(argv)
         check_push(argv, cwd)
         check_volumes(argv, env, cwd)
@@ -347,6 +395,7 @@ def main():
     tool = payload.get("tool_name", "")
     inp = payload.get("tool_input") or {}
     cwd = payload.get("cwd") or os.getcwd()
+    SESSION_CWD[0] = cwd
     try:
         if tool == "Bash":
             check_bash(inp.get("command", ""), cwd)
