@@ -353,7 +353,10 @@ export interface paths {
     /** Page conversation messages. */
     get: operations['listConversationMessages'];
     put?: never;
-    /** Queue a staff message. */
+    /**
+     * Queue a staff message.
+     * @description Allowed within the chat.send scope, or into an unassigned 1-1 conversation (no sale assignee) of a branch where the caller has chat.queue or chat.view branch/all. The first sender into such a conversation becomes the customer's sale assignee in the same transaction; a concurrent loser still sends.
+     */
     post: operations['sendConversationMessage'];
     delete?: never;
     options?: never;
@@ -4073,7 +4076,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing, out of scope or another tenant's (NOT_FOUND, same body). Outside the chat.send scope too. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      /** @description Missing, out of scope or another tenant's (NOT_FOUND, same body). Outside the chat.send scope and not an unassigned conversation of the caller's queue too. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
         headers: {
           [name: string]: unknown;

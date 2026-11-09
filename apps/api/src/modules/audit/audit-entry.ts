@@ -12,7 +12,11 @@
 import { isValidRequestId } from '@spamkt/logger';
 import { CHANNEL_KINDS, auditPermissionGrantSchema } from '@spamkt/shared';
 import { z } from 'zod';
-import { LOCKOUT_LEVEL_MAX, SESSION_REVOKE_REASONS } from '../../db/schema/index.js';
+import {
+  CUSTOMER_ASSIGNEE_KINDS,
+  LOCKOUT_LEVEL_MAX,
+  SESSION_REVOKE_REASONS,
+} from '../../db/schema/index.js';
 import { Sensitive } from '../../platform/crypto/sensitive.js';
 
 /** The only value a CHANGED field is stored as: a language-neutral code the UI translates. */
@@ -65,6 +69,12 @@ const roleFields = { name: changed, permissions: grants };
 // branchId null: the chain-wide location (every branch).
 const assignmentFields = { roleId: uuid, branchId: uuid.nullable() };
 const channelFields = { branchId: uuid, channelType: z.enum(CHANNEL_KINDS) };
+const assigneeFields = {
+  userId: uuid,
+  kind: z.enum(CUSTOMER_ASSIGNEE_KINDS),
+  mode: z.enum(['auto', 'manual']),
+  conversationId: uuid,
+};
 const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
@@ -198,6 +208,10 @@ export const AUDIT_ACTIONS = Object.freeze({
     branchId: uuid,
     channelAccountId: uuid,
   }),
+  // Customer assignees (S3-06a; US-INB-09, US-INB-10). objectId: the customer; ids and codes only.
+  // mode `auto`: the first reply into the queue (actor = that sender); `manual`: chat.assign.
+  'customer.assignee_added': define('customer', BY_USER, REQUIRED, assigneeFields),
+  'customer.assignee_removed': define('customer', BY_USER, REQUIRED, assigneeFields),
   'campaign.created': define('campaign', BY_USER, REQUIRED, campaignFields),
   'campaign.approved': define('campaign', BY_USER, REQUIRED),
   // The system stops a campaign itself when its error rate passes the threshold (invariant 6).

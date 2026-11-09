@@ -326,7 +326,7 @@ describe('GET /conversations/:id', () => {
     for (const miss of misses) expect(problemOf(miss.text)).toEqual(first);
   });
 
-  it('canSend follows the chat.send scope (S2-17a): Sale sends to its customer, not the queue', async () => {
+  it('canSend follows the send route (S2-17a, S3-06a): Sale sends to its customer and the queue', async () => {
     const canSendOf = async (key: keyof typeof c, actor: SignedIn) => {
       const reply = await call(`/conversations/${c[key].id}`, actor);
       expect(reply.status).toBe(200);
@@ -335,7 +335,8 @@ describe('GET /conversations/:id', () => {
       return detail.canSend;
     };
     expect(await canSendOf('c1', actors.sale!)).toBe(true);
-    expect(await canSendOf('c3', actors.sale!)).toBe(false);
+    // S3-06a: the Sale role holds chat.queue at q1, so it replies into the unassigned c3.
+    expect(await canSendOf('c3', actors.sale!)).toBe(true);
     expect(await canSendOf('c3', actors.manager!)).toBe(true);
     expect(await canSendOf('c4', actors.owner!)).toBe(true);
   });

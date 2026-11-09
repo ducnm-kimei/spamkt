@@ -13,6 +13,7 @@ export const MESSAGE_RECEIVED_EVENT = 'message.received';
 export const CONVERSATION_UPDATED_EVENT = 'conversation.updated';
 export const CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT = 'channel_account.status_changed';
 export const MESSAGE_STATUS_CHANGED_EVENT = 'message.status_changed';
+export const CUSTOMER_ASSIGNEES_CHANGED_EVENT = 'customer.assignees_changed';
 export const CHAT_EVENT_VERSION = 1;
 const instant = z.iso.datetime();
 export const messageReceivedEventSchema = z.strictObject({
@@ -48,11 +49,23 @@ export const messageStatusChangedEventSchema = z.strictObject({
     .regex(/^[a-z0-9_]{1,64}$/)
     .nullable(),
 });
+// S3-06a: a change of a customer's assignees, through one of its conversations; ids and two flags
+// (in the unassigned queue before / after), never a name or a kind.
+const assigneeIds = z.array(z.uuid()).max(20);
+export const customerAssigneesChangedEventSchema = z.strictObject({
+  customerId: z.uuid(),
+  conversationId: z.uuid(),
+  addedUserIds: assigneeIds,
+  removedUserIds: assigneeIds,
+  queueBefore: z.boolean(),
+  queueAfter: z.boolean(),
+});
 const schemas = {
   [MESSAGE_RECEIVED_EVENT]: messageReceivedEventSchema,
   [MESSAGE_STATUS_CHANGED_EVENT]: messageStatusChangedEventSchema,
   [CONVERSATION_UPDATED_EVENT]: conversationUpdatedEventSchema,
   [CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT]: channelAccountStatusChangedEventSchema,
+  [CUSTOMER_ASSIGNEES_CHANGED_EVENT]: customerAssigneesChangedEventSchema,
 };
 class ChatEventError extends Error {
   readonly code = 'CHAT_EVENT_DB_FAILED';

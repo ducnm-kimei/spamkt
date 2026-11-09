@@ -10,6 +10,7 @@ import {
   CHAT_COLUMNS,
   type ChatActor,
   chatReadable,
+  chatRepliable,
   chatSendable,
   holdsPermission,
   missingChatSpecs,
@@ -73,6 +74,10 @@ const readable = (key: string) =>
     .sort();
 const sendable = (key: string) =>
   BUILT.filter((c) => chatSendable(matrix, 'a', actor(key), asSeenBy(c, key)))
+    .map((c) => c.key)
+    .sort();
+const repliable = (key: string) =>
+  BUILT.filter((c) => chatRepliable(matrix, 'a', actor(key), asSeenBy(c, key)))
     .map((c) => c.key)
     .sort();
 const sorted = (keys: readonly string[]) => [...keys].sort();
@@ -164,6 +169,58 @@ describe('chat scope model (permissions.md §2, §4.2, §7.1; erd.md decision 11
   it('a custom assignment without its grants is a fixture error, never "no access"', () => {
     const broken: ChatActor = { key: 'broken', assignments: [{ loc: 'q1', role: 'custom' }] };
     expect(() => holdsPermission(matrix, broken, 'chat.view')).toThrow(/customGrants/);
+  });
+});
+
+// S3-06a: sending a message also reaches the queue (§7.1 items 2b-2d); written by hand from §2.
+describe('reply model (permissions.md §7.1 items 2b-2d; US-INB-09)', () => {
+  it.each([
+    ['owner', A_KEYS],
+    ['manager', Q1_KEYS],
+    ['doctor', A_KEYS],
+    // The Q.1 queue (q1-tech has only a technician: still the Sale queue), never a group.
+    ['saleQ1', ['q1-mine-saleQ1', 'q1-queue', 'q1-tech']],
+    ['sale', ['q1-mine-sale', 'q3-mine-sale', 'q3-queue']],
+    // No chat.queue and chat.view only `assigned`: the queue stays closed.
+    ['technician', ['q1-mine-technician', 'q1-tech']],
+    ['multi', [...Q1_KEYS, 'q3-queue']],
+    ['custom', []],
+    ['saleNoQueue', ['q1-mine-saleNoQueue']],
+  ] as const)('%s replies to %j', (key, keys) => {
+    expect(repliable(key)).toEqual(sorted(keys));
+    // Never narrower than chat.send, never wider than what the actor reads.
+    for (const k of sendable(key)) expect(repliable(key)).toContain(k);
+    for (const k of repliable(key)) expect(readable(key)).toContain(k);
+  });
+
+  it('a queue thread with a sale assignee, or a group, is not opened by the queue', () => {
+    const saleQ1 = actor('saleQ1');
+    const base = { key: 'x', tenant: 'a', loc: 'q1', thread: 'user' } as const;
+    expect(chatRepliable(matrix, 'a', saleQ1, { ...base, saleAssignee: null })).toBe(true);
+    expect(chatRepliable(matrix, 'a', saleQ1, { ...base, saleAssignee: 'other' })).toBe(false);
+    expect(chatRepliable(matrix, 'a', saleQ1, { ...base, saleAssignee: 'self' })).toBe(true);
+    const group = { ...base, thread: 'group', saleAssignee: null } as const;
+    expect(chatRepliable(matrix, 'a', saleQ1, group)).toBe(false);
+    expect(chatRepliable(matrix, 'a', saleQ1, { ...base, loc: 'q3', saleAssignee: null })).toBe(
+      false,
+    );
+  });
+
+  it('chat.queue without chat.send opens nothing; another tenant is never reached', () => {
+    const queueOnly: ChatActor = {
+      key: 'queueOnly',
+      assignments: [{ loc: 'q1', role: 'custom' }],
+      customGrants: { 'chat.view': 'assigned', 'chat.queue': 'branch' },
+    };
+    const queue = asSeenBy(
+      BUILT.find((c) => c.key === 'q1-queue')!,
+      'queueOnly',
+    );
+    expect(chatReadable(matrix, 'a', queueOnly, queue)).toBe(true);
+    expect(chatRepliable(matrix, 'a', queueOnly, queue)).toBe(false);
+    const foreign = BUILT.find((c) => c.key === 'b-q1')!;
+    for (const a of ACTORS)
+      expect(chatRepliable(matrix, 'a', a, asSeenBy(foreign, a.key))).toBe(false);
   });
 });
 

@@ -223,3 +223,77 @@ describe('single send path: outbound rows and their send job', () => {
     ]);
   });
 });
+
+// S3-06a (US-INB-09; permissions.md §7.1 items 2b-2d; CLAUDE.md invariants 3, 6): the first-reply
+// self-assignment runs only inside the single send path (the outbound repository, in the send's
+// transaction), and every write of `customer_assignees` lives in one file (lock the customer first,
+// audit in the same transaction: erd.md decisions 21, 22).
+const ASSIGNEE_WRITES = 'apps/api/src/modules/chat/assignees/assignee-writes.ts';
+const AUTO_ASSIGN = /\bautoAssignFirstReply\b/;
+const AUTO_ASSIGN_FILES = [ASSIGNEE_WRITES, OUTBOUND_REPOSITORY];
+const ASSIGNEES_WRITE: Rule = (source) =>
+  /\b(?:INSERT\s+INTO|DELETE\s+FROM)\s+(?:public\.)?"?customer_assignees"?(?=[\s(;`])/i.test(
+    source,
+  ) || /\.(?:insert|delete)\(\s*customerAssignees\s*\)/.test(source);
+
+describe('first-reply self-assignment and assignee writes', () => {
+  const runtime = sources(`apps/api/src/**/*.${EXT}`).map((file) => [file, read(file)] as const);
+  const files = runtime.map(([file]) => file);
+
+  it('finds the files it guards', () => {
+    expect(files).toEqual(expect.arrayContaining(AUTO_ASSIGN_FILES));
+  });
+
+  it('names autoAssignFirstReply only where it is defined and in the outbound repository', () => {
+    expect(flagged(runtime, (s) => AUTO_ASSIGN.test(s), AUTO_ASSIGN_FILES)).toEqual([]);
+    expect(stripComments(read(ASSIGNEE_WRITES))).toMatch(
+      /export async function autoAssignFirstReply\b/,
+    );
+    expect(stripComments(read(OUTBOUND_REPOSITORY))).toMatch(/\bautoAssignFirstReply\s*\(/);
+  });
+
+  it('writes customer_assignees only in assignee-writes.ts', () => {
+    expect(flagged(runtime, ASSIGNEES_WRITE, [ASSIGNEE_WRITES])).toEqual([]);
+    expect(ASSIGNEES_WRITE(stripComments(read(ASSIGNEE_WRITES)))).toBe(true);
+  });
+
+  it('the matchers flag synthetic offending sources', () => {
+    const file = 'apps/api/src/modules/chat/inbox.service.ts';
+    const offending: [Rule, string, string[]][] = [
+      [
+        (s) => AUTO_ASSIGN.test(s),
+        'await autoAssignFirstReply(tx, audit, input);',
+        AUTO_ASSIGN_FILES,
+      ],
+      [
+        (s) => AUTO_ASSIGN.test(s),
+        "import { autoAssignFirstReply } from './assignees/assignee-writes.js';",
+        AUTO_ASSIGN_FILES,
+      ],
+      [
+        ASSIGNEES_WRITE,
+        'sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES (1)`',
+        [ASSIGNEE_WRITES],
+      ],
+      [
+        ASSIGNEES_WRITE,
+        'sql`delete from "customer_assignees" where user_id = $1`',
+        [ASSIGNEE_WRITES],
+      ],
+      [ASSIGNEES_WRITE, 'await tx.insert(customerAssignees).values(row);', [ASSIGNEE_WRITES]],
+      [ASSIGNEES_WRITE, 'await tx.delete(customerAssignees).where(w);', [ASSIGNEE_WRITES]],
+    ];
+    for (const [rule, source, allowed] of offending) {
+      expect(flagged([[file, source]], rule, allowed), source).toEqual([file]);
+      expect(flagged([[allowed[0]!, source]], rule, allowed), source).toEqual([]);
+    }
+    const harmless: [Rule, string][] = [
+      [ASSIGNEES_WRITE, 'sql`SELECT 1 FROM customer_assignees a WHERE a.kind = $1`'],
+      [ASSIGNEES_WRITE, 'sql`INSERT INTO customer_assignee_events (id) VALUES ($1)`'],
+      [ASSIGNEES_WRITE, '// never DELETE FROM customer_assignees here\nconst a = 1;'],
+      [(s) => AUTO_ASSIGN.test(s), 'const autoAssignFirstReplyCount = 1;'],
+    ];
+    for (const [rule, source] of harmless)
+      expect(flagged([[file, source]], rule, []), source).toEqual([]);
+  });
+});

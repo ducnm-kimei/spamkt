@@ -1,13 +1,15 @@
 // S2-14a: send and retry repository as spa_app with RLS underneath: one `queued` row, one key, the
 // conversation state, outbox events and exactly one send job (ids only, never the text) per new
 // message; replays and concurrent duplicates give one message and one job; removed account; scope
-// (chat.send alone); retry only of a failed staff message with a retryable error and no delivery
+// (chat.send, or the queue with chat.queue / chat.view branch-all: S3-06a, the first sender becomes
+// the sale; auto-assign.serial.test.ts covers that path in depth); retry only of a failed staff message with a retryable error and no delivery
 // evidence (a late echo's zalo_msg_id / cli_msg_id).
 import { CHAT_SEND_ERROR_CODES, JOB_EVENT_TYPE, type Scope } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { branches, userBranchRoles, users } from '../../src/db/schema/index.js';
+import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
 import {
   queueOutboundMessage,
@@ -48,6 +50,7 @@ const acct = {} as Record<'a1' | 'aR' | 'a3', string>;
 // cv: Sale = sale; cOther: Sale = otherSale; cq: unassigned (queue); cR: on aR; c3: on a3; cb: B.
 const conv = {} as Record<'cv' | 'cOther' | 'cq' | 'cR' | 'c3' | 'cb', string>;
 let removedFailed: string;
+const customers: Record<string, string> = {};
 
 async function conversation(tx: Tx, tenantId: string, branchId: string, accountId: string) {
   const [id, customerId] = [uuidv7(), uuidv7()];
@@ -108,7 +111,6 @@ beforeAll(async () => {
   A = await createTestTenant(`Outbound A ${uuidv7()}`);
   B = await createTestTenant(`Outbound B ${uuidv7()}`);
   for (const u of U) user[u] = uuidv7();
-  const customers: Record<string, string> = {};
   await withTenant(A, async (tx) => {
     await tx.insert(users).values(
       U.map((u) => ({
@@ -138,7 +140,9 @@ beforeAll(async () => {
     conv.cOther = cOther.id;
     customers.cv = cv.customerId;
     customers.cOther = cOther.customerId;
-    conv.cq = (await conversation(tx, A, q1, acct.a1)).id;
+    const cq = await conversation(tx, A, q1, acct.a1);
+    conv.cq = cq.id;
+    customers.cq = cq.customerId;
     conv.cR = (await conversation(tx, A, q1, acct.aR)).id;
     conv.c3 = (await conversation(tx, A, q1, acct.a3)).id;
   });
@@ -177,8 +181,18 @@ const input = (conversationId: string, key = uuidv7(), text = TEXT) => ({
   externalMessageId: key,
   text,
 });
+const audit = new AuditWriter();
+// The repository's own access: chat.send, and no queue reach (what a caller without chat.queue and
+// without chat.view branch/all passes).
 const sendAs = (a: ScopeAccess, i: ReturnType<typeof input>) =>
-  withTenant(A, (tx) => queueOutboundMessage(tx, a, { ...i, userId: a.userId }));
+  withTenant(A, (tx) =>
+    queueOutboundMessage(
+      tx,
+      { userId: a.userId, send: a.scope!, queueReach: undefined },
+      { ...i, userId: a.userId },
+      audit,
+    ),
+  );
 const retryAs = (a: ScopeAccess, messageId: string) =>
   withTenant(A, (tx) => retryFailedMessage(tx, a, { tenantId: A, messageId }));
 
@@ -307,7 +321,7 @@ describe('queueOutboundMessage', () => {
   });
 
   it('two concurrent sends of one key through the service: one message, one job', async () => {
-    const service = new OutboundService();
+    const service = new OutboundService(audit);
     const actor = { tenantId: A, userId: user.owner };
     const key = uuidv7();
     const body = { externalMessageId: key, text: TEXT };
@@ -334,7 +348,7 @@ describe('queueOutboundMessage', () => {
     await conflict(sendAs(owner(), input(conv.c3)), 'CHANNEL_ACCOUNT_REMOVED');
   });
 
-  it('scope: owner all; other branch, other Sale, queue thread, tenant B, malformed: 404', async () => {
+  it('scope: owner all; other branch, other Sale, queue without reach, tenant B, malformed: 404', async () => {
     expect((await sendAs(owner(), input(conv.cOther))).replayed).toBe(false);
     const sale = access(user.sale, scope({ assigned: true }));
     expect((await sendAs(sale, input(conv.cv))).row.message.sentBy?.id).toBe(user.sale);
@@ -345,10 +359,18 @@ describe('queueOutboundMessage', () => {
     await miss(sendAs(owner(), input(conv.cb, keys[3])));
     await miss(sendAs(owner(), input('not-a-uuid', keys[4])));
     for (const key of keys) expect(await rowsOfKey(key)).toEqual({ ids: [], keys: 0 });
-    // The real Sale role holds chat.queue at q1: it reads cq yet cannot send there.
-    const service = new OutboundService();
+    // S3-06a: the real Sale role holds chat.queue at q1: it replies into cq (the queue) and, as the
+    // first sender, becomes the customer's sale in the same transaction.
+    const service = new OutboundService(audit);
     const body = { externalMessageId: uuidv7(), text: TEXT };
-    await miss(service.send({ tenantId: A, userId: user.sale }, conv.cq, body));
+    const sent = await service.send({ tenantId: A, userId: user.sale }, conv.cq, body);
+    expect(sent.sentBy?.id).toBe(user.sale);
+    const sales = await withTenant(A, async (tx) => {
+      const { rows } = await tx.execute<{ userId: string }>(sql`SELECT user_id::text AS "userId"
+        FROM customer_assignees WHERE customer_id = ${customers.cq} AND kind = 'sale'`);
+      return rows.map((r) => r.userId);
+    });
+    expect(sales).toEqual([user.sale]);
   });
 });
 
