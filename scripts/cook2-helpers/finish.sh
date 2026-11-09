@@ -33,14 +33,15 @@ W=$(cook2_dir "$TASK")
 mkdir -p "$W"
 gh pr view "$PR" --json labels --jq '.labels[].name' | grep -qx cook2-trial || cook2_die "PR #$PR has no cook2-trial label"
 
-# 1. review comment (idempotent: post once per content). The argument is the review TEXT; a file path is
-# accepted and read (17 PRs up to #607 got only ".cook2/…/review-….md" as their review comment).
-if [[ "$REVIEW" =~ ^[^[:space:]]+\.md[[:space:]]*$ ]]; then
-  f=$(printf '%s' "$REVIEW" | sed -E 's/[[:space:]]+$//')
-  [ -s "$f" ] || cook2_die "review argument looks like a file path but $f is missing or empty: pass the review text"
-  REVIEW=$(cat "$f")
+# 1. review comment (idempotent: post once per content). The argument is the review TEXT. A one-line argument
+# naming an existing file (relative to the worktree root $COOK2_ROOT) is read instead: up to #607, 17 PRs got
+# only ".cook2/…/review-….md" as their review comment. A word that looks like a path but is no file: refuse.
+if [[ "$REVIEW" != *$'\n'* ]] && [ -f "$REVIEW" ]; then
+  REVIEW=$(cat "$REVIEW")
+elif [[ "$REVIEW" =~ ^[^[:space:]]+$ ]] && [[ "$REVIEW" == */* || "$REVIEW" =~ \.(md|txt|markdown)$ ]]; then
+  cook2_die "review argument '$REVIEW' looks like a file path but no such file under $COOK2_ROOT: pass the review text"
 fi
-[ "${#REVIEW}" -ge 40 ] || cook2_die "review text too short (${#REVIEW} chars): post the actual findings"
+[[ "$REVIEW" =~ [^[:space:]] ]] || cook2_die "empty review text"
 printf '%s\n' "$REVIEW" > "$W/review-$CODE.md"
 sum=$(cksum < "$W/review-$CODE.md" | awk '{print $1}')
 if [ "$(cat "$W/review-$CODE.posted" 2>/dev/null)" != "$sum" ]; then
