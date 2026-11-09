@@ -62,6 +62,11 @@ class OwnerRule(unittest.TestCase):
         "cd /x && /x/scripts/merge-pr.sh 12 --owner",
         "scripts/cook-stack-merge.sh --owner --yes -r 1=none 1",
         "bash -c 'scripts/merge-pr.sh 12 --owner'",
+        "timeout 1800 scripts/merge-pr.sh 12 --owner",
+        "bash -x scripts/merge-pr.sh 12 --owner",
+        "nice -n 5 scripts/cook-stack-merge.sh --owner --yes -r 1=none 1",
+        "timeout 1800 env COOK2_GATE=--owner COOK2_REVIEWED=abc1234 scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
+        "G=--owner; export COOK2_GATE=$G; scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
     )
     ALLOWED_IN_COOK2 = (
         "COOK2_NO_MERGE=1 COOK2_GATE=--owner COOK2_REVIEWED=abc1234 scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
@@ -145,7 +150,10 @@ class VolumesRule(unittest.TestCase):
                          ("docker volume rm spamkt_pgdata", self.wt), ("docker volume prune -f", self.wt),
                          ("make zalo-reset", self.main), ("make clean", self.main),
                          ("docker compose down -v", self.bare), ("make zalo-reset", self.bare),
-                         ("docker compose down -v", os.path.join(self.bare, "apps"))):
+                         ("docker compose down -v", os.path.join(self.bare, "apps")),
+                         # a bare assignment is not exported: docker and make never see it (#628 review)
+                         ("COMPOSE_PROJECT_NAME=spa-s3; docker compose down -v", self.main),
+                         ("COMPOSE_PROJECT_NAME=spa-s3; make clean", self.main)):
             rc, err = bash(cmd, cwd)
             self.assertEqual(rc, 2, cmd)
             self.assertIn("guard[volumes]", err)
@@ -154,7 +162,9 @@ class VolumesRule(unittest.TestCase):
         for cmd, cwd in (("docker compose down -v", self.wt), ("docker compose down", self.main),
                          ("docker compose -p spa-localci-abc down -v --remove-orphans", self.main),
                          ("make zalo-reset", self.wt), ("docker volume rm spa-cook2-s3_pgdata", self.main),
-                         ("make down", self.main)):
+                         ("make down", self.main),
+                         ("export COMPOSE_PROJECT_NAME=spa-s3; docker compose down -v", self.main),
+                         ("COMPOSE_PROJECT_NAME=spa-s3; export COMPOSE_PROJECT_NAME; make clean", self.main)):
             self.assertEqual(bash(cmd, cwd)[0], 0, cmd)
 
     def test_compose_file_without_name_uses_its_folder(self):

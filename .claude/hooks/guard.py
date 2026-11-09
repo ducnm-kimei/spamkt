@@ -280,11 +280,17 @@ def check_volumes(argv, env, cwd):
             block("volumes", "`make %s` trên project `spamkt` xóa %s của chủ dự án" % (target, what))
 
 
+OWNER_SCRIPTS = OWNER_MERGE_SCRIPTS + ("finish.sh",)
+
+
 def script_argv(argv):
-    """argv of the script a segment runs: `bash x.sh a` and `x.sh a` both give ['x.sh', 'a']."""
-    if argv and argv[0] in ("bash", "sh", "zsh", "dash") and len(argv) > 1 and not argv[1].startswith("-"):
-        argv = [os.path.basename(argv[1])] + argv[2:]
-    return argv
+    """(assignments, argv) of the gated script a segment runs, wherever it sits behind wrappers:
+    `timeout 1800 env X=1 bash -x scripts/merge-pr.sh 12` gives ({'X': '1'}, ['merge-pr.sh', '12'])."""
+    for i, w in enumerate(argv):
+        if os.path.basename(w) in OWNER_SCRIPTS:
+            assigns = dict(a.split("=", 1) for a in argv[:i] if ASSIGN.match(a))
+            return assigns, [os.path.basename(w)] + argv[i + 1:]
+    return {}, []
 
 
 def git_toplevel(cwd):
@@ -297,9 +303,10 @@ def git_toplevel(cwd):
 
 
 def check_owner(argv, env, cwd):
-    argv = script_argv(argv)
+    assigns, argv = script_argv(argv)
     if not argv:
         return
+    env = dict(env, **assigns)
     name = argv[0]
     owner_merge = (name in OWNER_MERGE_SCRIPTS and "--owner" in argv[1:]) or (
         name == "finish.sh" and "--owner" in env.get("COOK2_GATE", "").split() and not env.get("COOK2_NO_MERGE"))
@@ -307,8 +314,16 @@ def check_owner(argv, env, cwd):
         block("owner", OWNER_HELP)
 
 
+def expand(value, shell_vars):
+    """$VAR and ${VAR} from what this command line set earlier (anything else stays as written)."""
+    return re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", lambda m: shell_vars.get(m.group(1), m.group(0)), value)
+
+
 def check_bash(cmd, cwd, exported=None):
+    """exported: variables a child process sees. A bare `VAR=x` is only a shell variable (children do not see
+    it) until `export VAR`; `VAR=x cmd` passes it to that one command."""
     exported = {} if exported is None else exported
+    shell_vars = dict(exported)
     try:
         segs = segments(cmd)
     except ValueError:
@@ -318,14 +333,17 @@ def check_bash(cmd, cwd, exported=None):
         return
     for seg in segs:
         env, argv = strip_prefix(seg)
+        env = {k: expand(v, shell_vars) for k, v in env.items()}
         if not argv:
-            exported.update(env)  # a bare `VAR=x` line sets a shell variable seen by later `export VAR`
+            shell_vars.update(env)
             continue
         if argv[0] == "export":
             for a in argv[1:]:
                 if ASSIGN.match(a):
                     k, v = a.split("=", 1)
-                    exported[k] = v
+                    shell_vars[k] = exported[k] = expand(v, shell_vars)
+                elif a in shell_vars:
+                    exported[a] = shell_vars[a]
             continue
         env = dict(exported, **env)
         if argv[0] == "cd" and len(argv) > 1:

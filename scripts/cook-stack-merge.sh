@@ -40,6 +40,9 @@ done
 [ ${#MODE_ARGS[@]} -gt 0 ] && [ ${#PRS[@]} -ge 1 ] || { sed -n '2,3p' "$0" >&2; exit 2; }
 rev_of() { local kv; for kv in "${REVS[@]}"; do [ "${kv%%=*}" = "$1" ] && { printf '%s' "${kv#*=}"; return 0; }; done; return 1; }
 cd "$(git rev-parse --show-toplevel)" || exit 2
+if [ "${MODE_ARGS[0]}" = --owner ] && { [[ "$(basename "$PWD")" == *-cook2-* ]] || [ "${COOK2_SESSION:-}" = 1 ]; }; then
+  echo "FAIL: --owner is not run from a cook2 worktree: the owner runs it from the main checkout"; exit 2
+fi
 git fetch -q origin dev || { echo "FAIL: git fetch origin dev"; exit 1; }
 GATE_DIR=$(mktemp -d) || exit 2
 trap 'rm -rf "$GATE_DIR"' EXIT
@@ -92,14 +95,16 @@ for ((i = n - 1; i >= 1; i--)); do
   for _ in $(seq 1 30); do # GitHub moves the parent's head a moment after the merge
     now=$(gh pr view "$parent" --json headRefOid -q .headRefOid); [ "$now" != "$before" ] && break; sleep 2
   done
-  [ "$now" != "$before" ] || { echo "FAIL: #$parent's head did not move after merging #$pr into it"; exit 1; }
+  [ "$now" != "$before" ] || { echo "FAIL: #$pr is merged into #$parent's branch but GitHub did not report the new head of #$parent within 60 s; nothing more merged. Run again with the PRs below it: ${PRS[*]:0:$i}"; exit 1; }
+  # A push to #$parent in between would change the content: the collapsed check below then finds no green CI run
+  # of that tree and refuses the squash.
   expect=$now
   echo "merged #$pr into #$parent (head ${now:0:7})"
 done
 
-# 4. The bottom PR now holds the whole stack.
+# 4. The bottom PR now holds the whole stack: squash exactly the head step 3 produced (one PR: the pre-flight head).
 git fetch -q origin dev "pull/$bottom/head" 2>/dev/null || true
-bottom_head=$(gh pr view "$bottom" --json headRefOid -q .headRefOid) || { echo "FAIL: cannot read #$bottom"; exit 1; }
+bottom_head=$expect
 if "${CHECK[@]}" "$bottom" "${MODE_ARGS[@]}" --collapsed >/tmp/cook-stack-$bottom.out 2>&1; then
   gh pr merge "$bottom" --squash --delete-branch --match-head-commit "$bottom_head" >/dev/null 2>&1
   st=$(gh pr view "$bottom" --json state,mergeCommit -q '.state+" "+((.mergeCommit.oid // "")[0:7])')
