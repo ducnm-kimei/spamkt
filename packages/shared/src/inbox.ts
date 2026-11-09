@@ -176,6 +176,34 @@ export const sendMessageBodySchema = z.strictObject({
   text: z.string().refine(sendable, 'not sendable text'),
 });
 
+// S3-07a; US-INB-11; permissions.md §7.1 item 2g; erd.md decision 26: internal notes. Staff only,
+// never sent to the customer. The page shares the message page's cursor codec and limits.
+export const INTERNAL_NOTE_BODY_MAX = 4000;
+export const NOTE_DELETE_WINDOW_MINUTES = 15;
+export const CHAT_NOTE_ERROR_CODES = { NOTE_DELETE_EXPIRED: 'NOTE_DELETE_EXPIRED' } as const;
+/** `body`: the send text rule (not blank, 1..4000 code points, no NUL or lone surrogate), kept
+ * exactly as written. */
+export const createNoteBodySchema = z.strictObject({
+  body: z.string().refine(sendable, 'not a valid note body'),
+});
+const staff = z.strictObject({ id: z.uuid(), name: z.string().min(1) });
+/** `body` null once deleted; `canDelete` is a display flag (the delete route checks again). */
+export const internalNoteSchema = z.strictObject({
+  id: z.uuid(),
+  conversationId: z.uuid(),
+  createdAt: instant,
+  author: staff,
+  body: chars(1, INTERNAL_NOTE_BODY_MAX).nullable(),
+  deleted: z.boolean(),
+  canDelete: z.boolean(),
+  mentions: z.array(z.strictObject({ userId: z.uuid(), name: z.string().min(1) })).max(10),
+});
+export const notePageSchema = pageOf(internalNoteSchema);
+export const notePageQuerySchema = messagePageQuerySchema;
+
+export type CreateNoteBody = z.input<typeof createNoteBodySchema>;
+export type InternalNote = z.infer<typeof internalNoteSchema>;
+export type NotePage = z.infer<typeof notePageSchema>;
 export type SendMessageBody = z.input<typeof sendMessageBodySchema>;
 export type ConversationListQuery = z.input<typeof conversationListQuerySchema>;
 export type MessagePageQuery = z.input<typeof messagePageQuerySchema>;

@@ -7,6 +7,10 @@ import {
   customerAssigneesChangedEventSchema,
   MESSAGE_STATUS_CHANGED_EVENT,
   messageStatusChangedEventSchema,
+  NOTE_CREATED_EVENT,
+  NOTE_DELETED_EVENT,
+  noteCreatedEventSchema,
+  noteDeletedEventSchema,
   writeChatEvent,
 } from '../../src/modules/chat/chat-events.js';
 import { retryOutcome } from '../../src/modules/channel/inbound/core-consumer.js';
@@ -156,6 +160,50 @@ describe('customer.assignees_changed (S3-06a)', () => {
     const tx = { execute } as unknown as Tx;
     const payload = { ...changed(), text: 'xin chao' } as unknown as ReturnType<typeof changed>;
     await expect(writeChatEvent(tx, CUSTOMER_ASSIGNEES_CHANGED_EVENT, payload)).rejects.toThrow();
+    expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+describe('note.created / note.deleted (S3-07a)', () => {
+  const created = () => ({
+    conversationId: uuidv7(),
+    noteId: uuidv7(),
+    authorUserId: uuidv7(),
+    mentionedUserIds: [] as string[],
+  });
+  const deleted = () => ({ conversationId: uuidv7(), noteId: uuidv7() });
+  it('accepts the strict shapes: ids only', () => {
+    expect(NOTE_CREATED_EVENT).toBe('note.created');
+    expect(NOTE_DELETED_EVENT).toBe('note.deleted');
+    expect(noteCreatedEventSchema.safeParse(created()).success).toBe(true);
+    const ten = { ...created(), mentionedUserIds: Array.from({ length: 10 }, () => uuidv7()) };
+    expect(noteCreatedEventSchema.safeParse(ten).success).toBe(true);
+    expect(noteDeletedEventSchema.safeParse(deleted()).success).toBe(true);
+  });
+  it.each([
+    ['the body', { body: 'Goi lai chi luc 3h' }],
+    ['an author name', { authorName: 'Nguyen Thi A' }],
+    ['non-uuid note', { noteId: 'n-1' }],
+    ['non-uuid mention', { mentionedUserIds: ['sale-1'] }],
+    ['11 mentions', { mentionedUserIds: Array.from({ length: 11 }, () => uuidv7()) }],
+    ['a missing author', { authorUserId: undefined }],
+  ])('note.created refuses %s', (_name, extra) => {
+    expect(noteCreatedEventSchema.safeParse({ ...created(), ...extra }).success).toBe(false);
+  });
+  it.each([
+    ['the body', { body: 'Goi lai chi luc 3h' }],
+    ['an author', { authorUserId: uuidv7() }],
+    ['non-uuid conversation', { conversationId: 'thr-1' }],
+  ])('note.deleted refuses %s', (_name, extra) => {
+    expect(noteDeletedEventSchema.safeParse({ ...deleted(), ...extra }).success).toBe(false);
+  });
+  it('writeChatEvent refuses a body before touching the database', async () => {
+    const execute = vi.fn();
+    const tx = { execute } as unknown as Tx;
+    const withBody = { ...created(), body: 'x' } as unknown as ReturnType<typeof created>;
+    await expect(writeChatEvent(tx, NOTE_CREATED_EVENT, withBody)).rejects.toThrow();
+    const gone = { ...deleted(), body: 'x' } as unknown as ReturnType<typeof deleted>;
+    await expect(writeChatEvent(tx, NOTE_DELETED_EVENT, gone)).rejects.toThrow();
     expect(execute).not.toHaveBeenCalled();
   });
 });

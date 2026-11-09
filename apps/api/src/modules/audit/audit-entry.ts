@@ -212,6 +212,9 @@ export const AUDIT_ACTIONS = Object.freeze({
   // mode `auto`: the first reply into the queue (actor = that sender); `manual`: chat.assign.
   'customer.assignee_added': define('customer', BY_USER, REQUIRED, assigneeFields),
   'customer.assignee_removed': define('customer', BY_USER, REQUIRED, assigneeFields),
+  // S3-07a (US-INB-11): an internal note soft deleted by its author. objectId: the note; never
+  // its body.
+  'internal_note.deleted': define('internal_note', BY_USER, REQUIRED, { conversationId: uuid }),
   'campaign.created': define('campaign', BY_USER, REQUIRED, campaignFields),
   'campaign.approved': define('campaign', BY_USER, REQUIRED),
   // The system stops a campaign itself when its error rate passes the threshold (invariant 6).

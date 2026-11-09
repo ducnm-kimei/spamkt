@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CHAT_NOTE_ERROR_CODES,
   conversationDetailSchema,
   conversationDoneBodySchema,
   conversationListItemSchema,
   conversationListQuerySchema,
+  createNoteBodySchema,
   inboxAttachmentSchema,
   inboxMessageSchema,
+  INTERNAL_NOTE_BODY_MAX,
+  internalNoteSchema,
   markReadBodySchema,
   maskPhonesInText,
+  NOTE_DELETE_WINDOW_MINUTES,
+  notePageQuerySchema,
+  notePageSchema,
   sendMessageBodySchema,
 } from './inbox.ts';
 
@@ -208,5 +215,68 @@ describe('sendMessageBodySchema (S2-14a)', () => {
     const parsed = parse({ externalMessageId: key.toUpperCase(), text });
     expect(parsed.data).toEqual({ externalMessageId: key, text });
     expect(emojis).toHaveLength(8000);
+  });
+});
+
+describe('internal note schemas (S3-07a)', () => {
+  const parse = (body: unknown) => createNoteBodySchema.safeParse(body);
+  it('fixes the limits and the error code', () => {
+    expect(INTERNAL_NOTE_BODY_MAX).toBe(4000);
+    expect(NOTE_DELETE_WINDOW_MINUTES).toBe(15);
+    expect(CHAT_NOTE_ERROR_CODES).toEqual({ NOTE_DELETE_EXPIRED: 'NOTE_DELETE_EXPIRED' });
+  });
+  it.each([
+    ['1 code point', { body: 'a' }, true],
+    ['4000 code points (emoji, 8000 UTF-16 units)', { body: '😀'.repeat(4000) }, true],
+    ['4001 code points', { body: 'a'.repeat(4001) }, false],
+    ['empty', { body: '' }, false],
+    ['whitespace only', { body: ' \n\t ' }, false],
+    ['NUL inside', { body: 'Ghi\u0000chu' }, false],
+    ['lone surrogate', { body: 'Ghi\ud83d' }, false],
+    ['extra key', { body: 'x', mentionUserIds: [] }, false],
+    ['missing body', {}, false],
+    ['body not a string', { body: 1 }, false],
+  ] as const)('createNoteBodySchema: %s', (_name, body, ok) => {
+    expect(parse(body).success).toBe(ok);
+  });
+  it('keeps the body exactly as written', () => {
+    const body = '  \n Goi lai chi luc 3h\n';
+    expect(parse({ body }).data).toEqual({ body });
+  });
+
+  const note = {
+    id,
+    conversationId: id,
+    createdAt: at,
+    author: { id, name: 'Nhan Vien A' },
+    body: 'Khach thich phong rieng',
+    deleted: false,
+    canDelete: true,
+    mentions: [],
+  };
+  it('internalNoteSchema is strict; a deleted note has a null body', () => {
+    expect(internalNoteSchema.safeParse(note).success).toBe(true);
+    const deleted = { ...note, body: null, deleted: true, canDelete: false };
+    expect(internalNoteSchema.safeParse(deleted).success).toBe(true);
+    expect(internalNoteSchema.safeParse({ ...note, authorPhone: '0901234567' }).success).toBe(
+      false,
+    );
+    const author = { ...note.author, email: 'a@b.c' };
+    expect(internalNoteSchema.safeParse({ ...note, author }).success).toBe(false);
+    expect(internalNoteSchema.safeParse({ ...note, body: '' }).success).toBe(false);
+    expect(internalNoteSchema.safeParse({ ...note, createdAt: 'yesterday' }).success).toBe(false);
+    const missing: Partial<typeof note> = { ...note };
+    delete missing.canDelete;
+    expect(internalNoteSchema.safeParse(missing).success).toBe(false);
+  });
+  it('a page of notes and its query (same limits as the message page)', () => {
+    expect(notePageSchema.safeParse({ items: [note], nextCursor: null }).success).toBe(true);
+    expect(notePageSchema.safeParse({ items: [note], nextCursor: null, total: 1 }).success).toBe(
+      false,
+    );
+    expect(notePageQuerySchema.parse({})).toEqual({ limit: 30 });
+    expect(notePageQuerySchema.safeParse({ limit: '51' }).success).toBe(false);
+    expect(notePageQuerySchema.safeParse({ limit: '0' }).success).toBe(false);
+    expect(notePageQuerySchema.safeParse({ before: 'x' }).success).toBe(false);
   });
 });

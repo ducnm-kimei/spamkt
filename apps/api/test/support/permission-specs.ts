@@ -123,6 +123,15 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'callRoute fills :id only; the literal :userId is not an assignee (404 after the permission and scope gates). Success: test/chat/assignees-http.test.ts and the S2 chat matrix.',
   },
+  // S3-07a: notes; the caller writes into the fresh conversation (send scope incl. the queue).
+  'GET /conversations/:id/notes': { kind: 'conversation' },
+  'POST /conversations/:id/notes': { kind: 'conversation', body: () => ({ body: 'Ghi chu' }) },
+  'DELETE /conversations/:id/notes/:noteId': {
+    kind: 'conversation',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :noteId is no note (404 after the permission and scope gates). Success: test/chat/notes-http.test.ts and the S2 chat matrix.',
+  },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
   'POST /roles': {

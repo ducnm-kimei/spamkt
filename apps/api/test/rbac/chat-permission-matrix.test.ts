@@ -91,6 +91,12 @@ interface ChatRouteSpec {
   readonly body?: (c: BodyContext) => unknown;
   /** The `:userId` of the call on `target` (S3-06b: an assignee written for the call). */
   readonly userParam?: (c: BodyContext, target: ChatFixture) => Promise<string>;
+  /** The `:noteId` of the call on `target` (S3-07a: a note written by `actor` for the call). */
+  readonly noteParam?: (
+    c: BodyContext,
+    target: ChatFixture,
+    actor: ChatActorRef,
+  ) => Promise<string>;
   /** Body pointing into tenant B (route without :id taking an id in the body) -> 404. */
   readonly foreignBody?: (c: BodyContext) => unknown;
 }
@@ -157,6 +163,21 @@ const CHAT_ROUTE_SPECS: Record<string, ChatRouteSpec> = {
     body: ({ cw }) => ({ toUserId: cw.senders.a }),
     userParam: (c, target) => extraAssignee(c.cw, target),
   },
+  // S3-07a: notes. Create and delete = chat.send ∪ the queue (§7.1 item 2g, as sending a message).
+  'GET /conversations/:id/notes': { target: 'conversation', check: 'read' },
+  'POST /conversations/:id/notes': {
+    target: 'conversation',
+    check: 'reply',
+    fresh: true,
+    body: () => ({ body: 'Ghi chu' }),
+  },
+  // :noteId = a note of the actor itself on the fresh copy (tenant B: a random id, 404 anyway).
+  'DELETE /conversations/:id/notes/:noteId': {
+    target: 'conversation',
+    check: 'reply',
+    fresh: true,
+    noteParam: (_c, target, actor) => ownNote(target, actor),
+  },
   'GET /channel-accounts/health': { target: 'accountList', check: 'health' },
   'GET /channel-accounts/status': { target: 'accountStatus', check: 'status' },
   'GET /channel-accounts': { target: 'accountList', check: 'connect' },
@@ -207,11 +228,26 @@ async function extraAssignee(w: ChatWorld, target: ChatFixture): Promise<string>
   );
   return userId;
 }
-/** `row` with `:userId` filled (callRoute fills :id and :sessionId only). */
-const withUser = (row: Row, userId: string | undefined): Row =>
-  userId === undefined
-    ? row
-    : { ...row, r: { ...row.r, path: row.r.path.replace(':userId', userId) } };
+/** A note by `actor` on `target`, written as the schema owner (tenant B: a random id). */
+async function ownNote(target: ChatFixture, actor: ChatActorRef): Promise<string> {
+  if (target.tenant === 'b') return uuidv7();
+  const id = uuidv7();
+  await asOwnerTenant(cw.a.tenantId, (client) =>
+    client.query(
+      `INSERT INTO internal_notes (id, tenant_id, conversation_id, branch_id, author_user_id, body)
+        SELECT $1, tenant_id, id, branch_id, $3, 'Ghi chu' FROM conversations WHERE id = $2`,
+      [id, target.id, actor.userId],
+    ),
+  );
+  return id;
+}
+/** `row` with `:userId` / `:noteId` filled (callRoute fills :id and :sessionId only). */
+const withUser = (row: Row, userId: string | undefined, noteId?: string): Row => {
+  let path = row.r.path;
+  if (userId !== undefined) path = path.replace(':userId', userId);
+  if (noteId !== undefined) path = path.replace(':noteId', noteId);
+  return path === row.r.path ? row : { ...row, r: { ...row.r, path } };
+};
 const ledger: Record<string, unknown>[] = [];
 
 interface Expected {
@@ -341,7 +377,9 @@ async function conversationCases(
       const id = spec.target === 'message' ? target.outboundId : target.id;
       const body = spec.body?.({ cw: w, tenant: w.a });
       const userId = await spec.userParam?.({ cw: w, tenant: w.a }, target);
-      const out = await callRoute(server, withUser(row, userId), w.a.host, token, { id }, body);
+      const noteId = await spec.noteParam?.({ cw: w, tenant: w.a }, target, actor);
+      const filled = withUser(row, userId, noteId);
+      const out = await callRoute(server, filled, w.a.host, token, { id }, body);
       const cell = { route: row.route, who: actor.key, conv: conv.key, case: caseOf(want, conv) };
       check(bad, cell, want, out, record);
     }

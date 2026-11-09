@@ -14,6 +14,8 @@ export const CONVERSATION_UPDATED_EVENT = 'conversation.updated';
 export const CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT = 'channel_account.status_changed';
 export const MESSAGE_STATUS_CHANGED_EVENT = 'message.status_changed';
 export const CUSTOMER_ASSIGNEES_CHANGED_EVENT = 'customer.assignees_changed';
+export const NOTE_CREATED_EVENT = 'note.created';
+export const NOTE_DELETED_EVENT = 'note.deleted';
 export const CHAT_EVENT_VERSION = 1;
 const instant = z.iso.datetime();
 export const messageReceivedEventSchema = z.strictObject({
@@ -60,12 +62,25 @@ export const customerAssigneesChangedEventSchema = z.strictObject({
   queueBefore: z.boolean(),
   queueAfter: z.boolean(),
 });
+// S3-07a: an internal note written or deleted; ids only (never the body or a name).
+export const noteCreatedEventSchema = z.strictObject({
+  conversationId: z.uuid(),
+  noteId: z.uuid(),
+  authorUserId: z.uuid(),
+  mentionedUserIds: z.array(z.uuid()).max(10),
+});
+export const noteDeletedEventSchema = z.strictObject({
+  conversationId: z.uuid(),
+  noteId: z.uuid(),
+});
 const schemas = {
   [MESSAGE_RECEIVED_EVENT]: messageReceivedEventSchema,
   [MESSAGE_STATUS_CHANGED_EVENT]: messageStatusChangedEventSchema,
   [CONVERSATION_UPDATED_EVENT]: conversationUpdatedEventSchema,
   [CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT]: channelAccountStatusChangedEventSchema,
   [CUSTOMER_ASSIGNEES_CHANGED_EVENT]: customerAssigneesChangedEventSchema,
+  [NOTE_CREATED_EVENT]: noteCreatedEventSchema,
+  [NOTE_DELETED_EVENT]: noteDeletedEventSchema,
 };
 class ChatEventError extends Error {
   readonly code = 'CHAT_EVENT_DB_FAILED';
