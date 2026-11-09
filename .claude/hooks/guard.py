@@ -33,7 +33,7 @@ MERGE_HELP = (
 )
 GATE_FILES = re.compile(
     r"^(scripts/cook-merge-check\.sh|scripts/cook-local-ci\.sh|scripts/merge-pr\.sh|scripts/cook-stack-merge\.sh"
-    r"|scripts/cook2-helpers/finish\.sh|\.github/scripts/pr_risk\.py|\.claude/settings\.json|\.claude/hooks/)"
+    r"|scripts/cook2-helpers/finish\.sh|scripts/cook2-helpers/common\.sh|\.github/scripts/pr_risk\.py|\.claude/settings(\.local)?\.json|\.claude/hooks/)"
 )
 PROTECTED_BRANCHES = ("main", "dev")
 SHARED_PROJECT = "spamkt"
@@ -115,12 +115,28 @@ def strip_prefix(argv):
 
 # ---------------------------------------------------------------- rules on Bash
 
+GH_VALUE_FLAGS = {"-R", "--repo", "--hostname"}
+
+
+def gh_positional(argv):
+    out, skip = [], False
+    for w in argv[1:]:
+        if skip:
+            skip = False
+        elif w in GH_VALUE_FLAGS:
+            skip = True
+        elif not w.startswith("-"):
+            out.append(w)
+    return out
+
+
 def check_merge(argv):
     if len(argv) < 2 or argv[0] != "gh":
         return
-    if argv[1] == "pr" and "merge" in argv[2:3]:
+    pos = gh_positional(argv)
+    if pos[:2] == ["pr", "merge"]:
         block("merge", "không gọi thẳng `gh pr merge`; " + MERGE_HELP)
-    if argv[1] == "api":
+    if pos[:1] == ["api"]:
         body = " ".join(argv[2:])
         if re.search(r"pulls/[^/\s]+/merge\b", body) or re.search(r"(mergePullRequest|enablePullRequestAutoMerge)", body):
             block("merge", "không merge qua `gh api`; " + MERGE_HELP)
@@ -140,7 +156,16 @@ def git_subcommand(argv):
     return []
 
 
-def check_push(argv):
+def current_branch(cwd):
+    try:
+        r = subprocess.run(["git", "-C", cwd, "symbolic-ref", "--short", "-q", "HEAD"], capture_output=True,
+                           text=True, timeout=5)
+        return r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def check_push(argv, cwd):
     if not argv or argv[0] != "git":
         return
     sub = git_subcommand(argv)
@@ -153,13 +178,20 @@ def check_push(argv):
         if re.match(r"^-[a-zA-Z]*f", a) and not a.startswith("--"):
             block("push", "không force push (`%s`)" % a)
     positional = [a for a in args if not a.startswith("-")]
-    for ref in positional[1:]:  # first positional is the remote
+    refs = positional[1:]  # first positional is the remote
+    current = current_branch(cwd)
+    if not refs:
+        if current in PROTECTED_BRANCHES:
+            block("push", "đang ở nhánh `%s`: `git push` sẽ đẩy thẳng vào `%s`; tạo nhánh và mở PR" % (current, current))
+    for ref in refs:
         if ref.startswith("+"):
             block("push", "refspec `%s` là force push" % ref)
         if ref.startswith(":"):
             block("push", "refspec `%s` xóa nhánh từ xa" % ref)
         dest = ref.split(":", 1)[1] if ":" in ref else ref
         dest = re.sub(r"^refs/heads/", "", dest)
+        if dest in ("HEAD", "@"):
+            dest = current or dest
         if dest in PROTECTED_BRANCHES:
             block("push", "không push thẳng vào `%s`; mở PR vào dev (chỉ chủ dự án merge dev → main)" % dest)
 
@@ -189,7 +221,32 @@ def compose_project(argv, env, cwd):
     from_file = read_env_file(os.path.join(cwd, ".env"))
     if from_file:
         return from_file
-    return os.path.basename(os.path.normpath(cwd)).lower()
+    # Docker then takes the top-level `name:` of the compose file it finds (cwd or a parent): spamkt's
+    # compose.yaml says `name: spamkt`, so a worktree without .env targets the owner's project.
+    d = os.path.normpath(cwd)
+    while True:
+        for fn in ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"):
+            name = read_compose_name(os.path.join(d, fn))
+            if name:
+                return name
+            if os.path.isfile(os.path.join(d, fn)):
+                return os.path.basename(d).lower()
+        parent = os.path.dirname(d)
+        if parent == d:
+            return os.path.basename(os.path.normpath(cwd)).lower()
+        d = parent
+
+
+def read_compose_name(path):
+    try:
+        with open(path) as f:
+            for line in f:
+                m = re.match(r"^name:\s*['\"]?([^'\"\s#]+)", line)
+                if m:
+                    return m.group(1)
+    except OSError:
+        pass
+    return None
 
 
 def check_volumes(argv, env, cwd):
@@ -207,9 +264,9 @@ def check_volumes(argv, env, cwd):
             names = [a for a in rest[2:] if not a.startswith("-")]
             if any(n.startswith(SHARED_PROJECT + "_") for n in names):
                 block("volumes", "không xóa volume của project `spamkt`")
-    if argv[0] == "make" and "zalo-reset" in argv[1:]:
-        if compose_project([], env, cwd) == SHARED_PROJECT:
-            block("volumes", "`make zalo-reset` trên project `spamkt` xóa phiên Zalo thử nghiệm của chủ dự án")
+    for target, what in (("zalo-reset", "phiên Zalo thử nghiệm"), ("clean", "toàn bộ volume (cả database)")):
+        if argv[0] == "make" and target in argv[1:] and compose_project([], env, cwd) == SHARED_PROJECT:
+            block("volumes", "`make %s` trên project `spamkt` xóa %s của chủ dự án" % (target, what))
 
 
 def check_bash(cmd, cwd):
@@ -227,8 +284,14 @@ def check_bash(cmd, cwd):
         if argv[0] == "cd" and len(argv) > 1:
             cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(argv[1])))
             continue
+        if argv[0] in ("bash", "sh", "zsh", "dash") and "-c" in argv[1:-1]:
+            check_bash(argv[argv.index("-c") + 1], cwd)
+            continue
+        if argv[0] == "eval":
+            check_bash(" ".join(argv[1:]), cwd)
+            continue
         check_merge(argv)
-        check_push(argv)
+        check_push(argv, cwd)
         check_volumes(argv, env, cwd)
 
 
