@@ -156,15 +156,21 @@ function consume(f: Fixture, handler: IngestHandlers['message'] = createMessageH
   return outcomes;
 }
 async function drained(f: Fixture, outcomes: string[], count: number) {
-  await vi.waitFor(async () => {
-    expect(outcomes.filter((x) => x === 'ack').length).toBeGreaterThanOrEqual(count);
-    expect(
-      (
-        (await redis.xpending(zaloEventsStreamKey(f.channelAccountId), ZALO_CORE_GROUP)) as [number]
-      )[0],
-    ).toBe(0);
-    expect(await redis.xlen(f.streams.deadLetterKey)).toBe(0);
-  });
+  await vi.waitFor(
+    async () => {
+      expect(outcomes.filter((x) => x === 'ack').length).toBeGreaterThanOrEqual(count);
+      expect(
+        (
+          (await redis.xpending(zaloEventsStreamKey(f.channelAccountId), ZALO_CORE_GROUP)) as [
+            number,
+          ]
+        )[0],
+      ).toBe(0);
+      expect(await redis.xlen(f.streams.deadLetterKey)).toBe(0);
+      // Default waitFor budget is 1 s; under the full parallel suite six acks take longer (S3-09a local CI).
+    },
+    { timeout: 4000, interval: 25 },
+  );
 }
 async function snapshot(f: Fixture, tenantId = f.tenantId) {
   return withTenant(tenantId, async (tx) => ({
