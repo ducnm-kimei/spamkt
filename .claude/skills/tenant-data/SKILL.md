@@ -48,3 +48,12 @@ Test bắt buộc cho repository/endpoint mới: dữ liệu tenant A không đ�
 ## Khác
 
 Lưu UTC, hiển thị `Asia/Ho_Chi_Minh`. Khóa chính UUID v7. Văn bản hiển thị qua i18n (mặc định tiếng Việt).
+
+## Gotchas (lỗi nghiêm trọng review đã bắt, thêm khi gặp lần 2)
+
+- **Che SĐT ở mọi đường ra mới**, không chỉ trường `phone`: bản xem trước tin cuối (`lastMessagePreview`, #451), nội dung tin trong lịch sử (#453), payload realtime/push. Mỗi endpoint trả văn bản của khách cần test "thiếu `customer.phone.full` → chuỗi đã che".
+- **So id sau khi chuẩn hóa chữ thường.** UUID viết hoa làm so sánh người dùng lệch: người bị gỡ không nhận `access_revoked` và tự báo cho chính mình (#598).
+- **Thu hồi phiên chỉ cắt đúng `sessionIds` của sự kiện**, không "mọi phiên đang có": sự kiện trễ hoặc replay sẽ cắt nhầm phiên mới đăng nhập (#465).
+- **Phát realtime theo từng audience độc lập**: lỗi một audience không chặn audience khác; đọc dòng một lần mỗi sự kiện; không tự bỏ sự kiện "cũ" theo phỏng đoán (có thể làm mất sự kiện hợp lệ) (#469).
+- **Đếm theo trạng thái không trùng nhóm**: một bản ghi chỉ thuộc một ô (#508).
+- Khóa: theo thứ tự đã ghi trong `erd.md` (RBAC: §4 `rbac_revisions`; chat: §7 quyết định 21, khóa dòng `customers`); thêm `FOR SHARE`/`FOR UPDATE` mới trên bảng mà luồng nhận tin cũng khóa (ví dụ `channel_accounts`) là dấu hiệu deadlock (#456).
