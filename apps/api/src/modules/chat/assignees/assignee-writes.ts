@@ -269,7 +269,13 @@ export async function changeAssignees(
   },
 ): Promise<boolean> {
   const { customerId, id: conversationId } = target;
-  const { actorUserId, remove, add } = change;
+  // Path/body ids may arrive upper-case (z.uuid() accepts it); events and comparisons use lower-case.
+  const actorUserId = change.actorUserId.toLowerCase();
+  const remove = change.remove?.toLowerCase();
+  const add =
+    change.add === undefined
+      ? undefined
+      : { ...change.add, userId: change.add.userId.toLowerCase() };
   const base = {
     customerId,
     conversationId,

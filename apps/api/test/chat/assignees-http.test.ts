@@ -683,6 +683,13 @@ describe('notifications of kind assigned', () => {
     expect(await notesOf(conv.customerId)).toEqual([]);
   });
 
+  it('an upper-case id of the actor still counts as self-assignment (no notification)', async () => {
+    const conv = await qB();
+    const res = await add(conv.id, u.mgrB, { userId: u.mgrB.userId.toUpperCase(), kind: 'sale' });
+    expect(res.status).toBe(201);
+    expect(await notesOf(conv.customerId)).toEqual([]);
+  });
+
   it('transfer notifies the new assignee only; DELETE notifies nobody', async () => {
     const aB = await assignedB(['saleB1']);
     const moved = await transfer(aB.id, u.mgrB, u.saleB1.userId, { toUserId: u.saleB2.userId });
