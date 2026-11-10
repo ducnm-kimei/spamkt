@@ -15,8 +15,9 @@
 #
 # Checks: PR open with base dev; local CI (scripts/cook-local-ci.sh, replaces GitHub Actions since 23/10/2026)
 # passed on the CURRENT head SHA, or on any commit with the IDENTICAL tree (the tip of a stack whose children
-# were merged into the parent, a pure merge commit, a re-push of the same content), in full mode for --auto R3;
-# dev not frozen by a red task gate (.cook/ci-freeze; only a fix with COOK_CI_FIX_FREEZE=1 and --auto R3 or --owner passes); no unresolved
+# were merged into the parent, a pure merge commit, a re-push of the same content), in full mode for --auto R3:
+# only with COOK_CI_PER_PR=1, for a collapsed stack and for the fix of a frozen dev (no local CI per PR since
+# 10/11/2026); dev not frozen by a red task gate (.cook/ci-freeze; see below); no unresolved
 # review threads; the PR is re-graded now with pr_risk.py taken from origin/dev (never the PR's copy or an
 # old label). --auto additionally requires level <= the given one and no needs-owner label. --auto R3 instead
 # waives needs-owner and owner_only (full auto, owner decision 10/11/2026: gates, rules, deploy, secrets, crypto,
@@ -72,19 +73,30 @@ if m not in ("full","fast","web-only","docs"): m="full" if "test" in (d.get("ste
 ok = d.get("ok") is True and (not sys.argv[2] or m=="full") and (not sys.argv[3] or m in ("full","fast"))
 sys.exit(0 if ok else 1)' "$f" "$need_full" "${2:-}"
 }
-# Task gate red (scripts/cook2-helpers/task-gate.sh): dev is frozen until a green full run contains the failing
-# commit. Only the fix merges meanwhile, with COOK_CI_FIX_FREEZE=1 and --auto R3 (full CI + security review) or
-# --owner; --auto R1/R2 never pass.
-if [ -f "$main/.cook/ci-freeze" ] && { [ -z "${COOK_CI_FIX_FREEZE:-}" ] || { [ "$MODE" != owner ] && [ "$ALLOW" != R3 ]; }; }; then
-  fail+=("dev đang đóng băng vì cổng task đỏ: $(head -c 300 "$main/.cook/ci-freeze" | tr '\n' ' ') (PR sửa lỗi merge bằng --auto R3 hoặc --owner, với COOK_CI_FIX_FREEZE=1)")
-fi
 git fetch -q origin dev "pull/$PR/head" 2>/dev/null || true # the head must be local to compare trees
 tree=$(git rev-parse --verify -q "$head^{tree}" 2>/dev/null || true)
+# Task gate red (scripts/cook2-helpers/task-gate.sh): dev is frozen until a green full run contains the failing
+# commit. Meanwhile only a fix merges: COOK_CI_FIX_FREEZE=1 with --auto R3 or --owner, AND its head must contain the
+# failing commit AND pass the FULL local CI itself (finish.sh / merge-pr.sh run it), so an unrelated PR that sets
+# the variable cannot slip in: it would carry the red commit and fail the same suite.
+FIX_NEEDS_CI=""
+if [ -f "$main/.cook/ci-freeze" ]; then
+  failed=$(head -1 "$main/.cook/ci-freeze")
+  if [ -z "${COOK_CI_FIX_FREEZE:-}" ] || { [ "$MODE" != owner ] && [ "$ALLOW" != R3 ]; }; then
+    fail+=("dev đang đóng băng vì cổng task đỏ: $(head -c 300 "$main/.cook/ci-freeze" | tr '\n' ' ') (chỉ PR sửa lỗi: --auto R3 hoặc --owner, với COOK_CI_FIX_FREEZE=1, CI full xanh trên head)")
+  else
+    git merge-base --is-ancestor "$failed" "$head" 2>/dev/null \
+      || fail+=("PR sửa lỗi phải chứa commit đã làm đỏ ${failed:0:7} (đồng bộ với dev rồi chạy lại)")
+    FIX_NEEDS_CI=1; need_full=1
+  fi
+fi
 # No local CI per PR (owner decision 10/11/2026): a PR merges on its phase verification in the worktree
 # (cook2 verify.sh: migrate, gen, lint, the phase's tests; the whole make test for DB/permission phases) and
 # review; the full suite runs once per task on dev (scripts/cook2-helpers/task-gate.sh, red = freeze).
-# COOK_CI_PER_PR=1 restores the per-PR check below.
-if [ -n "$NO_CI" ] || [ -z "${COOK_CI_PER_PR:-}" ]; then
+# COOK_CI_PER_PR=1 restores the per-PR check below. Two cases always need it: the fix of a frozen dev (above),
+# and a collapsed stack (--collapsed skips the reviewed-content check, so the tip's tree-equal green run is what
+# proves the squashed content; cook-stack-merge.sh asks for it).
+if [ -n "$NO_CI" ] || { [ -z "${COOK_CI_PER_PR:-}" ] && [ -z "$FIX_NEEDS_CI" ] && [ -z "$COLLAPSED" ]; }; then
   :
 elif ci_green "$head"; then
   :
@@ -130,8 +142,8 @@ if [ "$MODE" = auto ]; then
   [ "$(rank "$level")" -le "$(rank "$ALLOW")" ] || fail+=("mức hiện tại $level > cho phép $ALLOW")
   if [ "$ALLOW" = R3 ]; then
     # Full auto (owner decision 10/11/2026): needs-owner and pr_risk owner_only no longer block. Every PR that
-    # would have waited for the owner merges here, behind the full local CI and a clean security review, and
-    # finish.sh labels it owner-spot-check so the owner reads it afterwards (and at dev -> main).
+    # would have waited for the owner merges here behind review and a clean security review; finish.sh and
+    # merge-pr.sh label it owner-spot-check on this NOTE (or needs-owner), and release-digest.sh lists it.
     [ "$owner_only" = no ] || echo "NOTE #$PR owner_only=yes: merged under full auto, owner reads it afterwards" >&2
     if [ -n "$COLLAPSED" ]; then
       : # each member of the stack passed this gate with its own --reviewed SHA in cook-stack-merge.sh's pre-flight
@@ -147,7 +159,7 @@ sys.exit(0 if ok else 1)' "${REVIEWED:0:7}" \
         || fail+=("chưa có security review sạch cho ${REVIEWED:0:7}: cần comment có dòng đầu đúng dấu của SHA này và dòng 'Kết luận: sạch'")
     fi
   else
-    case ",$labels," in *",needs-owner,"*) fail+=("có nhãn needs-owner: tự merge qua --auto R3 (local CI full + security review sạch)");; esac
+    case ",$labels," in *",needs-owner,"*) fail+=("có nhãn needs-owner: tự merge qua --auto R3 (review high + security review sạch)");; esac
   fi
 fi
 

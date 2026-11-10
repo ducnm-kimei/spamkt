@@ -87,9 +87,12 @@ done
 head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || cook2_die "cannot read PR head"
 # No local CI per PR (owner decision 10/11/2026): the phase was verified in the worktree (verify.sh) and the full
 # suite runs once per task at task-gate.sh. COOK_CI_PER_PR=1 restores it (the gate then checks the result too).
-if [ -n "${COOK_CI_PER_PR:-}" ]; then
+main_co=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
+fixing_freeze=""
+[ -f "$main_co/.cook/ci-freeze" ] && [ -n "${COOK_CI_FIX_FREEZE:-}" ] && fixing_freeze=1 # the fix needs full CI
+if [ -n "${COOK_CI_PER_PR:-}" ] || [ -n "$fixing_freeze" ]; then
   ci_full=""
-  [ "$GATE" = "--auto R3" ] && ci_full=1
+  { [ "$GATE" = "--auto R3" ] || [ -n "$fixing_freeze" ]; } && ci_full=1
   echo "local CI on ${head:0:7} (COOK_CI_PER_PR)…"
   COOK_CI_FULL=$ci_full bash "$GATE_DIR/cook-local-ci.sh" "$PR" > "$W/local-ci-$CODE.log" 2>&1 \
     || { tail -15 "$W/local-ci-$CODE.log"; cook2_die "local CI failed, refusing to merge"; }
@@ -112,7 +115,8 @@ gh pr view "$PR" --json state,mergeCommit --jq '"PR #\(.number // "'"$PR"'") \(.
 
 # Full auto (owner decision 10/11/2026): a PR that used to wait for the owner (needs-owner, owner_only) merged
 # through --auto R3; the owner reads it afterwards.
-if [ "$GATE" = "--auto R3" ]; then
+if printf '%s\n' "$check" | grep -q "^NOTE #$PR owner_only=yes" \
+  || gh pr view "$PR" --json labels --jq '[.labels[].name]|index("needs-owner")' 2>/dev/null | grep -q '[0-9]'; then
   gh pr edit "$PR" --add-label owner-spot-check >/dev/null 2>&1 || echo "warning: could not add owner-spot-check to #$PR"
 fi
 

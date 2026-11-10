@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Task gate: the FULL local CI (make test = Vitest, test-sql, test-migrate-gate; plus gen-check, lint, migrate,
 # web-check, web-build) on the current head of origin/$COOK2_BASE, once per task after its last PR merged. The PR
-# gate only runs the fast tier (scripts/cook-local-ci.sh; agent-workflow.md "Lớp 3").
+# gate runs no local CI since 10/11/2026 (agent-workflow.md "Lớp 3"), so this is the only full run.
 #   scripts/cook2-helpers/task-gate.sh <task>       # e.g. S3-07
 # Green: removes the freeze, records <task dir>/task-gate.json, exit 0.
 # Red:   (CI exit 1 = a real failure) writes <main checkout>/.cook/ci-freeze, first line = the failing sha;
-#        cook-merge-check.sh then refuses every merge except the owner's `--owner` merge of the fix with
-#        COOK_CI_FIX_FREEZE=1, exit 1. A green run clears the freeze only when its head contains the failing sha
+#        cook-merge-check.sh then refuses every merge except the fix (--auto R3 or --owner, COOK_CI_FIX_FREEZE=1,
+#        containing the failing commit and green on the full suite itself), exit 1. A green run clears the freeze only when its head contains the failing sha
 #        (a flaky red cleared by a green re-run on the same head included).
 # Infra (CI exit other than 0/1, or a red test step whose Vitest never printed its summary: Docker, memory,
 #        timeout, a killed run): the gate did not run; no freeze, exit 2, run it again.

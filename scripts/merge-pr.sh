@@ -30,9 +30,12 @@ done
 head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || { echo "merge-pr: cannot read PR #$PR" >&2; exit 1; }
 # No local CI per PR (owner decision 10/11/2026): the full suite runs once per task on dev
 # (scripts/cook2-helpers/task-gate.sh). COOK_CI_PER_PR=1 restores it.
-if [ -n "${COOK_CI_PER_PR:-}" ]; then
+main_co=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
+fixing_freeze=""
+[ -f "$main_co/.cook/ci-freeze" ] && [ -n "${COOK_CI_FIX_FREEZE:-}" ] && fixing_freeze=1 # the fix needs full CI
+if [ -n "${COOK_CI_PER_PR:-}" ] || [ -n "$fixing_freeze" ]; then
   ci_full=""
-  [ "$1 ${2:-}" = "--auto R3" ] && ci_full=1
+  { [ "$1 ${2:-}" = "--auto R3" ] || [ -n "$fixing_freeze" ]; } && ci_full=1
   COOK_CI_FULL=$ci_full bash "$tmp/cook-local-ci.sh" "$PR" || { echo "merge-pr: local CI failed, not merging" >&2; exit 1; }
 fi
 check=$(bash "$tmp/cook-merge-check.sh" "$PR" "$@" 2>&1)
@@ -47,3 +50,8 @@ gh pr merge "$PR" --squash --delete-branch --match-head-commit "$head" \
   || [ "$(gh pr view "$PR" --json state --jq .state 2>/dev/null)" = MERGED ] \
   || { echo "merge-pr: gh pr merge failed" >&2; exit 1; }
 gh pr view "$PR" --json state,mergeCommit --jq '"PR #'"$PR"' \(.state) \(.mergeCommit.oid[0:7])"'
+# Full auto (owner decision 10/11/2026): a PR that used to wait for the owner gets owner-spot-check.
+if printf '%s\n' "$check" | grep -q "^NOTE #$PR owner_only=yes" \
+  || gh pr view "$PR" --json labels --jq '[.labels[].name]|index("needs-owner")' 2>/dev/null | grep -q '[0-9]'; then
+  gh pr edit "$PR" --add-label owner-spot-check >/dev/null 2>&1 || echo "merge-pr: warning: could not add owner-spot-check to #$PR" >&2
+fi
