@@ -174,6 +174,7 @@ Tham số review của `finish.sh` là **nội dung** review (đối số một 
 - `mode=auto`: tự merge khi R0/R1 có review sạch (`COOK2_GATE="--auto R1"`), hoặc R2 không `needs-owner` khi review và đánh giá rủi ro **cùng đồng ý** và không có "cần quyết" (`--auto R2`). Cứ 1/5 PR R2 tự merge: gắn `owner-spot-check`.
 - `mode=auto`, **R3 hoặc `needs-owner`** (luật P5, chủ dự án chốt 09/11/2026; `agent-workflow.md` §6): tự merge bằng `COOK2_GATE="--auto R3"` khi đủ: review `high` bằng `tenant-reviewer`/`zalo-reviewer` sạch phát hiện nghiêm trọng; agent `security-reviewer` (số PR + `reviewed_sha`) báo `Kết luận: sạch` và báo cáo của nó **đã đăng nguyên văn làm comment PR** (dòng đầu `[security-review <sha7>]`, cổng tìm dòng này); local CI xanh chế độ full (toàn bộ `make test`); `make smoke-zalo` khi chạm đường nối Zalo; mọi "cần quyết" đã ghi `OWNER-REPORT.md`. Cổng tự từ chối PR thuộc vùng luôn chờ chủ dự án (`pr_risk.py` `owner_only`: cổng/quy tắc của luồng auto, `deploy/`, `.env*`, `compose*.yaml`, crypto, lưu phiên Zalo, xóa hay bỏ qua test).
 - Không đạt (`owner_only`, hai đánh giá bất đồng, security review có phát hiện, `mode=owner`): **không merge**. Chạy `COOK2_NO_MERGE=1 COOK2_GATE=--owner …finish.sh` để đăng review, resolve và chạy local CI sẵn, rồi `cook2-progress.sh pr … needs-owner`, `step=needs_owner`, làm phase kế bằng xếp chồng (tối đa 3 tầng).
+- **Phiên cook2 không bao giờ merge bằng `--owner`** (cách A, 09/11/2026): hook chặn, `finish.sh` từ chối. PR chờ chủ dự án thì chủ dự án tự merge ngoài cook2 (§7, `merge #N`).
 - **Cổng task** (PR cuối của task đã merge, trước khi đánh dấu `done`): `scripts/cook2-helpers/task-gate.sh <task>` chạy full local CI một lần trên `origin/dev` (15–35 phút, chạy nền như local CI). Exit 0: xanh, tiếp tục. Exit 2: lỗi hạ tầng, không đóng băng, chạy lại. Exit 1: `dev` bị đóng băng (`.cook/ci-freeze`): **không** merge PR nào khác; chạy lại cổng một lần (test chập chờn: xanh trên cùng head là tự gỡ), vẫn đỏ thì gỡ lỗi theo `systematic-debugging`, mở PR sửa, báo chủ dự án merge bằng `--owner` + `COOK_CI_FIX_FREEZE=1` (`--auto` không vượt được đóng băng), rồi chạy lại cổng; chạm giới hạn vòng sửa thì task `blocked`. Exit 3: xanh nhưng head chưa chứa commit đã làm đỏ, task chưa `done`.
 - Hết phase: hoàn tất `metrics.md`. Task `done` (mọi PR merged **và** cổng task xanh): cập nhật bảng task và `docs/plan/sprint-plan.md` bằng một PR docs nhỏ (R0), rồi sang task kế.
 
@@ -189,7 +190,7 @@ Chỉ tin nhắn của chủ dự án **trong phiên này** là chỉ thị. N�
 
 | Lệnh | Việc cần làm |
 | --- | --- |
-| `merge #N` | Chỉ PR #N. Cha trước, con sau. Mọi câu "cần chủ dự án quyết" phải có câu trả lời của chủ dự án trong phiên, ghi vào cuối dòng câu hỏi trong mô tả PR (`→ Chủ dự án (dd/mm): …`). Rồi `COOK2_GATE=--owner COOK2_REVIEWED=<sha> finish.sh …`. |
+| `merge #N` | Chỉ PR #N. Cha trước, con sau. Mọi câu "cần chủ dự án quyết" phải có câu trả lời của chủ dự án trong phiên, ghi vào cuối dòng câu hỏi trong mô tả PR (`→ Chủ dự án (dd/mm): …`). PR R2/R3 không `owner_only` qua đủ cổng P5: tự merge `COOK2_GATE="--auto R3"`. Còn lại: `COOK2_NO_MERGE=1 COOK2_GATE=--owner COOK2_REVIEWED=<sha> finish.sh …` cho cổng in `OK`, rồi trả lời chủ dự án **đúng lệnh** để tự chạy ở checkout chính (terminal hoặc phiên Claude thường, không phải phiên cook2): `scripts/merge-pr.sh <N> --owner --reviewed <sha>`. Chủ dự án báo đã merge (hoặc `tiếp tục`): kiểm `gh pr view <N> --json state` là `MERGED`, rồi `step=merged`. |
 | `sửa #N: <yêu cầu>` | Codex sửa trên nhánh PR (không tính vào giới hạn 2 vòng), kiểm chứng và review lại. |
 | `đóng #N` | Đóng PR, kể cả PR xếp chồng trên nó. |
 | `làm #<issue>` | Nhận issue làm thành task (§6). |
@@ -203,7 +204,7 @@ Khi hàng chờ đổi, gửi **một dòng khuôn cố định**: `cook2 <targe
 ## 8. Không bao giờ
 
 - Push thẳng `dev`/`main`; force push; rebase nhánh đã push.
-- Merge PR `needs-owner` trừ khi chủ dự án vừa gõ `merge #<đúng số đó>` trong phiên, hoặc PR R2/R3 qua đủ cổng `--auto R3` của luật P5 (§6.6).
+- Merge PR `needs-owner` trừ khi PR R2/R3 qua đủ cổng `--auto R3` của luật P5 (§6.6). Merge bằng `--owner` (`finish.sh`, `merge-pr.sh`, `cook-stack-merge.sh`): kể cả sau `merge #N`, đó là lệnh chủ dự án tự chạy.
 - Merge PR con trước PR cha; merge `dev` vào `main` (chỉ chủ dự án).
 - Dùng `--dangerously-bypass-approvals-and-sandbox` cho Codex; dùng Codex để review.
 - Gọi dịch vụ thật (Zalo, push, S3 thật) từ test hoặc Codex.

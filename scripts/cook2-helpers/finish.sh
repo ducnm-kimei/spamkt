@@ -2,10 +2,14 @@
 # Close one cook2 phase: post the review, file follow-ups, gate, merge (.claude/skills/cook2/SKILL.md §6.6).
 #
 #   COOK2_GATE="--auto R1" scripts/cook2-helpers/finish.sh <task> <code> <PR> "<review md>" ["<issue title>" "<issue body>"]
-#   COOK2_GATE=--owner     ...   # only right after the owner wrote `merge #<PR>` in the cook2 session
+#   COOK2_NO_MERGE=1 COOK2_GATE=--owner ...   # prepare a PR for the owner: steps 1–5, never merges
 #
 # COOK2_GATE is required (no default): it is passed to cook-merge-check.sh as is, so the caller states
 # why this merge is allowed. COOK2_NO_MERGE=1 runs steps 1–5 and stops before merging (needs-owner PRs).
+# This script never merges with --owner: an --owner merge is the owner's own act, run by the owner with
+# scripts/merge-pr.sh <PR> --owner outside cook2 (agent-workflow.md §6, option A of 09/11/2026).
+# The gate scripts (cook-local-ci.sh, cook-merge-check.sh) are taken from origin/<base>, never from this
+# worktree, which sits on the PR branch: a PR that edits them does not judge itself.
 # Steps, each one must pass before the next:
 #   1. write <W>/review-<code>.md and post it as a PR comment
 #   2. with an issue title: open one `follow-up` issue (the "nhỏ, để sau" findings)
@@ -29,6 +33,9 @@ GATE=${COOK2_GATE:-}
 REVIEWED=${COOK2_REVIEWED:-}
 [[ "$REVIEWED" =~ ^[0-9a-f]{7,40}$ ]] || cook2_die "COOK2_REVIEWED required: the PR head SHA the review ran on"
 case "$GATE" in "--auto R0"|"--auto R1"|"--auto R2"|"--auto R3"|--owner) ;; *) cook2_die "bad COOK2_GATE '$GATE'" ;; esac
+if [ "$GATE" = --owner ] && [ -z "${COOK2_NO_MERGE:-}" ]; then
+  cook2_die "COOK2_GATE=--owner only with COOK2_NO_MERGE=1: the owner merges with scripts/merge-pr.sh $PR --owner outside cook2"
+fi
 W=$(cook2_dir "$TASK")
 mkdir -p "$W"
 gh pr view "$PR" --json labels --jq '.labels[].name' | grep -qx cook2-trial || cook2_die "PR #$PR has no cook2-trial label"
@@ -70,7 +77,13 @@ fi
 # 4. review threads
 "$COOK2_HELPERS/resolve.sh" "$PR" || cook2_die "resolve failed"
 
-# 5. local CI + gate. Never chained with ';': each result is checked.
+# 5. local CI + gate. Never chained with ';': each result is checked. Gate scripts come from origin/<base>.
+git fetch -q origin "$COOK2_BASE" || cook2_die "git fetch origin $COOK2_BASE failed"
+GATE_DIR=$(mktemp -d) || cook2_die "mktemp failed"
+trap 'rm -rf "$GATE_DIR"; rm -f "${COOK2_RUNNING_FILE:-}"' EXIT # keeps cook2_mark_running's cleanup
+for f in cook-local-ci.sh cook-merge-check.sh; do
+  git show "origin/$COOK2_BASE:scripts/$f" > "$GATE_DIR/$f" || cook2_die "cannot read scripts/$f from origin/$COOK2_BASE"
+done
 head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || cook2_die "cannot read PR head"
 # Always called: it returns at once when this head (or the same tree) is already green in a covering mode.
 # --auto R3 needs the full tier (cook-merge-check.sh refuses a fast result for it).
@@ -81,11 +94,11 @@ if [ -n "$ci_full" ]; then
 else
   echo "local CI (fast tier) on ${head:0:7} (a few minutes; the full suite runs at the task gate)…"
 fi
-COOK_CI_FULL=$ci_full scripts/cook-local-ci.sh "$PR" > "$W/local-ci-$CODE.log" 2>&1 \
+COOK_CI_FULL=$ci_full bash "$GATE_DIR/cook-local-ci.sh" "$PR" > "$W/local-ci-$CODE.log" 2>&1 \
   || { tail -15 "$W/local-ci-$CODE.log"; cook2_die "local CI failed, refusing to merge"; }
 tail -2 "$W/local-ci-$CODE.log"
 # shellcheck disable=SC2086  # GATE is "--auto R1" or "--owner": two words on purpose
-check=$(scripts/cook-merge-check.sh "$PR" $GATE --reviewed "$REVIEWED" 2>&1)
+check=$(bash "$GATE_DIR/cook-merge-check.sh" "$PR" $GATE --reviewed "$REVIEWED" 2>&1)
 check_rc=$?
 printf '%s\n' "$check" | tail -12
 if [ "$check_rc" -ne 0 ] || ! printf '%s\n' "$check" | grep -qE "^OK #$PR "; then

@@ -5,7 +5,7 @@
 #
 #   scripts/merge-pr.sh <PR> --auto R0|R1|R2 [--reviewed <sha>]
 #   scripts/merge-pr.sh <PR> --auto R3 --reviewed <sha>   # P5: needs the [security-review <sha7>] comment
-#   scripts/merge-pr.sh <PR> --owner [--reviewed <sha>]   # only after the owner approved this PR in the session
+#   scripts/merge-pr.sh <PR> --owner [--reviewed <sha>]   # the owner's own merge, never from a cook2 worktree
 #
 # Steps, each must pass: local CI green on the PR head (runs cook-local-ci.sh when no result exists: the fast
 # tier, a few minutes; the full suite runs once per task at scripts/cook2-helpers/task-gate.sh),
@@ -17,6 +17,10 @@ PR=${1:?usage: merge-pr.sh <PR> --auto R0|R1|R2|R3 | --owner [--reviewed <sha>]}
 [[ "$PR" =~ ^[0-9]+$ ]] || { echo "merge-pr: PR must be a number" >&2; exit 2; }
 case "${1:-}" in --auto|--owner) ;; *) echo "merge-pr: --auto <level> or --owner required" >&2; exit 2 ;; esac
 cd "$(git rev-parse --show-toplevel)" || exit 2
+# An --owner merge is the owner's own act, run outside cook2 (agent-workflow.md §6); the guard hook refuses it too.
+if [ "$1" = --owner ] && { [[ "$(basename "$PWD")" == *-cook2-* ]] || [ "${COOK2_SESSION:-}" = 1 ]; }; then
+  echo "merge-pr: --owner is not run from a cook2 worktree: the owner runs it from the main checkout" >&2; exit 2
+fi
 
 git fetch -q origin dev || { echo "merge-pr: git fetch failed" >&2; exit 1; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT

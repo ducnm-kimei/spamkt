@@ -4,7 +4,7 @@
 #
 #   scripts/cook-merge-check.sh <PR> --auto R1|R2 [--reviewed <sha>]   # auto-merge by cook
 #   scripts/cook-merge-check.sh <PR> --auto R3 --reviewed <sha>        # R3 auto-merge (P5, owner decision 09/11/2026)
-#   scripts/cook-merge-check.sh <PR> --owner      [--reviewed <sha>]   # owner said `merge #<PR>` in the session
+#   scripts/cook-merge-check.sh <PR> --owner      [--reviewed <sha>]   # check for the owner's own merge (merge-pr.sh --owner, outside cook2)
 #
 # Stack collapse (agent-workflow.md §2b, used by scripts/cook-stack-merge.sh), three extra flags:
 #   --into-parent  the PR's base is the head branch of another open PR (merge child into parent, not into dev)
