@@ -108,6 +108,7 @@ import { CHANNEL_HEALTH_MODELS } from '../src/modules/channel/channel-health.con
 import { INBOX_MODELS } from '../src/modules/chat/inbox.dto.js';
 import { ASSIGNEE_MODELS } from '../src/modules/chat/assignees/assignees.controller.js';
 import { NOTE_MODELS } from '../src/modules/chat/notes/notes.controller.js';
+import { CUSTOMER_MODELS } from '../src/modules/customer/customer.controller.js';
 import { RECALLED_MODELS } from '../src/modules/chat/recalled/recalled.controller.js';
 import { NOTIFICATION_MODELS } from '../src/modules/chat/notifications/notifications.controller.js';
 import { QUICK_REPLY_MODELS } from '../src/modules/chat/quick-replies/quick-replies.controller.js';
@@ -246,6 +247,7 @@ describe('OpenAPI generation', () => {
       '/conversations/{id}/notes/{noteId}',
       '/conversations/{id}/quick-replies', // S3-08c
       '/conversations/{id}/read',
+      '/customers', // S3-10a
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',
@@ -702,6 +704,7 @@ describe('pagination schemas', () => {
         ...Object.keys(ASSIGNEE_MODELS),
         ...Object.keys(NOTE_MODELS),
         ...Object.keys(RECALLED_MODELS),
+        ...Object.keys(CUSTOMER_MODELS),
         ...Object.keys(NOTIFICATION_MODELS),
         ...Object.keys(QUICK_REPLY_MODELS),
         ...Object.keys(ROLE_MODELS),
@@ -961,4 +964,23 @@ describe('GET /api/me (S1-08i)', () => {
       additionalProperties: { $ref: '#/components/schemas/ScopeDto' },
     });
   });
+});
+
+it('documents the customer list operation and filters', async () => {
+  const op = (await createOpenApiDocument()).paths['/customers']?.get;
+  expect(op?.operationId).toBe('listCustomers');
+  expect(op).toHaveProperty('x-permission', 'customer.view');
+  expect(op?.parameters?.map((p) => ('name' in p ? p.name : '')).sort()).toEqual(
+    [
+      'q',
+      'tagId',
+      'source',
+      'tier',
+      'stage',
+      'assigneeUserId',
+      'branchIds',
+      'cursor',
+      'limit',
+    ].sort(),
+  );
 });

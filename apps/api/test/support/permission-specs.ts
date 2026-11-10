@@ -148,6 +148,7 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // S3-08c: quick replies rendered for one conversation (the send scope incl. the queue).
   'GET /conversations/:id/quick-replies': { kind: 'conversation' },
   // S3-08b: quick replies; created at the caller's first branch (chain-wide: q1), unique title.
+  'GET /customers': { kind: 'none' },
   'GET /quick-replies': { kind: 'none' },
   'POST /quick-replies': {
     kind: 'none',
