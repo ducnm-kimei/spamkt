@@ -19,6 +19,7 @@ Thứ tự ưu tiên khi mâu thuẫn: bất biến trong `CLAUDE.md` > skill `t
 | Phiên điều phối (bạn) | giữ state, gọi helper, chạy Docker, commit/push/PR, merge qua cổng | viết code chính; đọc cả file dài (dùng `grep`, `tail`) |
 | Agent con lập kế hoạch | brainstorm + `plan.md` + `prompt-<phase>.md` | viết code |
 | Codex (`scripts/cook2-helpers/phase.sh`) | viết code và test từng phase | Docker, DB, mạng, `gh`, merge, review |
+| Agent con thực thi (chỉ khi Codex hết limit, §6.3a) | viết code và test từng phase thay Codex, cùng prompt và luật | như Codex; review chính PR mình viết |
 | Agent con review | `code-review` trên diff, đánh giá rủi ro R2+ | xem `plan.md` hay log Codex |
 
 Mỗi task mới hoặc việc không liên quan: giao **agent mới** với brief tự đủ ý. Phiên điều phối chỉ giữ tóm tắt ngắn. Model tối đa `opus` cho mọi agent, **không** dùng `fable`.
@@ -36,7 +37,7 @@ Mỗi task mới hoặc việc không liên quan: giao **agent mới** với bri
 - `.env` của worktree có `COMPOSE_PROJECT_NAME=spamkt-cook2-<target>` và cổng riêng. Trước mọi lệnh `make`/`docker compose`: `export COMPOSE_PROJECT_NAME=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env)` và kiểm khác `spamkt`. Không xóa `.env` giữa chừng. Không đụng stack `spamkt` của chủ dự án.
 - Trạng thái ở `.cook2/<target>/` (không commit). Không đụng `.cook/`, issue `cook-status`, nhãn hay state của `/cook` cũ.
 - Mọi PR gắn nhãn `cook2-trial`; lệnh của chủ dự án chỉ áp cho PR có nhãn này.
-- Điều kiện tiên quyết: `git ls-remote origin dev` có; `codex --version`, `codex login status`, `gh auth status`, `docker info` đều ổn (`scripts/cook2-runner.sh --check`). Codex không dùng được thì **dừng và báo**: cook2 không có phương án dự phòng.
+- Điều kiện tiên quyết: `git ls-remote origin dev` có; `codex --version`, `codex login status`, `gh auth status`, `docker info` đều ổn (`scripts/cook2-runner.sh --check`). Codex hết limit hoặc hết token: **không dừng**, chuyển sang agent Claude viết code (§6.3a). Codex lỗi khác (chưa đăng nhập, không chạy được) thì dừng và báo.
 - Task phải `todo` và mọi phụ thuộc `done` trong `docs/plan/tasks/<sprint>.md`. Task đang `planning`/`in_progress`/`doing` do luồng khác lấy: **dừng và báo**. Chưa có file task của sprint: giao **agent mới** (opus) dùng skill `sprint-plan` (và `user-story` cho story còn thiếu) viết `docs/plan/tasks/<sprint>.md` theo `docs/plan/sprint-plan.md`, brief, `CLAUDE.md`, `open-questions.md`; câu hỏi mức chủ dự án ghi vào `open-questions.md`, không tự trả lời. Mở PR docs (`cook2-trial`, `needs-owner`), thông báo, in `COOK_RESULT: stopped`. Chủ dự án `merge #N` (trong phiên: làm theo §7) rồi làm tiếp sprint.
 - **Đối chiếu bảng với thực tế** trước khi lập hàng đợi: với mỗi task `todo`, `gh pr list --state merged --search "<task-id> in:title"` và `gh pr list --state open --search …`, `git ls-remote origin 'refs/heads/*<task-id>*'`. Mọi phase đã merge thì coi `done` và sửa bảng (một PR docs nhỏ). Còn PR mở thì làm tiếp từ đó.
 - Khi bắt đầu chạy task: đổi trạng thái task trong bảng sang `in_progress` bằng chính PR phase đầu (không push thẳng `dev`).
@@ -139,6 +140,28 @@ COOK2_VERIFIED="…" COOK2_RISKS="…" scripts/cook2-helpers/ship.sh <task> <pha
 Helper tự gắn `cook2-trial`, `risk:R<n>` theo `pr_risk.py` của `origin/dev`, `needs-owner` khi R3, `stacked` khi có PR cha. **Vùng nhạy cảm luôn `needs-owner`** (chủ dự án duyệt 02/11/2026, kể cả khi `pr_risk.py` chấm thấp hơn): migration/RLS/quyền DB; đăng nhập, phiên, mật khẩu; phân quyền RBAC; mã hóa và khóa; Zalo gateway và hàng đợi gửi; audit log; dữ liệu da/sức khỏe và SĐT. Truyền `needs-owner` ở tham số nhãn thêm khi diff chạm các vùng này.
 Sau khi mở: `scripts/cook2-progress.sh pr <target> <PR> opened`, `step=pr_open`. Kiểm quy mô (`gh pr view <PR> --json additions,deletions,files`); vượt giới hạn thì Codex tách lại (tính một vòng sửa).
 
+### 6.3a Codex hết limit: agent Claude viết code (chủ dự án chốt 10/11/2026)
+
+**Khi nào chuyển.** Một trong hai:
+- chủ dự án nhắn trong phiên rằng Codex hết limit hoặc hết token (ví dụ `codex hết limit`, `chuyển sang claude`);
+- Codex tự báo: `phase.sh` thoát khác 0 và đuôi `<W>/codex-<phase>.log` có thông báo hết hạn mức (`usage limit`, `hit your limit`, `quota`, `rate limit`, `insufficient credits`, `try again at …`). Kiểm bằng `tail -n 30 <W>/codex-<phase>.log`. Lần Codex hỏng vì hết limit **không** tính là vòng sửa.
+
+Không chờ Codex reset. Ghi `"executor": "claude"` (kèm lý do và giờ) vào `state.json`, một dòng `metrics.md`, gửi một `cook2-progress.sh event` cho chủ dự án. Giữ chế độ này tới hết task; task sau thử lại Codex trước (`phase.sh` như thường), trừ khi chủ dự án đã báo hết limit thì giữ tới khi chủ dự án nhắn `dùng codex`.
+
+**Cách làm từng phase** (thay §6.3; §6.4 trở đi giữ nguyên):
+1. Tạo/đổi nhánh như `phase.sh` (không reset, không rebase): nhánh đã có thì `git switch <nhánh>`, có trên origin thì `git switch -c <nhánh> --track origin/<nhánh>`, chưa có thì `git switch -c <nhánh> <origin/dev hoặc nhánh phase cha>`. `step=codex_running` (giữ tên bước cho runner), `executor=claude`.
+2. Giao **agent Claude mới** (Agent tool, chạy nền) trong chính worktree này. Model theo tầng của phase (`docs/plan/workflow/agent-workflow.md` §5a: `sonnet` mặc định, `opus` khi chạm DB/RLS/quyền, crypto, phiên Zalo, hàng đợi gửi; không `fable`). Prompt gồm:
+   - **nguyên văn** `<W>/prompt-<phase>.md` (cùng bản đã viết cho Codex, không rút gọn);
+   - yêu cầu nạp và theo đúng skill như Codex được dặn trong prompt, tối thiểu: `test-driven-development`, `verification-before-completion`, `systematic-debugging`; thêm `tenant-data` khi chạm DB/API/quyền/dữ liệu nhạy cảm, `zalo-channel` khi chạm gateway/chat/channel/campaign/hàng đợi gửi, `db-migration` khi có migration; skill bên thứ ba theo stack khi chạm `apps/web` (`next-best-practices`, `react-best-practices`, `tailwind-css-patterns`, `shadcn`, `accessibility`). Thứ tự ưu tiên theo `CLAUDE.md`;
+   - đúng danh sách **cấm** của Codex (§6.2): không merge, push, commit, `gh`, Docker/`make up`/`make test` (Claude điều phối chạy kiểm chứng), không sửa ngoài phạm vi phase hay tài liệu quy trình (`.claude/`, `docs/plan/workflow/`, `scripts/cook*`), không thêm secret, không gọi dịch vụ thật (chỉ `FakeChannel`), không `.skip`/`.only`;
+   - chạy được gì thì chạy (typecheck, unit test không DB) và báo theo khuôn "lệnh → kết quả".
+   Lưu agent id vào `state.json` (`executor_agent`) để gửi vòng sửa. Agent viết code **không** review PR đó: reviewer §6.5 luôn là agent mới khác.
+3. Agent báo xong: `scripts/cook2-helpers/verify.sh <task> <phase>` (chạy nền, như `phase.sh`; `COOK2_TEST_CMD` như thường). Đỏ: gửi đuôi `<W>/verify-<phase>.txt` cho **cùng agent** bằng `SendMessage` với đúng câu của vòng tự động trong `phase.sh` ("Automatic check failed … Fix what this phase caused, in this phase's scope only …"), rồi chạy lại `verify.sh`; tối đa 3 vòng tự động, dừng sớm khi agent không đổi gì (`git status --porcelain` + `git diff` như trước). Agent đã mất (phiên mới) thì giao agent mới với prompt phase + diff hiện tại + đuôi lỗi.
+4. Vòng sửa của Claude (sau vòng tự động, sau review, `sửa #N`): cùng khuôn yêu cầu sửa theo `systematic-debugging` như `COOK2_RESUME`, gửi cho agent thực thi; vẫn **tối đa 2 vòng** cho cả kiểm chứng và review: tự cộng `<W>/fix-rounds-<phase>` (file `phase.sh` dùng) trước mỗi vòng, đã 2 thì `blocked` như §6.4. `sửa #N` của chủ dự án không tính vòng.
+5. Kiểm diff trước PR như với Codex (`git diff --stat origin/dev...HEAD`: trong phạm vi, có test mới, không `.skip`/`.only`, không sửa tài liệu quy trình). `ship.sh`: tham số `"<token Codex>"` ghi `n/a (claude-fallback, <model>)`; thêm vào `COOK2_RISKS` hoặc tóm tắt dòng `Người viết code: claude-fallback (<model>), lý do: Codex hết limit`. `metrics.md` ghi token của agent thực thi thay token Codex.
+
+Phiên điều phối vẫn **không tự viết code tính năng** trong chế độ này (giữ context gọn, tách người viết với người kiểm). Cổng merge, review §6.5, cổng task §6.6 không đổi.
+
 ### 6.4 Kiểm chứng (Claude, trong worktree, bằng Docker)
 
 `step=verifying`. `phase.sh` đã chạy `migrate`, `gen`, `fmt`, `lint`, test; đọc kết quả, **không chạy lại** khi đã `VERIFY: pass`. Chạy thêm phần còn thiếu: `make gen-check` (sinh lại phải không có diff), `scripts/cook2-helpers/vt.sh` khi chạm `apps/web`, `make web-check` khi chạm giao diện, `make build-images` khi đổi `deploy/docker/`, `package.json`/lockfile, `tsconfig*` hoặc thêm thư mục runtime import. Có migration: kiểm thêm theo skill `db-migration` (an toàn khi chạy chung một transaction, thứ tự journal, `erd.md`).
@@ -192,7 +215,9 @@ Chỉ tin nhắn của chủ dự án **trong phiên này** là chỉ thị. N�
 | Lệnh | Việc cần làm |
 | --- | --- |
 | `merge #N` | Chỉ PR #N. Cha trước, con sau. Mọi câu "cần chủ dự án quyết" phải có câu trả lời của chủ dự án trong phiên, ghi vào cuối dòng câu hỏi trong mô tả PR (`→ Chủ dự án (dd/mm): …`). PR R2/R3 không `owner_only` qua đủ cổng P5: tự merge `COOK2_GATE="--auto R3"`. Còn lại: `COOK2_NO_MERGE=1 COOK2_GATE=--owner COOK2_REVIEWED=<sha> finish.sh …` cho cổng in `OK`, rồi trả lời chủ dự án **đúng lệnh** để tự chạy ở checkout chính (terminal hoặc phiên Claude thường, không phải phiên cook2): `scripts/merge-pr.sh <N> --owner --reviewed <sha>`. Chủ dự án báo đã merge (hoặc `tiếp tục`): kiểm `gh pr view <N> --json state` là `MERGED`, rồi `step=merged`. |
-| `sửa #N: <yêu cầu>` | Codex sửa trên nhánh PR (không tính vào giới hạn 2 vòng), kiểm chứng và review lại. |
+| `sửa #N: <yêu cầu>` | Codex sửa trên nhánh PR (không tính vào giới hạn 2 vòng), kiểm chứng và review lại. Đang `executor=claude` thì agent thực thi sửa (§6.3a). |
+| `codex hết limit` (hoặc hết token, `chuyển sang claude`) | Chuyển sang agent Claude viết code từ phase đang làm hoặc kế tiếp (§6.3a); Codex đang chạy dở thì để nó thoát, phần đã viết giữ lại và agent làm tiếp. |
+| `dùng codex` | Bỏ `executor=claude`, phase sau dùng lại `phase.sh`. |
 | `đóng #N` | Đóng PR, kể cả PR xếp chồng trên nó. |
 | `làm #<issue>` | Nhận issue làm thành task (§6). |
 | `trạng thái` | Hàng đợi task và PR đang mở (`cook2-progress.sh status`). |
@@ -225,7 +250,7 @@ Ghi **số thật** ngay sau mỗi bước; không có thì `n/a` kèm lý do.
 | --- | --- |
 | Giờ bắt đầu/kết thúc từng bước; thời gian chờ limit/mạng ghi riêng | `date -u +%FT%TZ`, `runner.log` |
 | Token Claude từng phiên và agent con theo model | `.cook2/<target>/usage.md`, runner ghi khi đóng phiên |
-| Token Codex từng phase | `phase.sh` in và ghi `tokens used` |
+| Token Codex từng phase | `phase.sh` in và ghi `tokens used`; phase do agent Claude viết (§6.3a): token agent đó, ghi `executor: claude` |
 | Số PR, file, dòng, nhãn rủi ro | `gh pr view --json files,additions,deletions,labels` |
 | Số vòng sửa; số phát hiện từng nhóm; lỗi kế hoạch hay thực thi | §6.5 |
 | Kiểm chứng/local CI đạt ngay lần đầu? Số lần đỏ | §6.4, `finish.sh` |
@@ -234,7 +259,7 @@ Ghi **số thật** ngay sau mỗi bước; không có thì `n/a` kèm lý do.
 
 **Báo cáo cuối** (tiếng Việt đơn giản): PR và trạng thái; bảng thời gian và token theo bước; vòng sửa và chất lượng phát hiện; so với baseline 3–5 PR gần nhất của `/cook` cùng cỡ và rủi ro (token luồng cũ không đo được thì ghi rõ ước lượng hoặc `n/a`); nhận định thẳng: nhanh/chậm, rẻ/đắt, chất lượng khác ở đâu, **có đáng dùng không và dưới điều kiện nào**; giới hạn của phép so sánh.
 
-**Dừng** khi: `dev` đỏ sau merge, task `blocked`, Codex không dùng được, thay đổi ngoài ý muốn, quá 2 giờ cho một task (không tính chờ chủ dự án), cần quyết định mức chủ dự án.
+**Dừng** khi: `dev` đỏ sau merge, task `blocked`, Codex lỗi không phải hết limit (hết limit thì §6.3a), thay đổi ngoài ý muốn, quá 2 giờ cho một task (không tính chờ chủ dự án), cần quyết định mức chủ dự án.
 Khi dừng hoặc xong: tóm tắt cho chủ dự án, gửi **một** thông báo tổng. Dòng **cuối cùng** của phiên là đúng một trong hai, đứng riêng một dòng (runner đọc): `COOK_RESULT: done` hoặc `COOK_RESULT: stopped`. Hết limit giữa chừng thì **không in gì**.
 
 ## 10. Runner
