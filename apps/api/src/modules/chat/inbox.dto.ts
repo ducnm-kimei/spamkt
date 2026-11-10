@@ -85,6 +85,11 @@ export class ConversationDetailDto extends ConversationListItemDto implements Co
       'Display only: the conversation is in the caller chat.send scope; send, retry and done still check.',
   })
   canSend!: boolean;
+  @ApiProperty({
+    description:
+      "Display only: chat.recalled.view covers this conversation's branch. The route checks again.",
+  })
+  canViewRecalled!: boolean;
   @ApiProperty({ type: ConversationChannelAccountDto })
   channelAccount!: ConversationChannelAccountDto;
   @ApiProperty({ type: ConversationCustomerDto, nullable: true })

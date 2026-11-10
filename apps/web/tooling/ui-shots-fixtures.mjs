@@ -33,6 +33,7 @@ const detail = {
   ...items[0],
   statusAt: instant,
   canSend: true,
+  canViewRecalled: false,
   channelAccount: { id: channelAccountId, displayName: 'Hoa Mai Q1', removed: false },
   customer: {
     id: customerId,

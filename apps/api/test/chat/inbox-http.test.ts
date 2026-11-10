@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app.module.js';
 import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
+import { lockRbacRevision } from '../../src/modules/rbac/revision-lock.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
@@ -109,7 +110,16 @@ const phoneAudits = (customerId: string) =>
 beforeAll(async () => {
   ta = await createTestTenant(`Inbox A ${uuidv7()}`);
   tb = await createTestTenant(`Inbox B ${uuidv7()}`);
-  const names = ['owner', 'manager', 'sale', 'otherSale', 'doctor', 'custom', 'ownerB'];
+  const names = [
+    'owner',
+    'manager',
+    'sale',
+    'otherSale',
+    'doctor',
+    'technician',
+    'custom',
+    'ownerB',
+  ];
   actors = Object.fromEntries(
     await Promise.all(
       names.map(async (name) => [
@@ -132,6 +142,7 @@ beforeAll(async () => {
         ['sale', q1],
         ['otherSale', q1],
         ['doctor', null],
+        ['technician', q1],
         ['custom', null],
       ],
     ],
@@ -175,6 +186,7 @@ beforeAll(async () => {
     for (const [customerId, userId] of [
       [c.c1.customerId, actors.sale!.userId],
       [c.c2.customerId, actors.otherSale!.userId],
+      [c.c1.customerId, actors.technician!.userId],
     ]) {
       await client.query(
         "INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES ($1, $2, $3, 'sale')",
@@ -309,6 +321,7 @@ describe('GET /conversations/:id', () => {
       name: 'Lan',
       customer: { id: c.c1.customerId, displayName: 'Lan', phone: null },
       canSend: true,
+      canViewRecalled: true,
       channelAccount: { removed: false },
     });
     expect(codeOf(await call(`/conversations/${c.c1.id}`, actors.custom!))).toBe(
@@ -324,6 +337,47 @@ describe('GET /conversations/:id', () => {
     for (const miss of misses) expect(codeOf(miss)).toBe('404 NOT_FOUND');
     const first = problemOf(misses[0]!.text);
     for (const miss of misses) expect(problemOf(miss.text)).toEqual(first);
+  });
+
+  it('limits recalled visibility and reloads permissions between requests', async () => {
+    const flag = async (key: keyof typeof c, actor: SignedIn) => {
+      const reply = await call(`/conversations/${c[key].id}`, actor);
+      expect(reply.status).toBe(200);
+      return json(reply.text).canViewRecalled;
+    };
+    expect(await flag('c1', actors.owner!)).toBe(true);
+    expect(await flag('c1', actors.manager!)).toBe(true);
+    expect(await flag('c1', actors.sale!)).toBe(false);
+    expect(await flag('c1', actors.technician!)).toBe(false);
+    await withTenant(ta, async (tx) => {
+      await lockRbacRevision(tx);
+      const [role] = await tx
+        .select()
+        .from(roles)
+        .where(sql`name LIKE 'Inbox custom %'`);
+      await tx.insert(rolePermissions).values([
+        { tenantId: ta, roleId: role!.id, permissionKey: 'chat.view', scope: 'all' },
+        { tenantId: ta, roleId: role!.id, permissionKey: 'chat.recalled.view', scope: 'branch' },
+      ]);
+    });
+    try {
+      expect(await flag('c1', actors.custom!)).toBe(true);
+      expect(await flag('c4', actors.custom!)).toBe(false);
+      await withTenant(ta, async (tx) => {
+        await lockRbacRevision(tx);
+        await tx.execute(sql`DELETE FROM role_permissions
+          WHERE permission_key = 'chat.recalled.view'
+          AND role_id IN (SELECT id FROM roles WHERE name LIKE 'Inbox custom %')`);
+      });
+      expect(await flag('c1', actors.custom!)).toBe(false);
+    } finally {
+      await withTenant(ta, async (tx) => {
+        await lockRbacRevision(tx);
+        await tx.execute(sql`DELETE FROM role_permissions
+          WHERE permission_key IN ('chat.view', 'chat.recalled.view')
+          AND role_id IN (SELECT id FROM roles WHERE name LIKE 'Inbox custom %')`);
+      });
+    }
   });
 
   it('canSend follows the send route (S2-17a, S3-06a): Sale sends to its customer and the queue', async () => {

@@ -1,6 +1,6 @@
 'use client';
 // One message (S2-17c; brainstorm D9; wireframe inbox.md notes 10–12). The text is a React text
-// node (never HTML); a recalled message shows only the fixed sentence (Q-10); a send state is a
+// node (never HTML); recalled content needs a separate audited reveal (Q-10); a send state is a
 // decorative icon plus words, never a raw error code. Phase d: the web's own sends and [Gửi lại] come through
 // SendViewContext, given by the conversation view, so the virtual list in between stays as it is.
 import type { InboxMessage } from '@spamkt/shared';
@@ -16,6 +16,7 @@ import {
 } from '@/lib/inbox/model';
 import { cn } from '@/lib/utils';
 import { AttachmentView } from './attachment-view';
+import { RecalledContent } from './recalled-content';
 
 const STATE: Record<
   SendState,
@@ -44,12 +45,17 @@ function safeLink(url: string | undefined): string | null {
 }
 
 export interface SendView {
+  readonly conversationId?: string;
+  readonly canViewRecalled?: boolean;
   /** The web's own sends by key (`externalMessageId`). */
   readonly local: ReadonlyMap<string, LocalSendState>;
   /** Only when the viewer may send in this conversation. */
   readonly renderSendActions?: (message: InboxMessage, state: SendState | null) => ReactNode;
 }
-export const SendViewContext = createContext<SendView>({ local: new Map() });
+export const SendViewContext = createContext<SendView>({
+  local: new Map(),
+  canViewRecalled: false,
+});
 
 export function MessageBubble({
   message,
@@ -121,6 +127,13 @@ export function MessageBubble({
               )}
             </>
           )}
+          {label === 'recalled' && view.canViewRecalled && view.conversationId ? (
+            <RecalledContent
+              key={`${view.conversationId}:${message.id}`}
+              conversationId={view.conversationId}
+              messageId={message.id}
+            />
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-x-1 px-1 text-xs text-ink-muted">
           {label === 'other_device' || label === 'campaign' ? (

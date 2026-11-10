@@ -1057,6 +1057,13 @@
     }
   },
   "inbox": {
+    "recalledContent": {
+      "show": "Xem nội dung gốc",
+      "hide": "Ẩn",
+      "label": "Nội dung gốc · đã ghi nhật ký xem",
+      "loading": "Đang tải…",
+      "error": "Không xem được nội dung gốc"
+    },
     "pick": "Chọn một hội thoại để bắt đầu chăm sóc khách hàng.",
     "heading": {
       "eyebrow": "Kết nối và chăm sóc",

@@ -100,6 +100,7 @@ export class InboxService {
       phone: Scope | undefined,
       send: Scope | undefined,
       queueReach: Scope | undefined,
+      recalled: Scope | undefined,
     ) => Promise<T>,
   ): Promise<T> {
     return withTenant(actor.tenantId, async (tx) => {
@@ -112,7 +113,8 @@ export class InboxService {
       // chat.send and the queue reach (S3-06a): only the detail's display flag canSend (the send
       // routes read them again).
       const send = verified(scopeOf(loaded.effective, 'chat.send'));
-      return fn(tx, access, phone, send, queueReachOf(loaded.effective));
+      const recalled = verified(scopeOf(loaded.effective, 'chat.recalled.view'));
+      return fn(tx, access, phone, send, queueReachOf(loaded.effective), recalled);
     });
   }
 
@@ -154,52 +156,66 @@ export class InboxService {
   }
 
   async detail(actor: InboxActor, id: string, context?: AuditContext): Promise<ConversationDetail> {
-    return this.inTenant(actor, undefined, async (tx, access, phoneScope, send, queueReach) => {
-      const row = await findConversationDetail(tx, access, phoneScope, id, send, queueReach);
-      const {
-        statusAt,
-        phone: rawPhone,
-        canSend,
-        channelAccountDisplayName,
-        channelAccountRemoved,
-        customerPrimaryBranchId,
-        customerPrimaryBranchName,
-        ...listRow
-      } = row;
-      let customer: ConversationDetail['customer'] = null;
-      if (row.customerId !== null && row.threadType === 'user') {
-        let phone: string | null = null;
-        if (rawPhone !== null && row.phoneFull) {
-          phone = rawPhone;
-          await this.audit.record(tx, {
-            action: 'customer.phone_viewed',
-            actor: { kind: 'user', id: actor.userId },
-            objectId: row.customerId,
-            ...(context === undefined ? {} : { context }),
-          });
-        } else if (rawPhone !== null) {
-          phone = maskPhone(rawPhone);
+    return this.inTenant(
+      actor,
+      undefined,
+      async (tx, access, phoneScope, send, queueReach, recalled) => {
+        const row = await findConversationDetail(
+          tx,
+          access,
+          phoneScope,
+          id,
+          send,
+          queueReach,
+          recalled,
+        );
+        const {
+          statusAt,
+          phone: rawPhone,
+          canSend,
+          canViewRecalled,
+          channelAccountDisplayName,
+          channelAccountRemoved,
+          customerPrimaryBranchId,
+          customerPrimaryBranchName,
+          ...listRow
+        } = row;
+        let customer: ConversationDetail['customer'] = null;
+        if (row.customerId !== null && row.threadType === 'user') {
+          let phone: string | null = null;
+          if (rawPhone !== null && row.phoneFull) {
+            phone = rawPhone;
+            await this.audit.record(tx, {
+              action: 'customer.phone_viewed',
+              actor: { kind: 'user', id: actor.userId },
+              objectId: row.customerId,
+              ...(context === undefined ? {} : { context }),
+            });
+          } else if (rawPhone !== null) {
+            phone = maskPhone(rawPhone);
+          }
+          customer = {
+            id: row.customerId,
+            displayName: nameOf(row.name, row.phoneFull),
+            primaryBranchId: customerPrimaryBranchId!,
+            primaryBranchName: customerPrimaryBranchName!,
+            phone,
+          };
         }
-        customer = {
-          id: row.customerId,
-          displayName: nameOf(row.name, row.phoneFull),
-          primaryBranchId: customerPrimaryBranchId!,
-          primaryBranchName: customerPrimaryBranchName!,
-          phone,
-        };
-      }
-      return conversationDetailSchema.parse({
-        ...itemOf(listRow),
-        statusAt,
-        canSend,
-        channelAccount: {
-          id: row.channelAccountId,
-          displayName: channelAccountDisplayName,
-          removed: channelAccountRemoved,
-        },
-        customer,
-      });
-    });
+        return conversationDetailSchema.parse({
+          ...itemOf(listRow),
+          statusAt,
+          canSend,
+          canViewRecalled,
+          channelAccount: {
+            id: row.channelAccountId,
+            displayName: channelAccountDisplayName,
+            removed: channelAccountRemoved,
+          },
+          customer,
+        });
+      },
+    );
   }
 
   async messages(

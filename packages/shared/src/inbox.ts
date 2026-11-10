@@ -93,6 +93,7 @@ export const conversationDetailSchema = z.strictObject({
   statusAt: instant,
   // S2-17a, display only (hide the composer and "Xong"): send, retry and done still check.
   canSend: z.boolean(),
+  canViewRecalled: z.boolean(),
   channelAccount: z.strictObject({ id: z.uuid(), displayName: accountName, removed: z.boolean() }),
   customer: z
     .strictObject({

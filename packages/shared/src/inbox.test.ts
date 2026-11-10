@@ -48,6 +48,7 @@ const detail = {
   ...item,
   statusAt: at,
   canSend: true,
+  canViewRecalled: true,
   channelAccount: { id, displayName: 'Spa Q1', removed: false },
   customer: { id, displayName: 'Lan', primaryBranchId: id, primaryBranchName: 'Q1', phone: null },
 };
@@ -134,6 +135,18 @@ describe('inbox schemas', () => {
     for (const key of ['threadId', 'sourceUrl', 'zaloMsgId', 'senderUid']) {
       expect(schema.safeParse({ ...value, [key]: 'x' }).success, key).toBe(false);
     }
+  });
+
+  it('requires a boolean recalled-content display flag', () => {
+    const missing: Partial<typeof detail> = { ...detail };
+    delete missing.canViewRecalled;
+    expect(conversationDetailSchema.safeParse(missing).success).toBe(false);
+    expect(conversationDetailSchema.safeParse({ ...detail, canViewRecalled: false }).success).toBe(
+      true,
+    );
+    expect(conversationDetailSchema.safeParse({ ...detail, canViewRecalled: 'true' }).success).toBe(
+      false,
+    );
   });
 
   it('detail phone is E.164 or the masked form only', () => {
