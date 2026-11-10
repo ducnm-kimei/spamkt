@@ -180,6 +180,7 @@ export async function findConversationDetail(
   id: string,
   send: Scope | undefined,
   queueReach?: Scope,
+  recalled?: Scope,
 ) {
   if (!z.uuid().safeParse(id).success) throw scopedNotFound();
   // The send message route's own predicate (queueOutboundMessage: chat.send, or the unassigned
@@ -188,11 +189,19 @@ export async function findConversationDetail(
     send === undefined
       ? sql<boolean>`false`
       : sendScopeWhere({ userId: access.userId, send, queueReach });
+  const canViewRecalled: SQL =
+    recalled === undefined
+      ? sql<boolean>`false`
+      : scopePredicate(
+          { branchId: conversations.branchId },
+          { userId: access.userId, scope: recalled },
+        );
   const rows = await tx
     .select({
       ...rowFields(access, phone),
       statusAt: conversations.statusAt,
       canSend: canSend.mapWith(Boolean),
+      canViewRecalled: canViewRecalled.mapWith(Boolean),
       channelAccountDisplayName: channelAccounts.displayName,
       channelAccountRemoved: accountRemoved.mapWith(Boolean),
       customerPrimaryBranchId: customers.primaryBranchId,
@@ -214,7 +223,11 @@ export async function findConversationDetail(
   const r = foundInScope(rows);
   const { channelAccountDisplayName, customerPrimaryBranchId, customerPrimaryBranchName } = r;
   const extra = { channelAccountDisplayName, customerPrimaryBranchId, customerPrimaryBranchName };
-  const flags = { canSend: r.canSend, channelAccountRemoved: r.channelAccountRemoved };
+  const flags = {
+    canSend: r.canSend,
+    canViewRecalled: r.canViewRecalled,
+    channelAccountRemoved: r.channelAccountRemoved,
+  };
   return { ...rowOf(r), ...extra, ...flags, statusAt: r.statusAt.toISOString(), phone: r.phone };
 }
 export type ConversationDetailRow = Awaited<ReturnType<typeof findConversationDetail>>;

@@ -74,9 +74,11 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   const { local } = shown;
   const sendView = useMemo<SendView>(() => {
     // No [Gửi lại] without chat.send here, nor once the Zalo account is gone.
-    if (composerState !== 'editable') return { local };
+    const recalled = { conversationId: id, canViewRecalled: detail.data?.canViewRecalled ?? false };
+    if (composerState !== 'editable') return { local, ...recalled };
     return {
       local,
+      ...recalled,
       renderSendActions: (message, state) => (
         <SendActions
           message={message}
@@ -88,7 +90,16 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
         />
       ),
     };
-  }, [local, composerState, retryingId, retry.mutate, retryLocal, resendAsNew]);
+  }, [
+    id,
+    detail.data?.canViewRecalled,
+    local,
+    composerState,
+    retryingId,
+    retry.mutate,
+    retryLocal,
+    resendAsNew,
+  ]);
 
   const failed = [detail, messages].find((q) => q.isError && !q.data);
   const status = failed?.error instanceof ApiError ? failed.error.status : null;
