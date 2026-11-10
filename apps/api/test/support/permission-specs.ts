@@ -151,6 +151,8 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // S3-08b: quick replies; created at the caller's first branch (chain-wide: q1), unique title.
   'GET /customers': { kind: 'none' },
   'GET /customers/:id': { kind: 'customer' }, // S3-10b
+  // S3-13a: the customer timeline (four cases: customer-timeline-http.test.ts).
+  'GET /customers/:id/timeline': { kind: 'customer' },
   // S3-11f: pairs the caller sees both sides of (four cases: customer-duplicates-http.test.ts).
   'GET /customers/duplicates': { kind: 'none' },
   'POST /customers/:id/phone/reveal': { kind: 'customer', body: () => ({}) },

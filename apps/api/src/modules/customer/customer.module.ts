@@ -9,6 +9,9 @@ import { CustomerMergeService } from './customer-merge.service.js';
 import { CustomerWriteService } from './customer-write.service.js';
 import { DefinitionsController } from './definitions.controller.js';
 import { DefinitionsService } from './definitions.service.js';
+import { TIMELINE_SOURCES } from './timeline/sources.js';
+import { TIMELINE_SOURCES_TOKEN } from './timeline/timeline-source.js';
+import { CustomerTimelineService } from './timeline/timeline.service.js';
 
 @Module({
   imports: [AuditModule, RbacModule, CryptoModule],
@@ -20,6 +23,8 @@ import { DefinitionsService } from './definitions.service.js';
     CustomerIdentityService,
     CustomerMergeService,
     DefinitionsService,
+    CustomerTimelineService, // S3-13a: the timeline core and its source registry
+    { provide: TIMELINE_SOURCES_TOKEN, useValue: TIMELINE_SOURCES },
   ],
 })
 export class CustomerModule {}

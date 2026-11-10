@@ -1,0 +1,105 @@
+// S3-13a (brainstorm §3.9-3.10; CLAUDE.md invariants 2, 7, 8): the timeline core never knows a
+// source, and nothing under customer/timeline/ writes, logs, audits or reads a sensitive column,
+// read from the source files on disk (no lint, no database; pattern of chat/notes-boundary.test.ts).
+// The core (timeline-source.ts, timeline.service.ts) and the customer controller never import a
+// `*.source.ts` file; only timeline/sources.ts (the registry) does. Each rule fires on a sample.
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
+const CUSTOMER = 'apps/api/src/modules/customer';
+const TIMELINE = `${CUSTOMER}/timeline/`;
+const REGISTRY = `${TIMELINE}sources.ts`;
+const IMPORT = /\b(?:from|import|require)\s*\(?\s*['"]([^'"]+)['"]/g;
+const SOURCE_IMPORT = /\.source(?:\.[cm]?[jt]s)?$/;
+// Spelled in parts so this file never matches the repository's own greps.
+const FORBIDDEN_TEXT: readonly (readonly [string, RegExp])[] = [
+  ['insert', new RegExp(['\\bINS', 'ERT\\b'].join(''), 'i')],
+  ['update', new RegExp(['\\bUPD', 'ATE\\b'].join(''), 'i')],
+  ['delete', new RegExp(['\\bDEL', 'ETE\\b'].join(''), 'i')],
+  ['logger', new RegExp(['log', 'ger'].join(''), 'i')],
+  ['console', new RegExp(['cons', 'ole\\.'].join(''))],
+  ['audit', new RegExp(['audit', '\\.record'].join(''))],
+  ['encrypted column', new RegExp(['_e', 'nc\\b'].join(''))],
+  ['storage key', new RegExp(['storage', '_key'].join(''))],
+];
+
+/** The violations of `text` when it is the file `path` (repository-relative, `/` separators). */
+export function violations(path: string, text: string): string[] {
+  const found: string[] = [];
+  if (path !== REGISTRY) {
+    for (const [, spec] of text.matchAll(IMPORT))
+      if (SOURCE_IMPORT.test(spec!)) found.push('source import outside the registry');
+  }
+  if (path.startsWith(TIMELINE))
+    for (const [rule, pattern] of FORBIDDEN_TEXT) if (pattern.test(text)) found.push(rule);
+  return found;
+}
+
+function files(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
+    const path = `${dir}/${entry.name}`;
+    if (entry.isDirectory()) out.push(...files(path));
+    else if (/\.[cm]?[jt]s$/.test(entry.name)) out.push(path);
+  }
+  return out;
+}
+const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
+
+describe('customer timeline boundary', () => {
+  it('holds for every source file of the customer module', () => {
+    const all = files(CUSTOMER);
+    const timeline = all.filter((f) => f.startsWith(TIMELINE));
+    for (const core of ['timeline-source.ts', 'timeline.service.ts', 'sources.ts'])
+      expect(timeline).toContain(`${TIMELINE}${core}`);
+    expect(all).toContain(`${CUSTOMER}/customer.controller.ts`);
+    // Not vacuous: there is a source, and the registry imports it.
+    expect(timeline.some((f) => f.endsWith('.source.ts'))).toBe(true);
+    expect([...read(REGISTRY).matchAll(IMPORT)].some(([, s]) => SOURCE_IMPORT.test(s!))).toBe(true);
+    const broken = all.flatMap((path) => violations(path, read(path)).map((v) => `${path}: ${v}`));
+    expect(broken).toEqual([]);
+  });
+
+  it('fires on violating samples', () => {
+    const core = `${TIMELINE}timeline.service.ts`;
+    const controller = `${CUSTOMER}/customer.controller.ts`;
+    const source = `${TIMELINE}x.source.ts`;
+    const cases: [string, string, string][] = [
+      [
+        core,
+        "import { customerNotesSource } from './customer-notes.source.js';",
+        'source import outside the registry',
+      ],
+      [
+        controller,
+        "import { a } from './timeline/customer-notes.source.js';",
+        'source import outside the registry',
+      ],
+      [
+        `${TIMELINE}timeline-source.ts`,
+        "const m = await import('./x.source.ts');",
+        'source import outside the registry',
+      ],
+      [source, 'sql`INS' + 'ERT INTO customer_notes (id) VALUES (1)`', 'insert'],
+      [source, 'sql`upd' + 'ate customer_notes SET body = 1`', 'update'],
+      [source, 'sql`DEL' + 'ETE FROM customer_notes`', 'delete'],
+      [source, 'this.log' + 'ger.info(x)', 'logger'],
+      [source, 'cons' + 'ole.log(x)', 'console'],
+      [source, 'await this.audit' + '.record(tx, e)', 'audit'],
+      [source, 'sql`SELECT body_e' + 'nc FROM customer_clinical_notes`', 'encrypted column'],
+      [source, 'sql`SELECT storage' + '_key FROM customer_clinical_photos`', 'storage key'],
+    ];
+    for (const [path, text, rule] of cases)
+      expect([text, violations(path, text)]).toEqual([text, [rule]]);
+    expect(
+      violations(REGISTRY, "import { customerNotesSource } from './customer-notes.source.js';"),
+    ).toEqual([]);
+    expect(
+      violations(`${CUSTOMER}/customer-write.service.ts`, 'sql`UPD' + 'ATE customers`'),
+    ).toEqual([]);
+    expect(violations(source, 'sql`SELECT n.updated_at FROM customer_notes n`')).toEqual([]);
+  });
+});

@@ -3,6 +3,7 @@
 // S3-10d; US-CUS-02/03: profile edit (optimistic version) and manual creation, customer.edit.
 // S3-11e; US-CUS-06: merge of two profiles linked by a recorded phone duplicate, customer.edit.
 // S3-11f; US-CUS-06: the possible duplicates, declared before GET :id (Nest matches in order).
+// S3-13a; US-CUS-07: the timeline; item variants come from timeline/sources.ts (no source here).
 import {
   Controller,
   Delete,
@@ -43,6 +44,9 @@ import { CustomerService } from './customer.service.js';
 import { CustomerIdentityService } from './customer-identity.service.js';
 import { CustomerMergeService } from './customer-merge.service.js';
 import { CustomerWriteService } from './customer-write.service.js';
+import { TIMELINE_ITEM_DTOS } from './timeline/sources.js';
+import { TimelineActorDto } from './timeline/timeline-source.js';
+import { CustomerTimelineService } from './timeline/timeline.service.js';
 
 class CustomerBranchDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
@@ -258,6 +262,21 @@ export class CustomerDuplicateListDto implements shared.CustomerDuplicateList {
   @ApiProperty({ type: [CustomerDuplicateDto], maxItems: shared.CUSTOMER_DUPLICATES_MAX })
   items!: CustomerDuplicateDto[];
 }
+@ApiExtraModels(...TIMELINE_ITEM_DTOS)
+export class CustomerTimelinePageDto implements shared.CustomerTimelinePage {
+  @ApiProperty({
+    type: 'array',
+    maxItems: shared.TIMELINE_PAGE_MAX,
+    description: 'Newest first.',
+    items: {
+      oneOf: TIMELINE_ITEM_DTOS.map((m) => ({ $ref: getSchemaPath(m) })),
+      discriminator: { propertyName: 'kind' },
+    },
+  })
+  items!: shared.CustomerTimelinePage['items'];
+  @ApiProperty({ type: String, nullable: true, maxLength: 300, description: 'null: last page.' })
+  nextCursor!: string | null;
+}
 export const CUSTOMER_MODELS = {
   CustomerDuplicateSideDto,
   CustomerDuplicateDto,
@@ -280,6 +299,9 @@ export const CUSTOMER_MODELS = {
   CustomerPhoneRevealBodyDto,
   UpdateCustomerBodyDto,
   CreateCustomerBodyDto,
+  CustomerTimelinePageDto,
+  TimelineActorDto,
+  ...Object.fromEntries(TIMELINE_ITEM_DTOS.map((m) => [m.name, m])),
 };
 const ID_PARAM = { name: 'id', schema: { type: 'string', format: 'uuid' } } as const;
 const NOT_FOUND = `Another tenant's, out of scope, or malformed (${shared.API_ERROR_CODES.NOT_FOUND}, same body).`;
@@ -290,6 +312,8 @@ const PHONE_CONFLICT =
   'PHONE_EXISTS: The phone already belongs to another customer of this spa. The attempt is recorded as a possible duplicate (GET /customers/duplicates lists pairs the caller can see both sides of); the body never names the other customer.';
 const IDENTITY_PARAM = { name: 'identityId', schema: { type: 'string', format: 'uuid' } } as const;
 const NO_EDIT = 'Missing customer.edit or customer.view (PERMISSION_DENIED).';
+const PAGE = shared.TIMELINE_PAGE_MAX;
+const KINDS = `Comma-separated, no repeats; absent: every kind. Of: ${shared.TIMELINE_KINDS.join(', ')}.`;
 @ApiTags('customers')
 @Controller('customers')
 export class CustomerController {
@@ -298,6 +322,7 @@ export class CustomerController {
     @Inject(CustomerWriteService) private readonly writes: CustomerWriteService,
     @Inject(CustomerIdentityService) private readonly identities: CustomerIdentityService,
     @Inject(CustomerMergeService) private readonly merges: CustomerMergeService,
+    @Inject(CustomerTimelineService) private readonly timeline: CustomerTimelineService,
   ) {}
   @Get()
   @Header('Cache-Control', 'no-store')
@@ -344,6 +369,31 @@ export class CustomerController {
   async duplicates(@Req() req: Request): Promise<shared.CustomerDuplicateList> {
     scopeAccessOf(req, 'customer.view');
     return guarded(this.merges.duplicates(actorOf(req), req.query));
+  }
+
+  @Get(':id/timeline')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.view')
+  @ApiOperation({
+    operationId: 'getCustomerTimeline',
+    description:
+      'Newest first, at most 30 items per page; each item kind is filtered by its own permission (conversations and internal notes by chat.view of each conversation, clinical items by customer.clinical.view, title only). Phones in item text are always masked. A merged id is followed one step.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiQuery(query('cursor', { type: 'string', minLength: 1, maxLength: 300 }))
+  @ApiQuery(query('kinds', { type: 'string', maxLength: 200, description: KINDS }))
+  @ApiQuery(query('limit', { type: 'integer', minimum: 1, maximum: PAGE, default: PAGE }))
+  @ApiOkResponse({ type: CustomerTimelinePageDto })
+  @ApiProblemResponse(400, `Invalid query or cursor (${shared.API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'Missing customer.view (PERMISSION_DENIED).')
+  @ApiProblemResponse(404, NOT_FOUND)
+  async customerTimeline(
+    @Req() req: Request,
+    @Param('id') id: string,
+  ): Promise<shared.CustomerTimelinePage> {
+    scopeAccessOf(req, 'customer.view');
+    return guarded(this.timeline.timeline(actorOf(req), id, req.query));
   }
 
   @Get(':id')
