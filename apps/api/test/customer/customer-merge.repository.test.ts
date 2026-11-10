@@ -1,0 +1,316 @@
+// S3-11d: real spa_app, RLS and merge locks; synthetic clinical metadata only.
+import { setTimeout as sleep } from 'node:timers/promises';
+import { type Scope } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, expect, it } from 'vitest';
+import {
+  branches,
+  users,
+  customers,
+  customerIdentities,
+  conversations,
+} from '../../src/db/schema/index.js';
+import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
+import { mergeAssignees } from '../../src/modules/chat/assignees/assignee-writes.js';
+import { type CustomerAccess } from '../../src/modules/customer/customer-scope.js';
+import {
+  CUSTOMER_LINKS,
+  applyMerge,
+  customerLineage,
+  hasPhoneClaimBetween,
+  lockMergePair,
+  mergeBranchIds,
+} from '../../src/modules/customer/customer-merge.repository.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
+
+const all: Scope = { all: true, branchIds: [], assigned: false, own: false };
+const access = (userId: string, view = all): CustomerAccess => ({ userId, view, phone: undefined });
+afterAll(closeDatabase);
+
+async function fixture() {
+  const tenantId = await createTestTenant('Merge core');
+  const [b, c, u1, u2, k, m, child, third, account1, account2, tag1, tag2] = Array.from(
+    { length: 12 },
+    () => uuidv7(),
+  ) as [
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+  ];
+  await withTenant(tenantId, async (tx) => {
+    for (const id of [b, c])
+      await tx.insert(branches).values({ id, tenantId, name: `Branch ${id}` });
+    for (const id of [u1, u2])
+      await tx
+        .insert(users)
+        .values({ id, tenantId, fullName: 'User', email: `${id}@example.test` });
+    for (const id of [k, m, child, third])
+      await tx
+        .insert(customers)
+        .values({ id, tenantId, primaryBranchId: id === third ? c : b, source: 'manual' });
+    for (const [id, branchId] of [
+      [account1, c],
+      [account2, b],
+    ] as const) {
+      expect(
+        await createChannelAccount(
+          tx,
+          { id, tenantId, branchId, kind: 'zalo_personal', createdBy: u1 },
+          1,
+        ),
+      ).toEqual({ ok: true, id });
+    }
+    for (const [customerId, channelAccountId] of [
+      [m, account1],
+      [k, account2],
+    ] as const)
+      await tx.insert(customerIdentities).values({
+        tenantId,
+        customerId,
+        channelAccountId,
+        kind: 'zalo_uid',
+        value: 'same-synthetic-uid',
+      });
+    await tx.insert(conversations).values({
+      tenantId,
+      customerId: m,
+      channelAccountId: account1,
+      branchId: c,
+      threadType: 'user',
+      threadId: 'synthetic-thread',
+      statusAt: new Date(),
+      lastMessageAt: new Date(),
+    });
+    await tx.execute(sql`INSERT INTO customer_identities (id,tenant_id,customer_id,kind,value,value_bidx)
+      VALUES (${uuidv7()},${tenantId},${m},'phone','+84900000001',decode(repeat('aa',32),'hex'))`);
+    await tx.execute(sql`INSERT INTO customer_phone_claims (tenant_id,customer_id,value_bidx,created_by)
+      VALUES (${tenantId},${m},decode(repeat('bb',32),'hex'),${u1})`);
+    // Direct SQL is fixture-only; runtime writes remain in assignee-writes.ts.
+    await tx.execute(sql`INSERT INTO customer_assignees (tenant_id,customer_id,user_id,kind,assigned_by)
+      VALUES (${tenantId},${m},${u1},'sale',${u1}),(${tenantId},${m},${u2},'technician',${u1}),(${tenantId},${k},${u2},'doctor',${u1})`);
+    for (const [id, name] of [
+      [tag1, 'One'],
+      [tag2, 'Two'],
+    ] as const)
+      await tx.execute(
+        sql`INSERT INTO customer_tag_defs (id,tenant_id,name,color) VALUES (${id},${tenantId},${name},'rose')`,
+      );
+    await tx.execute(sql`INSERT INTO customer_tags (tenant_id,customer_id,tag_id,created_by)
+      VALUES (${tenantId},${m},${tag1},${u1}),(${tenantId},${m},${tag2},${u1}),(${tenantId},${k},${tag1},${u1})`);
+    const envelope = Buffer.alloc(40, 0xab);
+    for (const id of [k, m, child]) {
+      await tx.execute(
+        sql`INSERT INTO customer_notes (id,tenant_id,customer_id,author_user_id,body) VALUES (${uuidv7()},${tenantId},${id},${u1},'Synthetic note')`,
+      );
+      await tx.execute(
+        sql`INSERT INTO customer_assignee_events (id,tenant_id,customer_id,user_id,kind,action,source) VALUES (${uuidv7()},${tenantId},${id},${u1},'sale','assigned','system')`,
+      );
+      await tx.execute(
+        sql`INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by) VALUES (${uuidv7()},${tenantId},${id},${b},'clinical_data','granted','v1','staff_attested',${u1})`,
+      );
+      await tx.execute(
+        sql`INSERT INTO customer_clinical_profiles (id,tenant_id,customer_id,skin_condition_enc,key_version,updated_by) VALUES (${uuidv7()},${tenantId},${id},${envelope},1,${u1})`,
+      );
+      await tx.execute(
+        sql`INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id) VALUES (${uuidv7()},${tenantId},${id},${b},'doctor_note',${envelope},1,${u1})`,
+      );
+      await tx.execute(
+        sql`INSERT INTO customer_clinical_photos (id,tenant_id,customer_id,kind,storage_key,mime_type,size_bytes,uploaded_by) VALUES (${uuidv7()},${tenantId},${id},'before',${`tenants/${tenantId}/clinical/${id}/${uuidv7()}.jpg`},'image/jpeg',1024,${u1})`,
+      );
+    }
+    await tx.execute(
+      sql`UPDATE customers SET merged_into_id=${m},merged_at=now() WHERE id=${child}`,
+    );
+    await tx.execute(
+      sql`INSERT INTO customer_merges (id,tenant_id,kept_customer_id,merged_customer_id,actor_user_id,moved) VALUES (${uuidv7()},${tenantId},${m},${child},${u1},'{}')`,
+    );
+  });
+  return { tenantId, b, c, u1, u2, k, m, child, third, account1, account2, tag1, tag2 };
+}
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+const merge = (a: Fixture) =>
+  withTenant(a.tenantId, async (tx) => {
+    expect(await lockMergePair(tx, access(a.u1), all, a.k, a.m)).toHaveLength(2);
+    return applyMerge(tx, { keptId: a.k, mergedId: a.m, actorUserId: a.u1 });
+  });
+
+it('moves links, unions assignments and tags, preserves lineage and account identities', async () => {
+  const a = await fixture();
+  const result = await merge(a);
+  const moved = { identities: 2, conversations: 1, assignees: 1, tags: 1, merged_children: 1 };
+  expect(result.moved).toEqual(moved);
+  await withTenant(a.tenantId, async (tx) => {
+    expect((await tx.execute(sql`SELECT current_user AS role`)).rows).toEqual([
+      { role: 'spa_app' },
+    ]);
+    expect(
+      (
+        await tx.execute(
+          sql`SELECT id,merged_into_id,version,merged_at IS NOT NULL AS stamped FROM customers WHERE id IN (${a.m},${a.child}) ORDER BY id`,
+        )
+      ).rows,
+    ).toEqual(
+      [
+        { id: a.m, merged_into_id: a.k, version: 2, stamped: true },
+        { id: a.child, merged_into_id: a.k, version: 1, stamped: true },
+      ].sort((x, y) => x.id.localeCompare(y.id)),
+    );
+    expect(
+      (
+        await tx.execute(
+          sql`SELECT user_id,kind FROM customer_assignees WHERE customer_id=${a.k} ORDER BY user_id`,
+        )
+      ).rows,
+    ).toEqual(
+      [
+        { user_id: a.u1, kind: 'sale' },
+        { user_id: a.u2, kind: 'doctor' },
+      ].sort((x, y) => x.user_id.localeCompare(y.user_id)),
+    );
+    expect(
+      (
+        await tx.execute(
+          sql`SELECT tag_id FROM customer_tags WHERE customer_id=${a.k} ORDER BY tag_id`,
+        )
+      ).rows,
+    ).toEqual([a.tag1, a.tag2].sort().map((tag_id) => ({ tag_id })));
+    for (const table of [
+      'customer_identities',
+      'conversations',
+      'customer_assignees',
+      'customer_tags',
+    ])
+      expect(
+        (await tx.execute(sql`SELECT 1 FROM ${sql.identifier(table)} WHERE customer_id=${a.m}`))
+          .rows,
+      ).toEqual([]);
+    expect(
+      (await tx.execute(sql`SELECT customer_id FROM customer_phone_claims ORDER BY customer_id`))
+        .rows,
+    ).toEqual([a.k, a.m].sort().map((customer_id) => ({ customer_id })));
+    for (const [table, mode] of Object.entries(CUSTOMER_LINKS))
+      if (mode === 'lineage') {
+        expect(
+          (
+            await tx.execute(
+              sql`SELECT customer_id FROM ${sql.identifier(table)} WHERE customer_id=ANY(${customerLineage(sql`${a.k}::uuid`)}) ORDER BY customer_id`,
+            )
+          ).rows,
+        ).toEqual([a.k, a.m, a.child].sort().map((customer_id) => ({ customer_id })));
+      }
+    expect(
+      (
+        await tx.execute(
+          sql`SELECT customer_id,channel_account_id,value FROM customer_identities WHERE kind='zalo_uid' ORDER BY channel_account_id`,
+        )
+      ).rows,
+    ).toEqual(
+      [a.account1, a.account2].sort().map((channel_account_id) => ({
+        customer_id: a.k,
+        channel_account_id,
+        value: 'same-synthetic-uid',
+      })),
+    );
+    expect(
+      (await tx.execute(sql`SELECT id,moved FROM customer_merges WHERE merged_customer_id=${a.m}`))
+        .rows,
+    ).toEqual([{ id: result.mergeId, moved }]);
+    expect((await tx.execute(sql`SELECT customer_id FROM conversations`)).rows).toEqual([
+      { customer_id: a.k },
+    ]);
+  });
+});
+
+it('locks only the intersection of view and edit scopes, including merged rows', async () => {
+  const a = await fixture();
+  const b = await fixture();
+  await withTenant(a.tenantId, async (tx) => {
+    const branch = { ...all, all: false, branchIds: [a.b] };
+    const assigned = { ...all, all: false, assigned: true };
+    expect(await lockMergePair(tx, access(a.u1), all, a.k, a.m)).toHaveLength(2);
+    expect(await lockMergePair(tx, access(a.u1, branch), all, a.k, a.third)).toHaveLength(1);
+    expect(await lockMergePair(tx, access(a.u1), branch, a.k, a.third)).toHaveLength(1);
+    expect(await lockMergePair(tx, access(a.u1, assigned), all, a.k, a.m)).toHaveLength(1);
+    expect(await lockMergePair(tx, access(a.u1), assigned, a.k, a.m)).toHaveLength(1);
+    expect(await lockMergePair(tx, access(a.u1), all, b.k, b.m)).toEqual([]);
+    expect(await lockMergePair(tx, access(a.u1), all, 'invalid', a.m)).toEqual([]);
+    expect(await lockMergePair(tx, access(a.u1), { ...all, all: false }, a.k, a.m)).toEqual([]);
+    expect(await lockMergePair(tx, access(a.u1), all, a.child, a.k)).toContainEqual(
+      expect.objectContaining({ id: a.child, mergedIntoId: a.m }),
+    );
+  });
+});
+
+it('serializes reverse pair locks and returns the committed merge state', async () => {
+  const a = await fixture();
+  let release!: () => void;
+  let locked!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const ready = new Promise<void>((resolve) => {
+    locked = resolve;
+  });
+  const first = withTenant(a.tenantId, async (tx) => {
+    await lockMergePair(tx, access(a.u1), all, a.k, a.m);
+    locked();
+    await hold;
+    return applyMerge(tx, { keptId: a.k, mergedId: a.m, actorUserId: a.u1 });
+  });
+  await ready;
+  let finished = false;
+  const second = withTenant(a.tenantId, (tx) =>
+    lockMergePair(tx, access(a.u1), all, a.m, a.k),
+  ).then((rows) => {
+    finished = true;
+    return rows;
+  });
+  try {
+    await sleep(300);
+    expect(finished).toBe(false);
+  } finally {
+    release();
+  }
+  await first;
+  expect(await second).toContainEqual(expect.objectContaining({ id: a.m, mergedIntoId: a.k }));
+});
+
+it('matches only current phone claims in both directions and collects user-thread branches', async () => {
+  const a = await fixture();
+  await withTenant(a.tenantId, async (tx) => {
+    expect(await hasPhoneClaimBetween(tx, a.k, a.m)).toBe(false);
+    await tx.execute(
+      sql`INSERT INTO customer_identities (id,tenant_id,customer_id,kind,value,value_bidx) VALUES (${uuidv7()},${a.tenantId},${a.k},'phone','+84900000002',decode(repeat('bb',32),'hex'))`,
+    );
+    expect(await hasPhoneClaimBetween(tx, a.k, a.m)).toBe(true);
+    expect(await hasPhoneClaimBetween(tx, a.m, a.k)).toBe(true);
+    await tx.execute(
+      sql`DELETE FROM customer_identities WHERE customer_id=${a.k} AND kind='phone'`,
+    );
+    await tx.execute(
+      sql`INSERT INTO customer_identities (id,tenant_id,customer_id,kind,value,value_bidx) VALUES (${uuidv7()},${a.tenantId},${a.third},'phone','+84900000002',decode(repeat('bb',32),'hex'))`,
+    );
+    expect(await hasPhoneClaimBetween(tx, a.k, a.m)).toBe(false);
+    expect((await mergeBranchIds(tx, a.k, a.m)).sort()).toEqual([a.b, a.c].sort());
+  });
+});
+
+it('assignee union reports only new users and is idempotent after removal', async () => {
+  const a = await fixture();
+  await withTenant(a.tenantId, async (tx) => {
+    await lockMergePair(tx, access(a.u1), all, a.k, a.m);
+    expect(await mergeAssignees(tx, a.k, a.m)).toEqual({ added: [a.u1] });
+    expect(await mergeAssignees(tx, a.k, a.m)).toEqual({ added: [] });
+  });
+});

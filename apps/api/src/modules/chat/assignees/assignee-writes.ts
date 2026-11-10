@@ -354,3 +354,19 @@ export async function changeAssignees(
   });
   return true;
 }
+
+/** Caller holds both customer locks (S3-11 merge); a user already assigned to the kept customer
+ * keeps that kind. Merge history replaces assignment events; caller handles audit and outbox. */
+export async function mergeAssignees(
+  tx: Tx,
+  keptId: string,
+  mergedId: string,
+): Promise<{ added: string[] }> {
+  const { rows } = await tx.execute<{ user_id: string }>(sql`INSERT INTO customer_assignees
+    (tenant_id, customer_id, user_id, kind, assigned_by, created_at)
+    SELECT tenant_id, ${keptId}, user_id, kind, assigned_by, created_at FROM customer_assignees
+      WHERE customer_id = ${mergedId}
+    ON CONFLICT (tenant_id, customer_id, user_id) DO NOTHING RETURNING user_id`);
+  await tx.execute(sql`DELETE FROM customer_assignees WHERE customer_id = ${mergedId}`);
+  return { added: rows.map((row) => row.user_id) };
+}
