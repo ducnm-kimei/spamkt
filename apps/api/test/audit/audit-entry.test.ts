@@ -77,6 +77,10 @@ describe('audit action catalogue', () => {
       'customer.clinical_viewed',
       'customer.exported',
       'customer.phone_viewed',
+      'customer.tag_added',
+      'customer.tag_removed',
+      'customer_field_def.changed',
+      'customer_tag_def.changed',
       'internal_note.deleted',
       'message.recalled_viewed',
       'quick_reply.changed',
@@ -857,6 +861,78 @@ describe('recalled message audit action (S3-09b)', () => {
   });
   it('rejects a system actor and a missing message id', () => {
     const after = { conversationId: uuidv7() };
+    rejection({ action, actor: { kind: 'system' }, objectId: uuidv7(), after });
+    rejection({ action, actor: user(), after });
+  });
+});
+
+describe('customer tag and field definition audit actions (S3-10c)', () => {
+  const ACTIONS = ['created', 'updated', 'archived', 'restored'] as const;
+  it.each(ACTIONS)('keeps only the code %s on a tag definition', (change) => {
+    const actor = user();
+    const tagId = uuidv7();
+    expect(AUDIT_ACTIONS['customer_tag_def.changed'].objectType).toBe('customer_tag_def');
+    expect(
+      sanitizeAuditEntry({
+        action: 'customer_tag_def.changed',
+        actor,
+        objectId: tagId,
+        after: { action: change },
+      }),
+    ).toMatchObject({ objectType: 'customer_tag_def', objectId: tagId, after: { action: change } });
+  });
+  it.each(ACTIONS)('keeps action %s, key and type on a field definition', (change) => {
+    const after = { action: change, key: 'skin_type', type: 'select' as const };
+    expect(AUDIT_ACTIONS['customer_field_def.changed'].objectType).toBe('customer_field_def');
+    expect(
+      sanitizeAuditEntry({
+        action: 'customer_field_def.changed',
+        actor: user(),
+        objectId: uuidv7(),
+        after,
+      }),
+    ).toMatchObject({ objectType: 'customer_field_def', after });
+  });
+  it.each([
+    ['a tag name', { name: 'VIP' }],
+    ['a label', { label: 'Loai da' }],
+    ['a value', { value: SENTINELS.phone }],
+    ['options', { options: ['Dau'] }],
+    ['an unknown action', { action: 'deleted' }],
+  ])('tag definition rejects %s', (_name, extra) => {
+    const after = { action: 'created', ...extra };
+    rejection({ action: 'customer_tag_def.changed', actor: user(), objectId: uuidv7(), after });
+  });
+  it.each([
+    ['a label', { label: 'Loai da' }],
+    ['a name', { name: 'VIP' }],
+    ['a value', { value: SENTINELS.clinical }],
+    ['an unknown type', { type: 'phone' }],
+    ['a key that is not a code', { key: 'Loai da' }],
+  ])('field definition rejects %s', (_name, extra) => {
+    const after = { action: 'created', key: 'skin_type', type: 'text', ...extra };
+    rejection({ action: 'customer_field_def.changed', actor: user(), objectId: uuidv7(), after });
+  });
+  it.each(['customer.tag_added', 'customer.tag_removed'] as const)(
+    '%s keeps the tag id on the customer, never a name or value',
+    (action) => {
+      const customerId = uuidv7();
+      const tagId = uuidv7();
+      expect(AUDIT_ACTIONS[action].objectType).toBe('customer');
+      expect(
+        sanitizeAuditEntry({ action, actor: user(), objectId: customerId, after: { tagId } }),
+      ).toMatchObject({ action, objectType: 'customer', objectId: customerId, after: { tagId } });
+      for (const extra of [{ name: 'VIP' }, { label: 'x' }, { value: SENTINELS.phone }])
+        rejection({ action, actor: user(), objectId: customerId, after: { tagId, ...extra } });
+      rejection({ action, actor: user(), objectId: customerId, after: { tagId: 'vip' } });
+    },
+  );
+  it.each([
+    ['customer_tag_def.changed', { action: 'created' }],
+    ['customer_field_def.changed', { action: 'created', key: 'note', type: 'text' }],
+    ['customer.tag_added', { tagId: uuidv7() }],
+    ['customer.tag_removed', { tagId: uuidv7() }],
+  ])('%s rejects a system actor and a missing object id', (action, after) => {
     rejection({ action, actor: { kind: 'system' }, objectId: uuidv7(), after });
     rejection({ action, actor: user(), after });
   });

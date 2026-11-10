@@ -35,6 +35,8 @@ describe('customer module response scan', () => {
         'GET /customers',
         'GET /customers/:id',
         'POST /customers/:id/phone/reveal',
+        'PUT /customers/:id/tags/:tagId', // S3-10c: 204/404, no body
+        'DELETE /customers/:id/tags/:tagId',
       ]),
     );
   });

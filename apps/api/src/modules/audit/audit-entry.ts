@@ -10,7 +10,7 @@
 // `channel.connect` is ONE owner-only permission; connect, QR rescan and removal are three actions
 // (owner decision, 21/10, #83). Each business operation records its event in its own task.
 import { isValidRequestId } from '@spamkt/logger';
-import { CHANNEL_KINDS, auditPermissionGrantSchema } from '@spamkt/shared';
+import { CHANNEL_KINDS, CUSTOMER_FIELD_TYPES, auditPermissionGrantSchema } from '@spamkt/shared';
 import { z } from 'zod';
 import {
   CUSTOMER_ASSIGNEE_KINDS,
@@ -75,6 +75,7 @@ const assigneeFields = {
   mode: z.enum(['auto', 'manual']),
   conversationId: uuid,
 };
+const defChange = z.enum(['created', 'updated', 'archived', 'restored']);
 const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
@@ -222,6 +223,18 @@ export const AUDIT_ACTIONS = Object.freeze({
     action: z.enum(['created', 'updated', 'deleted']),
     branchId: uuid.nullable(),
   }),
+  // S3-10c: ids and codes only, never a tag name, field label, option or value. `key` is the code
+  // the tenant gave the field definition, not customer data.
+  'customer_tag_def.changed': define('customer_tag_def', BY_USER, REQUIRED, {
+    action: defChange,
+  }),
+  'customer_field_def.changed': define('customer_field_def', BY_USER, REQUIRED, {
+    action: defChange,
+    key: code,
+    type: z.enum(CUSTOMER_FIELD_TYPES),
+  }),
+  'customer.tag_added': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
+  'customer.tag_removed': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
   'campaign.created': define('campaign', BY_USER, REQUIRED, campaignFields),
   'campaign.approved': define('campaign', BY_USER, REQUIRED),
   // The system stops a campaign itself when its error rate passes the threshold (invariant 6).

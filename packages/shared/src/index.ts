@@ -50,3 +50,4 @@ export * from './chat-assignees.ts';
 export * from './realtime.ts';
 export * from './media-fetch.ts';
 export * from './customers.ts';
+export * from './customer-settings.ts';

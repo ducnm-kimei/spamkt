@@ -152,6 +152,44 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /customers': { kind: 'none' },
   'GET /customers/:id': { kind: 'customer' }, // S3-10b
   'POST /customers/:id/phone/reveal': { kind: 'customer', body: () => ({}) },
+  // S3-10c: tag catalogue and custom field definitions (read customer.view, write
+  // tenant.settings), tag assignment (customer.edit in scope).
+  'GET /customer-tags': { kind: 'none' },
+  'POST /customer-tags': {
+    kind: 'none',
+    body: () => ({ name: `Nhan ${uuidv7().slice(-6)}`, color: 'rose' }),
+  },
+  'PATCH /customer-tags/:id': {
+    kind: 'none',
+    body: () => ({ archived: true }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'literal :id is no tag (404 after the permission gate); success: test/customer/customer-definitions-http.test.ts',
+  },
+  'GET /customer-fields': { kind: 'none' },
+  'POST /customer-fields': {
+    kind: 'none',
+    body: () => ({ key: `f_${uuidv7().slice(-6)}`, label: 'Truong', type: 'text' }),
+  },
+  'PATCH /customer-fields/:id': {
+    kind: 'none',
+    body: () => ({ version: 1, archived: true }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'literal :id is no field definition (404 after the permission gate); success: test/customer/customer-definitions-http.test.ts',
+  },
+  'PUT /customers/:id/tags/:tagId': {
+    kind: 'customer',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :tagId is no tag (404 after the permission and scope gates). Four cases: test/customer/customer-tags-http.test.ts.',
+  },
+  'DELETE /customers/:id/tags/:tagId': {
+    kind: 'customer',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :tagId is no tag (404 after the permission and scope gates). Four cases: test/customer/customer-tags-http.test.ts.',
+  },
   'GET /quick-replies': { kind: 'none' },
   'POST /quick-replies': {
     kind: 'none',
