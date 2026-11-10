@@ -15,6 +15,8 @@ Trạng thái: đã duyệt · Cập nhật: 2026-11-06 (thêm luật kỹ thu�
 
 Nếu Codex không dùng được (hết lượt gói Free, lỗi đăng nhập, quá thời gian), điều phối viên **tự lập kế hoạch** bằng cùng khuôn JSON, ghi `planner: claude-fallback` trong PR.
 
+**cook2: Codex hết limit thì Claude viết code (chủ dự án chốt 10/11/2026).** Trong `cook2`, Codex là người viết code từng phase. Khi chủ dự án báo Codex hết limit/hết token, hoặc log Codex báo hết hạn mức, luồng **không dừng và không chờ reset**: phiên điều phối giao một agent Claude mới viết phase đó, với nguyên văn `prompt-<phase>.md` đã viết cho Codex, cùng skill (`test-driven-development`, `verification-before-completion`, `systematic-debugging`, và `tenant-data`/`zalo-channel`/`db-migration`/skill web theo vùng chạm), cùng danh sách cấm (không merge/push/commit/`gh`/Docker, không sửa ngoài phạm vi hay tài liệu quy trình, không gọi dịch vụ thật). Kiểm chứng `verify.sh`, giới hạn vòng sửa, review độc lập bằng agent khác, cổng merge và cổng task giữ nguyên. PR ghi `Người viết code: claude-fallback (<model>)`. Chi tiết: skill `cook2` §6.3a.
+
 ## 2. Vòng lặp cho một task
 
 ```
