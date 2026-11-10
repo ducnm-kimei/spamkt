@@ -1,6 +1,7 @@
 // S3-10a; US-CUS-01/04: list phones are always masked, independent of full-phone permission.
 import { z } from 'zod';
 import { E164_PHONE_PATTERN, isWellFormedText } from './auth.ts';
+import type { ErrorCode } from './errors.ts';
 import { INBOX_CONVERSATION_STATUSES } from './inbox.ts';
 
 export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking'] as const;
@@ -136,3 +137,75 @@ export const customerPhoneRevealSchema = z.strictObject({
     .max(20),
 });
 export type CustomerPhoneReveal = z.infer<typeof customerPhoneRevealSchema>;
+
+// S3-10d; US-CUS-02/03: profile edit (optimistic `version`) and manual creation. Never the Zalo
+// name, the primary branch, a phone (S3-11a) or the source on edit; never a tier, stage or custom
+// value on create. A rejected value is never echoed.
+/** Business error codes of the customer profile writes (same strings as customer-settings.ts). */
+export const CUSTOMER_ERROR_CODES = {
+  /** 409 edit: the profile changed since the caller read it. */
+  VERSION_CONFLICT: 'VERSION_CONFLICT',
+  /** 409 create: the phone already belongs to a customer of this spa (no id returned). */
+  PHONE_EXISTS: 'PHONE_EXISTS',
+  /** 400 edit: a custom field value does not match its definition (never echoed). */
+  CUSTOM_FIELD_INVALID: 'CUSTOM_FIELD_INVALID',
+} as const satisfies Record<string, ErrorCode>;
+export type CustomerErrorCode = (typeof CUSTOMER_ERROR_CODES)[keyof typeof CUSTOMER_ERROR_CODES];
+
+const codePoints = (s: string) => [...s].length;
+const wellFormedText = z
+  .string()
+  .refine((s) => isWellFormedText(s) && !s.includes('\u0000'), 'NUL or lone surrogate')
+  .transform((s) => s.trim());
+const fullName = wellFormedText.refine((s) => codePoints(s) >= 1 && codePoints(s) <= 200);
+/** Trimmed, at most 500 code points; blank is null. */
+const address = z
+  .union([wellFormedText.refine((s) => codePoints(s) <= 500), z.null()])
+  .transform((s) => (s === null || s === '' ? null : s));
+/** Today in Asia/Ho_Chi_Minh, YYYY-MM-DD. */
+const todayInVietnam = () =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+const birthDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((d) => {
+    const at = new Date(`${d}T00:00:00.000Z`);
+    return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === d;
+  })
+  .refine((d) => d >= '1900-01-01' && d <= todayInVietnam())
+  .nullable();
+/** Same shape as customFieldValuesSchema (customer-settings.ts imports this module, so it cannot
+ * be imported back): key pattern, at most 30 keys, scalar or null (null removes the key). */
+const customFieldValues = z
+  .record(
+    z.string().regex(/^[a-z][a-z0-9_]{1,39}$/),
+    z.union([z.string(), z.number(), z.boolean(), z.null()]),
+  )
+  .refine((values) => Object.keys(values).length <= 30, 'too many keys');
+const gender = z.enum(CUSTOMER_GENDERS);
+export const updateCustomerBodySchema = z
+  .strictObject({
+    version: z.int().min(1),
+    fullName: fullName.optional(),
+    birthDate: birthDate.optional(),
+    gender: gender.optional(),
+    address: address.optional(),
+    tier: z.enum(CUSTOMER_TIERS).optional(),
+    stage: z.enum(CUSTOMER_STAGES).optional(),
+    customFields: customFieldValues.optional(),
+  })
+  .refine(
+    (body) => Object.entries(body).some(([key, value]) => key !== 'version' && value !== undefined),
+    'nothing to change',
+  );
+export type UpdateCustomerBody = z.infer<typeof updateCustomerBodySchema>;
+export const createCustomerBodySchema = z.strictObject({
+  fullName,
+  primaryBranchId: uuid,
+  /** As typed; the API normalizes it to E.164 (an invalid number: 400). */
+  phone: z.string().min(1).max(32).optional(),
+  gender: gender.optional(),
+  birthDate: birthDate.optional(),
+  address: address.optional(),
+});
+export type CreateCustomerBody = z.infer<typeof createCustomerBodySchema>;

@@ -152,6 +152,19 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /customers': { kind: 'none' },
   'GET /customers/:id': { kind: 'customer' }, // S3-10b
   'POST /customers/:id/phone/reveal': { kind: 'customer', body: () => ({}) },
+  // S3-10d: a manual customer at the caller's own branch (chain-wide: q1), which every
+  // customer.edit scope covers (all, branch, assigned with a role there); a fresh branch would be
+  // covered by `all` only, and kind `none` expects one status for every holder. Uncovered and
+  // archived branches: test/customer/customer-create-http.test.ts.
+  'POST /customers': {
+    kind: 'none',
+    body: ({ tenant, actor }) => ({
+      fullName: 'Khach Thu',
+      primaryBranchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+    }),
+    foreignBody: ({ foreign }) => ({ fullName: 'Khach Thu', primaryBranchId: foreign.q1 }),
+  },
+  'PATCH /customers/:id': { kind: 'customer', body: () => ({ version: 1, tier: 'vip' }) },
   // S3-10c: tag catalogue and custom field definitions (read customer.view, write
   // tenant.settings), tag assignment (customer.edit in scope).
   'GET /customer-tags': { kind: 'none' },

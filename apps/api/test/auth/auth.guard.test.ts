@@ -623,6 +623,8 @@ describe('route access metadata', () => {
           'GET /customers': 'permission:customer.view',
           'GET /customers/:id': 'permission:customer.view', // S3-10b
           'POST /customers/:id/phone/reveal': 'permission:customer.phone.full',
+          'POST /customers': 'permission:customer.edit', // S3-10d
+          'PATCH /customers/:id': 'permission:customer.edit',
           'GET /customer-tags': 'permission:customer.view', // S3-10c
           'POST /customer-tags': 'permission:tenant.settings',
           'PATCH /customer-tags/:id': 'permission:tenant.settings',

@@ -1,5 +1,6 @@
 // S3-10a: permissions and search index read in the same tenant transaction as the page.
 // S3-10b: the profile (phones always masked) and the audited full phone reveal; nothing logged.
+// S3-10d: detailIn/maskedDetail shared with the profile writes (customer-write.service.ts).
 import { Inject, Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
 import { CryptoService } from '../../platform/crypto/crypto.service.js';
@@ -23,15 +24,65 @@ import {
 } from './customer-read.repository.js';
 
 type Actor = { tenantId: string; userId: string };
-const scopeIn = (effective: shared.EffectivePermissions, key: shared.Permission) => {
+export const scopeIn = (effective: shared.EffectivePermissions, key: shared.Permission) => {
   const found = shared.scopeOf(effective, key);
   return found === undefined ? undefined : verifiedScope(found);
 };
-async function permissionsOf(tx: Tx, userId: string) {
+export async function permissionsOf(tx: Tx, userId: string) {
   const loaded = await loadEffectivePermissions(tx, userId);
   if (loaded === undefined)
     throw new AppException(401, shared.AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED);
   return loaded.effective;
+}
+
+/** The raw profile of `id` in the caller's transaction (S3-10d: also after a write). */
+export function detailIn(
+  tx: Tx,
+  effective: shared.EffectivePermissions,
+  userId: string,
+  id: string,
+) {
+  const access = customerAccessOf(effective, userId);
+  // Not conversationAccessOf: without chat permissions the profile still answers, with [].
+  const [view, queue] = [scopeIn(effective, 'chat.view'), scopeIn(effective, 'chat.queue')];
+  const chat: ConversationAccess | undefined = (view ?? queue) && { userId, view, queue };
+  return findCustomerDetail(tx, access, id, scopeIn(effective, 'customer.edit'), chat);
+}
+
+/** The profile as answered: profile text is always masked, full numbers come only from the
+ * audited reveal route. */
+export function maskedDetail(
+  row: Awaited<ReturnType<typeof findCustomerDetail>>,
+): shared.CustomerDetail {
+  const { phoneFull, phone, mergedFromId, customFields, ...rest } = row;
+  void phoneFull; // consumed only by the reveal route
+  const text = (value: string | null) => nameOf(value, false);
+  const at = (value: string) => new Date(value).toISOString();
+  return shared.customerDetailSchema.parse({
+    ...rest,
+    mergedFromId,
+    fullName: text(row.fullName),
+    displayName: text(row.displayName),
+    phone: phone === null ? null : shared.maskPhone(phone),
+    address: text(row.address),
+    createdAt: at(row.createdAt),
+    updatedAt: at(row.updatedAt),
+    customFields: Object.fromEntries(
+      Object.entries(customFields).map(([k, v]) => [k, typeof v === 'string' ? text(v) : v]),
+    ),
+    identities: row.identities.map(({ kind, id, value, ...zalo }) =>
+      kind === 'phone'
+        ? { kind, id, phone: shared.maskPhone(value ?? '') }
+        : {
+            kind,
+            id,
+            ...zalo,
+            channelAccountName: text(zalo.channelAccountName),
+            zaloName: text(zalo.zaloName),
+          },
+    ),
+    conversations: row.conversations.map((c) => ({ ...c, lastMessageAt: at(c.lastMessageAt) })),
+  });
 }
 
 @Injectable()
@@ -91,48 +142,10 @@ export class CustomerService {
   }
 
   async detail(actor: Actor, id: string): Promise<shared.CustomerDetail> {
-    const row = await withTenant(actor.tenantId, async (tx) => {
-      const effective = await permissionsOf(tx, actor.userId);
-      const access = customerAccessOf(effective, actor.userId);
-      // Not conversationAccessOf: without chat permissions the profile still answers, with [].
-      const [view, queue] = [scopeIn(effective, 'chat.view'), scopeIn(effective, 'chat.queue')];
-      const chat: ConversationAccess | undefined = (view ?? queue) && {
-        userId: actor.userId,
-        view,
-        queue,
-      };
-      return findCustomerDetail(tx, access, id, scopeIn(effective, 'customer.edit'), chat);
-    });
-    // Profile text is always masked: full numbers come only from the audited reveal route.
-    const { phoneFull, phone, mergedFromId, customFields, ...rest } = row;
-    void phoneFull; // consumed only by the reveal route
-    const text = (value: string | null) => nameOf(value, false);
-    const at = (value: string) => new Date(value).toISOString();
-    return shared.customerDetailSchema.parse({
-      ...rest,
-      mergedFromId,
-      fullName: text(row.fullName),
-      displayName: text(row.displayName),
-      phone: phone === null ? null : shared.maskPhone(phone),
-      address: text(row.address),
-      createdAt: at(row.createdAt),
-      updatedAt: at(row.updatedAt),
-      customFields: Object.fromEntries(
-        Object.entries(customFields).map(([k, v]) => [k, typeof v === 'string' ? text(v) : v]),
-      ),
-      identities: row.identities.map(({ kind, id, value, ...zalo }) =>
-        kind === 'phone'
-          ? { kind, id, phone: shared.maskPhone(value ?? '') }
-          : {
-              kind,
-              id,
-              ...zalo,
-              channelAccountName: text(zalo.channelAccountName),
-              zaloName: text(zalo.zaloName),
-            },
-      ),
-      conversations: row.conversations.map((c) => ({ ...c, lastMessageAt: at(c.lastMessageAt) })),
-    });
+    const row = await withTenant(actor.tenantId, async (tx) =>
+      detailIn(tx, await permissionsOf(tx, actor.userId), actor.userId, id),
+    );
+    return maskedDetail(row);
   }
 
   /** Full numbers for customer.phone.full within customer.view; one audit row (same transaction,

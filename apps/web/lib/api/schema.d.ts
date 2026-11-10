@@ -611,7 +611,8 @@ export interface paths {
     };
     get: operations['listCustomers'];
     put?: never;
-    post?: never;
+    /** @description One customer added by hand (source manual). A creator covered only by assigned becomes its sale. */
+    post: operations['createCustomer'];
     delete?: never;
     options?: never;
     head?: never;
@@ -631,7 +632,8 @@ export interface paths {
     delete?: never;
     options?: never;
     head?: never;
-    patch?: never;
+    /** @description Edits the profile; nothing changed: the same version, no audit row. */
+    patch: operations['updateCustomer'];
     trace?: never;
   };
   '/customers/{id}/phone/reveal': {
@@ -1762,6 +1764,26 @@ export interface components {
     };
     ConversationQuickReplyListDto: {
       items: components['schemas']['ConversationQuickReplyDto'][];
+    };
+    CreateCustomerBodyDto: {
+      /** @description Trimmed; blank is null. */
+      address?: string | null;
+      /**
+       * Format: date
+       * @description From 1900-01-01 to today (Asia/Ho_Chi_Minh).
+       */
+      birthDate?: string | null;
+      /** @description Trimmed; 1-200 characters. */
+      fullName: string;
+      /** @enum {string} */
+      gender?: 'male' | 'female' | 'other' | 'unknown';
+      /** @description As typed; normalized to E.164, unique in the spa. */
+      phone?: string;
+      /**
+       * Format: uuid
+       * @description An active branch the customer.edit scope covers.
+       */
+      primaryBranchId: string;
     };
     CreateCustomerFieldBodyDto: {
       /** @description Never changes. */
@@ -2918,6 +2940,29 @@ export interface components {
        * @description Takes the kind of the assignee removed.
        */
       toUserId: string;
+    };
+    UpdateCustomerBodyDto: {
+      /** @description Trimmed; blank is null. */
+      address?: string | null;
+      /**
+       * Format: date
+       * @description From 1900-01-01 to today (Asia/Ho_Chi_Minh).
+       */
+      birthDate?: string | null;
+      /** @description By field key (an active definition); null removes the key. Merged by key. */
+      customFields?: {
+        [key: string]: (string | number | boolean) | null;
+      };
+      /** @description Trimmed; 1-200 characters. */
+      fullName?: string;
+      /** @enum {string} */
+      gender?: 'male' | 'female' | 'other' | 'unknown';
+      /** @enum {string} */
+      stage?: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
+      /** @enum {string} */
+      tier?: 'new' | 'loyal' | 'vip';
+      /** @description Version last read. */
+      version: number;
     };
     UpdateCustomerFieldBodyDto: {
       /** @description false restores. */
@@ -6348,6 +6393,96 @@ export interface operations {
       };
     };
   };
+  createCustomer: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateCustomerBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerDetailDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). Also an invalid phone. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.edit or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.edit at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description The branch is archived, outside customer.edit, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PHONE_EXISTS: The phone already belongs to another customer of this spa; no id is returned (search GET /customers?q=<phone>, which is scoped). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   getCustomer: {
     parameters: {
       query?: never;
@@ -6389,6 +6524,98 @@ export interface operations {
       };
       /** @description A merged id is followed one step when the kept customer is in scope. Another tenant's, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  updateCustomer: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['UpdateCustomerBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerDetailDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). Or a custom field value not matching an active definition (CUSTOM_FIELD_INVALID, never echoed). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.edit or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.edit at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Merged, outside customer.view or customer.edit. Another tenant's, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
         headers: {
           [name: string]: unknown;
         };

@@ -1044,3 +1044,26 @@ it('documents the tag catalogue, field definitions and tag assignment (S3-10c)',
   expect(Object.keys(ops.createCustomerTag[0]?.responses ?? {})).toContain('201');
   expect(Object.keys(ops.updateCustomerField[0]?.responses ?? {})).toContain('409');
 });
+
+it('documents the profile edit and the manual creation (S3-10d)', async () => {
+  const doc = await createOpenApiDocument();
+  const update = doc.paths['/customers/{id}']?.patch;
+  expect(update?.operationId).toBe('updateCustomer');
+  expect(update).toHaveProperty('x-permission', 'customer.edit');
+  expect(Object.keys(update?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '400', '401', '403', '404', '409']),
+  );
+  const create = doc.paths['/customers']?.post;
+  expect(create?.operationId).toBe('createCustomer');
+  expect(create).toHaveProperty('x-permission', 'customer.edit');
+  expect(Object.keys(create?.responses ?? {})).toEqual(
+    expect.arrayContaining(['201', '400', '401', '403', '404', '409']),
+  );
+  expect(create?.responses?.['200']).toBeUndefined();
+  const conflict = create?.responses?.['409'];
+  expect(conflict && 'description' in conflict ? conflict.description : '').toMatch(
+    /PHONE_EXISTS.*no id is returned/,
+  );
+  expect(Object.keys(doc.paths['/customers'] ?? {}).sort()).toEqual(['get', 'post']);
+  expect(Object.keys(doc.paths['/customers/{id}'] ?? {}).sort()).toEqual(['get', 'patch']);
+});

@@ -2,8 +2,14 @@
 // entries under /customers, so a later phase's route joins the scan by itself), called by every
 // actor whose customer.phone.full does not cover the customer, never answers with a fixture phone
 // in E.164, national or nine-digit form: not in a list, a full-phone search, a profile or a reveal.
+// S3-10d: the writes (POST /customers with a new phone, PATCH with a phone in the address) answer
+// the masked profile; they are scanned apart (their bodies need the world, and a write must not
+// change what the read scan sees).
+import { randomInt } from 'node:crypto';
+import { customerDetailSchema } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { closeDatabase } from '../../src/platform/db/index.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { ROUTE_SPECS } from '../support/permission-specs.js';
 import {
   buildProfileWorld,
@@ -16,9 +22,11 @@ import {
 } from './customer-profile-fixture.js';
 
 let w: ProfileWorld;
-const ROUTES = Object.entries(ROUTE_SPECS)
+const WRITES = ['POST /customers', 'PATCH /customers/:id'];
+const ALL_ROUTES = Object.entries(ROUTE_SPECS)
   .map(([route, spec]) => ({ verb: route.split(' ')[0]!, path: route.split(' ')[1]!, spec }))
   .filter((r) => r.path === '/customers' || r.path.startsWith('/customers/'));
+const ROUTES = ALL_ROUTES.filter((r) => !WRITES.includes(`${r.verb} ${r.path}`));
 
 beforeAll(async () => {
   w = await buildProfileWorld('customer-scan');
@@ -30,8 +38,9 @@ afterAll(async () => {
 
 describe('customer module response scan', () => {
   it('covers the profile and the reveal routes', () => {
-    expect(ROUTES.map((r) => `${r.verb} ${r.path}`)).toEqual(
+    expect(ALL_ROUTES.map((r) => `${r.verb} ${r.path}`)).toEqual(
       expect.arrayContaining([
+        ...WRITES, // S3-10d: scanned by the write case below
         'GET /customers',
         'GET /customers/:id',
         'POST /customers/:id/phone/reveal',
@@ -78,4 +87,30 @@ describe('customer module response scan', () => {
       for (const form of PHONE_FORMS) expect(all).not.toContain(form);
     },
   );
+
+  it('the writes answer no full phone to saleB (no customer.phone.full)', async () => {
+    const rest = String(randomInt(100_000, 999_999));
+    const e164 = `+84913${rest}`;
+    const forms = [e164, `0913${rest}`, `913${rest}`];
+    const created = await request(w, 'saleB', 'POST', '/customers', {
+      fullName: `Khach 0913${rest}`,
+      primaryBranchId: w.B,
+      phone: `0913 ${rest.slice(0, 3)} ${rest.slice(3)}`,
+    });
+    expect(created.status, created.text).toBe(201);
+    const { version } = (
+      await withTenant(w.ta, (tx) =>
+        tx.execute<{ version: number }>(sql`SELECT version FROM customers WHERE id = ${w.k.kSale}`),
+      )
+    ).rows[0]!;
+    const edited = await request(w, 'saleB', 'PATCH', `/customers/${w.k.kSale}`, {
+      version,
+      address: `Goi ${forms[1]} hoac ${e164}`,
+    });
+    expect(edited.status, edited.text).toBe(200);
+    for (const reply of [created, edited]) {
+      customerDetailSchema.parse(JSON.parse(reply.text));
+      for (const form of [...forms, ...PHONE_FORMS]) expect(reply.text).not.toContain(form);
+    }
+  });
 });
