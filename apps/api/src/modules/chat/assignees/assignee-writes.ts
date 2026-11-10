@@ -16,7 +16,12 @@
 // `assigned`, ids only) in the same transaction, never the actor themselves; the automatic one,
 // a removal and a repeat (200) notify nobody. Not in the realtime consumer: every api instance
 // gets every event and would write it again.
-import { type Assignee, CHAT_ASSIGN_ERROR_CODES, scopeOf } from '@spamkt/shared';
+import {
+  type Assignee,
+  CHAT_ASSIGN_ERROR_CODES,
+  CUSTOMER_ERROR_CODES,
+  scopeOf,
+} from '@spamkt/shared';
 import { and, eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { z } from 'zod';
@@ -41,8 +46,11 @@ import { conversationAccessOf, findConversationInScope } from '../conversation-s
 type AssigneeKind = (typeof CUSTOMER_ASSIGNEE_KINDS)[number];
 
 /** Locks the customer row: taken before any conversation lock by every assignee writer. */
-export async function lockCustomer(tx: Tx, customerId: string): Promise<void> {
-  await tx.execute(sql`SELECT 1 FROM customers WHERE id = ${customerId} FOR NO KEY UPDATE`);
+export async function lockCustomer(tx: Tx, customerId: string): Promise<boolean> {
+  // S3-11c: recheck after a concurrent merge; never assign to a merged customer.
+  const { rows } = await tx.execute(sql`SELECT 1 FROM customers
+    WHERE id = ${customerId} AND merged_into_id IS NULL FOR NO KEY UPDATE`);
+  return rows.length > 0;
 }
 
 /** One added or removed assignee, with what caused it (S3-06b reuses it for `manager`). */
@@ -230,7 +238,9 @@ export async function assignTarget(tx: Tx, assign: ScopeAccess, id: string): Pro
     .limit(1);
   const { customerId, ...found } = foundInScope(rows);
   if (customerId === null) throw scopedNotFound();
-  await lockCustomer(tx, customerId);
+  if (!(await lockCustomer(tx, customerId))) {
+    throw new AppException(409, CUSTOMER_ERROR_CODES.CUSTOMER_MERGED);
+  }
   return { ...found, customerId };
 }
 

@@ -28,8 +28,13 @@ export async function findOrCreateCustomer(
   uid: string,
   name: string | null,
 ): Promise<string> {
-  const found = await tx.execute<{ customerId: string }>(sql`
-    SELECT customer_id AS "customerId" FROM customer_identities
+  const found = await tx.execute<{
+    customerId: string;
+    identityId: string;
+    identityName: string | null;
+  }>(sql`
+    SELECT customer_id AS "customerId", id AS "identityId", display_name AS "identityName"
+    FROM customer_identities
     WHERE channel_account_id = ${account.id} AND kind = 'zalo_uid' AND value = ${uid}
   `);
   let id = found.rows[0]?.customerId;
@@ -45,10 +50,21 @@ export async function findOrCreateCustomer(
       VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${id}, 'zalo_uid', ${account.id}, ${uid}, ${name})
       ON CONFLICT (tenant_id, channel_account_id, value) WHERE kind = 'zalo_uid' DO NOTHING
     `);
-  } else if (name !== null) {
-    await tx.execute(sql`
-      UPDATE customers SET display_name = ${name}, updated_at = now() WHERE id = ${id} AND display_name IS NULL
+  } else {
+    // S3-11c, US-CUS-05, brainstorm §4.3-4.4, invariants 4, 5: wait for a merge,
+    // then follow its committed target. Lock order remains customer before conversation;
+    // identities remain account-scoped, never matched across accounts by uid.
+    const effective = await tx.execute<{ id: string }>(sql`
+      SELECT COALESCE(merged_into_id, id) AS id FROM customers WHERE id = ${id} FOR NO KEY UPDATE
     `);
+    id = effective.rows[0]!.id;
+    const { identityId, identityName } = found.rows[0]!;
+    if (name !== null && name !== identityName) {
+      await tx.execute(sql`UPDATE customer_identities SET display_name = ${name}, updated_at = now()
+        WHERE id = ${identityId}`);
+      await tx.execute(sql`UPDATE customers SET display_name = ${name}, updated_at = now()
+        WHERE id = ${id} AND (display_name IS NULL OR display_name = ${identityName})`);
+    }
   }
   return id;
 }

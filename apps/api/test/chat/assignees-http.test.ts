@@ -790,3 +790,20 @@ describe('leaks', () => {
     }
   });
 });
+
+// S3-11c: a stale conversation must not allow assignment to a merged customer.
+it('returns 409 CUSTOMER_MERGED with no assignee writes for a stale conversation', async () => {
+  const stale = await qB();
+  const kept = await qB();
+  await withTenant(ta, (tx) =>
+    tx.execute(sql`UPDATE customers
+    SET merged_into_id = ${kept.customerId}, merged_at = now() WHERE id = ${stale.customerId}`),
+  );
+  const before = await rowsOf(stale.customerId);
+  expect(before.assignees).toEqual([]);
+  expect(before.events).toEqual([]);
+  expect(before.audits).toEqual([]);
+  const reply = await add(stale.id, u.mgrB, { userId: u.saleB1.userId, kind: 'sale' });
+  expect(codeOf(reply)).toBe('409 CUSTOMER_MERGED');
+  expect(await rowsOf(stale.customerId)).toEqual(before);
+});

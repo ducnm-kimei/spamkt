@@ -31,6 +31,7 @@ import {
   type Assignee,
   type AssigneeList,
   CHAT_ASSIGN_ERROR_CODES,
+  CUSTOMER_ERROR_CODES,
   type TransferAssigneeBody,
 } from '@spamkt/shared';
 import type { Request, Response } from 'express';
@@ -73,6 +74,7 @@ const NOT_FOUND = `Missing, out of scope or another tenant's (${API_ERROR_CODES.
 const WRITE_NOT_FOUND = `${NOT_FOUND} Also a group conversation, or chat.assign not covering the branch of every 1-1 conversation of the customer.`;
 const NO_ASSIGN = 'Missing chat.assign (PERMISSION_DENIED), even to assign oneself.';
 const { ASSIGNEE_EXISTS, ASSIGNEE_NOT_ELIGIBLE } = CHAT_ASSIGN_ERROR_CODES;
+const MERGED = `The customer was merged into another profile; reload (${CUSTOMER_ERROR_CODES.CUSTOMER_MERGED}).`;
 const EXISTS = `Already an assignee of the customer with another kind (${ASSIGNEE_EXISTS}).`;
 const NOT_ELIGIBLE = `Not active, no role at the conversation's branch, or would not see the conversation (${ASSIGNEE_NOT_ELIGIBLE}).`;
 
@@ -113,7 +115,7 @@ export class AssigneesController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, NO_ASSIGN)
   @ApiProblemResponse(404, WRITE_NOT_FOUND)
-  @ApiProblemResponse(409, EXISTS)
+  @ApiProblemResponse(409, `${EXISTS} ${MERGED}`)
   @ApiProblemResponse(422, NOT_ELIGIBLE)
   async add(
     @Req() req: Request,
@@ -139,6 +141,7 @@ export class AssigneesController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, NO_ASSIGN)
   @ApiProblemResponse(404, `${WRITE_NOT_FOUND} Also when userId is not an assignee.`)
+  @ApiProblemResponse(409, MERGED)
   async remove(
     @Req() req: Request,
     @Param('id') id: string,
@@ -164,7 +167,7 @@ export class AssigneesController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, NO_ASSIGN)
   @ApiProblemResponse(404, `${WRITE_NOT_FOUND} Also when userId is not an assignee.`)
-  @ApiProblemResponse(409, `toUserId: ${EXISTS}`)
+  @ApiProblemResponse(409, `toUserId: ${EXISTS} ${MERGED}`)
   @ApiProblemResponse(422, `toUserId: ${NOT_ELIGIBLE}`)
   async transfer(
     @Req() req: Request,

@@ -480,3 +480,20 @@ describe('first reply into the queue (S3-06a)', () => {
     }
   });
 });
+
+// S3-11c: sending still works through a stale conversation, without self-assignment.
+it('queues a first reply for a merged customer without an assignee or trail', async () => {
+  const stale = await conversation();
+  const kept = await conversation();
+  await withTenant(T, (tx) =>
+    tx.execute(sql`UPDATE customers
+    SET merged_into_id = ${kept.customerId}, merged_at = now() WHERE id = ${stale.customerId}`),
+  );
+  await sendAs(sales[0]!, stale.id);
+  expect(await messagesOf(stale.id)).toMatchObject([{ sendStatus: 'queued', origin: 'staff' }]);
+  expect(await messagesOf(stale.id)).toHaveLength(1);
+  expect(await jobsOf(stale.id)).toHaveLength(1);
+  expect(await assigneesOf(stale.customerId!)).toEqual([]);
+  expect(await assigneesOf(kept.customerId!)).toEqual([]);
+  await noTrail(stale.customerId, stale.id);
+});
