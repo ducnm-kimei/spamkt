@@ -112,6 +112,12 @@ gh pr merge "$PR" --squash --delete-branch --match-head-commit "$head" \
   || cook2_die "gh pr merge failed"
 gh pr view "$PR" --json state,mergeCommit --jq '"PR #\(.number // "'"$PR"'") \(.state) \(.mergeCommit.oid[0:7])"'
 
+# Full auto (owner decision 10/11/2026): a PR that used to wait for the owner (needs-owner, owner_only) merged
+# through --auto R3; the owner reads it afterwards.
+if [ "$GATE" = "--auto R3" ]; then
+  gh pr edit "$PR" --add-label owner-spot-check >/dev/null 2>&1 || echo "warning: could not add owner-spot-check to #$PR"
+fi
+
 # 7. bookkeeping
 scripts/cook2-progress.sh pr "$COOK2_SPRINT" "$PR" merged
 cook2_metric "$TASK" "- $CODE PR #$PR merged $(cook2_now) (gate: $GATE)"
