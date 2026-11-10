@@ -9,9 +9,12 @@ import { type ScopedResource, scopePredicate, verifiedScope } from '../rbac/scop
 
 export const CUSTOMER_RESOURCE: ScopedResource = {
   branchId: customers.primaryBranchId,
-  assignedTo: (userId) => sql`EXISTS (SELECT 1 FROM customer_assignees a
-    WHERE a.tenant_id = ${customers.tenantId} AND a.customer_id = ${customers.id}
-      AND a.user_id = ${userId})`,
+  // `= ANY(ARRAY(subquery))`: the user's assignee rows are read first (an uncorrelated InitPlan),
+  // then customers by primary key. EXISTS lets the planner walk customers by recency and probe
+  // per row (seconds on 100k customers, S3-10 perf gate).
+  assignedTo: (userId) => sql`${customers.id} = ANY (ARRAY(SELECT a.customer_id
+    FROM customer_assignees a
+    WHERE a.tenant_id = current_setting('app.tenant_id')::uuid AND a.user_id = ${userId}))`,
 };
 export interface CustomerAccess {
   readonly userId: string;

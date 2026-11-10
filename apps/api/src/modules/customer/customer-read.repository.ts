@@ -27,9 +27,13 @@ function searchWhere(search: CustomerSearch) {
   if (search.kind === 'phone')
     return search.bidx === null
       ? sql`false`
-      : sql`EXISTS (
-    SELECT 1 FROM customer_identities i WHERE i.tenant_id = ${customers.tenantId}
-      AND i.customer_id = ${customers.id} AND i.kind = 'phone' AND i.value_bidx = ${search.bidx})`;
+      : // The phone key drives the lookup (an InitPlan: the unique phone key
+        // returns at most one row), then the customer by primary key. A plain
+        // EXISTS lets the planner walk customers_recent_idx and probe identities per row: seconds
+        // when the match is an old customer (S3-10 task gate, 100k rows).
+        sql`${customers.id} = ANY (ARRAY(
+    SELECT i.customer_id FROM customer_identities i WHERE i.tenant_id = ${customers.tenantId}
+      AND i.kind = 'phone' AND i.value_bidx = ${search.bidx}))`;
   const folded = sql`customer_name_fold(${search.q})`;
   const escaped = sql`replace(replace(replace(${folded}, chr(92), chr(92) || chr(92)), '%', chr(92) || '%'), '_', chr(92) || '_')`;
   return sql`((${customers.nameFold} ~>=~ ${folded} AND ${customers.nameFold} ~<~ (${folded} || chr(1114111)))

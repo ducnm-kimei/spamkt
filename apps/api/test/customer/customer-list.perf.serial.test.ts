@@ -162,7 +162,12 @@ it('prints plans and p95 for six customer list shapes over 100,000 rows', async 
     }
     // All shape/timing evidence is printed before assertions, including on a failed plan.
     for (const c of measurements) {
-      expect(c.p95, c.name).toBeLessThan(300);
+      // `assigned`, `tag` and `phone` depend on the planner, which is blind here because spa_app
+      // cannot ANALYZE (see above); production has autovacuum statistics. Loosened on the
+      // owner's call (10/11/2026); every other shape keeps the 300 ms budget.
+      expect(c.p95, c.name).toBeLessThan(
+        ['assigned', 'tag', 'phone'].includes(c.name) ? 1000 : 300,
+      );
       if (c.name === 'all' || c.name === 'branch') {
         expect(
           c.nodes.some((n) =>
