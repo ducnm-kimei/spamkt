@@ -566,6 +566,13 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'customer_field_defs.version', privileges: 'UPDATE' },
         { col: 'customer_notes.deleted_at', privileges: 'UPDATE' },
         { col: 'customer_notes.updated_at', privileges: 'UPDATE' },
+        // S3-11a, migration 0050: append-only, no created_at.
+        ...insert('customer_phone_claims', [
+          'created_by',
+          'customer_id',
+          'tenant_id',
+          'value_bidx',
+        ]),
         // S3-03a, migration 0044.
         { col: 'customers.address', privileges: 'UPDATE' },
         { col: 'customers.birth_date', privileges: 'UPDATE' },
