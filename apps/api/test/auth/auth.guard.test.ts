@@ -628,6 +628,7 @@ describe('route access metadata', () => {
           'PUT /customers/:id/phones/:identityId': 'permission:customer.edit',
           'DELETE /customers/:id/phones/:identityId': 'permission:customer.edit',
           'PATCH /customers/:id': 'permission:customer.edit',
+          'POST /customers/:id/merge': 'permission:customer.edit', // S3-11e
           'GET /customer-tags': 'permission:customer.view', // S3-10c
           'POST /customer-tags': 'permission:tenant.settings',
           'PATCH /customer-tags/:id': 'permission:tenant.settings',

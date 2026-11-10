@@ -4,7 +4,7 @@
 // in E.164, national or nine-digit form: not in a list, a full-phone search, a profile or a reveal.
 // S3-10d: the writes (POST /customers with a new phone, PATCH with a phone in the address) answer
 // the masked profile; they are scanned apart (their bodies need the world, and a write must not
-// change what the read scan sees).
+// change what the read scan sees). S3-11e: the merge answers the kept profile, masked as well.
 import { randomInt } from 'node:crypto';
 import { customerDetailSchema } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
@@ -28,6 +28,7 @@ const WRITES = [
   'POST /customers/:id/phones',
   'PUT /customers/:id/phones/:identityId',
   'DELETE /customers/:id/phones/:identityId',
+  'POST /customers/:id/merge',
 ];
 const ALL_ROUTES = Object.entries(ROUTE_SPECS)
   .map(([route, spec]) => ({ verb: route.split(' ')[0]!, path: route.split(' ')[1]!, spec }))
@@ -158,4 +159,30 @@ it('phone add, change and remove never expose a full phone to saleB', async () =
       second.slice(1),
     ])
       expect(reply.text).not.toContain(form);
+});
+
+it('merge answers the kept profile without a full phone to saleB (S3-11e)', async () => {
+  const make = async () => {
+    const reply = await request(w, 'saleB', 'POST', '/customers', {
+      fullName: 'Khach gop',
+      primaryBranchId: w.B,
+    });
+    expect(reply.status, reply.text).toBe(201);
+    return customerDetailSchema.parse(JSON.parse(reply.text)).id;
+  };
+  const [k, m] = [await make(), await make()];
+  const value = `091${randomInt(1000000, 10000000)}`;
+  const held = await request(w, 'saleB', 'POST', `/customers/${k}/phones`, { phone: value });
+  expect(held.status, held.text).toBe(201);
+  const taken = await request(w, 'saleB', 'POST', `/customers/${m}/phones`, { phone: value });
+  expect(taken.status, taken.text).toBe(409);
+  const merged = await request(w, 'saleB', 'POST', `/customers/${k}/merge`, {
+    mergedCustomerId: m,
+    keptVersion: 1,
+    mergedVersion: 1,
+  });
+  expect(merged.status, merged.text).toBe(200);
+  expect(customerDetailSchema.parse(JSON.parse(merged.text)).id).toBe(k);
+  for (const form of [...PHONE_FORMS, value, `+84${value.slice(1)}`, value.slice(1)])
+    expect(merged.text).not.toContain(form);
 });

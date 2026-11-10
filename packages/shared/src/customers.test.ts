@@ -11,6 +11,7 @@ import {
   customerListSchema,
   customerPhoneRevealBodySchema,
   customerPhoneRevealSchema,
+  mergeCustomerBodySchema,
   updateCustomerBodySchema,
 } from './customers.ts';
 
@@ -153,6 +154,8 @@ describe('customer edit and create contracts (S3-10d)', () => {
       PHONE_EXISTS: 'PHONE_EXISTS',
       PHONE_LIMIT_REACHED: 'PHONE_LIMIT_REACHED',
       CUSTOM_FIELD_INVALID: 'CUSTOM_FIELD_INVALID',
+      MERGE_NOT_DUPLICATE: 'MERGE_NOT_DUPLICATE',
+      MERGE_CROSS_BRANCH: 'MERGE_CROSS_BRANCH',
     });
     expect(CUSTOMER_ERROR_CODES.VERSION_CONFLICT).toBe(
       CUSTOMER_SETTINGS_ERROR_CODES.VERSION_CONFLICT,
@@ -309,5 +312,28 @@ describe('customer phone input (S3-11b)', () => {
       expect(customerPhoneBodySchema.safeParse(body).success).toBe(false);
     expect(customerPhoneBodySchema.safeParse({ phone: '1'.repeat(32) }).success).toBe(true);
     expect(CUSTOMER_ERROR_CODES.PHONE_LIMIT_REACHED).toBe('PHONE_LIMIT_REACHED');
+  });
+});
+
+describe('customer merge input (S3-11e)', () => {
+  const body = { mergedCustomerId: id, keptVersion: 1, mergedVersion: 3 };
+  it('accepts the strict body and lower-cases the id', () => {
+    expect(mergeCustomerBodySchema.parse(body)).toEqual(body);
+    expect(mergeCustomerBodySchema.parse({ ...body, mergedCustomerId: id.toUpperCase() })).toEqual(
+      body,
+    );
+  });
+  it.each([
+    {},
+    { mergedCustomerId: id, keptVersion: 1 },
+    { mergedCustomerId: id, mergedVersion: 1 },
+    { ...body, mergedCustomerId: 'not-a-uuid' },
+    { ...body, keptVersion: 0 },
+    { ...body, mergedVersion: 1.5 },
+    { ...body, keptVersion: '1' },
+    { ...body, reason: 'phone' },
+    { ...body, zaloUid: 'uid' },
+  ])('rejects %j', (value) => {
+    expect(mergeCustomerBodySchema.safeParse(value).success).toBe(false);
   });
 });

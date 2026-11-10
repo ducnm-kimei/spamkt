@@ -153,6 +153,10 @@ export const CUSTOMER_ERROR_CODES = {
   PHONE_LIMIT_REACHED: 'PHONE_LIMIT_REACHED',
   /** 400 edit: a custom field value does not match its definition (never echoed). */
   CUSTOM_FIELD_INVALID: 'CUSTOM_FIELD_INVALID',
+  /** 422 merge (S3-11e): no recorded phone duplicate links the pair (never a Zalo id). */
+  MERGE_NOT_DUPLICATE: 'MERGE_NOT_DUPLICATE',
+  /** 422 merge (S3-11e): the pair spans branches customer.edit does not all cover. */
+  MERGE_CROSS_BRANCH: 'MERGE_CROSS_BRANCH',
 } as const satisfies Record<string, ErrorCode>;
 export type CustomerErrorCode = (typeof CUSTOMER_ERROR_CODES)[keyof typeof CUSTOMER_ERROR_CODES];
 
@@ -218,3 +222,11 @@ export type CreateCustomerBody = z.infer<typeof createCustomerBodySchema>;
 export const CUSTOMER_PHONE_MAX = 5;
 export const customerPhoneBodySchema = z.strictObject({ phone: z.string().trim().min(1).max(32) });
 export type CustomerPhoneBody = z.infer<typeof customerPhoneBodySchema>;
+
+/** S3-11e: `:id` is kept and the merged profile follows it; answers customerDetailSchema. */
+export const mergeCustomerBodySchema = z.strictObject({
+  mergedCustomerId: uuid,
+  keptVersion: z.int().min(1),
+  mergedVersion: z.int().min(1),
+});
+export type MergeCustomerBody = z.infer<typeof mergeCustomerBodySchema>;

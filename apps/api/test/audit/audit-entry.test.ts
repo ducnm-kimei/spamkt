@@ -78,6 +78,7 @@ describe('audit action catalogue', () => {
       'customer.created',
       'customer.exported',
       'customer.identity_changed',
+      'customer.merged',
       'customer.phone_viewed',
       'customer.tag_added',
       'customer.tag_removed',
@@ -1076,5 +1077,36 @@ describe('customer.identity_changed (S3-11b)', () => {
     { action: 'changed' },
   ])('rejects forbidden or inconsistent fields %j', (extra) => {
     rejection(entry({ action: 'added', kind: 'phone', identityId: uuidv7(), ...extra }));
+  });
+});
+
+describe('customer.merged (S3-11e)', () => {
+  const entry = (after: unknown, actor: unknown = user()) => ({
+    action: 'customer.merged',
+    actor,
+    objectId: uuidv7(),
+    after,
+  });
+  it('keeps the kept customer as object, the merged customer and the merge record ids', () => {
+    const after = { mergedCustomerId: uuidv7(), mergeId: uuidv7() };
+    const sanitized = sanitizeAuditEntry(entry(after));
+    expect(AUDIT_ACTIONS['customer.merged'].objectType).toBe('customer');
+    expect(sanitized).toMatchObject({ objectType: 'customer', after });
+  });
+  it.each([
+    { fullName: 'Nguyen Thi A' },
+    { displayName: 'Hong Zalo' },
+    { phone: SENTINELS.phone },
+    { zaloUid: 'zuid-synthetic' },
+    { keptCustomerId: uuidv7() },
+    { moved: { identities: 1 } },
+    { mergedCustomerId: 'not-a-uuid' },
+    { mergeId: SENTINELS.phone },
+  ])('rejects names, phones and unknown fields %j', (extra) => {
+    rejection(entry({ mergedCustomerId: uuidv7(), mergeId: uuidv7(), ...extra }));
+  });
+  it('is written by a user only', () => {
+    for (const actor of [{ kind: 'system' }, { kind: 'anonymous' }, { kind: 'gateway' }])
+      rejection(entry({ mergedCustomerId: uuidv7(), mergeId: uuidv7() }, actor));
   });
 });

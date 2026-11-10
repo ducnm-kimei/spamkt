@@ -259,6 +259,11 @@ export const AUDIT_ACTIONS = Object.freeze({
     identityId: uuid,
     previousIdentityId: uuid.optional(),
   }),
+  // S3-11e: ids only. objectId: the kept customer; mergeId: its customer_merges row.
+  'customer.merged': define('customer', BY_USER, REQUIRED, {
+    mergedCustomerId: uuid,
+    mergeId: uuid,
+  }),
   // S3-10d: field names and fixed codes only, never a name, address, birth date or custom value.
   // `fields`: the columns that changed, in a fixed order; tier/stage only when they changed.
   'customer.created': define('customer', BY_USER, REQUIRED, {
