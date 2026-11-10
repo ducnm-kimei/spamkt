@@ -534,6 +534,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/customers': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['listCustomers'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/dev/push/subscribe': {
     parameters: {
       query?: never;
@@ -1665,6 +1681,45 @@ export interface components {
       expiresAt: string;
       /** @description <tenant origin><fixed page>#<token>: shown once, never retrievable again. The token is in the fragment, so no server or log sees it in a URL. */
       link: string;
+    };
+    CustomerBranchDto: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+    };
+    CustomerListDto: {
+      items: components['schemas']['CustomerListItemDto'][];
+      nextCursor: string | null;
+    };
+    CustomerListItemDto: {
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      id: string;
+      name: string | null;
+      /** @description Always masked, including for customer.phone.full holders. */
+      phone: string | null;
+      primaryBranch: components['schemas']['CustomerBranchDto'];
+      saleAssignees: components['schemas']['CustomerSaleAssigneeDto'][];
+      /** @enum {string} */
+      source: 'zalo' | 'manual' | 'booking';
+      /** @enum {string} */
+      stage: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
+      tags: components['schemas']['CustomerTagRefDto'][];
+      /** @enum {string} */
+      tier: 'new' | 'loyal' | 'vip';
+    };
+    CustomerSaleAssigneeDto: {
+      name: string;
+      /** Format: uuid */
+      userId: string;
+    };
+    CustomerTagRefDto: {
+      /** @enum {string} */
+      color: 'rose' | 'amber' | 'emerald' | 'sky' | 'violet' | 'slate' | 'orange' | 'teal';
+      /** Format: uuid */
+      id: string;
+      name: string;
     };
     DevPushSubscribeRequestDto: {
       subscription: components['schemas']['DevPushSubscriptionDto'];
@@ -5414,6 +5469,84 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listCustomers: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+        branchIds?: string;
+        assigneeUserId?: string;
+        stage?: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
+        tier?: 'new' | 'loyal' | 'vip';
+        source?: 'zalo' | 'manual' | 'booking';
+        tagId?: string[];
+        q?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerListDto'];
+        };
+      };
+      /** @description Invalid query (BAD_REQUEST, INVALID_BRANCH_FILTER). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };

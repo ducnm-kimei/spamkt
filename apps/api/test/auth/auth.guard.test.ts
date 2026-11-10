@@ -620,6 +620,7 @@ describe('route access metadata', () => {
           'DELETE /conversations/:id/notes/:noteId': 'permission:chat.send',
           'GET /notifications': 'authenticated', // S3-07c
           'GET /conversations/:id/quick-replies': 'permission:chat.send', // S3-08c
+          'GET /customers': 'permission:customer.view',
           'GET /quick-replies': 'permission:chat.send',
           'POST /quick-replies': 'permission:chat.assign', // S3-08b
           'PATCH /quick-replies/:id': 'permission:chat.assign',

@@ -17,6 +17,7 @@ import { TenantProfileModule } from './modules/tenant/tenant.module.js';
 import { BranchModule } from './modules/branch/branch.module.js';
 import { ChannelModule } from './modules/channel/channel.module.js';
 import { ChatModule } from './modules/chat/chat.module.js';
+import { CustomerModule } from './modules/customer/customer.module.js';
 import { RealtimeModule } from './modules/realtime/realtime.module.js';
 import type { RealtimeOptions } from './modules/realtime/realtime.server.js';
 import { UserModule } from './modules/user/user.module.js';
@@ -106,6 +107,7 @@ export async function createApp(
     BranchModule,
     ChannelModule,
     ChatModule,
+    CustomerModule,
     RealtimeModule.forRoot(options.realtime), // S2-15: Socket.IO on this HTTP server (api only)
     UserModule,
     AuditLogModule,
