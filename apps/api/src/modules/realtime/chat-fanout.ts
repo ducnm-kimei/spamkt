@@ -9,6 +9,8 @@
 // lost it (conversation.access_revoked, recipients.ts lostConversation).
 // S3-07c: note.created / note.deleted { conversationId, noteId } to who sees the conversation now;
 // notifications.changed {} to exactly the users the event lists (no count, no id: they reload).
+// S3-11f: customer.merged: per 1-1 conversation of the kept customer, conversation.assignees_changed
+// { conversationId } to who sees it now (assignees are unioned by a merge: nobody loses access).
 import { LOG } from '@spamkt/logger';
 import {
   REALTIME_EVENTS,
@@ -29,7 +31,9 @@ import {
   CHAT_EVENT_VERSION,
   CONVERSATION_UPDATED_EVENT,
   CUSTOMER_ASSIGNEES_CHANGED_EVENT,
+  CUSTOMER_MERGED_EVENT,
   conversationUpdatedEventSchema as updatedData,
+  customerMergedEventSchema as mergedData,
   customerAssigneesChangedEventSchema as assigneesData,
   MESSAGE_RECEIVED_EVENT,
   MESSAGE_STATUS_CHANGED_EVENT,
@@ -155,6 +159,25 @@ function assigneesSubscription(fanOut: FanOut): EventSubscription {
   };
 }
 
+/** customer.merged: the kept customer's 1-1 threads (now holding the merged one's too), read in the
+ * recipients' transaction (RLS of the channel's tenant), to who sees each of them now. */
+function mergedSubscription(fanOut: FanOut): EventSubscription {
+  const handle: EventSubscription['handle'] = async ({ eventId, tenantId, data }) => {
+    const merged = mergedData.parse(data); // before any read: a bad shape fails the handler
+    await fanOut(eventId, tenantId, async (tx) => {
+      const { rows } = await tx.execute<{ id: string }>(sql`SELECT id FROM conversations
+        WHERE customer_id = ${merged.keptCustomerId} AND thread_type = 'user'
+        ORDER BY id LIMIT ${ASSIGNEE_FANOUT_THREADS}`);
+      return rows.map(({ id }) => ({
+        visible: conversationVisible(id),
+        event: REALTIME_EVENTS.conversationAssigneesChanged,
+        payload: () => assigneesChanged.parse({ conversationId: id }),
+      }));
+    });
+  };
+  return { type: CUSTOMER_MERGED_EVENT, version: CHAT_EVENT_VERSION, schema: mergedData, handle };
+}
+
 /** notifications.changed: only the listed users, whatever they see; the payload is empty. */
 function notificationsSubscription(fanOut: FanOut): EventSubscription {
   const handle: EventSubscription['handle'] = async ({ eventId, tenantId, data }) => {
@@ -211,6 +234,7 @@ export function createChatFanout(deps: FanoutDeps): { subscriptions: EventSubscr
         noteDeleted.parse({ conversationId: d.conversationId, noteId: d.noteId }),
       ),
       notificationsSubscription(fanOut),
+      mergedSubscription(fanOut),
     ],
   };
 }

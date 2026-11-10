@@ -253,6 +253,7 @@ describe('OpenAPI generation', () => {
       '/customer-tags', // S3-10c
       '/customer-tags/{id}',
       '/customers', // S3-10a
+      '/customers/duplicates', // S3-11f
       '/customers/{id}', // S3-10b
       '/customers/{id}/merge', // S3-11e
       '/customers/{id}/phone/reveal',
@@ -1124,4 +1125,21 @@ it('documents the customer merge (S3-11e)', async () => {
     'mergedCustomerId',
     'mergedVersion',
   ]);
+});
+
+it('documents the duplicate list (S3-11f)', async () => {
+  const doc = await createOpenApiDocument();
+  expect(Object.keys(doc.paths['/customers/duplicates'] ?? {})).toEqual(['get']);
+  const op = doc.paths['/customers/duplicates']?.get;
+  expect(op?.operationId).toBe('listCustomerDuplicates');
+  expect(op).toHaveProperty('x-permission', 'customer.view');
+  expect(op?.parameters?.map((p) => ('name' in p ? p.name : ''))).toEqual(['customerId']);
+  expect(Object.keys(op?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '400', '401', '403']),
+  );
+  const side = schemaOf(doc, 'CustomerDuplicateSideDto');
+  expect(Object.keys(side?.properties ?? {}).sort()).toEqual(
+    ['id', 'name', 'phone', 'primaryBranch', 'version'].sort(),
+  );
+  expect(JSON.stringify(doc.paths['/customers/duplicates'])).not.toMatch(/bidx/i);
 });

@@ -151,6 +151,8 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // S3-08b: quick replies; created at the caller's first branch (chain-wide: q1), unique title.
   'GET /customers': { kind: 'none' },
   'GET /customers/:id': { kind: 'customer' }, // S3-10b
+  // S3-11f: pairs the caller sees both sides of (four cases: customer-duplicates-http.test.ts).
+  'GET /customers/duplicates': { kind: 'none' },
   'POST /customers/:id/phone/reveal': { kind: 'customer', body: () => ({}) },
   // S3-10d: a manual customer at the caller's own branch (chain-wide: q1), which every
   // customer.edit scope covers (all, branch, assigned with a role there); a fresh branch would be

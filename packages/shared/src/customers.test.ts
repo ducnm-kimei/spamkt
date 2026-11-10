@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { CUSTOMER_SETTINGS_ERROR_CODES, customFieldValuesSchema } from './customer-settings.ts';
 import {
+  CUSTOMER_DUPLICATES_MAX,
   CUSTOMER_ERROR_CODES,
   CUSTOMER_PHONE_MAX,
+  customerDuplicateListSchema,
+  customerDuplicateSchema,
+  customerDuplicatesQuerySchema,
   customerPhoneBodySchema,
   createCustomerBodySchema,
   customerDetailSchema,
@@ -335,5 +339,42 @@ describe('customer merge input (S3-11e)', () => {
     { ...body, zaloUid: 'uid' },
   ])('rejects %j', (value) => {
     expect(mergeCustomerBodySchema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe('customer duplicates (S3-11f)', () => {
+  const side = {
+    id,
+    name: 'Lan',
+    phone: '09xx xxx 678',
+    primaryBranch: { id, name: 'B' },
+    version: 1,
+  };
+  const pair = { reason: 'phone', customers: [side, { ...side, phone: null }] };
+  it('query: an optional lower-cased customerId, nothing else', () => {
+    expect(customerDuplicatesQuerySchema.parse({})).toEqual({});
+    expect(customerDuplicatesQuerySchema.parse({ customerId: id.toUpperCase() })).toEqual({
+      customerId: id,
+    });
+    for (const bad of [{ customerId: 'x' }, { customerId: [id, id] }, { limit: '5' }])
+      expect(customerDuplicatesQuerySchema.safeParse(bad).success).toBe(false);
+  });
+  it('a pair of two masked sides, at most 50, strict', () => {
+    expect(CUSTOMER_DUPLICATES_MAX).toBe(50);
+    expect(customerDuplicateSchema.parse(pair)).toEqual(pair);
+    expect(customerDuplicateListSchema.parse({ items: [pair] })).toEqual({ items: [pair] });
+    const many = { items: Array.from({ length: 51 }, () => pair) };
+    expect(customerDuplicateListSchema.safeParse(many).success).toBe(false);
+    for (const bad of [
+      { ...pair, reason: 'zalo' },
+      { ...pair, customers: [side] },
+      { ...pair, customers: [side, side, side] },
+      { ...pair, customers: [{ ...side, phone: '0912345678' }, side] },
+      { ...pair, customers: [{ ...side, phone: '+84912345678' }, side] },
+      { ...pair, customers: [{ ...side, valueBidx: 'ab' }, side] },
+      { ...pair, customers: [{ ...side, version: 0 }, side] },
+      { ...pair, extra: 1 },
+    ])
+      expect(customerDuplicateSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
   });
 });

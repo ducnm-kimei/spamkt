@@ -32,6 +32,7 @@ import {
   CHAT_EVENT_VERSION,
   CONVERSATION_UPDATED_EVENT,
   CUSTOMER_ASSIGNEES_CHANGED_EVENT,
+  CUSTOMER_MERGED_EVENT,
   conversationUpdatedEventSchema,
   MESSAGE_RECEIVED_EVENT,
   MESSAGE_STATUS_CHANGED_EVENT,
@@ -42,6 +43,7 @@ import {
   NOTIFICATIONS_CHANGED_EVENT,
 } from '../../src/modules/chat/chat-events.js';
 import { PermissionsService } from '../../src/modules/rbac/permissions.service.js';
+import { createChatFanout } from '../../src/modules/realtime/chat-fanout.js';
 import { RealtimeLifecycle } from '../../src/modules/realtime/realtime.module.js';
 import { redisOptions } from '../../src/platform/config/config.module.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
@@ -820,6 +822,134 @@ describe('notes and notifications', () => {
     expect(notes(s.mgr, q.id)).toBe('1/0');
     expect(copies(s.mgr, CREATED, q.id)[0]!.payload.noteId).toBe(data.noteId);
     expect(bells(s.b1)).toEqual([]);
+  });
+});
+
+// S3-11f: customer.merged fans out conversation.assignees_changed { conversationId } per 1-1 thread
+// of the kept customer to who sees that thread NOW (assignees were unioned: nobody lost access).
+describe('customer.merged', () => {
+  const CHANGED = 'conversation.assignees_changed';
+  const REVOKED = 'conversation.access_revoked';
+  let saleB1: SignedIn; // Sale of q1, assigned (sale) to the kept customer after the merge
+  let saleB2: SignedIn; // another Sale of q1: the threads are assigned, not in its queue
+  let manager: SignedIn; // Manager of q1
+  let technician: SignedIn; // Technician of q1, not assigned
+  let saleQ3: SignedIn; // Sale of q3
+  beforeAll(async () => {
+    const actor = (key: string) => world.actors.find((x) => x.key === key)!.userId;
+    saleB1 = await staff(a, 'sale', 'q1');
+    saleB2 = await staff(a, 'sale', 'q1');
+    manager = await openSession(a.tenantId, actor('manager'));
+    technician = await openSession(a.tenantId, actor('technician'));
+    saleQ3 = await openSession(a.tenantId, actor('sale'));
+  });
+  const counts = (conn: Conn, id: string) =>
+    `${copies(conn, CHANGED, id).length}/${copies(conn, REVOKED, id).length}`;
+
+  it('each 1-1 thread of the kept customer reaches exactly who sees it, { conversationId } only', async () => {
+    const q = await conversation(a, a.q1, accA1, { name: NAME, phone: PHONE, text: TEXT });
+    const other = uuidv7();
+    const group = await conversation(a, a.q1, accA1, { group: true });
+    const merged = uuidv7();
+    await withTenant(a.tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+          customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        VALUES (${other}, ${a.tenantId}, ${a.q3}, ${accA3}, ${q.customerId}, 'user',
+          ${`thr-${uuidv7()}`}, 'new', now(), now())`),
+    );
+    await asOwnerTenant(a.tenantId, (client) =>
+      client.query(
+        "INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES ($1, $2, $3, 'sale')",
+        [a.tenantId, q.customerId, saleB1.userId],
+      ),
+    );
+    const s = {
+      b1: await connect(one, a, saleB1),
+      b2: await connect(two, a, saleB2),
+      mgr: await connect(one, a, manager),
+      tech: await connect(two, a, technician),
+      q3: await connect(one, a, saleQ3),
+    };
+    const [ownerA, ownerOfB] = [sentinels[0]!.conn, sentinels[1]!.conn];
+    reset();
+    const eventId = uuidv7();
+    const data = { keptCustomerId: q.customerId, mergedCustomerId: merged };
+    await publish(a.tenantId, CUSTOMER_MERGED_EVENT, data, { eventId });
+    await publish(a.tenantId, CUSTOMER_MERGED_EVENT, data, { eventId });
+    // The same ids on tenant B's channel reach nobody (RLS of the channel's tenant).
+    await publish(b.tenantId, CUSTOMER_MERGED_EVENT, data);
+    await settle();
+    expect({
+      ownerA: [counts(ownerA, q.id), counts(ownerA, other)],
+      b1: [counts(s.b1, q.id), counts(s.b1, other)],
+      mgr: [counts(s.mgr, q.id), counts(s.mgr, other)],
+      b2: [counts(s.b2, q.id), counts(s.b2, other)],
+      tech: [counts(s.tech, q.id), counts(s.tech, other)],
+      q3: [counts(s.q3, q.id), counts(s.q3, other)],
+      ownerB: [counts(ownerOfB, q.id), counts(ownerOfB, other)],
+    }).toEqual({
+      ownerA: ['1/0', '1/0'],
+      b1: ['1/0', '1/0'],
+      mgr: ['1/0', '0/0'],
+      b2: ['0/0', '0/0'],
+      tech: ['0/0', '0/0'],
+      q3: ['0/0', '0/0'],
+      ownerB: ['0/0', '0/0'],
+    });
+    for (const [who, conn] of [
+      [saleB1, s.b1],
+      [saleB2, s.b2],
+      [manager, s.mgr],
+      [technician, s.tech],
+      [saleQ3, s.q3],
+    ] as const) {
+      for (const id of [q.id, other])
+        expect(copies(conn, CHANGED, id).length).toBe((await visibleByApi(a, who, id)) ? 1 : 0);
+    }
+    expect(copies(ownerA, CHANGED, group.id)).toEqual([]);
+    for (const got of ownerA.got.filter((g) => g.event === CHANGED)) {
+      expect(Object.keys(got.payload)).toEqual(['conversationId']);
+      expect(realtimeConversationAssigneesChangedSchema.parse(got.payload)).toEqual(got.payload);
+    }
+    const raw = JSON.stringify([...ownerA.got, ...s.b1.got, ...s.mgr.got]);
+    for (const secret of [NAME, PHONE, TEXT, q.customerId!, merged, saleB1.userId])
+      expect(raw).not.toContain(secret);
+  });
+
+  it('a malformed payload fails the handler before any read and reaches nobody', async () => {
+    const q = await conversation(a, a.q1, accA1);
+    reset();
+    await publish(a.tenantId, CUSTOMER_MERGED_EVENT, {
+      keptCustomerId: q.customerId,
+      mergedCustomerId: uuidv7(),
+      name: NAME,
+    });
+    await settle();
+    expect(copies(sentinels[0]!.conn, CHANGED, q.id)).toEqual([]);
+
+    const reads: string[] = [];
+    const { subscriptions } = createChatFanout({
+      server: {
+        localSessions: () => {
+          reads.push('sessions');
+          return new Map();
+        },
+      } as never,
+      permissions: {
+        effectivePermissions: async () => {
+          reads.push('permissions');
+          return undefined;
+        },
+      },
+      logger: { warn: () => undefined } as never,
+    });
+    const merged = subscriptions.find((x) => x.type === CUSTOMER_MERGED_EVENT)!;
+    expect(merged.version).toBe(CHAT_EVENT_VERSION);
+    for (const data of [{}, { keptCustomerId: 'x', mergedCustomerId: uuidv7() }, null])
+      await expect(
+        merged.handle({ eventId: uuidv7(), tenantId: a.tenantId, data: data as never }),
+      ).rejects.toThrow();
+    expect(reads).toEqual([]);
   });
 });
 

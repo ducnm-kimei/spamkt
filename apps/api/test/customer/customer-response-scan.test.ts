@@ -5,8 +5,10 @@
 // S3-10d: the writes (POST /customers with a new phone, PATCH with a phone in the address) answer
 // the masked profile; they are scanned apart (their bodies need the world, and a write must not
 // change what the read scan sees). S3-11e: the merge answers the kept profile, masked as well.
+// S3-11f: GET /customers/duplicates joins the read scan by itself (no pair yet there); a case
+// below records phone duplicates of the fixture phones and scans the pairs for every actor.
 import { randomInt } from 'node:crypto';
-import { customerDetailSchema } from '@spamkt/shared';
+import { customerDetailSchema, customerDuplicateListSchema } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
@@ -50,6 +52,7 @@ describe('customer module response scan', () => {
         ...WRITES, // S3-10d: scanned by the write case below
         'GET /customers',
         'GET /customers/:id',
+        'GET /customers/duplicates', // S3-11f
         'POST /customers/:id/phone/reveal',
         'PUT /customers/:id/tags/:tagId', // S3-10c: 204/404, no body
         'DELETE /customers/:id/tags/:tagId',
@@ -185,4 +188,31 @@ it('merge answers the kept profile without a full phone to saleB (S3-11e)', asyn
   expect(customerDetailSchema.parse(JSON.parse(merged.text)).id).toBe(k);
   for (const form of [...PHONE_FORMS, value, `+84${value.slice(1)}`, value.slice(1)])
     expect(merged.text).not.toContain(form);
+});
+
+it('duplicate pairs never carry a full phone or a blind index (S3-11f)', async () => {
+  // kC (C) claims kB's phone, kB claims kSale's: both pairs are owner's and viewAll's to see.
+  for (const [claimer, phone] of [
+    [w.k.kC, PHONE_B],
+    [w.k.kB, PHONE_SALE],
+  ] as const) {
+    const reply = await request(w, 'owner', 'POST', `/customers/${claimer}/phones`, {
+      phone: `0${phone.slice(3)}`,
+    });
+    expect(reply.status, reply.text).toBe(409);
+  }
+  for (const key of ['owner', 'saleB', 'ktvB', 'doctor', 'viewAll', 'viewPhoneB'] as const) {
+    for (const query of ['', `?customerId=${w.k.kB}`]) {
+      const reply = await request(w, key, 'GET', `/customers/duplicates${query}`);
+      expect([200, 403], reply.text).toContain(reply.status);
+      if (reply.status === 200) {
+        const { items } = customerDuplicateListSchema.parse(JSON.parse(reply.text));
+        if (key === 'owner' || key === 'viewAll') expect(items).toHaveLength(2);
+      }
+      expect(reply.text).not.toMatch(/bidx/i);
+      // owner holds customer.phone.full over all: kSale's phone-like name is shown, phones never.
+      const forms = key === 'owner' ? [PHONE_B, PHONE_SALE] : PHONE_FORMS;
+      for (const form of forms) expect(reply.text, key).not.toContain(form);
+    }
+  }
 });
