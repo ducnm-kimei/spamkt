@@ -3,6 +3,9 @@
 // read from the source files on disk (no lint, no database; pattern of chat/notes-boundary.test.ts).
 // The core (timeline-source.ts, timeline.service.ts) and the customer controller never import a
 // `*.source.ts` file; only timeline/sources.ts (the registry) does. Each rule fires on a sample.
+// S3-13b (brainstorm §2 D1; invariant 8): audit_logs is read in the customer module only by
+// timeline/profile-changes.source.ts, and that file names explicit fields only: never the request
+// context columns, never a whole before/after document.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +17,12 @@ const TIMELINE = `${CUSTOMER}/timeline/`;
 const REGISTRY = `${TIMELINE}sources.ts`;
 const IMPORT = /\b(?:from|import|require)\s*\(?\s*['"]([^'"]+)['"]/g;
 const SOURCE_IMPORT = /\.source(?:\.[cm]?[jt]s)?$/;
+const AUDIT_READER = `${TIMELINE}profile-changes.source.ts`;
+const AUDIT_TABLE = new RegExp(['audit', '_logs'].join(''));
+const AUDIT_FIELDS: readonly (readonly [string, RegExp])[] = [
+  ['audit request context', /\b(?:ip|device|request_id)\b/],
+  ['whole audit document', /\ba\.(?:before|after)\s*(?:,|AS\b|FROM\b)/i],
+];
 // Spelled in parts so this file never matches the repository's own greps.
 const FORBIDDEN_TEXT: readonly (readonly [string, RegExp])[] = [
   ['insert', new RegExp(['\\bINS', 'ERT\\b'].join(''), 'i')],
@@ -35,6 +44,9 @@ export function violations(path: string, text: string): string[] {
   }
   if (path.startsWith(TIMELINE))
     for (const [rule, pattern] of FORBIDDEN_TEXT) if (pattern.test(text)) found.push(rule);
+  if (path !== AUDIT_READER && AUDIT_TABLE.test(text)) found.push('audit table');
+  if (path === AUDIT_READER)
+    for (const [rule, pattern] of AUDIT_FIELDS) if (pattern.test(text)) found.push(rule);
   return found;
 }
 
@@ -59,6 +71,9 @@ describe('customer timeline boundary', () => {
     // Not vacuous: there is a source, and the registry imports it.
     expect(timeline.some((f) => f.endsWith('.source.ts'))).toBe(true);
     expect([...read(REGISTRY).matchAll(IMPORT)].some(([, s]) => SOURCE_IMPORT.test(s!))).toBe(true);
+    // Not vacuous (S3-13b): the one audit reader exists and reads the audit table.
+    expect(all).toContain(AUDIT_READER);
+    expect(AUDIT_TABLE.test(read(AUDIT_READER))).toBe(true);
     const broken = all.flatMap((path) => violations(path, read(path)).map((v) => `${path}: ${v}`));
     expect(broken).toEqual([]);
   });
@@ -91,6 +106,14 @@ describe('customer timeline boundary', () => {
       [source, 'await this.audit' + '.record(tx, e)', 'audit'],
       [source, 'sql`SELECT body_e' + 'nc FROM customer_clinical_notes`', 'encrypted column'],
       [source, 'sql`SELECT storage' + '_key FROM customer_clinical_photos`', 'storage key'],
+      [source, 'sql`SELECT a.id FROM audit' + '_logs a`', 'audit table'],
+      [`${CUSTOMER}/customer.service.ts`, 'sql`FROM audit' + '_logs`', 'audit table'],
+      [AUDIT_READER, 'sql`SELECT a.ip FROM x`', 'audit request context'],
+      [AUDIT_READER, 'sql`SELECT a.device FROM x`', 'audit request context'],
+      [AUDIT_READER, 'sql`SELECT a.request_id FROM x`', 'audit request context'],
+      [AUDIT_READER, 'sql`SELECT a.before, a.id FROM x`', 'whole audit document'],
+      [AUDIT_READER, 'sql`SELECT a.after AS "after" FROM x`', 'whole audit document'],
+      [AUDIT_READER, 'sql`SELECT a.after FROM x`', 'whole audit document'],
     ];
     for (const [path, text, rule] of cases)
       expect([text, violations(path, text)]).toEqual([text, [rule]]);
@@ -101,5 +124,8 @@ describe('customer timeline boundary', () => {
       violations(`${CUSTOMER}/customer-write.service.ts`, 'sql`UPD' + 'ATE customers`'),
     ).toEqual([]);
     expect(violations(source, 'sql`SELECT n.updated_at FROM customer_notes n`')).toEqual([]);
+    expect(
+      violations(AUDIT_READER, 'sql`SELECT a.after->>\'tier\' AS "toTier" FROM audit' + '_logs a`'),
+    ).toEqual([]);
   });
 });

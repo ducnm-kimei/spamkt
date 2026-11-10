@@ -1583,6 +1583,27 @@ export interface components {
     AssigneeListDto: {
       items: components['schemas']['AssigneeDto'][];
     };
+    AssigneeTimelineItemDto: {
+      /** @enum {string} */
+      action: 'assigned' | 'unassigned';
+      /** @description null: self assignment. */
+      actor: components['schemas']['TimelineActorDto'] | null;
+      /** @enum {string} */
+      assigneeKind: 'sale' | 'technician' | 'doctor';
+      /** Format: date-time */
+      at: string;
+      /** Format: uuid */
+      id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'AssigneeTimelineItemDto';
+      /** @enum {string} */
+      source: 'self_first_reply' | 'manager' | 'system';
+      /** @description The assignee. */
+      user: components['schemas']['TimelineActorDto'];
+    };
     AuditLogActorDto: {
       /** Format: uuid */
       id: string | null;
@@ -1744,6 +1765,31 @@ export interface components {
       items: components['schemas']['ChannelStatusItemDto'][];
       /** Format: uuid */
       nextCursor: string | null;
+    };
+    ConsentTimelineItemDto: {
+      /** Format: date-time */
+      at: string;
+      branch?: {
+        /** Format: uuid */
+        id: string;
+        /** @description Phones always masked. */
+        name: unknown;
+      };
+      /** @enum {string} */
+      consentKind: 'clinical_data';
+      /** Format: uuid */
+      id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'ConsentTimelineItemDto';
+      /** @enum {string} */
+      method: 'staff_attested' | 'customer_link' | 'paper';
+      recordedBy: components['schemas']['TimelineActorDto'];
+      /** @enum {string} */
+      status: 'granted' | 'withdrawn';
+      textVersion: string;
     };
     ConversationChannelAccountDto: {
       displayName: string | null;
@@ -2134,7 +2180,13 @@ export interface components {
     };
     CustomerTimelinePageDto: {
       /** @description Newest first. */
-      items: components['schemas']['CustomerNoteTimelineItemDto'][];
+      items: (
+        | components['schemas']['CustomerNoteTimelineItemDto']
+        | components['schemas']['AssigneeTimelineItemDto']
+        | components['schemas']['MergeTimelineItemDto']
+        | components['schemas']['ConsentTimelineItemDto']
+        | components['schemas']['ProfileChangeTimelineItemDto']
+      )[];
       /** @description null: last page. */
       nextCursor: string | null;
     };
@@ -2391,6 +2443,18 @@ export interface components {
       mergedCustomerId: string;
       /** @description Version of the merged one last read. */
       mergedVersion: number;
+    };
+    MergeTimelineItemDto: {
+      actor: components['schemas']['TimelineActorDto'];
+      /** Format: date-time */
+      at: string;
+      /** Format: uuid */
+      id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'MergeTimelineItemDto';
     };
     MessagePageDto: {
       items: components['schemas']['InboxMessageDto'][];
@@ -2748,6 +2812,48 @@ export interface components {
        * @enum {string}
        */
       type: 'about:blank';
+    };
+    ProfileChangeTimelineItemDto: {
+      actor: components['schemas']['TimelineActorDto'] | null;
+      /** Format: date-time */
+      at: string;
+      changes: (
+        | {
+            /** @enum {string} */
+            field: 'tier';
+            /** @enum {string|null} */
+            from: 'new' | 'loyal' | 'vip' | null;
+            /** @enum {string} */
+            to: 'new' | 'loyal' | 'vip';
+          }
+        | {
+            /** @enum {string} */
+            field: 'stage';
+            /** @enum {string|null} */
+            from: 'consulting' | 'booked' | 'in_treatment' | 'dormant' | null;
+            /** @enum {string} */
+            to: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
+          }
+        | {
+            /** @enum {string} */
+            action: 'added' | 'removed';
+            /** @enum {string} */
+            field: 'tag';
+            tag: {
+              /** Format: uuid */
+              id: string;
+              /** @description Phones always masked. */
+              name: string;
+            };
+          }
+      )[];
+      /** Format: uuid */
+      id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'ProfileChangeTimelineItemDto';
     };
     QuickReplyDto: {
       /** @description Variables {ten_khach} and {gio_hen} are filled when composing (S3-08c). */

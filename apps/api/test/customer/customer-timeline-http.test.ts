@@ -4,10 +4,21 @@
 // scope / another tenant / malformed the same 404), a merged id followed one step, deleted notes
 // left out, phones always masked (customer.phone.full included), a stable cursor over 35 notes
 // written at one instant, the kinds filter, and no write of any kind. No external service.
-import { customerTimelinePageSchema, maskPhonesInText, type TimelineItem } from '@spamkt/shared';
+// S3-13b: assignee events, merges, consents and profile changes (tier/stage/tag, read from the
+// audit log), made through the real routes where one exists (consents: SQL as spa_app); the
+// merged profile's events on the kept timeline, a tie of two kinds at one instant, masked tag and
+// staff names, and no item for any other audited action.
+import { randomInt } from 'node:crypto';
+import {
+  customerDetailSchema,
+  customerTimelinePageSchema,
+  maskPhonesInText,
+  type TimelineItem,
+} from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { codeOf, json, signedIn } from '../support/session-http.js';
 import {
@@ -229,5 +240,286 @@ describe('GET /customers/:id/timeline content', () => {
   it('writes nothing: no audit row, no outbox event (after every request above)', async () => {
     await page('owner', w.k.kB);
     expect(await counts()).toEqual(baseline);
+  });
+});
+
+describe('GET /customers/:id/timeline profile sources (S3-13b)', () => {
+  const TAG_NAME = 'VIP 0912345678';
+  const STAFF_NAME = 'Le Thi 0987654321';
+  const ids = {} as Record<
+    'kP' | 'kM' | 'kT' | 'cvP' | 'cvM' | 'tag' | 'staff' | 'consentM' | 'grantP' | 'withdrawP',
+    string
+  >;
+  const tieNotes: string[] = [];
+  const tieEvents: string[] = [];
+  let snapshot: { audits: number; outbox: number };
+
+  async function call(key: Key, method: string, path: string, status: number, body?: unknown) {
+    const reply = await request(w, key, method, path, body);
+    expect(reply.status, `${method} ${path}: ${reply.text}`).toBe(status);
+    return reply;
+  }
+  async function newCustomer() {
+    const body = { fullName: `Khach ${uuidv7().slice(-6)}`, primaryBranchId: w.B };
+    return customerDetailSchema.parse(
+      json((await call('owner', 'POST', '/customers', 201, body)).text),
+    ).id;
+  }
+  async function conversation(customerId: string, accountId: string) {
+    const id = uuidv7();
+    await inTenant(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+      VALUES (${id}::uuid, ${w.ta}::uuid, ${w.B}::uuid, ${accountId}::uuid, ${customerId}::uuid,
+        'user', ${`thr-${uuidv7()}`}, 'open', now(), now())`);
+    return id;
+  }
+  async function consent(customerId: string, status: 'granted' | 'withdrawn') {
+    const id = uuidv7();
+    await inTenant(sql`INSERT INTO consents (id, tenant_id, customer_id, branch_id, kind, status,
+        text_version, method, recorded_by) VALUES (${id}::uuid, ${w.ta}::uuid, ${customerId}::uuid,
+        ${w.B}::uuid, 'clinical_data', ${status}, 'v1', 'paper', ${ids.staff}::uuid)`);
+    return id;
+  }
+  const versionOf = async (id: string) =>
+    (
+      await inTenant<{ v: number }>(sql`SELECT version AS v FROM customers WHERE id = ${id}::uuid`)
+    )[0]!.v;
+  const ofKind = <K extends TimelineItem['kind']>(items: readonly TimelineItem[], kind: K) =>
+    items.filter((i): i is Extract<TimelineItem, { kind: K }> => i.kind === kind);
+
+  beforeAll(async () => {
+    const accB = (
+      await inTenant<{ id: string }>(
+        sql`SELECT id::text AS id FROM channel_accounts WHERE branch_id = ${w.B}::uuid`,
+      )
+    )[0]!.id;
+    ids.staff = (await signedIn(w.ta, STAFF_NAME)).userId;
+    ids.kP = await newCustomer();
+    ids.kM = await newCustomer();
+    // A phone claim makes the pair mergeable (S3-11e).
+    const value = `091${randomInt(1_000_000, 10_000_000)}`;
+    await call('owner', 'POST', `/customers/${ids.kP}/phones`, 201, { phone: value });
+    await call('owner', 'POST', `/customers/${ids.kM}/phones`, 409, { phone: value });
+    ids.cvP = await conversation(ids.kP, accB);
+    ids.cvM = await conversation(ids.kM, accB);
+    // On the profile merged later: owner assigns itself, tier new -> vip, a consent.
+    const self = { userId: w.actors.owner.userId, kind: 'sale' };
+    await call('owner', 'POST', `/conversations/${ids.cvM}/assignees`, 201, self);
+    await call('owner', 'PATCH', `/customers/${ids.kM}`, 200, { version: 1, tier: 'vip' });
+    ids.consentM = await consent(ids.kM, 'granted');
+    // On the kept profile: mgrB assigns then removes saleB.
+    const sale = { userId: w.actors.saleB.userId, kind: 'sale' };
+    await call('mgrB', 'POST', `/conversations/${ids.cvP}/assignees`, 201, sale);
+    await call('mgrB', 'DELETE', `/conversations/${ids.cvP}/assignees/${sale.userId}`, 204);
+    await call('owner', 'POST', `/customers/${ids.kP}/merge`, 200, {
+      mergedCustomerId: ids.kM,
+      keptVersion: await versionOf(ids.kP),
+      mergedVersion: await versionOf(ids.kM),
+    });
+    // Tier and stage in one PATCH (one item, two changes); a name only edit (no item).
+    const both = { version: await versionOf(ids.kP), tier: 'loyal', stage: 'booked' };
+    await call('owner', 'PATCH', `/customers/${ids.kP}`, 200, both);
+    const named = { version: await versionOf(ids.kP), fullName: 'Ten moi' };
+    await call('owner', 'PATCH', `/customers/${ids.kP}`, 200, named);
+    const tag = await call('owner', 'POST', '/customer-tags', 201, {
+      name: TAG_NAME,
+      color: 'rose',
+    });
+    ids.tag = (json(tag.text) as { id: string }).id;
+    await call('owner', 'PUT', `/customers/${ids.kP}/tags/${ids.tag}`, 204);
+    await call('owner', 'DELETE', `/customers/${ids.kP}/tags/${ids.tag}`, 204);
+    ids.grantP = await consent(ids.kP, 'granted');
+    ids.withdrawP = await consent(ids.kP, 'withdrawn');
+    // saleB's customer: a phone-named tag and a consent by the phone-named staff.
+    await call('owner', 'PUT', `/customers/${w.k.kSale}/tags/${ids.tag}`, 204);
+    await consent(w.k.kSale, 'granted');
+    // Other audited actions of the customer: never an item.
+    await call('owner', 'POST', `/customers/${ids.kP}/phone/reveal`, 200, {});
+    await withTenant(w.ta, (tx) =>
+      new AuditWriter().record(tx, {
+        action: 'customer.clinical_viewed',
+        actor: { kind: 'user', id: w.actors.owner.userId },
+        objectId: ids.kP,
+        after: { sections: ['notes'] },
+      }),
+    );
+    // Two kinds at one instant: one transaction, one now().
+    ids.kT = uuidv7();
+    await withTenant(w.ta, async (tx) => {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
+        VALUES (${ids.kT}::uuid, ${w.ta}::uuid, ${w.B}::uuid, 'manual', 'Khach trung gio')`);
+      for (let n = 0; n < 2; n += 1) {
+        const note = uuidv7();
+        const event = uuidv7();
+        tieNotes.push(note);
+        tieEvents.push(event);
+        await tx.execute(sql`INSERT INTO customer_notes (id, tenant_id, customer_id, author_user_id,
+            body) VALUES (${note}::uuid, ${w.ta}::uuid, ${ids.kT}::uuid,
+            ${w.actors.owner.userId}::uuid, ${`Trung gio ${n}`})`);
+        await tx.execute(sql`INSERT INTO customer_assignee_events (id, tenant_id, customer_id,
+            user_id, kind, action, source, actor_user_id) VALUES (${event}::uuid, ${w.ta}::uuid,
+            ${ids.kT}::uuid, ${w.actors.owner.userId}::uuid, 'sale', 'assigned', 'system',
+            ${w.actors.owner.userId}::uuid)`);
+      }
+    });
+    snapshot = await counts();
+  }, 60_000);
+
+  it('assignee items: assigned and removed by a manager, a self assignment without actor', async () => {
+    const { items } = await page('owner', ids.kP);
+    const assignees = ofKind(items, 'assignee');
+    const sale = { id: w.actors.saleB.userId, name: 'Staff saleB' };
+    const mgr = { id: w.actors.mgrB.userId, name: 'Staff mgrB' };
+    const common = { assigneeKind: 'sale', source: 'manager' };
+    expect(assignees).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ ...common, user: sale, action: 'unassigned', actor: mgr }),
+        expect.objectContaining({ ...common, user: sale, action: 'assigned', actor: mgr }),
+        expect.objectContaining({
+          ...common,
+          user: { id: w.actors.owner.userId, name: 'Staff owner' },
+          action: 'assigned',
+          actor: null,
+        }),
+      ]),
+    );
+    const removed = assignees.findIndex((i) => i.action === 'unassigned');
+    const added = assignees.findIndex((i) => i.action === 'assigned' && i.user.id === sale.id);
+    expect(removed).toBeLessThan(added); // newest first
+    for (const item of assignees)
+      expect(Object.keys(item).sort()).toEqual(
+        ['action', 'actor', 'assigneeKind', 'at', 'id', 'kind', 'source', 'user'].sort(),
+      );
+  });
+
+  it('profile_change items: tier of the merged profile, tier and stage in one item, tag added then removed', async () => {
+    const { items } = await page('owner', ids.kP);
+    const owner = { id: w.actors.owner.userId, name: 'Staff owner' };
+    const tag = { id: ids.tag, name: maskPhonesInText(TAG_NAME) };
+    expect(
+      ofKind(items, 'profile_change').map(({ actor, changes }) => ({ actor, changes })),
+    ).toEqual([
+      { actor: owner, changes: [{ field: 'tag', action: 'removed', tag }] },
+      { actor: owner, changes: [{ field: 'tag', action: 'added', tag }] },
+      {
+        actor: owner,
+        changes: [
+          { field: 'tier', from: 'new', to: 'loyal' },
+          { field: 'stage', from: 'consulting', to: 'booked' },
+        ],
+      },
+      { actor: owner, changes: [{ field: 'tier', from: 'new', to: 'vip' }] },
+    ]);
+  });
+
+  it('a name edit, a phone change, a full phone view and a clinical view make no item', async () => {
+    const audited = await inTenant<{ action: string }>(sql`SELECT action FROM audit_logs
+      WHERE object_type = 'customer' AND object_id = ${ids.kP}::uuid`);
+    expect(audited.map((a) => a.action)).toEqual(
+      expect.arrayContaining([
+        'customer.updated',
+        'customer.identity_changed',
+        'customer.phone_viewed',
+        'customer.clinical_viewed',
+      ]),
+    );
+    const { items } = await page('owner', ids.kP, '?kinds=profile_change');
+    expect(items).toHaveLength(4); // the four of the case above, nothing else
+  });
+
+  it('a merge item names the actor only', async () => {
+    const { items } = await page('owner', ids.kP);
+    const merges = ofKind(items, 'merge');
+    expect(merges).toHaveLength(1);
+    expect(merges[0]).toEqual({
+      kind: 'merge',
+      id: expect.any(String),
+      at: expect.any(String),
+      actor: { id: w.actors.owner.userId, name: 'Staff owner' },
+    });
+  });
+
+  it('consent items newest first, the merged profile’s included, staff name masked', async () => {
+    const { items } = await page('owner', ids.kP);
+    const recordedBy = { id: ids.staff, name: maskPhonesInText(STAFF_NAME) };
+    const fixed = {
+      consentKind: 'clinical_data',
+      textVersion: 'v1',
+      method: 'paper',
+      recordedBy,
+      branch: { id: w.B, name: 'Branch B' },
+    };
+    expect(ofKind(items, 'consent')).toEqual([
+      { kind: 'consent', id: ids.withdrawP, at: expect.any(String), status: 'withdrawn', ...fixed },
+      { kind: 'consent', id: ids.grantP, at: expect.any(String), status: 'granted', ...fixed },
+      { kind: 'consent', id: ids.consentM, at: expect.any(String), status: 'granted', ...fixed },
+    ]);
+  });
+
+  it('the merged id answers the kept timeline', async () => {
+    const kept = await page('owner', ids.kP);
+    const viaMerged = await page('owner', ids.kM);
+    expect(viaMerged.items).toEqual(kept.items);
+  });
+
+  it('403 without customer.view, the same 404 out of scope, no item text', async () => {
+    const denied = await get('chatOnly', ids.kP);
+    expect(codeOf(denied)).toBe('403 PERMISSION_DENIED');
+    const missed = await get('saleB', ids.kP);
+    expect(codeOf(missed)).toBe('404 NOT_FOUND');
+    expect(codeOf(await get('saleB', w.k.kB))).toBe('404 NOT_FOUND');
+    for (const reply of [denied, missed]) {
+      expect(reply.text).not.toContain(ids.withdrawP);
+      expect(reply.text).not.toContain('Staff mgrB');
+    }
+  });
+
+  it('two kinds at one instant page one by one: notes then assignee events, ids descending', async () => {
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    for (let n = 0; n < 6; n += 1) {
+      const query = `?limit=1${cursor === null ? '' : `&cursor=${cursor}`}`;
+      const { items, nextCursor } = await page('owner', ids.kT, query);
+      seen.push(...items.map((i) => `${i.kind}:${i.id}`));
+      cursor = nextCursor;
+      if (cursor === null) break;
+    }
+    expect(cursor).toBeNull();
+    expect(seen).toEqual([
+      ...[...tieNotes]
+        .sort()
+        .reverse()
+        .map((id) => `customer_note:${id}`),
+      ...[...tieEvents]
+        .sort()
+        .reverse()
+        .map((id) => `assignee:${id}`),
+    ]);
+  });
+
+  it.each([
+    ['owner', 'kP'],
+    ['owner', 'kSale'],
+    ['saleB', 'kSale'],
+  ] as const)('%s on %s: tag and staff names masked', async (key, customer) => {
+    const id = customer === 'kP' ? ids.kP : w.k.kSale;
+    const { text, items } = await page(key, id);
+    for (const form of [...PHONE_FORMS, '0912345678', '0987654321'])
+      expect(text).not.toContain(form);
+    expect(ofKind(items, 'consent').length).toBeGreaterThan(0);
+    for (const item of ofKind(items, 'consent'))
+      expect(item.recordedBy.name).toBe(maskPhonesInText(STAFF_NAME));
+    expect(ofKind(items, 'profile_change').length).toBeGreaterThan(0);
+  });
+
+  it('kinds=assignee,merge answers those two kinds only', async () => {
+    const { items } = await page('owner', ids.kP, '?kinds=assignee,merge');
+    expect(new Set(items.map((i) => i.kind))).toEqual(new Set(['assignee', 'merge']));
+  });
+
+  it('writes nothing: no audit row, no outbox event', async () => {
+    await page('owner', ids.kP);
+    await page('saleB', w.k.kSale);
+    expect(await counts()).toEqual(snapshot);
   });
 });
