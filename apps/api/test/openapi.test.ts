@@ -108,6 +108,7 @@ import { CHANNEL_HEALTH_MODELS } from '../src/modules/channel/channel-health.con
 import { INBOX_MODELS } from '../src/modules/chat/inbox.dto.js';
 import { ASSIGNEE_MODELS } from '../src/modules/chat/assignees/assignees.controller.js';
 import { NOTE_MODELS } from '../src/modules/chat/notes/notes.controller.js';
+import { RECALLED_MODELS } from '../src/modules/chat/recalled/recalled.controller.js';
 import { NOTIFICATION_MODELS } from '../src/modules/chat/notifications/notifications.controller.js';
 import { QUICK_REPLY_MODELS } from '../src/modules/chat/quick-replies/quick-replies.controller.js';
 import { OUTBOUND_MODELS } from '../src/modules/chat/send/outbound.controller.js';
@@ -240,6 +241,7 @@ describe('OpenAPI generation', () => {
       '/conversations/{id}/done', // S2-13c
       '/conversations/{id}/mentionable', // S3-07b
       '/conversations/{id}/messages',
+      '/conversations/{id}/messages/{messageId}/recalled-content', // S3-09b
       '/conversations/{id}/notes', // S3-07a
       '/conversations/{id}/notes/{noteId}',
       '/conversations/{id}/quick-replies', // S3-08c
@@ -699,6 +701,7 @@ describe('pagination schemas', () => {
         ...Object.keys(OUTBOUND_MODELS),
         ...Object.keys(ASSIGNEE_MODELS),
         ...Object.keys(NOTE_MODELS),
+        ...Object.keys(RECALLED_MODELS),
         ...Object.keys(NOTIFICATION_MODELS),
         ...Object.keys(QUICK_REPLY_MODELS),
         ...Object.keys(ROLE_MODELS),

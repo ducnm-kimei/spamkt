@@ -78,6 +78,7 @@ describe('audit action catalogue', () => {
       'customer.exported',
       'customer.phone_viewed',
       'internal_note.deleted',
+      'message.recalled_viewed',
       'quick_reply.changed',
       'role.created',
       'role.deleted',
@@ -829,6 +830,33 @@ describe('quick reply audit action (S3-08b)', () => {
   });
   it('rejects a system actor and a missing reply id', () => {
     const after = { action: 'deleted', branchId: null };
+    rejection({ action, actor: { kind: 'system' }, objectId: uuidv7(), after });
+    rejection({ action, actor: user(), after });
+  });
+});
+
+describe('recalled message audit action (S3-09b)', () => {
+  const action = 'message.recalled_viewed';
+  it('keeps conversationId on the message, never its text, sender or file names', () => {
+    const actor = user();
+    const messageId = uuidv7();
+    const conversationId = uuidv7();
+    expect(AUDIT_ACTIONS[action].objectType).toBe('message');
+    expect(
+      sanitizeAuditEntry({ action, actor, objectId: messageId, after: { conversationId } }),
+    ).toMatchObject({ action, objectType: 'message', actor, objectId: messageId });
+  });
+  it.each([
+    ['the text', { text: SENTINELS.message }],
+    ['a sender name', { senderName: 'Nguyen Thi A' }],
+    ['a file name', { fileName: 'anh.jpg' }],
+    ['a phone', { phone: SENTINELS.phone }],
+    ['non-uuid conversation', { conversationId: 'thr-1' }],
+  ])('rejects %s', (_name, extra) => {
+    rejection({ action, actor: user(), objectId: uuidv7(), after: { ...extra } });
+  });
+  it('rejects a system actor and a missing message id', () => {
+    const after = { conversationId: uuidv7() };
     rejection({ action, actor: { kind: 'system' }, objectId: uuidv7(), after });
     rejection({ action, actor: user(), after });
   });

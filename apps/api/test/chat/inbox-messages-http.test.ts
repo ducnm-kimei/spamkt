@@ -333,6 +333,38 @@ describe('GET /conversations/:id/messages', () => {
     expect(texts.at(-1)).not.toContain('0912345678');
   });
 
+  it('S3-09b: holders of chat.recalled.view still get no recalled content on the page', async () => {
+    const marker = `SECRET-${uuidv7()}`;
+    const id = uuidv7();
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+          channel_account_id, direction, origin, msg_type, content_kind, text, zalo_msg_id,
+          received_at, link_url, recalled_at)
+        SELECT ${id}, tenant_id, now() + interval '5 seconds', id, channel_account_id, 'inbound',
+          'customer', 'chat.recommended', 'link', ${marker}, ${`z-${uuidv7()}`}, now(),
+          ${`https://spa.example.vn/${marker}`}, now()
+        FROM conversations WHERE id = ${c.c3}`),
+    );
+    await withTenant(ta, async (tx) => {
+      const { rows } = await tx.execute<{ sentAt: string }>(
+        sql`SELECT sent_at::text AS "sentAt" FROM messages WHERE id = ${id}`,
+      );
+      await tx.execute(sql`INSERT INTO attachments (id, tenant_id, message_id, message_sent_at,
+          position, kind, status, source_url, file_name)
+        VALUES (${uuidv7()}, ${ta}, ${id}, ${rows[0]!.sentAt}::timestamptz, 0, 'photo', 'pending',
+          ${SOURCE_URL}, ${`${marker}.jpg`})`);
+    });
+    // Owner (all) and manager (branch q1) both hold chat.recalled.view since S3-09a.
+    for (const actor of [actors.owner!, actors.manager!]) {
+      const reply = await call('GET', `/conversations/${c.c3}/messages`, actor);
+      expect(reply.status).toBe(200);
+      const item = page(reply.text).items.find((m) => m.id === id)!;
+      expect(item).toMatchObject({ recalled: true, text: null, attachments: [] });
+      expect('linkUrl' in item).toBe(false);
+      expect(JSON.stringify(json(reply.text))).not.toContain(marker);
+    }
+  });
+
   it('attachment file names follow the same phoneFull (masked, cut back to the schema)', async () => {
     const filesOf = async (actor: SignedIn) => {
       const reply = await call('GET', `/conversations/${c.c1}/messages`, actor);

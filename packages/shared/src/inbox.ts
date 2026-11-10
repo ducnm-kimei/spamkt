@@ -142,6 +142,22 @@ export const inboxMessageSchema = z.strictObject({
   attachments: z.array(inboxAttachmentSchema).max(100),
 });
 export const messagePageSchema = pageOf(inboxMessageSchema);
+/** S3-09b (US-INB-16, Q-10): the original content of one recalled message, chat.recalled.view
+ * only, audited per call; never part of the message page. Masked like the page. */
+export const recalledContentBodySchema = z.strictObject({});
+export const recalledContentSchema = z.strictObject({
+  id: z.uuid(),
+  conversationId: z.uuid(),
+  sentAt: instant,
+  recalledAt: instant,
+  direction,
+  origin: messageOriginSchema,
+  contentKind: z.enum(INBOX_CONTENT_KINDS),
+  text: chars(0, 20000).nullable(),
+  linkUrl: inboxMessageSchema.shape.linkUrl,
+  senderName: name.nullable(),
+  attachments: z.array(inboxAttachmentSchema).max(100),
+});
 export const markReadBodySchema = z.strictObject({ messageId: z.uuid().optional() });
 export const markReadResultSchema = z.strictObject({
   conversationId: z.uuid(),
@@ -262,6 +278,8 @@ export type ConversationDetail = z.infer<typeof conversationDetailSchema>;
 export type InboxAttachment = z.infer<typeof inboxAttachmentSchema>;
 export type InboxMessage = z.infer<typeof inboxMessageSchema>;
 export type MessagePage = z.infer<typeof messagePageSchema>;
+export type RecalledContentBody = z.input<typeof recalledContentBodySchema>;
+export type RecalledContent = z.infer<typeof recalledContentSchema>;
 export type MarkReadResult = z.infer<typeof markReadResultSchema>;
 export type ConversationDoneResult = z.infer<typeof conversationDoneResultSchema>;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
