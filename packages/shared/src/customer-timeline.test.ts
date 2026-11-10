@@ -70,6 +70,16 @@ describe('customer timeline contract (S3-13a)', () => {
     expect(timelineItemSchema.safeParse(item).success).toBe(false);
   });
 
+  it('counts body and author name lengths in code points, as char_length does', () => {
+    const emoji = '\u{1F600}';
+    const wide = { ...note, author: { id, name: emoji.repeat(150) }, body: emoji.repeat(2001) };
+    expect(timelineItemSchema.parse(wide)).toEqual(wide);
+    expect(timelineItemSchema.safeParse({ ...note, body: emoji.repeat(4000) }).success).toBe(true);
+    expect(timelineItemSchema.safeParse({ ...note, body: emoji.repeat(4001) }).success).toBe(false);
+    const longName = { ...note, author: { id, name: emoji.repeat(201) } };
+    expect(timelineItemSchema.safeParse(longName).success).toBe(false);
+  });
+
   it('caps a page at 30 items', () => {
     const items = Array.from({ length: 31 }, () => note);
     expect(customerTimelinePageSchema.safeParse({ items, nextCursor: null }).success).toBe(false);

@@ -21,11 +21,7 @@ const kinds = z
   .string()
   .max(200)
   .transform((s) => (s === '' ? [] : s.split(',')))
-  .pipe(
-    z
-      .array(z.enum(TIMELINE_KINDS))
-      .refine((list) => new Set(list).size === list.length, { message: 'Repeated kind' }),
-  )
+  .pipe(z.array(z.enum(TIMELINE_KINDS)).refine((l) => new Set(l).size === l.length)) // no repeat
   .transform((list) => (list.length === 0 ? undefined : list));
 export const customerTimelineQuerySchema = z.strictObject({
   cursor: z.string().min(1).max(300).optional(),
@@ -35,7 +31,9 @@ export const customerTimelineQuerySchema = z.strictObject({
 });
 export type CustomerTimelineQuery = z.infer<typeof customerTimelineQuerySchema>;
 
-export const timelineActorSchema = z.strictObject({ id: z.uuid(), name: z.string().max(200) });
+// Lengths in Unicode code points, as char_length and cutOf count them (not UTF-16 units).
+const upTo = (max: number) => z.string().refine((s) => [...s].length <= max, `<= ${max} chars`);
+export const timelineActorSchema = z.strictObject({ id: z.uuid(), name: upTo(200) });
 export type TimelineActor = z.infer<typeof timelineActorSchema>;
 const itemBase = { id: z.string().min(1).max(64), at: z.iso.datetime() };
 
@@ -43,7 +41,7 @@ export const customerNoteItemSchema = z.strictObject({
   kind: z.literal('customer_note'),
   ...itemBase,
   author: timelineActorSchema,
-  body: z.string().max(4000),
+  body: upTo(4000),
 });
 export type CustomerNoteItem = z.infer<typeof customerNoteItemSchema>;
 

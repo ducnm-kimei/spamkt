@@ -9,7 +9,7 @@ import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
-import { codeOf, json } from '../support/session-http.js';
+import { codeOf, json, signedIn } from '../support/session-http.js';
 import {
   buildProfileWorld,
   type Key,
@@ -24,7 +24,16 @@ const PHONE_NOTE = 'Gọi 0912 345 678 nhé';
 const PHONE_NOTE_RAW = 'Hoặc gọi 0987654321';
 const DELETED = `Da xoa ${uuidv7()}`;
 const notes = {} as Record<
-  'kB' | 'kSale' | 'kMerged' | 'kC' | 'phoneB' | 'phoneSale' | 'rawSale' | 'deleted',
+  | 'kB'
+  | 'kSale'
+  | 'kMerged'
+  | 'kC'
+  | 'phoneB'
+  | 'phoneSale'
+  | 'rawSale'
+  | 'deleted'
+  | 'wide'
+  | 'byPhone',
   string
 >;
 let paged: string;
@@ -33,10 +42,12 @@ let baseline: { audits: number; outbox: number };
 
 const inTenant = async <T extends Record<string, unknown>>(query: SQL) =>
   (await withTenant(w.ta, (tx) => tx.execute<T>(query))).rows;
-async function note(customerId: string, body: string) {
+const WIDE = '\u{1F600}'.repeat(2001); // 2001 code points, 4002 UTF-16 units
+const PHONE_AUTHOR = 'Le Van 0912 345 678';
+async function note(customerId: string, body: string, author = w.actors.owner.userId) {
   const id = uuidv7();
   await inTenant(sql`INSERT INTO customer_notes (id, tenant_id, customer_id, author_user_id, body)
-    VALUES (${id}::uuid, ${w.ta}::uuid, ${customerId}::uuid, ${w.actors.owner.userId}::uuid, ${body})`);
+    VALUES (${id}::uuid, ${w.ta}::uuid, ${customerId}::uuid, ${author}::uuid, ${body})`);
   return id;
 }
 const counts = async () =>
@@ -65,6 +76,9 @@ beforeAll(async () => {
   notes.phoneSale = await note(w.k.kSale, PHONE_NOTE);
   notes.rawSale = await note(w.k.kSale, PHONE_NOTE_RAW);
   notes.deleted = await note(w.k.kB, DELETED);
+  notes.wide = await note(w.k.kB, WIDE);
+  // An author whose name holds a phone (a user of tenant A without any role).
+  notes.byPhone = await note(w.k.kB, 'Ghi chu', (await signedIn(w.ta, PHONE_AUTHOR)).userId);
   await inTenant(sql`UPDATE customer_notes SET deleted_at = now(), updated_at = now()
     WHERE id = ${notes.deleted}::uuid`);
   paged = uuidv7();
@@ -161,6 +175,19 @@ describe('GET /customers/:id/timeline content', () => {
         });
     },
   );
+
+  it('answers a note of 2001 emoji (4002 UTF-16 units) whole', async () => {
+    const { items } = await page('owner', w.k.kB);
+    expect(items.find((i) => i.id === notes.wide)).toMatchObject({ body: WIDE });
+  });
+
+  it('masks a phone in the author name, for customer.phone.full too', async () => {
+    const { text, items } = await page('owner', w.k.kB);
+    expect(items.find((i) => i.id === notes.byPhone)).toMatchObject({
+      author: { name: maskPhonesInText(PHONE_AUTHOR) },
+    });
+    expect(text).not.toContain('0912 345 678');
+  });
 
   it('pages 35 notes written at one instant without a gap or a repeat', async () => {
     const seen: string[] = [];
