@@ -60,9 +60,11 @@ export function buildCustomerListQuery(
     f.stage === undefined ? undefined : eq(customers.stage, f.stage),
     f.tagId === undefined
       ? undefined
-      : sql`EXISTS (SELECT 1 FROM customer_tags t
-      WHERE t.tenant_id = customers.tenant_id AND t.customer_id = customers.id
-        AND t.tag_id = ANY(${sql.param(f.tagId)}::uuid[]))`,
+      : // Tag rows first (an uncorrelated InitPlan), then customers by primary key: an EXISTS lets the
+        // planner walk customers by recency and probe per row (slow without statistics).
+        sql`customers.id = ANY (ARRAY(SELECT t.customer_id FROM customer_tags t
+      WHERE t.tenant_id = current_setting('app.tenant_id')::uuid
+        AND t.tag_id = ANY(${sql.param(f.tagId)}::uuid[])))`,
     f.assigneeUserId === undefined
       ? undefined
       : sql`EXISTS (SELECT 1 FROM customer_assignees a
