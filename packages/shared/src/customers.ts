@@ -54,13 +54,13 @@ export const customerListItemSchema = z.strictObject({
     .string()
     .regex(/^(0[1-9]xx xxx [0-9]{3}|xxxx xxx (?:[0-9]{3}|xxx))$/)
     .nullable(),
-  tags: z.array(customerTagRefSchema).max(100),
+  tags: z.array(customerTagRefSchema),
   primaryBranch: z.strictObject({ id: z.uuid(), name: z.string() }),
   source: z.enum(CUSTOMER_SOURCES),
   tier: z.enum(CUSTOMER_TIERS),
   stage: z.enum(CUSTOMER_STAGES),
   createdAt: z.iso.datetime(),
-  saleAssignees: z.array(z.strictObject({ userId: z.uuid(), name: z.string() })).max(20),
+  saleAssignees: z.array(z.strictObject({ userId: z.uuid(), name: z.string() })),
 });
 export type CustomerListItem = z.infer<typeof customerListItemSchema>;
 export const customerListSchema = z.strictObject({

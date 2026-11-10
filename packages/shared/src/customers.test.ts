@@ -53,18 +53,14 @@ describe('customer list contracts', () => {
       false,
     );
     expect(customerListItemSchema.safeParse({ ...item, extra: true }).success).toBe(false);
+    // The DB does not cap tags or sale assignees: the output schema must not turn a busy customer into a 500.
     expect(
       customerListItemSchema.safeParse({
         ...item,
         tags: Array(101).fill({ id, name: 'VIP', color: 'rose' }),
-      }).success,
-    ).toBe(false);
-    expect(
-      customerListItemSchema.safeParse({
-        ...item,
         saleAssignees: Array(21).fill({ userId: id, name: 'Sale' }),
       }).success,
-    ).toBe(false);
+    ).toBe(true);
     expect(
       customerListSchema.safeParse({ items: Array(51).fill(item), nextCursor: null }).success,
     ).toBe(false);
