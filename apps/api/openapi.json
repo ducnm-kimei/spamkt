@@ -74,6 +74,55 @@
         "required": ["items"],
         "type": "object"
       },
+      "AssigneeTimelineItemDto": {
+        "properties": {
+          "action": {
+            "enum": ["assigned", "unassigned"],
+            "type": "string"
+          },
+          "actor": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TimelineActorDto"
+              }
+            ],
+            "description": "null: self assignment.",
+            "nullable": true,
+            "type": "object"
+          },
+          "assigneeKind": {
+            "enum": ["sale", "technician", "doctor"],
+            "type": "string"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["assignee"],
+            "type": "string"
+          },
+          "source": {
+            "enum": ["self_first_reply", "manager", "system"],
+            "type": "string"
+          },
+          "user": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TimelineActorDto"
+              }
+            ],
+            "description": "The assignee."
+          }
+        },
+        "required": ["kind", "id", "at", "user", "assigneeKind", "action", "source", "actor"],
+        "type": "object"
+      },
       "AuditLogActorDto": {
         "properties": {
           "id": {
@@ -569,6 +618,67 @@
           }
         },
         "required": ["items", "nextCursor", "asOf"],
+        "type": "object"
+      },
+      "ConsentTimelineItemDto": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "branch": {
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "name": {
+                "description": "Phones always masked.",
+                "maxLength": 200
+              }
+            },
+            "required": ["id", "name"],
+            "type": "object"
+          },
+          "consentKind": {
+            "enum": ["clinical_data"],
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["consent"],
+            "type": "string"
+          },
+          "method": {
+            "enum": ["staff_attested", "customer_link", "paper"],
+            "type": "string"
+          },
+          "recordedBy": {
+            "$ref": "#/components/schemas/TimelineActorDto"
+          },
+          "status": {
+            "enum": ["granted", "withdrawn"],
+            "type": "string"
+          },
+          "textVersion": {
+            "maxLength": 40,
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "at",
+          "consentKind",
+          "status",
+          "textVersion",
+          "method",
+          "recordedBy"
+        ],
         "type": "object"
       },
       "ConversationChannelAccountDto": {
@@ -1686,6 +1796,18 @@
               "oneOf": [
                 {
                   "$ref": "#/components/schemas/CustomerNoteTimelineItemDto"
+                },
+                {
+                  "$ref": "#/components/schemas/AssigneeTimelineItemDto"
+                },
+                {
+                  "$ref": "#/components/schemas/MergeTimelineItemDto"
+                },
+                {
+                  "$ref": "#/components/schemas/ConsentTimelineItemDto"
+                },
+                {
+                  "$ref": "#/components/schemas/ProfileChangeTimelineItemDto"
                 }
               ]
             },
@@ -2360,6 +2482,28 @@
           }
         },
         "required": ["mergedCustomerId", "keptVersion", "mergedVersion"],
+        "type": "object"
+      },
+      "MergeTimelineItemDto": {
+        "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/TimelineActorDto"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["merge"],
+            "type": "string"
+          }
+        },
+        "required": ["kind", "id", "at", "actor"],
         "type": "object"
       },
       "MessagePageDto": {
@@ -3342,6 +3486,114 @@
           }
         },
         "required": ["type", "title", "status", "code", "instance", "requestId"],
+        "type": "object"
+      },
+      "ProfileChangeTimelineItemDto": {
+        "properties": {
+          "actor": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TimelineActorDto"
+              }
+            ],
+            "nullable": true,
+            "type": "object"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "changes": {
+            "items": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "field": {
+                      "enum": ["tier"],
+                      "type": "string"
+                    },
+                    "from": {
+                      "enum": ["new", "loyal", "vip"],
+                      "nullable": true,
+                      "type": "string"
+                    },
+                    "to": {
+                      "enum": ["new", "loyal", "vip"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["field", "from", "to"],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "field": {
+                      "enum": ["stage"],
+                      "type": "string"
+                    },
+                    "from": {
+                      "enum": ["consulting", "booked", "in_treatment", "dormant"],
+                      "nullable": true,
+                      "type": "string"
+                    },
+                    "to": {
+                      "enum": ["consulting", "booked", "in_treatment", "dormant"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["field", "from", "to"],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "action": {
+                      "enum": ["added", "removed"],
+                      "type": "string"
+                    },
+                    "field": {
+                      "enum": ["tag"],
+                      "type": "string"
+                    },
+                    "tag": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Phones always masked.",
+                          "maxLength": 200,
+                          "type": "string"
+                        }
+                      },
+                      "required": ["id", "name"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["field", "action", "tag"],
+                  "type": "object"
+                }
+              ]
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "type": "array"
+          },
+          "id": {
+            "format": "uuid",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["profile_change"],
+            "type": "string"
+          }
+        },
+        "required": ["kind", "id", "at", "actor", "changes"],
         "type": "object"
       },
       "QuickReplyDto": {

@@ -85,3 +85,89 @@ describe('customer timeline contract (S3-13a)', () => {
     expect(customerTimelinePageSchema.safeParse({ items, nextCursor: null }).success).toBe(false);
   });
 });
+
+describe('customer timeline profile items (S3-13b)', () => {
+  const actor = { id, name: 'Lan' };
+  const at = '2026-11-10T08:15:30.123Z';
+  const assignee = {
+    kind: 'assignee',
+    id,
+    at,
+    user: actor,
+    assigneeKind: 'sale',
+    action: 'assigned',
+    source: 'manager',
+    actor: null,
+  };
+  const merge = { kind: 'merge', id, at, actor };
+  const consent = {
+    kind: 'consent',
+    id,
+    at,
+    consentKind: 'clinical_data',
+    status: 'granted',
+    textVersion: 'v1',
+    method: 'paper',
+    recordedBy: actor,
+    branch: { id, name: 'Branch B' },
+  };
+  const change = {
+    kind: 'profile_change',
+    id,
+    at,
+    actor,
+    changes: [
+      { field: 'tier', from: 'new', to: 'vip' },
+      { field: 'stage', from: null, to: 'booked' },
+    ],
+  };
+  const tag = {
+    ...change,
+    actor: null,
+    changes: [{ field: 'tag', action: 'added', tag: { id, name: 'VIP' } }],
+  };
+
+  it.each([
+    ['assignee', assignee],
+    ['assignee with an actor', { ...assignee, actor, source: 'self_first_reply' }],
+    ['merge', merge],
+    ['consent', consent],
+    ['profile_change of tier and stage', change],
+    ['profile_change of a tag', tag],
+  ])('accepts %s', (_name, item) => {
+    expect(timelineItemSchema.parse(item)).toEqual(item);
+  });
+
+  it.each([
+    ['assignee of an unknown kind', { ...assignee, assigneeKind: 'boss' }],
+    ['assignee of an unknown source', { ...assignee, source: 'import' }],
+    ['assignee with an extra field', { ...assignee, conversationId: id }],
+    ['merge without actor', { ...merge, actor: null }],
+    ['merge naming the merged customer', { ...merge, mergedCustomerId: id }],
+    ['consent of an unknown status', { ...consent, status: 'pending' }],
+    ['consent with a long text version', { ...consent, textVersion: 'v'.repeat(41) }],
+    ['profile_change without changes', { ...change, changes: [] }],
+    [
+      'profile_change of an unknown tier',
+      { ...change, changes: [{ field: 'tier', from: 'new', to: 'gold' }] },
+    ],
+    [
+      'profile_change of an unknown stage',
+      { ...change, changes: [{ field: 'stage', from: null, to: 'lost' }] },
+    ],
+    [
+      'profile_change of an unknown field',
+      { ...change, changes: [{ field: 'name', from: 'a', to: 'b' }] },
+    ],
+    [
+      'profile_change of three changes',
+      { ...change, changes: [...change.changes, ...tag.changes] },
+    ],
+    [
+      'profile_change of a tag without a uuid',
+      { ...tag, changes: [{ field: 'tag', action: 'added', tag: { id: 'x', name: 'VIP' } }] },
+    ],
+  ])('rejects %s', (_name, item) => {
+    expect(timelineItemSchema.safeParse(item).success).toBe(false);
+  });
+});

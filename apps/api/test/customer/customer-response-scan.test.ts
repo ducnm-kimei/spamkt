@@ -9,8 +9,15 @@
 // below records phone duplicates of the fixture phones and scans the pairs for every actor.
 // S3-13a: GET /customers/:id/timeline joins the read scan by itself; customer notes holding every
 // fixture phone form are seeded on kB and kSale so the timeline has text to leak.
+// S3-13b: a tag named with a fixture phone, added then removed on kB and kSale (profile_change
+// items naming it), scanned on the timeline for every actor; run last, so the tag never reaches the
+// cases above (the tag name on list and profile is the S3-10 contract, not this scan's).
 import { randomInt } from 'node:crypto';
-import { customerDetailSchema, customerDuplicateListSchema } from '@spamkt/shared';
+import {
+  customerDetailSchema,
+  customerDuplicateListSchema,
+  customerTagDefSchema,
+} from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -229,4 +236,27 @@ it('duplicate pairs never carry a full phone or a blind index (S3-11f)', async (
       for (const form of forms) expect(reply.text, key).not.toContain(form);
     }
   }
+});
+
+it('timeline profile changes never carry a full phone of a tag name (S3-13b)', async () => {
+  const created = await request(w, 'owner', 'POST', '/customer-tags', {
+    name: `VIP 0${PHONE_B.slice(3)}`,
+    color: 'rose',
+  });
+  expect(created.status, created.text).toBe(201);
+  const tagId = customerTagDefSchema.parse(JSON.parse(created.text)).id;
+  for (const id of [w.k.kB, w.k.kSale])
+    for (const verb of ['PUT', 'DELETE']) {
+      const reply = await request(w, 'owner', verb, `/customers/${id}/tags/${tagId}`);
+      expect(reply.status, reply.text).toBe(204);
+    }
+  let named = 0;
+  for (const key of ['owner', 'saleB', 'ktvB', 'doctor', 'viewAll', 'viewPhoneB'] as const)
+    for (const id of Object.values(w.k)) {
+      const reply = await request(w, key, 'GET', `/customers/${id}/timeline?kinds=profile_change`);
+      expect([200, 403, 404], reply.text).toContain(reply.status);
+      if (reply.text.includes(tagId)) named += 1;
+      for (const form of PHONE_FORMS) expect(reply.text, key).not.toContain(form);
+    }
+  expect(named).toBeGreaterThan(1);
 });
