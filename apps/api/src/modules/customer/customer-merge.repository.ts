@@ -1,0 +1,151 @@
+// S3-11d; US-CUS-06; erd.md decisions 29, 32 and merge section;
+// brainstorm §4.8-4.10; CLAUDE.md invariants 1, 4, 5, 8.
+// Runs inside the caller's withTenant; caller loads permissions and holds both customer locks.
+import type { Scope } from '@spamkt/shared';
+import { and, inArray, sql, type SQL } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { z } from 'zod';
+import { customers } from '../../db/schema/index.js';
+import type { Tx } from '../../platform/db/index.js';
+import { mergeAssignees } from '../chat/assignees/assignee-writes.js';
+import { scopePredicate } from '../rbac/scope-sql.js';
+import { CUSTOMER_RESOURCE, type CustomerAccess, customerScopeWhere } from './customer-scope.js';
+
+// Every table with a customer_id column or a foreign key to customers must be listed
+// (test/customer/customer-merge-coverage.test.ts); lineage tables keep the original customer_id
+// and are read through customerLineage.
+export const CUSTOMER_LINKS = {
+  customer_identities: 'move',
+  conversations: 'move',
+  customer_assignees: 'union',
+  customer_tags: 'union',
+  customer_phone_claims: 'union',
+  customer_notes: 'lineage',
+  customer_assignee_events: 'lineage',
+  consents: 'lineage',
+  customer_clinical_profiles: 'lineage',
+  customer_clinical_notes: 'lineage',
+  customer_clinical_photos: 'lineage',
+  customer_merges: 'history',
+  customers: 'self',
+} as const satisfies Record<string, 'move' | 'union' | 'lineage' | 'history' | 'self'>;
+
+type Links = Readonly<Record<string, (typeof CUSTOMER_LINKS)[keyof typeof CUSTOMER_LINKS]>>;
+export function uncoveredTables(catalog: readonly string[], links: Links = CUSTOMER_LINKS) {
+  const tables = new Set(catalog);
+  return {
+    missing: [...tables].filter((table) => !Object.hasOwn(links, table)).sort(),
+    stale: Object.keys(links)
+      .filter((table) => !tables.has(table))
+      .sort(),
+  };
+}
+
+export const HANDLED = [
+  'customer_identities',
+  'conversations',
+  'customer_assignees',
+  'customer_tags',
+  'customer_phone_claims',
+] as const;
+const writableLinks = Object.fromEntries(
+  Object.entries(CUSTOMER_LINKS).filter(([, mode]) => mode === 'move' || mode === 'union'),
+);
+const coverage = uncoveredTables(HANDLED, writableLinks);
+if (coverage.missing.length || coverage.stale.length) {
+  throw new Error('Customer merge steps do not cover the linked-table registry');
+}
+
+export const customerLineage = (keptId: SQL) => sql`ARRAY(SELECT ${keptId} UNION ALL
+  SELECT c.id FROM customers c WHERE c.tenant_id = current_setting('app.tenant_id')::uuid
+    AND c.merged_into_id = ${keptId})`;
+
+const uuid = z.uuid();
+export async function lockMergePair(
+  tx: Tx,
+  access: CustomerAccess,
+  edit: Scope,
+  keptId: string,
+  mergedId: string,
+) {
+  if (!uuid.safeParse(keptId).success || !uuid.safeParse(mergedId).success) return [];
+  return tx
+    .select({
+      id: customers.id,
+      version: customers.version,
+      mergedIntoId: customers.mergedIntoId,
+      primaryBranchId: customers.primaryBranchId,
+    })
+    .from(customers)
+    .where(
+      and(
+        inArray(customers.id, [keptId, mergedId]),
+        customerScopeWhere(access),
+        scopePredicate(CUSTOMER_RESOURCE, { userId: access.userId, scope: edit }),
+      ),
+    )
+    .orderBy(customers.id)
+    .for('update');
+}
+
+export async function hasPhoneClaimBetween(tx: Tx, a: string, b: string): Promise<boolean> {
+  const { rows } = await tx.execute<{ found: boolean }>(sql`SELECT EXISTS (
+    SELECT 1 FROM customer_phone_claims p JOIN customer_identities i
+      ON i.tenant_id = p.tenant_id AND i.kind = 'phone' AND i.value_bidx = p.value_bidx
+    WHERE (p.customer_id = ${a} AND i.customer_id = ${b})
+       OR (p.customer_id = ${b} AND i.customer_id = ${a})) AS found`);
+  return rows[0]!.found;
+}
+
+export async function mergeBranchIds(tx: Tx, a: string, b: string): Promise<string[]> {
+  const { rows } = await tx.execute<{ id: string }>(sql`
+    SELECT primary_branch_id AS id FROM customers
+      WHERE id IN (${a}, ${b}) AND primary_branch_id IS NOT NULL
+    UNION SELECT branch_id AS id FROM conversations
+      WHERE customer_id IN (${a}, ${b}) AND thread_type = 'user'`);
+  return rows.map((row) => row.id);
+}
+
+export async function applyMerge(
+  tx: Tx,
+  input: { keptId: string; mergedId: string; actorUserId: string },
+) {
+  const { keptId, mergedId, actorUserId } = input;
+  // customers (self): mark the source before any move, then flatten its children.
+  await tx.execute(sql`UPDATE customers SET merged_into_id = ${keptId}, merged_at = now(),
+    version = version + 1, updated_at = now() WHERE id = ${mergedId}`);
+  const children = await tx.execute(sql`UPDATE customers SET merged_into_id = ${keptId},
+    updated_at = now() WHERE merged_into_id = ${mergedId}`);
+  // customer_identities (move).
+  const identities = await tx.execute(sql`UPDATE customer_identities SET customer_id = ${keptId},
+    updated_at = now() WHERE customer_id = ${mergedId}`);
+  // conversations (move): customer locks precede conversation locks.
+  const conversations = await tx.execute(sql`UPDATE conversations SET customer_id = ${keptId},
+    updated_at = now() WHERE customer_id = ${mergedId}`);
+  // customer_assignees (union): sole writer preserves kept kinds.
+  const assignees = await mergeAssignees(tx, keptId, mergedId);
+  // customer_tags (union): count newly attached tags, as for assignees.
+  const tags = await tx.execute(sql`INSERT INTO customer_tags
+    (tenant_id, customer_id, tag_id, created_by, created_at)
+    SELECT tenant_id, ${keptId}, tag_id, created_by, created_at FROM customer_tags
+      WHERE customer_id = ${mergedId} ON CONFLICT DO NOTHING`);
+  await tx.execute(sql`DELETE FROM customer_tags WHERE customer_id = ${mergedId}`);
+  // customer_phone_claims (union): source evidence is append-only.
+  await tx.execute(sql`INSERT INTO customer_phone_claims
+    (tenant_id, customer_id, value_bidx, created_by)
+    SELECT tenant_id, ${keptId}, value_bidx, created_by FROM customer_phone_claims
+      WHERE customer_id = ${mergedId} ON CONFLICT DO NOTHING`);
+  const moved = {
+    identities: identities.rowCount ?? 0,
+    conversations: conversations.rowCount ?? 0,
+    assignees: assignees.added.length,
+    tags: tags.rowCount ?? 0,
+    merged_children: children.rowCount ?? 0,
+  };
+  const mergeId = uuidv7();
+  await tx.execute(sql`INSERT INTO customer_merges
+    (id, tenant_id, kept_customer_id, merged_customer_id, actor_user_id, moved)
+    VALUES (${mergeId}, current_setting('app.tenant_id')::uuid, ${keptId}, ${mergedId},
+      ${actorUserId}, ${JSON.stringify(moved)}::jsonb)`);
+  return { mergeId, moved };
+}
