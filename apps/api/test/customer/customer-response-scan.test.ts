@@ -7,9 +7,12 @@
 // change what the read scan sees). S3-11e: the merge answers the kept profile, masked as well.
 // S3-11f: GET /customers/duplicates joins the read scan by itself (no pair yet there); a case
 // below records phone duplicates of the fixture phones and scans the pairs for every actor.
+// S3-13a: GET /customers/:id/timeline joins the read scan by itself; customer notes holding every
+// fixture phone form are seeded on kB and kSale so the timeline has text to leak.
 import { randomInt } from 'node:crypto';
 import { customerDetailSchema, customerDuplicateListSchema } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { ROUTE_SPECS } from '../support/permission-specs.js';
@@ -39,6 +42,16 @@ const ROUTES = ALL_ROUTES.filter((r) => !WRITES.includes(`${r.verb} ${r.path}`))
 
 beforeAll(async () => {
   w = await buildProfileWorld('customer-scan');
+  // S3-13a: notes with the fixture phones (no write API yet: SQL as spa_app).
+  for (const [customerId, phone] of [
+    [w.k.kB, PHONE_B],
+    [w.k.kSale, PHONE_SALE],
+  ] as const)
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`INSERT INTO customer_notes (id, tenant_id, customer_id, author_user_id, body)
+        VALUES (${uuidv7()}::uuid, ${w.ta}::uuid, ${customerId}::uuid,
+          ${w.actors.owner.userId}::uuid, ${`Goi ${phone}, 0${phone.slice(3)} hoac ${phone.slice(3)}`})`),
+    );
 }, 60_000);
 afterAll(async () => {
   await w?.server.app.close();
@@ -53,6 +66,7 @@ describe('customer module response scan', () => {
         'GET /customers',
         'GET /customers/:id',
         'GET /customers/duplicates', // S3-11f
+        'GET /customers/:id/timeline', // S3-13a
         'POST /customers/:id/phone/reveal',
         'PUT /customers/:id/tags/:tagId', // S3-10c: 204/404, no body
         'DELETE /customers/:id/tags/:tagId',

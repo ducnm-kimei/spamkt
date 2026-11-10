@@ -260,6 +260,7 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/phones', // S3-11b
       '/customers/{id}/phones/{identityId}',
       '/customers/{id}/tags/{tagId}', // S3-10c
+      '/customers/{id}/timeline', // S3-13a
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',
@@ -1142,4 +1143,26 @@ it('documents the duplicate list (S3-11f)', async () => {
     ['id', 'name', 'phone', 'primaryBranch', 'version'].sort(),
   );
   expect(JSON.stringify(doc.paths['/customers/duplicates'])).not.toMatch(/bidx/i);
+});
+
+it('documents the customer timeline (S3-13a)', async () => {
+  const doc = await createOpenApiDocument();
+  expect(Object.keys(doc.paths['/customers/{id}/timeline'] ?? {})).toEqual(['get']);
+  const op = doc.paths['/customers/{id}/timeline']?.get;
+  expect(op?.operationId).toBe('getCustomerTimeline');
+  expect(op).toHaveProperty('x-permission', 'customer.view');
+  expect(op?.description).toMatch(/always masked/);
+  expect(op?.parameters?.map((p) => ('name' in p ? p.name : '')).sort()).toEqual(
+    ['cursor', 'id', 'kinds', 'limit'].sort(),
+  );
+  expect(Object.keys(op?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '400', '401', '403', '404']),
+  );
+  const pageDto = schemaOf(doc, 'CustomerTimelinePageDto');
+  expect(Object.keys(pageDto?.properties ?? {}).sort()).toEqual(['items', 'nextCursor']);
+  expect(JSON.stringify(pageDto?.properties?.items)).toContain('"propertyName":"kind"');
+  const note = schemaOf(doc, 'CustomerNoteTimelineItemDto');
+  expect(Object.keys(note?.properties ?? {}).sort()).toEqual(
+    ['at', 'author', 'body', 'id', 'kind'].sort(),
+  );
 });

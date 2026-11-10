@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import {
+  customerTimelinePageSchema,
+  customerTimelineQuerySchema,
+  TIMELINE_KINDS,
+  TIMELINE_PAGE_MAX,
+  timelineItemSchema,
+} from './customer-timeline.ts';
+
+const id = '019a0000-0000-7000-8000-000000000001';
+const note = {
+  kind: 'customer_note',
+  id,
+  at: '2026-11-10T08:15:30.123Z',
+  author: { id, name: 'Lan' },
+  body: 'Khach thich tra gung',
+};
+
+describe('customer timeline contract (S3-13a)', () => {
+  it('lists the kinds in byte order', () => {
+    expect([...TIMELINE_KINDS]).toEqual([...TIMELINE_KINDS].sort());
+    expect(TIMELINE_PAGE_MAX).toBe(30);
+  });
+
+  it('defaults the query: limit 30, every kind', () => {
+    expect(customerTimelineQuerySchema.parse({})).toEqual({ limit: 30 });
+    expect(customerTimelineQuerySchema.parse({ kinds: '' })).toEqual({ limit: 30 });
+    expect(customerTimelineQuerySchema.parse({ limit: '7', cursor: 'abc' })).toEqual({
+      limit: 7,
+      cursor: 'abc',
+    });
+  });
+
+  it('parses kinds into a list', () => {
+    expect(customerTimelineQuerySchema.parse({ kinds: 'customer_note,merge' }).kinds).toEqual([
+      'customer_note',
+      'merge',
+    ]);
+  });
+
+  it.each([
+    ['an unknown key', { x: '1' }],
+    ['limit 0', { limit: '0' }],
+    ['limit 31', { limit: '31' }],
+    ['limit 1.5', { limit: '1.5' }],
+    ['an unknown kind', { kinds: 'foo' }],
+    ['a repeated kind', { kinds: 'customer_note,customer_note' }],
+    ['an empty kind', { kinds: 'customer_note,' }],
+    ['kinds as an array', { kinds: ['customer_note'] }],
+    ['an empty cursor', { cursor: '' }],
+    ['a long cursor', { cursor: 'a'.repeat(301) }],
+  ])('rejects %s', (_name, query) => {
+    expect(customerTimelineQuerySchema.safeParse(query).success).toBe(false);
+  });
+
+  it('accepts a customer note item and a page', () => {
+    expect(timelineItemSchema.parse(note)).toEqual(note);
+    expect(customerTimelinePageSchema.parse({ items: [note], nextCursor: null }).items).toEqual([
+      note,
+    ]);
+  });
+
+  it.each([
+    ['without author', Object.fromEntries(Object.entries(note).filter(([k]) => k !== 'author'))],
+    ['with an unknown field', { ...note, extra: 1 }],
+    ['with an unknown kind', { ...note, kind: 'appointment' }],
+    ['with a body over 4000', { ...note, body: 'x'.repeat(4001) }],
+    ['with a non-ISO at', { ...note, at: '10/11/2026' }],
+  ])('rejects a customer note item %s', (_name, item) => {
+    expect(timelineItemSchema.safeParse(item).success).toBe(false);
+  });
+
+  it('counts body and author name lengths in code points, as char_length does', () => {
+    const emoji = '\u{1F600}';
+    const wide = { ...note, author: { id, name: emoji.repeat(150) }, body: emoji.repeat(2001) };
+    expect(timelineItemSchema.parse(wide)).toEqual(wide);
+    expect(timelineItemSchema.safeParse({ ...note, body: emoji.repeat(4000) }).success).toBe(true);
+    expect(timelineItemSchema.safeParse({ ...note, body: emoji.repeat(4001) }).success).toBe(false);
+    const longName = { ...note, author: { id, name: emoji.repeat(201) } };
+    expect(timelineItemSchema.safeParse(longName).success).toBe(false);
+  });
+
+  it('caps a page at 30 items', () => {
+    const items = Array.from({ length: 31 }, () => note);
+    expect(customerTimelinePageSchema.safeParse({ items, nextCursor: null }).success).toBe(false);
+  });
+});

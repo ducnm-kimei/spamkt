@@ -739,6 +739,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/customers/{id}/timeline': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description Newest first, at most 30 items per page; each item kind is filtered by its own permission (conversations and internal notes by chat.view of each conversation, clinical items by customer.clinical.view, title only). Phones in item text are always masked. A merged id is followed one step. */
+    get: operations['getCustomerTimeline'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/dev/push/subscribe': {
     parameters: {
       query?: never;
@@ -2049,6 +2066,20 @@ export interface components {
       /** @enum {string} */
       tier: 'new' | 'loyal' | 'vip';
     };
+    CustomerNoteTimelineItemDto: {
+      /** Format: date-time */
+      at: string;
+      author: components['schemas']['TimelineActorDto'];
+      /** @description Phones always masked. */
+      body: string;
+      /** Format: uuid */
+      id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'CustomerNoteTimelineItemDto';
+    };
     CustomerPhoneBodyDto: {
       /** @description Trimmed and normalized to E.164. */
       phone: string;
@@ -2100,6 +2131,12 @@ export interface components {
       /** Format: uuid */
       id: string;
       name: string;
+    };
+    CustomerTimelinePageDto: {
+      /** @description Newest first. */
+      items: components['schemas']['CustomerNoteTimelineItemDto'][];
+      /** @description null: last page. */
+      nextCursor: string | null;
     };
     CustomerZaloIdentityDto: {
       /** Format: uuid */
@@ -3035,6 +3072,12 @@ export interface components {
       /** @description Non-disabled users (invited included), counted live. */
       usedUsers: number;
       userQuota: number;
+    };
+    TimelineActorDto: {
+      /** Format: uuid */
+      id: string;
+      /** @description Phones always masked. */
+      name: string;
     };
     TransferAssigneeBodyDto: {
       /**
@@ -7386,6 +7429,80 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getCustomerTimeline: {
+    parameters: {
+      query?: {
+        limit?: number;
+        kinds?: string;
+        cursor?: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerTimelinePageDto'];
+        };
+      };
+      /** @description Invalid query or cursor (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };
