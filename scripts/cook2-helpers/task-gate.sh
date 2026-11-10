@@ -8,8 +8,8 @@
 #        cook-merge-check.sh then refuses every merge except the owner's `--owner` merge of the fix with
 #        COOK_CI_FIX_FREEZE=1, exit 1. A green run clears the freeze only when its head contains the failing sha
 #        (a flaky red cleared by a green re-run on the same head included).
-# Infra (CI exit 2, or a red test step whose Vitest never printed its summary: Docker, memory, timeout): the gate
-#        did not run; no freeze, exit 2, run it again.
+# Infra (CI exit other than 0/1, or a red test step whose Vitest never printed its summary: Docker, memory,
+#        timeout, a killed run): the gate did not run; no freeze, exit 2, run it again.
 # Exit 3: green, but the freeze stays because this head does not contain the failing sha. The task must not be
 #        marked done and no dependent task may start.
 # cook-local-ci.sh comes from origin/$COOK2_BASE, never from this checkout. One run at a time (the CI lock).
@@ -29,7 +29,9 @@ GATES=$(mktemp -d); trap 'rm -rf "$GATES"' EXIT
 git show "origin/$COOK2_BASE:scripts/cook-local-ci.sh" > "$GATES/cook-local-ci.sh" || { echo "task-gate: cannot read cook-local-ci.sh"; exit 2; }
 echo "task gate $T: full local CI on $COOK2_BASE ${sha:0:7} (~15-35 min, not a hang)…"
 COOK_CI_TIER=full bash "$GATES/cook-local-ci.sh" "$sha" > "$W/task-gate.log" 2>&1; rc=$?
-if [ $rc -eq 2 ]; then
+# 1 = a step failed; 2 = fetch/clone/lock; anything else (130, 143: stopped by cook2-stop, a timeout) never ran
+# to a verdict: treat as infrastructure.
+if [ $rc -ne 0 ] && [ $rc -ne 1 ]; then
   tail -15 "$W/task-gate.log"; echo "task gate $T did not run (infrastructure error, no freeze): run it again"; exit 2
 fi
 if [ $rc -eq 0 ]; then
@@ -46,8 +48,11 @@ fi
 # Red make test whose Vitest never reached its summary line: the suite did not run to the end (Docker, memory,
 # timeout), not a regression: no freeze, run the gate again. A Vitest failure, or a red test-sql /
 # test-migrate-gate after a green Vitest, is a result. Lint, gen-check, migrate and web failures are deterministic.
+# A failing make target exits 2, so the step line is "make test: <non-zero>". grep on the file itself, not a pipe:
+# under pipefail grep -q closing early could SIGPIPE the writer and invert the test. The summary line is
+# " Test Files  ..." with colour codes around it but not inside the two words.
 ci_log="$main/.cook/local-ci/$sha.log"
-if grep -q '^make test: 1$' "$W/task-gate.log" && ! sed 's/\x1b\[[0-9;]*m//g' "$ci_log" 2>/dev/null | grep -qE 'Test Files '; then
+if grep -qE '^make test: [1-9][0-9]*$' "$W/task-gate.log" && ! grep -q 'Test Files ' "$ci_log" 2>/dev/null; then
   tail -15 "$W/task-gate.log"; echo "task gate $T: make test stopped before Vitest finished (infra): no freeze, run it again"; exit 2
 fi
 mkdir -p "$main/.cook"

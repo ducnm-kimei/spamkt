@@ -13,14 +13,15 @@
 # Two tiers (owner decision 10/11/2026, same model as workshopman-crm #878): the full suite on every PR took
 # 10-36 min and up to 18 h of machine time a day, so the PR gate runs a fast tier and the full suite runs once
 # per task (scripts/cook2-helpers/task-gate.sh). Modes, from the files changed against origin/dev:
-#   docs      only docs/ or *.md                    -> no step (nothing executable changed)
+#   docs      only docs/ or *.md (except docs tests parse, in FULL_PATHS) -> no step
 #   web-only  only apps/web/, docs/, *.md           -> gen-check, lint, web-test, web-check, web-build
 #   fast      anything else (the PR gate)           -> gen-check, lint (typecheck), migrate (catalog gate),
 #             Vitest on the test directories of the changed modules only (fast_tests below), plus the
 #             tenant isolation and RBAC suites when apps/api, apps/zalo-gateway or packages/shared source
 #             changed, web-check, and web-build when apps/web or packages/ changed
-#   full      COOK_CI_TIER=full (task gate) or COOK_CI_FULL=1, or a change to FULL_PATHS below (DB, RLS,
-#             permissions, platform, test bootstrap, dependencies, build/harness files): the whole list,
+#   full      COOK_CI_TIER=full (task gate) or COOK_CI_FULL=1, a change to FULL_PATHS below (DB, RLS,
+#             permissions, crypto, realtime/push, test bootstrap, dependencies, build/harness files), code the fast
+#             selection maps to no test, or a head whose full run already went red: the whole list,
 #             `make test` included (Vitest, test-sql, test-migrate-gate), and web-build
 # A full result also satisfies a fast request; a fast result never satisfies a full one (cover table in ok_file).
 # COOK_CI_PLAN=1 prints the decision (mode, steps) and exits without running anything.
@@ -28,7 +29,7 @@
 # Load (owner decision 02/11/2026 and 10/11/2026): one CI run at a time per repository (.cook/ci.lock.d), and the
 # test and web-build steps also hold a machine-wide heavy slot shared with the other repositories on this server
 # (COOK_HEAVY_DIR, default ~/.local/state/cook-heavy, COOK_HEAVY_SLOTS slots, default 2), so two repositories
-# never run more than two test suites at once. The Compose project spa-localci is reused between runs: its tools
+# never run more than two test suites at once. The Compose project spa-localci-<checkout hash> is reused between runs: its tools
 # image stays, every volume (node_modules, database, Redis, object storage, Caddy, Zalo) is removed before and
 # after each run. Its Postgres runs with
 # fsync, synchronous_commit and full_page_writes off (throwaway data, far less disk IO).
@@ -69,21 +70,29 @@ PY
 MB=$(git merge-base "origin/$BASE_BRANCH" "$SHA" 2>/dev/null || true)
 CHANGED=""
 [ -n "$MB" ] && CHANGED=$(git diff --name-only "$MB" "$SHA")
-# A change here can break any test, or touches tenant isolation, permissions or the database: run the full
-# suite on the PR itself (cook2 SKILL §6.4: DB, permissions and isolation need the whole make test).
-FULL_PATHS='^(Makefile|compose[^/]*\.ya?ml|\.env\.example|deploy/|scripts/|\.claude/hooks/|\.github/|package(-lock)?\.json|(apps|packages)/[^/]+/package\.json|apps/api/db/|apps/api/src/platform/(db|tenant|crypto|security|outbox)/|apps/api/src/modules/(platform|rbac|auth)/|apps/api/test/(db/|isolation/|support/db-catalog)|packages/shared/src/(permissions|rbac|role-escalation|roles|system-role-templates)\.ts$)|(^|/)vitest\.config\.[cm]?ts$|(^|/)tsconfig[^/]*\.json$'
+# A change here can break any test, or touches tenant isolation, permissions, the database, crypto, realtime or
+# push recipients: run the full suite on the PR itself (cook2 SKILL §6.4: DB, permissions, isolation and identity
+# need the whole make test; CLAUDE.md invariants 1-3, 7). Also the docs that tests parse (permissions.md, ...).
+FULL_PATHS='^(Makefile|compose[^/]*\.ya?ml|\.env\.example|deploy/|scripts/|\.claude/hooks/|\.github/|package(-lock)?\.json|(apps|packages)/[^/]+/package\.json|apps/api/db/|apps/api/src/db/|apps/api/src/app\.module\.ts$|apps/api/src/platform/(db|tenant|crypto|security|outbox)/|apps/api/src/modules/(platform|rbac|auth|user|realtime|push)/|apps/api/test/(db/|isolation/|support/db-catalog)|packages/shared/src/(crypto/|(permissions|rbac|role-escalation|roles|system-role-templates)\.ts$)|docs/plan/(permissions|erd|crypto-key-lifecycle)\.md$)|(^|/)vitest\.config\.[cm]?ts$|(^|/)tsconfig[^/]*\.json$'
 # Source whose bugs can leak another tenant's data or widen access: the isolation and RBAC suites run too.
 SENSITIVE='^(apps/api/src/|apps/zalo-gateway/src/|packages/shared/src/)'
 
 MODE=fast
 # Here-strings, not pipes: with pipefail, grep -q closing early would SIGPIPE the writer and invert the test.
+# FULL_PATHS first: a web workspace's package.json/tsconfig or a parsed doc must not fall into web-only/docs.
 if [ -n "${COOK_CI_FULL:-}" ] || [ "${COOK_CI_TIER:-fast}" = full ] || [ -z "$CHANGED" ]; then
+  MODE=full
+elif grep -qE "$FULL_PATHS" <<< "$CHANGED"; then
   MODE=full
 elif ! grep -qvE '^docs/|\.md$' <<< "$CHANGED"; then
   MODE=docs
 elif ! grep -qvE '^(apps/web/|docs/)|\.md$' <<< "$CHANGED"; then
   MODE=web-only
-elif grep -qE "$FULL_PATHS" <<< "$CHANGED"; then
+fi
+# A full run of this very head already went red: a later fast or web-only request runs full again, so a cheaper
+# green never replaces (and hides) a known red full result. COOK_CI_FORCE=1 does not lift this.
+if [ "$MODE" != full ] && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("ok") is False and d.get("mode")=="full" else 1)' "$OUT/$SHA.json" 2>/dev/null; then
   MODE=full
 fi
 
@@ -91,30 +100,58 @@ fi
 # whole AppModule, so Vitest's module graph (--changed) reaches almost every test file from any module change
 # (302 of 353 files for #598). Read from the commit itself (git, before any clone), so COOK_CI_PLAN shows it.
 # Cross-module breakage that this misses fails the typecheck in lint, or the full suite at the task gate.
-#   changed *.test.ts(x)                      -> that file
-#   apps/api/src/modules/<m>/, platform/<p>/  -> apps/api/test/<m>/ or <p>/ when that directory exists
-#   apps/api/test/support/<x>.ts              -> every API test that imports it
-#   apps/web/, apps/zalo-gateway/, packages/shared/ (non-test file) -> that workspace's own tests
-#   SENSITIVE source                          -> plus the tenant isolation and RBAC suites
+#   changed *.test.ts(x)                       -> that file
+#   apps/api/src/modules/<m>/, platform/<p>/   -> apps/api/test/<m>/ when that directory exists, else the
+#                                                 top-level apps/api/test/<m>*.test.ts files (push-*, config, ...)
+#   apps/api/test/support/<x>.ts               -> every API test that imports it, through other support files too
+#   another non-test file under apps/api/test/ -> its directory
+#   apps/web/, apps/zalo-gateway/, packages/<p>/ (non-test file) -> that workspace's own tests
+#   any source under apps/*/src or packages/*/src -> the root boundary tests (test/*.test.ts: send path, db,
+#                                                 logging; static scans, seconds)
+#   SENSITIVE source                           -> plus the tenant isolation and RBAC suites
+# Code changed but nothing selected (apps/api/src/main.ts, ...): the PR runs full.
 fast_tests() {
-  local f d out=" "
+  local f d n out=" " queue="" seen=" "
   add() { [ -n "$1" ] && case "$out" in *" $1 "*) ;; *) out="$out$1 " ;; esac; }
   has_dir() { [ -n "$(git ls-tree -d --name-only "$SHA" "$1" 2>/dev/null)" ]; }
+  map_api() { # $1 = module or platform directory name
+    if has_dir "apps/api/test/$1"; then add "apps/api/test/$1/"
+    elif git ls-tree --name-only "$SHA" apps/api/test/ | grep -qE "^apps/api/test/$1[^/]*\.test\.ts$"; then add "apps/api/test/$1"
+    fi
+  }
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     case "$f" in
-      *.test.ts|*.test.tsx) git cat-file -e "$SHA:$f" 2>/dev/null && add "$f" ;;
+      *.test.ts|*.test.tsx) git cat-file -e "$SHA:$f" 2>/dev/null && add "$f"; continue ;;
     esac
     case "$f" in
-      apps/api/src/modules/*/*|apps/api/src/platform/*/*)
-        d=${f#apps/api/src/*/}; d=apps/api/test/${d%%/*}; has_dir "$d" && add "$d/" ;;
-      apps/api/test/support/*.ts)
-        for d in $(git grep -l -e "support/$(basename "$f" .ts)\.js'" -e "support/$(basename "$f" .ts)'" "$SHA" -- 'apps/api/test/*.test.ts' 2>/dev/null); do add "${d#"$SHA":}"; done ;;
-      apps/web/*) [[ "$f" == *.test.ts* ]] || add apps/web/ ;;
-      apps/zalo-gateway/*) [[ "$f" == *.test.ts* ]] || add apps/zalo-gateway/ ;;
-      packages/shared/*) [[ "$f" == *.test.ts* ]] || add packages/shared/ ;;
+      apps/api/src/modules/*/*|apps/api/src/platform/*/*) d=${f#apps/api/src/*/}; map_api "${d%%/*}" ;;
+      apps/api/test/support/*.ts) queue="$queue $(basename "$f" .ts)" ;;
+      apps/api/test/*/*.ts) add "$(dirname "$f")/" ;;
+      apps/web/*|apps/zalo-gateway/*) d=${f#apps/}; add "apps/${d%%/*}/" ;;
+      packages/*/*) d=${f#packages/}; add "packages/${d%%/*}/" ;;
     esac
   done <<< "$CHANGED"
+  # Support helpers import each other as './x.js' and tests import them as '../support/x.js': follow both.
+  while [ -n "${queue// /}" ]; do
+    # shellcheck disable=SC2086  # queue is a space-separated list of helper names
+    set -- $queue; n=$1; shift; queue="$*"
+    case "$seen" in *" $n "*) continue ;; esac
+    seen="$seen$n "
+    for d in $(git grep -lE "(support/|\./)$n\.js'" "$SHA" -- 'apps/api/test/*.ts' 2>/dev/null); do
+      d=${d#"$SHA":}
+      case "$d" in
+        *.test.ts) add "$d" ;;
+        apps/api/test/support/*) queue="$queue $(basename "$d" .ts)" ;;
+        *) add "$(dirname "$d")/" ;;
+      esac
+    done
+  done
+  # Nothing specific to the change (apps/api/src/main.ts, platform/http, ...): print nothing, the PR runs full.
+  [ -n "${out// /}" ] || return 0
+  if grep -qE '^(apps|packages)/[^/]+/src/' <<< "$CHANGED"; then
+    for f in $(git ls-tree --name-only "$SHA" test/ 2>/dev/null | grep -E '\.test\.ts$'); do add "$f"; done
+  fi
   if grep -qE "$SENSITIVE" <<< "$CHANGED"; then add apps/api/test/isolation/; add apps/api/test/rbac/; fi
   # Drop files already covered by a selected directory (Vitest filters are path substrings).
   local keep=" " p q covered
@@ -126,7 +163,10 @@ fast_tests() {
   keep=${keep# }; printf '%s' "${keep% }"
 }
 FAST_TESTS=""
-[ "$MODE" = fast ] && FAST_TESTS=$(fast_tests)
+if [ "$MODE" = fast ]; then
+  FAST_TESTS=$(fast_tests)
+  [ -n "$FAST_TESTS" ] || MODE=full
+fi
 
 case "$MODE" in
   docs) STEPS="" ;;
@@ -147,14 +187,15 @@ reuse() {
   ok_file "$OUT/$SHA.json" "$MODE" >/dev/null && { echo "OK local CI $SHORT (already green)"; return 0; }
   local tree s f m
   tree=$(git rev-parse --verify -q "$SHA^{tree}") || return 1
-  for f in $(ls -t "$OUT"/*.json 2>/dev/null | head -300); do
+  # while-read, not for-in-$(ls): the main checkout path has a space ("/Volumes/World War/...").
+  while IFS= read -r f; do
     s=$(basename "$f" .json)
     [ "$s" != "$SHA" ] || continue
     [ "$(git rev-parse --verify -q "$s^{tree}" 2>/dev/null)" = "$tree" ] || continue
     m=$(ok_file "$f" "$MODE") || continue
     printf '{"sha":"%s","ok":true,"mode":"%s","reused_from":"%s","at":"%s"}\n' "$SHA" "$m" "$s" "$(date -u +%FT%TZ)" > "$OUT/$SHA.json"
     echo "OK local CI $SHORT (reused: same content passed at ${s:0:7}, $m)"; return 0
-  done
+  done < <(ls -t "$OUT"/*.json 2>/dev/null | head -300)
   return 1
 }
 reuse && exit 0
@@ -187,8 +228,11 @@ acquire_lock
 # held the lock may have just made this commit green.
 if reuse; then release_lock; exit 0; fi
 
-PROJECT=spa-localci
+# One project per main checkout (the lock is per checkout): two clones of the repository on one Docker daemon never
+# share containers or volumes. COOK_CI_NOLOCK=1 runs get a project and clone of their own commit, as before.
+PROJECT=spa-localci-$(python3 -c 'import hashlib,sys;print(hashlib.sha1(sys.argv[1].encode()).hexdigest()[:6])' "$ROOT")
 WT="$OUT/wt"
+if [ -n "${COOK_CI_NOLOCK:-}" ]; then PROJECT="$PROJECT-$SHORT"; WT="$OUT/wt-$SHORT"; fi
 OVERRIDE="$OUT/compose.ci.yaml"
 # node_modules too: the workspaces' nested node_modules (apps/web/node_modules, ...) live in the clone, which is
 # recreated, while the volume's install stamp would claim a complete install (seen: openapi-typescript missing).
@@ -210,7 +254,7 @@ remove_clone() {
   for i in 1 2 3 4 5 6; do
     rm -rf "$WT" 2>/dev/null
     [ -e "$WT" ] || return 0
-    docker run --rm -v "$OUT":/out alpine:3 sh -c 'find /out/wt -depth -mindepth 1 -delete; rmdir /out/wt' >/dev/null 2>&1
+    docker run --rm -v "$OUT":/out -e "W=/out/$(basename "$WT")" alpine:3 sh -c 'find "$W" -depth -mindepth 1 -delete; rmdir "$W"' >/dev/null 2>&1
     [ -e "$WT" ] || return 0
     sleep 5
   done
@@ -227,14 +271,15 @@ ss=[socket.socket() for _ in range(5)]
 [s.bind(("127.0.0.1",0)) for s in ss]
 print(" ".join(str(s.getsockname()[1]) for s in ss))'; }
 read -r P1 P2 P3 P4 P5 < <(free_ports)
-# Outside the clone: gen-check fails on any untracked file the clone gains.
-cat > "$OVERRIDE" <<'YAML'
-# Written by scripts/cook-local-ci.sh for the throwaway CI database only: no durability needed, far less disk IO.
-services:
-  postgres:
-    command: [postgres, -c, app.environment=development, -c, fsync=off, -c, synchronous_commit=off, -c, full_page_writes=off]
-YAML
 cp .env.example .env
+# Outside the clone: gen-check fails on any untracked file the clone gains. The commit's own postgres command plus
+# the no-durability flags (a flag the PR adds to compose.yaml stays in force).
+pg_cmd=$(docker compose -p "$PROJECT" -f compose.yaml config --format json 2>/dev/null | python3 -c 'import json,sys
+c=json.load(sys.stdin)["services"]["postgres"].get("command") or ["postgres"]
+c=c if isinstance(c,list) else c.split()
+print(json.dumps(c+["-c","fsync=off","-c","synchronous_commit=off","-c","full_page_writes=off"]))') \
+  || { echo "FAIL: cannot read the postgres command from compose.yaml"; exit 2; }
+printf '# Written by scripts/cook-local-ci.sh for the throwaway CI database only: no durability needed, far less disk IO.\nservices:\n  postgres:\n    command: %s\n' "$pg_cmd" > "$OVERRIDE"
 sed -i.bak -e "s/^POSTGRES_HOST_PORT=.*/POSTGRES_HOST_PORT=$P1/" -e "s/^REDIS_HOST_PORT=.*/REDIS_HOST_PORT=$P2/" \
   -e "s/^S3_HOST_PORT=.*/S3_HOST_PORT=$P3/" -e "s/^HTTP_HOST_PORT=.*/HTTP_HOST_PORT=$P4/" \
   -e "s/^ZALO_HOST_PORT=.*/ZALO_HOST_PORT=$P5/" -e '/^COMPOSE_FILE=/d' -e '/^COMPOSE_PROJECT_NAME=/d' .env && rm -f .env.bak
@@ -258,10 +303,8 @@ heavy() {
     sleep 30; waited=$((waited + 30))
   done
 }
-# Fast tier tests: the test files whose module graph reaches a changed file, then the isolation and RBAC suites
-# when tenant-sensitive source changed. make test-db first: the same migrated test database as make test.
+# Fast tier tests: the selection of fast_tests above, on the same migrated test database as make test.
 test_fast() {
-  [ -n "$FAST_TESTS" ] || { echo "no test selected for the changed files: nothing to run"; return 0; }
   make test-db || return 1
   echo "vitest run $FAST_TESTS"
   # shellcheck disable=SC2086  # one path filter per word on purpose

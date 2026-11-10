@@ -60,12 +60,16 @@ main=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}') 
 # decision 10/11/2026), and web-only/docs runs skip the backend. A result without a mode predates the tiers and
 # is full when it lists a test step.
 need_full=$([ "$MODE" = auto ] && [ "$ALLOW" = R3 ] && echo 1)
-ci_green() { # <sha>: a local CI result file for this exact commit with ok=true (and full mode for --auto R3)
+# <sha> [tree]: a local CI result file for this commit with ok=true (full mode for --auto R3). With "tree" (the
+# result of ANOTHER commit with the same tree): only fast or full, since a docs/web-only verdict was decided from
+# that commit's own diff against an older dev, which may not match this head's diff.
+ci_green() {
   local f="$main/.cook/local-ci/$1.json"
   [ -f "$f" ] && python3 -c 'import json,sys
 d=json.load(open(sys.argv[1])); m=d.get("mode")
 if m not in ("full","fast","web-only","docs"): m="full" if "test" in (d.get("steps") or {}) else "docs"
-sys.exit(0 if d.get("ok") is True and (not sys.argv[2] or m=="full") else 1)' "$f" "$need_full"
+ok = d.get("ok") is True and (not sys.argv[2] or m=="full") and (not sys.argv[3] or m in ("full","fast"))
+sys.exit(0 if ok else 1)' "$f" "$need_full" "${2:-}"
 }
 # Task gate red (scripts/cook2-helpers/task-gate.sh): dev is frozen until a green full run contains the failing
 # commit. Only the owner (--owner) merges the fix, with COOK_CI_FIX_FREEZE=1; --auto never bypasses it.
@@ -85,7 +89,7 @@ else
     for f in $(ls -t "$main"/.cook/local-ci/*.json 2>/dev/null | head -200); do
       s=$(basename "$f" .json)
       [ "$s" != "$head" ] || continue
-      [ "$(git rev-parse --verify -q "$s^{tree}" 2>/dev/null)" = "$tree" ] && ci_green "$s" && { covered=$s; break; }
+      [ "$(git rev-parse --verify -q "$s^{tree}" 2>/dev/null)" = "$tree" ] && ci_green "$s" tree && { covered=$s; break; }
     done
   fi
   if [ -z "$covered" ]; then
