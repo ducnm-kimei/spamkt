@@ -252,6 +252,13 @@ export const AUDIT_ACTIONS = Object.freeze({
   }),
   'customer.tag_added': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
   'customer.tag_removed': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
+  // S3-11b: ids and codes only, never the phone.
+  'customer.identity_changed': define('customer', BY_USER, REQUIRED, {
+    action: z.enum(['added', 'changed', 'removed']),
+    kind: z.enum(['phone']),
+    identityId: uuid,
+    previousIdentityId: uuid.optional(),
+  }),
   // S3-10d: field names and fixed codes only, never a name, address, birth date or custom value.
   // `fields`: the columns that changed, in a fixed order; tier/stage only when they changed.
   'customer.created': define('customer', BY_USER, REQUIRED, {
@@ -411,8 +418,24 @@ function contradicts(d: {
   action: string;
   actor: { kind: string };
   objectId?: string;
-  after?: { reason?: unknown; identifierKind?: unknown };
+  after?: {
+    reason?: unknown;
+    identifierKind?: unknown;
+    action?: unknown;
+    kind?: unknown;
+    identityId?: unknown;
+    previousIdentityId?: unknown;
+  };
 }): boolean {
+  if (d.action === 'customer.identity_changed') {
+    const a = d.after;
+    return (
+      a?.action === undefined ||
+      a.kind === undefined ||
+      a.identityId === undefined ||
+      (a.action === 'changed') !== (a.previousIdentityId !== undefined)
+    );
+  }
   // A revoke without its location (null = chain-wide) could not be told apart from another one.
   if (d.action === 'user_role.assigned' || d.action === 'user_role.revoked')
     return d.after === undefined || !Object.hasOwn(d.after, 'branchId');

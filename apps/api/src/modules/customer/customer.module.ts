@@ -4,6 +4,7 @@ import { AuditModule } from '../audit/audit.module.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { CustomerController } from './customer.controller.js';
 import { CustomerService } from './customer.service.js';
+import { CustomerIdentityService } from './customer-identity.service.js';
 import { CustomerWriteService } from './customer-write.service.js';
 import { DefinitionsController } from './definitions.controller.js';
 import { DefinitionsService } from './definitions.service.js';
@@ -12,6 +13,6 @@ import { DefinitionsService } from './definitions.service.js';
   imports: [AuditModule, RbacModule, CryptoModule],
   controllers: [CustomerController, DefinitionsController],
   // CustomerWriteService (S3-10d) injects AuditWriter and CryptoService.
-  providers: [CustomerService, CustomerWriteService, DefinitionsService],
+  providers: [CustomerService, CustomerWriteService, CustomerIdentityService, DefinitionsService],
 })
 export class CustomerModule {}

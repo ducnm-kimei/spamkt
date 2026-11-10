@@ -147,6 +147,8 @@ export const CUSTOMER_ERROR_CODES = {
   VERSION_CONFLICT: 'VERSION_CONFLICT',
   /** 409 create: the phone already belongs to a customer of this spa (no id returned). */
   PHONE_EXISTS: 'PHONE_EXISTS',
+  /** 409: a customer already has five phone identities. */
+  PHONE_LIMIT_REACHED: 'PHONE_LIMIT_REACHED',
   /** 400 edit: a custom field value does not match its definition (never echoed). */
   CUSTOM_FIELD_INVALID: 'CUSTOM_FIELD_INVALID',
 } as const satisfies Record<string, ErrorCode>;
@@ -209,3 +211,8 @@ export const createCustomerBodySchema = z.strictObject({
   address: address.optional(),
 });
 export type CreateCustomerBody = z.infer<typeof createCustomerBodySchema>;
+
+/** S3-11b: staff may edit phone identities only; Zalo identities remain account-scoped. */
+export const CUSTOMER_PHONE_MAX = 5;
+export const customerPhoneBodySchema = z.strictObject({ phone: z.string().trim().min(1).max(32) });
+export type CustomerPhoneBody = z.infer<typeof customerPhoneBodySchema>;
