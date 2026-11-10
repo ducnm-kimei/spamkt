@@ -11,7 +11,11 @@ import { foundInScope, scopedNotFound, scopePredicate } from '../rbac/scope-sql.
 import * as scope from './customer-scope.js';
 
 export type CustomerSearch =
-  { kind: 'none' } | { kind: 'name'; q: string } | { kind: 'phone'; bidx: Buffer | null };
+  | { kind: 'none' }
+  | { kind: 'name'; q: string }
+  | { kind: 'phone'; bidx: Buffer | null }
+  // A phone search after its one-row lookup (listCustomers): the planner sees a constant id.
+  | { kind: 'id'; id: string };
 type Filters = Pick<CustomerListQuery, 'source' | 'tier' | 'stage' | 'tagId' | 'assigneeUserId'>;
 type Row = Omit<CustomerListItem, 'name' | 'tags' | 'saleAssignees' | 'createdAt'> & {
   fullName: string | null;
@@ -24,8 +28,13 @@ type TagRow = CustomerListItem['tags'][number] & { customerId: string };
 type SaleRow = CustomerListItem['saleAssignees'][number] & { customerId: string };
 function searchWhere(search: CustomerSearch) {
   if (search.kind === 'none') return undefined;
-  // The phone search is a JOIN in buildCustomerListQuery (it drives from the unique phone key).
-  if (search.kind === 'phone') return search.bidx === null ? sql`false` : undefined;
+  if (search.kind === 'id') return sql`${customers.id} = ${search.id}::uuid`;
+  if (search.kind === 'phone')
+    return search.bidx === null
+      ? sql`false`
+      : sql`EXISTS (
+    SELECT 1 FROM customer_identities i WHERE i.tenant_id = ${customers.tenantId}
+      AND i.customer_id = ${customers.id} AND i.kind = 'phone' AND i.value_bidx = ${search.bidx})`;
   const folded = sql`customer_name_fold(${search.q})`;
   const escaped = sql`replace(replace(replace(${folded}, chr(92), chr(92) || chr(92)), '%', chr(92) || '%'), '_', chr(92) || '_')`;
   return sql`((${customers.nameFold} ~>=~ ${folded} AND ${customers.nameFold} ~<~ (${folded} || chr(1114111)))
@@ -62,13 +71,6 @@ export function buildCustomerListQuery(
       ? undefined
       : sql`(customers.created_at, customers.id) < (${after.at}::timestamptz, ${after.id}::uuid)`,
   );
-  // At most one row (unique key on tenant + blind index): the planner starts from the phone key
-  // and reads the customer by primary key. An EXISTS filter walks customers by recency instead.
-  const phoneJoin =
-    search.kind === 'phone' && search.bidx !== null
-      ? sql`JOIN customer_identities pi ON pi.tenant_id = customers.tenant_id
-        AND pi.customer_id = customers.id AND pi.kind = 'phone' AND pi.value_bidx = ${search.bidx}`
-      : sql``;
   return sql`SELECT customers.id, customers.full_name AS "fullName", customers.display_name AS "displayName",
       json_build_object('id', b.id, 'name', b.name) AS "primaryBranch",
       customers.source, customers.tier, customers.stage, customers.created_at AS "createdAt",
@@ -77,12 +79,28 @@ export function buildCustomerListQuery(
         AND i.customer_id = customers.id AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1) AS phone,
       to_char(customers.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
     FROM customers JOIN branches b ON b.tenant_id = customers.tenant_id AND b.id = customers.primary_branch_id
-    ${phoneJoin}
     WHERE ${where} ORDER BY customers.created_at DESC, customers.id DESC LIMIT ${limit + 1}`;
 }
+/** The customer behind a full-phone blind index (unique per tenant), or undefined. Looked up on its
+ * own: as an EXISTS inside the page query the planner may walk customers by recency and probe
+ * identities per row, which timed out on 100k customers without statistics (S3-10 task gate). */
+async function customerIdByPhone(tx: Tx, bidx: Buffer): Promise<string | undefined> {
+  const { rows } = await tx.execute<{ id: string }>(sql`SELECT customer_id AS id
+    FROM customer_identities WHERE tenant_id = current_setting('app.tenant_id')::uuid
+      AND kind = 'phone' AND value_bidx = ${bidx}`);
+  return rows[0]?.id;
+}
 export async function listCustomers(...args: Parameters<typeof buildCustomerListQuery>) {
-  const [tx, , , , , limit] = args;
-  const { rows: page } = await tx.execute<Row>(buildCustomerListQuery(...args));
+  const [tx, access, filters, search, after, limit] = args;
+  let resolved = search;
+  if (search.kind === 'phone' && search.bidx !== null) {
+    const id = await customerIdByPhone(tx, search.bidx);
+    if (id === undefined) return { rows: [], nextCursor: null };
+    resolved = { kind: 'id', id };
+  }
+  const { rows: page } = await tx.execute<Row>(
+    buildCustomerListQuery(tx, access, filters, resolved, after, limit),
+  );
   const head = page.slice(0, limit);
   const last = head.at(-1);
   const nextCursor =
