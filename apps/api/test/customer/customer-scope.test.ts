@@ -3,7 +3,9 @@ import { and, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
+import { CUSTOMER_PHONE_RESOURCE } from '../../src/modules/chat/inbox.repository.js';
 import {
+  CUSTOMER_RESOURCE,
   customerAccessOf,
   customerScopeWhere,
   notMerged,
@@ -132,5 +134,8 @@ describe('customer scope', () => {
           .where(customerScopeWhere(access(scope({ all: true })))),
       ),
     ).toEqual([]);
+  });
+  it('the inbox full-phone flag uses this very customer scope (S3-10b)', () => {
+    expect(CUSTOMER_PHONE_RESOURCE).toBe(CUSTOMER_RESOURCE);
   });
 });

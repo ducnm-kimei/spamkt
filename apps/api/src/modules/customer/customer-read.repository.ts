@@ -1,9 +1,13 @@
 // S3-10a: explicit scoped reads inside the caller's withTenant; three queries per nonempty page.
+import * as shared from '@spamkt/shared';
 import { CUSTOMER_PAGE_MAX, type CustomerListItem, type CustomerListQuery } from '@spamkt/shared';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, type SQL, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { customers } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
+import { type ConversationAccess, conversationScopeWhere } from '../chat/conversation-scope.js';
 import { encodeInboxCursor, type InboxCursor } from '../chat/inbox-cursor.js';
+import { foundInScope, scopedNotFound, scopePredicate } from '../rbac/scope-sql.js';
 import * as scope from './customer-scope.js';
 
 export type CustomerSearch =
@@ -101,4 +105,122 @@ export async function listCustomers(...args: Parameters<typeof buildCustomerList
     })),
     nextCursor,
   };
+}
+
+// S3-10b: one profile, raw (the service masks). Every query runs under RLS in the caller's tx.
+type Detail = shared.CustomerDetail;
+type Raw<K extends keyof Detail> = Omit<Detail, K | 'customFields' | 'createdAt' | 'updatedAt'> & {
+  customFields: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+};
+export type IdentityRow = {
+  kind: 'zalo' | 'phone';
+  id: string;
+  channelAccountId: string | null;
+  channelAccountName: string | null;
+  zaloName: string | null;
+  value: string | null;
+};
+type Main = Raw<'mergedFromId' | 'assignees' | 'tags' | 'identities' | 'conversations'> & {
+  phoneFull: boolean;
+};
+const list = async <T extends Record<string, unknown>>(tx: Tx, query: SQL) =>
+  (await tx.execute<T>(query)).rows;
+
+/** The profile of `id`, or of the customer it was merged into (one step), in customer.view;
+ * 404 for a malformed id, another tenant's, out of scope or still merged. `edit`: the
+ * customer.edit display flag; `chat` undefined (no chat.view/queue): no conversations. */
+export async function findCustomerDetail(
+  tx: Tx,
+  access: scope.CustomerAccess,
+  id: string,
+  edit: shared.Scope | undefined,
+  chat: ConversationAccess | undefined,
+) {
+  if (!z.uuid().safeParse(id).success) throw scopedNotFound();
+  // Routing only, never returned: a merged id outside the scope is the same 404.
+  const hop = foundInScope(
+    await list<{ id: string; into: string | null }>(
+      tx,
+      sql`SELECT id, merged_into_id AS "into" FROM customers WHERE id = ${id}`,
+    ),
+  );
+  const kept = hop.into ?? hop.id;
+  const canEdit = scopePredicate(scope.CUSTOMER_RESOURCE, { userId: access.userId, scope: edit });
+  const main = foundInScope(
+    await list<Main>(
+      tx,
+      sql`SELECT customers.id, customers.version, customers.full_name AS "fullName",
+      customers.display_name AS "displayName", (SELECT i.value FROM customer_identities i
+        WHERE i.tenant_id = customers.tenant_id AND i.customer_id = customers.id AND i.kind = 'phone'
+        ORDER BY i.created_at, i.id LIMIT 1) AS phone,
+      to_char(customers.birth_date, 'YYYY-MM-DD') AS "birthDate", customers.gender,
+      customers.address, customers.source, customers.tier, customers.stage,
+      customers.custom_fields AS "customFields", customers.created_at AS "createdAt",
+      customers.updated_at AS "updatedAt", json_build_object('id', b.id, 'name', b.name) AS "primaryBranch",
+      ${scope.phoneFullOf(access)} AS "phoneFull", ${canEdit} AS "canEdit",
+      ${scope.phoneFullOf(access)} AS "canRevealPhone"
+    FROM customers JOIN branches b ON b.tenant_id = customers.tenant_id AND b.id = customers.primary_branch_id
+    WHERE customers.id = ${kept} AND ${scope.notMerged} AND ${scope.customerScopeWhere(access)}`,
+    ),
+  );
+  const assignees = await list<Detail['assignees'][number]>(
+    tx,
+    sql`
+    SELECT u.id AS "userId", u.full_name AS name, a.kind FROM customer_assignees a
+      JOIN users u ON u.tenant_id = a.tenant_id AND u.id = a.user_id
+      WHERE a.customer_id = ${kept} ORDER BY a.created_at, a.user_id LIMIT 50`,
+  );
+  const tags = await list<Detail['tags'][number]>(
+    tx,
+    sql`
+    SELECT d.id, d.name, d.color, d.archived_at IS NOT NULL AS archived FROM customer_tags t
+      JOIN customer_tag_defs d ON d.tenant_id = t.tenant_id AND d.id = t.tag_id
+      WHERE t.customer_id = ${kept} ORDER BY d.name, d.id LIMIT 100`,
+  );
+  // Never a Zalo identity's value (the uid) nor a blind index.
+  const identities = await list<IdentityRow>(
+    tx,
+    sql`
+    SELECT CASE i.kind WHEN 'zalo_uid' THEN 'zalo' ELSE 'phone' END AS kind, i.id,
+      i.channel_account_id AS "channelAccountId", ca.display_name AS "channelAccountName",
+      i.display_name AS "zaloName", CASE WHEN i.kind = 'phone' THEN i.value END AS value
+    FROM customer_identities i
+      LEFT JOIN channel_accounts ca ON ca.tenant_id = i.tenant_id AND ca.id = i.channel_account_id
+    WHERE i.customer_id = ${kept} ORDER BY i.created_at, i.id LIMIT 50`,
+  );
+  const conversations =
+    chat === undefined
+      ? []
+      : await list<Detail['conversations'][number]>(
+          tx,
+          sql`
+    SELECT conversations.id, conversations.branch_id AS "branchId", conversations.status,
+      conversations.channel_account_id AS "channelAccountId", conversations.last_message_at AS "lastMessageAt"
+    FROM conversations WHERE conversations.customer_id = ${kept}
+      AND conversations.thread_type = 'user' AND ${conversationScopeWhere(chat)}
+    ORDER BY conversations.last_message_at DESC, conversations.id DESC LIMIT 50`,
+        );
+  const mergedFromId = kept === hop.id ? null : hop.id;
+  return { ...main, mergedFromId, assignees, tags, identities, conversations };
+}
+
+/** Phone identities of `id` within customer.view AND customer.phone.full; merged or outside: 404. */
+export async function findPhonesForReveal(tx: Tx, access: scope.CustomerAccess, id: string) {
+  if (!z.uuid().safeParse(id).success) throw scopedNotFound();
+  const found = foundInScope(
+    await list<{ id: string }>(
+      tx,
+      sql`SELECT customers.id FROM customers
+    WHERE customers.id = ${id} AND ${scope.notMerged} AND ${scope.customerScopeWhere(access)}
+      AND ${scope.phoneFullOf(access)}`,
+    ),
+  );
+  return list<{ identityId: string; value: string }>(
+    tx,
+    sql`
+    SELECT i.id AS "identityId", i.value FROM customer_identities i
+    WHERE i.customer_id = ${found.id} AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 20`,
+  );
 }
