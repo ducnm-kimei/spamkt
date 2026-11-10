@@ -118,7 +118,7 @@ describe('GET /customers/:id', () => {
     expect(body.phone).toBe('09xx xxx 678');
   });
 
-  it('masks phone-like text without customer.phone.full; flags are display-only', async () => {
+  it('masks phone-like text even with customer.phone.full; flags are display-only', async () => {
     const sale = await profile('saleB', w.k.kSale);
     expect(sale.displayName).toBe('09xx xxx 321');
     expect(sale.address).toBe('Gọi 09xx xxx 321');
@@ -127,9 +127,9 @@ describe('GET /customers/:id', () => {
     expect(sale.canRevealPhone).toBe(false);
     expect(sale.canEdit).toBe(true);
     const own = await profile('owner', w.k.kSale);
-    expect(own.displayName).toBe('0987654321');
-    expect(own.address).toBe('Gọi 0987654321');
-    expect(own.customFields.note).toBe('0987654321');
+    expect(own.displayName).toBe('09xx xxx 321');
+    expect(own.address).toBe('Gọi 09xx xxx 321');
+    expect(own.customFields.note).toBe('09xx xxx 321');
     expect(own.phone).toBe('09xx xxx 321');
     expect(own.canRevealPhone).toBe(true);
     expect((await profile('mgrB', w.k.kB)).canRevealPhone).toBe(true);

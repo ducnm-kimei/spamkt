@@ -103,8 +103,10 @@ export class CustomerService {
       };
       return findCustomerDetail(tx, access, id, scopeIn(effective, 'customer.edit'), chat);
     });
+    // Profile text is always masked: full numbers come only from the audited reveal route.
     const { phoneFull, phone, mergedFromId, customFields, ...rest } = row;
-    const text = (value: string | null) => nameOf(value, phoneFull);
+    void phoneFull; // consumed only by the reveal route
+    const text = (value: string | null) => nameOf(value, false);
     const at = (value: string) => new Date(value).toISOString();
     return shared.customerDetailSchema.parse({
       ...rest,
