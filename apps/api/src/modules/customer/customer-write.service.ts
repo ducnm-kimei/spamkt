@@ -153,9 +153,10 @@ export class CustomerWriteService {
         });
       }
       const actorRef = { kind: 'user', id: actor.userId } as const;
-      // Only `assigned` covers the branch (a Sale): the creator becomes the sale, or could not
-      // see the customer just created.
-      if (!edit.all && !edit.branchIds.includes(branchId)) {
+      // When the view scope does not cover the branch (a Sale with `assigned`, or edit wider than
+      // view): the creator becomes the sale, or could not read back the customer just created.
+      const view = scopeIn(effective, 'customer.view');
+      if (!view?.all && !view?.branchIds.includes(branchId)) {
         await insertSelfSaleAssignee(tx, customerId, actor.userId);
         await this.audit.record(tx, {
           action: 'customer.assignee_added',
