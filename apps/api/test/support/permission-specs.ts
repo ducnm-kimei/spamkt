@@ -164,6 +164,23 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     }),
     foreignBody: ({ foreign }) => ({ fullName: 'Khach Thu', primaryBranchId: foreign.q1 }),
   },
+  'POST /customers/:id/phones': {
+    kind: 'customer',
+    body: () => ({ phone: `091${randomInt(1000000, 10000000)}` }),
+  },
+  'PUT /customers/:id/phones/:identityId': {
+    kind: 'customer',
+    body: () => ({ phone: `091${randomInt(1000000, 10000000)}` }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; four cases with real identities: test/customer/customer-phones-http.test.ts',
+  },
+  'DELETE /customers/:id/phones/:identityId': {
+    kind: 'customer',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; four cases with real identities: test/customer/customer-phones-http.test.ts',
+  },
   'PATCH /customers/:id': { kind: 'customer', body: () => ({ version: 1, tier: 'vip' }) },
   // S3-10c: tag catalogue and custom field definitions (read customer.view, write
   // tenant.settings), tag assignment (customer.edit in scope).

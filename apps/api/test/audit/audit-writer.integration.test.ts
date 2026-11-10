@@ -442,7 +442,9 @@ describe('AuditWriter.record (S0-07b)', () => {
               ? { reason: 'self' }
               : action.startsWith('user_role.')
                 ? { branchId: null }
-                : undefined;
+                : action === 'customer.identity_changed'
+                  ? { action: 'added', kind: 'phone', identityId: realV7() }
+                  : undefined;
           const who = action === 'user.password_set' ? { kind: 'anonymous' } : actor;
           const entry = { action, actor: who, objectId: realV7(), after } as Parameters<
             typeof writer.record

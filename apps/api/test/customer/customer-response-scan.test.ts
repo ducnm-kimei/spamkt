@@ -22,7 +22,13 @@ import {
 } from './customer-profile-fixture.js';
 
 let w: ProfileWorld;
-const WRITES = ['POST /customers', 'PATCH /customers/:id'];
+const WRITES = [
+  'POST /customers',
+  'PATCH /customers/:id',
+  'POST /customers/:id/phones',
+  'PUT /customers/:id/phones/:identityId',
+  'DELETE /customers/:id/phones/:identityId',
+];
 const ALL_ROUTES = Object.entries(ROUTE_SPECS)
   .map(([route, spec]) => ({ verb: route.split(' ')[0]!, path: route.split(' ')[1]!, spec }))
   .filter((r) => r.path === '/customers' || r.path.startsWith('/customers/'));
@@ -113,4 +119,43 @@ describe('customer module response scan', () => {
       for (const form of [...forms, ...PHONE_FORMS]) expect(reply.text).not.toContain(form);
     }
   });
+});
+
+it('phone add, change and remove never expose a full phone to saleB', async () => {
+  const path = `/customers/${w.k.kSale}/phones`;
+  const first = `091${randomInt(1000000, 10000000)}`;
+  const second = `092${randomInt(1000000, 10000000)}`;
+  const added = await request(w, 'saleB', 'POST', path, { phone: first });
+  expect(added.status, added.text).toBe(201);
+  customerDetailSchema.parse(JSON.parse(added.text));
+  const identity = (
+    await withTenant(w.ta, (tx) =>
+      tx.execute<{ id: string }>(
+        sql`SELECT id FROM customer_identities WHERE customer_id = ${w.k.kSale} AND kind = 'phone' AND value = ${`+84${first.slice(1)}`}`,
+      ),
+    )
+  ).rows[0]!;
+  const changed = await request(w, 'saleB', 'PUT', `${path}/${identity.id}`, { phone: second });
+  expect(changed.status, changed.text).toBe(200);
+  customerDetailSchema.parse(JSON.parse(changed.text));
+  const next = (
+    await withTenant(w.ta, (tx) =>
+      tx.execute<{ id: string }>(
+        sql`SELECT id FROM customer_identities WHERE customer_id = ${w.k.kSale} AND kind = 'phone' AND value = ${`+84${second.slice(1)}`}`,
+      ),
+    )
+  ).rows[0]!;
+  const removed = await request(w, 'saleB', 'DELETE', `${path}/${next.id}`);
+  expect(removed.status, removed.text).toBe(204);
+  for (const reply of [added, changed, removed])
+    for (const form of [
+      ...PHONE_FORMS,
+      first,
+      second,
+      `+84${first.slice(1)}`,
+      `+84${second.slice(1)}`,
+      first.slice(1),
+      second.slice(1),
+    ])
+      expect(reply.text).not.toContain(form);
 });

@@ -1,12 +1,25 @@
 // S3-10a; US-CUS-01/04. The guard gates the route; the service reloads the data scope.
 // S3-10b; US-CUS-02/04: the profile, and the audited full phone reveal (POST: every call is a view).
 // S3-10d; US-CUS-02/03: profile edit (optimistic version) and manual creation, customer.edit.
-import { Controller, Get, Header, HttpCode, Inject, Param, Patch, Post, Req } from '@nestjs/common';
+import {
+  Controller,
+  Delete,
+  Get,
+  Header,
+  HttpCode,
+  Inject,
+  Param,
+  Patch,
+  Post,
+  Put,
+  Req,
+} from '@nestjs/common';
 import {
   ApiBody,
   ApiCreatedResponse,
   ApiExtraModels,
   ApiOkResponse,
+  ApiNoContentResponse,
   ApiOperation,
   ApiParam,
   ApiProperty,
@@ -25,6 +38,7 @@ import { actorOf, auditContextOf } from '../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../rbac/permission.guard.js';
 import { parseBranchFilter } from '../rbac/scope-sql.js';
 import { CustomerService } from './customer.service.js';
+import { CustomerIdentityService } from './customer-identity.service.js';
 import { CustomerWriteService } from './customer-write.service.js';
 
 class CustomerBranchDto {
@@ -202,7 +216,12 @@ export class CreateCustomerBodyDto implements shared.CreateCustomerBody {
   @ApiProperty({ ...ADDRESS, type: String, nullable: true, required: false })
   address?: string | null;
 }
+export class CustomerPhoneBodyDto implements shared.CustomerPhoneBody {
+  @ApiProperty({ minLength: 1, maxLength: 32, description: 'Trimmed and normalized to E.164.' })
+  phone!: string;
+}
 export const CUSTOMER_MODELS = {
+  CustomerPhoneBodyDto,
   CustomerBranchDto,
   CustomerTagRefDto,
   CustomerSaleAssigneeDto,
@@ -225,6 +244,9 @@ const NOT_FOUND = `Another tenant's, out of scope, or malformed (${shared.API_ER
 const query = (name: string, schema: SchemaObject) => ({ name, required: false, schema });
 const C = shared.CUSTOMER_ERROR_CODES;
 const BAD = `Invalid body (${shared.API_ERROR_CODES.BAD_REQUEST}).`;
+const PHONE_CONFLICT =
+  'PHONE_EXISTS: The phone already belongs to another customer of this spa. The attempt is recorded as a possible duplicate (GET /customers/duplicates lists pairs the caller can see both sides of); the body never names the other customer.';
+const IDENTITY_PARAM = { name: 'identityId', schema: { type: 'string', format: 'uuid' } } as const;
 const NO_EDIT = 'Missing customer.edit or customer.view (PERMISSION_DENIED).';
 @ApiTags('customers')
 @Controller('customers')
@@ -232,6 +254,7 @@ export class CustomerController {
   constructor(
     @Inject(CustomerService) private readonly customers: CustomerService,
     @Inject(CustomerWriteService) private readonly writes: CustomerWriteService,
+    @Inject(CustomerIdentityService) private readonly identities: CustomerIdentityService,
   ) {}
   @Get()
   @Header('Cache-Control', 'no-store')
@@ -353,5 +376,87 @@ export class CustomerController {
   async update(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerDetail> {
     scopeAccessOf(req, 'customer.edit');
     return guarded(this.writes.update(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post(':id/phones')
+  @HttpCode(201)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.edit')
+  @ApiOperation({
+    operationId: 'addCustomerPhone',
+    description:
+      'Adds a phone; always 201 on success, including an existing phone of this customer (no write or audit). ' +
+      PHONE_CONFLICT,
+  })
+  @ApiParam(ID_PARAM)
+  @ApiBody({ type: CustomerPhoneBodyDto })
+  @ApiCreatedResponse({ type: CustomerDetailDto })
+  @ApiProblemResponse(400, BAD)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_EDIT)
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(
+    409,
+    PHONE_CONFLICT + ' PHONE_LIMIT_REACHED: the customer already has five phones.',
+  )
+  async addPhone(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerDetail> {
+    scopeAccessOf(req, 'customer.edit');
+    return guarded(
+      this.identities.addPhone(actorOf(req), id, req.body as unknown, auditContextOf(req)),
+    );
+  }
+
+  @Put(':id/phones/:identityId')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.edit')
+  @ApiOperation({
+    operationId: 'changeCustomerPhone',
+    description: 'Replaces a phone identity; the same phone is a no-op. ' + PHONE_CONFLICT,
+  })
+  @ApiParam(ID_PARAM)
+  @ApiParam(IDENTITY_PARAM)
+  @ApiBody({ type: CustomerPhoneBodyDto })
+  @ApiOkResponse({ type: CustomerDetailDto })
+  @ApiProblemResponse(400, BAD)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_EDIT)
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(409, PHONE_CONFLICT)
+  async changePhone(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('identityId') identityId: string,
+  ): Promise<shared.CustomerDetail> {
+    scopeAccessOf(req, 'customer.edit');
+    return guarded(
+      this.identities.changePhone(
+        actorOf(req),
+        id,
+        identityId,
+        req.body as unknown,
+        auditContextOf(req),
+      ),
+    );
+  }
+
+  @Delete(':id/phones/:identityId')
+  @HttpCode(204)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.edit')
+  @ApiOperation({ operationId: 'removeCustomerPhone' })
+  @ApiParam(ID_PARAM)
+  @ApiParam(IDENTITY_PARAM)
+  @ApiNoContentResponse({ description: 'Phone removed.' })
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_EDIT)
+  @ApiProblemResponse(404, NOT_FOUND)
+  async removePhone(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('identityId') identityId: string,
+  ): Promise<void> {
+    scopeAccessOf(req, 'customer.edit');
+    return guarded(this.identities.removePhone(actorOf(req), id, identityId, auditContextOf(req)));
   }
 }

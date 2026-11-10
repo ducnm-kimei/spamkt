@@ -77,6 +77,7 @@ describe('audit action catalogue', () => {
       'customer.clinical_viewed',
       'customer.created',
       'customer.exported',
+      'customer.identity_changed',
       'customer.phone_viewed',
       'customer.tag_added',
       'customer.tag_removed',
@@ -377,7 +378,9 @@ describe('sanitizeAuditEntry', () => {
           ? { after: { reason: 'self' } }
           : action.startsWith('user_role.')
             ? { after: { branchId: null } } // the location key is required
-            : {};
+            : action === 'customer.identity_changed'
+              ? { after: { action: 'added', kind: 'phone', identityId: uuidv7() } }
+              : {};
       rejection({ action, actor, ...extra });
       expect(sanitizeAuditEntry({ action, actor, objectId: uuidv7(), ...extra }).action).toBe(
         action,
@@ -1045,5 +1048,33 @@ describe('customer created and updated audit actions (S3-10d)', () => {
   ])('%s rejects a system actor and a missing object id', (action, after) => {
     rejection({ action, actor: { kind: 'system' }, objectId: uuidv7(), after });
     rejection({ action, actor: user(), after });
+  });
+});
+
+describe('customer.identity_changed (S3-11b)', () => {
+  const entry = (after: unknown) => ({
+    action: 'customer.identity_changed',
+    actor: user(),
+    objectId: uuidv7(),
+    after,
+  });
+  it.each(['added', 'changed', 'removed'])('accepts %s ids and codes', (action) => {
+    const after = {
+      action,
+      kind: 'phone',
+      identityId: uuidv7(),
+      ...(action === 'changed' ? { previousIdentityId: uuidv7() } : {}),
+    };
+    expect(sanitizeAuditEntry(entry(after)).after).toEqual(after);
+  });
+  it.each([
+    { phone: SENTINELS.phone },
+    { value: SENTINELS.phone },
+    { kind: 'zalo_uid' },
+    { action: 'unknown' },
+    { action: 'added', previousIdentityId: uuidv7() },
+    { action: 'changed' },
+  ])('rejects forbidden or inconsistent fields %j', (extra) => {
+    rejection(entry({ action: 'added', kind: 'phone', identityId: uuidv7(), ...extra }));
   });
 });

@@ -624,6 +624,9 @@ describe('route access metadata', () => {
           'GET /customers/:id': 'permission:customer.view', // S3-10b
           'POST /customers/:id/phone/reveal': 'permission:customer.phone.full',
           'POST /customers': 'permission:customer.edit', // S3-10d
+          'POST /customers/:id/phones': 'permission:customer.edit',
+          'PUT /customers/:id/phones/:identityId': 'permission:customer.edit',
+          'DELETE /customers/:id/phones/:identityId': 'permission:customer.edit',
           'PATCH /customers/:id': 'permission:customer.edit',
           'GET /customer-tags': 'permission:customer.view', // S3-10c
           'POST /customer-tags': 'permission:tenant.settings',

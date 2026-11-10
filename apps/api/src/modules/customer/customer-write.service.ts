@@ -32,7 +32,7 @@ const withContext = (context?: AuditContext) => (context === undefined ? {} : { 
 const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** customer.edit and customer.view (403, in that order); returns the verified edit scope. */
-function editScopeOf(effective: shared.EffectivePermissions) {
+export function editScopeOf(effective: shared.EffectivePermissions) {
   const edit = scopeIn(effective, 'customer.edit');
   if (edit === undefined || shared.scopeOf(effective, 'customer.view') === undefined)
     throw new AppException(403, PERMISSION_DENIED);
@@ -147,7 +147,7 @@ export class CustomerWriteService {
         address: body.address,
       });
       if (e164 !== undefined) {
-        const bidx = await this.phoneIndex(tx, actor.tenantId, e164);
+        const bidx = await phoneBlindIndex(this.crypto, tx, actor.tenantId, e164);
         await repo.insertPhoneIdentity(tx, { customerId, e164, bidx }).catch((error: unknown) => {
           throw repo.isPhoneTaken(error) ? new AppException(409, CODES.PHONE_EXISTS) : error;
         });
@@ -177,16 +177,21 @@ export class CustomerWriteService {
     });
     return maskedDetail(row);
   }
+}
 
-  /** The tenant's phone blind index, its root created on first use (khuôn seed.ts). */
-  private async phoneIndex(tx: Tx, tenantId: string, e164: string): Promise<Buffer> {
-    const value = new Sensitive(e164);
-    let hex = await this.crypto.blindIndex(tx, tenantId, value, 'phone');
-    if (hex === null) {
-      await this.crypto.initialize(tx, tenantId);
-      hex = await this.crypto.blindIndex(tx, tenantId, value, 'phone');
-    }
-    if (hex === null) throw new AppException(500, shared.API_ERROR_CODES.INTERNAL_ERROR);
-    return Buffer.from(hex, 'hex');
+/** The tenant's phone blind index, its root created on first use (khuôn seed.ts). */
+export async function phoneBlindIndex(
+  crypto: CryptoService,
+  tx: Tx,
+  tenantId: string,
+  e164: string,
+): Promise<Buffer> {
+  const value = new Sensitive(e164);
+  let hex = await crypto.blindIndex(tx, tenantId, value, 'phone');
+  if (hex === null) {
+    await crypto.initialize(tx, tenantId);
+    hex = await crypto.blindIndex(tx, tenantId, value, 'phone');
   }
+  if (hex === null) throw new AppException(500, shared.API_ERROR_CODES.INTERNAL_ERROR);
+  return Buffer.from(hex, 'hex');
 }

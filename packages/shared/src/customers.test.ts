@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { CUSTOMER_SETTINGS_ERROR_CODES, customFieldValuesSchema } from './customer-settings.ts';
 import {
   CUSTOMER_ERROR_CODES,
+  CUSTOMER_PHONE_MAX,
+  customerPhoneBodySchema,
   createCustomerBodySchema,
   customerDetailSchema,
   customerListItemSchema,
@@ -148,6 +150,7 @@ describe('customer edit and create contracts (S3-10d)', () => {
     expect(CUSTOMER_ERROR_CODES).toEqual({
       VERSION_CONFLICT: 'VERSION_CONFLICT',
       PHONE_EXISTS: 'PHONE_EXISTS',
+      PHONE_LIMIT_REACHED: 'PHONE_LIMIT_REACHED',
       CUSTOM_FIELD_INVALID: 'CUSTOM_FIELD_INVALID',
     });
     expect(CUSTOMER_ERROR_CODES.VERSION_CONFLICT).toBe(
@@ -285,5 +288,25 @@ describe('customer edit and create contracts (S3-10d)', () => {
         createCustomerBodySchema.safeParse({ fullName: 'A', primaryBranchId: branch, ...extra })
           .success,
       ).toBe(false);
+  });
+});
+
+describe('customer phone input (S3-11b)', () => {
+  it('trims, requires a phone, and bounds the strict body', () => {
+    expect(CUSTOMER_PHONE_MAX).toBe(5);
+    expect(customerPhoneBodySchema.parse({ phone: ' 0912 345 678 ' })).toEqual({
+      phone: '0912 345 678',
+    });
+    for (const body of [
+      {},
+      { phone: '' },
+      { phone: ' ' },
+      { phone: '1'.repeat(33) },
+      { phone: '0912345678', kind: 'phone' },
+      { phone: '0912345678', zalo: 'uid' },
+    ])
+      expect(customerPhoneBodySchema.safeParse(body).success).toBe(false);
+    expect(customerPhoneBodySchema.safeParse({ phone: '1'.repeat(32) }).success).toBe(true);
+    expect(CUSTOMER_ERROR_CODES.PHONE_LIMIT_REACHED).toBe('PHONE_LIMIT_REACHED');
   });
 });
