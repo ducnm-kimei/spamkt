@@ -20,9 +20,11 @@ import * as repo from './customer-merge.repository.js';
 type Actor = { tenantId: string; userId: string };
 const CODES = shared.CUSTOMER_ERROR_CODES;
 const alreadyMerged = () => new AppException(409, CODES.CUSTOMER_MERGED);
-// A deadlock or serialization failure between overlapping merges, or the merge trigger refusing a
-// target merged meanwhile (23514): the other merge won. The database message is never answered.
-const RACED = new Set(['40P01', '40001', '23514']);
+// A deadlock or serialization failure between overlapping merges: the other merge won. Any other
+// error (a check violation included: both rows are locked and checked unmerged before the writes)
+// stays a real failure. The database message is never answered.
+const RACED = new Set(['40P01', '40001']);
+export const isMergeRace = (error: unknown) => RACED.has(sqlStateOf(error) ?? '');
 
 @Injectable()
 export class CustomerMergeService {
@@ -72,7 +74,7 @@ export class CustomerMergeService {
       });
       return detailIn(tx, effective, actor.userId, kept.id);
     }).catch((error: unknown) => {
-      throw RACED.has(sqlStateOf(error) ?? '') ? alreadyMerged() : error;
+      throw isMergeRace(error) ? alreadyMerged() : error;
     });
     return maskedDetail(row);
   }
