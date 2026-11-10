@@ -420,6 +420,11 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         UPDATE: ['deleted_at', 'updated_at'],
       },
     },
+    // S3-11a, migration 0050: append-only, server-stamped created_at; only the blind index.
+    'public.customer_phone_claims': {
+      table: ['SELECT'],
+      columns: { INSERT: ['created_by', 'customer_id', 'tenant_id', 'value_bidx'] },
+    },
 
     // S3-02b, migration 0043.
     'public.internal_notes': {
@@ -644,7 +649,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // internal_notes, internal_note_mentions, quick_replies, notifications, customer_merges,
   // customer_tag_defs, customer_tags, customer_field_defs, customer_notes, consents,
   // customer_clinical_notes, customer_clinical_profiles, customer_clinical_photos,
-  // push_subscriptions, user_notification_settings (erd.md §2).
+  // push_subscriptions, user_notification_settings, customer_phone_claims (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT

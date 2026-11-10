@@ -351,6 +351,13 @@
       "when": 1793940000000,
       "tag": "0049_s3_chat_recalled_view",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1793950000000,
+      "tag": "0050_s3_customer_phone_claims",
+      "breakpoints": true
     }
   ]
 }

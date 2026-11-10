@@ -2019,6 +2019,41 @@ export const customerNotes = pgTable(
   ],
 ).enableRLS();
 
+// S3-11a, migration 0050 (erd.md decision 33): staff entered on customer_id a phone whose blind
+// index value_bidx belongs to another customer; the duplicate pair is computed at read time.
+// Blind index only, never the phone; never from a Zalo uid (Q-07). Append-only for every role
+// (append_only, no_truncate triggers). spa_app: SELECT + column INSERT only (no created_at): use
+// raw SQL listing tenant_id/customer_id/value_bidx/created_by, ON CONFLICT DO NOTHING.
+export const customerPhoneClaims = pgTable(
+  'customer_phone_claims',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    valueBidx: bytea('value_bidx').notNull(),
+    createdBy: uuid('created_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'customer_phone_claims_pkey',
+      columns: [t.tenantId, t.customerId, t.valueBidx],
+    }),
+    check('customer_phone_claims_bidx_length', sql`octet_length(${t.valueBidx}) = 32`),
+    foreignKey({
+      name: 'customer_phone_claims_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_phone_claims_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('customer_phone_claims_bidx_idx').on(t.tenantId, t.valueBidx),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 // S3-04a, migration 0046: both tables are append-only for every role via triggers.
 // spa_app has SELECT + column INSERT only: use raw SQL listing columns, excluding created_at.
 // body_enc is a platform/crypto envelope bound to customer_clinical_notes.body_enc:<id>.
