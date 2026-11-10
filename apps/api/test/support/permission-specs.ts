@@ -19,7 +19,8 @@ export type TargetKind =
   | 'mySession'
   | 'channelAccount'
   | 'conversation'
-  | 'message';
+  | 'message'
+  | 'customer';
 
 export interface TargetRef {
   readonly id: string;
@@ -149,6 +150,8 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /conversations/:id/quick-replies': { kind: 'conversation' },
   // S3-08b: quick replies; created at the caller's first branch (chain-wide: q1), unique title.
   'GET /customers': { kind: 'none' },
+  'GET /customers/:id': { kind: 'customer' }, // S3-10b
+  'POST /customers/:id/phone/reveal': { kind: 'customer', body: () => ({}) },
   'GET /quick-replies': { kind: 'none' },
   'POST /quick-replies': {
     kind: 'none',

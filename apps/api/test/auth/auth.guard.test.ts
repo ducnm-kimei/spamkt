@@ -621,6 +621,8 @@ describe('route access metadata', () => {
           'GET /notifications': 'authenticated', // S3-07c
           'GET /conversations/:id/quick-replies': 'permission:chat.send', // S3-08c
           'GET /customers': 'permission:customer.view',
+          'GET /customers/:id': 'permission:customer.view', // S3-10b
+          'POST /customers/:id/phone/reveal': 'permission:customer.phone.full',
           'GET /quick-replies': 'permission:chat.send',
           'POST /quick-replies': 'permission:chat.assign', // S3-08b
           'PATCH /quick-replies/:id': 'permission:chat.assign',

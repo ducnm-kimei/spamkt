@@ -248,6 +248,8 @@ describe('OpenAPI generation', () => {
       '/conversations/{id}/quick-replies', // S3-08c
       '/conversations/{id}/read',
       '/customers', // S3-10a
+      '/customers/{id}', // S3-10b
+      '/customers/{id}/phone/reveal',
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',
@@ -983,4 +985,27 @@ it('documents the customer list operation and filters', async () => {
       'limit',
     ].sort(),
   );
+});
+
+it('documents the customer profile and the audited full phone reveal (S3-10b)', async () => {
+  const doc = await createOpenApiDocument();
+  const get = doc.paths['/customers/{id}']?.get;
+  expect(get?.operationId).toBe('getCustomer');
+  expect(get).toHaveProperty('x-permission', 'customer.view');
+  expect(Object.keys(get?.responses ?? {}).sort()).toEqual(['200', '401', '403', '404', '503']);
+  expect(Object.keys(doc.paths['/customers/{id}/phone/reveal'] ?? {})).toEqual(['post']);
+  const reveal = doc.paths['/customers/{id}/phone/reveal']?.post;
+  expect(reveal?.operationId).toBe('revealCustomerPhone');
+  expect(reveal).toHaveProperty('x-permission', 'customer.phone.full');
+  expect(reveal?.description).toMatch(/customer\.phone_viewed audit row/);
+  expect(reveal?.requestBody).toMatchObject({ required: false });
+  expect(Object.keys(reveal?.responses ?? {}).sort()).toEqual([
+    '200',
+    '400',
+    '401',
+    '403',
+    '404',
+    '415',
+    '503',
+  ]);
 });

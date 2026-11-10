@@ -32,14 +32,10 @@ import {
   unassignedUserThread,
 } from './conversation-scope.js';
 import { encodeInboxCursor, type InboxCursor } from './inbox-cursor.js';
+import { CUSTOMER_RESOURCE } from '../customer/customer-scope.js';
 
 // Brainstorm decision 7: customer.phone.full via the primary branch or any assignee kind.
-export const CUSTOMER_PHONE_RESOURCE: ScopedResource = {
-  branchId: customers.primaryBranchId,
-  assignedTo: (userId) => sql`EXISTS (SELECT 1 FROM customer_assignees a
-    WHERE a.tenant_id = ${customers.tenantId} AND a.customer_id = ${customers.id}
-      AND a.user_id = ${userId})`,
-};
+export const CUSTOMER_PHONE_RESOURCE: ScopedResource = CUSTOMER_RESOURCE;
 type QueueFilter = 'unassigned' | 'exclude';
 export interface InboxListOptions {
   filters: { channelAccountId?: string; status?: ConversationStatus; queue?: QueueFilter };

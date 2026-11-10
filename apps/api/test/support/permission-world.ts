@@ -254,6 +254,18 @@ export async function addConversation(t: TenantWorld): Promise<string> {
   return id;
 }
 
+/** S3-10b: a fresh customer whose primary branch is a fresh branch, so only chain-wide (`all`)
+ * customer scopes reach it. Explicit SQL as spa_app; returns its id. */
+export async function addCustomer(t: TenantWorld): Promise<string> {
+  const branchId = await addBranch(t);
+  const id = uuidv7();
+  await withTenant(t.tenantId, (tx) =>
+    tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
+      VALUES (${id}, ${t.tenantId}, ${branchId}, 'manual')`),
+  );
+  return id;
+}
+
 /** S2-14a: a fresh retryable message (failed `temporary` staff message of the tenant's owner) in a
  * fresh conversation (addConversation: only `all` scopes reach it). Explicit SQL as spa_app. */
 export async function addFailedMessage(t: TenantWorld): Promise<string> {
