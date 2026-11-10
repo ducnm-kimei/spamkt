@@ -12,7 +12,7 @@
 #   3. web tests (vt.sh): refuse unless a "Test Files" line exists and neither files nor tests failed
 #      (a FILE can fail while the "Tests" line stays green)
 #   4. resolve.sh <PR>
-#   5. local CI on the PR head (cook-local-ci.sh, replaces GitHub Actions since 23/10/2026), then
+#   5. local CI on the PR head (cook-local-ci.sh fast tier, replaces GitHub Actions since 23/10/2026), then
 #      cook-merge-check.sh <PR> $COOK2_GATE --reviewed $COOK2_REVIEWED; anything but "OK #<PR> …" → refuse.
 #      COOK2_REVIEWED (required) is the head SHA the review ran on: after it, only syncing dev is allowed.
 #   6. gh pr merge --squash --delete-branch
@@ -72,12 +72,18 @@ fi
 
 # 5. local CI + gate. Never chained with ';': each result is checked.
 head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || cook2_die "cannot read PR head"
-ci="$(git -C "$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')" rev-parse --show-toplevel)/.cook/local-ci/$head.json"
-if ! python3 -c 'import json,sys;sys.exit(0 if json.load(open(sys.argv[1])).get("ok") is True else 1)' "$ci" 2>/dev/null; then
-  echo "local CI on ${head:0:7} (can take ~15 min, not a hang)…"
-  scripts/cook-local-ci.sh "$PR" > "$W/local-ci-$CODE.log" 2>&1 || { tail -15 "$W/local-ci-$CODE.log"; cook2_die "local CI failed, refusing to merge"; }
-  tail -2 "$W/local-ci-$CODE.log"
+# Always called: it returns at once when this head (or the same tree) is already green in a covering mode.
+# --auto R3 needs the full tier (cook-merge-check.sh refuses a fast result for it).
+ci_full=""
+[ "$GATE" = "--auto R3" ] && ci_full=1
+if [ -n "$ci_full" ]; then
+  echo "local CI (full, --auto R3) on ${head:0:7} (~15-35 min, not a hang)…"
+else
+  echo "local CI (fast tier) on ${head:0:7} (a few minutes; the full suite runs at the task gate)…"
 fi
+COOK_CI_FULL=$ci_full scripts/cook-local-ci.sh "$PR" > "$W/local-ci-$CODE.log" 2>&1 \
+  || { tail -15 "$W/local-ci-$CODE.log"; cook2_die "local CI failed, refusing to merge"; }
+tail -2 "$W/local-ci-$CODE.log"
 # shellcheck disable=SC2086  # GATE is "--auto R1" or "--owner": two words on purpose
 check=$(scripts/cook-merge-check.sh "$PR" $GATE --reviewed "$REVIEWED" 2>&1)
 check_rc=$?

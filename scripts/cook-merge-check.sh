@@ -15,7 +15,8 @@
 #
 # Checks: PR open with base dev; local CI (scripts/cook-local-ci.sh, replaces GitHub Actions since 23/10/2026)
 # passed on the CURRENT head SHA, or on any commit with the IDENTICAL tree (the tip of a stack whose children
-# were merged into the parent, a pure merge commit, a re-push of the same content); no unresolved
+# were merged into the parent, a pure merge commit, a re-push of the same content), in full mode for --auto R3;
+# dev not frozen by a red task gate (.cook/ci-freeze; only --owner with COOK_CI_FIX_FREEZE=1 passes); no unresolved
 # review threads; the PR is re-graded now with pr_risk.py taken from origin/dev (never the PR's copy or an
 # old label). --auto additionally requires level <= the given one and no needs-owner label. --auto R3 instead
 # waives needs-owner for R2/R3 (every sensitive PR carries it) but requires --reviewed, a PR comment whose first
@@ -55,10 +56,22 @@ fi
 
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 main=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}') # .cook lives in the main checkout
-ci_green() { # <sha>: a local CI result file for this exact commit with ok=true
+# --auto R3 accepts only a full run: the fast tier tests only what the changed files reach (two-tier CI, owner
+# decision 10/11/2026), and web-only/docs runs skip the backend. A result without a mode predates the tiers and
+# is full when it lists a test step.
+need_full=$([ "$MODE" = auto ] && [ "$ALLOW" = R3 ] && echo 1)
+ci_green() { # <sha>: a local CI result file for this exact commit with ok=true (and full mode for --auto R3)
   local f="$main/.cook/local-ci/$1.json"
-  [ -f "$f" ] && python3 -c 'import json,sys;sys.exit(0 if json.load(open(sys.argv[1])).get("ok") is True else 1)' "$f"
+  [ -f "$f" ] && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1])); m=d.get("mode")
+if m not in ("full","fast","web-only","docs"): m="full" if "test" in (d.get("steps") or {}) else "docs"
+sys.exit(0 if d.get("ok") is True and (not sys.argv[2] or m=="full") else 1)' "$f" "$need_full"
 }
+# Task gate red (scripts/cook2-helpers/task-gate.sh): dev is frozen until a green full run contains the failing
+# commit. Only the owner (--owner) merges the fix, with COOK_CI_FIX_FREEZE=1; --auto never bypasses it.
+if [ -f "$main/.cook/ci-freeze" ] && { [ "$MODE" != owner ] || [ -z "${COOK_CI_FIX_FREEZE:-}" ]; }; then
+  fail+=("dev đang đóng băng vì cổng task đỏ: $(head -c 300 "$main/.cook/ci-freeze" | tr '\n' ' ') (chỉ chủ dự án merge PR sửa lỗi: --owner với COOK_CI_FIX_FREEZE=1)")
+fi
 git fetch -q origin dev "pull/$PR/head" 2>/dev/null || true # the head must be local to compare trees
 tree=$(git rev-parse --verify -q "$head^{tree}" 2>/dev/null || true)
 if [ -n "$NO_CI" ]; then
@@ -80,7 +93,7 @@ else
     if [ ! -f "$lci" ]; then
       fail+=("chưa chạy test trên máy cho ${head:0:7} (và không có lượt xanh nào cùng nội dung): scripts/cook-local-ci.sh $PR")
     else
-      fail+=("test trên máy ${head:0:7} không xanh: $(cat "$lci")")
+      fail+=("test trên máy ${head:0:7} không xanh${need_full:+ hoặc chưa chạy đủ (--auto R3 cần chế độ full: COOK_CI_FULL=1 scripts/cook-local-ci.sh $PR)}: $(cat "$lci")")
     fi
   else
     echo "CI: nội dung ${head:0:7} đã được test xanh ở ${covered:0:7} (cùng cây)" >&2
