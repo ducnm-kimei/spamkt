@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Task gate: the FULL local CI (make test = Vitest, test-sql, test-migrate-gate; plus gen-check, lint, migrate,
+# web-check, web-build) on the current head of origin/$COOK2_BASE, once per task after its last PR merged. The PR
+# gate only runs the fast tier (scripts/cook-local-ci.sh; agent-workflow.md "Lớp 3").
+#   scripts/cook2-helpers/task-gate.sh <task>       # e.g. S3-07
+# Green: removes the freeze, records <task dir>/task-gate.json, exit 0.
+# Red:   (CI exit 1 = a real failure) writes <main checkout>/.cook/ci-freeze, first line = the failing sha;
+#        cook-merge-check.sh then refuses every merge except the owner's `--owner` merge of the fix with
+#        COOK_CI_FIX_FREEZE=1, exit 1. A green run clears the freeze only when its head contains the failing sha
+#        (a flaky red cleared by a green re-run on the same head included).
+# Infra (CI exit other than 0/1, or a red test step whose Vitest never printed its summary: Docker, memory,
+#        timeout, a killed run): the gate did not run; no freeze, exit 2, run it again.
+# Exit 3: green, but the freeze stays because this head does not contain the failing sha. The task must not be
+#        marked done and no dependent task may start.
+# cook-local-ci.sh comes from origin/$COOK2_BASE, never from this checkout. One run at a time (the CI lock).
+set -uo pipefail
+# The gate never runs Compose itself (local CI uses its own project spa-localci), so the owner may run it from
+# the main checkout too.
+export COOK2_ALLOW_MAIN_STACK=1
+. "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+T=${1:?usage: task-gate.sh <task>}
+[[ "$T" =~ ^S[0-9]+-[0-9A-Za-z]+$ ]] || { echo "task-gate: task must look like S3-07, got '$T'" >&2; exit 2; }
+if [ -n "$COOK2_SPRINT" ]; then W=$(cook2_dir "$T"); else W=.cook2/${T%%-*}/$T; fi
+mkdir -p "$W"
+main=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
+git fetch -q origin "$COOK2_BASE" || { echo "task-gate: git fetch failed"; exit 2; }
+sha=$(git rev-parse "origin/$COOK2_BASE")
+GATES=$(mktemp -d); trap 'rm -rf "$GATES"' EXIT
+git show "origin/$COOK2_BASE:scripts/cook-local-ci.sh" > "$GATES/cook-local-ci.sh" || { echo "task-gate: cannot read cook-local-ci.sh"; exit 2; }
+echo "task gate $T: full local CI on $COOK2_BASE ${sha:0:7} (~15-35 min, not a hang)…"
+COOK_CI_TIER=full bash "$GATES/cook-local-ci.sh" "$sha" > "$W/task-gate.log" 2>&1; rc=$?
+# 1 = a step failed; 2 = fetch/clone/lock; anything else (130, 143: stopped by cook2-stop, a timeout) never ran
+# to a verdict: treat as infrastructure.
+if [ $rc -ne 0 ] && [ $rc -ne 1 ]; then
+  tail -15 "$W/task-gate.log"; echo "task gate $T did not run (infrastructure error, no freeze): run it again"; exit 2
+fi
+if [ $rc -eq 0 ]; then
+  failed=$(head -1 "$main/.cook/ci-freeze" 2>/dev/null)
+  if [ -n "$failed" ] && ! git merge-base --is-ancestor "$failed" "$sha" 2>/dev/null; then
+    if git cat-file -e "$failed^{commit}" 2>/dev/null; then why="this head does not contain the failing ${failed:0:7}"
+    else why="the failing sha ${failed:0:7} is unknown here: check by hand, then delete $main/.cook/ci-freeze"; fi
+    echo "GREEN task gate $T ${sha:0:7}, but the freeze stays: $why"; exit 3
+  fi
+  rm -f "$main/.cook/ci-freeze"
+  printf '{"task":"%s","sha":"%s","ok":true,"at":"%s"}\n' "$T" "$sha" "$(date -u +%FT%TZ)" > "$W/task-gate.json"
+  echo "OK task gate $T ${sha:0:7}"; exit 0
+fi
+# Red make test whose Vitest never reached its summary line: the suite did not run to the end (Docker, memory,
+# timeout), not a regression: no freeze, run the gate again. A Vitest failure, or a red test-sql /
+# test-migrate-gate after a green Vitest, is a result. Lint, gen-check, migrate and web failures are deterministic.
+# A failing make target exits 2, so the step line is "make test: <non-zero>". grep on the file itself, not a pipe:
+# under pipefail grep -q closing early could SIGPIPE the writer and invert the test. The summary line is
+# " Test Files  ..." with colour codes around it but not inside the two words.
+ci_log="$main/.cook/local-ci/$sha.log"
+if grep -qE '^make test: [1-9][0-9]*$' "$W/task-gate.log" && ! grep -q 'Test Files ' "$ci_log" 2>/dev/null; then
+  tail -15 "$W/task-gate.log"; echo "task gate $T: make test stopped before Vitest finished (infra): no freeze, run it again"; exit 2
+fi
+mkdir -p "$main/.cook"
+printf '%s\ntask %s: full CI đỏ trên %s %s (log: %s)\n' "$sha" "$T" "$COOK2_BASE" "${sha:0:7}" "$ci_log" > "$main/.cook/ci-freeze"
+printf '{"task":"%s","sha":"%s","ok":false,"at":"%s"}\n' "$T" "$sha" "$(date -u +%FT%TZ)" > "$W/task-gate.json"
+tail -30 "$W/task-gate.log"; echo "FAIL task gate $T: $COOK2_BASE bị đóng băng (xem $main/.cook/ci-freeze)"; exit 1
