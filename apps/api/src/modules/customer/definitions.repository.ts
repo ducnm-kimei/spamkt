@@ -76,13 +76,19 @@ export const listFieldDefs = (tx: Tx) =>
     sql`SELECT ${FIELD_COLUMNS} FROM customer_field_defs ORDER BY sort_order, key`,
   );
 
-/** undefined: missing, another tenant's (RLS) or not a uuid. */
-export async function findTagDef(tx: Tx, id: string): Promise<TagDefRow | undefined> {
+/** undefined: missing, another tenant's (RLS) or not a uuid. `lock`: 'update' (a PATCH must not
+ * overwrite a concurrent one) or 'share' (an attach must not race an archive). */
+export async function findTagDef(
+  tx: Tx,
+  id: string,
+  lock?: 'update' | 'share',
+): Promise<TagDefRow | undefined> {
   if (!isUuid(id)) return undefined;
+  const suffix = lock === 'update' ? sql` FOR UPDATE` : lock === 'share' ? sql` FOR SHARE` : sql``;
   return (
     await rowsOf<TagDefRow>(
       tx,
-      sql`SELECT ${TAG_COLUMNS} FROM customer_tag_defs WHERE id = ${id}::uuid`,
+      sql`SELECT ${TAG_COLUMNS} FROM customer_tag_defs WHERE id = ${id}::uuid${suffix}`,
     )
   )[0];
 }

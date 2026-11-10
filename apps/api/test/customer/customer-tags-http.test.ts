@@ -143,4 +143,51 @@ describe('PUT/DELETE /customers/:id/tags/:tagId', () => {
     expect(await attached(w.k.kC, tag)).toBe(0);
     expect(await audits('customer.tag_removed', w.k.kC, tag)).toHaveLength(1);
   });
+  it('an attach racing an archive waits for it and gets 409 (no archived tag on a customer)', async () => {
+    const tag = await newTag();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const held = new Promise<void>((resolve) => (locked = resolve));
+    const archiving = withTenant(w.ta, async (tx) => {
+      await tx.execute(
+        sql`UPDATE customer_tag_defs SET archived_at = now() WHERE id = ${tag}::uuid`,
+      );
+      locked();
+      await gate;
+    });
+    await held;
+    const racing = put('owner', w.k.kB, tag);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    release();
+    await archiving;
+    expect(codeOf(await racing)).toBe('409 TAG_ARCHIVED');
+    expect(await attached(w.k.kB, tag)).toBe(0);
+  });
+
+  it('two PATCHes: the second waits for the first and keeps its archived state', async () => {
+    const tag = await newTag();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const held = new Promise<void>((resolve) => (locked = resolve));
+    const archiving = withTenant(w.ta, async (tx) => {
+      await tx.execute(
+        sql`UPDATE customer_tag_defs SET archived_at = now() WHERE id = ${tag}::uuid`,
+      );
+      locked();
+      await gate;
+    });
+    await held;
+    const racing = call('owner', 'PATCH', `/customer-tags/${tag}`, { color: 'sky' });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    release();
+    await archiving;
+    const reply = await racing;
+    expect(reply.status, reply.text).toBe(200);
+    expect(customerTagDefSchema.parse(json(reply.text))).toMatchObject({
+      color: 'sky',
+      archived: true,
+    });
+  });
 });

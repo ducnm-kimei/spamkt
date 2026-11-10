@@ -88,7 +88,7 @@ export class DefinitionsService {
   ): Promise<shared.CustomerTagDef> {
     const body = parsed(shared.updateCustomerTagBodySchema, raw);
     const row = await this.inTenant(actor, ['tenant.settings'], async (tx) => {
-      const current = await repo.findTagDef(tx, id);
+      const current = await repo.findTagDef(tx, id, 'update');
       if (current === undefined) throw scopedNotFound();
       const next = {
         name: body.name ?? current.name,
@@ -171,7 +171,7 @@ export class DefinitionsService {
       const access = customerAccessOf(p, actor.userId);
       const edit = verifiedScope(shared.scopeOf(p, 'customer.edit')!);
       const customerId = await repo.findEditableCustomer(tx, access, edit, id);
-      const tag = await repo.findTagDef(tx, tagId);
+      const tag = await repo.findTagDef(tx, tagId, on ? 'share' : undefined);
       if (tag === undefined) throw scopedNotFound();
       if (on && tag.archived) throw conflict(CODES.TAG_ARCHIVED);
       const changed = on
