@@ -11,7 +11,11 @@ import { foundInScope, scopedNotFound, scopePredicate } from '../rbac/scope-sql.
 import * as scope from './customer-scope.js';
 
 export type CustomerSearch =
-  { kind: 'none' } | { kind: 'name'; q: string } | { kind: 'phone'; bidx: Buffer | null };
+  | { kind: 'none' }
+  | { kind: 'name'; q: string }
+  | { kind: 'phone'; bidx: Buffer | null }
+  // A phone search after its one-row lookup (listCustomers): the planner sees a constant id.
+  | { kind: 'id'; id: string };
 type Filters = Pick<CustomerListQuery, 'source' | 'tier' | 'stage' | 'tagId' | 'assigneeUserId'>;
 type Row = Omit<CustomerListItem, 'name' | 'tags' | 'saleAssignees' | 'createdAt'> & {
   fullName: string | null;
@@ -24,6 +28,7 @@ type TagRow = CustomerListItem['tags'][number] & { customerId: string };
 type SaleRow = CustomerListItem['saleAssignees'][number] & { customerId: string };
 function searchWhere(search: CustomerSearch) {
   if (search.kind === 'none') return undefined;
+  if (search.kind === 'id') return sql`${customers.id} = ${search.id}::uuid`;
   if (search.kind === 'phone')
     return search.bidx === null
       ? sql`false`
@@ -55,9 +60,11 @@ export function buildCustomerListQuery(
     f.stage === undefined ? undefined : eq(customers.stage, f.stage),
     f.tagId === undefined
       ? undefined
-      : sql`EXISTS (SELECT 1 FROM customer_tags t
-      WHERE t.tenant_id = customers.tenant_id AND t.customer_id = customers.id
-        AND t.tag_id = ANY(${sql.param(f.tagId)}::uuid[]))`,
+      : // Tag rows first (an uncorrelated InitPlan), then customers by primary key: an EXISTS lets the
+        // planner walk customers by recency and probe per row (slow without statistics).
+        sql`customers.id = ANY (ARRAY(SELECT t.customer_id FROM customer_tags t
+      WHERE t.tenant_id = current_setting('app.tenant_id')::uuid
+        AND t.tag_id = ANY(${sql.param(f.tagId)}::uuid[])))`,
     f.assigneeUserId === undefined
       ? undefined
       : sql`EXISTS (SELECT 1 FROM customer_assignees a
@@ -76,9 +83,26 @@ export function buildCustomerListQuery(
     FROM customers JOIN branches b ON b.tenant_id = customers.tenant_id AND b.id = customers.primary_branch_id
     WHERE ${where} ORDER BY customers.created_at DESC, customers.id DESC LIMIT ${limit + 1}`;
 }
+/** The customer behind a full-phone blind index (unique per tenant), or undefined. Looked up on its
+ * own: as an EXISTS inside the page query the planner may walk customers by recency and probe
+ * identities per row, which timed out on 100k customers without statistics (S3-10 task gate). */
+async function customerIdByPhone(tx: Tx, bidx: Buffer): Promise<string | undefined> {
+  const { rows } = await tx.execute<{ id: string }>(sql`SELECT customer_id AS id
+    FROM customer_identities WHERE tenant_id = current_setting('app.tenant_id')::uuid
+      AND kind = 'phone' AND value_bidx = ${bidx}`);
+  return rows[0]?.id;
+}
 export async function listCustomers(...args: Parameters<typeof buildCustomerListQuery>) {
-  const [tx, , , , , limit] = args;
-  const { rows: page } = await tx.execute<Row>(buildCustomerListQuery(...args));
+  const [tx, access, filters, search, after, limit] = args;
+  let resolved = search;
+  if (search.kind === 'phone' && search.bidx !== null) {
+    const id = await customerIdByPhone(tx, search.bidx);
+    if (id === undefined) return { rows: [], nextCursor: null };
+    resolved = { kind: 'id', id };
+  }
+  const { rows: page } = await tx.execute<Row>(
+    buildCustomerListQuery(tx, access, filters, resolved, after, limit),
+  );
   const head = page.slice(0, limit);
   const last = head.at(-1);
   const nextCursor =
