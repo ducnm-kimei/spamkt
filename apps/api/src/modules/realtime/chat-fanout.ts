@@ -10,7 +10,9 @@
 // S3-07c: note.created / note.deleted { conversationId, noteId } to who sees the conversation now;
 // notifications.changed {} to exactly the users the event lists (no count, no id: they reload).
 // S3-11f: customer.merged: per 1-1 conversation of the kept customer, conversation.assignees_changed
-// { conversationId } to who sees it now (assignees are unioned by a merge: nobody loses access).
+// { conversationId } to who sees it now. Known gap (follow-up): who lost a queued thread because the
+// kept customer's assignees took over is not told (the event carries no queue state); the server
+// still answers 404 for them, so only their open inbox is stale until it reloads.
 import { LOG } from '@spamkt/logger';
 import {
   REALTIME_EVENTS,
