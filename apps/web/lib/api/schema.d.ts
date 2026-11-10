@@ -6961,15 +6961,6 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description Invalid body (BAD_REQUEST). */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/problem+json': components['schemas']['ProblemDto'];
-        };
-      };
       /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
       401: {
         headers: {
@@ -6992,15 +6983,6 @@ export interface operations {
       };
       /** @description Another tenant's, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/problem+json': components['schemas']['ProblemDto'];
-        };
-      };
-      /** @description PHONE_EXISTS: The phone already belongs to another customer of this spa. The attempt is recorded as a possible duplicate (GET /customers/duplicates lists pairs the caller can see both sides of); the body never names the other customer. */
-      409: {
         headers: {
           [name: string]: unknown;
         };

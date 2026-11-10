@@ -275,6 +275,63 @@ it('concurrent attempts for a new phone leave exactly one identity and one 409',
       sql`SELECT id FROM customer_identities WHERE value = ${`+84${value.slice(1)}`} AND kind = 'phone'`,
     ),
   ).toHaveLength(1);
+  const losingCustomer = replies[0]!.status === 409 ? a : b;
+  expect(
+    await rows(sql`SELECT c.customer_id, c.value_bidx = i.value_bidx AS matches
+    FROM customer_phone_claims c JOIN customer_identities i ON i.value_bidx = c.value_bidx
+      AND i.tenant_id = c.tenant_id AND i.kind = 'phone'
+    WHERE i.value = ${`+84${value.slice(1)}`}`),
+  ).toEqual([{ customer_id: losingCustomer, matches: true }]);
+  expect(await audits(losingCustomer)).toEqual([]);
+});
+
+it('records the losing concurrent replacement claim and preserves its old identity', async () => {
+  const ids = [await customer(), await customer()];
+  const originals = await Promise.all(ids.map((id) => add(id)));
+  const value = phone();
+  const replies = await Promise.all(
+    ids.map((id, index) =>
+      call('owner', 'PUT', id, originals[index]!.identity.id, { phone: value }),
+    ),
+  );
+  expect(replies.map((reply) => reply.status).sort()).toEqual([200, 409]);
+  const loser = replies.findIndex((reply) => reply.status === 409);
+  expect(code(replies[loser]!)).toBe('409 PHONE_EXISTS');
+  expect(await identities(ids[loser]!)).toEqual([originals[loser]!.identity]);
+  expect(await audits(ids[loser]!)).toHaveLength(1);
+  expect(
+    await rows(sql`SELECT c.customer_id FROM customer_phone_claims c
+    JOIN customer_identities i ON i.tenant_id = c.tenant_id AND i.value_bidx = c.value_bidx
+      AND i.kind = 'phone' WHERE i.value = ${`+84${value.slice(1)}`}`),
+  ).toEqual([{ customer_id: ids[loser] }]);
+});
+
+it('keeps the first phone primary in detail and list after replacing it', async () => {
+  const id = await customer();
+  const first = await add(id);
+  const second = await add(id);
+  let value = phone();
+  while (value.slice(-3) === second.value.slice(-3)) value = phone();
+  const before = await rows<{ created_at: string }>(
+    sql`SELECT created_at::text FROM customer_identities WHERE id = ${first.identity.id}`,
+  );
+  const changed = await call('owner', 'PUT', id, first.identity.id, { phone: value });
+  expect(changed.status, changed.text).toBe(200);
+  const expected = maskPhone(`+84${value.slice(1)}`);
+  expect(customerDetailSchema.parse(JSON.parse(changed.text)).phone).toBe(expected);
+  const detail = await request(w, 'owner', 'GET', `/customers/${id}`);
+  expect(detail.status, detail.text).toBe(200);
+  expect(customerDetailSchema.parse(JSON.parse(detail.text)).phone).toBe(expected);
+  const listed = await request(w, 'owner', 'GET', `/customers?q=${value}`);
+  expect(listed.status, listed.text).toBe(200);
+  const items = customerListSchema.parse(JSON.parse(listed.text)).items;
+  expect(items.map((item) => ({ id: item.id, phone: item.phone }))).toEqual([
+    { id, phone: expected },
+  ]);
+  expect(
+    await rows(sql`SELECT created_at::text FROM customer_identities
+    WHERE customer_id = ${id} AND kind = 'phone' AND value = ${`+84${value.slice(1)}`}`),
+  ).toEqual(before);
 });
 
 it('changes by replacement, self change is silent, then removes with one audit each', async () => {

@@ -2,7 +2,11 @@
 // Phone writes only; no Zalo identity can be selected or deleted here.
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
+import { isPhoneTaken } from './customer-write.repository.js';
+
+type PhoneIdentity = { id: string; bidx: Buffer; createdAt: string };
 
 export async function countPhones(tx: Tx, customerId: string): Promise<number> {
   const { rows } = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n
@@ -16,7 +20,8 @@ export async function phoneHolder(tx: Tx, bidx: Buffer): Promise<string | undefi
 }
 export async function findPhoneIdentity(tx: Tx, customerId: string, identityId: string) {
   if (!z.uuid().safeParse(identityId).success) return undefined;
-  const { rows } = await tx.execute<{ id: string; bidx: Buffer }>(sql`SELECT id, value_bidx AS bidx
+  const { rows } = await tx.execute<PhoneIdentity>(sql`SELECT id, value_bidx AS bidx,
+      created_at::text AS "createdAt"
     FROM customer_identities WHERE id = ${identityId}::uuid
       AND customer_id = ${customerId}::uuid AND kind = 'phone'`);
   return rows[0];
@@ -35,9 +40,34 @@ export async function insertPhoneClaim(
     ON CONFLICT DO NOTHING`);
 }
 
-/** The id just inserted by the caller, without changing the shared insertion helper. */
-export async function phoneIdentityId(tx: Tx, customerId: string, bidx: Buffer): Promise<string> {
-  const { rows } = await tx.execute<{ id: string }>(sql`SELECT id FROM customer_identities
-    WHERE customer_id = ${customerId}::uuid AND kind = 'phone' AND value_bidx = ${bidx}`);
-  return rows[0]!.id;
+/** 0033 grants INSERT including created_at. Text preserves microseconds on replacement. */
+async function insertPhoneIdentity(
+  tx: Tx,
+  input: { customerId: string; e164: string; bidx: Buffer; createdAt?: string | undefined },
+): Promise<string> {
+  const id = uuidv7();
+  await tx.execute(sql`INSERT INTO customer_identities
+      (id, tenant_id, customer_id, kind, value, value_bidx, created_at)
+    VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${input.customerId}::uuid,
+      'phone', ${input.e164}, ${input.bidx}, coalesce(${input.createdAt ?? null}::timestamptz, now()))`);
+  return id;
+}
+/** A unique race rolls back only this write, including the old identity's deletion. */
+export async function writePhoneIdentity(
+  tx: Tx,
+  input: Parameters<typeof insertPhoneIdentity>[1],
+  previousId?: string,
+): Promise<string | undefined> {
+  await tx.execute(sql`SAVEPOINT customer_phone_write`);
+  try {
+    if (previousId !== undefined) await deletePhoneIdentity(tx, previousId);
+    const id = await insertPhoneIdentity(tx, input);
+    await tx.execute(sql`RELEASE SAVEPOINT customer_phone_write`);
+    return id;
+  } catch (error) {
+    await tx.execute(sql`ROLLBACK TO SAVEPOINT customer_phone_write`);
+    await tx.execute(sql`RELEASE SAVEPOINT customer_phone_write`);
+    if (!isPhoneTaken(error)) throw error;
+    return undefined;
+  }
 }

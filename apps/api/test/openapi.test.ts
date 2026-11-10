@@ -1081,8 +1081,16 @@ it('documents customer phone identity writes (S3-11b)', async () => {
     expect(op?.operationId).toBe(id);
     expect(op).toHaveProperty('x-permission', 'customer.edit');
     expect(Object.keys(op?.responses ?? {})).toEqual(
-      expect.arrayContaining([status, '400', '401', '403', '404', '409']),
+      expect.arrayContaining(
+        id === 'removeCustomerPhone'
+          ? [status, '401', '403', '404']
+          : [status, '400', '401', '403', '404', '409'],
+      ),
     );
   }
+  const remove = doc.paths['/customers/{id}/phones/{identityId}']?.delete;
+  expect(remove?.requestBody).toBeUndefined();
+  expect(remove?.responses).not.toHaveProperty('400');
+  expect(remove?.responses).not.toHaveProperty('409');
   expect(doc.paths['/customers/{id}/phones']?.post?.description).toContain('201');
 });

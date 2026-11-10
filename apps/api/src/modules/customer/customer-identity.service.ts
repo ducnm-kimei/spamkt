@@ -12,7 +12,6 @@ import { scopedNotFound } from '../rbac/scope-sql.js';
 import { customerAccessOf } from './customer-scope.js';
 import { detailIn, maskedDetail, permissionsOf } from './customer.service.js';
 import { editScopeOf, phoneBlindIndex } from './customer-write.service.js';
-import { insertPhoneIdentity, isPhoneTaken } from './customer-write.repository.js';
 import { findEditableCustomer } from './definitions.repository.js';
 import * as repo from './customer-identity.repository.js';
 
@@ -68,20 +67,31 @@ export class CustomerIdentityService {
       if (previous?.bidx.equals(bidx)) return ok();
       const holder = await repo.phoneHolder(tx, bidx);
       if (identityId === undefined && holder === customerId) return ok();
-      if (holder !== undefined && holder !== customerId) {
+      const conflict = async () => {
         await repo.insertPhoneClaim(tx, { customerId, bidx, userId: actor.userId });
         return { kind: 'conflict' as const };
-      }
+      };
+      if (holder === customerId) throw phoneExists(); // another identity of this customer
+      if (holder !== undefined) return conflict();
       if (
         identityId === undefined &&
         (await repo.countPhones(tx, customerId)) >= shared.CUSTOMER_PHONE_MAX
       )
         throw new AppException(409, shared.CUSTOMER_ERROR_CODES.PHONE_LIMIT_REACHED);
-      if (previous !== undefined) await repo.deletePhoneIdentity(tx, previous.id);
-      await insertPhoneIdentity(tx, { customerId, e164, bidx }).catch((error: unknown) => {
-        throw isPhoneTaken(error) ? phoneExists() : error;
-      });
-      const newId = await repo.phoneIdentityId(tx, customerId, bidx);
+      const newId = await repo.writePhoneIdentity(
+        tx,
+        { customerId, e164, bidx, createdAt: previous?.createdAt },
+        previous?.id,
+      );
+      if (newId === undefined) {
+        const winner = await repo.phoneHolder(tx, bidx);
+        if (winner === customerId) {
+          if (previous !== undefined) throw phoneExists();
+          return ok();
+        }
+        // Keep the evidence even if the winning identity was removed before this re-read.
+        return conflict();
+      }
       await this.record(
         tx,
         actor,

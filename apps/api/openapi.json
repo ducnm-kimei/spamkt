@@ -9987,16 +9987,6 @@
           "204": {
             "description": "Phone removed."
           },
-          "400": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDto"
-                }
-              }
-            },
-            "description": "Invalid body (BAD_REQUEST)."
-          },
           "401": {
             "content": {
               "application/problem+json": {
@@ -10034,16 +10024,6 @@
               }
             },
             "description": "Another tenant's, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDto"
-                }
-              }
-            },
-            "description": "PHONE_EXISTS: The phone already belongs to another customer of this spa. The attempt is recorded as a possible duplicate (GET /customers/duplicates lists pairs the caller can see both sides of); the body never names the other customer."
           },
           "415": {
             "content": {

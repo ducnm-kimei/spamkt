@@ -448,11 +448,9 @@ export class CustomerController {
   @ApiParam(ID_PARAM)
   @ApiParam(IDENTITY_PARAM)
   @ApiNoContentResponse({ description: 'Phone removed.' })
-  @ApiProblemResponse(400, BAD)
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, NO_EDIT)
   @ApiProblemResponse(404, NOT_FOUND)
-  @ApiProblemResponse(409, PHONE_CONFLICT)
   async removePhone(
     @Req() req: Request,
     @Param('id') id: string,
