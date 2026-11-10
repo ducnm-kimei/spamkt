@@ -109,6 +109,7 @@ import { INBOX_MODELS } from '../src/modules/chat/inbox.dto.js';
 import { ASSIGNEE_MODELS } from '../src/modules/chat/assignees/assignees.controller.js';
 import { NOTE_MODELS } from '../src/modules/chat/notes/notes.controller.js';
 import { CUSTOMER_MODELS } from '../src/modules/customer/customer.controller.js';
+import { CUSTOMER_DEFINITION_MODELS } from '../src/modules/customer/definitions.controller.js';
 import { RECALLED_MODELS } from '../src/modules/chat/recalled/recalled.controller.js';
 import { NOTIFICATION_MODELS } from '../src/modules/chat/notifications/notifications.controller.js';
 import { QUICK_REPLY_MODELS } from '../src/modules/chat/quick-replies/quick-replies.controller.js';
@@ -247,9 +248,14 @@ describe('OpenAPI generation', () => {
       '/conversations/{id}/notes/{noteId}',
       '/conversations/{id}/quick-replies', // S3-08c
       '/conversations/{id}/read',
+      '/customer-fields', // S3-10c
+      '/customer-fields/{id}',
+      '/customer-tags', // S3-10c
+      '/customer-tags/{id}',
       '/customers', // S3-10a
       '/customers/{id}', // S3-10b
       '/customers/{id}/phone/reveal',
+      '/customers/{id}/tags/{tagId}', // S3-10c
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',
@@ -707,6 +713,7 @@ describe('pagination schemas', () => {
         ...Object.keys(NOTE_MODELS),
         ...Object.keys(RECALLED_MODELS),
         ...Object.keys(CUSTOMER_MODELS),
+        ...Object.keys(CUSTOMER_DEFINITION_MODELS),
         ...Object.keys(NOTIFICATION_MODELS),
         ...Object.keys(QUICK_REPLY_MODELS),
         ...Object.keys(ROLE_MODELS),
@@ -1008,4 +1015,32 @@ it('documents the customer profile and the audited full phone reveal (S3-10b)', 
     '415',
     '503',
   ]);
+});
+
+it('documents the tag catalogue, field definitions and tag assignment (S3-10c)', async () => {
+  const doc = await createOpenApiDocument();
+  const ops = {
+    listCustomerTags: [doc.paths['/customer-tags']?.get, 'customer.view'],
+    createCustomerTag: [doc.paths['/customer-tags']?.post, 'tenant.settings'],
+    updateCustomerTag: [doc.paths['/customer-tags/{id}']?.patch, 'tenant.settings'],
+    listCustomerFields: [doc.paths['/customer-fields']?.get, 'customer.view'],
+    createCustomerField: [doc.paths['/customer-fields']?.post, 'tenant.settings'],
+    updateCustomerField: [doc.paths['/customer-fields/{id}']?.patch, 'tenant.settings'],
+    addCustomerTag: [doc.paths['/customers/{id}/tags/{tagId}']?.put, 'customer.edit'],
+    removeCustomerTag: [doc.paths['/customers/{id}/tags/{tagId}']?.delete, 'customer.edit'],
+  } as const;
+  for (const [operationId, [op, permission]] of Object.entries(ops)) {
+    expect(op?.operationId).toBe(operationId);
+    expect(op).toHaveProperty('x-permission', permission);
+    expect(op?.responses).toHaveProperty('403');
+  }
+  expect(Object.keys(doc.paths['/customer-tags/{id}'] ?? {})).toEqual(['patch']);
+  expect(Object.keys(doc.paths['/customers/{id}/tags/{tagId}'] ?? {}).sort()).toEqual([
+    'delete',
+    'put',
+  ]);
+  expect(Object.keys(ops.addCustomerTag[0]?.responses ?? {})).toContain('204');
+  expect(Object.keys(ops.addCustomerTag[0]?.responses ?? {})).toContain('409');
+  expect(Object.keys(ops.createCustomerTag[0]?.responses ?? {})).toContain('201');
+  expect(Object.keys(ops.updateCustomerField[0]?.responses ?? {})).toContain('409');
 });

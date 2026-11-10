@@ -623,6 +623,14 @@ describe('route access metadata', () => {
           'GET /customers': 'permission:customer.view',
           'GET /customers/:id': 'permission:customer.view', // S3-10b
           'POST /customers/:id/phone/reveal': 'permission:customer.phone.full',
+          'GET /customer-tags': 'permission:customer.view', // S3-10c
+          'POST /customer-tags': 'permission:tenant.settings',
+          'PATCH /customer-tags/:id': 'permission:tenant.settings',
+          'GET /customer-fields': 'permission:customer.view',
+          'POST /customer-fields': 'permission:tenant.settings',
+          'PATCH /customer-fields/:id': 'permission:tenant.settings',
+          'PUT /customers/:id/tags/:tagId': 'permission:customer.edit',
+          'DELETE /customers/:id/tags/:tagId': 'permission:customer.edit',
           'GET /quick-replies': 'permission:chat.send',
           'POST /quick-replies': 'permission:chat.assign', // S3-08b
           'PATCH /quick-replies/:id': 'permission:chat.assign',
