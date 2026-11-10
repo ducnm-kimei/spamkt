@@ -75,10 +75,12 @@ describe('audit action catalogue', () => {
       'customer.assignee_added',
       'customer.assignee_removed',
       'customer.clinical_viewed',
+      'customer.created',
       'customer.exported',
       'customer.phone_viewed',
       'customer.tag_added',
       'customer.tag_removed',
+      'customer.updated',
       'customer_field_def.changed',
       'customer_tag_def.changed',
       'internal_note.deleted',
@@ -932,6 +934,114 @@ describe('customer tag and field definition audit actions (S3-10c)', () => {
     ['customer_field_def.changed', { action: 'created', key: 'note', type: 'text' }],
     ['customer.tag_added', { tagId: uuidv7() }],
     ['customer.tag_removed', { tagId: uuidv7() }],
+  ])('%s rejects a system actor and a missing object id', (action, after) => {
+    rejection({ action, actor: { kind: 'system' }, objectId: uuidv7(), after });
+    rejection({ action, actor: user(), after });
+  });
+});
+
+// S3-10d: profile edit and manual creation store field names and fixed codes only.
+describe('customer created and updated audit actions (S3-10d)', () => {
+  const fields = ['full_name', 'birth_date', 'gender', 'address', 'tier', 'stage', 'custom_fields'];
+  it('customer.created keeps source, primaryBranchId and withPhone on the customer', () => {
+    const customerId = uuidv7();
+    const after = { source: 'manual' as const, primaryBranchId: uuidv7(), withPhone: true };
+    expect(AUDIT_ACTIONS['customer.created'].objectType).toBe('customer');
+    expect(
+      sanitizeAuditEntry({
+        action: 'customer.created',
+        actor: user(),
+        objectId: customerId,
+        after,
+      }),
+    ).toMatchObject({ objectType: 'customer', objectId: customerId, after });
+    for (const extra of [
+      { fullName: 'Nguyen Thi A' },
+      { address: 'Ha Noi' },
+      { phone: SENTINELS.phone },
+      { source: 'zalo' },
+      { primaryBranchId: 'b1' },
+      { withPhone: 'yes' },
+    ])
+      rejection({
+        action: 'customer.created',
+        actor: user(),
+        objectId: customerId,
+        after: { ...after, ...extra },
+      });
+  });
+  it('customer.updated keeps fields, customFieldKeys and tier/stage codes', () => {
+    const customerId = uuidv7();
+    const before = {
+      fields,
+      customFieldKeys: ['visits'],
+      tier: 'new' as const,
+      stage: 'consulting' as const,
+    };
+    const after = { ...before, tier: 'vip' as const, stage: 'booked' as const };
+    expect(AUDIT_ACTIONS['customer.updated'].objectType).toBe('customer');
+    expect(
+      sanitizeAuditEntry({
+        action: 'customer.updated',
+        actor: user(),
+        objectId: customerId,
+        before,
+        after,
+      }),
+    ).toMatchObject({ objectType: 'customer', before, after });
+    const minimal = { fields: ['address'], customFieldKeys: [] };
+    expect(
+      sanitizeAuditEntry({
+        action: 'customer.updated',
+        actor: user(),
+        objectId: customerId,
+        after: minimal,
+      }).after,
+    ).toEqual(minimal);
+  });
+  it.each([
+    ['a full name', { fullName: 'Nguyen Thi A' }],
+    ['an address', { address: 'Ha Noi' }],
+    ['a birth date', { birthDate: '1990-01-01' }],
+    ['a custom value', { value: SENTINELS.phone }],
+    ['custom values', { customFields: { visits: 3 } }],
+    ['duplicate fields', { fields: ['tier', 'tier'] }],
+    ['empty fields', { fields: [] }],
+    ['an unknown column', { fields: ['display_name'] }],
+    ['a phone column', { fields: ['phone'] }],
+    ['a key that is not a code', { customFieldKeys: ['Bad Key'] }],
+    ['duplicate keys', { customFieldKeys: ['visits', 'visits'] }],
+    ['31 keys', { customFieldKeys: Array.from({ length: 31 }, (_, i) => `k${i}`) }],
+    ['an unknown tier', { tier: 'gold' }],
+    ['an unknown stage', { stage: 'lost' }],
+  ])('customer.updated rejects %s', (_name, extra) => {
+    const after = { fields: ['tier'], customFieldKeys: [], ...extra };
+    rejection({ action: 'customer.updated', actor: user(), objectId: uuidv7(), after });
+  });
+  it('customer.assignee_added without conversationId is valid (S3-06 shape unchanged)', () => {
+    const customerId = uuidv7();
+    const after = { userId: uuidv7(), kind: 'sale' as const, mode: 'auto' as const };
+    expect(
+      sanitizeAuditEntry({
+        action: 'customer.assignee_added',
+        actor: user(),
+        objectId: customerId,
+        after,
+      }).after,
+    ).toEqual(after);
+    const withConversation = { ...after, conversationId: uuidv7() };
+    expect(
+      sanitizeAuditEntry({
+        action: 'customer.assignee_added',
+        actor: user(),
+        objectId: customerId,
+        after: withConversation,
+      }).after,
+    ).toEqual(withConversation);
+  });
+  it.each([
+    ['customer.created', { source: 'manual', primaryBranchId: uuidv7(), withPhone: false }],
+    ['customer.updated', { fields: ['tier'], customFieldKeys: [] }],
   ])('%s rejects a system actor and a missing object id', (action, after) => {
     rejection({ action, actor: { kind: 'system' }, objectId: uuidv7(), after });
     rejection({ action, actor: user(), after });

@@ -1,13 +1,16 @@
 // S3-10a; US-CUS-01/04. The guard gates the route; the service reloads the data scope.
 // S3-10b; US-CUS-02/04: the profile, and the audited full phone reveal (POST: every call is a view).
-import { Controller, Get, Header, HttpCode, Inject, Param, Post, Req } from '@nestjs/common';
+// S3-10d; US-CUS-02/03: profile edit (optimistic version) and manual creation, customer.edit.
+import { Controller, Get, Header, HttpCode, Inject, Param, Patch, Post, Req } from '@nestjs/common';
 import {
   ApiBody,
+  ApiCreatedResponse,
   ApiExtraModels,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
   ApiProperty,
+  ApiPropertyOptional,
   getSchemaPath,
   ApiQuery,
   ApiTags,
@@ -22,6 +25,7 @@ import { actorOf, auditContextOf } from '../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../rbac/permission.guard.js';
 import { parseBranchFilter } from '../rbac/scope-sql.js';
 import { CustomerService } from './customer.service.js';
+import { CustomerWriteService } from './customer-write.service.js';
 
 class CustomerBranchDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
@@ -157,6 +161,47 @@ export class CustomerPhoneRevealDto implements shared.CustomerPhoneReveal {
 }
 /** customerPhoneRevealBodySchema: no field (an empty object, or no body). */
 export class CustomerPhoneRevealBodyDto {}
+const NAME = { minLength: 1, maxLength: 200, description: 'Trimmed; 1-200 characters.' } as const;
+const ADDRESS = { maxLength: 500, description: 'Trimmed; blank is null.' } as const;
+const BIRTH = { format: 'date', description: 'From 1900-01-01 to today (Asia/Ho_Chi_Minh).' };
+export class UpdateCustomerBodyDto implements shared.UpdateCustomerBody {
+  @ApiProperty({ type: 'integer', minimum: 1, description: 'Version last read.' }) version!: number;
+  @ApiProperty({ ...NAME, required: false }) fullName?: string;
+  @ApiProperty({ ...BIRTH, type: String, nullable: true, required: false })
+  birthDate?: string | null;
+  @ApiProperty({ enum: [...shared.CUSTOMER_GENDERS], required: false }) gender?: Detail['gender'];
+  @ApiProperty({ ...ADDRESS, type: String, nullable: true, required: false })
+  address?: string | null;
+  @ApiProperty({ enum: [...shared.CUSTOMER_TIERS], required: false }) tier?: Detail['tier'];
+  @ApiProperty({ enum: [...shared.CUSTOMER_STAGES], required: false }) stage?: Detail['stage'];
+  @ApiPropertyOptional({
+    type: 'object',
+    maxProperties: 30,
+    description: 'By field key (an active definition); null removes the key. Merged by key.',
+    additionalProperties: {
+      nullable: true,
+      oneOf: [{ type: 'string' }, { type: 'number' }, { type: 'boolean' }],
+    },
+  })
+  customFields?: Record<string, string | number | boolean | null>;
+}
+export class CreateCustomerBodyDto implements shared.CreateCustomerBody {
+  @ApiProperty(NAME) fullName!: string;
+  @ApiProperty({ ...UUID, description: 'An active branch the customer.edit scope covers.' })
+  primaryBranchId!: string;
+  @ApiProperty({
+    required: false,
+    minLength: 1,
+    maxLength: 32,
+    description: 'As typed; normalized to E.164, unique in the spa.',
+  })
+  phone?: string;
+  @ApiProperty({ enum: [...shared.CUSTOMER_GENDERS], required: false }) gender?: Detail['gender'];
+  @ApiProperty({ ...BIRTH, type: String, nullable: true, required: false })
+  birthDate?: string | null;
+  @ApiProperty({ ...ADDRESS, type: String, nullable: true, required: false })
+  address?: string | null;
+}
 export const CUSTOMER_MODELS = {
   CustomerBranchDto,
   CustomerTagRefDto,
@@ -172,14 +217,22 @@ export const CUSTOMER_MODELS = {
   CustomerRevealedPhoneDto,
   CustomerPhoneRevealDto,
   CustomerPhoneRevealBodyDto,
+  UpdateCustomerBodyDto,
+  CreateCustomerBodyDto,
 };
 const ID_PARAM = { name: 'id', schema: { type: 'string', format: 'uuid' } } as const;
 const NOT_FOUND = `Another tenant's, out of scope, or malformed (${shared.API_ERROR_CODES.NOT_FOUND}, same body).`;
 const query = (name: string, schema: SchemaObject) => ({ name, required: false, schema });
+const C = shared.CUSTOMER_ERROR_CODES;
+const BAD = `Invalid body (${shared.API_ERROR_CODES.BAD_REQUEST}).`;
+const NO_EDIT = 'Missing customer.edit or customer.view (PERMISSION_DENIED).';
 @ApiTags('customers')
 @Controller('customers')
 export class CustomerController {
-  constructor(@Inject(CustomerService) private readonly customers: CustomerService) {}
+  constructor(
+    @Inject(CustomerService) private readonly customers: CustomerService,
+    @Inject(CustomerWriteService) private readonly writes: CustomerWriteService,
+  ) {}
   @Get()
   @Header('Cache-Control', 'no-store')
   @RequirePermission('customer.view')
@@ -250,5 +303,55 @@ export class CustomerController {
     return guarded(
       this.customers.revealPhone(actorOf(req), id, req.body as unknown, auditContextOf(req)),
     );
+  }
+
+  @Post()
+  @HttpCode(201)
+  @RequirePermission('customer.edit')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'createCustomer',
+    description:
+      'One customer added by hand (source manual). A creator covered only by assigned becomes its sale.',
+  })
+  @ApiBody({ type: CreateCustomerBodyDto })
+  @ApiCreatedResponse({ type: CustomerDetailDto })
+  @ApiProblemResponse(400, `${BAD} Also an invalid phone.`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_EDIT)
+  @ApiProblemResponse(
+    404,
+    `The branch is archived, outside customer.edit, another tenant's or malformed (${shared.API_ERROR_CODES.NOT_FOUND}, same body).`,
+  )
+  @ApiProblemResponse(
+    409,
+    `${C.PHONE_EXISTS}: The phone already belongs to another customer of this spa; no id is returned (search GET /customers?q=<phone>, which is scoped).`,
+  )
+  async create(@Req() req: Request): Promise<shared.CustomerDetail> {
+    scopeAccessOf(req, 'customer.edit');
+    return guarded(this.writes.create(actorOf(req), req.body as unknown, auditContextOf(req)));
+  }
+
+  @Patch(':id')
+  @RequirePermission('customer.edit')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'updateCustomer',
+    description: 'Edits the profile; nothing changed: the same version, no audit row.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiBody({ type: UpdateCustomerBodyDto })
+  @ApiOkResponse({ type: CustomerDetailDto })
+  @ApiProblemResponse(
+    400,
+    `${BAD} Or a custom field value not matching an active definition (${C.CUSTOM_FIELD_INVALID}, never echoed).`,
+  )
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_EDIT)
+  @ApiProblemResponse(404, `Merged, outside customer.view or customer.edit. ${NOT_FOUND}`)
+  @ApiProblemResponse(409, `Stale version (${C.VERSION_CONFLICT}).`)
+  async update(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerDetail> {
+    scopeAccessOf(req, 'customer.edit');
+    return guarded(this.writes.update(actorOf(req), id, req.body as unknown, auditContextOf(req)));
   }
 }

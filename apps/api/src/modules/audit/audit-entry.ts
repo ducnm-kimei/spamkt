@@ -10,7 +10,13 @@
 // `channel.connect` is ONE owner-only permission; connect, QR rescan and removal are three actions
 // (owner decision, 21/10, #83). Each business operation records its event in its own task.
 import { isValidRequestId } from '@spamkt/logger';
-import { CHANNEL_KINDS, CUSTOMER_FIELD_TYPES, auditPermissionGrantSchema } from '@spamkt/shared';
+import {
+  CHANNEL_KINDS,
+  CUSTOMER_FIELD_TYPES,
+  CUSTOMER_STAGES,
+  CUSTOMER_TIERS,
+  auditPermissionGrantSchema,
+} from '@spamkt/shared';
 import { z } from 'zod';
 import {
   CUSTOMER_ASSIGNEE_KINDS,
@@ -76,6 +82,17 @@ const assigneeFields = {
   conversationId: uuid,
 };
 const defChange = z.enum(['created', 'updated', 'archived', 'restored']);
+// S3-10d: the editable customer columns (PATCH /customers/:id), in their audit order.
+export const CUSTOMER_UPDATED_FIELDS = [
+  'full_name',
+  'birth_date',
+  'gender',
+  'address',
+  'tier',
+  'stage',
+  'custom_fields',
+] as const;
+const customerColumn = z.enum(CUSTOMER_UPDATED_FIELDS);
 const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
@@ -235,6 +252,19 @@ export const AUDIT_ACTIONS = Object.freeze({
   }),
   'customer.tag_added': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
   'customer.tag_removed': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
+  // S3-10d: field names and fixed codes only, never a name, address, birth date or custom value.
+  // `fields`: the columns that changed, in a fixed order; tier/stage only when they changed.
+  'customer.created': define('customer', BY_USER, REQUIRED, {
+    source: z.enum(['manual']),
+    primaryBranchId: uuid,
+    withPhone: flag,
+  }),
+  'customer.updated': define('customer', BY_USER, REQUIRED, {
+    fields: z.array(customerColumn).min(1).max(7).refine(distinct),
+    customFieldKeys: z.array(code).max(30).refine(distinct),
+    tier: z.enum(CUSTOMER_TIERS),
+    stage: z.enum(CUSTOMER_STAGES),
+  }),
   'campaign.created': define('campaign', BY_USER, REQUIRED, campaignFields),
   'campaign.approved': define('campaign', BY_USER, REQUIRED),
   // The system stops a campaign itself when its error rate passes the threshold (invariant 6).

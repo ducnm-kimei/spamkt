@@ -899,6 +899,45 @@
         "required": ["items"],
         "type": "object"
       },
+      "CreateCustomerBodyDto": {
+        "properties": {
+          "address": {
+            "description": "Trimmed; blank is null.",
+            "maxLength": 500,
+            "nullable": true,
+            "type": "string"
+          },
+          "birthDate": {
+            "description": "From 1900-01-01 to today (Asia/Ho_Chi_Minh).",
+            "format": "date",
+            "nullable": true,
+            "type": "string"
+          },
+          "fullName": {
+            "description": "Trimmed; 1-200 characters.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "gender": {
+            "enum": ["male", "female", "other", "unknown"],
+            "type": "string"
+          },
+          "phone": {
+            "description": "As typed; normalized to E.164, unique in the spa.",
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          },
+          "primaryBranchId": {
+            "description": "An active branch the customer.edit scope covers.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["fullName", "primaryBranchId"],
+        "type": "object"
+      },
       "CreateCustomerFieldBodyDto": {
         "properties": {
           "key": {
@@ -3995,6 +4034,66 @@
           }
         },
         "required": ["toUserId"],
+        "type": "object"
+      },
+      "UpdateCustomerBodyDto": {
+        "properties": {
+          "address": {
+            "description": "Trimmed; blank is null.",
+            "maxLength": 500,
+            "nullable": true,
+            "type": "string"
+          },
+          "birthDate": {
+            "description": "From 1900-01-01 to today (Asia/Ho_Chi_Minh).",
+            "format": "date",
+            "nullable": true,
+            "type": "string"
+          },
+          "customFields": {
+            "additionalProperties": {
+              "nullable": true,
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "description": "By field key (an active definition); null removes the key. Merged by key.",
+            "maxProperties": 30,
+            "type": "object"
+          },
+          "fullName": {
+            "description": "Trimmed; 1-200 characters.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "gender": {
+            "enum": ["male", "female", "other", "unknown"],
+            "type": "string"
+          },
+          "stage": {
+            "enum": ["consulting", "booked", "in_treatment", "dormant"],
+            "type": "string"
+          },
+          "tier": {
+            "enum": ["new", "loyal", "vip"],
+            "type": "string"
+          },
+          "version": {
+            "description": "Version last read.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": ["version"],
         "type": "object"
       },
       "UpdateCustomerFieldBodyDto": {
@@ -9237,6 +9336,129 @@
         "tags": ["customers"],
         "x-permission": "customer.view",
         "x-route-access": "permission"
+      },
+      "post": {
+        "description": "One customer added by hand (source manual). A creator covered only by assigned becomes its sale.",
+        "operationId": "createCustomer",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCustomerBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerDetailDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST). Also an invalid phone."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.edit or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.edit at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "The branch is archived, outside customer.edit, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "PHONE_EXISTS: The phone already belongs to another customer of this spa; no id is returned (search GET /customers?q=<phone>, which is scoped)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.edit",
+        "x-route-access": "permission"
       }
     },
     "/customers/{id}": {
@@ -9330,6 +9552,139 @@
         "summary": "",
         "tags": ["customers"],
         "x-permission": "customer.view",
+        "x-route-access": "permission"
+      },
+      "patch": {
+        "description": "Edits the profile; nothing changed: the same version, no audit row.",
+        "operationId": "updateCustomer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCustomerBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerDetailDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST). Or a custom field value not matching an active definition (CUSTOM_FIELD_INVALID, never echoed)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.edit or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.edit at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Merged, outside customer.view or customer.edit. Another tenant's, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Stale version (VERSION_CONFLICT)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.edit",
         "x-route-access": "permission"
       }
     },

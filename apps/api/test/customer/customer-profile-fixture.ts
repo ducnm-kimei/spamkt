@@ -277,7 +277,7 @@ export async function buildProfileWorld(prefix: string): Promise<ProfileWorld> {
   return { server, ta, tb, host, foreignHost, logs, actors, k, B, C, cv, phoneIdentityB };
 }
 
-/** One request as `key` (tenant B's host for ownerT2). */
+/** One request as `key` (tenant B's host for ownerT2); a body for POST, or when given. */
 export function request(w: ProfileWorld, key: Key, method: string, path: string, body?: unknown) {
   return send(
     w.server.port,
@@ -286,7 +286,7 @@ export function request(w: ProfileWorld, key: Key, method: string, path: string,
     path,
     {
       lines: [['authorization', `Bearer ${w.actors[key].token}`]],
-      ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
+      ...(method === 'POST' || body !== undefined ? { body: JSON.stringify(body ?? {}) } : {}),
     },
   );
 }

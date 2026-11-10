@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { CUSTOMER_SETTINGS_ERROR_CODES, customFieldValuesSchema } from './customer-settings.ts';
 import {
+  CUSTOMER_ERROR_CODES,
+  createCustomerBodySchema,
   customerDetailSchema,
   customerListItemSchema,
   customerListQuerySchema,
   customerListSchema,
   customerPhoneRevealBodySchema,
   customerPhoneRevealSchema,
+  updateCustomerBodySchema,
 } from './customers.ts';
 
 const id = '019a0000-0000-7000-8000-000000000001';
@@ -133,6 +137,153 @@ describe('customer profile contracts', () => {
     for (const value of ['0912345678', '09xx xxx 678', '+0912345678'])
       expect(
         customerPhoneRevealSchema.safeParse({ ...ok, phones: [{ identityId: id, value }] }).success,
+      ).toBe(false);
+  });
+});
+
+// S3-10d: profile edit and manual creation bodies.
+describe('customer edit and create contracts (S3-10d)', () => {
+  const s = updateCustomerBodySchema;
+  it('error codes are the same strings as the settings codes', () => {
+    expect(CUSTOMER_ERROR_CODES).toEqual({
+      VERSION_CONFLICT: 'VERSION_CONFLICT',
+      PHONE_EXISTS: 'PHONE_EXISTS',
+      CUSTOM_FIELD_INVALID: 'CUSTOM_FIELD_INVALID',
+    });
+    expect(CUSTOMER_ERROR_CODES.VERSION_CONFLICT).toBe(
+      CUSTOMER_SETTINGS_ERROR_CODES.VERSION_CONFLICT,
+    );
+    expect(CUSTOMER_ERROR_CODES.CUSTOM_FIELD_INVALID).toBe(
+      CUSTOMER_SETTINGS_ERROR_CODES.CUSTOM_FIELD_INVALID,
+    );
+  });
+  it('update: version plus at least one field; trims, empty address is null', () => {
+    expect(s.parse({ version: 1, fullName: '  Trần Văn Bình ' })).toEqual({
+      version: 1,
+      fullName: 'Trần Văn Bình',
+    });
+    expect(s.parse({ version: 2, address: '   ' })).toEqual({ version: 2, address: null });
+    expect(s.parse({ version: 2, address: null, birthDate: null })).toEqual({
+      version: 2,
+      address: null,
+      birthDate: null,
+    });
+    expect(
+      s.parse({
+        version: 3,
+        birthDate: '1990-02-28',
+        gender: 'female',
+        tier: 'vip',
+        stage: 'booked',
+        customFields: { visits: 3, note: null, vip: true, since: '2020-01-01' },
+      }).customFields,
+    ).toEqual({ visits: 3, note: null, vip: true, since: '2020-01-01' });
+    expect(s.parse({ version: 1, fullName: '😀'.repeat(200) }).fullName).toHaveLength(400);
+  });
+  it.each([
+    ['only version', { version: 1 }],
+    ['no version', { fullName: 'A' }],
+    ['version 0', { version: 0, tier: 'vip' }],
+    ['version 1.5', { version: 1.5, tier: 'vip' }],
+    ['displayName', { version: 1, displayName: 'A' }],
+    ['primaryBranchId', { version: 1, primaryBranchId: id }],
+    ['phone', { version: 1, phone: '0912345678' }],
+    ['source', { version: 1, source: 'manual' }],
+    ['mergedIntoId', { version: 1, mergedIntoId: id }],
+    ['blank name', { version: 1, fullName: '   ' }],
+    ['null name', { version: 1, fullName: null }],
+    ['201 code points', { version: 1, fullName: 'a'.repeat(201) }],
+    ['NUL in name', { version: 1, fullName: 'a\u0000b' }],
+    ['lone surrogate', { version: 1, fullName: 'a\ud800' }],
+    ['501 address', { version: 1, address: 'a'.repeat(501) }],
+    ['birth date shape', { version: 1, birthDate: '1990-2-28' }],
+    ['birth date not real', { version: 1, birthDate: '1990-02-30' }],
+    ['birth date before 1900', { version: 1, birthDate: '1899-12-31' }],
+    ['birth date in the future', { version: 1, birthDate: '2999-01-01' }],
+    ['unknown gender', { version: 1, gender: 'x' }],
+    ['unknown tier', { version: 1, tier: 'gold' }],
+    ['unknown stage', { version: 1, stage: 'lost' }],
+    ['nested custom value', { version: 1, customFields: { visits: { a: 1 } } }],
+    ['bad custom key', { version: 1, customFields: { 'Bad Key': 1 } }],
+    [
+      '31 custom keys',
+      {
+        version: 1,
+        customFields: Object.fromEntries(Array.from({ length: 31 }, (_, i) => [`k${i}x`, 1])),
+      },
+    ],
+  ])('update rejects %s', (_, body) => {
+    expect(updateCustomerBodySchema.safeParse(body).success).toBe(false);
+  });
+  it('create: fullName and primaryBranchId required, phone 1-32 chars', () => {
+    const upper = id.toUpperCase();
+    expect(createCustomerBodySchema.parse({ fullName: ' Lan ', primaryBranchId: upper })).toEqual({
+      fullName: 'Lan',
+      primaryBranchId: id,
+    });
+    expect(
+      createCustomerBodySchema.parse({
+        fullName: 'Lan',
+        primaryBranchId: id,
+        phone: '0912 345 678',
+        gender: 'female',
+        birthDate: '1990-02-28',
+        address: '',
+      }),
+    ).toEqual({
+      fullName: 'Lan',
+      primaryBranchId: id,
+      phone: '0912 345 678',
+      gender: 'female',
+      birthDate: '1990-02-28',
+      address: null,
+    });
+    for (const body of [
+      { primaryBranchId: id },
+      { fullName: 'Lan' },
+      { fullName: 'Lan', primaryBranchId: 'b' },
+      { fullName: 'Lan', primaryBranchId: id, phone: '' },
+      { fullName: 'Lan', primaryBranchId: id, phone: '1'.repeat(33) },
+      { fullName: 'Lan', primaryBranchId: id, source: 'manual' },
+      { fullName: 'Lan', primaryBranchId: id, displayName: 'x' },
+      { fullName: 'Lan', primaryBranchId: id, tier: 'vip' },
+      { fullName: 'Lan', primaryBranchId: id, stage: 'booked' },
+      { fullName: 'Lan', primaryBranchId: id, customFields: {} },
+    ])
+      expect(createCustomerBodySchema.safeParse(body).success, JSON.stringify(body)).toBe(false);
+  });
+  it('the custom field values shape matches customFieldValuesSchema', () => {
+    const samples: unknown[] = [
+      {},
+      { visits: 1, note: 'x', vip: false, gone: null },
+      { 'Bad Key': 1 },
+      { a: 1 },
+      { ab: [1] },
+      Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`k${i}x`, 1])),
+      Object.fromEntries(Array.from({ length: 31 }, (_, i) => [`k${i}x`, 1])),
+    ];
+    for (const customFields of samples)
+      expect(updateCustomerBodySchema.safeParse({ version: 1, customFields }).success).toBe(
+        customFieldValuesSchema.safeParse(customFields).success,
+      );
+  });
+
+  it('create body is strict and needs fullName and primaryBranchId', () => {
+    const branch = '0198a000-0000-7000-8000-000000000001';
+    expect(
+      createCustomerBodySchema.safeParse({ fullName: 'A', primaryBranchId: branch }).success,
+    ).toBe(true);
+    expect(createCustomerBodySchema.safeParse({ primaryBranchId: branch }).success).toBe(false);
+    expect(createCustomerBodySchema.safeParse({ fullName: 'A' }).success).toBe(false);
+    for (const extra of [
+      { source: 'import' },
+      { displayName: 'x' },
+      { tier: 'vip' },
+      { customFields: {} },
+    ])
+      expect(
+        createCustomerBodySchema.safeParse({ fullName: 'A', primaryBranchId: branch, ...extra })
+          .success,
       ).toBe(false);
   });
 });

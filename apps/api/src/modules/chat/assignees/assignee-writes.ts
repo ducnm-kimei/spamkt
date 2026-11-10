@@ -160,6 +160,23 @@ export async function autoAssignFirstReply(
   return true;
 }
 
+/** The creator becomes the customer's `sale` (assigned by themselves) with its history row
+ * (source `system`, no conversation). Only ever the creator, only `sale`. */
+export async function insertSelfSaleAssignee(
+  tx: Tx,
+  customerId: string,
+  userId: string,
+): Promise<void> {
+  await tx.execute(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind,
+      assigned_by)
+    VALUES (current_setting('app.tenant_id')::uuid, ${customerId}::uuid, ${userId}::uuid, 'sale',
+      ${userId}::uuid)`);
+  await tx.execute(sql`INSERT INTO customer_assignee_events (id, tenant_id, customer_id, user_id,
+      kind, action, source, actor_user_id, conversation_id)
+    VALUES (${uuidv7()}::uuid, current_setting('app.tenant_id')::uuid, ${customerId}::uuid,
+      ${userId}::uuid, 'sale', 'assigned', 'system', ${userId}::uuid, NULL)`);
+}
+
 // S3-06b: the list and the manager writes (chat.assign).
 const uuid = z.uuid();
 
