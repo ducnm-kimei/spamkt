@@ -40,7 +40,7 @@ for n in sorted(chosen):
     labels = [l["name"] for l in p["labels"]]
     risk = next((l.split(":")[1] for l in labels if l.startswith("risk:")), "-")
     review = security = "—"
-    if risk in ("R2", "R3", "-") or "needs-owner" in labels:
+    if risk in ("R2", "R3", "-") or "needs-owner" in labels or "owner-spot-check" in labels:
         v = subprocess.run(["gh", "pr", "view", str(n), "--json", "comments,reviews"], capture_output=True, text=True)
         c = subprocess.run(["gh", "api", "repos/{owner}/{repo}/pulls/%d/comments" % n, "--jq", "length"],
                            capture_output=True, text=True)

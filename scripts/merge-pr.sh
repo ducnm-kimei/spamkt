@@ -7,8 +7,8 @@
 #   scripts/merge-pr.sh <PR> --auto R3 --reviewed <sha>   # P5: needs the [security-review <sha7>] comment
 #   scripts/merge-pr.sh <PR> --owner [--reviewed <sha>]   # the owner's own merge, never from a cook2 worktree
 #
-# Steps, each must pass: local CI green on the PR head (runs cook-local-ci.sh when no result exists: the fast
-# tier, a few minutes; the full suite runs once per task at scripts/cook2-helpers/task-gate.sh),
+# Steps, each must pass: (only with COOK_CI_PER_PR=1: local CI on the PR head; by default the full suite runs once
+# per task at scripts/cook2-helpers/task-gate.sh),
 # cook-merge-check.sh with the same arguments prints "OK #<PR> …", then squash merge of exactly that head
 # (--match-head-commit: a push during CI is never merged unchecked). Both gate scripts are taken from
 # origin/dev, never from this checkout, so a PR that edits them does not judge itself.
@@ -28,12 +28,16 @@ for f in cook-local-ci.sh cook-merge-check.sh; do
   git show "origin/dev:scripts/$f" > "$tmp/$f" || { echo "merge-pr: cannot read $f from origin/dev" >&2; exit 1; }
 done
 head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || { echo "merge-pr: cannot read PR #$PR" >&2; exit 1; }
-# Always called: it returns at once when this head (or the same tree) is already green in a covering mode.
-# --auto R3 needs the full tier (cook-merge-check.sh refuses a fast result for it).
-ci_full=""
-[ "$1 ${2:-}" = "--auto R3" ] && ci_full=1
-echo "local CI ($([ -n "$ci_full" ] && echo 'full, --auto R3, ~15-35 min' || echo 'fast tier, a few minutes')) on ${head:0:7}…"
-COOK_CI_FULL=$ci_full bash "$tmp/cook-local-ci.sh" "$PR" || { echo "merge-pr: local CI failed, not merging" >&2; exit 1; }
+# No local CI per PR (owner decision 10/11/2026): the full suite runs once per task on dev
+# (scripts/cook2-helpers/task-gate.sh). COOK_CI_PER_PR=1 restores it.
+main_co=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
+fixing_freeze=""
+[ -f "$main_co/.cook/ci-freeze" ] && [ -n "${COOK_CI_FIX_FREEZE:-}" ] && fixing_freeze=1 # the fix needs full CI
+if [ -n "${COOK_CI_PER_PR:-}" ] || [ -n "$fixing_freeze" ]; then
+  ci_full=""
+  { [ "$1 ${2:-}" = "--auto R3" ] || [ -n "$fixing_freeze" ]; } && ci_full=1
+  COOK_CI_FULL=$ci_full bash "$tmp/cook-local-ci.sh" "$PR" || { echo "merge-pr: local CI failed, not merging" >&2; exit 1; }
+fi
 check=$(bash "$tmp/cook-merge-check.sh" "$PR" "$@" 2>&1)
 rc=$?
 printf '%s\n' "$check" | tail -12
@@ -46,3 +50,8 @@ gh pr merge "$PR" --squash --delete-branch --match-head-commit "$head" \
   || [ "$(gh pr view "$PR" --json state --jq .state 2>/dev/null)" = MERGED ] \
   || { echo "merge-pr: gh pr merge failed" >&2; exit 1; }
 gh pr view "$PR" --json state,mergeCommit --jq '"PR #'"$PR"' \(.state) \(.mergeCommit.oid[0:7])"'
+# Full auto (owner decision 10/11/2026): a PR that used to wait for the owner gets owner-spot-check.
+if printf '%s\n' "$check" | grep -q "^NOTE #$PR owner_only=yes" \
+  || gh pr view "$PR" --json labels --jq '[.labels[].name]|index("needs-owner")' 2>/dev/null | grep -q '[0-9]'; then
+  gh pr edit "$PR" --add-label owner-spot-check >/dev/null 2>&1 || echo "merge-pr: warning: could not add owner-spot-check to #$PR" >&2
+fi
