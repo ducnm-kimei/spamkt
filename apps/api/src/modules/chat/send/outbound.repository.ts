@@ -170,7 +170,7 @@ export async function queueOutboundMessage(
   // Lock order as ingest: the customer, then the conversation (erd.md decision 21). The
   // conversation lock (by id, the scope is not checked again after waiting) serializes two
   // requests of one idempotency key before findByKey.
-  if (candidate) await lockCustomer(tx, customerId);
+  const locked = candidate ? await lockCustomer(tx, customerId) : false;
   await tx.execute(sql`SELECT 1 FROM conversations WHERE id = ${conversationId} FOR UPDATE`);
 
   const existing = await findByKey(tx, accountId, 'external_message_id', key, null);
@@ -220,7 +220,8 @@ export async function queueOutboundMessage(
   await enqueue(tx, sendJob(tenantId, id), account);
   // The first sender into the queue becomes the `sale`, in this transaction (one winner: the
   // customer lock; a loser's message is still queued above).
-  if (candidate) await autoAssignFirstReply(tx, audit, { customerId, userId, conversationId });
+  if (candidate && locked)
+    await autoAssignFirstReply(tx, audit, { customerId, userId, conversationId });
   const row = await loadMessage(tx, id, sentAt);
   return { replayed: false, row: row! };
 }

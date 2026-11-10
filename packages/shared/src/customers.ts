@@ -143,6 +143,8 @@ export type CustomerPhoneReveal = z.infer<typeof customerPhoneRevealSchema>;
 // value on create. A rejected value is never echoed.
 /** Business error codes of the customer profile writes (same strings as customer-settings.ts). */
 export const CUSTOMER_ERROR_CODES = {
+  /** 409: the customer was merged into another profile; reload. */
+  CUSTOMER_MERGED: 'CUSTOMER_MERGED',
   /** 409 edit: the profile changed since the caller read it. */
   VERSION_CONFLICT: 'VERSION_CONFLICT',
   /** 409 create: the phone already belongs to a customer of this spa (no id returned). */

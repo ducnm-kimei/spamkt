@@ -148,6 +148,7 @@ describe('customer edit and create contracts (S3-10d)', () => {
   const s = updateCustomerBodySchema;
   it('error codes are the same strings as the settings codes', () => {
     expect(CUSTOMER_ERROR_CODES).toEqual({
+      CUSTOMER_MERGED: 'CUSTOMER_MERGED',
       VERSION_CONFLICT: 'VERSION_CONFLICT',
       PHONE_EXISTS: 'PHONE_EXISTS',
       PHONE_LIMIT_REACHED: 'PHONE_LIMIT_REACHED',

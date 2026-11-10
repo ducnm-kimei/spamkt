@@ -4867,7 +4867,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Already an assignee of the customer with another kind (ASSIGNEE_EXISTS). */
+      /** @description Already an assignee of the customer with another kind (ASSIGNEE_EXISTS). The customer was merged into another profile; reload (CUSTOMER_MERGED). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -4948,6 +4948,15 @@ export interface operations {
       };
       /** @description Missing, out of scope or another tenant's (NOT_FOUND, same body). Also a group conversation, or chat.assign not covering the branch of every 1-1 conversation of the customer. Also when userId is not an assignee. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description The customer was merged into another profile; reload (CUSTOMER_MERGED). */
+      409: {
         headers: {
           [name: string]: unknown;
         };
@@ -5039,7 +5048,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description toUserId: Already an assignee of the customer with another kind (ASSIGNEE_EXISTS). */
+      /** @description toUserId: Already an assignee of the customer with another kind (ASSIGNEE_EXISTS). The customer was merged into another profile; reload (CUSTOMER_MERGED). */
       409: {
         headers: {
           [name: string]: unknown;
