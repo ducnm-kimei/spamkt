@@ -27,6 +27,18 @@ git fetch -q origin "$COOK2_BASE" || { echo "task-gate: git fetch failed"; exit 
 sha=$(git rev-parse "origin/$COOK2_BASE")
 GATES=$(mktemp -d); trap 'rm -rf "$GATES"' EXIT
 git show "origin/$COOK2_BASE:scripts/cook-local-ci.sh" > "$GATES/cook-local-ci.sh" || { echo "task-gate: cannot read cook-local-ci.sh"; exit 2; }
+# Docs and process only (owner decision 10/11/2026): when dev changed nothing but docs, *.md and the harness
+# (.claude/, .github/, the cook/merge scripts) since the last green task gate, and dev is not frozen, there is no
+# code to test: record it and skip the run. Without a recorded green gate (first run) the suite runs.
+PROCESS_ONLY='^(docs/|\.claude/|\.github/|scripts/(cook[^/]*|cook2-helpers/.*|merge-pr\.sh|release-digest\.sh)$)|\.md$'
+last=$(cat "$main/.cook/task-gate-green" 2>/dev/null)
+if [ ! -f "$main/.cook/ci-freeze" ] && [ -n "$last" ] && git merge-base --is-ancestor "$last" "$sha" 2>/dev/null; then
+  changed=$(git diff --name-only "$last" "$sha")
+  if ! grep -qvE "$PROCESS_ONLY" <<< "$changed"; then
+    printf '{"task":"%s","sha":"%s","ok":true,"skipped":"docs/process only since %s","at":"%s"}\n' "$T" "$sha" "$last" "$(date -u +%FT%TZ)" > "$W/task-gate.json"
+    echo "OK task gate $T ${sha:0:7} (docs/process only since the last green gate ${last:0:7}: no CI)"; exit 0
+  fi
+fi
 echo "task gate $T: full local CI on $COOK2_BASE ${sha:0:7} (~15-35 min, not a hang)…"
 COOK_CI_TIER=full bash "$GATES/cook-local-ci.sh" "$sha" > "$W/task-gate.log" 2>&1; rc=$?
 # 1 = a step failed; 2 = fetch/clone/lock; anything else (130, 143: stopped by cook2-stop, a timeout) never ran
@@ -42,6 +54,7 @@ if [ $rc -eq 0 ]; then
     echo "GREEN task gate $T ${sha:0:7}, but the freeze stays: $why"; exit 3
   fi
   rm -f "$main/.cook/ci-freeze"
+  echo "$sha" > "$main/.cook/task-gate-green"
   printf '{"task":"%s","sha":"%s","ok":true,"at":"%s"}\n' "$T" "$sha" "$(date -u +%FT%TZ)" > "$W/task-gate.json"
   echo "OK task gate $T ${sha:0:7}"; exit 0
 fi
