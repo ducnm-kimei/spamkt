@@ -182,6 +182,16 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     note: 'callRoute fills :id only; four cases with real identities: test/customer/customer-phones-http.test.ts',
   },
   'PATCH /customers/:id': { kind: 'customer', body: () => ({ version: 1, tier: 'vip' }) },
+  // S3-11e: the body names a second customer; a fresh id is no customer (404 after the permission
+  // and scope gates). Success needs a recorded phone duplicate: four cases with real pairs in
+  // test/customer/customer-merge-http.test.ts.
+  'POST /customers/:id/merge': {
+    kind: 'customer',
+    body: () => ({ mergedCustomerId: uuidv7(), keptVersion: 1, mergedVersion: 1 }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'mergedCustomerId is a fresh id (no customer: 404 after the permission and scope gates); a merge needs a recorded phone duplicate. Four cases: test/customer/customer-merge-http.test.ts.',
+  },
   // S3-10c: tag catalogue and custom field definitions (read customer.view, write
   // tenant.settings), tag assignment (customer.edit in scope).
   'GET /customer-tags': { kind: 'none' },

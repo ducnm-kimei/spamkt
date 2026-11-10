@@ -17,6 +17,7 @@ export const CUSTOMER_ASSIGNEES_CHANGED_EVENT = 'customer.assignees_changed';
 export const NOTE_CREATED_EVENT = 'note.created';
 export const NOTE_DELETED_EVENT = 'note.deleted';
 export const NOTIFICATIONS_CHANGED_EVENT = 'notifications.changed';
+export const CUSTOMER_MERGED_EVENT = 'customer.merged';
 export const CHAT_EVENT_VERSION = 1;
 const instant = z.iso.datetime();
 export const messageReceivedEventSchema = z.strictObject({
@@ -78,6 +79,11 @@ export const noteDeletedEventSchema = z.strictObject({
 export const notificationsChangedEventSchema = z.strictObject({
   userIds: z.array(z.uuid()).min(1).max(50),
 });
+// S3-11e: ids only; S3-11f fans it out.
+export const customerMergedEventSchema = z.strictObject({
+  keptCustomerId: z.uuid(),
+  mergedCustomerId: z.uuid(),
+});
 const schemas = {
   [MESSAGE_RECEIVED_EVENT]: messageReceivedEventSchema,
   [MESSAGE_STATUS_CHANGED_EVENT]: messageStatusChangedEventSchema,
@@ -87,6 +93,7 @@ const schemas = {
   [NOTE_CREATED_EVENT]: noteCreatedEventSchema,
   [NOTE_DELETED_EVENT]: noteDeletedEventSchema,
   [NOTIFICATIONS_CHANGED_EVENT]: notificationsChangedEventSchema,
+  [CUSTOMER_MERGED_EVENT]: customerMergedEventSchema,
 };
 class ChatEventError extends Error {
   readonly code = 'CHAT_EVENT_DB_FAILED';

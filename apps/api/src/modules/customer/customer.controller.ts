@@ -1,6 +1,7 @@
 // S3-10a; US-CUS-01/04. The guard gates the route; the service reloads the data scope.
 // S3-10b; US-CUS-02/04: the profile, and the audited full phone reveal (POST: every call is a view).
 // S3-10d; US-CUS-02/03: profile edit (optimistic version) and manual creation, customer.edit.
+// S3-11e; US-CUS-06: merge of two profiles linked by a recorded phone duplicate, customer.edit.
 import {
   Controller,
   Delete,
@@ -39,6 +40,7 @@ import { scopeAccessOf } from '../rbac/permission.guard.js';
 import { parseBranchFilter } from '../rbac/scope-sql.js';
 import { CustomerService } from './customer.service.js';
 import { CustomerIdentityService } from './customer-identity.service.js';
+import { CustomerMergeService } from './customer-merge.service.js';
 import { CustomerWriteService } from './customer-write.service.js';
 
 class CustomerBranchDto {
@@ -220,8 +222,17 @@ export class CustomerPhoneBodyDto implements shared.CustomerPhoneBody {
   @ApiProperty({ minLength: 1, maxLength: 32, description: 'Trimmed and normalized to E.164.' })
   phone!: string;
 }
+export class MergeCustomerBodyDto implements shared.MergeCustomerBody {
+  @ApiProperty({ ...UUID, description: 'Merged into :id (kept); not :id itself.' })
+  mergedCustomerId!: string;
+  @ApiProperty({ type: 'integer', minimum: 1, description: 'Version of :id last read.' })
+  keptVersion!: number;
+  @ApiProperty({ type: 'integer', minimum: 1, description: 'Version of the merged one last read.' })
+  mergedVersion!: number;
+}
 export const CUSTOMER_MODELS = {
   CustomerPhoneBodyDto,
+  MergeCustomerBodyDto,
   CustomerBranchDto,
   CustomerTagRefDto,
   CustomerSaleAssigneeDto,
@@ -255,6 +266,7 @@ export class CustomerController {
     @Inject(CustomerService) private readonly customers: CustomerService,
     @Inject(CustomerWriteService) private readonly writes: CustomerWriteService,
     @Inject(CustomerIdentityService) private readonly identities: CustomerIdentityService,
+    @Inject(CustomerMergeService) private readonly merges: CustomerMergeService,
   ) {}
   @Get()
   @Header('Cache-Control', 'no-store')
@@ -376,6 +388,35 @@ export class CustomerController {
   async update(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerDetail> {
     scopeAccessOf(req, 'customer.edit');
     return guarded(this.writes.update(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post(':id/merge')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.edit')
+  @ApiOperation({
+    operationId: 'mergeCustomers',
+    description:
+      "Merges mergedCustomerId into :id (kept). Both must be within the caller's customer.edit and customer.view scope and linked by a recorded phone duplicate; never by Zalo id. Not reversible.",
+  })
+  @ApiParam(ID_PARAM)
+  @ApiBody({ type: MergeCustomerBodyDto })
+  @ApiOkResponse({ type: CustomerDetailDto, description: 'The kept profile.' })
+  @ApiProblemResponse(400, `${BAD} Also mergedCustomerId equal to :id.`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_EDIT)
+  @ApiProblemResponse(404, `Either side outside customer.view or customer.edit. ${NOT_FOUND}`)
+  @ApiProblemResponse(
+    409,
+    `${C.CUSTOMER_MERGED}: either side is already merged, also by a concurrent merge. ${C.VERSION_CONFLICT}: a stale keptVersion or mergedVersion.`,
+  )
+  @ApiProblemResponse(
+    422,
+    `${C.MERGE_NOT_DUPLICATE}: no recorded phone duplicate links the two. ${C.MERGE_CROSS_BRANCH}: they span branches the caller's customer.edit does not all cover.`,
+  )
+  async merge(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerDetail> {
+    scopeAccessOf(req, 'customer.edit');
+    return guarded(this.merges.merge(actorOf(req), id, req.body as unknown, auditContextOf(req)));
   }
 
   @Post(':id/phones')

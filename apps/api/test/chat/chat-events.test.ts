@@ -4,7 +4,9 @@ import { DbAccessError, sqlStateOf, type Tx } from '../../src/platform/db/index.
 import {
   CONVERSATION_UPDATED_EVENT,
   CUSTOMER_ASSIGNEES_CHANGED_EVENT,
+  CUSTOMER_MERGED_EVENT,
   customerAssigneesChangedEventSchema,
+  customerMergedEventSchema,
   MESSAGE_STATUS_CHANGED_EVENT,
   messageStatusChangedEventSchema,
   NOTE_CREATED_EVENT,
@@ -232,6 +234,31 @@ describe('notifications.changed (S3-07b)', () => {
     await expect(
       writeChatEvent(tx, NOTIFICATIONS_CHANGED_EVENT, { userIds: [] }),
     ).rejects.toThrow();
+    expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+describe('customer.merged (S3-11e)', () => {
+  const merged = () => ({ keptCustomerId: uuidv7(), mergedCustomerId: uuidv7() });
+  it('accepts the strict shape: two customer ids', () => {
+    expect(CUSTOMER_MERGED_EVENT).toBe('customer.merged');
+    const value = merged();
+    expect(customerMergedEventSchema.parse(value)).toEqual(value);
+  });
+  it.each([
+    ['no merged id', { keptCustomerId: uuidv7() }],
+    ['a non-uuid id', { keptCustomerId: uuidv7(), mergedCustomerId: 'm-1' }],
+    ['a name', { ...merged(), fullName: 'Nguyen Thi A' }],
+    ['a Zalo uid', { ...merged(), zaloUid: 'zuid-synthetic' }],
+    ['the moved counts', { ...merged(), moved: { identities: 1 } }],
+  ])('refuses %s', (_name, value) => {
+    expect(customerMergedEventSchema.safeParse(value).success).toBe(false);
+  });
+  it('writeChatEvent refuses an extra key before touching the database', async () => {
+    const execute = vi.fn();
+    const tx = { execute } as unknown as Tx;
+    const extra = { ...merged(), phone: '+84912345678' } as unknown as ReturnType<typeof merged>;
+    await expect(writeChatEvent(tx, CUSTOMER_MERGED_EVENT, extra)).rejects.toThrow();
     expect(execute).not.toHaveBeenCalled();
   });
 });

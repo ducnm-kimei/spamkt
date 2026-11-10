@@ -254,6 +254,7 @@ describe('OpenAPI generation', () => {
       '/customer-tags/{id}',
       '/customers', // S3-10a
       '/customers/{id}', // S3-10b
+      '/customers/{id}/merge', // S3-11e
       '/customers/{id}/phone/reveal',
       '/customers/{id}/phones', // S3-11b
       '/customers/{id}/phones/{identityId}',
@@ -1093,4 +1094,34 @@ it('documents customer phone identity writes (S3-11b)', async () => {
   expect(remove?.responses).not.toHaveProperty('400');
   expect(remove?.responses).not.toHaveProperty('409');
   expect(doc.paths['/customers/{id}/phones']?.post?.description).toContain('201');
+});
+
+it('documents the customer merge (S3-11e)', async () => {
+  const doc = await createOpenApiDocument();
+  expect(Object.keys(doc.paths['/customers/{id}/merge'] ?? {})).toEqual(['post']);
+  const op = doc.paths['/customers/{id}/merge']?.post;
+  expect(op?.operationId).toBe('mergeCustomers');
+  expect(op).toHaveProperty('x-permission', 'customer.edit');
+  expect(op?.description).toMatch(/recorded phone duplicate; never by Zalo id\. Not reversible\./);
+  expect(Object.keys(op?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '400', '401', '403', '404', '409', '422']),
+  );
+  expect(op?.responses?.['201']).toBeUndefined();
+  const text = (status: string) => {
+    const response = op?.responses?.[status];
+    return response && 'description' in response ? response.description : '';
+  };
+  expect(text('409')).toMatch(/CUSTOMER_MERGED.*VERSION_CONFLICT/s);
+  expect(text('422')).toMatch(/MERGE_NOT_DUPLICATE.*MERGE_CROSS_BRANCH/s);
+  const body = schemaOf(doc, 'MergeCustomerBodyDto');
+  expect(body?.required?.slice().sort()).toEqual([
+    'keptVersion',
+    'mergedCustomerId',
+    'mergedVersion',
+  ]);
+  expect(Object.keys(body?.properties ?? {}).sort()).toEqual([
+    'keptVersion',
+    'mergedCustomerId',
+    'mergedVersion',
+  ]);
 });
