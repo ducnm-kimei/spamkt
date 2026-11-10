@@ -46,7 +46,7 @@ Một task chỉ được coi là **xong** khi thỏa **mọi** mục dưới đ
 
 ## 5. Test
 
-- [ ] Test xanh: tầng PR của local CI ở mỗi PR (test liên quan tới file đã đổi, cộng bộ cách ly tenant và RBAC; toàn bộ `make test` khi chạm DB/RLS/quyền/hạ tầng test); toàn bộ `make test` ở cổng task (`scripts/cook2-helpers/task-gate.sh`) trước khi task `done`. Không test nào gọi mạng ra ngoài: Zalo dùng `FakeChannel`, Web Push dùng giả lập.
+- [ ] Test xanh: test của phase trong worktree ở mỗi PR (toàn bộ `make test` khi chạm DB/RLS/quyền/cách ly); toàn bộ local CI ở cổng task (`scripts/cook2-helpers/task-gate.sh`) trước khi task `done` (từ 10/11/2026 không chạy local CI cho từng PR). Không test nào gọi mạng ra ngoài: Zalo dùng `FakeChannel`, Web Push dùng giả lập.
 - [ ] Test tích hợp dùng Postgres và Redis của Compose (không testcontainers), mỗi test dữ liệu riêng, không phụ thuộc thứ tự chạy.
 - [ ] **Mỗi repository/endpoint mới** có đủ 4 ca: đúng quyền trong phạm vi → OK; thiếu quyền → 403; ngoài phạm vi → 404; tenant khác → không thấy (`permissions.md` §8).
 - [ ] Logic thuần (rate limit, tính khung giờ trống, máy trạng thái lịch hẹn, quy tắc campaign, chống leo thang quyền) có test dạng bảng.
@@ -88,7 +88,7 @@ Khi làm trong các vùng sau, phải dùng đúng skill dự án và gắn nhã
 - [ ] PR vào **`dev`**, dùng mẫu `.github/pull_request_template.md`, tiêu đề `S0-02: <mô tả>` (PR con: `S0-02a: …`).
 - [ ] **PR nhỏ:** ≤ 15 file và ≤ 600 dòng viết tay (không tính test, file sinh tự động, lockfile; không bao giờ cắt test để vừa giới hạn); chỉ một việc. Vượt thì tách PR nối tiếp (`agent-workflow.md` §2a).
 - [ ] **Mô tả PR đủ để review không cần hỏi lại:** tóm tắt, cách review, đã kiểm chứng, rủi ro và cách hoàn tác, file sinh tự động.
-- [ ] Test trên máy (`scripts/cook-local-ci.sh`, tầng PR) xanh trên head cuối (cổng task xanh khi là PR cuối của task); review bằng skill `code-review` không còn phát hiện mức nghiêm trọng chưa xử lý. Phát hiện được kiểm trên code trước khi sửa (skill `receiving-code-review`).
+- [ ] Kiểm chứng của phase xanh trên head cuối, ghi trong mục "Đã kiểm chứng" (cổng task xanh khi là PR cuối của task); review bằng skill `code-review` không còn phát hiện mức nghiêm trọng chưa xử lý. Phát hiện được kiểm trên code trước khi sửa (skill `receiving-code-review`).
 - [ ] Đổi `deploy/docker/`, `package.json`/lockfile, `tsconfig*` hoặc thêm thư mục mà runtime import: `make build-images` xanh (local CI chỉ build web, không build image production).
 - [ ] Merge kiểu **squash**, xóa nhánh sau khi merge.
 

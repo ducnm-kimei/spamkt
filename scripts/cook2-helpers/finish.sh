@@ -16,7 +16,7 @@
 #   3. web tests (vt.sh): refuse unless a "Test Files" line exists and neither files nor tests failed
 #      (a FILE can fail while the "Tests" line stays green)
 #   4. resolve.sh <PR>
-#   5. local CI on the PR head (cook-local-ci.sh fast tier, replaces GitHub Actions since 23/10/2026), then
+#   5. (only with COOK_CI_PER_PR=1: local CI on the PR head; by default none, the task gate runs it), then
 #      cook-merge-check.sh <PR> $COOK2_GATE --reviewed $COOK2_REVIEWED; anything but "OK #<PR> …" → refuse.
 #      COOK2_REVIEWED (required) is the head SHA the review ran on: after it, only syncing dev is allowed.
 #   6. gh pr merge --squash --delete-branch
@@ -85,18 +85,16 @@ for f in cook-local-ci.sh cook-merge-check.sh; do
   git show "origin/$COOK2_BASE:scripts/$f" > "$GATE_DIR/$f" || cook2_die "cannot read scripts/$f from origin/$COOK2_BASE"
 done
 head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || cook2_die "cannot read PR head"
-# Always called: it returns at once when this head (or the same tree) is already green in a covering mode.
-# --auto R3 needs the full tier (cook-merge-check.sh refuses a fast result for it).
-ci_full=""
-[ "$GATE" = "--auto R3" ] && ci_full=1
-if [ -n "$ci_full" ]; then
-  echo "local CI (full, --auto R3) on ${head:0:7} (~15-35 min, not a hang)…"
-else
-  echo "local CI (fast tier) on ${head:0:7} (a few minutes; the full suite runs at the task gate)…"
+# No local CI per PR (owner decision 10/11/2026): the phase was verified in the worktree (verify.sh) and the full
+# suite runs once per task at task-gate.sh. COOK_CI_PER_PR=1 restores it (the gate then checks the result too).
+if [ -n "${COOK_CI_PER_PR:-}" ]; then
+  ci_full=""
+  [ "$GATE" = "--auto R3" ] && ci_full=1
+  echo "local CI on ${head:0:7} (COOK_CI_PER_PR)…"
+  COOK_CI_FULL=$ci_full bash "$GATE_DIR/cook-local-ci.sh" "$PR" > "$W/local-ci-$CODE.log" 2>&1 \
+    || { tail -15 "$W/local-ci-$CODE.log"; cook2_die "local CI failed, refusing to merge"; }
+  tail -2 "$W/local-ci-$CODE.log"
 fi
-COOK_CI_FULL=$ci_full bash "$GATE_DIR/cook-local-ci.sh" "$PR" > "$W/local-ci-$CODE.log" 2>&1 \
-  || { tail -15 "$W/local-ci-$CODE.log"; cook2_die "local CI failed, refusing to merge"; }
-tail -2 "$W/local-ci-$CODE.log"
 # shellcheck disable=SC2086  # GATE is "--auto R1" or "--owner": two words on purpose
 check=$(bash "$GATE_DIR/cook-merge-check.sh" "$PR" $GATE --reviewed "$REVIEWED" 2>&1)
 check_rc=$?

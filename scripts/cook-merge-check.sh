@@ -80,7 +80,11 @@ if [ -f "$main/.cook/ci-freeze" ] && { [ -z "${COOK_CI_FIX_FREEZE:-}" ] || { [ "
 fi
 git fetch -q origin dev "pull/$PR/head" 2>/dev/null || true # the head must be local to compare trees
 tree=$(git rev-parse --verify -q "$head^{tree}" 2>/dev/null || true)
-if [ -n "$NO_CI" ]; then
+# No local CI per PR (owner decision 10/11/2026): a PR merges on its phase verification in the worktree
+# (cook2 verify.sh: migrate, gen, lint, the phase's tests; the whole make test for DB/permission phases) and
+# review; the full suite runs once per task on dev (scripts/cook2-helpers/task-gate.sh, red = freeze).
+# COOK_CI_PER_PR=1 restores the per-PR check below.
+if [ -n "$NO_CI" ] || [ -z "${COOK_CI_PER_PR:-}" ]; then
   :
 elif ci_green "$head"; then
   :
