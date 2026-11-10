@@ -2,6 +2,7 @@
 // S3-10b; US-CUS-02/04: the profile, and the audited full phone reveal (POST: every call is a view).
 // S3-10d; US-CUS-02/03: profile edit (optimistic version) and manual creation, customer.edit.
 // S3-11e; US-CUS-06: merge of two profiles linked by a recorded phone duplicate, customer.edit.
+// S3-11f; US-CUS-06: the possible duplicates, declared before GET :id (Nest matches in order).
 import {
   Controller,
   Delete,
@@ -230,7 +231,37 @@ export class MergeCustomerBodyDto implements shared.MergeCustomerBody {
   @ApiProperty({ type: 'integer', minimum: 1, description: 'Version of the merged one last read.' })
   mergedVersion!: number;
 }
+class CustomerDuplicateSideDto implements shared.CustomerDuplicateSide {
+  @ApiProperty(UUID) id!: string;
+  @ApiProperty(MASKED) name!: string | null;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    pattern: MASKED_PHONE,
+    description: 'Always masked.',
+  })
+  phone!: string | null;
+  @ApiProperty({ type: CustomerBranchDto }) primaryBranch!: CustomerBranchDto;
+  @ApiProperty({ type: 'integer', minimum: 1 }) version!: number;
+}
+export class CustomerDuplicateDto {
+  @ApiProperty({ enum: ['phone'] }) reason!: 'phone';
+  @ApiProperty({
+    type: [CustomerDuplicateSideDto],
+    minItems: 2,
+    maxItems: 2,
+    description: 'The customer that typed the phone, then the one holding it.',
+  })
+  customers!: [CustomerDuplicateSideDto, CustomerDuplicateSideDto];
+}
+export class CustomerDuplicateListDto implements shared.CustomerDuplicateList {
+  @ApiProperty({ type: [CustomerDuplicateDto], maxItems: shared.CUSTOMER_DUPLICATES_MAX })
+  items!: CustomerDuplicateDto[];
+}
 export const CUSTOMER_MODELS = {
+  CustomerDuplicateSideDto,
+  CustomerDuplicateDto,
+  CustomerDuplicateListDto,
   CustomerPhoneBodyDto,
   MergeCustomerBodyDto,
   CustomerBranchDto,
@@ -295,6 +326,24 @@ export class CustomerController {
     delete query.branchIds;
     scopeAccessOf(req, 'customer.view', branchFilter);
     return guarded(this.customers.list(actorOf(req), branchFilter, query));
+  }
+
+  @Get('duplicates')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.view')
+  @ApiOperation({
+    operationId: 'listCustomerDuplicates',
+    description:
+      "Pairs linked by a recorded phone duplicate (PHONE_EXISTS), newest first, at most 50; a pair is listed only when both sides are in the caller's customer.view scope. Never paired by Zalo id.",
+  })
+  @ApiQuery(query('customerId', { type: 'string', format: 'uuid', description: 'Either side.' }))
+  @ApiOkResponse({ type: CustomerDuplicateListDto })
+  @ApiProblemResponse(400, `Invalid query (${shared.API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'Missing customer.view (PERMISSION_DENIED).')
+  async duplicates(@Req() req: Request): Promise<shared.CustomerDuplicateList> {
+    scopeAccessOf(req, 'customer.view');
+    return guarded(this.merges.duplicates(actorOf(req), req.query));
   }
 
   @Get(':id')

@@ -230,3 +230,26 @@ export const mergeCustomerBodySchema = z.strictObject({
   mergedVersion: z.int().min(1),
 });
 export type MergeCustomerBody = z.infer<typeof mergeCustomerBodySchema>;
+
+/** S3-11f: recorded phone duplicates (claim of one, phone held by the other), both sides in
+ * customer.view; newest first, no cursor. Phones always masked; never a blind index or Zalo uid. */
+export const CUSTOMER_DUPLICATES_MAX = 50;
+export const customerDuplicatesQuerySchema = z.strictObject({ customerId: uuid.optional() });
+export type CustomerDuplicatesQuery = z.infer<typeof customerDuplicatesQuerySchema>;
+export const customerDuplicateSideSchema = z.strictObject({
+  id: z.uuid(),
+  name: z.string().nullable(),
+  phone: maskedPhone.nullable(),
+  primaryBranch: z.strictObject({ id: z.uuid(), name: z.string() }),
+  version: z.int().min(1),
+});
+export type CustomerDuplicateSide = z.infer<typeof customerDuplicateSideSchema>;
+export const customerDuplicateSchema = z.strictObject({
+  reason: z.literal('phone'),
+  customers: z.tuple([customerDuplicateSideSchema, customerDuplicateSideSchema]),
+});
+export type CustomerDuplicate = z.infer<typeof customerDuplicateSchema>;
+export const customerDuplicateListSchema = z.strictObject({
+  items: z.array(customerDuplicateSchema).max(CUSTOMER_DUPLICATES_MAX),
+});
+export type CustomerDuplicateList = z.infer<typeof customerDuplicateListSchema>;
