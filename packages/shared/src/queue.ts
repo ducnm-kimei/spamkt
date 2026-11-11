@@ -36,6 +36,8 @@ const jobData = <
 export const JOB_CATALOGUE = {
   'media.download': { queue: 'media', data: { 1: jobData({ messageId: uuid }) } },
   'push.deliver': { queue: 'push', data: { 1: jobData({ messageId: uuid }) } },
+  // S3-15e1 (US-PUSH-03; brainstorm §3.7–8; invariants 1, 7): notification id only.
+  'push.notify': { queue: 'push', data: { 1: jobData({ notificationId: uuid }) } },
   'campaign.dispatch': { queue: 'campaign', data: { 1: jobData({ campaignId: uuid }) } },
   'reminder.appointment': { queue: 'reminder', data: { 1: jobData({ appointmentId: uuid }) } },
   // Expired session / token cleanup of the envelope's tenant (S1-06): no data, the tenant is all.

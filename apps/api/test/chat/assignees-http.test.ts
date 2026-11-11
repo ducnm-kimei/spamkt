@@ -807,3 +807,35 @@ it('returns 409 CUSTOMER_MERGED with no assignee writes for a stale conversation
   expect(codeOf(reply)).toBe('409 CUSTOMER_MERGED');
   expect(await rowsOf(stale.customerId)).toEqual(before);
 });
+
+// S3-15e1 (US-PUSH-03; brainstorm §3.7; invariants 1, 2): manual assignment only, same tx.
+it('enqueues one push.notify for manual assignment and none for self assignment', async () => {
+  const conv = await qB();
+  const jobs = () =>
+    withTenant(ta, async (tx) => {
+      const { rows } = await tx.execute(sql`SELECT payload->'data' AS data
+        FROM outbox_events WHERE event_type = 'queue.job' AND payload->>'type' = 'push.notify'
+          AND payload->'data'->>'notificationId' IN
+            (SELECT id::text FROM notifications WHERE conversation_id = ${conv.id})`);
+      return rows;
+    });
+  expect((await add(conv.id, u.mgrB, { userId: u.saleB1.userId, kind: 'sale' })).status).toBe(201);
+  const rows = await withTenant(ta, async (tx) => {
+    const result = await tx.execute<{ id: string }>(sql`SELECT id FROM notifications
+      WHERE conversation_id = ${conv.id} AND user_id = ${u.saleB1.userId}`);
+    return result.rows;
+  });
+  expect(rows).toHaveLength(1);
+  expect(await jobs()).toEqual([{ data: { notificationId: rows[0]!.id } }]);
+  const before = await jobs();
+  expect((await add(conv.id, u.mgrB, { userId: u.mgrB.userId, kind: 'technician' })).status).toBe(
+    201,
+  );
+  expect(await jobs()).toEqual(before);
+  const self = await withTenant(ta, async (tx) => {
+    const result = await tx.execute(sql`SELECT id FROM notifications
+      WHERE conversation_id = ${conv.id} AND user_id = ${u.mgrB.userId}`);
+    return result.rows;
+  });
+  expect(self).toEqual([]);
+});

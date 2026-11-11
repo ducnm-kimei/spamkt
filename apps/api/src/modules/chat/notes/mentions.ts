@@ -13,6 +13,7 @@ import type { Tx } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { loadEffectivePermissions } from '../../rbac/permissions.repository.js';
 import { conversationAccessOf, findConversationInScope } from '../conversation-scope.js';
+import { enqueueNotificationPush } from '../notifications/notifications.repository.js';
 
 /** Candidates examined per suggestion request, by name then id. */
 const CANDIDATES = 50;
@@ -94,12 +95,17 @@ export async function saveMentions(
     FROM unnest(ARRAY[${listed}]) AS m(id)`);
   const notified: string[] = [];
   for (const userId of userIds.filter((id) => id !== authorUserId.toLowerCase())) {
+    // S3-15e1 (US-PUSH-03; brainstorm §3.7; invariants 1, 2): enqueue only a new row.
+    const id = uuidv7();
     const inserted = await tx.execute(sql`INSERT INTO notifications (id, tenant_id, user_id, kind,
         conversation_id, ref_id, dedupe_key)
-      VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${userId}::uuid, 'mention',
+      VALUES (${id}, current_setting('app.tenant_id')::uuid, ${userId}::uuid, 'mention',
         ${target.id}::uuid, ${noteId}::uuid, ${`mention:${noteId}`})
       ON CONFLICT (tenant_id, user_id, dedupe_key) DO NOTHING`);
-    if (inserted.rowCount === 1) notified.push(userId);
+    if (inserted.rowCount === 1) {
+      await enqueueNotificationPush(tx, id);
+      notified.push(userId);
+    }
   }
   return notified;
 }

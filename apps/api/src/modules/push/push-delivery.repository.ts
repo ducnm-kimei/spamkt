@@ -139,3 +139,37 @@ export async function deleteIfUnchanged(tx: Tx, id: string, updatedAt: string): 
     WHERE id = ${id} AND updated_at = ${updatedAt}::timestamptz RETURNING id`);
   return r.rows.length === 1;
 }
+
+// S3-15e1 (US-PUSH-03,05,06; brainstorm §3.8; invariants 1, 2, 7): the job tenant's row,
+// Age, unread state, user thread and current assignment checked in SQL (brainstorm §3.8;
+// invariant 2). Only ids, kind, time and customer name; never read the note body.
+export type DeliverableNotification = {
+  readonly userId: string;
+  readonly kind: 'mention' | 'assigned' | 'queue' | 'sla';
+  readonly conversationId: string;
+  readonly refId: string | null;
+  readonly createdAt: Date | string;
+  readonly name: string | null;
+};
+
+export async function findDeliverableNotification(
+  tx: Tx,
+  notificationId: string,
+  maxAgeS: number,
+): Promise<DeliverableNotification | undefined> {
+  const { rows } = await tx.execute<DeliverableNotification>(sql`SELECT
+      n.user_id AS "userId", n.kind, n.conversation_id AS "conversationId",
+      n.ref_id AS "refId", n.created_at AS "createdAt", customers.display_name AS name
+    FROM notifications n
+    JOIN conversations ON conversations.id = n.conversation_id
+      AND conversations.tenant_id = n.tenant_id
+    LEFT JOIN customers ON customers.id = conversations.customer_id
+      AND customers.tenant_id = conversations.tenant_id
+    WHERE n.id = ${notificationId} AND n.created_at >= now() - make_interval(secs => ${maxAgeS})
+      AND n.conversation_id IS NOT NULL AND n.kind IN ('mention', 'assigned', 'queue', 'sla')
+      AND conversations.thread_type = 'user' AND n.read_at IS NULL
+      AND (n.kind <> 'assigned' OR EXISTS (SELECT 1 FROM customer_assignees ca
+        WHERE ca.tenant_id = n.tenant_id AND ca.customer_id = conversations.customer_id
+          AND ca.user_id = n.user_id))`);
+  return rows[0];
+}

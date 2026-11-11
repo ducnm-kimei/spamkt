@@ -230,3 +230,29 @@ describe('push.deliver producer boundary (S3-15d2)', () => {
     expect(forbiddenProducer(PRODUCER, sample)).toBe(false);
   });
 });
+
+// S3-15e1 (US-PUSH-03; brainstorm §3.7–8; invariants 1, 2): notification inserts enqueue in tx.
+const missingNotificationPush = (text: string) =>
+  /INSERT\s+INTO\s+notifications\b/i.test(text) &&
+  !/\benqueueNotificationPush\(\s*tx\s*,/.test(text);
+describe('notification push producer boundary (S3-15e1)', () => {
+  it('every notification writer calls the shared enqueue helper', () => {
+    const writers = allSources(src).filter((path) =>
+      /INSERT\s+INTO\s+notifications\b/i.test(readFileSync(new URL(path, src), 'utf8')),
+    );
+    expect(writers.sort()).toEqual([
+      'modules/chat/assignees/assignee-writes.ts',
+      'modules/chat/notes/mentions.ts',
+    ]);
+    for (const path of writers)
+      expect(missingNotificationPush(readFileSync(new URL(path, src), 'utf8')), path).toBe(false);
+  });
+  it('detects an insert without the helper, including an import alone', () => {
+    const insert = 'await tx.execute(sql`INSERT INTO notifications (id) VALUES (${id})`)';
+    expect(missingNotificationPush(insert)).toBe(true);
+    expect(missingNotificationPush(`import { enqueueNotificationPush } from 'x'; ${insert}`)).toBe(
+      true,
+    );
+    expect(missingNotificationPush(`${insert}; await enqueueNotificationPush(tx, id)`)).toBe(false);
+  });
+});
