@@ -8,6 +8,10 @@ import { API_ERROR_CODES } from './errors.ts';
 import { INBOX_CONTENT_KINDS, INBOX_CONVERSATION_STATUSES, INBOX_SEND_STATUSES } from './inbox.ts';
 import { MESSAGE_ORIGINS, SESSION_STATES } from './messaging.ts';
 import {
+  PUSH_PRESENCE_MIN_INTERVAL_MS,
+  PUSH_PRESENCE_TTL_MS,
+  pushPresenceSchema,
+  REALTIME_CLIENT_EVENTS,
   REALTIME_EVENTS,
   REALTIME_HANDSHAKE_CODES,
   REALTIME_PUBLIC_PATH,
@@ -211,5 +215,34 @@ describe('realtime contract', () => {
       expect(realtimeResyncSchema.safeParse({ [key]: 'x' }).success, key).toBe(false);
     }
     expect(realtimeResyncSchema.safeParse(null).success).toBe(false);
+  });
+});
+
+// S3-15b (US-PUSH-03; brainstorm §3.2): the one client → server event; strict, id or null only.
+describe('push.presence client event', () => {
+  it('is the only client event, with its TTL and write interval', () => {
+    expect(REALTIME_CLIENT_EVENTS).toEqual({ pushPresence: 'push.presence' });
+    expect(PUSH_PRESENCE_TTL_MS).toBe(60_000);
+    expect(PUSH_PRESENCE_MIN_INTERVAL_MS).toBe(1_000);
+  });
+
+  it('accepts a conversation UUID or null', () => {
+    expect(pushPresenceSchema.parse({ conversationId: id })).toEqual({ conversationId: id });
+    expect(pushPresenceSchema.parse({ conversationId: null })).toEqual({ conversationId: null });
+  });
+
+  it('refuses an extra key, a non-UUID, a missing key and a non-object', () => {
+    for (const value of [
+      { conversationId: id, text: 'x' },
+      { conversationId: id, userId: id },
+      { conversationId: 'x' },
+      { conversationId: 'a'.repeat(2048) },
+      { conversationId: 1 },
+      {},
+      null,
+      'push.presence',
+    ]) {
+      expect(pushPresenceSchema.safeParse(value).success, JSON.stringify(value)).toBe(false);
+    }
   });
 });
