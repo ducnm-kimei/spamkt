@@ -1,7 +1,13 @@
 // S3-13a; brainstorm §3.10: the only list of timeline sources; S4 appends the appointment source
 // and its DTO here. The core (timeline-source.ts, timeline.service.ts) and the controller never
 // import a source file (test/customer/timeline-boundary.test.ts). S3-13b: assignee, merge,
-// consent and profile_change.
+// consent and profile_change. S3-13c: conversation_day and internal_note.
+import {
+  ConversationDayTimelineItemDto,
+  conversationDaySource,
+  InternalNoteTimelineItemDto,
+  internalNoteSource,
+} from './chat-sources.js';
 import { CustomerNoteTimelineItemDto, customerNotesSource } from './customer-notes.source.js';
 import { ProfileChangeTimelineItemDto, profileChangesSource } from './profile-changes.source.js';
 import {
@@ -20,6 +26,8 @@ export const TIMELINE_SOURCES: readonly TimelineSource[] = [
   mergeSource,
   consentSource,
   profileChangesSource,
+  conversationDaySource,
+  internalNoteSource,
 ];
 /** The OpenAPI class of each item variant (the page's oneOf). */
 export const TIMELINE_ITEM_DTOS = [
@@ -28,4 +36,6 @@ export const TIMELINE_ITEM_DTOS = [
   MergeTimelineItemDto,
   ConsentTimelineItemDto,
   ProfileChangeTimelineItemDto,
+  ConversationDayTimelineItemDto,
+  InternalNoteTimelineItemDto,
 ] as const;

@@ -129,3 +129,60 @@ describe('customer timeline boundary', () => {
     ).toEqual([]);
   });
 });
+
+// S3-13c (brainstorm §3.4; invariants 2, 6): the chat sources read conversations through the
+// inbox's own scope predicate and nothing of the send path; the conversations table is never
+// aliased (CONVERSATION_VIEW names its columns), and only this file applies the chat predicate.
+const CHAT_SOURCES = `${TIMELINE}chat-sources.ts`;
+const CHAT_IMPORTS = new Set(['../../chat/conversation-scope.js', '../../chat/content-mask.js']);
+const CHAT_FORBIDDEN = /(?:chat\/send|platform\/queue|inbox\.service)/;
+const ALIASED = /\b(?:FROM|JOIN)\s+conversations\s+(?!ON\b|WHERE\b|JOIN\b)[a-z]+\b/i;
+
+/** The violations of a timeline file's chat reads (`path` as in violations()). */
+export function chatViolations(path: string, text: string): string[] {
+  const found: string[] = [];
+  for (const [, spec] of text.matchAll(IMPORT)) {
+    if (CHAT_FORBIDDEN.test(spec!)) found.push('send path import');
+    else if (spec!.includes('/chat/') && !CHAT_IMPORTS.has(spec!)) found.push('chat import');
+  }
+  if (path !== CHAT_SOURCES && /conversationScopeWhere/.test(text)) found.push('chat scope');
+  if (ALIASED.test(text)) found.push('aliased conversations');
+  return found;
+}
+
+describe('customer timeline chat sources (S3-13c)', () => {
+  it('read only, through the inbox scope, nothing of the send path', () => {
+    const timeline = files(CUSTOMER).filter((f) => f.startsWith(TIMELINE));
+    expect(timeline).toContain(CHAT_SOURCES);
+    const text = read(CHAT_SOURCES);
+    // Not vacuous: the file reads, applies the chat predicate and is in the registry.
+    expect(text).toMatch(/\bSELECT\b/);
+    expect(text).toContain('conversationScopeWhere(');
+    expect(read(REGISTRY)).toContain('./chat-sources.js');
+    expect(violations(CHAT_SOURCES, text)).toEqual([]);
+    const broken = timeline.flatMap((p) => chatViolations(p, read(p)).map((v) => `${p}: ${v}`));
+    expect(broken).toEqual([]);
+  });
+
+  it('fires on violating samples', () => {
+    const other = `${TIMELINE}x.source.ts`;
+    const cases: [string, string, string][] = [
+      [CHAT_SOURCES, "import { s } from '../../chat/send/send.service.js';", 'send path import'],
+      [CHAT_SOURCES, "import { q } from '../../../platform/queue/index.js';", 'send path import'],
+      [CHAT_SOURCES, "import { i } from '../../chat/inbox.service.js';", 'send path import'],
+      [CHAT_SOURCES, "import { r } from '../../chat/inbox.repository.js';", 'chat import'],
+      [other, 'sql`${conversationScopeWhere(a)}`', 'chat scope'],
+      [CHAT_SOURCES, 'sql`SELECT c.id FROM conversations c`', 'aliased conversations'],
+      [CHAT_SOURCES, 'sql`FROM x JOIN conversations cv ON true`', 'aliased conversations'],
+    ];
+    for (const [path, text, rule] of cases)
+      expect([text, chatViolations(path, text)]).toEqual([text, [rule]]);
+    expect(
+      chatViolations(
+        CHAT_SOURCES,
+        'sql`FROM internal_notes n JOIN conversations ON conversations.id = n.conversation_id`',
+      ),
+    ).toEqual([]);
+    expect(chatViolations(CHAT_SOURCES, 'sql`FROM conversations WHERE true`')).toEqual([]);
+  });
+});

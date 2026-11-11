@@ -1,7 +1,7 @@
 // S3-13a; US-CUS-07: the customer timeline, newest first, merged from one source per item kind.
 // Every item kind is filtered by its own permission on the server; phones in item text are
 // always masked. Later phases add item variants here (S3-13b: assignee, merge, consent,
-// profile_change).
+// profile_change; S3-13c: conversation_day, internal_note).
 import { z } from 'zod';
 import { CUSTOMER_ASSIGNEE_KINDS, CUSTOMER_STAGES, CUSTOMER_TIERS } from './customers.ts';
 
@@ -107,12 +107,38 @@ export const profileChangeItemSchema = z.strictObject({
 });
 export type ProfileChangeItem = z.infer<typeof profileChangeItemSchema>;
 
+// S3-13c: per conversation, filtered by the inbox's own scope. A conversation day groups the
+// messages of one conversation on one Asia/Ho_Chi_Minh day; `at` = `lastAt`; preview: the last
+// message's text when it is text and not recalled (else null), phones masked.
+export const conversationDayItemSchema = z.strictObject({
+  kind: z.literal('conversation_day'),
+  ...itemBase,
+  conversationId: z.uuid(),
+  day: z.iso.date(),
+  branch: namedRef,
+  messageCount: z.number().int().min(1),
+  firstAt: z.iso.datetime(),
+  lastAt: z.iso.datetime(),
+  preview: upTo(220).nullable(),
+});
+export type ConversationDayItem = z.infer<typeof conversationDayItemSchema>;
+export const internalNoteItemSchema = z.strictObject({
+  kind: z.literal('internal_note'),
+  ...itemBase,
+  conversationId: z.uuid(),
+  author: timelineActorSchema,
+  body: upTo(4000),
+});
+export type InternalNoteItem = z.infer<typeof internalNoteItemSchema>;
+
 export const timelineItemSchema = z.discriminatedUnion('kind', [
   customerNoteItemSchema,
   assigneeItemSchema,
   mergeItemSchema,
   consentItemSchema,
   profileChangeItemSchema,
+  conversationDayItemSchema,
+  internalNoteItemSchema,
 ]);
 export type TimelineItem = z.infer<typeof timelineItemSchema>;
 export const customerTimelinePageSchema = z.strictObject({

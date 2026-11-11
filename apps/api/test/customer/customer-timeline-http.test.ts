@@ -8,6 +8,11 @@
 // audit log), made through the real routes where one exists (consents: SQL as spa_app); the
 // merged profile's events on the kept timeline, a tie of two kinds at one instant, masked tag and
 // staff names, and no item for any other audited action.
+// S3-13c: conversation days (messages grouped per conversation and Vietnam day) and internal
+// notes, each filtered per conversation by the inbox predicate (chat.view or the queue reach);
+// messages seeded with SQL as spa_app at fixed instants of next month (a partition that exists),
+// internal notes through the real routes; recalled, non-text and merged messages, a deleted
+// note, masked phones, a tie of four kinds at one instant, and day groups paged while one grows.
 import { randomInt } from 'node:crypto';
 import {
   customerDetailSchema,
@@ -25,6 +30,7 @@ import {
   buildProfileWorld,
   type Key,
   PHONE_FORMS,
+  PHONE_SALE,
   problemOf,
   type ProfileWorld,
   request,
@@ -520,6 +526,281 @@ describe('GET /customers/:id/timeline profile sources (S3-13b)', () => {
   it('writes nothing: no audit row, no outbox event', async () => {
     await page('owner', ids.kP);
     await page('saleB', w.k.kSale);
+    expect(await counts()).toEqual(snapshot);
+  });
+});
+
+describe('GET /customers/:id/timeline chat sources (S3-13c)', () => {
+  const PHONE_MSG = 'sdt em 0912345678';
+  const PHONE_INTERNAL = `Ghi chu noi bo: goi ${PHONE_SALE}`;
+  const RECALLED = `Tin da thu hoi ${uuidv7()}`;
+  const ECHO = `Echo trung ${uuidv7()}`;
+  const GONE = `Ghi chu noi bo da xoa ${uuidv7()}`;
+  // Fixed instants of next month (its partition exists: migrations keep the next three months).
+  const today = new Date();
+  const [Y, M] = [today.getUTCFullYear(), today.getUTCMonth() + 1];
+  /** `hh:mm` in Vietnam (UTC+7) on day 5 + `offset` of next month, as a UTC ISO instant. */
+  const vn = (offset: number, hh: number, mm = 0) =>
+    new Date(Date.UTC(Y, M, 5 + offset, hh - 7, mm)).toISOString();
+  const vnDay = (offset: number) => new Date(Date.UTC(Y, M, 5 + offset)).toISOString().slice(0, 10);
+  const ids = {} as Record<
+    'accB' | 'kD' | 'cvD' | 'kT' | 'cvT' | 'noteB' | 'noteC' | 'gone',
+    string
+  >;
+  const tie = {} as Record<'internal' | 'customer' | 'assignee', string>;
+  let snapshot: { audits: number; outbox: number };
+
+  type Fields = { text?: string | null; kind?: string; recalled?: boolean; into?: string[] };
+  /** A message as spa_app; `into`: [id, sent_at] of the message it is merged into (an echo). */
+  const message = (conversationId: string, sentAt: string, f: Fields = {}) => sql`INSERT INTO
+      messages (id, tenant_id, sent_at, conversation_id, channel_account_id, direction, origin,
+        msg_type, content_kind, text, zalo_msg_id, received_at, recalled_at, merged_into_id,
+        merged_into_sent_at)
+    SELECT ${uuidv7()}::uuid, c.tenant_id, ${sentAt}::timestamptz, c.id, c.channel_account_id,
+      ${f.into ? 'outbound' : 'inbound'}, ${f.into ? 'other_device' : 'customer'}, 'webchat',
+      ${f.kind ?? 'text'}, ${f.text === undefined ? 'tin nhan' : f.text}, ${`z-${uuidv7()}`},
+      ${sentAt}::timestamptz, ${f.recalled ? sentAt : null}::timestamptz,
+      ${f.into?.[0] ?? null}::uuid, ${f.into?.[1] ?? null}::timestamptz
+    FROM conversations c WHERE c.id = ${conversationId}::uuid`;
+  const customerIn = (id: string, name: string) => sql`INSERT INTO customers (id, tenant_id,
+      primary_branch_id, source, full_name) VALUES (${id}::uuid, ${w.ta}::uuid, ${w.B}::uuid,
+      'manual', ${name})`;
+  const conversationOf = (id: string, customerId: string) => sql`INSERT INTO conversations (id,
+      tenant_id, branch_id, channel_account_id, customer_id, thread_type, thread_id, status,
+      status_at, last_message_at) VALUES (${id}::uuid, ${w.ta}::uuid, ${w.B}::uuid,
+      ${ids.accB}::uuid, ${customerId}::uuid, 'user', ${`thr-${uuidv7()}`}, 'open', now(), now())`;
+  async function internalNote(key: Key, conversationId: string, body: string) {
+    const reply = await request(w, key, 'POST', `/conversations/${conversationId}/notes`, { body });
+    expect(reply.status, reply.text).toBe(201);
+    return (json(reply.text) as { id: string }).id;
+  }
+  const ofKind = <K extends TimelineItem['kind']>(items: readonly TimelineItem[], kind: K) =>
+    items.filter((i): i is Extract<TimelineItem, { kind: K }> => i.kind === kind);
+  /** Every page (limit 30), newest first; the texts for the leak checks. */
+  async function everything(key: Key, id: string) {
+    const items: TimelineItem[] = [];
+    const texts: string[] = [];
+    let cursor: string | null = null;
+    for (let n = 0; n < 20; n += 1) {
+      const got = await page(key, id, cursor === null ? '' : `?cursor=${cursor}`);
+      items.push(...got.items);
+      texts.push(got.text);
+      cursor = got.nextCursor;
+      if (cursor === null) break;
+    }
+    expect(cursor).toBeNull();
+    return { items, text: texts.join('\n') };
+  }
+  type ChatKind = 'conversation_day' | 'internal_note';
+  const conversationsOf = (items: readonly TimelineItem[], kind: ChatKind) =>
+    [...new Set(ofKind(items, kind).map((i) => i.conversationId))].sort();
+
+  beforeAll(async () => {
+    ids.accB = (
+      await inTenant<{ id: string }>(
+        sql`SELECT id::text AS id FROM channel_accounts WHERE branch_id = ${w.B}::uuid`,
+      )
+    )[0]!.id;
+    const { cvB, cvC } = w.cv;
+    const first = uuidv7();
+    await withTenant(w.ta, async (tx) => {
+      // cvB, day D: three messages (the last at 23:30 Vietnam = 16:30 UTC) and a later echo
+      // merged into the first (neither counted nor shown).
+      await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+          channel_account_id, direction, origin, msg_type, content_kind, text, zalo_msg_id,
+          received_at)
+        SELECT ${first}::uuid, c.tenant_id, ${vn(0, 9)}::timestamptz, c.id, c.channel_account_id,
+          'inbound', 'customer', 'webchat', 'text', 'chao spa', ${`z-${uuidv7()}`}, now()
+        FROM conversations c WHERE c.id = ${cvB}::uuid`);
+      await tx.execute(message(cvB, vn(0, 12), { text: 'hoi gia' }));
+      await tx.execute(message(cvB, vn(0, 23, 30), { text: 'tin cuoi ngay D' }));
+      await tx.execute(message(cvB, vn(0, 23, 45), { text: ECHO, into: [first, vn(0, 9)] }));
+      // cvB, day D+1: 00:10 Vietnam (17:10 UTC of day D), then a recalled last message.
+      await tx.execute(message(cvB, vn(1, 0, 10), { text: 'dem khuya' }));
+      await tx.execute(message(cvB, vn(1, 8), { text: RECALLED, recalled: true }));
+      // cvB, day D+2: a phone in the last message.
+      await tx.execute(message(cvB, vn(2, 9), { text: PHONE_MSG }));
+      // cvC (branch C), day D: a text then a photo last.
+      await tx.execute(message(cvC, vn(0, 10), { text: 'tin co so C' }));
+      await tx.execute(message(cvC, vn(0, 11), { text: null, kind: 'photo' }));
+    });
+    ids.noteB = await internalNote('owner', cvB, PHONE_INTERNAL);
+    ids.noteC = await internalNote('owner', cvC, 'Ghi chu noi bo co so C');
+    ids.gone = await internalNote('owner', cvB, GONE);
+    const removed = await request(w, 'owner', 'DELETE', `/conversations/${cvB}/notes/${ids.gone}`);
+    expect(removed.status, removed.text).toBe(204);
+    // Paging: 35 days of messages on a fresh customer's conversation (branch B).
+    [ids.kD, ids.cvD] = [uuidv7(), uuidv7()];
+    await withTenant(w.ta, async (tx) => {
+      await tx.execute(customerIn(ids.kD, 'Khach 35 ngay'));
+      await tx.execute(conversationOf(ids.cvD, ids.kD));
+      for (let n = 0; n < 35; n += 1) await tx.execute(message(ids.cvD, vn(n, 10)));
+    });
+    // Four kinds at one instant: one transaction, one now().
+    [ids.kT, ids.cvT] = [uuidv7(), uuidv7()];
+    [tie.internal, tie.customer, tie.assignee] = [uuidv7(), uuidv7(), uuidv7()];
+    await withTenant(w.ta, async (tx) => {
+      await tx.execute(customerIn(ids.kT, 'Khach trung gio chat'));
+      await tx.execute(conversationOf(ids.cvT, ids.kT));
+      await tx.execute(sql`INSERT INTO internal_notes (id, tenant_id, conversation_id, branch_id,
+          author_user_id, body) VALUES (${tie.internal}::uuid, ${w.ta}::uuid, ${ids.cvT}::uuid,
+          ${w.B}::uuid, ${w.actors.owner.userId}::uuid, 'Trung gio noi bo')`);
+      await tx.execute(sql`INSERT INTO customer_notes (id, tenant_id, customer_id, author_user_id,
+          body) VALUES (${tie.customer}::uuid, ${w.ta}::uuid, ${ids.kT}::uuid,
+          ${w.actors.owner.userId}::uuid, 'Trung gio khach')`);
+      await tx.execute(sql`INSERT INTO customer_assignee_events (id, tenant_id, customer_id,
+          user_id, kind, action, source, actor_user_id) VALUES (${tie.assignee}::uuid,
+          ${w.ta}::uuid, ${ids.kT}::uuid, ${w.actors.owner.userId}::uuid, 'sale', 'assigned',
+          'system', ${w.actors.owner.userId}::uuid)`);
+      await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+          channel_account_id, direction, origin, msg_type, content_kind, text, zalo_msg_id,
+          received_at)
+        SELECT ${uuidv7()}::uuid, c.tenant_id, now(), c.id, c.channel_account_id, 'inbound',
+          'customer', 'webchat', 'text', 'trung gio', ${`z-${uuidv7()}`}, now()
+        FROM conversations c WHERE c.id = ${ids.cvT}::uuid`);
+    });
+    snapshot = await counts();
+  }, 60_000);
+
+  it('groups messages per conversation and Vietnam day: count, first, last, preview', async () => {
+    const { items, text } = await everything('owner', w.k.kB);
+    const days = ofKind(items, 'conversation_day').filter((i) => i.conversationId === w.cv.cvB);
+    const group = (d: number, count: number, from: string, to: string, preview: string | null) => ({
+      kind: 'conversation_day',
+      id: `${w.cv.cvB}:${vnDay(d)}`,
+      at: to,
+      conversationId: w.cv.cvB,
+      day: vnDay(d),
+      branch: { id: w.B, name: 'Branch B' },
+      messageCount: count,
+      firstAt: from,
+      lastAt: to,
+      preview,
+    });
+    expect(days).toEqual([
+      group(2, 1, vn(2, 9), vn(2, 9), maskPhonesInText(PHONE_MSG)),
+      group(1, 2, vn(1, 0, 10), vn(1, 8), null), // recalled last message
+      group(0, 3, vn(0, 9), vn(0, 23, 30), 'tin cuoi ngay D'), // the echo neither counted nor last
+    ]);
+    // 00:10 Vietnam of D+1 is still day D in UTC.
+    expect(vn(1, 0, 10).slice(0, 10)).toBe(vnDay(0));
+    const photoDay = ofKind(items, 'conversation_day').find((i) => i.conversationId === w.cv.cvC);
+    expect(photoDay).toMatchObject({
+      day: vnDay(0),
+      messageCount: 2,
+      preview: null, // a photo last
+      branch: { id: w.C, name: 'Branch C' },
+    });
+    expect(text).not.toContain(RECALLED);
+    expect(text).not.toContain(ECHO);
+  });
+
+  it.each<[Key, ('cvB' | 'cvC')[]]>([
+    ['owner', ['cvB', 'cvC']],
+    ['doctor', ['cvB', 'cvC']],
+    ['ktvB', ['cvB', 'cvC']], // chat.view assigned: the technician of kB
+    ['mgrB', ['cvB']], // chat.view and chat.queue of branch B only
+    ['viewAll', []], // no chat permission: no chat item, customer notes still
+  ])('%s sees the chat items of %j only', async (key, visible) => {
+    const { items } = await everything(key, w.k.kB);
+    const expected = visible.map((c) => w.cv[c]).sort();
+    expect(conversationsOf(items, 'conversation_day')).toEqual(expected);
+    expect(conversationsOf(items, 'internal_note')).toEqual(expected);
+    expect(noteIds(items)).toContain(notes.kB);
+    if (!visible.includes('cvC')) {
+      expect(JSON.stringify(items)).not.toContain(w.cv.cvC);
+      expect(JSON.stringify(items)).not.toContain('tin co so C');
+    }
+  });
+
+  it('403 without customer.view, chat permissions or not', async () => {
+    expect(codeOf(await get('chatOnly', w.k.kB))).toBe('403 PERMISSION_DENIED');
+  });
+
+  it('internal notes: author and body, a deleted one left out', async () => {
+    const { items, text } = await everything('owner', w.k.kB);
+    const internal = ofKind(items, 'internal_note');
+    expect(internal.find((i) => i.id === ids.noteB)).toEqual({
+      kind: 'internal_note',
+      id: ids.noteB,
+      at: expect.any(String),
+      conversationId: w.cv.cvB,
+      author: { id: w.actors.owner.userId, name: 'Staff owner' },
+      body: maskPhonesInText(PHONE_INTERNAL),
+    });
+    expect(internal.map((i) => i.id)).toContain(ids.noteC);
+    expect(internal.map((i) => i.id)).not.toContain(ids.gone);
+    expect(text).not.toContain(GONE);
+    expect(text).not.toContain(ids.gone);
+  });
+
+  it.each(['owner', 'mgrB'] as const)('%s: phones masked in previews and notes', async (key) => {
+    const { items, text } = await everything(key, w.k.kB);
+    for (const form of PHONE_FORMS) expect(text).not.toContain(form);
+    expect(ofKind(items, 'conversation_day').map((i) => i.preview)).toContain(
+      maskPhonesInText(PHONE_MSG),
+    );
+    expect(ofKind(items, 'internal_note').map((i) => i.body)).toContain(
+      maskPhonesInText(PHONE_INTERNAL),
+    );
+  });
+
+  it('four kinds at one instant page one by one in byte order of the kind', async () => {
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    for (let n = 0; n < 8; n += 1) {
+      const { items, nextCursor } = await page(
+        'owner',
+        ids.kT,
+        `?limit=1${cursor === null ? '' : `&cursor=${cursor}`}`,
+      );
+      seen.push(...items.map((i) => `${i.kind}:${i.id}`));
+      cursor = nextCursor;
+      if (cursor === null) break;
+    }
+    expect(cursor).toBeNull();
+    expect(seen).toEqual([
+      `internal_note:${tie.internal}`,
+      `customer_note:${tie.customer}`,
+      `conversation_day:${ids.cvT}:${seen[2]?.slice(-10)}`,
+      `assignee:${tie.assignee}`,
+    ]);
+    expect(seen[2]).toMatch(/^conversation_day:[0-9a-f-]{36}:\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it('pages 35 day groups without a gap or a repeat, while the newest one grows', async () => {
+    const query = (cursor: string | null) =>
+      `?kinds=conversation_day&limit=10${cursor === null ? '' : `&cursor=${cursor}`}`;
+    const seen: string[] = [];
+    const sizes: number[] = [];
+    let cursor: string | null = null;
+    for (let n = 0; n < 10; n += 1) {
+      const { items, nextCursor } = await page('owner', ids.kD, query(cursor));
+      sizes.push(items.length);
+      seen.push(...items.map((i) => i.id));
+      if (n === 0) {
+        expect(items[0]).toMatchObject({ day: vnDay(34), messageCount: 1 });
+        // A later message of the newest day, after the first page.
+        await inTenant(message(ids.cvD, vn(34, 11)));
+      }
+      cursor = nextCursor;
+      if (cursor === null) break;
+    }
+    expect(sizes).toEqual([10, 10, 10, 5]);
+    expect(seen).toEqual(Array.from({ length: 35 }, (_, n) => `${ids.cvD}:${vnDay(34 - n)}`));
+    const { items } = await page('owner', ids.kD, query(null));
+    expect(items[0]).toMatchObject({ day: vnDay(34), messageCount: 2, lastAt: vn(34, 11) });
+  });
+
+  it('kinds=conversation_day answers day groups only', async () => {
+    const { items } = await page('owner', w.k.kB, '?kinds=conversation_day');
+    expect(items.length).toBe(4);
+    expect(items.every((i) => i.kind === 'conversation_day')).toBe(true);
+  });
+
+  it('writes nothing: no audit row, no outbox event', async () => {
+    await page('owner', w.k.kB);
+    await page('mgrB', w.k.kB);
     expect(await counts()).toEqual(snapshot);
   });
 });
