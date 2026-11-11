@@ -3,9 +3,10 @@
 // (conversation, mark), so a job of an older mark is ignored. Every read and write runs in
 // job.inTenant (the envelope's tenant, spa_app under RLS) and compares instants with the DB clock
 // as canonical text. Not due: the job sleeps (at most SLA_RECHECK_MAX_MS a round, so a changed
-// threshold applies). Due: ONE transaction compare-and-sets sla_notified_since (a second run, or a
-// redelivery, finds it set: one alert per wait), then notifies the recipients (sla-recipients.ts)
-// with `sla` notifications + push.notify, rings their bell and emits conversation.sla_overdue.
+// threshold applies). Due: ONE transaction computes the recipients (sla-recipients.ts), then
+// compare-and-sets sla_notified_since (a second run, or a redelivery, finds it set: one alert per
+// wait) and at once writes the `sla` notifications + push.notify, the bell and
+// conversation.sla_overdue.
 // Ids and the instant only; no audit (brainstorm §7.7).
 import { effectiveSlaMinutes } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
@@ -56,28 +57,43 @@ async function readWaiting(tx: Tx, conversationId: string): Promise<Waiting | nu
   return { awaitingIso: row.awaitingIso, slaMinutes, dueInMs: due.rows[0]!.dueInMs };
 }
 
-/** The alert of one wait, in one transaction; `not_due` when the DB clock disagrees yet. */
+/** The alert of one wait, in one transaction; `not_due` when the DB clock disagrees yet. The
+ * recipients (up to thousands of permission reads) are computed BEFORE the compare-and-set takes
+ * the conversation row lock (ingest and replies wait on it), and the inserts follow it at once
+ * (review #696). A wait that changed meanwhile fails the guarded UPDATE: recipients discarded. */
 async function alertOverdue(
   tx: Tx,
   conversationId: string,
   waiting: Waiting,
 ): Promise<'alerted' | 'not_due' | 'gone'> {
   const { awaitingIso, slaMinutes } = waiting;
-  const marked = await tx.execute<{ branchId: string; customerId: string | null }>(sql`UPDATE
-      conversations SET sla_notified_since = awaiting_reply_since, updated_at = now()
-    WHERE id = ${conversationId}::uuid AND awaiting_reply_since = ${awaitingIso}::timestamptz
-      AND sla_notified_since IS DISTINCT FROM awaiting_reply_since
-      AND awaiting_reply_since <= clock_timestamp() - make_interval(mins => ${slaMinutes}::int)
-    RETURNING branch_id::text AS "branchId", customer_id::text AS "customerId"`);
-  const conv = marked.rows[0];
-  if (conv === undefined) {
-    const { rows } = await tx.execute<{ same: boolean }>(sql`SELECT
-        awaiting_reply_since = ${awaitingIso}::timestamptz
-          AND sla_notified_since IS DISTINCT FROM awaiting_reply_since AS same
-      FROM conversations WHERE id = ${conversationId}::uuid`);
+  const pending = sql`awaiting_reply_since = ${awaitingIso}::timestamptz
+    AND sla_notified_since IS DISTINCT FROM awaiting_reply_since`;
+  const due = sql`awaiting_reply_since
+    <= clock_timestamp() - make_interval(mins => ${slaMinutes}::int)`;
+  const read = await tx.execute<{
+    branchId: string;
+    customerId: string | null;
+    same: boolean;
+    due: boolean;
+  }>(sql`SELECT branch_id::text AS "branchId", customer_id::text AS "customerId",
+      coalesce(${pending}, false) AS same, coalesce(${due}, false) AS due
+    FROM conversations WHERE id = ${conversationId}::uuid`);
+  const conv = read.rows[0];
+  if (conv === undefined || !conv.same) return 'gone';
+  if (!conv.due) return 'not_due';
+  const { branchId, customerId } = conv;
+  const recipients = await slaRecipients(tx, { id: conversationId, branchId, customerId });
+  // The same guards, and the branch/customer the recipients were computed for.
+  const marked = await tx.execute(sql`UPDATE conversations
+      SET sla_notified_since = awaiting_reply_since, updated_at = now()
+    WHERE id = ${conversationId}::uuid AND ${pending} AND ${due}
+      AND branch_id = ${branchId}::uuid AND customer_id IS NOT DISTINCT FROM ${customerId}::uuid`);
+  if (marked.rowCount !== 1) {
+    const { rows } = await tx.execute<{ same: boolean }>(sql`SELECT coalesce(${pending}, false)
+        AS same FROM conversations WHERE id = ${conversationId}::uuid`);
     return rows[0]?.same === true ? 'not_due' : 'gone';
   }
-  const recipients = await slaRecipients(tx, { id: conversationId, ...conv });
   const notified: string[] = [];
   for (const userId of recipients) {
     const id = uuidv7();

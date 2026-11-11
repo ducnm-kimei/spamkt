@@ -3,14 +3,15 @@
 // S3-16b path (applySlaMessage) and the job id read from its outbox row. The job context is only a
 // context: inTenant = withTenant of the envelope tenant, delay throws a marker and records `ms`.
 // Fresh provisioned tenants per test (real system roles); no Redis, no network.
-import { sql } from 'drizzle-orm';
+import { type SQL, sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createSlaCheckHandlers } from '../../src/modules/chat/sla/sla-check.js';
 import { applySlaMessage, slaJobId } from '../../src/modules/chat/sla/sla.repository.js';
 import { lockRbacRevision } from '../../src/modules/rbac/revision-lock.js';
 import { updateTenantProfile } from '../../src/modules/tenant/tenant.repository.js';
-import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
 import type { JobRunner } from '../../src/platform/queue/index.js';
 import { WORKER_REGISTRATIONS } from '../../src/platform/queue/worker.module.js';
 import { addStaff } from '../support/permission-world.js';
@@ -29,8 +30,25 @@ class Delayed extends Error {
   }
 }
 
+const dialect = new PgDialect();
+/** The real transaction, with each statement noted in `log` in order: the SQL text of
+ * tx.execute, `select` for a query builder (findConversationInScope). Nothing else changes. */
+function recorded(tx: Tx, log: string[]): Tx {
+  return new Proxy(tx, {
+    get(target, key) {
+      const value: unknown = Reflect.get(target, key);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        if (key === 'execute') log.push(dialect.sqlToQuery(args[0] as SQL).sql);
+        if (key === 'select') log.push('select');
+        return (value as (...a: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  });
+}
+
 /** Runs the real runner once with a context-only job; returns the delays it asked for. */
-async function check(tenantId: string, conversationId: string, jobId: string) {
+async function check(tenantId: string, conversationId: string, jobId: string, log?: string[]) {
   const runner = createSlaCheckHandlers()['sla.check']![1] as JobRunner;
   const delays: number[] = [];
   let thrown: unknown;
@@ -40,7 +58,7 @@ async function check(tenantId: string, conversationId: string, jobId: string) {
       {
         tenantId,
         jobId,
-        inTenant: (fn) => withTenant(tenantId, fn),
+        inTenant: (fn) => withTenant(tenantId, (tx) => fn(log ? recorded(tx, log) : tx)),
         delay: async (ms) => {
           delays.push(ms);
           throw new Delayed(ms);
@@ -191,6 +209,53 @@ describe('sla.check runner (S3-16c)', () => {
     await check(w.t.tenantId, conversationId, jobId);
     const got = await written(w.t.tenantId, conversationId);
     expect(got.users).toEqual(sorted([w.manager, ...w.owners]));
+  });
+
+  // Review #696 (1): the compare-and-set locks the conversation row (ingest and replies wait on
+  // it); every recipient permission read must be done before it, inserts right after.
+  it('reads every recipient permission before it locks the conversation row', async () => {
+    const w = await world();
+    const { conversationId } = await addThread(w.t, { sales: [w.sale] });
+    const jobId = await waiting(w.t, conversationId, 20 * 60);
+    const log: string[] = [];
+    await check(w.t.tenantId, conversationId, jobId, log);
+    const casSql = /UPDATE\s+conversations\s+SET\s+sla_notified_since/i;
+    const cas = log.findIndex((q) => casSql.test(q));
+    expect(cas).toBeGreaterThan(-1);
+    expect(log.lastIndexOf('select')).toBeGreaterThan(-1);
+    expect(log.lastIndexOf('select')).toBeLessThan(cas);
+    expect(log.slice(cas + 1).some((q) => /user_branch_roles|role_grants/i.test(q))).toBe(false);
+    expect((await written(w.t.tenantId, conversationId)).users).toEqual(
+      sorted([w.sale, w.manager, ...w.owners]),
+    );
+  });
+
+  // Review #696 (2): the recipient cap applies after eligibility, not to the candidates: more
+  // than SLA_RECIPIENTS_MAX low-privilege staff of the branch, all with smaller ids (UUID v7,
+  // created first), still leave the branch manager alerted.
+  it('a manager after more than 200 ineligible staff of the branch is still alerted', async () => {
+    const t = await pushTenant(uuidv7());
+    const ids = Array.from({ length: 230 }, () => uuidv7());
+    const list = sql.join(
+      ids.map((id) => sql`${id}::uuid`),
+      sql`, `,
+    );
+    await withTenant(t.tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO users (id, tenant_id, full_name, email, status)
+        SELECT u, ${t.tenantId}::uuid, 'Nhan vien thu', u::text || '@spa.vn', 'active'
+        FROM unnest(ARRAY[${list}]) AS u`);
+      await tx.execute(sql`INSERT INTO user_branch_roles (id, tenant_id, user_id, branch_id, role_id)
+        SELECT gen_random_uuid(), ${t.tenantId}::uuid, u, ${t.q1}::uuid, ${t.roleIds.technician}::uuid
+        FROM unnest(ARRAY[${list}]) AS u`);
+    });
+    const manager = await addStaff(t, [{ loc: 'q1', role: 'manager' }]);
+    expect(ids.every((id) => id < manager)).toBe(true);
+    const { conversationId } = await addThread(t);
+    const jobId = await waiting(t, conversationId, 20 * 60);
+    await check(t.tenantId, conversationId, jobId);
+    const got = await written(t.tenantId, conversationId);
+    expect(got.users).toContain(manager);
+    for (const id of ids) expect(got.users).not.toContain(id);
   });
 
   it('not due yet: one delay of at most 5 minutes, nothing written', async () => {
