@@ -1,31 +1,42 @@
 // S3-13c; US-CUS-07; brainstorm §3.4, §6.6-6.7; invariants 1, 2, 7. Conversation days and
 // internal notes of the lineage's conversations, each conversation filtered by the inbox's own
-// predicate (conversationScopeWhere: chat.view, or the queue reach), read in the core's
-// transaction (spa_app, RLS). Without chat.view and chat.queue these kinds are not queried.
-// The conversations table keeps its name: CONVERSATION_VIEW names its columns. Text always
-// phone-masked; a recalled or non-text last message has no preview.
+// predicate (conversationScopeWhere) with the chat.view scope only, read in the core's
+// transaction (spa_app, RLS). Owner decision (PR #662): chat.queue alone opens neither kind, the
+// preview included (the inbox answers 403 on notes and the message page without chat.view);
+// without chat.view these kinds are not queried. The conversations table keeps its name:
+// CONVERSATION_VIEW names its columns. Text always phone-masked; a recalled or non-text last
+// message has no preview.
 import { ApiProperty, type ApiPropertyOptions } from '@nestjs/swagger';
 import type { ConversationDayItem, EffectivePermissions, InternalNoteItem } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
-import { cutOf } from '../../chat/content-mask.js';
+import { cutOf, nameOf as maskedOf } from '../../chat/content-mask.js';
 import { type ConversationAccess, conversationScopeWhere } from '../../chat/conversation-scope.js';
 import { scopeIn } from '../customer.service.js';
 import { itemAt, TimelineActorDto, type TimelineSource } from './timeline-source.js';
 
 const nameOf = cutOf(200);
-const previewOf = cutOf(220);
 const bodyOf = cutOf(4000);
+const PREVIEW_MAX = 200;
+/**
+ * A day preview: the phones of the whole text masked first, then cut to 200 code points. The
+ * query reads the whole text (at most 20000 code points): a cut before masking can leave a phone
+ * fragment too short to be recognised, so its digits would show.
+ */
+export const dayPreviewOf = (text: string | null): string | null => {
+  const masked = maskedOf(text, false);
+  return masked === null ? null : [...masked].slice(0, PREVIEW_MAX).join('');
+};
 const AT = (col: string) =>
   sql.raw(`to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`);
 const TENANT = sql`current_setting('app.tenant_id')::uuid`;
 
-/** The inbox access without a 403 (customer.service.ts detailIn): undefined without chat. */
+/** The chat.view access (no queue reach), without a 403: undefined without chat.view. */
 function chatAccess(
   effective: EffectivePermissions,
   userId: string,
 ): ConversationAccess | undefined {
-  const [view, queue] = [scopeIn(effective, 'chat.view'), scopeIn(effective, 'chat.queue')];
-  return (view ?? queue) && { userId, view, queue };
+  const view = scopeIn(effective, 'chat.view');
+  return view && { userId, view, queue: undefined };
 }
 const visible = (effective: EffectivePermissions) => chatAccess(effective, '') !== undefined;
 
@@ -73,8 +84,7 @@ export const conversationDaySource: TimelineSource = {
       SELECT p.conversation_id::text AS "conversationId", to_char(p.day, 'YYYY-MM-DD') AS "day",
         p.day_key AS "key", p.n, ${AT('p.first_at')} AS "firstAt", ${AT('p.last_at')} AS "lastAt",
         b.id::text AS "branchId", b.name AS "branchName",
-        CASE WHEN l.recalled_at IS NULL AND l.content_kind = 'text' THEN left(l.text, 200)
-        END AS "preview"
+        CASE WHEN l.recalled_at IS NULL AND l.content_kind = 'text' THEN l.text END AS "preview"
       FROM paged p
       JOIN conv ON conv.id = p.conversation_id
       JOIN branches b ON b.tenant_id = ${TENANT} AND b.id = conv.branch_id
@@ -97,7 +107,7 @@ export const conversationDaySource: TimelineSource = {
         messageCount: r.n,
         firstAt: itemAt(r.firstAt),
         lastAt: itemAt(r.lastAt),
-        preview: previewOf(r.preview, false),
+        preview: dayPreviewOf(r.preview),
       },
     }));
   },

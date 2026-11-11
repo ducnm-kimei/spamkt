@@ -9,10 +9,12 @@
 // merged profile's events on the kept timeline, a tie of two kinds at one instant, masked tag and
 // staff names, and no item for any other audited action.
 // S3-13c: conversation days (messages grouped per conversation and Vietnam day) and internal
-// notes, each filtered per conversation by the inbox predicate (chat.view or the queue reach);
+// notes, each filtered per conversation by the inbox predicate with the chat.view scope only
+// (chat.queue alone opens neither kind: the inbox answers 403 on its notes and message page);
 // messages seeded with SQL as spa_app at fixed instants of next month (a partition that exists),
 // internal notes through the real routes; recalled, non-text and merged messages, a deleted
-// note, masked phones, a tie of four kinds at one instant, and day groups paged while one grows.
+// note, masked phones (a phone across the 200th code point of a preview included), a tie of four
+// kinds at one instant, and day groups paged while one grows.
 import { randomInt } from 'node:crypto';
 import {
   customerDetailSchema,
@@ -23,9 +25,11 @@ import {
 import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
-import { codeOf, json, signedIn } from '../support/session-http.js';
+import { send } from '../support/http.js';
+import { codeOf, json, type SignedIn, signedIn } from '../support/session-http.js';
 import {
   buildProfileWorld,
   type Key,
@@ -543,12 +547,20 @@ describe('GET /customers/:id/timeline chat sources (S3-13c)', () => {
   const vn = (offset: number, hh: number, mm = 0) =>
     new Date(Date.UTC(Y, M, 5 + offset, hh - 7, mm)).toISOString();
   const vnDay = (offset: number) => new Date(Date.UTC(Y, M, 5 + offset)).toISOString().slice(0, 10);
+  // The phone starts at code point 193: a cut at 200 before masking leaves `09123456` bare.
+  const BOUNDARY = `${'a'.repeat(192)}0912345678 nhe`;
   const ids = {} as Record<
-    'accB' | 'kD' | 'cvD' | 'kT' | 'cvT' | 'noteB' | 'noteC' | 'gone',
+    'accB' | 'kD' | 'cvD' | 'kT' | 'cvT' | 'kE' | 'cvE' | 'noteB' | 'noteC' | 'gone',
     string
   >;
   const tie = {} as Record<'internal' | 'customer' | 'assignee', string>;
   let snapshot: { audits: number; outbox: number };
+  /** customer.view and chat.queue (all), no chat.view: a role made here, not in the fixture. */
+  let queueOnly: SignedIn;
+  const asQueueOnly = (path: string) =>
+    send(w.server.port, 'GET', `${w.host}:${w.server.port}`, path, {
+      lines: [['authorization', `Bearer ${queueOnly.token}`]],
+    });
 
   type Fields = { text?: string | null; kind?: string; recalled?: boolean; into?: string[] };
   /** A message as spa_app; `into`: [id, sent_at] of the message it is merged into (an echo). */
@@ -659,6 +671,30 @@ describe('GET /customers/:id/timeline chat sources (S3-13c)', () => {
           'customer', 'webchat', 'text', 'trung gio', ${`z-${uuidv7()}`}, now()
         FROM conversations c WHERE c.id = ${ids.cvT}::uuid`);
     });
+    // A phone across the 200th code point of a day preview (a fresh customer, branch B).
+    [ids.kE, ids.cvE] = [uuidv7(), uuidv7()];
+    await withTenant(w.ta, async (tx) => {
+      await tx.execute(customerIn(ids.kE, 'Khach sdt o ranh gioi'));
+      await tx.execute(conversationOf(ids.cvE, ids.kE));
+      await tx.execute(message(ids.cvE, vn(3, 10), { text: BOUNDARY }));
+    });
+    // kB's conversations have no Sale assignee: both are in this actor's queue.
+    queueOnly = await signedIn(w.ta, 'Staff queueOnly');
+    const roleId = uuidv7();
+    await withTenant(w.ta, async (tx) => {
+      await tx.insert(roles).values({ id: roleId, tenantId: w.ta, name: `Queue only ${roleId}` });
+      await tx.insert(rolePermissions).values(
+        (['customer.view', 'chat.queue'] as const).map((permissionKey) => ({
+          tenantId: w.ta,
+          roleId,
+          permissionKey,
+          scope: 'all' as const,
+        })),
+      );
+      await tx
+        .insert(userBranchRoles)
+        .values({ tenantId: w.ta, userId: queueOnly.userId, roleId, branchId: null });
+    });
     snapshot = await counts();
   }, 60_000);
 
@@ -711,6 +747,41 @@ describe('GET /customers/:id/timeline chat sources (S3-13c)', () => {
       expect(JSON.stringify(items)).not.toContain(w.cv.cvC);
       expect(JSON.stringify(items)).not.toContain('tin co so C');
     }
+  });
+
+  it('customer.view and chat.queue without chat.view: no conversation day, no internal note', async () => {
+    // The inbox refuses this actor the notes of a conversation of its queue.
+    const notesReply = await asQueueOnly(`/conversations/${w.cv.cvB}/notes`);
+    expect(codeOf(notesReply)).toBe('403 PERMISSION_DENIED');
+    const items: TimelineItem[] = [];
+    const texts: string[] = [];
+    let cursor: string | null = null;
+    for (let n = 0; n < 20; n += 1) {
+      const reply = await asQueueOnly(
+        `/customers/${w.k.kB}/timeline${cursor === null ? '' : `?cursor=${cursor}`}`,
+      );
+      expect(reply.status, reply.text).toBe(200);
+      const got = customerTimelinePageSchema.parse(json(reply.text));
+      items.push(...got.items);
+      texts.push(reply.text);
+      cursor = got.nextCursor;
+      if (cursor === null) break;
+    }
+    expect(cursor).toBeNull();
+    expect(noteIds(items)).toContain(notes.kB); // customer.view still answers
+    expect(items.filter((i) => i.kind === 'conversation_day')).toEqual([]);
+    expect(items.filter((i) => i.kind === 'internal_note')).toEqual([]);
+    const text = texts.join('\n');
+    for (const leak of [w.cv.cvB, w.cv.cvC, ids.noteB, ids.noteC, 'tin cuoi ngay D'])
+      expect(text).not.toContain(leak);
+  });
+
+  it('a phone across the 200th code point of a preview is masked, then cut', async () => {
+    const { items, text } = await page('owner', ids.kE, '?kinds=conversation_day');
+    const [day] = ofKind(items, 'conversation_day');
+    expect(day?.preview).toBe([...maskPhonesInText(BOUNDARY)].slice(0, 200).join(''));
+    expect(day?.preview).not.toMatch(/[0-9]{4}/);
+    expect(text).not.toContain('09123456');
   });
 
   it('403 without customer.view, chat permissions or not', async () => {

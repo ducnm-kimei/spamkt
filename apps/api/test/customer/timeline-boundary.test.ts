@@ -2,7 +2,8 @@
 // source, and nothing under customer/timeline/ writes, logs, audits or reads a sensitive column,
 // read from the source files on disk (no lint, no database; pattern of chat/notes-boundary.test.ts).
 // The core (timeline-source.ts, timeline.service.ts) and the customer controller never import a
-// `*.source.ts` file; only timeline/sources.ts (the registry) does. Each rule fires on a sample.
+// `*.source.ts` or `*-sources.ts` file; only timeline/sources.ts (the registry) does. Each rule
+// fires on a sample.
 // S3-13b (brainstorm §2 D1; invariant 8): audit_logs is read in the customer module only by
 // timeline/profile-changes.source.ts, and that file names explicit fields only: never the request
 // context columns, never a whole before/after document.
@@ -16,7 +17,8 @@ const CUSTOMER = 'apps/api/src/modules/customer';
 const TIMELINE = `${CUSTOMER}/timeline/`;
 const REGISTRY = `${TIMELINE}sources.ts`;
 const IMPORT = /\b(?:from|import|require)\s*\(?\s*['"]([^'"]+)['"]/g;
-const SOURCE_IMPORT = /\.source(?:\.[cm]?[jt]s)?$/;
+// A `*.source.ts` file, or a `*-sources.ts` file of several sources (S3-13b/c).
+const SOURCE_IMPORT = /(?:\.source|-sources)(?:\.[cm]?[jt]s)?$/;
 const AUDIT_READER = `${TIMELINE}profile-changes.source.ts`;
 const AUDIT_TABLE = new RegExp(['audit', '_logs'].join(''));
 const AUDIT_FIELDS: readonly (readonly [string, RegExp])[] = [
@@ -98,6 +100,16 @@ describe('customer timeline boundary', () => {
         "const m = await import('./x.source.ts');",
         'source import outside the registry',
       ],
+      [
+        core,
+        "import { conversationDaySource } from './chat-sources.js';",
+        'source import outside the registry',
+      ],
+      [
+        controller,
+        "import { mergeSource } from './timeline/profile-sources.ts';",
+        'source import outside the registry',
+      ],
       [source, 'sql`INS' + 'ERT INTO customer_notes (id) VALUES (1)`', 'insert'],
       [source, 'sql`upd' + 'ate customer_notes SET body = 1`', 'update'],
       [source, 'sql`DEL' + 'ETE FROM customer_notes`', 'delete'],
@@ -120,6 +132,11 @@ describe('customer timeline boundary', () => {
     expect(
       violations(REGISTRY, "import { customerNotesSource } from './customer-notes.source.js';"),
     ).toEqual([]);
+    expect(violations(REGISTRY, "import { mergeSource } from './profile-sources.js';")).toEqual([]);
+    // The core's own module and the registry itself are no source file.
+    expect(violations(core, "import { itemAt } from './timeline-source.js';")).toEqual([]);
+    const registryImport = "import { TIMELINE_SOURCES } from './timeline/sources.js';";
+    expect(violations(controller, registryImport)).toEqual([]);
     expect(
       violations(`${CUSTOMER}/customer-write.service.ts`, 'sql`UPD' + 'ATE customers`'),
     ).toEqual([]);
