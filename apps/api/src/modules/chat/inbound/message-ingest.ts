@@ -21,6 +21,7 @@ import { handleOwnEcho, logEcho } from './echo-merge.js';
 import { clearPreviewIfLast } from './thread.repository.js';
 import { sql } from 'drizzle-orm';
 import { applyConversation, findOrCreateCustomer, lockConversation } from './thread.repository.js';
+import { applySlaMessage } from '../sla/sla.repository.js';
 
 export function createMessageHandler(
   logger = createIngestLogger('info'),
@@ -138,6 +139,18 @@ export function createMessageHandler(
       await claimCliKey(tx, account.id, conversation.id, event.cliMsgId, { id, sentAt });
     if (!conversation.created && !outOfWindow)
       await applyConversation(tx, conversation.id, nextConversation(conversation, msg));
+    // S3-16b (US-INB-14/15; brainstorm §3.2; invariant 4): same transaction, conversation row
+    // still locked; an error rolls the message back and the ingest retries. A message recalled
+    // before it arrived starts no wait.
+    if (event.threadType === 'user' && !outOfWindow && claim.pendingRecallAt === null)
+      await applySlaMessage(tx, {
+        conversationId: conversation.id,
+        messageId: id,
+        sentAt,
+        origin: event.origin,
+        delivery: event.delivery,
+        responderUserId: null,
+      });
   };
 }
 export const messageHandler = createMessageHandler();
