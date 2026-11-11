@@ -318,6 +318,13 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     },
   },
   'DELETE /push/subscriptions/:id': { kind: 'pushSubscription' },
+  'POST /push/test': {
+    kind: 'none',
+    body: () => ({ subscriptionId: uuidv7() }),
+    ok: 503,
+    okCode: 'PUSH_NOT_CONFIGURED',
+    note: 'push is development-only config (Q-11); the send itself is proven in push-test-http.test.ts',
+  },
   'GET /me': { kind: 'none' },
   'GET /me/sessions': { kind: 'none' },
   'GET /me/sessions/:id': { kind: 'mySession' },

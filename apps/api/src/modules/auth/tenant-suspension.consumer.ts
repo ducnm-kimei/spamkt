@@ -9,14 +9,16 @@
 //     a lost message left behind (a tenant nobody logs in to has no reachable session anyway).
 // A batch locks its sessions in id order (FOR NO KEY UPDATE, as revokeUserSessions), revokes the ones
 // still unrevoked and writes one auth.session_revoked (system actor) per session THIS call revoked,
-// in the same transaction; a full batch says there is more. It touches sessions only (no refresh
-// token, user or Zalo listener: the listener keeps receiving and storing messages, invariant 4).
+// in the same transaction; a full batch says there is more. It touches sessions and their push
+// subscriptions only (S3-14b; no refresh token, user or Zalo listener: the listener keeps receiving
+// and storing messages, invariant 4).
 import { PLATFORM_TENANT_EVENTS, TENANT_SUSPENDED } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import { type Tx, withTenant } from '../../platform/db/index.js';
 import type { EventSubscription } from '../../platform/outbox/subscriber.js';
 import { AuditWriter } from '../audit/audit-writer.js';
+import { deleteSessionPushSubscriptions } from '../push/push-subscriptions.repository.js';
 
 /** Sessions revoked (and audited) per transaction. */
 export const SESSION_SWEEP_BATCH = 200;
@@ -42,6 +44,7 @@ export async function revokeCutOffSessions(
        sql`, `,
      )}) AND revoked_at IS NULL
      RETURNING id, user_id`);
+  await deleteSessionPushSubscriptions(tx, revoked.rows.map((r) => r.id).sort());
   const rows = [...revoked.rows].sort((a, b) => (a.id < b.id ? -1 : 1));
   for (const row of rows) {
     await audit.record(tx, {

@@ -658,6 +658,7 @@ describe('route access metadata', () => {
           'GET /push/subscriptions': 'authenticated',
           'POST /push/subscriptions': 'authenticated',
           'DELETE /push/subscriptions/:id': 'authenticated',
+          'POST /push/test': 'authenticated', // S3-14b
           'GET /me': 'authenticated', // S1-08i
           'GET /me/sessions': 'authenticated', // S1-09e
           'GET /me/sessions/:id': 'authenticated',

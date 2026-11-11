@@ -292,3 +292,71 @@ describe('own push subscriptions', () => {
     expect((await list(other.host, other.a)).items.map((d) => d.id)).toEqual([b.id]);
   });
 });
+
+// S3-14b: audit push.subscription_changed (ids and the action code only) and dead-session cleanup.
+interface AuditRow {
+  object_id: string;
+  object_type: string;
+  actor_id: string;
+  before: unknown;
+  after: unknown;
+  text: string;
+}
+const audits = (tenant: string) =>
+  withTenant(
+    tenant,
+    async (tx) =>
+      (
+        await tx.execute(sql`SELECT object_id, object_type, actor_id, before, after,
+          concat(before::text, after::text) AS text FROM audit_logs
+          WHERE action = 'push.subscription_changed' ORDER BY created_at, id`)
+      ).rows as unknown as AuditRow[],
+  );
+const actionsOf = (list: AuditRow[], id: string) =>
+  list.filter((a) => a.object_id === id).map((a) => (a.after as { action: string }).action);
+describe('push.subscription_changed audit (S3-14b)', () => {
+  it('records registered (new and transferred), removed and evicted with ids only', async () => {
+    const f = await fixture();
+    const sub = subscription();
+    const first = pushDeviceSchema.parse(JSON.parse((await register(f.host, f.a, sub)).text));
+    expect(
+      (await register(f.host, f.b, { ...subscription(), endpoint: sub.endpoint })).status,
+    ).toBe(200);
+    let list = await audits(f.tenantId);
+    expect(actionsOf(list, first.id)).toEqual(['registered', 'registered']);
+    expect(list.map((a) => a.actor_id)).toEqual([f.a.userId, f.b.userId]);
+    expect((await request(f.host, f.b, 'DELETE', `${base}/${first.id}`)).status).toBe(204);
+    const ids: string[] = [];
+    for (let i = 0; i < 11; i++) {
+      const r = await register(f.host, f.a);
+      expect(r.status).toBe(200);
+      ids.push(pushDeviceSchema.parse(JSON.parse(r.text)).id);
+    }
+    list = await audits(f.tenantId);
+    expect(actionsOf(list, first.id)).toEqual(['registered', 'registered', 'removed']);
+    expect(actionsOf(list, ids[0]!)).toEqual(['registered', 'evicted']);
+    for (const id of ids.slice(1)) expect(actionsOf(list, id)).toEqual(['registered']);
+    for (const row of list) {
+      expect(row.object_type).toBe('push_subscription');
+      expect(row.before).toBeNull();
+      expect(Object.keys(row.after as object)).toEqual(['action']);
+      for (const secret of secrets) expect(row.text).not.toContain(secret);
+    }
+  });
+  it('a new registration drops the rows of the caller dead sessions, without audit', async () => {
+    const f = await fixture();
+    const a2 = await openSession(f.tenantId, f.a.userId);
+    const dead = pushDeviceSchema.parse(JSON.parse((await register(f.host, a2)).text));
+    const other = pushDeviceSchema.parse(JSON.parse((await register(f.host, f.b)).text));
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`UPDATE user_sessions SET idle_expires_at = now()
+        WHERE id = ${a2.sid} AND user_id = ${f.a.userId}`),
+    );
+    expect((await list(f.host, f.a)).items).toEqual([]);
+    expect((await register(f.host, f.a)).status).toBe(200);
+    const kept = (await rows(f.tenantId)).map((r) => r.id);
+    expect(kept).not.toContain(dead.id);
+    expect(kept).toContain(other.id);
+    expect(actionsOf(await audits(f.tenantId), dead.id)).toEqual(['registered']);
+  });
+});

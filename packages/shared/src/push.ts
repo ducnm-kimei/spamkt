@@ -1,4 +1,4 @@
-// S3-14a; US-PUSH-02, -09; brainstorm §3.1; CLAUDE.md invariants 1, 7.
+// S3-14a/b; US-PUSH-02, -09; brainstorm §3.1, §3.8; CLAUDE.md invariants 1, 7.
 import { z } from 'zod';
 import { DEV_PUSH_ERROR_CODES, decodeBase64Url, devPushSubscriptionSchema } from './dev-push.ts';
 import type { ErrorCode } from './errors.ts';
@@ -42,6 +42,19 @@ export const pushDeviceListSchema = z.strictObject({
 export type PushDevice = z.infer<typeof pushDeviceSchema>;
 export type PushDeviceList = z.infer<typeof pushDeviceListSchema>;
 export type PushSubscribeRequest = z.infer<typeof pushSubscribeRequestSchema>;
+/** Seconds between two test pushes to one device (US-PUSH-09). */
+export const PUSH_TEST_COOLDOWN_S = 30;
+export const pushTestRequestSchema = z.strictObject({ subscriptionId: z.uuid() });
+export const pushTestResponseSchema = z.strictObject({ status: z.literal('accepted') });
+export type PushTestRequest = z.infer<typeof pushTestRequestSchema>;
+export type PushTestResponse = z.infer<typeof pushTestResponseSchema>;
 export const PUSH_ERROR_CODES = {
   INVALID_SUBSCRIPTION: DEV_PUSH_ERROR_CODES.INVALID_SUBSCRIPTION,
+  NOT_CONFIGURED: DEV_PUSH_ERROR_CODES.NOT_CONFIGURED,
+  SUBSCRIPTION_EXPIRED: DEV_PUSH_ERROR_CODES.SUBSCRIPTION_EXPIRED,
+  AUTH_REJECTED: DEV_PUSH_ERROR_CODES.AUTH_REJECTED,
+  DELIVERY_FAILED: DEV_PUSH_ERROR_CODES.DELIVERY_FAILED,
+  TEST_COOLDOWN: DEV_PUSH_ERROR_CODES.TEST_COOLDOWN,
+  /** The cooldown store (Redis) failed: refused, never sent without the limit (503). */
+  TEST_UNAVAILABLE: 'PUSH_TEST_UNAVAILABLE',
 } as const satisfies Record<string, ErrorCode>;

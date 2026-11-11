@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
+import { relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { PUSH_PLATFORM_VALUES } from '@spamkt/shared';
@@ -40,5 +41,60 @@ describe('push source boundary', () => {
     expect(
       listProjection(`function listLive() { SELECT ${column} FROM push_subscriptions }`),
     ).toMatch(/endpoint_enc|p256dh_enc|auth_enc/);
+  });
+});
+
+// S3-14b (brainstorm §2 direction B): every UPDATE that sets user_sessions.revoked_at must delete
+// the push subscriptions of exactly the sessions it revoked, in the same transaction.
+const src = new URL('../../src/', import.meta.url);
+const REVOKES = [/revokedAt: NOW/g, /UPDATE\s+user_sessions\s+SET\s+revoked_at\s*=\s*now\(\)/g];
+const IMPORTS =
+  /import\s*\{[^}]*\bdeleteSessionPushSubscriptions\b[^}]*\}\s*from\s*'[^']*push\/push-subscriptions\.repository\.js'/;
+const CALLS = /\bdeleteSessionPushSubscriptions\(\s*tx\s*,/g;
+/** The revoking statements of a file without a matching cleanup, 0 when it is compliant. */
+function missingCleanup(text: string): number {
+  const revokes = REVOKES.reduce((n, re) => n + (text.match(re)?.length ?? 0), 0);
+  if (revokes === 0) return 0;
+  const calls = IMPORTS.test(text) ? (text.match(CALLS)?.length ?? 0) : 0;
+  return Math.max(0, revokes - calls);
+}
+function sources(dir: URL): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const url = new URL(entry.name + (entry.isDirectory() ? '/' : ''), dir);
+    const path = relative(fileURLToPath(src), fileURLToPath(url));
+    if (path.startsWith('modules/platform')) return []; // platform_sessions, not user_sessions
+    if (entry.isDirectory()) return sources(url);
+    return entry.name.endsWith('.ts') ? [path] : [];
+  });
+}
+describe('session end deletes push subscriptions (S3-14b)', () => {
+  it('every user_sessions revocation in apps/api/src imports and calls the cleanup', () => {
+    const revokers = sources(src).filter((path) =>
+      REVOKES.some((re) => new RegExp(re.source).test(readFileSync(new URL(path, src), 'utf8'))),
+    );
+    expect(revokers.sort()).toEqual([
+      'modules/auth/sessions.repository.ts',
+      'modules/auth/tenant-suspension.consumer.ts',
+    ]);
+    for (const path of revokers)
+      expect(missingCleanup(readFileSync(new URL(path, src), 'utf8')), path).toBe(0);
+  });
+  it.each([
+    'await tx.update(userSessions).set({ revokedAt: NOW, revokeReason: reason })',
+    'await tx.execute(sql`UPDATE user_sessions SET revoked_at = now() WHERE id = ${id}`)',
+    // Imported but not called for the second revocation.
+    `import { deleteSessionPushSubscriptions } from '../push/push-subscriptions.repository.js';
+     a.set({ revokedAt: NOW }); await deleteSessionPushSubscriptions(tx, [id]);
+     b.set({ revokedAt: NOW });`,
+    // Called but never imported from the push repository.
+    'x.set({ revokedAt: NOW }); await deleteSessionPushSubscriptions(tx, ids);',
+  ])('detects a revocation without cleanup %#', (text) => {
+    expect(missingCleanup(text)).toBeGreaterThan(0);
+  });
+  it('accepts a revocation followed by its cleanup', () => {
+    expect(
+      missingCleanup(`import { deleteSessionPushSubscriptions } from '../push/push-subscriptions.repository.js';
+        x.set({ revokedAt: NOW }); await deleteSessionPushSubscriptions(tx, [sessionId]);`),
+    ).toBe(0);
   });
 });

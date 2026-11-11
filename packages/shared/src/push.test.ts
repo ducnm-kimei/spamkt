@@ -1,6 +1,15 @@
 import { createECDH, randomBytes, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { PUSH_PLATFORM_VALUES, pushDeviceSchema, pushSubscribeRequestSchema } from './push.ts';
+import { DEV_PUSH_ERROR_CODES } from './dev-push.ts';
+import {
+  PUSH_ERROR_CODES,
+  PUSH_PLATFORM_VALUES,
+  PUSH_TEST_COOLDOWN_S,
+  pushDeviceSchema,
+  pushSubscribeRequestSchema,
+  pushTestRequestSchema,
+  pushTestResponseSchema,
+} from './push.ts';
 
 const ecdh = createECDH('prime256v1');
 ecdh.generateKeys();
@@ -61,5 +70,36 @@ describe('per-user push contracts', () => {
       false,
     );
     expect(new Set(PUSH_PLATFORM_VALUES).size).toBe(PUSH_PLATFORM_VALUES.length);
+  });
+});
+
+describe('push test contracts (S3-14b)', () => {
+  it('accepts only a subscription id, never an identity or extra key', () => {
+    const subscriptionId = randomUUID();
+    expect(pushTestRequestSchema.parse({ subscriptionId })).toEqual({ subscriptionId });
+    for (const input of [
+      {},
+      { subscriptionId: 'not-a-uuid' },
+      { subscriptionId, userId: randomUUID() },
+      { subscriptionId, sessionId: randomUUID() },
+      { subscriptionId, tenantId: randomUUID() },
+    ])
+      expect(pushTestRequestSchema.safeParse(input).success).toBe(false);
+    expect(pushTestResponseSchema.parse({ status: 'accepted' })).toEqual({ status: 'accepted' });
+    expect(pushTestResponseSchema.safeParse({ status: 'accepted', statusCode: 201 }).success).toBe(
+      false,
+    );
+  });
+  it('shares the dev push error strings and cools down for 30 seconds', () => {
+    expect(PUSH_TEST_COOLDOWN_S).toBe(30);
+    for (const key of [
+      'NOT_CONFIGURED',
+      'SUBSCRIPTION_EXPIRED',
+      'AUTH_REJECTED',
+      'DELIVERY_FAILED',
+      'TEST_COOLDOWN',
+    ] as const)
+      expect(PUSH_ERROR_CODES[key]).toBe(DEV_PUSH_ERROR_CODES[key]);
+    expect(PUSH_ERROR_CODES.TEST_UNAVAILABLE).toBe('PUSH_TEST_UNAVAILABLE');
   });
 });

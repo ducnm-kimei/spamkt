@@ -87,6 +87,7 @@ describe('audit action catalogue', () => {
       'customer_tag_def.changed',
       'internal_note.deleted',
       'message.recalled_viewed',
+      'push.subscription_changed',
       'quick_reply.changed',
       'role.created',
       'role.deleted',
