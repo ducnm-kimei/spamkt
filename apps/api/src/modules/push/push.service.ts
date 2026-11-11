@@ -28,10 +28,8 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { deviceOf } from '../auth/auth.controller.js';
 import type { SessionActor } from '../auth/session-management.service.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
-// The allowlist-checking web-push transport and its TTL live with the dev check for now; they do
-// not depend on the environment (only DevPushService does). S3-15 moves them to a shared file.
-import { PUSH_TTL_S, PushEndpointRefusedError, webPushTransport } from './dev-push.service.js';
 import { diagnosticPayload } from './push-payload.js';
+import { PUSH_TTL_S, PushEndpointRefusedError, webPushTransport } from './push-transport.js';
 import * as repo from './push-subscriptions.repository.js';
 
 export const PUSH_REDIS = Symbol('PUSH_REDIS');

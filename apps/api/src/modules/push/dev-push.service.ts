@@ -7,20 +7,29 @@
 // cooldowns; lifetimes on the wall clock, as the browser reads expiresAt.
 import { ECDH, randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import webpush, { type RequestOptions } from 'web-push';
 import {
   DEV_PUSH_ERROR_CODES as CODES,
   type DevPushSubscribeResponse,
   type DevPushSubscription,
   devPushSubscriptionSchema,
-  isPushServiceEndpoint,
 } from '@spamkt/shared';
 import type { ApiPushConfig, NodeEnv } from '../../platform/config/config.module.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { diagnosticPayload } from './push-payload.js';
+import {
+  PUSH_TTL_S,
+  PushEndpointRefusedError,
+  type PushTransport,
+  webPushTransport,
+} from './push-transport.js';
 
-/** Seconds a push service keeps an undelivered notification (WSM REPORT §2 lesson 2). */
-export const PUSH_TTL_S = 300;
+// S3-15c: the transport moved to push-transport.ts; re-exported so existing importers stay unchanged.
+export {
+  PUSH_TTL_S,
+  PushEndpointRefusedError,
+  type PushTransport,
+  webPushTransport,
+} from './push-transport.js';
 /** Registrations per tenant: a full tenant drops its own oldest, never another tenant's. */
 export const DEV_PUSH_MAX_REGISTRATIONS = 20;
 /** Registrations in the whole process, the global upper bound (oldest overall dropped first). */
@@ -30,24 +39,6 @@ export const DEV_PUSH_REGISTRATION_TTL_MS = 60 * 60_000;
  * REPORT §2.4). */
 export const DEV_PUSH_TEST_COOLDOWN_MS = 5_000;
 const SEND_TIMEOUT_MS = 10_000;
-
-/** Delivers one payload; rejects with an error whose numeric `statusCode` is the service's answer. */
-export type PushTransport = (
-  subscription: DevPushSubscription,
-  payload: string,
-  options: RequestOptions,
-) => Promise<unknown>;
-
-export class PushEndpointRefusedError extends Error {
-  override readonly name = 'PushEndpointRefusedError'; // the contract let it through: a bug
-}
-
-/** web-push, to allowlisted endpoints only (checked again where the request leaves). Tests
- * replace it or mock the module: they never reach a service. */
-export const webPushTransport: PushTransport = (subscription, payload, options) =>
-  isPushServiceEndpoint(subscription.endpoint)
-    ? webpush.sendNotification(subscription, payload, options)
-    : Promise.reject(new PushEndpointRefusedError('push endpoint refused'));
 
 export interface DevPushServiceOptions {
   readonly nodeEnv: NodeEnv;

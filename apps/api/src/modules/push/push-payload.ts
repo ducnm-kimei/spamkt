@@ -2,11 +2,15 @@
 // on, the payload has no sender or text at all (push service and lock screen see generic copy). No
 // URL ever: the worker builds the click target from `kind` and the UUID `id`. Tenant settings: S3.
 import { randomUUID } from 'node:crypto';
+import { maskPhonesInText } from '@spamkt/shared';
 import { z } from 'zod';
 
 /** Notification kinds the service worker accepts (a whitelist on both sides). */
-export const PUSH_KINDS = ['diagnostic'] as const;
+export const PUSH_KINDS = ['diagnostic', 'message', 'queue', 'mention', 'assigned', 'sla'] as const;
 export type PushKind = (typeof PUSH_KINDS)[number];
+/** Business kinds (S3-15c): the same list as the shared PUSH_SETTING_KINDS (a test compares). */
+export const NOTIFICATION_PUSH_KINDS = ['message', 'queue', 'mention', 'assigned', 'sla'] as const;
+export type NotificationPushKind = (typeof NOTIFICATION_PUSH_KINDS)[number];
 
 /** Payload shape version; the worker ignores versions it does not know. */
 export const PUSH_PAYLOAD_VERSION = 1;
@@ -18,7 +22,8 @@ export const GENERIC_PUSH_TITLE = 'spamkt';
 export const GENERIC_PUSH_BODY = 'Bạn có thông báo mới';
 
 export interface PushPayloadInput {
-  readonly kind: PushKind;
+  /** Diagnostic only: business payloads go through buildNotificationPayload (no preview text). */
+  readonly kind: 'diagnostic';
   /** UUID the worker revalidates before building its click target. */
   readonly id: string;
   /** Required: true omits every preview field from the payload. */
@@ -50,8 +55,7 @@ export function safeText(value: unknown, max: number, fallback: string): string 
 }
 
 export function buildPushPayload(input: PushPayloadInput) {
-  const kinds: readonly string[] = PUSH_KINDS;
-  if (!kinds.includes(input.kind) || !uuid.safeParse(input.id).success) {
+  if (input.kind !== 'diagnostic' || !uuid.safeParse(input.id).success) {
     throw new TypeError('invalid push payload input'); // fixed text: never echoes the input
   }
   const base = { v: PUSH_PAYLOAD_VERSION, kind: input.kind, id: input.id.toLowerCase() } as const;
@@ -74,4 +78,66 @@ export function diagnosticPayload(privacy: boolean, id: string = randomUUID()): 
   return JSON.stringify(
     buildPushPayload({ kind: 'diagnostic', id, privacy, preview: DIAGNOSTIC_PREVIEW }),
   );
+}
+
+// S3-15c (US-PUSH-03…07; brainstorm §3.3; invariant 7): business payloads. Privacy on: generic copy
+// only, the name is never read. Off (Q-13 (b)): the customer name, format characters stripped
+// before masking (a phone split by invisible characters is still masked), cut after masking, and
+// fixed copy per kind. There is no content parameter: message or note text cannot get in.
+/** Privacy on: `message`/`queue` follow the demo (Q-31 (a)); "tin nhắn" would be wrong for others. */
+export const PRIVATE_PUSH_BODY: Readonly<Record<NotificationPushKind, string>> = {
+  message: 'Bạn có tin nhắn mới',
+  queue: 'Bạn có tin nhắn mới',
+  mention: GENERIC_PUSH_BODY,
+  assigned: GENERIC_PUSH_BODY,
+  sla: GENERIC_PUSH_BODY,
+};
+/** Privacy off: fixed copy under the masked customer name. */
+export const PUSH_KIND_BODY: Readonly<Record<NotificationPushKind, string>> = {
+  message: 'Tin nhắn mới',
+  queue: 'Tin nhắn mới',
+  mention: 'Bạn được nhắc trong một ghi chú',
+  assigned: 'Bạn được giao phụ trách khách này',
+  sla: 'Hội thoại quá hạn trả lời',
+};
+
+export interface NotificationPayloadInput {
+  readonly kind: NotificationPushKind;
+  readonly conversationId: string;
+  /** The note id, for `mention` only (required there, refused elsewhere). */
+  readonly ref?: string;
+  readonly privacy: boolean;
+  readonly customerName?: string | null;
+}
+
+export function buildNotificationPayload(input: NotificationPayloadInput): string {
+  const kinds: readonly string[] = NOTIFICATION_PUSH_KINDS;
+  const mention = input.kind === 'mention';
+  if (
+    !kinds.includes(input.kind) ||
+    !uuid.safeParse(input.conversationId).success ||
+    mention !== (input.ref !== undefined) ||
+    (mention && !uuid.safeParse(input.ref).success)
+  ) {
+    throw new TypeError('invalid push payload input'); // fixed text: never echoes the input
+  }
+  const base = {
+    v: PUSH_PAYLOAD_VERSION,
+    kind: input.kind,
+    id: input.conversationId.toLowerCase(),
+    ...(input.ref !== undefined && { ref: input.ref.toLowerCase() }),
+  };
+  if (input.privacy) {
+    return JSON.stringify({
+      ...base,
+      title: GENERIC_PUSH_TITLE,
+      body: PRIVATE_PUSH_BODY[input.kind],
+    });
+  }
+  const name = maskPhonesInText(safeText(input.customerName, 4 * PUSH_TITLE_MAX, ''));
+  return JSON.stringify({
+    ...base,
+    title: safeText(name, PUSH_TITLE_MAX, GENERIC_PUSH_TITLE),
+    body: PUSH_KIND_BODY[input.kind],
+  });
 }
