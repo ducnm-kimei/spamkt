@@ -1190,6 +1190,38 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/push/subscriptions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['listPushSubscriptions'];
+    put?: never;
+    post: operations['registerPushSubscription'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/push/subscriptions/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    delete: operations['deletePushSubscription'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/quick-replies': {
     parameters: {
       query?: never;
@@ -2923,6 +2955,38 @@ export interface components {
        * @enum {string}
        */
       kind: 'ProfileChangeTimelineItemDto';
+    };
+    PushDeviceDto: {
+      /** Format: date-time */
+      createdAt: string;
+      current: boolean;
+      deviceLabel: string | null;
+      /** Format: uuid */
+      id: string;
+      /** Format: date-time */
+      lastSuccessAt: string | null;
+      /** @enum {string} */
+      platform: 'android' | 'ios' | 'desktop' | 'other';
+    };
+    PushDeviceListDto: {
+      items: components['schemas']['PushDeviceDto'][];
+      vapidPublicKey: string | null;
+    };
+    PushSubscribeRequestDto: {
+      subscription: components['schemas']['PushSubscriptionDto'];
+    };
+    PushSubscriptionDto: {
+      /** Format: uri */
+      endpoint: string;
+      /** @description Ignored. */
+      expirationTime?: number | null;
+      keys: components['schemas']['PushSubscriptionKeysDto'];
+    };
+    PushSubscriptionKeysDto: {
+      /** @description 16-byte secret. */
+      auth: string;
+      /** @description P-256 point. */
+      p256dh: string;
     };
     QuickReplyDto: {
       /** @description Variables {ten_khach} and {gio_hen} are filled when composing (S3-08c). */
@@ -9740,6 +9804,215 @@ export interface operations {
       };
       /** @description Already suspended (TENANT_STATE_CONFLICT). */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listPushSubscriptions: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PushDeviceListDto'];
+        };
+      };
+      /** @description Authentication required (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  registerPushSubscription: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PushSubscribeRequestDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PushDeviceDto'];
+        };
+      };
+      /** @description Invalid subscription (PUSH_SUBSCRIPTION_INVALID). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Authentication required (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Concurrent registration conflict (CONFLICT). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  deletePushSubscription: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Removed. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Authentication required (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Device not found (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };

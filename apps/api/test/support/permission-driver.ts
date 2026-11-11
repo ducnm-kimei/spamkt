@@ -1,6 +1,9 @@
 // S1-22 shared driver of the permission suites: route discovery from the metadata of the app a test
 // serves, one HTTP call to a route against a target, and fresh targets for a route's `kind`.
 import 'reflect-metadata';
+import { randomBytes } from 'node:crypto';
+import { withTenant } from '../../src/platform/db/index.js';
+import { insertSubscription } from '../../src/modules/push/push-subscriptions.repository.js';
 import { HTTP_CODE_METADATA } from '@nestjs/common/constants';
 import { Reflector } from '@nestjs/core';
 import { v7 as uuidv7 } from 'uuid';
@@ -118,6 +121,28 @@ export async function makeTarget(
       return { id: await addCustomer(tenant), loc: 'chain' };
     case 'role':
       return { id: await addRole(tenant), loc: 'chain' };
+    case 'pushSubscription': {
+      const owner = foreignSession
+        ? await addStaff(tenant, [{ loc: 'chain', role: 'sale' }])
+        : actor.userId;
+      const session = await openSession(tenant.tenantId, owner);
+      const id = uuidv7();
+      await withTenant(tenant.tenantId, (tx) =>
+        insertSubscription(tx, {
+          id,
+          userId: owner,
+          sessionId: session.sid,
+          platform: 'other',
+          deviceLabel: null,
+          endpointEnc: Buffer.alloc(40, 1),
+          p256dhEnc: Buffer.alloc(40, 2),
+          authEnc: Buffer.alloc(40, 3),
+          keyVersion: 1,
+          endpointBidx: randomBytes(32),
+        }),
+      );
+      return { id, loc: 'chain' };
+    }
     case 'mySession': {
       const owner = foreignSession
         ? await addStaff(tenant, [{ loc: 'chain', role: 'sale' }])

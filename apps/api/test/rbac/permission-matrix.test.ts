@@ -225,8 +225,8 @@ describe.each(guardedRows)('$access $route', (row) => {
     expect(await actorCases(row, spec, world)).toEqual([]);
   });
 
-  if (spec.kind === 'mySession') {
-    it("404: another user's session of the same tenant", async () => {
+  if (spec.kind === 'mySession' || spec.kind === 'pushSubscription') {
+    it("404: another user's target of the same tenant", async () => {
       const bad: string[] = [];
       for (const actor of world.actors) {
         const target = await makeTarget(spec, world.a, actor, 'chain', true);
@@ -244,7 +244,13 @@ describe.each(guardedRows)('$access $route', (row) => {
         const gate =
           row.access !== 'permission' || coverageOf(matrix, world.a, actor, row.permission!).holds;
         if (!gate) continue;
-        const target = await makeTarget(spec, world.b, actor, 'q1', spec.kind === 'mySession');
+        const target = await makeTarget(
+          spec,
+          world.b,
+          actor,
+          'q1',
+          spec.kind === 'mySession' || spec.kind === 'pushSubscription',
+        );
         const body =
           spec.foreignBody === undefined
             ? bodyOf(actor, world.b, target)
