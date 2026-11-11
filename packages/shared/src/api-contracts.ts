@@ -86,6 +86,7 @@ export const tenantProfileResponseSchema = z.strictObject({
   settings: z.strictObject({
     loginOtp: loginOtpModeSchema,
     brandColor: brandColorSchema.nullable(),
+    pushPrivacy: z.boolean(),
   }),
   /** Short-lived signed URL of the private logo (5 minutes), null when none; never the object key. */
   logoUrl: z.url().nullable(),
@@ -113,6 +114,7 @@ export const tenantSettingsUpdateRequestSchema = z
     name: tenantNameSchema.optional(),
     brandColor: brandColorSchema.optional(),
     loginOtp: loginOtpModeSchema.optional(),
+    pushPrivacy: z.boolean().optional(),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined));
 export type TenantSettingsUpdateRequest = z.infer<typeof tenantSettingsUpdateRequestSchema>;

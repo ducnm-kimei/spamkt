@@ -128,6 +128,8 @@ import {
   pushDeviceListSchema,
   pushTestRequestSchema,
   pushTestResponseSchema,
+  notificationSettingsSchema,
+  PUSH_SETTING_KINDS,
 } from '@spamkt/shared';
 import { DEV_PUSH_MODELS } from '../src/modules/push/dev-push.module.js';
 import { DbAccessError } from '../src/platform/db/index.js';
@@ -294,6 +296,7 @@ describe('OpenAPI generation', () => {
       '/platform/tenants/{id}/reactivate',
       '/platform/tenants/{id}/subscription',
       '/platform/tenants/{id}/suspend',
+      '/push/settings',
       '/push/subscriptions',
       '/push/subscriptions/{id}',
       '/push/test', // S3-14b
@@ -462,6 +465,7 @@ describe('development push check (S0-11c)', () => {
       ['PushDeviceListDto', pushDeviceListSchema],
       ['PushTestRequestDto', pushTestRequestSchema],
       ['PushTestResponseDto', pushTestResponseSchema],
+      ['NotificationSettingsDto', notificationSettingsSchema],
       ['DevPushSubscribeRequestDto', devPushSubscribeRequestSchema],
       ['DevPushSubscriptionDto', devPushSubscribeRequestSchema.shape.subscription],
       ['DevPushSubscriptionKeysDto', devPushSubscribeRequestSchema.shape.subscription.shape.keys],
@@ -1190,6 +1194,8 @@ describe('per-user push OpenAPI (S3-14a)', () => {
   it('documents authenticated operations and fixed problem responses', async () => {
     const doc = await createOpenApiDocument();
     for (const [path, method, operationId, status, problems] of [
+      ['/push/settings', 'get', 'getPushSettings', 200, [401]],
+      ['/push/settings', 'put', 'putPushSettings', 200, [400, 401]],
       ['/push/subscriptions', 'post', 'registerPushSubscription', 200, [400, 401, 409]],
       ['/push/subscriptions', 'get', 'listPushSubscriptions', 200, [401]],
       ['/push/subscriptions/{id}', 'delete', 'deletePushSubscription', 204, [401, 404]],
@@ -1215,5 +1221,32 @@ describe('per-user push OpenAPI (S3-14a)', () => {
       'DevPushTestRequestDto',
       'DevPushTestResponseDto',
     ]);
+  });
+});
+
+it('documents notification settings constraints (S3-14c)', async () => {
+  const doc = await createOpenApiDocument();
+  const dto = schemaOf(doc, 'NotificationSettingsDto');
+  expect(dto?.properties).toMatchObject({
+    kindsDisabled: {
+      type: 'array',
+      maxItems: 5,
+      uniqueItems: true,
+      items: { type: 'string', enum: [...PUSH_SETTING_KINDS] },
+    },
+    quietStart: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$', nullable: true },
+    quietEnd: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$', nullable: true },
+  });
+  expect(doc.paths['/push/settings']?.put?.requestBody).toMatchObject({
+    required: true,
+    content: {
+      'application/json': { schema: { $ref: '#/components/schemas/NotificationSettingsDto' } },
+    },
+  });
+  expect(schemaOf(doc, 'TenantSettingsDto')?.properties?.pushPrivacy).toMatchObject({
+    type: 'boolean',
+  });
+  expect(schemaOf(doc, 'TenantSettingsUpdateDto')?.properties?.pushPrivacy).toMatchObject({
+    type: 'boolean',
   });
 });

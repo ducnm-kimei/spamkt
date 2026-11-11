@@ -31,6 +31,7 @@ let tenantA = '';
 let tenantB = '';
 let owner: Awaited<ReturnType<typeof signedIn>>;
 let sale: Awaited<ReturnType<typeof signedIn>>;
+let manager: Awaited<ReturnType<typeof signedIn>>;
 let ownerB: Awaited<ReturnType<typeof signedIn>>;
 
 const patch = (body: unknown, token?: string, host = HOST_A) =>
@@ -61,10 +62,12 @@ beforeAll(async () => {
   bindHost(HOST_B, tenantB);
   owner = await signedIn(tenantA, 'Chu');
   sale = await signedIn(tenantA, 'Sale');
+  manager = await signedIn(tenantA, 'Manager');
   ownerB = await signedIn(tenantB, 'Chu B');
   for (const [tid, who, role] of [
     [tenantA, owner, 'owner'],
     [tenantA, sale, 'sale'],
+    [tenantA, manager, 'manager'],
     [tenantB, ownerB, 'owner'],
   ] as const) {
     await withTenant(tid, async (tx) => {
@@ -227,5 +230,112 @@ describe('TenantService with an available OTP channel', () => {
       name: 'Song song',
       settings: { brandColor: 'violet', future: 'x' },
     });
+  });
+});
+
+describe('tenant lock-screen privacy (S3-14c)', () => {
+  const profile = (token: string, host = HOST_A) =>
+    send(server.port, 'GET', `${host}:${server.port}`, '/tenant', {
+      lines: [['authorization', `Bearer ${token}`]],
+    });
+  const seed = (settings: unknown) =>
+    withTenant(tenantA, (tx) =>
+      tx.execute(
+        sql`UPDATE tenants SET settings = ${JSON.stringify(settings)}::jsonb WHERE id = ${tenantA}`,
+      ),
+    );
+  it('missing or malformed privacy already means true: no write and no audit', async () => {
+    for (const settings of [{}, { push: 'garbage' }, { push: { privacyMode: 'false' } }]) {
+      await seed(settings);
+      const before = await stored(tenantA);
+      const count = (await audits(tenantA)).length;
+      const reply = await patch({ pushPrivacy: true }, owner.token);
+      expect(reply.status).toBe(200);
+      expect(json(reply.text).settings).toMatchObject({ pushPrivacy: true });
+      expect(await stored(tenantA)).toEqual(before);
+      expect((await audits(tenantA)).length).toBe(count);
+    }
+  });
+  it('sale and manager cannot change privacy; any staff can read it', async () => {
+    await seed({});
+    const before = await stored(tenantA);
+    const count = (await audits(tenantA)).length;
+    for (const who of [sale, manager]) {
+      expect(codeOf(await patch({ pushPrivacy: false }, who.token))).toBe('403 PERMISSION_DENIED');
+      expect(json((await profile(who.token)).text).settings).toMatchObject({ pushPrivacy: true });
+    }
+    expect(await stored(tenantA)).toEqual(before);
+    expect((await audits(tenantA)).length).toBe(count);
+  });
+  it('owner changes privacy, preserving sibling keys, with one before/after audit; other tenant stays private', async () => {
+    await seed({ loginOtp: 'off', brandColor: 'blue', push: { other: 1 } });
+    const n = (await audits(tenantA)).length;
+    const reply = await patch({ pushPrivacy: false }, owner.token);
+    expect(reply.status).toBe(200);
+    expect(json(reply.text).settings).toMatchObject({ pushPrivacy: false });
+    expect(json((await profile(sale.token)).text).settings).toMatchObject({ pushPrivacy: false });
+    expect(json((await profile(ownerB.token, HOST_B)).text).settings).toMatchObject({
+      pushPrivacy: true,
+    });
+    expect((await stored(tenantA)).settings).toEqual({
+      loginOtp: 'off',
+      brandColor: 'blue',
+      push: { other: 1, privacyMode: false },
+    });
+    expect((await audits(tenantA)).slice(n)).toEqual([
+      { settingKeys: ['push_privacy'], lockScreenPrivacy: false },
+    ]);
+    const rows = await withTenant(tenantA, (tx) =>
+      tx.execute(sql`SELECT before, after FROM audit_logs
+      WHERE action = 'tenant.settings_changed' AND after ? 'lockScreenPrivacy' ORDER BY created_at, id`),
+    );
+    expect(rows.rows).toEqual([
+      {
+        before: { lockScreenPrivacy: true },
+        after: { settingKeys: ['push_privacy'], lockScreenPrivacy: false },
+      },
+    ]);
+    const before = await stored(tenantA);
+    expect((await patch({ pushPrivacy: false }, owner.token)).status).toBe(200);
+    expect(await stored(tenantA)).toEqual(before);
+    expect((await audits(tenantA)).length).toBe(n + 1);
+  });
+  it('one mixed name/color/privacy request is one audit, and merges all settings', async () => {
+    const n = (await audits(tenantA)).length;
+    const reply = await patch(
+      { name: 'Mixed privacy', brandColor: 'red', pushPrivacy: true },
+      owner.token,
+    );
+    expect(reply.status).toBe(200);
+    expect((await stored(tenantA)).settings).toEqual({
+      loginOtp: 'off',
+      brandColor: 'red',
+      push: { other: 1, privacyMode: true },
+    });
+    expect((await audits(tenantA)).slice(n)).toEqual([
+      {
+        displayName: 'changed',
+        settingKeys: ['brand_color', 'push_privacy'],
+        lockScreenPrivacy: true,
+      },
+    ]);
+  });
+  it('replaces a malformed push container when the effective value changes', async () => {
+    await seed({ loginOtp: 'off', brandColor: 'blue', push: 'garbage' });
+    expect((await patch({ pushPrivacy: false }, owner.token)).status).toBe(200);
+    expect((await stored(tenantA)).settings).toEqual({
+      loginOtp: 'off',
+      brandColor: 'blue',
+      push: { privacyMode: false },
+    });
+  });
+  it.each([
+    { pushPrivacy: 'false' },
+    { pushPrivacy: null },
+    { pushPrivacy: false, userId: 'injected' },
+  ])('rejects invalid privacy body %j', async (body) => {
+    const before = await stored(tenantA);
+    expect(codeOf(await patch(body, owner.token))).toBe('400 BAD_REQUEST');
+    expect(await stored(tenantA)).toEqual(before);
   });
 });

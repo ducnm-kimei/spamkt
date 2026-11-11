@@ -4,6 +4,7 @@
 // An entry only says how to build a request (target kind, body); the expected status is derived
 // from the route's own metadata (@RequirePermission / @Authenticated / @Public) and permissions.md.
 import { createECDH, randomBytes, randomInt } from 'node:crypto';
+import { NOTIFICATION_SETTINGS_DEFAULTS } from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
 import type { Actor, Loc, TenantWorld, World } from './permission-world.js';
 import { addBranch, branchOf, PASSWORD } from './permission-world.js';
@@ -300,6 +301,8 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   },
   'DELETE /tenant/logo': { kind: 'none' },
   'GET /tenant/subscription': { kind: 'none' },
+  'GET /push/settings': { kind: 'none' },
+  'PUT /push/settings': { kind: 'none', body: () => NOTIFICATION_SETTINGS_DEFAULTS },
   'GET /push/subscriptions': { kind: 'none' },
   'POST /push/subscriptions': {
     kind: 'none',

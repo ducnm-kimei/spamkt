@@ -1,8 +1,14 @@
 import { createECDH, randomBytes, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { DEV_PUSH_ERROR_CODES } from './dev-push.ts';
+import { NOTIFICATION_KINDS, PUSH_SETTING_KINDS } from './index.ts';
 import {
   PUSH_ERROR_CODES,
+  NOTIFICATION_SETTINGS_DEFAULTS,
+  notificationSettingsSchema,
+  inQuietHours,
+  effectivePushPrivacy,
+  PUSH_PRIVACY_DEFAULT,
   PUSH_PLATFORM_VALUES,
   PUSH_TEST_COOLDOWN_S,
   pushDeviceSchema,
@@ -101,5 +107,90 @@ describe('push test contracts (S3-14b)', () => {
     ] as const)
       expect(PUSH_ERROR_CODES[key]).toBe(DEV_PUSH_ERROR_CODES[key]);
     expect(PUSH_ERROR_CODES.TEST_UNAVAILABLE).toBe('PUSH_TEST_UNAVAILABLE');
+  });
+});
+
+describe('personal notification settings (S3-14c)', () => {
+  it('exports push settings kinds separately from chat notification kinds through the barrel', () => {
+    expect(PUSH_SETTING_KINDS).toEqual(['message', 'queue', 'mention', 'assigned', 'sla']);
+    expect(NOTIFICATION_KINDS).toEqual(['mention', 'assigned', 'queue', 'sla']);
+  });
+  const overnight = { quietEnabled: true, quietStart: '22:00', quietEnd: '07:00' };
+  it.each([
+    ['2026-11-11T14:59:00Z', false], // 21:59 VN
+    ['2026-11-11T15:00:00Z', true],
+    ['2026-11-11T16:30:00Z', true],
+    ['2026-11-11T17:00:00Z', true],
+    ['2026-11-11T23:59:00Z', true],
+    ['2026-11-12T00:00:00Z', false],
+    ['2026-11-12T05:00:00Z', false],
+    ['2026-11-11T15:30:00Z', true], // UTC+7, independent of process TZ
+  ])('overnight at %s -> %s', (at, expected) => {
+    expect(inQuietHours(overnight, new Date(at))).toBe(expected);
+    expect(inQuietHours({ ...overnight, quietEnabled: false }, new Date(at))).toBe(false);
+  });
+  it.each([
+    ['2026-11-11T05:59:00Z', false],
+    ['2026-11-11T06:00:00Z', true],
+    ['2026-11-11T06:59:00Z', true],
+    ['2026-11-11T07:00:00Z', false],
+  ])('same-day at %s -> %s', (at, expected) => {
+    expect(
+      inQuietHours({ quietEnabled: true, quietStart: '13:00', quietEnd: '14:00' }, new Date(at)),
+    ).toBe(expected);
+  });
+  it.each([{ quietStart: null }, { quietEnd: null }, { quietStart: null, quietEnd: null }])(
+    'missing time is not quiet: %j',
+    (times) => {
+      expect(inQuietHours({ ...overnight, ...times }, new Date('2026-11-11T15:30:00Z'))).toBe(
+        false,
+      );
+    },
+  );
+  it.each([
+    { quietEnabled: true },
+    { quietEnabled: true, quietStart: '22:00' },
+    { quietEnabled: true, quietStart: '22:00', quietEnd: '22:00' },
+    { quietStart: '24:00' },
+    { quietStart: '7:00' },
+    { kindsDisabled: ['unknown'] },
+    { kindsDisabled: ['message', 'message'] },
+    { userId: randomUUID() },
+    { quietMode: 'shift' },
+  ])('refuses invalid settings %j', (change) => {
+    expect(
+      notificationSettingsSchema.safeParse({ ...NOTIFICATION_SETTINGS_DEFAULTS, ...change })
+        .success,
+    ).toBe(false);
+  });
+  it('defaults to push on and quiet hours off, accepting null times', () => {
+    expect(notificationSettingsSchema.parse(NOTIFICATION_SETTINGS_DEFAULTS)).toEqual({
+      pushEnabled: true,
+      kindsDisabled: [],
+      quietEnabled: false,
+      quietStart: null,
+      quietEnd: null,
+    });
+    expect(
+      notificationSettingsSchema.safeParse({
+        ...NOTIFICATION_SETTINGS_DEFAULTS,
+        quietStart: '22:00',
+        quietEnd: '07:00',
+      }).success,
+    ).toBe(true);
+  });
+});
+
+describe('tenant push privacy fails closed', () => {
+  it.each([undefined, null, {}, { push: 'x' }, { push: { privacyMode: 'false' } }, { push: null }])(
+    'defaults to true for %j',
+    (settings) => {
+      expect(effectivePushPrivacy(settings)).toBe(true);
+    },
+  );
+  it('honors only booleans', () => {
+    expect(PUSH_PRIVACY_DEFAULT).toBe(true);
+    expect(effectivePushPrivacy({ push: { privacyMode: false } })).toBe(false);
+    expect(effectivePushPrivacy({ push: { privacyMode: true } })).toBe(true);
   });
 });

@@ -6,6 +6,7 @@ import {
   API_ERROR_CODES,
   brandColorSchema,
   effectiveLoginOtpMode,
+  effectivePushPrivacy,
   LOGO_CONTENT_TYPES,
   type TenantProfileResponse,
   tenantProfileResponseSchema,
@@ -61,28 +62,34 @@ export class TenantService {
       const nameChanged = input.name !== undefined && input.name !== current.name;
       const colorChanged =
         input.brandColor !== undefined && (!stored.success || stored.data !== input.brandColor);
+      const privacy = effectivePushPrivacy(current.settings);
+      const privacyChanged = input.pushPrivacy !== undefined && input.pushPrivacy !== privacy;
       const otp =
         input.loginOtp === undefined
           ? undefined
           : await this.otp.applyIn(tx, actor.tenantId, input.loginOtp, current);
-      if (nameChanged || colorChanged) {
+      if (nameChanged || colorChanged || privacyChanged) {
         await updateTenantProfile(tx, actor.tenantId, {
           ...(nameChanged ? { name: input.name } : {}),
           ...(colorChanged ? { brandColor: input.brandColor } : {}),
+          ...(privacyChanged ? { pushPrivacy: input.pushPrivacy } : {}),
         });
       }
       const keys = [
         ...(colorChanged ? ['brand_color'] : []),
         ...(otp?.changed ? ['login_otp'] : []),
+        ...(privacyChanged ? ['push_privacy'] : []),
       ];
       if (nameChanged || keys.length > 0) {
         await this.audit.record(tx, {
           action: 'tenant.settings_changed',
           actor: { kind: 'user', id: actor.userId },
           objectId: actor.tenantId,
+          ...(privacyChanged ? { before: { lockScreenPrivacy: privacy } } : {}),
           after: {
             ...(nameChanged ? { displayName: AUDIT_CHANGED } : {}),
             settingKeys: keys,
+            ...(privacyChanged ? { lockScreenPrivacy: input.pushPrivacy } : {}),
             ...(otp?.changed ? { login_otp_from: otp.from, login_otp_to: input.loginOtp } : {}),
           },
           ...(context === undefined ? {} : { context }),
@@ -119,6 +126,7 @@ export class TenantService {
       // The effective mode, as login enforces it (fail closed); a bad stored value never causes a 500.
       settings: {
         loginOtp: effectiveLoginOtpMode(row.settings),
+        pushPrivacy: effectivePushPrivacy(row.settings),
         brandColor:
           brandColorSchema.safeParse((row.settings as Record<string, unknown> | null)?.brandColor)
             .data ?? null,

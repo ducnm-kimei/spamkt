@@ -38,6 +38,12 @@ import { BrandingService } from './branding.service.js';
 import { TenantService } from './tenant.service.js';
 
 class TenantSettingsDto {
+  @ApiProperty({
+    type: Boolean,
+    description: 'lock-screen privacy; true hides sender and text from push payloads; default true',
+  })
+  pushPrivacy!: boolean;
+
   @ApiProperty({ enum: LOGIN_OTP_MODES })
   loginOtp!: 'off' | 'on';
 
@@ -77,6 +83,9 @@ class LogoAssociateDto {
 }
 
 class TenantSettingsUpdateDto {
+  @ApiProperty({ type: Boolean, required: false })
+  pushPrivacy?: boolean;
+
   @ApiProperty({
     required: false,
     minLength: 1,

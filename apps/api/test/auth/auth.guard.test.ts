@@ -655,6 +655,8 @@ describe('route access metadata', () => {
           'DELETE /tenant/logo': 'permission:tenant.settings',
           'GET /tenant': 'authenticated', // S1-12a
           'GET /tenant/subscription': 'permission:subscription.manage',
+          'GET /push/settings': 'authenticated',
+          'PUT /push/settings': 'authenticated',
           'GET /push/subscriptions': 'authenticated',
           'POST /push/subscriptions': 'authenticated',
           'DELETE /push/subscriptions/:id': 'authenticated',

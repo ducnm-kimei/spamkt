@@ -289,6 +289,13 @@ export const AUDIT_ACTIONS = Object.freeze({
     reason: z.enum(['manual', 'error_rate', 'completed']),
   }),
   'campaign.config_changed': define('campaign', BY_USER, REQUIRED, campaignFields),
+  'notification_settings.changed': define('user', BY_USER, REQUIRED, {
+    settingKeys: z
+      .array(z.enum(['push_enabled', 'kinds_disabled', 'quiet_hours']))
+      .min(1)
+      .max(3)
+      .refine(distinct),
+  }),
   // objectId: the tenant itself.
   'tenant.settings_changed': define('tenant', BY_USER, REQUIRED, {
     lockScreenPrivacy: flag,
