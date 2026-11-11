@@ -366,8 +366,8 @@ describe('Conversation presentation', () => {
   it('adds no controls for features outside this phase', async () => {
     openThread();
     await headerOf();
-    // 'Nội bộ' is the composer mode switch added by S3-17f, so it is no longer "outside this phase".
-    for (const name of ['Xem hồ sơ', 'Tin mẫu', 'Người phụ trách', 'Tạo lịch hẹn']) {
+    // 'Nội bộ' is the composer mode switch added by S3-17f and 'Tin mẫu' is the quick-reply button added by S3-17g, so neither is "outside this phase" any more.
+    for (const name of ['Xem hồ sơ', 'Người phụ trách', 'Tạo lịch hẹn']) {
       expect(screen.queryByRole('button', { name: new RegExp(name) })).toBeNull();
       expect(screen.queryByRole('link', { name: new RegExp(name) })).toBeNull();
     }

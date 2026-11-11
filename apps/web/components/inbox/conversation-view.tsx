@@ -6,12 +6,14 @@
 // without customer.phone.full). Phase d: the composer, [Gửi lại] and "Xong", shown only when the
 // server says this viewer may send here (`canSend`); realtime comes in phase e. S3-17e
 // (US-INB-11; brainstorm §3.5): internal notes are read as their own stream and shown in the
-// thread by time; a failed notes read never blocks the messages.
+// thread by time; a failed notes read never blocks the messages. S3-17g (US-INB-13; brainstorm
+// §3.7; invariants 2, 6): the queue hint comes from the assignee list; after the first reply the
+// list is read again and the notice says when another person became the customer's sale.
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, CheckCheck, PanelRight, UserRound, UsersRound } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
 import { Avatar } from '@/components/ui/avatar';
@@ -23,6 +25,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { useMe } from '@/lib/auth/use-me';
+import { inQueue, queueOutcome, useAssignees } from '@/lib/inbox/assignees';
 import {
   composerStateOf,
   conversationAvatarOf,
@@ -75,6 +78,29 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
     removed: detail.data?.channelAccount.removed ?? false,
     lockedByConflict: sender.lockedByConflict,
   });
+  const isUserThread = detail.data?.threadType === 'user';
+  const assignees = useAssignees(id, isUserThread);
+  const assigneeItems = assignees.data?.items;
+  const queueHint =
+    composerState === 'editable' && isUserThread && !!assigneeItems && inQueue(assigneeItems);
+  const [queueNotice, setQueueNotice] = useState<'lost' | null>(null);
+  useEffect(() => setQueueNotice(null), [id]);
+  const meId = me.data?.user.id;
+  const { send } = sender;
+  const { refetch: refetchAssignees } = assignees;
+  // A send made while the customer waits in the queue: read the assignees again afterwards.
+  const sendAndWatchQueue = useCallback(
+    async (text: string) => {
+      const before = queueHint ? assigneeItems : undefined;
+      const sent = await send(text);
+      if (sent && before && meId) {
+        const after = (await refetchAssignees()).data?.items;
+        if (after && queueOutcome(before, after, meId) === 'lost') setQueueNotice('lost');
+      }
+      return sent;
+    },
+    [send, queueHint, assigneeItems, meId, refetchAssignees],
+  );
   const retryingId = retry.isPending ? retry.variables : undefined;
   const { sends, retryLocal, resendAsNew } = sender;
   const cached = messages.data?.pages;
@@ -301,8 +327,12 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
         <Composer
           state={composerState}
           fromQueue={params.get('tab') === 'unassigned'}
-          onSend={sender.send}
+          onSend={sendAndWatchQueue}
           conversationId={id}
+          branchName={conversation.branchName}
+          queueHint={queueHint}
+          queueNotice={queueNotice}
+          onQueueNoticeClose={() => setQueueNotice(null)}
           onSaveNote={(body, mentionUserIds) => createNote.mutateAsync({ body, mentionUserIds })}
         />
       </section>
