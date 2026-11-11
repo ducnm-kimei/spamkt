@@ -140,8 +140,9 @@ export function createMessageHandler(
     if (!conversation.created && !outOfWindow)
       await applyConversation(tx, conversation.id, nextConversation(conversation, msg));
     // S3-16b (US-INB-14/15; brainstorm §3.2; invariant 4): same transaction, conversation row
-    // still locked; an error rolls the message back and the ingest retries.
-    if (event.threadType === 'user' && !outOfWindow)
+    // still locked; an error rolls the message back and the ingest retries. A message recalled
+    // before it arrived starts no wait.
+    if (event.threadType === 'user' && !outOfWindow && claim.pendingRecallAt === null)
       await applySlaMessage(tx, {
         conversationId: conversation.id,
         messageId: id,

@@ -62,10 +62,17 @@ export function nextSla(
   if (msg.origin === 'staff' || msg.origin === 'other_device') {
     if (mark === null || t < mark) return unchanged;
     const awaitingSince = facts.nextCustomerAfter;
+    const due = awaitingSince !== null && ctx.slaMinutes !== null;
+    // A catch-up reply whose next customer message is already beyond the threshold: marked
+    // notified, never alerted (as a catch-up customer message).
+    const caughtUp =
+      due &&
+      msg.delivery !== 'live' &&
+      micros(awaitingSince!) <= micros(ctx.now) - ctx.slaMinutes! * 60_000_000;
     return {
-      next: { awaitingSince, notifiedSince: state.notifiedSince },
+      next: { awaitingSince, notifiedSince: caughtUp ? awaitingSince : state.notifiedSince },
       response: { inboundAt: state.awaitingSince!, respondedAt: msg.sentAt },
-      schedule: awaitingSince !== null && ctx.slaMinutes !== null,
+      schedule: due && !caughtUp,
     };
   }
   return unchanged;

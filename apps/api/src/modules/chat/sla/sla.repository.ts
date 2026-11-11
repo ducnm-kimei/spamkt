@@ -37,11 +37,12 @@ export async function applySlaMessage(tx: Tx, input: SlaMessageInput): Promise<v
   const { conversationId } = input;
   const { rows } = await tx.execute<{
     threadType: string;
+    status: string;
     awaitingSince: string | null;
     notifiedSince: string | null;
     sentAt: string;
     beforeMark: boolean | null;
-  }>(sql`SELECT thread_type AS "threadType",
+  }>(sql`SELECT thread_type AS "threadType", status,
       ${isoOf(sql`awaiting_reply_since`)} AS "awaitingSince",
       ${isoOf(sql`sla_notified_since`)} AS "notifiedSince",
       ${isoOf(sql`${input.sentAt}::timestamptz`)} AS "sentAt",
@@ -50,6 +51,9 @@ export async function applySlaMessage(tx: Tx, input: SlaMessageInput): Promise<v
   const row = rows[0];
   if (row === undefined) throw new Error('SLA_CONVERSATION_NOT_FOUND');
   if (row.threadType !== 'user') return;
+  // Read after applyConversation: still `done` means this customer message (older than "done")
+  // did not reopen the conversation, so it starts no wait.
+  if (input.origin === 'customer' && row.status === 'done') return;
   const { awaitingSince, notifiedSince, sentAt: t } = row;
   // Other visible messages of the conversation after this one (messages_conversation_recent_idx).
   const others = sql`conversation_id = ${conversationId} AND merged_into_id IS NULL

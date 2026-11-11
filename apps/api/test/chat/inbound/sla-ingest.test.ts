@@ -5,6 +5,7 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import type { InboundMessage } from '@spamkt/shared';
+import { recallHandler } from '../../../src/modules/chat/inbound/recall.js';
 import { slaJobId } from '../../../src/modules/chat/sla/sla.repository.js';
 import { updateTenantProfile } from '../../../src/modules/tenant/tenant.repository.js';
 import { closeDatabase, withTenant } from '../../../src/platform/db/index.js';
@@ -188,5 +189,56 @@ describe('SLA waiting mark on ingest (S3-16b)', () => {
     expect(state.conversations[0]).toMatchObject({ awaiting: null, notified: null });
     expect(state.jobs).toEqual([]);
     expect(state.responses).toEqual([]);
+  });
+
+  // Review #694 (2): a late customer message older than "done" does not reopen the conversation
+  // (status stays done), so it starts no wait.
+  it('a late customer message older than "done" leaves no mark and no job', async () => {
+    const f = await h.fixture();
+    const outcomes = h.consume(f);
+    const threadId = `uid-${uuidv7()}`;
+    await ingest(f, outcomes, message(f, { threadId, delivery: 'live', ts: ago(120_000) }));
+    const before = await sla(f);
+    const doneAt = ago(60_000);
+    // As markDone writes it ("Xong" at doneAt).
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`UPDATE conversations SET status = 'done', awaiting_reply_since = NULL,
+          status_at = ${doneAt}::timestamptz WHERE id = ${before.conversations[0]!.id}`),
+    );
+    const late = new Date(Date.parse(doneAt) - 1000).toISOString();
+    await ingest(f, outcomes, message(f, { threadId, delivery: 'history', ts: late }));
+    const state = await sla(f);
+    expect(state.conversations[0]).toMatchObject({ awaiting: null, notified: null });
+    expect(state.jobs).toEqual(before.jobs);
+    const status = await withTenant(f.tenantId, (tx) =>
+      tx.execute<{ status: string }>(sql`SELECT status FROM conversations
+        WHERE id = ${before.conversations[0]!.id}`),
+    );
+    expect(status.rows).toEqual([{ status: 'done' }]);
+  });
+
+  // Review #694 (3): a customer message recalled before it arrived starts no wait.
+  it('a customer message whose recall arrived first leaves no mark and no job', async () => {
+    const f = await h.fixture();
+    const outcomes = h.consume(f, { recall: recallHandler });
+    const m = message(f, { delivery: 'live', ts: ago(60_000) });
+    await f.fake.inject({
+      type: 'recall',
+      tenantId: f.tenantId,
+      channelAccountId: f.channelAccountId,
+      externalEventId: uuidv7(),
+      recalledMsgId: m.externalEventId,
+      threadType: m.threadType,
+      threadId: m.threadId,
+      senderUid: m.senderUid,
+      ts: m.ts,
+      receivedAt: m.receivedAt,
+    });
+    await h.drained(f, outcomes, 1);
+    await ingest(f, outcomes, m);
+    const state = await sla(f);
+    expect(state.conversations).toHaveLength(1);
+    expect(state.conversations[0]).toMatchObject({ awaiting: null, notified: null });
+    expect(state.jobs).toEqual([]);
   });
 });

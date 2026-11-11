@@ -82,6 +82,35 @@ describe('nextSla', () => {
     },
   );
 
+  // Review #694 (1): a catch-up reply moving the mark to a customer message already beyond the
+  // threshold marks it notified and schedules nothing; a live reply still schedules.
+  it.each(['staff', 'other_device'] as const)(
+    '7c %s catch-up reply, next customer message beyond the threshold: notified, no job',
+    (origin) => {
+      const [mark, reply, next] = [
+        '2026-11-11T09:00:00.000000Z',
+        '2026-11-11T09:10:00.000000Z',
+        '2026-11-11T09:20:00.000000Z',
+      ];
+      const history = msg(reply, origin, 'history');
+      const caughtUp = nextSla(state(mark), history, facts(false, next), ctx());
+      expect(caughtUp).toEqual({
+        next: state(next, next),
+        response: { inboundAt: mark, respondedAt: reply },
+        schedule: false,
+      });
+      const live = nextSla(state(mark), msg(reply, origin), facts(false, next), ctx());
+      expect(live.next).toEqual(state(next));
+      expect(live.schedule).toBe(true);
+      // Within the threshold (09:56 vs now 10:00, 15 minutes): a catch-up reply still schedules.
+      const recent = nextSla(state(MARK), msg(AFTER, origin, 'history'), facts(false, NEXT), ctx());
+      expect(recent).toMatchObject({ next: state(NEXT), schedule: true });
+      // SLA off: the mark moves, nothing notified, no job.
+      const off = nextSla(state(mark), history, facts(false, next), ctx(null));
+      expect(off).toMatchObject({ next: state(next), schedule: false });
+    },
+  );
+
   it('13 keeps the input strings (microseconds) as they are', () => {
     const micro = '2026-11-11T09:59:59.123456Z';
     expect(nextSla(state(null), msg(micro, 'customer'), facts(), ctx()).next.awaitingSince).toBe(
