@@ -158,3 +158,52 @@ describe('push delivery boundary (S3-15c)', () => {
     expect(deliveryViolations('platform/config/push.ts', 'process.env.PUSH_X')).toEqual([]);
   });
 });
+
+// S3-15d1 (brainstorm §3.6; invariants 2, 7): the push.deliver runner and its repository never log
+// nor take the platform role, never mask on their own (push-payload.ts does), and never rebuild the
+// API's scope: recipients come only from liveRecipients + conversationVisible of realtime/recipients.
+const DELIVERY = ['push-delivery.ts', 'push-delivery.repository.ts'];
+const RECIPIENTS = /import\s*\{([^}]*)\}\s*from\s*'\.\.\/realtime\/recipients\.js'/;
+const OWN_SCOPE =
+  /\b(?:conversationAccessOf|findConversationInScope|scopePredicate|queueReachOf|queueCovers|liveSessionIds|loadEffectivePermissions|effectivePermissionsOf)\b/;
+function deliverViolations(file: string, text: string): string[] {
+  const found: string[] = [];
+  if (/logger\.|console\./.test(text)) found.push('log');
+  if (/withPlatform/.test(text)) found.push('platform');
+  if (/chat\/content-mask/.test(text)) found.push('mask');
+  if (OWN_SCOPE.test(text)) found.push('scope');
+  if (file === 'push-delivery.ts') {
+    const names = RECIPIENTS.exec(text)?.[1] ?? '';
+    if (!/\bliveRecipients\b/.test(names) || !/\bconversationVisible\b/.test(names))
+      found.push('recipients');
+  }
+  return found;
+}
+const RECIPIENTS_IMPORT =
+  "import { conversationVisible, liveRecipients } from '../realtime/recipients.js';";
+describe('push.deliver boundary (S3-15d1)', () => {
+  it('holds over the runner and its repository', () => {
+    for (const file of DELIVERY)
+      expect(deliverViolations(file, readFileSync(new URL(file, dir), 'utf8')), file).toEqual([]);
+  });
+  it.each([
+    ['push-delivery.repository.ts', 'deps.logger.warn(x)', 'log'],
+    ['push-delivery.repository.ts', 'console.error(x)', 'log'],
+    ['push-delivery.repository.ts', 'withPlatform((tx) => x)', 'platform'],
+    ['push-delivery.repository.ts', "import { nameOf } from '../chat/content-mask.js';", 'mask'],
+    ['push-delivery.repository.ts', 'conversationAccessOf(effective, userId)', 'scope'],
+    ['push-delivery.ts', `${RECIPIENTS_IMPORT} logger.info(x)`, 'log'],
+    ['push-delivery.ts', `${RECIPIENTS_IMPORT} await liveSessionIds(tx, pairs)`, 'scope'],
+    [
+      'push-delivery.ts',
+      "import { liveRecipients } from '../realtime/recipients.js';",
+      'recipients',
+    ],
+    ['push-delivery.ts', 'const visible = async () => true;', 'recipients'],
+  ])('detects a forbidden sample in %s %#', (file, text, rule) => {
+    expect(deliverViolations(file, text)).toEqual([rule]);
+  });
+  it('accepts the recipients import alone', () => {
+    expect(deliverViolations('push-delivery.ts', RECIPIENTS_IMPORT)).toEqual([]);
+  });
+});
