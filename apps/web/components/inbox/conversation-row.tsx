@@ -6,7 +6,12 @@ import Link from 'next/link';
 import { useTranslations } from 'use-intl';
 import { Avatar } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
-import { conversationAvatarOf, CONVERSATION_STATUS_TONE, unreadLabel } from '@/lib/inbox/model';
+import {
+  conversationAvatarOf,
+  CONVERSATION_STATUS_TONE,
+  overdueMinutes,
+  unreadLabel,
+} from '@/lib/inbox/model';
 import { cn } from '@/lib/utils';
 
 export function ConversationRow({
@@ -14,15 +19,24 @@ export function ConversationRow({
   query,
   active,
   when,
+  now,
 }: Readonly<{
   row: ConversationListItem;
   query: string;
   active: boolean;
   when: (iso: string) => string;
+  /** The list's one 60-second clock (no timer per row). */
+  now: Date;
 }>) {
   const t = useTranslations('inbox');
   const avatar = conversationAvatarOf(row);
   const unread = unreadLabel(row.unreadCount);
+  // S3-17c; US-INB-14/15; brainstorm §3.7: the API's `slaOverdue`, minutes from `awaitingReplySince`.
+  const overdue =
+    row.slaOverdue &&
+    row.awaitingReplySince !== null &&
+    row.status !== 'done' &&
+    row.threadType === 'user';
   return (
     <Link
       href={`/hop-chat/${row.id}?${query}`}
@@ -59,6 +73,11 @@ export function ConversationRow({
         <span className="flex items-center gap-2 text-xs text-ink-muted">
           <span className="min-w-0 flex-1 truncate">{row.branchName}</span>
           <Badge tone={CONVERSATION_STATUS_TONE[row.status]}>{t(`status.${row.status}`)}</Badge>
+          {overdue && row.awaitingReplySince ? (
+            <Badge tone="danger">
+              {t('sla.overdue', { minutes: overdueMinutes(row.awaitingReplySince, now) })}
+            </Badge>
+          ) : null}
           {unread ? (
             <span
               role="img"

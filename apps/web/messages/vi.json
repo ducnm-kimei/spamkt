@@ -1085,7 +1085,17 @@
       "status": "Trạng thái",
       "allStatuses": "Tất cả trạng thái",
       "account": "Tài khoản Zalo",
-      "allAccounts": "Tất cả tài khoản"
+      "allAccounts": "Tất cả tài khoản",
+      "unread": "Chưa đọc",
+      "overdue": "Quá hạn",
+      "assignee": "Người phụ trách",
+      "allAssignees": "Tất cả người phụ trách",
+      "mine": "Tôi phụ trách",
+      "tag": "Nhãn",
+      "allTags": "Tất cả nhãn"
+    },
+    "sla": {
+      "overdue": "Quá hạn trả lời · {minutes} ph"
     },
     "status": {
       "new": "Mới",
@@ -1103,6 +1113,7 @@
     "unread": "{count} tin chưa đọc",
     "empty": "Chưa có hội thoại nào. Tin khách nhắn vào Zalo của cơ sở sẽ hiện ở đây.",
     "emptyQueue": "Không có khách nào đang chờ phân công.",
+    "emptyFiltered": "Không có hội thoại phù hợp. Hãy thử thay đổi bộ lọc.",
     "connect": "Kết nối Zalo",
     "loadError": "Không tải được.",
     "retry": "Thử lại",

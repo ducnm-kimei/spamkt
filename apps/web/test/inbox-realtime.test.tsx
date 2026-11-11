@@ -569,6 +569,67 @@ describe('Inbox realtime: reloads without refetching whole lists', () => {
   });
 });
 
+// S3-17c; US-INB-14/15; brainstorm §3.7; invariant 2: `conversation.sla_overdue` is a hint to the
+// people who see the thread; the end of an overdue wait only arrives as `conversation.updated`.
+describe('Inbox realtime: SLA overdue (S3-17c)', () => {
+  const OVERDUE = /Quá hạn trả lời · \d+ ph/;
+
+  it('conversation.sla_overdue turns the cached row overdue without reading the list again', async () => {
+    server.list = [conv(A, 'Chị Thu Hà')];
+    const calls = mockApi(routes);
+    renderInbox();
+    expect(await screen.findByText('Chị Thu Hà')).toBeTruthy();
+    expect(rowOf(A).textContent).not.toMatch(OVERDUE);
+    await settle(100);
+    const before = listCalls(calls).length;
+
+    act(() =>
+      rt.emit('conversation.sla_overdue', { conversationId: A, awaitingReplySince: at(30) }),
+    );
+    await waitFor(() => expect(rowOf(A).textContent).toMatch(OVERDUE));
+    await settle();
+    expect(listCalls(calls)).toHaveLength(before);
+  });
+
+  it('reads the first page again of a list filtered by overdue', async () => {
+    nav.search = 'tab=all&sla=overdue';
+    server.list = [conv(A, 'Chị Thu Hà')];
+    const calls = mockApi(routes);
+    renderInbox();
+    expect(await screen.findByText('Chị Thu Hà')).toBeTruthy();
+    await settle(100);
+    const before = listCalls(calls).length;
+
+    act(() =>
+      rt.emit('conversation.sla_overdue', { conversationId: B, awaitingReplySince: at(30) }),
+    );
+    await waitFor(() => expect(listCalls(calls)).toHaveLength(before + 1));
+    expect(cursorOf(listCalls(calls).at(-1))).toBeNull();
+    expect(new URLSearchParams(listCalls(calls).at(-1)?.search).get('sla')).toBe('overdue');
+  });
+
+  it('conversation.updated of an overdue row reads the first page again', async () => {
+    server.list = [conv(A, 'Chị Thu Hà', { slaOverdue: true, awaitingReplySince: at(30) })];
+    const calls = mockApi(routes);
+    renderInbox();
+    expect(await screen.findByText('Chị Thu Hà')).toBeTruthy();
+    expect(rowOf(A).textContent).toMatch(OVERDUE);
+    await settle(100);
+    const before = listCalls(calls).length;
+
+    server.list = [conv(A, 'Chị Thu Hà', { status: 'waiting' })];
+    act(() =>
+      rt.emit('conversation.updated', {
+        conversationId: A,
+        status: 'waiting',
+        lastMessageAt: at(45),
+      }),
+    );
+    await waitFor(() => expect(listCalls(calls)).toHaveLength(before + 1));
+    await waitFor(() => expect(rowOf(A).textContent).not.toMatch(OVERDUE));
+  });
+});
+
 describe('Inbox realtime: assignee changes (S3-06c)', () => {
   it('conversation.assignees_changed reloads the lists, the counts and the open detail', async () => {
     server.list = [conv(A, 'Chị Thu Hà'), conv(B, 'Anh Minh', { lastMessageAt: at(40) })];

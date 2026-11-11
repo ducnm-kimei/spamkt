@@ -34,6 +34,11 @@ export interface InboxFilters {
   readonly tab: InboxTabKey;
   readonly status?: ConversationStatus;
   readonly account?: string;
+  // S3-17c (US-INB-14/15; brainstorm §3.1): sent to the API as they are; it does the filtering.
+  readonly unread?: true;
+  readonly overdue?: true;
+  readonly assignee?: string;
+  readonly tag?: string;
 }
 export interface ConversationPage {
   readonly items: ConversationListItem[];
@@ -62,7 +67,11 @@ export function inboxTabsOf(me: Pick<Me, 'permissions'>): InboxTab[] {
 const isStatus = (value: string | null): value is ConversationStatus =>
   (INBOX_CONVERSATION_STATUSES as readonly (string | null)[]).includes(value);
 
-/** `?tab=&status=&account=`; anything not allowed or not valid falls back or is dropped. */
+const uuidParam = (value: string | null): string | undefined =>
+  value !== null && UUID.test(value) ? value.toLowerCase() : undefined;
+
+/** `?tab=&status=&account=&unread=1&sla=overdue&assignee=&tag=`; anything not allowed or not valid
+ * falls back or is dropped. */
 export function parseInboxFilters(
   params: URLSearchParams,
   tabs: readonly InboxTab[],
@@ -71,10 +80,16 @@ export function parseInboxFilters(
   const tab = tabs.find((t) => t.key === wanted)?.key ?? tabs[0]?.key ?? 'mine';
   const status = params.get('status');
   const account = params.get('account');
+  const assignee = uuidParam(params.get('assignee'));
+  const tag = uuidParam(params.get('tag'));
   return {
     tab,
     ...(isStatus(status) ? { status } : {}),
     ...(account !== null && UUID.test(account) ? { account } : {}),
+    ...(params.get('unread') === '1' ? { unread: true as const } : {}),
+    ...(params.get('sla') === 'overdue' ? { overdue: true as const } : {}),
+    ...(assignee ? { assignee } : {}),
+    ...(tag ? { tag } : {}),
   };
 }
 
@@ -83,8 +98,27 @@ export function inboxQueryString(filters: InboxFilters): string {
   const params = new URLSearchParams({ tab: filters.tab });
   if (filters.status) params.set('status', filters.status);
   if (filters.account) params.set('account', filters.account);
+  if (filters.unread) params.set('unread', '1');
+  if (filters.overdue) params.set('sla', 'overdue');
+  if (filters.assignee) params.set('assignee', filters.assignee);
+  if (filters.tag) params.set('tag', filters.tag);
   return params.toString();
 }
+
+/** Any filter besides the tab: an empty list then means "nothing matches", not "no conversations". */
+export const hasNarrowingFilter = (filters: InboxFilters): boolean =>
+  Boolean(
+    filters.status ||
+    filters.account ||
+    filters.unread ||
+    filters.overdue ||
+    filters.assignee ||
+    filters.tag,
+  );
+
+/** Whole minutes since the wait began (never below 0: a clock a little behind shows 0). */
+export const overdueMinutes = (awaitingReplySince: string, now: Date): number =>
+  Math.max(0, Math.floor((now.getTime() - Date.parse(awaitingReplySince)) / 60_000));
 
 /** The unread badge: none for 0, "99+" at the API's cap. */
 export const unreadLabel = (n: number): string | null =>
