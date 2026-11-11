@@ -33,6 +33,7 @@ export * from './me.ts';
 export * from './queue.ts';
 export * from './dev-push.ts';
 export * from './push.ts';
+export * from './sla.ts';
 export * from './session-management.ts';
 export * from './credential-token.ts';
 export * from './otp.ts';

@@ -7,6 +7,7 @@ import {
   brandColorSchema,
   effectiveLoginOtpMode,
   effectivePushPrivacy,
+  effectiveSlaMinutes,
   LOGO_CONTENT_TYPES,
   type TenantProfileResponse,
   tenantProfileResponseSchema,
@@ -64,32 +65,44 @@ export class TenantService {
         input.brandColor !== undefined && (!stored.success || stored.data !== input.brandColor);
       const privacy = effectivePushPrivacy(current.settings);
       const privacyChanged = input.pushPrivacy !== undefined && input.pushPrivacy !== privacy;
+      const sla = effectiveSlaMinutes(current.settings);
+      const slaChanged = input.slaMinutes !== undefined && input.slaMinutes !== sla;
       const otp =
         input.loginOtp === undefined
           ? undefined
           : await this.otp.applyIn(tx, actor.tenantId, input.loginOtp, current);
-      if (nameChanged || colorChanged || privacyChanged) {
+      if (nameChanged || colorChanged || privacyChanged || slaChanged) {
         await updateTenantProfile(tx, actor.tenantId, {
           ...(nameChanged ? { name: input.name } : {}),
           ...(colorChanged ? { brandColor: input.brandColor } : {}),
           ...(privacyChanged ? { pushPrivacy: input.pushPrivacy } : {}),
+          ...(slaChanged ? { slaMinutes: input.slaMinutes } : {}),
         });
       }
       const keys = [
         ...(colorChanged ? ['brand_color'] : []),
         ...(otp?.changed ? ['login_otp'] : []),
         ...(privacyChanged ? ['push_privacy'] : []),
+        ...(slaChanged ? ['sla_minutes'] : []),
       ];
       if (nameChanged || keys.length > 0) {
         await this.audit.record(tx, {
           action: 'tenant.settings_changed',
           actor: { kind: 'user', id: actor.userId },
           objectId: actor.tenantId,
-          ...(privacyChanged ? { before: { lockScreenPrivacy: privacy } } : {}),
+          ...(privacyChanged || slaChanged
+            ? {
+                before: {
+                  ...(privacyChanged ? { lockScreenPrivacy: privacy } : {}),
+                  ...(slaChanged ? { slaMinutes: sla } : {}),
+                },
+              }
+            : {}),
           after: {
             ...(nameChanged ? { displayName: AUDIT_CHANGED } : {}),
             settingKeys: keys,
             ...(privacyChanged ? { lockScreenPrivacy: input.pushPrivacy } : {}),
+            ...(slaChanged ? { slaMinutes: input.slaMinutes } : {}),
             ...(otp?.changed ? { login_otp_from: otp.from, login_otp_to: input.loginOtp } : {}),
           },
           ...(context === undefined ? {} : { context }),
@@ -127,6 +140,7 @@ export class TenantService {
       settings: {
         loginOtp: effectiveLoginOtpMode(row.settings),
         pushPrivacy: effectivePushPrivacy(row.settings),
+        slaMinutes: effectiveSlaMinutes(row.settings),
         brandColor:
           brandColorSchema.safeParse((row.settings as Record<string, unknown> | null)?.brandColor)
             .data ?? null,

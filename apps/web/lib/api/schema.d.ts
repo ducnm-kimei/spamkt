@@ -3365,6 +3365,8 @@ export interface components {
       loginOtp: 'off' | 'on';
       /** @description lock-screen privacy; true hides sender and text from push payloads; default true */
       pushPrivacy: boolean;
+      /** @description phút; null = tắt; mặc định 15 (Q-06, tạm) */
+      slaMinutes: number | null;
     };
     TenantSettingsUpdateDto: {
       /** @enum {string} */
@@ -3374,6 +3376,8 @@ export interface components {
       /** @description Trimmed; no control or invisible characters; at least one visible character. */
       name?: string;
       pushPrivacy?: boolean;
+      /** @description phút; null = tắt; mặc định 15 (Q-06, tạm) */
+      slaMinutes?: number | null;
     };
     TenantSubscriptionDto: {
       branchQuota: number;

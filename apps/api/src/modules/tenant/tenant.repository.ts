@@ -62,7 +62,7 @@ export async function lockTenantProfile(tx: Tx, tenantId: string) {
 export async function updateTenantProfile(
   tx: Tx,
   tenantId: string,
-  change: { name?: string; brandColor?: string; pushPrivacy?: boolean },
+  change: { name?: string; brandColor?: string; pushPrivacy?: boolean; slaMinutes?: number | null },
 ): Promise<void> {
   let settings = sql`coalesce(${tenants.settings}, '{}'::jsonb)`;
   if (change.brandColor !== undefined) {
@@ -74,11 +74,22 @@ export async function updateTenantProfile(
         THEN ${tenants.settings}->'push' ELSE '{}'::jsonb END)
       || jsonb_build_object('privacyMode', ${change.pushPrivacy}::boolean))`;
   }
+  if (change.slaMinutes !== undefined) {
+    // S3-16a: null is stored as JSON null (SLA off), not a missing key.
+    settings = sql`${settings} || jsonb_build_object('inbox',
+      (CASE WHEN jsonb_typeof(${tenants.settings}->'inbox') = 'object'
+        THEN ${tenants.settings}->'inbox' ELSE '{}'::jsonb END)
+      || jsonb_build_object('slaMinutes', ${change.slaMinutes}::int))`;
+  }
   await tx
     .update(tenants)
     .set({
       ...(change.name === undefined ? {} : { name: change.name }),
-      ...(change.brandColor === undefined && change.pushPrivacy === undefined ? {} : { settings }),
+      ...(change.brandColor === undefined &&
+      change.pushPrivacy === undefined &&
+      change.slaMinutes === undefined
+        ? {}
+        : { settings }),
     })
     .where(eq(tenants.id, tenantId));
 }
