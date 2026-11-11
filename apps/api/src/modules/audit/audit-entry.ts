@@ -235,6 +235,11 @@ export const AUDIT_ACTIONS = Object.freeze({
   'internal_note.deleted': define('internal_note', BY_USER, REQUIRED, { conversationId: uuid }),
   // S3-09 (US-INB-16, Q-10): objectId the message; never its text, sender or file names.
   'message.recalled_viewed': define('message', BY_USER, REQUIRED, { conversationId: uuid }),
+  // S3-14b (US-PUSH-02, -09): objectId = subscription id; never the endpoint or keys. Deletions at
+  // session end are covered by auth.session_revoked (same transaction).
+  'push.subscription_changed': define('push_subscription', BY_USER, REQUIRED, {
+    action: z.enum(['registered', 'removed', 'evicted', 'expired']),
+  }),
   // S3-08b (US-INB-13): objectId the reply; never its title or body. branchId null: whole spa.
   'quick_reply.changed': define('quick_reply', BY_USER, REQUIRED, {
     action: z.enum(['created', 'updated', 'deleted']),

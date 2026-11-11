@@ -1,4 +1,4 @@
-// S3-14a: caller supplies the tenant transaction; locks: users -> sessions -> subscriptions.
+// S3-14a/b: caller supplies the tenant transaction; locks: users -> sessions -> subscriptions.
 import { sql } from 'drizzle-orm';
 import type { PushDevice } from '@spamkt/shared';
 import type { Tx } from '../../platform/db/index.js';
@@ -83,4 +83,60 @@ export async function deleteOwn(tx: Tx, userId: string, id: string): Promise<boo
   const r = await tx.execute(sql`DELETE FROM push_subscriptions
     WHERE id = ${id} AND user_id = ${userId} RETURNING id`);
   return r.rows.length === 1;
+}
+/** Called right AFTER the UPDATE that revoked these sessions, in the same transaction; only the
+ * ids that call revoked (tenant-data: cut exactly the revoked sessionIds). RLS bounds the tenant. */
+export async function deleteSessionPushSubscriptions(
+  tx: Tx,
+  sessionIds: readonly string[],
+): Promise<number> {
+  if (sessionIds.length === 0) return 0;
+  const r = await tx.execute(sql`DELETE FROM push_subscriptions
+    WHERE session_id = ANY(ARRAY[${sql.join(
+      sessionIds.map((id) => sql`${id}::uuid`),
+      sql`, `,
+    )}]) RETURNING id`);
+  return r.rows.length;
+}
+/** Rows of the user whose session is no longer live (expired, or revoked before S3-14b). */
+export async function purgeDeadSessions(tx: Tx, userId: string): Promise<string[]> {
+  const r = await tx.execute(sql`DELETE FROM push_subscriptions p USING user_sessions
+    WHERE user_sessions.id = p.session_id AND user_sessions.tenant_id = p.tenant_id
+      AND p.user_id = ${userId} AND NOT ${LIVE} RETURNING p.id`);
+  return (r.rows as { id: string }[]).map((row) => row.id);
+}
+export interface CurrentDevice {
+  id: string;
+  endpointEnc: Buffer;
+  p256dhEnc: Buffer;
+  authEnc: Buffer;
+}
+/** The caller's own device of the calling, live session (the test push target only). */
+export async function findOwnCurrent(
+  tx: Tx,
+  userId: string,
+  sessionId: string,
+  id: string,
+): Promise<CurrentDevice | undefined> {
+  const r = await tx.execute(sql`SELECT p.id, p.endpoint_enc AS "endpointEnc",
+    p.p256dh_enc AS "p256dhEnc", p.auth_enc AS "authEnc"
+    FROM push_subscriptions p JOIN user_sessions
+      ON user_sessions.id = p.session_id AND user_sessions.tenant_id = p.tenant_id
+    WHERE p.id = ${id} AND p.user_id = ${userId} AND p.session_id = ${sessionId}
+      AND user_sessions.user_id = ${userId} AND ${LIVE}`);
+  return r.rows[0] as CurrentDevice | undefined;
+}
+/** Delivery bookkeeping of a test push; updated_at is the registration time and stays. */
+export async function recordTestResult(
+  tx: Tx,
+  id: string,
+  outcome: 'success' | 'failure',
+): Promise<void> {
+  await tx.execute(
+    outcome === 'success'
+      ? sql`UPDATE push_subscriptions SET last_success_at = now(), failure_count = 0
+          WHERE id = ${id}`
+      : sql`UPDATE push_subscriptions SET last_failure_at = now(),
+          failure_count = failure_count + 1 WHERE id = ${id}`,
+  );
 }

@@ -27,6 +27,8 @@
 // Revocation is final (trigger keep_once_set keeps the first revoked_at / reason): revoke functions
 // report what THIS call revoked, so exactly one state-transition audit is written.
 // Only digests (SHA-256, token.service.ts) reach these functions: never a raw token.
+// S3-14b (US-PUSH-02, brainstorm §2 direction B): each revocation deletes the push subscriptions
+// of exactly the sessions it revoked, right after its UPDATE (lock order: ... -> push_subscriptions).
 import { and, eq, inArray, isNull, ne, type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import {
@@ -37,6 +39,7 @@ import {
   userSessions,
 } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
+import { deleteSessionPushSubscriptions } from '../push/push-subscriptions.repository.js';
 
 export type SessionRevokeReason = (typeof SESSION_REVOKE_REASONS)[number];
 
@@ -297,6 +300,7 @@ export async function revokeSession(
     .set({ revokedAt: NOW, revokeReason: reason, updatedAt: NOW })
     .where(and(eq(userSessions.id, sessionId), isNull(userSessions.revokedAt)))
     .returning({ id: userSessions.id });
+  if (revoked.length === 1) await deleteSessionPushSubscriptions(tx, [sessionId]);
   return revoked.length === 1;
 }
 
@@ -339,5 +343,6 @@ export async function revokeUserSessions(
       ),
     )
     .returning({ id: userSessions.id });
+  await deleteSessionPushSubscriptions(tx, revoked.map((row) => row.id).sort());
   return revoked.map((row) => row.id).sort();
 }

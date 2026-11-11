@@ -122,7 +122,13 @@ import { PLATFORM_AUTH_MODELS } from '../src/modules/platform/auth/platform-auth
 import { PLATFORM_CHANNEL_HEALTH_MODELS } from '../src/modules/platform/channel-health/channel-health.controller.js';
 import { PLATFORM_TENANT_MODELS } from '../src/modules/platform/tenants/tenants.controller.js';
 import { PUSH_MODELS } from '../src/modules/push/push.module.js';
-import { pushSubscribeRequestSchema, pushDeviceSchema, pushDeviceListSchema } from '@spamkt/shared';
+import {
+  pushSubscribeRequestSchema,
+  pushDeviceSchema,
+  pushDeviceListSchema,
+  pushTestRequestSchema,
+  pushTestResponseSchema,
+} from '@spamkt/shared';
 import { DEV_PUSH_MODELS } from '../src/modules/push/dev-push.module.js';
 import { DbAccessError } from '../src/platform/db/index.js';
 import { AppException, ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
@@ -290,6 +296,7 @@ describe('OpenAPI generation', () => {
       '/platform/tenants/{id}/suspend',
       '/push/subscriptions',
       '/push/subscriptions/{id}',
+      '/push/test', // S3-14b
       '/quick-replies', // S3-08b
       '/quick-replies/{id}',
       '/readyz',
@@ -453,6 +460,8 @@ describe('development push check (S0-11c)', () => {
       ['PushSubscriptionKeysDto', pushSubscribeRequestSchema.shape.subscription.shape.keys],
       ['PushDeviceDto', pushDeviceSchema],
       ['PushDeviceListDto', pushDeviceListSchema],
+      ['PushTestRequestDto', pushTestRequestSchema],
+      ['PushTestResponseDto', pushTestResponseSchema],
       ['DevPushSubscribeRequestDto', devPushSubscribeRequestSchema],
       ['DevPushSubscriptionDto', devPushSubscribeRequestSchema.shape.subscription],
       ['DevPushSubscriptionKeysDto', devPushSubscribeRequestSchema.shape.subscription.shape.keys],
@@ -1184,6 +1193,7 @@ describe('per-user push OpenAPI (S3-14a)', () => {
       ['/push/subscriptions', 'post', 'registerPushSubscription', 200, [400, 401, 409]],
       ['/push/subscriptions', 'get', 'listPushSubscriptions', 200, [401]],
       ['/push/subscriptions/{id}', 'delete', 'deletePushSubscription', 204, [401, 404]],
+      ['/push/test', 'post', 'testPushSubscription', 200, [400, 401, 404, 410, 429, 502, 503]],
     ] as const) {
       const op = doc.paths[path]?.[method];
       expect(op?.operationId).toBe(operationId);
@@ -1191,6 +1201,9 @@ describe('per-user push OpenAPI (S3-14a)', () => {
       expect(op?.responses[status]).toBeDefined();
       for (const code of problems) expect(op?.responses[code]).toBeDefined();
     }
+    const cooldown = doc.paths['/push/test']?.post?.responses[429] as
+      { headers?: Record<string, { schema?: object }> } | undefined;
+    expect(cooldown?.headers?.['Retry-After']?.schema).toEqual({ type: 'integer', minimum: 1 });
     expect(doc.components?.schemas?.['PushSubscriptionDto']).toMatchObject({
       properties: { endpoint: { maxLength: 1024 } },
     });
