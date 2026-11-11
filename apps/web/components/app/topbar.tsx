@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Flower2 } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import { Avatar } from '@/components/ui/avatar';
+import { NotificationBell } from '@/components/app/notification-bell';
 import { ThemeToggle } from '@/components/ui/theme-switch';
 
 export function Topbar({ userName, actions }: Readonly<{ userName: string; actions?: ReactNode }>) {
@@ -20,6 +21,7 @@ export function Topbar({ userName, actions }: Readonly<{ userName: string; actio
       </Link>
       <div className="flex items-center gap-4">
         {actions}
+        <NotificationBell />
         <ThemeToggle />
         <span className="phone:hidden">
           <Avatar name={userName} decorative />
