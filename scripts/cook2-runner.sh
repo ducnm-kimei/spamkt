@@ -223,29 +223,35 @@ wake_start() {
 wake_stop() { [ -n "$WAKE_PID" ] && kill -TERM -- "-$WAKE_PID" 2>/dev/null; WAKE_PID=""; }
 unpark() { parked=""; wake_stop; }
 # Watch session (owner decision 12/11/2026): for the whole sprint, not only while parked, a Remote Control server
-# cook2-<target>-watch stays up. It costs no tokens until the owner messages it; a message starts a Claude session in
-# this checkout to look at a stuck cook2 session and operate it (status, stop, restart, read logs). The guide it
-# should read is written to $DIR/WATCH.md. A busy watch session counts as "another session working" (other_busy), so
-# the runner does not touch the cook2 session behind its back. Runs in its own process group, ends with the runner.
+# cook2-<target>-watch stays up. It costs no tokens until the owner messages it. A message starts a full-power Claude
+# session in the MAIN checkout (not the cook2 worktree), so the owner can operate the server from the phone without ssh:
+# look at a stuck cook2 session, stop/restart the runner, read logs, and merge when the owner asks (merge-pr.sh --owner
+# is allowed there: it is outside a cook2 session). The guide it should read is written to $DIR/WATCH.md. The runner
+# does not see that session as "another session working" (other_busy looks at its own checkout only).
+# Runs in its own process group, ends with the runner.
 WATCH_PID=""
 watch_guide() {
+  local PWD_WT=$PWD
   cat > "$DIR/WATCH.md" <<GUIDE
 # Giám sát cook2 $TARGET (phiên watch)
 
-Bạn là phiên giám sát, **không** chạy /cook2 và không tự viết code của task. Việc của bạn: xem phiên cook2-$TARGET có bị treo không và thao tác giúp chủ dự án.
+Bạn là phiên song song của chủ dự án (chạy ở checkout chính, thay cho ssh vào server). **Không** chạy /cook2 và không tự viết code của task; chỉ làm việc chủ dự án nhắn. Worktree của runner: \`$PWD_WT\`; mọi đường dẫn \`.cook2/$TARGET/...\` dưới đây nằm trong worktree đó.
 
 - Trạng thái: \`cat .cook2/$TARGET/state.json\`, \`tail -30 $DIR/runner.log\`, \`claude agents\`, log task: \`.cook2/$TARGET/<task>/\`.
 - Treo = phiên \`busy\` hàng chục phút không đổi \`state.json\` và không có tiến trình con, hoặc runner đang \`sleep\` mà task chưa xong.
 - Dừng runner: kill (SIGTERM) pid trong \`$DIR/lock/pid\` (\`make cook2-stop\` hỏng khi đường dẫn có dấu cách).
 - Chạy lại, cùng tài khoản Claude đang dùng: \`CLAUDE_CONFIG_DIR=\$CLAUDE_CONFIG_DIR make cook2-bg T=$TARGET\` từ checkout chính; cập nhật worktree lên origin/dev trước (\`git switch --detach origin/dev\`) để có script mới nhất.
-- Không merge \`--owner\`, không đổi cổng merge, không trả lời câu hỏi mở thay chủ dự án; luật ở CLAUDE.md.
+- Merge: chỉ khi chủ dự án nhắn rõ "merge #N": review PR (skill code-review), rồi \`scripts/merge-pr.sh <PR> --owner --reviewed <sha>\` ở checkout chính (tin nhắn của chủ dự án là sự cho phép); PR R0–R2 có thể \`--auto\`. Không tự merge khi không được nhắn.
+- Không đổi cổng merge/hook khi không được yêu cầu, không trả lời câu hỏi mở của \`docs/plan/open-questions.md\` thay chủ dự án, không sửa file trong worktree runner đang chạy (runner và phiên cook2 đang dùng nó); luật ở CLAUDE.md.
 GUIDE
 }
 watch_start() {
   [ -n "$WATCH_PID" ] && kill -0 "$WATCH_PID" 2>/dev/null && return 0
   watch_guide
-  perl -e 'setpgrp(0, 0); exec @ARGV' claude remote-control --name "cook2-$TARGET-watch" --no-create-session-in-dir \
-    --capacity 2 --permission-mode "$MODE" </dev/null >>"$DIR/watch.log" 2>&1 &
+  local main_co; main_co=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
+  [ -d "$main_co" ] || main_co=$PWD
+  (cd "$main_co" && exec perl -e 'setpgrp(0, 0); exec @ARGV' claude remote-control --name "cook2-$TARGET-watch" --no-create-session-in-dir \
+    --capacity 2 --permission-mode "$MODE" </dev/null >>"$DIR/watch.log" 2>&1) &
   WATCH_PID=$!
   sleep 5
   if ! kill -0 "$WATCH_PID" 2>/dev/null; then
