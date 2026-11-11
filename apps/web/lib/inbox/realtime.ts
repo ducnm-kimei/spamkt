@@ -16,6 +16,7 @@ import {
   useRealtimeSync,
 } from '@/lib/realtime/realtime-provider';
 import { mergeConversationPages, type InboxFilters } from './model';
+import { NOTE_KEYS, refreshNewestNotes } from './notes';
 import {
   INBOX_KEYS,
   refreshListHead,
@@ -87,6 +88,16 @@ export function useInboxRealtime(openConversationId: string | null): void {
     reloadLists();
     schedule('counts', () => client.invalidateQueries({ queryKey: INBOX_KEYS.counts }));
     if (event.conversationId === open.current) reloadMessages(event.conversationId);
+  });
+
+  // S3-17e; US-INB-11: a note written or deleted; the open thread reads its newest note page.
+  const reloadNotes = (id: string) =>
+    schedule(`notes:${id}`, () => refreshNewestNotes(client, session.api(), id));
+  useRealtimeEvent(REALTIME_EVENTS.noteCreated, (event) => {
+    if (event.conversationId === open.current) reloadNotes(event.conversationId);
+  });
+  useRealtimeEvent(REALTIME_EVENTS.noteDeleted, (event) => {
+    if (event.conversationId === open.current) reloadNotes(event.conversationId);
   });
 
   useRealtimeEvent(REALTIME_EVENTS.messageStatusChanged, (event) => {
@@ -194,6 +205,7 @@ export function useInboxRealtime(openConversationId: string | null): void {
     }
     client.removeQueries({ queryKey: INBOX_KEYS.conversation(id), exact: true });
     client.removeQueries({ queryKey: INBOX_KEYS.messages(id), exact: true });
+    client.removeQueries({ queryKey: NOTE_KEYS.notes(id), exact: true });
     reloadLists();
     schedule('counts', () => client.invalidateQueries({ queryKey: INBOX_KEYS.counts }));
   });
@@ -210,5 +222,9 @@ export function useInboxRealtime(openConversationId: string | null): void {
       return;
     }
     resetInbox(client, session.api(), open.current).catch(() => undefined);
+    // S3-17e: lost events may include notes; the open thread's stream is read again too.
+    if (open.current !== null) {
+      void client.invalidateQueries({ queryKey: NOTE_KEYS.notes(open.current) });
+    }
   });
 }

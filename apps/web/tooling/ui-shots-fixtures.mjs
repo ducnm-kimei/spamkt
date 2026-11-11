@@ -82,6 +82,29 @@ const messages = texts
     attachments: [],
   }))
   .reverse();
+// S3-17e: two fake internal notes (the first can still be deleted), newest first.
+const notes = [
+  {
+    id: id('n002'),
+    conversationId: INBOX_FIXTURE_CONVERSATION_ID,
+    createdAt: '2026-11-03T07:46:30.000Z',
+    author: { id: id('f001'), name: 'Nhân viên mẫu' },
+    body: 'Khách đi cùng bạn, cần chuẩn bị hai giường.',
+    deleted: false,
+    canDelete: true,
+    mentions: [],
+  },
+  {
+    id: id('n001'),
+    conversationId: INBOX_FIXTURE_CONVERSATION_ID,
+    createdAt: '2026-11-02T07:42:30.000Z',
+    author: { id: id('f002'), name: 'Quản lý mẫu' },
+    body: 'Nhờ @Nhân viên mẫu gọi xác nhận lịch.',
+    deleted: false,
+    canDelete: false,
+    mentions: [{ userId: id('f001'), name: 'Nhân viên mẫu' }],
+  },
+];
 
 /** @param {string} path @param {string} method */
 export function inboxFixture(path, method) {
@@ -94,6 +117,8 @@ export function inboxFixture(path, method) {
     if (pathname === thread) return { status: 200, body: detail };
     if (pathname === `${thread}/messages`)
       return { status: 200, body: { items: messages, nextCursor: null } };
+    if (pathname === `${thread}/notes`)
+      return { status: 200, body: { items: notes, nextCursor: null } };
     if (pathname === '/api/channel-accounts/status')
       return {
         status: 200,

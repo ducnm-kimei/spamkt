@@ -235,6 +235,8 @@ function routes(
       return options.messages?.() ?? json(pageOf([msg(1)]));
     if (/^\/messages\/[^/]+\/retry$/.test(c.path) && c.method === 'POST')
       return options.retry?.(c) ?? problem(409, 'MESSAGE_NOT_RETRYABLE');
+    // S3-17e: no internal notes in this fixture.
+    if (c.path === `/conversations/${ID}/notes`) return json({ items: [], nextCursor: null });
     if (c.path === `/conversations/${ID}/done` && c.method === 'POST')
       return json({ id: ID, status: 'done', statusAt: at(59) });
     if (c.path === `/conversations/${ID}/read` && c.method === 'POST')

@@ -1204,6 +1204,16 @@
       "retryError": "Không gửi lại được. Thử lại sau.",
       "doneError": "Không đánh dấu Xong được. Thử lại sau."
     },
+    "note": {
+      "footer": "{author} · {time} · Ghi chú nội bộ · khách không thấy",
+      "deleted": "Ghi chú đã xóa",
+      "delete": "Xóa",
+      "deleteConfirm": "Xóa ghi chú này?",
+      "deleteConfirmBody": "Ghi chú sẽ biến mất khỏi hội thoại với mọi nhân viên.",
+      "deleteExpired": "Đã quá 15 phút, không xóa được ghi chú.",
+      "deleteError": "Không xóa được ghi chú.",
+      "loadError": "Không tải được ghi chú."
+    },
     "alerts": {
       "reconnecting": "Đang kết nối lại…",
       "channelDown": "Zalo cơ sở {branch} đang mất kết nối. Tin mới của cơ sở này sẽ về khi kết nối lại.",

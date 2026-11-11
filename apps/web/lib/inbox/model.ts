@@ -8,6 +8,8 @@ import {
   type ConversationListItem,
   type ConversationStatus,
   type InboxMessage,
+  type InternalNote,
+  type NotePage,
 } from '@spamkt/shared';
 import type { Me } from '@/lib/auth/use-me';
 
@@ -256,6 +258,50 @@ export function withPendingSends(
   const [first, ...rest] = pages;
   const items = [...missing, ...(first?.items ?? [])].sort(newestMessageFirst);
   return { pages: [{ items, nextCursor: first?.nextCursor ?? null }, ...rest], local };
+}
+
+// S3-17e; US-INB-11; brainstorm §3.5; invariant 2: messages and internal notes are two newest-first
+// streams with their own cursors; the thread shows them by time. Display only: the API scopes both.
+export type ThreadItem =
+  | { readonly kind: 'message'; readonly message: InboxMessage }
+  | { readonly kind: 'note'; readonly note: InternalNote };
+
+const timeOf = (item: ThreadItem) =>
+  item.kind === 'message' ? item.message.sentAt : item.note.createdAt;
+const idOf = (item: ThreadItem) => (item.kind === 'message' ? item.message.id : item.note.id);
+/** Newest first by (time, id); at one instant a message comes before a note. */
+const newestItemFirst = (a: ThreadItem, b: ThreadItem) => {
+  if (timeOf(a) !== timeOf(b)) return timeOf(a) < timeOf(b) ? 1 : -1;
+  if (a.kind !== b.kind) return a.kind === 'message' ? -1 : 1;
+  return idOf(a) < idOf(b) ? 1 : idOf(a) > idOf(b) ? -1 : 0;
+};
+
+/**
+ * The two streams as one, newest first. While older messages remain, a note older than the oldest
+ * loaded message stays out (the messages between are not loaded yet). `needOlderNotes`: the note
+ * stream has more pages and does not yet reach back past the oldest message shown.
+ */
+export function threadItemsOf(
+  messagePages: readonly MessagePage[],
+  notePages: readonly NotePage[],
+  hasOlderMessages: boolean,
+): { items: ThreadItem[]; needOlderNotes: boolean } {
+  const messages = messagePages.flatMap((page) => page.items);
+  const notes = notePages.flatMap((page) => page.items);
+  const oldest = messages.at(-1)?.sentAt;
+  const kept =
+    hasOlderMessages && oldest !== undefined ? notes.filter((n) => n.createdAt >= oldest) : notes;
+  const items: ThreadItem[] = [
+    ...messages.map((message) => ({ kind: 'message' as const, message })),
+    ...kept.map((note) => ({ kind: 'note' as const, note })),
+  ];
+  // Without notes the messages are already in the API's order: keep it (same input, same output).
+  if (kept.length > 0) items.sort(newestItemFirst);
+  const moreNotes = notePages.length > 0 && notePages[notePages.length - 1]?.nextCursor != null;
+  const oldestNote = notes.at(-1)?.createdAt;
+  const lagging =
+    !hasOlderMessages || oldest === undefined || oldestNote === undefined || oldestNote > oldest;
+  return { items, needOlderNotes: moreNotes && lagging };
 }
 
 // S2-17d: the composer (brainstorm D3, D11). Counted like the API: code points, not UTF-16 units.
