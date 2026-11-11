@@ -46,7 +46,7 @@ Một task chỉ được coi là **xong** khi thỏa **mọi** mục dưới đ
 
 ## 5. Test
 
-- [ ] Test xanh: test của phase trong worktree ở mỗi PR (toàn bộ `make test` khi chạm DB/RLS/quyền/cách ly); toàn bộ local CI ở cổng task (`scripts/cook2-helpers/task-gate.sh`) trước khi task `done` (từ 10/11/2026 không chạy local CI cho từng PR). Không test nào gọi mạng ra ngoài: Zalo dùng `FakeChannel`, Web Push dùng giả lập.
+- [ ] Test xanh: test đúng phạm vi phase trong worktree ở mỗi PR (cộng `make migrate` + catalog gate khi chạm DB/RLS/quyền; **không** chạy toàn bộ `make test` theo phase); test nặng (toàn bộ `make test`, `test-sql`, `test-migrate-gate`) cùng full CI ở cổng task, một lần cho cả task (S3-11, không phải từng phase S3-11a…); cổng xanh thì task mới `done` (`scripts/cook2-helpers/task-gate.sh`) trước khi task `done` (từ 10/11/2026 không chạy local CI cho từng PR). Không test nào gọi mạng ra ngoài: Zalo dùng `FakeChannel`, Web Push dùng giả lập.
 - [ ] Test tích hợp dùng Postgres và Redis của Compose (không testcontainers), mỗi test dữ liệu riêng, không phụ thuộc thứ tự chạy.
 - [ ] **Mỗi repository/endpoint mới** có đủ 4 ca: đúng quyền trong phạm vi → OK; thiếu quyền → 403; ngoài phạm vi → 404; tenant khác → không thấy (`permissions.md` §8).
 - [ ] Logic thuần (rate limit, tính khung giờ trống, máy trạng thái lịch hẹn, quy tắc campaign, chống leo thang quyền) có test dạng bảng.
