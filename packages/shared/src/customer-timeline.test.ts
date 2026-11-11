@@ -220,3 +220,27 @@ describe('customer timeline chat items (S3-13c)', () => {
     expect(timelineItemSchema.safeParse(item).success).toBe(false);
   });
 });
+
+describe('customer timeline clinical item (S3-13d)', () => {
+  const clinical = {
+    kind: 'clinical',
+    id,
+    at: '2026-11-10T08:15:30.123Z',
+    title: 'clinical_record_updated',
+  };
+
+  it('accepts a title-only clinical item', () => {
+    expect(timelineItemSchema.parse(clinical)).toEqual(clinical);
+  });
+
+  it.each([
+    ['another title', { ...clinical, title: 'skin note' }],
+    ['without title', { ...clinical, title: undefined }],
+    ['with a body', { ...clinical, body: 'x' }],
+    ['with an author', { ...clinical, author: { id, name: 'Lan' } }],
+    ['with a note kind', { ...clinical, noteKind: 'doctor_note' }],
+    ['with a storage key', { ...clinical, storageKey: 'tenants/x/clinical/y/z.jpg' }],
+  ])('rejects a clinical item %s', (_name, item) => {
+    expect(timelineItemSchema.safeParse(item).success).toBe(false);
+  });
+});
