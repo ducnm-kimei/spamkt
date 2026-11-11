@@ -243,6 +243,8 @@ describe('notification push producer boundary (S3-15e1)', () => {
     expect(writers.sort()).toEqual([
       'modules/chat/assignees/assignee-writes.ts',
       'modules/chat/notes/mentions.ts',
+      // S3-16c: the sla.check runner (US-INB-14).
+      'modules/chat/sla/sla-check.ts',
     ]);
     for (const path of writers)
       expect(missingNotificationPush(readFileSync(new URL(path, src), 'utf8')), path).toBe(false);
