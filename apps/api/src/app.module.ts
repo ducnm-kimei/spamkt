@@ -188,6 +188,8 @@ export async function main({
     createWorker(config, logger, {
       media: true,
       send: {},
+      // S3-15d2 (US-PUSH-03; brainstorm §3.6; invariant 4): consume business push jobs.
+      push: {},
       registrations: WORKER_REGISTRATIONS,
       subscriptions: WORKER_SUBSCRIPTIONS,
       destination,

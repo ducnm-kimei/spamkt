@@ -1,4 +1,5 @@
 import { v7 as uuidv7 } from 'uuid';
+import { enqueue } from '../../../platform/queue/index.js';
 import type { IngestHandlers } from '../../channel/inbound/ingest.js';
 import {
   contentKindOf,
@@ -119,6 +120,20 @@ export function createMessageHandler(
       providerTs: event.ts,
       recalledAt: claim.pendingRecallAt,
     });
+    // S3-15d2 (US-PUSH-03,05; brainstorm §3.7; invariant 4): same transaction;
+    // WSM lesson 3: catch-up messages never create push jobs.
+    if (
+      event.origin === 'customer' &&
+      event.delivery === 'live' &&
+      event.threadType === 'user' &&
+      claim.pendingRecallAt === null
+    )
+      await enqueue(tx, {
+        tenantId: event.tenantId,
+        type: 'push.deliver',
+        version: 1,
+        data: { messageId: id },
+      });
     if (event.cliMsgId !== null)
       await claimCliKey(tx, account.id, conversation.id, event.cliMsgId, { id, sentAt });
     if (!conversation.created && !outOfWindow)

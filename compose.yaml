@@ -199,6 +199,12 @@ services:
     environment:
       # Media jobs need object storage (S2-09).
       <<: [*db-app-env, *db-relay-env, *redis-env, *crypto-env, *storage-env, *push-delivery-env]
+      # S3-15d2 (US-PUSH-05; brainstorm §3.4; invariant 4): emergency switch;
+      # restart the worker after changing these settings.
+      PUSH_ENABLED: ${PUSH_ENABLED:-}
+      PUSH_USER_CAP: ${PUSH_USER_CAP:-}
+      PUSH_USER_WINDOW_S: ${PUSH_USER_WINDOW_S:-}
+      PUSH_COOLDOWN_S: ${PUSH_COOLDOWN_S:-}
       APP_ROLE: worker
       NODE_ENV: development
       LOG_LEVEL: ${LOG_LEVEL:-info}

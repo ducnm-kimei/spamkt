@@ -536,3 +536,71 @@ describe('message ingest', () => {
     ).rejects.toMatchObject({ cause: { constraint: 'messages_link_url' } });
   });
 });
+
+// S3-15d2 (US-PUSH-03,05; brainstorm §3.7; invariants 1,4,10): producer under real RLS.
+const pushJobs = (f: Fixture) =>
+  withTenant(
+    f.tenantId,
+    async (tx) =>
+      (
+        await tx.execute<{ payload: { data: { messageId: string } } }>(sql`
+      SELECT payload FROM outbox_events WHERE event_type = 'queue.job'
+        AND payload->>'type' = 'push.deliver'`)
+      ).rows,
+  );
+describe('live message push producer (S3-15d2)', () => {
+  it('commits exactly one ids-only job with the message, including redelivery', async () => {
+    const f = await fixture();
+    const m = event(f, { delivery: 'live' });
+    await f.fake.inject(m);
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 4);
+    const rows = await pushJobs(f);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.payload.data).toEqual({ messageId: (await snapshot(f)).messages[0]!.id });
+  });
+  it.each(['history', 'missing', 'other_device', 'group', 'recalled'] as const)(
+    'does not enqueue for %s',
+    async (kind) => {
+      const f = await fixture();
+      const m = event(f, {
+        delivery: kind === 'history' ? 'history' : 'live',
+        ...(kind === 'group' ? { threadType: 'group' as const } : {}),
+        ...(kind === 'other_device'
+          ? { origin: 'other_device' as const, direction: 'outbound' as const }
+          : {}),
+      });
+      if (kind === 'recalled')
+        await withTenant(f.tenantId, (tx) =>
+          tx.execute(sql`
+            INSERT INTO message_keys (id, tenant_id, channel_account_id, kind, key, pending_recall_at)
+            VALUES (${uuidv7()}, ${f.tenantId}, ${f.channelAccountId}, 'zalo_msg_id', ${m.externalEventId}, now())`),
+        );
+      if (kind === 'missing') {
+        const legacy: Record<string, unknown> = { ...m };
+        delete legacy.delivery;
+        await f.streams.appendEventJson(f, 'message', legacy);
+      } else await f.fake.inject(m);
+      const outcomes = consume(f);
+      await drained(f, outcomes, kind === 'missing' ? 1 : 2);
+      expect((await snapshot(f)).messages).toHaveLength(1);
+      expect(await pushJobs(f)).toEqual([]);
+    },
+  );
+  it('rolls back the push job with the message on an ingest failure', async () => {
+    const f = await fixture();
+    await f.fake.inject(event(f, { delivery: 'live' }));
+    let allow = false;
+    const outcomes = consume(f, async (...args) => {
+      await messageHandler(...args);
+      if (!allow) throw Object.assign(new Error('SIMULATED_DEATH'), { code: 'SIMULATED_DEATH' });
+    });
+    await vi.waitFor(() => expect(outcomes).toContain('retry'));
+    expect((await snapshot(f)).messages).toEqual([]);
+    expect(await pushJobs(f)).toEqual([]);
+    allow = true;
+    await drained(f, outcomes, 2);
+    expect(await pushJobs(f)).toHaveLength(1);
+  });
+});
