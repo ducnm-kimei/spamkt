@@ -250,6 +250,7 @@ describe('OpenAPI generation', () => {
       '/conversations/counts',
       '/conversations/{id}',
       '/conversations/{id}/assignees', // S3-06b
+      '/conversations/{id}/assignees/candidates', // S3-17b
       '/conversations/{id}/assignees/{userId}',
       '/conversations/{id}/assignees/{userId}/transfer',
       '/conversations/{id}/done', // S2-13c

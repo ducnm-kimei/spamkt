@@ -149,6 +149,8 @@ const CHAT_ROUTE_SPECS: Record<string, ChatRouteSpec> = {
   },
   'POST /messages/:id/retry': { target: 'message', check: 'send', fresh: true },
   'GET /conversations/:id/assignees': { target: 'conversation', check: 'read' },
+  // S3-17b: assignee suggestions: chat.assign over the branch of a 1-1 thread, as the writes.
+  'GET /conversations/:id/assignees/candidates': { target: 'conversation', check: 'assign' },
   // The owner of tenant A has chat.view `all` (eligible on every conversation of A) and is never a
   // fixture assignee: a valid new assignee everywhere (201 on POST, 200 on transfer).
   'POST /conversations/:id/assignees': {

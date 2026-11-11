@@ -611,6 +611,7 @@ describe('route access metadata', () => {
           'POST /conversations/:id/messages': 'permission:chat.send', // S2-14a
           'POST /messages/:id/retry': 'permission:chat.send',
           'GET /conversations/:id/assignees': 'permission:chat.view', // S3-06b
+          'GET /conversations/:id/assignees/candidates': 'permission:chat.assign', // S3-17b
           'GET /conversations/:id/mentionable': 'permission:chat.send', // S3-07b
           'POST /conversations/:id/assignees': 'permission:chat.assign',
           'DELETE /conversations/:id/assignees/:userId': 'permission:chat.assign',
