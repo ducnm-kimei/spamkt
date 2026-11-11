@@ -10,6 +10,11 @@
 # log next to it. cook-merge-check.sh accepts a PR only with ok=true for its CURRENT head, or for a commit with
 # the identical tree. Exit 0 = every step passed, 1 = a step failed, 2 = infrastructure (fetch, clone, lock).
 #
+# Three levels (owner decision 12/11/2026): PR = fast tests only; task (COOK_CI_TIER=task, task-gate.sh) = fast
+# tests + the SQL checks (test-sql: RLS, tenant isolation, catalog) + isolation/RBAC suites over the whole task's
+# diff (COOK_CI_SINCE = last green task gate); sprint (COOK_CI_TIER=sprint, sprint-gate.sh) = the heavy suite
+# (make test), build-images and the E2E smoke (make smoke-zalo). Modes: task -> gen-check lint migrate test-task
+# test-sql web-check; sprint -> full + build-images smoke-zalo.
 # Two tiers (owner decision 10/11/2026, same model as workshopman-crm #878): the full suite on every PR took
 # 10-36 min and up to 18 h of machine time a day, so the PR gate runs a fast tier and the full suite runs once
 # per task (scripts/cook2-helpers/task-gate.sh). Modes, from the files changed against origin/dev:
@@ -57,9 +62,9 @@ ok_file() {
 import json, sys
 d = json.load(open(sys.argv[1]))
 mode = d.get("mode")
-if mode not in ("full", "fast", "web-only", "docs"):
+if mode not in ("full", "task", "fast", "web-only", "docs"):
     mode = "full" if "test" in (d.get("steps") or {}) else "docs"
-cover = {"full": {"full"}, "fast": {"full", "fast"}, "web-only": {"full", "web-only"},
+cover = {"full": {"full"}, "task": {"full", "task"}, "fast": {"full", "task", "fast"}, "web-only": {"full", "web-only"},
          "docs": {"full", "fast", "web-only", "docs"}}
 want = sys.argv[2] if len(sys.argv) > 2 else None
 print(mode)
@@ -70,6 +75,10 @@ PY
 MB=$(git merge-base "origin/$BASE_BRANCH" "$SHA" 2>/dev/null || true)
 CHANGED=""
 [ -n "$MB" ] && CHANGED=$(git diff --name-only "$MB" "$SHA")
+# Task level: the diff since the last green task gate, not against the merge base (the gate runs on dev itself).
+if [ "${COOK_CI_TIER:-}" = task ] && [ -n "${COOK_CI_SINCE:-}" ] && git cat-file -e "$COOK_CI_SINCE^{commit}" 2>/dev/null; then
+  CHANGED=$(git diff --name-only "$COOK_CI_SINCE" "$SHA")
+fi
 # A change here can break any test, or touches tenant isolation, permissions, the database, crypto, realtime or
 # push recipients: run the full suite on the PR itself (cook2 SKILL §6.4: DB, permissions, isolation and identity
 # need the whole make test; CLAUDE.md invariants 1-3, 7). Also the docs that tests parse (permissions.md, ...).
@@ -80,7 +89,9 @@ SENSITIVE='^(apps/api/src/|apps/zalo-gateway/src/|packages/shared/src/)'
 MODE=fast
 # Here-strings, not pipes: with pipefail, grep -q closing early would SIGPIPE the writer and invert the test.
 # FULL_PATHS first: a web workspace's package.json/tsconfig or a parsed doc must not fall into web-only/docs.
-if [ -n "${COOK_CI_FULL:-}" ] || [ "${COOK_CI_TIER:-fast}" = full ] || [ -z "$CHANGED" ]; then
+if [ "${COOK_CI_TIER:-fast}" = task ]; then
+  MODE=task
+elif [ -n "${COOK_CI_FULL:-}" ] || [ "${COOK_CI_TIER:-fast}" = full ] || [ "${COOK_CI_TIER:-fast}" = sprint ] || [ -z "$CHANGED" ]; then
   MODE=full
 elif grep -qE "$FULL_PATHS" <<< "$CHANGED"; then
   MODE=full
@@ -91,7 +102,7 @@ elif ! grep -qvE '^(apps/web/|docs/)|\.md$' <<< "$CHANGED"; then
 fi
 # A full run of this very head already went red: a later fast or web-only request runs full again, so a cheaper
 # green never replaces (and hides) a known red full result. COOK_CI_FORCE=1 does not lift this.
-if [ "$MODE" != full ] && python3 -c 'import json,sys
+if [ "$MODE" != full ] && [ "$MODE" != task ] && python3 -c 'import json,sys
 d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("ok") is False and d.get("mode")=="full" else 1)' "$OUT/$SHA.json" 2>/dev/null; then
   MODE=full
 fi
@@ -148,11 +159,11 @@ fast_tests() {
     done
   done
   # Nothing specific to the change (apps/api/src/main.ts, platform/http, ...): print nothing, the PR runs full.
-  [ -n "${out// /}" ] || return 0
+  [ -n "${out// /}" ] || [ "$MODE" = task ] || return 0
   if grep -qE '^(apps|packages)/[^/]+/src/' <<< "$CHANGED"; then
     for f in $(git ls-tree --name-only "$SHA" test/ 2>/dev/null | grep -E '\.test\.ts$'); do add "$f"; done
   fi
-  if grep -qE "$SENSITIVE" <<< "$CHANGED"; then add apps/api/test/isolation/; add apps/api/test/rbac/; fi
+  if grep -qE "$SENSITIVE" <<< "$CHANGED" || [ "$MODE" = task ]; then add apps/api/test/isolation/; add apps/api/test/rbac/; fi
   # Drop files already covered by a selected directory (Vitest filters are path substrings).
   local keep=" " p q covered
   for p in $out; do
@@ -163,7 +174,9 @@ fast_tests() {
   keep=${keep# }; printf '%s' "${keep% }"
 }
 FAST_TESTS=""
-if [ "$MODE" = fast ]; then
+if [ "$MODE" = task ]; then
+  FAST_TESTS=$(fast_tests)
+elif [ "$MODE" = fast ]; then
   FAST_TESTS=$(fast_tests)
   [ -n "$FAST_TESTS" ] || MODE=full
 fi
@@ -174,7 +187,9 @@ case "$MODE" in
   fast)
     STEPS="gen-check lint migrate test-fast web-check"
     grep -qE '^(apps/web/|packages/)' <<< "$CHANGED" && STEPS="$STEPS web-build" ;;
-  full) STEPS="gen-check lint migrate test web-check web-build" ;;
+  task) STEPS="gen-check lint migrate test-task test-sql web-check" ;;
+  full) STEPS="gen-check lint migrate test web-check web-build"
+    [ "${COOK_CI_TIER:-}" = sprint ] && STEPS="$STEPS build-images smoke-zalo" ;;
 esac
 if [ -n "${COOK_CI_PLAN:-}" ]; then
   echo "mode=$MODE sha=$SHORT steps=${STEPS:-none}${FAST_TESTS:+ tests=$FAST_TESTS}"; exit 0
@@ -314,7 +329,8 @@ printf 'web-test:\n\t$(TOOLS_NODEPS) npm test -w apps/web\n' > "$WEBTEST_MK"
 step() {
   case "$1" in
     test) heavy make -f Makefile -f "$WEBTEST_MK" test ;;
-    test-fast) heavy test_fast ;;
+    test-fast|test-task) heavy test_fast ;;
+    test-sql|build-images|smoke-zalo) heavy make "$1" ;;
     web-build) heavy make -f Makefile -f "$WEBTEST_MK" web-build ;;
     *) make -f Makefile -f "$WEBTEST_MK" "$1" ;;
   esac
@@ -330,7 +346,7 @@ for s in $STEPS; do
   # A network blip while npm/docker downloads is not a code failure: retry that step (twice, after a pause).
   # Test steps are never retried: a red test is a result, not a blip.
   for wait in 30 120; do
-    case "$s" in test|test-fast|web-test) break ;; esac
+    case "$s" in test|test-fast|test-task|test-sql|smoke-zalo|web-test) break ;; esac
     [ $rc -ne 0 ] && tail -60 "$LOG" | grep -qE "$NET_ERR" || break
     echo "== retry make $s in ${wait}s after network error" >> "$LOG"; sleep "$wait"
     step "$s" >> "$LOG" 2>&1; rc=$?
