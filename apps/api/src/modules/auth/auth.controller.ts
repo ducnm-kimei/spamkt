@@ -118,12 +118,13 @@ function refreshCookieOf(req: Request, name: string): string | undefined {
   return values.length === 1 ? values[0] : undefined;
 }
 
-const PLATFORM = /iPhone|iPad|Android|Windows|Macintosh|Linux/;
+// Priority order, not position in the string: Android UAs read "(Linux; Android 14; ...)".
+const PLATFORMS = ['iPhone', 'iPad', 'Android', 'Windows', 'Macintosh', 'Linux'] as const;
 
 /** Coarse device (audit context) and platform label (session) from the User-Agent, never the raw
  * header. */
 export function deviceOf(ua = ''): { device: NonNullable<AuditContext['device']>; label?: string } {
-  const label = PLATFORM.exec(ua)?.[0].replace('Macintosh', 'macOS');
+  const label = PLATFORMS.find((name) => ua.includes(name))?.replace('Macintosh', 'macOS');
   const mobile = label === 'iPhone' || (label === 'Android' && /Mobile/.test(ua));
   const tablet = label === 'iPad' || label === 'Android';
   const device = mobile ? 'mobile' : tablet ? 'tablet' : label ? 'desktop' : 'other';

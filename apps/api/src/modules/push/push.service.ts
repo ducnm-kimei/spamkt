@@ -91,7 +91,7 @@ export class PushService {
         };
         if (found !== undefined) await repo.updateSubscription(tx, id, row);
         else if (!(await repo.insertSubscription(tx, row))) continue;
-        await repo.evictBeyond(tx, actor.userId, PUSH_DEVICE_MAX);
+        await repo.evictBeyond(tx, actor.userId, PUSH_DEVICE_MAX, id);
         const device = (await repo.listLive(tx, actor.userId, actor.sessionId)).find(
           (item) => item.id === id,
         );

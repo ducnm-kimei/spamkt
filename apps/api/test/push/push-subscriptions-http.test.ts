@@ -53,12 +53,13 @@ async function request(
   method: 'GET' | 'POST' | 'DELETE',
   path = base,
   body?: unknown,
+  userAgent = 'synthetic Android Mobile',
 ): Promise<Reply> {
   const reply = await send(server.port, method, `${host}:${server.port}`, path, {
     body: body === undefined ? null : JSON.stringify(body),
     lines: [
       ...(actor ? [['authorization', `Bearer ${actor.token}`] as [string, string]] : []),
-      ['user-agent', 'synthetic Android Mobile'],
+      ['user-agent', userAgent],
     ],
   });
   replies.push(reply.text);
@@ -160,6 +161,17 @@ describe('own push subscriptions', () => {
     expect(await rows(f.tenantId)).toHaveLength(1);
     expect((await request(f.host, f.a, 'DELETE', `${base}/${device.id}`)).status).toBe(204);
     expect(await rows(f.tenantId)).toHaveLength(0);
+  });
+  it('labels a real Android Chrome User-Agent (Linux token first) as android', async () => {
+    const f = await fixture();
+    const ua =
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Mobile Safari/537.36';
+    const reply = await request(f.host, f.a, 'POST', base, { subscription: subscription() }, ua);
+    expect(reply.status).toBe(200);
+    expect(pushDeviceSchema.parse(JSON.parse(reply.text))).toMatchObject({
+      platform: 'android',
+      deviceLabel: 'Android',
+    });
   });
   it('requires authentication for every route (no functional permission applies)', async () => {
     const f = await fixture();

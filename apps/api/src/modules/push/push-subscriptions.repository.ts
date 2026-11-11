@@ -49,10 +49,23 @@ export async function updateSubscription(tx: Tx, id: string, row: SubscriptionRo
     key_version = ${row.keyVersion}, failure_count = 0, last_failure_at = NULL, updated_at = now()
     WHERE id = ${id}`);
 }
-export async function evictBeyond(tx: Tx, userId: string, keep: number): Promise<string[]> {
+/** Keeps the caller's `keep` newest live devices (the cap listLive shows) and drops everything
+ * else of that user, dead-session rows included. `protectedId` (the row just written) is always
+ * kept: updated_at = now() is the transaction start, so a concurrent registration can look
+ * newer. */
+export async function evictBeyond(
+  tx: Tx,
+  userId: string,
+  keep: number,
+  protectedId: string,
+): Promise<string[]> {
   const r = await tx.execute(sql`DELETE FROM push_subscriptions WHERE user_id = ${userId}
-    AND id NOT IN (SELECT id FROM push_subscriptions WHERE user_id = ${userId}
-      ORDER BY updated_at DESC, id DESC LIMIT ${keep}) RETURNING id`);
+    AND id NOT IN (SELECT p.id FROM push_subscriptions p JOIN user_sessions
+        ON user_sessions.id = p.session_id AND user_sessions.tenant_id = p.tenant_id
+      WHERE p.user_id = ${userId} AND user_sessions.user_id = ${userId}
+        AND (${LIVE} OR p.id = ${protectedId})
+      ORDER BY (p.id = ${protectedId}) DESC, p.updated_at DESC, p.id DESC LIMIT ${keep})
+    RETURNING id`);
   return (r.rows as { id: string }[]).map((row) => row.id);
 }
 export async function listLive(tx: Tx, userId: string, sessionId: string): Promise<PushDevice[]> {
