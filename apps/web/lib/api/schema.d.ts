@@ -1766,6 +1766,22 @@ export interface components {
       /** Format: uuid */
       nextCursor: string | null;
     };
+    ClinicalTimelineItemDto: {
+      /** Format: date-time */
+      at: string;
+      /** Format: uuid */
+      id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'ClinicalTimelineItemDto';
+      /**
+       * @description A skin/health record changed: title only, never its content.
+       * @enum {string}
+       */
+      title: 'clinical_record_updated';
+    };
     ConsentTimelineItemDto: {
       /** Format: date-time */
       at: string;
@@ -2222,6 +2238,7 @@ export interface components {
         | components['schemas']['ProfileChangeTimelineItemDto']
         | components['schemas']['ConversationDayTimelineItemDto']
         | components['schemas']['InternalNoteTimelineItemDto']
+        | components['schemas']['ClinicalTimelineItemDto']
       )[];
       /** @description null: last page. */
       nextCursor: string | null;

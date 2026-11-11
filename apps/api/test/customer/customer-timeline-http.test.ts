@@ -15,7 +15,10 @@
 // internal notes through the real routes; recalled, non-text and merged messages, a deleted
 // note, masked phones (a phone across the 200th code point of a preview included), a tie of four
 // kinds at one instant, and day groups paged while one grows.
-import { randomInt } from 'node:crypto';
+// S3-13d: clinical items (notes, photos, profiles seeded with SQL as spa_app) are title only, for
+// customer.clinical.view covering the customer (a merged profile's rows included); no other field,
+// no ciphertext, storage key, note kind or author in the body, no consent needed, no view logged.
+import { randomBytes, randomInt } from 'node:crypto';
 import {
   customerDetailSchema,
   customerTimelinePageSchema,
@@ -873,5 +876,174 @@ describe('GET /customers/:id/timeline chat sources (S3-13c)', () => {
     await page('owner', w.k.kB);
     await page('mgrB', w.k.kB);
     expect(await counts()).toEqual(snapshot);
+  });
+});
+
+describe('GET /customers/:id/timeline clinical source (S3-13d)', () => {
+  const MARK = 'CLINICAL-SECRET';
+  const ids = {} as Record<'noteB' | 'photoB' | 'profileB' | 'profileSale' | 'noteMerged', string>;
+  let author: SignedIn;
+  let custom: SignedIn;
+  let envelope: Buffer;
+  let photoKey: string;
+  let snapshot: { audits: number; outbox: number; viewed: number };
+  const snap = async () => {
+    const [row] = await inTenant<{ viewed: number }>(sql`SELECT count(*)::int AS viewed
+      FROM audit_logs WHERE action = 'customer.clinical_viewed'`);
+    return { ...(await counts()), viewed: row!.viewed };
+  };
+  /** customer.view all + customer.clinical.view of branch C only: a role made here. */
+  const asCustom = (path: string) =>
+    send(w.server.port, 'GET', `${w.host}:${w.server.port}`, path, {
+      lines: [['authorization', `Bearer ${custom.token}`]],
+    });
+  /** Every page of one timeline (at most 20 pages). */
+  async function everything(fetch: (query: string) => ReturnType<typeof get>) {
+    const items: TimelineItem[] = [];
+    const texts: string[] = [];
+    let cursor: string | null = null;
+    for (let n = 0; n < 20; n += 1) {
+      const reply = await fetch(cursor === null ? '' : `?cursor=${cursor}`);
+      expect(reply.status, reply.text).toBe(200);
+      const got = customerTimelinePageSchema.parse(json(reply.text));
+      items.push(...got.items);
+      texts.push(reply.text);
+      cursor = got.nextCursor;
+      if (cursor === null) break;
+    }
+    expect(cursor).toBeNull();
+    return { items, text: texts.join('\n') };
+  }
+  const by = (key: Key, id: string) => (query: string) => get(key, id, query);
+  type ClinicalItem = Extract<TimelineItem, { kind: 'clinical' }>;
+  const clinicalOf = (items: readonly TimelineItem[]) =>
+    items.filter((i): i is ClinicalItem => i.kind === 'clinical');
+  const clinicalNote = (id: string, customerId: string, kind: 'doctor_note' | 'session_note') =>
+    sql`INSERT INTO customer_clinical_notes
+      (id, tenant_id, customer_id, branch_id, kind, body_enc, key_version, author_user_id)
+      VALUES (${id}::uuid, ${w.ta}::uuid, ${customerId}::uuid, ${w.B}::uuid, ${kind},
+        ${envelope}, 1, ${author.userId}::uuid)`;
+  const clinicalProfile = (id: string, customerId: string) =>
+    sql`INSERT INTO customer_clinical_profiles (id, tenant_id, customer_id, skin_condition_enc,
+        allergies_enc, contraindications_enc, key_version, updated_by)
+      VALUES (${id}::uuid, ${w.ta}::uuid, ${customerId}::uuid, ${envelope}, ${envelope}, NULL, 1,
+        ${author.userId}::uuid)`;
+
+  beforeAll(async () => {
+    // 64 bytes: the marker, then random bytes (a fake ciphertext, never decrypted).
+    envelope = Buffer.concat([Buffer.from(MARK), randomBytes(64 - MARK.length)]);
+    author = await signedIn(w.ta, `Tac gia da lieu ${uuidv7()}`);
+    photoKey = `tenants/${w.ta}/clinical/${w.k.kB}/x.jpg`;
+    for (const key of ['noteB', 'photoB', 'profileB', 'profileSale', 'noteMerged'] as const)
+      ids[key] = uuidv7();
+    await inTenant(clinicalNote(ids.noteB, w.k.kB, 'doctor_note'));
+    await inTenant(clinicalNote(ids.noteMerged, w.k.kMerged, 'session_note'));
+    await inTenant(clinicalProfile(ids.profileB, w.k.kB));
+    await inTenant(clinicalProfile(ids.profileSale, w.k.kSale));
+    await inTenant(sql`INSERT INTO customer_clinical_photos (id, tenant_id, customer_id, kind,
+        storage_key, mime_type, size_bytes, taken_on, uploaded_by)
+      VALUES (${ids.photoB}::uuid, ${w.ta}::uuid, ${w.k.kB}::uuid, 'before', ${photoKey},
+        'image/jpeg', 1024, NULL, ${author.userId}::uuid)`);
+    custom = await signedIn(w.ta, 'Staff clinical C');
+    const [viewRole, clinicalRole] = [uuidv7(), uuidv7()];
+    await withTenant(w.ta, async (tx) => {
+      for (const [roleId, permissionKey, scope] of [
+        [viewRole, 'customer.view', 'all'],
+        [clinicalRole, 'customer.clinical.view', 'branch'],
+      ] as const) {
+        await tx.insert(roles).values({ id: roleId, tenantId: w.ta, name: `Clinical ${roleId}` });
+        await tx.insert(rolePermissions).values({ tenantId: w.ta, roleId, permissionKey, scope });
+      }
+      await tx.insert(userBranchRoles).values([
+        { tenantId: w.ta, userId: custom.userId, roleId: viewRole, branchId: null },
+        { tenantId: w.ta, userId: custom.userId, roleId: clinicalRole, branchId: w.C },
+      ]);
+    });
+    snapshot = await snap();
+  }, 60_000);
+
+  it.each(['owner', 'mgrB', 'doctor', 'ktvB'] as const)(
+    '%s (customer.clinical.view covering kB) sees title-only clinical items of kB',
+    async (key) => {
+      const { items } = await everything(by(key, w.k.kB));
+      const clinical = clinicalOf(items);
+      expect(clinical.map((i) => i.id).sort()).toEqual(
+        [ids.noteB, ids.photoB, ids.profileB, ids.noteMerged].sort(),
+      );
+      for (const item of clinical) {
+        expect(Object.keys(item).sort()).toEqual(['at', 'id', 'kind', 'title']);
+        expect(item.title).toBe('clinical_record_updated');
+      }
+    },
+  );
+
+  it('a merged profile’s clinical row shows (title only) on the kept timeline', async () => {
+    const { items } = await page('owner', w.k.kB, '?kinds=clinical');
+    expect(items.find((i) => i.id === ids.noteMerged)).toEqual({
+      kind: 'clinical',
+      id: ids.noteMerged,
+      at: expect.any(String),
+      title: 'clinical_record_updated',
+    });
+  });
+
+  it('saleB (no customer.clinical.*) sees no clinical item, other items still', async () => {
+    const { items, text } = await everything(by('saleB', w.k.kSale));
+    expect(clinicalOf(items)).toEqual([]);
+    expect(noteIds(items)).toContain(notes.kSale);
+    expect(text).not.toContain(ids.profileSale);
+    const only = await page('saleB', w.k.kSale, '?kinds=clinical');
+    expect(only.items).toEqual([]);
+    expect(only.nextCursor).toBeNull();
+  });
+
+  it('viewAll (customer.view only) sees no clinical item of kB', async () => {
+    const { items } = await everything(by('viewAll', w.k.kB));
+    expect(clinicalOf(items)).toEqual([]);
+    expect(noteIds(items)).toContain(notes.kB);
+  });
+
+  it('customer.view all with customer.clinical.view of branch C sees no clinical item of kB (branch B)', async () => {
+    const { items, text } = await everything((query) =>
+      asCustom(`/customers/${w.k.kB}/timeline${query}`),
+    );
+    expect(clinicalOf(items)).toEqual([]);
+    expect(noteIds(items)).toContain(notes.kB);
+    for (const id of Object.values(ids)) expect(text).not.toContain(id);
+  });
+
+  it('no consent needed: a customer without any consent shows the title to the owner', async () => {
+    const id = uuidv7();
+    await inTenant(clinicalProfile(id, w.k.kC));
+    const [row] = await inTenant<{ n: number }>(sql`SELECT count(*)::int AS n FROM consents
+      WHERE customer_id = ${w.k.kC}::uuid`);
+    expect(row!.n).toBe(0);
+    const { items } = await page('owner', w.k.kC, '?kinds=clinical');
+    expect(items.map((i) => i.id)).toEqual([id]);
+  });
+
+  it.each(['owner', 'doctor', 'ktvB'] as const)('%s: no clinical content', async (key) => {
+    const { text } = await everything(by(key, w.k.kB));
+    for (const leak of [
+      photoKey,
+      'tenants/',
+      'storage',
+      'CLINICAL',
+      envelope.toString('hex'),
+      envelope.toString('base64'),
+      envelope.subarray(MARK.length).toString('hex'),
+      envelope.subarray(MARK.length).toString('base64'),
+      'doctor_note',
+      'session_note',
+      author.userId,
+      'Tac gia da lieu',
+    ])
+      expect(text).not.toContain(leak);
+  });
+
+  it('logs no clinical view and writes nothing (after every request above)', async () => {
+    await page('owner', w.k.kB, '?kinds=clinical');
+    await page('doctor', w.k.kB);
+    expect(await snap()).toEqual(snapshot);
   });
 });

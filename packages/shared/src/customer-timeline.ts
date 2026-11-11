@@ -1,7 +1,7 @@
 // S3-13a; US-CUS-07: the customer timeline, newest first, merged from one source per item kind.
 // Every item kind is filtered by its own permission on the server; phones in item text are
 // always masked. Later phases add item variants here (S3-13b: assignee, merge, consent,
-// profile_change; S3-13c: conversation_day, internal_note).
+// profile_change; S3-13c: conversation_day, internal_note; S3-13d: clinical).
 import { z } from 'zod';
 import { CUSTOMER_ASSIGNEE_KINDS, CUSTOMER_STAGES, CUSTOMER_TIERS } from './customers.ts';
 
@@ -131,6 +131,15 @@ export const internalNoteItemSchema = z.strictObject({
 });
 export type InternalNoteItem = z.infer<typeof internalNoteItemSchema>;
 
+// S3-13d: a skin/health record (note, photo or profile) changed: a fixed title only, never its
+// content, kind or author; shown with customer.clinical.view covering the customer, no view logged.
+export const clinicalItemSchema = z.strictObject({
+  kind: z.literal('clinical'),
+  ...itemBase,
+  title: z.literal('clinical_record_updated'),
+});
+export type ClinicalItem = z.infer<typeof clinicalItemSchema>;
+
 export const timelineItemSchema = z.discriminatedUnion('kind', [
   customerNoteItemSchema,
   assigneeItemSchema,
@@ -139,6 +148,7 @@ export const timelineItemSchema = z.discriminatedUnion('kind', [
   profileChangeItemSchema,
   conversationDayItemSchema,
   internalNoteItemSchema,
+  clinicalItemSchema,
 ]);
 export type TimelineItem = z.infer<typeof timelineItemSchema>;
 export const customerTimelinePageSchema = z.strictObject({

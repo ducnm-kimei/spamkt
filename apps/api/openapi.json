@@ -620,6 +620,30 @@
         "required": ["items", "nextCursor", "asOf"],
         "type": "object"
       },
+      "ClinicalTimelineItemDto": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["clinical"],
+            "type": "string"
+          },
+          "title": {
+            "description": "A skin/health record changed: title only, never its content.",
+            "enum": ["clinical_record_updated"],
+            "type": "string"
+          }
+        },
+        "required": ["kind", "id", "at", "title"],
+        "type": "object"
+      },
       "ConsentTimelineItemDto": {
         "properties": {
           "at": {
@@ -1886,6 +1910,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/InternalNoteTimelineItemDto"
+                },
+                {
+                  "$ref": "#/components/schemas/ClinicalTimelineItemDto"
                 }
               ]
             },

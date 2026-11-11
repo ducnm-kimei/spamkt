@@ -203,3 +203,68 @@ describe('customer timeline chat sources (S3-13c)', () => {
     expect(chatViolations(CHAT_SOURCES, 'sql`FROM conversations WHERE true`')).toEqual([]);
   });
 });
+
+// S3-13d (US-CUS-07; brainstorm §3.8, §6.4; invariant 7): the clinical source selects ids and
+// instants only. It names no encrypted column, storage key or author column, never checks or
+// reads consent, never records a clinical view, never decrypts and never imports platform crypto.
+// Spelled in parts so this file never matches the repository's own greps.
+const CLINICAL_SOURCE = `${TIMELINE}clinical.source.ts`;
+const CLINICAL_FORBIDDEN: readonly (readonly [string, RegExp])[] = [
+  ['encrypted column', new RegExp(['_e', 'nc'].join(''))],
+  ['storage key', new RegExp(['storage', '_key'].join(''))],
+  ['author column', new RegExp(['author', '_user_id'].join(''))],
+  ['uploader column', new RegExp(['uploaded', '_by'].join(''))],
+  ['updater column', new RegExp(['updated', '_by'].join(''))],
+  ['clinical view audit', new RegExp(['clinical', '_viewed'].join(''))],
+  ['consent', new RegExp(['con', 'sents'].join(''))],
+  ['decrypt', new RegExp(['de', 'crypt'].join(''), 'i')],
+];
+
+/** The violations of the clinical source's text. */
+export function clinicalViolations(text: string): string[] {
+  const found: string[] = [];
+  for (const [rule, pattern] of CLINICAL_FORBIDDEN) if (pattern.test(text)) found.push(rule);
+  for (const [, spec] of text.matchAll(IMPORT))
+    if (spec!.includes('platform/crypto')) found.push('crypto import');
+  return found;
+}
+
+describe('customer timeline clinical source (S3-13d)', () => {
+  it('reads ids and instants of the three clinical tables only', () => {
+    const timeline = files(CUSTOMER).filter((f) => f.startsWith(TIMELINE));
+    expect(timeline).toContain(CLINICAL_SOURCE);
+    const text = read(CLINICAL_SOURCE);
+    // Not vacuous: the file reads the three tables, applies the clinical scope, is registered.
+    for (const table of [
+      'customer_clinical_notes',
+      'customer_clinical_photos',
+      'customer_clinical_profiles',
+    ])
+      expect(text).toContain(table);
+    expect(text).toContain("'customer.clinical.view'");
+    expect(text).toContain('scopePredicate(CUSTOMER_RESOURCE');
+    expect(read(REGISTRY)).toContain('./clinical.source.js');
+    expect(violations(CLINICAL_SOURCE, text)).toEqual([]);
+    expect(clinicalViolations(text)).toEqual([]);
+  });
+
+  it('fires on violating samples', () => {
+    const cases: [string, string][] = [
+      ['sql`SELECT body_e' + 'nc FROM customer_clinical_notes`', 'encrypted column'],
+      ['sql`SELECT allergies_e' + 'nc FROM x`', 'encrypted column'],
+      ['sql`SELECT storage' + '_key FROM customer_clinical_photos`', 'storage key'],
+      ['sql`SELECT author' + '_user_id FROM customer_clinical_notes`', 'author column'],
+      ['sql`SELECT uploaded' + '_by FROM customer_clinical_photos`', 'uploader column'],
+      ['sql`SELECT updated' + '_by FROM customer_clinical_profiles`', 'updater column'],
+      ["const a = 'customer.clinical" + "_viewed';", 'clinical view audit'],
+      ['sql`SELECT 1 FROM con' + 'sents`', 'consent'],
+      ['await crypto.de' + 'crypt(x)', 'decrypt'],
+      ["import { C } from '../../../platform/crypto/crypto.service.js';", 'crypto import'],
+    ];
+    for (const [text, rule] of cases)
+      expect([text, clinicalViolations(text)]).toEqual([text, [rule]]);
+    expect(
+      clinicalViolations('sql`SELECT id::text, updated_at FROM customer_clinical_profiles`'),
+    ).toEqual([]);
+  });
+});

@@ -3,11 +3,22 @@
 // orders (at desc, kind desc, id desc) by bytes (COLLATE "C"); olderThan renders the three
 // operators; paging three fake sources whose filters mirror olderThan in JS never skips or repeats
 // an entry, even when many entries share one instant (same kind and across kinds).
-import type { EffectivePermissions, TimelineItem, TimelineKind } from '@spamkt/shared';
+// S3-13d (brainstorm §3.3, §3.10): the registry is complete: one source per TIMELINE_KINDS entry,
+// none repeated, one OpenAPI class per source; a kind without a source fails (a pure sample).
+import {
+  type EffectivePermissions,
+  TIMELINE_KINDS,
+  type TimelineItem,
+  type TimelineKind,
+} from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { v7 as uuidv7 } from 'uuid';
 import { describe, expect, it } from 'vitest';
+import {
+  TIMELINE_ITEM_DTOS,
+  TIMELINE_SOURCES,
+} from '../../src/modules/customer/timeline/sources.js';
 import {
   decodeTimelineCursor,
   encodeTimelineCursor,
@@ -219,5 +230,42 @@ describe('selectSources', () => {
   it('selects only the requested kinds', () => {
     expect(selectSources([note, hidden, merge], effective, ['customer_note'])).toEqual([note]);
     expect(selectSources([note, hidden, merge], effective, ['internal_note'])).toEqual([]);
+  });
+});
+
+/** What keeps the registry from covering `kinds` exactly once (empty when complete). */
+export function registryGaps(
+  kinds: readonly string[],
+  sourceKinds: readonly string[],
+  dtoCount: number,
+): string[] {
+  const gaps: string[] = [];
+  for (const kind of kinds) if (!sourceKinds.includes(kind)) gaps.push(`no source: ${kind}`);
+  for (const kind of sourceKinds) if (!kinds.includes(kind)) gaps.push(`unknown kind: ${kind}`);
+  if (new Set(sourceKinds).size !== sourceKinds.length) gaps.push('repeated source kind');
+  if (dtoCount !== sourceKinds.length) gaps.push('dto count');
+  return gaps;
+}
+
+describe('timeline source registry (S3-13d)', () => {
+  const kinds = TIMELINE_SOURCES.map((s) => s.kind);
+
+  it('has exactly one source per TIMELINE_KINDS entry and one DTO per source', () => {
+    expect([...kinds].sort()).toEqual([...TIMELINE_KINDS]);
+    expect(new Set(kinds).size).toBe(kinds.length);
+    expect(TIMELINE_ITEM_DTOS.length).toBe(TIMELINE_SOURCES.length);
+    expect(new Set(TIMELINE_ITEM_DTOS).size).toBe(TIMELINE_ITEM_DTOS.length);
+    expect(registryGaps(TIMELINE_KINDS, kinds, TIMELINE_ITEM_DTOS.length)).toEqual([]);
+  });
+
+  it('fails on a kind without a source, a repeated or unknown source, a missing DTO', () => {
+    const fake = ['a', 'b'];
+    expect(registryGaps(fake, ['a', 'b'], 2)).toEqual([]);
+    expect(registryGaps([...fake, 'appointment'], ['a', 'b'], 2)).toEqual([
+      'no source: appointment',
+    ]);
+    expect(registryGaps(fake, ['a', 'b', 'b'], 3)).toEqual(['repeated source kind']);
+    expect(registryGaps(fake, ['a', 'b', 'c'], 3)).toEqual(['unknown kind: c']);
+    expect(registryGaps(fake, ['a', 'b'], 1)).toEqual(['dto count']);
   });
 });
