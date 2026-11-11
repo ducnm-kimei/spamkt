@@ -475,6 +475,37 @@ describe('POST /conversations/:id/done', () => {
   });
 });
 
+// S3-16b (US-INB-14/15; brainstorm §3.2): "done" ends the wait without a response event; the
+// "already notified" mark is left as it was.
+describe('POST /conversations/:id/done: SLA waiting mark', () => {
+  it('clears awaiting_reply_since, keeps sla_notified_since, records no response', async () => {
+    const sla = (conversationId: string) =>
+      withTenant(ta, async (tx) => {
+        const { rows } = await tx.execute<Record<string, unknown>>(sql`SELECT
+            awaiting_reply_since::text AS "awaiting", sla_notified_since::text AS "notified",
+            (SELECT count(*)::int FROM conversation_response_events e
+              WHERE e.conversation_id = c.id) AS "responses"
+          FROM conversations c WHERE c.id = ${conversationId}`);
+        return rows[0]!;
+      });
+    const where = await withTenant(ta, (tx) =>
+      tx.execute<{ branchId: string; accountId: string }>(sql`SELECT branch_id::text AS "branchId",
+          channel_account_id::text AS "accountId" FROM conversations WHERE id = ${c.c1}`),
+    );
+    const { branchId, accountId } = where.rows[0]!;
+    const waiting = (await conversation(ta, branchId, accountId)).id;
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`UPDATE conversations SET awaiting_reply_since = now() - interval '20 minutes',
+          sla_notified_since = now() - interval '20 minutes' WHERE id = ${waiting}`),
+    );
+    const before = await sla(waiting);
+    expect(before.awaiting).not.toBeNull();
+    const reply = await call('POST', `/conversations/${waiting}/done`, actors.owner!, {});
+    expect(reply.status).toBe(200);
+    expect(await sla(waiting)).toEqual({ awaiting: null, notified: before.notified, responses: 0 });
+  });
+});
+
 describe('POST /conversations/:id/done: chat.send read in the transaction', () => {
   // What a guard check before the revocation (or a stale cache entry) would have granted.
   const staleAll = {

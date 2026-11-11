@@ -40,6 +40,9 @@ export const JOB_CATALOGUE = {
   'push.notify': { queue: 'push', data: { 1: jobData({ notificationId: uuid }) } },
   'campaign.dispatch': { queue: 'campaign', data: { 1: jobData({ campaignId: uuid }) } },
   'reminder.appointment': { queue: 'reminder', data: { 1: jobData({ appointmentId: uuid }) } },
+  // S3-16b (US-INB-14; brainstorm §3.3; invariants 1, 7): conversation id only. Its worker comes
+  // in S3-16c; until then the job waits in the `reminder` queue.
+  'sla.check': { queue: 'reminder', data: { 1: jobData({ conversationId: uuid }) } },
   // Expired session / token cleanup of the envelope's tenant (S1-06): no data, the tenant is all.
   'auth.token_cleanup': { queue: 'maintenance', data: { 1: jobData({}) } },
   'message.send': {

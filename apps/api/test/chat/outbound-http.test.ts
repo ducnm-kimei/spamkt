@@ -318,6 +318,59 @@ describe('POST /messages/:id/retry', () => {
   });
 });
 
+// S3-16b (US-INB-14/15; brainstorm §3.2; invariants 1, 4): a staff reply ends the wait in the
+// send transaction; a replay of the same request records nothing more.
+describe('SLA response events', () => {
+  const iso = (column: string) =>
+    sql.raw(`to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`);
+  const slaOf = (conversationId: string) =>
+    withTenant(ta, async (tx) => {
+      const mark = await tx.execute<{ awaiting: string | null }>(sql`SELECT
+          ${iso('awaiting_reply_since')} AS "awaiting" FROM conversations WHERE id = ${conversationId}`);
+      const events = await tx.execute<Record<string, unknown>>(sql`SELECT origin,
+          responder_user_id::text AS "responder", ${iso('inbound_at')} AS "inboundAt",
+          ${iso('responded_at')} AS "respondedAt", response_seconds AS "seconds"
+        FROM conversation_response_events WHERE conversation_id = ${conversationId}`);
+      return { awaiting: mark.rows[0]!.awaiting, events: events.rows };
+    });
+
+  it('a reply to a waiting conversation clears the mark and records one staff response', async () => {
+    const q = await branch(ta, 'Send SLA');
+    const conv = (await conversation(ta, q, await account(ta, q, actors.owner!.userId))).id;
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`UPDATE conversations
+        SET awaiting_reply_since = now() - interval '10 minutes' WHERE id = ${conv}`),
+    );
+    const waiting = (await slaOf(conv)).awaiting!;
+    const sent = body();
+    const ok = await call(`/conversations/${conv}/messages`, actors.owner!, sent);
+    expect(ok.status).toBe(202);
+    const reply = inboxMessageSchema.parse(json(ok.text));
+    const after = await slaOf(conv);
+    expect(after.awaiting).toBeNull();
+    expect(after.events).toEqual([
+      {
+        origin: 'staff',
+        responder: actors.owner!.userId,
+        inboundAt: waiting,
+        respondedAt: expect.any(String),
+        seconds: expect.any(Number),
+      },
+    ]);
+    const [event] = after.events as { respondedAt: string; seconds: number }[];
+    expect(Date.parse(event!.respondedAt)).toBe(Date.parse(reply.sentAt));
+    // Waiting since 10 minutes before the request: whole seconds, floored.
+    expect(event!.seconds).toBeGreaterThanOrEqual(600);
+    expect(event!.seconds).toBeLessThan(660);
+    // The same request again (replay): the same message, no second response.
+    expect((await call(`/conversations/${conv}/messages`, actors.owner!, sent)).status).toBe(202);
+    expect(await slaOf(conv)).toEqual(after);
+    // Another reply while nothing waits: no response either.
+    expect((await call(`/conversations/${conv}/messages`, actors.owner!, body())).status).toBe(202);
+    expect(await slaOf(conv)).toEqual(after);
+  });
+});
+
 describe('leaks', () => {
   it('the API log holds neither the message text nor the thread id; no audit row has it', async () => {
     expect((await call(`/conversations/${c.c1}/messages`, actors.owner!, body())).status).toBe(202);

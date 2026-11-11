@@ -26,6 +26,7 @@ import {
 import { createMessageHandler } from '../../../src/modules/chat/inbound/message-ingest.js';
 import { applySentResult } from '../../../src/modules/chat/inbound/echo-merge.js';
 import { recallHandler } from '../../../src/modules/chat/inbound/recall.js';
+import { applySlaMessage } from '../../../src/modules/chat/sla/sla.repository.js';
 import type { LockedAccount } from '../../../src/modules/channel/inbound/ingest.js';
 import type { Tx } from '../../../src/platform/db/index.js';
 import { createTestTenant } from '../../support/tenant-fixture.js';
@@ -340,6 +341,49 @@ describe('echo merge', () => {
       expect(row.zalo_msg_id).toBe(echo.externalEventId);
       expect(Date.parse(row.provider_ts)).toBe(Date.parse(result.sentAt));
       expect(logs.slice(start).join('')).not.toContain('PROVIDER_ID_CONFLICT');
+    },
+  );
+  // S3-16b (US-INB-15; brainstorm §3.2; invariant 4): the echo of a staff reply is no second reply.
+  it.each(['before_result', 'after_result'] as const)(
+    'the %s echo of a staff reply records no second response event',
+    async (order) => {
+      const f = await fixture('', order);
+      const q = await queued(f);
+      // What queueOutboundMessage does after its insert (queued() writes the row directly).
+      await withTenant(f.tenantId, async (tx) => {
+        const { rows } = await tx.execute<{ id: string }>(sql`SELECT conversation_id::text AS "id"
+          FROM messages WHERE id = ${q.id}`);
+        const conversationId = rows[0]!.id;
+        await tx.execute(sql`SELECT 1 FROM conversations WHERE id = ${conversationId} FOR UPDATE`);
+        await applySlaMessage(tx, {
+          conversationId,
+          messageId: q.id,
+          sentAt: f.at,
+          origin: 'staff',
+          delivery: 'live',
+          responderUserId: f.createdBy,
+        });
+      });
+      const result = await f.fake.send(q.command);
+      if (order === 'before_result') await drained(f, q.outcomes, 4);
+      await apply(f, result);
+      await f.fake.flushEchoes();
+      await drained(f, q.outcomes, 4);
+      const state = await withTenant(f.tenantId, async (tx) => ({
+        responses: (
+          await tx.execute(sql`SELECT origin, responder_user_id::text AS "responder"
+            FROM conversation_response_events WHERE conversation_id IN
+              (SELECT id FROM conversations WHERE channel_account_id = ${f.channelAccountId})`)
+        ).rows,
+        marks: (
+          await tx.execute(sql`SELECT awaiting_reply_since AS "awaiting" FROM conversations
+            WHERE channel_account_id = ${f.channelAccountId}`)
+        ).rows,
+      }));
+      expect(state).toEqual({
+        responses: [{ origin: 'staff', responder: f.createdBy }],
+        marks: [{ awaiting: null }],
+      });
     },
   );
   it('keeps provider_ts null when a matched echo has no provider timestamp', async () => {
