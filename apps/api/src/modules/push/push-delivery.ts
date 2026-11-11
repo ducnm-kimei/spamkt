@@ -1,0 +1,226 @@
+// S3-15d1 (US-PUSH-03…07; brainstorm §3.6, §3.2, §3.5; invariants 1, 2, 7, 10): the push.deliver
+// runner (a JobRunner: short inTenant transactions, the send outside any). Order: kill switch →
+// message (age gate in SQL) → recipients = liveRecipients + conversationVisible at send time (the
+// API's own scope, no logic here) → personal settings, quiet hours, presence, age again → one Lua
+// claim per user (cooldown + cap) → send to `ok` users only. A Redis error of the claim throws (no
+// one sent yet: BullMQ retries, the age gate stops stale ones); nothing throws after the claim, so a
+// retry never sends twice. Endpoint and keys are decrypted here only, wiped after the send, never
+// reported; the payload comes from push-payload.ts (no message text is ever read).
+import { inQuietHours } from '@spamkt/shared';
+import type { Redis } from 'ioredis';
+import type { ApiConfig, ApiPushConfig } from '../../platform/config/config.module.js';
+import type { CryptoService } from '../../platform/crypto/crypto.service.js';
+import type { Sensitive } from '../../platform/crypto/sensitive.js';
+import type { JobHandlers, JobRunner } from '../../platform/queue/index.js';
+import { openConversations } from '../realtime/presence.js';
+import { conversationVisible, liveRecipients, type RecipientDeps } from '../realtime/recipients.js';
+import * as repo from './push-delivery.repository.js';
+import { claimPush, type PushMetric, pushGroupOf, recordPushMetric } from './push-limits.js';
+import { buildNotificationPayload, type NotificationPushKind } from './push-payload.js';
+import { recordTestResult } from './push-subscriptions.repository.js';
+import {
+  PUSH_SEND_TIMEOUT_MS,
+  PUSH_TTL_S,
+  type PushTransport,
+  webPushTransport,
+} from './push-transport.js';
+
+/** A customer message older than this is never pushed (checked in SQL and before the claim). */
+export const PUSH_MAX_AGE_S = 120;
+export const PUSH_SEND_CONCURRENCY = 8;
+
+/** RecipientDeps: the permissions service and the app log sink liveRecipients takes. */
+export interface PushDeliveryDeps extends RecipientDeps {
+  readonly config: Pick<ApiConfig, 'push' | 'pushDelivery'>;
+  readonly crypto: Pick<CryptoService, 'decrypt'>;
+  readonly redis: Redis;
+  /** Injection points (tests); default webPushTransport and the wall clock. */
+  readonly transport?: PushTransport;
+  readonly now?: () => Date;
+}
+
+export type PushJob = Parameters<JobRunner['run']>[1];
+
+/** One push of one conversation to its recipients (push.notify of S3-15e1 reuses it). */
+export interface PushTarget {
+  readonly kind: NotificationPushKind;
+  readonly conversationId: string;
+  readonly ref?: string;
+  readonly sentAtMs: number;
+  readonly name: string | null;
+  readonly privacy: boolean;
+  /** userId → its live session ids (liveRecipients' answer). */
+  readonly recipients: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+type Outcome = 'sent' | 'gone' | 'failed';
+interface Opened {
+  readonly row: repo.DeliverySubscription;
+  readonly endpoint: Sensitive<Buffer>;
+  readonly p256dh: Sensitive<Buffer>;
+  readonly auth: Sensitive<Buffer>;
+}
+
+export function createPushDeliveryHandlers(deps: PushDeliveryDeps): JobHandlers {
+  const runner: JobRunner = {
+    async run(data, job) {
+      const { push, pushDelivery } = deps.config;
+      if (!pushDelivery.enabled || pushDelivery.userCap === 0 || push === undefined) return;
+      const messageId = String(data.messageId);
+      const found = await job.inTenant(async (tx) => {
+        const row = await repo.findDeliverableMessage(tx, messageId, PUSH_MAX_AGE_S);
+        if (row === undefined) return undefined;
+        const privacy = await repo.tenantPushPrivacy(tx);
+        return { row, privacy, candidates: await repo.subscriptionCandidates(tx) };
+      });
+      if (found === undefined || found.candidates.size === 0) return;
+      const { row, privacy, candidates } = found;
+      const { recipients } = await liveRecipients(deps, job.tenantId, candidates, async () => [
+        { visible: conversationVisible(row.conversationId) },
+      ]);
+      await deliverToRecipients(deps, job, {
+        kind: row.queue ? 'queue' : 'message',
+        conversationId: row.conversationId,
+        sentAtMs: row.sentAtMs,
+        name: row.name,
+        privacy,
+        recipients: recipients[0] ?? new Map(),
+      });
+    },
+  };
+  return { 'push.deliver': { 1: runner } };
+}
+
+/** Counters are best effort: a metric failure never changes a delivery. */
+async function count(deps: PushDeliveryDeps, tenantId: string, field: PushMetric, by = 1) {
+  if (by < 1) return;
+  try {
+    await recordPushMetric(deps.redis, tenantId, field, (deps.now ?? (() => new Date()))(), by);
+  } catch {
+    /* swallowed on purpose */
+  }
+}
+
+export async function deliverToRecipients(
+  deps: PushDeliveryDeps,
+  job: PushJob,
+  target: PushTarget,
+): Promise<void> {
+  const push = deps.config.push;
+  const now = deps.now ?? (() => new Date());
+  if (push === undefined || target.recipients.size === 0) return;
+  const users = [...target.recipients.keys()];
+  const settings = await job.inTenant((tx) => repo.notificationSettingsOf(tx, users));
+  const at = now();
+  const wanted = users.filter((userId) => {
+    const s = settings.get(userId);
+    return (
+      s !== undefined &&
+      s.pushEnabled &&
+      !s.kindsDisabled.includes(target.kind) &&
+      !inQuietHours(s, at)
+    );
+  });
+  if (wanted.length === 0) return;
+  const open = await openConversations(deps.redis, job.tenantId, wanted, at.getTime());
+  const away = wanted.filter((userId) => !open.get(userId)?.has(target.conversationId));
+  if (away.length === 0 || now().getTime() - target.sentAtMs > PUSH_MAX_AGE_S * 1000) return;
+  const claimed = new Map<string, ReadonlySet<string>>();
+  for (const userId of away) {
+    const group = pushGroupOf(target.kind);
+    const claim = await claimPush(
+      deps.redis,
+      { tenantId: job.tenantId, userId, conversationId: target.conversationId, group },
+      deps.config.pushDelivery,
+    ); // a Redis error throws here: fail closed, the job retries
+    if (claim === 'ok') claimed.set(userId, target.recipients.get(userId)!);
+    else {
+      const skipped = claim === 'cooldown' ? 'skipped_cooldown' : 'skipped_cap';
+      await count(deps, job.tenantId, skipped);
+    }
+  }
+  if (claimed.size === 0) return;
+  try {
+    await sendClaimed(deps, push, job, target, claimed);
+  } catch {
+    await count(deps, job.tenantId, 'failed'); // never rethrown: a retry would send twice
+  }
+}
+
+async function sendClaimed(
+  deps: PushDeliveryDeps,
+  push: ApiPushConfig,
+  job: PushJob,
+  target: PushTarget,
+  claimed: ReadonlyMap<string, ReadonlySet<string>>,
+): Promise<void> {
+  const outcomes = new Map<string, Outcome>();
+  const devices = await job.inTenant(async (tx) => {
+    const opened: Opened[] = [];
+    for (const row of await repo.liveSubscriptionsOf(tx, claimed)) {
+      const open = (column: string, value: Buffer) =>
+        deps.crypto.decrypt(tx, job.tenantId, `push_subscriptions.${column}:${row.id}`, value);
+      try {
+        const endpoint = await open('endpoint_enc', row.endpointEnc);
+        const p256dh = await open('p256dh_enc', row.p256dhEnc);
+        opened.push({ row, endpoint, p256dh, auth: await open('auth_enc', row.authEnc) });
+      } catch {
+        outcomes.set(row.id, 'failed'); // that device only; the error never leaves this function
+      }
+    }
+    return opened;
+  });
+  const payload = buildNotificationPayload({
+    kind: target.kind,
+    conversationId: target.conversationId,
+    ...(target.ref === undefined ? {} : { ref: target.ref }),
+    privacy: target.privacy,
+    customerName: target.name,
+  });
+  const options = {
+    TTL: PUSH_TTL_S,
+    urgency: 'high',
+    topic: target.conversationId.replaceAll('-', ''),
+    timeout: PUSH_SEND_TIMEOUT_MS,
+    vapidDetails: {
+      subject: push.subject,
+      publicKey: push.publicKey,
+      privateKey: push.privateKey(),
+    },
+  } satisfies Parameters<PushTransport>[2];
+  const transport = deps.transport ?? webPushTransport;
+  let next = 0;
+  const lane = async (): Promise<void> => {
+    while (next < devices.length) {
+      const device = devices[next++]!;
+      const plain = [device.endpoint.reveal(), device.p256dh.reveal(), device.auth.reveal()];
+      try {
+        const [endpoint, p256dh, auth] = plain.map((value) => value.toString('utf8'));
+        await transport({ endpoint: endpoint!, keys: { p256dh: p256dh!, auth: auth! } }, payload, {
+          ...options,
+        });
+        outcomes.set(device.row.id, 'sent');
+      } catch (error) {
+        const status = (error as { statusCode?: unknown } | null)?.statusCode; // never reported
+        outcomes.set(device.row.id, status === 404 || status === 410 ? 'gone' : 'failed');
+      } finally {
+        for (const value of plain) value.fill(0);
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(PUSH_SEND_CONCURRENCY, devices.length) }, () => lane()),
+  );
+  const updatedAt = new Map<string, string>(devices.map((d) => [d.row.id, d.row.updatedAt]));
+  await job.inTenant(async (tx) => {
+    for (const [id, outcome] of outcomes) {
+      // recordTestResult is the S3-14 bookkeeping: last_success_at / failure_count + 1.
+      if (outcome === 'sent') await recordTestResult(tx, id, 'success');
+      else if (outcome === 'failed') await recordTestResult(tx, id, 'failure');
+      else await repo.deleteIfUnchanged(tx, id, updatedAt.get(id)!);
+    }
+  });
+  const total = (o: Outcome) => [...outcomes.values()].filter((v) => v === o).length;
+  await count(deps, job.tenantId, 'sent', total('sent'));
+  await count(deps, job.tenantId, 'failed', total('failed'));
+}
