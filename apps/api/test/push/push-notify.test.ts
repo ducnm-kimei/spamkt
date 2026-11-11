@@ -162,6 +162,41 @@ describe('push.notify', () => {
       body: 'Bạn có thông báo mới',
     });
   });
+  // S3-15e1 (US-PUSH-03; brainstorm §3.8; invariant 2): visibility alone is insufficient
+  // for assigned; suppress notifications whose business state changed before the job ran.
+  it('does not push assigned after removal even when the manager still has branch visibility', async () => {
+    const w = await world();
+    const n = await notification(w, 'assigned');
+    await withTenant(w.t.tenantId, async (tx) => {
+      const removed = await tx.execute(sql`DELETE FROM customer_assignees
+        WHERE customer_id = ${w.c.customerId} AND user_id = ${w.b.userId} RETURNING user_id`);
+      expect(removed.rows).toHaveLength(1);
+    });
+    await run(w.t.tenantId, n.id);
+    expect(calls).toEqual([]);
+  });
+  it('does not push a mention in a group thread', async () => {
+    const w = await world();
+    const conversationId = uuidv7();
+    await withTenant(w.t.tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+          thread_type, thread_id, status, status_at, last_message_at)
+        VALUES (${conversationId}, ${w.t.tenantId}, ${w.t.q1}, ${w.t.accountQ1},
+          'group', ${`group-${uuidv7()}`}, 'new', now(), now())`),
+    );
+    const n = await notification({ ...w, c: { ...w.c, conversationId } });
+    await run(w.t.tenantId, n.id);
+    expect(calls).toEqual([]);
+  });
+  it('does not push a notification read before the job runs', async () => {
+    const w = await world();
+    const n = await notification(w);
+    await withTenant(w.t.tenantId, (tx) =>
+      tx.execute(sql`UPDATE notifications SET read_at = now() WHERE id = ${n.id}`),
+    );
+    await run(w.t.tenantId, n.id);
+    expect(calls).toEqual([]);
+  });
   it.each(['role removed', 'disabled'])('does not send after the user is %s', async (change) => {
     const w = await world();
     const n = await notification(w);
