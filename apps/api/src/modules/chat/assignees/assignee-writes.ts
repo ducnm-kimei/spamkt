@@ -17,6 +17,7 @@
 // a removal and a repeat (200) notify nobody. Not in the realtime consumer: every api instance
 // gets every event and would write it again.
 import {
+  ASSIGNEE_CANDIDATES_MAX,
   type Assignee,
   CHAT_ASSIGN_ERROR_CODES,
   CUSTOMER_ERROR_CODES,
@@ -217,9 +218,14 @@ export interface AssignTarget {
 /**
  * The conversation `id` within `assign` (chat.assign: only `all`/`branch` can match, the resource
  * has no assigned/own part), 1-1, with no other 1-1 thread of the customer outside that scope (Q-36
- * default); otherwise the scoped 404. Then the customer lock, before any assignee read.
+ * default); otherwise the scoped 404. No lock (S3-17b: also the scope of canAssign and of the
+ * candidates, brainstorm §3.2).
  */
-export async function assignTarget(tx: Tx, assign: ScopeAccess, id: string): Promise<AssignTarget> {
+export async function findAssignTarget(
+  tx: Tx,
+  assign: ScopeAccess,
+  id: string,
+): Promise<AssignTarget> {
   if (!uuid.safeParse(id).success) throw scopedNotFound();
   const otherInScope = scopePredicate({ branchId: sql`o.branch_id` }, assign);
   const rows = await tx
@@ -242,10 +248,51 @@ export async function assignTarget(tx: Tx, assign: ScopeAccess, id: string): Pro
     .limit(1);
   const { customerId, ...found } = foundInScope(rows);
   if (customerId === null) throw scopedNotFound();
-  if (!(await lockCustomer(tx, customerId))) {
+  return { ...found, customerId };
+}
+
+/** findAssignTarget, then the customer lock, before any assignee read (409 once merged). */
+export async function assignTarget(tx: Tx, assign: ScopeAccess, id: string): Promise<AssignTarget> {
+  const target = await findAssignTarget(tx, assign, id);
+  if (!(await lockCustomer(tx, target.customerId))) {
     throw new AppException(409, CUSTOMER_ERROR_CODES.CUSTOMER_MERGED);
   }
-  return { ...found, customerId };
+  return target;
+}
+
+// S3-17b; US-INB-10; brainstorm §3.2; CLAUDE.md invariants 1, 2, 3, 7. A suggestion list for the
+// manager's picker: active staff with a role at the branch or chain-wide (as insertEligible), not
+// yet an assignee of the customer, matching `q` literally, whose OWN effective permissions hold
+// chat.view; by name, at most ASSIGNEE_CANDIDATES_MAX of the first 50. Whether a candidate would
+// see the conversation once assigned is checked only by the POST (insertEligible, 422): no lock,
+// no trial insert here. Ids and full names only.
+const CANDIDATE_WINDOW = 50;
+const likeEscaped = (q: string) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+export async function listAssigneeCandidates(
+  tx: Tx,
+  target: AssignTarget,
+  q: string | undefined,
+): Promise<{ userId: string; name: string }[]> {
+  type Staff = { userId: string; name: string };
+  const name = q ? sql`u.full_name ILIKE '%' || ${likeEscaped(q)} || '%'` : sql`true`;
+  const { rows } = await tx.execute<Staff>(sql`SELECT u.id::text AS "userId",
+      u.full_name AS "name" FROM users u
+    WHERE u.status = 'active' AND ${name} AND EXISTS (SELECT 1 FROM user_branch_roles r
+      WHERE r.tenant_id = u.tenant_id AND r.user_id = u.id
+        AND (r.branch_id = ${target.branchId} OR r.branch_id IS NULL))
+      AND NOT EXISTS (SELECT 1 FROM customer_assignees a
+        WHERE a.customer_id = ${target.customerId} AND a.user_id = u.id)
+    ORDER BY u.full_name, u.id LIMIT ${CANDIDATE_WINDOW}`);
+  const found: Staff[] = [];
+  for (const row of rows) {
+    if (found.length === ASSIGNEE_CANDIDATES_MAX) break;
+    const loaded = await loadEffectivePermissions(tx, row.userId);
+    if (loaded !== undefined && scopeOf(loaded.effective, 'chat.view') !== undefined) {
+      found.push(row);
+    }
+  }
+  return found;
 }
 
 const { ASSIGNEE_EXISTS, ASSIGNEE_NOT_ELIGIBLE } = CHAT_ASSIGN_ERROR_CODES;

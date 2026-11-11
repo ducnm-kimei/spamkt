@@ -347,6 +347,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/conversations/{id}/assignees/candidates': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Suggested assignees.
+     * @description Up to 20 active staff with a role at the conversation's branch or chain-wide, chat.view and not yet an assignee, by name. A suggestion: POST still checks (ASSIGNEE_NOT_ELIGIBLE).
+     */
+    get: operations['listConversationAssigneeCandidates'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/conversations/{id}/assignees/{userId}': {
     parameters: {
       query?: never;
@@ -1665,6 +1685,15 @@ export interface components {
       /** Format: uuid */
       userId: string;
     };
+    AssigneeCandidateDto: {
+      /** @description Full name of the staff member. */
+      name: string;
+      /** Format: uuid */
+      userId: string;
+    };
+    AssigneeCandidateListDto: {
+      items: components['schemas']['AssigneeCandidateDto'][];
+    };
     AssigneeDto: {
       /** Format: date-time */
       assignedAt: string;
@@ -1681,6 +1710,8 @@ export interface components {
       userId: string;
     };
     AssigneeListDto: {
+      /** @description Display flag: chat.assign over the write scope of this conversation. The write routes check again. */
+      canAssign: boolean;
       items: components['schemas']['AssigneeDto'][];
     };
     AssigneeTimelineItemDto: {
@@ -5417,6 +5448,78 @@ export interface operations {
       };
       /** @description Not active, no role at the conversation's branch, or would not see the conversation (ASSIGNEE_NOT_ELIGIBLE). */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listConversationAssigneeCandidates: {
+    parameters: {
+      query?: {
+        q?: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AssigneeCandidateListDto'];
+        };
+      };
+      /** @description Invalid query (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing chat.assign (PERMISSION_DENIED). The user lacks the functional permission chat.assign at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing, out of scope or another tenant's (NOT_FOUND, same body). Also a group conversation, or chat.assign not covering the branch of every 1-1 conversation of the customer. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };

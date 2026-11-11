@@ -109,6 +109,8 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // S3-06b: the fresh conversation sits in a fresh branch, so only chain-wide (`all`) holders of
   // chat.assign reach it; the assignee is the caller itself (chain-wide: eligible everywhere).
   'GET /conversations/:id/assignees': { kind: 'conversation' },
+  // S3-17b: assignee suggestions, the scope of the write routes (chat.assign over the branch).
+  'GET /conversations/:id/assignees/candidates': { kind: 'conversation' },
   'POST /conversations/:id/assignees': {
     kind: 'conversation',
     body: ({ actor }) => ({ userId: actor.userId, kind: 'sale' }),

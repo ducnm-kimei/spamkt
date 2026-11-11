@@ -15,8 +15,30 @@ export const assigneeSchema = z.strictObject({
   assignedAt: z.iso.datetime(),
 });
 export type Assignee = z.infer<typeof assigneeSchema>;
-export const assigneeListSchema = z.strictObject({ items: z.array(assigneeSchema) });
+/** S3-17b (brainstorm §3.2): `canAssign` is a display flag (chat.assign over the write scope);
+ * the write routes check again. */
+export const assigneeListSchema = z.strictObject({
+  items: z.array(assigneeSchema),
+  canAssign: z.boolean(),
+});
 export type AssigneeList = z.infer<typeof assigneeListSchema>;
+
+// S3-17b; US-INB-10; brainstorm §3.2; CLAUDE.md invariants 2, 3, 7: assignee suggestions, id and
+// full name only. A suggestion grants nothing: POST …/assignees stays the final check (422).
+export const ASSIGNEE_CANDIDATES_MAX = 20;
+const codePoints = (max: number) =>
+  z.string().refine((s) => [...s].length <= max, `0..${max} chars`);
+export const assigneeCandidatesQuerySchema = z.strictObject({ q: codePoints(100).optional() });
+export type AssigneeCandidatesQuery = z.infer<typeof assigneeCandidatesQuerySchema>;
+export const assigneeCandidateSchema = z.strictObject({
+  userId: z.uuid(),
+  name: z.string().min(1),
+});
+export type AssigneeCandidate = z.infer<typeof assigneeCandidateSchema>;
+export const assigneeCandidateListSchema = z.strictObject({
+  items: z.array(assigneeCandidateSchema).max(ASSIGNEE_CANDIDATES_MAX),
+});
+export type AssigneeCandidateList = z.infer<typeof assigneeCandidateListSchema>;
 
 export const addAssigneeBodySchema = z.strictObject({
   userId: z.uuid(),
