@@ -114,6 +114,7 @@ export class InboxService {
       send: Scope | undefined,
       queueReach: Scope | undefined,
       recalled: Scope | undefined,
+      customerView: Scope | undefined,
     ) => Promise<T>,
   ): Promise<T> {
     return withTenant(actor.tenantId, async (tx) => {
@@ -127,7 +128,9 @@ export class InboxService {
       // routes read them again).
       const send = verified(scopeOf(loaded.effective, 'chat.send'));
       const recalled = verified(scopeOf(loaded.effective, 'chat.recalled.view'));
-      return fn(tx, access, phone, send, queueReachOf(loaded.effective), recalled);
+      // S3-17a; brainstorm §3.1: the list's tagId filter only (customer.view scope).
+      const customerView = verified(scopeOf(loaded.effective, 'customer.view'));
+      return fn(tx, access, phone, send, queueReachOf(loaded.effective), recalled, customerView);
     });
   }
 
@@ -139,20 +142,37 @@ export class InboxService {
     const parsed = conversationListQuerySchema.safeParse(rawQuery);
     if (!parsed.success) throw badRequest();
     const { cursor, limit, channelAccountId, status, queue, sla } = parsed.data;
+    const { unread, assigneeUserId, tagId } = parsed.data;
     const after = cursorOf(cursor);
     const filters = {
       ...(channelAccountId === undefined ? {} : { channelAccountId }),
       ...(status === undefined ? {} : { status }),
       ...(queue === undefined ? {} : { queue }),
       ...(sla === undefined ? {} : { sla }),
+      // S3-17a; US-INB-17; brainstorm §3.1; invariants 1, 2: inside the same scoped WHERE.
+      ...(unread === undefined ? {} : { unread: true as const }),
+      ...(assigneeUserId === undefined ? {} : { assigneeUserId }),
     };
-    const page = await this.inTenant(actor, branchFilter, async (tx, access, phone) =>
-      listConversations(tx, access, phone, {
-        filters,
-        slaMinutes: await slaMinutesOf(tx, actor.tenantId),
-        ...(after === undefined ? {} : { after }),
-        limit,
-      }),
+    const page = await this.inTenant(
+      actor,
+      branchFilter,
+      async (tx, access, phone, _send, _queueReach, _recalled, customerView) => {
+        // Tags are customer profile data: tagId needs customer.view (403 before any row is read)
+        // and is narrowed to that scope.
+        if (tagId !== undefined && customerView === undefined) {
+          throw new AppException(403, PERMISSION_DENIED);
+        }
+        const tag =
+          tagId === undefined || customerView === undefined
+            ? {}
+            : { tag: { id: tagId, customerScope: { userId: actor.userId, scope: customerView } } };
+        return listConversations(tx, access, phone, {
+          filters: { ...filters, ...tag },
+          slaMinutes: await slaMinutesOf(tx, actor.tenantId),
+          ...(after === undefined ? {} : { after }),
+          limit,
+        });
+      },
     );
     return conversationListSchema.parse({
       items: page.rows.map(itemOf),

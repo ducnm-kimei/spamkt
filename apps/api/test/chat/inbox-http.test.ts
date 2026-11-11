@@ -577,3 +577,233 @@ describe('inbox SLA at read time', () => {
     }
   }, 60_000);
 });
+
+// S3-17a; US-INB-17; brainstorm §3.1; invariants 1, 2, 7: unread / assignee / tag filters inside
+// the scoped WHERE, before the cursor; tagId also needs customer.view and is narrowed to it.
+describe('inbox filters: unread, assigneeUserId, tagId', () => {
+  it('filters within scope, four permission cases, combined and paged', async () => {
+    // The app first: the previous describe's app.close() closed the database (DatabaseLifecycle
+    // onApplicationShutdown); createApp opens it again before any fixture query.
+    const hostFb = `filters-b-${uuidv7()}.spa.localhost`;
+    let fa = '';
+    let fb = '';
+    const app = await createApp(config, createLogger('warn', { write: () => undefined }), [], {
+      tenantResolver: {
+        resolve: async (req) => ((req.headers.host ?? '').startsWith(hostFb) ? fb : fa),
+      },
+    });
+    await app.listen(0, '127.0.0.1');
+    fa = await createTestTenant(`Inbox filters A ${uuidv7()}`);
+    fb = await createTestTenant(`Inbox filters B ${uuidv7()}`);
+    const keys = ['owner', 'managerA', 'managerB', 'saleA', 'noCv', 'cvAssigned', 'noChat'];
+    const actors = Object.fromEntries(
+      await Promise.all(
+        [...keys, 'ownerB'].map(async (key) => [
+          key,
+          await signedIn(key === 'ownerB' ? fb : fa, `Filters ${uuidv7()}`),
+        ]),
+      ),
+    ) as Record<string, SignedIn>;
+    const qa = await branch(fa, 'Filters qa');
+    const qb = await branch(fa, 'Filters qb');
+    const qf = await branch(fb, 'Filters qf');
+    // Custom roles (branch null): noCv = chat.view all; cvAssigned = chat.view all +
+    // customer.view assigned; noChat = customer.view assigned only (no chat.view, no chat.queue).
+    const custom: Record<string, [string, 'all' | 'assigned'][]> = {
+      noCv: [['chat.view', 'all']],
+      cvAssigned: [
+        ['chat.view', 'all'],
+        ['customer.view', 'assigned'],
+      ],
+      noChat: [['customer.view', 'assigned']],
+    };
+    await withTenant(fa, async (tx) => {
+      const roleIds = await seedSystemRoles(tx, fa);
+      const system = [
+        ['owner', 'owner', null],
+        ['managerA', 'manager', qa],
+        ['managerB', 'manager', qb],
+        ['saleA', 'sale', qa],
+      ] as const;
+      for (const [key, role, branchId] of system) {
+        await tx.insert(userBranchRoles).values({
+          tenantId: fa,
+          userId: actors[key]!.userId,
+          roleId: roleIds[role],
+          branchId,
+        });
+      }
+      for (const [key, grants] of Object.entries(custom)) {
+        const roleId = uuidv7();
+        await tx.insert(roles).values({ id: roleId, tenantId: fa, name: `Filters ${roleId}` });
+        for (const [permissionKey, scope] of grants) {
+          await tx.insert(rolePermissions).values({ tenantId: fa, roleId, permissionKey, scope });
+        }
+        await tx.insert(userBranchRoles).values({
+          tenantId: fa,
+          userId: actors[key]!.userId,
+          roleId,
+          branchId: null,
+        });
+      }
+    });
+    await withTenant(fb, async (tx) => {
+      const roleIds = await seedSystemRoles(tx, fb);
+      await tx.insert(userBranchRoles).values({
+        tenantId: fb,
+        userId: actors.ownerB!.userId,
+        roleId: roleIds.owner,
+        branchId: null,
+      });
+    });
+    const aa = await account(fa, qa, actors.owner!.userId);
+    const ab = await account(fa, qb, actors.owner!.userId);
+    const af = await account(fb, qf, actors.ownerB!.userId);
+    // Most recent first: x, y, z, w, v. x/z: Sale A's customers (x also cvAssigned's), tag T on
+    // x, y, z; w has only a recalled inbound message; v has no message.
+    const c = {
+      x: await conversation(fa, qa, aa),
+      y: await conversation(fa, qa, aa),
+      z: await conversation(fa, qb, ab),
+      w: await conversation(fa, qa, aa),
+      v: await conversation(fa, qa, aa),
+      foreign: await conversation(fb, qf, af),
+    };
+    const [tagT, tagF] = [uuidv7(), uuidv7()];
+    const inbound = (conversationId: string) => sql`INSERT INTO messages (id, tenant_id, sent_at,
+        conversation_id, channel_account_id, direction, origin, msg_type, content_kind, text,
+        zalo_msg_id, received_at)
+      SELECT ${uuidv7()}::uuid, c.tenant_id, now() - interval '1 minute', c.id,
+        c.channel_account_id, 'inbound', 'customer', 'webchat', 'text', 'xin chao',
+        ${`z-${uuidv7()}`}, now()
+      FROM conversations c WHERE c.id = ${conversationId}::uuid`;
+    const tag = (tenantId: string, customerId: string, tagId: string, by: string) =>
+      sql`INSERT INTO customer_tags (tenant_id, customer_id, tag_id, created_by)
+        VALUES (${tenantId}, ${customerId}, ${tagId}, ${by})`;
+    await withTenant(fa, async (tx) => {
+      await tx.execute(sql`INSERT INTO customer_tag_defs (id, tenant_id, name, color)
+        VALUES (${tagT}, ${fa}, 'VIP', 'rose')`);
+      for (const key of ['x', 'y', 'z'] as const) {
+        await tx.execute(tag(fa, c[key].customerId, tagT, actors.owner!.userId));
+        await tx.execute(inbound(c[key].id));
+      }
+      await tx.execute(inbound(c.w.id));
+      await tx.execute(sql`UPDATE messages SET recalled_at = now()
+        WHERE conversation_id = ${c.w.id}`);
+      for (const [key, userId, kind] of [
+        ['x', actors.saleA!.userId, 'sale'],
+        ['z', actors.saleA!.userId, 'sale'],
+        ['v', actors.saleA!.userId, 'sale'],
+        ['x', actors.cvAssigned!.userId, 'doctor'],
+      ] as const) {
+        await tx.execute(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind)
+          VALUES (${fa}, ${c[key].customerId}, ${userId}, ${kind})`);
+      }
+      await tx.execute(sql`UPDATE conversations
+        SET awaiting_reply_since = now() - interval '20 minutes'
+        WHERE id IN (${c.x.id}, ${c.z.id}, ${c.v.id})`);
+      await tx.execute(sql`UPDATE tenants SET settings = jsonb_set(settings, '{inbox}',
+        jsonb_build_object('slaMinutes', 15))`);
+    });
+    await withTenant(fb, async (tx) => {
+      await tx.execute(sql`INSERT INTO customer_tag_defs (id, tenant_id, name, color)
+        VALUES (${tagF}, ${fb}, 'VIP', 'rose')`);
+      await tx.execute(tag(fb, c.foreign.customerId, tagF, actors.ownerB!.userId));
+      await tx.execute(inbound(c.foreign.id));
+    });
+    const port = (app.getHttpServer().address() as AddressInfo).port;
+    const call = (path: string, actor: SignedIn, method: 'GET' | 'POST' = 'GET') =>
+      send(port, method, `${actor === actors.ownerB ? hostFb : hostA}:${port}`, path, {
+        lines: [['authorization', `Bearer ${actor.token}`]],
+        ...(method === 'POST' ? { body: '{}' } : {}),
+      });
+    const page = async (path: string, actor: SignedIn) => {
+      const reply = await call(path, actor);
+      expect(reply.status, path).toBe(200);
+      return conversationListSchema.parse(json(reply.text));
+    };
+    const listIds = async (path: string, actor: SignedIn) =>
+      (await page(path, actor)).items.map((i) => i.id).sort();
+    const ids = (...k: (keyof typeof c)[]) => k.map((key) => c[key].id).sort();
+    const [owner, managerA, managerB, saleA] = [
+      actors.owner!,
+      actors.managerA!,
+      actors.managerB!,
+      actors.saleA!,
+    ];
+    try {
+      // unread: the caller's own marker; recalled inbound messages never count.
+      expect(await listIds('/conversations?unread=true', owner)).toEqual(ids('x', 'y', 'z'));
+      expect(await listIds('/conversations?unread=true', managerA)).toEqual(ids('x', 'y'));
+      expect(await listIds('/conversations?unread=true', actors.ownerB!)).toEqual(ids('foreign'));
+
+      // assigneeUserId: inside the caller's scope only; another tenant's user matches nothing.
+      const bySale = `/conversations?assigneeUserId=${saleA.userId.toUpperCase()}`;
+      expect(await listIds(bySale, owner)).toEqual(ids('x', 'z', 'v'));
+      expect(await listIds(bySale, managerA)).toEqual(ids('x', 'v'));
+      expect(await listIds(bySale, managerB)).toEqual(ids('z'));
+      expect(await listIds(bySale, actors.ownerB!)).toEqual([]);
+      const byB = `/conversations?assigneeUserId=${actors.ownerB!.userId}`;
+      expect(await listIds(byB, owner)).toEqual([]);
+
+      // tagId: needs customer.view (403 without), narrowed to the customer.view scope.
+      const byTag = `/conversations?tagId=${tagT}`;
+      expect(await listIds(byTag, owner)).toEqual(ids('x', 'y', 'z'));
+      expect(await listIds('/conversations', actors.noCv!)).toEqual(ids('x', 'y', 'z', 'w', 'v'));
+      const denied = await call(byTag, actors.noCv!);
+      expect(codeOf(denied)).toBe('403 PERMISSION_DENIED');
+      expect(denied.text).not.toContain(tagT);
+      expect(await listIds('/conversations', actors.cvAssigned!)).toEqual(
+        ids('x', 'y', 'z', 'w', 'v'),
+      );
+      expect(await listIds(byTag, actors.cvAssigned!)).toEqual(ids('x'));
+      expect(await listIds(`/conversations?tagId=${tagF}`, owner)).toEqual([]);
+      expect(await listIds(byTag, actors.ownerB!)).toEqual([]);
+
+      // Combined: the intersection, inside the queue tab and the SLA filter.
+      const combo =
+        `/conversations?unread=true&sla=overdue&tagId=${tagT}` +
+        `&assigneeUserId=${saleA.userId}&queue=exclude`;
+      expect(await listIds(combo, owner)).toEqual(ids('x', 'z'));
+      expect(await listIds(combo, managerA)).toEqual(ids('x'));
+      expect(await listIds(combo, actors.cvAssigned!)).toEqual(ids('x'));
+
+      // Cursor pages with a filter: stable, no repeat, no gap.
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      let pages = 0;
+      do {
+        const after: string = cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`;
+        const one = await page(`/conversations?tagId=${tagT}&unread=true&limit=1${after}`, owner);
+        seen.push(...one.items.map((i) => i.id));
+        cursor = one.nextCursor;
+        pages++;
+      } while (cursor !== null && pages < 10);
+      expect(seen).toEqual([c.x.id, c.y.id, c.z.id]);
+
+      // Reading x moves only the owner's marker: x leaves the owner's unread list, not others'.
+      expect((await call(`/conversations/${c.x.id}/read`, owner, 'POST')).status).toBe(200);
+      expect(await listIds('/conversations?unread=true', owner)).toEqual(ids('y', 'z'));
+      expect(await listIds('/conversations?unread=true', managerA)).toEqual(ids('x', 'y'));
+      expect(await listIds(combo, owner)).toEqual(ids('z'));
+
+      // Validation and the missing chat.view / chat.queue regression.
+      for (const query of [
+        'unread=yes',
+        'unread=false',
+        'unread=1',
+        'assigneeUserId=abc',
+        'tagId=abc',
+      ]) {
+        expect(codeOf(await call(`/conversations?${query}`, owner)), query).toBe('400 BAD_REQUEST');
+      }
+      for (const query of ['', `?tagId=${tagT}`, '?unread=true']) {
+        expect(codeOf(await call(`/conversations${query}`, actors.noChat!)), query).toBe(
+          '403 PERMISSION_DENIED',
+        );
+      }
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
+});

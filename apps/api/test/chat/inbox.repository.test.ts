@@ -395,6 +395,25 @@ describe('unread count and unassigned counter', () => {
       [u1!]: 3,
       [u2!]: 100,
     });
+    // S3-17a; US-INB-17; brainstorm §3.1: the unread filter shares unreadCount's condition
+    // (unreadMessageWhere): it keeps exactly the rows whose count is above 0, per user.
+    for (const userId of [D.user.owner, D.user.manager, D.user.sale]) {
+      const a = access(userId, all, all);
+      const counted = (await list(D, a)).rows.filter((r) => r.unreadCount > 0).map((r) => r.id);
+      expect(await idsOf(D, a, { filters: { unread: true } })).toEqual(counted.sort());
+    }
+    // Read every message: the manager's unread filter is now empty, the owner's is unchanged.
+    await withTenant(D.tenantId, (tx) =>
+      tx.execute(sql`UPDATE conversation_reads SET last_read_at = ${iso(60_000)}::timestamptz
+        WHERE conversation_id = ${u1} AND user_id = ${D.user.manager}`),
+    );
+    expect(await idsOf(D, access(D.user.manager, all, all), { filters: { unread: true } })).toEqual(
+      [u2!],
+    );
+    expect(await unread(D.user.manager, u1!)).toBe(0);
+    expect(await idsOf(D, access(D.user.owner, all, all), { filters: { unread: true } })).toEqual(
+      [u1!, u2!].sort(),
+    );
   });
 
   it('countUnassigned follows the scope and stops at 100', async () => {

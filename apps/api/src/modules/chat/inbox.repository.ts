@@ -23,6 +23,7 @@ import {
   foundInScope,
   type ScopedResource,
   scopedNotFound,
+  type ScopeAccess,
   scopePredicate,
 } from '../rbac/scope-sql.js';
 import {
@@ -45,6 +46,11 @@ export interface InboxListOptions {
     status?: ConversationStatus;
     queue?: QueueFilter;
     sla?: 'overdue';
+    // S3-17a; US-INB-17; brainstorm §3.1; invariants 1, 2: same scoped WHERE, before the cursor.
+    unread?: true;
+    assigneeUserId?: string;
+    /** customerScope: the caller's verified customer.view (the service refuses without it). */
+    tag?: { id: string; customerScope: ScopeAccess };
   };
   after?: InboxCursor;
   /** Integer 1..INBOX_PAGE_MAX_LIMIT, else RangeError. */
@@ -70,6 +76,21 @@ const overdueSql = (minutes: number | null): SQL<boolean> =>
     ? sql<boolean>`false`
     : sql<boolean>`(${conversations.awaitingReplySince} IS NOT NULL
       AND ${conversations.awaitingReplySince} <= now() - make_interval(mins => ${minutes}::int))`;
+// ERD decision 20: the caller's own unread inbound, unmerged, not recalled, after the read
+// marker. Shared by unreadCount and the S3-17a unread filter (needs the conversation_reads join).
+const unreadMessageWhere = sql`m.tenant_id = ${conversations.tenantId}
+  AND m.conversation_id = ${conversations.id}
+  AND m.merged_into_id IS NULL AND m.direction = 'inbound' AND m.recalled_at IS NULL
+  AND m.sent_at > COALESCE(${conversationReads.lastReadAt}, '-infinity'::timestamptz)`;
+// S3-17a; US-INB-17; brainstorm §3.1; invariants 1, 2: a group (customer_id null) never matches.
+const assigneeWhere = (userId: string) => sql`EXISTS (SELECT 1 FROM customer_assignees a
+  WHERE a.tenant_id = ${conversations.tenantId} AND a.customer_id = ${conversations.customerId}
+    AND a.user_id = ${userId}::uuid)`;
+// The tag AND the caller's customer.view scope on the joined customer (tags are profile data).
+const tagWhere = (tag: { id: string; customerScope: ScopeAccess }) => sql`(EXISTS (SELECT 1
+  FROM customer_tags t WHERE t.tenant_id = ${conversations.tenantId}
+    AND t.customer_id = ${conversations.customerId} AND t.tag_id = ${tag.id}::uuid)
+  AND ${scopePredicate(CUSTOMER_RESOURCE, tag.customerScope)})`;
 const rowFields = (
   access: ConversationAccess,
   phone: Scope | undefined,
@@ -89,12 +110,9 @@ const rowFields = (
   lastMessageAt: conversations.lastMessageAt,
   lastMessagePreview: conversations.lastMessagePreview,
   lastMessageDirection: conversations.lastMessageDirection,
-  // ERD decision 20: own unread inbound, unmerged, not recalled, after the read marker, capped.
+  // Capped at UNREAD_COUNT_CAP.
   unreadCount: sql<number>`(SELECT count(*)::int FROM (SELECT 1 FROM messages m
-    WHERE m.tenant_id = ${conversations.tenantId} AND m.conversation_id = ${conversations.id}
-      AND m.merged_into_id IS NULL AND m.direction = 'inbound' AND m.recalled_at IS NULL
-      AND m.sent_at > COALESCE(${conversationReads.lastReadAt}, '-infinity'::timestamptz)
-    LIMIT ${UNREAD_COUNT_CAP}) u)`.mapWith(Number),
+    WHERE ${unreadMessageWhere} LIMIT ${UNREAD_COUNT_CAP}) u)`.mapWith(Number),
   phoneFull: phoneFullSql(access, phone).mapWith(Boolean),
 });
 
@@ -140,7 +158,7 @@ export function buildConversationListQuery(
   if (!Number.isInteger(limit) || limit < 1 || limit > INBOX_PAGE_MAX_LIMIT) {
     throw new RangeError(`Inbox limit must be an integer from 1 to ${INBOX_PAGE_MAX_LIMIT}`);
   }
-  const { channelAccountId, status, queue } = filters;
+  const { channelAccountId, status, queue, assigneeUserId, tag } = filters;
   return tx
     .select({
       ...rowFields(access, phone, slaMinutes),
@@ -160,6 +178,11 @@ export function buildConversationListQuery(
           ? undefined
           : eq(conversations.channelAccountId, channelAccountId),
         status === undefined ? undefined : eq(conversations.status, status),
+        filters.unread === true
+          ? sql`EXISTS (SELECT 1 FROM messages m WHERE ${unreadMessageWhere})`
+          : undefined,
+        assigneeUserId === undefined ? undefined : assigneeWhere(assigneeUserId),
+        tag === undefined ? undefined : tagWhere(tag),
         after === undefined
           ? undefined
           : sql`(${conversations.lastMessageAt}, ${conversations.id})
