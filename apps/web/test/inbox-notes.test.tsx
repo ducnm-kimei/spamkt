@@ -326,6 +326,32 @@ describe('Internal notes in the thread', () => {
     expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
   });
 
+  it('does not keep re-reading older notes after that read failed', async () => {
+    let olderReads = 0;
+    const calls = mockApi((c: Call) => {
+      if (c.path === '/me') return json(me);
+      if (c.path === `/conversations/${ID}`) return json(detail);
+      if (c.path === `/conversations/${ID}/messages`)
+        return json({ items: [msg(6), msg(5)], nextCursor: null });
+      if (c.path === `/conversations/${ID}/notes` && c.method === 'GET') {
+        if (!c.search.includes('cursor=')) return json({ items: [noteOf()], nextCursor: 'older' });
+        olderReads += 1;
+        return json({}, 500);
+      }
+      if (c.path === `/conversations/${ID}/read`)
+        return json({ conversationId: ID, lastReadAt: at(50), unreadCount: 0 });
+      if (c.path === '/channel-accounts/status')
+        return json({ items: [], nextCursor: null, asOf: at(59) });
+      return undefined;
+    });
+    renderScreen(<ConversationView id={ID} />);
+    await (await logOf()).findByText('Khách dị ứng phấn');
+    await waitFor(() => expect(olderReads).toBeGreaterThanOrEqual(1));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(olderReads).toBeLessThanOrEqual(2);
+    expect(calls).toBeTruthy();
+  });
+
   it('scrolls to the note named by ?note= once the row exists', async () => {
     const messages = Array.from({ length: 30 }, (_, i) => msg(30 - i));
     nav.search = `note=${NOTE}`;

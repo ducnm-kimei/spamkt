@@ -85,11 +85,16 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
     [shown.pages, noteList, messages.hasNextPage],
   );
   const { needOlderNotes } = thread;
-  const { fetchNextPage: fetchOlderNotes, isFetchingNextPage: fetchingOlderNotes } = notes;
+  const {
+    fetchNextPage: fetchOlderNotes,
+    isFetchingNextPage: fetchingOlderNotes,
+    isFetchNextPageError: olderNotesFailed,
+  } = notes;
   // The note stream must reach back as far as the messages shown (its own cursor).
   useEffect(() => {
-    if (needOlderNotes && !fetchingOlderNotes) void fetchOlderNotes();
-  }, [needOlderNotes, fetchingOlderNotes, fetchOlderNotes]);
+    // A failed older page is not retried by itself (it would loop); the notice's retry does it.
+    if (needOlderNotes && !fetchingOlderNotes && !olderNotesFailed) void fetchOlderNotes();
+  }, [needOlderNotes, fetchingOlderNotes, olderNotesFailed, fetchOlderNotes]);
   const focusRaw = params.get('note');
   const focusNoteId = focusRaw && UUID.test(focusRaw) ? focusRaw.toLowerCase() : undefined;
   const sendView = useMemo<SendView>(() => {
@@ -263,10 +268,14 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
           ) : null}
         </header>
         <SendViewContext.Provider value={sendView}>
-          {notes.isError && !notes.data ? (
+          {notes.isError && (!notes.data || olderNotesFailed) ? (
             <div className="flex items-center gap-2 px-4 py-1">
               <Notice tone="warning">{t('note.loadError')}</Notice>
-              <Button variant="outline" size="sm" onClick={() => void notes.refetch()}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void (notes.data ? fetchOlderNotes() : notes.refetch())}
+              >
                 {t('retry')}
               </Button>
             </div>
