@@ -42,6 +42,7 @@ cook_heavy() {
   printf 'spamkt %s %s %s\n' "$(printf '%s' "$label" | tr -s ' \n\t' '_')" "$BASHPID" "$(date -Iseconds)" > "$dir/heavy.lock"
   # The command does not inherit the lock fd: a daemon it leaves behind must not keep the lock.
   COOK_HEAVY_HELD=1 "$@" {fd}>&-; rc=$?
+  : > "$dir/heavy.lock"  # empty while still holding the lock, as the shared spec says: no stale holder line
   exec {fd}>&-
   return "$rc"
 }

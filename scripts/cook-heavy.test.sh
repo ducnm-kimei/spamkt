@@ -26,7 +26,7 @@ echo "A ran $as..$ae, B ran $bs..$be: sequential"
 grep -q "^đang chờ bộ test nặng của spamkt task-A " "$T/B.err" || fail "no wait notice from B: $(cat "$T/B.err")"
 echo "B stderr: $(head -n1 "$T/B.err")"
 [ ! -s "$T/A.err" ] || fail "A (no wait) printed: $(cat "$T/A.err")"
-grep -q '^spamkt task-B ' "$COOK_HEAVY_DIR/heavy.lock" || fail "lock file not overwritten by B"
+[ ! -s "$COOK_HEAVY_DIR/heavy.lock" ] || fail "holder line left behind after release: $(cat "$COOK_HEAVY_DIR/heavy.lock")"
 
 # Nested heavy command (local CI step -> make test): runs at once, no self-deadlock.
 timeout 10 bash "$HEAVY" outer bash "$HEAVY" inner true || fail "nested call blocked or failed"
