@@ -27,7 +27,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (local CI, cook2 verify.sh) runs at once. Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -147,6 +147,10 @@ test-suite: test-db
 	$(TOOLS) npm test
 	$(RUN_TEST_SQL)
 	$(MAKE) --no-print-directory test-migrate-gate
+
+sprint-gate: ## Heavy level: make sprint-gate S=S3 (whole make test, build-images, E2E smoke on origin/dev)
+	@test -n "$(S)" || { echo "usage: make sprint-gate S=S3"; exit 2; }
+	bash scripts/cook2-helpers/sprint-gate.sh $(S)
 
 # Phase check (cook2 verify.sh): only the given test paths, no test-sql, no test-migrate-gate. The whole
 # suite (make test) runs once per task at the task gate. Usage: make test-paths P="apps/api/test/push/ apps/api/test/rbac/"

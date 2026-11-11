@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Task gate: the FULL local CI (make test = Vitest, test-sql, test-migrate-gate; plus gen-check, lint, migrate,
-# web-check, web-build) on the current head of origin/$COOK2_BASE, once per task after its last PR merged. The PR
+# Task gate (owner decision 12/11/2026: the heavy suite moved to the sprint gate, sprint-gate.sh): gen-check, lint, migrate
+# (catalog gate), fast Vitest (the task's changed modules + tenant isolation + RBAC suites) and test-sql (RLS, tenant
+# isolation, permissions, catalog), web-check on the current head of origin/$COOK2_BASE, once per task after its last PR merged. The PR
 # gate runs no local CI since 10/11/2026 (agent-workflow.md "Lớp 3"), so this is the only full run.
 #   scripts/cook2-helpers/task-gate.sh <task>       # e.g. S3-07
 # Green: removes the freeze, records <task dir>/task-gate.json, exit 0.
@@ -40,8 +41,8 @@ if [ ! -f "$main/.cook/ci-freeze" ] && [ -n "$last" ] && git merge-base --is-anc
     echo "OK task gate $T ${sha:0:7} (docs/process only since the last green gate ${last:0:7}: no CI)"; exit 0
   fi
 fi
-echo "task gate $T: full local CI on $COOK2_BASE ${sha:0:7} (~15-35 min, not a hang)…"
-COOK_HEAVY_LABEL="$T" COOK_CI_TIER=full bash "$GATES/cook-local-ci.sh" "$sha" > "$W/task-gate.log" 2>&1; rc=$?
+echo "task gate $T: task-level CI (fast tests + SQL/tenant-isolation checks) on $COOK2_BASE ${sha:0:7}…"
+COOK_HEAVY_LABEL="$T" COOK_CI_TIER=task COOK_CI_SINCE="$last" bash "$GATES/cook-local-ci.sh" "$sha" > "$W/task-gate.log" 2>&1; rc=$?
 # 1 = a step failed; 2 = fetch/clone/lock; anything else (130, 143: stopped by cook2-stop, a timeout) never ran
 # to a verdict: treat as infrastructure.
 if [ $rc -ne 0 ] && [ $rc -ne 1 ]; then
@@ -53,6 +54,11 @@ if [ $rc -eq 0 ]; then
     if git cat-file -e "$failed^{commit}" 2>/dev/null; then why="this head does not contain the failing ${failed:0:7}"
     else why="the failing sha ${failed:0:7} is unknown here: check by hand, then delete $main/.cook/ci-freeze"; fi
     echo "GREEN task gate $T ${sha:0:7}, but the freeze stays: $why"; exit 3
+  fi
+  if [ "$(sed -n 3p "$main/.cook/ci-freeze" 2>/dev/null)" = "tier=sprint" ]; then
+    echo "$sha" > "$main/.cook/task-gate-green"
+    printf '{"task":"%s","sha":"%s","ok":true,"at":"%s"}\n' "$T" "$sha" "$(date -u +%FT%TZ)" > "$W/task-gate.json"
+    echo "OK task gate $T ${sha:0:7} (task done), but the sprint gate's freeze stays: only a green sprint gate clears it"; exit 0
   fi
   rm -f "$main/.cook/ci-freeze"
   echo "$sha" > "$main/.cook/task-gate-green"
@@ -66,10 +72,13 @@ fi
 # under pipefail grep -q closing early could SIGPIPE the writer and invert the test. The summary line is
 # " Test Files  ..." with colour codes around it but not inside the two words.
 ci_log="$main/.cook/local-ci/$sha.log"
-if grep -qE '^make test: [1-9][0-9]*$' "$W/task-gate.log" && ! grep -q 'Test Files ' "$ci_log" 2>/dev/null; then
-  tail -15 "$W/task-gate.log"; echo "task gate $T: make test stopped before Vitest finished (infra): no freeze, run it again"; exit 2
+if grep -qE '^make test(-task)?: [1-9][0-9]*$' "$W/task-gate.log" && ! grep -q 'Test Files ' "$ci_log" 2>/dev/null; then
+  tail -15 "$W/task-gate.log"; echo "task gate $T: make test-task stopped before Vitest finished (infra): no freeze, run it again"; exit 2
+fi
+if grep -qE '^make test-sql: [1-9]' "$W/task-gate.log" && grep -qE 'could not connect|Connection refused|connection refused|Cannot connect to the Docker|no space left|pg_isready' "$ci_log" 2>/dev/null; then
+  tail -15 "$W/task-gate.log"; echo "task gate $T: test-sql could not reach Postgres/Docker (infra): no freeze, run it again"; exit 2
 fi
 mkdir -p "$main/.cook"
-printf '%s\ntask %s: full CI đỏ trên %s %s (log: %s)\n' "$sha" "$T" "$COOK2_BASE" "${sha:0:7}" "$ci_log" > "$main/.cook/ci-freeze"
+printf '%s\ntask %s: CI cấp task đỏ trên %s %s (log: %s)\ntier=task\n' "$sha" "$T" "$COOK2_BASE" "${sha:0:7}" "$ci_log" > "$main/.cook/ci-freeze"
 printf '{"task":"%s","sha":"%s","ok":false,"at":"%s"}\n' "$T" "$sha" "$(date -u +%FT%TZ)" > "$W/task-gate.json"
 tail -30 "$W/task-gate.log"; echo "FAIL task gate $T: $COOK2_BASE bị đóng băng (xem $main/.cook/ci-freeze)"; exit 1

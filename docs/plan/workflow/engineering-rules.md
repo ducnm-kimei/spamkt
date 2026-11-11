@@ -19,7 +19,7 @@ Trạng thái: chờ chủ dự án duyệt · Cập nhật: 2026-11-06 · Áp d
 | "Chắc chạy rồi", "có vẻ ổn", "hẳn là pass" | Chạy lệnh kiểm chứng, đọc output |
 | "Lint sạch rồi" | Lint không phải typecheck, typecheck không phải test, test không phải build image |
 | "Codex/agent báo thành công" | Xem `git diff` và chạy lại phần quan trọng |
-| "Chạy test của gói này là đủ" | Chạm DB, quyền, cách ly dữ liệu thì test đúng phạm vi + `make migrate` ở phase; `make test` đầy đủ (kể cả `test-sql`) chạy một lần ở cổng task, không theo phase/PR |
+| "Chạy test của gói này là đủ" | Chạm DB, quyền, cách ly dữ liệu thì test đúng phạm vi + `make migrate` ở phase; `test-sql` + `isolation`/`rbac` ở cổng task, `make test` đầy đủ ở cổng sprint |
 | "Sửa tạm, điều tra sau" | Sửa ở nguyên nhân gốc |
 | "Thử đổi X xem sao" | Nêu giả thuyết trước, đổi một thứ một lần |
 | "Thêm một lần sửa nữa" (sau 2 lần trượt) | Dừng, xem lại thiết kế, báo `blocked` nếu cần |
@@ -36,7 +36,7 @@ Khi bắt gặp một dòng trên: **dừng** hành động đang làm, quay l�
 | Khẳng định | Bằng chứng tối thiểu (trên head hiện tại) |
 | --- | --- |
 | Test xanh | `make test` hoặc lệnh test đúng phạm vi: mã thoát 0, đọc số test lỗi = 0 |
-| Chạm DB/quyền/RLS/định danh | `make migrate` (gồm catalog gate) ở phase; toàn bộ `make test` (gồm `test-sql`) ở cổng task (`task-gate.sh`); chạy tay khi gỡ lỗi |
+| Chạm DB/quyền/RLS/định danh | `make migrate` (gồm catalog gate) ở phase; `test-sql` ở cổng task (`task-gate.sh`), toàn bộ `make test` ở cổng sprint (`sprint-gate.sh`); chạy tay khi gỡ lỗi |
 | Kiểu đúng, code sạch | `make lint` (gồm typecheck) mã thoát 0 |
 | OpenAPI/client khớp | `make gen-check` không diff |
 | Web build được | `make web-build`; giao diện: `make web-check` |
