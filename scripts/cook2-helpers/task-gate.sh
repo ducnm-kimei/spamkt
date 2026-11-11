@@ -55,6 +55,9 @@ if [ $rc -eq 0 ]; then
     else why="the failing sha ${failed:0:7} is unknown here: check by hand, then delete $main/.cook/ci-freeze"; fi
     echo "GREEN task gate $T ${sha:0:7}, but the freeze stays: $why"; exit 3
   fi
+  if [ "$(sed -n 3p "$main/.cook/ci-freeze" 2>/dev/null)" = "tier=sprint" ]; then
+    echo "GREEN task gate $T ${sha:0:7}, but the freeze was set by the sprint gate (heavy checks): only a green sprint gate clears it"; exit 3
+  fi
   rm -f "$main/.cook/ci-freeze"
   echo "$sha" > "$main/.cook/task-gate-green"
   printf '{"task":"%s","sha":"%s","ok":true,"at":"%s"}\n' "$T" "$sha" "$(date -u +%FT%TZ)" > "$W/task-gate.json"
@@ -71,6 +74,6 @@ if grep -qE '^make test(-task)?: [1-9][0-9]*$' "$W/task-gate.log" && ! grep -q '
   tail -15 "$W/task-gate.log"; echo "task gate $T: make test-task stopped before Vitest finished (infra): no freeze, run it again"; exit 2
 fi
 mkdir -p "$main/.cook"
-printf '%s\ntask %s: CI cấp task đỏ trên %s %s (log: %s)\n' "$sha" "$T" "$COOK2_BASE" "${sha:0:7}" "$ci_log" > "$main/.cook/ci-freeze"
+printf '%s\ntask %s: CI cấp task đỏ trên %s %s (log: %s)\ntier=task\n' "$sha" "$T" "$COOK2_BASE" "${sha:0:7}" "$ci_log" > "$main/.cook/ci-freeze"
 printf '{"task":"%s","sha":"%s","ok":false,"at":"%s"}\n' "$T" "$sha" "$(date -u +%FT%TZ)" > "$W/task-gate.json"
 tail -30 "$W/task-gate.log"; echo "FAIL task gate $T: $COOK2_BASE bị đóng băng (xem $main/.cook/ci-freeze)"; exit 1

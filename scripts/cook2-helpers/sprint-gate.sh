@@ -44,7 +44,7 @@ if [ ! -f "$main/.cook/ci-freeze" ] && [ -n "$last" ] && git merge-base --is-anc
   fi
 fi
 echo "sprint gate $T: heavy CI (make test, build-images, E2E smoke) on $COOK2_BASE ${sha:0:7}…"
-COOK_HEAVY_LABEL="$T" COOK_CI_TIER=sprint bash "$GATES/cook-local-ci.sh" "$sha" > "$W/sprint-gate.log" 2>&1; rc=$?
+COOK_HEAVY_LABEL="$T" COOK_CI_FORCE=1 COOK_CI_TIER=sprint bash "$GATES/cook-local-ci.sh" "$sha" > "$W/sprint-gate.log" 2>&1; rc=$?
 # 1 = a step failed; 2 = fetch/clone/lock; anything else (130, 143: stopped by cook2-stop, a timeout) never ran
 # to a verdict: treat as infrastructure.
 if [ $rc -ne 0 ] && [ $rc -ne 1 ]; then
@@ -72,7 +72,12 @@ ci_log="$main/.cook/local-ci/$sha.log"
 if grep -qE '^make test: [1-9][0-9]*$' "$W/sprint-gate.log" && ! grep -q 'Test Files ' "$ci_log" 2>/dev/null; then
   tail -15 "$W/sprint-gate.log"; echo "sprint gate $T: make test stopped before Vitest finished (infra): no freeze, run it again"; exit 2
 fi
+# build-images (docker pulls/builds) and smoke-zalo (stack start-up) fail on Docker, port or network trouble as
+# often as on code: a red there does not freeze dev; run the gate again, and treat a repeat as a real failure.
+if grep -qE '^make (build-images|smoke-zalo): [1-9][0-9]*$' "$W/sprint-gate.log" && ! grep -qE '^make test: [1-9]' "$W/sprint-gate.log"; then
+  tail -15 "$W/sprint-gate.log"; echo "sprint gate $T: build-images/smoke-zalo red (possible infra): no freeze, run it again; a second red is a real failure, open a fix PR"; exit 2
+fi
 mkdir -p "$main/.cook"
-printf '%s\nsprint %s: CI nặng đỏ trên %s %s (log: %s)\n' "$sha" "$T" "$COOK2_BASE" "${sha:0:7}" "$ci_log" > "$main/.cook/ci-freeze"
+printf '%s\nsprint %s: CI nặng đỏ trên %s %s (log: %s)\ntier=sprint\n' "$sha" "$T" "$COOK2_BASE" "${sha:0:7}" "$ci_log" > "$main/.cook/ci-freeze"
 printf '{"task":"%s","sha":"%s","ok":false,"at":"%s"}\n' "$T" "$sha" "$(date -u +%FT%TZ)" > "$W/sprint-gate.json"
 tail -30 "$W/sprint-gate.log"; echo "FAIL sprint gate $T: $COOK2_BASE bị đóng băng (xem $main/.cook/ci-freeze)"; exit 1

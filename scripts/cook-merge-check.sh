@@ -69,7 +69,7 @@ ci_green() {
   local f="$main/.cook/local-ci/$1.json"
   [ -f "$f" ] && python3 -c 'import json,sys
 d=json.load(open(sys.argv[1])); m=d.get("mode")
-if m not in ("full","fast","web-only","docs"): m="full" if "test" in (d.get("steps") or {}) else "docs"
+if m not in ("full","task","fast","web-only","docs"): m="full" if "test" in (d.get("steps") or {}) else "docs"
 ok = d.get("ok") is True and (not sys.argv[2] or m=="full") and (not sys.argv[3] or m in ("full","fast"))
 sys.exit(0 if ok else 1)' "$f" "$need_full" "${2:-}"
 }

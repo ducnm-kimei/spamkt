@@ -15,16 +15,16 @@
 # diff (COOK_CI_SINCE = last green task gate); sprint (COOK_CI_TIER=sprint, sprint-gate.sh) = the heavy suite
 # (make test), build-images and the E2E smoke (make smoke-zalo). Modes: task -> gen-check lint migrate test-task
 # test-sql web-check; sprint -> full + build-images smoke-zalo.
-# Two tiers (owner decision 10/11/2026, same model as workshopman-crm #878): the full suite on every PR took
-# 10-36 min and up to 18 h of machine time a day, so the PR gate runs a fast tier and the full suite runs once
-# per task (scripts/cook2-helpers/task-gate.sh). Modes, from the files changed against origin/dev:
+# History (10/11/2026, same model as workshopman-crm #878): the full suite on every PR took 10-36 min and up to
+# 18 h of machine time a day, so the PR gate runs a fast tier; the full suite now runs once per sprint
+# (scripts/cook2-helpers/sprint-gate.sh), the task gate runs the light task tier. Modes, from the files changed against origin/dev:
 #   docs      only docs/ or *.md (except docs tests parse, in FULL_PATHS) -> no step
 #   web-only  only apps/web/, docs/, *.md           -> gen-check, lint, web-test, web-check, web-build
 #   fast      anything else (the PR gate)           -> gen-check, lint (typecheck), migrate (catalog gate),
 #             Vitest on the test directories of the changed modules only (fast_tests below), plus the
 #             tenant isolation and RBAC suites when apps/api, apps/zalo-gateway or packages/shared source
 #             changed, web-check, and web-build when apps/web or packages/ changed
-#   full      COOK_CI_TIER=full (task gate) or COOK_CI_FULL=1, a change to FULL_PATHS below (DB, RLS,
+#   full      COOK_CI_TIER=full|sprint (sprint gate) or COOK_CI_FULL=1, a change to FULL_PATHS below (DB, RLS,
 #             permissions, crypto, realtime/push, test bootstrap, dependencies, build/harness files), code the fast
 #             selection maps to no test, or a head whose full run already went red: the whole list,
 #             `make test` included (Vitest, test-sql, test-migrate-gate), and web-build
@@ -164,6 +164,12 @@ fast_tests() {
     for f in $(git ls-tree --name-only "$SHA" test/ 2>/dev/null | grep -E '\.test\.ts$'); do add "$f"; done
   fi
   if grep -qE "$SENSITIVE" <<< "$CHANGED" || [ "$MODE" = task ]; then add apps/api/test/isolation/; add apps/api/test/rbac/; fi
+  # Task level: the schema/doc-parsing suites and the root boundary tests always run (a task may change a migration,
+  # the permission catalog or a parsed doc, which the module mapping does not see; also the first run, no SINCE).
+  if [ "$MODE" = task ]; then
+    has_dir apps/api/test/db && add apps/api/test/db/
+    for f in $(git ls-tree --name-only "$SHA" test/ 2>/dev/null | grep -E '\.test\.ts$'); do add "$f"; done
+  fi
   # Drop files already covered by a selected directory (Vitest filters are path substrings).
   local keep=" " p q covered
   for p in $out; do
@@ -275,7 +281,9 @@ remove_clone() {
   done
   echo "FAIL: cannot remove $WT"; return 1
 }
-cleanup() { reset_stack; remove_clone; release_lock; }
+# build-images tags runtime images per project (sprint tier): drop them, the tools image stays.
+drop_runtime_images() { local i; for i in api web zalo-gateway; do docker rmi -f "$PROJECT-$i:runtime" >/dev/null 2>&1; done; return 0; }
+cleanup() { reset_stack; drop_runtime_images; remove_clone; release_lock; }
 trap cleanup EXIT
 reset_stack; remove_clone || exit 2
 # A local clone hardlinks the whole object store, so a fetched PR head and the merge base are there without a ref.
