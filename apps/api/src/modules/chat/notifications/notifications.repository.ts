@@ -7,6 +7,7 @@
 import { type Scope, UNREAD_COUNT_CAP } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
+import { enqueue } from '../../../platform/queue/index.js';
 import { type ConversationAccess, conversationScopeWhere } from '../conversation-scope.js';
 import { encodeInboxCursor, type InboxCursor } from '../inbox-cursor.js';
 import { phoneFullSql } from '../inbox.repository.js';
@@ -90,4 +91,16 @@ export async function markNotificationsRead(
   const result = await tx.execute(sql`UPDATE notifications SET read_at = now(), updated_at = now()
     WHERE user_id = ${userId}::uuid AND read_at IS NULL AND ${only}`);
   return result.rowCount ?? 0;
+}
+
+// S3-15e1 (US-PUSH-03; brainstorm §3.7–8; invariants 1, 2, 7): call immediately after a
+// successful notification insert (rowCount === 1), in that same transaction. S3-16
+// uses this for sla too. The tenant comes only from this transaction; outbox WITH CHECK applies.
+export async function enqueueNotificationPush(tx: Tx, notificationId: string): Promise<void> {
+  const { rows } = await tx.execute<{ t: string | null }>(
+    sql`SELECT current_setting('app.tenant_id', true) AS t`,
+  );
+  const tenantId = rows[0]?.t;
+  if (!tenantId) throw new Error('NOTIFICATION_PUSH_TENANT_REQUIRED');
+  await enqueue(tx, { tenantId, type: 'push.notify', version: 1, data: { notificationId } });
 }

@@ -90,7 +90,42 @@ export function createPushDeliveryHandlers(deps: PushDeliveryDeps): JobHandlers 
       });
     },
   };
-  return { 'push.deliver': { 1: runner } };
+  // S3-15e1 (US-PUSH-03,05,06; brainstorm §3.8; invariants 1, 2, 7): only the row's
+  // own user, still visible at send time; reuse settings, presence, age, claims and privacy.
+  const notify: JobRunner = {
+    async run(data, job) {
+      const { push, pushDelivery } = deps.config;
+      if (!pushDelivery.enabled || pushDelivery.userCap === 0 || push === undefined) return;
+      const found = await job.inTenant(async (tx) => {
+        const row = await repo.findDeliverableNotification(
+          tx,
+          String(data.notificationId),
+          PUSH_MAX_AGE_S,
+        );
+        if (row === undefined) return undefined;
+        const privacy = await repo.tenantPushPrivacy(tx);
+        return { row, privacy, candidates: await repo.subscriptionCandidates(tx, [row.userId]) };
+      });
+      if (found === undefined || found.candidates.size === 0) return;
+      const { row, privacy, candidates } = found;
+      const { recipients } = await liveRecipients(deps, job.tenantId, candidates, async () => [
+        { visible: conversationVisible(row.conversationId) },
+      ]);
+      await deliverToRecipients(deps, job, {
+        kind: row.kind,
+        conversationId: row.conversationId,
+        ...(row.kind === 'mention' && row.refId !== null ? { ref: row.refId } : {}),
+        sentAtMs: new Date(row.createdAt).getTime(),
+        name: row.name,
+        privacy,
+        recipients: recipients[0] ?? new Map(),
+      });
+    },
+  };
+  return {
+    'push.deliver': { 1: runner },
+    'push.notify': { 1: notify },
+  };
 }
 
 /** Counters are best effort: a metric failure never changes a delivery. */

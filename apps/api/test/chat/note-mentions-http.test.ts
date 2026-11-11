@@ -20,6 +20,7 @@ import {
   users,
 } from '../../src/db/schema/index.js';
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
+import { saveMentions } from '../../src/modules/chat/notes/mentions.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
@@ -503,4 +504,46 @@ describe('leaks', () => {
       for (const name of Object.values(names)) expect(text).not.toContain(name);
     }
   });
+});
+
+// S3-15e1 (US-PUSH-03; brainstorm §3.7; invariants 1, 2): only newly inserted rows enqueue.
+it('enqueues one push.notify for an HTTP mention; replay and self mention enqueue none', async () => {
+  const jobs = () =>
+    rowsOf<{ id: string }>(sql`SELECT id FROM outbox_events
+    WHERE event_type = 'queue.job' AND payload->>'type' = 'push.notify' ORDER BY id`);
+  const before = await jobs();
+  const reply = await create(convB.id, u.saleB1, [u.mgrB.userId]);
+  expect(reply.status).toBe(201);
+  const note = internalNoteSchema.parse(json(reply.text));
+  const notifications = await notificationsOf(note.id);
+  expect(notifications).toHaveLength(1);
+  const pushed = await rowsOf<{ data: unknown }>(sql`SELECT payload->'data' AS data
+    FROM outbox_events WHERE event_type = 'queue.job' AND payload->>'type' = 'push.notify'
+      AND payload->'data'->>'notificationId' = ${String(notifications[0]!.id)}`);
+  expect(pushed).toEqual([{ data: { notificationId: notifications[0]!.id } }]);
+  const after = await jobs();
+  expect(after).toHaveLength(before.length + 1);
+  // Re-enter saveMentions with the notification already present. Mention rows are append-only,
+  // so use a fresh HTTP note and seed only its prior notification to exercise ON CONFLICT.
+  const replay = await create(convB.id, u.saleB1, []);
+  expect(replay.status).toBe(201);
+  const replayId = internalNoteSchema.parse(json(replay.text)).id;
+  await withTenant(ta, async (tx) => {
+    await tx.execute(sql`INSERT INTO notifications
+      (id, tenant_id, user_id, kind, conversation_id, ref_id, dedupe_key)
+      VALUES (${uuidv7()}, ${ta}, ${u.mgrB.userId}, 'mention', ${convB.id}, ${replayId},
+        ${`mention:${replayId}`})`);
+    expect(
+      await saveMentions(
+        tx,
+        { id: convB.id, branchId: B },
+        { noteId: replayId, authorUserId: u.saleB1.userId, userIds: [u.mgrB.userId] },
+      ),
+    ).toEqual([]);
+  });
+  expect(await jobs()).toEqual(after);
+  const self = await create(convB.id, u.saleB1, [u.saleB1.userId]);
+  expect(self.status).toBe(201);
+  expect(await notificationsOf(internalNoteSchema.parse(json(self.text)).id)).toEqual([]);
+  expect(await jobs()).toEqual(after);
 });
