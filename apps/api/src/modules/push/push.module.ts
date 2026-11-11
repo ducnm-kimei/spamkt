@@ -13,6 +13,7 @@ import {
   type OnModuleDestroy,
   Param,
   Post,
+  Put,
   Req,
 } from '@nestjs/common';
 import {
@@ -26,6 +27,9 @@ import {
 } from '@nestjs/swagger';
 import {
   API_ERROR_CODES,
+  PUSH_SETTING_KINDS,
+  notificationSettingsSchema,
+  type NotificationSettings,
   PUSH_DEVICE_MAX,
   PUSH_ENDPOINT_MAX,
   PUSH_ERROR_CODES,
@@ -46,8 +50,9 @@ import { ApiProblemResponse, RETRY_AFTER_HEADER } from '../../platform/openapi/d
 import { Authenticated } from '../../platform/security/route-access.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { AUTH_REDIS_OPTIONS } from '../auth/login-limiter.js';
-import { actorOf, guarded } from '../auth/me-sessions.controller.js';
+import { actorOf, auditContextOf, guarded } from '../auth/me-sessions.controller.js';
 import { PUSH_REDIS, PushService } from './push.service.js';
+import { PushSettingsService } from './push-settings.service.js';
 
 class PushSubscriptionKeysDto {
   @ApiProperty({ pattern: '^[A-Za-z0-9_-]+={0,2}$', maxLength: 100, description: 'P-256 point.' })
@@ -95,7 +100,25 @@ class PushTestResponseDto implements PushTestResponse {
   @ApiProperty({ enum: ['accepted'], description: 'The push service accepted the notification.' })
   status!: 'accepted';
 }
+class NotificationSettingsDto implements NotificationSettings {
+  @ApiProperty()
+  pushEnabled!: boolean;
+  @ApiProperty({
+    type: 'array',
+    items: { type: 'string', enum: [...PUSH_SETTING_KINDS] },
+    maxItems: 5,
+    uniqueItems: true,
+  })
+  kindsDisabled!: NotificationSettings['kindsDisabled'];
+  @ApiProperty()
+  quietEnabled!: boolean;
+  @ApiProperty({ type: String, pattern: '^([01]\\d|2[0-3]):[0-5]\\d$', nullable: true })
+  quietStart!: string | null;
+  @ApiProperty({ type: String, pattern: '^([01]\\d|2[0-3]):[0-5]\\d$', nullable: true })
+  quietEnd!: string | null;
+}
 export const PUSH_MODELS = {
+  NotificationSettingsDto,
   PushSubscriptionKeysDto,
   PushSubscriptionDto,
   PushSubscribeRequestDto,
@@ -108,7 +131,36 @@ export const PUSH_MODELS = {
 @ApiTags('push')
 @Controller('push')
 export class PushController {
-  constructor(@Inject(PushService) private readonly push: PushService) {}
+  constructor(
+    @Inject(PushService) private readonly push: PushService,
+    @Inject(PushSettingsService) private readonly settings: PushSettingsService,
+  ) {}
+
+  @Get('settings')
+  @Authenticated()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'getPushSettings' })
+  @ApiOkResponse({ type: NotificationSettingsDto })
+  @ApiProblemResponse(401, 'Authentication required (AUTH_UNAUTHENTICATED).')
+  getPushSettings(@Req() req: Request): Promise<NotificationSettings> {
+    return guarded(this.settings.get(actorOf(req)));
+  }
+
+  @Put('settings')
+  @HttpCode(200)
+  @Authenticated()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'putPushSettings' })
+  @ApiBody({ type: NotificationSettingsDto })
+  @ApiOkResponse({ type: NotificationSettingsDto })
+  @ApiProblemResponse(400, 'Invalid settings or quiet window (BAD_REQUEST).')
+  @ApiProblemResponse(401, 'Authentication required (AUTH_UNAUTHENTICATED).')
+  putPushSettings(@Req() req: Request, @Body() body: unknown): Promise<NotificationSettings> {
+    const actor = actorOf(req);
+    const parsed = notificationSettingsSchema.safeParse(body);
+    if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    return guarded(this.settings.put(actor, parsed.data, auditContextOf(req)));
+  }
 
   @Post('subscriptions')
   @HttpCode(200)
@@ -184,6 +236,7 @@ export class PushController {
   controllers: [PushController],
   providers: [
     PushService,
+    PushSettingsService,
     {
       provide: PUSH_REDIS,
       inject: [API_CONFIG],

@@ -62,17 +62,23 @@ export async function lockTenantProfile(tx: Tx, tenantId: string) {
 export async function updateTenantProfile(
   tx: Tx,
   tenantId: string,
-  change: { name?: string; brandColor?: string },
+  change: { name?: string; brandColor?: string; pushPrivacy?: boolean },
 ): Promise<void> {
+  let settings = sql`coalesce(${tenants.settings}, '{}'::jsonb)`;
+  if (change.brandColor !== undefined) {
+    settings = sql`jsonb_set(${settings}, '{brandColor}', to_jsonb(${change.brandColor}::text))`;
+  }
+  if (change.pushPrivacy !== undefined) {
+    settings = sql`${settings} || jsonb_build_object('push',
+      (CASE WHEN jsonb_typeof(${tenants.settings}->'push') = 'object'
+        THEN ${tenants.settings}->'push' ELSE '{}'::jsonb END)
+      || jsonb_build_object('privacyMode', ${change.pushPrivacy}::boolean))`;
+  }
   await tx
     .update(tenants)
     .set({
       ...(change.name === undefined ? {} : { name: change.name }),
-      ...(change.brandColor === undefined
-        ? {}
-        : {
-            settings: sql`jsonb_set(coalesce(${tenants.settings}, '{}'::jsonb), '{brandColor}', to_jsonb(${change.brandColor}::text))`,
-          }),
+      ...(change.brandColor === undefined && change.pushPrivacy === undefined ? {} : { settings }),
     })
     .where(eq(tenants.id, tenantId));
 }

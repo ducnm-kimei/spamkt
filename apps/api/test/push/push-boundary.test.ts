@@ -2,8 +2,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { PUSH_PLATFORM_VALUES } from '@spamkt/shared';
-import { PUSH_PLATFORMS } from '../../src/db/schema/index.js';
+import { PUSH_SETTING_KINDS, PUSH_PLATFORM_VALUES } from '@spamkt/shared';
+import { PUSH_NOTIFICATION_KINDS, PUSH_PLATFORMS } from '../../src/db/schema/index.js';
 
 const dir = new URL('../../src/modules/push/', import.meta.url);
 const rules = [
@@ -96,5 +96,18 @@ describe('session end deletes push subscriptions (S3-14b)', () => {
       missingCleanup(`import { deleteSessionPushSubscriptions } from '../push/push-subscriptions.repository.js';
         x.set({ revokedAt: NOW }); await deleteSessionPushSubscriptions(tx, [sessionId]);`),
     ).toBe(0);
+  });
+});
+
+describe('notification settings boundary (S3-14c)', () => {
+  it('shared notification kinds match the database catalogue', () => {
+    expect(PUSH_SETTING_KINDS).toEqual(PUSH_NOTIFICATION_KINDS);
+  });
+  it('only tenant.repository writes the privacyMode key', () => {
+    const paths = sources(src).filter((path) => {
+      const code = readFileSync(new URL(path, src), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+      return /privacyMode/.test(code);
+    });
+    expect(paths).toEqual(['modules/tenant/tenant.repository.ts']);
   });
 });

@@ -8,7 +8,11 @@ import { branches, plans, userBranchRoles } from '../../src/db/schema/index.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { TENANT_MODELS } from '../../src/modules/tenant/tenant.controller.js';
 import { closeDatabase, withPlatform, withTenant } from '../../src/platform/db/index.js';
-import { tenantProfileResponseSchema, tenantSubscriptionResponseSchema } from '@spamkt/shared';
+import {
+  tenantProfileResponseSchema,
+  tenantSettingsUpdateRequestSchema,
+  tenantSubscriptionResponseSchema,
+} from '@spamkt/shared';
 import { send } from '../support/http.js';
 import {
   bindHost,
@@ -120,7 +124,7 @@ describe('GET /api/tenant', () => {
       expect(body).toMatchObject({
         id: tenantA,
         name: 'Spa profile A',
-        settings: { loginOtp: 'off', brandColor: null },
+        settings: { loginOtp: 'off', brandColor: null, pushPrivacy: true },
       });
       expect(body.defaultHostname).toBe(`${body.slug}.spa.localhost`);
       expect(reply.text).not.toContain('future');
@@ -140,11 +144,16 @@ describe('GET /api/tenant', () => {
     );
     const reply = await get('/tenant', owner.token);
     expect(reply.status).toBe(200);
-    expect(json(reply.text).settings).toEqual({ loginOtp: 'on', brandColor: null });
+    expect(json(reply.text).settings).toEqual({
+      loginOtp: 'on',
+      brandColor: null,
+      pushPrivacy: true,
+    });
     await withTenant(tenantA, (tx) => tx.execute(sql`UPDATE tenants SET settings = '{}'`));
     expect(json((await get('/tenant', owner.token)).text).settings).toEqual({
       loginOtp: 'off',
       brandColor: null,
+      pushPrivacy: true,
     });
   });
 
@@ -181,5 +190,37 @@ describe('GET /api/tenant/subscription', () => {
   it("cross-tenant: another tenant without a subscription gets 404, never this tenant's", async () => {
     expect(codeOf(await get('/tenant/subscription', ownerB.token, HOST_B))).toBe('404 NOT_FOUND');
     expect((await get('/tenant/subscription', ownerB.token)).status).toBe(401);
+  });
+});
+
+describe('tenant privacy projection and DTO contract (S3-14c)', () => {
+  it.each([
+    [{}, true],
+    [{ push: 'garbage' }, true],
+    [{ push: { privacyMode: 'false' } }, true],
+    [{ push: { privacyMode: false } }, false],
+  ])('projects fail-closed privacy for %j to any staff', async (settings, expected) => {
+    await withTenant(tenantA, (tx) =>
+      tx.execute(
+        sql`UPDATE tenants SET settings = ${JSON.stringify(settings)}::jsonb WHERE id = ${tenantA}`,
+      ),
+    );
+    for (const who of [owner, sale]) {
+      const reply = await get('/tenant', who.token);
+      expect(reply.status).toBe(200);
+      expect(json(reply.text).settings).toMatchObject({ pushPrivacy: expected });
+    }
+  });
+  it('TENANT_MODELS settings fields match strict zod request and response contracts', () => {
+    const fields = (c: new () => object) =>
+      (Reflect.getMetadata('swagger/apiModelPropertiesArray', c.prototype) as string[])
+        .map((k) => k.replace(/^:/, ''))
+        .sort();
+    expect(fields(TENANT_MODELS.TenantSettingsDto)).toEqual(
+      Object.keys(tenantProfileResponseSchema.shape.settings.shape).sort(),
+    );
+    expect(fields(TENANT_MODELS.TenantSettingsUpdateDto)).toEqual(
+      Object.keys(tenantSettingsUpdateRequestSchema.shape).sort(),
+    );
   });
 });

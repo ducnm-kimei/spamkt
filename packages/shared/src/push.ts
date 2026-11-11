@@ -58,3 +58,48 @@ export const PUSH_ERROR_CODES = {
   /** The cooldown store (Redis) failed: refused, never sent without the limit (503). */
   TEST_UNAVAILABLE: 'PUSH_TEST_UNAVAILABLE',
 } as const satisfies Record<string, ErrorCode>;
+
+export const PUSH_SETTING_KINDS = ['message', 'queue', 'mention', 'assigned', 'sla'] as const;
+const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+export const notificationSettingsSchema = z
+  .strictObject({
+    pushEnabled: z.boolean(),
+    kindsDisabled: z
+      .array(z.enum(PUSH_SETTING_KINDS))
+      .max(5)
+      .refine((values) => new Set(values).size === values.length),
+    quietEnabled: z.boolean(),
+    quietStart: hhmm.nullable(),
+    quietEnd: hhmm.nullable(),
+  })
+  .refine(
+    (v) =>
+      !v.quietEnabled ||
+      (v.quietStart !== null && v.quietEnd !== null && v.quietStart !== v.quietEnd),
+  );
+export type NotificationSettings = z.infer<typeof notificationSettingsSchema>;
+export const NOTIFICATION_SETTINGS_DEFAULTS: NotificationSettings = {
+  pushEnabled: true,
+  kindsDisabled: [],
+  quietEnabled: false, // Q-06 safe proposal, not settled.
+  quietStart: null,
+  quietEnd: null,
+};
+/** Fixed UTC+7 wall-clock minutes in Asia/Ho_Chi_Minh (no DST), start inclusive, end exclusive. */
+export function inQuietHours(
+  s: Pick<NotificationSettings, 'quietEnabled' | 'quietStart' | 'quietEnd'>,
+  at: Date,
+): boolean {
+  if (!s.quietEnabled || s.quietStart === null || s.quietEnd === null) return false;
+  const minutes = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3));
+  const m = ((at.getUTCHours() + 7) % 24) * 60 + at.getUTCMinutes();
+  const start = minutes(s.quietStart);
+  const end = minutes(s.quietEnd);
+  return start < end ? start <= m && m < end : start > end && (m >= start || m < end);
+}
+export const PUSH_PRIVACY_DEFAULT = true; // Q-13 safe proposal, not settled.
+/** Missing or malformed stored privacy fails closed. */
+export function effectivePushPrivacy(settings: unknown): boolean {
+  const parsed = z.object({ push: z.object({ privacyMode: z.boolean() }) }).safeParse(settings);
+  return parsed.success ? parsed.data.push.privacyMode : PUSH_PRIVACY_DEFAULT;
+}
