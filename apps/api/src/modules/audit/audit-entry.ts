@@ -15,6 +15,8 @@ import {
   CUSTOMER_FIELD_TYPES,
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
+  SLA_MINUTES_MAX,
+  SLA_MINUTES_MIN,
   auditPermissionGrantSchema,
 } from '@spamkt/shared';
 import { z } from 'zod';
@@ -299,6 +301,8 @@ export const AUDIT_ACTIONS = Object.freeze({
   // objectId: the tenant itself.
   'tenant.settings_changed': define('tenant', BY_USER, REQUIRED, {
     lockScreenPrivacy: flag,
+    // S3-16a: tenant chat SLA threshold in minutes (null = off), before/after.
+    slaMinutes: z.int().min(SLA_MINUTES_MIN).max(SLA_MINUTES_MAX).nullable(),
     autoApproveBookings: flag,
     displayName: changed,
     settingKeys: z.array(code).max(MAX_LIST),

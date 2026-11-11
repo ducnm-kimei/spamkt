@@ -4658,9 +4658,16 @@
           "pushPrivacy": {
             "description": "lock-screen privacy; true hides sender and text from push payloads; default true",
             "type": "boolean"
+          },
+          "slaMinutes": {
+            "description": "phút; null = tắt; mặc định 15 (Q-06, tạm)",
+            "maximum": 240,
+            "minimum": 5,
+            "nullable": true,
+            "type": "number"
           }
         },
-        "required": ["pushPrivacy", "loginOtp", "brandColor"],
+        "required": ["pushPrivacy", "slaMinutes", "loginOtp", "brandColor"],
         "type": "object"
       },
       "TenantSettingsUpdateDto": {
@@ -4681,6 +4688,13 @@
           },
           "pushPrivacy": {
             "type": "boolean"
+          },
+          "slaMinutes": {
+            "description": "phút; null = tắt; mặc định 15 (Q-06, tạm)",
+            "maximum": 240,
+            "minimum": 5,
+            "nullable": true,
+            "type": "number"
           }
         },
         "type": "object"

@@ -44,6 +44,15 @@ class TenantSettingsDto {
   })
   pushPrivacy!: boolean;
 
+  @ApiProperty({
+    type: Number,
+    nullable: true,
+    minimum: 5,
+    maximum: 240,
+    description: 'phút; null = tắt; mặc định 15 (Q-06, tạm)',
+  })
+  slaMinutes!: number | null;
+
   @ApiProperty({ enum: LOGIN_OTP_MODES })
   loginOtp!: 'off' | 'on';
 
@@ -85,6 +94,16 @@ class LogoAssociateDto {
 class TenantSettingsUpdateDto {
   @ApiProperty({ type: Boolean, required: false })
   pushPrivacy?: boolean;
+
+  @ApiProperty({
+    type: Number,
+    nullable: true,
+    required: false,
+    minimum: 5,
+    maximum: 240,
+    description: 'phút; null = tắt; mặc định 15 (Q-06, tạm)',
+  })
+  slaMinutes?: number | null;
 
   @ApiProperty({
     required: false,

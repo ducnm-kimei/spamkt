@@ -339,3 +339,74 @@ describe('tenant lock-screen privacy (S3-14c)', () => {
     expect(await stored(tenantA)).toEqual(before);
   });
 });
+
+describe('tenant SLA threshold (S3-16a)', () => {
+  const profile = (token: string, host = HOST_A) =>
+    send(server.port, 'GET', `${host}:${server.port}`, '/tenant', {
+      lines: [['authorization', `Bearer ${token}`]],
+    });
+  const seed = (settings: unknown) =>
+    withTenant(tenantA, (tx) =>
+      tx.execute(
+        sql`UPDATE tenants SET settings = ${JSON.stringify(settings)}::jsonb WHERE id = ${tenantA}`,
+      ),
+    );
+  const slaAudits = async () =>
+    (
+      await withTenant(tenantA, (tx) =>
+        tx.execute(sql`SELECT before, after FROM audit_logs
+          WHERE action = 'tenant.settings_changed' AND after->'settingKeys' ? 'sla_minutes'
+          ORDER BY created_at, id`),
+      )
+    ).rows;
+  it('defaults to 15; the owner changes it with one before/after audit, keeping sibling keys', async () => {
+    await seed({ brandColor: 'blue', push: { privacyMode: false }, inbox: { other: 1 } });
+    const n = (await slaAudits()).length;
+    expect(json((await profile(owner.token)).text).settings).toMatchObject({ slaMinutes: 15 });
+    const reply = await patch({ slaMinutes: 30 }, owner.token);
+    expect(reply.status).toBe(200);
+    expect(json(reply.text).settings).toMatchObject({ slaMinutes: 30 });
+    expect((await stored(tenantA)).settings).toEqual({
+      brandColor: 'blue',
+      push: { privacyMode: false },
+      inbox: { other: 1, slaMinutes: 30 },
+    });
+    expect((await slaAudits()).slice(n)).toEqual([
+      {
+        before: { slaMinutes: 15 },
+        after: { settingKeys: ['sla_minutes'], slaMinutes: 30 },
+      },
+    ]);
+    expect(json((await profile(ownerB.token, HOST_B)).text).settings).toMatchObject({
+      slaMinutes: 15,
+    });
+  });
+  it('null turns it off', async () => {
+    await seed({});
+    const reply = await patch({ slaMinutes: null }, owner.token);
+    expect(reply.status).toBe(200);
+    expect(json(reply.text).settings).toMatchObject({ slaMinutes: null });
+    expect((await stored(tenantA)).settings).toEqual({ inbox: { slaMinutes: null } });
+    expect((await patch({ slaMinutes: null }, owner.token)).status).toBe(200);
+  });
+  it('the effective default again writes and audits nothing', async () => {
+    await seed({});
+    const before = await stored(tenantA);
+    const n = (await slaAudits()).length;
+    expect((await patch({ slaMinutes: 15 }, owner.token)).status).toBe(200);
+    expect(await stored(tenantA)).toEqual(before);
+    expect((await slaAudits()).length).toBe(n);
+  });
+  it.each([4, 241, 30.5, '30'])('rejects %j and changes nothing', async (value) => {
+    await seed({ inbox: { slaMinutes: 20 } });
+    const before = await stored(tenantA);
+    expect(codeOf(await patch({ slaMinutes: value }, owner.token))).toBe('400 BAD_REQUEST');
+    expect(await stored(tenantA)).toEqual(before);
+  });
+  it('a manager without tenant.settings gets 403 and nothing changes', async () => {
+    await seed({});
+    const before = await stored(tenantA);
+    expect(codeOf(await patch({ slaMinutes: 30 }, manager.token))).toBe('403 PERMISSION_DENIED');
+    expect(await stored(tenantA)).toEqual(before);
+  });
+});
