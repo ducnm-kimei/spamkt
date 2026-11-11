@@ -436,6 +436,44 @@ describe('push.deliver storm protection (T4) and Redis failure (T10)', () => {
     expect(await metric(t.tenantId, 'sent')).toBe(10);
   });
 
+  it('still sends to users claimed before a claim error, then throws; the retry sends the rest', async () => {
+    const t = await world('t10b');
+    const q1Manager = [{ loc: 'q1' as const, role: 'manager' as const }];
+    const who = [
+      await staffWithDevice(t, q1Manager),
+      await staffWithDevice(t, q1Manager),
+      await staffWithDevice(t, q1Manager),
+    ];
+    const { conversationId } = await addThread(t);
+    const messageId = await addInbound(t, conversationId);
+    let claims = 0;
+    const third = new Proxy(redis, {
+      get(target, key) {
+        if (key === 'eval') {
+          return (...args: unknown[]) => {
+            if (++claims === 3) return Promise.reject(new Error('limit store down'));
+            return Reflect.apply(target.eval, target, args) as Promise<unknown>;
+          };
+        }
+        const value = Reflect.get(target, key, target) as unknown;
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    await expect(run(t, messageId, depsOf(PUSH, LIMITS, { redis: third }))).rejects.toMatchObject({
+      code: 'JOB_HANDLER_FAILED',
+    });
+    expect(claims).toBe(3);
+    expect(new Set(calls.map((c) => c.endpoint)).size).toBe(2);
+    expect(calls).toHaveLength(2);
+    const first = who.filter((x) => sentTo(x.device) === 1);
+    expect(first).toHaveLength(2);
+
+    await run(t, messageId); // the BullMQ retry, Redis healthy again
+    expect(who.map((x) => sentTo(x.device))).toEqual([1, 1, 1]);
+    expect(calls).toHaveLength(3);
+  });
+
   it('fails closed and throws (BullMQ retries) when the limit store is down', async () => {
     const t = await world('t10');
     await staffWithDevice(t, [{ loc: 'q1', role: 'manager' }]);

@@ -2,10 +2,12 @@
 // runner (a JobRunner: short inTenant transactions, the send outside any). Order: kill switch →
 // message (age gate in SQL) → recipients = liveRecipients + conversationVisible at send time (the
 // API's own scope, no logic here) → personal settings, quiet hours, presence, age again → one Lua
-// claim per user (cooldown + cap) → send to `ok` users only. A Redis error of the claim throws (no
-// one sent yet: BullMQ retries, the age gate stops stale ones); nothing throws after the claim, so a
-// retry never sends twice. Endpoint and keys are decrypted here only, wiped after the send, never
-// reported; the payload comes from push-payload.ts (no message text is ever read).
+// claim per user (cooldown + cap) → send to `ok` users only. A Redis error of a claim stops the
+// claims: the users already claimed are still sent to, then the error is rethrown (fail closed for
+// the rest: BullMQ retries them, the age gate stops stale ones; the users sent to meet their
+// cooldown, so a retry never sends twice). Sending never throws. Endpoint and keys are decrypted
+// here only, wiped after the send, never reported; the payload comes from push-payload.ts (no
+// message text is ever read).
 import { inQuietHours } from '@spamkt/shared';
 import type { Redis } from 'ioredis';
 import type { ApiConfig, ApiPushConfig } from '../../platform/config/config.module.js';
@@ -126,25 +128,36 @@ export async function deliverToRecipients(
   const away = wanted.filter((userId) => !open.get(userId)?.has(target.conversationId));
   if (away.length === 0 || now().getTime() - target.sentAtMs > PUSH_MAX_AGE_S * 1000) return;
   const claimed = new Map<string, ReadonlySet<string>>();
+  let claimError: { readonly error: unknown } | undefined;
   for (const userId of away) {
     const group = pushGroupOf(target.kind);
-    const claim = await claimPush(
-      deps.redis,
-      { tenantId: job.tenantId, userId, conversationId: target.conversationId, group },
-      deps.config.pushDelivery,
-    ); // a Redis error throws here: fail closed, the job retries
+    let claim: Awaited<ReturnType<typeof claimPush>>;
+    try {
+      claim = await claimPush(
+        deps.redis,
+        { tenantId: job.tenantId, userId, conversationId: target.conversationId, group },
+        deps.config.pushDelivery,
+      );
+    } catch (error) {
+      claimError = { error }; // fail closed for this user and the rest: rethrown below
+      break;
+    }
     if (claim === 'ok') claimed.set(userId, target.recipients.get(userId)!);
     else {
       const skipped = claim === 'cooldown' ? 'skipped_cooldown' : 'skipped_cap';
       await count(deps, job.tenantId, skipped);
     }
   }
-  if (claimed.size === 0) return;
-  try {
-    await sendClaimed(deps, push, job, target, claimed);
-  } catch {
-    await count(deps, job.tenantId, 'failed'); // never rethrown: a retry would send twice
+  if (claimed.size > 0) {
+    try {
+      await sendClaimed(deps, push, job, target, claimed);
+    } catch {
+      await count(deps, job.tenantId, 'failed'); // never rethrown: a retry would send twice
+    }
   }
+  // After the claimed users were sent to: the retry claims the others (the sent ones are in
+  // cooldown), so nobody claimed is dropped and nobody gets the push twice.
+  if (claimError !== undefined) throw claimError.error;
 }
 
 async function sendClaimed(
