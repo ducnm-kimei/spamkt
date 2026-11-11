@@ -1811,6 +1811,40 @@ export interface components {
       primaryBranchId: string;
       primaryBranchName: string;
     };
+    ConversationDayTimelineItemDto: {
+      /**
+       * Format: date-time
+       * @description The last message of the day.
+       */
+      at: string;
+      branch?: {
+        /** Format: uuid */
+        id: string;
+        /** @description Phones always masked. */
+        name: string;
+      };
+      /** Format: uuid */
+      conversationId: string;
+      /**
+       * Format: date
+       * @description Asia/Ho_Chi_Minh day.
+       */
+      day: string;
+      /** Format: date-time */
+      firstAt: string;
+      /** @description `<conversationId>:<YYYY-MM-DD>`. */
+      id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'ConversationDayTimelineItemDto';
+      /** Format: date-time */
+      lastAt: string;
+      messageCount: number;
+      /** @description The last message's text; null when not text or recalled. Phones always masked. */
+      preview: string | null;
+    };
     ConversationDetailDto: {
       /** Format: uuid */
       branchId: string;
@@ -2186,6 +2220,8 @@ export interface components {
         | components['schemas']['MergeTimelineItemDto']
         | components['schemas']['ConsentTimelineItemDto']
         | components['schemas']['ProfileChangeTimelineItemDto']
+        | components['schemas']['ConversationDayTimelineItemDto']
+        | components['schemas']['InternalNoteTimelineItemDto']
       )[];
       /** @description null: last page. */
       nextCursor: string | null;
@@ -2318,6 +2354,22 @@ export interface components {
         /** Format: uuid */
         userId: string;
       }[];
+    };
+    InternalNoteTimelineItemDto: {
+      /** Format: date-time */
+      at: string;
+      author: components['schemas']['TimelineActorDto'];
+      /** @description Phones always masked. */
+      body: string;
+      /** Format: uuid */
+      conversationId: string;
+      /** Format: uuid */
+      id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'InternalNoteTimelineItemDto';
     };
     LoginOtpRequiredResponseDto: {
       /**

@@ -2,7 +2,8 @@
 // source, and nothing under customer/timeline/ writes, logs, audits or reads a sensitive column,
 // read from the source files on disk (no lint, no database; pattern of chat/notes-boundary.test.ts).
 // The core (timeline-source.ts, timeline.service.ts) and the customer controller never import a
-// `*.source.ts` file; only timeline/sources.ts (the registry) does. Each rule fires on a sample.
+// `*.source.ts` or `*-sources.ts` file; only timeline/sources.ts (the registry) does. Each rule
+// fires on a sample.
 // S3-13b (brainstorm §2 D1; invariant 8): audit_logs is read in the customer module only by
 // timeline/profile-changes.source.ts, and that file names explicit fields only: never the request
 // context columns, never a whole before/after document.
@@ -16,7 +17,8 @@ const CUSTOMER = 'apps/api/src/modules/customer';
 const TIMELINE = `${CUSTOMER}/timeline/`;
 const REGISTRY = `${TIMELINE}sources.ts`;
 const IMPORT = /\b(?:from|import|require)\s*\(?\s*['"]([^'"]+)['"]/g;
-const SOURCE_IMPORT = /\.source(?:\.[cm]?[jt]s)?$/;
+// A `*.source.ts` file, or a `*-sources.ts` file of several sources (S3-13b/c).
+const SOURCE_IMPORT = /(?:\.source|-sources)(?:\.[cm]?[jt]s)?$/;
 const AUDIT_READER = `${TIMELINE}profile-changes.source.ts`;
 const AUDIT_TABLE = new RegExp(['audit', '_logs'].join(''));
 const AUDIT_FIELDS: readonly (readonly [string, RegExp])[] = [
@@ -98,6 +100,16 @@ describe('customer timeline boundary', () => {
         "const m = await import('./x.source.ts');",
         'source import outside the registry',
       ],
+      [
+        core,
+        "import { conversationDaySource } from './chat-sources.js';",
+        'source import outside the registry',
+      ],
+      [
+        controller,
+        "import { mergeSource } from './timeline/profile-sources.ts';",
+        'source import outside the registry',
+      ],
       [source, 'sql`INS' + 'ERT INTO customer_notes (id) VALUES (1)`', 'insert'],
       [source, 'sql`upd' + 'ate customer_notes SET body = 1`', 'update'],
       [source, 'sql`DEL' + 'ETE FROM customer_notes`', 'delete'],
@@ -120,6 +132,11 @@ describe('customer timeline boundary', () => {
     expect(
       violations(REGISTRY, "import { customerNotesSource } from './customer-notes.source.js';"),
     ).toEqual([]);
+    expect(violations(REGISTRY, "import { mergeSource } from './profile-sources.js';")).toEqual([]);
+    // The core's own module and the registry itself are no source file.
+    expect(violations(core, "import { itemAt } from './timeline-source.js';")).toEqual([]);
+    const registryImport = "import { TIMELINE_SOURCES } from './timeline/sources.js';";
+    expect(violations(controller, registryImport)).toEqual([]);
     expect(
       violations(`${CUSTOMER}/customer-write.service.ts`, 'sql`UPD' + 'ATE customers`'),
     ).toEqual([]);
@@ -127,5 +144,62 @@ describe('customer timeline boundary', () => {
     expect(
       violations(AUDIT_READER, 'sql`SELECT a.after->>\'tier\' AS "toTier" FROM audit' + '_logs a`'),
     ).toEqual([]);
+  });
+});
+
+// S3-13c (brainstorm §3.4; invariants 2, 6): the chat sources read conversations through the
+// inbox's own scope predicate and nothing of the send path; the conversations table is never
+// aliased (CONVERSATION_VIEW names its columns), and only this file applies the chat predicate.
+const CHAT_SOURCES = `${TIMELINE}chat-sources.ts`;
+const CHAT_IMPORTS = new Set(['../../chat/conversation-scope.js', '../../chat/content-mask.js']);
+const CHAT_FORBIDDEN = /(?:chat\/send|platform\/queue|inbox\.service)/;
+const ALIASED = /\b(?:FROM|JOIN)\s+conversations\s+(?!ON\b|WHERE\b|JOIN\b)[a-z]+\b/i;
+
+/** The violations of a timeline file's chat reads (`path` as in violations()). */
+export function chatViolations(path: string, text: string): string[] {
+  const found: string[] = [];
+  for (const [, spec] of text.matchAll(IMPORT)) {
+    if (CHAT_FORBIDDEN.test(spec!)) found.push('send path import');
+    else if (spec!.includes('/chat/') && !CHAT_IMPORTS.has(spec!)) found.push('chat import');
+  }
+  if (path !== CHAT_SOURCES && /conversationScopeWhere/.test(text)) found.push('chat scope');
+  if (ALIASED.test(text)) found.push('aliased conversations');
+  return found;
+}
+
+describe('customer timeline chat sources (S3-13c)', () => {
+  it('read only, through the inbox scope, nothing of the send path', () => {
+    const timeline = files(CUSTOMER).filter((f) => f.startsWith(TIMELINE));
+    expect(timeline).toContain(CHAT_SOURCES);
+    const text = read(CHAT_SOURCES);
+    // Not vacuous: the file reads, applies the chat predicate and is in the registry.
+    expect(text).toMatch(/\bSELECT\b/);
+    expect(text).toContain('conversationScopeWhere(');
+    expect(read(REGISTRY)).toContain('./chat-sources.js');
+    expect(violations(CHAT_SOURCES, text)).toEqual([]);
+    const broken = timeline.flatMap((p) => chatViolations(p, read(p)).map((v) => `${p}: ${v}`));
+    expect(broken).toEqual([]);
+  });
+
+  it('fires on violating samples', () => {
+    const other = `${TIMELINE}x.source.ts`;
+    const cases: [string, string, string][] = [
+      [CHAT_SOURCES, "import { s } from '../../chat/send/send.service.js';", 'send path import'],
+      [CHAT_SOURCES, "import { q } from '../../../platform/queue/index.js';", 'send path import'],
+      [CHAT_SOURCES, "import { i } from '../../chat/inbox.service.js';", 'send path import'],
+      [CHAT_SOURCES, "import { r } from '../../chat/inbox.repository.js';", 'chat import'],
+      [other, 'sql`${conversationScopeWhere(a)}`', 'chat scope'],
+      [CHAT_SOURCES, 'sql`SELECT c.id FROM conversations c`', 'aliased conversations'],
+      [CHAT_SOURCES, 'sql`FROM x JOIN conversations cv ON true`', 'aliased conversations'],
+    ];
+    for (const [path, text, rule] of cases)
+      expect([text, chatViolations(path, text)]).toEqual([text, [rule]]);
+    expect(
+      chatViolations(
+        CHAT_SOURCES,
+        'sql`FROM internal_notes n JOIN conversations ON conversations.id = n.conversation_id`',
+      ),
+    ).toEqual([]);
+    expect(chatViolations(CHAT_SOURCES, 'sql`FROM conversations WHERE true`')).toEqual([]);
   });
 });

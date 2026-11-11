@@ -12,6 +12,8 @@
 // S3-13b: a tag named with a fixture phone, added then removed on kB and kSale (profile_change
 // items naming it), scanned on the timeline for every actor; run last, so the tag never reaches the
 // cases above (the tag name on list and profile is the S3-10 contract, not this scan's).
+// S3-13c: a message and an internal note holding every fixture phone form on kB's conversations
+// (SQL as spa_app), so the conversation day previews and internal notes have text to leak.
 import { randomInt } from 'node:crypto';
 import {
   customerDetailSchema,
@@ -59,6 +61,23 @@ beforeAll(async () => {
         VALUES (${uuidv7()}::uuid, ${w.ta}::uuid, ${customerId}::uuid,
           ${w.actors.owner.userId}::uuid, ${`Goi ${phone}, 0${phone.slice(3)} hoac ${phone.slice(3)}`})`),
     );
+  // S3-13c: a message (the last of its day: the preview) and an internal note on cvB and cvC.
+  for (const [conversationId, branchId] of [
+    [w.cv.cvB, w.B],
+    [w.cv.cvC, w.C],
+  ] as const)
+    await withTenant(w.ta, async (tx) => {
+      const text = PHONE_FORMS.join(' / ');
+      await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+          channel_account_id, direction, origin, msg_type, content_kind, text, zalo_msg_id,
+          received_at)
+        SELECT ${uuidv7()}::uuid, c.tenant_id, now(), c.id, c.channel_account_id, 'inbound',
+          'customer', 'webchat', 'text', ${`sdt ${text}`}, ${`z-${uuidv7()}`}, now()
+        FROM conversations c WHERE c.id = ${conversationId}::uuid`);
+      await tx.execute(sql`INSERT INTO internal_notes (id, tenant_id, conversation_id, branch_id,
+          author_user_id, body) VALUES (${uuidv7()}::uuid, ${w.ta}::uuid, ${conversationId}::uuid,
+          ${branchId}::uuid, ${w.actors.owner.userId}::uuid, ${`Noi bo ${text}`})`);
+    });
 }, 60_000);
 afterAll(async () => {
   await w?.server.app.close();
@@ -236,6 +255,23 @@ it('duplicate pairs never carry a full phone or a blind index (S3-11f)', async (
       for (const form of forms) expect(reply.text, key).not.toContain(form);
     }
   }
+});
+
+it('timeline conversation days and internal notes never carry a full phone (S3-13c)', async () => {
+  let chat = 0;
+  for (const key of ['owner', 'mgrB', 'ktvB', 'doctor', 'viewPhoneB'] as const) {
+    const reply = await request(
+      w,
+      key,
+      'GET',
+      `/customers/${w.k.kB}/timeline?kinds=conversation_day,internal_note`,
+    );
+    expect([200, 403, 404], reply.text).toContain(reply.status);
+    if (reply.text.includes('"conversation_day"')) chat += 1;
+    for (const form of PHONE_FORMS) expect(reply.text, key).not.toContain(form);
+  }
+  // Not vacuous: owner, mgrB, ktvB and doctor see kB's chat items.
+  expect(chat).toBeGreaterThanOrEqual(4);
 });
 
 it('timeline profile changes never carry a full phone of a tag name (S3-13b)', async () => {

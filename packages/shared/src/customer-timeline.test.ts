@@ -171,3 +171,52 @@ describe('customer timeline profile items (S3-13b)', () => {
     expect(timelineItemSchema.safeParse(item).success).toBe(false);
   });
 });
+
+describe('customer timeline chat items (S3-13c)', () => {
+  const at = '2026-11-10T08:15:30.123Z';
+  const day = {
+    kind: 'conversation_day',
+    id: `${id}:2026-11-10`,
+    at,
+    conversationId: id,
+    day: '2026-11-10',
+    branch: { id, name: 'Branch B' },
+    messageCount: 3,
+    firstAt: '2026-11-10T01:00:00.000Z',
+    lastAt: at,
+    preview: 'Hen em chieu nay',
+  };
+  const internal = {
+    kind: 'internal_note',
+    id,
+    at,
+    conversationId: id,
+    author: { id, name: 'Lan' },
+    body: 'Khach VIP, uu tien',
+  };
+
+  it.each([
+    ['conversation_day', day],
+    ['conversation_day without a preview', { ...day, preview: null }],
+    ['conversation_day of one message', { ...day, messageCount: 1 }],
+    ['internal_note', internal],
+    ['internal_note of 2000 emoji', { ...internal, body: '\u{1F600}'.repeat(2000) }],
+  ])('accepts %s', (_name, item) => {
+    expect(timelineItemSchema.parse(item)).toEqual(item);
+  });
+
+  it.each([
+    ['conversation_day of zero messages', { ...day, messageCount: 0 }],
+    ['conversation_day of 1.5 messages', { ...day, messageCount: 1.5 }],
+    ['conversation_day of a non-ISO day', { ...day, day: '10/11/2026' }],
+    ['conversation_day without a branch', { ...day, branch: undefined }],
+    ['conversation_day of a non-uuid conversation', { ...day, conversationId: 'x' }],
+    ['conversation_day with a long preview', { ...day, preview: 'x'.repeat(221) }],
+    ['conversation_day with an extra field', { ...day, text: 'x' }],
+    ['internal_note with a body over 4000', { ...internal, body: 'x'.repeat(4001) }],
+    ['internal_note without author', { ...internal, author: undefined }],
+    ['internal_note with an extra field', { ...internal, deleted: false }],
+  ])('rejects %s', (_name, item) => {
+    expect(timelineItemSchema.safeParse(item).success).toBe(false);
+  });
+});

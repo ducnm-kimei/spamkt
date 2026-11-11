@@ -742,6 +742,78 @@
         "required": ["id", "displayName", "primaryBranchId", "primaryBranchName", "phone"],
         "type": "object"
       },
+      "ConversationDayTimelineItemDto": {
+        "properties": {
+          "at": {
+            "description": "The last message of the day.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "branch": {
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "name": {
+                "description": "Phones always masked.",
+                "maxLength": 200,
+                "type": "string"
+              }
+            },
+            "required": ["id", "name"],
+            "type": "object"
+          },
+          "conversationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "day": {
+            "description": "Asia/Ho_Chi_Minh day.",
+            "format": "date",
+            "type": "string"
+          },
+          "firstAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "description": "`<conversationId>:<YYYY-MM-DD>`.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["conversation_day"],
+            "type": "string"
+          },
+          "lastAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "messageCount": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "preview": {
+            "description": "The last message's text; null when not text or recalled. Phones always masked.",
+            "maxLength": 220,
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "at",
+          "conversationId",
+          "day",
+          "messageCount",
+          "firstAt",
+          "lastAt",
+          "preview"
+        ],
+        "type": "object"
+      },
       "ConversationDetailDto": {
         "properties": {
           "branchId": {
@@ -1808,6 +1880,12 @@
                 },
                 {
                   "$ref": "#/components/schemas/ProfileChangeTimelineItemDto"
+                },
+                {
+                  "$ref": "#/components/schemas/ConversationDayTimelineItemDto"
+                },
+                {
+                  "$ref": "#/components/schemas/InternalNoteTimelineItemDto"
                 }
               ]
             },
@@ -2193,6 +2271,37 @@
           "canDelete",
           "mentions"
         ],
+        "type": "object"
+      },
+      "InternalNoteTimelineItemDto": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "author": {
+            "$ref": "#/components/schemas/TimelineActorDto"
+          },
+          "body": {
+            "description": "Phones always masked.",
+            "maxLength": 4000,
+            "type": "string"
+          },
+          "conversationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["internal_note"],
+            "type": "string"
+          }
+        },
+        "required": ["kind", "id", "at", "conversationId", "author", "body"],
         "type": "object"
       },
       "LoginOtpRequiredResponseDto": {
