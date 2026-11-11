@@ -157,6 +157,8 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /customers/:id/timeline': { kind: 'customer' },
   // S3-11f: pairs the caller sees both sides of (four cases: customer-duplicates-http.test.ts).
   'GET /customers/duplicates': { kind: 'none' },
+  // S3-16e: aggregates; out of scope is not counted (200). Four cases: test/report/response-times-http.test.ts.
+  'GET /reports/response-times': { kind: 'none' },
   'POST /customers/:id/phone/reveal': { kind: 'customer', body: () => ({}) },
   // S3-10d: a manual customer at the caller's own branch (chain-wide: q1), which every
   // customer.edit scope covers (all, branch, assigned with a role there); a fresh branch would be

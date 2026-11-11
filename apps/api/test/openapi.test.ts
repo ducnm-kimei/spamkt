@@ -115,6 +115,7 @@ import { NOTIFICATION_MODELS } from '../src/modules/chat/notifications/notificat
 import { QUICK_REPLY_MODELS } from '../src/modules/chat/quick-replies/quick-replies.controller.js';
 import { OUTBOUND_MODELS } from '../src/modules/chat/send/outbound.controller.js';
 import { BRANCH_MODELS } from '../src/modules/branch/branch.controller.js';
+import { REPORT_MODELS } from '../src/modules/report/report.controller.js';
 import { AUDIT_LOG_MODELS } from '../src/modules/audit/audit-log.dto.js';
 import { STAFF_MODELS } from '../src/modules/user/staff.dto.js';
 import { SESSION_MODELS } from '../src/modules/auth/me-sessions.controller.js';
@@ -305,6 +306,7 @@ describe('OpenAPI generation', () => {
       '/quick-replies', // S3-08b
       '/quick-replies/{id}',
       '/readyz',
+      '/reports/response-times', // S3-16e
       '/roles', // S1-14b
       '/roles/{id}',
       '/tenant', // S1-12a
@@ -745,6 +747,7 @@ describe('pagination schemas', () => {
         ...Object.keys(CUSTOMER_MODELS),
         ...Object.keys(CUSTOMER_DEFINITION_MODELS),
         ...Object.keys(NOTIFICATION_MODELS),
+        ...Object.keys(REPORT_MODELS),
         ...Object.keys(QUICK_REPLY_MODELS),
         ...Object.keys(ROLE_MODELS),
         ...Object.keys(STAFF_MODELS),
