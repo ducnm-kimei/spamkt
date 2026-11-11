@@ -464,7 +464,10 @@ export class Ingress {
       }
       return this.output(ctx, () => writer.appendEvent(u.event, raw));
     }
-    const r = this.normalize(() => this.o.normalizeMessage(scope, envelope.payload, at));
+    // S3-15a (brainstorm §3.1): live only from the `message` listener; a replayed stored `message`
+    // raw stays live (the processor's 120 s age gate drops old ones).
+    const delivery = envelope.listener === 'message' ? 'live' : 'history';
+    const r = this.normalize(() => this.o.normalizeMessage(scope, envelope.payload, at, delivery));
     if (!r.ok) return this.rejectedInput(ctx, envelope, r, stored);
     await this.emit(this.o.correlator.accept(r.event, ctx));
     // Remember only normalized, accepted messages with durable new raws.

@@ -52,6 +52,7 @@ const event = (overrides: Record<string, unknown> = {}) =>
     quoteMsgId: null,
     text: 'Chào spa',
     attachment: null,
+    delivery: 'history', // S3-15a: the writer's schema pass always sets it
     ...overrides,
   }) as InboundEvent;
 

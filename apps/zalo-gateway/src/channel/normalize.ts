@@ -10,6 +10,7 @@ import {
   type Attachment,
   type InboundMessage,
   type InboundRecall,
+  type MessageDelivery,
 } from '@spamkt/shared';
 
 type RawId = string | number;
@@ -257,6 +258,8 @@ export function normalizeMessage(
   scope: NormalizeScope,
   raw: unknown, // a RawZcaMessage, unchecked
   receivedAt: string,
+  // S3-15a (brainstorm §3.1): the listener that delivered `raw`; the default is the safe one.
+  delivery: MessageDelivery = 'history',
 ): NormalizeResult<InboundMessage> {
   const head = envelope(scope, raw, receivedAt);
   if (typeof head === 'string') return { ok: false, reason: head };
@@ -287,6 +290,7 @@ export function normalizeMessage(
     quoteMsgId: isRecord(d.quote) ? toId(d.quote.globalMsgId) : null,
     text,
     attachment,
+    delivery,
   });
   return result(parsed, supported, b.truncated);
 }

@@ -287,7 +287,13 @@ describe('queueOutboundMessage', () => {
     expect(stored.conversation).toEqual({ status: 'waiting', direction: 'outbound', lastId: id });
     expect(await rowsOfKey(key)).toEqual({ ids: [id], keys: 1 });
     expect(await eventsOf('message.received', 'messageId', id)).toEqual([
-      expect.objectContaining({ direction: 'outbound', origin: 'staff', contentKind: 'text' }),
+      // S3-15a: a staff message from the API is never live (default false, brainstorm §3.1).
+      expect.objectContaining({
+        direction: 'outbound',
+        origin: 'staff',
+        contentKind: 'text',
+        live: false,
+      }),
     ]);
     const updated = await eventsOf('conversation.updated', 'conversationId', conv.cv);
     expect(updated.some((e) => e.status === 'waiting')).toBe(true);

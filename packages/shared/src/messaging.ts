@@ -128,6 +128,10 @@ const messageAttachmentSchema = attachmentSchema
   .nullable()
   .catch(null);
 
+/** S3-15a (US-PUSH-03, brainstorm §3.1): how the gateway received a message. */
+export const MESSAGE_DELIVERIES = ['live', 'history'] as const;
+export type MessageDelivery = (typeof MESSAGE_DELIVERIES)[number];
+
 // Invariant 4: inbound events strip unknown keys and safeParse never throws. Only scope, event
 // kind, an unreadable receivedAt/at and the row identity (externalEventId, threadType, threadId,
 // direction + origin) reject; every other field degrades (the raw payload stays in the stream).
@@ -153,6 +157,12 @@ const messageBase = z.object({
   text: z.string().transform(cut(20000)).nullable().catch(null),
   /** Missing, null, malformed or without any usable field → null (a plain text message has none). */
   attachment: messageAttachmentSchema,
+  /**
+   * S3-15a: `live` only for a `message` listener event; `old_messages` (catch-up), a missing or
+   * unknown value (stream entries written before this field, an older gateway) → `history`: never
+   * pushed (brainstorm §3.1).
+   */
+  delivery: z.enum(MESSAGE_DELIVERIES).catch('history'),
 });
 
 // inbound = customer; outbound = staff/campaign (matched command id) or other_device (no id).

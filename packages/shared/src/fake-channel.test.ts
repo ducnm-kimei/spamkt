@@ -52,6 +52,7 @@ function message(overrides: Partial<Common> = {}): InboundMessage {
     quoteMsgId: null,
     text: 'Chào spa',
     attachment: null,
+    delivery: 'history', // S3-15a
     ...overrides,
     direction: 'inbound',
     origin: 'customer',

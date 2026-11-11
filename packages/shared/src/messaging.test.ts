@@ -149,6 +149,31 @@ describe('inbound messages', () => {
     expect(inboundMessageSchema.parse(ours)).toMatchObject({ origin: 'other_device' });
   });
 
+  // S3-15a (US-PUSH-03, brainstorm §3.1, invariant 4): only an explicit 'live' is live; anything
+  // else (stream entries from before the field, an older gateway, junk) is history, never pushed,
+  // and never rejects the message.
+  it.each([
+    ['live', 'live'],
+    ['history', 'history'],
+    [undefined, 'history'],
+    [null, 'history'],
+    ['LIVE', 'history'],
+    [1, 'history'],
+  ] as const)('reads delivery %j as %s', (delivery, expected) => {
+    const raw = message({ delivery });
+    if (delivery === undefined) delete raw.delivery;
+    const parsed = inboundMessageSchema.safeParse(raw);
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.delivery).toBe(expected);
+    expect(inboundEventSchema.parse(raw)).toMatchObject({ type: 'message', delivery: expected });
+  });
+
+  it('exports the delivery values', () => {
+    expect(shared.MESSAGE_DELIVERIES).toEqual(['live', 'history']);
+    expectTypeOf<shared.MessageDelivery>().toEqualTypeOf<'live' | 'history'>();
+    expectTypeOf<InboundMessage['delivery']>().toEqualTypeOf<shared.MessageDelivery>();
+  });
+
   it('converts integer ids to strings instead of dropping them', () => {
     const parsed = inboundMessageSchema.parse(
       message({ externalEventId: 7700001, threadId: 4400001, senderUid: 4400001, cliMsgId: 17 }),
