@@ -23,6 +23,9 @@ const items = names.map((name, index) => ({
   customerId: index === 2 ? null : customerId,
   name,
   status: ['open', 'new', 'waiting', 'done', 'new', 'open'][index],
+  // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
+  awaitingReplySince: null,
+  slaOverdue: false,
   lastMessageAt: `2026-11-03T07:${50 - index}:00.000Z`,
   lastMessagePreview:
     index === 4 ? null : ['Cảm ơn spa nhé.', 'Spa đã nhận lời nhắn của bạn.'][index % 2],

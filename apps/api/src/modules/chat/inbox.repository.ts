@@ -38,7 +38,14 @@ import { CUSTOMER_RESOURCE } from '../customer/customer-scope.js';
 export const CUSTOMER_PHONE_RESOURCE: ScopedResource = CUSTOMER_RESOURCE;
 type QueueFilter = 'unassigned' | 'exclude';
 export interface InboxListOptions {
-  filters: { channelAccountId?: string; status?: ConversationStatus; queue?: QueueFilter };
+  // S3-16d; US-INB-14/15; brainstorm §3.7; invariants 1, 2: same scoped WHERE.
+  slaMinutes: number | null;
+  filters: {
+    channelAccountId?: string;
+    status?: ConversationStatus;
+    queue?: QueueFilter;
+    sla?: 'overdue';
+  };
   after?: InboxCursor;
   /** Integer 1..INBOX_PAGE_MAX_LIMIT, else RangeError. */
   limit: number;
@@ -57,7 +64,17 @@ export function phoneFullSql(access: ConversationAccess, phone: Scope | undefine
   return sql<boolean>`CASE WHEN ${conversations.threadType} = 'group' THEN ${group}
     WHEN ${covers} THEN true ELSE false END`;
 }
-const rowFields = (access: ConversationAccess, phone: Scope | undefined) => ({
+// S3-16d; US-INB-14/15; brainstorm §3.7; invariants 1, 2, 7: compare on the DB clock.
+const overdueSql = (minutes: number | null): SQL<boolean> =>
+  minutes === null
+    ? sql<boolean>`false`
+    : sql<boolean>`(${conversations.awaitingReplySince} IS NOT NULL
+      AND ${conversations.awaitingReplySince} <= now() - make_interval(mins => ${minutes}::int))`;
+const rowFields = (
+  access: ConversationAccess,
+  phone: Scope | undefined,
+  slaMinutes: number | null,
+) => ({
   id: conversations.id,
   branchId: conversations.branchId,
   branchName: branches.name,
@@ -67,6 +84,8 @@ const rowFields = (access: ConversationAccess, phone: Scope | undefined) => ({
   title: conversations.title,
   customerName: customers.displayName,
   status: conversations.status,
+  awaitingReplySince: conversations.awaitingReplySince,
+  slaOverdue: overdueSql(slaMinutes).mapWith(Boolean),
   lastMessageAt: conversations.lastMessageAt,
   lastMessagePreview: conversations.lastMessagePreview,
   lastMessageDirection: conversations.lastMessageDirection,
@@ -101,6 +120,8 @@ const rowOf = (r: Selected) => ({
   customerId: r.customerId,
   name: r.threadType === 'group' ? r.title : r.customerName,
   status: r.status,
+  awaitingReplySince: r.awaitingReplySince?.toISOString() ?? null,
+  slaOverdue: r.slaOverdue,
   lastMessageAt: r.lastMessageAt.toISOString(),
   lastMessagePreview: r.lastMessagePreview,
   lastMessageDirection: r.lastMessageDirection,
@@ -114,7 +135,7 @@ export function buildConversationListQuery(
   tx: Tx,
   access: ConversationAccess,
   phone: Scope | undefined,
-  { filters, after, limit }: InboxListOptions,
+  { filters, after, limit, slaMinutes }: InboxListOptions,
 ) {
   if (!Number.isInteger(limit) || limit < 1 || limit > INBOX_PAGE_MAX_LIMIT) {
     throw new RangeError(`Inbox limit must be an integer from 1 to ${INBOX_PAGE_MAX_LIMIT}`);
@@ -122,7 +143,7 @@ export function buildConversationListQuery(
   const { channelAccountId, status, queue } = filters;
   return tx
     .select({
-      ...rowFields(access, phone),
+      ...rowFields(access, phone, slaMinutes),
       // Microseconds: a JS Date would lose them and skip or repeat rows between pages.
       cursorAt: sql<string>`to_char(${conversations.lastMessageAt} AT TIME ZONE 'UTC',
         'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
@@ -134,6 +155,7 @@ export function buildConversationListQuery(
     .where(
       and(
         inboxScopeWhere(access, queue),
+        filters.sla === 'overdue' ? overdueSql(slaMinutes) : undefined,
         channelAccountId === undefined
           ? undefined
           : eq(conversations.channelAccountId, channelAccountId),
@@ -177,6 +199,7 @@ export async function findConversationDetail(
   send: Scope | undefined,
   queueReach?: Scope,
   recalled?: Scope,
+  slaMinutes: number | null = null,
 ) {
   if (!z.uuid().safeParse(id).success) throw scopedNotFound();
   // The send message route's own predicate (queueOutboundMessage: chat.send, or the unassigned
@@ -194,7 +217,7 @@ export async function findConversationDetail(
         );
   const rows = await tx
     .select({
-      ...rowFields(access, phone),
+      ...rowFields(access, phone, slaMinutes),
       statusAt: conversations.statusAt,
       canSend: canSend.mapWith(Boolean),
       canViewRecalled: canViewRecalled.mapWith(Boolean),

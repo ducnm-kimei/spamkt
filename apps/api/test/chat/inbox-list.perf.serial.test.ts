@@ -117,7 +117,7 @@ describe('inbox list over 10,000 conversations (serial container benchmark)', ()
 
       const all = scope({ all: true });
       const ownerAccess: ConversationAccess = { userId: owner, view: all, queue: all };
-      const page = { filters: {}, limit: 30 };
+      const page = { filters: {}, limit: 30, slaMinutes: 15 };
       const plans = {
         'no filter': await explain(tx, ownerAccess, page),
         'branch filter': await explain(tx, { ...ownerAccess, branchFilter: [q1] }, page),

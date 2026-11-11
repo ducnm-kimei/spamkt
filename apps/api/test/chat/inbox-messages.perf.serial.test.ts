@@ -158,7 +158,11 @@ describe('inbox over 300,000 messages (1,000,000 with INBOX_PERF_FULL=1) (serial
         ),
         'conversation list': await explain(
           tx,
-          buildConversationListQuery(tx, access, undefined, { filters: {}, limit: 30 }).getSQL(),
+          buildConversationListQuery(tx, access, undefined, {
+            filters: {},
+            limit: 30,
+            slaMinutes: 15,
+          }).getSQL(),
         ),
       };
       const printed = Object.entries(plans).map(([name, p]) => [name, p.shape, p.foreign]);
@@ -197,7 +201,7 @@ describe('inbox over 300,000 messages (1,000,000 with INBOX_PERF_FULL=1) (serial
           listIndexes.some((i) => /^conversations_(branch_)?recent_idx$/.test(String(i))),
         ).toBe(true);
 
-      const page = { filters: {}, limit: 30 };
+      const page = { filters: {}, limit: 30, slaMinutes: 15 };
       const cases: [string, () => Promise<unknown>][] = [
         ['listMessages', () => listMessages(tx, access, target, { limit: 30 })],
         ['listConversations', () => listConversations(tx, access, undefined, page)],
