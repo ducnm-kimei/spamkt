@@ -1206,7 +1206,21 @@
       "mentionError": "Không tải được gợi ý.",
       "mentionNotAllowed": "Có người được nhắc không xem được hội thoại này",
       "noteSaveError": "Chưa lưu được ghi chú.",
-      "noteRetry": "Thử lại"
+      "noteRetry": "Thử lại",
+      "queueHint": "Bạn trả lời sẽ trở thành người phụ trách khách này.",
+      "queueLost": "Khách đã có người phụ trách khác"
+    },
+    "quickReplies": {
+      "open": "Tin mẫu",
+      "title": "Tin mẫu",
+      "search": "Tìm theo tiêu đề",
+      "wholeSpa": "Toàn spa",
+      "empty": "Chưa có tin mẫu.",
+      "loadError": "Không tải được tin mẫu.",
+      "retry": "Thử lại",
+      "tooLong": "Tin mẫu quá dài sau khi điền biến",
+      "missingAppointment": "Chưa có lịch hẹn: '{gio_hen}' để trống.",
+      "insertAnyway": "Vẫn chèn"
     },
     "send": {
       "retry": "Gửi lại",

@@ -15,6 +15,7 @@ import {
   useRealtimeEvent,
   useRealtimeSync,
 } from '@/lib/realtime/realtime-provider';
+import { ASSIGNEE_KEYS } from './assignees';
 import { mergeConversationPages, type InboxFilters } from './model';
 import { NOTE_KEYS, refreshNewestNotes } from './notes';
 import {
@@ -184,6 +185,10 @@ export function useInboxRealtime(openConversationId: string | null): void {
     if (id === open.current) {
       schedule(`conversation:${id}`, () =>
         client.invalidateQueries({ queryKey: INBOX_KEYS.conversation(id) }),
+      );
+      // S3-17g: the queue hint and the assignee list follow the change.
+      schedule(`assignees:${id}`, () =>
+        client.invalidateQueries({ queryKey: ASSIGNEE_KEYS.list(id) }),
       );
     }
   });

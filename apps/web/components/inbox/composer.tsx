@@ -8,9 +8,12 @@
 // S3-17f (US-INB-11, -12; brainstorm §3.6; invariants 2, 6, 7): the "Nội bộ" mode saves a note
 // through `onSaveNote` only (never `onSend`); on a failure the text stays and nothing of it is
 // logged or toasted. The textarea is the ARIA combobox of the @ suggestions, which come from the API.
+// S3-17g (US-INB-13; brainstorm §3.7; invariant 6): "Tin mẫu" only inserts the server-rendered text
+// at the caret (a send stays `onSend`); `queueHint` and `queueNotice` are display flags from the
+// assignee list, set by the conversation view.
 import { CHAT_NOTE_ERROR_CODES, SEND_MESSAGE_TEXT_MAX } from '@spamkt/shared';
 import { useQueryClient } from '@tanstack/react-query';
-import { Eye, Send, StickyNote, TriangleAlert } from 'lucide-react';
+import { Eye, MessageSquareText, Send, StickyNote, TriangleAlert, X } from 'lucide-react';
 import { useParams } from 'next/navigation';
 import {
   useEffect,
@@ -24,6 +27,7 @@ import {
 } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
+import { Notice } from '@/components/ui/notice';
 import { ApiError } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import {
@@ -39,6 +43,7 @@ import { INBOX_KEYS, useChannelStatus } from '@/lib/inbox/queries';
 import { useMentionable } from '@/lib/inbox/notes';
 import { cn } from '@/lib/utils';
 import { MentionPicker, mentionOptionId, type MentionCandidate } from './mention-picker';
+import { QuickReplyPicker } from './quick-reply-picker';
 
 type Detail = components['schemas']['ConversationDetailDto'];
 
@@ -76,6 +81,10 @@ export function Composer({
   conversationId,
   onSend,
   onSaveNote,
+  branchName,
+  queueHint,
+  queueNotice,
+  onQueueNoticeClose,
 }: Readonly<{
   state: ComposerState;
   /** Opened from the "Chưa phân công" tab (wireframe note 17). */
@@ -86,8 +95,17 @@ export function Composer({
   conversationId: string;
   /** Saves an internal note; rejects with the ApiError, so the composer keeps the text. */
   onSaveNote: (body: string, mentionUserIds: string[]) => Promise<unknown>;
+  /** The conversation's branch: the quick-reply group after "Toàn spa". */
+  branchName: string;
+  /** No sale yet: the first reply makes the sender the customer's assignee. */
+  queueHint: boolean;
+  /** After a send: another person became the customer's sale first. */
+  queueNotice: 'lost' | null;
+  onQueueNoticeClose: () => void;
 }>) {
   const t = useTranslations('inbox.composer');
+  const tq = useTranslations('inbox.quickReplies');
+  const common = useTranslations('common');
   const format = useFormatter();
   // Two drafts, one per mode: a note's text can never reach the send route (invariant 6, 7).
   const [replyText, setReplyText] = useState('');
@@ -107,6 +125,8 @@ export function Composer({
   const [settled, setSettled] = useState<string | null>(null);
   const [noteError, setNoteError] = useState<'mention' | 'other' | null>(null);
   const pendingCaret = useRef<number | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const refocus = useRef(false);
 
   const noting = mode === 'note' && state === 'editable';
   const text = noting ? noteText : replyText;
@@ -130,6 +150,14 @@ export function Composer({
   const candidates = pickerStatus === 'ready' ? (mentionable.data?.items ?? []) : [];
   const current = Math.min(index, Math.max(candidates.length - 1, 0));
   const listed = open && candidates.length > 0;
+
+  // After a quick reply is inserted the dialog closes (the browser returns focus to its opener):
+  // the box takes the focus back once that is done.
+  useEffect(() => {
+    if (pickerOpen || !refocus.current) return;
+    refocus.current = false;
+    fieldRef.current?.focus();
+  }, [pickerOpen]);
 
   // Grows with the text up to max-h-36 (about 6 lines), then scrolls.
   useEffect(() => {
@@ -207,6 +235,16 @@ export function Composer({
     setIndex(0);
     setCaret(0);
   };
+  /** Inserts the server's text at the caret (or over the selection); never sends it. */
+  const insertQuickReply = (inserted: string) => {
+    const el = fieldRef.current;
+    const from = el?.selectionStart ?? replyText.length;
+    const to = el?.selectionEnd ?? from;
+    pendingCaret.current = from + inserted.length;
+    refocus.current = true;
+    setReplyText((now) => now.slice(0, from) + inserted + now.slice(to));
+    setCaret(from + inserted.length);
+  };
   const pick = (person: MentionCandidate) => {
     if (!active) return;
     const next = insertMention(text, active.start, caret, person.name);
@@ -251,123 +289,172 @@ export function Composer({
   };
 
   return (
-    <form onSubmit={onSubmit} className={cn(BAR, 'relative flex flex-col gap-1')}>
-      {state === 'editable' ? (
-        <div role="group" aria-label={t('modes')} className="flex gap-1">
-          {(['reply', 'note'] as const).map((value) => (
+    <>
+      <form onSubmit={onSubmit} className={cn(BAR, 'relative flex flex-col gap-1')}>
+        {state === 'editable' ? (
+          <div className="flex gap-1">
+            <div role="group" aria-label={t('modes')} className="flex gap-1">
+              {(['reply', 'note'] as const).map((value) => (
+                <Button
+                  key={value}
+                  type="button"
+                  size="sm"
+                  variant={mode === value ? 'default' : 'ghost'}
+                  aria-pressed={mode === value}
+                  className="min-h-11"
+                  onClick={() => changeMode(value)}
+                >
+                  {value === 'note' ? <StickyNote aria-hidden="true" /> : null}
+                  {t(value === 'note' ? 'modeNote' : 'modeReply')}
+                </Button>
+              ))}
+            </div>
+            {!isNote ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-haspopup="dialog"
+                className="ml-auto min-h-11"
+                onClick={() => setPickerOpen(true)}
+              >
+                <MessageSquareText aria-hidden="true" />
+                {tq('open')}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {queueNotice === 'lost' ? (
+          <div className="flex items-start gap-2">
+            <div className="min-w-0 flex-1">
+              <Notice tone="warning" live>
+                {t('queueLost')}
+              </Notice>
+            </div>
             <Button
-              key={value}
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={common('dismiss')}
+              onClick={onQueueNoticeClose}
+            >
+              <X aria-hidden="true" className="size-5" />
+            </Button>
+          </div>
+        ) : null}
+        {queueHint && !isNote ? <p className="text-xs text-ink-muted">{t('queueHint')}</p> : null}
+        {open && active ? (
+          <MentionPicker
+            id={listId}
+            status={pickerStatus}
+            items={candidates}
+            activeIndex={current}
+            onPick={pick}
+          />
+        ) : null}
+        <div
+          className={cn(
+            'flex items-end gap-2 rounded-control border border-line p-1 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-brand',
+            isNote ? 'bg-warning-soft' : 'bg-surface',
+          )}
+        >
+          <label htmlFor={fieldId} className="sr-only">
+            {t('label')}
+          </label>
+          <textarea
+            id={fieldId}
+            ref={fieldRef}
+            rows={1}
+            value={text}
+            disabled={locked}
+            placeholder={t(isNote ? 'notePlaceholder' : 'placeholder')}
+            aria-describedby={count > COUNTER_FROM ? counterId : undefined}
+            role={active ? 'combobox' : undefined}
+            aria-autocomplete={active ? 'list' : undefined}
+            aria-haspopup={active ? 'listbox' : undefined}
+            aria-expanded={active ? open : undefined}
+            aria-controls={listed ? listId : undefined}
+            aria-activedescendant={listed ? mentionOptionId(listId, current) : undefined}
+            onChange={onChange}
+            onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+            onKeyDown={onKeyDown}
+            className="max-h-36 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent px-3 py-2 text-sm text-ink placeholder:text-ink-muted focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          />
+          <Button
+            type="submit"
+            size="icon"
+            aria-label={t(isNote ? 'saveNote' : 'send')}
+            disabled={blocked}
+          >
+            {isNote ? (
+              <StickyNote aria-hidden="true" className="size-5" />
+            ) : (
+              <Send aria-hidden="true" className="size-5" />
+            )}
+          </Button>
+        </div>
+        {noteError === 'mention' ? (
+          <p role="alert" className="text-sm text-ink">
+            <TriangleAlert aria-hidden="true" className="mr-1 inline-block size-4" />{' '}
+            {t('mentionNotAllowed')}
+          </p>
+        ) : null}
+        {noteError === 'other' ? (
+          <p role="alert" className="flex items-center gap-2 text-sm text-ink">
+            <TriangleAlert aria-hidden="true" className="size-4 shrink-0" />
+            <span>{t('noteSaveError')}</span>
+            <Button
               type="button"
               size="sm"
-              variant={mode === value ? 'default' : 'ghost'}
-              aria-pressed={mode === value}
-              className="min-h-11"
-              onClick={() => changeMode(value)}
+              variant="outline"
+              disabled={busy}
+              onClick={() => void saveNote()}
             >
-              {value === 'note' ? <StickyNote aria-hidden="true" /> : null}
-              {t(value === 'note' ? 'modeNote' : 'modeReply')}
+              {t('noteRetry')}
             </Button>
-          ))}
-        </div>
-      ) : null}
-      {open && active ? (
-        <MentionPicker
-          id={listId}
-          status={pickerStatus}
-          items={candidates}
-          activeIndex={current}
-          onPick={pick}
-        />
-      ) : null}
-      <div
-        className={cn(
-          'flex items-end gap-2 rounded-control border border-line p-1 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-brand',
-          isNote ? 'bg-warning-soft' : 'bg-surface',
-        )}
-      >
-        <label htmlFor={fieldId} className="sr-only">
-          {t('label')}
-        </label>
-        <textarea
-          id={fieldId}
-          ref={fieldRef}
-          rows={1}
-          value={text}
-          disabled={locked}
-          placeholder={t(isNote ? 'notePlaceholder' : 'placeholder')}
-          aria-describedby={count > COUNTER_FROM ? counterId : undefined}
-          role={active ? 'combobox' : undefined}
-          aria-autocomplete={active ? 'list' : undefined}
-          aria-haspopup={active ? 'listbox' : undefined}
-          aria-expanded={active ? open : undefined}
-          aria-controls={listed ? listId : undefined}
-          aria-activedescendant={listed ? mentionOptionId(listId, current) : undefined}
-          onChange={onChange}
-          onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-          onKeyDown={onKeyDown}
-          className="max-h-36 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent px-3 py-2 text-sm text-ink placeholder:text-ink-muted focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-        />
-        <Button
-          type="submit"
-          size="icon"
-          aria-label={t(isNote ? 'saveNote' : 'send')}
-          disabled={blocked}
-        >
-          {isNote ? (
-            <StickyNote aria-hidden="true" className="size-5" />
-          ) : (
-            <Send aria-hidden="true" className="size-5" />
-          )}
-        </Button>
-      </div>
-      {noteError === 'mention' ? (
-        <p role="alert" className="text-sm text-ink">
-          <TriangleAlert aria-hidden="true" className="mr-1 inline-block size-4" />{' '}
-          {t('mentionNotAllowed')}
-        </p>
-      ) : null}
-      {noteError === 'other' ? (
-        <p role="alert" className="flex items-center gap-2 text-sm text-ink">
-          <TriangleAlert aria-hidden="true" className="size-4 shrink-0" />
-          <span>{t('noteSaveError')}</span>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() => void saveNote()}
+          </p>
+        ) : null}
+        {locked ? (
+          <p className="text-sm text-ink-muted">
+            <TriangleAlert aria-hidden="true" className="mr-1 inline-block size-4" /> {t('removed')}
+          </p>
+        ) : null}
+        {degraded && !locked && !isNote ? (
+          <p className="text-xs text-ink-muted">
+            <TriangleAlert aria-hidden="true" className="mr-1 inline-block size-4" />{' '}
+            {t('degraded')}
+          </p>
+        ) : null}
+        {count > COUNTER_FROM ? (
+          <p
+            id={counterId}
+            role="status"
+            className={cn('text-right text-xs', over ? 'font-semibold text-ink' : 'text-ink-muted')}
           >
-            {t('noteRetry')}
-          </Button>
-        </p>
+            {over ? (
+              <TriangleAlert aria-hidden="true" className="mr-1 inline-block size-4" />
+            ) : null}
+            {t('counter', {
+              count: format.number(count),
+              max: format.number(SEND_MESSAGE_TEXT_MAX),
+            })}
+            {over ? ` · ${t('tooLong', { max: format.number(SEND_MESSAGE_TEXT_MAX) })}` : null}
+          </p>
+        ) : null}
+        {!locked && !isNote ? (
+          <p className="text-xs text-ink-muted phone:hidden">{t('hint')}</p>
+        ) : null}
+      </form>
+      {/* Outside the form: Enter in its search box must never submit the composer. */}
+      {state === 'editable' ? (
+        <QuickReplyPicker
+          open={pickerOpen}
+          onClose={() => setPickerOpen(false)}
+          conversationId={conversationId}
+          branchName={branchName}
+          onPick={insertQuickReply}
+        />
       ) : null}
-      {locked ? (
-        <p className="text-sm text-ink-muted">
-          <TriangleAlert aria-hidden="true" className="mr-1 inline-block size-4" /> {t('removed')}
-        </p>
-      ) : null}
-      {degraded && !locked && !isNote ? (
-        <p className="text-xs text-ink-muted">
-          <TriangleAlert aria-hidden="true" className="mr-1 inline-block size-4" /> {t('degraded')}
-        </p>
-      ) : null}
-      {count > COUNTER_FROM ? (
-        <p
-          id={counterId}
-          role="status"
-          className={cn('text-right text-xs', over ? 'font-semibold text-ink' : 'text-ink-muted')}
-        >
-          {over ? <TriangleAlert aria-hidden="true" className="mr-1 inline-block size-4" /> : null}
-          {t('counter', {
-            count: format.number(count),
-            max: format.number(SEND_MESSAGE_TEXT_MAX),
-          })}
-          {over ? ` · ${t('tooLong', { max: format.number(SEND_MESSAGE_TEXT_MAX) })}` : null}
-        </p>
-      ) : null}
-      {!locked && !isNote ? (
-        <p className="text-xs text-ink-muted phone:hidden">{t('hint')}</p>
-      ) : null}
-    </form>
+    </>
   );
 }
