@@ -86,6 +86,23 @@
     }
   },
   "shell": {
+    "notifications": {
+      "label": "Thông báo",
+      "labelUnread": "Thông báo, {count} chưa đọc",
+      "title": "Thông báo",
+      "readAll": "Đọc tất cả",
+      "empty": "Chưa có thông báo nào.",
+      "loadError": "Không tải được thông báo.",
+      "retry": "Thử lại",
+      "loadMore": "Tải thêm",
+      "gone": "Bạn không còn xem được hội thoại này.",
+      "kind": {
+        "mention": "Bạn được nhắc trong ghi chú",
+        "assigned": "Bạn được giao khách",
+        "queue": "Khách mới đang chờ",
+        "sla": "Quá hạn trả lời"
+      }
+    },
     "mobileNav": {
       "label": "Điều hướng nhanh",
       "chat": "Chat",

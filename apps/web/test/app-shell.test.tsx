@@ -166,13 +166,20 @@ describe('AppShell', () => {
     expect(screen.queryByRole('navigation', { name: 'Menu chính' })).toBeNull();
   });
 
-  it('offers the theme toggle without global search or a notification button', async () => {
-    mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }]) });
+  it('offers the theme toggle and the notification bell without global search', async () => {
+    mockApi({
+      refresh: 200,
+      me: me([{ id: A, name: 'Cơ sở Q1' }]),
+      extra: (path) =>
+        path === '/api/notifications'
+          ? json({ items: [], nextCursor: null, unreadCount: 0 })
+          : undefined,
+    });
     renderShell();
     await screen.findByText('Nội dung trang');
     expect(screen.getByRole('button', { name: /^Giao diện:/ })).toBeTruthy();
     expect(screen.queryByRole('searchbox')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Thông báo' })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Thông báo/ })).toBeTruthy();
   });
 
   it('sends an anonymous visitor to the login page, remembering where they were', async () => {
