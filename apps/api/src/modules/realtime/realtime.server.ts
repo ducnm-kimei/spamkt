@@ -1,11 +1,20 @@
 // The Socket.IO server of the api role (S2-15a; US-INB-07; brainstorm H1, D1, D2, D4, D10;
-// invariants 1, 2, 7). WebSocket only, no client event handler, rooms carry the tenant id. Each
-// instance acts on its own sockets (local registry): all get the same pub/sub events, so the Redis
-// adapter serves cluster-wide operations only. Never Server#close: it closes Nest's HTTP server.
+// invariants 1, 2, 7). WebSocket only, rooms carry the tenant id. Each instance acts on its own
+// sockets (local registry): all get the same pub/sub events, so the Redis adapter serves
+// cluster-wide operations only. Never Server#close: it closes Nest's HTTP server.
+// S3-15b: one client event, push.presence, a hint that only lowers the caller's own pushes
+// (US-PUSH-03; brainstorm §3.2; invariants 1, 2, 7): no conversation permission check, never logged.
 import type { Server as HttpServer } from 'node:http';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { type AppLogger, LOG } from '@spamkt/logger';
-import { API_ERROR_CODES, REALTIME_EVENTS, REALTIME_SERVER_PATH } from '@spamkt/shared';
+import {
+  API_ERROR_CODES,
+  PUSH_PRESENCE_MIN_INTERVAL_MS,
+  pushPresenceSchema,
+  REALTIME_CLIENT_EVENTS,
+  REALTIME_EVENTS,
+  REALTIME_SERVER_PATH,
+} from '@spamkt/shared';
 import type { RealtimeEventName } from '@spamkt/shared';
 import { Redis } from 'ioredis';
 import { Server, type Socket } from 'socket.io';
@@ -15,6 +24,7 @@ import { WARN_INTERVAL_MS } from '../../platform/tenant/host.js';
 import type { TenantResolver } from '../../platform/tenant/tenant.js';
 import type { TenantPrincipal } from '../auth/auth.guard.js';
 import { LIVE_SESSION_IDS_MAX, liveSessionIds } from '../auth/sessions.repository.js';
+import { clearPresence, writePresence } from './presence.js';
 import { authenticateHandshake, type HandshakeDeps } from './realtime-auth.js';
 
 export { REALTIME_SERVER_PATH }; // the test harness imports it from here
@@ -37,11 +47,12 @@ export interface RealtimeOptions {
   maxSocketsPerUser?: number;
 }
 type NoEvents = Record<string, never>;
+type ListenEvents = { 'push.presence': (payload: unknown) => void };
 export type RealtimePayload = Readonly<Record<string, unknown>>;
 type Emits = Record<string, (payload: RealtimePayload) => void>; // names: RealtimeEventName
 type Data = { principal: TenantPrincipal };
-type RealtimeSocket = Socket<NoEvents, Emits, NoEvents, Data>;
-export type RealtimeIo = Server<NoEvents, Emits, NoEvents, Data>;
+type RealtimeSocket = Socket<ListenEvents, Emits, NoEvents, Data>;
+export type RealtimeIo = Server<ListenEvents, Emits, NoEvents, Data>;
 type Sessions = Map<string, Set<RealtimeSocket>>;
 const refusal = (code: string) => Object.assign(new Error(code), { data: { code } });
 const child = <K, V extends object>(map: Map<K, V>, key: K, make: () => V): V =>
@@ -66,7 +77,7 @@ export class RealtimeServer {
     return this.#io;
   }
   attach(httpServer: HttpServer): void {
-    const io = new Server<NoEvents, Emits, NoEvents, Data>(httpServer, {
+    const io = new Server<ListenEvents, Emits, NoEvents, Data>(httpServer, {
       path: REALTIME_SERVER_PATH,
       transports: ['websocket'],
       serveClient: false,
@@ -212,11 +223,61 @@ export class RealtimeServer {
     const users = child(this.#local, t, (): Map<string, Sessions> => new Map());
     const sessions = child(users, u, (): Sessions => new Map());
     child(sessions, s, () => new Set<RealtimeSocket>()).add(socket);
+    const presence = this.#presence(socket, t, u);
     socket.on('disconnect', () => {
+      presence.close();
       if (sessions.get(s)?.delete(socket) && sessions.get(s)?.size === 0) sessions.delete(s);
       if (sessions.size === 0 && users.get(u) === sessions) users.delete(u);
       if (users.size === 0 && this.#local.get(t) === users) this.#local.delete(t);
     });
     if ((this.#revoked.get(`${t}:${s}`) ?? 0) > performance.now()) socket.disconnect(true);
+  }
+  /** S3-15b: the socket's push.presence listener. A bad payload is dropped silently. At most one
+   * write per PUSH_PRESENCE_MIN_INTERVAL_MS: within the window the latest value is held and written
+   * when it ends (one unref'd timer), so a `null` right after an id is never lost. Written on the
+   * existing `pub` connection; a failure is a degraded warn. No permission check: it only lowers the
+   * caller's own pushes. `close` (disconnect) cancels the timer and removes the entry. */
+  #presence(socket: RealtimeSocket, tenantId: string, userId: string): { close(): void } {
+    let lastAt = -Infinity;
+    let held: { conversationId: string | null } | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    const run = (op: (redis: Redis) => Promise<void>) =>
+      void Promise.resolve()
+        .then(() => op(this.#redis[0]!))
+        .catch(() => this.degraded('REALTIME_PRESENCE_FAILED'));
+    const write = (conversationId: string | null) => {
+      lastAt = performance.now();
+      const nowMs = Date.now();
+      const w = { tenantId, userId, socketId: socket.id, conversationId, nowMs };
+      run((redis) => writePresence(redis, w));
+    };
+    const flush = () => {
+      timer = undefined;
+      if (held !== undefined) write(held.conversationId);
+      held = undefined;
+    };
+    socket.on(REALTIME_CLIENT_EVENTS.pushPresence, (payload) => {
+      const parsed = pushPresenceSchema.safeParse(payload);
+      if (!parsed.success) return;
+      const wait = lastAt + PUSH_PRESENCE_MIN_INTERVAL_MS - performance.now();
+      if (wait <= 0 && timer === undefined) {
+        write(parsed.data.conversationId);
+        return;
+      }
+      held = { conversationId: parsed.data.conversationId };
+      if (timer === undefined) {
+        timer = setTimeout(flush, Math.max(0, wait));
+        timer.unref();
+      }
+    });
+    return {
+      close: () => {
+        clearTimeout(timer);
+        timer = undefined;
+        held = undefined;
+        if (lastAt === -Infinity) return; // never written: nothing to remove
+        run((redis) => clearPresence(redis, tenantId, userId, socket.id));
+      },
+    };
   }
 }
