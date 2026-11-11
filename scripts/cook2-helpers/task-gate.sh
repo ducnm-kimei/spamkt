@@ -56,7 +56,9 @@ if [ $rc -eq 0 ]; then
     echo "GREEN task gate $T ${sha:0:7}, but the freeze stays: $why"; exit 3
   fi
   if [ "$(sed -n 3p "$main/.cook/ci-freeze" 2>/dev/null)" = "tier=sprint" ]; then
-    echo "GREEN task gate $T ${sha:0:7}, but the freeze was set by the sprint gate (heavy checks): only a green sprint gate clears it"; exit 3
+    echo "$sha" > "$main/.cook/task-gate-green"
+    printf '{"task":"%s","sha":"%s","ok":true,"at":"%s"}\n' "$T" "$sha" "$(date -u +%FT%TZ)" > "$W/task-gate.json"
+    echo "OK task gate $T ${sha:0:7} (task done), but the sprint gate's freeze stays: only a green sprint gate clears it"; exit 0
   fi
   rm -f "$main/.cook/ci-freeze"
   echo "$sha" > "$main/.cook/task-gate-green"
@@ -72,6 +74,9 @@ fi
 ci_log="$main/.cook/local-ci/$sha.log"
 if grep -qE '^make test(-task)?: [1-9][0-9]*$' "$W/task-gate.log" && ! grep -q 'Test Files ' "$ci_log" 2>/dev/null; then
   tail -15 "$W/task-gate.log"; echo "task gate $T: make test-task stopped before Vitest finished (infra): no freeze, run it again"; exit 2
+fi
+if grep -qE '^make test-sql: [1-9]' "$W/task-gate.log" && grep -qE 'could not connect|Connection refused|connection refused|Cannot connect to the Docker|no space left|pg_isready' "$ci_log" 2>/dev/null; then
+  tail -15 "$W/task-gate.log"; echo "task gate $T: test-sql could not reach Postgres/Docker (infra): no freeze, run it again"; exit 2
 fi
 mkdir -p "$main/.cook"
 printf '%s\ntask %s: CI cấp task đỏ trên %s %s (log: %s)\ntier=task\n' "$sha" "$T" "$COOK2_BASE" "${sha:0:7}" "$ci_log" > "$main/.cook/ci-freeze"

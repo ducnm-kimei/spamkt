@@ -74,8 +74,13 @@ if grep -qE '^make test: [1-9][0-9]*$' "$W/sprint-gate.log" && ! grep -q 'Test F
 fi
 # build-images (docker pulls/builds) and smoke-zalo (stack start-up) fail on Docker, port or network trouble as
 # often as on code: a red there does not freeze dev; run the gate again, and treat a repeat as a real failure.
-if grep -qE '^make (build-images|smoke-zalo): [1-9][0-9]*$' "$W/sprint-gate.log" && ! grep -qE '^make test: [1-9]' "$W/sprint-gate.log"; then
-  tail -15 "$W/sprint-gate.log"; echo "sprint gate $T: build-images/smoke-zalo red (possible infra): no freeze, run it again; a second red is a real failure, open a fix PR"; exit 2
+if grep -qE '^make (build-images|smoke-zalo): [1-9][0-9]*$' "$W/sprint-gate.log"; then
+  # First red on this head: possibly infra, no freeze. A second red on the same head is a real failure: freeze.
+  mkdir -p "$main/.cook"; seen="$main/.cook/sprint-gate-red-${sha:0:12}"
+  if [ ! -f "$seen" ]; then
+    : > "$seen"; tail -15 "$W/sprint-gate.log"
+    echo "sprint gate $T: build-images/smoke-zalo red (possible infra): no freeze, run it again; a second red on this head freezes dev"; exit 2
+  fi
 fi
 mkdir -p "$main/.cook"
 printf '%s\nsprint %s: CI nặng đỏ trên %s %s (log: %s)\ntier=sprint\n' "$sha" "$T" "$COOK2_BASE" "${sha:0:7}" "$ci_log" > "$main/.cook/ci-freeze"
