@@ -76,6 +76,8 @@ export const LOG_CONFIG_REASONS = [
   'must differ from the encryption master keys',
   'must be true or false',
   'must be a whole number from 1 to its documented maximum',
+  'must be 0 or 1',
+  'must be a whole number from 0 to its documented maximum',
   'false is allowed only with NODE_ENV=development',
   'must not be lower than AUTH_LOCKOUT_BASE_SECONDS',
   'only PLATFORM_JWT_SECRET_FILE is accepted',

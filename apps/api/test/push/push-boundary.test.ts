@@ -111,3 +111,50 @@ describe('notification settings boundary (S3-14c)', () => {
     expect(paths).toEqual(['modules/tenant/tenant.repository.ts']);
   });
 });
+
+// S3-15c (brainstorm §3.3-§3.5; invariants 7, 10): one web-push entry point (allowlist re-checked
+// where the request leaves), one TTL, PUSH_* read only by platform/config, and the new pure push
+// files never log.
+const TRANSPORT = 'modules/push/push-transport.ts';
+const QUIET = ['modules/push/push-limits.ts', 'modules/push/push-payload.ts', TRANSPORT];
+function deliveryViolations(path: string, text: string): string[] {
+  const found: string[] = [];
+  if (/from\s+'web-push'|import\(\s*'web-push'\s*\)/.test(text) && path !== TRANSPORT)
+    found.push('web-push');
+  if (/\bPUSH_TTL_S\s*=/.test(text) && path !== TRANSPORT) found.push('PUSH_TTL_S');
+  if (/process\.env\.PUSH_/.test(text) && !path.startsWith('platform/config/')) found.push('env');
+  if (QUIET.includes(path) && /logger|console\./.test(text)) found.push('log');
+  return found;
+}
+function allSources(dir: URL): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const url = new URL(entry.name + (entry.isDirectory() ? '/' : ''), dir);
+    if (entry.isDirectory()) return allSources(url);
+    return entry.name.endsWith('.ts') ? [relative(fileURLToPath(src), fileURLToPath(url))] : [];
+  });
+}
+describe('push delivery boundary (S3-15c)', () => {
+  it('holds over apps/api/src', () => {
+    const paths = allSources(src);
+    for (const path of QUIET) expect(paths).toContain(path);
+    for (const path of paths)
+      expect(deliveryViolations(path, readFileSync(new URL(path, src), 'utf8')), path).toEqual([]);
+  });
+  it.each([
+    ['modules/push/dev-push.service.ts', "import webpush from 'web-push';", 'web-push'],
+    ['modules/push/push.service.ts', "import type { RequestOptions } from 'web-push';", 'web-push'],
+    ['modules/push/push.service.ts', 'export const PUSH_TTL_S = 300;', 'PUSH_TTL_S'],
+    ['modules/push/push-limits.ts', 'const cap = process.env.PUSH_USER_CAP;', 'env'],
+    ['modules/push/push-limits.ts', 'logger.warn(x)', 'log'],
+    ['modules/push/push-payload.ts', 'console.log(x)', 'log'],
+    [TRANSPORT, 'console.error(x)', 'log'],
+  ])('detects a forbidden sample in %s %#', (path, text, rule) => {
+    expect(deliveryViolations(path, text)).toEqual([rule]);
+  });
+  it('accepts the allowed places', () => {
+    expect(
+      deliveryViolations(TRANSPORT, "import webpush from 'web-push'; const PUSH_TTL_S = 300;"),
+    ).toEqual([]);
+    expect(deliveryViolations('platform/config/push.ts', 'process.env.PUSH_X')).toEqual([]);
+  });
+});

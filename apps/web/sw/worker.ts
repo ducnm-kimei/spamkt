@@ -15,7 +15,14 @@ import { UUID } from '../lib/uuid';
 
 // Mirrors apps/api/src/modules/push/push-payload.ts (test/service-worker.test.ts checks they agree).
 export const PUSH_PAYLOAD_VERSION = 1;
-export const PUSH_KINDS: readonly string[] = ['diagnostic'];
+export const PUSH_KINDS: readonly string[] = [
+  'diagnostic',
+  'message',
+  'queue',
+  'mention',
+  'assigned',
+  'sla',
+];
 export const PUSH_TITLE_MAX = 80;
 export const PUSH_BODY_MAX = 160;
 export const GENERIC_PUSH_TITLE = 'spamkt';
@@ -27,8 +34,14 @@ export const STATIC_CACHE = 'next-static';
 const STATIC_EXPIRATION = { maxEntries: 200, maxAgeSeconds: 30 * 86_400, purgeOnQuotaError: true };
 const ICON_URL = '/icons/icon-192.png';
 /** Click path per notification kind; a kind without one (or anything else) opens FALLBACK_PATH. */
+const conversation = (id: string) => `/hop-chat/${id}`; // business kinds: id is the conversation
 export const CLICK_PATHS = new Map<string, (id: string) => string>([
   ['diagnostic', (id) => `/push-check?id=${id}`],
+  ['message', conversation],
+  ['queue', conversation],
+  ['mention', conversation],
+  ['assigned', conversation],
+  ['sla', conversation],
 ]);
 const FALLBACK_PATH = '/';
 
