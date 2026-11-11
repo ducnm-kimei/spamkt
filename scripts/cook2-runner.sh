@@ -222,6 +222,41 @@ wake_start() {
 }
 wake_stop() { [ -n "$WAKE_PID" ] && kill -TERM -- "-$WAKE_PID" 2>/dev/null; WAKE_PID=""; }
 unpark() { parked=""; wake_stop; }
+# Watch session (owner decision 12/11/2026): for the whole sprint, not only while parked, a Remote Control server
+# cook2-<target>-watch stays up. It costs no tokens until the owner messages it; a message starts a Claude session in
+# this checkout to look at a stuck cook2 session and operate it (status, stop, restart, read logs). The guide it
+# should read is written to $DIR/WATCH.md. A busy watch session counts as "another session working" (other_busy), so
+# the runner does not touch the cook2 session behind its back. Runs in its own process group, ends with the runner.
+WATCH_PID=""
+watch_guide() {
+  cat > "$DIR/WATCH.md" <<GUIDE
+# Giám sát cook2 $TARGET (phiên watch)
+
+Bạn là phiên giám sát, **không** chạy /cook2 và không tự viết code của task. Việc của bạn: xem phiên cook2-$TARGET có bị treo không và thao tác giúp chủ dự án.
+
+- Trạng thái: \`cat .cook2/$TARGET/state.json\`, \`tail -30 $DIR/runner.log\`, \`claude agents\`, log task: \`.cook2/$TARGET/<task>/\`.
+- Treo = phiên \`busy\` hàng chục phút không đổi \`state.json\` và không có tiến trình con, hoặc runner đang \`sleep\` mà task chưa xong.
+- Dừng runner: kill (SIGTERM) pid trong \`$DIR/lock/pid\` (\`make cook2-stop\` hỏng khi đường dẫn có dấu cách).
+- Chạy lại, cùng tài khoản Claude đang dùng: \`CLAUDE_CONFIG_DIR=\$CLAUDE_CONFIG_DIR make cook2-bg T=$TARGET\` từ checkout chính; cập nhật worktree lên origin/dev trước (\`git switch --detach origin/dev\`) để có script mới nhất.
+- Không merge \`--owner\`, không đổi cổng merge, không trả lời câu hỏi mở thay chủ dự án; luật ở CLAUDE.md.
+GUIDE
+}
+watch_start() {
+  [ -n "$WATCH_PID" ] && kill -0 "$WATCH_PID" 2>/dev/null && return 0
+  watch_guide
+  perl -e 'setpgrp(0, 0); exec @ARGV' claude remote-control --name "cook2-$TARGET-watch" --no-create-session-in-dir \
+    --capacity 2 --permission-mode "$MODE" </dev/null >>"$DIR/watch.log" 2>&1 &
+  WATCH_PID=$!
+  sleep 5
+  if ! kill -0 "$WATCH_PID" 2>/dev/null; then
+    WATCH_PID=""
+    log "Remote Control cook2-$TARGET-watch không chạy: $(strip_ansi < "$DIR/watch.log" | tr '\r' '\n' | grep -v '^[[:space:]]*$' | tail -1)"
+    notify "Không bật được cook2-$TARGET-watch (phiên giám sát). Xem $DIR/watch.log"
+    return 1
+  fi
+  log "phiên giám sát: Remote Control cook2-$TARGET-watch (pid $WATCH_PID); hướng dẫn: $DIR/WATCH.md"
+}
+watch_stop() { [ -n "$WATCH_PID" ] && kill -TERM -- "-$WATCH_PID" 2>/dev/null; WATCH_PID=""; }
 # True if another Claude session in this checkout is working (e.g. one the owner opened via -wake).
 other_busy() {
   claude agents --json 2>/dev/null | python3 -c '
@@ -351,6 +386,7 @@ notify_owner() {
 
 on_exit() {
   wake_stop
+  watch_stop
   close_session "runner exit"
   cleanup_leftovers
   stack_stop
@@ -358,6 +394,7 @@ on_exit() {
 }
 trap on_exit EXIT
 trap 'exit 143' TERM INT
+watch_start
 
 # Single coordinator: close idle background sessions left in this checkout, refuse if one is still working.
 while read -r old st; do
