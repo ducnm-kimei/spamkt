@@ -41,6 +41,7 @@ import {
   PermissionCache,
 } from '../../modules/rbac/permission-cache.js';
 import { recallHandler } from '../../modules/chat/inbound/recall.js';
+import { createSlaCheckHandlers } from '../../modules/chat/sla/sla-check.js';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import {
@@ -84,6 +85,8 @@ export interface WorkerRegistration {
  * tenant (S1-06e), one job at a time per process (light, bounded deletes). */
 export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
   { queue: 'maintenance', handlers: TOKEN_CLEANUP_HANDLERS, concurrency: 1 },
+  // S3-16c (US-INB-14; brainstorm §3.4): sla.check alerts of overdue waits.
+  { queue: 'reminder', handlers: createSlaCheckHandlers(), concurrency: 4 },
 ];
 
 /** The pub/sub event subscriptions of the production worker (S1-16m). */

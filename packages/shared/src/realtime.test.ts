@@ -21,6 +21,7 @@ import {
   realtimeChannelStatusChangedSchema,
   realtimeConversationAccessRevokedSchema,
   realtimeConversationAssigneesChangedSchema,
+  realtimeConversationSlaOverdueSchema,
   realtimeConversationUpdatedSchema,
   realtimeMessageReceivedSchema,
   realtimeMessageStatusChangedSchema,
@@ -76,6 +77,12 @@ const cases: [string, z.ZodType, Record<string, unknown>][] = [
   ['note.created', realtimeNoteCreatedSchema, { conversationId: id, noteId: id }],
   ['note.deleted', realtimeNoteDeletedSchema, { conversationId: id, noteId: id }],
   ['notifications.changed', realtimeNotificationsChangedSchema, {}],
+  // S3-16c: the conversation and the start of its wait, never who is alerted or the customer.
+  [
+    'conversation.sla_overdue',
+    realtimeConversationSlaOverdueSchema,
+    { conversationId: id, awaitingReplySince: at },
+  ],
 ];
 
 describe('realtime contract', () => {
@@ -94,6 +101,7 @@ describe('realtime contract', () => {
       noteCreated: 'note.created',
       noteDeleted: 'note.deleted',
       notificationsChanged: 'notifications.changed',
+      conversationSlaOverdue: 'conversation.sla_overdue',
       resync: 'realtime.resync',
     });
     expect(REALTIME_HANDSHAKE_CODES).toEqual([
@@ -137,6 +145,19 @@ describe('realtime contract', () => {
       if (key.endsWith('At') && typeof value === 'string') {
         expect(schema.safeParse({ ...ok, [key]: '05/11/2026' }).success, key).toBe(false);
       }
+    }
+  });
+
+  it('conversation.sla_overdue refuses a non-ISO wait start and the alert keys', () => {
+    const ok = { conversationId: id, awaitingReplySince: at };
+    for (const value of ['05/11/2026', '', null]) {
+      const bad = { ...ok, awaitingReplySince: value };
+      expect(realtimeConversationSlaOverdueSchema.safeParse(bad).success).toBe(false);
+    }
+    for (const key of ['userIds', 'branchId', 'slaMinutes', 'customerId']) {
+      expect(realtimeConversationSlaOverdueSchema.safeParse({ ...ok, [key]: id }).success).toBe(
+        false,
+      );
     }
   });
 

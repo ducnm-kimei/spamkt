@@ -13,12 +13,15 @@
 // { conversationId } to who sees it now. Known gap (follow-up): who lost a queued thread because the
 // kept customer's assignees took over is not told (the event carries no queue state); the server
 // still answers 404 for them, so only their open inbox is stale until it reloads.
+// S3-16c: conversation.sla_overdue { conversationId, awaitingReplySince } to who sees the
+// conversation now (as conversation.updated); its end comes through conversation.updated.
 import { LOG } from '@spamkt/logger';
 import {
   REALTIME_EVENTS,
   type RealtimeEventName,
   realtimeConversationAccessRevokedSchema as accessRevoked,
   realtimeConversationAssigneesChangedSchema as assigneesChanged,
+  realtimeConversationSlaOverdueSchema as slaOverdue,
   realtimeConversationUpdatedSchema as conversationUpdated,
   realtimeMessageReceivedSchema as messageReceived,
   realtimeMessageStatusChangedSchema as messageStatusChanged,
@@ -31,7 +34,9 @@ import type { z } from 'zod';
 import type { EventSubscription } from '../../platform/outbox/subscriber.js';
 import {
   CHAT_EVENT_VERSION,
+  CONVERSATION_SLA_OVERDUE_EVENT,
   CONVERSATION_UPDATED_EVENT,
+  conversationSlaOverdueEventSchema as slaOverdueData,
   CUSTOMER_ASSIGNEES_CHANGED_EVENT,
   CUSTOMER_MERGED_EVENT,
   conversationUpdatedEventSchema as updatedData,
@@ -237,6 +242,17 @@ export function createChatFanout(deps: FanoutDeps): { subscriptions: EventSubscr
       ),
       notificationsSubscription(fanOut),
       mergedSubscription(fanOut),
+      subscription(
+        fanOut,
+        CONVERSATION_SLA_OVERDUE_EVENT,
+        slaOverdueData,
+        ev.conversationSlaOverdue,
+        (d) =>
+          slaOverdue.parse({
+            conversationId: d.conversationId,
+            awaitingReplySince: d.awaitingReplySince,
+          }),
+      ),
     ],
   };
 }

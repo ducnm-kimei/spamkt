@@ -25,6 +25,7 @@ export const REALTIME_EVENTS = {
   noteCreated: 'note.created',
   noteDeleted: 'note.deleted',
   notificationsChanged: 'notifications.changed',
+  conversationSlaOverdue: 'conversation.sla_overdue',
   resync: 'realtime.resync',
 } as const;
 export type RealtimeEventName = (typeof REALTIME_EVENTS)[keyof typeof REALTIME_EVENTS];
@@ -75,6 +76,13 @@ export const realtimeNoteDeletedSchema = z.strictObject({
 /** S3-07c: the recipient's own notifications changed (reload GET /notifications); only to the
  * users concerned, no count, no id. */
 export const realtimeNotificationsChangedSchema = z.strictObject({});
+/** S3-16c (US-INB-14; brainstorm §3.6; invariants 2, 7): the conversation's customer has waited
+ * past the tenant's SLA since `awaitingReplySince`; to who sees the conversation now. The end of
+ * the overdue state (a reply, "done") comes through conversation.updated: reload. */
+export const realtimeConversationSlaOverdueSchema = z.strictObject({
+  conversationId: z.uuid(),
+  awaitingReplySince: instant,
+});
 /** To users with channel.view on the account (GET /channel-accounts/health): its item's fields. */
 export const realtimeChannelHealthChangedSchema = z.strictObject({
   channelAccountId: z.uuid(),
@@ -123,5 +131,6 @@ export interface RealtimeServerEvents {
   'note.created': z.infer<typeof realtimeNoteCreatedSchema>;
   'note.deleted': z.infer<typeof realtimeNoteDeletedSchema>;
   'notifications.changed': z.infer<typeof realtimeNotificationsChangedSchema>;
+  'conversation.sla_overdue': z.infer<typeof realtimeConversationSlaOverdueSchema>;
   'realtime.resync': z.infer<typeof realtimeResyncSchema>;
 }

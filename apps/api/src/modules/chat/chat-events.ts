@@ -18,6 +18,7 @@ export const NOTE_CREATED_EVENT = 'note.created';
 export const NOTE_DELETED_EVENT = 'note.deleted';
 export const NOTIFICATIONS_CHANGED_EVENT = 'notifications.changed';
 export const CUSTOMER_MERGED_EVENT = 'customer.merged';
+export const CONVERSATION_SLA_OVERDUE_EVENT = 'conversation.sla_overdue';
 export const CHAT_EVENT_VERSION = 1;
 const instant = z.iso.datetime();
 export const messageReceivedEventSchema = z.strictObject({
@@ -87,6 +88,11 @@ export const customerMergedEventSchema = z.strictObject({
   keptCustomerId: z.uuid(),
   mergedCustomerId: z.uuid(),
 });
+// S3-16c (US-INB-14; brainstorm §3.6; invariant 7): a wait passed the SLA; ids and the instant.
+export const conversationSlaOverdueEventSchema = z.strictObject({
+  conversationId: z.uuid(),
+  awaitingReplySince: instant,
+});
 const schemas = {
   [MESSAGE_RECEIVED_EVENT]: messageReceivedEventSchema,
   [MESSAGE_STATUS_CHANGED_EVENT]: messageStatusChangedEventSchema,
@@ -97,6 +103,7 @@ const schemas = {
   [NOTE_DELETED_EVENT]: noteDeletedEventSchema,
   [NOTIFICATIONS_CHANGED_EVENT]: notificationsChangedEventSchema,
   [CUSTOMER_MERGED_EVENT]: customerMergedEventSchema,
+  [CONVERSATION_SLA_OVERDUE_EVENT]: conversationSlaOverdueEventSchema,
 };
 class ChatEventError extends Error {
   readonly code = 'CHAT_EVENT_DB_FAILED';
