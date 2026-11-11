@@ -450,3 +450,130 @@ describe('headers and leaks', () => {
     }
   });
 });
+
+// S3-16d; US-INB-14/15; brainstorm §3.7; invariants 1, 2, 7: scoped read-time SLA.
+describe('inbox SLA at read time', () => {
+  it('uses the current threshold for list/detail, filters within scope, and fails closed', async () => {
+    const ta = await createTestTenant(`Inbox SLA A ${uuidv7()}`);
+    const tb = await createTestTenant(`Inbox SLA B ${uuidv7()}`);
+    const actors = Object.fromEntries(
+      await Promise.all(
+        ['owner', 'sale', 'otherSale', 'custom', 'ownerB'].map(async (key) => [
+          key,
+          await signedIn(key === 'ownerB' ? tb : ta, `SLA ${uuidv7()}`),
+        ]),
+      ),
+    );
+    const q1 = await branch(ta, 'SLA A');
+    const qb = await branch(tb, 'SLA B');
+    for (const tenantId of [ta, tb]) {
+      await withTenant(tenantId, async (tx) => {
+        const roleIds = await seedSystemRoles(tx, tenantId);
+        for (const key of tenantId === ta ? ['owner', 'sale', 'otherSale'] : ['ownerB']) {
+          await tx.insert(userBranchRoles).values({
+            tenantId,
+            userId: actors[key]!.userId,
+            roleId: roleIds[key === 'owner' || key === 'ownerB' ? 'owner' : 'sale'],
+            branchId: key === 'owner' || key === 'ownerB' ? null : q1,
+          });
+        }
+      });
+    }
+    const ca = await account(ta, q1, actors.owner!.userId);
+    const cb = await account(tb, qb, actors.ownerB!.userId);
+    const c = {
+      c1: await conversation(ta, q1, ca),
+      c2: await conversation(ta, q1, ca),
+      c3: await conversation(ta, q1, ca),
+      foreign: await conversation(tb, qb, cb),
+    };
+    await withTenant(ta, async (tx) => {
+      for (const [customerId, userId] of [
+        [c.c1.customerId, actors.sale!.userId],
+        [c.c2.customerId, actors.otherSale!.userId],
+      ]) {
+        await tx.execute(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind)
+          VALUES (${ta}, ${customerId}, ${userId}, 'sale')`);
+      }
+    });
+    const app = await createApp(config, createLogger('warn', { write: () => undefined }), [], {
+      tenantResolver: { resolve: async () => ta },
+    });
+    await app.listen(0, '127.0.0.1');
+    const port = (app.getHttpServer().address() as AddressInfo).port;
+    const call = (path: string, actor: SignedIn) =>
+      send(port, 'GET', `${hostA}:${port}`, path, {
+        lines: [['authorization', `Bearer ${actor.token}`]],
+      });
+    const listIds = async (path: string, actor: SignedIn) => {
+      const reply = await call(path, actor);
+      expect(reply.status).toBe(200);
+      return conversationListSchema
+        .parse(json(reply.text))
+        .items.map((i) => i.id)
+        .sort();
+    };
+    const ids = (...keys: (keyof typeof c)[]) => keys.map((key) => c[key].id).sort();
+    const setThreshold = (minutes: number | null) =>
+      withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE tenants SET settings = jsonb_set(settings, '{inbox}',
+          jsonb_build_object('slaMinutes', ${minutes}::int))`),
+      );
+    const list = async () => {
+      const reply = await call('/conversations', actors.owner!);
+      expect(reply.status).toBe(200);
+      return conversationListSchema.parse(json(reply.text)).items;
+    };
+    const detail = async () => {
+      const reply = await call(`/conversations/${c.c1.id}`, actors.sale!);
+      expect(reply.status).toBe(200);
+      return conversationDetailSchema.parse(json(reply.text));
+    };
+    const waiting = await withTenant(ta, async (tx) => {
+      const { rows } = await tx.execute<{ at: string }>(sql`UPDATE conversations
+        SET awaiting_reply_since = now() - interval '20 minutes'
+        WHERE id IN (${c.c1.id}, ${c.c2.id})
+        RETURNING to_char(awaiting_reply_since AT TIME ZONE 'UTC',
+          'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS at`);
+      return rows[0]!.at;
+    });
+    await withTenant(tb, (tx) =>
+      tx.execute(sql`UPDATE conversations SET awaiting_reply_since = now() - interval '20 minutes'
+        WHERE id = ${c.foreign.id}`),
+    );
+    try {
+      await setThreshold(15);
+      expect((await list()).find((i) => i.id === c.c1.id)).toMatchObject({
+        awaitingReplySince: waiting,
+        slaOverdue: true,
+      });
+      expect(await detail()).toMatchObject({ awaitingReplySince: waiting, slaOverdue: true });
+      expect((await list()).find((i) => i.id === c.c3.id)).toMatchObject({
+        awaitingReplySince: null,
+        slaOverdue: false,
+      });
+      expect(await listIds('/conversations?sla=overdue', actors.owner!)).toEqual(ids('c1', 'c2'));
+      expect(await listIds('/conversations?sla=overdue', actors.sale!)).toEqual(ids('c1'));
+      expect(codeOf(await call('/conversations?sla=overdue', actors.custom!))).toBe(
+        '403 PERMISSION_DENIED',
+      );
+      expect(codeOf(await call('/conversations?sla=abc', actors.owner!))).toBe('400 BAD_REQUEST');
+      await setThreshold(30);
+      expect((await list()).find((i) => i.id === c.c1.id)?.slaOverdue).toBe(false);
+      expect((await detail()).slaOverdue).toBe(false);
+      await setThreshold(null);
+      expect((await list()).find((i) => i.id === c.c1.id)).toMatchObject({
+        awaitingReplySince: waiting,
+        slaOverdue: false,
+      });
+      expect((await detail()).slaOverdue).toBe(false);
+      expect(await listIds('/conversations?sla=overdue', actors.owner!)).toEqual([]);
+      await withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE conversations SET awaiting_reply_since = NULL WHERE id = ${c.c1.id}`),
+      );
+      expect(await detail()).toMatchObject({ awaitingReplySince: null, slaOverdue: false });
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
+});

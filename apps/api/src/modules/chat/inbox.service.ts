@@ -19,6 +19,7 @@ import {
   conversationDoneResultSchema,
   conversationListQuerySchema,
   conversationListSchema,
+  effectiveSlaMinutes,
   type MarkReadResult,
   markReadBodySchema,
   markReadResultSchema,
@@ -29,6 +30,8 @@ import {
   type Scope,
   scopeOf,
 } from '@spamkt/shared';
+import { eq } from 'drizzle-orm';
+import { tenants } from '../../db/schema/index.js';
 import { type Tx, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { MediaStorage } from '../../platform/storage/media-storage.js';
@@ -62,6 +65,16 @@ import {
 export interface InboxActor {
   tenantId: string;
   userId: string;
+}
+
+// S3-16d; US-INB-14/15; brainstorm §3.7; invariants 1, 2, 7: caller's transaction under RLS.
+async function slaMinutesOf(tx: Tx, tenantId: string): Promise<number | null> {
+  const [tenant] = await tx
+    .select({ settings: tenants.settings })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .limit(1);
+  return effectiveSlaMinutes(tenant?.settings);
 }
 
 const badRequest = () => new AppException(400, API_ERROR_CODES.BAD_REQUEST);
@@ -125,16 +138,18 @@ export class InboxService {
   ): Promise<ConversationList> {
     const parsed = conversationListQuerySchema.safeParse(rawQuery);
     if (!parsed.success) throw badRequest();
-    const { cursor, limit, channelAccountId, status, queue } = parsed.data;
+    const { cursor, limit, channelAccountId, status, queue, sla } = parsed.data;
     const after = cursorOf(cursor);
     const filters = {
       ...(channelAccountId === undefined ? {} : { channelAccountId }),
       ...(status === undefined ? {} : { status }),
       ...(queue === undefined ? {} : { queue }),
+      ...(sla === undefined ? {} : { sla }),
     };
-    const page = await this.inTenant(actor, branchFilter, (tx, access, phone) =>
+    const page = await this.inTenant(actor, branchFilter, async (tx, access, phone) =>
       listConversations(tx, access, phone, {
         filters,
+        slaMinutes: await slaMinutesOf(tx, actor.tenantId),
         ...(after === undefined ? {} : { after }),
         limit,
       }),
@@ -168,6 +183,7 @@ export class InboxService {
           send,
           queueReach,
           recalled,
+          await slaMinutesOf(tx, actor.tenantId),
         );
         const {
           statusAt,

@@ -1942,6 +1942,8 @@ export interface components {
       preview: string | null;
     };
     ConversationDetailDto: {
+      /** Format: date-time */
+      awaitingReplySince: string | null;
       /** Format: uuid */
       branchId: string;
       branchName: string;
@@ -1963,6 +1965,7 @@ export interface components {
       lastMessageDirection: 'inbound' | 'outbound' | null;
       lastMessagePreview: string | null;
       name: string | null;
+      slaOverdue: boolean;
       /** @enum {string} */
       status: 'new' | 'open' | 'waiting' | 'done';
       /** Format: date-time */
@@ -1986,6 +1989,8 @@ export interface components {
       nextCursor: string | null;
     };
     ConversationListItemDto: {
+      /** Format: date-time */
+      awaitingReplySince: string | null;
       /** Format: uuid */
       branchId: string;
       branchName: string;
@@ -2001,6 +2006,7 @@ export interface components {
       lastMessageDirection: 'inbound' | 'outbound' | null;
       lastMessagePreview: string | null;
       name: string | null;
+      slaOverdue: boolean;
       /** @enum {string} */
       status: 'new' | 'open' | 'waiting' | 'done';
       /** @enum {string} */
@@ -4960,6 +4966,7 @@ export interface operations {
     parameters: {
       query?: {
         queue?: 'unassigned' | 'exclude';
+        sla?: 'overdue';
         status?: 'new' | 'open' | 'waiting' | 'done';
         channelAccountId?: string;
         branchIds?: string;

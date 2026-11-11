@@ -159,6 +159,9 @@ const conv = (id: string, name: string | null, over: Record<string, unknown> = {
   customerId: null,
   name,
   status: 'new',
+  // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
+  awaitingReplySince: null,
+  slaOverdue: false,
   lastMessageAt: '2026-11-06T02:41:00.000Z',
   lastMessagePreview: 'Chị ơi còn lịch chiều nay không ạ?',
   lastMessageDirection: 'inbound',

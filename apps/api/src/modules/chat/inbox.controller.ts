@@ -12,6 +12,7 @@ import {
   INBOX_PAGE_DEFAULT_LIMIT,
   INBOX_PAGE_MAX_LIMIT,
   INBOX_QUEUE_FILTERS,
+  INBOX_SLA_FILTERS,
   type ConversationCounts,
   type ConversationDetail,
   type ConversationDoneResult,
@@ -83,6 +84,8 @@ export class InboxController {
     schema: { type: 'string', format: 'uuid' },
   })
   @ApiQuery({ name: 'status', required: false, enum: [...INBOX_CONVERSATION_STATUSES] })
+  // S3-16d; US-INB-14/15; brainstorm §3.7; invariants 1, 2, 7: scoped overdue filter.
+  @ApiQuery({ name: 'sla', required: false, enum: [...INBOX_SLA_FILTERS] })
   @ApiQuery({ name: 'queue', required: false, enum: [...INBOX_QUEUE_FILTERS] })
   @ApiOkResponse({ type: ConversationListDto })
   @ApiProblemResponse(400, INVALID_QUERY)

@@ -840,6 +840,11 @@
       },
       "ConversationDetailDto": {
         "properties": {
+          "awaitingReplySince": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "branchId": {
             "format": "uuid",
             "type": "string"
@@ -901,6 +906,9 @@
             "nullable": true,
             "type": "string"
           },
+          "slaOverdue": {
+            "type": "boolean"
+          },
           "status": {
             "enum": ["new", "open", "waiting", "done"],
             "type": "string"
@@ -928,6 +936,8 @@
           "customerId",
           "name",
           "status",
+          "awaitingReplySince",
+          "slaOverdue",
           "lastMessageAt",
           "lastMessagePreview",
           "lastMessageDirection",
@@ -982,6 +992,11 @@
       },
       "ConversationListItemDto": {
         "properties": {
+          "awaitingReplySince": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "branchId": {
             "format": "uuid",
             "type": "string"
@@ -1023,6 +1038,9 @@
             "nullable": true,
             "type": "string"
           },
+          "slaOverdue": {
+            "type": "boolean"
+          },
           "status": {
             "enum": ["new", "open", "waiting", "done"],
             "type": "string"
@@ -1046,6 +1064,8 @@
           "customerId",
           "name",
           "status",
+          "awaitingReplySince",
+          "slaOverdue",
           "lastMessageAt",
           "lastMessagePreview",
           "lastMessageDirection",
@@ -7143,6 +7163,15 @@
             "required": false,
             "schema": {
               "enum": ["unassigned", "exclude"],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sla",
+            "required": false,
+            "schema": {
+              "enum": ["overdue"],
               "type": "string"
             }
           },
