@@ -316,6 +316,7 @@ const server = {
   list: [] as unknown[],
   /** Oldest first, as on screen. */
   messages: [] as unknown[],
+  notes: [] as unknown[],
   status: [] as unknown[],
   send: undefined as undefined | ((c: Call) => Response | Promise<Response>),
 };
@@ -344,6 +345,8 @@ function routes(c: Call): Response | Promise<Response> | undefined {
   }
   if (tail === '/messages')
     return json({ items: [...server.messages].reverse(), nextCursor: null });
+  // S3-17e: no internal notes unless a test says so.
+  if (tail === '/notes') return json({ items: server.notes, nextCursor: null });
   if (tail === '/read' && c.method === 'POST')
     return json({ conversationId: id, lastReadAt: at(59), unreadCount: 0 });
   return undefined;
@@ -399,6 +402,7 @@ beforeEach(() => {
   server.me = owner;
   server.list = [];
   server.messages = [];
+  server.notes = [];
   server.status = [];
   server.send = undefined;
   vi.stubGlobal('ResizeObserver', ResizeObserverStub);
@@ -549,6 +553,52 @@ describe('Inbox realtime: reloads without refetching whole lists', () => {
     expect(pageReads(calls, B)).toHaveLength(0);
     expect(readCalls(calls, A)).toHaveLength(1);
     expect(readCalls(calls, B)).toHaveLength(0);
+  });
+
+  // S3-17e; US-INB-11: a note event reads the open thread's newest note page (coalesced), only there.
+  it('reads the open conversation’s newest note page on note.created and note.deleted', async () => {
+    server.list = [conv(A, 'Chị Thu Hà'), conv(B, 'Anh Minh', { lastMessageAt: at(40) })];
+    server.messages = [staff(40)];
+    nav.go(`/hop-chat/${A}?tab=all`);
+    const calls = mockApi(routes);
+    renderInbox();
+    const log = await messageLog();
+    expect(await log.findByText('Tin 40')).toBeTruthy();
+    await settle(100);
+    const noteReads = (id: string) =>
+      calls.filter((c) => c.method === 'GET' && c.path === `/conversations/${id}/notes`);
+    const reads = noteReads(A).length;
+    expect(reads).toBeGreaterThan(0);
+
+    server.notes = [
+      {
+        id: uid(90),
+        conversationId: A,
+        createdAt: at(45),
+        author: { id: uid(1), name: 'Chủ Spa' },
+        body: 'Khách dị ứng phấn',
+        deleted: false,
+        canDelete: false,
+        mentions: [],
+      },
+    ];
+    act(() => {
+      rt.emit('note.created', { conversationId: A, noteId: uid(90) });
+      rt.emit('note.created', { conversationId: A, noteId: uid(90) });
+    });
+    expect(await log.findByText('Khách dị ứng phấn')).toBeTruthy();
+    expect(noteReads(A)).toHaveLength(reads + 1);
+    expect(cursorOf(noteReads(A).at(-1))).toBeNull();
+
+    server.notes = [{ ...(server.notes[0] as object), deleted: true, body: null }];
+    act(() => rt.emit('note.deleted', { conversationId: A, noteId: uid(90) }));
+    expect(await log.findByText('Ghi chú đã xóa')).toBeTruthy();
+
+    const before = noteReads(A).length;
+    act(() => rt.emit('note.created', { conversationId: B, noteId: uid(91) }));
+    await settle();
+    expect(noteReads(A)).toHaveLength(before);
+    expect(noteReads(B)).toHaveLength(0);
   });
 
   it('patches conversation.updated into the cached row without any API call', async () => {

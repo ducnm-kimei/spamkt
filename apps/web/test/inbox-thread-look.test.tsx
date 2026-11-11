@@ -205,6 +205,8 @@ function openThread(
         ],
         nextCursor: null,
       });
+    // S3-17e: no internal notes in this fixture.
+    if (c.path === `/conversations/${ID}/notes`) return json({ items: [], nextCursor: null });
     if (c.path === `/conversations/${ID}/read`)
       return json({ conversationId: ID, lastReadAt: at(50), unreadCount: 0 });
     if (c.path === '/channel-accounts/status') {

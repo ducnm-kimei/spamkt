@@ -232,6 +232,8 @@ function routes(options: {
     if (c.path === `/conversations/${ID}`) return options.detail?.() ?? json(detailOf());
     if (c.path === `/conversations/${ID}/messages`)
       return options.messages?.(c) ?? json(pageOf([msg(1)]));
+    // S3-17e: no internal notes in this fixture.
+    if (c.path === `/conversations/${ID}/notes`) return json({ items: [], nextCursor: null });
     if (c.path === `/conversations/${ID}/read` && c.method === 'POST')
       return json({
         conversationId: ID,
