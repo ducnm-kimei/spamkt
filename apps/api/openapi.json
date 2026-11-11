@@ -7386,6 +7386,34 @@
         "operationId": "listConversations",
         "parameters": [
           {
+            "description": "Needs customer.view; narrowed to the caller's customer.view scope.",
+            "in": "query",
+            "name": "tagId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "assigneeUserId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "unread",
+            "required": false,
+            "schema": {
+              "enum": ["true"],
+              "type": "string"
+            }
+          },
+          {
             "in": "query",
             "name": "queue",
             "required": false,
@@ -7497,7 +7525,7 @@
                 }
               }
             },
-            "description": "Missing chat.view and chat.queue (PERMISSION_DENIED). The user lacks the functional permission chat.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+            "description": "Missing chat.view and chat.queue, or tagId without customer.view (PERMISSION_DENIED). The user lacks the functional permission chat.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
           },
           "404": {
             "content": {

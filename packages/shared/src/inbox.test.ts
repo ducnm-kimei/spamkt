@@ -128,6 +128,33 @@ describe('inbox schemas', () => {
     expect(conversationListQuerySchema.safeParse({ queue: 'all' }).success).toBe(false);
   });
 
+  // S3-17a; US-INB-17; brainstorm §3.1: server-side unread / assignee / tag filters.
+  it('accepts unread=true only', () => {
+    expect(conversationListQuerySchema.parse({ unread: 'true' }).unread).toBe('true');
+    for (const unread of ['1', 'false', 'yes', '', true]) {
+      expect(conversationListQuerySchema.safeParse({ unread }).success, String(unread)).toBe(false);
+    }
+  });
+
+  it.each(['assigneeUserId', 'tagId'] as const)('%s: a UUID, lower-cased', (key) => {
+    const upper = '0190A1B2-C3D4-7E5F-8A9B-0C1D2E3F4A5B';
+    expect(conversationListQuerySchema.parse({ [key]: upper })[key]).toBe(upper.toLowerCase());
+    for (const bad of ['abc', '', '0190a1b2-c3d4-7e5f-8a9b']) {
+      expect(conversationListQuerySchema.safeParse({ [key]: bad }).success, bad).toBe(false);
+    }
+  });
+
+  it('combines the new filters with the existing ones', () => {
+    const parsed = conversationListQuerySchema.parse({
+      unread: 'true',
+      sla: 'overdue',
+      queue: 'exclude',
+      assigneeUserId: id,
+      tagId: id,
+    });
+    expect(parsed).toMatchObject({ unread: 'true', assigneeUserId: id, tagId: id });
+  });
+
   it.each([
     ['list item', conversationListItemSchema, item],
     ['detail', conversationDetailSchema, detail],

@@ -5058,6 +5058,10 @@ export interface operations {
   listConversations: {
     parameters: {
       query?: {
+        /** @description Needs customer.view; narrowed to the caller's customer.view scope. */
+        tagId?: string;
+        assigneeUserId?: string;
+        unread?: 'true';
         queue?: 'unassigned' | 'exclude';
         sla?: 'overdue';
         status?: 'new' | 'open' | 'waiting' | 'done';
@@ -5100,7 +5104,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing chat.view and chat.queue (PERMISSION_DENIED). The user lacks the functional permission chat.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      /** @description Missing chat.view and chat.queue, or tagId without customer.view (PERMISSION_DENIED). The user lacks the functional permission chat.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
       403: {
         headers: {
           [name: string]: unknown;

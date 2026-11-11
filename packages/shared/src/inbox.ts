@@ -43,6 +43,7 @@ const limitValue = z
   .transform(Number)
   .pipe(z.number().int().min(1).max(INBOX_PAGE_MAX_LIMIT));
 const limit = limitValue.default(INBOX_PAGE_DEFAULT_LIMIT);
+const lowerUuid = z.uuid().transform((v) => v.toLowerCase());
 /** `branchIds` is parsed apart (parseBranchFilter), never through this schema. */
 export const conversationListQuerySchema = z.strictObject({
   cursor: cursorSchema.optional(),
@@ -51,6 +52,10 @@ export const conversationListQuerySchema = z.strictObject({
   status: conversationStatusSchema.optional(),
   queue: z.enum(INBOX_QUEUE_FILTERS).optional(),
   sla: z.enum(INBOX_SLA_FILTERS).optional(),
+  // S3-17a; US-INB-17; brainstorm §3.1; invariant 2: server-side filters inside the list scope.
+  unread: z.literal('true').optional(),
+  assigneeUserId: lowerUuid.optional(),
+  tagId: lowerUuid.optional(),
 });
 export const messagePageQuerySchema = z.strictObject({ cursor: cursorSchema.optional(), limit });
 // Lengths in Unicode code points, as char_length and previewOf count them (not UTF-16 units).
@@ -261,7 +266,6 @@ export const notificationListSchema = z.strictObject({
   ...pageOf(notificationItemSchema).shape,
   unreadCount,
 });
-const lowerUuid = z.uuid().transform((v) => v.toLowerCase());
 /** Exactly one of: up to 100 ids of the caller's rows (others ignored), or every row. */
 export const markNotificationsReadBodySchema = z.union([
   z.strictObject({ ids: z.array(lowerUuid).min(1).max(NOTIFICATION_READ_MAX) }),
