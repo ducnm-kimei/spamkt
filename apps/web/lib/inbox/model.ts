@@ -2,6 +2,7 @@
 // list and counter (CLAUDE.md invariant 2); the tabs here only pick which `queue` to ask for.
 import {
   INBOX_CONVERSATION_STATUSES,
+  MENTION_MAX,
   RETRYABLE_SEND_ERRORS,
   SEND_MESSAGE_TEXT_MAX,
   UNREAD_COUNT_CAP,
@@ -321,4 +322,45 @@ export function composerStateOf(flags: {
 }): ComposerState {
   if (!flags.canSend) return 'read_only';
   return flags.removed || flags.lockedByConflict ? 'removed' : 'editable';
+}
+
+// S3-17f; US-INB-12; brainstorm §3.6; invariant 2: @mention helpers of the note composer. The ids
+// sent come only from people picked from the API's suggestions; the server checks them again.
+const MENTION_QUERY_MAX = 40;
+/** The text after the nearest `@` before the caret, if that `@` starts the text or follows a space. */
+export function activeMentionQuery(
+  text: string,
+  caret: number,
+): { start: number; query: string } | null {
+  const before = text.slice(0, caret);
+  const start = before.lastIndexOf('@');
+  if (start < 0) return null;
+  if (start > 0 && !/\s/.test(before.charAt(start - 1))) return null;
+  const query = before.slice(start + 1);
+  if (query.includes('\n') || [...query].length > MENTION_QUERY_MAX) return null;
+  return { start, query };
+}
+
+/** Replaces `@query` (start..caret) by `@Tên ` and puts the caret after it. */
+export function insertMention(
+  text: string,
+  start: number,
+  caret: number,
+  name: string,
+): { text: string; caret: number } {
+  const inserted = `@${name} `;
+  return {
+    text: text.slice(0, start) + inserted + text.slice(caret),
+    caret: start + inserted.length,
+  };
+}
+
+/** Picked people whose `@Tên` is still in the text: no duplicates, at most MENTION_MAX. */
+export function mentionIdsIn(
+  text: string,
+  picked: readonly { userId: string; name: string }[],
+): string[] {
+  const ids = new Set<string>();
+  for (const person of picked) if (text.includes(`@${person.name}`)) ids.add(person.userId);
+  return [...ids].slice(0, MENTION_MAX);
 }
