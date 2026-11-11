@@ -3,7 +3,7 @@
 // mounted route has no entry (a new route must be given its four cases) or an entry has no route.
 // An entry only says how to build a request (target kind, body); the expected status is derived
 // from the route's own metadata (@RequirePermission / @Authenticated / @Public) and permissions.md.
-import { randomInt } from 'node:crypto';
+import { createECDH, randomBytes, randomInt } from 'node:crypto';
 import { v7 as uuidv7 } from 'uuid';
 import type { Actor, Loc, TenantWorld, World } from './permission-world.js';
 import { addBranch, branchOf, PASSWORD } from './permission-world.js';
@@ -17,6 +17,7 @@ export type TargetKind =
   | 'branch'
   | 'role'
   | 'mySession'
+  | 'pushSubscription'
   | 'channelAccount'
   | 'conversation'
   | 'message'
@@ -299,6 +300,24 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   },
   'DELETE /tenant/logo': { kind: 'none' },
   'GET /tenant/subscription': { kind: 'none' },
+  'GET /push/subscriptions': { kind: 'none' },
+  'POST /push/subscriptions': {
+    kind: 'none',
+    body: () => {
+      const e = createECDH('prime256v1');
+      e.generateKeys();
+      return {
+        subscription: {
+          endpoint: `https://fcm.googleapis.com/fcm/send/${uuidv7()}`,
+          keys: {
+            p256dh: e.getPublicKey().toString('base64url'),
+            auth: randomBytes(16).toString('base64url'),
+          },
+        },
+      };
+    },
+  },
+  'DELETE /push/subscriptions/:id': { kind: 'pushSubscription' },
   'GET /me': { kind: 'none' },
   'GET /me/sessions': { kind: 'none' },
   'GET /me/sessions/:id': { kind: 'mySession' },

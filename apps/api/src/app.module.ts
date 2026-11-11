@@ -29,6 +29,7 @@ import { PermissionGuard } from './modules/rbac/permission.guard.js';
 import { PermissionsService } from './modules/rbac/permissions.service.js';
 import { RbacModule } from './modules/rbac/rbac.module.js';
 import { AUTH_JWT_SECRET_FILE } from './platform/config/auth.js';
+import { PushModule } from './modules/push/push.module.js';
 import { DevPushModule } from './modules/push/dev-push.module.js';
 import {
   type ApiConfig,
@@ -115,6 +116,7 @@ export async function createApp(
     ...(platform === undefined
       ? []
       : [PlatformAuthModule, PlatformTenantsModule, PlatformChannelHealthModule]),
+    PushModule, // S3-14a: per-user push devices.
     DevPushModule.register(config),
     ...modules,
   ];

@@ -121,6 +121,8 @@ import { SESSION_MODELS } from '../src/modules/auth/me-sessions.controller.js';
 import { PLATFORM_AUTH_MODELS } from '../src/modules/platform/auth/platform-auth.controller.js';
 import { PLATFORM_CHANNEL_HEALTH_MODELS } from '../src/modules/platform/channel-health/channel-health.controller.js';
 import { PLATFORM_TENANT_MODELS } from '../src/modules/platform/tenants/tenants.controller.js';
+import { PUSH_MODELS } from '../src/modules/push/push.module.js';
+import { pushSubscribeRequestSchema, pushDeviceSchema, pushDeviceListSchema } from '@spamkt/shared';
 import { DEV_PUSH_MODELS } from '../src/modules/push/dev-push.module.js';
 import { DbAccessError } from '../src/platform/db/index.js';
 import { AppException, ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
@@ -286,6 +288,8 @@ describe('OpenAPI generation', () => {
       '/platform/tenants/{id}/reactivate',
       '/platform/tenants/{id}/subscription',
       '/platform/tenants/{id}/suspend',
+      '/push/subscriptions',
+      '/push/subscriptions/{id}',
       '/quick-replies', // S3-08b
       '/quick-replies/{id}',
       '/readyz',
@@ -444,6 +448,11 @@ describe('development push check (S0-11c)', () => {
   it('documents exactly the fields of the shared zod contracts, with the same required ones', async () => {
     const doc = await createOpenApiDocument();
     const pairs: [string, z.ZodObject][] = [
+      ['PushSubscribeRequestDto', pushSubscribeRequestSchema],
+      ['PushSubscriptionDto', pushSubscribeRequestSchema.shape.subscription],
+      ['PushSubscriptionKeysDto', pushSubscribeRequestSchema.shape.subscription.shape.keys],
+      ['PushDeviceDto', pushDeviceSchema],
+      ['PushDeviceListDto', pushDeviceListSchema],
       ['DevPushSubscribeRequestDto', devPushSubscribeRequestSchema],
       ['DevPushSubscriptionDto', devPushSubscribeRequestSchema.shape.subscription],
       ['DevPushSubscriptionKeysDto', devPushSubscribeRequestSchema.shape.subscription.shape.keys],
@@ -728,6 +737,7 @@ describe('pagination schemas', () => {
         ...Object.keys(PASSWORD_CHANGE_MODELS),
         ...Object.keys(CREDENTIAL_TOKEN_MODELS),
         ...Object.keys(DEV_PUSH_MODELS),
+        ...Object.keys(PUSH_MODELS),
         'LoginOtpSettingsRequestDto',
         'PageDto',
         'ProbeStatusDto',
@@ -1165,4 +1175,32 @@ it('documents the customer timeline (S3-13a)', async () => {
   expect(Object.keys(note?.properties ?? {}).sort()).toEqual(
     ['at', 'author', 'body', 'id', 'kind'].sort(),
   );
+});
+
+describe('per-user push OpenAPI (S3-14a)', () => {
+  it('documents authenticated operations and fixed problem responses', async () => {
+    const doc = await createOpenApiDocument();
+    for (const [path, method, operationId, status, problems] of [
+      ['/push/subscriptions', 'post', 'registerPushSubscription', 200, [400, 401, 409]],
+      ['/push/subscriptions', 'get', 'listPushSubscriptions', 200, [401]],
+      ['/push/subscriptions/{id}', 'delete', 'deletePushSubscription', 204, [401, 404]],
+    ] as const) {
+      const op = doc.paths[path]?.[method];
+      expect(op?.operationId).toBe(operationId);
+      expect(op?.security).toEqual([{ [BEARER_SCHEME]: [] }]);
+      expect(op?.responses[status]).toBeDefined();
+      for (const code of problems) expect(op?.responses[code]).toBeDefined();
+    }
+    expect(doc.components?.schemas?.['PushSubscriptionDto']).toMatchObject({
+      properties: { endpoint: { maxLength: 1024 } },
+    });
+    expect(Object.keys(DEV_PUSH_MODELS)).toEqual([
+      'DevPushSubscriptionKeysDto',
+      'DevPushSubscriptionDto',
+      'DevPushSubscribeRequestDto',
+      'DevPushSubscribeResponseDto',
+      'DevPushTestRequestDto',
+      'DevPushTestResponseDto',
+    ]);
+  });
 });

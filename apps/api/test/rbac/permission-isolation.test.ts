@@ -44,6 +44,7 @@ const TABLES = [
   'branches',
   'channel_accounts',
   'user_sessions',
+  'push_subscriptions',
   'refresh_tokens',
   'audit_logs',
   'outbox_events',
@@ -145,7 +146,13 @@ describe('records of B are neither served nor changed through A', () => {
     const spec = ROUTE_SPECS[row.route]!;
     const bad: string[] = [];
     for (const actor of world.actors) {
-      const target = await makeTarget(spec, world.b, actor, 'q1', spec.kind === 'mySession');
+      const target = await makeTarget(
+        spec,
+        world.b,
+        actor,
+        'q1',
+        spec.kind === 'mySession' || spec.kind === 'pushSubscription',
+      );
       const body = spec.body?.({ world, tenant: world.b, actor, target });
       const before = await fingerprint(world.b.tenantId);
       const out = await callRoute(
