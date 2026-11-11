@@ -90,6 +90,7 @@ describe('normalizeMessage: each msgType from the spike', () => {
       quoteMsgId: null,
       text: 'Xin chào spa',
       attachment: null,
+      delivery: 'history',
     });
     expect(event.ts?.endsWith('Z')).toBe(true);
   });
@@ -287,6 +288,34 @@ describe('receivedAt is per call, not part of the reusable scope', () => {
       later,
     );
     expect(recall.ok && recall.event.receivedAt).toBe(later);
+  });
+});
+
+// S3-15a (US-PUSH-03, brainstorm §3.1, invariant 4): the caller says how the item arrived; the
+// default (no fourth argument) is the safe one, history, which is never pushed.
+describe('normalizeMessage: delivery', () => {
+  it('defaults to history with three arguments', () => {
+    const result = normalizeMessage(scope, raw(), RECEIVED_AT);
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.event.delivery).toBe('history');
+  });
+
+  it.each(['live', 'history'] as const)('keeps an explicit %s', (delivery) => {
+    const result = normalizeMessage(scope, raw(), RECEIVED_AT, delivery);
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.event.delivery).toBe(delivery);
+    expect(inboundMessageSchema.parse(result.event)).toEqual(result.event);
+  });
+
+  it('a self-sent message keeps the delivery it was given', () => {
+    const result = normalizeMessage(
+      scope,
+      raw({ uidFrom: SPA }, { isSelf: true }),
+      RECEIVED_AT,
+      'live',
+    );
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.event).toMatchObject({ origin: 'other_device', delivery: 'live' });
   });
 });
 

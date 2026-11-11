@@ -27,6 +27,9 @@ export const messageReceivedEventSchema = z.strictObject({
   direction: z.enum(['inbound', 'outbound']),
   origin: messageOriginSchema,
   contentKind: z.enum(MESSAGE_CONTENT_KINDS),
+  // S3-15a: true only for a customer message from the live listener; consumers other than push
+  // ignore it (an older event without the field parses as false).
+  live: z.boolean().default(false),
 });
 export const conversationUpdatedEventSchema = z.strictObject({
   conversationId: z.uuid(),

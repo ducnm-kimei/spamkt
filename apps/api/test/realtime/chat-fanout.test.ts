@@ -308,9 +308,10 @@ describe('payload schemas', () => {
     const at = new Date().toISOString();
     for (const contentKind of MESSAGE_CONTENT_KINDS) {
       const data = { ...receivedData(id), contentKind };
-      expect(realtimeMessageReceivedSchema.parse(messageReceivedEventSchema.parse(data))).toEqual(
-        data,
-      );
+      // S3-15a: the outbox adds only `live` (default false), which the fanout never projects.
+      const { live, ...client } = messageReceivedEventSchema.parse(data);
+      expect(live).toBe(false);
+      expect(realtimeMessageReceivedSchema.parse(client)).toEqual(data);
     }
     for (const status of MESSAGE_SEND_STATUSES) {
       const data = { conversationId: id, messageId: id, sentAt: at, status, error: null };
@@ -505,6 +506,28 @@ describe('delivery', () => {
     for (const secret of [NAME, PHONE, PHONE.slice(-9), TEXT, c1.customerId!]) {
       expect(raw).not.toContain(secret);
     }
+  });
+
+  // S3-15a (US-PUSH-03, brainstorm §3.1): `live` is for the push producer only; the Socket.IO
+  // payload keeps exactly its six keys.
+  it('a live message.received reaches the client without the live flag', async () => {
+    const owner = sentinels[0]!.conn;
+    reset();
+    await publish(a.tenantId, MESSAGE_RECEIVED_EVENT, {
+      ...receivedData(c1.id, c1.messageId),
+      live: true,
+    });
+    await settle([owner]);
+    const [only] = copies(owner, MESSAGE_RECEIVED_EVENT, c1.id);
+    expect(Object.keys(only!.payload).sort()).toEqual([
+      'contentKind',
+      'conversationId',
+      'direction',
+      'messageId',
+      'origin',
+      'sentAt',
+    ]);
+    expect(only!.payload).not.toHaveProperty('live');
   });
 
   it('a repeated eventId is delivered once; one message keeps its status order', async () => {

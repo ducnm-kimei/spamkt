@@ -97,6 +97,9 @@ export function createTestStreams(redis: Redis) {
         JSON.stringify(data),
       ]);
     },
+    /** An event payload exactly as given (no schema pass), e.g. one written before a field existed. */
+    appendEventJson: (scope: Scope, eventType: string, payload: Record<string, unknown>) =>
+      append(scope, 'event', ['event_type', eventType, 'payload', JSON.stringify(payload)]),
     async cleanup() {
       await redis.del(...keys);
     },

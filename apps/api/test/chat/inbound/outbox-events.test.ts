@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { closeDatabase, withTenant } from '../../../src/platform/db/index.js';
 import { messageHandler } from '../../../src/modules/chat/inbound/message-ingest.js';
+import { messageReceivedEventSchema } from '../../../src/modules/chat/chat-events.js';
 import {
   applyConversation,
   clearPreviewIfLast,
@@ -251,5 +252,80 @@ describe('transactional chat events', () => {
       expect(JSON.stringify(outbox)).not.toContain(secret);
       expect(h.logs.join('')).not.toContain(secret);
     }
+  });
+});
+
+// S3-15a (US-PUSH-03, brainstorm §3.1, invariant 4): `message.received.live` mirrors the gateway's
+// delivery flag; anything but an explicit `live` is false; dedupe and recall suppression unchanged.
+describe('message.received live flag', () => {
+  const received = async (f: IngestFixture) =>
+    (await events(f)).filter((e) => e.event_type === 'message.received');
+
+  it.each([
+    ['live', true],
+    ['history', false],
+  ] as const)('a customer message delivered %s → live %s', async (delivery, live) => {
+    const f = await h.fixture();
+    await f.fake.inject(message(f, { delivery }));
+    const o = h.consume(f);
+    await h.drained(f, o, 1);
+    const outbox = await received(f);
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]!.payload.live).toBe(live);
+  });
+
+  it('a stream entry written before the field existed → live false', async () => {
+    const f = await h.fixture();
+    const legacy: Record<string, unknown> = { ...message(f) };
+    delete legacy.delivery;
+    await f.streams.appendEventJson(f, 'message', legacy);
+    const o = h.consume(f);
+    await h.drained(f, o, 1);
+    const outbox = await received(f);
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]!.payload.live).toBe(false);
+  });
+
+  it.each([
+    ['history', 'live'],
+    ['live', 'history'],
+  ] as const)('one zalo_msg_id delivered %s then %s: one row, one event', async (a, b) => {
+    const f = await h.fixture();
+    const m = message(f, { delivery: a });
+    await f.fake.inject(m);
+    await f.fake.inject({ ...m, delivery: b });
+    const o = h.consume(f);
+    await h.drained(f, o, 2);
+    expect((await snapshot(f)).messages).toHaveLength(1);
+    const outbox = await received(f);
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]!.payload.live).toBe(a === 'live');
+  });
+
+  it('a live message recalled before it arrived writes no event', async () => {
+    const f = await h.fixture();
+    const m = message(f, { delivery: 'live' });
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO message_keys
+      (id, tenant_id, channel_account_id, kind, key, pending_recall_at)
+      VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${f.channelAccountId}, 'zalo_msg_id', ${m.externalEventId}, ${m.receivedAt})`),
+    );
+    await f.fake.inject(m);
+    const o = h.consume(f);
+    await h.drained(f, o, 1);
+    expect((await snapshot(f)).messages).toHaveLength(1);
+    expect(await received(f)).toHaveLength(0);
+  });
+
+  it('an older outbox payload without live parses as live false', () => {
+    const old = {
+      conversationId: uuidv7(),
+      messageId: uuidv7(),
+      sentAt: new Date().toISOString(),
+      direction: 'inbound',
+      origin: 'customer',
+      contentKind: 'text',
+    };
+    expect(messageReceivedEventSchema.parse(old)).toEqual({ ...old, live: false });
   });
 });
