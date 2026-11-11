@@ -301,6 +301,8 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   },
   'DELETE /tenant/logo': { kind: 'none' },
   'GET /tenant/subscription': { kind: 'none' },
+  // S3-15e2; US-PUSH-05, -07; brainstorm §3.9; invariants 1, 7, 10.
+  'POST /push/opened': { kind: 'none', body: () => ({ kind: 'message' }) },
   'GET /push/settings': { kind: 'none' },
   'PUT /push/settings': { kind: 'none', body: () => NOTIFICATION_SETTINGS_DEFAULTS },
   'GET /push/subscriptions': { kind: 'none' },

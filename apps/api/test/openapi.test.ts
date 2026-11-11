@@ -126,6 +126,7 @@ import {
   pushSubscribeRequestSchema,
   pushDeviceSchema,
   pushDeviceListSchema,
+  pushOpenedRequestSchema,
   pushTestRequestSchema,
   pushTestResponseSchema,
   notificationSettingsSchema,
@@ -296,6 +297,7 @@ describe('OpenAPI generation', () => {
       '/platform/tenants/{id}/reactivate',
       '/platform/tenants/{id}/subscription',
       '/platform/tenants/{id}/suspend',
+      '/push/opened', // S3-15e2; US-PUSH-07; brainstorm §3.9; invariants 1, 7, 10.
       '/push/settings',
       '/push/subscriptions',
       '/push/subscriptions/{id}',
@@ -464,6 +466,7 @@ describe('development push check (S0-11c)', () => {
       ['PushDeviceDto', pushDeviceSchema],
       ['PushDeviceListDto', pushDeviceListSchema],
       ['PushTestRequestDto', pushTestRequestSchema],
+      ['PushOpenedRequestDto', pushOpenedRequestSchema],
       ['PushTestResponseDto', pushTestResponseSchema],
       ['NotificationSettingsDto', notificationSettingsSchema],
       ['DevPushSubscribeRequestDto', devPushSubscribeRequestSchema],
@@ -1194,6 +1197,8 @@ describe('per-user push OpenAPI (S3-14a)', () => {
   it('documents authenticated operations and fixed problem responses', async () => {
     const doc = await createOpenApiDocument();
     for (const [path, method, operationId, status, problems] of [
+      // S3-15e2; US-PUSH-07; brainstorm §3.9; invariants 1, 7, 10.
+      ['/push/opened', 'post', 'recordPushOpened', 204, [400, 401, 503]],
       ['/push/settings', 'get', 'getPushSettings', 200, [401]],
       ['/push/settings', 'put', 'putPushSettings', 200, [400, 401]],
       ['/push/subscriptions', 'post', 'registerPushSubscription', 200, [400, 401, 409]],
@@ -1249,4 +1254,24 @@ it('documents notification settings constraints (S3-14c)', async () => {
   expect(schemaOf(doc, 'TenantSettingsUpdateDto')?.properties?.pushPrivacy).toMatchObject({
     type: 'boolean',
   });
+});
+
+// S3-15e2; US-PUSH-07; brainstorm §3.9; invariants 1, 7, 10.
+it('documents the opened kind enum and metric failure', async () => {
+  const doc = await createOpenApiDocument();
+  expect(schemaOf(doc, 'PushOpenedRequestDto')?.properties?.kind).toMatchObject({
+    type: 'string',
+    enum: [...PUSH_SETTING_KINDS],
+  });
+  expect(doc.paths['/push/opened']?.post?.requestBody).toMatchObject({
+    required: true,
+    content: {
+      'application/json': { schema: { $ref: '#/components/schemas/PushOpenedRequestDto' } },
+    },
+  });
+  const unavailable = (doc.paths['/push/opened']?.post?.responses ?? {}) as Record<
+    string,
+    { description?: string }
+  >;
+  expect(unavailable[503]?.description).toContain('PUSH_METRIC_UNAVAILABLE');
 });
