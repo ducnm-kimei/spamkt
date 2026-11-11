@@ -7,6 +7,7 @@
 // database (REDIS_DB=1 in the Compose tools; the dev worker uses 0) and its keys are test-owned: the
 // relayed media jobs are removed by id after the suite, and only the per-test send queues (random
 // account ids) are obliterated; never a FLUSH.
+import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -557,4 +558,21 @@ describe('APP_ROLE configuration', () => {
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
     expect(out.lines[0]).toMatchObject({ msg: 'startup failed', variables: ['APP_ROLE'] });
   });
+});
+
+// S3-15d2 (US-PUSH-03; brainstorm §3.6; invariants 4,10): opt-in consumption and bootstrap.
+it('main enables push, while an unconfigured worker never consumes the push queue', async () => {
+  const source = readFileSync(new URL('../../src/app.module.ts', import.meta.url), 'utf8');
+  expect(source).toMatch(/createWorker\(config, logger, \{[\s\S]*?push:\s*\{\}/);
+  const push = new Queue('push', { connection: redisOptions(config.redis), prefix: QUEUE_PREFIX });
+  const before = await push.getWorkersCount();
+  const out = capture();
+  const app = await startWorker([], out.destination);
+  try {
+    expect(await push.getWorkersCount()).toBe(before);
+    expect(out.lines.find((line) => line.msg === 'worker.started')).toMatchObject({ count: 0 });
+  } finally {
+    await stopWorker(app);
+    await push.close();
+  }
 });

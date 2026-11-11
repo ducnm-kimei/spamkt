@@ -30,6 +30,16 @@ import { createSendHandlers, SEND_REDIS_OPTIONS } from '../../modules/chat/send/
 import { mediaDownloadHandlers } from '../../modules/chat/media/media-download.job.js';
 import { createSafeMediaFetch } from '../../modules/chat/media/safe-fetch.js';
 import { MediaStorage } from '../storage/media-storage.js';
+// S3-15d2 (US-PUSH-03,05; brainstorm §3.6; invariants 1,2,4,7): use the d1 runner.
+import { CryptoModule } from '../crypto/crypto.module.js';
+import { CryptoService } from '../crypto/crypto.service.js';
+import { createPushDeliveryHandlers } from '../../modules/push/push-delivery.js';
+import type { PushTransport } from '../../modules/push/push-transport.js';
+import { PermissionsService } from '../../modules/rbac/permissions.service.js';
+import {
+  createPermissionCacheRedis,
+  PermissionCache,
+} from '../../modules/rbac/permission-cache.js';
 import { recallHandler } from '../../modules/chat/inbound/recall.js';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
@@ -84,6 +94,9 @@ export const WORKER_SUBSCRIPTIONS: readonly EventSubscription[] = [
 export interface WorkerOptions {
   readonly ingest?: boolean;
   readonly media?: boolean;
+  /** S3-15d2 (US-PUSH-03; brainstorm §3.6; invariant 10): production passes {};
+   * transport is test injection only, like DevPushServiceOptions.transport. */
+  readonly push?: { readonly transport?: PushTransport };
   /** Isolated stream keys for tests only. */
   readonly ingestKeys?: { indexKey: string; deadLetterKey: string };
   /** Dead-letter stream keys and timing (tests only; default the shared streams, every 5 min). */
@@ -110,6 +123,8 @@ export class WorkerRuntime implements OnModuleDestroy {
   private consumer: CoreStreamConsumer | undefined;
   private deadLetters: DeadLetterWatch | undefined;
   private redis: Redis | undefined;
+  private pushRedis: Redis | undefined;
+  private pushPermissionRedis: Redis | undefined;
   private publisher: OutboxPublisher | undefined;
   private loop: OutboxRelayLoop | undefined;
   private subscriber: EventSubscriber | undefined;
@@ -127,6 +142,7 @@ export class WorkerRuntime implements OnModuleDestroy {
     @InjectApiConfig() private readonly config: ApiConfig,
     @Inject(LOGGER) private readonly appLogger: AppLogger,
     @Inject(WORKER_OPTIONS) private readonly options: WorkerOptions,
+    @Inject(CryptoService) private readonly crypto: CryptoService,
   ) {
     this.logger = createRelayLogger(config.logLevel, options.destination);
     this.jobLogger = createJobLogger(config.logLevel, options.destination);
@@ -221,6 +237,29 @@ export class WorkerRuntime implements OnModuleDestroy {
         });
       else logger.warn('worker.media_disabled', { code: 'STORAGE_MISSING' });
     }
+    // S3-15d2 (US-PUSH-03,05; brainstorm §3.6; invariants 1,2,4): own clients, closed
+    // after the workers so in-flight permission checks and delivery claims can finish.
+    if (options.push) {
+      this.pushPermissionRedis = createPermissionCacheRedis(config.redis);
+      const permissions = new PermissionsService(
+        new PermissionCache(this.pushPermissionRedis, { logger: this.appLogger }),
+      );
+      const redis = new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 });
+      this.pushRedis = redis;
+      redis.on('error', (error: unknown) => logger.warn('redis.error', { err: error }));
+      registrations.push({
+        queue: 'push',
+        handlers: createPushDeliveryHandlers({
+          config,
+          permissions,
+          crypto: this.crypto,
+          redis,
+          logger: this.appLogger,
+          transport: options.push.transport,
+        }),
+        concurrency: 4,
+      });
+    }
     const addWorker = async (registration: WorkerRegistration) => {
       const { queue, handlers, options: processorOptions, concurrency = 4 } = registration;
       const send = accountOfQueue(queue) !== undefined;
@@ -302,6 +341,9 @@ export class WorkerRuntime implements OnModuleDestroy {
     const workers = this.workers;
     this.workers = [];
     await Promise.allSettled(workers.map((worker) => worker.close()));
+    this.pushRedis?.disconnect();
+    this.pushPermissionRedis?.disconnect();
+    this.pushRedis = this.pushPermissionRedis = undefined;
     await this.sendHandlers?.close();
     this.sendHandlers = undefined;
     await this.publisher?.close();
@@ -313,7 +355,7 @@ export class WorkerRuntime implements OnModuleDestroy {
 }
 
 /** DatabaseLifecycle (spa_app pool) first, so it opens before and closes after WorkerRuntime. */
-@Module({ providers: [DatabaseLifecycle, WorkerRuntime] })
+@Module({ imports: [CryptoModule], providers: [DatabaseLifecycle, WorkerRuntime] })
 export class WorkerModule {}
 
 /** Builds the worker's application context. Nest initializes it here (the spa_app pool opens);

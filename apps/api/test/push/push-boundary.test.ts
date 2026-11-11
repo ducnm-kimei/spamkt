@@ -207,3 +207,26 @@ describe('push.deliver boundary (S3-15d1)', () => {
     expect(deliverViolations('push-delivery.ts', RECIPIENTS_IMPORT)).toEqual([]);
   });
 });
+
+// S3-15d2 (US-PUSH-05; brainstorm §3.7; invariant 4): only the transactional ingest produces.
+const PRODUCER = 'modules/chat/inbound/message-ingest.ts';
+const enqueuesDelivery = (text: string) =>
+  /\benqueue\(\s*tx\s*,\s*\{[^}]*type:\s*['"]push\.deliver['"]/s.test(text);
+const forbiddenProducer = (path: string, text: string) =>
+  path !== PRODUCER && enqueuesDelivery(text);
+describe('push.deliver producer boundary (S3-15d2)', () => {
+  it('has exactly one producer, the transactional message ingest', () => {
+    const producers = allSources(src).filter((path) =>
+      enqueuesDelivery(readFileSync(new URL(path, src), 'utf8')),
+    );
+    expect(producers).toEqual([PRODUCER]);
+    for (const path of allSources(src))
+      expect(forbiddenProducer(path, readFileSync(new URL(path, src), 'utf8')), path).toBe(false);
+  });
+  it('detects a forbidden producer sample outside ingest', () => {
+    const sample =
+      "await enqueue(tx, { tenantId, type: 'push.deliver', version: 1, data: { messageId } });";
+    expect(forbiddenProducer('modules/chat/notes/mentions.ts', sample)).toBe(true);
+    expect(forbiddenProducer(PRODUCER, sample)).toBe(false);
+  });
+});
