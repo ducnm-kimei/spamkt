@@ -2,7 +2,7 @@
 // on, the payload has no sender or text at all (push service and lock screen see generic copy). No
 // URL ever: the worker builds the click target from `kind` and the UUID `id`. Tenant settings: S3.
 import { randomUUID } from 'node:crypto';
-import { maskPhonesInText } from '@spamkt/shared';
+import { maskPhone } from '@spamkt/shared';
 import { z } from 'zod';
 
 /** Notification kinds the service worker accepts (a whitelist on both sides). */
@@ -101,6 +101,33 @@ export const PUSH_KIND_BODY: Readonly<Record<NotificationPushKind, string>> = {
   sla: 'Hội thoại quá hạn trả lời',
 };
 
+// Invisible characters (format characters such as ZWJ/ZWNJ/ZWSP/BOM/bidi controls, and every other
+// default-ignorable code point) are dropped from the name: they could split a phone number.
+const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]+/gu;
+// After NFKC (full-width digits become ASCII): 9+ digits with any run of whitespace, `._()-+` or
+// combining marks between them. The two character classes are disjoint, so matching stays linear.
+const PHONE_LIKE = /(?<![0-9])[+(]*[0-9](?:[\s._()\-+\p{M}]*[0-9]){8,}/gu;
+const ANY_DIGIT = /\p{Nd}/gu;
+
+/**
+ * The customer name for a push title (invariant 7): NFKC, invisible characters removed, every
+ * phone-like number masked by maskPhone (last 3 digits stay). Safety net: if 9 or more digits of
+ * any script are still left (digits split by letters, non-ASCII digits), every digit is hidden.
+ */
+export function maskNameForPush(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const text = value.normalize('NFKC').replace(INVISIBLE, '');
+  const masked = text.replace(PHONE_LIKE, (match) => {
+    const d = match.replace(/[^0-9]/g, '');
+    if (d.startsWith('84') && d.length >= 11) {
+      return maskPhone(`+84${d.slice(2).replace(/^0+/, '')}`);
+    }
+    return maskPhone(d.startsWith('0') ? `+84${d.slice(1)}` : `+${d}`);
+  });
+  const digits = masked.match(ANY_DIGIT)?.length ?? 0;
+  return digits >= 9 ? masked.replace(ANY_DIGIT, 'x') : masked;
+}
+
 export interface NotificationPayloadInput {
   readonly kind: NotificationPushKind;
   readonly conversationId: string;
@@ -134,7 +161,7 @@ export function buildNotificationPayload(input: NotificationPayloadInput): strin
       body: PRIVATE_PUSH_BODY[input.kind],
     });
   }
-  const name = maskPhonesInText(safeText(input.customerName, 4 * PUSH_TITLE_MAX, ''));
+  const name = maskNameForPush(safeText(input.customerName, 4 * PUSH_TITLE_MAX, ''));
   return JSON.stringify({
     ...base,
     title: safeText(name, PUSH_TITLE_MAX, GENERIC_PUSH_TITLE),

@@ -85,6 +85,31 @@ describe('buildNotificationPayload, privacy off', () => {
       for (const run of sixDigitRuns('0901234567')) expect(title).not.toContain(run);
     },
   );
+  // Review of S3-15c: invisible joiners, other separators and full-width digits let a phone through.
+  // After NFKC, the title must not hold 9+ digits nor any 6-digit run of the number.
+  const digitsOf = (s: string) => s.normalize('NFKC').replace(/\P{Nd}/gu, '');
+  it.each([
+    'Lan 0901‍234567',
+    'Lan 0901‌234567',
+    'Lan 09​01﻿23⁦45‮67',
+    'Lan 0901_234_567',
+    'Lan 0901 - 234 - 567',
+    'Lan 0901\t.\t234\n567',
+    'Lan ０９０１２３４５６７',
+    'Lan ０９０１‍２３４　５６７',
+    'Lan +84 901 234 567',
+    'Lan 0901a234b567',
+    'Lan ٠٩٠١٢٣٤٥٦٧',
+  ])('masks a disguised phone in %j', (name) => {
+    const title = String(titleOf(name).title);
+    expect(title.startsWith('Lan')).toBe(true);
+    expect(digitsOf(title).length).toBeLessThan(9);
+    for (const run of sixDigitRuns('0901234567')) expect(digitsOf(title)).not.toContain(run);
+    expect(digitsOf(title)).not.toContain('234');
+  });
+  it('keeps a short number in a name (not a phone)', () => {
+    expect(titleOf('Lan phòng 12').title).toBe('Lan phòng 12');
+  });
   it('bounds a long name', () => {
     expect(graphemes(String(titleOf('Lan '.repeat(50)).title))).toBeLessThanOrEqual(PUSH_TITLE_MAX);
   });

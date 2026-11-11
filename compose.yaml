@@ -68,9 +68,17 @@ x-redis-env: &redis-env
   REDIS_DB: '0'
   REDIS_PASSWORD: ${REDIS_PASSWORD:-}
 
+# Business push kill switch and storm limits (S3-15c, apps/api/src/platform/config/push-delivery.ts),
+# read by api and worker. Defaults match PUSH_DELIVERY_DEFAULTS; .env.example documents the ranges.
+x-push-delivery-env: &push-delivery-env
+  PUSH_ENABLED: ${PUSH_ENABLED:-1}
+  PUSH_USER_CAP: ${PUSH_USER_CAP:-10}
+  PUSH_USER_WINDOW_S: ${PUSH_USER_WINDOW_S:-240}
+  PUSH_COOLDOWN_S: ${PUSH_COOLDOWN_S:-60}
+
 # Environment shared by api and `make platform-admin` (no storage credentials).
 x-api-env: &api-env
-  <<: [*db-app-env, *db-platform-env, *redis-env, *crypto-env]
+  <<: [*db-app-env, *db-platform-env, *redis-env, *crypto-env, *push-delivery-env]
   # Dev defaults and dev-only behaviour; unset means production rules (the runtime image).
   NODE_ENV: development
   LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -190,7 +198,7 @@ services:
     build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: dev }
     environment:
       # Media jobs need object storage (S2-09).
-      <<: [*db-app-env, *db-relay-env, *redis-env, *crypto-env, *storage-env]
+      <<: [*db-app-env, *db-relay-env, *redis-env, *crypto-env, *storage-env, *push-delivery-env]
       APP_ROLE: worker
       NODE_ENV: development
       LOG_LEVEL: ${LOG_LEVEL:-info}

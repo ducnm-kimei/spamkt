@@ -506,6 +506,13 @@ describe('notificationclick', () => {
   const cases: [string, unknown, string][] = [
     ['a valid diagnostic id', { kind: 'diagnostic', id: ID }, diagnostic],
     ['an upper-case id', { kind: 'diagnostic', id: ID.toUpperCase() }, diagnostic],
+    ...(['message', 'queue', 'mention', 'assigned', 'sla'] as const).map(
+      (kind): [string, unknown, string] => [
+        `a ${kind} push (its conversation)`,
+        { kind, id: ID, url: 'https://evil.example' },
+        `${ORIGIN}/hop-chat/${ID}`,
+      ],
+    ),
     ...hostile.flatMap((url): [string, unknown, string][] => [
       [
         `a URL beside a valid id (${url})`,
