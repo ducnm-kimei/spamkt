@@ -1194,7 +1194,19 @@
       "readOnly": "Bạn chỉ có quyền xem hội thoại này",
       "queue": "Khách đang chờ phân công. Quản lý cơ sở sẽ phân công khách này.",
       "removed": "Zalo của cơ sở đã gỡ, không gửi được",
-      "degraded": "Zalo cơ sở đang mất kết nối, tin sẽ gửi khi kết nối lại."
+      "degraded": "Zalo cơ sở đang mất kết nối, tin sẽ gửi khi kết nối lại.",
+      "modes": "Chế độ ô soạn",
+      "modeReply": "Trả lời",
+      "modeNote": "Nội bộ",
+      "notePlaceholder": "Ghi chú nội bộ, khách hàng không thấy…",
+      "saveNote": "Lưu ghi chú",
+      "mentionList": "Gợi ý đồng nghiệp",
+      "mentionSearching": "Đang tìm…",
+      "mentionEmpty": "Không có đồng nghiệp nào khác xem được hội thoại này.",
+      "mentionError": "Không tải được gợi ý.",
+      "mentionNotAllowed": "Có người được nhắc không xem được hội thoại này",
+      "noteSaveError": "Chưa lưu được ghi chú.",
+      "noteRetry": "Thử lại"
     },
     "send": {
       "retry": "Gửi lại",

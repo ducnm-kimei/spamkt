@@ -12,13 +12,14 @@ import {
 import {
   useInfiniteQuery,
   useMutation,
+  useQuery,
   useQueryClient,
   type InfiniteData,
   type QueryClient,
 } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { useToast } from '@/components/ui/toast';
-import { ApiError, unwrap, type ApiClient } from '@/lib/api/client';
+import { ApiError, INVALID_RESPONSE, unwrap, type ApiClient } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 
 export const NOTE_KEYS = {
@@ -133,5 +134,52 @@ export function useDeleteNote(conversationId: string) {
         toast({ title: t('deleteError'), kind: 'error' });
       }
     },
+  });
+}
+
+/**
+ * S3-17f; US-INB-11; invariants 2, 6, 7: saves an internal note (never the message send route).
+ * Success puts the note at the head of the cache (merged by id); a failure is thrown as the ApiError
+ * for the composer, which keeps the text. The body is never logged or toasted.
+ */
+export function useCreateNote(conversationId: string) {
+  const client = useQueryClient();
+  const session = useAuthSession();
+  return useMutation({
+    mutationFn: async (input: { body: string; mentionUserIds: string[] }) => {
+      const { data, response, error } = await session.api().POST('/conversations/{id}/notes', {
+        params: { path: { id: conversationId } },
+        body: input,
+      });
+      if (!response.ok) throw ApiError.fromResponse(response, error);
+      if (data === undefined) throw ApiError.fromResponse(response, null, INVALID_RESPONSE);
+      return data;
+    },
+    onSuccess: (saved) => {
+      const note: InternalNote = { ...saved, author: saved.author ?? { id: saved.id, name: '' } };
+      client.setQueryData<NotesData>(NOTE_KEYS.notes(conversationId), (old) => {
+        if (!old) return { pages: [{ items: [note], nextCursor: null }], pageParams: [undefined] };
+        const [head, ...rest] = old.pages;
+        if (!head) return old;
+        const items = [note, ...head.items.filter((n) => n.id !== note.id)];
+        return { ...old, pages: [{ ...head, items }, ...rest] };
+      });
+    },
+  });
+}
+
+/** Colleagues who can see the conversation, by name (the API's list only; the caller excluded). */
+export function useMentionable(id: string, query: string, enabled: boolean) {
+  const session = useAuthSession();
+  return useQuery({
+    queryKey: ['inbox', 'mentionable', id, query] as const,
+    queryFn: () =>
+      unwrap(
+        session.api().GET('/conversations/{id}/mentionable', {
+          params: { path: { id }, ...(query ? { query: { q: query } } : {}) },
+        }),
+      ),
+    enabled,
+    staleTime: 30_000,
   });
 }

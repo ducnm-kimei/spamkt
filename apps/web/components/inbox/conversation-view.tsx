@@ -38,7 +38,7 @@ import {
   useMessages,
   usePendingMediaPoll,
 } from '@/lib/inbox/queries';
-import { useDeleteNote, useNotes } from '@/lib/inbox/notes';
+import { useCreateNote, useDeleteNote, useNotes } from '@/lib/inbox/notes';
 import { useMarkDone, useRetryMessage, useSendMessage } from '@/lib/inbox/send';
 import { cn } from '@/lib/utils';
 import { Composer } from './composer';
@@ -60,6 +60,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   const messages = useMessages(id);
   const notes = useNotes(id);
   const deleteNote = useDeleteNote(id);
+  const createNote = useCreateNote(id);
   const channelStatus = useChannelStatus();
   const [infoOpen, setInfoOpen] = useState(false);
   const firstPage = messages.data?.pages[0];
@@ -301,6 +302,8 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
           state={composerState}
           fromQueue={params.get('tab') === 'unassigned'}
           onSend={sender.send}
+          conversationId={id}
+          onSaveNote={(body, mentionUserIds) => createNote.mutateAsync({ body, mentionUserIds })}
         />
       </section>
       {customer ? (
