@@ -2,7 +2,12 @@
 # Run a phase's checks in Docker, stop at the first red stage (.claude/skills/cook2/SKILL.md §6.4).
 #
 #   scripts/cook2-helpers/verify.sh <task> <code>
-#   COOK2_TEST_CMD="make test-api" ...   # default make test; "none" skips tests
+#   COOK2_TEST_CMD="make test-api" ...   # default: the phase's own tests (below); "none" skips tests
+#   COOK2_TEST_FULL=1                    # the whole make test (test-sql included) instead; owner/debug only
+#
+# Heavy tests (whole make test, test-sql, test-migrate-gate) do NOT run per phase or per PR (owner decision
+# 11/11/2026): they run once per task at task-gate.sh, together with the full CI. A phase runs migrate (catalog
+# gate), gen, lint and the Vitest paths of what it changed (+ isolation and RBAC suites when sensitive source changed).
 #
 #   COOK2_SMOKE=auto|always|never      # make smoke-zalo; auto: when the phase touches a Zalo seam (below)
 #
@@ -22,7 +27,7 @@ TASK=${1:?usage: verify.sh <task> <code>}
 CODE=${2:?code required}
 W=$(cook2_dir "$TASK")
 OUT="$W/verify-$CODE.txt"
-TEST_CMD=${COOK2_TEST_CMD:-make test}
+TEST_CMD=${COOK2_TEST_CMD:-}
 SMOKE=${COOK2_SMOKE:-auto}
 ZALO_SEAMS=$(sh scripts/smoke-zalo.sh --seams) # the path list lives in smoke-zalo.sh
 
@@ -53,10 +58,45 @@ make gen >> "$GEN" 2>&1 || red gen "$GEN" 1
 make fmt > "$W/fmt-$CODE.log" 2>&1 || red fmt "$W/fmt-$CODE.log" 1
 make lint > "$W/lint-$CODE.log" 2>&1 || red lint "$W/lint-$CODE.log" 1
 echo "lint: ok"
+phase_tests() { # paths of the tests this diff reaches; same mapping as fast_tests in cook-local-ci.sh
+  local base changed f d t out=" "
+  add() { [ -n "$1" ] && case "$out" in *" $1 "*) ;; *) out="$out$1 " ;; esac; }
+  base=$(git merge-base "origin/$COOK2_BASE" HEAD 2>/dev/null) || base=""
+  changed=$(git diff --name-only "$base"; git ls-files --others --exclude-standard)
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in
+      *.test.ts|*.test.tsx) [ -f "$f" ] && add "$f" ;;
+      apps/api/src/modules/*/*|apps/api/src/platform/*/*)
+        d=${f#apps/api/src/*/}; d=${d%%/*}
+        if [ -d "apps/api/test/$d" ]; then add "apps/api/test/$d/"
+        else for t in apps/api/test/"$d"*.test.ts; do [ -f "$t" ] && add "$t"; done; fi ;;
+      apps/api/test/*/*.ts) add "$(dirname "$f")/" ;;
+      apps/web/*|apps/zalo-gateway/*) d=${f#apps/}; add "apps/${d%%/*}/" ;;
+      packages/*/*) d=${f#packages/}; add "packages/${d%%/*}/" ;;
+    esac
+  done <<< "$changed"
+  if printf '%s\n' "$changed" | grep -qE '^(apps|packages)/[^/]+/src/'; then
+    for f in test/*.test.ts; do [ -f "$f" ] && add "$f"; done
+  fi
+  if printf '%s\n' "$changed" | grep -qE '^(apps/api/src/|apps/zalo-gateway/src/|packages/shared/src/)'; then
+    add apps/api/test/isolation/; add apps/api/test/rbac/
+  fi
+  printf '%s' "${out# }"
+}
+if [ -z "$TEST_CMD" ]; then
+  if [ -n "${COOK2_TEST_FULL:-}" ]; then TEST_CMD="make test"
+  else
+    paths=$(phase_tests)
+    if [ -n "${paths// /}" ]; then TEST_CMD="make test-paths P=\"${paths% }\""
+    else echo "phase tests: the diff reaches no test path; the heavy suite runs at the task gate"; TEST_CMD=none; fi
+  fi
+fi
 if [ "$TEST_CMD" != none ]; then
   # Any test command (the whole make test or a subset) waits for the machine-wide heavy lock shared with
   # workshopman-crm (scripts/cook-heavy.sh); the wait notice goes to stderr, not into the test log.
-  run_tests() { $TEST_CMD > "$W/test-$CODE.log" 2>&1; }
+  echo "tests: $TEST_CMD"
+  run_tests() { eval "$TEST_CMD" > "$W/test-$CODE.log" 2>&1; }
   cook_heavy "$TASK/$CODE" run_tests || red test "$W/test-$CODE.log" 1
   strip < "$W/test-$CODE.log" | grep -E 'Test Files|^ *Tests ' | tail -4
 fi

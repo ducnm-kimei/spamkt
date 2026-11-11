@@ -12,7 +12,7 @@
 #    time limit COOK2_CODEX_TIMEOUT (2700 s). With COOK2_RESUME set, resumes the phase's Codex session with
 #    that text instead. Not --ephemeral: a fix round must be able to resume the session.
 #    Output: <W>/codex-<code>.log (appended), session id in <W>/codex-<code>.session.
-# 3. verify.sh (make up, migrate, gen, fmt, lint, make test). Red results go back to the same Codex session
+# 3. verify.sh (make up, migrate, gen, fmt, lint, phase-scoped tests; the heavy make test runs at task-gate.sh). Red results go back to the same Codex session
 #    automatically, up to COOK2_AUTO_FIX (3) rounds, stopping early when Codex changes nothing.
 #    COOK2_TEST_CMD picks the tests ("none" skips them). COOK2_SKIP_CODEX=1 starts at this step.
 # COOK2_RESUME rounds are limited to COOK2_MAX_FIX_ROUNDS (2), exit 3 after that, except with
