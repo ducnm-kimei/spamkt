@@ -57,9 +57,14 @@ export const PUSH_ERROR_CODES = {
   TEST_COOLDOWN: DEV_PUSH_ERROR_CODES.TEST_COOLDOWN,
   /** The cooldown store (Redis) failed: refused, never sent without the limit (503). */
   TEST_UNAVAILABLE: 'PUSH_TEST_UNAVAILABLE',
+  // S3-15e2; US-PUSH-05, -07; brainstorm §3.9; invariants 1, 7, 10.
+  METRIC_UNAVAILABLE: 'PUSH_METRIC_UNAVAILABLE',
 } as const satisfies Record<string, ErrorCode>;
 
 export const PUSH_SETTING_KINDS = ['message', 'queue', 'mention', 'assigned', 'sla'] as const;
+// S3-15e2; US-PUSH-05, -07; brainstorm §3.9; invariants 1, 7, 10: no identity fields.
+export const pushOpenedRequestSchema = z.strictObject({ kind: z.enum(PUSH_SETTING_KINDS) });
+export type PushOpenedRequest = z.infer<typeof pushOpenedRequestSchema>;
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 export const notificationSettingsSchema = z
   .strictObject({

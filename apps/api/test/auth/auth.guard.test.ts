@@ -655,6 +655,8 @@ describe('route access metadata', () => {
           'DELETE /tenant/logo': 'permission:tenant.settings',
           'GET /tenant': 'authenticated', // S1-12a
           'GET /tenant/subscription': 'permission:subscription.manage',
+          // S3-15e2; US-PUSH-05, -07; brainstorm §3.9; invariants 1, 7, 10.
+          'POST /push/opened': 'authenticated',
           'GET /push/settings': 'authenticated',
           'PUT /push/settings': 'authenticated',
           'GET /push/subscriptions': 'authenticated',
