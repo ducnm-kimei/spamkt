@@ -4,14 +4,15 @@
 // filters in the query string, a virtual list of fixed-height rows that reads the next page near
 // the end (brainstorm D7). Names and previews are shown exactly as the API returns them (a phone
 // as a name comes masked), as text.
-import { INBOX_CONVERSATION_STATUSES, type ConversationListItem } from '@spamkt/shared';
+import type { ConversationListItem } from '@spamkt/shared';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import Link from 'next/link';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import { useEffect, useId, useMemo, useRef, type ReactNode } from 'react';
 import { useFormatter, useNow, useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
 import { ConversationRow } from '@/components/inbox/conversation-row';
+import { ListFilters } from '@/components/inbox/list-filters';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -20,6 +21,7 @@ import { Button } from '@/components/ui/button';
 import { ApiError } from '@/lib/api/client';
 import { can, useMe } from '@/lib/auth/use-me';
 import {
+  hasNarrowingFilter,
   inboxQueryString,
   inboxTabsOf,
   parseInboxFilters,
@@ -27,25 +29,16 @@ import {
   type InboxTab,
 } from '@/lib/inbox/model';
 import { useChannelStatus, useConversationCounts, useConversationList } from '@/lib/inbox/queries';
-import { cn } from '@/lib/utils';
 
 export const CONVERSATION_ROW_HEIGHT = 92;
 const OVERSCAN = 8;
 /** Read the next page once the last rendered row is this close to the end of what is loaded. */
 const PREFETCH_ROWS = 5;
 const SKELETON_ROWS = 6;
-const focusRing =
-  'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand';
-const selectClass = cn(
-  'h-11 min-w-0 flex-1 rounded-control border border-line bg-surface-raised px-2 text-base text-ink',
-  'pointer-fine:text-sm',
-  focusRing,
-);
 
 export function ConversationList({ activeId }: Readonly<{ activeId: string | null }>) {
   const t = useTranslations('inbox');
   const me = useMe();
-  const router = useRouter();
   const pathname = usePathname();
   const search = useSearchParams().toString();
   const tabs = useMemo(() => (me.data ? inboxTabsOf(me.data) : []), [me.data]);
@@ -61,14 +54,6 @@ export function ConversationList({ activeId }: Readonly<{ activeId: string | nul
   const rows = useMemo(() => list.data?.pages.flatMap((p) => p.items) ?? [], [list.data]);
   const tabsId = useId();
 
-  const setParam = (key: 'status' | 'account', value: string) => {
-    const params = new URLSearchParams(search);
-    if (value) params.set(key, value);
-    else params.delete(key);
-    router.replace(`${pathname}?${inboxQueryString(parseInboxFilters(params, tabs))}`, {
-      scroll: false,
-    });
-  };
   const tabLabel = (x: InboxTab) => {
     if (x.key !== 'unassigned') return t(`tabs.${x.key}`);
     const count = counts.data ? unreadLabel(counts.data.unassigned) : null;
@@ -104,36 +89,7 @@ export function ConversationList({ activeId }: Readonly<{ activeId: string | nul
             </Link>
           ))}
         </div>
-        <div className="flex gap-2">
-          <select
-            aria-label={t('filter.status')}
-            value={filters.status ?? ''}
-            onChange={(event) => setParam('status', event.target.value)}
-            className={selectClass}
-          >
-            <option value="">{t('filter.allStatuses')}</option>
-            {INBOX_CONVERSATION_STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {t(`status.${s}`)}
-              </option>
-            ))}
-          </select>
-          {accounts.length >= 2 ? (
-            <select
-              aria-label={t('filter.account')}
-              value={filters.account ?? ''}
-              onChange={(event) => setParam('account', event.target.value)}
-              className={selectClass}
-            >
-              <option value="">{t('filter.allAccounts')}</option>
-              {accounts.map((a) => (
-                <option key={a.channelAccountId} value={a.channelAccountId}>
-                  {a.branchName}
-                </option>
-              ))}
-            </select>
-          ) : null}
-        </div>
+        <ListFilters me={me.data} filters={filters} tabs={tabs} accounts={accounts} />
       </div>
       <div
         id={`${tabsId}-panel`}
@@ -178,7 +134,13 @@ export function ConversationList({ activeId }: Readonly<{ activeId: string | nul
               <EmptyState
                 as="h2"
                 title={t('emptyTitle')}
-                description={filters.tab === 'unassigned' ? t('emptyQueue') : t('empty')}
+                description={
+                  hasNarrowingFilter(filters)
+                    ? t('emptyFiltered')
+                    : filters.tab === 'unassigned'
+                      ? t('emptyQueue')
+                      : t('empty')
+                }
                 actions={
                   owner && channels.data?.length === 0 ? (
                     <Button asChild size="sm">
@@ -265,7 +227,7 @@ function Rows({
               className="absolute inset-x-0 top-0"
               style={{ height: v.size, transform: `translateY(${v.start}px)` }}
             >
-              <ConversationRow row={row} query={query} active={active} when={when} />
+              <ConversationRow row={row} query={query} active={active} when={when} now={now} />
             </li>
           );
         })}

@@ -63,6 +63,10 @@ const readConversations = (
           ...(queue ? { queue } : {}),
           ...(filters.status ? { status: filters.status } : {}),
           ...(filters.account ? { channelAccountId: filters.account } : {}),
+          ...(filters.unread ? { unread: 'true' as const } : {}),
+          ...(filters.overdue ? { sla: 'overdue' as const } : {}),
+          ...(filters.assignee ? { assigneeUserId: filters.assignee } : {}),
+          ...(filters.tag ? { tagId: filters.tag } : {}),
           ...(cursor ? { cursor } : {}),
         },
       },
@@ -78,6 +82,38 @@ export function useConversationList(filters: InboxFilters, queue: InboxTab['queu
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.nextCursor ?? undefined,
     staleTime: 10_000,
+  });
+}
+
+const FILTER_OPTIONS_STALE_MS = 300_000;
+const ASSIGNEE_OPTIONS_LIMIT = 100;
+
+/** S3-17c: the tags to filter by (the API refuses it without customer.view: ask only with it). */
+export function useCustomerTagDefs(enabled: boolean) {
+  const session = useAuthSession();
+  return useQuery({
+    queryKey: ['inbox', 'filter-tags'],
+    queryFn: () => unwrap(session.api().GET('/customer-tags')),
+    select: (data) => data.items.filter((tag) => !tag.archived),
+    enabled,
+    staleTime: FILTER_OPTIONS_STALE_MS,
+  });
+}
+
+/** S3-17c: the active staff to filter by (user.manage only), one page, just id and name. */
+export function useAssigneeOptions(enabled: boolean) {
+  const session = useAuthSession();
+  return useQuery({
+    queryKey: ['inbox', 'filter-assignees'],
+    queryFn: () =>
+      unwrap(
+        session.api().GET('/users', {
+          params: { query: { status: 'active', limit: ASSIGNEE_OPTIONS_LIMIT } },
+        }),
+      ),
+    select: (data) => data.items.map(({ id, fullName }) => ({ id, fullName })),
+    enabled,
+    staleTime: FILTER_OPTIONS_STALE_MS,
   });
 }
 
