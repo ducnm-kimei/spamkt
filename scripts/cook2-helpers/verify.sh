@@ -79,17 +79,18 @@ phase_tests() { # paths of the tests this diff reaches; same mapping as fast_tes
   if printf '%s\n' "$changed" | grep -qE '^(apps|packages)/[^/]+/src/'; then
     for f in test/*.test.ts; do [ -f "$f" ] && add "$f"; done
   fi
-  if printf '%s\n' "$changed" | grep -qE '^(apps/api/src/|apps/zalo-gateway/src/|packages/shared/src/)'; then
+  if printf '%s\n' "$changed" | grep -qE '^(apps/api/src/|apps/api/db/|apps/api/test/support/|apps/zalo-gateway/src/|packages/shared/src/|docs/plan/(permissions|erd)\.md)'; then
     add apps/api/test/isolation/; add apps/api/test/rbac/
   fi
+  # Nothing mapped, or the diff is unknown: the cheap safety suites instead of no test at all.
+  if [ -z "$base" ] || [ -z "${out// /}" ]; then add apps/api/test/isolation/; add apps/api/test/rbac/; fi
   printf '%s' "${out# }"
 }
 if [ -z "$TEST_CMD" ]; then
   if [ -n "${COOK2_TEST_FULL:-}" ]; then TEST_CMD="make test"
   else
     paths=$(phase_tests)
-    if [ -n "${paths// /}" ]; then TEST_CMD="make test-paths P=\"${paths% }\""
-    else echo "phase tests: the diff reaches no test path; the heavy suite runs at the task gate"; TEST_CMD=none; fi
+    TEST_CMD="make test-paths P=\"${paths% }\""
   fi
 fi
 if [ "$TEST_CMD" != none ]; then
