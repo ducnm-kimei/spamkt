@@ -6,7 +6,7 @@
 #
 #   COOK2_SMOKE=auto|always|never      # make smoke-zalo; auto: when the phase touches a Zalo seam (below)
 #
-# Stages: make up, make migrate, make gen, make fmt, make lint, tests, then make smoke-zalo (S2-21d) when
+# Stages: make up, make migrate, make gen, make fmt, make lint, tests (under the machine-wide heavy lock), then make smoke-zalo (S2-21d) when
 # the diff from origin/<base> (committed, uncommitted or new files) touches a Zalo seam (the list:
 # `scripts/smoke-zalo.sh --seams`): seams each side otherwise tests only with fakes. Full logs stay in <W>; only a short
 # excerpt is printed and kept in <W>/verify-<code>.txt, ready to hand to Codex. A catalog gate failure in
@@ -15,6 +15,8 @@
 set -uo pipefail
 # shellcheck source=common.sh
 . "$(dirname "$0")/common.sh"
+# shellcheck source=../cook-heavy.sh
+. "$(dirname "$0")/../cook-heavy.sh"
 cook2_mark_running
 TASK=${1:?usage: verify.sh <task> <code>}
 CODE=${2:?code required}
@@ -52,7 +54,10 @@ make fmt > "$W/fmt-$CODE.log" 2>&1 || red fmt "$W/fmt-$CODE.log" 1
 make lint > "$W/lint-$CODE.log" 2>&1 || red lint "$W/lint-$CODE.log" 1
 echo "lint: ok"
 if [ "$TEST_CMD" != none ]; then
-  $TEST_CMD > "$W/test-$CODE.log" 2>&1 || red test "$W/test-$CODE.log" 1
+  # Any test command (the whole make test or a subset) waits for the machine-wide heavy lock shared with
+  # workshopman-crm (scripts/cook-heavy.sh); the wait notice goes to stderr, not into the test log.
+  run_tests() { $TEST_CMD > "$W/test-$CODE.log" 2>&1; }
+  cook_heavy "$TASK/$CODE" run_tests || red test "$W/test-$CODE.log" 1
   strip < "$W/test-$CODE.log" | grep -E 'Test Files|^ *Tests ' | tail -4
 fi
 if [ "$SMOKE" = auto ]; then

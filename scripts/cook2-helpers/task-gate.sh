@@ -12,7 +12,8 @@
 #        timeout, a killed run): the gate did not run; no freeze, exit 2, run it again.
 # Exit 3: green, but the freeze stays because this head does not contain the failing sha. The task must not be
 #        marked done and no dependent task may start.
-# cook-local-ci.sh comes from origin/$COOK2_BASE, never from this checkout. One run at a time (the CI lock).
+# cook-local-ci.sh comes from origin/$COOK2_BASE, never from this checkout. One run at a time (the CI lock); its test
+# steps also wait for the machine-wide heavy lock shared with workshopman-crm (scripts/cook-heavy.sh), labelled <task>.
 set -uo pipefail
 # The gate never runs Compose itself (local CI uses its own project spa-localci), so the owner may run it from
 # the main checkout too.
@@ -40,7 +41,7 @@ if [ ! -f "$main/.cook/ci-freeze" ] && [ -n "$last" ] && git merge-base --is-anc
   fi
 fi
 echo "task gate $T: full local CI on $COOK2_BASE ${sha:0:7} (~15-35 min, not a hang)…"
-COOK_CI_TIER=full bash "$GATES/cook-local-ci.sh" "$sha" > "$W/task-gate.log" 2>&1; rc=$?
+COOK_HEAVY_LABEL="$T" COOK_CI_TIER=full bash "$GATES/cook-local-ci.sh" "$sha" > "$W/task-gate.log" 2>&1; rc=$?
 # 1 = a step failed; 2 = fetch/clone/lock; anything else (130, 143: stopped by cook2-stop, a timeout) never ran
 # to a verdict: treat as infrastructure.
 if [ $rc -ne 0 ] && [ $rc -ne 1 ]; then

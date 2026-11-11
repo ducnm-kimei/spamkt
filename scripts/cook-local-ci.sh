@@ -26,10 +26,10 @@
 # A full result also satisfies a fast request; a fast result never satisfies a full one (cover table in ok_file).
 # COOK_CI_PLAN=1 prints the decision (mode, steps) and exits without running anything.
 #
-# Load (owner decision 02/11/2026 and 10/11/2026): one CI run at a time per repository (.cook/ci.lock.d), and the
-# test and web-build steps also hold a machine-wide heavy slot shared with the other repositories on this server
-# (COOK_HEAVY_DIR, default ~/.local/state/cook-heavy, COOK_HEAVY_SLOTS slots, default 2), so two repositories
-# never run more than two test suites at once. The Compose project spa-localci-<checkout hash> is reused between runs: its tools
+# Load (owner decisions 02/11/2026 and 11/11/2026): one CI run at a time per repository (.cook/ci.lock.d), and the
+# test, test-fast and web-build steps also hold the machine-wide heavy lock shared with workshopman-crm
+# (scripts/cook-heavy.sh: one flock on ${COOK_HEAVY_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cook-heavy}/heavy.lock),
+# so the two repositories never run two heavy test suites at once. The Compose project spa-localci-<checkout hash> is reused between runs: its tools
 # image stays, every volume (node_modules, database, Redis, object storage, Caddy, Zalo) is removed before and
 # after each run. Its Postgres runs with
 # fsync, synchronous_commit and full_page_writes off (throwaway data, far less disk IO).
@@ -287,22 +287,19 @@ printf '\nCOMPOSE_PROJECT_NAME=%s\nCOMPOSE_FILE=compose.yaml:%s\n' "$PROJECT" "$
 export COMPOSE_PROJECT_NAME=$PROJECT
 export COMPOSE_FILE="compose.yaml:$OVERRIDE"
 
-# Machine-wide heavy slot, shared by every repository on this server that uses the same directory. flock is
-# Linux only: without it (macOS dev machine) the step runs without a slot, the per-repository lock still holds.
-heavy() {
-  command -v flock >/dev/null 2>&1 || { "$@"; return; }
-  local dir=${COOK_HEAVY_DIR:-$HOME/.local/state/cook-heavy} slots=${COOK_HEAVY_SLOTS:-2} i fd rc waited=0
-  mkdir -p "$dir"
-  while :; do
-    for i in $(seq 1 "$slots"); do
-      exec {fd}>"$dir/heavy-$i.lock"
-      if flock -n "$fd"; then "$@"; rc=$?; exec {fd}>&-; return $rc; fi
-      exec {fd}>&-
-    done
-    [ "$waited" -ne 0 ] || echo "== waiting for a machine-wide heavy slot ($dir, $slots slots)"
-    sleep 30; waited=$((waited + 30))
-  done
-}
+# Machine-wide heavy lock shared with workshopman-crm (scripts/cook-heavy.sh, owner decision 11/11/2026): one
+# heavy test suite at a time on this server, across both repositories. The helper comes from origin/dev like the
+# gates (this script runs from a temporary copy); before it lands there, the commit under test supplies it.
+HEAVY_SH="$OUT/cook-heavy.sh"
+if git -C "$ROOT" show "origin/$BASE_BRANCH:scripts/cook-heavy.sh" > "$HEAVY_SH" 2>/dev/null || cp scripts/cook-heavy.sh "$HEAVY_SH" 2>/dev/null; then
+  # shellcheck source=cook-heavy.sh
+  . "$HEAVY_SH"
+else
+  echo "== cook-heavy.sh not found: heavy steps run without the machine-wide lock"
+  cook_heavy() { shift; "$@"; }
+fi
+if [[ "$REF" =~ ^[0-9]+$ ]]; then HEAVY_LABEL=${COOK_HEAVY_LABEL:-PR#$REF}; else HEAVY_LABEL=${COOK_HEAVY_LABEL:-ci-$SHORT}; fi
+heavy() { cook_heavy "$HEAVY_LABEL" "$@"; }
 # Fast tier tests: the selection of fast_tests above, on the same migrated test database as make test.
 test_fast() {
   make test-db || return 1

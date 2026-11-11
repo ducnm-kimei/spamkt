@@ -22,8 +22,12 @@ endif
 export TEST_DB
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
+# Heavy suites wait for the machine-wide heavy lock shared with workshopman-crm (scripts/cook-heavy.sh, owner
+# decision 11/11/2026): one heavy test suite at a time on the server. Re-entrant (COOK_HEAVY_HELD), so a caller
+# that already holds it (local CI, cook2 verify.sh) runs at once. Label: COOK_HEAVY_LABEL, else the Compose project.
+HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-db test-sql test-migrate-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -135,7 +139,11 @@ $(error MIGRATE_DB may only name a spamkt_migrate_gate* scratch database)
 endif
 RUN_MIGRATE = $(COMPOSE) run --rm $(TOOLS_BUILD) $(if $(MIGRATE_DB),-e DB_NAME=$(MIGRATE_DB)) migrate sh -c
 
-test: test-db ## Migrate the test DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), then test-sql and test-migrate-gate
+test: ## Migrate the test DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), then test-sql and test-migrate-gate (under the heavy lock)
+	@$(HEAVY) $(MAKE) --no-print-directory test-suite
+
+# The body of make test, run under the heavy lock; call make test, not this.
+test-suite: test-db
 	$(TOOLS) npm test
 	$(RUN_TEST_SQL)
 	$(MAKE) --no-print-directory test-migrate-gate
@@ -152,10 +160,12 @@ test-sql: test-db ## Rolled-back SQL suites and catalog fixtures as spa_migrator
 # matrices, the two no-loss soaks (1 000 messages each, one command per soak: one SOAK_OUT each) and
 # the realtime latency, each writing its ledger under S2_OUT (counts, codes, timings only), then
 # s2-report.mjs prints them as markdown tables (no ids).
-.PHONY: test-s2-report test-redis-restart
+.PHONY: test-s2-report test-s2-report-run test-redis-restart test-redis-restart-run
 S2_OUT := .test-tmp/s2-19
 S2_VITEST := npx vitest run --config vitest.config.ts --project @spamkt/api:serial
-test-s2-report: test-db ## S2-19 matrices, soaks and latency with their ledgers, then a markdown summary of the numbers
+test-s2-report: ## S2-19 matrices, soaks and latency with their ledgers, then a markdown summary of the numbers (heavy lock)
+	@$(HEAVY) $(MAKE) --no-print-directory test-s2-report-run
+test-s2-report-run: test-db
 	mkdir -p $(S2_OUT)
 	rm -f $(S2_OUT)/chat-matrix.json $(S2_OUT)/realtime-matrix.json $(S2_OUT)/ingest-soak.json \
 	  $(S2_OUT)/gateway-soak.json $(S2_OUT)/latency.json
@@ -173,7 +183,9 @@ test-s2-report: test-db ## S2-19 matrices, soaks and latency with their ledgers,
 # tools container cannot restart a Compose service. Only the `redis` service of THIS Compose project
 # is restarted; the owner's stack (project `spamkt`, the default when COMPOSE_PROJECT_NAME is unset)
 # is refused. Writes $(S2_OUT)/ingest-soak-restart.json.
-test-redis-restart: ## Core no-loss soak with a real restart of this project's Redis mid-stream (refused on project spamkt)
+test-redis-restart: ## Core no-loss soak with a real restart of this project's Redis mid-stream (refused on project spamkt; heavy lock)
+	@$(HEAVY) $(MAKE) --no-print-directory test-redis-restart-run
+test-redis-restart-run:
 	$(NEED_PROJECT)
 	@case "$(PROJECT)" in ""|spamkt) echo "test-redis-restart: refusing Compose project '$(PROJECT)' (set COMPOSE_PROJECT_NAME to a worktree's own project)" >&2; exit 2;; esac
 	$(MAKE) --no-print-directory test-db
