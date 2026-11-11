@@ -355,12 +355,24 @@ export function insertMention(
   };
 }
 
-/** Picked people whose `@Tên` is still in the text: no duplicates, at most MENTION_MAX. */
+/**
+ * Picked people whose `@Tên` is still in the text, matched on a name boundary (a letter or digit
+ * right after it does not count). At each `@` the longest picked name wins, so "@Lan Anh" counts
+ * "Lan Anh" and not "Lan". No duplicates, at most MENTION_MAX.
+ */
 export function mentionIdsIn(
   text: string,
   picked: readonly { userId: string; name: string }[],
 ): string[] {
+  const byLength = [...picked].sort((a, b) => b.name.length - a.name.length);
   const ids = new Set<string>();
-  for (const person of picked) if (text.includes(`@${person.name}`)) ids.add(person.userId);
+  for (let at = text.indexOf('@'); at >= 0; at = text.indexOf('@', at + 1)) {
+    const rest = text.slice(at + 1);
+    const hit = byLength.find(
+      (person) =>
+        rest.startsWith(person.name) && !/^[\p{L}\p{N}]/u.test(rest.slice(person.name.length)),
+    );
+    if (hit) ids.add(hit.userId);
+  }
   return [...ids].slice(0, MENTION_MAX);
 }

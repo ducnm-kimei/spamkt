@@ -108,7 +108,7 @@ function routes(options: Options = {}) {
           text: c.body.text,
           externalMessageId: c.body.externalMessageId,
           attachments: [],
-          createdAt: '2026-11-12T03:00:00.000Z',
+          sentAt: '2026-11-12T03:00:00.000Z',
         },
         202,
       );
@@ -143,24 +143,55 @@ describe('Composer: "Nội bộ" mode', () => {
     expect(screen.queryByRole('button', { name: 'Nội bộ' })).toBeNull();
   });
 
-  it('switches to the note look and keeps the text; "Trả lời" switches back', async () => {
+  it('switches to the note look; each mode keeps its own draft', async () => {
     mockApi(routes());
     renderScreen(<ConversationView id={ID} />);
     const box = await field();
     expect(screen.getByRole('button', { name: 'Trả lời' }).getAttribute('aria-pressed')).toBe(
       'true',
     );
-    await userEvent.type(box, 'Nháp');
+    await userEvent.type(box, 'Nháp trả lời');
     await userEvent.click(screen.getByRole('button', { name: 'Nội bộ' }));
     expect(box.getAttribute('placeholder')).toBe('Ghi chú nội bộ, khách hàng không thấy…');
     expect(screen.getByRole('button', { name: 'Nội bộ' }).getAttribute('aria-pressed')).toBe(
       'true',
     );
     expect(screen.getByRole('button', { name: 'Lưu ghi chú' })).toBeTruthy();
-    expect(box.value).toBe('Nháp');
+    expect(box.value).toBe('');
+    await userEvent.type(box, 'Nháp ghi chú');
     await userEvent.click(screen.getByRole('button', { name: 'Trả lời' }));
     expect(screen.getByRole('button', { name: 'Gửi' })).toBeTruthy();
-    expect(box.value).toBe('Nháp');
+    expect(box.value).toBe('Nháp trả lời');
+    await userEvent.click(screen.getByRole('button', { name: 'Nội bộ' }));
+    expect(box.value).toBe('Nháp ghi chú');
+  });
+
+  it('never sends a note to the customer: note text, then Trả lời, then Enter', async () => {
+    const calls = mockApi(routes());
+    renderScreen(<ConversationView id={ID} />);
+    const box = await noteMode();
+    await userEvent.type(box, 'Khách khó tính, đừng nói');
+    await userEvent.click(screen.getByRole('button', { name: 'Trả lời' }));
+    expect(box.value).toBe('');
+    await userEvent.type(box, '{Enter}');
+    fireEvent.click(screen.getByRole('button', { name: 'Gửi' }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(messageSends(calls)).toHaveLength(0);
+    expect(noteSaves(calls)).toHaveLength(0);
+  });
+
+  it('clears the save error (and "Thử lại") on a mode change or an edit', async () => {
+    mockApi(routes({ createNote: () => problem(500, 'INTERNAL') }));
+    renderScreen(<ConversationView id={ID} />);
+    const box = await noteMode();
+    await userEvent.type(box, 'Một{Enter}');
+    expect(await screen.findByText('Chưa lưu được ghi chú.')).toBeTruthy();
+    await userEvent.type(box, ' hai');
+    expect(screen.queryByText('Chưa lưu được ghi chú.')).toBeNull();
+    await userEvent.type(box, '{Enter}');
+    expect(await screen.findByRole('button', { name: 'Thử lại' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Trả lời' }));
+    expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
   });
 
   it('Enter saves exactly one note through POST /notes and never through /messages', async () => {

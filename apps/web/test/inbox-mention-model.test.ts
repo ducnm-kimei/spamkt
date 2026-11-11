@@ -70,6 +70,30 @@ describe('mentionIdsIn', () => {
       list: [picked(1, 'Hương'), picked(1, 'Hương')],
       want: [uid(1)],
     },
+    {
+      name: 'a space after the picked name still counts (names may hold spaces)',
+      text: 'Nhờ @Lan Anh xem',
+      list: [picked(1, 'Lan')],
+      want: [uid(1)],
+    },
+    {
+      name: 'the longest picked name wins at that @',
+      text: 'Nhờ @Lan Anh xem',
+      list: [picked(1, 'Lan'), picked(2, 'Lan Anh')],
+      want: [uid(2)],
+    },
+    {
+      name: 'a name followed by punctuation still counts',
+      text: 'Cảm ơn @Lan, @Hương.',
+      list: [picked(1, 'Lan'), picked(2, 'Hương')],
+      want: [uid(1), uid(2)],
+    },
+    {
+      name: 'a name followed by a letter or digit does not',
+      text: '@Lan2 và @Lanh',
+      list: [picked(1, 'Lan')],
+      want: [],
+    },
   ])('$name', ({ text, list, want }) => {
     expect(mentionIdsIn(text, list)).toEqual(want);
   });

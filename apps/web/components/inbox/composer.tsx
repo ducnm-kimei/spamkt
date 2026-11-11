@@ -89,7 +89,9 @@ export function Composer({
 }>) {
   const t = useTranslations('inbox.composer');
   const format = useFormatter();
-  const [text, setText] = useState('');
+  // Two drafts, one per mode: a note's text can never reach the send route (invariant 6, 7).
+  const [replyText, setReplyText] = useState('');
+  const [noteText, setNoteText] = useState('');
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
@@ -107,6 +109,8 @@ export function Composer({
   const pendingCaret = useRef<number | null>(null);
 
   const noting = mode === 'note' && state === 'editable';
+  const text = noting ? noteText : replyText;
+  const setText = noting ? setNoteText : setReplyText;
   const active = noting ? activeMentionQuery(text, caret) : null;
   const open = active !== null && dismissedAt !== active.start;
   const activeQuery = active?.query ?? null;
@@ -160,7 +164,7 @@ export function Composer({
   const blocked = busy || locked || !canSubmit(text);
 
   const submit = async () => {
-    if (busyRef.current || locked || !canSubmit(text)) return;
+    if (noting || busyRef.current || locked || !canSubmit(text)) return;
     busyRef.current = true;
     setBusy(true);
     const posting = onSend(text);
@@ -170,14 +174,14 @@ export function Composer({
     setBusy(false);
   };
   const saveNote = async () => {
-    if (busyRef.current || !canSubmit(text)) return;
+    if (!noting || busyRef.current || !canSubmit(text)) return;
     busyRef.current = true;
     setBusy(true);
     setNoteError(null);
     const body = text;
     try {
       await onSaveNote(body, mentionIdsIn(body, picked));
-      setText((now) => (now === body ? '' : now));
+      setNoteText((now) => (now === body ? '' : now));
       setPicked([]);
       setCaret(0);
       setDismissedAt(null);
@@ -195,6 +199,13 @@ export function Composer({
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     void (isNote ? saveNote() : submit());
+  };
+  const changeMode = (value: 'reply' | 'note') => {
+    setMode(value);
+    setNoteError(null);
+    setDismissedAt(null);
+    setIndex(0);
+    setCaret(0);
   };
   const pick = (person: MentionCandidate) => {
     if (!active) return;
@@ -235,6 +246,7 @@ export function Composer({
     setText(value);
     setCaret(selectionStart);
     setIndex(0);
+    setNoteError(null);
     if (!activeMentionQuery(value, selectionStart)) setDismissedAt(null);
   };
 
@@ -250,7 +262,7 @@ export function Composer({
               variant={mode === value ? 'default' : 'ghost'}
               aria-pressed={mode === value}
               className="min-h-11"
-              onClick={() => setMode(value)}
+              onClick={() => changeMode(value)}
             >
               {value === 'note' ? <StickyNote aria-hidden="true" /> : null}
               {t(value === 'note' ? 'modeNote' : 'modeReply')}
