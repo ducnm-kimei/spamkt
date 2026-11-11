@@ -19,6 +19,7 @@ import { ChannelModule } from './modules/channel/channel.module.js';
 import { ChatModule } from './modules/chat/chat.module.js';
 import { CustomerModule } from './modules/customer/customer.module.js';
 import { RealtimeModule } from './modules/realtime/realtime.module.js';
+import { ReportModule } from './modules/report/report.module.js';
 import type { RealtimeOptions } from './modules/realtime/realtime.server.js';
 import { UserModule } from './modules/user/user.module.js';
 import { PlatformAuthModule } from './modules/platform/auth/platform-auth.module.js';
@@ -109,6 +110,7 @@ export async function createApp(
     ChannelModule,
     ChatModule,
     CustomerModule,
+    ReportModule, // S3-16e: response time report (report.view).
     RealtimeModule.forRoot(options.realtime), // S2-15: Socket.IO on this HTTP server (api only)
     UserModule,
     AuditLogModule,

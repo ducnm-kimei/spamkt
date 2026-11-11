@@ -1329,6 +1329,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/reports/response-times': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * First response times by branch and responder, by Vietnam day.
+     * @description Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Out-of-scope data is not counted.
+     */
+    get: operations['getResponseTimeReport'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/roles': {
     parameters: {
       query?: never;
@@ -3113,6 +3133,79 @@ export interface components {
       sentAt: string;
       /** @description Phones masked without customer.phone.full. */
       text: string | null;
+    };
+    ResponseMetricsDto: {
+      /** @description First responses recorded. */
+      answered: number;
+      /** @description Answered within the current threshold (0 when off). */
+      answeredWithinSla: number;
+      /** @description Conversations with a customer wait in the range. */
+      conversations: number;
+      /** @description Median first response time, rounded. */
+      medianSeconds: number | null;
+      /** @description Open waits already past the current threshold. */
+      overdueOpen: number;
+      /** @description 90th percentile first response time, rounded. */
+      p90Seconds: number | null;
+      /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
+      withinSlaRate: number | null;
+    };
+    ResponseTimeBranchDto: {
+      /** @description First responses recorded. */
+      answered: number;
+      /** @description Answered within the current threshold (0 when off). */
+      answeredWithinSla: number;
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** @description Conversations with a customer wait in the range. */
+      conversations: number;
+      /** @description Median first response time, rounded. */
+      medianSeconds: number | null;
+      /** @description Open waits already past the current threshold. */
+      overdueOpen: number;
+      /** @description 90th percentile first response time, rounded. */
+      p90Seconds: number | null;
+      /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
+      withinSlaRate: number | null;
+    };
+    ResponseTimeReportDto: {
+      byBranch: components['schemas']['ResponseTimeBranchDto'][];
+      byResponder: components['schemas']['ResponseTimeResponderDto'][];
+      /** Format: date */
+      from: string;
+      /** @description Threshold used; null = SLA off. */
+      slaMinutes: number | null;
+      /** @enum {string} */
+      timeZone: 'Asia/Ho_Chi_Minh';
+      /** Format: date */
+      to: string;
+      totals: components['schemas']['ResponseMetricsDto'];
+    };
+    ResponseTimeResponderDto: {
+      /** @description First responses recorded. */
+      answered: number;
+      /** @description Answered within the current threshold (0 when off). */
+      answeredWithinSla: number;
+      /** @description Conversations with a customer wait in the range. */
+      conversations: number;
+      /** @description Median first response time, rounded. */
+      medianSeconds: number | null;
+      /** @description Staff name; null for the phone. */
+      name: string | null;
+      /**
+       * @description other_device: the spa phone.
+       * @enum {string}
+       */
+      origin: 'staff' | 'other_device';
+      /** @description Open waits already past the current threshold. */
+      overdueOpen: number;
+      /** @description 90th percentile first response time, rounded. */
+      p90Seconds: number | null;
+      /** Format: uuid */
+      userId: string | null;
+      /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
+      withinSlaRate: number | null;
     };
     /** @description Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. Owner-only permissions are refused (422). */
     RoleCreateRequestDto: {
@@ -10783,6 +10876,79 @@ export interface operations {
       /** @description Not ready (code NOT_READY); names no dependency. */
       503: {
         headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getResponseTimeReport: {
+    parameters: {
+      query?: {
+        /** @description Comma-separated branch ids (or repeated); only narrows the scope. */
+        branchIds?: string;
+        to?: string;
+        from?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ResponseTimeReportDto'];
+        };
+      };
+      /** @description Unknown key, malformed day, from after to or more than 92 days (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing report.view (PERMISSION_DENIED). The user lacks the functional permission report.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
           [name: string]: unknown;
         };
         content: {
