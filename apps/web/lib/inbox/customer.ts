@@ -9,6 +9,7 @@ import { useTranslations } from 'use-intl';
 import { useToast } from '@/components/ui/toast';
 import { ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
+import { refreshListHead } from './queries';
 
 export const CUSTOMER_KEYS = {
   summary: (id: string) => ['inbox', 'customer', id] as const,
@@ -55,14 +56,18 @@ export function useCustomerNotes(customerId: string | null, enabled: boolean) {
   });
 }
 
-/** PUT (attach, idempotent) or DELETE (detach); on success reload the customer and the list. */
-export function useToggleCustomerTag(customerId: string) {
+/**
+ * PUT (attach, idempotent) or DELETE (detach) on `customerId` (the kept customer, `profile.id`);
+ * on success reload the summary cached under `summaryId` (the id the query was asked with, which
+ * differs after a merge) and refresh the list heads without waiting for them.
+ */
+export function useToggleCustomerTag(customerId: string, summaryId: string = customerId) {
   const session = useAuthSession();
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const t = useTranslations('inbox.customer');
   const reloadCustomer = () =>
-    queryClient.invalidateQueries({ queryKey: CUSTOMER_KEYS.summary(customerId) });
+    queryClient.invalidateQueries({ queryKey: CUSTOMER_KEYS.summary(summaryId) });
   return useMutation({
     mutationFn: async ({ tagId, attach }: { tagId: string; attach: boolean }) => {
       const params = { params: { path: { id: customerId, tagId } } };
@@ -71,11 +76,13 @@ export function useToggleCustomerTag(customerId: string) {
         : await session.api().DELETE('/customers/{id}/tags/{tagId}', params);
       if (!response.ok) throw ApiError.fromResponse(response, error);
     },
-    onSuccess: () =>
-      Promise.all([
-        reloadCustomer(),
-        queryClient.invalidateQueries({ queryKey: ['inbox', 'list'] }),
-      ]),
+    onSuccess: () => {
+      // The list heads refresh in the background (not awaited); only the customer reload is awaited.
+      for (const query of queryClient.getQueryCache().findAll({ queryKey: ['inbox', 'list'] })) {
+        refreshListHead(queryClient, session.api(), query.queryKey).catch(() => undefined);
+      }
+      return reloadCustomer();
+    },
     onError: () => {
       toast({ title: t('tagError'), kind: 'error' });
       void reloadCustomer();

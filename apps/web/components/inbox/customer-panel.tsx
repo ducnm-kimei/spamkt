@@ -70,7 +70,8 @@ export function CustomerPanel({
               <dt className="mb-1 text-xs text-ink-muted">{t('customer.tags')}</dt>
               <dd>
                 <CustomerTagsEditor
-                  customerId={customer.id}
+                  customerId={profile.id}
+                  summaryId={customer.id}
                   tags={profile.tags}
                   canEdit={profile.canEdit}
                 />

@@ -30,13 +30,19 @@ const toneOf = (color: string): Tone => TONE_OF[color] ?? 'neutral';
 
 export function CustomerTagsEditor({
   customerId,
+  summaryId,
   tags,
   canEdit,
-}: Readonly<{ customerId: string; tags: readonly TagRef[]; canEdit: boolean }>) {
+}: Readonly<{
+  customerId: string;
+  summaryId: string;
+  tags: readonly TagRef[];
+  canEdit: boolean;
+}>) {
   const t = useTranslations('inbox.customer');
   const [open, setOpen] = useState(false);
   const defs = useCustomerTagDefs(canEdit && open);
-  const toggle = useToggleCustomerTag(customerId);
+  const toggle = useToggleCustomerTag(customerId, summaryId);
   const attached = new Set(tags.map((tag) => tag.id));
   // The catalog (active tags) plus any attached tag it no longer lists, so it can be removed.
   const options: TagRef[] = [
@@ -65,6 +71,7 @@ export function CustomerTagsEditor({
                     type="checkbox"
                     className="size-5 accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
                     checked={attached.has(tag.id)}
+                    disabled={toggle.isPending}
                     onChange={(event) =>
                       toggle.mutate({ tagId: tag.id, attach: event.target.checked })
                     }

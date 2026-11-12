@@ -35,6 +35,7 @@ const WITHOUT_VIEW = meOf({ 'chat.view': ALL });
 
 const ID = uid(60);
 const CUSTOMER_ID = uid(70);
+const KEPT_ID = uid(71);
 const VIP = { id: uid(80), name: 'VIP', color: 'rose' };
 const MOI = { id: uid(81), name: 'Mới', color: 'sky' };
 const detail = {
@@ -87,7 +88,7 @@ const NOTE = {
 interface Options {
   me?: unknown;
   summary?: () => Response;
-  tagWrite?: (c: Call) => Response | undefined;
+  tagWrite?: (c: Call) => Response | Promise<Response> | undefined;
 }
 function api(options: Options = {}) {
   return mockApi((c) => {
@@ -95,6 +96,7 @@ function api(options: Options = {}) {
     if (c.path === `/conversations/${ID}/assignees`) return json({ items: [], canAssign: false });
     if (c.path === `/customers/${CUSTOMER_ID}`)
       return options.summary?.() ?? json(summaryOf(false));
+    if (c.path === `/customers/${KEPT_ID}`) return json({ ...summaryOf(true), id: KEPT_ID });
     if (c.path === `/customers/${CUSTOMER_ID}/timeline`)
       return json({ items: [NOTE], nextCursor: null });
     if (c.path === '/customer-tags')
@@ -102,6 +104,7 @@ function api(options: Options = {}) {
         items: [VIP, MOI].map((t) => ({ ...t, archived: false, updatedAt: NOTE.at })),
       });
     if (c.path.startsWith(`/customers/${CUSTOMER_ID}/tags/`)) return options.tagWrite?.(c);
+    if (c.path.startsWith(`/customers/${KEPT_ID}/tags/`)) return options.tagWrite?.(c);
     return undefined;
   });
 }
@@ -172,10 +175,10 @@ describe('CustomerPanel with customer.view', () => {
     });
   });
 
-  it('409 on a tag write: toast "Chưa đổi được nhãn." and a reload of the customer', async () => {
+  it('404 on a tag write: toast "Chưa đổi được nhãn." and a reload of the customer', async () => {
     const calls = api({
       summary: () => json(summaryOf(true)),
-      tagWrite: () => problem(409, 'CUSTOMER_MERGED'),
+      tagWrite: () => problem(404, 'NOT_FOUND'),
     });
     render();
     await userEvent.click(await screen.findByRole('button', { name: 'Đổi nhãn' }));
@@ -184,6 +187,47 @@ describe('CustomerPanel with customer.view', () => {
     expect(await screen.findByText('Chưa đổi được nhãn.')).toBeTruthy();
     await waitFor(() =>
       expect(calls.filter((c) => c.path === `/customers/${CUSTOMER_ID}`).length).toBeGreaterThan(1),
+    );
+  });
+
+  it('a merged customer id: the tag write and its reload use the kept customer (profile.id)', async () => {
+    const calls = api({
+      summary: () => json({ ...summaryOf(true), id: KEPT_ID }),
+      tagWrite: () => new Response(null, { status: 204 }),
+    });
+    render();
+    await userEvent.click(await screen.findByRole('button', { name: 'Đổi nhãn' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(await within(dialog).findByRole('checkbox', { name: 'Mới' }));
+    await waitFor(() => expect(writes(calls)).toHaveLength(1));
+    expect(writes(calls)[0]).toMatchObject({
+      method: 'PUT',
+      path: `/customers/${KEPT_ID}/tags/${MOI.id}`,
+    });
+  });
+
+  it('checkboxes are disabled while a tag write is pending (no overlapping PUT)', async () => {
+    let release: (r: Response) => void = () => undefined;
+    const calls = api({
+      summary: () => json(summaryOf(true)),
+      tagWrite: () => new Promise<Response>((resolve) => (release = resolve)),
+    });
+    render();
+    await userEvent.click(await screen.findByRole('button', { name: 'Đổi nhãn' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(await within(dialog).findByRole('checkbox', { name: 'Mới' }));
+    await waitFor(() =>
+      expect(
+        (within(dialog).getByRole('checkbox', { name: 'Mới' }) as HTMLInputElement).disabled,
+      ).toBe(true),
+    );
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: 'VIP' }));
+    expect(writes(calls)).toHaveLength(1);
+    release(new Response(null, { status: 204 }));
+    await waitFor(() =>
+      expect(
+        (within(dialog).getByRole('checkbox', { name: 'Mới' }) as HTMLInputElement).disabled,
+      ).toBe(false),
     );
   });
 
