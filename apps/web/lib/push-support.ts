@@ -76,3 +76,23 @@ export function sameKey(existing: ArrayBuffer | null | undefined, key: Uint8Arra
   const bytes = new Uint8Array(existing);
   return bytes.every((byte, i) => byte === key[i]);
 }
+
+// S3-19c (US-PUSH-01, -02; brainstorm §3.4; invariant 10): the platform and onboarding screen the
+// push guide shows, from the same injected browser objects (never globals).
+export type PushPlatform = 'ios' | 'android' | 'desktop';
+
+export function pushPlatform(navigator: PushSupportEnv['navigator']): PushPlatform {
+  if (isIos(navigator)) return 'ios';
+  return /Android/i.test(navigator.userAgent ?? '') ? 'android' : 'desktop';
+}
+
+export type OnboardingScreen =
+  'android' | 'ios_installed' | 'desktop' | 'ios_install' | 'denied' | 'unsupported' | 'insecure';
+
+/** The wireframe screen for this browser, in detectPushSupport's order (install first on iOS). */
+export function onboardingScreen(env: PushSupportEnv): OnboardingScreen {
+  const support = detectPushSupport(env);
+  if (!support.ok) return support.reason === 'ios_needs_install' ? 'ios_install' : support.reason;
+  const platform = pushPlatform(env.navigator);
+  return platform === 'ios' ? 'ios_installed' : platform;
+}
