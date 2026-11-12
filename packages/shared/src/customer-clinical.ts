@@ -190,3 +190,41 @@ export const clinicalNoteWriteSchema = z.strictObject({
   createdAt: z.iso.datetime(),
 });
 export type ClinicalNoteWrite = z.infer<typeof clinicalNoteWriteSchema>;
+
+// S3-12h (brainstorm §3.6, §3.10, §3.12; US-CUS-09/10): before/after photos: a presigned POST slot,
+// a confirm (bytes checked, metadata removed), signed URLs ≤ 300 s (one audited view each).
+/** Photos per customer merge lineage. */
+export const CLINICAL_PHOTO_MAX = 50;
+export const CLINICAL_PHOTO_MAX_BYTES = 15_728_640;
+export const CLINICAL_PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/heic'] as const;
+const todayInVietnam = () =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+export const clinicalPhotoUploadRequestSchema = z.strictObject({
+  /** Declared only; the confirm decides the type from the bytes. */
+  contentType: z.enum(CLINICAL_PHOTO_TYPES),
+});
+export type ClinicalPhotoUploadRequest = z.infer<typeof clinicalPhotoUploadRequestSchema>;
+export const clinicalPhotoUploadSchema = z.strictObject({
+  uploadId: z.uuid(),
+  url: z.url(),
+  fields: z.record(z.string(), z.string()),
+  expiresAt: z.iso.datetime(),
+});
+export type ClinicalPhotoUpload = z.infer<typeof clinicalPhotoUploadSchema>;
+export const clinicalPhotoCreateSchema = z.strictObject({
+  uploadId: z.uuid(),
+  kind: z.enum(CLINICAL_PHOTO_KINDS),
+  /** Not after today in Asia/Ho_Chi_Minh. */
+  takenOn: z.iso
+    .date()
+    .refine((d) => d <= todayInVietnam())
+    .nullable()
+    .optional(),
+});
+export type ClinicalPhotoCreate = z.input<typeof clinicalPhotoCreateSchema>;
+export const clinicalPhotoUrlSchema = z.strictObject({
+  photoId: z.uuid(),
+  url: z.url(),
+  expiresAt: z.iso.datetime(),
+});
+export type ClinicalPhotoUrl = z.infer<typeof clinicalPhotoUrlSchema>;

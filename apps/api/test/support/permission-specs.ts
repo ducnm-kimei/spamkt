@@ -210,6 +210,36 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'CONSENT_REQUIRED',
     note: 'no consent in the matrix world; four cases: test/customer/clinical-write-http.test.ts',
   },
+  // S3-12h: photo routes need customer.view ∩ customer.clinical.note (.view for the URL) and a
+  // granted consent, checked before the photo; none in the matrix world: 409 CONSENT_REQUIRED
+  // (callRoute fills :id only; the literal :photoId is never looked up).
+  'POST /customers/:id/clinical/photos/uploads': {
+    kind: 'customer',
+    body: () => ({ contentType: 'image/jpeg' }),
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-photos-http.test.ts',
+  },
+  'POST /customers/:id/clinical/photos': {
+    kind: 'customer',
+    body: () => ({ uploadId: uuidv7(), kind: 'before' }),
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-photos-http.test.ts',
+  },
+  'POST /customers/:id/clinical/photos/:photoId/url': {
+    kind: 'customer',
+    body: () => ({}),
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-photos-http.test.ts',
+  },
+  'DELETE /customers/:id/clinical/photos/:photoId': {
+    kind: 'customer',
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-photos-http.test.ts',
+  },
   // S3-10d: a manual customer at the caller's own branch (chain-wide: q1), which every
   // customer.edit scope covers (all, branch, assigned with a role there); a fresh branch would be
   // covered by `all` only, and kind `none` expects one status for every holder. Uncovered and

@@ -633,6 +633,10 @@ describe('route access metadata', () => {
           'GET /customers/:id/clinical/notes': 'permission:customer.clinical.view',
           'PATCH /customers/:id/clinical/profile': 'permission:customer.clinical.note', // S3-12f
           'POST /customers/:id/clinical/notes': 'permission:customer.clinical.note',
+          'POST /customers/:id/clinical/photos/uploads': 'permission:customer.clinical.note', // S3-12h
+          'POST /customers/:id/clinical/photos': 'permission:customer.clinical.note',
+          'POST /customers/:id/clinical/photos/:photoId/url': 'permission:customer.clinical.view',
+          'DELETE /customers/:id/clinical/photos/:photoId': 'permission:customer.clinical.note',
           'POST /customers': 'permission:customer.edit', // S3-10d
           'POST /customers/:id/phones': 'permission:customer.edit',
           'PUT /customers/:id/phones/:identityId': 'permission:customer.edit',
