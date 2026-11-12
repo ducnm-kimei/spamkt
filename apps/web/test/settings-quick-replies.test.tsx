@@ -188,6 +188,20 @@ describe('quick replies page', () => {
     expect(patch?.body).toEqual({ version: 3, title: 'Mới' });
   });
 
+  it('discards an abandoned draft when editing is cancelled', async () => {
+    mockApi(routes(owner, [reply(1)]));
+    renderScreen(<Page />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Sửa Mẫu 1' }));
+    const item = screen.getByRole('listitem');
+    fireEvent.change(within(item).getByLabelText('Tiêu đề'), { target: { value: 'Bỏ dở' } });
+    await user.click(within(item).getByRole('button', { name: 'Hủy' }));
+    await user.click(screen.getByRole('button', { name: 'Sửa Mẫu 1' }));
+    expect(
+      (within(screen.getByRole('listitem')).getByLabelText('Tiêu đề') as HTMLInputElement).value,
+    ).toBe('Mẫu 1');
+  });
+
   it('says so and reloads on a version conflict', async () => {
     const calls = mockApi(
       routes(owner, [reply(1)], (c) =>

@@ -272,8 +272,6 @@ function Item({ item, onReload }: Readonly<{ item: QuickReply; onReload: () => v
               onClick={() => {
                 onReload();
                 close();
-                setTitle(item.title);
-                setBody(item.body);
               }}
             >
               {t('reload')}
@@ -299,7 +297,11 @@ function Item({ item, onReload }: Readonly<{ item: QuickReply; onReload: () => v
             variant="outline"
             size="sm"
             aria-label={t('editLabel', { title: item.title })}
-            onClick={() => setEditing(true)}
+            onClick={() => {
+              setTitle(item.title);
+              setBody(item.body);
+              setEditing(true);
+            }}
           >
             {t('edit')}
           </Button>
