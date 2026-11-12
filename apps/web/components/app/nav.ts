@@ -16,6 +16,7 @@ export const SETTINGS_TABS: readonly NavTab[] = [
   { key: 'info', href: '/cai-dat', permission: 'tenant.settings', exact: true },
   { key: 'branches', href: '/cai-dat/co-so', permission: 'tenant.settings' },
   { key: 'channel', href: '/cai-dat/kenh-zalo', permission: 'channel.view' },
+  { key: 'quickReplies', href: '/cai-dat/tin-mau', permission: 'chat.assign' },
   { key: 'appearance', href: '/cai-dat/giao-dien' },
 ];
 

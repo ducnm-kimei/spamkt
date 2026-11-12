@@ -16,7 +16,8 @@ export function SettingsFrame({
   const tabs = visibleTabs(SETTINGS_TABS, me).map((tab) => ({
     href: tab.href,
     label: t(
-      `tabs.${tab.key}` as 'tabs.info' | 'tabs.branches' | 'tabs.channel' | 'tabs.appearance',
+      `tabs.${tab.key}` as
+        'tabs.info' | 'tabs.branches' | 'tabs.channel' | 'tabs.quickReplies' | 'tabs.appearance',
     ),
   }));
   return (
