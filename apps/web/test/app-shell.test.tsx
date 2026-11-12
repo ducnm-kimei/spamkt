@@ -323,7 +323,7 @@ describe('AppShell', () => {
     renderShell();
     expect(await screen.findByText('Nội dung trang')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Cài đặt' }).getAttribute('href')).toBe(
-      '/cai-dat/giao-dien',
+      '/cai-dat/thong-bao',
     );
     expect(screen.queryByRole('link', { name: 'Kênh Zalo' })).toBeNull();
   });

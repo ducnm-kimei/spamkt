@@ -78,6 +78,14 @@ export const routes = Object.freeze(
       note: 'tab Cơ sở',
     },
     {
+      id: 'settings-notifications',
+      productPath: '/cai-dat/thong-bao',
+      demoHash: '#/settings',
+      auth: 'tenant',
+      steps: [{ side: 'demo', selector: '.tabs button:nth-child(4)' }],
+      note: 'tab Thông báo',
+    },
+    {
       id: 'settings-appearance',
       productPath: '/cai-dat/giao-dien',
       demoHash: '#/settings',

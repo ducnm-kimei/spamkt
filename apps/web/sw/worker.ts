@@ -6,7 +6,8 @@
 // check out (privacy: the server sends generic copy). No getNotifications grouping (REPORT §2.1).
 // S3-19a (US-PUSH-07; brainstorm §3.1; invariant 7): a click opens /hop-chat/<id>?push=<kind> (+ note=<ref>
 // for a mention); the path, the marker and every value come from fixed text and revalidated UUIDs, never
-// from a payload URL. The tag is per conversation.
+// from a payload URL. The tag is per conversation. S3-19f: a diagnostic (test) push opens
+// Settings → Thông báo (the dev-only check page is no target).
 import { clientsClaim } from 'workbox-core';
 import { ExpirationPlugin } from 'workbox-expiration';
 import { enable as enableNavigationPreload } from 'workbox-navigation-preload';
@@ -43,7 +44,7 @@ const MARKER = 'push';
 /** Click path per notification kind; a kind without one (or anything else) opens FALLBACK_PATH. */
 const conversation = (id: string) => `/hop-chat/${id}`; // business kinds: id is the conversation
 export const CLICK_PATHS = new Map<string, (id: string) => string>([
-  ['diagnostic', (id) => `/push-check?id=${id}`],
+  ['diagnostic', () => '/cai-dat/thong-bao'], // the test push: no id, no marker
   ['message', conversation],
   ['queue', conversation],
   ['mention', conversation],

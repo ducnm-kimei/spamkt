@@ -9,7 +9,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(116); // Previous 100 + 2 settings routes × 2 widths × 2 modes × 2 sides.
+    expect(shots).toHaveLength(124); // Previous 100 + 3 settings routes × 2 widths × 2 modes × 2 sides.
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -51,6 +51,7 @@ describe('ui-shots planner', () => {
 
   it.each([
     ['settings-branches', 2],
+    ['settings-notifications', 4],
     ['settings-appearance', 5],
     ['channel', 3],
     ['roles', 2],

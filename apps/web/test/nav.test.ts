@@ -135,11 +135,11 @@ describe('navigation', () => {
 // Display only: personal tabs remain available even without business permissions.
 describe('settings tabs', () => {
   it.each([
-    ['owner', ['info', 'branches', 'channel', 'quickReplies', 'appearance']],
-    ['manager', ['channel', 'quickReplies', 'appearance']],
-    ['sale', ['appearance']],
-    ['technician', ['appearance']],
-    ['doctor', ['appearance']],
+    ['owner', ['info', 'branches', 'channel', 'quickReplies', 'notifications', 'appearance']],
+    ['manager', ['channel', 'quickReplies', 'notifications', 'appearance']],
+    ['sale', ['notifications', 'appearance']],
+    ['technician', ['notifications', 'appearance']],
+    ['doctor', ['notifications', 'appearance']],
   ] as const)('shows the permitted tabs for %s', (role, keys) => {
     expect(visibleTabs(SETTINGS_TABS, fromRole(role)).map((tab) => tab.key)).toEqual(keys);
   });
@@ -152,10 +152,19 @@ describe('settings tabs', () => {
     expect(keys.includes('quickReplies')).toBe(shown);
     expect(SETTINGS_TABS.find((tab) => tab.key === 'quickReplies')?.href).toBe('/cai-dat/tin-mau');
   });
-  it('keeps the personal tab for an empty permission map', () => {
+  it('keeps the personal tabs for an empty permission map', () => {
     expect(visibleTabs(SETTINGS_TABS, { permissions: {} }).map((tab) => tab.key)).toEqual([
+      'notifications',
       'appearance',
     ]);
+  });
+  // S3-19f: every staff member has the notifications tab, before appearance, with no permission.
+  it('has a permissionless notifications tab before appearance', () => {
+    const keys = SETTINGS_TABS.map((tab) => tab.key);
+    expect(keys.indexOf('notifications')).toBe(keys.indexOf('appearance') - 1);
+    const tab = SETTINGS_TABS.find((entry) => entry.key === 'notifications');
+    expect(tab).toEqual({ key: 'notifications', href: '/cai-dat/thong-bao' });
+    expect(tab && tabMatches(tab, '/cai-dat/thong-bao')).toBe(true);
   });
   it.each([
     ['/cai-dat', ['info']],
@@ -171,7 +180,9 @@ describe('settings tabs', () => {
   it.each([
     ['owner', '/cai-dat'],
     ['manager', '/cai-dat/kenh-zalo'],
-    ['sale', '/cai-dat/giao-dien'],
+    ['sale', '/cai-dat/thong-bao'],
+    ['technician', '/cai-dat/thong-bao'],
+    ['doctor', '/cai-dat/thong-bao'],
   ] as const)('links settings to the first permitted tab for %s', (role, href) => {
     expect(visibleNavItems(fromRole(role)).find((item) => item.key === 'settings')?.href).toBe(
       href,

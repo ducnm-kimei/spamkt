@@ -17,7 +17,12 @@ export function SettingsFrame({
     href: tab.href,
     label: t(
       `tabs.${tab.key}` as
-        'tabs.info' | 'tabs.branches' | 'tabs.channel' | 'tabs.quickReplies' | 'tabs.appearance',
+        | 'tabs.info'
+        | 'tabs.branches'
+        | 'tabs.channel'
+        | 'tabs.quickReplies'
+        | 'tabs.notifications'
+        | 'tabs.appearance',
     ),
   }));
   return (

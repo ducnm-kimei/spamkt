@@ -72,7 +72,7 @@ async function tabs() {
 }
 
 describe('settings route tabs', () => {
-  it('shows four ordered owner tabs, a single page heading and the tenant eyebrow', async () => {
+  it('shows five ordered owner tabs, a single page heading and the tenant eyebrow', async () => {
     mockApi(routes(owner));
     renderScreen(<SettingsPage />);
     const links = await tabs();
@@ -80,10 +80,12 @@ describe('settings route tabs', () => {
       ['Thông tin spa', '/cai-dat'],
       ['Cơ sở', '/cai-dat/co-so'],
       ['Kết nối Zalo', '/cai-dat/kenh-zalo'],
+      ['Thông báo', '/cai-dat/thong-bao'],
       ['Giao diện', '/cai-dat/giao-dien'],
     ]);
     expect(links.map((link) => link.getAttribute('aria-current'))).toEqual([
       'page',
+      null,
       null,
       null,
       null,
@@ -97,14 +99,18 @@ describe('settings route tabs', () => {
     expect(screen.queryByText(/lavender/i)).toBeNull();
   });
 
-  it('shows only channel and appearance to a channel manager', async () => {
+  it('shows channel, notifications and appearance to a channel manager', async () => {
     mockApi(
       routes({ ...managerMe, permissions: { ...managerMe.permissions, 'channel.view': ALL } }),
     );
     renderScreen(<ChannelPage />);
     const links = await tabs();
-    expect(links.map((link) => link.textContent)).toEqual(['Kết nối Zalo', 'Giao diện']);
-    expect(links.map((link) => link.getAttribute('aria-current'))).toEqual(['page', null]);
+    expect(links.map((link) => link.textContent)).toEqual([
+      'Kết nối Zalo',
+      'Thông báo',
+      'Giao diện',
+    ]);
+    expect(links.map((link) => link.getAttribute('aria-current'))).toEqual(['page', null, null]);
   });
 
   it.each([
@@ -125,8 +131,8 @@ describe('settings route tabs', () => {
     const calls = mockApi(routes({ ...managerMe, permissions: { 'chat.view': ALL } }));
     renderScreen(<AppearancePage />);
     const links = await tabs();
-    expect(links.map((link) => link.textContent)).toEqual(['Giao diện']);
-    expect(links[0]?.getAttribute('aria-current')).toBe('page');
+    expect(links.map((link) => link.textContent)).toEqual(['Thông báo', 'Giao diện']);
+    expect(links[1]?.getAttribute('aria-current')).toBe('page');
     expect(screen.getByRole('radiogroup')).toBeTruthy();
     expect(
       calls.some(
