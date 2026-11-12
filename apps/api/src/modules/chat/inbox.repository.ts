@@ -8,7 +8,7 @@ import {
   type Scope,
   UNREAD_COUNT_CAP,
 } from '@spamkt/shared';
-import { and, desc, eq, type SQL, sql } from 'drizzle-orm';
+import { and, desc, eq, type SQL, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import {
@@ -86,11 +86,29 @@ const unreadMessageWhere = sql`m.tenant_id = ${conversations.tenantId}
 const assigneeWhere = (userId: string) => sql`EXISTS (SELECT 1 FROM customer_assignees a
   WHERE a.tenant_id = ${conversations.tenantId} AND a.customer_id = ${conversations.customerId}
     AND a.user_id = ${userId}::uuid)`;
-// The tag AND the caller's customer.view scope on the joined customer (tags are profile data).
-const tagWhere = (tag: { id: string; customerScope: ScopeAccess }) => sql`(EXISTS (SELECT 1
-  FROM customer_tags t WHERE t.tenant_id = ${conversations.tenantId}
-    AND t.customer_id = ${conversations.customerId} AND t.tag_id = ${tag.id}::uuid)
-  AND ${scopePredicate(CUSTOMER_RESOURCE, tag.customerScope)})`;
+// S3-17k: `(x IN (uncorrelated subquery)) IS TRUE`: the set is computed ONCE into a hashed SubPlan,
+// one hash probe per row. `IS TRUE` keeps the planner from pulling the IN up into a semi-join, whose
+// join order follows row estimates (over unanalyzed rows, 1-row guesses turned into per-row
+// rescans: 15 s statement_timeout in the perf serial test). Same result as a plain IN in a WHERE.
+const inSet = (id: SQLWrapper, set: SQL) => sql`((${id}) IN (${set})) IS TRUE`;
+// The customers carrying the tag AND inside the caller's customer.view scope (tags are profile
+// data). The subquery's own `customers` shadows the outer join: the scope predicate binds to it.
+// CASE fixes the evaluation order (the planner orders ANDed quals by its own cost guesses): the
+// scope, whose `assigned` part scans an id array linearly, runs on tagged customers only.
+const taggedCustomersInScope = (tag: { id: string; customerScope: ScopeAccess }) => {
+  const tagged = inSet(
+    customers.id,
+    sql`SELECT t.customer_id FROM customer_tags t
+      WHERE t.tenant_id = current_setting('app.tenant_id')::uuid AND t.tag_id = ${tag.id}::uuid`,
+  );
+  return sql`SELECT ${customers.id} FROM ${customers}
+    WHERE ${customers.tenantId} = current_setting('app.tenant_id')::uuid
+      AND CASE WHEN ${tagged} THEN ${scopePredicate(CUSTOMER_RESOURCE, tag.customerScope)}
+        ELSE false END`;
+};
+// S3-17a/k: a group (customer_id null) never matches.
+const tagWhere = (tag: { id: string; customerScope: ScopeAccess }) =>
+  inSet(conversations.customerId, taggedCustomersInScope(tag));
 const rowFields = (
   access: ConversationAccess,
   phone: Scope | undefined,
