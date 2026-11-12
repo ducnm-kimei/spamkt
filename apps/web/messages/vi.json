@@ -491,7 +491,7 @@
       "scope": "Phạm vi",
       "titleLabel": "Tiêu đề",
       "bodyLabel": "Nội dung",
-      "variables": "Biến: {ten_khach}, {gio_hen}",
+      "variables": "Biến: '{'ten_khach'}', '{'gio_hen'}'",
       "count": "{count} / {max}",
       "save": "Lưu tin mẫu",
       "saving": "Đang lưu…",

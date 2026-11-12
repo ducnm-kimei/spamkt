@@ -188,6 +188,12 @@ describe('quick replies page', () => {
     expect(patch?.body).toEqual({ version: 3, title: 'Mới' });
   });
 
+  it('shows the placeholder hint literally', async () => {
+    mockApi(routes(owner, [reply(1)]));
+    renderScreen(<Page />);
+    expect(await screen.findByText('Biến: {ten_khach}, {gio_hen}')).toBeTruthy();
+  });
+
   it('discards an abandoned draft when editing is cancelled', async () => {
     mockApi(routes(owner, [reply(1)]));
     renderScreen(<Page />);
