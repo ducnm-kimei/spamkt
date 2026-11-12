@@ -2,6 +2,7 @@
 // Workbox is mocked only to record what the worker asks it to cache; no network, no push service.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { PUSH_SETTING_KINDS } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotificationClickLike, PushEventLike, WindowClientLike } from '../sw/worker';
 
@@ -35,6 +36,8 @@ vi.mock('workbox-expiration', () => ({
 
 const ORIGIN = 'https://demo.spa.localhost';
 const ID = '0199f1c2-7a4b-7c3d-8e9f-a0b1c2d3e4f5';
+const NOTE = '0199f1c2-7a4b-7c3d-8e9f-111111111111';
+const BUSINESS = ['message', 'queue', 'mention', 'assigned', 'sla'] as const;
 const MANIFEST = [{ url: '/offline.html', revision: 'r1' }];
 const ICON = '/icons/icon-192.png';
 const listeners = new Map<string, (event: never) => void>();
@@ -370,6 +373,33 @@ describe('push', () => {
     });
   });
 
+  it.each(BUSINESS)('tags a %s push by its conversation', (kind) => {
+    push(json({ ...valid, kind }));
+    expect(lastShown().options.tag).toBe(`conversation:${ID}`);
+    expect(lastShown().options.data).toEqual({ kind, id: ID });
+  });
+
+  it('tags a diagnostic push diagnostic:<id>', () => {
+    push(json(valid));
+    expect(lastShown().options.tag).toBe(`diagnostic:${ID}`);
+  });
+
+  it('keeps ref in notification data for a mention only, and only a lower-case UUID', () => {
+    push(json({ ...valid, kind: 'mention', ref: NOTE }));
+    expect(lastShown().options.data).toEqual({ kind: 'mention', id: ID, ref: NOTE });
+    push(json({ ...valid, kind: 'mention', ref: NOTE.toUpperCase() }));
+    expect(lastShown().options.data).toEqual({ kind: 'mention', id: ID });
+    push(json({ ...valid, kind: 'mention', ref: 'https://evil.example' }));
+    expect(lastShown().options.data).toEqual({ kind: 'mention', id: ID });
+    push(json({ ...valid, kind: 'message', ref: NOTE }));
+    expect(lastShown().options.data).toEqual({ kind: 'message', id: ID });
+  });
+
+  it('notification data has only kind, id (+ ref), never url, title or body', () => {
+    push(json({ ...valid, kind: 'mention', ref: NOTE, url: 'https://evil.example' }));
+    expect(Object.keys(lastShown().options.data as object).sort()).toEqual(['id', 'kind', 'ref']);
+  });
+
   it('copies only the revalidated kind and id into notification data, never a URL', () => {
     push(
       json({
@@ -454,6 +484,10 @@ describe('push', () => {
 });
 
 describe('safeText (same rules and limits as the API)', () => {
+  it('keeps its business kinds equal to PUSH_SETTING_KINDS of @spamkt/shared', () => {
+    expect(worker.BUSINESS_KINDS).toEqual([...PUSH_SETTING_KINDS]);
+  });
+
   it('mirrors the API constants', () => {
     expect(worker.PUSH_PAYLOAD_VERSION).toBe(api.PUSH_PAYLOAD_VERSION);
     expect(worker.PUSH_KINDS).toEqual(api.PUSH_KINDS);
@@ -506,13 +540,29 @@ describe('notificationclick', () => {
   const cases: [string, unknown, string][] = [
     ['a valid diagnostic id', { kind: 'diagnostic', id: ID }, diagnostic],
     ['an upper-case id', { kind: 'diagnostic', id: ID.toUpperCase() }, diagnostic],
-    ...(['message', 'queue', 'mention', 'assigned', 'sla'] as const).map(
-      (kind): [string, unknown, string] => [
-        `a ${kind} push (its conversation)`,
-        { kind, id: ID, url: 'https://evil.example' },
-        `${ORIGIN}/hop-chat/${ID}`,
+    // S3-19a (intended change): the URL now carries the fixed push=<kind> marker (brainstorm §3.1).
+    ...BUSINESS.map((kind): [string, unknown, string] => [
+      `a ${kind} push (its conversation)`,
+      { kind, id: ID, url: 'https://evil.example' },
+      `${ORIGIN}/hop-chat/${ID}?push=${kind}`,
+    ]),
+    [
+      'a mention with a note ref',
+      { kind: 'mention', id: ID, ref: NOTE },
+      `${ORIGIN}/hop-chat/${ID}?push=mention&note=${NOTE}`,
+    ],
+    ...(['https://evil.example', 42, 'not-a-uuid', `${NOTE}x`, null] as unknown[]).map(
+      (ref): [string, unknown, string] => [
+        `a mention with a bad ref (${JSON.stringify(ref)})`,
+        { kind: 'mention', id: ID, ref },
+        `${ORIGIN}/hop-chat/${ID}?push=mention`,
       ],
     ),
+    [
+      'a message that carries a ref (dropped)',
+      { kind: 'message', id: ID, ref: NOTE },
+      `${ORIGIN}/hop-chat/${ID}?push=message`,
+    ],
     ...hostile.flatMap((url): [string, unknown, string][] => [
       [
         `a URL beside a valid id (${url})`,

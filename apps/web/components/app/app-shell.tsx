@@ -17,6 +17,7 @@ import {
 } from '@/lib/auth/branch-selection';
 import { LOGIN_PATH, loginUrl } from '@/lib/auth/safe-next';
 import { useMe, type Me } from '@/lib/auth/use-me';
+import { usePushOpenedReport } from '@/lib/push/opened';
 import { RealtimeProvider } from '@/lib/realtime/realtime-provider';
 import { useTenantProfile } from '@/lib/tenant/queries';
 import { cn } from '@/lib/utils';
@@ -34,6 +35,7 @@ export function AppShell({ children }: Readonly<{ children: ReactNode }>) {
   const pathname = usePathname();
   const search = useSearchParams().toString();
   const me = useMe();
+  usePushOpenedReport(); // S3-19a: reports a notification click (?push=<kind>) once, then strips it
 
   useEffect(() => {
     void session.ensure();
