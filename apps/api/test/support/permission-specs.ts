@@ -190,6 +190,26 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'CONSENT_REQUIRED',
     note: 'no consent in the matrix world; four cases: test/customer/clinical-read-http.test.ts',
   },
+  // S3-12f: clinical writes need customer.view ∩ customer.clinical.note and a granted consent (the
+  // note at a branch the note scope covers); none in the matrix world: 409 CONSENT_REQUIRED.
+  'PATCH /customers/:id/clinical/profile': {
+    kind: 'customer',
+    body: () => ({ version: 0, allergies: 'Matrix' }),
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-write-http.test.ts',
+  },
+  'POST /customers/:id/clinical/notes': {
+    kind: 'customer',
+    body: ({ tenant, actor }) => ({
+      kind: 'session_note',
+      body: 'Matrix',
+      branchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+    }),
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-write-http.test.ts',
+  },
   // S3-10d: a manual customer at the caller's own branch (chain-wide: q1), which every
   // customer.edit scope covers (all, branch, assigned with a role there); a fresh branch would be
   // covered by `all` only, and kind `none` expects one status for every holder. Uncovered and

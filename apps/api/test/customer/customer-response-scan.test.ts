@@ -46,6 +46,8 @@ const WRITES = [
   // S3-12d: the body names the caller's branch (the matrix factory needs its world); it answers
   // ids, codes and a masked staff name only. GET /customers/:id/consents joins the read scan.
   'POST /customers/:id/consents',
+  // S3-12f: same reason (the caller's branch); it answers an id and an instant only.
+  'POST /customers/:id/clinical/notes',
 ];
 const ALL_ROUTES = Object.entries(ROUTE_SPECS)
   .map(([route, spec]) => ({ verb: route.split(' ')[0]!, path: route.split(' ')[1]!, spec }))

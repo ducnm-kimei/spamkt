@@ -271,6 +271,7 @@ describe('OpenAPI generation', () => {
       '/customers/{id}', // S3-10b
       '/customers/{id}/clinical', // S3-12e
       '/customers/{id}/clinical/notes',
+      '/customers/{id}/clinical/profile', // S3-12f
       '/customers/{id}/consents', // S3-12d
       '/customers/{id}/merge', // S3-11e
       '/customers/{id}/phone/reveal',
