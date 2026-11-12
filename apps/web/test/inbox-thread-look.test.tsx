@@ -353,7 +353,8 @@ describe('Conversation presentation', () => {
   it('omits the phone paragraph when the API phone is null', async () => {
     openThread({ detail: { customer: { ...CUSTOMER, phone: null } } });
     const panel = await screen.findByRole('complementary', { name: 'Thông tin khách hàng' });
-    expect(panel.querySelector('p')).toBeNull();
+    // S3-17h: selector only — the new assignee section legitimately holds paragraphs.
+    expect(panel.querySelector('p:not(section p)')).toBeNull();
   });
 
   it('omits the customer panel and info button for a group', async () => {

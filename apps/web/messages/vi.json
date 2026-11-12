@@ -1074,6 +1074,33 @@
     }
   },
   "inbox": {
+    "assignee": {
+      "title": "Người phụ trách",
+      "none": "Chưa có người phụ trách",
+      "kind": { "sale": "Sale", "technician": "KTV", "doctor": "Bác sỹ" },
+      "add": "Thêm người phụ trách",
+      "change": "Đổi",
+      "changeFor": "Đổi {name}",
+      "remove": "Gỡ",
+      "removeFor": "Gỡ {name}",
+      "removeConfirm": "Gỡ {name} khỏi khách này?",
+      "forbidden": "Bạn không có quyền gán hội thoại",
+      "dialogTitleAdd": "Thêm người phụ trách",
+      "dialogTitleChange": "Đổi người phụ trách",
+      "search": "Tìm nhân viên",
+      "empty": "Không có nhân viên phù hợp.",
+      "kindLabel": "Vai trò phụ trách",
+      "confirm": "Xác nhận",
+      "errors": {
+        "notEligible": "Nhân viên này không xem được hội thoại này.",
+        "exists": "Nhân viên này đã phụ trách khách.",
+        "merged": "Hồ sơ khách vừa được gộp.",
+        "changed": "Người phụ trách vừa thay đổi.",
+        "forbidden": "Bạn không có quyền gán hội thoại",
+        "generic": "Chưa đổi được người phụ trách."
+      },
+      "reload": "Tải lại"
+    },
     "recalledContent": {
       "show": "Xem nội dung gốc",
       "hide": "Ẩn",
