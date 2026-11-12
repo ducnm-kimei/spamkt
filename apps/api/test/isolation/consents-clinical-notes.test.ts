@@ -25,7 +25,8 @@ const asApp = (tenantId: string, statement: SQL) =>
   withTenant(tenantId, (tx) => tx.execute(statement));
 const envelope = Buffer.alloc(40, 0xab);
 
-async function fixture() {
+/** consent: also a granted clinical_data consent, which a clinical note needs (S3-12a, 0051). */
+async function fixture(consent = false) {
   const tenantId = await createTestTenant('Consents clinical notes');
   const branchId = uuidv7();
   const userId = uuidv7();
@@ -39,10 +40,16 @@ async function fixture() {
       primaryBranchId: branchId,
       source: 'manual',
     });
+    if (consent)
+      await tx.execute(sql`INSERT INTO consents
+        (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by)
+        VALUES (${uuidv7()},${tenantId},${customerId},${branchId},'clinical_data','granted','v1','staff_attested',${userId})`);
   });
   return { tenantId, branchId, userId, customerId };
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
+/** The fixture a row of the table needs: a note needs a granted consent first. */
+const fixtureFor = (table: Table) => fixture(table === 'customer_clinical_notes');
 
 function insert(table: Table, a: Fixture, withCreatedAt = false): SQL {
   const extraColumn = withCreatedAt ? sql`,created_at` : sql``;
@@ -63,7 +70,7 @@ describe('consents and clinical notes with real roles', () => {
   it.each(tables)(
     '%s permits column INSERT and SELECT, rejects created_at INSERT',
     async (table) => {
-      const a = await fixture();
+      const a = await fixtureFor(table);
       expect((await asApp(a.tenantId, insert(table, a))).rowCount).toBe(1);
       const rows = await asApp(a.tenantId, sql`SELECT * FROM ${sql.identifier(table)}`);
       expect(rows.rows).toHaveLength(1);
@@ -82,7 +89,7 @@ describe('consents and clinical notes with real roles', () => {
     ['customer_clinical_notes', 'kind'],
     ['customer_clinical_notes', 'body_enc'],
   ] as const)('refuses UPDATE %s.%s', async (table, column) => {
-    const a = await fixture();
+    const a = await fixtureFor(table);
     await asApp(a.tenantId, insert(table, a));
     expect(
       await sqlState(
@@ -96,7 +103,7 @@ describe('consents and clinical notes with real roles', () => {
   });
 
   it.each(tables)('%s refuses DELETE', async (table) => {
-    const a = await fixture();
+    const a = await fixtureFor(table);
     await asApp(a.tenantId, insert(table, a));
     expect(await sqlState(asApp(a.tenantId, sql`DELETE FROM ${sql.identifier(table)}`))).toBe(
       '42501',
@@ -106,8 +113,8 @@ describe('consents and clinical notes with real roles', () => {
   it.each(tables)(
     '%s hides A from B, rejects wrong tenant and cross-tenant customer',
     async (table) => {
-      const a = await fixture();
-      const b = await fixture();
+      const a = await fixtureFor(table);
+      const b = await fixtureFor(table);
       await asApp(a.tenantId, insert(table, a));
       await asApp(b.tenantId, insert(table, b));
       const rows = await asApp(b.tenantId, sql`SELECT * FROM ${sql.identifier(table)}`);
@@ -121,7 +128,7 @@ describe('consents and clinical notes with real roles', () => {
   );
 
   it.each(tables)('%s fails closed without tenant context', async (table) => {
-    const a = await fixture();
+    const a = await fixtureFor(table);
     await asApp(a.tenantId, insert(table, a));
     const error = await failureOf(() =>
       onFreshConnection((q) => q(`SELECT * FROM public.${table}`)),
@@ -129,8 +136,22 @@ describe('consents and clinical notes with real roles', () => {
     expect(errorSqlState(error)).toBe('42704');
   });
 
-  it.each(tables)('%s denies platform, gateway and relay reads', async (table) => {
+  // S3-12a (migration 0051, Q-28 (3a)): the INVOKER trigger refuses a note under spa_app RLS
+  // until the customer's latest clinical_data consent is granted.
+  it('refuses a clinical note without a granted consent (23514), accepts one after', async () => {
     const a = await fixture();
+    expect(await sqlState(asApp(a.tenantId, insert('customer_clinical_notes', a)))).toBe('23514');
+    expect((await asApp(a.tenantId, insert('consents', a))).rowCount).toBe(1);
+    expect((await asApp(a.tenantId, insert('customer_clinical_notes', a))).rowCount).toBe(1);
+    const rows = await asApp(
+      a.tenantId,
+      sql`SELECT count(*)::int AS n FROM customer_clinical_notes`,
+    );
+    expect(rows.rows).toEqual([{ n: 1 }]);
+  });
+
+  it.each(tables)('%s denies platform, gateway and relay reads', async (table) => {
+    const a = await fixtureFor(table);
     await asApp(a.tenantId, insert(table, a));
     const read = sql`SELECT 1 FROM public.${sql.identifier(table)}`;
     expect(await sqlState(withPlatformTenant(a.tenantId, (tx) => tx.execute(read)))).toBe('42501');

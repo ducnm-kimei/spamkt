@@ -358,6 +358,13 @@
       "when": 1793950000000,
       "tag": "0050_s3_customer_phone_claims",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1793960000000,
+      "tag": "0051_s3_clinical_consent_guard",
+      "breakpoints": true
     }
   ]
 }

@@ -47,7 +47,7 @@ BEGIN
   SELECT string_agg(t.tgname || ':' || p.oid::regprocedure::text, ',' ORDER BY t.tgname COLLATE "C")
    INTO got FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
    WHERE t.tgrelid = tbl AND NOT t.tgisinternal;
-  IF got IS DISTINCT FROM 'no_truncate:refuse_truncate()' THEN RAISE EXCEPTION '%: triggers are %', tbl, got; END IF;
+  IF got IS DISTINCT FROM 'consent_guard:clinical_consent_guard(),no_truncate:refuse_truncate()' THEN RAISE EXCEPTION '%: triggers are %', tbl, got; END IF;
   SELECT string_agg(attname, ',' ORDER BY attnum) INTO got FROM pg_attribute
    WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped;
   expected := CASE tbl WHEN 'public.customer_clinical_profiles'::regclass THEN 'id,tenant_id,customer_id,skin_condition_enc,allergies_enc,contraindications_enc,key_version,version,updated_by,created_at,updated_at' ELSE 'id,tenant_id,customer_id,kind,storage_key,mime_type,size_bytes,taken_on,uploaded_by,created_at' END;
@@ -93,6 +93,9 @@ BEGIN
  INSERT INTO branches (id,tenant_id,name) VALUES (bb,b,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ub,b,'User','test@spa.vn');
  INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (cb1,b,bb,'manual'), (cb2,b,bb,'manual');
+ -- S3-12a (0051): clinical rows need a granted clinical_data consent first.
+ INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by)
+ VALUES (gen_random_uuid(),b,cb1,bb,'clinical_data','granted','v1','staff_attested',ub);
  INSERT INTO customer_clinical_profiles (id,tenant_id,customer_id,skin_condition_enc,allergies_enc,contraindications_enc,key_version,updated_by)
  VALUES (gen_random_uuid(),b,cb1,env,env,env,1,ub);
  INSERT INTO customer_clinical_photos (id,tenant_id,customer_id,kind,storage_key,mime_type,size_bytes,taken_on,uploaded_by)
@@ -103,6 +106,10 @@ BEGIN
  INSERT INTO branches (id,tenant_id,name) VALUES (ba,a,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'User','test@spa.vn');
  INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (c1,a,ba,'manual'), (c2,a,ba,'manual');
+ -- S3-12a (0051): granted consents, so the CHECK/FK/unique errors below are not masked.
+ INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by)
+ VALUES (gen_random_uuid(),a,c1,ba,'clinical_data','granted','v1','staff_attested',ua),
+  (gen_random_uuid(),a,c2,ba,'clinical_data','granted','v1','staff_attested',ua);
 
  -- customer_clinical_profiles: column INSERT, server-set version and timestamps.
  INSERT INTO customer_clinical_profiles (id,tenant_id,customer_id,skin_condition_enc,allergies_enc,contraindications_enc,key_version,updated_by)
