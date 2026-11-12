@@ -3,20 +3,36 @@ import { UserRound } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import { Avatar } from '@/components/ui/avatar';
 import type { components } from '@/lib/api/schema';
+import { can, useMe } from '@/lib/auth/use-me';
+import { useCustomerNotes, useCustomerSummary } from '@/lib/inbox/customer';
 import { conversationAvatarOf } from '@/lib/inbox/model';
 import { AssigneeSection } from './assignee-section';
+import { CustomerTagsEditor } from './customer-tags-editor';
 
 type Detail = components['schemas']['ConversationDetailDto'];
 
 // S3-17h: the "Người phụ trách" section sits under the info block (panel and sheet).
+// S3-17i; US-INB-11; brainstorm §3.9; invariants 2, 7: with customer.view the tags, tier, stage and
+// the newest customer notes come from GET /customers/{id} and its timeline; without it (or on a
+// 403/404) only the conversation detail shows. Never skin/health data, no profile link (S3-18).
 export function CustomerPanel({
   conversation,
   conversationId,
 }: Readonly<{ conversation: Detail; conversationId: string }>) {
   const t = useTranslations('inbox');
+  const me = useMe();
   const customer = conversation.customer;
+  const canView = me.data !== undefined && can(me.data, 'customer.view');
+  const summary = useCustomerSummary(customer?.id ?? null, canView);
+  const notes = useCustomerNotes(customer?.id ?? null, canView);
   if (!customer) return null;
-  const name = customer.displayName ?? conversation.name ?? t('unknownName');
+  const profile = summary.data;
+  const name =
+    profile?.fullName ??
+    profile?.displayName ??
+    customer.displayName ??
+    conversation.name ??
+    t('unknownName');
   const avatar = conversationAvatarOf({ ...conversation, name });
   const fields: [string, string | null][] = [
     [t('customer.primaryBranch'), customer.primaryBranchName],
@@ -48,6 +64,43 @@ export function CustomerPanel({
             ),
           )}
         </dl>
+        {profile ? (
+          <dl className="flex w-full flex-col gap-3 text-left text-sm">
+            <div>
+              <dt className="mb-1 text-xs text-ink-muted">{t('customer.tags')}</dt>
+              <dd>
+                <CustomerTagsEditor
+                  customerId={profile.id}
+                  summaryId={customer.id}
+                  tags={profile.tags}
+                  canEdit={profile.canEdit}
+                />
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-ink-muted">{t('customer.tier')}</dt>
+              <dd>{t(`customer.tierValue.${profile.tier}`)}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-ink-muted">{t('customer.stage')}</dt>
+              <dd>{t(`customer.stageValue.${profile.stage}`)}</dd>
+            </div>
+            {notes.data && notes.data.length > 0 ? (
+              <div>
+                <dt className="mb-1 text-xs text-ink-muted">{t('customer.notes')}</dt>
+                <dd>
+                  <ul className="flex flex-col gap-2">
+                    {notes.data.map((note) => (
+                      <li key={note.id} className="line-clamp-3 whitespace-pre-wrap">
+                        {note.body}
+                      </li>
+                    ))}
+                  </ul>
+                </dd>
+              </div>
+            ) : null}
+          </dl>
+        ) : null}
       </div>
       <AssigneeSection conversationId={conversationId} />
     </>
