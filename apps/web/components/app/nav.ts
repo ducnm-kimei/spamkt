@@ -49,6 +49,8 @@ export type NavItem = NavItemBase &
 export const NAV_ITEMS: readonly NavItem[] = [
   // Display only: the API scopes every conversation list (S2-17).
   { key: 'inbox', href: '/hop-chat', permission: 'chat.view', group: 'workspace' },
+  // Display only: the API scopes the customer list to what the user may see (S3-18a).
+  { key: 'customers', href: '/khach-hang', permission: 'customer.view', group: 'workspace' },
   { key: 'staff', href: '/nhan-vien', group: 'manage', tabs: STAFF_TABS },
   // Display only: the API decides who may read the trail (audit.view at scope all, the owner).
   { key: 'auditLog', href: '/cai-dat/nhat-ky', permission: 'audit.view', group: 'manage' },

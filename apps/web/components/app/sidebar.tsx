@@ -7,6 +7,7 @@ import {
   ScrollText,
   Settings,
   UserRoundCog,
+  Users,
   UsersRound,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -21,6 +22,7 @@ import { ProfileMenu } from './profile-menu';
 
 const icons = {
   inbox: MessageCircle,
+  customers: Users,
   staff: UsersRound,
   auditLog: ScrollText,
   settings: Settings,

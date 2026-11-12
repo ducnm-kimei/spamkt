@@ -59,6 +59,13 @@ export const routes = Object.freeze(
       ],
       note: 'sheet/hộp thoại thông tin khách dưới 1100 px',
     },
+    {
+      id: 'customers',
+      productPath: '/khach-hang',
+      demoHash: '#/customers',
+      auth: 'tenant',
+      note: '',
+    },
     { id: 'staff', productPath: '/nhan-vien', demoHash: '#/staff', auth: 'tenant', note: '' },
     {
       id: 'roles',
