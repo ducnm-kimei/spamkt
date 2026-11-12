@@ -4,6 +4,9 @@
 // that fails on the network gets the cached /offline.html IN PLACE (its href="" reloads that URL).
 // No skipWaiting. Payloads are untrusted: safeText, generic copy unless kind, version and UUID
 // check out (privacy: the server sends generic copy). No getNotifications grouping (REPORT §2.1).
+// S3-19a (US-PUSH-07; brainstorm §3.1; invariant 7): a click opens /hop-chat/<id>?push=<kind> (+ note=<ref>
+// for a mention); the path, the marker and every value come from fixed text and revalidated UUIDs, never
+// from a payload URL. The tag is per conversation.
 import { clientsClaim } from 'workbox-core';
 import { ExpirationPlugin } from 'workbox-expiration';
 import { enable as enableNavigationPreload } from 'workbox-navigation-preload';
@@ -33,6 +36,10 @@ export const NON_PAGE = /^\/(?:api(?:\/|$)|healthz$|readyz$|sw\.js$|dist\/|_next
 export const STATIC_CACHE = 'next-static';
 const STATIC_EXPIRATION = { maxEntries: 200, maxAgeSeconds: 30 * 86_400, purgeOnQuotaError: true };
 const ICON_URL = '/icons/icon-192.png';
+/** The five business kinds: same order as PUSH_SETTING_KINDS (test/service-worker.test.ts checks it). */
+export const BUSINESS_KINDS: readonly string[] = ['message', 'queue', 'mention', 'assigned', 'sla'];
+/** Query marker the signed-in shell reports and strips (lib/push/opened.ts). */
+const MARKER = 'push';
 /** Click path per notification kind; a kind without one (or anything else) opens FALLBACK_PATH. */
 const conversation = (id: string) => `/hop-chat/${id}`; // business kinds: id is the conversation
 export const CLICK_PATHS = new Map<string, (id: string) => string>([
@@ -98,13 +105,29 @@ export function safeText(value: unknown, max: number, fallback: string): string 
   return parts.length <= max ? text : `${head.trimEnd()}…`;
 }
 
-/** `{ kind, id }` when `value` names a known notification kind with a UUID id; else undefined. */
-function target(value: unknown): { kind: string; id: string } | undefined {
+interface Target {
+  kind: string;
+  id: string;
+  /** A mention's note id; only a lower-case UUID survives. */
+  ref?: string;
+}
+
+/** `{ kind, id, ref? }` when `value` names a known kind with a UUID id; every other field is dropped. */
+function target(value: unknown): Target | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
-  const { kind, id } = value as Record<string, unknown>;
+  const { kind, id, ref } = value as Record<string, unknown>;
   if (typeof kind !== 'string' || !PUSH_KINDS.includes(kind)) return undefined;
   if (typeof id !== 'string' || !UUID.test(id)) return undefined;
-  return { kind, id: id.toLowerCase() };
+  const known: Target = { kind, id: id.toLowerCase() };
+  if (
+    kind === 'mention' &&
+    typeof ref === 'string' &&
+    ref === ref.toLowerCase() &&
+    UUID.test(ref)
+  ) {
+    known.ref = ref;
+  }
+  return known;
 }
 
 function readPayload(data: PushEventLike['data']): unknown {
@@ -126,7 +149,7 @@ export function notificationFor(payload: unknown): { title: string; options: Opt
   const { title, body } = payload as Record<string, unknown>;
   const text = safeText(body, PUSH_BODY_MAX, GENERIC_PUSH_BODY);
   // renotify: a later push with the same tag alerts again instead of replacing silently.
-  const tag = `${known.kind}:${known.id}`;
+  const tag = `${BUSINESS_KINDS.includes(known.kind) ? 'conversation' : 'diagnostic'}:${known.id}`;
   return {
     title: safeText(title, PUSH_TITLE_MAX, GENERIC_PUSH_TITLE),
     options: { ...base, tag, renotify: true, data: known, body: text },
@@ -137,7 +160,12 @@ export function notificationFor(payload: unknown): { title: string; options: Opt
 export function clickTarget(data: unknown, origin: string): string {
   const known = target(data);
   const path = known && CLICK_PATHS.get(known.kind)?.(known.id);
-  return new URL(path ?? FALLBACK_PATH, origin).href;
+  const url = new URL(path ?? FALLBACK_PATH, origin);
+  if (known && BUSINESS_KINDS.includes(known.kind) && path) {
+    url.searchParams.set(MARKER, known.kind);
+    if (known.ref) url.searchParams.set('note', known.ref);
+  }
+  return url.href;
 }
 
 // navigate() needs a window this worker controls: take one (focused, else visible, else any), focus
