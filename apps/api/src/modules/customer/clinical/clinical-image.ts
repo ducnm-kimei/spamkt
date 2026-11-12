@@ -1,8 +1,8 @@
 // Clinical photo content check and metadata removal (S3-12g, US-CUS-09/10, invariant 7: no EXIF,
 // no location). The type comes from the bytes, never from the client. JPEG/PNG are decoded and
 // re-encoded by sharp without any metadata. sharp in this image cannot decode HEIC/HEVC, so a HEIC
-// keeps its image data and only the payloads of its Exif and XMP items are zeroed in place, found
-// through the ISO-BMFF `meta` box (iinf + iloc). The parser fails closed: anything it does not fully
+// keeps its image data and only the payloads of its Exif, `mime` (XMP) and `uri ` items are zeroed in
+// place, found through the ISO-BMFF `meta` box (iinf + iloc); other top-level boxes are refused. The parser fails closed: anything it does not fully
 // understand returns null and the photo is refused.
 import { sniffMediaType } from '@spamkt/shared';
 import sharp from 'sharp';
@@ -33,7 +33,11 @@ export async function scrubClinicalImage(
 }
 
 const HEIC_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx']);
-const XMP_CONTENT_TYPE = 'application/rdf+xml';
+// Only these top-level boxes may appear; anything else (uuid, moov, …) could carry metadata.
+const TOP_LEVEL_BOXES = new Set(['ftyp', 'meta', 'mdat', 'free', 'skip']);
+// Item types whose payload is zeroed. Every `mime` and `uri ` item counts, whatever its declared
+// content type (fail closed: XMP may be declared with parameters or under another name).
+const METADATA_ITEM_TYPES = new Set(['Exif', 'mime', 'uri ']);
 
 class Malformed extends Error {}
 interface Box {
@@ -82,13 +86,6 @@ class Reader {
     const at = this.take(4);
     return String.fromCharCode(...this.bytes.subarray(at, at + 4));
   }
-  /** A NUL-terminated string inside the box. */
-  cstring(): string {
-    const nul = this.bytes.subarray(this.pos, this.end).indexOf(0);
-    if (nul < 0) throw new Malformed();
-    const at = this.take(nul + 1);
-    return String.fromCharCode(...this.bytes.subarray(at, at + nul));
-  }
   done(): boolean {
     return this.pos === this.end;
   }
@@ -110,6 +107,7 @@ function scrubHeif(bytes: Uint8Array): Uint8Array {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const reader = (box: Box) => new Reader(bytes, view, box.body, box.end);
   const top = readBoxes(view, 0, bytes.length, true);
+  if (top.some((box) => !TOP_LEVEL_BOXES.has(box.type))) throw new Malformed();
   const ftyp = top[0];
   if (ftyp?.type !== 'ftyp' || !HEIC_BRANDS.has(reader(ftyp).fourcc())) throw new Malformed();
   const meta = only(top, 'meta');
@@ -176,7 +174,7 @@ function only(boxes: Box[], type: string): Box {
   return found[0];
 }
 
-/** Ids of the `Exif` items and the `mime` items of type application/rdf+xml (XMP). */
+/** Ids of every `Exif`, `mime` and `uri ` item (EXIF, XMP and any other declared metadata). */
 function metadataItems(reader: (box: Box) => Reader, view: DataView, iinf: Box): Set<number> {
   const r = reader(iinf);
   const version = r.u8();
@@ -197,11 +195,7 @@ function metadataItems(reader: (box: Box) => Reader, view: DataView, iinf: Box):
     const itemType = e.fourcc();
     if (seen.has(id)) throw new Malformed();
     seen.add(id);
-    if (itemType === 'Exif') targets.add(id);
-    if (itemType === 'mime') {
-      e.cstring(); // item_name
-      if (e.cstring().toLowerCase() === XMP_CONTENT_TYPE) targets.add(id);
-    }
+    if (METADATA_ITEM_TYPES.has(itemType)) targets.add(id);
   }
   return targets;
 }

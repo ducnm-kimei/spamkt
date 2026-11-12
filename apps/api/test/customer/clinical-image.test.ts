@@ -160,7 +160,8 @@ function buildHeif(options: HeifOptions = {}) {
       u16(0),
       Buffer.from(item.type, 'latin1'),
       cstr(''),
-      ...(item.type === 'mime' ? [cstr(item.contentType ?? '')] : []),
+      // content_type (mime) or item_uri_type (uri )
+      ...(item.type === 'mime' || item.type === 'uri ' ? [cstr(item.contentType ?? '')] : []),
     );
   const iinf = fullBox('iinf', 0, u16(items.length), ...items.map(infe));
   const hdlr = fullBox('hdlr', 0, u32(0), Buffer.from('pict'), Buffer.alloc(12), cstr(''));
@@ -223,12 +224,34 @@ describe('scrubHeifMetadata', () => {
     expect(has(out ?? new Uint8Array(), 'XMP-SECRET')).toBe(false);
   });
 
-  it('returns an identical copy when there is no Exif/XMP item', () => {
-    const other: Item = { id: 3, type: 'mime', contentType: 'text/plain', data: Buffer.from('x') };
-    const { bytes } = buildHeif({ items: [IMAGE, other] });
+  it('returns an identical copy when there is no Exif/mime/uri item', () => {
+    const { bytes } = buildHeif({ items: [IMAGE] });
     const out = scrubHeifMetadata(bytes);
     expect(out).toEqual(bytes);
     expect(out).not.toBe(bytes);
+  });
+
+  // Fail closed: every `mime` and `uri ` item is treated as metadata, whatever its declared type.
+  it.each([
+    ['mime', 'application/rdf+xml; charset=utf-8'],
+    ['mime', 'application/xmp+xml'],
+    ['mime', 'text/plain'],
+    ['uri ', 'urn:example:xmp'],
+  ])('zeroes a %s item of type %s', (type, contentType) => {
+    const item: Item = { id: 3, type, contentType, data: Buffer.from('<x>GPS-SECRET</x>') };
+    const { bytes, ranges } = buildHeif({ items: [IMAGE, item] });
+    const out = scrubHeifMetadata(bytes);
+    expect(out).not.toBeNull();
+    expectOnlyZeroed(bytes, out ?? new Uint8Array(), [ranges.get(3) ?? [0, 0]]);
+    expect(has(out ?? new Uint8Array(), 'GPS-SECRET')).toBe(false);
+  });
+
+  it.each(['free', 'skip'])('accepts a top-level %s box', (type) => {
+    const { bytes, ranges } = buildHeif({ extraTopBox: box(type, Buffer.alloc(8)) });
+    const out = scrubHeifMetadata(bytes);
+    expect(out).not.toBeNull();
+    const r = (id: number): [number, number] => ranges.get(id) ?? [0, 0];
+    expectOnlyZeroed(bytes, out ?? new Uint8Array(), [r(2), r(3)]);
   });
 
   it('runs through scrubClinicalImage for image/heic', async () => {
@@ -247,6 +270,11 @@ describe('scrubHeifMetadata', () => {
     ['box size below 8', { extraTopBox: sizedBox(4) }],
     ['box size past the end of the file', { extraTopBox: sizedBox(0x7fffffff) }],
     ['brand mif1', { brand: 'mif1' }],
+    [
+      'a top-level uuid box (e.g. XMP with GPS)',
+      { extraTopBox: box('uuid', Buffer.alloc(16, 0xbe), Buffer.from('<x>GPS-SECRET</x>')) },
+    ],
+    ['a top-level moov box', { extraTopBox: box('moov', Buffer.alloc(8)) }],
   ])('refuses %s', (_name, options) => {
     expect(scrubHeifMetadata(buildHeif(options).bytes)).toBeNull();
   });
