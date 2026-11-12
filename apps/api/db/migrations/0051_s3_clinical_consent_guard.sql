@@ -4,7 +4,11 @@
 -- safer option. The database refuses a clinical INSERT (and a profile content UPDATE) unless the
 -- latest clinical_data consent on the customer's merge lineage (the customer and the profiles
 -- merged into it; created_at DESC, id DESC) is granted, and refuses any for a merged customer.
--- DELETE is never refused (deletion on the customer's request comes later).
+-- The trigger never fires on DELETE: photos stay deletable; spa_app has no DELETE on profiles
+-- and notes, so a withdrawn customer's profile is kept. Deletion on the customer's request is
+-- left for after S3.
+-- The customers row is read FOR SHARE (as customers_merge_guard in 0044): a merge running
+-- concurrently either commits first (then this sees merged_into_id) or waits for this write.
 -- SECURITY INVOKER: the caller's RLS still applies; NEW.tenant_id, never the session setting.
 -- A customer the caller cannot see is left to the FK (and RLS WITH CHECK) to refuse.
 -- Only a new INVOKER trigger function and triggers: safe in one transaction.
@@ -14,7 +18,7 @@ CREATE FUNCTION "public"."clinical_consent_guard"() RETURNS trigger
 DECLARE parent uuid; latest text;
 BEGIN
  SELECT c.merged_into_id INTO parent FROM "public"."customers" c
-  WHERE c.tenant_id = NEW.tenant_id AND c.id = NEW.customer_id;
+  WHERE c.tenant_id = NEW.tenant_id AND c.id = NEW.customer_id FOR SHARE;
  IF NOT FOUND THEN RETURN NEW; END IF;
  IF parent IS NOT NULL THEN
   RAISE EXCEPTION '% may not be written for a merged customer', TG_TABLE_NAME USING ERRCODE = '23514';

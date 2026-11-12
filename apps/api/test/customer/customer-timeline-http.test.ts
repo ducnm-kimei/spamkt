@@ -1030,7 +1030,7 @@ describe('GET /customers/:id/timeline clinical source (S3-13d)', () => {
     for (const id of Object.values(ids)) expect(text).not.toContain(id);
   });
 
-  it('no consent needed: a customer without any consent shows the title to the owner', async () => {
+  it('no consent needed: consent recorded then withdrawn, owner sees the title', async () => {
     const id = uuidv7();
     // S3-12a: the row needs an effective consent when written. kC itself keeps no consent row:
     // the grant is on kMerged2 (merged into kC, so on kC's lineage) and is withdrawn afterwards.
