@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { unwrap } from '../lib/api/client';
-import { AuthSession, type AuthChange } from '../lib/auth/session';
+import { AuthSession, type AuthChange, type AuthSessionOptions } from '../lib/auth/session';
 
 // No test reaches a real service: every request goes to a scripted fetch.
 const BASE = 'http://api.test';
@@ -17,7 +17,10 @@ interface Seen {
   body: string;
 }
 
-function setup(handler: (seen: Seen, n: number) => Response | Promise<Response>) {
+function setup(
+  handler: (seen: Seen, n: number) => Response | Promise<Response>,
+  extra: Pick<AuthSessionOptions, 'beforeLogout' | 'kind'> = {},
+) {
   const calls: Seen[] = [];
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
@@ -31,7 +34,12 @@ function setup(handler: (seen: Seen, n: number) => Response | Promise<Response>)
     return handler(seen, calls.length);
   }) as unknown as typeof globalThis.fetch;
   const changes: AuthChange[] = [];
-  const session = new AuthSession({ fetch, baseUrl: BASE, onChange: (c) => changes.push(c) });
+  const session = new AuthSession({
+    ...extra,
+    fetch,
+    baseUrl: BASE,
+    onChange: (c) => changes.push(c),
+  });
   return { session, calls, changes };
 }
 
@@ -332,5 +340,116 @@ describe('AuthSession', () => {
     await session.logout();
     expect(writes).toEqual([]);
     vi.unstubAllGlobals();
+  });
+});
+
+// S3-19d (US-PUSH-08; brainstorm §3.5; invariants 7, 10, WSM lesson 9): the browser drops its push
+// subscription before the server logout, and nothing it does can block or fail the logout.
+describe('AuthSession beforeLogout', () => {
+  const noContent = () => new Response(null, { status: 204 });
+
+  it('finishes before the logout request is sent', async () => {
+    const order: string[] = [];
+    const { session } = setup(
+      (seen) => {
+        order.push(`fetch ${seen.path}`);
+        return noContent();
+      },
+      {
+        beforeLogout: async () => {
+          order.push('before:start');
+          await new Promise((r) => setTimeout(r, 5));
+          order.push('before:end');
+        },
+      },
+    );
+    session.establish('A1');
+    await session.logout();
+    expect(order).toEqual(['before:start', 'before:end', 'fetch /auth/logout']);
+    expect(session.getStatus()).toBe('anonymous');
+  });
+
+  it.each([
+    ['rejects', () => Promise.reject(new Error('push service down'))],
+    [
+      'throws synchronously',
+      (): Promise<void> => {
+        throw new Error('no service worker');
+      },
+    ],
+  ])('still logs out on the server and locally when it %s', async (_name, beforeLogout) => {
+    const hook = vi.fn(beforeLogout);
+    const { session, calls, changes } = setup(noContent, { beforeLogout: hook });
+    session.establish('A1');
+    await expect(session.logout()).resolves.toBeUndefined();
+    expect(hook).toHaveBeenCalledOnce();
+    expect(calls).toMatchObject([{ method: 'POST', path: '/auth/logout', auth: 'Bearer A1' }]);
+    expect(session.getStatus()).toBe('anonymous');
+    expect(changes).toEqual(['established', 'ended']);
+  });
+
+  it('runs on the no-token path whose refresh is refused, without calling logout', async () => {
+    const order: string[] = [];
+    const { session, calls } = setup(
+      (seen) => {
+        order.push(`fetch ${seen.path}`);
+        return problem(401, 'AUTH_REFRESH_INVALID');
+      },
+      {
+        beforeLogout: async () => {
+          order.push('before');
+        },
+      },
+    );
+    await session.logout();
+    expect(order).toEqual(['fetch /auth/refresh', 'before']);
+    expect(calls.map((c) => c.path)).toEqual(['/auth/refresh']);
+    expect(session.getStatus()).toBe('anonymous');
+  });
+
+  it('runs on the no-token path whose refresh succeeds, before the logout request', async () => {
+    const order: string[] = [];
+    const { session } = setup(
+      (seen) => {
+        order.push(`fetch ${seen.path}`);
+        return seen.path === '/auth/refresh' ? token('A2') : noContent();
+      },
+      {
+        beforeLogout: async () => {
+          order.push('before');
+        },
+      },
+    );
+    await session.logout();
+    expect(order).toEqual(['fetch /auth/refresh', 'before', 'fetch /auth/logout']);
+    expect(session.getStatus()).toBe('anonymous');
+  });
+
+  it('runs for a platform session too (the provider decides whether to pass it)', async () => {
+    const order: string[] = [];
+    const { session } = setup(
+      (seen) => {
+        order.push(`fetch ${seen.path}`);
+        return noContent();
+      },
+      {
+        kind: 'platform',
+        beforeLogout: async () => {
+          order.push('before');
+        },
+      },
+    );
+    session.establish('P1');
+    await session.logout();
+    expect(order).toEqual(['before', 'fetch /platform/auth/logout']);
+    expect(session.getStatus()).toBe('anonymous');
+  });
+
+  it('runs once per logout', async () => {
+    const hook = vi.fn(async () => undefined);
+    const { session } = setup(noContent, { beforeLogout: hook });
+    session.establish('A1');
+    await session.logout();
+    expect(hook).toHaveBeenCalledOnce();
   });
 });

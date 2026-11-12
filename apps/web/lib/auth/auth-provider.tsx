@@ -13,6 +13,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
+import { unsubscribeBrowser } from '@/lib/push/device';
 import { resetQueryCache } from '../query-provider';
 import { AuthSession, type AuthStatus } from './session';
 
@@ -31,7 +32,22 @@ export function AuthProvider({
     clientRef.current = queryClient;
   }, [queryClient]);
   const [session] = useState(
-    () => new AuthSession({ kind, onChange: () => resetQueryCache(clientRef.current) }),
+    () =>
+      new AuthSession({
+        kind,
+        onChange: () => resetQueryCache(clientRef.current),
+        // S3-19d (US-PUSH-08; brainstorm §3.5; WSM lesson 9): a tenant logout drops this browser's
+        // push subscription first (best effort, 2 s at most). navigator is read only when called
+        // (no window on the server). The Super Admin has no push: nothing to drop.
+        ...(kind === 'platform'
+          ? {}
+          : {
+              beforeLogout: () =>
+                unsubscribeBrowser(
+                  typeof navigator === 'undefined' ? undefined : navigator.serviceWorker?.ready,
+                ),
+            }),
+      }),
   );
   return <AuthContext.Provider value={session}>{children}</AuthContext.Provider>;
 }

@@ -27,6 +27,12 @@ export interface AuthSessionOptions {
   kind?: 'tenant' | 'platform';
   /** Called before listeners see the new status: drop the previous identity's cached data here. */
   onChange?: (change: AuthChange) => void;
+  /**
+   * S3-19d (US-PUSH-08; brainstorm §3.5; WSM lesson 9): runs before POST /auth/logout (and before
+   * ending a session whose cookie could not be exchanged). Best effort: it never blocks or fails
+   * the logout; any time limit is the hook's own (lib/push/device.ts unsubscribeBrowser).
+   */
+  beforeLogout?: () => Promise<void>;
 }
 
 export class AuthSession {
@@ -116,8 +122,10 @@ export class AuthSession {
     try {
       if (this.#token === null && (await this.refresh()) !== 'ok') {
         // 'invalid': the server already refused (and cleared) the cookie; 'error': offline.
+        await this.#beforeLogout();
         return this.end();
       }
+      await this.#beforeLogout();
       await (this.#platform
         ? this.api().POST('/platform/auth/logout')
         : this.api().POST('/auth/logout'));
@@ -125,6 +133,15 @@ export class AuthSession {
       // Offline: the session is gone here; the server expires it on its own.
     }
     this.end();
+  }
+
+  /** Runs the beforeLogout option, swallowing whatever it throws or rejects with. */
+  async #beforeLogout(): Promise<void> {
+    try {
+      await this.#options.beforeLogout?.();
+    } catch {
+      // Never blocks the logout: the server drops this session's subscriptions itself (S3-14).
+    }
   }
 
   /** Forget the session locally. Idempotent. */
