@@ -232,6 +232,15 @@ function routes(options: {
     if (c.path === `/conversations/${ID}`) return options.detail?.() ?? json(detailOf());
     if (c.path === `/conversations/${ID}/messages`)
       return options.messages?.(c) ?? json(pageOf([msg(1)]));
+    // S3-17h: the assignee list (the panel section and the header chips read it).
+    if (c.path === `/conversations/${ID}/assignees`)
+      return json({
+        items: [
+          { userId: uid(11), name: 'Lan', kind: 'sale', mode: 'manual', assignedAt: at(1) },
+          { userId: uid(12), name: 'Hoa', kind: 'technician', mode: 'manual', assignedAt: at(1) },
+        ],
+        canAssign: false,
+      });
     // S3-17e: no internal notes in this fixture.
     if (c.path === `/conversations/${ID}/notes`) return json({ items: [], nextCursor: null });
     if (c.path === `/conversations/${ID}/read` && c.method === 'POST')
@@ -437,6 +446,12 @@ describe('Conversation: header and customer panel', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Thông tin khách hàng' }));
     const dialog = await screen.findByRole('dialog', { name: 'Thông tin khách hàng' });
     expect(within(dialog).getByText('09xx xxx 123')).toBeTruthy();
+  });
+
+  it('shows the assignees under the name in the header (S3-17h)', async () => {
+    mockApi(routes({}));
+    renderScreen(<ConversationView id={ID} />);
+    expect(await screen.findByText('Lan (Sale) · Hoa (KTV)')).toBeTruthy();
   });
 
   it('leaves out the phone when the API sends none', async () => {

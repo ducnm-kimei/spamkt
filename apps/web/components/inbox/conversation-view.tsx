@@ -44,6 +44,7 @@ import {
 import { useCreateNote, useDeleteNote, useNotes } from '@/lib/inbox/notes';
 import { useMarkDone, useRetryMessage, useSendMessage } from '@/lib/inbox/send';
 import { cn } from '@/lib/utils';
+import { AssigneeChips } from './assignee-section';
 import { Composer } from './composer';
 import { CustomerPanel } from './customer-panel';
 import { SendViewContext, type SendView } from './message-bubble';
@@ -266,6 +267,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
                 {account ? ` · ${t('conversation.zalo', { name: account })}` : null}
               </p>
             </div>
+            {isUserThread && assigneeItems ? <AssigneeChips items={assigneeItems} /> : null}
           </div>
           {conversation.status === 'done' ? (
             <Badge tone="neutral">
@@ -342,10 +344,10 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
             aria-label={t('conversation.info')}
             className="hidden overflow-y-auto border-l border-line bg-surface-raised min-[1101px]:block"
           >
-            <CustomerPanel conversation={conversation} />
+            <CustomerPanel conversation={conversation} conversationId={id} />
           </aside>
           <Dialog open={infoOpen} onOpenChange={setInfoOpen} title={t('conversation.info')}>
-            <CustomerPanel conversation={conversation} />
+            <CustomerPanel conversation={conversation} conversationId={id} />
           </Dialog>
         </>
       ) : null}
