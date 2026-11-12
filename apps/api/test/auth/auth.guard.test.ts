@@ -629,6 +629,8 @@ describe('route access metadata', () => {
           'POST /customers/:id/phone/reveal': 'permission:customer.phone.full',
           'GET /customers/:id/consents': 'permission:customer.view', // S3-12d
           'POST /customers/:id/consents': 'permission:customer.clinical.note',
+          'GET /customers/:id/clinical': 'permission:customer.clinical.view', // S3-12e
+          'GET /customers/:id/clinical/notes': 'permission:customer.clinical.view',
           'POST /customers': 'permission:customer.edit', // S3-10d
           'POST /customers/:id/phones': 'permission:customer.edit',
           'PUT /customers/:id/phones/:identityId': 'permission:customer.edit',

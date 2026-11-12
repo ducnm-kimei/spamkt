@@ -673,6 +673,40 @@ export interface paths {
     patch: operations['updateCustomer'];
     trace?: never;
   };
+  '/customers/{id}/clinical': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description The skin/health record of a kept customer and its merge lineage: the kept profile, merged profiles (read-only), the newest notes and photo metadata. Needs a granted clinical_data consent; every answer writes one clinical view audit row (ids only) first. */
+    get: operations['getCustomerClinical'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/clinical/notes': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description The clinical notes of a kept customer's merge lineage, newest first, 20 per page. Needs a granted clinical_data consent; every page writes one clinical view audit row (ids only) first. */
+    get: operations['listCustomerClinicalNotes'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/customers/{id}/consents': {
     parameters: {
       query?: never;
@@ -1915,6 +1949,62 @@ export interface components {
       /** Format: uuid */
       nextCursor: string | null;
     };
+    ClinicalNoteDto: {
+      author: components['schemas']['ConsentRecorderDto'];
+      /** @description Decrypted. */
+      body: string;
+      /** Format: uuid */
+      branchId: string;
+      /** Format: date-time */
+      createdAt: string;
+      /**
+       * Format: uuid
+       * @description The customer it was written for.
+       */
+      customerId: string;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      kind: 'doctor_note' | 'session_note';
+    };
+    ClinicalNotesPageDto: {
+      items: components['schemas']['ClinicalNoteDto'][];
+      nextCursor: string | null;
+    };
+    ClinicalPhotoMetaDto: {
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      customerId: string;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      kind: 'before' | 'after';
+      mimeType: string;
+      sizeBytes: number;
+      /** Format: date */
+      takenOn: string | null;
+      uploadedBy: components['schemas']['ConsentRecorderDto'];
+    };
+    ClinicalProfileDto: {
+      /** @description Decrypted. */
+      allergies: string | null;
+      /** @description Decrypted. */
+      contraindications: string | null;
+      /**
+       * Format: uuid
+       * @description The customer it was written for.
+       */
+      customerId: string;
+      /** Format: uuid */
+      id: string;
+      /** @description Decrypted. */
+      skinCondition: string | null;
+      /** Format: date-time */
+      updatedAt: string;
+      updatedBy: components['schemas']['ConsentRecorderDto'];
+      version: number;
+    };
     ClinicalTimelineItemDto: {
       /** Format: date-time */
       at: string;
@@ -2222,6 +2312,23 @@ export interface components {
       /** Format: uuid */
       id: string;
       name: string;
+    };
+    CustomerClinicalDto: {
+      /** @description The consent in force (granted). */
+      consent: components['schemas']['ConsentEntryDto'];
+      /**
+       * Format: uuid
+       * @description The kept customer.
+       */
+      customerId: string;
+      /** @description Merged customers’, read-only. */
+      mergedProfiles: components['schemas']['ClinicalProfileDto'][];
+      notes: components['schemas']['ClinicalNoteDto'][];
+      /** @description For GET …/clinical/notes. */
+      notesNextCursor: string | null;
+      photos: components['schemas']['ClinicalPhotoMetaDto'][];
+      /** @description The kept customer’s. */
+      profile: components['schemas']['ClinicalProfileDto'] | null;
     };
     CustomerConsentsDto: {
       /** @description The tenant's consent text version; null: not configured. */
@@ -7434,6 +7541,157 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getCustomerClinical: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerClinicalDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.clinical.view or customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.clinical.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listCustomerClinicalNotes: {
+    parameters: {
+      query?: {
+        cursor?: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ClinicalNotesPageDto'];
+        };
+      };
+      /** @description Invalid query or cursor (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.clinical.view or customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.clinical.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). */
+      409: {
         headers: {
           [name: string]: unknown;
         };

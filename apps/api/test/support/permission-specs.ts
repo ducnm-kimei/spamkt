@@ -176,6 +176,20 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'CONSENT_TEXT_NOT_CONFIGURED',
     note: 'no consent text version in the matrix tenant; four cases: test/customer/consents-http.test.ts',
   },
+  // S3-12e: the audited clinical reads need customer.view ∩ customer.clinical.view and a granted
+  // consent; the matrix world records none, so the permitted call answers 409 CONSENT_REQUIRED.
+  'GET /customers/:id/clinical': {
+    kind: 'customer',
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-read-http.test.ts',
+  },
+  'GET /customers/:id/clinical/notes': {
+    kind: 'customer',
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-read-http.test.ts',
+  },
   // S3-10d: a manual customer at the caller's own branch (chain-wide: q1), which every
   // customer.edit scope covers (all, branch, assigned with a role there); a fresh branch would be
   // covered by `all` only, and kind `none` expects one status for every holder. Uncovered and
