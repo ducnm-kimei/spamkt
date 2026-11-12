@@ -26,7 +26,7 @@ const TONE_OF: Record<string, Tone> = {
   orange: 'warning',
   teal: 'success',
 };
-const toneOf = (color: string): Tone => TONE_OF[color] ?? 'neutral';
+export const toneOf = (color: string): Tone => TONE_OF[color] ?? 'neutral';
 
 export function CustomerTagsEditor({
   customerId,

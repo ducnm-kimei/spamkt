@@ -2,15 +2,20 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Ellipsis, MessageCircle } from 'lucide-react';
+import { Ellipsis, MessageCircle, Users } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import type { Me } from '@/lib/auth/use-me';
 import { cn } from '@/lib/utils';
 import { isNavCurrent, visibleNavItems } from './nav';
 
-// Display only: every chat request still checks permissions and scope on the server.
+// Display only: every chat and customer request still checks permissions and scope on the server.
+// S3-18a: Chat, Khách, then "Thêm" (the order of NAV_ITEMS).
+const QUICK = {
+  inbox: { icon: MessageCircle, label: 'chat' },
+  customers: { icon: Users, label: 'customers' },
+} as const;
 export const mobileNavItems = (me: Pick<Me, 'permissions'>) =>
-  visibleNavItems(me).filter((item) => item.key === 'inbox');
+  visibleNavItems(me).filter((item) => item.key in QUICK);
 
 const itemClass =
   'flex min-h-11 min-w-11 flex-1 flex-col items-center justify-center gap-1 rounded-control px-3 py-2 text-xs focus-visible:outline-2 focus-visible:outline-brand';
@@ -29,6 +34,7 @@ export function MobileNav({
     >
       {mobileNavItems(me).map((item) => {
         const current = isNavCurrent(item, pathname);
+        const { icon: Icon, label } = QUICK[item.key as keyof typeof QUICK];
         return (
           <Link
             key={item.key}
@@ -37,9 +43,9 @@ export function MobileNav({
             className={cn(itemClass, current && 'text-brand')}
           >
             <span className={cn('rounded-control px-4 py-1', current && 'bg-brand-soft')}>
-              <MessageCircle aria-hidden="true" className="size-[21px]" />
+              <Icon aria-hidden="true" className="size-[21px]" />
             </span>
-            {t('chat')}
+            {t(label)}
           </Link>
         );
       })}

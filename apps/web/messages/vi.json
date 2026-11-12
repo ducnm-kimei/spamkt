@@ -106,6 +106,7 @@
     "mobileNav": {
       "label": "Điều hướng nhanh",
       "chat": "Chat",
+      "customers": "Khách",
       "more": "Thêm"
     },
     "more": {
@@ -124,6 +125,7 @@
     "mainNav": "Menu chính",
     "nav": {
       "inbox": "Hộp chat Zalo",
+      "customers": "Khách hàng",
       "account": "Tài khoản của tôi",
       "staff": "Nhân viên & quyền",
       "settings": "Cài đặt",
@@ -1702,6 +1704,63 @@
           "close": "Đóng"
         }
       }
+    }
+  },
+  "customers": {
+    "unnamed": "Khách chưa có tên",
+    "source": {
+      "zalo": "Zalo",
+      "manual": "Thêm tay",
+      "booking": "Link đặt lịch"
+    },
+    "tier": {
+      "new": "Mới",
+      "loyal": "Thân thiết",
+      "vip": "VIP"
+    },
+    "stage": {
+      "consulting": "Tư vấn",
+      "booked": "Đã đặt lịch",
+      "in_treatment": "Đang liệu trình",
+      "dormant": "Ngủ đông"
+    },
+    "list": {
+      "eyebrow": "MỖI KHÁCH HÀNG LÀ MỘT CÂU CHUYỆN",
+      "title": "Khách hàng",
+      "description": "Thấu hiểu để chăm sóc tốt hơn mỗi ngày.",
+      "filters": "Tìm và lọc khách hàng",
+      "search": "Tìm tên hoặc số điện thoại đầy đủ…",
+      "searchLabel": "Tìm khách hàng",
+      "searchHint": "Tên từ 2 ký tự, hoặc số điện thoại đầy đủ",
+      "tag": "Nhãn",
+      "allTags": "Tất cả nhãn",
+      "sourceFilter": "Nguồn",
+      "allSources": "Tất cả nguồn",
+      "tierFilter": "Hạng",
+      "allTiers": "Tất cả hạng",
+      "stageFilter": "Giai đoạn",
+      "allStages": "Tất cả giai đoạn",
+      "assignee": "Phụ trách",
+      "allAssignees": "Tất cả nhân viên",
+      "aria": "Danh sách khách hàng",
+      "loading": "Đang tải danh sách khách hàng…",
+      "columns": {
+        "customer": "Khách hàng",
+        "contact": "Liên hệ",
+        "tags": "Nhãn",
+        "branchSource": "Cơ sở / Nguồn",
+        "assignee": "Phụ trách"
+      },
+      "noPhone": "—",
+      "noAssignee": "Chưa có",
+      "view": "Xem hồ sơ →",
+      "loadMore": "Tải thêm",
+      "loadError": "Không tải được.",
+      "retry": "Thử lại",
+      "emptyTitle": "Chưa có khách hàng",
+      "empty": "Chưa có khách nào trong phạm vi của bạn.",
+      "noMatchTitle": "Không có kết quả",
+      "noMatch": "Không có kết quả phù hợp. Hãy thử thay đổi bộ lọc."
     }
   }
 }

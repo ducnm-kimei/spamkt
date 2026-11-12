@@ -30,15 +30,15 @@ const fromRole = (role: SystemRoleKey): Pick<Me, 'permissions'> => ({
     ]),
   ),
 });
-const ownerKeys = ['inbox', 'staff', 'auditLog', 'settings'];
+const ownerKeys = ['inbox', 'customers', 'staff', 'auditLog', 'settings'];
 
 describe('navigation', () => {
   it.each([
     ['owner', ownerKeys],
-    ['manager', ['inbox', 'staff', 'settings']],
-    ['sale', ['inbox', 'settings']],
-    ['technician', ['inbox', 'settings']],
-    ['doctor', ['inbox', 'settings']],
+    ['manager', ['inbox', 'customers', 'staff', 'settings']],
+    ['sale', ['inbox', 'customers', 'settings']],
+    ['technician', ['inbox', 'customers', 'settings']],
+    ['doctor', ['inbox', 'customers', 'settings']],
   ] as const)('shows the ordered menu for %s', (role, keys) => {
     expect(visibleNavItems(fromRole(role)).map((item) => item.key)).toEqual(keys);
   });
@@ -53,7 +53,7 @@ describe('navigation', () => {
 
   it('links only to existing screens', () => {
     for (const item of visibleNavItems(fromRole('owner'))) {
-      expect(['/', '/khach-hang', '/lich-hen']).not.toContain(item.href);
+      expect(['/', '/lich-hen']).not.toContain(item.href);
       expect(item.href).not.toContain('san-pham');
     }
     for (const item of NAV_ITEMS) {
@@ -63,6 +63,21 @@ describe('navigation', () => {
         ),
       ).toBe(true);
     }
+  });
+
+  // S3-18a; US-CUS-01; brainstorm §3.1; invariant 2: "Khách hàng" follows customer.view alone.
+  it.each([
+    [{ 'customer.view': { ...NONE, assigned: true } }, ['customers', 'settings']],
+    [{ 'chat.view': { ...NONE, all: true } }, ['inbox', 'settings']],
+    [{ 'customer.view': NONE }, ['settings']],
+  ])('shows the customers entry only with customer.view: %j', (permissions, keys) => {
+    expect(visibleNavItems({ permissions }).map((item) => item.key)).toEqual(keys);
+  });
+
+  it('puts customers right after inbox and links to /khach-hang', () => {
+    const keys = NAV_ITEMS.map((item) => item.key);
+    expect(keys.indexOf('customers')).toBe(keys.indexOf('inbox') + 1);
+    expect(NAV_ITEMS.find((item) => item.key === 'customers')?.href).toBe('/khach-hang');
   });
 
   it.each(['tenant.settings', 'channel.view', 'neither'] as const)(
@@ -85,6 +100,9 @@ describe('navigation', () => {
     ['/hop-chat', 'inbox'],
     ['/hop-chat/id', 'inbox'],
     ['/hop-chatx', null],
+    ['/khach-hang', 'customers'],
+    ['/khach-hang/id', 'customers'],
+    ['/khach-hangx', null],
     ['/cai-dat', 'settings'],
     ['/cai-dat/kenh-zalo', 'settings'],
     ['/cai-dat/kenh-zalo/huong-dan', 'settings'],
