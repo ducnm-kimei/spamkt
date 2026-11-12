@@ -5,6 +5,7 @@
 // S3-12c (brainstorm §3.6, §3.7): the clinical error codes and the closed lists of the consent and
 // clinical contracts (audit entries, routes); codes and labels only, never clinical content.
 import { z } from 'zod';
+import { isWellFormedText } from './auth.ts';
 import type { ErrorCode } from './errors.ts';
 
 export const CLINICAL_ERROR_CODES = {
@@ -146,3 +147,46 @@ export const clinicalNotesQuerySchema = z.strictObject({
   cursor: z.string().min(1).max(200).optional(),
 });
 export type ClinicalNotesQuery = z.infer<typeof clinicalNotesQuerySchema>;
+
+// S3-12f (brainstorm §3.8, §3.9): PATCH /customers/:id/clinical/profile and POST
+// /customers/:id/clinical/notes. Text is trimmed, without NUL or a lone surrogate, 1..CLINICAL_TEXT_MAX
+// code points; a profile field sent null is cleared, one not sent is kept. Write answers carry ids
+// and instants only, never clinical text.
+const clinicalTextInput = z
+  .string()
+  .refine((s) => isWellFormedText(s) && !s.includes('\u0000'))
+  .transform((s) => s.trim())
+  .refine((s) => s !== '' && [...s].length <= CLINICAL_TEXT_MAX);
+export const clinicalProfilePatchSchema = z
+  .strictObject({
+    /** The version read (0: no profile yet). */
+    version: z.int().min(0).max(2_147_483_647),
+    skinCondition: clinicalTextInput.nullable().optional(),
+    allergies: clinicalTextInput.nullable().optional(),
+    contraindications: clinicalTextInput.nullable().optional(),
+  })
+  .refine(
+    (b) =>
+      b.skinCondition !== undefined ||
+      b.allergies !== undefined ||
+      b.contraindications !== undefined,
+  );
+export type ClinicalProfilePatch = z.input<typeof clinicalProfilePatchSchema>;
+export const clinicalNoteCreateSchema = z.strictObject({
+  kind: z.enum(CLINICAL_NOTE_KINDS),
+  body: clinicalTextInput,
+  /** An active branch the writer's customer.clinical.note scope covers. */
+  branchId: z.uuid(),
+});
+export type ClinicalNoteCreate = z.input<typeof clinicalNoteCreateSchema>;
+export const clinicalProfileWriteSchema = z.strictObject({
+  id: z.uuid(),
+  version: z.int().min(1),
+  updatedAt: z.iso.datetime(),
+});
+export type ClinicalProfileWrite = z.infer<typeof clinicalProfileWriteSchema>;
+export const clinicalNoteWriteSchema = z.strictObject({
+  id: z.uuid(),
+  createdAt: z.iso.datetime(),
+});
+export type ClinicalNoteWrite = z.infer<typeof clinicalNoteWriteSchema>;

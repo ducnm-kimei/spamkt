@@ -2,7 +2,8 @@
 // of a customer, kept apart from customer.controller.ts. The guard gates the route permission; the
 // service reloads permissions and scopes in its transaction. Every route is no-store.
 // S3-12e: the audited clinical reads (profile, notes, photo metadata), one audit row per answer.
-import { Controller, Get, Header, HttpCode, Inject, Param, Post, Req } from '@nestjs/common';
+// S3-12f: the clinical writes (profile edit, note), answered without clinical text.
+import { Controller, Get, Header, HttpCode, Inject, Param, Patch, Post, Req } from '@nestjs/common';
 import {
   ApiBody,
   ApiCreatedResponse,
@@ -122,6 +123,42 @@ export class ClinicalNotesPageDto implements shared.ClinicalNotesPage {
   items!: ClinicalNoteDto[];
   @ApiProperty({ type: String, nullable: true }) nextCursor!: string | null;
 }
+const INPUT = {
+  type: String,
+  minLength: 1,
+  maxLength: shared.CLINICAL_TEXT_MAX,
+  description: `Trimmed; 1..${shared.CLINICAL_TEXT_MAX} code points, no NUL. Stored encrypted.`,
+} as const;
+const FIELD = {
+  ...INPUT,
+  nullable: true,
+  required: false,
+  description: 'null clears; absent keeps.',
+};
+export class ClinicalProfilePatchDto implements shared.ClinicalProfilePatch {
+  @ApiProperty({ type: 'integer', minimum: 0, description: 'The version read; 0: no profile yet.' })
+  version!: number;
+  @ApiProperty(FIELD)
+  skinCondition?: string | null;
+  @ApiProperty(FIELD)
+  allergies?: string | null;
+  @ApiProperty(FIELD)
+  contraindications?: string | null;
+}
+export class ClinicalNoteCreateDto implements shared.ClinicalNoteCreate {
+  @ApiProperty({ enum: [...shared.CLINICAL_NOTE_KINDS] }) kind!: shared.ClinicalNoteCreate['kind'];
+  @ApiProperty(INPUT) body!: string;
+  @ApiProperty({ ...UUID, description: 'A branch the note scope covers.' }) branchId!: string;
+}
+export class ClinicalProfileWriteDto implements shared.ClinicalProfileWrite {
+  @ApiProperty(UUID) id!: string;
+  @ApiProperty({ type: 'integer', minimum: 1 }) version!: number;
+  @ApiProperty({ format: 'date-time' }) updatedAt!: string;
+}
+export class ClinicalNoteWriteDto implements shared.ClinicalNoteWrite {
+  @ApiProperty(UUID) id!: string;
+  @ApiProperty({ format: 'date-time' }) createdAt!: string;
+}
 export const CLINICAL_MODELS = {
   ConsentRecorderDto,
   ConsentEntryDto,
@@ -132,6 +169,10 @@ export const CLINICAL_MODELS = {
   ClinicalPhotoMetaDto,
   CustomerClinicalDto,
   ClinicalNotesPageDto,
+  ClinicalProfilePatchDto, // S3-12f
+  ClinicalNoteCreateDto,
+  ClinicalProfileWriteDto,
+  ClinicalNoteWriteDto,
 };
 
 const ID_PARAM = { name: 'id', schema: { type: 'string', format: 'uuid' } } as const;
@@ -139,6 +180,7 @@ const NOT_FOUND = `Another tenant's, merged, out of scope, or malformed (${share
 const C = shared.CLINICAL_ERROR_CODES;
 const VIEW_DENIED = 'Missing customer.clinical.view or customer.view (PERMISSION_DENIED).';
 const CONSENT_REQUIRED = `${C.CONSENT_REQUIRED}: no granted clinical_data consent in force (none, or withdrawn).`;
+const NOTE_DENIED = 'Missing customer.clinical.note or customer.view (PERMISSION_DENIED).';
 
 @ApiTags('customers')
 @Controller('customers')
@@ -237,5 +279,60 @@ export class ClinicalController {
   async notes(@Req() req: Request, @Param('id') id: string): Promise<shared.ClinicalNotesPage> {
     scopeAccessOf(req, 'customer.clinical.view');
     return guarded(this.clinical.notes(actorOf(req), id, req.query, auditContextOf(req)));
+  }
+  @Patch(':id/clinical/profile')
+  @RequirePermission('customer.clinical.note')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'updateCustomerClinicalProfile',
+    description:
+      'Creates (version 0) or edits (the version read) the kept customer’s skin/health profile: text fields are encrypted, null clears one, an absent one is kept. Needs a granted clinical_data consent; one clinical change audit row (field names only). The answer carries no clinical text.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiBody({ type: ClinicalProfilePatchDto })
+  @ApiOkResponse({ type: ClinicalProfileWriteDto })
+  @ApiProblemResponse(400, `Invalid body (${shared.API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NOTE_DENIED)
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(
+    409,
+    `${CONSENT_REQUIRED} ${C.VERSION_CONFLICT}: the profile changed since it was read.`,
+  )
+  async patchProfile(
+    @Req() req: Request,
+    @Param('id') id: string,
+  ): Promise<shared.ClinicalProfileWrite> {
+    scopeAccessOf(req, 'customer.clinical.note');
+    return guarded(
+      this.clinical.patchProfile(actorOf(req), id, req.body as unknown, auditContextOf(req)),
+    );
+  }
+
+  @Post(':id/clinical/notes')
+  @HttpCode(201)
+  @RequirePermission('customer.clinical.note')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'addCustomerClinicalNote',
+    description:
+      'Appends a doctor or session note (encrypted) to the kept customer, authored by the caller at a branch its customer.clinical.note scope covers. Needs a granted clinical_data consent; one clinical change audit row. The answer carries no clinical text.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiBody({ type: ClinicalNoteCreateDto })
+  @ApiCreatedResponse({ type: ClinicalNoteWriteDto })
+  @ApiProblemResponse(400, `Invalid body (${shared.API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NOTE_DENIED)
+  @ApiProblemResponse(
+    404,
+    `${NOT_FOUND} Also a branch the customer.clinical.note scope does not cover.`,
+  )
+  @ApiProblemResponse(409, CONSENT_REQUIRED)
+  async addNote(@Req() req: Request, @Param('id') id: string): Promise<shared.ClinicalNoteWrite> {
+    scopeAccessOf(req, 'customer.clinical.note');
+    return guarded(
+      this.clinical.addNote(actorOf(req), id, req.body as unknown, auditContextOf(req)),
+    );
   }
 }
