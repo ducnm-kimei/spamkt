@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { CryptoModule } from '../../platform/crypto/crypto.module.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { RbacModule } from '../rbac/rbac.module.js';
+import { ClinicalController } from './clinical/clinical.controller.js';
+import { ConsentsService } from './clinical/consents.service.js';
 import { CustomerController } from './customer.controller.js';
 import { CustomerService } from './customer.service.js';
 import { CustomerIdentityService } from './customer-identity.service.js';
@@ -15,7 +17,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
 
 @Module({
   imports: [AuditModule, RbacModule, CryptoModule],
-  controllers: [CustomerController, DefinitionsController],
+  controllers: [CustomerController, DefinitionsController, ClinicalController],
   // CustomerWriteService (S3-10d) injects AuditWriter and CryptoService.
   providers: [
     CustomerService,
@@ -23,6 +25,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     CustomerIdentityService,
     CustomerMergeService,
     DefinitionsService,
+    ConsentsService, // S3-12d: consents (clinical/), injects AuditWriter
     CustomerTimelineService, // S3-13a: the timeline core and its source registry
     { provide: TIMELINE_SOURCES_TOKEN, useValue: TIMELINE_SOURCES },
   ],

@@ -43,6 +43,9 @@ const WRITES = [
   'PUT /customers/:id/phones/:identityId',
   'DELETE /customers/:id/phones/:identityId',
   'POST /customers/:id/merge',
+  // S3-12d: the body names the caller's branch (the matrix factory needs its world); it answers
+  // ids, codes and a masked staff name only. GET /customers/:id/consents joins the read scan.
+  'POST /customers/:id/consents',
 ];
 const ALL_ROUTES = Object.entries(ROUTE_SPECS)
   .map(([route, spec]) => ({ verb: route.split(' ')[0]!, path: route.split(' ')[1]!, spec }))
@@ -93,6 +96,7 @@ describe('customer module response scan', () => {
         'GET /customers/:id',
         'GET /customers/duplicates', // S3-11f
         'GET /customers/:id/timeline', // S3-13a
+        'GET /customers/:id/consents', // S3-12d
         'POST /customers/:id/phone/reveal',
         'PUT /customers/:id/tags/:tagId', // S3-10c: 204/404, no body
         'DELETE /customers/:id/tags/:tagId',

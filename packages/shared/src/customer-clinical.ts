@@ -48,3 +48,33 @@ export function effectiveConsentTextVersion(settings: unknown): string | null {
     .safeParse(settings);
   return parsed.success ? parsed.data.clinical.consentTextVersion : null;
 }
+
+// S3-12d (Q-28 (1a)+(3a), brainstorm §3.4): GET/POST /customers/:id/consents. Recording is
+// append-only: a withdrawal is a new row; method is always staff_attested, recorded_by the caller.
+export const CONSENT_HISTORY_MAX = 50;
+/** POST body: the status to record and the branch it is recorded at (covered by the writer). */
+export const consentRecordBodySchema = z.strictObject({
+  status: z.enum(CONSENT_STATUSES),
+  branchId: z.uuid(),
+});
+export type ConsentRecordBody = z.infer<typeof consentRecordBodySchema>;
+export const consentEntrySchema = z.strictObject({
+  id: z.uuid(),
+  status: z.enum(CONSENT_STATUSES),
+  textVersion: consentTextVersionSchema,
+  method: z.enum(CONSENT_METHODS),
+  branchId: z.uuid(),
+  /** The staff member who recorded it; name phone-masked. */
+  recordedBy: z.strictObject({ id: z.uuid(), name: z.string().nullable() }),
+  recordedAt: z.iso.datetime(),
+});
+export type ConsentEntry = z.infer<typeof consentEntrySchema>;
+/** The clinical_data consents of a kept customer's merge lineage, newest first; `effective` is the
+ * newest (in force only when granted). */
+export const customerConsentsSchema = z.strictObject({
+  customerId: z.uuid(),
+  effective: consentEntrySchema.nullable(),
+  currentTextVersion: consentTextVersionSchema.nullable(),
+  history: z.array(consentEntrySchema).max(CONSENT_HISTORY_MAX),
+});
+export type CustomerConsents = z.infer<typeof customerConsentsSchema>;
