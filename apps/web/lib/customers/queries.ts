@@ -4,7 +4,7 @@
 // enums is kept in the key: the search text is the one free value and lives in memory only.
 import type { CustomerListQuery } from '@spamkt/shared';
 import { CUSTOMER_PAGE_DEFAULT, CUSTOMER_SEARCH_MAX, CUSTOMER_SEARCH_MIN } from '@spamkt/shared';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 
@@ -19,6 +19,8 @@ export interface CustomerListFilters {
 
 export const CUSTOMERS_KEYS = {
   list: (filters: CustomerListFilters) => ['customers', 'list', filters] as const,
+  duplicates: (customerId: string | null) =>
+    ['customers', 'duplicates', customerId ?? '*'] as const,
 } as const;
 
 /** The `GET /customers` query: empty keys dropped, a search of 2..100 code points, 30 per page. */
@@ -49,5 +51,32 @@ export function useCustomerList(filters: CustomerListFilters) {
         }),
       ),
     getNextPageParam: (page) => page.nextCursor,
+  });
+}
+
+/** S3-18b; `POST /customers`. Success refreshes the lists; the body is never kept anywhere else. */
+export function useCreateCustomer() {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { fullName: string; primaryBranchId: string; phone?: string }) =>
+      unwrap(session.api().POST('/customers', { body })),
+    onSuccess: () => client.invalidateQueries({ queryKey: ['customers', 'list'] }),
+  });
+}
+
+/** S3-18b; `GET /customers/duplicates`: phone pairs (never by Zalo id), already scoped and masked. */
+export function useCustomerDuplicates(customerId: string | null, enabled: boolean) {
+  const session = useAuthSession();
+  return useQuery({
+    queryKey: CUSTOMERS_KEYS.duplicates(customerId),
+    enabled,
+    retry: false,
+    queryFn: () =>
+      unwrap(
+        session.api().GET('/customers/duplicates', {
+          params: { query: customerId ? { customerId } : {} },
+        }),
+      ),
   });
 }
