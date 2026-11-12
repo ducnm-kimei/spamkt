@@ -3491,6 +3491,8 @@ export interface components {
       /** @enum {string|null} */
       brandColor:
         'teal' | 'emerald' | 'blue' | 'violet' | 'pink' | 'red' | 'amber' | 'slate' | null;
+      /** @description label of the consent text the spa uses; required before recording a clinical-data consent */
+      consentTextVersion: string | null;
       /** @enum {string} */
       loginOtp: 'off' | 'on';
       /** @description lock-screen privacy; true hides sender and text from push payloads; default true */
@@ -3501,6 +3503,8 @@ export interface components {
     TenantSettingsUpdateDto: {
       /** @enum {string} */
       brandColor?: 'teal' | 'emerald' | 'blue' | 'violet' | 'pink' | 'red' | 'amber' | 'slate';
+      /** @description label of the consent text the spa uses; required before recording a clinical-data consent; can be changed, not cleared */
+      consentTextVersion?: string;
       /** @enum {string} */
       loginOtp?: 'off' | 'on';
       /** @description Trimmed; no control or invisible characters; at least one visible character. */

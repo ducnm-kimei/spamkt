@@ -168,6 +168,30 @@ describe('sanitizeAuditEntry', () => {
     ).toThrow();
   });
 
+  it('keeps the consent text version label (S3-12b) and rejects free text', () => {
+    const actor = user();
+    const entry = sanitizeAuditEntry({
+      action: 'tenant.settings_changed',
+      actor,
+      objectId: actor.id,
+      before: { consentTextVersion: 'v1' },
+      after: { settingKeys: ['consent_text_version'], consentTextVersion: 'v2' },
+    });
+    expect(entry.before).toEqual({ consentTextVersion: 'v1' });
+    expect(entry.after).toEqual({
+      settingKeys: ['consent_text_version'],
+      consentTextVersion: 'v2',
+    });
+    for (const value of ['free text', '', 'a'.repeat(41), SENTINELS.clinical]) {
+      rejection({
+        action: 'tenant.settings_changed',
+        actor,
+        objectId: actor.id,
+        after: { consentTextVersion: value },
+      });
+    }
+  });
+
   it('uses a language-neutral code as the CHANGED marker (the UI translates it)', () => {
     expect(AUDIT_CHANGED).toBe('changed');
   });

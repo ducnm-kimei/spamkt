@@ -55,3 +55,4 @@ export * from './media-fetch.ts';
 export * from './customers.ts';
 export * from './customer-settings.ts';
 export * from './customer-timeline.ts';
+export * from './customer-clinical.ts';

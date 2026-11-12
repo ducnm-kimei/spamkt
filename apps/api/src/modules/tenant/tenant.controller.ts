@@ -17,6 +17,7 @@ import {
   API_ERROR_CODES,
   AUTH_ERROR_CODES,
   BRANDING_ERROR_CODES,
+  CONSENT_TEXT_VERSION_PATTERN,
   logoAssociateRequestSchema,
   LOGO_CONTENT_TYPES,
   type LogoUploadResponse,
@@ -36,6 +37,16 @@ import { principalOf } from '../auth/auth.guard.js';
 import { auditContextOf, guarded } from '../auth/me-sessions.controller.js';
 import { BrandingService } from './branding.service.js';
 import { TenantService } from './tenant.service.js';
+
+// S3-12b (Q-28 (1a)): a version label of the consent text, never the text itself.
+const CONSENT_TEXT_VERSION_DOC = {
+  type: String,
+  pattern: CONSENT_TEXT_VERSION_PATTERN.source,
+  minLength: 1,
+  maxLength: 40,
+  description:
+    'label of the consent text the spa uses; required before recording a clinical-data consent',
+} as const;
 
 class TenantSettingsDto {
   @ApiProperty({
@@ -58,6 +69,9 @@ class TenantSettingsDto {
 
   @ApiProperty({ enum: BRAND_COLORS, nullable: true })
   brandColor!: (typeof BRAND_COLORS)[number] | null;
+
+  @ApiProperty({ ...CONSENT_TEXT_VERSION_DOC, nullable: true })
+  consentTextVersion!: string | null;
 }
 
 class LogoUploadRequestDto {
@@ -118,6 +132,13 @@ class TenantSettingsUpdateDto {
 
   @ApiProperty({ required: false, enum: LOGIN_OTP_MODES })
   loginOtp?: 'off' | 'on';
+
+  @ApiProperty({
+    ...CONSENT_TEXT_VERSION_DOC,
+    required: false,
+    description: `${CONSENT_TEXT_VERSION_DOC.description}; can be changed, not cleared`,
+  })
+  consentTextVersion?: string;
 }
 
 class TenantProfileDto implements TenantProfileResponse {

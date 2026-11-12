@@ -12,6 +12,7 @@
 import { isValidRequestId } from '@spamkt/logger';
 import {
   CHANNEL_KINDS,
+  CONSENT_TEXT_VERSION_PATTERN,
   CUSTOMER_FIELD_TYPES,
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
@@ -303,6 +304,8 @@ export const AUDIT_ACTIONS = Object.freeze({
     lockScreenPrivacy: flag,
     // S3-16a: tenant chat SLA threshold in minutes (null = off), before/after.
     slaMinutes: z.int().min(SLA_MINUTES_MIN).max(SLA_MINUTES_MAX).nullable(),
+    // S3-12b: the consent text version label, a restricted pattern (never the text), before/after.
+    consentTextVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN),
     autoApproveBookings: flag,
     displayName: changed,
     settingKeys: z.array(code).max(MAX_LIST),
