@@ -107,6 +107,20 @@ describe('settings route tabs', () => {
     expect(links.map((link) => link.getAttribute('aria-current'))).toEqual(['page', null]);
   });
 
+  it.each([
+    ['chat.assign', true],
+    ['chat.view', false],
+  ] as const)('shows the quick replies tab by permission (%s: %s)', async (permission, shown) => {
+    mockApi(routes({ ...managerMe, permissions: { 'channel.view': ALL, [permission]: ALL } }));
+    renderScreen(<ChannelPage />);
+    const links = await tabs();
+    expect(links.map((link) => link.textContent).includes('Tin mẫu')).toBe(shown);
+    if (shown)
+      expect(links.find((link) => link.textContent === 'Tin mẫu')?.getAttribute('href')).toBe(
+        '/cai-dat/tin-mau',
+      );
+  });
+
   it('offers personal appearance without loading other settings screens', async () => {
     const calls = mockApi(routes({ ...managerMe, permissions: { 'chat.view': ALL } }));
     renderScreen(<AppearancePage />);

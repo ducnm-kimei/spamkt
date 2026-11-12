@@ -135,13 +135,22 @@ describe('navigation', () => {
 // Display only: personal tabs remain available even without business permissions.
 describe('settings tabs', () => {
   it.each([
-    ['owner', ['info', 'branches', 'channel', 'appearance']],
-    ['manager', ['channel', 'appearance']],
+    ['owner', ['info', 'branches', 'channel', 'quickReplies', 'appearance']],
+    ['manager', ['channel', 'quickReplies', 'appearance']],
     ['sale', ['appearance']],
     ['technician', ['appearance']],
     ['doctor', ['appearance']],
   ] as const)('shows the permitted tabs for %s', (role, keys) => {
     expect(visibleTabs(SETTINGS_TABS, fromRole(role)).map((tab) => tab.key)).toEqual(keys);
+  });
+  it.each([
+    [{ 'chat.view': { ...NONE, all: true } }, false],
+    [{ 'chat.assign': { ...NONE, branchIds: [BRANCH] } }, true],
+    [{ 'chat.assign': NONE }, false],
+  ])('shows the quick replies tab only with chat.assign: %j', (permissions, shown) => {
+    const keys = visibleTabs(SETTINGS_TABS, { permissions }).map((tab) => tab.key);
+    expect(keys.includes('quickReplies')).toBe(shown);
+    expect(SETTINGS_TABS.find((tab) => tab.key === 'quickReplies')?.href).toBe('/cai-dat/tin-mau');
   });
   it('keeps the personal tab for an empty permission map', () => {
     expect(visibleTabs(SETTINGS_TABS, { permissions: {} }).map((tab) => tab.key)).toEqual([
@@ -153,6 +162,7 @@ describe('settings tabs', () => {
     ['/cai-dat/nhat-ky', []],
     ['/cai-dat/kenh-zalo/huong-dan', ['channel']],
     ['/cai-dat/co-so', ['branches']],
+    ['/cai-dat/tin-mau', ['quickReplies']],
   ] as const)('matches route boundaries for %s', (pathname, keys) => {
     expect(SETTINGS_TABS.filter((tab) => tabMatches(tab, pathname)).map((tab) => tab.key)).toEqual(
       keys,
