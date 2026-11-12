@@ -1761,6 +1761,32 @@
       "empty": "Chưa có khách nào trong phạm vi của bạn.",
       "noMatchTitle": "Không có kết quả",
       "noMatch": "Không có kết quả phù hợp. Hãy thử thay đổi bộ lọc."
+    },
+    "add": {
+      "open": "Thêm khách hàng",
+      "title": "Thêm khách hàng",
+      "name": "Họ tên",
+      "nameRequired": "Hãy nhập họ tên khách hàng.",
+      "phone": "Số điện thoại (không bắt buộc)",
+      "branch": "Cơ sở chính",
+      "branchPlaceholder": "Chọn cơ sở",
+      "branchRequired": "Hãy chọn cơ sở chính.",
+      "save": "Lưu khách hàng",
+      "cancel": "Hủy",
+      "error": {
+        "phoneExists": "Số điện thoại này đã có trong hệ thống.",
+        "phoneInvalid": "Số điện thoại không hợp lệ.",
+        "invalid": "Thông tin chưa hợp lệ. Hãy kiểm tra lại.",
+        "forbidden": "Bạn không có quyền thêm khách ở cơ sở này.",
+        "generic": "Chưa lưu được. Hãy thử lại."
+      }
+    },
+    "duplicates": {
+      "notice": "Có {count} cặp hồ sơ có thể trùng (cùng số điện thoại).",
+      "open": "Xem và gộp",
+      "title": "Hồ sơ có thể trùng",
+      "description": "Mở hồ sơ để kiểm tra; việc gộp làm trong hồ sơ khách.",
+      "openProfile": "Mở hồ sơ"
     }
   }
 }

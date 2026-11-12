@@ -9,10 +9,12 @@ import {
   CUSTOMER_TIERS,
   type CustomerListItem,
 } from '@spamkt/shared';
-import { UserRound, UsersRound } from 'lucide-react';
+import { Plus, UserRound, UsersRound } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
+import { AddCustomerDialog } from '@/components/customers/add-customer-dialog';
+import { DuplicatesNotice } from '@/components/customers/duplicates-notice';
 import { toneOf } from '@/components/inbox/customer-tags-editor';
 import { Avatar } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -52,6 +54,7 @@ function useDebounced<T>(value: T, ms: number): T {
 export function CustomerList({ me }: Readonly<{ me: Me }>) {
   const t = useTranslations('customers');
   const [search, setSearch] = useState('');
+  const [adding, setAdding] = useState(false);
   const [filters, setFilters] = useState<CustomerListFilters>({});
   const q = useDebounced(search.trim(), SEARCH_DEBOUNCE_MS);
   const query = { ...filters, q };
@@ -72,7 +75,19 @@ export function CustomerList({ me }: Readonly<{ me: Me }>) {
         eyebrow={t('list.eyebrow')}
         title={t('list.title')}
         description={t('list.description')}
+        actions={
+          can(me, 'customer.edit') ? (
+            <Button onClick={() => setAdding(true)}>
+              <Plus aria-hidden="true" />
+              {t('add.open')}
+            </Button>
+          ) : null
+        }
       />
+      <DuplicatesNotice me={me} />
+      {can(me, 'customer.edit') ? (
+        <AddCustomerDialog me={me} open={adding} onOpenChange={setAdding} />
+      ) : null}
       <Card>
         <CardContent className="flex flex-col gap-4">
           <form
