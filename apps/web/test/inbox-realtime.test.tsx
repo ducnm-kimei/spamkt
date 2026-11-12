@@ -76,6 +76,7 @@ vi.mock('@/lib/realtime/realtime-provider', async () => {
         return () => void rt.syncs.delete(entry);
       }, [key]);
     },
+    useRealtimePresence: () => undefined,
     useRealtimeConnected: () =>
       useSyncExternalStore(
         watch,
