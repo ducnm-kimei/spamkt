@@ -1420,7 +1420,7 @@ export interface paths {
     delete?: never;
     options?: never;
     head?: never;
-    /** Change the display name, brand color and/or login OTP (only the keys sent). */
+    /** Change the display name, brand color, login OTP, lock-screen privacy, SLA threshold and/or consent text version (only the keys sent). */
     patch: operations['updateTenant'];
     trace?: never;
   };

@@ -251,7 +251,8 @@ export class TenantController {
   @Header('Cache-Control', 'no-store')
   @ApiOperation({
     operationId: 'updateTenant',
-    summary: 'Change the display name, brand color and/or login OTP (only the keys sent).',
+    summary:
+      'Change the display name, brand color, login OTP, lock-screen privacy, SLA threshold and/or consent text version (only the keys sent).',
   })
   @ApiBody({ type: TenantSettingsUpdateDto })
   @ApiOkResponse({ type: TenantProfileDto })
