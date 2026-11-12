@@ -3,6 +3,7 @@ import { CryptoModule } from '../../platform/crypto/crypto.module.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { ClinicalController } from './clinical/clinical.controller.js';
+import { ClinicalService } from './clinical/clinical.service.js';
 import { ConsentsService } from './clinical/consents.service.js';
 import { CustomerController } from './customer.controller.js';
 import { CustomerService } from './customer.service.js';
@@ -26,6 +27,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     CustomerMergeService,
     DefinitionsService,
     ConsentsService, // S3-12d: consents (clinical/), injects AuditWriter
+    ClinicalService, // S3-12e: audited clinical reads, injects AuditWriter and CryptoService
     CustomerTimelineService, // S3-13a: the timeline core and its source registry
     { provide: TIMELINE_SOURCES_TOKEN, useValue: TIMELINE_SOURCES },
   ],

@@ -78,3 +78,71 @@ export const customerConsentsSchema = z.strictObject({
   history: z.array(consentEntrySchema).max(CONSENT_HISTORY_MAX),
 });
 export type CustomerConsents = z.infer<typeof customerConsentsSchema>;
+
+// S3-12e (Q-28 (3a), brainstorm §3.2, §3.7-3.11; erd.md decisions 29, 31): GET /customers/:id/clinical
+// and GET /customers/:id/clinical/notes, the only answers that carry clinical text; every one is
+// audited (customer.clinical_viewed). Photo metadata never names an object key or a URL.
+/** Longest clinical text (profile field or note), in code points (≤ 16 000 bytes of UTF-8). */
+export const CLINICAL_TEXT_MAX = 4000;
+export const CLINICAL_NOTES_PAGE = 20;
+/** Photo rows answered for a lineage (50 per customer; a lineage can hold more). */
+export const CLINICAL_PHOTOS_LIST_MAX = 100;
+export const CLINICAL_NOTE_KINDS = ['doctor_note', 'session_note'] as const;
+export const CLINICAL_PHOTO_KINDS = ['before', 'after'] as const;
+const clinicalText = z.string().refine((t) => t !== '' && [...t].length <= CLINICAL_TEXT_MAX);
+/** A staff member as answered; name phone-masked, null when unknown. */
+const staffSchema = z.strictObject({ id: z.uuid(), name: z.string().nullable() });
+export const clinicalProfileSchema = z.strictObject({
+  id: z.uuid(),
+  customerId: z.uuid(),
+  version: z.int().min(1),
+  skinCondition: clinicalText.nullable(),
+  allergies: clinicalText.nullable(),
+  contraindications: clinicalText.nullable(),
+  updatedBy: staffSchema,
+  updatedAt: z.iso.datetime(),
+});
+export type ClinicalProfile = z.infer<typeof clinicalProfileSchema>;
+export const clinicalNoteSchema = z.strictObject({
+  id: z.uuid(),
+  customerId: z.uuid(),
+  kind: z.enum(CLINICAL_NOTE_KINDS),
+  body: clinicalText,
+  branchId: z.uuid(),
+  author: staffSchema,
+  createdAt: z.iso.datetime(),
+});
+export type ClinicalNote = z.infer<typeof clinicalNoteSchema>;
+/** Photo metadata only: no object key, no URL. */
+export const clinicalPhotoMetaSchema = z.strictObject({
+  id: z.uuid(),
+  customerId: z.uuid(),
+  kind: z.enum(CLINICAL_PHOTO_KINDS),
+  mimeType: z.string(),
+  sizeBytes: z.int().min(1),
+  takenOn: z.iso.date().nullable(),
+  uploadedBy: staffSchema,
+  createdAt: z.iso.datetime(),
+});
+export type ClinicalPhotoMeta = z.infer<typeof clinicalPhotoMetaSchema>;
+/** The clinical record of a kept customer and its merge lineage, behind a granted consent. */
+export const customerClinicalSchema = z.strictObject({
+  customerId: z.uuid(),
+  consent: consentEntrySchema,
+  /** The kept customer's own profile; merged customers' ones are read-only. */
+  profile: clinicalProfileSchema.nullable(),
+  mergedProfiles: z.array(clinicalProfileSchema),
+  notes: z.array(clinicalNoteSchema).max(CLINICAL_NOTES_PAGE),
+  notesNextCursor: z.string().nullable(),
+  photos: z.array(clinicalPhotoMetaSchema).max(CLINICAL_PHOTOS_LIST_MAX),
+});
+export type CustomerClinical = z.infer<typeof customerClinicalSchema>;
+export const clinicalNotesPageSchema = z.strictObject({
+  items: z.array(clinicalNoteSchema).max(CLINICAL_NOTES_PAGE),
+  nextCursor: z.string().nullable(),
+});
+export type ClinicalNotesPage = z.infer<typeof clinicalNotesPageSchema>;
+export const clinicalNotesQuerySchema = z.strictObject({
+  cursor: z.string().min(1).max(200).optional(),
+});
+export type ClinicalNotesQuery = z.infer<typeof clinicalNotesQuerySchema>;
