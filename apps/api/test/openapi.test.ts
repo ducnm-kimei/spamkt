@@ -108,6 +108,7 @@ import { CHANNEL_HEALTH_MODELS } from '../src/modules/channel/channel-health.con
 import { INBOX_MODELS } from '../src/modules/chat/inbox.dto.js';
 import { ASSIGNEE_MODELS } from '../src/modules/chat/assignees/assignees.controller.js';
 import { NOTE_MODELS } from '../src/modules/chat/notes/notes.controller.js';
+import { CLINICAL_MODELS } from '../src/modules/customer/clinical/clinical.controller.js';
 import { CUSTOMER_MODELS } from '../src/modules/customer/customer.controller.js';
 import { CUSTOMER_DEFINITION_MODELS } from '../src/modules/customer/definitions.controller.js';
 import { RECALLED_MODELS } from '../src/modules/chat/recalled/recalled.controller.js';
@@ -268,6 +269,7 @@ describe('OpenAPI generation', () => {
       '/customers', // S3-10a
       '/customers/duplicates', // S3-11f
       '/customers/{id}', // S3-10b
+      '/customers/{id}/consents', // S3-12d
       '/customers/{id}/merge', // S3-11e
       '/customers/{id}/phone/reveal',
       '/customers/{id}/phones', // S3-11b
@@ -746,6 +748,7 @@ describe('pagination schemas', () => {
         ...Object.keys(NOTE_MODELS),
         ...Object.keys(RECALLED_MODELS),
         ...Object.keys(CUSTOMER_MODELS),
+        ...Object.keys(CLINICAL_MODELS), // S3-12d
         ...Object.keys(CUSTOMER_DEFINITION_MODELS),
         ...Object.keys(NOTIFICATION_MODELS),
         ...Object.keys(REPORT_MODELS),

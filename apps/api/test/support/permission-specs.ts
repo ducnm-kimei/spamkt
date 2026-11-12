@@ -162,6 +162,20 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // S3-16e: aggregates; out of scope is not counted (200). Four cases: test/report/response-times-http.test.ts.
   'GET /reports/response-times': { kind: 'none' },
   'POST /customers/:id/phone/reveal': { kind: 'customer', body: () => ({}) },
+  // S3-12d: consent status is customer.view data; recording needs customer.clinical.note within
+  // customer.view ∩ its scope, at a branch it covers. The matrix tenant sets no consent text
+  // version, so the permitted call answers 409 CONSENT_TEXT_NOT_CONFIGURED.
+  'GET /customers/:id/consents': { kind: 'customer' },
+  'POST /customers/:id/consents': {
+    kind: 'customer',
+    body: ({ tenant, actor }) => ({
+      status: 'granted',
+      branchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+    }),
+    ok: 409,
+    okCode: 'CONSENT_TEXT_NOT_CONFIGURED',
+    note: 'no consent text version in the matrix tenant; four cases: test/customer/consents-http.test.ts',
+  },
   // S3-10d: a manual customer at the caller's own branch (chain-wide: q1), which every
   // customer.edit scope covers (all, branch, assigned with a role there); a fresh branch would be
   // covered by `all` only, and kind `none` expects one status for every holder. Uncovered and
