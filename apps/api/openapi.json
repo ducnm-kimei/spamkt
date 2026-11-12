@@ -4931,6 +4931,14 @@
             "nullable": true,
             "type": "string"
           },
+          "consentTextVersion": {
+            "description": "label of the consent text the spa uses; required before recording a clinical-data consent",
+            "maxLength": 40,
+            "minLength": 1,
+            "nullable": true,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
+            "type": "string"
+          },
           "loginOtp": {
             "enum": ["off", "on"],
             "type": "string"
@@ -4947,13 +4955,20 @@
             "type": "number"
           }
         },
-        "required": ["pushPrivacy", "slaMinutes", "loginOtp", "brandColor"],
+        "required": ["pushPrivacy", "slaMinutes", "loginOtp", "brandColor", "consentTextVersion"],
         "type": "object"
       },
       "TenantSettingsUpdateDto": {
         "properties": {
           "brandColor": {
             "enum": ["teal", "emerald", "blue", "violet", "pink", "red", "amber", "slate"],
+            "type": "string"
+          },
+          "consentTextVersion": {
+            "description": "label of the consent text the spa uses; required before recording a clinical-data consent; can be changed, not cleared",
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
             "type": "string"
           },
           "loginOtp": {
@@ -17085,7 +17100,7 @@
             "bearer": []
           }
         ],
-        "summary": "Change the display name, brand color and/or login OTP (only the keys sent).",
+        "summary": "Change the display name, brand color, login OTP, lock-screen privacy, SLA threshold and/or consent text version (only the keys sent).",
         "tags": ["tenant"],
         "x-permission": "tenant.settings",
         "x-route-access": "permission"

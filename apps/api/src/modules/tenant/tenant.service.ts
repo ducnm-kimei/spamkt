@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
   API_ERROR_CODES,
   brandColorSchema,
+  effectiveConsentTextVersion,
   effectiveLoginOtpMode,
   effectivePushPrivacy,
   effectiveSlaMinutes,
@@ -67,16 +68,20 @@ export class TenantService {
       const privacyChanged = input.pushPrivacy !== undefined && input.pushPrivacy !== privacy;
       const sla = effectiveSlaMinutes(current.settings);
       const slaChanged = input.slaMinutes !== undefined && input.slaMinutes !== sla;
+      const version = effectiveConsentTextVersion(current.settings);
+      const versionChanged =
+        input.consentTextVersion !== undefined && input.consentTextVersion !== version;
       const otp =
         input.loginOtp === undefined
           ? undefined
           : await this.otp.applyIn(tx, actor.tenantId, input.loginOtp, current);
-      if (nameChanged || colorChanged || privacyChanged || slaChanged) {
+      if (nameChanged || colorChanged || privacyChanged || slaChanged || versionChanged) {
         await updateTenantProfile(tx, actor.tenantId, {
           ...(nameChanged ? { name: input.name } : {}),
           ...(colorChanged ? { brandColor: input.brandColor } : {}),
           ...(privacyChanged ? { pushPrivacy: input.pushPrivacy } : {}),
           ...(slaChanged ? { slaMinutes: input.slaMinutes } : {}),
+          ...(versionChanged ? { consentTextVersion: input.consentTextVersion } : {}),
         });
       }
       const keys = [
@@ -84,17 +89,20 @@ export class TenantService {
         ...(otp?.changed ? ['login_otp'] : []),
         ...(privacyChanged ? ['push_privacy'] : []),
         ...(slaChanged ? ['sla_minutes'] : []),
+        ...(versionChanged ? ['consent_text_version'] : []),
       ];
       if (nameChanged || keys.length > 0) {
         await this.audit.record(tx, {
           action: 'tenant.settings_changed',
           actor: { kind: 'user', id: actor.userId },
           objectId: actor.tenantId,
-          ...(privacyChanged || slaChanged
+          // S3-12b: a first label has no before (null is not a label).
+          ...(privacyChanged || slaChanged || (versionChanged && version !== null)
             ? {
                 before: {
                   ...(privacyChanged ? { lockScreenPrivacy: privacy } : {}),
                   ...(slaChanged ? { slaMinutes: sla } : {}),
+                  ...(versionChanged && version !== null ? { consentTextVersion: version } : {}),
                 },
               }
             : {}),
@@ -103,6 +111,7 @@ export class TenantService {
             settingKeys: keys,
             ...(privacyChanged ? { lockScreenPrivacy: input.pushPrivacy } : {}),
             ...(slaChanged ? { slaMinutes: input.slaMinutes } : {}),
+            ...(versionChanged ? { consentTextVersion: input.consentTextVersion } : {}),
             ...(otp?.changed ? { login_otp_from: otp.from, login_otp_to: input.loginOtp } : {}),
           },
           ...(context === undefined ? {} : { context }),
@@ -141,6 +150,7 @@ export class TenantService {
         loginOtp: effectiveLoginOtpMode(row.settings),
         pushPrivacy: effectivePushPrivacy(row.settings),
         slaMinutes: effectiveSlaMinutes(row.settings),
+        consentTextVersion: effectiveConsentTextVersion(row.settings),
         brandColor:
           brandColorSchema.safeParse((row.settings as Record<string, unknown> | null)?.brandColor)
             .data ?? null,

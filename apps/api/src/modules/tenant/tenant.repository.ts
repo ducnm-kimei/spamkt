@@ -62,7 +62,13 @@ export async function lockTenantProfile(tx: Tx, tenantId: string) {
 export async function updateTenantProfile(
   tx: Tx,
   tenantId: string,
-  change: { name?: string; brandColor?: string; pushPrivacy?: boolean; slaMinutes?: number | null },
+  change: {
+    name?: string;
+    brandColor?: string;
+    pushPrivacy?: boolean;
+    slaMinutes?: number | null;
+    consentTextVersion?: string;
+  },
 ): Promise<void> {
   let settings = sql`coalesce(${tenants.settings}, '{}'::jsonb)`;
   if (change.brandColor !== undefined) {
@@ -81,13 +87,21 @@ export async function updateTenantProfile(
         THEN ${tenants.settings}->'inbox' ELSE '{}'::jsonb END)
       || jsonb_build_object('slaMinutes', ${change.slaMinutes}::int))`;
   }
+  if (change.consentTextVersion !== undefined) {
+    // S3-12b: other keys of `clinical` survive; a malformed container is replaced.
+    settings = sql`${settings} || jsonb_build_object('clinical',
+      (CASE WHEN jsonb_typeof(${tenants.settings}->'clinical') = 'object'
+        THEN ${tenants.settings}->'clinical' ELSE '{}'::jsonb END)
+      || jsonb_build_object('consentTextVersion', ${change.consentTextVersion}::text))`;
+  }
   await tx
     .update(tenants)
     .set({
       ...(change.name === undefined ? {} : { name: change.name }),
       ...(change.brandColor === undefined &&
       change.pushPrivacy === undefined &&
-      change.slaMinutes === undefined
+      change.slaMinutes === undefined &&
+      change.consentTextVersion === undefined
         ? {}
         : { settings }),
     })
