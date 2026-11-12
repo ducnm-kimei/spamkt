@@ -1,0 +1,211 @@
+// @vitest-environment jsdom
+// S3-17i; US-INB-11, US-CUS-04; brainstorm §3.9; invariants 2, 7: the customer panel reads
+// GET /customers/{id} and the customer_note timeline only with customer.view, edits tags by the
+// server flag `canEdit`, and never touches skin/health data. The API is a scripted fetch.
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { CustomerPanel } from '../components/inbox/customer-panel';
+import {
+  json,
+  mockApi,
+  polyfillDialog,
+  problem,
+  renderScreen,
+  uid,
+  type Call,
+} from './helpers/api-harness';
+
+beforeAll(polyfillDialog);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const ALL = { all: true, branchIds: [], assigned: false, own: false };
+const meOf = (permissions: Record<string, typeof ALL>) => ({
+  user: { id: uid(1), fullName: 'Lan', email: 'lan@spa.vn', phoneMasked: null },
+  isOwner: false,
+  memberships: [],
+  branches: [{ id: uid(2), name: 'Cơ sở Q1' }],
+  permissions,
+});
+const WITH_VIEW = meOf({ 'chat.view': ALL, 'customer.view': ALL });
+const WITHOUT_VIEW = meOf({ 'chat.view': ALL });
+
+const ID = uid(60);
+const CUSTOMER_ID = uid(70);
+const VIP = { id: uid(80), name: 'VIP', color: 'rose' };
+const MOI = { id: uid(81), name: 'Mới', color: 'sky' };
+const detail = {
+  id: ID,
+  branchId: uid(2),
+  branchName: 'Cơ sở Q1',
+  channelAccountId: uid(40),
+  threadType: 'user',
+  customerId: CUSTOMER_ID,
+  name: 'Chị Thu Hà',
+  status: 'open',
+  awaitingReplySince: null,
+  slaOverdue: false,
+  lastMessageAt: '2026-11-02T02:41:00.000Z',
+  lastMessagePreview: 'Chị ơi',
+  lastMessageDirection: 'inbound',
+  unreadCount: 0,
+  statusAt: '2026-11-02T02:30:00.000Z',
+  canSend: true,
+  canViewRecalled: false,
+  channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: false },
+  customer: {
+    id: CUSTOMER_ID,
+    displayName: 'Thu Hà',
+    primaryBranchId: uid(2),
+    primaryBranchName: 'Cơ sở Q1',
+    phone: '09xx xxx 123',
+  },
+} as never;
+const summaryOf = (canEdit: boolean, tags: unknown[] = [VIP]) => ({
+  id: CUSTOMER_ID,
+  fullName: 'Nguyễn Thu Hà',
+  displayName: 'Thu Hà',
+  phone: '09xx xxx 123',
+  tier: 'loyal',
+  stage: 'consulting',
+  primaryBranch: { id: uid(2), name: 'Cơ sở Q1' },
+  tags: tags.map((tag) => ({ ...(tag as object), archived: false })),
+  canEdit,
+  canRevealPhone: false,
+});
+const NOTE = {
+  kind: 'customer_note',
+  id: 'n1',
+  at: '2026-11-01T02:00:00.000Z',
+  author: { id: uid(4), name: 'Quản Lý' },
+  body: 'Khách thích hẹn buổi sáng, nhắn trước một ngày',
+};
+
+interface Options {
+  me?: unknown;
+  summary?: () => Response;
+  tagWrite?: (c: Call) => Response | undefined;
+}
+function api(options: Options = {}) {
+  return mockApi((c) => {
+    if (c.path === '/me') return json(options.me ?? WITH_VIEW);
+    if (c.path === `/conversations/${ID}/assignees`) return json({ items: [], canAssign: false });
+    if (c.path === `/customers/${CUSTOMER_ID}`)
+      return options.summary?.() ?? json(summaryOf(false));
+    if (c.path === `/customers/${CUSTOMER_ID}/timeline`)
+      return json({ items: [NOTE], nextCursor: null });
+    if (c.path === '/customer-tags')
+      return json({
+        items: [VIP, MOI].map((t) => ({ ...t, archived: false, updatedAt: NOTE.at })),
+      });
+    if (c.path.startsWith(`/customers/${CUSTOMER_ID}/tags/`)) return options.tagWrite?.(c);
+    return undefined;
+  });
+}
+const render = () => renderScreen(<CustomerPanel conversation={detail} conversationId={ID} />);
+const writes = (calls: Call[]) => calls.filter((c) => c.method !== 'GET');
+
+describe('CustomerPanel without customer.view', () => {
+  it.each(['KTV custom (chat.view only)', 'Sale without customer.view'])(
+    '%s: no /customers or /customer-tags request; panel as before',
+    async () => {
+      const calls = api({ me: WITHOUT_VIEW });
+      render();
+      expect(await screen.findByText('Thu Hà')).toBeTruthy();
+      expect(await screen.findByText('09xx xxx 123')).toBeTruthy();
+      await waitFor(() => expect(calls.some((c) => c.path === '/me')).toBe(true));
+      expect(calls.some((c) => /^\/customer/.test(c.path))).toBe(false);
+      for (const label of ['Nhãn khách hàng', 'Hạng', 'Giai đoạn', 'Ghi chú khách hàng']) {
+        expect(screen.queryByText(label)).toBeNull();
+      }
+    },
+  );
+});
+
+describe('CustomerPanel with customer.view', () => {
+  it('canEdit false: tags, tier, stage and customer notes, no "Đổi nhãn"', async () => {
+    api();
+    render();
+    expect(await screen.findByText('Nguyễn Thu Hà')).toBeTruthy();
+    expect(await screen.findByText('VIP')).toBeTruthy();
+    expect(screen.getByText('Nhãn khách hàng')).toBeTruthy();
+    expect(screen.getByText('Hạng')).toBeTruthy();
+    expect(screen.getByText('Thân thiết')).toBeTruthy();
+    expect(screen.getByText('Giai đoạn')).toBeTruthy();
+    expect(screen.getByText('Đang tư vấn')).toBeTruthy();
+    expect(await screen.findByText('Ghi chú khách hàng')).toBeTruthy();
+    expect(await screen.findByText(NOTE.body)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Đổi nhãn' })).toBeNull();
+  });
+
+  it('reads the timeline with kinds=customer_note and limit=3 only', async () => {
+    const calls = api();
+    render();
+    await screen.findByText(NOTE.body);
+    const timeline = calls.find((c) => c.path.endsWith('/timeline'));
+    expect(timeline?.search).toContain('kinds=customer_note');
+    expect(timeline?.search).toContain('limit=3');
+  });
+
+  it('canEdit true: picks a tag with PUT, unpicks with DELETE', async () => {
+    const calls = api({
+      summary: () => json(summaryOf(true)),
+      tagWrite: () => new Response(null, { status: 204 }),
+    });
+    render();
+    await userEvent.click(await screen.findByRole('button', { name: 'Đổi nhãn' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(await within(dialog).findByRole('checkbox', { name: 'Mới' }));
+    await waitFor(() => expect(writes(calls)).toHaveLength(1));
+    expect(writes(calls)[0]).toMatchObject({
+      method: 'PUT',
+      path: `/customers/${CUSTOMER_ID}/tags/${MOI.id}`,
+    });
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: 'VIP' }));
+    await waitFor(() => expect(writes(calls)).toHaveLength(2));
+    expect(writes(calls)[1]).toMatchObject({
+      method: 'DELETE',
+      path: `/customers/${CUSTOMER_ID}/tags/${VIP.id}`,
+    });
+  });
+
+  it('409 on a tag write: toast "Chưa đổi được nhãn." and a reload of the customer', async () => {
+    const calls = api({
+      summary: () => json(summaryOf(true)),
+      tagWrite: () => problem(409, 'CUSTOMER_MERGED'),
+    });
+    render();
+    await userEvent.click(await screen.findByRole('button', { name: 'Đổi nhãn' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(await within(dialog).findByRole('checkbox', { name: 'Mới' }));
+    expect(await screen.findByText('Chưa đổi được nhãn.')).toBeTruthy();
+    await waitFor(() =>
+      expect(calls.filter((c) => c.path === `/customers/${CUSTOMER_ID}`).length).toBeGreaterThan(1),
+    );
+  });
+
+  it('GET /customers/<id> 404: the conversation detail alone, no error notice', async () => {
+    api({ summary: () => problem(404, 'NOT_FOUND') });
+    render();
+    expect(await screen.findByText('Thu Hà')).toBeTruthy();
+    expect(screen.getByText('09xx xxx 123')).toBeTruthy();
+    expect(screen.getByText('Cơ sở Q1')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText('Nhãn khách hàng')).toBeNull());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText('Hạng')).toBeNull();
+  });
+
+  it('never asks for skin/health data and shows no profile link', async () => {
+    const calls = api({ summary: () => json(summaryOf(true)) });
+    render();
+    await screen.findByText(NOTE.body);
+    expect(calls.some((c) => /clinical|consents/.test(c.path))).toBe(false);
+    expect(screen.queryByText(/sức khỏe/i)).toBeNull();
+    expect(screen.queryByText(/\bda\b/i)).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Xem hồ sơ khách hàng' })).toBeNull();
+    expect(screen.queryByText('Xem hồ sơ khách hàng')).toBeNull();
+  });
+});

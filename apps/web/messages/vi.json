@@ -1181,7 +1181,24 @@
       "zaloName": "Tên Zalo",
       "primaryBranch": "Cơ sở chính",
       "account": "Zalo nhận",
-      "phone": "SĐT"
+      "phone": "SĐT",
+      "tags": "Nhãn khách hàng",
+      "editTags": "Đổi nhãn",
+      "tier": "Hạng",
+      "stage": "Giai đoạn",
+      "notes": "Ghi chú khách hàng",
+      "tagError": "Chưa đổi được nhãn.",
+      "tierValue": {
+        "new": "Mới",
+        "loyal": "Thân thiết",
+        "vip": "VIP"
+      },
+      "stageValue": {
+        "consulting": "Đang tư vấn",
+        "booked": "Đã đặt lịch",
+        "in_treatment": "Đang điều trị",
+        "dormant": "Ngủ đông"
+      }
     },
     "message": {
       "recalled": "Tin nhắn đã bị thu hồi",
