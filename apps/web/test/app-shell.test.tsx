@@ -7,6 +7,7 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SYSTEM_ROLE_TEMPLATES, type SystemRoleKey } from '@spamkt/shared';
 import { AppShell } from '../components/app/app-shell';
+import { ToastProvider } from '../components/ui/toast';
 import { json } from './helpers/api-harness';
 import { AuthProvider } from '../lib/auth/auth-provider';
 import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
@@ -94,11 +95,13 @@ function renderShell(client = new QueryClient({ defaultOptions: { queries: { ret
   return render(
     <IntlProvider locale={DEFAULT_LOCALE} messages={messages} timeZone={TIME_ZONE}>
       <QueryClientProvider client={client}>
-        <AuthProvider>
-          <AppShell>
-            <p>Nội dung trang</p>
-          </AppShell>
-        </AuthProvider>
+        <ToastProvider>
+          <AuthProvider>
+            <AppShell>
+              <p>Nội dung trang</p>
+            </AppShell>
+          </AuthProvider>
+        </ToastProvider>
       </QueryClientProvider>
     </IntlProvider>,
   );

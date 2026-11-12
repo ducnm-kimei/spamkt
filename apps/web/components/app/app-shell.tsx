@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { ChannelAlertBar } from '@/components/channel/channel-alert-bar';
+import { PushOnboarding } from '@/components/push/push-onboarding';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuthSession, useAuthStatus } from '@/lib/auth/auth-provider';
@@ -205,6 +206,8 @@ function Frame({
           onOpenChange={setMoreOpen}
           onLogout={onLogout}
         />
+        {/* S3-19e: the one-time "Bật thông báo" dialog; nothing until the device list is known. */}
+        <PushOnboarding />
       </RealtimeProvider>
     </div>
   );
