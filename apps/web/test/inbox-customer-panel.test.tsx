@@ -242,14 +242,28 @@ describe('CustomerPanel with customer.view', () => {
     expect(screen.queryByText('Hạng')).toBeNull();
   });
 
-  it('never asks for skin/health data and shows no profile link', async () => {
+  it('never asks for skin/health data', async () => {
     const calls = api({ summary: () => json(summaryOf(true)) });
     render();
     await screen.findByText(NOTE.body);
     expect(calls.some((c) => /clinical|consents/.test(c.path))).toBe(false);
     expect(screen.queryByText(/sức khỏe/i)).toBeNull();
     expect(screen.queryByText(/\bda\b/i)).toBeNull();
+  });
+});
+
+describe('CustomerPanel profile link', () => {
+  it('with customer.view: "Xem hồ sơ khách hàng" opens /khach-hang/<id>', async () => {
+    api();
+    render();
+    const link = await screen.findByRole('link', { name: 'Xem hồ sơ khách hàng' });
+    expect(link.getAttribute('href')).toBe(`/khach-hang/${CUSTOMER_ID}`);
+  });
+
+  it('without customer.view: no link', async () => {
+    api({ me: WITHOUT_VIEW });
+    render();
+    await screen.findByText('Hoa Mai Q1');
     expect(screen.queryByRole('link', { name: 'Xem hồ sơ khách hàng' })).toBeNull();
-    expect(screen.queryByText('Xem hồ sơ khách hàng')).toBeNull();
   });
 });

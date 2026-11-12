@@ -80,3 +80,15 @@ export function useCustomerDuplicates(customerId: string | null, enabled: boolea
       ),
   });
 }
+
+/** S3-18c; `GET /customer-fields`: the definitions that label and order the profile's custom values. */
+export function useCustomerFieldDefs(enabled: boolean) {
+  const session = useAuthSession();
+  return useQuery({
+    queryKey: ['customers', 'field-defs'] as const,
+    enabled,
+    retry: false,
+    staleTime: 300_000,
+    queryFn: async () => (await unwrap(session.api().GET('/customer-fields'))).items,
+  });
+}

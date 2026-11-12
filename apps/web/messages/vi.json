@@ -1346,7 +1346,8 @@
         "booked": "Đã đặt lịch",
         "in_treatment": "Đang điều trị",
         "dormant": "Ngủ đông"
-      }
+      },
+      "openProfile": "Xem hồ sơ khách hàng"
     },
     "message": {
       "recalled": "Tin nhắn đã bị thu hồi",
@@ -1787,6 +1788,63 @@
       "title": "Hồ sơ có thể trùng",
       "description": "Mở hồ sơ để kiểm tra; việc gộp làm trong hồ sơ khách.",
       "openProfile": "Mở hồ sơ"
+    },
+    "profile": {
+      "back": "← Khách hàng",
+      "notFound": "Không tìm thấy hồ sơ trong phạm vi của bạn.",
+      "notFoundHint": "Hồ sơ có thể đã bị gộp hoặc nằm ngoài cơ sở của bạn.",
+      "loadError": "Không tải được.",
+      "retry": "Thử lại",
+      "loading": "Đang tải hồ sơ khách hàng…",
+      "tabs": "Các thẻ hồ sơ khách hàng",
+      "soon": "Đang hoàn thiện.",
+      "primaryBranch": "Cơ sở chính: {name}",
+      "source": "Nguồn: {name}"
+    },
+    "tabs": {
+      "overview": "Tổng quan",
+      "history": "Lịch sử",
+      "conversations": "Hội thoại",
+      "clinical": "Hồ sơ da & sức khỏe",
+      "consent": "Đồng ý"
+    },
+    "gender": {
+      "male": "Nam",
+      "female": "Nữ",
+      "other": "Khác",
+      "unknown": "Chưa rõ"
+    },
+    "assigneeKind": {
+      "sale": "Sale",
+      "technician": "KTV",
+      "doctor": "Bác sỹ"
+    },
+    "phone": {
+      "reveal": "Xem SĐT đầy đủ",
+      "hide": "Ẩn số",
+      "revealError": "Không xem được số điện thoại."
+    },
+    "overview": {
+      "info": "Thông tin khách hàng",
+      "fullName": "Họ tên",
+      "birthDate": "Ngày sinh",
+      "gender": "Giới tính",
+      "address": "Địa chỉ",
+      "tier": "Hạng",
+      "stage": "Giai đoạn",
+      "tags": "Nhãn",
+      "customFields": "Trường tùy chỉnh",
+      "yes": "Có",
+      "no": "Không",
+      "notes": "Ghi chú khách",
+      "noNotes": "Chưa có ghi chú.",
+      "identities": "Định danh",
+      "zaloAccount": "Zalo · {name}",
+      "zaloFallback": "Tài khoản Zalo",
+      "phone": "Số điện thoại",
+      "zaloHint": "Zalo ID luôn đi kèm tài khoản Zalo của từng cơ sở.",
+      "assignees": "Người phụ trách",
+      "noAssignee": "Chưa có"
     }
   }
 }
