@@ -530,7 +530,41 @@
       "branches": "Cơ sở",
       "channel": "Kết nối Zalo",
       "quickReplies": "Tin mẫu",
+      "notifications": "Thông báo",
       "appearance": "Giao diện"
+    },
+    "notifications": {
+      "title": "Thông báo đẩy",
+      "thisDevice": "Thiết bị này",
+      "status": {
+        "on": "Đã bật",
+        "off": "Chưa bật",
+        "blocked": "Bị chặn",
+        "unsupported": "Không hỗ trợ",
+        "needsInstall": "Cần cài app"
+      },
+      "enable": "Bật thông báo",
+      "showGuide": "Xem hướng dẫn",
+      "devices": "Thiết bị của tôi",
+      "thisMachine": "(máy này)",
+      "lastSuccess": "Lần cuối nhận {time}",
+      "never": "Chưa nhận lần nào",
+      "remove": "Gỡ",
+      "removeLabel": "Gỡ {device}",
+      "removeConfirm": "Gỡ thiết bị này? Máy đó sẽ không nhận thông báo đẩy nữa cho tới khi bật lại.",
+      "empty": "Chưa có thiết bị nào nhận thông báo.",
+      "test": "Gửi thông báo thử",
+      "testSent": "Đã gửi, kiểm tra thông báo trên máy.",
+      "testCooldown": "Gửi lại sau {seconds} giây",
+      "testFailed": "Không gửi được tới thiết bị này. Hãy gỡ và bật lại.",
+      "notConfigured": "Thông báo chưa sẵn sàng trên hệ thống này.",
+      "saveFailed": "Không lưu được. Thử lại",
+      "platform": {
+        "android": "Android",
+        "ios": "iPhone",
+        "desktop": "Máy tính",
+        "other": "Thiết bị khác"
+      }
     },
     "quickReplies": {
       "title": "Tin nhắn trả lời nhanh",

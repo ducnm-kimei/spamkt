@@ -528,7 +528,9 @@ describe('safeText (same rules and limits as the API)', () => {
 });
 
 describe('notificationclick', () => {
-  const diagnostic = `${ORIGIN}/push-check?id=${ID}`;
+  // S3-19f (intended change): a diagnostic click opens Settings → Thông báo (the dev-only /push-check
+  // page is a 404 in production; brainstorm §7.3).
+  const diagnostic = `${ORIGIN}/cai-dat/thong-bao`;
   const fallback = `${ORIGIN}/`;
   const hostile = [
     'https://evil.example/login',
