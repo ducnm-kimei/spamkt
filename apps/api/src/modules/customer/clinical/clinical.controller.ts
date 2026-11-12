@@ -3,10 +3,24 @@
 // service reloads permissions and scopes in its transaction. Every route is no-store.
 // S3-12e: the audited clinical reads (profile, notes, photo metadata), one audit row per answer.
 // S3-12f: the clinical writes (profile edit, note), answered without clinical text.
-import { Controller, Get, Header, HttpCode, Inject, Param, Patch, Post, Req } from '@nestjs/common';
+// S3-12h: before/after photos; no answer but the upload slot and the signed URL names an object.
+import {
+  applyDecorators,
+  Controller,
+  Delete,
+  Get,
+  Header,
+  HttpCode,
+  Inject,
+  Param,
+  Patch,
+  Post,
+  Req,
+} from '@nestjs/common';
 import {
   ApiBody,
   ApiCreatedResponse,
+  ApiNoContentResponse,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
@@ -21,6 +35,7 @@ import { ApiProblemResponse } from '../../../platform/openapi/dto.js';
 import { RequirePermission } from '../../../platform/security/route-access.js';
 import { actorOf, auditContextOf } from '../../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../../rbac/permission.guard.js';
+import { ClinicalPhotosService } from './clinical-photos.service.js';
 import { ClinicalService } from './clinical.service.js';
 import { ConsentsService } from './consents.service.js';
 
@@ -159,6 +174,36 @@ export class ClinicalNoteWriteDto implements shared.ClinicalNoteWrite {
   @ApiProperty(UUID) id!: string;
   @ApiProperty({ format: 'date-time' }) createdAt!: string;
 }
+const DATE = { type: String, format: 'date', nullable: true } as const;
+export class ClinicalPhotoUploadRequestDto implements shared.ClinicalPhotoUploadRequest {
+  @ApiProperty({ enum: [...shared.CLINICAL_PHOTO_TYPES], description: 'Declared only.' })
+  contentType!: shared.ClinicalPhotoUploadRequest['contentType'];
+}
+export class ClinicalPhotoUploadDto implements shared.ClinicalPhotoUpload {
+  @ApiProperty({ ...UUID, description: 'Send it to POST …/clinical/photos after the upload.' })
+  uploadId!: string;
+  @ApiProperty({ description: 'POST target (browser-reachable).' }) url!: string;
+  @ApiProperty({
+    type: 'object',
+    additionalProperties: { type: 'string' },
+    description: 'Form fields to send unchanged, before the `file` field (which comes last).',
+  })
+  fields!: Record<string, string>;
+  @ApiProperty({ format: 'date-time', description: 'The slot expires after 5 minutes.' })
+  expiresAt!: string;
+}
+export class ClinicalPhotoCreateDto implements shared.ClinicalPhotoCreate {
+  @ApiProperty(UUID) uploadId!: string;
+  @ApiProperty({ enum: [...shared.CLINICAL_PHOTO_KINDS] })
+  kind!: shared.ClinicalPhotoCreate['kind'];
+  @ApiProperty({ ...DATE, required: false, description: 'Not after today (Asia/Ho_Chi_Minh).' })
+  takenOn?: string | null;
+}
+export class ClinicalPhotoUrlDto implements shared.ClinicalPhotoUrl {
+  @ApiProperty(UUID) photoId!: string;
+  @ApiProperty({ description: 'Signed inline GET URL, valid for at most 5 minutes.' }) url!: string;
+  @ApiProperty({ format: 'date-time' }) expiresAt!: string;
+}
 export const CLINICAL_MODELS = {
   ConsentRecorderDto,
   ConsentEntryDto,
@@ -173,6 +218,10 @@ export const CLINICAL_MODELS = {
   ClinicalNoteCreateDto,
   ClinicalProfileWriteDto,
   ClinicalNoteWriteDto,
+  ClinicalPhotoUploadRequestDto, // S3-12h
+  ClinicalPhotoUploadDto,
+  ClinicalPhotoCreateDto,
+  ClinicalPhotoUrlDto,
 };
 
 const ID_PARAM = { name: 'id', schema: { type: 'string', format: 'uuid' } } as const;
@@ -181,6 +230,20 @@ const C = shared.CLINICAL_ERROR_CODES;
 const VIEW_DENIED = 'Missing customer.clinical.view or customer.view (PERMISSION_DENIED).';
 const CONSENT_REQUIRED = `${C.CONSENT_REQUIRED}: no granted clinical_data consent in force (none, or withdrawn).`;
 const NOTE_DENIED = 'Missing customer.clinical.note or customer.view (PERMISSION_DENIED).';
+const PHOTO_PARAM = { name: 'photoId', schema: { type: 'string', format: 'uuid' } } as const;
+const PHOTO_NOT_FOUND = `${NOT_FOUND} Also a photo outside the customer's merge lineage.`;
+const STORAGE = 'Object storage not configured or unreachable (STORAGE_UNAVAILABLE).';
+const LIMIT = `${C.PHOTO_LIMIT_REACHED}: ${shared.CLINICAL_PHOTO_MAX} photos on the merge lineage.`;
+const NOT_UPLOADED = `${C.PHOTO_NOT_UPLOADED}: nothing uploaded under that id for this customer.`;
+const BAD_BODY = `Invalid body (${shared.API_ERROR_CODES.BAD_REQUEST}).`;
+/** S3-12h: what every photo route documents alike. */
+const PhotoRoute = (operationId: string, description: string, denied: string) =>
+  applyDecorators(
+    ApiOperation({ operationId, description }),
+    ApiParam(ID_PARAM),
+    ApiProblemResponse(401, 'Unauthenticated.'),
+    ApiProblemResponse(403, denied),
+  );
 
 @ApiTags('customers')
 @Controller('customers')
@@ -188,6 +251,7 @@ export class ClinicalController {
   constructor(
     @Inject(ConsentsService) private readonly consents: ConsentsService,
     @Inject(ClinicalService) private readonly clinical: ClinicalService,
+    @Inject(ClinicalPhotosService) private readonly photos: ClinicalPhotosService,
   ) {}
 
   @Get(':id/consents')
@@ -334,5 +398,83 @@ export class ClinicalController {
     return guarded(
       this.clinical.addNote(actorOf(req), id, req.body as unknown, auditContextOf(req)),
     );
+  }
+
+  @Post(':id/clinical/photos/uploads')
+  @HttpCode(201)
+  @RequirePermission('customer.clinical.note')
+  @Header('Cache-Control', 'no-store')
+  @PhotoRoute(
+    'createCustomerClinicalPhotoUpload',
+    'A 5-minute presigned POST for one before/after photo of the kept customer (jpeg/png/heic declared, up to 15 MiB). Needs a granted clinical_data consent and room under the photo cap; nothing is stored until the confirm.',
+    NOTE_DENIED,
+  )
+  @ApiBody({ type: ClinicalPhotoUploadRequestDto })
+  @ApiCreatedResponse({ type: ClinicalPhotoUploadDto })
+  @ApiProblemResponse(400, BAD_BODY)
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(409, `${CONSENT_REQUIRED} ${LIMIT}`)
+  @ApiProblemResponse(503, STORAGE)
+  async photoUpload(@Req() req: Request, @Param('id') id: string) {
+    scopeAccessOf(req, 'customer.clinical.note');
+    return guarded(this.photos.slot(actorOf(req), id, req.body as unknown));
+  }
+
+  @Post(':id/clinical/photos')
+  @HttpCode(201)
+  @RequirePermission('customer.clinical.note')
+  @Header('Cache-Control', 'no-store')
+  @PhotoRoute(
+    'addCustomerClinicalPhoto',
+    'Confirms an upload: the type is read from the bytes, metadata (EXIF, location, XMP) is removed and the photo stored for the kept customer; the upload itself is always deleted. Needs a granted clinical_data consent; one clinical change audit row. The answer is metadata only.',
+    NOTE_DENIED,
+  )
+  @ApiBody({ type: ClinicalPhotoCreateDto })
+  @ApiCreatedResponse({ type: ClinicalPhotoMetaDto })
+  @ApiProblemResponse(400, BAD_BODY)
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(409, `${CONSENT_REQUIRED} ${LIMIT} ${NOT_UPLOADED}`)
+  @ApiProblemResponse(415, `${C.PHOTO_INVALID}: not a readable jpeg/png/heic image, or too large.`)
+  @ApiProblemResponse(503, STORAGE)
+  async addPhoto(@Req() req: Request, @Param('id') id: string) {
+    scopeAccessOf(req, 'customer.clinical.note');
+    return guarded(this.photos.create(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post(':id/clinical/photos/:photoId/url')
+  @HttpCode(200)
+  @RequirePermission('customer.clinical.view')
+  @Header('Cache-Control', 'no-store')
+  @PhotoRoute(
+    'createCustomerClinicalPhotoUrl',
+    'A signed inline URL (at most 5 minutes) of one photo of the kept customer’s merge lineage. Needs a granted clinical_data consent; every URL issued writes one clinical view audit row first.',
+    VIEW_DENIED,
+  )
+  @ApiParam(PHOTO_PARAM)
+  @ApiOkResponse({ type: ClinicalPhotoUrlDto })
+  @ApiProblemResponse(404, PHOTO_NOT_FOUND)
+  @ApiProblemResponse(409, CONSENT_REQUIRED)
+  @ApiProblemResponse(503, STORAGE)
+  async photoUrl(@Req() req: Request, @Param('id') id: string, @Param('photoId') photo: string) {
+    scopeAccessOf(req, 'customer.clinical.view');
+    return guarded(this.photos.url(actorOf(req), id, photo, auditContextOf(req)));
+  }
+
+  @Delete(':id/clinical/photos/:photoId')
+  @HttpCode(204)
+  @RequirePermission('customer.clinical.note')
+  @Header('Cache-Control', 'no-store')
+  @PhotoRoute(
+    'deleteCustomerClinicalPhoto',
+    'Deletes one photo of the kept customer’s merge lineage: the row and one clinical change audit row together, the object afterwards. Needs a granted clinical_data consent.',
+    NOTE_DENIED,
+  )
+  @ApiParam(PHOTO_PARAM)
+  @ApiNoContentResponse({ description: 'Deleted.' })
+  @ApiProblemResponse(404, PHOTO_NOT_FOUND)
+  @ApiProblemResponse(409, CONSENT_REQUIRED)
+  async deletePhoto(@Req() req: Request, @Param('id') id: string, @Param('photoId') photo: string) {
+    scopeAccessOf(req, 'customer.clinical.note');
+    return guarded(this.photos.remove(actorOf(req), id, photo, auditContextOf(req)));
   }
 }
