@@ -7,7 +7,12 @@
 //   rotating refresh cookie) then reconnects; refused again right after a refresh, or any other
 //   code / network: retry after 5 s, doubling, at most 60 s. The server cutting the socket:
 //   reconnect after 0.5–3 s of jitter, no refresh (the handshake decides). Nothing is logged.
-import { REALTIME_EVENTS, type RealtimeEventName, type RealtimeServerEvents } from '@spamkt/shared';
+import {
+  REALTIME_CLIENT_EVENTS,
+  REALTIME_EVENTS,
+  type RealtimeEventName,
+  type RealtimeServerEvents,
+} from '@spamkt/shared';
 import {
   createContext,
   useContext,
@@ -30,6 +35,8 @@ import {
 
 const FIRST_DELAY_MS = 5_000;
 const MAX_DELAY_MS = 60_000;
+/** S3-19b: resend of the open conversation (the server keeps it 60 s). */
+export const PRESENCE_HEARTBEAT_MS = 25_000;
 const jitter = (min: number, max: number) => min + realtimeRandom() * (max - min);
 
 type Handler = (payload: unknown) => void;
@@ -41,7 +48,22 @@ function createHub() {
   // S2-17e: whether a socket is connected right now, for the "Đang kết nối lại…" strip.
   const watchers = new Set<() => void>();
   let connected = false;
+  // S3-19b: the conversation this tab reports as open; the socket of the moment sends it.
+  let presence: string | null = null;
+  let sender: ((value: string | null) => void) | null = null;
   return {
+    setPresence(value: string | null) {
+      if (presence === value) return;
+      presence = value;
+      sender?.(value);
+    },
+    getPresence: () => presence,
+    attachSender(fn: (value: string | null) => void): () => void {
+      sender = fn;
+      return () => {
+        if (sender === fn) sender = null;
+      };
+    },
     subscribe(event: RealtimeEventName, handler: Handler): () => void {
       const set = handlers.get(event) ?? new Set<Handler>();
       handlers.set(event, set);
@@ -71,7 +93,7 @@ function createHub() {
   };
 }
 
-type HubView = Pick<Hub, 'subscribe' | 'onSync' | 'watchConnected' | 'isConnected'>;
+type HubView = Pick<Hub, 'subscribe' | 'onSync' | 'watchConnected' | 'isConnected' | 'setPresence'>;
 const RealtimeContext = createContext<HubView | null>(null);
 
 /** Keeps one socket for the signed-in identity; returns the teardown. */
@@ -108,9 +130,21 @@ function connectRealtime(session: AuthSession, hub: Hub): () => void {
       // 'invalid': the session ended; the listener closed this socket
     };
 
+    const sendPresence = (value: string | null) => {
+      if (!socket.connected) return;
+      socket.emit(REALTIME_CLIENT_EVENTS.pushPresence, { conversationId: value });
+    };
+    const detach = hub.attachSender(sendPresence);
+    const heartbeat = setInterval(() => {
+      const value = hub.getPresence();
+      if (value !== null) sendPresence(value);
+    }, PRESENCE_HEARTBEAT_MS);
+
     socket.on('connect', () => {
       delay = FIRST_DELAY_MS;
       refreshed = false;
+      const value = hub.getPresence();
+      if (value !== null) sendPresence(value);
       hub.setConnected(true);
       hub.sync(); // events may have been missed before this handshake: reload through the API
     });
@@ -139,6 +173,8 @@ function connectRealtime(session: AuthSession, hub: Hub): () => void {
     close = () => {
       closed = true;
       clearTimeout(timer);
+      clearInterval(heartbeat);
+      detach();
       socket.disconnect();
       socket.off();
       hub.setConnected(false);
@@ -236,4 +272,14 @@ export function useRealtimeConnected(): boolean {
     hub?.isConnected ?? alwaysConnected,
     alwaysConnected,
   );
+}
+
+/** S3-19b: reports `conversationId` (null: none) as the open conversation; no-op outside. */
+export function useRealtimePresence(conversationId: string | null): void {
+  const hub = useContext(RealtimeContext);
+  // Set on every change (no null in between: a switch A -> B emits A then B), cleared only on unmount.
+  useEffect(() => {
+    hub?.setPresence(conversationId);
+  }, [hub, conversationId]);
+  useEffect(() => (hub ? () => hub.setPresence(null) : undefined), [hub]);
 }

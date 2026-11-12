@@ -3,14 +3,16 @@
 // endpoint is a scripted fetch. Nothing leaves the process.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider, useAuthSession } from '../lib/auth/auth-provider';
 import type { AuthSession } from '../lib/auth/session';
 import {
   RealtimeProvider,
   useRealtimeConnected,
+  PRESENCE_HEARTBEAT_MS,
   useRealtimeEvent,
+  useRealtimePresence,
   useRealtimeSync,
 } from '../lib/realtime/realtime-provider';
 import { json, mockApi, problem, uid } from './helpers/api-harness';
@@ -28,6 +30,8 @@ const fake = vi.hoisted(() => {
       log.push(`disconnect:${this.n}`);
       return this;
     });
+    connected = false;
+    readonly emit = vi.fn();
     readonly off = vi.fn(() => {
       this.listeners.clear();
       return this;
@@ -43,6 +47,8 @@ const fake = vi.hoisted(() => {
       return this;
     }
     fire(event: string, ...args: unknown[]) {
+      if (event === 'connect') this.connected = true;
+      if (event === 'disconnect' || event === 'connect_error') this.connected = false;
       for (const listener of [...(this.listeners.get(event) ?? [])]) listener(...args);
     }
   }
@@ -375,5 +381,127 @@ describe('useRealtimeConnected (S2-17e)', () => {
   it('is true outside a provider', () => {
     const view = render(<Probe />);
     expect(shown(view)).toBe('true');
+  });
+});
+
+describe('useRealtimePresence (S3-19b)', () => {
+  const A = uid(20);
+  const B = uid(21);
+  const PRESENCE = 'push.presence';
+  let setId: (value: string | null) => void = () => {};
+  let setShown: (value: boolean) => void = () => {};
+  function Inner({ initial }: { initial: string | null }) {
+    const [id, set] = useState<string | null>(initial);
+    setId = set;
+    useRealtimePresence(id);
+    return null;
+  }
+  // The screen can leave (hook unmount) while the provider stays.
+  function Presence({ initial }: { initial: string | null }) {
+    const [shown, set] = useState(true);
+    setShown = set;
+    return shown ? <Inner initial={initial} /> : null;
+  }
+  const emits = (n = 1) => socketAt(n).emit.mock.calls.filter(([event]) => event === PRESENCE);
+
+  it('emits the open conversation once when already connected', () => {
+    scriptRefresh();
+    renderProvider(<Presence initial={null} />);
+    signIn('T1');
+    act(() => socketAt(1).fire('connect'));
+    expect(emits()).toHaveLength(0);
+    act(() => setId(A));
+    expect(emits()).toEqual([[PRESENCE, { conversationId: A }]]);
+  });
+
+  it('emits nothing before connect, then the current value on connect', () => {
+    scriptRefresh();
+    renderProvider(<Presence initial={A} />);
+    signIn('T1');
+    expect(emits()).toHaveLength(0);
+    act(() => socketAt(1).fire('connect'));
+    expect(emits()).toEqual([[PRESENCE, { conversationId: A }]]);
+  });
+
+  it('emits the new id on a change, and null on unmount', () => {
+    scriptRefresh();
+    renderProvider(<Presence initial={A} />);
+    signIn('T1');
+    act(() => socketAt(1).fire('connect'));
+    act(() => setId(B));
+    act(() => setShown(false));
+    expect(emits().map(([, payload]) => payload)).toEqual([
+      { conversationId: A },
+      { conversationId: B },
+      { conversationId: null },
+    ]);
+  });
+
+  it('repeats every 25 s while open and stops once back to null', () => {
+    vi.useFakeTimers();
+    scriptRefresh();
+    renderProvider(<Presence initial={A} />);
+    signIn('T1');
+    act(() => socketAt(1).fire('connect'));
+    expect(PRESENCE_HEARTBEAT_MS).toBe(25_000);
+    vi.advanceTimersByTime(24_999);
+    expect(emits()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(emits()).toHaveLength(2);
+    expect(emits()[1]).toEqual([PRESENCE, { conversationId: A }]);
+    act(() => setId(null));
+    const sent = emits().length; // the null itself
+    vi.advanceTimersByTime(60_000);
+    expect(emits()).toHaveLength(sent);
+  });
+
+  it('does not heartbeat while disconnected', () => {
+    vi.useFakeTimers();
+    scriptRefresh();
+    renderProvider(<Presence initial={A} />);
+    signIn('T1');
+    act(() => socketAt(1).fire('connect'));
+    act(() => socketAt(1).fire('disconnect', 'transport close'));
+    vi.advanceTimersByTime(60_000);
+    expect(emits()).toHaveLength(1);
+  });
+
+  it('stops the old identity interval; the new socket sends only a live value', () => {
+    vi.useFakeTimers();
+    scriptRefresh();
+    renderProvider(<Presence initial={A} />);
+    signIn('T1');
+    act(() => socketAt(1).fire('connect'));
+    act(() => setShown(false));
+    signIn('T2');
+    act(() => socketAt(2).fire('connect'));
+    vi.advanceTimersByTime(60_000);
+    expect(emits(1).map(([, p]) => p)).toEqual([{ conversationId: A }, { conversationId: null }]);
+    expect(emits(2)).toHaveLength(0);
+  });
+
+  it('resends the kept value on the socket of a new identity while the hook is mounted', () => {
+    scriptRefresh();
+    renderProvider(<Presence initial={A} />);
+    signIn('T1');
+    act(() => socketAt(1).fire('connect'));
+    signIn('T2');
+    act(() => socketAt(2).fire('connect'));
+    expect(emits(2)).toEqual([[PRESENCE, { conversationId: A }]]);
+  });
+
+  it('does not emit twice for the same value', () => {
+    scriptRefresh();
+    renderProvider(<Presence initial={A} />);
+    signIn('T1');
+    act(() => socketAt(1).fire('connect'));
+    act(() => setId(A));
+    act(() => setId(null));
+    act(() => setId(null));
+    expect(emits().map(([, p]) => p)).toEqual([{ conversationId: A }, { conversationId: null }]);
+  });
+
+  it('is a no-op outside a provider', () => {
+    expect(() => render(<Presence initial={A} />)).not.toThrow();
   });
 });

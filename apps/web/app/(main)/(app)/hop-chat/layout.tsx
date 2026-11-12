@@ -11,6 +11,7 @@ import { ConversationList } from '@/components/inbox/conversation-list';
 import { InboxAlerts } from '@/components/inbox/inbox-alerts';
 import { can, useMe } from '@/lib/auth/use-me';
 import { useInboxRealtime } from '@/lib/inbox/realtime';
+import { usePushPresence } from '@/lib/push/presence';
 import { cn } from '@/lib/utils';
 
 export default function InboxLayout({ children }: Readonly<{ children: ReactNode }>) {
@@ -21,6 +22,8 @@ export default function InboxLayout({ children }: Readonly<{ children: ReactNode
   const allowed = me.data !== undefined && can(me.data, 'chat.view');
   // S2-17e: live list, open conversation and catch-up after a reconnect.
   useInboxRealtime(allowed ? activeId : null);
+  // S3-19b: the open conversation, while the tab is visible, lowers this user's own pushes.
+  usePushPresence(allowed ? activeId : null);
   if (!me.data) return null;
   if (!allowed) return <ForbiddenPage />;
   return (
