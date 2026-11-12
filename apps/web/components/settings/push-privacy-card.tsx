@@ -34,7 +34,11 @@ export function PushPrivacyCard() {
         <CardTitle as="h2">{t('privacy')}</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {privacy === undefined || !me.data ? (
+        {tenant.isError ? (
+          <Notice tone="danger" live>
+            {t('saveFailed')}
+          </Notice>
+        ) : privacy === undefined || !me.data ? (
           <Skeleton className="h-24" />
         ) : (
           <>

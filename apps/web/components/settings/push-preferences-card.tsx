@@ -44,12 +44,15 @@ export function PushPreferencesCard() {
   const quietEnd = draft.quietEnd ?? settings.quietEnd ?? '';
   const overnight = quietStart !== '' && quietEnd !== '' && quietStart > quietEnd;
 
-  const send = (next: NotificationSettings) => {
+  // Only a quiet-hours save clears the draft; other switches must not wipe times being typed.
+  const send = (next: NotificationSettings, clearDraft = false) => {
     setFailed(false);
     save.mutate(next, {
-      onSuccess: () => setDraft({}),
+      onSuccess: () => {
+        if (clearDraft) setDraft({});
+      },
       onError: () => {
-        setDraft({});
+        if (clearDraft) setDraft({});
         setFailed(true);
       },
     });
@@ -61,8 +64,7 @@ export function PushPreferencesCard() {
       setDraft((d) => ({ ...d, quietEnabled: true }));
       return;
     }
-    setDraft({});
-    send({ ...settings, quietEnabled: false });
+    send({ ...settings, quietEnabled: false }, true);
   };
 
   const saveQuiet = () => {
@@ -76,7 +78,7 @@ export function PushPreferencesCard() {
       return;
     }
     setInvalid(false);
-    send({ ...settings, ...next });
+    send({ ...settings, ...next }, true);
   };
 
   if (!query.data || !me.data) {
@@ -184,9 +186,7 @@ export function PushPreferencesCard() {
               {t('quietInvalid')}
             </p>
           ) : null}
-          <p aria-disabled="true" className="text-sm text-ink-muted opacity-60">
-            {t('quietShift')}
-          </p>
+          <p className="text-sm text-ink-muted opacity-60">{t('quietShift')}</p>
         </section>
 
         {failed ? (
