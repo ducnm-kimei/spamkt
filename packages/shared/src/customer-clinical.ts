@@ -2,7 +2,41 @@
 // Staff record "the customer agreed" stamped with this label. It is a version label, never the text
 // itself: a restricted pattern (safe to store in audit, matches the DB CHECK of 1..40 characters).
 // The tenant sets and changes it (PATCH /api/tenant, owner-only `tenant.settings`); it cannot be cleared.
+// S3-12c (brainstorm §3.6, §3.7): the clinical error codes and the closed lists of the consent and
+// clinical contracts (audit entries, routes); codes and labels only, never clinical content.
 import { z } from 'zod';
+import type { ErrorCode } from './errors.ts';
+
+export const CLINICAL_ERROR_CODES = {
+  /** 409: no effective (latest, granted) clinical_data consent on the customer's merge lineage. */
+  CONSENT_REQUIRED: 'CONSENT_REQUIRED',
+  /** 409 record consent: the tenant has not set its consent text version yet. */
+  CONSENT_TEXT_NOT_CONFIGURED: 'CONSENT_TEXT_NOT_CONFIGURED',
+  /** 409 record consent: already granted on this version, or withdrawing what is not granted. */
+  CONSENT_UNCHANGED: 'CONSENT_UNCHANGED',
+  /** 409 profile edit: the clinical profile changed since the caller read it. */
+  VERSION_CONFLICT: 'VERSION_CONFLICT',
+  /** 409 photo: the customer's merge lineage already holds the maximum number of photos. */
+  PHOTO_LIMIT_REACHED: 'PHOTO_LIMIT_REACHED',
+  /** 409 photo confirm: nothing was uploaded under the upload id (or it expired). */
+  PHOTO_NOT_UPLOADED: 'PHOTO_NOT_UPLOADED',
+  /** 415 photo confirm: the uploaded bytes are not an accepted image (checked by content). */
+  PHOTO_INVALID: 'PHOTO_INVALID',
+} as const satisfies Record<string, ErrorCode>;
+export type ClinicalErrorCode = (typeof CLINICAL_ERROR_CODES)[keyof typeof CLINICAL_ERROR_CODES];
+
+/** consents.status (migration 0046 CHECK); the effective consent is the latest row. */
+export const CONSENT_STATUSES = ['granted', 'withdrawn'] as const;
+/** consents.method (migration 0046 CHECK); staff record `staff_attested` (Q-28 (1a)). */
+export const CONSENT_METHODS = ['staff_attested', 'customer_link', 'paper'] as const;
+/** The encrypted clinical profile fields, by name (audit `fields`, never their values). */
+export const CLINICAL_PROFILE_FIELDS = [
+  'skin_condition',
+  'allergies',
+  'contraindications',
+] as const;
+/** What one audited clinical read shows (customer.clinical_viewed `sections`). */
+export const CLINICAL_SECTIONS = ['profile', 'notes', 'photos', 'photo'] as const;
 
 export const CONSENT_TEXT_VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 export const consentTextVersionSchema = z.string().regex(CONSENT_TEXT_VERSION_PATTERN);

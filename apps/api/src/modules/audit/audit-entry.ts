@@ -12,6 +12,9 @@
 import { isValidRequestId } from '@spamkt/logger';
 import {
   CHANNEL_KINDS,
+  CLINICAL_PROFILE_FIELDS,
+  CONSENT_METHODS,
+  CONSENT_STATUSES,
   CONSENT_TEXT_VERSION_PATTERN,
   CUSTOMER_FIELD_TYPES,
   CUSTOMER_STAGES,
@@ -210,9 +213,29 @@ export const AUDIT_ACTIONS = Object.freeze({
   'channel.connected': define('channel_account', BY_USER, REQUIRED, channelFields),
   'channel.rescanned': define('channel_account', BY_USER, REQUIRED, channelFields),
   'channel.removed': define('channel_account', BY_USER, REQUIRED, channelFields),
-  /** One event per view of skin/health data; `sections` names what was shown, never its content. */
+  /** One event per view of skin/health data; `sections` names what was shown, never its content.
+   * S3-12c: `itemIds` the note/photo ids the read returned (ids only). */
   'customer.clinical_viewed': define('customer', BY_USER, REQUIRED, {
     sections: z.array(code).max(MAX_LIST),
+    itemIds: uuids,
+  }),
+  // S3-12c (Q-28 (1a)+(3a), brainstorm §3.4, §3.7): objectId the kept customer; ids and codes only.
+  // A consent recorded or withdrawn (append-only); textVersion is the tenant's version label.
+  'customer.consent_changed': define('customer', BY_USER, REQUIRED, {
+    consentId: uuid,
+    kind: z.enum(['clinical_data']),
+    status: z.enum(CONSENT_STATUSES),
+    method: z.enum(CONSENT_METHODS),
+    textVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN),
+    branchId: uuid,
+  }),
+  // A clinical item written: never its content, a file name or object key. `fields` (profile
+  // only) names the profile fields changed, never their values.
+  'customer.clinical_changed': define('customer', BY_USER, REQUIRED, {
+    section: z.enum(['profile', 'note', 'photo']),
+    action: z.enum(['created', 'updated', 'deleted']),
+    itemId: uuid,
+    fields: z.array(z.enum(CLINICAL_PROFILE_FIELDS)).min(1).max(3).refine(distinct),
   }),
   'customer.phone_viewed': define('customer', BY_USER, REQUIRED),
   /** A message page shown with phones unmasked (text, sender names, file names): one per page. */
