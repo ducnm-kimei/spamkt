@@ -39,6 +39,10 @@ async function fixture() {
       primaryBranchId: branchId,
       source: 'manual',
     });
+    // S3-12a (migration 0051): clinical rows need a granted clinical_data consent first.
+    await tx.execute(sql`INSERT INTO consents
+      (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by)
+      VALUES (${uuidv7()},${tenantId},${customerId},${branchId},'clinical_data','granted','v1','staff_attested',${userId})`);
   });
   return { tenantId, branchId, userId, customerId };
 }

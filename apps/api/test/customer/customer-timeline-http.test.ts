@@ -929,6 +929,14 @@ describe('GET /customers/:id/timeline clinical source (S3-13d)', () => {
       VALUES (${id}::uuid, ${w.ta}::uuid, ${customerId}::uuid, ${envelope}, ${envelope}, NULL, 1,
         ${author.userId}::uuid)`;
 
+  /** S3-12a (migration 0051): a clinical row needs a granted consent first (by the owner, so no
+   * author name or id reaches a consent item). */
+  const grant = (customerId: string, status: 'granted' | 'withdrawn' = 'granted') =>
+    inTenant(sql`INSERT INTO consents (id, tenant_id, customer_id, branch_id, kind, status,
+        text_version, method, recorded_by) VALUES (${uuidv7()}::uuid, ${w.ta}::uuid,
+        ${customerId}::uuid, ${w.B}::uuid, 'clinical_data', ${status}, 'v1', 'staff_attested',
+        ${w.actors.owner.userId}::uuid)`);
+
   beforeAll(async () => {
     // 64 bytes: the marker, then random bytes (a fake ciphertext, never decrypted).
     envelope = Buffer.concat([Buffer.from(MARK), randomBytes(64 - MARK.length)]);
@@ -936,8 +944,18 @@ describe('GET /customers/:id/timeline clinical source (S3-13d)', () => {
     photoKey = `tenants/${w.ta}/clinical/${w.k.kB}/x.jpg`;
     for (const key of ['noteB', 'photoB', 'profileB', 'profileSale', 'noteMerged'] as const)
       ids[key] = uuidv7();
+    await grant(w.k.kB);
+    await grant(w.k.kSale);
     await inTenant(clinicalNote(ids.noteB, w.k.kB, 'doctor_note'));
-    await inTenant(clinicalNote(ids.noteMerged, w.k.kMerged, 'session_note'));
+    // The database refuses clinical rows for an already merged customer (S3-12a), so the merged
+    // profile's note is written first and that profile (branch B) is then merged into kB.
+    const mergedLater = uuidv7();
+    await inTenant(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
+      VALUES (${mergedLater}::uuid, ${w.ta}::uuid, ${w.B}::uuid, 'manual', 'Gop sau')`);
+    await grant(mergedLater);
+    await inTenant(clinicalNote(ids.noteMerged, mergedLater, 'session_note'));
+    await inTenant(sql`UPDATE customers SET merged_into_id = ${w.k.kB}::uuid, merged_at = now()
+      WHERE id = ${mergedLater}::uuid`);
     await inTenant(clinicalProfile(ids.profileB, w.k.kB));
     await inTenant(clinicalProfile(ids.profileSale, w.k.kSale));
     await inTenant(sql`INSERT INTO customer_clinical_photos (id, tenant_id, customer_id, kind,
@@ -1014,10 +1032,18 @@ describe('GET /customers/:id/timeline clinical source (S3-13d)', () => {
 
   it('no consent needed: a customer without any consent shows the title to the owner', async () => {
     const id = uuidv7();
+    // S3-12a: the row needs an effective consent when written. kC itself keeps no consent row:
+    // the grant is on kMerged2 (merged into kC, so on kC's lineage) and is withdrawn afterwards.
+    await grant(w.k.kMerged2);
     await inTenant(clinicalProfile(id, w.k.kC));
+    await grant(w.k.kMerged2, 'withdrawn');
     const [row] = await inTenant<{ n: number }>(sql`SELECT count(*)::int AS n FROM consents
       WHERE customer_id = ${w.k.kC}::uuid`);
     expect(row!.n).toBe(0);
+    const [latest] = await inTenant<{ status: string }>(sql`SELECT status FROM consents
+      WHERE customer_id IN (${w.k.kC}::uuid, ${w.k.kMerged2}::uuid) AND kind = 'clinical_data'
+      ORDER BY created_at DESC, id DESC LIMIT 1`);
+    expect(latest!.status).toBe('withdrawn');
     const { items } = await page('owner', w.k.kC, '?kinds=clinical');
     expect(items.map((i) => i.id)).toEqual([id]);
   });

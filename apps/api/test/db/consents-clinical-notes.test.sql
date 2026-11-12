@@ -41,7 +41,7 @@ BEGIN
   SELECT string_agg(t.tgname || ':' || p.oid::regprocedure::text, ',' ORDER BY t.tgname COLLATE "C")
    INTO got FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
    WHERE t.tgrelid = tbl AND NOT t.tgisinternal;
-  expected := 'append_only:refuse_update_delete(),no_truncate:refuse_truncate()';
+  expected := CASE tbl WHEN 'public.consents'::regclass THEN 'append_only:refuse_update_delete(),no_truncate:refuse_truncate()' ELSE 'append_only:refuse_update_delete(),consent_guard:clinical_consent_guard(),no_truncate:refuse_truncate()' END;
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '%: triggers are %', tbl, got; END IF;
   SELECT string_agg(attname, ',' ORDER BY attnum) INTO got FROM pg_attribute
    WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped;
