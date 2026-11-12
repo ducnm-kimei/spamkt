@@ -299,6 +299,55 @@
       "rateLimitedUnknown": "Thử lại sau ít phút."
     }
   },
+  "push": {
+    "onboarding": {
+      "title": {
+        "android": "Bật thông báo",
+        "ios_install": "Cài app lên Màn hình chính",
+        "ios_installed": "Bật thông báo trên iPhone",
+        "desktop": "Bật thông báo trên máy tính",
+        "denied": "Thông báo đang bị chặn",
+        "unsupported": "Chưa nhận được thông báo",
+        "insecure": "Chưa nhận được thông báo"
+      },
+      "body": {
+        "android": "Nhận tin khách ngay cả khi không mở app. Trình duyệt sẽ hỏi quyền sau khi bạn bấm nút dưới.",
+        "ios_install": "iPhone chỉ nhận thông báo khi app ở Màn hình chính (iOS 16.4 trở lên).",
+        "ios_installed": "App đã ở Màn hình chính. Bấm để iPhone hỏi quyền thông báo.",
+        "desktop": "Máy ở quầy báo tin khách khi trình duyệt đang chạy, kể cả khi không mở tab app.",
+        "denied": "Bạn đã chặn thông báo cho trang này. Cách mở lại:",
+        "unsupported": "Trình duyệt này không hỗ trợ thông báo đẩy (iOS dưới 16.4, trình duyệt trong app Zalo hoặc Facebook). Hãy mở bằng Chrome, Edge, Samsung Internet hoặc cập nhật iOS. Tin vẫn hiện trong hộp chat khi mở app.",
+        "insecure": "Trình duyệt chỉ nhận thông báo đẩy qua kết nối an toàn. Tin vẫn hiện trong hộp chat khi mở app."
+      },
+      "insecureReason": "Trang chưa chạy HTTPS.",
+      "steps": {
+        "share": "Bấm Chia sẻ ở thanh Safari",
+        "add": "Chọn “Thêm vào MH chính”",
+        "open": "Mở app từ biểu tượng mới"
+      },
+      "batteryWarning": "iPhone có thể báo trễ khi tiết kiệm pin.",
+      "batteryWarningShort": "Có thể trễ khi tiết kiệm pin.",
+      "deniedHow": {
+        "androidLabel": "Android:",
+        "android": "⋮ → Cài đặt trang → Thông báo → Cho phép.",
+        "iphoneLabel": "iPhone:",
+        "iphone": "Cài đặt → Thông báo → (tên app) → Cho phép.",
+        "desktopLabel": "Máy tính:",
+        "desktop": "ổ khóa cạnh địa chỉ → Thông báo → Cho phép."
+      },
+      "enable": "Bật thông báo",
+      "enabling": "Đang bật…",
+      "later": "Để sau",
+      "understood": "Đã hiểu",
+      "close": "Đóng",
+      "recheck": "Kiểm tra lại",
+      "retry": "Thử lại",
+      "failed": "Chưa bật được thông báo.",
+      "notConfigured": "Thông báo chưa sẵn sàng trên hệ thống này.",
+      "enabled": "Đã bật thông báo",
+      "footer": "Đổi lại ở Cài đặt → Thông báo."
+    }
+  },
   "common": {
     "close": "Đóng",
     "dismiss": "Đóng thông báo",
