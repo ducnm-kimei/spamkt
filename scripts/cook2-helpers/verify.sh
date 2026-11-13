@@ -10,6 +10,8 @@
 # gate), gen, lint and the Vitest paths of what it changed (+ isolation and RBAC suites when sensitive source changed).
 #
 #   COOK2_SMOKE=auto|always|never      # make smoke-zalo; auto: when the phase touches a Zalo seam (below)
+#   COOK2_E2E=auto|always|never        # make e2e-zalo (S2-22, Playwright); auto: when the diff touches the inbox or channel UI
+#                                      # (`scripts/smoke-zalo.sh --e2e-paths`); runs after smoke-zalo, log <W>/e2e-<code>.log
 #
 # Stages: make up, make migrate, make gen, make fmt, make lint, tests (under the machine-wide heavy lock), then make smoke-zalo (S2-21d) when
 # the diff from origin/<base> (committed, uncommitted or new files) touches a Zalo seam (the list:
@@ -29,6 +31,8 @@ W=$(cook2_dir "$TASK")
 OUT="$W/verify-$CODE.txt"
 TEST_CMD=${COOK2_TEST_CMD:-}
 SMOKE=${COOK2_SMOKE:-auto}
+E2E=${COOK2_E2E:-auto}
+E2E_PATHS=$(sh scripts/smoke-zalo.sh --e2e-paths) # the path list lives in smoke-zalo.sh
 ZALO_SEAMS=$(sh scripts/smoke-zalo.sh --seams) # the path list lives in smoke-zalo.sh
 
 strip() { perl -pe 's/\e\[[0-9;?]*[a-zA-Z]//g'; }
@@ -113,6 +117,18 @@ fi
 if [ "$SMOKE" = always ]; then
   make smoke-zalo > "$W/smoke-$CODE.log" 2>&1 || red smoke-zalo "$W/smoke-$CODE.log" 1
   echo "smoke-zalo: ok"
+fi
+if [ "$E2E" = auto ]; then
+  base=$(git merge-base "origin/$COOK2_BASE" HEAD 2>/dev/null) || base=""
+  if [ -z "$base" ]; then E2E=always
+  else
+    changed=$(git diff --name-only "$base"; git ls-files --others --exclude-standard)
+    if printf '%s\n' "$changed" | grep -E "$E2E_PATHS" > /dev/null; then E2E=always; fi
+  fi
+fi
+if [ "$E2E" = always ]; then
+  make e2e-zalo > "$W/e2e-$CODE.log" 2>&1 || red e2e-zalo "$W/e2e-$CODE.log" 1
+  echo "e2e-zalo: ok"
 fi
 rm -f "$OUT"
 echo "VERIFY: pass"
