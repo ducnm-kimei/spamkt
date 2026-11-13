@@ -114,6 +114,18 @@ describe('clinical keys', () => {
     expect(url.href).not.toContain(SECRET);
   });
 
+  // S3-18g; US-CUS-09; invariant 7 (no durable browser copy of a skin/health photo), invariant 10
+  // (offline signing with the fake configuration, storage is never contacted).
+  it('signs a read URL that forbids browser caching', async () => {
+    const url = new URL(
+      await storage.createReadUrl(A, `tenants/${A}/clinical/${C}/${OBJ}.jpg`, 'image/jpeg'),
+    );
+    expect(url.searchParams.get('response-cache-control')).toBe('private, no-store, max-age=0');
+    expect(url.searchParams.get('response-content-type')).toBe('image/jpeg');
+    expect(url.searchParams.get('response-content-disposition')).toBe('inline');
+    expect(Number(url.searchParams.get('X-Amz-Expires'))).toBeLessThanOrEqual(300);
+  });
+
   it('constrains one server-chosen key, the exact type, 1..15 MiB and 300 s', async () => {
     const send = () => Promise.resolve({});
     const s = storageFor(dev, 'production');

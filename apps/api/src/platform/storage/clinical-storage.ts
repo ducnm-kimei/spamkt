@@ -247,6 +247,8 @@ export class ClinicalStorage {
           Key: key,
           ResponseContentType: mime,
           ResponseContentDisposition: 'inline',
+          // S3-18g; US-CUS-09; invariant 7: the browser must not keep a skin/health photo in its HTTP cache
+          ResponseCacheControl: 'private, no-store, max-age=0',
         }),
         { expiresIn: CLINICAL_READ_EXPIRY_SECONDS },
       );
