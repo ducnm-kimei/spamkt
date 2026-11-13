@@ -1911,7 +1911,35 @@
         "session_note": "Ghi chú buổi làm"
       },
       "photos": "Ảnh trước / sau",
-      "photoCount": "{count} ảnh"
+      "photoCount": "{count} ảnh",
+      "edit": {
+        "title": "Sửa đánh giá chuyên môn",
+        "open": "Sửa",
+        "hint": "Để trống một ô để xóa nội dung ô đó.",
+        "count": "{count}/{max}",
+        "save": "Lưu",
+        "cancel": "Hủy",
+        "reload": "Tải lại",
+        "error": {
+          "conflict": "Hồ sơ da vừa được người khác sửa.",
+          "noConsent": "Khách chưa đồng ý xử lý dữ liệu sức khỏe. Vui lòng cập nhật tại thẻ Đồng ý.",
+          "forbidden": "Bạn không có quyền ghi cho khách này.",
+          "failed": "Chưa lưu được. Hãy thử lại."
+        }
+      },
+      "note": {
+        "title": "Thêm ghi chú",
+        "kind": "Loại ghi chú",
+        "body": "Nội dung",
+        "branch": "Cơ sở ghi",
+        "appendOnly": "Ghi chú đã lưu không sửa hay xóa được.",
+        "save": "Lưu ghi chú",
+        "close": "Đóng",
+        "saved": "Đã lưu ghi chú.",
+        "more": "Tải thêm",
+        "moreError": "Không tải được ghi chú cũ hơn.",
+        "empty": "Nhập nội dung ghi chú."
+      }
     },
     "tabs": {
       "overview": "Tổng quan",

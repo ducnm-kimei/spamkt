@@ -3,9 +3,11 @@
 // its tab is open, never kept (gcTime 0), never refetched behind the user (each read is an audit
 // row) and removed from the cache when the tab closes. The cache is memory-only (query-provider).
 import { DISPLAY_TIME_ZONE, type CustomerConsents } from '@spamkt/shared';
+import type { ClinicalNoteCreate, ClinicalProfile, ClinicalProfilePatch } from '@spamkt/shared';
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation } from '@tanstack/react-query';
 import { useEffect } from 'react';
-import { unwrap } from '@/lib/api/client';
+import { ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, type Me } from '@/lib/auth/use-me';
 
@@ -70,3 +72,80 @@ export const clinicalDay = (iso: string, withYear = true) =>
     month: '2-digit',
     ...(withYear ? { year: 'numeric' } : {}),
   }).format(new Date(iso));
+
+// S3-18j; US-CUS-09; brainstorm §3.12; invariants 2, 7, 8: the writes. Bodies never reach a toast
+// or an error; mutations are not kept (gcTime 0); a write reads the record again (one audit row).
+export const CLINICAL_FIELDS = ['skinCondition', 'allergies', 'contraindications'] as const;
+export type ClinicalDraft = Record<(typeof CLINICAL_FIELDS)[number], string>;
+
+/** The version read (0 without a profile) plus the fields changed after trimming (emptied =
+ * `null`, cleared); `null` when nothing changed. */
+export function clinicalProfilePatch(
+  profile: Pick<ClinicalProfile, 'version' | keyof ClinicalDraft> | null,
+  draft: ClinicalDraft,
+): ClinicalProfilePatch | null {
+  const body: ClinicalProfilePatch = { version: profile?.version ?? 0 };
+  for (const field of CLINICAL_FIELDS) {
+    const next = draft[field].trim();
+    if (next !== (profile?.[field] ?? '')) body[field] = next === '' ? null : next;
+  }
+  return Object.keys(body).length > 1 ? body : null;
+}
+
+function useClinicalWrite<T>(id: string, write: (body: T) => Promise<unknown>) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: write,
+    gcTime: 0,
+    // Every clinical query goes stale but only the record is read again: older note pages fold
+    // away with their cursor rather than being read (and audited) again.
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: CLINICAL_KEY(id), refetchType: 'none' });
+      await client.refetchQueries({ queryKey: [...CLINICAL_KEY(id), 'record'], type: 'active' });
+    },
+  });
+}
+export function useUpdateClinicalProfile(id: string) {
+  const session = useAuthSession();
+  return useClinicalWrite(id, (body: ClinicalProfilePatch) =>
+    unwrap(
+      session.api().PATCH('/customers/{id}/clinical/profile', { params: { path: { id } }, body }),
+    ),
+  );
+}
+export function useAddClinicalNote(id: string) {
+  const session = useAuthSession();
+  return useClinicalWrite(id, (body: ClinicalNoteCreate) =>
+    unwrap(
+      session.api().POST('/customers/{id}/clinical/notes', { params: { path: { id } }, body }),
+    ),
+  );
+}
+
+/** Older notes from `cursor` (the record's `notesNextCursor`), passed only after "Tải thêm";
+ * `null` asks nothing. Each page is one audited view. */
+export function useOlderClinicalNotes(id: string, cursor: string | null) {
+  const session = useAuthSession();
+  return useInfiniteQuery({
+    queryKey: [...CLINICAL_KEY(id), 'notes', cursor] as const,
+    queryFn: ({ pageParam }) =>
+      unwrap(
+        session.api().GET('/customers/{id}/clinical/notes', {
+          params: { path: { id }, query: { cursor: pageParam } },
+        }),
+      ),
+    initialPageParam: cursor ?? '',
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+    enabled: cursor !== null,
+    ...CLINICAL_QUERY_OPTIONS,
+  });
+}
+
+export type ClinicalWriteProblem = 'conflict' | 'noConsent' | 'forbidden' | 'failed';
+/** The sentence of a failed write, never the text sent. */
+export function clinicalWriteProblem(error: unknown): ClinicalWriteProblem {
+  if (!(error instanceof ApiError)) return 'failed';
+  if (error.code === 'VERSION_CONFLICT') return 'conflict';
+  if (error.code === 'CONSENT_REQUIRED') return 'noConsent';
+  return error.status === 403 || error.status === 404 ? 'forbidden' : 'failed';
+}

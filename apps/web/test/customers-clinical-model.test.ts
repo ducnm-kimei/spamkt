@@ -1,7 +1,12 @@
 // S3-18i; US-CUS-09; brainstorm §3.11; invariants 2, 7, 8: the pure gate of the skin/health tab and
 // the no-cache options. Permission first: without customer.clinical.view nothing else matters.
 import { describe, expect, it } from 'vitest';
-import { CLINICAL_KEY, CLINICAL_QUERY_OPTIONS, clinicalGate } from '../lib/customers/clinical';
+import {
+  CLINICAL_KEY,
+  CLINICAL_QUERY_OPTIONS,
+  clinicalGate,
+  clinicalProfilePatch,
+} from '../lib/customers/clinical';
 
 const SCOPE = { all: true, branchIds: [], assigned: false, own: false };
 const EMPTY = { all: false, branchIds: [], assigned: false, own: false };
@@ -57,5 +62,65 @@ describe('clinical cache rules', () => {
       refetchOnReconnect: false,
       retry: false,
     });
+  });
+});
+
+// S3-18j; US-CUS-09; brainstorm §3.12; invariant 7: the body of PATCH …/clinical/profile carries
+// the version read (0 without a profile) and only the fields that changed; an emptied one clears.
+describe('clinicalProfilePatch', () => {
+  type Field = 'skinCondition' | 'allergies' | 'contraindications';
+  const saved = {
+    version: 4,
+    skinCondition: 'Da dầu',
+    allergies: null,
+    contraindications: 'Tránh retinol',
+  };
+  const draft = (over: Partial<Record<Field, string>>) => ({
+    skinCondition: 'Da dầu',
+    allergies: '',
+    contraindications: 'Tránh retinol',
+    ...over,
+  });
+  const cases = [
+    {
+      name: 'no profile yet: version 0, only what was typed',
+      profile: null,
+      next: draft({ contraindications: '' }),
+      body: { version: 0, skinCondition: 'Da dầu' },
+    },
+    {
+      name: 'no profile and nothing typed: nothing to send',
+      profile: null,
+      next: draft({ skinCondition: ' ', contraindications: '' }),
+      body: null,
+    },
+    {
+      name: 'one field changed: only that one',
+      profile: saved,
+      next: draft({ allergies: 'Hải sản' }),
+      body: { version: 4, allergies: 'Hải sản' },
+    },
+    {
+      name: 'a field emptied: null clears it',
+      profile: saved,
+      next: draft({ contraindications: '  ' }),
+      body: { version: 4, contraindications: null },
+    },
+    {
+      name: 'the same text after trimming: nothing to send',
+      profile: saved,
+      next: draft({ skinCondition: ' Da dầu \n' }),
+      body: null,
+    },
+    {
+      name: 'two fields changed',
+      profile: saved,
+      next: draft({ skinCondition: 'Da khô', allergies: 'Phấn hoa' }),
+      body: { version: 4, skinCondition: 'Da khô', allergies: 'Phấn hoa' },
+    },
+  ];
+
+  it.each(cases)('$name', ({ profile, next, body }) => {
+    expect(clinicalProfilePatch(profile, next)).toEqual(body);
   });
 });
