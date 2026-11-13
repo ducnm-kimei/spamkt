@@ -189,6 +189,30 @@ test-s2-report-run: test-db
 	$(TOOLS) env LATENCY_OUT=$(S2_OUT)/latency.json $(S2_VITEST) apps/api/test/soak/realtime-latency.serial.test.ts
 	$(TOOLS_NODEPS) node apps/api/test/soak/s2-report.mjs $(S2_OUT)
 
+# S3-20f measurements for the PR (not part of make test): the chat and customer permission matrices,
+# the realtime and push recipient matrices, the push p95, the push storm and the auto-assign race
+# over HTTP, each writing its ledger under S3_OUT (route/event/kind names, counts, codes, timings
+# only), then s3-report.mjs prints them as markdown tables (no ids).
+.PHONY: test-s3-report test-s3-report-run
+S3_OUT := .test-tmp/s3-20
+test-s3-report: ## S3-20 matrices, push storm, auto-assign race and push p95 with their ledgers, then a markdown summary (heavy lock)
+	@$(HEAVY) $(MAKE) --no-print-directory test-s3-report-run
+test-s3-report-run: test-db
+	mkdir -p $(S3_OUT)
+	rm -f $(S3_OUT)/chat-matrix.json $(S3_OUT)/customer-matrix.json $(S3_OUT)/realtime-matrix.json \
+	  $(S3_OUT)/push-matrix.json $(S3_OUT)/push-p95.json $(S3_OUT)/push-storm.json \
+	  $(S3_OUT)/auto-assign-race.json
+	$(TOOLS) env CHAT_MATRIX_OUT=$(S3_OUT)/chat-matrix.json CUSTOMER_MATRIX_OUT=$(S3_OUT)/customer-matrix.json \
+	  REALTIME_MATRIX_OUT=$(S3_OUT)/realtime-matrix.json PUSH_MATRIX_OUT=$(S3_OUT)/push-matrix.json \
+	  npx vitest run --config vitest.config.ts --project @spamkt/api \
+	  apps/api/test/rbac/chat-permission-matrix.test.ts apps/api/test/rbac/customer-permission-matrix.test.ts \
+	  apps/api/test/realtime/realtime-recipient-matrix.test.ts apps/api/test/push/push-recipient-matrix.test.ts
+	$(TOOLS) env PUSH_P95_OUT=$(S3_OUT)/push-p95.json PUSH_STORM_OUT=$(S3_OUT)/push-storm.json \
+	  AUTO_ASSIGN_RACE_OUT=$(S3_OUT)/auto-assign-race.json \
+	  $(S2_VITEST) apps/api/test/push/push-pipeline.serial.test.ts apps/api/test/push/push-storm.serial.test.ts \
+	  apps/api/test/chat/auto-assign-http.serial.test.ts
+	$(TOOLS_NODEPS) node apps/api/test/soak/s3-report.mjs $(S3_OUT)
+
 # A REAL Redis restart in the middle of the core soak (S2-19 brainstorm D6), run from the host: the
 # tools container cannot restart a Compose service. Only the `redis` service of THIS Compose project
 # is restarted; the owner's stack (project `spamkt`, the default when COMPOSE_PROJECT_NAME is unset)
