@@ -11,15 +11,20 @@ import {
   CUSTOMER_COLUMNS,
   type ClinicalOutcome,
   clinicalAccess,
+  clinicalRecordAccess,
   clinicalWritable,
   consentReadable,
   type CustomerPermission,
+  customerCreatable,
   customerEditable,
   customerReach,
   customerSeenBy,
   customerVisible,
   holdsCustomerPermission,
+  mergeAllowed,
+  mergeOutcome,
   phoneFullVisible,
+  recordBranchCovered,
 } from './customer-access.js';
 import { CUSTOM_GRANTS, parsePermissionsDoc, SYSTEM_COLUMNS } from './permission-world.js';
 
@@ -425,5 +430,213 @@ describe('customer scope model (permissions.md §1, §2, §4.2, §5, §7.1 item 
   it('a custom assignment without its grants is a fixture error, never "no access"', () => {
     const broken: ChatActor = { key: 'broken', assignments: [{ loc: 'q1', role: 'custom' }] };
     expect(() => holdsCustomerPermission(matrix, broken, 'customer.view')).toThrow(/customGrants/);
+  });
+});
+
+// S3-20d: the write-side additions (permissions.md §1, §2, §4.2, §5, §7.1 item 2h; US-CUS-03, 06, 08,
+// 10). Hand-written from the documents; the assumptions are the model's (see customer-access.ts).
+describe('customer write model (S3-20d)', () => {
+  // [actor, branches of record covered by customer.edit, by customer.clinical.note]
+  it.each([
+    ['owner', ['q1', 'q3'], ['q1', 'q3']],
+    // Manager Q.1: `branch` at Q.1 only.
+    ['manager', ['q1'], ['q1']],
+    // Doctor: no customer.edit; clinical.note `all`.
+    ['doctor', [], ['q1', 'q3']],
+    // Sale Q.3: customer.edit `assigned` held through its Q.3 assignment (assumption: an
+    // `assigned` grant covers the branch of the assignment that holds it); no clinical.note.
+    ['sale', ['q3'], []],
+    // Technician Q.1: no customer.edit; clinical.note `assigned` through its Q.1 assignment.
+    ['technician', [], ['q1']],
+    // Manager Q.1 + Sale Q.3: the union (§4.2).
+    ['multi', ['q1', 'q3'], ['q1']],
+    ['custom', [], []],
+    ['saleQ1', ['q1'], []],
+    ['saleNoQueue', [], []],
+    ['viewOnly', [], []],
+  ] as const)('%s: edit covers %j, clinical.note covers %j', (k, edit, note) => {
+    const locs = ['q1', 'q3'] as const;
+    expect(locs.filter((l) => recordBranchCovered(matrix, actor(k), l, 'customer.edit'))).toEqual([
+      ...edit,
+    ]);
+    expect(
+      locs.filter((l) => recordBranchCovered(matrix, actor(k), l, 'customer.clinical.note')),
+    ).toEqual([...note]);
+    // Creating a customer: customer.edit covering the branch in the body; a branch of tenant B
+    // never (§5: RLS, 404).
+    expect(locs.filter((l) => customerCreatable(matrix, 'a', actor(k), 'a', l))).toEqual([...edit]);
+    for (const l of locs) expect(customerCreatable(matrix, 'a', actor(k), 'b', l)).toBe(false);
+  });
+
+  it('a chain-wide `branch` grant covers every branch of record; `own` covers none', () => {
+    const chainBranch: ChatActor = {
+      key: 'chainBranch',
+      assignments: [{ loc: 'chain', role: 'custom' }],
+      customGrants: { 'customer.edit': 'branch' },
+    };
+    expect(recordBranchCovered(matrix, chainBranch, 'q3', 'customer.edit')).toBe(true);
+    const ownOnly: ChatActor = {
+      key: 'ownOnly',
+      assignments: [{ loc: 'chain', role: 'custom' }],
+      customGrants: { 'customer.edit': 'own' },
+    };
+    expect(recordBranchCovered(matrix, ownOnly, 'q1', 'customer.edit')).toBe(false);
+  });
+
+  it('merge: customer.edit reaches both sides (US-CUS-06, §7.1 item 2h)', () => {
+    const pairs = (k: string) =>
+      BUILT.filter((c) => mergeAllowed(matrix, 'a', actor(k), seen(c, k), seen(c, k)))
+        .map((c) => c.key)
+        .sort();
+    const seen = (c: BuiltCustomer, k: string) => customerSeenBy(c, k);
+    // Two profiles alike (same primary branch, same assignees): merge = edit on that profile.
+    for (const a of ACTORS) expect(pairs(a.key)).toEqual(editable(a.key));
+    // One side out of reach: 404, in both directions.
+    const owner = actor('owner');
+    for (const [k, m] of [
+      ['c-q1-none', 'c-merged'],
+      ['c-merged', 'c-q1-none'],
+      ['c-q1-none', 'c-b-q1'],
+      ['c-b-q1', 'c-q1-none'],
+    ] as const)
+      expect(mergeAllowed(matrix, 'a', owner, seen(cust(k), 'owner'), seen(cust(m), 'owner'))).toBe(
+        false,
+      );
+    const saleQ1 = actor('saleQ1');
+    expect(
+      mergeAllowed(
+        matrix,
+        'a',
+        saleQ1,
+        seen(cust('c-q1-mine-saleQ1'), 'saleQ1'),
+        seen(cust('c-q1-other'), 'saleQ1'),
+      ),
+    ).toBe(false);
+  });
+
+  it('merge across two branches needs customer.edit over every branch of the pair (§7.1 item 2h)', () => {
+    const seen = (c: BuiltCustomer, k: string) => customerSeenBy(c, k);
+    // Owner (`all`): allowed.
+    expect(
+      mergeAllowed(
+        matrix,
+        'a',
+        actor('owner'),
+        seen(cust('c-q1-none'), 'owner'),
+        seen(cust('c-q3-none'), 'owner'),
+      ),
+    ).toBe(true);
+    // Manager Q.1: the Q.3 side is out of reach anyway.
+    expect(
+      mergeAllowed(
+        matrix,
+        'a',
+        actor('manager'),
+        seen(cust('c-q1-none'), 'manager'),
+        seen(cust('c-q3-none'), 'manager'),
+      ),
+    ).toBe(false);
+    // Sale Q.3 reaches both of its own customers (Q.1 and Q.3) with `assigned`, which covers no
+    // set of branches (assumption: "phủ mọi cơ sở" is the `branch`/`all` reach of §1): refused.
+    expect(
+      mergeAllowed(
+        matrix,
+        'a',
+        actor('sale'),
+        seen(cust('c-q1-mine-sale'), 'sale'),
+        seen(cust('c-q3-mine-sale'), 'sale'),
+      ),
+    ).toBe(false);
+    // A chain-wide `branch` edit grant covers both branches.
+    const chainBranch: ChatActor = {
+      key: 'chainBranch',
+      assignments: [{ loc: 'chain', role: 'custom' }],
+      customGrants: { 'customer.view': 'branch', 'customer.edit': 'branch' },
+    };
+    expect(
+      mergeAllowed(
+        matrix,
+        'a',
+        chainBranch,
+        seen(cust('c-q1-none'), 'chainBranch'),
+        seen(cust('c-q3-none'), 'chainBranch'),
+      ),
+    ).toBe(true);
+  });
+
+  it('a skin/health note and a consent record: scope, then the branch of record, then the consent', () => {
+    const at = (k: string, c: string, loc: 'q1' | 'q3', consentNeeded: boolean) =>
+      clinicalRecordAccess(matrix, 'a', actor(k), customerSeenBy(cust(c), k), loc, consentNeeded);
+    // Without customer.clinical.note: 403 everywhere, even on another tenant's customer.
+    expect(at('sale', 'c-b-q1', 'q1', true)).toBe('denied');
+    expect(at('sale', 'c-q1-mine-sale', 'q1', false)).toBe('denied');
+    // Out of scope, merged, tenant B: 404 before the branch and the consent.
+    expect(at('technician', 'c-q1-consent', 'q1', true)).toBe('not_found');
+    expect(at('owner', 'c-merged', 'q1', true)).toBe('not_found');
+    expect(at('owner', 'c-b-q1', 'q1', true)).toBe('not_found');
+    // In scope, a branch of record the note scope does not cover: 404 (2h).
+    expect(at('manager', 'c-q1-consent', 'q3', true)).toBe('not_found');
+    expect(at('technician', 'c-q1-tech-consent', 'q3', true)).toBe('not_found');
+    // In scope, covered: the note needs a consent (409), the consent record does not.
+    expect(at('owner', 'c-q1-none', 'q1', true)).toBe('consent_required');
+    expect(at('owner', 'c-q1-none', 'q1', false)).toBe('ok');
+    expect(at('doctor', 'c-q3-none', 'q3', false)).toBe('ok');
+    expect(at('technician', 'c-q1-tech-consent', 'q1', true)).toBe('ok');
+    // The primary branch as the branch of record: the outcome is clinicalAccess(…, 'note') for
+    // every fixture actor and customer (no template reaches a customer and misses its branch).
+    for (const a of ACTORS)
+      for (const c of BUILT) {
+        const s = customerSeenBy(c, a.key);
+        expect(clinicalRecordAccess(matrix, 'a', a, s, c.primary, true)).toBe(
+          clinicalAccess(matrix, 'a', a, s, 'note'),
+        );
+      }
+  });
+
+  it('merge with a side already merged: 409 for whoever edits its kept profile, else 404 (erd.md §9)', () => {
+    const seen = (c: BuiltCustomer, k: string) => customerSeenBy(c, k);
+    // c-merged is merged into c-q1-other (customer-world.ts).
+    const mergedSide = (k: string) => ({
+      seen: seen(cust('c-merged'), k),
+      keptProfile: seen(cust('c-q1-other'), k),
+    });
+    const outcome = (k: string) =>
+      mergeOutcome(matrix, 'a', actor(k), mergedSide(k), mergedSide(k));
+    // customer.edit reaches c-q1-other (Q.1): owner (all), manager and multi (branch Q.1).
+    for (const k of ['owner', 'manager', 'multi']) expect(outcome(k), k).toBe('already_merged');
+    // Everyone else holding customer.edit: the kept profile is out of reach, 404.
+    for (const k of ['sale', 'saleQ1']) expect(outcome(k), k).toBe('not_found');
+    // One side merged, the other live and in reach: 409 too; the live side out of reach: 404 first.
+    const live = (c: string, k: string) => ({ seen: seen(cust(c), k) });
+    expect(
+      mergeOutcome(matrix, 'a', actor('owner'), live('c-q1-none', 'owner'), mergedSide('owner')),
+    ).toBe('already_merged');
+    expect(
+      mergeOutcome(
+        matrix,
+        'a',
+        actor('manager'),
+        mergedSide('manager'),
+        live('c-q3-none', 'manager'),
+      ),
+    ).toBe('not_found');
+    // A merged side without a known kept profile is never reached.
+    expect(
+      mergeOutcome(
+        matrix,
+        'a',
+        actor('owner'),
+        { seen: seen(cust('c-merged'), 'owner') },
+        live('c-q1-none', 'owner'),
+      ),
+    ).toBe('not_found');
+    // No side merged: the outcome is mergeAllowed.
+    for (const a of ACTORS)
+      for (const c of BUILT.filter((x) => !x.merged)) {
+        const one = { seen: seen(c, a.key) };
+        expect(mergeOutcome(matrix, 'a', a, one, one)).toBe(
+          mergeAllowed(matrix, 'a', a, one.seen, one.seen) ? 'ok' : 'not_found',
+        );
+      }
   });
 });

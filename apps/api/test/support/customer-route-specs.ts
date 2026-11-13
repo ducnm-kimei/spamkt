@@ -3,8 +3,8 @@
 // what the route does (`check`) and the documents give the permission of each check
 // (permissions.md §2, §7.1 item 2h; US-CUS-02/04/07/09); the expected outcome of a call comes from
 // the independent model support/customer-access.ts, never from production code. Read routes only
-// here (GET, plus the two POSTs that change no business data); the write routes are covered by
-// S3-20d.
+// in this table (GET, plus the two POSTs that change no business data); the write routes (S3-20d)
+// are in the matrix file, and isCustomerRoute / missingCustomerRoutes below cover both.
 
 export type CustomerTarget = 'list' | 'customer' | 'none';
 export type CustomerCheck =
@@ -114,5 +114,45 @@ export const staleCustomerSpecs = (
   specs: Readonly<Record<string, unknown>>,
 ): string[] => {
   const mounted = new Set(rows.filter(isCustomerReadRoute).map((r) => r.route));
+  return Object.keys(specs).filter((k) => !mounted.has(k));
+};
+
+// S3-20d: coverage of EVERY customer route (reads above, writes in the matrix file). A customer
+// route is a mounted route whose permission is customer.* or whose path is under /customer*.
+
+/** Routes under /customer* that are no customer data access: the tag catalogue and custom field
+ * definitions are written with tenant.settings (§7.1 item 2h, S3-10c), whole-spa settings with no
+ * customer scope; their four cases are in test/customer/customer-definitions-http.test.ts. The
+ * matrix checks they still declare tenant.settings, so a customer.* route never hides here. */
+export const CUSTOMER_SETTINGS_ROUTES: ReadonlySet<string> = new Set([
+  'POST /customer-tags',
+  'PATCH /customer-tags/:id',
+  'POST /customer-fields',
+  'PATCH /customer-fields/:id',
+]);
+
+/** A mounted customer route (read or write): permission customer.* or a path under /customer*,
+ * the settings routes aside. */
+export const isCustomerRoute = (r: RouteLike): boolean =>
+  (r.permission?.startsWith('customer.') === true ||
+    (r.route.split(' ')[1] ?? '').startsWith('/customer')) &&
+  !CUSTOMER_SETTINGS_ROUTES.has(r.route);
+
+/** Mounted customer routes without an entry in `specs` (a new route turns the matrix red). */
+export const missingCustomerRoutes = (
+  rows: readonly RouteLike[],
+  specs: Readonly<Record<string, unknown>>,
+): string[] =>
+  rows
+    .filter(isCustomerRoute)
+    .filter((r) => !(r.route in specs))
+    .map((r) => r.route);
+
+/** Entries of `specs` that name no mounted customer route. */
+export const staleCustomerRoutes = (
+  rows: readonly RouteLike[],
+  specs: Readonly<Record<string, unknown>>,
+): string[] => {
+  const mounted = new Set(rows.filter(isCustomerRoute).map((r) => r.route));
   return Object.keys(specs).filter((k) => !mounted.has(k));
 };
