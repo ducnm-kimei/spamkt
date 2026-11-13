@@ -54,12 +54,14 @@ export function EditProfileDialog({
   onOpenChange: (open: boolean) => void;
 }>) {
   const t = useTranslations('customers.edit');
+  const [resetKey, setResetKey] = useState(0);
   return (
     <Dialog open={open} onOpenChange={onOpenChange} title={t('title')}>
       {open ? (
-        // A new version remounts the form, so a reload shows the values the other person saved.
+        // Only the reload button remounts the form; a background refetch keeps what is typed.
         <EditForm
-          key={profile.version}
+          key={resetKey}
+          onReloaded={() => setResetKey((key) => key + 1)}
           profile={profile}
           fields={fields}
           onClose={() => onOpenChange(false)}
@@ -73,7 +75,13 @@ function EditForm({
   profile,
   fields,
   onClose,
-}: Readonly<{ profile: Profile; fields: readonly CustomerFieldDef[]; onClose: () => void }>) {
+  onReloaded,
+}: Readonly<{
+  profile: Profile;
+  fields: readonly CustomerFieldDef[];
+  onClose: () => void;
+  onReloaded: () => void;
+}>) {
   const t = useTranslations('customers');
   const client = useQueryClient();
   const update = useUpdateCustomer(profile.id, profile.id);
@@ -101,7 +109,8 @@ function EditForm({
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (update.isPending) return;
-    if (fullName.trim() === '') return setProblem('name');
+    // Only erasing an existing name is refused; a customer without one may stay unnamed.
+    if (fullName.trim() === '' && profile.fullName !== null) return setProblem('name');
     const customFields: ProfileDraft['customFields'] = {};
     for (const def of fields) {
       const typed = customFieldValue(def, raw[def.key] ?? '');
@@ -129,6 +138,7 @@ function EditForm({
     try {
       await client.refetchQueries({ queryKey: CUSTOMER_KEYS.summary(profile.id) });
       setProblem(null);
+      onReloaded();
     } finally {
       setReloading(false);
     }
@@ -233,7 +243,7 @@ function EditForm({
       {notice !== null ? (
         <Notice tone="danger" live>
           <p>{t(`edit.error.${notice}`)}</p>
-          {notice === 'conflict' ? (
+          {notice === 'conflict' || notice === 'merged' ? (
             <Button
               variant="outline"
               className="mt-2"

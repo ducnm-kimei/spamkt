@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // S3-18d; US-CUS-02, US-CUS-03; brainstorm §3.6; invariants 2, 3, 7: the editable overview. The
 // body carries the version and the changed keys only; error sentences never repeat a value.
+import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
@@ -162,12 +163,65 @@ describe('edit profile', () => {
     expect(screen.getByRole('dialog', { name: 'Sửa thông tin khách hàng' })).toBeTruthy();
   });
 
+  it('a customer without a name can change the stage alone', async () => {
+    const calls = setup({ summary: () => json(profile({ fullName: null })) });
+    renderScreen(<CustomerProfile id={ID} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Chỉnh sửa' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Sửa thông tin khách hàng' });
+    await userEvent.selectOptions(within(dialog).getByLabelText('Giai đoạn'), 'booked');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true));
+    expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ version: 3, stage: 'booked' });
+  });
+
+  it('erasing an existing name is refused without a call', async () => {
+    const calls = setup();
+    const dialog = await open();
+    await userEvent.clear(within(dialog).getByLabelText('Họ tên'));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+    expect(await screen.findByText('Hãy nhập họ tên khách hàng.')).toBeTruthy();
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+  });
+
+  it('a background refetch keeps what is typed; "Tải lại" takes the server values', async () => {
+    let current = profile();
+    const calls = setup({
+      summary: () => json(current),
+      patch: () => problem(409, 'VERSION_CONFLICT'),
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderScreen(<CustomerProfile id={ID} />, client);
+    await userEvent.click(await screen.findByRole('button', { name: 'Chỉnh sửa' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Sửa thông tin khách hàng' });
+    await userEvent.type(within(dialog).getByLabelText('Địa chỉ'), ' tầng 2');
+    current = profile({ version: 4, address: 'Địa chỉ mới' });
+    await act(() => client.invalidateQueries({ queryKey: ['inbox', 'customer', ID] }));
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.method === 'GET' && c.path === `/customers/${ID}`).length,
+      ).toBeGreaterThan(1),
+    );
+    expect((within(dialog).getByLabelText('Địa chỉ') as HTMLInputElement).value).toBe(
+      '12 Lê Lợi tầng 2',
+    );
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+    await screen.findByText('Hồ sơ vừa được người khác sửa.');
+    expect(calls.find((c) => c.method === 'PATCH')?.body).toMatchObject({ version: 4 });
+    await userEvent.click(screen.getByRole('button', { name: 'Tải lại' }));
+    await waitFor(() =>
+      expect((within(dialog).getByLabelText('Địa chỉ') as HTMLInputElement).value).toBe(
+        'Địa chỉ mới',
+      ),
+    );
+  });
+
   it('409 CUSTOMER_MERGED asks for a reload', async () => {
     setup({ patch: () => problem(409, 'CUSTOMER_MERGED') });
     const dialog = await open();
     await userEvent.type(within(dialog).getByLabelText('Địa chỉ'), ' B');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
     expect(await screen.findByText('Hồ sơ đã được gộp. Tải lại.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Tải lại' })).toBeTruthy();
   });
 
   it('400 CUSTOM_FIELD_INVALID shows a generic sentence and never the value', async () => {
