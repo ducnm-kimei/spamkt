@@ -44,6 +44,12 @@ const ACTORS: readonly ChatActor[] = [
     assignments: [{ loc: 'q1', role: 'custom' }],
     customGrants: { 'chat.view': 'assigned', 'chat.send': 'assigned' },
   },
+  // S3-20a: custom role with only chat.view `branch` at Q.1.
+  {
+    key: 'viewOnly',
+    assignments: [{ loc: 'q1', role: 'custom' }],
+    customGrants: { 'chat.view': 'branch' },
+  },
 ];
 const actor = (key: string) => ACTORS.find((a) => a.key === key)!;
 
@@ -142,6 +148,28 @@ describe('chat scope model (permissions.md §2, §4.2, §7.1; erd.md decision 11
     expect(holdsPermission(matrix, actor('saleNoQueue'), 'chat.queue')).toBe(false);
     expect(readable('saleNoQueue')).toEqual(['q1-mine-saleNoQueue']);
     expect(sendable('saleNoQueue')).toEqual(['q1-mine-saleNoQueue']);
+  });
+
+  it('a custom role with only chat.view `branch` reads all of Q.1 (queue, groups, others) and sends nothing (§7.1 item 2c, §3 rule 7)', () => {
+    const v = actor('viewOnly');
+    expect(holdsPermission(matrix, v, 'chat.view')).toBe(true);
+    expect(holdsPermission(matrix, v, 'chat.send')).toBe(false);
+    expect(holdsPermission(matrix, v, 'chat.queue')).toBe(false);
+    expect(reachesBranch(matrix, v, 'chat.view', 'q1')).toBe(true);
+    expect(reachesBranch(matrix, v, 'chat.view', 'q3')).toBe(false);
+    expect(readable('viewOnly')).toEqual(sorted(Q1_KEYS));
+    for (const k of ['q1-other', 'q1-queue', 'q1-tech', 'q1-group', 'q1-mine-sale']) {
+      expect(readable('viewOnly')).toContain(k);
+    }
+    for (const k of ['q3-queue', 'q3-mine-sale', 'b-q1']) {
+      expect(readable('viewOnly')).not.toContain(k);
+    }
+    expect(sendable('viewOnly')).toEqual([]);
+    expect(repliable('viewOnly')).toEqual([]);
+    expect(BUILT.filter((c) => chatAssignable(matrix, 'a', v, asSeenBy(c, 'viewOnly')))).toEqual(
+      [],
+    );
+    expect((['q1', 'q3'] as const).filter((l) => statusVisible(matrix, v, l))).toEqual(['q1']);
   });
 
   it('a conversation of another tenant is never reached, whatever the scope', () => {
