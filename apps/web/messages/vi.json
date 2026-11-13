@@ -675,6 +675,62 @@
         "generic": "Đã có lỗi xảy ra. Thử lại sau ít phút."
       }
     },
+    "customerTags": {
+      "title": "Nhãn khách hàng",
+      "count": "{count}/{max} nhãn",
+      "empty": "Chưa có nhãn khách hàng.",
+      "archived": "Đã lưu trữ",
+      "loading": "Đang tải nhãn",
+      "loadError": "Không tải được nhãn.",
+      "retry": "Thử lại",
+      "add": "Thêm nhãn",
+      "adding": "Đang thêm…",
+      "added": "Đã thêm nhãn.",
+      "saved": "Đã lưu nhãn.",
+      "saving": "Đang lưu…",
+      "save": "Lưu",
+      "cancel": "Hủy",
+      "nameField": "Tên nhãn mới",
+      "editNameField": "Tên nhãn",
+      "colorField": "Màu nhãn",
+      "edit": "Sửa",
+      "editLabel": "Sửa {name}",
+      "archive": "Lưu trữ",
+      "archiveLabel": "Lưu trữ {name}",
+      "restore": "Khôi phục",
+      "restoreLabel": "Khôi phục {name}",
+      "colors": {
+        "rose": "Hồng",
+        "amber": "Hổ phách",
+        "emerald": "Lục bảo",
+        "sky": "Xanh da trời",
+        "violet": "Tím",
+        "slate": "Xám",
+        "orange": "Cam",
+        "teal": "Xanh ngọc"
+      },
+      "errors": {
+        "TAG_NAME_TAKEN": "Tên nhãn đã có.",
+        "TAG_LIMIT_REACHED": "Đã đủ {max} nhãn.",
+        "invalid": "Tên nhãn phải có từ 1 đến 40 ký tự.",
+        "generic": "Đã có lỗi xảy ra. Thử lại sau ít phút."
+      }
+    },
+    "consentVersion": {
+      "title": "Văn bản đồng ý dữ liệu da & sức khỏe",
+      "current": "Phiên bản hiện tại:",
+      "unset": "Chưa cài",
+      "field": "Phiên bản văn bản",
+      "hint": "Ví dụ: v1, 2026-11. Đổi phiên bản khi spa đổi nội dung văn bản; các đồng ý cũ giữ phiên bản đã ghi.",
+      "invalid": "Phiên bản chưa đúng mẫu: chữ, số, dấu chấm, gạch dưới hoặc gạch ngang, tối đa 40 ký tự, không có khoảng trắng.",
+      "error": "Chưa lưu được phiên bản. Thử lại sau ít phút.",
+      "loading": "Đang tải phiên bản hiện tại",
+      "loadError": "Chưa đọc được phiên bản hiện tại. Tải lại trang rồi thử lại.",
+      "save": "Lưu",
+      "saveLabel": "Lưu phiên bản văn bản",
+      "saving": "Đang lưu…",
+      "saved": "Đã lưu phiên bản văn bản."
+    },
     "brand": {
       "title": "Thông tin thương hiệu",
       "timeZone": "Múi giờ",

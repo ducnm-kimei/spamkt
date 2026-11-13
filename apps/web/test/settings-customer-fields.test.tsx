@@ -47,7 +47,9 @@ function routes(
 ) {
   return (c: Call) => {
     if (c.path === '/me') return json(me);
-    if (c.path === '/tenant') return json({ name: 'Spa Hoa Mai' });
+    if (c.path === '/tenant')
+      return json({ name: 'Spa Hoa Mai', settings: { consentTextVersion: null } });
+    if (c.path === '/customer-tags' && c.method === 'GET') return json({ items: [] });
     if (c.path === '/customer-fields' && c.method === 'GET') return json({ items });
     return extra?.(c);
   };
