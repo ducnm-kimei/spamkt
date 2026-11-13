@@ -48,7 +48,8 @@ export function ConsentTab({
   const query = useCustomerConsents(customerId, true);
   const record = useRecordConsent(customerId);
   const branchField = useId();
-  const [asking, setAsking] = useState(false);
+  // The action is frozen when the dialog opens: a refetch under it must not flip grant to withdraw.
+  const [asking, setAsking] = useState<ConsentEntry['status'] | null>(null);
   const [branchId, setBranchId] = useState('');
   const [problem, setProblem] = useState<Problem | null>(null);
   const branches = me.data ? editBranchOptions(me.data, 'customer.clinical.note') : [];
@@ -67,17 +68,17 @@ export function ConsentTab({
   const status = data?.effective?.status ?? null;
   const granted = status === 'granted';
   const submit = () => {
-    if (record.isPending || branchId === '') return;
+    if (record.isPending || branchId === '' || asking === null) return;
     setProblem(null);
     record.mutate(
-      { status: granted ? 'withdrawn' : 'granted', branchId },
+      { status: asking, branchId },
       {
-        onSuccess: () => setAsking(false),
+        onSuccess: () => setAsking(null),
         onError: (error) => {
           const next = problemOf(error);
           setProblem(next);
           if (next === 'unchanged') {
-            setAsking(false);
+            setAsking(null);
             void client.invalidateQueries({ queryKey: CONSENT_KEY(customerId) });
           }
         },
@@ -126,7 +127,8 @@ export function ConsentTab({
               </Link>
             ) : null}
           </Notice>
-        ) : canRecord && branches.length > 0 ? (
+        ) : null}
+        {canRecord && branches.length > 0 && (granted || data.currentTextVersion !== null) ? (
           <div>
             <Button
               onClick={() => {
@@ -136,14 +138,14 @@ export function ConsentTab({
                     ? primaryBranchId
                     : (branches[0]?.id ?? ''),
                 );
-                setAsking(true);
+                setAsking(granted ? 'withdrawn' : 'granted');
               }}
             >
               {granted ? t('withdraw') : t('grant')}
             </Button>
           </div>
         ) : null}
-        {problem !== null && !asking ? (
+        {problem !== null && asking === null ? (
           <Notice tone={problem === 'unchanged' ? 'info' : 'danger'} live>
             {t(`problem.${problem}`)}
           </Notice>
@@ -177,14 +179,18 @@ export function ConsentTab({
       </CardHeader>
       <CardContent className="flex flex-col gap-3">{body}</CardContent>
       <Dialog
-        open={asking}
-        onOpenChange={(next) => !next && setAsking(false)}
-        title={granted ? t('withdraw') : t('grant')}
-        description={t('confirmBody', { version: data?.currentTextVersion ?? '' })}
+        open={asking !== null}
+        onOpenChange={(next) => !next && setAsking(null)}
+        title={asking === 'withdrawn' ? t('withdraw') : t('grant')}
+        description={t('confirmBody', {
+          version:
+            (asking === 'withdrawn' ? data?.effective?.textVersion : data?.currentTextVersion) ??
+            '',
+        })}
         dismissOnBackdrop={false}
         footer={
           <>
-            <Button variant="outline" onClick={() => setAsking(false)}>
+            <Button variant="outline" onClick={() => setAsking(null)}>
               {t('cancel')}
             </Button>
             <Button aria-disabled={record.isPending} onClick={submit}>

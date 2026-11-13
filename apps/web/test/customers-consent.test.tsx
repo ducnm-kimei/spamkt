@@ -107,7 +107,7 @@ describe('consent tab', () => {
     const calls = setup(meWith('customer.view', 'customer.clinical.note'), consents(entry(from)));
     await userEvent.click(await screen.findByRole('button', { name: button }));
     const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('phiên bản v2');
+    expect(dialog.textContent).toContain(sent === 'granted' ? 'phiên bản v2' : 'phiên bản v1');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Xác nhận' }));
     await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
     const post = calls.find((c) => c.method === 'POST');
@@ -178,5 +178,46 @@ describe('consent tab', () => {
         0,
       ),
     );
+  });
+
+  it('granted with no configured text version: withdraw works, grant stays hidden, notice stays', async () => {
+    const calls = setup(
+      meWith('customer.view', 'customer.clinical.note'),
+      consents(entry('granted'), { currentTextVersion: null }),
+    );
+    expect(await screen.findByText('Spa chưa cài phiên bản văn bản đồng ý.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Ghi nhận đồng ý' })).toBeNull();
+    await userEvent.click(await screen.findByRole('button', { name: 'Ghi nhận rút đồng ý' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('phiên bản v1');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Xác nhận' }));
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+      status: 'withdrawn',
+      branchId: BRANCH,
+    });
+  });
+
+  it('the action is frozen when the dialog opens: a refetch to granted still sends granted', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let current: unknown = consents(null);
+    const calls = mockApi((c) => {
+      if (c.path === '/me') return json(meWith('customer.view', 'customer.clinical.note'));
+      if (c.path === `/customers/${ID}/consents`) {
+        return c.method === 'POST' ? problem(409, 'CONSENT_UNCHANGED') : json(current);
+      }
+      return undefined;
+    });
+    renderScreen(<ConsentTab customerId={ID} primaryBranchId={BRANCH} />, client);
+    await userEvent.click(await screen.findByRole('button', { name: 'Ghi nhận đồng ý' }));
+    const dialog = await screen.findByRole('dialog');
+    current = consents(entry('granted'));
+    await client.refetchQueries({ queryKey: ['customers', 'consents', ID] });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Xác nhận' }));
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+      status: 'granted',
+      branchId: BRANCH,
+    });
   });
 });
