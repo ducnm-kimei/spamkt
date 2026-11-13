@@ -143,7 +143,6 @@ describe('merge dialog', () => {
   });
 
   it.each([
-    [409, 'VERSION_CONFLICT', 'Một trong hai hồ sơ vừa thay đổi. Hãy tải lại.'],
     [422, 'MERGE_NOT_DUPLICATE', 'Hai hồ sơ này không có ghi nhận trùng số điện thoại.'],
     [422, 'MERGE_CROSS_BRANCH', 'Bạn cần quyền sửa khách ở mọi cơ sở của hai hồ sơ.'],
     [404, 'NOT_FOUND', 'Không tìm thấy hồ sơ trong phạm vi của bạn.'],
@@ -153,5 +152,18 @@ describe('merge dialog', () => {
     await confirm(dialog);
     expect(await screen.findByText(sentence)).toBeTruthy();
     expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('409 closes both dialogs with the reload sentence; reopening reads the refreshed pair', async () => {
+    const calls = setup(() => problem(409, 'VERSION_CONFLICT'));
+    const dialog = await openMerge();
+    await confirm(dialog);
+    expect(await screen.findByText('Một trong hai hồ sơ vừa thay đổi. Hãy tải lại.')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Gộp hồ sơ' })).toBeNull());
+    expect(screen.queryByRole('dialog', { name: 'Gộp hai hồ sơ này?' })).toBeNull();
+    expect(replace).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(calls.filter((c) => c.path === '/customers/duplicates').length).toBeGreaterThan(1),
+    );
   });
 });

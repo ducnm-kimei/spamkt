@@ -123,7 +123,6 @@ const render = async () => {
   renderScreen(<CustomerProfile id={ID} />);
   await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' });
 };
-const card = () => screen.getByRole('heading', { name: 'Định danh' }).closest('section, div')!;
 
 describe('phone identities', () => {
   it('canEdit false: no add/change/remove button and no duplicates call', async () => {
@@ -174,7 +173,7 @@ describe('phone identities', () => {
     );
   });
 
-  it('409 PHONE_EXISTS: own sentence, then the pairs of this profile, no other name in it', async () => {
+  it('409 PHONE_EXISTS: own sentence, then the pairs are read, no other name or merge button in it', async () => {
     const calls = setup({
       phones: () => problem(409, 'PHONE_EXISTS'),
       duplicates: [pair],
@@ -192,12 +191,7 @@ describe('phone identities', () => {
     const notice = sentence.closest('[role]')!;
     expect(notice.textContent).not.toContain(OTHER_NAME);
     expect(notice.textContent).not.toContain(OTHER_PHONE);
-    expect(await within(notice as HTMLElement).findByRole('button', { name: 'Gộp…' })).toBeTruthy();
-    expect(
-      within(notice as HTMLElement)
-        .getByRole('link', { name: 'Mở hồ sơ' })
-        .getAttribute('href'),
-    ).toBe(`/khach-hang/${OTHER}`);
+    expect(within(notice as HTMLElement).queryByRole('button', { name: /Gộp/ })).toBeNull();
   });
 
   it.each([
@@ -241,6 +235,5 @@ describe('phone identities', () => {
     expect(screen.queryByRole('button', { name: /^Gộp/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Đổi' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Gỡ' })).toBeNull();
-    expect(card()).toBeTruthy();
   });
 });

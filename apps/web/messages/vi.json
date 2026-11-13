@@ -1861,9 +1861,7 @@
       "exists": "SĐT này đã có ở hồ sơ khác.",
       "limit": "Mỗi khách tối đa 5 số điện thoại.",
       "invalid": "Số điện thoại không hợp lệ.",
-      "failed": "Chưa lưu được. Hãy thử lại.",
-      "openProfile": "Mở hồ sơ",
-      "merge": "Gộp…"
+      "failed": "Chưa lưu được. Hãy thử lại."
     },
     "merge": {
       "title": "Gộp hồ sơ",

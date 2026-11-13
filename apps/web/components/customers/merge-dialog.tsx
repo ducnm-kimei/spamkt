@@ -53,6 +53,13 @@ export function MergeDialog({
         mergedVersion: merged.version,
       },
       {
+        onError: (error) => {
+          // Stale versions: close both dialogs so reopening takes the refreshed pair.
+          if (errorKey(error) !== 'conflict') return;
+          toast({ title: t('merge.error.conflict'), kind: 'error' });
+          setConfirming(false);
+          onClose();
+        },
         onSuccess: () => {
           toast({ title: t('merge.done') });
           setConfirming(false);
@@ -128,6 +135,7 @@ export function MergeDialog({
         error={sentence}
         onConfirm={run}
         onClose={() => {
+          if (merge.isPending) return;
           setConfirming(false);
           merge.reset();
         }}

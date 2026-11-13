@@ -2,13 +2,11 @@
 // S3-18e; US-CUS-04, US-CUS-05; brainstorm §3.7; invariants 2, 5, 7: "Định danh". Zalo identities
 // are read-only (never merged or suggested by Zalo id); phones show the API's masked string. With
 // the server flag `canEdit` a phone can be added, changed or removed. A taken phone answers with
-// one fixed sentence; the pair (if any) then comes from the duplicates route, never from the error.
+// one fixed sentence; the pairs are listed (and merged) in the "Có thể trùng" card, never from the error.
 import { CUSTOMER_ERROR_CODES } from '@spamkt/shared';
-import Link from 'next/link';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { FormError } from '@/components/auth/auth-card';
-import { MergeDialog, type DuplicatePair } from '@/components/customers/merge-dialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -16,7 +14,7 @@ import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
 import { ApiError } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
-import { useCustomerDuplicates, usePhoneIdentity, type PhoneAction } from '@/lib/customers/queries';
+import { usePhoneIdentity, type PhoneAction } from '@/lib/customers/queries';
 
 type Profile = components['schemas']['CustomerDetailDto'];
 type Problem = 'exists' | 'limit' | 'invalid' | 'gone' | 'failed';
@@ -46,12 +44,6 @@ export function IdentitiesCard({ profile }: Readonly<{ profile: Profile }>) {
   const [value, setValue] = useState('');
   const [removing, setRemoving] = useState<string | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
-  const [merging, setMerging] = useState<DuplicatePair | null>(null);
-  const duplicates = useCustomerDuplicates(profile.id, profile.canEdit && problem === 'exists');
-  const pair = (duplicates.data?.items ?? []).find((item) =>
-    item.customers.some((side) => side.id === profile.id),
-  );
-  const other = pair?.customers.find((side) => side.id !== profile.id);
   const dash = '—';
   // The generated client labels the union members by DTO name, not by the wire `kind`.
   const zalo = profile.identities.filter(
@@ -156,21 +148,6 @@ export function IdentitiesCard({ profile }: Readonly<{ profile: Profile }>) {
         {problem === 'exists' ? (
           <Notice tone="warning" live>
             <p className="font-medium">{t('identities.exists')}</p>
-            {other ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <Link
-                  href={`/khach-hang/${other.id}`}
-                  className="inline-flex min-h-11 items-center font-medium text-brand underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
-                >
-                  {t('identities.openProfile')}
-                </Link>
-                {pair ? (
-                  <Button variant="outline" size="sm" onClick={() => setMerging(pair)}>
-                    {t('identities.merge')}
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
           </Notice>
         ) : problem !== null ? (
           <FormError id="identities-error">
@@ -191,9 +168,6 @@ export function IdentitiesCard({ profile }: Readonly<{ profile: Profile }>) {
         }}
         onClose={() => setRemoving(null)}
       />
-      {merging ? (
-        <MergeDialog open currentId={profile.id} pair={merging} onClose={() => setMerging(null)} />
-      ) : null}
     </Card>
   );
 }
