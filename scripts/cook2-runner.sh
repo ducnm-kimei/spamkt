@@ -6,6 +6,12 @@
 #   scripts/cook2-runner.sh S2-03 owner   # one task, never auto-merge
 #   scripts/cook2-runner.sh --check       # only check the required tools
 #   make cook2 T=S2 [MERGE=owner]         # same, kept awake by caffeinate (macOS) or systemd-inhibit (Linux)
+#   make cook3 T=S2 [MERGE=owner]         # cook3: the same machinery, CLAUDE writes the code instead of Codex
+#
+# Flow: COOK_FLOW=2 (/cook2, Codex implements) or 3 (/cook3, Claude implements, no Codex needed). One flow per
+# target, recorded in .cook2/<target>/flow of the control worktree: an explicit COOK_FLOW (make cook3 sets 3)
+# writes it; a restart without COOK_FLOW (make cook2-bg again, a hand-typed runner) keeps what was recorded, so a
+# cook3 run never flips back to cook2. phase.sh reads the same file to pick the implementer. Default 2.
 #
 # Isolation: the run lives in a control worktree ../spamkt-cook2-<target> (created from origin/dev), with
 # its own .env (COMPOSE_PROJECT_NAME=spamkt-cook2-<target> and host ports derived from the target number),
@@ -31,12 +37,15 @@ TARGET=${1:?usage: scripts/cook2-runner.sh <sprint|task-id> [auto|owner] | --che
 
 if [ "$TARGET" = "--check" ]; then
   ok=1
-  for c in claude codex gh docker python3 curl git perl; do
+  tools="claude codex gh docker python3 curl git perl"
+  [ "${COOK_FLOW:-2}" = 3 ] && tools="claude gh docker python3 curl git perl"
+  for c in $tools; do
     if command -v "$c" >/dev/null 2>&1; then printf 'ok      %s\n' "$c"; else printf 'MISSING %s\n' "$c"; ok=0; fi
   done
   gh auth status >/dev/null 2>&1 && echo "ok      gh auth" || { echo "FAIL    gh auth status"; ok=0; }
   docker info >/dev/null 2>&1 && echo "ok      docker daemon (no sudo)" || { echo "FAIL    docker info (daemon down or needs sudo)"; ok=0; }
-  codex login status >/dev/null 2>&1 && echo "ok      codex login" || { echo "FAIL    codex login status (cook2 has no fallback without Codex)"; ok=0; }
+  if [ "${COOK_FLOW:-2}" = 3 ]; then echo "skip    codex (cook3: Claude writes the code)"
+  else codex login status >/dev/null 2>&1 && echo "ok      codex login" || { echo "FAIL    codex login status (cook2 has no fallback without Codex; make cook3 does not need it)"; ok=0; }; fi
   python3 -c 'import zoneinfo; zoneinfo.ZoneInfo("Asia/Ho_Chi_Minh")' 2>/dev/null && echo "ok      python3 zoneinfo + tzdata" || { echo "FAIL    python3 >= 3.9 and tzdata needed (apt install tzdata)"; ok=0; }
   [ "$ok" = 1 ] || { echo "cook2-runner: fix the items above first"; exit 1; }
   exit 0
@@ -67,7 +76,7 @@ if [ ! -d "$WT" ]; then
 fi
 # Copy the cook2 skill and scripts when origin/dev does not have them yet (never overwrite). The copies stay
 # untracked and are excluded, so a phase commit never picks them up.
-for f in .claude/skills/cook2 scripts/cook2-runner.sh scripts/cook2-progress.sh scripts/cook2-helpers; do
+for f in .claude/skills/cook2 .claude/skills/cook3 scripts/cook3-helpers scripts/cook2-runner.sh scripts/cook2-progress.sh scripts/cook2-helpers; do
   if [ -e "$SRC/$f" ] && [ ! -e "$WT/$f" ]; then
     mkdir -p "$WT/$(dirname "$f")" && cp -R "$SRC/$f" "$WT/$f"
     ex="$(git -C "$WT" rev-parse --git-common-dir)/info/exclude"
@@ -100,6 +109,16 @@ export COMPOSE_PROJECT_NAME=$PROJECT
 cd "$WT" || exit 1
 DIR=".cook2/$TARGET/runner"
 mkdir -p "$DIR"
+FLOW_FILE=".cook2/$TARGET/flow"
+if [ -n "${COOK_FLOW:-}" ]; then
+  case "$COOK_FLOW" in 2|3) ;; *) echo "cook2-runner: COOK_FLOW must be 2 or 3, got '$COOK_FLOW'" >&2; exit 2 ;; esac
+  printf '%s\n' "$COOK_FLOW" > "$FLOW_FILE"
+else
+  COOK_FLOW=$(cat "$FLOW_FILE" 2>/dev/null || echo 2)
+  case "$COOK_FLOW" in 2|3) ;; *) echo "cook2-runner: $WT/$FLOW_FILE must hold 2 or 3" >&2; exit 2 ;; esac
+fi
+export COOK_FLOW
+FLOW="/cook$COOK_FLOW"
 LOG="$DIR/runner.log"
 DEADLINE=$(($(date +%s) + MAX_HOURS * 3600))
 
@@ -188,9 +207,9 @@ cook_result() { # $1 file with stripped output → prints done|stopped or nothin
 start_session() { # no args
   local prompt out
   if [ -f ".cook2/$TARGET/state.json" ]; then
-    prompt="/cook2 $TARGET $MERGE_MODE tiếp tục: khôi phục trạng thái từ .cook2/$TARGET/state.json, docs/plan/tasks và các PR đang mở; không làm lại bước đã xong."
+    prompt="$FLOW $TARGET $MERGE_MODE tiếp tục: khôi phục trạng thái từ .cook2/$TARGET/state.json, docs/plan/tasks và các PR đang mở; không làm lại bước đã xong."
   else
-    prompt="/cook2 $TARGET $MERGE_MODE"
+    prompt="$FLOW $TARGET $MERGE_MODE"
   fi
   out=$(claude --bg --model "$COOK_MODEL" --remote-control "cook2-$TARGET" --permission-mode "$MODE" "$prompt" </dev/null 2>&1)
   SHORT=$(printf '%s' "$out" | strip_ansi | grep -oE 'claude stop [a-z0-9]+' | awk '{print $3}' | head -1)
@@ -237,7 +256,7 @@ watch_guide() { # $1 = main checkout
   cat > "$wt/$DIR/WATCH.md" <<GUIDE
 # Giám sát cook2 $TARGET (phiên song song của chủ dự án)
 
-Bạn chạy ở checkout chính \`$1\`, thay cho ssh vào server. **Không** chạy /cook2, không tự viết code của task; chỉ làm việc chủ dự án nhắn.
+Bạn chạy ở checkout chính \`$1\`, thay cho ssh vào server. **Không** chạy /cook2 hay /cook3, không tự viết code của task; chỉ làm việc chủ dự án nhắn.
 Worktree của runner: \`$wt\` (đừng sửa file ở đó khi runner chạy). Mọi đường dẫn dưới đây là tuyệt đối.
 
 - Trạng thái: \`cat $wt/.cook2/$TARGET/state.json\`, \`tail -30 $wt/$DIR/runner.log\`, \`claude agents\`, log task: \`$wt/.cook2/$TARGET/<task>/\`.
@@ -259,8 +278,13 @@ watch_start() {
     return 1
   fi
   watch_guide "$main_co"
+  # The watch session does mechanical work (status, stop/restart the runner, run the gated merge script the owner
+  # names): haiku by default (models.json roles.chore, owner decision 14/11/2026); COOK2_WATCH_MODEL=sonnet|opus overrides.
+  local wmodel=${COOK2_WATCH_MODEL:-haiku}
+  case "$wmodel" in haiku|sonnet|opus) ;; *) log "COOK2_WATCH_MODEL phải là haiku|sonnet|opus, dùng haiku"; wmodel=haiku ;; esac
+  printf '{"model": "%s"}\n' "$wmodel" > "$wt/$DIR/watch-settings.json"
   (cd "$main_co" && exec perl -e 'setpgrp(0, 0); exec @ARGV' claude remote-control --name "cook2-$TARGET-watch" \
-    --no-create-session-in-dir --capacity 2 --permission-mode "$MODE") </dev/null >>"$wt/$DIR/watch.log" 2>&1 &
+    --no-create-session-in-dir --capacity 2 --permission-mode "$MODE" --settings "$wt/$DIR/watch-settings.json") </dev/null >>"$wt/$DIR/watch.log" 2>&1 &
   pid=$!
   sleep 5
   if ! kill -0 "$pid" 2>/dev/null; then
@@ -423,7 +447,7 @@ for s in json.load(sys.stdin):
 cleanup_leftovers
 rm -f "$HANDOFF"
 start_session || exit 1
-notify "Bắt đầu /cook2 $TARGET (phiên $SHORT)"
+notify "Bắt đầu $FLOW $TARGET (phiên $SHORT)"
 
 while :; do
   sleep "$POLL"
@@ -431,7 +455,7 @@ while :; do
   # Never time out the park under a session the owner is using.
   [ -n "$parked" ] && other_busy && parked_at=$(date +%s)
   if [ -n "$parked" ] && { [ "$(date +%s)" -ge "$DEADLINE" ] || [ $(( $(date +%s) - parked_at )) -ge $(( PARK_HOURS * 3600 )) ]; }; then
-    notify "/cook2 $TARGET không có chat sau ${PARK_HOURS} giờ; runner thoát. Chạy lại make cook2-bg T=$TARGET khi cần."; exit 0
+    notify "$FLOW $TARGET không có chat sau ${PARK_HOURS} giờ; runner thoát. Chạy lại make cook2-bg T=$TARGET khi cần."; exit 0
   fi
   if [ -z "$parked" ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then notify "Dừng: quá ${MAX_HOURS} giờ"; exit 1; fi
 
@@ -470,9 +494,9 @@ while :; do
 
   case "$(cook_result "$out")" in
     done)
-      notify "/cook2 $TARGET xong. Xem $DIR/runner.log"; exit 0 ;;
+      notify "$FLOW $TARGET xong. Xem $DIR/runner.log"; exit 0 ;;
     stopped)
-      notify "/cook2 $TARGET dừng, cần bạn. Nhắn vào cook2-$TARGET; không phản hồi thì nhắn /cook2 $TARGET tiếp tục vào cook2-$TARGET-wake."
+      notify "$FLOW $TARGET dừng, cần bạn. Nhắn vào cook2-$TARGET; không phản hồi thì nhắn $FLOW $TARGET tiếp tục vào cook2-$TARGET-wake."
       parked=$tail_sig parked_at=$(date +%s); stack_stop; wake_start; continue ;;
   esac
 

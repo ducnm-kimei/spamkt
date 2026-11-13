@@ -2,7 +2,7 @@
 name: security-reviewer
 description: Soát bảo mật độc lập cho một PR R2/R3 của spamkt trước khi tự merge (cổng --auto R3). Chỉ nhận số PR và SHA đã review; đọc diff của đúng SHA đó so với origin/dev, không dùng /security-review vì lệnh đó so với nhánh mặc định main.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: opus
 skills:
   - tenant-data
 ---

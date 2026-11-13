@@ -1,0 +1,52 @@
+{
+  "_doc": "Model policy of the cook flows (cook2 and cook3), owner decision 14/11/2026: cheap by default, opus only where it guards customer data. implement = the cook3 implementer (claude -p in scripts/cook2-helpers/phase.sh): model, effort, dollar cap and time limit of one run from COOK3_COMPLEXITY (low|medium|high; default: complexity in .cook2/<target>/state.json, else medium), COOK3_RISK (R0..R3, default R1) and the fix round. roles = the model of every Agent call of a cook session, ENFORCED by .claude/hooks/guard.py (rule model): the description starts with [<role>] or [<role> R<n>], the model must equal what model.py role <role> prints; pinned_agents always run on their model; haiku only for chore. Edit here (a gate file: never inside a cook session), not in the scripts or the skills. fable is never used.",
+  "implement": {
+    "by_complexity": {
+      "low": {
+        "model": "sonnet",
+        "effort": "low",
+        "max_budget_usd": 4,
+        "timeout_s": 1800
+      },
+      "medium": {
+        "model": "sonnet",
+        "effort": "medium",
+        "max_budget_usd": 10,
+        "timeout_s": 2700
+      },
+      "high": {
+        "model": "opus",
+        "effort": "high",
+        "max_budget_usd": 25,
+        "timeout_s": 2700
+      }
+    },
+    "opus_when_risk_at_least": "R3",
+    "escalate_to_opus_from_fix_round": 2,
+    "fix_budget_factor": 0.5,
+    "fix_effort_cap": "medium"
+  },
+  "roles": {
+    "_doc": "plan: brainstorm + plan.md + prompts, by complexity. review: the generic code-review agent, by PR risk. risk: the R2+ risk assessment (JSON). spec: plan-vs-result or spec check. implement: cook2 §6.3a Agent implementer, by complexity (as implement.by_complexity, opus from R3). chore: mechanical work (status, follow-up text, docs table), haiku allowed.",
+    "plan": {
+      "low": "sonnet",
+      "medium": "sonnet",
+      "high": "opus"
+    },
+    "review": {
+      "R0": "sonnet",
+      "R1": "sonnet",
+      "R2": "sonnet",
+      "R3": "opus"
+    },
+    "risk": "sonnet",
+    "spec": "sonnet",
+    "chore": "haiku"
+  },
+  "pinned_agents": {
+    "_doc": "reviewers that guard tenant isolation, scoped permissions, Zalo sessions and security: always opus, never cut (owner 14/11/2026).",
+    "tenant-reviewer": "opus",
+    "zalo-reviewer": "opus",
+    "security-reviewer": "opus"
+  }
+}
