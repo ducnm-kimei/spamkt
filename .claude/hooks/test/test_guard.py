@@ -288,6 +288,18 @@ class ModelRule(unittest.TestCase):
         shutil.rmtree(os.path.join(self.cook2, "scripts", "cook3-helpers"))
         self.assertEqual(self.agent("[risk] PR 12", "sonnet")[0], 2)
 
+    def test_malformed_policy_blocks(self):
+        with open(os.path.join(self.cook2, "scripts", "cook3-helpers", "models.json"), "w") as f:
+            json.dump({"implement": {}}, f)
+        rc, err = self.agent("[risk] PR 12", "sonnet")
+        self.assertEqual(rc, 2)
+        self.assertIn("guard[model]", err)
+
+    def test_task_tool_name_and_implement_needs_risk(self):
+        rc, _ = run({"tool_name": "Task", "tool_input": {"description": "[risk] PR 1", "model": "opus"}, "cwd": self.cook2})
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.agent("[implement medium] S9-01a", "sonnet")[0], 2)
+
     def test_not_checked_outside_cook_sessions(self):
         self.assertEqual(self.agent("anything", "opus", cwd=self.plain)[0], 0)
 

@@ -450,8 +450,22 @@ def state_complexity(top):
 
 def check_agent(inp, cwd):
     top = git_toplevel(cwd)
+    if not top:  # git failed (timeout, ownership): fall back to the path, never fail open inside a cook worktree
+        parts = os.path.realpath(cwd).split(os.sep)
+        hit = [i for i, p in enumerate(parts) if "-cook2-" in p]
+        top = os.sep.join(parts[:hit[-1] + 1]) if hit else ""
     if not in_cook2_session(top):
         return
+    try:
+        check_agent_policy(inp, top or cwd)
+    except SystemExit:
+        raise
+    except Exception as e:  # noqa: BLE001 - fail closed: a malformed policy blocks the agent
+        block("model", "chính sách model lỗi (scripts/cook3-helpers/models.json, model.py): %r" % (e,))
+
+
+def check_agent_policy(inp, top):
+    cwd = top
     try:
         import importlib.util
         spec = importlib.util.spec_from_file_location(

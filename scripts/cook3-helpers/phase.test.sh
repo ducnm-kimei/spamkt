@@ -59,6 +59,9 @@ rm -f "$W/verify-count" "$T"/calls/*; : > "$FAKE_LOG"; echo 1 > "$W/fix-rounds-S
 out=$(COOK2_RESUME="fix the null check" COOK3_RISK=R3 bash scripts/cook2-helpers/phase.sh S9-01 S9-01a cook2/S9-01a-x 2>&1)
 check "session fix round 2 escalates to opus, caps effort and counts the round" 'grep -q -- "--model opus --effort medium" "$T/calls/call-1" && grep -q "fix the null check" "$T/calls/call-1" && [ "$(cat "$W/fix-rounds-S9-01a")" = 2 ]'
 
+check "a wrong complexity is refused, not turned into medium" \
+  '! COOK2_RESUME_KIND=continue COOK2_RESUME="x" COOK3_COMPLEXITY=High bash scripts/cook2-helpers/phase.sh S9-01 S9-01a cook2/S9-01a-x >/dev/null 2>&1'
+
 # No flow file: Codex as before.
 git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null; git switch -q dev 2>/dev/null || git switch -q -c dev origin/dev
 rm -f .cook2/S9/flow "$W/verify-count" "$W/fix-rounds-S9-01a"; : > "$FAKE_LOG"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01b.md

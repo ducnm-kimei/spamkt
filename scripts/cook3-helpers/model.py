@@ -87,8 +87,9 @@ def role_model(cfg, role, complexity=None, risk=None):
             raise ValueError("[review …] cần mức rủi ro của PR, ví dụ [review R2] (needs-owner tính là R3)")
         return r["review"][risk]
     if role == "implement":
-        if complexity not in ("low", "medium", "high"):
-            raise ValueError("[implement …] cần độ phức tạp, ví dụ [implement medium R1]")
+        if complexity not in ("low", "medium", "high") or risk not in ("R0", "R1", "R2", "R3"):
+            raise ValueError("[implement …] cần độ phức tạp và mức rủi ro của phase, ví dụ [implement medium R1] "
+                             "(needs-owner tính là R3)")
         c = cfg["implement"]
         m = c["by_complexity"][complexity]["model"]
         if risk and int(risk[1]) >= int(c["opus_when_risk_at_least"][1]):

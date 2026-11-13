@@ -33,10 +33,17 @@
 # On exit it closes the session, kills leftover helpers and one-off containers and stops the stack.
 set -uo pipefail
 
-TARGET=${1:?usage: scripts/cook2-runner.sh <sprint|task-id> [auto|owner] | --check}
+TARGET=${1:?usage: scripts/cook2-runner.sh <sprint|task-id> [auto|owner] | --check [<target>]}
 
 if [ "$TARGET" = "--check" ]; then
   ok=1
+  # scripts/cook2-runner.sh --check [<target>]: without COOK_FLOW, the flow recorded for that target decides
+  # (a restart of a cook3 target with make cook2-bg must not demand Codex).
+  if [ -z "${COOK_FLOW:-}" ] && [ -n "${2:-}" ]; then
+    _main=$(git -C "$(dirname "$0")/.." worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
+    _wt="$(dirname "$_main")/$(basename "$_main")-cook2-$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
+    COOK_FLOW=$(cat "$_wt/.cook2/$2/flow" 2>/dev/null)
+  fi
   tools="claude codex gh docker python3 curl git perl"
   [ "${COOK_FLOW:-2}" = 3 ] && tools="claude gh docker python3 curl git perl"
   for c in $tools; do
@@ -110,9 +117,10 @@ cd "$WT" || exit 1
 DIR=".cook2/$TARGET/runner"
 mkdir -p "$DIR"
 FLOW_FILE=".cook2/$TARGET/flow"
+FLOW_WRITE=""
 if [ -n "${COOK_FLOW:-}" ]; then
   case "$COOK_FLOW" in 2|3) ;; *) echo "cook2-runner: COOK_FLOW must be 2 or 3, got '$COOK_FLOW'" >&2; exit 2 ;; esac
-  printf '%s\n' "$COOK_FLOW" > "$FLOW_FILE"
+  FLOW_WRITE=1   # written only once this runner holds the lock: a refused second runner never flips a live run
 else
   COOK_FLOW=$(cat "$FLOW_FILE" 2>/dev/null || echo 2)
   case "$COOK_FLOW" in 2|3) ;; *) echo "cook2-runner: $WT/$FLOW_FILE must hold 2 or 3" >&2; exit 2 ;; esac
@@ -283,7 +291,7 @@ watch_start() {
   local wmodel=${COOK2_WATCH_MODEL:-haiku}
   case "$wmodel" in haiku|sonnet|opus) ;; *) log "COOK2_WATCH_MODEL phải là haiku|sonnet|opus, dùng haiku"; wmodel=haiku ;; esac
   printf '{"model": "%s"}\n' "$wmodel" > "$wt/$DIR/watch-settings.json"
-  (cd "$main_co" && exec perl -e 'setpgrp(0, 0); exec @ARGV' claude remote-control --name "cook2-$TARGET-watch" \
+  (cd "$main_co" && unset COOK_FLOW && exec perl -e 'setpgrp(0, 0); exec @ARGV' claude remote-control --name "cook2-$TARGET-watch" \
     --no-create-session-in-dir --capacity 2 --permission-mode "$MODE" --settings "$wt/$DIR/watch-settings.json") </dev/null >>"$wt/$DIR/watch.log" 2>&1 &
   pid=$!
   sleep 5
@@ -322,6 +330,7 @@ echo $$ > "$LOCK/pid.tmp" && mv "$LOCK/pid.tmp" "$LOCK/pid"
 other=$(ps -axo pid=,ppid=,command= | awk -v me=$$ -v pp=$PPID -v t="$TARGET" '
   $1 != me && $1 != pp && $2 != me && $0 !~ /awk/ && $0 ~ ("cook2-runner\\.sh " t "( |$)") && $0 !~ /caffeinate|systemd-inhibit/ {print $1}' | head -1)
 [ -z "$other" ] || { rm -rf "$LOCK"; echo "cook2-runner: another runner for $TARGET is running (pid $other); stop it first" >&2; exit 1; }
+[ -n "$FLOW_WRITE" ] && printf '%s\n' "$COOK_FLOW" > "$FLOW_FILE"
 # Hand the ntfy URL to the /cook2 session (it may not inherit this environment); see cook-notify.sh.
 mkdir -p .cook
 if [ -n "${COOK_NTFY_URL:-}" ]; then printf 'COOK_NTFY_URL=%s\n' "$COOK_NTFY_URL" > .cook/notify.env; else rm -f .cook/notify.env; fi

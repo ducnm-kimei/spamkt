@@ -387,12 +387,12 @@ COOK2_AWAKE = if command -v caffeinate >/dev/null 2>&1; then set -- caffeinate -
 COOK2_WT = $(abspath $(CURDIR)/../$(notdir $(CURDIR))-cook2-$(shell printf '%s' '$(T)' | tr '[:upper:]' '[:lower:]'))
 cook2: ## Run /cook2 in the background (T=S2 or T=S2-03, MERGE=owner to never auto-merge), Remote Control cook2-<T>
 	@test -n "$(T)" || (echo "usage: make cook2 T=S2 [MERGE=owner]" && exit 1)
-	@scripts/cook2-runner.sh --check
+	@scripts/cook2-runner.sh --check $(T)
 	@$(COOK2_AWAKE); exec "$$@" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto)
 
 cook2-bg: ## make cook2 detached from this terminal or tool session, output in .cook2/make-cook2-<T>.out
 	@test -n "$(T)" || (echo "usage: make cook2-bg T=S2 [MERGE=owner]" && exit 1)
-	@scripts/cook2-runner.sh --check >/dev/null
+	@scripts/cook2-runner.sh --check $(T) >/dev/null
 	@mkdir -p .cook2
 	@$(COOK2_AWAKE); \
 	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &

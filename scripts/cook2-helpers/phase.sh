@@ -102,12 +102,12 @@ run_codex() { # $1 resume text, empty for the first run
   cook2_metric "$TASK" "- $CODE codex ${2:-exec}: $started → $(cook2_now), exit $rc, tokens ${tokens:-n/a}"
 }
 # cook3: one fresh `claude -p` run. $1 follow-up text (empty = first attempt), $2 label for the metrics line.
-COOK3_HELPERS=$(cd "$COOK2_HELPERS/../cook3-helpers" && pwd)
 run_claude() {
-  local started text n fix m e b t cx json usage
+  local started text n fix m e b t cx json usage COOK3_HELPERS
   started=$(cook2_now)
+  COOK3_HELPERS="$COOK2_HELPERS/../cook3-helpers"
   cx=${COOK3_COMPLEXITY:-$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("complexity") or "")' ".cook2/$COOK2_SPRINT/state.json" 2>/dev/null)}
-  case "$cx" in low|medium|high) ;; *) cx=medium ;; esac
+  cx=${cx:-medium}   # no complexity recorded yet: medium; a wrong value is refused by model.py below
   fix=$(( $(cat "$ROUNDS_FILE" 2>/dev/null || echo 0) + ${attempt:-0} ))
   if ! read -r m e b t < <(COOK3_COMPLEXITY=$cx COOK3_FIX_ROUND=$fix python3 "$COOK3_HELPERS/model.py" implement) || [ -z "${t:-}" ]; then
     echo "cook3: model.py refused the inputs (see above)"; rc=2; return
