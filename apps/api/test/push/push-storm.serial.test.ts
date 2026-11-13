@@ -43,6 +43,11 @@ const LIVE = { conversations: 12, perConversation: 3 }; // 36 messages
 
 const h = harness();
 const queue = new Queue('push', { connection: redisOptions(config.redis), prefix: QUEUE_PREFIX });
+// Ingest also schedules delayed sla.check jobs (`reminder` queue): removed with the tenant's own.
+const reminders = new Queue('reminder', {
+  connection: redisOptions(config.redis),
+  prefix: QUEUE_PREFIX,
+});
 let app: INestApplicationContext | undefined;
 let t: PushTenant;
 let f: IngestFixture;
@@ -82,6 +87,9 @@ afterEach(async () => {
     for (const row of await jobs()) {
       await queue.remove(relayJobId({ tenantId: t.tenantId, id: row.id }));
     }
+    for (const row of await jobs('sla.check')) {
+      await reminders.remove(relayJobId({ tenantId: t.tenantId, id: row.id }));
+    }
     const keys = await tenantKeys(`spamkt:push:*${t.tenantId}*`);
     if (keys.length > 0) await h.redis.del(...keys);
   }
@@ -89,6 +97,7 @@ afterEach(async () => {
 });
 afterAll(async () => {
   await queue.close();
+  await reminders.close();
   await h.cleanup();
   await closeOutboxRelay();
   await closeDatabase();
@@ -125,15 +134,15 @@ async function tenantKeys(match: string): Promise<string[]> {
   return keys;
 }
 
-/** The push.deliver jobs of this tenant (outbox envelopes). */
-async function jobs() {
+/** The jobs of this tenant of one type (outbox envelopes; default push.deliver). */
+async function jobs(type: 'push.deliver' | 'sla.check' = 'push.deliver') {
   return withTenant(
     t.tenantId,
     async (tx) =>
       (
         await tx.execute<{ id: string }>(sql`
       SELECT id FROM outbox_events WHERE event_type = 'queue.job'
-        AND payload->>'type' = 'push.deliver'`)
+        AND payload->>'type' = ${type}`)
       ).rows,
   );
 }
@@ -206,7 +215,6 @@ it('catch-up pushes nobody, then a live storm is held at the cap with exact coun
   await settled(catchUpMessages, 0);
   expect(calls).toEqual([]);
   expect(await jobs()).toEqual([]);
-  const catchUpCalls = calls.length;
 
   // (b) Right after: 36 live messages on 12 other conversations.
   const begun = Date.now();
@@ -247,7 +255,7 @@ it('catch-up pushes nobody, then a live storm is held at the cap with exact coun
   });
 
   const result = {
-    catchUp: { messages: catchUpMessages, calls: catchUpCalls },
+    catchUp: { messages: catchUpMessages, calls: 0 }, // asserted above: no call
     live: {
       messages: liveMessages,
       conversations: LIVE.conversations,

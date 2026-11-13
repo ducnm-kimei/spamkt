@@ -5,7 +5,8 @@
 // (REALTIME_MATRIX_OUT: [{event, who, conv, expected, actual}]), push-matrix.json (PUSH_MATRIX_OUT:
 // [{kind, who, conv, expected, actual}]), push-p95.json (PUSH_P95_OUT: {n, p50, p95, max}),
 // push-storm.json (PUSH_STORM_OUT: {catchUp, live, config}), auto-assign-race.json
-// (AUTO_ASSIGN_RACE_OUT: {senders, accepted, winners, managerAssign, ms}). Only route, event and
+// (AUTO_ASSIGN_RACE_OUT: {senders, accepted, winners, managerAssign, ms, salesRace?: {senders,
+// accepted, winners, ms}}). Only route, event and
 // kind names, counts, codes and timings are printed: never a fixture key or id. Exit 0; 1 when one
 // of the groups has no data (every table still printed); 2 on a usage error.
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -130,27 +131,23 @@ section('Push storm (catch-up, then live at the cap)', one(read('push-storm.json
   ),
 );
 
-section('Auto-assign race over HTTP', one(read('auto-assign-race.json')), ([r]) =>
-  table(
-    ['senders', '202', 'sale assignees', 'manager assign', 'time (ms)'],
+// Two rows: the Sales-only race (salesRace; absent in an older ledger: '-') and the Manager
+// assigning while the Sales wait on the lock (the top-level fields).
+section('Auto-assign race over HTTP', one(read('auto-assign-race.json')), ([r]) => {
+  const s = r.salesRace !== null && typeof r.salesRace === 'object' ? r.salesRace : {};
+  const code = /^\d{3}$/.test(String(r.managerAssign)) ? String(r.managerAssign) : '-';
+  return table(
+    ['race', 'senders', '202', 'sale assignees', 'manager assign', 'time (ms)'],
     [
-      [
-        n(r.senders),
-        n(r.accepted),
-        n(r.winners),
-        /^\d{3}$/.test(String(r.managerAssign)) ? String(r.managerAssign) : '-',
-        n(r.ms),
-      ],
+      ['Sales only', n(s.senders), n(s.accepted), n(s.winners), '-', n(s.ms)],
+      ['Manager first, Sales waiting', n(r.senders), n(r.accepted), n(r.winners), code, n(r.ms)],
     ],
-  ),
-);
+  );
+});
 
 section('Push p95 (receivedAt to transport)', one(read('push-p95.json')), ([p]) =>
   table(['n', 'p50 ms', 'p95 ms', 'max ms'], [[n(p.n), n(p.p50), n(p.p95), n(p.max)]]),
 );
-const p95 = read('push-p95.json');
-if (typeof p95?.p95 === 'number')
-  console.log(`push p95: n=${n(p95.n)} p50=${n(p95.p50)} p95=${p95.p95} max=${n(p95.max)}\n`);
 
 if (missing.length > 0) {
   console.error(`s3-report: no data for ${missing.join(', ')}`);
