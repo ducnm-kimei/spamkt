@@ -1801,6 +1801,56 @@
       "primaryBranch": "Cơ sở chính: {name}",
       "source": "Nguồn: {name}"
     },
+    "timeline": {
+      "filter": "Lọc",
+      "groups": {
+        "all": "Tất cả",
+        "messages": "Hội thoại",
+        "notes": "Ghi chú",
+        "assignees": "Người phụ trách",
+        "profile": "Hồ sơ",
+        "consent": "Đồng ý",
+        "clinical": "Hồ sơ da"
+      },
+      "today": "Hôm nay",
+      "yesterday": "Hôm qua",
+      "empty": "Chưa có hoạt động nào.",
+      "loading": "Đang tải lịch sử…",
+      "loadError": "Không tải được.",
+      "retry": "Thử lại",
+      "more": "Tải thêm",
+      "openChat": "Mở hộp chat",
+      "item": {
+        "conversation": "Hội thoại Zalo {branch} · {count} tin · \"{preview}\"",
+        "internalNote": "Ghi chú nội bộ · {author}: {body}",
+        "customerNote": "Ghi chú khách · {author}: {body}",
+        "assignee": {
+          "assigned": "{user} được gán làm {kind} phụ trách",
+          "unassigned": "{user} được gỡ làm {kind} phụ trách"
+        },
+        "selfFirstReply": "tự nhận khi trả lời đầu tiên",
+        "by": "bởi {actor}",
+        "tier": "Đổi hạng: {from} → {to}",
+        "stage": "Đổi giai đoạn: {from} → {to}",
+        "tag": {
+          "added": "Thêm nhãn {tag}",
+          "removed": "Gỡ nhãn {tag}"
+        },
+        "merge": "Gộp hồ sơ · {actor}",
+        "consent": {
+          "granted": "Ghi nhận đồng ý dữ liệu da & sức khỏe · phiên bản {version} · {by}",
+          "withdrawn": "Ghi nhận rút đồng ý dữ liệu da & sức khỏe · phiên bản {version} · {by}"
+        },
+        "clinical": "Cập nhật hồ sơ da"
+      }
+    },
+    "conversations": {
+      "title": "Zalo · {branch}",
+      "branch": "Cơ sở",
+      "last": "Tin cuối {at}",
+      "open": "Mở hộp chat",
+      "empty": "Không có hội thoại trong phạm vi của bạn."
+    },
     "tabs": {
       "overview": "Tổng quan",
       "history": "Lịch sử",

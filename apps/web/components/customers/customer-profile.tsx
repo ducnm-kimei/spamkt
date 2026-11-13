@@ -9,8 +9,10 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
+import { ConversationsTab } from '@/components/customers/conversations-tab';
 import { OverviewTab } from '@/components/customers/overview-tab';
 import { ProfileHeader } from '@/components/customers/profile-header';
+import { TimelineTab } from '@/components/customers/timeline-tab';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Notice } from '@/components/ui/notice';
@@ -101,6 +103,10 @@ export function CustomerProfile({ id }: Readonly<{ id: string }>) {
       <div role="tabpanel" id={`${panelId}-${tab}`} aria-label={t(`tabs.${tab}`)} tabIndex={0}>
         {tab === 'overview' ? (
           <OverviewTab profile={profile} />
+        ) : tab === 'history' ? (
+          <TimelineTab customerId={profile.id} />
+        ) : tab === 'conversations' ? (
+          <ConversationsTab conversations={profile.conversations} />
         ) : (
           <EmptyState title={t(`tabs.${tab}`)} description={t('profile.soon')} as="h2" />
         )}
