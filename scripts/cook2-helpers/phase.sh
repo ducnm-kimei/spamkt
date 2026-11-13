@@ -18,6 +18,17 @@
 # COOK2_RESUME rounds are limited to COOK2_MAX_FIX_ROUNDS (2), exit 3 after that, except with
 # COOK2_RESUME_KIND=continue (after an interruption) or owner (the owner's `sửa #N`).
 # Exit code: Codex's on failure (124 on timeout), 3 no rounds left, 4 checks still red, 0 Codex and checks ok.
+#
+# cook3 (.claude/skills/cook3/SKILL.md): the same steps with CLAUDE writing the code instead of Codex. Picked by
+# COOK2_IMPLEMENTER=claude|codex, else by the target's flow file .cook2/<target>/flow (3 = claude, written by the
+# runner for make cook3), else codex. Each Claude run (first attempt, COOK2_RESUME, automatic round) is a NEW
+# `claude -p` process with its own context (no session to resume: a follow-up run is told the working tree already
+# holds the earlier attempt). Model, effort, dollar cap and time limit come from scripts/cook3-helpers/models.json
+# (model.py) with COOK3_COMPLEXITY (default: complexity in .cook2/<target>/state.json), COOK3_RISK (R0..R3,
+# default R1) and the fix round (session rounds used + automatic round); COOK3_TIMEOUT overrides the time limit.
+# Output: <W>/claude-<code>.log (reports, appended), <W>/claude-<code>-<n>.json (raw result with usage and cost),
+# a metrics line with tokens and cost. "Do not commit/push/run Docker" is an instruction in the prompt, not
+# enforced: the guard hook still applies, and the orchestrator reads the real diff and git log before shipping.
 set -uo pipefail
 # shellcheck source=common.sh
 . "$(dirname "$0")/common.sh"
@@ -31,6 +42,13 @@ PROMPT="$W/prompt-$CODE.md"
 CLOG="$W/codex-$CODE.log"
 [ -f "$PROMPT" ] || cook2_die "missing $PROMPT"
 TIMEOUT=${COOK2_CODEX_TIMEOUT:-2700}
+IMPL=${COOK2_IMPLEMENTER:-}
+if [ -z "$IMPL" ]; then
+  if [ "$(cat ".cook2/$COOK2_SPRINT/flow" 2>/dev/null)" = 3 ]; then IMPL=claude; else IMPL=codex; fi
+fi
+case "$IMPL" in codex|claude) ;; *) cook2_die "COOK2_IMPLEMENTER must be codex or claude, got '$IMPL'" ;; esac
+[ "$IMPL" = claude ] && CLOG="$W/claude-$CODE.log"
+echo "implementer: $IMPL"
 
 git fetch -q origin || cook2_die "git fetch failed"
 if [ "$(git branch --show-current)" != "$BRANCH" ]; then
@@ -83,12 +101,50 @@ run_codex() { # $1 resume text, empty for the first run
   [ "$rc" -eq 124 ] && echo "codex: TIME LIMIT ${TIMEOUT}s reached"
   cook2_metric "$TASK" "- $CODE codex ${2:-exec}: $started → $(cook2_now), exit $rc, tokens ${tokens:-n/a}"
 }
+# cook3: one fresh `claude -p` run. $1 follow-up text (empty = first attempt), $2 label for the metrics line.
+run_claude() {
+  local started text n fix m e b t cx json usage COOK3_HELPERS
+  started=$(cook2_now)
+  COOK3_HELPERS="$COOK2_HELPERS/../cook3-helpers"
+  cx=${COOK3_COMPLEXITY:-$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("complexity") or "")' ".cook2/$COOK2_SPRINT/state.json" 2>/dev/null)}
+  cx=${cx:-medium}   # no complexity recorded yet: medium; a wrong value is refused by model.py below
+  fix=$(( $(cat "$ROUNDS_FILE" 2>/dev/null || echo 0) + ${attempt:-0} ))
+  if ! read -r m e b t < <(COOK3_COMPLEXITY=$cx COOK3_FIX_ROUND=$fix python3 "$COOK3_HELPERS/model.py" implement) || [ -z "${t:-}" ]; then
+    echo "cook3: model.py refused the inputs (see above)"; rc=2; return
+  fi
+  t=${COOK3_TIMEOUT:-$t}
+  text="You are the IMPLEMENTER of one phase (one PR) of a larger task, run by a non-interactive cook3 helper in the worktree $COOK2_ROOT. Read CLAUDE.md, then load the project skills the phase prompt names and follow them (test-driven-development for code; tenant-data, zalo-channel, db-migration when the prompt says so).
+Spend tokens like a budget: read only the files the prompt and the plan point to, do not re-read a file you already have, do not scan the whole repo, do not start sub-agents, stop when the acceptance criteria are met.
+Edit the working tree of THIS worktree only. Do NOT commit, push, use gh, merge, run Docker or any make target: right after you finish, the helper runs migrate, gen, fmt, lint and the phase's tests and sends any failure back to a new run. Do not edit process files (.claude/, docs/plan/workflow/, scripts/cook*), add secrets or call real services (Zalo only through FakeChannel); never use .skip or .only. Finish with a short report: files changed, what you ran with its real result, anything you could not do.
+"
+  if [ -z "$1" ]; then
+    text="$text
+$(cat "$PROMPT")"
+  else
+    text="$text
+This is a FOLLOW-UP run of phase $CODE: the working tree already holds the earlier attempt (see git status and git diff; never start over). The phase prompt is $PROMPT: read only the parts you need. Do this:
+
+$1"
+  fi
+  n=$(( $(ls "$W"/claude-"$CODE"-*.json 2>/dev/null | wc -l) + 1 ))
+  json="$W/claude-$CODE-$n.json"
+  echo "== claude -p #$n ${2:-exec} ($started): model $m, effort $e, budget \$$b, timeout ${t}s, complexity $cx, risk ${COOK3_RISK:-R1}, fix round $fix" >> "$CLOG"
+  perl -e "alarm $t; exec @ARGV" claude -p "$text" --model "$m" --effort "$e" --max-budget-usd "$b" \
+    --permission-mode bypassPermissions --no-session-persistence --output-format json < /dev/null > "$json" 2>> "$CLOG"
+  rc=$?
+  [ "$rc" -eq 142 ] && rc=124   # SIGALRM from perl's alarm = time limit
+  usage=$(python3 "$COOK3_HELPERS/result.py" "$json" "$CLOG")
+  echo "claude: exit $rc, model $m/$e, $usage"
+  [ "$rc" -eq 124 ] && echo "claude: TIME LIMIT ${t}s reached"
+  cook2_metric "$TASK" "- $CODE claude ${2:-exec}: $started → $(cook2_now), exit $rc, model $m/$e, budget \$$b, $usage"
+}
+run_impl() { if [ "$IMPL" = claude ]; then run_claude "$@"; else run_codex "$@"; fi; }
 tree_sig() { { git status --porcelain; git diff; git ls-files -o --exclude-standard -z | xargs -0 cksum 2>/dev/null; } | cksum; }
 
 if [ -n "${COOK2_SKIP_CODEX:-}" ]; then
   rc=0
 else
-  run_codex "${COOK2_RESUME:-}" "$( [ -n "${COOK2_RESUME:-}" ] && echo resume || echo exec )"
+  run_impl "${COOK2_RESUME:-}" "$( [ -n "${COOK2_RESUME:-}" ] && echo resume || echo exec )"
 fi
 codex_rc=$rc
 
@@ -99,15 +155,15 @@ while [ "$codex_rc" -eq 0 ]; do
   "$COOK2_HELPERS/verify.sh" "$TASK" "$CODE"
   vrc=$?
   [ "$vrc" -eq 0 ] && break
-  [ "$vrc" -eq 1 ] || { echo "cook2: stack problem, not sent to Codex"; break; }
+  [ "$vrc" -eq 1 ] || { echo "cook2: stack problem, not sent to $IMPL"; break; }
   [ "$attempt" -lt "$AUTO_FIX" ] || { echo "cook2: $AUTO_FIX automatic fix rounds used"; break; }
   attempt=$((attempt + 1))
   before=$(tree_sig)
-  run_codex "Automatic check failed (excerpt below). Fix what this phase caused, in this phase's scope only. If the failure is not caused by this phase's change, change nothing and say so. Report what you did.
+  run_impl "Automatic check failed (excerpt below). Fix what this phase caused, in this phase's scope only. If the failure is not caused by this phase's change, change nothing and say so. Report what you did.
 
 $(cat "$W/verify-$CODE.txt")" "auto-fix $attempt"
   codex_rc=$rc
-  if [ "$(tree_sig)" = "$before" ]; then echo "cook2: Codex changed nothing, stopping automatic fixes"; break; fi
+  if [ "$(tree_sig)" = "$before" ]; then echo "cook2: $IMPL changed nothing, stopping automatic fixes"; break; fi
 done
 echo "== git status"
 git status --short | head -40

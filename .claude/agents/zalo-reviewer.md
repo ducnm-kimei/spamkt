@@ -2,7 +2,7 @@
 name: zalo-reviewer
 description: Review độc lập một PR của spamkt chạm apps/zalo-gateway, luồng tin vào/ra, hàng đợi gửi, rate limit, campaign hay module chat/channel. Dùng ở bước review của cook2 (§6.5) cho PR R2/R3 trong các vùng đó; chỉ nhận số PR và mức review.
 tools: Read, Grep, Glob, Bash, Skill
-model: inherit
+model: opus
 skills:
   - zalo-channel
   - tenant-data

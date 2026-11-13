@@ -230,5 +230,84 @@ class FileRules(unittest.TestCase):
         self.assertEqual(p.returncode, 0)
 
 
+class ModelRule(unittest.TestCase):
+    """Agent calls of a cook session use the model of their role (scripts/cook3-helpers/models.json, 14/11/2026)."""
+    REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+    def setUp(self):
+        import shutil
+        self.cook2 = os.path.join(tempfile.mkdtemp(), "spamkt-cook2-s9-01")
+        os.makedirs(os.path.join(self.cook2, "scripts"))
+        git(self.cook2, "init", "-q")
+        shutil.copytree(os.path.join(self.REPO, "scripts", "cook3-helpers"), os.path.join(self.cook2, "scripts", "cook3-helpers"))
+        self.plain = tempfile.mkdtemp()
+        git(self.plain, "init", "-q")
+
+    def agent(self, desc, model=None, sub=None, cwd=None):
+        inp = {"description": desc, "prompt": "p"}
+        if model:
+            inp["model"] = model
+        if sub:
+            inp["subagent_type"] = sub
+        return run({"tool_name": "Agent", "tool_input": inp, "cwd": cwd or self.cook2})
+
+    def test_allowed_by_policy(self):
+        for desc, model, sub in (("[plan low] brainstorm S9-01", "sonnet", None), ("[plan medium] plan", "sonnet", None),
+                                 ("[plan high] plan", "opus", None), ("[review R1] PR 12", "sonnet", None),
+                                 ("[review R2] PR 12", "sonnet", None), ("[review R3] PR 12", "opus", None),
+                                 ("[risk] PR 12", "sonnet", None), ("[spec] S9-01a", "sonnet", None),
+                                 ("[chore] follow-up text", "haiku", None), ("[implement medium R1] S9-01a", "sonnet", None),
+                                 ("[implement low R3] S9-01a", "opus", None),
+                                 ("review PR 12", None, "tenant-reviewer"), ("review PR 12", "opus", "zalo-reviewer"),
+                                 ("security PR 12", None, "security-reviewer")):
+            rc, err = self.agent(desc, model, sub)
+            self.assertEqual(rc, 0, (desc, model, sub, err))
+
+    def test_blocked_against_policy(self):
+        for desc, model, sub in (("[plan medium] plan", "opus", None), ("[plan high] plan", "sonnet", None),
+                                 ("[review R2] PR 12", "opus", None), ("[review R3] PR 12", "sonnet", None),
+                                 ("[review] PR 12", "sonnet", None), ("[review R1] PR 12", "haiku", None),
+                                 ("[risk] PR 12", "haiku", None), ("[risk] PR 12", "opus", None),
+                                 ("[plan medium] plan", None, None), ("plan S9-01", "sonnet", None),
+                                 ("[chore] status", "fable", None), ("[chore] status", "sonnet", None),
+                                 ("review PR 12", "sonnet", "tenant-reviewer"), ("review PR 12", "haiku", "security-reviewer"),
+                                 ("[chore] x", None, "fork")):
+            rc, err = self.agent(desc, model, sub)
+            self.assertEqual(rc, 2, (desc, model, sub))
+            self.assertIn("guard[model]", err)
+
+    def test_complexity_must_match_state(self):
+        os.makedirs(os.path.join(self.cook2, ".cook2", "S9-01"))
+        with open(os.path.join(self.cook2, ".cook2", "S9-01", "state.json"), "w") as f:
+            json.dump({"complexity": "high"}, f)
+        self.assertEqual(self.agent("[plan medium] plan", "sonnet")[0], 2)
+        self.assertEqual(self.agent("[plan high] plan", "opus")[0], 0)
+
+    def test_policy_missing_blocks(self):
+        import shutil
+        shutil.rmtree(os.path.join(self.cook2, "scripts", "cook3-helpers"))
+        self.assertEqual(self.agent("[risk] PR 12", "sonnet")[0], 2)
+
+    def test_malformed_policy_blocks(self):
+        with open(os.path.join(self.cook2, "scripts", "cook3-helpers", "models.json"), "w") as f:
+            json.dump({"implement": {}}, f)
+        rc, err = self.agent("[risk] PR 12", "sonnet")
+        self.assertEqual(rc, 2)
+        self.assertIn("guard[model]", err)
+
+    def test_task_tool_name_and_implement_needs_risk(self):
+        rc, _ = run({"tool_name": "Task", "tool_input": {"description": "[risk] PR 1", "model": "opus"}, "cwd": self.cook2})
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.agent("[implement medium] S9-01a", "sonnet")[0], 2)
+
+    def test_not_checked_outside_cook_sessions(self):
+        self.assertEqual(self.agent("anything", "opus", cwd=self.plain)[0], 0)
+
+    def test_policy_files_are_gate_files(self):
+        for f in ("scripts/cook3-helpers/models.json", "scripts/cook3-helpers/model.py"):
+            rc, err = edit(os.path.join(self.cook2, f))
+            self.assertEqual(rc, 2, f)
+
+
 if __name__ == "__main__":
     unittest.main()

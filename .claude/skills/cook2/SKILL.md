@@ -22,7 +22,28 @@ Thứ tự ưu tiên khi mâu thuẫn: bất biến trong `CLAUDE.md` > skill `t
 | Agent con thực thi (chỉ khi Codex hết limit, §6.3a) | viết code và test từng phase thay Codex, cùng prompt và luật | như Codex; review chính PR mình viết |
 | Agent con review | `code-review` trên diff, đánh giá rủi ro R2+ | xem `plan.md` hay log Codex |
 
-Mỗi task mới hoặc việc không liên quan: giao **agent mới** với brief tự đủ ý. Phiên điều phối chỉ giữ tóm tắt ngắn. Model tối đa `opus` cho mọi agent, **không** dùng `fable`.
+Mỗi task mới hoặc việc không liên quan: giao **agent mới** với brief tự đủ ý. Phiên điều phối chỉ giữ tóm tắt ngắn. Model tối đa `opus` cho mọi agent, **không** dùng `fable`. **Model của mọi agent theo vai trò** (§1a), hook kiểm.
+
+## 1a. Model theo vai trò (bắt buộc, chủ dự án chốt 14/11/2026 để giảm chi phí)
+
+Chính sách ở `scripts/cook3-helpers/models.json` (cho cả cook2 và cook3), tra bằng `python3 scripts/cook3-helpers/model.py tag "<mô tả>" [loại agent]`. Hook `guard.py` (luật `model`) **chặn** mọi lời gọi Agent trong phiên cook sai luật; bị chặn thì sửa thẻ/model theo thông báo, không tìm đường vòng. Mô tả (`description`) của Agent **bắt đầu bằng thẻ vai trò**, và **luôn truyền `model`** đúng bảng (không để kế thừa phiên):
+
+| Vai trò | Thẻ | Model |
+| --- | --- | --- |
+| Brainstorm, kế hoạch, prompt phase, viết file task sprint | `[plan low\|medium\|high]` | `sonnet` cho thấp và vừa; `opus` chỉ cho cao |
+| Review `code-review` bằng agent chung | `[review R0..R3]` (`needs-owner` tính R3) | `sonnet`; `opus` chỉ cho R3 |
+| Đánh giá rủi ro R2+ (JSON) | `[risk]` | `sonnet` |
+| Đối chiếu kế hoạch/đặc tả với kết quả (khi giao agent) | `[spec]` | `sonnet` |
+| Agent viết code (§6.3a) | `[implement <độ phức tạp> R<n>]` | theo `implement` của `models.json` (`opus` từ R3) |
+| Việc cơ học: trạng thái, mô tả follow-up, bảng docs, dò file | `[chore]` | `haiku` |
+| `tenant-reviewer`, `zalo-reviewer`, `security-reviewer` | không cần thẻ | **luôn `opus`** (frontmatter; không truyền model khác) |
+
+- Lớp chặn rò dữ liệu khách (cách ly tenant, quyền có phạm vi, phiên Zalo, bảo mật) **giữ `opus`**, không cắt.
+- `haiku` **không bao giờ** dùng cho review hay chấm R0–R3: chấm thấp một PR R3 làm bỏ qua security review.
+- PR `needs-owner` (vùng nhạy cảm của §6.3) tính là R3 cho cả `[review]` và `[implement]`.
+- Thẻ `plan`/`implement` phải khớp `complexity` trong `state.json` (ghi state trước khi giao agent). Không fork trong phiên cook.
+- Phiên giám sát `cook2-<T>-watch` chạy `haiku` (`COOK2_WATCH_MODEL` để đổi); phiên điều phối giữ `COOK2_MODEL` (mặc định `sonnet`).
+- Đổi chính sách: PR riêng sửa `models.json` (file cổng, phiên cook không sửa được).
 
 ## 2. Thành phần
 
@@ -47,7 +68,7 @@ Mỗi task mới hoặc việc không liên quan: giao **agent mới** với bri
 Sau **mỗi** bước, ghi đè `.cook2/<target>/state.json`:
 
 ```json
-{"target": "S2", "task": "S2-02", "mode": "auto", "complexity": "medium", "plan_model": "opus", "review_model": "opus",
+{"target": "S2", "task": "S2-02", "mode": "auto", "complexity": "medium", "plan_model": "sonnet", "review_model": "sonnet",
  "step": "planned", "phase": "S2-02a", "phases": ["S2-02a","S2-02b"], "branch": "cook2/S2-02a-...", "base": "dev",
  "pr": 12, "fix_rounds": 1, "codex_session": "<id>", "stack": [12, 13], "reviewed_sha": "<sha>", "updated_at": "<ISO-8601>",
  "queue": {"S2-01": "done", "S2-02": "current", "S2-03": "todo"}}
@@ -80,8 +101,8 @@ Chọn độ phức tạp, ghi vào `state.json` và `metrics.md` kèm một dò
 | Độ phức tạp | Dấu hiệu | Lập kế hoạch | Review |
 | --- | --- | --- | --- |
 | Thấp | R0/R1, một lớp, không migration, không logic nghiệp vụ mới | sonnet | sonnet |
-| Vừa | migration/truy vấn/endpoint, R2, 2–3 PR | opus | opus |
-| Cao | R3, định danh/gộp khách, phân quyền/mã hóa/xác thực, thiết kế chưa rõ, > 3 PR | opus | opus |
+| Vừa | migration/truy vấn/endpoint, R2, 2–3 PR | sonnet | sonnet (agent chung; agent ghim §1a vẫn opus) |
+| Cao | R3, định danh/gộp khách, phân quyền/mã hóa/xác thực, thiết kế chưa rõ, > 3 PR | opus | theo rủi ro PR (§1a) |
 
 Brief cho agent: task trong `docs/plan/tasks/<sprint>.md`, `CLAUDE.md`, skill dự án liên quan (`tenant-data` khi chạm DB/quyền/dữ liệu nhạy cảm/audit; `zalo-channel` khi chạm Zalo/hàng đợi gửi/campaign; skill web khi chạm `apps/web`; `db-migration` khi có migration), `docs/plan/open-questions.md`, `docs/plan/workflow/engineering-rules.md`. Agent đọc **code thật**, nêu **2–3 hướng**, chọn một kèm lý do, liệt kê bất biến bị chạm, rủi ro, điểm chưa rõ → `<W>/brainstorm.md`.
 Câu hỏi **chặn** (thuộc câu hỏi mở hoặc cần quyết định mới của chủ dự án): task `blocked`, thông báo, in `COOK_RESULT: stopped`. **Không đoán.**
@@ -150,7 +171,7 @@ Không chờ Codex reset. Ghi `"executor": "claude"` (kèm lý do và giờ) và
 
 **Cách làm từng phase** (thay §6.3; §6.4 trở đi giữ nguyên):
 1. Tạo/đổi nhánh như `phase.sh` (không reset, không rebase): nhánh đã có thì `git switch <nhánh>`, có trên origin thì `git switch -c <nhánh> --track origin/<nhánh>`, chưa có thì `git switch -c <nhánh> <origin/dev hoặc nhánh phase cha>`. `step=codex_running` (giữ tên bước cho runner), `executor=claude`.
-2. Giao **agent Claude mới** (Agent tool, chạy nền) trong chính worktree này. Model theo tầng của phase (`docs/plan/workflow/agent-workflow.md` §5a: `sonnet` mặc định, `opus` khi chạm DB/RLS/quyền, crypto, phiên Zalo, hàng đợi gửi; không `fable`). Prompt gồm:
+2. Giao **agent Claude mới** (Agent tool, chạy nền) trong chính worktree này. Model theo §1a: thẻ `[implement <độ phức tạp> R<n>]`, model do `models.json` quyết (`sonnet` cho thấp/vừa, `opus` cho cao hoặc R3; không `fable`). Prompt gồm:
    - **nguyên văn** `<W>/prompt-<phase>.md` (cùng bản đã viết cho Codex, không rút gọn);
    - yêu cầu nạp và theo đúng skill như Codex được dặn trong prompt, tối thiểu: `test-driven-development`, `verification-before-completion`, `systematic-debugging`; thêm `tenant-data` khi chạm DB/API/quyền/dữ liệu nhạy cảm, `zalo-channel` khi chạm gateway/chat/channel/campaign/hàng đợi gửi, `db-migration` khi có migration; skill bên thứ ba theo stack khi chạm `apps/web` (`next-best-practices`, `react-best-practices`, `tailwind-css-patterns`, `shadcn`, `accessibility`). Thứ tự ưu tiên theo `CLAUDE.md`;
    - đúng danh sách **cấm** của Codex (§6.2): không merge, push, commit, `gh`, Docker/`make up`/`make test` (Claude điều phối chạy kiểm chứng), không sửa ngoài phạm vi phase hay tài liệu quy trình (`.claude/`, `docs/plan/workflow/`, `scripts/cook*`), không thêm secret, không gọi dịch vụ thật (chỉ `FakeChannel`), không `.skip`/`.only`;
@@ -177,8 +198,8 @@ Phiên điều phối vẫn **không tự viết code tính năng** trong chế 
 
 `step=reviewing`. Mức rủi ro: `pr_risk.py` (helper đã gắn nhãn; `cook-merge-check.sh` chấm lại).
 **Không chạy local CI cho PR** (chủ dự án chốt 10/11/2026, thay P4): PR merge khi kiểm chứng §6.4 và review §6.5 đạt; `finish.sh` không chạy CI, cổng merge không đòi kết quả CI. CI đầy đủ chạy một lần ở **cổng task** (§6.6). `COOK_CI_PER_PR=1` bật lại CI từng PR.
-1. R1 trở lên: agent mới chạy skill `code-review` mức `medium` (R1) hoặc `high` (R2, R3) trên PR, model theo bảng §6.1. **Chọn loại agent theo vùng chạm** (đã nạp sẵn skill và Gotchas): `zalo-reviewer` khi diff chạm `apps/zalo-gateway`, module `chat`/`channel`/`campaign`, hàng đợi gửi; `tenant-reviewer` khi chạm DB/migration/RLS/quyền/API/realtime/push/dữ liệu nhạy cảm; chạm cả hai thì chỉ `zalo-reviewer` (đã nạp cả `tenant-data`), để không có hai bộ luồng nhận xét trùng nhau; còn lại (web thuần, công cụ) dùng agent chung. Prompt chỉ gồm số PR và mức review. Agent chỉ nhận số PR, `CLAUDE.md` và skill dự án liên quan: **không** `plan.md`, **không** log Codex. **Không dùng Codex để review.** R0: chỉ đọc diff.
-2. R2 trở lên: thêm **một agent Claude mới** đánh giá rủi ro, chỉ có diff và quy tắc, trả JSON theo `docs/plan/workflow/risk-assessment.schema.json`.
+1. R1 trở lên: agent mới chạy skill `code-review` mức `medium` (R1) hoặc `high` (R2, R3) trên PR, model theo §1a (`[review R<n>]`: `sonnet`, R3 `opus`; agent ghim luôn `opus`). **Chọn loại agent theo vùng chạm** (đã nạp sẵn skill và Gotchas): `zalo-reviewer` khi diff chạm `apps/zalo-gateway`, module `chat`/`channel`/`campaign`, hàng đợi gửi; `tenant-reviewer` khi chạm DB/migration/RLS/quyền/API/realtime/push/dữ liệu nhạy cảm; chạm cả hai thì chỉ `zalo-reviewer` (đã nạp cả `tenant-data`), để không có hai bộ luồng nhận xét trùng nhau; còn lại (web thuần, công cụ) dùng agent chung. Prompt chỉ gồm số PR và mức review. Agent chỉ nhận số PR, `CLAUDE.md` và skill dự án liên quan: **không** `plan.md`, **không** log Codex. **Không dùng Codex để review.** R0: chỉ đọc diff.
+2. R2 trở lên: thêm **một agent Claude mới** (`[risk]`, `sonnet`) đánh giá rủi ro, chỉ có diff và quy tắc, trả JSON theo `docs/plan/workflow/risk-assessment.schema.json`.
 3. Bạn **đối chiếu kế hoạch với kết quả**: từng tiêu chí xong đạt/không, phần ngoài phạm vi, lệch hướng đã chọn. Ghi vào `metrics.md`.
 
 Xử lý phát hiện theo skill `receiving-code-review`: kiểm **từng** phát hiện trên code thật trước khi phân loại; phát hiện sai thì trả lời luồng kèm bằng chứng, không sửa. Phân loại: **nghiêm trọng (đã xác nhận trong code)** / **cần chủ dự án quyết** / **nhỏ, để sau**; mỗi phát hiện ghi là lỗi **kế hoạch** hay **thực thi**.
@@ -238,7 +259,7 @@ Khi hàng chờ đổi, gửi **một dòng khuôn cố định**: `cook2 <targe
 - Gọi dịch vụ thật (Zalo, push, S3 thật) từ test hoặc Codex.
 - Tự trả lời câu hỏi mức chủ dự án (`open-questions.md`, thay đổi quy tắc nghiệp vụ).
 - Chạy nhiều phiên cook2 cho một target, hoặc song song nhiều task (runner có khóa; kiểm `ListAgents` trước khi tiếp tục).
-- Dùng model vượt `opus` (không `fable`).
+- Dùng model vượt `opus` (không `fable`); gọi Agent không có thẻ vai trò hay sai model của §1a; dùng `haiku` cho review hay chấm rủi ro.
 - Báo xong, ghi `[x]` hay báo "xanh" khi chưa chạy lệnh trên head hiện tại; tin báo cáo thành công của Codex/agent mà không xem diff.
 - Giao vòng sửa khi chưa rõ nguyên nhân gốc; sửa lần ba sau hai lần trượt.
 - Dùng `pgrep -f`, `pkill -f`, `nohup … &` hay vòng `sleep` để chờ helper hoặc test (§6.3). Ngoại lệ duy nhất: khi Bash không có chế độ chạy nền, dùng đúng khuôn tách phiên + dòng `EXIT=` + kiểm tra `timeout 540` ở §6.3.
