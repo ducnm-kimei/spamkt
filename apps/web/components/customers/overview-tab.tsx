@@ -3,13 +3,16 @@
 // shown is what the profile API returned (masked phone, plain-text notes); custom fields follow
 // the field definitions, archived ones are skipped. S3-18d: "Chỉnh sửa" (profile.canEdit), tags
 // through the shared editor, and a link to the inbox to change the assignee (chat.assign).
+// S3-18e: identities (phones editable) and "Có thể trùng" are their own cards.
 import type { CustomerFieldDef } from '@spamkt/shared';
 import type { components } from '@/lib/api/schema';
 import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { CustomerTagsEditor } from '@/components/inbox/customer-tags-editor';
+import { DuplicatesCard } from '@/components/customers/duplicates-card';
 import { EditProfileDialog } from '@/components/customers/edit-profile-dialog';
+import { IdentitiesCard } from '@/components/customers/identities-card';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { can, useMe } from '@/lib/auth/use-me';
@@ -54,12 +57,6 @@ export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
   const fields = (defs.data ?? [])
     .filter((def) => !def.archived)
     .sort((a, b) => a.sortOrder - b.sortOrder);
-  // The generated client labels the union members by DTO name, not by the wire `kind`, so tell
-  // them apart by shape.
-  const zalo = profile.identities.filter(
-    (identity): identity is Extract<typeof identity, { channelAccountId: string }> =>
-      'channelAccountId' in identity,
-  );
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <Card>
@@ -123,27 +120,7 @@ export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
         </CardContent>
       </Card>
       <div className="flex flex-col gap-4">
-        <Card>
-          <CardHeader>
-            <CardTitle as="h2">{t('overview.identities')}</CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            <dl className="flex flex-col gap-3">
-              {zalo.map((identity) => (
-                <Row
-                  key={identity.id}
-                  label={t('overview.zaloAccount', {
-                    name: identity.channelAccountName ?? t('overview.zaloFallback'),
-                  })}
-                >
-                  {identity.zaloName ?? dash}
-                </Row>
-              ))}
-              <Row label={t('overview.phone')}>{profile.phone ?? dash}</Row>
-            </dl>
-            <p className="text-xs text-ink-muted">{t('overview.zaloHint')}</p>
-          </CardContent>
-        </Card>
+        <IdentitiesCard profile={profile} />
         <Card>
           <CardHeader>
             <CardTitle as="h2">{t('overview.assignees')}</CardTitle>
@@ -173,6 +150,7 @@ export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
             ) : null}
           </CardContent>
         </Card>
+        <DuplicatesCard profileId={profile.id} canEdit={profile.canEdit} />
       </div>
       {profile.canEdit ? (
         <EditProfileDialog
