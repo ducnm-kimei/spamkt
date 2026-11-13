@@ -7,8 +7,9 @@
 import { QueryClient } from '@tanstack/react-query';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ClinicalProfileForm } from '../components/customers/clinical-profile-form';
 import { CustomerProfile } from '../components/customers/customer-profile';
 import {
   json,
@@ -129,9 +130,13 @@ interface Options {
   record?: () => Record<string, unknown>;
   patch?: () => Response;
   addNote?: () => Response;
+  /** Checked first: a route answered here (possibly late) overrides the defaults. */
+  route?: (c: Call) => Response | Promise<Response> | undefined;
 }
 function setup(options: Options = {}) {
   return mockApi((c) => {
+    const routed = options.route?.(c);
+    if (routed !== undefined) return routed;
     if (c.path === '/me') return json(options.me ?? writer);
     if (c.path === `/customers/${ID}`) return json(profile);
     if (c.path === `/customers/${ID}/timeline`) return json({ items: [], nextCursor: null });
@@ -224,11 +229,6 @@ describe('editing the clinical profile', () => {
   it.each([
     [403, 'PERMISSION_DENIED', 'Bạn không có quyền ghi cho khách này.'],
     [404, 'NOT_FOUND', 'Bạn không có quyền ghi cho khách này.'],
-    [
-      409,
-      'CONSENT_REQUIRED',
-      'Khách chưa đồng ý xử lý dữ liệu sức khỏe. Vui lòng cập nhật tại thẻ Đồng ý.',
-    ],
   ] as const)('%s %s: its sentence, nothing typed in it', async (status, code, sentence) => {
     setup({ patch: () => problem(status, code) });
     renderScreen(<CustomerProfile id={ID} />);
@@ -240,6 +240,121 @@ describe('editing the clinical profile', () => {
     expect(await within(dialog).findByText(sentence)).toBeTruthy();
     expectNoTextInMessages(ALLERGY, SKIN);
   });
+  it('a record read again while the form is open does not move the version sent', async () => {
+    const calls = setup();
+    const v1 = { ...clinical().profile, version: 1 };
+    const v2 = { ...v1, version: 2, skinCondition: 'Người khác vừa sửa' };
+    function Harness() {
+      const [current, setCurrent] = useState(v1);
+      return (
+        <>
+          <button type="button" onClick={() => setCurrent(v2)}>
+            refetched
+          </button>
+          <ClinicalProfileForm customerId={ID} profile={current} open onOpenChange={() => {}} />
+        </>
+      );
+    }
+    renderScreen(<Harness />);
+    const dialog = await screen.findByRole('dialog', { name: 'Sửa đánh giá chuyên môn' });
+    await userEvent.click(screen.getByRole('button', { name: 'refetched' }));
+    await userEvent.type(within(dialog).getByLabelText('Dị ứng'), ALLERGY);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true));
+    // The draft was built from v1: its version goes out (the server answers 409), and nobody's
+    // newer skin condition is overwritten with the old one.
+    expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({
+      version: 1,
+      allergies: ALLERGY,
+    });
+  });
+
+  it('"Tải lại" cannot be pressed again while it reads (each read is an audit row)', async () => {
+    let late = false;
+    const calls = setup({
+      patch: () => problem(409, 'VERSION_CONFLICT'),
+      route: (c) =>
+        late && c.method === 'GET' && c.path === `/customers/${ID}/clinical`
+          ? new Promise<Response>((resolve) => setTimeout(() => resolve(json(clinical())), 60))
+          : undefined,
+    });
+    renderScreen(<CustomerProfile id={ID} />);
+    await openClinical();
+    await userEvent.click(screen.getByRole('button', { name: 'Sửa đánh giá chuyên môn' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Sửa đánh giá chuyên môn' });
+    await userEvent.type(within(dialog).getByLabelText('Dị ứng'), ALLERGY);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+    const reload = await within(dialog).findByRole('button', { name: 'Tải lại' });
+    late = true;
+    await userEvent.click(reload);
+    await waitFor(() => expect(reload.getAttribute('aria-disabled')).toBe('true'));
+    await userEvent.click(reload);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(reads(calls)).toBe(2);
+  });
+
+  it('the counter counts the trimmed text, as the limit and the server do', async () => {
+    setup();
+    renderScreen(<CustomerProfile id={ID} />);
+    await openClinical();
+    await userEvent.click(screen.getByRole('button', { name: 'Sửa đánh giá chuyên môn' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Sửa đánh giá chuyên môn' });
+    await userEvent.type(within(dialog).getByLabelText('Dị ứng'), '  abc  ');
+    expect(within(dialog).getByText('3/4000')).toBeTruthy();
+  });
+});
+
+describe('a write refused with CONSENT_REQUIRED', () => {
+  it.each(['profile', 'note'] as const)(
+    '%s: the record leaves the screen and the cache, the tab says no consent',
+    async (write) => {
+      const client = newClient();
+      let withdrawn = false;
+      const refuse = () => {
+        withdrawn = true;
+        return problem(409, 'CONSENT_REQUIRED');
+      };
+      setup({
+        patch: refuse,
+        addNote: refuse,
+        route: (c) => {
+          if (!withdrawn || c.method !== 'GET') return undefined;
+          if (c.path === `/customers/${ID}/consents`)
+            return json({ ...consents, effective: { ...consentEntry, status: 'withdrawn' } });
+          if (c.path === `/customers/${ID}/clinical`) return problem(409, 'CONSENT_REQUIRED');
+          return undefined;
+        },
+      });
+      renderScreen(<CustomerProfile id={ID} />, client);
+      await openClinical();
+      if (write === 'profile') {
+        await userEvent.click(screen.getByRole('button', { name: 'Sửa đánh giá chuyên môn' }));
+        const dialog = await screen.findByRole('dialog', { name: 'Sửa đánh giá chuyên môn' });
+        await userEvent.type(within(dialog).getByLabelText('Dị ứng'), ALLERGY);
+        await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+      } else {
+        await userEvent.click(screen.getByRole('button', { name: 'Thêm ghi chú' }));
+        const form = await screen.findByRole('form', { name: 'Thêm ghi chú' });
+        await userEvent.type(within(form).getByLabelText('Nội dung'), NEW_NOTE);
+        await userEvent.click(within(form).getByRole('button', { name: 'Lưu ghi chú' }));
+      }
+      expect(
+        await screen.findByText(
+          'Khách chưa đồng ý xử lý dữ liệu sức khỏe. Vui lòng cập nhật tại thẻ Đồng ý.',
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByText(SKIN)).toBeNull();
+      expect(screen.queryByRole('dialog', { name: 'Sửa đánh giá chuyên môn' })).toBeNull();
+      expect(screen.queryByRole('form', { name: 'Thêm ghi chú' })).toBeNull();
+      const kept = JSON.stringify(
+        client
+          .getQueryCache()
+          .findAll({ queryKey: ['customers', 'clinical'] })
+          .map((q) => q.state.data),
+      );
+      expect(kept).not.toContain('Da hỗn hợp');
+    },
+  );
 });
 
 describe('adding a note', () => {
@@ -299,6 +414,32 @@ describe('adding a note', () => {
     expect(await within(form).findByText('Bạn không có quyền ghi cho khách này.')).toBeTruthy();
     expect(body.value).toBe(NEW_NOTE);
     expectNoTextInMessages(NEW_NOTE);
+  });
+});
+
+describe('closing the note form', () => {
+  it('"Đóng" is locked while the note is being saved (no duplicate append-only note)', async () => {
+    setup({
+      route: (c) =>
+        c.method === 'POST' && c.path === `/customers/${ID}/clinical/notes`
+          ? new Promise<Response>((resolve) =>
+              setTimeout(() => resolve(json(NOTE_WRITTEN, 201)), 60),
+            )
+          : undefined,
+    });
+    renderScreen(<CustomerProfile id={ID} />);
+    await openClinical();
+    await userEvent.click(screen.getByRole('button', { name: 'Thêm ghi chú' }));
+    const form = await screen.findByRole('form', { name: 'Thêm ghi chú' });
+    await userEvent.type(within(form).getByLabelText('Nội dung'), NEW_NOTE);
+    await userEvent.click(within(form).getByRole('button', { name: 'Lưu ghi chú' }));
+    const close = within(form).getByRole('button', { name: 'Đóng' });
+    await waitFor(() => expect(close.getAttribute('aria-disabled')).toBe('true'));
+    await userEvent.click(close);
+    expect(screen.getByRole('form', { name: 'Thêm ghi chú' })).toBe(form);
+    expect(await screen.findByText('Đã lưu ghi chú.')).toBeTruthy();
+    await userEvent.click(within(form).getByRole('button', { name: 'Đóng' }));
+    expect(screen.queryByRole('form', { name: 'Thêm ghi chú' })).toBeNull();
   });
 });
 

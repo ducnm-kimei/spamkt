@@ -49,7 +49,10 @@ export function ClinicalArea({
         id={`${id}-count`}
         className={tooLong(value) ? 'text-xs text-danger' : 'text-xs text-ink-muted'}
       >
-        {t('count', { count: String([...value].length), max: String(CLINICAL_TEXT_MAX) })}
+        {t('count', {
+          count: String([...value.trim()].length),
+          max: String(CLINICAL_TEXT_MAX),
+        })}
       </span>
     </div>
   );
@@ -77,13 +80,17 @@ function ProfileForm({ customerId, profile, onClose }: FormProps & { onClose: ()
   const update = useUpdateClinicalProfile(customerId);
   const initial = (from: ClinicalProfile | null) =>
     Object.fromEntries(CLINICAL_FIELDS.map((f) => [f, from?.[f] ?? ''])) as ClinicalDraft;
-  const [draft, setDraft] = useState(() => initial(profile));
+  // The record the draft was built from: its version (not the live prop's, which a refetch may
+  // move) is the one sent, so an edit made meanwhile by someone else answers 409.
+  const [form, setForm] = useState(() => ({ base: profile, draft: initial(profile) }));
+  const { base, draft } = form;
   const [problem, setProblem] = useState<ClinicalWriteProblem | null>(null);
+  const [reloading, setReloading] = useState(false);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (update.isPending || CLINICAL_FIELDS.some((f) => tooLong(draft[f]))) return;
-    const body = clinicalProfilePatch(profile, draft);
+    const body = clinicalProfilePatch(base, draft);
     if (body === null) return onClose();
     setProblem(null);
     update.mutate(body, {
@@ -91,15 +98,28 @@ function ProfileForm({ customerId, profile, onClose }: FormProps & { onClose: ()
         update.reset();
         onClose();
       },
-      onError: (error) => setProblem(clinicalWriteProblem(error)),
+      onError: (error) => {
+        const next = clinicalWriteProblem(error);
+        // No consent: the record is dropped (useClinicalWrite) and the tab says so.
+        if (next === 'noConsent') return onClose();
+        setProblem(next);
+      },
     });
   };
   const reload = async () => {
-    const key = [...CLINICAL_KEY(customerId), 'record'];
-    await client.invalidateQueries({ queryKey: key });
-    // Refill from the record just read; its version is the one the next save sends.
-    setDraft(initial(client.getQueryData<CustomerClinical>(key)?.profile ?? null));
-    setProblem(null);
+    // One press, one read: each read is an audit row.
+    if (reloading) return;
+    setReloading(true);
+    try {
+      const key = [...CLINICAL_KEY(customerId), 'record'];
+      await client.invalidateQueries({ queryKey: key });
+      // Refill from the record just read; its version is the one the next save sends.
+      const fresh = client.getQueryData<CustomerClinical>(key)?.profile ?? null;
+      setForm({ base: fresh, draft: initial(fresh) });
+      setProblem(null);
+    } finally {
+      setReloading(false);
+    }
   };
   return (
     <form noValidate onSubmit={submit} className="flex flex-col gap-4">
@@ -109,14 +129,21 @@ function ProfileForm({ customerId, profile, onClose }: FormProps & { onClose: ()
           key={field}
           label={t(field)}
           value={draft[field]}
-          onChange={(value) => setDraft((current) => ({ ...current, [field]: value }))}
+          onChange={(value) =>
+            setForm((current) => ({ ...current, draft: { ...current.draft, [field]: value } }))
+          }
         />
       ))}
       {problem !== null ? (
         <Notice tone="danger" live>
           <p>{t(`edit.error.${problem}`)}</p>
           {problem === 'conflict' ? (
-            <Button variant="outline" className="mt-2" onClick={() => void reload()}>
+            <Button
+              variant="outline"
+              className="mt-2"
+              aria-disabled={reloading}
+              onClick={() => void reload()}
+            >
               {t('edit.reload')}
             </Button>
           ) : null}

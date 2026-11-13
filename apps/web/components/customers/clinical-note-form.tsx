@@ -54,7 +54,12 @@ export function ClinicalNoteForm({
           add.reset();
           toast({ title: t('note.saved') });
         },
-        onError: (error) => setProblem(clinicalWriteProblem(error)),
+        onError: (error) => {
+          const next = clinicalWriteProblem(error);
+          // No consent: the record is dropped (useClinicalWrite) and the tab says so.
+          if (next === 'noConsent') return onClose();
+          setProblem(next);
+        },
       },
     );
   };
@@ -102,7 +107,8 @@ export function ClinicalNoteForm({
         </Notice>
       ) : null}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="outline" onClick={onClose}>
+        {/* Locked while saving: closing then reopening could send the append-only note twice. */}
+        <Button variant="outline" aria-disabled={add.isPending} onClick={onClose}>
           {t('note.close')}
         </Button>
         <Button type="submit" aria-disabled={add.isPending || branchId === ''}>

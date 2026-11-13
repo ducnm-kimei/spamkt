@@ -2,7 +2,7 @@
 // S3-18i; US-CUS-09; brainstorm §3.11; invariants 2, 7, 8: the skin/health read. Loaded only while
 // its tab is open, never kept (gcTime 0), never refetched behind the user (each read is an audit
 // row) and removed from the cache when the tab closes. The cache is memory-only (query-provider).
-import { DISPLAY_TIME_ZONE, type CustomerConsents } from '@spamkt/shared';
+import { CLINICAL_ERROR_CODES, DISPLAY_TIME_ZONE, type CustomerConsents } from '@spamkt/shared';
 import type { ClinicalNoteCreate, ClinicalProfile, ClinicalProfilePatch } from '@spamkt/shared';
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useInfiniteQuery, useMutation } from '@tanstack/react-query';
@@ -10,6 +10,7 @@ import { useEffect } from 'react';
 import { ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, type Me } from '@/lib/auth/use-me';
+import { CONSENT_KEY } from '@/lib/customers/consents';
 
 export const CLINICAL_KEY = (id: string) => ['customers', 'clinical', id] as const;
 
@@ -102,6 +103,14 @@ function useClinicalWrite<T>(id: string, write: (body: T) => Promise<unknown>) {
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: CLINICAL_KEY(id), refetchType: 'none' });
       await client.refetchQueries({ queryKey: [...CLINICAL_KEY(id), 'record'], type: 'active' });
+    },
+    // The consent is gone: the record leaves the screen and the cache, and the consents are read
+    // again so the tab moves to "chưa đồng ý".
+    onError: async (error) => {
+      if (!(error instanceof ApiError)) return;
+      if (error.code !== CLINICAL_ERROR_CODES.CONSENT_REQUIRED) return;
+      forgetClinical(client, id);
+      await client.invalidateQueries({ queryKey: CONSENT_KEY(id) });
     },
   });
 }
