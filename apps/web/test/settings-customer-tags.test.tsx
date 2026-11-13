@@ -161,4 +161,18 @@ describe('consent text version card', () => {
     expect(patch.path).toBe('/tenant');
     expect(patch.body).toEqual({ consentTextVersion: 'v1' });
   });
+  it('shows a load error, hides "Chưa cài" and blocks saving when GET /tenant fails', async () => {
+    const calls = mockApi((c) => {
+      if (c.path === '/tenant' && c.method === 'GET') return problem(500, 'INTERNAL_ERROR');
+      return routes([])(c);
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    const c = await card();
+    expect(await screen.findByText(/Chưa đọc được phiên bản hiện tại/)).toBeTruthy();
+    expect(screen.queryByText('Chưa cài')).toBeNull();
+    await user.type(c.getByLabelText('Phiên bản văn bản'), 'v1');
+    await user.click(c.getByRole('button', { name: 'Lưu phiên bản văn bản' }));
+    expect(calls.some((x) => x.path === '/tenant' && x.method === 'PATCH')).toBe(false);
+  });
 });

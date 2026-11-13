@@ -724,6 +724,8 @@
       "hint": "Ví dụ: v1, 2026-11. Đổi phiên bản khi spa đổi nội dung văn bản; các đồng ý cũ giữ phiên bản đã ghi.",
       "invalid": "Phiên bản chưa đúng mẫu: chữ, số, dấu chấm, gạch dưới hoặc gạch ngang, tối đa 40 ký tự, không có khoảng trắng.",
       "error": "Chưa lưu được phiên bản. Thử lại sau ít phút.",
+      "loading": "Đang tải phiên bản hiện tại",
+      "loadError": "Chưa đọc được phiên bản hiện tại. Tải lại trang rồi thử lại.",
       "save": "Lưu",
       "saveLabel": "Lưu phiên bản văn bản",
       "saving": "Đang lưu…",

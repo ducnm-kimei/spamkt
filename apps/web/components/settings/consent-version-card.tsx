@@ -10,6 +10,7 @@ import { FormError } from '@/components/auth/auth-card';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
 import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
@@ -36,7 +37,7 @@ export function ConsentVersionCard() {
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (save.isPending) return;
+    if (save.isPending || !tenant.data) return;
     const next = value.trim();
     if (!CONSENT_TEXT_VERSION_PATTERN.test(next)) return setBad(true);
     setBad(false);
@@ -49,9 +50,20 @@ export function ConsentVersionCard() {
       </CardHeader>
       <CardContent>
         <form aria-label={t('title')} onSubmit={submit} noValidate className="flex flex-col gap-3">
-          <p className="text-sm">
-            {t('current')} <span className="font-medium break-words">{current ?? t('unset')}</span>
-          </p>
+          {tenant.isPending ? (
+            <div role="status" aria-label={t('loading')}>
+              <Skeleton className="h-5 w-48" />
+            </div>
+          ) : null}
+          {tenant.isError ? (
+            <FormError id="consent-version-load-error">{t('loadError')}</FormError>
+          ) : null}
+          {tenant.data ? (
+            <p className="text-sm">
+              {t('current')}{' '}
+              <span className="font-medium break-words">{current ?? t('unset')}</span>
+            </p>
+          ) : null}
           <div className="flex flex-col gap-1">
             <label htmlFor={ids.input} className="text-sm font-medium">
               {t('field')}
@@ -70,7 +82,11 @@ export function ConsentVersionCard() {
           {bad ? <FormError id="consent-version-invalid">{t('invalid')}</FormError> : null}
           {save.isError ? <FormError id="consent-version-error">{t('error')}</FormError> : null}
           <div className="flex justify-end">
-            <Button type="submit" aria-label={t('saveLabel')} aria-disabled={save.isPending}>
+            <Button
+              type="submit"
+              aria-label={t('saveLabel')}
+              aria-disabled={save.isPending || !tenant.data}
+            >
               {save.isPending ? t('saving') : t('save')}
             </Button>
           </div>
