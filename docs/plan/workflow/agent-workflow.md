@@ -124,8 +124,10 @@ Chủ dự án chốt 29/10/2026: **Codex chỉ phân tích và lập kế hoạ
 | --- | --- | --- | --- |
 | **T0 vặt** | docs, bảng trạng thái, đổi tên, dọn code, sửa test hay hỏng | `haiku` | không |
 | **T1 đơn giản** | làm theo mẫu có sẵn, không chạm vùng nhạy cảm (UI, component, CRUD không RLS/quyền mới) | `sonnet` | không; merge khi test trên máy xanh, đủ điều kiện mục 6 |
-| **T2 trung bình** | chạm vùng nhạy cảm (RLS, quyền, xác thực, migration, audit, dữ liệu nhạy cảm) nhưng dùng cơ chế đã có | `sonnet` | một lần `code-review high` |
-| **T3 phức tạp** | cơ chế mới (hàm SECURITY DEFINER, ngoại lệ RLS, thứ tự khóa, giao thức xác thực, zca-js/hàng đợi gửi) | `sonnet`; `opus` chỉ khi chủ dự án đồng ý trước | `code-review high` |
+| **T2 trung bình** | chạm vùng nhạy cảm (RLS, quyền, xác thực, migration, audit, dữ liệu nhạy cảm) nhưng dùng cơ chế đã có; PR R2 | `sonnet` (RLS/quyền đứng một mình **không** nâng lên `opus`) | một lần `code-review high` bằng `sonnet` |
+| **T3 phức tạp** | PR R3 theo `pr_risk.py`, hoặc chạm định danh/gộp khách, mã hóa và khóa, phiên Zalo, hàng đợi gửi; cơ chế mới (hàm SECURITY DEFINER, ngoại lệ RLS, thứ tự khóa, giao thức xác thực, zca-js) | `opus` | `code-review high` bằng `opus` |
+
+Nguồn bảng (đồng bộ 14/11/2026 với skill `cook2` §1a và `scripts/cook3-helpers/models.json`): (1) mức vừa R2: agent viết code `sonnet`, review `sonnet`, mặc định theo `agent-rules.md` §3 của workshopman-crm; (2) RLS/quyền đứng một mình không kích hoạt `opus` cho agent viết code, chỉ R3, định danh, mã hóa, phiên Zalo, hàng đợi gửi mới `opus`, mặc định theo mục 12a của workshopman-crm (PR #1415). Hai mặc định này dùng khi chủ dự án chưa trả lời; chủ dự án quyết khác thì sửa bảng này, §1a và `models.json` cùng lúc. Nhãn `needs-owner` không tự nâng agent viết code lên `opus` (vẫn tính R3 cho review). `tenant-reviewer`, `zalo-reviewer`, `security-reviewer` luôn `opus`.
 
 Cách đánh giá: đọc `pull_requests` và `sensitive_areas` trong kế hoạch của Codex, đối chiếu dấu hiệu ở bảng. Phân vân giữa hai tầng thì chọn tầng cao hơn. Ghi tầng và model đã chọn vào mô tả PR.
 
@@ -185,7 +187,7 @@ Test quét RLS mọi bảng có `tenant_id` (S0-03), test cách ly hai tenant, l
 
 Mỗi luồng nhận xét phải được **trả lời và resolve** trước khi báo chủ dự án: nhóm 1 → `Fixed in <sha>`; nhóm 2 → `Chờ chủ dự án quyết (xem mô tả PR)`; nhóm 3 → `Deferred → #<issue>`. Không để luồng mở.
 
-Hết số vòng sửa theo mục 5a mà vẫn còn phát hiện nghiêm trọng → `blocked`, gửi thông báo; agent thất bại 2 lần ở cùng PR thì nâng tầng (và hỏi chủ dự án nếu cần Opus).
+Hết số vòng sửa theo mục 5a mà vẫn còn phát hiện nghiêm trọng → `blocked`, gửi thông báo; agent thất bại 2 lần ở cùng PR thì nâng tầng (từ vòng sửa thứ 2 agent viết code lên `opus` theo `models.json`, không cần hỏi chủ dự án).
 
 **Luật P5: tự merge R3 vào `dev` (chủ dự án chốt 09/11/2026).** Thay ủy quyền theo từng sprint. Ở chế độ `auto`, PR R3 hoặc `needs-owner` tự merge bằng `cook-merge-check.sh <PR> --auto R3 --reviewed <sha>` (cook2: `COOK2_GATE="--auto R3"`) khi đủ cả:
 - kiểm chứng của phase xanh trên head (`verify.sh`: test đúng phạm vi phase; test nặng chỉ ở cổng task), `make smoke-zalo` khi chạm đường nối Zalo; local CI full chạy ở cổng task;
