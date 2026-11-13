@@ -274,6 +274,22 @@ services:
     logging:
       driver: none
 
+  # DEV/TEST ONLY (S2-22a): the browser e2e of `make e2e-zalo` (scripts/smoke-zalo.sh --e2e) against
+  # the fake-SDK gateway; never real Zalo. Reads the driver's handoff and writes the fake's control
+  # files on the gateway volume. No ports, no automatic stack startup.
+  e2e-zalo:
+    profiles: [tools]
+    build:
+      context: .
+      dockerfile: deploy/docker/e2e-zalo.Dockerfile
+    environment:
+      E2E_HANDOFF: ${E2E_HANDOFF:-}
+      E2E_STEP_TIMEOUT_S: ${E2E_STEP_TIMEOUT_S:-}
+      TENANT_ROOT_DOMAIN: ${TENANT_ROOT_DOMAIN:-}
+    volumes: [zalodata:/zalodata]
+    init: true
+    shm_size: 1gb
+
   tools: &tools
     profiles: [tools]
     build:
