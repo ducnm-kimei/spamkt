@@ -1926,9 +1926,9 @@
         "urlError": "Không mở được ảnh. Hãy thử lại.",
         "broken": "Không hiển thị được ảnh này (ảnh HEIC hoặc đường dẫn đã hết hạn).",
         "retry": "Thử lại",
-        "upload": "+ Tải ảnh",
+        "upload": "Tải ảnh",
         "file": "Chọn ảnh",
-        "fileHint": "JPEG, PNG hoặc HEIC, tối đa 15 MB.",
+        "fileHint": "JPEG, PNG hoặc HEIC, tối đa {max} MB.",
         "kindLabel": "Loại ảnh",
         "takenOn": "Ngày chụp",
         "submit": "Tải lên",
@@ -1936,9 +1936,9 @@
         "uploaded": "Đã tải ảnh lên.",
         "error": {
           "type": "Chỉ nhận ảnh JPEG, PNG hoặc HEIC.",
-          "size": "Ảnh tối đa 15 MB.",
+          "size": "Ảnh tối đa {max} MB.",
           "noFile": "Chọn một ảnh để tải lên.",
-          "limit": "Mỗi khách tối đa 50 ảnh.",
+          "limit": "Mỗi khách tối đa {max} ảnh.",
           "invalid": "Tệp không phải ảnh hợp lệ.",
           "failed": "Tải ảnh không thành công. Thử lại."
         },

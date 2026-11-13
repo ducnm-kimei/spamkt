@@ -4,7 +4,14 @@
 // audited view each) and lives only in this component's state, gone when the viewer closes.
 // Upload and delete need customer.clinical.note (the server checks again). No message names the
 // file or repeats a URL.
-import { CLINICAL_PHOTO_KINDS, DISPLAY_TIME_ZONE, type ClinicalPhotoMeta } from '@spamkt/shared';
+import {
+  CLINICAL_PHOTO_KINDS,
+  CLINICAL_PHOTO_MAX,
+  CLINICAL_PHOTO_MAX_BYTES,
+  DISPLAY_TIME_ZONE,
+  type ClinicalPhotoMeta,
+} from '@spamkt/shared';
+import { Plus } from 'lucide-react';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { SELECT_CLASS } from '@/components/customers/custom-field-input';
@@ -17,7 +24,7 @@ import { Notice } from '@/components/ui/notice';
 import { useToast } from '@/components/ui/toast';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, useMe } from '@/lib/auth/use-me';
-import { clinicalDay } from '@/lib/customers/clinical';
+import { clinicalDay, useOnConsentGone } from '@/lib/customers/clinical';
 import {
   checkPhotoFile,
   CLINICAL_PHOTO_TYPES,
@@ -28,6 +35,7 @@ import {
   type PhotoProblem,
 } from '@/lib/customers/clinical-photos';
 
+const LIMITS = { max: CLINICAL_PHOTO_MAX, mb: CLINICAL_PHOTO_MAX_BYTES / 1_048_576 };
 type Kind = ClinicalPhotoMeta['kind'];
 type Viewing = { photo: ClinicalPhotoMeta; url: string | null; failed: boolean; broken: boolean };
 const today = () =>
@@ -85,7 +93,7 @@ function UploadForm({
           accept={CLINICAL_PHOTO_TYPES.join(',')}
           onChange={(event) => choose(event.target.files?.[0])}
         />
-        <p className="text-xs text-ink-muted">{t('fileHint')}</p>
+        <p className="text-xs text-ink-muted">{t('fileHint', { max: LIMITS.mb })}</p>
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1">
@@ -120,7 +128,7 @@ function UploadForm({
       </div>
       {problem !== null ? (
         <Notice tone="danger" live>
-          {t(`error.${problem}`)}
+          {t(`error.${problem}`, { max: problem === 'limit' ? LIMITS.max : LIMITS.mb })}
         </Notice>
       ) : null}
       <div className="flex flex-wrap justify-end gap-2">
@@ -144,6 +152,7 @@ export function ClinicalPhotos({
   const me = useMe();
   const canNote = me.data !== undefined && can(me.data, 'customer.clinical.note');
   const remove = useDeleteClinicalPhoto(customerId);
+  const onConsentGone = useOnConsentGone(customerId);
   const [viewing, setViewing] = useState<Viewing | null>(null);
   const [adding, setAdding] = useState(false);
   const [deleting, setDeleting] = useState<ClinicalPhotoMeta | null>(null);
@@ -162,7 +171,10 @@ export function ClinicalPhotos({
       setViewing((v) => (latest.current === turn && v ? { ...v, ...next } : v));
     requestPhotoUrl(session.api(), customerId, photo.id).then(
       (url) => settle({ url }),
-      () => settle({ failed: true }),
+      (error: unknown) => {
+        void onConsentGone(error);
+        settle({ failed: true });
+      },
     );
   };
   const close = () => {
@@ -176,6 +188,7 @@ export function ClinicalPhotos({
         <p className="text-sm text-ink-muted">{t('count', { count: photos.length })}</p>
         {canNote && !adding ? (
           <Button variant="outline" onClick={() => setAdding(true)}>
+            <Plus aria-hidden="true" />
             {t('upload')}
           </Button>
         ) : null}

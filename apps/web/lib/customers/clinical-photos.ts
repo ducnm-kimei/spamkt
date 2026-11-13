@@ -7,10 +7,9 @@ import {
   CLINICAL_PHOTO_TYPES,
   type ClinicalPhotoCreate,
 } from '@spamkt/shared';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ApiError, unwrap, type ApiClient } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
-import { CLINICAL_KEY } from '@/lib/customers/clinical';
+import { useClinicalWrite } from '@/lib/customers/clinical';
 
 export { CLINICAL_PHOTO_MAX_BYTES, CLINICAL_PHOTO_TYPES };
 
@@ -73,15 +72,11 @@ export async function requestPhotoUrl(api: ApiClient, id: string, photoId: strin
   return url;
 }
 
-/** A photo write is not kept (gcTime 0); the record is read again once, so the list follows. */
+/** Same rules as every skin/health write (clinical.ts): not kept, the record alone is read again,
+ * a withdrawn consent clears the tab. */
 function usePhotoWrite<T>(id: string, write: (api: ApiClient, input: T) => Promise<unknown>) {
   const session = useAuthSession();
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: T) => write(session.api(), input),
-    gcTime: 0,
-    onSuccess: () => client.invalidateQueries({ queryKey: CLINICAL_KEY(id) }),
-  });
+  return useClinicalWrite(id, (input: T) => write(session.api(), input));
 }
 export const useUploadClinicalPhoto = (id: string) =>
   usePhotoWrite(id, (api, input: { file: File } & Pick<ClinicalPhotoCreate, 'kind' | 'takenOn'>) =>

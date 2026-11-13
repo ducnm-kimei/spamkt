@@ -93,8 +93,21 @@ export function clinicalProfilePatch(
   return Object.keys(body).length > 1 ? body : null;
 }
 
-function useClinicalWrite<T>(id: string, write: (body: T) => Promise<unknown>) {
+/** The consent is gone (409 CONSENT_REQUIRED from any skin/health call): the record leaves the
+ * screen and the cache, and the consents are read again so the tab moves to "chưa đồng ý". */
+export function useOnConsentGone(id: string) {
   const client = useQueryClient();
+  return async (error: unknown) => {
+    if (!(error instanceof ApiError)) return;
+    if (error.code !== CLINICAL_ERROR_CODES.CONSENT_REQUIRED) return;
+    forgetClinical(client, id);
+    await client.invalidateQueries({ queryKey: CONSENT_KEY(id) });
+  };
+}
+
+export function useClinicalWrite<T>(id: string, write: (body: T) => Promise<unknown>) {
+  const client = useQueryClient();
+  const onConsentGone = useOnConsentGone(id);
   return useMutation({
     mutationFn: write,
     gcTime: 0,
@@ -104,14 +117,7 @@ function useClinicalWrite<T>(id: string, write: (body: T) => Promise<unknown>) {
       await client.invalidateQueries({ queryKey: CLINICAL_KEY(id), refetchType: 'none' });
       await client.refetchQueries({ queryKey: [...CLINICAL_KEY(id), 'record'], type: 'active' });
     },
-    // The consent is gone: the record leaves the screen and the cache, and the consents are read
-    // again so the tab moves to "chưa đồng ý".
-    onError: async (error) => {
-      if (!(error instanceof ApiError)) return;
-      if (error.code !== CLINICAL_ERROR_CODES.CONSENT_REQUIRED) return;
-      forgetClinical(client, id);
-      await client.invalidateQueries({ queryKey: CONSENT_KEY(id) });
-    },
+    onError: onConsentGone,
   });
 }
 export function useUpdateClinicalProfile(id: string) {

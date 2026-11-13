@@ -115,17 +115,22 @@ interface Options {
   slot?: () => Response;
   confirm?: () => Response;
   storage?: () => Response;
+  /** Checked first. */
+  route?: (c: Call) => Response | undefined;
+  record?: Record<string, unknown>;
 }
 /** The API is scripted by `mockApi`; the storage slot is intercepted before it, so the multipart
  * body is kept as the FormData that was sent. */
 function setup(options: Options = {}) {
   const calls = mockApi((c) => {
+    const routed = options.route?.(c);
+    if (routed !== undefined) return routed;
     if (c.path === '/me') return json(options.me ?? writer);
     if (c.path === `/customers/${ID}`) return json(profile);
     if (c.path === `/customers/${ID}/timeline`) return json({ items: [], nextCursor: null });
     if (c.path === '/customer-fields') return json({ items: [] });
     if (c.path === `/customers/${ID}/consents`) return json(consents);
-    if (c.path === `/customers/${ID}/clinical`) return json(clinical);
+    if (c.path === `/customers/${ID}/clinical`) return json(options.record ?? clinical);
     const photos = `/customers/${ID}/clinical/photos`;
     if (c.method === 'POST' && c.path === `${photos}/${PHOTO}/url`)
       return (
@@ -255,14 +260,14 @@ describe('photo buttons follow customer.clinical.note', () => {
     renderScreen(<CustomerProfile id={ID} />);
     await openClinical();
     expect(screen.getAllByRole('button', { name: /^Xem ảnh/ })).toHaveLength(2);
-    expect(screen.queryByRole('button', { name: '+ Tải ảnh' }) !== null).toBe(shown);
+    expect(screen.queryByRole('button', { name: 'Tải ảnh' }) !== null).toBe(shown);
     expect(screen.queryAllByRole('button', { name: /^Xóa ảnh/ }).length > 0).toBe(shown);
   });
 });
 
 describe('uploading a photo', () => {
   const upload = async () => {
-    await userEvent.click(screen.getByRole('button', { name: '+ Tải ảnh' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Tải ảnh' }));
     choose(picture());
     await userEvent.click(screen.getByRole('button', { name: 'Tải lên' }));
   };
@@ -289,7 +294,7 @@ describe('uploading a photo', () => {
     const { calls } = setup();
     renderScreen(<CustomerProfile id={ID} />);
     await openClinical();
-    await userEvent.click(screen.getByRole('button', { name: '+ Tải ảnh' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Tải ảnh' }));
     choose(picture('image/gif'));
     expect(await screen.findByText('Chỉ nhận ảnh JPEG, PNG hoặc HEIC.')).toBeTruthy();
     const big = picture();
@@ -342,4 +347,92 @@ describe('deleting a photo', () => {
     );
     await waitFor(() => expect(reads(calls)).toBe(2));
   });
+});
+
+const NO_CONSENT = 'Khách chưa đồng ý xử lý dữ liệu sức khỏe. Vui lòng cập nhật tại thẻ Đồng ý.';
+const notePages = (calls: Call[]) =>
+  calls.filter((c) => c.method === 'GET' && c.path === `/customers/${ID}/clinical/notes`).length;
+
+describe('a photo write reads only the record again', () => {
+  it('older note pages already open are not read (and audited) again', async () => {
+    const { calls } = setup({
+      record: { ...clinical, notesNextCursor: 'c1' },
+      route: (c) =>
+        c.method === 'GET' && c.path === `/customers/${ID}/clinical/notes`
+          ? json({ items: [], nextCursor: null })
+          : undefined,
+    });
+    renderScreen(<CustomerProfile id={ID} />);
+    await openClinical();
+    await userEvent.click(screen.getByRole('button', { name: 'Tải thêm' }));
+    await waitFor(() => expect(notePages(calls)).toBe(1));
+    await userEvent.click(screen.getByRole('button', { name: 'Tải ảnh' }));
+    choose(picture());
+    await userEvent.click(screen.getByRole('button', { name: 'Tải lên' }));
+    await waitFor(() => expect(reads(calls)).toBe(2));
+    await userEvent.click(screen.getAllByRole('button', { name: /^Xóa ảnh/ })[0]!);
+    const dialog = await screen.findByRole('dialog', { name: 'Xóa ảnh này?' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Xóa ảnh' }));
+    await waitFor(() => expect(reads(calls)).toBe(3));
+    expect(notePages(calls)).toBe(1);
+  });
+});
+
+describe('a photo call refused with CONSENT_REQUIRED', () => {
+  it.each(['upload', 'delete', 'view'] as const)(
+    '%s: the tab says no consent, nothing of the record stays',
+    async (action) => {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      let withdrawn = false;
+      const refuse = () => {
+        withdrawn = true;
+        return problem(409, 'CONSENT_REQUIRED');
+      };
+      const { calls } = setup({
+        slot: refuse,
+        url: refuse,
+        route: (c) => {
+          if (c.method === 'DELETE') return refuse();
+          if (!withdrawn || c.method !== 'GET') return undefined;
+          if (c.path === `/customers/${ID}/consents`)
+            return json({ ...consents, effective: { ...consentEntry, status: 'withdrawn' } });
+          if (c.path === `/customers/${ID}/clinical`) return problem(409, 'CONSENT_REQUIRED');
+          return undefined;
+        },
+      });
+      renderScreen(<CustomerProfile id={ID} />, client);
+      await openClinical();
+      const consentReads = () =>
+        calls.filter((c) => c.method === 'GET' && c.path === `/customers/${ID}/consents`).length;
+      const before = consentReads();
+      if (action === 'upload') {
+        await userEvent.click(screen.getByRole('button', { name: 'Tải ảnh' }));
+        choose(picture());
+        await userEvent.click(screen.getByRole('button', { name: 'Tải lên' }));
+      } else if (action === 'delete') {
+        await userEvent.click(screen.getAllByRole('button', { name: /^Xóa ảnh/ })[0]!);
+        const dialog = await screen.findByRole('dialog', { name: 'Xóa ảnh này?' });
+        await userEvent.click(within(dialog).getByRole('button', { name: 'Xóa ảnh' }));
+      } else {
+        await userEvent.click(screen.getAllByRole('button', { name: /^Xem ảnh/ })[0]!);
+      }
+      expect(await screen.findByText(NO_CONSENT)).toBeTruthy();
+      expect(screen.queryByRole('img')).toBeNull();
+      expect(screen.queryAllByRole('button', { name: /^Xem ảnh/ })).toHaveLength(0);
+      expect(screen.queryByText('Ảnh trước / sau')).toBeNull();
+      // The tab's own query observer may keep an empty entry that failed with the same 409; what
+      // must not stay is any data, or any signed URL, anywhere in the cache.
+      const left = client.getQueryCache().findAll({ queryKey: ['customers', 'clinical'] });
+      expect(left.filter((q) => q.state.data !== undefined)).toEqual([]);
+      const kept = JSON.stringify(
+        client
+          .getQueryCache()
+          .getAll()
+          .map((q) => q.state.data),
+      );
+      expect(kept).not.toContain('SECRET');
+      expect(kept).not.toContain('files.test');
+      expect(consentReads()).toBeGreaterThan(before);
+    },
+  );
 });
