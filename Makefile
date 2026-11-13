@@ -139,12 +139,14 @@ $(error MIGRATE_DB may only name a spamkt_migrate_gate* scratch database)
 endif
 RUN_MIGRATE = $(COMPOSE) run --rm $(TOOLS_BUILD) $(if $(MIGRATE_DB),-e DB_NAME=$(MIGRATE_DB)) migrate sh -c
 
-test: ## Migrate the test DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), then test-sql and test-migrate-gate (under the heavy lock)
+test: ## Migrate the test DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), then the log scan, then test-sql and test-migrate-gate (under the heavy lock)
 	@$(HEAVY) $(MAKE) --no-print-directory test-suite
 
 # The body of make test, run under the heavy lock; call make test, not this.
+# S3-20g: every @spamkt/api logger is teed to TEST_LOG_DIR (apps/api/test/setup/log-tee.ts), then
+# log-scan.mjs fails on a full phone or skin/health data in those lines (exit 2: nothing was teed).
 test-suite: test-db
-	$(TOOLS) npm test
+	$(TOOLS) sh -c 'rm -rf .test-tmp/test-logs && TEST_LOG_DIR=/repo/.test-tmp/test-logs npm test && node apps/api/test/support/log-scan.mjs .test-tmp/test-logs'
 	$(RUN_TEST_SQL)
 	$(MAKE) --no-print-directory test-migrate-gate
 
