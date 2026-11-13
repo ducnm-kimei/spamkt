@@ -2,7 +2,7 @@
 // server scopes and validates (a search shorter than 2 characters is a 400, so it is never sent).
 import { describe, expect, it } from 'vitest';
 import { customerListQuery, CUSTOMERS_KEYS } from '../lib/customers/queries';
-import { editBranchOptions } from '../lib/customers/model';
+import { customFieldValue, editBranchOptions, profilePatch } from '../lib/customers/model';
 import type { Me } from '../lib/auth/use-me';
 
 const ID = '0190b2c0-0000-7000-8000-000000000001';
@@ -121,5 +121,102 @@ describe('editBranchOptions', () => {
         'customer.clinical.note',
       ),
     ).toEqual([B]);
+  });
+});
+
+// S3-18d: the edit body and the typed custom values.
+const base = {
+  version: 3,
+  fullName: 'Nguyễn Thu Hà',
+  birthDate: '1990-05-07',
+  gender: 'female',
+  address: '12 Lê Lợi',
+  tier: 'loyal',
+  stage: 'consulting',
+  customFields: { skin_kind: 'dầu', vip_since: '2024-01-15' },
+} as unknown as Parameters<typeof profilePatch>[0];
+const same = {
+  fullName: 'Nguyễn Thu Hà',
+  birthDate: '1990-05-07',
+  gender: 'female',
+  address: '12 Lê Lợi',
+  tier: 'loyal',
+  stage: 'consulting',
+  customFields: { skin_kind: 'dầu', vip_since: '2024-01-15' },
+} as const;
+
+describe('profilePatch', () => {
+  it('is null when nothing changed', () => {
+    expect(profilePatch(base, same)).toBeNull();
+  });
+
+  it('carries the version and only the keys that changed', () => {
+    expect(profilePatch(base, { ...same, fullName: ' Thu Hà ' })).toEqual({
+      version: 3,
+      fullName: 'Thu Hà',
+    });
+    expect(profilePatch(base, { ...same, tier: 'vip', stage: 'dormant' })).toEqual({
+      version: 3,
+      tier: 'vip',
+      stage: 'dormant',
+    });
+  });
+
+  it('clears a birth date and an address with null', () => {
+    expect(profilePatch(base, { ...same, birthDate: '', address: '  ' })).toEqual({
+      version: 3,
+      birthDate: null,
+      address: null,
+    });
+  });
+
+  it('sends only the custom key that changed, null when cleared', () => {
+    expect(
+      profilePatch(base, { ...same, customFields: { ...same.customFields, skin_kind: 'khô' } }),
+    ).toEqual({ version: 3, customFields: { skin_kind: 'khô' } });
+    expect(
+      profilePatch(base, { ...same, customFields: { ...same.customFields, vip_since: null } }),
+    ).toEqual({ version: 3, customFields: { vip_since: null } });
+    expect(profilePatch(base, { ...same, customFields: { never_set: null } })).toBeNull();
+  });
+});
+
+describe('customFieldValue', () => {
+  it.each([
+    ['12', 12],
+    ['-3.5', -3.5],
+    ['', null],
+  ])('number %j is %j', (raw, value) => {
+    expect(customFieldValue({ type: 'number', options: null }, raw)).toEqual({ ok: true, value });
+  });
+
+  it.each(['1,5', 'abc', '1e3'])('number %j fails', (raw) => {
+    expect(customFieldValue({ type: 'number', options: null }, raw)).toEqual({ ok: false });
+  });
+
+  it('takes a real day only', () => {
+    const date = { type: 'date', options: null } as const;
+    expect(customFieldValue(date, '2024-01-15')).toEqual({ ok: true, value: '2024-01-15' });
+    expect(customFieldValue(date, '15/01/2024')).toEqual({ ok: false });
+    expect(customFieldValue(date, '2024-13-45')).toEqual({ ok: false });
+  });
+
+  it('select must be one of the options', () => {
+    const select = { type: 'select' as const, options: ['dầu', 'khô'] };
+    expect(customFieldValue(select, 'dầu')).toEqual({ ok: true, value: 'dầu' });
+    expect(customFieldValue(select, 'thường')).toEqual({ ok: false });
+  });
+
+  it('boolean is true or false', () => {
+    const flag = { type: 'boolean', options: null } as const;
+    expect(customFieldValue(flag, 'true')).toEqual({ ok: true, value: true });
+    expect(customFieldValue(flag, 'false')).toEqual({ ok: true, value: false });
+    expect(customFieldValue(flag, 'có')).toEqual({ ok: false });
+  });
+
+  it('text is trimmed and at most 500 characters', () => {
+    const text = { type: 'text', options: null } as const;
+    expect(customFieldValue(text, '  ab ')).toEqual({ ok: true, value: 'ab' });
+    expect(customFieldValue(text, 'x'.repeat(501))).toEqual({ ok: false });
   });
 });
