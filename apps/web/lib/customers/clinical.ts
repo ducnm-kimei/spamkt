@@ -3,7 +3,7 @@
 // its tab is open, never kept (gcTime 0), never refetched behind the user (each read is an audit
 // row) and removed from the cache when the tab closes. The cache is memory-only (query-provider).
 import { DISPLAY_TIME_ZONE, type CustomerConsents } from '@spamkt/shared';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
@@ -44,16 +44,22 @@ export function useCustomerClinical(id: string, enabled: boolean) {
   });
 }
 
-/** Drops every skin/health query of the customer when the caller unmounts (tab left, page closed). */
-export function useForgetClinical(id: string) {
+function forgetClinical(client: QueryClient, id: string) {
+  void client.cancelQueries({ queryKey: CLINICAL_KEY(id) });
+  client.removeQueries({ queryKey: CLINICAL_KEY(id) });
+}
+
+/**
+ * Drops every skin/health query of the customer when the caller unmounts (tab left, page closed) and
+ * whenever `keep` turns false (the gate left 'ready', e.g. a withdrawn consent seen on refetch), so a
+ * consent granted again later reads (and audits) anew instead of showing the old record.
+ */
+export function useForgetClinical(id: string, keep = true) {
   const client = useQueryClient();
-  useEffect(
-    () => () => {
-      void client.cancelQueries({ queryKey: CLINICAL_KEY(id) });
-      client.removeQueries({ queryKey: CLINICAL_KEY(id) });
-    },
-    [client, id],
-  );
+  useEffect(() => {
+    if (!keep) forgetClinical(client, id);
+  }, [client, id, keep]);
+  useEffect(() => () => forgetClinical(client, id), [client, id]);
 }
 
 /** dd/MM/yyyy (or dd/MM) in Asia/Ho_Chi_Minh. */

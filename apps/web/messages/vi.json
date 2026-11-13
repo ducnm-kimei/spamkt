@@ -1904,6 +1904,7 @@
       "merged": "Từ hồ sơ đã gộp",
       "notes": "Ghi chú bác sỹ / buổi làm",
       "notesEmpty": "Chưa có ghi chú.",
+      "notesMore": "Còn ghi chú cũ hơn chưa hiển thị.",
       "noteMeta": "{date} · {author} · {kind}:",
       "kind": {
         "doctor_note": "Ghi chú bác sỹ",

@@ -139,7 +139,7 @@ const clinical = {
 
 interface Options {
   me?: unknown;
-  consent?: 'granted' | 'withdrawn' | null;
+  consent?: 'granted' | 'withdrawn' | null | (() => 'granted' | 'withdrawn' | null);
   clinicalResponse?: () => Response;
 }
 function setup(options: Options = {}) {
@@ -149,7 +149,15 @@ function setup(options: Options = {}) {
     if (c.path === `/customers/${ID}/timeline`) return json({ items: [], nextCursor: null });
     if (c.path === '/customer-fields') return json({ items: [] });
     if (c.path === `/customers/${ID}/consents`)
-      return json(consents(options.consent === undefined ? 'granted' : options.consent));
+      return json(
+        consents(
+          typeof options.consent === 'function'
+            ? options.consent()
+            : options.consent === undefined
+              ? 'granted'
+              : options.consent,
+        ),
+      );
     if (c.path === `/customers/${ID}/clinical`)
       return options.clinicalResponse?.() ?? json(clinical);
     return undefined;
@@ -286,5 +294,71 @@ describe('clinical tab read and cache rules', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
     expect(await screen.findByText(SKIN)).toBeTruthy();
     expect(clinicalReads(calls)).toBe(2);
+  });
+
+  it('consent withdrawn then granted while open: the record is dropped and read again', async () => {
+    const client = newClient();
+    let consent: 'granted' | 'withdrawn' = 'granted';
+    const calls = setup({ consent: () => consent });
+    renderScreen(<CustomerProfile id={ID} />, client);
+    await openTab('Hồ sơ da & sức khỏe');
+    expect(await screen.findByText(SKIN)).toBeTruthy();
+    expect(clinicalReads(calls)).toBe(1);
+
+    consent = 'withdrawn';
+    await act(() => client.invalidateQueries({ queryKey: ['customers', 'consents', ID] }));
+    expect(await screen.findByText(NO_CONSENT)).toBeTruthy();
+    expect(screen.queryByText(SKIN)).toBeNull();
+    // The disabled observer may keep an empty query entry; no record data may remain in it.
+    await waitFor(() =>
+      expect(
+        client
+          .getQueryCache()
+          .findAll({ queryKey: ['customers', 'clinical'] })
+          .map((q) => q.state.data),
+      ).toEqual(expect.not.arrayContaining([expect.anything()])),
+    );
+    expect(
+      JSON.stringify(
+        client
+          .getQueryCache()
+          .getAll()
+          .map((q) => q.state.data),
+      ),
+    ).not.toContain('Da hỗn hợp');
+
+    consent = 'granted';
+    await act(() => client.invalidateQueries({ queryKey: ['customers', 'consents', ID] }));
+    await waitFor(() => expect(screen.queryByText(NO_CONSENT)).toBeNull());
+    // The old record must not flash back: a new (audited) read happens before anything is shown.
+    expect(screen.queryByText(SKIN)).toBeNull();
+    expect(await screen.findByText(SKIN)).toBeTruthy();
+    expect(clinicalReads(calls)).toBe(2);
+  });
+
+  it.each([403, 404])('%s: the not-found sentence, no "Thử lại", no skin text', async (status) => {
+    setup({ clinicalResponse: () => problem(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND') });
+    renderScreen(<CustomerProfile id={ID} />);
+    await openTab('Hồ sơ da & sức khỏe');
+    expect(await screen.findByText('Không tìm thấy hồ sơ trong phạm vi của bạn.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
+    expect(screen.queryByText('Không mở được hồ sơ da.')).toBeNull();
+    expect(screen.queryByText(SKIN)).toBeNull();
+  });
+
+  it('notesNextCursor set: a line says older notes are not shown', async () => {
+    setup({ clinicalResponse: () => json({ ...clinical, notesNextCursor: 'cursor-1' }) });
+    renderScreen(<CustomerProfile id={ID} />);
+    await openTab('Hồ sơ da & sức khỏe');
+    expect(await screen.findByText(SKIN)).toBeTruthy();
+    expect(screen.getByText('Còn ghi chú cũ hơn chưa hiển thị.')).toBeTruthy();
+  });
+
+  it('notesNextCursor null: no older-notes line', async () => {
+    setup();
+    renderScreen(<CustomerProfile id={ID} />);
+    await openTab('Hồ sơ da & sức khỏe');
+    expect(await screen.findByText(SKIN)).toBeTruthy();
+    expect(screen.queryByText('Còn ghi chú cũ hơn chưa hiển thị.')).toBeNull();
   });
 });

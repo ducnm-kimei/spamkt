@@ -23,14 +23,19 @@ import { useCustomerConsents } from '@/lib/customers/consents';
 
 export function ClinicalTab({ customerId }: Readonly<{ customerId: string }>) {
   const t = useTranslations('customers.clinical');
-  useForgetClinical(customerId);
+  const tc = useTranslations('customers');
   const me = useMe();
   const allowed = me.data !== undefined && can(me.data, 'customer.clinical.view');
   const consents = useCustomerConsents(customerId, allowed);
   const gate = clinicalGate(me.data, consents.data);
+  // Leaving 'ready' (consent withdrawn, permission gone) drops the record: no stale copy may come back.
+  useForgetClinical(customerId, gate === 'ready');
   const record = useCustomerClinical(customerId, gate === 'ready');
   const consentMissing =
     record.error instanceof ApiError && record.error.code === CLINICAL_ERROR_CODES.CONSENT_REQUIRED;
+  const outOfScope =
+    record.error instanceof ApiError &&
+    (record.error.status === 403 || record.error.status === 404);
 
   const failed = (retry: () => unknown) => (
     <Notice tone="danger" live>
@@ -46,6 +51,7 @@ export function ClinicalTab({ customerId }: Readonly<{ customerId: string }>) {
   if (gate === 'no_permission') body = sentence(t('noPermission'));
   else if (consents.isError) body = failed(consents.refetch);
   else if (gate === 'no_consent' || consentMissing) body = sentence(t('noConsent'));
+  else if (outOfScope) body = sentence(tc('profile.notFound'));
   else if (record.isError) body = failed(record.refetch);
   else if (gate === 'loading' || !record.data) {
     body = (

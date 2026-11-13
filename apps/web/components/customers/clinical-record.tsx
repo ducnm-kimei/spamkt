@@ -80,6 +80,9 @@ export function ClinicalRecord({ record }: Readonly<{ record: CustomerClinical }
             ))}
           </ul>
         )}
+        {record.notesNextCursor === null ? null : (
+          <p className="text-xs text-ink-muted">{t('notesMore')}</p>
+        )}
       </section>
       <section aria-labelledby={`${ids}-photos`} className="flex flex-col gap-2">
         <h2 id={`${ids}-photos`} className="text-base font-semibold">
