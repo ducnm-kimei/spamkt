@@ -669,7 +669,7 @@
       },
       "errors": {
         "FIELD_KEY_TAKEN": "Mã trường đã dùng.",
-        "FIELD_LIMIT_REACHED": "Đã đủ 30 trường.",
+        "FIELD_LIMIT_REACHED": "Đã đủ {max} trường.",
         "VERSION_CONFLICT": "Trường vừa được người khác sửa.",
         "invalid": "Thông tin trường chưa hợp lệ.",
         "generic": "Đã có lỗi xảy ra. Thử lại sau ít phút."

@@ -1,6 +1,7 @@
 'use client';
 // S3-18l; US-CUS-03; brainstorm §3.16; invariants 2, 3: custom field definitions of the customer
-// profile. Display only (the page needs tenant.settings; the API checks every call). Labels are
+// profile. Display only: reading needs customer.view and writing needs tenant.settings (the API
+// checks every call). Labels are
 // plain text (React escapes them) and never leave the screen: not in toasts, URLs or storage.
 import {
   CUSTOMER_FIELD_MAX,
@@ -44,6 +45,7 @@ const badOptions = (options: string[]) =>
 
 export function CustomerFieldsPanel() {
   const t = useTranslations('settings.customerFields');
+  const errors = useTranslations('settings.customerFields.errors');
   const list = useCustomerFieldDefs(true);
   const items = list.data ?? [];
   return (
@@ -84,7 +86,12 @@ export function CustomerFieldsPanel() {
             ))}
           </ul>
         ) : null}
-        {list.data ? <AddForm /> : null}
+        {list.data && items.length >= CUSTOMER_FIELD_MAX ? (
+          <Notice>{errors('FIELD_LIMIT_REACHED', { max: CUSTOMER_FIELD_MAX })}</Notice>
+        ) : null}
+        {list.data && items.length < CUSTOMER_FIELD_MAX ? (
+          <AddForm nextOrder={Math.max(-1, ...items.map((i) => i.sortOrder)) + 1} />
+        ) : null}
       </CardContent>
     </Card>
   );
@@ -199,7 +206,11 @@ function Item({ item, onReload }: Readonly<{ item: FieldDef; onReload: () => voi
           />
         </div>
         {bad ? <FormError id={`cf-invalid-${item.id}`}>{errors('invalid')}</FormError> : null}
-        {key ? <FormError id={`cf-error-${item.id}`}>{errors(key)}</FormError> : null}
+        {key ? (
+          <FormError id={`cf-error-${item.id}`}>
+            {errors(key, { max: CUSTOMER_FIELD_MAX })}
+          </FormError>
+        ) : null}
         <div className="flex flex-wrap justify-end gap-2">
           {conflict ? (
             <Button variant="outline" onClick={reload}>
@@ -253,7 +264,9 @@ function Item({ item, onReload }: Readonly<{ item: FieldDef; onReload: () => voi
       </div>
       {key ? (
         <div className="flex flex-wrap items-center gap-2">
-          <FormError id={`cf-error-${item.id}`}>{errors(key)}</FormError>
+          <FormError id={`cf-error-${item.id}`}>
+            {errors(key, { max: CUSTOMER_FIELD_MAX })}
+          </FormError>
           {conflict ? (
             <Button variant="outline" size="sm" onClick={reload}>
               {t('reload')}
@@ -265,7 +278,7 @@ function Item({ item, onReload }: Readonly<{ item: FieldDef; onReload: () => voi
   );
 }
 
-function AddForm() {
+function AddForm({ nextOrder }: Readonly<{ nextOrder: number }>) {
   const t = useTranslations('settings.customerFields');
   const errors = useTranslations('settings.customerFields.errors');
   const types = useTranslations('settings.customerFields.types');
@@ -291,7 +304,13 @@ function AddForm() {
     }
     setBad(false);
     create.mutate(
-      { key, label: label.trim(), type, ...(type === 'select' ? { options } : {}) },
+      {
+        key,
+        label: label.trim(),
+        type,
+        sortOrder: Math.min(nextOrder, 1000),
+        ...(type === 'select' ? { options } : {}),
+      },
       {
         onSuccess: () => {
           setLabel('');
@@ -363,7 +382,9 @@ function AddForm() {
       ) : null}
       {bad ? <FormError id="cf-add-invalid">{errors('invalid')}</FormError> : null}
       {create.isError ? (
-        <FormError id="cf-add-error">{errors(customerFieldErrorKey(create.error))}</FormError>
+        <FormError id="cf-add-error">
+          {errors(customerFieldErrorKey(create.error), { max: CUSTOMER_FIELD_MAX })}
+        </FormError>
       ) : null}
       <div className="flex justify-end">
         <Button type="submit" aria-disabled={create.isPending}>

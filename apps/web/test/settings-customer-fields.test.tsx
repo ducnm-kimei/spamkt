@@ -43,7 +43,7 @@ const def = (n: number, over: Record<string, unknown> = {}) => ({
 function routes(
   items: unknown[],
   extra?: (c: Call) => Response | undefined,
-  me: unknown = ownerMe,
+  me: unknown = { ...ownerMe, permissions: { ...ownerMe.permissions, 'customer.view': ALL } },
 ) {
   return (c: Call) => {
     if (c.path === '/me') return json(me);
@@ -58,6 +58,16 @@ describe('customer data settings page', () => {
     const calls = mockApi(
       routes([], undefined, { ...managerMe, permissions: { 'chat.view': ALL } }),
     );
+    renderScreen(<Page />);
+    expect(await screen.findByRole('heading', { name: 'Bạn chưa có quyền truy cập' })).toBeTruthy();
+    expect(calls.some((c) => c.path === '/customer-fields')).toBe(false);
+  });
+
+  it.each([
+    ['tenant.settings', { 'tenant.settings': ALL }],
+    ['customer.view', { 'customer.view': ALL }],
+  ])('shows the forbidden page with only %s and calls no API', async (_held, permissions) => {
+    const calls = mockApi(routes([], undefined, { ...managerMe, permissions }));
     renderScreen(<Page />);
     expect(await screen.findByRole('heading', { name: 'Bạn chưa có quyền truy cập' })).toBeTruthy();
     expect(calls.some((c) => c.path === '/customer-fields')).toBe(false);
@@ -103,13 +113,40 @@ describe('customer data settings page', () => {
     await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
     expect(calls.find((c) => c.method === 'POST')).toMatchObject({
       path: '/customer-fields',
-      body: { key: 'nghe_nghiep', label: 'Nghề nghiệp', type: 'text' },
+      body: { key: 'nghe_nghiep', label: 'Nghề nghiệp', type: 'text', sortOrder: 0 },
     });
     expect(Object.keys(calls.find((c) => c.method === 'POST')!.body).sort()).toEqual([
       'key',
       'label',
+      'sortOrder',
       'type',
     ]);
+  });
+
+  it('puts a new field after the existing ones (max sortOrder + 1, archived included)', async () => {
+    const calls = mockApi(
+      routes([def(1), def(7, { archived: true })], (c) =>
+        c.method === 'POST' ? json(def(9), 201) : undefined,
+      ),
+    );
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    await user.type(await screen.findByLabelText('Tên trường mới'), 'Nghề nghiệp');
+    await user.click(screen.getByRole('button', { name: 'Thêm trường' }));
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
+    expect(calls.find((c) => c.method === 'POST')?.body.sortOrder).toBe(8);
+  });
+
+  it('replaces the add form with the limit sentence at 30 fields, archived included', async () => {
+    const calls = mockApi(
+      routes(Array.from({ length: 30 }, (_, i) => def(i + 1, { archived: i === 0 }))),
+    );
+    renderScreen(<Page />);
+    expect(await screen.findByText('Đã đủ 30 trường.')).toBeTruthy();
+    expect(screen.getByText('30/30 trường')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Thêm trường' })).toBeNull();
+    expect(screen.queryByLabelText('Tên trường mới')).toBeNull();
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
   });
 
   it('adds a select field with its options and an edited key', async () => {
@@ -131,6 +168,7 @@ describe('customer data settings page', () => {
       label: 'Loại da',
       type: 'select',
       options: ['Da dầu', 'Da khô'],
+      sortOrder: 0,
     });
   });
 
