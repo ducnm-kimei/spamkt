@@ -1848,6 +1848,41 @@
       "edit": "Chỉnh sửa",
       "changeAssignee": "Đổi trong hộp chat"
     },
+    "identities": {
+      "addPhone": "Thêm SĐT",
+      "newPhone": "Số điện thoại mới",
+      "save": "Lưu",
+      "cancel": "Hủy",
+      "change": "Đổi",
+      "remove": "Gỡ",
+      "removeTitle": "Gỡ số điện thoại này khỏi hồ sơ?",
+      "removeBody": "Khách vẫn còn các định danh khác của hồ sơ.",
+      "removeConfirm": "Gỡ số",
+      "exists": "SĐT này đã có ở hồ sơ khác.",
+      "limit": "Mỗi khách tối đa 5 số điện thoại.",
+      "invalid": "Số điện thoại không hợp lệ.",
+      "failed": "Chưa lưu được. Hãy thử lại."
+    },
+    "merge": {
+      "title": "Gộp hồ sơ",
+      "description": "Chọn hồ sơ được giữ lại.",
+      "keep": "Giữ hồ sơ này",
+      "warning": "Không hoàn tác được. Lịch sử, hội thoại, định danh của hồ sơ kia chuyển sang hồ sơ được giữ.",
+      "action": "Gộp hồ sơ",
+      "confirmTitle": "Gộp hai hồ sơ này?",
+      "confirmBody": "Việc gộp không hoàn tác được.",
+      "confirm": "Gộp",
+      "done": "Đã gộp hồ sơ.",
+      "section": "Có thể trùng",
+      "samePhone": "cùng SĐT",
+      "open": "Gộp hồ sơ…",
+      "error": {
+        "conflict": "Một trong hai hồ sơ vừa thay đổi. Hãy tải lại.",
+        "notDuplicate": "Hai hồ sơ này không có ghi nhận trùng số điện thoại.",
+        "crossBranch": "Bạn cần quyền sửa khách ở mọi cơ sở của hai hồ sơ.",
+        "generic": "Chưa gộp được. Hãy thử lại."
+      }
+    },
     "edit": {
       "title": "Sửa thông tin khách hàng",
       "nameRequired": "Hãy nhập họ tên khách hàng.",
