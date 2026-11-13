@@ -34,13 +34,13 @@ Chính sách ở `scripts/cook3-helpers/models.json` (cho cả cook2 và cook3),
 | Review `code-review` bằng agent chung | `[review R0..R3]` (`needs-owner` tính R3) | `sonnet`; `opus` chỉ cho R3 |
 | Đánh giá rủi ro R2+ (JSON) | `[risk]` | `sonnet` |
 | Đối chiếu kế hoạch/đặc tả với kết quả (khi giao agent) | `[spec]` | `sonnet` |
-| Agent viết code (§6.3a) | `[implement <độ phức tạp> R<n>]` | theo `implement` của `models.json` (`opus` từ R3) |
+| Agent viết code (§6.3a) | `[implement <độ phức tạp> R<n>]` | theo `implement` của `models.json`: `sonnet` cho thấp/vừa (kể cả R2 và RLS/quyền dùng cơ chế sẵn có); `opus` cho cao, R3 theo `pr_risk.py`, hoặc từ vòng sửa thứ 2 |
 | Việc cơ học: trạng thái, mô tả follow-up, bảng docs, dò file | `[chore]` | `haiku` |
 | `tenant-reviewer`, `zalo-reviewer`, `security-reviewer` | không cần thẻ | **luôn `opus`** (frontmatter; không truyền model khác) |
 
-- Lớp chặn rò dữ liệu khách (cách ly tenant, quyền có phạm vi, phiên Zalo, bảo mật) **giữ `opus`**, không cắt.
+- Lớp chặn rò dữ liệu khách (cách ly tenant, quyền có phạm vi, phiên Zalo, bảo mật) là **reviewer ghim**, **giữ `opus`**, không cắt. Agent viết code **không** lên `opus` chỉ vì chạm RLS/quyền: chỉ R3, định danh/gộp khách, mã hóa, phiên Zalo, hàng đợi gửi (độ phức tạp cao) mới `opus` (đồng bộ `agent-workflow.md` §5a, 14/11/2026).
 - `haiku` **không bao giờ** dùng cho review hay chấm R0–R3: chấm thấp một PR R3 làm bỏ qua security review.
-- PR `needs-owner` (vùng nhạy cảm của §6.3) tính là R3 cho cả `[review]` và `[implement]`.
+- PR `needs-owner` (vùng nhạy cảm của §6.3) tính là R3 cho `[review]`; `[implement]` dùng mức R của `pr_risk.py` (nhãn `needs-owner` không tự nâng agent viết code lên `opus`).
 - Thẻ `plan`/`implement` phải khớp `complexity` trong `state.json` (ghi state trước khi giao agent). Không fork trong phiên cook.
 - Phiên giám sát `cook2-<T>-watch` chạy `haiku` (`COOK2_WATCH_MODEL` để đổi); phiên điều phối giữ `COOK2_MODEL` (mặc định `sonnet`).
 - Đổi chính sách: PR riêng sửa `models.json` (file cổng, phiên cook không sửa được).
@@ -102,7 +102,7 @@ Chọn độ phức tạp, ghi vào `state.json` và `metrics.md` kèm một dò
 | --- | --- | --- | --- |
 | Thấp | R0/R1, một lớp, không migration, không logic nghiệp vụ mới | sonnet | sonnet |
 | Vừa | migration/truy vấn/endpoint, R2, 2–3 PR | sonnet | sonnet (agent chung; agent ghim §1a vẫn opus) |
-| Cao | R3, định danh/gộp khách, phân quyền/mã hóa/xác thực, thiết kế chưa rõ, > 3 PR | opus | theo rủi ro PR (§1a) |
+| Cao | R3, định danh/gộp khách, mã hóa và khóa, phiên Zalo, hàng đợi gửi, thiết kế chưa rõ, > 3 PR (RLS/quyền dùng cơ chế sẵn có đứng một mình là Vừa) | opus | theo rủi ro PR (§1a) |
 
 Brief cho agent: task trong `docs/plan/tasks/<sprint>.md`, `CLAUDE.md`, skill dự án liên quan (`tenant-data` khi chạm DB/quyền/dữ liệu nhạy cảm/audit; `zalo-channel` khi chạm Zalo/hàng đợi gửi/campaign; skill web khi chạm `apps/web`; `db-migration` khi có migration), `docs/plan/open-questions.md`, `docs/plan/workflow/engineering-rules.md`. Agent đọc **code thật**, nêu **2–3 hướng**, chọn một kèm lý do, liệt kê bất biến bị chạm, rủi ro, điểm chưa rõ → `<W>/brainstorm.md`.
 Câu hỏi **chặn** (thuộc câu hỏi mở hoặc cần quyết định mới của chủ dự án): task `blocked`, thông báo, in `COOK_RESULT: stopped`. **Không đoán.**
@@ -171,7 +171,7 @@ Không chờ Codex reset. Ghi `"executor": "claude"` (kèm lý do và giờ) và
 
 **Cách làm từng phase** (thay §6.3; §6.4 trở đi giữ nguyên):
 1. Tạo/đổi nhánh như `phase.sh` (không reset, không rebase): nhánh đã có thì `git switch <nhánh>`, có trên origin thì `git switch -c <nhánh> --track origin/<nhánh>`, chưa có thì `git switch -c <nhánh> <origin/dev hoặc nhánh phase cha>`. `step=codex_running` (giữ tên bước cho runner), `executor=claude`.
-2. Giao **agent Claude mới** (Agent tool, chạy nền) trong chính worktree này. Model theo §1a: thẻ `[implement <độ phức tạp> R<n>]`, model do `models.json` quyết (`sonnet` cho thấp/vừa, `opus` cho cao hoặc R3; không `fable`). Prompt gồm:
+2. Giao **agent Claude mới** (Agent tool, chạy nền) trong chính worktree này. Model theo §1a: thẻ `[implement <độ phức tạp> R<n>]`, model do `models.json` quyết (`sonnet` cho thấp/vừa, `opus` cho cao hoặc R3 theo `pr_risk.py`; chạm RLS/quyền đứng một mình không nâng; không `fable`). Prompt gồm:
    - **nguyên văn** `<W>/prompt-<phase>.md` (cùng bản đã viết cho Codex, không rút gọn);
    - yêu cầu nạp và theo đúng skill như Codex được dặn trong prompt, tối thiểu: `test-driven-development`, `verification-before-completion`, `systematic-debugging`; thêm `tenant-data` khi chạm DB/API/quyền/dữ liệu nhạy cảm, `zalo-channel` khi chạm gateway/chat/channel/campaign/hàng đợi gửi, `db-migration` khi có migration; skill bên thứ ba theo stack khi chạm `apps/web` (`next-best-practices`, `react-best-practices`, `tailwind-css-patterns`, `shadcn`, `accessibility`). Thứ tự ưu tiên theo `CLAUDE.md`;
    - đúng danh sách **cấm** của Codex (§6.2): không merge, push, commit, `gh`, Docker/`make up`/`make test` (Claude điều phối chạy kiểm chứng), không sửa ngoài phạm vi phase hay tài liệu quy trình (`.claude/`, `docs/plan/workflow/`, `scripts/cook*`), không thêm secret, không gọi dịch vụ thật (chỉ `FakeChannel`), không `.skip`/`.only`;
