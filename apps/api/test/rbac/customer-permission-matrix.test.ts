@@ -16,7 +16,7 @@
 // (invariants 7, 8). Error bodies never carry a skin/health marker nor a fixture phone. A mounted
 // customer read route without an entry in CUSTOMER_READ_ROUTE_SPECS, or an entry without a route,
 // turns the suite red. The customer WRITE routes are covered by S3-20d. Negative proof: a widened
-// cell (technician, then Sale customer.view assigned -> branch) written as the schema owner is
+// cell (technician, then Sale customer.view assigned -> all) written as the schema owner is
 // reported for exactly the holders of that role, on exactly the cells the widened table reaches.
 // Real server, Compose Postgres/Redis, no external service (the photo URL is signed locally).
 // CUSTOMER_MATRIX_OUT=<file> writes the ledger (fixture keys and codes only, never ids nor text).
@@ -376,6 +376,7 @@ async function decorate(w: CustomerWorld): Promise<void> {
     const uploader = w.cw.senders[key];
     await withTenant(t.tenantId, async (tx) => {
       await crypto.initialize(tx, t.tenantId);
+      const indexes: { id: string; bidx: Buffer }[] = [];
       for (const cust of w.customers.filter((c) => c.tenant === key && !c.merged)) {
         const value = `+849${String(next++)}`;
         phoneForms.push(value, `0${value.slice(3)}`);
@@ -385,6 +386,15 @@ async function decorate(w: CustomerWorld): Promise<void> {
             value, value_bidx)
           VALUES (${uuidv7()}, ${t.tenantId}, ${cust.id}, 'phone', ${value},
             ${Buffer.from(index, 'hex')})`);
+        indexes.push({ id: cust.id, bidx: Buffer.from(index, 'hex') });
+      }
+      // One duplicate pair per tenant (the first customer claims the second one's phone), so
+      // GET /customers/duplicates lists something for whoever sees both sides.
+      const [first, second] = indexes;
+      if (first !== undefined && second !== undefined) {
+        await tx.execute(sql`INSERT INTO customer_phone_claims (tenant_id, customer_id, value_bidx,
+            created_by)
+          VALUES (${t.tenantId}, ${first.id}, ${second.bidx}, ${uploader})`);
       }
       const [tag, field] = [uuidv7(), uuidv7()];
       await tx.execute(sql`INSERT INTO customer_tag_defs (id, tenant_id, name, color)

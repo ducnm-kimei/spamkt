@@ -91,10 +91,11 @@ interface RouteLike {
 
 const verbOf = (r: RouteLike) => r.verb ?? r.route.split(' ', 1)[0]!;
 
-/** A mounted customer read route: permission customer.*, GET or one of the read-only POSTs. */
+/** A mounted customer read route: permission customer.* or a path under /customer*, GET or one of
+ * the read-only POSTs (a route there with another permission still needs an entry). */
 export const isCustomerReadRoute = (r: RouteLike): boolean =>
-  r.permission !== undefined &&
-  r.permission.startsWith('customer.') &&
+  (r.permission?.startsWith('customer.') === true ||
+    (r.route.split(' ')[1] ?? '').startsWith('/customer')) &&
   (verbOf(r) === 'GET' || CUSTOMER_READ_POSTS.has(r.route));
 
 /** Mounted customer read routes without an entry in `specs` (a new route turns the matrix red). */
