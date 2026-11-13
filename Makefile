@@ -27,7 +27,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (local CI, cook2 verify.sh) runs at once. Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -325,6 +325,11 @@ build-images: ## Build the production (runtime) images of api, web and zalo-gate
 # scripts/smoke-zalo.sh. Removes the fake-mode gateway afterwards; leaves the stack up (make down).
 smoke-zalo: ## Full-stack Zalo smoke with the fake zca SDK on this project's stack (connect, QR, inbound, reply; never real Zalo)
 	COMPOSE="$(COMPOSE)" MAKE="$(MAKE)" TOOLS_BUILD="$(TOOLS_BUILD)" sh scripts/smoke-zalo.sh
+
+# DEV/TEST ONLY (S2-22a): the same stack and fake-SDK gateway as smoke-zalo, then the Playwright spec
+# (scripts/e2e-zalo/) drives the UI; exit codes as smoke-zalo (10-17 the failing step).
+e2e-zalo: ## Browser e2e with the fake zca SDK on this project's stack (login, connect, QR, inbound, reply; never real Zalo)
+	COMPOSE="$(COMPOSE)" MAKE="$(MAKE)" TOOLS_BUILD="$(TOOLS_BUILD)" sh scripts/smoke-zalo.sh --e2e
 
 # DEV ONLY, TEST Zalo accounts only (CLAUDE.md invariant 10): the gateway under the Compose profile
 # `zalo`, never started by `make up` or `make test`. Accounts come from ZALO_ACCOUNTS in .env.

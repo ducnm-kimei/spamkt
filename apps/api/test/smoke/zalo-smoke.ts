@@ -17,10 +17,15 @@
 // then (best effort) DELETE /channel-accounts/:id. Exit code: 0 passed, else SMOKE_EXIT[step]; the
 // failing step and a stable reason go to stderr. Printed: step names, ids, HTTP statuses and error
 // codes only; never the password, tokens, cookies or message text.
+// SMOKE_MODE=e2e-setup (S2-22a, `make e2e-zalo`, scripts/smoke-zalo.sh --e2e): step 1 only, then the
+// tenant's handoff `{ tenantId, host, email, activationToken }` goes to SMOKE_HANDOFF (an absolute
+// file under the control directory, mode 0600, written then renamed into place) for the Playwright
+// spec (scripts/e2e-zalo/), which reads and removes it and runs steps 2-8 in a browser. Nothing of
+// the handoff is printed.
 import { randomBytes } from 'node:crypto';
-import { existsSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { v7 as uuidv7 } from 'uuid';
 import { createProvisionedTenant } from '../support/provisioned-tenant-fixture.js';
 import { closeDatabase } from '../../src/platform/db/index.js';
@@ -61,12 +66,27 @@ let API_PORT = 0;
 let CONTROL_DIR = '';
 let ROOT_DOMAIN = '';
 let TIMEOUT_MS = 0;
+let MODE: '' | 'e2e-setup' = '';
+let HANDOFF = '';
 function readSettings(): void {
   API_HOST = env('SMOKE_API_HOST', 'caddy');
   API_PORT = intEnv('SMOKE_API_PORT', '80', 1, 65_535);
   CONTROL_DIR = env('SMOKE_CONTROL_DIR', '/zalodata/scripted-zca');
   ROOT_DOMAIN = env('TENANT_ROOT_DOMAIN', 'spa.localhost');
   TIMEOUT_MS = intEnv('SMOKE_STEP_TIMEOUT_S', '60', 1, 600) * 1000;
+  const mode = env('SMOKE_MODE', '');
+  if (mode !== '' && mode !== 'e2e-setup')
+    throw new StepError('setup', 'SMOKE_MODE must be empty or e2e-setup');
+  MODE = mode === 'e2e-setup' ? 'e2e-setup' : '';
+  HANDOFF = env('SMOKE_HANDOFF', '');
+  if (MODE === 'e2e-setup') {
+    const inside = resolve(CONTROL_DIR) + '/';
+    if (!isAbsolute(HANDOFF) || resolve(HANDOFF) !== HANDOFF || !HANDOFF.startsWith(inside))
+      throw new StepError(
+        'setup',
+        'SMOKE_HANDOFF must be an absolute file under the control directory',
+      );
+  }
 }
 
 interface Reply {
@@ -155,7 +175,25 @@ const say = (step: string, detail = '') =>
 type Item = Record<string, unknown>;
 const items = (body: Record<string, unknown>) => (body.items as Item[] | undefined) ?? [];
 
-async function run(): Promise<void> {
+/** e2e-setup: the browser spec's one-time handoff (never printed), renamed into place. */
+function writeHandoff(data: {
+  tenantId: string;
+  host: string;
+  email: string;
+  activationToken: string;
+}) {
+  try {
+    mkdirSync(dirname(HANDOFF), { recursive: true });
+    const next = `${HANDOFF}.tmp`;
+    writeFileSync(next, JSON.stringify(data), { mode: 0o600 });
+    renameSync(next, HANDOFF);
+  } catch {
+    throw new StepError('setup', 'cannot write the e2e handoff file');
+  }
+}
+
+/** Resolves `true` after all eight steps, `false` after the e2e setup alone. */
+async function run(): Promise<boolean> {
   readSettings();
   // 1 setup: a tenant of its own every run (no branch limit, no leftover account in the way).
   const email = `smoke-${uuidv7()}@example.vn`;
@@ -175,6 +213,16 @@ async function run(): Promise<void> {
     writeFileSync(join(CONTROL_DIR, 'allow', tenant.tenantId), '');
   } catch {
     throw new StepError('setup', `cannot allowlist the tenant under ${CONTROL_DIR}/allow`);
+  }
+  if (MODE === 'e2e-setup') {
+    writeHandoff({
+      tenantId: tenant.tenantId,
+      host,
+      email,
+      activationToken: tenant.activation.token,
+    });
+    say('setup', `tenant ${tenant.tenantId}, host ${host}`);
+    return false; // steps 2-8 run in the browser (scripts/e2e-zalo/zalo-connect-reply.spec.mjs)
   }
   say('setup', `tenant ${tenant.tenantId}, host ${host}`);
 
@@ -303,11 +351,12 @@ async function run(): Promise<void> {
       () => null,
     );
   }
+  return true;
 }
 
 try {
-  await run();
-  process.stdout.write('smoke-zalo: PASSED\n');
+  // e2e-setup is only the first step: scripts/smoke-zalo.sh --e2e reports the whole run.
+  if (await run()) process.stdout.write('smoke-zalo: PASSED\n');
   process.exitCode = 0;
 } catch (err) {
   if (err instanceof StepError) {
