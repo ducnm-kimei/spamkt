@@ -101,6 +101,14 @@ export const routes = Object.freeze(
       note: 'tab Giao diện',
     },
     {
+      id: 'settings-customer-data',
+      productPath: '/cai-dat/du-lieu-khach',
+      demoHash: '#/settings',
+      auth: 'tenant',
+      steps: [{ side: 'demo', selector: '.tabs button:nth-child(6)' }],
+      note: 'tab Tin mẫu & trường dữ liệu',
+    },
+    {
       id: 'channel',
       productPath: '/cai-dat/kenh-zalo',
       demoHash: '#/settings',
