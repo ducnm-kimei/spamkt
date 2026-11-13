@@ -1,14 +1,18 @@
 'use client';
 // S3-18c; US-CUS-02, US-CUS-03; brainstorm §3.6; invariants 2, 7: the read-only overview. Everything
 // shown is what the profile API returned (masked phone, plain-text notes); custom fields follow
-// the field definitions, archived ones are skipped. No editing here (S3-18d is later).
+// the field definitions, archived ones are skipped. S3-18d: "Chỉnh sửa" (profile.canEdit), tags
+// through the shared editor, and a link to the inbox to change the assignee (chat.assign).
 import type { CustomerFieldDef } from '@spamkt/shared';
 import type { components } from '@/lib/api/schema';
-import { type ReactNode } from 'react';
+import Link from 'next/link';
+import { useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import { toneOf } from '@/components/inbox/customer-tags-editor';
-import { Badge } from '@/components/ui/badge';
+import { CustomerTagsEditor } from '@/components/inbox/customer-tags-editor';
+import { EditProfileDialog } from '@/components/customers/edit-profile-dialog';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { can, useMe } from '@/lib/auth/use-me';
 import { useCustomerFieldDefs } from '@/lib/customers/queries';
 import { useCustomerNotes } from '@/lib/inbox/customer';
 
@@ -33,6 +37,12 @@ export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
   const t = useTranslations('customers');
   const defs = useCustomerFieldDefs(true);
   const notes = useCustomerNotes(profile.id, true);
+  const me = useMe();
+  const [editing, setEditing] = useState(false);
+  const newest = [...profile.conversations].sort((a, b) =>
+    b.lastMessageAt.localeCompare(a.lastMessageAt),
+  )[0];
+  const canChangeAssignee = me.data !== undefined && can(me.data, 'chat.assign') && newest;
   const dash = '—';
   const fieldText = (def: CustomerFieldDef) => {
     const value = profile.customFields[def.key];
@@ -53,8 +63,13 @@ export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <Card>
-        <CardHeader>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
           <CardTitle as="h2">{t('overview.info')}</CardTitle>
+          {profile.canEdit ? (
+            <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
+              {t('overview.edit')}
+            </Button>
+          ) : null}
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <dl className="flex flex-col gap-3">
@@ -67,17 +82,12 @@ export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
             <Row label={t('overview.tier')}>{t(`tier.${profile.tier}`)}</Row>
             <Row label={t('overview.stage')}>{t(`stage.${profile.stage}`)}</Row>
             <Row label={t('overview.tags')}>
-              {profile.tags.length > 0 ? (
-                <span className="flex flex-wrap gap-1">
-                  {profile.tags.map((tag) => (
-                    <Badge key={tag.id} tone={toneOf(tag.color)}>
-                      {tag.name}
-                    </Badge>
-                  ))}
-                </span>
-              ) : (
-                dash
-              )}
+              <CustomerTagsEditor
+                customerId={profile.id}
+                summaryId={profile.id}
+                tags={profile.tags}
+                canEdit={profile.canEdit}
+              />
             </Row>
           </dl>
           {fields.length > 0 ? (
@@ -153,9 +163,25 @@ export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
             ) : (
               <p className="text-sm text-ink-muted">{t('overview.noAssignee')}</p>
             )}
+            {canChangeAssignee ? (
+              <Link
+                href={`/hop-chat/${newest.id}`}
+                className="mt-3 inline-flex min-h-11 items-center text-sm font-medium text-brand underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+              >
+                {t('overview.changeAssignee')}
+              </Link>
+            ) : null}
           </CardContent>
         </Card>
       </div>
+      {profile.canEdit ? (
+        <EditProfileDialog
+          profile={profile}
+          fields={fields}
+          open={editing}
+          onOpenChange={setEditing}
+        />
+      ) : null}
     </div>
   );
 }

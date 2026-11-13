@@ -6,7 +6,9 @@ import type { CustomerListQuery } from '@spamkt/shared';
 import { CUSTOMER_PAGE_DEFAULT, CUSTOMER_SEARCH_MAX, CUSTOMER_SEARCH_MIN } from '@spamkt/shared';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { unwrap } from '@/lib/api/client';
+import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
+import { CUSTOMER_KEYS } from '@/lib/inbox/customer';
 
 export interface CustomerListFilters {
   q?: string;
@@ -90,5 +92,20 @@ export function useCustomerFieldDefs(enabled: boolean) {
     retry: false,
     staleTime: 300_000,
     queryFn: async () => (await unwrap(session.api().GET('/customer-fields'))).items,
+  });
+}
+
+/** S3-18d; `PATCH /customers/{id}`. Success reloads the profile (cached under `summaryId`) and the
+ * lists; the body (personal data) is never put into an error or kept after the call. */
+export function useUpdateCustomer(profileId: string, summaryId: string) {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: components['schemas']['UpdateCustomerBodyDto']) =>
+      unwrap(session.api().PATCH('/customers/{id}', { params: { path: { id: profileId } }, body })),
+    onSuccess: async () => {
+      void client.invalidateQueries({ queryKey: ['customers', 'list'] });
+      await client.invalidateQueries({ queryKey: CUSTOMER_KEYS.summary(summaryId) });
+    },
   });
 }
