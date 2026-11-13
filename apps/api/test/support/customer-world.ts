@@ -9,7 +9,7 @@
 // schema owner (CLAUDE.md invariant 1; chat-world.ts predates 0042). Skin/health text is sealed by
 // the real CryptoService with the bindings of clinical-read-http.test.ts
 // (`<table>.<column>:<row id>`), after a granted clinical_data consent (the 0051 trigger refuses
-// otherwise). Every customer with a consent, and `q1-none` (data kept, consent then withdrawn: 409),
+// otherwise). Every customer with a consent, and `c-q1-none` (data kept, consent then withdrawn: 409),
 // gets one skin profile `LEAK-SKIN-<rand>` and one doctor note `LEAK-NOTE-<rand>`; the markers stay
 // in memory for leak scans and are never logged nor written to a ledger.
 import { randomBytes } from 'node:crypto';
@@ -46,7 +46,8 @@ export interface CustomerFixture extends BuiltCustomer {
 
 export interface CustomerWorld {
   readonly cw: ChatWorld;
-  /** Fixed customers (tenant A, then `b-q1`). */
+  /** Fixed customers (tenant A, then `c-b-q1`). Keys start with `c-` so they never collide with
+   * the conversation keys of the chat world (whose customers are other rows: chatCustomerIds). */
   readonly customers: readonly CustomerFixture[];
   /** Copies made by freshCustomer (routes with side effects), in creation order. */
   readonly copies: CustomerFixture[];
@@ -156,7 +157,7 @@ async function place(cw: ChatWorld, spec: Spec): Promise<CustomerFixture> {
 }
 
 /** Actors holding `assigned` on some customer.* permission (permissions.md §2 / their custom
- * grants): each gets a Q.1 customer of its own (`q1-mine-<key>`), as a `technician` assignee when
+ * grants): each gets a Q.1 customer of its own (`c-q1-mine-<key>`), as a `technician` assignee when
  * it holds the technician role, else as the `sale` (the kinds that template gives `assigned`). */
 function assignedCustomerHolders(matrix: DocMatrix, actors: readonly ChatActorRef[]) {
   const permissions = Object.keys(matrix).filter((p) => p.startsWith('customer.'));
@@ -190,7 +191,7 @@ export async function buildCustomerWorld(
   const plain = { consent: false, clinical: false, mergedInto: null };
   const specs: Spec[] = [
     ...assignedCustomerHolders(matrix, cw.actors).map((x): Spec => ({
-      key: `q1-mine-${x.key}`,
+      key: `c-q1-mine-${x.key}`,
       tenant: 'a',
       primary: 'q1',
       assignees: [
@@ -198,10 +199,10 @@ export async function buildCustomerWorld(
       ],
       ...plain,
     })),
-    { key: 'q1-other', tenant: 'a', primary: 'q1', assignees: [otherSale], ...plain },
+    { key: 'c-q1-other', tenant: 'a', primary: 'q1', assignees: [otherSale], ...plain },
     // Skin/health data kept, consent withdrawn: 409 CONSENT_REQUIRED in scope.
     {
-      key: 'q1-none',
+      key: 'c-q1-none',
       tenant: 'a',
       primary: 'q1',
       assignees: [],
@@ -209,16 +210,16 @@ export async function buildCustomerWorld(
       clinical: true,
       mergedInto: null,
     },
-    { key: 'q3-none', tenant: 'a', primary: 'q3', assignees: [], ...plain },
+    { key: 'c-q3-none', tenant: 'a', primary: 'q3', assignees: [], ...plain },
     {
-      key: 'q3-mine-sale',
+      key: 'c-q3-mine-sale',
       tenant: 'a',
       primary: 'q3',
       assignees: [ref('sale', 'sale')],
       ...plain,
     },
     {
-      key: 'q1-consent',
+      key: 'c-q1-consent',
       tenant: 'a',
       primary: 'q1',
       assignees: [],
@@ -227,7 +228,7 @@ export async function buildCustomerWorld(
       mergedInto: null,
     },
     {
-      key: 'q1-tech-consent',
+      key: 'c-q1-tech-consent',
       tenant: 'a',
       primary: 'q1',
       assignees: [ref('technician', 'technician')],
@@ -238,12 +239,12 @@ export async function buildCustomerWorld(
   ];
   const customers: CustomerFixture[] = [];
   for (const spec of specs) customers.push(await place(cw, spec));
-  // Assumption (the documents name no target): merged into q1-other, a customer without
+  // Assumption (the documents name no target): merged into c-q1-other, a customer without
   // skin/health rows or consent, so no other fixture's clinical lineage changes.
-  const kept = customers.find((c) => c.key === 'q1-other')!;
+  const kept = customers.find((c) => c.key === 'c-q1-other')!;
   customers.push(
     await place(cw, {
-      key: 'merged',
+      key: 'c-merged',
       tenant: 'a',
       primary: 'q1',
       assignees: [],
@@ -254,7 +255,7 @@ export async function buildCustomerWorld(
   // A consented customer of tenant B with skin/health data: only the tenant keeps it out of reach.
   customers.push(
     await place(cw, {
-      key: 'b-q1',
+      key: 'c-b-q1',
       tenant: 'b',
       primary: 'q1',
       assignees: [],
@@ -293,6 +294,20 @@ export async function freshCustomer(
   world.copies.push(copy);
   return copy;
 }
+
+/**
+ * Ids of the customers buildChatWorld created for its conversations (chat-world.ts `build`: one
+ * per 1-1 thread, fixed ones and freshCopy copies), in both tenants. They are real rows of the same
+ * tenants, unknown to the customer model (their keys belong to the chat world, not to
+ * `customers`). S3-20c: a list matrix must not compare the whole list; it checks the expected
+ * `customers` ids and drops these ids from the "unexpected" set (any other id is a leak).
+ */
+export const chatCustomerIds = (world: CustomerWorld): Set<string> =>
+  new Set(
+    [...world.cw.convs, ...world.cw.copies].flatMap((c) =>
+      c.customerId === null ? [] : [c.customerId],
+    ),
+  );
 
 /** Every skin/health marker written so far (fixed customers and copies), for leak scans. */
 export const allMarkers = (world: CustomerWorld): string[] =>

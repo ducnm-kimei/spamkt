@@ -28,8 +28,14 @@ export interface BuiltCustomer {
   /** The customer's primary branch (customers.primary_branch_id). */
   readonly primary: CustomerLoc;
   readonly assignees: readonly { readonly label: string; readonly kind: 'sale' | 'technician' }[];
-  /** The latest clinical_data consent is `granted` (erd.md decision 30). */
+  /** The customer's own latest clinical_data consent record is `granted` (erd.md decision 30). */
   readonly consent: boolean;
+  /** A customer merged into this one carries a `granted` clinical_data consent newer than every
+   * record of this customer. erd.md §9 "Gộp": the kept profile reads `customer_id IN (kept, the
+   * customers with merged_into_id = kept)` and "đồng ý hiệu lực xét bản ghi mới nhất trên cả tập
+   * đó"; so the effective consent is `consent || mergedFromConsent` (the newest record of the
+   * whole lineage is a grant either on this customer or on a merged one). Omitted = false. */
+  readonly mergedFromConsent?: boolean;
   /** merged_into_id is set (erd.md decision 29). */
   readonly merged: boolean;
 }
@@ -41,6 +47,7 @@ export interface SeenCustomer {
   readonly primary: CustomerLoc;
   /** The actor is an assignee of the customer, of any kind. */
   readonly assigned: boolean;
+  /** The effective consent on the merge lineage (erd.md decision 30, §9 "Gộp"). */
   readonly consent: boolean;
   readonly merged: boolean;
 }
@@ -50,7 +57,7 @@ export const customerSeenBy = (c: BuiltCustomer, actorKey: string): SeenCustomer
   tenant: c.tenant,
   primary: c.primary,
   assigned: c.assignees.some((x) => x.label === actorKey),
-  consent: c.consent,
+  consent: c.consent || c.mergedFromConsent === true,
   merged: c.merged,
 });
 
