@@ -7,6 +7,7 @@ import {
   clinicalGate,
   clinicalProfilePatch,
 } from '../lib/customers/clinical';
+import { checkPhotoFile } from '../lib/customers/clinical-photos';
 
 const SCOPE = { all: true, branchIds: [], assigned: false, own: false };
 const EMPTY = { all: false, branchIds: [], assigned: false, own: false };
@@ -122,5 +123,18 @@ describe('clinicalProfilePatch', () => {
 
   it.each(cases)('$name', ({ profile, next, body }) => {
     expect(clinicalProfilePatch(profile, next)).toEqual(body);
+  });
+});
+
+// S3-18k; US-CUS-10; brainstorm §3.13: the file is checked before any API call.
+describe('checkPhotoFile', () => {
+  it.each([
+    ['image/gif', 1000, 'type'],
+    ['image/heic', 15_728_641, 'size'],
+    ['image/jpeg', 0, 'size'],
+    ['image/heic', 1_000_000, 'ok'],
+    ['image/png', 15_728_640, 'ok'],
+  ] as const)('%s, %s bytes -> %s', (type, size, expected) => {
+    expect(checkPhotoFile({ type, size })).toBe(expected);
   });
 });

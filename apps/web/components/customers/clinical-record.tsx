@@ -1,6 +1,6 @@
 'use client';
 // S3-18i; US-CUS-09; brainstorm §3.11; invariant 7: the skin/health record as the API answered it,
-// as plain text, never as HTML (photos S3-18k). S3-18j (§3.12; invariants 2, 3, 8): writing needs
+// as plain text, never as HTML (photos: S3-18k, clinical-photos.tsx). S3-18j (§3.12; invariants 2, 3, 8): writing needs
 // customer.clinical.note (the server checks again); notes are append-only; older notes are read
 // (one audited view per page) only on "Tải thêm".
 import type { ClinicalProfile, CustomerClinical } from '@spamkt/shared';
@@ -8,6 +8,7 @@ import { Plus } from 'lucide-react';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ClinicalNoteForm } from '@/components/customers/clinical-note-form';
+import { ClinicalPhotos } from '@/components/customers/clinical-photos';
 import { ClinicalProfileForm } from '@/components/customers/clinical-profile-form';
 import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
@@ -141,9 +142,9 @@ export function ClinicalRecord({ record }: Readonly<{ record: CustomerClinical }
       </section>
       <section aria-labelledby={`${ids}-photos`} className="flex flex-col gap-2">
         <h2 id={`${ids}-photos`} className="text-base font-semibold">
-          {t('photos')}
+          {t('photos.title')}
         </h2>
-        <p className="text-sm text-ink-muted">{t('photoCount', { count: record.photos.length })}</p>
+        <ClinicalPhotos customerId={id} photos={record.photos} />
       </section>
       {canNote ? (
         <ClinicalProfileForm
