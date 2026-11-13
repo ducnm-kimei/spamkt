@@ -5,10 +5,19 @@
 // (support/chat-world.ts) and one socket per actor (tenant A's actors, `saleQ1`, `saleNoQueue`, `viewOnly` (S3-20a), and
 // an owner of tenant B), alternating between the two instances. Events are PUBLISHed straight on
 // `t:<tenant>:<type>` in the relay's message shape (no relay: not a serial suite; tenants and ids
-// are fresh UUID v7). Expected copies per socket:
-//   message.received / message.status_changed / conversation.updated  chatReadable ? 1 : 0
+// are fresh UUID v7). Expected copies per socket: the chat events from the shared recipient table
+// of support/recipient-expectations.ts (S3-20e, brainstorm D2; the push matrix reads the same rows):
+//   message.received / message.status_changed / conversation.updated / note.created /
+//   note.deleted / conversation.sla_overdue          chatReadable ? 1 : 0 (every thread type)
+//   conversation.assignees_changed                    chatReadable on a 1-1 thread
+//   conversation.access_revoked                       readable before AND not readable after a
+//                                                     real assignee change (fixture copies)
+//   notifications.changed                             exactly the listed users of the tenant
+// and two channel rules kept here:
 //   channel.health_changed  channel.view reaches the account's branch (reachesBranch)
 //   channel.status_changed  statusVisible (the rule S2-19a used for the status route, US-CH)
+// "Just revoked" (S3-20, US-PUSH-03 / WSM lesson 13): a grant removed between two publications of
+// the same events; the second follows the table recomputed with the lowered matrix.
 // A tenant never reaches another: the actor's tenant must be the record's. One secondary case
 // compares the model with the conversation read route (consistency only, never the expectation).
 // Negative proof (brainstorm D4): a widened grant written as the schema owner turns the comparison
@@ -28,12 +37,14 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT,
   CHAT_EVENT_VERSION,
+  CONVERSATION_SLA_OVERDUE_EVENT,
   CONVERSATION_UPDATED_EVENT,
   CUSTOMER_ASSIGNEES_CHANGED_EVENT,
   MESSAGE_RECEIVED_EVENT,
   MESSAGE_STATUS_CHANGED_EVENT,
   NOTE_CREATED_EVENT,
   NOTE_DELETED_EVENT,
+  NOTIFICATIONS_CHANGED_EVENT,
 } from '../../src/modules/chat/chat-events.js';
 import { redisOptions } from '../../src/platform/config/config.module.js';
 import { closeDatabase } from '../../src/platform/db/index.js';
@@ -41,6 +52,7 @@ import { eventChannel } from '../../src/platform/outbox/relay.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import {
   asSeenBy,
+  type BuiltConv,
   CHAT_COLUMNS,
   type ChatLoc,
   chatReadable,
@@ -49,7 +61,13 @@ import {
   statusVisible,
   type TenantKey,
 } from '../support/chat-access.js';
-import { buildChatWorld, type ChatActorRef, type ChatWorld } from '../support/chat-world.js';
+import {
+  buildChatWorld,
+  type ChatActorRef,
+  type ChatFixture,
+  type ChatWorld,
+  freshCopy,
+} from '../support/chat-world.js';
 import { send } from '../support/http.js';
 import {
   addChannelAccount,
@@ -64,6 +82,7 @@ import {
   type Socket,
   startRealtime,
 } from '../support/realtime-client.js';
+import { expectedCopies } from '../support/recipient-expectations.js';
 import { config, openSession, type SignedIn } from '../support/session-http.js';
 
 const matrix = parsePermissionsDoc();
@@ -72,6 +91,9 @@ const OFF = { sweepMs: 3_600_000 };
 const BARRIER_MS = 10_000;
 const HEALTH = REALTIME_EVENTS.channelHealthChanged;
 const STATUS = REALTIME_EVENTS.channelStatusChanged;
+const ASSIGNEES = REALTIME_EVENTS.conversationAssigneesChanged;
+const REVOKED = REALTIME_EVENTS.conversationAccessRevoked;
+const BELL = REALTIME_EVENTS.notificationsChanged;
 const redis = new Redis(redisOptions(config.redis));
 let one: RealtimeHarness;
 let two: RealtimeHarness;
@@ -230,6 +252,8 @@ const noteCreatedData = (conversationId: string) => ({
   mentionedUserIds: [],
 });
 const noteDeletedData = (conversationId: string) => ({ conversationId, noteId: uuidv7() });
+// S3-16c: conversation.sla_overdue { conversationId, awaitingReplySince } (chat-fanout.test.ts).
+const slaData = (conversationId: string) => ({ conversationId, awaitingReplySince: instant() });
 const changedData = (channelAccountId: string) => ({
   channelAccountId,
   state: 'connected',
@@ -243,6 +267,7 @@ const CHAT_EVENTS = [
   [CONVERSATION_UPDATED_EVENT, updatedData],
   [NOTE_CREATED_EVENT, noteCreatedData],
   [NOTE_DELETED_EVENT, noteDeletedData],
+  [CONVERSATION_SLA_OVERDUE_EVENT, slaData],
 ] as const;
 
 /** Publishes like relay.ts: `{eventId, tenantId, type, version, data}` on `t:<tenant>:<type>`. */
@@ -288,9 +313,28 @@ const deviations = (cells: readonly Cell[]) =>
     .filter((c) => c.expected !== c.actual)
     .map((c) => `${c.event} ${c.who} ${c.conv}: expected ${c.expected}, got ${c.actual}`);
 
+/** The shared table's expectation for `who` on `conv` as built (`model`: permissions.md §2 or a
+ * copy with a revoked cell). */
+const tableCopies = (
+  model: DocMatrix,
+  event: string,
+  who: Who,
+  conv: BuiltConv,
+  extra: { readonly before?: BuiltConv; readonly listed?: boolean } = {},
+) =>
+  expectedCopies(model, {
+    channel: 'realtime',
+    event,
+    tenant: who.tenant,
+    actor: who,
+    conv: asSeenBy(conv, who.key),
+    ...(extra.before === undefined ? {} : { before: asSeenBy(extra.before, who.key) }),
+    ...(extra.listed === undefined ? {} : { listed: extra.listed }),
+  });
+
 /** Every fixture conversation x every chat event, published on its own tenant's channel; per
- * socket, the copies received against the model (chatReadable with the documents' table). */
-async function chatCells(env: Env, record: boolean): Promise<Cell[]> {
+ * socket, the copies received against the shared table (chatReadable with `model`). */
+async function chatCells(env: Env, record: boolean, model: DocMatrix = matrix): Promise<Cell[]> {
   const w = env.stage.cw;
   reset(env);
   for (const conv of w.convs) {
@@ -301,14 +345,12 @@ async function chatCells(env: Env, record: boolean): Promise<Cell[]> {
   const cells: Cell[] = [];
   for (const conn of env.conns) {
     for (const conv of w.convs) {
-      const seenBy = asSeenBy(conv, conn.who.key);
-      const readable = chatReadable(matrix, conn.who.tenant, conn.who, seenBy);
       for (const [type] of CHAT_EVENTS) {
         cells.push({
           event: type,
           who: conn.who.key,
           conv: conv.key,
-          expected: readable ? 1 : 0,
+          expected: tableCopies(model, type, conn.who, conv),
           actual: chatCopies(conn, type, conv.id),
         });
       }
@@ -325,6 +367,52 @@ const accountsOf = (w: ChatWorld) =>
     { key: 'a-q3', tenant: 'a', loc: 'q3', id: w.accounts.a.q3 },
     { key: 'b-q1', tenant: 'b', loc: 'q1', id: w.accounts.b.q1 },
   ] as const satisfies readonly { key: string; tenant: TenantKey; loc: ChatLoc; id: string }[];
+
+// ---- fixture changes (as the schema owner, like the negative proof) ----------------------------
+/** The customer's assignee rows replaced by `rows` (the state AFTER a change). */
+const setAssignees = (
+  tenantId: string,
+  customerId: string,
+  rows: readonly (readonly [string, 'sale' | 'technician'])[],
+) =>
+  asOwnerTenant(tenantId, async (client) => {
+    await client.query('DELETE FROM customer_assignees WHERE tenant_id = $1 AND customer_id = $2', [
+      tenantId,
+      customerId,
+    ]);
+    for (const [userId, kind] of rows) {
+      await client.query(
+        'INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES ($1, $2, $3, $4)',
+        [tenantId, customerId, userId, kind],
+      );
+    }
+  });
+/** permissions.md §2 with the `column` cell of `permission` removed (what a revoked grant gives). */
+const withoutCell = (permission: string, column: (typeof CHAT_COLUMNS)[number]): DocMatrix => {
+  const copy: DocMatrix = Object.fromEntries(Object.entries(matrix).map(([k, v]) => [k, [...v]]));
+  copy[permission]![CHAT_COLUMNS.indexOf(column)] = undefined;
+  return copy;
+};
+/** Deletes the grant of a system role of tenant A (the RBAC revision triggers make the next
+ * permission read see it); returns the step that puts it back with its scope. */
+async function dropGrant(w: ChatWorld, role: 'sale' | 'technician', permission: string) {
+  const roleId = w.a.roleIds[role];
+  const scope = await asOwnerTenant(w.a.tenantId, async (client) => {
+    const res = await client.query<{ scope: string }>(
+      'DELETE FROM role_permissions WHERE tenant_id = $1 AND role_id = $2 AND permission_key = $3 RETURNING scope',
+      [w.a.tenantId, roleId, permission],
+    );
+    if (res.rowCount !== 1) throw new Error(`FIXTURE_GRANT_MISSING ${role} ${permission}`);
+    return res.rows[0]!.scope;
+  });
+  return () =>
+    asOwnerTenant(w.a.tenantId, (client) =>
+      client.query(
+        'INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope) VALUES ($1, $2, $3, $4)',
+        [w.a.tenantId, roleId, permission, scope],
+      ),
+    );
+}
 
 beforeAll(async () => {
   cw = await buildChatWorld(bindRealtimeHost, matrix);
@@ -398,12 +486,10 @@ describe('realtime recipients = the model (chatReadable, reachesBranch, statusVi
     const cells: Cell[] = [];
     for (const conn of env.conns) {
       for (const conv of w.convs) {
-        const readable =
-          conv.thread === 'user' &&
-          chatReadable(matrix, conn.who.tenant, conn.who, asSeenBy(conv, conn.who.key));
+        // Nobody removed and the queue unchanged: the state before is the state after.
         for (const [event, expected] of [
-          ['conversation.assignees_changed', readable ? 1 : 0],
-          ['conversation.access_revoked', 0],
+          [ASSIGNEES, tableCopies(matrix, ASSIGNEES, conn.who, conv)],
+          [REVOKED, tableCopies(matrix, REVOKED, conn.who, conv, { before: conv })],
         ] as const) {
           const actual = chatCopies(conn, event, conv.id);
           cells.push({ event, who: conn.who.key, conv: conv.key, expected, actual });
@@ -419,6 +505,150 @@ describe('realtime recipients = the model (chatReadable, reachesBranch, statusVi
     expect(want('saleQ1', 'q1-other')).toBe(0);
     expect(want('owner', 'q1-group')).toBe(0);
     expect(want('ownerB', 'q1-queue')).toBe(0);
+  }, 180_000);
+
+  // S3-20e (c): a REAL assignee change on fixture copies (rows rewritten as the schema owner, the
+  // event published like the relay with flags that match the change); the shared table gets the
+  // state before and after: access_revoked = read before AND not read after.
+  it('a real assignee change: access_revoked = read before and not after; changed = readable', async () => {
+    const env = await connectAll(await stageReady());
+    const w = env.stage.cw;
+    const fixture = (key: string): ChatFixture => w.convs.find((c) => c.key === key)!;
+    const otherSale = fixture('q1-other').assignees.find((x) => x.kind === 'sale')!.userId;
+    const noQueue = w.actors.find((x) => x.key === 'saleNoQueue')!.userId;
+    // (1) A queue thread of Q.1 gets a Sale (otherSale, not an actor): it leaves the queue.
+    const taken = await freshCopy(w, fixture('q1-queue'));
+    await setAssignees(w.a.tenantId, taken.customerId!, [[otherSale, 'sale']]);
+    // (2) saleNoQueue's own thread loses its Sale: it enters the queue of Q.1.
+    const released = await freshCopy(w, fixture('q1-mine-saleNoQueue'));
+    await setAssignees(w.a.tenantId, released.customerId!, []);
+    const changes = [
+      {
+        label: 'q1-queue:taken',
+        before: taken,
+        after: { ...taken, sale: 'otherSale' },
+        flags: {
+          addedUserIds: [otherSale],
+          removedUserIds: [],
+          queueBefore: true,
+          queueAfter: false,
+        },
+      },
+      {
+        label: 'q1-mine-saleNoQueue:released',
+        before: released,
+        after: { ...released, sale: null },
+        flags: {
+          addedUserIds: [],
+          removedUserIds: [noQueue],
+          queueBefore: false,
+          queueAfter: true,
+        },
+      },
+    ] as const;
+    reset(env);
+    for (const c of changes) {
+      await publish(w.a.tenantId, CUSTOMER_ASSIGNEES_CHANGED_EVENT, {
+        customerId: c.before.customerId,
+        conversationId: c.before.id,
+        ...c.flags,
+      });
+    }
+    await settle(env);
+    const cells: Cell[] = [];
+    for (const conn of env.conns) {
+      for (const c of changes) {
+        for (const [event, expected] of [
+          [ASSIGNEES, tableCopies(matrix, ASSIGNEES, conn.who, c.after)],
+          [REVOKED, tableCopies(matrix, REVOKED, conn.who, c.after, { before: c.before })],
+        ] as const) {
+          const actual = chatCopies(conn, event, c.before.id);
+          cells.push({ event, who: conn.who.key, conv: c.label, expected, actual });
+        }
+      }
+    }
+    ledger.push(...cells);
+    expect(deviations(cells)).toEqual([]);
+    const want = (who: string, conv: string, event: string) =>
+      cells.find((c) => c.who === who && c.conv === conv && c.event === event)?.expected;
+    expect(want('saleQ1', 'q1-queue:taken', REVOKED)).toBe(1); // saw it through chat.queue only
+    expect(want('saleQ1', 'q1-queue:taken', ASSIGNEES)).toBe(0);
+    expect(want('viewOnly', 'q1-queue:taken', REVOKED)).toBe(0); // chat.view branch still reads
+    expect(want('viewOnly', 'q1-queue:taken', ASSIGNEES)).toBe(1);
+    expect(want('manager', 'q1-queue:taken', REVOKED)).toBe(0);
+    expect(want('saleNoQueue', 'q1-mine-saleNoQueue:released', REVOKED)).toBe(1); // removed
+    expect(want('saleQ1', 'q1-mine-saleNoQueue:released', ASSIGNEES)).toBe(1); // now in its queue
+    expect(want('saleQ1', 'q1-mine-saleNoQueue:released', REVOKED)).toBe(0);
+    expect(want('ownerB', 'q1-queue:taken', REVOKED)).toBe(0);
+  }, 180_000);
+
+  // S3-20e (d): notifications.changed reaches exactly the listed users of the channel's tenant,
+  // whatever they read; a listed user of the other tenant gets nothing.
+  it('notifications.changed: exactly the listed users of the tenant', async () => {
+    const env = await connectAll(await stageReady());
+    const w = env.stage.cw;
+    const idOf = (key: string) => env.stage.whos.find((x) => x.key === key)!.userId;
+    const lists = [
+      { tenant: 'a', userIds: [idOf('saleQ1'), idOf('viewOnly'), idOf('ownerB')] },
+      { tenant: 'b', userIds: [idOf('ownerB'), idOf('owner')] },
+    ] as const satisfies readonly { tenant: TenantKey; userIds: readonly string[] }[];
+    reset(env);
+    for (const l of lists) {
+      await publish(tenantOf(w, l.tenant).tenantId, NOTIFICATIONS_CHANGED_EVENT, {
+        userIds: [...l.userIds],
+      });
+    }
+    await settle(env);
+    // The rule reads no conversation: any fixture conversation fills the model's argument.
+    const anyConv = w.convs[0]!;
+    const cells: Cell[] = env.conns.map((conn) => ({
+      event: BELL,
+      who: conn.who.key,
+      conv: 'bell',
+      expected: lists.reduce<number>(
+        (sum, l) =>
+          sum +
+          tableCopies(matrix, BELL, conn.who, anyConv, {
+            listed: l.tenant === conn.who.tenant && l.userIds.includes(conn.who.userId),
+          }),
+        0,
+      ),
+      actual: conn.got.filter((g) => g.event === BELL).length,
+    }));
+    ledger.push(...cells);
+    expect(deviations(cells)).toEqual([]);
+    const want = (who: string) => cells.find((c) => c.who === who)?.expected;
+    expect([
+      want('saleQ1'),
+      want('viewOnly'),
+      want('ownerB'),
+      want('owner'),
+      want('manager'),
+    ]).toEqual([1, 1, 1, 0, 0]);
+  }, 120_000);
+
+  // S3-20e (e), US-PUSH-03 ("ca vừa bị thu hồi"): the Sale role loses chat.queue between two
+  // publications of the same events; the second follows the table recomputed without that cell.
+  it('just revoked: Sale chat.queue removed between two publications', async () => {
+    const env = await connectAll(await stageReady());
+    expect(deviations(await chatCells(env, false))).toEqual([]);
+    const lowered = withoutCell('chat.queue', 'sale');
+    const restore = await dropGrant(cw, 'sale', 'chat.queue');
+    try {
+      const after = await chatCells(env, false, lowered);
+      expect(deviations(after)).toEqual([]);
+      const now = (who: string, conv: string) =>
+        after.find((c) => c.who === who && c.conv === conv && c.event === MESSAGE_RECEIVED_EVENT)
+          ?.expected;
+      expect(now('saleQ1', 'q1-queue')).toBe(0); // was 1 through chat.queue
+      expect(now('saleQ1', 'q1-tech')).toBe(0);
+      expect(now('sale', 'q3-queue')).toBe(0);
+      expect(now('saleQ1', 'q1-mine-saleQ1')).toBe(1); // `assigned` stays
+      expect(now('viewOnly', 'q1-queue')).toBe(1); // chat.view branch, not the Sale role
+    } finally {
+      await restore();
+    }
+    expect(deviations(await chatCells(env, false))).toEqual([]);
   }, 180_000);
 
   it('channel events: health = channel.view on the branch; status = statusVisible', async () => {
