@@ -1,0 +1,188 @@
+// @vitest-environment jsdom
+// S3-18f; US-CUS-07, US-CUS-04; brainstorm §3.8; invariants 2, 7: the history and conversations tabs.
+// Items are plain text; a skin/health item shows only its fixed title; no /clinical or /consents call.
+import { cleanup, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CustomerProfile } from '../components/customers/customer-profile';
+import { json, mockApi, ownerMe, renderScreen, uid, type Call } from './helpers/api-harness';
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  usePathname: () => '/khach-hang',
+}));
+vi.mock('next/link', () => ({
+  default: ({ href, children, ...props }: { href: string; children: ReactNode }) => (
+    <a href={href} {...props}>
+      {children}
+    </a>
+  ),
+}));
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const SCOPE = { all: true, branchIds: [], assigned: false, own: false };
+const meWith = (keys: string[]) => ({
+  ...ownerMe,
+  permissions: Object.fromEntries(keys.map((k) => [k, SCOPE])),
+});
+const ID = uid(70);
+const CONV1 = uid(71);
+const CONV2 = uid(72);
+const profile = (conversations: unknown[] = []) => ({
+  id: ID,
+  mergedFromId: null,
+  version: 1,
+  fullName: 'Nguyễn Thu Hà',
+  displayName: 'Thu Hà',
+  phone: '09xx xxx 567',
+  birthDate: null,
+  gender: 'female',
+  address: null,
+  source: 'zalo',
+  tier: 'loyal',
+  stage: 'consulting',
+  createdAt: '2026-10-01T00:00:00.000Z',
+  updatedAt: '2026-10-02T00:00:00.000Z',
+  primaryBranch: { id: uid(2), name: 'Cơ sở Q1' },
+  assignees: [],
+  tags: [],
+  customFields: {},
+  identities: [],
+  conversations,
+  canEdit: false,
+  canRevealPhone: false,
+});
+const NOW_ISO = new Date().toISOString();
+const base = { at: NOW_ISO };
+const ITEMS = [
+  {
+    kind: 'conversation_day',
+    id: 'c1',
+    ...base,
+    conversationId: CONV1,
+    day: '2026-11-13',
+    branch: { id: uid(2), name: 'Cơ sở Q1' },
+    messageCount: 4,
+    firstAt: NOW_ISO,
+    lastAt: NOW_ISO,
+    preview: 'Chào spa',
+  },
+  {
+    kind: 'internal_note',
+    id: 'n1',
+    ...base,
+    conversationId: CONV1,
+    author: { id: uid(5), name: 'Hoa' },
+    body: '<script>alert(1)</script>',
+  },
+  { kind: 'clinical', id: 'k1', ...base, title: 'clinical_record_updated' },
+];
+
+function script(opts: { items?: unknown[]; conversations?: unknown[] } = {}) {
+  return mockApi((call: Call) => {
+    if (call.path === '/me') return json(meWith(['customer.view', 'chat.view']));
+    if (call.path === `/customers/${ID}`) return json(profile(opts.conversations));
+    if (call.path === `/customers/${ID}/timeline`) {
+      if (call.search.includes('cursor=')) return json({ items: [], nextCursor: null });
+      return json({ items: opts.items ?? ITEMS, nextCursor: 'CUR' });
+    }
+    return json({}, 404);
+  });
+}
+const withMe = (keys: string[]) => (call: Call) =>
+  call.path === '/me' ? json(meWith(keys)) : undefined;
+
+describe('history tab', () => {
+  it('asks for 30 without kinds, filters, pages by cursor and shows plain text', async () => {
+    const calls = script();
+    const user = userEvent.setup();
+    renderScreen(<CustomerProfile id={ID} />);
+    await user.click(await screen.findByRole('tab', { name: 'Lịch sử' }));
+    expect(await screen.findByText(/<script>alert\(1\)<\/script>/)).toBeTruthy();
+    const first = calls.find((c) => c.path.endsWith('/timeline') && !c.search.includes('kinds'));
+    expect(first?.search).toContain('limit=30');
+    expect(screen.getByText('Cập nhật hồ sơ da')).toBeTruthy();
+    const link = screen.getByRole('link', { name: 'Mở hộp chat' });
+    expect(link.getAttribute('href')).toBe(`/hop-chat/${CONV1}`);
+    await user.selectOptions(screen.getByLabelText('Lọc'), 'notes');
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.search.includes('kinds=internal_note%2Ccustomer_note') ||
+            c.search.includes('kinds=internal_note,customer_note'),
+        ),
+      ).toBe(true),
+    );
+    await user.click(await screen.findByRole('button', { name: 'Tải thêm' }));
+    await waitFor(() => expect(calls.some((c) => c.search.includes('cursor=CUR'))).toBe(true));
+    expect(calls.some((c) => /clinical|consents/.test(c.path))).toBe(false);
+  });
+
+  it('has no chat link without chat.view', async () => {
+    mockApi((call) => {
+      const me = withMe(['customer.view'])(call);
+      if (me) return me;
+      if (call.path === `/customers/${ID}`) return json(profile());
+      return json({ items: ITEMS.slice(0, 1), nextCursor: null });
+    });
+    const user = userEvent.setup();
+    renderScreen(<CustomerProfile id={ID} />);
+    await user.click(await screen.findByRole('tab', { name: 'Lịch sử' }));
+    await screen.findByText(/Hội thoại Zalo/);
+    expect(screen.queryByRole('link', { name: 'Mở hộp chat' })).toBeNull();
+  });
+
+  it('shows the empty sentence', async () => {
+    script({ items: [] });
+    const user = userEvent.setup();
+    renderScreen(<CustomerProfile id={ID} />);
+    await user.click(await screen.findByRole('tab', { name: 'Lịch sử' }));
+    expect(await screen.findByText('Chưa có hoạt động nào.')).toBeTruthy();
+  });
+});
+
+describe('conversations tab', () => {
+  const convo = (id: string, lastMessageAt: string, status: string) => ({
+    id,
+    branchId: uid(2),
+    channelAccountId: uid(40),
+    lastMessageAt,
+    status,
+  });
+
+  it('lists conversations newest first with links and calls nothing else', async () => {
+    const calls = script({
+      conversations: [
+        convo(CONV1, '2026-11-01T03:00:00Z', 'done'),
+        convo(CONV2, '2026-11-10T03:00:00Z', 'open'),
+      ],
+    });
+    const user = userEvent.setup();
+    renderScreen(<CustomerProfile id={ID} />);
+    const tab = await screen.findByRole('tab', { name: 'Hội thoại' });
+    // The overview tab (S3-18c) already loads notes; the conversations tab must add no call.
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith('/timeline'))).toBe(true));
+    const before = calls.length;
+    await user.click(tab);
+    const links = await screen.findAllByRole('link', { name: 'Mở hộp chat' });
+    expect(links.map((l) => l.getAttribute('href'))).toEqual([
+      `/hop-chat/${CONV2}`,
+      `/hop-chat/${CONV1}`,
+    ]);
+    expect(screen.getAllByText('Zalo · Cơ sở Q1')).toHaveLength(2);
+    expect(calls.slice(before)).toEqual([]);
+  });
+
+  it('shows the empty sentence', async () => {
+    script();
+    const user = userEvent.setup();
+    renderScreen(<CustomerProfile id={ID} />);
+    await user.click(await screen.findByRole('tab', { name: 'Hội thoại' }));
+    expect(await screen.findByText('Không có hội thoại trong phạm vi của bạn.')).toBeTruthy();
+  });
+});
