@@ -113,6 +113,8 @@ describe('scanLine', () => {
     ['CLIN-NOTE-', '"v":"CLIN-NOTE-p1"'],
     ['CLINW- (clinical-write-http)', '"v":"CLINW-A-ktvB"'],
     ['CLINW-NOTE', 'CLINW-NOTE'],
+    ['CLINW-0 (clinical-write-http)', '"v":"CLINW-0"'],
+    ['CLINW-1', 'x CLINW-1 y'],
     ['CLINICAL-SECRET (customer-timeline-http)', 'x CLINICAL-SECRET y'],
     ['CLINICAL-SENTINEL (audit tests)', 'CLINICAL-SENTINEL dị ứng hải sản'],
   ])('finds a clinical marker: %s', (_name, text) => {

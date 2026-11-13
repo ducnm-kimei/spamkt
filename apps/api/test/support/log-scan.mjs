@@ -30,9 +30,9 @@ const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
  * a masked digit (`x`, `*`) or a double separator breaks it. */
 const PHONE = /(?<!\d)(?:\+?84[ .-]?|0)[35789](?:[ .-]?\d){8}(?!\d)/;
 /** The markers the suites write into clinical text: LEAK-SKIN-, LEAK-NOTE- (clinical-leak-scan),
- * CLIN-<FIELD>- (clinical-read-http), CLINW- (clinical-write-http), CLINICAL-SECRET
+ * CLIN-<FIELD>- (clinical-read-http), CLINW-<A|0..> (clinical-write-http), CLINICAL-SECRET
  * (customer-timeline-http), CLINICAL-SENTINEL (audit tests). */
-const CLINICAL_MARKER = /LEAK-(?:SKIN|NOTE)-|CLIN(?:W|ICAL)?-[A-Z]/;
+const CLINICAL_MARKER = /LEAK-(?:SKIN|NOTE)-|CLIN(?:W|ICAL)?-[A-Z0-9]/;
 const CLINICAL_KEY = new RegExp(`"(?:${CLINICAL_KEYS.join('|')})"\\s*:`);
 
 /** The rules one line breaks, each once, in a fixed order. */
