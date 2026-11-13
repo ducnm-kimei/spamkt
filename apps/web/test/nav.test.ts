@@ -153,7 +153,18 @@ describe('navigation', () => {
 // Display only: personal tabs remain available even without business permissions.
 describe('settings tabs', () => {
   it.each([
-    ['owner', ['info', 'branches', 'channel', 'quickReplies', 'notifications', 'appearance']],
+    [
+      'owner',
+      [
+        'info',
+        'branches',
+        'channel',
+        'quickReplies',
+        'customerData',
+        'notifications',
+        'appearance',
+      ],
+    ],
     ['manager', ['channel', 'quickReplies', 'notifications', 'appearance']],
     ['sale', ['notifications', 'appearance']],
     ['technician', ['notifications', 'appearance']],
@@ -169,6 +180,20 @@ describe('settings tabs', () => {
     const keys = visibleTabs(SETTINGS_TABS, { permissions }).map((tab) => tab.key);
     expect(keys.includes('quickReplies')).toBe(shown);
     expect(SETTINGS_TABS.find((tab) => tab.key === 'quickReplies')?.href).toBe('/cai-dat/tin-mau');
+  });
+  // S3-18l; US-CUS-03; brainstorm §3.16; invariant 2: display only, the API checks tenant.settings.
+  it.each([
+    [{ 'tenant.settings': { ...NONE, all: true } }, true],
+    [{ 'chat.assign': { ...NONE, all: true } }, false],
+    [{ 'tenant.settings': NONE }, false],
+  ])('shows the customer data tab only with tenant.settings: %j', (permissions, shown) => {
+    const keys = visibleTabs(SETTINGS_TABS, { permissions }).map((tab) => tab.key);
+    expect(keys.includes('customerData')).toBe(shown);
+    expect(SETTINGS_TABS.find((tab) => tab.key === 'customerData')?.href).toBe(
+      '/cai-dat/du-lieu-khach',
+    );
+    const all = SETTINGS_TABS.map((tab) => tab.key);
+    expect(all.indexOf('customerData')).toBe(all.indexOf('quickReplies') + 1);
   });
   it('keeps the personal tabs for an empty permission map', () => {
     expect(visibleTabs(SETTINGS_TABS, { permissions: {} }).map((tab) => tab.key)).toEqual([
@@ -190,6 +215,7 @@ describe('settings tabs', () => {
     ['/cai-dat/kenh-zalo/huong-dan', ['channel']],
     ['/cai-dat/co-so', ['branches']],
     ['/cai-dat/tin-mau', ['quickReplies']],
+    ['/cai-dat/du-lieu-khach', ['customerData']],
   ] as const)('matches route boundaries for %s', (pathname, keys) => {
     expect(SETTINGS_TABS.filter((tab) => tabMatches(tab, pathname)).map((tab) => tab.key)).toEqual(
       keys,

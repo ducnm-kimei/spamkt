@@ -532,6 +532,7 @@
       "branches": "Cơ sở",
       "channel": "Kết nối Zalo",
       "quickReplies": "Tin mẫu",
+      "customerData": "Dữ liệu khách",
       "notifications": "Thông báo",
       "appearance": "Giao diện"
     },
@@ -627,6 +628,50 @@
         "gone": "Tin mẫu không còn tồn tại.",
         "forbidden": "Bạn không có quyền thực hiện thao tác này.",
         "invalid": "Tiêu đề hoặc nội dung không hợp lệ.",
+        "generic": "Đã có lỗi xảy ra. Thử lại sau ít phút."
+      }
+    },
+    "customerFields": {
+      "title": "Trường tùy chỉnh khách hàng",
+      "count": "{count}/{max} trường",
+      "empty": "Chưa có trường tùy chỉnh.",
+      "archived": "Đã lưu trữ",
+      "loading": "Đang tải trường tùy chỉnh",
+      "loadError": "Không tải được trường tùy chỉnh.",
+      "retry": "Thử lại",
+      "reload": "Tải lại",
+      "add": "Thêm trường",
+      "adding": "Đang thêm…",
+      "added": "Đã thêm trường.",
+      "saved": "Đã lưu trường.",
+      "saving": "Đang lưu…",
+      "save": "Lưu",
+      "cancel": "Hủy",
+      "labelField": "Tên trường mới",
+      "editLabelField": "Tên trường",
+      "keyField": "Mã trường",
+      "keyHint": "Chữ thường không dấu, số và dấu gạch dưới; không đổi được sau khi tạo.",
+      "typeField": "Kiểu",
+      "optionsField": "Các lựa chọn (mỗi dòng một lựa chọn)",
+      "orderField": "Thứ tự",
+      "edit": "Sửa",
+      "editLabel": "Sửa {label}",
+      "archive": "Lưu trữ",
+      "archiveLabel": "Lưu trữ {label}",
+      "restore": "Khôi phục",
+      "restoreLabel": "Khôi phục {label}",
+      "types": {
+        "text": "Văn bản",
+        "number": "Số",
+        "date": "Ngày",
+        "select": "Chọn một",
+        "boolean": "Có/Không"
+      },
+      "errors": {
+        "FIELD_KEY_TAKEN": "Mã trường đã dùng.",
+        "FIELD_LIMIT_REACHED": "Đã đủ 30 trường.",
+        "VERSION_CONFLICT": "Trường vừa được người khác sửa.",
+        "invalid": "Thông tin trường chưa hợp lệ.",
         "generic": "Đã có lỗi xảy ra. Thử lại sau ít phút."
       }
     },

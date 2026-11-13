@@ -17,6 +17,8 @@ export const SETTINGS_TABS: readonly NavTab[] = [
   { key: 'branches', href: '/cai-dat/co-so', permission: 'tenant.settings' },
   { key: 'channel', href: '/cai-dat/kenh-zalo', permission: 'channel.view' },
   { key: 'quickReplies', href: '/cai-dat/tin-mau', permission: 'chat.assign' },
+  // S3-18l: the API checks tenant.settings on every custom field call.
+  { key: 'customerData', href: '/cai-dat/du-lieu-khach', permission: 'tenant.settings' },
   { key: 'notifications', href: '/cai-dat/thong-bao' },
   { key: 'appearance', href: '/cai-dat/giao-dien' },
 ];

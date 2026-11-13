@@ -9,7 +9,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(132); // Previous 124 + the customers route (S3-18a) × 2 widths × 2 modes × 2 sides.
+    expect(shots).toHaveLength(140); // Previous 132 + the settings-customer-data route (S3-18l) × 2 widths × 2 modes × 2 sides.
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -53,6 +53,7 @@ describe('ui-shots planner', () => {
     ['settings-branches', 2],
     ['settings-notifications', 4],
     ['settings-appearance', 5],
+    ['settings-customer-data', 6],
     ['channel', 3],
     ['roles', 2],
   ] as const)('selects the matching demo tab for %s', (id, index) => {
