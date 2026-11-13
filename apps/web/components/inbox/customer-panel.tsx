@@ -1,5 +1,6 @@
 'use client';
 import { UserRound } from 'lucide-react';
+import Link from 'next/link';
 import { useTranslations } from 'use-intl';
 import { Avatar } from '@/components/ui/avatar';
 import type { components } from '@/lib/api/schema';
@@ -14,7 +15,8 @@ type Detail = components['schemas']['ConversationDetailDto'];
 // S3-17h: the "Người phụ trách" section sits under the info block (panel and sheet).
 // S3-17i; US-INB-11; brainstorm §3.9; invariants 2, 7: with customer.view the tags, tier, stage and
 // the newest customer notes come from GET /customers/{id} and its timeline; without it (or on a
-// 403/404) only the conversation detail shows. Never skin/health data, no profile link (S3-18).
+// 403/404) only the conversation detail shows. Never skin/health data. S3-18c: with customer.view
+// a link opens the full profile.
 export function CustomerPanel({
   conversation,
   conversationId,
@@ -53,6 +55,14 @@ export function CustomerPanel({
         <h3 className="text-base font-semibold">{name}</h3>
         {customer.phone !== null ? (
           <p className="text-sm text-ink-muted">{customer.phone}</p>
+        ) : null}
+        {canView ? (
+          <Link
+            href={`/khach-hang/${customer.id}`}
+            className="inline-flex min-h-11 items-center text-sm font-medium text-brand underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+          >
+            {t('customer.openProfile')}
+          </Link>
         ) : null}
         <dl className="mt-4 flex w-full flex-col gap-3 border-t border-line pt-3 text-left text-sm">
           {fields.map(([label, value]) =>

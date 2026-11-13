@@ -1,0 +1,161 @@
+'use client';
+// S3-18c; US-CUS-02, US-CUS-03; brainstorm §3.6; invariants 2, 7: the read-only overview. Everything
+// shown is what the profile API returned (masked phone, plain-text notes); custom fields follow
+// the field definitions, archived ones are skipped. No editing here (S3-18d is later).
+import type { CustomerFieldDef } from '@spamkt/shared';
+import type { components } from '@/lib/api/schema';
+import { type ReactNode } from 'react';
+import { useTranslations } from 'use-intl';
+import { toneOf } from '@/components/inbox/customer-tags-editor';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { useCustomerFieldDefs } from '@/lib/customers/queries';
+import { useCustomerNotes } from '@/lib/inbox/customer';
+
+type Profile = components['schemas']['CustomerDetailDto'];
+
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})/;
+const formatDate = (value: string) => {
+  const match = ISO_DATE.exec(value);
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : value;
+};
+
+function Row({ label, children }: Readonly<{ label: string; children: ReactNode }>) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <dt className="text-xs text-ink-muted">{label}</dt>
+      <dd className="text-sm break-words">{children}</dd>
+    </div>
+  );
+}
+
+export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
+  const t = useTranslations('customers');
+  const defs = useCustomerFieldDefs(true);
+  const notes = useCustomerNotes(profile.id, true);
+  const dash = '—';
+  const fieldText = (def: CustomerFieldDef) => {
+    const value = profile.customFields[def.key];
+    if (value === undefined || value === '') return dash;
+    if (def.type === 'boolean') return value === true ? t('overview.yes') : t('overview.no');
+    if (def.type === 'date' && typeof value === 'string') return formatDate(value);
+    return String(value);
+  };
+  const fields = (defs.data ?? [])
+    .filter((def) => !def.archived)
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+  // The generated client labels the union members by DTO name, not by the wire `kind`, so tell
+  // them apart by shape.
+  const zalo = profile.identities.filter(
+    (identity): identity is Extract<typeof identity, { channelAccountId: string }> =>
+      'channelAccountId' in identity,
+  );
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Card>
+        <CardHeader>
+          <CardTitle as="h2">{t('overview.info')}</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <dl className="flex flex-col gap-3">
+            <Row label={t('overview.fullName')}>{profile.fullName ?? dash}</Row>
+            <Row label={t('overview.birthDate')}>
+              {profile.birthDate ? formatDate(profile.birthDate) : dash}
+            </Row>
+            <Row label={t('overview.gender')}>{t(`gender.${profile.gender}`)}</Row>
+            <Row label={t('overview.address')}>{profile.address ?? dash}</Row>
+            <Row label={t('overview.tier')}>{t(`tier.${profile.tier}`)}</Row>
+            <Row label={t('overview.stage')}>{t(`stage.${profile.stage}`)}</Row>
+            <Row label={t('overview.tags')}>
+              {profile.tags.length > 0 ? (
+                <span className="flex flex-wrap gap-1">
+                  {profile.tags.map((tag) => (
+                    <Badge key={tag.id} tone={toneOf(tag.color)}>
+                      {tag.name}
+                    </Badge>
+                  ))}
+                </span>
+              ) : (
+                dash
+              )}
+            </Row>
+          </dl>
+          {fields.length > 0 ? (
+            <section aria-labelledby="customer-fields-title" className="flex flex-col gap-3">
+              <h3 id="customer-fields-title" className="text-sm font-semibold">
+                {t('overview.customFields')}
+              </h3>
+              <dl className="flex flex-col gap-3">
+                {fields.map((def) => (
+                  <Row key={def.id} label={def.label}>
+                    {fieldText(def)}
+                  </Row>
+                ))}
+              </dl>
+            </section>
+          ) : null}
+          <section aria-labelledby="customer-notes-title" className="flex flex-col gap-2">
+            <h3 id="customer-notes-title" className="text-sm font-semibold">
+              {t('overview.notes')}
+            </h3>
+            {notes.data && notes.data.length > 0 ? (
+              <ul className="flex flex-col gap-2 text-sm">
+                {notes.data.map((note) => (
+                  <li key={note.id} className="whitespace-pre-wrap break-words">
+                    {note.body}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-ink-muted">{t('overview.noNotes')}</p>
+            )}
+          </section>
+        </CardContent>
+      </Card>
+      <div className="flex flex-col gap-4">
+        <Card>
+          <CardHeader>
+            <CardTitle as="h2">{t('overview.identities')}</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            <dl className="flex flex-col gap-3">
+              {zalo.map((identity) => (
+                <Row
+                  key={identity.id}
+                  label={t('overview.zaloAccount', {
+                    name: identity.channelAccountName ?? t('overview.zaloFallback'),
+                  })}
+                >
+                  {identity.zaloName ?? dash}
+                </Row>
+              ))}
+              <Row label={t('overview.phone')}>{profile.phone ?? dash}</Row>
+            </dl>
+            <p className="text-xs text-ink-muted">{t('overview.zaloHint')}</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle as="h2">{t('overview.assignees')}</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {profile.assignees.length > 0 ? (
+              <dl className="flex flex-col gap-3">
+                {profile.assignees.map((assignee) => (
+                  <Row
+                    key={`${assignee.kind}-${assignee.userId}`}
+                    label={t(`assigneeKind.${assignee.kind}`)}
+                  >
+                    {assignee.name}
+                  </Row>
+                ))}
+              </dl>
+            ) : (
+              <p className="text-sm text-ink-muted">{t('overview.noAssignee')}</p>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}
