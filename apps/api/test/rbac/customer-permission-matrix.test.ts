@@ -15,14 +15,21 @@
 // customer, and a successful full phone reveal one customer.phone_viewed row; no row otherwise
 // (invariants 7, 8). Error bodies never carry a skin/health marker nor a fixture phone. A mounted
 // customer read route without an entry in CUSTOMER_READ_ROUTE_SPECS, or an entry without a route,
-// turns the suite red. The customer WRITE routes are covered by S3-20d. Negative proof: a widened
+// turns the suite red. S3-20d adds every customer WRITE route (profile, phones, tags, merge,
+// creation with customer.edit; consents, skin/health profile, notes and photos with
+// customer.clinical.note), each permitted call on a fresh copy of the fixture customer
+// (freshCustomer) with real second parameters, a refused call leaving the copy unchanged; and the
+// coverage becomes every customer route: a mounted customer.* or /customer* route without an entry
+// (read or write), or an entry without a route, turns the suite red. Negative proof: a widened
 // cell (technician, then Sale customer.view assigned -> all) written as the schema owner is
 // reported for exactly the holders of that role, on exactly the cells the widened table reaches.
 // Real server, Compose Postgres/Redis, no external service (the photo URL is signed locally).
 // CUSTOMER_MATRIX_OUT=<file> writes the ledger (fixture keys and codes only, never ids nor text).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { sql } from 'drizzle-orm';
+import { randomInt } from 'node:crypto';
+import { type SQL, sql } from 'drizzle-orm';
+import sharp from 'sharp';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
@@ -33,19 +40,29 @@ import type { DocMatrix, TenantKey } from '../support/chat-access.js';
 import type { ChatActorRef } from '../support/chat-world.js';
 import {
   clinicalAccess,
+  clinicalRecordAccess,
   consentReadable,
   CUSTOMER_COLUMNS,
+  type CustomerLoc,
+  type CustomerPermission,
+  customerCreatable,
+  customerEditable,
   customerSeenBy,
   customerVisible,
   holdsCustomerPermission,
+  mergeOutcome,
   phoneFullVisible,
 } from '../support/customer-access.js';
 import {
   CUSTOMER_PERMISSION_OF,
   CUSTOMER_READ_ROUTE_SPECS,
   type CustomerRouteSpec,
+  CUSTOMER_SETTINGS_ROUTES,
   isCustomerReadRoute,
+  isCustomerRoute,
+  missingCustomerRoutes,
   missingCustomerSpecs,
+  staleCustomerRoutes,
   staleCustomerSpecs,
 } from '../support/customer-route-specs.js';
 import {
@@ -54,6 +71,7 @@ import {
   chatCustomerIds,
   type CustomerFixture,
   type CustomerWorld,
+  freshCustomer,
 } from '../support/customer-world.js';
 import { send } from '../support/http.js';
 import {
@@ -67,6 +85,7 @@ import { parsePermissionsDoc, type TenantWorld } from '../support/permission-wor
 import {
   bindHost,
   codeOf,
+  config,
   json,
   openSession,
   type Server,
@@ -101,6 +120,7 @@ interface Expected {
 const DENIED: Expected = { status: 403, code: 'PERMISSION_DENIED' };
 const NOT_FOUND: Expected = { status: 404, code: 'NOT_FOUND' };
 const CONSENT: Expected = { status: 409, code: 'CONSENT_REQUIRED' };
+const MERGED: Expected = { status: 409, code: 'CUSTOMER_MERGED' };
 const label = (o: Pick<Out, 'status' | 'code'>) =>
   `${o.status}${o.code === '' ? '' : ` ${o.code}`}`;
 const okOf = (row: Row, spec: CustomerRouteSpec): Expected => ({
@@ -259,9 +279,11 @@ const caseOf = (want: Expected, cust: CustomerFixture) =>
         : cust.merged
           ? '404 merged'
           : '404 scope'
-      : want.status === 409
-        ? '409 consent'
-        : 'ok';
+      : want.code === 'CUSTOMER_MERGED'
+        ? '409 merged'
+        : want.status === 409
+          ? '409 consent'
+          : 'ok';
 
 /** Every actor x every fixed customer (tenant A and `c-b-q1`) on a customer route; returns the
  * deviations. A user without the permission is called once with a random id. On an audited route
@@ -415,6 +437,496 @@ async function decorate(w: CustomerWorld): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// S3-20d: the customer and skin/health WRITE routes. Every permitted call works on a fresh copy of
+// the fixture customer (freshCustomer: same tenant, primary branch, assignees, consent, skin/health
+// rows and merge target), and the second path parameter is a real record of that copy (its phone,
+// a tag of its tenant, its photo). A call answering anything but 2xx leaves the copy unchanged
+// (the customer row, its identities, tags, consents, skin/health rows, merges, phone claims and
+// audit rows; invariants 1, 2, 3, 7, 8).
+
+type WriteCheck = 'create' | 'edit' | 'merge' | 'clinicalWrite' | 'clinicalNote' | 'consentRecord';
+
+/** The permission the documents name for each write (permissions.md §2, §7.1 item 2h; US-CUS-03,
+ * 05, 06, 08, 10): profile, phones, tags, merge and creation with customer.edit; skin/health
+ * writes and consent records with customer.clinical.note. */
+const WRITE_PERMISSION_OF: Record<WriteCheck, CustomerPermission> = {
+  create: 'customer.edit',
+  edit: 'customer.edit',
+  merge: 'customer.edit',
+  clinicalWrite: 'customer.clinical.note',
+  clinicalNote: 'customer.clinical.note',
+  consentRecord: 'customer.clinical.note',
+};
+
+/** What one call needs, built for the copy right before it. */
+interface Prepared {
+  readonly body?: unknown;
+  /** The second path parameter (`param` of the spec). */
+  readonly param?: string;
+  /** Other customers the call touches (merge: the second side), checked unchanged on a refusal. */
+  readonly also?: readonly CustomerFixture[];
+}
+
+interface CustomerWriteSpec {
+  readonly check: WriteCheck;
+  /** The second path parameter the matrix fills. */
+  readonly param?: ':identityId' | ':tagId' | ':photoId';
+  readonly prepare?: (w: CustomerWorld, target: CustomerFixture) => Promise<Prepared>;
+  /** Status of the permitted call when it is not the handler's success status (with `note`). */
+  readonly ok?: number;
+  readonly okCode?: string;
+  readonly note?: string;
+}
+
+const tenantIdOf = (w: CustomerWorld, c: Pick<CustomerFixture, 'tenant'>) =>
+  tenantOf(w, c.tenant).tenantId;
+const inTenantOf = async <T extends Record<string, unknown>>(tenantId: string, query: SQL) =>
+  (await withTenant(tenantId, (tx) => tx.execute<T>(query))).rows;
+const versionOf = async (w: CustomerWorld, c: CustomerFixture) =>
+  (
+    await inTenantOf<{ v: number }>(
+      tenantIdOf(w, c),
+      sql`SELECT version AS v FROM customers WHERE id = ${c.id}`,
+    )
+  )[0]!.v;
+
+/** A national phone the fixture has never used (both forms kept for the leak scan). */
+function newPhone(): { national: string; e164: string } {
+  const national = `091${String(randomInt(1_000_000, 10_000_000))}`;
+  const e164 = `+84${national.slice(1)}`;
+  phoneForms.push(national, e164);
+  return { national, e164 };
+}
+
+/** One phone identity on `c` (explicit SQL as spa_app in withTenant, as decorate). */
+async function addPhone(
+  w: CustomerWorld,
+  c: CustomerFixture,
+): Promise<{ id: string; bidx: Buffer }> {
+  const crypto = server.app.get(CryptoService);
+  const tenantId = tenantIdOf(w, c);
+  const { e164 } = newPhone();
+  const id = uuidv7();
+  let bidx: Buffer | undefined;
+  await withTenant(tenantId, async (tx) => {
+    await crypto.initialize(tx, tenantId);
+    const index = await crypto.blindIndex(tx, tenantId, new Sensitive(e164), 'phone');
+    if (index === null) throw new Error('FIXTURE_NO_BLIND_INDEX');
+    bidx = Buffer.from(index, 'hex');
+    await tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value,
+        value_bidx)
+      VALUES (${id}, ${tenantId}, ${c.id}, 'phone', ${e164}, ${bidx})`);
+  });
+  return { id, bidx: bidx! };
+}
+
+/** A before/after photo row of `c` (only with a consent: the 0051 trigger refuses otherwise). */
+async function addPhoto(w: CustomerWorld, c: CustomerFixture): Promise<string> {
+  const tenantId = tenantIdOf(w, c);
+  const id = uuidv7();
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO customer_clinical_photos (id, tenant_id, customer_id, kind, storage_key,
+        mime_type, size_bytes, uploaded_by)
+      VALUES (${id}, ${tenantId}, ${c.id}, 'before',
+        ${`tenants/${tenantId}/clinical/${c.id}/${id}.jpg`}, 'image/jpeg', 2048,
+        ${w.cw.senders[c.tenant]})`,
+  );
+  return id;
+}
+
+/** The tag definition decorate wrote for the tenant of `c`. */
+const tagOf = (c: CustomerFixture) => defs[c.tenant][0]!;
+
+/** A JPEG in the Compose MinIO (bucket spamkt-test) through the real slot route, as the owner of
+ * the copy's tenant (a slot is the customer's, not the user's); the confirm under test then reads
+ * it. Only for a consented copy: without one the slot route answers 409. */
+async function uploadedSlot(w: CustomerWorld, c: CustomerFixture): Promise<string> {
+  const store = config.storage;
+  if (store === undefined || store.bucket !== 'spamkt-test')
+    throw new Error('the photo confirm cells need the tools storage bucket spamkt-test');
+  const t = tenantOf(w, c.tenant);
+  const token = await tokenOf(t, w.cw.senders[c.tenant]);
+  const reply = await send(
+    server.port,
+    'POST',
+    `${t.host}:${server.port}`,
+    `/customers/${c.id}/clinical/photos/uploads`,
+    {
+      body: JSON.stringify({ contentType: 'image/jpeg' }),
+      lines: [['authorization', `Bearer ${token}`]],
+    },
+  );
+  if (reply.status !== 201) throw new Error(`FIXTURE_SLOT ${reply.status}`);
+  const slot = json(reply.text) as { uploadId: string; fields: Record<string, string> };
+  const bytes = await sharp({
+    create: { width: 16, height: 16, channels: 3, background: 'green' },
+  })
+    .jpeg()
+    .toBuffer();
+  const form = new FormData();
+  for (const [n, v] of Object.entries(slot.fields)) form.append(n, v);
+  form.append('file', new Blob([new Uint8Array(bytes)]), 'photo.jpg');
+  const target = `${store.endpoint.replace(/\/$/, '')}/${store.bucket}`;
+  const put = await fetch(target, { method: 'POST', body: form });
+  if (put.status !== 204) throw new Error(`FIXTURE_UPLOAD ${put.status}`);
+  return slot.uploadId;
+}
+
+const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
+  // US-CUS-03: the body names the primary branch; the cells are per branch (createCases).
+  'POST /customers': { check: 'create' },
+  'PATCH /customers/:id': {
+    check: 'edit',
+    prepare: async (w, c) => ({ body: { version: await versionOf(w, c), tier: 'vip' } }),
+  },
+  // US-CUS-06: the second side is another copy of the same fixture (same primary branch and
+  // assignees, no conversation), with a recorded phone duplicate: the copy claims its phone.
+  'POST /customers/:id/merge': {
+    check: 'merge',
+    prepare: async (w, c) => {
+      const second = await freshCustomer(w, c);
+      const phone = await addPhone(w, second);
+      await inTenantOf(
+        tenantIdOf(w, c),
+        sql`INSERT INTO customer_phone_claims (tenant_id, customer_id, value_bidx, created_by)
+          VALUES (${tenantIdOf(w, c)}, ${c.id}, ${phone.bidx}, ${w.cw.senders[c.tenant]})`,
+      );
+      return {
+        body: {
+          mergedCustomerId: second.id,
+          keptVersion: await versionOf(w, c),
+          mergedVersion: await versionOf(w, second),
+        },
+        also: [second],
+      };
+    },
+  },
+  'POST /customers/:id/phones': {
+    check: 'edit',
+    prepare: async () => ({ body: { phone: newPhone().national } }),
+  },
+  'PUT /customers/:id/phones/:identityId': {
+    check: 'edit',
+    param: ':identityId',
+    prepare: async (w, c) => ({
+      param: (await addPhone(w, c)).id,
+      body: { phone: newPhone().national },
+    }),
+  },
+  'DELETE /customers/:id/phones/:identityId': {
+    check: 'edit',
+    param: ':identityId',
+    prepare: async (w, c) => ({ param: (await addPhone(w, c)).id }),
+  },
+  'PUT /customers/:id/tags/:tagId': {
+    check: 'edit',
+    param: ':tagId',
+    prepare: async (_w, c) => ({ param: tagOf(c) }),
+  },
+  // The tag is attached first, so the call really detaches it.
+  'DELETE /customers/:id/tags/:tagId': {
+    check: 'edit',
+    param: ':tagId',
+    prepare: async (w, c) => {
+      await inTenantOf(
+        tenantIdOf(w, c),
+        sql`INSERT INTO customer_tags (tenant_id, customer_id, tag_id, created_by)
+          VALUES (${tenantIdOf(w, c)}, ${c.id}, ${tagOf(c)}, ${w.cw.senders[c.tenant]})`,
+      );
+      return { param: tagOf(c) };
+    },
+  },
+  // US-CUS-08: recording needs no prior consent; a consented copy withdraws, any other grants (the
+  // text version v1 of the fixture records is set on tenant A first), at its primary branch.
+  'POST /customers/:id/consents': {
+    check: 'consentRecord',
+    prepare: async (_w, c) => ({
+      body: { status: c.consent ? 'withdrawn' : 'granted', branchId: c.branchId },
+    }),
+  },
+  'PATCH /customers/:id/clinical/profile': {
+    check: 'clinicalWrite',
+    prepare: async (w, c) => {
+      const found = await inTenantOf<{ v: number }>(
+        tenantIdOf(w, c),
+        sql`SELECT version AS v FROM customer_clinical_profiles WHERE customer_id = ${c.id}`,
+      );
+      return { body: { version: found[0]?.v ?? 0, allergies: 'Ma tran' } };
+    },
+  },
+  'POST /customers/:id/clinical/notes': {
+    check: 'clinicalNote',
+    prepare: async (_w, c) => ({
+      body: { kind: 'session_note', body: 'Ma tran', branchId: c.branchId },
+    }),
+  },
+  'POST /customers/:id/clinical/photos/uploads': {
+    check: 'clinicalWrite',
+    prepare: async () => ({ body: { contentType: 'image/jpeg' } }),
+  },
+  // A real uploaded slot for a consented copy that is not merged; any other copy gets a random
+  // upload id: the consent (409) and the scope (404) are checked before the upload is read.
+  'POST /customers/:id/clinical/photos': {
+    check: 'clinicalWrite',
+    prepare: async (w, c) => ({
+      body: {
+        uploadId: c.consent && !c.merged ? await uploadedSlot(w, c) : uuidv7(),
+        kind: 'before',
+      },
+    }),
+  },
+  // A real photo for a consented copy; any other copy has none (the 0051 trigger), a random id:
+  // the consent (409) and the scope (404) are checked before the photo.
+  'DELETE /customers/:id/clinical/photos/:photoId': {
+    check: 'clinicalWrite',
+    param: ':photoId',
+    prepare: async (w, c) => ({ param: c.consent ? await addPhoto(w, c) : uuidv7() }),
+  },
+};
+
+const writeRows = tenantRows.filter((r) => r.route in CUSTOMER_WRITE_ROUTE_SPECS);
+const writeSpecOf = (row: Row) => CUSTOMER_WRITE_ROUTE_SPECS[row.route]!;
+const withParam = (row: Row, spec: CustomerWriteSpec, value: string | undefined): Row =>
+  spec.param === undefined
+    ? row
+    : { ...row, r: { ...row.r, path: row.r.path.replace(spec.param, value ?? uuidv7()) } };
+const writeOk = (row: Row, spec: CustomerWriteSpec): Expected => ({
+  status: spec.ok ?? row.httpCode,
+  code: spec.okCode ?? '',
+});
+
+const fromClinical = (o: ReturnType<typeof clinicalAccess>, ok: Expected): Expected =>
+  o === 'ok' ? ok : o === 'consent_required' ? CONSENT : o === 'not_found' ? NOT_FOUND : DENIED;
+
+/** The write is refused at the permission gate (§5 -> 403, before any lookup). Skin/health also
+ * needs customer.view (§7.1 item 2h, clinicalAccess step 1). */
+function writeDenied(m: DocMatrix, spec: CustomerWriteSpec, actor: ChatActorRef): boolean {
+  const permission = WRITE_PERMISSION_OF[spec.check];
+  if (permission === 'customer.clinical.note')
+    return (
+      !holdsCustomerPermission(m, actor, 'customer.view') ||
+      !holdsCustomerPermission(m, actor, permission)
+    );
+  return !holdsCustomerPermission(m, actor, permission);
+}
+
+/** Expected outcome of `actor` writing on `cust` (the model). */
+function writeExpected(
+  m: DocMatrix,
+  row: Row,
+  spec: CustomerWriteSpec,
+  actor: ChatActorRef,
+  cust: CustomerFixture,
+): Expected {
+  if (writeDenied(m, spec, actor)) return DENIED;
+  const ok = writeOk(row, spec);
+  const seen = customerSeenBy(cust, actor.key);
+  switch (spec.check) {
+    case 'edit':
+      return customerEditable(m, 'a', actor, seen) ? ok : NOT_FOUND;
+    case 'merge': {
+      // Both sides are copies of `cust`: the same reach (customer-access.test.ts). A merged copy
+      // follows merged_into_id to the kept fixture (mergeOutcome: 409 CUSTOMER_MERGED for whoever
+      // edits it, erd.md §9 "Gộp").
+      let keptProfile;
+      if (cust.merged) {
+        const k = world.customers.find((c) => c.key === cust.mergedInto);
+        if (k === undefined) throw new Error('FIXTURE_MERGE_TARGET_MISSING');
+        keptProfile = customerSeenBy(k, actor.key);
+      }
+      const side = { seen, keptProfile };
+      const outcome = mergeOutcome(m, 'a', actor, side, side);
+      return outcome === 'ok' ? ok : outcome === 'already_merged' ? MERGED : NOT_FOUND;
+    }
+    case 'clinicalWrite':
+      return fromClinical(clinicalAccess(m, 'a', actor, seen, 'note'), ok);
+    case 'clinicalNote':
+      return fromClinical(clinicalRecordAccess(m, 'a', actor, seen, cust.primary, true), ok);
+    case 'consentRecord':
+      return fromClinical(clinicalRecordAccess(m, 'a', actor, seen, cust.primary, false), ok);
+    case 'create':
+      throw new Error('POST /customers has no target customer (createCases)');
+  }
+}
+
+/** The customers' rows and everything a customer write touches, per tenant (spa_app, RLS). */
+async function stateOf(w: CustomerWorld, custs: readonly CustomerFixture[]): Promise<string> {
+  const out: string[] = [];
+  for (const key of ['a', 'b'] as const) {
+    const ids = custs.filter((c) => c.tenant === key).map((c) => c.id);
+    if (ids.length === 0) continue;
+    const list = sql.join(
+      ids.map((id) => sql`${id}::uuid`),
+      sql`, `,
+    );
+    const rowsFound = await inTenantOf<{ s: string }>(
+      tenantOf(w, key).tenantId,
+      sql`SELECT json_build_object(
+        'customers', (SELECT json_agg(json_build_object('id', id, 'v', version,
+          'm', merged_into_id, 't', tier) ORDER BY id) FROM customers WHERE id IN (${list})),
+        'audit', (SELECT count(*) FROM audit_logs WHERE object_id IN (${list})),
+        'identities', (SELECT json_agg(json_build_object('id', id, 'b', encode(value_bidx, 'hex'))
+          ORDER BY id) FROM customer_identities WHERE customer_id IN (${list})),
+        'tags', (SELECT count(*) FROM customer_tags WHERE customer_id IN (${list})),
+        'consents', (SELECT count(*) FROM consents WHERE customer_id IN (${list})),
+        'profiles', (SELECT json_agg(version ORDER BY id) FROM customer_clinical_profiles
+          WHERE customer_id IN (${list})),
+        'notes', (SELECT count(*) FROM customer_clinical_notes WHERE customer_id IN (${list})),
+        'photos', (SELECT count(*) FROM customer_clinical_photos WHERE customer_id IN (${list})),
+        'merges', (SELECT count(*) FROM customer_merges
+          WHERE kept_customer_id IN (${list}) OR merged_customer_id IN (${list})),
+        'claims', (SELECT count(*) FROM customer_phone_claims WHERE customer_id IN (${list}))
+      )::text AS s`,
+    );
+    out.push(`${key}:${rowsFound[0]!.s}`);
+  }
+  return out.join(' ');
+}
+
+/** The 404 body of a random id on `row` (owner of tenant A, a valid body built for a fixed
+ * customer), the reference of "same body". */
+async function writeBaseline(row: Row, spec: CustomerWriteSpec, w: CustomerWorld): Promise<void> {
+  if (baseline404.has(row.route)) return;
+  const owner = w.cw.actors.find((x) => x.key === 'owner')!;
+  const token = await tokenOf(w.cw.a, owner.userId);
+  const sample = await freshCustomer(
+    w,
+    w.customers.find((c) => c.key === 'c-q1-consent')!,
+  );
+  const prepared = (await spec.prepare?.(w, sample)) ?? {};
+  const filled = withParam(row, spec, spec.param === undefined ? undefined : uuidv7());
+  const out = await callRoute(server, filled, w.cw.a.host, token, { id: uuidv7() }, prepared.body);
+  if (out.status !== 404) throw new Error(`BASELINE_NOT_404 ${row.route} ${out.status}`);
+  baseline404.set(row.route, bodyOf404(out.text));
+}
+
+/** Markers in any write answer (writes never echo skin/health text), fixture phones in an error. */
+function writeLeaks(bad: string[], where: string, out: Out, w: CustomerWorld): void {
+  if (allMarkers(w).some((m) => out.text.includes(m)))
+    bad.push(`${where}: a skin/health marker in a ${out.status} body`);
+  if (out.status >= 400 && phoneForms.some((p) => out.text.includes(p)))
+    bad.push(`${where}: a fixture phone in a ${out.status} body`);
+}
+
+/** Refusals per write group, for the "a refused call leaves nothing" summary. */
+const refusedChecked = new Map<string, number>();
+const groupOf = (route: string) =>
+  route.includes('/clinical') || route.includes('/consents')
+    ? 'clinical'
+    : route.includes('/merge')
+      ? 'merge'
+      : route.includes('/phones')
+        ? 'phone'
+        : route.includes('/tags')
+          ? 'tag'
+          : 'profile';
+
+/** Every actor x every fixed customer on a write route, each call on a fresh copy; a refused call
+ * (any non-2xx: 403, 404, 409) leaves the copy (and the merge's second side) unchanged. A user
+ * without the permission is called once, on a copy of c-q1-consent. */
+async function writeCases(
+  row: Row,
+  spec: CustomerWriteSpec,
+  w: CustomerWorld,
+  m: DocMatrix = matrix,
+): Promise<string[]> {
+  const bad: string[] = [];
+  await writeBaseline(row, spec, w);
+  const sample = w.customers.find((c) => c.key === 'c-q1-consent')!;
+  for (const actor of w.cw.actors) {
+    const token = await tokenOf(w.cw.a, actor.userId);
+    const denied = writeDenied(m, spec, actor);
+    for (const cust of denied ? [sample] : w.customers) {
+      const want = denied ? DENIED : writeExpected(m, row, spec, actor, cust);
+      const target = await freshCustomer(w, cust);
+      const prepared = (await spec.prepare?.(w, target)) ?? {};
+      const touched = [target, ...(prepared.also ?? [])];
+      const before = await stateOf(w, touched);
+      const filled = withParam(row, spec, prepared.param);
+      const out = await callRoute(
+        server,
+        filled,
+        w.cw.a.host,
+        token,
+        { id: target.id },
+        prepared.body,
+      );
+      const cell = { route: row.route, who: actor.key, cust: denied ? '-' : cust.key };
+      check(bad, { ...cell, case: caseOf(want, cust) } as Cell, want, out, true);
+      const where = `${cell.route} ${cell.who} ${cell.cust}`;
+      writeLeaks(bad, where, out, w);
+      if (!isOk(out)) {
+        if ((await stateOf(w, touched)) !== before)
+          bad.push(`${where}: a refused call (${label(out)}) changed the customer`);
+        const group = groupOf(row.route);
+        refusedChecked.set(group, (refusedChecked.get(group) ?? 0) + 1);
+      }
+    }
+  }
+  return bad;
+}
+
+const customerCount = async (w: CustomerWorld) =>
+  [
+    await inTenantOf<{ n: number }>(w.cw.a.tenantId, sql`SELECT count(*)::int AS n FROM customers`),
+    await inTenantOf<{ n: number }>(w.cw.b.tenantId, sql`SELECT count(*)::int AS n FROM customers`),
+  ]
+    .map((r) => r[0]!.n)
+    .join('/');
+
+/** POST /customers: every actor x the primary branch of the body (Q.1 and Q.3 of tenant A, Q.1 of
+ * tenant B = foreignBody). A refusal creates no customer in either tenant. */
+async function createCases(row: Row, spec: CustomerWriteSpec, w: CustomerWorld): Promise<string[]> {
+  const bad: string[] = [];
+  const places: { tenant: TenantKey; loc: CustomerLoc }[] = [
+    { tenant: 'a', loc: 'q1' },
+    { tenant: 'a', loc: 'q3' },
+    { tenant: 'b', loc: 'q1' },
+  ];
+  const branchIdOf = (p: { tenant: TenantKey; loc: CustomerLoc }) => tenantOf(w, p.tenant)[p.loc];
+  // The reference 404: the owner names tenant B's branch.
+  const owner = w.cw.actors.find((x) => x.key === 'owner')!;
+  const ref = await callRoute(
+    server,
+    row,
+    w.cw.a.host,
+    await tokenOf(w.cw.a, owner.userId),
+    undefined,
+    { fullName: 'Khach Thu', primaryBranchId: w.cw.b.q1 },
+  );
+  if (ref.status !== 404) throw new Error(`BASELINE_NOT_404 ${row.route} ${ref.status}`);
+  baseline404.set(row.route, bodyOf404(ref.text));
+  for (const actor of w.cw.actors) {
+    const token = await tokenOf(w.cw.a, actor.userId);
+    const denied = writeDenied(matrix, spec, actor);
+    for (const place of denied ? [places[0]!] : places) {
+      const want = denied
+        ? DENIED
+        : customerCreatable(matrix, 'a', actor, place.tenant, place.loc)
+          ? writeOk(row, spec)
+          : NOT_FOUND;
+      const before = await customerCount(w);
+      const out = await callRoute(server, row, w.cw.a.host, token, undefined, {
+        fullName: 'Khach Thu',
+        primaryBranchId: branchIdOf(place),
+      });
+      const at = denied ? '-' : `${place.tenant}-${place.loc}`;
+      const cell = { route: row.route, who: actor.key, cust: at };
+      const kind = want.status === 403 ? '403' : want.status === 404 ? '404 branch' : 'ok';
+      check(bad, { ...cell, case: kind } as Cell, want, out, true);
+      writeLeaks(bad, `${row.route} ${actor.key} ${at}`, out, w);
+      if (!isOk(out)) {
+        if ((await customerCount(w)) !== before)
+          bad.push(`${row.route} ${actor.key} ${at}: a refused call created a customer`);
+        refusedChecked.set('create', (refusedChecked.get('create') ?? 0) + 1);
+      }
+    }
+  }
+  return bad;
+}
+
 beforeAll(async () => {
   world = await buildCustomerWorld(bindHost, matrix);
   await decorate(world);
@@ -460,6 +972,59 @@ describe('customer read route coverage (the write routes: S3-20d)', () => {
     ]);
     expect(staleCustomerSpecs(fake, { 'GET /customers/:id/export': {}, 'GET /gone': {} })).toEqual([
       'GET /gone',
+    ]);
+  });
+});
+
+describe('customer route coverage: every customer route, reads and writes (S3-20d)', () => {
+  const all = { ...CUSTOMER_READ_ROUTE_SPECS, ...CUSTOMER_WRITE_ROUTE_SPECS };
+  it('every mounted customer route has an entry (a new customer route turns this red)', () => {
+    expect(missingCustomerRoutes(tenantRows, all)).toEqual([]);
+  });
+
+  it('no entry is stale, and no route has both a read and a write entry', () => {
+    expect(staleCustomerRoutes(tenantRows, all)).toEqual([]);
+    expect(
+      Object.keys(CUSTOMER_WRITE_ROUTE_SPECS).filter((k) => k in CUSTOMER_READ_ROUTE_SPECS),
+    ).toEqual([]);
+  });
+
+  it('the entries are exactly the customer.* routes discover() finds (25 when this was written)', () => {
+    const declared = tenantRows.filter((r) => r.permission?.startsWith('customer.') === true);
+    expect(declared.length).toBeGreaterThanOrEqual(25);
+    expect(Object.keys(all).length).toBe(declared.length);
+    expect(declared.map((r) => r.route).sort()).toEqual(Object.keys(all).sort());
+    expect(tenantRows.filter(isCustomerRoute).length).toBe(declared.length);
+  });
+
+  it('each write route declares the permission the documents name for what it does', () => {
+    const wrong = writeRows
+      .filter((r) => r.permission !== WRITE_PERMISSION_OF[writeSpecOf(r).check])
+      .map((r) => `${r.route}: ${r.permission}`);
+    expect(wrong).toEqual([]);
+    for (const r of writeRows) expect(r.access).toBe('permission');
+  });
+
+  it('the /customer* routes outside the matrix are the definition writes, with tenant.settings', () => {
+    const settings = tenantRows.filter((r) => CUSTOMER_SETTINGS_ROUTES.has(r.route));
+    expect(settings.map((r) => r.route).sort()).toEqual([...CUSTOMER_SETTINGS_ROUTES].sort());
+    for (const r of settings) expect(r.permission).toBe('tenant.settings');
+  });
+
+  it('a mounted customer route without an entry, or an entry without a route, is reported (negative proof)', () => {
+    const fake = [
+      { verb: 'POST', route: 'POST /customers/:id/archive', permission: 'customer.edit' },
+      { verb: 'PATCH', route: 'PATCH /customers/:id', permission: 'customer.edit' },
+      { verb: 'POST', route: 'POST /customers/:id/notes', permission: 'chat.send' },
+      { verb: 'POST', route: 'POST /customer-tags', permission: 'tenant.settings' },
+      { verb: 'GET', route: 'GET /conversations', permission: 'chat.view' },
+    ];
+    expect(missingCustomerRoutes(fake, { 'PATCH /customers/:id': {} })).toEqual([
+      'POST /customers/:id/archive',
+      'POST /customers/:id/notes',
+    ]);
+    expect(staleCustomerRoutes(fake, { 'PATCH /customers/:id': {}, 'DELETE /gone': {} })).toEqual([
+      'DELETE /gone',
     ]);
   });
 });
@@ -567,6 +1132,37 @@ describe('skin/health and phone reads are audited on the whole matrix', () => {
     );
     // The photo URL reaches a real photo of every consented fixture customer (200 in scope).
     expect(world.customers.filter((c) => c.consent).every((c) => photos.has(c.id))).toBe(true);
+  });
+});
+
+describe('customer and skin/health writes (S3-20d)', () => {
+  beforeAll(async () => {
+    // US-CUS-08: recording a consent needs the tenant's consent text version; v1 is the version of
+    // every fixture record (customer-world.ts), so the effective consents do not change.
+    const owner = world.cw.actors.find((x) => x.key === 'owner')!;
+    const reply = await send(server.port, 'PATCH', `${world.cw.a.host}:${server.port}`, '/tenant', {
+      body: JSON.stringify({ consentTextVersion: 'v1' }),
+      lines: [['authorization', `Bearer ${await tokenOf(world.cw.a, owner.userId)}`]],
+    });
+    if (reply.status !== 200) throw new Error(`FIXTURE_CONSENT_VERSION ${reply.status}`);
+  }, 60_000);
+
+  it('POST /customers: 403 without customer.edit, 201 at a covered branch, 404 elsewhere and in tenant B', async () => {
+    const row = writeRows.find((r) => r.route === 'POST /customers');
+    expect(row).toBeDefined();
+    expect(await createCases(row!, writeSpecOf(row!), world)).toEqual([]);
+  }, 300_000);
+
+  describe.each(writeRows.filter((r) => writeSpecOf(r).check !== 'create'))('$route', (row) => {
+    const spec = writeSpecOf(row);
+    it('403 / 2xx / 404 scope / 404 merged / 404 tenant / 409 for every user x customer, a refusal changes nothing', async () => {
+      expect(await writeCases(row, spec, world)).toEqual([]);
+    }, 600_000);
+  });
+
+  it('a refused call was checked unchanged in every write group (profile, phone, tag, merge, skin/health, create)', () => {
+    for (const group of ['profile', 'phone', 'tag', 'merge', 'clinical', 'create'])
+      expect(refusedChecked.get(group) ?? 0, group).toBeGreaterThan(0);
   });
 });
 

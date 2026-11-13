@@ -199,3 +199,129 @@ export const clinicalWritable = (
   actor: ChatActor,
   cust: SeenCustomer,
 ): boolean => clinicalAccess(matrix, tenant, actor, cust, 'note') === 'ok';
+
+// S3-20d: the write side (US-CUS-03, 06, 08, 10; permissions.md §1, §4.2, §5, §7.1 item 2h).
+
+/**
+ * A branch named in a request (the branch of record of a consent or a skin/health note, the
+ * primary branch of a new customer) is covered by `permission` (§7.1 item 2h "cơ sở ghi nhận …
+ * phải được phạm vi `customer.clinical.note` của người ghi phủ"; §1, §4.2). `all`: every branch of
+ * the tenant; `branch`: the assignment's branch (chain-wide: every branch). Assumption (the
+ * documents say `assigned` targets the assigned records "ở bất kỳ cơ sở nào" and are silent on a
+ * branch named in a body): an `assigned` grant covers the branch of the assignment that holds it
+ * (chain-wide: every branch); `own` covers none (§3 rule 7).
+ */
+export const recordBranchCovered = (
+  matrix: DocMatrix,
+  actor: ChatActor,
+  loc: CustomerLoc,
+  permission: CustomerPermission,
+): boolean =>
+  grantsOf(matrix, actor, permission).some(
+    (g) => g.scope === 'all' || (g.scope !== 'own' && (g.loc === 'chain' || g.loc === loc)),
+  );
+
+/** POST /customers (US-CUS-03): customer.edit covers the primary branch of the body
+ * (recordBranchCovered); a branch of another tenant is never covered (§5: RLS, 404). Assumption:
+ * customer.view is not needed (the route declares customer.edit; no fixture actor holds edit
+ * without view). */
+export const customerCreatable = (
+  matrix: DocMatrix,
+  tenant: TenantKey,
+  actor: ChatActor,
+  branchTenant: TenantKey,
+  loc: CustomerLoc,
+): boolean => branchTenant === tenant && recordBranchCovered(matrix, actor, loc, 'customer.edit');
+
+/** `permission` reaches every branch of `locs` through `all` or `branch` grants (§1). */
+const branchesReached = (
+  matrix: DocMatrix,
+  actor: ChatActor,
+  locs: readonly CustomerLoc[],
+  permission: CustomerPermission,
+): boolean => {
+  const grants = grantsOf(matrix, actor, permission);
+  if (grants.some((g) => g.scope === 'all')) return true;
+  return locs.every((l) =>
+    grants.some((g) => g.scope === 'branch' && (g.loc === 'chain' || g.loc === l)),
+  );
+};
+
+/**
+ * POST /customers/:id/merge (US-CUS-06; §7.1 item 2h "gộp: phủ cả hai, chỉ cặp có ghi nhận SĐT
+ * trùng, tập cơ sở > 1 cần phủ mọi cơ sở"): customer.edit reaches both sides (customerEditable),
+ * and when the pair spans more than one branch, customer.edit reaches every one of them.
+ * Assumptions: the branch set is the two primary branches (the callers' pairs have no
+ * conversation); "phủ" a set of branches is the `branch`/`all` reach of §1 (an `assigned` grant
+ * covers no set of branches); the phone duplicate is the caller's precondition (the matrix records
+ * one for every pair), not modelled here.
+ */
+export function mergeAllowed(
+  matrix: DocMatrix,
+  tenant: TenantKey,
+  actor: ChatActor,
+  kept: SeenCustomer,
+  merged: SeenCustomer,
+): boolean {
+  if (!customerEditable(matrix, tenant, actor, kept)) return false;
+  if (!customerEditable(matrix, tenant, actor, merged)) return false;
+  const locs = [...new Set([kept.primary, merged.primary])];
+  return locs.length === 1 || branchesReached(matrix, actor, locs, 'customer.edit');
+}
+
+/**
+ * A skin/health note or a consent record naming a branch of record (US-CUS-08/10, §7.1 item 2h):
+ * clinicalAccess(…, 'note') for the permission and the scope (403, then 404), then the branch of
+ * record covered by customer.clinical.note (recordBranchCovered, else 404), then the consent when
+ * `consentNeeded` (a note: 409 CONSENT_REQUIRED without one; recording or withdrawing a consent
+ * needs none, US-CUS-08).
+ */
+export function clinicalRecordAccess(
+  matrix: DocMatrix,
+  tenant: TenantKey,
+  actor: ChatActor,
+  cust: SeenCustomer,
+  recordLoc: CustomerLoc,
+  consentNeeded: boolean,
+): ClinicalOutcome {
+  const outcome = clinicalAccess(matrix, tenant, actor, cust, 'note');
+  if (outcome === 'denied' || outcome === 'not_found') return outcome;
+  if (!recordBranchCovered(matrix, actor, recordLoc, 'customer.clinical.note')) return 'not_found';
+  return consentNeeded ? outcome : 'ok';
+}
+
+/** One side of a merge request; a merged side carries the kept profile its merged_into_id names. */
+export interface MergeSide {
+  readonly seen: SeenCustomer;
+  /** The kept profile of a merged side (erd.md decision 29); absent: never reached. */
+  readonly keptProfile?: SeenCustomer;
+}
+
+export type MergeOutcome = 'ok' | 'not_found' | 'already_merged';
+
+/**
+ * POST /customers/:id/merge with the merge state of each side (S3-20d, coordinator's decision on
+ * the c-merged cells). Assumption, from erd.md §9 "Gộp" ("người thứ hai thấy đã gộp → 409") and
+ * test/customer/customer-merge-http.test.ts ("Merging an already merged customer again … 409
+ * CUSTOMER_MERGED"): unlike reads and skin/health (customerReach: a merged id is never reached),
+ * a merged side of a merge request follows merged_into_id to its kept profile. Order:
+ * 1. a side not reached by customer.edit → `not_found` (404): a live side by customerEditable, a
+ *    merged side by customerEditable on its kept profile;
+ * 2. a side already merged → `already_merged` (409 CUSTOMER_MERGED);
+ * 3. otherwise mergeAllowed (`ok`, else `not_found`).
+ */
+export function mergeOutcome(
+  matrix: DocMatrix,
+  tenant: TenantKey,
+  actor: ChatActor,
+  kept: MergeSide,
+  merged: MergeSide,
+): MergeOutcome {
+  const reached = (side: MergeSide) =>
+    side.seen.merged
+      ? side.keptProfile !== undefined && customerEditable(matrix, tenant, actor, side.keptProfile)
+      : customerEditable(matrix, tenant, actor, side.seen);
+  if (!reached(kept) || !reached(merged)) return 'not_found';
+  if (kept.seen.merged || merged.seen.merged) return 'already_merged';
+  return mergeAllowed(matrix, tenant, actor, kept.seen, merged.seen) ? 'ok' : 'not_found';
+}
