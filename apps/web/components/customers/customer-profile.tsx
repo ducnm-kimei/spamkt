@@ -2,13 +2,14 @@
 // S3-18c; US-CUS-02, US-CUS-04; brainstorm §3.4, §3.5; invariants 2, 7: the customer profile page.
 // The summary shares its cache with the inbox panel. 403 and 404 say the same sentence. Only the
 // open tab is mounted; the tabs not built yet are placeholders and nothing here asks for skin or
-// health data or consent routes.
+// health data; the consent routes are asked only by the open consent tab (S3-18h).
 import { UsersRound } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
+import { ConsentTab } from '@/components/customers/consent-tab';
 import { ConversationsTab } from '@/components/customers/conversations-tab';
 import { OverviewTab } from '@/components/customers/overview-tab';
 import { ProfileHeader } from '@/components/customers/profile-header';
@@ -107,6 +108,8 @@ export function CustomerProfile({ id }: Readonly<{ id: string }>) {
           <TimelineTab customerId={profile.id} />
         ) : tab === 'conversations' ? (
           <ConversationsTab conversations={profile.conversations} />
+        ) : tab === 'consent' ? (
+          <ConsentTab customerId={profile.id} primaryBranchId={profile.primaryBranch.id} />
         ) : (
           <EmptyState title={t(`tabs.${tab}`)} description={t('profile.soon')} as="h2" />
         )}

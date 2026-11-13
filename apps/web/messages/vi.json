@@ -1851,6 +1851,41 @@
       "open": "Mở hộp chat",
       "empty": "Không có hội thoại trong phạm vi của bạn."
     },
+    "consent": {
+      "title": "Quyền riêng tư & đồng ý",
+      "subject": "Đồng ý xử lý dữ liệu da & sức khỏe",
+      "status": {
+        "granted": "Đã đồng ý",
+        "withdrawn": "Đã rút đồng ý",
+        "none": "Chưa có đồng ý"
+      },
+      "method": {
+        "staff_attested": "Được khách xác nhận trực tiếp tại cơ sở",
+        "customer_link": "Khách xác nhận qua liên kết",
+        "paper": "Khách xác nhận trên giấy"
+      },
+      "meta": "{method} · {by} · {date} · phiên bản {version}",
+      "unknownUser": "Nhân viên",
+      "history": "Lịch sử",
+      "historyEmpty": "Chưa có lịch sử đồng ý.",
+      "loading": "Đang tải thông tin đồng ý…",
+      "loadError": "Không tải được.",
+      "retry": "Thử lại",
+      "grant": "Ghi nhận đồng ý",
+      "withdraw": "Ghi nhận rút đồng ý",
+      "confirmBody": "Ghi nhận theo văn bản đồng ý phiên bản {version}.",
+      "branch": "Cơ sở ghi nhận",
+      "confirm": "Xác nhận",
+      "cancel": "Hủy",
+      "notConfigured": "Spa chưa cài phiên bản văn bản đồng ý.",
+      "settings": "Cài đặt",
+      "problem": {
+        "notConfigured": "Spa chưa cài phiên bản văn bản đồng ý.",
+        "unchanged": "Trạng thái đồng ý không đổi.",
+        "forbidden": "Bạn không có quyền ghi nhận đồng ý cho khách này.",
+        "failed": "Chưa ghi nhận được. Hãy thử lại."
+      }
+    },
     "tabs": {
       "overview": "Tổng quan",
       "history": "Lịch sử",
