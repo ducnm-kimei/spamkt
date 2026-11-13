@@ -2,7 +2,7 @@
 // US-CH; CLAUDE.md invariants 1, 2, 7): realtime recipients compared with the INDEPENDENT model of
 // support/chat-access.ts (documents + fixture assignees), never with production code. Two real
 // realtime servers (createApp) on one Valkey over the Compose Postgres, the S2-19a chat world
-// (support/chat-world.ts) and one socket per actor (tenant A's actors, `saleQ1`, `saleNoQueue`, and
+// (support/chat-world.ts) and one socket per actor (tenant A's actors, `saleQ1`, `saleNoQueue`, `viewOnly` (S3-20a), and
 // an owner of tenant B), alternating between the two instances. Events are PUBLISHed straight on
 // `t:<tenant>:<type>` in the relay's message shape (no relay: not a serial suite; tenants and ids
 // are fresh UUID v7). Expected copies per socket:
@@ -367,6 +367,9 @@ describe('realtime recipients = the model (chatReadable, reachesBranch, statusVi
     expect(want('saleQ1', 'q3-queue')).toBe(0); // another branch's queue
     expect(want('saleNoQueue', 'q1-queue')).toBe(0); // no chat.queue
     expect(want('saleNoQueue', 'q1-mine-saleNoQueue')).toBe(1);
+    expect(want('viewOnly', 'q1-other')).toBe(1); // chat.view branch of q1
+    expect(want('viewOnly', 'q1-group')).toBe(1);
+    expect(want('viewOnly', 'q3-queue')).toBe(0);
     expect(want('technician', 'q1-tech')).toBe(1);
     expect(want('technician', 'q1-queue')).toBe(0);
     expect(want('ownerB', 'b-q1')).toBe(1);

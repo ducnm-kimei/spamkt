@@ -1,7 +1,8 @@
 // S2-19a (brief §14 gate for S2; permissions.md §2, §4.2, §5, §7.1, §8; erd.md decision 11;
 // CLAUDE.md invariants 1, 2): every S2 route (a mounted route whose @RequirePermission is chat.* or
 // channel.*, found with discover() from the metadata of the real app) x every fixture user x every
-// fixture conversation of support/chat-world.ts. The expected outcome comes from the INDEPENDENT
+// fixture conversation of support/chat-world.ts (actors: S1-22 users, saleQ1, saleNoQueue and, S3-20a,
+// viewOnly = custom role with only chat.view `branch` at Q.1). The expected outcome comes from the INDEPENDENT
 // model support/chat-access.ts (documents + fixture assignees), never from production code:
 //   403 PERMISSION_DENIED  the route's permission is not held at any scope (random id: the check
 //                          precedes any lookup)
@@ -636,6 +637,61 @@ describe('lists and counts contain exactly the model set', () => {
       (actor, loc) => statusVisible(matrix, actor, loc),
     );
     expect(bad).toEqual([]);
+  }, 120_000);
+});
+
+describe('S3-20a: a custom role with only chat.view `branch` (viewOnly) at Q.1', () => {
+  const rowOf = (r: string) => s2Rows.find((x) => x.route === r)!;
+  const conv = (key: string) => cw.convs.find((c) => c.key === key)!;
+
+  it('reads every Q.1 conversation, gets 404 outside Q.1, 403 on send and notes', async () => {
+    const viewOnly = cw.actors.find((x) => x.key === 'viewOnly')!;
+    const token = await tokenOf(cw.a, viewOnly.userId);
+    const get = rowOf('GET /conversations/:id');
+    const read = await callRoute(
+      server,
+      get,
+      cw.a.host,
+      token,
+      { id: conv('q1-other').id },
+      undefined,
+    );
+    expect(read.status).toBe(200);
+    const outside = await callRoute(
+      server,
+      get,
+      cw.a.host,
+      token,
+      { id: conv('q3-queue').id },
+      undefined,
+    );
+    expect([outside.status, outside.code]).toEqual([404, 'NOT_FOUND']);
+    for (const r of ['POST /conversations/:id/messages', 'POST /conversations/:id/notes']) {
+      const row = rowOf(r);
+      const body = CHAT_ROUTE_SPECS[r]!.body?.({ cw, tenant: cw.a });
+      const denied = await callRoute(
+        server,
+        row,
+        cw.a.host,
+        token,
+        { id: conv('q1-queue').id },
+        body,
+      );
+      expect([r, denied.status, denied.code]).toEqual([r, 403, 'PERMISSION_DENIED']);
+    }
+    const list = rowOf('GET /conversations');
+    const { out, items } = await pages(cw, list.r.path, token, 50);
+    expect(out.status).toBe(200);
+    const ids = new Set(items.map((i) => String(i.id)));
+    const listed = cw.convs
+      .filter((c) => ids.has(c.id))
+      .map((c) => c.key)
+      .sort();
+    const q1 = cw.convs
+      .filter((c) => c.tenant === 'a' && c.loc === 'q1')
+      .map((c) => c.key)
+      .sort();
+    expect(listed).toEqual(q1);
   }, 120_000);
 });
 
