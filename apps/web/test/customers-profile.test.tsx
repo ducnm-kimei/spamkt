@@ -3,7 +3,7 @@
 // the audited phone reveal and the read-only overview. The API is a scripted fetch; no skin/health
 // route is ever called from here and the full phone lives in component state only.
 import { QueryClient } from '@tanstack/react-query';
-import { cleanup, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -196,6 +196,18 @@ describe('phone reveal', () => {
         .map((m) => m.state.data),
     ];
     expect(JSON.stringify(kept)).not.toContain(PHONE);
+  });
+
+  it('a reload that withdraws canRevealPhone hides the number again', async () => {
+    let allowed = true;
+    setup({ summary: () => json(profile({ canRevealPhone: allowed })) });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(client);
+    await userEvent.click(await screen.findByRole('button', { name: 'Xem SĐT đầy đủ' }));
+    await screen.findByText(PHONE);
+    allowed = false;
+    await act(() => client.invalidateQueries({ queryKey: ['inbox', 'customer', ID] }));
+    await waitFor(() => expect(screen.queryByText(PHONE)).toBeNull());
   });
 
   it('a failed reveal toasts a sentence without the number', async () => {

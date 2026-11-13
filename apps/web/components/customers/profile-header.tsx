@@ -22,7 +22,10 @@ export function ProfileHeader({ profile }: Readonly<{ profile: Profile }>) {
   const t = useTranslations('customers');
   const session = useAuthSession();
   const { toast } = useToast();
-  const [phones, setPhones] = useState<string[] | null>(null);
+  const [revealed, setPhones] = useState<string[] | null>(null);
+  const showButton = profile.canRevealPhone && profile.phone !== null;
+  // A reload that withdraws the right (or the phone) hides a number already shown.
+  const phones = showButton ? revealed : null;
   const [busy, setBusy] = useState(false);
   const name = profile.fullName ?? profile.displayName ?? t('unnamed');
   const avatar = conversationAvatarOf({ name, threadType: 'user' });
@@ -42,7 +45,6 @@ export function ProfileHeader({ profile }: Readonly<{ profile: Profile }>) {
       setBusy(false);
     }
   };
-  const showButton = profile.canRevealPhone && profile.phone !== null;
   return (
     <header className="flex flex-wrap items-center gap-4">
       <Avatar
