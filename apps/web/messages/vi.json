@@ -1886,6 +1886,33 @@
         "failed": "Chưa ghi nhận được. Hãy thử lại."
       }
     },
+    "clinical": {
+      "lockNotice": "Mỗi lần xem được ghi nhật ký. Cần quyền riêng và đồng ý của khách.",
+      "noPermission": "Bạn không có quyền xem dữ liệu da & sức khỏe.",
+      "noConsent": "Khách chưa đồng ý xử lý dữ liệu sức khỏe. Vui lòng cập nhật tại thẻ Đồng ý.",
+      "loading": "Đang mở hồ sơ da…",
+      "loadError": "Không mở được hồ sơ da.",
+      "retry": "Thử lại",
+      "consentBadge": "Đã có đồng ý · phiên bản {version} · {date}",
+      "assessment": "Đánh giá chuyên môn",
+      "skinCondition": "Tình trạng da",
+      "allergies": "Dị ứng",
+      "contraindications": "Chống chỉ định",
+      "empty": "Chưa ghi nhận",
+      "updatedBy": "Cập nhật bởi {name} · {date}",
+      "unknownUser": "Nhân viên",
+      "merged": "Từ hồ sơ đã gộp",
+      "notes": "Ghi chú bác sỹ / buổi làm",
+      "notesEmpty": "Chưa có ghi chú.",
+      "notesMore": "Còn ghi chú cũ hơn chưa hiển thị.",
+      "noteMeta": "{date} · {author} · {kind}:",
+      "kind": {
+        "doctor_note": "Ghi chú bác sỹ",
+        "session_note": "Ghi chú buổi làm"
+      },
+      "photos": "Ảnh trước / sau",
+      "photoCount": "{count} ảnh"
+    },
     "tabs": {
       "overview": "Tổng quan",
       "history": "Lịch sử",

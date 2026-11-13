@@ -152,7 +152,8 @@ describe('customer profile shell', () => {
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
     await userEvent.click(screen.getByRole('tab', { name: 'Hồ sơ da & sức khỏe' }));
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
-    expect(screen.getByText('Đang hoàn thiện.')).toBeTruthy();
+    // S3-18i replaced the placeholder: this viewer lacks customer.clinical.view.
+    expect(await screen.findByText('Bạn không có quyền xem dữ liệu da & sức khỏe.')).toBeTruthy();
     expect(calls.some((c) => /\/clinical|\/consents/.test(c.path))).toBe(false);
   });
 });
