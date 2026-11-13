@@ -55,12 +55,15 @@ vi.mock('@spamkt/logger', async (importOriginal) => {
       .slice(0, 12);
     return join(dir, `${process.pid}-${hash}.ndjson`);
   };
-  /** The numeric level of one pino line (`formatters.level` writes the label); unreadable: kept. */
+  /** A level's number; an inherited name (`constructor`, `__proto__`) is no level. */
+  const levelValue = (label: unknown) =>
+    typeof label === 'string' && Object.hasOwn(LEVELS, label) ? LEVELS[label] : undefined;
+  /** The numeric level of one pino line (`formatters.level` writes the label), if readable. */
   const levelOf = (line: string) => {
     try {
-      return LEVELS[(JSON.parse(line) as { level?: unknown }).level as string] ?? Infinity;
+      return levelValue((JSON.parse(line) as { level?: unknown }).level);
     } catch {
-      return Infinity;
+      return undefined;
     }
   };
 
@@ -82,13 +85,15 @@ vi.mock('@spamkt/logger', async (importOriginal) => {
   };
   const wrapped: Create = (level, destination, serviceOrSpec) => {
     const dir = process.env.TEST_LOG_DIR;
-    const wanted = LEVELS[level];
+    const wanted = levelValue(level);
     // An unknown level is left to the original (which refuses it).
     if (!dir || wanted === undefined) return original(level, destination, serviceOrSpec);
     const target: Logger.DestinationStream = destination ?? stdout;
     const write = (line: string) => {
       appendFileSync(teeFile(dir), line);
-      if (levelOf(line) >= wanted) target.write(line);
+      const got = levelOf(line);
+      // An unreadable line passes unless the caller asked for silent (which writes nothing).
+      if (got === undefined ? wanted !== Infinity : got >= wanted) target.write(line);
     };
     // Every other member (flushSync, _writing, once...) is the destination's own, for flushLogs.
     const tee = new Proxy(target, {

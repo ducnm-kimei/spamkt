@@ -25,10 +25,14 @@ export const CLINICAL_KEYS = Object.freeze([
 ]);
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-/** A mobile number: 0, 84 or +84, then 3/5/7/8/9 and 8 digits, not inside a longer digit run. */
-const PHONE = /(?<!\d)(?:\+?84|0)[35789]\d{8}(?!\d)/;
-/** The markers the clinical suites write (LEAK-SKIN-, LEAK-NOTE-, CLIN-<FIELD>-). */
-const CLINICAL_MARKER = /LEAK-(?:SKIN|NOTE)-|CLIN-[A-Z]/;
+/** A mobile number: 0, 84 or +84, then 3/5/7/8/9 and 8 digits, not inside a longer digit run. Its
+ * digits may be grouped by single separators (`0912 345 678`, `0912.345.678`, `+84 912-345-678`);
+ * a masked digit (`x`, `*`) or a double separator breaks it. */
+const PHONE = /(?<!\d)(?:\+?84[ .-]?|0)[35789](?:[ .-]?\d){8}(?!\d)/;
+/** The markers the suites write into clinical text: LEAK-SKIN-, LEAK-NOTE- (clinical-leak-scan),
+ * CLIN-<FIELD>- (clinical-read-http), CLINW- (clinical-write-http), CLINICAL-SECRET
+ * (customer-timeline-http), CLINICAL-SENTINEL (audit tests). */
+const CLINICAL_MARKER = /LEAK-(?:SKIN|NOTE)-|CLIN(?:W|ICAL)?-[A-Z]/;
 const CLINICAL_KEY = new RegExp(`"(?:${CLINICAL_KEYS.join('|')})"\\s*:`);
 
 /** The rules one line breaks, each once, in a fixed order. */

@@ -11,7 +11,14 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { clinicalProfileWriteSchema, customerClinicalSchema } from '@spamkt/shared';
+import {
+  clinicalNoteCreateSchema,
+  clinicalNoteWriteSchema,
+  clinicalProfilePatchSchema,
+  clinicalProfileWriteSchema,
+  customerClinicalSchema,
+} from '@spamkt/shared';
+import type { LogLevel } from '@spamkt/logger';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createIngestLogger } from '../src/modules/channel/inbound/core-consumer.js';
 
@@ -64,6 +71,14 @@ describe('scanLine', () => {
     ['8x prefix', '0867654321'],
     ['9x prefix', '0967654321'],
     ['inside a whole log line', line({ code: 'X', note: 'call +84987654321 now' })],
+    ['grouped with spaces', '0912 345 678'],
+    ['grouped with dots', '0912.345.678'],
+    ['grouped with hyphens', '0912-345-678'],
+    ['grouped 3-3-4', '091 234 5678'],
+    ['84 grouped', '84 912 345 678'],
+    ['+84 grouped', '+84 912 345 678'],
+    ['+84 grouped with hyphens', '+84-912-345-678'],
+    ['grouped inside a JSON string', '"x":"0912 345 678"'],
   ])('finds a full phone: %s', (_name, text) => {
     expect(scanner.scanLine(text)).toEqual(['phone']);
   });
@@ -81,6 +96,12 @@ describe('scanLine', () => {
     ['a not-mobile prefix (02x landline)', '0212345678'],
     ['9 digits without a prefix', '912345678'],
     ['a clean log line', line({ requestId: '0190f0e1-aaaa-7bbb-8ccc-0123456789ab', count: 3 })],
+    ['grouped, 11 digits', '0912 345 6789'],
+    ['grouped with a double separator', '0912  345 678'],
+    ['grouped with a colon', '0912:345:678'],
+    ['masked grouped +84', '+84 912 *** 678'],
+    ['a dotted date', '05.03.2026'],
+    ['a date and time', '2026-03-15 09:12:34'],
   ])('finds nothing: %s', (_name, text) => {
     expect(scanner.scanLine(text)).toEqual([]);
   });
@@ -90,6 +111,10 @@ describe('scanLine', () => {
     ['LEAK-NOTE-', '"v":"LEAK-NOTE-a1b2c3"'],
     ['CLIN- + upper case', 'CLIN-ALLERGY-t1'],
     ['CLIN-NOTE-', '"v":"CLIN-NOTE-p1"'],
+    ['CLINW- (clinical-write-http)', '"v":"CLINW-A-ktvB"'],
+    ['CLINW-NOTE', 'CLINW-NOTE'],
+    ['CLINICAL-SECRET (customer-timeline-http)', 'x CLINICAL-SECRET y'],
+    ['CLINICAL-SENTINEL (audit tests)', 'CLINICAL-SENTINEL dị ứng hải sản'],
   ])('finds a clinical marker: %s', (_name, text) => {
     expect(scanner.scanLine(text)).toEqual(['clinical-marker']);
   });
@@ -98,6 +123,7 @@ describe('scanLine', () => {
     ['clin- lower case', 'clin-allergy'],
     ['CLIN- then lower case', 'CLIN-x'],
     ['CLINICAL_ code', 'CLINICAL_TEXT_MAX'],
+    ['CLINW- then lower case', 'CLINW-x'],
     ['LEAK-OTHER-', 'LEAK-OTHER-1'],
   ])('no clinical marker: %s', (_name, text) => {
     expect(scanner.scanLine(text)).toEqual([]);
@@ -121,8 +147,9 @@ describe('scanLine', () => {
   });
 });
 
-// The keys of the clinical answers (customerClinicalSchema, nested) and of the profile write answer
-// that carry no skin/health content, each with why. Every other key is a clinical-key.
+// The keys of the clinical answers (customerClinicalSchema, nested; the write answers) and of the
+// clinical write bodies (profile patch, note create) that carry no skin/health content, each with
+// why. Every other key is a clinical-key.
 const NON_CONTENT: Record<string, string> = {
   id: 'an id',
   customerId: 'an id',
@@ -169,8 +196,24 @@ function schemaKeys(schema: unknown, into = new Set<string>()): Set<string> {
 }
 
 describe('CLINICAL_KEYS', () => {
-  it('is every key of the clinical answers except the listed non-content ones', () => {
-    const keys = schemaKeys(customerClinicalSchema, schemaKeys(clinicalProfileWriteSchema));
+  it('is every key of the clinical answers and bodies except the listed non-content ones', () => {
+    const keys = new Set<string>();
+    for (const schema of [
+      customerClinicalSchema,
+      clinicalProfileWriteSchema,
+      clinicalNoteWriteSchema,
+      clinicalProfilePatchSchema,
+      clinicalNoteCreateSchema,
+    ])
+      schemaKeys(schema, keys);
+    // The walk reaches the body schemas' fields (a refined object, optional/nullable text pipes).
+    expect([...schemaKeys(clinicalProfilePatchSchema)].sort()).toEqual([
+      'allergies',
+      'contraindications',
+      'skinCondition',
+      'version',
+    ]);
+    expect([...schemaKeys(clinicalNoteCreateSchema)].sort()).toEqual(['body', 'branchId', 'kind']);
     for (const key of Object.keys(NON_CONTENT)) expect(keys).toContain(key);
     const content = [...keys].filter((k) => !Object.hasOwn(NON_CONTENT, k)).sort();
     expect([...scanner.CLINICAL_KEYS].sort()).toEqual(content);
@@ -274,6 +317,44 @@ describe('log tee (test/setup/log-tee.ts) over a production logger factory', () 
     expect(dest.lines.map((l) => JSON.parse(l) as { level: string }).map((l) => l.level)).toEqual([
       'warn',
     ]);
+  });
+
+  // pino refuses a level it does not know ('bogus') but takes an inherited name ('constructor') as
+  // one that logs nothing: the wrapped factory must do exactly what the original does (it passes
+  // such a level to the original, untouched, and tees nothing).
+  it.each(['bogus', 'constructor', 'toString', '__proto__', 'silent', 'trace', 'info'])(
+    'level %s: the destination gets what the original logger gives it',
+    (level) => {
+      const outcome = (teeDir: string | undefined) => {
+        if (teeDir === undefined) delete process.env.TEST_LOG_DIR;
+        else process.env.TEST_LOG_DIR = teeDir;
+        const dest = sink();
+        try {
+          const logger = createIngestLogger(level as LogLevel, dest);
+          for (const write of [logger.trace, logger.info, logger.fatal])
+            write('ingest.dead_letters', { code: 'SAME_CODE' });
+        } catch {
+          return { threw: true, levels: [] };
+        }
+        const levels = dest.lines.map((l) => (JSON.parse(l) as { level: string }).level);
+        return { threw: false, levels };
+      };
+      const dir = tempDir();
+      const original = outcome(undefined);
+      expect(outcome(dir)).toEqual(original);
+      if (!Object.hasOwn({ silent: 1, trace: 1, info: 1 }, level))
+        expect(readdirSync(dir)).toEqual([]);
+    },
+  );
+
+  it('a silent logger passes nothing to its destination and still tees', () => {
+    const dir = tempDir();
+    process.env.TEST_LOG_DIR = dir;
+    const mark = canary();
+    const dest = sink();
+    createIngestLogger('silent', dest).error('ingest.dead_letters', { code: mark });
+    expect(dest.lines).toEqual([]);
+    expect(readFileSync(teeFile(dir), 'utf8')).toContain(mark);
   });
 
   it('writes nothing to any file when TEST_LOG_DIR is not set', () => {
