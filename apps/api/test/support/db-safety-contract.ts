@@ -468,6 +468,13 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         UPDATE: ['max_advance_days', 'min_lead_minutes', 'slot_step_minutes', 'updated_at'],
       },
     },
+    // S4-02b, migration 0054: no DELETE of a performer (set inactive), no UPDATE of a skill.
+    // Doctor-only triggers (SECURITY INVOKER, search_path=pg_catalog; no exception).
+    'public.branch_performers': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: ['is_doctor', 'status', 'updated_at'] },
+    },
+    'public.staff_skills': { table: ['SELECT', 'INSERT', 'DELETE'] },
 
     // S3-02b, migration 0043.
     'public.internal_notes': {

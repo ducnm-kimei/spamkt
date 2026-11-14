@@ -18,7 +18,8 @@ BEGIN
   ('public.services'::regclass, 'spa_app:INSERT,spa_app:SELECT',
    'id,tenant_id,name,category,description,duration_minutes,cleanup_minutes,price_vnd,requires_doctor,resource_kind,sort_order,status,archived_at,created_at,updated_at',
    'archived_at:spa_app:UPDATE,category:spa_app:UPDATE,cleanup_minutes:spa_app:UPDATE,description:spa_app:UPDATE,duration_minutes:spa_app:UPDATE,name:spa_app:UPDATE,price_vnd:spa_app:UPDATE,requires_doctor:spa_app:UPDATE,resource_kind:spa_app:UPDATE,sort_order:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE',
-   'no_truncate:refuse_truncate()',
+   -- doctor_flag: S4-02b, migration 0054 (asserted in booking-skills.test.sql).
+   'doctor_flag:services_doctor_flag(),no_truncate:refuse_truncate()',
    'services_archived_at_matches_status,services_category_length,services_cleanup_minutes_range,services_description_length,services_duration_minutes_range,services_name_length,services_pkey,services_price_vnd_nonnegative,services_resource_kind,services_status,services_tenant_id_id_key',
    3),
   ('public.branch_services'::regclass, 'spa_app:INSERT,spa_app:SELECT',
@@ -161,7 +162,7 @@ BEGIN
   ('UPDATE resources SET branch_id = $7 WHERE id = $6', '42501'),
   -- FORCE RLS on the owner: a row of tenant B under tenant A's context.
   ('INSERT INTO services (id,tenant_id,name,duration_minutes) VALUES (gen_random_uuid(),$8,''Other'',60)', '42501'),
-  ('TRUNCATE services, branch_services, resources', '42501'),
+  ('TRUNCATE services, branch_services, resources, branch_performers, staff_skills', '42501'),
   ('TRUNCATE services CASCADE', '42501'),
   ('TRUNCATE branch_services', '42501'),
   ('TRUNCATE resources', '42501')

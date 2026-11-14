@@ -379,6 +379,13 @@
       "when": 1793980000000,
       "tag": "0053_s4_branch_hours",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1793990000000,
+      "tag": "0054_s4_staff_skills",
+      "breakpoints": true
     }
   ]
 }
