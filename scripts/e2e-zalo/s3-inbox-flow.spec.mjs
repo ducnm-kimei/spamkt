@@ -348,7 +348,23 @@ async function api(host, method, path, body, token) {
 }
 
 /** Best effort, never a step: the owner removes the account, then the allowlist entry goes. */
-async function cleanup({ tenantId, host, accountId, owner }) {
+async function cleanup({ tenantId, host, accountId, owner, saleA }) {
+  // Sale A's synthetic device carries a real-looking push endpoint: it must not outlive the run.
+  try {
+    const login = await api(host, 'POST', '/auth/login', {
+      identifier: saleA.login,
+      password: saleA.password,
+    });
+    const token = login.body?.accessToken;
+    if (login.status !== 200 || typeof token !== 'string') throw new Error('login');
+    const list = await api(host, 'GET', '/push/subscriptions', undefined, token);
+    for (const device of list.body?.items ?? []) {
+      const gone = await api(host, 'DELETE', `/push/subscriptions/${device.id}`, undefined, token);
+      if (gone.status < 200 || gone.status >= 300) throw new Error('remove');
+    }
+  } catch {
+    console.log(`e2e-zalo: cleanup failed (remove device) tenant ${tenantId}`);
+  }
   try {
     const login = await api(host, 'POST', '/auth/login', {
       identifier: owner.login,

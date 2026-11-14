@@ -96,8 +96,8 @@ test('owner connects Zalo and replies to a customer', async ({ page }) => {
   try {
     // The "Bật thông báo" onboarding dialog (S3-19e) is modal; "Để sau" is remembered per device.
     await page.addInitScript(
-    "try { localStorage.setItem('spamkt.push.onboarding', 'later'); } catch (e) { void e; }",
-  );
+      "try { localStorage.setItem('spamkt.push.onboarding', 'later'); } catch (e) { void e; }",
+    );
     await step('login', async () => {
       await page.goto(at(`/kich-hoat#${activationToken}`));
       await page.getByLabel('Mật khẩu mới', { exact: true }).fill(password);
