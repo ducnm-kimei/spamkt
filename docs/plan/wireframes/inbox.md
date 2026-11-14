@@ -282,7 +282,7 @@ Mobile: "Tin mẫu" và gợi ý `@` mở bottom sheet; chuông mở trang riên
 
 ## S4: lịch hẹn trong hộp chat
 
-Story: US-BKG-05 (gửi link), US-BKG-09 (tạo lịch), US-BKG-12 (tin tự động). Quyền: `permissions.md` §7.2 mục 2, 5. Phần này chỉ thêm vào panel khách và dòng tin; không đổi số chú thích cũ. Tên, SĐT là dữ liệu giả.
+Story: US-BKG-05 (gửi link), US-BKG-08 (tạo lịch), US-BKG-16 (panel lịch hẹn sắp tới), US-BKG-12 (tin tự động). Quyền: `permissions.md` §7.2 mục 2, 5. Phần này chỉ thêm vào panel khách và dòng tin; không đổi số chú thích cũ. Tên, SĐT là dữ liệu giả.
 
 ```
 ┌─────────────────────┐

@@ -161,7 +161,7 @@ Ngoài phạm vi S3 (chỗ để sẵn, không hiện nút): "Xuất CSV" (S7, `
 
 ## S4: lịch hẹn của khách
 
-Story: US-BKG-09 (tạo lịch), US-BKG-11 (lịch sử lịch hẹn), US-BKG-08. Quyền: `appointment.view`, `appointment.create` (`permissions.md` §7.2). Tên khách theo `customer.view`, SĐT che; dữ liệu giả.
+Story: US-BKG-08 (tạo lịch), US-BKG-16 (lịch hẹn sắp tới và lịch sử). Quyền: `appointment.view`, `appointment.create` (`permissions.md` §7.2). Tên khách theo `customer.view`, SĐT che; dữ liệu giả.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
