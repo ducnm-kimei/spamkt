@@ -162,10 +162,10 @@ BEGIN
   ('UPDATE resources SET branch_id = $7 WHERE id = $6', '42501'),
   -- FORCE RLS on the owner: a row of tenant B under tenant A's context.
   ('INSERT INTO services (id,tenant_id,name,duration_minutes) VALUES (gen_random_uuid(),$8,''Other'',60)', '42501'),
-  ('TRUNCATE services, branch_services, resources, branch_performers, staff_skills, appointments, appointment_status_history', '42501'),
+  ('TRUNCATE services, branch_services, resources, branch_performers, staff_skills, appointments, appointment_status_history, booking_links, appointment_holds', '42501'),
   ('TRUNCATE services CASCADE', '42501'),
-  ('TRUNCATE branch_services, appointments, appointment_status_history', '42501'),
-  ('TRUNCATE resources, appointments, appointment_status_history', '42501')
+  ('TRUNCATE branch_services, appointments, appointment_status_history, booking_links, appointment_holds', '42501'),
+  ('TRUNCATE resources, appointments, appointment_status_history, booking_links, appointment_holds', '42501')
  ) AS v(s, c) LOOP
   BEGIN
    IF stmt LIKE 'TRUNCATE %' THEN EXECUTE stmt; ELSE EXECUTE stmt USING a, ba, svc, bb, svcb, res, ba2, b; END IF;

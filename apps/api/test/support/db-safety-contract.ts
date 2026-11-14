@@ -514,6 +514,46 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S4-03b, migration 0056: token digests only, no DELETE of a link (decision 38), revoked_at
+    // kept once. Holds are temporary: DELETE of a released or expired row only (delete_guard).
+    'public.booking_links': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'appointment_id',
+          'branch_id',
+          'conversation_id',
+          'created_by',
+          'customer_id',
+          'expires_at',
+          'id',
+          'purpose',
+          'tenant_id',
+          'token_digest',
+        ],
+        UPDATE: ['revoked_at', 'updated_at'],
+      },
+    },
+    'public.appointment_holds': {
+      table: ['SELECT', 'DELETE'],
+      columns: {
+        INSERT: [
+          'appointment_id',
+          'blocked_until',
+          'booking_link_id',
+          'branch_id',
+          'ends_at',
+          'expires_at',
+          'id',
+          'kind',
+          'performer_user_id',
+          'resource_id',
+          'starts_at',
+          'tenant_id',
+        ],
+        UPDATE: ['released_at', 'updated_at'],
+      },
+    },
 
     // S3-02b, migration 0043.
     'public.internal_notes': {
@@ -740,7 +780,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // customer_clinical_notes, customer_clinical_profiles, customer_clinical_photos,
   // push_subscriptions, user_notification_settings, customer_phone_claims, services,
   // branch_services, resources, branch_opening_hours, branch_closures, branch_booking_settings,
-  // branch_performers, staff_skills, appointments, appointment_status_history (erd.md §2).
+  // branch_performers, staff_skills, appointments, appointment_status_history, booking_links,
+  // appointment_holds (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT

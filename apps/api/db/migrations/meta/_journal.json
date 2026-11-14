@@ -393,6 +393,13 @@
       "when": 1794000000000,
       "tag": "0055_s4_appointments",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1794010000000,
+      "tag": "0056_s4_booking_links_holds",
+      "breakpoints": true
     }
   ]
 }
