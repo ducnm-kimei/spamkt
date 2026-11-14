@@ -606,6 +606,10 @@ describe('migrations 0000-0003: tenant tables', () => {
           'branch_booking_settings.min_lead_minutes',
           'branch_booking_settings.slot_step_minutes',
           'branch_booking_settings.updated_at',
+          // S4-02b, migration 0054: never a key column.
+          'branch_performers.is_doctor',
+          'branch_performers.status',
+          'branch_performers.updated_at',
         ].map((col) => ({ col, privileges: 'UPDATE' })),
         // S3-03a, migration 0044.
         { col: 'customers.address', privileges: 'UPDATE' },

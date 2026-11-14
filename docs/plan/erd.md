@@ -957,7 +957,7 @@ PK `(tenant_id, branch_id, user_id)`; FK `(tenant_id, branch_id)` → `branches`
 
 ### `staff_skills` (S4-02b)
 
-PK `(tenant_id, branch_id, user_id, service_id)`; FK tổng hợp `(tenant_id, branch_id, user_id)` → `branch_performers`, `(tenant_id, service_id)` → `services`; `created_at`, `updated_at`. Trigger `doctor_only` (BEFORE INSERT): dịch vụ `requires_doctor` chỉ nhận người `is_doctor` (23514 → 422 `PERFORMER_NOT_QUALIFIED`); trigger phụ trên `services` chặn đổi `requires_doctor` false → true khi còn kỹ năng của người không phải bác sỹ. GRANT `spa_app`: SELECT, INSERT, DELETE; không UPDATE. Index `(tenant_id, service_id)` (tìm người làm được dịch vụ). Migration S4-02b.
+PK `(tenant_id, branch_id, user_id, service_id)`; FK tổng hợp `(tenant_id, branch_id, user_id)` → `branch_performers`, `(tenant_id, service_id)` → `services`; `created_at`, `updated_at`. Trigger `doctor_only` (BEFORE INSERT): dịch vụ `requires_doctor` chỉ nhận người `is_doctor` (23514 → 422 `PERFORMER_NOT_QUALIFIED`); trigger phụ trên `services` chặn đổi `requires_doctor` false → true khi còn kỹ năng của người không phải bác sỹ. Chống đua (cả ba trigger SECURITY INVOKER): INSERT kỹ năng đọc `services` rồi `branch_performers` bằng `FOR SHARE` (FK chỉ lấy KEY SHARE, không chặn đổi cờ); hai trigger đổi cờ tự khóa dòng của mình `FOR NO KEY UPDATE` trước rồi mới kiểm, trigger trên `services` còn khóa `FOR SHARE` các `branch_performers` đang giữ dịch vụ đó; thứ tự khóa luôn `services` → `branch_performers` nên không deadlock. GRANT `spa_app`: SELECT, INSERT, DELETE; không UPDATE. Index `(tenant_id, service_id)` (tìm người làm được dịch vụ). Migration S4-02b.
 
 ### `appointments` (S4-03a)
 

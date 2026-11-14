@@ -3144,3 +3144,71 @@ export const branchClosures = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// S4-02b, migration 0054 (erd.md §14, decision 34): performers per branch and their skills.
+// spa_app only (erd.md §2.2): branch_performers SELECT, INSERT, UPDATE of is_doctor, status,
+// updated_at (no DELETE); staff_skills SELECT, INSERT, DELETE (no UPDATE). Triggers keep the
+// doctor-only rule (23514, PERFORMER_NOT_QUALIFIED): staff_skills.doctor_only on INSERT,
+// branch_performers.doctor_flag on is_doctor true -> false, services.doctor_flag on
+// requires_doctor false -> true; locks always services, then branch_performers.
+export const BRANCH_PERFORMER_STATUSES = ['active', 'inactive'] as const;
+
+// The anti-overlap lock point of S4-03 (decision 34). Availability also needs users.status and a
+// role at the branch, read at query time.
+export const branchPerformers = pgTable(
+  'branch_performers',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    isDoctor: boolean('is_doctor').notNull().default(false),
+    status: text('status', { enum: BRANCH_PERFORMER_STATUSES }).notNull().default('active'),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ name: 'branch_performers_pkey', columns: [t.tenantId, t.branchId, t.userId] }),
+    check('branch_performers_status', sql`${t.status} IN (${inList(BRANCH_PERFORMER_STATUSES)})`),
+    branchFk('branch_performers_branch_fk', t),
+    foreignKey({
+      name: 'branch_performers_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('branch_performers_user_idx').on(t.tenantId, t.userId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// No row = the performer does not do the service at that branch.
+export const staffSkills = pgTable(
+  'staff_skills',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    serviceId: uuid('service_id').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'staff_skills_pkey',
+      columns: [t.tenantId, t.branchId, t.userId, t.serviceId],
+    }),
+    foreignKey({
+      name: 'staff_skills_performer_fk',
+      columns: [t.tenantId, t.branchId, t.userId],
+      foreignColumns: [
+        branchPerformers.tenantId,
+        branchPerformers.branchId,
+        branchPerformers.userId,
+      ],
+    }),
+    foreignKey({
+      name: 'staff_skills_service_fk',
+      columns: [t.tenantId, t.serviceId],
+      foreignColumns: [services.tenantId, services.id],
+    }),
+    index('staff_skills_service_idx').on(t.tenantId, t.serviceId),
+    tenantIsolation(),
+  ],
+).enableRLS();
