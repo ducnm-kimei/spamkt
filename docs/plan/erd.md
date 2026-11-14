@@ -1,8 +1,8 @@
 # ERD
 
-Brief: §4, §5, §6, §7, §12, §13 · Trạng thái: nháp (phần S0, S1 đã có trong code; phần S2 chờ duyệt) · Cập nhật: 2026-11-08 (S3-01 bổ sung chat S3 + push; S3-01b khách, nhãn, gộp, đồng ý, da/sức khỏe), 2026-11-09 S3-04: migration 0046, 0047
+Brief: §4, §5, §6, §7, §12, §13 · Trạng thái: nháp (phần S0, S1 đã có trong code; phần S2 chờ duyệt) · Cập nhật: 2026-11-14 (S4-01a: mục 14 Dịch vụ & lịch, mục 2.2, quyết định 34-39, truy vết US-BKG), 2026-11-08 (S3-01 bổ sung chat S3 + push; S3-01b khách, nhãn, gộp, đồng ý, da/sức khỏe), 2026-11-09 S3-04: migration 0046, 0047
 
-File này viết dần theo sprint. Hiện có: **Hạ tầng** (S0, đã chạy), **Tổ chức**, **Người dùng & quyền**, **Nền tảng** (S1), **Kênh Zalo** (mục 8), **Khách hàng tối thiểu** (mục 9), **Chat** (mục 10) (S2-01, chưa có migration: S2-03…S2-05, S2-18). Để giữ số mục mà tài liệu khác đang dẫn (`erd.md` §2, §4, mục 7), nhóm S2 nằm sau mục 7. Các nhóm Khách hàng đầy đủ, Dịch vụ & lịch, Ca làm, Campaign, Thông báo, Kho (brief §12) viết khi lập kế hoạch S3–S8.
+File này viết dần theo sprint. Hiện có: **Hạ tầng** (S0, đã chạy), **Tổ chức**, **Người dùng & quyền**, **Nền tảng** (S1), **Kênh Zalo** (mục 8), **Khách hàng tối thiểu** (mục 9), **Chat** (mục 10) (S2-01, chưa có migration: S2-03…S2-05, S2-18). Để giữ số mục mà tài liệu khác đang dẫn (`erd.md` §2, §4, mục 7), nhóm S2 nằm sau mục 7. **Dịch vụ & lịch** đã viết ở mục 14 (S4-01a, chưa có migration: S4-02, S4-03). Các nhóm Khách hàng đầy đủ, Ca làm, Campaign, Thông báo, Kho (brief §12) viết khi lập kế hoạch S3–S8.
 
 Quy ước chung (skill `tenant-data`, `erd`): khóa chính `id uuid` (UUID v7, sinh ở app); bảng nghiệp vụ có `tenant_id uuid not null`, `created_at`, `updated_at timestamptz`; `ENABLE` + `FORCE ROW LEVEL SECURITY` + policy `tenant_isolation` (USING + WITH CHECK theo `current_setting('app.tenant_id')`) + `GRANT` tường minh trong cùng migration; unique và FK tổng hợp bắt đầu bằng `tenant_id`, bảng con tham chiếu `(tenant_id, id)` của bảng cha; không cấp `TRUNCATE`, `REFERENCES`, `TRIGGER`.
 
@@ -88,6 +88,33 @@ erDiagram
   customers ||--o{ customer_clinical_notes : "ghi chú chuyên môn"
   branches ||--o{ customer_clinical_notes : "tại cơ sở"
   customers ||--o{ customer_clinical_photos : "ảnh trước/sau"
+  %% Dịch vụ & lịch (S4)
+  tenants ||--o{ services : "danh mục dịch vụ"
+  services ||--o{ branch_services : "bật theo cơ sở"
+  branches ||--o{ branch_services : "dịch vụ của cơ sở"
+  branches ||--o{ resources : "phòng/giường/máy"
+  branches ||--o{ branch_opening_hours : "giờ mở cửa"
+  branches ||--o{ branch_closures : "ngày đóng cửa"
+  branches ||--o| branch_booking_settings : "cấu hình đặt lịch"
+  branches ||--o{ branch_performers : "người làm"
+  users ||--o{ branch_performers : "làm tại cơ sở"
+  branch_performers ||--o{ staff_skills : "kỹ năng"
+  services ||--o{ staff_skills : "làm được"
+  customers ||--o{ appointments : "đặt lịch"
+  branches ||--o{ appointments : "tại cơ sở"
+  services ||--o{ appointments : "dịch vụ"
+  branch_performers |o--o{ appointments : "người làm"
+  resources |o--o{ appointments : "tài nguyên"
+  appointments ||--o{ appointment_status_history : "lịch sử trạng thái (append-only)"
+  users |o--o{ appointment_status_history : "người thực hiện"
+  appointments ||--o{ appointment_holds : "giữ giờ đề xuất"
+  booking_links ||--o{ appointment_holds : "giữ chỗ 15 phút"
+  resources |o--o{ appointment_holds : "tài nguyên giữ"
+  customers ||--o{ booking_links : "link của khách"
+  conversations ||--o{ booking_links : "tạo từ hội thoại"
+  booking_links |o--o{ appointments : "nguồn lịch"
+  appointments |o--o{ booking_links : "link xác nhận đề xuất"
+  appointments |o--o{ customer_clinical_notes : "ghi chú buổi làm (FK ở S4-03c)"
 ```
 
 ## 2. Phạm vi bảng và role DB
@@ -160,6 +187,25 @@ Role mới **`spa_gateway`** (Q-21 (a), chốt 02/11): không superuser, không 
 | `customer_clinical_photos` (S3-04b, migration 0047) | tenant, nhạy cảm | SELECT, INSERT theo cột `customer_id`, `id`, `kind`, `mime_type`, `size_bytes`, `storage_key`, `taken_on`, `tenant_id`, `uploaded_by` (không `created_at`), DELETE; không UPDATE | — | — | `refuse_truncate()`; trigger `consent_guard` (`clinical_consent_guard()`, INVOKER, S3-12a, migration 0051: INSERT cần đồng ý hiệu lực, khách chưa gộp; DELETE không bị chặn); xóa dòng cùng transaction với audit, xóa đối tượng S3 best effort sau COMMIT (S3-12h) |
 
 Test âm bắt buộc (S2-03, S2-05, S2-07, S2-18): `spa_app` `SELECT session_enc` → 42501; `spa_gateway` không đọc `messages`, `customers`, `conversations`, `channel_events_raw`, `audit_logs`, không ghi cột trạng thái; `spa_platform` không đọc `channel_accounts`, `messages`, `customers`, `conversations`, `channel_events_raw`; không ai ngoài `spa_platform` đọc `platform_channel_health`. S3-02, S3-05: `spa_gateway`, `spa_platform`, `spa_relay` không có quyền nào trên 8 bảng S3 ở trên (`customer_assignee_events`, `internal_notes`, `internal_note_mentions`, `quick_replies`, `notifications`, `conversation_response_events`, `push_subscriptions`, `user_notification_settings`; test catalog âm cho từng bảng); `spa_app` UPDATE `internal_notes.body`, `customer_assignees` → 42501. S3-03, S3-04, S3-11: tương tự cho 10 bảng khách/da/sức khỏe (`customer_notes`, `customer_tag_defs`, `customer_tags`, `customer_field_defs`, `customer_merges`, `customer_phone_claims`, `consents`, `customer_clinical_profiles`, `customer_clinical_notes`, `customer_clinical_photos`); `spa_platform` SELECT bảng da/sức khỏe → 42501; `spa_app` UPDATE/DELETE `consents`, `customer_clinical_notes`, `customer_merges`, `customer_phone_claims` → lỗi; `spa_app` INSERT `customer_phone_claims.created_at` → 42501; `spa_app` UPDATE `customer_identities.value`/`value_bidx`, `customer_field_defs.key` → 42501; `spa_app` DELETE `customer_identities` dòng `zalo_uid` → 42501; đổi `conversations.customer_id` sang khách không phải `merged_into_id` → lỗi trigger.
+
+### 2.2 Bảng S4: Dịch vụ & lịch (S4-01a; migration từ 0052, S4-02, S4-03)
+
+Không ngoại lệ RLS mới, không role mới, không hàm `SECURITY DEFINER` nào; trang đặt lịch công khai chạy `spa_app` + `withTenant(tenant từ Host)`. `spa_platform`, `spa_gateway`, `spa_relay` **không có quyền nào** trên mọi bảng dưới đây (test catalog âm từng bảng). `spa_app` không có TRUNCATE.
+
+| Bảng | Loại | `spa_app` | `spa_gateway` | `spa_platform` | Ghi chú |
+| --- | --- | --- | --- | --- | --- |
+| `services` | tenant | SELECT, INSERT; UPDATE chỉ `name`, `category`, `description`, `duration_minutes`, `cleanup_minutes`, `price_vnd`, `requires_doctor`, `resource_kind`, `sort_order`, `status`, `archived_at`, `updated_at`; không DELETE | không | không | mục 14 |
+| `branch_services` | tenant | SELECT, INSERT; UPDATE chỉ `enabled`, `duration_minutes`, `cleanup_minutes`, `updated_at`; không DELETE | không | không | |
+| `resources` | tenant | SELECT, INSERT; UPDATE chỉ `name`, `kind`, `capacity`, `status`, `archived_at`, `updated_at`; không DELETE | không | không | `branch_id` bất biến |
+| `branch_opening_hours` | tenant | SELECT, INSERT, DELETE; UPDATE chỉ `closes_at`, `updated_at` | không | không | trigger `no_overlap` |
+| `branch_closures` | tenant | SELECT, INSERT, DELETE; UPDATE chỉ `reason`, `updated_at` | không | không | |
+| `branch_booking_settings` | tenant | SELECT, INSERT; UPDATE chỉ `min_lead_minutes`, `max_advance_days`, `slot_step_minutes`, `updated_at`; không DELETE | không | không | CHECK `auto_approve = false` |
+| `branch_performers` | tenant | SELECT, INSERT; UPDATE chỉ `is_doctor`, `status`, `updated_at`; không DELETE | không | không | điểm khóa chống trùng |
+| `staff_skills` | tenant | SELECT, INSERT, DELETE; không UPDATE | không | không | trigger `doctor_only` |
+| `appointments` | tenant | SELECT, INSERT; UPDATE chỉ cột khung giờ, người làm, tài nguyên, `proposed_*`, `status`, `internal_note`, `customer_not_notified`, `version`, `updated_at` (danh sách đủ ở mục 14); không DELETE | không | không | không UPDATE `branch_id`, `customer_id`, `service_id`, `source`, `created_by` |
+| `appointment_status_history` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); không UPDATE/DELETE | không | không | trigger `append_only` + `no_truncate` |
+| `appointment_holds` | tenant, dữ liệu tạm | SELECT, INSERT; UPDATE chỉ `released_at`, `updated_at`; **DELETE** dòng đã nhả hoặc hết hạn (trigger `delete_guard`) | không | không | dữ liệu tạm: xóa được dòng đã nhả/hết hạn (quyết định 39); các bảng cấu hình ở trên cũng có DELETE theo bảng riêng |
+| `booking_links` | tenant | SELECT, INSERT; UPDATE chỉ `revoked_at`, `updated_at`; không DELETE | không | không | chỉ `token_digest`; quyết định 38 |
 
 ## 3. Tổ chức
 
@@ -350,6 +396,15 @@ Quyết định S3 (S3-01, 08/11/2026; cook tự chọn theo ủy quyền, chủ
 31. **Ghi chú chuyên môn append-only, hồ sơ da sửa tại chỗ theo `version`** (cook tự chọn 08/11/2026). Lý do: ghi chú bác sỹ/buổi làm là hồ sơ chuyên môn, sửa là xóa dấu vết; hồ sơ da (tình trạng, dị ứng, chống chỉ định) là trạng thái hiện tại, khóa lạc quan chặn hai người ghi đè nhau, lịch sử thay đổi nằm ở audit `customer.clinical_changed` (chỉ id + mục).
 32. **Khách S3 vẫn một hồ sơ mỗi Zalo ID mỗi tài khoản; gộp theo SĐT chỉ khi nhân viên xác nhận** (cook tự chọn 08/11/2026). Lý do: Q-07 còn Mở (bất biến 5); gộp tự động theo SĐT có thể nhập nhầm hai người dùng chung số; xác nhận tay + audit `customer.merged` cho phép điều tra.
 33. **Nguồn "cặp cùng SĐT" là `customer_phone_claims`** (cook tự chọn 10/11/2026). Lý do: SĐT là unique theo tenant trong `customer_identities` (`value_bidx`), nên hai hồ sơ không bao giờ cùng giữ một SĐT; khi nhân viên nhập cho hồ sơ A một SĐT đang thuộc hồ sơ B, server từ chối (409) và ghi `(A, value_bidx)` vào bảng này để làm bằng chứng trùng cho gộp (quyết định 32). Chỉ lưu blind index, không lưu SĐT; không bao giờ ghi từ Zalo ID (Q-07, bất biến 5).
+
+Quyết định S4 (S4-01a, 14/11/2026; cook chọn theo ủy quyền, chủ dự án có thể đổi):
+
+34. **Chống trùng lịch bằng khóa dòng, không dùng exclusion constraint.** Phương án (b) đã chọn (review PR #813): `SELECT … FOR UPDATE` trên các `resources` ứng viên (id tăng dần) rồi **mọi dòng `branch_performers` của người làm đó ở mọi cơ sở** (`WHERE tenant_id = :t AND user_id = :u ORDER BY user_id, branch_id`): PK `branch_performers` là `(tenant_id, branch_id, user_id)` nên người làm ở hai cơ sở có hai dòng, khóa một dòng không chặn đua giữa hai cơ sở; không khóa `users`, `customers`, `branches`; giữ chỗ, tạo lịch, duyệt, dời lịch và xác nhận đề xuất đều theo cùng thứ tự; khách chọn "Bất kỳ" thì server gán người làm gợi ý trước khi khóa nên luôn khóa đúng một người làm (tập dòng của người đó); rồi kiểm chồng lấn của người làm **trên toàn tenant** (lịch chiếm chỗ và giữ chỗ còn hạn có `performer_user_id = :u`, bất kể `branch_id`), và của tài nguyên (thuộc đúng một cơ sở), trong cùng transaction. Lưu trữ tài nguyên (`RESOURCE_IN_USE`) cũng khóa `resources` trước khi đếm nên không chen ngang. **Phương án loại:** (a) exclusion constraint `tstzrange` cần `btree_gist` (extension tạo bằng superuser trong `deploy/docker/postgres/init` và migration production: R3, đụng `deploy/`); (c) advisory lock theo `(tenant, cơ sở, ngày)` (khóa thô cả ngày, nghẽn). Tiêu chí: 20 yêu cầu song song không bao giờ ra hai lịch chồng nhau trên cùng tài nguyên hoặc cùng người làm, kể cả khi người đó làm ở hai cơ sở và hai yêu cầu nhắm hai cơ sở khác nhau; chỉ đổi sang (a) khi đo được (b) không đạt, ghi `OWNER-REPORT.md`.
+35. **Cấu hình đặt lịch của cơ sở ở bảng riêng `branch_booking_settings`.** Lý do: quyền ghi `booking.settings` khác quyền sửa cơ sở, GRANT cột gọn, không đụng `branches` (khóa theo thứ tự RBAC, mục 4). Phương án loại: cột trong `branches`.
+36. **Mô hình chiếm chỗ** ghi ở mục 14 ("Mô hình chiếm chỗ"): `pending`, `confirmed`, `checked_in`, `in_progress` chiếm; `proposed` nhả khung cũ và chiếm khung đề xuất bằng giữ chỗ `proposal`; `rejected`, `cancelled`, `no_show`, `completed` không chiếm; `pending` không tự hết hạn (Q-43 (1)).
+37. **Link đặt lịch khóa cơ sở theo hội thoại tạo link**, ép bằng FK tổng hợp `(tenant_id, conversation_id, branch_id)` → `conversations`; trang công khai không đổi cơ sở. Phương án loại: link chọn cơ sở trên trang (cần Q-27, còn hoãn).
+38. **`booking_links` không xóa cứng:** `spa_app` không có DELETE, UPDATE chỉ `revoked_at`. Lý do: dòng hết hạn/thu hồi là bằng chứng nguồn của lịch (`appointments.booking_link_id`) và của ô đồng ý.
+39. **`appointment_holds` là dữ liệu tạm, `spa_app` được DELETE dòng đã nhả hoặc hết hạn** (job dọn). Lý do: giữ chỗ 15 phút phát sinh nhiều và vô nghĩa sau hạn; mọi chuyển trạng thái đã có `appointment_status_history`. Phương án loại: giữ append-only vĩnh viễn (bảng phình theo mỗi lần khách chọn giờ).
 
 Mã audit mới S3 (chỉ id và mã, không nội dung; S3-02/S3-05 thêm vào `apps/api/src/modules/audit/audit-entry.ts`, hiện chưa có): `customer.assignee_added`, `customer.assignee_removed` (đối tượng `customer`; trường `user_id`, `kind`, `mode` = `auto` \| `manual`, `conversation_id`; S3-06a), `quick_reply.changed` (đối tượng `quick_reply`; trường `action`, `branch_id`; S3-08b), `push.subscription_changed` (id, action; không endpoint), `notification_settings.changed` (user_id, khóa đã đổi), `internal_note.deleted` (đối tượng `internal_note`; trường `conversation_id`; S3-07a), `message.recalled_viewed` (đối tượng `message`; trường `conversation_id`; S3-09b). Đổi `inbox.slaMinutes`, `push.privacyMode`, `clinical.consentTextVersion` dùng mã đã có `tenant.settings_changed`.
 
@@ -678,6 +733,29 @@ Ingest S2-09 phải đặt `source_url=NULL`, tạo dòng `failed` kèm `error_c
 | US-CUS-10 ghi chú chuyên môn, ảnh | `customer_clinical_notes`, `customer_clinical_photos` (13), quyết định 31 | `customer-profile.md` (chú thích 15, 16) |
 | US-CUS-11 khách tạo từ Zalo | `customers`, `customer_identities` (9) | không có màn (luồng nền S2) |
 
+### Truy vết story S4 (US-BKG-01…18) → bảng / wireframe
+
+| Story | Bảng (mục 14) | Wireframe (PR sau) |
+| --- | --- | --- |
+| US-BKG-01 danh mục dịch vụ | `services`, `branch_services` | `booking-settings.md` |
+| US-BKG-02 phòng/giường, giờ mở cửa | `resources`, `branch_opening_hours`, `branch_closures`, `branch_booking_settings` | `booking-settings.md` |
+| US-BKG-03 người làm làm được dịch vụ nào | `branch_performers`, `staff_skills` | `booking-settings.md` |
+| US-BKG-04 khung giờ còn trống | tính lúc đọc từ các bảng cấu hình + `appointments`, `appointment_holds` (mô hình chiếm chỗ) | `appointments.md`, `booking-public.md` |
+| US-BKG-05 gửi link từ hội thoại | `booking_links`, `tenants.settings` `booking.publicEnabled` | `inbox.md` |
+| US-BKG-06 khách mở link | `booking_links`, `tenants.settings` `booking.consentTextVersion` | `booking-public.md` |
+| US-BKG-07 giữ chỗ, gửi yêu cầu | `appointment_holds`, `appointments` (`contact_*`, `consent_*`, `idempotency_key`, unique mỗi token một lịch mở) | `booking-public.md` |
+| US-BKG-08 nhân viên tạo lịch | `appointments` (`source = 'staff'`, `created_by`) | `appointments.md`, `inbox.md`, `customer-profile.md` |
+| US-BKG-09 duyệt, gán người làm | `appointments.version`, `performer_user_id`, `appointment_status_history` | `appointments.md` |
+| US-BKG-10 đề xuất giờ khác | `appointments.proposed_*`, `appointment_holds` (`proposal`), `booking_links` (`proposal`) | `appointments.md`, `booking-public.md` |
+| US-BKG-11 từ chối kèm lý do | `appointment_status_history.reason_code`, `reason` | `appointments.md` |
+| US-BKG-12 tin Zalo tự động | `tenants.settings` `booking.messageTemplates`, `appointments.customer_not_notified` | `booking-settings.md`, `inbox.md` |
+| US-BKG-13 thông báo người duyệt, người làm | không bảng mới: `notifications.kind` thêm 4 kind ở S4-03c (mục 12) | `appointments.md` |
+| US-BKG-14 trạng thái tại spa | `appointments.status`, `appointment_status_history`, `customer_clinical_notes.appointment_id` (FK ở S4-03c, mục 13) | `appointments.md` |
+| US-BKG-15 trang Lịch hẹn | `appointments` (index theo ngày/cơ sở/người làm/trạng thái) | `appointments.md` |
+| US-BKG-16 lịch hẹn trên hồ sơ, hộp chat | `appointments` (`appointments_customer_idx`) | `inbox.md`, `customer-profile.md` |
+| US-BKG-17 sửa, dời lịch | `appointments.version`, `starts_at`, `performer_user_id`, `resource_id` | `appointments.md` |
+| US-BKG-18 tự duyệt (tắt) | `branch_booking_settings.auto_approve` (CHECK `= false`) | `booking-settings.md` (không có công tắc) |
+
 ## 12. Chat S3 + push (S3-01; chat: migration 0042 (S3-02a), 0043 (S3-02b); push: migration 0048 (S3-05a))
 
 US-INB-09…17, US-PUSH-01…09; `permissions.md` §7.1. Mọi bảng dưới đây: `id uuid` (UUID v7) trừ bảng có PK tổng hợp, `tenant_id uuid not null`, `UNIQUE (tenant_id, id)`, mọi FK là FK tổng hợp `(tenant_id, …)`, ENABLE + FORCE RLS + policy `tenant_isolation` theo `app.tenant_id` + GRANT trong cùng migration, trigger `refuse_truncate()`; quyền theo role ở mục 2.1 (`spa_gateway`, `spa_platform`, `spa_relay` không quyền). Nội dung ghi chú, tin mẫu, endpoint push không vào log, audit, outbox (chỉ id + mã).
@@ -821,3 +899,144 @@ Hiệu lực = dòng mới nhất theo `(customer_id, kind)`: index `consents_la
 | `created_at` | timestamptz not null | server đặt; không `updated_at` |
 
 Metadata không nhạy cảm (ảnh là phần nhạy cảm, nằm ở object storage tại Việt Nam). **Không** thumbnail công khai; chỉ cấp URL ký ≤ 5 phút qua API có kiểm quyền + đồng ý, mỗi lần cấp ghi `customer.clinical_viewed`. Tối đa 50 ảnh mỗi khách (service, khóa `customers` `FOR UPDATE`). Index `customer_clinical_photos_customer_recent_idx (tenant_id, customer_id, created_at desc, id desc)`, `customer_clinical_photos_uploaded_by_idx (tenant_id, uploaded_by)`. Tải lên (S3-12h): `POST …/clinical/photos/uploads` cấp presigned POST cho đúng một key do server chọn `tenants/<tenant_id>/clinical/<customer_id>/incoming/<uploadId>` (≤ 5 phút, 1 byte–15 MB); key này **không bao giờ** lưu vào DB, không bao giờ được cấp URL đọc, và luôn bị xóa sau bước xác nhận (thành công hay lỗi). `POST …/clinical/photos` đọc object tải lên ngoài transaction, xác định loại theo nội dung, bỏ EXIF/XMP, ghi ảnh ở key cuối `…/<customer_id>/<photo_id>.<jpg|png|heic>`, rồi INSERT dòng + audit `customer.clinical_changed` trong một transaction (kiểm lại quyền, đồng ý, trần 50 với khóa `customers` `FOR UPDATE`); transaction lỗi thì xóa object cuối. Object chỉ được gọi khi không có transaction mở, trừ việc ký URL đọc (offline). Xóa: DELETE dòng + audit `customer.clinical_changed` cùng transaction, đối tượng trên storage xóa **best effort sau COMMIT** (idempotent; lỗi bỏ qua, không log key), theo khuôn logo branding, không qua outbox vì pub/sub outbox không bền; object mồ côi khi xóa lỗi không còn dòng nên không cấp URL được (dọn định kỳ là việc sau).
+
+## 14. Dịch vụ & lịch (S4-01a; migration từ 0052: S4-02a, S4-02b, S4-03a, S4-03b, S4-03c)
+
+Brief §8, §9, §12; US-BKG-01…18; Q-37…Q-44 (đã chốt 14/11/2026, dẫn theo mã); `permissions.md` §7.2 (PR S4-01b). Mười hai bảng mới và ba khóa `tenants.settings`. Không có ca làm, nghỉ (S5), liệu trình (Q-35), link chung không token (Q-38 (a)). Mọi bảng dưới đây: `tenant_id uuid not null`, `created_at`, `updated_at` (trừ bảng append-only: không `updated_at`), `UNIQUE (tenant_id, id)` trừ bảng PK tổng hợp, mọi FK là FK tổng hợp bắt đầu bằng `tenant_id`, ENABLE + FORCE RLS + policy `tenant_isolation` + GRANT cho `spa_app` trong cùng migration, trigger `refuse_truncate()`. Quyền theo role ở mục 2.2: `spa_platform`, `spa_gateway`, `spa_relay` không có quyền nào; **không có ngoại lệ RLS mới, không có hàm `SECURITY DEFINER` nào cho phần này** (trang công khai chạy `spa_app` + `withTenant(tenant từ Host)`). Thời gian lưu `timestamptz` UTC; giờ mở cửa là giờ treo tường `Asia/Ho_Chi_Minh`. Ghi chú tự do (`reason`, `internal_note`, `customer_note`, `reason` của ngày đóng cửa) và SĐT/tên liên hệ không vào log, audit, outbox, push (chỉ id + mã).
+
+### `services` (S4-02a)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
+| `name` | text not null | CHECK 1-120 ký tự; unique index `services_name_key (tenant_id, lower(name)) WHERE status = 'active'` |
+| `category` | text | nhóm hiển thị, CHECK 1-60 khi khác null (story US-BKG-01; cook thêm, chỉ để gom nhóm) |
+| `description` | text | CHECK ≤ 500 ký tự |
+| `duration_minutes` | integer not null | CHECK `BETWEEN 5 AND 600 AND duration_minutes % 5 = 0` |
+| `cleanup_minutes` | integer not null default 0 | CHECK `BETWEEN 0 AND 120` |
+| `price_vnd` | integer | null được; CHECK `>= 0`; giá tham khảo chỉ để hiển thị (Q-42 (3a)), không tính tiền |
+| `requires_doctor` | boolean not null default false | dịch vụ cần bác sỹ |
+| `resource_kind` | text | null = không cần tài nguyên; `room` \| `bed` \| `machine` (CHECK) |
+| `sort_order` | integer not null default 0 | |
+| `status`, `archived_at` | text, timestamptz | `active` \| `archived` (CHECK); `CHECK (status = 'archived') = (archived_at IS NOT NULL)`. Không xóa cứng |
+
+GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `name`, `category`, `description`, `duration_minutes`, `cleanup_minutes`, `price_vnd`, `requires_doctor`, `resource_kind`, `sort_order`, `status`, `archived_at`, `updated_at`; không DELETE. Trần 300 dịch vụ mỗi tenant (service). Lịch cũ giữ `service_id` nên vẫn hiện đúng tên khi dịch vụ `archived`. Migration S4-02a.
+
+### `branch_services` (S4-02a)
+
+PK `(tenant_id, branch_id, service_id)`; FK `(tenant_id, branch_id)` → `branches`, `(tenant_id, service_id)` → `services`; `enabled` boolean not null default true; `duration_minutes`, `cleanup_minutes` integer null = theo dịch vụ (cùng CHECK miền như `services` khi khác null); `created_at`, `updated_at`. Dòng không có = cơ sở chưa bật dịch vụ; tắt = `enabled = false` (giữ ghi đè). Thời lượng hiệu lực = `coalesce(branch_services.duration_minutes, services.duration_minutes)`, tương tự dọn phòng; lịch lưu sẵn `ends_at`/`blocked_until` lúc tạo nên đổi cấu hình không dời lịch cũ. Unique index phụ để làm đích FK của `appointments` là chính PK. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `enabled`, `duration_minutes`, `cleanup_minutes`, `updated_at`; không DELETE. Index `(tenant_id, service_id)` (FK). Migration S4-02a.
+
+### `resources` (S4-02a)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` và `UNIQUE (tenant_id, branch_id, id)` (đích FK của `appointments`, `appointment_holds`) |
+| `branch_id` | uuid not null | FK `(tenant_id, branch_id)` → `branches`; bất biến (trigger `refuse_column_change('branch_id')`) |
+| `name` | text not null | CHECK 1-100 ký tự; unique index `(tenant_id, branch_id, lower(name)) WHERE status = 'active'` |
+| `kind` | text not null | `room` \| `bed` \| `machine` (CHECK) |
+| `capacity` | integer not null default 1 | CHECK `BETWEEN 1 AND 20`; số lịch chồng nhau tối đa trên tài nguyên (1 = mỗi lúc một lịch, đúng US-BKG-02; lớn hơn dành cho phòng nhiều giường) |
+| `status`, `archived_at` | text, timestamptz | như `services`. Không xóa cứng; lưu trữ khi còn lịch tương lai đang chiếm chỗ (`pending`, `confirmed`, `checked_in`, `in_progress`) hoặc giữ chỗ còn hạn (kể cả giữ giờ đề xuất của lịch `proposed`) → 409 `RESOURCE_IN_USE` (service, trong transaction đã khóa dòng `resources`, quyết định 34) |
+
+GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `name`, `kind`, `capacity`, `status`, `archived_at`, `updated_at`; không DELETE. Trần 100 mỗi cơ sở (service). Migration S4-02a.
+
+### `branch_opening_hours` (S4-02a)
+
+PK `(tenant_id, branch_id, weekday, opens_at)`; FK `(tenant_id, branch_id)` → `branches`; `weekday` smallint (ISO 1 = thứ Hai … 7 = Chủ nhật, CHECK `BETWEEN 1 AND 7`); `opens_at`, `closes_at` time not null, CHECK `opens_at < closes_at` (không qua nửa đêm); `created_at`, `updated_at`. Nhiều khoảng một ngày được (US-BKG-02: tối đa 2, kiểm ở service); trigger `no_overlap` từ chối khoảng chồng khoảng khác cùng thứ của cơ sở (23P01 hoặc 23514) và từ chối (P0002) khi cơ sở chưa có dòng `branch_booking_settings`, tuần tự hóa bằng khóa dòng `branch_booking_settings` của cơ sở (API tạo dòng mặc định trước khi ghi giờ). Ngày không có dòng = đóng cửa. GRANT `spa_app`: SELECT, INSERT, DELETE; UPDATE chỉ `closes_at`, `updated_at`. Migration S4-02a.
+
+### `branch_closures` (S4-02a)
+
+`id`, `tenant_id`, `branch_id` (FK `(tenant_id, branch_id)` → `branches`), `closed_on` date not null, `reason` text null (CHECK ≤ 200; không vào audit), `created_at`, `updated_at`. Unique `(tenant_id, branch_id, closed_on)`. GRANT `spa_app`: SELECT, INSERT, DELETE; UPDATE chỉ `reason`, `updated_at`. Migration S4-02a.
+
+### `branch_booking_settings` (S4-02a)
+
+PK `(tenant_id, branch_id)`, FK `(tenant_id, branch_id)` → `branches`; `min_lead_minutes` integer not null default 60 (CHECK `BETWEEN 0 AND 10080`); `max_advance_days` integer not null default 14 (CHECK `BETWEEN 1 AND 90`); `slot_step_minutes` integer not null default 15 (CHECK `IN (5, 10, 15, 30, 60)`); `auto_approve` boolean not null default false với **CHECK `auto_approve = false`** (US-BKG-18: thiết kế sẵn, tắt; bật cần chủ dự án quyết và một migration bỏ CHECK); CHECK `min_lead_minutes < max_advance_days * 1440`; `created_at`, `updated_at`. Cơ sở chưa có dòng = dùng mặc định trên (API tạo dòng khi ghi cấu hình lần đầu). GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `min_lead_minutes`, `max_advance_days`, `slot_step_minutes`, `updated_at` (không `auto_approve`); không DELETE. **Vì sao bảng riêng (quyết định 35):** quyền ghi là `booking.settings`, khác quyền sửa cơ sở; GRANT cột của `spa_app` trên `branches` giữ gọn như hiện nay; tránh đụng `branches` mà RBAC (mục 4) khóa theo thứ tự riêng. Phương án loại: thêm cột vào `branches`. Migration S4-02a.
+
+### `branch_performers` (S4-02b)
+
+PK `(tenant_id, branch_id, user_id)`; FK `(tenant_id, branch_id)` → `branches`, `(tenant_id, user_id)` → `users`; `is_doctor` boolean not null default false; `status` text not null default `active` (`active` \| `inactive`, CHECK); `created_at`, `updated_at`. Là **điểm khóa chống trùng** (quyết định 34) và cha của `staff_skills`. Người làm **khả dụng** khi `branch_performers.status = 'active'` **và** `users.status = 'active'` **và** còn gán role ở cơ sở (`user_branch_roles`, gồm role toàn chuỗi `branch_id` null); điều kiện đọc lúc truy vấn, không sao chép vào bảng này nên khóa/gỡ người không cần job đồng bộ. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `is_doctor`, `status`, `updated_at`; không DELETE. Trigger: đổi `is_doctor` true → false khi còn `staff_skills` của dịch vụ `requires_doctor` → 23514 (`PERFORMER_NOT_QUALIFIED`). Index `(tenant_id, user_id)` (FK). Migration S4-02b.
+
+### `staff_skills` (S4-02b)
+
+PK `(tenant_id, branch_id, user_id, service_id)`; FK tổng hợp `(tenant_id, branch_id, user_id)` → `branch_performers`, `(tenant_id, service_id)` → `services`; `created_at`, `updated_at`. Trigger `doctor_only` (BEFORE INSERT): dịch vụ `requires_doctor` chỉ nhận người `is_doctor` (23514 → 422 `PERFORMER_NOT_QUALIFIED`); trigger phụ trên `services` chặn đổi `requires_doctor` false → true khi còn kỹ năng của người không phải bác sỹ. GRANT `spa_app`: SELECT, INSERT, DELETE; không UPDATE. Index `(tenant_id, service_id)` (tìm người làm được dịch vụ). Migration S4-02b.
+
+### `appointments` (S4-03a)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
+| `customer_id` | uuid not null | FK `(tenant_id, customer_id)` → `customers`; bất biến |
+| `branch_id` | uuid not null | FK `(tenant_id, branch_id)` → `branches`; bất biến |
+| `service_id` | uuid not null | FK `(tenant_id, branch_id, service_id)` → `branch_services`; bất biến (đổi dịch vụ = hủy rồi tạo mới) |
+| `performer_user_id` | uuid | FK `(tenant_id, branch_id, performer_user_id)` → `branch_performers`; CHECK `status IN ('rejected','cancelled') OR performer_user_id IS NOT NULL` (mọi lịch còn hiệu lực đều có người làm; chỉ `rejected`/`cancelled` được null). Lịch `pending` mới: server ghi người mong muốn, không có thì người gợi ý (trước khi khóa); người duyệt đổi được |
+| `preferred_performer_user_id` | uuid | người khách chọn lúc đặt (cùng FK kiểu trên); chỉ để người duyệt thấy |
+| `resource_id` | uuid | FK `(tenant_id, branch_id, resource_id)` → `resources (tenant_id, branch_id, id)`; loại khớp `services.resource_kind` do service kiểm trong transaction đã khóa |
+| `starts_at`, `ends_at`, `blocked_until` | timestamptz not null | CHECK `starts_at < ends_at AND ends_at <= blocked_until`; `blocked_until` = `ends_at` + dọn phòng |
+| `proposed_starts_at`, `proposed_ends_at`, `proposed_expires_at` | timestamptz | CHECK ba cột cùng null hoặc cùng có; `status = 'proposed'` thì phải có; có thì `proposed_starts_at < proposed_ends_at`. Khi khách xác nhận, server chép vào `starts_at`/`ends_at`/`blocked_until` rồi đặt ba cột về null (giờ gốc không giữ lại ở bảng này) |
+| `status` | text not null | CHECK 9 mã: `pending`, `proposed`, `confirmed`, `rejected`, `checked_in`, `in_progress`, `completed`, `cancelled`, `no_show` (Q-37 (a); cạnh chuyển là dữ liệu của hàm thuần S4-04) |
+| `source` | text not null | `booking_link` \| `staff` (CHECK) |
+| `booking_link_id` | uuid | cột tạo ở S4-03a; **FK `(tenant_id, booking_link_id)` → `booking_links` thêm ở migration S4-03b** (bảng `booking_links` tạo sau, như FK của `customer_clinical_notes.appointment_id`); `CHECK (source = 'booking_link') = (booking_link_id IS NOT NULL)`; là link mục đích `booking` đã tạo lịch |
+| `created_by` | uuid | FK `(tenant_id, created_by)` → `users`; `CHECK (source = 'staff') = (created_by IS NOT NULL)` (null khi khách tạo qua link) |
+| `customer_note` | text | CHECK ≤ 500 ký tự |
+| `internal_note` | text | CHECK ≤ 1000 ký tự |
+| `contact_name`, `contact_phone_e164` | text | tên/SĐT khách sửa trên form, **chỉ lưu kèm lịch**, không ghi `customers`/`customer_identities` (Q-42 (2a)). `contact_name` CHECK 1-200; `contact_phone_e164` CHECK `~ '^\+[1-9][0-9]{6,14}$'`. Lưu E.164 plain như `customer_identities.value` (quyết định 12), không tra cứu nên không cần `value_bidx`; DTO che `09xx xxx 123` khi thiếu `customer.phone.full` phủ khách; không log |
+| `consent_text_version`, `consented_at` | text, timestamptz | Q-42 (4); cùng null hoặc cùng có; bắt buộc khi `source = 'booking_link'` (CHECK); `consent_text_version` khớp `^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$`; không phải đồng ý da/sức khỏe (Q-28) |
+| `customer_not_notified` | boolean not null default false | "Chưa báo khách" (Q-41 (4)) |
+| `idempotency_key` | text | CHECK 8-64 ký tự khi khác null; gửi lặp cùng khóa → một lịch (US-BKG-07; cook thêm) |
+| `version` | integer not null default 1 | khóa lạc quan, CHECK `>= 1`; sửa/dời/duyệt `WHERE version = :v`, 0 dòng → 409 `VERSION_CONFLICT` |
+| `created_at`, `updated_at` | timestamptz | |
+
+Unique: `(tenant_id, booking_link_id) WHERE status IN ('pending','proposed') AND booking_link_id IS NOT NULL` (mỗi token một lịch đang mở → 409 `BOOKING_ALREADY_OPEN`); `(tenant_id, booking_link_id, idempotency_key) WHERE idempotency_key IS NOT NULL`. Index: `appointments_branch_day_idx (tenant_id, branch_id, starts_at)`, `appointments_performer_idx (tenant_id, performer_user_id, starts_at) WHERE performer_user_id IS NOT NULL`, `appointments_resource_idx (tenant_id, resource_id, starts_at) WHERE resource_id IS NOT NULL`, `appointments_customer_idx (tenant_id, customer_id, starts_at desc)`, `appointments_open_idx (tenant_id, branch_id, created_at) WHERE status IN ('pending','proposed')` (tab chờ duyệt, job SLA/hết hạn), `appointments_proposal_expiry_idx (tenant_id, proposed_expires_at) WHERE status = 'proposed'`, cùng index cho mọi FK còn lại (`service_id`, `preferred_performer_user_id`, `created_by`). GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `performer_user_id`, `preferred_performer_user_id`, `resource_id`, `starts_at`, `ends_at`, `blocked_until`, `proposed_starts_at`, `proposed_ends_at`, `proposed_expires_at`, `status`, `internal_note`, `customer_not_notified`, `version`, `updated_at` (không `tenant_id`, `branch_id`, `customer_id`, `service_id`, `source`, `booking_link_id`, `created_by`, `customer_note`, `contact_*`, `consent_*`, `idempotency_key`); không DELETE. Khung chiếm chỗ xem "Mô hình chiếm chỗ" dưới đây. Migration S4-03a (không gồm FK `booking_link_id`, thêm ở S4-03b cùng `booking_links`).
+
+### `appointment_status_history` (S4-03a, append-only)
+
+`id`, `tenant_id`, `appointment_id` (FK `(tenant_id, appointment_id)` → `appointments`), `from_status` text null (null ở dòng tạo lịch), `to_status` text not null (cùng 9 mã), `actor_kind` text not null (`user` \| `customer` \| `system`, CHECK), `actor_user_id` uuid null (FK `(tenant_id, actor_user_id)` → `users`; `CHECK (actor_kind = 'user') = (actor_user_id IS NOT NULL)`), `reason_code` text null (mã ASCII, CHECK `~ '^[a-z][a-z0-9_]{0,39}$'`, ví dụ `proposal_expired`), `reason` text null (CHECK ≤ 300; lý do nhân viên nhập, không vào audit và không gửi khách), `created_at` timestamptz not null (mặc định `clock_timestamp()`, không `updated_at`). Index `(tenant_id, appointment_id, created_at, id)`, `(tenant_id, actor_user_id)` (FK). Mỗi chuyển trạng thái ghi một dòng trong cùng transaction (lịch nhân viên "xác nhận luôn" ghi hai dòng: tạo `pending`, rồi `confirmed`). GRANT `spa_app`: SELECT, INSERT theo cột (không `created_at`); `REVOKE UPDATE, DELETE`; trigger `append_only` (`refuse_update_delete()`) + `no_truncate` (`refuse_truncate()`) chặn mọi role kể cả chủ bảng. Migration S4-03a.
+
+### `appointment_holds` (S4-03b)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
+| `kind` | text not null | `booking` (15 phút khi khách chọn giờ) \| `proposal` (giờ đề xuất) (CHECK) |
+| `booking_link_id`, `appointment_id` | uuid | FK `(tenant_id, booking_link_id)` → `booking_links`, `(tenant_id, appointment_id)` → `appointments`; CHECK `(kind = 'booking') = (booking_link_id IS NOT NULL)` và `(kind = 'proposal') = (appointment_id IS NOT NULL)` |
+| `branch_id` | uuid not null | FK `(tenant_id, branch_id)` → `branches` |
+| `resource_id` | uuid | FK `(tenant_id, branch_id, resource_id)` → `resources` |
+| `performer_user_id` | uuid not null | FK `(tenant_id, branch_id, performer_user_id)` → `branch_performers` |
+| `starts_at`, `ends_at`, `blocked_until` | timestamptz not null | CHECK như `appointments` |
+| `expires_at` | timestamptz not null | CHECK `> created_at`. `booking` = lúc giữ + 15 phút; `proposal` = `min(lúc đề xuất + 24 giờ, giờ hẹn đề xuất)` (Q-43 (2)) |
+| `released_at` | timestamptz | nhả sớm: đổi giờ, gửi yêu cầu, lịch rời `proposed` |
+
+Chiếm chỗ khi `released_at IS NULL AND expires_at > now()`. Unique `(tenant_id, booking_link_id) WHERE kind = 'booking' AND released_at IS NULL` (mỗi token một giữ chỗ), `(tenant_id, appointment_id) WHERE kind = 'proposal' AND released_at IS NULL`. Index `(tenant_id, performer_user_id, starts_at)`, `(tenant_id, resource_id, starts_at) WHERE resource_id IS NOT NULL`, `(tenant_id, expires_at)` (job dọn), cùng index FK. **Dữ liệu tạm, không append-only** (quyết định 39): GRANT `spa_app` SELECT, INSERT, UPDATE chỉ `released_at`, `updated_at`, **DELETE**; trigger `delete_guard` chỉ cho xóa dòng đã `released_at` hoặc `expires_at <= now()`. Mọi thay đổi trạng thái đã có `appointment_status_history`. Migration S4-03b.
+
+### `booking_links` (S4-03b)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
+| `customer_id` | uuid not null | FK `(tenant_id, customer_id)` → `customers` |
+| `branch_id`, `conversation_id` | uuid not null | FK tổng hợp `(tenant_id, conversation_id, branch_id)` → `conversations (tenant_id, id, branch_id)` (`conversations_branch_key`, mục 10): link **khóa theo cơ sở của hội thoại tạo link** (quyết định 37); service kiểm thêm `conversations.customer_id = customer_id` và hội thoại 1-1 trong cùng transaction |
+| `purpose` | text not null | `booking` \| `proposal` (CHECK) |
+| `appointment_id` | uuid | FK `(tenant_id, appointment_id)` → `appointments`; `CHECK (purpose = 'proposal') = (appointment_id IS NOT NULL)` |
+| `token_digest` | bytea not null | SHA-256 của token (≥ 32 byte ngẫu nhiên, chỉ hiện một lần trong nội dung tin); CHECK `octet_length = 32`; theo mẫu `user_credential_tokens` (mục 4). Không có cột chứa token thô |
+| `expires_at` | timestamptz not null | `booking` = tạo + 7 ngày; `proposal` = `min(đề xuất + 24 giờ, giờ hẹn đề xuất)` (US-BKG-10) |
+| `revoked_at` | timestamptz | thu hồi: tạo link `booking` thứ 4 (thu cái cũ nhất), hoặc `proposal` ngay khi lịch rời `proposed`; giữ giá trị đầu (trigger `keep_once_set`) |
+| `created_by` | uuid not null | FK `(tenant_id, created_by)` → `users` |
+| `created_at`, `updated_at` | timestamptz | |
+
+Unique `(tenant_id, token_digest)`; index `(tenant_id, customer_id, branch_id, purpose, created_at desc)` (đếm tối đa 3 link `booking` còn hạn), `(tenant_id, appointment_id) WHERE appointment_id IS NOT NULL`, `(tenant_id, conversation_id, branch_id)`, `(tenant_id, created_by)`. **Không xóa cứng** (quyết định 38): GRANT `spa_app` SELECT, INSERT (không `revoked_at`, `created_at`, `updated_at`), UPDATE chỉ `revoked_at`, `updated_at`, không DELETE; dòng hết hạn/thu hồi giữ làm bằng chứng nguồn lịch. Migration S4-03b cũng thêm FK `appointments (tenant_id, booking_link_id)` → `booking_links` (cột đã có ở S4-03a). Tra theo token: `WHERE tenant_id = :tenant AND token_digest = :digest` trong `withTenant(tenant từ Host)`; token tenant khác, sai, hết hạn, thu hồi cho cùng một kết quả. Migration S4-03b.
+
+### `tenants.settings` (khóa S4, zod, như mục 12; `spa_app` đã có UPDATE cột `settings`)
+
+- `booking.publicEnabled`: bool, mặc định **false** khi thiếu khóa (Q-44 (a)); chỉ Chủ sở hữu hoặc `booking.settings` phạm vi `all` bật/tắt; audit `tenant.settings_changed`. Chỉ chặn link `booking`; link xác nhận đề xuất vẫn dùng được khi tắt (US-BKG-06).
+- `booking.messageTemplates`: object bốn khóa `received`, `confirmed`, `proposed`, `rejected` (đã nhận yêu cầu, xác nhận, đề xuất, từ chối), mỗi mẫu ≤ 1000 ký tự; biến cho phép `{ten_khach}`, `{dich_vu}`, `{gio_hen}`, `{co_so}`, `{link}`, `{ly_do}` (biến khác bị từ chối); thiếu khóa = mẫu mặc định của nền tảng (Q-41 (1a)). Mẫu không chứa SĐT.
+- `booking.consentTextVersion`: nhãn phiên bản văn bản ô đồng ý của trang công khai, khớp `^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$` như `clinical.consentTextVersion` (Q-42 (4)); nhãn, không phải nội dung; thiếu/sai = chưa cấu hình, trang công khai không nhận yêu cầu.
+
+### Mô hình chiếm chỗ (quyết định 36)
+
+Một khung `[starts_at, blocked_until)` chiếm chỗ của **người làm** (`performer_user_id`) và, khi dịch vụ cần, của **tài nguyên** (`resource_id`, tối đa `capacity` lịch chồng nhau). Lịch `pending`, `confirmed`, `checked_in`, `in_progress` chiếm khung của chính nó; lịch `pending` chưa có người làm thì chiếm theo người làm mong muốn nếu có, ngược lại server gán người gợi ý (thứ tự xác định) trước khi khóa, nên lúc ghi luôn có đúng một người để khóa (khớp CHECK `performer_user_id` của `appointments`). Người làm bị chiếm chỗ **trên toàn tenant**: lịch ở cơ sở khác của cùng người làm cũng tính chồng lấn. Lịch `proposed` **nhả khung cũ** và chiếm khung đề xuất bằng một dòng `appointment_holds (kind = 'proposal')`; khi khách xác nhận hoặc lịch rời `proposed`, dòng giữ chỗ được nhả trong cùng transaction. Lịch `rejected`, `cancelled`, `no_show`, `completed` không chiếm chỗ. Lịch `pending` **không tự hết hạn** (Q-43 (1)): chiếm khung cho tới khi có quyết định. Giữ chỗ `booking` còn hạn cũng chiếm chỗ. Kiểm chồng lấn là truy vấn `starts_at < :blocked_until AND blocked_until > :starts_at` trên lịch chiếm chỗ + giữ chỗ còn hạn, chạy sau khi đã khóa dòng (quyết định 34); không có ràng buộc DB tương đương.
+
+### Rủi ro đã biết, chọn an toàn
+
+Các điểm dưới đây cần chủ dự án quyết; chưa quyết thì làm theo phương án an toàn ghi ở đây, không tự trả lời thay.
+- **Gộp khách (S3-11):** hồ sơ giữ lại đọc lịch hẹn theo `customer_id IN (kept, merged)` như mục 9 (lịch của hồ sơ đã gộp vẫn hiện, không đổi `customer_id` của lịch vì cột bất biến).
+- **Token link nằm trong `messages.text`:** token là bearer có hạn (7 ngày với `booking`, tối đa 24 giờ với `proposal`) và thu hồi được (`revoked_at`); DB chỉ lưu digest; người đọc được hội thoại thấy token, nên rủi ro bị giới hạn bởi hạn và thu hồi.
+- **`customer_note` có thể chứa SĐT do khách gõ:** hiển thị che SĐT khi thiếu `customer.phone.full` phủ khách (như `lastMessagePreview`, skill `tenant-data`); không log, không audit.
