@@ -597,6 +597,15 @@ describe('migrations 0000-0003: tenant tables', () => {
           'resources.name',
           'resources.status',
           'resources.updated_at',
+          // S4-02a2, migration 0053: never auto_approve or a key column.
+          'branch_opening_hours.closes_at',
+          'branch_opening_hours.updated_at',
+          'branch_closures.reason',
+          'branch_closures.updated_at',
+          'branch_booking_settings.max_advance_days',
+          'branch_booking_settings.min_lead_minutes',
+          'branch_booking_settings.slot_step_minutes',
+          'branch_booking_settings.updated_at',
         ].map((col) => ({ col, privileges: 'UPDATE' })),
         // S3-03a, migration 0044.
         { col: 'customers.address', privileges: 'UPDATE' },

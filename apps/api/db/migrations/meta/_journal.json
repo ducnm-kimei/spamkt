@@ -372,6 +372,13 @@
       "when": 1793970000000,
       "tag": "0052_s4_booking_config",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1793980000000,
+      "tag": "0053_s4_branch_hours",
+      "breakpoints": true
     }
   ]
 }

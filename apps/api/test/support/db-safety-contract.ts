@@ -453,6 +453,21 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT', 'INSERT'],
       columns: { UPDATE: ['archived_at', 'capacity', 'kind', 'name', 'status', 'updated_at'] },
     },
+    // S4-02a2, migration 0053: DELETE on opening hours and closures only; never auto_approve.
+    'public.branch_opening_hours': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['closes_at', 'updated_at'] },
+    },
+    'public.branch_closures': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['reason', 'updated_at'] },
+    },
+    'public.branch_booking_settings': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: ['max_advance_days', 'min_lead_minutes', 'slot_step_minutes', 'updated_at'],
+      },
+    },
 
     // S3-02b, migration 0043.
     'public.internal_notes': {
