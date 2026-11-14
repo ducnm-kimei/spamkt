@@ -3212,3 +3212,238 @@ export const staffSkills = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// S4-03a, migration 0055 (erd.md §14, decisions 34, 36): appointments and their append-only status
+// history. spa_app only (erd.md §2.2): appointments SELECT, INSERT, UPDATE of the 14 mutable
+// columns (no DELETE); keys_final (refuse_column_change) keeps customer_id, branch_id, service_id,
+// source, booking_link_id and created_by final for every role. History: SELECT, INSERT by column
+// (created_at is clock_timestamp()), append_only for every role. No anti-overlap constraint in the
+// database: S4-06 locks resources and branch_performers rows, then checks overlap.
+// customer_note, internal_note, reason and contact_* never go to logs, audit, outbox or push.
+export const APPOINTMENT_STATUSES = [
+  'pending',
+  'proposed',
+  'confirmed',
+  'rejected',
+  'checked_in',
+  'in_progress',
+  'completed',
+  'cancelled',
+  'no_show',
+] as const;
+export const APPOINTMENT_SOURCES = ['booking_link', 'staff'] as const;
+export const APPOINTMENT_ACTOR_KINDS = ['user', 'customer', 'system'] as const;
+const performerFk = (
+  name: string,
+  t: { tenantId: AnyPgColumn; branchId: AnyPgColumn },
+  col: AnyPgColumn,
+) =>
+  foreignKey({
+    name,
+    columns: [t.tenantId, t.branchId, col],
+    foreignColumns: [branchPerformers.tenantId, branchPerformers.branchId, branchPerformers.userId],
+  });
+
+// booking_link_id gets its FK to booking_links in 0056 (S4-03b).
+export const appointments = pgTable(
+  'appointments',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    serviceId: uuid('service_id').notNull(),
+    performerUserId: uuid('performer_user_id'),
+    preferredPerformerUserId: uuid('preferred_performer_user_id'),
+    resourceId: uuid('resource_id'),
+    startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
+    endsAt: timestamp('ends_at', { withTimezone: true }).notNull(),
+    blockedUntil: timestamp('blocked_until', { withTimezone: true }).notNull(),
+    proposedStartsAt: timestamp('proposed_starts_at', { withTimezone: true }),
+    proposedEndsAt: timestamp('proposed_ends_at', { withTimezone: true }),
+    proposedExpiresAt: timestamp('proposed_expires_at', { withTimezone: true }),
+    status: text('status', { enum: APPOINTMENT_STATUSES }).notNull(),
+    source: text('source', { enum: APPOINTMENT_SOURCES }).notNull(),
+    bookingLinkId: uuid('booking_link_id'),
+    createdBy: uuid('created_by'),
+    customerNote: text('customer_note'),
+    internalNote: text('internal_note'),
+    contactName: text('contact_name'),
+    contactPhoneE164: text('contact_phone_e164'),
+    consentTextVersion: text('consent_text_version'),
+    consentedAt: timestamp('consented_at', { withTimezone: true }),
+    customerNotNotified: boolean('customer_not_notified').notNull().default(false),
+    idempotencyKey: text('idempotency_key'),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('appointments_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('appointments_tenant_id_id_branch_id_key').on(t.tenantId, t.id, t.branchId),
+    check('appointments_status', sql`${t.status} IN (${inList(APPOINTMENT_STATUSES)})`),
+    check('appointments_source', sql`${t.source} IN (${inList(APPOINTMENT_SOURCES)})`),
+    check(
+      'appointments_time_order',
+      sql`${t.startsAt} < ${t.endsAt} AND ${t.endsAt} <= ${t.blockedUntil}`,
+    ),
+    check(
+      'appointments_performer_required',
+      sql`${t.status} IN ('rejected','cancelled') OR ${t.performerUserId} IS NOT NULL`,
+    ),
+    check(
+      'appointments_proposal_complete',
+      sql`num_nulls(${t.proposedStartsAt}, ${t.proposedEndsAt}, ${t.proposedExpiresAt}) IN (0, 3)`,
+    ),
+    check(
+      'appointments_proposal_required',
+      sql`${t.status} <> 'proposed' OR ${t.proposedStartsAt} IS NOT NULL`,
+    ),
+    check('appointments_proposal_order', sql`${t.proposedStartsAt} < ${t.proposedEndsAt}`),
+    check(
+      'appointments_consent_pair',
+      sql`(${t.consentTextVersion} IS NULL) = (${t.consentedAt} IS NULL)`,
+    ),
+    check(
+      'appointments_consent_required',
+      sql`${t.source} <> 'booking_link' OR ${t.consentedAt} IS NOT NULL`,
+    ),
+    check(
+      'appointments_consent_text_version_format',
+      sql`${t.consentTextVersion} ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$'`,
+    ),
+    check(
+      'appointments_source_link',
+      sql`(${t.source} = 'booking_link') = (${t.bookingLinkId} IS NOT NULL)`,
+    ),
+    check(
+      'appointments_source_creator',
+      sql`(${t.source} = 'staff') = (${t.createdBy} IS NOT NULL)`,
+    ),
+    check('appointments_customer_note_length', sql`char_length(${t.customerNote}) <= 500`),
+    check('appointments_internal_note_length', sql`char_length(${t.internalNote}) <= 1000`),
+    check('appointments_contact_name_length', sql`char_length(${t.contactName}) BETWEEN 1 AND 200`),
+    check(
+      'appointments_contact_phone_format',
+      sql`${t.contactPhoneE164} ~ '^\\+[1-9][0-9]{6,14}$'`,
+    ),
+    check(
+      'appointments_idempotency_key_length',
+      sql`char_length(${t.idempotencyKey}) BETWEEN 8 AND 64`,
+    ),
+    check('appointments_version_positive', sql`${t.version} >= 1`),
+    foreignKey({
+      name: 'appointments_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    branchFk('appointments_branch_fk', t),
+    foreignKey({
+      name: 'appointments_service_fk',
+      columns: [t.tenantId, t.branchId, t.serviceId],
+      foreignColumns: [branchServices.tenantId, branchServices.branchId, branchServices.serviceId],
+    }),
+    performerFk('appointments_performer_fk', t, t.performerUserId),
+    performerFk('appointments_preferred_performer_fk', t, t.preferredPerformerUserId),
+    foreignKey({
+      name: 'appointments_resource_fk',
+      columns: [t.tenantId, t.branchId, t.resourceId],
+      foreignColumns: [resources.tenantId, resources.branchId, resources.id],
+    }),
+    foreignKey({
+      name: 'appointments_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('appointments_branch_day_idx').on(t.tenantId, t.branchId, t.startsAt),
+    index('appointments_performer_idx')
+      .on(t.tenantId, t.performerUserId, t.startsAt)
+      .where(sql`${t.performerUserId} IS NOT NULL`),
+    index('appointments_resource_idx')
+      .on(t.tenantId, t.resourceId, t.startsAt)
+      .where(sql`${t.resourceId} IS NOT NULL`),
+    index('appointments_customer_idx').on(t.tenantId, t.customerId, t.startsAt.desc()),
+    index('appointments_open_idx')
+      .on(t.tenantId, t.branchId, t.createdAt)
+      .where(sql`${t.status} IN ('pending','proposed')`),
+    index('appointments_proposal_expiry_idx')
+      .on(t.tenantId, t.proposedExpiresAt)
+      .where(sql`${t.status} = 'proposed'`),
+    uniqueIndex('appointments_open_link_key')
+      .on(t.tenantId, t.bookingLinkId)
+      .where(sql`${t.status} IN ('pending','proposed') AND ${t.bookingLinkId} IS NOT NULL`),
+    uniqueIndex('appointments_idempotency_key')
+      .on(t.tenantId, t.bookingLinkId, t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} IS NOT NULL`),
+    index('appointments_service_idx').on(t.tenantId, t.serviceId),
+    index('appointments_preferred_performer_idx')
+      .on(t.tenantId, t.preferredPerformerUserId)
+      .where(sql`${t.preferredPerformerUserId} IS NOT NULL`),
+    index('appointments_created_by_idx')
+      .on(t.tenantId, t.createdBy)
+      .where(sql`${t.createdBy} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// One row per status change, in the transaction of the change; from_status null on creation.
+export const appointmentStatusHistory = pgTable(
+  'appointment_status_history',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    appointmentId: uuid('appointment_id').notNull(),
+    fromStatus: text('from_status', { enum: APPOINTMENT_STATUSES }),
+    toStatus: text('to_status', { enum: APPOINTMENT_STATUSES }).notNull(),
+    actorKind: text('actor_kind', { enum: APPOINTMENT_ACTOR_KINDS }).notNull(),
+    actorUserId: uuid('actor_user_id'),
+    reasonCode: text('reason_code'),
+    reason: text('reason'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    unique('appointment_status_history_tenant_id_id_key').on(t.tenantId, t.id),
+    check(
+      'appointment_status_history_to_status',
+      sql`${t.toStatus} IN (${inList(APPOINTMENT_STATUSES)})`,
+    ),
+    check(
+      'appointment_status_history_from_status',
+      sql`${t.fromStatus} IN (${inList(APPOINTMENT_STATUSES)})`,
+    ),
+    check(
+      'appointment_status_history_actor_kind',
+      sql`${t.actorKind} IN (${inList(APPOINTMENT_ACTOR_KINDS)})`,
+    ),
+    check(
+      'appointment_status_history_actor_pair',
+      sql`(${t.actorKind} = 'user') = (${t.actorUserId} IS NOT NULL)`,
+    ),
+    check(
+      'appointment_status_history_reason_code_format',
+      sql`${t.reasonCode} ~ '^[a-z][a-z0-9_]{0,39}$'`,
+    ),
+    check('appointment_status_history_reason_length', sql`char_length(${t.reason}) <= 300`),
+    foreignKey({
+      name: 'appointment_status_history_appointment_fk',
+      columns: [t.tenantId, t.appointmentId],
+      foreignColumns: [appointments.tenantId, appointments.id],
+    }),
+    foreignKey({
+      name: 'appointment_status_history_actor_fk',
+      columns: [t.tenantId, t.actorUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('appointment_status_history_appointment_idx').on(
+      t.tenantId,
+      t.appointmentId,
+      t.createdAt,
+      t.id,
+    ),
+    index('appointment_status_history_actor_idx')
+      .on(t.tenantId, t.actorUserId)
+      .where(sql`${t.actorUserId} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
