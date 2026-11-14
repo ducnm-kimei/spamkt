@@ -75,6 +75,8 @@ Không gửi lại thông báo đã gửi cho cùng PR (`cook2-progress.sh pr` t
 
 ### 6.1 Brainstorm (agent con, không worktree)
 
+Mọi agent con trong bước này theo ngân sách đọc `docs/plan/workflow/agent-workflow.md` §5b (brief đủ ý, trần 25 lượt, đọc có chọn lọc).
+
 Chọn độ phức tạp, ghi vào `state.json` và `metrics.md` kèm một dòng lý do:
 
 | Độ phức tạp | Dấu hiệu | Lập kế hoạch | Review |
@@ -155,7 +157,7 @@ Không chờ Codex reset. Ghi `"executor": "claude"` (kèm lý do và giờ) và
    - yêu cầu nạp và theo đúng skill như Codex được dặn trong prompt, tối thiểu: `test-driven-development`, `verification-before-completion`, `systematic-debugging`; thêm `tenant-data` khi chạm DB/API/quyền/dữ liệu nhạy cảm, `zalo-channel` khi chạm gateway/chat/channel/campaign/hàng đợi gửi, `db-migration` khi có migration; skill bên thứ ba theo stack khi chạm `apps/web` (`next-best-practices`, `react-best-practices`, `tailwind-css-patterns`, `shadcn`, `accessibility`). Thứ tự ưu tiên theo `CLAUDE.md`;
    - đúng danh sách **cấm** của Codex (§6.2): không merge, push, commit, `gh`, Docker/`make up`/`make test` (Claude điều phối chạy kiểm chứng), không sửa ngoài phạm vi phase hay tài liệu quy trình (`.claude/`, `docs/plan/workflow/`, `scripts/cook*`), không thêm secret, không gọi dịch vụ thật (chỉ `FakeChannel`), không `.skip`/`.only`;
    - chạy được gì thì chạy (typecheck, unit test không DB) và báo theo khuôn "lệnh → kết quả".
-   Lưu agent id vào `state.json` (`executor_agent`) để gửi vòng sửa. Agent viết code **không** review PR đó: reviewer §6.5 luôn là agent mới khác.
+   Ngân sách đọc theo `docs/plan/workflow/agent-workflow.md` §5b (brief đủ ý, trần 25 lượt; quá trần thì dừng và giao phần còn lại cho agent mới). Lưu agent id vào `state.json` (`executor_agent`) để gửi vòng sửa. Agent viết code **không** review PR đó: reviewer §6.5 luôn là agent mới khác.
 3. Agent báo xong: `scripts/cook2-helpers/verify.sh <task> <phase>` (chạy nền, như `phase.sh`; `COOK2_TEST_CMD` như thường). Đỏ: gửi đuôi `<W>/verify-<phase>.txt` cho **cùng agent** bằng `SendMessage` với đúng câu của vòng tự động trong `phase.sh` ("Automatic check failed … Fix what this phase caused, in this phase's scope only …"), rồi chạy lại `verify.sh`; tối đa 3 vòng tự động, dừng sớm khi agent không đổi gì (`git status --porcelain` + `git diff` như trước). Agent đã mất (phiên mới) thì giao agent mới với prompt phase + diff hiện tại + đuôi lỗi.
 4. Vòng sửa của Claude (sau vòng tự động, sau review, `sửa #N`): cùng khuôn yêu cầu sửa theo `systematic-debugging` như `COOK2_RESUME`, gửi cho agent thực thi; vẫn **tối đa 2 vòng** cho cả kiểm chứng và review: tự cộng `<W>/fix-rounds-<phase>` (file `phase.sh` dùng) trước mỗi vòng, đã 2 thì `blocked` như §6.4. `sửa #N` của chủ dự án không tính vòng.
 5. Kiểm diff trước PR như với Codex (`git diff --stat origin/dev...HEAD`: trong phạm vi, có test mới, không `.skip`/`.only`, không sửa tài liệu quy trình). `ship.sh`: tham số `"<token Codex>"` ghi `n/a (claude-fallback, <model>)`; thêm vào `COOK2_RISKS` hoặc tóm tắt dòng `Người viết code: claude-fallback (<model>), lý do: Codex hết limit`. `metrics.md` ghi token của agent thực thi thay token Codex.
