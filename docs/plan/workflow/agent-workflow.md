@@ -149,13 +149,13 @@ Cách đánh giá: đọc `pull_requests` và `sensitive_areas` trong kế hoạ
 Quy tắc, áp cho mọi agent con (§5, §6.1, §6.2, §6.3a, §6.5):
 
 1. **Brief đủ ý ngay từ đầu.** Prompt liệt kê file cần đọc (đường dẫn, dòng nếu biết), lệnh cần chạy, tiêu chí dừng và khuôn báo cáo. Không giao kiểu "khám phá dần".
-2. **Trần lượt: 25 lượt gọi công cụ mỗi agent.** Gần trần mà chưa xong thì dừng, trả kết luận dở và danh sách còn lại; phần còn lại giao agent mới. Không dùng agent cũ để làm việc mới (ngữ cảnh đã lớn); vòng sửa trên cùng PR vẫn gửi cho agent đang thực thi qua `SendMessage` như cũ. Vượt trần có lý do thì ghi vào `metrics.md`.
-3. **Một agent một nhóm việc nhỏ**, tối đa khoảng 10 file hoặc một cụm chủ đề. Việc lớn tách thành nhiều agent; chạy song song khi chúng không phụ thuộc nhau.
+2. **Trần lượt: 25 lượt gọi công cụ mỗi agent** (reviewer §6.5 và agent `[risk]`: 40, vì đọc diff thường dài hơn). Gần trần mà chưa xong thì dừng, trả kết luận dở và danh sách còn lại; phần còn lại giao agent mới. Không dùng agent cũ để làm việc mới (ngữ cảnh đã lớn); vòng sửa trên cùng PR vẫn gửi cho agent đang thực thi qua `SendMessage` như cũ. Vượt trần có lý do thì ghi vào `metrics.md`.
+3. **Một agent một nhóm việc nhỏ** cho batch đọc và kiểm (audit, spec, tóm tắt): tối đa khoảng 10 file hoặc một cụm chủ đề. Việc lớn tách thành nhiều agent; chạy song song khi chúng không phụ thuộc nhau. Agent viết code theo PR (§5) không tính theo số file mà theo giới hạn PR ở §2a.
 4. **Đọc có chọn lọc.** `grep -n` để định vị, rồi đọc theo `offset`/`limit`. Log và output lệnh qua `tail` hoặc `grep` có mẫu, không in nguyên. Không đọc lại file đã đọc trừ khi đã sửa. Không đọc file sinh, lockfile hay đầu ra test thô.
 5. **Nạp skill theo vùng chạm.** Chỉ nạp skill dự án mà việc thật sự chạm (bảng §5 và §6.1). Không nạp cả bộ "cho chắc".
 6. **Báo cáo ngắn.** Kết thúc ≤ 25 dòng: kết luận, file đã sửa, lệnh → kết quả. Điều phối đọc kết luận, không đọc lại toàn bộ lượt của agent.
-7. **Không đổi ở đây:** luật model (§5a, §6.1), agent reviewer nạp sẵn skill (§6.5), và giới hạn 2 vòng sửa.
-8. **Đo.** Cuối mỗi task, `metrics.md` ghi số lượt và cache đọc trung bình mỗi lượt của từng agent, lấy từ `python3 .cook/token-report.py`. Ngưỡng 20M/phiên trong theo dõi token không đổi.
+7. **Không đổi ở đây:** luật model (§5a, §6.1), agent reviewer nạp sẵn skill (§6.5, chỉ khác trần lượt ở mục 2), và giới hạn 2 vòng sửa.
+8. **Đo.** Cuối mỗi task, `metrics.md` ghi số lượt và cache đọc trung bình mỗi lượt của từng agent, lấy từ `python3 .cook/token-report.py` (hiện script gộp theo phiên và loại main/agent, chưa tách theo từng agent; cần bổ sung trước khi đo được từng agent). Ngưỡng 20M/phiên trong theo dõi token không đổi.
 
 ## 6. Phân loại rủi ro và review
 
