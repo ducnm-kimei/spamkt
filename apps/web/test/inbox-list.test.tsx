@@ -159,6 +159,9 @@ const conv = (id: string, name: string | null, over: Record<string, unknown> = {
   customerId: null,
   name,
   status: 'new',
+  // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
+  awaitingReplySince: null,
+  slaOverdue: false,
   lastMessageAt: '2026-11-06T02:41:00.000Z',
   lastMessagePreview: 'Chị ơi còn lịch chiều nay không ạ?',
   lastMessageDirection: 'inbound',
@@ -339,6 +342,31 @@ describe('Hộp chat list', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
     expect(await screen.findByText('Chị Thu Hà')).toBeTruthy();
     expect(listCalls(calls)).toHaveLength(2);
+  });
+
+  // S3-17c; US-INB-14/15; brainstorm §3.7; invariant 7: the overdue badge, minutes from the server's
+  // `awaitingReplySince`; no text of any message is involved.
+  it('marks an overdue row "Quá hạn trả lời · 22 ph"; done rows and groups get no badge', async () => {
+    const since = new Date(Date.now() - 22 * 60_000 - 5_000).toISOString();
+    const overdue = { slaOverdue: true, awaitingReplySince: since };
+    mockApi(
+      routes(owner, {
+        items: [
+          conv(uid(60), 'Quá hạn', overdue),
+          conv(uid(61), 'Đã xong', { ...overdue, status: 'done' }),
+          conv(uid(62), 'Nhóm', { ...overdue, threadType: 'group' }),
+          conv(uid(63), 'Bình thường'),
+        ],
+      }),
+    );
+    renderScreen(<InboxLayout>{page}</InboxLayout>);
+    const list = within(await conversationList());
+    expect(list.getAllByText('Quá hạn trả lời · 22 ph')).toHaveLength(1);
+    const row = (name: string) => list.getByText(name).closest('a') as HTMLElement;
+    expect(within(row('Quá hạn')).getByText('Quá hạn trả lời · 22 ph')).toBeTruthy();
+    for (const name of ['Đã xong', 'Nhóm', 'Bình thường']) {
+      expect(within(row(name)).queryByText(/Quá hạn trả lời/)).toBeNull();
+    }
   });
 
   it('shows the 403 page when the API refuses the list', async () => {

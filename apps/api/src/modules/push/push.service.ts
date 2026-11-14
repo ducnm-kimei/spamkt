@@ -9,6 +9,7 @@ import {
   PUSH_TEST_COOLDOWN_S,
   pushDeviceListSchema,
   pushDeviceSchema,
+  type PushOpenedRequest,
   type PushDevice,
   type PushDeviceList,
   type PushSubscribeRequest,
@@ -28,10 +29,9 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { deviceOf } from '../auth/auth.controller.js';
 import type { SessionActor } from '../auth/session-management.service.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
-// The allowlist-checking web-push transport and its TTL live with the dev check for now; they do
-// not depend on the environment (only DevPushService does). S3-15 moves them to a shared file.
-import { PUSH_TTL_S, PushEndpointRefusedError, webPushTransport } from './dev-push.service.js';
+import { recordPushMetric } from './push-limits.js';
 import { diagnosticPayload } from './push-payload.js';
+import { PUSH_TTL_S, PushEndpointRefusedError, webPushTransport } from './push-transport.js';
 import * as repo from './push-subscriptions.repository.js';
 
 export const PUSH_REDIS = Symbol('PUSH_REDIS');
@@ -46,6 +46,16 @@ export class PushService {
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(PUSH_REDIS) private readonly redis: Redis,
   ) {}
+  // S3-15e2; US-PUSH-05, -07; brainstorm §3.9; invariants 1, 7, 10.
+  // Counts only for the authenticated tenant: no DB access or audit, no kind or user id stored.
+  async opened(actor: SessionActor, input: PushOpenedRequest): Promise<void> {
+    void input; // The boundary validates kind; metrics deliberately do not retain it.
+    try {
+      await recordPushMetric(this.redis, actor.tenantId, 'opened');
+    } catch {
+      throw new AppException(503, PUSH_ERROR_CODES.METRIC_UNAVAILABLE, undefined, { quiet: true });
+    }
+  }
   private changed(tx: Tx, actor: SessionActor, objectId: string, action: Change) {
     return this.audit.record(tx, {
       action: 'push.subscription_changed',

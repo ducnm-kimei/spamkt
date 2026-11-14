@@ -34,6 +34,34 @@
         "required": ["userId", "kind"],
         "type": "object"
       },
+      "AssigneeCandidateDto": {
+        "properties": {
+          "name": {
+            "description": "Full name of the staff member.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["userId", "name"],
+        "type": "object"
+      },
+      "AssigneeCandidateListDto": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AssigneeCandidateDto"
+            },
+            "maxItems": 20,
+            "type": "array"
+          }
+        },
+        "required": ["items"],
+        "type": "object"
+      },
       "AssigneeDto": {
         "properties": {
           "assignedAt": {
@@ -64,6 +92,10 @@
       },
       "AssigneeListDto": {
         "properties": {
+          "canAssign": {
+            "description": "Display flag: chat.assign over the write scope of this conversation. The write routes check again.",
+            "type": "boolean"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/AssigneeDto"
@@ -71,7 +103,7 @@
             "type": "array"
           }
         },
-        "required": ["items"],
+        "required": ["items", "canAssign"],
         "type": "object"
       },
       "AssigneeTimelineItemDto": {
@@ -620,6 +652,318 @@
         "required": ["items", "nextCursor", "asOf"],
         "type": "object"
       },
+      "ClinicalNoteCreateDto": {
+        "properties": {
+          "body": {
+            "description": "Trimmed; 1..4000 code points, no NUL. Stored encrypted.",
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "branchId": {
+            "description": "A branch the note scope covers.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["doctor_note", "session_note"],
+            "type": "string"
+          }
+        },
+        "required": ["kind", "body", "branchId"],
+        "type": "object"
+      },
+      "ClinicalNoteDto": {
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/ConsentRecorderDto"
+          },
+          "body": {
+            "description": "Decrypted.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "branchId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "customerId": {
+            "description": "The customer it was written for.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["doctor_note", "session_note"],
+            "type": "string"
+          }
+        },
+        "required": ["id", "customerId", "kind", "body", "branchId", "author", "createdAt"],
+        "type": "object"
+      },
+      "ClinicalNoteWriteDto": {
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["id", "createdAt"],
+        "type": "object"
+      },
+      "ClinicalNotesPageDto": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicalNoteDto"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "nextCursor": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": ["items", "nextCursor"],
+        "type": "object"
+      },
+      "ClinicalPhotoCreateDto": {
+        "properties": {
+          "kind": {
+            "enum": ["before", "after"],
+            "type": "string"
+          },
+          "takenOn": {
+            "description": "Not after today (Asia/Ho_Chi_Minh).",
+            "format": "date",
+            "nullable": true,
+            "type": "string"
+          },
+          "uploadId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["uploadId", "kind"],
+        "type": "object"
+      },
+      "ClinicalPhotoMetaDto": {
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "customerId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["before", "after"],
+            "type": "string"
+          },
+          "mimeType": {
+            "type": "string"
+          },
+          "sizeBytes": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "takenOn": {
+            "format": "date",
+            "nullable": true,
+            "type": "string"
+          },
+          "uploadedBy": {
+            "$ref": "#/components/schemas/ConsentRecorderDto"
+          }
+        },
+        "required": [
+          "id",
+          "customerId",
+          "kind",
+          "mimeType",
+          "sizeBytes",
+          "takenOn",
+          "uploadedBy",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "ClinicalPhotoUploadDto": {
+        "properties": {
+          "expiresAt": {
+            "description": "The slot expires after 5 minutes.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "fields": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Form fields to send unchanged, before the `file` field (which comes last).",
+            "type": "object"
+          },
+          "uploadId": {
+            "description": "Send it to POST …/clinical/photos after the upload.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "url": {
+            "description": "POST target (browser-reachable).",
+            "type": "string"
+          }
+        },
+        "required": ["uploadId", "url", "fields", "expiresAt"],
+        "type": "object"
+      },
+      "ClinicalPhotoUploadRequestDto": {
+        "properties": {
+          "contentType": {
+            "description": "Declared only.",
+            "enum": ["image/jpeg", "image/png", "image/heic"],
+            "type": "string"
+          }
+        },
+        "required": ["contentType"],
+        "type": "object"
+      },
+      "ClinicalPhotoUrlDto": {
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "photoId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "url": {
+            "description": "Signed inline GET URL, valid for at most 5 minutes.",
+            "type": "string"
+          }
+        },
+        "required": ["photoId", "url", "expiresAt"],
+        "type": "object"
+      },
+      "ClinicalProfileDto": {
+        "properties": {
+          "allergies": {
+            "description": "Decrypted.",
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
+          },
+          "contraindications": {
+            "description": "Decrypted.",
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
+          },
+          "customerId": {
+            "description": "The customer it was written for.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "skinCondition": {
+            "description": "Decrypted.",
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updatedBy": {
+            "$ref": "#/components/schemas/ConsentRecorderDto"
+          },
+          "version": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "customerId",
+          "version",
+          "skinCondition",
+          "allergies",
+          "contraindications",
+          "updatedBy",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "ClinicalProfilePatchDto": {
+        "properties": {
+          "allergies": {
+            "description": "null clears; absent keeps.",
+            "maxLength": 4000,
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
+          },
+          "contraindications": {
+            "description": "null clears; absent keeps.",
+            "maxLength": 4000,
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
+          },
+          "skinCondition": {
+            "description": "null clears; absent keeps.",
+            "maxLength": 4000,
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
+          },
+          "version": {
+            "description": "The version read; 0: no profile yet.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["version"],
+        "type": "object"
+      },
+      "ClinicalProfileWriteDto": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": ["id", "version", "updatedAt"],
+        "type": "object"
+      },
       "ClinicalTimelineItemDto": {
         "properties": {
           "at": {
@@ -642,6 +986,79 @@
           }
         },
         "required": ["kind", "id", "at", "title"],
+        "type": "object"
+      },
+      "ConsentEntryDto": {
+        "properties": {
+          "branchId": {
+            "description": "The branch it was recorded at.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "method": {
+            "enum": ["staff_attested", "customer_link", "paper"],
+            "type": "string"
+          },
+          "recordedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "recordedBy": {
+            "$ref": "#/components/schemas/ConsentRecorderDto"
+          },
+          "status": {
+            "enum": ["granted", "withdrawn"],
+            "type": "string"
+          },
+          "textVersion": {
+            "description": "The consent text version it was given on.",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "textVersion",
+          "method",
+          "branchId",
+          "recordedBy",
+          "recordedAt"
+        ],
+        "type": "object"
+      },
+      "ConsentRecordBodyDto": {
+        "properties": {
+          "branchId": {
+            "description": "An active branch the caller’s customer.clinical.note scope covers.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "enum": ["granted", "withdrawn"],
+            "type": "string"
+          }
+        },
+        "required": ["status", "branchId"],
+        "type": "object"
+      },
+      "ConsentRecorderDto": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "description": "Phones masked.",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": ["id", "name"],
         "type": "object"
       },
       "ConsentTimelineItemDto": {
@@ -840,6 +1257,11 @@
       },
       "ConversationDetailDto": {
         "properties": {
+          "awaitingReplySince": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "branchId": {
             "format": "uuid",
             "type": "string"
@@ -901,6 +1323,9 @@
             "nullable": true,
             "type": "string"
           },
+          "slaOverdue": {
+            "type": "boolean"
+          },
           "status": {
             "enum": ["new", "open", "waiting", "done"],
             "type": "string"
@@ -928,6 +1353,8 @@
           "customerId",
           "name",
           "status",
+          "awaitingReplySince",
+          "slaOverdue",
           "lastMessageAt",
           "lastMessagePreview",
           "lastMessageDirection",
@@ -982,6 +1409,11 @@
       },
       "ConversationListItemDto": {
         "properties": {
+          "awaitingReplySince": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "branchId": {
             "format": "uuid",
             "type": "string"
@@ -1023,6 +1455,9 @@
             "nullable": true,
             "type": "string"
           },
+          "slaOverdue": {
+            "type": "boolean"
+          },
           "status": {
             "enum": ["new", "open", "waiting", "done"],
             "type": "string"
@@ -1046,6 +1481,8 @@
           "customerId",
           "name",
           "status",
+          "awaitingReplySince",
+          "slaOverdue",
           "lastMessageAt",
           "lastMessagePreview",
           "lastMessageDirection",
@@ -1304,6 +1741,104 @@
           }
         },
         "required": ["id", "name"],
+        "type": "object"
+      },
+      "CustomerClinicalDto": {
+        "properties": {
+          "consent": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ConsentEntryDto"
+              }
+            ],
+            "description": "The consent in force (granted)."
+          },
+          "customerId": {
+            "description": "The kept customer.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "mergedProfiles": {
+            "description": "Merged customers’, read-only.",
+            "items": {
+              "$ref": "#/components/schemas/ClinicalProfileDto"
+            },
+            "type": "array"
+          },
+          "notes": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicalNoteDto"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "notesNextCursor": {
+            "description": "For GET …/clinical/notes.",
+            "nullable": true,
+            "type": "string"
+          },
+          "photos": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicalPhotoMetaDto"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "profile": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ClinicalProfileDto"
+              }
+            ],
+            "description": "The kept customer’s.",
+            "nullable": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "customerId",
+          "consent",
+          "profile",
+          "mergedProfiles",
+          "notes",
+          "notesNextCursor",
+          "photos"
+        ],
+        "type": "object"
+      },
+      "CustomerConsentsDto": {
+        "properties": {
+          "currentTextVersion": {
+            "description": "The tenant's consent text version; null: not configured.",
+            "nullable": true,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
+            "type": "string"
+          },
+          "customerId": {
+            "description": "The kept customer.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "effective": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ConsentEntryDto"
+              }
+            ],
+            "description": "The newest consent of the merge lineage; in force only when granted.",
+            "nullable": true,
+            "type": "object"
+          },
+          "history": {
+            "description": "Newest first, merged profiles included.",
+            "items": {
+              "$ref": "#/components/schemas/ConsentEntryDto"
+            },
+            "maxItems": 50,
+            "type": "array"
+          }
+        },
+        "required": ["customerId", "effective", "currentTextVersion", "history"],
         "type": "object"
       },
       "CustomerConversationRefDto": {
@@ -3814,6 +4349,16 @@
         "required": ["items", "vapidPublicKey"],
         "type": "object"
       },
+      "PushOpenedRequestDto": {
+        "properties": {
+          "kind": {
+            "enum": ["message", "queue", "mention", "assigned", "sla"],
+            "type": "string"
+          }
+        },
+        "required": ["kind"],
+        "type": "object"
+      },
       "PushSubscribeRequestDto": {
         "properties": {
           "subscription": {
@@ -4007,6 +4552,234 @@
           "text",
           "senderName",
           "attachments"
+        ],
+        "type": "object"
+      },
+      "ResponseMetricsDto": {
+        "properties": {
+          "answered": {
+            "description": "First responses recorded.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "answeredWithinSla": {
+            "description": "Answered within the current threshold (0 when off).",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "conversations": {
+            "description": "Conversations with a customer wait in the range.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "medianSeconds": {
+            "description": "Median first response time, rounded.",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "overdueOpen": {
+            "description": "Open waits already past the current threshold.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "p90Seconds": {
+            "description": "90th percentile first response time, rounded.",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "withinSlaRate": {
+            "description": "answeredWithinSla / (answered + overdueOpen); null when off or nothing counts.",
+            "maximum": 1,
+            "minimum": 0,
+            "nullable": true,
+            "type": "number"
+          }
+        },
+        "required": [
+          "conversations",
+          "answered",
+          "answeredWithinSla",
+          "overdueOpen",
+          "withinSlaRate",
+          "medianSeconds",
+          "p90Seconds"
+        ],
+        "type": "object"
+      },
+      "ResponseTimeBranchDto": {
+        "properties": {
+          "answered": {
+            "description": "First responses recorded.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "answeredWithinSla": {
+            "description": "Answered within the current threshold (0 when off).",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "branchId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "branchName": {
+            "type": "string"
+          },
+          "conversations": {
+            "description": "Conversations with a customer wait in the range.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "medianSeconds": {
+            "description": "Median first response time, rounded.",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "overdueOpen": {
+            "description": "Open waits already past the current threshold.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "p90Seconds": {
+            "description": "90th percentile first response time, rounded.",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "withinSlaRate": {
+            "description": "answeredWithinSla / (answered + overdueOpen); null when off or nothing counts.",
+            "maximum": 1,
+            "minimum": 0,
+            "nullable": true,
+            "type": "number"
+          }
+        },
+        "required": [
+          "conversations",
+          "answered",
+          "answeredWithinSla",
+          "overdueOpen",
+          "withinSlaRate",
+          "medianSeconds",
+          "p90Seconds",
+          "branchId",
+          "branchName"
+        ],
+        "type": "object"
+      },
+      "ResponseTimeReportDto": {
+        "properties": {
+          "byBranch": {
+            "items": {
+              "$ref": "#/components/schemas/ResponseTimeBranchDto"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "byResponder": {
+            "items": {
+              "$ref": "#/components/schemas/ResponseTimeResponderDto"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "from": {
+            "format": "date",
+            "type": "string"
+          },
+          "slaMinutes": {
+            "description": "Threshold used; null = SLA off.",
+            "maximum": 240,
+            "minimum": 5,
+            "nullable": true,
+            "type": "integer"
+          },
+          "timeZone": {
+            "enum": ["Asia/Ho_Chi_Minh"],
+            "type": "string"
+          },
+          "to": {
+            "format": "date",
+            "type": "string"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/ResponseMetricsDto"
+          }
+        },
+        "required": ["from", "to", "timeZone", "slaMinutes", "totals", "byBranch", "byResponder"],
+        "type": "object"
+      },
+      "ResponseTimeResponderDto": {
+        "properties": {
+          "answered": {
+            "description": "First responses recorded.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "answeredWithinSla": {
+            "description": "Answered within the current threshold (0 when off).",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "conversations": {
+            "description": "Conversations with a customer wait in the range.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "medianSeconds": {
+            "description": "Median first response time, rounded.",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Staff name; null for the phone.",
+            "nullable": true,
+            "type": "string"
+          },
+          "origin": {
+            "description": "other_device: the spa phone.",
+            "enum": ["staff", "other_device"],
+            "type": "string"
+          },
+          "overdueOpen": {
+            "description": "Open waits already past the current threshold.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "p90Seconds": {
+            "description": "90th percentile first response time, rounded.",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "userId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "withinSlaRate": {
+            "description": "answeredWithinSla / (answered + overdueOpen); null when off or nothing counts.",
+            "maximum": 1,
+            "minimum": 0,
+            "nullable": true,
+            "type": "number"
+          }
+        },
+        "required": [
+          "conversations",
+          "answered",
+          "answeredWithinSla",
+          "overdueOpen",
+          "withinSlaRate",
+          "medianSeconds",
+          "p90Seconds",
+          "origin",
+          "userId",
+          "name"
         ],
         "type": "object"
       },
@@ -4641,6 +5414,14 @@
             "nullable": true,
             "type": "string"
           },
+          "consentTextVersion": {
+            "description": "label of the consent text the spa uses; required before recording a clinical-data consent",
+            "maxLength": 40,
+            "minLength": 1,
+            "nullable": true,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
+            "type": "string"
+          },
           "loginOtp": {
             "enum": ["off", "on"],
             "type": "string"
@@ -4648,15 +5429,29 @@
           "pushPrivacy": {
             "description": "lock-screen privacy; true hides sender and text from push payloads; default true",
             "type": "boolean"
+          },
+          "slaMinutes": {
+            "description": "phút; null = tắt; mặc định 15 (Q-06, tạm)",
+            "maximum": 240,
+            "minimum": 5,
+            "nullable": true,
+            "type": "number"
           }
         },
-        "required": ["pushPrivacy", "loginOtp", "brandColor"],
+        "required": ["pushPrivacy", "slaMinutes", "loginOtp", "brandColor", "consentTextVersion"],
         "type": "object"
       },
       "TenantSettingsUpdateDto": {
         "properties": {
           "brandColor": {
             "enum": ["teal", "emerald", "blue", "violet", "pink", "red", "amber", "slate"],
+            "type": "string"
+          },
+          "consentTextVersion": {
+            "description": "label of the consent text the spa uses; required before recording a clinical-data consent; can be changed, not cleared",
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
             "type": "string"
           },
           "loginOtp": {
@@ -4671,6 +5466,13 @@
           },
           "pushPrivacy": {
             "type": "boolean"
+          },
+          "slaMinutes": {
+            "description": "phút; null = tắt; mặc định 15 (Q-06, tạm)",
+            "maximum": 240,
+            "minimum": 5,
+            "nullable": true,
+            "type": "number"
           }
         },
         "type": "object"
@@ -7114,11 +7916,48 @@
         "operationId": "listConversations",
         "parameters": [
           {
+            "description": "Needs customer.view; narrowed to the caller's customer.view scope.",
+            "in": "query",
+            "name": "tagId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "assigneeUserId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "unread",
+            "required": false,
+            "schema": {
+              "enum": ["true"],
+              "type": "string"
+            }
+          },
+          {
             "in": "query",
             "name": "queue",
             "required": false,
             "schema": {
               "enum": ["unassigned", "exclude"],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sla",
+            "required": false,
+            "schema": {
+              "enum": ["overdue"],
               "type": "string"
             }
           },
@@ -7216,7 +8055,7 @@
                 }
               }
             },
-            "description": "Missing chat.view and chat.queue (PERMISSION_DENIED). The user lacks the functional permission chat.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+            "description": "Missing chat.view and chat.queue, or tagId without customer.view (PERMISSION_DENIED). The user lacks the functional permission chat.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
           },
           "404": {
             "content": {
@@ -7699,6 +8538,120 @@
           }
         ],
         "summary": "Assign a staff member to the conversation's customer.",
+        "tags": ["conversations"],
+        "x-permission": "chat.assign",
+        "x-route-access": "permission"
+      }
+    },
+    "/conversations/{id}/assignees/candidates": {
+      "get": {
+        "description": "Up to 20 active staff with a role at the conversation's branch or chain-wide, chat.view and not yet an assignee, by name. A suggestion: POST still checks (ASSIGNEE_NOT_ELIGIBLE).",
+        "operationId": "listConversationAssigneeCandidates",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssigneeCandidateListDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid query (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing chat.assign (PERMISSION_DENIED). The user lacks the functional permission chat.assign at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing, out of scope or another tenant's (NOT_FOUND, same body). Also a group conversation, or chat.assign not covering the branch of every 1-1 conversation of the customer. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Suggested assignees.",
         "tags": ["conversations"],
         "x-permission": "chat.assign",
         "x-route-access": "permission"
@@ -10510,6 +11463,1243 @@
         "summary": "",
         "tags": ["customers"],
         "x-permission": "customer.edit",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/clinical": {
+      "get": {
+        "description": "The skin/health record of a kept customer and its merge lineage: the kept profile, merged profiles (read-only), the newest notes and photo metadata. Needs a granted clinical_data consent; every answer writes one clinical view audit row (ids only) first.",
+        "operationId": "getCustomerClinical",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerClinicalDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.clinical.view or customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.clinical.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.clinical.view",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/clinical/notes": {
+      "get": {
+        "description": "The clinical notes of a kept customer's merge lineage, newest first, 20 per page. Needs a granted clinical_data consent; every page writes one clinical view audit row (ids only) first.",
+        "operationId": "listCustomerClinicalNotes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClinicalNotesPageDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid query or cursor (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.clinical.view or customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.clinical.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.clinical.view",
+        "x-route-access": "permission"
+      },
+      "post": {
+        "description": "Appends a doctor or session note (encrypted) to the kept customer, authored by the caller at a branch its customer.clinical.note scope covers. Needs a granted clinical_data consent; one clinical change audit row. The answer carries no clinical text.",
+        "operationId": "addCustomerClinicalNote",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClinicalNoteCreateDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClinicalNoteWriteDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Also a branch the customer.clinical.note scope does not cover. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.clinical.note",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/clinical/photos": {
+      "post": {
+        "description": "Confirms an upload: the type is read from the bytes, metadata (EXIF, location, XMP) is removed and the photo stored for the kept customer; the upload itself is always deleted. Needs a granted clinical_data consent; one clinical change audit row. The answer is metadata only.",
+        "operationId": "addCustomerClinicalPhoto",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClinicalPhotoCreateDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClinicalPhotoMetaDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). PHOTO_LIMIT_REACHED: 50 photos on the merge lineage. PHOTO_NOT_UPLOADED: nothing uploaded under that id for this customer."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "PHOTO_INVALID: not a readable jpeg/png/heic image, or too large. Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Object storage not configured or unreachable (STORAGE_UNAVAILABLE). Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.clinical.note",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/clinical/photos/uploads": {
+      "post": {
+        "description": "A 5-minute presigned POST for one before/after photo of the kept customer (jpeg/png/heic declared, up to 15 MiB). Needs a granted clinical_data consent and room under the photo cap; nothing is stored until the confirm.",
+        "operationId": "createCustomerClinicalPhotoUpload",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClinicalPhotoUploadRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClinicalPhotoUploadDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). PHOTO_LIMIT_REACHED: 50 photos on the merge lineage."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Object storage not configured or unreachable (STORAGE_UNAVAILABLE). Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.clinical.note",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/clinical/photos/{photoId}": {
+      "delete": {
+        "description": "Deletes one photo of the kept customer’s merge lineage: the row and one clinical change audit row together, the object afterwards. Needs a granted clinical_data consent.",
+        "operationId": "deleteCustomerClinicalPhoto",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "photoId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Also a photo outside the customer's merge lineage. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.clinical.note",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/clinical/photos/{photoId}/url": {
+      "post": {
+        "description": "A signed inline URL (at most 5 minutes) of one photo of the kept customer’s merge lineage. Needs a granted clinical_data consent; every URL issued writes one clinical view audit row first.",
+        "operationId": "createCustomerClinicalPhotoUrl",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "photoId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClinicalPhotoUrlDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.clinical.view or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Also a photo outside the customer's merge lineage. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Object storage not configured or unreachable (STORAGE_UNAVAILABLE). Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.clinical.view",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/clinical/profile": {
+      "patch": {
+        "description": "Creates (version 0) or edits (the version read) the kept customer’s skin/health profile: text fields are encrypted, null clears one, an absent one is kept. Needs a granted clinical_data consent; one clinical change audit row (field names only). The answer carries no clinical text.",
+        "operationId": "updateCustomerClinicalProfile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClinicalProfilePatchDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClinicalProfileWriteDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). VERSION_CONFLICT: the profile changed since it was read."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.clinical.note",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/consents": {
+      "get": {
+        "description": "The clinical_data consents of one customer (its merge lineage), newest first, within the customer.view scope.",
+        "operationId": "listCustomerConsents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerConsentsDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.view",
+        "x-route-access": "permission"
+      },
+      "post": {
+        "description": "Records that the customer granted or withdrew consent to skin/health data (staff_attested, append-only; one customer.consent_changed audit row). Granting stamps the tenant consent text version; withdrawing stamps the version of the consent in force.",
+        "operationId": "recordCustomerConsent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsentRecordBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerConsentsDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Also a branch the customer.clinical.note scope does not cover. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "CONSENT_TEXT_NOT_CONFIGURED: granting before the tenant sets its consent text version. CONSENT_UNCHANGED: already granted on the current version, or withdrawing a consent not in force."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.clinical.note",
         "x-route-access": "permission"
       }
     },
@@ -14505,6 +16695,112 @@
         "x-route-access": "platform"
       }
     },
+    "/push/opened": {
+      "post": {
+        "operationId": "recordPushOpened",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushOpenedRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Click counted."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Malformed body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Authentication required (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not a same-origin request (FORBIDDEN)."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Metric store unavailable (PUSH_METRIC_UNAVAILABLE). Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying tenant resolution.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["push"],
+        "x-route-access": "authenticated"
+      }
+    },
     "/push/settings": {
       "get": {
         "operationId": "getPushSettings",
@@ -15607,6 +17903,129 @@
         "x-route-access": "public"
       }
     },
+    "/reports/response-times": {
+      "get": {
+        "description": "Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Out-of-scope data is not counted.",
+        "operationId": "getResponseTimeReport",
+        "parameters": [
+          {
+            "description": "Comma-separated branch ids (or repeated); only narrows the scope.",
+            "in": "query",
+            "name": "branchIds",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseTimeReportDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown key, malformed day, from after to or more than 92 days (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing report.view (PERMISSION_DENIED). The user lacks the functional permission report.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "First response times by branch and responder, by Vietnam day.",
+        "tags": ["reports"],
+        "x-permission": "report.view",
+        "x-route-access": "permission"
+      }
+    },
     "/roles": {
       "get": {
         "operationId": "listRoles",
@@ -16401,7 +18820,7 @@
             "bearer": []
           }
         ],
-        "summary": "Change the display name, brand color and/or login OTP (only the keys sent).",
+        "summary": "Change the display name, brand color, login OTP, lock-screen privacy, SLA threshold and/or consent text version (only the keys sent).",
         "tags": ["tenant"],
         "x-permission": "tenant.settings",
         "x-route-access": "permission"

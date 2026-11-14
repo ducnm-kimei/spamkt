@@ -76,6 +76,7 @@ vi.mock('@/lib/realtime/realtime-provider', async () => {
         return () => void rt.syncs.delete(entry);
       }, [key]);
     },
+    useRealtimePresence: () => undefined,
     useRealtimeConnected: () =>
       useSyncExternalStore(
         watch,
@@ -252,6 +253,9 @@ const conv = (id: string, name: string, over: Record<string, unknown> = {}) => (
   customerId: null,
   name,
   status: 'open',
+  // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
+  awaitingReplySince: null,
+  slaOverdue: false,
   lastMessageAt: at(41),
   lastMessagePreview: 'Chị ơi',
   lastMessageDirection: 'inbound',
@@ -313,6 +317,7 @@ const server = {
   list: [] as unknown[],
   /** Oldest first, as on screen. */
   messages: [] as unknown[],
+  notes: [] as unknown[],
   status: [] as unknown[],
   send: undefined as undefined | ((c: Call) => Response | Promise<Response>),
 };
@@ -341,6 +346,8 @@ function routes(c: Call): Response | Promise<Response> | undefined {
   }
   if (tail === '/messages')
     return json({ items: [...server.messages].reverse(), nextCursor: null });
+  // S3-17e: no internal notes unless a test says so.
+  if (tail === '/notes') return json({ items: server.notes, nextCursor: null });
   if (tail === '/read' && c.method === 'POST')
     return json({ conversationId: id, lastReadAt: at(59), unreadCount: 0 });
   return undefined;
@@ -396,6 +403,7 @@ beforeEach(() => {
   server.me = owner;
   server.list = [];
   server.messages = [];
+  server.notes = [];
   server.status = [];
   server.send = undefined;
   vi.stubGlobal('ResizeObserver', ResizeObserverStub);
@@ -548,6 +556,52 @@ describe('Inbox realtime: reloads without refetching whole lists', () => {
     expect(readCalls(calls, B)).toHaveLength(0);
   });
 
+  // S3-17e; US-INB-11: a note event reads the open thread's newest note page (coalesced), only there.
+  it('reads the open conversation’s newest note page on note.created and note.deleted', async () => {
+    server.list = [conv(A, 'Chị Thu Hà'), conv(B, 'Anh Minh', { lastMessageAt: at(40) })];
+    server.messages = [staff(40)];
+    nav.go(`/hop-chat/${A}?tab=all`);
+    const calls = mockApi(routes);
+    renderInbox();
+    const log = await messageLog();
+    expect(await log.findByText('Tin 40')).toBeTruthy();
+    await settle(100);
+    const noteReads = (id: string) =>
+      calls.filter((c) => c.method === 'GET' && c.path === `/conversations/${id}/notes`);
+    const reads = noteReads(A).length;
+    expect(reads).toBeGreaterThan(0);
+
+    server.notes = [
+      {
+        id: uid(90),
+        conversationId: A,
+        createdAt: at(45),
+        author: { id: uid(1), name: 'Chủ Spa' },
+        body: 'Khách dị ứng phấn',
+        deleted: false,
+        canDelete: false,
+        mentions: [],
+      },
+    ];
+    act(() => {
+      rt.emit('note.created', { conversationId: A, noteId: uid(90) });
+      rt.emit('note.created', { conversationId: A, noteId: uid(90) });
+    });
+    expect(await log.findByText('Khách dị ứng phấn')).toBeTruthy();
+    expect(noteReads(A)).toHaveLength(reads + 1);
+    expect(cursorOf(noteReads(A).at(-1))).toBeNull();
+
+    server.notes = [{ ...(server.notes[0] as object), deleted: true, body: null }];
+    act(() => rt.emit('note.deleted', { conversationId: A, noteId: uid(90) }));
+    expect(await log.findByText('Ghi chú đã xóa')).toBeTruthy();
+
+    const before = noteReads(A).length;
+    act(() => rt.emit('note.created', { conversationId: B, noteId: uid(91) }));
+    await settle();
+    expect(noteReads(A)).toHaveLength(before);
+    expect(noteReads(B)).toHaveLength(0);
+  });
+
   it('patches conversation.updated into the cached row without any API call', async () => {
     server.list = [conv(A, 'Chị Thu Hà')];
     const calls = mockApi(routes);
@@ -563,6 +617,67 @@ describe('Inbox realtime: reloads without refetching whole lists', () => {
     await waitFor(() => expect(rowOf(A).textContent).toContain('Xong'));
     await settle();
     expect(calls).toHaveLength(before);
+  });
+});
+
+// S3-17c; US-INB-14/15; brainstorm §3.7; invariant 2: `conversation.sla_overdue` is a hint to the
+// people who see the thread; the end of an overdue wait only arrives as `conversation.updated`.
+describe('Inbox realtime: SLA overdue (S3-17c)', () => {
+  const OVERDUE = /Quá hạn trả lời · \d+ ph/;
+
+  it('conversation.sla_overdue turns the cached row overdue without reading the list again', async () => {
+    server.list = [conv(A, 'Chị Thu Hà')];
+    const calls = mockApi(routes);
+    renderInbox();
+    expect(await screen.findByText('Chị Thu Hà')).toBeTruthy();
+    expect(rowOf(A).textContent).not.toMatch(OVERDUE);
+    await settle(100);
+    const before = listCalls(calls).length;
+
+    act(() =>
+      rt.emit('conversation.sla_overdue', { conversationId: A, awaitingReplySince: at(30) }),
+    );
+    await waitFor(() => expect(rowOf(A).textContent).toMatch(OVERDUE));
+    await settle();
+    expect(listCalls(calls)).toHaveLength(before);
+  });
+
+  it('reads the first page again of a list filtered by overdue', async () => {
+    nav.search = 'tab=all&sla=overdue';
+    server.list = [conv(A, 'Chị Thu Hà')];
+    const calls = mockApi(routes);
+    renderInbox();
+    expect(await screen.findByText('Chị Thu Hà')).toBeTruthy();
+    await settle(100);
+    const before = listCalls(calls).length;
+
+    act(() =>
+      rt.emit('conversation.sla_overdue', { conversationId: B, awaitingReplySince: at(30) }),
+    );
+    await waitFor(() => expect(listCalls(calls)).toHaveLength(before + 1));
+    expect(cursorOf(listCalls(calls).at(-1))).toBeNull();
+    expect(new URLSearchParams(listCalls(calls).at(-1)?.search).get('sla')).toBe('overdue');
+  });
+
+  it('conversation.updated of an overdue row reads the first page again', async () => {
+    server.list = [conv(A, 'Chị Thu Hà', { slaOverdue: true, awaitingReplySince: at(30) })];
+    const calls = mockApi(routes);
+    renderInbox();
+    expect(await screen.findByText('Chị Thu Hà')).toBeTruthy();
+    expect(rowOf(A).textContent).toMatch(OVERDUE);
+    await settle(100);
+    const before = listCalls(calls).length;
+
+    server.list = [conv(A, 'Chị Thu Hà', { status: 'waiting' })];
+    act(() =>
+      rt.emit('conversation.updated', {
+        conversationId: A,
+        status: 'waiting',
+        lastMessageAt: at(45),
+      }),
+    );
+    await waitFor(() => expect(listCalls(calls)).toHaveLength(before + 1));
+    await waitFor(() => expect(rowOf(A).textContent).not.toMatch(OVERDUE));
   });
 });
 

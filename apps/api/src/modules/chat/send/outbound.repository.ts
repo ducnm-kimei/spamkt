@@ -38,6 +38,7 @@ import {
 import { nextConversation, previewOf } from '../inbound/conversation-state.js';
 import { findByKey } from '../inbound/message.repository.js';
 import { applyConversation, lockConversationState } from '../inbound/thread.repository.js';
+import { applySlaMessage } from '../sla/sla.repository.js';
 
 const conflict = (code: keyof typeof CHAT_SEND_ERROR_CODES) =>
   new AppException(409, CHAT_SEND_ERROR_CODES[code]);
@@ -208,6 +209,15 @@ export async function queueOutboundMessage(
   const preview = previewOf(text);
   const msg = { id, sentAt, origin: 'staff', direction: 'outbound', preview } as const;
   await applyConversation(tx, conversationId, nextConversation(current, msg));
+  // S3-16b (US-INB-15; brainstorm §3.2): the reply counts at queue time, under the row lock.
+  await applySlaMessage(tx, {
+    conversationId,
+    messageId: id,
+    sentAt,
+    origin: 'staff',
+    delivery: 'live',
+    responderUserId: userId,
+  });
   await writeChatEvent(tx, MESSAGE_RECEIVED_EVENT, {
     conversationId,
     messageId: id,

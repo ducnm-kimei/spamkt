@@ -74,7 +74,9 @@ describe('audit action catalogue', () => {
       'conversation.phone_viewed',
       'customer.assignee_added',
       'customer.assignee_removed',
+      'customer.clinical_changed',
       'customer.clinical_viewed',
+      'customer.consent_changed',
       'customer.created',
       'customer.exported',
       'customer.identity_changed',
@@ -166,6 +168,30 @@ describe('sanitizeAuditEntry', () => {
         after: { login_otp_to: 'totp' },
       }),
     ).toThrow();
+  });
+
+  it('keeps the consent text version label (S3-12b) and rejects free text', () => {
+    const actor = user();
+    const entry = sanitizeAuditEntry({
+      action: 'tenant.settings_changed',
+      actor,
+      objectId: actor.id,
+      before: { consentTextVersion: 'v1' },
+      after: { settingKeys: ['consent_text_version'], consentTextVersion: 'v2' },
+    });
+    expect(entry.before).toEqual({ consentTextVersion: 'v1' });
+    expect(entry.after).toEqual({
+      settingKeys: ['consent_text_version'],
+      consentTextVersion: 'v2',
+    });
+    for (const value of ['free text', '', 'a'.repeat(41), SENTINELS.clinical]) {
+      rejection({
+        action: 'tenant.settings_changed',
+        actor,
+        objectId: actor.id,
+        after: { consentTextVersion: value },
+      });
+    }
   });
 
   it('uses a language-neutral code as the CHANGED marker (the UI translates it)', () => {
@@ -1111,4 +1137,76 @@ describe('customer.merged (S3-11e)', () => {
     for (const actor of [{ kind: 'system' }, { kind: 'anonymous' }, { kind: 'gateway' }])
       rejection(entry({ mergedCustomerId: uuidv7(), mergeId: uuidv7() }, actor));
   });
+});
+
+describe('consent and clinical events (S3-12c)', () => {
+  const entry = (action: string, after: unknown, actor: unknown = user()) => ({
+    action,
+    actor,
+    objectId: uuidv7(),
+    after,
+  });
+  const consent = () => ({
+    consentId: uuidv7(),
+    kind: 'clinical_data',
+    status: 'granted',
+    method: 'staff_attested',
+    textVersion: 'v2026.11',
+    branchId: uuidv7(),
+  });
+  const profile = (fields: unknown) => ({
+    section: 'profile',
+    action: 'updated',
+    itemId: uuidv7(),
+    fields,
+  });
+  it.each([
+    ['customer.consent_changed', consent()],
+    ['customer.consent_changed', { ...consent(), status: 'withdrawn', method: 'paper' }],
+    ['customer.clinical_changed', profile(['skin_condition', 'allergies', 'contraindications'])],
+    ['customer.clinical_changed', { section: 'note', action: 'created', itemId: uuidv7() }],
+    ['customer.clinical_changed', { section: 'photo', action: 'deleted', itemId: uuidv7() }],
+    ['customer.clinical_viewed', { sections: ['profile', 'notes'], itemIds: [uuidv7()] }],
+    ['customer.clinical_viewed', { sections: ['photo'] }],
+  ])('%s keeps ids and codes %j', (action, after) => {
+    const sanitized = sanitizeAuditEntry(entry(action, after));
+    expect(sanitized).toMatchObject({ objectType: 'customer', after });
+  });
+  it.each([
+    ['customer.consent_changed', { ...consent(), textVersion: 'free text' }],
+    ['customer.consent_changed', { ...consent(), textVersion: SENTINELS.clinical }],
+    ['customer.consent_changed', { ...consent(), kind: 'marketing' }],
+    ['customer.consent_changed', { ...consent(), status: 'revoked' }],
+    ['customer.consent_changed', { ...consent(), method: 'phone_call' }],
+    ['customer.consent_changed', { ...consent(), branchId: 'Branch B' }],
+    ['customer.consent_changed', { ...consent(), body: SENTINELS.clinical }],
+    ['customer.clinical_changed', { section: 'skin', action: 'updated', itemId: uuidv7() }],
+    ['customer.clinical_changed', { section: 'note', action: 'viewed', itemId: uuidv7() }],
+    ['customer.clinical_changed', { section: 'note', action: 'created', itemId: 'n1' }],
+    ['customer.clinical_changed', profile([])],
+    ['customer.clinical_changed', profile(['allergies', 'allergies'])],
+    ['customer.clinical_changed', profile(['skin'])],
+    ['customer.clinical_changed', profile(['allergies', SENTINELS.clinical])],
+    [
+      'customer.clinical_changed',
+      { section: 'note', action: 'created', itemId: uuidv7(), body: SENTINELS.clinical },
+    ],
+    ['customer.clinical_viewed', { sections: ['notes'], itemIds: ['not-a-uuid'] }],
+    ['customer.clinical_viewed', { sections: ['notes'], itemIds: [SENTINELS.clinical] }],
+    ['customer.clinical_viewed', { sections: ['notes'], body: SENTINELS.clinical }],
+  ])('%s rejects %j', (action, after) => {
+    rejection(entry(action, after));
+  });
+  it('caps itemIds at 200', () => {
+    const itemIds = Array.from({ length: 201 }, () => uuidv7());
+    rejection(entry('customer.clinical_viewed', { sections: ['notes'], itemIds }));
+  });
+  it.each(['customer.consent_changed', 'customer.clinical_changed'])(
+    '%s is written by a user, on a customer',
+    (action) => {
+      for (const actor of [{ kind: 'system' }, { kind: 'anonymous' }, { kind: 'gateway' }])
+        rejection(entry(action, {}, actor));
+      rejection({ action, actor: user(), after: {} });
+    },
+  );
 });

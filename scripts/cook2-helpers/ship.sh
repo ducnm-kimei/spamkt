@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Commit, push and open (or update) the PR of one cook2 phase (.claude/skills/cook2/SKILL.md §6.3).
 #
-#   scripts/cook2-helpers/ship.sh <task> <code> "<title>" "<summary>" "<review points>" "<codex tokens>" "<fix rounds>" [labels]
+#   scripts/cook2-helpers/ship.sh <task> <code> "<title>" "<summary>" "<review points>" "<codex tokens | cook3: claude tokens/cost>" "<fix rounds>" [labels]
 #
 # - Stages only source/doc paths (never `git add -A` of the root), commits with "<title>" + COOK2_TRAILER.
 # - Pushes the current branch (-u), never force.
@@ -68,7 +68,11 @@ mkdir -p "$W"
   echo "## Cần chủ dự án quyết"; echo
   echo "${COOK2_ASKS:-Không có.}"; echo
   echo "## Quy trình"; echo
-  echo "cook2 · lập kế hoạch: ${COOK2_PLANNER:-n/a} · Codex viết code, token: $TOKENS · vòng sửa: $ROUNDS"
+  if [ "$(cat ".cook2/$COOK2_SPRINT/flow" 2>/dev/null)" = 3 ]; then
+    echo "cook3 · lập kế hoạch: ${COOK2_PLANNER:-n/a} · Claude viết code, token/chi phí: $TOKENS · vòng sửa: $ROUNDS"
+  else
+    echo "cook2 · lập kế hoạch: ${COOK2_PLANNER:-n/a} · Codex viết code, token: $TOKENS · vòng sửa: $ROUNDS"
+  fi
 } > "$BODY"
 
 existing=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' 2>/dev/null)

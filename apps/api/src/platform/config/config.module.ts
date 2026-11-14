@@ -65,6 +65,7 @@
 // for APP_ROLE=api only, each key distinct from every tenant key; the inline PLATFORM_JWT_SECRET and
 // PLATFORM_TOTP_KEY are refused everywhere and scrubbed like CRYPTO_MASTER_KEY.
 import { loadChannelConfig, type ApiChannelConfig } from './channel.js';
+import { loadPushDeliveryConfig, type ApiPushDeliveryConfig } from './push-delivery.js';
 import { X509Certificate } from 'node:crypto';
 import { isIP } from 'node:net';
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
@@ -97,6 +98,7 @@ export type { ApiAuthConfig } from './auth.js';
 export type { ApiPlatformAuthConfig } from './platform-auth.js';
 export type { ApiCryptoConfig } from './crypto.js';
 export type { ApiPushConfig } from './push.js';
+export type { ApiPushDeliveryConfig } from './push-delivery.js';
 export type { ApiStorageConfig } from './storage.js';
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -160,6 +162,8 @@ export interface ApiConfig {
   readonly tenancy: ApiTenancyConfig;
   /** Development-only VAPID settings; undefined when unset and always outside development. */
   readonly push?: ApiPushConfig;
+  /** S3-15c: business push kill switch and storm limits (PUSH_*, push-delivery.ts); every role. */
+  readonly pushDelivery: ApiPushDeliveryConfig;
   /** Addresses of trusted reverse proxies (Express 'trust proxy'); absent: none is trusted. */
   readonly trustProxy?: readonly string[];
   /** Canonical hostname of the Super Admin surface (PLATFORM_HOST): no tenant lives there. Set
@@ -446,8 +450,18 @@ function parseApiConfig(env: Env): ApiConfig {
     channelError = error;
     invalid.push(...error.invalid);
   }
+  let pushDelivery: ApiPushDeliveryConfig | undefined;
+  let pushDeliveryError: ConfigError | undefined;
+  try {
+    pushDelivery = loadPushDeliveryConfig(env);
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    pushDeliveryError = error;
+    invalid.push(...error.invalid);
+  }
   if (
     channel === undefined ||
+    pushDelivery === undefined ||
     knownNodeEnv === undefined ||
     database === undefined ||
     !storageConfig.ok ||
@@ -472,6 +486,7 @@ function parseApiConfig(env: Env): ApiConfig {
       ...(storageConfig.ok ? {} : storageConfig.reasons),
       ...redis.reasons,
       ...channelError?.reasons,
+      ...pushDeliveryError?.reasons,
     });
   }
   const push = pushConfig.value;
@@ -481,6 +496,7 @@ function parseApiConfig(env: Env): ApiConfig {
   return Object.freeze({
     nodeEnv,
     channel,
+    pushDelivery,
     role,
     logLevel,
     database,
@@ -665,6 +681,7 @@ export class ApiConfigModule {
     const value: ApiConfig = Object.freeze({
       ...config,
       channel: Object.freeze({ ...config.channel }),
+      pushDelivery: Object.freeze({ ...config.pushDelivery }),
       database: Object.freeze({ ...config.database }),
       crypto: Object.freeze({ ...config.crypto }),
       redis: Object.freeze({ ...config.redis }),

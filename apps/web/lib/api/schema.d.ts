@@ -347,6 +347,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/conversations/{id}/assignees/candidates': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Suggested assignees.
+     * @description Up to 20 active staff with a role at the conversation's branch or chain-wide, chat.view and not yet an assignee, by name. A suggestion: POST still checks (ASSIGNEE_NOT_ELIGIBLE).
+     */
+    get: operations['listConversationAssigneeCandidates'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/conversations/{id}/assignees/{userId}': {
     parameters: {
       query?: never;
@@ -651,6 +671,144 @@ export interface paths {
     head?: never;
     /** @description Edits the profile; nothing changed: the same version, no audit row. */
     patch: operations['updateCustomer'];
+    trace?: never;
+  };
+  '/customers/{id}/clinical': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description The skin/health record of a kept customer and its merge lineage: the kept profile, merged profiles (read-only), the newest notes and photo metadata. Needs a granted clinical_data consent; every answer writes one clinical view audit row (ids only) first. */
+    get: operations['getCustomerClinical'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/clinical/notes': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description The clinical notes of a kept customer's merge lineage, newest first, 20 per page. Needs a granted clinical_data consent; every page writes one clinical view audit row (ids only) first. */
+    get: operations['listCustomerClinicalNotes'];
+    put?: never;
+    /** @description Appends a doctor or session note (encrypted) to the kept customer, authored by the caller at a branch its customer.clinical.note scope covers. Needs a granted clinical_data consent; one clinical change audit row. The answer carries no clinical text. */
+    post: operations['addCustomerClinicalNote'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/clinical/photos': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Confirms an upload: the type is read from the bytes, metadata (EXIF, location, XMP) is removed and the photo stored for the kept customer; the upload itself is always deleted. Needs a granted clinical_data consent; one clinical change audit row. The answer is metadata only. */
+    post: operations['addCustomerClinicalPhoto'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/clinical/photos/uploads': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description A 5-minute presigned POST for one before/after photo of the kept customer (jpeg/png/heic declared, up to 15 MiB). Needs a granted clinical_data consent and room under the photo cap; nothing is stored until the confirm. */
+    post: operations['createCustomerClinicalPhotoUpload'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/clinical/photos/{photoId}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /** @description Deletes one photo of the kept customer’s merge lineage: the row and one clinical change audit row together, the object afterwards. Needs a granted clinical_data consent. */
+    delete: operations['deleteCustomerClinicalPhoto'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/clinical/photos/{photoId}/url': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description A signed inline URL (at most 5 minutes) of one photo of the kept customer’s merge lineage. Needs a granted clinical_data consent; every URL issued writes one clinical view audit row first. */
+    post: operations['createCustomerClinicalPhotoUrl'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/clinical/profile': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /** @description Creates (version 0) or edits (the version read) the kept customer’s skin/health profile: text fields are encrypted, null clears one, an absent one is kept. Needs a granted clinical_data consent; one clinical change audit row (field names only). The answer carries no clinical text. */
+    patch: operations['updateCustomerClinicalProfile'];
+    trace?: never;
+  };
+  '/customers/{id}/consents': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description The clinical_data consents of one customer (its merge lineage), newest first, within the customer.view scope. */
+    get: operations['listCustomerConsents'];
+    put?: never;
+    /** @description Records that the customer granted or withdrew consent to skin/health data (staff_attested, append-only; one customer.consent_changed audit row). Granting stamps the tenant consent text version; withdrawing stamps the version of the consent in force. */
+    post: operations['recordCustomerConsent'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   '/customers/{id}/merge': {
@@ -1190,6 +1348,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/push/opened': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['recordPushOpened'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/push/settings': {
     parameters: {
       query?: never;
@@ -1313,6 +1487,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/reports/response-times': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * First response times by branch and responder, by Vietnam day.
+     * @description Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Out-of-scope data is not counted.
+     */
+    get: operations['getResponseTimeReport'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/roles': {
     parameters: {
       query?: never;
@@ -1364,7 +1558,7 @@ export interface paths {
     delete?: never;
     options?: never;
     head?: never;
-    /** Change the display name, brand color and/or login OTP (only the keys sent). */
+    /** Change the display name, brand color, login OTP, lock-screen privacy, SLA threshold and/or consent text version (only the keys sent). */
     patch: operations['updateTenant'];
     trace?: never;
   };
@@ -1629,6 +1823,15 @@ export interface components {
       /** Format: uuid */
       userId: string;
     };
+    AssigneeCandidateDto: {
+      /** @description Full name of the staff member. */
+      name: string;
+      /** Format: uuid */
+      userId: string;
+    };
+    AssigneeCandidateListDto: {
+      items: components['schemas']['AssigneeCandidateDto'][];
+    };
     AssigneeDto: {
       /** Format: date-time */
       assignedAt: string;
@@ -1645,6 +1848,8 @@ export interface components {
       userId: string;
     };
     AssigneeListDto: {
+      /** @description Display flag: chat.assign over the write scope of this conversation. The write routes check again. */
+      canAssign: boolean;
       items: components['schemas']['AssigneeDto'][];
     };
     AssigneeTimelineItemDto: {
@@ -1830,6 +2035,140 @@ export interface components {
       /** Format: uuid */
       nextCursor: string | null;
     };
+    ClinicalNoteCreateDto: {
+      /** @description Trimmed; 1..4000 code points, no NUL. Stored encrypted. */
+      body: string;
+      /**
+       * Format: uuid
+       * @description A branch the note scope covers.
+       */
+      branchId: string;
+      /** @enum {string} */
+      kind: 'doctor_note' | 'session_note';
+    };
+    ClinicalNoteDto: {
+      author: components['schemas']['ConsentRecorderDto'];
+      /** @description Decrypted. */
+      body: string;
+      /** Format: uuid */
+      branchId: string;
+      /** Format: date-time */
+      createdAt: string;
+      /**
+       * Format: uuid
+       * @description The customer it was written for.
+       */
+      customerId: string;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      kind: 'doctor_note' | 'session_note';
+    };
+    ClinicalNoteWriteDto: {
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      id: string;
+    };
+    ClinicalNotesPageDto: {
+      items: components['schemas']['ClinicalNoteDto'][];
+      nextCursor: string | null;
+    };
+    ClinicalPhotoCreateDto: {
+      /** @enum {string} */
+      kind: 'before' | 'after';
+      /**
+       * Format: date
+       * @description Not after today (Asia/Ho_Chi_Minh).
+       */
+      takenOn?: string | null;
+      /** Format: uuid */
+      uploadId: string;
+    };
+    ClinicalPhotoMetaDto: {
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      customerId: string;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      kind: 'before' | 'after';
+      mimeType: string;
+      sizeBytes: number;
+      /** Format: date */
+      takenOn: string | null;
+      uploadedBy: components['schemas']['ConsentRecorderDto'];
+    };
+    ClinicalPhotoUploadDto: {
+      /**
+       * Format: date-time
+       * @description The slot expires after 5 minutes.
+       */
+      expiresAt: string;
+      /** @description Form fields to send unchanged, before the `file` field (which comes last). */
+      fields: {
+        [key: string]: string;
+      };
+      /**
+       * Format: uuid
+       * @description Send it to POST …/clinical/photos after the upload.
+       */
+      uploadId: string;
+      /** @description POST target (browser-reachable). */
+      url: string;
+    };
+    ClinicalPhotoUploadRequestDto: {
+      /**
+       * @description Declared only.
+       * @enum {string}
+       */
+      contentType: 'image/jpeg' | 'image/png' | 'image/heic';
+    };
+    ClinicalPhotoUrlDto: {
+      /** Format: date-time */
+      expiresAt: string;
+      /** Format: uuid */
+      photoId: string;
+      /** @description Signed inline GET URL, valid for at most 5 minutes. */
+      url: string;
+    };
+    ClinicalProfileDto: {
+      /** @description Decrypted. */
+      allergies: string | null;
+      /** @description Decrypted. */
+      contraindications: string | null;
+      /**
+       * Format: uuid
+       * @description The customer it was written for.
+       */
+      customerId: string;
+      /** Format: uuid */
+      id: string;
+      /** @description Decrypted. */
+      skinCondition: string | null;
+      /** Format: date-time */
+      updatedAt: string;
+      updatedBy: components['schemas']['ConsentRecorderDto'];
+      version: number;
+    };
+    ClinicalProfilePatchDto: {
+      /** @description null clears; absent keeps. */
+      allergies?: string | null;
+      /** @description null clears; absent keeps. */
+      contraindications?: string | null;
+      /** @description null clears; absent keeps. */
+      skinCondition?: string | null;
+      /** @description The version read; 0: no profile yet. */
+      version: number;
+    };
+    ClinicalProfileWriteDto: {
+      /** Format: uuid */
+      id: string;
+      /** Format: date-time */
+      updatedAt: string;
+      version: number;
+    };
     ClinicalTimelineItemDto: {
       /** Format: date-time */
       at: string;
@@ -1845,6 +2184,39 @@ export interface components {
        * @enum {string}
        */
       title: 'clinical_record_updated';
+    };
+    ConsentEntryDto: {
+      /**
+       * Format: uuid
+       * @description The branch it was recorded at.
+       */
+      branchId: string;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      method: 'staff_attested' | 'customer_link' | 'paper';
+      /** Format: date-time */
+      recordedAt: string;
+      recordedBy: components['schemas']['ConsentRecorderDto'];
+      /** @enum {string} */
+      status: 'granted' | 'withdrawn';
+      /** @description The consent text version it was given on. */
+      textVersion: string;
+    };
+    ConsentRecordBodyDto: {
+      /**
+       * Format: uuid
+       * @description An active branch the caller’s customer.clinical.note scope covers.
+       */
+      branchId: string;
+      /** @enum {string} */
+      status: 'granted' | 'withdrawn';
+    };
+    ConsentRecorderDto: {
+      /** Format: uuid */
+      id: string;
+      /** @description Phones masked. */
+      name: string | null;
     };
     ConsentTimelineItemDto: {
       /** Format: date-time */
@@ -1926,6 +2298,8 @@ export interface components {
       preview: string | null;
     };
     ConversationDetailDto: {
+      /** Format: date-time */
+      awaitingReplySince: string | null;
       /** Format: uuid */
       branchId: string;
       branchName: string;
@@ -1947,6 +2321,7 @@ export interface components {
       lastMessageDirection: 'inbound' | 'outbound' | null;
       lastMessagePreview: string | null;
       name: string | null;
+      slaOverdue: boolean;
       /** @enum {string} */
       status: 'new' | 'open' | 'waiting' | 'done';
       /** Format: date-time */
@@ -1970,6 +2345,8 @@ export interface components {
       nextCursor: string | null;
     };
     ConversationListItemDto: {
+      /** Format: date-time */
+      awaitingReplySince: string | null;
       /** Format: uuid */
       branchId: string;
       branchName: string;
@@ -1985,6 +2362,7 @@ export interface components {
       lastMessageDirection: 'inbound' | 'outbound' | null;
       lastMessagePreview: string | null;
       name: string | null;
+      slaOverdue: boolean;
       /** @enum {string} */
       status: 'new' | 'open' | 'waiting' | 'done';
       /** @enum {string} */
@@ -2098,6 +2476,36 @@ export interface components {
       /** Format: uuid */
       id: string;
       name: string;
+    };
+    CustomerClinicalDto: {
+      /** @description The consent in force (granted). */
+      consent: components['schemas']['ConsentEntryDto'];
+      /**
+       * Format: uuid
+       * @description The kept customer.
+       */
+      customerId: string;
+      /** @description Merged customers’, read-only. */
+      mergedProfiles: components['schemas']['ClinicalProfileDto'][];
+      notes: components['schemas']['ClinicalNoteDto'][];
+      /** @description For GET …/clinical/notes. */
+      notesNextCursor: string | null;
+      photos: components['schemas']['ClinicalPhotoMetaDto'][];
+      /** @description The kept customer’s. */
+      profile: components['schemas']['ClinicalProfileDto'] | null;
+    };
+    CustomerConsentsDto: {
+      /** @description The tenant's consent text version; null: not configured. */
+      currentTextVersion: string | null;
+      /**
+       * Format: uuid
+       * @description The kept customer.
+       */
+      customerId: string;
+      /** @description The newest consent of the merge lineage; in force only when granted. */
+      effective: components['schemas']['ConsentEntryDto'] | null;
+      /** @description Newest first, merged profiles included. */
+      history: components['schemas']['ConsentEntryDto'][];
     };
     CustomerConversationRefDto: {
       /** Format: uuid */
@@ -3011,6 +3419,10 @@ export interface components {
       items: components['schemas']['PushDeviceDto'][];
       vapidPublicKey: string | null;
     };
+    PushOpenedRequestDto: {
+      /** @enum {string} */
+      kind: 'message' | 'queue' | 'mention' | 'assigned' | 'sla';
+    };
     PushSubscribeRequestDto: {
       subscription: components['schemas']['PushSubscriptionDto'];
     };
@@ -3087,6 +3499,79 @@ export interface components {
       sentAt: string;
       /** @description Phones masked without customer.phone.full. */
       text: string | null;
+    };
+    ResponseMetricsDto: {
+      /** @description First responses recorded. */
+      answered: number;
+      /** @description Answered within the current threshold (0 when off). */
+      answeredWithinSla: number;
+      /** @description Conversations with a customer wait in the range. */
+      conversations: number;
+      /** @description Median first response time, rounded. */
+      medianSeconds: number | null;
+      /** @description Open waits already past the current threshold. */
+      overdueOpen: number;
+      /** @description 90th percentile first response time, rounded. */
+      p90Seconds: number | null;
+      /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
+      withinSlaRate: number | null;
+    };
+    ResponseTimeBranchDto: {
+      /** @description First responses recorded. */
+      answered: number;
+      /** @description Answered within the current threshold (0 when off). */
+      answeredWithinSla: number;
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** @description Conversations with a customer wait in the range. */
+      conversations: number;
+      /** @description Median first response time, rounded. */
+      medianSeconds: number | null;
+      /** @description Open waits already past the current threshold. */
+      overdueOpen: number;
+      /** @description 90th percentile first response time, rounded. */
+      p90Seconds: number | null;
+      /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
+      withinSlaRate: number | null;
+    };
+    ResponseTimeReportDto: {
+      byBranch: components['schemas']['ResponseTimeBranchDto'][];
+      byResponder: components['schemas']['ResponseTimeResponderDto'][];
+      /** Format: date */
+      from: string;
+      /** @description Threshold used; null = SLA off. */
+      slaMinutes: number | null;
+      /** @enum {string} */
+      timeZone: 'Asia/Ho_Chi_Minh';
+      /** Format: date */
+      to: string;
+      totals: components['schemas']['ResponseMetricsDto'];
+    };
+    ResponseTimeResponderDto: {
+      /** @description First responses recorded. */
+      answered: number;
+      /** @description Answered within the current threshold (0 when off). */
+      answeredWithinSla: number;
+      /** @description Conversations with a customer wait in the range. */
+      conversations: number;
+      /** @description Median first response time, rounded. */
+      medianSeconds: number | null;
+      /** @description Staff name; null for the phone. */
+      name: string | null;
+      /**
+       * @description other_device: the spa phone.
+       * @enum {string}
+       */
+      origin: 'staff' | 'other_device';
+      /** @description Open waits already past the current threshold. */
+      overdueOpen: number;
+      /** @description 90th percentile first response time, rounded. */
+      p90Seconds: number | null;
+      /** Format: uuid */
+      userId: string | null;
+      /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
+      withinSlaRate: number | null;
     };
     /** @description Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. Owner-only permissions are refused (422). */
     RoleCreateRequestDto: {
@@ -3341,19 +3826,27 @@ export interface components {
       /** @enum {string|null} */
       brandColor:
         'teal' | 'emerald' | 'blue' | 'violet' | 'pink' | 'red' | 'amber' | 'slate' | null;
+      /** @description label of the consent text the spa uses; required before recording a clinical-data consent */
+      consentTextVersion: string | null;
       /** @enum {string} */
       loginOtp: 'off' | 'on';
       /** @description lock-screen privacy; true hides sender and text from push payloads; default true */
       pushPrivacy: boolean;
+      /** @description phút; null = tắt; mặc định 15 (Q-06, tạm) */
+      slaMinutes: number | null;
     };
     TenantSettingsUpdateDto: {
       /** @enum {string} */
       brandColor?: 'teal' | 'emerald' | 'blue' | 'violet' | 'pink' | 'red' | 'amber' | 'slate';
+      /** @description label of the consent text the spa uses; required before recording a clinical-data consent; can be changed, not cleared */
+      consentTextVersion?: string;
       /** @enum {string} */
       loginOtp?: 'off' | 'on';
       /** @description Trimmed; no control or invisible characters; at least one visible character. */
       name?: string;
       pushPrivacy?: boolean;
+      /** @description phút; null = tắt; mặc định 15 (Q-06, tạm) */
+      slaMinutes?: number | null;
     };
     TenantSubscriptionDto: {
       branchQuota: number;
@@ -4935,7 +5428,12 @@ export interface operations {
   listConversations: {
     parameters: {
       query?: {
+        /** @description Needs customer.view; narrowed to the caller's customer.view scope. */
+        tagId?: string;
+        assigneeUserId?: string;
+        unread?: 'true';
         queue?: 'unassigned' | 'exclude';
+        sla?: 'overdue';
         status?: 'new' | 'open' | 'waiting' | 'done';
         channelAccountId?: string;
         branchIds?: string;
@@ -4976,7 +5474,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing chat.view and chat.queue (PERMISSION_DENIED). The user lacks the functional permission chat.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      /** @description Missing chat.view and chat.queue, or tagId without customer.view (PERMISSION_DENIED). The user lacks the functional permission chat.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -5289,6 +5787,78 @@ export interface operations {
       };
       /** @description Not active, no role at the conversation's branch, or would not see the conversation (ASSIGNEE_NOT_ELIGIBLE). */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listConversationAssigneeCandidates: {
+    parameters: {
+      query?: {
+        q?: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AssigneeCandidateListDto'];
+        };
+      };
+      /** @description Invalid query (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing chat.assign (PERMISSION_DENIED). The user lacks the functional permission chat.assign at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing, out of scope or another tenant's (NOT_FOUND, same body). Also a group conversation, or chat.assign not covering the branch of every 1-1 conversation of the customer. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };
@@ -7125,6 +7695,837 @@ export interface operations {
         };
       };
       /** @description Stale version (VERSION_CONFLICT). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getCustomerClinical: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerClinicalDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.clinical.view or customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.clinical.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listCustomerClinicalNotes: {
+    parameters: {
+      query?: {
+        cursor?: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ClinicalNotesPageDto'];
+        };
+      };
+      /** @description Invalid query or cursor (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.clinical.view or customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.clinical.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  addCustomerClinicalNote: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ClinicalNoteCreateDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ClinicalNoteWriteDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Also a branch the customer.clinical.note scope does not cover. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  addCustomerClinicalPhoto: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ClinicalPhotoCreateDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ClinicalPhotoMetaDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). PHOTO_LIMIT_REACHED: 50 photos on the merge lineage. PHOTO_NOT_UPLOADED: nothing uploaded under that id for this customer. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PHOTO_INVALID: not a readable jpeg/png/heic image, or too large. Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Object storage not configured or unreachable (STORAGE_UNAVAILABLE). Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createCustomerClinicalPhotoUpload: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ClinicalPhotoUploadRequestDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ClinicalPhotoUploadDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). PHOTO_LIMIT_REACHED: 50 photos on the merge lineage. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Object storage not configured or unreachable (STORAGE_UNAVAILABLE). Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  deleteCustomerClinicalPhoto: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        photoId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Deleted. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Also a photo outside the customer's merge lineage. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createCustomerClinicalPhotoUrl: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        photoId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ClinicalPhotoUrlDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.clinical.view or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Also a photo outside the customer's merge lineage. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Object storage not configured or unreachable (STORAGE_UNAVAILABLE). Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  updateCustomerClinicalProfile: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ClinicalProfilePatchDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ClinicalProfileWriteDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). VERSION_CONFLICT: the profile changed since it was read. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listCustomerConsents: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerConsentsDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  recordCustomerConsent: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ConsentRecordBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerConsentsDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Also a branch the customer.clinical.note scope does not cover. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_TEXT_NOT_CONFIGURED: granting before the tenant sets its consent text version. CONSENT_UNCHANGED: already granted on the current version, or withdrawing a consent not in force. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -9889,6 +11290,86 @@ export interface operations {
       };
     };
   };
+  recordPushOpened: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PushOpenedRequestDto'];
+      };
+    };
+    responses: {
+      /** @description Click counted. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Malformed body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Authentication required (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Metric store unavailable (PUSH_METRIC_UNAVAILABLE). Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   getPushSettings: {
     parameters: {
       query?: never;
@@ -10672,6 +12153,79 @@ export interface operations {
       /** @description Not ready (code NOT_READY); names no dependency. */
       503: {
         headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getResponseTimeReport: {
+    parameters: {
+      query?: {
+        /** @description Comma-separated branch ids (or repeated); only narrows the scope. */
+        branchIds?: string;
+        to?: string;
+        from?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ResponseTimeReportDto'];
+        };
+      };
+      /** @description Unknown key, malformed day, from after to or more than 92 days (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing report.view (PERMISSION_DENIED). The user lacks the functional permission report.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
           [name: string]: unknown;
         };
         content: {

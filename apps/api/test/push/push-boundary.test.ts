@@ -111,3 +111,150 @@ describe('notification settings boundary (S3-14c)', () => {
     expect(paths).toEqual(['modules/tenant/tenant.repository.ts']);
   });
 });
+
+// S3-15c (brainstorm §3.3-§3.5; invariants 7, 10): one web-push entry point (allowlist re-checked
+// where the request leaves), one TTL, PUSH_* read only by platform/config, and the new pure push
+// files never log.
+const TRANSPORT = 'modules/push/push-transport.ts';
+const QUIET = ['modules/push/push-limits.ts', 'modules/push/push-payload.ts', TRANSPORT];
+function deliveryViolations(path: string, text: string): string[] {
+  const found: string[] = [];
+  if (/from\s+'web-push'|import\(\s*'web-push'\s*\)/.test(text) && path !== TRANSPORT)
+    found.push('web-push');
+  if (/\bPUSH_TTL_S\s*=/.test(text) && path !== TRANSPORT) found.push('PUSH_TTL_S');
+  if (/process\.env\.PUSH_/.test(text) && !path.startsWith('platform/config/')) found.push('env');
+  if (QUIET.includes(path) && /logger|console\./.test(text)) found.push('log');
+  return found;
+}
+function allSources(dir: URL): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const url = new URL(entry.name + (entry.isDirectory() ? '/' : ''), dir);
+    if (entry.isDirectory()) return allSources(url);
+    return entry.name.endsWith('.ts') ? [relative(fileURLToPath(src), fileURLToPath(url))] : [];
+  });
+}
+describe('push delivery boundary (S3-15c)', () => {
+  it('holds over apps/api/src', () => {
+    const paths = allSources(src);
+    for (const path of QUIET) expect(paths).toContain(path);
+    for (const path of paths)
+      expect(deliveryViolations(path, readFileSync(new URL(path, src), 'utf8')), path).toEqual([]);
+  });
+  it.each([
+    ['modules/push/dev-push.service.ts', "import webpush from 'web-push';", 'web-push'],
+    ['modules/push/push.service.ts', "import type { RequestOptions } from 'web-push';", 'web-push'],
+    ['modules/push/push.service.ts', 'export const PUSH_TTL_S = 300;', 'PUSH_TTL_S'],
+    ['modules/push/push-limits.ts', 'const cap = process.env.PUSH_USER_CAP;', 'env'],
+    ['modules/push/push-limits.ts', 'logger.warn(x)', 'log'],
+    ['modules/push/push-payload.ts', 'console.log(x)', 'log'],
+    [TRANSPORT, 'console.error(x)', 'log'],
+  ])('detects a forbidden sample in %s %#', (path, text, rule) => {
+    expect(deliveryViolations(path, text)).toEqual([rule]);
+  });
+  it('accepts the allowed places', () => {
+    expect(
+      deliveryViolations(TRANSPORT, "import webpush from 'web-push'; const PUSH_TTL_S = 300;"),
+    ).toEqual([]);
+    expect(deliveryViolations('platform/config/push.ts', 'process.env.PUSH_X')).toEqual([]);
+  });
+});
+
+// S3-15d1 (brainstorm §3.6; invariants 2, 7): the push.deliver runner and its repository never log
+// nor take the platform role, never mask on their own (push-payload.ts does), and never rebuild the
+// API's scope: recipients come only from liveRecipients + conversationVisible of realtime/recipients.
+const DELIVERY = ['push-delivery.ts', 'push-delivery.repository.ts'];
+const RECIPIENTS = /import\s*\{([^}]*)\}\s*from\s*'\.\.\/realtime\/recipients\.js'/;
+const OWN_SCOPE =
+  /\b(?:conversationAccessOf|findConversationInScope|scopePredicate|queueReachOf|queueCovers|liveSessionIds|loadEffectivePermissions|effectivePermissionsOf)\b/;
+function deliverViolations(file: string, text: string): string[] {
+  const found: string[] = [];
+  if (/logger\.|console\./.test(text)) found.push('log');
+  if (/withPlatform/.test(text)) found.push('platform');
+  if (/chat\/content-mask/.test(text)) found.push('mask');
+  if (OWN_SCOPE.test(text)) found.push('scope');
+  if (file === 'push-delivery.ts') {
+    const names = RECIPIENTS.exec(text)?.[1] ?? '';
+    if (!/\bliveRecipients\b/.test(names) || !/\bconversationVisible\b/.test(names))
+      found.push('recipients');
+  }
+  return found;
+}
+const RECIPIENTS_IMPORT =
+  "import { conversationVisible, liveRecipients } from '../realtime/recipients.js';";
+describe('push.deliver boundary (S3-15d1)', () => {
+  it('holds over the runner and its repository', () => {
+    for (const file of DELIVERY)
+      expect(deliverViolations(file, readFileSync(new URL(file, dir), 'utf8')), file).toEqual([]);
+  });
+  it.each([
+    ['push-delivery.repository.ts', 'deps.logger.warn(x)', 'log'],
+    ['push-delivery.repository.ts', 'console.error(x)', 'log'],
+    ['push-delivery.repository.ts', 'withPlatform((tx) => x)', 'platform'],
+    ['push-delivery.repository.ts', "import { nameOf } from '../chat/content-mask.js';", 'mask'],
+    ['push-delivery.repository.ts', 'conversationAccessOf(effective, userId)', 'scope'],
+    ['push-delivery.ts', `${RECIPIENTS_IMPORT} logger.info(x)`, 'log'],
+    ['push-delivery.ts', `${RECIPIENTS_IMPORT} await liveSessionIds(tx, pairs)`, 'scope'],
+    [
+      'push-delivery.ts',
+      "import { liveRecipients } from '../realtime/recipients.js';",
+      'recipients',
+    ],
+    ['push-delivery.ts', 'const visible = async () => true;', 'recipients'],
+  ])('detects a forbidden sample in %s %#', (file, text, rule) => {
+    expect(deliverViolations(file, text)).toEqual([rule]);
+  });
+  it('accepts the recipients import alone', () => {
+    expect(deliverViolations('push-delivery.ts', RECIPIENTS_IMPORT)).toEqual([]);
+  });
+});
+
+// S3-15d2 (US-PUSH-05; brainstorm §3.7; invariant 4): only the transactional ingest produces.
+const PRODUCER = 'modules/chat/inbound/message-ingest.ts';
+const enqueuesDelivery = (text: string) =>
+  /\benqueue\(\s*tx\s*,\s*\{[^}]*type:\s*['"]push\.deliver['"]/s.test(text);
+const forbiddenProducer = (path: string, text: string) =>
+  path !== PRODUCER && enqueuesDelivery(text);
+describe('push.deliver producer boundary (S3-15d2)', () => {
+  it('has exactly one producer, the transactional message ingest', () => {
+    const producers = allSources(src).filter((path) =>
+      enqueuesDelivery(readFileSync(new URL(path, src), 'utf8')),
+    );
+    expect(producers).toEqual([PRODUCER]);
+    for (const path of allSources(src))
+      expect(forbiddenProducer(path, readFileSync(new URL(path, src), 'utf8')), path).toBe(false);
+  });
+  it('detects a forbidden producer sample outside ingest', () => {
+    const sample =
+      "await enqueue(tx, { tenantId, type: 'push.deliver', version: 1, data: { messageId } });";
+    expect(forbiddenProducer('modules/chat/notes/mentions.ts', sample)).toBe(true);
+    expect(forbiddenProducer(PRODUCER, sample)).toBe(false);
+  });
+});
+
+// S3-15e1 (US-PUSH-03; brainstorm §3.7–8; invariants 1, 2): notification inserts enqueue in tx.
+const missingNotificationPush = (text: string) =>
+  /INSERT\s+INTO\s+notifications\b/i.test(text) &&
+  !/\benqueueNotificationPush\(\s*tx\s*,/.test(text);
+describe('notification push producer boundary (S3-15e1)', () => {
+  it('every notification writer calls the shared enqueue helper', () => {
+    const writers = allSources(src).filter((path) =>
+      /INSERT\s+INTO\s+notifications\b/i.test(readFileSync(new URL(path, src), 'utf8')),
+    );
+    expect(writers.sort()).toEqual([
+      'modules/chat/assignees/assignee-writes.ts',
+      'modules/chat/notes/mentions.ts',
+      // S3-16c: the sla.check runner (US-INB-14).
+      'modules/chat/sla/sla-check.ts',
+    ]);
+    for (const path of writers)
+      expect(missingNotificationPush(readFileSync(new URL(path, src), 'utf8')), path).toBe(false);
+  });
+  it('detects an insert without the helper, including an import alone', () => {
+    const insert = 'await tx.execute(sql`INSERT INTO notifications (id) VALUES (${id})`)';
+    expect(missingNotificationPush(insert)).toBe(true);
+    expect(missingNotificationPush(`import { enqueueNotificationPush } from 'x'; ${insert}`)).toBe(
+      true,
+    );
+    expect(missingNotificationPush(`${insert}; await enqueueNotificationPush(tx, id)`)).toBe(false);
+  });
+});

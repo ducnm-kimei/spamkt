@@ -425,6 +425,56 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT'],
       columns: { INSERT: ['created_by', 'customer_id', 'tenant_id', 'value_bidx'] },
     },
+    // S4-02a, migration 0052: no DELETE (archive a service or resource, disable a branch service).
+    'public.services': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'archived_at',
+          'category',
+          'cleanup_minutes',
+          'description',
+          'duration_minutes',
+          'name',
+          'price_vnd',
+          'requires_doctor',
+          'resource_kind',
+          'sort_order',
+          'status',
+          'updated_at',
+        ],
+      },
+    },
+    'public.branch_services': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: ['cleanup_minutes', 'duration_minutes', 'enabled', 'updated_at'] },
+    },
+    'public.resources': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: ['archived_at', 'capacity', 'kind', 'name', 'status', 'updated_at'] },
+    },
+    // S4-02a2, migration 0053: DELETE on opening hours and closures only; never auto_approve.
+    'public.branch_opening_hours': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['closes_at', 'updated_at'] },
+    },
+    'public.branch_closures': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['reason', 'updated_at'] },
+    },
+    'public.branch_booking_settings': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: ['max_advance_days', 'min_lead_minutes', 'slot_step_minutes', 'updated_at'],
+      },
+    },
+    // S4-02b, migration 0054: no DELETE of a performer (set inactive), no UPDATE of a skill.
+    // Doctor-only triggers (SECURITY INVOKER, search_path=pg_catalog; no exception).
+    'public.branch_performers': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: ['is_doctor', 'status', 'updated_at'] },
+    },
+    'public.staff_skills': { table: ['SELECT', 'INSERT', 'DELETE'] },
 
     // S3-02b, migration 0043.
     'public.internal_notes': {
@@ -649,7 +699,9 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // internal_notes, internal_note_mentions, quick_replies, notifications, customer_merges,
   // customer_tag_defs, customer_tags, customer_field_defs, customer_notes, consents,
   // customer_clinical_notes, customer_clinical_profiles, customer_clinical_photos,
-  // push_subscriptions, user_notification_settings, customer_phone_claims (erd.md §2).
+  // push_subscriptions, user_notification_settings, customer_phone_claims, services,
+  // branch_services, resources, branch_opening_hours, branch_closures, branch_booking_settings,
+  // branch_performers, staff_skills (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT

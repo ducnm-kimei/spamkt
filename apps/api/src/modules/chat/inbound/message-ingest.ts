@@ -1,4 +1,5 @@
 import { v7 as uuidv7 } from 'uuid';
+import { enqueue } from '../../../platform/queue/index.js';
 import type { IngestHandlers } from '../../channel/inbound/ingest.js';
 import {
   contentKindOf,
@@ -20,6 +21,7 @@ import { handleOwnEcho, logEcho } from './echo-merge.js';
 import { clearPreviewIfLast } from './thread.repository.js';
 import { sql } from 'drizzle-orm';
 import { applyConversation, findOrCreateCustomer, lockConversation } from './thread.repository.js';
+import { applySlaMessage } from '../sla/sla.repository.js';
 
 export function createMessageHandler(
   logger = createIngestLogger('info'),
@@ -119,10 +121,36 @@ export function createMessageHandler(
       providerTs: event.ts,
       recalledAt: claim.pendingRecallAt,
     });
+    // S3-15d2 (US-PUSH-03,05; brainstorm §3.7; invariant 4): same transaction;
+    // WSM lesson 3: catch-up messages never create push jobs.
+    if (
+      event.origin === 'customer' &&
+      event.delivery === 'live' &&
+      event.threadType === 'user' &&
+      claim.pendingRecallAt === null
+    )
+      await enqueue(tx, {
+        tenantId: event.tenantId,
+        type: 'push.deliver',
+        version: 1,
+        data: { messageId: id },
+      });
     if (event.cliMsgId !== null)
       await claimCliKey(tx, account.id, conversation.id, event.cliMsgId, { id, sentAt });
     if (!conversation.created && !outOfWindow)
       await applyConversation(tx, conversation.id, nextConversation(conversation, msg));
+    // S3-16b (US-INB-14/15; brainstorm §3.2; invariant 4): same transaction, conversation row
+    // still locked; an error rolls the message back and the ingest retries. A message recalled
+    // before it arrived starts no wait.
+    if (event.threadType === 'user' && !outOfWindow && claim.pendingRecallAt === null)
+      await applySlaMessage(tx, {
+        conversationId: conversation.id,
+        messageId: id,
+        sentAt,
+        origin: event.origin,
+        delivery: event.delivery,
+        responderUserId: null,
+      });
   };
 }
 export const messageHandler = createMessageHandler();

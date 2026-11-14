@@ -7,6 +7,7 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SYSTEM_ROLE_TEMPLATES, type SystemRoleKey } from '@spamkt/shared';
 import { AppShell } from '../components/app/app-shell';
+import { ToastProvider } from '../components/ui/toast';
 import { json } from './helpers/api-harness';
 import { AuthProvider } from '../lib/auth/auth-provider';
 import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
@@ -94,11 +95,13 @@ function renderShell(client = new QueryClient({ defaultOptions: { queries: { ret
   return render(
     <IntlProvider locale={DEFAULT_LOCALE} messages={messages} timeZone={TIME_ZONE}>
       <QueryClientProvider client={client}>
-        <AuthProvider>
-          <AppShell>
-            <p>Nội dung trang</p>
-          </AppShell>
-        </AuthProvider>
+        <ToastProvider>
+          <AuthProvider>
+            <AppShell>
+              <p>Nội dung trang</p>
+            </AppShell>
+          </AuthProvider>
+        </ToastProvider>
       </QueryClientProvider>
     </IntlProvider>,
   );
@@ -166,13 +169,20 @@ describe('AppShell', () => {
     expect(screen.queryByRole('navigation', { name: 'Menu chính' })).toBeNull();
   });
 
-  it('offers the theme toggle without global search or a notification button', async () => {
-    mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }]) });
+  it('offers the theme toggle and the notification bell without global search', async () => {
+    mockApi({
+      refresh: 200,
+      me: me([{ id: A, name: 'Cơ sở Q1' }]),
+      extra: (path) =>
+        path === '/api/notifications'
+          ? json({ items: [], nextCursor: null, unreadCount: 0 })
+          : undefined,
+    });
     renderShell();
     await screen.findByText('Nội dung trang');
     expect(screen.getByRole('button', { name: /^Giao diện:/ })).toBeTruthy();
     expect(screen.queryByRole('searchbox')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Thông báo' })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Thông báo/ })).toBeTruthy();
   });
 
   it('sends an anonymous visitor to the login page, remembering where they were', async () => {
@@ -313,7 +323,7 @@ describe('AppShell', () => {
     renderShell();
     expect(await screen.findByText('Nội dung trang')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Cài đặt' }).getAttribute('href')).toBe(
-      '/cai-dat/giao-dien',
+      '/cai-dat/thong-bao',
     );
     expect(screen.queryByRole('link', { name: 'Kênh Zalo' })).toBeNull();
   });
@@ -434,10 +444,10 @@ describe('demo sidebar', () => {
   });
 
   it.each([
-    ['owner', ['Hộp chat Zalo', 'Nhân viên & quyền', 'Nhật ký hoạt động', 'Cài đặt']],
-    ['manager', ['Hộp chat Zalo', 'Nhân viên & quyền', 'Cài đặt']],
-    ['sale', ['Hộp chat Zalo', 'Cài đặt']],
-    ['technician', ['Hộp chat Zalo', 'Cài đặt']],
+    ['owner', ['Hộp chat Zalo', 'Khách hàng', 'Nhân viên & quyền', 'Nhật ký hoạt động', 'Cài đặt']],
+    ['manager', ['Hộp chat Zalo', 'Khách hàng', 'Nhân viên & quyền', 'Cài đặt']],
+    ['sale', ['Hộp chat Zalo', 'Khách hàng', 'Cài đặt']],
+    ['technician', ['Hộp chat Zalo', 'Khách hàng', 'Cài đặt']],
     ['custom', ['Hộp chat Zalo', 'Cài đặt']],
   ] as const)('renders the ordered groups for %s', async (role, labels) => {
     const grants =

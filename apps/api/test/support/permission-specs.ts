@@ -109,6 +109,8 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // S3-06b: the fresh conversation sits in a fresh branch, so only chain-wide (`all`) holders of
   // chat.assign reach it; the assignee is the caller itself (chain-wide: eligible everywhere).
   'GET /conversations/:id/assignees': { kind: 'conversation' },
+  // S3-17b: assignee suggestions, the scope of the write routes (chat.assign over the branch).
+  'GET /conversations/:id/assignees/candidates': { kind: 'conversation' },
   'POST /conversations/:id/assignees': {
     kind: 'conversation',
     body: ({ actor }) => ({ userId: actor.userId, kind: 'sale' }),
@@ -157,7 +159,87 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /customers/:id/timeline': { kind: 'customer' },
   // S3-11f: pairs the caller sees both sides of (four cases: customer-duplicates-http.test.ts).
   'GET /customers/duplicates': { kind: 'none' },
+  // S3-16e: aggregates; out of scope is not counted (200). Four cases: test/report/response-times-http.test.ts.
+  'GET /reports/response-times': { kind: 'none' },
   'POST /customers/:id/phone/reveal': { kind: 'customer', body: () => ({}) },
+  // S3-12d: consent status is customer.view data; recording needs customer.clinical.note within
+  // customer.view ∩ its scope, at a branch it covers. The matrix tenant sets no consent text
+  // version, so the permitted call answers 409 CONSENT_TEXT_NOT_CONFIGURED.
+  'GET /customers/:id/consents': { kind: 'customer' },
+  'POST /customers/:id/consents': {
+    kind: 'customer',
+    body: ({ tenant, actor }) => ({
+      status: 'granted',
+      branchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+    }),
+    ok: 409,
+    okCode: 'CONSENT_TEXT_NOT_CONFIGURED',
+    note: 'no consent text version in the matrix tenant; four cases: test/customer/consents-http.test.ts',
+  },
+  // S3-12e: the audited clinical reads need customer.view ∩ customer.clinical.view and a granted
+  // consent; the matrix world records none, so the permitted call answers 409 CONSENT_REQUIRED.
+  'GET /customers/:id/clinical': {
+    kind: 'customer',
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-read-http.test.ts',
+  },
+  'GET /customers/:id/clinical/notes': {
+    kind: 'customer',
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-read-http.test.ts',
+  },
+  // S3-12f: clinical writes need customer.view ∩ customer.clinical.note and a granted consent (the
+  // note at a branch the note scope covers); none in the matrix world: 409 CONSENT_REQUIRED.
+  'PATCH /customers/:id/clinical/profile': {
+    kind: 'customer',
+    body: () => ({ version: 0, allergies: 'Matrix' }),
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-write-http.test.ts',
+  },
+  'POST /customers/:id/clinical/notes': {
+    kind: 'customer',
+    body: ({ tenant, actor }) => ({
+      kind: 'session_note',
+      body: 'Matrix',
+      branchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+    }),
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-write-http.test.ts',
+  },
+  // S3-12h: photo routes need customer.view ∩ customer.clinical.note (.view for the URL) and a
+  // granted consent, checked before the photo; none in the matrix world: 409 CONSENT_REQUIRED
+  // (callRoute fills :id only; the literal :photoId is never looked up).
+  'POST /customers/:id/clinical/photos/uploads': {
+    kind: 'customer',
+    body: () => ({ contentType: 'image/jpeg' }),
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-photos-http.test.ts',
+  },
+  'POST /customers/:id/clinical/photos': {
+    kind: 'customer',
+    body: () => ({ uploadId: uuidv7(), kind: 'before' }),
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-photos-http.test.ts',
+  },
+  'POST /customers/:id/clinical/photos/:photoId/url': {
+    kind: 'customer',
+    body: () => ({}),
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-photos-http.test.ts',
+  },
+  'DELETE /customers/:id/clinical/photos/:photoId': {
+    kind: 'customer',
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-photos-http.test.ts',
+  },
   // S3-10d: a manual customer at the caller's own branch (chain-wide: q1), which every
   // customer.edit scope covers (all, branch, assigned with a role there); a fresh branch would be
   // covered by `all` only, and kind `none` expects one status for every holder. Uncovered and
@@ -301,6 +383,8 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   },
   'DELETE /tenant/logo': { kind: 'none' },
   'GET /tenant/subscription': { kind: 'none' },
+  // S3-15e2; US-PUSH-05, -07; brainstorm §3.9; invariants 1, 7, 10.
+  'POST /push/opened': { kind: 'none', body: () => ({ kind: 'message' }) },
   'GET /push/settings': { kind: 'none' },
   'PUT /push/settings': { kind: 'none', body: () => NOTIFICATION_SETTINGS_DEFAULTS },
   'GET /push/subscriptions': { kind: 'none' },

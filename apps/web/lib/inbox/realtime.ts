@@ -15,7 +15,9 @@ import {
   useRealtimeEvent,
   useRealtimeSync,
 } from '@/lib/realtime/realtime-provider';
-import { mergeConversationPages } from './model';
+import { ASSIGNEE_KEYS } from './assignees';
+import { mergeConversationPages, type InboxFilters } from './model';
+import { NOTE_KEYS, refreshNewestNotes } from './notes';
 import {
   INBOX_KEYS,
   refreshListHead,
@@ -72,6 +74,14 @@ export function useInboxRealtime(openConversationId: string | null): void {
       schedule(JSON.stringify(key), () => refreshListHead(client, session.api(), key));
     }
   };
+  /** S3-17c: only the lists asked with `sla=overdue` (a row may enter or leave them). */
+  const reloadOverdueLists = () => {
+    for (const key of listKeys(client)) {
+      if ((key[2] as InboxFilters | undefined)?.overdue) {
+        schedule(JSON.stringify(key), () => refreshListHead(client, session.api(), key));
+      }
+    }
+  };
   const reloadMessages = (id: string) =>
     schedule(`messages:${id}`, () => refreshNewestMessages(client, session.api(), id));
 
@@ -79,6 +89,16 @@ export function useInboxRealtime(openConversationId: string | null): void {
     reloadLists();
     schedule('counts', () => client.invalidateQueries({ queryKey: INBOX_KEYS.counts }));
     if (event.conversationId === open.current) reloadMessages(event.conversationId);
+  });
+
+  // S3-17e; US-INB-11: a note written or deleted; the open thread reads its newest note page.
+  const reloadNotes = (id: string) =>
+    schedule(`notes:${id}`, () => refreshNewestNotes(client, session.api(), id));
+  useRealtimeEvent(REALTIME_EVENTS.noteCreated, (event) => {
+    if (event.conversationId === open.current) reloadNotes(event.conversationId);
+  });
+  useRealtimeEvent(REALTIME_EVENTS.noteDeleted, (event) => {
+    if (event.conversationId === open.current) reloadNotes(event.conversationId);
   });
 
   useRealtimeEvent(REALTIME_EVENTS.messageStatusChanged, (event) => {
@@ -111,11 +131,13 @@ export function useInboxRealtime(openConversationId: string | null): void {
   useRealtimeEvent(REALTIME_EVENTS.conversationUpdated, (event) => {
     const { conversationId: id, status, lastMessageAt } = event;
     let found = false;
+    let waiting = false;
     for (const key of listKeys(client)) {
       client.setQueryData<ListData>(key, (old) => {
         const row = old?.pages.flatMap((page) => page.items).find((r) => r.id === id);
         if (!old || !row) return old;
         found = true;
+        waiting ||= row.slaOverdue || row.awaitingReplySince !== null;
         // A head of one known row: the merge only re-sorts, every page keeps its size.
         const head = { items: [{ ...row, status, lastMessageAt }], nextCursor: null };
         return { ...old, pages: mergeConversationPages(old.pages, head) };
@@ -126,6 +148,34 @@ export function useInboxRealtime(openConversationId: string | null): void {
       (old) => old && { ...old, status, lastMessageAt },
     );
     if (!found) reloadLists();
+    // S3-17c: the end of an overdue wait (a reply, "Xong") only comes through this event, and the
+    // row's `awaitingReplySince` / `slaOverdue` are the server's to say: read them again.
+    else if (waiting) {
+      reloadLists();
+      schedule(`conversation:${id}`, () =>
+        client.invalidateQueries({ queryKey: INBOX_KEYS.conversation(id) }),
+      );
+    }
+  });
+
+  // S3-17c; US-INB-14/15; brainstorm §3.7: past the SLA. Patch the rows the caches hold; a list
+  // filtered by `overdue` may gain the row, so its first page is read again.
+  useRealtimeEvent(REALTIME_EVENTS.conversationSlaOverdue, (event) => {
+    const { conversationId: id, awaitingReplySince } = event;
+    for (const key of listKeys(client)) {
+      client.setQueryData<ListData>(key, (old) => {
+        const row = old?.pages.flatMap((page) => page.items).find((r) => r.id === id);
+        if (!old || !row) return old;
+        const patched = { ...row, slaOverdue: true, awaitingReplySince };
+        const head = { items: [patched], nextCursor: null };
+        return { ...old, pages: mergeConversationPages(old.pages, head) };
+      });
+    }
+    client.setQueryData<Detail>(
+      INBOX_KEYS.conversation(id),
+      (old) => old && { ...old, slaOverdue: true, awaitingReplySince },
+    );
+    reloadOverdueLists();
   });
 
   // S3-06c: an assignee change moves threads between tabs ("Của tôi", the queue): reload.
@@ -135,6 +185,10 @@ export function useInboxRealtime(openConversationId: string | null): void {
     if (id === open.current) {
       schedule(`conversation:${id}`, () =>
         client.invalidateQueries({ queryKey: INBOX_KEYS.conversation(id) }),
+      );
+      // S3-17g: the queue hint and the assignee list follow the change.
+      schedule(`assignees:${id}`, () =>
+        client.invalidateQueries({ queryKey: ASSIGNEE_KEYS.list(id) }),
       );
     }
   });
@@ -156,6 +210,7 @@ export function useInboxRealtime(openConversationId: string | null): void {
     }
     client.removeQueries({ queryKey: INBOX_KEYS.conversation(id), exact: true });
     client.removeQueries({ queryKey: INBOX_KEYS.messages(id), exact: true });
+    client.removeQueries({ queryKey: NOTE_KEYS.notes(id), exact: true });
     reloadLists();
     schedule('counts', () => client.invalidateQueries({ queryKey: INBOX_KEYS.counts }));
   });
@@ -172,5 +227,9 @@ export function useInboxRealtime(openConversationId: string | null): void {
       return;
     }
     resetInbox(client, session.api(), open.current).catch(() => undefined);
+    // S3-17e: lost events may include notes; the open thread's stream is read again too.
+    if (open.current !== null) {
+      void client.invalidateQueries({ queryKey: NOTE_KEYS.notes(open.current) });
+    }
   });
 }

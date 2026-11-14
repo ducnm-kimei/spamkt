@@ -17,6 +17,10 @@ Nếu Codex không dùng được (hết lượt gói Free, lỗi đăng nhập,
 
 **cook2: Codex hết limit thì Claude viết code (chủ dự án chốt 10/11/2026).** Trong `cook2`, Codex là người viết code từng phase. Khi chủ dự án báo Codex hết limit/hết token, hoặc log Codex báo hết hạn mức, luồng **không dừng và không chờ reset**: phiên điều phối giao một agent Claude mới viết phase đó, với nguyên văn `prompt-<phase>.md` đã viết cho Codex, cùng skill (`test-driven-development`, `verification-before-completion`, `systematic-debugging`, và `tenant-data`/`zalo-channel`/`db-migration`/skill web theo vùng chạm), cùng danh sách cấm (không merge/push/commit/`gh`/Docker, không sửa ngoài phạm vi hay tài liệu quy trình, không gọi dịch vụ thật). Kiểm chứng `verify.sh`, giới hạn vòng sửa, review độc lập bằng agent khác, cổng merge và cổng task giữ nguyên. PR ghi `Người viết code: claude-fallback (<model>)`. Chi tiết: skill `cook2` §6.3a.
 
+**cook3: Claude viết code ngay từ đầu (chuyển từ workshopman-crm, 14/11/2026).** `make cook3 T=<sprint|task>` (`make cook3-bg` chạy tách) chạy đúng runner và quy trình của cook2 (`COOK_FLOW=3`, skill `cook3` dẫn về skill `cook2`), chỉ khác người viết code: `phase.sh` gọi một tiến trình `claude -p` riêng (ngữ cảnh mới, chỉ sửa cây làm việc, không commit/push/Docker) thay `codex exec`, rồi `verify.sh` và vòng tự sửa như cũ; không cần Codex. Claude điều phối vẫn tự đọc diff, kiểm chứng, mở PR; reviewer là agent khác bên thực thi. Luồng ghi theo target ở `.cook2/<target>/flow` của worktree điều khiển, chạy lại không kèm `COOK_FLOW` giữ nguyên luồng (`COOK_FLOW=2 make cook2-bg T=…` để quay về cook2). **Model và chi phí của bên thực thi do cấu hình quyết** (`scripts/cook3-helpers/models.json`, đọc bằng `model.py`, test ở `make hooks-test`): `sonnet` cho độ phức tạp thấp/vừa (effort `low`/`medium`, 4/10 USD mỗi lượt), `opus` cho độ phức tạp cao, phase R3 hoặc từ vòng sửa thứ 2; vòng sửa giảm một nửa ngân sách, effort tối đa `medium`; `--max-budget-usd` chặn vượt trần; không `fable`. Model lập kế hoạch và review giữ như cook2. Bên thực thi dùng chung hạn mức tài khoản Claude nên chạm limit sớm hơn cook2. Mỗi lượt ghi token và `cost_usd` vào `metrics.md` để so với cook2.
+
+**Model theo vai trò cho cả cook2 và cook3 (chủ dự án chốt 14/11/2026, giảm chi phí).** Một file chính sách `scripts/cook3-helpers/models.json`, hook `guard.py` (luật `model`) chặn lời gọi Agent sai luật trong phiên cook: brainstorm/kế hoạch `sonnet` cho độ phức tạp thấp và vừa, `opus` cho cao; review `code-review` bằng agent chung `sonnet`, `opus` cho R3 (kể cả `needs-owner`); đánh giá rủi ro và đối chiếu đặc tả `sonnet`; `tenant-reviewer`, `zalo-reviewer`, `security-reviewer` luôn `opus` (lớp chặn rò dữ liệu khách, không cắt); `haiku` chỉ cho việc cơ học (phiên giám sát, trạng thái, mô tả follow-up), không bao giờ cho review hay chấm R0–R3 (chấm thấp một PR R3 sẽ bỏ qua security review). Chi tiết và thẻ vai trò: skill `cook2` §1a. Thay luật model review của 13/11/2026 (R1/R2 `sonnet`) ở chỗ agent ghim vẫn `opus`. Bảng §5a dưới đây thuộc `cook` bản 1.
+
 ## 2. Vòng lặp cho một task
 
 ```
@@ -109,6 +113,7 @@ Gọi Agent tool với `model` theo tầng (mục 5a) và `isolation: "worktree"
 4. Quy tắc chạy Docker trong worktree: đặt `COMPOSE_PROJECT_NAME=spa-<id>` và bộ cổng riêng trong `.env` của worktree (`POSTGRES_HOST_PORT`, `REDIS_HOST_PORT`, `S3_HOST_PORT`, `HTTP_HOST_PORT`) để không đè stack chính; chạy `make down` và xóa volume của project đó khi xong.
 5. Kết thúc bằng: commit, `git push -u origin <nhánh>`, `gh pr create --base dev --title "<ID>: <tên>" --body-file <file theo mẫu PR>`, gắn nhãn `sprint:S0` và `needs-owner` nếu chạm vùng nhạy cảm; trả về số PR, danh sách file, kết quả `make test`/`make lint`.
 6. Cấm: merge, force push, sửa tài liệu quy trình, thêm secret, gọi dịch vụ ngoài thật (Zalo).
+7. Ngân sách đọc: brief đủ ý, trần 25 lượt gọi công cụ, đọc có chọn lọc, báo cáo ≤ 25 dòng (§5b).
 
 Mỗi lần chỉ chạy **một** agent thực thi ở S0 (các task phụ thuộc nhau). Song song chỉ xét từ S1 với task độc lập.
 
@@ -120,8 +125,10 @@ Chủ dự án chốt 29/10/2026: **Codex chỉ phân tích và lập kế hoạ
 | --- | --- | --- | --- |
 | **T0 vặt** | docs, bảng trạng thái, đổi tên, dọn code, sửa test hay hỏng | `haiku` | không |
 | **T1 đơn giản** | làm theo mẫu có sẵn, không chạm vùng nhạy cảm (UI, component, CRUD không RLS/quyền mới) | `sonnet` | không; merge khi test trên máy xanh, đủ điều kiện mục 6 |
-| **T2 trung bình** | chạm vùng nhạy cảm (RLS, quyền, xác thực, migration, audit, dữ liệu nhạy cảm) nhưng dùng cơ chế đã có | `sonnet` | một lần `code-review high` |
-| **T3 phức tạp** | cơ chế mới (hàm SECURITY DEFINER, ngoại lệ RLS, thứ tự khóa, giao thức xác thực, zca-js/hàng đợi gửi) | `sonnet`; `opus` chỉ khi chủ dự án đồng ý trước | `code-review high` |
+| **T2 trung bình** | chạm vùng nhạy cảm (RLS, quyền, xác thực, migration, audit, dữ liệu nhạy cảm) nhưng dùng cơ chế đã có; PR R2 | `sonnet` (RLS/quyền đứng một mình **không** nâng lên `opus`) | một lần `code-review high` bằng `sonnet` |
+| **T3 phức tạp** | PR R3 theo `pr_risk.py`, hoặc chạm định danh/gộp khách, mã hóa và khóa, phiên Zalo, hàng đợi gửi; cơ chế mới (hàm SECURITY DEFINER, ngoại lệ RLS, thứ tự khóa, giao thức xác thực, zca-js) | `opus` | `code-review high` bằng `opus` |
+
+Nguồn bảng (đồng bộ 14/11/2026 với skill `cook2` §1a và `scripts/cook3-helpers/models.json`): (1) mức vừa R2: agent viết code `sonnet`, review `sonnet`, mặc định theo `agent-rules.md` §3 của workshopman-crm; (2) RLS/quyền đứng một mình không kích hoạt `opus` cho agent viết code, chỉ R3, định danh, mã hóa, phiên Zalo, hàng đợi gửi mới `opus`, mặc định theo mục 12a của workshopman-crm (PR #1415). Hai mặc định này dùng khi chủ dự án chưa trả lời; chủ dự án quyết khác thì sửa bảng này, §1a và `models.json` cùng lúc. Nhãn `needs-owner` không tự nâng agent viết code lên `opus` (vẫn tính R3 cho review). `tenant-reviewer`, `zalo-reviewer`, `security-reviewer` luôn `opus`.
 
 Cách đánh giá: đọc `pull_requests` và `sensitive_areas` trong kế hoạch của Codex, đối chiếu dấu hiệu ở bảng. Phân vân giữa hai tầng thì chọn tầng cao hơn. Ghi tầng và model đã chọn vào mô tả PR.
 
@@ -134,6 +141,21 @@ Cách đánh giá: đọc `pull_requests` và `sensitive_areas` trong kế hoạ
 **Giới hạn tải**: `cook-local-ci.sh` tự giữ khóa (`.cook/ci.lock.d`), nên **chỉ một lượt CI của repo chạy tại một thời điểm**, dù do agent hay điều phối viên gọi; các lượt khác xếp hàng chờ (tối đa 6 giờ). **Khóa nặng chung cho cả máy** (chủ dự án chốt 11/11/2026, thay hàng đợi 2 chỗ của 10/11/2026): spamkt và workshopman-crm dùng chung **một** khóa, nên trên server **không bao giờ có hai bộ test nặng chạy cùng lúc** (máy 12 luồng bị bão hòa thì test đỏ giả do timeout). Khóa là `flock` độc quyền, chờ không giới hạn, trên `${COOK_HEAVY_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cook-heavy}/heavy.lock`; ai giữ khóa ghi đè file bằng một dòng `<project> <task hoặc PR> <pid> <thời điểm ISO>` (`spamkt` hoặc `wcrm`); ai chờ in "đang chờ bộ test nặng của <dòng đó>" ra stderr mỗi 60 giây; thứ tự theo hàng đợi của `flock`. Đặc tả này giống từng chữ ở workshopman-crm: sửa thì sửa cả hai repo. Code: `scripts/cook-heavy.sh` (`cook_heavy <task|PR> <lệnh>`). Lệnh giữ khóa: `make test` (mọi nơi gọi, kể cả chạy tay hay agent tự chạy), `make test-s2-report`, `make test-redis-restart`, bước test của `verify.sh` (mọi `COOK2_TEST_CMD`), và các bước `test`, `test-fast`, `web-build` của `cook-local-ci.sh` (cổng task, `finish.sh`, `merge-pr.sh`). Khóa lồng nhau không tự chờ chính mình (`COOK_HEAVY_HELD=1` truyền cho lệnh con). Máy không có `flock` (macOS) chạy không khóa, có cảnh báo; `COOK_HEAVY_OFF=1` bỏ khóa (không dùng trong cook2). Đang chờ lâu thì xem dòng trong `heavy.lock` để biết ai giữ, không dừng tiến trình của repo kia. Project CI `spa-localci-<mã checkout>` giữ image `tools` giữa các lượt, xóa mọi volume (`node_modules`, DB, Redis, MinIO) trước và sau mỗi lượt; Postgres của CI tắt `fsync` (dữ liệu bỏ đi, ít ghi đĩa). Ngoài CI, agent chỉ chạy các file test của mình, một stack, và `down -v` ngay khi xong. Không chạy tải dd/fsync. Cùng nội dung (cây) đã xanh ở commit khác thì `cook-local-ci.sh` ghi nhận lại, không chạy lại (`COOK_CI_FORCE=1` để ép).
 
 **Kích thước PR**: giữ ≤ 15 file / ≤ 600 dòng theo mục 2a, nhưng không tách thêm khi chưa chạm giới hạn; gộp phần nhỏ liền nhau.
+
+## 5b. Ngân sách đọc của agent con
+
+**Lý do.** Mỗi lượt gọi của agent đọc lại toàn bộ ngữ cảnh đã tích lũy (cache đọc), nên chi phí ≈ số lượt × ngữ cảnh trung bình. Số đo ngày 14/11/2026 trên `spamkt-cook2-s3-21`: 253 lượt của 6 agent `[spec] Audit follow-up`, mỗi lượt đọc trung bình ~105k, tổng 26.5M. Agent 132–137 lượt đọc 109–126k mỗi lượt; agent 10 lượt chỉ ~52k. Hai đòn bẩy: giảm số lượt, giữ ngữ cảnh nhỏ.
+
+Quy tắc, áp cho mọi agent con (§5, §6.1, §6.2, §6.3a, §6.5):
+
+1. **Brief đủ ý ngay từ đầu.** Prompt liệt kê file cần đọc (đường dẫn, dòng nếu biết), lệnh cần chạy, tiêu chí dừng và khuôn báo cáo. Không giao kiểu "khám phá dần".
+2. **Trần lượt: 25 lượt gọi công cụ mỗi agent** (reviewer §6.5 và agent `[risk]`: 40, vì đọc diff thường dài hơn). Gần trần mà chưa xong thì dừng, trả kết luận dở và danh sách còn lại; phần còn lại giao agent mới. Không dùng agent cũ để làm việc mới (ngữ cảnh đã lớn); vòng sửa trên cùng PR vẫn gửi cho agent đang thực thi qua `SendMessage` như cũ. Vượt trần có lý do thì ghi vào `metrics.md`.
+3. **Một agent một nhóm việc nhỏ** cho batch đọc và kiểm (audit, spec, tóm tắt): tối đa khoảng 10 file hoặc một cụm chủ đề. Việc lớn tách thành nhiều agent; chạy song song khi chúng không phụ thuộc nhau. Agent viết code theo PR (§5) không tính theo số file mà theo giới hạn PR ở §2a.
+4. **Đọc có chọn lọc.** `grep -n` để định vị, rồi đọc theo `offset`/`limit`. Log và output lệnh qua `tail` hoặc `grep` có mẫu, không in nguyên. Không đọc lại file đã đọc trừ khi đã sửa. Không đọc file sinh, lockfile hay đầu ra test thô.
+5. **Nạp skill theo vùng chạm.** Chỉ nạp skill dự án mà việc thật sự chạm (bảng §5 và §6.1). Không nạp cả bộ "cho chắc".
+6. **Báo cáo ngắn.** Kết thúc ≤ 25 dòng: kết luận, file đã sửa, lệnh → kết quả. Điều phối đọc kết luận, không đọc lại toàn bộ lượt của agent.
+7. **Không đổi ở đây:** luật model (§5a, §6.1), agent reviewer nạp sẵn skill (§6.5, chỉ khác trần lượt ở mục 2), và giới hạn 2 vòng sửa.
+8. **Đo.** Cuối mỗi task, `metrics.md` ghi số lượt và cache đọc trung bình mỗi lượt của từng agent, lấy từ `python3 .cook/token-report.py` (hiện script gộp theo phiên và loại main/agent, chưa tách theo từng agent; cần bổ sung trước khi đo được từng agent). Ngưỡng 20M/phiên trong theo dõi token không đổi.
 
 ## 6. Phân loại rủi ro và review
 
@@ -181,7 +203,7 @@ Test quét RLS mọi bảng có `tenant_id` (S0-03), test cách ly hai tenant, l
 
 Mỗi luồng nhận xét phải được **trả lời và resolve** trước khi báo chủ dự án: nhóm 1 → `Fixed in <sha>`; nhóm 2 → `Chờ chủ dự án quyết (xem mô tả PR)`; nhóm 3 → `Deferred → #<issue>`. Không để luồng mở.
 
-Hết số vòng sửa theo mục 5a mà vẫn còn phát hiện nghiêm trọng → `blocked`, gửi thông báo; agent thất bại 2 lần ở cùng PR thì nâng tầng (và hỏi chủ dự án nếu cần Opus).
+Hết số vòng sửa theo mục 5a mà vẫn còn phát hiện nghiêm trọng → `blocked`, gửi thông báo; agent thất bại 2 lần ở cùng PR thì nâng tầng (từ vòng sửa thứ 2 agent viết code lên `opus` theo `models.json`, không cần hỏi chủ dự án).
 
 **Luật P5: tự merge R3 vào `dev` (chủ dự án chốt 09/11/2026).** Thay ủy quyền theo từng sprint. Ở chế độ `auto`, PR R3 hoặc `needs-owner` tự merge bằng `cook-merge-check.sh <PR> --auto R3 --reviewed <sha>` (cook2: `COOK2_GATE="--auto R3"`) khi đủ cả:
 - kiểm chứng của phase xanh trên head (`verify.sh`: test đúng phạm vi phase; test nặng chỉ ở cổng task), `make smoke-zalo` khi chạm đường nối Zalo; local CI full chạy ở cổng task;

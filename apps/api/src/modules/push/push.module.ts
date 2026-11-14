@@ -36,6 +36,8 @@ import {
   PUSH_PLATFORM_VALUES,
   pushSubscribeRequestSchema,
   pushTestRequestSchema,
+  pushOpenedRequestSchema,
+  type PushOpenedRequest,
   type PushDevice,
   type PushDeviceList,
   type PushTestRequest,
@@ -92,6 +94,11 @@ class PushDeviceListDto implements PushDeviceList {
   @ApiProperty({ type: String, minLength: 87, maxLength: 87, nullable: true })
   vapidPublicKey!: string | null;
 }
+// S3-15e2; US-PUSH-07; brainstorm §3.9; invariants 1, 7, 10: kind only.
+class PushOpenedRequestDto implements PushOpenedRequest {
+  @ApiProperty({ enum: PUSH_SETTING_KINDS })
+  kind!: PushOpenedRequest['kind'];
+}
 class PushTestRequestDto implements PushTestRequest {
   @ApiProperty({ format: 'uuid', description: 'A device of the calling session.' })
   subscriptionId!: string;
@@ -118,6 +125,7 @@ class NotificationSettingsDto implements NotificationSettings {
   quietEnd!: string | null;
 }
 export const PUSH_MODELS = {
+  PushOpenedRequestDto,
   NotificationSettingsDto,
   PushSubscriptionKeysDto,
   PushSubscriptionDto,
@@ -135,6 +143,24 @@ export class PushController {
     @Inject(PushService) private readonly push: PushService,
     @Inject(PushSettingsService) private readonly settings: PushSettingsService,
   ) {}
+
+  // S3-15e2; US-PUSH-05, -07; brainstorm §3.9; invariants 1, 7, 10.
+  @Post('opened')
+  @HttpCode(204)
+  @Authenticated()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'recordPushOpened' })
+  @ApiBody({ type: PushOpenedRequestDto })
+  @ApiNoContentResponse({ description: 'Click counted.' })
+  @ApiProblemResponse(400, 'Malformed body (BAD_REQUEST).')
+  @ApiProblemResponse(401, 'Authentication required (AUTH_UNAUTHENTICATED).')
+  @ApiProblemResponse(503, `Metric store unavailable (${PUSH_ERROR_CODES.METRIC_UNAVAILABLE}).`)
+  opened(@Req() req: Request, @Body() body: unknown): Promise<void> {
+    const actor = actorOf(req);
+    const parsed = pushOpenedRequestSchema.safeParse(body);
+    if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    return guarded(this.push.opened(actor, parsed.data));
+  }
 
   @Get('settings')
   @Authenticated()

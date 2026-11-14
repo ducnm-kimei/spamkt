@@ -8,7 +8,7 @@ import {
   type Scope,
   UNREAD_COUNT_CAP,
 } from '@spamkt/shared';
-import { and, desc, eq, type SQL, sql } from 'drizzle-orm';
+import { and, desc, eq, type SQL, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import {
@@ -23,6 +23,7 @@ import {
   foundInScope,
   type ScopedResource,
   scopedNotFound,
+  type ScopeAccess,
   scopePredicate,
 } from '../rbac/scope-sql.js';
 import {
@@ -38,7 +39,19 @@ import { CUSTOMER_RESOURCE } from '../customer/customer-scope.js';
 export const CUSTOMER_PHONE_RESOURCE: ScopedResource = CUSTOMER_RESOURCE;
 type QueueFilter = 'unassigned' | 'exclude';
 export interface InboxListOptions {
-  filters: { channelAccountId?: string; status?: ConversationStatus; queue?: QueueFilter };
+  // S3-16d; US-INB-14/15; brainstorm §3.7; invariants 1, 2: same scoped WHERE.
+  slaMinutes: number | null;
+  filters: {
+    channelAccountId?: string;
+    status?: ConversationStatus;
+    queue?: QueueFilter;
+    sla?: 'overdue';
+    // S3-17a; US-INB-17; brainstorm §3.1; invariants 1, 2: same scoped WHERE, before the cursor.
+    unread?: true;
+    assigneeUserId?: string;
+    /** customerScope: the caller's verified customer.view (the service refuses without it). */
+    tag?: { id: string; customerScope: ScopeAccess };
+  };
   after?: InboxCursor;
   /** Integer 1..INBOX_PAGE_MAX_LIMIT, else RangeError. */
   limit: number;
@@ -57,7 +70,50 @@ export function phoneFullSql(access: ConversationAccess, phone: Scope | undefine
   return sql<boolean>`CASE WHEN ${conversations.threadType} = 'group' THEN ${group}
     WHEN ${covers} THEN true ELSE false END`;
 }
-const rowFields = (access: ConversationAccess, phone: Scope | undefined) => ({
+// S3-16d; US-INB-14/15; brainstorm §3.7; invariants 1, 2, 7: compare on the DB clock.
+const overdueSql = (minutes: number | null): SQL<boolean> =>
+  minutes === null
+    ? sql<boolean>`false`
+    : sql<boolean>`(${conversations.awaitingReplySince} IS NOT NULL
+      AND ${conversations.awaitingReplySince} <= now() - make_interval(mins => ${minutes}::int))`;
+// ERD decision 20: the caller's own unread inbound, unmerged, not recalled, after the read
+// marker. Shared by unreadCount and the S3-17a unread filter (needs the conversation_reads join).
+const unreadMessageWhere = sql`m.tenant_id = ${conversations.tenantId}
+  AND m.conversation_id = ${conversations.id}
+  AND m.merged_into_id IS NULL AND m.direction = 'inbound' AND m.recalled_at IS NULL
+  AND m.sent_at > COALESCE(${conversationReads.lastReadAt}, '-infinity'::timestamptz)`;
+// S3-17a; US-INB-17; brainstorm §3.1; invariants 1, 2: a group (customer_id null) never matches.
+const assigneeWhere = (userId: string) => sql`EXISTS (SELECT 1 FROM customer_assignees a
+  WHERE a.tenant_id = ${conversations.tenantId} AND a.customer_id = ${conversations.customerId}
+    AND a.user_id = ${userId}::uuid)`;
+// S3-17k: `(x IN (uncorrelated subquery)) IS TRUE`: the set is computed ONCE into a hashed SubPlan,
+// one hash probe per row. `IS TRUE` keeps the planner from pulling the IN up into a semi-join, whose
+// join order follows row estimates (over unanalyzed rows, 1-row guesses turned into per-row
+// rescans: 15 s statement_timeout in the perf serial test). Same result as a plain IN in a WHERE.
+const inSet = (id: SQLWrapper, set: SQL) => sql`((${id}) IN (${set})) IS TRUE`;
+// The customers carrying the tag AND inside the caller's customer.view scope (tags are profile
+// data). The subquery's own `customers` shadows the outer join: the scope predicate binds to it.
+// CASE fixes the evaluation order (the planner orders ANDed quals by its own cost guesses): the
+// scope, whose `assigned` part scans an id array linearly, runs on tagged customers only.
+const taggedCustomersInScope = (tag: { id: string; customerScope: ScopeAccess }) => {
+  const tagged = inSet(
+    customers.id,
+    sql`SELECT t.customer_id FROM customer_tags t
+      WHERE t.tenant_id = current_setting('app.tenant_id')::uuid AND t.tag_id = ${tag.id}::uuid`,
+  );
+  return sql`SELECT ${customers.id} FROM ${customers}
+    WHERE ${customers.tenantId} = current_setting('app.tenant_id')::uuid
+      AND CASE WHEN ${tagged} THEN ${scopePredicate(CUSTOMER_RESOURCE, tag.customerScope)}
+        ELSE false END`;
+};
+// S3-17a/k: a group (customer_id null) never matches.
+const tagWhere = (tag: { id: string; customerScope: ScopeAccess }) =>
+  inSet(conversations.customerId, taggedCustomersInScope(tag));
+const rowFields = (
+  access: ConversationAccess,
+  phone: Scope | undefined,
+  slaMinutes: number | null,
+) => ({
   id: conversations.id,
   branchId: conversations.branchId,
   branchName: branches.name,
@@ -67,15 +123,14 @@ const rowFields = (access: ConversationAccess, phone: Scope | undefined) => ({
   title: conversations.title,
   customerName: customers.displayName,
   status: conversations.status,
+  awaitingReplySince: conversations.awaitingReplySince,
+  slaOverdue: overdueSql(slaMinutes).mapWith(Boolean),
   lastMessageAt: conversations.lastMessageAt,
   lastMessagePreview: conversations.lastMessagePreview,
   lastMessageDirection: conversations.lastMessageDirection,
-  // ERD decision 20: own unread inbound, unmerged, not recalled, after the read marker, capped.
+  // Capped at UNREAD_COUNT_CAP.
   unreadCount: sql<number>`(SELECT count(*)::int FROM (SELECT 1 FROM messages m
-    WHERE m.tenant_id = ${conversations.tenantId} AND m.conversation_id = ${conversations.id}
-      AND m.merged_into_id IS NULL AND m.direction = 'inbound' AND m.recalled_at IS NULL
-      AND m.sent_at > COALESCE(${conversationReads.lastReadAt}, '-infinity'::timestamptz)
-    LIMIT ${UNREAD_COUNT_CAP}) u)`.mapWith(Number),
+    WHERE ${unreadMessageWhere} LIMIT ${UNREAD_COUNT_CAP}) u)`.mapWith(Number),
   phoneFull: phoneFullSql(access, phone).mapWith(Boolean),
 });
 
@@ -101,6 +156,8 @@ const rowOf = (r: Selected) => ({
   customerId: r.customerId,
   name: r.threadType === 'group' ? r.title : r.customerName,
   status: r.status,
+  awaitingReplySince: r.awaitingReplySince?.toISOString() ?? null,
+  slaOverdue: r.slaOverdue,
   lastMessageAt: r.lastMessageAt.toISOString(),
   lastMessagePreview: r.lastMessagePreview,
   lastMessageDirection: r.lastMessageDirection,
@@ -114,15 +171,15 @@ export function buildConversationListQuery(
   tx: Tx,
   access: ConversationAccess,
   phone: Scope | undefined,
-  { filters, after, limit }: InboxListOptions,
+  { filters, after, limit, slaMinutes }: InboxListOptions,
 ) {
   if (!Number.isInteger(limit) || limit < 1 || limit > INBOX_PAGE_MAX_LIMIT) {
     throw new RangeError(`Inbox limit must be an integer from 1 to ${INBOX_PAGE_MAX_LIMIT}`);
   }
-  const { channelAccountId, status, queue } = filters;
+  const { channelAccountId, status, queue, assigneeUserId, tag } = filters;
   return tx
     .select({
-      ...rowFields(access, phone),
+      ...rowFields(access, phone, slaMinutes),
       // Microseconds: a JS Date would lose them and skip or repeat rows between pages.
       cursorAt: sql<string>`to_char(${conversations.lastMessageAt} AT TIME ZONE 'UTC',
         'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
@@ -134,10 +191,16 @@ export function buildConversationListQuery(
     .where(
       and(
         inboxScopeWhere(access, queue),
+        filters.sla === 'overdue' ? overdueSql(slaMinutes) : undefined,
         channelAccountId === undefined
           ? undefined
           : eq(conversations.channelAccountId, channelAccountId),
         status === undefined ? undefined : eq(conversations.status, status),
+        filters.unread === true
+          ? sql`EXISTS (SELECT 1 FROM messages m WHERE ${unreadMessageWhere})`
+          : undefined,
+        assigneeUserId === undefined ? undefined : assigneeWhere(assigneeUserId),
+        tag === undefined ? undefined : tagWhere(tag),
         after === undefined
           ? undefined
           : sql`(${conversations.lastMessageAt}, ${conversations.id})
@@ -177,6 +240,7 @@ export async function findConversationDetail(
   send: Scope | undefined,
   queueReach?: Scope,
   recalled?: Scope,
+  slaMinutes: number | null = null,
 ) {
   if (!z.uuid().safeParse(id).success) throw scopedNotFound();
   // The send message route's own predicate (queueOutboundMessage: chat.send, or the unassigned
@@ -194,7 +258,7 @@ export async function findConversationDetail(
         );
   const rows = await tx
     .select({
-      ...rowFields(access, phone),
+      ...rowFields(access, phone, slaMinutes),
       statusAt: conversations.statusAt,
       canSend: canSend.mapWith(Boolean),
       canViewRecalled: canViewRecalled.mapWith(Boolean),

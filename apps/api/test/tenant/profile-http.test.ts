@@ -124,7 +124,13 @@ describe('GET /api/tenant', () => {
       expect(body).toMatchObject({
         id: tenantA,
         name: 'Spa profile A',
-        settings: { loginOtp: 'off', brandColor: null, pushPrivacy: true },
+        settings: {
+          loginOtp: 'off',
+          brandColor: null,
+          pushPrivacy: true,
+          slaMinutes: 15,
+          consentTextVersion: null,
+        },
       });
       expect(body.defaultHostname).toBe(`${body.slug}.spa.localhost`);
       expect(reply.text).not.toContain('future');
@@ -148,12 +154,16 @@ describe('GET /api/tenant', () => {
       loginOtp: 'on',
       brandColor: null,
       pushPrivacy: true,
+      slaMinutes: 15,
+      consentTextVersion: null,
     });
     await withTenant(tenantA, (tx) => tx.execute(sql`UPDATE tenants SET settings = '{}'`));
     expect(json((await get('/tenant', owner.token)).text).settings).toEqual({
       loginOtp: 'off',
       brandColor: null,
       pushPrivacy: true,
+      slaMinutes: 15,
+      consentTextVersion: null,
     });
   });
 

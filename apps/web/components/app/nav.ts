@@ -16,6 +16,10 @@ export const SETTINGS_TABS: readonly NavTab[] = [
   { key: 'info', href: '/cai-dat', permission: 'tenant.settings', exact: true },
   { key: 'branches', href: '/cai-dat/co-so', permission: 'tenant.settings' },
   { key: 'channel', href: '/cai-dat/kenh-zalo', permission: 'channel.view' },
+  { key: 'quickReplies', href: '/cai-dat/tin-mau', permission: 'chat.assign' },
+  // S3-18l: the tab follows tenant.settings; the page also needs customer.view (the API checks both).
+  { key: 'customerData', href: '/cai-dat/du-lieu-khach', permission: 'tenant.settings' },
+  { key: 'notifications', href: '/cai-dat/thong-bao' },
   { key: 'appearance', href: '/cai-dat/giao-dien' },
 ];
 
@@ -47,6 +51,8 @@ export type NavItem = NavItemBase &
 export const NAV_ITEMS: readonly NavItem[] = [
   // Display only: the API scopes every conversation list (S2-17).
   { key: 'inbox', href: '/hop-chat', permission: 'chat.view', group: 'workspace' },
+  // Display only: the API scopes the customer list to what the user may see (S3-18a).
+  { key: 'customers', href: '/khach-hang', permission: 'customer.view', group: 'workspace' },
   { key: 'staff', href: '/nhan-vien', group: 'manage', tabs: STAFF_TABS },
   // Display only: the API decides who may read the trail (audit.view at scope all, the owner).
   { key: 'auditLog', href: '/cai-dat/nhat-ky', permission: 'audit.view', group: 'manage' },

@@ -1602,3 +1602,52 @@ describe('send notification shape (S0-10g6d fix round 2)', () => {
     expect(calls).toHaveBeenCalledOnce();
   });
 });
+
+// S3-15a (US-PUSH-03, brainstorm §3.1, invariants 4 and 5): the gateway, never the core, decides
+// live vs history from the listener that delivered the raw item; dedupe, acks and order unchanged.
+describe('delivery flag', () => {
+  const deliveries = (t: ReturnType<typeof setup>) =>
+    t.redis.entries
+      .filter((e) => e.fields.kind === 'event')
+      .map((e) => {
+        const p = JSON.parse(e.fields.payload ?? '{}') as Record<string, unknown>;
+        return `${String(p.externalEventId)}:${String(p.delivery)}`;
+      });
+
+  it('a live message event is live; the same item in an old_messages batch is history', async () => {
+    const t = setup();
+    await t.ingress.message(raw('7001'));
+    await t.ingress.history([raw('7002')], 0);
+    expect(deliveries(t)).toEqual(['7001:live', '7002:history']);
+    // The batch copy of an already-ingested live item stays suppressed (unchanged dedupe).
+    await t.ingress.history([raw('7001')], 0);
+    expect(t.redis.log).toEqual(['raw:message', 'event:7001', 'raw:old_messages', 'event:7002']);
+  });
+
+  it('replay keeps the stored listener: message → live, old_messages → history', async () => {
+    const t = setup();
+    const ref = (n: number) => ({
+      id: `${TS_MS}-${90 + n}`,
+      appendId: `0199a000-0000-7000-8000-0000000000e${n}`,
+    });
+    await t.ingress.replay(ref(1), { listener: 'message', payload: raw('7101') });
+    await t.ingress.replay(ref(2), {
+      listener: 'old_messages',
+      threadType: 0,
+      payload: raw('7102'),
+    });
+    expect(deliveries(t)).toEqual(['7101:live', '7102:history']);
+    expect(t.outcomes()).toEqual(['event', 'event']);
+  });
+
+  it('a self echo held by the correlator is still written, with its delivery', async () => {
+    const t = setup();
+    t.correlator.begin(pending());
+    void t.ingress.message(raw('7201', { self: true }));
+    await t.ingress.drain();
+    expect(t.redis.log).toEqual(['raw:message', 'event:7201']);
+    expect(deliveries(t)).toEqual(['7201:live']);
+    const event = JSON.parse(t.redis.entries[1]!.fields.payload!) as Record<string, unknown>;
+    expect(event).toMatchObject({ direction: 'outbound', delivery: 'live' });
+  });
+});

@@ -2,6 +2,8 @@
 // A customer's assignees under its conversation (chat.assign is per branch; the panel is in the
 // inbox): list with chat.view, writes with chat.assign (Q-36 default: over every 1-1 thread of the
 // customer). Any miss is the same 404. Ids, full names, kinds and dates only; no-store.
+// S3-17b (brainstorm §3.2): the list's canAssign flag and GET …/candidates (chat.assign, the write
+// scope); declared before the :userId routes.
 import {
   Controller,
   Delete,
@@ -22,13 +24,17 @@ import {
   ApiOperation,
   ApiParam,
   ApiProperty,
+  ApiQuery,
   ApiTags,
 } from '@nestjs/swagger';
 import {
   type AddAssigneeBody,
   API_ERROR_CODES,
+  ASSIGNEE_CANDIDATES_MAX,
   ASSIGNEE_KINDS,
   type Assignee,
+  type AssigneeCandidate,
+  type AssigneeCandidateList,
   type AssigneeList,
   CHAT_ASSIGN_ERROR_CODES,
   CUSTOMER_ERROR_CODES,
@@ -52,6 +58,19 @@ export class AssigneeDto implements Assignee {
 }
 export class AssigneeListDto implements AssigneeList {
   @ApiProperty({ type: [AssigneeDto] }) items!: AssigneeDto[];
+  @ApiProperty({
+    description:
+      'Display flag: chat.assign over the write scope of this conversation. The write routes check again.',
+  })
+  canAssign!: boolean;
+}
+export class AssigneeCandidateDto implements AssigneeCandidate {
+  @ApiProperty({ format: 'uuid' }) userId!: string;
+  @ApiProperty({ minLength: 1, description: 'Full name of the staff member.' }) name!: string;
+}
+export class AssigneeCandidateListDto implements AssigneeCandidateList {
+  @ApiProperty({ type: [AssigneeCandidateDto], maxItems: ASSIGNEE_CANDIDATES_MAX })
+  items!: AssigneeCandidateDto[];
 }
 export class AddAssigneeBodyDto implements AddAssigneeBody {
   @ApiProperty({ format: 'uuid' }) userId!: string;
@@ -64,6 +83,8 @@ export class TransferAssigneeBodyDto implements TransferAssigneeBody {
 export const ASSIGNEE_MODELS = {
   AssigneeDto,
   AssigneeListDto,
+  AssigneeCandidateDto,
+  AssigneeCandidateListDto,
   AddAssigneeBodyDto,
   TransferAssigneeBodyDto,
 };
@@ -76,6 +97,7 @@ const NO_ASSIGN = 'Missing chat.assign (PERMISSION_DENIED), even to assign onese
 const { ASSIGNEE_EXISTS, ASSIGNEE_NOT_ELIGIBLE } = CHAT_ASSIGN_ERROR_CODES;
 const MERGED = `The customer was merged into another profile; reload (${CUSTOMER_ERROR_CODES.CUSTOMER_MERGED}).`;
 const EXISTS = `Already an assignee of the customer with another kind (${ASSIGNEE_EXISTS}).`;
+const CANDIDATES = `Up to ${ASSIGNEE_CANDIDATES_MAX} active staff with a role at the conversation's branch or chain-wide, chat.view and not yet an assignee, by name. A suggestion: POST still checks (${ASSIGNEE_NOT_ELIGIBLE}).`;
 const NOT_ELIGIBLE = `Not active, no role at the conversation's branch, or would not see the conversation (${ASSIGNEE_NOT_ELIGIBLE}).`;
 
 @ApiTags('conversations')
@@ -128,6 +150,26 @@ export class AssigneesController {
     );
     if (!created) res.status(200);
     return assignee;
+  }
+
+  @Get('candidates')
+  @RequirePermission('chat.assign')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'listConversationAssigneeCandidates',
+    summary: 'Suggested assignees.',
+    description: CANDIDATES,
+  })
+  @ApiParam(ID_PARAM)
+  @ApiQuery({ name: 'q', required: false, schema: { type: 'string', maxLength: 100 } })
+  @ApiOkResponse({ type: AssigneeCandidateListDto })
+  @ApiProblemResponse(400, `Invalid query (${API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'Missing chat.assign (PERMISSION_DENIED).')
+  @ApiProblemResponse(404, WRITE_NOT_FOUND)
+  async candidates(@Req() req: Request, @Param('id') id: string): Promise<AssigneeCandidateList> {
+    scopeAccessOf(req, 'chat.assign');
+    return guarded(this.assignees.candidates(actorOf(req), id, req.query));
   }
 
   @Delete(':userId')

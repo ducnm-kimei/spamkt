@@ -175,7 +175,7 @@ async function list(
   phone?: Scope,
 ) {
   return withTenant(w.tenantId, (tx) =>
-    listConversations(tx, a, phone, { filters: {}, limit: 50, ...options }),
+    listConversations(tx, a, phone, { filters: {}, limit: 50, slaMinutes: 15, ...options }),
   );
 }
 const idsOf = async (...args: Parameters<typeof list>) =>
@@ -395,6 +395,25 @@ describe('unread count and unassigned counter', () => {
       [u1!]: 3,
       [u2!]: 100,
     });
+    // S3-17a; US-INB-17; brainstorm §3.1: the unread filter shares unreadCount's condition
+    // (unreadMessageWhere): it keeps exactly the rows whose count is above 0, per user.
+    for (const userId of [D.user.owner, D.user.manager, D.user.sale]) {
+      const a = access(userId, all, all);
+      const counted = (await list(D, a)).rows.filter((r) => r.unreadCount > 0).map((r) => r.id);
+      expect(await idsOf(D, a, { filters: { unread: true } })).toEqual(counted.sort());
+    }
+    // Read every message: the manager's unread filter is now empty, the owner's is unchanged.
+    await withTenant(D.tenantId, (tx) =>
+      tx.execute(sql`UPDATE conversation_reads SET last_read_at = ${iso(60_000)}::timestamptz
+        WHERE conversation_id = ${u1} AND user_id = ${D.user.manager}`),
+    );
+    expect(await idsOf(D, access(D.user.manager, all, all), { filters: { unread: true } })).toEqual(
+      [u2!],
+    );
+    expect(await unread(D.user.manager, u1!)).toBe(0);
+    expect(await idsOf(D, access(D.user.owner, all, all), { filters: { unread: true } })).toEqual(
+      [u1!, u2!].sort(),
+    );
   });
 
   it('countUnassigned follows the scope and stops at 100', async () => {
@@ -540,5 +559,28 @@ describe('detail canSend and removed', () => {
     const fOwner = access(F.user.owner, all(), all());
     expect(await flagsOf(F, fOwner, all(), onRemoved!)).toEqual({ canSend: true, removed: true });
     expect(await flagsOf(F, fOwner, all(), onActive!)).toEqual({ canSend: true, removed: false });
+  });
+});
+
+// S3-16d; US-INB-14/15; brainstorm §3.7; invariants 1, 2: DB clock, inclusive boundary.
+it('SLA includes equality and excludes one microsecond before the deadline', async () => {
+  const w = await seedWorld('Inbox SLA boundary');
+  const made = await addConversations(w, [
+    { branch: 'q1', at: iso(1000) },
+    { branch: 'q1', at: iso(2000) },
+  ]);
+  await withTenant(w.tenantId, async (tx) => {
+    await tx.execute(sql`UPDATE conversations SET awaiting_reply_since = now() - interval '15 minutes'
+      + CASE WHEN id = ${made[1]!.id} THEN interval '1 microsecond' ELSE interval '0' END`);
+    const a = access(w.user.owner, scope({ all: true }));
+    const options = { filters: { sla: 'overdue' as const }, limit: 50, slaMinutes: 15 };
+    const overdue = await listConversations(tx, a, undefined, options);
+    expect(overdue.rows.map((r) => r.id)).toEqual([made[0]!.id]);
+    expect(overdue.rows[0]!.slaOverdue).toBe(true);
+    const all = await listConversations(tx, a, undefined, { ...options, filters: {} });
+    expect(all.rows.find((r) => r.id === made[1]!.id)?.slaOverdue).toBe(false);
+    expect(
+      (await listConversations(tx, a, undefined, { ...options, slaMinutes: null })).rows,
+    ).toEqual([]);
   });
 });

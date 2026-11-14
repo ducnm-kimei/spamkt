@@ -82,6 +82,7 @@ describe('inbox list over 10,000 conversations (serial container benchmark)', ()
     ];
     const queueOnlyUser = uuidv7();
     const timings: Record<string, number> = {};
+    const filterPlans: Record<string, string[]> = {};
     const run = withTenant(tenantId, async (tx) => {
       await tx.execute(sql`SET LOCAL synchronous_commit = off`);
       await tx.insert(users).values(
@@ -117,7 +118,7 @@ describe('inbox list over 10,000 conversations (serial container benchmark)', ()
 
       const all = scope({ all: true });
       const ownerAccess: ConversationAccess = { userId: owner, view: all, queue: all };
-      const page = { filters: {}, limit: 30 };
+      const page = { filters: {}, limit: 30, slaMinutes: 15 };
       const plans = {
         'no filter': await explain(tx, ownerAccess, page),
         'branch filter': await explain(tx, { ...ownerAccess, branchFilter: [q1] }, page),
@@ -185,6 +186,56 @@ describe('inbox list over 10,000 conversations (serial container benchmark)', ()
         console.info('inbox list 95% assigned p95 ms', name, timings[name]);
         expect(timings[name], name).toBeLessThan(300);
       }
+      // S3-17a; US-INB-17; brainstorm §3.1/§5: the unread EXISTS and the tag EXISTS plus the
+      // customer.view scope inside the same list query. One inbound message on every 10th
+      // conversation, a tag on every 7th customer. Plans are printed with the timings; p95 judged below (< 300 ms).
+      await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+          channel_account_id, direction, origin, msg_type, content_kind, zalo_msg_id, received_at)
+        SELECT gen_random_uuid(), c.tenant_id, now(), c.id, c.channel_account_id, 'inbound',
+          'customer', 'webchat', 'text', 'z-' || c.id::text, now()
+        FROM conversations c
+        WHERE c.tenant_id = ${tenantId} AND substring(c.thread_id from 6)::int % 10 = 0`);
+      const tagId = uuidv7();
+      await tx.execute(sql`INSERT INTO customer_tag_defs (id, tenant_id, name, color)
+        VALUES (${tagId}, ${tenantId}, 'Perf', 'rose')`);
+      await tx.execute(sql`INSERT INTO customer_tags (tenant_id, customer_id, tag_id, created_by)
+        SELECT ${tenantId}, md5(${tenantId}::text || ':' || n)::uuid, ${tagId}, ${owner}
+        FROM generate_series(1, ${COUNT}::int) AS n WHERE n % 7 = 0`);
+      const tagAll = { id: tagId, customerScope: { userId: owner, scope: all } };
+      const tagAssigned = {
+        id: tagId,
+        customerScope: { userId: sale, scope: scope({ assigned: true }) },
+      };
+      const saleAccess: ConversationAccess = {
+        userId: sale,
+        view: scope({ assigned: true }),
+        queue: scope({ branches: [q1] }),
+      };
+      const filterCases: [string, ConversationAccess, InboxListOptions][] = [
+        ['owner unread=true', ownerAccess, { ...page, filters: { unread: true } }],
+        ['owner tagId', ownerAccess, { ...page, filters: { tag: tagAll } }],
+        [
+          'sale tagId, customer.view assigned',
+          saleAccess,
+          { ...page, filters: { tag: tagAssigned } },
+        ],
+        [
+          'owner unread=true + tagId',
+          ownerAccess,
+          { ...page, filters: { unread: true, tag: tagAll } },
+        ],
+      ];
+      for (const [name, a, options] of filterCases) {
+        filterPlans[name] = (await explain(tx, a, options)).shape;
+        for (let i = 0; i < 3; i++) await listConversations(tx, a, undefined, options);
+        const times: number[] = [];
+        for (let i = 0; i < 30; i++) {
+          const start = performance.now();
+          await listConversations(tx, a, undefined, options);
+          times.push(performance.now() - start);
+        }
+        timings[name] = percentile(times, 0.95);
+      }
       throw new Rollback();
     });
     // Any other error (a failed expectation included) is the real failure: rethrow it.
@@ -195,7 +246,7 @@ describe('inbox list over 10,000 conversations (serial container benchmark)', ()
     if (!(outcome instanceof Rollback)) {
       throw outcome instanceof Error ? outcome : new Error('TRANSACTION_NOT_ROLLED_BACK');
     }
-    console.info('inbox list p95 ms', JSON.stringify(timings));
+    console.info('inbox list p95 ms', JSON.stringify(timings), JSON.stringify(filterPlans));
     for (const [name, p95] of Object.entries(timings)) expect(p95, name).toBeLessThan(300);
   }, 300_000);
 });

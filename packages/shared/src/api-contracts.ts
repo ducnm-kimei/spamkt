@@ -1,7 +1,9 @@
 // HTTP contracts shared by apps/api (response shape, later Swagger DTOs) and apps/web (parsing).
 import { z } from 'zod';
+import { consentTextVersionSchema } from './customer-clinical.ts';
 import { errorCodeSchema } from './errors.ts';
 import { loginOtpModeSchema } from './otp.ts';
+import { slaMinutesSchema } from './sla.ts';
 
 export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
 
@@ -87,6 +89,9 @@ export const tenantProfileResponseSchema = z.strictObject({
     loginOtp: loginOtpModeSchema,
     brandColor: brandColorSchema.nullable(),
     pushPrivacy: z.boolean(),
+    slaMinutes: slaMinutesSchema.nullable(),
+    /** S3-12b: label of the consent text the spa uses; null until the owner sets it. */
+    consentTextVersion: consentTextVersionSchema.nullable(),
   }),
   /** Short-lived signed URL of the private logo (5 minutes), null when none; never the object key. */
   logoUrl: z.url().nullable(),
@@ -115,6 +120,9 @@ export const tenantSettingsUpdateRequestSchema = z
     brandColor: brandColorSchema.optional(),
     loginOtp: loginOtpModeSchema.optional(),
     pushPrivacy: z.boolean().optional(),
+    slaMinutes: slaMinutesSchema.nullable().optional(),
+    // S3-12b: set or changed, never cleared (null is rejected).
+    consentTextVersion: consentTextVersionSchema.optional(),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined));
 export type TenantSettingsUpdateRequest = z.infer<typeof tenantSettingsUpdateRequestSchema>;

@@ -611,6 +611,7 @@ describe('route access metadata', () => {
           'POST /conversations/:id/messages': 'permission:chat.send', // S2-14a
           'POST /messages/:id/retry': 'permission:chat.send',
           'GET /conversations/:id/assignees': 'permission:chat.view', // S3-06b
+          'GET /conversations/:id/assignees/candidates': 'permission:chat.assign', // S3-17b
           'GET /conversations/:id/mentionable': 'permission:chat.send', // S3-07b
           'POST /conversations/:id/assignees': 'permission:chat.assign',
           'DELETE /conversations/:id/assignees/:userId': 'permission:chat.assign',
@@ -624,7 +625,18 @@ describe('route access metadata', () => {
           'GET /customers/:id': 'permission:customer.view', // S3-10b
           'GET /customers/duplicates': 'permission:customer.view', // S3-11f
           'GET /customers/:id/timeline': 'permission:customer.view', // S3-13a
+          'GET /reports/response-times': 'permission:report.view', // S3-16e
           'POST /customers/:id/phone/reveal': 'permission:customer.phone.full',
+          'GET /customers/:id/consents': 'permission:customer.view', // S3-12d
+          'POST /customers/:id/consents': 'permission:customer.clinical.note',
+          'GET /customers/:id/clinical': 'permission:customer.clinical.view', // S3-12e
+          'GET /customers/:id/clinical/notes': 'permission:customer.clinical.view',
+          'PATCH /customers/:id/clinical/profile': 'permission:customer.clinical.note', // S3-12f
+          'POST /customers/:id/clinical/notes': 'permission:customer.clinical.note',
+          'POST /customers/:id/clinical/photos/uploads': 'permission:customer.clinical.note', // S3-12h
+          'POST /customers/:id/clinical/photos': 'permission:customer.clinical.note',
+          'POST /customers/:id/clinical/photos/:photoId/url': 'permission:customer.clinical.view',
+          'DELETE /customers/:id/clinical/photos/:photoId': 'permission:customer.clinical.note',
           'POST /customers': 'permission:customer.edit', // S3-10d
           'POST /customers/:id/phones': 'permission:customer.edit',
           'PUT /customers/:id/phones/:identityId': 'permission:customer.edit',
@@ -655,6 +667,8 @@ describe('route access metadata', () => {
           'DELETE /tenant/logo': 'permission:tenant.settings',
           'GET /tenant': 'authenticated', // S1-12a
           'GET /tenant/subscription': 'permission:subscription.manage',
+          // S3-15e2; US-PUSH-05, -07; brainstorm §3.9; invariants 1, 7, 10.
+          'POST /push/opened': 'authenticated',
           'GET /push/settings': 'authenticated',
           'PUT /push/settings': 'authenticated',
           'GET /push/subscriptions': 'authenticated',

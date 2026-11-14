@@ -8,6 +8,10 @@ import { API_ERROR_CODES } from './errors.ts';
 import { INBOX_CONTENT_KINDS, INBOX_CONVERSATION_STATUSES, INBOX_SEND_STATUSES } from './inbox.ts';
 import { MESSAGE_ORIGINS, SESSION_STATES } from './messaging.ts';
 import {
+  PUSH_PRESENCE_MIN_INTERVAL_MS,
+  PUSH_PRESENCE_TTL_MS,
+  pushPresenceSchema,
+  REALTIME_CLIENT_EVENTS,
   REALTIME_EVENTS,
   REALTIME_HANDSHAKE_CODES,
   REALTIME_PUBLIC_PATH,
@@ -17,6 +21,7 @@ import {
   realtimeChannelStatusChangedSchema,
   realtimeConversationAccessRevokedSchema,
   realtimeConversationAssigneesChangedSchema,
+  realtimeConversationSlaOverdueSchema,
   realtimeConversationUpdatedSchema,
   realtimeMessageReceivedSchema,
   realtimeMessageStatusChangedSchema,
@@ -72,6 +77,12 @@ const cases: [string, z.ZodType, Record<string, unknown>][] = [
   ['note.created', realtimeNoteCreatedSchema, { conversationId: id, noteId: id }],
   ['note.deleted', realtimeNoteDeletedSchema, { conversationId: id, noteId: id }],
   ['notifications.changed', realtimeNotificationsChangedSchema, {}],
+  // S3-16c: the conversation and the start of its wait, never who is alerted or the customer.
+  [
+    'conversation.sla_overdue',
+    realtimeConversationSlaOverdueSchema,
+    { conversationId: id, awaitingReplySince: at },
+  ],
 ];
 
 describe('realtime contract', () => {
@@ -90,6 +101,7 @@ describe('realtime contract', () => {
       noteCreated: 'note.created',
       noteDeleted: 'note.deleted',
       notificationsChanged: 'notifications.changed',
+      conversationSlaOverdue: 'conversation.sla_overdue',
       resync: 'realtime.resync',
     });
     expect(REALTIME_HANDSHAKE_CODES).toEqual([
@@ -133,6 +145,19 @@ describe('realtime contract', () => {
       if (key.endsWith('At') && typeof value === 'string') {
         expect(schema.safeParse({ ...ok, [key]: '05/11/2026' }).success, key).toBe(false);
       }
+    }
+  });
+
+  it('conversation.sla_overdue refuses a non-ISO wait start and the alert keys', () => {
+    const ok = { conversationId: id, awaitingReplySince: at };
+    for (const value of ['05/11/2026', '', null]) {
+      const bad = { ...ok, awaitingReplySince: value };
+      expect(realtimeConversationSlaOverdueSchema.safeParse(bad).success).toBe(false);
+    }
+    for (const key of ['userIds', 'branchId', 'slaMinutes', 'customerId']) {
+      expect(realtimeConversationSlaOverdueSchema.safeParse({ ...ok, [key]: id }).success).toBe(
+        false,
+      );
     }
   });
 
@@ -211,5 +236,34 @@ describe('realtime contract', () => {
       expect(realtimeResyncSchema.safeParse({ [key]: 'x' }).success, key).toBe(false);
     }
     expect(realtimeResyncSchema.safeParse(null).success).toBe(false);
+  });
+});
+
+// S3-15b (US-PUSH-03; brainstorm §3.2): the one client → server event; strict, id or null only.
+describe('push.presence client event', () => {
+  it('is the only client event, with its TTL and write interval', () => {
+    expect(REALTIME_CLIENT_EVENTS).toEqual({ pushPresence: 'push.presence' });
+    expect(PUSH_PRESENCE_TTL_MS).toBe(60_000);
+    expect(PUSH_PRESENCE_MIN_INTERVAL_MS).toBe(1_000);
+  });
+
+  it('accepts a conversation UUID or null', () => {
+    expect(pushPresenceSchema.parse({ conversationId: id })).toEqual({ conversationId: id });
+    expect(pushPresenceSchema.parse({ conversationId: null })).toEqual({ conversationId: null });
+  });
+
+  it('refuses an extra key, a non-UUID, a missing key and a non-object', () => {
+    for (const value of [
+      { conversationId: id, text: 'x' },
+      { conversationId: id, userId: id },
+      { conversationId: 'x' },
+      { conversationId: 'a'.repeat(2048) },
+      { conversationId: 1 },
+      {},
+      null,
+      'push.presence',
+    ]) {
+      expect(pushPresenceSchema.safeParse(value).success, JSON.stringify(value)).toBe(false);
+    }
   });
 });

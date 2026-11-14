@@ -1,0 +1,190 @@
+// S3-15c (US-PUSH-03…07; brainstorm §3.3; invariant 7): business push payloads, pure. Privacy on:
+// no name, no content, byte-exact generic copy. Privacy off: the customer name, phones always
+// masked (format characters stripped first), bounded, fixed copy per kind; never message or note
+// text (there is no parameter for it). Only v, kind, id, ref (mention), title, body.
+import { PUSH_SETTING_KINDS } from '@spamkt/shared';
+import { describe, expect, it } from 'vitest';
+import {
+  buildNotificationPayload,
+  buildPushPayload,
+  NOTIFICATION_PUSH_KINDS,
+  type NotificationPushKind,
+  PUSH_KINDS,
+  PUSH_TITLE_MAX,
+} from '../../src/modules/push/push-payload.js';
+
+const C = '01900000-0000-7000-8000-00000000000c';
+const N = '01900000-0000-7000-8000-00000000000e';
+const PRIVATE_BODY: Record<NotificationPushKind, string> = {
+  message: 'Bạn có tin nhắn mới',
+  queue: 'Bạn có tin nhắn mới',
+  mention: 'Bạn có thông báo mới',
+  assigned: 'Bạn có thông báo mới',
+  sla: 'Bạn có thông báo mới',
+};
+const KIND_BODY: Record<NotificationPushKind, string> = {
+  message: 'Tin nhắn mới',
+  queue: 'Tin nhắn mới',
+  mention: 'Bạn được nhắc trong một ghi chú',
+  assigned: 'Bạn được giao phụ trách khách này',
+  sla: 'Hội thoại quá hạn trả lời',
+};
+const refOf = (kind: NotificationPushKind) => (kind === 'mention' ? { ref: N } : {});
+const graphemes = (s: string) =>
+  [...new Intl.Segmenter('vi', { granularity: 'grapheme' }).segment(s)].length;
+const sixDigitRuns = (digits: string) =>
+  Array.from({ length: digits.length - 5 }, (_, i) => digits.slice(i, i + 6));
+
+describe('push kinds', () => {
+  it('lists the diagnostic kind and the shared notification kinds', () => {
+    expect(PUSH_KINDS).toEqual(['diagnostic', 'message', 'queue', 'mention', 'assigned', 'sla']);
+    expect(NOTIFICATION_PUSH_KINDS).toEqual(PUSH_SETTING_KINDS);
+  });
+});
+
+describe('buildNotificationPayload, privacy on', () => {
+  it.each(NOTIFICATION_PUSH_KINDS)('%s is byte-exact generic copy without the name', (kind) => {
+    const json = buildNotificationPayload({
+      kind,
+      conversationId: C,
+      ...refOf(kind),
+      privacy: true,
+      customerName: 'Nguyễn Thị Lan 0901234567',
+    });
+    const ref = kind === 'mention' ? `"ref":"${N}",` : '';
+    expect(json).toBe(
+      `{"v":1,"kind":"${kind}","id":"${C}",${ref}"title":"spamkt","body":"${PRIVATE_BODY[kind]}"}`,
+    );
+    for (const word of ['Nguyễn', 'Lan', '0901234567', '234567']) expect(json).not.toContain(word);
+  });
+});
+
+describe('buildNotificationPayload, privacy off', () => {
+  const titleOf = (
+    customerName: string | null | undefined,
+    kind: NotificationPushKind = 'message',
+  ) =>
+    JSON.parse(
+      buildNotificationPayload({
+        kind,
+        conversationId: C,
+        ...refOf(kind),
+        privacy: false,
+        customerName,
+      }),
+    ) as Record<string, unknown>;
+
+  it('shows a plain name as the title', () => {
+    expect(titleOf('Chị Lan').title).toBe('Chị Lan');
+  });
+  it.each(['0901234567', '0901 234 567', '+84 901 234 567', '09​01234567'])(
+    'masks a phone name %j',
+    (name) => {
+      const title = String(titleOf(name).title);
+      for (const run of sixDigitRuns(name.replace(/[^0-9]/g, ''))) expect(title).not.toContain(run);
+      for (const run of sixDigitRuns('0901234567')) expect(title).not.toContain(run);
+    },
+  );
+  // Review of S3-15c: invisible joiners, other separators and full-width digits let a phone through.
+  // After NFKC, the title must not hold 9+ digits nor any 6-digit run of the number.
+  const digitsOf = (s: string) => s.normalize('NFKC').replace(/\P{Nd}/gu, '');
+  it.each([
+    'Lan 0901‍234567',
+    'Lan 0901‌234567',
+    'Lan 09​01﻿23⁦45‮67',
+    'Lan 0901_234_567',
+    'Lan 0901 - 234 - 567',
+    'Lan 0901\t.\t234\n567',
+    'Lan ０９０１２３４５６７',
+    'Lan ０９０１‍２３４　５６７',
+    'Lan +84 901 234 567',
+    'Lan 0901a234b567',
+    'Lan ٠٩٠١٢٣٤٥٦٧',
+  ])('masks a disguised phone in %j', (name) => {
+    const title = String(titleOf(name).title);
+    expect(title.startsWith('Lan')).toBe(true);
+    expect(digitsOf(title).length).toBeLessThan(9);
+    for (const run of sixDigitRuns('0901234567')) expect(digitsOf(title)).not.toContain(run);
+    expect(digitsOf(title)).not.toContain('234');
+  });
+  it('keeps a short number in a name (not a phone)', () => {
+    expect(titleOf('Lan phòng 12').title).toBe('Lan phòng 12');
+  });
+  it('bounds a long name', () => {
+    expect(graphemes(String(titleOf('Lan '.repeat(50)).title))).toBeLessThanOrEqual(PUSH_TITLE_MAX);
+  });
+  it.each([null, undefined, '', '   ', '\u0000\u0001​'])('falls back on %j', (name) => {
+    expect(titleOf(name).title).toBe('spamkt');
+  });
+  it.each(NOTIFICATION_PUSH_KINDS)('%s has its fixed body', (kind) => {
+    expect(titleOf('Chị Lan', kind)).toEqual({
+      v: 1,
+      kind,
+      id: C,
+      ...refOf(kind),
+      title: 'Chị Lan',
+      body: KIND_BODY[kind],
+    });
+  });
+});
+
+describe('buildNotificationPayload input checks', () => {
+  it.each(NOTIFICATION_PUSH_KINDS)('%s has only the allowed fields', (kind) => {
+    for (const privacy of [true, false]) {
+      const keys = Object.keys(
+        JSON.parse(
+          buildNotificationPayload({
+            kind,
+            conversationId: C.toUpperCase(),
+            ...refOf(kind),
+            privacy,
+            customerName: 'Lan',
+          }),
+        ) as object,
+      );
+      expect(keys).toEqual([
+        'v',
+        'kind',
+        'id',
+        ...(kind === 'mention' ? ['ref'] : []),
+        'title',
+        'body',
+      ]);
+    }
+  });
+  it('lowercases ids', () => {
+    const p = JSON.parse(
+      buildNotificationPayload({
+        kind: 'mention',
+        conversationId: C.toUpperCase(),
+        ref: N.toUpperCase(),
+        privacy: true,
+      }),
+    ) as Record<string, unknown>;
+    expect([p.id, p.ref]).toEqual([C, N]);
+  });
+  it.each([
+    { kind: 'mention', conversationId: C },
+    { kind: 'message', conversationId: C, ref: N },
+    { kind: 'mention', conversationId: C, ref: 'not-a-uuid' },
+    { kind: 'message', conversationId: 'https://evil.example' },
+    { kind: 'diagnostic', conversationId: C },
+  ])('refuses %j with a TypeError', (input) => {
+    expect(() =>
+      buildNotificationPayload({
+        ...(input as { kind: 'message'; conversationId: string }),
+        privacy: true,
+      }),
+    ).toThrow(TypeError);
+  });
+  it('buildPushPayload refuses business kinds', () => {
+    expect(() =>
+      buildPushPayload({
+        ...({ kind: 'message' } as unknown as { kind: 'diagnostic' }),
+        id: C,
+        privacy: false,
+        preview: { sender: 'Lan', text: 'nội dung' },
+      }),
+    ).toThrow(TypeError);
+  });
+});

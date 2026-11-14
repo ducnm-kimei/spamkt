@@ -86,9 +86,27 @@
     }
   },
   "shell": {
+    "notifications": {
+      "label": "Thông báo",
+      "labelUnread": "Thông báo, {count} chưa đọc",
+      "title": "Thông báo",
+      "readAll": "Đọc tất cả",
+      "empty": "Chưa có thông báo nào.",
+      "loadError": "Không tải được thông báo.",
+      "retry": "Thử lại",
+      "loadMore": "Tải thêm",
+      "gone": "Bạn không còn xem được hội thoại này.",
+      "kind": {
+        "mention": "Bạn được nhắc trong ghi chú",
+        "assigned": "Bạn được giao khách",
+        "queue": "Khách mới đang chờ",
+        "sla": "Quá hạn trả lời"
+      }
+    },
     "mobileNav": {
       "label": "Điều hướng nhanh",
       "chat": "Chat",
+      "customers": "Khách",
       "more": "Thêm"
     },
     "more": {
@@ -107,6 +125,7 @@
     "mainNav": "Menu chính",
     "nav": {
       "inbox": "Hộp chat Zalo",
+      "customers": "Khách hàng",
       "account": "Tài khoản của tôi",
       "staff": "Nhân viên & quyền",
       "settings": "Cài đặt",
@@ -280,6 +299,55 @@
       "offline": "Không có kết nối. Hãy kiểm tra mạng rồi thử lại.",
       "rateLimited": "Thử lại sau {minutes} phút.",
       "rateLimitedUnknown": "Thử lại sau ít phút."
+    }
+  },
+  "push": {
+    "onboarding": {
+      "title": {
+        "android": "Bật thông báo",
+        "ios_install": "Cài app lên Màn hình chính",
+        "ios_installed": "Bật thông báo trên iPhone",
+        "desktop": "Bật thông báo trên máy tính",
+        "denied": "Thông báo đang bị chặn",
+        "unsupported": "Chưa nhận được thông báo",
+        "insecure": "Chưa nhận được thông báo"
+      },
+      "body": {
+        "android": "Nhận tin khách ngay cả khi không mở app. Trình duyệt sẽ hỏi quyền sau khi bạn bấm nút dưới.",
+        "ios_install": "iPhone chỉ nhận thông báo khi app ở Màn hình chính (iOS 16.4 trở lên).",
+        "ios_installed": "App đã ở Màn hình chính. Bấm để iPhone hỏi quyền thông báo.",
+        "desktop": "Máy ở quầy báo tin khách khi trình duyệt đang chạy, kể cả khi không mở tab app.",
+        "denied": "Bạn đã chặn thông báo cho trang này. Cách mở lại:",
+        "unsupported": "Trình duyệt này không hỗ trợ thông báo đẩy (iOS dưới 16.4, trình duyệt trong app Zalo hoặc Facebook). Hãy mở bằng Chrome, Edge, Samsung Internet hoặc cập nhật iOS. Tin vẫn hiện trong hộp chat khi mở app.",
+        "insecure": "Trình duyệt chỉ nhận thông báo đẩy qua kết nối an toàn. Tin vẫn hiện trong hộp chat khi mở app."
+      },
+      "insecureReason": "Trang chưa chạy HTTPS.",
+      "steps": {
+        "share": "Bấm Chia sẻ ở thanh Safari",
+        "add": "Chọn “Thêm vào MH chính”",
+        "open": "Mở app từ biểu tượng mới"
+      },
+      "batteryWarning": "iPhone có thể báo trễ khi tiết kiệm pin.",
+      "batteryWarningShort": "Có thể trễ khi tiết kiệm pin.",
+      "deniedHow": {
+        "androidLabel": "Android:",
+        "android": "⋮ → Cài đặt trang → Thông báo → Cho phép.",
+        "iphoneLabel": "iPhone:",
+        "iphone": "Cài đặt → Thông báo → (tên app) → Cho phép.",
+        "desktopLabel": "Máy tính:",
+        "desktop": "ổ khóa cạnh địa chỉ → Thông báo → Cho phép."
+      },
+      "enable": "Bật thông báo",
+      "enabling": "Đang bật…",
+      "later": "Để sau",
+      "understood": "Đã hiểu",
+      "close": "Đóng",
+      "recheck": "Kiểm tra lại",
+      "retry": "Thử lại",
+      "failed": "Chưa bật được thông báo.",
+      "notConfigured": "Thông báo chưa sẵn sàng trên hệ thống này.",
+      "enabled": "Đã bật thông báo",
+      "footer": "Đổi lại ở Cài đặt → Thông báo."
     }
   },
   "common": {
@@ -463,7 +531,205 @@
       "info": "Thông tin spa",
       "branches": "Cơ sở",
       "channel": "Kết nối Zalo",
+      "quickReplies": "Tin mẫu",
+      "customerData": "Dữ liệu khách",
+      "notifications": "Thông báo",
       "appearance": "Giao diện"
+    },
+    "notifications": {
+      "title": "Thông báo đẩy",
+      "thisDevice": "Thiết bị này",
+      "status": {
+        "on": "Đã bật",
+        "off": "Chưa bật",
+        "blocked": "Bị chặn",
+        "unsupported": "Không hỗ trợ",
+        "needsInstall": "Cần cài app"
+      },
+      "enable": "Bật thông báo",
+      "showGuide": "Xem hướng dẫn",
+      "devices": "Thiết bị của tôi",
+      "thisMachine": "(máy này)",
+      "lastSuccess": "Lần cuối nhận {time}",
+      "never": "Chưa nhận lần nào",
+      "remove": "Gỡ",
+      "removeLabel": "Gỡ {device}",
+      "removeConfirm": "Gỡ thiết bị này? Máy đó sẽ không nhận thông báo đẩy nữa cho tới khi bật lại.",
+      "empty": "Chưa có thiết bị nào nhận thông báo.",
+      "test": "Gửi thông báo thử",
+      "testSent": "Đã gửi, kiểm tra thông báo trên máy.",
+      "testCooldown": "Gửi lại sau {seconds} giây",
+      "testFailed": "Không gửi được tới thiết bị này. Hãy gỡ và bật lại.",
+      "notConfigured": "Thông báo chưa sẵn sàng trên hệ thống này.",
+      "saveFailed": "Không lưu được. Thử lại",
+      "preferences": "Tùy chọn thông báo",
+      "pushEnabled": "Nhận thông báo tin nhắn mới",
+      "pushEnabledHint": "Tắt thì vẫn có thông báo trong app (chuông).",
+      "kinds": {
+        "message": "Tin khách mới",
+        "queue": "Khách lạ trong hàng chờ",
+        "mention": "Được nhắc trong ghi chú",
+        "assigned": "Được giao khách",
+        "sla": "Quá hạn trả lời"
+      },
+      "kindsTitle": "Loại thông báo",
+      "quiet": "Giờ im lặng",
+      "quietFrom": "Từ",
+      "quietTo": "Đến",
+      "quietOvernight": "(qua đêm)",
+      "quietInvalid": "Giờ bắt đầu và kết thúc phải khác nhau",
+      "quietSave": "Lưu giờ im lặng",
+      "quietShift": "Theo ca làm · Có ở S5",
+      "privacy": "Chế độ riêng tư màn hình khóa",
+      "privacyHint": "Chỉ hiển thị “Bạn có tin nhắn mới”, không hiện nội dung hoặc tên khách.",
+      "privacyOwnerOnly": "Áp cho toàn spa · Chủ sở hữu quản lý",
+      "preview": "Xem trước thông báo",
+      "previewNow": "· bây giờ",
+      "previewSampleName": "Tên khách",
+      "previewNoContent": "Không bao giờ hiện nội dung tin nhắn.",
+      "platform": {
+        "android": "Android",
+        "ios": "iPhone",
+        "desktop": "Máy tính",
+        "other": "Thiết bị khác"
+      }
+    },
+    "quickReplies": {
+      "title": "Tin nhắn trả lời nhanh",
+      "wholeSpa": "Toàn spa",
+      "unknownBranch": "Cơ sở khác",
+      "add": "Thêm tin mẫu",
+      "scope": "Phạm vi",
+      "titleLabel": "Tiêu đề",
+      "bodyLabel": "Nội dung",
+      "variables": "Biến: '{'ten_khach'}', '{'gio_hen'}'",
+      "count": "{count} / {max}",
+      "save": "Lưu tin mẫu",
+      "saving": "Đang lưu…",
+      "saved": "Đã lưu tin mẫu.",
+      "deleted": "Đã xóa tin mẫu.",
+      "cancel": "Hủy",
+      "edit": "Sửa",
+      "editLabel": "Sửa {title}",
+      "delete": "Xóa",
+      "deleteLabel": "Xóa {title}",
+      "deleteTitle": "Xóa tin mẫu",
+      "deleteConfirm": "Xóa tin mẫu này? Không thể hoàn tác.",
+      "empty": "Chưa có tin mẫu.",
+      "noScope": "Bạn không có quyền sửa tin nhắn mẫu toàn spa",
+      "loading": "Đang tải tin mẫu",
+      "loadError": "Không tải được tin mẫu.",
+      "retry": "Thử lại",
+      "reload": "Tải lại",
+      "errors": {
+        "conflict": "Tin mẫu vừa được người khác sửa.",
+        "titleTaken": "Đã có tin mẫu cùng tiêu đề ở phạm vi này.",
+        "limit": "Đã đạt số tin mẫu tối đa.",
+        "gone": "Tin mẫu không còn tồn tại.",
+        "forbidden": "Bạn không có quyền thực hiện thao tác này.",
+        "invalid": "Tiêu đề hoặc nội dung không hợp lệ.",
+        "generic": "Đã có lỗi xảy ra. Thử lại sau ít phút."
+      }
+    },
+    "customerFields": {
+      "title": "Trường tùy chỉnh khách hàng",
+      "count": "{count}/{max} trường",
+      "empty": "Chưa có trường tùy chỉnh.",
+      "archived": "Đã lưu trữ",
+      "loading": "Đang tải trường tùy chỉnh",
+      "loadError": "Không tải được trường tùy chỉnh.",
+      "retry": "Thử lại",
+      "reload": "Tải lại",
+      "add": "Thêm trường",
+      "adding": "Đang thêm…",
+      "added": "Đã thêm trường.",
+      "saved": "Đã lưu trường.",
+      "saving": "Đang lưu…",
+      "save": "Lưu",
+      "cancel": "Hủy",
+      "labelField": "Tên trường mới",
+      "editLabelField": "Tên trường",
+      "keyField": "Mã trường",
+      "keyHint": "Chữ thường không dấu, số và dấu gạch dưới; không đổi được sau khi tạo.",
+      "typeField": "Kiểu",
+      "optionsField": "Các lựa chọn (mỗi dòng một lựa chọn)",
+      "orderField": "Thứ tự",
+      "edit": "Sửa",
+      "editLabel": "Sửa {label}",
+      "archive": "Lưu trữ",
+      "archiveLabel": "Lưu trữ {label}",
+      "restore": "Khôi phục",
+      "restoreLabel": "Khôi phục {label}",
+      "types": {
+        "text": "Văn bản",
+        "number": "Số",
+        "date": "Ngày",
+        "select": "Chọn một",
+        "boolean": "Có/Không"
+      },
+      "errors": {
+        "FIELD_KEY_TAKEN": "Mã trường đã dùng.",
+        "FIELD_LIMIT_REACHED": "Đã đủ {max} trường.",
+        "VERSION_CONFLICT": "Trường vừa được người khác sửa.",
+        "invalid": "Thông tin trường chưa hợp lệ.",
+        "generic": "Đã có lỗi xảy ra. Thử lại sau ít phút."
+      }
+    },
+    "customerTags": {
+      "title": "Nhãn khách hàng",
+      "count": "{count}/{max} nhãn",
+      "empty": "Chưa có nhãn khách hàng.",
+      "archived": "Đã lưu trữ",
+      "loading": "Đang tải nhãn",
+      "loadError": "Không tải được nhãn.",
+      "retry": "Thử lại",
+      "add": "Thêm nhãn",
+      "adding": "Đang thêm…",
+      "added": "Đã thêm nhãn.",
+      "saved": "Đã lưu nhãn.",
+      "saving": "Đang lưu…",
+      "save": "Lưu",
+      "cancel": "Hủy",
+      "nameField": "Tên nhãn mới",
+      "editNameField": "Tên nhãn",
+      "colorField": "Màu nhãn",
+      "edit": "Sửa",
+      "editLabel": "Sửa {name}",
+      "archive": "Lưu trữ",
+      "archiveLabel": "Lưu trữ {name}",
+      "restore": "Khôi phục",
+      "restoreLabel": "Khôi phục {name}",
+      "colors": {
+        "rose": "Hồng",
+        "amber": "Hổ phách",
+        "emerald": "Lục bảo",
+        "sky": "Xanh da trời",
+        "violet": "Tím",
+        "slate": "Xám",
+        "orange": "Cam",
+        "teal": "Xanh ngọc"
+      },
+      "errors": {
+        "TAG_NAME_TAKEN": "Tên nhãn đã có.",
+        "TAG_LIMIT_REACHED": "Đã đủ {max} nhãn.",
+        "invalid": "Tên nhãn phải có từ 1 đến 40 ký tự.",
+        "generic": "Đã có lỗi xảy ra. Thử lại sau ít phút."
+      }
+    },
+    "consentVersion": {
+      "title": "Văn bản đồng ý dữ liệu da & sức khỏe",
+      "current": "Phiên bản hiện tại:",
+      "unset": "Chưa cài",
+      "field": "Phiên bản văn bản",
+      "hint": "Ví dụ: v1, 2026-11. Đổi phiên bản khi spa đổi nội dung văn bản; các đồng ý cũ giữ phiên bản đã ghi.",
+      "invalid": "Phiên bản chưa đúng mẫu: chữ, số, dấu chấm, gạch dưới hoặc gạch ngang, tối đa 40 ký tự, không có khoảng trắng.",
+      "error": "Chưa lưu được phiên bản. Thử lại sau ít phút.",
+      "loading": "Đang tải phiên bản hiện tại",
+      "loadError": "Chưa đọc được phiên bản hiện tại. Tải lại trang rồi thử lại.",
+      "save": "Lưu",
+      "saveLabel": "Lưu phiên bản văn bản",
+      "saving": "Đang lưu…",
+      "saved": "Đã lưu phiên bản văn bản."
     },
     "brand": {
       "title": "Thông tin thương hiệu",
@@ -1057,6 +1323,33 @@
     }
   },
   "inbox": {
+    "assignee": {
+      "title": "Người phụ trách",
+      "none": "Chưa có người phụ trách",
+      "kind": { "sale": "Sale", "technician": "KTV", "doctor": "Bác sỹ" },
+      "add": "Thêm người phụ trách",
+      "change": "Đổi",
+      "changeFor": "Đổi {name}",
+      "remove": "Gỡ",
+      "removeFor": "Gỡ {name}",
+      "removeConfirm": "Gỡ {name} khỏi khách này?",
+      "forbidden": "Bạn không có quyền gán hội thoại",
+      "dialogTitleAdd": "Thêm người phụ trách",
+      "dialogTitleChange": "Đổi người phụ trách",
+      "search": "Tìm nhân viên",
+      "empty": "Không có nhân viên phù hợp.",
+      "kindLabel": "Vai trò phụ trách",
+      "confirm": "Xác nhận",
+      "errors": {
+        "notEligible": "Nhân viên này không xem được hội thoại này.",
+        "exists": "Nhân viên này đã phụ trách khách.",
+        "merged": "Hồ sơ khách vừa được gộp.",
+        "changed": "Người phụ trách vừa thay đổi.",
+        "forbidden": "Bạn không có quyền gán hội thoại",
+        "generic": "Chưa đổi được người phụ trách."
+      },
+      "reload": "Tải lại"
+    },
     "recalledContent": {
       "show": "Xem nội dung gốc",
       "hide": "Ẩn",
@@ -1085,7 +1378,17 @@
       "status": "Trạng thái",
       "allStatuses": "Tất cả trạng thái",
       "account": "Tài khoản Zalo",
-      "allAccounts": "Tất cả tài khoản"
+      "allAccounts": "Tất cả tài khoản",
+      "unread": "Chưa đọc",
+      "overdue": "Quá hạn",
+      "assignee": "Người phụ trách",
+      "allAssignees": "Tất cả người phụ trách",
+      "mine": "Tôi phụ trách",
+      "tag": "Nhãn",
+      "allTags": "Tất cả nhãn"
+    },
+    "sla": {
+      "overdue": "Quá hạn trả lời · {minutes} ph"
     },
     "status": {
       "new": "Mới",
@@ -1103,6 +1406,7 @@
     "unread": "{count} tin chưa đọc",
     "empty": "Chưa có hội thoại nào. Tin khách nhắn vào Zalo của cơ sở sẽ hiện ở đây.",
     "emptyQueue": "Không có khách nào đang chờ phân công.",
+    "emptyFiltered": "Không có hội thoại phù hợp. Hãy thử thay đổi bộ lọc.",
     "connect": "Kết nối Zalo",
     "loadError": "Không tải được.",
     "retry": "Thử lại",
@@ -1126,7 +1430,25 @@
       "zaloName": "Tên Zalo",
       "primaryBranch": "Cơ sở chính",
       "account": "Zalo nhận",
-      "phone": "SĐT"
+      "phone": "SĐT",
+      "tags": "Nhãn khách hàng",
+      "editTags": "Đổi nhãn",
+      "tier": "Hạng",
+      "stage": "Giai đoạn",
+      "notes": "Ghi chú khách hàng",
+      "tagError": "Chưa đổi được nhãn.",
+      "tierValue": {
+        "new": "Mới",
+        "loyal": "Thân thiết",
+        "vip": "VIP"
+      },
+      "stageValue": {
+        "consulting": "Đang tư vấn",
+        "booked": "Đã đặt lịch",
+        "in_treatment": "Đang điều trị",
+        "dormant": "Ngủ đông"
+      },
+      "openProfile": "Xem hồ sơ khách hàng"
     },
     "message": {
       "recalled": "Tin nhắn đã bị thu hồi",
@@ -1166,7 +1488,33 @@
       "readOnly": "Bạn chỉ có quyền xem hội thoại này",
       "queue": "Khách đang chờ phân công. Quản lý cơ sở sẽ phân công khách này.",
       "removed": "Zalo của cơ sở đã gỡ, không gửi được",
-      "degraded": "Zalo cơ sở đang mất kết nối, tin sẽ gửi khi kết nối lại."
+      "degraded": "Zalo cơ sở đang mất kết nối, tin sẽ gửi khi kết nối lại.",
+      "modes": "Chế độ ô soạn",
+      "modeReply": "Trả lời",
+      "modeNote": "Nội bộ",
+      "notePlaceholder": "Ghi chú nội bộ, khách hàng không thấy…",
+      "saveNote": "Lưu ghi chú",
+      "mentionList": "Gợi ý đồng nghiệp",
+      "mentionSearching": "Đang tìm…",
+      "mentionEmpty": "Không có đồng nghiệp nào khác xem được hội thoại này.",
+      "mentionError": "Không tải được gợi ý.",
+      "mentionNotAllowed": "Có người được nhắc không xem được hội thoại này",
+      "noteSaveError": "Chưa lưu được ghi chú.",
+      "noteRetry": "Thử lại",
+      "queueHint": "Bạn trả lời sẽ trở thành người phụ trách khách này.",
+      "queueLost": "Khách đã có người phụ trách khác"
+    },
+    "quickReplies": {
+      "open": "Tin mẫu",
+      "title": "Tin mẫu",
+      "search": "Tìm theo tiêu đề",
+      "wholeSpa": "Toàn spa",
+      "empty": "Chưa có tin mẫu.",
+      "loadError": "Không tải được tin mẫu.",
+      "retry": "Thử lại",
+      "tooLong": "Tin mẫu quá dài sau khi điền biến",
+      "missingAppointment": "Chưa có lịch hẹn: '{gio_hen}' để trống.",
+      "insertAnyway": "Vẫn chèn"
     },
     "send": {
       "retry": "Gửi lại",
@@ -1175,6 +1523,16 @@
       "confirmNew": "Gửi tin mới",
       "retryError": "Không gửi lại được. Thử lại sau.",
       "doneError": "Không đánh dấu Xong được. Thử lại sau."
+    },
+    "note": {
+      "footer": "{author} · {time} · Ghi chú nội bộ · khách không thấy",
+      "deleted": "Ghi chú đã xóa",
+      "delete": "Xóa",
+      "deleteConfirm": "Xóa ghi chú này?",
+      "deleteConfirmBody": "Ghi chú sẽ biến mất khỏi hội thoại với mọi nhân viên.",
+      "deleteExpired": "Đã quá 15 phút, không xóa được ghi chú.",
+      "deleteError": "Không xóa được ghi chú.",
+      "loadError": "Không tải được ghi chú."
     },
     "alerts": {
       "reconnecting": "Đang kết nối lại…",
@@ -1447,6 +1805,374 @@
           "linkBody": "Gửi link này cho chủ sở hữu của {name}. Link chỉ hiện một lần.",
           "close": "Đóng"
         }
+      }
+    }
+  },
+  "customers": {
+    "unnamed": "Khách chưa có tên",
+    "source": {
+      "zalo": "Zalo",
+      "manual": "Thêm tay",
+      "booking": "Link đặt lịch"
+    },
+    "tier": {
+      "new": "Mới",
+      "loyal": "Thân thiết",
+      "vip": "VIP"
+    },
+    "stage": {
+      "consulting": "Tư vấn",
+      "booked": "Đã đặt lịch",
+      "in_treatment": "Đang liệu trình",
+      "dormant": "Ngủ đông"
+    },
+    "list": {
+      "eyebrow": "MỖI KHÁCH HÀNG LÀ MỘT CÂU CHUYỆN",
+      "title": "Khách hàng",
+      "description": "Thấu hiểu để chăm sóc tốt hơn mỗi ngày.",
+      "filters": "Tìm và lọc khách hàng",
+      "search": "Tìm tên hoặc số điện thoại đầy đủ…",
+      "searchLabel": "Tìm khách hàng",
+      "searchHint": "Tên từ 2 ký tự, hoặc số điện thoại đầy đủ",
+      "tag": "Nhãn",
+      "allTags": "Tất cả nhãn",
+      "sourceFilter": "Nguồn",
+      "allSources": "Tất cả nguồn",
+      "tierFilter": "Hạng",
+      "allTiers": "Tất cả hạng",
+      "stageFilter": "Giai đoạn",
+      "allStages": "Tất cả giai đoạn",
+      "assignee": "Phụ trách",
+      "allAssignees": "Tất cả nhân viên",
+      "aria": "Danh sách khách hàng",
+      "loading": "Đang tải danh sách khách hàng…",
+      "columns": {
+        "customer": "Khách hàng",
+        "contact": "Liên hệ",
+        "tags": "Nhãn",
+        "branchSource": "Cơ sở / Nguồn",
+        "assignee": "Phụ trách"
+      },
+      "noPhone": "—",
+      "noAssignee": "Chưa có",
+      "view": "Xem hồ sơ →",
+      "loadMore": "Tải thêm",
+      "loadError": "Không tải được.",
+      "retry": "Thử lại",
+      "emptyTitle": "Chưa có khách hàng",
+      "empty": "Chưa có khách nào trong phạm vi của bạn.",
+      "noMatchTitle": "Không có kết quả",
+      "noMatch": "Không có kết quả phù hợp. Hãy thử thay đổi bộ lọc."
+    },
+    "add": {
+      "open": "Thêm khách hàng",
+      "title": "Thêm khách hàng",
+      "name": "Họ tên",
+      "nameRequired": "Hãy nhập họ tên khách hàng.",
+      "phone": "Số điện thoại (không bắt buộc)",
+      "branch": "Cơ sở chính",
+      "branchPlaceholder": "Chọn cơ sở",
+      "branchRequired": "Hãy chọn cơ sở chính.",
+      "save": "Lưu khách hàng",
+      "cancel": "Hủy",
+      "error": {
+        "phoneExists": "Số điện thoại này đã có trong hệ thống.",
+        "phoneInvalid": "Số điện thoại không hợp lệ.",
+        "invalid": "Thông tin chưa hợp lệ. Hãy kiểm tra lại.",
+        "forbidden": "Bạn không có quyền thêm khách ở cơ sở này.",
+        "generic": "Chưa lưu được. Hãy thử lại."
+      }
+    },
+    "duplicates": {
+      "notice": "Có {count} cặp hồ sơ có thể trùng (cùng số điện thoại).",
+      "open": "Xem và gộp",
+      "title": "Hồ sơ có thể trùng",
+      "description": "Mở hồ sơ để kiểm tra; việc gộp làm trong hồ sơ khách.",
+      "openProfile": "Mở hồ sơ"
+    },
+    "profile": {
+      "back": "← Khách hàng",
+      "notFound": "Không tìm thấy hồ sơ trong phạm vi của bạn.",
+      "notFoundHint": "Hồ sơ có thể đã bị gộp hoặc nằm ngoài cơ sở của bạn.",
+      "loadError": "Không tải được.",
+      "retry": "Thử lại",
+      "loading": "Đang tải hồ sơ khách hàng…",
+      "tabs": "Các thẻ hồ sơ khách hàng",
+      "soon": "Đang hoàn thiện.",
+      "primaryBranch": "Cơ sở chính: {name}",
+      "source": "Nguồn: {name}"
+    },
+    "timeline": {
+      "filter": "Lọc",
+      "groups": {
+        "all": "Tất cả",
+        "messages": "Hội thoại",
+        "notes": "Ghi chú",
+        "assignees": "Người phụ trách",
+        "profile": "Hồ sơ",
+        "consent": "Đồng ý",
+        "clinical": "Hồ sơ da"
+      },
+      "today": "Hôm nay",
+      "yesterday": "Hôm qua",
+      "empty": "Chưa có hoạt động nào.",
+      "loading": "Đang tải lịch sử…",
+      "loadError": "Không tải được.",
+      "retry": "Thử lại",
+      "more": "Tải thêm",
+      "openChat": "Mở hộp chat",
+      "item": {
+        "conversation": "Hội thoại Zalo {branch} · {count} tin · \"{preview}\"",
+        "internalNote": "Ghi chú nội bộ · {author}: {body}",
+        "customerNote": "Ghi chú khách · {author}: {body}",
+        "assignee": {
+          "assigned": "{user} được gán làm {kind} phụ trách",
+          "unassigned": "{user} được gỡ làm {kind} phụ trách"
+        },
+        "selfFirstReply": "tự nhận khi trả lời đầu tiên",
+        "by": "bởi {actor}",
+        "tier": "Đổi hạng: {from} → {to}",
+        "stage": "Đổi giai đoạn: {from} → {to}",
+        "tag": {
+          "added": "Thêm nhãn {tag}",
+          "removed": "Gỡ nhãn {tag}"
+        },
+        "merge": "Gộp hồ sơ · {actor}",
+        "consent": {
+          "granted": "Ghi nhận đồng ý dữ liệu da & sức khỏe · phiên bản {version} · {by}",
+          "withdrawn": "Ghi nhận rút đồng ý dữ liệu da & sức khỏe · phiên bản {version} · {by}"
+        },
+        "clinical": "Cập nhật hồ sơ da"
+      }
+    },
+    "conversations": {
+      "title": "Zalo · {branch}",
+      "branch": "Cơ sở",
+      "last": "Tin cuối {at}",
+      "open": "Mở hộp chat",
+      "empty": "Không có hội thoại trong phạm vi của bạn."
+    },
+    "consent": {
+      "title": "Quyền riêng tư & đồng ý",
+      "subject": "Đồng ý xử lý dữ liệu da & sức khỏe",
+      "status": {
+        "granted": "Đã đồng ý",
+        "withdrawn": "Đã rút đồng ý",
+        "none": "Chưa có đồng ý"
+      },
+      "method": {
+        "staff_attested": "Được khách xác nhận trực tiếp tại cơ sở",
+        "customer_link": "Khách xác nhận qua liên kết",
+        "paper": "Khách xác nhận trên giấy"
+      },
+      "meta": "{method} · {by} · {date} · phiên bản {version}",
+      "unknownUser": "Nhân viên",
+      "history": "Lịch sử",
+      "historyEmpty": "Chưa có lịch sử đồng ý.",
+      "loading": "Đang tải thông tin đồng ý…",
+      "loadError": "Không tải được.",
+      "retry": "Thử lại",
+      "grant": "Ghi nhận đồng ý",
+      "withdraw": "Ghi nhận rút đồng ý",
+      "confirmBody": "Ghi nhận theo văn bản đồng ý phiên bản {version}.",
+      "branch": "Cơ sở ghi nhận",
+      "confirm": "Xác nhận",
+      "cancel": "Hủy",
+      "notConfigured": "Spa chưa cài phiên bản văn bản đồng ý.",
+      "settings": "Cài đặt",
+      "problem": {
+        "notConfigured": "Spa chưa cài phiên bản văn bản đồng ý.",
+        "unchanged": "Trạng thái đồng ý không đổi.",
+        "forbidden": "Bạn không có quyền ghi nhận đồng ý cho khách này.",
+        "failed": "Chưa ghi nhận được. Hãy thử lại."
+      }
+    },
+    "clinical": {
+      "lockNotice": "Mỗi lần xem được ghi nhật ký. Cần quyền riêng và đồng ý của khách.",
+      "noPermission": "Bạn không có quyền xem dữ liệu da & sức khỏe.",
+      "noConsent": "Khách chưa đồng ý xử lý dữ liệu sức khỏe. Vui lòng cập nhật tại thẻ Đồng ý.",
+      "loading": "Đang mở hồ sơ da…",
+      "loadError": "Không mở được hồ sơ da.",
+      "retry": "Thử lại",
+      "consentBadge": "Đã có đồng ý · phiên bản {version} · {date}",
+      "assessment": "Đánh giá chuyên môn",
+      "skinCondition": "Tình trạng da",
+      "allergies": "Dị ứng",
+      "contraindications": "Chống chỉ định",
+      "empty": "Chưa ghi nhận",
+      "updatedBy": "Cập nhật bởi {name} · {date}",
+      "unknownUser": "Nhân viên",
+      "merged": "Từ hồ sơ đã gộp",
+      "notes": "Ghi chú bác sỹ / buổi làm",
+      "notesEmpty": "Chưa có ghi chú.",
+      "notesMore": "Còn ghi chú cũ hơn chưa hiển thị.",
+      "noteMeta": "{date} · {author} · {kind}:",
+      "kind": {
+        "doctor_note": "Ghi chú bác sỹ",
+        "session_note": "Ghi chú buổi làm"
+      },
+      "photos": {
+        "title": "Ảnh trước / sau",
+        "count": "{count} ảnh",
+        "kind": { "before": "Trước", "after": "Sau" },
+        "unknownDate": "Chưa rõ ngày",
+        "unknownUser": "Nhân viên",
+        "meta": "{date} · {by}",
+        "label": "Ảnh {kind} · {date}",
+        "view": "Xem ảnh",
+        "viewLabel": "Xem ảnh {photo}",
+        "delete": "Xóa",
+        "deleteLabel": "Xóa ảnh {photo}",
+        "loading": "Đang mở ảnh…",
+        "urlError": "Không mở được ảnh. Hãy thử lại.",
+        "broken": "Không hiển thị được ảnh này (ảnh HEIC hoặc đường dẫn đã hết hạn).",
+        "retry": "Thử lại",
+        "upload": "Tải ảnh",
+        "file": "Chọn ảnh",
+        "fileHint": "JPEG, PNG hoặc HEIC, tối đa {max} MB.",
+        "kindLabel": "Loại ảnh",
+        "takenOn": "Ngày chụp",
+        "submit": "Tải lên",
+        "cancel": "Hủy",
+        "uploaded": "Đã tải ảnh lên.",
+        "error": {
+          "type": "Chỉ nhận ảnh JPEG, PNG hoặc HEIC.",
+          "size": "Ảnh tối đa {max} MB.",
+          "noFile": "Chọn một ảnh để tải lên.",
+          "limit": "Mỗi khách tối đa {max} ảnh.",
+          "invalid": "Tệp không phải ảnh hợp lệ.",
+          "failed": "Tải ảnh không thành công. Thử lại."
+        },
+        "deleteTitle": "Xóa ảnh này?",
+        "deleteBody": "Không hoàn tác được.",
+        "deleteConfirm": "Xóa ảnh",
+        "deleteError": "Chưa xóa được ảnh. Hãy thử lại."
+      },
+      "edit": {
+        "title": "Sửa đánh giá chuyên môn",
+        "open": "Sửa",
+        "hint": "Để trống một ô để xóa nội dung ô đó.",
+        "count": "{count}/{max}",
+        "save": "Lưu",
+        "cancel": "Hủy",
+        "reload": "Tải lại",
+        "error": {
+          "conflict": "Hồ sơ da vừa được người khác sửa.",
+          "noConsent": "Khách chưa đồng ý xử lý dữ liệu sức khỏe. Vui lòng cập nhật tại thẻ Đồng ý.",
+          "forbidden": "Bạn không có quyền ghi cho khách này.",
+          "failed": "Chưa lưu được. Hãy thử lại."
+        }
+      },
+      "note": {
+        "title": "Thêm ghi chú",
+        "kind": "Loại ghi chú",
+        "body": "Nội dung",
+        "branch": "Cơ sở ghi",
+        "appendOnly": "Ghi chú đã lưu không sửa hay xóa được.",
+        "save": "Lưu ghi chú",
+        "close": "Đóng",
+        "saved": "Đã lưu ghi chú.",
+        "more": "Tải thêm",
+        "moreError": "Không tải được ghi chú cũ hơn.",
+        "empty": "Nhập nội dung ghi chú."
+      }
+    },
+    "tabs": {
+      "overview": "Tổng quan",
+      "history": "Lịch sử",
+      "conversations": "Hội thoại",
+      "clinical": "Hồ sơ da & sức khỏe",
+      "consent": "Đồng ý"
+    },
+    "gender": {
+      "male": "Nam",
+      "female": "Nữ",
+      "other": "Khác",
+      "unknown": "Chưa rõ"
+    },
+    "assigneeKind": {
+      "sale": "Sale",
+      "technician": "KTV",
+      "doctor": "Bác sỹ"
+    },
+    "phone": {
+      "reveal": "Xem SĐT đầy đủ",
+      "hide": "Ẩn số",
+      "revealError": "Không xem được số điện thoại."
+    },
+    "overview": {
+      "info": "Thông tin khách hàng",
+      "fullName": "Họ tên",
+      "birthDate": "Ngày sinh",
+      "gender": "Giới tính",
+      "address": "Địa chỉ",
+      "tier": "Hạng",
+      "stage": "Giai đoạn",
+      "tags": "Nhãn",
+      "customFields": "Trường tùy chỉnh",
+      "yes": "Có",
+      "no": "Không",
+      "notes": "Ghi chú khách",
+      "noNotes": "Chưa có ghi chú.",
+      "identities": "Định danh",
+      "zaloAccount": "Zalo · {name}",
+      "zaloFallback": "Tài khoản Zalo",
+      "phone": "Số điện thoại",
+      "zaloHint": "Zalo ID luôn đi kèm tài khoản Zalo của từng cơ sở.",
+      "assignees": "Người phụ trách",
+      "noAssignee": "Chưa có",
+      "edit": "Chỉnh sửa",
+      "changeAssignee": "Đổi trong hộp chat"
+    },
+    "identities": {
+      "addPhone": "Thêm SĐT",
+      "newPhone": "Số điện thoại mới",
+      "save": "Lưu",
+      "cancel": "Hủy",
+      "change": "Đổi",
+      "remove": "Gỡ",
+      "removeTitle": "Gỡ số điện thoại này khỏi hồ sơ?",
+      "removeBody": "Khách vẫn còn các định danh khác của hồ sơ.",
+      "removeConfirm": "Gỡ số",
+      "exists": "SĐT này đã có ở hồ sơ khác.",
+      "limit": "Mỗi khách tối đa 5 số điện thoại.",
+      "invalid": "Số điện thoại không hợp lệ.",
+      "failed": "Chưa lưu được. Hãy thử lại."
+    },
+    "merge": {
+      "title": "Gộp hồ sơ",
+      "description": "Chọn hồ sơ được giữ lại.",
+      "keep": "Giữ hồ sơ này",
+      "warning": "Không hoàn tác được. Lịch sử, hội thoại, định danh của hồ sơ kia chuyển sang hồ sơ được giữ.",
+      "action": "Gộp hồ sơ",
+      "confirmTitle": "Gộp hai hồ sơ này?",
+      "confirmBody": "Việc gộp không hoàn tác được.",
+      "confirm": "Gộp",
+      "done": "Đã gộp hồ sơ.",
+      "section": "Có thể trùng",
+      "samePhone": "cùng SĐT",
+      "open": "Gộp hồ sơ…",
+      "error": {
+        "conflict": "Một trong hai hồ sơ vừa thay đổi. Hãy tải lại.",
+        "notDuplicate": "Hai hồ sơ này không có ghi nhận trùng số điện thoại.",
+        "crossBranch": "Bạn cần quyền sửa khách ở mọi cơ sở của hai hồ sơ.",
+        "generic": "Chưa gộp được. Hãy thử lại."
+      }
+    },
+    "edit": {
+      "title": "Sửa thông tin khách hàng",
+      "nameRequired": "Hãy nhập họ tên khách hàng.",
+      "noValue": "Chưa chọn",
+      "save": "Lưu",
+      "cancel": "Hủy",
+      "reload": "Tải lại",
+      "error": {
+        "conflict": "Hồ sơ vừa được người khác sửa.",
+        "merged": "Hồ sơ đã được gộp. Tải lại.",
+        "fieldInvalid": "Giá trị trường tuỳ biến không hợp lệ.",
+        "invalid": "Thông tin chưa hợp lệ. Hãy kiểm tra lại.",
+        "forbidden": "Bạn không có quyền sửa hồ sơ này.",
+        "generic": "Chưa lưu được. Hãy thử lại."
       }
     }
   }

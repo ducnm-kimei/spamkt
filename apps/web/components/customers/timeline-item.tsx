@@ -1,0 +1,109 @@
+// S3-18f; US-CUS-07; brainstorm §3.8; invariants 2, 7: one timeline item, plain text only (no
+// markup is ever interpreted). A skin/health item shows its fixed title and nothing else.
+import type { ProfileChange, TimelineItem } from '@spamkt/shared';
+import {
+  ClipboardList,
+  GitMerge,
+  MessageCircle,
+  ShieldCheck,
+  StickyNote,
+  UserCog,
+  UserRound,
+  type LucideIcon,
+} from 'lucide-react';
+import Link from 'next/link';
+import { useTranslations } from 'use-intl';
+import { timeOf } from '@/lib/customers/timeline';
+
+const ICONS: Record<TimelineItem['kind'], LucideIcon> = {
+  conversation_day: MessageCircle,
+  internal_note: StickyNote,
+  customer_note: StickyNote,
+  assignee: UserCog,
+  profile_change: UserRound,
+  merge: GitMerge,
+  consent: ShieldCheck,
+  clinical: ClipboardList,
+};
+
+export function TimelineEntry({
+  item,
+  canOpenChat,
+}: Readonly<{ item: TimelineItem; canOpenChat: boolean }>) {
+  const t = useTranslations('customers.timeline');
+  const tc = useTranslations('customers');
+  const Icon = ICONS[item.kind];
+  const change = (c: ProfileChange) => {
+    if (c.field === 'tag') return t(`item.tag.${c.action}`, { tag: c.tag.name });
+    if (c.field === 'tier') {
+      const from = c.from === null ? '—' : tc(`tier.${c.from}`);
+      return t('item.tier', { from, to: tc(`tier.${c.to}`) });
+    }
+    const from = c.from === null ? '—' : tc(`stage.${c.from}`);
+    return t('item.stage', { from, to: tc(`stage.${c.to}`) });
+  };
+  let text: string;
+  let chat: string | null = null;
+  switch (item.kind) {
+    case 'conversation_day':
+      text = t('item.conversation', {
+        branch: item.branch.name,
+        count: item.messageCount,
+        preview: item.preview ?? '',
+      });
+      chat = item.conversationId;
+      break;
+    case 'internal_note':
+      text = t('item.internalNote', { author: item.author.name, body: item.body });
+      break;
+    case 'customer_note':
+      text = t('item.customerNote', { author: item.author.name, body: item.body });
+      break;
+    case 'assignee': {
+      const parts = [
+        t(`item.assignee.${item.action}`, {
+          user: item.user.name,
+          kind: tc(`assigneeKind.${item.assigneeKind}`),
+        }),
+      ];
+      if (item.source === 'self_first_reply') parts.push(t('item.selfFirstReply'));
+      if (item.actor) parts.push(t('item.by', { actor: item.actor.name }));
+      text = parts.join(' · ');
+      break;
+    }
+    case 'profile_change':
+      text = item.changes.map(change).join('; ') + (item.actor ? ` · ${item.actor.name}` : '');
+      break;
+    case 'merge':
+      text = t('item.merge', { actor: item.actor.name });
+      break;
+    case 'consent':
+      text = t(`item.consent.${item.status}`, {
+        version: item.textVersion,
+        by: item.recordedBy.name,
+      });
+      break;
+    case 'clinical':
+      text = t('item.clinical');
+      break;
+  }
+  return (
+    <li className="flex items-start gap-3 py-2">
+      <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-ink-muted" />
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <p className="text-sm break-words whitespace-pre-wrap">{text}</p>
+        {chat !== null && canOpenChat ? (
+          <Link
+            href={`/hop-chat/${chat}`}
+            className="inline-flex min-h-11 items-center text-sm font-medium text-brand underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+          >
+            {t('openChat')}
+          </Link>
+        ) : null}
+      </div>
+      <time dateTime={item.at} className="shrink-0 text-xs text-ink-muted">
+        {timeOf(item.at)}
+      </time>
+    </li>
+  );
+}

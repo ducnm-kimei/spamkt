@@ -147,6 +147,9 @@ const detailOf = (over: Record<string, unknown> = {}) => ({
   customerId: uid(70),
   name: 'Chị Thu Hà',
   status: 'open',
+  // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
+  awaitingReplySince: null,
+  slaOverdue: false,
   lastMessageAt: at(41),
   lastMessagePreview: 'Chị ơi',
   lastMessageDirection: 'inbound',
@@ -202,6 +205,8 @@ function openThread(
         ],
         nextCursor: null,
       });
+    // S3-17e: no internal notes in this fixture.
+    if (c.path === `/conversations/${ID}/notes`) return json({ items: [], nextCursor: null });
     if (c.path === `/conversations/${ID}/read`)
       return json({ conversationId: ID, lastReadAt: at(50), unreadCount: 0 });
     if (c.path === '/channel-accounts/status') {
@@ -348,7 +353,8 @@ describe('Conversation presentation', () => {
   it('omits the phone paragraph when the API phone is null', async () => {
     openThread({ detail: { customer: { ...CUSTOMER, phone: null } } });
     const panel = await screen.findByRole('complementary', { name: 'Thông tin khách hàng' });
-    expect(panel.querySelector('p')).toBeNull();
+    // S3-17h: selector only — the new assignee section legitimately holds paragraphs.
+    expect(panel.querySelector('p:not(section p)')).toBeNull();
   });
 
   it('omits the customer panel and info button for a group', async () => {
@@ -361,7 +367,8 @@ describe('Conversation presentation', () => {
   it('adds no controls for features outside this phase', async () => {
     openThread();
     await headerOf();
-    for (const name of ['Xem hồ sơ', 'Tin mẫu', 'Nội bộ', 'Người phụ trách', 'Tạo lịch hẹn']) {
+    // 'Nội bộ' is the composer mode switch added by S3-17f and 'Tin mẫu' is the quick-reply button added by S3-17g, so neither is "outside this phase" any more.
+    for (const name of ['Xem hồ sơ', 'Người phụ trách', 'Tạo lịch hẹn']) {
       expect(screen.queryByRole('button', { name: new RegExp(name) })).toBeNull();
       expect(screen.queryByRole('link', { name: new RegExp(name) })).toBeNull();
     }

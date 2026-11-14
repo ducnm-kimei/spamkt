@@ -5,12 +5,14 @@
 // (invariant 7; the server reads nothing else).
 import {
   AUTH_ERROR_CODES,
+  REALTIME_CLIENT_EVENTS,
   REALTIME_PUBLIC_PATH,
   REALTIME_TRANSPORTS,
   realtimeChannelHealthChangedSchema,
   realtimeChannelStatusChangedSchema,
   realtimeConversationAccessRevokedSchema,
   realtimeConversationAssigneesChangedSchema,
+  realtimeConversationSlaOverdueSchema,
   realtimeConversationUpdatedSchema,
   realtimeMessageReceivedSchema,
   realtimeMessageStatusChangedSchema,
@@ -18,16 +20,21 @@ import {
   realtimeNoteDeletedSchema,
   realtimeNotificationsChangedSchema,
   realtimeResyncSchema,
+  type PushPresence,
   type RealtimeEventName,
   type RealtimeServerEvents,
 } from '@spamkt/shared';
 import { io, type Socket } from 'socket.io-client';
 
-/** Server → client listeners; the client emits nothing. */
+/** Server → client listeners. */
 export type RealtimeListeners = {
   [E in keyof RealtimeServerEvents]: (payload: RealtimeServerEvents[E]) => void;
 };
-export type RealtimeSocket = Socket<RealtimeListeners, Record<string, never>>;
+/** The client emits only push.presence (S3-15b/S3-19b). */
+export type RealtimeEmits = {
+  [REALTIME_CLIENT_EVENTS.pushPresence]: (payload: PushPresence) => void;
+};
+export type RealtimeSocket = Socket<RealtimeListeners, RealtimeEmits>;
 
 export function openRealtimeSocket(getToken: () => string | null): RealtimeSocket {
   return io({
@@ -52,6 +59,7 @@ export const REALTIME_PARSERS: Parsers = {
   'channel.status_changed': realtimeChannelStatusChangedSchema,
   'conversation.assignees_changed': realtimeConversationAssigneesChangedSchema,
   'conversation.access_revoked': realtimeConversationAccessRevokedSchema,
+  'conversation.sla_overdue': realtimeConversationSlaOverdueSchema,
   'note.created': realtimeNoteCreatedSchema,
   'note.deleted': realtimeNoteDeletedSchema,
   'notifications.changed': realtimeNotificationsChangedSchema,

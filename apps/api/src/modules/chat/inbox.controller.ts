@@ -12,6 +12,7 @@ import {
   INBOX_PAGE_DEFAULT_LIMIT,
   INBOX_PAGE_MAX_LIMIT,
   INBOX_QUEUE_FILTERS,
+  INBOX_SLA_FILTERS,
   type ConversationCounts,
   type ConversationDetail,
   type ConversationDoneResult,
@@ -62,6 +63,7 @@ const LIMIT = {
     default: INBOX_PAGE_DEFAULT_LIMIT,
   },
 } as const;
+const UUID_SCHEMA = { type: 'string', format: 'uuid' } as const;
 const NOT_FOUND = `Missing, out of scope or another tenant's (${API_ERROR_CODES.NOT_FOUND}, same body).`;
 const NO_CHAT_VIEW = 'Missing chat.view and chat.queue (PERMISSION_DENIED).';
 
@@ -83,11 +85,25 @@ export class InboxController {
     schema: { type: 'string', format: 'uuid' },
   })
   @ApiQuery({ name: 'status', required: false, enum: [...INBOX_CONVERSATION_STATUSES] })
+  // S3-16d; US-INB-14/15; brainstorm §3.7; invariants 1, 2, 7: scoped overdue filter.
+  @ApiQuery({ name: 'sla', required: false, enum: [...INBOX_SLA_FILTERS] })
   @ApiQuery({ name: 'queue', required: false, enum: [...INBOX_QUEUE_FILTERS] })
+  // S3-17a; US-INB-17; brainstorm §3.1; invariants 1, 2, 7: filters inside the scoped WHERE.
+  @ApiQuery({ name: 'unread', required: false, enum: ['true'] })
+  @ApiQuery({ name: 'assigneeUserId', required: false, schema: UUID_SCHEMA })
+  @ApiQuery({
+    name: 'tagId',
+    required: false,
+    description: "Needs customer.view; narrowed to the caller's customer.view scope.",
+    schema: UUID_SCHEMA,
+  })
   @ApiOkResponse({ type: ConversationListDto })
   @ApiProblemResponse(400, INVALID_QUERY)
   @ApiProblemResponse(401, 'Unauthenticated.')
-  @ApiProblemResponse(403, 'Missing chat.view and chat.queue (PERMISSION_DENIED).')
+  @ApiProblemResponse(
+    403,
+    'Missing chat.view and chat.queue, or tagId without customer.view (PERMISSION_DENIED).',
+  )
   async list(@Req() req: Request, @Query() query: unknown): Promise<ConversationList> {
     const { raw, filter } = queryOf(query);
     const gate = scopeAccessOf(req, 'chat.view', filter);

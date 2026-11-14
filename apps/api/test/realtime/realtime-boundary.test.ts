@@ -4,7 +4,10 @@
 // gateway anywhere; in the realtime module no Server#close, `.emit(` only in realtime.server.ts
 // (S2-15b: one io.local.to(<session rooms>) emit), never a cluster-wide emit (io.to, io.emit,
 // io.in, .broadcast: the adapter would repeat it on every instance), no handshake query or
-// headers, and socket listeners only for 'disconnect' / 'error'. Each check fires on a sample.
+// headers, and socket listeners only for 'disconnect' / 'error', plus (S3-15b, on purpose) the one
+// client event `push.presence` (REALTIME_CLIENT_EVENTS.pushPresence) in realtime.server.ts only: a
+// hint that can only lower the caller's own pushes, never grant anything. Each check fires on a
+// sample.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +27,8 @@ const RULES: readonly (readonly [string, RegExp])[] = [
   ['handshake query or headers', /handshake\.(query|headers)\b|handshake\[['"](query|headers)/],
 ];
 const LISTENER = /\bsocket\s*\.\s*(?:on|once|addListener|prependListener)\s*\(\s*([^,)]*)/g;
+const LIFECYCLE = /^['"`](disconnect|error)['"`]$/;
+const PRESENCE = /^(?:['"`]push\.presence['"`]|REALTIME_CLIENT_EVENTS\.pushPresence)$/;
 
 /** The violations of `text` when it is the file `path` (repository-relative, `/` separators). */
 export function violations(path: string, text: string): string[] {
@@ -35,7 +40,9 @@ export function violations(path: string, text: string): string[] {
   for (const [rule, pattern] of RULES) if (pattern.test(text)) found.push(rule);
   if (path !== SERVER_FILE && /\.emit\(/.test(text)) found.push('emit');
   for (const [, event] of text.matchAll(LISTENER)) {
-    if (!/^['"`](disconnect|error)['"`]$/.test(event!.trim())) found.push('client event handler');
+    const name = event!.trim();
+    if (LIFECYCLE.test(name) || (path === SERVER_FILE && PRESENCE.test(name))) continue;
+    found.push('client event handler');
   }
   return found;
 }
@@ -100,6 +107,10 @@ describe('realtime boundary', () => {
       [rt, "socket.on('message.send', handler);", 'client event handler'],
       [rt, 'socket.on(name, handler);', 'client event handler'],
       [rt, "socket.once('anything', handler);", 'client event handler'],
+      [SERVER_FILE, "socket.on('push.other', handler);", 'client event handler'],
+      [SERVER_FILE, 'socket.on(REALTIME_CLIENT_EVENTS.other, handler);', 'client event handler'],
+      [rt, "socket.on('push.presence', handler);", 'client event handler'],
+      [rt, 'socket.on(REALTIME_CLIENT_EVENTS.pushPresence, handler);', 'client event handler'],
     ];
     for (const [path, text, rule] of cases) {
       expect([text, violations(path, text)]).toEqual([text, [rule]]);
@@ -109,5 +120,14 @@ describe('realtime boundary', () => {
     expect(violations(rt, 'socket.broadcast.emit(x);')).toEqual(['cluster emit', 'emit']);
     expect(violations(rt, "socket.on('disconnect', () => undefined);")).toEqual([]);
     expect(violations(rt, "socket.on('error', () => undefined);")).toEqual([]);
+    expect(violations(SERVER_FILE, "socket.on('push.presence', (p) => p);")).toEqual([]);
+    const presence = 'socket.on(REALTIME_CLIENT_EVENTS.pushPresence, (p) => p);';
+    expect(violations(SERVER_FILE, presence)).toEqual([]);
+  });
+
+  it('realtime.server.ts listens to exactly disconnect and push.presence (S3-15b)', () => {
+    const text = readFileSync(join(ROOT, SERVER_FILE), 'utf8');
+    const names = [...text.matchAll(LISTENER)].map(([, event]) => event!.trim()).sort();
+    expect(names).toEqual(["'disconnect'", 'REALTIME_CLIENT_EVENTS.pushPresence']);
   });
 });

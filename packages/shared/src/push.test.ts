@@ -13,6 +13,7 @@ import {
   PUSH_TEST_COOLDOWN_S,
   pushDeviceSchema,
   pushSubscribeRequestSchema,
+  pushOpenedRequestSchema,
   pushTestRequestSchema,
   pushTestResponseSchema,
 } from './push.ts';
@@ -192,5 +193,21 @@ describe('tenant push privacy fails closed', () => {
     expect(PUSH_PRIVACY_DEFAULT).toBe(true);
     expect(effectivePushPrivacy({ push: { privacyMode: false } })).toBe(false);
     expect(effectivePushPrivacy({ push: { privacyMode: true } })).toBe(true);
+  });
+});
+
+// S3-15e2; US-PUSH-05, -07; brainstorm §3.9; invariants 1, 7, 10: counts only.
+describe('push opened contract', () => {
+  it.each(PUSH_SETTING_KINDS)('accepts %s', (kind) => {
+    expect(pushOpenedRequestSchema.parse({ kind })).toEqual({ kind });
+  });
+  it.each([{}, { kind: 'diagnostic' }, { kind: 'message', tenantId: randomUUID() }])(
+    'rejects missing, diagnostic or extra fields: %j',
+    (input) => {
+      expect(pushOpenedRequestSchema.safeParse(input).success).toBe(false);
+    },
+  );
+  it('exports a stable unavailable code', () => {
+    expect(PUSH_ERROR_CODES.METRIC_UNAVAILABLE).toBe('PUSH_METRIC_UNAVAILABLE');
   });
 });

@@ -4,14 +4,28 @@
 // after a change, Q-36 (a customer with 1-1 threads in two branches), groups, two managers at once,
 // and no staff phone/email in a response, no staff or customer name or staff phone in an
 // audit/outbox row or the API log.
+// S3-17b (brainstorm §3.2; permissions.md §7.1 item 2b, §8): the display flag canAssign on the
+// list and GET …/assignees/candidates (chat.assign, the scope of the write routes; a suggestion,
+// the POST 422 stays the final check): four cases, who is suggested, q escaping, at most 20.
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
-import { assigneeListSchema, assigneeSchema } from '@spamkt/shared';
+import {
+  ASSIGNEE_CANDIDATES_MAX,
+  assigneeCandidateListSchema,
+  assigneeListSchema,
+  assigneeSchema,
+} from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app.module.js';
-import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
+import {
+  branches,
+  rolePermissions,
+  roles,
+  userBranchRoles,
+  users,
+} from '../../src/db/schema/index.js';
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
@@ -51,9 +65,13 @@ type Key =
   | 'disabled'
   | 'noRole'
   | 'queueOnly'
-  | 'ownerT2';
+  | 'ownerT2'
+  | 'mgrB2'
+  | 'viewOnly'
+  | 'pct';
 let u: Record<Key, SignedIn>;
 let foreign: { id: string; customerId: string };
+let saleRole: string;
 
 async function branch(tenantId: string, name: string) {
   const id = uuidv7();
@@ -181,10 +199,14 @@ beforeAll(async () => {
     'noRole',
     'queueOnly',
     'ownerT2',
+    'mgrB2',
+    'viewOnly',
+    'pct',
   ];
   const entries: [Key, SignedIn][] = [];
   for (const key of keys) {
-    names[key] = `Nhan Vien ${key} ${uuidv7()}`;
+    // S3-17b: `pct` carries the LIKE wildcards literally (q escaping).
+    names[key] = key === 'pct' ? `Nhan Vien 50%_off ${uuidv7()}` : `Nhan Vien ${key} ${uuidv7()}`;
     entries.push([key, await signedIn(key === 'ownerT2' ? tb : ta, names[key])]);
   }
   u = Object.fromEntries(entries) as Record<Key, SignedIn>;
@@ -200,6 +222,16 @@ beforeAll(async () => {
       permissionKey: 'chat.queue',
       scope: 'branch',
     });
+    // S3-17b: a custom role with chat.view only (no chat.assign).
+    const viewRole = uuidv7();
+    await tx.insert(roles).values({ id: viewRole, tenantId: ta, name: `View only ${viewRole}` });
+    await tx.insert(rolePermissions).values({
+      tenantId: ta,
+      roleId: viewRole,
+      permissionKey: 'chat.view',
+      scope: 'branch',
+    });
+    saleRole = ids.sale;
     const plan: [Key, string, string | null][] = [
       ['owner', ids.owner, null],
       ['mgrB', ids.manager, B],
@@ -211,6 +243,9 @@ beforeAll(async () => {
       ['techC', ids.technician, C],
       ['disabled', ids.sale, B],
       ['queueOnly', queueRole, B],
+      ['mgrB2', ids.manager, B],
+      ['viewOnly', viewRole, B],
+      ['pct', ids.sale, B],
     ];
     for (const [key, roleId, branchId] of plan) {
       await tx
@@ -286,7 +321,151 @@ describe('GET /conversations/:id/assignees', () => {
     const group = await conversation(ta, B, accB, { group: true });
     const reply = await list(group.id, u.mgrB);
     expect(reply.status).toBe(200);
-    expect(assigneeListSchema.parse(json(reply.text))).toEqual({ items: [] });
+    expect(assigneeListSchema.parse(json(reply.text))).toEqual({ items: [], canAssign: false });
+  });
+
+  // S3-17b: canAssign = chat.assign and findAssignTarget (the write routes' scope, Q-36 default).
+  it('canAssign: owner and the manager of the branch true; assignee, chat.view only false', async () => {
+    const aB = await assignedB(['saleB1']);
+    const flag = async (actor: SignedIn) => {
+      const reply = await list(aB.id, actor);
+      expect(reply.status).toBe(200);
+      return assigneeListSchema.parse(json(reply.text)).canAssign;
+    };
+    expect(await flag(u.owner)).toBe(true);
+    expect(await flag(u.mgrB)).toBe(true);
+    expect(await flag(u.mgrB2)).toBe(true);
+    expect(await flag(u.saleB1)).toBe(false);
+    expect(await flag(u.viewOnly)).toBe(false);
+    // The manager of another branch does not see it at all (no other permission reaches it).
+    expect(codeOf(await list(aB.id, u.mgrC))).toBe('404 NOT_FOUND');
+  });
+
+  it('canAssign: false for a manager when the customer has a 1-1 thread out of their chat.assign (Q-36)', async () => {
+    const inB = await qB();
+    await conversation(ta, C, accC, { customerId: inB.customerId });
+    const mgr = await list(inB.id, u.mgrB);
+    expect(mgr.status).toBe(200);
+    expect(assigneeListSchema.parse(json(mgr.text)).canAssign).toBe(false);
+    const owner = await list(inB.id, u.owner);
+    expect(assigneeListSchema.parse(json(owner.text)).canAssign).toBe(true);
+  });
+});
+
+// S3-17b: candidates = active staff with a role at the branch or chain-wide, own chat.view, not
+// yet an assignee; id + name only, by name, at most 20. Final eligibility: the POST (422).
+describe('GET /conversations/:id/assignees/candidates', () => {
+  const candidates = (conv: string, actor: SignedIn, query = '') =>
+    call('GET', `${base(conv)}/candidates${query}`, actor);
+  const idsOf = (text: string) =>
+    assigneeCandidateListSchema
+      .parse(json(text))
+      .items.map((i) => i.userId)
+      .sort();
+
+  it('suggests active staff of the branch with chat.view who are not assignees yet', async () => {
+    const aB = await assignedB(['saleB1']);
+    const reply = await candidates(aB.id, u.mgrB);
+    expect(reply.status).toBe(200);
+    expect(reply.headers['cache-control']).toBe('no-store');
+    const body = assigneeCandidateListSchema.parse(json(reply.text));
+    for (const item of body.items) expect(Object.keys(item).sort()).toEqual(['name', 'userId']);
+    const included: Key[] = ['owner', 'mgrB', 'mgrB2', 'saleB2', 'techB', 'viewOnly', 'pct'];
+    expect(idsOf(reply.text)).toEqual(included.map((k) => u[k].userId).sort());
+    for (const key of included) {
+      expect(body.items.find((i) => i.userId === u[key].userId)?.name).toBe(names[key]);
+    }
+    // Excluded: assigned, disabled, a role only at C, no role, no chat.view, another tenant.
+    const excluded: Key[] = [
+      'saleB1',
+      'disabled',
+      'mgrC',
+      'saleC',
+      'techC',
+      'noRole',
+      'queueOnly',
+      'ownerT2',
+    ];
+    for (const key of excluded) {
+      expect(reply.text, key).not.toContain(u[key].userId);
+    }
+    expect(reply.text).not.toContain(CUSTOMER_NAME);
+  });
+
+  it('q filters by name, LIKE wildcards literal; 400 on an unknown key or a q over 100', async () => {
+    const conv = await qB();
+    // A part of the name (its uuid), so no full staff name reaches the request log (leaks below).
+    const part = names.saleB2!.split(' ').at(-1)!.toUpperCase();
+    const byName = await candidates(conv.id, u.mgrB, `?q=${part}`);
+    expect(idsOf(byName.text)).toEqual([u.saleB2.userId]);
+    const wildcards = await candidates(conv.id, u.mgrB, `?q=${encodeURIComponent('%_')}`);
+    expect(idsOf(wildcards.text)).toEqual([u.pct.userId]);
+    const underscore = await candidates(conv.id, u.mgrB, '?q=_');
+    expect(idsOf(underscore.text)).toEqual([u.pct.userId]);
+    expect(idsOf((await candidates(conv.id, u.mgrB, '?q=')).text)).toContain(u.saleB2.userId);
+    expect(codeOf(await candidates(conv.id, u.mgrB, '?foo=1'))).toBe('400 BAD_REQUEST');
+    expect(codeOf(await candidates(conv.id, u.mgrB, `?q=${'a'.repeat(101)}`))).toBe(
+      '400 BAD_REQUEST',
+    );
+  });
+
+  it('at most 20, ordered by name', async () => {
+    const D = await branch(ta, 'Assign D');
+    const accD = await account(ta, D, u.owner.userId);
+    const conv = await conversation(ta, D, accD);
+    const tag = uuidv7();
+    const made: string[] = [];
+    await withTenant(ta, async (tx) => {
+      for (let i = 1; i <= ASSIGNEE_CANDIDATES_MAX + 2; i++) {
+        const id = uuidv7();
+        const fullName = `Ung Vien ${tag} ${String(i).padStart(2, '0')}`;
+        await tx.insert(users).values({
+          id,
+          tenantId: ta,
+          fullName,
+          email: `${id}@spa.vn`,
+          status: 'active',
+        });
+        await tx
+          .insert(userBranchRoles)
+          .values({ tenantId: ta, userId: id, roleId: saleRole, branchId: D });
+        made.push(id);
+      }
+    });
+    const reply = await candidates(conv.id, u.owner, `?q=${encodeURIComponent(`Ung Vien ${tag}`)}`);
+    expect(reply.status).toBe(200);
+    const { items } = assigneeCandidateListSchema.parse(json(reply.text));
+    expect(items.map((i) => i.userId)).toEqual(made.slice(0, ASSIGNEE_CANDIDATES_MAX));
+  });
+
+  it('four cases: 200 in scope, 403 without chat.assign, 404 out of scope / other tenant (same body)', async () => {
+    const aB = await assignedB(['saleB1']);
+    expect((await candidates(aB.id, u.owner)).status).toBe(200);
+    expect(codeOf(await candidates(aB.id, u.saleB1))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await candidates(aB.id, u.viewOnly))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await candidates(aB.id, u.queueOnly))).toBe('403 PERMISSION_DENIED');
+    const group = await conversation(ta, B, accB, { group: true });
+    const inB = await qB();
+    await conversation(ta, C, accC, { customerId: inB.customerId });
+    const misses = [
+      await candidates(aB.id, u.mgrC),
+      await candidates(foreign.id, u.owner),
+      await candidates(uuidv7(), u.owner),
+      await candidates('not-a-uuid', u.owner),
+      await candidates(group.id, u.owner),
+      await candidates(inB.id, u.mgrB),
+    ];
+    sameMisses(misses);
+    for (const miss of misses) expect(miss.headers['cache-control']).toBe('no-store');
+  });
+
+  it('a suggested candidate is assignable: POST with a Sale of the branch is 201', async () => {
+    const conv = await qB();
+    const suggested = idsOf((await candidates(conv.id, u.mgrB)).text);
+    expect(suggested).toContain(u.saleB2.userId);
+    const reply = await add(conv.id, u.mgrB, { userId: u.saleB2.userId, kind: 'sale' });
+    expect(reply.status).toBe(201);
+    expect(idsOf((await candidates(conv.id, u.mgrB)).text)).not.toContain(u.saleB2.userId);
   });
 });
 
@@ -806,4 +985,36 @@ it('returns 409 CUSTOMER_MERGED with no assignee writes for a stale conversation
   const reply = await add(stale.id, u.mgrB, { userId: u.saleB1.userId, kind: 'sale' });
   expect(codeOf(reply)).toBe('409 CUSTOMER_MERGED');
   expect(await rowsOf(stale.customerId)).toEqual(before);
+});
+
+// S3-15e1 (US-PUSH-03; brainstorm §3.7; invariants 1, 2): manual assignment only, same tx.
+it('enqueues one push.notify for manual assignment and none for self assignment', async () => {
+  const conv = await qB();
+  const jobs = () =>
+    withTenant(ta, async (tx) => {
+      const { rows } = await tx.execute(sql`SELECT payload->'data' AS data
+        FROM outbox_events WHERE event_type = 'queue.job' AND payload->>'type' = 'push.notify'
+          AND payload->'data'->>'notificationId' IN
+            (SELECT id::text FROM notifications WHERE conversation_id = ${conv.id})`);
+      return rows;
+    });
+  expect((await add(conv.id, u.mgrB, { userId: u.saleB1.userId, kind: 'sale' })).status).toBe(201);
+  const rows = await withTenant(ta, async (tx) => {
+    const result = await tx.execute<{ id: string }>(sql`SELECT id FROM notifications
+      WHERE conversation_id = ${conv.id} AND user_id = ${u.saleB1.userId}`);
+    return result.rows;
+  });
+  expect(rows).toHaveLength(1);
+  expect(await jobs()).toEqual([{ data: { notificationId: rows[0]!.id } }]);
+  const before = await jobs();
+  expect((await add(conv.id, u.mgrB, { userId: u.mgrB.userId, kind: 'technician' })).status).toBe(
+    201,
+  );
+  expect(await jobs()).toEqual(before);
+  const self = await withTenant(ta, async (tx) => {
+    const result = await tx.execute(sql`SELECT id FROM notifications
+      WHERE conversation_id = ${conv.id} AND user_id = ${u.mgrB.userId}`);
+    return result.rows;
+  });
+  expect(self).toEqual([]);
 });

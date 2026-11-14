@@ -40,6 +40,10 @@ export class ConversationListItemDto implements ConversationListItem {
     string | null;
   @ApiProperty({ enum: [...INBOX_CONVERSATION_STATUSES] })
   status!: ConversationListItem['status'];
+  // S3-16d; US-INB-14/15; brainstorm §3.7; invariants 1, 2, 7: read-time SLA.
+  @ApiProperty({ type: String, format: 'date-time', nullable: true }) awaitingReplySince!:
+    string | null;
+  @ApiProperty({ type: Boolean }) slaOverdue!: boolean;
   @ApiProperty({ format: 'date-time' }) lastMessageAt!: string;
   @ApiProperty({ type: String, nullable: true, maxLength: 100 }) lastMessagePreview!: string | null;
   @ApiProperty({ type: String, enum: [...DIRECTIONS], nullable: true })

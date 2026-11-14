@@ -2946,3 +2946,269 @@ export const attachments = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// S4-02a, migration 0052 (erd.md §14, decision 34): service catalogue, per-branch services and
+// resources. spa_app only: SELECT, INSERT, column UPDATE (erd.md §2.2), no DELETE: services and
+// resources are archived, a branch service is disabled. Opening hours, closures and booking
+// settings: S4-02a2.
+export const BOOKING_RESOURCE_KINDS = ['room', 'bed', 'machine'] as const;
+export const BOOKING_CONFIG_STATUSES = ['active', 'archived'] as const;
+
+const branchFk = (name: string, t: { tenantId: AnyPgColumn; branchId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [t.tenantId, t.branchId],
+    foreignColumns: [branches.tenantId, branches.id],
+  });
+const durationRange = (c: AnyPgColumn) => sql`${c} BETWEEN 5 AND 600 AND ${c} % 5 = 0`;
+const cleanupRange = (c: AnyPgColumn) => sql`${c} BETWEEN 0 AND 120`;
+const archivedMatchesStatus = (t: { status: AnyPgColumn; archivedAt: AnyPgColumn }) =>
+  sql`(${t.status} = 'archived') = (${t.archivedAt} IS NOT NULL)`;
+
+export const services = pgTable(
+  'services',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    name: text('name').notNull(),
+    category: text('category'),
+    description: text('description'),
+    durationMinutes: integer('duration_minutes').notNull(),
+    cleanupMinutes: integer('cleanup_minutes').notNull().default(0),
+    priceVnd: integer('price_vnd'),
+    requiresDoctor: boolean('requires_doctor').notNull().default(false),
+    resourceKind: text('resource_kind', { enum: BOOKING_RESOURCE_KINDS }),
+    sortOrder: integer('sort_order').notNull().default(0),
+    status: text('status', { enum: BOOKING_CONFIG_STATUSES }).notNull().default('active'),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('services_tenant_id_id_key').on(t.tenantId, t.id),
+    check('services_name_length', sql`char_length(${t.name}) BETWEEN 1 AND 120`),
+    check('services_category_length', sql`char_length(${t.category}) BETWEEN 1 AND 60`),
+    check('services_description_length', sql`char_length(${t.description}) <= 500`),
+    check('services_duration_minutes_range', durationRange(t.durationMinutes)),
+    check('services_cleanup_minutes_range', cleanupRange(t.cleanupMinutes)),
+    check('services_price_vnd_nonnegative', sql`${t.priceVnd} >= 0`),
+    check('services_resource_kind', sql`${t.resourceKind} IN (${inList(BOOKING_RESOURCE_KINDS)})`),
+    check('services_status', sql`${t.status} IN (${inList(BOOKING_CONFIG_STATUSES)})`),
+    check('services_archived_at_matches_status', archivedMatchesStatus(t)),
+    uniqueIndex('services_name_key')
+      .on(t.tenantId, sql`lower(${t.name})`)
+      .where(sql`${t.status} = 'active'`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// No row = the branch does not offer the service. Null overrides = the service's own values.
+export const branchServices = pgTable(
+  'branch_services',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    serviceId: uuid('service_id').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    durationMinutes: integer('duration_minutes'),
+    cleanupMinutes: integer('cleanup_minutes'),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ name: 'branch_services_pkey', columns: [t.tenantId, t.branchId, t.serviceId] }),
+    check('branch_services_duration_minutes_range', durationRange(t.durationMinutes)),
+    check('branch_services_cleanup_minutes_range', cleanupRange(t.cleanupMinutes)),
+    branchFk('branch_services_branch_fk', t),
+    foreignKey({
+      name: 'branch_services_service_fk',
+      columns: [t.tenantId, t.serviceId],
+      foreignColumns: [services.tenantId, services.id],
+    }),
+    index('branch_services_service_idx').on(t.tenantId, t.serviceId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// branch_id is final (trigger branch_id_final); (tenant_id, branch_id, id) is the FK target of
+// appointments and holds (S4-03).
+export const resources = pgTable(
+  'resources',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    name: text('name').notNull(),
+    kind: text('kind', { enum: BOOKING_RESOURCE_KINDS }).notNull(),
+    capacity: integer('capacity').notNull().default(1),
+    status: text('status', { enum: BOOKING_CONFIG_STATUSES }).notNull().default('active'),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('resources_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('resources_tenant_id_branch_id_id_key').on(t.tenantId, t.branchId, t.id),
+    check('resources_name_length', sql`char_length(${t.name}) BETWEEN 1 AND 100`),
+    check('resources_kind', sql`${t.kind} IN (${inList(BOOKING_RESOURCE_KINDS)})`),
+    check('resources_capacity_range', sql`${t.capacity} BETWEEN 1 AND 20`),
+    check('resources_status', sql`${t.status} IN (${inList(BOOKING_CONFIG_STATUSES)})`),
+    check('resources_archived_at_matches_status', archivedMatchesStatus(t)),
+    branchFk('resources_branch_fk', t),
+    uniqueIndex('resources_name_key')
+      .on(t.tenantId, t.branchId, sql`lower(${t.name})`)
+      .where(sql`${t.status} = 'active'`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S4-02a2, migration 0053 (erd.md §14, decision 35): branch opening hours, closures and booking
+// settings. spa_app only: SELECT, INSERT, column UPDATE (erd.md §2.2); DELETE only on opening
+// hours and closures. Opening hours are wall-clock Asia/Ho_Chi_Minh; their no_overlap trigger
+// needs the branch's branch_booking_settings row (P0002) and refuses an overlapping range of the
+// same weekday (23P01). auto_approve is held false by a CHECK (US-BKG-18).
+export const SLOT_STEP_MINUTES = [5, 10, 15, 30, 60] as const;
+
+// No row = the defaults below. Its row lock serializes writers of the branch's opening hours.
+export const branchBookingSettings = pgTable(
+  'branch_booking_settings',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    minLeadMinutes: integer('min_lead_minutes').notNull().default(60),
+    maxAdvanceDays: integer('max_advance_days').notNull().default(14),
+    slotStepMinutes: integer('slot_step_minutes').notNull().default(15),
+    autoApprove: boolean('auto_approve').notNull().default(false),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ name: 'branch_booking_settings_pkey', columns: [t.tenantId, t.branchId] }),
+    check(
+      'branch_booking_settings_min_lead_minutes_range',
+      sql`${t.minLeadMinutes} BETWEEN 0 AND 10080`,
+    ),
+    check(
+      'branch_booking_settings_max_advance_days_range',
+      sql`${t.maxAdvanceDays} BETWEEN 1 AND 90`,
+    ),
+    check(
+      'branch_booking_settings_slot_step_minutes',
+      sql`${t.slotStepMinutes} IN (${sql.raw(SLOT_STEP_MINUTES.join(', '))})`,
+    ),
+    check('branch_booking_settings_auto_approve_off', sql`${t.autoApprove} = false`),
+    check(
+      'branch_booking_settings_lead_within_advance',
+      sql`${t.minLeadMinutes} < ${t.maxAdvanceDays} * 1440`,
+    ),
+    branchFk('branch_booking_settings_branch_fk', t),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// weekday: ISO 1 = Monday ... 7 = Sunday. No row for a weekday = closed that day.
+export const branchOpeningHours = pgTable(
+  'branch_opening_hours',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    weekday: smallint('weekday').notNull(),
+    opensAt: time('opens_at').notNull(),
+    closesAt: time('closes_at').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'branch_opening_hours_pkey',
+      columns: [t.tenantId, t.branchId, t.weekday, t.opensAt],
+    }),
+    check('branch_opening_hours_weekday_range', sql`${t.weekday} BETWEEN 1 AND 7`),
+    check('branch_opening_hours_span', sql`${t.opensAt} < ${t.closesAt}`),
+    branchFk('branch_opening_hours_branch_fk', t),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// reason is free text: never in logs, audit, outbox or push.
+export const branchClosures = pgTable(
+  'branch_closures',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    closedOn: date('closed_on').notNull(),
+    reason: text('reason'),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('branch_closures_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('branch_closures_branch_day_key').on(t.tenantId, t.branchId, t.closedOn),
+    check('branch_closures_reason_length', sql`char_length(${t.reason}) <= 200`),
+    branchFk('branch_closures_branch_fk', t),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S4-02b, migration 0054 (erd.md §14, decision 34): performers per branch and their skills.
+// spa_app only (erd.md §2.2): branch_performers SELECT, INSERT, UPDATE of is_doctor, status,
+// updated_at (no DELETE); staff_skills SELECT, INSERT, DELETE (no UPDATE). Triggers keep the
+// doctor-only rule (23514, PERFORMER_NOT_QUALIFIED): staff_skills.doctor_only on INSERT,
+// branch_performers.doctor_flag on is_doctor true -> false, services.doctor_flag on
+// requires_doctor false -> true; locks always services, then branch_performers.
+export const BRANCH_PERFORMER_STATUSES = ['active', 'inactive'] as const;
+
+// The anti-overlap lock point of S4-03 (decision 34). Availability also needs users.status and a
+// role at the branch, read at query time.
+export const branchPerformers = pgTable(
+  'branch_performers',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    isDoctor: boolean('is_doctor').notNull().default(false),
+    status: text('status', { enum: BRANCH_PERFORMER_STATUSES }).notNull().default('active'),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ name: 'branch_performers_pkey', columns: [t.tenantId, t.branchId, t.userId] }),
+    check('branch_performers_status', sql`${t.status} IN (${inList(BRANCH_PERFORMER_STATUSES)})`),
+    branchFk('branch_performers_branch_fk', t),
+    foreignKey({
+      name: 'branch_performers_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('branch_performers_user_idx').on(t.tenantId, t.userId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// No row = the performer does not do the service at that branch.
+export const staffSkills = pgTable(
+  'staff_skills',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    serviceId: uuid('service_id').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'staff_skills_pkey',
+      columns: [t.tenantId, t.branchId, t.userId, t.serviceId],
+    }),
+    foreignKey({
+      name: 'staff_skills_performer_fk',
+      columns: [t.tenantId, t.branchId, t.userId],
+      foreignColumns: [
+        branchPerformers.tenantId,
+        branchPerformers.branchId,
+        branchPerformers.userId,
+      ],
+    }),
+    foreignKey({
+      name: 'staff_skills_service_fk',
+      columns: [t.tenantId, t.serviceId],
+      foreignColumns: [services.tenantId, services.id],
+    }),
+    index('staff_skills_service_idx').on(t.tenantId, t.serviceId),
+    tenantIsolation(),
+  ],
+).enableRLS();

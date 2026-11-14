@@ -47,6 +47,7 @@ type MessageRow = Pick<
   | 'receivedAt'
   | 'tenantId'
   | 'attachment'
+  | 'delivery'
 > & {
   id: string;
   sentAt: string;
@@ -79,6 +80,7 @@ export async function insertMessage(tx: Tx, row: MessageRow): Promise<void> {
     direction: row.direction,
     origin: row.origin,
     contentKind: row.contentKind,
+    live: row.delivery === 'live', // S3-15a (brainstorm §3.1)
   });
   // Only downloadable media get an attachment row: a sticker has catalogue ids, no file of its own
   // (it renders from contentKind), and a link's address is message content (link_url).

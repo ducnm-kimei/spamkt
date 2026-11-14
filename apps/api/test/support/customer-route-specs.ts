@@ -1,0 +1,158 @@
+// S3-20c: the customer route table of the customer permission matrix
+// (rbac/customer-permission-matrix.test.ts), shared with S3-20d (write routes). Each entry names
+// what the route does (`check`) and the documents give the permission of each check
+// (permissions.md §2, §7.1 item 2h; US-CUS-02/04/07/09); the expected outcome of a call comes from
+// the independent model support/customer-access.ts, never from production code. Read routes only
+// in this table (GET, plus the two POSTs that change no business data); the write routes (S3-20d)
+// are in the matrix file, and isCustomerRoute / missingCustomerRoutes below cover both.
+
+export type CustomerTarget = 'list' | 'customer' | 'none';
+export type CustomerCheck =
+  'view' | 'consentView' | 'phone' | 'clinicalView' | 'duplicates' | 'definitions';
+
+export interface CustomerRouteSpec {
+  readonly target: CustomerTarget;
+  readonly check: CustomerCheck;
+  /** Body of the call (POST routes); a GET sends none. */
+  readonly body?: () => unknown;
+  /** US-CUS-02: opening the id of a merged customer goes to the kept profile (if in scope, else
+   * 404); the expected outcome on a merged fixture is the kept customer's. */
+  readonly followsMerge?: boolean;
+  /** The route has a `:photoId` the matrix fills (a real photo of the target when it has one). */
+  readonly photoParam?: boolean;
+  /** Each 200 writes one audit row of this action on the customer (invariants 7, 8). */
+  readonly audit?: 'customer.clinical_viewed' | 'customer.phone_viewed';
+  /** Status of the permitted call when it is not the handler's success status (with `note`). */
+  readonly ok?: number;
+  readonly okCode?: string;
+  readonly note?: string;
+}
+
+/** The permission the documents name for each check; the route's declared permission must be it.
+ * permissions.md §2 and §7.1 item 2h: the profile, lists, consents (S3-12), tag and field
+ * definitions (S3-10c), duplicates (S3-11) read with customer.view; the full phone with
+ * customer.phone.full (US-CUS-04); skin/health reads with customer.clinical.view (US-CUS-09). */
+export const CUSTOMER_PERMISSION_OF: Record<CustomerCheck, string> = {
+  view: 'customer.view',
+  consentView: 'customer.view',
+  phone: 'customer.phone.full',
+  clinicalView: 'customer.clinical.view',
+  duplicates: 'customer.view',
+  definitions: 'customer.view',
+};
+
+/** POST routes that only read (no business data changes; each success writes an audit row). */
+export const CUSTOMER_READ_POSTS: ReadonlySet<string> = new Set([
+  'POST /customers/:id/phone/reveal',
+  'POST /customers/:id/clinical/photos/:photoId/url',
+]);
+
+/** The read routes of the customer matrix. Write routes (S3-20d) are not listed here. */
+export const CUSTOMER_READ_ROUTE_SPECS: Record<string, CustomerRouteSpec> = {
+  'GET /customers': { target: 'list', check: 'view' },
+  'GET /customers/duplicates': { target: 'none', check: 'duplicates' },
+  'GET /customer-tags': { target: 'none', check: 'definitions' },
+  'GET /customer-fields': { target: 'none', check: 'definitions' },
+  'GET /customers/:id': { target: 'customer', check: 'view', followsMerge: true },
+  // Interpretation (to confirm): the timeline is a section of the profile (US-CUS-07) opened from
+  // US-CUS-02, so the merged id goes to the kept customer's timeline as the profile does.
+  'GET /customers/:id/timeline': { target: 'customer', check: 'view', followsMerge: true },
+  'GET /customers/:id/consents': { target: 'customer', check: 'consentView' },
+  'POST /customers/:id/phone/reveal': {
+    target: 'customer',
+    check: 'phone',
+    body: () => ({}),
+    audit: 'customer.phone_viewed',
+  },
+  'GET /customers/:id/clinical': {
+    target: 'customer',
+    check: 'clinicalView',
+    audit: 'customer.clinical_viewed',
+  },
+  'GET /customers/:id/clinical/notes': {
+    target: 'customer',
+    check: 'clinicalView',
+    audit: 'customer.clinical_viewed',
+  },
+  'POST /customers/:id/clinical/photos/:photoId/url': {
+    target: 'customer',
+    check: 'clinicalView',
+    body: () => ({}),
+    photoParam: true,
+    audit: 'customer.clinical_viewed',
+  },
+};
+
+interface RouteLike {
+  readonly verb?: string;
+  readonly route: string;
+  readonly permission?: string | undefined;
+}
+
+const verbOf = (r: RouteLike) => r.verb ?? r.route.split(' ', 1)[0]!;
+
+/** A mounted customer read route: permission customer.* or a path under /customer*, GET or one of
+ * the read-only POSTs (a route there with another permission still needs an entry). */
+export const isCustomerReadRoute = (r: RouteLike): boolean =>
+  (r.permission?.startsWith('customer.') === true ||
+    (r.route.split(' ')[1] ?? '').startsWith('/customer')) &&
+  (verbOf(r) === 'GET' || CUSTOMER_READ_POSTS.has(r.route));
+
+/** Mounted customer read routes without an entry in `specs` (a new route turns the matrix red). */
+export const missingCustomerSpecs = (
+  rows: readonly RouteLike[],
+  specs: Readonly<Record<string, unknown>>,
+): string[] =>
+  rows
+    .filter(isCustomerReadRoute)
+    .filter((r) => !(r.route in specs))
+    .map((r) => r.route);
+
+/** Entries of `specs` that name no mounted customer read route. */
+export const staleCustomerSpecs = (
+  rows: readonly RouteLike[],
+  specs: Readonly<Record<string, unknown>>,
+): string[] => {
+  const mounted = new Set(rows.filter(isCustomerReadRoute).map((r) => r.route));
+  return Object.keys(specs).filter((k) => !mounted.has(k));
+};
+
+// S3-20d: coverage of EVERY customer route (reads above, writes in the matrix file). A customer
+// route is a mounted route whose permission is customer.* or whose path is under /customer*.
+
+/** Routes under /customer* that are no customer data access: the tag catalogue and custom field
+ * definitions are written with tenant.settings (§7.1 item 2h, S3-10c), whole-spa settings with no
+ * customer scope; their four cases are in test/customer/customer-definitions-http.test.ts. The
+ * matrix checks they still declare tenant.settings, so a customer.* route never hides here. */
+export const CUSTOMER_SETTINGS_ROUTES: ReadonlySet<string> = new Set([
+  'POST /customer-tags',
+  'PATCH /customer-tags/:id',
+  'POST /customer-fields',
+  'PATCH /customer-fields/:id',
+]);
+
+/** A mounted customer route (read or write): permission customer.* or a path under /customer*,
+ * the settings routes aside. */
+export const isCustomerRoute = (r: RouteLike): boolean =>
+  (r.permission?.startsWith('customer.') === true ||
+    (r.route.split(' ')[1] ?? '').startsWith('/customer')) &&
+  !CUSTOMER_SETTINGS_ROUTES.has(r.route);
+
+/** Mounted customer routes without an entry in `specs` (a new route turns the matrix red). */
+export const missingCustomerRoutes = (
+  rows: readonly RouteLike[],
+  specs: Readonly<Record<string, unknown>>,
+): string[] =>
+  rows
+    .filter(isCustomerRoute)
+    .filter((r) => !(r.route in specs))
+    .map((r) => r.route);
+
+/** Entries of `specs` that name no mounted customer route. */
+export const staleCustomerRoutes = (
+  rows: readonly RouteLike[],
+  specs: Readonly<Record<string, unknown>>,
+): string[] => {
+  const mounted = new Set(rows.filter(isCustomerRoute).map((r) => r.route));
+  return Object.keys(specs).filter((k) => !mounted.has(k));
+};

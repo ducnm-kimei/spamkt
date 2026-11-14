@@ -4,7 +4,7 @@ import type { PushDevice } from '@spamkt/shared';
 import type { Tx } from '../../platform/db/index.js';
 
 // Same predicate as SESSION_LIVE in auth/sessions.repository.ts; no reverse dependency.
-const LIVE = sql`(user_sessions.revoked_at IS NULL AND user_sessions.idle_expires_at > now()
+export const LIVE = sql`(user_sessions.revoked_at IS NULL AND user_sessions.idle_expires_at > now()
   AND user_sessions.expires_at > now())`;
 export interface SubscriptionRow {
   id: string;

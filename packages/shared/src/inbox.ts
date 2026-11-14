@@ -10,6 +10,8 @@ export const INBOX_PAGE_MAX_LIMIT = 50;
 /** Unread counts and tab counters stop here (the UI shows "99+"). */
 export const UNREAD_COUNT_CAP = 100;
 export const INBOX_CONVERSATION_STATUSES = ['new', 'open', 'waiting', 'done'] as const;
+// S3-16d; US-INB-14/15; brainstorm §3.7; invariants 1, 2, 7: read-time SLA.
+export const INBOX_SLA_FILTERS = ['overdue'] as const;
 export const INBOX_QUEUE_FILTERS = ['unassigned', 'exclude'] as const;
 const MEDIA_KINDS = ['photo', 'video', 'file', 'voice'] as const;
 export const INBOX_CONTENT_KINDS = [
@@ -41,6 +43,7 @@ const limitValue = z
   .transform(Number)
   .pipe(z.number().int().min(1).max(INBOX_PAGE_MAX_LIMIT));
 const limit = limitValue.default(INBOX_PAGE_DEFAULT_LIMIT);
+const lowerUuid = z.uuid().transform((v) => v.toLowerCase());
 /** `branchIds` is parsed apart (parseBranchFilter), never through this schema. */
 export const conversationListQuerySchema = z.strictObject({
   cursor: cursorSchema.optional(),
@@ -48,6 +51,11 @@ export const conversationListQuerySchema = z.strictObject({
   channelAccountId: z.uuid().optional(),
   status: conversationStatusSchema.optional(),
   queue: z.enum(INBOX_QUEUE_FILTERS).optional(),
+  sla: z.enum(INBOX_SLA_FILTERS).optional(),
+  // S3-17a; US-INB-17; brainstorm §3.1; invariant 2: server-side filters inside the list scope.
+  unread: z.literal('true').optional(),
+  assigneeUserId: lowerUuid.optional(),
+  tagId: lowerUuid.optional(),
 });
 export const messagePageQuerySchema = z.strictObject({ cursor: cursorSchema.optional(), limit });
 // Lengths in Unicode code points, as char_length and previewOf count them (not UTF-16 units).
@@ -79,6 +87,8 @@ export const conversationListItemSchema = z.strictObject({
   customerId: z.uuid().nullable(),
   name: name.nullable(),
   status: conversationStatusSchema,
+  awaitingReplySince: instant.nullable(),
+  slaOverdue: z.boolean(),
   lastMessageAt: instant,
   lastMessagePreview: chars(0, 100).nullable(),
   lastMessageDirection: direction.nullable(),
@@ -256,7 +266,6 @@ export const notificationListSchema = z.strictObject({
   ...pageOf(notificationItemSchema).shape,
   unreadCount,
 });
-const lowerUuid = z.uuid().transform((v) => v.toLowerCase());
 /** Exactly one of: up to 100 ids of the caller's rows (others ignored), or every row. */
 export const markNotificationsReadBodySchema = z.union([
   z.strictObject({ ids: z.array(lowerUuid).min(1).max(NOTIFICATION_READ_MAX) }),

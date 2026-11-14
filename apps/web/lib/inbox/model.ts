@@ -2,12 +2,15 @@
 // list and counter (CLAUDE.md invariant 2); the tabs here only pick which `queue` to ask for.
 import {
   INBOX_CONVERSATION_STATUSES,
+  MENTION_MAX,
   RETRYABLE_SEND_ERRORS,
   SEND_MESSAGE_TEXT_MAX,
   UNREAD_COUNT_CAP,
   type ConversationListItem,
   type ConversationStatus,
   type InboxMessage,
+  type InternalNote,
+  type NotePage,
 } from '@spamkt/shared';
 import type { Me } from '@/lib/auth/use-me';
 
@@ -34,6 +37,11 @@ export interface InboxFilters {
   readonly tab: InboxTabKey;
   readonly status?: ConversationStatus;
   readonly account?: string;
+  // S3-17c (US-INB-14/15; brainstorm §3.1): sent to the API as they are; it does the filtering.
+  readonly unread?: true;
+  readonly overdue?: true;
+  readonly assignee?: string;
+  readonly tag?: string;
 }
 export interface ConversationPage {
   readonly items: ConversationListItem[];
@@ -62,7 +70,11 @@ export function inboxTabsOf(me: Pick<Me, 'permissions'>): InboxTab[] {
 const isStatus = (value: string | null): value is ConversationStatus =>
   (INBOX_CONVERSATION_STATUSES as readonly (string | null)[]).includes(value);
 
-/** `?tab=&status=&account=`; anything not allowed or not valid falls back or is dropped. */
+const uuidParam = (value: string | null): string | undefined =>
+  value !== null && UUID.test(value) ? value.toLowerCase() : undefined;
+
+/** `?tab=&status=&account=&unread=1&sla=overdue&assignee=&tag=`; anything not allowed or not valid
+ * falls back or is dropped. */
 export function parseInboxFilters(
   params: URLSearchParams,
   tabs: readonly InboxTab[],
@@ -71,10 +83,16 @@ export function parseInboxFilters(
   const tab = tabs.find((t) => t.key === wanted)?.key ?? tabs[0]?.key ?? 'mine';
   const status = params.get('status');
   const account = params.get('account');
+  const assignee = uuidParam(params.get('assignee'));
+  const tag = uuidParam(params.get('tag'));
   return {
     tab,
     ...(isStatus(status) ? { status } : {}),
     ...(account !== null && UUID.test(account) ? { account } : {}),
+    ...(params.get('unread') === '1' ? { unread: true as const } : {}),
+    ...(params.get('sla') === 'overdue' ? { overdue: true as const } : {}),
+    ...(assignee ? { assignee } : {}),
+    ...(tag ? { tag } : {}),
   };
 }
 
@@ -83,8 +101,27 @@ export function inboxQueryString(filters: InboxFilters): string {
   const params = new URLSearchParams({ tab: filters.tab });
   if (filters.status) params.set('status', filters.status);
   if (filters.account) params.set('account', filters.account);
+  if (filters.unread) params.set('unread', '1');
+  if (filters.overdue) params.set('sla', 'overdue');
+  if (filters.assignee) params.set('assignee', filters.assignee);
+  if (filters.tag) params.set('tag', filters.tag);
   return params.toString();
 }
+
+/** Any filter besides the tab: an empty list then means "nothing matches", not "no conversations". */
+export const hasNarrowingFilter = (filters: InboxFilters): boolean =>
+  Boolean(
+    filters.status ||
+    filters.account ||
+    filters.unread ||
+    filters.overdue ||
+    filters.assignee ||
+    filters.tag,
+  );
+
+/** Whole minutes since the wait began (never below 0: a clock a little behind shows 0). */
+export const overdueMinutes = (awaitingReplySince: string, now: Date): number =>
+  Math.max(0, Math.floor((now.getTime() - Date.parse(awaitingReplySince)) / 60_000));
 
 /** The unread badge: none for 0, "99+" at the API's cap. */
 export const unreadLabel = (n: number): string | null =>
@@ -224,6 +261,50 @@ export function withPendingSends(
   return { pages: [{ items, nextCursor: first?.nextCursor ?? null }, ...rest], local };
 }
 
+// S3-17e; US-INB-11; brainstorm §3.5; invariant 2: messages and internal notes are two newest-first
+// streams with their own cursors; the thread shows them by time. Display only: the API scopes both.
+export type ThreadItem =
+  | { readonly kind: 'message'; readonly message: InboxMessage }
+  | { readonly kind: 'note'; readonly note: InternalNote };
+
+const timeOf = (item: ThreadItem) =>
+  item.kind === 'message' ? item.message.sentAt : item.note.createdAt;
+const idOf = (item: ThreadItem) => (item.kind === 'message' ? item.message.id : item.note.id);
+/** Newest first by (time, id); at one instant a message comes before a note. */
+const newestItemFirst = (a: ThreadItem, b: ThreadItem) => {
+  if (timeOf(a) !== timeOf(b)) return timeOf(a) < timeOf(b) ? 1 : -1;
+  if (a.kind !== b.kind) return a.kind === 'message' ? -1 : 1;
+  return idOf(a) < idOf(b) ? 1 : idOf(a) > idOf(b) ? -1 : 0;
+};
+
+/**
+ * The two streams as one, newest first. While older messages remain, a note older than the oldest
+ * loaded message stays out (the messages between are not loaded yet). `needOlderNotes`: the note
+ * stream has more pages and does not yet reach back past the oldest message shown.
+ */
+export function threadItemsOf(
+  messagePages: readonly MessagePage[],
+  notePages: readonly NotePage[],
+  hasOlderMessages: boolean,
+): { items: ThreadItem[]; needOlderNotes: boolean } {
+  const messages = messagePages.flatMap((page) => page.items);
+  const notes = notePages.flatMap((page) => page.items);
+  const oldest = messages.at(-1)?.sentAt;
+  const kept =
+    hasOlderMessages && oldest !== undefined ? notes.filter((n) => n.createdAt >= oldest) : notes;
+  const items: ThreadItem[] = [
+    ...messages.map((message) => ({ kind: 'message' as const, message })),
+    ...kept.map((note) => ({ kind: 'note' as const, note })),
+  ];
+  // Without notes the messages are already in the API's order: keep it (same input, same output).
+  if (kept.length > 0) items.sort(newestItemFirst);
+  const moreNotes = notePages.length > 0 && notePages[notePages.length - 1]?.nextCursor != null;
+  const oldestNote = notes.at(-1)?.createdAt;
+  const lagging =
+    !hasOlderMessages || oldest === undefined || oldestNote === undefined || oldestNote > oldest;
+  return { items, needOlderNotes: moreNotes && lagging };
+}
+
 // S2-17d: the composer (brainstorm D3, D11). Counted like the API: code points, not UTF-16 units.
 /** The "n/4000" counter shows past this many code points. */
 export const COUNTER_FROM = 3500;
@@ -241,4 +322,57 @@ export function composerStateOf(flags: {
 }): ComposerState {
   if (!flags.canSend) return 'read_only';
   return flags.removed || flags.lockedByConflict ? 'removed' : 'editable';
+}
+
+// S3-17f; US-INB-12; brainstorm §3.6; invariant 2: @mention helpers of the note composer. The ids
+// sent come only from people picked from the API's suggestions; the server checks them again.
+const MENTION_QUERY_MAX = 40;
+/** The text after the nearest `@` before the caret, if that `@` starts the text or follows a space. */
+export function activeMentionQuery(
+  text: string,
+  caret: number,
+): { start: number; query: string } | null {
+  const before = text.slice(0, caret);
+  const start = before.lastIndexOf('@');
+  if (start < 0) return null;
+  if (start > 0 && !/\s/.test(before.charAt(start - 1))) return null;
+  const query = before.slice(start + 1);
+  if (query.includes('\n') || [...query].length > MENTION_QUERY_MAX) return null;
+  return { start, query };
+}
+
+/** Replaces `@query` (start..caret) by `@Tên ` and puts the caret after it. */
+export function insertMention(
+  text: string,
+  start: number,
+  caret: number,
+  name: string,
+): { text: string; caret: number } {
+  const inserted = `@${name} `;
+  return {
+    text: text.slice(0, start) + inserted + text.slice(caret),
+    caret: start + inserted.length,
+  };
+}
+
+/**
+ * Picked people whose `@Tên` is still in the text, matched on a name boundary (a letter or digit
+ * right after it does not count). At each `@` the longest picked name wins, so "@Lan Anh" counts
+ * "Lan Anh" and not "Lan". No duplicates, at most MENTION_MAX.
+ */
+export function mentionIdsIn(
+  text: string,
+  picked: readonly { userId: string; name: string }[],
+): string[] {
+  const byLength = [...picked].sort((a, b) => b.name.length - a.name.length);
+  const ids = new Set<string>();
+  for (let at = text.indexOf('@'); at >= 0; at = text.indexOf('@', at + 1)) {
+    const rest = text.slice(at + 1);
+    const hit = byLength.find(
+      (person) =>
+        rest.startsWith(person.name) && !/^[\p{L}\p{N}]/u.test(rest.slice(person.name.length)),
+    );
+    if (hit) ids.add(hit.userId);
+  }
+  return [...ids].slice(0, MENTION_MAX);
 }

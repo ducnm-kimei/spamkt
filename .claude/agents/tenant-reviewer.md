@@ -2,7 +2,7 @@
 name: tenant-reviewer
 description: Review độc lập một PR của spamkt chạm DB, migration, RLS, quyền có phạm vi, API, realtime/push hay dữ liệu nhạy cảm. Dùng ở bước review của cook2 (§6.5) cho PR R2/R3 trong các vùng đó; chỉ nhận số PR và mức review.
 tools: Read, Grep, Glob, Bash, Skill
-model: inherit
+model: opus
 skills:
   - tenant-data
   - db-migration

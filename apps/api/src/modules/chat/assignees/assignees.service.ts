@@ -2,13 +2,19 @@
 // invariants 2, 3, 8. Permissions are read again in the transaction of the read or the write (the
 // guard's check is not the scope): the list uses the scope of GET /conversations/:id; a write needs
 // chat.assign (none = 403, even to assign oneself), scoped by assignTarget (else the same 404).
+// S3-17b (brainstorm §3.2; invariants 2, 3): canAssign on the list and the candidates use
+// findAssignTarget, the scope of the writes: a display flag and a suggestion; the writes check
+// again.
 import { Inject, Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
   AUTH_ERROR_CODES,
   addAssigneeBodySchema,
   type Assignee,
+  type AssigneeCandidateList,
   type AssigneeList,
+  assigneeCandidateListSchema,
+  assigneeCandidatesQuerySchema,
   assigneeListSchema,
   assigneeSchema,
   scopeOf,
@@ -23,7 +29,13 @@ import { loadEffectivePermissions } from '../../rbac/permissions.repository.js';
 import { verifiedScope } from '../../rbac/scope-sql.js';
 import { conversationAccessOf, findConversationInScope } from '../conversation-scope.js';
 import type { InboxActor } from '../inbox.service.js';
-import { assignTarget, changeAssignees, listAssignees } from './assignee-writes.js';
+import {
+  assignTarget,
+  changeAssignees,
+  findAssignTarget,
+  listAssigneeCandidates,
+  listAssignees,
+} from './assignee-writes.js';
 
 type Change = Omit<Parameters<typeof changeAssignees>[3], 'actorUserId'>;
 const badRequest = () => new AppException(400, API_ERROR_CODES.BAD_REQUEST);
@@ -32,6 +44,32 @@ async function effectiveOf(tx: Tx, actor: InboxActor) {
   const loaded = await loadEffectivePermissions(tx, actor.userId);
   if (loaded === undefined) throw new AppException(401, AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED);
   return loaded.effective;
+}
+
+/** The caller's chat.assign as a scope access (none = 403 PERMISSION_DENIED). */
+async function assignAccessOf(tx: Tx, actor: InboxActor) {
+  const assign = scopeOf(await effectiveOf(tx, actor), 'chat.assign');
+  if (assign === undefined) throw new AppException(403, PERMISSION_DENIED);
+  return { userId: actor.userId, scope: verifiedScope(assign) };
+}
+
+/** Display flag: chat.assign and the write routes' target reached (their 404 = false). */
+async function canAssign(
+  tx: Tx,
+  effective: Awaited<ReturnType<typeof effectiveOf>>,
+  actor: InboxActor,
+  conversationId: string,
+): Promise<boolean> {
+  const assign = scopeOf(effective, 'chat.assign');
+  if (assign === undefined) return false;
+  const access = { userId: actor.userId, scope: verifiedScope(assign) };
+  try {
+    await findAssignTarget(tx, access, conversationId);
+    return true;
+  } catch (error) {
+    if (error instanceof AppException && error.getStatus() === 404) return false;
+    throw error;
+  }
 }
 
 function parsed<S extends z.ZodType>(schema: S, raw: unknown): z.infer<S> {
@@ -46,11 +84,28 @@ export class AssigneesService {
 
   list(actor: InboxActor, conversationId: string): Promise<AssigneeList> {
     return withTenant(actor.tenantId, async (tx) => {
-      const access = conversationAccessOf(await effectiveOf(tx, actor), actor.userId);
+      const effective = await effectiveOf(tx, actor);
+      const access = conversationAccessOf(effective, actor.userId);
       const { customerId } = await findConversationInScope(tx, access, conversationId);
-      // A group has no customer, so no assignee.
-      const items = customerId === null ? [] : await listAssignees(tx, customerId);
-      return assigneeListSchema.parse({ items });
+      // A group has no customer, so no assignee and nothing to assign.
+      if (customerId === null) return assigneeListSchema.parse({ items: [], canAssign: false });
+      const items = await listAssignees(tx, customerId);
+      const flag = await canAssign(tx, effective, actor, conversationId);
+      return assigneeListSchema.parse({ items, canAssign: flag });
+    });
+  }
+
+  /** S3-17b: up to 20 suggested assignees (chat.assign, the write scope, else the same 404). */
+  async candidates(
+    actor: InboxActor,
+    conversationId: string,
+    rawQuery: unknown,
+  ): Promise<AssigneeCandidateList> {
+    const { q } = parsed(assigneeCandidatesQuerySchema, rawQuery);
+    return withTenant(actor.tenantId, async (tx) => {
+      const target = await findAssignTarget(tx, await assignAccessOf(tx, actor), conversationId);
+      const items = await listAssigneeCandidates(tx, target, q);
+      return assigneeCandidateListSchema.parse({ items });
     });
   }
 
@@ -58,10 +113,7 @@ export class AssigneesService {
    * `shown` as the list shows it. `created` false: nothing was written. */
   private write(actor: InboxActor, conversationId: string, change: Change, shown?: string) {
     return withTenant(actor.tenantId, async (tx) => {
-      const assign = scopeOf(await effectiveOf(tx, actor), 'chat.assign');
-      if (assign === undefined) throw new AppException(403, PERMISSION_DENIED);
-      const access = { userId: actor.userId, scope: verifiedScope(assign) };
-      const target = await assignTarget(tx, access, conversationId);
+      const target = await assignTarget(tx, await assignAccessOf(tx, actor), conversationId);
       const actorUserId = actor.userId;
       const created = await changeAssignees(tx, this.audit, target, { ...change, actorUserId });
       const id = shown?.toLowerCase();

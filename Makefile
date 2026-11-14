@@ -27,7 +27,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (local CI, cook2 verify.sh) runs at once. Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status cook3 cook3-bg up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -139,12 +139,14 @@ $(error MIGRATE_DB may only name a spamkt_migrate_gate* scratch database)
 endif
 RUN_MIGRATE = $(COMPOSE) run --rm $(TOOLS_BUILD) $(if $(MIGRATE_DB),-e DB_NAME=$(MIGRATE_DB)) migrate sh -c
 
-test: ## Migrate the test DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), then test-sql and test-migrate-gate (under the heavy lock)
+test: ## Migrate the test DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), then the log scan, then test-sql and test-migrate-gate (under the heavy lock)
 	@$(HEAVY) $(MAKE) --no-print-directory test-suite
 
 # The body of make test, run under the heavy lock; call make test, not this.
+# S3-20g: every @spamkt/api logger is teed to TEST_LOG_DIR (apps/api/test/setup/log-tee.ts), then
+# log-scan.mjs fails on a full phone or skin/health data in those lines (exit 2: nothing was teed).
 test-suite: test-db
-	$(TOOLS) npm test
+	$(TOOLS) sh -c 'rm -rf .test-tmp/test-logs && TEST_LOG_DIR=/repo/.test-tmp/test-logs npm test && node apps/api/test/support/log-scan.mjs .test-tmp/test-logs'
 	$(RUN_TEST_SQL)
 	$(MAKE) --no-print-directory test-migrate-gate
 
@@ -189,6 +191,30 @@ test-s2-report-run: test-db
 	$(TOOLS) env LATENCY_OUT=$(S2_OUT)/latency.json $(S2_VITEST) apps/api/test/soak/realtime-latency.serial.test.ts
 	$(TOOLS_NODEPS) node apps/api/test/soak/s2-report.mjs $(S2_OUT)
 
+# S3-20f measurements for the PR (not part of make test): the chat and customer permission matrices,
+# the realtime and push recipient matrices, the push p95, the push storm and the auto-assign race
+# over HTTP, each writing its ledger under S3_OUT (route/event/kind names, counts, codes, timings
+# only), then s3-report.mjs prints them as markdown tables (no ids).
+.PHONY: test-s3-report test-s3-report-run
+S3_OUT := .test-tmp/s3-20
+test-s3-report: ## S3-20 matrices, push storm, auto-assign race and push p95 with their ledgers, then a markdown summary (heavy lock)
+	@$(HEAVY) $(MAKE) --no-print-directory test-s3-report-run
+test-s3-report-run: test-db
+	mkdir -p $(S3_OUT)
+	rm -f $(S3_OUT)/chat-matrix.json $(S3_OUT)/customer-matrix.json $(S3_OUT)/realtime-matrix.json \
+	  $(S3_OUT)/push-matrix.json $(S3_OUT)/push-p95.json $(S3_OUT)/push-storm.json \
+	  $(S3_OUT)/auto-assign-race.json
+	$(TOOLS) env CHAT_MATRIX_OUT=$(S3_OUT)/chat-matrix.json CUSTOMER_MATRIX_OUT=$(S3_OUT)/customer-matrix.json \
+	  REALTIME_MATRIX_OUT=$(S3_OUT)/realtime-matrix.json PUSH_MATRIX_OUT=$(S3_OUT)/push-matrix.json \
+	  npx vitest run --config vitest.config.ts --project @spamkt/api \
+	  apps/api/test/rbac/chat-permission-matrix.test.ts apps/api/test/rbac/customer-permission-matrix.test.ts \
+	  apps/api/test/realtime/realtime-recipient-matrix.test.ts apps/api/test/push/push-recipient-matrix.test.ts
+	$(TOOLS) env PUSH_P95_OUT=$(S3_OUT)/push-p95.json PUSH_STORM_OUT=$(S3_OUT)/push-storm.json \
+	  AUTO_ASSIGN_RACE_OUT=$(S3_OUT)/auto-assign-race.json \
+	  $(S2_VITEST) apps/api/test/push/push-pipeline.serial.test.ts apps/api/test/push/push-storm.serial.test.ts \
+	  apps/api/test/chat/auto-assign-http.serial.test.ts
+	$(TOOLS_NODEPS) node apps/api/test/soak/s3-report.mjs $(S3_OUT)
+
 # A REAL Redis restart in the middle of the core soak (S2-19 brainstorm D6), run from the host: the
 # tools container cannot restart a Compose service. Only the `redis` service of THIS Compose project
 # is restarted; the owner's stack (project `spamkt`, the default when COMPOSE_PROJECT_NAME is unset)
@@ -218,9 +244,11 @@ test-db: ## Create (once) and migrate the test database TEST_DB (part of make te
 lint: hooks-test ## ESLint + Prettier check (workspace typecheck joins with the first workspace), after the hook tests
 	$(TOOLS) npm run lint
 
-hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py) and pr_risk.py, host python3, no Docker
+hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py and the cook3 helpers, host python3, no Docker
 	python3 -m unittest discover -s .claude/hooks/test -p 'test_*.py'
 	python3 -m unittest discover -s .github/scripts/test -p 'test_*.py'
+	python3 -m unittest discover -s scripts/cook3-helpers -p 'test_*.py'
+	bash scripts/cook3-helpers/phase.test.sh
 
 fmt: ## Prettier on maintained code and config
 	$(TOOLS) npm run fmt
@@ -326,6 +354,14 @@ build-images: ## Build the production (runtime) images of api, web and zalo-gate
 smoke-zalo: ## Full-stack Zalo smoke with the fake zca SDK on this project's stack (connect, QR, inbound, reply; never real Zalo)
 	COMPOSE="$(COMPOSE)" MAKE="$(MAKE)" TOOLS_BUILD="$(TOOLS_BUILD)" sh scripts/smoke-zalo.sh
 
+# DEV/TEST ONLY (S2-22a, S3-20h): the same stack and fake-SDK gateway as smoke-zalo, the dev worker
+# replaced for the run by a test-only worker whose push transport records to a file (restored
+# afterwards), then the Playwright specs (scripts/e2e-zalo/) drive the UI: S2 (connect -> reply) and
+# S3 (queue + one push -> reply -> auto-assign -> transfer -> @mention -> clinical tab refused).
+# Exit codes as smoke-zalo: 10-17 the failing S2 step, 20-28 the failing S3 step, 4 gateway/worker.
+e2e-zalo: ## Browser e2e with the fake zca SDK and a recording push transport (S2 connect/reply, S3 queue/push/assign/mention; never real Zalo)
+	COMPOSE="$(COMPOSE)" MAKE="$(MAKE)" TOOLS_BUILD="$(TOOLS_BUILD)" sh scripts/smoke-zalo.sh --e2e
+
 # DEV ONLY, TEST Zalo accounts only (CLAUDE.md invariant 10): the gateway under the Compose profile
 # `zalo`, never started by `make up` or `make test`. Accounts come from ZALO_ACCOUNTS in .env.
 zalo-spike: ## Start the Zalo gateway + dev QR page on 127.0.0.1:ZALO_HOST_PORT (TEST account only, S0-10)
@@ -380,16 +416,27 @@ COOK2_AWAKE = if command -v caffeinate >/dev/null 2>&1; then set -- caffeinate -
 COOK2_WT = $(abspath $(CURDIR)/../$(notdir $(CURDIR))-cook2-$(shell printf '%s' '$(T)' | tr '[:upper:]' '[:lower:]'))
 cook2: ## Run /cook2 in the background (T=S2 or T=S2-03, MERGE=owner to never auto-merge), Remote Control cook2-<T>
 	@test -n "$(T)" || (echo "usage: make cook2 T=S2 [MERGE=owner]" && exit 1)
-	@scripts/cook2-runner.sh --check
+	@scripts/cook2-runner.sh --check $(T)
 	@$(COOK2_AWAKE); exec "$$@" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto)
 
 cook2-bg: ## make cook2 detached from this terminal or tool session, output in .cook2/make-cook2-<T>.out
 	@test -n "$(T)" || (echo "usage: make cook2-bg T=S2 [MERGE=owner]" && exit 1)
-	@scripts/cook2-runner.sh --check >/dev/null
+	@scripts/cook2-runner.sh --check $(T) >/dev/null
 	@mkdir -p .cook2
 	@$(COOK2_AWAKE); \
 	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
 	@echo "cook2 $(T) started; make cook2-status T=$(T), stop with make cook2-stop T=$(T)"
+
+# cook3 (.claude/skills/cook3/SKILL.md): the cook2 runner with COOK_FLOW=3, CLAUDE writes the code instead of Codex
+# (no Codex needed). The flow is recorded per target (.cook2/<T>/flow in the control worktree), so a later
+# make cook2-bg on the same target keeps cook3; COOK_FLOW=2 make cook2-bg T=<T> switches back explicitly.
+cook3: ## Run /cook3 (cook2 with Claude implementing, no Codex) in the background: T=S2 or T=S2-03, MERGE=owner
+	@test -n "$(T)" || (echo "usage: make cook3 T=S2 [MERGE=owner]" && exit 1)
+	@COOK_FLOW=3 $(MAKE) --no-print-directory cook2 T=$(T) MERGE=$(MERGE)
+
+cook3-bg: ## make cook3 detached from this terminal or tool session; status/stop with make cook2-status|cook2-stop T=<T>
+	@test -n "$(T)" || (echo "usage: make cook3-bg T=S2 [MERGE=owner]" && exit 1)
+	@COOK_FLOW=3 $(MAKE) --no-print-directory cook2-bg T=$(T) MERGE=$(MERGE)
 
 cook2-stop: ## Stop the /cook2 runner of T: closes its session, leftover helpers and containers, stops its stack
 	@test -n "$(T)" || (echo "usage: make cook2-stop T=S2" && exit 1)

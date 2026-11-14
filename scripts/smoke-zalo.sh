@@ -12,6 +12,26 @@
 # 4 gateway did not start; 10-17 the driver's failing step (zalo-smoke.ts SMOKE_EXIT):
 # 10 setup, 11 login, 12 connect, 13 qr, 14 connected, 15 inbound, 16 reply, 17 sent; 1 other.
 # On a failure the last gateway and worker log lines (codes, no secrets or text) are printed.
+# --e2e (make e2e-zalo, S2-22a): steps 1-2 alike, then the driver does only `setup` (SMOKE_MODE=e2e-setup:
+#   fresh tenant, allowlist, a one-time handoff file on the gateway volume) and the Playwright spec
+#   (scripts/e2e-zalo/, Compose service `e2e-zalo`) drives the UI through Caddy: login -> connect ->
+#   QR -> connected -> inbound -> reply -> sent. The same exit codes: 10 setup (driver), 11-17 the
+#   step of the spec's last `e2e-zalo: FAILED at <step>` line, 1 anything else.
+#   S3-20h (plan D5, D6, D8, D9): before any setup the dev `worker` is stopped and a test-only e2e
+#   worker (`${project}-e2e-worker`: `docker compose run` of the same service and image running
+#   apps/api/test/smoke/e2e-push-worker.ts) takes its place: the production worker options plus a
+#   PushTransport that records each delivery (conversation, kind, endpoint hash; never the payload)
+#   to a per-run file on the gateway volume; no push service is ever called and no production flag
+#   exists for it. Then the driver also runs SMOKE_MODE=e2e-setup-s3 (fresh tenant, connected fake
+#   account, Sale A, Sale B, a manager, Sale A's one synthetic device) and the S3 spec
+#   (scripts/e2e-zalo/s3-inbox-flow.spec.mjs) runs next to the S2 one: s3-login -> s3-queue (one
+#   push) -> s3-reply -> s3-autoassign -> s3-transfer -> s3-mention -> s3-profile -> s3-push.
+#   Exit codes: 4 also "e2e worker did not start"; 20 the S3 setup (driver); 21 s3-login,
+#   22 s3-queue, 23 s3-reply, 24 s3-autoassign, 25 s3-transfer, 26 s3-mention, 27 s3-profile,
+#   28 s3-push. Always afterwards: the S3 handoff and the push record removed, the e2e worker
+#   removed and the dev worker started again (also after a failure, with the e2e worker's last log
+#   lines printed: codes, no secrets).
+# --e2e-paths prints the paths (ERE) whose change needs the browser e2e; --seams the Zalo seams.
 # SMOKE_REPLACE_GATEWAY=1: replace a running real-SDK gateway of this project anyway (its saved
 # sessions stay in the database; `make zalo-spike` brings it back).
 set -u
@@ -22,6 +42,15 @@ SCRIPTED_DIR=/data/scripted-zca
 # The Zalo seams (one source of truth): cook2 verify.sh runs this smoke when a phase's diff matches.
 SEAMS='^(apps/zalo-gateway/|apps/api/src/modules/(channel|chat)/|apps/api/src/platform/queue/worker\.module\.ts$|packages/shared/src/(messaging|zalo-streams|channel-accounts)\.ts$)'
 if [ "${1:-}" = --seams ]; then printf '%s\n' "$SEAMS"; exit 0; fi
+# The UI of the Zalo flow and the e2e itself (one source of truth for cook2 verify.sh).
+E2E_PATHS='^(apps/web/(components/(channel|inbox)/|lib/(channel|inbox)/|app/\(main\)/\(app\)/(hop-chat|cai-dat/kenh-zalo)/|messages/vi\.json$)|scripts/e2e-zalo/|deploy/docker/e2e-zalo\.Dockerfile$)'
+if [ "${1:-}" = --e2e-paths ]; then printf '%s\n' "$E2E_PATHS"; exit 0; fi
+E2E=
+case "${1:-}" in
+  '') ;;
+  --e2e) E2E=1 ;;
+  *) printf 'smoke-zalo: unknown option %s (--e2e, --e2e-paths, --seams)\n' "$1" >&2; exit 2 ;;
+esac
 
 log() { printf 'smoke-zalo: %s\n' "$*"; }
 fail() { code=$1; shift; printf 'smoke-zalo: FAILED (exit %s): %s\n' "$code" "$*" >&2; exit "$code"; }
@@ -40,11 +69,37 @@ if [ -n "$running" ] && [ "${SMOKE_REPLACE_GATEWAY:-}" != 1 ]; then
   [ -n "$mode" ] || fail 2 "a real-SDK zalo-gateway is running in project '$project' (set SMOKE_REPLACE_GATEWAY=1 to replace it)"
 fi
 
+E2E_OUT=
+HANDOFF=
+E2E_RAN=
+S3_HANDOFF=
+RECORD=
+E2E_WORKER="${project}-e2e-worker"
+WORKER_SWAPPED=
 cleanup() {
   status=$?
+  [ -z "$E2E_OUT" ] || rm -f "$E2E_OUT"
+  # The spec removes the handoff (it holds an activation token) as soon as it reads it; this catches
+  # a run that never got that far. Only once the e2e image was built (no build in cleanup).
+  if [ -n "$HANDOFF" ] && [ -n "$E2E_RAN" ]; then
+    $COMPOSE run --rm --no-deps --entrypoint rm e2e-zalo -f "$HANDOFF" >/dev/null 2>&1 || true
+  fi
   if [ "$status" -ne 0 ]; then
     printf 'smoke-zalo: last gateway / worker log lines:\n' >&2
     $COMPOSE --profile zalo logs --no-color --tail 30 zalo-gateway worker >&2 2>/dev/null || true
+    if [ -n "$WORKER_SWAPPED" ]; then
+      printf 'smoke-zalo: last e2e worker log lines:\n' >&2
+      docker logs --tail 30 "$E2E_WORKER" >&2 2>/dev/null || true
+    fi
+  fi
+  if [ -n "$WORKER_SWAPPED" ]; then
+    # The test-only worker goes, its files go (the S3 handoff holds passwords), the dev worker
+    # comes back: whatever happened above.
+    docker rm -f "$E2E_WORKER" >/dev/null 2>&1 || true
+    $COMPOSE run --rm --no-deps -v "${project}_zalodata:/zalodata" --entrypoint rm worker \
+      -f "$S3_HANDOFF" "$S3_HANDOFF.tmp" "$RECORD" "$RECORD.ready" >/dev/null 2>&1 || true
+    $COMPOSE up -d worker >/dev/null 2>&1 ||
+      printf 'smoke-zalo: could not start the dev worker again (make up)\n' >&2
   fi
   $COMPOSE --profile zalo rm -sf zalo-gateway >/dev/null 2>&1 || true
   exit "$status"
@@ -61,10 +116,81 @@ ZALO_SCRIPTED_SDK_DIR=$SCRIPTED_DIR ZALO_ACCOUNTS= ZALO_CREDENTIALS_KEY_HOST_FIL
   $COMPOSE --profile zalo up -d --build --wait --force-recreate zalo-gateway ||
   fail 4 "zalo-gateway did not start"
 
-log "driver: the real HTTP API through Caddy"
-$COMPOSE run --rm $TOOLS_BUILD -v "${project}_zalodata:/zalodata" \
-  -e DB_NAME=spamkt -e REDIS_DB=0 -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" \
-  -e SMOKE_API_HOST=caddy -e SMOKE_API_PORT=80 -e SMOKE_CONTROL_DIR=/zalodata/scripted-zca \
-  -e SMOKE_STEP_TIMEOUT_S="${SMOKE_STEP_TIMEOUT_S:-60}" \
-  tools sh -c 'cd apps/api && exec node --conditions=@spamkt/source --import @swc-node/register/esm-register test/smoke/zalo-smoke.ts'
-exit $?
+# The driver in the tools service; extra `-e` options (the e2e setup mode) come as arguments.
+driver() {
+  $COMPOSE run --rm $TOOLS_BUILD -v "${project}_zalodata:/zalodata" \
+    -e DB_NAME=spamkt -e REDIS_DB=0 -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" \
+    -e SMOKE_API_HOST=caddy -e SMOKE_API_PORT=80 -e SMOKE_CONTROL_DIR=/zalodata/scripted-zca \
+    -e SMOKE_STEP_TIMEOUT_S="${SMOKE_STEP_TIMEOUT_S:-60}" "$@" \
+    tools sh -c 'cd apps/api && exec node --conditions=@spamkt/source --import @swc-node/register/esm-register test/smoke/zalo-smoke.ts'
+}
+
+if [ -z "$E2E" ]; then
+  log "driver: the real HTTP API through Caddy"
+  driver
+  exit $?
+fi
+
+RUN_ID="$(date +%s)-$$"
+HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID.json
+S3_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s3.json
+RECORD=/zalodata/scripted-zca/e2e/push-$RUN_ID.jsonl
+
+# S3-20h (D8, D9): the recording e2e worker replaces the dev worker before any device exists.
+log "e2e worker: the dev worker stopped, a test-only worker with a recording push transport"
+WORKER_SWAPPED=1
+$COMPOSE stop worker >/dev/null 2>&1 || fail 4 "e2e worker did not start (cannot stop the dev worker)"
+docker rm -f "$E2E_WORKER" >/dev/null 2>&1 || true # a leftover of an interrupted run
+$COMPOSE run -d --rm --no-deps --name "$E2E_WORKER" -v "${project}_zalodata:/zalodata" \
+  -e E2E_PUSH_RECORD="$RECORD" worker \
+  node --conditions=@spamkt/source --import @swc-node/register/esm-register \
+  test/smoke/e2e-push-worker.ts >/dev/null || fail 4 "e2e worker did not start"
+waited=0
+until docker exec "$E2E_WORKER" test -f "$RECORD.ready" >/dev/null 2>&1; do
+  [ "$waited" -lt "${SMOKE_STEP_TIMEOUT_S:-60}" ] || fail 4 "e2e worker did not start"
+  # The container is gone (refused or crashed): no point waiting for the timeout.
+  [ -n "$(docker ps -q --filter "name=^${E2E_WORKER}\$")" ] || fail 4 "e2e worker did not start"
+  sleep 1 # a bounded poll of the ready file, not a fixed wait
+  waited=$((waited + 1))
+done
+
+log "e2e setup: a fresh tenant through the driver"
+driver -e SMOKE_MODE=e2e-setup -e SMOKE_HANDOFF="$HANDOFF"
+rc=$?
+[ "$rc" -eq 0 ] || fail "$rc" "e2e step setup"
+
+log "e2e setup S3: a fresh tenant, its staff and Sale A's synthetic device through the driver"
+driver -e SMOKE_MODE=e2e-setup-s3 -e SMOKE_HANDOFF="$S3_HANDOFF"
+rc=$?
+[ "$rc" -eq 0 ] || fail 20 "e2e step s3-setup"
+
+log "e2e: the browser through Caddy (scripts/e2e-zalo/)"
+E2E_OUT=$(mktemp "${TMPDIR:-/tmp}/e2e-zalo.XXXXXX") || fail 1 "cannot create a temporary file"
+E2E_RAN=1
+$COMPOSE run --rm --build --no-deps -e E2E_HANDOFF="$HANDOFF" \
+  -e E2E_S3_HANDOFF="$S3_HANDOFF" -e E2E_PUSH_RECORD="$RECORD" \
+  -e E2E_STEP_TIMEOUT_S="${E2E_STEP_TIMEOUT_S:-${SMOKE_STEP_TIMEOUT_S:-60}}" \
+  -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" e2e-zalo >"$E2E_OUT" 2>&1
+rc=$?
+cat "$E2E_OUT"
+if [ "$rc" -eq 0 ]; then log "e2e PASSED"; exit 0; fi
+step=$(sed -n 's/^e2e-zalo: FAILED at \([a-z][a-z0-9-]*\)[[:space:]]*$/\1/p' "$E2E_OUT" | tail -n 1)
+case "$step" in
+  login) code=11 ;;
+  connect) code=12 ;;
+  qr) code=13 ;;
+  connected) code=14 ;;
+  inbound) code=15 ;;
+  reply) code=16 ;;
+  sent) code=17 ;;
+  s3-login) code=21 ;;
+  s3-queue) code=22 ;;
+  s3-reply) code=23 ;;
+  s3-autoassign) code=24 ;;
+  s3-transfer) code=25 ;;
+  s3-mention) code=26 ;;
+  s3-profile) code=27 ;;
+  s3-push) code=28 ;;
+  *) code=1 step="${step:-unknown}" ;;
+esac
+fail "$code" "e2e step $step"

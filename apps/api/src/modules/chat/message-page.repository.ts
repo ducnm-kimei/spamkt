@@ -165,6 +165,7 @@ export async function markDone(
   const open = sql`${conversations.status} <> 'done'`;
   const { rows } = await tx.execute<{ id: string; statusAt: string; lastMessageAt: string }>(
     sql`UPDATE conversations SET status = 'done',
+        awaiting_reply_since = NULL,
         status_at = GREATEST(status_at, statement_timestamp()), updated_at = now()
       WHERE ${scopedWhere(CONVERSATION_VIEW, sendAccess, id, open)}
       RETURNING id::text AS "id", ${isoOf(sql`status_at`)} AS "statusAt",

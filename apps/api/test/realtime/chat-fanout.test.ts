@@ -11,6 +11,7 @@
 import {
   REALTIME_EVENTS,
   realtimeConversationAssigneesChangedSchema,
+  realtimeConversationSlaOverdueSchema,
   realtimeConversationUpdatedSchema,
   realtimeMessageReceivedSchema,
   realtimeMessageStatusChangedSchema,
@@ -30,6 +31,7 @@ import {
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
 import {
   CHAT_EVENT_VERSION,
+  CONVERSATION_SLA_OVERDUE_EVENT,
   CONVERSATION_UPDATED_EVENT,
   CUSTOMER_ASSIGNEES_CHANGED_EVENT,
   CUSTOMER_MERGED_EVENT,
@@ -308,9 +310,10 @@ describe('payload schemas', () => {
     const at = new Date().toISOString();
     for (const contentKind of MESSAGE_CONTENT_KINDS) {
       const data = { ...receivedData(id), contentKind };
-      expect(realtimeMessageReceivedSchema.parse(messageReceivedEventSchema.parse(data))).toEqual(
-        data,
-      );
+      // S3-15a: the outbox adds only `live` (default false), which the fanout never projects.
+      const { live, ...client } = messageReceivedEventSchema.parse(data);
+      expect(live).toBe(false);
+      expect(realtimeMessageReceivedSchema.parse(client)).toEqual(data);
     }
     for (const status of MESSAGE_SEND_STATUSES) {
       const data = { conversationId: id, messageId: id, sentAt: at, status, error: null };
@@ -505,6 +508,28 @@ describe('delivery', () => {
     for (const secret of [NAME, PHONE, PHONE.slice(-9), TEXT, c1.customerId!]) {
       expect(raw).not.toContain(secret);
     }
+  });
+
+  // S3-15a (US-PUSH-03, brainstorm §3.1): `live` is for the push producer only; the Socket.IO
+  // payload keeps exactly its six keys.
+  it('a live message.received reaches the client without the live flag', async () => {
+    const owner = sentinels[0]!.conn;
+    reset();
+    await publish(a.tenantId, MESSAGE_RECEIVED_EVENT, {
+      ...receivedData(c1.id, c1.messageId),
+      live: true,
+    });
+    await settle([owner]);
+    const [only] = copies(owner, MESSAGE_RECEIVED_EVENT, c1.id);
+    expect(Object.keys(only!.payload).sort()).toEqual([
+      'contentKind',
+      'conversationId',
+      'direction',
+      'messageId',
+      'origin',
+      'sentAt',
+    ]);
+    expect(only!.payload).not.toHaveProperty('live');
   });
 
   it('a repeated eventId is delivered once; one message keeps its status order', async () => {
@@ -806,6 +831,53 @@ describe('notes and notifications', () => {
     });
     await settle();
     expect([s.b1, s.b2, s.mgr, s.tech].map((c) => bells(c).length)).toEqual([0, 0, 1, 1]);
+  });
+
+  // S3-16c (US-INB-14; brainstorm §3.6; invariants 2, 7): conversation.sla_overdue to who sees the
+  // conversation now (conversationVisible), { conversationId, awaitingReplySince } only.
+  it('conversation.sla_overdue: to who sees it, two keys only; no other tenant', async () => {
+    const SLA = REALTIME_EVENTS.conversationSlaOverdue;
+    const q = await conversation(a, a.q1, accA1, { name: NAME, phone: PHONE, text: TEXT });
+    await asOwnerTenant(a.tenantId, (client) =>
+      client.query(
+        "INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES ($1, $2, $3, 'sale')",
+        [a.tenantId, q.customerId, saleB1.userId],
+      ),
+    );
+    const s = await sockets();
+    reset();
+    const data = { conversationId: q.id, awaitingReplySince: instant() };
+    await publish(a.tenantId, CONVERSATION_SLA_OVERDUE_EVENT, data);
+    // The same conversation id on tenant B's channel reaches nobody (RLS of the channel's tenant).
+    await publish(b.tenantId, CONVERSATION_SLA_OVERDUE_EVENT, data);
+    // A malformed payload (an extra key) reaches nobody.
+    await publish(a.tenantId, CONVERSATION_SLA_OVERDUE_EVENT, { ...data, userIds: [] });
+    await settle();
+    const count = (conn: Conn) => copies(conn, SLA, q.id).length;
+    expect({
+      b1: count(s.b1),
+      mgr: count(s.mgr),
+      b2: count(s.b2),
+      tech: count(s.tech),
+      other: count(s.other),
+      ownerA: count(sentinels[0]!.conn),
+    }).toEqual({ b1: 1, mgr: 1, b2: 0, tech: 0, other: 0, ownerA: 1 });
+    for (const [who, conn] of [
+      [saleB1, s.b1],
+      [saleB2, s.b2],
+      [manager, s.mgr],
+      [techC, s.tech],
+    ] as const) {
+      expect(count(conn)).toBe((await visibleByApi(a, who, q.id)) ? 1 : 0);
+    }
+    const [got] = copies(s.mgr, SLA, q.id);
+    expect(got!.payload).toEqual(data);
+    expect(Object.keys(got!.payload).sort()).toEqual(['awaitingReplySince', 'conversationId']);
+    expect(realtimeConversationSlaOverdueSchema.parse(got!.payload)).toEqual(data);
+    const raw = JSON.stringify([...s.b1.got, ...s.mgr.got]);
+    for (const secret of [NAME, PHONE, TEXT, q.customerId!, saleB1.userId, manager.userId]) {
+      expect(raw).not.toContain(secret);
+    }
   });
 
   it('a repeated note eventId is delivered once; a malformed note event reaches nobody', async () => {

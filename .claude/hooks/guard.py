@@ -17,6 +17,12 @@ Rules (each blocked call names the right way to do it):
   owner     inside a cook2 session, no merge with --owner (finish.sh with COOK2_GATE=--owner unless
             COOK2_NO_MERGE is set, merge-pr.sh/cook-stack-merge.sh --owner): an --owner merge is the owner's
             own act, run by the owner outside cook2 (agent-workflow.md §6, option A of 09/11/2026).
+  model     inside a cook session (cook2 or cook3), every Agent call uses the model of its role
+            (scripts/cook3-helpers/models.json via model.py, owner decision 14/11/2026): the description
+            starts with a role tag ([plan medium], [review R2], [risk], [spec], [implement high R3], [chore]),
+            `model` is given and equals the policy; tenant-reviewer, zalo-reviewer and security-reviewer always
+            run on opus (model omitted or opus); no fork, no fable, haiku only for chore. The plan/implement
+            complexity must match state.json when it has one. Fails closed: a policy that cannot be read blocks.
 
 This is a guard rail against mistakes, not a sandbox: a determined caller can still write a script.
 An internal error lets the call through (a broken hook must not stop all work), except that a Bash command
@@ -44,7 +50,7 @@ OWNER_MERGE_SCRIPTS = ("merge-pr.sh", "cook-stack-merge.sh")
 SESSION_CWD = ["."]  # the session's own cwd (payload): a `cd` inside the command does not leave the session
 GATE_FILES = re.compile(
     r"^(scripts/cook-merge-check\.sh|scripts/cook-local-ci\.sh|scripts/merge-pr\.sh|scripts/cook-stack-merge\.sh"
-    r"|scripts/cook2-helpers/finish\.sh|scripts/cook2-helpers/task-gate\.sh|scripts/cook2-helpers/sprint-gate\.sh|scripts/cook2-helpers/common\.sh|\.github/scripts/pr_risk\.py|\.claude/settings(\.local)?\.json|\.claude/hooks/)"
+    r"|scripts/cook2-helpers/finish\.sh|scripts/cook2-helpers/task-gate\.sh|scripts/cook2-helpers/sprint-gate\.sh|scripts/cook2-helpers/common\.sh|\.github/scripts/pr_risk\.py|scripts/cook3-helpers/models\.json|scripts/cook3-helpers/model\.py|\.claude/settings(\.local)?\.json|\.claude/hooks/)"
 )
 PROTECTED_BRANCHES = ("main", "dev")
 SHARED_PROJECT = "spamkt"
@@ -431,6 +437,59 @@ def check_edit(path):
         block("gate", "phiên cook2 không sửa cổng merge hay hook (%s); ghi vào OWNER-REPORT để chủ dự án quyết" % rel)
 
 
+def state_complexity(top):
+    """complexity of the cook target of this worktree (.cook2/<target>/state.json), or None."""
+    m = re.search(r"-cook2-(s[0-9]+(?:-[0-9]+)?)$", os.path.basename(top or ""))
+    path = os.path.join(top, ".cook2", m.group(1).upper(), "state.json") if m else None
+    try:
+        with open(path) as f:
+            return json.load(f).get("complexity")
+    except Exception:  # noqa: BLE001 - no state yet: the tag decides
+        return None
+
+
+def check_agent(inp, cwd):
+    top = git_toplevel(cwd)
+    if not top:  # git failed (timeout, ownership): fall back to the path, never fail open inside a cook worktree
+        parts = os.path.realpath(cwd).split(os.sep)
+        hit = [i for i, p in enumerate(parts) if "-cook2-" in p]
+        top = os.sep.join(parts[:hit[-1] + 1]) if hit else ""
+    if not in_cook2_session(top):
+        return
+    try:
+        check_agent_policy(inp, top or cwd)
+    except SystemExit:
+        raise
+    except Exception as e:  # noqa: BLE001 - fail closed: a malformed policy blocks the agent
+        block("model", "chính sách model lỗi (scripts/cook3-helpers/models.json, model.py): %r" % (e,))
+
+
+def check_agent_policy(inp, top):
+    cwd = top
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "cook_model_policy", os.path.join(top or cwd, "scripts", "cook3-helpers", "model.py"))
+        policy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(policy)
+        cfg = policy.load(os.path.join(top or cwd, "scripts", "cook3-helpers", "models.json"))
+    except Exception as e:  # noqa: BLE001 - fail closed: no policy, no agent
+        block("model", "không đọc được chính sách model (scripts/cook3-helpers/models.json, model.py): %r" % (e,))
+    sub = inp.get("subagent_type") or "general-purpose"
+    model = inp.get("model")
+    if model and "fable" in model:
+        block("model", "không dùng fable trong phiên cook (tối đa opus)")
+    want, err = policy.expected_agent_model(cfg, sub, inp.get("description", ""), state_complexity(top))
+    if err:
+        block("model", err)
+    pinned = sub in {k for k in cfg.get("pinned_agents", {}) if not k.startswith("_")}
+    if pinned and model in (None, "", want):
+        return
+    if model != want:
+        block("model", "%s (%s) phải chạy model %s theo scripts/cook3-helpers/models.json, đang %s; truyền model=%s"
+              % (sub, (inp.get("description") or "")[:60], want, model or "không truyền (kế thừa phiên)", want))
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -446,6 +505,8 @@ def main():
         elif tool in ("Edit", "Write", "MultiEdit"):
             if inp.get("file_path"):
                 check_edit(inp["file_path"])
+        elif tool in ("Agent", "Task"):
+            check_agent(inp, cwd)
         elif tool == "NotebookEdit":
             if inp.get("notebook_path"):
                 check_edit(inp["notebook_path"])

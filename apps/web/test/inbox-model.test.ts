@@ -6,9 +6,11 @@ import { describe, expect, it } from 'vitest';
 import {
   conversationAvatarOf,
   CONVERSATION_STATUS_TONE,
+  hasNarrowingFilter,
   inboxQueryString,
   inboxTabsOf,
   mergeConversationPages,
+  overdueMinutes,
   parseInboxFilters,
   unreadLabel,
 } from '../lib/inbox/model';
@@ -97,6 +99,9 @@ describe('mergeConversationPages', () => {
       customerId: null,
       name: `Khách ${n}`,
       status: 'open',
+      // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
+      awaitingReplySince: null,
+      slaOverdue: false,
       lastMessageAt: at,
       lastMessagePreview: null,
       lastMessageDirection: 'inbound',
@@ -174,5 +179,67 @@ it('assigns a badge tone to every conversation status', () => {
     open: 'success',
     waiting: 'warning',
     done: 'neutral',
+  });
+});
+
+// S3-17c; US-INB-14/15; brainstorm §3.1: the unread / overdue / assignee / tag filters in the URL.
+describe('S3-17c inbox filters in the query string', () => {
+  const tabs = inboxTabsOf({ permissions: { 'chat.view': ALL, 'chat.queue': ALL } });
+  const parse = (query: string) => parseInboxFilters(new URLSearchParams(query), tabs);
+  const UPPER = uid(7).toUpperCase();
+
+  it.each([
+    ['unread=1', { tab: 'all', unread: true }],
+    ['unread=true', { tab: 'all' }],
+    ['unread=0', { tab: 'all' }],
+    ['sla=overdue', { tab: 'all', overdue: true }],
+    ['sla=x', { tab: 'all' }],
+    [`assignee=${uid(7)}`, { tab: 'all', assignee: uid(7) }],
+    [`assignee=${UPPER}`, { tab: 'all', assignee: uid(7) }],
+    ['assignee=me', { tab: 'all' }],
+    [`tag=${UPPER}`, { tab: 'all', tag: uid(7) }],
+    ['tag=12345', { tab: 'all' }],
+  ])('parse %s', (query, expected) => {
+    expect(parse(query)).toEqual(expected);
+  });
+
+  it('writes tab,status,account,unread,sla,assignee,tag in that order and round-trips', () => {
+    const filters = {
+      tab: 'all',
+      status: 'open',
+      account: uid(9),
+      unread: true,
+      overdue: true,
+      assignee: uid(7),
+      tag: uid(8),
+    } as const;
+    const query = inboxQueryString(filters);
+    expect(query).toBe(
+      `tab=all&status=open&account=${uid(9)}&unread=1&sla=overdue&assignee=${uid(7)}&tag=${uid(8)}`,
+    );
+    expect(parse(query)).toEqual(filters);
+    expect(inboxQueryString(parse(query))).toBe(query);
+  });
+
+  it.each([
+    [{ tab: 'all' }, false],
+    [{ tab: 'mine' }, false],
+    [{ tab: 'all', status: 'new' }, true],
+    [{ tab: 'all', account: uid(9) }, true],
+    [{ tab: 'all', unread: true }, true],
+    [{ tab: 'all', overdue: true }, true],
+    [{ tab: 'all', assignee: uid(7) }, true],
+    [{ tab: 'all', tag: uid(8) }, true],
+  ] as const)('hasNarrowingFilter %j -> %s', (filters, expected) => {
+    expect(hasNarrowingFilter(filters)).toBe(expected);
+  });
+
+  it.each([
+    ['at once', '2026-11-06T02:00:00.000Z', '2026-11-06T02:00:00.000Z', 0],
+    ['22 minutes', '2026-11-06T02:00:00.000Z', '2026-11-06T02:22:00.000Z', 22],
+    ['59 s past 22 minutes', '2026-11-06T02:00:00.000Z', '2026-11-06T02:22:59.000Z', 22],
+    ['a clock a little behind', '2026-11-06T02:00:05.000Z', '2026-11-06T02:00:00.000Z', 0],
+  ])('overdueMinutes: %s', (_name, since, now, expected) => {
+    expect(overdueMinutes(since, new Date(now))).toBe(expected);
   });
 });

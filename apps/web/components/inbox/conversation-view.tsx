@@ -4,12 +4,16 @@
 // (CLAUDE.md invariant 2): another tenant's or an out-of-scope id is the same 404 as a missing one,
 // and the screen says only "not found". The phone is shown exactly as the API returns it (masked
 // without customer.phone.full). Phase d: the composer, [Gửi lại] and "Xong", shown only when the
-// server says this viewer may send here (`canSend`); realtime comes in phase e.
+// server says this viewer may send here (`canSend`); realtime comes in phase e. S3-17e
+// (US-INB-11; brainstorm §3.5): internal notes are read as their own stream and shown in the
+// thread by time; a failed notes read never blocks the messages. S3-17g (US-INB-13; brainstorm
+// §3.7; invariants 2, 6): the queue hint comes from the assignee list; after the first reply the
+// list is read again and the notice says when another person became the customer's sale.
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, CheckCheck, PanelRight, UserRound, UsersRound } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
 import { Avatar } from '@/components/ui/avatar';
@@ -21,9 +25,11 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { useMe } from '@/lib/auth/use-me';
+import { inQueue, queueOutcome, useAssignees } from '@/lib/inbox/assignees';
 import {
   composerStateOf,
   conversationAvatarOf,
+  threadItemsOf,
   withPendingSends,
   type MessagePage,
 } from '@/lib/inbox/model';
@@ -35,8 +41,10 @@ import {
   useMessages,
   usePendingMediaPoll,
 } from '@/lib/inbox/queries';
+import { useCreateNote, useDeleteNote, useNotes } from '@/lib/inbox/notes';
 import { useMarkDone, useRetryMessage, useSendMessage } from '@/lib/inbox/send';
 import { cn } from '@/lib/utils';
+import { AssigneeChips } from './assignee-section';
 import { Composer } from './composer';
 import { CustomerPanel } from './customer-panel';
 import { SendViewContext, type SendView } from './message-bubble';
@@ -44,6 +52,7 @@ import { MessageList } from './message-list';
 import { SendActions } from './send-actions';
 
 const SKELETON_ROWS = 6;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function ConversationView({ id }: Readonly<{ id: string }>) {
   const t = useTranslations('inbox');
@@ -53,6 +62,9 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   const session = useAuthSession();
   const detail = useConversation(id);
   const messages = useMessages(id);
+  const notes = useNotes(id);
+  const deleteNote = useDeleteNote(id);
+  const createNote = useCreateNote(id);
   const channelStatus = useChannelStatus();
   const [infoOpen, setInfoOpen] = useState(false);
   const firstPage = messages.data?.pages[0];
@@ -67,11 +79,52 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
     removed: detail.data?.channelAccount.removed ?? false,
     lockedByConflict: sender.lockedByConflict,
   });
+  const isUserThread = detail.data?.threadType === 'user';
+  const assignees = useAssignees(id, isUserThread);
+  const assigneeItems = assignees.data?.items;
+  const queueHint =
+    composerState === 'editable' && isUserThread && !!assigneeItems && inQueue(assigneeItems);
+  const [queueNotice, setQueueNotice] = useState<'lost' | null>(null);
+  useEffect(() => setQueueNotice(null), [id]);
+  const meId = me.data?.user.id;
+  const { send } = sender;
+  const { refetch: refetchAssignees } = assignees;
+  // A send made while the customer waits in the queue: read the assignees again afterwards.
+  const sendAndWatchQueue = useCallback(
+    async (text: string) => {
+      const before = queueHint ? assigneeItems : undefined;
+      const sent = await send(text);
+      if (sent && before && meId) {
+        const after = (await refetchAssignees()).data?.items;
+        if (after && queueOutcome(before, after, meId) === 'lost') setQueueNotice('lost');
+      }
+      return sent;
+    },
+    [send, queueHint, assigneeItems, meId, refetchAssignees],
+  );
   const retryingId = retry.isPending ? retry.variables : undefined;
   const { sends, retryLocal, resendAsNew } = sender;
   const cached = messages.data?.pages;
   const shown = useMemo(() => withPendingSends(cached ?? [], sends), [cached, sends]);
   const { local } = shown;
+  const noteList = notes.data?.pages;
+  const thread = useMemo(
+    () => threadItemsOf(shown.pages, noteList ?? [], messages.hasNextPage),
+    [shown.pages, noteList, messages.hasNextPage],
+  );
+  const { needOlderNotes } = thread;
+  const {
+    fetchNextPage: fetchOlderNotes,
+    isFetchingNextPage: fetchingOlderNotes,
+    isFetchNextPageError: olderNotesFailed,
+  } = notes;
+  // The note stream must reach back as far as the messages shown (its own cursor).
+  useEffect(() => {
+    // A failed older page is not retried by itself (it would loop); the notice's retry does it.
+    if (needOlderNotes && !fetchingOlderNotes && !olderNotesFailed) void fetchOlderNotes();
+  }, [needOlderNotes, fetchingOlderNotes, olderNotesFailed, fetchOlderNotes]);
+  const focusRaw = params.get('note');
+  const focusNoteId = focusRaw && UUID.test(focusRaw) ? focusRaw.toLowerCase() : undefined;
   const sendView = useMemo<SendView>(() => {
     // No [Gửi lại] without chat.send here, nor once the Zalo account is gone.
     const recalled = { conversationId: id, canViewRecalled: detail.data?.canViewRecalled ?? false };
@@ -214,6 +267,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
                 {account ? ` · ${t('conversation.zalo', { name: account })}` : null}
               </p>
             </div>
+            {isUserThread && assigneeItems ? <AssigneeChips items={assigneeItems} /> : null}
           </div>
           {conversation.status === 'done' ? (
             <Badge tone="neutral">
@@ -243,23 +297,45 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
           ) : null}
         </header>
         <SendViewContext.Provider value={sendView}>
+          {notes.isError && (!notes.data || olderNotesFailed) ? (
+            <div className="flex items-center gap-2 px-4 py-1">
+              <Notice tone="warning">{t('note.loadError')}</Notice>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void (notes.data ? fetchOlderNotes() : notes.refetch())}
+              >
+                {t('retry')}
+              </Button>
+            </div>
+          ) : null}
           <MessageList
-            pages={shown.pages}
+            items={thread.items}
             group={conversation.threadType === 'group'}
             hasNextPage={messages.hasNextPage}
             fetchingNext={messages.isFetchingNextPage}
             nextPageFailed={messages.isFetchNextPageError}
             onNextPage={messages.fetchNextPage}
-            onReload={(index) => {
-              if (index > 0) void messages.refetch();
-              else refreshNewestMessages(client, session.api(), id).catch(() => undefined);
+            onReload={(message) => {
+              if (shown.pages[0]?.items.some((m) => m.id === message.id)) {
+                refreshNewestMessages(client, session.api(), id).catch(() => undefined);
+              } else void messages.refetch();
             }}
+            focusNoteId={focusNoteId}
+            onDeleteNote={deleteNote.mutate}
+            deletingNote={deleteNote.isPending}
           />
         </SendViewContext.Provider>
         <Composer
           state={composerState}
           fromQueue={params.get('tab') === 'unassigned'}
-          onSend={sender.send}
+          onSend={sendAndWatchQueue}
+          conversationId={id}
+          branchName={conversation.branchName}
+          queueHint={queueHint}
+          queueNotice={queueNotice}
+          onQueueNoticeClose={() => setQueueNotice(null)}
+          onSaveNote={(body, mentionUserIds) => createNote.mutateAsync({ body, mentionUserIds })}
         />
       </section>
       {customer ? (
@@ -268,10 +344,10 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
             aria-label={t('conversation.info')}
             className="hidden overflow-y-auto border-l border-line bg-surface-raised min-[1101px]:block"
           >
-            <CustomerPanel conversation={conversation} />
+            <CustomerPanel conversation={conversation} conversationId={id} />
           </aside>
           <Dialog open={infoOpen} onOpenChange={setInfoOpen} title={t('conversation.info')}>
-            <CustomerPanel conversation={conversation} />
+            <CustomerPanel conversation={conversation} conversationId={id} />
           </Dialog>
         </>
       ) : null}

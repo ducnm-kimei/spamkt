@@ -59,6 +59,13 @@ export const routes = Object.freeze(
       ],
       note: 'sheet/hộp thoại thông tin khách dưới 1100 px',
     },
+    {
+      id: 'customers',
+      productPath: '/khach-hang',
+      demoHash: '#/customers',
+      auth: 'tenant',
+      note: '',
+    },
     { id: 'staff', productPath: '/nhan-vien', demoHash: '#/staff', auth: 'tenant', note: '' },
     {
       id: 'roles',
@@ -78,12 +85,28 @@ export const routes = Object.freeze(
       note: 'tab Cơ sở',
     },
     {
+      id: 'settings-notifications',
+      productPath: '/cai-dat/thong-bao',
+      demoHash: '#/settings',
+      auth: 'tenant',
+      steps: [{ side: 'demo', selector: '.tabs button:nth-child(4)' }],
+      note: 'tab Thông báo',
+    },
+    {
       id: 'settings-appearance',
       productPath: '/cai-dat/giao-dien',
       demoHash: '#/settings',
       auth: 'tenant',
       steps: [{ side: 'demo', selector: '.tabs button:nth-child(5)' }],
       note: 'tab Giao diện',
+    },
+    {
+      id: 'settings-customer-data',
+      productPath: '/cai-dat/du-lieu-khach',
+      demoHash: '#/settings',
+      auth: 'tenant',
+      steps: [{ side: 'demo', selector: '.tabs button:nth-child(6)' }],
+      note: 'tab Tin mẫu & trường dữ liệu',
     },
     {
       id: 'channel',

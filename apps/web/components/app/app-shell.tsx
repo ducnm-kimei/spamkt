@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { ChannelAlertBar } from '@/components/channel/channel-alert-bar';
+import { PushOnboarding } from '@/components/push/push-onboarding';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuthSession, useAuthStatus } from '@/lib/auth/auth-provider';
@@ -17,6 +18,7 @@ import {
 } from '@/lib/auth/branch-selection';
 import { LOGIN_PATH, loginUrl } from '@/lib/auth/safe-next';
 import { useMe, type Me } from '@/lib/auth/use-me';
+import { usePushOpenedReport } from '@/lib/push/opened';
 import { RealtimeProvider } from '@/lib/realtime/realtime-provider';
 import { useTenantProfile } from '@/lib/tenant/queries';
 import { cn } from '@/lib/utils';
@@ -34,6 +36,7 @@ export function AppShell({ children }: Readonly<{ children: ReactNode }>) {
   const pathname = usePathname();
   const search = useSearchParams().toString();
   const me = useMe();
+  usePushOpenedReport(); // S3-19a: reports a notification click (?push=<kind>) once, then strips it
 
   useEffect(() => {
     void session.ensure();
@@ -203,6 +206,8 @@ function Frame({
           onOpenChange={setMoreOpen}
           onLogout={onLogout}
         />
+        {/* S3-19e: the one-time "Bật thông báo" dialog; nothing until the device list is known. */}
+        <PushOnboarding />
       </RealtimeProvider>
     </div>
   );

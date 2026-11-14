@@ -108,6 +108,7 @@ import { CHANNEL_HEALTH_MODELS } from '../src/modules/channel/channel-health.con
 import { INBOX_MODELS } from '../src/modules/chat/inbox.dto.js';
 import { ASSIGNEE_MODELS } from '../src/modules/chat/assignees/assignees.controller.js';
 import { NOTE_MODELS } from '../src/modules/chat/notes/notes.controller.js';
+import { CLINICAL_MODELS } from '../src/modules/customer/clinical/clinical.controller.js';
 import { CUSTOMER_MODELS } from '../src/modules/customer/customer.controller.js';
 import { CUSTOMER_DEFINITION_MODELS } from '../src/modules/customer/definitions.controller.js';
 import { RECALLED_MODELS } from '../src/modules/chat/recalled/recalled.controller.js';
@@ -115,6 +116,7 @@ import { NOTIFICATION_MODELS } from '../src/modules/chat/notifications/notificat
 import { QUICK_REPLY_MODELS } from '../src/modules/chat/quick-replies/quick-replies.controller.js';
 import { OUTBOUND_MODELS } from '../src/modules/chat/send/outbound.controller.js';
 import { BRANCH_MODELS } from '../src/modules/branch/branch.controller.js';
+import { REPORT_MODELS } from '../src/modules/report/report.controller.js';
 import { AUDIT_LOG_MODELS } from '../src/modules/audit/audit-log.dto.js';
 import { STAFF_MODELS } from '../src/modules/user/staff.dto.js';
 import { SESSION_MODELS } from '../src/modules/auth/me-sessions.controller.js';
@@ -126,6 +128,7 @@ import {
   pushSubscribeRequestSchema,
   pushDeviceSchema,
   pushDeviceListSchema,
+  pushOpenedRequestSchema,
   pushTestRequestSchema,
   pushTestResponseSchema,
   notificationSettingsSchema,
@@ -248,6 +251,7 @@ describe('OpenAPI generation', () => {
       '/conversations/counts',
       '/conversations/{id}',
       '/conversations/{id}/assignees', // S3-06b
+      '/conversations/{id}/assignees/candidates', // S3-17b
       '/conversations/{id}/assignees/{userId}',
       '/conversations/{id}/assignees/{userId}/transfer',
       '/conversations/{id}/done', // S2-13c
@@ -265,6 +269,14 @@ describe('OpenAPI generation', () => {
       '/customers', // S3-10a
       '/customers/duplicates', // S3-11f
       '/customers/{id}', // S3-10b
+      '/customers/{id}/clinical', // S3-12e
+      '/customers/{id}/clinical/notes',
+      '/customers/{id}/clinical/photos', // S3-12h
+      '/customers/{id}/clinical/photos/uploads',
+      '/customers/{id}/clinical/photos/{photoId}',
+      '/customers/{id}/clinical/photos/{photoId}/url',
+      '/customers/{id}/clinical/profile', // S3-12f
+      '/customers/{id}/consents', // S3-12d
       '/customers/{id}/merge', // S3-11e
       '/customers/{id}/phone/reveal',
       '/customers/{id}/phones', // S3-11b
@@ -296,6 +308,7 @@ describe('OpenAPI generation', () => {
       '/platform/tenants/{id}/reactivate',
       '/platform/tenants/{id}/subscription',
       '/platform/tenants/{id}/suspend',
+      '/push/opened', // S3-15e2; US-PUSH-07; brainstorm §3.9; invariants 1, 7, 10.
       '/push/settings',
       '/push/subscriptions',
       '/push/subscriptions/{id}',
@@ -303,6 +316,7 @@ describe('OpenAPI generation', () => {
       '/quick-replies', // S3-08b
       '/quick-replies/{id}',
       '/readyz',
+      '/reports/response-times', // S3-16e
       '/roles', // S1-14b
       '/roles/{id}',
       '/tenant', // S1-12a
@@ -464,6 +478,7 @@ describe('development push check (S0-11c)', () => {
       ['PushDeviceDto', pushDeviceSchema],
       ['PushDeviceListDto', pushDeviceListSchema],
       ['PushTestRequestDto', pushTestRequestSchema],
+      ['PushOpenedRequestDto', pushOpenedRequestSchema],
       ['PushTestResponseDto', pushTestResponseSchema],
       ['NotificationSettingsDto', notificationSettingsSchema],
       ['DevPushSubscribeRequestDto', devPushSubscribeRequestSchema],
@@ -740,8 +755,10 @@ describe('pagination schemas', () => {
         ...Object.keys(NOTE_MODELS),
         ...Object.keys(RECALLED_MODELS),
         ...Object.keys(CUSTOMER_MODELS),
+        ...Object.keys(CLINICAL_MODELS), // S3-12d
         ...Object.keys(CUSTOMER_DEFINITION_MODELS),
         ...Object.keys(NOTIFICATION_MODELS),
+        ...Object.keys(REPORT_MODELS),
         ...Object.keys(QUICK_REPLY_MODELS),
         ...Object.keys(ROLE_MODELS),
         ...Object.keys(STAFF_MODELS),
@@ -1194,6 +1211,8 @@ describe('per-user push OpenAPI (S3-14a)', () => {
   it('documents authenticated operations and fixed problem responses', async () => {
     const doc = await createOpenApiDocument();
     for (const [path, method, operationId, status, problems] of [
+      // S3-15e2; US-PUSH-07; brainstorm §3.9; invariants 1, 7, 10.
+      ['/push/opened', 'post', 'recordPushOpened', 204, [400, 401, 503]],
       ['/push/settings', 'get', 'getPushSettings', 200, [401]],
       ['/push/settings', 'put', 'putPushSettings', 200, [400, 401]],
       ['/push/subscriptions', 'post', 'registerPushSubscription', 200, [400, 401, 409]],
@@ -1249,4 +1268,24 @@ it('documents notification settings constraints (S3-14c)', async () => {
   expect(schemaOf(doc, 'TenantSettingsUpdateDto')?.properties?.pushPrivacy).toMatchObject({
     type: 'boolean',
   });
+});
+
+// S3-15e2; US-PUSH-07; brainstorm §3.9; invariants 1, 7, 10.
+it('documents the opened kind enum and metric failure', async () => {
+  const doc = await createOpenApiDocument();
+  expect(schemaOf(doc, 'PushOpenedRequestDto')?.properties?.kind).toMatchObject({
+    type: 'string',
+    enum: [...PUSH_SETTING_KINDS],
+  });
+  expect(doc.paths['/push/opened']?.post?.requestBody).toMatchObject({
+    required: true,
+    content: {
+      'application/json': { schema: { $ref: '#/components/schemas/PushOpenedRequestDto' } },
+    },
+  });
+  const unavailable = (doc.paths['/push/opened']?.post?.responses ?? {}) as Record<
+    string,
+    { description?: string }
+  >;
+  expect(unavailable[503]?.description).toContain('PUSH_METRIC_UNAVAILABLE');
 });

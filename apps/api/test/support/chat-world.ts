@@ -1,6 +1,6 @@
 // S2-19a: the chat permission world. The S1-22 world (two provisioned tenants, one user per system
 // role, a multi-branch user, a custom-role user) plus a Sale of Q.1 (default Sale role: chat.queue
-// `branch`), a Sale without chat.queue (custom role chat.view + chat.send `assigned`), one Zalo
+// `branch`), a Sale without chat.queue (custom role chat.view + chat.send `assigned`), a view-only user (S3-20a: custom role with only chat.view `branch` at Q.1), one Zalo
 // account per branch (Q.1, Q.3 of tenant A; Q.1 of tenant B) and fixed conversations whose
 // assignees are known before any request (BuiltConv: the model never reads the database back).
 // Every conversation has one inbound text and one failed `temporary` staff message (the retry
@@ -33,6 +33,9 @@ import {
 
 /** Grants of the custom role of `saleNoQueue`. */
 export const SALE_NO_QUEUE_GRANTS = { 'chat.view': 'assigned', 'chat.send': 'assigned' } as const;
+
+/** Grants of the custom role of `viewOnly` (S3-20a): chat.view `branch` and nothing else. */
+export const VIEW_ONLY_GRANTS = { 'chat.view': 'branch' } as const;
 
 export interface ChatActorRef extends ChatActor {
   readonly userId: string;
@@ -189,6 +192,13 @@ export async function buildChatWorld(
     assignments: [{ loc: 'q1', role: 'custom' }],
     customGrants: SALE_NO_QUEUE_GRANTS,
     userId: await addRoleHolder(a, noQueueRole, 'q1'),
+  });
+  const viewOnlyRole = await addRoleWithGrants(a, [{ permission: 'chat.view', scope: 'branch' }]);
+  actors.push({
+    key: 'viewOnly',
+    assignments: [{ loc: 'q1', role: 'custom' }],
+    customGrants: VIEW_ONLY_GRANTS,
+    userId: await addRoleHolder(a, viewOnlyRole, 'q1'),
   });
   const ref = (key: string) => {
     const found = actors.find((x) => x.key === key);

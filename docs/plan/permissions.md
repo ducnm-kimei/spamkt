@@ -119,7 +119,7 @@ Chủ dự án chốt **(b) kèm (c) làm nền**. Quy tắc áp khi Worker tìm
 2e. **Loại người phụ trách khi tự gán:** luôn `sale` (hàng chờ định nghĩa theo `sale`), kể cả khi người gửi là Bác sỹ hoặc Chủ sở hữu; gán thêm KTV/bác sỹ theo mục 4, đổi người phụ trách qua `chat.assign`. **Cook tự chọn (08/11/2026), chờ chủ dự án xác nhận.**
 2f. **Quản lý tin mẫu:** không thêm quyền mới. Tin mẫu toàn spa (`quick_replies.branch_id` null): người có `tenant.settings` (Chủ sở hữu). Tin mẫu của cơ sở: người có `chat.assign` phủ đúng cơ sở đó (Quản lý `branch`, Chủ sở hữu `all`). Mọi người có `chat.send` trong phạm vi hội thoại dùng được tin mẫu của tenant và của cơ sở hội thoại. Lý do: tránh thêm quyền khi chưa cần, không leo thang (`chat.assign` không cấp cho Sale/KTV/Bác sỹ trong template). **Cook tự chọn (08/11/2026), chờ chủ dự án xác nhận.**
 2g. **Ghi chú nội bộ, @mention, thông báo:** tạo ghi chú cần `chat.send` trong phạm vi hội thoại (kể cả hội thoại hàng chờ theo mục 2d; không tự gán); xem ghi chú cần xem được hội thoại; xóa chỉ tác giả, trong 15 phút. Người được nhắc phải xem được hội thoại lúc lưu, nếu không 422 `MENTION_NOT_ALLOWED` và ghi chú không lưu (US-INB-12). Thông báo trong app, realtime và push tính người nhận bằng **cùng** hàm phạm vi (`apps/api/src/modules/chat/conversation-scope.ts`) ngay lúc gửi; mở một thông báo luôn kiểm lại quyền hiện tại (mất quyền → 404, không lộ nội dung).
-2h. **Khách và da/sức khỏe (tham chiếu bảng §2, không đổi bảng):** hồ sơ khách theo `customer.view`/`customer.edit`/`customer.phone.full`; dữ liệu da/sức khỏe chỉ qua `customer.clinical.view` (xem) và `customer.clinical.note` (ghi, ghi nhận/rút đồng ý) trong phạm vi, **cộng** đồng ý `clinical_data` hiệu lực (theo đề xuất mặc định Q-28 (1a) + (3a), chưa chốt; thiếu → 409 `CONSENT_REQUIRED`), mỗi lần xem ghi audit cùng transaction. Panel khách trong hộp chat không hiện dữ liệu da/sức khỏe. Danh mục nhãn và định nghĩa trường tuỳ biến: đọc `customer.view`, ghi `tenant.settings`; gắn/gỡ nhãn `customer.edit` trong phạm vi (S3-10c, cook tự chọn 10/11/2026). Định danh SĐT và gộp: `customer.edit` phủ hồ sơ (gộp: phủ cả hai, chỉ cặp có ghi nhận SĐT trùng, tập cơ sở > 1 cần phủ mọi cơ sở; S3-11, cook tự chọn 10/11/2026). Mỗi route S3 (chat, khách, da/sức khỏe, push, thông báo) có đủ 4 ca test §8, kèm ca realtime/push. Timeline khách (S3-13, cook tự chọn 11/11/2026): route cần `customer.view` phủ khách; mục hội thoại theo ngày và ghi chú nội bộ lọc theo `chat.view`/hàng chờ của từng hội thoại; ghi chú khách, người phụ trách, đổi nhãn/hạng/giai đoạn, gộp, đồng ý theo `customer.view`; mục da/sức khỏe chỉ tiêu đề cho người có `customer.clinical.view` phủ khách, không nội dung, không log xem; SĐT trong mục luôn che.
+2h. **Khách và da/sức khỏe (tham chiếu bảng §2, không đổi bảng):** hồ sơ khách theo `customer.view`/`customer.edit`/`customer.phone.full`; dữ liệu da/sức khỏe chỉ qua `customer.clinical.view` (xem) và `customer.clinical.note` (ghi, ghi nhận/rút đồng ý) trong phạm vi, **cộng** đồng ý `clinical_data` hiệu lực (Q-28 đã chốt 12/11/2026: (1a) + (3a); thiếu → 409 `CONSENT_REQUIRED`), mỗi lần xem ghi audit cùng transaction. Phạm vi da/sức khỏe = giao `customer.view` với `customer.clinical.view`/`.note`; id hồ sơ đã gộp → 404; cơ sở ghi nhận (đồng ý, ghi chú) phải được phạm vi `customer.clinical.note` của người ghi phủ; trạng thái đồng ý (`GET /customers/:id/consents`) xem bằng `customer.view` (S3-12, cook tự chọn 12/11/2026). Panel khách trong hộp chat không hiện dữ liệu da/sức khỏe. Danh mục nhãn và định nghĩa trường tuỳ biến: đọc `customer.view`, ghi `tenant.settings`; gắn/gỡ nhãn `customer.edit` trong phạm vi (S3-10c, cook tự chọn 10/11/2026). Định danh SĐT và gộp: `customer.edit` phủ hồ sơ (gộp: phủ cả hai, chỉ cặp có ghi nhận SĐT trùng, tập cơ sở > 1 cần phủ mọi cơ sở; S3-11, cook tự chọn 10/11/2026). Mỗi route S3 (chat, khách, da/sức khỏe, push, thông báo) có đủ 4 ca test §8, kèm ca realtime/push. Timeline khách (S3-13, cook tự chọn 11/11/2026): route cần `customer.view` phủ khách; mục hội thoại theo ngày và ghi chú nội bộ lọc theo `chat.view`/hàng chờ của từng hội thoại; ghi chú khách, người phụ trách, đổi nhãn/hạng/giai đoạn, gộp, đồng ý theo `customer.view`; mục da/sức khỏe chỉ tiêu đề cho người có `customer.clinical.view` phủ khách, không nội dung, không log xem; SĐT trong mục luôn che.
 3. **Quá X phút chưa ai nhận** (X là ngưỡng SLA mặc định, Q-06): cảnh báo Quản lý cơ sở. Quản lý gán thủ công bất kỳ lúc nào (`chat.assign`).
 4. **KTV/bác sỹ** do sale hoặc Quản lý gán sau theo dịch vụ; không nằm trong luồng tự gán của khách lạ.
 5. **Khách trả lời campaign** vào hộp chat của người phụ trách (brief §9); nếu chưa có thì áp mục 2.
@@ -128,6 +128,90 @@ Chủ dự án chốt **(b) kèm (c) làm nền**. Quy tắc áp khi Worker tìm
 Chống leo thang giữ nguyên: tự gán chỉ gán cho **chính người nhắn trả lời đầu tiên**; không gán thay người khác nếu thiếu `chat.assign`. **Không có nút "Nhận"** (chủ dự án bỏ 02/11); mục 2 ở trên chỉ còn là hàng chờ hiển thị, người gán là mục 2b.
 
 Mục 2b do chủ dự án bổ sung 02/11; 08/11/2026 S3-01 làm rõ 2c–2h.
+
+### 7.2 Lịch hẹn (S4)
+
+Nguồn: brief §8, §9; `BKG-booking.md`; `erd.md` mục 14; quyết định Q-37, Q-39, Q-40, Q-43. Quyền `appointment.view|create|approve` đã có trong bảng §2/§3; PR này **không sửa** bảng §2/§3.
+
+**1. Điều kiện phạm vi `appointment.view`.** Một hàm dùng chung cho API danh sách/chi tiết, bộ đếm "chờ duyệt" trên menu, realtime và push (S4-07a tạo `apps/api/src/modules/booking/appointment-scope.ts`, cùng kiểu `conversation-scope.ts`). Bí danh bảng `a` = `appointments`:
+
+| Phạm vi | Điều kiện thêm vào truy vấn (ngoài RLS) |
+| --- | --- |
+| `all` | không thêm (chỉ RLS theo `tenant_id`) |
+| `branch` | `a.branch_id = ANY(:branchIds)` |
+| `assigned` | `EXISTS (SELECT 1 FROM customer_assignees ca WHERE ca.tenant_id = a.tenant_id AND ca.customer_id = a.customer_id AND ca.user_id = :me)` (cùng dạng `erd.md` mục 11) |
+| `own` | `a.performer_user_id = :me` |
+
+Ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi; thiếu quyền chức năng → 403 (§5). Lịch của khách đã gộp xử lý theo `customers.merged_into_id` như mục 2h.
+
+**2. Tạo lịch (`appointment.create`).** Ở phạm vi S, người tạo chỉ tạo cho khách nằm trong S theo **cùng điều kiện của `customer.view`** (`assigned` = người phụ trách; `branch` = cơ sở chính của khách); cơ sở của lịch phải được phạm vi `appointment.create` phủ. Cook chọn (14/11/2026), lý do: không rộng hơn `customer.view`, giống quy tắc `chat.send` (§3 quy tắc 7); phương án loại: cho `appointment.create` thấy mọi khách trong tenant (lộ khách ngoài phạm vi, trái bất biến 2). Tạo thẳng `confirmed` khi người tạo có `appointment.approve` phủ cơ sở (Q-39 (b)): bắt buộc người làm có kỹ năng, tài nguyên khi dịch vụ cần, kiểm khả dụng; lịch sử ghi hai bước (`pending` rồi `confirmed`). Người khác tạo `pending`; gửi `confirmed` mà thiếu `appointment.approve` → 403.
+
+**3. Quyền cấu hình (Q-40 (1a)).** Quyền mới `booking.settings`, phạm vi `branch` hoặc `all` (Chủ sở hữu `all`, Quản lý `branch`); không phải `ownerOnly`; chống leo thang theo §6. Danh mục dịch vụ toàn spa, mẫu tin tự động, cờ `booking.publicEnabled` cần phạm vi `all`; phòng/giường, giờ mở cửa, ngày đóng, kỹ năng nhân viên, bật dịch vụ của cơ sở cần phủ đúng cơ sở. Bảng §2/§3 và `SYSTEM_ROLE_TEMPLATES` thêm `booking.settings` ở PR S4-05a (R3, `needs-owner`), không ở PR này.
+
+**4. Chuyển trạng thái (Q-40 (2a)).** Chỉ các cạnh của bảng brief §8 (Q-37 (a)); cạnh khác → 409 `INVALID_TRANSITION` kèm trạng thái hiện tại.
+
+| Cạnh | Quyền cần có |
+| --- | --- |
+| Chờ duyệt → Đã xác nhận; Chờ duyệt → Đề xuất giờ khác; Chờ duyệt → Từ chối | `appointment.approve` phủ cơ sở |
+| Đề xuất giờ khác → Đã xác nhận (nhân viên) | `appointment.approve` phủ cơ sở |
+| Đề xuất giờ khác → Đã xác nhận (khách bấm link) | token link `proposal` hợp lệ; server kiểm lại khả dụng |
+| Sửa/dời lịch `confirmed` (US-BKG-17) | `appointment.approve` phủ cơ sở, khóa `version` |
+| Đã xác nhận → Đã check-in; Đã xác nhận → Vắng mặt; Đã xác nhận → Đã hủy; Đã check-in → Đã hủy; Đang làm → Đã hủy | `appointment.approve` phủ cơ sở **hoặc** `appointment.create` phủ lịch |
+| Đã check-in → Đang làm; Đang làm → Hoàn thành | người làm được gán **hoặc** `appointment.approve` phủ cơ sở |
+| Đề xuất giờ khác → Đã hủy, nhân viên (US-BKG-10) | `appointment.approve` phủ cơ sở |
+| Đề xuất giờ khác → Đã hủy, hệ thống (quá giờ hẹn đề xuất) | actor `system`, lý do `proposal_expired` |
+
+Hủy cần lý do; `no_show` chỉ sau giờ bắt đầu (US-BKG-14). Bảng `transitions` của demo rộng hơn brief (có thêm cạnh hủy/từ chối); theo brief (Q-37 (a)).
+
+**5. Gửi link đặt lịch (US-BKG-05).** Theo story: cần `appointment.create` phủ khách **và** `chat.send` trong phạm vi hội thoại; hội thoại phải 1–1 có khách (nhóm Zalo → 422 `BOOKING_LINK_NOT_ALLOWED`); trang công khai tắt → 409 `BOOKING_DISABLED`. Tạo link và gửi tin là hai bước: tạo link cần cả hai quyền trên, tin đi qua `POST /api/conversations/:id/messages` thường. Thu hồi link (`booking_link.revoked`): người tạo hoặc người có `appointment.approve` phủ cơ sở của link (cook chọn, vì story không nói; phương án loại: chỉ Chủ sở hữu, quá hẹp cho Quản lý cơ sở).
+
+**6. Ai nhận thông báo, realtime, push.** Người nhận tính bằng cùng hàm phạm vi mục 1 ngay lúc gửi; mở thông báo luôn kiểm lại quyền hiện tại (mất quyền → 404). Người vừa mất quyền không nhận.
+
+| Kind | Người nhận |
+| --- | --- |
+| `appointment_pending` | người có `appointment.approve` phủ cơ sở của lịch |
+| `appointment_assigned` | người làm được gán (khi `confirmed` hoặc đổi người) |
+| `appointment_pending_overdue` | cùng nhóm duyệt; ngưỡng `inbox.slaMinutes` (null = tắt); một lần mỗi lịch; lịch đã qua giờ bắt đầu thì ngừng báo, không tự đổi trạng thái (Q-43 (1); Q-06 còn `Mở`, không tự trả lời) |
+| `appointment_proposal_failed` | cùng nhóm duyệt, khi khách xác nhận đề xuất mà hết chỗ |
+
+Payload chỉ có `kind` + id; chế độ riêng tư của tenant bật → chữ chung (bất biến 7). Realtime cập nhật danh sách lịch và số chờ duyệt chỉ cho người có quyền xem lịch đó.
+
+**7. Test.** Mỗi route lịch hẹn, realtime và push có đủ bốn ca của §8.
+
+### 7.3 Mã S4
+
+**Audit** (cùng transaction với thao tác gốc; chỉ id và mã trường, không tên khách, SĐT, ghi chú, lý do tự do, token):
+
+| Mã | Khi nào |
+| --- | --- |
+| `service.changed` | tạo/sửa/ẩn dịch vụ, bật dịch vụ ở cơ sở |
+| `resource.changed` | tạo/sửa/tắt phòng, giường, máy |
+| `branch.booking_settings_changed` | đổi giờ mở cửa, ngày đóng, đặt trước tối thiểu/tối đa của cơ sở |
+| `staff_skill.changed` | đổi kỹ năng/cờ bác sỹ của nhân viên theo cơ sở |
+| `booking_link.created` | tạo link (id link, khách, cơ sở) |
+| `booking_link.revoked` | thu hồi link |
+| `appointment.created` | tạo lịch (nguồn `staff` hoặc `booking_link`) |
+| `appointment.updated` | sửa/dời lịch (mã trường đổi) |
+| `appointment.status_changed` | mọi chuyển trạng thái |
+
+**Outbox** (payload chỉ id): `appointment.pending`, `appointment.proposed`, `appointment.confirmed`, `appointment.rejected`, `appointment.checked_in`, `appointment.in_progress`, `appointment.completed` (thêm id khách, dịch vụ, cơ sở), `appointment.cancelled`, `appointment.no_show`.
+
+**Kind thông báo/push:** `appointment_pending`, `appointment_pending_overdue`, `appointment_assigned`, `appointment_proposal_failed` (người nhận: mục 7.2.6).
+
+**Mã lỗi:**
+
+| Mã | HTTP | Câu hiển thị |
+| --- | --- | --- |
+| `SLOT_TAKEN` | 409 | "Giờ này vừa có người đặt, chọn giờ khác." |
+| `HOLD_EXPIRED` | 409 (story US-BKG-07) | "Đã hết thời gian giữ chỗ. Quay lại để chọn giờ." |
+| `BOOKING_ALREADY_OPEN` | 409 | "Spa đã nhận yêu cầu của bạn." |
+| `INVALID_TRANSITION` | 409 | "Không thể chuyển lịch hẹn sang trạng thái này." |
+| `PERFORMER_NOT_QUALIFIED` | 422 (cook chọn; story không nêu HTTP) | "Người làm chưa có kỹ năng cho dịch vụ này." |
+| `RESOURCE_IN_USE` | 409 (cook chọn) | "Phòng/giường đã có lịch ở khung giờ này." |
+| `BOOKING_LINK_NOT_ALLOWED` | 422 (story US-BKG-05; prompt ghi 403, theo story) | "Chỉ gửi link đặt lịch trong hội thoại 1-1 với khách." |
+| `BOOKING_DISABLED` | 409 khi tạo link (story US-BKG-05); trang công khai: 403 cùng thân chung (cook chọn) | "Spa tạm ngừng đặt lịch trực tuyến, vui lòng nhắn Zalo." |
+
+`VERSION_CONFLICT` 409 dùng mã chung đã có.
 
 ## 8. Bốn ca test bắt buộc
 

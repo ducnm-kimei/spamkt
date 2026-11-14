@@ -1,7 +1,7 @@
 # Opt-in dev Web Push (VAPID) for the S0-11 push check (README "Kiểm tra push"). Not loaded by
 # default: enable it with COMPOSE_FILE=compose.yaml:compose.push.yaml in .env, then `make up`.
-# Without it api gets no PUSH_* variable and no secret mount, and starts without push.
-# Only api receives the subject and the private key; the private key reaches it ONLY as the Compose
+# Without it api and worker get no VAPID configuration or secret mount, and start without push.
+# api and worker receive the subject and the private key; the private key reaches them ONLY as the Compose
 # secret below (never an environment value, never in a build context). web gets the PUBLIC key alone,
 # at runtime (not NEXT_PUBLIC_*, so never baked into a build): /push-check hands it to the browser as
 # applicationServerKey. PUSH_VAPID_PRIVATE_KEY_HOST_FILE must be an absolute
@@ -9,6 +9,13 @@
 # also exclude the documented key names (vapid-dev/, *.vapid.key).
 services:
   api:
+    environment:
+      PUSH_VAPID_PUBLIC_KEY: ${PUSH_VAPID_PUBLIC_KEY:-}
+      PUSH_VAPID_SUBJECT: ${PUSH_VAPID_SUBJECT:-}
+      PUSH_VAPID_PRIVATE_KEY_FILE: /run/secrets/push_vapid_private_key
+    secrets: [push_vapid_private_key]
+  # S3-15d2 (US-PUSH-03; brainstorm §3.6; invariants 7,10): worker sends business push.
+  worker:
     environment:
       PUSH_VAPID_PUBLIC_KEY: ${PUSH_VAPID_PUBLIC_KEY:-}
       PUSH_VAPID_SUBJECT: ${PUSH_VAPID_SUBJECT:-}

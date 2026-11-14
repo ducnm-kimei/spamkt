@@ -74,17 +74,18 @@ function Harness({ me, onLogout }: { me: Me; onLogout: () => void }) {
 
 describe('mobile navigation', () => {
   it.each([
-    ['owner', fromRole('owner'), ['/hop-chat']],
-    ['sale', fromRole('sale'), ['/hop-chat']],
-    ['technician', fromRole('technician'), ['/hop-chat']],
-    ['custom', { 'chat.view': { ...NONE, assigned: true } }, ['/hop-chat']],
+    ['owner', fromRole('owner'), ['/hop-chat', '/khach-hang']],
+    ['manager', fromRole('manager'), ['/hop-chat', '/khach-hang']],
+    ['sale', fromRole('sale'), ['/hop-chat', '/khach-hang']],
+    ['technician', fromRole('technician'), ['/hop-chat', '/khach-hang']],
+    ['custom chat only', { 'chat.view': { ...NONE, assigned: true } }, ['/hop-chat']],
+    ['custom customers only', { 'customer.view': { ...NONE, assigned: true } }, ['/khach-hang']],
     ['no permissions', {}, []],
     ['empty scope', { 'chat.view': NONE }, []],
   ] as const)('shows only built quick routes for %s', (_, permissions, hrefs) => {
     const items = mobileNavItems(makeMe(permissions));
     expect(items.map((item) => item.href)).toEqual(hrefs);
     for (const { href } of items) {
-      expect(href).not.toBe('/khach-hang');
       expect(href).not.toContain('san-pham');
       expect(
         existsSync(
@@ -111,8 +112,8 @@ describe('mobile navigation', () => {
   });
 
   it.each([
-    ['owner', ['Hộp chat Zalo', 'Nhân viên & quyền', 'Nhật ký hoạt động', 'Cài đặt']],
-    ['manager', ['Hộp chat Zalo', 'Nhân viên & quyền', 'Cài đặt']],
+    ['owner', ['Hộp chat Zalo', 'Khách hàng', 'Nhân viên & quyền', 'Nhật ký hoạt động', 'Cài đặt']],
+    ['manager', ['Hộp chat Zalo', 'Khách hàng', 'Nhân viên & quyền', 'Cài đặt']],
   ] as const)('opens the ordered workspace for %s and logs out once', async (role, labels) => {
     const onLogout = vi.fn();
     render(<Harness me={makeMe(fromRole(role))} onLogout={onLogout} />);
@@ -130,6 +131,22 @@ describe('mobile navigation', () => {
     expect(screen.getByRole('button', { name: 'Thêm' }).getAttribute('aria-expanded')).toBe('true');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Đăng xuất' }));
     expect(onLogout).toHaveBeenCalledTimes(1);
+  });
+
+  // S3-18a; US-CUS-01; brainstorm §3.1: the bottom bar reads Chat, Khách, Thêm (in that order).
+  it('orders the bar Chat, Khách, Thêm and marks Khách current under /khach-hang', () => {
+    pathname = '/khach-hang/customer-a';
+    render(<Harness me={makeMe(fromRole('sale'))} onLogout={vi.fn()} />);
+    const nav = screen.getByRole('navigation', { name: 'Điều hướng nhanh' });
+    const entries = [...nav.querySelectorAll('a, button')];
+    expect(entries.map((entry) => entry.textContent)).toEqual(['Chat', 'Khách', 'Thêm']);
+    expect(within(nav).getByRole('link', { name: 'Khách' }).getAttribute('href')).toBe(
+      '/khach-hang',
+    );
+    expect(within(nav).getByRole('link', { name: 'Khách' }).getAttribute('aria-current')).toBe(
+      'page',
+    );
+    expect(within(nav).getByRole('link', { name: 'Chat' }).getAttribute('aria-current')).toBeNull();
   });
 
   it('closes on a link, a pathname change, and native Escape dismissal', async () => {

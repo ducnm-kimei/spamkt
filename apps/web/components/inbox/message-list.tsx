@@ -4,15 +4,18 @@
 // scrolls to the bottom; near the top the next (older) page is read and the first visible row is
 // kept in place when it lands (the virtualizer's `anchorTo: 'end'` remembers that row's key and
 // offset and restores them in the same update as the new rows, so no frame shows the jump); a new
-// message while away from the bottom shows "Tin mới ↓".
-import type { InboxMessage } from '@spamkt/shared';
+// message while away from the bottom shows "Tin mới ↓". S3-17e (US-INB-11; brainstorm §3.5):
+// internal notes are rows of the same list (centred, by time), and `focusNoteId` (a mention
+// notification's `?note=`) scrolls once to that note's row.
+import type { InboxMessage, InternalNote } from '@spamkt/shared';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { LoaderCircle } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
-import type { MessagePage } from '@/lib/inbox/model';
+import type { ThreadItem } from '@/lib/inbox/model';
 import { MessageBubble } from './message-bubble';
+import { NoteBubble } from './note-bubble';
 
 const ESTIMATE = 72;
 const OVERSCAN = 6;
@@ -24,26 +27,33 @@ const NEAR_BOTTOM = 120;
 type Row =
   | { kind: 'history'; key: string }
   | { kind: 'day'; key: string; date: Date }
-  | { kind: 'message'; key: string; message: InboxMessage; page: number };
+  | { kind: 'message'; key: string; message: InboxMessage }
+  | { kind: 'note'; key: string; note: InternalNote };
 
 export function MessageList({
-  pages,
+  items,
   group,
   hasNextPage,
   fetchingNext,
   nextPageFailed,
   onNextPage,
   onReload,
+  focusNoteId,
+  onDeleteNote,
+  deletingNote,
 }: Readonly<{
-  /** As the API returns them: newest page first, newest message first. */
-  pages: readonly MessagePage[];
+  /** Messages and notes by time, newest first (threadItemsOf). */
+  items: readonly ThreadItem[];
   group: boolean;
   hasNextPage: boolean;
   fetchingNext: boolean;
   nextPageFailed: boolean;
   onNextPage: () => PromiseLike<unknown>;
-  /** Reloads page `index` (0 = the newest). */
-  onReload: (index: number) => void;
+  /** Reloads the page that holds this message. */
+  onReload: (message: InboxMessage) => void;
+  focusNoteId?: string;
+  onDeleteNote: (noteId: string) => void;
+  deletingNote: boolean;
 }>) {
   const t = useTranslations('inbox.conversation');
   const format = useFormatter();
@@ -56,25 +66,22 @@ export function MessageList({
     const dayOf = (date: Date) => format.dateTime(date, { dateStyle: 'short' });
     const out: Row[] = hasNextPage ? [] : [{ kind: 'history', key: 'history' }];
     let day = '';
-    for (let p = pages.length - 1; p >= 0; p -= 1) {
-      const items = pages[p]?.items ?? [];
-      for (let i = items.length - 1; i >= 0; i -= 1) {
-        const message = items[i];
-        if (!message) continue;
-        const date = new Date(message.sentAt);
-        const current = dayOf(date);
-        if (current !== day) out.push({ kind: 'day', key: `day-${current}`, date });
-        day = current;
-        out.push({
-          kind: 'message',
-          key: message.externalMessageId ?? message.id,
-          message,
-          page: p,
-        });
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const item = items[i];
+      if (!item) continue;
+      const date = new Date(item.kind === 'message' ? item.message.sentAt : item.note.createdAt);
+      const current = dayOf(date);
+      if (current !== day) out.push({ kind: 'day', key: `day-${current}`, date });
+      day = current;
+      if (item.kind === 'note') {
+        out.push({ kind: 'note', key: `note-${item.note.id}`, note: item.note });
+      } else {
+        const { message } = item;
+        out.push({ kind: 'message', key: message.externalMessageId ?? message.id, message });
       }
     }
     return out;
-  }, [pages, hasNextPage, format]);
+  }, [items, hasNextPage, format]);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -103,6 +110,16 @@ export function MessageList({
     else setShowNew(true);
     opened.current = true;
   }, [newestKey]); // only when the newest message changes
+
+  // A mention notification opens the thread at its note: once, when that row exists.
+  const focused = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusNoteId || focused.current === focusNoteId) return;
+    const index = rows.findIndex((row) => row.kind === 'note' && row.note.id === focusNoteId);
+    if (index < 0) return;
+    focused.current = focusNoteId;
+    virtualizer.scrollToIndex(index, { align: 'center' });
+  }, [rows, focusNoteId]); // scrolls once per note id (guarded by focused ref)
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -180,11 +197,13 @@ export function MessageList({
                       })}
                     </span>
                   </p>
+                ) : row.kind === 'note' ? (
+                  <NoteBubble note={row.note} onDelete={onDeleteNote} deleting={deletingNote} />
                 ) : (
                   <MessageBubble
                     message={row.message}
                     group={group}
-                    onReload={() => onReload(row.page)}
+                    onReload={() => onReload(row.message)}
                   />
                 )}
               </div>
