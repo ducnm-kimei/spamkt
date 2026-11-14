@@ -365,6 +365,13 @@
       "when": 1793960000000,
       "tag": "0051_s3_clinical_consent_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1793970000000,
+      "tag": "0052_s4_booking_config",
+      "breakpoints": true
     }
   ]
 }

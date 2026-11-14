@@ -2946,3 +2946,115 @@ export const attachments = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// S4-02a, migration 0052 (erd.md §14, decision 34): service catalogue, per-branch services and
+// resources. spa_app only: SELECT, INSERT, column UPDATE (erd.md §2.2), no DELETE: services and
+// resources are archived, a branch service is disabled. Opening hours, closures and booking
+// settings: S4-02a2.
+export const BOOKING_RESOURCE_KINDS = ['room', 'bed', 'machine'] as const;
+export const BOOKING_CONFIG_STATUSES = ['active', 'archived'] as const;
+
+const branchFk = (name: string, t: { tenantId: AnyPgColumn; branchId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [t.tenantId, t.branchId],
+    foreignColumns: [branches.tenantId, branches.id],
+  });
+const durationRange = (c: AnyPgColumn) => sql`${c} BETWEEN 5 AND 600 AND ${c} % 5 = 0`;
+const cleanupRange = (c: AnyPgColumn) => sql`${c} BETWEEN 0 AND 120`;
+const archivedMatchesStatus = (t: { status: AnyPgColumn; archivedAt: AnyPgColumn }) =>
+  sql`(${t.status} = 'archived') = (${t.archivedAt} IS NOT NULL)`;
+
+export const services = pgTable(
+  'services',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    name: text('name').notNull(),
+    category: text('category'),
+    description: text('description'),
+    durationMinutes: integer('duration_minutes').notNull(),
+    cleanupMinutes: integer('cleanup_minutes').notNull().default(0),
+    priceVnd: integer('price_vnd'),
+    requiresDoctor: boolean('requires_doctor').notNull().default(false),
+    resourceKind: text('resource_kind', { enum: BOOKING_RESOURCE_KINDS }),
+    sortOrder: integer('sort_order').notNull().default(0),
+    status: text('status', { enum: BOOKING_CONFIG_STATUSES }).notNull().default('active'),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('services_tenant_id_id_key').on(t.tenantId, t.id),
+    check('services_name_length', sql`char_length(${t.name}) BETWEEN 1 AND 120`),
+    check('services_category_length', sql`char_length(${t.category}) BETWEEN 1 AND 60`),
+    check('services_description_length', sql`char_length(${t.description}) <= 500`),
+    check('services_duration_minutes_range', durationRange(t.durationMinutes)),
+    check('services_cleanup_minutes_range', cleanupRange(t.cleanupMinutes)),
+    check('services_price_vnd_nonnegative', sql`${t.priceVnd} >= 0`),
+    check('services_resource_kind', sql`${t.resourceKind} IN (${inList(BOOKING_RESOURCE_KINDS)})`),
+    check('services_status', sql`${t.status} IN (${inList(BOOKING_CONFIG_STATUSES)})`),
+    check('services_archived_at_matches_status', archivedMatchesStatus(t)),
+    uniqueIndex('services_name_key')
+      .on(t.tenantId, sql`lower(${t.name})`)
+      .where(sql`${t.status} = 'active'`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// No row = the branch does not offer the service. Null overrides = the service's own values.
+export const branchServices = pgTable(
+  'branch_services',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    serviceId: uuid('service_id').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    durationMinutes: integer('duration_minutes'),
+    cleanupMinutes: integer('cleanup_minutes'),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ name: 'branch_services_pkey', columns: [t.tenantId, t.branchId, t.serviceId] }),
+    check('branch_services_duration_minutes_range', durationRange(t.durationMinutes)),
+    check('branch_services_cleanup_minutes_range', cleanupRange(t.cleanupMinutes)),
+    branchFk('branch_services_branch_fk', t),
+    foreignKey({
+      name: 'branch_services_service_fk',
+      columns: [t.tenantId, t.serviceId],
+      foreignColumns: [services.tenantId, services.id],
+    }),
+    index('branch_services_service_idx').on(t.tenantId, t.serviceId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// branch_id is final (trigger branch_id_final); (tenant_id, branch_id, id) is the FK target of
+// appointments and holds (S4-03).
+export const resources = pgTable(
+  'resources',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    name: text('name').notNull(),
+    kind: text('kind', { enum: BOOKING_RESOURCE_KINDS }).notNull(),
+    capacity: integer('capacity').notNull().default(1),
+    status: text('status', { enum: BOOKING_CONFIG_STATUSES }).notNull().default('active'),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('resources_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('resources_tenant_id_branch_id_id_key').on(t.tenantId, t.branchId, t.id),
+    check('resources_name_length', sql`char_length(${t.name}) BETWEEN 1 AND 100`),
+    check('resources_kind', sql`${t.kind} IN (${inList(BOOKING_RESOURCE_KINDS)})`),
+    check('resources_capacity_range', sql`${t.capacity} BETWEEN 1 AND 20`),
+    check('resources_status', sql`${t.status} IN (${inList(BOOKING_CONFIG_STATUSES)})`),
+    check('resources_archived_at_matches_status', archivedMatchesStatus(t)),
+    branchFk('resources_branch_fk', t),
+    uniqueIndex('resources_name_key')
+      .on(t.tenantId, t.branchId, sql`lower(${t.name})`)
+      .where(sql`${t.status} = 'active'`),
+    tenantIsolation(),
+  ],
+).enableRLS();
