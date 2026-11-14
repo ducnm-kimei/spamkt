@@ -22,7 +22,17 @@
 // file under the control directory, mode 0600, written then renamed into place) for the Playwright
 // spec (scripts/e2e-zalo/), which reads and removes it and runs steps 2-8 in a browser. Nothing of
 // the handoff is printed.
-import { randomBytes } from 'node:crypto';
+// SMOKE_MODE=e2e-setup-s3 (S3-20h, `make e2e-zalo`): steps 1-5 through the same HTTP calls (owner
+// connects the fake account), then `staff`: Sale A, Sale B (system role Sale) and a manager (system
+// role Quản lý) at the first branch, each invited with POST /users (its one-time activation link)
+// and given a random password with POST /auth/credential-token/consume; then `device`: Sale A logs
+// in and registers one synthetic push endpoint (POST /push/subscriptions; smoke-zalo.sh has already
+// replaced the dev worker by the recording e2e worker, plan D9, so it is never called). The S3
+// handoff `{ tenantId, host, accountId, owner, saleA, saleB, manager, endpointHash }` goes to
+// SMOKE_HANDOFF like the S2 one. Any failure of this mode exits 20 with the sub-step's name
+// (setup, login, connect, qr, connected, staff, device); passwords, tokens and emails are never
+// printed.
+import { createECDH, createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -40,7 +50,9 @@ export const SMOKE_EXIT = Object.freeze({
   reply: 16,
   sent: 17,
 });
-type Step = keyof typeof SMOKE_EXIT;
+/** Every failure of SMOKE_MODE=e2e-setup-s3, whatever its sub-step (smoke-zalo.sh: s3-setup). */
+export const S3_SETUP_EXIT = 20;
+type Step = keyof typeof SMOKE_EXIT | 'staff' | 'device';
 
 class StepError extends Error {
   constructor(
@@ -66,20 +78,21 @@ let API_PORT = 0;
 let CONTROL_DIR = '';
 let ROOT_DOMAIN = '';
 let TIMEOUT_MS = 0;
-let MODE: '' | 'e2e-setup' = '';
+let MODE = '' as '' | 'e2e-setup' | 'e2e-setup-s3';
 let HANDOFF = '';
 function readSettings(): void {
+  // The mode first: a failure of an e2e-setup-s3 run is reported as such (exit 20) from here on.
+  const mode = env('SMOKE_MODE', '');
+  if (mode !== '' && mode !== 'e2e-setup' && mode !== 'e2e-setup-s3')
+    throw new StepError('setup', 'SMOKE_MODE must be empty, e2e-setup or e2e-setup-s3');
+  MODE = mode;
   API_HOST = env('SMOKE_API_HOST', 'caddy');
   API_PORT = intEnv('SMOKE_API_PORT', '80', 1, 65_535);
   CONTROL_DIR = env('SMOKE_CONTROL_DIR', '/zalodata/scripted-zca');
   ROOT_DOMAIN = env('TENANT_ROOT_DOMAIN', 'spa.localhost');
   TIMEOUT_MS = intEnv('SMOKE_STEP_TIMEOUT_S', '60', 1, 600) * 1000;
-  const mode = env('SMOKE_MODE', '');
-  if (mode !== '' && mode !== 'e2e-setup')
-    throw new StepError('setup', 'SMOKE_MODE must be empty or e2e-setup');
-  MODE = mode === 'e2e-setup' ? 'e2e-setup' : '';
   HANDOFF = env('SMOKE_HANDOFF', '');
-  if (MODE === 'e2e-setup') {
+  if (MODE !== '') {
     const inside = resolve(CONTROL_DIR) + '/';
     if (!isAbsolute(HANDOFF) || resolve(HANDOFF) !== HANDOFF || !HANDOFF.startsWith(inside))
       throw new StepError(
@@ -175,27 +188,22 @@ const say = (step: string, detail = '') =>
 type Item = Record<string, unknown>;
 const items = (body: Record<string, unknown>) => (body.items as Item[] | undefined) ?? [];
 
-/** e2e-setup: the browser spec's one-time handoff (never printed), renamed into place. */
-function writeHandoff(data: {
-  tenantId: string;
-  host: string;
-  email: string;
-  activationToken: string;
-}) {
+/** e2e-setup(-s3): a browser spec's one-time handoff (never printed), renamed into place. */
+function writeHandoff(step: Step, data: object) {
   try {
     mkdirSync(dirname(HANDOFF), { recursive: true });
     const next = `${HANDOFF}.tmp`;
     writeFileSync(next, JSON.stringify(data), { mode: 0o600 });
     renameSync(next, HANDOFF);
   } catch {
-    throw new StepError('setup', 'cannot write the e2e handoff file');
+    throw new StepError(step, 'cannot write the e2e handoff file');
   }
 }
 
-/** Resolves `true` after all eight steps, `false` after the e2e setup alone. */
-async function run(): Promise<boolean> {
-  readSettings();
-  // 1 setup: a tenant of its own every run (no branch limit, no leftover account in the way).
+const newPassword = () => `Smoke-${randomBytes(12).toString('base64url')}!`;
+
+/** 1 setup: a tenant of its own every run (no branch limit, no leftover account in the way). */
+async function setupTenant() {
   const email = `smoke-${uuidv7()}@example.vn`;
   let tenant: Awaited<ReturnType<typeof createProvisionedTenant>>;
   try {
@@ -207,46 +215,45 @@ async function run(): Promise<boolean> {
   } catch (err) {
     throw new StepError('setup', `provision failed: ${(err as { code?: string }).code ?? 'error'}`);
   }
-  const host = tenant.domain;
   // The fake-SDK gateway runs only allowlisted tenants: never a real (test) account of this DB.
   try {
     writeFileSync(join(CONTROL_DIR, 'allow', tenant.tenantId), '');
   } catch {
     throw new StepError('setup', `cannot allowlist the tenant under ${CONTROL_DIR}/allow`);
   }
-  if (MODE === 'e2e-setup') {
-    writeHandoff({
-      tenantId: tenant.tenantId,
-      host,
-      email,
-      activationToken: tenant.activation.token,
-    });
-    say('setup', `tenant ${tenant.tenantId}, host ${host}`);
-    return false; // steps 2-8 run in the browser (scripts/e2e-zalo/zalo-connect-reply.spec.mjs)
-  }
-  say('setup', `tenant ${tenant.tenantId}, host ${host}`);
+  return { tenant, email, host: tenant.domain };
+}
 
-  // 2 login: the activation link sets the password, then the real login issues the access token.
-  const password = `Smoke-${randomBytes(12).toString('base64url')}!`;
-  await expectStatus(
-    'login',
-    call(host, 'POST', '/auth/credential-token/consume', {
-      token: tenant.activation.token,
-      newPassword: password,
-    }),
-    204,
-  );
+/** The real login of `identifier`; its access token (`step` names the failure). */
+async function logIn(step: Step, host: string, identifier: string, password: string) {
   const login = await expectStatus(
-    'login',
-    call(host, 'POST', '/auth/login', { identifier: email, password }),
+    step,
+    call(host, 'POST', '/auth/login', { identifier, password }),
     200,
   );
   const token = login.accessToken;
   if (typeof token !== 'string')
-    throw new StepError('login', `no access token (${String(login.status)})`);
-  say('login');
+    throw new StepError(step, `no access token (${String(login.status)})`);
+  return token;
+}
 
-  // 3 connect: the first branch's Zalo account.
+/** 2 login: the activation link sets the password, then the real login issues the access token. */
+async function loginOwner(host: string, activationToken: string, email: string) {
+  const password = newPassword();
+  await expectStatus(
+    'login',
+    call(host, 'POST', '/auth/credential-token/consume', {
+      token: activationToken,
+      newPassword: password,
+    }),
+    204,
+  );
+  const token = await logIn('login', host, email, password);
+  return { token, password };
+}
+
+/** 3 connect: the first branch's Zalo account. */
+async function connectAccount(host: string, token: string) {
   const branches = await expectStatus(
     'connect',
     call(host, 'GET', '/branches', undefined, token),
@@ -259,35 +266,177 @@ async function run(): Promise<boolean> {
     call(host, 'POST', '/channel-accounts', { branchId }, token),
     201,
   );
-  const accountId = String(account.id);
+  return { branchId, accountId: String(account.id) };
+}
+
+/** 4 qr: the gateway forked the fake-SDK child, which put a QR in Redis for the api to show. */
+async function waitQr(host: string, token: string, accountId: string) {
+  await until('qr', async () => {
+    const r = await expectStatus(
+      'qr',
+      call(host, 'GET', `/channel-accounts/${accountId}/qr`, undefined, token),
+      200,
+    );
+    return r.qr ? true : `no QR yet (sessionState ${String(r.sessionState)})`;
+  });
+}
+
+/** 5 connected: the fake phone scans; the status travels gateway -> core stream -> api. */
+async function scanConnected(host: string, token: string, accountId: string) {
+  const dir = join(CONTROL_DIR, accountId);
+  if (!existsSync(dir)) throw new StepError('qr', `control directory missing: ${dir}`);
+  writeFileSync(join(dir, 'scan'), '');
+  await until('connected', async () => {
+    const list = await expectStatus(
+      'connected',
+      call(host, 'GET', '/channel-accounts', undefined, token),
+      200,
+    );
+    const a = items(list).find((i) => i.id === accountId);
+    return a?.sessionState === 'connected' ? true : `sessionState ${String(a?.sessionState)}`;
+  });
+  return dir;
+}
+
+interface Staff {
+  login: string;
+  password: string;
+  userId: string;
+  name: string;
+}
+
+/** staff: one invited member through POST /users, activated with a random password. */
+async function createStaff(
+  host: string,
+  token: string,
+  assignment: { branchId: string; roleId: string },
+  fullName: string,
+): Promise<Staff> {
+  const email = `smoke-staff-${uuidv7()}@example.vn`;
+  const created = await expectStatus(
+    'staff',
+    call(host, 'POST', '/users', { fullName, email, assignments: [assignment] }, token),
+    201,
+  );
+  const userId = (created.user as Item | undefined)?.id;
+  const link = (created.activation as Item | undefined)?.link;
+  const hash = typeof link === 'string' ? link.indexOf('#') : -1;
+  if (typeof userId !== 'string' || typeof link !== 'string' || hash < 0)
+    throw new StepError('staff', 'no user id or activation link in the reply');
+  const password = newPassword();
+  await expectStatus(
+    'staff',
+    call(host, 'POST', '/auth/credential-token/consume', {
+      token: link.slice(hash + 1),
+      newPassword: password,
+    }),
+    204,
+  );
+  return { login: email, password, userId, name: fullName };
+}
+
+/** e2e-setup-s3 after step 5: three staff members, Sale A's synthetic device, the handoff. */
+async function setupS3(
+  host: string,
+  token: string,
+  ctx: {
+    tenantId: string;
+    branchId: string;
+    accountId: string;
+    owner: { login: string; password: string };
+  },
+) {
+  const roles = await expectStatus('staff', call(host, 'GET', '/roles', undefined, token), 200);
+  const roleOf = (key: string) => {
+    const id = items(roles).find((r) => r.systemKey === key)?.id;
+    if (typeof id !== 'string') throw new StepError('staff', `no system role ${key}`);
+    return id;
+  };
+  const sale = { branchId: ctx.branchId, roleId: roleOf('sale') };
+  const manager = { branchId: ctx.branchId, roleId: roleOf('manager') };
+  // Distinct first words: the spec's @mention query is the manager's first word.
+  const suffix = randomBytes(3).toString('hex');
+  const saleA = await createStaff(host, token, sale, `An Sale ${suffix}`);
+  const saleB = await createStaff(host, token, sale, `Binh Sale ${suffix}`);
+  const boss = await createStaff(host, token, manager, `Cuc Quanly ${suffix}`);
+  say('s3-setup staff', `users ${saleA.userId}, ${saleB.userId}, ${boss.userId}`);
+
+  // device: Sale A only (plan D5); the endpoint is synthetic and only its hash is handed on.
+  const saleToken = await logIn('device', host, saleA.login, saleA.password);
+  const keys = createECDH('prime256v1');
+  keys.generateKeys();
+  const endpoint = `https://fcm.googleapis.com/fcm/send/e2e-${uuidv7()}`;
+  await expectStatus(
+    'device',
+    call(
+      host,
+      'POST',
+      '/push/subscriptions',
+      {
+        subscription: {
+          endpoint,
+          keys: {
+            p256dh: keys.getPublicKey().toString('base64url'),
+            auth: randomBytes(16).toString('base64url'),
+          },
+        },
+      },
+      saleToken,
+    ),
+    200,
+  );
+  const endpointHash = createHash('sha256').update(endpoint).digest('hex').slice(0, 16);
+  say('s3-setup device');
+  writeHandoff('device', {
+    tenantId: ctx.tenantId,
+    host,
+    accountId: ctx.accountId,
+    owner: ctx.owner,
+    saleA,
+    saleB,
+    manager: boss,
+    endpointHash,
+  });
+}
+
+/** Resolves `true` after all eight steps, `false` after an e2e setup alone. */
+async function run(): Promise<boolean> {
+  readSettings();
+  const { tenant, email, host } = await setupTenant();
+  if (MODE === 'e2e-setup') {
+    writeHandoff('setup', {
+      tenantId: tenant.tenantId,
+      host,
+      email,
+      activationToken: tenant.activation.token,
+    });
+    say('setup', `tenant ${tenant.tenantId}, host ${host}`);
+    return false; // steps 2-8 run in the browser (scripts/e2e-zalo/zalo-connect-reply.spec.mjs)
+  }
+  say('setup', `tenant ${tenant.tenantId}, host ${host}`);
+
+  const { token, password } = await loginOwner(host, tenant.activation.token, email);
+  say('login');
+  const { branchId, accountId } = await connectAccount(host, token);
   say('connect', `channel account ${accountId}`);
 
+  let keep = false; // e2e-setup-s3 hands a connected account to the spec, which removes it
   try {
-    // 4 qr: the gateway forked the fake-SDK child, which put a QR in Redis for the api to show.
-    await until('qr', async () => {
-      const r = await expectStatus(
-        'qr',
-        call(host, 'GET', `/channel-accounts/${accountId}/qr`, undefined, token),
-        200,
-      );
-      return r.qr ? true : `no QR yet (sessionState ${String(r.sessionState)})`;
-    });
+    await waitQr(host, token, accountId);
     say('qr');
-
-    // 5 connected: the fake phone scans; the status travels gateway -> core stream -> api.
-    const dir = join(CONTROL_DIR, accountId);
-    if (!existsSync(dir)) throw new StepError('qr', `control directory missing: ${dir}`);
-    writeFileSync(join(dir, 'scan'), '');
-    await until('connected', async () => {
-      const list = await expectStatus(
-        'connected',
-        call(host, 'GET', '/channel-accounts', undefined, token),
-        200,
-      );
-      const a = items(list).find((i) => i.id === accountId);
-      return a?.sessionState === 'connected' ? true : `sessionState ${String(a?.sessionState)}`;
-    });
+    const dir = await scanConnected(host, token, accountId);
     say('connected');
+
+    if (MODE === 'e2e-setup-s3') {
+      await setupS3(host, token, {
+        tenantId: tenant.tenantId,
+        branchId,
+        accountId,
+        owner: { login: email, password },
+      });
+      keep = true;
+      return false; // the steps s3-* run in the browser (scripts/e2e-zalo/s3-inbox-flow.spec.mjs)
+    }
 
     // 6 inbound: one customer message (synthetic uid and text).
     const uid = `9${Date.now()}${randomBytes(2).readUInt16BE()}`.slice(0, 19);
@@ -347,21 +496,30 @@ async function run(): Promise<boolean> {
     say('sent');
   } finally {
     // Best effort: a removed account is no longer run by the gateway on the next smoke.
-    await call(host, 'DELETE', `/channel-accounts/${accountId}`, undefined, token).catch(
-      () => null,
-    );
+    if (!keep)
+      await call(host, 'DELETE', `/channel-accounts/${accountId}`, undefined, token).catch(
+        () => null,
+      );
   }
   return true;
 }
 
 try {
-  // e2e-setup is only the first step: scripts/smoke-zalo.sh --e2e reports the whole run.
+  // An e2e setup is only the first step: scripts/smoke-zalo.sh --e2e reports the whole run.
   if (await run()) process.stdout.write('smoke-zalo: PASSED\n');
   process.exitCode = 0;
 } catch (err) {
-  if (err instanceof StepError) {
+  if (err instanceof StepError && MODE === 'e2e-setup-s3') {
+    process.stderr.write(`smoke-zalo: FAILED at s3-setup ${err.step}: ${err.reason}\n`);
+    process.exitCode = S3_SETUP_EXIT;
+  } else if (err instanceof StepError) {
     process.stderr.write(`smoke-zalo: FAILED at ${err.step}: ${err.reason}\n`);
-    process.exitCode = SMOKE_EXIT[err.step];
+    process.exitCode = err.step in SMOKE_EXIT ? SMOKE_EXIT[err.step as keyof typeof SMOKE_EXIT] : 1;
+  } else if (MODE === 'e2e-setup-s3') {
+    process.stderr.write(
+      `smoke-zalo: FAILED at s3-setup: ${err instanceof Error ? err.name : 'error'}\n`,
+    );
+    process.exitCode = S3_SETUP_EXIT;
   } else {
     process.stderr.write(`smoke-zalo: FAILED: ${err instanceof Error ? err.name : 'error'}\n`);
     process.exitCode = 1;
