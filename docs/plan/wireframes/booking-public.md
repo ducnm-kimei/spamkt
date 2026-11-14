@@ -14,7 +14,7 @@ Brief: §8 bước 2, 3, 5 · Story: US-BKG-06, US-BKG-07, US-BKG-10 · Vai trò
 │ │ [2] Chào chị Ngọc Anh            │ │
 │ │     09xx xxx 123                 │ │
 │ │ [3] 1.Dịch vụ  2.Thời gian  3.TT │ │
-│ │ Chọn cơ sở  [Cơ sở Quận 1   ▾]   │ │
+│ │ Cơ sở: Cơ sở Quận 1              │ │
 │ │ [4] ( ) Chăm sóc da cơ bản       │ │
 │ │         60 phút · từ 350.000đ    │ │
 │ │     (•) Peel da sinh học         │ │
@@ -29,7 +29,7 @@ Brief: §8 bước 2, 3, 5 · Story: US-BKG-06, US-BKG-07, US-BKG-10 · Vai trò
 1. Tên + logo tenant (`tenants.name`, `settings.logoKey`); không tên người, không SĐT spa ngoài SĐT cơ sở nếu tenant nhập.
 2. Điền sẵn tên hiển thị + SĐT che (**Q-42 (1a)**, chốt 14/11). Không có nút "Không phải tôi"; link sai người thì khách nhắn Zalo. Ở bước 3 khách sửa được tên/SĐT liên hệ (ô "Thông tin liên hệ khác", tùy chọn); giá trị chỉ lưu kèm yêu cầu, nhân viên xác nhận mới cập nhật hồ sơ (Q-42 (2a)).
 3. Ba bước, bước hiện tại đậm; "Quay lại" ở bước 2, 3.
-4. Dịch vụ đang bật ở cơ sở: tên, thời lượng (theo cơ sở), "cần bác sỹ"; giá tham khảo khi tenant nhập giá (Q-42 (3a); chữ "Giá tham khảo", định dạng VNĐ). Rỗng: "Cơ sở chưa mở đặt lịch trực tuyến cho dịch vụ nào."
+4. Cơ sở cố định theo link (cơ sở của hội thoại gửi link; không có ô chọn cơ sở, review PR #813). Dịch vụ đang bật ở cơ sở: tên, thời lượng (theo cơ sở), "cần bác sỹ"; giá tham khảo khi tenant nhập giá (Q-42 (3a); chữ "Giá tham khảo", định dạng VNĐ). Rỗng: "Cơ sở chưa mở đặt lịch trực tuyến cho dịch vụ nào."
 5. Giờ mở cửa hôm nay của cơ sở.
 
 ## Bước 2: Thời gian
@@ -84,18 +84,18 @@ Brief: §8 bước 2, 3, 5 · Story: US-BKG-06, US-BKG-07, US-BKG-10 · Vai trò
 │ Peel da sinh học · Cơ sở Quận 1      │
 │ Giờ bạn chọn: 15/11 14:30 (gạch)     │
 │ Giờ đề xuất: 15/11 16:00             │
-│ Giữ tới 16/11 09:12                  │
+│ Xác nhận trước 15/11 16:00           │
 │              [Xác nhận giờ mới]      │
 │ Không phù hợp? Nhắn Zalo cho spa.    │
 └──────────────────────────────────────┘
 ```
 
-10. Link xác nhận đề xuất (US-BKG-10): token riêng của lịch; giờ đề xuất được giữ 24 giờ (Q-43 (2)), sau đó vẫn bấm được nhưng server kiểm lại khả dụng; quá giờ hẹn đề xuất → lịch tự hủy, link thành trang không hợp lệ chung. Không có nút hủy (Q-43 (3)). Đã xác nhận → "Lịch hẹn đã được xác nhận"; giờ vừa kín → "Giờ này vừa kín, spa sẽ liên hệ lại"; hết hạn → trang link không hợp lệ chung.
+10. Link xác nhận đề xuất (US-BKG-10): token riêng của lịch, hết hiệu lực tại **min(thời điểm đề xuất + 24 giờ, giờ hẹn đề xuất)** (ví dụ đề xuất lúc 15/11 09:12 cho 15/11 16:00 → "Xác nhận trước 15/11 16:00"; đề xuất cho ngày 18/11 → "Xác nhận trước 16/11 09:12"); hết hiệu lực hoặc lịch rời `proposed` → trang không hợp lệ chung. Bấm xác nhận server vẫn kiểm lại khả dụng. Dùng được cả khi tenant tắt đặt lịch trực tuyến. Không có nút hủy (Q-43 (3)). Đã xác nhận → "Lịch hẹn đã được xác nhận"; giờ vừa kín → "Giờ này vừa kín, spa sẽ liên hệ lại"; hết hạn → trang link không hợp lệ chung.
 
 ## Trạng thái chung
 
 - Link sai / hết hạn / tenant khác / đã thu hồi: **một** trang "Link không hợp lệ hoặc đã hết hạn. Vui lòng nhắn Zalo cho spa để nhận link mới." (cùng mã HTTP, cùng thân).
-- Tenant chưa bật đặt lịch trực tuyến (mặc định tắt; Chủ sở hữu bật trong Cài đặt → Đặt lịch, Q-44 (a)) hoặc `suspended`: "Spa tạm ngừng đặt lịch trực tuyến, vui lòng nhắn Zalo."
+- Tenant chưa bật đặt lịch trực tuyến (mặc định tắt; Chủ sở hữu bật trong Cài đặt → Đặt lịch, Q-44 (a); chỉ áp link đặt lịch, không áp link xác nhận đề xuất) hoặc `suspended` (áp cả hai): "Spa tạm ngừng đặt lịch trực tuyến, vui lòng nhắn Zalo."
 - Lỗi mạng: thông báo + "Thử lại", giữ lựa chọn đã nhập.
 - Desktop (≥ 761 px): cùng thẻ, rộng tối đa 560 px giữa trang; lưới giờ 6 cột.
 - Chế độ tối theo `prefers-color-scheme` (không có công tắc trên trang khách).

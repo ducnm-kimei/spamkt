@@ -74,14 +74,15 @@ Quy ước chung:
 - [ ] Hệ thống tạo link có token ngẫu nhiên ≥ 32 byte gắn (khách, cơ sở của hội thoại), hết hạn sau 7 ngày; DB chỉ lưu digest SHA-256 của token, token chỉ có trong nội dung tin gửi đi.
 - [ ] Link nằm trên host của tenant (`<slug>.<TENANT_ROOT_DOMAIN>` hoặc tên miền riêng mặc định), đường dẫn công khai cố định.
 - [ ] Tin chứa link gửi bằng `POST /api/conversations/:id/messages` thường (hàng đợi theo tài khoản, ưu tiên `manual`); người gửi được tự gán như tin chat tay (US-INB-09).
-- [ ] Một khách có tối đa 3 link còn hạn mỗi cơ sở; tạo link thứ 4 thu hồi link cũ nhất.
+- [ ] Link khóa cơ sở = cơ sở của hội thoại (khách không đổi cơ sở trên trang). Một khách có tối đa 3 link đặt lịch (mục đích `booking`) còn hạn mỗi cơ sở; tạo link thứ 4 thu hồi link `booking` cũ nhất; link xác nhận đề xuất (US-BKG-10) không bị đếm hay thu hồi.
+- [ ] Trang công khai của tenant đang tắt → không tạo được link (409 `BOOKING_DISABLED`), nút ẩn.
 - [ ] Audit `booking_link.created` (id link, khách, cơ sở; không token).
 
 **Ưu tiên:** Must · **Ước lượng:** M
 
 ## US-BKG-06: Khách mở link đặt lịch
 
-**Là** Khách, **tôi muốn** mở link không cần đăng nhập, thấy thông tin của mình đã điền sẵn và chọn cơ sở, dịch vụ, ngày, giờ, KTV/bác sỹ mong muốn (tùy chọn) và ghi chú, **để** đặt lịch nhanh trên điện thoại (brief §8 bước 2).
+**Là** Khách, **tôi muốn** mở link không cần đăng nhập, thấy thông tin của mình đã điền sẵn và chọn dịch vụ (ở cơ sở của link), ngày, giờ, KTV/bác sỹ mong muốn (tùy chọn) và ghi chú, **để** đặt lịch nhanh trên điện thoại (brief §8 bước 2).
 
 **Tiêu chí nghiệm thu**
 - [ ] Trang SSR trên host của tenant; tenant chỉ suy từ `Host` (`lookup_tenant`), không bao giờ từ tham số; token của tenant khác, sai, hết hạn hay đã thu hồi → cùng một trang "Link không hợp lệ hoặc đã hết hạn" (cùng mã HTTP, cùng thân).
@@ -90,7 +91,7 @@ Quy ước chung:
 - [ ] Ba bước như demo: Dịch vụ → Thời gian → Thông tin; khung giờ đã kín làm mờ; tiếng Việt, mobile-first, bàn phím dùng được, tương phản AA.
 - [ ] Phản hồi có `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`; token không có trong log ứng dụng hay log truy cập (che trong đường dẫn).
 - [ ] Rate limit theo IP và theo token (đọc khung giờ, giữ chỗ, gửi); vượt → 429 kèm `Retry-After`, trang hiện "Bạn thao tác quá nhanh, thử lại sau ít phút".
-- [ ] Trang công khai của tenant chỉ mở khi cờ tenant bật: mặc định tắt, Chủ sở hữu bật được ngay từ S4 trong Cài đặt (hộp xác nhận nêu khung giờ chưa trừ ca làm trước S5; **Q-44 (a)**); bật/tắt ghi audit `tenant.settings_changed`; tắt thì link hiện "Spa tạm ngừng đặt lịch trực tuyến, vui lòng nhắn Zalo".
+- [ ] Link đặt lịch (`booking`) chỉ dùng được khi cờ tenant bật: mặc định tắt, Chủ sở hữu bật được ngay từ S4 trong Cài đặt (hộp xác nhận nêu khung giờ chưa trừ ca làm trước S5; **Q-44 (a)**); bật/tắt ghi audit `tenant.settings_changed`; tắt thì link hiện "Spa tạm ngừng đặt lịch trực tuyến, vui lòng nhắn Zalo". Link xác nhận đề xuất đã gửi vẫn dùng được khi cờ tắt (US-BKG-10).
 - [ ] Tenant `suspended`: trang hiện như tắt; không tạo được giữ chỗ hay lịch.
 
 **Ghi chú:** link chung không token (demo `/book/<cơ sở>`) không làm ở S4 (**Q-38 (a)**, chốt 14/11: để sau, có thể cùng link mã campaign S7).
@@ -105,6 +106,7 @@ Quy ước chung:
 - [ ] Hai khách chọn cùng khung cuối cùng cùng lúc → đúng một giữ chỗ thành công, người kia nhận 409 `SLOT_TAKEN` và danh sách giờ cập nhật (test đua song song thật trên Postgres).
 - [ ] Gửi yêu cầu khi giữ chỗ còn hạn → tạo lịch `pending` (nguồn `booking_link`, cơ sở, dịch vụ, giờ, người làm mong muốn, ghi chú ≤ 500 ký tự, ô đồng ý bắt buộc, lưu phiên bản văn bản + thời điểm, Q-42 (4)) và xóa giữ chỗ trong cùng transaction; hết hạn → 409 `HOLD_EXPIRED`, quay lại chọn giờ.
 - [ ] Mỗi token tối đa một lịch `pending`/`proposed` đang mở; thêm → 409 `BOOKING_ALREADY_OPEN` kèm câu "Spa đã nhận yêu cầu của bạn".
+- [ ] Tên/SĐT liên hệ khách tự sửa và ghi chú lưu kèm lịch (không vào hồ sơ); nhân viên thấy SĐT này và SĐT trong ghi chú dạng che khi thiếu `customer.phone.full` phủ khách; không log, không vào audit.
 - [ ] Gửi lặp (bấm hai lần, mạng chập) với cùng khóa idempotency → một lịch.
 - [ ] Audit `appointment.created` (actor `anonymous`, nguồn `booking_link`, id link); outbox `appointment.pending`.
 - [ ] Trang cảm ơn: tóm tắt dịch vụ · ngày giờ · cơ sở, nhãn "Chờ nhân viên xác nhận".
@@ -142,7 +144,7 @@ Quy ước chung:
 
 **Tiêu chí nghiệm thu**
 - [ ] Cần `appointment.approve`; giờ đề xuất phải trống (US-BKG-04); `pending` → `proposed`, lưu giờ đề xuất riêng với giờ gốc, giữ giờ đề xuất 24 giờ rồi nhả chỗ nhưng lịch vẫn `proposed` (**Q-43 (2)**, chốt 14/11).
-- [ ] Tin Zalo kèm link xác nhận (token riêng cho lịch này, hết hạn khi hết thời gian giữ hoặc khi lịch rời `proposed`).
+- [ ] Tin Zalo kèm link xác nhận (token riêng cho lịch này) hết hiệu lực tại **min(thời điểm đề xuất + 24 giờ, giờ hẹn đề xuất)** hoặc ngay khi lịch rời `proposed`; sau đó khách nhắn Zalo cho spa. Link vẫn dùng được khi cờ trang công khai tắt.
 - [ ] Khách mở link: thấy dịch vụ, cơ sở, giờ đề xuất; bấm "Xác nhận giờ mới" → kiểm lại khả dụng → `confirmed` (giờ hẹn = giờ đề xuất, người làm theo đề xuất); hết chỗ → báo "Giờ này vừa kín, spa sẽ liên hệ lại", lịch giữ `proposed`, push Quản lý.
 - [ ] `proposed` → `cancelled` khi Quản lý hủy, hoặc tự động (hệ thống, lý do `proposal_expired`) khi quá giờ hẹn đề xuất mà khách chưa xác nhận (Q-43 (2)).
 - [ ] Khách không tự hủy qua link (Q-43 (3)); trang hướng dẫn nhắn Zalo.
@@ -179,7 +181,7 @@ Quy ước chung:
 
 **Tiêu chí nghiệm thu**
 - [ ] Lịch `pending` mới → thông báo trong app + push loại `appointment_pending` cho người có `appointment.approve` phủ cơ sở; người làm được gán khi `confirmed` (hoặc đổi người) → loại `appointment_assigned` cho đúng người đó.
-- [ ] Lịch `pending` quá ngưỡng SLA của tenant (`inbox.slaMinutes`, Q-06) → một thông báo + push loại `appointment_pending_overdue` cho cùng nhóm người duyệt, một lần mỗi lịch (**Q-43 (1)**, chốt 14/11).
+- [ ] Lịch `pending` quá ngưỡng SLA của tenant (`inbox.slaMinutes`; Q-06 còn mở, chưa đặt = tắt) → một thông báo + push loại `appointment_pending_overdue` cho cùng nhóm người duyệt, một lần mỗi lịch; lịch đã qua giờ bắt đầu thì ngừng báo, không tự đổi trạng thái (**Q-43 (1)**, chốt 14/11; ngưỡng và cách dừng chọn ở review PR #813).
 - [ ] Người nhận tính bằng **cùng** hàm phạm vi lịch hẹn của API danh sách; người vừa mất quyền không nhận (test âm).
 - [ ] Payload chỉ có `kind` + id; chế độ riêng tư tenant bật → chữ chung (bất biến 7); bấm mở đúng lịch hẹn (Service Worker dựng URL từ `kind` + UUID).
 - [ ] Realtime: danh sách lịch và số chờ duyệt trên menu cập nhật cho người có quyền xem lịch đó; người ngoài phạm vi không nhận sự kiện.
@@ -228,7 +230,7 @@ Quy ước chung:
 **Là** Quản lý, **tôi muốn** đổi giờ, người làm hoặc tài nguyên của lịch đã xác nhận, **để** xử lý thay đổi mà không tạo lịch mới.
 
 **Tiêu chí nghiệm thu**
-- [ ] Cần `appointment.approve` phủ cơ sở (Sale chỉ sửa ghi chú lịch `pending` mình tạo); kiểm khả dụng không tính chính lịch này; khóa lạc quan `version`.
+- [ ] Cần `appointment.approve` phủ cơ sở; kiểm khả dụng không tính chính lịch này; khóa lạc quan `version`.
 - [ ] Đổi người làm → push `appointment_assigned` cho người mới; người cũ thôi nhận sự kiện của lịch đó (nếu mất phạm vi `own`).
 - [ ] Không đổi được cơ sở hay khách của lịch (hủy rồi tạo mới).
 - [ ] Đổi giờ lịch `confirmed` không gửi tin Zalo tự động ở S4 (nhân viên nhắn tay).
