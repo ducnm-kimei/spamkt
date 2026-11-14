@@ -165,7 +165,11 @@ describe('Cache-Control of /platform/*', () => {
       await call('GET', '/platform/tenants', undefined, { auth: null }),
       await call('GET', '/platform/tenants?limit=0'),
       await call('GET', '/platform/tenants/not-a-uuid'),
-      await call('GET', `/platform/tenants/${tenantId.replace(/.$/, '0')}`),
+      // Flip the last digit to a different one: a random id ending in '0' must not map to itself.
+      await call(
+        'GET',
+        `/platform/tenants/${tenantId.replace(/.$/, (c) => (c === '0' ? '1' : '0'))}`,
+      ),
       await call('GET', '/platform/tenants', undefined, { host: TENANT_HOST }),
     ]) {
       expect(reply.status).toBeGreaterThanOrEqual(400);
