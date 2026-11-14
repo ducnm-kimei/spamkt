@@ -129,6 +129,90 @@ Chống leo thang giữ nguyên: tự gán chỉ gán cho **chính người nh�
 
 Mục 2b do chủ dự án bổ sung 02/11; 08/11/2026 S3-01 làm rõ 2c–2h.
 
+### 7.2 Lịch hẹn (S4)
+
+Nguồn: brief §8, §9; `BKG-booking.md`; `erd.md` mục 14; quyết định Q-37, Q-39, Q-40, Q-43. Quyền `appointment.view|create|approve` đã có trong bảng §2/§3; PR này **không sửa** bảng §2/§3.
+
+**1. Điều kiện phạm vi `appointment.view`.** Một hàm dùng chung cho API danh sách/chi tiết, bộ đếm "chờ duyệt" trên menu, realtime và push (S4-07a tạo `apps/api/src/modules/booking/appointment-scope.ts`, cùng kiểu `conversation-scope.ts`). Bí danh bảng `a` = `appointments`:
+
+| Phạm vi | Điều kiện thêm vào truy vấn (ngoài RLS) |
+| --- | --- |
+| `all` | không thêm (chỉ RLS theo `tenant_id`) |
+| `branch` | `a.branch_id = ANY(:branchIds)` |
+| `assigned` | `EXISTS (SELECT 1 FROM customer_assignees ca WHERE ca.tenant_id = a.tenant_id AND ca.customer_id = a.customer_id AND ca.user_id = :me)` (cùng dạng `erd.md` mục 11) |
+| `own` | `a.performer_user_id = :me` |
+
+Ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi; thiếu quyền chức năng → 403 (§5). Lịch của khách đã gộp xử lý theo `customers.merged_into_id` như mục 2h.
+
+**2. Tạo lịch (`appointment.create`).** Ở phạm vi S, người tạo chỉ tạo cho khách nằm trong S theo **cùng điều kiện của `customer.view`** (`assigned` = người phụ trách; `branch` = cơ sở chính của khách); cơ sở của lịch phải được phạm vi `appointment.create` phủ. Cook chọn (14/11/2026), lý do: không rộng hơn `customer.view`, giống quy tắc `chat.send` (§3 quy tắc 7); phương án loại: cho `appointment.create` thấy mọi khách trong tenant (lộ khách ngoài phạm vi, trái bất biến 2). Tạo thẳng `confirmed` khi người tạo có `appointment.approve` phủ cơ sở (Q-39 (b)): bắt buộc người làm có kỹ năng, tài nguyên khi dịch vụ cần, kiểm khả dụng; lịch sử ghi hai bước (`pending` rồi `confirmed`). Người khác tạo `pending`; gửi `confirmed` mà thiếu `appointment.approve` → 403.
+
+**3. Quyền cấu hình (Q-40 (1a)).** Quyền mới `booking.settings`, phạm vi `branch` hoặc `all` (Chủ sở hữu `all`, Quản lý `branch`); không phải `ownerOnly`; chống leo thang theo §6. Danh mục dịch vụ toàn spa, mẫu tin tự động, cờ `booking.publicEnabled` cần phạm vi `all`; phòng/giường, giờ mở cửa, ngày đóng, kỹ năng nhân viên, bật dịch vụ của cơ sở cần phủ đúng cơ sở. Bảng §2/§3 và `SYSTEM_ROLE_TEMPLATES` thêm `booking.settings` ở PR S4-05a (R3, `needs-owner`), không ở PR này.
+
+**4. Chuyển trạng thái (Q-40 (2a)).** Chỉ các cạnh của bảng brief §8 (Q-37 (a)); cạnh khác → 409 `INVALID_TRANSITION` kèm trạng thái hiện tại.
+
+| Cạnh | Quyền cần có |
+| --- | --- |
+| Chờ duyệt → Đã xác nhận; Chờ duyệt → Đề xuất giờ khác; Chờ duyệt → Từ chối | `appointment.approve` phủ cơ sở |
+| Đề xuất giờ khác → Đã xác nhận (nhân viên) | `appointment.approve` phủ cơ sở |
+| Đề xuất giờ khác → Đã xác nhận (khách bấm link) | token link `proposal` hợp lệ; server kiểm lại khả dụng |
+| Sửa/dời lịch `confirmed` (US-BKG-17) | `appointment.approve` phủ cơ sở, khóa `version` |
+| Đã xác nhận → Đã check-in; Đã xác nhận → Vắng mặt; Đã xác nhận → Đã hủy; Đã check-in → Đã hủy; Đang làm → Đã hủy | `appointment.approve` phủ cơ sở **hoặc** `appointment.create` phủ lịch |
+| Đã check-in → Đang làm; Đang làm → Hoàn thành | người làm được gán **hoặc** `appointment.approve` phủ cơ sở |
+| Đề xuất giờ khác → Đã hủy, nhân viên (US-BKG-10) | `appointment.approve` phủ cơ sở |
+| Đề xuất giờ khác → Đã hủy, hệ thống (quá giờ hẹn đề xuất) | actor `system`, lý do `proposal_expired` |
+
+Hủy cần lý do; `no_show` chỉ sau giờ bắt đầu (US-BKG-14). Bảng `transitions` của demo rộng hơn brief (có thêm cạnh hủy/từ chối); theo brief (Q-37 (a)).
+
+**5. Gửi link đặt lịch (US-BKG-05).** Theo story: cần `appointment.create` phủ khách **và** `chat.send` trong phạm vi hội thoại; hội thoại phải 1–1 có khách (nhóm Zalo → 422 `BOOKING_LINK_NOT_ALLOWED`); trang công khai tắt → 409 `BOOKING_DISABLED`. Tạo link và gửi tin là hai bước: tạo link cần cả hai quyền trên, tin đi qua `POST /api/conversations/:id/messages` thường. Thu hồi link (`booking_link.revoked`): người tạo hoặc người có `appointment.approve` phủ cơ sở của link (cook chọn, vì story không nói; phương án loại: chỉ Chủ sở hữu, quá hẹp cho Quản lý cơ sở).
+
+**6. Ai nhận thông báo, realtime, push.** Người nhận tính bằng cùng hàm phạm vi mục 1 ngay lúc gửi; mở thông báo luôn kiểm lại quyền hiện tại (mất quyền → 404). Người vừa mất quyền không nhận.
+
+| Kind | Người nhận |
+| --- | --- |
+| `appointment_pending` | người có `appointment.approve` phủ cơ sở của lịch |
+| `appointment_assigned` | người làm được gán (khi `confirmed` hoặc đổi người) |
+| `appointment_pending_overdue` | cùng nhóm duyệt; ngưỡng `inbox.slaMinutes` (null = tắt); một lần mỗi lịch; lịch đã qua giờ bắt đầu thì ngừng báo, không tự đổi trạng thái (Q-43 (1); Q-06 còn `Mở`, không tự trả lời) |
+| `appointment_proposal_failed` | cùng nhóm duyệt, khi khách xác nhận đề xuất mà hết chỗ |
+
+Payload chỉ có `kind` + id; chế độ riêng tư của tenant bật → chữ chung (bất biến 7). Realtime cập nhật danh sách lịch và số chờ duyệt chỉ cho người có quyền xem lịch đó.
+
+**7. Test.** Mỗi route lịch hẹn, realtime và push có đủ bốn ca của §8.
+
+### 7.3 Mã S4
+
+**Audit** (cùng transaction với thao tác gốc; chỉ id và mã trường, không tên khách, SĐT, ghi chú, lý do tự do, token):
+
+| Mã | Khi nào |
+| --- | --- |
+| `service.changed` | tạo/sửa/ẩn dịch vụ, bật dịch vụ ở cơ sở |
+| `resource.changed` | tạo/sửa/tắt phòng, giường, máy |
+| `branch.booking_settings_changed` | đổi giờ mở cửa, ngày đóng, đặt trước tối thiểu/tối đa của cơ sở |
+| `staff_skill.changed` | đổi kỹ năng/cờ bác sỹ của nhân viên theo cơ sở |
+| `booking_link.created` | tạo link (id link, khách, cơ sở) |
+| `booking_link.revoked` | thu hồi link |
+| `appointment.created` | tạo lịch (nguồn `staff` hoặc `booking_link`) |
+| `appointment.updated` | sửa/dời lịch (mã trường đổi) |
+| `appointment.status_changed` | mọi chuyển trạng thái |
+
+**Outbox** (payload chỉ id): `appointment.pending`, `appointment.proposed`, `appointment.confirmed`, `appointment.rejected`, `appointment.checked_in`, `appointment.in_progress`, `appointment.completed` (thêm id khách, dịch vụ, cơ sở), `appointment.cancelled`, `appointment.no_show`.
+
+**Kind thông báo/push:** `appointment_pending`, `appointment_pending_overdue`, `appointment_assigned`, `appointment_proposal_failed` (người nhận: mục 7.2.6).
+
+**Mã lỗi:**
+
+| Mã | HTTP | Câu hiển thị |
+| --- | --- | --- |
+| `SLOT_TAKEN` | 409 | "Giờ này vừa có người đặt, chọn giờ khác." |
+| `HOLD_EXPIRED` | 409 (story US-BKG-07) | "Đã hết thời gian giữ chỗ. Quay lại để chọn giờ." |
+| `BOOKING_ALREADY_OPEN` | 409 | "Spa đã nhận yêu cầu của bạn." |
+| `INVALID_TRANSITION` | 409 | "Không thể chuyển lịch hẹn sang trạng thái này." |
+| `PERFORMER_NOT_QUALIFIED` | 422 (cook chọn; story không nêu HTTP) | "Người làm chưa có kỹ năng cho dịch vụ này." |
+| `RESOURCE_IN_USE` | 409 (cook chọn) | "Phòng/giường đã có lịch ở khung giờ này." |
+| `BOOKING_LINK_NOT_ALLOWED` | 422 (story US-BKG-05; prompt ghi 403, theo story) | "Chỉ gửi link đặt lịch trong hội thoại 1-1 với khách." |
+| `BOOKING_DISABLED` | 409 khi tạo link (story US-BKG-05); trang công khai: 403 cùng thân chung (cook chọn) | "Spa tạm ngừng đặt lịch trực tuyến, vui lòng nhắn Zalo." |
+
+`VERSION_CONFLICT` 409 dùng mã chung đã có.
+
 ## 8. Bốn ca test bắt buộc
 
 Mỗi repository/endpoint mới có test:
