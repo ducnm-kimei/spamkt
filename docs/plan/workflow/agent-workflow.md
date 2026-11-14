@@ -113,6 +113,7 @@ Gọi Agent tool với `model` theo tầng (mục 5a) và `isolation: "worktree"
 4. Quy tắc chạy Docker trong worktree: đặt `COMPOSE_PROJECT_NAME=spa-<id>` và bộ cổng riêng trong `.env` của worktree (`POSTGRES_HOST_PORT`, `REDIS_HOST_PORT`, `S3_HOST_PORT`, `HTTP_HOST_PORT`) để không đè stack chính; chạy `make down` và xóa volume của project đó khi xong.
 5. Kết thúc bằng: commit, `git push -u origin <nhánh>`, `gh pr create --base dev --title "<ID>: <tên>" --body-file <file theo mẫu PR>`, gắn nhãn `sprint:S0` và `needs-owner` nếu chạm vùng nhạy cảm; trả về số PR, danh sách file, kết quả `make test`/`make lint`.
 6. Cấm: merge, force push, sửa tài liệu quy trình, thêm secret, gọi dịch vụ ngoài thật (Zalo).
+7. Ngân sách đọc: brief đủ ý, trần 25 lượt gọi công cụ, đọc có chọn lọc, báo cáo ≤ 25 dòng (§5b).
 
 Mỗi lần chỉ chạy **một** agent thực thi ở S0 (các task phụ thuộc nhau). Song song chỉ xét từ S1 với task độc lập.
 
@@ -140,6 +141,21 @@ Cách đánh giá: đọc `pull_requests` và `sensitive_areas` trong kế hoạ
 **Giới hạn tải**: `cook-local-ci.sh` tự giữ khóa (`.cook/ci.lock.d`), nên **chỉ một lượt CI của repo chạy tại một thời điểm**, dù do agent hay điều phối viên gọi; các lượt khác xếp hàng chờ (tối đa 6 giờ). **Khóa nặng chung cho cả máy** (chủ dự án chốt 11/11/2026, thay hàng đợi 2 chỗ của 10/11/2026): spamkt và workshopman-crm dùng chung **một** khóa, nên trên server **không bao giờ có hai bộ test nặng chạy cùng lúc** (máy 12 luồng bị bão hòa thì test đỏ giả do timeout). Khóa là `flock` độc quyền, chờ không giới hạn, trên `${COOK_HEAVY_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cook-heavy}/heavy.lock`; ai giữ khóa ghi đè file bằng một dòng `<project> <task hoặc PR> <pid> <thời điểm ISO>` (`spamkt` hoặc `wcrm`); ai chờ in "đang chờ bộ test nặng của <dòng đó>" ra stderr mỗi 60 giây; thứ tự theo hàng đợi của `flock`. Đặc tả này giống từng chữ ở workshopman-crm: sửa thì sửa cả hai repo. Code: `scripts/cook-heavy.sh` (`cook_heavy <task|PR> <lệnh>`). Lệnh giữ khóa: `make test` (mọi nơi gọi, kể cả chạy tay hay agent tự chạy), `make test-s2-report`, `make test-redis-restart`, bước test của `verify.sh` (mọi `COOK2_TEST_CMD`), và các bước `test`, `test-fast`, `web-build` của `cook-local-ci.sh` (cổng task, `finish.sh`, `merge-pr.sh`). Khóa lồng nhau không tự chờ chính mình (`COOK_HEAVY_HELD=1` truyền cho lệnh con). Máy không có `flock` (macOS) chạy không khóa, có cảnh báo; `COOK_HEAVY_OFF=1` bỏ khóa (không dùng trong cook2). Đang chờ lâu thì xem dòng trong `heavy.lock` để biết ai giữ, không dừng tiến trình của repo kia. Project CI `spa-localci-<mã checkout>` giữ image `tools` giữa các lượt, xóa mọi volume (`node_modules`, DB, Redis, MinIO) trước và sau mỗi lượt; Postgres của CI tắt `fsync` (dữ liệu bỏ đi, ít ghi đĩa). Ngoài CI, agent chỉ chạy các file test của mình, một stack, và `down -v` ngay khi xong. Không chạy tải dd/fsync. Cùng nội dung (cây) đã xanh ở commit khác thì `cook-local-ci.sh` ghi nhận lại, không chạy lại (`COOK_CI_FORCE=1` để ép).
 
 **Kích thước PR**: giữ ≤ 15 file / ≤ 600 dòng theo mục 2a, nhưng không tách thêm khi chưa chạm giới hạn; gộp phần nhỏ liền nhau.
+
+## 5b. Ngân sách đọc của agent con
+
+**Lý do.** Mỗi lượt gọi của agent đọc lại toàn bộ ngữ cảnh đã tích lũy (cache đọc), nên chi phí ≈ số lượt × ngữ cảnh trung bình. Số đo ngày 14/11/2026 trên `spamkt-cook2-s3-21`: 253 lượt của 6 agent `[spec] Audit follow-up`, mỗi lượt đọc trung bình ~105k, tổng 26.5M. Agent 132–137 lượt đọc 109–126k mỗi lượt; agent 10 lượt chỉ ~52k. Hai đòn bẩy: giảm số lượt, giữ ngữ cảnh nhỏ.
+
+Quy tắc, áp cho mọi agent con (§5, §6.1, §6.2, §6.3a, §6.5):
+
+1. **Brief đủ ý ngay từ đầu.** Prompt liệt kê file cần đọc (đường dẫn, dòng nếu biết), lệnh cần chạy, tiêu chí dừng và khuôn báo cáo. Không giao kiểu "khám phá dần".
+2. **Trần lượt: 25 lượt gọi công cụ mỗi agent** (reviewer §6.5 và agent `[risk]`: 40, vì đọc diff thường dài hơn). Gần trần mà chưa xong thì dừng, trả kết luận dở và danh sách còn lại; phần còn lại giao agent mới. Không dùng agent cũ để làm việc mới (ngữ cảnh đã lớn); vòng sửa trên cùng PR vẫn gửi cho agent đang thực thi qua `SendMessage` như cũ. Vượt trần có lý do thì ghi vào `metrics.md`.
+3. **Một agent một nhóm việc nhỏ** cho batch đọc và kiểm (audit, spec, tóm tắt): tối đa khoảng 10 file hoặc một cụm chủ đề. Việc lớn tách thành nhiều agent; chạy song song khi chúng không phụ thuộc nhau. Agent viết code theo PR (§5) không tính theo số file mà theo giới hạn PR ở §2a.
+4. **Đọc có chọn lọc.** `grep -n` để định vị, rồi đọc theo `offset`/`limit`. Log và output lệnh qua `tail` hoặc `grep` có mẫu, không in nguyên. Không đọc lại file đã đọc trừ khi đã sửa. Không đọc file sinh, lockfile hay đầu ra test thô.
+5. **Nạp skill theo vùng chạm.** Chỉ nạp skill dự án mà việc thật sự chạm (bảng §5 và §6.1). Không nạp cả bộ "cho chắc".
+6. **Báo cáo ngắn.** Kết thúc ≤ 25 dòng: kết luận, file đã sửa, lệnh → kết quả. Điều phối đọc kết luận, không đọc lại toàn bộ lượt của agent.
+7. **Không đổi ở đây:** luật model (§5a, §6.1), agent reviewer nạp sẵn skill (§6.5, chỉ khác trần lượt ở mục 2), và giới hạn 2 vòng sửa.
+8. **Đo.** Cuối mỗi task, `metrics.md` ghi số lượt và cache đọc trung bình mỗi lượt của từng agent, lấy từ `python3 .cook/token-report.py` (hiện script gộp theo phiên và loại main/agent, chưa tách theo từng agent; cần bổ sung trước khi đo được từng agent). Ngưỡng 20M/phiên trong theo dõi token không đổi.
 
 ## 6. Phân loại rủi ro và review
 
