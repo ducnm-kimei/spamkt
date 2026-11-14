@@ -3058,3 +3058,89 @@ export const resources = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// S4-02a2, migration 0053 (erd.md §14, decision 35): branch opening hours, closures and booking
+// settings. spa_app only: SELECT, INSERT, column UPDATE (erd.md §2.2); DELETE only on opening
+// hours and closures. Opening hours are wall-clock Asia/Ho_Chi_Minh; their no_overlap trigger
+// needs the branch's branch_booking_settings row (P0002) and refuses an overlapping range of the
+// same weekday (23P01). auto_approve is held false by a CHECK (US-BKG-18).
+export const SLOT_STEP_MINUTES = [5, 10, 15, 30, 60] as const;
+
+// No row = the defaults below. Its row lock serializes writers of the branch's opening hours.
+export const branchBookingSettings = pgTable(
+  'branch_booking_settings',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    minLeadMinutes: integer('min_lead_minutes').notNull().default(60),
+    maxAdvanceDays: integer('max_advance_days').notNull().default(14),
+    slotStepMinutes: integer('slot_step_minutes').notNull().default(15),
+    autoApprove: boolean('auto_approve').notNull().default(false),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ name: 'branch_booking_settings_pkey', columns: [t.tenantId, t.branchId] }),
+    check(
+      'branch_booking_settings_min_lead_minutes_range',
+      sql`${t.minLeadMinutes} BETWEEN 0 AND 10080`,
+    ),
+    check(
+      'branch_booking_settings_max_advance_days_range',
+      sql`${t.maxAdvanceDays} BETWEEN 1 AND 90`,
+    ),
+    check(
+      'branch_booking_settings_slot_step_minutes',
+      sql`${t.slotStepMinutes} IN (${sql.raw(SLOT_STEP_MINUTES.join(', '))})`,
+    ),
+    check('branch_booking_settings_auto_approve_off', sql`${t.autoApprove} = false`),
+    check(
+      'branch_booking_settings_lead_within_advance',
+      sql`${t.minLeadMinutes} < ${t.maxAdvanceDays} * 1440`,
+    ),
+    branchFk('branch_booking_settings_branch_fk', t),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// weekday: ISO 1 = Monday ... 7 = Sunday. No row for a weekday = closed that day.
+export const branchOpeningHours = pgTable(
+  'branch_opening_hours',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    weekday: smallint('weekday').notNull(),
+    opensAt: time('opens_at').notNull(),
+    closesAt: time('closes_at').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'branch_opening_hours_pkey',
+      columns: [t.tenantId, t.branchId, t.weekday, t.opensAt],
+    }),
+    check('branch_opening_hours_weekday_range', sql`${t.weekday} BETWEEN 1 AND 7`),
+    check('branch_opening_hours_span', sql`${t.opensAt} < ${t.closesAt}`),
+    branchFk('branch_opening_hours_branch_fk', t),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// reason is free text: never in logs, audit, outbox or push.
+export const branchClosures = pgTable(
+  'branch_closures',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    closedOn: date('closed_on').notNull(),
+    reason: text('reason'),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('branch_closures_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('branch_closures_branch_day_key').on(t.tenantId, t.branchId, t.closedOn),
+    check('branch_closures_reason_length', sql`char_length(${t.reason}) <= 200`),
+    branchFk('branch_closures_branch_fk', t),
+    tenantIsolation(),
+  ],
+).enableRLS();
