@@ -279,3 +279,51 @@ Mobile: "Tin mẫu" và gợi ý `@` mở bottom sheet; chuông mở trang riên
 | Sale (`assigned` + `chat.queue`) | gửi khi chưa có Sale; sau đó 404 nếu không phụ trách | chỉ xem | có | dùng |
 | KTV (`assigned`, không `chat.queue`) | không thấy tab | chỉ xem | có (khách mình) | dùng |
 | Custom role chỉ `chat.view` | xem theo phạm vi, không ô soạn | chỉ xem | xem ghi chú, không tạo | không có nút |
+
+## S4: lịch hẹn trong hộp chat
+
+Story: US-BKG-05 (gửi link), US-BKG-09 (tạo lịch), US-BKG-12 (tin tự động). Quyền: `permissions.md` §7.2 mục 2, 5. Phần này chỉ thêm vào panel khách và dòng tin; không đổi số chú thích cũ. Tên, SĐT là dữ liệu giả.
+
+```
+┌─────────────────────┐
+│ [29] Khách          │
+│ (TH) Chị Thu Hà     │
+│ 09xx xxx 123        │
+│ ...panel S3...      │
+│ [30] Lịch hẹn sắp   │
+│ tới                 │
+│ 15/11 15:00 Peel da │
+│  ◐ Chờ duyệt        │
+│ 18/11 09:30 Da cơ   │
+│  bản · ● Đã xác nhận│
+│ [Xem tất cả →]      │
+│ [31] [Tạo lịch hẹn] │
+│ [32] [Gửi link đặt  │
+│       lịch]         │
+└─────────────────────┘
+ ┌──────────────────────────────┐
+ │ [33] Tin tự động · 15:02     │
+ │ Dạ Cơ sở Q.1 đã nhận yêu cầu │
+ │ Peel da của chị lúc 15:00... │
+ │ ✓ Đã gửi                     │
+ └──────────────────────────────┘
+```
+
+29. Panel khách S3 giữ nguyên, thêm phía dưới các khối S4.
+30. "Lịch hẹn sắp tới": tối đa 3 lịch của khách trong hội thoại, mỗi dòng giờ + dịch vụ + trạng thái; chỉ lịch người xem thấy theo `appointment.view`; bấm mở `/lich-hen?id=<uuid>` (`appointments.md`); "Xem tất cả" mở hồ sơ khách. Rỗng: "Chưa có lịch hẹn sắp tới."
+31. "Tạo lịch hẹn": chỉ khi có `appointment.create` phủ khách (cùng điều kiện `customer.view`, `permissions.md` §7.2 mục 2); mở form `appointments.md` với khách và cơ sở điền sẵn.
+32. "Gửi link đặt lịch": cần `appointment.create` phủ khách và `chat.send` trong hội thoại. Tạo link khóa theo cơ sở của hội thoại (tài khoản Zalo của cơ sở đó), rồi đưa link vào ô soạn để nhân viên gửi qua `POST /api/conversations/:id/messages` như tin thường, đi qua hàng đợi gửi (trạng thái đang gửi/đã gửi/lỗi như S2). Hội thoại nhóm: không có nút.
+33. Tin hệ thống gửi (đã nhận yêu cầu, xác nhận, đề xuất giờ, từ chối) hiện kiểu tin spa với nhãn "Tin tự động"; không có tên nhân viên, **không** làm ai thành người phụ trách (khác tin của Sale). Mẫu: `booking-settings.md` khối 8.
+
+Mobile (≤ 40 ký tự): panel [i] là bottom sheet; "Lịch hẹn sắp tới" mỗi lịch hai dòng; "Tạo lịch hẹn" và "Gửi link đặt lịch" là hai nút xếp dọc cuối sheet.
+
+Trạng thái lỗi: 422 `BOOKING_LINK_NOT_ALLOWED` → "Không gửi được link đặt lịch trong nhóm hoặc hội thoại chưa có khách." (nút ẩn ở nhóm, lỗi chỉ gặp khi trạng thái cũ); 409 `BOOKING_DISABLED` → "Spa chưa mở đặt lịch trực tuyến. Chủ sở hữu bật ở Cài đặt → Đặt lịch." (nút vẫn hiện, bấm ra lỗi này). Tải lịch lỗi: "Không tải được lịch hẹn. [Thử lại]".
+
+| Người dùng | Lịch hẹn sắp tới | Tạo lịch hẹn | Gửi link đặt lịch |
+| --- | --- | --- | --- |
+| Chủ sở hữu | mọi lịch của khách | có | có |
+| Quản lý (`branch`) | lịch ở cơ sở mình | có (khách cơ sở chính trong cơ sở mình) | có |
+| Sale (`assigned`) | lịch của khách mình phụ trách | có, vào "Chờ duyệt" | có (khi có `chat.send`) |
+| KTV (`own`) | chỉ lịch mình là người làm | không (không có `appointment.create`) | không |
+| Bác sỹ | lịch theo `appointment.view` | không | không |
+| Custom role chỉ `chat.view` | không có khối | không | không |

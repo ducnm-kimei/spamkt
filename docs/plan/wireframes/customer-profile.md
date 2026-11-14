@@ -158,3 +158,38 @@ Ngoài phạm vi S3 (chỗ để sẵn, không hiện nút): "Xuất CSV" (S7, `
 | Bác sỹ | tất cả | không (chỉ ghi chú chuyên môn) | che | xem + ghi | không |
 | Sale | khách mình phụ trách | khách mình | che | **thẻ không có nội dung** | chỉ khi phụ trách cả hai hồ sơ (`customer.edit` `assigned` phủ cả hai) |
 | KTV | khách mình phụ trách | không | che | xem + ghi chú buổi làm (khách mình) | không |
+
+## S4: lịch hẹn của khách
+
+Story: US-BKG-09 (tạo lịch), US-BKG-11 (lịch sử lịch hẹn), US-BKG-08. Quyền: `appointment.view`, `appointment.create` (`permissions.md` §7.2). Tên khách theo `customer.view`, SĐT che; dữ liệu giả.
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ [5] (TH) Chị Thu Hà   [VIP]                                           [14] [Tạo lịch hẹn]    │
+│     09xx xxx 123 · Cơ sở chính: Q.1                                                          │
+├───────────────────────────────────────────────┬──────────────────────────────────────────────┤
+│ ...thẻ Tổng quan (S3)...                      │ [15] Lịch hẹn sắp tới                        │
+│                                               │ 15/11 15:00 · Peel da · ◐ Chờ duyệt          │
+│                                               │ 18/11 09:30 · Da cơ bản · ● Đã xác nhận      │
+│                                               │ [Xem lịch hẹn]                               │
+├───────────────────────────────────────────────┴──────────────────────────────────────────────┤
+│ Thẻ Lịch sử:                                                                                 │
+│  [16] 14/11 15:02  📅 Lịch hẹn Peel da 15/11 15:00 · Đã xác nhận                [Mở lịch]    │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+14. "Tạo lịch hẹn" (trước đó chỗ để sẵn, nay hiện): chỉ khi có `appointment.create` phủ khách; mở form `appointments.md` với khách điền sẵn. Không có quyền: không có nút.
+15. "Lịch hẹn sắp tới": tối đa 3, đã sắp theo giờ, chỉ lịch người xem thấy theo `appointment.view`; bấm mở `/lich-hen?id=<uuid>`. Rỗng: "Chưa có lịch hẹn sắp tới."
+16. Thẻ Lịch sử thêm mục "Lịch hẹn" (tạo, đổi trạng thái, dời); lọc "Lịch hẹn" thêm vào bộ lọc chú thích 12. Mục ngoài phạm vi `appointment.view` bị ẩn hẳn (không có dòng "đã ẩn"), nên một khách có thể hiện lịch sử khác nhau theo người xem.
+
+Mobile (≤ 40 ký tự): nút "Tạo lịch hẹn" nằm dưới dòng SĐT; "Lịch hẹn sắp tới" là thẻ riêng sau "Thông tin khách hàng", mỗi lịch hai dòng; mục lịch hẹn trong Lịch sử một dòng "15/11 15:00 · Peel da · Đã xác nhận".
+
+Lỗi: tải lịch lỗi "Không tải được lịch hẹn. [Thử lại]" (các thẻ khác vẫn hiện).
+
+| Người dùng | Lịch hẹn sắp tới và Lịch sử | Tạo lịch hẹn |
+| --- | --- | --- |
+| Chủ sở hữu | mọi lịch | có |
+| Quản lý (`branch`) | lịch ở cơ sở mình | có |
+| Sale (`assigned`) | lịch của khách mình phụ trách | có, vào "Chờ duyệt" |
+| KTV (`own`) | chỉ lịch mình là người làm | không |
+| Bác sỹ | theo `appointment.view` | không |
