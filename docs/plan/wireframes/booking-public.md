@@ -1,8 +1,8 @@
 # Wireframe: trang đặt lịch công khai
 
-Brief: §8 bước 2, 3, 5 · Story: US-BKG-06, US-BKG-07, US-BKG-10 · Vai trò: Khách (không đăng nhập) · Cập nhật: 2026-11-14
+Brief: §8 bước 2, 3, 5 · Story: US-BKG-06, US-BKG-07, US-BKG-10 · Vai trò: Khách (không đăng nhập) · Cập nhật: 2026-11-14 (Q-37, Q-38, Q-42…Q-44 chốt)
 
-**Chuẩn hình ảnh:** `docs/design/demo/src/pages/Booking.tsx` (`PublicBooking`), `index.css` (`.booking-page`, `.booking-brand`, `.steps`, `.service-options`, `.slots`, `.success-mark`). Trang **không** nằm trong khung app (`app-shell.md`): không sidebar, không menu, không chuông. Lấy từ demo: thẻ giữa trang, badge "ĐẶT LỊCH TRỰC TUYẾN", tiêu đề serif, ba bước, thẻ dịch vụ dạng radio, lưới nút giờ, dải giữ chỗ đếm ngược, trang cảm ơn. **Không** lấy: "LAVENDER" và câu chữ viết cứng (thay bằng tên/logo tenant; màu thương hiệu tenant theo Q-32, khi chưa chốt dùng token brand), chân "Dữ liệu mô phỏng", link "← Trở về ứng dụng", nút "Xem lịch trong ứng dụng demo", ô nhập SĐT trống (khách đã có hồ sơ, điền sẵn theo Q-42), link chung `/book/<cơ sở>` (Q-38).
+**Chuẩn hình ảnh:** `docs/design/demo/src/pages/Booking.tsx` (`PublicBooking`), `index.css` (`.booking-page`, `.booking-brand`, `.steps`, `.service-options`, `.slots`, `.success-mark`). Trang **không** nằm trong khung app (`app-shell.md`): không sidebar, không menu, không chuông. Lấy từ demo: thẻ giữa trang, badge "ĐẶT LỊCH TRỰC TUYẾN", tiêu đề serif, ba bước, thẻ dịch vụ dạng radio, lưới nút giờ, dải giữ chỗ đếm ngược, trang cảm ơn. **Không** lấy: "LAVENDER" và câu chữ viết cứng (thay bằng tên/logo tenant; màu thương hiệu tenant theo Q-32, khi chưa chốt dùng token brand), chân "Dữ liệu mô phỏng", link "← Trở về ứng dụng", nút "Xem lịch trong ứng dụng demo", ô nhập SĐT trống (khách đã có hồ sơ, điền sẵn theo Q-42 (1a)), link chung `/book/<cơ sở>` (Q-38 (a), chốt 14/11: để sau), các cạnh hủy/từ chối thêm của demo (Q-37 (a)).
 
 ## Bước 1: Dịch vụ (mobile ≤ 40 cột)
 
@@ -16,7 +16,7 @@ Brief: §8 bước 2, 3, 5 · Story: US-BKG-06, US-BKG-07, US-BKG-10 · Vai trò
 │ │ [3] 1.Dịch vụ  2.Thời gian  3.TT │ │
 │ │ Chọn cơ sở  [Cơ sở Quận 1   ▾]   │ │
 │ │ [4] ( ) Chăm sóc da cơ bản       │ │
-│ │         60 phút · 15 phút dọn    │ │
+│ │         60 phút · từ 350.000đ    │ │
 │ │     (•) Peel da sinh học         │ │
 │ │         45 phút · cần bác sỹ     │ │
 │ │                                  │ │
@@ -27,9 +27,9 @@ Brief: §8 bước 2, 3, 5 · Story: US-BKG-06, US-BKG-07, US-BKG-10 · Vai trò
 ```
 
 1. Tên + logo tenant (`tenants.name`, `settings.logoKey`); không tên người, không SĐT spa ngoài SĐT cơ sở nếu tenant nhập.
-2. Điền sẵn theo **Q-42** (mặc định: tên hiển thị + SĐT che). Không có nút "Không phải tôi"; link sai người thì khách nhắn Zalo.
+2. Điền sẵn tên hiển thị + SĐT che (**Q-42 (1a)**, chốt 14/11). Không có nút "Không phải tôi"; link sai người thì khách nhắn Zalo. Ở bước 3 khách sửa được tên/SĐT liên hệ (ô "Thông tin liên hệ khác", tùy chọn); giá trị chỉ lưu kèm yêu cầu, nhân viên xác nhận mới cập nhật hồ sơ (Q-42 (2a)).
 3. Ba bước, bước hiện tại đậm; "Quay lại" ở bước 2, 3.
-4. Dịch vụ đang bật ở cơ sở: tên, thời lượng (theo cơ sở), "cần bác sỹ"; giá tham khảo chỉ khi Q-42 (3) chọn hiện. Rỗng: "Cơ sở chưa mở đặt lịch trực tuyến cho dịch vụ nào."
+4. Dịch vụ đang bật ở cơ sở: tên, thời lượng (theo cơ sở), "cần bác sỹ"; giá tham khảo khi tenant nhập giá (Q-42 (3a); chữ "Giá tham khảo", định dạng VNĐ). Rỗng: "Cơ sở chưa mở đặt lịch trực tuyến cho dịch vụ nào."
 5. Giờ mở cửa hôm nay của cơ sở.
 
 ## Bước 2: Thời gian
@@ -64,7 +64,7 @@ Brief: §8 bước 2, 3, 5 · Story: US-BKG-06, US-BKG-07, US-BKG-10 · Vai trò
 └──────────────────────────────────────┘
 ```
 
-8. Văn bản và cách lưu theo Q-42 (4); bắt buộc tích.
+8. Bắt buộc tích; văn bản theo phiên bản tenant (mặc định của nền tảng), lưu phiên bản + thời điểm kèm yêu cầu (Q-42 (4)). Không phải đồng ý da/sức khỏe (Q-28).
 9. Đếm ngược theo mốc hết hạn server trả (không theo đồng hồ máy); hết giờ: "Đã hết thời gian giữ chỗ. Quay lại để chọn giờ.", nút gửi tắt. Gửi lỗi 409 `HOLD_EXPIRED` cùng thông báo; `BOOKING_ALREADY_OPEN` → sang trang cảm ơn của yêu cầu đang mở (không lộ chi tiết khác).
 
 ## Trang cảm ơn / xác nhận đề xuất
@@ -90,12 +90,12 @@ Brief: §8 bước 2, 3, 5 · Story: US-BKG-06, US-BKG-07, US-BKG-10 · Vai trò
 └──────────────────────────────────────┘
 ```
 
-10. Link xác nhận đề xuất (US-BKG-10): token riêng của lịch. Đã xác nhận → "Lịch hẹn đã được xác nhận"; giờ vừa kín → "Giờ này vừa kín, spa sẽ liên hệ lại"; hết hạn → trang link không hợp lệ chung.
+10. Link xác nhận đề xuất (US-BKG-10): token riêng của lịch; giờ đề xuất được giữ 24 giờ (Q-43 (2)), sau đó vẫn bấm được nhưng server kiểm lại khả dụng; quá giờ hẹn đề xuất → lịch tự hủy, link thành trang không hợp lệ chung. Không có nút hủy (Q-43 (3)). Đã xác nhận → "Lịch hẹn đã được xác nhận"; giờ vừa kín → "Giờ này vừa kín, spa sẽ liên hệ lại"; hết hạn → trang link không hợp lệ chung.
 
 ## Trạng thái chung
 
 - Link sai / hết hạn / tenant khác / đã thu hồi: **một** trang "Link không hợp lệ hoặc đã hết hạn. Vui lòng nhắn Zalo cho spa để nhận link mới." (cùng mã HTTP, cùng thân).
-- Tenant tắt đặt lịch trực tuyến (Q-44) hoặc `suspended`: "Spa tạm ngừng đặt lịch trực tuyến, vui lòng nhắn Zalo."
+- Tenant chưa bật đặt lịch trực tuyến (mặc định tắt; Chủ sở hữu bật trong Cài đặt → Đặt lịch, Q-44 (a)) hoặc `suspended`: "Spa tạm ngừng đặt lịch trực tuyến, vui lòng nhắn Zalo."
 - Lỗi mạng: thông báo + "Thử lại", giữ lựa chọn đã nhập.
 - Desktop (≥ 761 px): cùng thẻ, rộng tối đa 560 px giữa trang; lưới giờ 6 cột.
 - Chế độ tối theo `prefers-color-scheme` (không có công tắc trên trang khách).
