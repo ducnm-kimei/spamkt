@@ -137,6 +137,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/branches/{branchId}/services': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Active services at a branch. */
+    get: operations['listBranchServices'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/branches/{branchId}/services/{serviceId}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Replace (last write wins). */
+    put: operations['putBranchService'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/branches/{id}': {
     parameters: {
       query?: never;
@@ -1544,6 +1578,40 @@ export interface paths {
     patch: operations['updateRole'];
     trace?: never;
   };
+  '/services': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** By sortOrder, name, id. */
+    get: operations['listServices'];
+    put?: never;
+    post: operations['createService'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/services/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /** Optimistic `version`; (un)archive. */
+    patch: operations['updateService'];
+    trace?: never;
+  };
   '/tenant': {
     parameters: {
       query?: never;
@@ -1908,6 +1976,29 @@ export interface components {
       /** @description Next `cursor`. */
       nextCursor: string | null;
     };
+    BookingServiceDto: {
+      category: string | null;
+      cleanupMinutes: number;
+      description: string | null;
+      /** @description Minutes, a multiple of 5. */
+      durationMinutes: number;
+      /** Format: uuid */
+      id: string;
+      name: string;
+      priceVnd: number | null;
+      requiresDoctor: boolean;
+      /** @enum {string|null} */
+      resourceKind: 'room' | 'bed' | 'machine' | null;
+      sortOrder: number;
+      /** @enum {string} */
+      status: 'active' | 'archived';
+      /** Format: date-time */
+      updatedAt: string;
+      version: number;
+    };
+    BookingServiceListDto: {
+      items: components['schemas']['BookingServiceDto'][];
+    };
     BranchCreateDto: {
       address?: string | null;
       /** @description Unique among active branches. */
@@ -1935,6 +2026,28 @@ export interface components {
        * @description Next `cursor`.
        */
       nextCursor: string | null;
+    };
+    BranchServiceDto: {
+      cleanupMinutes: number | null;
+      /** @description Minutes, a multiple of 5. */
+      durationMinutes: number | null;
+      enabled: boolean;
+      /** Format: uuid */
+      serviceId: string;
+    };
+    BranchServiceItemDto: {
+      cleanupMinutes: number | null;
+      /** @description Override; null: the service value. */
+      durationMinutes: number | null;
+      effectiveCleanupMinutes: number;
+      /** @description Minutes, a multiple of 5. */
+      effectiveDurationMinutes: number;
+      /** @description false: not offered at the branch (no row, or disabled). */
+      enabled: boolean;
+      service: components['schemas']['BookingServiceDto'];
+    };
+    BranchServiceListDto: {
+      items: components['schemas']['BranchServiceItemDto'][];
     };
     BranchUpdateDto: {
       address?: string | null;
@@ -2387,6 +2500,20 @@ export interface components {
     };
     ConversationQuickReplyListDto: {
       items: components['schemas']['ConversationQuickReplyDto'][];
+    };
+    CreateBookingServiceBodyDto: {
+      category?: string | null;
+      cleanupMinutes?: number;
+      description?: string | null;
+      /** @description Minutes, a multiple of 5. */
+      durationMinutes: number;
+      /** @description Unique among active, any case. */
+      name: string;
+      priceVnd?: number | null;
+      requiresDoctor?: boolean;
+      /** @enum {string|null} */
+      resourceKind?: 'room' | 'bed' | 'machine' | null;
+      sortOrder?: number;
     };
     CreateCustomerBodyDto: {
       /** @description Trimmed; blank is null. */
@@ -3454,6 +3581,12 @@ export interface components {
        */
       status: 'accepted';
     };
+    PutBranchServiceBodyDto: {
+      cleanupMinutes?: number | null;
+      /** @description Minutes, a multiple of 5. */
+      durationMinutes?: number | null;
+      enabled: boolean;
+    };
     QuickReplyDto: {
       /** @description Variables {ten_khach} and {gio_hen} are filled when composing (S3-08c). */
       body: string;
@@ -3875,6 +4008,27 @@ export interface components {
        * @description Takes the kind of the assignee removed.
        */
       toUserId: string;
+    };
+    UpdateBookingServiceBodyDto: {
+      category?: string | null;
+      cleanupMinutes?: number;
+      description?: string | null;
+      /** @description Minutes, a multiple of 5. */
+      durationMinutes?: number;
+      name?: string;
+      priceVnd?: number | null;
+      /** @description false -> true: 422 while a non-doctor holds it. */
+      requiresDoctor?: boolean;
+      /** @enum {string|null} */
+      resourceKind?: 'room' | 'bed' | 'machine' | null;
+      sortOrder?: number;
+      /**
+       * @description active restores (cap and name re-checked).
+       * @enum {string}
+       */
+      status?: 'active' | 'archived';
+      /** @description Version last read. */
+      version: number;
     };
     UpdateCustomerBodyDto: {
       /** @description Trimmed; blank is null. */
@@ -4620,6 +4774,160 @@ export interface operations {
         };
       };
       /** @description Name taken (BRANCH_NAME_TAKEN), quota used up (BRANCH_QUOTA_EXCEEDED) or no subscription (BRANCH_SUBSCRIPTION_MISSING). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listBranchServices: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        branchId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BranchServiceListDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description None of booking.settings, appointment.view, appointment.create (PERMISSION_DENIED). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch archived or not covered, or Missing, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  putBranchService: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        branchId: string;
+        serviceId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PutBranchServiceBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BranchServiceDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing booking.settings (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch archived or not covered, or Missing, another tenant's or malformed (NOT_FOUND, same body). Also a missing service. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Enabling an archived service (SERVICE_ARCHIVED). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -12643,6 +12951,267 @@ export interface operations {
         };
       };
       /** @description Owner-only permission in grants, or chat.send wider than chat.view (INVALID_GRANT). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listServices: {
+    parameters: {
+      query?: {
+        includeArchived?: 'true' | 'false';
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookingServiceListDto'];
+        };
+      };
+      /** @description includeArchived not true/false (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description None of booking.settings, appointment.view, appointment.create (PERMISSION_DENIED). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createService: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateBookingServiceBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookingServiceDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing booking.settings with scope all (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description 300 active services already (SERVICE_LIMIT_REACHED), or an active service with that name in any case exists (SERVICE_NAME_TAKEN). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  updateService: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['UpdateBookingServiceBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookingServiceDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing booking.settings with scope all (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT); restore: 300 active services already (SERVICE_LIMIT_REACHED) or an active service with that name in any case exists (SERVICE_NAME_TAKEN). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description requiresDoctor while a non-doctor holds it (PERFORMER_NOT_QUALIFIED). */
       422: {
         headers: {
           [name: string]: unknown;

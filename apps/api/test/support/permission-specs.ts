@@ -55,6 +55,12 @@ export interface RouteSpec {
   readonly targetStatus?: 'invited' | 'disabled';
   /** A branch target that is created for the call (the action changes or archives it). */
   readonly fresh?: boolean;
+  /** S4-05c: an @Authenticated route whose service needs ONE of these permissions (any scope):
+   * an actor holding none of them is refused (403 PERMISSION_DENIED) before any lookup. */
+  readonly anyOf?: readonly string[];
+  /** S4-05c: a tenant-wide write that needs its permission chain-wide (`all`): a holder with a
+   * smaller scope is refused (403 PERMISSION_DENIED) before any lookup. */
+  readonly scopeAll?: boolean;
 }
 
 /** A public route: anonymous call and its status. */
@@ -344,6 +350,41 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
     note: 'literal :id is no reply (404 after the permission gate); four cases in test/chat/quick-replies-http.test.ts',
+  },
+  // S4-05c: service catalogue (read: any of three permissions; write: booking.settings `all`) and
+  // per-branch services (booking.settings over the branch). callRoute fills :id only; a literal
+  // :branchId is malformed (404 after the permission gate). Four cases, manager 403 on catalogue
+  // writes, Sale and the booking.settings-only custom role: test/booking/services-http.test.ts.
+  'GET /services': {
+    kind: 'none',
+    anyOf: ['booking.settings', 'appointment.view', 'appointment.create'],
+  },
+  'POST /services': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ name: `Dich vu ${uuidv7().slice(-8)}`, durationMinutes: 60 }),
+  },
+  'PATCH /services/:id': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ version: 1, sortOrder: 1 }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'literal :id is no service (404 after the permission and `all` gates); success: test/booking/services-http.test.ts',
+  },
+  'GET /branches/:branchId/services': {
+    kind: 'none',
+    anyOf: ['booking.settings', 'appointment.view', 'appointment.create'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'literal :branchId is malformed (404 after the permission check); four cases: test/booking/services-http.test.ts',
+  },
+  'PUT /branches/:branchId/services/:serviceId': {
+    kind: 'none',
+    body: () => ({ enabled: true }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'literal :branchId is malformed (404 after the permission gate); four cases: test/booking/services-http.test.ts',
   },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
