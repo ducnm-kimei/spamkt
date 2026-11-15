@@ -56,3 +56,6 @@ export * from './customers.ts';
 export * from './customer-settings.ts';
 export * from './customer-timeline.ts';
 export * from './customer-clinical.ts';
+export * from './appointment-status.ts';
+export * from './booking-time.ts';
+export * from './booking-auto-approve.ts';
