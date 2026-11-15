@@ -7,12 +7,19 @@ import { BranchSettingsController } from './branch-settings.controller.js';
 import { BranchSettingsService } from './branch-settings.service.js';
 import { ResourcesController } from './resources.controller.js';
 import { ResourcesService } from './resources.service.js';
+import { StaffSkillsController } from './staff-skills.controller.js';
+import { StaffSkillsService } from './staff-skills.service.js';
 import { ServicesController } from './services.controller.js';
 import { ServicesService } from './services.service.js';
 
 @Module({
   imports: [AuditModule, RbacModule],
-  controllers: [ServicesController, ResourcesController, BranchSettingsController],
-  providers: [ServicesService, ResourcesService, BranchSettingsService],
+  controllers: [
+    ServicesController,
+    ResourcesController,
+    BranchSettingsController,
+    StaffSkillsController,
+  ],
+  providers: [ServicesService, ResourcesService, BranchSettingsService, StaffSkillsService],
 })
 export class BookingModule {}

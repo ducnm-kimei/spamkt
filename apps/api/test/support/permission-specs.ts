@@ -415,6 +415,15 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
   },
+  // S4-05e: staff skills (booking.settings over the branch); a literal :branchId is malformed
+  // (404 after the permission gate). Four cases and the rest: test/booking/staff-skills-http.test.ts.
+  'GET /branches/:branchId/staff-skills': { kind: 'none', ok: 404, okCode: 'NOT_FOUND' },
+  'PUT /branches/:branchId/staff-skills/:userId': {
+    kind: 'none',
+    body: () => ({ isDoctor: false, status: 'active', serviceIds: [] }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
   'POST /roles': {

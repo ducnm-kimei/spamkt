@@ -98,6 +98,7 @@ describe('audit action catalogue', () => {
       'role.deleted',
       'role.updated',
       'service.changed', // S4-05c
+      'staff_skill.changed', // S4-05e
       'tenant.settings_changed',
       'user.activation_link_created',
       'user.created',
