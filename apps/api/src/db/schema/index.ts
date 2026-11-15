@@ -3510,8 +3510,8 @@ export const bookingLinks = pgTable(
     }),
     foreignKey({
       name: 'booking_links_appointment_fk',
-      columns: [t.tenantId, t.appointmentId],
-      foreignColumns: [appointments.tenantId, appointments.id],
+      columns: [t.tenantId, t.appointmentId, t.branchId],
+      foreignColumns: [appointments.tenantId, appointments.id, appointments.branchId],
     }),
     foreignKey({
       name: 'booking_links_created_by_fk',

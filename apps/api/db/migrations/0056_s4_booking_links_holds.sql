@@ -10,9 +10,10 @@
 -- released or expired row (delete_guard = refuse_live_delete, 0018); released_at keeps its first
 -- value. No right for spa_platform, spa_gateway or spa_relay; no definer-rights function, no RLS
 -- exception (the public booking page runs as spa_app inside withTenant).
--- Beyond the ERD table: UNIQUE (tenant_id, id, branch_id) on booking_links; the hold FKs to its
--- link and its appointment and the appointments FK to its link all carry branch_id (a hold or an
--- appointment never leaves the branch of its link, decision 37); CHECK caps on expires_at (a link
+-- Beyond the ERD table: UNIQUE (tenant_id, id, branch_id) on booking_links; the proposal link FK
+-- to its appointment, the hold FKs to its link and its appointment and the appointments FK to its
+-- link all carry branch_id (a link, a hold or an appointment never leaves the branch of the
+-- others, decision 37); CHECK caps on expires_at (a link
 -- lives at most 7 days, a booking hold 15 minutes, a proposal hold 24 hours).
 -- created_at is the transaction now(): services must compute expires_at in SQL as
 -- now() + interval '...', never from the Node clock, or the expiry caps reject the row (23514).
@@ -47,7 +48,7 @@ CREATE TABLE "booking_links" (
 	CONSTRAINT "booking_links_expiry_window" CHECK ("expires_at" > "created_at" AND "expires_at" <= "created_at" + interval '7 days'),
 	CONSTRAINT "booking_links_customer_fk" FOREIGN KEY ("tenant_id","customer_id") REFERENCES "public"."customers"("tenant_id","id"),
 	CONSTRAINT "booking_links_conversation_fk" FOREIGN KEY ("tenant_id","conversation_id","branch_id") REFERENCES "public"."conversations"("tenant_id","id","branch_id"),
-	CONSTRAINT "booking_links_appointment_fk" FOREIGN KEY ("tenant_id","appointment_id") REFERENCES "public"."appointments"("tenant_id","id"),
+	CONSTRAINT "booking_links_appointment_fk" FOREIGN KEY ("tenant_id","appointment_id","branch_id") REFERENCES "public"."appointments"("tenant_id","id","branch_id"),
 	CONSTRAINT "booking_links_created_by_fk" FOREIGN KEY ("tenant_id","created_by") REFERENCES "public"."users"("tenant_id","id")
 );
 --> statement-breakpoint

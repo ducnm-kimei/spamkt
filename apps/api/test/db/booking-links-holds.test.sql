@@ -106,7 +106,7 @@ BEGIN
   ('booking_links_expiry_window', 'CHECK (((expires_at > created_at) AND (expires_at <= (created_at + ''7 days''::interval))))'),
   ('booking_links_customer_fk', 'FOREIGN KEY (tenant_id, customer_id) REFERENCES customers(tenant_id, id)'),
   ('booking_links_conversation_fk', 'FOREIGN KEY (tenant_id, conversation_id, branch_id) REFERENCES conversations(tenant_id, id, branch_id)'),
-  ('booking_links_appointment_fk', 'FOREIGN KEY (tenant_id, appointment_id) REFERENCES appointments(tenant_id, id)'),
+  ('booking_links_appointment_fk', 'FOREIGN KEY (tenant_id, appointment_id, branch_id) REFERENCES appointments(tenant_id, id, branch_id)'),
   ('booking_links_created_by_fk', 'FOREIGN KEY (tenant_id, created_by) REFERENCES users(tenant_id, id)'),
   ('appointment_holds_pkey', 'PRIMARY KEY (id)'),
   ('appointment_holds_tenant_id_id_key', 'UNIQUE (tenant_id, id)'),
@@ -206,6 +206,9 @@ BEGIN
   (jsonb_build_object('customer_id', custb), '23503', 'booking_links_customer_fk'),
   (jsonb_build_object('created_by', ub), '23503', 'booking_links_created_by_fk'),
   (jsonb_build_object('purpose', 'proposal', 'appointment_id', gen_random_uuid()), '23503', 'booking_links_appointment_fk'),
+  -- A proposal link of branch 2 (its own conversation) cannot point at an appointment of branch 1.
+  (jsonb_build_object('purpose', 'proposal', 'appointment_id', appt, 'branch_id', ba2,
+   'conversation_id', cv2), '23503', 'booking_links_appointment_fk'),
   (jsonb_build_object('tenant_id', b, 'customer_id', custb, 'branch_id', bb, 'conversation_id', cvb, 'created_by', ub), '42501', NULL)
  ) AS v(p, c, k) LOOP
   BEGIN
