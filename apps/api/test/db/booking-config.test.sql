@@ -16,11 +16,12 @@ BEGIN
  -- ===== Catalog, per table: table ACL, columns, column ACL, triggers, constraint names, index count.
  FOR r IN SELECT * FROM (VALUES
   ('public.services'::regclass, 'spa_app:INSERT,spa_app:SELECT',
-   'id,tenant_id,name,category,description,duration_minutes,cleanup_minutes,price_vnd,requires_doctor,resource_kind,sort_order,status,archived_at,created_at,updated_at',
-   'archived_at:spa_app:UPDATE,category:spa_app:UPDATE,cleanup_minutes:spa_app:UPDATE,description:spa_app:UPDATE,duration_minutes:spa_app:UPDATE,name:spa_app:UPDATE,price_vnd:spa_app:UPDATE,requires_doctor:spa_app:UPDATE,resource_kind:spa_app:UPDATE,sort_order:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE',
+   'id,tenant_id,name,category,description,duration_minutes,cleanup_minutes,price_vnd,requires_doctor,resource_kind,sort_order,status,archived_at,created_at,updated_at,version',
+   'archived_at:spa_app:UPDATE,category:spa_app:UPDATE,cleanup_minutes:spa_app:UPDATE,description:spa_app:UPDATE,duration_minutes:spa_app:UPDATE,name:spa_app:UPDATE,price_vnd:spa_app:UPDATE,requires_doctor:spa_app:UPDATE,resource_kind:spa_app:UPDATE,sort_order:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE',
+   -- version: S4-05b, migration 0059 (asserted in booking-config-version.test.sql).
    -- doctor_flag: S4-02b, migration 0054 (asserted in booking-skills.test.sql).
    'doctor_flag:services_doctor_flag(),no_truncate:refuse_truncate()',
-   'services_archived_at_matches_status,services_category_length,services_cleanup_minutes_range,services_description_length,services_duration_minutes_range,services_name_length,services_pkey,services_price_vnd_nonnegative,services_resource_kind,services_status,services_tenant_id_id_key',
+   'services_archived_at_matches_status,services_category_length,services_cleanup_minutes_range,services_description_length,services_duration_minutes_range,services_name_length,services_pkey,services_price_vnd_nonnegative,services_resource_kind,services_status,services_tenant_id_id_key,services_version_positive',
    3),
   ('public.branch_services'::regclass, 'spa_app:INSERT,spa_app:SELECT',
    'tenant_id,branch_id,service_id,enabled,duration_minutes,cleanup_minutes,created_at,updated_at',
@@ -29,10 +30,10 @@ BEGIN
    'branch_services_branch_fk,branch_services_cleanup_minutes_range,branch_services_duration_minutes_range,branch_services_pkey,branch_services_service_fk',
    2),
   ('public.resources'::regclass, 'spa_app:INSERT,spa_app:SELECT',
-   'id,tenant_id,branch_id,name,kind,capacity,status,archived_at,created_at,updated_at',
-   'archived_at:spa_app:UPDATE,capacity:spa_app:UPDATE,kind:spa_app:UPDATE,name:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE',
+   'id,tenant_id,branch_id,name,kind,capacity,status,archived_at,created_at,updated_at,version',
+   'archived_at:spa_app:UPDATE,capacity:spa_app:UPDATE,kind:spa_app:UPDATE,name:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE',
    'branch_id_final:refuse_column_change(),no_truncate:refuse_truncate()',
-   'resources_archived_at_matches_status,resources_branch_fk,resources_capacity_range,resources_kind,resources_name_length,resources_pkey,resources_status,resources_tenant_id_branch_id_id_key,resources_tenant_id_id_key',
+   'resources_archived_at_matches_status,resources_branch_fk,resources_capacity_range,resources_kind,resources_name_length,resources_pkey,resources_status,resources_tenant_id_branch_id_id_key,resources_tenant_id_id_key,resources_version_positive',
    4)
  ) AS v(tbl, acl, cols, colacl, trg, cons, idx) LOOP
   SELECT count(*) INTO n FROM pg_class

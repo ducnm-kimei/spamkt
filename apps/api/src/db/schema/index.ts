@@ -3000,6 +3000,8 @@ export const services = pgTable(
     sortOrder: integer('sort_order').notNull().default(0),
     status: text('status', { enum: BOOKING_CONFIG_STATUSES }).notNull().default('active'),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
+    // Optimistic lock (S4-05b, migration 0059): UPDATE ... WHERE version = :v (0 rows -> 409).
+    version: integer('version').notNull().default(1),
     ...timestamps(),
   },
   (t) => [
@@ -3013,6 +3015,7 @@ export const services = pgTable(
     check('services_resource_kind', sql`${t.resourceKind} IN (${inList(BOOKING_RESOURCE_KINDS)})`),
     check('services_status', sql`${t.status} IN (${inList(BOOKING_CONFIG_STATUSES)})`),
     check('services_archived_at_matches_status', archivedMatchesStatus(t)),
+    check('services_version_positive', sql`${t.version} >= 1`),
     uniqueIndex('services_name_key')
       .on(t.tenantId, sql`lower(${t.name})`)
       .where(sql`${t.status} = 'active'`),
@@ -3060,6 +3063,8 @@ export const resources = pgTable(
     capacity: integer('capacity').notNull().default(1),
     status: text('status', { enum: BOOKING_CONFIG_STATUSES }).notNull().default('active'),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
+    // Optimistic lock (S4-05b, migration 0059).
+    version: integer('version').notNull().default(1),
     ...timestamps(),
   },
   (t) => [
@@ -3070,6 +3075,7 @@ export const resources = pgTable(
     check('resources_capacity_range', sql`${t.capacity} BETWEEN 1 AND 20`),
     check('resources_status', sql`${t.status} IN (${inList(BOOKING_CONFIG_STATUSES)})`),
     check('resources_archived_at_matches_status', archivedMatchesStatus(t)),
+    check('resources_version_positive', sql`${t.version} >= 1`),
     branchFk('resources_branch_fk', t),
     uniqueIndex('resources_name_key')
       .on(t.tenantId, t.branchId, sql`lower(${t.name})`)
@@ -3095,6 +3101,9 @@ export const branchBookingSettings = pgTable(
     maxAdvanceDays: integer('max_advance_days').notNull().default(14),
     slotStepMinutes: integer('slot_step_minutes').notNull().default(15),
     autoApprove: boolean('auto_approve').notNull().default(false),
+    // Optimistic lock (S4-05b, migration 0059), shared by the settings, the branch's opening hours
+    // and its closures.
+    version: integer('version').notNull().default(1),
     ...timestamps(),
   },
   (t) => [
@@ -3112,6 +3121,7 @@ export const branchBookingSettings = pgTable(
       sql`${t.slotStepMinutes} IN (${sql.raw(SLOT_STEP_MINUTES.join(', '))})`,
     ),
     check('branch_booking_settings_auto_approve_off', sql`${t.autoApprove} = false`),
+    check('branch_booking_settings_version_positive', sql`${t.version} >= 1`),
     check(
       'branch_booking_settings_lead_within_advance',
       sql`${t.minLeadMinutes} < ${t.maxAdvanceDays} * 1440`,

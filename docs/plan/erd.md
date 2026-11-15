@@ -194,12 +194,12 @@ Không ngoại lệ RLS mới, không role mới, không hàm `SECURITY DEFINER`
 
 | Bảng | Loại | `spa_app` | `spa_gateway` | `spa_platform` | Ghi chú |
 | --- | --- | --- | --- | --- | --- |
-| `services` | tenant | SELECT, INSERT; UPDATE chỉ `name`, `category`, `description`, `duration_minutes`, `cleanup_minutes`, `price_vnd`, `requires_doctor`, `resource_kind`, `sort_order`, `status`, `archived_at`, `updated_at`; không DELETE | không | không | mục 14 |
+| `services` | tenant | SELECT, INSERT; UPDATE chỉ `name`, `category`, `description`, `duration_minutes`, `cleanup_minutes`, `price_vnd`, `requires_doctor`, `resource_kind`, `sort_order`, `status`, `archived_at`, `version`, `updated_at`; không DELETE | không | không | mục 14 |
 | `branch_services` | tenant | SELECT, INSERT; UPDATE chỉ `enabled`, `duration_minutes`, `cleanup_minutes`, `updated_at`; không DELETE | không | không | |
-| `resources` | tenant | SELECT, INSERT; UPDATE chỉ `name`, `kind`, `capacity`, `status`, `archived_at`, `updated_at`; không DELETE | không | không | `branch_id` bất biến |
+| `resources` | tenant | SELECT, INSERT; UPDATE chỉ `name`, `kind`, `capacity`, `status`, `archived_at`, `version`, `updated_at`; không DELETE | không | không | `branch_id` bất biến |
 | `branch_opening_hours` | tenant | SELECT, INSERT, DELETE; UPDATE chỉ `closes_at`, `updated_at` | không | không | trigger `no_overlap` |
 | `branch_closures` | tenant | SELECT, INSERT, DELETE; UPDATE chỉ `reason`, `updated_at` | không | không | |
-| `branch_booking_settings` | tenant | SELECT, INSERT; UPDATE chỉ `min_lead_minutes`, `max_advance_days`, `slot_step_minutes`, `updated_at`; không DELETE | không | không | CHECK `auto_approve = false` |
+| `branch_booking_settings` | tenant | SELECT, INSERT; UPDATE chỉ `min_lead_minutes`, `max_advance_days`, `slot_step_minutes`, `version`, `updated_at`; không DELETE | không | không | CHECK `auto_approve = false` |
 | `branch_performers` | tenant | SELECT, INSERT; UPDATE chỉ `is_doctor`, `status`, `updated_at`; không DELETE | không | không | điểm khóa chống trùng |
 | `staff_skills` | tenant | SELECT, INSERT, DELETE; không UPDATE | không | không | trigger `doctor_only` |
 | `appointments` | tenant | SELECT, INSERT; UPDATE chỉ cột khung giờ, người làm, tài nguyên, `proposed_*`, `status`, `internal_note`, `customer_not_notified`, `version`, `updated_at` (danh sách đủ ở mục 14); không DELETE | không | không | không UPDATE `branch_id`, `customer_id`, `service_id`, `source`, `created_by` |
@@ -900,7 +900,7 @@ Hiệu lực = dòng mới nhất theo `(customer_id, kind)`: index `consents_la
 
 Metadata không nhạy cảm (ảnh là phần nhạy cảm, nằm ở object storage tại Việt Nam). **Không** thumbnail công khai; chỉ cấp URL ký ≤ 5 phút qua API có kiểm quyền + đồng ý, mỗi lần cấp ghi `customer.clinical_viewed`. Tối đa 50 ảnh mỗi khách (service, khóa `customers` `FOR UPDATE`). Index `customer_clinical_photos_customer_recent_idx (tenant_id, customer_id, created_at desc, id desc)`, `customer_clinical_photos_uploaded_by_idx (tenant_id, uploaded_by)`. Tải lên (S3-12h): `POST …/clinical/photos/uploads` cấp presigned POST cho đúng một key do server chọn `tenants/<tenant_id>/clinical/<customer_id>/incoming/<uploadId>` (≤ 5 phút, 1 byte–15 MB); key này **không bao giờ** lưu vào DB, không bao giờ được cấp URL đọc, và luôn bị xóa sau bước xác nhận (thành công hay lỗi). `POST …/clinical/photos` đọc object tải lên ngoài transaction, xác định loại theo nội dung, bỏ EXIF/XMP, ghi ảnh ở key cuối `…/<customer_id>/<photo_id>.<jpg|png|heic>`, rồi INSERT dòng + audit `customer.clinical_changed` trong một transaction (kiểm lại quyền, đồng ý, trần 50 với khóa `customers` `FOR UPDATE`); transaction lỗi thì xóa object cuối. Object chỉ được gọi khi không có transaction mở, trừ việc ký URL đọc (offline). Xóa: DELETE dòng + audit `customer.clinical_changed` cùng transaction, đối tượng trên storage xóa **best effort sau COMMIT** (idempotent; lỗi bỏ qua, không log key), theo khuôn logo branding, không qua outbox vì pub/sub outbox không bền; object mồ côi khi xóa lỗi không còn dòng nên không cấp URL được (dọn định kỳ là việc sau).
 
-## 14. Dịch vụ & lịch (S4-01a; migration từ 0052: S4-02a, S4-02b, S4-03a, S4-03b, S4-03c)
+## 14. Dịch vụ & lịch (S4-01a; migration từ 0052: S4-02a, S4-02b, S4-03a, S4-03b, S4-03c, S4-05b)
 
 Brief §8, §9, §12; US-BKG-01…18; Q-37…Q-44 (đã chốt 14/11/2026, dẫn theo mã); `permissions.md` §7.2 (PR S4-01b). Mười hai bảng mới và ba khóa `tenants.settings`. Không có ca làm, nghỉ (S5), liệu trình (Q-35), link chung không token (Q-38 (a)). Mọi bảng dưới đây: `tenant_id uuid not null`, `created_at`, `updated_at` (trừ bảng append-only: không `updated_at`), `UNIQUE (tenant_id, id)` trừ bảng PK tổng hợp, mọi FK là FK tổng hợp bắt đầu bằng `tenant_id`, ENABLE + FORCE RLS + policy `tenant_isolation` + GRANT cho `spa_app` trong cùng migration, trigger `refuse_truncate()`. Quyền theo role ở mục 2.2: `spa_platform`, `spa_gateway`, `spa_relay` không có quyền nào; **không có ngoại lệ RLS mới, không có hàm `SECURITY DEFINER` nào cho phần này** (trang công khai chạy `spa_app` + `withTenant(tenant từ Host)`). Thời gian lưu `timestamptz` UTC; giờ mở cửa là giờ treo tường `Asia/Ho_Chi_Minh`. Ghi chú tự do (`reason`, `internal_note`, `customer_note`, `reason` của ngày đóng cửa) và SĐT/tên liên hệ không vào log, audit, outbox, push (chỉ id + mã).
 
@@ -919,8 +919,9 @@ Brief §8, §9, §12; US-BKG-01…18; Q-37…Q-44 (đã chốt 14/11/2026, dẫn
 | `resource_kind` | text | null = không cần tài nguyên; `room` \| `bed` \| `machine` (CHECK) |
 | `sort_order` | integer not null default 0 | |
 | `status`, `archived_at` | text, timestamptz | `active` \| `archived` (CHECK); `CHECK (status = 'archived') = (archived_at IS NOT NULL)`. Không xóa cứng |
+| `version` | integer not null default 1 | khóa lạc quan (`UPDATE … WHERE version = :v`, 0 dòng → 409 `VERSION_CONFLICT`); CHECK `services_version_positive` (`>= 1`). Migration 0059 (S4-05b) |
 
-GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `name`, `category`, `description`, `duration_minutes`, `cleanup_minutes`, `price_vnd`, `requires_doctor`, `resource_kind`, `sort_order`, `status`, `archived_at`, `updated_at`; không DELETE. Trần 300 dịch vụ mỗi tenant (service). Lịch cũ giữ `service_id` nên vẫn hiện đúng tên khi dịch vụ `archived`. Migration S4-02a.
+GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `name`, `category`, `description`, `duration_minutes`, `cleanup_minutes`, `price_vnd`, `requires_doctor`, `resource_kind`, `sort_order`, `status`, `archived_at`, `version`, `updated_at`; không DELETE. Trần 300 dịch vụ mỗi tenant (service). Lịch cũ giữ `service_id` nên vẫn hiện đúng tên khi dịch vụ `archived`. Migration S4-02a; `version` migration 0059 (S4-05b).
 
 ### `branch_services` (S4-02a)
 
@@ -936,8 +937,9 @@ PK `(tenant_id, branch_id, service_id)`; FK `(tenant_id, branch_id)` → `branch
 | `kind` | text not null | `room` \| `bed` \| `machine` (CHECK) |
 | `capacity` | integer not null default 1 | CHECK `BETWEEN 1 AND 20`; số lịch chồng nhau tối đa trên tài nguyên (1 = mỗi lúc một lịch, đúng US-BKG-02; lớn hơn dành cho phòng nhiều giường) |
 | `status`, `archived_at` | text, timestamptz | như `services`. Không xóa cứng; lưu trữ khi còn lịch tương lai đang chiếm chỗ (`pending`, `confirmed`, `checked_in`, `in_progress`) hoặc giữ chỗ còn hạn (kể cả giữ giờ đề xuất của lịch `proposed`) → 409 `RESOURCE_IN_USE` (service, trong transaction đã khóa dòng `resources`, quyết định 34) |
+| `version` | integer not null default 1 | khóa lạc quan như `services`; CHECK `resources_version_positive` (`>= 1`). Migration 0059 (S4-05b) |
 
-GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `name`, `kind`, `capacity`, `status`, `archived_at`, `updated_at`; không DELETE. Trần 100 mỗi cơ sở (service). Migration S4-02a.
+GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `name`, `kind`, `capacity`, `status`, `archived_at`, `version`, `updated_at`; không DELETE. Trần 100 mỗi cơ sở (service). Migration S4-02a; `version` migration 0059 (S4-05b).
 
 ### `branch_opening_hours` (S4-02a)
 
@@ -949,7 +951,7 @@ PK `(tenant_id, branch_id, weekday, opens_at)`; FK `(tenant_id, branch_id)` → 
 
 ### `branch_booking_settings` (S4-02a)
 
-PK `(tenant_id, branch_id)`, FK `(tenant_id, branch_id)` → `branches`; `min_lead_minutes` integer not null default 60 (CHECK `BETWEEN 0 AND 10080`); `max_advance_days` integer not null default 14 (CHECK `BETWEEN 1 AND 90`); `slot_step_minutes` integer not null default 15 (CHECK `IN (5, 10, 15, 30, 60)`); `auto_approve` boolean not null default false với **CHECK `auto_approve = false`** (US-BKG-18: thiết kế sẵn, tắt; bật cần chủ dự án quyết và một migration bỏ CHECK); CHECK `min_lead_minutes < max_advance_days * 1440`; `created_at`, `updated_at`. Cơ sở chưa có dòng = dùng mặc định trên (API tạo dòng khi ghi cấu hình lần đầu). GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `min_lead_minutes`, `max_advance_days`, `slot_step_minutes`, `updated_at` (không `auto_approve`); không DELETE. **Vì sao bảng riêng (quyết định 35):** quyền ghi là `booking.settings`, khác quyền sửa cơ sở; GRANT cột của `spa_app` trên `branches` giữ gọn như hiện nay; tránh đụng `branches` mà RBAC (mục 4) khóa theo thứ tự riêng. Phương án loại: thêm cột vào `branches`. Migration 0053 (S4-02a2).
+PK `(tenant_id, branch_id)`, FK `(tenant_id, branch_id)` → `branches`; `min_lead_minutes` integer not null default 60 (CHECK `BETWEEN 0 AND 10080`); `max_advance_days` integer not null default 14 (CHECK `BETWEEN 1 AND 90`); `slot_step_minutes` integer not null default 15 (CHECK `IN (5, 10, 15, 30, 60)`); `auto_approve` boolean not null default false với **CHECK `auto_approve = false`** (US-BKG-18: thiết kế sẵn, tắt; bật cần chủ dự án quyết và một migration bỏ CHECK); CHECK `min_lead_minutes < max_advance_days * 1440`; `version` integer not null default 1 (khóa lạc quan, CHECK `branch_booking_settings_version_positive` `>= 1`, migration 0059 S4-05b): **một `version` dùng chung cho cấu hình đặt lịch, giờ mở cửa (`branch_opening_hours`) và ngày đóng cửa (`branch_closures`) của cơ sở** (một lần PUT ghi cả ba, tăng `version` của dòng này; API trả `version` 0 khi cơ sở chưa có dòng); `created_at`, `updated_at`. Cơ sở chưa có dòng = dùng mặc định trên (API tạo dòng khi ghi cấu hình lần đầu). GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `min_lead_minutes`, `max_advance_days`, `slot_step_minutes`, `version`, `updated_at` (không `auto_approve`); không DELETE. **Vì sao bảng riêng (quyết định 35):** quyền ghi là `booking.settings`, khác quyền sửa cơ sở; GRANT cột của `spa_app` trên `branches` giữ gọn như hiện nay; tránh đụng `branches` mà RBAC (mục 4) khóa theo thứ tự riêng. Phương án loại: thêm cột vào `branches`. Migration 0053 (S4-02a2).
 
 ### `branch_performers` (S4-02b)
 

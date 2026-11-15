@@ -442,6 +442,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'sort_order',
           'status',
           'updated_at',
+          // S4-05b, migration 0059: optimistic lock.
+          'version',
         ],
       },
     },
@@ -451,7 +453,9 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     },
     'public.resources': {
       table: ['SELECT', 'INSERT'],
-      columns: { UPDATE: ['archived_at', 'capacity', 'kind', 'name', 'status', 'updated_at'] },
+      columns: {
+        UPDATE: ['archived_at', 'capacity', 'kind', 'name', 'status', 'updated_at', 'version'],
+      },
     },
     // S4-02a2, migration 0053: DELETE on opening hours and closures only; never auto_approve.
     'public.branch_opening_hours': {
@@ -465,7 +469,13 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     'public.branch_booking_settings': {
       table: ['SELECT', 'INSERT'],
       columns: {
-        UPDATE: ['max_advance_days', 'min_lead_minutes', 'slot_step_minutes', 'updated_at'],
+        UPDATE: [
+          'max_advance_days',
+          'min_lead_minutes',
+          'slot_step_minutes',
+          'updated_at',
+          'version',
+        ],
       },
     },
     // S4-02b, migration 0054: no DELETE of a performer (set inactive), no UPDATE of a skill.

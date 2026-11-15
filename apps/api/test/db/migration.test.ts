@@ -587,6 +587,8 @@ describe('migrations 0000-0003: tenant tables', () => {
           'services.sort_order',
           'services.status',
           'services.updated_at',
+          // S4-05b, migration 0059: optimistic lock.
+          'services.version',
           'branch_services.cleanup_minutes',
           'branch_services.duration_minutes',
           'branch_services.enabled',
@@ -597,6 +599,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           'resources.name',
           'resources.status',
           'resources.updated_at',
+          'resources.version',
           // S4-02a2, migration 0053: never auto_approve or a key column.
           'branch_opening_hours.closes_at',
           'branch_opening_hours.updated_at',
@@ -606,6 +609,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           'branch_booking_settings.min_lead_minutes',
           'branch_booking_settings.slot_step_minutes',
           'branch_booking_settings.updated_at',
+          'branch_booking_settings.version',
           // S4-02b, migration 0054: never a key column.
           'branch_performers.is_doctor',
           'branch_performers.status',

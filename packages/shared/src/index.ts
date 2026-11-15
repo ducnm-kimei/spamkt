@@ -60,3 +60,4 @@ export * from './appointment-status.ts';
 export * from './booking-time.ts';
 export * from './booking-auto-approve.ts';
 export * from './booking-availability.ts';
+export * from './booking-config.ts';
