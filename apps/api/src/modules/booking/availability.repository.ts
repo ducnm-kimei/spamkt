@@ -2,9 +2,10 @@
 // Callers resolve authorization before entering here. Phase b reuses this loader under locks.
 import { type SQL, sql } from 'drizzle-orm';
 import {
+  API_ERROR_CODES,
   BOOKING_CONFIG_ERROR_CODES as C,
   OCCUPYING_STATUSES,
-  localDateTimeToUtcMs,
+  localDayUtcRange,
   type AvailabilityInput,
 } from '@spamkt/shared';
 import type { Tx } from '../../platform/db/index.js';
@@ -30,6 +31,28 @@ export async function loadAvailabilityInput(
   params: AvailabilityParams,
 ): Promise<AvailabilityInput> {
   const { branchId, serviceId, date } = params;
+  let dayRange: [number, number];
+  try {
+    dayRange = localDayUtcRange(date, TIME_ZONE);
+  } catch (error) {
+    if (error instanceof RangeError) throw new AppException(422, API_ERROR_CODES.BAD_REQUEST);
+    throw error;
+  }
+  // PostgreSQL emits canonical lowercase UUID text; preserve invalid-id behavior unchanged.
+  const canonicalUuid = (id: string) => (isUuid(id.trim()) ? id.trim().toLowerCase() : id);
+  const normalized = {
+    ...params,
+    ...(params.preferredPerformerId === undefined
+      ? {}
+      : {
+          preferredPerformerId: canonicalUuid(params.preferredPerformerId),
+        }),
+    ...(params.excludeAppointmentId === undefined
+      ? {}
+      : {
+          excludeAppointmentId: canonicalUuid(params.excludeAppointmentId),
+        }),
+  };
   if (!isUuid(branchId)) throw scopedNotFound();
   const config = (
     await rowsOf<{
@@ -70,12 +93,26 @@ export async function loadAvailabilityInput(
     )
   )[0];
   if (!service) throw new AppException(422, C.SERVICE_NOT_FOUND);
-  const resources = await rowsOf<AvailabilityInput['resources'][number]>(
-    tx,
-    sql`SELECT
+  const resources =
+    service.resourceKind === null
+      ? []
+      : await rowsOf<AvailabilityInput['resources'][number]>(
+          tx,
+          sql`SELECT
     id::text AS id, kind, capacity FROM resources WHERE branch_id = ${branchId}::uuid
     AND status = 'active' AND kind = ${service.resourceKind} ORDER BY id`,
-  );
+        );
+  const empty = (performers: AvailabilityInput['performers']): AvailabilityInput => ({
+    ...normalized,
+    ...config,
+    timeZone: TIME_ZONE,
+    service,
+    resources,
+    performers,
+    appointments: [],
+    holds: [],
+  });
+  if (service.resourceKind !== null && resources.length === 0) return empty([]);
   const performers = await rowsOf<AvailabilityInput['performers'][number]>(
     tx,
     sql`SELECT
@@ -89,10 +126,11 @@ export async function loadAvailabilityInput(
         AND k.user_id = p.user_id AND k.service_id = ${serviceId}::uuid)
     ORDER BY p.user_id`,
   );
+  if (performers.length === 0) return empty(performers);
   const performerIds = sql.param(performers.map((p) => p.userId));
   const resourceIds = sql.param(resources.map((r) => r.id));
-  const start = new Date(localDateTimeToUtcMs(date, 0, TIME_ZONE));
-  const end = new Date(start.getTime() + 86_400_000);
+  const start = new Date(dayRange[0]);
+  const end = new Date(dayRange[1]);
   // No lower bound on starts_at: historical durations/cleanup may have changed. The upper
   // starts_at bound uses the candidate indexes; blocked_until catches all midnight spillover.
   const candidate = sql`(performer_user_id = ANY(${performerIds}::uuid[])
@@ -107,23 +145,36 @@ export async function loadAvailabilityInput(
     FROM appointments WHERE ${candidate}
       AND status = ANY(${sql.param([...OCCUPYING_STATUSES])}::text[])`,
   );
-  const holds = await rowsOf<AvailabilityInput['holds'][number]>(
+  const holds = await rowsOf<AvailabilityInput['holds'][number] & { appointmentId: string | null }>(
     tx,
     sql`SELECT
+    appointment_id::text AS "appointmentId",
     performer_user_id::text AS "performerUserId", resource_id::text AS "resourceId",
     (extract(epoch FROM starts_at)*1000)::float8 AS "startsAt",
     (extract(epoch FROM blocked_until)*1000)::float8 AS "blockedUntil",
     (extract(epoch FROM expires_at)*1000)::float8 AS "expiresAt", NULL AS "releasedAt"
-    FROM appointment_holds WHERE ${candidate} AND released_at IS NULL`,
+    FROM appointment_holds WHERE ${candidate} AND released_at IS NULL
+      AND expires_at > clock_timestamp()`,
   );
   return {
-    ...params,
+    ...normalized,
     ...config,
     timeZone: TIME_ZONE,
     service,
     resources,
     performers,
     appointments,
-    holds,
+    holds: holds
+      .filter(
+        (h) => h.appointmentId === null || h.appointmentId !== normalized.excludeAppointmentId,
+      )
+      .map((h) => ({
+        performerUserId: h.performerUserId,
+        resourceId: h.resourceId,
+        startsAt: h.startsAt,
+        blockedUntil: h.blockedUntil,
+        expiresAt: h.expiresAt,
+        releasedAt: h.releasedAt,
+      })),
   };
 }

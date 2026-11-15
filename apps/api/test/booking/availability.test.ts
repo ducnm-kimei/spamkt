@@ -225,3 +225,73 @@ it('reports missing branches and disabled services with domain errors', () =>
     );
     await expect(input(tx, f)).rejects.toMatchObject({ code: 'SERVICE_NOT_FOUND' });
   }));
+
+it('normalizes uppercase and padded preferred performer UUIDs', () =>
+  scenario(async (tx, f) => {
+    const loaded = await loadAvailabilityInput(tx, {
+      branchId: f.branchId,
+      serviceId: f.serviceId,
+      date,
+      preferredPerformerId: ` ${f.userId.toUpperCase()} `,
+    });
+    expect(loaded.preferredPerformerId).toBe(f.userId);
+    expect(computeAvailableSlots({ ...loaded, now: at(0) })[0]!.freePerformerIds).toEqual([
+      f.userId,
+    ]);
+  }));
+it('normalizes uppercase excluded appointment UUIDs and frees their frames', () =>
+  scenario(async (tx, f) => {
+    const id = await appointment(tx, f);
+    expect(await hasTen(tx, f)).toBe(false);
+    const loaded = await loadAvailabilityInput(tx, {
+      branchId: f.branchId,
+      serviceId: f.serviceId,
+      date,
+      excludeAppointmentId: ` ${id.toUpperCase()} `,
+    });
+    expect(loaded.excludeAppointmentId).toBe(id);
+    expect(
+      computeAvailableSlots({ ...loaded, now: at(0) }).some((s) => s.startsAt === at(600)),
+    ).toBe(true);
+  }));
+it('excludes only the proposal hold belonging to the excluded appointment', () =>
+  scenario(async (tx, f) => {
+    const holdId = await hold(tx, f);
+    const row = (
+      await tx.execute<{ appointmentId: string }>(sql`SELECT
+      appointment_id::text AS "appointmentId" FROM appointment_holds WHERE id = ${holdId}`)
+    ).rows[0]!;
+    // Holds expire relative to the DB clock, while the fixture slots use a fixed future day.
+    const hasProposedSlot = (loaded: Awaited<ReturnType<typeof input>>) =>
+      computeAvailableSlots({ ...loaded, maxAdvanceDays: 10000 }).some(
+        (s) => s.startsAt === at(600),
+      );
+    expect(hasProposedSlot(await input(tx, f))).toBe(false);
+    const params = {
+      branchId: f.branchId,
+      serviceId: f.serviceId,
+      date,
+      excludeAppointmentId: ` ${row.appointmentId.toUpperCase()} `,
+    };
+    const loaded = await loadAvailabilityInput(tx, params);
+    expect(loaded.holds).toEqual([]);
+    expect(hasProposedSlot(loaded)).toBe(true);
+    await hold(tx, f);
+    const other = await loadAvailabilityInput(tx, params);
+    expect(other.holds).toHaveLength(1);
+    expect(hasProposedSlot(other)).toBe(false);
+  }));
+it.each(['2030-02-30', '2030-13-01', '2030-2-01', 'invalid'])(
+  'rejects invalid calendar date %s before SQL without aborting the transaction',
+  (date) =>
+    scenario(async (tx, f) => {
+      await expect(
+        loadAvailabilityInput(tx, {
+          branchId: f.branchId,
+          serviceId: f.serviceId,
+          date,
+        }),
+      ).rejects.toMatchObject({ status: 422, code: 'BAD_REQUEST' });
+      expect((await tx.execute<{ n: number }>(sql`SELECT 1::int AS n`)).rows[0]!.n).toBe(1);
+    }),
+);

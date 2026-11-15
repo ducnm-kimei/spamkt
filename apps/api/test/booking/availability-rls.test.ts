@@ -89,6 +89,18 @@ it('tenant B appointments and holds cannot affect or appear in tenant A', async 
     await hold(tx, f);
     return f;
   });
+  const counts = (tenantId: string) =>
+    withTenant(
+      tenantId,
+      async (tx) =>
+        (
+          await tx.execute<{ appointments: number; holds: number }>(sql`SELECT
+      (SELECT count(*)::int FROM appointments WHERE tenant_id = ${tb}::uuid) AS appointments,
+      (SELECT count(*)::int FROM appointment_holds WHERE tenant_id = ${tb}::uuid) AS holds`)
+        ).rows[0]!,
+    );
+  expect(await counts(tb)).toEqual({ appointments: 2, holds: 1 });
+  expect(await counts(ta)).toEqual({ appointments: 0, holds: 0 });
   const loaded = await withTenant(ta, (tx) => input(tx, a));
   expect(loaded.appointments).toEqual([]);
   expect(loaded.holds).toEqual([]);
