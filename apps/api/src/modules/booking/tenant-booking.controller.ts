@@ -75,7 +75,7 @@ export class TenantBookingController {
   @ApiOkResponse({ type: BookingSettingsDto })
   @ApiProblemResponse(
     400,
-    'BAD_REQUEST or TEMPLATE_EMPTY, TEMPLATE_TOO_LONG, TEMPLATE_VARIABLE_INVALID, TEMPLATE_CONTAINS_PHONE, TEMPLATE_RENDERED_TOO_LONG; detail contains only the template key.',
+    'BAD_REQUEST, CONSENT_VERSION_REQUIRED or TEMPLATE_EMPTY, TEMPLATE_TOO_LONG, TEMPLATE_VARIABLE_INVALID, TEMPLATE_CONTAINS_PHONE, TEMPLATE_RENDERED_TOO_LONG; detail contains only the template key.',
   )
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, 'PERMISSION_DENIED: booking.settings all required.')

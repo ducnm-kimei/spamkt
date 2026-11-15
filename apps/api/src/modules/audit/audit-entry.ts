@@ -11,6 +11,7 @@
 // (owner decision, 21/10, #83). Each business operation records its event in its own task.
 import { isValidRequestId } from '@spamkt/logger';
 import {
+  BOOKING_TEMPLATE_KEYS,
   CHANNEL_KINDS,
   CLINICAL_PROFILE_FIELDS,
   CONSENT_METHODS,
@@ -399,8 +400,8 @@ export const AUDIT_ACTIONS = Object.freeze({
     consentTextVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN).nullable(),
     publicEnabled: flag,
     templateKeys: z
-      .array(z.enum(['received', 'confirmed', 'proposed', 'rejected']))
-      .max(4)
+      .array(z.enum(BOOKING_TEMPLATE_KEYS))
+      .max(BOOKING_TEMPLATE_KEYS.length)
       .refine(distinct),
     autoApproveBookings: flag,
     displayName: changed,

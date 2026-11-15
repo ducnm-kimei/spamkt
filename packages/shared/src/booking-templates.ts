@@ -60,7 +60,13 @@ export function validateBookingTemplate(
     return '';
   });
   if (invalid || /[{}]/.test(remaining)) return fail('TEMPLATE_VARIABLE_INVALID');
-  if (/\+\d|\d(?:[ .()-]*\d){8}/.test(text)) return fail('TEMPLATE_CONTAINS_PHONE');
+  // Normalize compatibility digits, then inspect complete runs rather than substrings of prices.
+  const runs = text.normalize('NFKC').matchAll(/\+?\d(?:[\s.()–—_/\\,·|-]*\d)*/g);
+  for (const [run] of runs) {
+    const digits = run.replace(/\D/g, '');
+    if (/^(?:0\d{9}|84\d{9})$/.test(digits) || (run.startsWith('+') && digits.length >= 8))
+      return fail('TEMPLATE_CONTAINS_PHONE');
+  }
   if (maxRenderedLength(text) > BOOKING_RENDERED_MAX) return fail('TEMPLATE_RENDERED_TOO_LONG');
   return { ok: true };
 }
@@ -76,7 +82,13 @@ export const tenantBookingPatchSchema = z
     messageTemplates: templates.optional(),
     consentTextVersion: consentTextVersionSchema.nullable().optional(),
   })
-  .refine((body) => Object.values(body).some((value) => value !== undefined), 'one field required');
+  .refine(
+    (body) =>
+      body.publicEnabled !== undefined ||
+      body.consentTextVersion !== undefined ||
+      Object.values(body.messageTemplates ?? {}).some((value) => value !== undefined),
+    'one field required',
+  );
 export type TenantBookingPatch = z.infer<typeof tenantBookingPatchSchema>;
 export const bookingSettingsObject = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)

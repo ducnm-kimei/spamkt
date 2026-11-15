@@ -82,6 +82,7 @@ it('four cases: allowed, missing permission, insufficient write scope, isolated 
   expect(codeOf(await call('manager', 'PATCH', { publicEnabled: true }))).toBe(
     '403 PERMISSION_DENIED',
   );
+  expect((await call('owner', 'PATCH', { consentTextVersion: 'initial-v1' })).status).toBe(200);
   const before = (await audits()).length;
   expect((await call('owner', 'PATCH', { publicEnabled: true })).status).toBe(200);
   const rows = await audits();
@@ -118,6 +119,9 @@ it('preserves other tenant settings and versions consent without exposing text',
     (await call('owner', 'PATCH', { slaMinutes: 30, brandColor: 'teal' }, '/tenant')).status,
   ).toBe(200);
   expect(
+    (await call('owner', 'PATCH', { publicEnabled: false, consentTextVersion: null })).status,
+  ).toBe(200);
+  expect(
     (await call('owner', 'PATCH', { consentTextVersion: 'booking-v1', publicEnabled: false }))
       .status,
   ).toBe(200);
@@ -147,4 +151,31 @@ it('preserves other tenant settings and versions consent without exposing text',
     before: { consentTextVersion: 'booking-v1' },
     after: { consentTextVersion: null },
   });
+});
+
+it('requires a consent version when enabling and refuses clearing it while enabled', async () => {
+  expect(
+    (await call('owner', 'PATCH', { publicEnabled: false, consentTextVersion: null })).status,
+  ).toBe(200);
+  const before = await audits();
+  for (const body of [{ publicEnabled: true }, { publicEnabled: true, consentTextVersion: null }]) {
+    expect(codeOf(await call('owner', 'PATCH', body))).toBe('400 CONSENT_VERSION_REQUIRED');
+  }
+  expect(await audits()).toEqual(before);
+  expect(
+    (await call('owner', 'PATCH', { publicEnabled: true, consentTextVersion: 'v2' })).status,
+  ).toBe(200);
+  const enabled = await audits();
+  expect(codeOf(await call('owner', 'PATCH', { consentTextVersion: null }))).toBe(
+    '400 CONSENT_VERSION_REQUIRED',
+  );
+  expect(await audits()).toEqual(enabled);
+  expect(json((await call('owner', 'GET')).text)).toMatchObject({
+    publicEnabled: true,
+    consentTextVersion: 'v2',
+  });
+  expect(codeOf(await call('owner', 'PATCH', { messageTemplates: {} }))).toBe('400 BAD_REQUEST');
+  expect(
+    (await call('owner', 'PATCH', { publicEnabled: false, consentTextVersion: null })).status,
+  ).toBe(200);
 });

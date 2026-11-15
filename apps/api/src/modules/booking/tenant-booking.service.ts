@@ -76,6 +76,9 @@ export class TenantBookingService {
         after.templateKeys = changed;
         after.settingKeys.push('booking_message_templates');
       }
+      const effective = shared.effectiveBookingSettings({ ...settings, booking });
+      if (effective.publicEnabled && effective.consentTextVersion === null)
+        throw new AppException(400, shared.BOOKING_CONFIG_ERROR_CODES.CONSENT_VERSION_REQUIRED);
       if (after.settingKeys.length) {
         await repo.saveBookingSettings(tx, actor.tenantId, settings, booking);
         await this.audit.record(tx, {
@@ -87,7 +90,7 @@ export class TenantBookingService {
           ...(context === undefined ? {} : { context }),
         });
       }
-      return shared.effectiveBookingSettings({ ...settings, booking });
+      return effective;
     });
   }
 }

@@ -42,6 +42,16 @@ describe('booking templates', () => {
     });
   });
   it.each([
+    '090/123/4567',
+    '090_123_4567',
+    '090–123–4567',
+    '０９０１２３４５６７',
+    '090—123—4567',
+    '090\\123\\4567',
+    '090,123·4567',
+    '090|123|4567',
+    '84901234567',
+    '+12345678',
     '0901234567',
     '090 123 4567',
     '0901.234.567',
@@ -54,7 +64,14 @@ describe('booking templates', () => {
       code: 'TEMPLATE_CONTAINS_PHONE',
     });
   });
-  it.each(['500.000đ', '08:30 16/11/2026', 'Phòng 12'])('allows ordinary numbers %s', (text) => {
+  it.each([
+    '+10%',
+    '16-11-2026 08:30',
+    '1.000.000-2.000.000đ',
+    '500.000đ',
+    '08:30 16/11/2026',
+    'Phòng 12',
+  ])('allows ordinary numbers %s', (text) => {
     expect(validateBookingTemplate('received', text)).toEqual({ ok: true });
   });
   it('bounds worst case rendering, including the exact boundary', () => {
@@ -82,6 +99,7 @@ describe('booking templates', () => {
   );
   it.each([
     {},
+    { messageTemplates: {} },
     { unknown: true },
     { consentTextVersion: 'bad label' },
     { messageTemplates: { other: 'x' } },

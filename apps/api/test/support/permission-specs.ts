@@ -88,7 +88,11 @@ const pwOf = new Map<string, string>();
 
 export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /tenant/booking': { kind: 'none' },
-  'PATCH /tenant/booking': { kind: 'none', scopeAll: true, body: () => ({ publicEnabled: true }) },
+  'PATCH /tenant/booking': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ publicEnabled: true, consentTextVersion: 'v1' }),
+  },
   'GET /channel-accounts/health': { kind: 'none' },
   'GET /channel-accounts/status': { kind: 'none' },
   'GET /channel-accounts': { kind: 'none' },

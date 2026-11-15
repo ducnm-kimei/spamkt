@@ -34,6 +34,7 @@ describe('booking config constants', () => {
     expect(BOOKING_OPENING_INTERVALS_PER_DAY).toBe(2);
     expect(Object.keys(BOOKING_CONFIG_ERROR_CODES).sort()).toEqual(
       [
+        'CONSENT_VERSION_REQUIRED',
         'OPENING_HOURS_OVERLAP',
         'PERFORMER_NOT_ELIGIBLE',
         'PERFORMER_NOT_QUALIFIED',

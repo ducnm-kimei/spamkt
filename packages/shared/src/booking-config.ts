@@ -19,6 +19,8 @@ export const BOOKING_SLOT_STEPS = [5, 10, 15, 30, 60] as const;
 
 /** Business error codes of the booking configuration (errors.ts: modules own their codes). */
 export const BOOKING_CONFIG_ERROR_CODES = {
+  /** 400: the public booking page requires a configured consent version. */
+  CONSENT_VERSION_REQUIRED: 'CONSENT_VERSION_REQUIRED',
   /** 409 create/restore: the tenant already has BOOKING_SERVICE_MAX active services. */
   SERVICE_LIMIT_REACHED: 'SERVICE_LIMIT_REACHED',
   /** 409: an active service with the same name (any case) exists. */
