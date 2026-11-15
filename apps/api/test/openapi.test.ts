@@ -240,8 +240,13 @@ describe('OpenAPI generation', () => {
       '/auth/otp/verify',
       '/auth/refresh',
       '/branches', // S1-12c
+      '/branches/{branchId}/booking-settings', // S4-05d2
+      '/branches/{branchId}/resources', // S4-05d
+      '/branches/{branchId}/resources/{resourceId}',
       '/branches/{branchId}/services', // S4-05c
       '/branches/{branchId}/services/{serviceId}',
+      '/branches/{branchId}/staff-skills', // S4-05e
+      '/branches/{branchId}/staff-skills/{userId}',
       '/branches/{id}', // S1-12c
       '/branches/{id}/archive', // S1-12d
       '/channel-accounts',
@@ -325,6 +330,7 @@ describe('OpenAPI generation', () => {
       '/services', // S4-05c
       '/services/{id}',
       '/tenant', // S1-12a
+      '/tenant/booking', // S4-05f
       '/tenant/login-otp', // S1-11f
       '/tenant/logo', // S1-12f
       '/tenant/logo-upload', // S1-12f
@@ -763,6 +769,24 @@ describe('pagination schemas', () => {
         ...Object.keys(CLINICAL_MODELS), // S3-12d
         ...Object.keys(CUSTOMER_DEFINITION_MODELS),
         ...Object.keys(BOOKING_SERVICE_MODELS), // S4-05c
+        // S4-05d..f: booking resources, branch settings, staff skills, tenant flag (DTOs registered by their controllers)
+        'BookingPatchDto',
+        'BookingResourceDto',
+        'BookingResourceListDto',
+        'BookingSettingsDto',
+        'BookingTemplateDto',
+        'BookingTemplatesDto',
+        'BranchBookingSettingsDto',
+        'ClosureDto',
+        'CreateBookingResourceBodyDto',
+        'OpeningIntervalDto',
+        'PutBranchBookingSettingsBodyDto',
+        'PutStaffSkillsBodyDto',
+        'StaffSkillsEntryDto',
+        'StaffSkillsListDto',
+        'StaffSkillsResultDto',
+        'TemplatePatchDto',
+        'UpdateBookingResourceBodyDto',
         ...Object.keys(NOTIFICATION_MODELS),
         ...Object.keys(REPORT_MODELS),
         ...Object.keys(QUICK_REPLY_MODELS),
