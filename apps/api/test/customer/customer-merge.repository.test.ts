@@ -1,4 +1,5 @@
 // S3-11d: real spa_app, RLS and merge locks; synthetic clinical metadata only.
+import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { type Scope } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
@@ -82,7 +83,9 @@ async function fixture() {
         kind: 'zalo_uid',
         value: 'same-synthetic-uid',
       });
+    const mergedConversationId = uuidv7();
     await tx.insert(conversations).values({
+      id: mergedConversationId,
       tenantId,
       customerId: m,
       channelAccountId: account1,
@@ -108,8 +111,36 @@ async function fixture() {
       );
     await tx.execute(sql`INSERT INTO customer_tags (tenant_id,customer_id,tag_id,created_by)
       VALUES (${tenantId},${m},${tag1},${u1}),(${tenantId},${m},${tag2},${u1}),(${tenantId},${k},${tag1},${u1})`);
+    const serviceId = uuidv7();
+    await tx.execute(sql`INSERT INTO services (id,tenant_id,name,duration_minutes)
+      VALUES (${serviceId},${tenantId},'Synthetic service',30)`);
+    await tx.execute(sql`INSERT INTO branch_services (tenant_id,branch_id,service_id)
+      VALUES (${tenantId},${b},${serviceId})`);
     const envelope = Buffer.alloc(40, 0xab);
     for (const id of [k, m, child]) {
+      // Reuse m's existing conversation so its move count remains independently asserted.
+      const conversationId = id === m ? mergedConversationId : uuidv7();
+      if (id !== m)
+        await tx.insert(conversations).values({
+          id: conversationId,
+          tenantId,
+          customerId: id,
+          channelAccountId: account2,
+          branchId: b,
+          threadType: 'user',
+          threadId: `synthetic-booking-${id}`,
+          statusAt: new Date(),
+          lastMessageAt: new Date(),
+        });
+      // Cancelled staff appointments need no performer; the branch-service FK still applies.
+      await tx.execute(sql`INSERT INTO appointments
+        (id,tenant_id,customer_id,branch_id,service_id,starts_at,ends_at,blocked_until,status,source,created_by)
+        VALUES (${uuidv7()},${tenantId},${id},${b},${serviceId},now(),
+          now() + interval '30 minutes',now() + interval '30 minutes','cancelled','staff',${u1})`);
+      await tx.execute(sql`INSERT INTO booking_links
+        (id,tenant_id,customer_id,branch_id,conversation_id,purpose,appointment_id,token_digest,expires_at,created_by)
+        VALUES (${uuidv7()},${tenantId},${id},${id === m ? c : b},${conversationId},
+          'booking',NULL,${randomBytes(32)},now() + interval '1 day',${u1})`);
       await tx.execute(
         sql`INSERT INTO customer_notes (id,tenant_id,customer_id,author_user_id,body) VALUES (${uuidv7()},${tenantId},${id},${u1},'Synthetic note')`,
       );
@@ -226,9 +257,9 @@ it('moves links, unions assignments and tags, preserves lineage and account iden
       (await tx.execute(sql`SELECT id,moved FROM customer_merges WHERE merged_customer_id=${a.m}`))
         .rows,
     ).toEqual([{ id: result.mergeId, moved }]);
-    expect((await tx.execute(sql`SELECT customer_id FROM conversations`)).rows).toEqual([
-      { customer_id: a.k },
-    ]);
+    expect(
+      (await tx.execute(sql`SELECT customer_id FROM conversations ORDER BY customer_id`)).rows,
+    ).toEqual([a.k, a.k, a.child].sort().map((customer_id) => ({ customer_id })));
   });
 });
 
