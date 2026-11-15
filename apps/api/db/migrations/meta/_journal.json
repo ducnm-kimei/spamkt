@@ -414,6 +414,13 @@
       "when": 1794030000000,
       "tag": "0058_s4_booking_settings_grant",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1794040000000,
+      "tag": "0059_s4_booking_config_version",
+      "breakpoints": true
     }
   ]
 }
