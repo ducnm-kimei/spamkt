@@ -1,0 +1,196 @@
+// S4-04b; brief §9, US-BKG-04, erd §14 "Mô hình chiếm chỗ": pure slot availability. Every instant
+// is epoch ms UTC and every input is a parameter (no clock), so API and web share one source.
+import { isOccupyingStatus } from './appointment-status.ts';
+import { localDateTimeToUtcMs, parseHm, utcMsToLocal } from './booking-time.ts';
+
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
+
+export interface OpeningHoursRow {
+  /** ISO weekday, 1 = Monday ... 7 = Sunday. */
+  weekday: number;
+  opensAt: string;
+  closesAt: string;
+}
+export interface TimeInterval {
+  startMs: number;
+  endMs: number;
+}
+export interface AvailabilityAppointment {
+  id: string;
+  status: string;
+  performerUserId: string | null;
+  resourceId: string | null;
+  startsAt: number;
+  blockedUntil: number;
+}
+export interface AvailabilityHold {
+  performerUserId: string;
+  resourceId: string | null;
+  startsAt: number;
+  blockedUntil: number;
+  expiresAt: number;
+  releasedAt: number | null;
+}
+export interface AvailabilityInput {
+  date: string;
+  timeZone?: string;
+  now: number;
+  openingHours: readonly OpeningHoursRow[];
+  closureDates: readonly string[];
+  minLeadMinutes: number;
+  maxAdvanceDays: number;
+  slotStepMinutes: number;
+  service: {
+    durationMinutes: number;
+    cleanupMinutes: number;
+    requiresDoctor: boolean;
+    resourceKind: string | null;
+  };
+  resources: readonly { id: string; kind: string; capacity: number }[];
+  performers: readonly { userId: string; isDoctor: boolean }[];
+  preferredPerformerId?: string | null;
+  performerPresence?: Readonly<Record<string, readonly TimeInterval[]>>;
+  appointments: readonly AvailabilityAppointment[];
+  holds: readonly AvailabilityHold[];
+  excludeAppointmentId?: string;
+}
+export interface Slot {
+  startsAt: number;
+  endsAt: number;
+  blockedUntil: number;
+  freePerformerIds: string[];
+  suggestedPerformerId: string;
+  freeResourceIds: string[];
+  suggestedResourceId: string | null;
+}
+
+interface Frame {
+  performerUserId: string | null;
+  resourceId: string | null;
+  startsAt: number;
+  blockedUntil: number;
+}
+
+/** A hold blocks until `expiresAt` (exclusive) unless released. */
+export function isHoldActive(
+  hold: Pick<AvailabilityHold, 'releasedAt' | 'expiresAt'>,
+  now: number,
+): boolean {
+  return hold.releasedAt == null && hold.expiresAt > now;
+}
+
+const overlaps = (a: Frame, startsAt: number, until: number): boolean =>
+  a.startsAt < until && a.blockedUntil > startsAt;
+const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const within = (ivs: readonly TimeInterval[], from: number, until: number): boolean =>
+  ivs.some((iv) => iv.startMs <= from && until <= iv.endMs);
+
+function validate(input: AvailabilityInput): void {
+  const { slotStepMinutes: step, service: s } = input;
+  if (!Number.isFinite(step) || step <= 0) throw new RangeError(`invalid slot step: ${step}`);
+  if (!Number.isFinite(s.durationMinutes) || s.durationMinutes <= 0) {
+    throw new RangeError(`invalid duration: ${s.durationMinutes}`);
+  }
+  if (!Number.isFinite(s.cleanupMinutes) || s.cleanupMinutes < 0) {
+    throw new RangeError(`invalid cleanup: ${s.cleanupMinutes}`);
+  }
+  for (const h of input.openingHours) {
+    parseHm(h.opensAt);
+    parseHm(h.closesAt);
+  }
+}
+
+function openingIntervals(input: AvailabilityInput, zone: string): TimeInterval[] {
+  if (input.closureDates.includes(input.date)) return [];
+  const weekday = utcMsToLocal(localDateTimeToUtcMs(input.date, 0, zone), zone).isoWeekday;
+  return input.openingHours
+    .filter((h) => h.weekday === weekday)
+    .map((h) => ({
+      startMs: localDateTimeToUtcMs(input.date, parseHm(h.opensAt), zone),
+      endMs: localDateTimeToUtcMs(input.date, parseHm(h.closesAt), zone),
+    }));
+}
+
+function occupyingFrames(input: AvailabilityInput): Frame[] {
+  const fromAppointments = input.appointments.filter(
+    (a) => isOccupyingStatus(a.status) && a.id !== input.excludeAppointmentId,
+  );
+  const fromHolds = input.holds.filter((h) => isHoldActive(h, input.now));
+  return [...fromAppointments, ...fromHolds];
+}
+
+function buildSlot(
+  input: AvailabilityInput,
+  frames: readonly Frame[],
+  opening: readonly TimeInterval[],
+  startsAt: number,
+): Slot | null {
+  const { service } = input;
+  const endsAt = startsAt + service.durationMinutes * MINUTE_MS;
+  const blockedUntil = endsAt + service.cleanupMinutes * MINUTE_MS;
+  if (
+    startsAt < input.now + input.minLeadMinutes * MINUTE_MS ||
+    startsAt > input.now + input.maxAdvanceDays * DAY_MS ||
+    !within(opening, startsAt, blockedUntil)
+  ) {
+    return null;
+  }
+  let freeResourceIds: string[] = [];
+  if (service.resourceKind !== null) {
+    freeResourceIds = input.resources
+      .filter((r) => r.kind === service.resourceKind)
+      .filter(
+        (r) =>
+          frames.filter((f) => f.resourceId === r.id && overlaps(f, startsAt, blockedUntil))
+            .length < r.capacity,
+      )
+      .map((r) => r.id)
+      .sort(byText);
+    if (freeResourceIds.length === 0) return null;
+  }
+  const preferred = input.preferredPerformerId ?? null;
+  const freePerformerIds = input.performers
+    .filter(
+      (p) =>
+        (!service.requiresDoctor || p.isDoctor) && (preferred === null || p.userId === preferred),
+    )
+    .filter((p) => within(input.performerPresence?.[p.userId] ?? opening, startsAt, blockedUntil))
+    .filter(
+      (p) =>
+        !frames.some((f) => f.performerUserId === p.userId && overlaps(f, startsAt, blockedUntil)),
+    )
+    .map((p) => p.userId)
+    .sort(byText);
+  if (freePerformerIds.length === 0) return null;
+  return {
+    startsAt,
+    endsAt,
+    blockedUntil,
+    freePerformerIds,
+    suggestedPerformerId: freePerformerIds[0]!,
+    freeResourceIds,
+    suggestedResourceId: freeResourceIds[0] ?? null,
+  };
+}
+
+/** All valid slots of `input.date` on the start grid (multiples of the step from local midnight). */
+export function computeAvailableSlots(input: AvailabilityInput): Slot[] {
+  validate(input);
+  const zone = input.timeZone ?? 'Asia/Ho_Chi_Minh';
+  const opening = openingIntervals(input, zone);
+  const frames = occupyingFrames(input);
+  const slots: Slot[] = [];
+  for (let m = 0; m < 1440; m += input.slotStepMinutes) {
+    const slot = buildSlot(input, frames, opening, localDateTimeToUtcMs(input.date, m, zone));
+    if (slot) slots.push(slot);
+  }
+  return slots.sort((a, b) => a.startsAt - b.startsAt);
+}
+
+/** Same rules for a single start (no grid check); for rechecks under lock. */
+export function evaluateSlot(input: AvailabilityInput, startsAt: number): Slot | null {
+  validate(input);
+  const zone = input.timeZone ?? 'Asia/Ho_Chi_Minh';
+  return buildSlot(input, occupyingFrames(input), openingIntervals(input, zone), startsAt);
+}

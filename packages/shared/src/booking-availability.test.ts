@@ -1,0 +1,348 @@
+import { describe, expect, it } from 'vitest';
+import {
+  computeAvailableSlots,
+  evaluateSlot,
+  isHoldActive,
+  type AvailabilityInput,
+} from './booking-availability.ts';
+import { localDateTimeToUtcMs, utcMsToLocal } from './booking-time.ts';
+
+const DATE = '2026-11-16';
+const WD = utcMsToLocal(localDateTimeToUtcMs(DATE, 0)).isoWeekday;
+const MIN = 60_000;
+const at = (h: number, m = 0, date = DATE): number => localDateTimeToUtcMs(date, h * 60 + m);
+const NOW = at(0, 0, '2026-11-10');
+
+function base(over: Partial<AvailabilityInput> = {}): AvailabilityInput {
+  return {
+    date: DATE,
+    now: NOW,
+    openingHours: [{ weekday: WD, opensAt: '08:00', closesAt: '18:00' }],
+    closureDates: [],
+    minLeadMinutes: 60,
+    maxAdvanceDays: 30,
+    slotStepMinutes: 15,
+    service: { durationMinutes: 60, cleanupMinutes: 15, requiresDoctor: false, resourceKind: null },
+    resources: [],
+    performers: [{ userId: 'p1', isDoctor: false }],
+    appointments: [],
+    holds: [],
+    ...over,
+  };
+}
+
+const starts = (i: AvailabilityInput): number[] => computeAvailableSlots(i).map((s) => s.startsAt);
+const appt = (startsAt: number, blockedUntil: number, o: Record<string, unknown> = {}) => ({
+  id: 'a1',
+  status: 'confirmed',
+  performerUserId: 'p1',
+  resourceId: null,
+  startsAt,
+  blockedUntil,
+  ...o,
+});
+const hold = (expiresAt: number, o: Record<string, unknown> = {}) => ({
+  performerUserId: 'p1',
+  resourceId: null,
+  startsAt: at(10),
+  blockedUntil: at(11, 15),
+  expiresAt,
+  releasedAt: null,
+  ...o,
+});
+
+describe('opening hours boundaries', () => {
+  it('first slot at opensAt, last slot ends with blockedUntil === closesAt', () => {
+    const s = starts(base());
+    expect(s[0]).toBe(at(8));
+    expect(s.at(-1)).toBe(at(16, 45));
+    expect(computeAvailableSlots(base()).at(-1)!.blockedUntil).toBe(at(18));
+  });
+  it.each([
+    ['at opensAt', at(8), true],
+    ['one step before opensAt', at(7, 45), false],
+    ['blockedUntil equals closesAt', at(16, 45), true],
+    ['one step later spills past closesAt', at(17), false],
+  ])('evaluateSlot %s', (_n, t, ok) => {
+    expect(evaluateSlot(base(), t) !== null).toBe(ok);
+  });
+});
+
+describe('cleanup against the next appointment', () => {
+  const next = (from: number) => [appt(from, from + 75 * MIN, { id: 'n' })];
+  it('touching blockedUntil is valid', () => {
+    expect(evaluateSlot(base({ appointments: next(at(11, 15)) }), at(10))).not.toBeNull();
+  });
+  it('next appointment 5 minutes earlier conflicts', () => {
+    expect(evaluateSlot(base({ appointments: next(at(11, 10)) }), at(10))).toBeNull();
+  });
+  it('cleanup pushing the last slot past closing excludes it', () => {
+    expect(starts(base())).not.toContain(at(17));
+    expect(starts(base({ service: { ...base().service, cleanupMinutes: 0 } }))).toContain(at(17));
+  });
+});
+
+describe('two opening intervals', () => {
+  const two = base({
+    openingHours: [
+      { weekday: WD, opensAt: '08:00', closesAt: '12:00' },
+      { weekday: WD, opensAt: '14:00', closesAt: '18:00' },
+    ],
+  });
+  it('no slot in or across the gap, morning edge exact', () => {
+    const s = starts(two);
+    expect(s.filter((t) => t > at(10, 45) && t < at(14))).toEqual([]);
+    expect(s).toContain(at(10, 45));
+    expect(s).toContain(at(14));
+  });
+  it('a weekday without a row is closed', () => {
+    expect(
+      starts(
+        base({ openingHours: [{ weekday: (WD % 7) + 1, opensAt: '08:00', closesAt: '18:00' }] }),
+      ),
+    ).toEqual([]);
+  });
+});
+
+it('closure date yields no slots', () => {
+  expect(computeAvailableSlots(base({ closureDates: [DATE] }))).toEqual([]);
+});
+
+describe('holds', () => {
+  it.each([
+    ['expiresAt === now is free', NOW, null, true],
+    ['expiresAt === now + 1 is busy', NOW + 1, null, false],
+    ['released hold is free', NOW + 1000, NOW - 1, true],
+  ])('%s', (_n, expiresAt, releasedAt, free) => {
+    const h = hold(expiresAt, { releasedAt });
+    expect(evaluateSlot(base({ holds: [h] }), at(10)) !== null).toBe(free);
+  });
+  it('isHoldActive follows the same rule', () => {
+    expect(isHoldActive({ releasedAt: null, expiresAt: NOW }, NOW)).toBe(false);
+    expect(isHoldActive({ releasedAt: null, expiresAt: NOW + 1 }, NOW)).toBe(true);
+    expect(isHoldActive({ releasedAt: 1, expiresAt: NOW + 1 }, NOW)).toBe(false);
+  });
+});
+
+describe('lead time and advance window', () => {
+  const now = at(9, 0, '2026-11-16');
+  const i = base({ now, date: DATE, minLeadMinutes: 60, maxAdvanceDays: 1 });
+  it.each([
+    ['exactly now + min', now + 60 * MIN, true],
+    ['1 ms before now + min', now + 60 * MIN - 1, false],
+    ['exactly now + max', now + 86_400_000, true],
+    ['1 ms after now + max', now + 86_400_000 + 1, false],
+  ])('%s', (_n, t, ok) => {
+    const open = { ...i, openingHours: [{ weekday: WD, opensAt: '00:00', closesAt: '23:59' }] };
+    const d = utcMsToLocal(t);
+    const inp = {
+      ...open,
+      date: d.date,
+      openingHours: [{ weekday: d.isoWeekday, opensAt: '00:00', closesAt: '23:59' }],
+    };
+    expect(evaluateSlot(inp, t) !== null).toBe(ok);
+  });
+});
+
+describe('resources', () => {
+  const svc = { ...base().service, resourceKind: 'room' };
+  const res = [
+    { id: 'r2', kind: 'room', capacity: 1 },
+    { id: 'r1', kind: 'room', capacity: 1 },
+    { id: 'x1', kind: 'chair', capacity: 1 },
+  ];
+  const full = (id: string) =>
+    appt(at(10), at(11, 15), { id: `b-${id}`, performerUserId: `o-${id}`, resourceId: id });
+  const i = (over: Partial<AvailabilityInput> = {}) =>
+    base({ service: svc, resources: res, ...over });
+  it('suggests smallest free id; same-kind ids only', () => {
+    const s = evaluateSlot(i(), at(10))!;
+    expect(s.suggestedResourceId).toBe('r1');
+    expect(s.freeResourceIds).toEqual(['r1', 'r2']);
+  });
+  it('first busy suggests second; all busy no slot', () => {
+    expect(evaluateSlot(i({ appointments: [full('r1')] }), at(10))!.suggestedResourceId).toBe('r2');
+    expect(evaluateSlot(i({ appointments: [full('r1'), full('r2')] }), at(10))).toBeNull();
+  });
+  it('capacity 2 allows one overlap but not two', () => {
+    const cap = [{ id: 'r1', kind: 'room', capacity: 2 }];
+    expect(evaluateSlot(i({ resources: cap, appointments: [full('r1')] }), at(10))).not.toBeNull();
+    expect(
+      evaluateSlot(
+        i({
+          resources: cap,
+          appointments: [full('r1'), { ...full('r1'), id: 'z', performerUserId: 'o-z' }],
+        }),
+        at(10),
+      ),
+    ).toBeNull();
+  });
+  it('no resource of the kind means no slot; null kind needs none', () => {
+    expect(starts(i({ resources: [res[2]!] }))).toEqual([]);
+    const s = evaluateSlot(base({ resources: res }), at(10))!;
+    expect(s.suggestedResourceId).toBeNull();
+    expect(s.freeResourceIds).toEqual([]);
+  });
+});
+
+describe('performers', () => {
+  const two = [
+    { userId: 'p2', isDoctor: true },
+    { userId: 'p1', isDoctor: false },
+  ];
+  const busy = (id: string) => [appt(at(10), at(11, 15), { performerUserId: id })];
+  it('preferred busy: no slot even if another is free', () => {
+    expect(
+      evaluateSlot(
+        base({ performers: two, preferredPerformerId: 'p1', appointments: busy('p1') }),
+        at(10),
+      ),
+    ).toBeNull();
+  });
+  it('preferred free: only that performer', () => {
+    const s = evaluateSlot(base({ performers: two, preferredPerformerId: 'p2' }), at(10))!;
+    expect(s.freePerformerIds).toEqual(['p2']);
+    expect(s.suggestedPerformerId).toBe('p2');
+  });
+  it('preferred not eligible: empty', () => {
+    expect(computeAvailableSlots(base({ performers: two, preferredPerformerId: 'ghost' }))).toEqual(
+      [],
+    );
+  });
+  it('busy at another branch still blocks (resource differs)', () => {
+    const i = base({
+      appointments: [appt(at(10), at(11, 15), { resourceId: 'other-branch-room' })],
+    });
+    expect(evaluateSlot(i, at(10))).toBeNull();
+  });
+  it('requiresDoctor lists only doctors', () => {
+    const s = evaluateSlot(
+      base({ performers: two, service: { ...base().service, requiresDoctor: true } }),
+      at(10),
+    )!;
+    expect(s.freePerformerIds).toEqual(['p2']);
+  });
+  it('suggests smallest userId among free', () => {
+    expect(evaluateSlot(base({ performers: two }), at(10))!.suggestedPerformerId).toBe('p1');
+    expect(
+      evaluateSlot(base({ performers: two, appointments: busy('p1') }), at(10))!
+        .suggestedPerformerId,
+    ).toBe('p2');
+  });
+});
+
+describe('statuses and exclusion', () => {
+  it('pending occupies, proposed does not', () => {
+    expect(
+      evaluateSlot(
+        base({ appointments: [appt(at(10), at(11, 15), { status: 'pending' })] }),
+        at(10),
+      ),
+    ).toBeNull();
+    expect(
+      evaluateSlot(
+        base({ appointments: [appt(at(10), at(11, 15), { status: 'proposed' })] }),
+        at(10),
+      ),
+    ).not.toBeNull();
+  });
+  it('excludeAppointmentId ignores that appointment only', () => {
+    const a = [appt(at(10), at(11, 15))];
+    expect(
+      evaluateSlot(base({ appointments: a, excludeAppointmentId: 'a1' }), at(10)),
+    ).not.toBeNull();
+    expect(evaluateSlot(base({ appointments: a, excludeAppointmentId: 'zz' }), at(10))).toBeNull();
+  });
+});
+
+describe('performerPresence', () => {
+  const two = [
+    { userId: 'p1', isDoctor: false },
+    { userId: 'p2', isDoctor: false },
+  ];
+  const i = base({
+    performers: two,
+    performerPresence: { p1: [{ startMs: at(9), endMs: at(12) }] },
+  });
+  it.each([
+    ['inside presence keeps p1', at(9), ['p1', 'p2']],
+    ['ends exactly at presence end keeps p1', at(10, 45), ['p1', 'p2']],
+    ['outside presence drops p1', at(13), ['p2']],
+    ['straddling presence end drops p1', at(11), ['p2']],
+  ])('%s', (_n, t, ids) => {
+    expect(evaluateSlot(i, t)!.freePerformerIds).toEqual(ids);
+  });
+});
+
+describe('determinism and purity', () => {
+  it('shuffled inputs give identical output and inputs are not mutated', () => {
+    const rs = [
+      { id: 'r1', kind: 'room', capacity: 1 },
+      { id: 'r2', kind: 'room', capacity: 1 },
+    ];
+    const ps = [
+      { userId: 'p1', isDoctor: false },
+      { userId: 'p2', isDoctor: false },
+      { userId: 'p3', isDoctor: false },
+    ];
+    const as = [
+      appt(at(9), at(10, 15), { id: 'a', resourceId: 'r1' }),
+      appt(at(11), at(12, 15), { id: 'b', performerUserId: 'p2', resourceId: 'r2' }),
+    ];
+    const hs = [
+      hold(NOW + 5, { performerUserId: 'p3' }),
+      hold(NOW + 9, { startsAt: at(14), blockedUntil: at(15, 15) }),
+    ];
+    const svc = { ...base().service, resourceKind: 'room' };
+    const a = base({ service: svc, resources: rs, performers: ps, appointments: as, holds: hs });
+    const b = base({
+      service: svc,
+      resources: [...rs].reverse(),
+      performers: [...ps].reverse(),
+      appointments: [...as].reverse(),
+      holds: [...hs].reverse(),
+    });
+    const before = structuredClone(a);
+    expect(computeAvailableSlots(b)).toEqual(computeAvailableSlots(a));
+    expect(a).toEqual(before);
+  });
+});
+
+it('local day crossing a UTC month boundary', () => {
+  const date = '2026-12-01';
+  const wd = utcMsToLocal(localDateTimeToUtcMs(date, 0)).isoWeekday;
+  const i = base({
+    date,
+    openingHours: [{ weekday: wd, opensAt: '00:00', closesAt: '23:00' }],
+    service: { ...base().service, durationMinutes: 45, cleanupMinutes: 15 },
+  });
+  expect(computeAvailableSlots(i)[0]!.startsAt).toBe(Date.UTC(2026, 10, 30, 17, 0));
+  const blocked = base({
+    ...i,
+    appointments: [appt(Date.UTC(2026, 10, 30, 17, 0), Date.UTC(2026, 10, 30, 18, 0))],
+  });
+  expect(computeAvailableSlots(blocked)[0]!.startsAt).toBe(Date.UTC(2026, 10, 30, 18, 0));
+});
+
+describe('empty and invalid input', () => {
+  it('no performers gives []', () => {
+    expect(computeAvailableSlots(base({ performers: [] }))).toEqual([]);
+  });
+  it.each([
+    ['step 0', { slotStepMinutes: 0 }],
+    [
+      'duration 0',
+      {
+        service: {
+          durationMinutes: 0,
+          cleanupMinutes: 0,
+          requiresDoctor: false,
+          resourceKind: null,
+        },
+      },
+    ],
+    ['bad hours', { openingHours: [{ weekday: WD, opensAt: '8am', closesAt: '18:00' }] }],
+  ])('%s throws RangeError', (_n, over) => {
+    expect(() => computeAvailableSlots(base(over))).toThrow(RangeError);
+  });
+});
