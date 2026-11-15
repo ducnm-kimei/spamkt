@@ -396,7 +396,12 @@ export const AUDIT_ACTIONS = Object.freeze({
     // S3-16a: tenant chat SLA threshold in minutes (null = off), before/after.
     slaMinutes: z.int().min(SLA_MINUTES_MIN).max(SLA_MINUTES_MAX).nullable(),
     // S3-12b: the consent text version label, a restricted pattern (never the text), before/after.
-    consentTextVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN),
+    consentTextVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN).nullable(),
+    publicEnabled: flag,
+    templateKeys: z
+      .array(z.enum(['received', 'confirmed', 'proposed', 'rejected']))
+      .max(4)
+      .refine(distinct),
     autoApproveBookings: flag,
     displayName: changed,
     settingKeys: z.array(code).max(MAX_LIST),

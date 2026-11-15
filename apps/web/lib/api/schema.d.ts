@@ -1716,6 +1716,24 @@ export interface paths {
     patch: operations['updateTenant'];
     trace?: never;
   };
+  '/tenant/booking': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Effective tenant booking settings; any granted scope. */
+    get: operations['getTenantBooking'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /** Update booking settings; requires all scope. Null templates restore defaults. */
+    patch: operations['patchTenantBooking'];
+    trace?: never;
+  };
   '/tenant/login-otp': {
     parameters: {
       query?: never;
@@ -2062,6 +2080,11 @@ export interface components {
       /** @description Next `cursor`. */
       nextCursor: string | null;
     };
+    BookingPatchDto: {
+      consentTextVersion?: string | null;
+      messageTemplates?: components['schemas']['TemplatePatchDto'];
+      publicEnabled?: boolean;
+    };
     BookingResourceDto: {
       /** Format: uuid */
       branchId: string;
@@ -2100,6 +2123,21 @@ export interface components {
     };
     BookingServiceListDto: {
       items: components['schemas']['BookingServiceDto'][];
+    };
+    BookingSettingsDto: {
+      consentTextVersion: string | null;
+      messageTemplates: components['schemas']['BookingTemplatesDto'];
+      publicEnabled: boolean;
+    };
+    BookingTemplateDto: {
+      isDefault: boolean;
+      text: string;
+    };
+    BookingTemplatesDto: {
+      confirmed: components['schemas']['BookingTemplateDto'];
+      proposed: components['schemas']['BookingTemplateDto'];
+      received: components['schemas']['BookingTemplateDto'];
+      rejected: components['schemas']['BookingTemplateDto'];
     };
     BranchBookingSettingsDto: {
       /** Format: uuid */
@@ -4115,6 +4153,12 @@ export interface components {
       code: string;
       features: string[];
       name: string;
+    };
+    TemplatePatchDto: {
+      confirmed?: string | null;
+      proposed?: string | null;
+      received?: string | null;
+      rejected?: string | null;
     };
     TenantProfileDto: {
       /** @description Slug plus the configured tenant root domain; null when none is configured. */
@@ -14108,6 +14152,146 @@ export interface operations {
       };
       /** @description Turning login OTP on while no channel can deliver (OTP_CHANNEL_UNAVAILABLE); nothing in the request is applied. */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getTenantBooking: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookingSettingsDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED: missing booking.settings. The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND: tenant unavailable. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  patchTenantBooking: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['BookingPatchDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookingSettingsDto'];
+        };
+      };
+      /** @description BAD_REQUEST or TEMPLATE_EMPTY, TEMPLATE_TOO_LONG, TEMPLATE_VARIABLE_INVALID, TEMPLATE_CONTAINS_PHONE, TEMPLATE_RENDERED_TOO_LONG; detail contains only the template key. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED: booking.settings all required. Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND: tenant unavailable. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };
