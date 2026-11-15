@@ -145,6 +145,12 @@ if [ "$COOK_FLOW" = 4 ]; then
   # uses the profile, and without its key it fails instead of using the ChatGPT login. The key itself is not
   # exported here; codex.sh reads it from the profile.
   export COOK4_CODEX_HOME CODEX_HOME=$COOK4_CODEX_HOME
+  # Every `codex` the session runs, direct or through an older phase.sh, goes through codex.sh: a copy of it
+  # first on PATH (.cook2/ is git-ignored), with the real binary in COOK4_REAL_CODEX.
+  COOK4_REAL_CODEX=$(command -v codex) || { echo "cook2-runner: codex not on PATH" >&2; exit 2; }
+  case "$COOK4_REAL_CODEX" in "$WT/.cook2/"*) echo "cook2-runner: PATH already holds the cook4 shim; start from a clean shell" >&2; exit 2 ;; esac
+  mkdir -p ".cook2/$TARGET/bin" && cp "$SRC/scripts/cook2-helpers/codex.sh" ".cook2/$TARGET/bin/codex" && chmod +x ".cook2/$TARGET/bin/codex"
+  export COOK4_REAL_CODEX PATH="$WT/.cook2/$TARGET/bin:$PATH"
 fi
 export COOK_FLOW
 FLOW="/cook$COOK_FLOW"

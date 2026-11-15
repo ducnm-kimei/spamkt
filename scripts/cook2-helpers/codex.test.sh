@@ -94,4 +94,13 @@ printf '%s\n' "$T/nokey" > .cook2/S9/codex-home; : > "$FAKE_LOG"
 out=$(COOK2_SPRINT=S9 COMPOSE_PROJECT_NAME=codex-test bash scripts/cook2-helpers/phase.sh S9-01 S9-01a cook2/S9-01a-x 2>&1); rc=$?
 check "flow 4, broken profile: phase.sh exits 78 and never runs codex or verify" '[ "$rc" = 78 ] && [ ! -s "$FAKE_LOG" ] && grep -q "profile refused" <<<"$out"'
 
+# --- the runner's PATH shim: a copy named codex, real binary in COOK4_REAL_CODEX ----------------------------
+mkdir -p "$T/shim" && cp "$SH" "$T/shim/codex" && chmod +x "$T/shim/codex"
+: > "$FAKE_LOG"
+out=$(cd "$T/plain" && PATH="$T/shim:$PATH" COOK4_REAL_CODEX="$T/bin/codex" COOK4_CODEX_HOME="$T/api" codex exec "z" 2>&1); rc=$?
+check "shim: a plain codex call runs the real binary on the profile, once" '[ "$rc" = 0 ] && [ "$(wc -l < "$FAKE_LOG")" = 1 ] && grep -q "home=$T/api key=sk-secret-123 args=exec z" "$FAKE_LOG"'
+: > "$FAKE_LOG"
+out=$(cd "$T/plain" && PATH="$T/shim:$PATH" COOK4_REAL_CODEX="$T/bin/codex" COOK4_CODEX_HOME="$T/nokey" codex exec "z" 2>&1); rc=$?
+check "shim: broken profile refused before the real binary" '[ "$rc" = 78 ] && [ ! -s "$FAKE_LOG" ]'
+
 [ "$fails" = 0 ] && echo "codex.test.sh: all passed" || { echo "codex.test.sh: $fails failed"; exit 1; }

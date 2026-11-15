@@ -14,8 +14,12 @@
 #   env          optional KEY=VALUE lines (chmod 600), sourced here: where <VAR> usually lives
 # With a profile this script fails closed (exit 78, Codex not started) when the directory, the provider or
 # the key is missing: a cook4 run never falls back to the subscription. The key is never printed.
+# For cook4 the runner also puts a copy of this script first on PATH as `codex` (.cook2/<target>/bin), so even a
+# direct `codex` call (an older phase.sh on a phase branch) goes through the profile; COOK4_REAL_CODEX then
+# names the real binary.
 # Exit: 78 profile refused, otherwise Codex's own exit code.
 set -uo pipefail
+real=${COOK4_REAL_CODEX:-codex}
 
 refuse() {
   echo "codex.sh: $* (cook4 never falls back to the ChatGPT login; fix the profile or run make cook2)" >&2
@@ -38,7 +42,7 @@ fi
 
 if [ -z "$home" ]; then
   [ "${1:-}" = "--check" ] && refuse "no cook4 profile (COOK4_CODEX_HOME or .cook2/<target>/codex-home)"
-  exec codex "$@"
+  exec "$real" "$@"
 fi
 
 [ -d "$home" ] || refuse "profile $home is not a directory"
@@ -74,4 +78,4 @@ if [ "${1:-}" = "--check" ]; then
   exit 0
 fi
 echo "codex.sh: cook4 profile $home, provider $provider, model $model" >&2
-exec codex "$@"
+exec "$real" "$@"
