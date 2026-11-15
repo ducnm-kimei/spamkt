@@ -208,9 +208,10 @@ describe('job catalogue and schemas (@spamkt/shared)', () => {
       for (const version of Object.keys(entry.data)) {
         const dataSchema = jobDataSchema(type as keyof typeof JOB_CATALOGUE, Number(version))!;
         expect(dataSchema.safeParse({ extra: 'x' }).success).toBe(false);
-        // Only a data-less job (auth.token_cleanup: the envelope's tenant is all it needs, S1-06e)
-        // accepts {}; every other type requires its ids.
-        expect(dataSchema.safeParse({}).success).toBe(type === 'auth.token_cleanup');
+        // Tenant-only maintenance jobs accept {}; other types require their ids.
+        expect(dataSchema.safeParse({}).success).toBe(
+          type === 'auth.token_cleanup' || type === 'booking.hold_cleanup',
+        );
       }
     }
     expect(jobDataSchema('media.download', 2)).toBeUndefined();

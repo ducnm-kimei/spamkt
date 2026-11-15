@@ -13,6 +13,7 @@ import { ServicesController } from './services.controller.js';
 import { ServicesService } from './services.service.js';
 import { TenantBookingController } from './tenant-booking.controller.js';
 import { TenantBookingService } from './tenant-booking.service.js';
+import { HoldService } from './hold.service.js';
 
 @Module({
   imports: [AuditModule, RbacModule],
@@ -23,7 +24,7 @@ import { TenantBookingService } from './tenant-booking.service.js';
     BranchSettingsController,
     StaffSkillsController,
   ],
-  exports: [AvailabilityService],
+  exports: [AvailabilityService, HoldService],
   providers: [
     AvailabilityService,
     TenantBookingService,
@@ -31,6 +32,7 @@ import { TenantBookingService } from './tenant-booking.service.js';
     ResourcesService,
     BranchSettingsService,
     StaffSkillsService,
+    HoldService,
   ],
 })
 export class BookingModule {}
