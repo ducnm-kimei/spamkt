@@ -16,6 +16,15 @@ const dateFor = (ms: number) =>
     day: '2-digit',
   }).format(new Date(ms));
 const fail = (status: number, code: string) => new AppException(status, code);
+const sqlState = (error: unknown): string | undefined => {
+  if (!error || typeof error !== 'object') return undefined;
+  const value = error as { code?: unknown; cause?: { code?: unknown } };
+  return typeof value.code === 'string'
+    ? value.code
+    : typeof value.cause?.code === 'string'
+      ? value.cause.code
+      : undefined;
+};
 
 export interface CreateHoldParams {
   ownerId: string;
@@ -42,65 +51,89 @@ export interface ConvertHoldParams {
 @Injectable()
 export class HoldService {
   async createHold(tenantId: string, params: CreateHoldParams) {
-    const result = await withTenant(tenantId, async (tx) => {
-      const dbNow = (
-        await tx.execute<{ now: number }>(
-          sql`SELECT (extract(epoch FROM clock_timestamp())*1000)::float8 AS now`,
-        )
-      ).rows[0]!.now;
-      const candidates =
-        params.resourceCandidateIds ??
-        (
-          await tx.execute<{ id: string }>(sql`
+    let result: {
+      id: string;
+      expiresAt: Date;
+      branchId: string;
+      serviceId: string;
+      startsAt: number;
+      performerUserId: string;
+      resourceId: string | null;
+    };
+    try {
+      result = await withTenant(tenantId, async (tx) => {
+        const dbNow = (
+          await tx.execute<{ now: number }>(
+            sql`SELECT (extract(epoch FROM clock_timestamp())*1000)::float8 AS now`,
+          )
+        ).rows[0]!.now;
+        const candidates =
+          params.resourceCandidateIds ??
+          (
+            await tx.execute<{ id: string }>(sql`
         SELECT id::text AS id FROM resources WHERE branch_id=${params.branchId} AND status='active' ORDER BY id`)
-        ).rows.map((r) => r.id);
-      const lockPerformer =
-        params.performerUserId ??
-        (
-          await tx.execute<{ id: string }>(sql`
-          SELECT user_id::text AS id FROM branch_performers WHERE branch_id=${params.branchId} AND status='active'
-          ORDER BY user_id LIMIT 1`)
-        ).rows[0]?.id ??
-        '';
-      await lockFrame(tx, {
-        ...params,
-        date: dateFor(params.startsAt),
-        resourceCandidateIds: candidates,
-        performerUserId: lockPerformer,
-      });
-      // Replacing a hold is atomic: release the owner's previous row before evaluating the new frame.
-      // If evaluation or insertion fails, withTenant rolls the release back with the transaction.
-      await releaseBookingHold(tx, params.ownerId);
-      const input = await loadAvailabilityInput(tx, {
-        branchId: params.branchId,
-        serviceId: params.serviceId,
-        date: dateFor(params.startsAt),
-        preferredPerformerId: lockPerformer,
-      });
-      const frame = evaluateSlot({ ...input, now: dbNow }, params.startsAt);
-      if (!frame) throw fail(409, 'SLOT_UNAVAILABLE');
-      const performer = params.performerUserId ?? frame.suggestedPerformerId;
-      const resource = frame.suggestedResourceId;
-      if (!frame.freePerformerIds.includes(performer)) throw fail(409, 'SLOT_UNAVAILABLE');
-      const inserted = await tx.execute<{
-        id: string;
-        expiresAt: Date;
-      }>(sql`INSERT INTO appointment_holds
+          ).rows.map((r) => r.id);
+        const candidatesInput = await loadAvailabilityInput(tx, {
+          branchId: params.branchId,
+          serviceId: params.serviceId,
+          date: dateFor(params.startsAt),
+        });
+        const eligiblePerformer = params.performerUserId ?? candidatesInput.performers[0]?.userId;
+        if (!eligiblePerformer) throw fail(409, 'SLOT_UNAVAILABLE');
+        await lockFrame(tx, {
+          ...params,
+          date: dateFor(params.startsAt),
+          resourceCandidateIds: candidates,
+          performerUserId: eligiblePerformer,
+        });
+        // Replacing a hold is atomic: release the owner's previous row before evaluating the new frame.
+        // If evaluation or insertion fails, withTenant rolls the release back with the transaction.
+        await releaseBookingHold(tx, params.ownerId);
+        const input = await loadAvailabilityInput(tx, {
+          branchId: params.branchId,
+          serviceId: params.serviceId,
+          date: dateFor(params.startsAt),
+          preferredPerformerId: eligiblePerformer,
+        });
+        const frame = evaluateSlot({ ...input, now: dbNow }, params.startsAt);
+        if (!frame) throw fail(409, 'SLOT_UNAVAILABLE');
+        const performer = params.performerUserId ?? frame.suggestedPerformerId;
+        const resource = frame.suggestedResourceId;
+        if (
+          params.resourceCandidateIds &&
+          resource &&
+          !params.resourceCandidateIds
+            .map((id) => id.toLowerCase())
+            .includes(resource.toLowerCase())
+        )
+          throw fail(409, 'RESOURCE_UNAVAILABLE');
+        const normalizedPerformer = performer.toLowerCase();
+        if (!frame.freePerformerIds.map((id) => id.toLowerCase()).includes(normalizedPerformer))
+          throw fail(409, 'SLOT_UNAVAILABLE');
+        const inserted = await tx.execute<{
+          id: string;
+          expiresAt: Date;
+        }>(sql`INSERT INTO appointment_holds
         (id, tenant_id, kind, booking_link_id, branch_id, performer_user_id, resource_id,
          starts_at, ends_at, blocked_until, expires_at)
         SELECT ${uuidv7()}, current_setting('app.tenant_id')::uuid, 'booking', ${params.ownerId},
-          ${params.branchId}, ${performer}, ${resource}, to_timestamp(${frame.startsAt}/1000.0),
+          ${params.branchId}, ${normalizedPerformer}, ${resource}, to_timestamp(${frame.startsAt}/1000.0),
           to_timestamp(${frame.endsAt}/1000.0), to_timestamp(${frame.blockedUntil}/1000.0),
           now()+interval '15 minutes' RETURNING id::text, expires_at AS "expiresAt"`);
-      return {
-        ...inserted.rows[0]!,
-        branchId: params.branchId,
-        serviceId: params.serviceId,
-        startsAt: frame.startsAt,
-        performerUserId: performer,
-        resourceId: resource,
-      };
-    });
+        return {
+          ...inserted.rows[0]!,
+          branchId: params.branchId,
+          serviceId: params.serviceId,
+          startsAt: frame.startsAt,
+          performerUserId: normalizedPerformer,
+          resourceId: resource,
+        };
+      });
+    } catch (error) {
+      if (sqlState(error) === '23505') throw fail(409, 'BOOKING_ALREADY_OPEN');
+      if (sqlState(error) === '22P02') throw fail(422, 'BAD_REQUEST');
+      throw error;
+    }
     try {
       await enqueueHoldCleanup(tenantId);
     } catch {
@@ -115,62 +148,108 @@ export class HoldService {
 
   async convertHoldToAppointment(tenantId: string, params: ConvertHoldParams) {
     return withTenant(tenantId, async (tx) => {
-      const prior = params.idempotencyKey
-        ? (
-            await tx.execute<{ id: string; status: string }>(sql`
-        SELECT id::text, status FROM appointments WHERE booking_link_id=${params.bookingLinkId}
-          AND idempotency_key=${params.idempotencyKey}`)
-          ).rows[0]
-        : undefined;
-      if (prior) return prior;
       const hold = (
         await tx.execute<
           Record<string, unknown>
         >(sql`SELECT id::text, branch_id::text AS "branchId",
         performer_user_id::text AS "performerUserId", resource_id::text AS "resourceId",
-        starts_at AS "startsAt", ends_at AS "endsAt", blocked_until AS "blockedUntil", expires_at AS "expiresAt"
+        starts_at AS "startsAt", ends_at AS "endsAt",
+        blocked_until AS "blockedUntil", expires_at AS "expiresAt"
         FROM appointment_holds WHERE kind='booking' AND booking_link_id=${params.ownerId} AND released_at IS NULL
-        FOR UPDATE`)
+        LIMIT 1`)
       ).rows[0];
+      if (!hold) {
+        const prior = params.idempotencyKey
+          ? (
+              await tx.execute<{ id: string; status: string }>(sql`
+                SELECT id::text, status FROM appointments WHERE booking_link_id=${params.bookingLinkId}
+                  AND idempotency_key=${params.idempotencyKey}`)
+            ).rows[0]
+          : undefined;
+        if (prior) return prior;
+        throw fail(410, 'HOLD_EXPIRED');
+      }
+      const startsAt = new Date(hold.startsAt as string).getTime();
+      const resources = hold.resourceId ? [hold.resourceId as string] : [];
+      await lockFrame(tx, {
+        branchId: hold.branchId as string,
+        serviceId: params.serviceId,
+        date: dateFor(startsAt),
+        resourceCandidateIds: resources,
+        performerUserId: hold.performerUserId as string,
+      });
+      const lockedHold = (
+        await tx.execute<
+          Record<string, unknown>
+        >(sql`SELECT id::text, branch_id::text AS "branchId",
+          performer_user_id::text AS "performerUserId", resource_id::text AS "resourceId",
+          starts_at AS "startsAt", ends_at AS "endsAt",
+          blocked_until AS "blockedUntil", expires_at AS "expiresAt"
+          FROM appointment_holds WHERE id=${hold.id} AND kind='booking' AND released_at IS NULL FOR UPDATE`)
+      ).rows[0];
+      if (!lockedHold) {
+        const prior = params.idempotencyKey
+          ? (
+              await tx.execute<{ id: string; status: string }>(sql`
+              SELECT id::text, status FROM appointments WHERE booking_link_id=${params.bookingLinkId}
+                AND idempotency_key=${params.idempotencyKey}`)
+            ).rows[0]
+          : undefined;
+        if (prior) return prior;
+        throw fail(410, 'HOLD_EXPIRED');
+      }
+      if (params.idempotencyKey) {
+        const prior = (
+          await tx.execute<{ id: string; status: string }>(sql`
+          SELECT id::text, status FROM appointments WHERE booking_link_id=${params.bookingLinkId}
+            AND idempotency_key=${params.idempotencyKey}`)
+        ).rows[0];
+        if (prior) return prior;
+      }
+      const holdData = lockedHold;
       const now = (
         await tx.execute<{ now: number }>(
           sql`SELECT (extract(epoch FROM clock_timestamp())*1000)::float8 AS now`,
         )
       ).rows[0]!.now;
-      if (!hold || new Date(hold.expiresAt as string).getTime() <= now)
-        throw fail(410, 'HOLD_EXPIRED');
-      const startsAt = new Date(hold.startsAt as string).getTime();
-      await lockFrame(tx, {
-        branchId: hold.branchId as string,
-        serviceId: params.serviceId,
-        date: dateFor(startsAt),
-        resourceCandidateIds: hold.resourceId ? [hold.resourceId as string] : [],
-        performerUserId: hold.performerUserId as string,
-      });
+      if (new Date(holdData.expiresAt as string).getTime() <= now) throw fail(410, 'HOLD_EXPIRED');
+      const frameStart = new Date(holdData.startsAt as string).getTime();
       await releaseBookingHold(tx, params.ownerId);
       const available = await loadAvailabilityInput(tx, {
-        branchId: hold.branchId as string,
+        branchId: holdData.branchId as string,
         serviceId: params.serviceId,
-        date: dateFor(startsAt),
-        preferredPerformerId: hold.performerUserId as string,
+        date: dateFor(frameStart),
+        preferredPerformerId: holdData.performerUserId as string,
       });
-      const frame = evaluateSlot({ ...available, now }, startsAt);
+      const frame = evaluateSlot({ ...available, now, minLeadMinutes: 0 }, frameStart);
       if (!frame) throw fail(409, 'SLOT_UNAVAILABLE');
+      const heldDuration = new Date(holdData.endsAt as string).getTime() - frameStart;
+      if (frame.endsAt - frame.startsAt !== heldDuration) throw fail(409, 'HOLD_SERVICE_MISMATCH');
+      const heldBlockedDuration = new Date(holdData.blockedUntil as string).getTime() - frameStart;
+      if (frame.blockedUntil - frame.startsAt !== heldBlockedDuration)
+        throw fail(409, 'HOLD_SERVICE_MISMATCH');
+      if (
+        (frame.suggestedResourceId?.toLowerCase() ?? null) !==
+        ((holdData.resourceId as string | null)?.toLowerCase() ?? null)
+      )
+        throw fail(409, 'HOLD_SERVICE_MISMATCH');
       const id = uuidv7();
       const dbNow = new Date(now);
       const row = await tx.execute<{ id: string; status: string }>(sql`INSERT INTO appointments
         (id,tenant_id,customer_id,branch_id,service_id,performer_user_id,resource_id,starts_at,ends_at,
          blocked_until,status,source,booking_link_id,consent_text_version,consented_at,customer_note,
          contact_name,contact_phone_e164,idempotency_key)
-        VALUES (${id},current_setting('app.tenant_id')::uuid,${params.customerId},${hold.branchId},${params.serviceId},
-          ${hold.performerUserId},${hold.resourceId},${hold.startsAt},${hold.endsAt},${hold.blockedUntil},'pending',
+        VALUES (${id},current_setting('app.tenant_id')::uuid,${params.customerId},${holdData.branchId},${params.serviceId},
+          ${holdData.performerUserId},${holdData.resourceId},${holdData.startsAt},${holdData.endsAt},${holdData.blockedUntil},'pending',
           'booking_link',${params.bookingLinkId},${params.consentTextVersion},${params.consentedAt ?? dbNow},
           ${params.customerNote ?? null},${params.contactName ?? null},${params.contactPhoneE164 ?? null},${params.idempotencyKey})
         RETURNING id::text,status`);
       await tx.execute(sql`INSERT INTO appointment_status_history
         (id,tenant_id,appointment_id,from_status,to_status,actor_kind)
         VALUES (${uuidv7()},current_setting('app.tenant_id')::uuid,${id},NULL,'pending','customer')`);
-      await tx.execute(sql`DELETE FROM appointment_holds WHERE id=${hold.id}`);
+      await tx.execute(sql`UPDATE appointment_holds SET released_at=clock_timestamp(),updated_at=clock_timestamp()
+        WHERE id=${holdData.id} AND released_at IS NULL`);
+      await tx.execute(sql`DELETE FROM appointment_holds WHERE id=${holdData.id}`);
       return row.rows[0]!;
     });
   }
@@ -188,25 +267,41 @@ export class HoldService {
           sql`SELECT (extract(epoch FROM clock_timestamp())*1000)::float8 AS now`,
         )
       ).rows[0]!.now;
-      const performerUserId =
-        params.performerUserId ??
-        (
-          await tx.execute<{ id: string }>(sql`
-        SELECT user_id::text AS id FROM branch_performers WHERE branch_id=${params.branchId} AND status='active'
-        ORDER BY user_id LIMIT 1`)
-        ).rows[0]?.id ??
-        '';
-      const input = await lockFrame(tx, {
+      const eligible = await loadAvailabilityInput(tx, {
+        branchId: params.branchId,
+        serviceId: params.serviceId,
+        date: dateFor(params.startsAt),
+        ...(params.performerUserId ? { preferredPerformerId: params.performerUserId } : {}),
+      });
+      const performerUserId = params.performerUserId ?? eligible.performers[0]?.userId ?? '';
+      if (!performerUserId) throw fail(409, 'SLOT_UNAVAILABLE');
+      await lockFrame(tx, {
         ...params,
         date: dateFor(params.startsAt),
         resourceCandidateIds: candidates,
         performerUserId,
+        excludeAppointmentId: params.appointmentId,
       });
-      const frame = evaluateSlot({ ...input, now: dbNow }, params.startsAt);
+      await releaseBookingHold(tx, params.appointmentId, 'proposal');
+      const available = await loadAvailabilityInput(tx, {
+        branchId: params.branchId,
+        serviceId: params.serviceId,
+        date: dateFor(params.startsAt),
+        preferredPerformerId: performerUserId,
+        excludeAppointmentId: params.appointmentId,
+      });
+      const frame = evaluateSlot({ ...available, now: dbNow }, params.startsAt);
       if (!frame) throw fail(409, 'SLOT_UNAVAILABLE');
+      if (
+        params.resourceCandidateIds &&
+        frame.suggestedResourceId &&
+        !params.resourceCandidateIds
+          .map((id) => id.toLowerCase())
+          .includes(frame.suggestedResourceId.toLowerCase())
+      )
+        throw fail(409, 'RESOURCE_UNAVAILABLE');
       const expiry = Math.min(dbNow + 24 * 60 * 60_000, params.startsAt);
       if (expiry <= dbNow) throw fail(409, 'SLOT_UNAVAILABLE');
-      await releaseBookingHold(tx, params.appointmentId, 'proposal');
       const row = await tx.execute<{
         id: string;
         expiresAt: Date;

@@ -86,6 +86,135 @@ it('replaces a booking hold for its owner and release is idempotent', async () =
   await service.releaseHold(tenantId, f.linkId);
 });
 
+it('chooses an eligible performer rather than the first unqualified performer', async () => {
+  const tenantId = await createTestTenant();
+  const f = await withTenant(tenantId, async (tx) => {
+    const base = await fixture(tx, tenantId);
+    const unqualified = uuidv7();
+    await tx.execute(sql`INSERT INTO users (id,tenant_id,full_name,email,status)
+      VALUES (${unqualified},${tenantId},'Unqualified',${unqualified + '@test.vn'},'active')`);
+    await tx.execute(sql`INSERT INTO branch_performers (tenant_id,branch_id,user_id)
+      VALUES (${tenantId},${base.branchId},${unqualified})`);
+    await tx.execute(
+      sql`UPDATE branch_performers SET is_doctor=true WHERE branch_id=${base.branchId} AND user_id=${base.userId}`,
+    );
+    await tx.execute(sql`UPDATE services SET requires_doctor=true WHERE id=${base.serviceId}`);
+    return { ...base, unqualified };
+  });
+  const created = await service.createHold(tenantId, {
+    ownerId: f.linkId,
+    branchId: f.branchId,
+    serviceId: f.serviceId,
+    startsAt: f.startsAt,
+  });
+  expect(created.performerUserId).toBe(f.userId);
+});
+
+it('normalizes uppercase performer UUIDs when checking the selected performer', async () => {
+  const tenantId = await createTestTenant();
+  const f = await withTenant(tenantId, (tx) => fixture(tx, tenantId));
+  const created = await service.createHold(tenantId, {
+    ownerId: f.linkId,
+    branchId: f.branchId,
+    serviceId: f.serviceId,
+    startsAt: f.startsAt,
+    performerUserId: f.userId.toUpperCase(),
+  });
+  expect(created.performerUserId).toBe(f.userId.toLowerCase());
+});
+
+it('rejects conversion when the requested service duration exceeds the held frame', async () => {
+  const tenantId = await createTestTenant();
+  const f = await withTenant(tenantId, async (tx) => {
+    const base = await fixture(tx, tenantId);
+    const longServiceId = uuidv7();
+    await tx.execute(sql`INSERT INTO services (id,tenant_id,name,duration_minutes,cleanup_minutes,resource_kind)
+      VALUES (${longServiceId},${tenantId},'Long',120,0,'room')`);
+    await tx.execute(sql`INSERT INTO branch_services (tenant_id,branch_id,service_id)
+      VALUES (${tenantId},${base.branchId},${longServiceId})`);
+    await tx.execute(sql`INSERT INTO staff_skills (tenant_id,branch_id,user_id,service_id)
+      VALUES (${tenantId},${base.branchId},${base.userId},${longServiceId})`);
+    return { ...base, longServiceId };
+  });
+  await hold(f);
+  await expect(
+    service.convertHoldToAppointment(tenantId, {
+      ownerId: f.linkId,
+      customerId: f.customerId,
+      serviceId: f.longServiceId,
+      source: 'booking_link',
+      bookingLinkId: f.linkId,
+      consentTextVersion: 'v1',
+    }),
+  ).rejects.toMatchObject({ status: 409, code: 'HOLD_SERVICE_MISMATCH' });
+  await withTenant(tenantId, async (tx) => {
+    expect((await tx.execute(sql`SELECT 1 FROM appointments`)).rowCount).toBe(0);
+  });
+});
+
+it('returns the same appointment for concurrent conversions with one idempotency key', async () => {
+  const tenantId = await createTestTenant();
+  const f = await withTenant(tenantId, (tx) => fixture(tx, tenantId));
+  await hold(f);
+  const params = {
+    ownerId: f.linkId,
+    customerId: f.customerId,
+    serviceId: f.serviceId,
+    source: 'booking_link' as const,
+    bookingLinkId: f.linkId,
+    consentTextVersion: 'v1',
+    idempotencyKey: 'same-key-0001',
+  };
+  const results = await Promise.all([
+    service.convertHoldToAppointment(tenantId, params),
+    service.convertHoldToAppointment(tenantId, params),
+  ]);
+  expect(results[0]!.id).toBe(results[1]!.id);
+});
+
+it('replaces a proposal hold when the suggested time changes', async () => {
+  const tenantId = await createTestTenant();
+  const f = await withTenant(tenantId, async (tx) => {
+    const base = await fixture(tx, tenantId);
+    const appointmentId = uuidv7();
+    await tx.execute(sql`INSERT INTO appointments (id,tenant_id,customer_id,branch_id,service_id,
+      performer_user_id,resource_id,starts_at,ends_at,blocked_until,status,source,created_by,
+      proposed_starts_at,proposed_ends_at,proposed_expires_at)
+      VALUES (${appointmentId},${tenantId},${base.customerId},${base.branchId},${base.serviceId},
+      ${base.userId},${base.resourceId},to_timestamp(${base.startsAt}/1000.0),
+      to_timestamp(${base.startsAt}/1000.0)+interval '30 minutes',
+      to_timestamp(${base.startsAt}/1000.0)+interval '45 minutes','proposed','staff',${base.userId},
+      to_timestamp(${base.startsAt}/1000.0),to_timestamp(${base.startsAt}/1000.0)+interval '30 minutes',
+      to_timestamp(${base.startsAt}/1000.0)+interval '24 hours')`);
+    return { ...base, appointmentId };
+  });
+  await service.holdProposal(tenantId, {
+    appointmentId: f.appointmentId,
+    ownerId: f.linkId,
+    branchId: f.branchId,
+    serviceId: f.serviceId,
+    startsAt: f.startsAt,
+    performerUserId: f.userId,
+  });
+  const moved = await service.holdProposal(tenantId, {
+    appointmentId: f.appointmentId,
+    ownerId: f.linkId,
+    branchId: f.branchId,
+    serviceId: f.serviceId,
+    startsAt: f.startsAt + 30 * 60_000,
+    performerUserId: f.userId,
+  });
+  expect(moved.startsAt).toBe(f.startsAt + 30 * 60_000);
+  await withTenant(tenantId, async (tx) => {
+    expect(
+      (
+        await tx.execute(sql`SELECT id FROM appointment_holds
+      WHERE appointment_id=${f.appointmentId} AND released_at IS NULL`)
+      ).rows,
+    ).toHaveLength(1);
+  });
+});
+
 it('expired holds do not reserve a frame and conversion fails without appointment history', async () => {
   const tenantId = await createTestTenant();
   const f = await withTenant(tenantId, (tx) => fixture(tx, tenantId));

@@ -6,7 +6,7 @@ import { deleteExpiredHolds } from './hold.repository.js';
 
 export const HOLD_CLEANUP_JOB = 'booking.hold_cleanup';
 export const HOLD_CLEANUP_BATCH = 500;
-const NAMESPACE = '6f1c2b8e-5d3a-4c1e-9b7f-2a4d6e8c0b13';
+const NAMESPACE = '1e7b1f7d-5c2a-4d9e-8f31-6a2b9c4d7e10';
 export const holdCleanupJobId = (tenantId: string, bucket: number) =>
   uuidv5(`${tenantId.toLowerCase()}/${bucket}`, NAMESPACE);
 const request = (tenantId: string) =>

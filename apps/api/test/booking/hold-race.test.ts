@@ -100,25 +100,38 @@ it('serializes 20 final-slot holds including requests at two branches for one pe
   ).toHaveLength(19);
 });
 
-it('keeps concurrent conversions from creating overlapping appointments', async () => {
+it('converts one of two competing holds without overlapping appointments', async () => {
   const tenantId = await createTestTenant();
   const f = await withTenant(tenantId, (tx) => setup(tx, tenantId));
-  const prepared = await Promise.allSettled(
-    Array.from({ length: 2 }, async (_, index) => {
-      const ownerId = f.owners[index * 2]!;
-      return {
-        ownerId,
-        hold: await service.createHold(tenantId, {
+  const ownerIds = [f.owners[0]!, f.owners[2]!];
+  const holds = await Promise.all(
+    ownerIds.map((ownerId) =>
+      service
+        .createHold(tenantId, {
           ownerId,
           branchId: f.branch,
           serviceId: f.svc,
           startsAt: f.start,
           performerUserId: f.user,
-        }),
-      };
-    }),
+        })
+        .catch((error: unknown) => error),
+    ),
   );
-  expect(prepared.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+  const successfulOwner = holds.findIndex((result) => !(result instanceof Error));
+  expect(successfulOwner).toBeGreaterThanOrEqual(0);
+  const ownerId = ownerIds[successfulOwner]!;
+  const customerId = f.customer;
+  const linkId = ownerId;
+  const converted = await service.convertHoldToAppointment(tenantId, {
+    ownerId,
+    customerId,
+    serviceId: f.svc,
+    source: 'booking_link',
+    bookingLinkId: linkId,
+    consentTextVersion: 'v1',
+    idempotencyKey: 'race-key-0001',
+  });
+  expect(converted.status).toBe('pending');
   const count = await withTenant(
     tenantId,
     async (tx) =>
@@ -128,7 +141,44 @@ it('keeps concurrent conversions from creating overlapping appointments', async 
         )
       ).rows[0]!.n,
   );
-  expect(count).toBeLessThanOrEqual(1);
+  expect(count).toBe(1);
+});
+
+it('serializes replacing and converting the same owner hold without deadlock', async () => {
+  const tenantId = await createTestTenant();
+  const f = await withTenant(tenantId, (tx) => setup(tx, tenantId));
+  const ownerId = f.owners[0]!;
+  await service.createHold(tenantId, {
+    ownerId,
+    branchId: f.branch,
+    serviceId: f.svc,
+    startsAt: f.start,
+    performerUserId: f.user,
+  });
+  const outcomes = await Promise.allSettled([
+    service.createHold(tenantId, {
+      ownerId,
+      branchId: f.branch,
+      serviceId: f.svc,
+      startsAt: f.start + 30 * 60_000,
+      performerUserId: f.user,
+    }),
+    service.convertHoldToAppointment(tenantId, {
+      ownerId,
+      customerId: f.customer,
+      serviceId: f.svc,
+      source: 'booking_link',
+      bookingLinkId: ownerId,
+      consentTextVersion: 'v1',
+      idempotencyKey: 'replace-race-0001',
+    }),
+  ]);
+  expect(
+    outcomes.some(
+      (result) =>
+        result.status === 'rejected' && (result.reason as { code?: string }).code === '40P01',
+    ),
+  ).toBe(false);
 });
 
 it('does not let another tenant see or reserve this tenant hold', async () => {
