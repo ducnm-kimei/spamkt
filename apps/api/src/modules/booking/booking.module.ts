@@ -3,6 +3,8 @@
 import { Module } from '@nestjs/common';
 import { AuditModule } from '../audit/audit.module.js';
 import { RbacModule } from '../rbac/rbac.module.js';
+import { BranchSettingsController } from './branch-settings.controller.js';
+import { BranchSettingsService } from './branch-settings.service.js';
 import { ResourcesController } from './resources.controller.js';
 import { ResourcesService } from './resources.service.js';
 import { ServicesController } from './services.controller.js';
@@ -10,7 +12,7 @@ import { ServicesService } from './services.service.js';
 
 @Module({
   imports: [AuditModule, RbacModule],
-  controllers: [ServicesController, ResourcesController],
-  providers: [ServicesService, ResourcesService],
+  controllers: [ServicesController, ResourcesController, BranchSettingsController],
+  providers: [ServicesService, ResourcesService, BranchSettingsService],
 })
 export class BookingModule {}

@@ -137,6 +137,24 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/branches/{branchId}/booking-settings': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Defaults with version 0 until first saved. */
+    get: operations['getBranchBookingSettings'];
+    /** Replaces settings, opening hours and closures; optimistic `version`. */
+    put: operations['putBranchBookingSettings'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/branches/{branchId}/resources': {
     parameters: {
       query?: never;
@@ -2049,6 +2067,19 @@ export interface components {
     BookingServiceListDto: {
       items: components['schemas']['BookingServiceDto'][];
     };
+    BranchBookingSettingsDto: {
+      /** Format: uuid */
+      branchId: string;
+      closures: components['schemas']['ClosureDto'][];
+      maxAdvanceDays: number;
+      /** @description Below maxAdvanceDays days. */
+      minLeadMinutes: number;
+      openingHours: components['schemas']['OpeningIntervalDto'][];
+      /** @enum {integer} */
+      slotStepMinutes: 5 | 10 | 15 | 30 | 60;
+      /** @description 0: no settings saved yet. */
+      version: number;
+    };
     BranchCreateDto: {
       address?: string | null;
       /** @description Unique among active branches. */
@@ -2347,6 +2378,10 @@ export interface components {
        * @enum {string}
        */
       title: 'clinical_record_updated';
+    };
+    ClosureDto: {
+      date: string;
+      reason: string | null;
     };
     ConsentEntryDto: {
       /**
@@ -3228,6 +3263,12 @@ export interface components {
       quietEnd: string | null;
       quietStart: string | null;
     };
+    OpeningIntervalDto: {
+      closesAt: string;
+      opensAt: string;
+      /** @description ISO, 1 = Monday. */
+      weekday: number;
+    };
     OtpResendRequestDto: {
       /** Format: uuid */
       challengeId: string;
@@ -3637,6 +3678,18 @@ export interface components {
        * @enum {string}
        */
       status: 'accepted';
+    };
+    PutBranchBookingSettingsBodyDto: {
+      closures: components['schemas']['ClosureDto'][];
+      maxAdvanceDays: number;
+      /** @description Below maxAdvanceDays days. */
+      minLeadMinutes: number;
+      /** @description At most 2 non-overlapping ranges per weekday; a day without one is closed. */
+      openingHours: components['schemas']['OpeningIntervalDto'][];
+      /** @enum {integer} */
+      slotStepMinutes: 5 | 10 | 15 | 30 | 60;
+      /** @description Version last read (0: none yet). */
+      version: number;
     };
     PutBranchServiceBodyDto: {
       cleanupMinutes?: number | null;
@@ -4857,6 +4910,168 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getBranchBookingSettings: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        branchId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BranchBookingSettingsDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing booking.settings (PERMISSION_DENIED). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch archived or not covered, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  putBranchBookingSettings: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        branchId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PutBranchBookingSettingsBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BranchBookingSettingsDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing booking.settings (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch archived or not covered, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Overlapping opening hours (OPENING_HOURS_OVERLAP). */
+      422: {
         headers: {
           [name: string]: unknown;
         };
