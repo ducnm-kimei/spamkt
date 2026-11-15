@@ -48,7 +48,7 @@ BEGIN
   expected := CASE tbl WHEN 'public.consents'::regclass THEN 'id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by,created_at' ELSE 'id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id,created_at' END;
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '%: columns are %', tbl, got; END IF;
   SELECT string_agg(conname, ',' ORDER BY conname COLLATE "C") INTO got FROM pg_constraint WHERE conrelid = tbl;
-  expected := CASE tbl WHEN 'public.consents'::regclass THEN 'consents_branch_fk,consents_customer_fk,consents_kind,consents_method,consents_pkey,consents_recorded_by_fk,consents_status,consents_tenant_id_id_key,consents_text_version_length' ELSE 'customer_clinical_notes_author_fk,customer_clinical_notes_body_envelope,customer_clinical_notes_branch_fk,customer_clinical_notes_customer_fk,customer_clinical_notes_key_version_positive,customer_clinical_notes_kind,customer_clinical_notes_pkey,customer_clinical_notes_tenant_id_id_key' END;
+  expected := CASE tbl WHEN 'public.consents'::regclass THEN 'consents_branch_fk,consents_customer_fk,consents_kind,consents_method,consents_pkey,consents_recorded_by_fk,consents_status,consents_tenant_id_id_key,consents_text_version_length' ELSE 'customer_clinical_notes_appointment_fk,customer_clinical_notes_author_fk,customer_clinical_notes_body_envelope,customer_clinical_notes_branch_fk,customer_clinical_notes_customer_fk,customer_clinical_notes_key_version_positive,customer_clinical_notes_kind,customer_clinical_notes_pkey,customer_clinical_notes_tenant_id_id_key' END;
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '%: constraints are %', tbl, got; END IF;
   SELECT string_agg(e, ',' ORDER BY e COLLATE "C") INTO got
    FROM (SELECT col.attname || ':' || CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(acl.grantee) END
@@ -77,6 +77,9 @@ BEGIN
  IF got IS DISTINCT FROM 'CREATE INDEX consents_recorded_by_idx ON public.consents USING btree (tenant_id, recorded_by)' THEN RAISE EXCEPTION 'index differs: %', got; END IF;
  got := pg_get_indexdef('public.consents_branch_idx'::regclass);
  IF got IS DISTINCT FROM 'CREATE INDEX consents_branch_idx ON public.consents USING btree (tenant_id, branch_id)' THEN RAISE EXCEPTION 'index differs: %', got; END IF;
+ -- S4-03c (0057): appointment_id FK to appointments with its partial index.
+ got := pg_get_indexdef('public.customer_clinical_notes_appointment_idx'::regclass);
+ IF got IS DISTINCT FROM 'CREATE INDEX customer_clinical_notes_appointment_idx ON public.customer_clinical_notes USING btree (tenant_id, appointment_id) WHERE (appointment_id IS NOT NULL)' THEN RAISE EXCEPTION 'index differs: %', got; END IF;
  got := pg_get_indexdef('public.customer_clinical_notes_customer_recent_idx'::regclass);
  IF got IS DISTINCT FROM 'CREATE INDEX customer_clinical_notes_customer_recent_idx ON public.customer_clinical_notes USING btree (tenant_id, customer_id, created_at DESC, id DESC)' THEN RAISE EXCEPTION 'index differs: %', got; END IF;
  got := pg_get_indexdef('public.customer_clinical_notes_author_idx'::regclass);
@@ -89,19 +92,19 @@ BEGIN
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ub,b,'User','test@spa.vn');
  INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (custb,b,bb,'manual');
  INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by) VALUES (gen_random_uuid(),b,custb,bb,'clinical_data','granted','v1','staff_attested',ub);
- INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),b,custb,bb,'doctor_note',decode(repeat('ab',40),'hex'),1,ub,gen_random_uuid());
+ INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),b,custb,bb,'doctor_note',decode(repeat('ab',40),'hex'),1,ub,NULL);
  PERFORM set_config('app.tenant_id', a::text, true);
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (a,a,'Test','s-' || replace(a::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (ba,a,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'User','test@spa.vn');
  INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (cust,a,ba,'manual');
  INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by) VALUES (gen_random_uuid(),a,cust,ba,'clinical_data','granted','v1','staff_attested',ua);
- INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',40),'hex'),1,ua,gen_random_uuid());
+ INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',40),'hex'),1,ua,NULL);
  INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by) VALUES (gen_random_uuid(),a,cust,ba,'clinical_data','granted','v1','customer_link',ua);
  INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by) VALUES (gen_random_uuid(),a,cust,ba,'clinical_data','granted','v1','paper',ua);
- INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'session_note',decode(repeat('ab',40),'hex'),1,ua,gen_random_uuid());
- INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',33),'hex'),1,ua,gen_random_uuid());
- INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',16416),'hex'),1,ua,gen_random_uuid());
+ INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'session_note',decode(repeat('ab',40),'hex'),1,ua,NULL);
+ INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',33),'hex'),1,ua,NULL);
+ INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',16416),'hex'),1,ua,NULL);
  BEGIN
   INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by) VALUES (gen_random_uuid(),a,cust,ba,'marketing','granted','v1','staff_attested',ua);
   RAISE EXCEPTION 'expected 23514: INSERT';
@@ -123,19 +126,19 @@ BEGIN
   RAISE EXCEPTION 'expected 23514: INSERT';
  EXCEPTION WHEN sqlstate '23514' THEN NULL; END;
  BEGIN
-  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'other',decode(repeat('ab',40),'hex'),1,ua,gen_random_uuid());
+  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'other',decode(repeat('ab',40),'hex'),1,ua,NULL);
   RAISE EXCEPTION 'expected 23514: INSERT';
  EXCEPTION WHEN sqlstate '23514' THEN NULL; END;
  BEGIN
-  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',32),'hex'),1,ua,gen_random_uuid());
+  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',32),'hex'),1,ua,NULL);
   RAISE EXCEPTION 'expected 23514: INSERT';
  EXCEPTION WHEN sqlstate '23514' THEN NULL; END;
  BEGIN
-  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',16417),'hex'),1,ua,gen_random_uuid());
+  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',16417),'hex'),1,ua,NULL);
   RAISE EXCEPTION 'expected 23514: INSERT';
  EXCEPTION WHEN sqlstate '23514' THEN NULL; END;
  BEGIN
-  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',40),'hex'),0,ua,gen_random_uuid());
+  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',40),'hex'),0,ua,NULL);
   RAISE EXCEPTION 'expected 23514: INSERT';
  EXCEPTION WHEN sqlstate '23514' THEN NULL; END;
  BEGIN
@@ -151,15 +154,15 @@ BEGIN
   RAISE EXCEPTION 'expected 23503: INSERT';
  EXCEPTION WHEN sqlstate '23503' THEN NULL; END;
  BEGIN
-  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,custb,ba,'doctor_note',decode(repeat('ab',40),'hex'),1,ua,gen_random_uuid());
+  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,custb,ba,'doctor_note',decode(repeat('ab',40),'hex'),1,ua,NULL);
   RAISE EXCEPTION 'expected 23503: INSERT';
  EXCEPTION WHEN sqlstate '23503' THEN NULL; END;
  BEGIN
-  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,bb,'doctor_note',decode(repeat('ab',40),'hex'),1,ua,gen_random_uuid());
+  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,bb,'doctor_note',decode(repeat('ab',40),'hex'),1,ua,NULL);
   RAISE EXCEPTION 'expected 23503: INSERT';
  EXCEPTION WHEN sqlstate '23503' THEN NULL; END;
  BEGIN
-  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',40),'hex'),1,ub,gen_random_uuid());
+  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',40),'hex'),1,ub,NULL);
   RAISE EXCEPTION 'expected 23503: INSERT';
  EXCEPTION WHEN sqlstate '23503' THEN NULL; END;
  -- Same transaction, default timestamps only. The later row deliberately has a lower UUID:

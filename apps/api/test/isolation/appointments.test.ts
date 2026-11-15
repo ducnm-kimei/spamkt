@@ -207,6 +207,26 @@ describe('appointments and appointment_status_history as spa_app', () => {
     expect(lookup.rows).toEqual([]);
   });
 
+  // S4-03c (0057): customer_clinical_notes.appointment_id has a tenant-leading composite FK.
+  it('a clinical note links only to an appointment of its own tenant (23503)', async () => {
+    const envelope = Buffer.alloc(40, 0xab);
+    const a = await fixture();
+    const b = await fixture();
+    // A clinical note needs a granted clinical_data consent (consent_guard, 0051).
+    await asApp(
+      a.tenantId,
+      sql`INSERT INTO consents
+        (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by)
+        VALUES (${uuidv7()},${a.tenantId},${a.customerId},${a.branchId},'clinical_data','granted','v1','staff_attested',${a.userId})`,
+    );
+    const note = (appointmentId: string) => sql`INSERT INTO customer_clinical_notes
+      (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id)
+      VALUES (${uuidv7()},${a.tenantId},${a.customerId},${a.branchId},'session_note',${envelope},1,${a.userId},${appointmentId})`;
+    expect(await sqlState(asApp(a.tenantId, note(b.appointmentId)))).toBe('23503');
+    expect(await sqlState(asApp(a.tenantId, note(uuidv7())))).toBe('23503');
+    expect((await asApp(a.tenantId, note(a.appointmentId))).rowCount).toBe(1);
+  });
+
   it.each(TABLES)('cannot TRUNCATE %s (42501)', async (table) => {
     const a = await fixture();
     const truncate = sql`TRUNCATE ${sql.identifier(table)}`;

@@ -61,7 +61,7 @@ function insert(table: Table, a: Fixture, withCreatedAt = false): SQL {
   }
   return sql`INSERT INTO customer_clinical_notes
     (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id${extraColumn})
-    VALUES (${uuidv7()},${a.tenantId},${a.customerId},${a.branchId},'doctor_note',${envelope},1,${a.userId},${uuidv7()}${extraValue})`;
+    VALUES (${uuidv7()},${a.tenantId},${a.customerId},${a.branchId},'doctor_note',${envelope},1,${a.userId},NULL${extraValue})`;
 }
 
 afterAll(closeDatabase);
