@@ -244,10 +244,11 @@ test-db: ## Create (once) and migrate the test database TEST_DB (part of make te
 lint: hooks-test ## ESLint + Prettier check (workspace typecheck joins with the first workspace), after the hook tests
 	$(TOOLS) npm run lint
 
-hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py and the cook3 helpers, host python3, no Docker
+hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the cook3 helpers and sprint-report.py, host python3, no Docker
 	python3 -m unittest discover -s .claude/hooks/test -p 'test_*.py'
 	python3 -m unittest discover -s .github/scripts/test -p 'test_*.py'
 	python3 -m unittest discover -s scripts/cook3-helpers -p 'test_*.py'
+	python3 -m unittest discover -s scripts/cook2-helpers -p 'test_*.py'
 	bash scripts/cook3-helpers/phase.test.sh
 
 fmt: ## Prettier on maintained code and config

@@ -9,7 +9,7 @@ Lấy từ cook3 của workshopman-crm (11/11/2026), chỉnh cho spamkt.
 
 Đối số: `<target> [auto|owner] [tiếp tục: …]`, ví dụ `S3`, `S3-07`, `S3 owner`. Khởi động bằng `make cook3 T=<target>` hoặc `make cook3-bg T=<target>`: cùng runner `scripts/cook2-runner.sh` với `COOK_FLOW=3`, cùng worktree `../spamkt-cook2-<target>`, khóa, `.cook2/<target>/`, Remote Control `cook2-<target>`, phiên giám sát `cook2-<target>-watch`. `make cook2-status`, `make cook2-stop` dùng chung.
 
-**Làm đúng như skill `cook2`:** đọc toàn bộ `.claude/skills/cook2/SKILL.md` rồi làm từng bước, giữ mọi luật (state, phiên ngắn, brainstorm, kế hoạch, kiểm chứng §6.4, review §6.5, cổng merge, cổng task, cổng sprint, lệnh chủ dự án §7, "Không bao giờ" §8, số đo §9). **Chỉ các điểm dưới đây khác; mâu thuẫn thì mục dưới thắng.** Bất biến trong `CLAUDE.md` vẫn đứng trên cả hai skill.
+**Làm đúng như skill `cook2`:** đọc `.claude/skills/cook2/SKILL.md` (phần lõi) và, trước mỗi bước, file `ref/` của bước đó theo bảng ở §6 của skill cook2 (tiếp tục phiên: chỉ đọc `.cook2/<target>/sprint-report.md`, §5), rồi làm từng bước, giữ mọi luật (state, phiên ngắn, brainstorm, kế hoạch, kiểm chứng §6.4, review §6.5, cổng merge, cổng task, cổng sprint, lệnh chủ dự án §7, "Không bao giờ" §8, số đo §9). **Chỉ các điểm dưới đây khác; mâu thuẫn thì mục dưới thắng.** Bất biến trong `CLAUDE.md` vẫn đứng trên cả hai skill.
 
 ## Khác với cook2
 
