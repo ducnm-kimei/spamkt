@@ -126,6 +126,8 @@ export const BRANCH_BOOKING_SETTING_FIELDS = [
   'opening_hours',
   'closures',
 ] as const;
+// S4-05e: staff_skill.changed codes (ids and booleans only, never a name).
+export const STAFF_SKILL_CHANGED_FIELDS = ['is_doctor', 'status', 'services'] as const;
 const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
@@ -333,6 +335,18 @@ export const AUDIT_ACTIONS = Object.freeze({
       .refine(distinct),
     closuresAdded: count,
     closuresRemoved: count,
+  }),
+  'staff_skill.changed': define('user', BY_USER, REQUIRED, {
+    branchId: uuid,
+    fieldCodes: z
+      .array(z.enum(STAFF_SKILL_CHANGED_FIELDS))
+      .min(1)
+      .max(STAFF_SKILL_CHANGED_FIELDS.length)
+      .refine(distinct),
+    isDoctor: flag,
+    status: z.enum(['active', 'inactive']),
+    addedServiceIds: z.array(uuid).max(300), // BOOKING_SERVICE_MAX
+    removedServiceIds: z.array(uuid).max(300),
   }),
   'customer.tag_added': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
   'customer.tag_removed': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
