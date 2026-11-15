@@ -306,6 +306,63 @@ describe('/branches/:branchId/staff-skills', () => {
     expect((await audits(staff.a1.userId)).length).toBe(before + 2);
   });
 
+  it('checks branch scope before parsing a malformed PUT body', async () => {
+    const path = putPath(B, staff.offB.userId);
+    const missing = await call('mgrA', 'PUT', path, body());
+    for (const key of ['mgrA', 'ownerT2'] as const) {
+      const reply = await call(key, 'PUT', path, { isDoctor: 'yes' });
+      expect(codeOf(reply)).toBe('404 NOT_FOUND');
+      expect(problemOf(reply.text)).toEqual(problemOf(missing.text));
+    }
+    expect(codeOf(await put('saleA', B, 'offB', { isDoctor: 'yes' }))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+    expect(codeOf(await put('mgrA', A, 'a1', { isDoctor: 'yes' }))).toBe('400 BAD_REQUEST');
+  });
+
+  it('keeps an archived held skill while changing flags, but rejects a new archived skill', async () => {
+    const held = await makeService(false);
+    expect((await put('owner', A, 'chain', body({ serviceIds: [held.id] }))).status).toBe(200);
+    const archived = await call('owner', 'PATCH', `/services/${held.id}`, {
+      version: held.version,
+      status: 'archived',
+    });
+    expect(archived.status, archived.text).toBe(200);
+    const kept = await put('owner', A, 'chain', body({ isDoctor: true, serviceIds: [held.id] }));
+    expect(kept.status, kept.text).toBe(200);
+    expect((await entries('owner', A)).find((x) => x.userId === staff.chain.userId)).toMatchObject({
+      isDoctor: true,
+      serviceIds: [held.id],
+    });
+    expect(codeOf(await put('owner', A, 'a1', body({ serviceIds: [held.id] })))).toBe(
+      '422 SERVICE_NOT_FOUND',
+    );
+  });
+
+  it('removes more than 300 historical skills with one complete audit entry', async () => {
+    const ids = Array.from({ length: 301 }, () => uuidv7());
+    await withTenant(ta, async (tx) => {
+      await tx.execute(sql`INSERT INTO services (tenant_id, id, name, duration_minutes, status, archived_at)
+        SELECT current_setting('app.tenant_id')::uuid, id, id::text, 30, 'archived', now()
+        FROM unnest(${sql.param(ids)}::uuid[]) AS id`);
+      await tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
+        VALUES (${ta}::uuid, ${A}::uuid, ${staff.a2.userId}::uuid) ON CONFLICT DO NOTHING`);
+      await tx.execute(sql`INSERT INTO staff_skills (tenant_id, branch_id, user_id, service_id)
+        SELECT ${ta}::uuid, ${A}::uuid, ${staff.a2.userId}::uuid, id
+        FROM unnest(${sql.param(ids)}::uuid[]) AS id`);
+    });
+    const before = await audits(staff.a2.userId);
+    const reply = await put('owner', A, 'a2', body());
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text).serviceIds).toEqual([]);
+    const after = await audits(staff.a2.userId);
+    expect(after).toHaveLength(before.length + 1);
+    expect(after.at(-1)!.after.removedServiceIds).toEqual(expect.arrayContaining(ids));
+    expect(
+      (await entries('owner', A)).find((x) => x.userId === staff.a2.userId)?.serviceIds,
+    ).toEqual([]);
+  });
+
   it('races PUT skills against PATCH requiresDoctor: no 500, no deadlock, consistent end state', async () => {
     for (let round = 0; round < 10; round += 1) {
       const svc = await makeService(false);

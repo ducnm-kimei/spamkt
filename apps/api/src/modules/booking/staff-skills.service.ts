@@ -39,22 +39,23 @@ export class StaffSkillsService {
   }
 
   async put(actor: Actor, branchId: string, userId: string, raw: unknown, c?: AuditContext) {
-    const parsed = shared.staffSkillsPutSchema.safeParse(raw);
-    if (!parsed.success) throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
-    const b = parsed.data;
     return this.inBranch(actor, branchId, async (tx) => {
+      const parsed = shared.staffSkillsPutSchema.safeParse(raw);
+      if (!parsed.success) throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
+      const b = parsed.data;
       if (!access.isUuid(userId) || !(await repo.isEligible(tx, branchId, userId)))
         throw fail(422, C.PERFORMER_NOT_ELIGIBLE);
       const current = await repo.currentSkills(tx, branchId, userId);
       const wanted = new Set(b.serviceIds);
       const had = new Set(current);
       const active = await repo.lockServices(tx, [...new Set([...wanted, ...had])]);
-      if (b.serviceIds.some((id) => !active.has(id))) throw fail(422, C.SERVICE_NOT_FOUND);
       const was = await repo.lockPerformer(tx, branchId, userId);
       // Re-read under the performer lock: a concurrent PUT may have changed the list.
       const nowHad = new Set(await repo.currentSkills(tx, branchId, userId));
       const removed = [...nowHad].filter((id) => !wanted.has(id));
       const added = b.serviceIds.filter((id) => !nowHad.has(id));
+      // Existing skills survive archival; only newly assigned services must be active.
+      if (added.some((id) => !active.has(id))) throw fail(422, C.SERVICE_NOT_FOUND);
       const codes: Code[] = [];
       if (was.isDoctor !== b.isDoctor) codes.push('is_doctor');
       if (was.status !== b.status) codes.push('status');

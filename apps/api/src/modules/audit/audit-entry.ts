@@ -346,7 +346,8 @@ export const AUDIT_ACTIONS = Object.freeze({
     isDoctor: flag,
     status: z.enum(['active', 'inactive']),
     addedServiceIds: z.array(uuid).max(300), // BOOKING_SERVICE_MAX
-    removedServiceIds: z.array(uuid).max(300),
+    // Archived services can accumulate beyond the active catalogue limit.
+    removedServiceIds: z.array(uuid),
   }),
   'customer.tag_added': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
   'customer.tag_removed': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
