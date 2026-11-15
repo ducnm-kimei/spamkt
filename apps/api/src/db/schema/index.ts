@@ -48,6 +48,7 @@ import {
   uniqueIndex,
   uuid,
   type AnyPgColumn,
+  type PgTableExtraConfigValue,
 } from 'drizzle-orm/pg-core';
 import { v7 as uuidv7 } from 'uuid';
 
@@ -3244,7 +3245,10 @@ const performerFk = (
     foreignColumns: [branchPerformers.tenantId, branchPerformers.branchId, branchPerformers.userId],
   });
 
-// booking_link_id gets its FK to booking_links in 0056 (S4-03b).
+// booking_link_id: FK (tenant_id, booking_link_id, branch_id) to booking_links, added in 0056
+// (S4-03b); declared below in the callback, which Drizzle evaluates lazily (bookingLinks is defined
+// after this table). The callback's explicit return type breaks the TypeScript inference cycle
+// appointments -> bookingLinks -> appointments.
 export const appointments = pgTable(
   'appointments',
   {
@@ -3277,7 +3281,7 @@ export const appointments = pgTable(
     version: integer('version').notNull().default(1),
     ...timestamps(),
   },
-  (t) => [
+  (t): PgTableExtraConfigValue[] => [
     unique('appointments_tenant_id_id_key').on(t.tenantId, t.id),
     unique('appointments_tenant_id_id_branch_id_key').on(t.tenantId, t.id, t.branchId),
     check('appointments_status', sql`${t.status} IN (${inList(APPOINTMENT_STATUSES)})`),
@@ -3354,6 +3358,14 @@ export const appointments = pgTable(
       columns: [t.tenantId, t.createdBy],
       foreignColumns: [users.tenantId, users.id],
     }),
+    foreignKey({
+      name: 'appointments_booking_link_fk',
+      columns: [t.tenantId, t.bookingLinkId, t.branchId],
+      foreignColumns: [bookingLinks.tenantId, bookingLinks.id, bookingLinks.branchId],
+    }),
+    index('appointments_booking_link_idx')
+      .on(t.tenantId, t.bookingLinkId)
+      .where(sql`${t.bookingLinkId} IS NOT NULL`),
     index('appointments_branch_day_idx').on(t.tenantId, t.branchId, t.startsAt),
     index('appointments_performer_idx')
       .on(t.tenantId, t.performerUserId, t.startsAt)
@@ -3444,6 +3456,151 @@ export const appointmentStatusHistory = pgTable(
     index('appointment_status_history_actor_idx')
       .on(t.tenantId, t.actorUserId)
       .where(sql`${t.actorUserId} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S4-03b, migration 0056 (erd.md §14, decisions 37-39). booking_links: SHA-256 digest of the token
+// only (no raw token column), bound to the branch of the conversation that created it, never
+// hard-deleted; revoked_at kept once. appointment_holds: temporary holds, DELETE only once released
+// or expired (delete_guard); released_at kept once. created_at is the transaction now(): compute
+// expires_at in SQL as now() + interval '...' (the expiry caps compare against created_at).
+export const BOOKING_LINK_PURPOSES = ['booking', 'proposal'] as const;
+export const APPOINTMENT_HOLD_KINDS = ['booking', 'proposal'] as const;
+
+export const bookingLinks = pgTable(
+  'booking_links',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    conversationId: uuid('conversation_id').notNull(),
+    purpose: text('purpose', { enum: BOOKING_LINK_PURPOSES }).notNull(),
+    appointmentId: uuid('appointment_id'),
+    tokenDigest: bytea('token_digest').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdBy: uuid('created_by').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('booking_links_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('booking_links_tenant_id_id_branch_id_key').on(t.tenantId, t.id, t.branchId),
+    unique('booking_links_token_digest_key').on(t.tenantId, t.tokenDigest),
+    check('booking_links_token_digest_length', sql`octet_length(${t.tokenDigest}) = 32`),
+    check('booking_links_purpose', sql`${t.purpose} IN (${inList(BOOKING_LINK_PURPOSES)})`),
+    check(
+      'booking_links_purpose_appointment',
+      sql`(${t.purpose} = 'proposal') = (${t.appointmentId} IS NOT NULL)`,
+    ),
+    check(
+      'booking_links_expiry_window',
+      sql`${t.expiresAt} > ${t.createdAt} AND ${t.expiresAt} <= ${t.createdAt} + interval '7 days'`,
+    ),
+    foreignKey({
+      name: 'booking_links_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'booking_links_conversation_fk',
+      columns: [t.tenantId, t.conversationId, t.branchId],
+      foreignColumns: [conversations.tenantId, conversations.id, conversations.branchId],
+    }),
+    foreignKey({
+      name: 'booking_links_appointment_fk',
+      columns: [t.tenantId, t.appointmentId, t.branchId],
+      foreignColumns: [appointments.tenantId, appointments.id, appointments.branchId],
+    }),
+    foreignKey({
+      name: 'booking_links_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('booking_links_customer_idx').on(
+      t.tenantId,
+      t.customerId,
+      t.branchId,
+      t.purpose,
+      t.createdAt.desc(),
+    ),
+    index('booking_links_appointment_idx')
+      .on(t.tenantId, t.appointmentId)
+      .where(sql`${t.appointmentId} IS NOT NULL`),
+    index('booking_links_conversation_idx').on(t.tenantId, t.conversationId, t.branchId),
+    index('booking_links_created_by_idx').on(t.tenantId, t.createdBy),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// A hold occupies [starts_at, blocked_until) while released_at IS NULL AND expires_at > now().
+export const appointmentHolds = pgTable(
+  'appointment_holds',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    kind: text('kind', { enum: APPOINTMENT_HOLD_KINDS }).notNull(),
+    bookingLinkId: uuid('booking_link_id'),
+    appointmentId: uuid('appointment_id'),
+    branchId: uuid('branch_id').notNull(),
+    resourceId: uuid('resource_id'),
+    performerUserId: uuid('performer_user_id').notNull(),
+    startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
+    endsAt: timestamp('ends_at', { withTimezone: true }).notNull(),
+    blockedUntil: timestamp('blocked_until', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    releasedAt: timestamp('released_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('appointment_holds_tenant_id_id_key').on(t.tenantId, t.id),
+    check('appointment_holds_kind', sql`${t.kind} IN (${inList(APPOINTMENT_HOLD_KINDS)})`),
+    check(
+      'appointment_holds_kind_booking_link',
+      sql`(${t.kind} = 'booking') = (${t.bookingLinkId} IS NOT NULL)`,
+    ),
+    check(
+      'appointment_holds_kind_appointment',
+      sql`(${t.kind} = 'proposal') = (${t.appointmentId} IS NOT NULL)`,
+    ),
+    check(
+      'appointment_holds_time_order',
+      sql`${t.startsAt} < ${t.endsAt} AND ${t.endsAt} <= ${t.blockedUntil}`,
+    ),
+    check(
+      'appointment_holds_expiry_window',
+      sql`${t.expiresAt} > ${t.createdAt} AND ${t.expiresAt} <= ${t.createdAt} + CASE ${t.kind} WHEN 'booking' THEN interval '15 minutes' ELSE interval '24 hours' END`,
+    ),
+    foreignKey({
+      name: 'appointment_holds_booking_link_fk',
+      columns: [t.tenantId, t.bookingLinkId, t.branchId],
+      foreignColumns: [bookingLinks.tenantId, bookingLinks.id, bookingLinks.branchId],
+    }),
+    foreignKey({
+      name: 'appointment_holds_appointment_fk',
+      columns: [t.tenantId, t.appointmentId, t.branchId],
+      foreignColumns: [appointments.tenantId, appointments.id, appointments.branchId],
+    }),
+    branchFk('appointment_holds_branch_fk', t),
+    foreignKey({
+      name: 'appointment_holds_resource_fk',
+      columns: [t.tenantId, t.branchId, t.resourceId],
+      foreignColumns: [resources.tenantId, resources.branchId, resources.id],
+    }),
+    performerFk('appointment_holds_performer_fk', t, t.performerUserId),
+    uniqueIndex('appointment_holds_open_link_key')
+      .on(t.tenantId, t.bookingLinkId)
+      .where(sql`${t.kind} = 'booking' AND ${t.releasedAt} IS NULL`),
+    uniqueIndex('appointment_holds_open_proposal_key')
+      .on(t.tenantId, t.appointmentId)
+      .where(sql`${t.kind} = 'proposal' AND ${t.releasedAt} IS NULL`),
+    index('appointment_holds_performer_idx').on(t.tenantId, t.performerUserId, t.startsAt),
+    index('appointment_holds_resource_idx')
+      .on(t.tenantId, t.resourceId, t.startsAt)
+      .where(sql`${t.resourceId} IS NOT NULL`),
+    index('appointment_holds_expiry_idx').on(t.tenantId, t.expiresAt),
+    index('appointment_holds_branch_idx').on(t.tenantId, t.branchId),
     tenantIsolation(),
   ],
 ).enableRLS();

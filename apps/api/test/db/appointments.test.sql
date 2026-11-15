@@ -1,7 +1,8 @@
 -- S4-03a, migration 0055: exact catalog and owner-side data contract of appointments and the
 -- append-only appointment_status_history; always rolled back. Rows are inserted with
 -- source = 'staff' only: source = 'booking_link' appears in negative cases stopped by a CHECK
--- (CHECKs run before the booking_links FK that 0056 adds).
+-- (CHECKs run before the booking_links FK that 0056 adds; its positive cases live in
+-- booking-links-holds.test.sql).
 \set ON_ERROR_STOP 1
 BEGIN;
 DO $suite$
@@ -27,8 +28,8 @@ BEGIN
    'id,tenant_id,customer_id,branch_id,service_id,performer_user_id,preferred_performer_user_id,resource_id,starts_at,ends_at,blocked_until,proposed_starts_at,proposed_ends_at,proposed_expires_at,status,source,booking_link_id,created_by,customer_note,internal_note,contact_name,contact_phone_e164,consent_text_version,consented_at,customer_not_notified,idempotency_key,version,created_at,updated_at',
    'blocked_until:spa_app:UPDATE,customer_not_notified:spa_app:UPDATE,ends_at:spa_app:UPDATE,internal_note:spa_app:UPDATE,performer_user_id:spa_app:UPDATE,preferred_performer_user_id:spa_app:UPDATE,proposed_ends_at:spa_app:UPDATE,proposed_expires_at:spa_app:UPDATE,proposed_starts_at:spa_app:UPDATE,resource_id:spa_app:UPDATE,starts_at:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE',
    'keys_final:refuse_column_change(),no_truncate:refuse_truncate()',
-   'appointments_branch_fk,appointments_consent_pair,appointments_consent_required,appointments_consent_text_version_format,appointments_contact_name_length,appointments_contact_phone_format,appointments_created_by_fk,appointments_customer_fk,appointments_customer_note_length,appointments_idempotency_key_length,appointments_internal_note_length,appointments_performer_fk,appointments_performer_required,appointments_pkey,appointments_preferred_performer_fk,appointments_proposal_complete,appointments_proposal_order,appointments_proposal_required,appointments_resource_fk,appointments_service_fk,appointments_source,appointments_source_creator,appointments_source_link,appointments_status,appointments_tenant_id_id_branch_id_key,appointments_tenant_id_id_key,appointments_time_order,appointments_version_positive',
-   14, ARRAY['DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']),
+   'appointments_booking_link_fk,appointments_branch_fk,appointments_consent_pair,appointments_consent_required,appointments_consent_text_version_format,appointments_contact_name_length,appointments_contact_phone_format,appointments_created_by_fk,appointments_customer_fk,appointments_customer_note_length,appointments_idempotency_key_length,appointments_internal_note_length,appointments_performer_fk,appointments_performer_required,appointments_pkey,appointments_preferred_performer_fk,appointments_proposal_complete,appointments_proposal_order,appointments_proposal_required,appointments_resource_fk,appointments_service_fk,appointments_source,appointments_source_creator,appointments_source_link,appointments_status,appointments_tenant_id_id_branch_id_key,appointments_tenant_id_id_key,appointments_time_order,appointments_version_positive',
+   15, ARRAY['DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']),
   ('public.appointment_status_history'::regclass, 'spa_app:SELECT',
    'id,tenant_id,appointment_id,from_status,to_status,actor_kind,actor_user_id,reason_code,reason,created_at',
    'actor_kind:spa_app:INSERT,actor_user_id:spa_app:INSERT,appointment_id:spa_app:INSERT,from_status:spa_app:INSERT,id:spa_app:INSERT,reason:spa_app:INSERT,reason_code:spa_app:INSERT,tenant_id:spa_app:INSERT,to_status:spa_app:INSERT',
@@ -80,7 +81,8 @@ BEGIN
   SELECT count(*) INTO n FROM pg_index WHERE indrelid = r.tbl;
   IF n <> r.idx THEN RAISE EXCEPTION '%: % indexes, expected %', r.tbl, n, r.idx; END IF;
  END LOOP;
- -- Exact keys and foreign keys: tenant-leading, no ON DELETE action, no FK on booking_link_id yet.
+ -- Exact keys and foreign keys: tenant-leading, no ON DELETE action (the booking_link_id FK of
+ -- 0056 is checked in booking-links-holds.test.sql).
  FOR r IN SELECT * FROM (VALUES
   ('appointments_pkey', 'PRIMARY KEY (id)'),
   ('appointments_tenant_id_id_key', 'UNIQUE (tenant_id, id)'),
@@ -292,7 +294,7 @@ BEGIN
   ('UPDATE appointments SET created_by = $5 WHERE id = $1', '42501'),
   ('UPDATE appointment_status_history SET reason = ''x'' WHERE appointment_id = $1', '42501'),
   ('DELETE FROM appointment_status_history WHERE appointment_id = $1', '42501'),
-  ('TRUNCATE appointments, appointment_status_history', '42501'),
+  ('TRUNCATE appointments, appointment_status_history, booking_links, appointment_holds', '42501'),
   ('TRUNCATE appointments CASCADE', '42501'),
   ('TRUNCATE appointment_status_history', '42501')
  ) AS v(s, c) LOOP

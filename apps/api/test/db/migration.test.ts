@@ -638,6 +638,41 @@ describe('migrations 0000-0003: tenant tables', () => {
           'tenant_id',
           'to_status',
         ]),
+        // S4-03b, migration 0056: never revoked_at / released_at, created_at or updated_at.
+        ...insert('booking_links', [
+          'appointment_id',
+          'branch_id',
+          'conversation_id',
+          'created_by',
+          'customer_id',
+          'expires_at',
+          'id',
+          'purpose',
+          'tenant_id',
+          'token_digest',
+        ]),
+        ...['booking_links.revoked_at', 'booking_links.updated_at'].map((col) => ({
+          col,
+          privileges: 'UPDATE',
+        })),
+        ...insert('appointment_holds', [
+          'appointment_id',
+          'blocked_until',
+          'booking_link_id',
+          'branch_id',
+          'ends_at',
+          'expires_at',
+          'id',
+          'kind',
+          'performer_user_id',
+          'resource_id',
+          'starts_at',
+          'tenant_id',
+        ]),
+        ...['appointment_holds.released_at', 'appointment_holds.updated_at'].map((col) => ({
+          col,
+          privileges: 'UPDATE',
+        })),
         // S3-03a, migration 0044.
         { col: 'customers.address', privileges: 'UPDATE' },
         { col: 'customers.birth_date', privileges: 'UPDATE' },
@@ -1406,6 +1441,9 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   '0000_tenants_branches.sql': ['branches_tenant_fk'],
   // S3-03a: new nullable self-FK; SELECT revoked/restored around validation, as in 0005.
   '0044_s3_customer_profile_merge.sql': ['customers_merged_into_fk'],
+  // S4-03b: FK of the existing nullable appointments.booking_link_id (null on every row) to the new
+  // booking_links; SELECT revoked/restored around validation, as in 0044.
+  '0056_s4_booking_links_holds.sql': ['appointments_booking_link_fk'],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.
@@ -1708,6 +1746,27 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     expect(fk).toBeGreaterThan(0);
     expect(statements[fk - 1]?.trim()).toBe('REVOKE SELECT ON TABLE "customers" FROM spa_migrator');
     expect(statements[fk + 1]?.trim()).toBe('GRANT SELECT ON TABLE "customers" TO spa_migrator');
+    expect(text).not.toMatch(
+      /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security)/i,
+    );
+  });
+
+  it('0056 validates the appointments FK to booking_links without a FORCE RLS join', () => {
+    const text = readFileSync(
+      new URL('../../db/migrations/0056_s4_booking_links_holds.sql', import.meta.url),
+      'utf8',
+    );
+    const statements = sqlStatements(text);
+    const fk = statements.findIndex((s) =>
+      s.includes('ADD CONSTRAINT "appointments_booking_link_fk"'),
+    );
+    expect(fk).toBeGreaterThan(0);
+    expect(statements[fk - 1]?.trim()).toMatch(
+      /REVOKE SELECT ON TABLE "appointments" FROM spa_migrator$/,
+    );
+    expect(statements[fk + 1]?.trim()).toMatch(
+      /GRANT SELECT ON TABLE "appointments" TO spa_migrator$/,
+    );
     expect(text).not.toMatch(
       /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security)/i,
     );
