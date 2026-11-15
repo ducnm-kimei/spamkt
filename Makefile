@@ -27,7 +27,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (local CI, cook2 verify.sh) runs at once. Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status cook3 cook3-bg up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cook cook-check cook-status cook2 cook2-xc cook2-check cook2-status cook3 cook3-bg up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -437,6 +437,13 @@ cook3: ## Run /cook3 (cook2 with Claude implementing, no Codex) in the backgroun
 cook3-bg: ## make cook3 detached from this terminal or tool session; status/stop with make cook2-status|cook2-stop T=<T>
 	@test -n "$(T)" || (echo "usage: make cook3-bg T=S2 [MERGE=owner]" && exit 1)
 	@COOK_FLOW=3 $(MAKE) --no-print-directory cook2-bg T=$(T) MERGE=$(MERGE)
+
+cook2-xc: ## cook2-bg with Codex via a third-party API key (~/.codex-acc2); Claude account = this shell's CLAUDE_CONFIG_DIR
+	@test -n "$(T)" || (echo "usage: make cook2-xc T=S3 [MERGE=owner]" && exit 1)
+	@f="$${COOK2_XC_ENV:-$$HOME/.codex-acc2/env}"; \
+	test -r "$$f" || { echo "cook2-xc: $$f missing (THIRDPARTY_API_KEY=...; config in $$HOME/.codex-acc2/config.toml)"; exit 1; }; \
+	set -a; . "$$f"; set +a; \
+	CODEX_HOME="$${COOK2_XC_HOME:-$$HOME/.codex-acc2}" $(MAKE) --no-print-directory cook2-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
 cook2-stop: ## Stop the /cook2 runner of T: closes its session, leftover helpers and containers, stops its stack
 	@test -n "$(T)" || (echo "usage: make cook2-stop T=S2" && exit 1)
