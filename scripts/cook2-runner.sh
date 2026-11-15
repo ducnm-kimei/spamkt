@@ -214,9 +214,17 @@ cook_result() { # $1 file with stripped output → prints done|stopped or nothin
 # tokens of context, while continuing an old one re-reads everything it has accumulated on every turn.
 start_session() { # no args
   local prompt out
-  python3 scripts/cook2-helpers/sprint-report.py "$TARGET" >/dev/null 2>&1 || true   # SKILL.md §5: what the session reads first
+  local report=".cook2/$TARGET/sprint-report.md" fresh=""
+  # SKILL.md §5: the session resumes from this report, but only when it was just built; a missing helper (old
+  # worktree) or a failed build keeps the old resume prompt, so a stale report is never read as fresh.
+  if [ "$(python3 scripts/cook2-helpers/sprint-report.py "$TARGET" 2>/dev/null)" = "$report" ] \
+    && ! head -1 "$report" 2>/dev/null | grep -q 'LỖI khi sinh'; then fresh=1; fi
   if [ -f ".cook2/$TARGET/state.json" ]; then
-    prompt="$FLOW $TARGET $MERGE_MODE tiếp tục: khôi phục trạng thái từ .cook2/$TARGET/sprint-report.md (§5, chỉ đọc file đó và các dòng nó chỉ); không làm lại bước đã xong."
+    if [ -n "$fresh" ]; then
+      prompt="$FLOW $TARGET $MERGE_MODE tiếp tục: khôi phục trạng thái từ $report (§5); không làm lại bước đã xong."
+    else
+      prompt="$FLOW $TARGET $MERGE_MODE tiếp tục: khôi phục trạng thái từ .cook2/$TARGET/state.json, docs/plan/tasks và các PR đang mở; không làm lại bước đã xong."
+    fi
   else
     prompt="$FLOW $TARGET $MERGE_MODE"
   fi

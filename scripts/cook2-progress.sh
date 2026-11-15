@@ -76,5 +76,6 @@ if q: print("  queue: " + ", ".join(f"{t}={v}" for t,v in q.items()))' "$D/state
     tail -n 8 "$D/runner/runner.log" 2>/dev/null || echo "  (chưa có)"
     ;;
 esac
-case "$cmd" in event|pr) python3 scripts/cook2-helpers/sprint-report.py "$TARGET" >/dev/null 2>&1 || true ;; esac
+# In the background: gh may take up to 25 s and must not hold up the session's turn.
+case "$cmd" in event|pr) (python3 scripts/cook2-helpers/sprint-report.py "$TARGET" </dev/null >/dev/null 2>&1 &) ;; esac
 exit 0
