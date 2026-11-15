@@ -259,6 +259,22 @@
         "required": ["items", "nextCursor"],
         "type": "object"
       },
+      "BookingPatchDto": {
+        "properties": {
+          "consentTextVersion": {
+            "nullable": true,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
+            "type": "string"
+          },
+          "messageTemplates": {
+            "$ref": "#/components/schemas/TemplatePatchDto"
+          },
+          "publicEnabled": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "BookingResourceDto": {
         "properties": {
           "branchId": {
@@ -398,6 +414,52 @@
           }
         },
         "required": ["items"],
+        "type": "object"
+      },
+      "BookingSettingsDto": {
+        "properties": {
+          "consentTextVersion": {
+            "nullable": true,
+            "type": "string"
+          },
+          "messageTemplates": {
+            "$ref": "#/components/schemas/BookingTemplatesDto"
+          },
+          "publicEnabled": {
+            "type": "boolean"
+          }
+        },
+        "required": ["publicEnabled", "messageTemplates", "consentTextVersion"],
+        "type": "object"
+      },
+      "BookingTemplateDto": {
+        "properties": {
+          "isDefault": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": ["text", "isDefault"],
+        "type": "object"
+      },
+      "BookingTemplatesDto": {
+        "properties": {
+          "confirmed": {
+            "$ref": "#/components/schemas/BookingTemplateDto"
+          },
+          "proposed": {
+            "$ref": "#/components/schemas/BookingTemplateDto"
+          },
+          "received": {
+            "$ref": "#/components/schemas/BookingTemplateDto"
+          },
+          "rejected": {
+            "$ref": "#/components/schemas/BookingTemplateDto"
+          }
+        },
+        "required": ["received", "confirmed", "proposed", "rejected"],
         "type": "object"
       },
       "BranchBookingSettingsDto": {
@@ -5910,6 +5972,31 @@
           }
         },
         "required": ["code", "name", "active", "features"],
+        "type": "object"
+      },
+      "TemplatePatchDto": {
+        "properties": {
+          "confirmed": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "proposed": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "received": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "rejected": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "TenantProfileDto": {
@@ -20922,6 +21009,202 @@
         "summary": "Change the display name, brand color, login OTP, lock-screen privacy, SLA threshold and/or consent text version (only the keys sent).",
         "tags": ["tenant"],
         "x-permission": "tenant.settings",
+        "x-route-access": "permission"
+      }
+    },
+    "/tenant/booking": {
+      "get": {
+        "operationId": "getTenantBooking",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingSettingsDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "PERMISSION_DENIED: missing booking.settings. The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "NOT_FOUND: tenant unavailable. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Effective tenant booking settings; any granted scope.",
+        "tags": ["booking"],
+        "x-permission": "booking.settings",
+        "x-route-access": "permission"
+      },
+      "patch": {
+        "operationId": "patchTenantBooking",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BookingPatchDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingSettingsDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "BAD_REQUEST, CONSENT_VERSION_REQUIRED or TEMPLATE_INVALID_CHARACTER, TEMPLATE_EMPTY, TEMPLATE_TOO_LONG, TEMPLATE_VARIABLE_INVALID, TEMPLATE_CONTAINS_PHONE, TEMPLATE_RENDERED_TOO_LONG; detail contains only the template key."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "PERMISSION_DENIED: booking.settings all required. Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "NOT_FOUND: tenant unavailable. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Update booking settings; requires all scope. Null templates restore defaults.",
+        "tags": ["booking"],
+        "x-permission": "booking.settings",
         "x-route-access": "permission"
       }
     },

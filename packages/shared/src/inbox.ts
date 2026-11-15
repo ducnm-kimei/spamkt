@@ -1,6 +1,7 @@
 // S2-13; US-INB-04/05/08; erd.md decisions 11, 20; permissions.md §5; CLAUDE.md invariants 2, 7.
 // Inbox read API: strict responses, so no provider id, media source link or storage key leaves.
 import { z } from 'zod';
+import { PHONE_IN_TEXT } from './phone-in-text.ts';
 import { cursorSchema } from './api-contracts.ts';
 import { maskPhone } from './me.ts';
 import { messageOriginSchema, sendContentSchema, threadTypeSchema } from './messaging.ts';
@@ -27,7 +28,7 @@ export const INBOX_SEND_STATUSES = ['queued', 'sent', 'failed', 'unknown'] as co
 export const conversationStatusSchema = z.enum(INBOX_CONVERSATION_STATUSES);
 export type ConversationStatus = z.infer<typeof conversationStatusSchema>;
 // Any run of 9+ digits, with up to 2 of ` .()+-` between digits (national, landline, +84, foreign).
-const PHONE_IN_TEXT = /(?<![0-9])[+(]*[0-9](?:[ .()+-]{0,2}[0-9]){8,}/g;
+// Rule shared with booking template validation.
 /** Every phone-like number in free text (a Zalo name) masked by maskPhone: last 3 digits stay. */
 export function maskPhonesInText(text: string): string {
   return text.replace(PHONE_IN_TEXT, (match) => {

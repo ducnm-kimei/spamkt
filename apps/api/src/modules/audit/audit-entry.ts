@@ -11,6 +11,7 @@
 // (owner decision, 21/10, #83). Each business operation records its event in its own task.
 import { isValidRequestId } from '@spamkt/logger';
 import {
+  BOOKING_TEMPLATE_KEYS,
   CHANNEL_KINDS,
   CLINICAL_PROFILE_FIELDS,
   CONSENT_METHODS,
@@ -396,7 +397,12 @@ export const AUDIT_ACTIONS = Object.freeze({
     // S3-16a: tenant chat SLA threshold in minutes (null = off), before/after.
     slaMinutes: z.int().min(SLA_MINUTES_MIN).max(SLA_MINUTES_MAX).nullable(),
     // S3-12b: the consent text version label, a restricted pattern (never the text), before/after.
-    consentTextVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN),
+    consentTextVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN).nullable(),
+    publicEnabled: flag,
+    templateKeys: z
+      .array(z.enum(BOOKING_TEMPLATE_KEYS))
+      .max(BOOKING_TEMPLATE_KEYS.length)
+      .refine(distinct),
     autoApproveBookings: flag,
     displayName: changed,
     settingKeys: z.array(code).max(MAX_LIST),
