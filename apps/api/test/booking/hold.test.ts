@@ -234,7 +234,7 @@ it('converts a hold on R2 after the earlier resource R1 becomes free', async () 
   });
 });
 
-it('converts a live hold after the minimum lead window moves past the held start', async () => {
+it('converts a hold that was valid at creation when conversion moves inside minimum lead', async () => {
   const tenantId = await createTestTenant();
   const fixtureData = await withTenant(tenantId, async (tx) => {
     const base = await fixture(tx, tenantId);
@@ -243,18 +243,57 @@ it('converts a live hold after the minimum lead window moves past the held start
         sql`SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now`,
       )
     ).rows[0]!.now;
-    const startsAt = now + 125 * 60_000;
+    const startsAt = now + 121 * 60_000;
     await tx.execute(sql`UPDATE branch_booking_settings SET min_lead_minutes=120
       WHERE branch_id=${base.branchId}`);
     return { ...base, startsAt };
   });
   const created = await hold(fixtureData);
+  await asOwnerTenant(tenantId, (client) =>
+    client.query(
+      `UPDATE appointment_holds SET created_at = clock_timestamp() - interval '2 minutes',
+        expires_at = clock_timestamp() + interval '13 minutes' WHERE id = $1`,
+      [created.id],
+    ),
+  );
   const appointment = await service.convertHoldToAppointment(tenantId, conversion(fixtureData));
   expect(appointment.status).toBe('pending');
   await withTenant(tenantId, async (tx) => {
     expect(
       (await tx.execute(sql`SELECT id FROM appointment_holds WHERE id=${created.id}`)).rows,
     ).toHaveLength(0);
+  });
+});
+
+it('rejects conversion when a service requiring a resource is substituted for a resource-free hold', async () => {
+  const tenantId = await createTestTenant();
+  const f = await withTenant(tenantId, async (tx) => {
+    const base = await fixture(tx, tenantId);
+    const resourceFreeServiceId = uuidv7();
+    await tx.execute(sql`INSERT INTO services (id,tenant_id,name,duration_minutes,cleanup_minutes,resource_kind)
+      VALUES (${resourceFreeServiceId},${tenantId},'Resource-free service',30,15,NULL)`);
+    await tx.execute(sql`INSERT INTO branch_services (tenant_id,branch_id,service_id)
+      VALUES (${tenantId},${base.branchId},${resourceFreeServiceId})`);
+    await tx.execute(sql`INSERT INTO staff_skills (tenant_id,branch_id,user_id,service_id)
+      VALUES (${tenantId},${base.branchId},${base.userId},${resourceFreeServiceId})`);
+    return { ...base, resourceFreeServiceId };
+  });
+  const created = await service.createHold(tenantId, {
+    ownerId: f.linkId,
+    branchId: f.branchId,
+    serviceId: f.resourceFreeServiceId,
+    startsAt: f.startsAt,
+    performerUserId: f.userId,
+  });
+  expect(created.resourceId).toBeNull();
+  await expect(
+    service.convertHoldToAppointment(tenantId, {
+      ...conversion(f),
+      serviceId: f.serviceId,
+    }),
+  ).rejects.toMatchObject({ status: 409, code: 'HOLD_SERVICE_MISMATCH' });
+  await withTenant(tenantId, async (tx) => {
+    expect((await tx.execute(sql`SELECT 1 FROM appointments`)).rows).toHaveLength(0);
   });
 });
 

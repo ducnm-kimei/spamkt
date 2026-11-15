@@ -107,6 +107,11 @@ export class HoldService {
         const performer = params.performerUserId ?? frame.suggestedPerformerId;
         const resource = frame.suggestedResourceId;
         if (
+          performer &&
+          !eligiblePerformers.some((id) => id.toLowerCase() === performer.toLowerCase())
+        )
+          throw fail(409, 'SLOT_UNAVAILABLE');
+        if (
           params.resourceCandidateIds &&
           resource &&
           !params.resourceCandidateIds
@@ -236,11 +241,13 @@ export class HoldService {
       if (frame.blockedUntil - frame.startsAt !== heldBlockedDuration)
         throw fail(409, 'HOLD_SERVICE_MISMATCH');
       if (
-        holdData.resourceId &&
-        !frame.freeResourceIds.some(
-          (resourceId) =>
-            resourceId.toLowerCase() === (holdData.resourceId as string).toLowerCase(),
-        )
+        (available.service.resourceKind === null && holdData.resourceId !== null) ||
+        (available.service.resourceKind !== null &&
+          (!holdData.resourceId ||
+            !frame.freeResourceIds.some(
+              (resourceId) =>
+                resourceId.toLowerCase() === (holdData.resourceId as string).toLowerCase(),
+            )))
       )
         throw fail(409, 'HOLD_SERVICE_MISMATCH');
       const id = uuidv7();
