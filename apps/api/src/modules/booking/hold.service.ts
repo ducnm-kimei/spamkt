@@ -78,13 +78,20 @@ export class HoldService {
           serviceId: params.serviceId,
           date: dateFor(params.startsAt),
         });
-        const eligiblePerformer = params.performerUserId ?? candidatesInput.performers[0]?.userId;
-        if (!eligiblePerformer) throw fail(409, 'SLOT_UNAVAILABLE');
+        const eligiblePerformers = candidatesInput.performers.map((performer) => performer.userId);
+        const eligiblePerformer = params.performerUserId;
+        if (
+          eligiblePerformers.length === 0 ||
+          (eligiblePerformer && !eligiblePerformers.includes(eligiblePerformer.toLowerCase()))
+        )
+          throw fail(409, 'SLOT_UNAVAILABLE');
         await lockFrame(tx, {
           ...params,
           date: dateFor(params.startsAt),
           resourceCandidateIds: candidates,
-          performerUserId: eligiblePerformer,
+          ...(eligiblePerformer
+            ? { performerUserId: eligiblePerformer }
+            : { performerUserIds: eligiblePerformers }),
         });
         // Replacing a hold is atomic: release the owner's previous row before evaluating the new frame.
         // If evaluation or insertion fails, withTenant rolls the release back with the transaction.
@@ -93,7 +100,7 @@ export class HoldService {
           branchId: params.branchId,
           serviceId: params.serviceId,
           date: dateFor(params.startsAt),
-          preferredPerformerId: eligiblePerformer,
+          ...(eligiblePerformer ? { preferredPerformerId: eligiblePerformer } : {}),
         });
         const frame = evaluateSlot({ ...input, now: dbNow }, params.startsAt);
         if (!frame) throw fail(409, 'SLOT_UNAVAILABLE');
@@ -229,8 +236,11 @@ export class HoldService {
       if (frame.blockedUntil - frame.startsAt !== heldBlockedDuration)
         throw fail(409, 'HOLD_SERVICE_MISMATCH');
       if (
-        (frame.suggestedResourceId?.toLowerCase() ?? null) !==
-        ((holdData.resourceId as string | null)?.toLowerCase() ?? null)
+        holdData.resourceId &&
+        !frame.freeResourceIds.some(
+          (resourceId) =>
+            resourceId.toLowerCase() === (holdData.resourceId as string).toLowerCase(),
+        )
       )
         throw fail(409, 'HOLD_SERVICE_MISMATCH');
       const id = uuidv7();
@@ -273,13 +283,18 @@ export class HoldService {
         date: dateFor(params.startsAt),
         ...(params.performerUserId ? { preferredPerformerId: params.performerUserId } : {}),
       });
-      const performerUserId = params.performerUserId ?? eligible.performers[0]?.userId ?? '';
-      if (!performerUserId) throw fail(409, 'SLOT_UNAVAILABLE');
+      const performerUserId = params.performerUserId;
+      const eligiblePerformers = eligible.performers.map((performer) => performer.userId);
+      if (
+        eligiblePerformers.length === 0 ||
+        (performerUserId && !eligiblePerformers.includes(performerUserId.toLowerCase()))
+      )
+        throw fail(409, 'SLOT_UNAVAILABLE');
       await lockFrame(tx, {
         ...params,
         date: dateFor(params.startsAt),
         resourceCandidateIds: candidates,
-        performerUserId,
+        ...(performerUserId ? { performerUserId } : { performerUserIds: eligiblePerformers }),
         excludeAppointmentId: params.appointmentId,
       });
       await releaseBookingHold(tx, params.appointmentId, 'proposal');
@@ -287,7 +302,7 @@ export class HoldService {
         branchId: params.branchId,
         serviceId: params.serviceId,
         date: dateFor(params.startsAt),
-        preferredPerformerId: performerUserId,
+        ...(performerUserId ? { preferredPerformerId: performerUserId } : {}),
         excludeAppointmentId: params.appointmentId,
       });
       const frame = evaluateSlot({ ...available, now: dbNow }, params.startsAt);
@@ -313,6 +328,10 @@ export class HoldService {
           least(now()+interval '24 hours',to_timestamp(${params.startsAt}/1000.0)))
         RETURNING id::text,expires_at AS "expiresAt"`);
       return { ...row.rows[0]!, ...frame };
+    }).catch((error: unknown) => {
+      if (sqlState(error) === '23505') throw fail(409, 'BOOKING_ALREADY_OPEN');
+      if (sqlState(error) === '22P02') throw fail(422, 'BAD_REQUEST');
+      throw error;
     });
     try {
       await enqueueHoldCleanup(tenantId);

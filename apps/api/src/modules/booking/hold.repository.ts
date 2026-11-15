@@ -8,7 +8,11 @@ const rowsOf = async <T>(tx: Tx, query: SQL) =>
 
 export async function lockFrame(
   tx: Tx,
-  params: AvailabilityParams & { resourceCandidateIds: readonly string[]; performerUserId: string },
+  params: AvailabilityParams & {
+    resourceCandidateIds: readonly string[];
+    performerUserId?: string;
+    performerUserIds?: readonly string[];
+  },
 ): Promise<AvailabilityInput> {
   if (params.resourceCandidateIds.length) {
     await rowsOf(
@@ -17,16 +21,21 @@ export async function lockFrame(
       ORDER BY id FOR NO KEY UPDATE`,
     );
   }
-  await rowsOf(
-    tx,
-    sql`SELECT branch_id FROM branch_performers
-    WHERE user_id = ${params.performerUserId}::uuid ORDER BY user_id, branch_id FOR NO KEY UPDATE`,
-  );
+  const performerIds =
+    params.performerUserIds ?? (params.performerUserId ? [params.performerUserId] : []);
+  if (performerIds.length) {
+    await rowsOf(
+      tx,
+      sql`SELECT branch_id FROM branch_performers
+      WHERE user_id = ANY(${sql.param([...performerIds])}::uuid[])
+      ORDER BY user_id, branch_id FOR NO KEY UPDATE`,
+    );
+  }
   return loadAvailabilityInput(tx, {
     branchId: params.branchId,
     serviceId: params.serviceId,
     date: params.date,
-    preferredPerformerId: params.performerUserId,
+    ...(params.performerUserId ? { preferredPerformerId: params.performerUserId } : {}),
   });
 }
 

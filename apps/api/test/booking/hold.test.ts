@@ -68,6 +68,46 @@ const hold = (f: Fixture, ownerId = f.linkId) =>
     performerUserId: f.userId,
   });
 
+async function addPerformer(tx: Tx, fixtureData: Fixture, userId = uuidv7()) {
+  await tx.execute(sql`INSERT INTO users (id,tenant_id,full_name,email,status)
+    VALUES (${userId},${fixtureData.tenantId},'Additional',${userId + '@test.vn'},'active')`);
+  await tx.execute(sql`INSERT INTO user_branch_roles (id,tenant_id,user_id,role_id,branch_id)
+    SELECT ${uuidv7()},tenant_id,${userId},role_id,NULL FROM user_branch_roles
+    WHERE user_id=${fixtureData.userId} LIMIT 1`);
+  await tx.execute(sql`INSERT INTO branch_performers (tenant_id,branch_id,user_id)
+    VALUES (${fixtureData.tenantId},${fixtureData.branchId},${userId})`);
+  await tx.execute(sql`INSERT INTO staff_skills (tenant_id,branch_id,user_id,service_id)
+    VALUES (${fixtureData.tenantId},${fixtureData.branchId},${userId},${fixtureData.serviceId})`);
+  return userId;
+}
+
+async function pendingAppointment(
+  tx: Tx,
+  fixtureData: Fixture,
+  performerUserId = fixtureData.userId,
+  resourceId: string | null = fixtureData.resourceId,
+  startsAt = fixtureData.startsAt,
+) {
+  const appointmentId = uuidv7();
+  await tx.execute(sql`INSERT INTO appointments (id,tenant_id,customer_id,branch_id,service_id,
+    performer_user_id,resource_id,starts_at,ends_at,blocked_until,status,source,created_by)
+    VALUES (${appointmentId},${fixtureData.tenantId},${fixtureData.customerId},${fixtureData.branchId},
+    ${fixtureData.serviceId},${performerUserId},${resourceId},to_timestamp(${startsAt}/1000.0),
+    to_timestamp(${startsAt}/1000.0)+interval '30 minutes',
+    to_timestamp(${startsAt}/1000.0)+interval '45 minutes','pending','staff',${fixtureData.userId})`);
+  return appointmentId;
+}
+
+const conversion = (fixtureData: Fixture) => ({
+  ownerId: fixtureData.linkId,
+  customerId: fixtureData.customerId,
+  serviceId: fixtureData.serviceId,
+  source: 'booking_link' as const,
+  bookingLinkId: fixtureData.linkId,
+  consentTextVersion: 'v1',
+  idempotencyKey: 'review-hold-conversion-0001',
+});
+
 it('replaces a booking hold for its owner and release is idempotent', async () => {
   const tenantId = await createTestTenant();
   const f = await withTenant(tenantId, (tx) => fixture(tx, tenantId));
@@ -90,17 +130,15 @@ it('chooses an eligible performer rather than the first unqualified performer', 
   const tenantId = await createTestTenant();
   const f = await withTenant(tenantId, async (tx) => {
     const base = await fixture(tx, tenantId);
-    const unqualified = uuidv7();
-    await tx.execute(sql`INSERT INTO users (id,tenant_id,full_name,email,status)
-      VALUES (${unqualified},${tenantId},'Unqualified',${unqualified + '@test.vn'},'active')`);
-    await tx.execute(sql`INSERT INTO branch_performers (tenant_id,branch_id,user_id)
-      VALUES (${tenantId},${base.branchId},${unqualified})`);
-    await tx.execute(
-      sql`UPDATE branch_performers SET is_doctor=true WHERE branch_id=${base.branchId} AND user_id=${base.userId}`,
+    const unqualified = await addPerformer(
+      tx,
+      base,
+      `00000000-0000-7000-8000-${tenantId.replaceAll('-', '').slice(-12)}`,
     );
-    await tx.execute(sql`UPDATE services SET requires_doctor=true WHERE id=${base.serviceId}`);
+    await tx.execute(sql`DELETE FROM staff_skills WHERE user_id=${unqualified}`);
     return { ...base, unqualified };
   });
+  expect(f.unqualified < f.userId).toBe(true);
   const created = await service.createHold(tenantId, {
     ownerId: f.linkId,
     branchId: f.branchId,
@@ -108,6 +146,174 @@ it('chooses an eligible performer rather than the first unqualified performer', 
     startsAt: f.startsAt,
   });
   expect(created.performerUserId).toBe(f.userId);
+});
+
+it.each(['booking', 'proposal'] as const)(
+  'chooses the first free eligible performer for an any-performer %s hold',
+  async (kind) => {
+    const tenantId = await createTestTenant();
+    const fixtureData = await withTenant(tenantId, async (tx) => {
+      const base = await fixture(tx, tenantId);
+      const freeUserId = await addPerformer(tx, base);
+      const freeResourceId = uuidv7();
+      await tx.execute(sql`INSERT INTO resources (id,tenant_id,branch_id,name,kind)
+        VALUES (${freeResourceId},${tenantId},${base.branchId},'Second room','room')`);
+      await pendingAppointment(tx, base);
+      const appointmentId = await pendingAppointment(
+        tx,
+        base,
+        freeUserId,
+        freeResourceId,
+        base.startsAt - 3_600_000,
+      );
+      return { ...base, freeUserId, freeResourceId, appointmentId };
+    });
+    expect(fixtureData.userId < fixtureData.freeUserId).toBe(true);
+    const params = {
+      ownerId: fixtureData.linkId,
+      branchId: fixtureData.branchId,
+      serviceId: fixtureData.serviceId,
+      startsAt: fixtureData.startsAt,
+    };
+    const created =
+      kind === 'booking'
+        ? await service.createHold(tenantId, params)
+        : await service.holdProposal(tenantId, {
+            ...params,
+            appointmentId: fixtureData.appointmentId,
+          });
+    await withTenant(tenantId, async (tx) => {
+      expect(
+        (
+          await tx.execute(sql`SELECT performer_user_id::text AS "performerUserId",
+            resource_id::text AS "resourceId" FROM appointment_holds WHERE id=${created.id}`)
+        ).rows,
+      ).toEqual([
+        { performerUserId: fixtureData.freeUserId, resourceId: fixtureData.freeResourceId },
+      ]);
+    });
+  },
+);
+
+it('converts a hold on R2 after the earlier resource R1 becomes free', async () => {
+  const tenantId = await createTestTenant();
+  const fixtureData = await withTenant(tenantId, async (tx) => {
+    const base = await fixture(tx, tenantId);
+    const otherUserId = await addPerformer(tx, base);
+    const secondResourceId = uuidv7();
+    await tx.execute(sql`INSERT INTO resources (id,tenant_id,branch_id,name,kind)
+      VALUES (${secondResourceId},${tenantId},${base.branchId},'Second room','room')`);
+    const occupyingId = await pendingAppointment(tx, base, otherUserId);
+    return { ...base, secondResourceId, occupyingId };
+  });
+  expect(fixtureData.resourceId < fixtureData.secondResourceId).toBe(true);
+  const created = await hold(fixtureData);
+  expect(created.resourceId).toBe(fixtureData.secondResourceId);
+  await withTenant(tenantId, (tx) =>
+    tx.execute(sql`UPDATE appointments SET status='cancelled'
+    WHERE id=${fixtureData.occupyingId}`),
+  );
+  const appointment = await service.convertHoldToAppointment(tenantId, conversion(fixtureData));
+  expect(appointment.status).toBe('pending');
+  await withTenant(tenantId, async (tx) => {
+    expect(
+      (
+        await tx.execute(sql`SELECT resource_id::text AS "resourceId" FROM appointments
+      WHERE id=${appointment.id}`)
+      ).rows,
+    ).toEqual([{ resourceId: fixtureData.secondResourceId }]);
+    expect(
+      (await tx.execute(sql`SELECT 1 FROM appointment_holds WHERE id=${created.id}`)).rows,
+    ).toHaveLength(0);
+    expect(
+      (
+        await tx.execute(sql`SELECT from_status AS "fromStatus", to_status AS "toStatus",
+      actor_kind AS "actorKind" FROM appointment_status_history WHERE appointment_id=${appointment.id}`)
+      ).rows,
+    ).toEqual([{ fromStatus: null, toStatus: 'pending', actorKind: 'customer' }]);
+  });
+});
+
+it('converts a live hold after the minimum lead window moves past the held start', async () => {
+  const tenantId = await createTestTenant();
+  const fixtureData = await withTenant(tenantId, async (tx) => {
+    const base = await fixture(tx, tenantId);
+    const now = (
+      await tx.execute<{ now: number }>(
+        sql`SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now`,
+      )
+    ).rows[0]!.now;
+    const startsAt = now + 125 * 60_000;
+    await tx.execute(sql`UPDATE branch_booking_settings SET min_lead_minutes=120
+      WHERE branch_id=${base.branchId}`);
+    return { ...base, startsAt };
+  });
+  const created = await hold(fixtureData);
+  const appointment = await service.convertHoldToAppointment(tenantId, conversion(fixtureData));
+  expect(appointment.status).toBe('pending');
+  await withTenant(tenantId, async (tx) => {
+    expect(
+      (await tx.execute(sql`SELECT id FROM appointment_holds WHERE id=${created.id}`)).rows,
+    ).toHaveLength(0);
+  });
+});
+
+it('excludes the original pending appointment when proposing an overlapping time', async () => {
+  const tenantId = await createTestTenant();
+  const fixtureData = await withTenant(tenantId, async (tx) => {
+    const base = await fixture(tx, tenantId);
+    return { ...base, appointmentId: await pendingAppointment(tx, base) };
+  });
+  const proposedStart = fixtureData.startsAt + 30 * 60_000;
+  await expect(
+    service.createHold(tenantId, {
+      ownerId: fixtureData.linkId,
+      branchId: fixtureData.branchId,
+      serviceId: fixtureData.serviceId,
+      startsAt: proposedStart,
+      performerUserId: fixtureData.userId,
+    }),
+  ).rejects.toMatchObject({ status: 409, code: 'SLOT_UNAVAILABLE' });
+  const proposal = await service.holdProposal(tenantId, {
+    ownerId: fixtureData.linkId,
+    appointmentId: fixtureData.appointmentId,
+    branchId: fixtureData.branchId,
+    serviceId: fixtureData.serviceId,
+    startsAt: proposedStart,
+    performerUserId: fixtureData.userId,
+  });
+  expect(proposal.startsAt).toBe(proposedStart);
+  expect(proposal.suggestedPerformerId).toBe(fixtureData.userId);
+  await withTenant(tenantId, async (tx) => {
+    expect(
+      (await tx.execute(sql`SELECT status FROM appointments WHERE id=${fixtureData.appointmentId}`))
+        .rows,
+    ).toEqual([{ status: 'pending' }]);
+    expect(
+      (
+        await tx.execute(sql`SELECT id::text FROM appointment_holds
+      WHERE appointment_id=${fixtureData.appointmentId} AND released_at IS NULL`)
+      ).rows,
+    ).toEqual([{ id: proposal.id }]);
+  });
+});
+
+it('maps an invalid proposal appointment UUID to BAD_REQUEST', async () => {
+  const tenantId = await createTestTenant();
+  const fixtureData = await withTenant(tenantId, (tx) => fixture(tx, tenantId));
+  await expect(
+    service.holdProposal(tenantId, {
+      ownerId: fixtureData.linkId,
+      appointmentId: 'invalid-uuid',
+      branchId: fixtureData.branchId,
+      serviceId: fixtureData.serviceId,
+      startsAt: fixtureData.startsAt,
+      performerUserId: fixtureData.userId,
+    }),
+  ).rejects.toMatchObject({ status: 422, code: 'BAD_REQUEST' });
+  await withTenant(tenantId, async (tx) => {
+    expect((await tx.execute(sql`SELECT 1 FROM appointment_holds`)).rows).toHaveLength(0);
+  });
 });
 
 it('normalizes uppercase performer UUIDs when checking the selected performer', async () => {

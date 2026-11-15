@@ -9,6 +9,15 @@ import { createTestTenant } from '../support/tenant-fixture.js';
 afterAll(closeDatabase);
 const service = new HoldService();
 const tokenDigest = () => createHash('sha256').update(randomBytes(32)).digest();
+const sqlState = (error: unknown): string | undefined => {
+  if (!error || typeof error !== 'object') return undefined;
+  const value = error as { code?: unknown; cause?: { code?: unknown } };
+  return typeof value.code === 'string'
+    ? value.code
+    : typeof value.cause?.code === 'string'
+      ? value.cause.code
+      : undefined;
+};
 async function setup(tx: Tx, tenantId: string) {
   const start = (
     await tx.execute<{ start: number }>(sql`SELECT (extract(epoch FROM
@@ -174,10 +183,7 @@ it('serializes replacing and converting the same owner hold without deadlock', a
     }),
   ]);
   expect(
-    outcomes.some(
-      (result) =>
-        result.status === 'rejected' && (result.reason as { code?: string }).code === '40P01',
-    ),
+    outcomes.some((result) => result.status === 'rejected' && sqlState(result.reason) === '40P01'),
   ).toBe(false);
 });
 
