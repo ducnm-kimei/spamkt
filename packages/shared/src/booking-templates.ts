@@ -42,6 +42,7 @@ export function maxRenderedLength(text: string): number {
   );
 }
 export type BookingTemplateError =
+  | 'TEMPLATE_INVALID_CHARACTER'
   | 'TEMPLATE_EMPTY'
   | 'TEMPLATE_TOO_LONG'
   | 'TEMPLATE_VARIABLE_INVALID'
@@ -52,6 +53,7 @@ export function validateBookingTemplate(
   text: string,
 ): { ok: true } | { ok: false; code: BookingTemplateError } {
   const fail = (code: BookingTemplateError) => ({ ok: false as const, code });
+  if (text.includes('\u0000')) return fail('TEMPLATE_INVALID_CHARACTER');
   if (!text.trim()) return fail('TEMPLATE_EMPTY');
   if (length(text) > BOOKING_TEMPLATE_MAX) return fail('TEMPLATE_TOO_LONG');
   let invalid = false;
@@ -60,11 +62,12 @@ export function validateBookingTemplate(
     return '';
   });
   if (invalid || /[{}]/.test(remaining)) return fail('TEMPLATE_VARIABLE_INVALID');
-  // Normalize compatibility digits, then inspect complete runs rather than substrings of prices.
-  const runs = text.normalize('NFKC').matchAll(/\+?\d(?:[\s.()–—_/\\,·|-]*\d)*/g);
+  // Remove invisible separators after compatibility normalization; inspect every phone window.
+  const normalized = text.normalize('NFKC').replace(/[\u200b-\u200d\ufeff]/g, '');
+  const runs = normalized.matchAll(/\+?\d(?:[\s.()–—_/\\,·|-]*\d)*/g);
   for (const [run] of runs) {
     const digits = run.replace(/\D/g, '');
-    if (/^(?:0\d{9}|84\d{9})$/.test(digits) || (run.startsWith('+') && digits.length >= 8))
+    if (/(?:0\d{9}|84\d{9})/.test(digits) || (run.startsWith('+') && digits.length >= 8))
       return fail('TEMPLATE_CONTAINS_PHONE');
   }
   if (maxRenderedLength(text) > BOOKING_RENDERED_MAX) return fail('TEMPLATE_RENDERED_TOO_LONG');

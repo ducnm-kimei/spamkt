@@ -42,6 +42,11 @@ describe('booking templates', () => {
     });
   });
   it.each([
+    'Hotline 0901234567 - 24/7',
+    '0901234567, 2 chi nhánh',
+    '028 3822 1234',
+    '028 3822 1234 - 24/7',
+    '090\u200b123\u200c45\u200d67\ufeff',
     '090/123/4567',
     '090_123_4567',
     '090–123–4567',
@@ -64,15 +69,27 @@ describe('booking templates', () => {
       code: 'TEMPLATE_CONTAINS_PHONE',
     });
   });
-  it.each([
-    '+10%',
-    '16-11-2026 08:30',
-    '1.000.000-2.000.000đ',
-    '500.000đ',
-    '08:30 16/11/2026',
-    'Phòng 12',
-  ])('allows ordinary numbers %s', (text) => {
-    expect(validateBookingTemplate('received', text)).toEqual({ ok: true });
+  it.each(['+10%', '16-11-2026 08:30', '500.000đ', '08:30 16/11/2026', 'Phòng 12'])(
+    'allows ordinary numbers %s',
+    (text) => {
+      expect(validateBookingTemplate('received', text)).toEqual({ ok: true });
+    },
+  );
+  // fail-safe, templates use variables for date/price
+  it.each(['01/12/2026 09:00', '+10.000.000đ', '1.000.000-2.000.000đ'])(
+    'rejects phone-like date/price %s',
+    (text) => {
+      expect(validateBookingTemplate('received', text)).toEqual({
+        ok: false,
+        code: 'TEMPLATE_CONTAINS_PHONE',
+      });
+    },
+  );
+  it('rejects NUL before it can reach a JSONB write', () => {
+    expect(validateBookingTemplate('received', 'Xin\u0000chào')).toEqual({
+      ok: false,
+      code: 'TEMPLATE_INVALID_CHARACTER',
+    });
   });
   it('bounds worst case rendering, including the exact boundary', () => {
     expect(maxRenderedLength('😀 {ten_khach} {gio_hen}')).toBe(143);

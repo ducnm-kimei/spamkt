@@ -179,3 +179,15 @@ it('requires a consent version when enabling and refuses clearing it while enabl
     (await call('owner', 'PATCH', { publicEnabled: false, consentTextVersion: null })).status,
   ).toBe(200);
 });
+
+it('rejects NUL in template text without changing settings or audit', async () => {
+  const settings = json((await call('owner', 'GET')).text);
+  const before = await audits();
+  const reply = await call('owner', 'PATCH', {
+    messageTemplates: { received: 'Xin\u0000chào' },
+  });
+  expect(codeOf(reply)).toBe('400 TEMPLATE_INVALID_CHARACTER');
+  expect(reply.text).not.toContain('Xin');
+  expect(await audits()).toEqual(before);
+  expect(json((await call('owner', 'GET')).text)).toEqual(settings);
+});

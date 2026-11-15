@@ -14261,7 +14261,7 @@ export interface operations {
           'application/json': components['schemas']['BookingSettingsDto'];
         };
       };
-      /** @description BAD_REQUEST, CONSENT_VERSION_REQUIRED or TEMPLATE_EMPTY, TEMPLATE_TOO_LONG, TEMPLATE_VARIABLE_INVALID, TEMPLATE_CONTAINS_PHONE, TEMPLATE_RENDERED_TOO_LONG; detail contains only the template key. */
+      /** @description BAD_REQUEST, CONSENT_VERSION_REQUIRED or TEMPLATE_INVALID_CHARACTER, TEMPLATE_EMPTY, TEMPLATE_TOO_LONG, TEMPLATE_VARIABLE_INVALID, TEMPLATE_CONTAINS_PHONE, TEMPLATE_RENDERED_TOO_LONG; detail contains only the template key. */
       400: {
         headers: {
           [name: string]: unknown;

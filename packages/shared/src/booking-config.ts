@@ -19,6 +19,8 @@ export const BOOKING_SLOT_STEPS = [5, 10, 15, 30, 60] as const;
 
 /** Business error codes of the booking configuration (errors.ts: modules own their codes). */
 export const BOOKING_CONFIG_ERROR_CODES = {
+  /** 400: template text contains a character PostgreSQL JSONB cannot store. */
+  TEMPLATE_INVALID_CHARACTER: 'TEMPLATE_INVALID_CHARACTER',
   /** 400: the public booking page requires a configured consent version. */
   CONSENT_VERSION_REQUIRED: 'CONSENT_VERSION_REQUIRED',
   /** 409 create/restore: the tenant already has BOOKING_SERVICE_MAX active services. */
