@@ -62,3 +62,4 @@ export * from './booking-auto-approve.ts';
 export * from './booking-availability.ts';
 export * from './booking-config.ts';
 export * from './booking-templates.ts';
+export * from './phone-in-text.ts';

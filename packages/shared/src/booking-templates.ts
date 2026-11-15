@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { isWellFormedText } from './auth.ts';
+import { containsPhoneInText } from './phone-in-text.ts';
 import { consentTextVersionSchema } from './customer-clinical.ts';
 
 export const BOOKING_TEMPLATE_KEYS = ['received', 'confirmed', 'proposed', 'rejected'] as const;
@@ -53,8 +55,8 @@ export function validateBookingTemplate(
   text: string,
 ): { ok: true } | { ok: false; code: BookingTemplateError } {
   const fail = (code: BookingTemplateError) => ({ ok: false as const, code });
-  if (text.includes('\u0000')) return fail('TEMPLATE_INVALID_CHARACTER');
-  if (!text.trim()) return fail('TEMPLATE_EMPTY');
+  if (text.includes('\u0000') || !isWellFormedText(text)) return fail('TEMPLATE_INVALID_CHARACTER');
+  if (!text.replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, '').trim()) return fail('TEMPLATE_EMPTY');
   if (length(text) > BOOKING_TEMPLATE_MAX) return fail('TEMPLATE_TOO_LONG');
   let invalid = false;
   const remaining = text.replace(/\{([^{}]+)\}/g, (_, variable: string) => {
@@ -62,14 +64,7 @@ export function validateBookingTemplate(
     return '';
   });
   if (invalid || /[{}]/.test(remaining)) return fail('TEMPLATE_VARIABLE_INVALID');
-  // Remove invisible separators after compatibility normalization; inspect every phone window.
-  const normalized = text.normalize('NFKC').replace(/[\u200b-\u200d\ufeff]/g, '');
-  const runs = normalized.matchAll(/\+?\d(?:[\s.()–—_/\\,·|-]*\d)*/g);
-  for (const [run] of runs) {
-    const digits = run.replace(/\D/g, '');
-    if (/(?:0\d{9}|84\d{9})/.test(digits) || (run.startsWith('+') && digits.length >= 8))
-      return fail('TEMPLATE_CONTAINS_PHONE');
-  }
+  if (containsPhoneInText(remaining)) return fail('TEMPLATE_CONTAINS_PHONE');
   if (maxRenderedLength(text) > BOOKING_RENDERED_MAX) return fail('TEMPLATE_RENDERED_TOO_LONG');
   return { ok: true };
 }
