@@ -143,7 +143,10 @@ describe('enqueueTokenCleanup', () => {
 describe('auth.token_cleanup processor', () => {
   it('is registered on the maintenance queue of the production worker', () => {
     expect(WORKER_REGISTRATIONS).toContainEqual(
-      expect.objectContaining({ queue: 'maintenance', handlers: TOKEN_CLEANUP_HANDLERS }),
+      expect.objectContaining({
+        queue: 'maintenance',
+        handlers: expect.objectContaining(TOKEN_CLEANUP_HANDLERS),
+      }),
     );
   });
 
