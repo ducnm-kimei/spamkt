@@ -1444,6 +1444,9 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // S4-03b: FK of the existing nullable appointments.booking_link_id (null on every row) to the new
   // booking_links; SELECT revoked/restored around validation, as in 0044.
   '0056_s4_booking_links_holds.sql': ['appointments_booking_link_fk'],
+  // S4-03c: FK of the existing nullable customer_clinical_notes.appointment_id (null on every row
+  // the API wrote) to appointments; SELECT revoked/restored around validation, as in 0056.
+  '0057_s4_appointment_refs.sql': ['customer_clinical_notes_appointment_fk'],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.
@@ -1770,6 +1773,29 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     expect(text).not.toMatch(
       /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security)/i,
     );
+  });
+
+  it('0057 validates the clinical note FK to appointments without a FORCE RLS join', () => {
+    const text = readFileSync(
+      new URL('../../db/migrations/0057_s4_appointment_refs.sql', import.meta.url),
+      'utf8',
+    );
+    const statements = sqlStatements(text);
+    const fk = statements.findIndex((s) =>
+      s.includes('ADD CONSTRAINT "customer_clinical_notes_appointment_fk"'),
+    );
+    expect(fk).toBeGreaterThan(0);
+    expect(statements[fk - 1]?.trim()).toMatch(
+      /REVOKE SELECT ON TABLE "customer_clinical_notes" FROM spa_migrator$/,
+    );
+    expect(statements[fk + 1]?.trim()).toMatch(
+      /GRANT SELECT ON TABLE "customer_clinical_notes" TO spa_migrator$/,
+    );
+    expect(text).not.toMatch(
+      /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security|BYPASSRLS)/i,
+    );
+    // Append-only table: the migration never rewrites rows.
+    expect(text).not.toMatch(/\b(?:UPDATE|DELETE FROM)\s+"?customer_clinical_notes/i);
   });
 
   const forceRls = new Set(['public.tenants', 'public.branches', 'app."Tenant Keys"']);

@@ -749,8 +749,8 @@ Ingest S2-09 phải đặt `source_url=NULL`, tạo dòng `failed` kèm `error_c
 | US-BKG-10 đề xuất giờ khác | `appointments.proposed_*`, `appointment_holds` (`proposal`), `booking_links` (`proposal`) | `appointments.md`, `booking-public.md` |
 | US-BKG-11 từ chối kèm lý do | `appointment_status_history.reason_code`, `reason` | `appointments.md` |
 | US-BKG-12 tin Zalo tự động | `tenants.settings` `booking.messageTemplates`, `appointments.customer_not_notified` | `booking-settings.md`, `inbox.md` |
-| US-BKG-13 thông báo người duyệt, người làm | không bảng mới: `notifications.kind` thêm 4 kind ở S4-03c (mục 12) | `appointments.md` |
-| US-BKG-14 trạng thái tại spa | `appointments.status`, `appointment_status_history`, `customer_clinical_notes.appointment_id` (FK ở S4-03c, mục 13) | `appointments.md` |
+| US-BKG-13 thông báo người duyệt, người làm | không bảng mới: `notifications.kind` thêm 4 kind, migration 0057 (S4-03c, mục 12) | `appointments.md` |
+| US-BKG-14 trạng thái tại spa | `appointments.status`, `appointment_status_history`, `customer_clinical_notes.appointment_id` (FK migration 0057, S4-03c, mục 13) | `appointments.md` |
 | US-BKG-15 trang Lịch hẹn | `appointments` (index theo ngày/cơ sở/người làm/trạng thái) | `appointments.md` |
 | US-BKG-16 lịch hẹn trên hồ sơ, hộp chat | `appointments` (`appointments_customer_idx`) | `inbox.md`, `customer-profile.md` |
 | US-BKG-17 sửa, dời lịch | `appointments.version`, `starts_at`, `performer_user_id`, `resource_id` | `appointments.md` |
@@ -791,13 +791,13 @@ INSERT không `created_at`, `deleted_at`, `updated_at`. Index `(tenant_id, conve
 
 Unique index biểu thức `quick_replies_title_key (tenant_id, coalesce(branch_id, '00000000-0000-0000-0000-000000000000'::uuid), lower(title))`; index `(tenant_id, branch_id)`, `(tenant_id, created_by)`. Tối đa 200 mẫu mỗi tenant (kiểm ở service). Quyền sửa: toàn spa qua `tenant.settings`, cơ sở qua `chat.assign` (đề xuất của kế hoạch S3-01, chờ chủ dự án xác nhận); audit `quick_reply.changed`.
 
-### `notifications` (S3-02b, migration 0043)
+### `notifications` (S3-02b, migration 0043; kind lịch hẹn: migration 0057, S4-03c)
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
 | `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
 | `user_id` | uuid not null | FK `(tenant_id, user_id)` → `users`; người nhận |
-| `kind` | text not null | `mention` \| `assigned` \| `queue` \| `sla` (CHECK) |
+| `kind` | text not null | CHECK `notifications_kind`, 8 giá trị: chat `mention` \| `assigned` \| `queue` \| `sla`; lịch hẹn (migration 0057, S4-03c; S4-11 ghi) `appointment_pending` \| `appointment_pending_overdue` \| `appointment_assigned` \| `appointment_proposal_failed`, với `conversation_id` null và `ref_id` = id lịch hẹn. `user_notification_settings_kinds_disabled` chưa đổi (S4-11 quyết); push hiện chỉ lọc 4 kind chat |
 | `conversation_id` | uuid | FK `(tenant_id, conversation_id)` → `conversations`; null được |
 | `ref_id` | uuid | id ghi chú / bản ghi liên quan; không FK (nhiều loại đích) |
 | `dedupe_key` | text not null | CHECK 1–200 ký tự; ví dụ SLA `sla:<conversation_id>:<awaiting_reply_since>`, mention `mention:<note_id>` |
@@ -882,7 +882,7 @@ Hiệu lực = dòng mới nhất theo `(customer_id, kind)`: index `consents_la
 
 ### `customer_clinical_notes` (S3-04a, migration 0046, append-only)
 
-`id`, `tenant_id`, `customer_id` (FK `(tenant_id, customer_id)` → `customers`), `branch_id` (FK `(tenant_id, branch_id)` → `branches`; lọc phạm vi `branch`), `kind` (`doctor_note` \| `session_note`, CHECK), `body_enc` bytea not null (envelope, AAD `customer_clinical_notes.body_enc:<id>`; CHECK `customer_clinical_notes_body_envelope`: `octet_length(body_enc) BETWEEN 33 AND 16416`), `key_version` integer not null (CHECK `customer_clinical_notes_key_version_positive`: `key_version >= 1`), `author_user_id` (FK `(tenant_id, author_user_id)` → `users`), `appointment_id uuid null` (**không FK**: bảng lịch hẹn là S4; S4 thêm FK tổng hợp sau khi có bảng), `created_at` (mặc định `clock_timestamp()` tại lúc ghi, không phải lúc bắt đầu transaction). Không `updated_at`. Index `customer_clinical_notes_customer_recent_idx (tenant_id, customer_id, created_at desc, id desc)`, `customer_clinical_notes_author_idx (tenant_id, author_user_id)`, `customer_clinical_notes_branch_idx (tenant_id, branch_id)`. Trigger `append_only` dùng `refuse_update_delete()` (UPDATE/DELETE từ chối) + `no_truncate` dùng `refuse_truncate()`; ghi sai thì thêm ghi chú đính chính.
+`id`, `tenant_id`, `customer_id` (FK `(tenant_id, customer_id)` → `customers`), `branch_id` (FK `(tenant_id, branch_id)` → `branches`; lọc phạm vi `branch`), `kind` (`doctor_note` \| `session_note`, CHECK), `body_enc` bytea not null (envelope, AAD `customer_clinical_notes.body_enc:<id>`; CHECK `customer_clinical_notes_body_envelope`: `octet_length(body_enc) BETWEEN 33 AND 16416`), `key_version` integer not null (CHECK `customer_clinical_notes_key_version_positive`: `key_version >= 1`), `author_user_id` (FK `(tenant_id, author_user_id)` → `users`), `appointment_id uuid null` (FK `customer_clinical_notes_appointment_fk (tenant_id, appointment_id)` → `appointments (tenant_id, id)`, migration 0057 (S4-03c); dòng cũ đều null nên FK hợp lệ không cần sửa dữ liệu), `created_at` (mặc định `clock_timestamp()` tại lúc ghi, không phải lúc bắt đầu transaction). Không `updated_at`. Index `customer_clinical_notes_customer_recent_idx (tenant_id, customer_id, created_at desc, id desc)`, `customer_clinical_notes_author_idx (tenant_id, author_user_id)`, `customer_clinical_notes_branch_idx (tenant_id, branch_id)`, `customer_clinical_notes_appointment_idx (tenant_id, appointment_id) WHERE appointment_id IS NOT NULL` (0057). Trigger `append_only` dùng `refuse_update_delete()` (UPDATE/DELETE từ chối) + `no_truncate` dùng `refuse_truncate()`; ghi sai thì thêm ghi chú đính chính.
 
 ### `customer_clinical_photos` (S3-04b, migration 0047)
 

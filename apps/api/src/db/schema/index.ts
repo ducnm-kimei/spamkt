@@ -2154,6 +2154,12 @@ export const customerClinicalNotes = pgTable(
       columns: [t.tenantId, t.authorUserId],
       foreignColumns: [users.tenantId, users.id],
     }),
+    // S4-03c, migration 0057: appointments is declared further down; the callback runs lazily.
+    foreignKey({
+      name: 'customer_clinical_notes_appointment_fk',
+      columns: [t.tenantId, t.appointmentId],
+      foreignColumns: [appointments.tenantId, appointments.id],
+    }),
     index('customer_clinical_notes_customer_recent_idx').on(
       t.tenantId,
       t.customerId,
@@ -2162,6 +2168,9 @@ export const customerClinicalNotes = pgTable(
     ),
     index('customer_clinical_notes_author_idx').on(t.tenantId, t.authorUserId),
     index('customer_clinical_notes_branch_idx').on(t.tenantId, t.branchId),
+    index('customer_clinical_notes_appointment_idx')
+      .on(t.tenantId, t.appointmentId)
+      .where(sql`${t.appointmentId} IS NOT NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();
@@ -2440,6 +2449,15 @@ export const quickReplies = pgTable(
 ).enableRLS();
 
 export const NOTIFICATION_KINDS = ['mention', 'assigned', 'queue', 'sla'] as const;
+// S4-03c, migration 0057 (permissions.md): appointment kinds, written by S4-11 with
+// conversation_id null and ref_id = appointment id. Not in packages/shared yet (S4-11).
+export const APPOINTMENT_NOTIFICATION_KINDS = [
+  'appointment_pending',
+  'appointment_pending_overdue',
+  'appointment_assigned',
+  'appointment_proposal_failed',
+] as const;
+const ALL_NOTIFICATION_KINDS = [...NOTIFICATION_KINDS, ...APPOINTMENT_NOTIFICATION_KINDS] as const;
 // spa_app: SELECT, INSERT, DELETE; UPDATE read_at/updated_at only. No copied customer content.
 export const notifications = pgTable(
   'notifications',
@@ -2447,7 +2465,7 @@ export const notifications = pgTable(
     id: id(),
     tenantId: uuid('tenant_id').notNull(),
     userId: uuid('user_id').notNull(),
-    kind: text('kind', { enum: NOTIFICATION_KINDS }).notNull(),
+    kind: text('kind', { enum: ALL_NOTIFICATION_KINDS }).notNull(),
     conversationId: uuid('conversation_id'),
     refId: uuid('ref_id'),
     dedupeKey: text('dedupe_key').notNull(),
@@ -2457,7 +2475,7 @@ export const notifications = pgTable(
   (t) => [
     unique('notifications_tenant_id_id_key').on(t.tenantId, t.id),
     unique('notifications_dedupe_key').on(t.tenantId, t.userId, t.dedupeKey),
-    check('notifications_kind', sql`${t.kind} IN (${inList(NOTIFICATION_KINDS)})`),
+    check('notifications_kind', sql`${t.kind} IN (${inList(ALL_NOTIFICATION_KINDS)})`),
     check('notifications_dedupe_key_length', sql`char_length(${t.dedupeKey}) BETWEEN 1 AND 200`),
     foreignKey({
       name: 'notifications_user_fk',
