@@ -1,5 +1,6 @@
 // S4-05: tenant and branch booking configuration.
 import { Module } from '@nestjs/common';
+import { AvailabilityService } from './availability.service.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { BranchSettingsController } from './branch-settings.controller.js';
@@ -22,7 +23,9 @@ import { TenantBookingService } from './tenant-booking.service.js';
     BranchSettingsController,
     StaffSkillsController,
   ],
+  exports: [AvailabilityService],
   providers: [
+    AvailabilityService,
     TenantBookingService,
     ServicesService,
     ResourcesService,

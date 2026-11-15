@@ -1,0 +1,129 @@
+// S4-06a; erd §14 decisions 34/36/39. Read-only; every query uses the caller's tenant tx.
+// Callers resolve authorization before entering here. Phase b reuses this loader under locks.
+import { type SQL, sql } from 'drizzle-orm';
+import {
+  BOOKING_CONFIG_ERROR_CODES as C,
+  OCCUPYING_STATUSES,
+  localDateTimeToUtcMs,
+  type AvailabilityInput,
+} from '@spamkt/shared';
+import type { Tx } from '../../platform/db/index.js';
+import { AppException } from '../../platform/errors/problem.filter.js';
+import { scopedNotFound } from '../rbac/scope-sql.js';
+import { isUuid } from './booking-access.js';
+import { DEFAULT_SCALARS } from './branch-settings.repository.js';
+
+export interface AvailabilityParams {
+  branchId: string;
+  serviceId: string;
+  date: string;
+  preferredPerformerId?: string;
+  excludeAppointmentId?: string;
+}
+const rowsOf = async <T>(tx: Tx, query: SQL) =>
+  (await tx.execute<T & Record<string, unknown>>(query)).rows;
+const TIME_ZONE = 'Asia/Ho_Chi_Minh';
+
+/** Six queries, independent of candidate count. DB clock sampled once per load, never Node time. */
+export async function loadAvailabilityInput(
+  tx: Tx,
+  params: AvailabilityParams,
+): Promise<AvailabilityInput> {
+  const { branchId, serviceId, date } = params;
+  if (!isUuid(branchId)) throw scopedNotFound();
+  const config = (
+    await rowsOf<{
+      now: number;
+      minLeadMinutes: number;
+      maxAdvanceDays: number;
+      slotStepMinutes: number;
+      openingHours: AvailabilityInput['openingHours'];
+      closureDates: string[];
+    }>(
+      tx,
+      sql`SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS "now",
+      coalesce(s.min_lead_minutes, ${DEFAULT_SCALARS.minLeadMinutes}) AS "minLeadMinutes",
+      coalesce(s.max_advance_days, ${DEFAULT_SCALARS.maxAdvanceDays}) AS "maxAdvanceDays",
+      coalesce(s.slot_step_minutes, ${DEFAULT_SCALARS.slotStepMinutes}) AS "slotStepMinutes",
+      coalesce((SELECT jsonb_agg(jsonb_build_object('weekday', h.weekday,
+        'opensAt', to_char(h.opens_at, 'HH24:MI'), 'closesAt', to_char(h.closes_at, 'HH24:MI'))
+        ORDER BY h.weekday, h.opens_at) FROM branch_opening_hours h
+        WHERE h.branch_id = b.id), '[]'::jsonb) AS "openingHours",
+      coalesce((SELECT jsonb_agg(to_char(c.closed_on, 'YYYY-MM-DD')) FROM branch_closures c
+        WHERE c.branch_id = b.id AND c.closed_on = ${date}::date), '[]'::jsonb) AS "closureDates"
+      FROM branches b LEFT JOIN branch_booking_settings s ON s.branch_id = b.id
+      WHERE b.id = ${branchId}::uuid AND b.status = 'active'`,
+    )
+  )[0];
+  if (!config) throw scopedNotFound();
+  if (!isUuid(serviceId)) throw new AppException(422, C.SERVICE_NOT_FOUND);
+  const service = (
+    await rowsOf<AvailabilityInput['service']>(
+      tx,
+      sql`SELECT
+      coalesce(bs.duration_minutes, s.duration_minutes) AS "durationMinutes",
+      coalesce(bs.cleanup_minutes, s.cleanup_minutes) AS "cleanupMinutes",
+      s.requires_doctor AS "requiresDoctor", s.resource_kind AS "resourceKind"
+      FROM branch_services bs JOIN services s ON s.id = bs.service_id
+      WHERE bs.branch_id = ${branchId}::uuid AND bs.service_id = ${serviceId}::uuid
+        AND bs.enabled AND s.status = 'active'`,
+    )
+  )[0];
+  if (!service) throw new AppException(422, C.SERVICE_NOT_FOUND);
+  const resources = await rowsOf<AvailabilityInput['resources'][number]>(
+    tx,
+    sql`SELECT
+    id::text AS id, kind, capacity FROM resources WHERE branch_id = ${branchId}::uuid
+    AND status = 'active' AND kind = ${service.resourceKind} ORDER BY id`,
+  );
+  const performers = await rowsOf<AvailabilityInput['performers'][number]>(
+    tx,
+    sql`SELECT
+    p.user_id::text AS "userId", p.is_doctor AS "isDoctor"
+    FROM branch_performers p JOIN users u ON u.id = p.user_id
+    WHERE p.branch_id = ${branchId}::uuid AND p.status = 'active' AND u.status = 'active'
+      AND (NOT ${service.requiresDoctor}::boolean OR p.is_doctor)
+      AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.user_id = p.user_id
+        AND (r.branch_id = p.branch_id OR r.branch_id IS NULL))
+      AND EXISTS (SELECT 1 FROM staff_skills k WHERE k.branch_id = p.branch_id
+        AND k.user_id = p.user_id AND k.service_id = ${serviceId}::uuid)
+    ORDER BY p.user_id`,
+  );
+  const performerIds = sql.param(performers.map((p) => p.userId));
+  const resourceIds = sql.param(resources.map((r) => r.id));
+  const start = new Date(localDateTimeToUtcMs(date, 0, TIME_ZONE));
+  const end = new Date(start.getTime() + 86_400_000);
+  // No lower bound on starts_at: historical durations/cleanup may have changed. The upper
+  // starts_at bound uses the candidate indexes; blocked_until catches all midnight spillover.
+  const candidate = sql`(performer_user_id = ANY(${performerIds}::uuid[])
+    OR resource_id = ANY(${resourceIds}::uuid[])) AND starts_at < ${end}
+    AND blocked_until > ${start}`;
+  const appointments = await rowsOf<AvailabilityInput['appointments'][number]>(
+    tx,
+    sql`SELECT
+    id::text AS id, status, performer_user_id::text AS "performerUserId",
+    resource_id::text AS "resourceId", (extract(epoch FROM starts_at)*1000)::float8 AS "startsAt",
+    (extract(epoch FROM blocked_until)*1000)::float8 AS "blockedUntil"
+    FROM appointments WHERE ${candidate}
+      AND status = ANY(${sql.param([...OCCUPYING_STATUSES])}::text[])`,
+  );
+  const holds = await rowsOf<AvailabilityInput['holds'][number]>(
+    tx,
+    sql`SELECT
+    performer_user_id::text AS "performerUserId", resource_id::text AS "resourceId",
+    (extract(epoch FROM starts_at)*1000)::float8 AS "startsAt",
+    (extract(epoch FROM blocked_until)*1000)::float8 AS "blockedUntil",
+    (extract(epoch FROM expires_at)*1000)::float8 AS "expiresAt", NULL AS "releasedAt"
+    FROM appointment_holds WHERE ${candidate} AND released_at IS NULL`,
+  );
+  return {
+    ...params,
+    ...config,
+    timeZone: TIME_ZONE,
+    service,
+    resources,
+    performers,
+    appointments,
+    holds,
+  };
+}
