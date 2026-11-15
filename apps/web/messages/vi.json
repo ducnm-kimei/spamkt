@@ -905,6 +905,7 @@
     }
   },
   "permModule": {
+    "booking": "Đặt lịch",
     "chat": "Hộp chat",
     "user": "Nhân viên",
     "role": "Vai trò",

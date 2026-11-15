@@ -157,7 +157,7 @@ BEGIN
 	IF n <> 1 THEN RAISE EXCEPTION 'success: default domain wrong'; END IF;
 	SELECT count(*) INTO n FROM branches WHERE id = '0199f000-0000-7000-8000-0000000000b1' AND status = 'active' AND name = 'Cơ sở chính';
 	IF n <> 1 THEN RAISE EXCEPTION 'success: branch wrong'; END IF;
-	-- Grants per role: owner 26, manager 20, doctor 10, sale 8, technician 10 (the TS parity is in the vitest suite).
+	-- Grants per role: see the expected string below (the TS parity is in the vitest suite).
 	SELECT string_agg(r.system_key || '=' || g.c, ',' ORDER BY r.system_key) INTO got
 	  FROM roles r JOIN LATERAL (SELECT count(*) AS c FROM role_permissions p WHERE p.role_id = r.id) g ON true;
 	IF got <> 'doctor=10,manager=25,owner=30,sale=9,technician=10' THEN RAISE EXCEPTION 'success: grants per role %', got; END IF;
