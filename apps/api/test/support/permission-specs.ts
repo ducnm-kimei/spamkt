@@ -386,6 +386,21 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'literal :branchId is malformed (404 after the permission gate); four cases: test/booking/services-http.test.ts',
   },
+  // S4-05d: branch resources (booking.settings over the branch); a literal :branchId is malformed
+  // (404 after the permission gate). Four cases and the rest: test/booking/resources-http.test.ts.
+  'GET /branches/:branchId/resources': { kind: 'none', ok: 404, okCode: 'NOT_FOUND' },
+  'POST /branches/:branchId/resources': {
+    kind: 'none',
+    body: () => ({ name: `Phong ${uuidv7().slice(-8)}`, kind: 'room' }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'PATCH /branches/:branchId/resources/:resourceId': {
+    kind: 'none',
+    body: () => ({ version: 1, capacity: 2 }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
   'POST /roles': {
