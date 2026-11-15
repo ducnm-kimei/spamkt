@@ -761,3 +761,86 @@ describe('chat.recalled.view: sensitive, delegated by ordinary escalation rules 
     expect(canAssign(actor, { role, location, target: { isOwner: false } })).toEqual(expected);
   });
 });
+
+describe('booking.settings: delegated by ordinary escalation rules (Q-40 (1a), S4-05a)', () => {
+  const managerB = user([B, system('manager')]);
+  const booking = (scope: string) => custom([['booking.settings', scope]]);
+  /** Manages users and roles chain-wide, but does not hold booking.settings. */
+  const noBooking = user([
+    B,
+    custom([
+      ['user.manage', 'all'],
+      ['role.manage', 'all'],
+      ['appointment.approve', 'all'],
+    ]),
+  ]);
+  /** A Sale clone that may manage users and roles at B. */
+  const saleManager = user([
+    B,
+    custom([...saleGrants, ['user.manage', 'branch'], ['role.manage', 'branch']]),
+  ]);
+
+  it.each<[string, EffectivePermissions, readonly Grant[], EscalationVerdict]>([
+    ['Quản lý creates booking.settings branch', managerB, [['booking.settings', 'branch']], ok],
+    [
+      'Quản lý cannot create booking.settings all',
+      managerB,
+      [['booking.settings', 'all']],
+      refused('ROLE_ESCALATION'),
+    ],
+    ['the owner creates booking.settings all', owner, [['booking.settings', 'all']], ok],
+    [
+      'nobody creates booking.settings own',
+      owner,
+      [['booking.settings', 'own']],
+      refused('INVALID_GRANT'),
+    ],
+    [
+      'nobody creates booking.settings assigned',
+      owner,
+      [['booking.settings', 'assigned']],
+      refused('INVALID_GRANT'),
+    ],
+    [
+      'a role manager without booking.settings cannot grant it',
+      noBooking,
+      [['booking.settings', 'branch']],
+      refused('ROLE_ESCALATION'),
+    ],
+    [
+      'Sale cannot grant it',
+      saleManager,
+      [['booking.settings', 'branch']],
+      refused('ROLE_ESCALATION'),
+    ],
+  ])('canGrantRole: %s', (_, actor, grants, expected) => {
+    expect(
+      canGrantRole(actor, {
+        current: null,
+        next: grants.map(([permission, scope]) => ({ permission, scope })),
+        locations: [],
+      }),
+    ).toEqual(expected);
+  });
+
+  it.each<[string, EffectivePermissions, RoleGrants, string | null, EscalationVerdict]>([
+    ['Quản lý assigns it at its own branch', managerB, booking('branch'), B, ok],
+    [
+      'Quản lý cannot assign it at another branch',
+      managerB,
+      booking('branch'),
+      C,
+      refused('OUTSIDE_SCOPE'),
+    ],
+    ['the owner assigns it anywhere', owner, booking('all'), null, ok],
+    [
+      'a role manager without booking.settings cannot assign it',
+      noBooking,
+      booking('branch'),
+      B,
+      refused('ROLE_ESCALATION'),
+    ],
+  ])('canAssign: %s', (_, actor, role, location, expected) => {
+    expect(canAssign(actor, { role, location, target: { isOwner: false } })).toEqual(expected);
+  });
+});

@@ -3391,7 +3391,7 @@
             "items": {
               "$ref": "#/components/schemas/PermissionCatalogueEntryDto"
             },
-            "maxItems": 30,
+            "maxItems": 31,
             "type": "array"
           }
         },
@@ -3439,6 +3439,7 @@
               "appointment.approve",
               "appointment.create",
               "appointment.view",
+              "booking.settings",
               "shift.manage",
               "shift.view",
               "shift.register",
@@ -4796,7 +4797,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 30,
+            "maxItems": 31,
             "type": "array"
           },
           "name": {
@@ -4824,7 +4825,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 30,
+            "maxItems": 31,
             "type": "array"
           },
           "id": {
@@ -4891,6 +4892,7 @@
               "appointment.approve",
               "appointment.create",
               "appointment.view",
+              "booking.settings",
               "shift.manage",
               "shift.view",
               "shift.register",
@@ -4990,7 +4992,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 30,
+            "maxItems": 31,
             "type": "array"
           },
           "name": {

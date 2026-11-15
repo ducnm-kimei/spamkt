@@ -139,7 +139,7 @@ BEGIN
 		'0199f000-0000-7000-8000-0000000000b1', 'Cơ sở chính', '0199f000-0000-7000-8000-0000000000c1',
 		'Chủ spa', 'chu@example.vn', '+84901234567', tok, adm, '203.0.113.7', gen_random_uuid());
 	IF current_setting('app.tenant_id') <> t1::text THEN RAISE EXCEPTION 'caller tenant context changed'; END IF;
-	IF provtest.snap(t1) <> '1,1,1,1,1,5,82,1,0,1,1,0,1,1,1,1,1' THEN
+	IF provtest.snap(t1) <> '1,1,1,1,1,5,84,1,0,1,1,0,1,1,1,1,1' THEN
 		RAISE EXCEPTION 'success: unexpected row counts %', provtest.snap(t1);
 	END IF;
 	SELECT count(*) INTO n FROM tenants WHERE id = t1 AND name = 'Spa Một' AND slug = 'spa-one' AND status = 'active';
@@ -160,7 +160,11 @@ BEGIN
 	-- Grants per role: owner 26, manager 20, doctor 10, sale 8, technician 10 (the TS parity is in the vitest suite).
 	SELECT string_agg(r.system_key || '=' || g.c, ',' ORDER BY r.system_key) INTO got
 	  FROM roles r JOIN LATERAL (SELECT count(*) AS c FROM role_permissions p WHERE p.role_id = r.id) g ON true;
-	IF got <> 'doctor=10,manager=24,owner=29,sale=9,technician=10' THEN RAISE EXCEPTION 'success: grants per role %', got; END IF;
+	IF got <> 'doctor=10,manager=25,owner=30,sale=9,technician=10' THEN RAISE EXCEPTION 'success: grants per role %', got; END IF;
+	-- S4-05a (Q-40 (1a)): booking.settings for the owner at all and Quản lý at branch, nobody else.
+	SELECT string_agg(r.system_key || '=' || p.scope, ',' ORDER BY r.system_key) INTO got
+	  FROM roles r JOIN role_permissions p ON p.role_id = r.id WHERE p.permission_key = 'booking.settings';
+	IF got IS DISTINCT FROM 'manager=branch,owner=all' THEN RAISE EXCEPTION 'success: booking.settings grants %', got; END IF;
 	SELECT count(*) INTO n FROM users WHERE id = '0199f000-0000-7000-8000-0000000000c1' AND status = 'invited'
 	   AND email = 'chu@example.vn' AND phone_e164 = '+84901234567';
 	IF n <> 1 THEN RAISE EXCEPTION 'success: owner user wrong'; END IF;
@@ -218,7 +222,7 @@ BEGIN
 		RAISE EXCEPTION 'shadow tables received rows';
 	END IF;
 	DROP SCHEMA shadow CASCADE;
-	IF provtest.snap(t2) <> '1,1,1,1,1,5,82,1,0,1,1,0,1,1,1,1,1' THEN
+	IF provtest.snap(t2) <> '1,1,1,1,1,5,84,1,0,1,1,0,1,1,1,1,1' THEN
 		RAISE EXCEPTION 'shadow success: unexpected row counts %', provtest.snap(t2);
 	END IF;
 

@@ -875,6 +875,9 @@
       "create": "Tạo lịch hẹn",
       "view": "Xem lịch hẹn"
     },
+    "booking": {
+      "settings": "Cấu hình đặt lịch"
+    },
     "shift": {
       "manage": "Quản lý ca làm",
       "view": "Xem ca làm",
