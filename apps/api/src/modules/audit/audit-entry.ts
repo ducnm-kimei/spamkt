@@ -99,6 +99,23 @@ export const CUSTOMER_UPDATED_FIELDS = [
   'custom_fields',
 ] as const;
 const customerColumn = z.enum(CUSTOMER_UPDATED_FIELDS);
+// S4-05c: service catalogue columns and per-branch service columns (service.changed).
+export const SERVICE_CHANGED_FIELDS = [
+  'name',
+  'category',
+  'description',
+  'duration_minutes',
+  'cleanup_minutes',
+  'price_vnd',
+  'requires_doctor',
+  'resource_kind',
+  'sort_order',
+  'status',
+  'branch_enabled',
+  'branch_duration_minutes',
+  'branch_cleanup_minutes',
+] as const;
+const serviceColumn = z.enum(SERVICE_CHANGED_FIELDS);
 const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
@@ -280,6 +297,13 @@ export const AUDIT_ACTIONS = Object.freeze({
     action: defChange,
     key: code,
     type: z.enum(CUSTOMER_FIELD_TYPES),
+  }),
+  // S4-05c (permissions.md §7.3): objectId the service; column codes only, never a name,
+  // category, description or value. branchId: a per-branch row (branch_* codes).
+  'service.changed': define('service', BY_USER, REQUIRED, {
+    action: defChange,
+    fieldCodes: z.array(serviceColumn).min(1).max(SERVICE_CHANGED_FIELDS.length).refine(distinct),
+    branchId: uuid,
   }),
   'customer.tag_added': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
   'customer.tag_removed': define('customer', BY_USER, REQUIRED, { tagId: uuid }),

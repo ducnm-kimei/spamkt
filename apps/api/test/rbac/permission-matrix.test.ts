@@ -77,11 +77,14 @@ function expectation(row: Row, spec: RouteSpec, actor: Actor, loc: Loc, tenant: 
   const okCode = spec.okCode ?? '';
   if (row.access === 'permission') {
     const c = coverageOf(matrix, tenant, actor, row.permission!);
-    if (!c.holds) return { status: 403, code: 'PERMISSION_DENIED' };
+    if (!c.holds || (spec.scopeAll === true && !c.all))
+      return { status: 403, code: 'PERMISSION_DENIED' };
     if (spec.kind === 'none') return { status: ok, code: okCode };
     const inScope = spec.kind === 'role' || staffInScope(c, tenant, loc);
     return inScope ? { status: ok, code: okCode } : { status: 404, code: 'NOT_FOUND' };
   }
+  if (spec.anyOf?.some((p) => coverageOf(matrix, tenant, actor, p).holds) === false)
+    return { status: 403, code: 'PERMISSION_DENIED' };
   if (spec.kind === 'branch' && !spec.fresh) {
     const id = loc === 'q3' ? tenant.q3 : tenant.q1;
     return branchCovered(tenant, actor, id)

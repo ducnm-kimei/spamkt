@@ -110,6 +110,7 @@ import { ASSIGNEE_MODELS } from '../src/modules/chat/assignees/assignees.control
 import { NOTE_MODELS } from '../src/modules/chat/notes/notes.controller.js';
 import { CLINICAL_MODELS } from '../src/modules/customer/clinical/clinical.controller.js';
 import { CUSTOMER_MODELS } from '../src/modules/customer/customer.controller.js';
+import { BOOKING_SERVICE_MODELS } from '../src/modules/booking/services.controller.js';
 import { CUSTOMER_DEFINITION_MODELS } from '../src/modules/customer/definitions.controller.js';
 import { RECALLED_MODELS } from '../src/modules/chat/recalled/recalled.controller.js';
 import { NOTIFICATION_MODELS } from '../src/modules/chat/notifications/notifications.controller.js';
@@ -239,6 +240,8 @@ describe('OpenAPI generation', () => {
       '/auth/otp/verify',
       '/auth/refresh',
       '/branches', // S1-12c
+      '/branches/{branchId}/services', // S4-05c
+      '/branches/{branchId}/services/{serviceId}',
       '/branches/{id}', // S1-12c
       '/branches/{id}/archive', // S1-12d
       '/channel-accounts',
@@ -319,6 +322,8 @@ describe('OpenAPI generation', () => {
       '/reports/response-times', // S3-16e
       '/roles', // S1-14b
       '/roles/{id}',
+      '/services', // S4-05c
+      '/services/{id}',
       '/tenant', // S1-12a
       '/tenant/login-otp', // S1-11f
       '/tenant/logo', // S1-12f
@@ -757,6 +762,7 @@ describe('pagination schemas', () => {
         ...Object.keys(CUSTOMER_MODELS),
         ...Object.keys(CLINICAL_MODELS), // S3-12d
         ...Object.keys(CUSTOMER_DEFINITION_MODELS),
+        ...Object.keys(BOOKING_SERVICE_MODELS), // S4-05c
         ...Object.keys(NOTIFICATION_MODELS),
         ...Object.keys(REPORT_MODELS),
         ...Object.keys(QUICK_REPLY_MODELS),

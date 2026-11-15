@@ -1,0 +1,14 @@
+// S4-05c: booking configuration (service catalogue, per-branch services). Later S4-05 phases add
+// resources, branch booking settings, staff skills and the tenant booking settings here.
+import { Module } from '@nestjs/common';
+import { AuditModule } from '../audit/audit.module.js';
+import { RbacModule } from '../rbac/rbac.module.js';
+import { ServicesController } from './services.controller.js';
+import { ServicesService } from './services.service.js';
+
+@Module({
+  imports: [AuditModule, RbacModule],
+  controllers: [ServicesController],
+  providers: [ServicesService],
+})
+export class BookingModule {}
