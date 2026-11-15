@@ -58,7 +58,8 @@ const outText = (min: number, max: number) =>
   z.string().refine((s) => codePoints(s) >= min && codePoints(s) <= max);
 
 const uuid = z.uuid().transform((id) => id.toLowerCase());
-const version = z.int().min(1);
+// version columns are int4 (migration 0059): a larger value would fail the query (22003 -> 500).
+const version = z.int32().min(1);
 const durationMinutes = z
   .int()
   .min(5)
@@ -237,7 +238,7 @@ const leadWithinAdvance = (b: { minLeadMinutes: number; maxAdvanceDays: number }
  */
 export const branchBookingSettingsPutSchema = z
   .strictObject({
-    version: z.int().min(0),
+    version: z.int32().min(0),
     minLeadMinutes,
     maxAdvanceDays,
     slotStepMinutes,
@@ -249,7 +250,7 @@ export type BranchBookingSettingsPutBody = z.input<typeof branchBookingSettingsP
 
 export const branchBookingSettingsSchema = z.strictObject({
   branchId: z.uuid(),
-  version: z.int().min(0),
+  version: z.int32().min(0),
   minLeadMinutes,
   maxAdvanceDays,
   slotStepMinutes,
