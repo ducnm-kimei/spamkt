@@ -303,6 +303,31 @@ describe('/branches/:branchId/resources', () => {
     expect(race.map((r) => r.status).sort()).toEqual([201, 409]);
   }, 120_000);
 
+  it('the cap holds when racing creates spell the branch id in upper and lower case', async () => {
+    const bu = uuidv7();
+    await withTenant(ta, async (tx) => {
+      await tx.insert(branches).values({ id: bu, tenantId: ta, name: 'Case' });
+      // 99 active rows straight in SQL (spa_app, RLS): one slot left.
+      await tx.execute(sql`INSERT INTO resources (id, tenant_id, branch_id, name, kind, capacity)
+        SELECT gen_random_uuid(), ${ta}::uuid, ${bu}::uuid, 'Seed ' || g, 'room', 1
+        FROM generate_series(1, ${BOOKING_RESOURCE_MAX_PER_BRANCH - 1}::int) AS g`);
+    });
+    const race = await Promise.all(
+      [bu.toUpperCase(), bu.toLowerCase()].map((branch, i) =>
+        call('owner', 'POST', base(branch), { name: `Case${i}`, kind: 'bed' }),
+      ),
+    );
+    expect(race.map((r) => r.status).sort(), race.map((r) => r.text).join('\n')).toEqual([
+      201, 409,
+    ]);
+    expect(race.map(codeOf)).toContain('409 RESOURCE_LIMIT_REACHED');
+    const active = await withTenant(ta, (tx) =>
+      tx.execute<{ n: number }>(sql`SELECT count(*)::int AS "n" FROM resources
+        WHERE branch_id = ${bu}::uuid AND status = 'active'`),
+    );
+    expect(active.rows[0]!.n).toBe(BOOKING_RESOURCE_MAX_PER_BRANCH);
+  });
+
   it('RESOURCE_IN_USE: future occupying appointments and live holds block archive and kind change', async () => {
     for (const status of ['pending', 'confirmed', 'checked_in', 'in_progress']) {
       const r = await created('owner', A);

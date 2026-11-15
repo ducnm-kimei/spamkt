@@ -307,8 +307,8 @@ export const AUDIT_ACTIONS = Object.freeze({
     fieldCodes: z.array(serviceColumn).min(1).max(SERVICE_CHANGED_FIELDS.length).refine(distinct),
     branchId: uuid,
   }),
-  // S4-05d: objectId the resource / the branch; ids and column codes only, never a name, a
-  // closure reason or a date.
+  // S4-05d: objectId the resource; ids and column codes only, never a name, a closure reason or
+  // a date.
   'resource.changed': define('resource', BY_USER, REQUIRED, {
     branchId: uuid,
     fieldCodes: z

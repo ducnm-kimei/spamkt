@@ -80,7 +80,7 @@ export class ResourcesService {
     return toResource(row);
   }
 
-  /** [archive/restore: lock first] → row lock (404) → stale (409) → in use (409) → update. */
+  /** → row lock (404) → stale (409) → in use (409) → update. */
   async update(actor: Actor, branchId: string, id: string, raw: unknown, c?: AuditContext) {
     const { version, ...b } = parsed(shared.resourceUpdateSchema, raw);
     const row = await this.inBranch(actor, branchId, async (tx) => {

@@ -36,10 +36,14 @@ export function isNameTaken(error: unknown): boolean {
   return false;
 }
 
-/** Serializes creates, restores and archives of one branch's resources until commit. */
+/**
+ * Serializes, until commit, the writes of one branch that can add an active resource: creates and
+ * updates whose body sets status 'active' (restores). Archives do not take it. The key hashes the
+ * canonical (lower-case) uuid text, so every spelling of one branch id shares one lock.
+ */
 export const lockBranchResources = (tx: Tx, branchId: string) =>
-  tx.execute(sql`SELECT pg_advisory_xact_lock(
-    hashtextextended('resources:' || current_setting('app.tenant_id') || ':' || ${branchId}, 0))`);
+  tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(
+    'resources:' || current_setting('app.tenant_id') || ':' || ${branchId}::uuid::text, 0))`);
 
 export const countActive = async (tx: Tx, branchId: string) =>
   (
