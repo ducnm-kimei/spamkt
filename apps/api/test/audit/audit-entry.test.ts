@@ -92,6 +92,7 @@ describe('audit action catalogue', () => {
       'notification_settings.changed',
       'push.subscription_changed',
       'quick_reply.changed',
+      'resource.changed', // S4-05d
       'role.created',
       'role.deleted',
       'role.updated',

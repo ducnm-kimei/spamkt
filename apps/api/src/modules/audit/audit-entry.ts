@@ -116,6 +116,8 @@ export const SERVICE_CHANGED_FIELDS = [
   'branch_cleanup_minutes',
 ] as const;
 const serviceColumn = z.enum(SERVICE_CHANGED_FIELDS);
+// S4-05d: resource columns (resource.changed).
+export const RESOURCE_CHANGED_FIELDS = ['name', 'kind', 'capacity', 'status'] as const;
 const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
@@ -304,6 +306,16 @@ export const AUDIT_ACTIONS = Object.freeze({
     action: defChange,
     fieldCodes: z.array(serviceColumn).min(1).max(SERVICE_CHANGED_FIELDS.length).refine(distinct),
     branchId: uuid,
+  }),
+  // S4-05d: objectId the resource / the branch; ids and column codes only, never a name, a
+  // closure reason or a date.
+  'resource.changed': define('resource', BY_USER, REQUIRED, {
+    branchId: uuid,
+    fieldCodes: z
+      .array(z.enum(RESOURCE_CHANGED_FIELDS))
+      .min(1)
+      .max(RESOURCE_CHANGED_FIELDS.length)
+      .refine(distinct),
   }),
   'customer.tag_added': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
   'customer.tag_removed': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
