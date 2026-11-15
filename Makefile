@@ -27,7 +27,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (local CI, cook2 verify.sh) runs at once. Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status cook3 cook3-bg up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status cook3 cook3-bg cook4 cook4-bg up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -249,6 +249,7 @@ hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py and 
 	python3 -m unittest discover -s .github/scripts/test -p 'test_*.py'
 	python3 -m unittest discover -s scripts/cook3-helpers -p 'test_*.py'
 	bash scripts/cook3-helpers/phase.test.sh
+	bash scripts/cook2-helpers/codex.test.sh
 
 fmt: ## Prettier on maintained code and config
 	$(TOOLS) npm run fmt
@@ -413,7 +414,8 @@ COOK2_AWAKE = if command -v caffeinate >/dev/null 2>&1; then set -- caffeinate -
 	elif command -v systemd-inhibit >/dev/null 2>&1 && systemd-inhibit --what=idle true 2>/dev/null; then \
 	  set -- systemd-inhibit --what=idle --why="cook2 $(T)"; \
 	else set --; fi
-COOK2_WT = $(abspath $(CURDIR)/../$(notdir $(CURDIR))-cook2-$(shell printf '%s' '$(T)' | tr '[:upper:]' '[:lower:]'))
+# Built in the shell: make's word functions (abspath, notdir) split a path with spaces ("World War").
+COOK2_WT = $(shell printf '%s/%s-cook2-%s' "$$(dirname "$(CURDIR)")" "$$(basename "$(CURDIR)")" "$$(printf '%s' '$(T)' | tr '[:upper:]' '[:lower:]')")
 cook2: ## Run /cook2 in the background (T=S2 or T=S2-03, MERGE=owner to never auto-merge), Remote Control cook2-<T>
 	@test -n "$(T)" || (echo "usage: make cook2 T=S2 [MERGE=owner]" && exit 1)
 	@scripts/cook2-runner.sh --check $(T)
@@ -437,6 +439,18 @@ cook3: ## Run /cook3 (cook2 with Claude implementing, no Codex) in the backgroun
 cook3-bg: ## make cook3 detached from this terminal or tool session; status/stop with make cook2-status|cook2-stop T=<T>
 	@test -n "$(T)" || (echo "usage: make cook3-bg T=S2 [MERGE=owner]" && exit 1)
 	@COOK_FLOW=3 $(MAKE) --no-print-directory cook2-bg T=$(T) MERGE=$(MERGE)
+
+# cook4 (.claude/skills/cook4/SKILL.md): cook2 with Codex on a third-party API key instead of the ChatGPT login.
+# COOK4_CODEX_HOME is a CODEX_HOME whose config.toml names an API model_provider with env_key, and whose env file
+# holds that key (scripts/cook2-helpers/codex.sh). Recorded per target like the flow; no codex login needed.
+COOK4_CODEX_HOME ?= $(HOME)/.codex-acc2
+cook4: ## Run /cook4 (cook2, Codex on the API key profile COOK4_CODEX_HOME) in the background: T=S2 or T=S2-03, MERGE=owner
+	@test -n "$(T)" || (echo "usage: make cook4 T=S2 [MERGE=owner] [COOK4_CODEX_HOME=dir]" && exit 1)
+	@COOK_FLOW=4 COOK4_CODEX_HOME="$(COOK4_CODEX_HOME)" $(MAKE) --no-print-directory cook2 T=$(T) MERGE=$(MERGE)
+
+cook4-bg: ## make cook4 detached from this terminal or tool session; status/stop with make cook2-status|cook2-stop T=<T>
+	@test -n "$(T)" || (echo "usage: make cook4-bg T=S2 [MERGE=owner] [COOK4_CODEX_HOME=dir]" && exit 1)
+	@COOK_FLOW=4 COOK4_CODEX_HOME="$(COOK4_CODEX_HOME)" $(MAKE) --no-print-directory cook2-bg T=$(T) MERGE=$(MERGE)
 
 cook2-stop: ## Stop the /cook2 runner of T: closes its session, leftover helpers and containers, stops its stack
 	@test -n "$(T)" || (echo "usage: make cook2-stop T=S2" && exit 1)
