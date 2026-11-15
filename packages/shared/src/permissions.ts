@@ -86,6 +86,12 @@ export const PERMISSION_CATALOGUE = Object.freeze({
   'appointment.approve': p('appointment', BRANCH),
   'appointment.create': p('appointment', ASSIGNED),
   'appointment.view': p('appointment', EVERY),
+  /**
+   * Booking configuration (Q-40 (1a), 14/11): services, rooms/beds, opening hours, staff skills,
+   * public booking page flag, message templates. Tenant-wide parts (service catalogue, templates,
+   * public page flag) need `all`; a branch's own configuration needs a scope covering that branch.
+   */
+  'booking.settings': p('booking', BRANCH),
   'shift.manage': p('shift', BRANCH),
   /** See the shift schedule (brief §5: Sale "Xem", Bác sỹ/KTV "Xem / đăng ký"). */
   'shift.view': p('shift', OWN_BRANCH),

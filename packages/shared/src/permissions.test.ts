@@ -39,6 +39,7 @@ const DOCUMENTED = [
   'appointment.approve',
   'appointment.create',
   'appointment.view',
+  'booking.settings',
   'shift.manage',
   'shift.view',
   'shift.register',
@@ -66,6 +67,7 @@ const VALID_SCOPES: Record<string, string[]> = {
   'customer.export': ['branch', 'all'],
   'conversation.delete': ['branch', 'all'],
   'appointment.approve': ['branch', 'all'],
+  'booking.settings': ['branch', 'all'],
   'shift.manage': ['branch', 'all'],
   'campaign.create': ['branch', 'all'],
   'campaign.approve': ['branch', 'all'],
@@ -153,6 +155,27 @@ describe('permission catalogue', () => {
       scopes: ['branch', 'all'],
       ownerOnly: false,
       sensitive: true,
+      phase: 1,
+    });
+    for (const scope of ['branch', 'all'] as const) {
+      expect(isValidPermissionScope(permission, scope)).toBe(true);
+      expect(permissionGrantSchema.safeParse({ permission, scope }).success).toBe(true);
+      expect(customRoleGrantSchema.safeParse({ permission, scope }).success).toBe(true);
+    }
+    for (const scope of ['assigned', 'own'] as const) {
+      expect(isValidPermissionScope(permission, scope)).toBe(false);
+      expect(permissionGrantSchema.safeParse({ permission, scope }).success).toBe(false);
+      expect(customRoleGrantSchema.safeParse({ permission, scope }).success).toBe(false);
+    }
+  });
+
+  it('has booking.settings as a delegable, non-sensitive Phase 1 permission at branch/all only (Q-40 (1a), S4-05a)', () => {
+    const permission = 'booking.settings';
+    expect(PERMISSION_CATALOGUE[permission]).toMatchObject({
+      module: 'booking',
+      scopes: ['branch', 'all'],
+      ownerOnly: false,
+      sensitive: false,
       phase: 1,
     });
     for (const scope of ['branch', 'all'] as const) {

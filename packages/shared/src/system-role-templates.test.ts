@@ -34,6 +34,7 @@ conversation.delete     all -      -      -        -
 appointment.approve     all branch -      -        -
 appointment.create      all branch -      assigned -
 appointment.view        all branch own    assigned own
+booking.settings        all branch -      -        -
 shift.manage            all branch -      -        -
 shift.view              all branch branch branch   branch
 shift.register          -   own    own    -        own
@@ -179,6 +180,19 @@ describe('system role templates', () => {
       expect(role.grants['chat.recalled.view'], role.key).toBeUndefined();
     expect(PERMISSION_CATALOGUE['chat.recalled.view']).toMatchObject({
       sensitive: true,
+      ownerOnly: false,
+      scopes: ['branch', 'all'],
+    });
+  });
+
+  it('grants booking.settings to the owner at all and Quản lý at branch only (Q-40 (1a), S4-05a)', () => {
+    const { owner, manager, doctor, sale, technician } = SYSTEM_ROLE_TEMPLATES;
+    expect(owner.grants['booking.settings']).toBe('all');
+    expect(manager.grants['booking.settings']).toBe('branch');
+    for (const role of [doctor, sale, technician])
+      expect(role.grants['booking.settings'], role.key).toBeUndefined();
+    expect(PERMISSION_CATALOGUE['booking.settings']).toMatchObject({
+      sensitive: false,
       ownerOnly: false,
       scopes: ['branch', 'all'],
     });

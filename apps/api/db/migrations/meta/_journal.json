@@ -407,6 +407,13 @@
       "when": 1794020000000,
       "tag": "0057_s4_appointment_refs",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1794030000000,
+      "tag": "0058_s4_booking_settings_grant",
+      "breakpoints": true
     }
   ]
 }
