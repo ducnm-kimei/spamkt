@@ -401,6 +401,20 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
   },
+  'GET /branches/:branchId/booking-settings': { kind: 'none', ok: 404, okCode: 'NOT_FOUND' },
+  'PUT /branches/:branchId/booking-settings': {
+    kind: 'none',
+    body: () => ({
+      version: 0,
+      minLeadMinutes: 60,
+      maxAdvanceDays: 14,
+      slotStepMinutes: 15,
+      openingHours: [],
+      closures: [],
+    }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
   'POST /roles': {

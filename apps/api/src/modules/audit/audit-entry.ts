@@ -118,6 +118,14 @@ export const SERVICE_CHANGED_FIELDS = [
 const serviceColumn = z.enum(SERVICE_CHANGED_FIELDS);
 // S4-05d: resource columns (resource.changed).
 export const RESOURCE_CHANGED_FIELDS = ['name', 'kind', 'capacity', 'status'] as const;
+// S4-05d2: groups of branch booking settings (branch.booking_settings_changed).
+export const BRANCH_BOOKING_SETTING_FIELDS = [
+  'min_lead_minutes',
+  'max_advance_days',
+  'slot_step_minutes',
+  'opening_hours',
+  'closures',
+] as const;
 const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
@@ -316,6 +324,15 @@ export const AUDIT_ACTIONS = Object.freeze({
       .min(1)
       .max(RESOURCE_CHANGED_FIELDS.length)
       .refine(distinct),
+  }),
+  'branch.booking_settings_changed': define('branch', BY_USER, REQUIRED, {
+    fieldCodes: z
+      .array(z.enum(BRANCH_BOOKING_SETTING_FIELDS))
+      .min(1)
+      .max(BRANCH_BOOKING_SETTING_FIELDS.length)
+      .refine(distinct),
+    closuresAdded: count,
+    closuresRemoved: count,
   }),
   'customer.tag_added': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
   'customer.tag_removed': define('customer', BY_USER, REQUIRED, { tagId: uuid }),

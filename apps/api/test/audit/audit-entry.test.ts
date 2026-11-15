@@ -61,6 +61,7 @@ describe('audit action catalogue', () => {
       'auth.logout',
       'auth.session_revoked',
       'branch.archived',
+      'branch.booking_settings_changed', // S4-05d2
       'branch.created',
       'branch.updated',
       'campaign.approved',
