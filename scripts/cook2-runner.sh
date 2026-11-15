@@ -214,8 +214,9 @@ cook_result() { # $1 file with stripped output → prints done|stopped or nothin
 # tokens of context, while continuing an old one re-reads everything it has accumulated on every turn.
 start_session() { # no args
   local prompt out
+  python3 scripts/cook2-helpers/sprint-report.py "$TARGET" >/dev/null 2>&1 || true   # SKILL.md §5: what the session reads first
   if [ -f ".cook2/$TARGET/state.json" ]; then
-    prompt="$FLOW $TARGET $MERGE_MODE tiếp tục: khôi phục trạng thái từ .cook2/$TARGET/state.json, docs/plan/tasks và các PR đang mở; không làm lại bước đã xong."
+    prompt="$FLOW $TARGET $MERGE_MODE tiếp tục: khôi phục trạng thái từ .cook2/$TARGET/sprint-report.md (§5, chỉ đọc file đó và các dòng nó chỉ); không làm lại bước đã xong."
   else
     prompt="$FLOW $TARGET $MERGE_MODE"
   fi
