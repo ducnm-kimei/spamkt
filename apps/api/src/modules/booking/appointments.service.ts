@@ -75,14 +75,17 @@ export class AppointmentsService {
       const now = new Date();
       const from =
         query.from ??
-        (query.to
-          ? new Date(query.to.getTime() - 7 * 86400000)
-          : query.tab === 'pending'
-            ? undefined
+        (query.tab === 'pending'
+          ? undefined
+          : query.to
+            ? new Date(query.to.getTime() - 7 * 86400000)
             : now);
-      const to = query.to ?? new Date((from ?? now).getTime() + 7 * 86400000);
-      if (from !== undefined && from >= to) throw new AppException(422, 'BAD_REQUEST');
-      if (from !== undefined && to.getTime() - from.getTime() > 7 * 86400000)
+      const to =
+        query.to ??
+        (query.tab === 'pending' ? undefined : new Date((from ?? now).getTime() + 7 * 86400000));
+      if (from !== undefined && to !== undefined && from >= to)
+        throw new AppException(422, 'BAD_REQUEST');
+      if (from !== undefined && to !== undefined && to.getTime() - from.getTime() > 7 * 86400000)
         throw new AppException(422, 'RANGE_TOO_LARGE');
       const approveScope = shared.scopeOf(access.effective, 'appointment.approve');
       if (query.tab === 'pending' && !approveScope) throw denied();
@@ -114,13 +117,13 @@ export class AppointmentsService {
   }
   async pendingCount(actor: Actor) {
     return withTenant(actor.tenantId, async (tx) => {
-      const effective = await effectiveOf(tx, actor.userId);
-      const approve = shared.scopeOf(effective, 'appointment.approve');
+      const access = await this.access(tx, actor);
+      const approve = shared.scopeOf(access.effective, 'appointment.approve');
       if (!approve) throw denied();
       return {
         count: await repo.countPending(
           tx,
-          appointmentScopeWhere({ userId: actor.userId, scope: approve }),
+          and(access.where, appointmentScopeWhere({ userId: actor.userId, scope: approve }))!,
         ),
       };
     });

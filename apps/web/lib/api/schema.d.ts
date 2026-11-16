@@ -4410,6 +4410,7 @@ export interface operations {
   listAppointments: {
     parameters: {
       query?: {
+        /** @description Pending has no default time bounds; supplied bounds apply individually. */
         tab?: 'pending';
         performerUserId?: unknown;
         branchId?: unknown;
@@ -4460,7 +4461,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid range; maximum seven days. Pending tab without from includes all prior pending appointments. */
+      /** @description Invalid range; maximum seven days when both bounds apply. Pending has no default time bounds. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -4512,7 +4513,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing appointment.approve. */
+      /** @description Missing appointment.view or appointment.approve. */
       403: {
         headers: {
           [name: string]: unknown;

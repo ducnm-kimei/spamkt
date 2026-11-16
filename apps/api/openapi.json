@@ -6595,6 +6595,7 @@
         "operationId": "listAppointments",
         "parameters": [
           {
+            "description": "Pending has no default time bounds; supplied bounds apply individually.",
             "in": "query",
             "name": "tab",
             "required": false,
@@ -6702,7 +6703,7 @@
                 }
               }
             },
-            "description": "Invalid range; maximum seven days. Pending tab without from includes all prior pending appointments."
+            "description": "Invalid range; maximum seven days when both bounds apply. Pending has no default time bounds."
           },
           "503": {
             "content": {
@@ -6780,7 +6781,7 @@
                 }
               }
             },
-            "description": "Missing appointment.approve."
+            "description": "Missing appointment.view or appointment.approve."
           },
           "404": {
             "content": {

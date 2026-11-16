@@ -26,12 +26,17 @@ export class AppointmentsController {
   @ApiQuery({ name: 'status', required: false, isArray: true })
   @ApiQuery({ name: 'branchId', required: false, format: 'uuid' })
   @ApiQuery({ name: 'performerUserId', required: false, format: 'uuid' })
-  @ApiQuery({ name: 'tab', required: false, enum: ['pending'] })
+  @ApiQuery({
+    name: 'tab',
+    required: false,
+    enum: ['pending'],
+    description: 'Pending has no default time bounds; supplied bounds apply individually.',
+  })
   @ApiOkResponse({ type: AppointmentListDto })
   @ApiProblemResponse(403, 'Missing appointment.view.')
   @ApiProblemResponse(
     422,
-    'Invalid range; maximum seven days. Pending tab without from includes all prior pending appointments.',
+    'Invalid range; maximum seven days when both bounds apply. Pending has no default time bounds.',
   )
   async list(@Req() req: Request, @Query() query: Record<string, unknown>) {
     return guarded(this.service.list(actorOf(req), query, auditContextOf(req)));
@@ -41,7 +46,7 @@ export class AppointmentsController {
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ operationId: 'countPendingAppointments' })
   @ApiOkResponse({ schema: { type: 'object', properties: { count: { type: 'integer' } } } })
-  @ApiProblemResponse(403, 'Missing appointment.approve.')
+  @ApiProblemResponse(403, 'Missing appointment.view or appointment.approve.')
   async pendingCount(@Req() req: Request) {
     return guarded(this.service.pendingCount(actorOf(req)));
   }

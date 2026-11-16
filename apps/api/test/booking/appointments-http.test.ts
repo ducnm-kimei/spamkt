@@ -106,7 +106,10 @@ beforeAll(async () => {
     ['appointment.view', 'assigned'],
     ['customer.view', 'assigned'],
   ]);
-  await grant(ta, actors.staff.userId, branchA, [['appointment.view', 'own']]);
+  await grant(ta, actors.staff.userId, branchA, [
+    ['appointment.view', 'own'],
+    ['appointment.approve', 'branch'],
+  ]);
   await grant(ta, actors.noView.userId, null, [['appointment.create', 'all']]);
   await grant(ta, actors.phoneBranch.userId, branchA, [
     ['appointment.view', 'all'],
@@ -248,6 +251,7 @@ describe('appointments HTTP', () => {
       ),
     ).toBe('422 BAD_REQUEST');
     expect(codeOf(await call('noView', '/appointments/not-a-uuid'))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await call('owner', '/appointments/not-a-uuid'))).toBe('404 NOT_FOUND');
   });
   it('returns pending count and hides customer identifiers and phone-bearing text', async () => {
     const count = await call('manager', '/appointments/pending-count');
@@ -260,7 +264,9 @@ describe('appointments HTTP', () => {
     expect(codeOf(await call('noView', '/appointments/pending-count'))).toBe(
       '403 PERMISSION_DENIED',
     );
-    expect((await call('approverNoView', '/appointments/pending-count')).status).toBe(200);
+    expect(codeOf(await call('approverNoView', '/appointments/pending-count'))).toBe(
+      '403 PERMISSION_DENIED',
+    );
     expect(
       codeOf(
         await call(
@@ -274,6 +280,54 @@ describe('appointments HTTP', () => {
     expect(JSON.stringify(result)).not.toContain('+84912345678');
     expect(JSON.stringify(result)).not.toContain('customerId');
     expect(JSON.stringify(result)).toContain(maskPhone('+84912345678'));
+  });
+  it('includes day-ten pending appointments in badge and tab with own intersected with approval scope', async () => {
+    const id = uuid();
+    await withTenant(ta, (tx) =>
+      tx.execute(
+        sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by) SELECT ${id}, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at+interval '9 days', ends_at+interval '9 days', blocked_until+interval '9 days', 'pending', 'staff', created_by FROM appointments WHERE id=${appointmentA}`,
+      ),
+    );
+    try {
+      const list = await call('staff', '/appointments?tab=pending');
+      expect(list.status, list.text).toBe(200);
+      expect((json(list.text).items as { id: string }[]).map((item) => item.id).sort()).toEqual(
+        [appointmentA, id].sort(),
+      );
+      expect(json((await call('staff', '/appointments/pending-count')).text).count).toBe(2);
+      const to = encodeURIComponent(new Date(Date.now() + 12 * 86400000).toISOString());
+      expect(
+        json((await call('staff', `/appointments?tab=pending&to=${to}`)).text).items,
+      ).toHaveLength(2);
+    } finally {
+      await withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE appointments SET status='cancelled' WHERE id=${id}`),
+      );
+    }
+  });
+  it('audits a phone present only in the customer name', async () => {
+    const requestId = uuid();
+    const id = uuid();
+    await withTenant(ta, (tx) =>
+      tx.execute(
+        sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by) SELECT ${id}, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at+interval '20 days', ends_at+interval '20 days', blocked_until+interval '20 days', 'pending', 'staff', created_by FROM appointments WHERE id=${appointmentA}`,
+      ),
+    );
+    const response = await call('owner', `/appointments/${id}`, { 'x-request-id': requestId });
+    expect(response.status, response.text).toBe(200);
+    expect(json(response.text).contactPhoneE164).toBeNull();
+    expect(response.text).toContain('Lan 0912345678');
+    const rows = await withTenant(
+      ta,
+      async (tx) =>
+        (
+          await tx.execute(
+            sql`SELECT object_id FROM audit_logs WHERE action='customer.phone_viewed' AND request_id=${requestId}`,
+          )
+        ).rows,
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.object_id).toBe(customerA);
   });
   it('shows full phone and audits once per customer with request context', async () => {
     const requestId = uuid();
