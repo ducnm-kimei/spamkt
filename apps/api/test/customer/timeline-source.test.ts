@@ -50,6 +50,7 @@ describe('timeline cursor', () => {
   it('round-trips and keeps the six microsecond digits', () => {
     for (const c of [
       { at: AT, kind: 'customer_note', id: ID },
+      { at: AT, kind: 'appointment', id: ID },
       { at: '2026-01-01T00:00:00.000001Z', kind: 'assignee', id: ID },
       { at: AT, kind: 'conversation_day', id: `${ID}:2026-11-10` },
     ] as TimelineCursor[]) {
@@ -75,7 +76,7 @@ describe('timeline cursor', () => {
     ['hour 25', b64(`2026-11-10T25:15:30.123456Z|customer_note|${ID}`)],
     ['year 1999', b64(`1999-12-31T23:59:59.999999Z|customer_note|${ID}`)],
     ['milliseconds only', b64(`2026-11-10T08:15:30.123Z|customer_note|${ID}`)],
-    ['unknown kind', b64(`${AT}|appointment|${ID}`)],
+    ['unknown kind', b64(`${AT}|unknown_kind|${ID}`)],
     ['upper-case kind', b64(`${AT}|CUSTOMER_NOTE|${ID}`)],
     ['id not a uuid', b64(`${AT}|customer_note|not-a-uuid`)],
     ['id month 13', b64(`${AT}|conversation_day|${ID}:2026-13-01`)],

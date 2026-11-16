@@ -281,6 +281,7 @@ describe('OpenAPI generation', () => {
       '/customers', // S3-10a
       '/customers/duplicates', // S3-11f
       '/customers/{id}', // S3-10b
+      '/customers/{id}/appointments', // S4-07c
       '/customers/{id}/clinical', // S3-12e
       '/customers/{id}/clinical/notes',
       '/customers/{id}/clinical/photos', // S3-12h
@@ -774,6 +775,7 @@ describe('pagination schemas', () => {
         ...Object.keys(CUSTOMER_DEFINITION_MODELS),
         ...Object.keys(BOOKING_SERVICE_MODELS), // S4-05c
         ...Object.keys(APPOINTMENT_MODELS), // S4-07a
+        'CustomerAppointmentsPageDto',
         // S4-05d..f: booking resources, branch settings, staff skills, tenant flag (DTOs registered by their controllers)
         'BookingPatchDto',
         'BookingResourceDto',
@@ -1239,6 +1241,22 @@ it('documents the customer timeline (S3-13a)', async () => {
   const note = schemaOf(doc, 'CustomerNoteTimelineItemDto');
   expect(Object.keys(note?.properties ?? {}).sort()).toEqual(
     ['at', 'author', 'body', 'id', 'kind'].sort(),
+  );
+});
+
+it('documents customer appointments and the minimal appointment timeline item (S4-07c)', async () => {
+  const doc = await createOpenApiDocument();
+  const op = doc.paths['/customers/{id}/appointments']?.get;
+  expect(op?.operationId).toBe('listCustomerAppointments');
+  expect(op).toHaveProperty('x-permission', 'customer.view');
+  expect(Object.keys(op?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '401', '403', '404', '422']),
+  );
+  expect(
+    Object.keys(schemaOf(doc, 'CustomerAppointmentsPageDto')?.properties ?? {}).sort(),
+  ).toEqual(['items', 'nextCursor']);
+  expect(Object.keys(schemaOf(doc, 'AppointmentTimelineItemDto')?.properties ?? {}).sort()).toEqual(
+    ['at', 'id', 'kind', 'serviceName', 'status'],
   );
 });
 

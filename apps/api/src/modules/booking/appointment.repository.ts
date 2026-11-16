@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, lt, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lt, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { Tx } from '../../platform/db/index.js';
 import {
@@ -31,6 +31,7 @@ const customerVisible = (access: CustomerAccess, scope: Scope): SQL<boolean> => 
 };
 const projection = (a: typeof appointmentAlias, access: CustomerAccess | undefined) => ({
   id: a.id,
+  cursorAt: sql<string>`to_char(a.starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
   customerId: effectiveCustomerId(),
   startsAt: a.startsAt,
   endsAt: a.endsAt,
@@ -63,6 +64,9 @@ type ListArgs = {
   performerUserId?: string;
   statuses?: readonly AppointmentStatus[];
   limit: number;
+  customerIds?: SQL;
+  cursor?: { startsAt: string; id: string };
+  newestFirst?: boolean;
 };
 export async function listAppointments(tx: Tx, args: ListArgs) {
   const a = appointmentAlias;
@@ -75,6 +79,10 @@ export async function listAppointments(tx: Tx, args: ListArgs) {
     args.statuses === undefined || args.statuses.length === 0
       ? undefined
       : inArray(a.status, [...args.statuses]),
+    args.customerIds,
+    args.cursor === undefined
+      ? undefined
+      : sql`(a.starts_at, a.id) < (${args.cursor.startsAt}::timestamptz, ${args.cursor.id}::uuid)`,
   ];
   return tx
     .select(projection(a, args.customerAccess))
@@ -83,7 +91,7 @@ export async function listAppointments(tx: Tx, args: ListArgs) {
     .innerJoin(services, and(eq(services.tenantId, a.tenantId), eq(services.id, a.serviceId)))
     .leftJoin(users, and(eq(users.tenantId, a.tenantId), eq(users.id, a.performerUserId)))
     .where(and(...filters))
-    .orderBy(asc(a.startsAt), asc(a.id))
+    .orderBy(...(args.newestFirst ? [desc(a.startsAt), desc(a.id)] : [asc(a.startsAt), asc(a.id)]))
     .limit(args.limit);
 }
 export async function getAppointment(

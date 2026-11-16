@@ -17,10 +17,12 @@ import { HoldService } from './hold.service.js';
 import { AppointmentsController } from './appointments.controller.js';
 import { AppointmentWriteService } from './appointment-write.service.js';
 import { AppointmentsService } from './appointments.service.js';
+import { CustomerAppointmentsController } from './customer-appointments.controller.js';
 
 @Module({
   imports: [AuditModule, RbacModule],
   controllers: [
+    CustomerAppointmentsController,
     TenantBookingController,
     ServicesController,
     ResourcesController,

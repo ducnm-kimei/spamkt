@@ -212,6 +212,7 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // customer.view ∩ its scope, at a branch it covers. The matrix tenant sets no consent text
   // version, so the permitted call answers 409 CONSENT_TEXT_NOT_CONFIGURED.
   'GET /customers/:id/consents': { kind: 'customer' },
+  'GET /customers/:id/appointments': { kind: 'customer', anyOf: ['appointment.view'] },
   'POST /customers/:id/consents': {
     kind: 'customer',
     body: ({ tenant, actor }) => ({
