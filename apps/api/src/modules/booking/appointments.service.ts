@@ -10,6 +10,7 @@ import { appointmentScopeWhere } from './appointment-scope.js';
 import * as repo from './appointment.repository.js';
 import { customerAccessOf } from '../customer/customer-scope.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
+import type { AuditContext } from '../audit/audit-entry.js';
 
 type Actor = { tenantId: string; userId: string };
 const denied = () => new AppException(403, 'PERMISSION_DENIED');
@@ -42,15 +43,18 @@ export class AppointmentsService {
       customerNote: string | null;
       internalNote: string | null;
       phoneFull: boolean;
+      customerName: string | null;
     }[],
+    context?: AuditContext,
   ) {
     const audited = new Set<string>();
     for (const row of rows)
       if (
         row.phoneFull &&
-        [row.contactPhoneE164, row.contactName, row.customerNote, row.internalNote].some(
-          (value) => value !== null && shared.maskPhonesInText(value) !== value,
-        ) &&
+        (row.contactPhoneE164 !== null ||
+          [row.customerName, row.contactName, row.customerNote, row.internalNote].some(
+            (value) => value !== null && shared.maskPhonesInText(value) !== value,
+          )) &&
         !audited.has(row.customerId)
       ) {
         audited.add(row.customerId);
@@ -58,19 +62,27 @@ export class AppointmentsService {
           action: 'customer.phone_viewed',
           actor: { kind: 'user', id: actor.userId },
           objectId: row.customerId,
+          ...(context === undefined ? {} : { context }),
         });
       }
   }
-  async list(actor: Actor, raw: unknown) {
+  async list(actor: Actor, raw: unknown, context?: AuditContext) {
     return withTenant(actor.tenantId, async (tx) => {
       const access = await this.access(tx, actor);
       const parsed = appointmentQuerySchema.safeParse(raw ?? {});
       if (!parsed.success) throw new AppException(422, 'BAD_REQUEST');
       const query = parsed.data;
       const now = new Date();
-      const from = query.from ?? (query.to ? new Date(query.to.getTime() - 7 * 86400000) : now);
-      const to = query.to ?? new Date(from.getTime() + 7 * 86400000);
-      if (from >= to || to.getTime() - from.getTime() > 7 * 86400000)
+      const from =
+        query.from ??
+        (query.to
+          ? new Date(query.to.getTime() - 7 * 86400000)
+          : query.tab === 'pending'
+            ? undefined
+            : now);
+      const to = query.to ?? new Date((from ?? now).getTime() + 7 * 86400000);
+      if (from !== undefined && from >= to) throw new AppException(422, 'BAD_REQUEST');
+      if (from !== undefined && to.getTime() - from.getTime() > 7 * 86400000)
         throw new AppException(422, 'RANGE_TOO_LARGE');
       const approveScope = shared.scopeOf(access.effective, 'appointment.approve');
       if (query.tab === 'pending' && !approveScope) throw denied();
@@ -96,7 +108,7 @@ export class AppointmentsService {
         limit: 501,
       });
       const returned = rows.slice(0, 500);
-      await this.auditPhones(tx, actor, returned);
+      await this.auditPhones(tx, actor, returned, context);
       return { items: returned.map(maskAppointment), truncated: rows.length > 500 };
     });
   }
@@ -113,15 +125,15 @@ export class AppointmentsService {
       };
     });
   }
-  async detail(actor: Actor, id: string) {
-    if (!uuid.test(id)) throw scopedNotFound();
+  async detail(actor: Actor, id: string, context?: AuditContext) {
     return withTenant(actor.tenantId, async (tx) => {
       const access = await this.access(tx, actor);
+      if (!uuid.test(id)) throw scopedNotFound();
       const row = await repo.getAppointment(tx, id, {
         scopeWhere: access.where,
         customerAccess: access.customer,
       });
-      await this.auditPhones(tx, actor, [row]);
+      await this.auditPhones(tx, actor, [row], context);
       return {
         ...maskAppointment(row),
         history: (await repo.listHistory(tx, id)).map((item) => ({

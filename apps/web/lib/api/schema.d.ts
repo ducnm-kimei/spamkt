@@ -4409,13 +4409,13 @@ export type $defs = Record<string, never>;
 export interface operations {
   listAppointments: {
     parameters: {
-      query: {
+      query?: {
         tab?: 'pending';
         performerUserId?: unknown;
         branchId?: unknown;
         status?: unknown[];
-        to: unknown;
-        from: unknown;
+        to?: unknown;
+        from?: unknown;
       };
       header?: never;
       path?: never;
@@ -4460,7 +4460,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing or invalid range; maximum seven days. */
+      /** @description Invalid range; maximum seven days. Pending tab without from includes all prior pending appointments. */
       422: {
         headers: {
           [name: string]: unknown;

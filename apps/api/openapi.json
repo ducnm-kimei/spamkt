@@ -6631,7 +6631,7 @@
           {
             "in": "query",
             "name": "to",
-            "required": true,
+            "required": false,
             "schema": {
               "format": "date-time"
             }
@@ -6639,7 +6639,7 @@
           {
             "in": "query",
             "name": "from",
-            "required": true,
+            "required": false,
             "schema": {
               "format": "date-time"
             }
@@ -6702,7 +6702,7 @@
                 }
               }
             },
-            "description": "Missing or invalid range; maximum seven days."
+            "description": "Invalid range; maximum seven days. Pending tab without from includes all prior pending appointments."
           },
           "503": {
             "content": {

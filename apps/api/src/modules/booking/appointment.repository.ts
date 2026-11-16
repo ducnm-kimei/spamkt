@@ -6,7 +6,6 @@ import {
   appointments,
   appointmentStatusHistory,
   customers,
-  resources,
   services,
   users,
 } from '../../db/schema/index.js';
@@ -83,7 +82,6 @@ export async function listAppointments(tx: Tx, args: ListArgs) {
     .leftJoin(customers, and(eq(customers.tenantId, a.tenantId), eq(customers.id, a.customerId)))
     .innerJoin(services, and(eq(services.tenantId, a.tenantId), eq(services.id, a.serviceId)))
     .leftJoin(users, and(eq(users.tenantId, a.tenantId), eq(users.id, a.performerUserId)))
-    .leftJoin(resources, and(eq(resources.tenantId, a.tenantId), eq(resources.id, a.resourceId)))
     .where(and(...filters))
     .orderBy(asc(a.startsAt), asc(a.id))
     .limit(args.limit);
@@ -100,7 +98,6 @@ export async function getAppointment(
     .leftJoin(customers, and(eq(customers.tenantId, a.tenantId), eq(customers.id, a.customerId)))
     .innerJoin(services, and(eq(services.tenantId, a.tenantId), eq(services.id, a.serviceId)))
     .leftJoin(users, and(eq(users.tenantId, a.tenantId), eq(users.id, a.performerUserId)))
-    .leftJoin(resources, and(eq(resources.tenantId, a.tenantId), eq(resources.id, a.resourceId)))
     .where(and(eq(a.id, id), args.scopeWhere))
     .limit(1);
   if (!rows[0]) throw scopedNotFound();

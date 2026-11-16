@@ -4,7 +4,7 @@ import type { Request } from 'express';
 import { guarded } from '../../platform/http/request.js';
 import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { Authenticated } from '../../platform/security/route-access.js';
-import { actorOf } from '../auth/me-sessions.controller.js';
+import { actorOf, auditContextOf } from '../auth/me-sessions.controller.js';
 import {
   AppointmentDetailDto,
   AppointmentDto,
@@ -21,17 +21,20 @@ export class AppointmentsController {
   @Authenticated()
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ operationId: 'listAppointments' })
-  @ApiQuery({ name: 'from', required: true, format: 'date-time' })
-  @ApiQuery({ name: 'to', required: true, format: 'date-time' })
+  @ApiQuery({ name: 'from', required: false, format: 'date-time' })
+  @ApiQuery({ name: 'to', required: false, format: 'date-time' })
   @ApiQuery({ name: 'status', required: false, isArray: true })
   @ApiQuery({ name: 'branchId', required: false, format: 'uuid' })
   @ApiQuery({ name: 'performerUserId', required: false, format: 'uuid' })
   @ApiQuery({ name: 'tab', required: false, enum: ['pending'] })
   @ApiOkResponse({ type: AppointmentListDto })
   @ApiProblemResponse(403, 'Missing appointment.view.')
-  @ApiProblemResponse(422, 'Missing or invalid range; maximum seven days.')
+  @ApiProblemResponse(
+    422,
+    'Invalid range; maximum seven days. Pending tab without from includes all prior pending appointments.',
+  )
   async list(@Req() req: Request, @Query() query: Record<string, unknown>) {
-    return guarded(this.service.list(actorOf(req), query));
+    return guarded(this.service.list(actorOf(req), query, auditContextOf(req)));
   }
   @Get('pending-count')
   @Authenticated()
@@ -50,7 +53,7 @@ export class AppointmentsController {
   @ApiProblemResponse(403, 'Missing appointment.view.')
   @ApiProblemResponse(404, 'Missing or outside the appointment scope.')
   async detail(@Req() req: Request, @Param('id') id: string) {
-    return guarded(this.service.detail(actorOf(req), id));
+    return guarded(this.service.detail(actorOf(req), id, auditContextOf(req)));
   }
 }
 export const APPOINTMENT_MODELS = {
