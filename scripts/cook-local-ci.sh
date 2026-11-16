@@ -322,8 +322,8 @@ else
   cook_heavy() { shift; "$@"; }
 fi
 if [[ "$REF" =~ ^[0-9]+$ ]]; then HEAVY_LABEL=${COOK_HEAVY_LABEL:-PR#$REF}; else HEAVY_LABEL=${COOK_HEAVY_LABEL:-ci-$SHORT}; fi
-# Only the sprint gate takes the machine-wide lock (owner decision 16/11/2026); PR and task tiers run unlocked.
-heavy() { if [ "${COOK_CI_TIER:-}" = sprint ]; then cook_heavy "$HEAVY_LABEL" "$@"; else "$@"; fi; }
+# Only the sprint gate (and the explicit full tier) takes the machine-wide lock (owner decision 16/11/2026); PR and task tiers run unlocked.
+heavy() { if [ "${COOK_CI_TIER:-}" = sprint ] || [ "${COOK_CI_TIER:-}" = full ]; then cook_heavy "$HEAVY_LABEL" "$@"; else "$@"; fi; }
 # Fast tier tests: the selection of fast_tests above, on the same migrated test database as make test.
 test_fast() {
   make test-db || return 1

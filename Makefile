@@ -24,7 +24,7 @@ PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 # Heavy suites wait for the machine-wide heavy lock shared with workshopman-crm (scripts/cook-heavy.sh, owner
 # decision 11/11/2026): one heavy test suite at a time on the server. Re-entrant (COOK_HEAVY_HELD), so a caller
-# that already holds it (local CI, cook2 verify.sh) runs at once. Label: COOK_HEAVY_LABEL, else the Compose project.
+# that already holds it (the sprint tier of local CI) runs at once. Phase tests (make test-paths) and the PR/task tiers do not take it (16/11/2026). Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
 .PHONY: help cook cook-check cook-status cook2 cook2-xc cook2-check cook2-status cook3 cook3-bg up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
