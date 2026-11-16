@@ -14,7 +14,6 @@ export class AppointmentDto {
   @ApiProperty({ nullable: true }) contactPhoneE164!: string | null;
   @ApiProperty({ nullable: true }) customerNote!: string | null;
   @ApiProperty({ nullable: true }) internalNote!: string | null;
-  @ApiProperty() canViewCustomer!: boolean;
   @ApiProperty({ type: Object }) customer!: { id: string | null; name: string };
 }
 export class AppointmentListDto {

@@ -27,6 +27,7 @@ describe('appointmentScopeWhere', () => {
     if (kind === 'all') expect(compiled.sql).not.toContain('branch_id');
     if (kind === 'branch') expect(compiled.sql).toContain('branch_id');
     if (kind === 'assigned') expect(compiled.sql).toContain('customer_assignees');
+    if (kind === 'assigned') expect(compiled.sql).toContain('merged_into_id');
     if (kind === 'own') expect(compiled.sql).toContain('performer_user_id');
   });
 });

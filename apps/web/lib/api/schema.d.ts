@@ -2044,7 +2044,6 @@ export interface components {
       userId: string;
     };
     AppointmentDetailDto: {
-      canViewCustomer: boolean;
       contactName: Record<string, never> | null;
       contactPhoneE164: Record<string, never> | null;
       customer: Record<string, never>;
@@ -2059,7 +2058,6 @@ export interface components {
       status: string;
     };
     AppointmentDto: {
-      canViewCustomer: boolean;
       contactName: Record<string, never> | null;
       contactPhoneE164: Record<string, never> | null;
       customer: Record<string, never>;
@@ -4411,10 +4409,13 @@ export type $defs = Record<string, never>;
 export interface operations {
   listAppointments: {
     parameters: {
-      query?: {
+      query: {
+        tab?: 'pending';
+        performerUserId?: unknown;
+        branchId?: unknown;
         status?: unknown[];
-        to?: unknown;
-        from?: unknown;
+        to: unknown;
+        from: unknown;
       };
       header?: never;
       path?: never;
@@ -4459,6 +4460,15 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
+      /** @description Missing or invalid range; maximum seven days. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
       /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
       503: {
         headers: {
@@ -4496,6 +4506,15 @@ export interface operations {
         headers: {
           /** @description Bearer challenge (RFC 6750). */
           'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing appointment.approve. */
+      403: {
+        headers: {
           [name: string]: unknown;
         };
         content: {
@@ -4554,7 +4573,16 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      /** @description Missing appointment.view. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing or outside the appointment scope. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
         headers: {
           [name: string]: unknown;

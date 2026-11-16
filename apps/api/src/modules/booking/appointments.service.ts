@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
 import { type Tx, withTenant } from '../../platform/db/index.js';
+import { and } from 'drizzle-orm';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { effectiveOf } from './booking-access.js';
@@ -37,6 +38,9 @@ export class AppointmentsService {
       id: string;
       customerId: string;
       contactPhoneE164: string | null;
+      contactName: string | null;
+      customerNote: string | null;
+      internalNote: string | null;
       phoneFull: boolean;
     }[],
   ) {
@@ -44,8 +48,9 @@ export class AppointmentsService {
     for (const row of rows)
       if (
         row.phoneFull &&
-        row.contactPhoneE164 &&
-        shared.maskPhone(row.contactPhoneE164) !== row.contactPhoneE164 &&
+        [row.contactPhoneE164, row.contactName, row.customerNote, row.internalNote].some(
+          (value) => value !== null && shared.maskPhonesInText(value) !== value,
+        ) &&
         !audited.has(row.customerId)
       ) {
         audited.add(row.customerId);
@@ -57,24 +62,27 @@ export class AppointmentsService {
       }
   }
   async list(actor: Actor, raw: unknown) {
-    const parsed = appointmentQuerySchema.safeParse(raw ?? {});
-    if (!parsed.success) throw new AppException(422, 'BAD_REQUEST');
-    const query = parsed.data;
-    if (
-      query.from &&
-      query.to &&
-      (query.from >= query.to || query.to.getTime() - query.from.getTime() > 7 * 86400000)
-    )
-      throw new AppException(422, 'RANGE_TOO_LARGE');
-    const result = await withTenant(actor.tenantId, async (tx) => {
+    return withTenant(actor.tenantId, async (tx) => {
       const access = await this.access(tx, actor);
-      if (query.tab === 'pending' && !shared.scopeOf(access.effective, 'appointment.approve'))
-        throw denied();
+      const parsed = appointmentQuerySchema.safeParse(raw ?? {});
+      if (!parsed.success) throw new AppException(422, 'BAD_REQUEST');
+      const query = parsed.data;
+      const now = new Date();
+      const from = query.from ?? (query.to ? new Date(query.to.getTime() - 7 * 86400000) : now);
+      const to = query.to ?? new Date(from.getTime() + 7 * 86400000);
+      if (from >= to || to.getTime() - from.getTime() > 7 * 86400000)
+        throw new AppException(422, 'RANGE_TOO_LARGE');
+      const approveScope = shared.scopeOf(access.effective, 'appointment.approve');
+      if (query.tab === 'pending' && !approveScope) throw denied();
+      const appointmentScope =
+        query.tab === 'pending' && approveScope
+          ? and(access.where, appointmentScopeWhere({ userId: actor.userId, scope: approveScope }))!
+          : access.where;
       const rows = await repo.listAppointments(tx, {
-        scopeWhere: access.where,
+        scopeWhere: appointmentScope,
         customerAccess: access.customer,
-        from: query.from,
-        to: query.to,
+        from,
+        to,
         branchId: query.branchId,
         performerUserId: query.performerUserId,
         statuses:
@@ -87,21 +95,21 @@ export class AppointmentsService {
               : undefined,
         limit: 501,
       });
-      await this.auditPhones(tx, actor, rows);
-      return { items: rows.slice(0, 500).map(maskAppointment), truncated: rows.length > 500 };
+      const returned = rows.slice(0, 500);
+      await this.auditPhones(tx, actor, returned);
+      return { items: returned.map(maskAppointment), truncated: rows.length > 500 };
     });
-    return result;
   }
   async pendingCount(actor: Actor) {
     return withTenant(actor.tenantId, async (tx) => {
-      const access = await this.access(tx, actor);
-      const approve = shared.scopeOf(access.effective, 'appointment.approve');
+      const effective = await effectiveOf(tx, actor.userId);
+      const approve = shared.scopeOf(effective, 'appointment.approve');
       if (!approve) throw denied();
       return {
-        count: await repo.countPending(tx, access.where, {
-          all: approve.all,
-          branchIds: approve.branchIds,
-        }),
+        count: await repo.countPending(
+          tx,
+          appointmentScopeWhere({ userId: actor.userId, scope: approve }),
+        ),
       };
     });
   }

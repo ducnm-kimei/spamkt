@@ -36,9 +36,6 @@
       },
       "AppointmentDetailDto": {
         "properties": {
-          "canViewCustomer": {
-            "type": "boolean"
-          },
           "contactName": {
             "nullable": true,
             "type": "object"
@@ -95,7 +92,6 @@
           "contactPhoneE164",
           "customerNote",
           "internalNote",
-          "canViewCustomer",
           "customer",
           "history"
         ],
@@ -103,9 +99,6 @@
       },
       "AppointmentDto": {
         "properties": {
-          "canViewCustomer": {
-            "type": "boolean"
-          },
           "contactName": {
             "nullable": true,
             "type": "object"
@@ -156,7 +149,6 @@
           "contactPhoneE164",
           "customerNote",
           "internalNote",
-          "canViewCustomer",
           "customer"
         ],
         "type": "object"
@@ -6604,6 +6596,31 @@
         "parameters": [
           {
             "in": "query",
+            "name": "tab",
+            "required": false,
+            "schema": {
+              "enum": ["pending"],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "performerUserId",
+            "required": false,
+            "schema": {
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branchId",
+            "required": false,
+            "schema": {
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "query",
             "name": "status",
             "required": false,
             "schema": {
@@ -6614,7 +6631,7 @@
           {
             "in": "query",
             "name": "to",
-            "required": false,
+            "required": true,
             "schema": {
               "format": "date-time"
             }
@@ -6622,7 +6639,7 @@
           {
             "in": "query",
             "name": "from",
-            "required": false,
+            "required": true,
             "schema": {
               "format": "date-time"
             }
@@ -6676,6 +6693,16 @@
               }
             },
             "description": "Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing or invalid range; maximum seven days."
           },
           "503": {
             "content": {
@@ -6744,6 +6771,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing appointment.approve."
           },
           "404": {
             "content": {
@@ -6828,6 +6865,16 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing appointment.view."
+          },
           "404": {
             "content": {
               "application/problem+json": {
@@ -6836,7 +6883,7 @@
                 }
               }
             },
-            "description": "Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+            "description": "Missing or outside the appointment scope. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
           },
           "503": {
             "content": {

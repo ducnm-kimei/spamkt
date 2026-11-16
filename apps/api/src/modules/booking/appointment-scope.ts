@@ -4,7 +4,7 @@ import type { Scope } from '@spamkt/shared';
 export const APPOINTMENT_RESOURCE = Object.freeze({
   branchId: sql`a.branch_id`,
   assignedTo: (userId: string) =>
-    sql`EXISTS (SELECT 1 FROM customer_assignees ca WHERE ca.tenant_id = a.tenant_id AND ca.customer_id = a.customer_id AND ca.user_id = ${userId}::uuid)`,
+    sql`EXISTS (SELECT 1 FROM customer_assignees ca WHERE ca.tenant_id = a.tenant_id AND ca.user_id = ${userId}::uuid AND ca.customer_id = COALESCE((SELECT c.merged_into_id FROM customers c WHERE c.tenant_id = a.tenant_id AND c.id = a.customer_id), a.customer_id))`,
   ownedBy: sql`a.performer_user_id`,
 });
 

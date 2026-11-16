@@ -10,17 +10,29 @@ import {
   services,
   users,
 } from '../../db/schema/index.js';
-import {
-  customerScopeWhere,
-  phoneFullOf,
-  type CustomerAccess,
-} from '../customer/customer-scope.js';
+import type { CustomerAccess } from '../customer/customer-scope.js';
+import type { Scope } from '@spamkt/shared';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 
 const appointmentAlias = alias(appointments, 'a');
+const effectiveCustomerId = () =>
+  sql<string>`COALESCE((SELECT merged.merged_into_id FROM customers merged WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id), a.customer_id)`;
+const customerVisible = (access: CustomerAccess, scope: Scope): SQL<boolean> => {
+  if (scope.all) return sql<boolean>`true`;
+  const parts: SQL<boolean>[] = [];
+  if (scope.branchIds.length)
+    parts.push(
+      sql<boolean>`EXISTS (SELECT 1 FROM customers scoped WHERE scoped.tenant_id = a.tenant_id AND scoped.id = ${effectiveCustomerId()} AND scoped.primary_branch_id = ANY(${sql.param(scope.branchIds)}::uuid[]))`,
+    );
+  if (scope.assigned)
+    parts.push(
+      sql<boolean>`EXISTS (SELECT 1 FROM customer_assignees ca WHERE ca.tenant_id = a.tenant_id AND ca.customer_id = ${effectiveCustomerId()} AND ca.user_id = ${access.userId}::uuid)`,
+    );
+  return parts.length ? sql<boolean>`(${sql.join(parts, sql` OR `)})` : sql<boolean>`false`;
+};
 const projection = (a: typeof appointmentAlias, access: CustomerAccess | undefined) => ({
   id: a.id,
-  customerId: a.customerId,
+  customerId: effectiveCustomerId(),
   startsAt: a.startsAt,
   endsAt: a.endsAt,
   status: a.status,
@@ -28,12 +40,17 @@ const projection = (a: typeof appointmentAlias, access: CustomerAccess | undefin
   contactPhoneE164: a.contactPhoneE164,
   customerNote: a.customerNote,
   internalNote: a.internalNote,
-  customerName: customers.fullName,
+  customerName: sql<
+    string | null
+  >`COALESCE((SELECT kept.full_name FROM customers kept WHERE kept.tenant_id = a.tenant_id AND kept.id = (SELECT merged.merged_into_id FROM customers merged WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id)), customers.full_name)`,
   serviceName: services.name,
   performerName: users.fullName,
   canViewCustomer:
-    access === undefined ? sql<boolean>`false` : sql<boolean>`(${customerScopeWhere(access)})`,
-  phoneFull: access === undefined ? sql<boolean>`false` : sql<boolean>`(${phoneFullOf(access)})`,
+    access === undefined ? sql<boolean>`false` : customerVisible(access, access.view),
+  phoneFull:
+    access === undefined
+      ? sql<boolean>`false`
+      : sql<boolean>`(${customerVisible(access, access.view)} AND ${access.phone === undefined ? sql<boolean>`false` : customerVisible(access, access.phone)})`,
 });
 
 export type AppointmentRow = ReturnType<typeof projection>;
@@ -102,13 +119,9 @@ export const listHistory = (tx: Tx, appointmentId: string) =>
     .from(appointmentStatusHistory)
     .where(eq(appointmentStatusHistory.appointmentId, appointmentId))
     .orderBy(asc(appointmentStatusHistory.createdAt), asc(appointmentStatusHistory.id));
-export async function countPending(
-  tx: Tx,
-  scopeWhere: SQL,
-  approve: { all: boolean; branchIds: readonly string[] },
-) {
+export async function countPending(tx: Tx, scopeWhere: SQL) {
   const { rows } = await tx.execute<{ count: number }>(
-    sql`SELECT count(*)::int AS count FROM appointments a WHERE ${scopeWhere} AND a.status='pending' AND (${approve.all}::boolean OR a.branch_id=ANY(${sql.param(approve.branchIds)}::uuid[]))`,
+    sql`SELECT count(*)::int AS count FROM appointments a WHERE ${scopeWhere} AND a.status='pending'`,
   );
   return rows[0]?.count ?? 0;
 }
