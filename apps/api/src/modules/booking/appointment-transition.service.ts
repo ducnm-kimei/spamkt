@@ -7,10 +7,15 @@ import type { AuditContext } from '../audit/audit-entry.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import { effectiveOf, isUuid } from './booking-access.js';
 import { appointmentScopeWhere } from './appointment-scope.js';
-import { confirmTransitionSchema, rejectTransitionSchema } from './appointment-transition-dto.js';
+import {
+  confirmTransitionSchema,
+  rejectTransitionSchema,
+  proposeSchema,
+} from './appointment-transition-dto.js';
 import { resolveTransitionAccess, TRANSITION_POLICY } from './appointment-transition-policy.js';
 import { loadForTransition, applyTransition } from './appointment-transition.repository.js';
 import { fail, frameFor, resultOf } from './appointment-write.repository.js';
+import { createProposal } from './appointment-proposal.repository.js';
 type Actor = { tenantId: string; userId: string };
 /** Empty action scopes fail closed, including performer-only access reserved for later routes. */
 export function transitionScopeWhere(
@@ -32,8 +37,11 @@ export class AppointmentTransitionService {
   reject(actor: Actor, id: string, raw: unknown, context?: AuditContext) {
     return this.transition('reject', actor, id, raw, context);
   }
+  propose(actor: Actor, id: string, raw: unknown, context?: AuditContext) {
+    return this.transition('propose', actor, id, raw, context);
+  }
   private transition(
-    route: 'confirm' | 'reject',
+    route: 'confirm' | 'reject' | 'propose',
     actor: Actor,
     id: string,
     raw: unknown,
@@ -46,7 +54,12 @@ export class AppointmentTransitionService {
       const scope = transitionScopeWhere(actor.userId, access);
       const row = await loadForTransition(tx, id, scope);
       if (!row) throw scopedNotFound();
-      const schema = route === 'confirm' ? confirmTransitionSchema : rejectTransitionSchema;
+      const schema =
+        route === 'confirm'
+          ? confirmTransitionSchema
+          : route === 'propose'
+            ? proposeSchema
+            : rejectTransitionSchema;
       const parsed = schema.safeParse(raw);
       if (!parsed.success) throw fail(422, 'BAD_REQUEST');
       const b = parsed.data;
@@ -74,7 +87,11 @@ export class AppointmentTransitionService {
               new Date(row.endsAt).getTime(),
             )
           : undefined;
-      return resultOf(
+      const proposal =
+        route === 'propose' && 'startsAt' in b
+          ? await createProposal(tx, row, b.startsAt, actor.userId)
+          : undefined;
+      const result = resultOf(
         await applyTransition(tx, this.audit, {
           row,
           to,
@@ -87,6 +104,7 @@ export class AppointmentTransitionService {
           ...(context ? { context } : {}),
         }),
       );
+      return proposal ? { ...result, ...proposal } : result;
     });
   }
 }
