@@ -595,6 +595,9 @@ describe('route access metadata', () => {
           'PATCH /roles/:id': 'permission:role.manage',
           'DELETE /roles/:id': 'permission:role.manage',
           'GET /branches': 'authenticated', // S1-12c
+          'GET /appointments': 'authenticated', // S4-07a; service rechecks appointment.view
+          'GET /appointments/pending-count': 'authenticated',
+          'GET /appointments/:id': 'authenticated',
           'GET /branches/:branchId/booking-settings': 'permission:booking.settings',
           'GET /branches/:branchId/resources': 'permission:booking.settings',
           'GET /branches/:branchId/services': 'authenticated',
