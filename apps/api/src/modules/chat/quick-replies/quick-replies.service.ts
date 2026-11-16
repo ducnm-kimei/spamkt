@@ -38,6 +38,7 @@ import { loadEffectivePermissions } from '../../rbac/permissions.repository.js';
 import { scopedNotFound, verifiedScope } from '../../rbac/scope-sql.js';
 import { queueReachOf } from '../conversation-scope.js';
 import type { InboxActor } from '../inbox.service.js';
+import { conversationCustomerId, nearestConfirmedStart } from './appointment-label.repository.js';
 import {
   countQuickReplies,
   deleteQuickReply,
@@ -59,6 +60,21 @@ const denied = () => new AppException(403, PERMISSION_DENIED);
 const withContext = (context?: AuditContext) => (context === undefined ? {} : { context });
 const { QUICK_REPLY_LIMIT_REACHED, QUICK_REPLY_TITLE_TAKEN, VERSION_CONFLICT } =
   QUICK_REPLY_ERROR_CODES;
+
+const appointmentTime = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Ho_Chi_Minh',
+  hourCycle: 'h23',
+  hour: '2-digit',
+  minute: '2-digit',
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+});
+function formatAppointment(at: Date): string {
+  const parts = appointmentTime.formatToParts(at);
+  const value = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)!.value;
+  return `${value('hour')}:${value('minute')} ${value('day')}/${value('month')}/${value('year')}`;
+}
 
 /** chat.assign (or any scope) covers this branch: `all` or the branch list only. */
 export const covers = (scope: Scope | undefined, branchId: string): boolean =>
@@ -141,7 +157,19 @@ export class QuickRepliesService {
         conversationId,
       );
       const name = target.threadType === 'group' ? null : target.customerName;
-      const ctx = { customerName: name, phoneFull: target.phoneFull, appointmentLabel: null };
+      let appointmentLabel: string | null = null;
+      const appointmentView = scopeOf(p, 'appointment.view');
+      if (appointmentView !== undefined && target.threadType !== 'group') {
+        const customerId = await conversationCustomerId(tx, target.id);
+        if (customerId !== null) {
+          const start = await nearestConfirmedStart(tx, {
+            customerId,
+            appointmentScope: { userId: actor.userId, scope: appointmentView },
+          });
+          if (start !== null) appointmentLabel = formatAppointment(start);
+        }
+      }
+      const ctx = { customerName: name, phoneFull: target.phoneFull, appointmentLabel };
       const rows = await listForConversationBranch(tx, target.branchId);
       const shown = rows.map((row) => ({ row, out: renderQuickReply(row.body, ctx) }));
       const nameShown = shown.some(

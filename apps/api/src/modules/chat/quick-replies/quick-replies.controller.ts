@@ -65,7 +65,8 @@ export class QuickReplyListDto implements QuickReplyList {
 }
 const TEXT =
   "What the composer inserts. '' when nothing is to be inserted (blank after filling, or tooLong): never the raw template.";
-const MISSING = 'Variables without data, rendered as nothing (gio_hen until S4).';
+const MISSING =
+  'Variables without data, rendered as nothing; gio_hen uses the nearest visible future confirmed appointment.';
 /** S3-08c: one reply rendered for a conversation (conversation-quick-replies.controller.ts). */
 export class ConversationQuickReplyDto implements ConversationQuickReply {
   @ApiProperty({ format: 'uuid' }) id!: string;
