@@ -16,7 +16,7 @@
 # Exit 3: green, but the freeze stays because this head does not contain the failing sha. The sprint must not be
 #        closed and no task of the next sprint may start.
 # cook-local-ci.sh comes from origin/$COOK2_BASE, never from this checkout. One run at a time (the CI lock); its test
-# steps also wait for the machine-wide heavy lock shared with workshopman-crm (scripts/cook-heavy.sh), labelled <task>.
+# steps hold the machine-wide heavy lock shared with workshopman-crm (scripts/cook-heavy.sh; sprint gate only, 16/11/2026), labelled <task>.
 set -uo pipefail
 # The gate never runs Compose itself (local CI uses its own project spa-localci), so the owner may run it from
 # the main checkout too.
