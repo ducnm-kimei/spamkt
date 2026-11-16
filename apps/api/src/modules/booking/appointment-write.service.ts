@@ -45,6 +45,7 @@ export class AppointmentWriteService {
       const b = parse(createAppointmentSchema, raw);
       const key = parse(idempotencySchema, rawKey);
       if (!(await covered(tx, actor, p, 'appointment.create', b.branchId))) throw scopedNotFound();
+      requireAny(p, ['customer.view']);
       const customerScope = scopeOf(p, 'customer.view');
       const createScope = scopeOf(p, 'appointment.create')!;
       if (!customerScope) throw scopedNotFound();
@@ -71,11 +72,34 @@ export class AppointmentWriteService {
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${actor.tenantId + ':' + actor.userId + ':' + key},0))`,
       );
       const prior = (
-        await tx.execute<repo.Row>(
-          sql`SELECT ${repo.projection} FROM appointments WHERE created_by=${actor.userId} AND idempotency_key=${key} AND booking_link_id IS NULL LIMIT 1`,
+        await tx.execute<
+          repo.Row & {
+            customerId: string;
+            branchId: string;
+            serviceId: string;
+            startsAt: Date | string;
+            performerUserId: string | null;
+            resourceId: string | null;
+            status: string;
+          }
+        >(
+          sql`SELECT ${repo.projection},customer_id::text AS "customerId",branch_id::text AS "branchId",service_id::text AS "serviceId"
+            FROM appointments WHERE created_by=${actor.userId} AND idempotency_key=${key} AND booking_link_id IS NULL LIMIT 1`,
         )
       ).rows[0];
-      if (prior) return repo.resultOf(prior);
+      if (prior) {
+        const same =
+          prior.customerId === b.customerId &&
+          prior.branchId === b.branchId &&
+          prior.serviceId === b.serviceId &&
+          new Date(prior.startsAt).getTime() === new Date(b.startsAt).getTime() &&
+          // Omitted allocations ask the server to choose; replay keeps its saved choice.
+          (b.performerUserId === undefined || prior.performerUserId === b.performerUserId) &&
+          (b.resourceId === undefined || prior.resourceId === b.resourceId) &&
+          prior.status === b.status;
+        if (!same) throw repo.fail(422, 'IDEMPOTENCY_KEY_REUSED');
+        return repo.resultOf(prior);
+      }
       const frame = await repo.frameFor(tx, b, b.status === 'confirmed');
       const row = await repo.insertAppointment(tx, actor.userId, key, b, frame);
       await this.audit.record(tx, {

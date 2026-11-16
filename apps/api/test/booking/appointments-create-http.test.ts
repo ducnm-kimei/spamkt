@@ -31,13 +31,14 @@ it('POST enforces permission, branch, customer assignment and tenant boundaries 
 });
 it('defaults create-only staff to pending, assigns an eligible performer, and deduplicates retries', async () => {
   const key = uuid();
-  const body = { ...f.body, performerUserId: undefined };
+  const body = { ...f.body, performerUserId: undefined, resourceId: undefined };
   const first = await create('sale', body, key);
   expect(first.status, first.text).toBe(200);
   const a = json(first.text);
   expect(a.status).toBe('pending');
   expect(a.performerUserId).toBe(f.actors.staff.userId);
   const again = await create('sale', body, key);
+  expect(again.status, again.text).toBe(200);
   expect(json(again.text)).toEqual(a);
   const history = await withTenant(
     f.tenant,
@@ -64,6 +65,28 @@ it('defaults create-only staff to pending, assigns an eligible performer, and de
   const another = await create('owner', { ...f.body, startsAt: at(1) }, key);
   expect(another.status, another.text).toBe(200);
   expect(json(another.text).id).not.toBe(a.id);
+});
+it('rejects idempotency key reuse with a changed request body', async () => {
+  const key = uuid();
+  const first = await create('owner', { ...f.body, startsAt: at(7) }, key);
+  expect(first.status, first.text).toBe(200);
+  const changed = await create('owner', { ...f.body, startsAt: at(8) }, key);
+  expect(changed.status, changed.text).toBe(422);
+  expect(json(changed.text).code).toBe('IDEMPOTENCY_KEY_REUSED');
+  for (const changedBody of [
+    { ...f.body, startsAt: at(7), performerUserId: f.actors.sale.userId },
+    { ...f.body, startsAt: at(7), resourceId: uuid() },
+  ]) {
+    const reply = await create('owner', changedBody, key);
+    expect(reply.status, reply.text).toBe(422);
+    expect(json(reply.text).code).toBe('IDEMPOTENCY_KEY_REUSED');
+  }
+});
+
+it('returns 403 when appointment.create exists but customer.view is missing', async () => {
+  const reply = await create('createOnly', f.body);
+  expect(reply.status, reply.text).toBe(403);
+  expect(json(reply.text).code).toBe('PERMISSION_DENIED');
 });
 it('confirms with two history rows, id-only outbox and privacy-safe audit/logs', async () => {
   const note = 'PRIVATE-NOTE 0912345678';

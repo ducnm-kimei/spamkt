@@ -17,6 +17,7 @@ export async function fixture() {
     sale: await signedIn(tenant, 'Sale'),
     staff: await signedIn(tenant, 'Staff'),
     manager: await signedIn(tenant, 'Manager'),
+    createOnly: await signedIn(tenant, 'Create only'),
     foreign: await signedIn(foreignTenant, 'Foreign'),
   };
   const branch = uuid(),
@@ -38,6 +39,16 @@ export async function fixture() {
         sql`INSERT INTO user_branch_roles(id,tenant_id,user_id,role_id,branch_id) VALUES (${uuid()},${tenant},${actors[key].userId},${role},${key === 'owner' ? null : key === 'manager' ? other : branch})`,
       );
     }
+    const createRole = uuid();
+    await tx.execute(
+      sql`INSERT INTO roles(id,tenant_id,name) VALUES (${createRole},${tenant},'Create only')`,
+    );
+    await tx.execute(
+      sql`INSERT INTO role_permissions(tenant_id,role_id,permission_key,scope) VALUES (${tenant},${createRole},'appointment.create','all')`,
+    );
+    await tx.execute(
+      sql`INSERT INTO user_branch_roles(id,tenant_id,user_id,role_id,branch_id) VALUES (${uuid()},${tenant},${actors.createOnly.userId},${createRole},${branch})`,
+    );
     await tx.execute(
       sql`INSERT INTO services(id,tenant_id,name,duration_minutes,cleanup_minutes,resource_kind) VALUES (${service},${tenant},'Treatment',30,5,'room')`,
     );
