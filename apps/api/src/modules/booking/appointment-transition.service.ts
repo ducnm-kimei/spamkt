@@ -12,6 +12,17 @@ import { resolveTransitionAccess, TRANSITION_POLICY } from './appointment-transi
 import { loadForTransition, applyTransition } from './appointment-transition.repository.js';
 import { fail, frameFor, resultOf } from './appointment-write.repository.js';
 type Actor = { tenantId: string; userId: string };
+/** Empty action scopes fail closed, including performer-only access reserved for later routes. */
+export function transitionScopeWhere(
+  userId: string,
+  access: ReturnType<typeof resolveTransitionAccess>,
+) {
+  if (!access.scopes.length) return sql`false`;
+  return sql`(${sql.join(
+    access.scopes.map((scope) => appointmentScopeWhere({ userId, scope })),
+    sql` OR `,
+  )})`;
+}
 @Injectable()
 export class AppointmentTransitionService {
   constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
@@ -32,10 +43,7 @@ export class AppointmentTransitionService {
       const access = resolveTransitionAccess(route, await effectiveOf(tx, actor.userId));
       if (!access.allowed) throw fail(403, 'PERMISSION_DENIED');
       if (!isUuid(id)) throw scopedNotFound();
-      const scope = sql`(${sql.join(
-        access.scopes.map((scope) => appointmentScopeWhere({ userId: actor.userId, scope })),
-        sql` OR `,
-      )})`;
+      const scope = transitionScopeWhere(actor.userId, access);
       const row = await loadForTransition(tx, id, scope);
       if (!row) throw scopedNotFound();
       const schema = route === 'confirm' ? confirmTransitionSchema : rejectTransitionSchema;

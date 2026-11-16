@@ -385,6 +385,12 @@ export const AUDIT_ACTIONS = Object.freeze({
     from: z.enum(APPOINTMENT_STATUSES),
     to: z.enum(APPOINTMENT_STATUSES),
     reasonCode: z.enum(['customer_request', 'unavailable', 'other', 'proposal_expired']).optional(),
+    fieldCodes: z
+      .array(z.enum(['performer', 'resource']))
+      .min(1)
+      .max(2)
+      .refine(distinct)
+      .optional(),
   }),
   'appointment.updated': define('appointment', BY_USER, REQUIRED, {
     fieldCodes: z

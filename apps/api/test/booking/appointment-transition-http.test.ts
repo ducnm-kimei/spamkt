@@ -159,3 +159,92 @@ it('rolls back the complete transition when audit fails', async () => {
   }
   expect(await snapshot()).toEqual(before);
 });
+it.each([
+  { duration: 10, cleanup: 0 },
+  { duration: 60, cleanup: 10 },
+])(
+  'confirm preserves booked endsAt after service changes to $duration/$cleanup',
+  async ({ duration, cleanup }) => {
+    const before = await withTenant(
+      f.tenant,
+      async (tx) =>
+        (await tx.execute(sql`SELECT ends_at FROM appointments WHERE id=${id}`)).rows[0],
+    );
+    await withTenant(f.tenant, async (tx) => {
+      await tx.execute(
+        sql`UPDATE services SET duration_minutes=${duration},cleanup_minutes=${cleanup} WHERE id=${f.service}`,
+      );
+    });
+    try {
+      const r = await call('confirm');
+      expect(r.status, r.text).toBe(200);
+      const saved = json(r.text);
+      const endsAt = new Date(before!.ends_at as Date).toISOString();
+      expect(saved.endsAt).toBe(endsAt);
+      expect(saved.blockedUntil).toBe(
+        new Date(
+          Math.max(Date.parse(endsAt), Date.parse(f.body.startsAt) + (duration + cleanup) * 60000),
+        ).toISOString(),
+      );
+    } finally {
+      await withTenant(f.tenant, async (tx) => {
+        await tx.execute(
+          sql`UPDATE services SET duration_minutes=30,cleanup_minutes=5 WHERE id=${f.service}`,
+        );
+      });
+    }
+  },
+);
+it('reject refuses the system-only proposal_expired reason without writes', async () => {
+  const before = await snapshot();
+  expect(
+    (await call('reject', 'owner', { version: 1, reasonCode: 'proposal_expired' })).status,
+  ).toBe(422);
+  expect(await snapshot()).toEqual(before);
+});
+it.each(['confirm', 'reject'])('%s hides appointments at archived branches', async (route) => {
+  const before = await snapshot();
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(
+      sql`UPDATE branches SET status='archived',archived_at=clock_timestamp() WHERE id=${f.branch}`,
+    );
+  });
+  try {
+    expect((await call(route)).status).toBe(404);
+    expect(await snapshot()).toEqual(before);
+  } finally {
+    await withTenant(f.tenant, async (tx) => {
+      await tx.execute(
+        sql`UPDATE branches SET status='active',archived_at=NULL WHERE id=${f.branch}`,
+      );
+    });
+  }
+});
+it.each(['performer', 'resource'])(
+  'confirm audits changed %s allocation with codes only',
+  async (field) => {
+    const resource = uuid();
+    await withTenant(f.tenant, async (tx) => {
+      if (field === 'performer') {
+        await tx.execute(
+          sql`INSERT INTO branch_performers(tenant_id,branch_id,user_id) VALUES (${f.tenant},${f.branch},${f.actors.owner.userId})`,
+        );
+        await tx.execute(
+          sql`INSERT INTO staff_skills(tenant_id,branch_id,user_id,service_id) VALUES (${f.tenant},${f.branch},${f.actors.owner.userId},${f.service})`,
+        );
+      } else {
+        await tx.execute(
+          sql`INSERT INTO resources(id,tenant_id,branch_id,name,kind) VALUES (${resource},${f.tenant},${f.branch},'Alternate room','room')`,
+        );
+      }
+    });
+    const allocation =
+      field === 'performer' ? { performerUserId: f.actors.owner.userId } : { resourceId: resource };
+    const r = await call('confirm', 'owner', { version: 1, ...allocation });
+    expect(r.status, r.text).toBe(200);
+    expect(json(r.text)).toMatchObject(allocation);
+    expect((await snapshot()).audit).toEqual([
+      { after: { from: 'pending', to: 'confirmed', fieldCodes: [field] } },
+    ]);
+  },
+);

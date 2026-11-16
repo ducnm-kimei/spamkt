@@ -5420,7 +5420,7 @@
             "type": "string"
           },
           "reasonCode": {
-            "enum": ["customer_request", "unavailable", "other", "proposal_expired"],
+            "enum": ["customer_request", "unavailable", "other"],
             "type": "string"
           },
           "version": {

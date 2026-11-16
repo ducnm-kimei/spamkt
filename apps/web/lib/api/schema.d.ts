@@ -4022,7 +4022,7 @@ export interface components {
     RejectAppointmentDto: {
       note?: string;
       /** @enum {string} */
-      reasonCode: 'customer_request' | 'unavailable' | 'other' | 'proposal_expired';
+      reasonCode: 'customer_request' | 'unavailable' | 'other';
       version: number;
     };
     ResponseMetricsDto: {

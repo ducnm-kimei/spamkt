@@ -9,7 +9,8 @@ import type { TRANSITION_REASON_CODES } from './appointment-transition-dto.js';
 export async function loadForTransition(tx: Tx, id: string, scope: SQL) {
   return (
     await tx.execute<Row>(sql`SELECT ${projection},branch_id::text AS "branchId",service_id::text AS "serviceId"
-    FROM appointments a WHERE id=${id}::uuid AND ${scope} FOR UPDATE`)
+    FROM appointments a WHERE id=${id}::uuid AND ${scope}
+    AND EXISTS (SELECT 1 FROM branches b WHERE b.id=a.branch_id AND b.status='active') FOR UPDATE`)
   ).rows[0];
 }
 type Input = {
@@ -31,11 +32,22 @@ export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) 
   const { row, to, version, actor, reasonCode, reason, allocation, context } = input;
   if (row.version !== version) throw fail(409, 'VERSION_CONFLICT');
   if (!canTransition(row.status, to)) throw fail(409, 'INVALID_TRANSITION');
+  // Service configuration changes must not move the booked end time (ERD branch_services).
+  const blockedUntil = new Date(
+    Math.max(
+      new Date(row.endsAt).getTime(),
+      new Date(allocation ? allocation.blockedUntil : row.blockedUntil).getTime(),
+    ),
+  );
+  const fieldCodes: ('performer' | 'resource')[] = [];
+  if (allocation && allocation.performerUserId !== row.performerUserId)
+    fieldCodes.push('performer');
+  if (allocation && allocation.resourceId !== row.resourceId) fieldCodes.push('resource');
   const saved = (
     await tx.execute<Row>(sql`UPDATE appointments SET status=${to},version=version+1,updated_at=clock_timestamp(),
     performer_user_id=${allocation ? allocation.performerUserId : row.performerUserId},
     resource_id=${allocation ? allocation.resourceId : row.resourceId},
-    blocked_until=${new Date(allocation ? allocation.blockedUntil : row.blockedUntil)}
+    blocked_until=${blockedUntil}
     WHERE id=${row.id} AND version=${version} AND status=${row.status} RETURNING ${projection}`)
   ).rows[0];
   if (!saved) throw fail(409, 'VERSION_CONFLICT');
@@ -47,7 +59,12 @@ export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) 
     action: 'appointment.status_changed',
     actor,
     objectId: row.id,
-    after: { from: row.status as AppointmentStatus, to, ...(reasonCode ? { reasonCode } : {}) },
+    after: {
+      from: row.status as AppointmentStatus,
+      to,
+      ...(reasonCode ? { reasonCode } : {}),
+      ...(fieldCodes.length ? { fieldCodes } : {}),
+    },
     ...(context ? { context } : {}),
   });
   return saved;
