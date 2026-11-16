@@ -15,6 +15,7 @@ import { TenantBookingController } from './tenant-booking.controller.js';
 import { TenantBookingService } from './tenant-booking.service.js';
 import { HoldService } from './hold.service.js';
 import { AppointmentsController } from './appointments.controller.js';
+import { AppointmentWriteService } from './appointment-write.service.js';
 import { AppointmentsService } from './appointments.service.js';
 
 @Module({
@@ -37,6 +38,7 @@ import { AppointmentsService } from './appointments.service.js';
     StaffSkillsService,
     HoldService,
     AppointmentsService,
+    AppointmentWriteService,
   ],
 })
 export class BookingModule {}

@@ -1,0 +1,182 @@
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import { fixture, json, withTenant, sql, uuid } from './appointments-write.fixture.js';
+let f: Awaited<ReturnType<typeof fixture>>;
+beforeAll(async () => {
+  f = await fixture();
+});
+afterAll(async () => {
+  await f?.close();
+});
+const create = (actor: Parameters<typeof f.call>[0], body: unknown, key?: string) =>
+  f.call(actor, 'POST', '/appointments', body, key);
+const at = (hours: number) =>
+  new Date(new Date(f.body.startsAt).getTime() + hours * 3600000).toISOString();
+const rows = () =>
+  withTenant(f.tenant, async (tx) => (await tx.execute(sql`SELECT id FROM appointments`)).rows);
+it('POST enforces permission, branch, customer assignment and tenant boundaries without writes', async () => {
+  for (const [actor, body, status] of [
+    ['staff', f.body, 403],
+    ['sale', { ...f.body, status: 'confirmed' }, 403],
+    ['sale', { ...f.body, customerId: f.unassigned }, 404],
+    ['sale', { ...f.body, branchId: f.other }, 404],
+    ['foreign', f.body, 404],
+    ['owner', { ...f.body, customerId: f.foreignCustomer }, 404],
+  ] as const) {
+    const before = await rows();
+    const reply = await create(actor, body);
+    expect(reply.status, reply.text).toBe(status);
+    expect(await rows()).toEqual(before);
+  }
+});
+it('defaults create-only staff to pending, assigns an eligible performer, and deduplicates retries', async () => {
+  const key = uuid();
+  const body = { ...f.body, performerUserId: undefined, resourceId: undefined };
+  const first = await create('sale', body, key);
+  expect(first.status, first.text).toBe(200);
+  const a = json(first.text);
+  expect(a.status).toBe('pending');
+  expect(a.performerUserId).toBe(f.actors.staff.userId);
+  const again = await create('sale', body, key);
+  expect(again.status, again.text).toBe(200);
+  expect(json(again.text)).toEqual(a);
+  const history = await withTenant(
+    f.tenant,
+    async (tx) =>
+      (
+        await tx.execute(
+          sql`SELECT from_status,to_status,actor_user_id FROM appointment_status_history WHERE appointment_id=${a.id}`,
+        )
+      ).rows,
+  );
+  expect(history).toEqual([
+    { from_status: null, to_status: 'pending', actor_user_id: f.actors.sale.userId },
+  ]);
+  const events = await withTenant(
+    f.tenant,
+    async (tx) =>
+      (
+        await tx.execute(
+          sql`SELECT payload FROM outbox_events WHERE event_type='appointment.pending' AND payload->>'appointmentId'=${a.id}`,
+        )
+      ).rows,
+  );
+  expect(events).toEqual([{ payload: { appointmentId: a.id } }]);
+  const another = await create('owner', { ...f.body, startsAt: at(1) }, key);
+  expect(another.status, another.text).toBe(200);
+  expect(json(another.text).id).not.toBe(a.id);
+});
+it('rejects idempotency key reuse with a changed request body', async () => {
+  const key = uuid();
+  const first = await create('owner', { ...f.body, startsAt: at(7) }, key);
+  expect(first.status, first.text).toBe(200);
+  const changed = await create('owner', { ...f.body, startsAt: at(8) }, key);
+  expect(changed.status, changed.text).toBe(422);
+  expect(json(changed.text).code).toBe('IDEMPOTENCY_KEY_REUSED');
+  for (const changedBody of [
+    { ...f.body, startsAt: at(7), performerUserId: f.actors.sale.userId },
+    { ...f.body, startsAt: at(7), resourceId: uuid() },
+  ]) {
+    const reply = await create('owner', changedBody, key);
+    expect(reply.status, reply.text).toBe(422);
+    expect(json(reply.text).code).toBe('IDEMPOTENCY_KEY_REUSED');
+  }
+});
+
+it('returns 403 when appointment.create exists but customer.view is missing', async () => {
+  const reply = await create('createOnly', f.body);
+  expect(reply.status, reply.text).toBe(403);
+  expect(json(reply.text).code).toBe('PERMISSION_DENIED');
+});
+it('confirms with two history rows, id-only outbox and privacy-safe audit/logs', async () => {
+  const note = 'PRIVATE-NOTE 0912345678';
+  const reply = await create('owner', {
+    ...f.body,
+    startsAt: at(2),
+    status: 'confirmed',
+    internalNote: note,
+  });
+  expect(reply.status, reply.text).toBe(200);
+  const a = json(reply.text);
+  expect(a.status).toBe('confirmed');
+  const data = await withTenant(f.tenant, async (tx) => ({
+    history: (
+      await tx.execute(
+        sql`SELECT from_status,to_status,actor_user_id FROM appointment_status_history WHERE appointment_id=${a.id} ORDER BY id`,
+      )
+    ).rows,
+    events: (
+      await tx.execute(
+        sql`SELECT event_type,payload FROM outbox_events WHERE event_type='appointment.confirmed' AND payload->>'appointmentId'=${a.id}`,
+      )
+    ).rows,
+    audit: (await tx.execute(sql`SELECT action,"after" FROM audit_logs WHERE object_id=${a.id}`))
+      .rows,
+  }));
+  expect(data.history).toEqual([
+    { from_status: null, to_status: 'pending', actor_user_id: f.actors.owner.userId },
+    { from_status: 'pending', to_status: 'confirmed', actor_user_id: f.actors.owner.userId },
+  ]);
+  expect(data.events).toEqual([
+    { event_type: 'appointment.confirmed', payload: { appointmentId: a.id } },
+  ]);
+  expect(data.audit).toEqual([{ action: 'appointment.created', after: { source: 'staff' } }]);
+  expect(JSON.stringify(data)).not.toMatch(/PRIVATE-NOTE|0912345678|Private customer/);
+  expect(f.logs.join('')).not.toMatch(/PRIVATE-NOTE|0912345678|Private customer/);
+});
+it('rolls back appointment, histories and outbox if audit fails', async () => {
+  const before = await rows();
+  const beforeEvents = await withTenant(
+    f.tenant,
+    async (tx) => (await tx.execute(sql`SELECT id FROM outbox_events`)).rows,
+  );
+  const spy = vi
+    .spyOn(f.app.get(AuditWriter), 'record')
+    .mockRejectedValueOnce(new Error('INJECTED'));
+  try {
+    expect(
+      (await create('owner', { ...f.body, startsAt: at(3), status: 'confirmed' })).status,
+    ).toBe(500);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(await rows()).toEqual(before);
+  expect(
+    await withTenant(
+      f.tenant,
+      async (tx) => (await tx.execute(sql`SELECT id FROM outbox_events`)).rows,
+    ),
+  ).toEqual(beforeEvents);
+  const orphan = await withTenant(
+    f.tenant,
+    async (tx) =>
+      (
+        await tx.execute(
+          sql`SELECT id FROM appointment_status_history WHERE appointment_id NOT IN (SELECT id FROM appointments)`,
+        )
+      ).rows,
+  );
+  expect(orphan).toHaveLength(0);
+});
+it('rejects occupied slots and missing/invalid confirmed allocations and malformed keys', async () => {
+  const body = { ...f.body, startsAt: at(6) };
+  expect((await create('owner', body)).status).toBe(200);
+  const taken = await create('owner', body);
+  expect(taken.status, taken.text).toBe(409);
+  expect(json(taken.text).code).toBe('SLOT_TAKEN');
+  for (const body of [
+    { ...f.body, startsAt: at(4), status: 'confirmed', resourceId: undefined },
+    { ...f.body, startsAt: at(4), status: 'confirmed', performerUserId: f.actors.sale.userId },
+  ])
+    expect((await create('owner', body)).status).toBe(422);
+  for (const key of ['short', 'x'.repeat(65)])
+    expect((await create('owner', { ...f.body, startsAt: at(4) }, key)).status).toBe(422);
+});
+
+it('rejects confirmed appointments when no skilled performer exists and does not accept missing keys', async () => {
+  const branchId = f.other;
+  const reply = await create('owner', { ...f.body, branchId, status: 'confirmed' });
+  expect(reply.status).toBe(422);
+  const noKey = await f.call('owner', 'POST', '/appointments', f.body, '');
+  expect(noKey.status).toBe(422);
+});

@@ -9,7 +9,7 @@ export interface paths {
     };
     get: operations['listAppointments'];
     put?: never;
-    post?: never;
+    post: operations['createAppointment'];
     delete?: never;
     options?: never;
     head?: never;
@@ -45,7 +45,7 @@ export interface paths {
     delete?: never;
     options?: never;
     head?: never;
-    patch?: never;
+    patch: operations['updateAppointment'];
     trace?: never;
   };
   '/audit-logs': {
@@ -2082,6 +2082,22 @@ export interface components {
       items: components['schemas']['AppointmentDto'][];
       truncated: boolean;
     };
+    AppointmentWriteResultDto: {
+      /** Format: date-time */
+      blockedUntil: string;
+      /** Format: date-time */
+      endsAt: string;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      performerUserId: string | null;
+      /** Format: uuid */
+      resourceId: string | null;
+      /** Format: date-time */
+      startsAt: string;
+      status: string;
+      version: number;
+    };
     AssigneeCandidateDto: {
       /** @description Full name of the staff member. */
       name: string;
@@ -2744,6 +2760,26 @@ export interface components {
     };
     ConversationQuickReplyListDto: {
       items: components['schemas']['ConversationQuickReplyDto'][];
+    };
+    CreateAppointmentDto: {
+      /** Format: uuid */
+      branchId: string;
+      /** Format: uuid */
+      customerId: string;
+      internalNote?: string | null;
+      /** Format: uuid */
+      performerUserId?: string;
+      /** Format: uuid */
+      resourceId?: string;
+      /** Format: uuid */
+      serviceId: string;
+      /** Format: date-time */
+      startsAt: string;
+      /**
+       * @default pending
+       * @enum {string}
+       */
+      status: 'pending' | 'confirmed';
     };
     CreateBookingResourceBodyDto: {
       capacity?: number;
@@ -4315,6 +4351,16 @@ export interface components {
        */
       toUserId: string;
     };
+    UpdateAppointmentDto: {
+      internalNote?: string | null;
+      /** Format: uuid */
+      performerUserId?: string;
+      /** Format: uuid */
+      resourceId?: string;
+      /** Format: date-time */
+      startsAt?: string;
+      version: number;
+    };
     UpdateBookingResourceBodyDto: {
       capacity?: number;
       /**
@@ -4483,6 +4529,98 @@ export interface operations {
       };
     };
   };
+  createAppointment: {
+    parameters: {
+      query?: never;
+      header: {
+        'Idempotency-Key': string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateAppointmentDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AppointmentWriteResultDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing create or branch approval for confirmed. Not a same-origin request (FORBIDDEN). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Customer or branch outside scope. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description SLOT_TAKEN. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Invalid body, key or confirmed allocation. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   countPendingAppointments: {
     parameters: {
       query?: never;
@@ -4585,6 +4723,98 @@ export interface operations {
       };
       /** @description Missing or outside the appointment scope. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  updateAppointment: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['UpdateAppointmentDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AppointmentWriteResultDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing appointment.approve. Not a same-origin request (FORBIDDEN). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Appointment outside branch scope. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description SLOT_TAKEN, INVALID_STATE or VERSION_CONFLICT. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Invalid body or allocation. */
+      422: {
         headers: {
           [name: string]: unknown;
         };

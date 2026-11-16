@@ -1,0 +1,54 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { z } from 'zod';
+const id = z.uuid().transform((value) => value.toLowerCase());
+const fields = {
+  startsAt: z.iso.datetime({ offset: true }),
+  performerUserId: id.optional(),
+  resourceId: id.optional(),
+  internalNote: z.string().max(1000).nullable().optional(),
+};
+export const createAppointmentSchema = z.strictObject({
+  ...fields,
+  customerId: id,
+  branchId: id,
+  serviceId: id,
+  status: z.enum(['pending', 'confirmed']).default('pending'),
+});
+export const updateAppointmentSchema = z.strictObject({
+  ...fields,
+  startsAt: fields.startsAt.optional(),
+  version: z.number().int().positive().max(2147483646),
+});
+export const idempotencySchema = z.string().min(8).max(64);
+export type CreateAppointment = z.output<typeof createAppointmentSchema>;
+export type UpdateAppointment = z.output<typeof updateAppointmentSchema>;
+export class CreateAppointmentDto {
+  @ApiProperty({ format: 'uuid' }) customerId!: string;
+  @ApiProperty({ format: 'uuid' }) branchId!: string;
+  @ApiProperty({ format: 'uuid' }) serviceId!: string;
+  @ApiProperty({ format: 'date-time' }) startsAt!: string;
+  @ApiPropertyOptional({ format: 'uuid' }) performerUserId?: string;
+  @ApiPropertyOptional({ format: 'uuid' }) resourceId?: string;
+  @ApiPropertyOptional({ type: String, nullable: true, maxLength: 1000 }) internalNote?:
+    string | null;
+  @ApiPropertyOptional({ enum: ['pending', 'confirmed'], default: 'pending' }) status?:
+    'pending' | 'confirmed';
+}
+export class UpdateAppointmentDto {
+  @ApiProperty({ minimum: 1 }) version!: number;
+  @ApiPropertyOptional({ format: 'date-time' }) startsAt?: string;
+  @ApiPropertyOptional({ format: 'uuid' }) performerUserId?: string;
+  @ApiPropertyOptional({ format: 'uuid' }) resourceId?: string;
+  @ApiPropertyOptional({ type: String, nullable: true, maxLength: 1000 }) internalNote?:
+    string | null;
+}
+export class AppointmentWriteResultDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty() status!: string;
+  @ApiProperty() version!: number;
+  @ApiProperty({ format: 'uuid', type: String, nullable: true }) performerUserId!: string | null;
+  @ApiProperty({ format: 'uuid', type: String, nullable: true }) resourceId!: string | null;
+  @ApiProperty({ format: 'date-time' }) startsAt!: string;
+  @ApiProperty({ format: 'date-time' }) endsAt!: string;
+  @ApiProperty({ format: 'date-time' }) blockedUntil!: string;
+}

@@ -179,6 +179,28 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'random UUID is not an appointment; the route must still enforce appointment.view before its scoped 404.',
   },
+  // S4-07b: random IDs/fixtures are intentionally outside a write scope; permissions are still
+  // checked before the scoped 404 and the body is validated at the route boundary.
+  'POST /appointments': {
+    kind: 'none',
+    anyOf: ['appointment.create'],
+    ok: 422,
+    okCode: 'BAD_REQUEST',
+    body: () => ({
+      customerId: uuidv7(),
+      branchId: uuidv7(),
+      serviceId: uuidv7(),
+      startsAt: new Date(Date.now() + 86400000).toISOString(),
+    }),
+    note: 'The matrix driver does not send Idempotency-Key; the write route rejects the request after the permission gate.',
+  },
+  'PATCH /appointments/:id': {
+    kind: 'none',
+    anyOf: ['appointment.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1, internalNote: 'matrix' }),
+  },
   // S3-13a: the customer timeline (four cases: customer-timeline-http.test.ts).
   'GET /customers/:id/timeline': { kind: 'customer' },
   // S3-11f: pairs the caller sees both sides of (four cases: customer-duplicates-http.test.ts).

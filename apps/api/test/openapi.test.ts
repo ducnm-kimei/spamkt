@@ -1324,3 +1324,14 @@ it('documents the opened kind enum and metric failure', async () => {
   >;
   expect(unavailable[503]?.description).toContain('PUSH_METRIC_UNAVAILABLE');
 });
+
+it('documents staff appointment writes and idempotency header', async () => {
+  const doc = await createOpenApiDocument();
+  expect(doc.paths['/appointments']?.post?.operationId).toBe('createAppointment');
+  expect(doc.paths['/appointments/{id}']?.patch?.operationId).toBe('updateAppointment');
+  expect(doc.paths['/appointments']?.post?.parameters).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: 'Idempotency-Key', in: 'header', required: true }),
+    ]),
+  );
+});
