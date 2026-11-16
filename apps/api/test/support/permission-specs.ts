@@ -209,6 +209,14 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     body: () => ({ version: 1 }),
   },
+  // S4-08b: proposal HTTP fixtures cover success/scope; the matrix checks permission first.
+  'POST /appointments/:id/propose': {
+    kind: 'none',
+    anyOf: ['appointment.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1, startsAt: new Date(Date.now() + 86400000).toISOString() }),
+  },
   'POST /appointments/:id/reject': {
     kind: 'none',
     anyOf: ['appointment.approve'],
