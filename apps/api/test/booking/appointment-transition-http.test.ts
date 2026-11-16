@@ -248,3 +248,49 @@ it.each(['performer', 'resource'])(
     ]);
   },
 );
+it.each(['performer', 'resource'])(
+  'confirm rejects a shortened service when the %s is busy only in the saved tail',
+  async (field) => {
+    const resource = uuid();
+    await withTenant(f.tenant, async (tx) => {
+      await tx.execute(
+        sql`INSERT INTO branch_performers(tenant_id,branch_id,user_id) VALUES (${f.tenant},${f.branch},${f.actors.owner.userId}) ON CONFLICT DO NOTHING`,
+      );
+      await tx.execute(
+        sql`INSERT INTO staff_skills(tenant_id,branch_id,user_id,service_id) VALUES (${f.tenant},${f.branch},${f.actors.owner.userId},${f.service}) ON CONFLICT DO NOTHING`,
+      );
+      await tx.execute(
+        sql`INSERT INTO resources(id,tenant_id,branch_id,name,kind) VALUES (${resource},${f.tenant},${f.branch},${resource},'room')`,
+      );
+      await tx.execute(
+        sql`UPDATE services SET duration_minutes=10,cleanup_minutes=0 WHERE id=${f.service}`,
+      );
+    });
+    try {
+      // The alternate pair is free from A; B occupies only the portion the new config removed.
+      const occupied = await f.call('owner', 'POST', '/appointments', {
+        ...f.body,
+        startsAt: new Date(Date.parse(f.body.startsAt) + 15 * 60000).toISOString(),
+        performerUserId: f.actors.owner.userId,
+        resourceId: resource,
+        status: 'confirmed',
+      });
+      expect(occupied.status, occupied.text).toBe(200);
+      const before = await snapshot();
+      const allocation =
+        field === 'performer'
+          ? { performerUserId: f.actors.owner.userId }
+          : { resourceId: resource };
+      const r = await call('confirm', 'owner', { version: 1, ...allocation });
+      expect(r.status, r.text).toBe(409);
+      expect(json(r.text).code).toBe('SLOT_TAKEN');
+      expect(await snapshot()).toEqual(before);
+    } finally {
+      await withTenant(f.tenant, async (tx) => {
+        await tx.execute(
+          sql`UPDATE services SET duration_minutes=30,cleanup_minutes=5 WHERE id=${f.service}`,
+        );
+      });
+    }
+  },
+);

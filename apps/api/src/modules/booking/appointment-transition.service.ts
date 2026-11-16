@@ -71,6 +71,7 @@ export class AppointmentTransitionService {
               },
               true,
               row.id,
+              new Date(row.endsAt).getTime(),
             )
           : undefined;
       return resultOf(

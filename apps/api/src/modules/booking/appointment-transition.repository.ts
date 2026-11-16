@@ -32,7 +32,7 @@ export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) 
   const { row, to, version, actor, reasonCode, reason, allocation, context } = input;
   if (row.version !== version) throw fail(409, 'VERSION_CONFLICT');
   if (!canTransition(row.status, to)) throw fail(409, 'INVALID_TRANSITION');
-  // Service configuration changes must not move the booked end time (ERD branch_services).
+  // Use row.endsAt, not row.blockedUntil: current configuration decides the cleanup time.
   const blockedUntil = new Date(
     Math.max(
       new Date(row.endsAt).getTime(),
