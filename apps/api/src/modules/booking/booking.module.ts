@@ -1,4 +1,6 @@
 // S4-05: tenant and branch booking configuration.
+import { AppointmentTransitionController } from './appointment-transition.controller.js';
+import { AppointmentTransitionService } from './appointment-transition.service.js';
 import { Module } from '@nestjs/common';
 import { AvailabilityService } from './availability.service.js';
 import { AuditModule } from '../audit/audit.module.js';
@@ -29,6 +31,7 @@ import { CustomerAppointmentsController } from './customer-appointments.controll
     BranchSettingsController,
     StaffSkillsController,
     AppointmentsController,
+    AppointmentTransitionController,
   ],
   exports: [AvailabilityService, HoldService],
   providers: [
@@ -41,6 +44,7 @@ import { CustomerAppointmentsController } from './customer-appointments.controll
     HoldService,
     AppointmentsService,
     AppointmentWriteService,
+    AppointmentTransitionService,
   ],
 })
 export class BookingModule {}

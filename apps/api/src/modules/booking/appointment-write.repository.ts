@@ -40,6 +40,7 @@ export async function frameFor(
   >,
   confirmed: boolean,
   excludeAppointmentId?: string,
+  minimumBlockedUntil?: number,
 ) {
   const startsAt = new Date(b.startsAt).getTime();
   const date = new Intl.DateTimeFormat('en-CA', {
@@ -69,7 +70,15 @@ export async function frameFor(
     ...params,
     ...(b.performerUserId ? { preferredPerformerId: b.performerUserId } : {}),
   });
-  const frame = evaluateSlot({ ...input, minLeadMinutes: 0 }, startsAt);
+  // Confirm preserves the booked end, so all availability rules must cover its final window.
+  const service = {
+    ...input.service,
+    cleanupMinutes: Math.max(
+      input.service.cleanupMinutes,
+      ((minimumBlockedUntil ?? startsAt) - startsAt) / 60000 - input.service.durationMinutes,
+    ),
+  };
+  const frame = evaluateSlot({ ...input, service, minLeadMinutes: 0 }, startsAt);
   if (!frame || (b.performerUserId && !frame.freePerformerIds.includes(b.performerUserId)))
     throw fail(409, 'SLOT_TAKEN');
   if (b.resourceId && !frame.freeResourceIds.includes(b.resourceId)) throw fail(409, 'SLOT_TAKEN');

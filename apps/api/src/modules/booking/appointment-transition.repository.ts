@@ -1,0 +1,71 @@
+import { sql, type SQL } from 'drizzle-orm';
+import { v5 as uuidv5, v7 as uuid } from 'uuid';
+import { canTransition, type AppointmentStatus } from '@spamkt/shared';
+import type { Tx } from '../../platform/db/index.js';
+import { AuditWriter } from '../audit/audit-writer.js';
+import type { AuditContext } from '../audit/audit-entry.js';
+import { projection, fail, type Row } from './appointment-write.repository.js';
+import type { TRANSITION_REASON_CODES } from './appointment-transition-dto.js';
+export async function loadForTransition(tx: Tx, id: string, scope: SQL) {
+  return (
+    await tx.execute<Row>(sql`SELECT ${projection},branch_id::text AS "branchId",service_id::text AS "serviceId"
+    FROM appointments a WHERE id=${id}::uuid AND ${scope}
+    AND EXISTS (SELECT 1 FROM branches b WHERE b.id=a.branch_id AND b.status='active') FOR UPDATE`)
+  ).rows[0];
+}
+type Input = {
+  row: Row;
+  to: AppointmentStatus;
+  version: number;
+  actor: { kind: 'user'; id: string } | { kind: 'system' };
+  reasonCode?: (typeof TRANSITION_REASON_CODES)[number];
+  reason?: string;
+  allocation?: {
+    performerUserId: string | null;
+    resourceId: string | null;
+    blockedUntil: string | number;
+  };
+  context?: AuditContext;
+};
+/** The only transition write: CAS, history, event and audit share the caller's transaction. */
+export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) {
+  const { row, to, version, actor, reasonCode, reason, allocation, context } = input;
+  if (row.version !== version) throw fail(409, 'VERSION_CONFLICT');
+  if (!canTransition(row.status, to)) throw fail(409, 'INVALID_TRANSITION');
+  // Use row.endsAt, not row.blockedUntil: current configuration decides the cleanup time.
+  const blockedUntil = new Date(
+    Math.max(
+      new Date(row.endsAt).getTime(),
+      new Date(allocation ? allocation.blockedUntil : row.blockedUntil).getTime(),
+    ),
+  );
+  const fieldCodes: ('performer' | 'resource')[] = [];
+  if (allocation && allocation.performerUserId !== row.performerUserId)
+    fieldCodes.push('performer');
+  if (allocation && allocation.resourceId !== row.resourceId) fieldCodes.push('resource');
+  const saved = (
+    await tx.execute<Row>(sql`UPDATE appointments SET status=${to},version=version+1,updated_at=clock_timestamp(),
+    performer_user_id=${allocation ? allocation.performerUserId : row.performerUserId},
+    resource_id=${allocation ? allocation.resourceId : row.resourceId},
+    blocked_until=${blockedUntil}
+    WHERE id=${row.id} AND version=${version} AND status=${row.status} RETURNING ${projection}`)
+  ).rows[0];
+  if (!saved) throw fail(409, 'VERSION_CONFLICT');
+  await tx.execute(sql`INSERT INTO appointment_status_history(id,tenant_id,appointment_id,from_status,to_status,actor_kind,actor_user_id,reason_code,reason)
+    VALUES (${uuid()},current_setting('app.tenant_id')::uuid,${row.id},${row.status},${to},${actor.kind},${actor.kind === 'user' ? actor.id : null},${reasonCode ?? null},${reason ?? null})`);
+  await tx.execute(sql`INSERT INTO outbox_events(id,tenant_id,event_type,payload_version,payload)
+    VALUES (${uuidv5(`${row.id.toLowerCase()}/${to}`, uuidv5.URL)},current_setting('app.tenant_id')::uuid,${'appointment.' + to},1,${JSON.stringify({ appointmentId: row.id })}::jsonb) ON CONFLICT DO NOTHING`);
+  await audit.record(tx, {
+    action: 'appointment.status_changed',
+    actor,
+    objectId: row.id,
+    after: {
+      from: row.status as AppointmentStatus,
+      to,
+      ...(reasonCode ? { reasonCode } : {}),
+      ...(fieldCodes.length ? { fieldCodes } : {}),
+    },
+    ...(context ? { context } : {}),
+  });
+  return saved;
+}

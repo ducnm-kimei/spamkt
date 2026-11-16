@@ -201,6 +201,21 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     body: () => ({ version: 1, internalNote: 'matrix' }),
   },
+  // S4-08a: random IDs exercise the permission-first gate; transition fixtures cover scope.
+  'POST /appointments/:id/confirm': {
+    kind: 'none',
+    anyOf: ['appointment.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
+  },
+  'POST /appointments/:id/reject': {
+    kind: 'none',
+    anyOf: ['appointment.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1, reasonCode: 'other' }),
+  },
   // S3-13a: the customer timeline (four cases: customer-timeline-http.test.ts).
   'GET /customers/:id/timeline': { kind: 'customer' },
   // S3-11f: pairs the caller sees both sides of (four cases: customer-duplicates-http.test.ts).
