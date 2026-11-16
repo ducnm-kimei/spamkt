@@ -22,8 +22,6 @@
 set -uo pipefail
 # shellcheck source=common.sh
 . "$(dirname "$0")/common.sh"
-# shellcheck source=../cook-heavy.sh
-. "$(dirname "$0")/../cook-heavy.sh"
 cook2_mark_running
 TASK=${1:?usage: verify.sh <task> <code>}
 CODE=${2:?code required}
@@ -98,11 +96,11 @@ if [ -z "$TEST_CMD" ]; then
   fi
 fi
 if [ "$TEST_CMD" != none ]; then
-  # Any test command (the whole make test or a subset) waits for the machine-wide heavy lock shared with
-  # workshopman-crm (scripts/cook-heavy.sh); the wait notice goes to stderr, not into the test log.
+  # Phase tests (make test-paths) do NOT take the machine-wide heavy lock shared with workshopman-crm (owner
+  # decision 16/11/2026: that lock is for the sprint gate only). Only the whole `make test` (COOK2_TEST_FULL=1) holds
+  # it, and it takes it itself through the Makefile.
   echo "tests: $TEST_CMD"
-  run_tests() { eval "$TEST_CMD" > "$W/test-$CODE.log" 2>&1; }
-  cook_heavy "$TASK/$CODE" run_tests || red test "$W/test-$CODE.log" 1
+  eval "$TEST_CMD" > "$W/test-$CODE.log" 2>&1 || red test "$W/test-$CODE.log" 1
   strip < "$W/test-$CODE.log" | grep -E 'Test Files|^ *Tests ' | tail -4
 fi
 if [ "$SMOKE" = auto ]; then
