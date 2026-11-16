@@ -11,6 +11,7 @@
 // (owner decision, 21/10, #83). Each business operation records its event in its own task.
 import { isValidRequestId } from '@spamkt/logger';
 import {
+  APPOINTMENT_STATUSES,
   BOOKING_TEMPLATE_KEYS,
   CHANNEL_KINDS,
   CLINICAL_PROFILE_FIELDS,
@@ -379,6 +380,11 @@ export const AUDIT_ACTIONS = Object.freeze({
   }),
   'appointment.created': define('appointment', BY_USER, REQUIRED, {
     source: z.enum(['staff', 'booking_link']),
+  }),
+  'appointment.status_changed': define('appointment', [userActor, systemActor], REQUIRED, {
+    from: z.enum(APPOINTMENT_STATUSES),
+    to: z.enum(APPOINTMENT_STATUSES),
+    reasonCode: z.enum(['customer_request', 'unavailable', 'other', 'proposal_expired']).optional(),
   }),
   'appointment.updated': define('appointment', BY_USER, REQUIRED, {
     fieldCodes: z
