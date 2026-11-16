@@ -7,11 +7,16 @@
 #   scripts/cook2-runner.sh --check       # only check the required tools
 #   make cook2 T=S2 [MERGE=owner]         # same, kept awake by caffeinate (macOS) or systemd-inhibit (Linux)
 #   make cook3 T=S2 [MERGE=owner]         # cook3: the same machinery, CLAUDE writes the code instead of Codex
+#   make cook4 T=S2 [MERGE=owner]         # cook4: cook2 with Codex on a third-party API key (COOK4_CODEX_HOME)
 #
-# Flow: COOK_FLOW=2 (/cook2, Codex implements) or 3 (/cook3, Claude implements, no Codex needed). One flow per
+# Flow: COOK_FLOW=2 (/cook2, Codex implements), 3 (/cook3, Claude implements, no Codex needed) or 4 (/cook4, Codex
+# implements on the API key profile COOK4_CODEX_HOME, no codex login, never the ChatGPT login). One flow per
 # target, recorded in .cook2/<target>/flow of the control worktree: an explicit COOK_FLOW (make cook3 sets 3)
 # writes it; a restart without COOK_FLOW (make cook2-bg again, a hand-typed runner) keeps what was recorded, so a
 # cook3 run never flips back to cook2. phase.sh reads the same file to pick the implementer. Default 2.
+# cook4 also records the profile directory in .cook2/<target>/codex-home, read by scripts/cook2-helpers/codex.sh
+# (the Claude background session does not inherit this runner's environment); a restart keeps it unless
+# COOK4_CODEX_HOME is given again.
 #
 # Isolation: the run lives in a control worktree ../spamkt-cook2-<target> (created from origin/dev), with
 # its own .env (COMPOSE_PROJECT_NAME=spamkt-cook2-<target> and host ports derived from the target number),
@@ -43,6 +48,7 @@ if [ "$TARGET" = "--check" ]; then
     _main=$(git -C "$(dirname "$0")/.." worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
     _wt="$(dirname "$_main")/$(basename "$_main")-cook2-$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
     COOK_FLOW=$(cat "$_wt/.cook2/$2/flow" 2>/dev/null)
+    [ "${COOK_FLOW:-}" = 4 ] && [ -z "${COOK4_CODEX_HOME:-}" ] && COOK4_CODEX_HOME=$(head -n 1 "$_wt/.cook2/$2/codex-home" 2>/dev/null)
   fi
   tools="claude codex gh docker python3 curl git perl"
   [ "${COOK_FLOW:-2}" = 3 ] && tools="claude gh docker python3 curl git perl"
@@ -52,6 +58,9 @@ if [ "$TARGET" = "--check" ]; then
   gh auth status >/dev/null 2>&1 && echo "ok      gh auth" || { echo "FAIL    gh auth status"; ok=0; }
   docker info >/dev/null 2>&1 && echo "ok      docker daemon (no sudo)" || { echo "FAIL    docker info (daemon down or needs sudo)"; ok=0; }
   if [ "${COOK_FLOW:-2}" = 3 ]; then echo "skip    codex (cook3: Claude writes the code)"
+  elif [ "${COOK_FLOW:-2}" = 4 ]; then
+    echo "skip    codex login (cook4: API key profile)"
+    COOK4_CODEX_HOME=${COOK4_CODEX_HOME:-} "$(dirname "$0")/cook2-helpers/codex.sh" --check || { echo "FAIL    cook4 profile (set COOK4_CODEX_HOME to a CODEX_HOME with an API provider and its key)"; ok=0; }
   else codex login status >/dev/null 2>&1 && echo "ok      codex login" || { echo "FAIL    codex login status (cook2 has no fallback without Codex; make cook3 does not need it)"; ok=0; }; fi
   python3 -c 'import zoneinfo; zoneinfo.ZoneInfo("Asia/Ho_Chi_Minh")' 2>/dev/null && echo "ok      python3 zoneinfo + tzdata" || { echo "FAIL    python3 >= 3.9 and tzdata needed (apt install tzdata)"; ok=0; }
   [ "$ok" = 1 ] || { echo "cook2-runner: fix the items above first"; exit 1; }
@@ -83,7 +92,7 @@ if [ ! -d "$WT" ]; then
 fi
 # Copy the cook2 skill and scripts when origin/dev does not have them yet (never overwrite). The copies stay
 # untracked and are excluded, so a phase commit never picks them up.
-for f in .claude/skills/cook2 .claude/skills/cook3 scripts/cook3-helpers scripts/cook2-runner.sh scripts/cook2-progress.sh scripts/cook2-helpers; do
+for f in .claude/skills/cook2 .claude/skills/cook3 .claude/skills/cook4 scripts/cook3-helpers scripts/cook2-runner.sh scripts/cook2-progress.sh scripts/cook2-helpers; do
   if [ -e "$SRC/$f" ] && [ ! -e "$WT/$f" ]; then
     mkdir -p "$WT/$(dirname "$f")" && cp -R "$SRC/$f" "$WT/$f"
     ex="$(git -C "$WT" rev-parse --git-common-dir)/info/exclude"
@@ -119,11 +128,29 @@ mkdir -p "$DIR"
 FLOW_FILE=".cook2/$TARGET/flow"
 FLOW_WRITE=""
 if [ -n "${COOK_FLOW:-}" ]; then
-  case "$COOK_FLOW" in 2|3) ;; *) echo "cook2-runner: COOK_FLOW must be 2 or 3, got '$COOK_FLOW'" >&2; exit 2 ;; esac
+  case "$COOK_FLOW" in 2|3|4) ;; *) echo "cook2-runner: COOK_FLOW must be 2, 3 or 4, got '$COOK_FLOW'" >&2; exit 2 ;; esac
   FLOW_WRITE=1   # written only once this runner holds the lock: a refused second runner never flips a live run
 else
   COOK_FLOW=$(cat "$FLOW_FILE" 2>/dev/null || echo 2)
-  case "$COOK_FLOW" in 2|3) ;; *) echo "cook2-runner: $WT/$FLOW_FILE must hold 2 or 3" >&2; exit 2 ;; esac
+  case "$COOK_FLOW" in 2|3|4) ;; *) echo "cook2-runner: $WT/$FLOW_FILE must hold 2, 3 or 4" >&2; exit 2 ;; esac
+fi
+# cook4: the Codex API profile, checked now (fail closed) and recorded once the lock is held (below).
+CODEX_HOME_FILE=".cook2/$TARGET/codex-home"
+if [ "$COOK_FLOW" = 4 ]; then
+  COOK4_CODEX_HOME=${COOK4_CODEX_HOME:-$(head -n 1 "$CODEX_HOME_FILE" 2>/dev/null)}
+  [ -n "$COOK4_CODEX_HOME" ] || { echo "cook2-runner: cook4 needs COOK4_CODEX_HOME (a CODEX_HOME with an API provider)" >&2; exit 2; }
+  COOK4_CODEX_HOME=$(cd "$COOK4_CODEX_HOME" 2>/dev/null && pwd) || { echo "cook2-runner: COOK4_CODEX_HOME is not a directory" >&2; exit 2; }
+  COOK4_CODEX_HOME=$COOK4_CODEX_HOME "$SRC/scripts/cook2-helpers/codex.sh" --check || exit 2   # $SRC: the worktree may sit on an older phase branch
+  # Inherited by the background session: even a plain `codex` call (an older phase.sh on a phase branch) then
+  # uses the profile, and without its key it fails instead of using the ChatGPT login. The key itself is not
+  # exported here; codex.sh reads it from the profile.
+  export COOK4_CODEX_HOME CODEX_HOME=$COOK4_CODEX_HOME
+  # Every `codex` the session runs, direct or through an older phase.sh, goes through codex.sh: a copy of it
+  # first on PATH (.cook2/ is git-ignored), with the real binary in COOK4_REAL_CODEX.
+  COOK4_REAL_CODEX=$(command -v codex) || { echo "cook2-runner: codex not on PATH" >&2; exit 2; }
+  case "$COOK4_REAL_CODEX" in "$WT/.cook2/"*) echo "cook2-runner: PATH already holds the cook4 shim; start from a clean shell" >&2; exit 2 ;; esac
+  mkdir -p ".cook2/$TARGET/bin" && cp "$SRC/scripts/cook2-helpers/codex.sh" ".cook2/$TARGET/bin/codex" && chmod +x ".cook2/$TARGET/bin/codex"
+  export COOK4_REAL_CODEX PATH="$WT/.cook2/$TARGET/bin:$PATH"
 fi
 export COOK_FLOW
 FLOW="/cook$COOK_FLOW"
@@ -340,6 +367,7 @@ other=$(ps -axo pid=,ppid=,command= | awk -v me=$$ -v pp=$PPID -v t="$TARGET" '
   $1 != me && $1 != pp && $2 != me && $0 !~ /awk/ && $0 ~ ("cook2-runner\\.sh " t "( |$)") && $0 !~ /caffeinate|systemd-inhibit/ {print $1}' | head -1)
 [ -z "$other" ] || { rm -rf "$LOCK"; echo "cook2-runner: another runner for $TARGET is running (pid $other); stop it first" >&2; exit 1; }
 [ -n "$FLOW_WRITE" ] && printf '%s\n' "$COOK_FLOW" > "$FLOW_FILE"
+if [ "$COOK_FLOW" = 4 ]; then printf '%s\n' "$COOK4_CODEX_HOME" > "$CODEX_HOME_FILE"; else rm -f "$CODEX_HOME_FILE"; fi
 # Hand the ntfy URL to the /cook2 session (it may not inherit this environment); see cook-notify.sh.
 mkdir -p .cook
 if [ -n "${COOK_NTFY_URL:-}" ]; then printf 'COOK_NTFY_URL=%s\n' "$COOK_NTFY_URL" > .cook/notify.env; else rm -f .cook/notify.env; fi

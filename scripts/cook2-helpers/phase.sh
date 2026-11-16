@@ -8,7 +8,8 @@
 #
 # 1. git fetch; switch to <branch> (reuse it if it exists locally or on origin, else create it from
 #    origin/<base> or the given base ref). Never resets or rebases an existing branch.
-# 2. Codex: `codex exec --sandbox workspace-write` with <W>/prompt-<code>.md, stdin </dev/null, a hard
+# 2. Codex (through codex.sh: the cook4 API profile when the target has one, plain codex otherwise):
+#    `codex exec --sandbox workspace-write` with <W>/prompt-<code>.md, stdin </dev/null, a hard
 #    time limit COOK2_CODEX_TIMEOUT (2700 s). With COOK2_RESUME set, resumes the phase's Codex session with
 #    that text instead. Not --ephemeral: a fix round must be able to resume the session.
 #    Output: <W>/codex-<code>.log (appended), session id in <W>/codex-<code>.session.
@@ -78,28 +79,30 @@ if [ -n "${COOK2_RESUME:-}" ] && [ -z "${COOK2_RESUME_KIND:-}" ]; then
 fi
 
 run_codex() { # $1 resume text, empty for the first run
-  local started sid
+  local started sid provider
   started=$(cook2_now)
   if [ -n "$1" ]; then
     sid=$(cat "$W/codex-$CODE.session" 2>/dev/null)
     echo "== codex resume ${sid:---last} ($started)" >> "$CLOG"
     if [ -n "$sid" ]; then
-      perl -e "alarm $TIMEOUT; exec @ARGV" codex exec resume "$sid" "$1" < /dev/null >> "$CLOG" 2>&1
+      perl -e "alarm $TIMEOUT; exec @ARGV" "$COOK2_HELPERS/codex.sh" exec resume "$sid" "$1" < /dev/null >> "$CLOG" 2>&1
     else
-      perl -e "alarm $TIMEOUT; exec @ARGV" codex exec resume --last "$1" < /dev/null >> "$CLOG" 2>&1
+      perl -e "alarm $TIMEOUT; exec @ARGV" "$COOK2_HELPERS/codex.sh" exec resume --last "$1" < /dev/null >> "$CLOG" 2>&1
     fi
   else
     echo "== codex exec ($started)" >> "$CLOG"
-    perl -e "alarm $TIMEOUT; exec @ARGV" codex exec --sandbox workspace-write "$(cat "$PROMPT")" < /dev/null >> "$CLOG" 2>&1
+    perl -e "alarm $TIMEOUT; exec @ARGV" "$COOK2_HELPERS/codex.sh" exec --sandbox workspace-write "$(cat "$PROMPT")" < /dev/null >> "$CLOG" 2>&1
   fi
   rc=$?
   [ "$rc" -eq 142 ] && rc=124   # SIGALRM from perl's alarm = time limit
+  [ "$rc" -eq 78 ] && echo "codex: cook4 API profile refused, Codex not started (see $CLOG)"
+  provider=$(grep -oE '^provider: [A-Za-z0-9_.-]+' "$CLOG" | tail -1 | awk '{print $2}')
   sid=$(grep -oiE 'session id: [0-9a-f-]{36}' "$CLOG" | tail -1 | awk '{print $3}')
   [ -n "$sid" ] && printf '%s\n' "$sid" > "$W/codex-$CODE.session"
   tokens=$(grep -iA1 'tokens used' "$CLOG" | tail -1 | tr -dc '0-9,' | tr -d ,)
-  echo "codex: exit $rc, tokens used ${tokens:-n/a}, session ${sid:-n/a}"
+  echo "codex: exit $rc, provider ${provider:-n/a}, tokens used ${tokens:-n/a}, session ${sid:-n/a}"
   [ "$rc" -eq 124 ] && echo "codex: TIME LIMIT ${TIMEOUT}s reached"
-  cook2_metric "$TASK" "- $CODE codex ${2:-exec}: $started → $(cook2_now), exit $rc, tokens ${tokens:-n/a}"
+  cook2_metric "$TASK" "- $CODE codex ${2:-exec}: $started → $(cook2_now), exit $rc, provider ${provider:-n/a}, tokens ${tokens:-n/a}"
 }
 # cook3: one fresh `claude -p` run. $1 follow-up text (empty = first attempt), $2 label for the metrics line.
 run_claude() {
