@@ -192,6 +192,65 @@ it('creates no link when no customer 1-1 conversation exists at this branch', as
   expect(s.holds).toHaveLength(1);
   expect(s.appointment.customer_not_notified).toBe(true);
 });
+it('does not link through a removed channel account', async () => {
+  const account = uuid();
+  const customer = uuid();
+  const convo = uuid();
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
+      VALUES (${customer},${f.tenant},${f.branch},'manual','Removed account customer')`);
+    await tx.execute(sql`INSERT INTO channel_accounts(id,tenant_id,branch_id,kind,created_by)
+      VALUES (${account},${f.tenant},${f.branch},'zalo_personal',${f.actors.owner.userId})`);
+    await tx.execute(sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at)
+      VALUES (${convo},${f.tenant},${account},${f.branch},'user',${customer},${customer},'new',now(),now())`);
+  });
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`UPDATE channel_accounts SET lifecycle='removed',desired_state='stopped',removed_at=now()
+      WHERE id=${account}`);
+  });
+  const created = await f.call('owner', 'POST', '/appointments', {
+    ...f.body,
+    customerId: customer,
+    startsAt: next(),
+  });
+  expect(created.status, created.text).toBe(200);
+  id = json(created.text).id as string;
+  const reply = await propose('owner', {
+    version: 1,
+    startsAt: new Date(Date.parse(next()) + 3600000).toISOString(),
+  });
+  expect(reply.status, reply.text).toBe(200);
+  expect(json(reply.text).proposalLink).toBeNull();
+  const s = await state();
+  expect(s.appointment.customer_not_notified).toBe(true);
+  expect(s.links).toHaveLength(0);
+});
+it('does not link through a one-to-one conversation on another branch', async () => {
+  const account = uuid();
+  const convo = uuid();
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO channel_accounts(id,tenant_id,branch_id,kind,created_by)
+      VALUES (${account},${f.tenant},${f.other},'zalo_personal',${f.actors.owner.userId})`);
+    await tx.execute(sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at)
+      VALUES (${convo},${f.tenant},${account},${f.other},'user',${f.unassigned},${f.unassigned},'new',now(),now())`);
+  });
+  const created = await f.call('owner', 'POST', '/appointments', {
+    ...f.body,
+    customerId: f.unassigned,
+    startsAt: next(),
+  });
+  expect(created.status, created.text).toBe(200);
+  id = json(created.text).id as string;
+  const reply = await propose('owner', {
+    version: 1,
+    startsAt: new Date(Date.parse(next()) + 3600000).toISOString(),
+  });
+  expect(reply.status, reply.text).toBe(200);
+  expect(json(reply.text).proposalLink).toBeNull();
+  const s = await state();
+  expect(s.appointment.customer_not_notified).toBe(true);
+  expect(s.links).toHaveLength(0);
+});
 it.each(['same', 'past', 'unknown', 'invalid', 'version'])(
   'rejects %s input without writes',
   async (kind) => {
