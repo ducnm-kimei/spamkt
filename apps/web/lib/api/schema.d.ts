@@ -841,6 +841,22 @@ export interface paths {
     patch: operations['updateCustomer'];
     trace?: never;
   };
+  '/customers/{id}/appointments': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['listCustomerAppointments'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/customers/{id}/clinical': {
     parameters: {
       query?: never;
@@ -2082,6 +2098,19 @@ export interface components {
       items: components['schemas']['AppointmentDto'][];
       truncated: boolean;
     };
+    AppointmentTimelineItemDto: {
+      /** Format: date-time */
+      at: string;
+      /** Format: uuid */
+      id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'AppointmentTimelineItemDto';
+      serviceName: string;
+      status: string;
+    };
     AppointmentWriteResultDto: {
       /** Format: date-time */
       blockedUntil: string;
@@ -2879,6 +2908,10 @@ export interface components {
       /** @description <tenant origin><fixed page>#<token>: shown once, never retrievable again. The token is in the fragment, so no server or log sees it in a URL. */
       link: string;
     };
+    CustomerAppointmentsPageDto: {
+      items: components['schemas']['AppointmentDto'][];
+      nextCursor: string | null;
+    };
     CustomerAssigneeDto: {
       /** @enum {string} */
       kind: 'sale' | 'technician' | 'doctor';
@@ -3117,6 +3150,7 @@ export interface components {
     CustomerTimelinePageDto: {
       /** @description Newest first. */
       items: (
+        | components['schemas']['AppointmentTimelineItemDto']
         | components['schemas']['CustomerNoteTimelineItemDto']
         | components['schemas']['AssigneeTimelineItemDto']
         | components['schemas']['MergeTimelineItemDto']
@@ -9338,6 +9372,79 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listCustomerAppointments: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerAppointmentsPageDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.view or appointment.view. The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Customer outside scope, another tenant or malformed id. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Invalid query or cursor. */
+      422: {
         headers: {
           [name: string]: unknown;
         };

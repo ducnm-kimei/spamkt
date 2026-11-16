@@ -21,8 +21,10 @@ import {
   mergeSource,
 } from './profile-sources.js';
 import type { TimelineSource } from './timeline-source.js';
+import { AppointmentTimelineItemDto, appointmentSource } from './appointment.source.js';
 
 export const TIMELINE_SOURCES: readonly TimelineSource[] = [
+  appointmentSource,
   customerNotesSource,
   assigneeSource,
   mergeSource,
@@ -34,6 +36,7 @@ export const TIMELINE_SOURCES: readonly TimelineSource[] = [
 ];
 /** The OpenAPI class of each item variant (the page's oneOf). */
 export const TIMELINE_ITEM_DTOS = [
+  AppointmentTimelineItemDto,
   CustomerNoteTimelineItemDto,
   AssigneeTimelineItemDto,
   MergeTimelineItemDto,

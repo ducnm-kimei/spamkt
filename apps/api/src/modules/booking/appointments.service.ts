@@ -1,7 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
 import { type Tx, withTenant } from '../../platform/db/index.js';
-import { and } from 'drizzle-orm';
+import { and, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { effectiveOf } from './booking-access.js';
@@ -9,6 +10,8 @@ import { appointmentQuerySchema, maskAppointment } from './appointment-dto.js';
 import { appointmentScopeWhere } from './appointment-scope.js';
 import * as repo from './appointment.repository.js';
 import { customerAccessOf } from '../customer/customer-scope.js';
+import { customerLineage } from '../customer/customer-merge.repository.js';
+import { findTimelineCustomer } from '../customer/timeline/timeline.service.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 
@@ -143,6 +146,52 @@ export class AppointmentsService {
           ...item,
           createdAt: new Date(item.createdAt).toISOString(),
         })),
+      };
+    });
+  }
+
+  async listForCustomer(actor: Actor, customerId: string, raw: unknown, context?: AuditContext) {
+    return withTenant(actor.tenantId, async (tx) => {
+      const access = await this.access(tx, actor);
+      const customer = customerAccessOf(access.effective, actor.userId);
+      const kept = await findTimelineCustomer(tx, customer, customerId);
+      const parsed = z
+        .strictObject({
+          limit: z.coerce.number().int().min(1).max(50).default(20),
+          cursor: z.string().min(1).max(200).optional(),
+        })
+        .safeParse(raw ?? {});
+      if (!parsed.success) throw new AppException(422, 'BAD_REQUEST');
+      let cursor: { startsAt: string; id: string } | undefined;
+      if (parsed.data.cursor !== undefined) {
+        const decoded = Buffer.from(parsed.data.cursor, 'base64url').toString();
+        const parts = decoded.split('|');
+        if (
+          parts.length !== 2 ||
+          !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(parts[0]!) ||
+          Number.isNaN(Date.parse(parts[0]!)) ||
+          !uuid.test(parts[1]!)
+        )
+          throw new AppException(422, 'BAD_REQUEST');
+        cursor = { startsAt: parts[0]!, id: parts[1]! };
+      }
+      const rows = await repo.listAppointments(tx, {
+        scopeWhere: access.where,
+        customerAccess: customer,
+        customerIds: sql`a.customer_id = ANY(${customerLineage(sql`${kept}::uuid`)})`,
+        cursor,
+        newestFirst: true,
+        limit: parsed.data.limit + 1,
+      });
+      const items = rows.slice(0, parsed.data.limit);
+      await this.auditPhones(tx, actor, items, context);
+      const last = items.at(-1);
+      return {
+        items: items.map(maskAppointment),
+        nextCursor:
+          rows.length > items.length && last
+            ? Buffer.from(`${last.cursorAt}|${last.id}`).toString('base64url')
+            : null,
       };
     });
   }

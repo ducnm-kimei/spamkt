@@ -97,6 +97,24 @@ const withMe = (keys: string[]) => (call: Call) =>
   call.path === '/me' ? json(meWith(keys)) : undefined;
 
 describe('history tab', () => {
+  it('renders an appointment timeline item', async () => {
+    script({
+      items: [
+        {
+          kind: 'appointment',
+          id: uid(80),
+          ...base,
+          serviceName: 'Chăm sóc da',
+          status: 'pending',
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    renderScreen(<CustomerProfile id={ID} />);
+    await user.click(await screen.findByRole('tab', { name: 'Lịch sử' }));
+    expect(await screen.findByText('Lịch hẹn · Chăm sóc da')).toBeTruthy();
+  });
+
   it('asks for 30 without kinds, filters, pages by cursor and shows plain text', async () => {
     const calls = script();
     const user = userEvent.setup();

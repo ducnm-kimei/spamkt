@@ -37,6 +37,7 @@ import { Sensitive } from '../../src/platform/crypto/sensitive.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import type { DocMatrix, TenantKey } from '../support/chat-access.js';
+import { holdsPermission } from '../support/chat-access.js';
 import type { ChatActorRef } from '../support/chat-world.js';
 import {
   clinicalAccess,
@@ -155,6 +156,7 @@ const photoParamOf = (spec: CustomerRouteSpec, cust: CustomerFixture | undefined
  * needs customer.view too (§7.1 item 2h, clinicalAccess step 1); assumption: the full phone as
  * well (phoneFullVisible is within customer.view; no fixture actor holds one without the other). */
 function deniedFor(m: DocMatrix, spec: CustomerRouteSpec, actor: ChatActorRef): boolean {
+  if (spec.requiresAppointmentView && !holdsPermission(m, actor, 'appointment.view')) return true;
   const view = holdsCustomerPermission(m, actor, 'customer.view');
   if (spec.check === 'phone')
     return !view || !holdsCustomerPermission(m, actor, 'customer.phone.full');

@@ -600,6 +600,7 @@ describe('route access metadata', () => {
           'GET /appointments': 'authenticated', // S4-07a; service rechecks appointment.view
           'GET /appointments/pending-count': 'authenticated',
           'GET /appointments/:id': 'authenticated',
+          'GET /customers/:id/appointments': 'permission:customer.view',
           'GET /branches/:branchId/booking-settings': 'permission:booking.settings',
           'GET /branches/:branchId/resources': 'permission:booking.settings',
           'GET /branches/:branchId/services': 'authenticated',
