@@ -111,6 +111,7 @@ import { NOTE_MODELS } from '../src/modules/chat/notes/notes.controller.js';
 import { CLINICAL_MODELS } from '../src/modules/customer/clinical/clinical.controller.js';
 import { CUSTOMER_MODELS } from '../src/modules/customer/customer.controller.js';
 import { BOOKING_SERVICE_MODELS } from '../src/modules/booking/services.controller.js';
+import { APPOINTMENT_MODELS } from '../src/modules/booking/appointments.controller.js';
 import { CUSTOMER_DEFINITION_MODELS } from '../src/modules/customer/definitions.controller.js';
 import { RECALLED_MODELS } from '../src/modules/chat/recalled/recalled.controller.js';
 import { NOTIFICATION_MODELS } from '../src/modules/chat/notifications/notifications.controller.js';
@@ -232,6 +233,9 @@ describe('OpenAPI generation', () => {
   it('builds the document without listening, initializing or touching DB, Redis or the network', async () => {
     const doc = await createOpenApiDocument([ShutdownProbeModule]);
     expect(Object.keys(doc.paths).sort()).toEqual([
+      '/appointments', // S4-07a
+      '/appointments/pending-count',
+      '/appointments/{id}',
       '/audit-logs', // S1-23a
       '/auth/credential-token/consume', // S1-10e
       '/auth/login',
@@ -769,6 +773,7 @@ describe('pagination schemas', () => {
         ...Object.keys(CLINICAL_MODELS), // S3-12d
         ...Object.keys(CUSTOMER_DEFINITION_MODELS),
         ...Object.keys(BOOKING_SERVICE_MODELS), // S4-05c
+        ...Object.keys(APPOINTMENT_MODELS), // S4-07a
         // S4-05d..f: booking resources, branch settings, staff skills, tenant flag (DTOs registered by their controllers)
         'BookingPatchDto',
         'BookingResourceDto',

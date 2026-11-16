@@ -1,0 +1,149 @@
+import { Inject, Injectable } from '@nestjs/common';
+import * as shared from '@spamkt/shared';
+import { type Tx, withTenant } from '../../platform/db/index.js';
+import { and } from 'drizzle-orm';
+import { AppException } from '../../platform/errors/problem.filter.js';
+import { AuditWriter } from '../audit/audit-writer.js';
+import { effectiveOf } from './booking-access.js';
+import { appointmentQuerySchema, maskAppointment } from './appointment-dto.js';
+import { appointmentScopeWhere } from './appointment-scope.js';
+import * as repo from './appointment.repository.js';
+import { customerAccessOf } from '../customer/customer-scope.js';
+import { scopedNotFound } from '../rbac/scope-sql.js';
+import type { AuditContext } from '../audit/audit-entry.js';
+
+type Actor = { tenantId: string; userId: string };
+const denied = () => new AppException(403, 'PERMISSION_DENIED');
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+@Injectable()
+export class AppointmentsService {
+  constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
+  private async access(tx: Tx, actor: Actor) {
+    const effective = await effectiveOf(tx, actor.userId);
+    const scope = shared.scopeOf(effective, 'appointment.view');
+    if (!scope) throw denied();
+    const customer = shared.scopeOf(effective, 'customer.view')
+      ? customerAccessOf(effective, actor.userId)
+      : undefined;
+    return {
+      effective,
+      scope,
+      where: appointmentScopeWhere({ userId: actor.userId, scope }),
+      customer,
+    };
+  }
+  private async auditPhones(
+    tx: Tx,
+    actor: Actor,
+    rows: readonly {
+      id: string;
+      customerId: string;
+      contactPhoneE164: string | null;
+      contactName: string | null;
+      customerNote: string | null;
+      internalNote: string | null;
+      phoneFull: boolean;
+      customerName: string | null;
+    }[],
+    context?: AuditContext,
+  ) {
+    const audited = new Set<string>();
+    for (const row of rows)
+      if (
+        row.phoneFull &&
+        (row.contactPhoneE164 !== null ||
+          [row.customerName, row.contactName, row.customerNote, row.internalNote].some(
+            (value) => value !== null && shared.maskPhonesInText(value) !== value,
+          )) &&
+        !audited.has(row.customerId)
+      ) {
+        audited.add(row.customerId);
+        await this.audit.record(tx, {
+          action: 'customer.phone_viewed',
+          actor: { kind: 'user', id: actor.userId },
+          objectId: row.customerId,
+          ...(context === undefined ? {} : { context }),
+        });
+      }
+  }
+  async list(actor: Actor, raw: unknown, context?: AuditContext) {
+    return withTenant(actor.tenantId, async (tx) => {
+      const access = await this.access(tx, actor);
+      const parsed = appointmentQuerySchema.safeParse(raw ?? {});
+      if (!parsed.success) throw new AppException(422, 'BAD_REQUEST');
+      const query = parsed.data;
+      const now = new Date();
+      const from =
+        query.from ??
+        (query.tab === 'pending'
+          ? undefined
+          : query.to
+            ? new Date(query.to.getTime() - 7 * 86400000)
+            : now);
+      const to =
+        query.to ??
+        (query.tab === 'pending' ? undefined : new Date((from ?? now).getTime() + 7 * 86400000));
+      if (from !== undefined && to !== undefined && from >= to)
+        throw new AppException(422, 'BAD_REQUEST');
+      if (from !== undefined && to !== undefined && to.getTime() - from.getTime() > 7 * 86400000)
+        throw new AppException(422, 'RANGE_TOO_LARGE');
+      const approveScope = shared.scopeOf(access.effective, 'appointment.approve');
+      if (query.tab === 'pending' && !approveScope) throw denied();
+      const appointmentScope =
+        query.tab === 'pending' && approveScope
+          ? and(access.where, appointmentScopeWhere({ userId: actor.userId, scope: approveScope }))!
+          : access.where;
+      const rows = await repo.listAppointments(tx, {
+        scopeWhere: appointmentScope,
+        customerAccess: access.customer,
+        from,
+        to,
+        branchId: query.branchId,
+        performerUserId: query.performerUserId,
+        statuses:
+          query.tab === 'pending'
+            ? ['pending']
+            : query.status
+              ? Array.isArray(query.status)
+                ? query.status
+                : [query.status]
+              : undefined,
+        limit: 501,
+      });
+      const returned = rows.slice(0, 500);
+      await this.auditPhones(tx, actor, returned, context);
+      return { items: returned.map(maskAppointment), truncated: rows.length > 500 };
+    });
+  }
+  async pendingCount(actor: Actor) {
+    return withTenant(actor.tenantId, async (tx) => {
+      const access = await this.access(tx, actor);
+      const approve = shared.scopeOf(access.effective, 'appointment.approve');
+      if (!approve) throw denied();
+      return {
+        count: await repo.countPending(
+          tx,
+          and(access.where, appointmentScopeWhere({ userId: actor.userId, scope: approve }))!,
+        ),
+      };
+    });
+  }
+  async detail(actor: Actor, id: string, context?: AuditContext) {
+    return withTenant(actor.tenantId, async (tx) => {
+      const access = await this.access(tx, actor);
+      if (!uuid.test(id)) throw scopedNotFound();
+      const row = await repo.getAppointment(tx, id, {
+        scopeWhere: access.where,
+        customerAccess: access.customer,
+      });
+      await this.auditPhones(tx, actor, [row], context);
+      return {
+        ...maskAppointment(row),
+        history: (await repo.listHistory(tx, id)).map((item) => ({
+          ...item,
+          createdAt: new Date(item.createdAt).toISOString(),
+        })),
+      };
+    });
+  }
+}

@@ -1,0 +1,407 @@
+import type { AddressInfo } from 'node:net';
+import { createLogger } from '@spamkt/logger';
+import { type Permission, maskPhone } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createApp } from '../../src/app.module.js';
+import {
+  branchPerformers,
+  branchServices,
+  branches,
+  rolePermissions,
+  roles,
+  userBranchRoles,
+} from '../../src/db/schema/index.js';
+import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { send } from '../support/http.js';
+import {
+  codeOf,
+  config,
+  json,
+  type Server,
+  type SignedIn,
+  signedIn,
+} from '../support/session-http.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
+
+type Key =
+  'owner' | 'manager' | 'sale' | 'staff' | 'noView' | 'phoneBranch' | 'approverNoView' | 'tenantB';
+const host = Object.fromEntries(
+  (['a', 'b'] as const).map((key) => [key, `appt-${key}-${uuidv7()}.spa.localhost`]),
+) as Record<'a' | 'b', string>;
+let server: Server;
+let ta: string;
+let tb: string;
+let branchA: string;
+let branchB: string;
+let actors: Record<Key, SignedIn>;
+const tenantFor = (key: Key) => (key === 'tenantB' ? tb : ta);
+const hostFor = (key: Key) => (key === 'tenantB' ? host.b : host.a);
+const call = (key: Key, path: string, extraHeaders: Record<string, string> = {}) =>
+  send(server.port, 'GET', `${hostFor(key)}:${server.port}`, path, {
+    lines: [['authorization', `Bearer ${actors[key].token}`], ...Object.entries(extraHeaders)],
+  });
+const anonymousCall = (path: string) => send(server.port, 'GET', `${host.a}:${server.port}`, path);
+const uuid = () => uuidv7();
+let appointmentA: string;
+let appointmentB: string;
+let appointmentTenantB: string;
+let customerA: string;
+let customerB: string;
+
+async function grant(
+  tenantId: string,
+  userId: string,
+  branchId: string | null,
+  grants: [Permission, 'all' | 'branch' | 'assigned' | 'own'][],
+) {
+  await withTenant(tenantId, async (tx) => {
+    const roleId = uuid();
+    await tx.insert(roles).values({ id: roleId, tenantId, name: `Test ${roleId}` });
+    await tx
+      .insert(rolePermissions)
+      .values(grants.map(([permissionKey, scope]) => ({ tenantId, roleId, permissionKey, scope })));
+    await tx.insert(userBranchRoles).values({ tenantId, userId, roleId, branchId });
+  });
+}
+
+beforeAll(async () => {
+  ta = await createTestTenant();
+  tb = await createTestTenant();
+  const keys: Key[] = [
+    'owner',
+    'manager',
+    'sale',
+    'staff',
+    'noView',
+    'phoneBranch',
+    'approverNoView',
+    'tenantB',
+  ];
+  actors = Object.fromEntries(
+    await Promise.all(
+      keys.map(async (key) => [key, await signedIn(tenantFor(key), `Appointment ${key}`)]),
+    ),
+  ) as Record<Key, SignedIn>;
+  branchA = uuid();
+  branchB = uuid();
+  await withTenant(ta, async (tx) => {
+    await tx.insert(branches).values([
+      { id: branchA, tenantId: ta, name: 'A' },
+      { id: branchB, tenantId: ta, name: 'B' },
+    ]);
+    const system = await seedSystemRoles(tx, ta);
+    await tx
+      .insert(userBranchRoles)
+      .values({ tenantId: ta, userId: actors.owner.userId, roleId: system.owner, branchId: null });
+  });
+  await grant(ta, actors.manager.userId, branchA, [
+    ['appointment.view', 'branch'],
+    ['appointment.approve', 'branch'],
+    ['customer.view', 'branch'],
+  ]);
+  await grant(ta, actors.sale.userId, branchA, [
+    ['appointment.view', 'assigned'],
+    ['customer.view', 'assigned'],
+  ]);
+  await grant(ta, actors.staff.userId, branchA, [
+    ['appointment.view', 'own'],
+    ['appointment.approve', 'branch'],
+  ]);
+  await grant(ta, actors.noView.userId, null, [['appointment.create', 'all']]);
+  await grant(ta, actors.phoneBranch.userId, branchA, [
+    ['appointment.view', 'all'],
+    ['customer.view', 'assigned'],
+    ['customer.phone.full', 'branch'],
+  ]);
+  await grant(ta, actors.approverNoView.userId, branchA, [['appointment.approve', 'branch']]);
+  await withTenant(tb, async (tx) => {
+    const branch = uuid();
+    await tx.insert(branches).values({ id: branch, tenantId: tb, name: 'B' });
+    const system = await seedSystemRoles(tx, tb);
+    await tx.insert(userBranchRoles).values({
+      tenantId: tb,
+      userId: actors.tenantB.userId,
+      roleId: system.owner,
+      branchId: null,
+    });
+    const serviceId = uuid();
+    await tx.execute(
+      sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes) VALUES (${serviceId}, ${tb}, 'Other', 30, 0)`,
+    );
+    await tx.insert(branchServices).values({ tenantId: tb, branchId: branch, serviceId });
+    await tx
+      .insert(branchPerformers)
+      .values({ tenantId: tb, branchId: branch, userId: actors.tenantB.userId });
+    const foreignCustomer = uuid();
+    await tx.execute(
+      sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name) VALUES (${foreignCustomer}, ${tb}, ${branch}, 'manual', 'Tenant B')`,
+    );
+    const foreignAppointment = uuid();
+    await tx.execute(
+      sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by) VALUES (${foreignAppointment}, ${tb}, ${foreignCustomer}, ${branch}, ${serviceId}, ${actors.tenantB.userId}, now()+interval '1 day', now()+interval '1 day 30 minutes', now()+interval '1 day 30 minutes', 'pending', 'staff', ${actors.tenantB.userId})`,
+    );
+    appointmentTenantB = foreignAppointment;
+  });
+  await withTenant(ta, async (tx) => {
+    const serviceId = uuid();
+    await tx.execute(
+      sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes) VALUES (${serviceId}, ${ta}, 'Treatment', 30, 0)`,
+    );
+    await tx.insert(branchServices).values([
+      { tenantId: ta, branchId: branchA, serviceId },
+      { tenantId: ta, branchId: branchB, serviceId },
+    ]);
+    await tx.insert(branchPerformers).values([
+      { tenantId: ta, branchId: branchA, userId: actors.staff.userId },
+      { tenantId: ta, branchId: branchB, userId: actors.owner.userId },
+    ]);
+    await tx.execute(
+      sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name) VALUES (${uuid()}, ${ta}, ${branchA}, 'manual', 'Lan 0912345678')`,
+    );
+    customerA = (
+      await tx.execute<{ id: string }>(
+        sql`SELECT id::text FROM customers WHERE tenant_id=${ta} AND full_name='Lan 0912345678'`,
+      )
+    ).rows[0]!.id;
+    customerB = uuid();
+    await tx.execute(
+      sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name) VALUES (${customerB}, ${ta}, ${branchB}, 'manual', 'Mai')`,
+    );
+    for (const [branchId, performer, status, appointmentCustomer] of [
+      [branchA, actors.staff.userId, 'pending', customerA],
+      [branchB, actors.owner.userId, 'pending', customerB],
+    ] as const) {
+      const id = uuid();
+      if (branchId === branchA) appointmentA = id;
+      else appointmentB = id;
+      await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by, contact_name, contact_phone_e164, customer_note, internal_note)
+        VALUES (${id}, ${ta}, ${appointmentCustomer}, ${branchId}, ${serviceId}, ${performer}, now()+interval '1 day', now()+interval '1 day 30 minutes', now()+interval '1 day 30 minutes', ${status}, 'staff', ${actors.owner.userId}, 'Lan 0912345678', '+84912345678', 'Ghi chu 0912345678', 'Noi bo 0912345678')`);
+    }
+    await tx.execute(
+      sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES (${ta}, ${customerA}, ${actors.sale.userId}, 'sale')`,
+    );
+  });
+  const app = await createApp(config, createLogger('debug', { write: () => undefined }), [], {
+    tenantResolver: {
+      resolve: async (req) => ((req.headers.host ?? '').startsWith(host.b) ? tb : ta),
+    },
+  });
+  await app.listen(0, '127.0.0.1');
+  server = { app, port: (app.getHttpServer().address() as AddressInfo).port };
+});
+afterAll(async () => {
+  await server?.app.close();
+  await closeDatabase();
+});
+
+describe('appointments HTTP', () => {
+  it('guards list, pending-count and detail with four permission/scope cases', async () => {
+    const start = new Date(Date.now() + 12 * 3600_000).toISOString();
+    const end = new Date(Date.now() + 3 * 86400_000).toISOString();
+    const query = `?from=${encodeURIComponent(start)}&to=${encodeURIComponent(end)}`;
+    const list = await call('owner', `/appointments${query}`);
+    expect(list.status, list.text).toBe(200);
+    expect(json(list.text).items as unknown[]).toHaveLength(2);
+    const defaultWindow = await call('owner', '/appointments');
+    expect(defaultWindow.status, defaultWindow.text).toBe(200);
+    expect(json(defaultWindow.text).items as unknown[]).toHaveLength(2);
+    expect(codeOf(await anonymousCall(`/appointments${query}`))).toBe('401 AUTH_UNAUTHENTICATED');
+    expect(codeOf(await call('noView', `/appointments${query}`))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await call('noView', '/appointments?from=not-a-date&to=also-invalid'))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+    expect(
+      json((await call('manager', `/appointments${query}`)).text).items as unknown[],
+    ).toHaveLength(1);
+    expect(
+      json((await call('sale', `/appointments${query}`)).text).items as unknown[],
+    ).toHaveLength(1);
+    const staffList = await call('staff', `/appointments${query}`);
+    expect(staffList.status, staffList.text).toBe(200);
+    const staffItems = json(staffList.text).items as Record<string, unknown>[];
+    expect(staffItems).toHaveLength(1);
+    expect(staffItems[0]!.customer).toEqual({ id: null, name: 'Khách' });
+    expect(JSON.stringify(staffItems[0])).not.toContain('customerId');
+    expect(codeOf(await anonymousCall(`/appointments/${appointmentA}`))).toBe(
+      '401 AUTH_UNAUTHENTICATED',
+    );
+    expect((await call('manager', `/appointments/${appointmentA}`)).status).toBe(200);
+    expect(codeOf(await call('manager', `/appointments/${appointmentB}`))).toBe('404 NOT_FOUND');
+    expect((await call('sale', `/appointments/${appointmentA}`)).status).toBe(200);
+    expect(codeOf(await call('sale', `/appointments/${appointmentB}`))).toBe('404 NOT_FOUND');
+    expect(codeOf(await call('noView', `/appointments/${appointmentA}`))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+    expect(codeOf(await call('tenantB', `/appointments/${appointmentA}`))).toBe('404 NOT_FOUND');
+    const tenantAList = json((await call('owner', '/appointments')).text).items as { id: string }[];
+    expect(tenantAList.map(({ id }) => id)).not.toContain(appointmentTenantB);
+    expect(tenantAList).toHaveLength(2);
+    expect(json((await call('tenantB', '/appointments')).text).items as unknown[]).toHaveLength(1);
+    expect(
+      codeOf(
+        await call('owner', '/appointments?from=2030-01-01T00:00:00Z&to=2030-01-09T00:00:00Z'),
+      ).startsWith('422'),
+    ).toBe(true);
+    expect(
+      codeOf(
+        await call('owner', '/appointments?from=2030-01-02T00:00:00Z&to=2030-01-01T00:00:00Z'),
+      ),
+    ).toBe('422 BAD_REQUEST');
+    expect(codeOf(await call('noView', '/appointments/not-a-uuid'))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await call('owner', '/appointments/not-a-uuid'))).toBe('404 NOT_FOUND');
+  });
+  it('returns pending count and hides customer identifiers and phone-bearing text', async () => {
+    const count = await call('manager', '/appointments/pending-count');
+    expect(count.status, count.text).toBe(200);
+    expect(json(count.text).count).toBe(1);
+    expect(json((await call('tenantB', '/appointments/pending-count')).text).count).toBe(1);
+    expect(codeOf(await anonymousCall('/appointments/pending-count'))).toBe(
+      '401 AUTH_UNAUTHENTICATED',
+    );
+    expect(codeOf(await call('noView', '/appointments/pending-count'))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+    expect(codeOf(await call('approverNoView', '/appointments/pending-count'))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+    expect(
+      codeOf(
+        await call(
+          'approverNoView',
+          '/appointments?tab=pending&from=2030-01-01T00:00:00Z&to=2030-01-02T00:00:00Z',
+        ),
+      ),
+    ).toBe('403 PERMISSION_DENIED');
+    const result = json((await call('manager', '/appointments?tab=pending')).text);
+    expect(result.items).toHaveLength(json(count.text).count as number);
+    expect(JSON.stringify(result)).not.toContain('+84912345678');
+    expect(JSON.stringify(result)).not.toContain('customerId');
+    expect(JSON.stringify(result)).toContain(maskPhone('+84912345678'));
+  });
+  it('includes day-ten pending appointments in badge and tab with own intersected with approval scope', async () => {
+    const id = uuid();
+    await withTenant(ta, (tx) =>
+      tx.execute(
+        sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by) SELECT ${id}, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at+interval '9 days', ends_at+interval '9 days', blocked_until+interval '9 days', 'pending', 'staff', created_by FROM appointments WHERE id=${appointmentA}`,
+      ),
+    );
+    try {
+      const list = await call('staff', '/appointments?tab=pending');
+      expect(list.status, list.text).toBe(200);
+      expect((json(list.text).items as { id: string }[]).map((item) => item.id).sort()).toEqual(
+        [appointmentA, id].sort(),
+      );
+      expect(json((await call('staff', '/appointments/pending-count')).text).count).toBe(2);
+      const to = encodeURIComponent(new Date(Date.now() + 12 * 86400000).toISOString());
+      expect(
+        json((await call('staff', `/appointments?tab=pending&to=${to}`)).text).items,
+      ).toHaveLength(2);
+    } finally {
+      await withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE appointments SET status='cancelled' WHERE id=${id}`),
+      );
+    }
+  });
+  it('audits a phone present only in the customer name', async () => {
+    const requestId = uuid();
+    const id = uuid();
+    await withTenant(ta, (tx) =>
+      tx.execute(
+        sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by) SELECT ${id}, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at+interval '20 days', ends_at+interval '20 days', blocked_until+interval '20 days', 'pending', 'staff', created_by FROM appointments WHERE id=${appointmentA}`,
+      ),
+    );
+    const response = await call('owner', `/appointments/${id}`, { 'x-request-id': requestId });
+    expect(response.status, response.text).toBe(200);
+    expect(json(response.text).contactPhoneE164).toBeNull();
+    expect(response.text).toContain('Lan 0912345678');
+    const rows = await withTenant(
+      ta,
+      async (tx) =>
+        (
+          await tx.execute(
+            sql`SELECT object_id FROM audit_logs WHERE action='customer.phone_viewed' AND request_id=${requestId}`,
+          )
+        ).rows,
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.object_id).toBe(customerA);
+  });
+  it('shows full phone and audits once per customer with request context', async () => {
+    const requestId = uuid();
+    const response = await call('owner', '/appointments', {
+      'x-request-id': requestId,
+      'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0',
+    });
+    expect(response.status, response.text).toBe(200);
+    expect(response.text).toContain('+84912345678');
+    expect(response.text).toContain('Lan 0912345678');
+    const after = await withTenant(
+      ta,
+      async (tx) =>
+        (
+          await tx.execute<{
+            objectId: string;
+            count: number;
+            requestId: string;
+            device: string;
+            ip: string;
+          }>(
+            sql`SELECT object_id::text AS "objectId", count(*) OVER (PARTITION BY object_id)::int AS count, request_id::text AS "requestId", device, ip::text AS ip FROM audit_logs WHERE action='customer.phone_viewed' AND actor_kind='user' AND actor_id=${actors.owner.userId} AND request_id=${requestId}`,
+          )
+        ).rows,
+    );
+    expect(after).toHaveLength(2);
+    expect(
+      after.every(
+        (row) =>
+          row.count === 1 &&
+          row.requestId === requestId &&
+          row.device === 'desktop' &&
+          row.ip !== '',
+      ),
+    ).toBe(true);
+    expect(after.map(({ objectId }) => objectId).sort()).toEqual([customerA, customerB].sort());
+  });
+  it('does not reveal phone-bearing appointment fields or audit when phone scope exceeds customer visibility', async () => {
+    const from = new Date(Date.now() + 12 * 3600_000).toISOString();
+    const to = new Date(Date.now() + 3 * 86400_000).toISOString();
+    const response = await call(
+      'phoneBranch',
+      `/appointments?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+    );
+    expect(response.status, response.text).toBe(200);
+    expect(response.text).not.toContain('+84912345678');
+    expect(response.text).not.toContain('0912345678');
+    expect(response.text).toContain(maskPhone('+84912345678'));
+    const audits = await withTenant(
+      ta,
+      async (tx) =>
+        (
+          await tx.execute(
+            sql`SELECT 1 FROM audit_logs WHERE action='customer.phone_viewed' AND actor_kind='user' AND actor_id=${actors.phoneBranch.userId}`,
+          )
+        ).rows,
+    );
+    expect(audits).toHaveLength(0);
+  });
+  it('resolves merged appointment customer visibility through the surviving customer', async () => {
+    const mergedId = uuid();
+    const mergedAppointmentId = uuid();
+    await withTenant(ta, async (tx) => {
+      await tx.execute(
+        sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, merged_into_id, merged_at) VALUES (${mergedId}, ${ta}, ${branchA}, 'manual', 'Merged source', ${customerB}, now())`,
+      );
+      await tx.execute(
+        sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES (${ta}, ${customerB}, ${actors.sale.userId}, 'sale') ON CONFLICT DO NOTHING`,
+      );
+      await tx.execute(
+        sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by, contact_name, contact_phone_e164) SELECT ${mergedAppointmentId}, ${ta}, ${mergedId}, ${branchA}, s.id, ${actors.staff.userId}, now()+interval '4 days', now()+interval '4 days 30 minutes', now()+interval '4 days 30 minutes', 'pending', 'staff', ${actors.owner.userId}, 'Source', '+84912345678' FROM services s JOIN branch_services bs ON bs.service_id=s.id AND bs.tenant_id=s.tenant_id WHERE s.tenant_id=${ta} LIMIT 1`,
+      );
+    });
+    const detail = json((await call('sale', `/appointments/${mergedAppointmentId}`)).text);
+    expect(detail.customer).toEqual({ id: customerB, name: 'Mai' });
+  });
+});

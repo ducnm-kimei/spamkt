@@ -167,6 +167,18 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // S3-08b: quick replies; created at the caller's first branch (chain-wide: q1), unique title.
   'GET /customers': { kind: 'none' },
   'GET /customers/:id': { kind: 'customer' }, // S3-10b
+  // S4-07a: appointment reads. List and pending count are authenticated routes whose services
+  // re-check appointment.view / appointment.approve; detail uses a random UUID and must be 404
+  // after the permission gate, including for another tenant.
+  'GET /appointments': { kind: 'none', anyOf: ['appointment.view'] },
+  'GET /appointments/pending-count': { kind: 'none', anyOf: ['appointment.approve'] },
+  'GET /appointments/:id': {
+    kind: 'none',
+    anyOf: ['appointment.view'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'random UUID is not an appointment; the route must still enforce appointment.view before its scoped 404.',
+  },
   // S3-13a: the customer timeline (four cases: customer-timeline-http.test.ts).
   'GET /customers/:id/timeline': { kind: 'customer' },
   // S3-11f: pairs the caller sees both sides of (four cases: customer-duplicates-http.test.ts).
