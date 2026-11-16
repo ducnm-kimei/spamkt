@@ -52,6 +52,7 @@ import {
 } from '../config/config.module.js';
 import { tenantSuspendedSubscription } from '../../modules/auth/tenant-suspension.consumer.js';
 import { TOKEN_CLEANUP_HANDLERS } from '../../modules/auth/token-cleanup.job.js';
+import { HOLD_CLEANUP_HANDLERS } from '../../modules/booking/hold-cleanup.job.js';
 import { closeOutboxRelay, DatabaseLifecycle, openOutboxRelay } from '../db/index.js';
 import { LOGGER, loggerModule, NestLogger } from '../logger/http-logging.js';
 import { type EventSubscription, EventSubscriber } from '../outbox/subscriber.js';
@@ -84,7 +85,11 @@ export interface WorkerRegistration {
 /** The processors of the production worker. maintenance: expired session / token cleanup per
  * tenant (S1-06e), one job at a time per process (light, bounded deletes). */
 export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
-  { queue: 'maintenance', handlers: TOKEN_CLEANUP_HANDLERS, concurrency: 1 },
+  {
+    queue: 'maintenance',
+    handlers: { ...TOKEN_CLEANUP_HANDLERS, ...HOLD_CLEANUP_HANDLERS },
+    concurrency: 1,
+  },
   // S3-16c (US-INB-14; brainstorm §3.4): sla.check alerts of overdue waits.
   { queue: 'reminder', handlers: createSlaCheckHandlers(), concurrency: 4 },
 ];

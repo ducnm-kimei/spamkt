@@ -1,0 +1,132 @@
+import { and, asc, desc, eq, gte, inArray, lt, sql, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
+import type { Tx } from '../../platform/db/index.js';
+import {
+  APPOINTMENT_STATUSES,
+  appointments,
+  appointmentStatusHistory,
+  customers,
+  services,
+  users,
+} from '../../db/schema/index.js';
+import type { CustomerAccess } from '../customer/customer-scope.js';
+import type { Scope } from '@spamkt/shared';
+import { scopedNotFound } from '../rbac/scope-sql.js';
+
+const appointmentAlias = alias(appointments, 'a');
+const effectiveCustomerId = () =>
+  sql<string>`COALESCE((SELECT merged.merged_into_id FROM customers merged WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id), a.customer_id)`;
+const customerVisible = (access: CustomerAccess, scope: Scope): SQL<boolean> => {
+  if (scope.all) return sql<boolean>`true`;
+  const parts: SQL<boolean>[] = [];
+  if (scope.branchIds.length)
+    parts.push(
+      sql<boolean>`EXISTS (SELECT 1 FROM customers scoped WHERE scoped.tenant_id = a.tenant_id AND scoped.id = ${effectiveCustomerId()} AND scoped.primary_branch_id = ANY(${sql.param(scope.branchIds)}::uuid[]))`,
+    );
+  if (scope.assigned)
+    parts.push(
+      sql<boolean>`EXISTS (SELECT 1 FROM customer_assignees ca WHERE ca.tenant_id = a.tenant_id AND ca.customer_id = ${effectiveCustomerId()} AND ca.user_id = ${access.userId}::uuid)`,
+    );
+  return parts.length ? sql<boolean>`(${sql.join(parts, sql` OR `)})` : sql<boolean>`false`;
+};
+const projection = (a: typeof appointmentAlias, access: CustomerAccess | undefined) => ({
+  id: a.id,
+  cursorAt: sql<string>`to_char(a.starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+  customerId: effectiveCustomerId(),
+  startsAt: a.startsAt,
+  endsAt: a.endsAt,
+  status: a.status,
+  contactName: a.contactName,
+  contactPhoneE164: a.contactPhoneE164,
+  customerNote: a.customerNote,
+  internalNote: a.internalNote,
+  customerName: sql<
+    string | null
+  >`COALESCE((SELECT kept.full_name FROM customers kept WHERE kept.tenant_id = a.tenant_id AND kept.id = (SELECT merged.merged_into_id FROM customers merged WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id)), customers.full_name)`,
+  serviceName: services.name,
+  performerName: users.fullName,
+  canViewCustomer:
+    access === undefined ? sql<boolean>`false` : customerVisible(access, access.view),
+  phoneFull:
+    access === undefined
+      ? sql<boolean>`false`
+      : sql<boolean>`(${customerVisible(access, access.view)} AND ${access.phone === undefined ? sql<boolean>`false` : customerVisible(access, access.phone)})`,
+});
+
+export type AppointmentRow = ReturnType<typeof projection>;
+type AppointmentStatus = (typeof APPOINTMENT_STATUSES)[number];
+type ListArgs = {
+  scopeWhere: SQL;
+  customerAccess: CustomerAccess | undefined;
+  from?: Date;
+  to?: Date;
+  branchId?: string;
+  performerUserId?: string;
+  statuses?: readonly AppointmentStatus[];
+  limit: number;
+  customerIds?: SQL;
+  cursor?: { startsAt: string; id: string };
+  newestFirst?: boolean;
+};
+export async function listAppointments(tx: Tx, args: ListArgs) {
+  const a = appointmentAlias;
+  const filters: (SQL | undefined)[] = [
+    args.scopeWhere,
+    args.from === undefined ? undefined : gte(a.startsAt, args.from),
+    args.to === undefined ? undefined : lt(a.startsAt, args.to),
+    args.branchId === undefined ? undefined : eq(a.branchId, args.branchId),
+    args.performerUserId === undefined ? undefined : eq(a.performerUserId, args.performerUserId),
+    args.statuses === undefined || args.statuses.length === 0
+      ? undefined
+      : inArray(a.status, [...args.statuses]),
+    args.customerIds,
+    args.cursor === undefined
+      ? undefined
+      : sql`(a.starts_at, a.id) < (${args.cursor.startsAt}::timestamptz, ${args.cursor.id}::uuid)`,
+  ];
+  return tx
+    .select(projection(a, args.customerAccess))
+    .from(a)
+    .leftJoin(customers, and(eq(customers.tenantId, a.tenantId), eq(customers.id, a.customerId)))
+    .innerJoin(services, and(eq(services.tenantId, a.tenantId), eq(services.id, a.serviceId)))
+    .leftJoin(users, and(eq(users.tenantId, a.tenantId), eq(users.id, a.performerUserId)))
+    .where(and(...filters))
+    .orderBy(...(args.newestFirst ? [desc(a.startsAt), desc(a.id)] : [asc(a.startsAt), asc(a.id)]))
+    .limit(args.limit);
+}
+export async function getAppointment(
+  tx: Tx,
+  id: string,
+  args: Omit<ListArgs, 'from' | 'to' | 'branchId' | 'performerUserId' | 'statuses' | 'limit'>,
+) {
+  const a = appointmentAlias;
+  const rows = await tx
+    .select(projection(a, args.customerAccess))
+    .from(a)
+    .leftJoin(customers, and(eq(customers.tenantId, a.tenantId), eq(customers.id, a.customerId)))
+    .innerJoin(services, and(eq(services.tenantId, a.tenantId), eq(services.id, a.serviceId)))
+    .leftJoin(users, and(eq(users.tenantId, a.tenantId), eq(users.id, a.performerUserId)))
+    .where(and(eq(a.id, id), args.scopeWhere))
+    .limit(1);
+  if (!rows[0]) throw scopedNotFound();
+  return rows[0];
+}
+export const listHistory = (tx: Tx, appointmentId: string) =>
+  tx
+    .select({
+      fromStatus: appointmentStatusHistory.fromStatus,
+      toStatus: appointmentStatusHistory.toStatus,
+      actorKind: appointmentStatusHistory.actorKind,
+      actorUserId: appointmentStatusHistory.actorUserId,
+      reasonCode: appointmentStatusHistory.reasonCode,
+      createdAt: appointmentStatusHistory.createdAt,
+    })
+    .from(appointmentStatusHistory)
+    .where(eq(appointmentStatusHistory.appointmentId, appointmentId))
+    .orderBy(asc(appointmentStatusHistory.createdAt), asc(appointmentStatusHistory.id));
+export async function countPending(tx: Tx, scopeWhere: SQL) {
+  const { rows } = await tx.execute<{ count: number }>(
+    sql`SELECT count(*)::int AS count FROM appointments a WHERE ${scopeWhere} AND a.status='pending'`,
+  );
+  return rows[0]?.count ?? 0;
+}

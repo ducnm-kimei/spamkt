@@ -1926,6 +1926,7 @@
       "more": "Tải thêm",
       "openChat": "Mở hộp chat",
       "item": {
+        "appointment": "Lịch hẹn · {service}",
         "conversation": "Hội thoại Zalo {branch} · {count} tin · \"{preview}\"",
         "internalNote": "Ghi chú nội bộ · {author}: {body}",
         "customerNote": "Ghi chú khách · {author}: {body}",

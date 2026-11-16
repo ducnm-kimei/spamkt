@@ -87,6 +87,12 @@ export const PUBLIC_SPECS: Record<string, PublicSpec> = {
 const pwOf = new Map<string, string>();
 
 export const ROUTE_SPECS: Record<string, RouteSpec> = {
+  'GET /tenant/booking': { kind: 'none' },
+  'PATCH /tenant/booking': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ publicEnabled: true, consentTextVersion: 'v1' }),
+  },
   'GET /channel-accounts/health': { kind: 'none' },
   'GET /channel-accounts/status': { kind: 'none' },
   'GET /channel-accounts': { kind: 'none' },
@@ -161,6 +167,63 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // S3-08b: quick replies; created at the caller's first branch (chain-wide: q1), unique title.
   'GET /customers': { kind: 'none' },
   'GET /customers/:id': { kind: 'customer' }, // S3-10b
+  // S4-07a: appointment reads. List and pending count are authenticated routes whose services
+  // re-check appointment.view / appointment.approve; detail uses a random UUID and must be 404
+  // after the permission gate, including for another tenant.
+  'GET /appointments': { kind: 'none', anyOf: ['appointment.view'] },
+  'GET /appointments/pending-count': { kind: 'none', anyOf: ['appointment.approve'] },
+  'GET /appointments/:id': {
+    kind: 'none',
+    anyOf: ['appointment.view'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'random UUID is not an appointment; the route must still enforce appointment.view before its scoped 404.',
+  },
+  // S4-07b: random IDs/fixtures are intentionally outside a write scope; permissions are still
+  // checked before the scoped 404 and the body is validated at the route boundary.
+  'POST /appointments': {
+    kind: 'none',
+    anyOf: ['appointment.create'],
+    ok: 422,
+    okCode: 'BAD_REQUEST',
+    body: () => ({
+      customerId: uuidv7(),
+      branchId: uuidv7(),
+      serviceId: uuidv7(),
+      startsAt: new Date(Date.now() + 86400000).toISOString(),
+    }),
+    note: 'The matrix driver does not send Idempotency-Key; the write route rejects the request after the permission gate.',
+  },
+  'PATCH /appointments/:id': {
+    kind: 'none',
+    anyOf: ['appointment.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1, internalNote: 'matrix' }),
+  },
+  // S4-08a: random IDs exercise the permission-first gate; transition fixtures cover scope.
+  'POST /appointments/:id/confirm': {
+    kind: 'none',
+    anyOf: ['appointment.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
+  },
+  // S4-08b: proposal HTTP fixtures cover success/scope; the matrix checks permission first.
+  'POST /appointments/:id/propose': {
+    kind: 'none',
+    anyOf: ['appointment.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1, startsAt: new Date(Date.now() + 86400000).toISOString() }),
+  },
+  'POST /appointments/:id/reject': {
+    kind: 'none',
+    anyOf: ['appointment.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1, reasonCode: 'other' }),
+  },
   // S3-13a: the customer timeline (four cases: customer-timeline-http.test.ts).
   'GET /customers/:id/timeline': { kind: 'customer' },
   // S3-11f: pairs the caller sees both sides of (four cases: customer-duplicates-http.test.ts).
@@ -172,6 +235,7 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // customer.view ∩ its scope, at a branch it covers. The matrix tenant sets no consent text
   // version, so the permitted call answers 409 CONSENT_TEXT_NOT_CONFIGURED.
   'GET /customers/:id/consents': { kind: 'customer' },
+  'GET /customers/:id/appointments': { kind: 'customer', anyOf: ['appointment.view'] },
   'POST /customers/:id/consents': {
     kind: 'customer',
     body: ({ tenant, actor }) => ({
@@ -412,6 +476,15 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
       openingHours: [],
       closures: [],
     }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  // S4-05e: staff skills (booking.settings over the branch); a literal :branchId is malformed
+  // (404 after the permission gate). Four cases and the rest: test/booking/staff-skills-http.test.ts.
+  'GET /branches/:branchId/staff-skills': { kind: 'none', ok: 404, okCode: 'NOT_FOUND' },
+  'PUT /branches/:branchId/staff-skills/:userId': {
+    kind: 'none',
+    body: () => ({ isDoctor: false, status: 'active', serviceIds: [] }),
     ok: 404,
     okCode: 'NOT_FOUND',
   },

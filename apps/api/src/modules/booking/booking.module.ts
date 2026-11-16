@@ -1,18 +1,50 @@
-// S4-05c: booking configuration (service catalogue, per-branch services). Later S4-05 phases add
-// resources, branch booking settings, staff skills and the tenant booking settings here.
+// S4-05: tenant and branch booking configuration.
+import { AppointmentTransitionController } from './appointment-transition.controller.js';
+import { AppointmentTransitionService } from './appointment-transition.service.js';
 import { Module } from '@nestjs/common';
+import { AvailabilityService } from './availability.service.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { BranchSettingsController } from './branch-settings.controller.js';
 import { BranchSettingsService } from './branch-settings.service.js';
 import { ResourcesController } from './resources.controller.js';
 import { ResourcesService } from './resources.service.js';
+import { StaffSkillsController } from './staff-skills.controller.js';
+import { StaffSkillsService } from './staff-skills.service.js';
 import { ServicesController } from './services.controller.js';
 import { ServicesService } from './services.service.js';
+import { TenantBookingController } from './tenant-booking.controller.js';
+import { TenantBookingService } from './tenant-booking.service.js';
+import { HoldService } from './hold.service.js';
+import { AppointmentsController } from './appointments.controller.js';
+import { AppointmentWriteService } from './appointment-write.service.js';
+import { AppointmentsService } from './appointments.service.js';
+import { CustomerAppointmentsController } from './customer-appointments.controller.js';
 
 @Module({
   imports: [AuditModule, RbacModule],
-  controllers: [ServicesController, ResourcesController, BranchSettingsController],
-  providers: [ServicesService, ResourcesService, BranchSettingsService],
+  controllers: [
+    CustomerAppointmentsController,
+    TenantBookingController,
+    ServicesController,
+    ResourcesController,
+    BranchSettingsController,
+    StaffSkillsController,
+    AppointmentsController,
+    AppointmentTransitionController,
+  ],
+  exports: [AvailabilityService, HoldService],
+  providers: [
+    AvailabilityService,
+    TenantBookingService,
+    ServicesService,
+    ResourcesService,
+    BranchSettingsService,
+    StaffSkillsService,
+    HoldService,
+    AppointmentsService,
+    AppointmentWriteService,
+    AppointmentTransitionService,
+  ],
 })
 export class BookingModule {}

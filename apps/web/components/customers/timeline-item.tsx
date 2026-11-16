@@ -2,6 +2,7 @@
 // markup is ever interpreted). A skin/health item shows its fixed title and nothing else.
 import type { ProfileChange, TimelineItem } from '@spamkt/shared';
 import {
+  CalendarDays,
   ClipboardList,
   GitMerge,
   MessageCircle,
@@ -16,6 +17,7 @@ import { useTranslations } from 'use-intl';
 import { timeOf } from '@/lib/customers/timeline';
 
 const ICONS: Record<TimelineItem['kind'], LucideIcon> = {
+  appointment: CalendarDays,
   conversation_day: MessageCircle,
   internal_note: StickyNote,
   customer_note: StickyNote,
@@ -45,6 +47,9 @@ export function TimelineEntry({
   let text: string;
   let chat: string | null = null;
   switch (item.kind) {
+    case 'appointment':
+      text = t('item.appointment', { service: item.serviceName });
+      break;
     case 'conversation_day':
       text = t('item.conversation', {
         branch: item.branch.name,

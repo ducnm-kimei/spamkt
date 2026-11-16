@@ -11,6 +11,8 @@
 // (owner decision, 21/10, #83). Each business operation records its event in its own task.
 import { isValidRequestId } from '@spamkt/logger';
 import {
+  APPOINTMENT_STATUSES,
+  BOOKING_TEMPLATE_KEYS,
   CHANNEL_KINDS,
   CLINICAL_PROFILE_FIELDS,
   CONSENT_METHODS,
@@ -126,6 +128,8 @@ export const BRANCH_BOOKING_SETTING_FIELDS = [
   'opening_hours',
   'closures',
 ] as const;
+// S4-05e: staff_skill.changed codes (ids and booleans only, never a name).
+export const STAFF_SKILL_CHANGED_FIELDS = ['is_doctor', 'status', 'services'] as const;
 const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
@@ -334,6 +338,19 @@ export const AUDIT_ACTIONS = Object.freeze({
     closuresAdded: count,
     closuresRemoved: count,
   }),
+  'staff_skill.changed': define('user', BY_USER, REQUIRED, {
+    branchId: uuid,
+    fieldCodes: z
+      .array(z.enum(STAFF_SKILL_CHANGED_FIELDS))
+      .min(1)
+      .max(STAFF_SKILL_CHANGED_FIELDS.length)
+      .refine(distinct),
+    isDoctor: flag,
+    status: z.enum(['active', 'inactive']),
+    addedServiceIds: z.array(uuid).max(300), // BOOKING_SERVICE_MAX
+    // Archived services can accumulate beyond the active catalogue limit.
+    removedServiceIds: z.array(uuid),
+  }),
   'customer.tag_added': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
   'customer.tag_removed': define('customer', BY_USER, REQUIRED, { tagId: uuid }),
   // S3-11b: ids and codes only, never the phone.
@@ -361,6 +378,27 @@ export const AUDIT_ACTIONS = Object.freeze({
     tier: z.enum(CUSTOMER_TIERS),
     stage: z.enum(CUSTOMER_STAGES),
   }),
+  'appointment.created': define('appointment', BY_USER, REQUIRED, {
+    source: z.enum(['staff', 'booking_link']),
+  }),
+  'appointment.status_changed': define('appointment', [userActor, systemActor], REQUIRED, {
+    from: z.enum(APPOINTMENT_STATUSES),
+    to: z.enum(APPOINTMENT_STATUSES),
+    reasonCode: z.enum(['customer_request', 'unavailable', 'other', 'proposal_expired']).optional(),
+    fieldCodes: z
+      .array(z.enum(['performer', 'resource']))
+      .min(1)
+      .max(2)
+      .refine(distinct)
+      .optional(),
+  }),
+  'appointment.updated': define('appointment', BY_USER, REQUIRED, {
+    fieldCodes: z
+      .array(z.enum(['starts_at', 'performer', 'resource', 'internal_note']))
+      .min(1)
+      .max(4)
+      .refine(distinct),
+  }),
   'campaign.created': define('campaign', BY_USER, REQUIRED, campaignFields),
   'campaign.approved': define('campaign', BY_USER, REQUIRED),
   // The system stops a campaign itself when its error rate passes the threshold (invariant 6).
@@ -381,7 +419,12 @@ export const AUDIT_ACTIONS = Object.freeze({
     // S3-16a: tenant chat SLA threshold in minutes (null = off), before/after.
     slaMinutes: z.int().min(SLA_MINUTES_MIN).max(SLA_MINUTES_MAX).nullable(),
     // S3-12b: the consent text version label, a restricted pattern (never the text), before/after.
-    consentTextVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN),
+    consentTextVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN).nullable(),
+    publicEnabled: flag,
+    templateKeys: z
+      .array(z.enum(BOOKING_TEMPLATE_KEYS))
+      .max(BOOKING_TEMPLATE_KEYS.length)
+      .refine(distinct),
     autoApproveBookings: flag,
     displayName: changed,
     settingKeys: z.array(code).max(MAX_LIST),

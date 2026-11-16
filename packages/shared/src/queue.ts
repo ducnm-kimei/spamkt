@@ -45,6 +45,8 @@ export const JOB_CATALOGUE = {
   'sla.check': { queue: 'reminder', data: { 1: jobData({ conversationId: uuid }) } },
   // Expired session / token cleanup of the envelope's tenant (S1-06): no data, the tenant is all.
   'auth.token_cleanup': { queue: 'maintenance', data: { 1: jobData({}) } },
+  // Expired booking holds are cleaned per tenant in bounded batches (S4-06b).
+  'booking.hold_cleanup': { queue: 'maintenance', data: { 1: jobData({}) } },
   'message.send': {
     queue: 'send',
     data: { 1: jobData({ messageId: uuid, priority: z.enum(['manual', 'reminder', 'campaign']) }) },

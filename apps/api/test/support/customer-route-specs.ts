@@ -11,6 +11,8 @@ export type CustomerCheck =
   'view' | 'consentView' | 'phone' | 'clinicalView' | 'duplicates' | 'definitions';
 
 export interface CustomerRouteSpec {
+  /** Additional functional permission checked before customer lookup. */
+  readonly requiresAppointmentView?: boolean;
   readonly target: CustomerTarget;
   readonly check: CustomerCheck;
   /** Body of the call (POST routes); a GET sends none. */
@@ -57,6 +59,12 @@ export const CUSTOMER_READ_ROUTE_SPECS: Record<string, CustomerRouteSpec> = {
   // Interpretation (to confirm): the timeline is a section of the profile (US-CUS-07) opened from
   // US-CUS-02, so the merged id goes to the kept customer's timeline as the profile does.
   'GET /customers/:id/timeline': { target: 'customer', check: 'view', followsMerge: true },
+  'GET /customers/:id/appointments': {
+    target: 'customer',
+    check: 'view',
+    followsMerge: true,
+    requiresAppointmentView: true,
+  },
   'GET /customers/:id/consents': { target: 'customer', check: 'consentView' },
   'POST /customers/:id/phone/reveal': {
     target: 'customer',

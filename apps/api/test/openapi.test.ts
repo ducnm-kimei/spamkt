@@ -111,6 +111,7 @@ import { NOTE_MODELS } from '../src/modules/chat/notes/notes.controller.js';
 import { CLINICAL_MODELS } from '../src/modules/customer/clinical/clinical.controller.js';
 import { CUSTOMER_MODELS } from '../src/modules/customer/customer.controller.js';
 import { BOOKING_SERVICE_MODELS } from '../src/modules/booking/services.controller.js';
+import { APPOINTMENT_MODELS } from '../src/modules/booking/appointments.controller.js';
 import { CUSTOMER_DEFINITION_MODELS } from '../src/modules/customer/definitions.controller.js';
 import { RECALLED_MODELS } from '../src/modules/chat/recalled/recalled.controller.js';
 import { NOTIFICATION_MODELS } from '../src/modules/chat/notifications/notifications.controller.js';
@@ -232,6 +233,9 @@ describe('OpenAPI generation', () => {
   it('builds the document without listening, initializing or touching DB, Redis or the network', async () => {
     const doc = await createOpenApiDocument([ShutdownProbeModule]);
     expect(Object.keys(doc.paths).sort()).toEqual([
+      '/appointments', // S4-07a
+      '/appointments/pending-count',
+      '/appointments/{id}',
       '/audit-logs', // S1-23a
       '/auth/credential-token/consume', // S1-10e
       '/auth/login',
@@ -240,8 +244,13 @@ describe('OpenAPI generation', () => {
       '/auth/otp/verify',
       '/auth/refresh',
       '/branches', // S1-12c
+      '/branches/{branchId}/booking-settings', // S4-05d2
+      '/branches/{branchId}/resources', // S4-05d
+      '/branches/{branchId}/resources/{resourceId}',
       '/branches/{branchId}/services', // S4-05c
       '/branches/{branchId}/services/{serviceId}',
+      '/branches/{branchId}/staff-skills', // S4-05e
+      '/branches/{branchId}/staff-skills/{userId}',
       '/branches/{id}', // S1-12c
       '/branches/{id}/archive', // S1-12d
       '/channel-accounts',
@@ -272,6 +281,7 @@ describe('OpenAPI generation', () => {
       '/customers', // S3-10a
       '/customers/duplicates', // S3-11f
       '/customers/{id}', // S3-10b
+      '/customers/{id}/appointments', // S4-07c
       '/customers/{id}/clinical', // S3-12e
       '/customers/{id}/clinical/notes',
       '/customers/{id}/clinical/photos', // S3-12h
@@ -325,6 +335,7 @@ describe('OpenAPI generation', () => {
       '/services', // S4-05c
       '/services/{id}',
       '/tenant', // S1-12a
+      '/tenant/booking', // S4-05f
       '/tenant/login-otp', // S1-11f
       '/tenant/logo', // S1-12f
       '/tenant/logo-upload', // S1-12f
@@ -763,6 +774,26 @@ describe('pagination schemas', () => {
         ...Object.keys(CLINICAL_MODELS), // S3-12d
         ...Object.keys(CUSTOMER_DEFINITION_MODELS),
         ...Object.keys(BOOKING_SERVICE_MODELS), // S4-05c
+        ...Object.keys(APPOINTMENT_MODELS), // S4-07a
+        'CustomerAppointmentsPageDto',
+        // S4-05d..f: booking resources, branch settings, staff skills, tenant flag (DTOs registered by their controllers)
+        'BookingPatchDto',
+        'BookingResourceDto',
+        'BookingResourceListDto',
+        'BookingSettingsDto',
+        'BookingTemplateDto',
+        'BookingTemplatesDto',
+        'BranchBookingSettingsDto',
+        'ClosureDto',
+        'CreateBookingResourceBodyDto',
+        'OpeningIntervalDto',
+        'PutBranchBookingSettingsBodyDto',
+        'PutStaffSkillsBodyDto',
+        'StaffSkillsEntryDto',
+        'StaffSkillsListDto',
+        'StaffSkillsResultDto',
+        'TemplatePatchDto',
+        'UpdateBookingResourceBodyDto',
         ...Object.keys(NOTIFICATION_MODELS),
         ...Object.keys(REPORT_MODELS),
         ...Object.keys(QUICK_REPLY_MODELS),
@@ -1213,6 +1244,22 @@ it('documents the customer timeline (S3-13a)', async () => {
   );
 });
 
+it('documents customer appointments and the minimal appointment timeline item (S4-07c)', async () => {
+  const doc = await createOpenApiDocument();
+  const op = doc.paths['/customers/{id}/appointments']?.get;
+  expect(op?.operationId).toBe('listCustomerAppointments');
+  expect(op).toHaveProperty('x-permission', 'customer.view');
+  expect(Object.keys(op?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '401', '403', '404', '422']),
+  );
+  expect(
+    Object.keys(schemaOf(doc, 'CustomerAppointmentsPageDto')?.properties ?? {}).sort(),
+  ).toEqual(['items', 'nextCursor']);
+  expect(Object.keys(schemaOf(doc, 'AppointmentTimelineItemDto')?.properties ?? {}).sort()).toEqual(
+    ['at', 'id', 'kind', 'serviceName', 'status'],
+  );
+});
+
 describe('per-user push OpenAPI (S3-14a)', () => {
   it('documents authenticated operations and fixed problem responses', async () => {
     const doc = await createOpenApiDocument();
@@ -1294,4 +1341,15 @@ it('documents the opened kind enum and metric failure', async () => {
     { description?: string }
   >;
   expect(unavailable[503]?.description).toContain('PUSH_METRIC_UNAVAILABLE');
+});
+
+it('documents staff appointment writes and idempotency header', async () => {
+  const doc = await createOpenApiDocument();
+  expect(doc.paths['/appointments']?.post?.operationId).toBe('createAppointment');
+  expect(doc.paths['/appointments/{id}']?.patch?.operationId).toBe('updateAppointment');
+  expect(doc.paths['/appointments']?.post?.parameters).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: 'Idempotency-Key', in: 'header', required: true }),
+    ]),
+  );
 });

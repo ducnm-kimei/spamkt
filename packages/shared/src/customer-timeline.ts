@@ -7,6 +7,7 @@ import { CUSTOMER_ASSIGNEE_KINDS, CUSTOMER_STAGES, CUSTOMER_TIERS } from './cust
 
 /** Byte (COLLATE "C") order: the cursor's tie-break. S4 appends 'appointment'. */
 export const TIMELINE_KINDS = [
+  'appointment',
   'assignee',
   'clinical',
   'consent',
@@ -46,6 +47,14 @@ export const customerNoteItemSchema = z.strictObject({
   body: upTo(4000),
 });
 export type CustomerNoteItem = z.infer<typeof customerNoteItemSchema>;
+
+export const appointmentItemSchema = z.strictObject({
+  kind: z.literal('appointment'),
+  ...itemBase,
+  serviceName: upTo(200),
+  status: z.string().min(1).max(40),
+});
+export type AppointmentItem = z.infer<typeof appointmentItemSchema>;
 
 // S3-13b: assignee events, merges, consents and tier/stage/tag changes; every name masked.
 export const assigneeItemSchema = z.strictObject({
@@ -141,6 +150,7 @@ export const clinicalItemSchema = z.strictObject({
 export type ClinicalItem = z.infer<typeof clinicalItemSchema>;
 
 export const timelineItemSchema = z.discriminatedUnion('kind', [
+  appointmentItemSchema,
   customerNoteItemSchema,
   assigneeItemSchema,
   mergeItemSchema,
