@@ -1,0 +1,143 @@
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { fixture, json, withTenant, sql, uuid } from './appointments-write.fixture.js';
+let f: Awaited<ReturnType<typeof fixture>>;
+let id: string;
+beforeAll(async () => {
+  f = await fixture();
+});
+beforeEach(async () => {
+  f.body.startsAt = new Date(new Date(f.body.startsAt).getTime() + 3 * 3600000).toISOString();
+  const r = await f.call('owner', 'POST', '/appointments', { ...f.body, status: 'confirmed' });
+  expect(r.status, r.text).toBe(200);
+  id = json(r.text).id as string;
+});
+afterAll(async () => {
+  await f?.close();
+});
+const patch = (actor: Parameters<typeof f.call>[0], body: unknown, target = id) =>
+  f.call(actor, 'PATCH', `/appointments/${target}`, body);
+it('PATCH checks function permission, branch and tenant scope', async () => {
+  expect((await patch('sale', { version: 1, internalNote: 'note' })).status).toBe(403);
+  expect((await patch('foreign', { version: 1, internalNote: 'note' })).status).toBe(404);
+  expect((await patch('owner', { version: 1 }, uuid())).status).toBe(404);
+  expect(
+    (await patch('owner', { version: 1, internalNote: 'cannot change B' }, f.foreignAppointment))
+      .status,
+  ).toBe(404);
+  expect((await patch('manager', { version: 1, internalNote: 'note' })).status).toBe(404);
+  const untouched = await withTenant(
+    f.foreignTenant,
+    async (tx) =>
+      (
+        await tx.execute(
+          sql`SELECT status,version,internal_note FROM appointments WHERE id=${f.foreignAppointment}`,
+        )
+      ).rows,
+  );
+  expect(untouched).toEqual([{ status: 'cancelled', version: 1, internal_note: null }]);
+});
+it('forbids changing immutable keys and all unknown fields', async () => {
+  for (const field of ['branchId', 'customerId', 'serviceId', 'status', 'source'])
+    expect((await patch('owner', { version: 1, [field]: uuid() })).status).toBe(422);
+});
+it('excludes itself, recomputes durations and writes only field codes without domain outbox', async () => {
+  const before = await withTenant(
+    f.tenant,
+    async (tx) =>
+      (await tx.execute(sql`SELECT id FROM outbox_events WHERE event_type NOT LIKE 'audit.%'`))
+        .rows,
+  );
+  const r = await patch('owner', {
+    version: 1,
+    startsAt: f.body.startsAt,
+    internalNote: 'PRIVATE-PATCH 0912345678',
+  });
+  expect(r.status, r.text).toBe(200);
+  expect(json(r.text).version).toBe(2);
+  const state = await withTenant(f.tenant, async (tx) => ({
+    audit: (
+      await tx.execute(
+        sql`SELECT "after" FROM audit_logs WHERE action='appointment.updated' AND object_id=${id}`,
+      )
+    ).rows,
+    events: (
+      await tx.execute(sql`SELECT id FROM outbox_events WHERE event_type NOT LIKE 'audit.%'`)
+    ).rows,
+    frame: (
+      await tx.execute(
+        sql`SELECT extract(epoch FROM ends_at-starts_at)::int AS duration,extract(epoch FROM blocked_until-ends_at)::int AS cleanup FROM appointments WHERE id=${id}`,
+      )
+    ).rows,
+  }));
+  expect(state.events).toEqual(before);
+  expect(state.frame).toEqual([{ duration: 1800, cleanup: 300 }]);
+  expect(state.audit).toEqual([{ after: { fieldCodes: ['internal_note'] } }]);
+  expect(JSON.stringify(state.audit) + f.logs.join('')).not.toMatch(/PRIVATE-PATCH|0912345678/);
+});
+it('rejects moving into an occupied slot, leaving the original untouched', async () => {
+  const startsAt = new Date(new Date(f.body.startsAt).getTime() + 3600000).toISOString();
+  const occupied = await f.call('owner', 'POST', '/appointments', {
+    ...f.body,
+    startsAt,
+    status: 'confirmed',
+  });
+  expect(occupied.status, occupied.text).toBe(200);
+  const reply = await patch('owner', { version: 1, startsAt });
+  expect(reply.status, reply.text).toBe(409);
+  expect(json(reply.text).code).toBe('SLOT_TAKEN');
+});
+it('allows pending notes but rejects pending moves and terminal-state edits', async () => {
+  const r = await f.call('owner', 'POST', '/appointments', {
+    ...f.body,
+    startsAt: new Date(new Date(f.body.startsAt).getTime() + 7200000).toISOString(),
+  });
+  const pending = json(r.text).id as string;
+  expect((await patch('owner', { version: 1, startsAt: f.body.startsAt }, pending)).status).toBe(
+    409,
+  );
+  expect((await patch('owner', { version: 1, internalNote: 'safe' }, pending)).status).toBe(200);
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`UPDATE appointments SET status='cancelled' WHERE id=${pending}`);
+  });
+  const rejected = await patch('owner', { version: 2, internalNote: 'safe' }, pending);
+  expect(rejected.status).toBe(409);
+  expect(json(rejected.text).code).toBe('INVALID_STATE');
+});
+it('moves confirmed time, performer and resource and audits only those codes', async () => {
+  const resourceId = uuid();
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(
+      sql`INSERT INTO branch_performers(tenant_id,branch_id,user_id) VALUES (${f.tenant},${f.branch},${f.actors.owner.userId})`,
+    );
+    await tx.execute(
+      sql`INSERT INTO staff_skills(tenant_id,branch_id,user_id,service_id) VALUES (${f.tenant},${f.branch},${f.actors.owner.userId},${f.service})`,
+    );
+    await tx.execute(
+      sql`INSERT INTO resources(id,tenant_id,branch_id,name,kind) VALUES (${resourceId},${f.tenant},${f.branch},'Second room','room')`,
+    );
+  });
+  const startsAt = new Date(new Date(f.body.startsAt).getTime() + 3600000).toISOString();
+  const reply = await patch('owner', {
+    version: 1,
+    startsAt,
+    performerUserId: f.actors.owner.userId,
+    resourceId,
+  });
+  expect(reply.status, reply.text).toBe(200);
+  expect(json(reply.text)).toMatchObject({
+    version: 2,
+    startsAt,
+    performerUserId: f.actors.owner.userId,
+    resourceId,
+  });
+  const audit = await withTenant(
+    f.tenant,
+    async (tx) =>
+      (
+        await tx.execute(
+          sql`SELECT "after" FROM audit_logs WHERE object_id=${id} AND action='appointment.updated'`,
+        )
+      ).rows,
+  );
+  expect(audit).toEqual([{ after: { fieldCodes: ['starts_at', 'performer', 'resource'] } }]);
+});

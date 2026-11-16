@@ -377,6 +377,16 @@ export const AUDIT_ACTIONS = Object.freeze({
     tier: z.enum(CUSTOMER_TIERS),
     stage: z.enum(CUSTOMER_STAGES),
   }),
+  'appointment.created': define('appointment', BY_USER, REQUIRED, {
+    source: z.enum(['staff', 'booking_link']),
+  }),
+  'appointment.updated': define('appointment', BY_USER, REQUIRED, {
+    fieldCodes: z
+      .array(z.enum(['starts_at', 'performer', 'resource', 'internal_note']))
+      .min(1)
+      .max(4)
+      .refine(distinct),
+  }),
   'campaign.created': define('campaign', BY_USER, REQUIRED, campaignFields),
   'campaign.approved': define('campaign', BY_USER, REQUIRED),
   // The system stops a campaign itself when its error rate passes the threshold (invariant 6).

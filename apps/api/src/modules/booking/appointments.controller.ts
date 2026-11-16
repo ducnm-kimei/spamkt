@@ -1,5 +1,25 @@
-import { Controller, Get, Header, Param, Query, Req } from '@nestjs/common';
-import { ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags } from '@nestjs/swagger';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  Headers,
+  HttpCode,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+} from '@nestjs/common';
+import {
+  ApiBody,
+  ApiHeader,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiQuery,
+  ApiTags,
+} from '@nestjs/swagger';
 import type { Request } from 'express';
 import { guarded } from '../../platform/http/request.js';
 import { ApiProblemResponse } from '../../platform/openapi/dto.js';
@@ -11,12 +31,54 @@ import {
   AppointmentHistoryDto,
   AppointmentListDto,
 } from './appointment-dto.js';
+import { AppointmentWriteService } from './appointment-write.service.js';
+import {
+  CreateAppointmentDto,
+  UpdateAppointmentDto,
+  AppointmentWriteResultDto,
+} from './appointment-write-dto.js';
 import { AppointmentsService } from './appointments.service.js';
 
 @ApiTags('booking')
 @Controller('appointments')
 export class AppointmentsController {
-  constructor(private readonly service: AppointmentsService) {}
+  constructor(
+    private readonly service: AppointmentsService,
+    private readonly writes: AppointmentWriteService,
+  ) {}
+  @Post()
+  @Authenticated()
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'createAppointment' })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: true,
+    schema: { type: 'string', minLength: 8, maxLength: 64 },
+  })
+  @ApiBody({ type: CreateAppointmentDto })
+  @ApiOkResponse({ type: AppointmentWriteResultDto })
+  @ApiProblemResponse(403, 'Missing create or branch approval for confirmed.')
+  @ApiProblemResponse(404, 'Customer or branch outside scope.')
+  @ApiProblemResponse(409, 'SLOT_TAKEN.')
+  @ApiProblemResponse(422, 'Invalid body, key or confirmed allocation.')
+  create(@Req() req: Request, @Body() body: unknown, @Headers('idempotency-key') key: unknown) {
+    return guarded(this.writes.create(actorOf(req), body, key, auditContextOf(req)));
+  }
+  @Patch(':id')
+  @Authenticated()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'updateAppointment' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiBody({ type: UpdateAppointmentDto })
+  @ApiOkResponse({ type: AppointmentWriteResultDto })
+  @ApiProblemResponse(403, 'Missing appointment.approve.')
+  @ApiProblemResponse(404, 'Appointment outside branch scope.')
+  @ApiProblemResponse(409, 'SLOT_TAKEN, INVALID_STATE or VERSION_CONFLICT.')
+  @ApiProblemResponse(422, 'Invalid body or allocation.')
+  update(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
+    return guarded(this.writes.update(actorOf(req), id, body, auditContextOf(req)));
+  }
   @Get()
   @Authenticated()
   @Header('Cache-Control', 'no-store')
@@ -62,6 +124,9 @@ export class AppointmentsController {
   }
 }
 export const APPOINTMENT_MODELS = {
+  CreateAppointmentDto,
+  UpdateAppointmentDto,
+  AppointmentWriteResultDto,
   AppointmentDto,
   AppointmentHistoryDto,
   AppointmentListDto,

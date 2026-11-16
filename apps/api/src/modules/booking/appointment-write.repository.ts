@@ -1,0 +1,107 @@
+import { sql } from 'drizzle-orm';
+import { v7 as uuid } from 'uuid';
+import { evaluateSlot } from '@spamkt/shared';
+import type { Tx } from '../../platform/db/index.js';
+import { AppException } from '../../platform/errors/problem.filter.js';
+import { loadAvailabilityInput } from './availability.repository.js';
+import { lockFrame } from './hold.repository.js';
+import type { CreateAppointment } from './appointment-write-dto.js';
+export const fail = (status: number, code: string) => new AppException(status, code);
+export const projection = sql`id::text,status,version,performer_user_id::text AS "performerUserId",
+  resource_id::text AS "resourceId",starts_at AS "startsAt",ends_at AS "endsAt",blocked_until AS "blockedUntil"`;
+export type Row = Record<string, unknown> & {
+  id: string;
+  status: string;
+  version: number;
+  performerUserId: string | null;
+  resourceId: string | null;
+  startsAt: Date | string;
+  endsAt: Date | string;
+  blockedUntil: Date | string;
+  branchId: string;
+  serviceId: string;
+  internalNote: string | null;
+};
+export const resultOf = (row: Row) => ({
+  id: row.id,
+  status: row.status,
+  version: row.version,
+  performerUserId: row.performerUserId,
+  resourceId: row.resourceId,
+  startsAt: new Date(row.startsAt).toISOString(),
+  endsAt: new Date(row.endsAt).toISOString(),
+  blockedUntil: new Date(row.blockedUntil).toISOString(),
+});
+export async function frameFor(
+  tx: Tx,
+  b: Pick<
+    CreateAppointment,
+    'branchId' | 'serviceId' | 'startsAt' | 'performerUserId' | 'resourceId'
+  >,
+  confirmed: boolean,
+  excludeAppointmentId?: string,
+) {
+  const startsAt = new Date(b.startsAt).getTime();
+  const date = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(startsAt));
+  const params = {
+    branchId: b.branchId,
+    serviceId: b.serviceId,
+    date,
+    ...(excludeAppointmentId ? { excludeAppointmentId } : {}),
+  };
+  const candidates = await loadAvailabilityInput(tx, params);
+  if (confirmed && candidates.service.resourceKind !== null && !b.resourceId)
+    throw fail(422, 'RESOURCE_REQUIRED');
+  if (confirmed && !candidates.performers.length) throw fail(422, 'PERFORMER_NOT_QUALIFIED');
+  if (b.performerUserId && !candidates.performers.some((p) => p.userId === b.performerUserId))
+    throw fail(confirmed ? 422 : 409, confirmed ? 'PERFORMER_NOT_QUALIFIED' : 'SLOT_TAKEN');
+  await lockFrame(tx, {
+    ...params,
+    resourceCandidateIds: candidates.resources.map((r) => r.id),
+    performerUserIds: candidates.performers.map((p) => p.userId),
+  });
+  const input = await loadAvailabilityInput(tx, {
+    ...params,
+    ...(b.performerUserId ? { preferredPerformerId: b.performerUserId } : {}),
+  });
+  const frame = evaluateSlot({ ...input, minLeadMinutes: 0 }, startsAt);
+  if (!frame || (b.performerUserId && !frame.freePerformerIds.includes(b.performerUserId)))
+    throw fail(409, 'SLOT_TAKEN');
+  if (b.resourceId && !frame.freeResourceIds.includes(b.resourceId)) throw fail(409, 'SLOT_TAKEN');
+  return {
+    ...frame,
+    performerUserId: b.performerUserId ?? frame.suggestedPerformerId,
+    resourceId: b.resourceId ?? frame.suggestedResourceId,
+  };
+}
+export async function insertAppointment(
+  tx: Tx,
+  userId: string,
+  key: string,
+  b: CreateAppointment,
+  frame: Awaited<ReturnType<typeof frameFor>>,
+) {
+  const id = uuid();
+  const row = (
+    await tx.execute<Row>(sql`INSERT INTO appointments
+    (id,tenant_id,customer_id,branch_id,service_id,performer_user_id,resource_id,starts_at,ends_at,blocked_until,status,source,created_by,internal_note,idempotency_key)
+    VALUES (${id},current_setting('app.tenant_id')::uuid,${b.customerId},${b.branchId},${b.serviceId},${frame.performerUserId},${frame.resourceId},
+      ${new Date(frame.startsAt)},${new Date(frame.endsAt)},${new Date(frame.blockedUntil)},${b.status},'staff',${userId},${b.internalNote ?? null},${key}) RETURNING ${projection}`)
+  ).rows[0]!;
+  for (const [from, to] of [
+    [null, 'pending'],
+    ...(b.status === 'confirmed' ? [['pending', 'confirmed']] : []),
+  ])
+    await tx.execute(sql`INSERT INTO appointment_status_history(id,tenant_id,appointment_id,from_status,to_status,actor_kind,actor_user_id)
+      VALUES (${uuid()},current_setting('app.tenant_id')::uuid,${id},${from},${to},'user',${userId})`);
+  return row;
+}
+export async function emitCreated(tx: Tx, row: Row) {
+  await tx.execute(sql`INSERT INTO outbox_events(id,tenant_id,event_type,payload_version,payload)
+    VALUES (${uuid()},current_setting('app.tenant_id')::uuid,${'appointment.' + row.status},1,${JSON.stringify({ appointmentId: row.id })}::jsonb)`);
+}

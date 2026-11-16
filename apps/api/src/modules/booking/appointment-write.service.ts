@@ -1,0 +1,150 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { scopeOf, type EffectivePermissions, type Permission } from '@spamkt/shared';
+import { sql, and, eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { customers } from '../../db/schema/index.js';
+import { withTenant, type Tx } from '../../platform/db/index.js';
+import { AuditWriter } from '../audit/audit-writer.js';
+import type { AuditContext } from '../audit/audit-entry.js';
+import { customerAccessOf, customerScopeWhere, notMerged } from '../customer/customer-scope.js';
+import { scopedNotFound } from '../rbac/scope-sql.js';
+import { effectiveOf, branchCovered, requireAny, isUuid } from './booking-access.js';
+import {
+  createAppointmentSchema,
+  updateAppointmentSchema,
+  idempotencySchema,
+} from './appointment-write-dto.js';
+import * as repo from './appointment-write.repository.js';
+type Actor = { tenantId: string; userId: string };
+function parse<T extends z.ZodType>(schema: T, raw: unknown): z.output<T> {
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) throw repo.fail(422, 'BAD_REQUEST');
+  return parsed.data;
+}
+// Restrict the existing branch helper to exactly the requested permission. No settings/view grant
+// may enlarge the scope of create/approve; the helper retains assigned-role branch coverage.
+const covered = (tx: Tx, actor: Actor, p: EffectivePermissions, key: Permission, id: string) => {
+  const scope = scopeOf(p, key);
+  return scope
+    ? branchCovered(
+        tx,
+        actor.userId,
+        { isOwner: false, permissions: { 'appointment.create': scope } },
+        id,
+        true,
+      )
+    : Promise.resolve(false);
+};
+@Injectable()
+export class AppointmentWriteService {
+  constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
+  async create(actor: Actor, raw: unknown, rawKey: unknown, context?: AuditContext) {
+    return withTenant(actor.tenantId, async (tx) => {
+      const p = await effectiveOf(tx, actor.userId);
+      requireAny(p, ['appointment.create']);
+      const b = parse(createAppointmentSchema, raw);
+      const key = parse(idempotencySchema, rawKey);
+      if (!(await covered(tx, actor, p, 'appointment.create', b.branchId))) throw scopedNotFound();
+      const customerScope = scopeOf(p, 'customer.view');
+      const createScope = scopeOf(p, 'appointment.create')!;
+      if (!customerScope) throw scopedNotFound();
+      const access = customerAccessOf(p, actor.userId);
+      const found = await tx
+        .select({ id: customers.id })
+        .from(customers)
+        .where(
+          and(
+            eq(customers.id, b.customerId),
+            notMerged,
+            customerScopeWhere(access),
+            customerScopeWhere({ ...access, view: createScope }),
+          ),
+        )
+        .limit(1);
+      if (!found.length) throw scopedNotFound();
+      if (
+        b.status === 'confirmed' &&
+        !(await covered(tx, actor, p, 'appointment.approve', b.branchId))
+      )
+        throw repo.fail(403, 'PERMISSION_DENIED');
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${actor.tenantId + ':' + actor.userId + ':' + key},0))`,
+      );
+      const prior = (
+        await tx.execute<repo.Row>(
+          sql`SELECT ${repo.projection} FROM appointments WHERE created_by=${actor.userId} AND idempotency_key=${key} AND booking_link_id IS NULL LIMIT 1`,
+        )
+      ).rows[0];
+      if (prior) return repo.resultOf(prior);
+      const frame = await repo.frameFor(tx, b, b.status === 'confirmed');
+      const row = await repo.insertAppointment(tx, actor.userId, key, b, frame);
+      await this.audit.record(tx, {
+        action: 'appointment.created',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: row.id,
+        after: { source: 'staff' },
+        ...(context ? { context } : {}),
+      });
+      await repo.emitCreated(tx, row);
+      return repo.resultOf(row);
+    });
+  }
+  async update(actor: Actor, id: string, raw: unknown, context?: AuditContext) {
+    return withTenant(actor.tenantId, async (tx) => {
+      const p = await effectiveOf(tx, actor.userId);
+      requireAny(p, ['appointment.approve']);
+      if (!isUuid(id)) throw scopedNotFound();
+      const cur = (
+        await tx.execute<repo.Row>(
+          sql`SELECT ${repo.projection},branch_id::text AS "branchId",service_id::text AS "serviceId",internal_note AS "internalNote" FROM appointments WHERE id=${id}`,
+        )
+      ).rows[0];
+      if (!cur || !(await covered(tx, actor, p, 'appointment.approve', cur.branchId)))
+        throw scopedNotFound();
+      const b = parse(updateAppointmentSchema, raw);
+      if (cur.version !== b.version) throw repo.fail(409, 'VERSION_CONFLICT');
+      const moving =
+        b.startsAt !== undefined || b.performerUserId !== undefined || b.resourceId !== undefined;
+      if (!['pending', 'confirmed'].includes(cur.status) || (moving && cur.status !== 'confirmed'))
+        throw repo.fail(409, 'INVALID_STATE');
+      const next = { ...cur, ...b, startsAt: b.startsAt ?? new Date(cur.startsAt).toISOString() };
+      const frame = moving
+        ? await repo.frameFor(
+            tx,
+            {
+              branchId: cur.branchId,
+              serviceId: cur.serviceId,
+              startsAt: next.startsAt,
+              performerUserId: next.performerUserId ?? cur.performerUserId ?? undefined,
+              resourceId: next.resourceId ?? cur.resourceId ?? undefined,
+            },
+            true,
+            cur.id,
+          )
+        : undefined;
+      const codes = [
+        ...(new Date(next.startsAt).getTime() !== new Date(cur.startsAt).getTime()
+          ? ['starts_at' as const]
+          : []),
+        ...(next.performerUserId !== cur.performerUserId ? ['performer' as const] : []),
+        ...(next.resourceId !== cur.resourceId ? ['resource' as const] : []),
+        ...(next.internalNote !== cur.internalNote ? ['internal_note' as const] : []),
+      ];
+      const row = (
+        await tx.execute<repo.Row>(
+          sql`UPDATE appointments SET starts_at=${new Date(next.startsAt)},ends_at=${frame ? new Date(frame.endsAt) : new Date(cur.endsAt)},blocked_until=${frame ? new Date(frame.blockedUntil) : new Date(cur.blockedUntil)},performer_user_id=${next.performerUserId},resource_id=${next.resourceId},internal_note=${next.internalNote},version=version+1,updated_at=clock_timestamp() WHERE id=${cur.id} AND version=${b.version} AND status=${cur.status} RETURNING ${repo.projection}`,
+        )
+      ).rows[0];
+      if (!row) throw repo.fail(409, 'VERSION_CONFLICT');
+      if (codes.length)
+        await this.audit.record(tx, {
+          action: 'appointment.updated',
+          actor: { kind: 'user', id: actor.userId },
+          objectId: cur.id,
+          after: { fieldCodes: codes },
+          ...(context ? { context } : {}),
+        });
+      return repo.resultOf(row);
+    });
+  }
+}
