@@ -1,3 +1,5 @@
+import { AuditWriter } from '../../audit/audit-writer.js';
+import { confirmProposal } from '../appointment-proposal-confirm.repository.js';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   maskPhonesInText,
@@ -28,7 +30,15 @@ export class PublicBookingWriteService {
   constructor(
     @Inject(PublicBookingService) private readonly reader: PublicBookingService,
     @Inject(HoldService) private readonly holds: HoldService,
+    @Inject(AuditWriter) private readonly audit: AuditWriter,
   ) {}
+
+  confirmProposal(tenantId: string, token: string) {
+    return this.reader.resolve(tenantId, token, async (tx, { link }) => {
+      if (link.kind !== 'proposal') fail(404, 'BOOKING_LINK_INVALID');
+      return confirmProposal(tx, this.audit, link.id);
+    });
+  }
 
   async hold(tenantId: string, token: string, body: unknown) {
     const { link, data, duration } = await this.reader.resolve(

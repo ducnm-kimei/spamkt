@@ -1,3 +1,9 @@
+import { createHash } from 'node:crypto';
+import {
+  PublicBookingLimiter,
+  PublicBookingLimiterError,
+  type PublicBookingBucket,
+} from './public-booking-limiter.js';
 import { PublicBookingWriteService } from './public-booking-write.service.js';
 import {
   Body,
@@ -38,7 +44,7 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { guarded } from '../../../platform/http/request.js';
-import { ApiProblemResponse } from '../../../platform/openapi/dto.js';
+import { ApiProblemResponse, RETRY_AFTER_HEADER } from '../../../platform/openapi/dto.js';
 import { Public } from '../../../platform/security/route-access.js';
 import { tenantIdOf } from '../../../platform/tenant/tenant.js';
 import { PublicBookingService } from './public-booking.service.js';
@@ -52,6 +58,7 @@ export class PublicBookingController {
   constructor(
     @Inject(PublicBookingService) private readonly service: PublicBookingService,
     @Inject(PublicBookingWriteService) private readonly writer: PublicBookingWriteService,
+    @Inject(PublicBookingLimiter) private readonly limiter: PublicBookingLimiter,
   ) {}
 
   @Get(':token')
@@ -62,6 +69,10 @@ export class PublicBookingController {
     operationId: 'publicBookingView',
     summary: 'View a public booking or proposal link.',
   })
+  @ApiProblemResponse(429, 'RATE_LIMITED', {
+    headers: RETRY_AFTER_HEADER('Seconds until admission.'),
+  })
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
   @ApiParam({ name: 'token', type: String })
   @ApiOkResponse({ schema: schema(publicBookingViewSchema) })
   @ApiProblemResponse(403, 'BOOKING_DISABLED')
@@ -71,7 +82,7 @@ export class PublicBookingController {
     @Param('token') token: string,
     @Res({ passthrough: true }) res: Response,
   ) {
-    return this.respond(req, res, (tenantId) => this.service.view(tenantId, token));
+    return this.respond(req, res, token, 'read', (tenantId) => this.service.view(tenantId, token));
   }
 
   @Get(':token/slots')
@@ -82,6 +93,10 @@ export class PublicBookingController {
     operationId: 'publicBookingSlots',
     summary: 'List public slots at the link branch.',
   })
+  @ApiProblemResponse(429, 'RATE_LIMITED', {
+    headers: RETRY_AFTER_HEADER('Seconds until admission.'),
+  })
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
   @ApiParam({ name: 'token', type: String })
   @ApiQuery({ name: 'service', format: 'uuid' })
   @ApiQuery({ name: 'date', type: String, format: 'date' })
@@ -96,7 +111,9 @@ export class PublicBookingController {
     @Query() query: unknown,
     @Res({ passthrough: true }) res: Response,
   ) {
-    return this.respond(req, res, (tenantId) => this.service.slots(tenantId, token, query));
+    return this.respond(req, res, token, 'read', (tenantId) =>
+      this.service.slots(tenantId, token, query),
+    );
   }
 
   @Post(':token/hold')
@@ -105,6 +122,10 @@ export class PublicBookingController {
   @Header('Cache-Control', 'no-store')
   @Header('Referrer-Policy', 'no-referrer')
   @ApiOperation({ operationId: 'publicBookingHold', summary: 'Hold a public booking slot.' })
+  @ApiProblemResponse(429, 'RATE_LIMITED', {
+    headers: RETRY_AFTER_HEADER('Seconds until admission.'),
+  })
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
   @ApiParam({ name: 'token', type: String })
   @ApiBody({ schema: schema(publicHoldBodySchema) })
   @ApiOkResponse({ schema: schema(publicHoldResponseSchema) })
@@ -118,7 +139,9 @@ export class PublicBookingController {
     @Body() body: unknown,
     @Res({ passthrough: true }) res: Response,
   ) {
-    return this.respond(req, res, (tenantId) => this.writer.hold(tenantId, token, body));
+    return this.respond(req, res, token, 'hold', (tenantId) =>
+      this.writer.hold(tenantId, token, body),
+    );
   }
 
   @Post(':token/requests')
@@ -129,6 +152,10 @@ export class PublicBookingController {
     operationId: 'publicBookingRequest',
     summary: 'Submit a public booking request.',
   })
+  @ApiProblemResponse(429, 'RATE_LIMITED', {
+    headers: RETRY_AFTER_HEADER('Seconds until admission.'),
+  })
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
   @ApiParam({ name: 'token', type: String })
   @ApiHeader({
     name: 'Idempotency-Key',
@@ -149,16 +176,71 @@ export class PublicBookingController {
     @Headers('idempotency-key') key: unknown,
     @Res({ passthrough: true }) res: Response,
   ) {
-    return this.respond(req, res, (tenantId) => this.writer.request(tenantId, token, body, key));
+    return this.respond(req, res, token, 'request', (tenantId) =>
+      this.writer.request(tenantId, token, body, key),
+    );
   }
 
-  private async respond<T>(req: Request, res: Response, work: (tenantId: string) => Promise<T>) {
+  @Post(':token/proposal/confirm')
+  @HttpCode(200)
+  @Public()
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({
+    operationId: 'publicBookingConfirmProposal',
+    summary: 'Confirm the proposed appointment time.',
+  })
+  @ApiProblemResponse(429, 'RATE_LIMITED', {
+    headers: RETRY_AFTER_HEADER('Seconds until admission.'),
+  })
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
+  @ApiParam({ name: 'token', type: String })
+  @ApiOkResponse({
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['status', 'startsAt'],
+      properties: {
+        status: { type: 'string', enum: ['confirmed'] },
+        startsAt: { type: 'string', format: 'date-time' },
+      },
+    },
+  })
+  @ApiProblemResponse(403, 'BOOKING_DISABLED')
+  @ApiProblemResponse(404, 'BOOKING_LINK_INVALID')
+  @ApiProblemResponse(409, 'SLOT_TAKEN')
+  confirm(
+    @Req() req: Request,
+    @Param('token') token: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.respond(req, res, token, 'confirm', (tenantId) =>
+      this.writer.confirmProposal(tenantId, token),
+    );
+  }
+
+  private async respond<T>(
+    req: Request,
+    res: Response,
+    token: string,
+    bucket: PublicBookingBucket,
+    work: (tenantId: string) => Promise<T>,
+  ) {
     res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
     const tenantId = tenantIdOf(req);
     if (!tenantId) throw new AppException(404, C.BOOKING_LINK_INVALID);
     try {
+      if (!req.ip) throw new PublicBookingLimiterError();
+      const digest = createHash('sha256').update(Buffer.from(token, 'base64url')).digest();
+      const admitted = await this.limiter.admit(tenantId, bucket, req.ip, digest);
+      if (!admitted.ok) {
+        res.setHeader('Retry-After', String(admitted.retryAfter));
+        throw new AppException(429, 'RATE_LIMITED');
+      }
       return await guarded(work(tenantId));
     } catch (error) {
+      if (error instanceof PublicBookingLimiterError)
+        throw new AppException(503, 'RATE_LIMIT_UNAVAILABLE');
       if (
         !(error instanceof AppException) ||
         ![C.BOOKING_DISABLED, C.BOOKING_LINK_INVALID].some((c) => c === error.code)

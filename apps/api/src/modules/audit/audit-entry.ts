@@ -386,17 +386,24 @@ export const AUDIT_ACTIONS = Object.freeze({
   'appointment.created': define('appointment', [userActor, anonymousActor], REQUIRED, {
     source: z.enum(['staff', 'booking_link']),
   }),
-  'appointment.status_changed': define('appointment', [userActor, systemActor], REQUIRED, {
-    from: z.enum(APPOINTMENT_STATUSES),
-    to: z.enum(APPOINTMENT_STATUSES),
-    reasonCode: z.enum(['customer_request', 'unavailable', 'other', 'proposal_expired']).optional(),
-    fieldCodes: z
-      .array(z.enum(['performer', 'resource']))
-      .min(1)
-      .max(2)
-      .refine(distinct)
-      .optional(),
-  }),
+  'appointment.status_changed': define(
+    'appointment',
+    [userActor, systemActor, anonymousActor],
+    REQUIRED,
+    {
+      from: z.enum(APPOINTMENT_STATUSES),
+      to: z.enum(APPOINTMENT_STATUSES),
+      reasonCode: z
+        .enum(['customer_request', 'unavailable', 'other', 'proposal_expired'])
+        .optional(),
+      fieldCodes: z
+        .array(z.enum(['performer', 'resource']))
+        .min(1)
+        .max(2)
+        .refine(distinct)
+        .optional(),
+    },
+  ),
   'appointment.updated': define('appointment', BY_USER, REQUIRED, {
     fieldCodes: z
       .array(z.enum(['starts_at', 'performer', 'resource', 'internal_note']))
@@ -574,8 +581,11 @@ function contradicts(d: {
     identityId?: unknown;
     previousIdentityId?: unknown;
     source?: unknown;
+    to?: unknown;
   };
 }): boolean {
+  if (d.action === 'appointment.status_changed' && d.actor.kind === 'anonymous')
+    return d.after?.to !== 'confirmed';
   if (d.action === 'appointment.created' && d.actor.kind === 'anonymous')
     return d.after?.source !== 'booking_link';
   if (d.action === 'customer.identity_changed') {
