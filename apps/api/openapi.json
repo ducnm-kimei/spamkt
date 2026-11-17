@@ -502,6 +502,35 @@
         "required": ["items", "nextCursor"],
         "type": "object"
       },
+      "BookingLinkDto": {
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["id", "expiresAt"],
+        "type": "object"
+      },
+      "BookingLinkResponseDto": {
+        "properties": {
+          "link": {
+            "$ref": "#/components/schemas/BookingLinkDto"
+          },
+          "message": {
+            "$ref": "#/components/schemas/InboxMessageDto"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": ["link", "message", "replayed"],
+        "type": "object"
+      },
       "BookingPatchDto": {
         "properties": {
           "consentTextVersion": {
@@ -2278,6 +2307,17 @@
           }
         },
         "required": ["customerId", "branchId", "serviceId", "startsAt"],
+        "type": "object"
+      },
+      "CreateBookingLinkDto": {
+        "properties": {
+          "externalMessageId": {
+            "description": "Idempotency key.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["externalMessageId"],
         "type": "object"
       },
       "CreateBookingResourceBodyDto": {
@@ -12954,6 +12994,140 @@
         "summary": "Replace an assignee by another staff member with the same kind (one transaction).",
         "tags": ["conversations"],
         "x-permission": "chat.assign",
+        "x-route-access": "permission"
+      }
+    },
+    "/conversations/{id}/booking-link": {
+      "post": {
+        "operationId": "bookingLinkCreate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBookingLinkDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingLinkResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "BAD_REQUEST: invalid body."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "PERMISSION_DENIED: missing appointment.create, customer.view or chat.send. Not a same-origin request (FORBIDDEN). The user lacks the functional permission appointment.create at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Conversation, customer, branch or replay key outside scope. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "BOOKING_DISABLED, BOOKING_LINK_NOT_ONE_TO_ONE or CHANNEL_ACCOUNT_REMOVED."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Create and queue a booking link for a one-to-one conversation.",
+        "tags": ["booking"],
+        "x-permission": "appointment.create",
         "x-route-access": "permission"
       }
     },

@@ -109,6 +109,16 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     body: () => ({ confirm: true }),
   },
   'DELETE /channel-accounts/:id': { kind: 'channelAccount' },
+  // S4-09a: the decorator checks appointment.create; the service also requires chat.send.
+  // Real conversation/customer/branch scopes and successful sends: booking-link-http.test.ts.
+  'POST /conversations/:id/booking-link': {
+    kind: 'none',
+    anyOf: ['chat.send'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ externalMessageId: uuidv7() }),
+    note: 'A random conversation UUID returns 404 only after both functional permission gates.',
+  },
   'GET /conversations': { kind: 'none' },
   'GET /conversations/counts': { kind: 'none' },
   'GET /conversations/:id': { kind: 'conversation' },

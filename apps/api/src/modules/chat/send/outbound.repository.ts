@@ -121,6 +121,17 @@ async function ownReplay(
   return same ? row : undefined;
 }
 
+/** Lookup under the caller's tenant transaction; ownership and conversation checks stay with
+ * the caller. Ambiguous keys across accounts reveal no message. */
+export async function findOutboundByExternalId(tx: Tx, key: string) {
+  const { rows } = await tx.execute<{ id: string; sentAt: string }>(sql`
+    SELECT id::text,sent_at::text AS "sentAt" FROM messages
+    WHERE external_message_id=${key}::uuid LIMIT 2`);
+  if (rows.length > 1) throw scopedNotFound();
+  const found = rows[0];
+  return found === undefined ? undefined : loadMessage(tx, found.id, found.sentAt);
+}
+
 /** The staff message of `externalMessageId`, new (`queued` + one job) or replayed (no job). */
 export async function queueOutboundMessage(
   tx: Tx,
