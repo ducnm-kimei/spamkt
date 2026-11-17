@@ -71,7 +71,7 @@ export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) 
     await queueAppointmentNotice(tx, {
       appointmentId: row.id,
       kind: to,
-      ...(to === 'rejected' ? { reason: rejectNoticeReason(reasonCode, reason) } : {}),
+      ...(to === 'rejected' ? { reason: rejectNoticeReason(reasonCode) } : {}),
     });
   await audit.record(tx, {
     action: 'appointment.status_changed',

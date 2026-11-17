@@ -25,10 +25,11 @@ const REJECT_REASON_TEXT = {
   unavailable: 'khung giờ này đã kín lịch',
   other: 'spa chưa sắp xếp được lịch phù hợp',
 } as const;
-/** The approver's own words when given, otherwise a customer-facing label of the reason code. */
-export function rejectNoticeReason(code: string | undefined, note: string | undefined): string {
-  const typed = note?.trim();
-  if (typed) return typed;
+/**
+ * The fixed customer-facing sentence of the reason code (S4-05/S4-10: `{ly_do}` is chosen by code
+ * only). The approver's typed note is internal and never reaches the customer.
+ */
+export function rejectNoticeReason(code: string | undefined): string {
   return code !== undefined && Object.hasOwn(REJECT_REASON_TEXT, code)
     ? REJECT_REASON_TEXT[code as keyof typeof REJECT_REASON_TEXT]
     : REJECT_REASON_TEXT.other;

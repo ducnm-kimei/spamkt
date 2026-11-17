@@ -249,7 +249,7 @@ it('proposal sends the proposal link, and the customer confirmation sends confir
   expect(await notices(id)).toHaveLength(2);
 });
 
-it('rejection sends the approver reason with phones masked', async () => {
+it('rejection sends the fixed sentence of the reason code, never the typed note', async () => {
   const { id, startsAt } = await create('pending');
   const note = 'Hết phòng, gọi 0912345678';
   const r = await f.call('owner', 'POST', `/appointments/${id}/reject`, {
@@ -260,10 +260,48 @@ it('rejection sends the approver reason with phones masked', async () => {
   expect(r.status, r.text).toBe(200);
   const text = renderBookingTemplate('rejected', DEFAULT_BOOKING_TEMPLATES.rejected, {
     ...vars(startsAt),
-    ly_do: note,
+    ly_do: 'khung giờ này đã kín lịch',
   });
-  expect(text).toContain('Hết phòng');
-  expectOne(await notices(id), id, 'rejected', text);
+  expect(text).toContain('khung giờ này đã kín lịch');
+  const rows = await notices(id);
+  expectOne(rows, id, 'rejected', text);
+  expect(rows[0]!.text).not.toContain('Hết phòng');
+});
+
+it('proposal for a merged customer links and notifies on the kept conversation', async () => {
+  const merged = uuid();
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
+      VALUES (${merged},${f.tenant},${f.branch},'manual','Merged duplicate')`),
+  );
+  const { id } = await create('pending', merged);
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`UPDATE customers SET merged_into_id=${f.customer},merged_at=now()
+      WHERE id=${merged}`),
+  );
+  const proposedStart = new Date(Date.parse(nextStart()) + 3600000).toISOString();
+  const r = await f.call('owner', 'POST', `/appointments/${id}/propose`, {
+    version: 1,
+    startsAt: proposedStart,
+  });
+  expect(r.status, r.text).toBe(200);
+  const token = json(r.text).proposalLink as string;
+  expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  const links = await withTenant(
+    f.tenant,
+    async (tx) =>
+      (
+        await tx.execute<{ conversationId: string; customerId: string }>(sql`SELECT
+          conversation_id::text AS "conversationId", customer_id::text AS "customerId"
+          FROM booking_links WHERE appointment_id=${id} AND purpose='proposal'`)
+      ).rows,
+  );
+  expect(links).toEqual([{ conversationId: conversation, customerId: merged }]);
+  const rows = await notices(id);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ key: keyOf(id, 'proposed'), conversationId: conversation });
+  expect(rows[0]!.text).toContain(token);
+  expect(await flagOf(id)).toBe(false);
 });
 
 it('no 1-1 conversation: no message and the not-notified flag', async () => {

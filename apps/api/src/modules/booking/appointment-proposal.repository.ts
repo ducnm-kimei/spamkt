@@ -29,7 +29,10 @@ export async function createProposal(tx: Tx, row: Row, startsAt: string, userId:
   const conversation = (
     await tx.execute<{ id: string; customerId: string }>(sql`
     SELECT c.id::text, a.customer_id::text AS "customerId" FROM appointments a
-    JOIN conversations c ON c.tenant_id=a.tenant_id AND c.customer_id=a.customer_id
+    -- A merge moves conversations to the kept customer; the appointment keeps the old id.
+    JOIN conversations c ON c.tenant_id=a.tenant_id AND c.customer_id=COALESCE(
+      (SELECT m.merged_into_id FROM customers m WHERE m.tenant_id=a.tenant_id AND m.id=a.customer_id),
+      a.customer_id)
       AND c.branch_id=a.branch_id AND c.thread_type='user'
     JOIN channel_accounts ca ON ca.tenant_id=c.tenant_id AND ca.id=c.channel_account_id
       AND ca.branch_id=c.branch_id AND ca.lifecycle='active'
