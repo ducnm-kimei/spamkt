@@ -84,6 +84,9 @@ export const PUBLIC_SPECS: Record<string, PublicSpec> = {
   'POST /auth/otp/verify': { status: 400, body: {} },
   'POST /auth/otp/resend': { status: 400, body: {} },
   'POST /auth/credential-token/consume': { status: 400, body: {} },
+  // S4-09b: anonymous caller with an unusable token: the uniform 404 (usable tokens: public-booking-read-http.test.ts).
+  'GET /public/booking/:token': { status: 404 },
+  'GET /public/booking/:token/slots': { status: 404 },
 };
 
 const pwOf = new Map<string, string>();
