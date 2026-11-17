@@ -91,7 +91,12 @@ run_codex() { # $1 resume text, empty for the first run
     fi
   else
     echo "== codex exec ($started)" >> "$CLOG"
-    perl -e "alarm $TIMEOUT; exec @ARGV" "$COOK2_HELPERS/codex.sh" exec --sandbox workspace-write "$(cat "$PROMPT")" < /dev/null >> "$CLOG" 2>&1
+    # Codex (cook2-xc runs it on a third-party API key) must not touch git: the worktree's gitdir lies outside its
+    # sandbox, so writes fail. phase.sh already switched the branch; Claude (ship.sh) commits and pushes.
+    local nogit="GIT RULES (set by the cook2 helper): do not run any git command that writes or changes config or branch state (git add, commit, switch, checkout, restore, reset, stash, merge, rebase, push, pull, fetch, config) and do not run gh. Read-only git (git status, git diff, git log, git show) is fine. Only edit files in the working tree: the orchestrator (Claude) stages, commits and pushes after you finish. If a git command fails, do not work around it: ignore it and continue with the code.
+
+"
+    perl -e "alarm $TIMEOUT; exec @ARGV" "$COOK2_HELPERS/codex.sh" exec --sandbox workspace-write "$nogit$(cat "$PROMPT")" < /dev/null >> "$CLOG" 2>&1
   fi
   rc=$?
   [ "$rc" -eq 142 ] && rc=124   # SIGALRM from perl's alarm = time limit
