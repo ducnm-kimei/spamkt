@@ -53,7 +53,13 @@ export class AppointmentTransitionController {
   @ApiProblemResponse(409, 'INVALID_TRANSITION, VERSION_CONFLICT or SLOT_TAKEN.')
   @ApiProblemResponse(422, 'Invalid body or proposal time.')
   propose(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
-    return guarded(this.service.propose(actorOf(req), id, body, auditContextOf(req)));
+    // Same origin rule as booking links: TenantMiddleware accepted this Host and SameOriginGuard
+    // checked it; the protocol follows the TRUST_PROXY policy, never a forwarded host.
+    const origin = new URL(`${req.protocol}://${req.headers.host!}`);
+    origin.hostname = origin.hostname.replace(/\.$/, '');
+    return guarded(
+      this.service.propose(actorOf(req), id, body, origin.origin, auditContextOf(req)),
+    );
   }
   @Post(':id/reject')
   @Authenticated()

@@ -10,6 +10,7 @@ import { enqueueHoldCleanup } from './hold-cleanup.job.js';
 
 import { AuditWriter } from '../audit/audit-writer.js';
 import { enqueuePendingOverdue } from './appointment-jobs.repository.js';
+import { queueAppointmentNotice } from './appointment-notice.js';
 
 const dateFor = (ms: number) =>
   new Intl.DateTimeFormat('en-CA', {
@@ -282,6 +283,7 @@ export class HoldService {
       await tx.execute(sql`INSERT INTO outbox_events(id,tenant_id,event_type,payload_version,payload)
         VALUES (${uuidv5(`${id.toLowerCase()}/pending`, uuidv5.URL)},current_setting('app.tenant_id')::uuid,
           'appointment.pending',1,${JSON.stringify({ appointmentId: id })}::jsonb) ON CONFLICT DO NOTHING`);
+      await queueAppointmentNotice(tx, { appointmentId: id, kind: 'received' });
       await enqueuePendingOverdue(tx, id);
       await this.audit.record(tx, {
         action: 'appointment.created',

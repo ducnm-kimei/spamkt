@@ -14,6 +14,8 @@ export class AppointmentDto {
   @ApiProperty({ nullable: true }) contactPhoneE164!: string | null;
   @ApiProperty({ nullable: true }) customerNote!: string | null;
   @ApiProperty({ nullable: true }) internalNote!: string | null;
+  @ApiProperty({ description: 'The automatic Zalo notice could not reach the customer.' })
+  customerNotNotified!: boolean;
   @ApiProperty({ type: Object }) customer!: { id: string | null; name: string };
 }
 export class AppointmentListDto {
@@ -52,6 +54,7 @@ export type AppointmentProjection = {
   contactPhoneE164: string | null;
   customerNote: string | null;
   internalNote: string | null;
+  customerNotNotified: boolean;
   canViewCustomer: boolean;
   phoneFull: boolean;
 };
@@ -73,6 +76,7 @@ export const maskAppointment = (row: AppointmentProjection) => {
           : maskPhone(row.contactPhoneE164),
     customerNote: cutOf(500)(row.customerNote, full),
     internalNote: cutOf(1000)(row.internalNote, full),
+    customerNotNotified: row.customerNotNotified,
     customer: row.canViewCustomer
       ? { id: row.customerId, name: nameOf(row.customerName, full) ?? '' }
       : { id: null, name: 'Khách' },

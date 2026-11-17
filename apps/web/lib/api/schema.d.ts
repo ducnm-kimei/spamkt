@@ -2293,6 +2293,8 @@ export interface components {
       contactName: Record<string, never> | null;
       contactPhoneE164: Record<string, never> | null;
       customer: Record<string, never>;
+      /** @description The automatic Zalo notice could not reach the customer. */
+      customerNotNotified: boolean;
       customerNote: Record<string, never> | null;
       endsAt: string;
       history: components['schemas']['AppointmentHistoryDto'][];
@@ -2307,6 +2309,8 @@ export interface components {
       contactName: Record<string, never> | null;
       contactPhoneE164: Record<string, never> | null;
       customer: Record<string, never>;
+      /** @description The automatic Zalo notice could not reach the customer. */
+      customerNotNotified: boolean;
       customerNote: Record<string, never> | null;
       endsAt: string;
       id: string;

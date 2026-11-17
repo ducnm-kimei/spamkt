@@ -47,6 +47,10 @@
           "customer": {
             "type": "object"
           },
+          "customerNotNotified": {
+            "description": "The automatic Zalo notice could not reach the customer.",
+            "type": "boolean"
+          },
           "customerNote": {
             "nullable": true,
             "type": "object"
@@ -92,6 +96,7 @@
           "contactPhoneE164",
           "customerNote",
           "internalNote",
+          "customerNotNotified",
           "customer",
           "history"
         ],
@@ -109,6 +114,10 @@
           },
           "customer": {
             "type": "object"
+          },
+          "customerNotNotified": {
+            "description": "The automatic Zalo notice could not reach the customer.",
+            "type": "boolean"
           },
           "customerNote": {
             "nullable": true,
@@ -149,6 +158,7 @@
           "contactPhoneE164",
           "customerNote",
           "internalNote",
+          "customerNotNotified",
           "customer"
         ],
         "type": "object"
