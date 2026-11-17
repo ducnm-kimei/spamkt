@@ -15,6 +15,7 @@ import {
 import { resolveTransitionAccess, TRANSITION_POLICY } from './appointment-transition-policy.js';
 import { loadForTransition, applyTransition } from './appointment-transition.repository.js';
 import { fail, frameFor, resultOf } from './appointment-write.repository.js';
+import { enqueueProposalExpiry } from './appointment-jobs.repository.js';
 import { createProposal } from './appointment-proposal.repository.js';
 type Actor = { tenantId: string; userId: string };
 /** Empty action scopes fail closed, including performer-only access reserved for later routes. */
@@ -104,6 +105,7 @@ export class AppointmentTransitionService {
           ...(context ? { context } : {}),
         }),
       );
+      if (proposal && 'startsAt' in b) await enqueueProposalExpiry(tx, row.id, b.startsAt);
       return proposal ? { ...result, ...proposal } : result;
     });
   }
