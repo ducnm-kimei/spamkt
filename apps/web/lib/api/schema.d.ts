@@ -697,6 +697,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/conversations/{id}/booking-link': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Create and queue a booking link for a one-to-one conversation. */
+    post: operations['bookingLinkCreate'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/conversations/{id}/done': {
     parameters: {
       query?: never;
@@ -2340,6 +2357,17 @@ export interface components {
       /** @description Next `cursor`. */
       nextCursor: string | null;
     };
+    BookingLinkDto: {
+      /** Format: date-time */
+      expiresAt: string;
+      /** Format: uuid */
+      id: string;
+    };
+    BookingLinkResponseDto: {
+      link: components['schemas']['BookingLinkDto'];
+      message: components['schemas']['InboxMessageDto'];
+      replayed: boolean;
+    };
     BookingPatchDto: {
       consentTextVersion?: string | null;
       messageTemplates?: components['schemas']['TemplatePatchDto'];
@@ -2971,6 +2999,13 @@ export interface components {
        * @enum {string}
        */
       status: 'pending' | 'confirmed';
+    };
+    CreateBookingLinkDto: {
+      /**
+       * Format: uuid
+       * @description Idempotency key.
+       */
+      externalMessageId: string;
     };
     CreateBookingResourceBodyDto: {
       capacity?: number;
@@ -8648,6 +8683,116 @@ export interface operations {
         };
       };
       /** @description toUserId: Not active, no role at the conversation's branch, or would not see the conversation (ASSIGNEE_NOT_ELIGIBLE). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  bookingLinkCreate: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateBookingLinkDto'];
+      };
+    };
+    responses: {
+      /** @description Idempotent replay. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookingLinkResponseDto'];
+        };
+      };
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookingLinkResponseDto'];
+        };
+      };
+      /** @description BAD_REQUEST: invalid body. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED: missing appointment.create, customer.view or chat.send. Not a same-origin request (FORBIDDEN). The user lacks the functional permission appointment.create at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Conversation, customer, branch or replay key outside scope. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BOOKING_DISABLED or CHANNEL_ACCOUNT_REMOVED. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BOOKING_LINK_NOT_ALLOWED: requires a one-to-one conversation with a customer. */
       422: {
         headers: {
           [name: string]: unknown;

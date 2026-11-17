@@ -378,6 +378,11 @@ export const AUDIT_ACTIONS = Object.freeze({
     tier: z.enum(CUSTOMER_TIERS),
     stage: z.enum(CUSTOMER_STAGES),
   }),
+  'booking_link.created': define('booking_link', BY_USER, REQUIRED, {
+    conversationId: uuid,
+    branchId: uuid,
+    revokedLinkIds: z.array(uuid).max(3),
+  }),
   'appointment.created': define('appointment', BY_USER, REQUIRED, {
     source: z.enum(['staff', 'booking_link']),
   }),

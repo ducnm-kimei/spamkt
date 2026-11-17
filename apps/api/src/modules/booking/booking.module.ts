@@ -1,3 +1,5 @@
+import { BookingLinkController } from './booking-link.controller.js';
+import { BookingLinkService } from './booking-link.service.js';
 import { CustomerModule } from '../customer/customer.module.js';
 import { AppointmentSpaTransitionService } from './appointment-spa-transition.service.js';
 // S4-05: tenant and branch booking configuration.
@@ -26,6 +28,7 @@ import { CustomerAppointmentsController } from './customer-appointments.controll
 @Module({
   imports: [AuditModule, RbacModule, CustomerModule],
   controllers: [
+    BookingLinkController,
     CustomerAppointmentsController,
     TenantBookingController,
     ServicesController,
@@ -37,6 +40,7 @@ import { CustomerAppointmentsController } from './customer-appointments.controll
   ],
   exports: [AvailabilityService, HoldService],
   providers: [
+    BookingLinkService,
     AvailabilityService,
     TenantBookingService,
     ServicesService,

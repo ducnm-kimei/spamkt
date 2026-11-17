@@ -66,7 +66,7 @@ type LoadedRow = Omit<InboxMessage, 'sentBy' | 'attachments'> & {
 };
 
 /** The InboxMessage fields of one message (the mapping of message-page.repository.ts). */
-async function loadMessage(tx: Tx, id: string, sentAt: string) {
+export async function loadMessage(tx: Tx, id: string, sentAt: string) {
   const { rows } = await tx.execute<LoadedRow>(sql`SELECT m.id::text AS "id",
       to_char(m.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "sentAt",
       m.direction, m.origin, m.content_kind AS "contentKind",
