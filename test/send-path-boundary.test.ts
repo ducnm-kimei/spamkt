@@ -153,7 +153,7 @@ describe('single send path: outbound rows and their send job', () => {
     expect(flagged(runtime, (s) => MESSAGES_INSERT.test(s), MESSAGES_WRITERS)).toEqual([]);
     // The outbound repository writes the staff row (and its job in the same function).
     const outbound = stripComments(read(OUTBOUND_REPOSITORY));
-    expect(outbound).toMatch(/INSERT INTO messages[^`]*'outbound', 'staff'/);
+    expect(outbound).toMatch(/INSERT INTO messages[^`]*'outbound', \$\{origin\}/);
     // The inbound writer cannot write a staff/campaign row: no external id, no send status.
     const inbound = columnsOf(stripComments(read(INBOUND_WRITER)));
     expect(inbound.length).toBeGreaterThan(0);

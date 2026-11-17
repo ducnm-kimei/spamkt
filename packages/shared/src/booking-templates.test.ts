@@ -1,15 +1,80 @@
 import { describe, expect, it } from 'vitest';
 import {
   BOOKING_TEMPLATE_KEYS,
+  BOOKING_TEMPLATE_VARIABLES,
+  BOOKING_RENDERED_MAX,
   BOOKING_TEMPLATE_ALLOWED,
   DEFAULT_BOOKING_TEMPLATES,
   validateBookingTemplate,
   maxRenderedLength,
   effectiveBookingSettings,
   tenantBookingPatchSchema,
+  renderBookingTemplate,
+  formatAppointmentTime,
 } from './booking-templates.ts';
 
 describe('booking templates', () => {
+  it.each(BOOKING_TEMPLATE_KEYS)('renders the default %s template', (key) => {
+    const vars = {
+      ten_khach: 'Lan',
+      dich_vu: 'Chăm sóc da',
+      gio_hen: '09:30 18/11/2026',
+      co_so: 'Cơ sở 1',
+      link: 'https://spa.test/dat-lich/abc',
+      ly_do: 'Khung giờ đã kín',
+    };
+    const rendered = renderBookingTemplate(key, DEFAULT_BOOKING_TEMPLATES[key], vars);
+    expect(rendered).not.toMatch(/\{(?:ten_khach|dich_vu|gio_hen|co_so|link|ly_do)\}/);
+    expect(rendered).toContain('Lan');
+    expect(rendered).toContain('09:30 18/11/2026');
+  });
+  it('bounds a template made of maximum-sized variables', () => {
+    const template = '{ten_khach}'.repeat(90) + '{gio_hen}' + 'x';
+    expect([...template]).toHaveLength(1000);
+    const rendered = renderBookingTemplate('received', template, {
+      ten_khach: '😀'.repeat(BOOKING_TEMPLATE_VARIABLES.ten_khach),
+    });
+    expect([...rendered]).toHaveLength(BOOKING_RENDERED_MAX);
+  });
+  it.each(Object.entries(BOOKING_TEMPLATE_VARIABLES))('cuts %s by code points', (variable, max) => {
+    const key = variable === 'link' ? 'proposed' : variable === 'ly_do' ? 'rejected' : 'received';
+    expect(renderBookingTemplate(key, `{${variable}}`, { [variable]: '😀'.repeat(max + 1) })).toBe(
+      '😀'.repeat(max),
+    );
+  });
+  it('preserves unknown and missing variables without recursively expanding values', () => {
+    expect(
+      renderBookingTemplate('received', '{foo} {co_so} {ten_khach}', {
+        ten_khach: '{co_so}',
+      }),
+    ).toBe('{foo} {co_so} {co_so}');
+  });
+  it('masks phone numbers after rendering variable values', () => {
+    expect(
+      renderBookingTemplate('received', 'Chào {ten_khach}', { ten_khach: 'Lan 0912345678' }),
+    ).not.toContain('0912345678');
+  });
+  it('preserves booking links while still masking phone variables', () => {
+    const link = `/dat-lich/A123456789012${'B'.repeat(43 - 13)}`;
+    const rendered = renderBookingTemplate('proposed', '{ten_khach} {link}', {
+      ten_khach: 'Lan 0912345678',
+      link,
+    });
+    expect(rendered).not.toContain('0912345678');
+    expect(rendered).toContain('Lan ');
+    expect(rendered.endsWith(link)).toBe(true);
+  });
+  it('preserves placeholders that are not allowed for the template key', () => {
+    expect(renderBookingTemplate('received', 'Link {link}; lý do {ly_do}', {})).toBe(
+      'Link {link}; lý do {ly_do}',
+    );
+    expect(renderBookingTemplate('rejected', 'Link {link}; lý do {ly_do}', { ly_do: 'Bận' })).toBe(
+      'Link {link}; lý do Bận',
+    );
+  });
+  it('formats appointment timestamps in Vietnam time, including a UTC date rollover', () => {
+    expect(formatAppointmentTime('2026-11-17T18:30:00Z')).toBe('01:30 18/11/2026');
+  });
   it.each(BOOKING_TEMPLATE_KEYS)('%s accepts precisely its allowed variables', (key) => {
     for (const variable of BOOKING_TEMPLATE_ALLOWED[key])
       expect(validateBookingTemplate(key, `{${variable}}`)).toEqual({ ok: true });

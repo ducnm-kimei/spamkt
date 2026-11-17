@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { maskPhonesInText } from './inbox.ts';
 import { isWellFormedText } from './auth.ts';
 import { containsPhoneInText } from './phone-in-text.ts';
 import { consentTextVersionSchema } from './customer-clinical.ts';
@@ -43,6 +44,45 @@ export function maxRenderedLength(text: string): number {
     ),
   );
 }
+/** Render only the variables allowed by this template, using Unicode code-point bounds. */
+export function renderBookingTemplate(
+  key: BookingTemplateKey,
+  text: string,
+  vars: Partial<Record<Variable, string>>,
+): string {
+  const parts: string[] = [];
+  let offset = 0;
+  for (const match of text.matchAll(/\{([^{}]+)\}/g)) {
+    parts.push(maskPhonesInText(text.slice(offset, match.index)));
+    const [token, variable] = match;
+    const allowed = (BOOKING_TEMPLATE_ALLOWED[key] as readonly string[]).includes(variable!);
+    const value = allowed ? vars[variable as Variable] : undefined;
+    if (value === undefined) parts.push(maskPhonesInText(token));
+    else {
+      const cut = [...value].slice(0, BOOKING_TEMPLATE_VARIABLES[variable as Variable]).join('');
+      parts.push(variable === 'link' ? cut : maskPhonesInText(cut));
+    }
+    offset = match.index + token.length;
+  }
+  parts.push(maskPhonesInText(text.slice(offset)));
+  return [...parts.join('')].slice(0, BOOKING_RENDERED_MAX).join('');
+}
+
+const appointmentTimeFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Ho_Chi_Minh',
+  hourCycle: 'h23',
+  hour: '2-digit',
+  minute: '2-digit',
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+});
+export function formatAppointmentTime(iso: string): string {
+  const parts = appointmentTimeFormatter.formatToParts(new Date(iso));
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)!.value;
+  return `${part('hour')}:${part('minute')} ${part('day')}/${part('month')}/${part('year')}`;
+}
+
 export type BookingTemplateError =
   | 'TEMPLATE_INVALID_CHARACTER'
   | 'TEMPLATE_EMPTY'
