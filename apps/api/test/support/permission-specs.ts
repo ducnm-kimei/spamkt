@@ -87,6 +87,9 @@ export const PUBLIC_SPECS: Record<string, PublicSpec> = {
   // S4-09b: anonymous caller with an unusable token: the uniform 404 (usable tokens: public-booking-read-http.test.ts).
   'GET /public/booking/:token': { status: 404 },
   'GET /public/booking/:token/slots': { status: 404 },
+  // S4-09c1: unusable tokens return 404 before body/key validation; live writes have HTTP tests.
+  'POST /public/booking/:token/hold': { status: 404 },
+  'POST /public/booking/:token/requests': { status: 404 },
 };
 
 const pwOf = new Map<string, string>();

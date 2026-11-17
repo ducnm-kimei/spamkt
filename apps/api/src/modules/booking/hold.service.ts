@@ -1,12 +1,14 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { evaluateSlot } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
-import { v7 as uuidv7 } from 'uuid';
+import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
 import { withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { loadAvailabilityInput } from './availability.repository.js';
 import { lockFrame, releaseBookingHold } from './hold.repository.js';
 import { enqueueHoldCleanup } from './hold-cleanup.job.js';
+
+import { AuditWriter } from '../audit/audit-writer.js';
 
 const dateFor = (ms: number) =>
   new Intl.DateTimeFormat('en-CA', {
@@ -50,6 +52,7 @@ export interface ConvertHoldParams {
 
 @Injectable()
 export class HoldService {
+  constructor(@Inject(AuditWriter) private readonly audit: AuditWriter = new AuditWriter()) {}
   async createHold(tenantId: string, params: CreateHoldParams) {
     let result: {
       id: string;
@@ -93,6 +96,10 @@ export class HoldService {
             ? { performerUserId: eligiblePerformer }
             : { performerUserIds: eligiblePerformers }),
         });
+        const open =
+          await tx.execute(sql`SELECT id FROM appointments WHERE booking_link_id=${params.ownerId}
+          AND status IN ('pending','proposed','confirmed','checked_in','in_progress') LIMIT 1`);
+        if (open.rows.length) throw fail(409, 'BOOKING_ALREADY_OPEN');
         // Replacing a hold is atomic: release the owner's previous row before evaluating the new frame.
         // If evaluation or insertion fails, withTenant rolls the release back with the transaction.
         await releaseBookingHold(tx, params.ownerId);
@@ -218,6 +225,10 @@ export class HoldService {
         ).rows[0];
         if (prior) return prior;
       }
+      const open =
+        await tx.execute(sql`SELECT id FROM appointments WHERE booking_link_id=${params.bookingLinkId}
+        AND status IN ('pending','proposed','confirmed','checked_in','in_progress') LIMIT 1`);
+      if (open.rows.length) throw fail(409, 'BOOKING_ALREADY_OPEN');
       const holdData = lockedHold;
       const now = (
         await tx.execute<{ now: number }>(
@@ -267,6 +278,15 @@ export class HoldService {
       await tx.execute(sql`UPDATE appointment_holds SET released_at=clock_timestamp(),updated_at=clock_timestamp()
         WHERE id=${holdData.id} AND released_at IS NULL`);
       await tx.execute(sql`DELETE FROM appointment_holds WHERE id=${holdData.id}`);
+      await tx.execute(sql`INSERT INTO outbox_events(id,tenant_id,event_type,payload_version,payload)
+        VALUES (${uuidv5(`${id.toLowerCase()}/pending`, uuidv5.URL)},current_setting('app.tenant_id')::uuid,
+          'appointment.pending',1,${JSON.stringify({ appointmentId: id })}::jsonb) ON CONFLICT DO NOTHING`);
+      await this.audit.record(tx, {
+        action: 'appointment.created',
+        actor: { kind: 'anonymous' },
+        objectId: id,
+        after: { source: 'booking_link' },
+      });
       return row.rows[0]!;
     });
   }

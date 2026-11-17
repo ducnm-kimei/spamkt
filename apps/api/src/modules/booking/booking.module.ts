@@ -1,3 +1,4 @@
+import { PublicBookingWriteService } from './public/public-booking-write.service.js';
 import { BookingLinkController } from './booking-link.controller.js';
 import { PublicBookingController } from './public/public-booking.controller.js';
 import { PublicBookingService } from './public/public-booking.service.js';
@@ -44,6 +45,7 @@ import { CustomerAppointmentsController } from './customer-appointments.controll
   ],
   exports: [AvailabilityService, HoldService],
   providers: [
+    PublicBookingWriteService,
     PublicBookingService,
     BrandingStorage,
     BookingLinkService,

@@ -383,7 +383,7 @@ export const AUDIT_ACTIONS = Object.freeze({
     branchId: uuid,
     revokedLinkIds: z.array(uuid).max(3),
   }),
-  'appointment.created': define('appointment', BY_USER, REQUIRED, {
+  'appointment.created': define('appointment', [userActor, anonymousActor], REQUIRED, {
     source: z.enum(['staff', 'booking_link']),
   }),
   'appointment.status_changed': define('appointment', [userActor, systemActor], REQUIRED, {
@@ -573,8 +573,11 @@ function contradicts(d: {
     kind?: unknown;
     identityId?: unknown;
     previousIdentityId?: unknown;
+    source?: unknown;
   };
 }): boolean {
+  if (d.action === 'appointment.created' && d.actor.kind === 'anonymous')
+    return d.after?.source !== 'booking_link';
   if (d.action === 'customer.identity_changed') {
     const a = d.after;
     return (

@@ -1,5 +1,22 @@
-import { Controller, Get, Header, Inject, Param, Query, Req, Res } from '@nestjs/common';
+import { PublicBookingWriteService } from './public-booking-write.service.js';
 import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  Headers,
+  HttpCode,
+  Inject,
+  Param,
+  Post,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
+import {
+  ApiBody,
+  ApiCreatedResponse,
+  ApiHeader,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
@@ -8,6 +25,10 @@ import {
   type SchemaObject,
 } from '@nestjs/swagger';
 import {
+  publicHoldBodySchema,
+  publicHoldResponseSchema,
+  publicBookingRequestBodySchema,
+  publicBookingRequestResponseSchema,
   publicBookingViewSchema,
   publicSlotsResponseSchema,
   PUBLIC_BOOKING_ERROR_CODES as C,
@@ -28,7 +49,10 @@ const schema = (value: z.ZodType) =>
 @ApiTags('public-booking')
 @Controller('public/booking')
 export class PublicBookingController {
-  constructor(@Inject(PublicBookingService) private readonly service: PublicBookingService) {}
+  constructor(
+    @Inject(PublicBookingService) private readonly service: PublicBookingService,
+    @Inject(PublicBookingWriteService) private readonly writer: PublicBookingWriteService,
+  ) {}
 
   @Get(':token')
   @Public()
@@ -73,6 +97,59 @@ export class PublicBookingController {
     @Res({ passthrough: true }) res: Response,
   ) {
     return this.respond(req, res, (tenantId) => this.service.slots(tenantId, token, query));
+  }
+
+  @Post(':token/hold')
+  @HttpCode(200)
+  @Public()
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({ operationId: 'publicBookingHold', summary: 'Hold a public booking slot.' })
+  @ApiParam({ name: 'token', type: String })
+  @ApiBody({ schema: schema(publicHoldBodySchema) })
+  @ApiOkResponse({ schema: schema(publicHoldResponseSchema) })
+  @ApiProblemResponse(400, 'BAD_REQUEST')
+  @ApiProblemResponse(403, 'BOOKING_DISABLED')
+  @ApiProblemResponse(404, 'BOOKING_LINK_INVALID')
+  @ApiProblemResponse(409, 'SLOT_TAKEN')
+  hold(
+    @Req() req: Request,
+    @Param('token') token: string,
+    @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.respond(req, res, (tenantId) => this.writer.hold(tenantId, token, body));
+  }
+
+  @Post(':token/requests')
+  @Public()
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({
+    operationId: 'publicBookingRequest',
+    summary: 'Submit a public booking request.',
+  })
+  @ApiParam({ name: 'token', type: String })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: true,
+    schema: { type: 'string', minLength: 8, maxLength: 64 },
+  })
+  @ApiBody({ schema: schema(publicBookingRequestBodySchema) })
+  @ApiCreatedResponse({ schema: schema(publicBookingRequestResponseSchema) })
+  @ApiProblemResponse(400, 'BAD_REQUEST')
+  @ApiProblemResponse(403, 'BOOKING_DISABLED')
+  @ApiProblemResponse(404, 'BOOKING_LINK_INVALID')
+  @ApiProblemResponse(409, 'BOOKING_ALREADY_OPEN')
+  @ApiProblemResponse(422, 'INVALID_PHONE')
+  request(
+    @Req() req: Request,
+    @Param('token') token: string,
+    @Body() body: unknown,
+    @Headers('idempotency-key') key: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.respond(req, res, (tenantId) => this.writer.request(tenantId, token, body, key));
   }
 
   private async respond<T>(req: Request, res: Response, work: (tenantId: string) => Promise<T>) {
