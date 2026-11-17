@@ -3,12 +3,11 @@
 -- Lock plan: ALTER on the partitioned parent propagates to every partition, taking
 -- ACCESS EXCLUSIVE on the parent then each partition until transaction end. ADD CHECK
 -- scans every partition; these CHECKs only widen, so all existing rows satisfy them.
--- Ingest/send writers may block acquisition: lock_timeout 5s yields 55P03 and rolls
--- back the entire migration batch. Retry during a low-traffic window.
+-- Ingest/send writers may block lock acquisition; no lock_timeout/statement_timeout is set here
+-- because SET LOCAL would leak into later migrations of the same transaction (as 0059). Run
+-- during a low-traffic window; pilot-size data scans in well under a second.
 -- Rollback: a new migration restoring the old CHECKs, only before any system row exists.
 -- Once system rows exist, disable the feature and retain these CHECKs (origin is immutable).
-SET LOCAL lock_timeout = '5s';
-SET LOCAL statement_timeout = '120s';
 ALTER TABLE "messages"
   DROP CONSTRAINT "messages_origin",
   ADD CONSTRAINT "messages_origin" CHECK (origin IN ('customer', 'other_device', 'staff', 'campaign', 'system')),
