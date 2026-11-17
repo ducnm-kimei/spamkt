@@ -163,7 +163,7 @@ describe('single send path: outbound rows and their send job', () => {
       expect(columns).not.toContain('send_status');
     }
     expect(read('apps/api/src/db/schema/index.ts')).toMatch(
-      /'messages_external_id_matches_origin',\s*sql`\(\$\{t\.origin\} IN \('staff', 'campaign'\)\) = \(\$\{t\.externalMessageId\} IS NOT NULL\)`/,
+      /'messages_external_id_matches_origin',\s*sql`\(\$\{t\.origin\} IN \('staff', 'campaign', 'system'\)\) = \(\$\{t\.externalMessageId\} IS NOT NULL\)`/,
     );
   });
 

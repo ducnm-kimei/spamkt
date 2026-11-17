@@ -26,7 +26,7 @@ export type SessionState = z.infer<typeof sessionStateSchema>;
 // core merges with the queued row when `sent` arrives, in either order, on externalEventId or
 // (channelAccountId, threadId, cliMsgId), durably via unique (channel_account_id, zalo_msg_id).
 // The core never downgrades a matched staff/campaign row (invariant 5).
-export const MESSAGE_ORIGINS = ['customer', 'other_device', 'staff', 'campaign'] as const;
+export const MESSAGE_ORIGINS = ['customer', 'other_device', 'staff', 'campaign', 'system'] as const;
 export const messageOriginSchema = z.enum(MESSAGE_ORIGINS);
 export type MessageOrigin = z.infer<typeof messageOriginSchema>;
 

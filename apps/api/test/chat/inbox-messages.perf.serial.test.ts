@@ -147,6 +147,17 @@ describe('inbox over 300,000 messages (1,000,000 with INBOX_PERF_FULL=1) (serial
       const first = await listMessages(tx, access, target, { limit: 30 });
       expect(first.rows).toHaveLength(30);
       const after = decodeInboxCursor(first.nextCursor!)!;
+      // Other suites share this database and leave a few rows (or none) in neighbouring monthly
+      // partitions: the planner rightly seq-scans those (cost ~5). The no-Seq-Scan rule is about
+      // the partitions that hold the seeded messages, found from the seeded tenant's own rows.
+      const seeded = new Set(
+        (
+          await tx.execute<{
+            relname: string;
+          }>(sql`SELECT DISTINCT tableoid::regclass::text AS relname
+            FROM messages WHERE tenant_id = ${tenantId}`)
+        ).rows.map((r) => r.relname),
+      );
       const plans = {
         'messages first page': await explain(
           tx,
@@ -173,6 +184,7 @@ describe('inbox over 300,000 messages (1,000,000 with INBOX_PERF_FULL=1) (serial
         const seq = plan.nodes.filter(
           (n) =>
             n['Node Type'] === 'Seq Scan' &&
+            (n['Relation Name'] === 'conversations' || seeded.has(String(n['Relation Name']))) &&
             (isMessages(n) || n['Relation Name'] === 'conversations'),
         );
         expect(seq, name).toEqual([]);

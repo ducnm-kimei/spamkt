@@ -2756,7 +2756,7 @@ export const messages = pgTable(
     check('messages_text_length', sql`char_length(${t.text}) <= 20000`),
     check(
       'messages_send_text_length',
-      sql`${t.origin} NOT IN ('staff', 'campaign') OR char_length(${t.text}) <= 4000`,
+      sql`${t.origin} NOT IN ('staff', 'campaign', 'system') OR char_length(${t.text}) <= 4000`,
     ),
     check('messages_quote_msg_id_length', sql`char_length(${t.quoteMsgId}) BETWEEN 1 AND 128`),
     check('messages_sender_uid_length', sql`char_length(${t.senderUid}) BETWEEN 1 AND 128`),
@@ -2769,7 +2769,7 @@ export const messages = pgTable(
     ),
     check(
       'messages_external_id_matches_origin',
-      sql`(${t.origin} IN ('staff', 'campaign')) = (${t.externalMessageId} IS NOT NULL)`,
+      sql`(${t.origin} IN ('staff', 'campaign', 'system')) = (${t.externalMessageId} IS NOT NULL)`,
     ),
     check(
       'messages_send_status_matches_external',

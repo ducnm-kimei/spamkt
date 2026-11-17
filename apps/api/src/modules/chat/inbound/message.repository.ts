@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { mediaRefSchema, type InboundMessage } from '@spamkt/shared';
+import { mediaRefSchema, type InboundMessage, type MessageOrigin } from '@spamkt/shared';
 import { enqueue } from '../../../platform/queue/index.js';
 import {
   MESSAGE_RECEIVED_EVENT,
@@ -129,7 +129,7 @@ export async function findMessage(tx: Tx, target: MessageTarget) {
   const result = await tx.execute<
     MessageTarget & {
       conversationId: string;
-      origin: InboundMessage['origin'];
+      origin: MessageOrigin;
       sendStatus: string | null;
       zaloMsgId: string | null;
       cliMsgId: string | null;

@@ -738,3 +738,18 @@ describe('never drops, never throws', () => {
     }
   });
 });
+
+describe('system origin stays inside the core', () => {
+  it('accepts system in chat DTO origins', () => {
+    expect(shared.messageOriginSchema.parse('system')).toBe('system');
+  });
+  it('rejects system in gateway commands and events', () => {
+    expect(shared.sendOriginSchema.safeParse('system').success).toBe(false);
+    expect(sendCommandSchema.safeParse({ ...command(), origin: 'system' }).success).toBe(false);
+    expect(
+      inboundMessageSchema.safeParse(
+        message({ origin: 'system', direction: 'outbound', externalMessageId: MSG_ID }),
+      ).success,
+    ).toBe(false);
+  });
+});

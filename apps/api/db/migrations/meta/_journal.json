@@ -421,6 +421,13 @@
       "when": 1794040000000,
       "tag": "0059_s4_booking_config_version",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1794050000000,
+      "tag": "0060_s4_messages_system_origin",
+      "breakpoints": true
     }
   ]
 }

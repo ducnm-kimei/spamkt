@@ -151,7 +151,7 @@ export function createSendHandlers(deps: {
     await ctx.inTenant(async (tx) => {
       const row = await load(tx, messageId);
       if (!row || row.channelAccountId !== account || row.sendStatus !== 'queued') return;
-      if (row.origin !== 'staff' && row.origin !== 'campaign') return;
+      if (row.origin !== 'staff' && row.origin !== 'campaign' && row.origin !== 'system') return;
       if (row.sendAttempts > 0 && row.sendError === IN_FLIGHT)
         await result.markSendUnknown(tx, row);
       else await result.markSendFailed(tx, row, 'temporary');
@@ -167,7 +167,7 @@ export function createSendHandlers(deps: {
       try {
         const row = await ctx.inTenant((tx) => load(tx, String(data.messageId)));
         if (!row || row.channelAccountId !== account || row.sendStatus !== 'queued') return;
-        if (row.origin !== 'staff' && row.origin !== 'campaign') return;
+        if (row.origin !== 'staff' && row.origin !== 'campaign' && row.origin !== 'system') return;
         const pending = row.sendAttempts - 1; // the last claimed attempt, if any
         if (pending >= 0 && row.sendError === IN_FLIGHT) {
           // Bounded: an attempt still unsettled after a day is unknown, whatever its claim.
@@ -225,7 +225,8 @@ export function createSendHandlers(deps: {
         tenantId: ctx.tenantId,
         channelAccountId: account,
         externalMessageId: row.externalMessageId,
-        origin: row.origin,
+        // Gateway only knows staff/campaign; the send lane follows priority.
+        origin: row.origin === 'system' ? 'staff' : row.origin,
         priority,
         threadType: row.threadType,
         threadId: row.threadId,

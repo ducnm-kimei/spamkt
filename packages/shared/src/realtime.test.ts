@@ -164,7 +164,7 @@ describe('realtime contract', () => {
   it('refuses wrong enums and malformed error codes', () => {
     const bad: [z.ZodType, Record<string, unknown>][] = [
       [realtimeMessageReceivedSchema, { ...received, direction: 'sideways' }],
-      [realtimeMessageReceivedSchema, { ...received, origin: 'system' }],
+      [realtimeMessageReceivedSchema, { ...received, origin: 'unrecognized' }],
       [realtimeMessageReceivedSchema, { ...received, contentKind: 'location' }],
       [realtimeMessageStatusChangedSchema, { ...status, status: 'delivered' }],
       [realtimeMessageStatusChangedSchema, { ...status, error: 'Lỗi gửi' }],

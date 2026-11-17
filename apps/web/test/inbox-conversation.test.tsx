@@ -259,6 +259,28 @@ const messageLog = () => screen.findByRole('log', { name: 'Tin nhắn' });
 const bubbles = () => document.querySelectorAll('[data-slot="message"]').length;
 
 describe('Conversation: every message kind and state', () => {
+  it('labels automatic outbound messages without a sender name', async () => {
+    mockApi(
+      routes({
+        messages: () =>
+          json(
+            pageOf([
+              staff(1, {
+                origin: 'system',
+                text: 'Lịch đã xác nhận',
+                sentBy: { id: uid(90), name: 'Hidden system sender' },
+              }),
+            ]),
+          ),
+      }),
+    );
+    renderScreen(<ConversationView id={ID} />);
+    const log = within(await messageLog());
+    expect(await log.findByText('Tin tự động')).toBeTruthy();
+    expect(log.queryByText('Hidden system sender')).toBeNull();
+    expect(log.getByText('Lịch đã xác nhận')).toBeTruthy();
+  });
+
   const everyKind = [
     msg(1, { text: 'Chị ơi còn lịch chiều nay không ạ?' }),
     staff(2, { sendStatus: 'queued', text: 'Tin đang chờ' }),

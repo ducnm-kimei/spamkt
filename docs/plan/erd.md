@@ -604,14 +604,14 @@ Không trigger chỉ tiến: điều kiện nằm trong câu UPDATE (quyết đ�
 | `conversation_id` | uuid not null | FK `messages_conversation_fk (tenant_id, conversation_id, channel_account_id)` → `conversations (tenant_id, id, channel_account_id)` |
 | `channel_account_id` | uuid not null | FK → `channel_accounts`; trùng với hội thoại (FK `messages_conversation_fk` cưỡng chế) |
 | `direction` | text not null | `inbound` \| `outbound` |
-| `origin` | text not null | `customer` \| `other_device` \| `staff` \| `campaign` (`MESSAGE_ORIGINS`); `CHECK (direction = 'inbound') = (origin = 'customer')`; không ai UPDATE được (quyết định 9). `system` để dành, chưa dùng |
+| `origin` | text not null | `customer` \| `other_device` \| `staff` \| `campaign` \| `system` (`MESSAGE_ORIGINS`); `CHECK (direction = 'inbound') = (origin = 'customer')`; không ai UPDATE được (quyết định 9). `system`: tin tự động (S4-10), không có người gửi |
 | `msg_type` | text not null | `msgType` gốc (`webchat`, `chat.photo`, …, `unknown`) |
 | `content_kind` | text not null | chuẩn hóa: `text` \| `sticker` \| `photo` \| `video` \| `file` \| `voice` \| `unsupported` (US-INB-03) |
 | `text` | text | ≤ 20000 ký tự vào, ≤ 4000 ký tự gửi; nhóm cũng lưu đủ chữ (Q-22 (b)); không log |
 | `quote_msg_id` | text | `quoteMsgId` (id Zalo của tin được trích) |
 | `sender_uid`, `sender_name` | text | người gửi theo Zalo; bắt buộc với tin vào trong nhóm (thành viên nhóm không có hồ sơ khách) |
 | `zalo_msg_id`, `cli_msg_id` | text | bản sao để hiển thị/đối chiếu; chống trùng ở `message_keys`; tin `queued` chưa có; chỉ NULL → giá trị hoặc ghi lại cùng giá trị; trigger `provider_ids_final` từ chối đổi/xóa (23514) |
-| `external_message_id` | uuid | tin đi từ lõi: idempotency do client sinh (US-INB-06); `CHECK origin IN ('staff', 'campaign') = (external_message_id IS NOT NULL)` |
+| `external_message_id` | uuid | tin đi từ lõi: idempotency do client sinh (US-INB-06); `CHECK origin IN ('staff', 'campaign', 'system') = (external_message_id IS NOT NULL)` |
 | `send_status` | text | `queued` \| `sent` \| `failed` \| `unknown`; `CHECK (external_message_id IS NULL) = (send_status IS NULL)` |
 | `send_error` | text | mã `SendErrorCode` hoặc `channel_removed` |
 | `send_attempts` | smallint not null default 0 | |
@@ -625,7 +625,7 @@ Không trigger chỉ tiến: điều kiện nằm trong câu UPDATE (quyết đ�
 
 Index (trên bảng cha, tự áp mọi phân vùng): `(tenant_id, conversation_id, sent_at DESC, id DESC) WHERE merged_into_id IS NULL` (50 tin mới nhất, cursor; chưa đọc), `(tenant_id, conversation_id, sent_at) WHERE send_status = 'queued'` (tin chờ). Không phân vùng DEFAULT; bảo trì tạo tháng trước để lấy bù và tháng hiện tại + 3 theo mẫu `audit_logs_maintenance()`; trigger/policy phải có trên mọi phân vùng (hàm bảo trì kiểm như `audit_logs_ensure_partitions`). Outbox `message.received`, `message.status_changed`, `conversation.updated` cùng transaction.
 
-S2-13: trang đầu luôn chặn `sent_at <= conversations.last_message_at` để prune phân vùng tương lai; cursor `(sent_at, id)` giảm dần và luôn lọc `merged_into_id IS NULL`. Giới hạn theo `packages/shared/src/messaging.ts`: chữ vào ≤ 20000, chữ gửi `staff`/`campaign` ≤ 4000, `msg_type` và tên 1–2000, id nhà cung cấp 1–128 ký tự. `customer`/`other_device` luôn có `zalo_msg_id`. `sent_by_user_id` chỉ có và bắt buộc với `staff`. `send_error`: `not_connected`, `rate_limited`, `blocked`, `invalid_recipient`, `temporary`, `unknown`, `quote_unsupported`, `invalid_command`, `channel_removed`; chỉ tin có `external_message_id` được có lỗi. `send_attempts >= 0`.
+S2-13: trang đầu luôn chặn `sent_at <= conversations.last_message_at` để prune phân vùng tương lai; cursor `(sent_at, id)` giảm dần và luôn lọc `merged_into_id IS NULL`. Giới hạn theo `packages/shared/src/messaging.ts`: chữ vào ≤ 20000, chữ gửi `staff`/`campaign`/`system` ≤ 4000, `msg_type` và tên 1–2000, id nhà cung cấp 1–128 ký tự. `customer`/`other_device` luôn có `zalo_msg_id`. `sent_by_user_id` chỉ có và bắt buộc với `staff`. `send_error`: `not_connected`, `rate_limited`, `blocked`, `invalid_recipient`, `temporary`, `unknown`, `quote_unsupported`, `invalid_command`, `channel_removed`; chỉ tin có `external_message_id` được có lỗi. `send_attempts >= 0`.
 
 Trigger `provider_ids_final` gọi `messages_provider_ids_final()` (SECURITY INVOKER, chỉ cho đặt Zalo ID/CLI ID một lần). Trigger `recalled_final` và `merged_final` gọi `keep_once_set` (giữ giá trị đầu, clone xuống mọi phân vùng); `no_truncate` gọi `refuse_truncate`. Không DELETE; `origin`, `text`, `sent_at` không có quyền UPDATE của `spa_app`.
 

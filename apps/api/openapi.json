@@ -3558,7 +3558,7 @@
             "type": "string"
           },
           "origin": {
-            "enum": ["customer", "other_device", "staff", "campaign"],
+            "enum": ["customer", "other_device", "staff", "campaign", "system"],
             "type": "string"
           },
           "recalled": {
@@ -5566,7 +5566,7 @@
             "type": "string"
           },
           "origin": {
-            "enum": ["customer", "other_device", "staff", "campaign"],
+            "enum": ["customer", "other_device", "staff", "campaign", "system"],
             "type": "string"
           },
           "recalledAt": {
