@@ -1677,6 +1677,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/public/booking/{token}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** View a public booking or proposal link. */
+    get: operations['publicBookingView'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/public/booking/{token}/slots': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List public slots at the link branch. */
+    get: operations['publicBookingSlots'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/push/opened': {
     parameters: {
       query?: never;
@@ -14097,6 +14131,201 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  publicBookingView: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        token: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json':
+            | {
+                booking: {
+                  /** Format: date */
+                  maxDate: string;
+                  /** Format: date */
+                  minDate: string;
+                };
+                branch: {
+                  name: string;
+                  openingHoursToday: {
+                    closesAt: string;
+                    opensAt: string;
+                  }[];
+                  phone?: string;
+                };
+                consent: {
+                  text: string;
+                  version: string | null;
+                };
+                customer: {
+                  displayName: string;
+                  phoneMasked?: string;
+                };
+                /** @enum {string} */
+                kind: 'booking';
+                link: {
+                  /** Format: date-time */
+                  expiresAt: string;
+                };
+                performers: {
+                  displayName: string;
+                  /** Format: uuid */
+                  id: string;
+                }[];
+                services: {
+                  durationMinutes: number;
+                  /** Format: uuid */
+                  id: string;
+                  name: string;
+                  referencePriceVnd?: number;
+                  requiresDoctor: boolean;
+                }[];
+                tenant: {
+                  /** Format: uri */
+                  logoUrl?: string;
+                  name: string;
+                };
+              }
+            | {
+                branch: {
+                  name: string;
+                  openingHoursToday: {
+                    closesAt: string;
+                    opensAt: string;
+                  }[];
+                  phone?: string;
+                };
+                /** Format: date-time */
+                confirmBefore: string;
+                /** @enum {string} */
+                kind: 'proposal';
+                /** Format: date-time */
+                originalStartsAt: string;
+                /** Format: date-time */
+                proposedStartsAt: string;
+                service: {
+                  durationMinutes: number;
+                  name: string;
+                };
+                tenant: {
+                  /** Format: uri */
+                  logoUrl?: string;
+                  name: string;
+                };
+              };
+        };
+      };
+      /** @description BOOKING_DISABLED */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BOOKING_LINK_INVALID Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  publicBookingSlots: {
+    parameters: {
+      query: {
+        performer?: unknown;
+        date: string;
+        service: unknown;
+      };
+      header?: never;
+      path: {
+        token: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            slots: {
+              /** Format: date-time */
+              endsAt: string;
+              /** Format: date-time */
+              startsAt: string;
+            }[];
+          };
+        };
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BOOKING_DISABLED */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BOOKING_LINK_INVALID Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };

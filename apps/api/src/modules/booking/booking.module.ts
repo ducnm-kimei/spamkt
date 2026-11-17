@@ -1,4 +1,7 @@
 import { BookingLinkController } from './booking-link.controller.js';
+import { PublicBookingController } from './public/public-booking.controller.js';
+import { PublicBookingService } from './public/public-booking.service.js';
+import { BrandingStorage } from '../../platform/storage/branding-storage.js';
 import { BookingLinkService } from './booking-link.service.js';
 import { CustomerModule } from '../customer/customer.module.js';
 import { AppointmentSpaTransitionService } from './appointment-spa-transition.service.js';
@@ -28,6 +31,7 @@ import { CustomerAppointmentsController } from './customer-appointments.controll
 @Module({
   imports: [AuditModule, RbacModule, CustomerModule],
   controllers: [
+    PublicBookingController,
     BookingLinkController,
     CustomerAppointmentsController,
     TenantBookingController,
@@ -40,6 +44,8 @@ import { CustomerAppointmentsController } from './customer-appointments.controll
   ],
   exports: [AvailabilityService, HoldService],
   providers: [
+    PublicBookingService,
+    BrandingStorage,
     BookingLinkService,
     AvailabilityService,
     TenantBookingService,
