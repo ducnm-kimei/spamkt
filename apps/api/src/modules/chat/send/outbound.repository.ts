@@ -128,7 +128,7 @@ export async function queueOutboundMessage(
   input: QueueOutboundInput,
   audit: AuditWriter,
 ): Promise<{ replayed: boolean; row: OutboundRow }> {
-  const { tenantId, userId, externalMessageId: key, text } = input;
+  const { userId, externalMessageId: key, text } = input;
   if (!isUuid(input.conversationId)) throw scopedNotFound();
   const conversationId = input.conversationId.toLowerCase();
   // The scope is checked ONCE, here, without a lock (permissions.md §7.1 item 2d: a request that
@@ -192,13 +192,45 @@ export async function queueOutboundMessage(
   }
   if (conversation.lifecycle === 'removed') throw conflict('CHANNEL_ACCOUNT_REMOVED');
 
+  const { id, sentAt } = await writeQueued(tx, {
+    ...input,
+    conversationId,
+    accountId,
+    origin: 'staff',
+  });
+  // The first sender into the queue becomes the `sale`, in this transaction (one winner: the
+  // customer lock; a loser's message is still queued above).
+  if (candidate && locked)
+    await autoAssignFirstReply(tx, audit, { customerId, userId, conversationId });
+  const row = await loadMessage(tx, id, sentAt);
+  return { replayed: false, row: row! };
+}
+
+/** Shared S2-14 write path. Caller holds the conversation lock and has checked replay. */
+async function writeQueued(
+  tx: Tx,
+  input: Omit<QueueOutboundInput, 'userId'> & {
+    accountId: string;
+    origin: 'staff' | 'system';
+    userId: string | null;
+  },
+): Promise<{ id: string; sentAt: string }> {
+  const {
+    tenantId,
+    conversationId,
+    accountId,
+    externalMessageId: key,
+    text,
+    origin,
+    userId,
+  } = input;
   const id = uuidv7();
   const sentAt = new Date().toISOString();
   await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
       channel_account_id, direction, origin, msg_type, content_kind, text, external_message_id,
       send_status, sent_by_user_id, received_at)
     VALUES (${id}, current_setting('app.tenant_id')::uuid, ${sentAt}, ${conversationId},
-      ${accountId}, 'outbound', 'staff', 'webchat', 'text', ${text}, ${key}, 'queued', ${userId},
+      ${accountId}, 'outbound', ${origin}, 'webchat', 'text', ${text}, ${key}, 'queued', ${userId},
       ${sentAt})`);
   // No ON CONFLICT: a concurrent duplicate is 23505, the whole transaction rolls back.
   await tx.execute(sql`INSERT INTO message_keys (id, tenant_id, channel_account_id, kind,
@@ -207,33 +239,76 @@ export async function queueOutboundMessage(
       'external_message_id', NULL, ${key}, ${id}, ${sentAt})`);
   const current = await lockConversationState(tx, conversationId);
   const preview = previewOf(text);
-  const msg = { id, sentAt, origin: 'staff', direction: 'outbound', preview } as const;
+  const msg = { id, sentAt, origin, direction: 'outbound', preview } as const;
   await applyConversation(tx, conversationId, nextConversation(current, msg));
   // S3-16b (US-INB-15; brainstorm §3.2): the reply counts at queue time, under the row lock.
-  await applySlaMessage(tx, {
-    conversationId,
-    messageId: id,
-    sentAt,
-    origin: 'staff',
-    delivery: 'live',
-    responderUserId: userId,
-  });
+  if (origin === 'staff')
+    await applySlaMessage(tx, {
+      conversationId,
+      messageId: id,
+      sentAt,
+      origin,
+      delivery: 'live',
+      responderUserId: userId,
+    });
   await writeChatEvent(tx, MESSAGE_RECEIVED_EVENT, {
     conversationId,
     messageId: id,
     sentAt,
     direction: 'outbound',
-    origin: 'staff',
+    origin,
     contentKind: 'text',
   });
   const account = await verifyAccount(tx, accountId, accountBelongsToTenant);
   await enqueue(tx, sendJob(tenantId, id), account);
-  // The first sender into the queue becomes the `sale`, in this transaction (one winner: the
-  // customer lock; a loser's message is still queued above).
-  if (candidate && locked)
-    await autoAssignFirstReply(tx, audit, { customerId, userId, conversationId });
-  const row = await loadMessage(tx, id, sentAt);
-  return { replayed: false, row: row! };
+  return { id, sentAt };
+}
+
+export type QueueSystemInput = Omit<QueueOutboundInput, 'userId'>;
+type SystemQueueResult =
+  | { queued: true; row: OutboundRow }
+  | { queued: false; reason: 'replayed' | 'not_one_to_one' | 'channel_removed' };
+
+/** For already-authorized domain operations, inside their withTenant transaction. No user scope,
+ * customer lock or assignment: only the conversation is locked, never the channel account. */
+export async function queueSystemMessage(
+  tx: Tx,
+  input: QueueSystemInput,
+): Promise<SystemQueueResult> {
+  if (!isUuid(input.conversationId)) throw scopedNotFound();
+  const conversationId = input.conversationId.toLowerCase();
+  const { rows } = await tx.execute<{
+    accountId: string;
+    lifecycle: string;
+    threadType: string;
+    customerId: string | null;
+  }>(sql`SELECT c.channel_account_id::text AS "accountId", ca.lifecycle,
+      c.thread_type AS "threadType", c.customer_id::text AS "customerId"
+    FROM conversations c JOIN channel_accounts ca
+      ON ca.tenant_id = c.tenant_id AND ca.id = c.channel_account_id
+    WHERE c.id = ${conversationId} FOR UPDATE OF c`);
+  const conversation = rows[0];
+  if (conversation === undefined) throw scopedNotFound();
+  const { accountId } = conversation;
+  const existing = await findByKey(
+    tx,
+    accountId,
+    'external_message_id',
+    input.externalMessageId,
+    null,
+  );
+  if (existing !== null) return { queued: false, reason: 'replayed' };
+  if (conversation.threadType !== 'user' || conversation.customerId === null)
+    return { queued: false, reason: 'not_one_to_one' };
+  if (conversation.lifecycle === 'removed') return { queued: false, reason: 'channel_removed' };
+  const { id, sentAt } = await writeQueued(tx, {
+    ...input,
+    conversationId,
+    accountId,
+    origin: 'system',
+    userId: null,
+  });
+  return { queued: true, row: (await loadMessage(tx, id, sentAt))! };
 }
 
 /** A failed staff message with a retryable error back to `queued`, with a new job. */
