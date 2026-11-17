@@ -4379,7 +4379,7 @@ export interface components {
       /** Format: uuid */
       branchId?: string;
       /** @enum {string} */
-      kind: 'doctor_note' | 'session_note';
+      kind: 'session_note';
     };
     SessionNoteResultDto: {
       /** @enum {string} */

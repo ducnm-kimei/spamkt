@@ -96,7 +96,17 @@ it.each(routes)('%s enforces four permission cases and malformed ids', async (ro
     },
   ]);
   expect(saved.events).toEqual([
-    { event_type: `appointment.${targets[route]}`, payload: { appointmentId: id } },
+    {
+      event_type: `appointment.${targets[route]}`,
+      payload:
+        route === 'complete'
+          ? expect.objectContaining({
+              appointmentId: id,
+              customerId: f.customer,
+              branchId: f.branch,
+            })
+          : { appointmentId: id },
+    },
   ]);
   expect(saved.audit).toEqual([
     {
@@ -117,8 +127,9 @@ it.each(routes.flatMap((route) => APPOINTMENT_STATUSES.map((status) => ({ route,
     await setStatus(status);
     const before = await state();
     const r = await call(route);
-    expect(r.status, r.text).toBe(status === sources[route] ? 200 : 409);
-    if (status !== sources[route]) {
+    const allowed = status === sources[route] || (route === 'cancel' && status === 'proposed');
+    expect(r.status, r.text).toBe(allowed ? 200 : 409);
+    if (!allowed) {
       expect(json(r.text).code).toBe('INVALID_TRANSITION');
       expect(await state()).toEqual(before);
     }
@@ -147,7 +158,9 @@ it.each(['check-in', 'cancel', 'no-show'] as const)(
 );
 it.each(['start', 'complete'] as const)('%s needs approval or the assigned KTV', async (route) => {
   await setStatus(sources[route]);
-  expect((await call(route, 'sale')).status).toBe(403);
+  // A viewer who is neither approver nor the assigned performer sees no such appointment.
+  expect((await call(route, 'sale')).status).toBe(404);
+  expect((await call(route, 'createOnly')).status).toBe(403);
   await withTenant(f.tenant, async (tx) => {
     await tx.execute(
       sql`INSERT INTO branch_performers(tenant_id,branch_id,user_id) VALUES (${f.tenant},${f.branch},${f.actors.owner.userId}) ON CONFLICT DO NOTHING`,
@@ -190,7 +203,10 @@ it('completion replay writes nothing and leaves exactly one completed event', as
   expect(replay.status).toBe(409);
   expect(json(replay.text).code).toBe('INVALID_TRANSITION');
   expect(before.events).toEqual([
-    { event_type: 'appointment.completed', payload: { appointmentId: id } },
+    {
+      event_type: 'appointment.completed',
+      payload: expect.objectContaining({ appointmentId: id, customerId: f.customer }),
+    },
   ]);
   expect(await state()).toEqual(before);
 });
@@ -221,6 +237,11 @@ it.each(['saved', 'permission', 'consent', 'branch'] as const)(
           ...(mode === 'branch' ? { branchId: f.foreignTenant } : {}),
         },
       });
+      if (mode === 'branch') {
+        expect(r.status, r.text).toBe(422);
+        expect((await state()).row).toEqual([{ status: 'in_progress', version: 1 }]);
+        return;
+      }
       expect(r.status, r.text).toBe(200);
       expect(json(r.text).clinicalNote).toEqual(
         mode === 'saved'

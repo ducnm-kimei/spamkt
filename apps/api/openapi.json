@@ -6111,7 +6111,7 @@
             "type": "string"
           },
           "kind": {
-            "enum": ["doctor_note", "session_note"],
+            "enum": ["session_note"],
             "type": "string"
           }
         },

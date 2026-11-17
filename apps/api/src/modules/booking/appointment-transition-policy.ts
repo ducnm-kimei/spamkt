@@ -25,6 +25,6 @@ export function resolveTransitionAccess(route: TransitionRoute, p: EffectivePerm
     const scope = scopeOf(p, key);
     return scope ? [scope] : [];
   });
-  const performerMay = policy.performerMay && scopeOf(p, 'appointment.view')?.own === true;
+  const performerMay = policy.performerMay && scopeOf(p, 'appointment.view') !== undefined;
   return { scopes, performerMay, allowed: scopes.length > 0 || performerMay };
 }

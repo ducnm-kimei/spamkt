@@ -236,16 +236,14 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   },
   'POST /appointments/:id/start': {
     kind: 'none',
-    anyOf: ['appointment.approve'],
-    performerOwn: 'appointment.view',
+    anyOf: ['appointment.approve', 'appointment.view'],
     ok: 404,
     okCode: 'NOT_FOUND',
     body: () => ({ version: 1 }),
   },
   'POST /appointments/:id/complete': {
     kind: 'none',
-    anyOf: ['appointment.approve'],
-    performerOwn: 'appointment.view',
+    anyOf: ['appointment.approve', 'appointment.view'],
     ok: 404,
     okCode: 'NOT_FOUND',
     body: () => ({ version: 1 }),

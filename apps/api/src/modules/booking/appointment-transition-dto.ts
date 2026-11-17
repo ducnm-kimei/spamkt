@@ -1,4 +1,4 @@
-import { clinicalNoteCreateSchema, CLINICAL_NOTE_KINDS, CLINICAL_TEXT_MAX } from '@spamkt/shared';
+import { clinicalNoteCreateSchema, CLINICAL_TEXT_MAX } from '@spamkt/shared';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { z } from 'zod';
 import { AppointmentWriteResultDto } from './appointment-write-dto.js';
@@ -50,14 +50,17 @@ export const spaVersionSchema = z.strictObject({ version });
 export const cancelTransitionSchema = rejectTransitionSchema;
 export const completeTransitionSchema = z.strictObject({
   version,
-  clinicalNote: clinicalNoteCreateSchema.partial({ branchId: true }).optional(),
+  clinicalNote: clinicalNoteCreateSchema
+    .partial({ branchId: true })
+    .extend({ kind: z.literal('session_note') })
+    .optional(),
 });
 export class SpaVersionDto {
   @ApiProperty({ minimum: 1, maximum: 2147483646 }) version!: number;
 }
 export class CancelAppointmentDto extends RejectAppointmentDto {}
 export class SessionNoteDto {
-  @ApiProperty({ enum: CLINICAL_NOTE_KINDS }) kind!: (typeof CLINICAL_NOTE_KINDS)[number];
+  @ApiProperty({ enum: ['session_note'] }) kind!: 'session_note';
   @ApiProperty({ minLength: 1, maxLength: CLINICAL_TEXT_MAX }) body!: string;
   @ApiPropertyOptional({ format: 'uuid' }) branchId?: string;
 }

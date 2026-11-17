@@ -8,7 +8,7 @@ import { projection, fail, type Row } from './appointment-write.repository.js';
 import type { TRANSITION_REASON_CODES } from './appointment-transition-dto.js';
 export async function loadForTransition(tx: Tx, id: string, scope: SQL) {
   return (
-    await tx.execute<Row>(sql`SELECT ${projection},branch_id::text AS "branchId",service_id::text AS "serviceId"
+    await tx.execute<Row>(sql`SELECT ${projection},branch_id::text AS "branchId",service_id::text AS "serviceId",customer_id::text AS "customerId"
     FROM appointments a WHERE id=${id}::uuid AND ${scope}
     AND EXISTS (SELECT 1 FROM branches b WHERE b.id=a.branch_id AND b.status='active') FOR UPDATE`)
   ).rows[0];
@@ -54,7 +54,16 @@ export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) 
   await tx.execute(sql`INSERT INTO appointment_status_history(id,tenant_id,appointment_id,from_status,to_status,actor_kind,actor_user_id,reason_code,reason)
     VALUES (${uuid()},current_setting('app.tenant_id')::uuid,${row.id},${row.status},${to},${actor.kind},${actor.kind === 'user' ? actor.id : null},${reasonCode ?? null},${reason ?? null})`);
   await tx.execute(sql`INSERT INTO outbox_events(id,tenant_id,event_type,payload_version,payload)
-    VALUES (${uuidv5(`${row.id.toLowerCase()}/${to}`, uuidv5.URL)},current_setting('app.tenant_id')::uuid,${'appointment.' + to},1,${JSON.stringify({ appointmentId: row.id })}::jsonb) ON CONFLICT DO NOTHING`);
+    VALUES (${uuidv5(`${row.id.toLowerCase()}/${to}`, uuidv5.URL)},current_setting('app.tenant_id')::uuid,${'appointment.' + to},1,${JSON.stringify(
+      to === 'completed'
+        ? {
+            appointmentId: row.id,
+            customerId: row.customerId,
+            serviceId: row.serviceId,
+            branchId: row.branchId,
+          }
+        : { appointmentId: row.id },
+    )}::jsonb) ON CONFLICT DO NOTHING`);
   await audit.record(tx, {
     action: 'appointment.status_changed',
     actor,

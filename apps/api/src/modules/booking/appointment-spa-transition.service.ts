@@ -67,10 +67,10 @@ export class AppointmentSpaTransitionService {
         clinicalNote?: z.infer<typeof completeTransitionSchema>['clinicalNote'];
       } = parsed.data;
       if (row.version !== b.version) throw fail(409, 'VERSION_CONFLICT');
+      if (b.clinicalNote?.branchId && b.clinicalNote.branchId.toLowerCase() !== row.branchId)
+        throw fail(422, 'BAD_REQUEST');
       const to = TRANSITION_POLICY[route].to;
-      // proposed -> cancelled belongs to proposal expiry, not this desk action.
-      if (!canTransition(row.status, to) || (route === 'cancel' && row.status !== 'confirmed'))
-        throw fail(409, 'INVALID_TRANSITION');
+      if (!canTransition(row.status, to)) throw fail(409, 'INVALID_TRANSITION');
       if (route === 'no-show' && Date.now() < new Date(row.startsAt).getTime())
         throw fail(409, 'NOT_STARTED');
       const result = resultOf(
@@ -97,7 +97,7 @@ export class AppointmentSpaTransitionService {
           tx,
           actor,
           customer.id,
-          { ...b.clinicalNote, branchId: b.clinicalNote.branchId ?? row.branchId },
+          { ...b.clinicalNote, kind: 'session_note', branchId: row.branchId },
           row.id,
           context,
         );
