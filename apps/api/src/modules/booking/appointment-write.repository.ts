@@ -1,4 +1,5 @@
 import { enqueuePendingOverdue } from './appointment-jobs.repository.js';
+import { queueAppointmentNotice } from './appointment-notice.js';
 import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import { evaluateSlot } from '@spamkt/shared';
@@ -115,4 +116,7 @@ export async function emitCreated(tx: Tx, row: Row) {
   await tx.execute(sql`INSERT INTO outbox_events(id,tenant_id,event_type,payload_version,payload)
     VALUES (${uuid()},current_setting('app.tenant_id')::uuid,${'appointment.' + row.status},1,${JSON.stringify({ appointmentId: row.id })}::jsonb)`);
   if (row.status === 'pending') await enqueuePendingOverdue(tx, row.id);
+  // Q-41 (3): a staff-created confirmed appointment notifies the customer; staff pending does not.
+  else if (row.status === 'confirmed')
+    await queueAppointmentNotice(tx, { appointmentId: row.id, kind: 'confirmed' });
 }

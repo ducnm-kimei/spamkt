@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
-import { canTransition } from '@spamkt/shared';
+import { canTransition, publicBookingUrl } from '@spamkt/shared';
 import { withTenant } from '../../platform/db/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import type { AuditContext } from '../audit/audit-entry.js';
@@ -17,6 +17,7 @@ import { loadForTransition, applyTransition } from './appointment-transition.rep
 import { fail, frameFor, resultOf } from './appointment-write.repository.js';
 import { enqueueProposalExpiry } from './appointment-jobs.repository.js';
 import { createProposal } from './appointment-proposal.repository.js';
+import { queueAppointmentNotice } from './appointment-notice.js';
 type Actor = { tenantId: string; userId: string };
 /** Empty action scopes fail closed, including performer-only access reserved for later routes. */
 export function transitionScopeWhere(
@@ -38,8 +39,9 @@ export class AppointmentTransitionService {
   reject(actor: Actor, id: string, raw: unknown, context?: AuditContext) {
     return this.transition('reject', actor, id, raw, context);
   }
-  propose(actor: Actor, id: string, raw: unknown, context?: AuditContext) {
-    return this.transition('propose', actor, id, raw, context);
+  /** `origin`: the tenant web origin the proposal URL sent to the customer is built on. */
+  propose(actor: Actor, id: string, raw: unknown, origin: string, context?: AuditContext) {
+    return this.transition('propose', actor, id, raw, context, origin);
   }
   private transition(
     route: 'confirm' | 'reject' | 'propose',
@@ -47,6 +49,7 @@ export class AppointmentTransitionService {
     id: string,
     raw: unknown,
     context?: AuditContext,
+    origin?: string,
   ) {
     return withTenant(actor.tenantId, async (tx) => {
       const access = resolveTransitionAccess(route, await effectiveOf(tx, actor.userId));
@@ -106,6 +109,15 @@ export class AppointmentTransitionService {
         }),
       );
       if (proposal && 'startsAt' in b) await enqueueProposalExpiry(tx, row.id, b.startsAt);
+      // The raw token exists only here: the notice carries the one link just created.
+      if (proposal)
+        await queueAppointmentNotice(tx, {
+          appointmentId: row.id,
+          kind: 'proposed',
+          ...(proposal.proposalLink && origin
+            ? { link: publicBookingUrl(origin, proposal.proposalLink) }
+            : {}),
+        });
       return proposal ? { ...result, ...proposal } : result;
     });
   }

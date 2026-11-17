@@ -6,6 +6,7 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { projection, fail, type Row } from './appointment-write.repository.js';
 import type { TRANSITION_REASON_CODES } from './appointment-transition-dto.js';
+import { queueAppointmentNotice, rejectNoticeReason } from './appointment-notice.js';
 export async function loadForTransition(tx: Tx, id: string, scope: SQL) {
   return (
     await tx.execute<Row>(sql`SELECT ${projection},branch_id::text AS "branchId",service_id::text AS "serviceId",customer_id::text AS "customerId"
@@ -64,6 +65,14 @@ export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) 
           }
         : { appointmentId: row.id },
     )}::jsonb) ON CONFLICT DO NOTHING`);
+  // Q-41: the customer notice shares this transaction (proposals: transition service, it alone
+  // holds the one-time link token).
+  if (to === 'confirmed' || to === 'rejected')
+    await queueAppointmentNotice(tx, {
+      appointmentId: row.id,
+      kind: to,
+      ...(to === 'rejected' ? { reason: rejectNoticeReason(reasonCode, reason) } : {}),
+    });
   await audit.record(tx, {
     action: 'appointment.status_changed',
     actor,
