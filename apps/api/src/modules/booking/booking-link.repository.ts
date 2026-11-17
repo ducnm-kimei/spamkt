@@ -47,6 +47,8 @@ export async function createLink(tx: Tx, tenantId: string, userId: string, targe
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(${`booking_link:${tenantId}:${customerId}:${branchId}`},0))`,
   );
+  // Match inbound/thread.repository.ts: customer before conversation (including the link FK lock).
+  await tx.execute(sql`SELECT id FROM customers WHERE id=${customerId} FOR NO KEY UPDATE`);
   const revoked = await tx.execute<{ id: string }>(sql`WITH live AS (
     SELECT id,row_number() OVER (ORDER BY created_at,id) AS position,count(*) OVER () AS total
     FROM booking_links WHERE customer_id=${customerId} AND branch_id=${branchId}

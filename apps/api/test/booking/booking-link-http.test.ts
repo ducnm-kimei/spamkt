@@ -7,6 +7,8 @@ import {
   queueOfJob,
 } from '@spamkt/shared';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import { createLink } from '../../src/modules/booking/booking-link.repository.js';
+import { sqlStateOf } from '../../src/platform/db/index.js';
 import { fixture, json, withTenant, sql, uuid } from './appointments-write.fixture.js';
 let f: Awaited<ReturnType<typeof fixture>>;
 let account: string;
@@ -53,6 +55,39 @@ beforeAll(async () => {
 afterAll(async () => {
   await f?.close();
 });
+it('locks the customer before inserting a booking link', async () => {
+  const before = await state();
+  const locked = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  // Start both transactions from the test context: nested withTenant calls reject with TX_NESTED.
+  const holder = withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`SELECT id FROM customers WHERE id=${f.customer} FOR NO KEY UPDATE`);
+    locked.resolve();
+    await release.promise;
+  });
+  void holder.catch(locked.reject);
+  try {
+    await locked.promise;
+    const error = await withTenant(f.tenant, async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout='250ms'`);
+      return createLink(tx, f.tenant, f.actors.owner.userId, {
+        customerId: f.customer,
+        branchId: f.branch,
+        id: conversation,
+      });
+    }).catch((caught: unknown) => caught);
+    // Include the real error and its cause in assertion failures, rather than discarding them.
+    expect(error).toMatchObject({
+      query: expect.stringMatching(/^SELECT id FROM customers WHERE id=.* FOR NO KEY UPDATE$/),
+      cause: { code: '55P03' },
+    });
+    expect(sqlStateOf(error)).toBe('55P03');
+  } finally {
+    release.resolve();
+    await holder;
+  }
+  expect(await state()).toEqual(before);
+});
 it('enforces functional permissions, customer scope and tenant isolation', async () => {
   for (const [actor, target, status] of [
     ['staff', conversation, 403],
@@ -79,8 +114,8 @@ it('rejects disabled booking and group threads without writes', async () => {
     await enabled(true);
   }
   const r = await call('owner', group);
-  expect(r.status).toBe(409);
-  expect(json(r.text).code).toBe('BOOKING_LINK_NOT_ONE_TO_ONE');
+  expect(r.status, r.text).toBe(422);
+  expect(json(r.text).code).toBe('BOOKING_LINK_NOT_ALLOWED');
   expect(await state()).toEqual(before);
 });
 it('denies missing customer.view before looking up any conversation', async () => {

@@ -13098,7 +13098,7 @@
                 }
               }
             },
-            "description": "BOOKING_DISABLED, BOOKING_LINK_NOT_ONE_TO_ONE or CHANNEL_ACCOUNT_REMOVED."
+            "description": "BOOKING_DISABLED or CHANNEL_ACCOUNT_REMOVED."
           },
           "415": {
             "content": {
@@ -13109,6 +13109,16 @@
               }
             },
             "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "BOOKING_LINK_NOT_ALLOWED: requires a one-to-one conversation with a customer."
           },
           "503": {
             "content": {

@@ -8774,7 +8774,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description BOOKING_DISABLED, BOOKING_LINK_NOT_ONE_TO_ONE or CHANNEL_ACCOUNT_REMOVED. */
+      /** @description BOOKING_DISABLED or CHANNEL_ACCOUNT_REMOVED. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -8785,6 +8785,15 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BOOKING_LINK_NOT_ALLOWED: requires a one-to-one conversation with a customer. */
+      422: {
         headers: {
           [name: string]: unknown;
         };

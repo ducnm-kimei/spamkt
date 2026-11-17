@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  BOOKING_LINK_ERROR_CODES,
   bookingLinkMessageText,
   bookingLinkResponseSchema,
   createBookingLinkBodySchema,
@@ -71,7 +72,7 @@ export class BookingLinkService {
           .limit(1);
         if (!target) throw scopedNotFound();
         if (target.threadType !== 'user' || target.customerId === null)
-          throw new AppException(409, 'BOOKING_LINK_NOT_ONE_TO_ONE');
+          throw new AppException(422, BOOKING_LINK_ERROR_CODES.BOOKING_LINK_NOT_ALLOWED);
         const createScope = scopeOf(p, 'appointment.create')!;
         const covered = await branchCovered(
           tx,
