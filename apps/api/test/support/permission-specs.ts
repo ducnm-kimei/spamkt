@@ -58,6 +58,8 @@ export interface RouteSpec {
   /** S4-05c: an @Authenticated route whose service needs ONE of these permissions (any scope):
    * an actor holding none of them is refused (403 PERMISSION_DENIED) before any lookup. */
   readonly anyOf?: readonly string[];
+  /** S4-08c: a permission whose `own` scope also passes the gate (the assigned performer). */
+  readonly performerOwn?: string;
   /** S4-05c: a tenant-wide write that needs its permission chain-wide (`all`): a holder with a
    * smaller scope is refused (403 PERMISSION_DENIED) before any lookup. */
   readonly scopeAll?: boolean;
@@ -223,6 +225,42 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
     body: () => ({ version: 1, reasonCode: 'other' }),
+  },
+  // S4-08c: spa transitions; permission-first gate, random IDs end in the scoped 404.
+  'POST /appointments/:id/check-in': {
+    kind: 'none',
+    anyOf: ['appointment.approve', 'appointment.create'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
+  },
+  'POST /appointments/:id/start': {
+    kind: 'none',
+    anyOf: ['appointment.approve', 'appointment.view'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
+  },
+  'POST /appointments/:id/complete': {
+    kind: 'none',
+    anyOf: ['appointment.approve', 'appointment.view'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
+  },
+  'POST /appointments/:id/cancel': {
+    kind: 'none',
+    anyOf: ['appointment.approve', 'appointment.create'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1, reasonCode: 'other' }),
+  },
+  'POST /appointments/:id/no-show': {
+    kind: 'none',
+    anyOf: ['appointment.approve', 'appointment.create'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
   },
   // S3-13a: the customer timeline (four cases: customer-timeline-http.test.ts).
   'GET /customers/:id/timeline': { kind: 'customer' },

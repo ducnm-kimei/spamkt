@@ -448,3 +448,18 @@ export async function addRoleHolder(t: TenantWorld, roleId: string, loc: Loc): P
   );
   return userId;
 }
+
+/** True when some assignment of `actor` grants `permission` with the narrowest `own` scope. */
+export function holdsOwnScope(
+  matrix: Record<string, (Scope | undefined)[]>,
+  actor: Actor,
+  permission: string,
+  custom: Partial<Record<string, Scope>> = CUSTOM_GRANTS,
+): boolean {
+  return actor.assignments.some(
+    (a) =>
+      (a.role === 'custom'
+        ? custom[permission]
+        : matrix[permission]?.[SYSTEM_COLUMNS.indexOf(a.role)]) === 'own',
+  );
+}

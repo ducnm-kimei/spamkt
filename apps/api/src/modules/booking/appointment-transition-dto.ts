@@ -1,3 +1,4 @@
+import { clinicalNoteCreateSchema, CLINICAL_TEXT_MAX } from '@spamkt/shared';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { z } from 'zod';
 import { AppointmentWriteResultDto } from './appointment-write-dto.js';
@@ -43,4 +44,33 @@ export class ProposeAppointmentResultDto extends AppointmentWriteResultDto {
       'One-time base64url proposal bearer token; null when no customer 1-1 conversation exists.',
   })
   proposalLink!: string | null;
+}
+
+export const spaVersionSchema = z.strictObject({ version });
+export const cancelTransitionSchema = rejectTransitionSchema;
+export const completeTransitionSchema = z.strictObject({
+  version,
+  clinicalNote: clinicalNoteCreateSchema
+    .partial({ branchId: true })
+    .extend({ kind: z.literal('session_note') })
+    .optional(),
+});
+export class SpaVersionDto {
+  @ApiProperty({ minimum: 1, maximum: 2147483646 }) version!: number;
+}
+export class CancelAppointmentDto extends RejectAppointmentDto {}
+export class SessionNoteDto {
+  @ApiProperty({ enum: ['session_note'] }) kind!: 'session_note';
+  @ApiProperty({ minLength: 1, maxLength: CLINICAL_TEXT_MAX }) body!: string;
+  @ApiPropertyOptional({ format: 'uuid' }) branchId?: string;
+}
+export class CompleteAppointmentDto extends SpaVersionDto {
+  @ApiPropertyOptional({ type: SessionNoteDto }) clinicalNote?: SessionNoteDto;
+}
+export class SessionNoteResultDto {
+  @ApiProperty() saved!: boolean;
+  @ApiPropertyOptional({ enum: ['permission', 'consent'] }) reason?: 'permission' | 'consent';
+}
+export class CompleteAppointmentResultDto extends AppointmentWriteResultDto {
+  @ApiPropertyOptional({ type: SessionNoteResultDto }) clinicalNote?: SessionNoteResultDto;
 }
