@@ -18,6 +18,7 @@ import {
   buildWorld,
   coverageOf,
   type Loc,
+  holdsOwnScope,
   parsePermissionsDoc,
   staffInScope,
   type TenantWorld,
@@ -75,7 +76,10 @@ const call = (
 function expectation(row: Row, spec: RouteSpec, actor: Actor, loc: Loc, tenant: TenantWorld) {
   const ok = spec.ok ?? row.httpCode;
   const okCode = spec.okCode ?? '';
-  if (spec.anyOf?.some((p) => coverageOf(matrix, tenant, actor, p).holds) === false)
+  if (
+    spec.anyOf?.some((p) => coverageOf(matrix, tenant, actor, p).holds) === false &&
+    !(spec.performerOwn !== undefined && holdsOwnScope(matrix, actor, spec.performerOwn))
+  )
     return { status: 403, code: 'PERMISSION_DENIED' };
   if (row.access === 'permission') {
     const c = coverageOf(matrix, tenant, actor, row.permission!);
@@ -248,7 +252,8 @@ describe.each(guardedRows)('$access $route', (row) => {
           (row.access !== 'permission' ||
             coverageOf(matrix, world.a, actor, row.permission!).holds) &&
           (spec.anyOf === undefined ||
-            spec.anyOf.some((p) => coverageOf(matrix, world.a, actor, p).holds));
+            spec.anyOf.some((p) => coverageOf(matrix, world.a, actor, p).holds) ||
+            (spec.performerOwn !== undefined && holdsOwnScope(matrix, actor, spec.performerOwn)));
         if (!gate) continue;
         const target = await makeTarget(
           spec,

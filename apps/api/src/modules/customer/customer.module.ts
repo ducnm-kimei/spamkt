@@ -20,6 +20,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
 
 @Module({
   imports: [AuditModule, RbacModule, CryptoModule],
+  exports: [ClinicalService],
   controllers: [CustomerController, DefinitionsController, ClinicalController],
   // CustomerWriteService (S3-10d) injects AuditWriter and CryptoService.
   providers: [

@@ -151,7 +151,7 @@ export async function updateProfile(
   return rows[0];
 }
 
-/** Appends one clinical note (no appointment); returns its creation instant (ISO 8601 UTC, ms). */
+/** Appends one clinical note (optionally linked to an appointment); returns its creation instant (ISO 8601 UTC, ms). */
 export async function insertNote(
   tx: Tx,
   row: {
@@ -162,6 +162,7 @@ export async function insertNote(
     bodyEnc: Buffer;
     keyVersion: number;
     authorUserId: string;
+    appointmentId?: string;
   },
 ): Promise<string> {
   const { rows } = await tx.execute<{ createdAt: string }>(sql`INSERT INTO customer_clinical_notes
@@ -169,7 +170,7 @@ export async function insertNote(
        appointment_id)
     VALUES (${row.id}::uuid, current_setting('app.tenant_id')::uuid, ${row.customerId}::uuid,
       ${row.branchId}::uuid, ${row.kind}, ${row.bodyEnc}, ${row.keyVersion},
-      ${row.authorUserId}::uuid, NULL)
+      ${row.authorUserId}::uuid, ${row.appointmentId ?? null}::uuid)
     RETURNING ${iso(sql`created_at`)} AS "createdAt"`);
   return rows[0]!.createdAt;
 }

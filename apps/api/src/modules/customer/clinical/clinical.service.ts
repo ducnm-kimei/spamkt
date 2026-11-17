@@ -148,28 +148,43 @@ export class ClinicalService {
   ): Promise<shared.ClinicalNoteWrite> {
     const parsed = shared.clinicalNoteCreateSchema.safeParse(rawBody ?? {});
     if (!parsed.success) throw badRequest();
+    return withTenant(actor.tenantId, (tx) =>
+      this.addNoteInTx(tx, actor, id, parsed.data, undefined, context),
+    );
+  }
+
+  /** The same clinical permission, consent, encryption and audit path in a caller transaction. */
+  async addNoteInTx(
+    tx: Tx,
+    actor: Actor,
+    id: string,
+    rawBody: unknown,
+    appointmentId?: string,
+    context?: AuditContext,
+  ): Promise<shared.ClinicalNoteWrite> {
+    const parsed = shared.clinicalNoteCreateSchema.safeParse(rawBody ?? {});
+    if (!parsed.success) throw badRequest();
     const { kind, body, branchId } = parsed.data;
-    return withTenant(actor.tenantId, async (tx) => {
-      const { effective, keptId } = await this.writable(tx, actor, id);
-      if (!(await clinicalBranchCovered(tx, actor.userId, effective, branchId)))
-        throw scopedNotFound();
-      await requireConsent(tx, keptId);
-      const noteId = uuidv7();
-      const binding = `customer_clinical_notes.body_enc:${noteId}`;
-      const bodyEnc = await this.seal(tx, actor.tenantId, binding, body);
-      const createdAt = await repo.insertNote(tx, {
-        id: noteId,
-        customerId: keptId,
-        branchId: branchId.toLowerCase(),
-        kind,
-        bodyEnc,
-        keyVersion: readKeyVersion(bodyEnc),
-        authorUserId: actor.userId,
-      });
-      const after = { section: 'note', action: 'created', itemId: noteId } as const;
-      await this.changed(tx, actor, keptId, after, context);
-      return shared.clinicalNoteWriteSchema.parse({ id: noteId, createdAt });
+    const { effective, keptId } = await this.writable(tx, actor, id);
+    if (!(await clinicalBranchCovered(tx, actor.userId, effective, branchId)))
+      throw scopedNotFound();
+    await requireConsent(tx, keptId);
+    const noteId = uuidv7();
+    const binding = `customer_clinical_notes.body_enc:${noteId}`;
+    const bodyEnc = await this.seal(tx, actor.tenantId, binding, body);
+    const createdAt = await repo.insertNote(tx, {
+      id: noteId,
+      customerId: keptId,
+      branchId: branchId.toLowerCase(),
+      kind,
+      bodyEnc,
+      keyVersion: readKeyVersion(bodyEnc),
+      authorUserId: actor.userId,
+      ...(appointmentId === undefined ? {} : { appointmentId }),
     });
+    const after = { section: 'note', action: 'created', itemId: noteId } as const;
+    await this.changed(tx, actor, keptId, after, context);
+    return shared.clinicalNoteWriteSchema.parse({ id: noteId, createdAt });
   }
 
   /** The sealed columns after an edit: text sealed with the newest key, null cleared, a field not

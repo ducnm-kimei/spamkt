@@ -1,3 +1,4 @@
+import { AppointmentSpaTransitionService } from './appointment-spa-transition.service.js';
 import { Body, Controller, Header, HttpCode, Param, Post, Req } from '@nestjs/common';
 import { ApiBody, ApiOkResponse, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
@@ -7,6 +8,10 @@ import { Authenticated } from '../../platform/security/route-access.js';
 import { actorOf, auditContextOf } from '../auth/me-sessions.controller.js';
 import { AppointmentWriteResultDto } from './appointment-write-dto.js';
 import {
+  SpaVersionDto,
+  CancelAppointmentDto,
+  CompleteAppointmentDto,
+  CompleteAppointmentResultDto,
   ConfirmAppointmentDto,
   RejectAppointmentDto,
   ProposeAppointmentDto,
@@ -16,7 +21,10 @@ import { AppointmentTransitionService } from './appointment-transition.service.j
 @ApiTags('booking')
 @Controller('appointments')
 export class AppointmentTransitionController {
-  constructor(private readonly service: AppointmentTransitionService) {}
+  constructor(
+    private readonly service: AppointmentTransitionService,
+    private readonly spa: AppointmentSpaTransitionService,
+  ) {}
   @Post(':id/confirm')
   @Authenticated()
   @HttpCode(200)
@@ -61,5 +69,80 @@ export class AppointmentTransitionController {
   @ApiProblemResponse(422, 'Invalid body.')
   reject(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
     return guarded(this.service.reject(actorOf(req), id, body, auditContextOf(req)));
+  }
+  @Post(':id/check-in')
+  @Authenticated()
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'checkInAppointment' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiBody({ type: SpaVersionDto })
+  @ApiOkResponse({ type: AppointmentWriteResultDto })
+  @ApiProblemResponse(403, 'Missing action permission.')
+  @ApiProblemResponse(404, 'Appointment outside scope.')
+  @ApiProblemResponse(409, 'INVALID_TRANSITION, VERSION_CONFLICT or NOT_STARTED.')
+  @ApiProblemResponse(422, 'Invalid body.')
+  checkIn(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
+    return guarded(this.spa.checkIn(actorOf(req), id, body, auditContextOf(req)));
+  }
+  @Post(':id/start')
+  @Authenticated()
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'startAppointment' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiBody({ type: SpaVersionDto })
+  @ApiOkResponse({ type: AppointmentWriteResultDto })
+  @ApiProblemResponse(403, 'Missing action permission.')
+  @ApiProblemResponse(404, 'Appointment outside scope.')
+  @ApiProblemResponse(409, 'INVALID_TRANSITION, VERSION_CONFLICT or NOT_STARTED.')
+  @ApiProblemResponse(422, 'Invalid body.')
+  start(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
+    return guarded(this.spa.start(actorOf(req), id, body, auditContextOf(req)));
+  }
+  @Post(':id/complete')
+  @Authenticated()
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'completeAppointment' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiBody({ type: CompleteAppointmentDto })
+  @ApiOkResponse({ type: CompleteAppointmentResultDto })
+  @ApiProblemResponse(403, 'Missing action permission.')
+  @ApiProblemResponse(404, 'Appointment outside scope.')
+  @ApiProblemResponse(409, 'INVALID_TRANSITION, VERSION_CONFLICT or NOT_STARTED.')
+  @ApiProblemResponse(422, 'Invalid body.')
+  complete(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
+    return guarded(this.spa.complete(actorOf(req), id, body, auditContextOf(req)));
+  }
+  @Post(':id/cancel')
+  @Authenticated()
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'cancelAppointment' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiBody({ type: CancelAppointmentDto })
+  @ApiOkResponse({ type: AppointmentWriteResultDto })
+  @ApiProblemResponse(403, 'Missing action permission.')
+  @ApiProblemResponse(404, 'Appointment outside scope.')
+  @ApiProblemResponse(409, 'INVALID_TRANSITION, VERSION_CONFLICT or NOT_STARTED.')
+  @ApiProblemResponse(422, 'Invalid body.')
+  cancel(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
+    return guarded(this.spa.cancel(actorOf(req), id, body, auditContextOf(req)));
+  }
+  @Post(':id/no-show')
+  @Authenticated()
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'noShowAppointment' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiBody({ type: SpaVersionDto })
+  @ApiOkResponse({ type: AppointmentWriteResultDto })
+  @ApiProblemResponse(403, 'Missing action permission.')
+  @ApiProblemResponse(404, 'Appointment outside scope.')
+  @ApiProblemResponse(409, 'INVALID_TRANSITION, VERSION_CONFLICT or NOT_STARTED.')
+  @ApiProblemResponse(422, 'Invalid body.')
+  noShow(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
+    return guarded(this.spa.noShow(actorOf(req), id, body, auditContextOf(req)));
   }
 }
