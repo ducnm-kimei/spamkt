@@ -146,7 +146,40 @@ export interface ApiRedisConfig {
   readonly tls?: { readonly ca?: string };
 }
 
+const bookingWindow = z.strictObject({
+  max: z.number().int().min(1).max(1000000),
+  windowSeconds: z.number().int().min(1).max(86400),
+});
+const bookingBucket = z.strictObject({ ip: bookingWindow, token: bookingWindow });
+const bookingLimits = z.strictObject({
+  read: bookingBucket.optional(),
+  hold: bookingBucket.optional(),
+  request: bookingBucket.optional(),
+  confirm: bookingBucket.optional(),
+});
+export type BookingPublicRateLimits = Record<
+  'read' | 'hold' | 'request' | 'confirm',
+  z.infer<typeof bookingBucket>
+>;
+const DEFAULT_BOOKING_LIMITS: BookingPublicRateLimits = {
+  read: { ip: { max: 60, windowSeconds: 60 }, token: { max: 120, windowSeconds: 3600 } },
+  hold: { ip: { max: 40, windowSeconds: 3600 }, token: { max: 20, windowSeconds: 3600 } },
+  request: { ip: { max: 20, windowSeconds: 3600 }, token: { max: 5, windowSeconds: 3600 } },
+  confirm: { ip: { max: 20, windowSeconds: 3600 }, token: { max: 10, windowSeconds: 3600 } },
+};
+function parseBookingLimits(raw: string | undefined): BookingPublicRateLimits {
+  try {
+    return Object.freeze({
+      ...DEFAULT_BOOKING_LIMITS,
+      ...bookingLimits.parse(raw === undefined ? {} : JSON.parse(raw)),
+    });
+  } catch {
+    throw new ConfigError([], ['BOOKING_PUBLIC_RATE_LIMITS']);
+  }
+}
+
 export interface ApiConfig {
+  readonly bookingPublicRateLimits?: BookingPublicRateLimits;
   readonly channel: ApiChannelConfig;
   readonly nodeEnv: NodeEnv;
   readonly role: AppRole;
@@ -494,6 +527,7 @@ function parseApiConfig(env: Env): ApiConfig {
   const platformAuth = platformAuthConfig.value;
   const storage = storageConfig.value;
   return Object.freeze({
+    bookingPublicRateLimits: parseBookingLimits(effective.BOOKING_PUBLIC_RATE_LIMITS),
     nodeEnv,
     channel,
     pushDelivery,

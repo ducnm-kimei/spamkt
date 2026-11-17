@@ -90,6 +90,7 @@ export const PUBLIC_SPECS: Record<string, PublicSpec> = {
   // S4-09c1: unusable tokens return 404 before body/key validation; live writes have HTTP tests.
   'POST /public/booking/:token/hold': { status: 404 },
   'POST /public/booking/:token/requests': { status: 404 },
+  'POST /public/booking/:token/proposal/confirm': { status: 404 },
 };
 
 const pwOf = new Map<string, string>();

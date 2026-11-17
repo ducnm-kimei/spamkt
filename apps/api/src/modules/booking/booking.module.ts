@@ -1,3 +1,7 @@
+import { Redis } from 'ioredis';
+import { API_CONFIG, type ApiConfig, redisOptions } from '../../platform/config/config.module.js';
+import { AUTH_REDIS_OPTIONS } from '../auth/login-limiter.js';
+import { PublicBookingLimiter } from './public/public-booking-limiter.js';
 import { PublicBookingWriteService } from './public/public-booking-write.service.js';
 import { BookingLinkController } from './booking-link.controller.js';
 import { PublicBookingController } from './public/public-booking.controller.js';
@@ -9,7 +13,7 @@ import { AppointmentSpaTransitionService } from './appointment-spa-transition.se
 // S4-05: tenant and branch booking configuration.
 import { AppointmentTransitionController } from './appointment-transition.controller.js';
 import { AppointmentTransitionService } from './appointment-transition.service.js';
-import { Module } from '@nestjs/common';
+import { Inject, Module, type OnApplicationShutdown } from '@nestjs/common';
 import { AvailabilityService } from './availability.service.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { RbacModule } from '../rbac/rbac.module.js';
@@ -29,6 +33,8 @@ import { AppointmentWriteService } from './appointment-write.service.js';
 import { AppointmentsService } from './appointments.service.js';
 import { CustomerAppointmentsController } from './customer-appointments.controller.js';
 
+const BOOKING_PUBLIC_REDIS = Symbol('BOOKING_PUBLIC_REDIS');
+
 @Module({
   imports: [AuditModule, RbacModule, CustomerModule],
   controllers: [
@@ -45,6 +51,25 @@ import { CustomerAppointmentsController } from './customer-appointments.controll
   ],
   exports: [AvailabilityService, HoldService],
   providers: [
+    {
+      provide: BOOKING_PUBLIC_REDIS,
+      inject: [API_CONFIG],
+      useFactory: (config: ApiConfig) => {
+        const redis = new Redis({
+          ...redisOptions(config.redis),
+          ...AUTH_REDIS_OPTIONS,
+          lazyConnect: true,
+        });
+        redis.on('error', () => undefined);
+        return redis;
+      },
+    },
+    {
+      provide: PublicBookingLimiter,
+      inject: [BOOKING_PUBLIC_REDIS, API_CONFIG],
+      useFactory: (redis: Redis, config: ApiConfig) =>
+        new PublicBookingLimiter(redis, config.auth!.jwtSecret, config.bookingPublicRateLimits!),
+    },
     PublicBookingWriteService,
     PublicBookingService,
     BrandingStorage,
@@ -62,4 +87,9 @@ import { CustomerAppointmentsController } from './customer-appointments.controll
     AppointmentSpaTransitionService,
   ],
 })
-export class BookingModule {}
+export class BookingModule implements OnApplicationShutdown {
+  constructor(@Inject(BOOKING_PUBLIC_REDIS) private readonly redis: Redis) {}
+  onApplicationShutdown(): void {
+    this.redis.disconnect();
+  }
+}

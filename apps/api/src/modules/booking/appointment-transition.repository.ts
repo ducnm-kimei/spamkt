@@ -17,7 +17,7 @@ type Input = {
   row: Row;
   to: AppointmentStatus;
   version: number;
-  actor: { kind: 'user'; id: string } | { kind: 'system' };
+  actor: { kind: 'user'; id: string } | { kind: 'system' } | { kind: 'anonymous' };
   reasonCode?: (typeof TRANSITION_REASON_CODES)[number];
   reason?: string;
   allocation?: {
@@ -52,7 +52,7 @@ export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) 
   ).rows[0];
   if (!saved) throw fail(409, 'VERSION_CONFLICT');
   await tx.execute(sql`INSERT INTO appointment_status_history(id,tenant_id,appointment_id,from_status,to_status,actor_kind,actor_user_id,reason_code,reason)
-    VALUES (${uuid()},current_setting('app.tenant_id')::uuid,${row.id},${row.status},${to},${actor.kind},${actor.kind === 'user' ? actor.id : null},${reasonCode ?? null},${reason ?? null})`);
+    VALUES (${uuid()},current_setting('app.tenant_id')::uuid,${row.id},${row.status},${to},${actor.kind === 'anonymous' ? 'customer' : actor.kind},${actor.kind === 'user' ? actor.id : null},${reasonCode ?? null},${reason ?? null})`);
   await tx.execute(sql`INSERT INTO outbox_events(id,tenant_id,event_type,payload_version,payload)
     VALUES (${uuidv5(`${row.id.toLowerCase()}/${to}`, uuidv5.URL)},current_setting('app.tenant_id')::uuid,${'appointment.' + to},1,${JSON.stringify(
       to === 'completed'
