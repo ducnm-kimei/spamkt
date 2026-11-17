@@ -3,6 +3,11 @@ import { z } from 'zod';
 export const PUBLIC_BOOKING_ERROR_CODES = {
   BOOKING_LINK_INVALID: 'BOOKING_LINK_INVALID',
   BOOKING_DISABLED: 'BOOKING_DISABLED',
+  SLOT_TAKEN: 'SLOT_TAKEN',
+  HOLD_EXPIRED: 'HOLD_EXPIRED',
+  BOOKING_ALREADY_OPEN: 'BOOKING_ALREADY_OPEN',
+  CONSENT_TEXT_CHANGED: 'CONSENT_TEXT_CHANGED',
+  INVALID_PHONE: 'INVALID_PHONE',
 } as const;
 export const publicBookingTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 export const publicSlotsQuerySchema = z.strictObject({
@@ -51,3 +56,27 @@ export const publicSlotsResponseSchema = z.strictObject({
 });
 export type PublicBookingView = z.infer<typeof publicBookingViewSchema>;
 export type PublicSlotsResponse = z.infer<typeof publicSlotsResponseSchema>;
+
+export const publicHoldBodySchema = z.strictObject({
+  serviceId: z.uuid(),
+  startsAt: z.iso.datetime(),
+  performerUserId: z.uuid().optional(),
+});
+export const publicHoldResponseSchema = z.strictObject({
+  startsAt: z.iso.datetime(),
+  endsAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime(),
+});
+export const publicBookingRequestBodySchema = z.strictObject({
+  serviceId: z.uuid(),
+  consent: z.literal(true),
+  consentTextVersion: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/),
+  contactName: z.string().min(1).max(200).optional(),
+  contactPhone: z.string().optional(),
+  note: z.string().max(500).optional(),
+});
+export const publicBookingRequestResponseSchema = z.strictObject({
+  status: z.literal('pending'),
+  startsAt: z.iso.datetime(),
+  serviceName: z.string(),
+});
