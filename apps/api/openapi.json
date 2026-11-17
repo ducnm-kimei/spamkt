@@ -13022,6 +13022,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingLinkResponseDto"
+                }
+              }
+            },
+            "description": "Idempotent replay."
+          },
           "201": {
             "content": {
               "application/json": {

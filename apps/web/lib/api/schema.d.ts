@@ -8719,6 +8719,15 @@ export interface operations {
       };
     };
     responses: {
+      /** @description Idempotent replay. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookingLinkResponseDto'];
+        };
+      };
       201: {
         headers: {
           [name: string]: unknown;

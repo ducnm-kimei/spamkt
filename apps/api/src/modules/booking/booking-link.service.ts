@@ -43,6 +43,7 @@ export class BookingLinkService {
         const p = await effectiveOf(tx, userId);
         requireAny(p, ['appointment.create']);
         requireAny(p, ['chat.send']);
+        requireAny(p, ['customer.view']);
         const body = createBookingLinkBodySchema.safeParse(raw);
         if (!body.success) throw new AppException(400, 'BAD_REQUEST');
         const externalMessageId = body.data.externalMessageId.toLowerCase();
@@ -57,6 +58,7 @@ export class BookingLinkService {
             customerId: conversations.customerId,
             branchId: conversations.branchId,
             threadType: conversations.threadType,
+            accountId: conversations.channelAccountId,
           })
           .from(conversations)
           .where(
@@ -93,6 +95,15 @@ export class BookingLinkService {
           )
           .limit(1);
         if (!customer.length) throw scopedNotFound();
+        const prior = await repo.replay(
+          tx,
+          tenantId,
+          userId,
+          conversationId,
+          externalMessageId,
+          target.accountId,
+        );
+        if (prior) return bookingLinkResponseSchema.parse(prior);
         const settings = (
           await tx.execute<{ settings: unknown }>(
             sql`SELECT settings FROM tenants WHERE id=${tenantId}`,
@@ -100,8 +111,6 @@ export class BookingLinkService {
         ).rows[0]?.settings;
         if (!effectiveBookingSettings(settings).publicEnabled)
           throw new AppException(409, 'BOOKING_DISABLED');
-        const prior = await repo.replay(tx, tenantId, userId, conversationId, externalMessageId);
-        if (prior) return bookingLinkResponseSchema.parse(prior);
         const made = await repo.createLink(tx, tenantId, userId, {
           ...target,
           customerId: target.customerId,
@@ -132,11 +141,16 @@ export class BookingLinkService {
         });
       });
     // A manual send can race the account's external-message key; retry once after rollback.
-    return attempt().catch((error: unknown) => {
+    const mapConflict = (error: unknown): never => {
       if (error instanceof AppException && error.code === 'IDEMPOTENCY_KEY_REUSED')
         throw scopedNotFound();
+      throw error;
+    };
+    return attempt().catch((error: unknown) => {
+      if (error instanceof AppException && error.code === 'IDEMPOTENCY_KEY_REUSED')
+        return mapConflict(error);
       if (sqlStateOf(error) !== '23505') throw error;
-      return attempt();
+      return attempt().catch(mapConflict);
     });
   }
 }

@@ -3,7 +3,8 @@ import { BOOKING_LINK_MAX_LIVE } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
-import { findOutboundByExternalId } from '../chat/send/outbound.repository.js';
+import { findByKey } from '../chat/inbound/message.repository.js';
+import { loadMessage } from '../chat/send/outbound.repository.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 
 type Target = { customerId: string; branchId: string; id: string };
@@ -13,11 +14,21 @@ const linkView = (row: { id: string; expiresAt: Date | string }) => ({
   expiresAt: new Date(row.expiresAt).toISOString(),
 });
 /** Serialize retries before the customer/branch cap lock; all reads remain under RLS. */
-export async function replay(tx: Tx, tenantId: string, userId: string, id: string, key: string) {
+export async function replay(
+  tx: Tx,
+  tenantId: string,
+  userId: string,
+  id: string,
+  key: string,
+  accountId: string,
+) {
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(${`booking_send:${tenantId}:${key}`},0))`,
   );
-  const row = await findOutboundByExternalId(tx, key);
+  const existing = await findByKey(tx, accountId, 'external_message_id', key, null);
+  if (existing === null) return undefined;
+  if ('placeholder' in existing) throw scopedNotFound();
+  const row = await loadMessage(tx, existing.messageId, existing.sentAt);
   if (!row) return undefined;
   if (row.conversationId !== id || row.sentByUserId !== userId) throw scopedNotFound();
   const token = row.rawText?.match(/\/dat-lich\/([A-Za-z0-9_-]{43})$/)?.[1];

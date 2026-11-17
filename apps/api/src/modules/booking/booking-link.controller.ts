@@ -1,13 +1,14 @@
-import { Body, Controller, Header, HttpCode, Inject, Param, Post, Req } from '@nestjs/common';
+import { Body, Controller, Header, HttpCode, Inject, Param, Post, Req, Res } from '@nestjs/common';
 import {
   ApiBody,
   ApiCreatedResponse,
   ApiOperation,
+  ApiOkResponse,
   ApiParam,
   ApiProperty,
   ApiTags,
 } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { guarded } from '../../platform/http/request.js';
 import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { RequirePermission } from '../../platform/security/route-access.js';
@@ -42,6 +43,7 @@ export class BookingLinkController {
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiBody({ type: CreateBookingLinkDto })
   @ApiCreatedResponse({ type: BookingLinkResponseDto })
+  @ApiOkResponse({ type: BookingLinkResponseDto, description: 'Idempotent replay.' })
   @ApiProblemResponse(400, 'BAD_REQUEST: invalid body.')
   @ApiProblemResponse(
     403,
@@ -52,11 +54,20 @@ export class BookingLinkController {
     409,
     'BOOKING_DISABLED, BOOKING_LINK_NOT_ONE_TO_ONE or CHANNEL_ACCOUNT_REMOVED.',
   )
-  create(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
+  async create(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
     // TenantMiddleware accepted this Host; SameOriginGuard checked its single value. Protocol
     // uses the existing Express TRUST_PROXY policy, never an arbitrary forwarded host header.
     const origin = new URL(`${req.protocol}://${req.headers.host!}`);
     origin.hostname = origin.hostname.replace(/\.$/, '');
-    return guarded(this.service.create(actorOf(req), id, body, origin.origin, auditContextOf(req)));
+    const result = await guarded(
+      this.service.create(actorOf(req), id, body, origin.origin, auditContextOf(req)),
+    );
+    if (result.replayed) res.status(200);
+    return result;
   }
 }

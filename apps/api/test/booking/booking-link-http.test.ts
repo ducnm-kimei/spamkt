@@ -83,13 +83,50 @@ it('rejects disabled booking and group threads without writes', async () => {
   expect(json(r.text).code).toBe('BOOKING_LINK_NOT_ONE_TO_ONE');
   expect(await state()).toEqual(before);
 });
+it('denies missing customer.view before looking up any conversation', async () => {
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`
+    INSERT INTO role_permissions(tenant_id,role_id,permission_key,scope)
+    SELECT ${f.tenant},role_id,'chat.send','all' FROM user_branch_roles
+    WHERE user_id=${f.actors.createOnly.userId}`),
+  );
+  try {
+    for (const target of [conversation, group, uuid()]) {
+      const reply = await call('createOnly', target);
+      expect(reply.status, reply.text).toBe(403);
+      expect(json(reply.text).code).toBe('PERMISSION_DENIED');
+    }
+  } finally {
+    await withTenant(f.tenant, (tx) =>
+      tx.execute(sql`
+      DELETE FROM role_permissions WHERE permission_key='chat.send' AND role_id IN
+      (SELECT role_id FROM user_branch_roles WHERE user_id=${f.actors.createOnly.userId})`),
+    );
+  }
+});
+it('replays an existing link after public booking is disabled without another message', async () => {
+  const key = uuid();
+  const created = await call('owner', conversation, key);
+  expect(created.status, created.text).toBe(201);
+  const body = bookingLinkResponseSchema.parse(json(created.text));
+  const before = await state();
+  await enabled(false);
+  try {
+    const reply = await call('owner', conversation, key);
+    expect(reply.status, reply.text).toBe(200);
+    expect(bookingLinkResponseSchema.parse(json(reply.text))).toEqual({ ...body, replayed: true });
+    expect(await state()).toEqual(before);
+  } finally {
+    await enabled(true);
+  }
+});
 it('queues one manual job and replays the same link and message, including concurrent requests', async () => {
   const key = uuid();
   const replies = await Promise.all([
     call('owner', conversation, key),
     call('owner', conversation, key),
   ]);
-  for (const r of replies) expect(r.status, r.text).toBe(201);
+  expect(replies.map((r) => r.status).sort()).toEqual([200, 201]);
   const [a, b] = replies.map((r) => bookingLinkResponseSchema.parse(json(r.text)));
   expect(a!.link).toEqual(b!.link);
   expect(a!.message).toEqual(b!.message);
