@@ -11,6 +11,7 @@ import {
   type BookingTemplateKey,
 } from '@spamkt/shared';
 import { queueAppointmentNotice } from '../../src/modules/booking/appointment-notice.js';
+import { findLinkByDigest } from '../../src/modules/booking/public/public-booking.repository.js';
 import { send } from '../support/http.js';
 import { fixture, json, withTenant, sql, uuid } from './appointments-write.fixture.js';
 
@@ -296,7 +297,10 @@ it('proposal for a merged customer links and notifies on the kept conversation',
           FROM booking_links WHERE appointment_id=${id} AND purpose='proposal'`)
       ).rows,
   );
-  expect(links).toEqual([{ conversationId: conversation, customerId: merged }]);
+  // The link must belong to the kept customer: the public lookup ignores merged customers.
+  expect(links).toEqual([{ conversationId: conversation, customerId: f.customer }]);
+  const resolved = await withTenant(f.tenant, (tx) => findLinkByDigest(tx, digest(token)));
+  expect(resolved).toMatchObject({ kind: 'proposal', customerId: f.customer });
   const rows = await notices(id);
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ key: keyOf(id, 'proposed'), conversationId: conversation });
