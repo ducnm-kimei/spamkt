@@ -43,6 +43,11 @@ export const JOB_CATALOGUE = {
   // S3-16b (US-INB-14; brainstorm §3.3; invariants 1, 7): conversation id only. Its worker comes
   // in S3-16c; until then the job waits in the `reminder` queue.
   'sla.check': { queue: 'reminder', data: { 1: jobData({ conversationId: uuid }) } },
+  'booking.proposal_expiry': {
+    queue: 'reminder',
+    data: { 1: z.strictObject({ appointmentId: uuid, proposedStartsAt: z.iso.datetime() }) },
+  },
+  'booking.pending_overdue': { queue: 'reminder', data: { 1: jobData({ appointmentId: uuid }) } },
   // Expired session / token cleanup of the envelope's tenant (S1-06): no data, the tenant is all.
   'auth.token_cleanup': { queue: 'maintenance', data: { 1: jobData({}) } },
   // Expired booking holds are cleaned per tenant in bounded batches (S4-06b).

@@ -157,7 +157,11 @@ describe('sla.check runner (S3-16c)', () => {
   it('is registered on the reminder queue of the production worker', () => {
     const found = WORKER_REGISTRATIONS.filter((r) => r.queue === 'reminder');
     expect(found).toHaveLength(1);
-    expect(Object.keys(found[0]!.handlers)).toEqual(['sla.check']);
+    expect(Object.keys(found[0]!.handlers)).toEqual([
+      'sla.check',
+      'booking.proposal_expiry',
+      'booking.pending_overdue',
+    ]);
     expect(found[0]!.concurrency).toBe(4);
   });
 
