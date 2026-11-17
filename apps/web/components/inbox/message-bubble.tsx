@@ -136,13 +136,19 @@ export function MessageBubble({
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-x-1 px-1 text-xs text-ink-muted">
+          {message.origin === 'system' ? (
+            <>
+              <span>{t('system')}</span>
+              {dot}
+            </>
+          ) : null}
           {label === 'other_device' || label === 'campaign' ? (
             <>
               <span>{t(label === 'campaign' ? 'campaign' : 'otherDevice')}</span>
               {dot}
             </>
           ) : null}
-          {outbound && message.sentBy ? (
+          {outbound && message.origin !== 'system' && message.sentBy ? (
             <>
               <span>{message.sentBy.name}</span>
               {dot}

@@ -1459,6 +1459,7 @@
       "unsupported": "Tin nhắn loại chưa hỗ trợ, xem trên điện thoại",
       "sticker": "Sticker",
       "otherDevice": "Gửi từ thiết bị khác",
+      "system": "Tin tự động",
       "campaign": "Campaign",
       "state": {
         "sending": "Đang gửi",

@@ -42,7 +42,9 @@ export function createMessageHandler(
       if (key && 'messageId' in key) {
         const canonical = await findMessage(tx, { id: key.messageId, sentAt: key.sentAt });
         if (
-          (canonical.origin === 'staff' || canonical.origin === 'campaign') &&
+          (canonical.origin === 'staff' ||
+            canonical.origin === 'campaign' ||
+            canonical.origin === 'system') &&
           (canonical.zaloMsgId === null || canonical.zaloMsgId === event.externalEventId)
         ) {
           const claimed = await claimProviderKey(tx, account.id, event.externalEventId, canonical);

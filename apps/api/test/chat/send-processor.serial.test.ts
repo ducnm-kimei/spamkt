@@ -320,8 +320,8 @@ async function send(f: Fixture) {
   }
   return { id: row.message.id, externalMessageId, text };
 }
-/** A campaign message (no staff user) with its campaign-priority send job. */
-async function campaign(f: Fixture) {
+/** A core-generated send without a staff user, with its matching priority. */
+async function campaign(f: Fixture, origin: 'campaign' | 'system' = 'campaign') {
   const id = uuidv7();
   const externalMessageId = uuidv7();
   const text = `Uu dai ${uuidv7()}`;
@@ -332,14 +332,14 @@ async function campaign(f: Fixture) {
         channel_account_id, direction, origin, msg_type, content_kind, text, external_message_id,
         send_status, received_at)
       VALUES (${id}, current_setting('app.tenant_id')::uuid, ${sentAt}, ${f.conversationId},
-        ${f.accountId}, 'outbound', 'campaign', 'webchat', 'text', ${text}, ${externalMessageId},
+        ${f.accountId}, 'outbound', ${origin}, 'webchat', 'text', ${text}, ${externalMessageId},
         'queued', ${sentAt})`);
     await tx.execute(sql`INSERT INTO message_keys (id, tenant_id, channel_account_id, kind,
         conversation_id, key, message_id, message_sent_at)
       VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${f.accountId},
         'external_message_id', NULL, ${externalMessageId}, ${id}, ${sentAt})`);
     const ref = await verifyAccount(tx, f.accountId, accountOfTenant);
-    const data = { messageId: id, priority: 'campaign' };
+    const data = { messageId: id, priority: origin === 'system' ? 'manual' : 'campaign' };
     await enqueue(tx, { tenantId: f.tenantId, type: 'message.send', version: 1, data }, ref);
   });
   for (let attempt = 0; attempt < 10; attempt += 1) {
@@ -442,6 +442,32 @@ const removeAccount = (f: { tenantId: string; accountId: string }) =>
   );
 
 describe('send processor: results', () => {
+  it.each(['before_result', 'after_result'] as const)(
+    'system uses staff wire origin and manual priority, retaining system after echo %s',
+    async (order) => {
+      const f = await fixture(order);
+      const gw = gateway(f, viaFake(f));
+      const m = await campaign(f, 'system');
+      await startSendWorker();
+      await eventually(async () => expect((await row(f, m.id)).status).toBe('sent'));
+      if (order === 'after_result') await f.fake.flushEchoes();
+      await drained(f.accountId, f.outcomes, 2);
+      expect(gw.commands).toHaveLength(1);
+      expect(gw.commands[0]!.command).toMatchObject({ origin: 'staff', priority: 'manual' });
+      const rows = await withTenant(
+        f.tenantId,
+        async (tx) =>
+          (
+            await tx.execute(sql`SELECT id, origin, zalo_msg_id FROM messages
+          WHERE channel_account_id = ${f.accountId} AND origin <> 'customer'
+              AND merged_into_id IS NULL`)
+          ).rows,
+      );
+      expect(rows).toEqual([{ id: m.id, origin: 'system', zalo_msg_id: 'fake-msg-1' }]);
+    },
+    LONG,
+  );
+
   it.each(['before_result', 'after_result'] as const)(
     'sent (echo %s): one command, row sent with its Zalo id, one status event, one message',
     async (order) => {

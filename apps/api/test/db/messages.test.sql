@@ -172,6 +172,30 @@ BEGIN
  INSERT INTO customers(id,tenant_id,primary_branch_id,source) VALUES(cu,a,ba,'zalo');
  INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
  VALUES(cv,a,ca,ba,'user','a',cu,ts,ts),(cv2,a,ca,ba,'user','a2',cu,ts,ts),(cv3,a,ca2,ba,'user','account2',cu,ts,ts);
+ -- S4-10a: system sends have correlation, no user, and the send text bound.
+ INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,text,external_message_id,send_status,received_at)
+ VALUES(gen_random_uuid(),a,ts,cv,ca,'outbound','system','webchat','text',repeat('x',4000),gen_random_uuid(),'queued',ts);
+ FOR n IN 1..4 LOOP
+  BEGIN
+   INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,text,external_message_id,sent_by_user_id,send_status,received_at)
+   VALUES(gen_random_uuid(),a,ts,cv,ca,CASE WHEN n=4 THEN 'inbound' ELSE 'outbound' END,'system','webchat','text',
+    repeat('x',CASE WHEN n=2 THEN 4001 ELSE 4000 END),CASE WHEN n=1 THEN NULL ELSE gen_random_uuid() END,
+    CASE WHEN n=3 THEN ua ELSE NULL END,CASE WHEN n=1 THEN NULL ELSE 'queued' END,ts);
+   RAISE EXCEPTION 'system invalid case % accepted',n;
+  EXCEPTION WHEN check_violation THEN NULL; END;
+ END LOOP;
+ -- Maintenance above creates future partitions too; every child must match the new parent CHECKs.
+ FOR part IN SELECT inhrelid FROM pg_inherits WHERE inhparent='messages'::regclass LOOP
+  FOREACH col IN ARRAY ARRAY['messages_origin','messages_external_id_matches_origin','messages_send_text_length'] LOOP
+   SELECT pg_get_expr(conbin,conrelid) INTO got FROM pg_constraint
+    WHERE conrelid=part AND conname=col AND contype='c' AND convalidated;
+   SELECT pg_get_expr(conbin,conrelid) INTO expected FROM pg_constraint
+    WHERE conrelid='messages'::regclass AND conname=col;
+   IF got IS NULL OR position('''system''' IN got)=0 OR got IS DISTINCT FROM expected THEN
+    RAISE EXCEPTION 'partition % CHECK % differs: %',part,col,got;
+   END IF;
+  END LOOP;
+ END LOOP;
  -- 3. Each N is a real INSERT; each invalid case has its own exception block.
  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at,text) VALUES(gen_random_uuid(),a,ts,cv,ca,'inbound','customer','webchat','text','provider',ts,repeat('x',20000));
  BEGIN

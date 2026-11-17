@@ -3533,7 +3533,7 @@ export interface components {
        */
       linkUrl?: string;
       /** @enum {string} */
-      origin: 'customer' | 'other_device' | 'staff' | 'campaign';
+      origin: 'customer' | 'other_device' | 'staff' | 'campaign' | 'system';
       recalled: boolean;
       sendError: string | null;
       /** @enum {string|null} */
@@ -4276,7 +4276,7 @@ export interface components {
        */
       linkUrl?: string;
       /** @enum {string} */
-      origin: 'customer' | 'other_device' | 'staff' | 'campaign';
+      origin: 'customer' | 'other_device' | 'staff' | 'campaign' | 'system';
       /** Format: date-time */
       recalledAt: string;
       senderName: string | null;
