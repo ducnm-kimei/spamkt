@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { v5 as uuidv5 } from 'uuid';
 import { sanitizeAuditEntry } from '../../src/modules/audit/audit-entry.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { send } from '../support/http.js';
@@ -78,9 +79,39 @@ it('races two customer links and converts once with private contact data and ato
   const first = await post(token, 'requests', requestBody());
   expect(first.status, first.text).toBe(201);
   expect(Object.keys(json(first.text)).sort()).toEqual(['serviceName', 'startsAt', 'status']);
+  const appointmentId = await withTenant(f.tenant, async (tx) => {
+    const row = (
+      await tx.execute<{ id: string }>(sql`SELECT id::text FROM appointments
+        WHERE booking_link_id=(SELECT id FROM booking_links WHERE token_digest=${digest(token)})`)
+    ).rows[0]!;
+    return row.id;
+  });
+  const jobs = () =>
+    withTenant(
+      f.tenant,
+      async (tx) =>
+        (
+          await tx.execute(sql`SELECT id,payload FROM outbox_events
+          WHERE event_type='queue.job' AND payload->'data'->>'appointmentId'=${appointmentId}`)
+        ).rows,
+    );
+  const expectedJobs = [
+    {
+      id: uuidv5(`${appointmentId}/pending_overdue`, uuidv5.URL),
+      payload: {
+        tenantId: f.tenant,
+        type: 'booking.pending_overdue',
+        version: 1,
+        jobId: uuidv5(`${appointmentId}/pending_overdue`, uuidv5.URL),
+        data: { appointmentId },
+      },
+    },
+  ];
+  expect(await jobs()).toEqual(expectedJobs);
   const replay = await post(token, 'requests', requestBody());
   expect(replay.status, replay.text).toBe(201);
   expect(replay.text).toBe(first.text);
+  expect(await jobs()).toEqual(expectedJobs);
   expect(await snapshot()).toEqual(before);
   await withTenant(f.tenant, async (tx) => {
     const rows = (await tx.execute(sql`SELECT * FROM appointments WHERE source='booking_link'`))
