@@ -54,6 +54,16 @@ describe('booking templates', () => {
       renderBookingTemplate('received', 'Chào {ten_khach}', { ten_khach: 'Lan 0912345678' }),
     ).not.toContain('0912345678');
   });
+  it('preserves booking links while still masking phone variables', () => {
+    const link = `/dat-lich/A123456789012${'B'.repeat(43 - 13)}`;
+    const rendered = renderBookingTemplate('proposed', '{ten_khach} {link}', {
+      ten_khach: 'Lan 0912345678',
+      link,
+    });
+    expect(rendered).not.toContain('0912345678');
+    expect(rendered).toContain('Lan ');
+    expect(rendered.endsWith(link)).toBe(true);
+  });
   it('preserves placeholders that are not allowed for the template key', () => {
     expect(renderBookingTemplate('received', 'Link {link}; lý do {ly_do}', {})).toBe(
       'Link {link}; lý do {ly_do}',

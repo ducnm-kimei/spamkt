@@ -50,14 +50,22 @@ export function renderBookingTemplate(
   text: string,
   vars: Partial<Record<Variable, string>>,
 ): string {
-  const rendered = text.replace(/\{([^{}]+)\}/g, (token, variable: string) => {
-    if (!(BOOKING_TEMPLATE_ALLOWED[key] as readonly string[]).includes(variable)) return token;
-    const value = vars[variable as Variable];
-    return value === undefined
-      ? token
-      : [...value].slice(0, BOOKING_TEMPLATE_VARIABLES[variable as Variable]).join('');
-  });
-  return [...maskPhonesInText(rendered)].slice(0, BOOKING_RENDERED_MAX).join('');
+  const parts: string[] = [];
+  let offset = 0;
+  for (const match of text.matchAll(/\{([^{}]+)\}/g)) {
+    parts.push(maskPhonesInText(text.slice(offset, match.index)));
+    const [token, variable] = match;
+    const allowed = (BOOKING_TEMPLATE_ALLOWED[key] as readonly string[]).includes(variable!);
+    const value = allowed ? vars[variable as Variable] : undefined;
+    if (value === undefined) parts.push(maskPhonesInText(token));
+    else {
+      const cut = [...value].slice(0, BOOKING_TEMPLATE_VARIABLES[variable as Variable]).join('');
+      parts.push(variable === 'link' ? cut : maskPhonesInText(cut));
+    }
+    offset = match.index + token.length;
+  }
+  parts.push(maskPhonesInText(text.slice(offset)));
+  return [...parts.join('')].slice(0, BOOKING_RENDERED_MAX).join('');
 }
 
 const appointmentTimeFormatter = new Intl.DateTimeFormat('en-GB', {

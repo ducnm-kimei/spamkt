@@ -267,7 +267,7 @@ async function writeQueued(
 export type QueueSystemInput = Omit<QueueOutboundInput, 'userId'>;
 type SystemQueueResult =
   | { queued: true; row: OutboundRow }
-  | { queued: false; reason: 'replayed' | 'not_one_to_one' | 'channel_removed' };
+  | { queued: false; reason: 'replayed' | 'not_found' | 'not_one_to_one' | 'channel_removed' };
 
 /** For already-authorized domain operations, inside their withTenant transaction. No user scope,
  * customer lock or assignment: only the conversation is locked, never the channel account. */
@@ -288,7 +288,7 @@ export async function queueSystemMessage(
       ON ca.tenant_id = c.tenant_id AND ca.id = c.channel_account_id
     WHERE c.id = ${conversationId} FOR UPDATE OF c`);
   const conversation = rows[0];
-  if (conversation === undefined) throw scopedNotFound();
+  if (conversation === undefined) return { queued: false, reason: 'not_found' };
   const { accountId } = conversation;
   const existing = await findByKey(
     tx,
@@ -297,7 +297,11 @@ export async function queueSystemMessage(
     input.externalMessageId,
     null,
   );
-  if (existing !== null) return { queued: false, reason: 'replayed' };
+  if (existing !== null && !('placeholder' in existing)) {
+    const row = await loadMessage(tx, existing.messageId, existing.sentAt);
+    if (row?.conversationId === conversationId && row.message.origin === 'system')
+      return { queued: false, reason: 'replayed' };
+  }
   if (conversation.threadType !== 'user' || conversation.customerId === null)
     return { queued: false, reason: 'not_one_to_one' };
   if (conversation.lifecycle === 'removed') return { queued: false, reason: 'channel_removed' };

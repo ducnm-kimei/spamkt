@@ -149,4 +149,7 @@ describe('queueSystemMessage', () => {
     expect(await queue(f.conversationId)).toEqual({ queued: false, reason });
     expect(await stored(f.conversationId)).toEqual({ messages: [], jobs: [] });
   });
+  it('returns not_found for a missing conversation', async () => {
+    expect(await queue(uuidv7())).toEqual({ queued: false, reason: 'not_found' });
+  });
 });
