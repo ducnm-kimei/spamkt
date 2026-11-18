@@ -4,9 +4,8 @@
 // the kind is about NOW, computes the recipients with each user's CURRENT permissions and the
 // API's own scope query (appointmentScopeWhere, never by hand), then writes `notifications`
 // (conversation_id NULL, ref_id = the appointment) and rings the bell. Ids and the kind only: no
-// customer name, service, time or note is read, logged or queued; no audit.
-// Kinds `appointment_assigned` / `appointment_proposal_failed` are in the enum; their runner
-// branch comes in S4-11b.
+// customer name, service or note is read, logged or queued; no audit. Proposal time is read only
+// for the notification dedupe key, never placed in job data.
 import { scopeOf } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
@@ -105,24 +104,60 @@ export async function appointmentNotifyRecipients(
   return [...found];
 }
 
+type CurrentAppointment = NotifyAppointment & {
+  performerUserId: string | null;
+  proposedStartsAt: string | null;
+};
+
+async function performerRecipient(tx: Tx, appointment: CurrentAppointment): Promise<string[]> {
+  const userId = appointment.performerUserId;
+  if (userId === null) return [];
+  const active = await tx.execute(
+    sql`SELECT 1 FROM users WHERE id=${userId}::uuid AND status='active'`,
+  );
+  if (!active.rows.length) return [];
+  const loaded = await loadEffectivePermissions(tx, userId);
+  const view = loaded && scopeOf(loaded.effective, 'appointment.view');
+  if (!view) return [];
+  const seen = await tx.execute(sql`SELECT 1 FROM appointments a WHERE a.id=${appointment.id}::uuid
+    AND ${appointmentScopeWhere({ userId, scope: view })}`);
+  return seen.rows.length === 1 ? [userId] : [];
+}
+
 /** The appointment when its state still matches what the kind announces, else null. */
 async function readCurrent(
   tx: Tx,
   id: string,
   kind: AppointmentNotifyKind,
-): Promise<NotifyAppointment | null> {
+): Promise<CurrentAppointment | null> {
   const overdue =
     kind === 'appointment_pending_overdue' ? sql`AND clock_timestamp() < starts_at` : sql``;
-  const { rows } = await tx.execute<NotifyAppointment>(sql`SELECT id::text AS id,
-      branch_id::text AS "branchId", customer_id::text AS "customerId"
-    FROM appointments WHERE id = ${id}::uuid AND status = 'pending' ${overdue}`);
+  const state =
+    kind === 'appointment_assigned'
+      ? sql`status IN ('confirmed','checked_in','in_progress') AND performer_user_id IS NOT NULL`
+      : kind === 'appointment_proposal_failed'
+        ? sql`status = 'proposed' AND proposed_starts_at IS NOT NULL`
+        : sql`status = 'pending'`;
+  const { rows } = await tx.execute<CurrentAppointment>(sql`SELECT id::text AS id,
+      branch_id::text AS "branchId", customer_id::text AS "customerId",
+      performer_user_id::text AS "performerUserId", proposed_starts_at AS "proposedStartsAt"
+    FROM appointments WHERE id = ${id}::uuid AND ${state} ${overdue}`);
   return rows[0] ?? null;
 }
 
-async function notifyPending(tx: Tx, id: string, kind: AppointmentNotifyKind) {
+async function notifyAppointment(tx: Tx, id: string, kind: AppointmentNotifyKind) {
   const appointment = await readCurrent(tx, id, kind);
   if (appointment === null) return;
-  const recipients = await appointmentNotifyRecipients(tx, appointment);
+  const recipients =
+    kind === 'appointment_assigned'
+      ? await performerRecipient(tx, appointment)
+      : await appointmentNotifyRecipients(tx, appointment);
+  const suffix =
+    kind === 'appointment_assigned'
+      ? `:${appointment.performerUserId}`
+      : kind === 'appointment_proposal_failed'
+        ? `:${new Date(appointment.proposedStartsAt!).toISOString()}`
+        : '';
   const notified: string[] = [];
   for (const userId of recipients) {
     const inserted = await tx.execute<{
@@ -130,7 +165,7 @@ async function notifyPending(tx: Tx, id: string, kind: AppointmentNotifyKind) {
     }>(sql`INSERT INTO notifications (id, tenant_id, user_id, kind,
         conversation_id, ref_id, dedupe_key)
       VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${userId}::uuid, ${kind},
-        NULL, ${id}::uuid, ${`${kind}:${id}`})
+        NULL, ${id}::uuid, ${`${kind}:${id}${suffix}`})
       ON CONFLICT (tenant_id, user_id, dedupe_key) DO NOTHING RETURNING id::text AS id`);
     if (inserted.rowCount === 1) {
       await enqueueNotificationPush(tx, inserted.rows[0]!.id);
@@ -148,8 +183,16 @@ const runner: JobRunner = {
   async run(data, job) {
     const id = String(data.appointmentId).toLowerCase();
     const kind = data.kind as AppointmentNotifyKind;
-    if (kind !== 'appointment_pending' && kind !== 'appointment_pending_overdue') return;
-    await job.inTenant((tx) => notifyPending(tx, id, kind));
+    if (
+      ![
+        'appointment_pending',
+        'appointment_pending_overdue',
+        'appointment_assigned',
+        'appointment_proposal_failed',
+      ].includes(kind)
+    )
+      return;
+    await job.inTenant((tx) => notifyAppointment(tx, id, kind));
   },
 };
 

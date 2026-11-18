@@ -15,6 +15,7 @@ import {
   idempotencySchema,
 } from './appointment-write-dto.js';
 import * as repo from './appointment-write.repository.js';
+import { enqueueAppointmentNotify } from './appointment-notify.js';
 type Actor = { tenantId: string; userId: string };
 function parse<T extends z.ZodType>(schema: T, raw: unknown): z.output<T> {
   const parsed = schema.safeParse(raw);
@@ -160,6 +161,17 @@ export class AppointmentWriteService {
         )
       ).rows[0];
       if (!row) throw repo.fail(409, 'VERSION_CONFLICT');
+      if (
+        row.performerUserId !== null &&
+        row.performerUserId !== cur.performerUserId &&
+        row.status === 'confirmed'
+      )
+        await enqueueAppointmentNotify(
+          tx,
+          row.id,
+          'appointment_assigned',
+          `${row.performerUserId}:${row.version}`,
+        );
       if (codes.length)
         await this.audit.record(tx, {
           action: 'appointment.updated',

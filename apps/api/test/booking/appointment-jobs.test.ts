@@ -224,7 +224,7 @@ it.each([expiry, overdue])('%s cannot see or change another tenant appointment',
   expect(await state(data.appointmentId)).toEqual(before);
   expect((await state(data.appointmentId, f.foreignTenant)).row).toEqual([]);
 });
-it('POST pending enqueues once on retry, confirmed does not, and propose enqueues the marked expiry', async () => {
+it('POST pending enqueues once on retry, confirmed enqueues only assignment, and propose enqueues the marked expiry', async () => {
   const key = uuid();
   const pending = await f.call('sale', 'POST', '/appointments', f.body, key);
   expect(pending.status, pending.text).toBe(200);
@@ -290,14 +290,29 @@ it('POST pending enqueues once on retry, confirmed does not, and propose enqueue
   });
   expect(confirmed.status, confirmed.text).toBe(200);
   const confirmedId = json(confirmed.text).id;
+  const assignedJobId = uuidv5(
+    `${confirmedId}/notify/appointment_assigned/${f.actors.staff.userId}:${json(confirmed.text).version}`,
+    uuidv5.URL,
+  );
   expect(
     await withTenant(
       f.tenant,
       async (tx) =>
         (
-          await tx.execute(sql`SELECT id FROM outbox_events
+          await tx.execute(sql`SELECT id,payload FROM outbox_events
           WHERE event_type='queue.job' AND payload->'data'->>'appointmentId'=${confirmedId}`)
         ).rows,
     ),
-  ).toEqual([]);
+  ).toEqual([
+    {
+      id: assignedJobId,
+      payload: {
+        tenantId: f.tenant,
+        type: 'appointment.notify',
+        version: 1,
+        jobId: assignedJobId,
+        data: { appointmentId: confirmedId, kind: 'appointment_assigned' },
+      },
+    },
+  ]);
 });

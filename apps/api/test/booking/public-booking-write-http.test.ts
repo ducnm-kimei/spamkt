@@ -93,7 +93,7 @@ it('races two customer links and converts once with private contact data and ato
         (
           await tx.execute(sql`SELECT id,payload FROM outbox_events
           WHERE event_type='queue.job' AND payload->'data'->>'appointmentId'=${appointmentId}
-          ORDER BY id`)
+          ORDER BY payload->>'type'`)
         ).rows,
     );
   const expectedJobs = [
