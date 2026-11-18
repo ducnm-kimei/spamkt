@@ -4,7 +4,7 @@ import { createLogger } from '@spamkt/logger';
 import { sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import { v7 as uuid } from 'uuid';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   createPushDeliveryHandlers,
   type PushDeliveryDeps,
@@ -267,4 +267,42 @@ it('cooldown suppresses a repeat for X but does not block appointment Y', async 
     actors.owner.device.endpoint,
     actors.owner.device.endpoint,
   ]);
+});
+
+describe('privacy off (invariant 2)', () => {
+  beforeAll(async () => {
+    await withTenant(t.tenantId, (tx) =>
+      updateTenantProfile(tx, t.tenantId, { pushPrivacy: false }),
+    );
+  });
+  afterAll(async () => {
+    await withTenant(t.tenantId, (tx) =>
+      updateTenantProfile(tx, t.tenantId, { pushPrivacy: true }),
+    );
+  });
+
+  it('withholds the name from a recipient without customer.view', async () => {
+    // The performer sees the appointment (own) but is not an assignee of its customer.
+    const id = await appointment('confirmed', false, actors.performer.userId);
+    await run(await notification(id, actors.performer, 'appointment_assigned'));
+    expect(calls.map((call) => call.endpoint)).toEqual([actors.performer.device.endpoint]);
+    const payload = JSON.parse(calls[0]!.payload) as Record<string, string>;
+    expect(payload).toMatchObject({
+      title: 'spamkt',
+      body: 'Bạn được giao một lịch hẹn',
+    });
+    expect(calls[0]!.payload).not.toContain('Lan');
+    expect(calls[0]!.payload).not.toContain('0912345678');
+  });
+
+  it('shows the named customer to a recipient whose customer.view covers them', async () => {
+    const id = await appointment('pending');
+    await run(await notification(id, actors.owner, 'appointment_pending'));
+    expect(calls.map((call) => call.endpoint)).toEqual([actors.owner.device.endpoint]);
+    const payload = JSON.parse(calls[0]!.payload) as Record<string, string>;
+    expect(payload.title).toContain('Lan');
+    expect(payload.title).not.toContain('0912345678');
+    expect(payload.title).toContain('09xx xxx 678');
+    expect(payload.body).toBe('Có lịch hẹn chờ duyệt');
+  });
 });

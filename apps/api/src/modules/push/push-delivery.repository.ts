@@ -193,7 +193,12 @@ export async function findDeliverableAppointmentNotification(
 ): Promise<DeliverableAppointmentNotification | undefined> {
   const { rows } = await tx.execute<DeliverableAppointmentNotification>(sql`SELECT
       n.user_id AS "userId", n.kind, n.ref_id AS "appointmentId",
-      n.created_at AS "createdAt", customers.display_name AS name
+      n.created_at AS "createdAt",
+      COALESCE((SELECT COALESCE(kept.full_name, kept.display_name) FROM customers kept
+          WHERE kept.tenant_id = a.tenant_id AND kept.id = (SELECT merged.merged_into_id
+            FROM customers merged WHERE merged.tenant_id = a.tenant_id
+              AND merged.id = a.customer_id)),
+        customers.full_name, customers.display_name) AS name
     FROM notifications n
     JOIN appointments a ON a.id = n.ref_id AND a.tenant_id = n.tenant_id
     LEFT JOIN customers ON customers.id = a.customer_id AND customers.tenant_id = a.tenant_id

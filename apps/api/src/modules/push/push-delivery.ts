@@ -32,6 +32,7 @@ import {
   type NotificationPushKind,
 } from './push-payload.js';
 import { appointmentScopeWhere } from '../booking/appointment-scope.js';
+import { customerScopeWhere } from '../customer/customer-scope.js';
 import { recordTestResult } from './push-subscriptions.repository.js';
 import {
   PUSH_SEND_TIMEOUT_MS,
@@ -77,6 +78,21 @@ const appointmentVisible =
     return result.rows.length === 1;
   };
 
+/** The DTO's `canViewCustomer` rule (invariant 2): customer.view, merged-into customer, same scope
+ * semantics as appointment.repository's customerVisible. Only asked when privacy is off. */
+const customerVisibleTo =
+  (appointmentId: string) =>
+  async (tx: Tx, userId: string, effective: EffectivePermissions): Promise<boolean> => {
+    const view = scopeOf(effective, 'customer.view');
+    if (!view) return false;
+    const result = await tx.execute(sql`SELECT 1 FROM appointments a
+      JOIN customers ON customers.tenant_id = a.tenant_id
+        AND customers.id = COALESCE((SELECT merged.merged_into_id FROM customers merged
+          WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id), a.customer_id)
+      WHERE a.id = ${appointmentId}::uuid AND ${customerScopeWhere({ userId, view, phone: undefined })}`);
+    return result.rows.length === 1;
+  };
+
 /** One push of one conversation to its recipients (push.notify of S3-15e1 reuses it). */
 export type PushTarget =
   | {
@@ -96,6 +112,8 @@ export type PushTarget =
       readonly name: string | null;
       readonly privacy: boolean;
       readonly recipients: ReadonlyMap<string, ReadonlySet<string>>;
+      /** Privacy off only: users whose customer.view covers the customer. Absent = no name. */
+      readonly nameRecipients?: ReadonlyMap<string, ReadonlySet<string>>;
     };
 
 type Outcome = 'sent' | 'gone' | 'failed';
@@ -161,11 +179,20 @@ export function createPushDeliveryHandlers(deps: PushDeliveryDeps): JobHandlers 
       if (found === undefined || found.candidates.size === 0) return;
       const { row, privacy, candidates } = found;
       if ('appointmentId' in row) {
-        const { recipients } = await liveRecipients(deps, job.tenantId, candidates, async () => [
-          {
-            visible: appointmentVisible(row.appointmentId, row.kind),
-          },
-        ]);
+        // Privacy off: the name goes only to users the appointment DTO would welcome (customer.view
+        // covering this customer); appointmentVisible alone proves appointment.view, not that.
+        const audiences = privacy
+          ? [{ visible: appointmentVisible(row.appointmentId, row.kind) }]
+          : [
+              { visible: appointmentVisible(row.appointmentId, row.kind) },
+              { visible: customerVisibleTo(row.appointmentId) },
+            ];
+        const { recipients } = await liveRecipients(
+          deps,
+          job.tenantId,
+          candidates,
+          async () => audiences,
+        );
         await deliverToRecipients(deps, job, {
           kind: row.kind,
           appointmentId: row.appointmentId,
@@ -173,6 +200,7 @@ export function createPushDeliveryHandlers(deps: PushDeliveryDeps): JobHandlers 
           name: row.name,
           privacy,
           recipients: recipients[0] ?? new Map(),
+          ...(privacy ? {} : { nameRecipients: recipients[1] ?? new Map() }),
         });
         return;
       }
@@ -290,21 +318,25 @@ async function sendClaimed(
     }
     return opened;
   });
-  const payload =
+  const payloadWithName = (customerName: string | null): string =>
     'appointmentId' in target
       ? buildAppointmentPayload({
           kind: target.kind,
           appointmentId: target.appointmentId,
           privacy: target.privacy,
-          customerName: target.name,
+          customerName,
         })
       : buildNotificationPayload({
           kind: target.kind,
           conversationId: target.conversationId,
           ...(target.ref === undefined ? {} : { ref: target.ref }),
           privacy: target.privacy,
-          customerName: target.name,
+          customerName,
         });
+  const named = payloadWithName(target.name);
+  // Fail closed: an appointment push without the customer-visibility audience never names anyone.
+  const nameRecipients = 'appointmentId' in target ? target.nameRecipients : undefined;
+  const anonymous = 'appointmentId' in target ? payloadWithName(null) : named;
   const options = {
     TTL: PUSH_TTL_S,
     urgency: 'high',
@@ -327,6 +359,7 @@ async function sendClaimed(
       const plain = [device.endpoint.reveal(), device.p256dh.reveal(), device.auth.reveal()];
       try {
         const [endpoint, p256dh, auth] = plain.map((value) => value.toString('utf8'));
+        const payload = nameRecipients?.has(device.row.userId) === true ? named : anonymous;
         await transport({ endpoint: endpoint!, keys: { p256dh: p256dh!, auth: auth! } }, payload, {
           ...options,
         });
