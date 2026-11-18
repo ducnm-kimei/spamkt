@@ -164,9 +164,14 @@ export class AppointmentWriteService {
       if (
         row.performerUserId !== null &&
         row.performerUserId !== cur.performerUserId &&
-        ['confirmed', 'checked_in', 'in_progress'].includes(row.status)
+        row.status === 'confirmed'
       )
-        await enqueueAppointmentNotify(tx, row.id, 'appointment_assigned', row.performerUserId);
+        await enqueueAppointmentNotify(
+          tx,
+          row.id,
+          'appointment_assigned',
+          `${row.performerUserId}:${row.version}`,
+        );
       if (codes.length)
         await this.audit.record(tx, {
           action: 'appointment.updated',

@@ -68,7 +68,12 @@ export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) 
     )}::jsonb) ON CONFLICT DO NOTHING`);
   const performerId = allocation ? allocation.performerUserId : row.performerUserId;
   if (to === 'confirmed' && performerId !== null)
-    await enqueueAppointmentNotify(tx, row.id, 'appointment_assigned', performerId);
+    await enqueueAppointmentNotify(
+      tx,
+      row.id,
+      'appointment_assigned',
+      `${performerId}:${saved.version}`,
+    );
   // Q-41: the customer notice shares this transaction (proposals: transition service, it alone
   // holds the one-time link token).
   if (to === 'confirmed' || to === 'rejected')

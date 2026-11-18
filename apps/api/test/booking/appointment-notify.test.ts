@@ -399,7 +399,7 @@ it('PATCH A → B → A dedupes A, unchanged performer adds no job, pending reje
     expect(r.status, r.text).toBe(200);
     await run(id, 'appointment_assigned');
   }
-  expect(await jobs(id, 'appointment_assigned')).toHaveLength(2);
+  expect(await jobs(id, 'appointment_assigned')).toHaveLength(3);
   expect((await rowsOf(id)).map((r) => r.user_id).sort()).toEqual(
     [f.actors.staff.userId, users['performer B']].sort(),
   );
@@ -414,3 +414,57 @@ it('PATCH A → B → A dedupes A, unchanged performer adds no job, pending reje
   ).toBe(409);
   expect(await jobs(pending, 'appointment_assigned')).toEqual([]);
 });
+
+it.each([false, true])(
+  'assignment events survive A → B → A with intermediate delivery=%s',
+  async (deliverAtB) => {
+    await withTenant(f.tenant, async (tx) => {
+      await tx.execute(sql`INSERT INTO branch_performers(tenant_id,branch_id,user_id)
+        VALUES (${f.tenant},${f.branch},${users['performer B']}) ON CONFLICT DO NOTHING`);
+      await tx.execute(sql`INSERT INTO staff_skills(tenant_id,branch_id,user_id,service_id)
+        VALUES (${f.tenant},${f.branch},${users['performer B']},${f.service}) ON CONFLICT DO NOTHING`);
+    });
+    const id = await createStaff('pending');
+    const confirmed = await f.call('owner', 'POST', `/appointments/${id}/confirm`, { version: 1 });
+    expect(confirmed.status, confirmed.text).toBe(200);
+    const delivered = new Set<string>();
+    const drain = async () => {
+      const queued = await withTenant(
+        f.tenant,
+        async (tx) =>
+          (
+            await tx.execute<{
+              id: string;
+              payload: { data: { appointmentId: string; kind: string } };
+            }>(sql`
+          SELECT id,payload FROM outbox_events WHERE event_type='queue.job'
+          AND payload->>'type'='appointment.notify' AND payload->'data'->>'appointmentId'=${id}
+          AND payload->'data'->>'kind'='appointment_assigned'`)
+          ).rows,
+      );
+      for (const job of queued) {
+        if (delivered.has(job.id)) continue;
+        await run(job.payload.data.appointmentId, job.payload.data.kind);
+        delivered.add(job.id);
+      }
+    };
+    const toB = await f.call('owner', 'PATCH', `/appointments/${id}`, {
+      version: 2,
+      performerUserId: users['performer B'],
+    });
+    expect(toB.status, toB.text).toBe(200);
+    if (deliverAtB) await drain();
+    const toA = await f.call('owner', 'PATCH', `/appointments/${id}`, {
+      version: 3,
+      performerUserId: f.actors.staff.userId,
+    });
+    expect(toA.status, toA.text).toBe(200);
+    await drain();
+    const rows = (await rowsOf(id)).filter((row) => row.kind === 'appointment_assigned');
+    expect(rows.filter((row) => row.user_id === f.actors.staff.userId)).toHaveLength(1);
+    expect(rows.filter((row) => row.user_id === users['performer B'])).toHaveLength(
+      deliverAtB ? 1 : 0,
+    );
+    expect(await jobs(id, 'appointment_assigned')).toHaveLength(3);
+  },
+);

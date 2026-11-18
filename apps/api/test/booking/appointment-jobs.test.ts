@@ -291,7 +291,7 @@ it('POST pending enqueues once on retry, confirmed enqueues only assignment, and
   expect(confirmed.status, confirmed.text).toBe(200);
   const confirmedId = json(confirmed.text).id;
   const assignedJobId = uuidv5(
-    `${confirmedId}/notify/appointment_assigned/${f.actors.staff.userId}`,
+    `${confirmedId}/notify/appointment_assigned/${f.actors.staff.userId}:${json(confirmed.text).version}`,
     uuidv5.URL,
   );
   expect(
