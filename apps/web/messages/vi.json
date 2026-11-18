@@ -648,6 +648,23 @@
         "archiveBody": "Dịch vụ lưu trữ không hiện ở form đặt lịch mới; lịch cũ vẫn hiện đúng tên.",
         "loading": "Đang tải dịch vụ"
       },
+      "resources": {
+        "title": "Phòng/giường/máy",
+        "add": "Thêm tài nguyên",
+        "edit": "Sửa",
+        "archive": "Lưu trữ",
+        "restore": "Khôi phục",
+        "status": { "active": "Đang dùng", "archived": "Đã lưu trữ" },
+        "kind": { "room": "Phòng", "bed": "Giường", "machine": "Máy" },
+        "name": "Tên tài nguyên",
+        "kindLabel": "Loại tài nguyên",
+        "empty": "Cơ sở chưa có phòng/giường/máy. Dịch vụ cần tài nguyên sẽ không có khung giờ.",
+        "limit": "Đã đủ {max} tài nguyên",
+        "inUseNamed": "Không thể lưu trữ \"{name}\": ",
+        "archiveTitle": "Lưu trữ tài nguyên?",
+        "archiveBody": "Tài nguyên đã lưu trữ không được dùng cho lịch mới. Bạn có thể khôi phục sau.",
+        "loading": "Đang tải tài nguyên"
+      },
       "branchServices": {
         "title": "Dịch vụ tại cơ sở",
         "enabled": "Bật",

@@ -7,6 +7,7 @@ import { Notice } from '@/components/ui/notice';
 import { can, useMe, type Me } from '@/lib/auth/use-me';
 import { bookingBranches, bookingScope, isBookingAll } from '@/lib/booking/access';
 import { BranchServicesPanel } from './branch-services-panel';
+import { ResourcesPanel } from './resources-panel';
 import { ServicesPanel } from './services-panel';
 
 export function BookingSettingsPage() {
@@ -62,6 +63,7 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
         <p className="text-sm text-ink-muted">{t('description')}</p>
         <BranchServicesPanel key={branchId} branchId={branchId} />
       </section>
+      <ResourcesPanel key={branchId} branchId={branchId} />
     </div>
   );
 }
