@@ -253,7 +253,7 @@ describe('branch booking services', () => {
     expect(await screen.findByText('Đã lưu')).toBeTruthy();
     expect(
       calls.filter(({ path }) => !['/me', '/tenant'].includes(path)).map(({ path }) => path),
-    ).toEqual([branch2, putPath, branch2]);
+    ).toEqual([branch2, `/branches/${uid(2)}/resources`, putPath, branch2]);
   });
 
   it('shows the empty state for a branch without services', async () => {

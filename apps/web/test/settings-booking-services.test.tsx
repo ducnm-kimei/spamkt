@@ -232,7 +232,10 @@ describe('booking services list', () => {
     expect(await screen.findByText('Bạn không có quyền sửa mục này.')).toBeTruthy();
     expect(screen.queryByText('Chưa có dịch vụ nào.')).toBeNull();
     const before = gets(calls).length;
-    fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+    const servicesCard = screen
+      .getByRole('heading', { level: 2, name: /^Dịch vụ \(/ })
+      .closest<HTMLElement>('[data-slot="card"]')!;
+    fireEvent.click(within(servicesCard).getByRole('button', { name: 'Thử lại' }));
     await waitFor(() => expect(gets(calls)).toHaveLength(before + 1));
   });
 
