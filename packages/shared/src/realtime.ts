@@ -3,6 +3,7 @@
 // enums, instants), a subset of what the API returns to the same user: never a text, name, phone
 // or Zalo id. After every `connect` and every `realtime.resync` the client reloads through the API.
 import { z } from 'zod';
+import { APPOINTMENT_STATUSES } from './appointment-status.ts';
 import { AUTH_ERROR_CODES } from './auth.ts';
 import { channelHealthItemSchema, channelStatusItemSchema } from './channel-health.ts';
 import { API_ERROR_CODES } from './errors.ts';
@@ -26,6 +27,8 @@ export const REALTIME_EVENTS = {
   noteDeleted: 'note.deleted',
   notificationsChanged: 'notifications.changed',
   conversationSlaOverdue: 'conversation.sla_overdue',
+  appointmentChanged: 'appointment.changed',
+  appointmentsPendingChanged: 'appointments.pending_changed',
   resync: 'realtime.resync',
 } as const;
 export type RealtimeEventName = (typeof REALTIME_EVENTS)[keyof typeof REALTIME_EVENTS];
@@ -97,6 +100,15 @@ export const realtimeChannelStatusChangedSchema = z.strictObject({
 });
 /** Reload through the API: events may have been lost (the server's subscriber reconnected). */
 export const realtimeResyncSchema = z.strictObject({});
+/** S4-11d (US-BKG-13; invariants 2, 7): an appointment the recipient may see changed; only its id
+ * and its current status, never the customer, phone, service, time, price or internal note. */
+export const realtimeAppointmentChangedSchema = z.strictObject({
+  appointmentId: z.uuid(),
+  status: z.enum(APPOINTMENT_STATUSES),
+});
+/** S4-11d: the recipient's pending-approval list changed; to who may view AND approve the
+ * appointment. No count and no id: they reload GET /appointments/pending-count. */
+export const realtimeAppointmentsPendingChangedSchema = z.strictObject({});
 
 /** S3-15b (US-PUSH-03; brainstorm §3.2; invariants 2, 7): the only client → server event. A hint
  * "this socket has this conversation open" that can only lower the caller's own pushes, never grant
@@ -132,5 +144,7 @@ export interface RealtimeServerEvents {
   'note.deleted': z.infer<typeof realtimeNoteDeletedSchema>;
   'notifications.changed': z.infer<typeof realtimeNotificationsChangedSchema>;
   'conversation.sla_overdue': z.infer<typeof realtimeConversationSlaOverdueSchema>;
+  'appointment.changed': z.infer<typeof realtimeAppointmentChangedSchema>;
+  'appointments.pending_changed': z.infer<typeof realtimeAppointmentsPendingChangedSchema>;
   'realtime.resync': z.infer<typeof realtimeResyncSchema>;
 }

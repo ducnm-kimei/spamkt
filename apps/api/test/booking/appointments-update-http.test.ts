@@ -1,3 +1,4 @@
+import { v5 as uuidv5 } from 'uuid';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { fixture, json, withTenant, sql, uuid } from './appointments-write.fixture.js';
 let f: Awaited<ReturnType<typeof fixture>>;
@@ -40,13 +41,7 @@ it('forbids changing immutable keys and all unknown fields', async () => {
   for (const field of ['branchId', 'customerId', 'serviceId', 'status', 'source'])
     expect((await patch('owner', { version: 1, [field]: uuid() })).status).toBe(422);
 });
-it('excludes itself, recomputes durations and writes only field codes without domain outbox', async () => {
-  const before = await withTenant(
-    f.tenant,
-    async (tx) =>
-      (await tx.execute(sql`SELECT id FROM outbox_events WHERE event_type NOT LIKE 'audit.%'`))
-        .rows,
-  );
+it('excludes itself, recomputes durations and writes only field codes with one id-only outbox row', async () => {
   const r = await patch('owner', {
     version: 1,
     startsAt: f.body.startsAt,
@@ -61,7 +56,10 @@ it('excludes itself, recomputes durations and writes only field codes without do
       )
     ).rows,
     events: (
-      await tx.execute(sql`SELECT id FROM outbox_events WHERE event_type NOT LIKE 'audit.%'`)
+      await tx.execute(
+        sql`SELECT event_type,payload_version,payload FROM outbox_events
+          WHERE event_type='appointment.updated' AND payload->>'appointmentId'=${id}`,
+      )
     ).rows,
     frame: (
       await tx.execute(
@@ -69,10 +67,63 @@ it('excludes itself, recomputes durations and writes only field codes without do
       )
     ).rows,
   }));
-  expect(state.events).toEqual(before);
+  expect(state.events).toEqual([
+    { event_type: 'appointment.updated', payload_version: 1, payload: { appointmentId: id } },
+  ]);
   expect(state.frame).toEqual([{ duration: 1800, cleanup: 300 }]);
   expect(state.audit).toEqual([{ after: { fieldCodes: ['internal_note'] } }]);
   expect(JSON.stringify(state.audit) + f.logs.join('')).not.toMatch(/PRIVATE-PATCH|0912345678/);
+});
+it('writes no outbox row when no field changes', async () => {
+  const r = await patch('owner', { version: 1 });
+  expect(r.status, r.text).toBe(200);
+  expect(json(r.text).version).toBe(2);
+  const rows = await withTenant(
+    f.tenant,
+    async (tx) =>
+      (
+        await tx.execute(
+          sql`SELECT id FROM outbox_events WHERE event_type='appointment.updated' AND payload->>'appointmentId'=${id}`,
+        )
+      ).rows,
+  );
+  expect(rows).toEqual([]);
+});
+it('writes no outbox row when the update rolls back on a version conflict', async () => {
+  const r = await patch('owner', { version: 2, internalNote: 'stale' });
+  expect(r.status, r.text).toBe(409);
+  expect(json(r.text).code).toBe('VERSION_CONFLICT');
+  const state = await withTenant(f.tenant, async (tx) => ({
+    appointment: (
+      await tx.execute(sql`SELECT version,internal_note FROM appointments WHERE id=${id}`)
+    ).rows,
+    events: (
+      await tx.execute(
+        sql`SELECT id FROM outbox_events WHERE event_type='appointment.updated' AND payload->>'appointmentId'=${id}`,
+      )
+    ).rows,
+  }));
+  expect(state.appointment).toEqual([{ version: 1, internal_note: null }]);
+  expect(state.events).toEqual([]);
+});
+it('writes one row per edit, with the id built from the appointment and the new version', async () => {
+  expect((await patch('owner', { version: 1, internalNote: 'first' })).status).toBe(200);
+  expect((await patch('owner', { version: 2, internalNote: 'second' })).status).toBe(200);
+  const rows = await withTenant(
+    f.tenant,
+    async (tx) =>
+      (
+        await tx.execute(
+          sql`SELECT id,payload FROM outbox_events WHERE event_type='appointment.updated' AND payload->>'appointmentId'=${id} ORDER BY id`,
+        )
+      ).rows,
+  );
+  expect(rows).toEqual(
+    [
+      { id: uuidv5(`${id}/updated/2`, uuidv5.URL), payload: { appointmentId: id } },
+      { id: uuidv5(`${id}/updated/3`, uuidv5.URL), payload: { appointmentId: id } },
+    ].sort((a, b) => (a.id < b.id ? -1 : 1)),
+  );
 });
 it('rejects moving into an occupied slot, leaving the original untouched', async () => {
   const startsAt = new Date(new Date(f.body.startsAt).getTime() + 3600000).toISOString();

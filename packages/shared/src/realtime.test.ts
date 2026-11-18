@@ -2,6 +2,7 @@
 // any extra key (text, phone, name, ...), a wrong enum or a non-UUID id is refused.
 import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
+import { APPOINTMENT_STATUSES } from './appointment-status.ts';
 import { AUTH_ERROR_CODES } from './auth.ts';
 import { CHANNEL_AVAILABILITIES } from './channel-health.ts';
 import { API_ERROR_CODES } from './errors.ts';
@@ -17,6 +18,8 @@ import {
   REALTIME_PUBLIC_PATH,
   REALTIME_SERVER_PATH,
   REALTIME_TRANSPORTS,
+  realtimeAppointmentChangedSchema,
+  realtimeAppointmentsPendingChangedSchema,
   realtimeChannelHealthChangedSchema,
   realtimeChannelStatusChangedSchema,
   realtimeConversationAccessRevokedSchema,
@@ -83,6 +86,13 @@ const cases: [string, z.ZodType, Record<string, unknown>][] = [
     realtimeConversationSlaOverdueSchema,
     { conversationId: id, awaitingReplySince: at },
   ],
+  // S4-11d: the appointment id and its current status, nothing a customer or service would name.
+  [
+    'appointment.changed',
+    realtimeAppointmentChangedSchema,
+    { appointmentId: id, status: 'pending' },
+  ],
+  ['appointments.pending_changed', realtimeAppointmentsPendingChangedSchema, {}],
 ];
 
 describe('realtime contract', () => {
@@ -102,6 +112,8 @@ describe('realtime contract', () => {
       noteDeleted: 'note.deleted',
       notificationsChanged: 'notifications.changed',
       conversationSlaOverdue: 'conversation.sla_overdue',
+      appointmentChanged: 'appointment.changed',
+      appointmentsPendingChanged: 'appointments.pending_changed',
       resync: 'realtime.resync',
     });
     expect(REALTIME_HANDSHAKE_CODES).toEqual([
@@ -159,6 +171,32 @@ describe('realtime contract', () => {
         false,
       );
     }
+  });
+
+  // S4-11d: the appointment status is the DB row's current one, one of the nine codes.
+  it('appointment.changed refuses a status outside APPOINTMENT_STATUSES', () => {
+    for (const status of ['cancelled_by_customer', 'PENDING', '', null]) {
+      const bad = { appointmentId: id, status };
+      expect(realtimeAppointmentChangedSchema.safeParse(bad).success, String(status)).toBe(false);
+    }
+    for (const status of APPOINTMENT_STATUSES) {
+      expect(realtimeAppointmentChangedSchema.parse({ appointmentId: id, status })).toEqual({
+        appointmentId: id,
+        status,
+      });
+    }
+    for (const key of ['customerId', 'name', 'startsAt', 'serviceId', 'note', 'statusAt']) {
+      const bad = { appointmentId: id, status: 'pending', [key]: id };
+      expect(realtimeAppointmentChangedSchema.safeParse(bad).success, key).toBe(false);
+    }
+  });
+
+  it('appointments.pending_changed is exactly {}: no count, no id, no status', () => {
+    expect(realtimeAppointmentsPendingChangedSchema.parse({})).toEqual({});
+    for (const key of ['count', 'appointmentId', 'status', 'userIds']) {
+      expect(realtimeAppointmentsPendingChangedSchema.safeParse({ [key]: 1 }).success).toBe(false);
+    }
+    expect(realtimeAppointmentsPendingChangedSchema.safeParse(null).success).toBe(false);
   });
 
   it('refuses wrong enums and malformed error codes', () => {

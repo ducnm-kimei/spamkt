@@ -195,7 +195,9 @@ Payload chỉ có `kind` + id; chế độ riêng tư của tenant bật → ch�
 | `appointment.updated` | sửa/dời lịch (mã trường đổi) |
 | `appointment.status_changed` | mọi chuyển trạng thái |
 
-**Outbox** (payload chỉ id): `appointment.pending`, `appointment.proposed`, `appointment.confirmed`, `appointment.rejected`, `appointment.checked_in`, `appointment.in_progress`, `appointment.completed` (thêm id khách, dịch vụ, cơ sở), `appointment.cancelled`, `appointment.no_show`.
+**Outbox** (payload chỉ id): `appointment.pending`, `appointment.proposed`, `appointment.confirmed`, `appointment.rejected`, `appointment.checked_in`, `appointment.in_progress`, `appointment.completed` (thêm id khách, dịch vụ, cơ sở), `appointment.cancelled`, `appointment.no_show`, `appointment.updated` (phát khi sửa/dời/đổi người/phòng/ghi chú có trường đổi).
+
+**Realtime:** `appointment.changed` (id + trạng thái) cho người xem được lịch; `appointments.pending_changed` (rỗng) cho người xem + duyệt được lịch.
 
 **Kind thông báo/push:** `appointment_pending`, `appointment_pending_overdue`, `appointment_assigned`, `appointment_proposal_failed` (người nhận: mục 7.2.6).
 
