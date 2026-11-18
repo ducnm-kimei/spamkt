@@ -15,6 +15,7 @@ import { useToast } from '@/components/ui/toast';
 import type { components } from '@/lib/api/schema';
 import { bookingErrorKey } from '@/lib/booking/access';
 import { formatVnd, useServices, useUpdateService } from '@/lib/booking/services';
+import { ServiceForm } from './service-form';
 
 type Service = components['schemas']['BookingServiceDto'];
 
@@ -24,11 +25,13 @@ export function ServicesPanel() {
   const list = useServices();
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('active');
+  const [editing, setEditing] = useState<Service | 'new' | null>(null);
   const searchId = useId();
   const statusId = useId();
   const items = list.data ?? [];
+  const active = items.filter((item) => item.status === 'active').length;
   const title = t('title', {
-    active: items.filter((item) => item.status === 'active').length,
+    active,
     max: BOOKING_SERVICE_MAX,
   });
   const visible = items.filter(
@@ -38,6 +41,17 @@ export function ServicesPanel() {
     <Card>
       <CardHeader>
         <CardTitle as="h2">{title}</CardTitle>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            disabled={!list.data || active >= BOOKING_SERVICE_MAX}
+            onClick={() => setEditing('new')}
+          >
+            {t('add')}
+          </Button>
+          {active >= BOOKING_SERVICE_MAX ? (
+            <p className="text-sm text-ink-muted">{t('limit', { max: BOOKING_SERVICE_MAX })}</p>
+          ) : null}
+        </div>
       </CardHeader>
       <CardContent className="flex min-w-0 flex-col gap-4">
         <div className="flex flex-wrap gap-3">
@@ -87,16 +101,31 @@ export function ServicesPanel() {
         <ul className="flex min-w-0 flex-col gap-3">
           {visible.map((item) => (
             <li key={item.id} className="min-w-0 rounded-control border border-line p-3">
-              <ServiceItem item={item} onReload={() => void list.refetch()} />
+              <ServiceItem
+                item={item}
+                onEdit={() => setEditing(item)}
+                onReload={() => void list.refetch()}
+              />
             </li>
           ))}
         </ul>
+        {editing ? (
+          <ServiceForm
+            service={editing === 'new' ? undefined : editing}
+            open
+            onClose={() => setEditing(null)}
+          />
+        ) : null}
       </CardContent>
     </Card>
   );
 }
 
-function ServiceItem({ item, onReload }: Readonly<{ item: Service; onReload: () => void }>) {
+function ServiceItem({
+  item,
+  onReload,
+  onEdit,
+}: Readonly<{ item: Service; onReload: () => void; onEdit: () => void }>) {
   const t = useTranslations('settings.booking.services');
   const booking = useTranslations('settings.booking');
   const { toast } = useToast();
@@ -134,15 +163,22 @@ function ServiceItem({ item, onReload }: Readonly<{ item: Service; onReload: () 
             <span className="text-sm">{formatVnd(item.priceVnd) || t('noPrice')}</span>
           </div>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={update.isPending}
-          aria-describedby={errorKey ? errorId : undefined}
-          onClick={() => (item.status === 'active' ? setAsking(true) : void changeStatus())}
-        >
-          {item.status === 'active' ? t('archive') : t('restore')}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {item.status === 'active' ? (
+            <Button variant="outline" size="sm" disabled={update.isPending} onClick={onEdit}>
+              {t('edit')}
+            </Button>
+          ) : null}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={update.isPending}
+            aria-describedby={errorKey ? errorId : undefined}
+            onClick={() => (item.status === 'active' ? setAsking(true) : void changeStatus())}
+          >
+            {item.status === 'active' ? t('archive') : t('restore')}
+          </Button>
+        </div>
       </div>
       {errorKey ? <FormError id={errorId}>{booking(`errors.${errorKey}`)}</FormError> : null}
       {errorKey === 'conflict' ? (
