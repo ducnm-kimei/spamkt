@@ -1,12 +1,20 @@
 // S4-11a: appointment.notify (pending / pending_overdue) recipients. The expected lists are
 // written by hand from the roles below, never computed with appointmentScopeWhere.
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { createHash, randomBytes } from 'node:crypto';
+import { PublicBookingWriteService } from '../../src/modules/booking/public/public-booking-write.service.js';
+import * as notify from '../../src/modules/booking/appointment-notify.js';
+import {
+  emitCreated,
+  projection,
+  type Row,
+} from '../../src/modules/booking/appointment-write.repository.js';
 import { v5 as uuidv5 } from 'uuid';
 import { jobRequestSchema } from '@spamkt/shared';
 import type { JobRunner } from '../../src/platform/queue/index.js';
 import { WORKER_REGISTRATIONS } from '../../src/platform/queue/worker.module.js';
 import { signedIn } from '../support/session-http.js';
-import { fixture, withTenant, sql, uuid } from './appointments-write.fixture.js';
+import { fixture, json, withTenant, sql, uuid } from './appointments-write.fixture.js';
 
 let f: Awaited<ReturnType<typeof fixture>>;
 const users: Record<string, string> = {};
@@ -51,6 +59,10 @@ beforeAll(async () => {
   await make('sale A', [['appointment.view', 'branch']], f.branch);
   await make('approve only', [['appointment.approve', 'branch']], f.branch);
   await make('performer', [['appointment.view', 'own']], f.branch);
+  await make('performer B', [['appointment.view', 'own']], f.branch);
+  await withTenant(f.foreignTenant, (tx) =>
+    tx.execute(sql`UPDATE users SET full_name='performer' WHERE id=${f.actors.foreign.userId}`),
+  );
   await make('manager inactive', both('branch'), f.branch, { status: 'disabled' });
   await make('manager removed', both('branch'), f.branch, { removeRole: true });
   // appointment.approve supports branch/all; assigned visibility is supplied by appointment.view.
@@ -187,6 +199,10 @@ it('a role that lost approve no longer receives', async () => {
   );
   await run(id, 'appointment_pending');
   expect((await rowsOf(id)).map((r) => r.user_id)).not.toContain(users['manager A']);
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO role_permissions(tenant_id,role_id,permission_key,scope)
+    SELECT tenant_id,role_id,'appointment.approve','branch' FROM user_branch_roles WHERE user_id=${users['manager A']}`),
+  );
 });
 it('the job data has only the id and the kind', () => {
   const parsed = jobRequestSchema.safeParse({
@@ -196,4 +212,205 @@ it('the job data has only the id and the kind', () => {
     data: { appointmentId: uuid(), kind: 'appointment_pending', customerName: 'x' },
   });
   expect(parsed.success).toBe(false);
+});
+
+async function setPerformer(id: string, userId: string) {
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO branch_performers(tenant_id,branch_id,user_id)
+      VALUES (${f.tenant},${f.branch},${userId}) ON CONFLICT DO NOTHING`);
+    await tx.execute(sql`UPDATE appointments SET performer_user_id=${userId} WHERE id=${id}`);
+  });
+}
+it.each(['confirmed', 'checked_in', 'in_progress'])(
+  'assigned in %s reaches only the current own-view performer',
+  async (status) => {
+    const id = await appointment(status);
+    await run(id, 'appointment_assigned');
+    expect(await rowsOf(id)).toEqual([
+      expect.objectContaining({
+        user_id: users.performer,
+        dedupe_key: `appointment_assigned:${id}:${users.performer}`,
+      }),
+    ]);
+    expect(await rowsOf(id, f.foreignTenant)).toEqual([]);
+    await run(id, 'appointment_assigned', f.foreignTenant);
+    expect(await rowsOf(id)).toHaveLength(1);
+  },
+);
+it.each(['approve only', 'manager inactive'])(
+  'assigned excludes current performer %s',
+  async (name) => {
+    const id = await appointment('confirmed');
+    await setPerformer(id, users[name]!);
+    await run(id, 'appointment_assigned');
+    expect(await rowsOf(id)).toEqual([]);
+  },
+);
+it('a delayed assignment job excludes the former performer and dedupes A → B → A', async () => {
+  const id = await appointment('confirmed');
+  await setPerformer(id, users['performer B']!);
+  await run(id, 'appointment_assigned');
+  expect((await rowsOf(id)).map((r) => r.user_id)).toEqual([users['performer B']]);
+  await setPerformer(id, users.performer!);
+  await run(id, 'appointment_assigned');
+  await setPerformer(id, users['performer B']!);
+  await run(id, 'appointment_assigned');
+  await setPerformer(id, users.performer!);
+  await run(id, 'appointment_assigned');
+  expect((await rowsOf(id)).map((r) => r.user_id).sort()).toEqual(
+    [users.performer, users['performer B']].sort(),
+  );
+});
+it.each(['pending', 'cancelled', 'completed'])('assigned ignores %s', async (status) => {
+  const id = await appointment(status);
+  await run(id, 'appointment_assigned');
+  expect(await rowsOf(id)).toEqual([]);
+});
+async function proposal() {
+  const id = await appointment();
+  const token = randomBytes(32).toString('base64url');
+  const digest = createHash('sha256').update(Buffer.from(token, 'base64url')).digest();
+  const startsAt = new Date(Date.parse(f.body.startsAt) + 3600000).toISOString();
+  await withTenant(f.tenant, async (tx) => {
+    const accountId = uuid();
+    const conversationId = uuid();
+    await tx.execute(sql`INSERT INTO channel_accounts(id,tenant_id,branch_id,kind,created_by)
+      VALUES (${accountId},${f.tenant},${f.branch},'zalo_personal',${f.actors.owner.userId})`);
+    await tx.execute(sql`INSERT INTO conversations
+      (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at)
+      VALUES (${conversationId},${f.tenant},${accountId},${f.branch},'user',${f.customer},${f.customer},'new',now(),now())`);
+    await tx.execute(sql`UPDATE appointments SET status='proposed',resource_id=${f.resource},
+      proposed_starts_at=${new Date(startsAt)},proposed_ends_at=${new Date(Date.parse(startsAt) + 1800000)},
+      proposed_expires_at=now()+interval '1 hour' WHERE id=${id}`);
+    await tx.execute(sql`INSERT INTO booking_links(id,tenant_id,branch_id,customer_id,conversation_id,appointment_id,purpose,token_digest,expires_at,created_by)
+      VALUES (${uuid()},${f.tenant},${f.branch},${f.customer},${conversationId},${id},'proposal',${digest},now()+interval '1 hour',${f.actors.owner.userId})`);
+  });
+  return { id, token, startsAt };
+}
+const jobs = (id: string, kind: string) =>
+  withTenant(
+    f.tenant,
+    async (tx) =>
+      (
+        await tx.execute<{
+          payload: { data: { appointmentId: string; kind: string } };
+        }>(sql`SELECT payload FROM outbox_events
+    WHERE event_type='queue.job' AND payload->>'type'='appointment.notify'
+      AND payload->'data'->>'appointmentId'=${id} AND payload->'data'->>'kind'=${kind}`)
+      ).rows,
+  );
+it('proposal failure reaches the approve matrix once per proposal and ignores stale state', async () => {
+  const { id, startsAt } = await proposal();
+  await run(id, 'appointment_proposal_failed');
+  await run(id, 'appointment_proposal_failed');
+  expect((await rowsOf(id)).map((r) => r.user_id).sort()).toEqual(expected());
+  expect(
+    (await rowsOf(id)).every(
+      (r) => r.dedupe_key === `appointment_proposal_failed:${id}:${startsAt}`,
+    ),
+  ).toBe(true);
+  expect(await rowsOf(id, f.foreignTenant)).toEqual([]);
+  const stale = await appointment('confirmed');
+  await run(stale, 'appointment_proposal_failed');
+  expect(await rowsOf(stale)).toEqual([]);
+});
+it('SLOT_TAKEN survives rollback, repeat clicks and enqueue failure unchanged', async () => {
+  // This performer has no service skill, so confirmation cannot allocate its proposed slot.
+  const { id, token } = await proposal();
+  const service = f.app.get(PublicBookingWriteService);
+  for (let i = 0; i < 2; i += 1) {
+    await expect(service.confirmProposal(f.tenant, token)).rejects.toMatchObject({
+      code: 'SLOT_TAKEN',
+      status: 409,
+    });
+    await run(id, 'appointment_proposal_failed');
+  }
+  expect(await jobs(id, 'appointment_proposal_failed')).toHaveLength(1);
+  expect((await rowsOf(id)).map((r) => r.user_id).sort()).toEqual(expected());
+  const spy = vi
+    .spyOn(notify, 'enqueueAppointmentNotify')
+    .mockRejectedValueOnce(new Error('INJECTED'));
+  try {
+    await expect(service.confirmProposal(f.tenant, token)).rejects.toMatchObject({
+      code: 'SLOT_TAKEN',
+      status: 409,
+    });
+    expect(spy).toHaveBeenCalledOnce();
+  } finally {
+    spy.mockRestore();
+  }
+  await expect(service.confirmProposal(f.tenant, 'bad')).rejects.toMatchObject({
+    code: 'BOOKING_LINK_INVALID',
+    status: 404,
+  });
+  expect(await jobs(id, 'appointment_proposal_failed')).toHaveLength(1);
+});
+it('successful customer confirmation emits one assignment and no failure notification', async () => {
+  const { id, token } = await proposal();
+  await setPerformer(id, f.actors.staff.userId);
+  await expect(
+    f.app.get(PublicBookingWriteService).confirmProposal(f.tenant, token),
+  ).resolves.toMatchObject({ status: 'confirmed' });
+  expect(await jobs(id, 'appointment_assigned')).toHaveLength(1);
+  expect(await jobs(id, 'appointment_proposal_failed')).toEqual([]);
+  await run(id, 'appointment_proposal_failed');
+  expect(await rowsOf(id)).toEqual([]);
+});
+it('emitCreated with no performer emits no assignment job', async () => {
+  // DB requires a performer for confirmed rows; exercise this defensive emitter branch directly.
+  const id = await appointment('confirmed');
+  await withTenant(f.tenant, async (tx) => {
+    const row = (await tx.execute<Row>(sql`SELECT ${projection} FROM appointments WHERE id=${id}`))
+      .rows[0]!;
+    await emitCreated(tx, { ...row, performerUserId: null });
+  });
+  expect(await jobs(id, 'appointment_assigned')).toEqual([]);
+});
+let sequence = 10;
+async function createStaff(status: 'pending' | 'confirmed') {
+  const startsAt = new Date(Date.parse(f.body.startsAt) + sequence++ * 86400000).toISOString();
+  const r = await f.call('owner', 'POST', '/appointments', { ...f.body, startsAt, status });
+  expect(r.status, r.text).toBe(200);
+  return json(r.text).id as string;
+}
+it('staff confirmation and confirmed creation each emit one assignment', async () => {
+  const pending = await createStaff('pending');
+  const r = await f.call('owner', 'POST', `/appointments/${pending}/confirm`, { version: 1 });
+  expect(r.status, r.text).toBe(200);
+  expect(await jobs(pending, 'appointment_assigned')).toHaveLength(1);
+  const confirmed = await createStaff('confirmed');
+  expect(await jobs(confirmed, 'appointment_assigned')).toHaveLength(1);
+});
+it('PATCH A → B → A dedupes A, unchanged performer adds no job, pending rejects reassignment', async () => {
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO branch_performers(tenant_id,branch_id,user_id)
+      VALUES (${f.tenant},${f.branch},${users['performer B']}) ON CONFLICT DO NOTHING`);
+    await tx.execute(sql`INSERT INTO staff_skills(tenant_id,branch_id,user_id,service_id)
+      VALUES (${f.tenant},${f.branch},${users['performer B']},${f.service}) ON CONFLICT DO NOTHING`);
+  });
+  const id = await createStaff('confirmed');
+  await run(id, 'appointment_assigned');
+  for (const [version, performerUserId] of [
+    [1, users['performer B']],
+    [2, f.actors.staff.userId],
+    [3, f.actors.staff.userId],
+  ] as const) {
+    const r = await f.call('owner', 'PATCH', `/appointments/${id}`, { version, performerUserId });
+    expect(r.status, r.text).toBe(200);
+    await run(id, 'appointment_assigned');
+  }
+  expect(await jobs(id, 'appointment_assigned')).toHaveLength(2);
+  expect((await rowsOf(id)).map((r) => r.user_id).sort()).toEqual(
+    [f.actors.staff.userId, users['performer B']].sort(),
+  );
+  const pending = await createStaff('pending');
+  expect(
+    (
+      await f.call('owner', 'PATCH', `/appointments/${pending}`, {
+        version: 1,
+        performerUserId: users['performer B'],
+      })
+    ).status,
+  ).toBe(409);
+  expect(await jobs(pending, 'appointment_assigned')).toEqual([]);
 });

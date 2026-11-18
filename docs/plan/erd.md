@@ -797,7 +797,7 @@ Unique index biểu thức `quick_replies_title_key (tenant_id, coalesce(branch_
 | --- | --- | --- |
 | `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
 | `user_id` | uuid not null | FK `(tenant_id, user_id)` → `users`; người nhận |
-| `kind` | text not null | CHECK `notifications_kind`, 8 giá trị: chat `mention` \| `assigned` \| `queue` \| `sla`; lịch hẹn (migration 0057, S4-03c; S4-11 ghi) `appointment_pending` \| `appointment_pending_overdue` \| `appointment_assigned` \| `appointment_proposal_failed`, với `conversation_id` null và `ref_id` = id lịch hẹn. `user_notification_settings_kinds_disabled` chưa đổi (S4-11 quyết); push hiện chỉ lọc 4 kind chat |
+| `kind` | text not null | CHECK `notifications_kind`, 8 giá trị: chat `mention` \| `assigned` \| `queue` \| `sla`; lịch hẹn (migration 0057, S4-03c; S4-11 ghi) `appointment_pending` \| `appointment_pending_overdue` \| `appointment_assigned` \| `appointment_proposal_failed`, với `conversation_id` null và `ref_id` = id lịch hẹn. `user_notification_settings.kinds_disabled` giữ 5 kind chat; S4 không có công tắc tắt riêng từng kind lịch hẹn (sprint sau cần migration đổi CHECK 0048). Push lịch hẹn (S4-11c) lọc bằng `push_enabled` và giờ im lặng |
 | `conversation_id` | uuid | FK `(tenant_id, conversation_id)` → `conversations`; null được |
 | `ref_id` | uuid | id ghi chú / bản ghi liên quan; không FK (nhiều loại đích) |
 | `dedupe_key` | text not null | CHECK 1–200 ký tự; ví dụ SLA `sla:<conversation_id>:<awaiting_reply_since>`, mention `mention:<note_id>` |

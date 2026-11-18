@@ -121,6 +121,9 @@ export async function emitCreated(tx: Tx, row: Row) {
     await enqueueAppointmentNotify(tx, row.id, 'appointment_pending');
   }
   // Q-41 (3): a staff-created confirmed appointment notifies the customer; staff pending does not.
-  else if (row.status === 'confirmed')
+  else if (row.status === 'confirmed') {
+    if (row.performerUserId !== null)
+      await enqueueAppointmentNotify(tx, row.id, 'appointment_assigned', row.performerUserId);
     await queueAppointmentNotice(tx, { appointmentId: row.id, kind: 'confirmed' });
+  }
 }

@@ -1,5 +1,6 @@
 import { AuditWriter } from '../../audit/audit-writer.js';
 import { confirmProposal } from '../appointment-proposal-confirm.repository.js';
+import { enqueueAppointmentNotify } from '../appointment-notify.js';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   maskPhonesInText,
@@ -33,11 +34,43 @@ export class PublicBookingWriteService {
     @Inject(AuditWriter) private readonly audit: AuditWriter,
   ) {}
 
-  confirmProposal(tenantId: string, token: string) {
-    return this.reader.resolve(tenantId, token, async (tx, { link }) => {
-      if (link.kind !== 'proposal') fail(404, 'BOOKING_LINK_INVALID');
-      return confirmProposal(tx, this.audit, link.id);
-    });
+  async confirmProposal(tenantId: string, token: string) {
+    let target: { appointmentId: string; proposedStartsAt: string } | undefined;
+    try {
+      return await this.reader.resolve(tenantId, token, async (tx, { link }) => {
+        if (link.kind !== 'proposal') fail(404, 'BOOKING_LINK_INVALID');
+        target = (
+          await tx.execute<{ appointmentId: string; proposedStartsAt: string }>(sql`
+          SELECT l.appointment_id::text AS "appointmentId", a.proposed_starts_at AS "proposedStartsAt"
+          FROM booking_links l JOIN appointments a ON a.id=l.appointment_id
+          WHERE l.id=${link.id} AND a.proposed_starts_at IS NOT NULL`)
+        ).rows[0];
+        return confirmProposal(tx, this.audit, link.id);
+      });
+    } catch (error) {
+      if (
+        error instanceof AppException &&
+        error.getStatus() === 409 &&
+        error.code === 'SLOT_TAKEN' &&
+        target
+      ) {
+        // resolve has rolled back. Best effort in a fresh transaction; preserve the original 409.
+        try {
+          const { appointmentId, proposedStartsAt } = target;
+          await withTenant(tenantId, (tx) =>
+            enqueueAppointmentNotify(
+              tx,
+              appointmentId,
+              'appointment_proposal_failed',
+              iso(proposedStartsAt),
+            ),
+          );
+        } catch {
+          // Notification failure must not replace the customer's slot conflict or log private data.
+        }
+      }
+      throw error;
+    }
   }
 
   async hold(tenantId: string, token: string, body: unknown) {
