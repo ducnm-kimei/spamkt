@@ -81,8 +81,7 @@ export async function appointmentNotifyRecipients(
     const { rows } = await tx.execute<{ id: string }>(sql`SELECT u.id::text AS id FROM users u
       WHERE u.status = 'active' AND ${next}
         AND (${assigned} OR EXISTS (SELECT 1 FROM user_branch_roles r
-          WHERE r.tenant_id = u.tenant_id AND r.user_id = u.id
-            AND (r.branch_id = ${appointment.branchId}::uuid OR r.branch_id IS NULL)))
+          WHERE r.tenant_id = u.tenant_id AND r.user_id = u.id))
       ORDER BY u.id LIMIT ${limit}`);
     for (const row of rows) {
       examined += 1;

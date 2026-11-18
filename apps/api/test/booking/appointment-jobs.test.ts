@@ -237,7 +237,7 @@ it('POST pending enqueues once on retry, confirmed does not, and propose enqueue
         (
           await tx.execute(sql`SELECT id,payload
           FROM outbox_events WHERE event_type='queue.job' AND payload->'data'->>'appointmentId'=${appointmentId}
-          ORDER BY id`)
+          ORDER BY payload->>'type'`)
         ).rows,
     );
   expect(await jobs()).toEqual([

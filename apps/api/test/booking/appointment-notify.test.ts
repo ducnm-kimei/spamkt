@@ -45,6 +45,7 @@ beforeAll(async () => {
     ['appointment.approve', scope],
   ];
   await make('chain owner', both('all'), null);
+  await make('tenant approver B', both('all'), f.other);
   await make('manager A', both('branch'), f.branch);
   await make('manager B', both('branch'), f.other);
   await make('sale A', [['appointment.view', 'branch']], f.branch);
@@ -127,7 +128,13 @@ const bells = () =>
     ).rows.flatMap((r) => r.payload.userIds),
   );
 const expected = () =>
-  [f.actors.owner.userId, users['chain owner'], users['manager A'], users.assignee].sort();
+  [
+    f.actors.owner.userId,
+    users['chain owner'],
+    users['tenant approver B'],
+    users['manager A'],
+    users.assignee,
+  ].sort();
 
 it.each(['appointment_pending', 'appointment_pending_overdue'])(
   '%s reaches exactly the users who may view and approve the appointment',
@@ -137,6 +144,8 @@ it.each(['appointment_pending', 'appointment_pending_overdue'])(
     const rows = await rowsOf(id);
     const got = rows.map((r) => r.user_id).sort();
     // The seeded owner role holds view+approve `all`; the fixture's manager is branch B only.
+    expect(got).toContain(users['tenant approver B']);
+    expect(got).not.toContain(users['manager B']);
     expect(got).toEqual(expected());
     for (const row of rows) {
       expect(row.kind).toBe(kind);
