@@ -78,23 +78,26 @@ for n in ${COOK4_OC_ENV_PASS:-}; do
   [[ "$n" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || refuse "COOK4_OC_ENV_PASS: '$n' is not a variable name"
   keep+="$n "
 done
-# Run "$@" with only the kept variables, in a subshell (nothing in argv).
-clean_exec() {
-  (
-    for v in $(compgen -e); do
-      case "$keep" in *" $v "*) ;; *) unset "$v" 2>/dev/null ;; esac
-    done
-    export LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}"
-    [ -n "${COOK4_OC_IN_SANDBOX:-}" ] && export TMPDIR=/tmp
-    exec "$@"
-  )
+# Cut the environment down to the kept variables. Called inside ONE subshell that then execs the real command
+# (`( clean_env; exec … ) &`), so $! is the exec'd process itself and a signal reaches it (no inner subshell).
+# Names that are not valid identifiers (a.b=…) are not visible to bash and pass through; the runner sets none.
+clean_env() {
+  local __oc_v
+  for __oc_v in $(compgen -e); do
+    case "$keep" in *" $__oc_v "*) ;; *) unset "$__oc_v" 2>/dev/null ;; esac
+  done
+  for __oc_v in $(declare -Fx 2>/dev/null | awk '{print $3}'); do unset -f "$__oc_v" 2>/dev/null; done   # exported functions
+  export LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}"
+  [ -n "$sandboxed" ] && export TMPDIR=/tmp
+  return 0
 }
 cmd=(opencode "${args[@]}" "$prompt")
 sandboxed=""
 
 if [ "${COOK4_OC_NOSANDBOX:-}" != 1 ]; then
   command -v bwrap >/dev/null 2>&1 || refuse "bubblewrap (bwrap) is not installed: OpenCode has no sandbox of its own (COOK4_OC_NOSANDBOX=1 to run without, owner only)"
-  case "$HOME/" in "$workdir"/*) refuse "working directory $workdir is the home directory or one of its parents: refusing to expose it" ;; esac
+  rhome=$(realpath -m "$HOME"); rwork=$(realpath -m "$workdir")
+  case "$rhome/" in "$rwork"/*) refuse "working directory $workdir is the home directory or one of its parents: refusing to expose it" ;; esac
   datadir="$HOME/.local/share/opencode-cook4"
   mkdir -p "$datadir" || refuse "cannot create $datadir"
   bw=(bwrap --die-with-parent --unshare-ipc --unshare-pid --unshare-uts
@@ -109,13 +112,12 @@ if [ "${COOK4_OC_NOSANDBOX:-}" != 1 ]; then
   [ -S /var/run/docker.sock ] && bw+=(--ro-bind /dev/null "$(readlink -f /var/run/docker.sock)")
   [ -d "/run/user/$(id -u)" ] && bw+=(--tmpfs "/run/user/$(id -u)")
   bw+=(--chdir "$workdir")
-  export COOK4_OC_IN_SANDBOX=1
-  # The sandbox must start and must really be read-only outside the worktree; otherwise nothing runs.
-  clean_exec "${bw[@]}" sh -c 'echo x > /etc/.cook4-sandbox-probe' >/dev/null 2>&1 \
-    && refuse "sandbox check failed: / is writable inside bubblewrap"
-  clean_exec "${bw[@]}" true >/dev/null 2>&1 || refuse "bubblewrap cannot start here (user namespaces?); COOK4_OC_NOSANDBOX=1 to run without, owner only"
-  cmd=("${bw[@]}" "${cmd[@]}")
   sandboxed=1
+  # The sandbox must start and must really be read-only outside the worktree; otherwise nothing runs.
+  ( clean_env; exec "${bw[@]}" sh -c 'echo x > /etc/.cook4-sandbox-probe' ) >/dev/null 2>&1 \
+    && refuse "sandbox check failed: / is writable inside bubblewrap"
+  ( clean_env; exec "${bw[@]}" true ) >/dev/null 2>&1 || refuse "bubblewrap cannot start here (user namespaces?); COOK4_OC_NOSANDBOX=1 to run without, owner only"
+  cmd=("${bw[@]}" "${cmd[@]}")
 fi
 
 out=$(mktemp "${TMPDIR:-/tmp}/oc-out.XXXXXX") && err=$(mktemp "${TMPDIR:-/tmp}/oc-err.XXXXXX") || refuse "cannot create temporary files in ${TMPDIR:-/tmp}"
@@ -205,7 +207,7 @@ trap 'on_signal 124 142' ALRM
 trap 'on_signal 143 143' TERM
 trap 'on_signal 130 130' INT
 
-clean_exec "${cmd[@]}" < /dev/null > "$out" 2> "$err" &
+( clean_env; exec "${cmd[@]}" ) < /dev/null > "$out" 2> "$err" &
 child=$!
 wait "$child"
 oc_rc=$?

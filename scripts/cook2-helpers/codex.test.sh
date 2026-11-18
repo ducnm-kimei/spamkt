@@ -179,13 +179,15 @@ check "opencode: the key value is masked in the log and a non-stop finish reason
 # time limit: SIGALRM stops the run, keeps what it printed, exits 124 (not left waiting)
 cat > "$T/bin/opencode" <<'C'
 #!/usr/bin/env bash
+echo $$ > "$FAKE_PIDFILE"
 echo '{"type":"text","sessionID":"ses_slow1234","part":{"type":"text","text":"partial work"}}'
 exec sleep 60
 C
 st=$(date +%s)
-out=$(COOK4_CODEX_HOME="$T/oc" perl -e 'alarm 2; exec @ARGV' "$SH" exec "x" 2>&1); rc=$?
-el=$(( $(date +%s) - st ))
+out=$(FAKE_PIDFILE="$T/slow.pid" COOK4_OC_ENV_PASS="FAKE_LOG FAKE_TOUCH FAKE_OC_FAIL FAKE_PIDFILE" COOK4_CODEX_HOME="$T/oc" perl -e 'alarm 2; exec @ARGV' "$SH" exec "x" 2>&1); rc=$?
+el=$(( $(date +%s) - st )); sleep 1
 check "opencode: time limit stops the run quickly, exit 124, partial output and session kept" '[ "$rc" = 124 ] && [ "$el" -lt 30 ] && grep -q "partial work" <<<"$out" && grep -q "session id: ses_slow1234" <<<"$out"'
+check "opencode: the sleeping OpenCode process is gone too (not reparented to init)" '! kill -0 "$(cat "$T/slow.pid")" 2>/dev/null'
 # sandbox: without bwrap and without the opt-out the run is refused, nothing started
 cat > "$T/bin/opencode" <<'C'
 #!/usr/bin/env bash
@@ -215,14 +217,16 @@ check "opencode: a key straddling the stderr cut is masked, not half printed" '[
 # time limit with a run that ignores TERM: KILL after the grace period, still 124 with the partial output
 cat > "$T/bin/opencode" <<'C'
 #!/usr/bin/env bash
+echo $$ > "$FAKE_PIDFILE"
 trap '' TERM
 echo '{"type":"text","sessionID":"ses_stub1234","part":{"type":"text","text":"stubborn partial"}}'
 while :; do sleep 1; done
 C
 st=$(date +%s)
-out=$(COOK4_OC_KILL_GRACE=1 COOK4_CODEX_HOME="$T/oc" perl -e 'alarm 2; exec @ARGV' "$SH" exec "x" 2>&1); rc=$?
-el=$(( $(date +%s) - st ))
+out=$(FAKE_PIDFILE="$T/stub.pid" COOK4_OC_ENV_PASS="FAKE_LOG FAKE_TOUCH FAKE_OC_FAIL FAKE_PIDFILE" COOK4_OC_KILL_GRACE=1 COOK4_CODEX_HOME="$T/oc" perl -e 'alarm 2; exec @ARGV' "$SH" exec "x" 2>&1); rc=$?
+el=$(( $(date +%s) - st )); sleep 1
 check "opencode: a run that ignores TERM is killed after the grace period, exit 124" '[ "$rc" = 124 ] && [ "$el" -lt 30 ] && grep -q "stubborn partial" <<<"$out"'
+check "opencode: the OpenCode process itself is gone after the time limit (no orphan)" '! kill -0 "$(cat "$T/stub.pid")" 2>/dev/null'
 
 # the real sandbox: opencode.sh itself under bwrap, with a fake opencode kept outside /tmp (skipped without bwrap)
 if bwrap --ro-bind / / true >/dev/null 2>&1; then
@@ -240,12 +244,12 @@ r "tmpdir=${TMPDIR:-unset}"
 echo '{"type":"step_finish","sessionID":"ses_sbx12345","part":{"reason":"stop","tokens":{"total":1}}}'
 C
   chmod +x "$FB/opencode"
-  mkdir -p "$T/home" "$T/wd/.cook2" && echo "gitdir: /nonexistent/gitdir" > "$T/wd/.git"; cd "$T/wd"
+  mkdir -p "$T/home/.ssh" "$T/wd/.cook2" && echo "gitdir: /nonexistent/gitdir" > "$T/wd/.git"; cd "$T/wd"
   out=$(env -u COOK4_OC_NOSANDBOX HOME="$T/home" GH_TOKEN=ghp_leak TMPDIR="$T/home" PATH="$FB:$PATH" COOK4_CODEX_HOME="$T/oc" "$SH" exec "x" 2>&1); rc=$?
   check "sandbox: runs and finishes" '[ "$rc" = 0 ] && grep -q "session id: ses_sbx12345" <<<"$out"'
   check "sandbox: / and .cook2 read-only, worktree writable" 'grep -q "^etc=ro" <<<"$out" && grep -q "^cook2=ro" <<<"$out" && grep -q "^wd=rw" <<<"$out" && [ "$(cat "$T/wd/new.txt")" = ok ]'
   check "sandbox: .git as a FILE is read-only (cannot be repointed), unchanged on disk" 'grep -q "^gitfile=ro" <<<"$out" && grep -q "gitdir: /nonexistent/gitdir" "$T/wd/.git"'
-  check "sandbox: home hidden, no GH_TOKEN, TMPDIR fixed to /tmp" 'grep -q "^ssh=hidden" <<<"$out" && grep -q "^token=unset" <<<"$out" && grep -q "^tmpdir=/tmp" <<<"$out"'
+  check "sandbox: home hidden, no GH_TOKEN, TMPDIR fixed to /tmp" 'grep -q "^ssh=hidden" <<<"$out" && grep -q "^token=unset" <<<"$out" && grep -qx "tmpdir=/tmp" <<<"$out"'
   cd "$T/plain"
 else echo "skip sandbox tests (bwrap cannot start here)"; fi
 
