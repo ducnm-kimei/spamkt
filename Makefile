@@ -453,12 +453,14 @@ cook4-bg: ## make cook4 detached from this terminal or tool session; status/stop
 	@test -n "$(T)" || (echo "usage: make cook4-bg T=S2 [MERGE=owner] [COOK4_CODEX_HOME=dir]" && exit 1)
 	@COOK_FLOW=4 COOK4_CODEX_HOME="$(COOK4_CODEX_HOME)" $(MAKE) --no-print-directory cook2-bg T=$(T) MERGE=$(MERGE)
 
-cook2-xc: ## cook2-bg with Codex via a third-party API key (~/.codex-acc2); Claude account = this shell's CLAUDE_CONFIG_DIR
+cook2-xc: ## cook2-bg with OpenCode (not Codex) as implementer on a third-party API key (~/.codex-acc2); Claude account = this shell's CLAUDE_CONFIG_DIR
 	@test -n "$(T)" || (echo "usage: make cook2-xc T=S3 [MERGE=owner]" && exit 1)
 	@f="$${COOK2_XC_ENV:-$$HOME/.codex-acc2/env}"; \
 	test -r "$$f" || { echo "cook2-xc: $$f missing (THIRDPARTY_API_KEY=...; config in $$HOME/.codex-acc2/config.toml)"; exit 1; }; \
 	set -a; . "$$f"; set +a; \
-	CODEX_HOME="$${COOK2_XC_HOME:-$$HOME/.codex-acc2}" $(MAKE) --no-print-directory cook2-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+	h="$${COOK2_XC_HOME:-$$HOME/.codex-acc2}"; \
+	CODEX_HOME="$$h" COOK4_CODEX_HOME="$$h" COOK4_AGENT=opencode COOK4_OC_MODEL="$${COOK4_OC_MODEL:-gpt-6-astra}" \
+	$(MAKE) --no-print-directory cook2-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
 cook2-stop: ## Stop the /cook2 runner of T: closes its session, leftover helpers and containers, stops its stack
 	@test -n "$(T)" || (echo "usage: make cook2-stop T=S2" && exit 1)

@@ -102,7 +102,7 @@ run_codex() { # $1 resume text, empty for the first run
   [ "$rc" -eq 142 ] && rc=124   # SIGALRM from perl's alarm = time limit
   [ "$rc" -eq 78 ] && echo "codex: cook4 API profile refused, Codex not started (see $CLOG)"
   provider=$(grep -oE '^provider: [A-Za-z0-9_.-]+' "$CLOG" | tail -1 | awk '{print $2}')
-  sid=$(grep -oiE 'session id: [0-9a-f-]{36}' "$CLOG" | tail -1 | awk '{print $3}')
+  sid=$(grep -oE '^session id: ([0-9a-fA-F-]{36}|ses_[A-Za-z0-9]{8,})$' "$CLOG" | tail -1 | awk '{print $3}')   # Codex uuid or OpenCode ses_…, whole line only
   [ -n "$sid" ] && printf '%s\n' "$sid" > "$W/codex-$CODE.session"
   tokens=$(grep -iA1 'tokens used' "$CLOG" | tail -1 | tr -dc '0-9,' | tr -d ,)
   echo "codex: exit $rc, provider ${provider:-n/a}, tokens used ${tokens:-n/a}, session ${sid:-n/a}"
