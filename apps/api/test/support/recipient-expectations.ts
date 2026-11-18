@@ -38,9 +38,15 @@ export interface RecipientRule {
   readonly source: string;
 }
 
+// S4-11d: appointment events are not chat events — this table models a conversation (ChatConv),
+// so their recipients are covered by realtime/appointment-fanout.test.ts instead.
 type RuledRealtime = Exclude<
   RealtimeEventName,
-  'channel.health_changed' | 'channel.status_changed' | 'realtime.resync'
+  | 'channel.health_changed'
+  | 'channel.status_changed'
+  | 'appointment.changed'
+  | 'appointments.pending_changed'
+  | 'realtime.resync'
 >;
 
 const readableAny = { kind: 'readable', threads: 'any' } as const;

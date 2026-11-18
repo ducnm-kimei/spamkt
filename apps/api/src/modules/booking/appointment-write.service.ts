@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { scopeOf, type EffectivePermissions, type Permission } from '@spamkt/shared';
 import { sql, and, eq } from 'drizzle-orm';
+import { v5 as uuidv5 } from 'uuid';
 import { z } from 'zod';
 import { customers } from '../../db/schema/index.js';
 import { withTenant, type Tx } from '../../platform/db/index.js';
@@ -172,7 +173,13 @@ export class AppointmentWriteService {
           'appointment_assigned',
           `${row.performerUserId}:${row.version}`,
         );
-      if (codes.length)
+      if (codes.length) {
+        // S4-11d: the update's own outbox event, same transaction as the UPDATE (invariant 8);
+        // idempotent per edit, id-only payload (invariants 2, 7).
+        await tx.execute(
+          sql`INSERT INTO outbox_events(id,tenant_id,event_type,payload_version,payload)
+            VALUES (${uuidv5(`${row.id.toLowerCase()}/updated/${row.version}`, uuidv5.URL)},current_setting('app.tenant_id')::uuid,${'appointment.updated'},1,${JSON.stringify({ appointmentId: row.id })}::jsonb) ON CONFLICT DO NOTHING`,
+        );
         await this.audit.record(tx, {
           action: 'appointment.updated',
           actor: { kind: 'user', id: actor.userId },
@@ -180,6 +187,7 @@ export class AppointmentWriteService {
           after: { fieldCodes: codes },
           ...(context ? { context } : {}),
         });
+      }
       return repo.resultOf(row);
     });
   }

@@ -8,6 +8,8 @@ import {
   REALTIME_CLIENT_EVENTS,
   REALTIME_PUBLIC_PATH,
   REALTIME_TRANSPORTS,
+  realtimeAppointmentChangedSchema,
+  realtimeAppointmentsPendingChangedSchema,
   realtimeChannelHealthChangedSchema,
   realtimeChannelStatusChangedSchema,
   realtimeConversationAccessRevokedSchema,
@@ -63,6 +65,8 @@ export const REALTIME_PARSERS: Parsers = {
   'note.created': realtimeNoteCreatedSchema,
   'note.deleted': realtimeNoteDeletedSchema,
   'notifications.changed': realtimeNotificationsChangedSchema,
+  'appointment.changed': realtimeAppointmentChangedSchema,
+  'appointments.pending_changed': realtimeAppointmentsPendingChangedSchema,
   'realtime.resync': realtimeResyncSchema,
 };
 
