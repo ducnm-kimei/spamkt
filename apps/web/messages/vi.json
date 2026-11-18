@@ -648,6 +648,19 @@
         "archiveBody": "Dịch vụ lưu trữ không hiện ở form đặt lịch mới; lịch cũ vẫn hiện đúng tên.",
         "loading": "Đang tải dịch vụ"
       },
+      "branchServices": {
+        "title": "Dịch vụ tại cơ sở",
+        "enabled": "Bật",
+        "duration": "Thời lượng (phút)",
+        "cleanup": "Dọn phòng (phút)",
+        "spaValue": "theo spa: {value}",
+        "save": "Lưu",
+        "clear": "Bỏ ghi đè",
+        "disabledNote": "Dịch vụ không còn nhận lịch mới tại cơ sở này. Lịch đã đặt vẫn giữ nguyên.",
+        "empty": "Chưa có dịch vụ nào để bật tại cơ sở này.",
+        "loading": "Đang tải dịch vụ tại cơ sở",
+        "retryLabel": "Thử lại tải dịch vụ tại cơ sở"
+      },
       "errors": {
         "conflict": "Cài đặt vừa được người khác sửa. Hãy tải lại.",
         "nameTaken": "Tên này đã được dùng.",

@@ -6,6 +6,7 @@ import { SettingsFrame } from '@/components/settings/settings-frame';
 import { Notice } from '@/components/ui/notice';
 import { can, useMe, type Me } from '@/lib/auth/use-me';
 import { bookingBranches, bookingScope, isBookingAll } from '@/lib/booking/access';
+import { BranchServicesPanel } from './branch-services-panel';
 import { ServicesPanel } from './services-panel';
 
 export function BookingSettingsPage() {
@@ -59,7 +60,7 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
           {t('title')}
         </h2>
         <p className="text-sm text-ink-muted">{t('description')}</p>
-        {/* Booking settings group cards mount here in later phases. */}
+        <BranchServicesPanel key={branchId} branchId={branchId} />
       </section>
     </div>
   );
