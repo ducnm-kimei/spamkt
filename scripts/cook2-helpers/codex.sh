@@ -73,9 +73,31 @@ case "$provider" in ERR*) refuse "$provider" ;; esac
 [ -n "${!env_key:-}" ] || refuse "profile $home: $env_key is empty (put it in $home/env)"
 export CODEX_HOME="$home" "$env_key"
 
+# Which agent runs behind this profile: COOK4_AGENT, else the one word in <profile>/agent, else codex.
+# "opencode": the same `codex exec …` calls are served by opencode.sh (`opencode run`), see that file.
+agent=${COOK4_AGENT:-$(head -n 1 "$home/agent" 2>/dev/null | tr -d '[:space:]')}
+agent=${agent:-codex}
+case "$agent" in codex|opencode) ;; *) refuse "profile $home: agent must be codex or opencode, got '$agent'" ;; esac
+if [ "$agent" = opencode ]; then
+  ocsh=${COOK4_OPENCODE_SH:-"$(cd "$(dirname "$0")" && pwd)/opencode.sh"}
+  [ -f "$ocsh" ] || refuse "agent opencode but $ocsh is missing"
+  command -v opencode >/dev/null 2>&1 || refuse "agent opencode but opencode is not on PATH"
+  oc_model=${COOK4_OC_MODEL:-$model}
+fi
+
 if [ "${1:-}" = "--check" ]; then
-  echo "ok      codex api: provider $provider, model $model, key $env_key set, CODEX_HOME $home"
+  if [ "$agent" = opencode ]; then
+    echo "ok      opencode api: provider $provider, model $oc_model, key $env_key set, profile $home"
+  else
+    echo "ok      codex api: provider $provider, model $model, key $env_key set, CODEX_HOME $home"
+  fi
   exit 0
+fi
+# Only `exec` (the implementation run) goes to OpenCode; anything else (`codex --version`, `login status`) is the
+# real Codex, so the cook4 tool checks keep working.
+if [ "$agent" = opencode ] && [ "${1:-}" = exec ]; then
+  echo "codex.sh: cook4 profile $home, agent opencode, provider $provider, model $oc_model" >&2
+  COOK4_OC_PROVIDER=$provider COOK4_OC_MODEL=$oc_model COOK4_OC_KEY_ENV=$env_key exec "$ocsh" "$@"
 fi
 echo "codex.sh: cook4 profile $home, provider $provider, model $model" >&2
 exec "$real" "$@"
