@@ -14,6 +14,7 @@ cat > "$T/bin/codex" <<'C'
 #!/usr/bin/env bash
 { echo "home=${CODEX_HOME:-none} key=${FAKE_API_KEY:-none} args=$*"; } >> "$FAKE_LOG"
 echo "provider: ${FAKE_PROVIDER:-openai}"; echo "session id: 00000000-0000-0000-0000-000000000000"
+[ -n "${FAKE_NOISE:-}" ] && { echo "Session ID: undefined"; echo "log: session id: zaloSess01"; }
 [ -n "${FAKE_TOUCH:-}" ] && echo "change $RANDOM" >> "$FAKE_TOUCH"
 exit 0
 C
@@ -119,6 +120,7 @@ exit 0
 C
 chmod +x "$T/bin/opencode"
 profile "$T/oc" xingchi FAKE_API_KEY sk-secret-123; echo opencode > "$T/oc/agent"
+export COOK4_OC_NOSANDBOX=1 COOK4_OC_ENV_PASS="FAKE_LOG FAKE_TOUCH FAKE_OC_FAIL FAKE_OC_SLEEP"
 cd "$T/plain"
 out=$(COOK4_CODEX_HOME="$T/oc" "$SH" --check 2>&1); rc=$?
 check "opencode: --check names the agent and model, no key" '[ "$rc" = 0 ] && grep -q "ok      opencode api: provider xingchi, model gpt-test" <<<"$out" && ! grep -q "sk-secret-123" <<<"$out"'
@@ -134,7 +136,7 @@ check "opencode: resume by session id" 'grep -q "args=run --format json --auto -
 COOK4_CODEX_HOME="$T/oc" "$SH" exec resume --last "fix it" >/dev/null 2>&1
 check "opencode: resume --last continues the last session" 'grep -q -- "--continue fix it" "$FAKE_LOG"'
 out=$(COOK4_CODEX_HOME="$T/oc" COOK4_OC_MODEL=gpt-other "$SH" exec "x" 2>&1)
-check "opencode: COOK4_OC_MODEL overrides the profile model" 'grep -q "ok\|agent opencode, provider xingchi, model gpt-other" <<<"$out" && grep -q -- "-m xingchi/gpt-other" "$FAKE_LOG"'
+check "opencode: COOK4_OC_MODEL overrides the profile model" 'grep -q "agent opencode, provider xingchi, model gpt-other" <<<"$out" && grep -q -- "-m xingchi/gpt-other" "$FAKE_LOG"'
 out=$(COOK4_CODEX_HOME="$T/oc" FAKE_OC_FAIL=1 "$SH" exec "x" 2>&1); rc=$?
 check "opencode: API error exits 1 and keeps the 429 text for the skill's grep" '[ "$rc" = 1 ] && grep -q "429 Too Many Requests" <<<"$out"'
 out=$(COOK4_CODEX_HOME="$T/oc" COOK4_AGENT=codex "$SH" exec "x" 2>&1); rc=$?
@@ -143,9 +145,78 @@ echo gemini > "$T/oc/agent"; : > "$FAKE_LOG"
 COOK4_CODEX_HOME="$T/oc" "$SH" exec "x" >/dev/null 2>&1; rc=$?
 check "unknown agent in the profile: refused (78), nothing started" '[ "$rc" = 78 ] && [ ! -s "$FAKE_LOG" ]'
 echo opencode > "$T/oc/agent"
-out=$(PATH="$(dirname "$(command -v python3)"):/usr/bin:/bin" COOK4_CODEX_HOME="$T/oc" "$SH" --check 2>&1); rc=$?
+mkdir -p "$T/nooc"; for t in bash env python3 head tr sed dirname git cat; do ln -sf "$(command -v $t)" "$T/nooc/$t"; done
+out=$(PATH="$T/nooc" COOK4_CODEX_HOME="$T/oc" "$(command -v bash)" "$SH" --check 2>&1); rc=$?
 check "opencode missing from PATH: refused (78)" '[ "$rc" = 78 ] && grep -q "opencode is not on PATH" <<<"$out"'
 
+# review findings: unsupported options are refused, not dropped
+: > "$FAKE_LOG"
+for bad in "--sandbox read-only" "-o out.txt"; do
+  out=$(COOK4_CODEX_HOME="$T/oc" "$SH" exec $bad "x" 2>&1); rc=$?
+  check "opencode: '$bad' refused (78), nothing started" '[ "$rc" = 78 ] && [ ! -s "$FAKE_LOG" ]'
+done
+out=$(COOK4_CODEX_HOME="$T/oc" "$SH" exec - 2>&1); rc=$?
+check "opencode: prompt '-' (stdin) refused" '[ "$rc" = 78 ] && [ ! -s "$FAKE_LOG" ]'
+# only exec goes to opencode: `codex --version` through the shim is the real codex
+: > "$FAKE_LOG"
+cp "$SH" "$T/shim/codex"; cp "$SRC/scripts/cook2-helpers/opencode.sh" "$T/shim/opencode.sh"; chmod +x "$T/shim/codex" "$T/shim/opencode.sh"
+out=$(cd "$T/plain" && PATH="$T/shim:$PATH" COOK4_REAL_CODEX="$T/bin/codex" COOK4_CODEX_HOME="$T/oc" codex --version 2>&1); rc=$?
+check "opencode shim: codex --version is the real codex, not opencode" '[ "$rc" = 0 ] && grep -q "args=--version" "$FAKE_LOG" && ! grep -q "args=run" "$FAKE_LOG"'
+: > "$FAKE_LOG"
+out=$(cd "$T/plain" && PATH="$T/shim:$PATH" COOK4_REAL_CODEX="$T/bin/codex" COOK4_CODEX_HOME="$T/oc" codex exec "z" 2>&1); rc=$?
+check "opencode shim: exec finds opencode.sh next to the shim copy" '[ "$rc" = 0 ] && grep -q "args=run --format json" "$FAKE_LOG"'
+# environment allow-list: the real opencode.sh runs the fake with a clean environment
+cat > "$T/bin/opencode" <<'C'
+#!/usr/bin/env bash
+{ echo "GH_TOKEN=${GH_TOKEN:-unset} OTHER=${OTHER_SECRET:-unset} KEY=${FAKE_API_KEY:-unset}"; } >> "$FAKE_LOG"
+echo '{"type":"text","sessionID":"ses_env12345","part":{"type":"text","text":"key is '"$FAKE_API_KEY"'"}}'
+echo '{"type":"step_finish","sessionID":"ses_env12345","part":{"reason":"other","tokens":{"total":5}}}'
+C
+: > "$FAKE_LOG"
+out=$(GH_TOKEN=ghp_leak OTHER_SECRET=zzz COOK4_CODEX_HOME="$T/oc" "$SH" exec "x" 2>&1); rc=$?
+check "opencode: GH_TOKEN and other variables never reach the run, the key variable does" 'grep -q "GH_TOKEN=unset OTHER=unset KEY=sk-secret-123" "$FAKE_LOG"'
+check "opencode: the key value is masked in the log and a non-stop finish reason still counts as finished" '[ "$rc" = 0 ] && ! grep -q "sk-secret-123" <<<"$out" && grep -q "key is \*\*\*" <<<"$out"'
+# time limit: SIGALRM stops the run, keeps what it printed, exits 124 (not left waiting)
+cat > "$T/bin/opencode" <<'C'
+#!/usr/bin/env bash
+echo '{"type":"text","sessionID":"ses_slow1234","part":{"type":"text","text":"partial work"}}'
+exec sleep 60
+C
+st=$(date +%s)
+out=$(COOK4_CODEX_HOME="$T/oc" perl -e 'alarm 2; exec @ARGV' "$SH" exec "x" 2>&1); rc=$?
+el=$(( $(date +%s) - st ))
+check "opencode: time limit stops the run quickly, exit 124, partial output and session kept" '[ "$rc" = 124 ] && [ "$el" -lt 30 ] && grep -q "partial work" <<<"$out" && grep -q "session id: ses_slow1234" <<<"$out"'
+# sandbox: without bwrap and without the opt-out the run is refused, nothing started
+cat > "$T/bin/opencode" <<'C'
+#!/usr/bin/env bash
+echo "args=$*" >> "$FAKE_LOG"
+echo '{"type":"step_finish","sessionID":"ses_x1234567","part":{"reason":"stop","tokens":{"total":1}}}'
+C
+: > "$FAKE_LOG"
+out=$(env -u COOK4_OC_NOSANDBOX PATH="$T/nooc:$T/bin" COOK4_CODEX_HOME="$T/oc" "$(command -v bash)" "$SH" exec "x" 2>&1); rc=$?
+check "opencode: no bubblewrap and no opt-out: refused (78), nothing started" '[ "$rc" = 78 ] && grep -q "bubblewrap" <<<"$out" && [ ! -s "$FAKE_LOG" ]'
+# with a real bwrap: the sandbox is read-only outside the working directory (skipped when bwrap cannot start)
+if bwrap --ro-bind / / true >/dev/null 2>&1; then
+  mkdir -p "$T/wd/.cook2" && cd "$T/wd"
+  b=(bwrap --ro-bind / / --dev /dev --proc /proc --bind "$T/wd" "$T/wd" --ro-bind "$T/wd/.cook2" "$T/wd/.cook2")
+  check "bwrap sanity: worktree writable, .cook2 and / read-only" '"${b[@]}" sh -c "echo a > $T/wd/f && ! echo b > $T/wd/.cook2/g 2>/dev/null && ! echo c > /etc/cook4probe 2>/dev/null"'
+  cd "$T/plain"
+else echo "skip bwrap sanity (cannot start here)"; fi
+
+# phase.sh, Codex profile: a session-id-looking line inside the transcript must not become the saved session
+cd "$T/repo" && printf '%s\n' "$T/api" > .cook2/S9/codex-home; : > "$FAKE_LOG"
+out=$(COOK2_SPRINT=S9 COMPOSE_PROJECT_NAME=codex-test FAKE_PROVIDER=xingchi FAKE_NOISE=1 FAKE_TOUCH="$T/repo/impl.txt" \
+  bash scripts/cook2-helpers/phase.sh S9-01 S9-01a cook2/S9-01a-x 2>&1); rc=$?
+check "session id: only the whole-line id is saved, transcript noise is not" '[ "$rc" = 0 ] && [ "$(cat .cook2/S9/S9-01/codex-S9-01a.session)" = 00000000-0000-0000-0000-000000000000 ]'
+# the opencode fake as in the first block (text + two steps)
+cat > "$T/bin/opencode" <<'C'
+#!/usr/bin/env bash
+echo "key=${FAKE_API_KEY:-none} args=$*" >> "$FAKE_LOG"
+[ -n "${FAKE_TOUCH:-}" ] && echo "change $RANDOM" >> "$FAKE_TOUCH"
+echo '{"type":"text","sessionID":"ses_abc12345","part":{"type":"text","text":"working"}}'
+echo '{"type":"step_finish","sessionID":"ses_abc12345","part":{"reason":"tool-calls","tokens":{"total":100}}}'
+echo '{"type":"step_finish","sessionID":"ses_abc12345","part":{"reason":"stop","tokens":{"total":23}}}'
+C
 # phase.sh with the opencode profile: provider, session id and tokens reach the report and the metrics line
 cd "$T/repo" && printf '%s\n' "$T/oc" > .cook2/S9/codex-home; : > "$FAKE_LOG"
 out=$(COOK2_SPRINT=S9 COMPOSE_PROJECT_NAME=codex-test FAKE_TOUCH="$T/repo/impl.txt" bash scripts/cook2-helpers/phase.sh S9-01 S9-01a cook2/S9-01a-x 2>&1); rc=$?

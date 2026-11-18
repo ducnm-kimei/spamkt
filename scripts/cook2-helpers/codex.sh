@@ -79,7 +79,7 @@ agent=${COOK4_AGENT:-$(head -n 1 "$home/agent" 2>/dev/null | tr -d '[:space:]')}
 agent=${agent:-codex}
 case "$agent" in codex|opencode) ;; *) refuse "profile $home: agent must be codex or opencode, got '$agent'" ;; esac
 if [ "$agent" = opencode ]; then
-  ocsh="$(cd "$(dirname "$0")" && pwd)/opencode.sh"
+  ocsh=${COOK4_OPENCODE_SH:-"$(cd "$(dirname "$0")" && pwd)/opencode.sh"}
   [ -f "$ocsh" ] || refuse "agent opencode but $ocsh is missing"
   command -v opencode >/dev/null 2>&1 || refuse "agent opencode but opencode is not on PATH"
   oc_model=${COOK4_OC_MODEL:-$model}
@@ -93,9 +93,11 @@ if [ "${1:-}" = "--check" ]; then
   fi
   exit 0
 fi
-if [ "$agent" = opencode ]; then
+# Only `exec` (the implementation run) goes to OpenCode; anything else (`codex --version`, `login status`) is the
+# real Codex, so the cook4 tool checks keep working.
+if [ "$agent" = opencode ] && [ "${1:-}" = exec ]; then
   echo "codex.sh: cook4 profile $home, agent opencode, provider $provider, model $oc_model" >&2
-  COOK4_OC_PROVIDER=$provider COOK4_OC_MODEL=$oc_model exec "$ocsh" "$@"
+  COOK4_OC_PROVIDER=$provider COOK4_OC_MODEL=$oc_model COOK4_OC_KEY_ENV=$env_key exec "$ocsh" "$@"
 fi
 echo "codex.sh: cook4 profile $home, provider $provider, model $model" >&2
 exec "$real" "$@"
