@@ -236,7 +236,7 @@ describe('booking services list', () => {
     await waitFor(() => expect(gets(calls)).toHaveLength(before + 1));
   });
 
-  it('does not mount or fetch the spa-wide catalogue for a branch manager', async () => {
+  it('does not mount or fetch the services card for a branch manager', async () => {
     const calls = setup({ me: manager });
     await screen.findByRole('region', { name: 'Đặt lịch trực tuyến' });
     expect(screen.queryByRole('heading', { name: /^Dịch vụ \(/ })).toBeNull();
