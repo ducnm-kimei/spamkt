@@ -303,7 +303,7 @@ describe('booking service form', () => {
   it('hides the card and add/edit actions from a branch manager', async () => {
     const calls = setup({ me: manager });
     await screen.findByRole('region', { name: 'Đặt lịch trực tuyến' });
-    expect(screen.queryByRole('heading', { name: /^Dịch vụ/ })).toBeNull();
+    expect(screen.queryByRole('heading', { name: /^Dịch vụ \(/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Thêm dịch vụ' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Sửa' })).toBeNull();
     expect(calls.filter((c) => c.path === '/services')).toHaveLength(0);

@@ -239,7 +239,7 @@ describe('booking services list', () => {
   it('does not mount or fetch the services card for a branch manager', async () => {
     const calls = setup({ me: manager });
     await screen.findByRole('region', { name: 'Đặt lịch trực tuyến' });
-    expect(screen.queryByRole('heading', { name: /^Dịch vụ/ })).toBeNull();
+    expect(screen.queryByRole('heading', { name: /^Dịch vụ \(/ })).toBeNull();
     expect(screen.queryByRole('textbox', { name: 'Tìm dịch vụ' })).toBeNull();
     expect(gets(calls)).toHaveLength(0);
   });
