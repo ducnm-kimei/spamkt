@@ -92,10 +92,27 @@ it('races two customer links and converts once with private contact data and ato
       async (tx) =>
         (
           await tx.execute(sql`SELECT id,payload FROM outbox_events
-          WHERE event_type='queue.job' AND payload->'data'->>'appointmentId'=${appointmentId}`)
+          WHERE event_type='queue.job' AND payload->'data'->>'appointmentId'=${appointmentId}
+          ORDER BY id`)
         ).rows,
     );
   const expectedJobs = [
+    {
+      id: uuidv5(
+        `${appointmentId.toLowerCase()}/notify/appointment_pending/appointment_pending`,
+        uuidv5.URL,
+      ),
+      payload: {
+        tenantId: f.tenant,
+        type: 'appointment.notify',
+        version: 1,
+        jobId: uuidv5(
+          `${appointmentId.toLowerCase()}/notify/appointment_pending/appointment_pending`,
+          uuidv5.URL,
+        ),
+        data: { appointmentId, kind: 'appointment_pending' },
+      },
+    },
     {
       id: uuidv5(`${appointmentId}/pending_overdue`, uuidv5.URL),
       payload: {

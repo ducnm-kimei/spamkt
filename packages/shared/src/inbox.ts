@@ -248,7 +248,18 @@ export const notePageQuerySchema = messagePageQuerySchema;
 
 // S3-07c; US-INB-12; permissions.md §7.1 item 2g; erd.md decision 24: the caller's in-app bell.
 // An item names its conversation only while the caller sees it NOW (else null, with noteId).
-export const NOTIFICATION_KINDS = ['mention', 'assigned', 'queue', 'sla'] as const;
+export const CHAT_NOTIFICATION_KINDS = ['mention', 'assigned', 'queue', 'sla'] as const;
+// S4-11a: written with conversation_id null and ref_id = the appointment id (permissions.md §7.2.6).
+export const APPOINTMENT_NOTIFICATION_KINDS = [
+  'appointment_pending',
+  'appointment_pending_overdue',
+  'appointment_assigned',
+  'appointment_proposal_failed',
+] as const;
+export const NOTIFICATION_KINDS = [
+  ...CHAT_NOTIFICATION_KINDS,
+  ...APPOINTMENT_NOTIFICATION_KINDS,
+] as const;
 export const NOTIFICATION_PAGE_DEFAULT_LIMIT = 20;
 export const NOTIFICATION_READ_MAX = 100;
 export const notificationListQuerySchema = z.strictObject({

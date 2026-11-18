@@ -191,6 +191,19 @@ it('re-reads a changed threshold after each wait and emits only once', async () 
   ]);
   expect(await run(overdue, data)).toBeNull();
   expect(await state(appointmentId)).toEqual(first);
+  // S4-11a: the one outbox insert enqueued exactly one appointment.notify job; the rerun, none.
+  const notifyJobs = () =>
+    withTenant(
+      f.tenant,
+      async (tx) =>
+        (
+          await tx.execute(sql`SELECT payload FROM outbox_events WHERE event_type='queue.job'
+            AND payload->>'type'='appointment.notify' AND payload->'data'->>'appointmentId'=${appointmentId}`)
+        ).rows,
+    );
+  expect((await notifyJobs()).map((r) => (r.payload as { data: unknown }).data)).toEqual([
+    { appointmentId, kind: 'appointment_pending_overdue' },
+  ]);
 });
 it.each(['confirmed', 'past start'])('does not alert or change a %s appointment', async (kind) => {
   await settings(5);
@@ -223,10 +236,27 @@ it('POST pending enqueues once on retry, confirmed does not, and propose enqueue
       async (tx) =>
         (
           await tx.execute(sql`SELECT id,payload
-          FROM outbox_events WHERE event_type='queue.job' AND payload->'data'->>'appointmentId'=${appointmentId}`)
+          FROM outbox_events WHERE event_type='queue.job' AND payload->'data'->>'appointmentId'=${appointmentId}
+          ORDER BY payload->>'type'`)
         ).rows,
     );
   expect(await jobs()).toEqual([
+    {
+      id: uuidv5(
+        `${appointmentId.toLowerCase()}/notify/appointment_pending/appointment_pending`,
+        uuidv5.URL,
+      ),
+      payload: {
+        tenantId: f.tenant,
+        type: 'appointment.notify',
+        version: 1,
+        jobId: uuidv5(
+          `${appointmentId.toLowerCase()}/notify/appointment_pending/appointment_pending`,
+          uuidv5.URL,
+        ),
+        data: { appointmentId, kind: 'appointment_pending' },
+      },
+    },
     {
       id: uuidv5(`${appointmentId}/pending_overdue`, uuidv5.URL),
       payload: {

@@ -114,7 +114,7 @@ describe('push test contracts (S3-14b)', () => {
 describe('personal notification settings (S3-14c)', () => {
   it('exports push settings kinds separately from chat notification kinds through the barrel', () => {
     expect(PUSH_SETTING_KINDS).toEqual(['message', 'queue', 'mention', 'assigned', 'sla']);
-    expect(NOTIFICATION_KINDS).toEqual(['mention', 'assigned', 'queue', 'sla']);
+    expect(NOTIFICATION_KINDS.slice(0, 4)).toEqual(['mention', 'assigned', 'queue', 'sla']);
   });
   const overnight = { quietEnabled: true, quietStart: '22:00', quietEnd: '07:00' };
   it.each([

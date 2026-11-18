@@ -3755,7 +3755,15 @@ export interface components {
       /** Format: uuid */
       id: string;
       /** @enum {string} */
-      kind: 'mention' | 'assigned' | 'queue' | 'sla';
+      kind:
+        | 'mention'
+        | 'assigned'
+        | 'queue'
+        | 'sla'
+        | 'appointment_pending'
+        | 'appointment_pending_overdue'
+        | 'appointment_assigned'
+        | 'appointment_proposal_failed';
       /**
        * Format: uuid
        * @description The note of a mention, only while its conversation is visible.

@@ -4,6 +4,7 @@ import { v5 as uuidv5 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { enqueue } from '../../platform/queue/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
+import { enqueueAppointmentNotify } from './appointment-notify.js';
 import { applyTransition } from './appointment-transition.repository.js';
 import { projection, type Row } from './appointment-write.repository.js';
 import { releaseBookingHold } from './hold.repository.js';
@@ -97,11 +98,14 @@ export async function alertPendingOverdue(tx: Tx, id: string) {
   if (timing.pastStart || timing.notified) return null;
   if (timing.dueInMs > 0) return timing.dueInMs;
   // Check the start boundary again in the insert, since it can pass within this transaction.
-  await tx.execute(sql`INSERT INTO outbox_events(id,tenant_id,event_type,payload_version,payload)
+  const inserted =
+    await tx.execute(sql`INSERT INTO outbox_events(id,tenant_id,event_type,payload_version,payload)
     SELECT ${eventId}::uuid,tenant_id,'appointment.pending_overdue',1,
       jsonb_build_object('appointmentId',id::text) FROM appointments
     WHERE id=${id}::uuid AND status='pending' AND clock_timestamp()<starts_at
       AND created_at+make_interval(mins => ${minutes})<=clock_timestamp()
     ON CONFLICT DO NOTHING`);
+  if (inserted.rowCount === 1)
+    await enqueueAppointmentNotify(tx, id, 'appointment_pending_overdue');
   return null;
 }
