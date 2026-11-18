@@ -173,3 +173,40 @@ export async function findDeliverableNotification(
           AND ca.user_id = n.user_id))`);
   return rows[0];
 }
+
+export type DeliverableAppointmentNotification = {
+  readonly userId: string;
+  readonly kind:
+    | 'appointment_pending'
+    | 'appointment_pending_overdue'
+    | 'appointment_assigned'
+    | 'appointment_proposal_failed';
+  readonly appointmentId: string;
+  readonly createdAt: Date | string;
+  readonly name: string | null;
+};
+
+export async function findDeliverableAppointmentNotification(
+  tx: Tx,
+  notificationId: string,
+  maxAgeS: number,
+): Promise<DeliverableAppointmentNotification | undefined> {
+  const { rows } = await tx.execute<DeliverableAppointmentNotification>(sql`SELECT
+      n.user_id AS "userId", n.kind, n.ref_id AS "appointmentId",
+      n.created_at AS "createdAt", customers.display_name AS name
+    FROM notifications n
+    JOIN appointments a ON a.id = n.ref_id AND a.tenant_id = n.tenant_id
+    LEFT JOIN customers ON customers.id = a.customer_id AND customers.tenant_id = a.tenant_id
+    WHERE n.id = ${notificationId} AND n.created_at >= now() - make_interval(secs => ${maxAgeS})
+      AND n.read_at IS NULL AND n.conversation_id IS NULL AND n.ref_id IS NOT NULL
+      AND n.kind IN ('appointment_pending', 'appointment_pending_overdue',
+        'appointment_assigned', 'appointment_proposal_failed')
+      AND ((n.kind IN ('appointment_pending', 'appointment_pending_overdue')
+        AND a.status = 'pending'
+        AND (n.kind <> 'appointment_pending_overdue' OR clock_timestamp() < a.starts_at))
+        OR (n.kind = 'appointment_assigned'
+          AND a.status IN ('confirmed', 'checked_in', 'in_progress')
+          AND a.performer_user_id = n.user_id)
+        OR (n.kind = 'appointment_proposal_failed' AND a.status = 'proposed'))`);
+  return rows[0];
+}

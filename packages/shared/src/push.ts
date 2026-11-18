@@ -62,6 +62,12 @@ export const PUSH_ERROR_CODES = {
 } as const satisfies Record<string, ErrorCode>;
 
 export const PUSH_SETTING_KINDS = ['message', 'queue', 'mention', 'assigned', 'sla'] as const;
+export const APPOINTMENT_PUSH_KINDS = [
+  'appointment_pending',
+  'appointment_pending_overdue',
+  'appointment_assigned',
+  'appointment_proposal_failed',
+] as const;
 // S3-15e2; US-PUSH-05, -07; brainstorm §3.9; invariants 1, 7, 10: no identity fields.
 export const pushOpenedRequestSchema = z.strictObject({ kind: z.enum(PUSH_SETTING_KINDS) });
 export type PushOpenedRequest = z.infer<typeof pushOpenedRequestSchema>;

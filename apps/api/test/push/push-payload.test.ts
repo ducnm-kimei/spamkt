@@ -6,6 +6,7 @@ import { PUSH_SETTING_KINDS } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import {
   buildNotificationPayload,
+  buildAppointmentPayload,
   buildPushPayload,
   NOTIFICATION_PUSH_KINDS,
   type NotificationPushKind,
@@ -37,7 +38,18 @@ const sixDigitRuns = (digits: string) =>
 
 describe('push kinds', () => {
   it('lists the diagnostic kind and the shared notification kinds', () => {
-    expect(PUSH_KINDS).toEqual(['diagnostic', 'message', 'queue', 'mention', 'assigned', 'sla']);
+    expect(PUSH_KINDS).toEqual([
+      'diagnostic',
+      'message',
+      'queue',
+      'mention',
+      'assigned',
+      'sla',
+      'appointment_pending',
+      'appointment_pending_overdue',
+      'appointment_assigned',
+      'appointment_proposal_failed',
+    ]);
     expect(NOTIFICATION_PUSH_KINDS).toEqual(PUSH_SETTING_KINDS);
   });
 });
@@ -186,5 +198,51 @@ describe('buildNotificationPayload input checks', () => {
         preview: { sender: 'Lan', text: 'nội dung' },
       }),
     ).toThrow(TypeError);
+  });
+});
+
+describe('buildAppointmentPayload', () => {
+  it('uses generic lock-screen copy and excludes customer data when privacy is on', () => {
+    const json = buildAppointmentPayload({
+      kind: 'appointment_pending',
+      appointmentId: C,
+      privacy: true,
+      customerName: 'Lan 0912345678 dịch vụ 10:30',
+    });
+    expect(json).toBe(
+      `{"v":1,"kind":"appointment_pending","id":"${C}","title":"spamkt","body":"Bạn có thông báo mới"}`,
+    );
+    for (const value of ['Lan', '0912345678', 'dịch vụ', '10:30'])
+      expect(json).not.toContain(value);
+    expect(json).not.toMatch(/"(?:url|href|link)"/);
+  });
+
+  it('masks phone-like text and uses fixed copy when privacy is off', () => {
+    const payload = JSON.parse(
+      buildAppointmentPayload({
+        kind: 'appointment_pending_overdue',
+        appointmentId: C,
+        privacy: false,
+        customerName: 'Lan 0912345678',
+      }),
+    ) as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      v: 1,
+      kind: 'appointment_pending_overdue',
+      id: C,
+      title: expect.stringContaining('Lan'),
+      body: 'Lịch hẹn chờ duyệt quá hạn',
+    });
+    expect(String(payload.title)).not.toContain('0912345678');
+    expect(graphemes(String(payload.title))).toBeLessThanOrEqual(PUSH_TITLE_MAX);
+    expect(graphemes(String(payload.body))).toBeLessThanOrEqual(160);
+  });
+
+  it.each([
+    { kind: 'appointment_x', appointmentId: C },
+    { kind: 'message', appointmentId: C },
+    { kind: 'appointment_pending', appointmentId: 'not-a-uuid' },
+  ])('rejects invalid input %j', (input) => {
+    expect(() => buildAppointmentPayload({ ...input, privacy: true } as never)).toThrow(TypeError);
   });
 });

@@ -2,15 +2,25 @@
 // on, the payload has no sender or text at all (push service and lock screen see generic copy). No
 // URL ever: the worker builds the click target from `kind` and the UUID `id`. Tenant settings: S3.
 import { randomUUID } from 'node:crypto';
-import { maskPhone } from '@spamkt/shared';
+import { APPOINTMENT_PUSH_KINDS, maskPhone } from '@spamkt/shared';
 import { z } from 'zod';
 
 /** Notification kinds the service worker accepts (a whitelist on both sides). */
-export const PUSH_KINDS = ['diagnostic', 'message', 'queue', 'mention', 'assigned', 'sla'] as const;
+export const PUSH_KINDS = [
+  'diagnostic',
+  'message',
+  'queue',
+  'mention',
+  'assigned',
+  'sla',
+  ...APPOINTMENT_PUSH_KINDS,
+] as const;
 export type PushKind = (typeof PUSH_KINDS)[number];
 /** Business kinds (S3-15c): the same list as the shared PUSH_SETTING_KINDS (a test compares). */
 export const NOTIFICATION_PUSH_KINDS = ['message', 'queue', 'mention', 'assigned', 'sla'] as const;
 export type NotificationPushKind = (typeof NOTIFICATION_PUSH_KINDS)[number];
+export type AppointmentPushKind = (typeof APPOINTMENT_PUSH_KINDS)[number];
+export type BusinessPushKind = NotificationPushKind | AppointmentPushKind;
 
 /** Payload shape version; the worker ignores versions it does not know. */
 export const PUSH_PAYLOAD_VERSION = 1;
@@ -166,5 +176,42 @@ export function buildNotificationPayload(input: NotificationPayloadInput): strin
     ...base,
     title: safeText(name, PUSH_TITLE_MAX, GENERIC_PUSH_TITLE),
     body: PUSH_KIND_BODY[input.kind],
+  });
+}
+
+export interface AppointmentPayloadInput {
+  readonly kind: AppointmentPushKind;
+  readonly appointmentId: string;
+  readonly privacy: boolean;
+  readonly customerName?: string | null;
+}
+
+const APPOINTMENT_PUSH_BODY: Readonly<Record<AppointmentPushKind, string>> = {
+  appointment_pending: 'Có lịch hẹn chờ duyệt',
+  appointment_pending_overdue: 'Lịch hẹn chờ duyệt quá hạn',
+  appointment_assigned: 'Bạn được giao một lịch hẹn',
+  appointment_proposal_failed: 'Khách xác nhận giờ đề xuất nhưng hết chỗ',
+};
+
+export function buildAppointmentPayload(input: AppointmentPayloadInput): string {
+  if (
+    !(APPOINTMENT_PUSH_KINDS as readonly string[]).includes(input.kind) ||
+    !uuid.safeParse(input.appointmentId).success
+  ) {
+    throw new TypeError('invalid push payload input');
+  }
+  const base = {
+    v: PUSH_PAYLOAD_VERSION,
+    kind: input.kind,
+    id: input.appointmentId.toLowerCase(),
+  };
+  if (input.privacy) {
+    return JSON.stringify({ ...base, title: GENERIC_PUSH_TITLE, body: GENERIC_PUSH_BODY });
+  }
+  const name = maskNameForPush(safeText(input.customerName, 4 * PUSH_TITLE_MAX, ''));
+  return JSON.stringify({
+    ...base,
+    title: safeText(name, PUSH_TITLE_MAX, GENERIC_PUSH_TITLE),
+    body: APPOINTMENT_PUSH_BODY[input.kind],
   });
 }
