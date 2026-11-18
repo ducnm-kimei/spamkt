@@ -20,7 +20,10 @@ exit 0
 C
 chmod +x "$T/bin/codex"
 export PATH="$T/bin:$PATH" FAKE_LOG="$T/calls.log"
-unset COOK4_CODEX_HOME CODEX_HOME FAKE_API_KEY COOK2_SPRINT
+# Isolation: verify.sh runs this inside a cook phase, whose environment (COOK2_RESUME, COOK2_RESUME_KIND, COOK2_*,
+# COOK3_*, COOK4_*) must not change what the tests prove (it made phase.sh resume a real session and hang).
+for v in $(compgen -e | grep -E '^(COOK2_|COOK3_|COOK4_)'); do unset "$v"; done
+unset CODEX_HOME FAKE_API_KEY
 SH="$SRC/scripts/cook2-helpers/codex.sh"
 
 profile() { # $1 dir, $2 provider, $3 env_key, $4 key value (empty: no env file)
@@ -230,7 +233,7 @@ check "opencode: the OpenCode process itself is gone after the time limit (no or
 
 # the real sandbox: opencode.sh itself under bwrap, with a fake opencode kept outside /tmp (skipped without bwrap)
 if bwrap --ro-bind / / true >/dev/null 2>&1; then
-  FB="$SRC/.oc-test-bin-$$"; mkdir -p "$FB"; trap 'rm -rf "$T" "$FB"' EXIT
+  FB=$(mktemp -d /var/tmp/oc-test-bin.XXXXXX); trap 'rm -rf "$T" "$FB"' EXIT   # /var/tmp: not hidden by the sandbox tmpfs, not in the worktree
   cat > "$FB/opencode" <<'C'
 #!/usr/bin/env bash
 r() { printf '{"type":"text","sessionID":"ses_sbx12345","part":{"type":"text","text":"%s"}}\n' "$1"; }
