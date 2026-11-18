@@ -55,10 +55,20 @@ function who(tenantId = uuidv7(), userId = uuidv7()) {
 
 describe('pushGroupOf', () => {
   it('maps message and queue to chat, the rest to themselves', () => {
-    expect(PUSH_GROUPS).toEqual(['chat', 'mention', 'assigned', 'sla']);
+    expect(PUSH_GROUPS).toEqual(['chat', 'mention', 'assigned', 'sla', 'appointment']);
     expect(
       ['message', 'queue', 'mention', 'assigned', 'sla'].map((k) => pushGroupOf(k as never)),
     ).toEqual(['chat', 'chat', 'mention', 'assigned', 'sla']);
+    expect(
+      (
+        [
+          'appointment_pending',
+          'appointment_pending_overdue',
+          'appointment_assigned',
+          'appointment_proposal_failed',
+        ] as const
+      ).map((kind) => pushGroupOf(kind)),
+    ).toEqual(['appointment', 'appointment', 'appointment', 'appointment']);
   });
 });
 

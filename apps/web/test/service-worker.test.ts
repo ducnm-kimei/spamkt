@@ -2,7 +2,7 @@
 // Workbox is mocked only to record what the worker asks it to cache; no network, no push service.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { PUSH_SETTING_KINDS } from '@spamkt/shared';
+import { APPOINTMENT_PUSH_KINDS, PUSH_SETTING_KINDS } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotificationClickLike, PushEventLike, WindowClientLike } from '../sw/worker';
 
@@ -485,12 +485,18 @@ describe('push', () => {
 
 describe('safeText (same rules and limits as the API)', () => {
   it('keeps its business kinds equal to PUSH_SETTING_KINDS of @spamkt/shared', () => {
-    expect(worker.BUSINESS_KINDS).toEqual([...PUSH_SETTING_KINDS]);
+    expect(worker.BUSINESS_KINDS.filter((kind) => !kind.startsWith('appointment_'))).toEqual([
+      ...PUSH_SETTING_KINDS,
+    ]);
+    expect(worker.BUSINESS_KINDS.filter((kind) => kind.startsWith('appointment_'))).toEqual([
+      ...APPOINTMENT_PUSH_KINDS,
+    ]);
   });
 
   it('mirrors the API constants', () => {
     expect(worker.PUSH_PAYLOAD_VERSION).toBe(api.PUSH_PAYLOAD_VERSION);
     expect(worker.PUSH_KINDS).toEqual(api.PUSH_KINDS);
+    expect(worker.APPOINTMENT_KINDS).toEqual(APPOINTMENT_PUSH_KINDS);
     expect(worker.PUSH_TITLE_MAX).toBe(api.PUSH_TITLE_MAX);
     expect(worker.PUSH_BODY_MAX).toBe(api.PUSH_BODY_MAX);
     expect(worker.GENERIC_PUSH_TITLE).toBe(api.GENERIC_PUSH_TITLE);
@@ -616,6 +622,52 @@ describe('notificationclick', () => {
     } finally {
       kinds.pop();
     }
+  });
+
+  it('appointment payloads build a same-origin appointment route and ignore hostile URL fields', async () => {
+    const path = `${ORIGIN}/lich-hen?id=${ID}`;
+    const appointment = { kind: 'appointment_pending', id: ID };
+    push(
+      json({
+        v: 1,
+        ...appointment,
+        title: 'spamkt',
+        body: worker.GENERIC_PUSH_BODY,
+        url: 'https://evil.example',
+        href: 'javascript:alert(1)',
+        link: '//evil',
+      }),
+    );
+    expect(lastShown().options.data).toEqual(appointment);
+    await click(lastShown().options.data);
+    expect(scope.clients.openWindow.mock.calls).toEqual([[path]]);
+    expect(new URL(path).origin).toBe(ORIGIN);
+  });
+
+  it('uses generic copy and FALLBACK_PATH for invalid appointment targets or versions', () => {
+    push(
+      json({
+        v: 1,
+        kind: 'appointment_pending',
+        id: 'not-a-uuid',
+        title: 'secret',
+        body: 'secret',
+      }),
+    );
+    expect(lastShown().title).toBe(worker.GENERIC_PUSH_TITLE);
+    expect(lastShown().options.data).toBeUndefined();
+    expect(worker.clickTarget({ kind: 'appointment_pending', id: 'not-a-uuid' }, ORIGIN)).toBe(
+      fallback,
+    );
+    push(json({ v: 2, kind: 'appointment_pending', id: ID, title: 'secret', body: 'secret' }));
+    expect(lastShown().title).toBe(worker.GENERIC_PUSH_TITLE);
+    expect(lastShown().options.data).toBeUndefined();
+  });
+
+  it('drops unknown appointment kinds from notification data', () => {
+    push(json({ v: 1, kind: 'appointment_x', id: ID, title: 'secret', body: 'secret' }));
+    expect(lastShown().title).toBe(worker.GENERIC_PUSH_TITLE);
+    expect(lastShown().options.data).toBeUndefined();
   });
 
   it('prefers the focused window, then a visible one, over the first match', async () => {

@@ -8,17 +8,31 @@
 // cooldown, so a retry never sends twice). Sending never throws. Endpoint and keys are decrypted
 // here only, wiped after the send, never reported; the payload comes from push-payload.ts (no
 // message text is ever read).
-import { inQuietHours } from '@spamkt/shared';
+import {
+  APPOINTMENT_PUSH_KINDS,
+  inQuietHours,
+  scopeOf,
+  type EffectivePermissions,
+} from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
 import type { Redis } from 'ioredis';
 import type { ApiConfig, ApiPushConfig } from '../../platform/config/config.module.js';
 import type { CryptoService } from '../../platform/crypto/crypto.service.js';
 import type { Sensitive } from '../../platform/crypto/sensitive.js';
+import type { Tx } from '../../platform/db/index.js';
 import type { JobHandlers, JobRunner } from '../../platform/queue/index.js';
 import { openConversations } from '../realtime/presence.js';
 import { conversationVisible, liveRecipients, type RecipientDeps } from '../realtime/recipients.js';
 import * as repo from './push-delivery.repository.js';
 import { claimPush, type PushMetric, pushGroupOf, recordPushMetric } from './push-limits.js';
-import { buildNotificationPayload, type NotificationPushKind } from './push-payload.js';
+import {
+  buildAppointmentPayload,
+  buildNotificationPayload,
+  type AppointmentPushKind,
+  type NotificationPushKind,
+} from './push-payload.js';
+import { appointmentScopeWhere } from '../booking/appointment-scope.js';
+import { customerScopeWhere } from '../customer/customer-scope.js';
 import { recordTestResult } from './push-subscriptions.repository.js';
 import {
   PUSH_SEND_TIMEOUT_MS,
@@ -42,18 +56,65 @@ export interface PushDeliveryDeps extends RecipientDeps {
 }
 
 export type PushJob = Parameters<JobRunner['run']>[1];
+const APPROVAL_PUSH_KINDS: readonly AppointmentPushKind[] = [
+  'appointment_pending',
+  'appointment_pending_overdue',
+  'appointment_proposal_failed',
+];
+
+const appointmentVisible =
+  (appointmentId: string, kind: AppointmentPushKind) =>
+  async (tx: Tx, userId: string, effective: EffectivePermissions): Promise<boolean> => {
+    const view = scopeOf(effective, 'appointment.view');
+    if (!view) return false;
+    const approve = APPROVAL_PUSH_KINDS.includes(kind)
+      ? scopeOf(effective, 'appointment.approve')
+      : undefined;
+    if (APPROVAL_PUSH_KINDS.includes(kind) && !approve) return false;
+    const result = await tx.execute(sql`SELECT 1 FROM appointments a
+      WHERE a.id = ${appointmentId}::uuid
+        AND ${appointmentScopeWhere({ userId, scope: view })}
+        ${approve ? sql`AND ${appointmentScopeWhere({ userId, scope: approve })}` : sql``}`);
+    return result.rows.length === 1;
+  };
+
+/** The DTO's `canViewCustomer` rule (invariant 2): customer.view, merged-into customer, same scope
+ * semantics as appointment.repository's customerVisible. Only asked when privacy is off. */
+const customerVisibleTo =
+  (appointmentId: string) =>
+  async (tx: Tx, userId: string, effective: EffectivePermissions): Promise<boolean> => {
+    const view = scopeOf(effective, 'customer.view');
+    if (!view) return false;
+    const result = await tx.execute(sql`SELECT 1 FROM appointments a
+      JOIN customers ON customers.tenant_id = a.tenant_id
+        AND customers.id = COALESCE((SELECT merged.merged_into_id FROM customers merged
+          WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id), a.customer_id)
+      WHERE a.id = ${appointmentId}::uuid AND ${customerScopeWhere({ userId, view, phone: undefined })}`);
+    return result.rows.length === 1;
+  };
 
 /** One push of one conversation to its recipients (push.notify of S3-15e1 reuses it). */
-export interface PushTarget {
-  readonly kind: NotificationPushKind;
-  readonly conversationId: string;
-  readonly ref?: string;
-  readonly sentAtMs: number;
-  readonly name: string | null;
-  readonly privacy: boolean;
-  /** userId → its live session ids (liveRecipients' answer). */
-  readonly recipients: ReadonlyMap<string, ReadonlySet<string>>;
-}
+export type PushTarget =
+  | {
+      readonly kind: NotificationPushKind;
+      readonly conversationId: string;
+      readonly ref?: string;
+      readonly sentAtMs: number;
+      readonly name: string | null;
+      readonly privacy: boolean;
+      /** userId → its live session ids (liveRecipients' answer). */
+      readonly recipients: ReadonlyMap<string, ReadonlySet<string>>;
+    }
+  | {
+      readonly kind: AppointmentPushKind;
+      readonly appointmentId: string;
+      readonly sentAtMs: number;
+      readonly name: string | null;
+      readonly privacy: boolean;
+      readonly recipients: ReadonlyMap<string, ReadonlySet<string>>;
+      /** Privacy off only: users whose customer.view covers the customer. Absent = no name. */
+      readonly nameRecipients?: ReadonlyMap<string, ReadonlySet<string>>;
+    };
 
 type Outcome = 'sent' | 'gone' | 'failed';
 interface Opened {
@@ -80,11 +141,12 @@ export function createPushDeliveryHandlers(deps: PushDeliveryDeps): JobHandlers 
       const { recipients } = await liveRecipients(deps, job.tenantId, candidates, async () => [
         { visible: conversationVisible(row.conversationId) },
       ]);
+      const conversationMessage = row;
       await deliverToRecipients(deps, job, {
-        kind: row.queue ? 'queue' : 'message',
-        conversationId: row.conversationId,
-        sentAtMs: row.sentAtMs,
-        name: row.name,
+        kind: conversationMessage.queue ? 'queue' : 'message',
+        conversationId: conversationMessage.conversationId,
+        sentAtMs: conversationMessage.sentAtMs,
+        name: conversationMessage.name,
         privacy,
         recipients: recipients[0] ?? new Map(),
       });
@@ -97,17 +159,51 @@ export function createPushDeliveryHandlers(deps: PushDeliveryDeps): JobHandlers 
       const { push, pushDelivery } = deps.config;
       if (!pushDelivery.enabled || pushDelivery.userCap === 0 || push === undefined) return;
       const found = await job.inTenant(async (tx) => {
-        const row = await repo.findDeliverableNotification(
-          tx,
-          String(data.notificationId),
-          PUSH_MAX_AGE_S,
+        const notificationId = String(data.notificationId);
+        const kindResult = await tx.execute<{ kind: string }>(sql`SELECT kind FROM notifications
+          WHERE id = ${notificationId}::uuid`);
+        const appointmentKind = APPOINTMENT_PUSH_KINDS.some(
+          (kind) => kind === kindResult.rows[0]?.kind,
         );
-        if (row === undefined) return undefined;
+        const deliveryRow = appointmentKind
+          ? await repo.findDeliverableAppointmentNotification(tx, notificationId, PUSH_MAX_AGE_S)
+          : await repo.findDeliverableNotification(tx, notificationId, PUSH_MAX_AGE_S);
+        if (deliveryRow === undefined) return undefined;
         const privacy = await repo.tenantPushPrivacy(tx);
-        return { row, privacy, candidates: await repo.subscriptionCandidates(tx, [row.userId]) };
+        return {
+          row: deliveryRow,
+          privacy,
+          candidates: await repo.subscriptionCandidates(tx, [deliveryRow.userId]),
+        };
       });
       if (found === undefined || found.candidates.size === 0) return;
       const { row, privacy, candidates } = found;
+      if ('appointmentId' in row) {
+        // Privacy off: the name goes only to users the appointment DTO would welcome (customer.view
+        // covering this customer); appointmentVisible alone proves appointment.view, not that.
+        const audiences = privacy
+          ? [{ visible: appointmentVisible(row.appointmentId, row.kind) }]
+          : [
+              { visible: appointmentVisible(row.appointmentId, row.kind) },
+              { visible: customerVisibleTo(row.appointmentId) },
+            ];
+        const { recipients } = await liveRecipients(
+          deps,
+          job.tenantId,
+          candidates,
+          async () => audiences,
+        );
+        await deliverToRecipients(deps, job, {
+          kind: row.kind,
+          appointmentId: row.appointmentId,
+          sentAtMs: new Date(row.createdAt).getTime(),
+          name: row.name,
+          privacy,
+          recipients: recipients[0] ?? new Map(),
+          ...(privacy ? {} : { nameRecipients: recipients[1] ?? new Map() }),
+        });
+        return;
+      }
       const { recipients } = await liveRecipients(deps, job.tenantId, candidates, async () => [
         { visible: conversationVisible(row.conversationId) },
       ]);
@@ -154,13 +250,17 @@ export async function deliverToRecipients(
     return (
       s !== undefined &&
       s.pushEnabled &&
-      !s.kindsDisabled.includes(target.kind) &&
+      ('appointmentId' in target || !s.kindsDisabled.includes(target.kind)) &&
       !inQuietHours(s, at)
     );
   });
   if (wanted.length === 0) return;
-  const open = await openConversations(deps.redis, job.tenantId, wanted, at.getTime());
-  const away = wanted.filter((userId) => !open.get(userId)?.has(target.conversationId));
+  const open =
+    'appointmentId' in target
+      ? new Map<string, Set<string>>()
+      : await openConversations(deps.redis, job.tenantId, wanted, at.getTime());
+  const destinationId = 'appointmentId' in target ? target.appointmentId : target.conversationId;
+  const away = wanted.filter((userId) => !open.get(userId)?.has(destinationId));
   if (away.length === 0 || now().getTime() - target.sentAtMs > PUSH_MAX_AGE_S * 1000) return;
   const claimed = new Map<string, ReadonlySet<string>>();
   let claimError: { readonly error: unknown } | undefined;
@@ -170,7 +270,7 @@ export async function deliverToRecipients(
     try {
       claim = await claimPush(
         deps.redis,
-        { tenantId: job.tenantId, userId, conversationId: target.conversationId, group },
+        { tenantId: job.tenantId, userId, conversationId: destinationId, group },
         deps.config.pushDelivery,
       );
     } catch (error) {
@@ -218,17 +318,32 @@ async function sendClaimed(
     }
     return opened;
   });
-  const payload = buildNotificationPayload({
-    kind: target.kind,
-    conversationId: target.conversationId,
-    ...(target.ref === undefined ? {} : { ref: target.ref }),
-    privacy: target.privacy,
-    customerName: target.name,
-  });
+  const payloadWithName = (customerName: string | null): string =>
+    'appointmentId' in target
+      ? buildAppointmentPayload({
+          kind: target.kind,
+          appointmentId: target.appointmentId,
+          privacy: target.privacy,
+          customerName,
+        })
+      : buildNotificationPayload({
+          kind: target.kind,
+          conversationId: target.conversationId,
+          ...(target.ref === undefined ? {} : { ref: target.ref }),
+          privacy: target.privacy,
+          customerName,
+        });
+  const named = payloadWithName(target.name);
+  // Fail closed: an appointment push without the customer-visibility audience never names anyone.
+  const nameRecipients = 'appointmentId' in target ? target.nameRecipients : undefined;
+  const anonymous = 'appointmentId' in target ? payloadWithName(null) : named;
   const options = {
     TTL: PUSH_TTL_S,
     urgency: 'high',
-    topic: target.conversationId.replaceAll('-', ''),
+    topic: ('appointmentId' in target ? target.appointmentId : target.conversationId).replaceAll(
+      '-',
+      '',
+    ),
     timeout: PUSH_SEND_TIMEOUT_MS,
     vapidDetails: {
       subject: push.subject,
@@ -244,6 +359,7 @@ async function sendClaimed(
       const plain = [device.endpoint.reveal(), device.p256dh.reveal(), device.auth.reveal()];
       try {
         const [endpoint, p256dh, auth] = plain.map((value) => value.toString('utf8'));
+        const payload = nameRecipients?.has(device.row.userId) === true ? named : anonymous;
         await transport({ endpoint: endpoint!, keys: { p256dh: p256dh!, auth: auth! } }, payload, {
           ...options,
         });

@@ -6,13 +6,20 @@
 import type { Redis } from 'ioredis';
 import { z } from 'zod';
 import type { ApiPushDeliveryConfig } from '../../platform/config/config.module.js';
-import type { NotificationPushKind } from './push-payload.js';
+import type { BusinessPushKind } from './push-payload.js';
 
 /** Cooldown groups: a message and a queue push of one conversation share `chat`. */
-export const PUSH_GROUPS = ['chat', 'mention', 'assigned', 'sla'] as const;
+export const PUSH_GROUPS = ['chat', 'mention', 'assigned', 'sla', 'appointment'] as const;
 export type PushGroup = (typeof PUSH_GROUPS)[number];
-export const pushGroupOf = (kind: NotificationPushKind): PushGroup =>
-  kind === 'message' || kind === 'queue' ? 'chat' : kind;
+export const pushGroupOf = (kind: BusinessPushKind): PushGroup =>
+  kind === 'appointment_pending' ||
+  kind === 'appointment_pending_overdue' ||
+  kind === 'appointment_assigned' ||
+  kind === 'appointment_proposal_failed'
+    ? 'appointment'
+    : kind === 'message' || kind === 'queue'
+      ? 'chat'
+      : kind;
 
 // KEYS: cooldown, cap. ARGV: cooldownMs, cap, windowMs. The window starts at the first claim and is
 // never extended; a capped claim sets no cooldown.
