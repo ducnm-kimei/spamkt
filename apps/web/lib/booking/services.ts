@@ -4,10 +4,9 @@ import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 
 export const SERVICES_KEY = ['settings', 'booking', 'services'] as const;
-type StatusUpdate = Pick<
-  components['schemas']['UpdateBookingServiceBodyDto'],
-  'version' | 'status'
->;
+type Service = components['schemas']['BookingServiceDto'];
+type CreateBody = components['schemas']['CreateBookingServiceBodyDto'];
+type UpdateBody = components['schemas']['UpdateBookingServiceBodyDto'];
 
 export function useServices() {
   const session = useAuthSession();
@@ -26,7 +25,7 @@ export function useUpdateService() {
   const session = useAuthSession();
   const client = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, ...body }: { id: string } & StatusUpdate) =>
+    mutationFn: ({ id, ...body }: { id: string } & UpdateBody) =>
       unwrap(session.api().PATCH('/services/{id}', { params: { path: { id } }, body })),
     onSuccess: () =>
       Promise.all([
@@ -34,6 +33,57 @@ export function useUpdateService() {
         client.invalidateQueries({ queryKey: ['settings', 'booking', 'branch-services'] }),
       ]),
   });
+}
+
+export function useCreateService() {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: CreateBody) => unwrap(session.api().POST('/services', { body })),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: SERVICES_KEY }),
+        client.invalidateQueries({ queryKey: ['settings', 'booking', 'branch-services'] }),
+      ]),
+  });
+}
+
+export function serviceDraft(service?: Service) {
+  return {
+    name: service?.name ?? '',
+    category: service?.category ?? '',
+    description: service?.description ?? '',
+    duration: String(service?.durationMinutes ?? 60),
+    cleanup: String(service?.cleanupMinutes ?? 0),
+    price: service?.priceVnd == null ? '' : String(service.priceVnd),
+    requiresDoctor: service?.requiresDoctor ?? false,
+    resourceKind: service?.resourceKind ?? ('' as const),
+    sortOrder: String(service?.sortOrder ?? 0),
+  };
+}
+
+export function createBody(draft: ReturnType<typeof serviceDraft>) {
+  return {
+    name: draft.name.trim(),
+    category: draft.category.trim() || null,
+    description: draft.description.trim() || null,
+    durationMinutes: Number(draft.duration),
+    cleanupMinutes: Number(draft.cleanup),
+    priceVnd: draft.price === '' ? null : Number(draft.price),
+    requiresDoctor: draft.requiresDoctor,
+    resourceKind: draft.resourceKind || null,
+    sortOrder: Number(draft.sortOrder),
+  } satisfies CreateBody;
+}
+
+export function updateBody(
+  draft: ReturnType<typeof serviceDraft>,
+  service: Service,
+): UpdateBody | null {
+  const changes = Object.entries(createBody(draft)).filter(
+    ([key, value]) => value !== service[key as keyof Service],
+  );
+  return changes.length ? { version: service.version, ...Object.fromEntries(changes) } : null;
 }
 
 export function formatVnd(n: number | null): string {
