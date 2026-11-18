@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BookingSettingsPage } from '../components/settings/booking/booking-settings-page';
 import { ME_QUERY_KEY } from '../lib/auth/use-me';
@@ -118,7 +118,12 @@ describe('booking settings shell', () => {
         permissions: { 'booking.settings': { ...NONE, branchIds: [uid(2)] } },
       });
     });
-    expect((select as HTMLSelectElement).value).toBe(uid(2));
-    expect(within(select).getAllByRole('option')).toHaveLength(1);
+    const updatedSelect = await screen.findByRole<HTMLSelectElement>('combobox', {
+      name: 'Cơ sở đang cấu hình',
+    });
+    await waitFor(() => {
+      expect(updatedSelect.value).toBe(uid(2));
+      expect(within(updatedSelect).getAllByRole('option')).toHaveLength(1);
+    });
   });
 });
