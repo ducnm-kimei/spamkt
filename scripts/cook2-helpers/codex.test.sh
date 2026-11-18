@@ -103,4 +103,53 @@ check "shim: a plain codex call runs the real binary on the profile, once" '[ "$
 out=$(cd "$T/plain" && PATH="$T/shim:$PATH" COOK4_REAL_CODEX="$T/bin/codex" COOK4_CODEX_HOME="$T/nokey" codex exec "z" 2>&1); rc=$?
 check "shim: broken profile refused before the real binary" '[ "$rc" = 78 ] && [ ! -s "$FAKE_LOG" ]'
 
+# --- agent opencode: the same codex calls served by opencode.sh ---------------------------------------------------
+cat > "$T/bin/opencode" <<'C'
+#!/usr/bin/env bash
+echo "key=${FAKE_API_KEY:-none} args=$*" >> "$FAKE_LOG"
+if [ -n "${FAKE_OC_FAIL:-}" ]; then
+  echo '{"type":"error","sessionID":"ses_fail01","error":{"name":"APIError","data":{"message":"exceeded retry limit, last status: 429 Too Many Requests"}}}'
+  exit 0
+fi
+[ -n "${FAKE_TOUCH:-}" ] && echo "change $RANDOM" >> "$FAKE_TOUCH"
+echo '{"type":"text","sessionID":"ses_abc12345","part":{"type":"text","text":"working"}}'
+echo '{"type":"step_finish","sessionID":"ses_abc12345","part":{"reason":"tool-calls","tokens":{"total":100}}}'
+echo '{"type":"step_finish","sessionID":"ses_abc12345","part":{"reason":"stop","tokens":{"total":23}}}'
+exit 0
+C
+chmod +x "$T/bin/opencode"
+profile "$T/oc" xingchi FAKE_API_KEY sk-secret-123; echo opencode > "$T/oc/agent"
+cd "$T/plain"
+out=$(COOK4_CODEX_HOME="$T/oc" "$SH" --check 2>&1); rc=$?
+check "opencode: --check names the agent and model, no key" '[ "$rc" = 0 ] && grep -q "ok      opencode api: provider xingchi, model gpt-test" <<<"$out" && ! grep -q "sk-secret-123" <<<"$out"'
+: > "$FAKE_LOG"
+out=$(COOK4_CODEX_HOME="$T/oc" "$SH" exec --sandbox workspace-write "do x" 2>&1); rc=$?
+check "opencode: first run calls opencode run with provider/model, auto, json" '[ "$rc" = 0 ] && grep -q "args=run --format json --auto -m xingchi/gpt-test --dir $T/plain do x" "$FAKE_LOG"'
+check "opencode: log lines phase.sh greps (provider, session id, tokens)" 'grep -q "^provider: xingchi" <<<"$out" && grep -q "^session id: ses_abc12345" <<<"$out" && grep -A1 "^tokens used" <<<"$out" | tail -1 | grep -qx 123'
+check "opencode: the real codex is never started, the key never printed" '! grep -q "home=" "$FAKE_LOG" && ! grep -q "sk-secret-123" <<<"$out"'
+: > "$FAKE_LOG"
+COOK4_CODEX_HOME="$T/oc" "$SH" exec resume ses_abc12345 "fix it" >/dev/null 2>&1
+check "opencode: resume by session id" 'grep -q "args=run --format json --auto -m xingchi/gpt-test --dir $T/plain --session ses_abc12345 fix it" "$FAKE_LOG"'
+: > "$FAKE_LOG"
+COOK4_CODEX_HOME="$T/oc" "$SH" exec resume --last "fix it" >/dev/null 2>&1
+check "opencode: resume --last continues the last session" 'grep -q -- "--continue fix it" "$FAKE_LOG"'
+out=$(COOK4_CODEX_HOME="$T/oc" COOK4_OC_MODEL=gpt-other "$SH" exec "x" 2>&1)
+check "opencode: COOK4_OC_MODEL overrides the profile model" 'grep -q "ok\|agent opencode, provider xingchi, model gpt-other" <<<"$out" && grep -q -- "-m xingchi/gpt-other" "$FAKE_LOG"'
+out=$(COOK4_CODEX_HOME="$T/oc" FAKE_OC_FAIL=1 "$SH" exec "x" 2>&1); rc=$?
+check "opencode: API error exits 1 and keeps the 429 text for the skill's grep" '[ "$rc" = 1 ] && grep -q "429 Too Many Requests" <<<"$out"'
+out=$(COOK4_CODEX_HOME="$T/oc" COOK4_AGENT=codex "$SH" exec "x" 2>&1); rc=$?
+check "COOK4_AGENT=codex overrides the profile file" '[ "$rc" = 0 ] && tail -1 "$FAKE_LOG" | grep -q "home=$T/oc"'
+echo gemini > "$T/oc/agent"; : > "$FAKE_LOG"
+COOK4_CODEX_HOME="$T/oc" "$SH" exec "x" >/dev/null 2>&1; rc=$?
+check "unknown agent in the profile: refused (78), nothing started" '[ "$rc" = 78 ] && [ ! -s "$FAKE_LOG" ]'
+echo opencode > "$T/oc/agent"
+out=$(PATH="$(dirname "$(command -v python3)"):/usr/bin:/bin" COOK4_CODEX_HOME="$T/oc" "$SH" --check 2>&1); rc=$?
+check "opencode missing from PATH: refused (78)" '[ "$rc" = 78 ] && grep -q "opencode is not on PATH" <<<"$out"'
+
+# phase.sh with the opencode profile: provider, session id and tokens reach the report and the metrics line
+cd "$T/repo" && printf '%s\n' "$T/oc" > .cook2/S9/codex-home; : > "$FAKE_LOG"
+out=$(COOK2_SPRINT=S9 COMPOSE_PROJECT_NAME=codex-test FAKE_TOUCH="$T/repo/impl.txt" bash scripts/cook2-helpers/phase.sh S9-01 S9-01a cook2/S9-01a-x 2>&1); rc=$?
+check "opencode flow: phase.sh passes and reports provider, tokens, session" '[ "$rc" = 0 ] && grep -q "codex: exit 0, provider xingchi, tokens used 123, session ses_abc12345" <<<"$out"'
+check "opencode flow: session id saved for the next resume" '[ "$(cat .cook2/S9/S9-01/codex-S9-01a.session)" = ses_abc12345 ]'
+
 [ "$fails" = 0 ] && echo "codex.test.sh: all passed" || { echo "codex.test.sh: $fails failed"; exit 1; }

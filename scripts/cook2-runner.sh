@@ -150,6 +150,8 @@ if [ "$COOK_FLOW" = 4 ]; then
   COOK4_REAL_CODEX=$(command -v codex) || { echo "cook2-runner: codex not on PATH" >&2; exit 2; }
   case "$COOK4_REAL_CODEX" in "$WT/.cook2/"*) echo "cook2-runner: PATH already holds the cook4 shim; start from a clean shell" >&2; exit 2 ;; esac
   mkdir -p ".cook2/$TARGET/bin" && cp "$SRC/scripts/cook2-helpers/codex.sh" ".cook2/$TARGET/bin/codex" && chmod +x ".cook2/$TARGET/bin/codex"
+  # opencode.sh beside the shim: codex.sh finds it next to itself when the profile selects the opencode agent
+  [ -f "$SRC/scripts/cook2-helpers/opencode.sh" ] && cp "$SRC/scripts/cook2-helpers/opencode.sh" ".cook2/$TARGET/bin/opencode.sh" && chmod +x ".cook2/$TARGET/bin/opencode.sh"
   export COOK4_REAL_CODEX PATH="$WT/.cook2/$TARGET/bin:$PATH"
 fi
 export COOK_FLOW
