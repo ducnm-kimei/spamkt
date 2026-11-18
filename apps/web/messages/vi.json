@@ -608,6 +608,28 @@
       "retry": "Thử lại",
       "saved": "Đã lưu",
       "reload": "Tải lại",
+      "services": {
+        "title": "Dịch vụ ({active}/{max})",
+        "search": "Tìm dịch vụ",
+        "status": "Trạng thái",
+        "active": "Đang dùng",
+        "archived": "Đã lưu trữ",
+        "empty": "Chưa có dịch vụ nào.",
+        "minutes": "{duration} phút · dọn {cleanup} phút",
+        "doctor": "Cần bác sỹ",
+        "kind": {
+          "room": "Phòng",
+          "bed": "Giường",
+          "machine": "Máy",
+          "none": "Không cần"
+        },
+        "noPrice": "Chưa có giá",
+        "archive": "Lưu trữ",
+        "restore": "Khôi phục",
+        "archiveTitle": "Lưu trữ dịch vụ?",
+        "archiveBody": "Dịch vụ lưu trữ không hiện ở form đặt lịch mới; lịch cũ vẫn hiện đúng tên.",
+        "loading": "Đang tải dịch vụ"
+      },
       "errors": {
         "conflict": "Cài đặt vừa được người khác sửa. Hãy tải lại.",
         "nameTaken": "Tên này đã được dùng.",
