@@ -48,6 +48,22 @@ export const JOB_CATALOGUE = {
     data: { 1: z.strictObject({ appointmentId: uuid, proposedStartsAt: z.iso.datetime() }) },
   },
   'booking.pending_overdue': { queue: 'reminder', data: { 1: jobData({ appointmentId: uuid }) } },
+  // S4-11a: in-app notification of an appointment event to the staff who may see and approve it.
+  // Ids and the kind only (invariant 7); the runner re-reads the appointment.
+  'appointment.notify': {
+    queue: 'reminder',
+    data: {
+      1: jobData({
+        appointmentId: uuid,
+        kind: z.enum([
+          'appointment_pending',
+          'appointment_pending_overdue',
+          'appointment_assigned',
+          'appointment_proposal_failed',
+        ]),
+      }),
+    },
+  },
   // Expired session / token cleanup of the envelope's tenant (S1-06): no data, the tenant is all.
   'auth.token_cleanup': { queue: 'maintenance', data: { 1: jobData({}) } },
   // Expired booking holds are cleaned per tenant in bounded batches (S4-06b).

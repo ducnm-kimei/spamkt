@@ -10,6 +10,7 @@ import { enqueueHoldCleanup } from './hold-cleanup.job.js';
 
 import { AuditWriter } from '../audit/audit-writer.js';
 import { enqueuePendingOverdue } from './appointment-jobs.repository.js';
+import { enqueueAppointmentNotify } from './appointment-notify.js';
 import { queueAppointmentNotice } from './appointment-notice.js';
 
 const dateFor = (ms: number) =>
@@ -285,6 +286,7 @@ export class HoldService {
           'appointment.pending',1,${JSON.stringify({ appointmentId: id })}::jsonb) ON CONFLICT DO NOTHING`);
       await queueAppointmentNotice(tx, { appointmentId: id, kind: 'received' });
       await enqueuePendingOverdue(tx, id);
+      await enqueueAppointmentNotify(tx, id, 'appointment_pending');
       await this.audit.record(tx, {
         action: 'appointment.created',
         actor: { kind: 'anonymous' },

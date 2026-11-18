@@ -100,7 +100,11 @@
         "mention": "Bạn được nhắc trong ghi chú",
         "assigned": "Bạn được giao khách",
         "queue": "Khách mới đang chờ",
-        "sla": "Quá hạn trả lời"
+        "sla": "Quá hạn trả lời",
+        "appointment_pending": "Có lịch hẹn mới chờ duyệt",
+        "appointment_pending_overdue": "Lịch hẹn chờ duyệt sắp tới giờ",
+        "appointment_assigned": "Bạn được giao lịch hẹn",
+        "appointment_proposal_failed": "Đề xuất giờ khác chưa gửi được"
       }
     },
     "mobileNav": {

@@ -241,6 +241,7 @@ describe('notification push producer boundary (S3-15e1)', () => {
       /INSERT\s+INTO\s+notifications\b/i.test(readFileSync(new URL(path, src), 'utf8')),
     );
     expect(writers.sort()).toEqual([
+      'modules/booking/appointment-notify.ts',
       'modules/chat/assignees/assignee-writes.ts',
       'modules/chat/notes/mentions.ts',
       // S3-16c: the sla.check runner (US-INB-14).

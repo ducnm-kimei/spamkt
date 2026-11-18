@@ -4127,7 +4127,16 @@
             "type": "string"
           },
           "kind": {
-            "enum": ["mention", "assigned", "queue", "sla"],
+            "enum": [
+              "mention",
+              "assigned",
+              "queue",
+              "sla",
+              "appointment_pending",
+              "appointment_pending_overdue",
+              "appointment_assigned",
+              "appointment_proposal_failed"
+            ],
             "type": "string"
           },
           "noteId": {

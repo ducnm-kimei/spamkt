@@ -386,7 +386,16 @@ describe('notification schemas (S3-07c)', () => {
     noteId: id,
   };
   it('names the kinds of the notifications table', () => {
-    expect(NOTIFICATION_KINDS).toEqual(['mention', 'assigned', 'queue', 'sla']);
+    expect(NOTIFICATION_KINDS).toEqual([
+      'mention',
+      'assigned',
+      'queue',
+      'sla',
+      'appointment_pending',
+      'appointment_pending_overdue',
+      'appointment_assigned',
+      'appointment_proposal_failed',
+    ]);
   });
   it('the query: limit 1..50, default 20, an optional cursor, nothing else', () => {
     expect(notificationListQuerySchema.parse({})).toEqual({ limit: 20 });
