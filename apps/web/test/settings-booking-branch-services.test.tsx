@@ -90,6 +90,16 @@ function setup({
     }
     const response = onRequest?.(call);
     if (response) return response;
+    if (call.method === 'GET' && call.path.endsWith('/booking-settings'))
+      return json({
+        branchId: call.path.split('/')[2]!,
+        version: 0,
+        minLeadMinutes: 60,
+        maxAdvanceDays: 14,
+        slotStepMinutes: 15,
+        openingHours: [],
+        closures: [],
+      } satisfies components['schemas']['BranchBookingSettingsDto']);
     if (call.path === '/services') return json({ items: [] });
     if (call.path === branch2) return json({ items: current });
     if (call.path === branch3)
@@ -253,7 +263,13 @@ describe('branch booking services', () => {
     expect(await screen.findByText('Đã lưu')).toBeTruthy();
     expect(
       calls.filter(({ path }) => !['/me', '/tenant'].includes(path)).map(({ path }) => path),
-    ).toEqual([branch2, `/branches/${uid(2)}/resources`, putPath, branch2]);
+    ).toEqual([
+      branch2,
+      `/branches/${uid(2)}/resources`,
+      `/branches/${uid(2)}/booking-settings`,
+      putPath,
+      branch2,
+    ]);
   });
 
   it('shows the empty state for a branch without services', async () => {

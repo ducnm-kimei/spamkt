@@ -76,6 +76,16 @@ function setup({
       });
     if (call.path === '/services' && call.method === 'GET') return json({ items: [] });
     if (call.path.endsWith('/services') && call.method === 'GET') return json({ items: [] });
+    if (call.method === 'GET' && call.path.endsWith('/booking-settings'))
+      return json({
+        branchId: call.path.split('/')[2]!,
+        version: 0,
+        minLeadMinutes: 60,
+        maxAdvanceDays: 14,
+        slotStepMinutes: 15,
+        openingHours: [],
+        closures: [],
+      } satisfies components['schemas']['BranchBookingSettingsDto']);
     if (call.path.match(/^\/branches\/[^/]+\/resources$/) && call.method === 'GET')
       return json({ items: current });
     if (call.path.match(/^\/branches\/[^/]+\/resources$/) && call.method === 'POST') {

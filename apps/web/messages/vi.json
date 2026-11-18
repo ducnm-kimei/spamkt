@@ -665,6 +665,33 @@
         "archiveBody": "Tài nguyên đã lưu trữ không được dùng cho lịch mới. Bạn có thể khôi phục sau.",
         "loading": "Đang tải tài nguyên"
       },
+      "hours": {
+        "title": "Giờ mở cửa (giờ Việt Nam)",
+        "days": ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ nhật"],
+        "open": "Mở",
+        "closed": "Đóng cửa",
+        "opens": "Từ",
+        "closes": "Đến",
+        "addRange": "Thêm khoảng 2",
+        "removeRange": "Bỏ khoảng 2",
+        "closures": "Ngày đóng cửa",
+        "addClosure": "Thêm ngày",
+        "removeClosure": "Xóa ngày",
+        "reason": "Lý do",
+        "lead": "Đặt trước tối thiểu (phút)",
+        "advance": "Đặt trước tối đa (ngày)",
+        "step": "Bước khung giờ (phút)",
+        "save": "Lưu thay đổi",
+        "loading": "Đang tải giờ mở cửa",
+        "retryLabel": "Thử lại tải giờ mở cửa",
+        "unset": "Chưa đặt giờ mở cửa: cơ sở không nhận lịch.",
+        "errors": {
+          "overlap": "Hai khoảng giờ trong cùng một ngày không được chồng nhau; tối đa hai khoảng mỗi ngày.",
+          "order": "Giờ mở phải trước giờ đóng và có định dạng hợp lệ.",
+          "lead": "Thời gian đặt trước tối thiểu phải nhỏ hơn số ngày đặt trước tối đa.",
+          "closureDuplicate": "Ngày đóng cửa bị trùng."
+        }
+      },
       "branchServices": {
         "title": "Dịch vụ tại cơ sở",
         "enabled": "Bật",
