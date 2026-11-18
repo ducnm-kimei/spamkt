@@ -195,13 +195,59 @@ C
 : > "$FAKE_LOG"
 out=$(env -u COOK4_OC_NOSANDBOX PATH="$T/nooc:$T/bin" COOK4_CODEX_HOME="$T/oc" "$(command -v bash)" "$SH" exec "x" 2>&1); rc=$?
 check "opencode: no bubblewrap and no opt-out: refused (78), nothing started" '[ "$rc" = 78 ] && grep -q "bubblewrap" <<<"$out" && [ ! -s "$FAKE_LOG" ]'
-# with a real bwrap: the sandbox is read-only outside the working directory (skipped when bwrap cannot start)
+# the key is not in any command line (ps shows command lines to every user); fake opencode lingers so ps can look
+cat > "$T/bin/opencode" <<'C'
+#!/usr/bin/env bash
+echo '{"type":"step_finish","sessionID":"ses_ps123456","part":{"reason":"stop","tokens":{"total":1}}}'
+sleep 3
+C
+( COOK4_CODEX_HOME="$T/oc" "$SH" exec "x" >/dev/null 2>&1 & ) ; sleep 1
+check "opencode: the API key is in no command line while it runs" '! ps -eo args | grep -F sk-secret-123 | grep -v grep >/dev/null'
+sleep 3
+# the mask is applied to the whole text before it is cut: a key straddling the 600-char cut is not half printed
+cat > "$T/bin/opencode" <<'C'
+#!/usr/bin/env bash
+python3 -c 'import os,sys; sys.stderr.write("e"*585 + os.environ["FAKE_API_KEY"] + "TAIL")'
+exit 1
+C
+out=$(COOK4_CODEX_HOME="$T/oc" "$SH" exec "x" 2>&1); rc=$?
+check "opencode: a key straddling the stderr cut is masked, not half printed" '[ "$rc" = 1 ] && ! grep -q "ecret-123" <<<"$out" && ! grep -q "sk-secret" <<<"$out"'
+# time limit with a run that ignores TERM: KILL after the grace period, still 124 with the partial output
+cat > "$T/bin/opencode" <<'C'
+#!/usr/bin/env bash
+trap '' TERM
+echo '{"type":"text","sessionID":"ses_stub1234","part":{"type":"text","text":"stubborn partial"}}'
+while :; do sleep 1; done
+C
+st=$(date +%s)
+out=$(COOK4_OC_KILL_GRACE=1 COOK4_CODEX_HOME="$T/oc" perl -e 'alarm 2; exec @ARGV' "$SH" exec "x" 2>&1); rc=$?
+el=$(( $(date +%s) - st ))
+check "opencode: a run that ignores TERM is killed after the grace period, exit 124" '[ "$rc" = 124 ] && [ "$el" -lt 30 ] && grep -q "stubborn partial" <<<"$out"'
+
+# the real sandbox: opencode.sh itself under bwrap, with a fake opencode kept outside /tmp (skipped without bwrap)
 if bwrap --ro-bind / / true >/dev/null 2>&1; then
-  mkdir -p "$T/wd/.cook2" && cd "$T/wd"
-  b=(bwrap --ro-bind / / --dev /dev --proc /proc --bind "$T/wd" "$T/wd" --ro-bind "$T/wd/.cook2" "$T/wd/.cook2")
-  check "bwrap sanity: worktree writable, .cook2 and / read-only" '"${b[@]}" sh -c "echo a > $T/wd/f && ! echo b > $T/wd/.cook2/g 2>/dev/null && ! echo c > /etc/cook4probe 2>/dev/null"'
+  FB="$SRC/.oc-test-bin-$$"; mkdir -p "$FB"; trap 'rm -rf "$T" "$FB"' EXIT
+  cat > "$FB/opencode" <<'C'
+#!/usr/bin/env bash
+r() { printf '{"type":"text","sessionID":"ses_sbx12345","part":{"type":"text","text":"%s"}}\n' "$1"; }
+{ echo x > /etc/cook4probe; } 2>/dev/null && r "etc=WRITABLE" || r "etc=ro"
+{ echo x > "$PWD/.cook2/g"; } 2>/dev/null && r "cook2=WRITABLE" || r "cook2=ro"
+{ echo "gitdir: ./.x" > "$PWD/.git"; } 2>/dev/null && r "gitfile=WRITABLE" || r "gitfile=ro"
+{ echo ok > "$PWD/new.txt"; } 2>/dev/null && r "wd=rw" || r "wd=READONLY"
+[ -e "$HOME/.ssh" ] && r "ssh=VISIBLE" || r "ssh=hidden"
+[ -z "${GH_TOKEN:-}" ] && r "token=unset" || r "token=LEAKED"
+r "tmpdir=${TMPDIR:-unset}"
+echo '{"type":"step_finish","sessionID":"ses_sbx12345","part":{"reason":"stop","tokens":{"total":1}}}'
+C
+  chmod +x "$FB/opencode"
+  mkdir -p "$T/home" "$T/wd/.cook2" && echo "gitdir: /nonexistent/gitdir" > "$T/wd/.git"; cd "$T/wd"
+  out=$(env -u COOK4_OC_NOSANDBOX HOME="$T/home" GH_TOKEN=ghp_leak TMPDIR="$T/home" PATH="$FB:$PATH" COOK4_CODEX_HOME="$T/oc" "$SH" exec "x" 2>&1); rc=$?
+  check "sandbox: runs and finishes" '[ "$rc" = 0 ] && grep -q "session id: ses_sbx12345" <<<"$out"'
+  check "sandbox: / and .cook2 read-only, worktree writable" 'grep -q "^etc=ro" <<<"$out" && grep -q "^cook2=ro" <<<"$out" && grep -q "^wd=rw" <<<"$out" && [ "$(cat "$T/wd/new.txt")" = ok ]'
+  check "sandbox: .git as a FILE is read-only (cannot be repointed), unchanged on disk" 'grep -q "^gitfile=ro" <<<"$out" && grep -q "gitdir: /nonexistent/gitdir" "$T/wd/.git"'
+  check "sandbox: home hidden, no GH_TOKEN, TMPDIR fixed to /tmp" 'grep -q "^ssh=hidden" <<<"$out" && grep -q "^token=unset" <<<"$out" && grep -q "^tmpdir=/tmp" <<<"$out"'
   cd "$T/plain"
-else echo "skip bwrap sanity (cannot start here)"; fi
+else echo "skip sandbox tests (bwrap cannot start here)"; fi
 
 # phase.sh, Codex profile: a session-id-looking line inside the transcript must not become the saved session
 cd "$T/repo" && printf '%s\n' "$T/api" > .cook2/S9/codex-home; : > "$FAKE_LOG"

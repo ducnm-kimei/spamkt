@@ -16,11 +16,14 @@
 # `workspace-write`:
 #   - the whole filesystem is read-only; only the working directory (the worktree) is writable, with .cook2 and
 #     .claude read-only inside it; the worktree's git dir lies outside it, so git writes fail (phase.sh relies on that);
-#   - $HOME is an empty tmpfs; only the node install (~/.nvm, read-only), OpenCode's config (read-only) and its data
-#     directory (sessions, read-write) are mounted: no ~/.ssh, ~/.config/gh, ~/.claude*, other worktrees;
+#   - $HOME is an empty tmpfs; only the node install (~/.nvm, read-only), OpenCode's config (read-only) and a data
+#     directory of its own for cook4 (~/.local/share/opencode-cook4, read-write, shown to OpenCode as its data dir, so
+#     a run cannot plant anything in the owner's own OpenCode snapshots) are mounted: no ~/.ssh, ~/.config/gh,
+#     ~/.claude*. Other worktrees and .env files stay readable (read-only) and the network stays open: accepted;
 #   - Docker's socket and the user D-Bus are masked, /tmp is private;
-#   - the environment is rebuilt from an allow-list (PATH, HOME, LANG, TERM, USER, TMPDIR and the API key variable
-#     only), so GH_TOKEN and the like never reach a command the model runs.
+#   - the environment is cut down to an allow-list (PATH, HOME, LANG, TERM, USER, TMPDIR, proxy and CA variables, the
+#     API key variable): every other variable is unset in a subshell before exec, so GH_TOKEN and the like never reach
+#     a command the model runs, and the key is NOT in any command line (ps would show it).
 # Without bubblewrap, or when it cannot start, the script refuses (78); COOK4_OC_NOSANDBOX=1 is the owner's explicit
 # opt-out. The network stays open (the provider is reached over it).
 #
@@ -69,36 +72,53 @@ workdir=$PWD
 args=(run --format json --auto -m "$provider/$model" --dir "$workdir")
 if [ -n "$session" ]; then args+=(--session "$session"); elif [ "$last" = 1 ]; then args+=(--continue); fi
 
-# Environment allow-list, whatever sandbox is used.
-envcmd=(env -i "PATH=$PATH" "HOME=$HOME" "LANG=${LANG:-C.UTF-8}" "TERM=${TERM:-dumb}" "USER=${USER:-user}"
-        "TMPDIR=${TMPDIR:-/tmp}" "$key_env=${!key_env}")
-# Extra variable NAMES the caller (runner, tests; never the model) wants passed through, e.g. a proxy setting.
+# Variables kept for the run; the caller's COOK4_OC_ENV_PASS adds names (runner, tests; never the model).
+keep=" PATH HOME LANG TERM USER TMPDIR HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy NODE_EXTRA_CA_CERTS SSL_CERT_FILE $key_env "
 for n in ${COOK4_OC_ENV_PASS:-}; do
   [[ "$n" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || refuse "COOK4_OC_ENV_PASS: '$n' is not a variable name"
-  [ -n "${!n:-}" ] && envcmd+=("$n=${!n}")
+  keep+="$n "
 done
-cmd=("${envcmd[@]}" opencode "${args[@]}" "$prompt")
+# Run "$@" with only the kept variables, in a subshell (nothing in argv).
+clean_exec() {
+  (
+    for v in $(compgen -e); do
+      case "$keep" in *" $v "*) ;; *) unset "$v" 2>/dev/null ;; esac
+    done
+    export LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}"
+    [ -n "${COOK4_OC_IN_SANDBOX:-}" ] && export TMPDIR=/tmp
+    exec "$@"
+  )
+}
+cmd=(opencode "${args[@]}" "$prompt")
+sandboxed=""
 
 if [ "${COOK4_OC_NOSANDBOX:-}" != 1 ]; then
   command -v bwrap >/dev/null 2>&1 || refuse "bubblewrap (bwrap) is not installed: OpenCode has no sandbox of its own (COOK4_OC_NOSANDBOX=1 to run without, owner only)"
+  case "$HOME/" in "$workdir"/*) refuse "working directory $workdir is the home directory or one of its parents: refusing to expose it" ;; esac
+  datadir="$HOME/.local/share/opencode-cook4"
+  mkdir -p "$datadir" || refuse "cannot create $datadir"
   bw=(bwrap --die-with-parent --unshare-ipc --unshare-pid --unshare-uts
       --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs "$HOME"
       --bind "$workdir" "$workdir")
   [ -d "$HOME/.nvm" ] && bw+=(--ro-bind "$HOME/.nvm" "$HOME/.nvm")
+  [ -d "$HOME/.opencode" ] && bw+=(--ro-bind "$HOME/.opencode" "$HOME/.opencode")
   [ -d "$HOME/.config/opencode" ] && bw+=(--ro-bind "$HOME/.config/opencode" "$HOME/.config/opencode")
-  mkdir -p "$HOME/.local/share/opencode" && bw+=(--bind "$HOME/.local/share/opencode" "$HOME/.local/share/opencode")
-  for d in .cook2 .claude .git; do [ -d "$workdir/$d" ] && bw+=(--ro-bind "$workdir/$d" "$workdir/$d"); done
+  bw+=(--bind "$datadir" "$HOME/.local/share/opencode")
+  # .git is a FILE in a worktree (gitdir: …): bind whatever exists, so it cannot be repointed to a planted git dir.
+  for d in .cook2 .claude .git; do [ -e "$workdir/$d" ] && bw+=(--ro-bind "$workdir/$d" "$workdir/$d"); done
   [ -S /var/run/docker.sock ] && bw+=(--ro-bind /dev/null "$(readlink -f /var/run/docker.sock)")
   [ -d "/run/user/$(id -u)" ] && bw+=(--tmpfs "/run/user/$(id -u)")
   bw+=(--chdir "$workdir")
+  export COOK4_OC_IN_SANDBOX=1
   # The sandbox must start and must really be read-only outside the worktree; otherwise nothing runs.
-  "${bw[@]}" "${envcmd[@]}" sh -c 'echo x > /etc/.cook4-sandbox-probe' >/dev/null 2>&1 \
+  clean_exec "${bw[@]}" sh -c 'echo x > /etc/.cook4-sandbox-probe' >/dev/null 2>&1 \
     && refuse "sandbox check failed: / is writable inside bubblewrap"
-  "${bw[@]}" true >/dev/null 2>&1 || refuse "bubblewrap cannot start here (user namespaces?); COOK4_OC_NOSANDBOX=1 to run without, owner only"
+  clean_exec "${bw[@]}" true >/dev/null 2>&1 || refuse "bubblewrap cannot start here (user namespaces?); COOK4_OC_NOSANDBOX=1 to run without, owner only"
   cmd=("${bw[@]}" "${cmd[@]}")
+  sandboxed=1
 fi
 
-out=$(mktemp) err=$(mktemp)
+out=$(mktemp "${TMPDIR:-/tmp}/oc-out.XXXXXX") && err=$(mktemp "${TMPDIR:-/tmp}/oc-err.XXXXXX") || refuse "cannot create temporary files in ${TMPDIR:-/tmp}"
 trap 'rm -f "$out" "$err"' EXIT
 child=""
 
@@ -108,10 +128,11 @@ import json, os, sys
 out, err, provider, model, oc_rc = sys.argv[1:6]
 key = os.environ.get("OC_KEY", "")
 def red(s):
-    s = str(s)
+    s = "" if s is None else str(s)
     return s.replace(key, "***") if key else s
-def say(s):
-    print(red(s))
+def say(s, cut=None):
+    s = red(s)                      # mask the key on the whole text first, cut afterwards
+    print(s[:cut] if cut else s)
 sid = ""; tokens = 0; steps = 0; errors = []
 for line in open(out, errors="replace"):
     line = line.strip()
@@ -128,14 +149,14 @@ for line in open(out, errors="replace"):
     t = o.get("type")
     p = o.get("part") if isinstance(o.get("part"), dict) else {}
     if t == "text":
-        txt = p.get("text") or ""
-        if txt.strip():
-            say(txt.strip())
+        txt = red(p.get("text")).strip()
+        if txt:
+            say(txt)
     elif t == "tool_use":
         st = p.get("state") if isinstance(p.get("state"), dict) else {}
         say("tool %s: %s" % (p.get("tool"), st.get("status")))
         if st.get("status") == "error":
-            say("  " + str(st.get("error", ""))[:300])
+            say("  " + red(st.get("error", "")), 302)
     elif t == "step_finish":
         steps += 1
         tk = p.get("tokens") if isinstance(p.get("tokens"), dict) else {}
@@ -146,7 +167,7 @@ for line in open(out, errors="replace"):
     elif t == "error":
         e = o.get("error") if isinstance(o.get("error"), dict) else {}
         d = e.get("data") if isinstance(e.get("data"), dict) else {}
-        errors.append(str(d.get("message") or e.get("message") or e.get("name") or line)[:400])
+        errors.append(red(d.get("message") or e.get("message") or e.get("name") or line))
 etxt = open(err, errors="replace").read().strip()
 say("provider: %s" % provider)
 say("model: %s" % model)
@@ -159,9 +180,10 @@ say(tokens)
 ok = oc_rc == "0" and not errors and steps > 0
 if not ok:
     for e in errors:
-        say("opencode error: " + e)
+        say("opencode error: " + e, 420)
     if etxt:
-        say("opencode stderr: " + etxt[-600:])
+        t = red(etxt)
+        say("opencode stderr: " + t[-600:])
     if not errors and not etxt:
         say("opencode error: run ended without a finished step (exit %s)" % oc_rc)
     sys.exit(1)
@@ -171,21 +193,22 @@ PY
 stop_child() { # TERM, a few seconds of grace, then KILL: the time limit must hold
   [ -n "$child" ] || return 0
   kill -TERM "$child" 2>/dev/null
-  for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$child" 2>/dev/null || break; sleep 1; done
+  local i; for ((i = 0; i < ${COOK4_OC_KILL_GRACE:-10}; i++)); do kill -0 "$child" 2>/dev/null || break; sleep 1; done
   kill -KILL "$child" 2>/dev/null
   wait "$child" 2>/dev/null
   child=""
 }
 # ALRM is phase.sh's time limit (perl alarm): keep what the run printed so far, then exit 124. INT and TERM are a
 # hand stop: same, but not reported as a time limit.
-on_signal() { stop_child; summarize "$2"; exit "$1"; }
+on_signal() { trap '' ALRM TERM INT; stop_child; summarize "$2"; exit "$1"; }
 trap 'on_signal 124 142' ALRM
 trap 'on_signal 143 143' TERM
 trap 'on_signal 130 130' INT
 
-"${cmd[@]}" < /dev/null > "$out" 2> "$err" &
+clean_exec "${cmd[@]}" < /dev/null > "$out" 2> "$err" &
 child=$!
 wait "$child"
 oc_rc=$?
 child=""
+trap '' ALRM TERM INT   # the run is over: a late signal must not print the summary twice
 summarize "$oc_rc"
