@@ -5,7 +5,8 @@ import { ForbiddenPage } from '@/components/app/status-page';
 import { SettingsFrame } from '@/components/settings/settings-frame';
 import { Notice } from '@/components/ui/notice';
 import { can, useMe, type Me } from '@/lib/auth/use-me';
-import { bookingBranches, bookingScope } from '@/lib/booking/access';
+import { bookingBranches, bookingScope, isBookingAll } from '@/lib/booking/access';
+import { ServicesPanel } from './services-panel';
 
 export function BookingSettingsPage() {
   const me = useMe();
@@ -23,6 +24,7 @@ export function BookingSettingsPage() {
 
 function BookingSettings({ me }: Readonly<{ me: Me }>) {
   const t = useTranslations('settings.booking');
+  const isAll = isBookingAll(me);
   const branches = bookingBranches(me);
   const [selectedBranchId, setSelectedBranchId] = useState(() => branches[0]?.id ?? '');
   const branchId = branches.some((branch) => branch.id === selectedBranchId)
@@ -34,6 +36,7 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
   if (branches.length === 0) return <Notice>{t('noBranch')}</Notice>;
   return (
     <div className="flex min-w-0 flex-col gap-6">
+      {isAll ? <ServicesPanel /> : null}
       <div className="flex min-w-0 flex-col gap-2 sm:max-w-sm">
         <label htmlFor={selectId} className="text-sm font-medium">
           {t('branch')}
