@@ -20,6 +20,7 @@ export function SettingsFrame({
         | 'tabs.info'
         | 'tabs.branches'
         | 'tabs.channel'
+        | 'tabs.booking'
         | 'tabs.quickReplies'
         | 'tabs.customerData'
         | 'tabs.notifications'

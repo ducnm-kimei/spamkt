@@ -535,6 +535,7 @@
       "info": "Thông tin spa",
       "branches": "Cơ sở",
       "channel": "Kết nối Zalo",
+      "booking": "Đặt lịch",
       "quickReplies": "Tin mẫu",
       "customerData": "Dữ liệu khách",
       "notifications": "Thông báo",
@@ -596,6 +597,32 @@
         "ios": "iPhone",
         "desktop": "Máy tính",
         "other": "Thiết bị khác"
+      }
+    },
+    "booking": {
+      "title": "Đặt lịch trực tuyến",
+      "description": "Dịch vụ, phòng, giờ mở cửa, kỹ năng và tin tự động cho lịch hẹn.",
+      "branch": "Cơ sở đang cấu hình",
+      "noBranch": "Bạn chưa được giao cơ sở nào để cấu hình đặt lịch.",
+      "loadError": "Không tải được cài đặt.",
+      "retry": "Thử lại",
+      "saved": "Đã lưu",
+      "reload": "Tải lại",
+      "errors": {
+        "conflict": "Cài đặt vừa được người khác sửa. Hãy tải lại.",
+        "nameTaken": "Tên này đã được dùng.",
+        "limit": "Đã đạt số lượng tối đa.",
+        "inUse": "Còn lịch tương lai hoặc giữ chỗ đang dùng tài nguyên này.",
+        "serviceArchived": "Dịch vụ đã lưu trữ.",
+        "hoursOverlap": "Hai khoảng giờ trong cùng một ngày không được chồng nhau.",
+        "notQualified": "Chỉ bác sỹ mới làm được dịch vụ này.",
+        "notEligible": "Nhân viên hoặc dịch vụ không hợp lệ.",
+        "consentRequired": "Cần nhập phiên bản văn bản đồng ý trước khi bật.",
+        "templateInvalid": "Mẫu tin không hợp lệ.",
+        "forbidden": "Bạn không có quyền sửa mục này.",
+        "gone": "Mục này không còn tồn tại.",
+        "invalid": "Dữ liệu chưa hợp lệ.",
+        "generic": "Có lỗi xảy ra. Hãy thử lại."
       }
     },
     "quickReplies": {

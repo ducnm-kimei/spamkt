@@ -159,18 +159,31 @@ describe('settings tabs', () => {
         'info',
         'branches',
         'channel',
+        'booking',
         'quickReplies',
         'customerData',
         'notifications',
         'appearance',
       ],
     ],
-    ['manager', ['channel', 'quickReplies', 'notifications', 'appearance']],
+    ['manager', ['channel', 'booking', 'quickReplies', 'notifications', 'appearance']],
     ['sale', ['notifications', 'appearance']],
     ['technician', ['notifications', 'appearance']],
     ['doctor', ['notifications', 'appearance']],
   ] as const)('shows the permitted tabs for %s', (role, keys) => {
     expect(visibleTabs(SETTINGS_TABS, fromRole(role)).map((tab) => tab.key)).toEqual(keys);
+  });
+  it.each([
+    [{ 'booking.settings': { ...NONE, all: true } }, true],
+    [{ 'booking.settings': NONE }, false],
+    [{ 'chat.assign': { ...NONE, all: true } }, false],
+  ])('shows the booking tab only with booking.settings: %j', (permissions, shown) => {
+    expect(visibleTabs(SETTINGS_TABS, { permissions }).some((tab) => tab.key === 'booking')).toBe(
+      shown,
+    );
+    expect(SETTINGS_TABS.find((tab) => tab.key === 'booking')?.href).toBe('/cai-dat/dat-lich');
+    const keys = SETTINGS_TABS.map((tab) => tab.key);
+    expect(keys.indexOf('booking')).toBe(keys.indexOf('channel') + 1);
   });
   it.each([
     [{ 'chat.view': { ...NONE, all: true } }, false],
@@ -214,6 +227,7 @@ describe('settings tabs', () => {
     ['/cai-dat/nhat-ky', []],
     ['/cai-dat/kenh-zalo/huong-dan', ['channel']],
     ['/cai-dat/co-so', ['branches']],
+    ['/cai-dat/dat-lich', ['booking']],
     ['/cai-dat/tin-mau', ['quickReplies']],
     ['/cai-dat/du-lieu-khach', ['customerData']],
   ] as const)('matches route boundaries for %s', (pathname, keys) => {

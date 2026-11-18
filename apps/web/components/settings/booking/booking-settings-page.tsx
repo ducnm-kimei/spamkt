@@ -1,0 +1,63 @@
+'use client';
+import { useId, useState } from 'react';
+import { useTranslations } from 'use-intl';
+import { ForbiddenPage } from '@/components/app/status-page';
+import { SettingsFrame } from '@/components/settings/settings-frame';
+import { Notice } from '@/components/ui/notice';
+import { can, useMe, type Me } from '@/lib/auth/use-me';
+import { bookingBranches, bookingScope } from '@/lib/booking/access';
+
+export function BookingSettingsPage() {
+  const me = useMe();
+  if (me.isPending) return null;
+  // An explicitly empty scope gets the no-branch notice on direct navigation; the tab stays hidden.
+  if (!me.data || (!can(me.data, 'booking.settings') && !bookingScope(me.data))) {
+    return <ForbiddenPage />;
+  }
+  return (
+    <SettingsFrame me={me.data} current="/cai-dat/dat-lich">
+      <BookingSettings me={me.data} />
+    </SettingsFrame>
+  );
+}
+
+function BookingSettings({ me }: Readonly<{ me: Me }>) {
+  const t = useTranslations('settings.booking');
+  const branches = bookingBranches(me);
+  const [selectedBranchId, setSelectedBranchId] = useState(() => branches[0]?.id ?? '');
+  const branchId = branches.some((branch) => branch.id === selectedBranchId)
+    ? selectedBranchId
+    : (branches[0]?.id ?? '');
+  const selectId = useId();
+  const titleId = useId();
+
+  if (branches.length === 0) return <Notice>{t('noBranch')}</Notice>;
+  return (
+    <div className="flex min-w-0 flex-col gap-6">
+      <div className="flex min-w-0 flex-col gap-2 sm:max-w-sm">
+        <label htmlFor={selectId} className="text-sm font-medium">
+          {t('branch')}
+        </label>
+        <select
+          id={selectId}
+          value={branchId}
+          onChange={(event) => setSelectedBranchId(event.target.value)}
+          className="h-11 w-full min-w-0 rounded-control border border-line bg-surface-raised px-3 py-2 text-base text-ink pointer-fine:text-sm focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand"
+        >
+          {branches.map((branch) => (
+            <option key={branch.id} value={branch.id}>
+              {branch.name}
+            </option>
+          ))}
+        </select>
+      </div>
+      <section aria-labelledby={titleId} className="flex flex-col gap-2">
+        <h2 id={titleId} className="text-lg font-semibold text-ink">
+          {t('title')}
+        </h2>
+        <p className="text-sm text-ink-muted">{t('description')}</p>
+        {/* Booking settings group cards mount here in later phases. */}
+      </section>
+    </div>
+  );
+}
