@@ -32,7 +32,7 @@
 # COOK_CI_PLAN=1 prints the decision (mode, steps) and exits without running anything.
 #
 # Load (owner decisions 02/11/2026 and 11/11/2026): one CI run at a time per repository (.cook/ci.lock.d), and the
-# steps of the sprint tier (only) also hold the machine-wide heavy lock shared with workshopman-crm
+# steps of the task, sprint and full tiers also hold the machine-wide heavy lock shared with workshopman-crm
 # (scripts/cook-heavy.sh: one flock on ${COOK_HEAVY_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cook-heavy}/heavy.lock),
 # so the two repositories never run two heavy test suites at once. The Compose project spa-localci-<checkout hash> is reused between runs: its tools
 # image stays, every volume (node_modules, database, Redis, object storage, Caddy, Zalo) is removed before and
@@ -322,8 +322,9 @@ else
   cook_heavy() { shift; "$@"; }
 fi
 if [[ "$REF" =~ ^[0-9]+$ ]]; then HEAVY_LABEL=${COOK_HEAVY_LABEL:-PR#$REF}; else HEAVY_LABEL=${COOK_HEAVY_LABEL:-ci-$SHORT}; fi
-# Only the sprint gate (and the explicit full tier) takes the machine-wide lock (owner decision 16/11/2026); PR and task tiers run unlocked.
-heavy() { if [ "${COOK_CI_TIER:-}" = sprint ] || [ "${COOK_CI_TIER:-}" = full ]; then cook_heavy "$HEAVY_LABEL" "$@"; else "$@"; fi; }
+# The task, sprint and full tiers take the machine-wide lock; only the PR tier runs unlocked. The task gate went back under
+# the lock on 19/11/2026: run beside workshopman-crm's suites it hit 5 s Vitest timeouts on S4-12, went red and froze dev.
+heavy() { case "${COOK_CI_TIER:-}" in task|sprint|full) cook_heavy "$HEAVY_LABEL" "$@" ;; *) "$@" ;; esac; }
 # Fast tier tests: the selection of fast_tests above, on the same migrated test database as make test.
 test_fast() {
   make test-db || return 1
