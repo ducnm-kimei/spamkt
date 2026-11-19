@@ -1,78 +1,321 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { IntlProvider } from 'use-intl';
 import { AppointmentSheet } from '../components/appointments/appointment-sheet';
-import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
-import {
-  appointmentActionLabel,
-  appointmentActions,
-  appointmentErrorKey,
-} from '../lib/appointments/detail';
-import { ApiError } from '../lib/api/client';
-import { ToastProvider } from '../components/ui/toast';
-import { polyfillDialog } from './helpers/api-harness';
+import { AppointmentDecisionDialog } from '../components/appointments/decision-dialogs';
+import type { AppointmentDetail } from '../lib/appointments/detail';
+import { json, mockApi, polyfillDialog, problem, renderScreen, uid } from './helpers/api-harness';
 
-vi.mock('../lib/appointments/detail', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../lib/appointments/detail')>()),
-  useAppointment: () => ({
-    data: {
-      id: 'a',
-      serviceName: 'Peel da',
-      status: 'pending',
-      startsAt: '2026-11-15T07:30:00Z',
-      endsAt: '2026-11-15T08:15:00Z',
-      blockedUntil: '2026-11-15T08:30:00Z',
-      branchId: 'b',
-      serviceId: 's',
-      version: 2,
-      allowedActions: ['confirm', 'propose', 'reject', 'edit'],
-      customer: { id: null, name: null },
-      contactPhoneE164: '09xx xxx 123',
-      performerName: null,
-      performerUserId: null,
-      resourceId: null,
-      customerNote: null,
-      internalNote: null,
-      history: [],
-    },
-    isPending: false,
-    isError: false,
-    error: null,
-    refetch: vi.fn(),
+const navigation = vi.hoisted(() => ({
+  notFound: vi.fn(() => {
+    throw new Error('NEXT_NOT_FOUND');
   }),
-  useAppointmentMutation: () => ({ mutate: vi.fn(), isPending: false }),
 }));
-vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }) }));
+vi.mock('next/navigation', () => ({ notFound: navigation.notFound }));
 
+const appointment: AppointmentDetail = {
+  id: uid(10),
+  branchId: uid(2),
+  serviceId: uid(3),
+  serviceName: 'Peel da',
+  status: 'pending',
+  version: 2,
+  startsAt: '2026-11-15T07:30:00Z',
+  endsAt: '2026-11-15T08:15:00Z',
+  blockedUntil: '2026-11-15T08:30:00Z',
+  customer: { id: null, name: null },
+  contactName: null,
+  contactPhoneE164: '09xx xxx 123',
+  customerNotNotified: false,
+  customerNote: null,
+  internalNote: null,
+  performerName: null,
+  performerUserId: null,
+  resourceId: null,
+  allowedActions: ['confirm', 'propose', 'reject', 'edit'],
+  history: [],
+};
+const people = [
+  { userId: uid(4), name: 'Lan', free: true },
+  { userId: uid(5), name: 'Hà', free: false },
+];
+const slot = {
+  startsAt: appointment.startsAt,
+  endsAt: appointment.endsAt,
+  free: true,
+  performers: people,
+};
 beforeAll(polyfillDialog);
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
 
-describe('appointment sheet', () => {
-  it('orders only allowed actions and maps decision errors', () => {
-    expect(appointmentActions(['complete', 'confirm', 'reject', 'edit', 'check-in'])).toEqual([
-      'reject',
-      'confirm',
-      'check-in',
-      'complete',
-    ]);
-    expect(appointmentActionLabel('confirm')).toBe('confirm');
-    expect(appointmentErrorKey(new ApiError(409, null, '', 'SLOT_TAKEN'))).toBe('slotTaken');
-  });
-
-  it('renders masked customer details and only allowed actions', () => {
-    render(
-      <IntlProvider locale={DEFAULT_LOCALE} messages={messages} timeZone={TIME_ZONE}>
-        <ToastProvider>
-          <AppointmentSheet id="a" onClose={vi.fn()} />
-        </ToastProvider>
-      </IntlProvider>,
-    );
-    const dialog = screen.getByRole('dialog', { name: 'Peel da' });
-    expect(screen.getByText('Khách · 09xx xxx 123', { selector: 'dd' })).toBeTruthy();
+describe('appointment detail', () => {
+  it.each([
+    {
+      actions: ['confirm', 'propose', 'reject', 'edit'],
+      labels: ['Từ chối', 'Đề xuất giờ', 'Duyệt'],
+    },
+    { actions: ['check-in', 'cancel', 'no-show'], labels: ['Check-in', 'Vắng mặt', 'Hủy'] },
+    { actions: ['start'], labels: ['Đang làm'] },
+    { actions: [], labels: [] },
+  ] as const)('renders only server actions $actions', async ({ actions, labels }) => {
+    mockApi(() => json({ ...appointment, allowedActions: actions }));
+    renderScreen(<AppointmentSheet id={appointment.id} onClose={vi.fn()} />);
+    const dialog = await screen.findByRole('dialog', { name: 'Peel da' });
+    expect(
+      Array.from(dialog.querySelectorAll('footer button')).map((el) => el.textContent),
+    ).toEqual(labels);
     expect(dialog.querySelector('a[href^="/khach-hang/"]')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Duyệt' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Đang làm' })).toBeNull();
-    expect(screen.queryByText('Lịch sử')).toBeNull();
+    expect(within(dialog).getByText(/09xx xxx 123/)).toBeTruthy();
+    expect(within(dialog).queryByText('Lịch sử')).toBeNull();
   });
+
+  it('shows edit only with its callback and renders customer link, notes and history safely', async () => {
+    mockApi(() =>
+      json({
+        ...appointment,
+        customer: { id: uid(8), name: 'Ngọc' },
+        customerNote: 'Ghi chú khách',
+        internalNote: 'Ghi chú riêng',
+        history: [
+          {
+            actorKind: 'customer',
+            actorUserId: null,
+            createdAt: appointment.startsAt,
+            fromStatus: null,
+            toStatus: 'pending',
+            reasonCode: null,
+          },
+        ],
+      }),
+    );
+    const edit = vi.fn();
+    renderScreen(<AppointmentSheet id={appointment.id} onClose={vi.fn()} onEdit={edit} />);
+    expect((await screen.findByRole('link', { name: 'Ngọc' })).getAttribute('href')).toBe(
+      `/khach-hang/${uid(8)}`,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa lịch' }));
+    expect(edit).toHaveBeenCalledOnce();
+    expect(screen.getByText('Ghi chú riêng')).toBeTruthy();
+    expect(screen.getByRole('list').textContent).toContain('Khách');
+    expect(screen.getByRole('list').textContent).not.toContain('null');
+  });
+
+  it.each(['VERSION_CONFLICT', 'INVALID_TRANSITION'])(
+    'reloads detail after %s on a status button',
+    async (code) => {
+      const calls = mockApi((call) =>
+        call.method === 'POST'
+          ? problem(409, code)
+          : json({ ...appointment, allowedActions: ['start'] }),
+      );
+      renderScreen(<AppointmentSheet id={appointment.id} onClose={vi.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Đang làm' }));
+      await screen.findByText(
+        code === 'VERSION_CONFLICT'
+          ? 'Lịch vừa được người khác cập nhật'
+          : 'Lịch vừa thay đổi trạng thái. Đang tải lại…',
+      );
+      await waitFor(() => expect(calls.filter((call) => call.method === 'GET')).toHaveLength(2));
+    },
+  );
+
+  it('uses the Next notFound boundary for a missing id', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { Component } = await import('react');
+    class Boundary extends Component<{ children: import('react').ReactNode }, { failed: boolean }> {
+      override state = { failed: false };
+      static getDerivedStateFromError() {
+        return { failed: true };
+      }
+      override render() {
+        return this.state.failed ? null : this.props.children;
+      }
+    }
+    mockApi(() => problem(404, 'NOT_FOUND'));
+    renderScreen(
+      <Boundary>
+        <AppointmentSheet id={appointment.id} onClose={vi.fn()} />
+      </Boundary>,
+    );
+    await waitFor(() => expect(navigation.notFound).toHaveBeenCalled());
+    consoleError.mockRestore();
+  });
+
+  it('shows a permission toast on a forbidden action', async () => {
+    const close = vi.fn();
+    mockApi((call) =>
+      call.method === 'POST'
+        ? problem(403, 'FORBIDDEN')
+        : json({ ...appointment, allowedActions: ['check-in'] }),
+    );
+    renderScreen(<AppointmentSheet id={appointment.id} onClose={close} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Check-in' }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(screen.getByRole('region', { name: 'Thông báo' }).textContent).toContain(
+      'Bạn không có quyền thực hiện thao tác này',
+    );
+  });
+});
+
+describe('appointment decisions', () => {
+  it.each(['VERSION_CONFLICT', 'INVALID_TRANSITION'])(
+    'reloads the open detail after %s during a decision',
+    async (code) => {
+      const calls = mockApi((call) => {
+        if (call.method === 'POST') return problem(409, code);
+        if (call.path.endsWith('/availability')) return json({ slots: [slot] });
+        if (call.path.endsWith('/resources')) return json({ items: [] });
+        return json(appointment);
+      });
+      renderScreen(<AppointmentSheet id={appointment.id} onClose={vi.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Duyệt' }));
+      fireEvent.click(await screen.findByRole('radio', { name: 'Lan' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Xác nhận duyệt' }));
+      await waitFor(() =>
+        expect(
+          calls.filter((call) => call.path === `/appointments/${appointment.id}`),
+        ).toHaveLength(2),
+      );
+      expect((screen.getByRole('radio', { name: 'Lan' }) as HTMLInputElement).checked).toBe(true);
+    },
+  );
+  it('disables busy performers and requires a selected free performer', async () => {
+    mockApi((call) => json(call.path.endsWith('/resources') ? { items: [] } : { slots: [slot] }));
+    renderScreen(
+      <AppointmentDecisionDialog mode="confirm" appointment={appointment} onClose={vi.fn()} />,
+    );
+    expect((await screen.findByRole('radio', { name: 'Hà Bận' })).hasAttribute('disabled')).toBe(
+      true,
+    );
+    expect(screen.getByRole('button', { name: 'Xác nhận duyệt' }).hasAttribute('disabled')).toBe(
+      true,
+    );
+    fireEvent.click(screen.getByRole('radio', { name: 'Lan' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Xác nhận duyệt' }).hasAttribute('disabled')).toBe(
+        false,
+      ),
+    );
+  });
+
+  it('never substitutes another slot when the appointment slot is missing', async () => {
+    mockApi((call) =>
+      json(
+        call.path.endsWith('/resources')
+          ? { items: [{ id: uid(6), name: 'Phòng 2' }] }
+          : { slots: [{ ...slot, startsAt: '2026-11-15T02:00:00Z' }] },
+      ),
+    );
+    renderScreen(
+      <AppointmentDecisionDialog mode="confirm" appointment={appointment} onClose={vi.fn()} />,
+    );
+    await screen.findByRole('option', { name: 'Phòng 2' });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Xác nhận duyệt' }).hasAttribute('disabled')).toBe(
+        true,
+      ),
+    );
+    expect(screen.queryByRole('radio', { name: 'Lan' })).toBeNull();
+  });
+
+  it('keeps form values and refetches availability after SLOT_TAKEN', async () => {
+    const calls = mockApi((call) =>
+      call.method === 'POST'
+        ? problem(409, 'SLOT_TAKEN')
+        : json(
+            call.path.endsWith('/resources')
+              ? { items: [{ id: uid(6), name: 'Phòng 2' }] }
+              : { slots: [slot] },
+          ),
+    );
+    renderScreen(
+      <AppointmentDecisionDialog mode="confirm" appointment={appointment} onClose={vi.fn()} />,
+    );
+    fireEvent.click(await screen.findByRole('radio', { name: 'Lan' }));
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Phòng/giường' }), {
+      target: { value: uid(6) },
+    });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Xác nhận duyệt' }).hasAttribute('disabled')).toBe(
+        false,
+      ),
+    );
+    const before = calls.filter((call) => call.path.endsWith('/availability')).length;
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận duyệt' }));
+    await screen.findByText('Giờ này vừa có người đặt, chọn giờ khác');
+    await waitFor(() =>
+      expect(calls.filter((call) => call.path.endsWith('/availability')).length).toBeGreaterThan(
+        before,
+      ),
+    );
+    expect((screen.getByRole('radio', { name: 'Lan' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe(uid(6));
+    expect(calls.find((call) => call.method === 'POST')?.body).toEqual({
+      version: 2,
+      performerUserId: uid(4),
+      resourceId: uid(6),
+    });
+    const query = new URLSearchParams(
+      calls.find((call) => call.path.endsWith('/availability'))?.search,
+    );
+    expect(query.get('excludeAppointmentId')).toBe(appointment.id);
+    expect(query.get('date')).toBe('2026-11-15');
+  });
+
+  it('requires clicking a free proposal time, clears it on date changes, and sends only schema fields', async () => {
+    const close = vi.fn();
+    const calls = mockApi((call) =>
+      json(
+        call.method === 'POST'
+          ? {}
+          : { slots: [slot, { ...slot, free: false, startsAt: '2026-11-15T09:00:00Z' }] },
+      ),
+    );
+    renderScreen(
+      <AppointmentDecisionDialog mode="propose" appointment={appointment} onClose={close} />,
+    );
+    await screen.findByRole('option', { name: 'Lan' });
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Người làm' }), {
+      target: { value: uid(4) },
+    });
+    await screen.findByRole('button', { name: '14:30' });
+    expect(screen.getByRole('button', { name: 'Gửi đề xuất' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByRole('button', { name: '16:00' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '14:30' }));
+    fireEvent.change(screen.getByLabelText('Ngày đề xuất'), { target: { value: '2026-11-16' } });
+    expect(screen.getByRole('button', { name: 'Gửi đề xuất' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.change(screen.getByLabelText('Ngày đề xuất'), { target: { value: '2026-11-15' } });
+    fireEvent.click(await screen.findByRole('button', { name: '14:30' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Gửi đề xuất' }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(calls.find((call) => call.method === 'POST')?.body).toEqual({
+      version: 2,
+      startsAt: slot.startsAt,
+    });
+  });
+
+  it.each(['reject', 'cancel'] as const)(
+    '%s sends a coded reason and internal note without loading availability',
+    async (mode) => {
+      const calls = mockApi(() => json({}));
+      const close = vi.fn();
+      renderScreen(
+        <AppointmentDecisionDialog mode={mode} appointment={appointment} onClose={close} />,
+      );
+      fireEvent.click(screen.getByRole('radio', { name: 'Khác' }));
+      const note = screen.getByRole('textbox', { name: 'Ghi chú nội bộ (tối đa 300 ký tự)' });
+      expect(note.getAttribute('maxlength')).toBe('300');
+      fireEvent.change(note, { target: { value: 'Ghi chú riêng' } });
+      fireEvent.click(
+        screen.getByRole('button', { name: mode === 'reject' ? 'Từ chối' : 'Xác nhận hủy' }),
+      );
+      await waitFor(() => expect(close).toHaveBeenCalledOnce());
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.body).toEqual({ version: 2, reasonCode: 'other', note: 'Ghi chú riêng' });
+    },
+  );
 });

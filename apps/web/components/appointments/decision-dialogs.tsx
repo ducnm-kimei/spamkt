@@ -1,16 +1,21 @@
 'use client';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { useAppointmentMutation, type AppointmentDetail } from '@/lib/appointments/detail';
+import {
+  useAppointmentMutation,
+  type AppointmentDetail,
+  type AppointmentMutationInput,
+} from '@/lib/appointments/detail';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { unwrap } from '@/lib/api/client';
 import { appointmentErrorKey } from '@/lib/appointments/detail';
 import { useToast } from '@/components/ui/toast';
+import { Notice } from '@/components/ui/notice';
+import { localDate } from '@/lib/appointments/model';
 
 export function AppointmentDecisionDialog({
   mode,
@@ -25,22 +30,27 @@ export function AppointmentDecisionDialog({
   const { toast } = useToast();
   const session = useAuthSession();
   const mutation = useAppointmentMutation(appointment.id);
-  const queryClient = useQueryClient();
+  const errorKey = mutation.isError ? appointmentErrorKey(mutation.error) : null;
+  const formId = useId();
   const [performer, setPerformer] = useState('');
-  const [startsAt, setStartsAt] = useState(() => localDateTime(appointment.startsAt));
+  const [date, setDate] = useState(() => localDate(appointment.startsAt));
+  const [startsAt, setStartsAt] = useState('');
   const [resourceId, setResourceId] = useState(appointment.resourceId ?? '');
   const [reason, setReason] = useState<'customer_request' | 'unavailable' | 'other'>('unavailable');
   const [note, setNote] = useState('');
-  const availabilityDate =
-    mode === 'propose'
-      ? startsAt.slice(0, 10)
-      : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(
-          new Date(appointment.startsAt),
-        );
+  const availabilityDate = mode === 'propose' ? date : localDate(appointment.startsAt);
   const availability = useQuery({
-    queryKey: ['appointments', 'availability', appointment.id, availabilityDate, performer],
-    enabled: mode !== 'reject',
-    queryFn: () =>
+    queryKey: [
+      'appointments',
+      'availability',
+      appointment.id,
+      appointment.branchId,
+      appointment.serviceId,
+      availabilityDate,
+    ],
+    enabled: (mode === 'confirm' || mode === 'propose') && Boolean(availabilityDate),
+    retry: false,
+    queryFn: ({ signal }) =>
       unwrap(
         session.api().GET('/appointments/availability', {
           params: {
@@ -49,62 +59,71 @@ export function AppointmentDecisionDialog({
               serviceId: appointment.serviceId,
               date: availabilityDate,
               excludeAppointmentId: appointment.id,
-              ...(performer ? { performerUserId: performer } : {}),
             },
           },
+          signal,
         }),
       ),
   });
   const resources = useQuery({
     queryKey: ['branches', appointment.branchId, 'resources'],
     enabled: mode === 'confirm',
-    queryFn: () =>
+    retry: false,
+    queryFn: ({ signal }) =>
       unwrap(
         session.api().GET('/branches/{branchId}/resources', {
           params: { path: { branchId: appointment.branchId } },
+          signal,
         }),
       ),
   });
-  const selectedSlotTime = mode === 'propose' ? vietnamIso(startsAt) : appointment.startsAt;
+  const selectedSlotTime = mode === 'propose' ? startsAt : appointment.startsAt;
   const selectedSlot = availability.data?.slots.find(
     (slot) => new Date(slot.startsAt).valueOf() === new Date(selectedSlotTime).valueOf(),
   );
   const canSubmit =
     mode === 'confirm'
-      ? Boolean(performer)
+      ? Boolean(
+          selectedSlot?.performers.some((person) => person.userId === performer && person.free),
+        ) && !availability.isFetching
       : mode === 'propose'
         ? Boolean(
+            !availability.isFetching &&
             selectedSlot?.free &&
             selectedSlot.performers.some((person) => person.userId === performer && person.free),
           )
         : true;
-  const decision = mode === 'cancel' ? 'cancel' : mode;
-  const submit = () =>
-    mutation.mutate(
-      {
-        action: decision,
-        version: appointment.version,
-        ...(mode === 'confirm'
-          ? { performerUserId: performer || undefined, resourceId: resourceId || undefined }
-          : {}),
-        ...(mode === 'propose' ? { startsAt: selectedSlotTime } : {}),
-        ...(mode === 'reject' || mode === 'cancel'
-          ? { reasonCode: reason, note: note || undefined }
-          : {}),
+  const close = () => {
+    if (!mutation.isPending) onClose();
+  };
+  const submit = () => {
+    if (!canSubmit || mutation.isPending) return;
+    const version = appointment.version;
+    const input: AppointmentMutationInput =
+      mode === 'confirm'
+        ? {
+            action: mode,
+            version,
+            performerUserId: performer,
+            ...(resourceId ? { resourceId } : {}),
+          }
+        : mode === 'propose'
+          ? { action: mode, version, startsAt: selectedSlotTime }
+          : { action: mode, version, reasonCode: reason, ...(note ? { note } : {}) };
+    mutation.mutate(input, {
+      onSuccess: onClose,
+      onError: (error) => {
+        const key = appointmentErrorKey(error);
+        if (key === 'forbidden') toast({ title: t('errors.forbidden'), kind: 'error' });
+        if (key === 'notFound' || key === 'forbidden') close();
+        if (
+          (key === 'slotTaken' || key === 'versionConflict') &&
+          (mode === 'confirm' || mode === 'propose')
+        )
+          void availability.refetch();
       },
-      {
-        onSuccess: onClose,
-        onError: (error) => {
-          const key = appointmentErrorKey(error);
-          if (key === 'forbidden') toast({ title: t('errors.forbidden'), kind: 'error' });
-          if (key === 'slotTaken') void availability.refetch();
-          if (['slotTaken', 'versionConflict', 'invalidTransition'].includes(key))
-            void queryClient.refetchQueries({
-              queryKey: ['appointments', 'detail', appointment.id],
-            });
-        },
-      },
-    );
+    });
+  };
   return (
     <Dialog
       open
@@ -117,13 +136,14 @@ export function AppointmentDecisionDialog({
               ? 'cancelTitle'
               : 'rejectTitle',
       )}
-      onOpenChange={(open) => !open && onClose()}
+      onOpenChange={(open) => !open && close()}
+      dismissOnBackdrop={false}
       footer={
         <>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" disabled={mutation.isPending} onClick={close}>
             {t('cancel')}
           </Button>
-          <Button disabled={mutation.isPending || !canSubmit} onClick={submit}>
+          <Button type="submit" form={formId} disabled={mutation.isPending || !canSubmit}>
             {t(
               mode === 'confirm'
                 ? 'confirm'
@@ -137,141 +157,206 @@ export function AppointmentDecisionDialog({
         </>
       }
     >
-      {mode === 'confirm' ? (
-        <fieldset className="grid gap-2 text-sm">
-          <legend>{t('performer')}</legend>
-          {(selectedSlot?.performers ?? availability.data?.slots[0]?.performers ?? []).map(
-            (person) => (
-              <label key={person.userId} className="flex items-center gap-2">
-                <input
-                  type="radio"
-                  name="appointment-performer"
-                  disabled={!person.free}
-                  checked={performer === person.userId}
-                  onChange={() => setPerformer(person.userId)}
-                />
-                {person.name} {!person.free ? <span>{t('busy')}</span> : null}
+      <p className="text-sm text-ink-muted">
+        {appointment.serviceName} ·{' '}
+        {new Intl.DateTimeFormat('vi-VN', {
+          timeZone: 'Asia/Ho_Chi_Minh',
+          dateStyle: 'short',
+          timeStyle: 'short',
+        }).format(new Date(appointment.startsAt))}
+      </p>
+      <form
+        id={formId}
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+        className="grid gap-4"
+        aria-busy={mutation.isPending}
+      >
+        <fieldset disabled={mutation.isPending} className="grid gap-4">
+          {mode === 'confirm' || mode === 'propose' ? (
+            availability.isPending ? (
+              <p role="status">{t('loadingAvailability')}</p>
+            ) : availability.isError ? (
+              <Notice tone="danger" live>
+                {t(`errors.${appointmentErrorKey(availability.error)}`)}
+                <Button variant="outline" onClick={() => void availability.refetch()}>
+                  {t('retry')}
+                </Button>
+              </Notice>
+            ) : null
+          ) : null}
+          {mode === 'confirm' ? (
+            <fieldset className="grid gap-2 text-sm">
+              <legend>{t('performer')}</legend>
+              {(selectedSlot?.performers ?? []).map((person) => (
+                <label key={person.userId} className="flex min-h-11 items-center gap-2">
+                  <input
+                    type="radio"
+                    name={`${formId}-performer`}
+                    disabled={!person.free}
+                    aria-invalid={errorKey === 'performerNotQualified'}
+                    aria-describedby={
+                      errorKey === 'performerNotQualified' ? `${formId}-performer-error` : undefined
+                    }
+                    checked={performer === person.userId}
+                    onChange={() => setPerformer(person.userId)}
+                  />
+                  {person.name} {!person.free ? <span>{t('busy')}</span> : null}
+                </label>
+              ))}
+              {errorKey === 'performerNotQualified' ? (
+                <p id={`${formId}-performer-error`} role="alert" className="text-danger">
+                  {t('errors.performerNotQualified')}
+                </p>
+              ) : null}
+              {availability.data && !selectedSlot ? <p role="status">{t('noSlot')}</p> : null}
+              {!performer ? (
+                <p role="alert" className="text-danger">
+                  {t('performerRequired')}
+                </p>
+              ) : null}
+              <label className="grid gap-1">
+                {t('resource')}
+                <select
+                  value={resourceId}
+                  aria-invalid={errorKey === 'resourceInUse'}
+                  aria-describedby={
+                    errorKey === 'resourceInUse' ? `${formId}-resource-error` : undefined
+                  }
+                  onChange={(event) => setResourceId(event.target.value)}
+                  className="h-11 rounded-control border border-line bg-surface-raised px-2"
+                >
+                  <option value="">{t('resourceOptional')}</option>
+                  {resources.data?.items.map((resource) => (
+                    <option key={resource.id} value={resource.id}>
+                      {resource.name}
+                    </option>
+                  ))}
+                </select>
               </label>
-            ),
-          )}
-          {!performer ? (
-            <p role="alert" className="text-danger">
-              {t('performerRequired')}
+              {errorKey === 'resourceInUse' ? (
+                <p id={`${formId}-resource-error`} role="alert" className="text-danger">
+                  {t('errors.resourceInUse')}
+                </p>
+              ) : null}
+              {resources.isError ? (
+                <Notice tone="danger" live>
+                  {t(`errors.${appointmentErrorKey(resources.error)}`)}
+                  <Button variant="outline" onClick={() => void resources.refetch()}>
+                    {t('retry')}
+                  </Button>
+                </Notice>
+              ) : null}
+            </fieldset>
+          ) : null}
+          {mode === 'propose' ? (
+            <>
+              <label className="grid gap-1 text-sm">
+                {t('date')}
+                <Input
+                  type="date"
+                  value={availabilityDate}
+                  onChange={(event) => {
+                    setDate(event.target.value);
+                    setStartsAt('');
+                  }}
+                />
+              </label>
+              <label className="grid gap-1 text-sm">
+                {t('performer')}
+                <select
+                  value={performer}
+                  onChange={(event) => {
+                    setPerformer(event.target.value);
+                    setStartsAt('');
+                  }}
+                  className="h-11 rounded-control border border-line bg-surface-raised px-2"
+                >
+                  <option value="">{t('performerPlaceholder')}</option>
+                  {(
+                    availability.data?.slots
+                      .flatMap((slot) => slot.performers)
+                      .filter(
+                        (person, index, people) =>
+                          people.findIndex((item) => item.userId === person.userId) === index,
+                      ) ?? []
+                  ).map((person) => (
+                    <option key={person.userId} value={person.userId}>
+                      {person.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="flex flex-wrap gap-2">
+                {(
+                  availability.data?.slots.filter(
+                    (slot) =>
+                      slot.free &&
+                      slot.performers.some((person) => person.userId === performer && person.free),
+                  ) ?? []
+                ).map((slot) => (
+                  <Button
+                    key={slot.startsAt}
+                    type="button"
+                    variant={selectedSlotTime === slot.startsAt ? 'default' : 'outline'}
+                    aria-pressed={selectedSlotTime === slot.startsAt}
+                    onClick={() => setStartsAt(slot.startsAt)}
+                  >
+                    {new Intl.DateTimeFormat('vi-VN', {
+                      timeZone: 'Asia/Ho_Chi_Minh',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    }).format(new Date(slot.startsAt))}
+                  </Button>
+                ))}
+              </div>
+              {availability.data &&
+              performer &&
+              !availability.data.slots.some(
+                (item) =>
+                  item.free &&
+                  item.performers.some((person) => person.free && person.userId === performer),
+              ) ? (
+                <p role="status">{t('noSlot')}</p>
+              ) : null}
+            </>
+          ) : null}
+          {errorKey &&
+          !(
+            mode === 'confirm' &&
+            (errorKey === 'performerNotQualified' || errorKey === 'resourceInUse')
+          ) ? (
+            <p role="alert" className="text-sm text-danger">
+              {t(`errors.${appointmentErrorKey(mutation.error)}`)}
             </p>
           ) : null}
-          <label className="grid gap-1">
-            {t('resource')}
-            <select
-              value={resourceId}
-              onChange={(event) => setResourceId(event.target.value)}
-              className="h-11 rounded-control border border-line bg-surface-raised px-2"
-            >
-              <option value="">{t('resourceOptional')}</option>
-              {resources.data?.items.map((resource) => (
-                <option key={resource.id} value={resource.id}>
-                  {resource.name}
-                </option>
+          {mode === 'reject' || mode === 'cancel' ? (
+            <fieldset className="grid gap-2 text-sm">
+              <legend>{t('reason')}</legend>
+              {(['customer_request', 'unavailable', 'other'] as const).map((value) => (
+                <label key={value} className="flex min-h-11 items-center gap-2">
+                  <input
+                    type="radio"
+                    name={`${formId}-reason`}
+                    checked={reason === value}
+                    onChange={() => setReason(value)}
+                  />{' '}
+                  {t(`reasons.${value}`)}
+                </label>
               ))}
-            </select>
-          </label>
+              <textarea
+                maxLength={300}
+                value={note}
+                onChange={(event) => setNote(event.target.value)}
+                aria-label={t('note')}
+                className="min-h-20 rounded-control border border-line bg-surface-raised p-2 text-ink focus-visible:outline-2 focus-visible:outline-brand"
+              />
+            </fieldset>
+          ) : null}
         </fieldset>
-      ) : null}
-      {mode === 'propose' ? (
-        <>
-          <label className="grid gap-1 text-sm">
-            {t('date')}
-            <Input
-              type="date"
-              value={availabilityDate}
-              onChange={(event) => setStartsAt(`${event.target.value}T09:00`)}
-            />
-          </label>
-          <label className="grid gap-1 text-sm">
-            {t('performer')}
-            <select
-              value={performer}
-              onChange={(event) => setPerformer(event.target.value)}
-              className="h-11 rounded-control border border-line bg-surface-raised px-2"
-            >
-              <option value="">{t('performerPlaceholder')}</option>
-              {(
-                availability.data?.slots
-                  .flatMap((slot) => slot.performers)
-                  .filter(
-                    (person, index, people) =>
-                      people.findIndex((item) => item.userId === person.userId) === index,
-                  ) ?? []
-              ).map((person) => (
-                <option key={person.userId} value={person.userId}>
-                  {person.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="flex flex-wrap gap-2">
-            {(
-              availability.data?.slots.filter(
-                (slot) =>
-                  slot.free &&
-                  slot.performers.some((person) => person.userId === performer && person.free),
-              ) ?? []
-            ).map((slot) => (
-              <Button
-                key={slot.startsAt}
-                type="button"
-                variant={selectedSlotTime === slot.startsAt ? 'default' : 'outline'}
-                onClick={() => setStartsAt(localDateTime(slot.startsAt))}
-              >
-                {new Intl.DateTimeFormat('vi-VN', {
-                  timeZone: 'Asia/Ho_Chi_Minh',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                }).format(new Date(slot.startsAt))}
-              </Button>
-            ))}
-          </div>
-        </>
-      ) : null}
-      {mutation.isError ? (
-        <p role="alert" className="text-sm text-danger">
-          {t(`errors.${appointmentErrorKey(mutation.error)}`)}
-        </p>
-      ) : null}
-      {mode === 'reject' || mode === 'cancel' ? (
-        <fieldset className="grid gap-2 text-sm">
-          <legend>{t('reason')}</legend>
-          {(['customer_request', 'unavailable', 'other'] as const).map((value) => (
-            <label key={value}>
-              <input type="radio" checked={reason === value} onChange={() => setReason(value)} />{' '}
-              {t(`reasons.${value}`)}
-            </label>
-          ))}
-          <textarea
-            maxLength={300}
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            aria-label={t('note')}
-            className="min-h-20 rounded-control border border-line p-2"
-          />
-        </fieldset>
-      ) : null}
+      </form>
     </Dialog>
   );
-}
-
-function localDateTime(value: string) {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Ho_Chi_Minh',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(new Date(value));
-  const part = (type: string) => parts.find((item) => item.type === type)?.value ?? '';
-  return `${part('year')}-${part('month')}-${part('day')}T${part('hour')}:${part('minute')}`;
-}
-function vietnamIso(value: string) {
-  return new Date(`${value}:00+07:00`).toISOString();
 }

@@ -203,7 +203,14 @@ export function AppointmentsPage({ me }: Readonly<{ me: Me }>) {
           <PendingSchedule items={items} detailQuery={search.toString()} />
         ) : null}
       </section>
-      {appointmentId ? <AppointmentSheet id={appointmentId} onClose={closeSheet} /> : null}
+      {appointmentId ? (
+        <AppointmentSheet
+          key={appointmentId}
+          id={appointmentId}
+          branches={me.branches}
+          onClose={closeSheet}
+        />
+      ) : null}
     </div>
   );
 }

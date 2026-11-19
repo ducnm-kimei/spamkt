@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { notFound } from 'next/navigation';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@/components/ui/badge';
@@ -15,6 +15,7 @@ import {
   appointmentActionLabel,
   appointmentActions,
   appointmentErrorKey,
+  appointmentReasonKey,
   useAppointment,
   useAppointmentMutation,
 } from '@/lib/appointments/detail';
@@ -29,7 +30,13 @@ export function AppointmentSheet({
   id,
   onClose,
   onEdit,
-}: Readonly<{ id: string; onClose: () => void; onEdit?: () => void }>) {
+  branches,
+}: Readonly<{
+  id: string;
+  onClose: () => void;
+  onEdit?: () => void;
+  branches?: readonly { id: string; name: string }[];
+}>) {
   const t = useTranslations('appointments.detail');
   const appointmentText = useTranslations('appointments');
   const { toast } = useToast();
@@ -38,6 +45,13 @@ export function AppointmentSheet({
     null,
   );
   const mutation = useAppointmentMutation(id);
+  const forbidden = query.isError && appointmentErrorKey(query.error) === 'forbidden';
+  useEffect(() => {
+    if (forbidden) {
+      toast({ title: t('errors.forbidden'), kind: 'error' });
+      onClose();
+    }
+  }, [forbidden, onClose, t, toast]);
   if (query.isPending)
     return (
       <Dialog open title={t('loading')} onOpenChange={(open) => !open && onClose()}>
@@ -49,23 +63,32 @@ export function AppointmentSheet({
     return (
       <Dialog open title={t('errorTitle')} onOpenChange={(open) => !open && onClose()}>
         <Notice tone="danger">{t('loadError')}</Notice>
+        <Button variant="outline" onClick={() => void query.refetch()}>
+          {t('retry')}
+        </Button>
       </Dialog>
     );
   const appointment = query.data;
+  const branchName = branches?.find((branch) => branch.id === appointment.branchId)?.name;
   const actions = appointmentActions(appointment.allowedActions, Boolean(onEdit));
   const run = (
     action: Exclude<(typeof actions)[number], 'confirm' | 'propose' | 'reject' | 'edit' | 'cancel'>,
-  ) =>
+  ) => {
+    if (mutation.isPending) return;
     mutation.mutate(
       { action, version: appointment.version },
       {
         onError: (error) => {
           const key = appointmentErrorKey(error);
-          if (key === 'forbidden') toast({ title: t('errors.forbidden'), kind: 'error' });
-          if (key === 'invalidTransition') void query.refetch();
+          if (key === 'forbidden') {
+            toast({ title: t('errors.forbidden'), kind: 'error' });
+            onClose();
+          }
+          if (key === 'notFound') void query.refetch();
         },
       },
     );
+  };
   const status = String(appointment.status);
   return (
     <>
@@ -79,6 +102,7 @@ export function AppointmentSheet({
             {actions.map((action) => (
               <Button
                 key={action}
+                disabled={mutation.isPending}
                 variant={action === 'reject' || action === 'cancel' ? 'outline' : 'default'}
                 onClick={() =>
                   action === 'edit'
@@ -109,12 +133,13 @@ export function AppointmentSheet({
                   className="text-brand underline"
                   href={`/khach-hang/${appointment.customer.id}`}
                 >
-                  {appointment.customer.name}
+                  {appointment.customer.name ?? t('guest')}
                 </Link>
               ) : (
                 t('guest')
               )}{' '}
-              {appointment.contactPhoneE164 ? `· ${appointment.contactPhoneE164}` : null}
+              {/* Like the customer profile, display the server-masked value unchanged. */}
+              {appointment.contactPhoneE164 ? <span>· {appointment.contactPhoneE164}</span> : null}
             </dd>
           </div>
           <div>
@@ -124,20 +149,30 @@ export function AppointmentSheet({
               {time(appointment.blockedUntil)}
             </dd>
           </div>
+          {branchName ? (
+            <div>
+              <dt className="text-ink-muted">{t('branch')}</dt>
+              <dd>{branchName}</dd>
+            </div>
+          ) : null}
           <div>
             <dt className="text-ink-muted">{t('performer')}</dt>
             <dd>{appointment.performerName ?? t('unassigned')}</dd>
           </div>
+          <div>
+            <dt className="text-ink-muted">{t('resource')}</dt>
+            <dd>{appointment.resourceId ? t('assigned') : t('unassigned')}</dd>
+          </div>
           {appointment.customerNote ? (
             <div>
               <dt className="text-ink-muted">{t('customerNote')}</dt>
-              <dd>{appointment.customerNote}</dd>
+              <dd className="break-words whitespace-pre-wrap">{appointment.customerNote}</dd>
             </div>
           ) : null}
           {appointment.internalNote ? (
             <div>
               <dt className="text-ink-muted">{t('internalNote')}</dt>
-              <dd>{appointment.internalNote}</dd>
+              <dd className="break-words whitespace-pre-wrap">{appointment.internalNote}</dd>
             </div>
           ) : null}
         </dl>
@@ -159,7 +194,7 @@ export function AppointmentSheet({
                     : ''}
                   {appointmentText(`status.${item.toStatus}` as 'status.pending')}
                   {item.reasonCode
-                    ? ` · ${t(`reasons.${item.reasonCode}` as 'reasons.other')}`
+                    ? ` · ${t(`reasons.${appointmentReasonKey(item.reasonCode)}`)}`
                     : ''}
                 </li>
               ))}
@@ -167,11 +202,14 @@ export function AppointmentSheet({
           </section>
         ) : null}
         {mutation.isError ? (
-          <Notice tone="danger">{t(`errors.${appointmentErrorKey(mutation.error)}`)}</Notice>
+          <Notice tone="danger" live>
+            {t(`errors.${appointmentErrorKey(mutation.error)}`)}
+          </Notice>
         ) : null}
       </Dialog>
       {decision ? (
         <AppointmentDecisionDialog
+          key={`${id}-${decision}`}
           mode={decision}
           appointment={appointment}
           onClose={() => {

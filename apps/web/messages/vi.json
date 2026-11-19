@@ -211,9 +211,14 @@
       "errorTitle": "Không tải được lịch hẹn",
       "loadError": "Lịch hẹn không còn tồn tại hoặc bạn không có quyền xem.",
       "customer": "Khách hàng",
+      "branch": "Cơ sở",
+      "retry": "Thử lại",
+      "loadingAvailability": "Đang tải giờ trống…",
+      "noSlot": "Không có khung giờ phù hợp. Hãy chọn ngày hoặc giờ khác.",
       "guest": "Khách",
       "time": "Thời gian",
       "blockedUntil": "Dọn phòng đến",
+      "assigned": "Đã gán",
       "performer": "Người làm",
       "performerPlaceholder": "Chọn người làm",
       "performerRequired": "Chưa chọn người làm.",
@@ -240,6 +245,7 @@
       "reject": "Từ chối",
       "cancelAppointment": "Xác nhận hủy",
       "reasons": {
+        "proposal_expired": "Đề xuất giờ đã hết hạn",
         "customer_request": "Theo yêu cầu khách",
         "unavailable": "Dịch vụ tạm ngưng hoặc hết chỗ",
         "other": "Khác"

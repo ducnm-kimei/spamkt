@@ -49,6 +49,16 @@ const ORDER: AppointmentAction[] = [
 export const appointmentActions = (actions: readonly AppointmentAction[], onEdit = false) =>
   ORDER.filter((action) => actions.includes(action) && (action !== 'edit' || onEdit));
 export const appointmentActionLabel = (action: AppointmentAction) => action;
+export function appointmentReasonKey(code: string) {
+  switch (code) {
+    case 'customer_request':
+    case 'unavailable':
+    case 'proposal_expired':
+      return code;
+    default:
+      return 'other';
+  }
+}
 
 export type AppointmentErrorKey =
   | 'slotTaken'
@@ -71,60 +81,67 @@ export function appointmentErrorKey(error: unknown): AppointmentErrorKey {
   return 'generic';
 }
 
-export const statusLabel: Record<string, string> = {
-  pending: 'Chờ duyệt',
-  proposed: 'Đề xuất giờ khác',
-  confirmed: 'Đã xác nhận',
-  rejected: 'Từ chối',
-  checked_in: 'Đã check-in',
-  in_progress: 'Đang làm',
-  completed: 'Hoàn thành',
-  cancelled: 'Đã hủy',
-  no_show: 'Vắng mặt',
-};
-export const reasonLabel: Record<string, string> = {
-  customer_request: 'Theo yêu cầu khách',
-  unavailable: 'Hết chỗ / không khả dụng',
-  other: 'Khác',
-};
-
 export function useAppointment(id: string | null) {
   const session = useAuthSession();
   return useQuery({
     queryKey: id ? APPOINTMENT_KEY(id) : ['appointments', 'detail', 'closed'],
     enabled: Boolean(id),
-    queryFn: () =>
+    retry: false,
+    queryFn: ({ signal }) =>
       unwrap(
-        session.api().GET('/appointments/{id}', { params: { path: { id: id! } } }),
+        session.api().GET('/appointments/{id}', { params: { path: { id: id! } }, signal }),
       ) as Promise<AppointmentDetail>,
   });
 }
 
-type MutationInput = {
-  action: Exclude<AppointmentAction, 'edit'>;
-  version: number;
-  performerUserId?: string;
-  resourceId?: string;
-  startsAt?: string;
-  reasonCode?: 'customer_request' | 'unavailable' | 'other';
-  note?: string;
-};
+type Schemas = components['schemas'];
+export type AppointmentMutationInput =
+  | ({ action: 'confirm' } & Schemas['ConfirmAppointmentDto'])
+  | ({ action: 'propose' } & Schemas['ProposeAppointmentDto'])
+  | ({ action: 'reject' } & Schemas['RejectAppointmentDto'])
+  | ({ action: 'cancel' } & Schemas['CancelAppointmentDto'])
+  | ({ action: 'complete' } & Schemas['CompleteAppointmentDto'])
+  | ({ action: 'check-in' | 'start' | 'no-show' } & Schemas['SpaVersionDto']);
 export function useAppointmentMutation(id: string) {
   const session = useAuthSession();
   const client = useQueryClient();
   return useMutation({
-    mutationFn: async ({ action, version, ...rest }: MutationInput) => {
+    mutationFn: async (input: AppointmentMutationInput) => {
       const params = { path: { id } };
-      const body = { version, ...rest } as never;
-      switch (action) {
+      const { version } = input;
+      switch (input.action) {
         case 'confirm':
-          return unwrap(session.api().POST('/appointments/{id}/confirm', { params, body }));
+          return unwrap(
+            session.api().POST('/appointments/{id}/confirm', {
+              params,
+              body: {
+                version,
+                performerUserId: input.performerUserId,
+                resourceId: input.resourceId,
+              },
+            }),
+          );
         case 'propose':
-          return unwrap(session.api().POST('/appointments/{id}/propose', { params, body }));
+          return unwrap(
+            session.api().POST('/appointments/{id}/propose', {
+              params,
+              body: { version, startsAt: input.startsAt },
+            }),
+          );
         case 'reject':
-          return unwrap(session.api().POST('/appointments/{id}/reject', { params, body }));
+          return unwrap(
+            session.api().POST('/appointments/{id}/reject', {
+              params,
+              body: { version, reasonCode: input.reasonCode, note: input.note },
+            }),
+          );
         case 'cancel':
-          return unwrap(session.api().POST('/appointments/{id}/cancel', { params, body }));
+          return unwrap(
+            session.api().POST('/appointments/{id}/cancel', {
+              params,
+              body: { version, reasonCode: input.reasonCode, note: input.note },
+            }),
+          );
         case 'check-in':
           return unwrap(
             session.api().POST('/appointments/{id}/check-in', { params, body: { version } }),
@@ -134,7 +151,12 @@ export function useAppointmentMutation(id: string) {
             session.api().POST('/appointments/{id}/start', { params, body: { version } }),
           );
         case 'complete':
-          return unwrap(session.api().POST('/appointments/{id}/complete', { params, body }));
+          return unwrap(
+            session.api().POST('/appointments/{id}/complete', {
+              params,
+              body: { version, clinicalNote: input.clinicalNote },
+            }),
+          );
         case 'no-show':
           return unwrap(
             session.api().POST('/appointments/{id}/no-show', { params, body: { version } }),
@@ -142,5 +164,10 @@ export function useAppointmentMutation(id: string) {
       }
     },
     onSuccess: () => client.invalidateQueries({ queryKey: ['appointments'] }),
+    onError: async (error) => {
+      const key = appointmentErrorKey(error);
+      if (key === 'versionConflict' || key === 'invalidTransition')
+        await client.refetchQueries({ queryKey: APPOINTMENT_KEY(id) });
+    },
   });
 }
