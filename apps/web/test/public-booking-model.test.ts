@@ -1,0 +1,67 @@
+import { expect, it } from 'vitest';
+import { ApiError } from '../lib/api/client';
+import {
+  formatCountdown,
+  inDateRange,
+  messageKeyFor,
+  remainingSeconds,
+  serverSkewMs,
+} from '../lib/public-booking/model';
+
+const expiry = '2026-11-19T03:15:00Z';
+const expiryMs = Date.parse(expiry);
+
+it.each([
+  [-872_000, 0, 872],
+  [-871_001, 0, 872],
+  [0, 0, 0],
+  [1_000, 0, 0],
+  [-812_000, -60_000, 872],
+])('computes remaining seconds at offset %i with skew %i', (offset, skew, expected) => {
+  expect(remainingSeconds(expiry, expiryMs + offset, skew)).toBe(expected);
+});
+
+it.each([
+  [undefined, 0],
+  ['rác', 0],
+  ['Thu, 19 Nov 2026 03:14:00 GMT', -60_000],
+])('computes server skew for %s', (header, expected) => {
+  expect(serverSkewMs(header, expiryMs)).toBe(expected);
+});
+
+it.each([
+  [0, '00:00'],
+  [59, '00:59'],
+  [872, '14:32'],
+])('formats %i seconds', (seconds, expected) => {
+  expect(formatCountdown(seconds)).toBe(expected);
+});
+
+it.each([
+  ['2026-11-18', false],
+  ['2026-11-19', true],
+  ['2026-11-21', true],
+  ['2026-11-22', false],
+])('checks the inclusive date range for %s', (date, expected) => {
+  expect(inDateRange(date, '2026-11-19', '2026-11-21')).toBe(expected);
+});
+
+it.each([
+  ['RATE_LIMITED', 'rateLimited'],
+  ['SLOT_TAKEN', 'slotTaken'],
+  ['HOLD_EXPIRED', 'holdExpired'],
+  ['INVALID_PHONE', 'invalidPhone'],
+  ['CONSENT_TEXT_CHANGED', 'consentChanged'],
+  ['UNRECOGNIZED_CODE', 'network'],
+])('maps API code %s to a public message', (code, expected) => {
+  const error = ApiError.fromResponse(new Response(null, { status: 400 }), {
+    type: 'about:blank',
+    title: 'Error',
+    status: 400,
+    code,
+    instance: '/',
+    requestId: 'r',
+  });
+  expect(error.code).toBe(code);
+  expect(messageKeyFor(error)).toBe(expected);
+});
