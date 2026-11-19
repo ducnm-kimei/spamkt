@@ -149,6 +149,7 @@ export function transitionAllowed(
   const view = grants['appointment.view'];
   if (approve !== undefined && reaches(actor, appointment, approve)) return 'ok';
   if (isPerformer(actor, appointment) && view !== undefined) return 'ok';
-  if (approve !== undefined || view === 'own') return 'notfound';
+  // Any view scope admits the function; without approval reach or performer identity, hide the row.
+  if (approve !== undefined || view !== undefined) return 'notfound';
   return 'forbidden';
 }

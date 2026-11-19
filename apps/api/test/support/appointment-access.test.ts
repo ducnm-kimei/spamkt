@@ -104,15 +104,23 @@ describe('appointment transition outcomes', () => {
     ['sale', 'check-in', q1Assigned, 'ok'],
     ['sale', 'check-in', q1Other, 'notfound'],
     ['sale', 'confirm', q1Assigned, 'forbidden'],
-    ['sale', 'start', q1Assigned, 'forbidden'],
+    ['sale', 'start', q1Assigned, 'notfound'],
+    ['sale', 'complete', q1Assigned, 'notfound'],
     ['createOnly', 'cancel', q1Assigned, 'ok'],
+    ['createOnly', 'start', q1Assigned, 'forbidden'],
+    ['createOnly', 'complete', q1Assigned, 'forbidden'],
     ['technician', 'start', q1Assigned, 'ok'],
     ['technician', 'complete', q1Assigned, 'ok'],
     ['technician', 'check-in', q1Assigned, 'forbidden'],
     ['technician', 'start', otherPerformer, 'notfound'],
     ['viewOnly', 'cancel', q1Assigned, 'forbidden'],
+    ['viewOnly', 'start', q1Assigned, 'notfound'],
+    ['viewOnly', 'complete', q1Assigned, 'notfound'],
+    ['managerQ1', 'start', q3Appointment, 'notfound'],
+    ['managerQ1', 'complete', q3Appointment, 'notfound'],
     ['settingsOnly', 'confirm', q1Assigned, 'forbidden'],
     ['technician-no-view', 'start', q1Assigned, 'forbidden'],
+    ['technician-no-view', 'complete', q1Assigned, 'forbidden'],
     ['technician', 'start', emptyAppointment, 'notfound'],
     ['owner', 'no-show', q1Assigned, 'ok'],
   ] as const)('%s %s on %s returns %s', (actorKey, route, appointment, expected) => {
@@ -120,4 +128,18 @@ describe('appointment transition outcomes', () => {
       actorKey === 'technician-no-view' ? { ...actors.technician!, grants: {} } : actors[actorKey]!;
     expect(transitionAllowed(actor, route, appointment)).toBe(expected);
   });
+
+  it.each(['own', 'assigned', 'branch', 'all'] as const)(
+    'view at %s admits the function but only the performer can start/complete without approval',
+    (scope) => {
+      const actor: AppointmentActor = {
+        ...actors.technician!,
+        grants: { 'appointment.view': scope },
+      };
+      for (const route of ['start', 'complete'] as const) {
+        expect(transitionAllowed(actor, route, otherPerformer)).toBe('notfound');
+        expect(transitionAllowed(actor, route, q1Assigned)).toBe('ok');
+      }
+    },
+  );
 });
