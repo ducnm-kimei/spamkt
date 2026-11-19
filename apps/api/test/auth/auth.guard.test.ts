@@ -600,6 +600,20 @@ describe('route access metadata', () => {
           'GET /appointments': 'authenticated', // S4-07a; service rechecks appointment.view
           'GET /appointments/pending-count': 'authenticated',
           'GET /appointments/:id': 'authenticated',
+          'POST /appointments/:id/confirm': 'authenticated', // service rechecks the appointment permission
+          'POST /appointments/:id/propose': 'authenticated', // service rechecks the appointment permission
+          'POST /appointments/:id/reject': 'authenticated', // service rechecks the appointment permission
+          'POST /appointments/:id/check-in': 'authenticated', // service rechecks the appointment permission
+          'POST /appointments/:id/start': 'authenticated', // service rechecks the appointment permission
+          'POST /appointments/:id/complete': 'authenticated', // service rechecks the appointment permission
+          'POST /appointments/:id/cancel': 'authenticated', // service rechecks the appointment permission
+          'POST /appointments/:id/no-show': 'authenticated', // service rechecks the appointment permission
+          'POST /conversations/:id/booking-link': 'permission:appointment.create',
+          'GET /public/booking/:token': 'public',
+          'GET /public/booking/:token/slots': 'public',
+          'POST /public/booking/:token/hold': 'public',
+          'POST /public/booking/:token/requests': 'public',
+          'POST /public/booking/:token/proposal/confirm': 'public',
           'GET /customers/:id/appointments': 'permission:customer.view',
           'GET /branches/:branchId/booking-settings': 'permission:booking.settings',
           'GET /branches/:branchId/resources': 'permission:booking.settings',

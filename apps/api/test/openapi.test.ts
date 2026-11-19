@@ -236,6 +236,14 @@ describe('OpenAPI generation', () => {
       '/appointments', // S4-07a
       '/appointments/pending-count',
       '/appointments/{id}',
+      '/appointments/{id}/cancel',
+      '/appointments/{id}/check-in',
+      '/appointments/{id}/complete',
+      '/appointments/{id}/confirm',
+      '/appointments/{id}/no-show',
+      '/appointments/{id}/propose',
+      '/appointments/{id}/reject',
+      '/appointments/{id}/start',
       '/audit-logs', // S1-23a
       '/auth/credential-token/consume', // S1-10e
       '/auth/login',
@@ -266,6 +274,7 @@ describe('OpenAPI generation', () => {
       '/conversations/{id}/assignees/candidates', // S3-17b
       '/conversations/{id}/assignees/{userId}',
       '/conversations/{id}/assignees/{userId}/transfer',
+      '/conversations/{id}/booking-link',
       '/conversations/{id}/done', // S2-13c
       '/conversations/{id}/mentionable', // S3-07b
       '/conversations/{id}/messages',
@@ -321,6 +330,11 @@ describe('OpenAPI generation', () => {
       '/platform/tenants/{id}/reactivate',
       '/platform/tenants/{id}/subscription',
       '/platform/tenants/{id}/suspend',
+      '/public/booking/{token}',
+      '/public/booking/{token}/hold',
+      '/public/booking/{token}/proposal/confirm',
+      '/public/booking/{token}/requests',
+      '/public/booking/{token}/slots',
       '/push/opened', // S3-15e2; US-PUSH-07; brainstorm §3.9; invariants 1, 7, 10.
       '/push/settings',
       '/push/subscriptions',
@@ -776,6 +790,20 @@ describe('pagination schemas', () => {
         ...Object.keys(BOOKING_SERVICE_MODELS), // S4-05c
         ...Object.keys(APPOINTMENT_MODELS), // S4-07a
         'CustomerAppointmentsPageDto',
+        // S4 appointment actions, booking link, session note, SPA version
+        'BookingLinkDto',
+        'BookingLinkResponseDto',
+        'CancelAppointmentDto',
+        'CompleteAppointmentDto',
+        'CompleteAppointmentResultDto',
+        'ConfirmAppointmentDto',
+        'CreateBookingLinkDto',
+        'ProposeAppointmentDto',
+        'ProposeAppointmentResultDto',
+        'RejectAppointmentDto',
+        'SessionNoteDto',
+        'SessionNoteResultDto',
+        'SpaVersionDto',
         // S4-05d..f: booking resources, branch settings, staff skills, tenant flag (DTOs registered by their controllers)
         'BookingPatchDto',
         'BookingResourceDto',
