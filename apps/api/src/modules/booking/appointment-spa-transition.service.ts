@@ -44,15 +44,25 @@ export class AppointmentSpaTransitionService {
   }
   private transition(route: Route, actor: Actor, id: string, raw: unknown, context?: AuditContext) {
     return withTenant(actor.tenantId, async (tx) => {
-      const access = resolveTransitionAccess(route, await effectiveOf(tx, actor.userId));
+      const permissions = await effectiveOf(tx, actor.userId);
+      const access = resolveTransitionAccess(route, permissions);
       if (!access.allowed) throw fail(403, 'PERMISSION_DENIED');
       if (!isUuid(id)) throw scopedNotFound();
       const scopes = transitionScopeWhere(actor.userId, access);
       const scope = access.performerMay
         ? sql`(${scopes} OR a.performer_user_id=${actor.userId}::uuid)`
         : scopes;
-      const row = await loadForTransition(tx, id, scope);
+      // Cancel authorization depends on the source status. Lock the tenant row before choosing
+      // the policy, then load through only that policy's scopes before validation or any write.
+      let row = await loadForTransition(tx, id, route === 'cancel' ? sql`true` : scope);
       if (!row) throw scopedNotFound();
+      if (route === 'cancel') {
+        const cancelAccess =
+          row.status === 'proposed' ? resolveTransitionAccess('confirm', permissions) : access;
+        if (!cancelAccess.allowed) throw fail(403, 'PERMISSION_DENIED');
+        row = await loadForTransition(tx, id, transitionScopeWhere(actor.userId, cancelAccess));
+        if (!row) throw scopedNotFound();
+      }
       const parsed =
         route === 'cancel'
           ? cancelTransitionSchema.safeParse(raw)

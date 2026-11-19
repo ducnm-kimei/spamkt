@@ -402,6 +402,15 @@ describe.each(appointmentRoutes)('%s', (route, spec) => {
 });
 
 describe('Q-40 spa transitions (valid source states)', () => {
+  it('proposed cancellation requires approval: create-only grants cannot cancel a proposal', async () => {
+    const route = 'POST /appointments/:id/cancel';
+    const spec = APPOINTMENT_ROUTE_TABLE[route]!;
+    for (const actor of actors) {
+      for (const a of places().filter((a) => a.tenant === 'main')) {
+        await appointmentCell(routeOf(route), spec, actor, { ...a, status: 'proposed' });
+      }
+    }
+  }, 120000);
   it.each(spaRoutes)(
     '%s',
     async (transition) => {
@@ -605,7 +614,7 @@ describe('foreign appointment UUID', () => {
 });
 
 describe('POST /conversations/:id/booking-link', () => {
-  it('every actor × customer/branch/tenant, with real conversations and successful queue writes', async () => {
+  it('booking-link response status for every actor × customer/branch/tenant', async () => {
     const row = routeOf('POST /conversations/:id/booking-link');
     const spec = APPOINTMENT_ROUTE_TABLE[row.route]!;
     await withTenant(world.cw.a.tenantId, (tx) =>
@@ -678,15 +687,18 @@ describe('permission revoked between requests', () => {
     const row = routeOf('GET /appointments/:id');
     await tokenOf(actor); // Both requests below reuse this session.
     check(row.route, actor.key, 'before revoke', ok(), await request(row, actor, a.id));
-    const roleId = await withTenant(world.cw.a.tenantId, async (tx) => {
+    const removed = await withTenant(world.cw.a.tenantId, async (tx) => {
       await lockRbacRevision(tx);
       const role = (
         await tx.execute<{ id: string }>(sql`SELECT role_id::text AS id
           FROM user_branch_roles WHERE user_id=${actor.userId}`)
       ).rows[0]!.id;
-      await tx.execute(sql`DELETE FROM role_permissions
-        WHERE role_id=${role} AND permission_key='appointment.view'`);
-      return role;
+      const grant = (
+        await tx.execute<{ scope: string }>(sql`DELETE FROM role_permissions
+          WHERE role_id=${role} AND permission_key='appointment.view' RETURNING scope`)
+      ).rows[0];
+      if (!grant) throw new Error('APPOINTMENT_VIEW_GRANT_MISSING');
+      return { roleId: role, scope: grant.scope };
     });
     try {
       expect(
@@ -704,7 +716,7 @@ describe('permission revoked between requests', () => {
       await withTenant(world.cw.a.tenantId, async (tx) => {
         await lockRbacRevision(tx);
         await tx.execute(sql`INSERT INTO role_permissions(tenant_id,role_id,permission_key,scope)
-          VALUES (${world.cw.a.tenantId},${roleId},'appointment.view','branch')`);
+          VALUES (${world.cw.a.tenantId},${removed.roleId},'appointment.view',${removed.scope})`);
       });
       await server.app.get(PermissionCache).invalidate(world.cw.a.tenantId, [actor.userId]);
     }

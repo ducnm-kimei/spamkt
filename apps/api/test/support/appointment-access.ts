@@ -129,7 +129,12 @@ export function transitionAllowed(
 ): AppointmentAccess {
   if (!isInTenant(actor, appointment)) return 'notfound';
 
-  if (route === 'confirm' || route === 'propose' || route === 'reject') {
+  if (
+    route === 'confirm' ||
+    route === 'propose' ||
+    route === 'reject' ||
+    (route === 'cancel' && appointment.status === 'proposed')
+  ) {
     return permissionAccess(actor, appointment, 'appointment.approve');
   }
 
