@@ -608,6 +608,33 @@
       "retry": "Thử lại",
       "saved": "Đã lưu",
       "reload": "Tải lại",
+      "templates": {
+        "title": "Mẫu tin tự động",
+        "pick": "Chọn mẫu",
+        "key": {
+          "received": "Đã nhận yêu cầu",
+          "confirmed": "Đã xác nhận",
+          "proposed": "Đề xuất giờ khác",
+          "rejected": "Từ chối"
+        },
+        "variables": "Biến (bấm để chèn)",
+        "preview": "Xem trước (dữ liệu giả)",
+        "save": "Lưu mẫu",
+        "restore": "Khôi phục mẫu mặc định",
+        "restoreTitle": "Khôi phục mẫu mặc định?",
+        "restoreBody": "Mẫu sẽ về bản mặc định của nền tảng.",
+        "loading": "Đang tải mẫu tin đặt lịch",
+        "loadError": "Không tải được mẫu tin đặt lịch. {error}",
+        "count": "{count}/{max}",
+        "errors": {
+          "invalidCharacter": "Mẫu chứa ký tự không hợp lệ.",
+          "empty": "Mẫu tin không được để trống.",
+          "tooLong": "Tối đa {max} ký tự.",
+          "variableInvalid": "Có biến không hợp lệ cho mẫu này.",
+          "containsPhone": "Mẫu không được chứa số điện thoại.",
+          "renderedTooLong": "Nội dung sau khi điền biến quá dài."
+        }
+      },
       "public": {
         "title": "Cho khách đặt lịch trực tuyến",
         "switch": "Cho khách đặt lịch trực tuyến",
