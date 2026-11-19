@@ -8,6 +8,7 @@ import { can, useMe, type Me } from '@/lib/auth/use-me';
 import { bookingBranches, bookingScope, isBookingAll } from '@/lib/booking/access';
 import { BranchServicesPanel } from './branch-services-panel';
 import { HoursPanel } from './hours-panel';
+import { PublicToggleCard } from './public-toggle-card';
 import { ResourcesPanel } from './resources-panel';
 import { ServicesPanel } from './services-panel';
 import { SkillsPanel } from './skills-panel';
@@ -40,6 +41,7 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
   if (branches.length === 0) return <Notice>{t('noBranch')}</Notice>;
   return (
     <div className="flex min-w-0 flex-col gap-6">
+      {isAll ? <PublicToggleCard /> : null}
       {isAll ? <ServicesPanel /> : null}
       <div className="flex min-w-0 flex-col gap-2 sm:max-w-sm">
         <label htmlFor={selectId} className="text-sm font-medium">

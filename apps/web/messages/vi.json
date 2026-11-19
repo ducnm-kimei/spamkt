@@ -608,6 +608,21 @@
       "retry": "Thử lại",
       "saved": "Đã lưu",
       "reload": "Tải lại",
+      "public": {
+        "title": "Cho khách đặt lịch trực tuyến",
+        "switch": "Cho khách đặt lịch trực tuyến",
+        "on": "Đang bật",
+        "off": "Đang tắt",
+        "warning": "Chưa trừ ca làm và ngày nghỉ của nhân viên (có ở bản sau); Quản lý có thể phải đề xuất giờ khác khi người làm vắng.",
+        "consentLabel": "Phiên bản văn bản đồng ý",
+        "consentHint": "Ví dụ v1. Mỗi yêu cầu đặt lịch lưu phiên bản này.",
+        "saveVersion": "Lưu phiên bản",
+        "confirmTitle": "Bật đặt lịch trực tuyến?",
+        "confirmBody": "Chưa trừ ca làm và ngày nghỉ của nhân viên (có ở bản sau); Quản lý có thể phải đề xuất giờ khác khi người làm vắng.",
+        "confirm": "Bật",
+        "versionInvalid": "Chỉ chữ, số, . _ - và tối đa 40 ký tự.",
+        "loading": "Đang tải cài đặt đặt lịch trực tuyến"
+      },
       "services": {
         "title": "Dịch vụ ({active}/{max})",
         "add": "Thêm dịch vụ",
