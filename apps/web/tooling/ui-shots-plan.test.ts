@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { INBOX_FIXTURE_CONVERSATION_ID } from './ui-shots-fixtures.mjs';
+import { BOOKING_FIXTURE_TOKEN, INBOX_FIXTURE_CONVERSATION_ID } from './ui-shots-fixtures.mjs';
 import { parseArgs, planShots, routes } from './ui-shots-plan.mjs';
 
 const credentials = { UI_SHOTS_EMAIL: 'owner@example.test', UI_SHOTS_PASSWORD: 'fake-secret-42' };
@@ -9,7 +9,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(140); // Previous 132 + the settings-customer-data route (S3-18l) × 2 widths × 2 modes × 2 sides.
+    expect(shots).toHaveLength(148); // Previous 140 + the public booking route × 2 widths × 2 modes × 2 sides.
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -22,6 +22,18 @@ describe('ui-shots planner', () => {
     expect(shots.filter((shot) => shot.id === 'account')).toHaveLength(4);
     expect(shots.some((shot) => shot.id === 'account' && shot.side === 'demo')).toBe(false);
     expect(routes.find((route) => route.id === 'account')?.note).toBe('không có trong demo');
+  });
+
+  it('plans the public booking fixture route with a stable token', () => {
+    const route = routes.find((item) => item.id === 'dat-lich');
+    expect(route).toMatchObject({
+      auth: 'none',
+      fixture: 'booking',
+      demoHash: '#/book/q1',
+      steps: [],
+    });
+    expect(route?.productPath).toBe(`/dat-lich/${BOOKING_FIXTURE_TOKEN}`);
+    expect(route?.productPath).toMatch(/\/dat-lich\/[A-Za-z0-9_-]{43}$/);
   });
 
   it('plans static inbox fixture routes and click steps without changing old routes', () => {
@@ -40,7 +52,7 @@ describe('ui-shots planner', () => {
       { side: 'both', role: 'button', name: '^Thông tin khách', maxWidth: 1100 },
     ]);
     for (const route of routes) {
-      if (!['inbox-data', 'inbox-thread', 'inbox-panel'].includes(route.id)) {
+      if (!['inbox-data', 'inbox-thread', 'inbox-panel', 'dat-lich'].includes(route.id)) {
         expect(route.fixture).toBeUndefined();
       }
       for (const step of route.steps ?? []) {

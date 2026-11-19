@@ -1,5 +1,6 @@
 // Fake screenshot data only; never imported by the product runtime.
 export const INBOX_FIXTURE_CONVERSATION_ID = '0199f000-0000-7000-8000-00000000c001';
+export const BOOKING_FIXTURE_TOKEN = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const instant = '2026-11-03T08:00:00.000Z';
 /** @param {string} suffix */
 const id = (suffix) => `0199f000-0000-7000-8000-00000000${suffix}`;
@@ -156,4 +157,61 @@ export function inboxFixture(path, method) {
     }
   }
   return null;
+}
+
+const bookingServiceId = '0199f000-0000-7000-8000-00000000b101';
+const bookingPerformerId = '0199f000-0000-7000-8000-00000000b201';
+const bookingView = {
+  kind: 'booking',
+  tenant: { name: 'Spa Hoa Sen' },
+  branch: {
+    name: 'Cơ sở Quận 1',
+    openingHoursToday: [{ opensAt: '08:00', closesAt: '20:00' }],
+  },
+  customer: { displayName: 'Ngọc Anh', phoneMasked: '09xx xxx 123' },
+  services: [
+    {
+      id: bookingServiceId,
+      name: 'Chăm sóc da cơ bản',
+      durationMinutes: 60,
+      requiresDoctor: false,
+      referencePriceVnd: 350000,
+    },
+    {
+      id: '0199f000-0000-7000-8000-00000000b102',
+      name: 'Tư vấn da chuyên sâu',
+      durationMinutes: 45,
+      requiresDoctor: true,
+    },
+  ],
+  performers: [{ id: bookingPerformerId, displayName: 'Mai Linh' }],
+  consent: {
+    version: 'v1',
+    text: 'Tôi đồng ý cung cấp thông tin để Spa Hoa Sen liên hệ xác nhận lịch',
+  },
+  booking: { minDate: '2099-01-01', maxDate: '2099-01-30' },
+  link: { expiresAt: '2099-12-31T23:59:59.000Z' },
+};
+const bookingSlots = {
+  slots: [
+    ['08:00', '09:00'],
+    ['09:00', '10:00'],
+    ['10:00', '11:00'],
+    ['13:00', '14:00'],
+    ['14:00', '15:00'],
+    ['15:00', '16:00'],
+  ].map(([starts, ends]) => ({
+    startsAt: `2099-01-01T${starts}:00.000Z`,
+    endsAt: `2099-01-01T${ends}:00.000Z`,
+  })),
+};
+
+/** @param {string} path @param {string} method */
+export function bookingFixture(path, method) {
+  const url = new URL(path, 'http://ui-shots.local');
+  const base = `/api/public/booking/${BOOKING_FIXTURE_TOKEN}`;
+  if (method !== 'GET') return undefined;
+  if (url.pathname === base) return { status: 200, body: bookingView };
+  if (url.pathname === `${base}/slots`) return { status: 200, body: bookingSlots };
+  return undefined;
 }

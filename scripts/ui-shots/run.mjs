@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { parseArgs, planShots, routes } from '../../apps/web/tooling/ui-shots-plan.mjs';
 
-import { inboxFixture } from '../../apps/web/tooling/ui-shots-fixtures.mjs';
+import { bookingFixture, inboxFixture } from '../../apps/web/tooling/ui-shots-fixtures.mjs';
 
 const env = process.env;
 const productOrigin = 'http://demo.spa.localhost';
@@ -98,6 +98,19 @@ async function capture(browser, shot, out) {
           });
         });
       }
+    }
+    if (route.fixture === 'booking' && shot.side === 'product') {
+      await page.route('**/api/public/booking/**', async (intercept) => {
+        const request = intercept.request();
+        const url = new URL(request.url());
+        if (url.origin !== origin) return intercept.abort();
+        const result = bookingFixture(url.pathname + url.search, request.method());
+        await intercept.fulfill({
+          status: result?.status ?? 404,
+          contentType: 'application/json',
+          body: JSON.stringify(result?.body ?? { code: 'UI_SHOTS_NOT_FOUND' }),
+        });
+      });
     }
     page.setDefaultTimeout(30000);
     page.setDefaultNavigationTimeout(60000);

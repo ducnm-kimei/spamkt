@@ -266,7 +266,9 @@ it('thanks the customer without exposing any details when a request is already o
   await confirm();
   agree();
   fireEvent.click(send());
-  await screen.findByText('Bạn đang có một yêu cầu đặt lịch với spa. Vui lòng kiểm tra Zalo hoặc liên hệ spa.');
+  await screen.findByText(
+    'Bạn đang có một yêu cầu đặt lịch với spa. Vui lòng kiểm tra Zalo hoặc liên hệ spa.',
+  );
   expect(screen.queryByText(/Chăm sóc da|14:30|Cơ sở Q1/)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Xác nhận đặt lịch' })).toBeNull();
 });

@@ -6,9 +6,16 @@ import {
   conversationListSchema,
   markReadResultSchema,
   messagePageSchema,
+  publicBookingViewSchema,
+  publicSlotsResponseSchema,
 } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
-import { INBOX_FIXTURE_CONVERSATION_ID, inboxFixture } from './ui-shots-fixtures.mjs';
+import {
+  BOOKING_FIXTURE_TOKEN,
+  INBOX_FIXTURE_CONVERSATION_ID,
+  bookingFixture,
+  inboxFixture,
+} from './ui-shots-fixtures.mjs';
 
 const thread = `/api/conversations/${INBOX_FIXTURE_CONVERSATION_ID}`;
 const reads = [
@@ -101,5 +108,38 @@ describe('ui-shots inbox fixture', () => {
     expect(requests.map(([path, method]) => inboxFixture(path, method))).toEqual(results);
     expect(JSON.stringify(results)).not.toMatch(/0[1-9][0-9]{8}/);
     expect(JSON.stringify(results)).not.toMatch(/\+84[0-9]{9}/);
+  });
+});
+
+describe('ui-shots booking fixture', () => {
+  const viewPath = `/api/public/booking/${BOOKING_FIXTURE_TOKEN}`;
+  const slotsPath = `${viewPath}/slots?service=0199f000-0000-7000-8000-00000000b101&date=2099-01-01`;
+
+  it('returns schema-valid public booking view data', () => {
+    const result = bookingFixture(viewPath, 'GET');
+    expect(result?.status).toBe(200);
+    expect(publicBookingViewSchema.parse(result?.body)).toEqual(result?.body);
+  });
+
+  it('returns schema-valid fixed slots', () => {
+    const result = bookingFixture(slotsPath, 'GET');
+    expect(result?.status).toBe(200);
+    const slots = publicSlotsResponseSchema.parse(result?.body);
+    expect(slots).toEqual(result?.body);
+    expect(slots.slots).toHaveLength(6);
+  });
+
+  it.each([
+    ['/api/public/booking/wrong-token', 'GET'],
+    [viewPath, 'POST'],
+    ['/api/public/booking/not-a-route', 'GET'],
+  ] as const)('does not match %s %s', (path, method) => {
+    expect(bookingFixture(path, method)).toBeUndefined();
+  });
+
+  it('uses masked phone data only', () => {
+    const result = bookingFixture(viewPath, 'GET');
+    expect(JSON.stringify(result)).not.toMatch(/\b0[1-9]\d{8}\b|\+84\d{9}\b/);
+    expect(JSON.stringify(result)).toContain('09xx xxx 123');
   });
 });
