@@ -19,6 +19,7 @@ export function TimeStep({
   selection,
   onChange,
   onHeld,
+  onAlreadyOpen,
   onBack,
 }: Readonly<{
   token: string;
@@ -27,6 +28,7 @@ export function TimeStep({
   selection: TimeSelection;
   onChange: (value: TimeSelection) => void;
   onHeld: (value: BookingHold) => void;
+  onAlreadyOpen: () => void;
   onBack: () => void;
 }>) {
   const t = useTranslations('publicBooking');
@@ -63,7 +65,10 @@ export function TimeStep({
         await holdSlot(token, { serviceId, startsAt, performerUserId: performer || undefined }),
       );
     } catch (cause) {
-      if (messageKeyFor(cause) === 'slotTaken') {
+      const key = messageKeyFor(cause);
+      if (key === 'alreadyOpen') {
+        onAlreadyOpen();
+      } else if (key === 'slotTaken') {
         toast({ kind: 'error', title: t('slotTaken') });
         await client.invalidateQueries({ queryKey, exact: true });
       } else {

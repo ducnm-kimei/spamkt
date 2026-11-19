@@ -206,6 +206,17 @@ describe('caching and lifecycle', () => {
     ]);
   });
 
+  it('has no production route for a public booking API fetch in cors mode', () => {
+    wb.registerRoute.mockClear();
+    worker.installWorker({ ...scope, addEventListener: () => undefined }, MANIFEST, true);
+    const url = new URL('/api/public/booking/x', ORIGIN);
+    for (const method of ['GET', 'POST']) {
+      for (const [match] of wb.registerRoute.mock.calls) {
+        expect(match({ url, sameOrigin: true, request: { mode: 'cors', method } })).toBe(false);
+      }
+    }
+  });
+
   describe('a navigation', () => {
     type Handler = (options: {
       request: Request;
@@ -298,6 +309,8 @@ describe('caching and lifecycle', () => {
       '/api',
       '/api/customers/export.csv',
       '/api/auth/callback?code=x',
+      '/dat-lich/abc',
+      '/dat-lich',
       '/healthz',
       '/readyz',
       '/sw.js',
@@ -326,6 +339,14 @@ describe('caching and lifecycle', () => {
         await expect(handler()({ request: other })).rejects.toThrow('Failed to fetch');
         expect(wb.matchPrecache).not.toHaveBeenCalled();
       });
+    });
+
+    it('still serves the offline page for /dat-lich-x', async () => {
+      const other = { mode: 'navigate', url: `${ORIGIN}/dat-lich-x` } as unknown as Request;
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+      const response = await handler()({ request: other });
+      expect(wb.matchPrecache).toHaveBeenCalledWith('/offline.html');
+      expect(await response.text()).toContain('Bạn đang ngoại tuyến');
     });
 
     it('a slow network (well past 4 s) is waited for and returned as-is, never replaced', async () => {

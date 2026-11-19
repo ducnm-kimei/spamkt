@@ -43,6 +43,7 @@
     "onlyAvailable": "Khung giờ đã kín không hiển thị.",
     "noSlots": "Ngày này chưa còn giờ trống, chọn ngày khác.",
     "slotTaken": "Giờ này vừa có người đặt, chọn giờ khác.",
+    "chooseAnotherTime": "Quay lại chọn giờ",
     "holdSummary": "{service} · {date} {time}",
     "branchPerformer": "{branch} · {performer}",
     "contact": "Thông tin liên hệ khác (tùy chọn)",
@@ -55,9 +56,23 @@
     "invalidPhone": "Số điện thoại không hợp lệ.",
     "submit": "Xác nhận đặt lịch",
     "thanks": "Yêu cầu đặt lịch đã được gửi",
+    "alreadyOpen": "Bạn đang có một yêu cầu đặt lịch với spa. Vui lòng kiểm tra Zalo hoặc liên hệ spa.",
     "receiptSummary": "{service} · {date} lúc {time}",
     "pending": "Chờ nhân viên xác nhận",
-    "followUp": "Spa sẽ nhắn Zalo khi có kết quả."
+    "followUp": "Spa sẽ nhắn Zalo khi có kết quả.",
+    "proposal": {
+      "title": "Spa đề xuất giờ mới",
+      "summary": "{service} · {branch}",
+      "original": "Giờ bạn chọn:",
+      "changed": "đã thay đổi",
+      "proposed": "Giờ đề xuất:",
+      "deadline": "Xác nhận trước {deadline}",
+      "confirm": "Xác nhận giờ mới",
+      "contact": "Không phù hợp? Nhắn Zalo cho spa.",
+      "confirmed": "Lịch hẹn đã được xác nhận",
+      "confirmationUncertain": "Có thể bạn đã xác nhận rồi. Vui lòng kiểm tra Zalo hoặc liên hệ spa.",
+      "slotTaken": "Giờ này vừa kín, spa sẽ liên hệ lại."
+    }
   },
   "offline": {
     "title": "Mất kết nối",

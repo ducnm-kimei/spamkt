@@ -52,6 +52,9 @@ it.each([
   ['HOLD_EXPIRED', 'holdExpired'],
   ['INVALID_PHONE', 'invalidPhone'],
   ['CONSENT_TEXT_CHANGED', 'consentChanged'],
+  ['BOOKING_LINK_INVALID', 'invalidLink'],
+  ['BOOKING_DISABLED', 'bookingDisabled'],
+  ['BOOKING_ALREADY_OPEN', 'alreadyOpen'],
   ['UNRECOGNIZED_CODE', 'network'],
 ])('maps API code %s to a public message', (code, expected) => {
   const error = ApiError.fromResponse(new Response(null, { status: 400 }), {
@@ -64,4 +67,11 @@ it.each([
   });
   expect(error.code).toBe(code);
   expect(messageKeyFor(error)).toBe(expected);
+});
+
+it.each([
+  [403, 'FORBIDDEN'],
+  [404, 'NOT_FOUND'],
+])('treats HTTP %i with generic code %s as retryable', (status, code) => {
+  expect(messageKeyFor(new ApiError(status, null, '', code))).toBe('network');
 });

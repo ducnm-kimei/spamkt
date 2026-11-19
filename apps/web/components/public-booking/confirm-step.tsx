@@ -1,3 +1,4 @@
+import { PUBLIC_BOOKING_ERROR_CODES } from '@spamkt/shared';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
@@ -26,6 +27,7 @@ export function ConfirmStep({
   performer,
   onBack,
   onSubmitted,
+  onAlreadyOpen,
 }: Readonly<{
   token: string;
   view: BookingView;
@@ -34,6 +36,7 @@ export function ConfirmStep({
   performer: string;
   onBack: () => void;
   onSubmitted: (receipt: BookingReceipt) => void;
+  onAlreadyOpen: () => void;
 }>) {
   const t = useTranslations('publicBooking');
   const { startsAt, expiresAt, skewMs } = hold;
@@ -51,8 +54,17 @@ export function ConfirmStep({
   const expired = seconds === 0 || messageKey === 'holdExpired';
   const invalidPhone = messageKey === 'invalidPhone';
   const consentChanged = messageKey === 'consentChanged';
+  const slotTaken = messageKey === 'slotTaken';
+  const linkUnavailable = messageKey === 'invalidLink' || messageKey === 'bookingDisabled';
   const ready =
-    agreed && version !== null && !expired && !pending && !consentChanged && !invalidPhone;
+    agreed &&
+    version !== null &&
+    !expired &&
+    !pending &&
+    !consentChanged &&
+    !invalidPhone &&
+    !slotTaken &&
+    !linkUnavailable;
   const retryAfter = error instanceof ApiError ? error.retryAfterSeconds : null;
   const performerName = view.performers.find(({ id }) => id === performer)?.displayName;
 
@@ -103,7 +115,14 @@ export function ConfirmStep({
         ),
       );
     } catch (cause) {
-      setError(cause);
+      if (
+        cause instanceof ApiError &&
+        cause.code === PUBLIC_BOOKING_ERROR_CODES.BOOKING_ALREADY_OPEN
+      ) {
+        onAlreadyOpen();
+      } else {
+        setError(cause);
+      }
     } finally {
       sending.current = false;
       setPending(false);
@@ -222,7 +241,7 @@ export function ConfirmStep({
       ) : null}
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" disabled={pending} onClick={onBack}>
-          {t('back')}
+          {t(slotTaken ? 'chooseAnotherTime' : 'back')}
         </Button>
         <Button className="grow" type="submit" disabled={!ready}>
           {t('submit')}

@@ -58,6 +58,14 @@ const nextConfig = {
         { key: 'Content-Security-Policy', value: "default-src 'self'" },
       ],
     },
+    {
+      source: '/dat-lich/:path*',
+      headers: [
+        { key: 'Referrer-Policy', value: 'no-referrer' },
+        { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+        { key: 'Cache-Control', value: 'no-store' },
+      ],
+    },
   ],
 };
 

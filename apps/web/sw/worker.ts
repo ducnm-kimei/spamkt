@@ -42,8 +42,9 @@ export const PUSH_BODY_MAX = 160;
 export const GENERIC_PUSH_TITLE = 'spamkt';
 export const GENERIC_PUSH_BODY = 'Bạn có thông báo mới';
 export const OFFLINE_URL = '/offline.html';
-/** GET navigations that are not app pages (API, probes, the worker): network only, no offline page. */
-export const NON_PAGE = /^\/(?:api(?:\/|$)|healthz$|readyz$|sw\.js$|dist\/|_next\/)/;
+/** GET navigations outside the app shell, including public booking: network only, no offline page. */
+export const NON_PAGE =
+  /^\/(?:api(?:\/|$)|dat-lich(?:\/|$)|healthz$|readyz$|sw\.js$|dist\/|_next\/)/;
 export const STATIC_CACHE = 'next-static';
 const STATIC_EXPIRATION = { maxEntries: 200, maxAgeSeconds: 30 * 86_400, purgeOnQuotaError: true };
 const ICON_URL = '/icons/icon-192.png';

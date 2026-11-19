@@ -122,21 +122,6 @@ it.each([
   expect(screen.queryByText(booking.tenant.name)).toBeNull();
 });
 
-it('uses the generic invalid link page for proposals', async () => {
-  const view: View = {
-    kind: 'proposal',
-    tenant: booking.tenant,
-    branch: booking.branch,
-    confirmBefore: startsAt,
-    originalStartsAt: startsAt,
-    proposedStartsAt: endsAt,
-    service: { name: 'Chăm sóc da', durationMinutes: 30 },
-  };
-  show({ view: () => json(view) });
-  expect((await screen.findByRole('alert')).textContent).toMatch(/Link không hợp lệ/);
-  expect(screen.queryByText(booking.tenant.name)).toBeNull();
-});
-
 it('shows the empty service state', async () => {
   show({ view: () => json({ ...booking, services: [] }) });
   await screen.findByText('Cơ sở chưa mở đặt lịch trực tuyến cho dịch vụ nào.');
@@ -193,6 +178,21 @@ it('shows a toast and reloads slots when the hold loses a race', async () => {
   expect(toast.textContent).toContain('Giờ này vừa có người đặt, chọn giờ khác.');
   await screen.findByText('Ngày này chưa còn giờ trống, chọn ngày khác.');
   expect(loads).toBe(2);
+});
+
+it('shows the generic thank-you page when holding a slot finds an already-open request', async () => {
+  const calls = show({ hold: () => problem(409, 'BOOKING_ALREADY_OPEN') });
+  await chooseTime();
+  const heading = await screen.findByText(
+    'Bạn đang có một yêu cầu đặt lịch với spa. Vui lòng kiểm tra Zalo hoặc liên hệ spa.',
+  );
+  expect(heading.tagName).toBe('H2');
+  expect(document.activeElement).toBe(heading);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByText(/Chăm sóc da|14:30|Cơ sở Q1/)).toBeNull();
+  expect(calls.filter((call) => call.request.method === 'POST').map((call) => call.path)).toEqual([
+    `${path}/hold`,
+  ]);
 });
 
 it('shows Retry-After without retrying a rate-limited hold', async () => {
@@ -259,6 +259,32 @@ it('uses the same idempotency key for a network retry', async () => {
     .map(({ request }) => request.headers.get('Idempotency-Key'));
   expect(keys[0]).toBeTruthy();
   expect(keys).toEqual([keys[0], keys[0]]);
+});
+
+it('thanks the customer without exposing any details when a request is already open', async () => {
+  show({ submit: () => problem(409, 'BOOKING_ALREADY_OPEN') });
+  await confirm();
+  agree();
+  fireEvent.click(send());
+  await screen.findByText('Bạn đang có một yêu cầu đặt lịch với spa. Vui lòng kiểm tra Zalo hoặc liên hệ spa.');
+  expect(screen.queryByText(/Chăm sóc da|14:30|Cơ sở Q1/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Xác nhận đặt lịch' })).toBeNull();
+});
+
+it('disables submitting a taken slot and lets the customer choose another time', async () => {
+  let loads = 0;
+  show({
+    slots: () => json({ slots: ++loads === 1 ? [{ startsAt, endsAt }] : [] }),
+    submit: () => problem(409, 'SLOT_TAKEN'),
+  });
+  await confirm();
+  agree();
+  fireEvent.click(send());
+  expect((await screen.findByRole('alert')).textContent).toContain('chọn giờ khác');
+  expect(send().disabled).toBe(true);
+  fireEvent.click(button('Quay lại chọn giờ'));
+  await screen.findByText('Ngày này chưa còn giờ trống, chọn ngày khác.');
+  expect(loads).toBe(2);
 });
 
 it('links invalid phone feedback to the field and rotates the key after an edit', async () => {
