@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Button } from '@/components/ui/button';
@@ -26,6 +26,7 @@ export function BookingLinkButton({
   const mutation = useSendBookingLink(conversationId);
   const [open, setOpen] = useState(false);
   const [externalMessageId, setExternalMessageId] = useState<string | null>(null);
+  const closedWhilePending = useRef(false);
   if (!canSend || !visible || !me.data || !can(me.data, 'chat.send')) return null;
   const error = mutation.error ? t(`errors.${bookingLinkErrorOf(mutation.error)}`) : null;
   return (
@@ -33,6 +34,8 @@ export function BookingLinkButton({
       <Button
         variant="outline"
         onClick={() => {
+          if (!closedWhilePending.current) mutation.reset();
+          closedWhilePending.current = false;
           setExternalMessageId((current) => current ?? crypto.randomUUID());
           setOpen(true);
         }}
@@ -57,7 +60,8 @@ export function BookingLinkButton({
           });
         }}
         onClose={() => {
-          if (!mutation.isPending) setOpen(false);
+          closedWhilePending.current = mutation.isPending;
+          setOpen(false);
         }}
       />
     </>

@@ -20,7 +20,11 @@ export function bookingLinkErrorOf(error: unknown): BookingLinkError {
 }
 
 export function useBookingLinkVisible(me: Me | undefined): boolean {
-  const entitled = me !== undefined && can(me, 'appointment.create') && can(me, 'chat.send');
+  const entitled =
+    me !== undefined &&
+    can(me, 'appointment.create') &&
+    can(me, 'chat.send') &&
+    can(me, 'customer.view');
   const canConfigure = me !== undefined && can(me, 'booking.settings');
   const booking = useTenantBooking(entitled && canConfigure);
   if (!entitled) return false;

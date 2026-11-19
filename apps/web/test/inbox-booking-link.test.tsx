@@ -27,7 +27,7 @@ const PATH = `/conversations/${ID}/booking-link`;
 const SETTINGS = '/tenant/booking';
 const SENT = 'Đã gửi link đặt lịch.';
 const SECRET = 'https://spa.example.test/dat-lich/token-fixture';
-const REQUIRED = ['appointment.create', 'chat.send'];
+const REQUIRED = ['appointment.create', 'chat.send', 'customer.view'];
 const SCOPE = { all: true, branchIds: [], assigned: false, own: false };
 const conversation: components['schemas']['ConversationDetailDto'] = {
   id: ID,
@@ -106,7 +106,7 @@ async function confirmDialog(user: ReturnType<typeof userEvent.setup>) {
   return within(await screen.findByRole('dialog', { name: 'Gửi link đặt lịch?' }));
 }
 
-it('shows the action with both send permissions and does not read booking settings', async () => {
+it('shows the action with all required permissions and does not read booking settings', async () => {
   const { calls } = setup();
   expect(await button()).toBeTruthy();
   expect(calls.some((call) => call.path === SETTINGS)).toBe(false);
@@ -115,6 +115,7 @@ it('shows the action with both send permissions and does not read booking settin
 it.each([
   { missing: 'appointment.create', permissions: ['chat.send'], canSend: true },
   { missing: 'chat.send', permissions: ['appointment.create'], canSend: true },
+  { missing: 'customer.view', permissions: ['appointment.create', 'chat.send'], canSend: true },
   { missing: 'canSend', permissions: REQUIRED, canSend: false },
 ])('hides the action without $missing', async ({ permissions, canSend }) => {
   const { client } = setup({ permissions, canSend });
@@ -207,6 +208,37 @@ it.each([
   await user.click(dialog.getByRole('button', { name: 'Gửi link' }));
   expect((await dialog.findByRole('alert')).textContent).toContain(message);
   expect(screen.getByRole('dialog')).toBeTruthy();
+});
+
+it('reopens after Escape while a pending send fails and shows the error', async () => {
+  let rejectSend: ((response: Response) => void) | undefined;
+  setup({
+    send: () => new Promise<Response>((_resolve, reject) => (rejectSend = reject)),
+  });
+  const user = userEvent.setup();
+  const dialog = await confirmDialog(user);
+  const dialogElement = screen.getByRole('dialog') as HTMLDialogElement;
+  await user.click(dialog.getByRole('button', { name: 'Gửi link' }));
+  await waitFor(() => expect(rejectSend).toBeTypeOf('function'), { timeout: 800 });
+
+  dialogElement.close();
+  await waitFor(() => expect(dialogElement.open).toBe(false), { timeout: 800 });
+  rejectSend?.(problem(500, 'INTERNAL_ERROR'));
+  await user.click(await button());
+  await waitFor(() => expect(dialogElement.open).toBe(true), { timeout: 800 });
+  expect(await within(dialogElement).findByText('Chưa gửi được link. Thử lại.')).toBeTruthy();
+});
+
+it('clears a previous booking-disabled error when reopening after cancel', async () => {
+  setup({ send: () => problem(409, 'BOOKING_DISABLED') });
+  const user = userEvent.setup();
+  let dialog = await confirmDialog(user);
+  await user.click(dialog.getByRole('button', { name: 'Gửi link' }));
+  expect(await dialog.findByText(/Spa chưa mở đặt lịch trực tuyến/)).toBeTruthy();
+  await user.click(dialog.getByRole('button', { name: 'Hủy' }));
+
+  dialog = await confirmDialog(user);
+  expect(dialog.queryByRole('alert')).toBeNull();
 });
 
 it('reuses the key on retry and rotates it after a successful send', async () => {
