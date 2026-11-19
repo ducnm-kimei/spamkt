@@ -3,7 +3,12 @@ import { IncomingMessage } from 'node:http';
 import { Socket, type AddressInfo } from 'node:net';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createLogger } from '@spamkt/logger';
-import { problemSchema, publicBookingViewSchema, publicSlotsResponseSchema } from '@spamkt/shared';
+import {
+  problemSchema,
+  publicBookingViewSchema,
+  publicSlotsResponseSchema,
+  utcMsToLocal,
+} from '@spamkt/shared';
 import { createApp } from '../../src/app.module.js';
 import { ConfiguredTenantResolver } from '../../src/platform/tenant/tenant.js';
 import { documentOf } from '../../src/platform/openapi/document.js';
@@ -252,6 +257,65 @@ it('uses the link branch, validates strict query keys and returns only public sl
     );
   }
   expect((await read(proposal, suffix)).status).toBe(404);
+});
+it('staff availability ignores the branch lead time while public slots enforce it', async () => {
+  try {
+    await withTenant(f.tenant, async (tx) => {
+      await tx.execute(
+        sql`UPDATE branch_booking_settings SET min_lead_minutes=120 WHERE branch_id=${f.branch}`,
+      );
+      await tx.execute(
+        sql`UPDATE services SET duration_minutes=5,cleanup_minutes=0 WHERE id=${f.service}`,
+      );
+      await tx.execute(
+        sql`UPDATE branch_opening_hours SET closes_at='23:59' WHERE branch_id=${f.branch}`,
+      );
+    });
+    const clock = await withTenant(
+      f.tenant,
+      async (tx) =>
+        (
+          await tx.execute<{ now: number; step: number }>(sql`SELECT
+        (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now,
+        slot_step_minutes AS step FROM branch_booking_settings WHERE branch_id=${f.branch}`)
+        ).rows[0]!,
+    );
+    const stepMs = clock.step * 60_000;
+    const startsAt = Math.ceil((clock.now + 30 * 60_000) / stepMs) * stepMs;
+    const date = utcMsToLocal(startsAt).date;
+    const staff = await f.call(
+      'owner',
+      'GET',
+      `/appointments/availability?branchId=${f.branch}&serviceId=${f.service}&date=${date}&performerUserId=${f.actors.staff.userId}`,
+      undefined,
+    );
+    expect(staff.status, staff.text).toBe(200);
+    const staffSlots = json(staff.text).slots as {
+      startsAt: string;
+      free: boolean;
+      performers: { userId: string; free: boolean }[];
+    }[];
+    expect(staffSlots.find((slot) => Date.parse(slot.startsAt) === startsAt)).toMatchObject({
+      free: true,
+      performers: [{ userId: f.actors.staff.userId, free: true }],
+    });
+    const publicResponse = await read(booking, `/slots?service=${f.service}&date=${date}`);
+    expect(publicResponse.status, publicResponse.text).toBe(200);
+    const publicSlots = publicSlotsResponseSchema.parse(json(publicResponse.text));
+    expect(publicSlots.slots.some((slot) => Date.parse(slot.startsAt) === startsAt)).toBe(false);
+  } finally {
+    await withTenant(f.tenant, async (tx) => {
+      await tx.execute(
+        sql`UPDATE branch_booking_settings SET min_lead_minutes=0 WHERE branch_id=${f.branch}`,
+      );
+      await tx.execute(
+        sql`UPDATE services SET duration_minutes=30,cleanup_minutes=5 WHERE id=${f.service}`,
+      );
+      await tx.execute(
+        sql`UPDATE branch_opening_hours SET closes_at='23:00' WHERE branch_id=${f.branch}`,
+      );
+    });
+  }
 });
 it('shares one disabled body between booking routes while proposals remain readable', async () => {
   await enabled(false);

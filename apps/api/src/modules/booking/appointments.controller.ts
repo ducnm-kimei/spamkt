@@ -28,6 +28,9 @@ import { actorOf, auditContextOf } from '../auth/me-sessions.controller.js';
 import {
   AppointmentDetailDto,
   AppointmentDto,
+  AppointmentAvailabilityDto,
+  AppointmentAvailabilityPerformerDto,
+  AppointmentAvailabilitySlotDto,
   AppointmentHistoryDto,
   AppointmentListDto,
 } from './appointment-dto.js';
@@ -112,6 +115,22 @@ export class AppointmentsController {
   async pendingCount(@Req() req: Request) {
     return guarded(this.service.pendingCount(actorOf(req)));
   }
+  @Get('availability')
+  @Authenticated()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'listAppointmentAvailability' })
+  @ApiQuery({ name: 'branchId', format: 'uuid' })
+  @ApiQuery({ name: 'serviceId', format: 'uuid' })
+  @ApiQuery({ name: 'date', type: String, format: 'date' })
+  @ApiQuery({ name: 'performerUserId', format: 'uuid', required: false })
+  @ApiQuery({ name: 'excludeAppointmentId', format: 'uuid', required: false })
+  @ApiOkResponse({ type: AppointmentAvailabilityDto })
+  @ApiProblemResponse(403, 'Missing appointment.create or appointment.approve.')
+  @ApiProblemResponse(404, 'Branch outside the caller scope.')
+  @ApiProblemResponse(422, 'Invalid availability query.')
+  availability(@Req() req: Request, @Query() query: Record<string, unknown>) {
+    return guarded(this.service.availability(actorOf(req), query));
+  }
   @Get(':id')
   @Authenticated()
   @Header('Cache-Control', 'no-store')
@@ -128,6 +147,9 @@ export const APPOINTMENT_MODELS = {
   UpdateAppointmentDto,
   AppointmentWriteResultDto,
   AppointmentDto,
+  AppointmentAvailabilityDto,
+  AppointmentAvailabilityPerformerDto,
+  AppointmentAvailabilitySlotDto,
   AppointmentHistoryDto,
   AppointmentListDto,
   AppointmentDetailDto,

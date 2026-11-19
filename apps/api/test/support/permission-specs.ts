@@ -191,6 +191,13 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // after the permission gate, including for another tenant.
   'GET /appointments': { kind: 'none', anyOf: ['appointment.view'] },
   'GET /appointments/pending-count': { kind: 'none', anyOf: ['appointment.approve'] },
+  'GET /appointments/availability': {
+    kind: 'none',
+    anyOf: ['appointment.create', 'appointment.approve'],
+    ok: 422,
+    okCode: 'BAD_REQUEST',
+    note: 'the matrix does not supply availability query parameters; a permitted caller reaches query validation after the permission gate.',
+  },
   'GET /appointments/:id': {
     kind: 'none',
     anyOf: ['appointment.view'],
