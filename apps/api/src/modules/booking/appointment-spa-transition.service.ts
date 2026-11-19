@@ -44,15 +44,31 @@ export class AppointmentSpaTransitionService {
   }
   private transition(route: Route, actor: Actor, id: string, raw: unknown, context?: AuditContext) {
     return withTenant(actor.tenantId, async (tx) => {
-      const access = resolveTransitionAccess(route, await effectiveOf(tx, actor.userId));
+      const permissions = await effectiveOf(tx, actor.userId);
+      const access = resolveTransitionAccess(route, permissions);
       if (!access.allowed) throw fail(403, 'PERMISSION_DENIED');
       if (!isUuid(id)) throw scopedNotFound();
       const scopes = transitionScopeWhere(actor.userId, access);
       const scope = access.performerMay
         ? sql`(${scopes} OR a.performer_user_id=${actor.userId}::uuid)`
         : scopes;
-      const row = await loadForTransition(tx, id, scope);
+      // Scope the initial lookup with the normal desk policy. An appointment outside the caller's
+      // approve/create reach must be indistinguishable from an unknown id and must not be locked.
+      let row = await loadForTransition(tx, id, scope);
       if (!row) throw scopedNotFound();
+      if (route === 'cancel') {
+        if (row.status === 'proposed') {
+          const approval = resolveTransitionAccess('confirm', permissions);
+          if (!approval.allowed) throw fail(403, 'PERMISSION_DENIED');
+          const approvedRow = await loadForTransition(
+            tx,
+            id,
+            transitionScopeWhere(actor.userId, approval),
+          );
+          if (!approvedRow) throw fail(403, 'PERMISSION_DENIED');
+          row = approvedRow;
+        }
+      }
       const parsed =
         route === 'cancel'
           ? cancelTransitionSchema.safeParse(raw)

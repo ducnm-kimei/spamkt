@@ -138,10 +138,14 @@ export function transitionAllowed(
     const approve = grants['appointment.approve'];
     const create = grants['appointment.create'];
     if (approve === undefined && create === undefined) return 'forbidden';
-    return (approve !== undefined && reaches(actor, appointment, approve)) ||
-      (create !== undefined && reaches(actor, appointment, create))
-      ? 'ok'
-      : 'notfound';
+    const deskReach =
+      (approve !== undefined && reaches(actor, appointment, approve)) ||
+      (create !== undefined && reaches(actor, appointment, create));
+    if (!deskReach) return 'notfound';
+    if (route === 'cancel' && appointment.status === 'proposed') {
+      return approve !== undefined && reaches(actor, appointment, approve) ? 'ok' : 'forbidden';
+    }
+    return 'ok';
   }
 
   const grants = grantsOf(actor);
@@ -149,6 +153,7 @@ export function transitionAllowed(
   const view = grants['appointment.view'];
   if (approve !== undefined && reaches(actor, appointment, approve)) return 'ok';
   if (isPerformer(actor, appointment) && view !== undefined) return 'ok';
-  if (approve !== undefined || view === 'own') return 'notfound';
+  // Any view scope admits the function; without approval reach or performer identity, hide the row.
+  if (approve !== undefined || view !== undefined) return 'notfound';
   return 'forbidden';
 }

@@ -36,6 +36,11 @@ export function allowedActionsOf(
     if (!canTransition(appointment.status, policy.to)) continue;
     if (route === 'confirm' && appointment.status === 'proposed') continue;
     if (route === 'no-show' && (!Number.isFinite(startsAt) || now < startsAt)) continue;
+    if (route === 'cancel' && appointment.status === 'proposed') {
+      const approval = scopeOf(permissions, 'appointment.approve');
+      // The confirm coverage column contains approval scopes only; cancel includes create scopes.
+      if (!approval || !scopeCovers('confirm', approval)) continue;
+    }
     const access = resolveTransitionAccess(route, permissions);
     const inScope = access.scopes.some((scope) => scopeCovers(route, scope));
     const performerMay =
