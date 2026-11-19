@@ -1,8 +1,8 @@
-import { INBOX_FIXTURE_CONVERSATION_ID } from './ui-shots-fixtures.mjs';
+import { BOOKING_FIXTURE_TOKEN, INBOX_FIXTURE_CONVERSATION_ID } from './ui-shots-fixtures.mjs';
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, note: string, fixture?: 'inbox', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, note: string, fixture?: 'inbox' | 'booking', steps?: ShotStep[]}} ShotRoute */
 /** @type {ReadonlyArray<Readonly<ShotRoute>>} */
 export const routes = Object.freeze(
   /** @type {ShotRoute[]} */ ([
@@ -29,6 +29,15 @@ export const routes = Object.freeze(
       note: 'không có trong demo',
     },
     { id: 'inbox', productPath: '/hop-chat', demoHash: '#/chat', auth: 'tenant', note: '' },
+    {
+      id: 'dat-lich',
+      productPath: `/dat-lich/${BOOKING_FIXTURE_TOKEN}`,
+      demoHash: '#/book/q1',
+      auth: 'none',
+      fixture: 'booking',
+      steps: [],
+      note: 'dữ liệu giả; lệch cố ý với demo: tên tenant thay LAVENDER, không ô SĐT trống',
+    },
     {
       id: 'inbox-data',
       productPath: '/hop-chat',
