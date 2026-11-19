@@ -1,0 +1,343 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { AppointmentForm } from '../components/appointments/appointment-form';
+import type { AppointmentDetail } from '../lib/appointments/detail';
+import type { Me } from '../lib/auth/use-me';
+import {
+  json,
+  mockApi,
+  ownerMe,
+  polyfillDialog,
+  problem,
+  renderScreen,
+  uid,
+  type Call,
+} from './helpers/api-harness';
+
+const date = '2026-11-15';
+const startsAt = `${date}T14:30:00+07:00`;
+const branchId = uid(2);
+const serviceId = uid(6);
+const customerId = uid(7);
+const performerId = uid(8);
+const all = { all: true, branchIds: [], assigned: false, own: false };
+const me: Me = {
+  ...ownerMe,
+  memberships: [],
+  permissions: { 'appointment.create': all, 'customer.view': all, 'appointment.approve': all },
+};
+const sale: Me = {
+  ...me,
+  isOwner: false,
+  permissions: {
+    'appointment.create': { ...all, all: false, assigned: true },
+    'customer.view': all,
+  },
+};
+const customer = {
+  id: customerId,
+  name: 'Ngọc',
+  phone: '09xx xxx 123',
+  primaryBranch: { id: branchId },
+  saleAssignees: [{ userId: me.user.id }],
+};
+const slot = {
+  startsAt,
+  endsAt: `${date}T15:30:00+07:00`,
+  free: true,
+  performers: [{ userId: performerId, name: 'Lan', free: true }],
+};
+const detail: AppointmentDetail = {
+  id: uid(9),
+  branchId,
+  serviceId,
+  serviceName: 'Peel da',
+  customer: { id: customerId, name: 'Ngọc' },
+  startsAt,
+  endsAt: slot.endsAt,
+  blockedUntil: slot.endsAt,
+  version: 2,
+  status: 'pending',
+  allowedActions: ['edit'],
+  history: [],
+  performerUserId: null,
+  performerName: null,
+  resourceId: null,
+  internalNote: 'Cũ',
+  customerNote: null,
+  contactName: null,
+  contactPhoneE164: null,
+  customerNotNotified: false,
+};
+function read(call: Call) {
+  if (call.path === '/customers') return json({ items: [customer], nextCursor: null });
+  if (call.path.endsWith('/services'))
+    return json({
+      items: [{ enabled: true, service: { id: serviceId, name: 'Peel da', resourceKind: null } }],
+    });
+  if (call.path.endsWith('/availability'))
+    return json({ slots: [slot, { ...slot, startsAt: `${date}T16:00:00+07:00`, free: false }] });
+  throw new Error(`Unexpected request: ${call.method} ${call.path}`);
+}
+const show = (actor = me, close = vi.fn()) =>
+  renderScreen(<AppointmentForm me={actor} date={date} onClose={close} />);
+const change = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+async function fill() {
+  change('Cơ sở', branchId);
+  await screen.findByRole('option', { name: 'Peel da' });
+  change('Dịch vụ', serviceId);
+  change('Tìm khách', 'Ngọc');
+  fireEvent.click(await screen.findByRole('button', { name: /Ngọc.*09xx xxx 123/ }));
+  fireEvent.click(await screen.findByRole('button', { name: '14:30' }));
+}
+
+beforeAll(polyfillDialog);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it.each([
+  ['owner', all, branchId, true],
+  ['manager', { ...all, all: false, branchIds: [branchId] }, branchId, true],
+  ['manager outside approval', { ...all, all: false, branchIds: [branchId] }, uid(3), false],
+] as const)('shows confirm according to branch scope for %s', (_role, scope, branch, visible) => {
+  mockApi(read);
+  show({
+    ...me,
+    permissions: {
+      ...me.permissions,
+      'appointment.approve': { ...scope, branchIds: [...scope.branchIds] },
+    },
+  });
+  change('Cơ sở', branch);
+  expect(Boolean(screen.queryByRole('checkbox', { name: 'Xác nhận luôn' }))).toBe(visible);
+});
+
+it('sends a pending appointment for Sale and marks taken slots unavailable', async () => {
+  const close = vi.fn();
+  const calls = mockApi((call) => (call.method === 'POST' ? json({}) : read(call)));
+  show(sale, close);
+  await fill();
+  expect(screen.queryByRole('checkbox', { name: 'Xác nhận luôn' })).toBeNull();
+  expect(screen.getByRole('button', { name: '16:00, đã kín' }).hasAttribute('disabled')).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(calls.find(({ method }) => method === 'POST')?.body).toEqual({
+    branchId,
+    serviceId,
+    customerId,
+    startsAt,
+    status: 'pending',
+  });
+  expect(
+    new URLSearchParams(calls.find(({ path }) => path === '/customers')?.search).get(
+      'assigneeUserId',
+    ),
+  ).toBe(me.user.id);
+});
+
+it('requires a performer to confirm now and sends the selected performer', async () => {
+  const calls = mockApi((call) => (call.method === 'POST' ? json({}) : read(call)));
+  show();
+  await fill();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Xác nhận luôn' }));
+  expect(screen.getByRole('button', { name: 'Lưu lịch hẹn' }).hasAttribute('disabled')).toBe(true);
+  expect(screen.getByText('Chưa chọn người làm.')).toBeTruthy();
+  change('Người làm', performerId);
+  fireEvent.click(await screen.findByRole('button', { name: '14:30' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Lưu lịch hẹn' }));
+  await waitFor(() =>
+    expect(calls.find(({ method }) => method === 'POST')?.body).toMatchObject({
+      status: 'confirmed',
+      performerUserId: performerId,
+    }),
+  );
+});
+
+it('requires an eligible resource for immediate confirmation when the service needs one', async () => {
+  const roomId = uid(15);
+  const calls = mockApi((call) => {
+    if (call.method === 'POST') return json({});
+    if (call.path.endsWith('/services'))
+      return json({
+        items: [
+          { enabled: true, service: { id: serviceId, name: 'Peel da', resourceKind: 'room' } },
+        ],
+      });
+    if (call.path.endsWith('/resources'))
+      return json({
+        items: [
+          { id: roomId, name: 'Phòng 1', kind: 'room', status: 'active' },
+          { id: uid(16), name: 'Giường 1', kind: 'bed', status: 'active' },
+        ],
+      });
+    return read(call);
+  });
+  show({ ...me, permissions: { ...me.permissions, 'booking.settings': all } });
+  await fill();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Xác nhận luôn' }));
+  change('Người làm', performerId);
+  fireEvent.click(await screen.findByRole('button', { name: '14:30' }));
+  await screen.findByRole('option', { name: 'Phòng 1' });
+  expect(screen.queryByRole('option', { name: 'Giường 1' })).toBeNull();
+  const save = screen.getByRole('button', { name: 'Lưu lịch hẹn' });
+  expect(save.hasAttribute('disabled')).toBe(true);
+  change('Phòng/giường', roomId);
+  fireEvent.click(save);
+  await waitFor(() =>
+    expect(calls.find(({ method }) => method === 'POST')?.body).toMatchObject({
+      resourceId: roomId,
+      status: 'confirmed',
+    }),
+  );
+});
+
+it('keeps the draft and the idempotency key after SLOT_TAKEN and reloads only availability', async () => {
+  let attempts = 0;
+  const calls = mockApi((call) =>
+    call.method === 'POST'
+      ? ++attempts === 1
+        ? problem(409, 'SLOT_TAKEN')
+        : json({})
+      : read(call),
+  );
+  const fetchMock = vi.mocked(fetch);
+  show(sale);
+  await fill();
+  change('Ghi chú nội bộ', 'Giữ ghi chú');
+  const before = calls.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+  await screen.findByText('Giờ này vừa có người đặt, chọn giờ khác');
+  await waitFor(() =>
+    expect(calls.slice(before).map(({ path }) => path)).toEqual([
+      '/appointments',
+      '/appointments/availability',
+    ]),
+  );
+  expect(screen.getByText('Ngọc')).toBeTruthy();
+  expect(screen.getByLabelText('Dịch vụ')).toHaveProperty('value', serviceId);
+  expect(screen.getByLabelText('Ghi chú nội bộ')).toHaveProperty('value', 'Giữ ghi chú');
+  expect(screen.getByRole('button', { name: 'Gửi chờ duyệt' }).hasAttribute('disabled')).toBe(true);
+  fireEvent.click(await screen.findByRole('button', { name: '14:30' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+  await waitFor(() => expect(attempts).toBe(2));
+  const keys = fetchMock.mock.calls
+    .map(([request]) => request as Request)
+    .filter(({ method }) => method === 'POST')
+    .map(({ headers }) => headers.get('Idempotency-Key'));
+  expect(keys[0]).toBeTruthy();
+  expect(keys).toEqual([keys[0], keys[0]]);
+});
+
+it('reloads the version after a conflict and waits for consent to reapply the note', async () => {
+  let writes = 0;
+  const calls = mockApi((call) => {
+    if (call.method === 'PATCH')
+      return ++writes === 1 ? problem(409, 'VERSION_CONFLICT') : json({});
+    return json({ ...detail, version: 3, internalNote: 'Từ server' });
+  });
+  renderScreen(<AppointmentForm me={me} date={date} appointment={detail} onClose={vi.fn()} />);
+  expect(screen.getByLabelText('Khách hàng')).toHaveProperty('readOnly', true);
+  expect(screen.getByLabelText('Cơ sở')).toHaveProperty('readOnly', true);
+  change('Ghi chú nội bộ', 'Giữ thay đổi');
+  fireEvent.click(screen.getByRole('button', { name: 'Lưu lịch hẹn' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Áp lại thay đổi?' }));
+  expect(writes).toBe(1);
+  expect(screen.getByLabelText('Ghi chú nội bộ')).toHaveProperty('value', 'Giữ thay đổi');
+  fireEvent.click(screen.getByRole('button', { name: 'Lưu lịch hẹn' }));
+  await waitFor(() =>
+    expect(calls.filter(({ method }) => method === 'PATCH').map(({ body }) => body)).toEqual([
+      { version: 2, internalNote: 'Giữ thay đổi' },
+      { version: 3, internalNote: 'Giữ thay đổi' },
+    ]),
+  );
+});
+
+it('disables customer search without customer.view', () => {
+  const calls = mockApi(read);
+  show({ ...sale, permissions: { 'appointment.create': all } });
+  change('Cơ sở', branchId);
+  expect(screen.getByRole('searchbox', { name: 'Tìm khách' }).hasAttribute('disabled')).toBe(true);
+  expect(screen.getByText('Bạn chưa có quyền tìm khách')).toBeTruthy();
+  expect(calls.some(({ path }) => path === '/customers')).toBe(false);
+});
+
+it('reschedules a confirmed appointment with the raw slot time and excludes itself from availability', async () => {
+  const later = `${date}T15:00:00+07:00`;
+  const close = vi.fn();
+  const calls = mockApi((call) => {
+    if (call.method === 'PATCH') return json({});
+    if (call.path.endsWith('/availability'))
+      return json({ slots: [slot, { ...slot, startsAt: later }] });
+    return read(call);
+  });
+  renderScreen(
+    <AppointmentForm
+      me={me}
+      date={date}
+      appointment={{ ...detail, status: 'confirmed', performerUserId: performerId }}
+      onClose={close}
+    />,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: '15:00' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Lưu lịch hẹn' }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(calls.find(({ method }) => method === 'PATCH')?.body).toEqual({
+    version: 2,
+    startsAt: later,
+  });
+  expect(
+    calls
+      .filter(({ path }) => path.endsWith('/availability'))
+      .map(({ search }) => Object.fromEntries(new URLSearchParams(search))),
+  ).toEqual(
+    expect.arrayContaining([
+      { branchId, serviceId, date, excludeAppointmentId: detail.id, performerUserId: performerId },
+    ]),
+  );
+});
+
+it('closes and shows a permission toast when a save is forbidden', async () => {
+  const close = vi.fn();
+  mockApi((call) => (call.method === 'POST' ? problem(403, 'PERMISSION_DENIED') : read(call)));
+  show(sale, close);
+  await fill();
+  fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+  expect(
+    await within(screen.getByRole('region', { name: 'Thông báo' })).findByText(
+      'Bạn không có quyền thực hiện thao tác này',
+    ),
+  ).toBeTruthy();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it('shows empty search and appends cursor pages with server-masked phones', async () => {
+  const calls = mockApi((call) => {
+    if (call.path !== '/customers') return read(call);
+    const params = new URLSearchParams(call.search);
+    if (params.get('q') === 'Trống') return json({ items: [], nextCursor: null });
+    if (params.get('cursor') === 'page-2')
+      return json({
+        items: [{ ...customer, id: uid(14), name: 'Ngọc Mai', phone: '08xx xxx 888' }],
+        nextCursor: null,
+      });
+    return json({ items: [customer], nextCursor: 'page-2' });
+  });
+  show();
+  change('Cơ sở', branchId);
+  change('Tìm khách', 'Trống');
+  await screen.findByText('Không có khách');
+  change('Tìm khách', 'Ngọc');
+  await screen.findByRole('button', { name: 'Ngọc 09xx xxx 123' });
+  fireEvent.click(screen.getByRole('button', { name: 'Xem thêm khách' }));
+  await screen.findByRole('button', { name: 'Ngọc Mai 08xx xxx 888' });
+  expect(screen.getByRole('button', { name: 'Ngọc 09xx xxx 123' })).toBeTruthy();
+  expect(
+    calls
+      .filter(({ path }) => path === '/customers')
+      .map(({ search }) => new URLSearchParams(search).get('cursor')),
+  ).toEqual([null, null, 'page-2']);
+});

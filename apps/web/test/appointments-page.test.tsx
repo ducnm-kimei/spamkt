@@ -32,8 +32,30 @@ vi.mock('../lib/appointments/queries', () => ({
   useAppointmentsRealtime: vi.fn(),
 }));
 vi.mock('../components/appointments/appointment-sheet', () => ({
-  AppointmentSheet: ({ onClose }: { onClose: () => void }) => (
-    <button onClick={onClose}>Close sheet</button>
+  AppointmentSheet: ({
+    onClose,
+    onEdit,
+  }: {
+    onClose: () => void;
+    onEdit?: (appointment: { id: string }) => void;
+  }) => (
+    <>
+      <button onClick={onClose}>Close sheet</button>
+      {onEdit ? <button onClick={() => onEdit({ id: 'appointment-id' })}>Sửa lịch</button> : null}
+    </>
+  ),
+}));
+vi.mock('../components/appointments/appointment-form', () => ({
+  AppointmentForm: ({
+    appointment,
+    onClose,
+  }: {
+    appointment?: { id: string };
+    onClose: () => void;
+  }) => (
+    <div role="dialog" aria-label={appointment ? `Edit ${appointment.id}` : 'Create appointment'}>
+      <button onClick={onClose}>Close form</button>
+    </div>
   ),
 }));
 
@@ -139,9 +161,17 @@ describe('appointments page shell', () => {
   it.each(['owner', 'manager'] as const)('%s can see pending and create controls', (role) => {
     show(makeMe(role));
     expect(screen.getByRole('tab', { name: 'Chờ duyệt (2)' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Tạo lịch hẹn' }).hasAttribute('disabled')).toBe(
-      true,
-    );
+    fireEvent.click(screen.getByRole('button', { name: 'Tạo lịch hẹn' }));
+    expect(screen.getByRole('dialog', { name: 'Create appointment' })).toBeTruthy();
+  });
+
+  it('opens edit with the sheet detail and returns to the sheet on close', () => {
+    show(makeMe('owner'));
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa lịch' }));
+    expect(screen.getByRole('dialog', { name: 'Edit appointment-id' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Close form' }));
+    expect(screen.getByRole('button', { name: 'Close sheet' })).toBeTruthy();
+    expect(mocks.replace).not.toHaveBeenCalled();
   });
 
   it('shows create but not pending to Sale', () => {
