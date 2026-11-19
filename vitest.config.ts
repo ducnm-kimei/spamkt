@@ -104,7 +104,16 @@ const hasSerialTests = (dir: string) =>
 export default defineConfig({
   test: {
     projects: [
-      { extends: false, test: { name: 'tooling', include: ['test/**/*.test.ts'] } },
+      // The tooling tests run real ESLint (type-aware parsing) and take seconds under machine load, like the workspaces above.
+      {
+        extends: false,
+        test: {
+          name: 'tooling',
+          include: ['test/**/*.test.ts'],
+          testTimeout: SLOW_TEST_MS,
+          hookTimeout: SLOW_TEST_MS,
+        },
+      },
       ...workspaces.map((dir) => workspaceProject(dir)),
       ...workspaces.filter(hasSerialTests).map((dir, i) => workspaceProject(dir, i + 1)),
     ],
