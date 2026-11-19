@@ -100,6 +100,7 @@ interface Options {
   summary?: () => Response;
   notes?: unknown[];
   reveal?: (c: Call) => Response;
+  appointments?: () => Response;
 }
 function setup(options: Options = {}) {
   return mockApi((c) => {
@@ -107,6 +108,7 @@ function setup(options: Options = {}) {
     if (c.path === `/customers/${ID}`) return options.summary?.() ?? json(profile());
     if (c.path === `/customers/${ID}/timeline`)
       return json({ items: options.notes ?? [], nextCursor: null });
+    if (c.path === `/customers/${ID}/appointments`) return options.appointments?.();
     if (c.path === '/customer-fields') return json({ items: DEFS });
     if (c.path === `/customers/${ID}/phone/reveal`)
       return (
@@ -223,6 +225,30 @@ describe('phone reveal', () => {
 });
 
 describe('overview tab', () => {
+  it('shows the appointments card and create button with appointment permissions', async () => {
+    const calls = setup({
+      me: meWith({
+        'customer.view': SCOPE,
+        'appointment.view': SCOPE,
+        'appointment.create': SCOPE,
+      }),
+      appointments: () => json({ items: [], nextCursor: null }),
+    });
+    render();
+    expect(await screen.findByText('Chưa có lịch hẹn sắp tới.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Tạo lịch hẹn' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Xem tất cả' })).toBeNull();
+    expect(calls.filter((call) => call.path.endsWith('/appointments'))).toHaveLength(1);
+  });
+
+  it('does not fetch appointments for the existing customer-only viewer', async () => {
+    const calls = setup();
+    render();
+    await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' });
+    expect(screen.queryByText('Lịch hẹn sắp tới')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Tạo lịch hẹn' })).toBeNull();
+    expect(calls.some((call) => call.path.endsWith('/appointments'))).toBe(false);
+  });
   const note = {
     kind: 'customer_note',
     id: 'n1',

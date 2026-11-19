@@ -99,6 +99,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('prefills a minimal customer and branch without a search field', async () => {
+  const calls = mockApi(read);
+  renderScreen(
+    <AppointmentForm
+      me={me}
+      date={date}
+      initialCustomer={{ id: customerId, name: 'Ngọc' }}
+      initialBranchId={branchId}
+      onClose={vi.fn()}
+    />,
+  );
+  expect(screen.getByText('Ngọc')).toBeTruthy();
+  expect(screen.queryByRole('searchbox', { name: 'Tìm khách' })).toBeNull();
+  expect(screen.getByLabelText('Cơ sở')).toHaveProperty('value', branchId);
+  await screen.findByRole('option', { name: 'Peel da' });
+  expect(calls.some(({ path }) => path === '/customers')).toBe(false);
+});
+
+it('keeps customer search when no initial customer is supplied', () => {
+  mockApi(read);
+  show();
+  expect(screen.getByRole('searchbox', { name: 'Tìm khách' })).toBeTruthy();
+});
+
 it.each([
   ['owner', all, branchId, true],
   ['manager', { ...all, all: false, branchIds: [branchId] }, branchId, true],

@@ -48,12 +48,16 @@ export function AppointmentForm({
   me,
   date,
   appointment,
+  initialCustomer,
+  initialBranchId,
   onClose,
   onAccessLost = onClose,
 }: Readonly<{
   me: Me;
   date: string;
   appointment?: AppointmentDetail;
+  initialCustomer?: Pick<PickerCustomer, 'id' | 'name'>;
+  initialBranchId?: string;
   onClose: () => void;
   onAccessLost?: () => void;
 }>) {
@@ -65,8 +69,10 @@ export function AppointmentForm({
   const reload = useReloadAppointment();
   const [key] = useState(() => (appointment ? '' : crypto.randomUUID()));
   const [original, setOriginal] = useState(appointment);
-  const [customer, setCustomer] = useState<PickerCustomer | null>(null);
-  const [branch, setBranch] = useState('');
+  const [customer, setCustomer] = useState<Pick<PickerCustomer, 'id' | 'name'> | null>(
+    initialCustomer ?? null,
+  );
+  const [branch, setBranch] = useState(initialBranchId ?? '');
   const [service, setService] = useState('');
   const [day, setDay] = useState(() => (original ? localDate(original.startsAt) : date));
   const [startsAt, setStartsAt] = useState(original?.startsAt ?? '');

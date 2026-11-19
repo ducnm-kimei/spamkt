@@ -13,8 +13,8 @@ export function CustomerPicker({
   onChange,
 }: Readonly<{
   me: Me;
-  value: PickerCustomer | null;
-  onChange: (value: PickerCustomer | null) => void;
+  value: Pick<PickerCustomer, 'id' | 'name'> | null;
+  onChange: (value: Pick<PickerCustomer, 'id' | 'name'> | null) => void;
 }>) {
   const t = useTranslations('appointments.form');
   const [text, setText] = useState('');
@@ -28,7 +28,7 @@ export function CustomerPicker({
   const searching = allowed && !value && term === debounced;
   const results = useAppointmentCustomers(me, debounced, searching);
   const items = results.data?.pages.flatMap((page) => page.items) ?? [];
-  const name = (item: PickerCustomer) => item.name ?? t('guest');
+  const name = (item: Pick<PickerCustomer, 'id' | 'name'>) => item.name ?? t('guest');
 
   return (
     <div className="grid gap-1 text-sm">
