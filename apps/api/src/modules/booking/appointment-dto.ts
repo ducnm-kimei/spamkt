@@ -2,11 +2,18 @@ import { ApiProperty } from '@nestjs/swagger';
 import { z } from 'zod';
 import { APPOINTMENT_STATUSES, maskPhone } from '@spamkt/shared';
 import { cutOf, nameOf } from '../chat/content-mask.js';
+import { APPOINTMENT_ACTIONS } from './appointment-actions.js';
 
 export class AppointmentDto {
   @ApiProperty() id!: string;
+  @ApiProperty({ format: 'uuid' }) branchId!: string;
+  @ApiProperty({ format: 'uuid' }) serviceId!: string;
+  @ApiProperty({ format: 'uuid', nullable: true }) performerUserId!: string | null;
+  @ApiProperty({ format: 'uuid', nullable: true }) resourceId!: string | null;
   @ApiProperty() startsAt!: string;
   @ApiProperty() endsAt!: string;
+  @ApiProperty({ format: 'date-time' }) blockedUntil!: string;
+  @ApiProperty({ type: 'integer' }) version!: number;
   @ApiProperty() status!: string;
   @ApiProperty() serviceName!: string;
   @ApiProperty({ nullable: true }) performerName!: string | null;
@@ -32,7 +39,35 @@ export class AppointmentHistoryDto {
 }
 export class AppointmentDetailDto extends AppointmentDto {
   @ApiProperty({ type: [AppointmentHistoryDto] }) history!: AppointmentHistoryDto[];
+  @ApiProperty({
+    type: [String],
+    enum: APPOINTMENT_ACTIONS,
+    description: 'Actions allowed for the current caller.',
+  })
+  allowedActions!: string[];
 }
+export class AppointmentAvailabilityPerformerDto {
+  @ApiProperty({ format: 'uuid' }) userId!: string;
+  @ApiProperty() name!: string;
+  @ApiProperty() free!: boolean;
+}
+export class AppointmentAvailabilitySlotDto {
+  @ApiProperty({ format: 'date-time' }) startsAt!: string;
+  @ApiProperty({ format: 'date-time' }) endsAt!: string;
+  @ApiProperty() free!: boolean;
+  @ApiProperty({ type: [AppointmentAvailabilityPerformerDto] })
+  performers!: AppointmentAvailabilityPerformerDto[];
+}
+export class AppointmentAvailabilityDto {
+  @ApiProperty({ type: [AppointmentAvailabilitySlotDto] }) slots!: AppointmentAvailabilitySlotDto[];
+}
+export const appointmentAvailabilityQuerySchema = z.strictObject({
+  branchId: z.uuid(),
+  serviceId: z.uuid(),
+  date: z.iso.date(),
+  performerUserId: z.uuid().optional(),
+  excludeAppointmentId: z.uuid().optional(),
+});
 export const appointmentQuerySchema = z.object({
   from: z.coerce.date().optional(),
   to: z.coerce.date().optional(),
@@ -43,8 +78,14 @@ export const appointmentQuerySchema = z.object({
 });
 export type AppointmentProjection = {
   id: string;
+  branchId: string;
+  serviceId: string;
+  performerUserId: string | null;
+  resourceId: string | null;
   startsAt: Date;
   endsAt: Date;
+  blockedUntil: Date;
+  version: number;
   status: string;
   serviceName: string;
   performerName: string | null;
@@ -62,8 +103,14 @@ export const maskAppointment = (row: AppointmentProjection) => {
   const full = row.phoneFull;
   return {
     id: row.id,
+    branchId: row.branchId,
+    serviceId: row.serviceId,
+    performerUserId: row.performerUserId,
+    resourceId: row.resourceId,
     startsAt: row.startsAt.toISOString(),
     endsAt: row.endsAt.toISOString(),
+    blockedUntil: row.blockedUntil.toISOString(),
+    version: row.version,
     status: row.status,
     serviceName: row.serviceName,
     performerName: row.performerName,

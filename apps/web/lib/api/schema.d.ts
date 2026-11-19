@@ -16,6 +16,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/appointments/availability': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['listAppointmentAvailability'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/appointments/pending-count': {
     parameters: {
       query?: never;
@@ -2289,7 +2305,40 @@ export interface components {
       /** Format: uuid */
       userId: string;
     };
+    AppointmentAvailabilityDto: {
+      slots: components['schemas']['AppointmentAvailabilitySlotDto'][];
+    };
+    AppointmentAvailabilityPerformerDto: {
+      free: boolean;
+      name: string;
+      /** Format: uuid */
+      userId: string;
+    };
+    AppointmentAvailabilitySlotDto: {
+      /** Format: date-time */
+      endsAt: string;
+      free: boolean;
+      performers: components['schemas']['AppointmentAvailabilityPerformerDto'][];
+      /** Format: date-time */
+      startsAt: string;
+    };
     AppointmentDetailDto: {
+      /** @description Actions allowed for the current caller. */
+      allowedActions: (
+        | 'confirm'
+        | 'propose'
+        | 'reject'
+        | 'check-in'
+        | 'cancel'
+        | 'no-show'
+        | 'start'
+        | 'complete'
+        | 'edit'
+      )[];
+      /** Format: date-time */
+      blockedUntil: string;
+      /** Format: uuid */
+      branchId: string;
       contactName: Record<string, never> | null;
       contactPhoneE164: Record<string, never> | null;
       customer: Record<string, never>;
@@ -2301,11 +2350,22 @@ export interface components {
       id: string;
       internalNote: Record<string, never> | null;
       performerName: Record<string, never> | null;
+      /** Format: uuid */
+      performerUserId: Record<string, never> | null;
+      /** Format: uuid */
+      resourceId: Record<string, never> | null;
+      /** Format: uuid */
+      serviceId: string;
       serviceName: string;
       startsAt: string;
       status: string;
+      version: number;
     };
     AppointmentDto: {
+      /** Format: date-time */
+      blockedUntil: string;
+      /** Format: uuid */
+      branchId: string;
       contactName: Record<string, never> | null;
       contactPhoneE164: Record<string, never> | null;
       customer: Record<string, never>;
@@ -2316,9 +2376,16 @@ export interface components {
       id: string;
       internalNote: Record<string, never> | null;
       performerName: Record<string, never> | null;
+      /** Format: uuid */
+      performerUserId: Record<string, never> | null;
+      /** Format: uuid */
+      resourceId: Record<string, never> | null;
+      /** Format: uuid */
+      serviceId: string;
       serviceName: string;
       startsAt: string;
       status: string;
+      version: number;
     };
     AppointmentHistoryDto: {
       actorKind: string;
@@ -4972,6 +5039,80 @@ export interface operations {
         };
       };
       /** @description Invalid body, key or confirmed allocation. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listAppointmentAvailability: {
+    parameters: {
+      query: {
+        excludeAppointmentId?: unknown;
+        performerUserId?: unknown;
+        date: string;
+        serviceId: unknown;
+        branchId: unknown;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AppointmentAvailabilityDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing appointment.create or appointment.approve. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch outside the caller scope. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Invalid availability query. */
       422: {
         headers: {
           [name: string]: unknown;

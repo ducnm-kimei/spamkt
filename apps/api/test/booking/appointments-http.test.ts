@@ -27,7 +27,15 @@ import {
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 type Key =
-  'owner' | 'manager' | 'sale' | 'staff' | 'noView' | 'phoneBranch' | 'approverNoView' | 'tenantB';
+  | 'owner'
+  | 'manager'
+  | 'sale'
+  | 'staff'
+  | 'noView'
+  | 'viewOnly'
+  | 'phoneBranch'
+  | 'approverNoView'
+  | 'tenantB';
 const host = Object.fromEntries(
   (['a', 'b'] as const).map((key) => [key, `appt-${key}-${uuidv7()}.spa.localhost`]),
 ) as Record<'a' | 'b', string>;
@@ -50,6 +58,7 @@ let appointmentB: string;
 let appointmentTenantB: string;
 let customerA: string;
 let customerB: string;
+let serviceA: string;
 
 async function grant(
   tenantId: string,
@@ -76,6 +85,7 @@ beforeAll(async () => {
     'sale',
     'staff',
     'noView',
+    'viewOnly',
     'phoneBranch',
     'approverNoView',
     'tenantB',
@@ -111,6 +121,7 @@ beforeAll(async () => {
     ['appointment.approve', 'branch'],
   ]);
   await grant(ta, actors.noView.userId, null, [['appointment.create', 'all']]);
+  await grant(ta, actors.viewOnly.userId, branchA, [['appointment.view', 'branch']]);
   await grant(ta, actors.phoneBranch.userId, branchA, [
     ['appointment.view', 'all'],
     ['customer.view', 'assigned'],
@@ -146,18 +157,27 @@ beforeAll(async () => {
     appointmentTenantB = foreignAppointment;
   });
   await withTenant(ta, async (tx) => {
-    const serviceId = uuid();
+    serviceA = uuid();
     await tx.execute(
-      sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes) VALUES (${serviceId}, ${ta}, 'Treatment', 30, 0)`,
+      sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes) VALUES (${serviceA}, ${ta}, 'Treatment', 30, 0)`,
     );
     await tx.insert(branchServices).values([
-      { tenantId: ta, branchId: branchA, serviceId },
-      { tenantId: ta, branchId: branchB, serviceId },
+      { tenantId: ta, branchId: branchA, serviceId: serviceA },
+      { tenantId: ta, branchId: branchB, serviceId: serviceA },
     ]);
     await tx.insert(branchPerformers).values([
       { tenantId: ta, branchId: branchA, userId: actors.staff.userId },
       { tenantId: ta, branchId: branchB, userId: actors.owner.userId },
     ]);
+    await tx.execute(
+      sql`INSERT INTO staff_skills (tenant_id, branch_id, user_id, service_id) VALUES (${ta}, ${branchA}, ${actors.staff.userId}, ${serviceA})`,
+    );
+    await tx.execute(
+      sql`INSERT INTO branch_booking_settings (tenant_id, branch_id) VALUES (${ta}, ${branchA})`,
+    );
+    await tx.execute(
+      sql`INSERT INTO branch_opening_hours (tenant_id, branch_id, weekday, opens_at, closes_at) SELECT ${ta}, ${branchA}, day, '08:00', '18:00' FROM generate_series(1, 7) day`,
+    );
     await tx.execute(
       sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name) VALUES (${uuid()}, ${ta}, ${branchA}, 'manual', 'Lan 0912345678')`,
     );
@@ -178,7 +198,7 @@ beforeAll(async () => {
       if (branchId === branchA) appointmentA = id;
       else appointmentB = id;
       await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by, contact_name, contact_phone_e164, customer_note, internal_note)
-        VALUES (${id}, ${ta}, ${appointmentCustomer}, ${branchId}, ${serviceId}, ${performer}, now()+interval '1 day', now()+interval '1 day 30 minutes', now()+interval '1 day 30 minutes', ${status}, 'staff', ${actors.owner.userId}, 'Lan 0912345678', '+84912345678', 'Ghi chu 0912345678', 'Noi bo 0912345678')`);
+        VALUES (${id}, ${ta}, ${appointmentCustomer}, ${branchId}, ${serviceA}, ${performer}, now()+interval '1 day', now()+interval '1 day 30 minutes', now()+interval '1 day 30 minutes', ${status}, 'staff', ${actors.owner.userId}, 'Lan 0912345678', '+84912345678', 'Ghi chu 0912345678', 'Noi bo 0912345678')`);
     }
     await tx.execute(
       sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES (${ta}, ${customerA}, ${actors.sale.userId}, 'sale')`,
@@ -229,6 +249,19 @@ describe('appointments HTTP', () => {
       '401 AUTH_UNAUTHENTICATED',
     );
     expect((await call('manager', `/appointments/${appointmentA}`)).status).toBe(200);
+    const managerDetail = json((await call('manager', `/appointments/${appointmentA}`)).text);
+    expect(managerDetail.allowedActions).toEqual(['confirm', 'propose', 'reject', 'edit']);
+    expect(managerDetail).toMatchObject({
+      branchId: expect.any(String),
+      serviceId: expect.any(String),
+      performerUserId: actors.staff.userId,
+      resourceId: null,
+      version: expect.any(Number),
+      blockedUntil: expect.any(String),
+    });
+    expect(
+      json((await call('owner', `/appointments/${appointmentA}`)).text).allowedActions,
+    ).toEqual(['confirm', 'propose', 'reject', 'edit']);
     expect(codeOf(await call('manager', `/appointments/${appointmentB}`))).toBe('404 NOT_FOUND');
     expect((await call('sale', `/appointments/${appointmentA}`)).status).toBe(200);
     expect(codeOf(await call('sale', `/appointments/${appointmentB}`))).toBe('404 NOT_FOUND');
@@ -252,6 +285,34 @@ describe('appointments HTTP', () => {
     ).toBe('422 BAD_REQUEST');
     expect(codeOf(await call('noView', '/appointments/not-a-uuid'))).toBe('403 PERMISSION_DENIED');
     expect(codeOf(await call('owner', '/appointments/not-a-uuid'))).toBe('404 NOT_FOUND');
+  });
+  it('authorizes branch-scoped availability and reports free performers without exposing contacts', async () => {
+    const date = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10);
+    const query = (branchId: string, serviceId = serviceA, day = date) =>
+      `/appointments/availability?branchId=${branchId}&serviceId=${serviceId}&date=${day}`;
+    const available = await call('manager', query(branchA));
+    expect(available.status, available.text).toBe(200);
+    expect(available.headers['cache-control']).toContain('no-store');
+    const slots = json(available.text).slots as {
+      startsAt: string;
+      endsAt: string;
+      free: boolean;
+      performers: { userId: string; name: string; free: boolean }[];
+    }[];
+    expect(slots.length).toBeGreaterThan(0);
+    expect(slots[0]).toMatchObject({
+      startsAt: expect.any(String),
+      endsAt: expect.any(String),
+      free: true,
+      performers: [{ userId: actors.staff.userId, name: expect.any(String), free: true }],
+    });
+    expect(JSON.stringify(slots)).not.toContain('+84912345678');
+    expect(codeOf(await call('manager', query(branchB))).startsWith('404')).toBe(true);
+    expect(codeOf(await call('tenantB', query(branchA))).startsWith('404')).toBe(true);
+    expect(codeOf(await call('viewOnly', query(branchA))).startsWith('403')).toBe(true);
+    expect(
+      codeOf(await call('owner', query(branchA, serviceA, '2026-02-30'))).startsWith('422'),
+    ).toBe(true);
   });
   it('returns pending count and hides customer identifiers and phone-bearing text', async () => {
     const count = await call('manager', '/appointments/pending-count');

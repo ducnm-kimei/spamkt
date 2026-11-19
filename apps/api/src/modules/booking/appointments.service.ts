@@ -5,8 +5,12 @@ import { and, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { AuditWriter } from '../audit/audit-writer.js';
-import { effectiveOf } from './booking-access.js';
-import { appointmentQuerySchema, maskAppointment } from './appointment-dto.js';
+import { branchCovered, effectiveOf } from './booking-access.js';
+import {
+  appointmentAvailabilityQuerySchema,
+  appointmentQuerySchema,
+  maskAppointment,
+} from './appointment-dto.js';
 import { appointmentScopeWhere } from './appointment-scope.js';
 import * as repo from './appointment.repository.js';
 import { customerAccessOf } from '../customer/customer-scope.js';
@@ -14,13 +18,23 @@ import { customerLineage } from '../customer/customer-merge.repository.js';
 import { findTimelineCustomer } from '../customer/timeline/timeline.service.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import type { AuditContext } from '../audit/audit-entry.js';
+import { AvailabilityService } from './availability.service.js';
+import { allowedActionsOf } from './appointment-actions.js';
+import {
+  resolveTransitionAccess,
+  TRANSITION_POLICY,
+  type TransitionRoute,
+} from './appointment-transition-policy.js';
 
 type Actor = { tenantId: string; userId: string };
 const denied = () => new AppException(403, 'PERMISSION_DENIED');
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 @Injectable()
 export class AppointmentsService {
-  constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
+  constructor(
+    @Inject(AuditWriter) private readonly audit: AuditWriter,
+    @Inject(AvailabilityService) private readonly availabilityService: AvailabilityService,
+  ) {}
   private async access(tx: Tx, actor: Actor) {
     const effective = await effectiveOf(tx, actor.userId);
     const scope = shared.scopeOf(effective, 'appointment.view');
@@ -140,12 +154,87 @@ export class AppointmentsService {
         customerAccess: access.customer,
       });
       await this.auditPhones(tx, actor, [row], context);
+      const routes = Object.keys(TRANSITION_POLICY) as TransitionRoute[];
+      const coverageColumns = routes.map((route) => {
+        const transitionAccess = resolveTransitionAccess(route, access.effective);
+        const where = transitionAccess.scopes.length
+          ? sql`(${sql.join(
+              transitionAccess.scopes.map((scope) =>
+                appointmentScopeWhere({ userId: actor.userId, scope }),
+              ),
+              sql` OR `,
+            )})`
+          : sql`false`;
+        return sql`EXISTS (SELECT 1 FROM appointments a WHERE a.id=${row.id}::uuid AND ${where}) AS ${sql.identifier(route)}`;
+      });
+      const actionScopes = (
+        await tx.execute<Record<TransitionRoute, boolean>>(
+          sql`SELECT ${sql.join(coverageColumns, sql`, `)}`,
+        )
+      ).rows[0]!;
+      const approveScope = shared.scopeOf(access.effective, 'appointment.approve');
+      const editCovered = approveScope
+        ? await branchCovered(
+            tx,
+            actor.userId,
+            { isOwner: false, permissions: { 'appointment.create': approveScope } },
+            row.branchId,
+            true,
+          )
+        : false;
       return {
         ...maskAppointment(row),
+        allowedActions: allowedActionsOf(
+          row,
+          access.effective,
+          actor.userId,
+          (action) => (action === 'edit' ? editCovered : actionScopes[action]),
+          Date.now(),
+        ),
         history: (await repo.listHistory(tx, id)).map((item) => ({
           ...item,
           createdAt: new Date(item.createdAt).toISOString(),
         })),
+      };
+    });
+  }
+
+  availability(actor: Actor, raw: unknown) {
+    return withTenant(actor.tenantId, async (tx) => {
+      const effective = await effectiveOf(tx, actor.userId);
+      const scopes = (['appointment.create', 'appointment.approve'] as const).flatMap((key) => {
+        const scope = shared.scopeOf(effective, key);
+        return scope ? [scope] : [];
+      });
+      if (!scopes.length) throw denied();
+      const parsed = appointmentAvailabilityQuerySchema.safeParse(raw ?? {});
+      if (!parsed.success) throw new AppException(422, 'BAD_REQUEST');
+      const covered = await Promise.all(
+        scopes.map((scope) =>
+          branchCovered(
+            tx,
+            actor.userId,
+            { isOwner: false, permissions: { 'appointment.create': scope } },
+            parsed.data.branchId,
+            true,
+          ),
+        ),
+      );
+      if (!covered.some(Boolean)) throw scopedNotFound();
+      const params = {
+        branchId: parsed.data.branchId,
+        serviceId: parsed.data.serviceId,
+        date: parsed.data.date,
+        ...(parsed.data.performerUserId === undefined
+          ? {}
+          : { preferredPerformerId: parsed.data.performerUserId }),
+        ...(parsed.data.excludeAppointmentId === undefined
+          ? {}
+          : { excludeAppointmentId: parsed.data.excludeAppointmentId }),
+      };
+      const slots = await this.availabilityService.getAvailableSlots(tx, params);
+      return {
+        slots: await this.availabilityService.getStaffAvailability(tx, params, slots),
       };
     });
   }

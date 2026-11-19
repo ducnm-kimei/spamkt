@@ -31,10 +31,16 @@ const customerVisible = (access: CustomerAccess, scope: Scope): SQL<boolean> => 
 };
 const projection = (a: typeof appointmentAlias, access: CustomerAccess | undefined) => ({
   id: a.id,
+  branchId: a.branchId,
+  serviceId: a.serviceId,
+  performerUserId: a.performerUserId,
+  resourceId: a.resourceId,
   cursorAt: sql<string>`to_char(a.starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
   customerId: effectiveCustomerId(),
   startsAt: a.startsAt,
   endsAt: a.endsAt,
+  blockedUntil: a.blockedUntil,
+  version: a.version,
   status: a.status,
   contactName: a.contactName,
   contactPhoneE164: a.contactPhoneE164,
