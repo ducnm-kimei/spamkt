@@ -71,6 +71,8 @@ function setup({
       });
     const response = onRequest?.(call);
     if (response) return response;
+    if (call.method === 'GET' && /^\/branches\/[^/]+\/staff-skills$/.test(call.path))
+      return json({ items: [] });
     if (call.path === path(uid(3)))
       return json({ ...defaults, branchId: uid(3), minLeadMinutes: 90 });
     if (call.path === path()) {

@@ -90,6 +90,8 @@ function setup({
     }
     const response = onRequest?.(call);
     if (response) return response;
+    if (call.method === 'GET' && /^\/branches\/[^/]+\/staff-skills$/.test(call.path))
+      return json({ items: [] });
     if (call.method === 'GET' && call.path.endsWith('/booking-settings'))
       return json({
         branchId: call.path.split('/')[2]!,
@@ -267,6 +269,7 @@ describe('branch booking services', () => {
       branch2,
       `/branches/${uid(2)}/resources`,
       `/branches/${uid(2)}/booking-settings`,
+      `/branches/${uid(2)}/staff-skills`,
       putPath,
       branch2,
     ]);
@@ -286,8 +289,13 @@ describe('branch booking services', () => {
         return problem(404, 'BRANCH_NOT_FOUND');
       },
     });
-    expect(await screen.findByText('Mục này không còn tồn tại.')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Thử lại tải dịch vụ tại cơ sở' }));
+    const panel = within(
+      (await screen.findByRole('heading', { name: title })).closest<HTMLElement>(
+        '[data-slot="card"]',
+      )!,
+    );
+    expect(await panel.findByText('Mục này không còn tồn tại.')).toBeTruthy();
+    fireEvent.click(panel.getByRole('button', { name: 'Thử lại tải dịch vụ tại cơ sở' }));
     await row();
     await waitFor(() => expect(calls.filter(({ path }) => path === branch2)).toHaveLength(2));
   });

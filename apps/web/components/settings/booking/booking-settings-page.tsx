@@ -10,6 +10,7 @@ import { BranchServicesPanel } from './branch-services-panel';
 import { HoursPanel } from './hours-panel';
 import { ResourcesPanel } from './resources-panel';
 import { ServicesPanel } from './services-panel';
+import { SkillsPanel } from './skills-panel';
 
 export function BookingSettingsPage() {
   const me = useMe();
@@ -66,6 +67,7 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
       </section>
       <ResourcesPanel key={branchId} branchId={branchId} />
       <HoursPanel key={`hours-${branchId}`} branchId={branchId} />
+      <SkillsPanel key={`skills-${branchId}`} branchId={branchId} />
     </div>
   );
 }
