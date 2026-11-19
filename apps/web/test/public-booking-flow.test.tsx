@@ -180,6 +180,21 @@ it('shows a toast and reloads slots when the hold loses a race', async () => {
   expect(loads).toBe(2);
 });
 
+it('shows the generic thank-you page when holding a slot finds an already-open request', async () => {
+  const calls = show({ hold: () => problem(409, 'BOOKING_ALREADY_OPEN') });
+  await chooseTime();
+  const heading = await screen.findByText(
+    'Yêu cầu đặt lịch của bạn đã được gửi. Spa sẽ nhắn Zalo khi có kết quả.',
+  );
+  expect(heading.tagName).toBe('H2');
+  expect(document.activeElement).toBe(heading);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByText(/Chăm sóc da|14:30|Cơ sở Q1/)).toBeNull();
+  expect(calls.filter((call) => call.request.method === 'POST').map((call) => call.path)).toEqual([
+    `${path}/hold`,
+  ]);
+});
+
 it('shows Retry-After without retrying a rate-limited hold', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
   const calls = show({ hold: () => problem(429, 'RATE_LIMITED', { 'Retry-After': '12' }) });

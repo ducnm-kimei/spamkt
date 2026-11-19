@@ -19,17 +19,21 @@ export function ProposalView({
 }>) {
   const t = useTranslations('publicBooking');
   const [pending, setPending] = useState(false);
-  const [errorKey, setErrorKey] = useState<ReturnType<typeof messageKeyFor>>();
+  const [errorKey, setErrorKey] = useState<
+    ReturnType<typeof messageKeyFor> | 'proposal.confirmationUncertain'
+  >();
   const [confirmedAt, setConfirmedAt] = useState<string>();
   const sending = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const blocked = errorKey === 'slotTaken' || errorKey === 'proposal.confirmationUncertain';
 
   useEffect(() => {
     if (confirmedAt) heading.current?.focus();
   }, [confirmedAt]);
 
   async function confirm() {
-    if (sending.current || errorKey === 'slotTaken') return;
+    if (sending.current || blocked) return;
+    const retryAfterNetworkError = errorKey === 'network';
     sending.current = true;
     setPending(true);
     setErrorKey(undefined);
@@ -38,7 +42,10 @@ export function ProposalView({
       setConfirmedAt(startsAt);
     } catch (cause) {
       const key = messageKeyFor(cause);
-      if (key === 'invalidLink' || key === 'bookingDisabled') {
+      if (key === 'invalidLink' && retryAfterNetworkError) {
+        // The first request may have confirmed the appointment and consumed the link.
+        setErrorKey('proposal.confirmationUncertain');
+      } else if (key === 'invalidLink' || key === 'bookingDisabled') {
         onUnavailable(key);
       } else {
         setErrorKey(key);
@@ -98,11 +105,11 @@ export function ProposalView({
             {t('proposal.deadline', { deadline: dateTime(view.confirmBefore) })}
           </p>
           {errorKey ? (
-            <Notice tone="danger" live>
+            <Notice tone={errorKey === 'proposal.confirmationUncertain' ? 'info' : 'danger'} live>
               {t(errorKey === 'slotTaken' ? 'proposal.slotTaken' : errorKey)}
             </Notice>
           ) : null}
-          <Button disabled={pending || errorKey === 'slotTaken'} onClick={() => void confirm()}>
+          <Button disabled={pending || blocked} onClick={() => void confirm()}>
             {t(errorKey === 'network' ? 'retry' : 'proposal.confirm')}
           </Button>
           <p className="text-center text-sm text-ink-muted">{t('proposal.contact')}</p>

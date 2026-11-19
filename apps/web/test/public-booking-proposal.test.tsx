@@ -105,9 +105,7 @@ it('keeps confirmation disabled when the proposed slot is taken', async () => {
 
 it.each([
   [404, 'BOOKING_LINK_INVALID', 'Link không hợp lệ'],
-  [404, 'NOT_FOUND', 'Link không hợp lệ'],
   [403, 'BOOKING_DISABLED', 'tạm ngừng đặt lịch trực tuyến'],
-  [403, 'FORBIDDEN', 'tạm ngừng đặt lịch trực tuyến'],
 ])('shows the shared error screen for %i %s', async (status, code, text) => {
   show(() => problem(status, code));
   fireEvent.click(await confirmButton());
@@ -115,6 +113,16 @@ it.each([
   expect(screen.getByRole('heading', { level: 1, name: 'Đặt lịch trực tuyến' })).toBeTruthy();
   expect(screen.queryByText(/Chăm sóc da|Spa Mộc/)).toBeNull();
   expect(screen.queryByRole('button')).toBeNull();
+});
+
+it.each([
+  [404, 'NOT_FOUND'],
+  [403, 'FORBIDDEN'],
+])('allows retry when HTTP %i has no public booking code', async (status, code) => {
+  show(() => problem(status, code));
+  fireEvent.click(await confirmButton());
+  expect((await screen.findByRole('alert')).textContent).toContain('Không kết nối được');
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Thử lại' }).disabled).toBe(false);
 });
 
 it('shows a rate-limit notice without automatically retrying', async () => {
@@ -142,5 +150,24 @@ it('retries a network failure when the customer clicks Thử lại', async () =>
   expect((await screen.findByRole('alert')).textContent).toContain('Không kết nối được');
   fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
   await screen.findByRole('heading', { name: 'Lịch hẹn đã được xác nhận' });
+  expect(post).toHaveBeenCalledTimes(2);
+});
+
+it('shows an uncertain outcome and stops submission when a network retry hits a consumed link', async () => {
+  let attempts = 0;
+  const post = show(() => {
+    if (++attempts === 1) throw new TypeError('Failed to fetch');
+    return problem(404, 'BOOKING_LINK_INVALID');
+  });
+  fireEvent.click(await confirmButton());
+  fireEvent.click(await screen.findByRole('button', { name: 'Thử lại' }));
+  expect((await screen.findByRole('status')).textContent).toBe(
+    'Có thể bạn đã xác nhận rồi. Vui lòng kiểm tra Zalo hoặc liên hệ spa.',
+  );
+  expect(screen.getByRole('heading', { name: 'Spa đề xuất giờ mới' })).toBeTruthy();
+  expect(screen.queryByText(/Link không hợp lệ|Lịch hẹn đã được xác nhận/)).toBeNull();
+  const button = await confirmButton();
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
   expect(post).toHaveBeenCalledTimes(2);
 });

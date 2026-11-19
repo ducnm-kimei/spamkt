@@ -93,6 +93,7 @@ function BookingFlow({ token, view }: Readonly<{ token: string; view: BookingVie
   const heading = useRef<HTMLHeadingElement>(null);
   const thanks = useRef<HTMLHeadingElement>(null);
   const service = view.services.find(({ id }) => id === serviceId);
+  const onAlreadyOpen = () => setReceipt('alreadyOpen');
   useEffect(() => {
     (receipt ? thanks : heading).current?.focus();
   }, [step, receipt]);
@@ -168,6 +169,7 @@ function BookingFlow({ token, view }: Readonly<{ token: string; view: BookingVie
               selection={selection}
               onChange={setSelection}
               onBack={() => setStep(0)}
+              onAlreadyOpen={onAlreadyOpen}
               onHeld={(nextHold) => {
                 setHold(nextHold);
                 setStep(2);
@@ -186,7 +188,7 @@ function BookingFlow({ token, view }: Readonly<{ token: string; view: BookingVie
                 setStep(1);
               }}
               onSubmitted={setReceipt}
-              onAlreadyOpen={() => setReceipt('alreadyOpen')}
+              onAlreadyOpen={onAlreadyOpen}
             />
           ) : null}
         </>

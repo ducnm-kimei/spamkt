@@ -68,3 +68,10 @@ it.each([
   expect(error.code).toBe(code);
   expect(messageKeyFor(error)).toBe(expected);
 });
+
+it.each([
+  [403, 'FORBIDDEN'],
+  [404, 'NOT_FOUND'],
+])('treats HTTP %i with generic code %s as retryable', (status, code) => {
+  expect(messageKeyFor(new ApiError(status, null, '', code))).toBe('network');
+});

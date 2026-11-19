@@ -70,6 +70,7 @@
       "confirm": "Xác nhận giờ mới",
       "contact": "Không phù hợp? Nhắn Zalo cho spa.",
       "confirmed": "Lịch hẹn đã được xác nhận",
+      "confirmationUncertain": "Có thể bạn đã xác nhận rồi. Vui lòng kiểm tra Zalo hoặc liên hệ spa.",
       "slotTaken": "Giờ này vừa kín, spa sẽ liên hệ lại."
     }
   },

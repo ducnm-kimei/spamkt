@@ -40,8 +40,6 @@ export function messageKeyFor(error: unknown) {
     case codes.CONSENT_TEXT_CHANGED:
       return 'consentChanged';
     default:
-      if (error.status === 404) return 'invalidLink';
-      if (error.status === 403) return 'bookingDisabled';
       return error.status === 429 ? 'rateLimited' : 'network';
   }
 }
