@@ -14,7 +14,22 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useTranslations } from 'use-intl';
+import type { Appointment } from '@/lib/appointments/model';
 import { timeOf } from '@/lib/customers/timeline';
+
+const APPOINTMENT_STATUSES = [
+  'pending',
+  'proposed',
+  'confirmed',
+  'rejected',
+  'checked_in',
+  'in_progress',
+  'completed',
+  'cancelled',
+  'no_show',
+] as const satisfies readonly Appointment['status'][];
+const isAppointmentStatus = (status: string): status is Appointment['status'] =>
+  APPOINTMENT_STATUSES.some((value) => value === status);
 
 const ICONS: Record<TimelineItem['kind'], LucideIcon> = {
   appointment: CalendarDays,
@@ -34,6 +49,7 @@ export function TimelineEntry({
 }: Readonly<{ item: TimelineItem; canOpenChat: boolean }>) {
   const t = useTranslations('customers.timeline');
   const tc = useTranslations('customers');
+  const ta = useTranslations('appointments');
   const Icon = ICONS[item.kind];
   const change = (c: ProfileChange) => {
     if (c.field === 'tag') return t(`item.tag.${c.action}`, { tag: c.tag.name });
@@ -46,9 +62,16 @@ export function TimelineEntry({
   };
   let text: string;
   let chat: string | null = null;
+  let appointment: string | null = null;
   switch (item.kind) {
     case 'appointment':
-      text = t('item.appointment', { service: item.serviceName });
+      appointment = item.id;
+      text = isAppointmentStatus(item.status)
+        ? t('item.appointmentWithStatus', {
+            service: item.serviceName,
+            status: ta(`status.${item.status}`),
+          })
+        : t('item.appointment', { service: item.serviceName });
       break;
     case 'conversation_day':
       text = t('item.conversation', {
@@ -103,6 +126,14 @@ export function TimelineEntry({
             className="inline-flex min-h-11 items-center text-sm font-medium text-brand underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
           >
             {t('openChat')}
+          </Link>
+        ) : null}
+        {appointment !== null ? (
+          <Link
+            href={`/lich-hen?id=${appointment}`}
+            className="inline-flex min-h-11 items-center text-sm font-medium text-brand underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+          >
+            {t('openAppointment')}
           </Link>
         ) : null}
       </div>

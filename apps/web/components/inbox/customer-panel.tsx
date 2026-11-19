@@ -11,6 +11,7 @@ import type { components } from '@/lib/api/schema';
 import { can, useMe } from '@/lib/auth/use-me';
 import { useCustomerNotes, useCustomerSummary } from '@/lib/inbox/customer';
 import { conversationAvatarOf } from '@/lib/inbox/model';
+import { BookingLinkButton } from './booking-link-button';
 import { AssigneeSection } from './assignee-section';
 import { CustomerTagsEditor } from './customer-tags-editor';
 
@@ -117,6 +118,7 @@ export function CustomerPanel({
         ) : null}
       </div>
       <div className="flex w-full flex-col gap-3 px-4 pb-4 text-left">
+        <BookingLinkButton conversationId={conversationId} canSend={conversation.canSend} />
         <CreateAppointmentButton
           customer={{ id: customer.id, name: customer.displayName }}
           branchId={conversation.branchId}

@@ -1728,6 +1728,20 @@
     }
   },
   "inbox": {
+    "bookingLink": {
+      "button": "Gửi link đặt lịch",
+      "confirmTitle": "Gửi link đặt lịch?",
+      "confirmBody": "Gửi cho khách link đặt lịch qua Zalo của cơ sở này. Link có hiệu lực 7 ngày.",
+      "confirm": "Gửi link",
+      "sent": "Đã gửi link đặt lịch.",
+      "errors": {
+        "disabled": "Spa chưa mở đặt lịch trực tuyến. Chủ sở hữu bật ở Cài đặt → Đặt lịch.",
+        "notAllowed": "Không gửi được link đặt lịch trong nhóm hoặc hội thoại chưa có khách.",
+        "forbidden": "Bạn không có quyền gửi link đặt lịch.",
+        "notFound": "Không tìm thấy hội thoại.",
+        "generic": "Chưa gửi được link. Thử lại."
+      }
+    },
     "assignee": {
       "title": "Người phụ trách",
       "none": "Chưa có người phụ trách",
@@ -2313,6 +2327,7 @@
       "groups": {
         "all": "Tất cả",
         "messages": "Hội thoại",
+        "appointments": "Lịch hẹn",
         "notes": "Ghi chú",
         "assignees": "Người phụ trách",
         "profile": "Hồ sơ",
@@ -2327,8 +2342,10 @@
       "retry": "Thử lại",
       "more": "Tải thêm",
       "openChat": "Mở hộp chat",
+      "openAppointment": "Mở lịch hẹn",
       "item": {
         "appointment": "Lịch hẹn · {service}",
+        "appointmentWithStatus": "Lịch hẹn · {service} · {status}",
         "conversation": "Hội thoại Zalo {branch} · {count} tin · \"{preview}\"",
         "internalNote": "Ghi chú nội bộ · {author}: {body}",
         "customerNote": "Ghi chú khách · {author}: {body}",

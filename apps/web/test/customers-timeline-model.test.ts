@@ -40,6 +40,7 @@ describe('TIMELINE_GROUPS', () => {
   it('maps each group to its kinds', () => {
     expect(TIMELINE_GROUPS.all).toBeUndefined();
     expect(TIMELINE_GROUPS.messages).toBe('conversation_day');
+    expect(TIMELINE_GROUPS.appointments).toBe('appointment');
     expect(TIMELINE_GROUPS.notes).toBe('internal_note,customer_note');
     expect(TIMELINE_GROUPS.assignees).toBe('assignee');
     expect(TIMELINE_GROUPS.profile).toBe('profile_change,merge');
