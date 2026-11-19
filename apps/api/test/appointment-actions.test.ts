@@ -58,6 +58,13 @@ describe('allowedActionsOf', () => {
     expect(actions(row('checked_in', other), p, () => false)).toEqual([]);
   });
 
+  it('hides proposed cancel when create reaches the row but approval does not', () => {
+    const permission = perms({ 'appointment.create': all, 'appointment.approve': scope() });
+    expect(
+      allowedActionsOf(row('proposed'), permission, actor, (action) => action === 'cancel', 1_000),
+    ).toEqual([]);
+  });
+
   it('fails closed for view-only, revoked, out-of-scope, proposed and terminal appointments', () => {
     expect(actions(row('pending'), perms({ 'appointment.view': all }))).toEqual([]);
     expect(actions(row('pending'), perms({}))).toEqual([]);
@@ -65,6 +72,13 @@ describe('allowedActionsOf', () => {
       [],
     );
     expect(actions(row('proposed'), perms({ 'appointment.approve': all }))).toEqual(['cancel']);
+    expect(actions(row('proposed'), perms({ 'appointment.create': scope() }))).toEqual([]);
+    expect(
+      actions(
+        row('proposed'),
+        perms({ 'appointment.create': scope(), 'appointment.view': scope() }),
+      ),
+    ).toEqual([]);
   });
 
   it.each(['completed', 'cancelled', 'rejected', 'no_show'] as const)(

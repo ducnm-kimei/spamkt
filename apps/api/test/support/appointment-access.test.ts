@@ -109,6 +109,7 @@ describe('appointment transition outcomes', () => {
     ['createOnly', 'cancel', q1Assigned, 'ok'],
     ['sale', 'cancel', { ...q1Assigned, status: 'proposed' }, 'forbidden'],
     ['createOnly', 'cancel', { ...q1Assigned, status: 'proposed' }, 'forbidden'],
+    ['createOnly', 'cancel', { ...q3Appointment, status: 'proposed' }, 'notfound'],
     ['managerQ1', 'cancel', { ...q1Assigned, status: 'proposed' }, 'ok'],
     ['managerQ1', 'cancel', { ...q3Appointment, status: 'proposed' }, 'notfound'],
     ['owner', 'cancel', { ...q1Assigned, status: 'proposed' }, 'ok'],
@@ -147,4 +148,14 @@ describe('appointment transition outcomes', () => {
       }
     },
   );
+
+  it('refuses a proposal in create reach when approval exists only at another branch', () => {
+    const actor: AppointmentActor = {
+      ...actors.managerQ1!,
+      grants: { 'appointment.create': 'all', 'appointment.approve': 'branch' },
+    };
+    expect(transitionAllowed(actor, 'cancel', { ...q3Appointment, status: 'proposed' })).toBe(
+      'forbidden',
+    );
+  });
 });

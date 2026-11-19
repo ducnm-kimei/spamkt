@@ -129,12 +129,7 @@ export function transitionAllowed(
 ): AppointmentAccess {
   if (!isInTenant(actor, appointment)) return 'notfound';
 
-  if (
-    route === 'confirm' ||
-    route === 'propose' ||
-    route === 'reject' ||
-    (route === 'cancel' && appointment.status === 'proposed')
-  ) {
+  if (route === 'confirm' || route === 'propose' || route === 'reject') {
     return permissionAccess(actor, appointment, 'appointment.approve');
   }
 
@@ -143,10 +138,14 @@ export function transitionAllowed(
     const approve = grants['appointment.approve'];
     const create = grants['appointment.create'];
     if (approve === undefined && create === undefined) return 'forbidden';
-    return (approve !== undefined && reaches(actor, appointment, approve)) ||
-      (create !== undefined && reaches(actor, appointment, create))
-      ? 'ok'
-      : 'notfound';
+    const deskReach =
+      (approve !== undefined && reaches(actor, appointment, approve)) ||
+      (create !== undefined && reaches(actor, appointment, create));
+    if (!deskReach) return 'notfound';
+    if (route === 'cancel' && appointment.status === 'proposed') {
+      return approve !== undefined && reaches(actor, appointment, approve) ? 'ok' : 'forbidden';
+    }
+    return 'ok';
   }
 
   const grants = grantsOf(actor);

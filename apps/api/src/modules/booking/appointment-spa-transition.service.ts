@@ -52,16 +52,22 @@ export class AppointmentSpaTransitionService {
       const scope = access.performerMay
         ? sql`(${scopes} OR a.performer_user_id=${actor.userId}::uuid)`
         : scopes;
-      // Cancel authorization depends on the source status. Lock the tenant row before choosing
-      // the policy, then load through only that policy's scopes before validation or any write.
-      let row = await loadForTransition(tx, id, route === 'cancel' ? sql`true` : scope);
+      // Scope the initial lookup with the normal desk policy. An appointment outside the caller's
+      // approve/create reach must be indistinguishable from an unknown id and must not be locked.
+      let row = await loadForTransition(tx, id, scope);
       if (!row) throw scopedNotFound();
       if (route === 'cancel') {
-        const cancelAccess =
-          row.status === 'proposed' ? resolveTransitionAccess('confirm', permissions) : access;
-        if (!cancelAccess.allowed) throw fail(403, 'PERMISSION_DENIED');
-        row = await loadForTransition(tx, id, transitionScopeWhere(actor.userId, cancelAccess));
-        if (!row) throw scopedNotFound();
+        if (row.status === 'proposed') {
+          const approval = resolveTransitionAccess('confirm', permissions);
+          if (!approval.allowed) throw fail(403, 'PERMISSION_DENIED');
+          const approvedRow = await loadForTransition(
+            tx,
+            id,
+            transitionScopeWhere(actor.userId, approval),
+          );
+          if (!approvedRow) throw fail(403, 'PERMISSION_DENIED');
+          row = approvedRow;
+        }
       }
       const parsed =
         route === 'cancel'

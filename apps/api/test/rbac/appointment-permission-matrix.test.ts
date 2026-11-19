@@ -181,7 +181,12 @@ function appointmentExpected(
   if (row.route === 'POST /appointments') return createExpected(actor, a);
   if (spec.transition) {
     // §5: the functional gate precedes the record lookup, including a foreign id.
-    const functional = transitionAllowed(actor, spec.transition, { ...a, tenant: 'main' });
+    // The cancel function gate is the desk grant; proposal approval is checked only after reach.
+    const functional = transitionAllowed(actor, spec.transition, {
+      ...a,
+      tenant: 'main',
+      status: spec.transition === 'cancel' ? 'confirmed' : a.status,
+    });
     if (functional === 'forbidden') return denied;
     const access = transitionAllowed(actor, spec.transition, a);
     if (access !== 'ok') return fromAccess(access);
@@ -406,7 +411,20 @@ describe('Q-40 spa transitions (valid source states)', () => {
     const route = 'POST /appointments/:id/cancel';
     const spec = APPOINTMENT_ROUTE_TABLE[route]!;
     for (const actor of actors) {
-      for (const a of places().filter((a) => a.tenant === 'main')) {
+      for (const a of places()) {
+        if (a.tenant === 'foreign') {
+          // The foreign fixture has no performer, so cannot be copied into proposed status.
+          // Its UUID remains hidden before the source-state policy can be inspected.
+          const proposed = { ...a, status: 'proposed' as const };
+          check(
+            route,
+            actor.key,
+            'foreign/proposed',
+            appointmentExpected(routeOf(route), spec, actor, proposed),
+            await request(routeOf(route), actor, a.id, spec.body!(context(a))),
+          );
+          continue;
+        }
         await appointmentCell(routeOf(route), spec, actor, { ...a, status: 'proposed' });
       }
     }
