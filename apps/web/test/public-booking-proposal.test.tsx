@@ -172,21 +172,49 @@ it('remembers an uncertain confirmation across rate limiting before a consumed-l
   expect(post).toHaveBeenCalledTimes(3);
 });
 
-it('shows an uncertain outcome and stops submission when a network retry hits a consumed link', async () => {
-  let attempts = 0;
-  const post = show(() => {
-    if (++attempts === 1) throw new TypeError('Failed to fetch');
-    return problem(404, 'BOOKING_LINK_INVALID');
-  });
-  fireEvent.click(await confirmButton());
-  fireEvent.click(await screen.findByRole('button', { name: 'Thử lại' }));
-  expect((await screen.findByRole('status')).textContent).toBe(
-    'Có thể bạn đã xác nhận rồi. Vui lòng kiểm tra Zalo hoặc liên hệ spa.',
-  );
-  expect(screen.getByRole('heading', { name: 'Spa đề xuất giờ mới' })).toBeTruthy();
-  expect(screen.queryByText(/Link không hợp lệ|Lịch hẹn đã được xác nhận/)).toBeNull();
-  const button = await confirmButton();
-  expect(button.disabled).toBe(true);
-  fireEvent.click(button);
-  expect(post).toHaveBeenCalledTimes(2);
-});
+it.each([
+  [503, 'RATE_LIMIT_UNAVAILABLE'],
+  [403, 'FORBIDDEN'],
+])(
+  'shows an invalid link after retrying a definitive HTTP %i %s response',
+  async (status, code) => {
+    let attempts = 0;
+    show(() => (++attempts === 1 ? problem(status, code) : problem(404, 'BOOKING_LINK_INVALID')));
+    fireEvent.click(await confirmButton());
+    fireEvent.click(await screen.findByRole('button', { name: 'Thử lại' }));
+    const notice = await screen.findByText(/Có thể bạn đã xác nhận rồi|Link không hợp lệ/);
+    expect(notice.textContent).toContain('Link không hợp lệ');
+    expect(screen.queryByRole('button')).toBeNull();
+  },
+);
+
+const lostResponse = () => {
+  throw new TypeError('Failed to fetch');
+};
+
+it.each([
+  ['lost response', 404, 'BOOKING_LINK_INVALID', lostResponse],
+  ['HTTP 500', 404, 'BOOKING_LINK_INVALID', () => problem(500, 'INTERNAL_SERVER_ERROR')],
+  ['unreadable response', 404, 'BOOKING_LINK_INVALID', () => new Response('not JSON')],
+  ['lost response', 403, 'BOOKING_DISABLED', lostResponse],
+])(
+  'preserves uncertainty after %s followed by HTTP %i %s',
+  async (_initial, status, code, first) => {
+    let attempts = 0;
+    const post = show(() => (++attempts === 1 ? first() : problem(status, code)));
+    fireEvent.click(await confirmButton());
+    fireEvent.click(await screen.findByRole('button', { name: 'Thử lại' }));
+    const notice = await screen.findByText(
+      /Có thể bạn đã xác nhận rồi|Link không hợp lệ|tạm ngừng/,
+    );
+    expect(notice.textContent).toBe(
+      'Có thể bạn đã xác nhận rồi. Vui lòng kiểm tra Zalo hoặc liên hệ spa.',
+    );
+    expect(screen.getByRole('heading', { name: 'Spa đề xuất giờ mới' })).toBeTruthy();
+    expect(screen.queryByText(/Link không hợp lệ|Lịch hẹn đã được xác nhận/)).toBeNull();
+    const button = await confirmButton();
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(post).toHaveBeenCalledTimes(2);
+  },
+);

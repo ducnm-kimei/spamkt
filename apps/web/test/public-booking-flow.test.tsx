@@ -184,7 +184,7 @@ it('shows the generic thank-you page when holding a slot finds an already-open r
   const calls = show({ hold: () => problem(409, 'BOOKING_ALREADY_OPEN') });
   await chooseTime();
   const heading = await screen.findByText(
-    'Bạn đã có yêu cầu đặt lịch đang được xử lý. Vui lòng kiểm tra Zalo hoặc liên hệ spa.',
+    'Spa đã nhận yêu cầu của bạn. Vui lòng kiểm tra Zalo hoặc liên hệ spa.',
   );
   expect(heading.tagName).toBe('H2');
   expect(document.activeElement).toBe(heading);
@@ -266,9 +266,7 @@ it('thanks the customer without exposing any details when a request is already o
   await confirm();
   agree();
   fireEvent.click(send());
-  await screen.findByText(
-    'Bạn đã có yêu cầu đặt lịch đang được xử lý. Vui lòng kiểm tra Zalo hoặc liên hệ spa.',
-  );
+  await screen.findByText('Spa đã nhận yêu cầu của bạn. Vui lòng kiểm tra Zalo hoặc liên hệ spa.');
   expect(screen.queryByText(/Chăm sóc da|14:30|Cơ sở Q1/)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Xác nhận đặt lịch' })).toBeNull();
 });

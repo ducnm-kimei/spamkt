@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
-import { ApiError } from '@/lib/api/client';
+import { ApiError, INVALID_RESPONSE } from '@/lib/api/client';
 import { confirmProposal, type BookingProposalView } from '@/lib/public-booking/api';
 import { formatDate, formatTime, messageKeyFor } from '@/lib/public-booking/model';
 
@@ -44,16 +44,20 @@ export function ProposalView({
     } catch (cause) {
       const key = messageKeyFor(cause);
       if (
-        key === 'network' ||
-        (cause instanceof ApiError && cause.status >= 500 && cause.status < 600)
+        !(cause instanceof ApiError) ||
+        cause.status === 0 ||
+        cause.code === INVALID_RESPONSE ||
+        (cause.status >= 500 && cause.status < 600 && cause.code !== 'RATE_LIMIT_UNAVAILABLE')
       ) {
         uncertain.current = true;
       }
-      if (key === 'invalidLink' && uncertain.current) {
-        // An earlier request may have confirmed the appointment and consumed the link.
-        setErrorKey('proposal.confirmationUncertain');
-      } else if (key === 'invalidLink' || key === 'bookingDisabled') {
-        onUnavailable(key);
+      if (key === 'invalidLink' || key === 'bookingDisabled') {
+        if (uncertain.current) {
+          // An earlier request may have confirmed the appointment and consumed the link.
+          setErrorKey('proposal.confirmationUncertain');
+        } else {
+          onUnavailable(key);
+        }
       } else {
         setErrorKey(key);
       }
