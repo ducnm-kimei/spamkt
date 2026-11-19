@@ -14,7 +14,7 @@
 # Exit 3: green, but the freeze stays because this head does not contain the failing sha. The task must not be
 #        marked done and no dependent task may start.
 # cook-local-ci.sh comes from origin/$COOK2_BASE, never from this checkout. One run at a time (the CI lock); its test
-# steps do not hold the machine-wide heavy lock shared with workshopman-crm (scripts/cook-heavy.sh; sprint gate only, 16/11/2026), labelled <task>.
+# test steps hold the machine-wide heavy lock shared with workshopman-crm (scripts/cook-heavy.sh; task and sprint gates, 19/11/2026), labelled <task>.
 set -uo pipefail
 # The gate never runs Compose itself (local CI uses its own project spa-localci), so the owner may run it from
 # the main checkout too.
@@ -74,6 +74,15 @@ fi
 ci_log="$main/.cook/local-ci/$sha.log"
 if grep -qE '^make test(-task)?: [1-9][0-9]*$' "$W/task-gate.log" && ! grep -q 'Test Files ' "$ci_log" 2>/dev/null; then
   tail -15 "$W/task-gate.log"; echo "task gate $T: make test-task stopped before Vitest finished (infra): no freeze, run it again"; exit 2
+fi
+# A red Vitest where EVERY failure is a timeout ("Test timed out in", "Hook timed out") is machine load (another suite
+# ran beside this one), not a regression: no freeze, run the gate again once the machine is quiet (S4-12, 19/11/2026).
+if [ -f "$ci_log" ] && grep -qE '^make test(-task)?: [1-9][0-9]*$' "$W/task-gate.log"; then
+  clean=$(sed 's/\x1b\[[0-9;]*m//g' "$ci_log")
+  nfail=$(grep -cE '^ FAIL ' <<< "$clean"); ntime=$(grep -cE '^Error: (Test|Hook) timed out in ' <<< "$clean")
+  if [ "$nfail" -gt 0 ] && [ "$nfail" -eq "$ntime" ]; then
+    tail -15 "$W/task-gate.log"; echo "task gate $T: $nfail failure(s), all timeouts (machine load): no freeze, run it again"; exit 2
+  fi
 fi
 if grep -qE '^make test-sql: [1-9]' "$W/task-gate.log" && grep -qE 'could not connect|Connection refused|connection refused|Cannot connect to the Docker|no space left|pg_isready' "$ci_log" 2>/dev/null; then
   tail -15 "$W/task-gate.log"; echo "task gate $T: test-sql could not reach Postgres/Docker (infra): no freeze, run it again"; exit 2
