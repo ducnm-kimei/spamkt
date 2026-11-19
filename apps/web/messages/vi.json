@@ -218,6 +218,14 @@
     }
   },
   "appointments": {
+    "customerCard": {
+      "title": "Lịch hẹn sắp tới",
+      "create": "Tạo lịch hẹn",
+      "empty": "Chưa có lịch hẹn sắp tới.",
+      "loadError": "Không tải được lịch hẹn.",
+      "retry": "Thử lại",
+      "viewAll": "Xem tất cả"
+    },
     "title": "Lịch hẹn",
     "create": "Tạo lịch hẹn",
     "loading": "Đang tải lịch hẹn",

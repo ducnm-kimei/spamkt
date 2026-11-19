@@ -9,6 +9,10 @@ import type { components } from '@/lib/api/schema';
 import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
+import {
+  CreateAppointmentButton,
+  CustomerAppointmentsCard,
+} from '@/components/appointments/customer-appointments-card';
 import { CustomerTagsEditor } from '@/components/inbox/customer-tags-editor';
 import { DuplicatesCard } from '@/components/customers/duplicates-card';
 import { EditProfileDialog } from '@/components/customers/edit-profile-dialog';
@@ -150,6 +154,11 @@ export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
             ) : null}
           </CardContent>
         </Card>
+        <CreateAppointmentButton
+          customer={{ id: profile.id, name: profile.fullName ?? profile.displayName }}
+          branchId={profile.primaryBranch.id}
+        />
+        <CustomerAppointmentsCard customerId={profile.id} />
         <DuplicatesCard profileId={profile.id} canEdit={profile.canEdit} />
       </div>
       {profile.canEdit ? (

@@ -2,6 +2,10 @@
 import { UserRound } from 'lucide-react';
 import Link from 'next/link';
 import { useTranslations } from 'use-intl';
+import {
+  CreateAppointmentButton,
+  CustomerAppointmentsCard,
+} from '@/components/appointments/customer-appointments-card';
 import { Avatar } from '@/components/ui/avatar';
 import type { components } from '@/lib/api/schema';
 import { can, useMe } from '@/lib/auth/use-me';
@@ -111,6 +115,16 @@ export function CustomerPanel({
             ) : null}
           </dl>
         ) : null}
+      </div>
+      <div className="flex w-full flex-col gap-3 px-4 pb-4 text-left">
+        <CreateAppointmentButton
+          customer={{ id: customer.id, name: customer.displayName }}
+          branchId={conversation.branchId}
+        />
+        <CustomerAppointmentsCard
+          customerId={customer.id}
+          viewAllHref={canView ? '/khach-hang/' + customer.id : undefined}
+        />
       </div>
       <AssigneeSection conversationId={conversationId} />
     </>

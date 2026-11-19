@@ -111,6 +111,37 @@ function api(options: Options = {}) {
 const render = () => renderScreen(<CustomerPanel conversation={detail} conversationId={ID} />);
 const writes = (calls: Call[]) => calls.filter((c) => c.method !== 'GET');
 
+it('shows upcoming appointments and create with both appointment permissions', async () => {
+  const calls = mockApi((call) => {
+    if (call.path === '/me')
+      return json(
+        meOf({ 'customer.view': ALL, 'appointment.view': ALL, 'appointment.create': ALL }),
+      );
+    if (call.path === `/customers/${CUSTOMER_ID}/appointments`)
+      return json({ items: [], nextCursor: null });
+    if (call.path === `/customers/${CUSTOMER_ID}`) return json(summaryOf(false));
+    if (call.path.endsWith('/timeline')) return json({ items: [], nextCursor: null });
+    if (call.path.endsWith('/assignees')) return json({ items: [], canAssign: false });
+    return undefined;
+  });
+  render();
+  expect(await screen.findByText('Chưa có lịch hẹn sắp tới.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Tạo lịch hẹn' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Xem tất cả' }).getAttribute('href')).toBe(
+    `/khach-hang/${CUSTOMER_ID}`,
+  );
+  expect(calls.filter((call) => call.path.endsWith('/appointments'))).toHaveLength(1);
+});
+
+it('keeps the existing viewer panel without appointments requests or controls', async () => {
+  const calls = api();
+  render();
+  await screen.findByText(NOTE.body);
+  expect(screen.queryByText('Lịch hẹn sắp tới')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Tạo lịch hẹn' })).toBeNull();
+  expect(calls.some((call) => call.path.endsWith('/appointments'))).toBe(false);
+});
+
 describe('CustomerPanel without customer.view', () => {
   it.each(['KTV custom (chat.view only)', 'Sale without customer.view'])(
     '%s: no /customers or /customer-tags request; panel as before',
