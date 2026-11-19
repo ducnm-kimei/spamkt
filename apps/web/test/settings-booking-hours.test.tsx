@@ -69,6 +69,17 @@ function setup({
         defaultHostname: 'hoamai.spa.localhost',
         settings: { loginOtp: 'off', brandColor: 'teal' },
       });
+    if (call.method === 'GET' && call.path === '/tenant/booking')
+      return json({
+        publicEnabled: false,
+        consentTextVersion: null,
+        messageTemplates: {
+          received: { text: 'Tin mặc định', isDefault: true },
+          confirmed: { text: 'Tin mặc định', isDefault: true },
+          proposed: { text: 'Tin mặc định', isDefault: true },
+          rejected: { text: 'Tin mặc định', isDefault: true },
+        },
+      } satisfies components['schemas']['BookingSettingsDto']);
     const response = onRequest?.(call);
     if (response) return response;
     if (call.method === 'GET' && /^\/branches\/[^/]+\/staff-skills$/.test(call.path))
