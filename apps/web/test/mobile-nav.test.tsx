@@ -74,12 +74,13 @@ function Harness({ me, onLogout }: { me: Me; onLogout: () => void }) {
 
 describe('mobile navigation', () => {
   it.each([
-    ['owner', fromRole('owner'), ['/hop-chat', '/khach-hang']],
-    ['manager', fromRole('manager'), ['/hop-chat', '/khach-hang']],
-    ['sale', fromRole('sale'), ['/hop-chat', '/khach-hang']],
-    ['technician', fromRole('technician'), ['/hop-chat', '/khach-hang']],
+    ['owner', fromRole('owner'), ['/hop-chat', '/khach-hang', '/lich-hen']],
+    ['manager', fromRole('manager'), ['/hop-chat', '/khach-hang', '/lich-hen']],
+    ['sale', fromRole('sale'), ['/hop-chat', '/khach-hang', '/lich-hen']],
+    ['technician', fromRole('technician'), ['/hop-chat', '/khach-hang', '/lich-hen']],
     ['custom chat only', { 'chat.view': { ...NONE, assigned: true } }, ['/hop-chat']],
     ['custom customers only', { 'customer.view': { ...NONE, assigned: true } }, ['/khach-hang']],
+    ['custom appointments only', { 'appointment.view': { ...NONE, own: true } }, ['/lich-hen']],
     ['no permissions', {}, []],
     ['empty scope', { 'chat.view': NONE }, []],
   ] as const)('shows only built quick routes for %s', (_, permissions, hrefs) => {
@@ -112,8 +113,18 @@ describe('mobile navigation', () => {
   });
 
   it.each([
-    ['owner', ['Hộp chat Zalo', 'Khách hàng', 'Nhân viên & quyền', 'Nhật ký hoạt động', 'Cài đặt']],
-    ['manager', ['Hộp chat Zalo', 'Khách hàng', 'Nhân viên & quyền', 'Cài đặt']],
+    [
+      'owner',
+      [
+        'Hộp chat Zalo',
+        'Khách hàng',
+        'Lịch hẹn',
+        'Nhân viên & quyền',
+        'Nhật ký hoạt động',
+        'Cài đặt',
+      ],
+    ],
+    ['manager', ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Nhân viên & quyền', 'Cài đặt']],
   ] as const)('opens the ordered workspace for %s and logs out once', async (role, labels) => {
     const onLogout = vi.fn();
     render(<Harness me={makeMe(fromRole(role))} onLogout={onLogout} />);
@@ -133,13 +144,13 @@ describe('mobile navigation', () => {
     expect(onLogout).toHaveBeenCalledTimes(1);
   });
 
-  // S3-18a; US-CUS-01; brainstorm §3.1: the bottom bar reads Chat, Khách, Thêm (in that order).
-  it('orders the bar Chat, Khách, Thêm and marks Khách current under /khach-hang', () => {
+  // The quick bar follows workspace order and keeps the appointment entry permission-scoped.
+  it('orders Chat, Khách, Lịch, Thêm and marks Khách current under /khach-hang', () => {
     pathname = '/khach-hang/customer-a';
     render(<Harness me={makeMe(fromRole('sale'))} onLogout={vi.fn()} />);
     const nav = screen.getByRole('navigation', { name: 'Điều hướng nhanh' });
     const entries = [...nav.querySelectorAll('a, button')];
-    expect(entries.map((entry) => entry.textContent)).toEqual(['Chat', 'Khách', 'Thêm']);
+    expect(entries.map((entry) => entry.textContent)).toEqual(['Chat', 'Khách', 'Lịch', 'Thêm']);
     expect(within(nav).getByRole('link', { name: 'Khách' }).getAttribute('href')).toBe(
       '/khach-hang',
     );

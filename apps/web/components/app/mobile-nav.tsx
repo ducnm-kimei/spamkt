@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Ellipsis, MessageCircle, Users } from 'lucide-react';
+import { CalendarDays, Ellipsis, MessageCircle, Users } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import type { Me } from '@/lib/auth/use-me';
 import { cn } from '@/lib/utils';
@@ -13,6 +13,7 @@ import { isNavCurrent, visibleNavItems } from './nav';
 const QUICK = {
   inbox: { icon: MessageCircle, label: 'chat' },
   customers: { icon: Users, label: 'customers' },
+  appointments: { icon: CalendarDays, label: 'appointments' },
 } as const;
 export const mobileNavItems = (me: Pick<Me, 'permissions'>) =>
   visibleNavItems(me).filter((item) => item.key in QUICK);

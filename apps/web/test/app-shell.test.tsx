@@ -444,10 +444,20 @@ describe('demo sidebar', () => {
   });
 
   it.each([
-    ['owner', ['Hộp chat Zalo', 'Khách hàng', 'Nhân viên & quyền', 'Nhật ký hoạt động', 'Cài đặt']],
-    ['manager', ['Hộp chat Zalo', 'Khách hàng', 'Nhân viên & quyền', 'Cài đặt']],
-    ['sale', ['Hộp chat Zalo', 'Khách hàng', 'Cài đặt']],
-    ['technician', ['Hộp chat Zalo', 'Khách hàng', 'Cài đặt']],
+    [
+      'owner',
+      [
+        'Hộp chat Zalo',
+        'Khách hàng',
+        'Lịch hẹn',
+        'Nhân viên & quyền',
+        'Nhật ký hoạt động',
+        'Cài đặt',
+      ],
+    ],
+    ['manager', ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Nhân viên & quyền', 'Cài đặt']],
+    ['sale', ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Cài đặt']],
+    ['technician', ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Cài đặt']],
     ['custom', ['Hộp chat Zalo', 'Cài đặt']],
   ] as const)('renders the ordered groups for %s', async (role, labels) => {
     const grants =
