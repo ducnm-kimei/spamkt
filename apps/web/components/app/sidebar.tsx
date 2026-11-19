@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Flower2,
+  CalendarDays,
   MessageCircle,
   ScrollText,
   Settings,
@@ -19,10 +20,14 @@ import { cn } from '@/lib/utils';
 import { BranchSelector } from './branch-selector';
 import { isNavCurrent, navGroups, visibleNavItems, type NavItem } from './nav';
 import { ProfileMenu } from './profile-menu';
+import { Badge } from '@/components/ui/badge';
+import { can } from '@/lib/auth/use-me';
+import { usePendingAppointmentCount } from '@/lib/appointments/queries';
 
 const icons = {
   inbox: MessageCircle,
   customers: Users,
+  appointments: CalendarDays,
   staff: UsersRound,
   auditLog: ScrollText,
   settings: Settings,
@@ -83,6 +88,12 @@ export function Sidebar({
   onLogout: () => void;
 }>) {
   const t = useTranslations('shell');
+  const pending = usePendingAppointmentCount(can(me, 'appointment.approve'));
+  const navItems = visibleNavItems(me).map((item) =>
+    item.key === 'appointments' && pending.data?.count
+      ? { ...item, badge: <Badge tone="warning">{pending.data.count}</Badge> }
+      : item,
+  );
   return (
     <aside className="fixed inset-y-0 left-0 z-30 flex w-[236px] flex-col border-r border-line bg-surface-raised px-[18px] pt-8 pb-4 min-[761px]:max-[1350px]:w-[212px] min-[761px]:max-[1350px]:px-3 phone:hidden">
       <Link
@@ -117,7 +128,7 @@ export function Sidebar({
       </div>
       <p className="mb-3 px-3 text-xs tracking-widest text-ink-muted uppercase">{t('workspace')}</p>
       <nav aria-label={t('mainNav')} className="min-h-0 flex-1 overflow-y-auto px-1 pb-4">
-        <NavList items={visibleNavItems(me)} />
+        <NavList items={navItems} />
       </nav>
       <ProfileMenu me={me} branchId={branch} onLogout={onLogout} />
     </aside>

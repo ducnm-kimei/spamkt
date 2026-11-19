@@ -30,15 +30,15 @@ const fromRole = (role: SystemRoleKey): Pick<Me, 'permissions'> => ({
     ]),
   ),
 });
-const ownerKeys = ['inbox', 'customers', 'staff', 'auditLog', 'settings'];
+const ownerKeys = ['inbox', 'customers', 'appointments', 'staff', 'auditLog', 'settings'];
 
 describe('navigation', () => {
   it.each([
     ['owner', ownerKeys],
-    ['manager', ['inbox', 'customers', 'staff', 'settings']],
-    ['sale', ['inbox', 'customers', 'settings']],
-    ['technician', ['inbox', 'customers', 'settings']],
-    ['doctor', ['inbox', 'customers', 'settings']],
+    ['manager', ['inbox', 'customers', 'appointments', 'staff', 'settings']],
+    ['sale', ['inbox', 'customers', 'appointments', 'settings']],
+    ['technician', ['inbox', 'customers', 'appointments', 'settings']],
+    ['doctor', ['inbox', 'customers', 'appointments', 'settings']],
   ] as const)('shows the ordered menu for %s', (role, keys) => {
     expect(visibleNavItems(fromRole(role)).map((item) => item.key)).toEqual(keys);
   });
@@ -53,7 +53,7 @@ describe('navigation', () => {
 
   it('links only to existing screens', () => {
     for (const item of visibleNavItems(fromRole('owner'))) {
-      expect(['/', '/lich-hen']).not.toContain(item.href);
+      expect(item.href).not.toBe('/');
       expect(item.href).not.toContain('san-pham');
     }
     for (const item of NAV_ITEMS) {
@@ -78,6 +78,17 @@ describe('navigation', () => {
     const keys = NAV_ITEMS.map((item) => item.key);
     expect(keys.indexOf('customers')).toBe(keys.indexOf('inbox') + 1);
     expect(NAV_ITEMS.find((item) => item.key === 'customers')?.href).toBe('/khach-hang');
+  });
+
+  it('shows appointments only with appointment.view', () => {
+    expect(visibleNavItems({ permissions: {} }).map((item) => item.key)).not.toContain(
+      'appointments',
+    );
+    expect(
+      visibleNavItems({ permissions: { 'appointment.view': { ...NONE, own: true } } }).map(
+        (item) => item.key,
+      ),
+    ).toContain('appointments');
   });
 
   it.each(['tenant.settings', 'channel.view', 'neither'] as const)(

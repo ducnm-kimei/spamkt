@@ -111,6 +111,7 @@
       "label": "Điều hướng nhanh",
       "chat": "Chat",
       "customers": "Khách",
+      "appointments": "Lịch",
       "more": "Thêm"
     },
     "more": {
@@ -130,6 +131,7 @@
     "nav": {
       "inbox": "Hộp chat Zalo",
       "customers": "Khách hàng",
+      "appointments": "Lịch hẹn",
       "account": "Tài khoản của tôi",
       "staff": "Nhân viên & quyền",
       "settings": "Cài đặt",
@@ -149,6 +151,47 @@
       "title": "Không tải được thông tin tài khoản",
       "body": "Đã có lỗi khi tải hồ sơ của bạn. Thử lại sau ít phút.",
       "retry": "Thử lại"
+    }
+  },
+  "appointments": {
+    "title": "Lịch hẹn",
+    "create": "Tạo lịch hẹn",
+    "loading": "Đang tải lịch hẹn",
+    "loadError": "Không tải được lịch hẹn.",
+    "retry": "Thử lại",
+    "unassigned": "Chưa gán",
+    "overdue": "Quá giờ hẹn",
+    "notNotified": "Chưa báo khách",
+    "tabs": {
+      "label": "Chế độ xem lịch hẹn",
+      "day": "Theo ngày",
+      "week": "Theo tuần",
+      "pending": "Chờ duyệt ({count})"
+    },
+    "date": {
+      "label": "Ngày xem lịch",
+      "previous": "Ngày trước",
+      "next": "Ngày tiếp theo"
+    },
+    "empty": {
+      "day": "Không có lịch nào trong ngày này.",
+      "week": "Không có lịch nào trong tuần này.",
+      "pending": "Chưa có yêu cầu nào chờ duyệt."
+    },
+    "week": {
+      "count": "{count} lịch",
+      "more": "+{count} lịch"
+    },
+    "status": {
+      "pending": "Chờ duyệt",
+      "proposed": "Đề xuất giờ khác",
+      "confirmed": "Đã xác nhận",
+      "rejected": "Từ chối",
+      "checked_in": "Đã check-in",
+      "in_progress": "Đang làm",
+      "completed": "Hoàn thành",
+      "cancelled": "Đã hủy",
+      "no_show": "Vắng mặt"
     }
   },
   "account": {
