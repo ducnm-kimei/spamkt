@@ -16,6 +16,7 @@ import {
   appointmentActions,
   appointmentErrorKey,
   appointmentReasonKey,
+  type AppointmentDetail,
   useAppointment,
   useAppointmentMutation,
 } from '@/lib/appointments/detail';
@@ -34,7 +35,7 @@ export function AppointmentSheet({
 }: Readonly<{
   id: string;
   onClose: () => void;
-  onEdit?: () => void;
+  onEdit?: (appointment: AppointmentDetail) => void;
   branches?: readonly { id: string; name: string }[];
 }>) {
   const t = useTranslations('appointments.detail');
@@ -106,7 +107,7 @@ export function AppointmentSheet({
                 variant={action === 'reject' || action === 'cancel' ? 'outline' : 'default'}
                 onClick={() =>
                   action === 'edit'
-                    ? onEdit?.()
+                    ? onEdit?.(appointment)
                     : action === 'confirm' ||
                         action === 'propose' ||
                         action === 'reject' ||
@@ -123,6 +124,9 @@ export function AppointmentSheet({
       >
         <div className="flex items-center gap-2">
           <Badge>{appointmentText(`status.${status}` as 'status.pending')}</Badge>
+          {appointment.customerNotNotified ? (
+            <Badge tone="warning">{appointmentText('notNotified')}</Badge>
+          ) : null}
         </div>
         <dl className="grid gap-2 text-sm">
           <div>

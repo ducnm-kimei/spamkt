@@ -2,7 +2,7 @@
 
 import { CalendarDays, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -27,6 +27,8 @@ import {
 } from '@/lib/appointments/queries';
 import { DaySchedule, PendingSchedule, WeekSchedule } from './schedule-views';
 import { AppointmentSheet } from './appointment-sheet';
+import { AppointmentForm } from './appointment-form';
+import type { AppointmentDetail } from '@/lib/appointments/detail';
 
 const todayInVietnam = () =>
   new Intl.DateTimeFormat('en-CA', {
@@ -48,6 +50,8 @@ export function AppointmentsPage({ me }: Readonly<{ me: Me }>) {
   const search = useSearchParams();
   const rawTab = search.get('tab');
   const appointmentId = search.get('id');
+  const [form, setForm] = useState<'create' | AppointmentDetail | null>(null);
+  const edit = form !== 'create' && form?.id === appointmentId ? form : null;
   const canApprove = can(me, 'appointment.approve');
   const tab = parseTab(search.get('tab'), canApprove);
   const date = parseDate(search.get('date'), todayInVietnam());
@@ -91,7 +95,7 @@ export function AppointmentsPage({ me }: Readonly<{ me: Me }>) {
         title={t('title')}
         actions={
           can(me, 'appointment.create') ? (
-            <Button disabled aria-disabled="true">
+            <Button onClick={() => setForm('create')}>
               <Plus aria-hidden="true" />
               {t('create')}
             </Button>
@@ -203,12 +207,26 @@ export function AppointmentsPage({ me }: Readonly<{ me: Me }>) {
           <PendingSchedule items={items} detailQuery={search.toString()} />
         ) : null}
       </section>
-      {appointmentId ? (
+      {appointmentId && form !== 'create' && !edit ? (
         <AppointmentSheet
           key={appointmentId}
           id={appointmentId}
           branches={me.branches}
           onClose={closeSheet}
+          onEdit={setForm}
+        />
+      ) : null}
+      {form === 'create' || edit ? (
+        <AppointmentForm
+          key={edit?.id ?? 'create'}
+          me={me}
+          date={date}
+          appointment={edit ?? undefined}
+          onClose={() => setForm(null)}
+          onAccessLost={() => {
+            setForm(null);
+            if (edit) closeSheet();
+          }}
         />
       ) : null}
     </div>
