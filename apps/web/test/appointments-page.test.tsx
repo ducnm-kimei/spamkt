@@ -31,6 +31,9 @@ vi.mock('../lib/appointments/queries', () => ({
   usePendingAppointmentCount: () => ({ data: { count: 2 } }),
   useAppointmentsRealtime: vi.fn(),
 }));
+vi.mock('../components/appointments/appointment-sheet', () => ({
+  AppointmentSheet: () => null,
+}));
 
 const scope = (value: 'all' | 'branch' | 'assigned' | 'own') => ({
   all: value === 'all',

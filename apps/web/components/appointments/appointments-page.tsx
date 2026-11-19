@@ -26,6 +26,7 @@ import {
   usePendingAppointments,
 } from '@/lib/appointments/queries';
 import { DaySchedule, PendingSchedule, WeekSchedule } from './schedule-views';
+import { AppointmentSheet } from './appointment-sheet';
 
 const todayInVietnam = () =>
   new Intl.DateTimeFormat('en-CA', {
@@ -46,6 +47,7 @@ export function AppointmentsPage({ me }: Readonly<{ me: Me }>) {
   const router = useRouter();
   const search = useSearchParams();
   const rawTab = search.get('tab');
+  const appointmentId = search.get('id');
   const canApprove = can(me, 'appointment.approve');
   const tab = parseTab(search.get('tab'), canApprove);
   const date = parseDate(search.get('date'), todayInVietnam());
@@ -62,6 +64,11 @@ export function AppointmentsPage({ me }: Readonly<{ me: Me }>) {
     if (next.tab) params.set('tab', next.tab);
     if (next.date) params.set('date', next.date);
     router.replace(`/lich-hen?${params.toString()}`, { scroll: false });
+  };
+  const closeSheet = () => {
+    const params = new URLSearchParams(search.toString());
+    params.delete('id');
+    router.replace(`/lich-hen${params.size ? `?${params.toString()}` : ''}`, { scroll: false });
   };
   useEffect(() => {
     if (rawTab !== 'cho-duyet' || canApprove) return;
@@ -157,6 +164,11 @@ export function AppointmentsPage({ me }: Readonly<{ me: Me }>) {
               : t('tabs.pending', { count: count.data?.count ?? 0 })
         }
       >
+        {active.data && tab === 'tuan' && active.data.truncated ? (
+          <div className="mb-3">
+            <Notice tone="warning">{t('truncated')}</Notice>
+          </div>
+        ) : null}
         {active.isPending ? (
           <div role="status" className="flex flex-col gap-3">
             <span className="sr-only">{t('loading')}</span>
@@ -176,16 +188,22 @@ export function AppointmentsPage({ me }: Readonly<{ me: Me }>) {
         {active.data && items.length === 0 && tab === 'tuan' ? (
           <EmptyState as="h2" title={t('empty.week')} description={t('empty.week')} />
         ) : null}
-        {active.data && tab === 'ngay' ? <DaySchedule items={items} /> : null}
+        {active.data && tab === 'ngay' ? (
+          <DaySchedule items={items} detailQuery={search.toString()} />
+        ) : null}
         {active.data && tab === 'tuan' && items.length > 0 ? (
           <WeekSchedule
             items={items}
             date={date}
+            detailQuery={search.toString()}
             onSelectDay={(selected) => updateUrl({ tab: 'ngay', date: selected })}
           />
         ) : null}
-        {active.data && tab === 'cho-duyet' ? <PendingSchedule items={items} /> : null}
+        {active.data && tab === 'cho-duyet' ? (
+          <PendingSchedule items={items} detailQuery={search.toString()} />
+        ) : null}
       </section>
+      {appointmentId ? <AppointmentSheet id={appointmentId} onClose={closeSheet} /> : null}
     </div>
   );
 }
