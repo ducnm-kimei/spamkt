@@ -692,6 +692,16 @@
           "closureDuplicate": "Ngày đóng cửa bị trùng."
         }
       },
+      "skills": {
+        "title": "Kỹ năng",
+        "doctor": "Bác sỹ",
+        "accepting": "Nhận lịch",
+        "services": "Dịch vụ làm được",
+        "doctorOnly": "Chỉ bác sỹ",
+        "save": "Lưu",
+        "empty": "Chưa có nhân viên nào ở cơ sở này.",
+        "loading": "Đang tải kỹ năng"
+      },
       "branchServices": {
         "title": "Dịch vụ tại cơ sở",
         "enabled": "Bật",

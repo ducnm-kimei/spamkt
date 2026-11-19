@@ -76,6 +76,8 @@ function setup({
       });
     if (call.path === '/services' && call.method === 'GET') return json({ items: [] });
     if (call.path.endsWith('/services') && call.method === 'GET') return json({ items: [] });
+    if (call.method === 'GET' && /^\/branches\/[^/]+\/staff-skills$/.test(call.path))
+      return json({ items: [] });
     if (call.method === 'GET' && call.path.endsWith('/booking-settings'))
       return json({
         branchId: call.path.split('/')[2]!,
