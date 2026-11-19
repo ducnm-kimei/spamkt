@@ -11,6 +11,7 @@ import { useAuthSession } from '@/lib/auth/auth-provider';
 export const TIMELINE_GROUPS = {
   all: undefined,
   messages: 'conversation_day',
+  appointments: 'appointment',
   notes: 'internal_note,customer_note',
   assignees: 'assignee',
   profile: 'profile_change,merge',

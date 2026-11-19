@@ -97,13 +97,13 @@ const withMe = (keys: string[]) => (call: Call) =>
   call.path === '/me' ? json(meWith(keys)) : undefined;
 
 describe('history tab', () => {
-  it('renders an appointment timeline item', async () => {
-    script({
+  it('renders appointment time, service and localized status, links to details and filters', async () => {
+    const calls = script({
       items: [
         {
           kind: 'appointment',
           id: uid(80),
-          ...base,
+          at: '2026-11-13T02:30:00Z',
           serviceName: 'Chăm sóc da',
           status: 'pending',
         },
@@ -112,7 +112,33 @@ describe('history tab', () => {
     const user = userEvent.setup();
     renderScreen(<CustomerProfile id={ID} />);
     await user.click(await screen.findByRole('tab', { name: 'Lịch sử' }));
+    expect(await screen.findByText('Lịch hẹn · Chăm sóc da · Chờ duyệt')).toBeTruthy();
+    expect(screen.getByText('09:30').getAttribute('datetime')).toBe('2026-11-13T02:30:00Z');
+    expect(screen.getByRole('link', { name: 'Mở lịch hẹn' }).getAttribute('href')).toBe(
+      `/lich-hen?id=${uid(80)}`,
+    );
+    await user.selectOptions(screen.getByLabelText('Lọc'), 'Lịch hẹn');
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (call) => call.path.endsWith('/timeline') && call.search.includes('kinds=appointment'),
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it('omits an unrecognized appointment status and keeps the detail link', async () => {
+    script({
+      items: [
+        { kind: 'appointment', id: uid(80), ...base, serviceName: 'Chăm sóc da', status: 'x' },
+      ],
+    });
+    const user = userEvent.setup();
+    renderScreen(<CustomerProfile id={ID} />);
+    await user.click(await screen.findByRole('tab', { name: 'Lịch sử' }));
     expect(await screen.findByText('Lịch hẹn · Chăm sóc da')).toBeTruthy();
+    expect(screen.queryByText(/· x$/)).toBeNull();
+    expect(screen.getByRole('link', { name: 'Mở lịch hẹn' })).toBeTruthy();
   });
 
   it('asks for 30 without kinds, filters, pages by cursor and shows plain text', async () => {
