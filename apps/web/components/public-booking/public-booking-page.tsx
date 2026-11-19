@@ -16,6 +16,7 @@ import {
 } from '@/lib/public-booking/api';
 import { formatDate, formatTime, messageKeyFor } from '@/lib/public-booking/model';
 import { ConfirmStep } from './confirm-step';
+import { ProposalView } from './proposal-view';
 import { ServiceStep } from './service-step';
 import { TimeStep, type TimeSelection } from './time-step';
 
@@ -23,6 +24,7 @@ const stepLabels = ['serviceStep', 'timeStep', 'confirmStep'] as const;
 
 export function PublicBookingPage({ token }: Readonly<{ token: string }>) {
   const t = useTranslations('publicBooking');
+  const [proposalError, setProposalError] = useState<'invalidLink' | 'bookingDisabled'>();
   const view = useQuery({
     queryKey: ['public-booking', token, 'view'],
     queryFn: () => fetchView(token),
@@ -32,15 +34,8 @@ export function PublicBookingPage({ token }: Readonly<{ token: string }>) {
     refetchOnReconnect: false,
     networkMode: 'always',
   });
-  const error = view.error;
-  const apiError = error instanceof ApiError ? error : null;
-  const invalid =
-    apiError?.status === 404 ||
-    apiError?.code === 'BOOKING_LINK_INVALID' ||
-    view.data?.kind === 'proposal';
-  const disabled = apiError?.status === 403 || apiError?.code === 'BOOKING_DISABLED';
-  const errorKey = messageKeyFor(error);
-  const retryAfter = apiError?.retryAfterSeconds;
+  const errorKey = proposalError ?? messageKeyFor(view.error);
+  const retryAfter = view.error instanceof ApiError ? view.error.retryAfterSeconds : null;
 
   return (
     <main className="min-h-dvh bg-surface px-4 py-6 text-ink sm:py-12">
@@ -56,18 +51,14 @@ export function PublicBookingPage({ token }: Readonly<{ token: string }>) {
               <Skeleton className="h-8 w-2/3" />
               <Skeleton className="h-24" />
             </div>
-          ) : invalid || disabled || error ? (
+          ) : proposalError || view.error ? (
             <>
               <h1 className="text-2xl font-bold">{t('title')}</h1>
               <Notice tone="danger" live>
-                {invalid
-                  ? t('invalidLink')
-                  : disabled
-                    ? t('bookingDisabled')
-                    : errorKey === 'rateLimited' && retryAfter != null
-                      ? t('rateLimitedSeconds', { seconds: retryAfter })
-                      : t(errorKey)}
-                {!invalid && !disabled && errorKey === 'network' ? (
+                {errorKey === 'rateLimited' && retryAfter !== null
+                  ? t('rateLimitedSeconds', { seconds: retryAfter })
+                  : t(errorKey)}
+                {errorKey === 'network' ? (
                   <Button
                     className="mt-2 block"
                     variant="outline"
@@ -79,7 +70,9 @@ export function PublicBookingPage({ token }: Readonly<{ token: string }>) {
               </Notice>
             </>
           ) : view.data?.kind === 'booking' ? (
-            <BookingFlow key={token} token={token} view={view.data} />
+            <BookingFlow token={token} view={view.data} />
+          ) : view.data?.kind === 'proposal' ? (
+            <ProposalView token={token} view={view.data} onUnavailable={setProposalError} />
           ) : null}
         </div>
       </div>
@@ -96,7 +89,7 @@ function BookingFlow({ token, view }: Readonly<{ token: string; view: BookingVie
     performer: '',
   });
   const [hold, setHold] = useState<BookingHold>();
-  const [receipt, setReceipt] = useState<BookingReceipt>();
+  const [receipt, setReceipt] = useState<BookingReceipt | 'alreadyOpen'>();
   const heading = useRef<HTMLHeadingElement>(null);
   const thanks = useRef<HTMLHeadingElement>(null);
   const service = view.services.find(({ id }) => id === serviceId);
@@ -127,20 +120,24 @@ function BookingFlow({ token, view }: Readonly<{ token: string; view: BookingVie
             <Check aria-hidden="true" />
           </span>
           <h2 ref={thanks} tabIndex={-1} className="text-xl font-bold">
-            {t('thanks')}
+            {t(receipt === 'alreadyOpen' ? 'alreadyOpen' : 'thanks')}
           </h2>
-          <p className="font-semibold">
-            {t('receiptSummary', {
-              service: receipt.serviceName,
-              date: formatDate(receipt.startsAt),
-              time: formatTime(receipt.startsAt),
-            })}
-          </p>
-          <p className="text-sm text-ink-muted">{view.branch.name}</p>
-          <p className="rounded-full bg-brand-soft px-3 py-1 text-sm font-semibold text-brand-deep">
-            {t('pending')}
-          </p>
-          <p className="text-sm text-ink-muted">{t('followUp')}</p>
+          {receipt === 'alreadyOpen' ? null : (
+            <>
+              <p className="font-semibold">
+                {t('receiptSummary', {
+                  service: receipt.serviceName,
+                  date: formatDate(receipt.startsAt),
+                  time: formatTime(receipt.startsAt),
+                })}
+              </p>
+              <p className="text-sm text-ink-muted">{view.branch.name}</p>
+              <p className="rounded-full bg-brand-soft px-3 py-1 text-sm font-semibold text-brand-deep">
+                {t('pending')}
+              </p>
+              <p className="text-sm text-ink-muted">{t('followUp')}</p>
+            </>
+          )}
         </section>
       ) : (
         <>
@@ -189,6 +186,7 @@ function BookingFlow({ token, view }: Readonly<{ token: string; view: BookingVie
                 setStep(1);
               }}
               onSubmitted={setReceipt}
+              onAlreadyOpen={() => setReceipt('alreadyOpen')}
             />
           ) : null}
         </>

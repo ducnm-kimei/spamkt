@@ -4,6 +4,7 @@ import {
   publicHoldResponseSchema,
   publicSlotsResponseSchema,
 } from '@spamkt/shared';
+import { z } from 'zod';
 import { ApiError, createApiClient, unwrap } from '@/lib/api/client';
 import type { operations } from '@/lib/api/schema';
 import { serverSkewMs } from './model';
@@ -77,6 +78,28 @@ export function submitRequest(token: string, body: RequestBody, idempotencyKey: 
   );
 }
 
+const proposalConfirmationSchema = z.strictObject({
+  status: z.literal('confirmed'),
+  startsAt: z.iso.datetime(),
+});
+
+export function confirmProposal(token: string) {
+  return publicCall(async () =>
+    proposalConfirmationSchema.parse(
+      await unwrap(
+        createApiClient().POST('/public/booking/{token}/proposal/confirm', {
+          ...privacy,
+          params: { path: { token } },
+        }),
+      ),
+    ),
+  );
+}
+
 export type BookingView = Extract<Awaited<ReturnType<typeof fetchView>>, { kind: 'booking' }>;
+export type BookingProposalView = Extract<
+  Awaited<ReturnType<typeof fetchView>>,
+  { kind: 'proposal' }
+>;
 export type BookingHold = Awaited<ReturnType<typeof holdSlot>>;
 export type BookingReceipt = Awaited<ReturnType<typeof submitRequest>>;

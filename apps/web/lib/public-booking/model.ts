@@ -25,6 +25,12 @@ export function messageKeyFor(error: unknown) {
   switch (error.code) {
     case 'RATE_LIMITED':
       return 'rateLimited';
+    case codes.BOOKING_LINK_INVALID:
+      return 'invalidLink';
+    case codes.BOOKING_DISABLED:
+      return 'bookingDisabled';
+    case codes.BOOKING_ALREADY_OPEN:
+      return 'alreadyOpen';
     case codes.SLOT_TAKEN:
       return 'slotTaken';
     case codes.HOLD_EXPIRED:
@@ -34,6 +40,8 @@ export function messageKeyFor(error: unknown) {
     case codes.CONSENT_TEXT_CHANGED:
       return 'consentChanged';
     default:
+      if (error.status === 404) return 'invalidLink';
+      if (error.status === 403) return 'bookingDisabled';
       return error.status === 429 ? 'rateLimited' : 'network';
   }
 }
