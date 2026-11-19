@@ -56,7 +56,7 @@
     "invalidPhone": "Số điện thoại không hợp lệ.",
     "submit": "Xác nhận đặt lịch",
     "thanks": "Yêu cầu đặt lịch đã được gửi",
-    "alreadyOpen": "Spa đã nhận yêu cầu của bạn. Vui lòng kiểm tra Zalo hoặc liên hệ spa.",
+    "alreadyOpen": "Bạn đang có một yêu cầu đặt lịch với spa. Vui lòng kiểm tra Zalo hoặc liên hệ spa.",
     "receiptSummary": "{service} · {date} lúc {time}",
     "pending": "Chờ nhân viên xác nhận",
     "followUp": "Spa sẽ nhắn Zalo khi có kết quả.",
