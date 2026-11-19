@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IntlProvider } from 'use-intl';
 import { AppointmentsPage } from '../components/appointments/appointments-page';
@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   } as {
     isPending: boolean;
     isError: boolean;
-    data?: { items: never[]; truncated: boolean };
+    data?: { items: import('../lib/appointments/model').Appointment[]; truncated: boolean };
     refetch: () => void;
   },
   search: 'tab=cho-duyet&date=2026-11-15&id=appointment-id',
@@ -30,6 +30,11 @@ vi.mock('../lib/appointments/queries', () => ({
   usePendingAppointments: () => mocks.query,
   usePendingAppointmentCount: () => ({ data: { count: 2 } }),
   useAppointmentsRealtime: vi.fn(),
+}));
+vi.mock('../components/appointments/appointment-sheet', () => ({
+  AppointmentSheet: ({ onClose }: { onClose: () => void }) => (
+    <button onClick={onClose}>Close sheet</button>
+  ),
 }));
 
 const scope = (value: 'all' | 'branch' | 'assigned' | 'own') => ({
@@ -85,6 +90,52 @@ afterEach(() => {
 });
 
 describe('appointments page shell', () => {
+  it('removes only id when closing the sheet', () => {
+    show(makeMe('owner'));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
+    expect(mocks.replace).toHaveBeenCalledWith('/lich-hen?tab=cho-duyet&date=2026-11-15', {
+      scroll: false,
+    });
+  });
+
+  it('keeps tab and date on appointment cards and warns when the week is truncated', () => {
+    mocks.search = 'tab=cho-duyet&date=2026-11-15';
+    mocks.query.data = {
+      truncated: true,
+      items: [
+        {
+          id: 'a',
+          branchId: 'b',
+          serviceId: 's',
+          serviceName: 'Peel da',
+          status: 'pending',
+          version: 1,
+          customer: { id: null, name: 'Khách' },
+          performerUserId: null,
+          performerName: null,
+          startsAt: '2026-11-15T07:30:00Z',
+          endsAt: '2026-11-15T08:15:00Z',
+          blockedUntil: '2026-11-15T08:30:00Z',
+          customerNotNotified: false,
+          contactPhoneE164: null,
+          customerNote: null,
+          internalNote: null,
+          resourceId: null,
+          contactName: null,
+        },
+      ],
+    };
+    const view = show(makeMe('owner'));
+    expect(screen.getByRole('link').getAttribute('href')).toBe(
+      '/lich-hen?tab=cho-duyet&date=2026-11-15&id=a',
+    );
+    view.unmount();
+    mocks.search = 'tab=tuan&date=2026-11-15';
+    show(makeMe('owner'));
+    expect(
+      screen.getByText('Tuần này có hơn 500 lịch, chỉ hiển thị một phần, hãy chọn xem theo ngày'),
+    ).toBeTruthy();
+  });
   it.each(['owner', 'manager'] as const)('%s can see pending and create controls', (role) => {
     show(makeMe(role));
     expect(screen.getByRole('tab', { name: 'Chờ duyệt (2)' })).toBeTruthy();

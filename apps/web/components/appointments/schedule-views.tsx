@@ -23,11 +23,12 @@ const formatDay = (value: string) =>
 function AppointmentCard({
   item,
   pending = false,
-}: Readonly<{ item: Appointment; pending?: boolean }>) {
+  detailQuery = '',
+}: Readonly<{ item: Appointment; pending?: boolean; detailQuery?: string }>) {
   const t = useTranslations('appointments');
   return (
     <Link
-      href={`/lich-hen?id=${encodeURIComponent(item.id)}`}
+      href={`/lich-hen?${new URLSearchParams({ ...Object.fromEntries(new URLSearchParams(detailQuery)), id: item.id }).toString()}`}
       className="block rounded-card border border-line bg-surface-raised p-3 text-ink hover:border-brand focus-visible:outline-2 focus-visible:outline-brand"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -63,7 +64,10 @@ function AppointmentCard({
   );
 }
 
-export function DaySchedule({ items }: Readonly<{ items: Appointment[] }>) {
+export function DaySchedule({
+  items,
+  detailQuery,
+}: Readonly<{ items: Appointment[]; detailQuery?: string }>) {
   const t = useTranslations('appointments');
   if (items.length === 0)
     return <EmptyState as="h2" title={t('empty.day')} description={t('empty.day')} />;
@@ -74,13 +78,19 @@ export function DaySchedule({ items }: Readonly<{ items: Appointment[] }>) {
         {columns.map((column) => (
           <section
             key={column.id ?? 'unassigned'}
-            aria-label={column.name}
+            aria-label={
+              column.id === null ? t('unassigned') : (column.items[0]?.performerName ?? t('staff'))
+            }
             className="hidden min-w-0 lg:block"
           >
-            <h2 className="mb-2 border-b border-line pb-2 text-sm font-semibold">{column.name}</h2>
+            <h2 className="mb-2 border-b border-line pb-2 text-sm font-semibold">
+              {column.id === null
+                ? t('unassigned')
+                : (column.items[0]?.performerName ?? t('staff'))}
+            </h2>
             <div className="flex flex-col gap-2">
               {column.items.map((item) => (
-                <AppointmentCard key={item.id} item={item} />
+                <AppointmentCard key={item.id} item={item} detailQuery={detailQuery} />
               ))}
             </div>
           </section>
@@ -90,7 +100,7 @@ export function DaySchedule({ items }: Readonly<{ items: Appointment[] }>) {
         {items
           .toSorted((a, b) => a.startsAt.localeCompare(b.startsAt))
           .map((item) => (
-            <AppointmentCard key={item.id} item={item} />
+            <AppointmentCard key={item.id} item={item} detailQuery={detailQuery} />
           ))}
       </div>
     </>
@@ -104,6 +114,7 @@ export function WeekSchedule({
 }: Readonly<{
   items: Appointment[];
   date: string;
+  detailQuery?: string;
   onSelectDay: (date: string) => void;
 }>) {
   const t = useTranslations('appointments');
@@ -152,7 +163,10 @@ export function WeekSchedule({
   );
 }
 
-export function PendingSchedule({ items }: Readonly<{ items: Appointment[] }>) {
+export function PendingSchedule({
+  items,
+  detailQuery,
+}: Readonly<{ items: Appointment[]; detailQuery?: string }>) {
   const t = useTranslations('appointments');
   if (items.length === 0)
     return <EmptyState as="h2" title={t('empty.pending')} description={t('empty.pending')} />;
@@ -161,7 +175,7 @@ export function PendingSchedule({ items }: Readonly<{ items: Appointment[] }>) {
       {items
         .toSorted((a, b) => a.startsAt.localeCompare(b.startsAt))
         .map((item) => (
-          <AppointmentCard key={item.id} item={item} pending />
+          <AppointmentCard key={item.id} item={item} pending detailQuery={detailQuery} />
         ))}
     </div>
   );
