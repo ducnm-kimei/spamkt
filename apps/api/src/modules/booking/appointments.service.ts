@@ -165,11 +165,14 @@ export class AppointmentsService {
               sql` OR `,
             )})`
           : sql`false`;
-        return sql`EXISTS (SELECT 1 FROM appointments a WHERE a.id=${row.id}::uuid AND ${where}) AS ${sql.identifier(route)}`;
+        return sql`EXISTS (SELECT 1 FROM appointments a WHERE a.id=${row.id}::uuid
+          AND EXISTS (SELECT 1 FROM branches b WHERE b.id=a.branch_id AND b.status='active')
+          AND ${where}) AS ${sql.identifier(route)}`;
       });
       const actionScopes = (
-        await tx.execute<Record<TransitionRoute, boolean>>(
-          sql`SELECT ${sql.join(coverageColumns, sql`, `)}`,
+        await tx.execute<Record<TransitionRoute, boolean> & { branchActive: boolean }>(
+          sql`SELECT EXISTS (SELECT 1 FROM branches b WHERE b.id=${row.branchId}::uuid
+            AND b.status='active') AS "branchActive", ${sql.join(coverageColumns, sql`, `)}`,
         )
       ).rows[0]!;
       const approveScope = shared.scopeOf(access.effective, 'appointment.approve');
@@ -185,7 +188,10 @@ export class AppointmentsService {
       return {
         ...maskAppointment(row),
         allowedActions: allowedActionsOf(
-          row,
+          {
+            ...row,
+            performerUserId: actionScopes.branchActive ? row.performerUserId : null,
+          },
           access.effective,
           actor.userId,
           (action) => (action === 'edit' ? editCovered : actionScopes[action]),
@@ -209,6 +215,16 @@ export class AppointmentsService {
       if (!scopes.length) throw denied();
       const parsed = appointmentAvailabilityQuerySchema.safeParse(raw ?? {});
       if (!parsed.success) throw new AppException(422, 'BAD_REQUEST');
+      if (parsed.data.excludeAppointmentId !== undefined) {
+        const viewScope = shared.scopeOf(effective, 'appointment.view');
+        if (!viewScope) throw scopedNotFound();
+        const inViewScope = await tx.execute(
+          sql`SELECT 1 FROM appointments a WHERE a.id=${parsed.data.excludeAppointmentId}::uuid
+            AND ${appointmentScopeWhere({ userId: actor.userId, scope: viewScope })}
+            LIMIT 1`,
+        );
+        if (!inViewScope.rows.length) throw scopedNotFound();
+      }
       const covered = await Promise.all(
         scopes.map((scope) =>
           branchCovered(

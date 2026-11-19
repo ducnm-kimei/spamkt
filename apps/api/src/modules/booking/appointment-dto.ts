@@ -49,6 +49,7 @@ export class AppointmentDetailDto extends AppointmentDto {
 export class AppointmentAvailabilityPerformerDto {
   @ApiProperty({ format: 'uuid' }) userId!: string;
   @ApiProperty() name!: string;
+  // This reports staff availability only; room/resource availability is reflected by slot.free.
   @ApiProperty() free!: boolean;
 }
 export class AppointmentAvailabilitySlotDto {

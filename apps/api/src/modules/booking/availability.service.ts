@@ -14,7 +14,7 @@ export class AvailabilityService {
   getAvailableSlots(tx: Tx, params: AvailabilityParams): Promise<Slot[]>;
   getAvailableSlots(tenantOrTx: string | Tx, params: AvailabilityParams): Promise<Slot[]> {
     const calculate = async (tx: Tx) =>
-      computeAvailableSlots(await loadAvailabilityInput(tx, params));
+      computeAvailableSlots({ ...(await loadAvailabilityInput(tx, params)), minLeadMinutes: 0 });
     return typeof tenantOrTx === 'string'
       ? withTenant(tenantOrTx, calculate)
       : calculate(tenantOrTx);
@@ -24,6 +24,7 @@ export class AvailabilityService {
     const input = await loadAvailabilityInput(tx, params);
     const candidates = computeAvailableSlots({
       ...input,
+      minLeadMinutes: 0,
       appointments: [],
       holds: [],
     });
@@ -47,10 +48,12 @@ export class AvailabilityService {
       performers: performers.map(({ userId }) => ({
         userId,
         name: nameById.get(userId) ?? '',
+        // performers[].free is staff-only; slot.free includes room/resource availability.
         free:
           evaluateSlot(
             {
               ...input,
+              minLeadMinutes: 0,
               resources: [],
               service: { ...input.service, resourceKind: null },
               preferredPerformerId: userId,

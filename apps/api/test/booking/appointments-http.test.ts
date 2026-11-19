@@ -113,6 +113,7 @@ beforeAll(async () => {
     ['customer.view', 'branch'],
   ]);
   await grant(ta, actors.sale.userId, branchA, [
+    ['appointment.create', 'assigned'],
     ['appointment.view', 'assigned'],
     ['customer.view', 'assigned'],
   ]);
@@ -286,6 +287,22 @@ describe('appointments HTTP', () => {
     expect(codeOf(await call('noView', '/appointments/not-a-uuid'))).toBe('403 PERMISSION_DENIED');
     expect(codeOf(await call('owner', '/appointments/not-a-uuid'))).toBe('404 NOT_FOUND');
   });
+  it('does not advertise transition actions for appointments in an archived branch', async () => {
+    await withTenant(ta, (tx) =>
+      tx.execute(
+        sql`UPDATE branches SET status='archived', archived_at=clock_timestamp() WHERE id=${branchA}`,
+      ),
+    );
+    try {
+      const detail = await call('owner', `/appointments/${appointmentA}`);
+      expect(detail.status, detail.text).toBe(200);
+      expect(json(detail.text).allowedActions).toEqual([]);
+    } finally {
+      await withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE branches SET status='active', archived_at=NULL WHERE id=${branchA}`),
+      );
+    }
+  });
   it('authorizes branch-scoped availability and reports free performers without exposing contacts', async () => {
     const date = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10);
     const query = (branchId: string, serviceId = serviceA, day = date) =>
@@ -310,6 +327,14 @@ describe('appointments HTTP', () => {
     expect(codeOf(await call('manager', query(branchB))).startsWith('404')).toBe(true);
     expect(codeOf(await call('tenantB', query(branchA))).startsWith('404')).toBe(true);
     expect(codeOf(await call('viewOnly', query(branchA))).startsWith('403')).toBe(true);
+    expect(
+      codeOf(
+        await call('sale', `${query(branchA)}&excludeAppointmentId=${appointmentB}`),
+      ).startsWith('404'),
+    ).toBe(true);
+    expect(
+      (await call('sale', `${query(branchA)}&excludeAppointmentId=${appointmentA}`)).status,
+    ).toBe(200);
     expect(
       codeOf(await call('owner', query(branchA, serviceA, '2026-02-30'))).startsWith('422'),
     ).toBe(true);
