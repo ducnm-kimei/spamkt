@@ -153,6 +153,25 @@ it('retries a network failure when the customer clicks Thử lại', async () =>
   expect(post).toHaveBeenCalledTimes(2);
 });
 
+it('remembers an uncertain confirmation across rate limiting before a consumed-link response', async () => {
+  let attempts = 0;
+  const post = show(() => {
+    if (++attempts === 1) throw new TypeError('Failed to fetch');
+    if (attempts === 2) return problem(429, 'RATE_LIMITED');
+    return problem(404, 'BOOKING_LINK_INVALID');
+  });
+  fireEvent.click(await confirmButton());
+  fireEvent.click(await screen.findByRole('button', { name: 'Thử lại' }));
+  await screen.findByText('Bạn thao tác quá nhanh, thử lại sau ít phút.');
+  fireEvent.click(await confirmButton());
+  const notice = await screen.findByText(/Có thể bạn đã xác nhận rồi|Link không hợp lệ/);
+  expect(notice.textContent).toBe(
+    'Có thể bạn đã xác nhận rồi. Vui lòng kiểm tra Zalo hoặc liên hệ spa.',
+  );
+  expect((await confirmButton()).disabled).toBe(true);
+  expect(post).toHaveBeenCalledTimes(3);
+});
+
 it('shows an uncertain outcome and stops submission when a network retry hits a consumed link', async () => {
   let attempts = 0;
   const post = show(() => {

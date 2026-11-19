@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
+import { ApiError } from '@/lib/api/client';
 import { confirmProposal, type BookingProposalView } from '@/lib/public-booking/api';
 import { formatDate, formatTime, messageKeyFor } from '@/lib/public-booking/model';
 
@@ -24,6 +25,7 @@ export function ProposalView({
   >();
   const [confirmedAt, setConfirmedAt] = useState<string>();
   const sending = useRef(false);
+  const uncertain = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const blocked = errorKey === 'slotTaken' || errorKey === 'proposal.confirmationUncertain';
 
@@ -33,7 +35,6 @@ export function ProposalView({
 
   async function confirm() {
     if (sending.current || blocked) return;
-    const retryAfterNetworkError = errorKey === 'network';
     sending.current = true;
     setPending(true);
     setErrorKey(undefined);
@@ -42,8 +43,14 @@ export function ProposalView({
       setConfirmedAt(startsAt);
     } catch (cause) {
       const key = messageKeyFor(cause);
-      if (key === 'invalidLink' && retryAfterNetworkError) {
-        // The first request may have confirmed the appointment and consumed the link.
+      if (
+        key === 'network' ||
+        (cause instanceof ApiError && cause.status >= 500 && cause.status < 600)
+      ) {
+        uncertain.current = true;
+      }
+      if (key === 'invalidLink' && uncertain.current) {
+        // An earlier request may have confirmed the appointment and consumed the link.
         setErrorKey('proposal.confirmationUncertain');
       } else if (key === 'invalidLink' || key === 'bookingDisabled') {
         onUnavailable(key);
