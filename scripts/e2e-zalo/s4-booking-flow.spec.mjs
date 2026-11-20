@@ -30,6 +30,11 @@ const test = base.extend({
 test.use({ trace: 'off', video: 'off', screenshot: 'off' });
 test.describe.configure({ mode: 'serial' });
 
+let s4Handoff;
+let s4Record;
+let s4ConversationId;
+let s4Phone;
+
 const isPerson = (p) => typeof p?.login === 'string' && p.login.length > 0 &&
   typeof p.password === 'string' && p.password.length > 0 && UUID.test(p.userId) &&
   typeof p.name === 'string' && p.name.length > 0;
@@ -140,6 +145,8 @@ test('S4 booking: customer message to completed appointment', async ({ browser }
     await step('s4-link', async (detail) => {
       h = await detail('handoff', takeHandoff);
       record = await detail('push-record-path', recordFile);
+      s4Handoff = h;
+      s4Record = record;
       saleA = await detail('sale-context', () => personPage(browser, contexts));
       manager = await detail('manager-context', () => personPage(browser, contexts));
       ktv = await detail('ktv-context', () => personPage(browser, contexts));
@@ -155,6 +162,7 @@ test('S4 booking: customer message to completed appointment', async ({ browser }
       await detail('seeded-thread-count', () => expect(thread).toHaveCount(1, wait));
       const href = await detail('seeded-thread-href', () => thread.getAttribute('href'));
       conversationId = /\/hop-chat\/([0-9a-f-]{36})/i.exec(href ?? '')?.[1];
+      s4ConversationId = conversationId;
       await detail('conversation-id', () => expect(UUID.test(conversationId)).toBe(true));
       await detail('open-thread', () => thread.click());
       await detail('booking-link-button', () => saleA.getByRole('button', { name: 'Gửi link đặt lịch', exact: true }).click());
@@ -204,8 +212,8 @@ test('S4 booking: customer message to completed appointment', async ({ browser }
       }).format(new Date(slots[0].startsAt));
       await detail('select-slot', () => customer.getByRole('button', { name: slotName, exact: true }).click());
       await detail('contact-name', () => customer.getByLabel('Tên', { exact: true }).fill('Khách E2E'));
-      const phone = `090${Date.now().toString().slice(-7)}`;
-      await detail('contact-phone', () => customer.getByLabel('Số điện thoại', { exact: true }).fill(phone));
+      s4Phone = `090${Date.now().toString().slice(-7)}`;
+      await detail('contact-phone', () => customer.getByLabel('Số điện thoại', { exact: true }).fill(s4Phone));
       await detail('customer-consent', () => customer.getByRole('checkbox', { name: /^Tôi đồng ý cung cấp thông tin để / }).check());
       await detail('duplicate-select-slot', () => duplicate.getByRole('button', { name: slotName, exact: true }).click());
       await detail('duplicate-consent', () => duplicate.getByRole('checkbox', { name: /^Tôi đồng ý cung cấp thông tin để / }).check());
@@ -217,8 +225,8 @@ test('S4 booking: customer message to completed appointment', async ({ browser }
       await detail('submit-request-count', () => expect(requests).toBe(1));
       await detail('reload-booking', () => customer.reload());
       await detail('reloaded-service', () => expect(customer.getByRole('radio', { name: h.serviceName, exact: false })).toBeVisible(wait));
-      await detail('masked-local-phone', () => expect(customer.getByRole('main')).not.toContainText(phone, wait));
-      await detail('masked-international-phone', () => expect(customer.getByRole('main')).not.toContainText(`+84${phone.slice(1)}`, wait));
+      await detail('masked-local-phone', () => expect(customer.getByRole('main')).not.toContainText(s4Phone, wait));
+      await detail('masked-international-phone', () => expect(customer.getByRole('main')).not.toContainText(`+84${s4Phone.slice(1)}`, wait));
       const conflict = publicResponse(duplicate, '/requests', 'POST');
       await detail('duplicate-submit', () => duplicate.getByRole('button', { name: 'Xác nhận đặt lịch', exact: true }).click());
       await detail('duplicate-conflict-status', async () => expect((await conflict).status()).toBe(409));
@@ -317,9 +325,172 @@ test('S4 booking: customer message to completed appointment', async ({ browser }
     passed = true;
   } finally {
     for (const context of contexts) await context.close().catch(() => undefined);
-    if (h) await cleanup(h);
-    if (passed) console.log('e2e-zalo: PASSED');
+    if (h && !passed) await cleanup(h);
   }
+});
+
+test('S4 proposal: customer confirms another time', async ({ browser }) => {
+  test.setTimeout(4 * STEP_MS + 60_000);
+  const contexts = [];
+  const h = s4Handoff;
+  const record = s4Record;
+  if (!h || !record || !s4ConversationId || !s4Phone) throw new Error('S4 handoff state was not retained');
+  let saleA, manager, customer, bookingUrl, proposalUrl, date, appointmentId, pendingBefore, proposedTime;
+  const at = (path) => `http://${h.host}${path}`;
+  const log = () => saleA.getByRole('log', { name: 'Tin nhắn', exact: true });
+  const sheet = (page) => page.getByRole('dialog', { name: h.serviceName, exact: true });
+  const pendingTab = () => manager.getByRole('tab', { name: /^Chờ duyệt/ });
+  const pendingCountResponse = () => publicResponse(manager, '/api/appointments/pending-count', 'GET');
+  async function readPendingCount(loaded) {
+    const response = await loaded;
+    expect(response.status()).toBe(200);
+    const { count } = await response.json();
+    // The tab initially renders zero while the real count is loading.
+    await expect(pendingTab()).toHaveText(`Chờ duyệt (${count})`, wait);
+    return count;
+  }
+  const calendarRow = () => manager.getByRole('tabpanel').getByRole('link')
+    .and(manager.locator(`[href*="id=${appointmentId}"]`));
+  const pushes = (kind) => pushLines(record).filter((line) => line.kind === kind &&
+    (line.appointmentId ?? line.conversationId) === appointmentId);
+
+  try {
+    await step('s4-propose', async (detail) => {
+      saleA = await detail('sale-context', () => personPage(browser, contexts));
+      manager = await detail('manager-context', () => personPage(browser, contexts));
+      customer = await detail('customer-context', () => personPage(browser, contexts));
+      await detail('sale-login', () => logIn(saleA, at, h.saleA));
+      await detail('manager-login', () => logIn(manager, at, h.manager));
+      await detail('open-thread', () => saleA.goto(at(`/hop-chat/${s4ConversationId}`)));
+      await detail('booking-link-button', () => saleA.getByRole('button', { name: 'Gửi link đặt lịch', exact: true }).click());
+      await detail('confirm-booking-link', () => saleA.getByRole('dialog', { name: 'Gửi link đặt lịch?', exact: true })
+        .getByRole('button', { name: 'Gửi link', exact: true }).click());
+      const messages = log().locator('[data-slot="message"]').filter({ hasText: '/dat-lich/' });
+      await detail('fresh-booking-message-count', () => expect(messages).toHaveCount(2, wait));
+      const message = messages.last();
+      await detail('fresh-booking-message-sent', () => expect(message.getByText('Đã gửi', { exact: true })).toBeVisible(wait));
+      const text = await detail('fresh-booking-message-text', () => message.locator('p').filter({ hasText: '/dat-lich/' }).textContent());
+      const bookingHref = /\/dat-lich\/[A-Za-z0-9_-]+/.exec(text ?? '')?.[0];
+      await detail('fresh-booking-url-present', () => expect(Boolean(bookingHref)).toBe(true));
+      bookingUrl = new URL(bookingHref, at('/')).href;
+
+      let slots = await detail('initial-slots', () => openSlots(customer, bookingUrl, h.serviceName));
+      const input = customer.getByLabel('Ngày đặt lịch', { exact: true });
+      date = await detail('initial-date', () => input.inputValue());
+      const max = await detail('last-bookable-date', () => input.getAttribute('max'));
+      // Leave at least one alternative on the same day, even near closing time.
+      while (slots.length < 2 && date < max) {
+        date = new Date(Date.parse(`${date}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+        const loaded = publicResponse(customer, '/slots', 'GET');
+        await detail('next-slot-date', () => input.fill(date));
+        const res = await detail('next-slots-response', () => loaded);
+        await detail('next-slots-status', () => expect(res.status()).toBe(200));
+        slots = await detail('next-slots-body', async () => (await res.json()).slots);
+      }
+      await detail('available-slot-count', () => expect(slots.length).toBeGreaterThan(1));
+      const slotName = new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' })
+        .format(new Date(slots[0].startsAt));
+      await detail('select-slot', () => customer.getByRole('button', { name: slotName, exact: true }).click());
+      await detail('contact-name', () => customer.getByLabel('Tên', { exact: true }).fill('Khách E2E'));
+      await detail('contact-phone', () => customer.getByLabel('Số điện thoại', { exact: true }).fill(s4Phone));
+      await detail('customer-consent', () => customer.getByRole('checkbox', { name: /^Tôi đồng ý cung cấp thông tin để / }).check());
+      const submitted = publicResponse(customer, '/requests', 'POST');
+      await detail('submit-booking', () => customer.getByRole('button', { name: 'Xác nhận đặt lịch', exact: true }).click());
+      await detail('submit-status', async () => expect((await submitted).status()).toBe(201));
+      await detail('pending-receipt', () => expect(customer.getByText('Chờ nhân viên xác nhận', { exact: true })).toBeVisible(wait));
+
+      const pendingLoaded = pendingCountResponse();
+      await detail('open-manager-calendar', () => manager.goto(at('/lich-hen')));
+      await detail('open-pending-tab', () => pendingTab().click());
+      const row = manager.getByRole('tabpanel').getByRole('link').filter({ hasText: h.serviceName });
+      await detail('pending-row-count', () => expect(row).toHaveCount(1, wait));
+      await detail('pending-row-status', () => expect(row.getByText('Chờ duyệt', { exact: true })).toBeVisible(wait));
+      await detail('pending-badge-before-proposal', async () => {
+        pendingBefore = await readPendingCount(pendingLoaded);
+        expect(pendingBefore).toBeGreaterThan(0);
+      });
+      appointmentId = await detail('pending-row-id', async () => new URL(await row.getAttribute('href'), at('/')).searchParams.get('id'));
+      await detail('appointment-id-valid', () => expect(UUID.test(appointmentId)).toBe(true));
+      await detail('pending-push-count', () => expect.poll(() => pushes('appointment_pending').length, wait).toBe(1));
+      await detail('proposal-failure-push-count', () => expect(pushes('appointment_proposal_failed')).toHaveLength(0));
+      await detail('open-pending-detail', () => row.click());
+      await detail('proposal-action-visible', () => expect(sheet(manager).getByRole('button', { name: 'Đề xuất giờ', exact: true })).toBeVisible(wait));
+      await detail('sale-open-pending-detail', () => saleA.goto(at(`/lich-hen?date=${date}&id=${appointmentId}`)));
+      await detail('sale-pending-detail-visible', () => expect(sheet(saleA).getByText('Chờ duyệt', { exact: true }).first()).toBeVisible(wait));
+      await detail('sale-proposal-action-absent', () => expect(sheet(saleA).getByRole('button', { name: 'Đề xuất giờ', exact: true })).toHaveCount(0, wait));
+      await detail('open-proposal-dialog', () => sheet(manager).getByRole('button', { name: 'Đề xuất giờ', exact: true }).click());
+      const dialog = manager.getByRole('dialog', { name: 'Đề xuất giờ khác', exact: true });
+      await detail('proposal-performer', () => dialog.getByRole('combobox', { name: 'Người làm', exact: true }).selectOption({ label: h.ktv.name }));
+      // Availability excludes this appointment, so its original time is also free;
+      // proposing that unchanged start is rejected by the API with 422.
+      const proposalTime = dialog.getByRole('button', { name: /^\d{2}:\d{2}$/ })
+        .filter({ hasNotText: new RegExp(`^${slotName}$`) }).first();
+      await detail('proposal-slot', () => proposalTime.click());
+      proposedTime = (await detail('proposal-slot-time', () => proposalTime.innerText())).trim();
+      const proposed = publicResponse(manager, `/appointments/${appointmentId}/propose`, 'POST');
+      await detail('send-proposal', () => dialog.getByRole('button', { name: 'Gửi đề xuất', exact: true }).click());
+      await detail('proposal-response-status', async () => expect((await proposed).status()).toBe(200));
+      await detail('proposal-dialog-closed', () => expect(dialog).toBeHidden(wait));
+      await detail('open-proposed-calendar', () => manager.goto(at(`/lich-hen?date=${date}`)));
+      await detail('proposed-row-status', () => expect(calendarRow().getByText('Đề xuất giờ khác', { exact: true })).toBeVisible(wait));
+      await detail('open-customer-thread', () => saleA.goto(at(`/hop-chat/${s4ConversationId}`)));
+      const proposalMessage = log().locator('[data-slot="message"]')
+        .filter({ hasText: 'đề xuất lịch' }).filter({ hasText: h.serviceName })
+        .filter({ hasText: '/dat-lich/' });
+      await detail('proposal-message-count', () => expect(proposalMessage).toHaveCount(1, wait));
+      await detail('proposal-message-sent', () => expect(proposalMessage.getByText('Đã gửi', { exact: true })).toBeVisible(wait));
+      const proposalText = await detail('proposal-message-text', () => proposalMessage.locator('p').filter({ hasText: '/dat-lich/' }).textContent());
+      const proposalHref = /\/dat-lich\/[A-Za-z0-9_-]+/.exec(proposalText ?? '')?.[0];
+      await detail('proposal-url-present', () => expect(Boolean(proposalHref)).toBe(true));
+      proposalUrl = new URL(proposalHref, at('/')).href;
+      await detail('proposal-url-distinct', () => expect(proposalUrl !== bookingUrl).toBe(true));
+      await detail('final-pending-count', () => expect(pushes('appointment_pending')).toHaveLength(1));
+      await detail('no-assignment-before-confirm', () => expect(pushes('appointment_assigned')).toHaveLength(0));
+      await detail('proposal-failure-push-count', () => expect(pushes('appointment_proposal_failed')).toHaveLength(0));
+    });
+
+    await step('s4-confirm', async (detail) => {
+      await detail('open-proposal', () => customer.goto(proposalUrl));
+      await detail('proposal-heading', () => expect(customer.getByRole('heading', { name: 'Spa đề xuất giờ mới', exact: true })).toBeVisible(wait));
+      const time = customer.locator('dl > div').filter({ hasText: 'Giờ đề xuất:' }).locator('time');
+      await detail('proposed-time', () => expect(time).toContainText(proposedTime, wait));
+      let confirmRequests = 0;
+      customer.on('request', (request) => {
+        if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/proposal/confirm'))
+          confirmRequests++;
+      });
+      const confirm = customer.getByRole('button', { name: 'Xác nhận giờ mới', exact: true });
+      const confirmed = publicResponse(customer, '/proposal/confirm', 'POST');
+      await detail('double-confirm-proposal', () => confirm
+        .evaluate((button) => { button.click(); button.click(); }));
+      await detail('confirm-response-status', async () => expect((await confirmed).status()).toBe(200));
+      await detail('confirmed-state', () => expect(customer.getByRole('heading', { name: 'Lịch hẹn đã được xác nhận', exact: true })).toBeVisible(wait));
+      await detail('single-confirm-request', () => expect(confirmRequests).toBe(1));
+      await detail('confirm-button-gone', () => expect(confirm).toHaveCount(0, wait));
+      // Successful confirmation revokes the token. Used and unknown links show the same page.
+      const unavailable = () => expect(customer.getByText(
+        'Link không hợp lệ hoặc đã hết hạn. Vui lòng nhắn Zalo cho spa để nhận link mới.', { exact: true },
+      )).toBeVisible(wait);
+      await detail('reload-used-proposal', () => customer.reload());
+      await detail('used-proposal-not-found', unavailable);
+      await detail('open-unknown-proposal', () => customer.goto(at(`/dat-lich/${randomBytes(32).toString('base64url')}`)));
+      await detail('unknown-proposal-not-found', unavailable);
+      const pendingLoaded = pendingCountResponse();
+      await detail('open-confirmed-calendar', () => manager.goto(at(`/lich-hen?date=${date}`)));
+      await detail('confirmed-row-status', () => expect(calendarRow().getByText('Đã xác nhận', { exact: true })).toBeVisible(wait));
+      await detail('pending-badge-after-confirm', async () => expect(await readPendingCount(pendingLoaded)).toBe(pendingBefore - 1));
+      await detail('confirmed-history', () => calendarRow().click());
+      const history = sheet(manager).getByRole('listitem');
+      await detail('confirmed-history-row', () => expect(history.filter({ hasText: /→ Đã xác nhận$/ })).toHaveCount(1, wait));
+      await detail('confirmed-from-proposed', () => expect(history.filter({ hasText: /Đề xuất giờ khác → Đã xác nhận$/ })).toHaveCount(1, wait));
+      await detail('final-pending-push-count', () => expect(pushes('appointment_pending')).toHaveLength(1));
+      await detail('final-proposal-failure-count', () => expect(pushes('appointment_proposal_failed')).toHaveLength(0));
+    });
+  } finally {
+    for (const context of contexts) await context.close().catch(() => undefined);
+    await cleanup(h);
+  }
+  console.log('e2e-zalo: PASSED');
 });
 
 /** HTTP through Caddy; APIRequestContext does not share Chromium's tenant host resolver. */
