@@ -27,8 +27,8 @@ BEGIN
    'branch_closures_branch_day_key,branch_closures_branch_fk,branch_closures_pkey,branch_closures_reason_length,branch_closures_tenant_id_id_key',
    3),
   ('public.branch_booking_settings'::regclass, 'spa_app:INSERT,spa_app:SELECT',
-   'tenant_id,branch_id,min_lead_minutes,max_advance_days,slot_step_minutes,auto_approve,created_at,updated_at,version',
-   'max_advance_days:spa_app:UPDATE,min_lead_minutes:spa_app:UPDATE,slot_step_minutes:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE',
+    'tenant_id,branch_id,min_lead_minutes,max_advance_days,slot_step_minutes,auto_approve,created_at,updated_at,version,use_shifts',
+    'max_advance_days:spa_app:UPDATE,min_lead_minutes:spa_app:UPDATE,slot_step_minutes:spa_app:UPDATE,updated_at:spa_app:UPDATE,use_shifts:spa_app:UPDATE,version:spa_app:UPDATE',
    'no_truncate:refuse_truncate()',
    'branch_booking_settings_auto_approve_off,branch_booking_settings_branch_fk,branch_booking_settings_lead_within_advance,branch_booking_settings_max_advance_days_range,branch_booking_settings_min_lead_minutes_range,branch_booking_settings_pkey,branch_booking_settings_slot_step_minutes,branch_booking_settings_version_positive',
    1)
