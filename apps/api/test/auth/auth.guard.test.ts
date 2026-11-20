@@ -598,6 +598,7 @@ describe('route access metadata', () => {
           'POST /appointments': 'authenticated',
           'PATCH /appointments/:id': 'authenticated',
           'GET /appointments': 'authenticated', // S4-07a; service rechecks appointment.view
+          'GET /appointments/availability': 'authenticated', // service rechecks appointment permission
           'GET /appointments/pending-count': 'authenticated',
           'GET /appointments/:id': 'authenticated',
           'POST /appointments/:id/confirm': 'authenticated', // service rechecks the appointment permission
