@@ -248,6 +248,46 @@ Quy ước chung:
 
 **Ưu tiên:** Could · **Ước lượng:** S
 
+## US-BKG-19: Nhắc lịch tự động 24h và 2h (S5)
+
+**Là** Quản lý, **tôi muốn** hệ thống tự nhắc khách qua Zalo 24 giờ và 2 giờ trước giờ hẹn, **để** giảm khách quên và vắng mặt (brief §8 bước 7).
+
+**Tiêu chí nghiệm thu**
+- [ ] Chỉ lịch `confirmed` có nhắc; hủy/dời/đổi trạng thái trước giờ nhắc thì nhắc cũ **không gửi**, dời giờ thì nhắc được tính lại theo giờ mới.
+- [ ] Mỗi lịch tối đa một tin mỗi loại (`reminder_24h`, `reminder_2h`) cho mỗi lần xếp giờ (idempotent theo `(appointment_id, kind, starts_at)`; chạy job hai lần không gửi hai tin).
+- [ ] Lịch đặt gần giờ hẹn: bỏ nhắc 24h nếu giờ nhắc đã qua; nhắc 2h chỉ gửi khi còn ≥ 30 phút tới giờ hẹn.
+- [ ] Gửi trong khung 07:00–21:00 `Asia/Ho_Chi_Minh`; giờ nhắc rơi ngoài khung thì dời tới 07:00 nếu còn trước giờ hẹn ≥ 30 phút, không thì bỏ (Q-47).
+- [ ] Qua hàng đợi `send-<channel_account_id>` ưu tiên "tin tự động giao dịch" (cao hơn campaign, thấp hơn chat tay), nhãn "Tin tự động", hiện ở timeline; khách không có hội thoại trên tài khoản của cơ sở thì không gửi (ghi nhận `skipped`, không tạo hội thoại).
+- [ ] Tôn trọng danh sách không nhận (`opt_outs`) khi bảng đã có; tenant bật/tắt từng loại nhắc (mặc định bật 24h, 2h) và sửa mẫu tin (biến `{ten_khach}`, `{gio_hen}`, `{dich_vu}`, `{co_so}`; xem trước), cần `booking.settings` (`all`).
+- [ ] Tin lỗi gửi (phiên Zalo hỏng) không chặn lịch; trạng thái `failed` hiện cho Quản lý ở chi tiết lịch, không thử lại vô hạn (tối đa theo hàng đợi).
+- [ ] Log/audit chỉ id + mã; không tên khách, SĐT, nội dung tin.
+
+**Ghi chú:** bất biến 6; skill `zalo-channel`. **Ưu tiên:** Must · **Ước lượng:** L
+
+## US-BKG-20: KTV/Bác sỹ bấm "Đã nhận" (S5)
+
+**Là** KTV/Bác sỹ được gán lịch, **tôi muốn** bấm "Đã nhận", **để** quản lý biết tôi đã thấy lịch (brief §9).
+
+**Tiêu chí nghiệm thu**
+- [ ] Cần `appointment.view` phủ lịch và là người làm của lịch (`performer_user_id = tôi`); người khác → 404.
+- [ ] Ghi mốc `performer_ack_at` và người nhận; bấm lại không đổi mốc (idempotent); đổi người làm hoặc dời giờ thì xóa mốc để nhận lại.
+- [ ] Chi tiết lịch và lưới hiện "Đã nhận/Chưa nhận" cho người có `appointment.approve`; lịch `confirmed` chưa nhận trước giờ hẹn 2 giờ hiện nổi bật ở Tổng quan (không push thêm).
+- [ ] Audit `appointment.acknowledged` (id), không phát lại realtime ra ngoài phạm vi.
+
+**Ưu tiên:** Should · **Ước lượng:** S
+
+## US-BKG-21: Lịch bị ảnh hưởng bởi ca/nghỉ (S5)
+
+**Là** Quản lý, **tôi muốn** thấy và xử lý các lịch đã nhận mà người làm không còn ca (ca bị sửa, nghỉ được duyệt), **để** không để khách đến mà không có người làm.
+
+**Tiêu chí nghiệm thu**
+- [ ] Mục "Cần xử lý" ở trang Lịch hẹn và Tổng quan liệt kê lịch đang chiếm chỗ (`pending`, `confirmed`, `checked_in`) nằm ngoài ca/trong nghỉ của người làm ở cơ sở `use_shifts = true`, lọc theo phạm vi `appointment.approve`.
+- [ ] Mỗi dòng có hành động của S4: đổi người làm, dời giờ, đề xuất giờ khác (không tự đổi).
+- [ ] Lịch hết "ảnh hưởng" khi đã xử lý hoặc ca được khôi phục (tính lúc truy vấn, không bảng trạng thái riêng).
+- [ ] Không có đường tự hủy hay tự gửi tin cho khách vì ca đổi.
+
+**Ưu tiên:** Must · **Ước lượng:** M
+
 ## Ngoài phạm vi S4
 
 - Nhắc lịch 24h/2h, ca làm, nghỉ/đổi ca, lưới kéo-thả, "lịch của tôi hôm nay", KTV bấm "đã nhận", tự nhận lịch chưa gán (S5, SHF/BKG).
