@@ -14,6 +14,10 @@ import {
   APPOINTMENTS_FIXTURE_PATTERNS,
   appointmentsFixture,
 } from '../../apps/web/tooling/ui-shots-appointments-fixtures.mjs';
+import {
+  SETTINGS_FIXTURE_PATTERNS,
+  settingsFixture,
+} from '../../apps/web/tooling/ui-shots-settings-fixtures.mjs';
 
 const env = process.env;
 const SETTLE_MS = 300;
@@ -23,8 +27,13 @@ const seedTenant = '0199f000-0000-7000-8000-00000000d001';
 const instruction = 'Run make up, make migrate, then SEED_ALLOW=dev make seed (see README first-time activation).';
 const fixtures = {
   inbox: {
-    patterns: ['**/api/conversations**', '**/api/messages/**', '**/api/channel-accounts/status**'],
-    handler: (url, method) => inboxFixture(url.pathname + url.search, method),
+    patterns: [
+      '**/api/conversations**',
+      '**/api/messages/**',
+      '**/api/channel-accounts/status**',
+      '**/api/customers/*/appointments**',
+    ],
+    handler: (url, method) => inboxFixture(url.pathname + url.search, method, Date.now()),
   },
   booking: {
     patterns: ['**/api/public/booking/**'],
@@ -33,6 +42,10 @@ const fixtures = {
   appointments: {
     patterns: APPOINTMENTS_FIXTURE_PATTERNS,
     handler: (url, method) => appointmentsFixture(url.pathname + url.search, method),
+  },
+  settings: {
+    patterns: SETTINGS_FIXTURE_PATTERNS,
+    handler: (url, method) => settingsFixture(url.pathname + url.search, method),
   },
 };
 

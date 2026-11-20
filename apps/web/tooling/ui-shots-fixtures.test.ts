@@ -16,6 +16,7 @@ import {
   BOOKING_FIXTURE_TOKEN,
   BOOKING_PROPOSAL_FIXTURE_TOKEN,
   INBOX_FIXTURE_CONVERSATION_ID,
+  INBOX_FIXTURE_CUSTOMER_ID,
   bookingFixture,
   inboxFixture,
 } from './ui-shots-fixtures.mjs';
@@ -43,6 +44,51 @@ describe('ui-shots inbox fixture', () => {
       conversationId: INBOX_FIXTURE_CONVERSATION_ID,
       unreadCount: 0,
     });
+  });
+
+  it('returns two upcoming customer appointments relative to the supplied clock', () => {
+    const now = Date.parse('2026-11-20T18:34:00.000Z'); // 01:34 on Nov 21 in ICT.
+    const path = `/api/customers/${INBOX_FIXTURE_CUSTOMER_ID}/appointments?limit=50`;
+    const result = inboxFixture(path, 'GET', now);
+    expect(result?.status).toBe(200);
+    const page = result?.body as {
+      items: Array<{
+        startsAt: string;
+        endsAt: string;
+        status: string;
+        contactPhoneE164: null;
+        performerName: string;
+      }>;
+      nextCursor: null;
+    };
+    expect(page.items).toHaveLength(2);
+    expect(page.nextCursor).toBeNull();
+    expect(page.items.every(({ endsAt }) => Date.parse(endsAt) > now)).toBe(true);
+    expect(
+      page.items.filter(
+        ({ endsAt, status }) =>
+          Date.parse(endsAt) > now &&
+          ['pending', 'proposed', 'confirmed', 'checked_in', 'in_progress'].includes(status),
+      ),
+    ).toHaveLength(2);
+    expect(page.items).toMatchObject([
+      {
+        status: 'confirmed',
+        startsAt: '2026-11-22T02:00:00.000Z', // 09:00 ICT
+        endsAt: '2026-11-22T03:00:00.000Z',
+        contactPhoneE164: null,
+        performerName: 'Kỹ thuật viên Lan mẫu',
+      },
+      { status: 'pending', startsAt: '2026-11-23T03:00:00.000Z', contactPhoneE164: null },
+    ]);
+
+    const laterNow = now + 3 * 24 * 60 * 60_000;
+    const later = inboxFixture(path, 'GET', laterNow)?.body as typeof page;
+    expect(later.items.map(({ startsAt }) => Date.parse(startsAt))).toEqual(
+      page.items.map(({ startsAt }) => Date.parse(startsAt) + 3 * 24 * 60 * 60_000),
+    );
+    expect(later.items.every(({ endsAt }) => Date.parse(endsAt) > laterNow)).toBe(true);
+    expect(JSON.stringify(page)).not.toMatch(/0[1-9]\d{8}|\+84/);
   });
 
   it('covers the list presentation states with six fake conversations', () => {
@@ -95,7 +141,12 @@ describe('ui-shots inbox fixture', () => {
     },
   );
 
-  it.each(['/api/me', '/api/customers', `${thread}/unknown`])('does not match %s', (path) => {
+  it.each([
+    '/api/me',
+    '/api/customers',
+    '/api/customers/0199f000-0000-7000-8000-00000000d002/appointments',
+    `${thread}/unknown`,
+  ])('does not match %s', (path) => {
     expect(inboxFixture(path, 'GET')).toBeNull();
   });
 

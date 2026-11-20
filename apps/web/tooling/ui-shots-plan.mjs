@@ -10,7 +10,7 @@ import {
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, note: string, fixture?: 'inbox' | 'booking' | 'appointments', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'settings', steps?: ShotStep[]}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -47,6 +47,11 @@ const bookingThanksSteps = [
   { side: 'demo', selector: 'button[type="submit"]' },
 ];
 const bookingStepNote = 'dữ liệu giả; đếm ngược giữ chỗ lệch vài giây giữa các lần chụp';
+/** @type {ShotStep[]} */
+const inboxPanelSteps = [
+  { side: 'demo', selector: '.conversation' },
+  { side: 'both', role: 'button', name: '^Thông tin khách', maxWidth: 1100 },
+];
 
 /** @type {ReadonlyArray<Readonly<ShotRoute>>} */
 export const routes = Object.freeze(
@@ -128,11 +133,17 @@ export const routes = Object.freeze(
       demoHash: '#/chat',
       auth: 'tenant',
       fixture: 'inbox',
-      steps: [
-        { side: 'demo', selector: '.conversation' },
-        { side: 'both', role: 'button', name: '^Thông tin khách', maxWidth: 1100 },
-      ],
+      steps: inboxPanelSteps,
       note: 'sheet/hộp thoại thông tin khách dưới 1100 px',
+    },
+    {
+      id: 'inbox-appointments',
+      productPath: `/hop-chat/${INBOX_FIXTURE_CONVERSATION_ID}`,
+      demoHash: '#/chat',
+      auth: 'tenant',
+      fixture: 'inbox',
+      steps: inboxPanelSteps,
+      note: 'thẻ lịch hẹn sắp tới; giờ tính theo đồng hồ khi chụp',
     },
     {
       id: 'lich-hen-ngay',
@@ -196,6 +207,15 @@ export const routes = Object.freeze(
       note: '',
     },
     { id: 'settings', productPath: '/cai-dat', demoHash: '#/settings', auth: 'tenant', note: '' },
+    {
+      id: 'cai-dat-dat-lich',
+      productPath: '/cai-dat/dat-lich',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'settings',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả',
+    },
     {
       id: 'settings-branches',
       productPath: '/cai-dat/co-so',
