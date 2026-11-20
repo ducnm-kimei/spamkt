@@ -645,6 +645,8 @@ describe('migrations 0000-0003: tenant tables', () => {
           'appointments.customer_not_notified',
           'appointments.ends_at',
           'appointments.internal_note',
+          'appointments.performer_ack_at',
+          'appointments.performer_ack_by',
           'appointments.performer_user_id',
           'appointments.preferred_performer_user_id',
           'appointments.proposed_ends_at',
@@ -655,6 +657,12 @@ describe('migrations 0000-0003: tenant tables', () => {
           'appointments.status',
           'appointments.updated_at',
           'appointments.version',
+          // S5-03b, migration 0064: delivery metadata only.
+          'appointment_reminders.outbound_message_id',
+          'appointment_reminders.reason_code',
+          'appointment_reminders.sent_at',
+          'appointment_reminders.status',
+          'appointment_reminders.updated_at',
         ].map((col) => ({ col, privileges: 'UPDATE' })),
         // S4-03a, migration 0055: append-only, no created_at.
         ...insert('appointment_status_history', [
@@ -1421,6 +1429,156 @@ describe('migration 0062: shift runtime privileges', () => {
   );
 });
 
+describe('migration 0064: reminder and acknowledgement runtime privileges', () => {
+  const fixture = async () => ({
+    tenant: await createTestTenant('Appointment reminders'),
+    branch: uuidv7(),
+    user: uuidv7(),
+    customer: uuidv7(),
+    service: uuidv7(),
+    appointment: uuidv7(),
+    reminder: uuidv7(),
+  });
+  type Fixture = Awaited<ReturnType<typeof fixture>>;
+  type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
+  const insertReminder = (t: Fixture, id = t.reminder) => sql`INSERT INTO appointment_reminders
+    (id, tenant_id, branch_id, appointment_id, kind, starts_at, due_at)
+    VALUES (${id}, ${t.tenant}, ${t.branch}, ${t.appointment}, 'reminder_24h', '2030-01-07 03:00Z', '2030-01-06 03:00Z')`;
+  const seed = async (tx: Tx, t: Fixture) => {
+    await tx.insert(schema.branches).values({ id: t.branch, tenantId: t.tenant, name: 'Branch' });
+    await tx.execute(sql`INSERT INTO users (id, tenant_id, full_name, email)
+      VALUES (${t.user}, ${t.tenant}, 'Performer', ${`${t.user}@spa.vn`})`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
+      VALUES (${t.customer}, ${t.tenant}, ${t.branch}, 'manual')`);
+    await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes)
+      VALUES (${t.service}, ${t.tenant}, 'Massage', 60)`);
+    await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
+      VALUES (${t.tenant}, ${t.branch}, ${t.service})`);
+    await tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
+      VALUES (${t.tenant}, ${t.branch}, ${t.user})`);
+    await tx.execute(sql`INSERT INTO appointments
+      (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at,
+       ends_at, blocked_until, status, source, created_by)
+      VALUES (${t.appointment}, ${t.tenant}, ${t.customer}, ${t.branch}, ${t.service}, ${t.user},
+        '2030-01-07 03:00Z', '2030-01-07 04:00Z', '2030-01-07 04:00Z', 'confirmed', 'staff', ${t.user})`);
+    await tx.execute(insertReminder(t));
+  };
+
+  it('isolates reminders and lets spa_app update delivery metadata and a complete acknowledgement', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    await withTenant(b.tenant, (tx) => seed(tx, b));
+    const rollback = new Error('rollback appointment reminder test');
+    try {
+      await expect(
+        withTenant(a.tenant, async (tx) => {
+          await seed(tx, a);
+          expect((await tx.execute(sql`SELECT id FROM appointment_reminders`)).rows).toEqual([
+            { id: a.reminder },
+          ]);
+          const ack = () =>
+            tx.execute(sql`SELECT performer_ack_at IS NULL AS at_null,
+            performer_ack_by FROM appointments WHERE id = ${a.appointment}`);
+          expect((await ack()).rows).toEqual([{ at_null: true, performer_ack_by: null }]);
+
+          const deny = async (statement: ReturnType<typeof sql>, code: string) => {
+            await tx.execute(sql`SAVEPOINT reminder_probe`);
+            const state = await sqlState(tx.execute(statement));
+            await tx.execute(sql`ROLLBACK TO SAVEPOINT reminder_probe`);
+            await tx.execute(sql`RELEASE SAVEPOINT reminder_probe`);
+            expect(state).toBe(code);
+          };
+          await deny(insertReminder(b, uuidv7()), '42501');
+          for (const column of ['appointment_id', 'kind', 'starts_at', 'due_at', 'branch_id']) {
+            const key = sql.identifier(column);
+            await deny(
+              sql`UPDATE appointment_reminders SET ${key} = ${key} WHERE id = ${a.reminder}`,
+              '42501',
+            );
+          }
+          await deny(sql`DELETE FROM appointment_reminders WHERE id = ${a.reminder}`, '42501');
+          await deny(
+            sql`UPDATE appointments SET performer_ack_at = now() WHERE id = ${a.appointment}`,
+            '23514',
+          );
+          await deny(
+            sql`UPDATE appointments SET performer_ack_by = ${a.user} WHERE id = ${a.appointment}`,
+            '23514',
+          );
+          for (const user of [b.user, uuidv7()]) {
+            await deny(
+              sql`UPDATE appointments SET performer_ack_at = now(), performer_ack_by = ${user}
+              WHERE id = ${a.appointment}`,
+              '23503',
+            );
+          }
+
+          const outboundId = uuidv7();
+          const delivery = await tx.execute(sql`UPDATE appointment_reminders
+            SET status = 'sent', reason_code = NULL, sent_at = now(), outbound_message_id = ${outboundId}, updated_at = now()
+            WHERE id = ${a.reminder}
+            RETURNING status, reason_code, sent_at = now() AS sent_now, outbound_message_id, updated_at = now() AS updated_now`);
+          expect(delivery.rows).toEqual([
+            {
+              status: 'sent',
+              reason_code: null,
+              sent_now: true,
+              outbound_message_id: outboundId,
+              updated_now: true,
+            },
+          ]);
+          await tx.execute(sql`UPDATE appointments SET performer_ack_at = now(), performer_ack_by = ${a.user}
+            WHERE id = ${a.appointment}`);
+          expect((await ack()).rows).toEqual([{ at_null: false, performer_ack_by: a.user }]);
+          await tx.execute(sql`UPDATE appointments SET performer_ack_at = NULL, performer_ack_by = NULL
+            WHERE id = ${a.appointment}`);
+          expect((await ack()).rows).toEqual([{ at_null: true, performer_ack_by: null }]);
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+    } finally {
+      await asOwnerTenant(b.tenant, async (client) => {
+        await client.query('DELETE FROM appointment_reminders WHERE id = $1', [b.reminder]);
+        await client.query('DELETE FROM appointments WHERE id = $1', [b.appointment]);
+        await client.query('DELETE FROM branch_performers WHERE user_id = $1', [b.user]);
+        await client.query('DELETE FROM branch_services WHERE service_id = $1', [b.service]);
+        await client.query('DELETE FROM services WHERE id = $1', [b.service]);
+        await client.query('DELETE FROM customers WHERE id = $1', [b.customer]);
+        await client.query('DELETE FROM users WHERE id = $1', [b.user]);
+        await client.query('DELETE FROM branches WHERE id = $1', [b.branch]);
+      });
+    }
+  });
+
+  it.each(['spa_platform', 'spa_gateway', 'spa_relay'])(
+    '%s cannot select or insert appointment reminders',
+    async (role) => {
+      const probe = async (q: Query) => {
+        expect(await q('SELECT current_user AS who')).toEqual([{ who: role }]);
+        await q('BEGIN');
+        try {
+          await q("SELECT set_config('app.tenant_id', $1, true)", [uuidv7()]);
+          await q('SAVEPOINT reminder_probe');
+          expect(await sqlState(q('SELECT * FROM appointment_reminders'))).toBe('42501');
+          await q('ROLLBACK TO SAVEPOINT reminder_probe');
+          expect(await sqlState(q('INSERT INTO appointment_reminders DEFAULT VALUES'))).toBe(
+            '42501',
+          );
+        } finally {
+          await q('ROLLBACK');
+        }
+      };
+      if (role === 'spa_platform') {
+        await onRelayConnection(probe, platformConfig());
+      } else if (role === 'spa_gateway') {
+        await onGatewayConnection(probe);
+      } else {
+        await onRelayConnection(probe);
+      }
+    },
+  );
+});
+
 describe('migration 0063: time-off and shift-swap runtime privileges', () => {
   const fixture = async () => ({
     tenant: await createTestTenant('Time off and swaps'),
@@ -1876,6 +2034,8 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // S4-03c: FK of the existing nullable customer_clinical_notes.appointment_id (null on every row
   // the API wrote) to appointments; SELECT revoked/restored around validation, as in 0056.
   '0057_s4_appointment_refs.sql': ['customer_clinical_notes_appointment_fk'],
+  // S5-03b: FK of the new nullable acknowledgement user to users; SELECT revoked/restored around validation.
+  '0064_s5_appointment_reminders.sql': ['appointments_performer_ack_by_fk'],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.
@@ -2225,6 +2385,27 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     );
     // Append-only table: the migration never rewrites rows.
     expect(text).not.toMatch(/\b(?:UPDATE|DELETE FROM)\s+"?customer_clinical_notes/i);
+  });
+
+  it('0064 validates the acknowledgement FK to users without a FORCE RLS join', () => {
+    const text = readFileSync(
+      new URL('../../db/migrations/0064_s5_appointment_reminders.sql', import.meta.url),
+      'utf8',
+    );
+    const statements = sqlStatements(text);
+    const fk = statements.findIndex((s) =>
+      s.includes('ADD CONSTRAINT "appointments_performer_ack_by_fk"'),
+    );
+    expect(fk).toBeGreaterThan(0);
+    expect(statements[fk - 1]?.trim()).toMatch(
+      /REVOKE SELECT ON TABLE "appointments" FROM spa_migrator$/,
+    );
+    expect(statements[fk + 1]?.trim()).toMatch(
+      /GRANT SELECT ON TABLE "appointments" TO spa_migrator$/,
+    );
+    expect(text).not.toMatch(
+      /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security|BYPASSRLS)/i,
+    );
   });
 
   const forceRls = new Set(['public.tenants', 'public.branches', 'app."Tenant Keys"']);
