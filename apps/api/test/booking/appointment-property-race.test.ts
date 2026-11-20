@@ -284,39 +284,37 @@ it('serializes 20 holds and 10 approvals competing for the same performer and ro
 it('detects overlapping rows inserted directly as the schema owner', async () => {
   await withFixture(async (f) => {
     const ids = [uuid(), uuid()];
-    const rollback = new Error('roll back the deliberately overlapping fixture');
-    await expect(
-      asOwnerTenant(f.tenant, async (client) => {
-        const rows: OverlapRow[] = [];
-        for (const [i, id] of ids.entries()) {
-          const start = Date.parse(f.body.startsAt) + i * 15 * MINUTE;
-          const result = await client.query<OverlapRow>(
-            `INSERT INTO appointments
+    const inserted = await asOwnerTenant(f.tenant, async (client) => {
+      const rows: OverlapRow[] = [];
+      for (const [i, id] of ids.entries()) {
+        const start = Date.parse(f.body.startsAt) + i * 15 * MINUTE;
+        const result = await client.query<OverlapRow>(
+          `INSERT INTO appointments
             (id,tenant_id,customer_id,branch_id,service_id,performer_user_id,resource_id,
              starts_at,ends_at,blocked_until,status,source,created_by)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'confirmed','staff',$11)
            RETURNING id, performer_user_id AS "performerId", resource_id AS "resourceId",
              starts_at AS "startsAt", blocked_until AS "blockedUntil", status`,
-            [
-              id,
-              f.tenant,
-              f.customer,
-              f.branch,
-              f.service,
-              f.body.performerUserId,
-              f.resource,
-              new Date(start),
-              new Date(start + 30 * MINUTE),
-              new Date(start + 35 * MINUTE),
-              f.actors.owner.userId,
-            ],
-          );
-          rows.push(result.rows[0]!);
-        }
-        // 0055 deliberately leaves cross-row overlap enforcement to application writers.
-        expect(findOverlaps(rows)).toEqual([ids]);
-        throw rollback;
-      }),
-    ).rejects.toBe(rollback);
+          [
+            id,
+            f.tenant,
+            f.customer,
+            f.branch,
+            f.service,
+            f.body.performerUserId,
+            f.resource,
+            new Date(start),
+            new Date(start + 30 * MINUTE),
+            new Date(start + 35 * MINUTE),
+            f.actors.owner.userId,
+          ],
+        );
+        rows.push(result.rows[0]!);
+      }
+      return rows;
+    });
+    // Commit before the separate spa_app transaction exercises the read path.
+    expect(findOverlaps(inserted)).toEqual([ids]);
+    expect(findOverlaps(await withTenant(f.tenant, readAppointmentRows))).toEqual([ids]);
   });
 });

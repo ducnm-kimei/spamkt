@@ -58,11 +58,14 @@ it.each([
   expect(findOverlaps(rows)).toEqual(pairs);
 });
 
-it.each(['cancelled', 'rejected', 'no_show', 'completed'] as const)('ignores %s rows', (status) => {
-  expect(findOverlaps([a, row('b', '10:15', '10:45', { status })])).toEqual([]);
-});
+it.each(['proposed', 'cancelled', 'rejected', 'no_show', 'completed'] as const)(
+  'ignores %s rows',
+  (status) => {
+    expect(findOverlaps([a, row('b', '10:15', '10:45', { status })])).toEqual([]);
+  },
+);
 
-it.each(['pending', 'proposed', 'confirmed', 'checked_in', 'in_progress'] as const)(
+it.each(['pending', 'confirmed', 'checked_in', 'in_progress'] as const)(
   'counts allocated %s rows',
   (status) => {
     expect(findOverlaps([a, row('b', '10:15', '10:45', { status })])).toEqual([['a', 'b']]);

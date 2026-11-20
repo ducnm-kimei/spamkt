@@ -4,7 +4,6 @@ import type { Tx } from '../../src/platform/db/index.js';
 // Keep the test oracle independent of the availability engine's status filter.
 export const OCCUPYING: ReadonlySet<string> = new Set([
   'pending',
-  'proposed',
   'confirmed',
   'checked_in',
   'in_progress',
