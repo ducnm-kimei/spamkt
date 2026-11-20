@@ -5,7 +5,8 @@ import {
   isHoldActive,
   type AvailabilityInput,
 } from './booking-availability.ts';
-import { localDateTimeToUtcMs, utcMsToLocal } from './booking-time.ts';
+import { localDateTimeToUtcMs, localDayUtcRange, utcMsToLocal } from './booking-time.ts';
+import type { ShiftSegment, TimeOffWindow } from './shift-availability.ts';
 
 const DATE = '2026-11-16';
 const WD = utcMsToLocal(localDateTimeToUtcMs(DATE, 0)).isoWeekday;
@@ -344,5 +345,150 @@ describe('empty and invalid input', () => {
     ['bad hours', { openingHours: [{ weekday: WD, opensAt: '8am', closesAt: '18:00' }] }],
   ])('%s throws RangeError', (_n, over) => {
     expect(() => computeAvailableSlots(base(over))).toThrow(RangeError);
+  });
+});
+
+describe('shift-aware availability', () => {
+  const segment = (start: number, end: number, branchId = 'b1', userId = 'p1'): ShiftSegment => ({
+    userId,
+    branchId,
+    startMs: start,
+    endMs: end,
+  });
+  const leave = (
+    start: number,
+    end: number,
+    status = 'approved',
+    userId = 'p1',
+  ): TimeOffWindow => ({
+    userId,
+    startMs: start,
+    endMs: end,
+    status,
+  });
+  const shifted = (over: Partial<AvailabilityInput> = {}) =>
+    base({ useShifts: true, branchId: 'b1', shifts: [], timeOff: [], ...over });
+
+  it('limits slots to a shift, including its exact cleanup boundary', () => {
+    const s = starts(shifted({ shifts: [segment(at(9), at(12))] }));
+    expect(s[0]).toBe(at(9));
+    expect(s.at(-1)).toBe(at(10, 45));
+    expect(evaluateSlot(shifted({ shifts: [segment(at(9), at(12))] }), at(11))).toBeNull();
+  });
+
+  it('does not bridge a shift gap; touching shifts merge', () => {
+    const split = shifted({ shifts: [segment(at(9), at(12)), segment(at(14), at(17))] });
+    expect(starts(split)).not.toContain(at(11));
+    expect(starts(split).some((start) => start >= at(12) && start < at(14))).toBe(false);
+    expect(evaluateSlot(split, at(14))).not.toBeNull();
+    expect(
+      evaluateSlot(
+        shifted({ shifts: [segment(at(8), at(12)), segment(at(12), at(16))] }),
+        at(11, 30),
+      ),
+    ).not.toBeNull();
+  });
+
+  it('subtracts approved hourly leave only', () => {
+    const shifts = [segment(at(9), at(17))];
+    const approved = starts(shifted({ shifts, timeOff: [leave(at(10), at(11))] }));
+    expect(approved[0]).toBe(at(11));
+    expect(approved.at(-1)).toBe(at(15, 45));
+    for (const status of ['pending', 'rejected', 'cancelled']) {
+      expect(starts(shifted({ shifts, timeOff: [leave(at(10), at(11), status)] }))[0]).toBe(at(9));
+    }
+  });
+
+  it('removes a full-day leave for one performer without affecting another', () => {
+    const [from, until] = localDayUtcRange(DATE);
+    const input = shifted({
+      performers: [
+        { userId: 'p1', isDoctor: false },
+        { userId: 'p2', isDoctor: false },
+      ],
+      shifts: [segment(at(8), at(18), 'b1', 'p1'), segment(at(8), at(18), 'b1', 'p2')],
+      timeOff: [leave(from, until)],
+    });
+    expect(computeAvailableSlots(input).every((slot) => slot.freePerformerIds.includes('p2'))).toBe(
+      true,
+    );
+    expect(computeAvailableSlots(input).some((slot) => slot.freePerformerIds.includes('p1'))).toBe(
+      false,
+    );
+  });
+
+  it('does not make a performer without a branch shift available', () => {
+    const input = shifted({
+      performers: [
+        { userId: 'p1', isDoctor: false },
+        { userId: 'p2', isDoctor: false },
+      ],
+      shifts: [segment(at(8), at(18))],
+    });
+    expect(
+      computeAvailableSlots(input).every((slot) => !slot.freePerformerIds.includes('p2')),
+    ).toBe(true);
+  });
+
+  it('uses only branch shifts and still blocks appointments across branches', () => {
+    const otherBranch = shifted({ shifts: [segment(at(8), at(18), 'b2')] });
+    expect(evaluateSlot(otherBranch, at(10))).toBeNull();
+    expect(
+      evaluateSlot(
+        shifted({ shifts: [segment(at(8), at(18), 'b2'), segment(at(8), at(18), 'b1')] }),
+        at(10),
+      ),
+    ).not.toBeNull();
+    const withBranchShift = shifted({
+      shifts: [segment(at(8), at(18), 'b2'), segment(at(8), at(18), 'b1')],
+      appointments: [appt(at(10), at(11, 15), { resourceId: 'other-branch-room' })],
+    });
+    expect(evaluateSlot(withBranchShift, at(10))).toBeNull();
+    expect(
+      evaluateSlot(
+        shifted({ shifts: [segment(at(8), at(18))], timeOff: [leave(at(10), at(11))] }),
+        at(10),
+      ),
+    ).toBeNull();
+  });
+
+  it('compares overnight UTC shifts by epoch time', () => {
+    const date = '2026-11-16';
+    const input = shifted({
+      date,
+      openingHours: [{ weekday: WD, opensAt: '05:00', closesAt: '18:00' }],
+      shifts: [segment(at(5), at(9))],
+    });
+    expect(evaluateSlot(input, at(5))).not.toBeNull();
+    expect(evaluateSlot(input, at(6, 30))).not.toBeNull();
+  });
+
+  it('keeps evaluateSlot consistent with the generated grid and rejects off-shift starts', () => {
+    const input = shifted({ shifts: [segment(at(9), at(12))] });
+    for (const slot of computeAvailableSlots(input))
+      expect(evaluateSlot(input, slot.startsAt)).not.toBeNull();
+    expect(evaluateSlot(input, at(8))).toBeNull();
+  });
+
+  it('intersects shift presence with caller presence', () => {
+    const input = shifted({
+      shifts: [segment(at(8), at(18))],
+      performerPresence: { p1: [{ startMs: at(9), endMs: at(12) }] },
+    });
+    expect(starts(input)[0]).toBe(at(9));
+    expect(starts(input).at(-1)).toBe(at(10, 45));
+  });
+
+  it('ignores shift inputs unless useShifts is true and requires branchId when enabled', () => {
+    const s4 = base();
+    const ignored = base({
+      useShifts: false,
+      branchId: 'b1',
+      shifts: [segment(at(9), at(10))],
+      timeOff: [leave(at(8), at(18))],
+    });
+    expect(computeAvailableSlots(ignored)).toEqual(computeAvailableSlots(s4));
+    expect(() => computeAvailableSlots(base({ useShifts: true }))).toThrow(RangeError);
+    expect(() => evaluateSlot(base({ useShifts: true }), at(10))).toThrow(RangeError);
   });
 });
