@@ -1,0 +1,26 @@
+import { describe, expect, it } from 'vitest';
+import { isSmokeMode, setupFailureExitCode } from './smoke-mode.js';
+
+describe('smoke setup modes', () => {
+  it.each([
+    ['', true],
+    ['e2e-setup', true],
+    ['e2e-setup-s3', true],
+    ['e2e-setup-s4', true],
+    ['unknown', false],
+  ] as const)('accepts mode %j: %s', (mode, expected) => {
+    expect(isSmokeMode(mode)).toBe(expected);
+  });
+
+  it.each([
+    ['e2e-setup-s3', 20],
+    ['e2e-setup-s4', 30],
+  ] as const)('maps %s setup failures to exit %i', (mode, exitCode) => {
+    expect(setupFailureExitCode(mode)).toBe(exitCode);
+  });
+
+  it('does not assign a setup exit code to other modes', () => {
+    expect(setupFailureExitCode('e2e-setup')).toBeUndefined();
+    expect(setupFailureExitCode('unknown')).toBeUndefined();
+  });
+});

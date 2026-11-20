@@ -32,6 +32,12 @@
 // SMOKE_HANDOFF like the S2 one. Any failure of this mode exits 20 with the sub-step's name
 // (setup, login, connect, qr, connected, staff, device); passwords, tokens and emails are never
 // printed.
+// SMOKE_MODE=e2e-setup-s4 (S4-16f): the same fresh-tenant and connected-account steps, then an owner
+// provisions Manager, Sale A and KTV; enables public booking; creates a service, room, branch hours
+// and KTV skill through the real HTTP API; registers Sale A's synthetic push device; and seeds one
+// fake inbound customer message assigned to Sale A. Its handoff carries only the browser inputs
+// (tenantId, host, accountId, owner, manager, saleA, ktv, serviceName, endpointHash) and is consumed
+// by the S4 setup guard/spec. Any failure exits 30; passwords, tokens and emails are never printed.
 import { createECDH, createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
@@ -39,6 +45,14 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { v7 as uuidv7 } from 'uuid';
 import { createProvisionedTenant } from '../support/provisioned-tenant-fixture.js';
 import { closeDatabase } from '../../src/platform/db/index.js';
+import {
+  isSmokeMode,
+  S3_SETUP_EXIT,
+  S4_SETUP_EXIT,
+  setupFailureExitCode,
+  type SmokeMode,
+} from './smoke-mode.js';
+export { S3_SETUP_EXIT, S4_SETUP_EXIT };
 
 export const SMOKE_EXIT = Object.freeze({
   setup: 10,
@@ -50,9 +64,7 @@ export const SMOKE_EXIT = Object.freeze({
   reply: 16,
   sent: 17,
 });
-/** Every failure of SMOKE_MODE=e2e-setup-s3, whatever its sub-step (smoke-zalo.sh: s3-setup). */
-export const S3_SETUP_EXIT = 20;
-type Step = keyof typeof SMOKE_EXIT | 'staff' | 'device';
+type Step = keyof typeof SMOKE_EXIT | 'staff' | 'device' | 's4-setup';
 
 class StepError extends Error {
   constructor(
@@ -78,13 +90,16 @@ let API_PORT = 0;
 let CONTROL_DIR = '';
 let ROOT_DOMAIN = '';
 let TIMEOUT_MS = 0;
-let MODE = '' as '' | 'e2e-setup' | 'e2e-setup-s3';
+let MODE: SmokeMode = '';
 let HANDOFF = '';
 function readSettings(): void {
-  // The mode first: a failure of an e2e-setup-s3 run is reported as such (exit 20) from here on.
+  // The mode first: setup-mode failures are reported with their setup exit code from here on.
   const mode = env('SMOKE_MODE', '');
-  if (mode !== '' && mode !== 'e2e-setup' && mode !== 'e2e-setup-s3')
-    throw new StepError('setup', 'SMOKE_MODE must be empty, e2e-setup or e2e-setup-s3');
+  if (!isSmokeMode(mode))
+    throw new StepError(
+      'setup',
+      'SMOKE_MODE must be empty, e2e-setup, e2e-setup-s3 or e2e-setup-s4',
+    );
   MODE = mode;
   API_HOST = env('SMOKE_API_HOST', 'caddy');
   API_PORT = intEnv('SMOKE_API_PORT', '80', 1, 65_535);
@@ -110,7 +125,7 @@ interface Reply {
 /** One request to Caddy as the tenant's own page would send it (Host, same Origin, JSON). */
 function call(
   host: string,
-  method: 'GET' | 'POST' | 'DELETE',
+  method: 'GET' | 'POST' | 'DELETE' | 'PATCH' | 'PUT',
   path: string,
   body?: unknown,
   token?: string,
@@ -193,7 +208,7 @@ function writeHandoff(step: Step, data: object) {
   try {
     mkdirSync(dirname(HANDOFF), { recursive: true });
     const next = `${HANDOFF}.tmp`;
-    writeFileSync(next, JSON.stringify(data), { mode: 0o600 });
+    writeFileSync(next, JSON.stringify(data), { mode: 0o600, flag: 'wx' });
     renameSync(next, HANDOFF);
   } catch {
     throw new StepError(step, 'cannot write the e2e handoff file');
@@ -311,10 +326,11 @@ async function createStaff(
   token: string,
   assignment: { branchId: string; roleId: string },
   fullName: string,
+  step: Step = 'staff',
 ): Promise<Staff> {
   const email = `smoke-staff-${uuidv7()}@example.vn`;
   const created = await expectStatus(
-    'staff',
+    step,
     call(host, 'POST', '/users', { fullName, email, assignments: [assignment] }, token),
     201,
   );
@@ -322,10 +338,10 @@ async function createStaff(
   const link = (created.activation as Item | undefined)?.link;
   const hash = typeof link === 'string' ? link.indexOf('#') : -1;
   if (typeof userId !== 'string' || typeof link !== 'string' || hash < 0)
-    throw new StepError('staff', 'no user id or activation link in the reply');
+    throw new StepError(step, 'no user id or activation link in the reply');
   const password = newPassword();
   await expectStatus(
-    'staff',
+    step,
     call(host, 'POST', '/auth/credential-token/consume', {
       token: link.slice(hash + 1),
       newPassword: password,
@@ -333,6 +349,34 @@ async function createStaff(
     204,
   );
   return { login: email, password, userId, name: fullName };
+}
+
+/** Register the synthetic Sale device once; it is never delivered to a push service. */
+async function registerSyntheticDevice(host: string, saleA: Staff, step: Step) {
+  const saleToken = await logIn(step, host, saleA.login, saleA.password);
+  const keys = createECDH('prime256v1');
+  keys.generateKeys();
+  const endpoint = `https://fcm.googleapis.com/fcm/send/e2e-${uuidv7()}`;
+  await expectStatus(
+    step,
+    call(
+      host,
+      'POST',
+      '/push/subscriptions',
+      {
+        subscription: {
+          endpoint,
+          keys: {
+            p256dh: keys.getPublicKey().toString('base64url'),
+            auth: randomBytes(16).toString('base64url'),
+          },
+        },
+      },
+      saleToken,
+    ),
+    200,
+  );
+  return createHash('sha256').update(endpoint).digest('hex').slice(0, 16);
 }
 
 /** e2e-setup-s3 after step 5: three staff members, Sale A's synthetic device, the handoff. */
@@ -362,30 +406,7 @@ async function setupS3(
   say('s3-setup staff', `users ${saleA.userId}, ${saleB.userId}, ${boss.userId}`);
 
   // device: Sale A only (plan D5); the endpoint is synthetic and only its hash is handed on.
-  const saleToken = await logIn('device', host, saleA.login, saleA.password);
-  const keys = createECDH('prime256v1');
-  keys.generateKeys();
-  const endpoint = `https://fcm.googleapis.com/fcm/send/e2e-${uuidv7()}`;
-  await expectStatus(
-    'device',
-    call(
-      host,
-      'POST',
-      '/push/subscriptions',
-      {
-        subscription: {
-          endpoint,
-          keys: {
-            p256dh: keys.getPublicKey().toString('base64url'),
-            auth: randomBytes(16).toString('base64url'),
-          },
-        },
-      },
-      saleToken,
-    ),
-    200,
-  );
-  const endpointHash = createHash('sha256').update(endpoint).digest('hex').slice(0, 16);
+  const endpointHash = await registerSyntheticDevice(host, saleA, 'device');
   say('s3-setup device');
   writeHandoff('device', {
     tenantId: ctx.tenantId,
@@ -395,6 +416,174 @@ async function setupS3(
     saleA,
     saleB,
     manager: boss,
+    endpointHash,
+  });
+}
+
+/** e2e-setup-s4 after step 5: booking fixtures, an assigned inbound thread and browser handoff. */
+async function setupS4(
+  host: string,
+  token: string,
+  ctx: {
+    tenantId: string;
+    branchId: string;
+    accountId: string;
+    owner: { login: string; password: string };
+  },
+) {
+  const roles = await expectStatus('s4-setup', call(host, 'GET', '/roles', undefined, token), 200);
+  const roleOf = (key: string) => {
+    const id = items(roles).find((r) => r.systemKey === key)?.id;
+    if (typeof id !== 'string') throw new StepError('s4-setup', `no system role ${key}`);
+    return id;
+  };
+  const suffix = randomBytes(3).toString('hex');
+  const manager = await createStaff(
+    host,
+    token,
+    { branchId: ctx.branchId, roleId: roleOf('manager') },
+    `Manager ${suffix}`,
+    's4-setup',
+  );
+  const saleA = await createStaff(
+    host,
+    token,
+    { branchId: ctx.branchId, roleId: roleOf('sale') },
+    `Sale ${suffix}`,
+    's4-setup',
+  );
+  const ktv = await createStaff(
+    host,
+    token,
+    { branchId: ctx.branchId, roleId: roleOf('technician') },
+    `KTV ${suffix}`,
+    's4-setup',
+  );
+
+  // Configure the public booking page and a service/resource pair through the owner API.
+  await expectStatus(
+    's4-setup',
+    call(
+      host,
+      'PATCH',
+      '/tenant/booking',
+      { publicEnabled: true, consentTextVersion: 's4-e2e-v1' },
+      token,
+    ),
+    200,
+  );
+  const serviceName = `S4 service ${suffix}`;
+  const service = await expectStatus(
+    's4-setup',
+    call(
+      host,
+      'POST',
+      '/services',
+      { name: serviceName, durationMinutes: 30, cleanupMinutes: 0, resourceKind: 'room' },
+      token,
+    ),
+    201,
+  );
+  if (typeof service.id !== 'string') throw new StepError('s4-setup', 'no service id');
+  await expectStatus(
+    's4-setup',
+    call(host, 'PUT', `/branches/${ctx.branchId}/services/${service.id}`, { enabled: true }, token),
+    200,
+  );
+  await expectStatus(
+    's4-setup',
+    call(
+      host,
+      'POST',
+      `/branches/${ctx.branchId}/resources`,
+      { name: `S4 room ${suffix}`, kind: 'room' },
+      token,
+    ),
+    201,
+  );
+  await expectStatus(
+    's4-setup',
+    call(
+      host,
+      'PUT',
+      `/branches/${ctx.branchId}/booking-settings`,
+      {
+        version: 0,
+        minLeadMinutes: 0,
+        maxAdvanceDays: 14,
+        slotStepMinutes: 15,
+        openingHours: Array.from({ length: 7 }, (_, index) => ({
+          weekday: index + 1,
+          opensAt: '08:00',
+          closesAt: '20:00',
+        })),
+        closures: [],
+      },
+      token,
+    ),
+    200,
+  );
+  await expectStatus(
+    's4-setup',
+    call(
+      host,
+      'PUT',
+      `/branches/${ctx.branchId}/staff-skills/${ktv.userId}`,
+      { isDoctor: false, status: 'active', serviceIds: [service.id] },
+      token,
+    ),
+    200,
+  );
+
+  const endpointHash = await registerSyntheticDevice(host, saleA, 's4-setup');
+
+  // Seed exactly one customer message using the fake SDK's atomic file handoff.
+  const uid = `9${Date.now()}${randomBytes(2).readUInt16BE()}`.slice(0, 19);
+  const msgId = `8${Date.now()}${randomBytes(2).readUInt16BE()}`.slice(0, 19);
+  const text = `e2e S4 inbound ${uuidv7()}`;
+  const dir = join(CONTROL_DIR, ctx.accountId);
+  const next = join(dir, `inbound-${msgId}.json.tmp`);
+  writeFileSync(next, JSON.stringify({ msgId, uid, text }));
+  renameSync(next, join(dir, `inbound-${msgId}.json`));
+  const { conversationId } = await until('s4-setup', async () => {
+    const list = await expectStatus(
+      's4-setup',
+      call(host, 'GET', '/conversations', undefined, token),
+      200,
+    );
+    const conversation = items(list).find((item) => item.channelAccountId === ctx.accountId);
+    if (!conversation) return 'no conversation yet';
+    const page = await expectStatus(
+      's4-setup',
+      call(host, 'GET', `/conversations/${String(conversation.id)}/messages`, undefined, token),
+      200,
+    );
+    return items(page).some((message) => message.direction === 'inbound' && message.text === text)
+      ? { conversationId: String(conversation.id) }
+      : 'conversation without the inbound message yet';
+  });
+  await expectStatus(
+    's4-setup',
+    call(
+      host,
+      'POST',
+      `/conversations/${conversationId}/assignees`,
+      { userId: saleA.userId, kind: 'sale' },
+      token,
+    ),
+    201,
+  );
+
+  say('e2e setup S4', `manager ${manager.userId}, sale ${saleA.userId}, ktv ${ktv.userId}`);
+  writeHandoff('s4-setup', {
+    tenantId: ctx.tenantId,
+    host,
+    accountId: ctx.accountId,
+    owner: ctx.owner,
+    manager,
+    saleA,
+    ktv,
+    serviceName,
     endpointHash,
   });
 }
@@ -436,6 +625,17 @@ async function run(): Promise<boolean> {
       });
       keep = true;
       return false; // the steps s3-* run in the browser (scripts/e2e-zalo/s3-inbox-flow.spec.mjs)
+    }
+
+    if (MODE === 'e2e-setup-s4') {
+      await setupS4(host, token, {
+        tenantId: tenant.tenantId,
+        branchId,
+        accountId,
+        owner: { login: email, password },
+      });
+      keep = true;
+      return false; // the setup guard consumes the handoff; S4-16g adds the browser flow
     }
 
     // 6 inbound: one customer message (synthetic uid and text).
@@ -509,17 +709,26 @@ try {
   if (await run()) process.stdout.write('smoke-zalo: PASSED\n');
   process.exitCode = 0;
 } catch (err) {
-  if (err instanceof StepError && MODE === 'e2e-setup-s3') {
+  const setupExitCode = setupFailureExitCode(MODE);
+  if (err instanceof StepError && setupExitCode === S4_SETUP_EXIT) {
+    process.stderr.write(`smoke-zalo: FAILED at s4-setup ${err.step}: ${err.reason}\n`);
+    process.exitCode = setupExitCode;
+  } else if (setupExitCode === S4_SETUP_EXIT) {
+    process.stderr.write(
+      `smoke-zalo: FAILED at s4-setup: ${err instanceof Error ? err.name : 'error'}\n`,
+    );
+    process.exitCode = setupExitCode;
+  } else if (err instanceof StepError && setupExitCode === S3_SETUP_EXIT) {
     process.stderr.write(`smoke-zalo: FAILED at s3-setup ${err.step}: ${err.reason}\n`);
-    process.exitCode = S3_SETUP_EXIT;
+    process.exitCode = setupExitCode;
   } else if (err instanceof StepError) {
     process.stderr.write(`smoke-zalo: FAILED at ${err.step}: ${err.reason}\n`);
     process.exitCode = err.step in SMOKE_EXIT ? SMOKE_EXIT[err.step as keyof typeof SMOKE_EXIT] : 1;
-  } else if (MODE === 'e2e-setup-s3') {
+  } else if (setupExitCode === S3_SETUP_EXIT) {
     process.stderr.write(
       `smoke-zalo: FAILED at s3-setup: ${err instanceof Error ? err.name : 'error'}\n`,
     );
-    process.exitCode = S3_SETUP_EXIT;
+    process.exitCode = setupExitCode;
   } else {
     process.stderr.write(`smoke-zalo: FAILED: ${err instanceof Error ? err.name : 'error'}\n`);
     process.exitCode = 1;
