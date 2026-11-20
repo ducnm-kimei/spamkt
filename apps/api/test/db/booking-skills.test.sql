@@ -153,7 +153,7 @@ BEGIN
   ('UPDATE services SET requires_doctor = true WHERE id = $6', '23514', 'PERFORMER_NOT_QUALIFIED'),
   -- FORCE RLS on the owner: a row of tenant B under tenant A's context.
   ('INSERT INTO branch_performers (tenant_id,branch_id,user_id) VALUES ($11,$7,$8)', '42501', NULL),
-  ('TRUNCATE branch_performers, staff_skills, appointments, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds', '42501', NULL),
+  ('TRUNCATE branch_performers, shifts, staff_skills, appointments, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds', '42501', NULL),
   ('TRUNCATE branch_performers CASCADE', '42501', NULL),
   ('TRUNCATE staff_skills', '42501', NULL)
  ) AS v(s, c, m) LOOP
