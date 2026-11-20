@@ -22,7 +22,9 @@ import type { LogLevel } from '@spamkt/logger';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createIngestLogger } from '../src/modules/channel/inbound/core-consumer.js';
 
-type Rule = 'phone' | 'clinical-marker' | 'clinical-key';
+type Rule = 'phone' | 'clinical-marker' | 'clinical-key' | 'booking-token' | 'booking-note';
+const BOOKING_TOKEN = `BOOKINGSWEEP-${'a'.repeat(29)}A`;
+const BOOKING_NOTE = 'private-note-booking-sweep';
 interface ScanModule {
   CLINICAL_KEYS: readonly string[];
   scanLine(line: string): Rule[];
@@ -147,6 +149,29 @@ describe('scanLine', () => {
     const text = line({ skinCondition: 'LEAK-SKIN-1 0912345678 0987654321' });
     expect(scanner.scanLine(text)).toEqual(['phone', 'clinical-marker', 'clinical-key']);
   });
+
+  it.each([
+    ['bare booking canary', line({ msg: BOOKING_TOKEN }), ['booking-token']],
+    [
+      'public booking URL',
+      line({ msg: `/public/booking/${'a'.repeat(43)}/slots` }),
+      ['booking-token'],
+    ],
+    ['customer booking URL', line({ msg: `/dat-lich/${'a'.repeat(43)}` }), ['booking-token']],
+    ['customer booking note', line({ msg: BOOKING_NOTE }), ['booking-note']],
+    [
+      'both markers, repeated',
+      `${BOOKING_TOKEN} ${BOOKING_NOTE} `.repeat(2),
+      ['booking-token', 'booking-note'],
+    ],
+    ['too short', BOOKING_TOKEN.slice(0, -1), []],
+    ['too long', `/public/booking/${BOOKING_TOKEN}a`, []],
+    ['non-base64url', `/public/booking/${'a'.repeat(21)}!${'a'.repeat(21)}`, []],
+    ['route template', '/public/booking/:token/requests', []],
+    ['unrelated identifier of the same length', line({ id: 'a'.repeat(43) }), []],
+  ])('scans booking markers: %s', (_name, text, rules) => {
+    expect(scanner.scanLine(text)).toEqual(rules);
+  });
 });
 
 // The keys of the clinical answers (customerClinicalSchema, nested; the write answers) and of the
@@ -235,17 +260,22 @@ describe('scanDir and the CLI', () => {
       join(dir, 'a.ndjson'),
       [line({ count: 1 }), line({ note: PHONE }), line({ skinCondition: 'x' })].join('\n') + '\n',
     );
-    writeFileSync(join(dir, 'b.ndjson'), `${line({ note: 'LEAK-NOTE-zz' })}\n`);
+    writeFileSync(
+      join(dir, 'b.ndjson'),
+      `${line({ note: 'LEAK-NOTE-zz' })}\n${line({ msg: `${BOOKING_TOKEN} ${BOOKING_NOTE}` })}\n`,
+    );
     writeFileSync(join(dir, 'c.txt'), `${PHONE}\n`); // not a log file: not read
 
     const result = await scanner.scanDir(dir);
     expect(result).toEqual({
       files: 2,
-      lines: 4,
+      lines: 5,
       findings: [
         { file: 'a.ndjson', line: 2, rule: 'phone' },
         { file: 'a.ndjson', line: 3, rule: 'clinical-key' },
         { file: 'b.ndjson', line: 1, rule: 'clinical-marker' },
+        { file: 'b.ndjson', line: 2, rule: 'booking-token' },
+        { file: 'b.ndjson', line: 2, rule: 'booking-note' },
       ],
     });
     expect(JSON.stringify(result)).not.toContain('912345678');
@@ -256,11 +286,15 @@ describe('scanDir and the CLI', () => {
       'a.ndjson:2 phone',
       'a.ndjson:3 clinical-key',
       'b.ndjson:1 clinical-marker',
-      'log-scan: 2 files, 4 lines, 3 findings',
+      'b.ndjson:2 booking-token',
+      'b.ndjson:2 booking-note',
+      'log-scan: 2 files, 5 lines, 5 findings',
     ]);
     for (const text of [r.out, r.err]) {
       expect(text).not.toContain('912345678');
       expect(text).not.toContain('LEAK-NOTE-zz');
+      expect(text).not.toContain(BOOKING_TOKEN);
+      expect(text).not.toContain(BOOKING_NOTE);
     }
   });
 
