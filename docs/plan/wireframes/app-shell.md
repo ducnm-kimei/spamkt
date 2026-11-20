@@ -33,7 +33,7 @@ Mục đích: khung chung của mọi màn sau đăng nhập trên host của sp
 
 1. Logo chữ "spamkt" + "SPA MARKETING" (icon hoa của demo); bấm về `/`.
 2. Thẻ cơ sở: chữ lồng + tên spa (tenant), chọn cơ sở (chỉ là bộ lọc, `permissions.md` §4.2; "Tất cả cơ sở" chỉ khi phạm vi cho phép; ẩn khi chỉ có một cơ sở như hiện tại).
-3. Menu theo thứ tự demo, icon `lucide-react`, mục đang mở nền `brand-soft` chữ `brand`. Số trên mục: tin chưa đọc **của tôi trong phạm vi** (nền `brand`), lịch chờ duyệt (nền `warning-soft`, từ S4); số tính ở server.
+3. Menu theo thứ tự demo, icon `lucide-react`, mục đang mở nền `brand-soft` chữ `brand`. Số trên mục: tin chưa đọc **của tôi trong phạm vi** (nền `brand`); “Cần xử lý” trên Lịch hẹn (nền `warning-soft`, từ S5) gồm số lịch chờ duyệt và bị ảnh hưởng trong phạm vi `appointment.approve`, tính ở server.
 4. Vạch ngăn trước nhóm quản lý. Bảng mục/quyền/sprint ở dưới; mục của module chưa có thì không hiện.
 5. Nút hồ sơ: avatar, tên, tên vai trò ở cơ sở đang chọn; bấm mở menu "Tài khoản của tôi" (`/tai-khoan`), "Đăng xuất".
 6. Topbar dính, cao 76 px: ô tìm toàn cục (Q-34: chưa có câu trả lời thì không hiện), công tắc sáng/tối (◐: Sáng → Tối → Theo hệ thống), chuông (chấm khi có thông báo chưa đọc; nội dung S3-17a), avatar.
@@ -43,36 +43,39 @@ Mục đích: khung chung của mọi màn sau đăng nhập trên host của sp
 ## Mobile (≤ 760 px, ≤ 40 ký tự)
 
 ```
-┌──────────────────────────────────────┐
-│ [9] ✿  ⌕             ◐  [Chuông•]    │
-├──────────────────────────────────────┤
-│ KẾT NỐI VÀ CHĂM SÓC                  │
-│ Hộp chat Zalo [3]              [⋯]   │
-│                                      │
-│        (vùng nội dung)               │
-│                                      │
-├──────────────────────────────────────┤
-│ [10] Chat•   Khách   Lịch   ⋯ Thêm   │
-└──────────────────────────────────────┘
++--------------------------------------+
+| [9] Logo · Tìm · Chuông |
++--------------------------------------+
+| Kết nối và chăm sóc |
+| Hộp chat Zalo (3) |
+| |
+| Vùng nội dung |
+| |
++--------------------------------------+
+| [10] Chat | Khách | Lịch | Thêm |
++--------------------------------------+
 ```
 
 9. Topbar 65 px, chừa `env(safe-area-inset-top)`; tìm kiếm thu thành icon (theo Q-34).
-10. Thanh điều hướng dưới cố định, chừa `env(safe-area-inset-bottom)`, vùng bấm ≥ 44 px: "Chat" (chấm khi có tin chưa đọc), "Khách" (từ S3-18), "Lịch" (từ S4), "Thêm". Demo có "Sản phẩm": **không** dùng (kho không có giao diện Phase 1, `ui-demo-gap.md` C-2).
+10. Thanh điều hướng dưới cố định, chừa `env(safe-area-inset-bottom)`, vùng bấm ≥ 44 px: "Chat" (chấm khi có tin chưa đọc), "Khách" (từ S3-18), "Lịch" (từ S4; mở "Lịch của tôi" tại `/lich-cua-toi`, S5), "Thêm". Demo có "Sản phẩm": **không** dùng (kho không có giao diện Phase 1, `ui-demo-gap.md` C-2).
 
 ## "Thêm" và hộp thoại trên mobile: bottom sheet
 
 ```
-┌──────────────────────────────────────┐
-│               ▔▔▔▔                   │
-│ Không gian làm việc               ✕  │
-│ Tổng quan                            │
-│ Hộp chat Zalo                    (3) │
-│ Khách hàng                           │
-│ … (mọi mục được phép)                │
-│ Cơ sở  [Tất cả cơ sở ▾]              │
-│ Tài khoản của tôi                    │
-│ [        Đăng xuất        ]          │
-└──────────────────────────────────────┘
++--------------------------------------+
+| Kéo xuống · X |
+| Không gian làm việc |
+| Tổng quan |
+| Hộp chat Zalo (3) |
+| Khách hàng |
+| Lịch hẹn (2) |
+| Lịch làm việc |
+| Lịch của tôi |
+| Mọi mục được phép |
+| Cơ sở [Tất cả cơ sở v] |
+| Tài khoản của tôi |
+| [Đăng xuất] |
++--------------------------------------+
 ```
 
 Mọi hộp thoại (`Dialog`) dưới 760 px thành sheet: bo trên 20 px, thanh kéo, cao tối đa 92 dvh, nút hành động dính đáy, chừa safe-area dưới; bẫy focus, Esc/✕ đóng, trả focus về nút mở. PC: hộp giữa màn bo 18 px.
@@ -81,18 +84,18 @@ Mọi hộp thoại (`Dialog`) dưới 760 px thành sheet: bo trên 20 px, than
 
 | Mục | Route | Hiện khi | Có từ |
 | --- | --- | --- | --- |
-| Tổng quan | `/` | Q-29; trước đó `/` chuyển tới mục đầu tiên được phép | Q-29 |
+| Tổng quan | `/` | Có quyền xem ít nhất một thẻ; từng thẻ ẩn nếu thiếu quyền | S5 |
 | Hộp chat Zalo | `/hop-chat` | `chat.view` | S2 |
 | Khách hàng | `/khach-hang` | `customer.view` | S3-18 |
-| Lịch hẹn | (S4) | `appointment.view` | S4 |
-| Lịch làm việc | (S5) | `shift.view` | S5 |
+| Lịch hẹn | `/lich-hen` | `appointment.view` | S4 |
+| Lịch làm việc | `/lich-lam-viec` | `shift.view` | S5 |
 | Campaign chăm sóc | (S6) | `campaign.create` hoặc `campaign.approve` | S6 |
 | Nhân viên & quyền | `/nhan-vien` (tab), `/vai-tro` (tab) | `user.manage` hoặc `role.manage` | S1 |
-| Báo cáo | (Q-30) | `report.view` | Q-30 |
+| Báo cáo | `/bao-cao` | `report.view` | S5 |
 | Nhật ký hoạt động | `/cai-dat/nhat-ky` | `audit.view` | S1 |
 | Cài đặt | `/cai-dat` (tab) | luôn (tab cá nhân "Giao diện", "Thông báo"); tab "Thông tin spa", "Cơ sở" theo `tenant.settings`, "Kết nối Zalo" theo `channel.view` | S1–S3 |
 
-Tên mục theo Q-31 (đề xuất chữ của demo). Không có mục "Sản phẩm & kho" ở Phase 1.
+Tên mục theo Q-31 (đề xuất chữ của demo). Tổng quan rút gọn theo Q-29 (a); Báo cáo theo Q-30 (a). Thẻ và menu chỉ hiện khi có quyền, server lọc theo phạm vi. Số “Cần xử lý” trên mục Lịch hẹn chỉ dành cho `appointment.approve` và được tính trong phạm vi lịch xem được (US-BKG-21). Trên mobile, mục dưới “Lịch” mở “Lịch của tôi”; “Lịch hẹn” và “Lịch làm việc” vẫn có trong “Thêm” theo quyền. Không có mục "Sản phẩm & kho" ở Phase 1.
 
 ## Trạng thái
 

@@ -216,6 +216,84 @@ Payload chỉ có `kind` + id; chế độ riêng tư của tenant bật → ch�
 
 `VERSION_CONFLICT` 409 dùng mã chung đã có.
 
+### 7.4 Ca làm và nghỉ (S5)
+
+Nguồn: `SHF-shifts.md`, `BKG-booking.md` US-BKG-19…21, `erd.md` mục 15; Q-45 (a), Q-46 (a), Q-47 (1a)(2a)(3a), Q-48 (a). Quyền `shift.*` và `report.view` đã có trong bảng §2/§3; **không sửa bảng quyền hoặc role template** trong S5-01b. Thiếu quyền chức năng → 403; bản ghi ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi. `all` luôn vẫn chịu RLS theo `tenant_id`.
+
+**1. Điều kiện phạm vi SQL.** Cùng quy tắc cho truy vấn API, danh sách, chi tiết, bộ đếm, realtime và push. `s` là bí danh của `shifts`; `t` là `time_off_requests`; `r` là `shift_swap_requests`. Lịch sử yêu cầu nghỉ lọc qua hàng cha `t`. `:branchIds` là các cơ sở hiệu lực của người dùng, `:me` là id người dùng hiện tại.
+
+| Quyền / phạm vi | `shifts s` | `time_off_requests t` | `shift_swap_requests r` |
+| --- | --- | --- | --- |
+| `shift.view` `all` | không thêm điều kiện (RLS) | không thêm điều kiện (RLS) | không thêm điều kiện (RLS) |
+| `shift.view` `branch` | `s.branch_id = ANY(:branchIds)` | `t.branch_id = ANY(:branchIds)` | `r.branch_id = ANY(:branchIds)` |
+| `shift.view` `own` | `s.user_id = :me` | `t.user_id = :me` | `r.user_id = :me` |
+| `shift.manage` `all` (ghi) | không thêm điều kiện (RLS) | không thêm điều kiện (RLS) | không thêm điều kiện (RLS) |
+| `shift.manage` `branch` (ghi) | `s.branch_id = ANY(:branchIds)` | `t.branch_id = ANY(:branchIds)` | `r.branch_id = ANY(:branchIds)` |
+| `shift.register` `own` (tạo yêu cầu) | — | chỉ tạo với `t.user_id = :me` | chỉ tạo với `r.user_id = :me` |
+
+`shift.manage` chỉ nhận `branch`/`all`; `shift.register` chỉ nhận `own`. `shift.register` chỉ tạo yêu cầu nghỉ/đổi ca cho chính mình; yêu cầu tạo cho người khác → 404 `NOT_FOUND`. Người xin chỉ tự hủy yêu cầu nghỉ của mình khi còn `pending` (`t.user_id = :me`); không được tự quyết định yêu cầu. Người dùng chỉ có `shift.view` không được ghi. `shift.manage` được dùng để xếp/sửa ca và duyệt yêu cầu trong phạm vi; không làm rộng quyền của người dùng ngoài phạm vi tương ứng.
+
+`report.view` áp cùng cách lọc lên cả tổng hợp lịch và ca:
+
+| Phạm vi | Lịch `appointments a` | Ca `shifts s` |
+| --- | --- | --- |
+| `all` | không thêm điều kiện (RLS) | không thêm điều kiện (RLS) |
+| `branch` | `a.branch_id = ANY(:branchIds)` | `s.branch_id = ANY(:branchIds)` |
+| `own` | `a.performer_user_id = :me` | `s.user_id = :me` |
+
+**2. Hàm phạm vi dùng chung.** S5-05a tạo `apps/api/src/modules/shift/shift-scope.ts`, theo mẫu `apps/api/src/modules/booking/appointment-scope.ts`. Tất cả API, bộ đếm, sự kiện realtime và push gọi cùng hàm; không lọc phạm vi chỉ ở giao diện. Người mở thông báo được kiểm tra lại quyền hiện tại, mất quyền → 404.
+
+**3. Nghỉ và đổi ca.** Người có `shift.manage` phủ cơ sở được tạo nghỉ trực tiếp cho người khác ở trạng thái `approved`; audit `time_off.created_by_manager`. Người duyệt/từ chối nghỉ hoặc đổi ca phải có `shift.manage` phủ cơ sở của yêu cầu. Người xin không tự duyệt yêu cầu của chính mình, kể cả khi có `shift.manage`: trả 403 `PERMISSION_DENIED` (mã chung). Đây là lựa chọn chốt cho S5-01b.
+
+**4. Chống leo thang.** Áp dụng nguyên tắc §6: người tạo/sửa/gán quyền không cấp quyền hay phạm vi lớn hơn quyền hiệu lực của mình. Không thêm quyền ngoài `shift.*` và `report.view`; bảng §2/§3 và template role giữ nguyên. Tạo yêu cầu nghỉ/đổi ca của bản thân không trao quyền quản lý; thao tác quản lý luôn cần `shift.manage` phủ đúng cơ sở.
+
+**5. Người nhận thông báo, push và nhắc lịch.** Xác định người nhận tại lúc gửi, dùng cùng hàm phạm vi; không nhận ngoài phạm vi. Payload chỉ có loại và id; chế độ riêng tư bật thì dùng chữ chung. Mở thông báo kiểm lại quyền; mất quyền → 404.
+
+| Kind | Người nhận |
+| --- | --- |
+| `time_off_requested` | Người có `shift.manage` phủ cơ sở của yêu cầu nghỉ |
+| `time_off_decided` | Người xin nghỉ |
+| `shift_changed` | Người có ca bị đổi; gộp một tin cho mỗi người nếu sửa nhiều ca |
+| `appointments_affected` | Người có `appointment.approve` phủ cơ sở của lịch bị ảnh hưởng |
+
+Nhắc lịch `reminder_24h`/`reminder_2h` là tin Zalo cho khách, không phải push. Gửi trong 07:00–21:00 `Asia/Ho_Chi_Minh`, tôn trọng `opt_outs`, bỏ nhắc 24h khi mốc đã qua và chỉ gửi nhắc 2h nếu còn ít nhất 30 phút. Tin qua hàng đợi `send-<channel_account_id>`, ưu tiên “tin tự động giao dịch” (dưới chat tay, trên campaign); chỉ gửi khi khách có hội thoại trên tài khoản của cơ sở.
+
+**6. Realtime và kiểm thử.** `shift.changed` mang id và chỉ tới người xem được ca; `time_off.changed` chỉ tới người xem được yêu cầu. Số “Cần xử lý” dùng `appointments.pending_changed` hiện có và đúng phạm vi `appointment.approve`. Mỗi route ca, nghỉ, đổi ca, báo cáo, Tổng quan, bộ đếm, realtime và push phải có đủ bốn ca §8: quyền đúng trong phạm vi → OK; thiếu quyền → 403; ngoài phạm vi → 404; tenant khác → không thấy. Kiểm tra cả trường hợp người vừa mất quyền không nhận realtime/push và mở thông báo bị 404.
+
+### 7.5 Mã S5
+
+**Audit** (cùng transaction với thao tác gốc; chỉ id + mã trường, không tên, lý do, SĐT hay nội dung tin):
+
+| Mã | Khi nào |
+| --- | --- |
+| `shift_template.changed` | Tạo/sửa/lưu trữ mẫu ca |
+| `shift.changed` | Xếp, sửa, xóa ca hoặc áp dụng đổi ca |
+| `time_off.requested` | Nhân viên xin nghỉ |
+| `time_off.decided` | Duyệt/từ chối nghỉ |
+| `time_off.created_by_manager` | Quản lý tạo nghỉ cho người khác, trạng thái `approved` |
+| `shift_swap.requested` | Nhân viên xin đổi ca của mình |
+| `shift_swap.decided` | Duyệt/từ chối đổi ca |
+| `appointment.acknowledged` | Người làm xác nhận đã nhận lịch |
+| `appointment_reminder.sent` | Nhắc lịch đã gửi |
+| `appointment_reminder.skipped` | Nhắc lịch được bỏ qua |
+| `appointment_reminder.failed` | Gửi nhắc lịch thất bại |
+
+**Outbox** (payload chỉ id): `shift.changed`, `time_off.decided`.
+
+**Kind thông báo/push:** `time_off_requested`, `time_off_decided`, `shift_changed`, `appointments_affected` (người nhận theo §7.4.5).
+
+**Realtime:** `shift.changed` (id) cho người xem được ca; `time_off.changed` cho người xem được yêu cầu; số “Cần xử lý” qua `appointments.pending_changed` hiện có.
+
+**Mã lỗi:**
+
+| Mã | HTTP | Câu hiển thị |
+| --- | --- | --- |
+| `SHIFT_OVERLAP` | 409 | “Ca làm bị trùng giờ với ca khác.” |
+| `TIME_OFF_OVERLAP` | 409 | “Khoảng nghỉ bị trùng với yêu cầu nghỉ khác.” |
+| `PERFORMER_OFF_SHIFT` | 409 | “Người làm không có ca trong khung giờ này.” Quản lý có `appointment.approve` vẫn có thể đề xuất giờ khác. |
+| `VERSION_CONFLICT` | 409 | Mã chung đã có: “Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.” |
+| `INVALID_TRANSITION` | 409 | Mã chung đã có (§7.2): “Không thể chuyển lịch hẹn sang trạng thái này.” |
+
 ## 8. Bốn ca test bắt buộc
 
 Mỗi repository/endpoint mới có test:
@@ -224,7 +302,7 @@ Mỗi repository/endpoint mới có test:
 3. User có quyền nhưng bản ghi ngoài phạm vi (cơ sở khác, khách không được chỉ định) → **404**.
 4. Bản ghi của tenant khác → **không thấy** (404 / không có trong danh sách).
 
-Với sự kiện realtime/push: user không có quyền xem hội thoại không nhận sự kiện.
+Với sự kiện realtime/push: user không có quyền xem đối tượng không nhận sự kiện. Áp dụng đủ bốn ca cho mọi route mới và mọi repository (bao gồm ca/nghỉ/đổi ca/báo cáo/Tổng quan), bộ đếm, realtime và push; kiểm tra lại quyền ở thời điểm gửi và lúc mở thông báo.
 
 ## 9. Câu hỏi mở về phân quyền
 
