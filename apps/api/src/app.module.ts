@@ -18,6 +18,7 @@ import { BranchModule } from './modules/branch/branch.module.js';
 import { ChannelModule } from './modules/channel/channel.module.js';
 import { ChatModule } from './modules/chat/chat.module.js';
 import { BookingModule } from './modules/booking/booking.module.js';
+import { ShiftModule } from './modules/shift/shift.module.js';
 import { CustomerModule } from './modules/customer/customer.module.js';
 import { RealtimeModule } from './modules/realtime/realtime.module.js';
 import { ReportModule } from './modules/report/report.module.js';
@@ -112,6 +113,7 @@ export async function createApp(
     ChatModule,
     CustomerModule,
     BookingModule, // S4-05c: service catalogue and per-branch services (booking.settings).
+    ShiftModule,
     ReportModule, // S3-16e: response time report (report.view).
     RealtimeModule.forRoot(options.realtime), // S2-15: Socket.IO on this HTTP server (api only)
     UserModule,

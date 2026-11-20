@@ -415,6 +415,58 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/branches/{branchId}/shift-templates': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List active and archived shift templates of a covered branch. */
+    get: operations['listShiftTemplates'];
+    put?: never;
+    /** Create a shift template with advisory opening-hours warnings. */
+    post: operations['createShiftTemplate'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/branches/{branchId}/shift-templates/suggested': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Create four suggestions only if the branch has no templates. */
+    post: operations['seedSuggestedShiftTemplates'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/branches/{branchId}/shift-templates/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Replace a template using its version; unchanged PUT preserves the version. */
+    put: operations['putShiftTemplate'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/branches/{branchId}/staff-skills': {
     parameters: {
       query?: never;
@@ -3243,6 +3295,11 @@ export interface components {
       /** @description Not blank. */
       title: string;
     };
+    CreateShiftTemplateBodyDto: {
+      name: string;
+      /** @description Ascending local intervals in five-minute steps; no overlap or midnight. */
+      segments: components['schemas']['ShiftTemplateSegmentDto'][];
+    };
     CredentialConsumeRequestDto: {
       /**
        * Format: password
@@ -4310,6 +4367,14 @@ export interface components {
       durationMinutes?: number | null;
       enabled: boolean;
     };
+    PutShiftTemplateBodyDto: {
+      name: string;
+      /** @description Ascending local intervals in five-minute steps; no overlap or midnight. */
+      segments: components['schemas']['ShiftTemplateSegmentDto'][];
+      /** @enum {string} */
+      status: 'active' | 'archived';
+      version: number;
+    };
     PutStaffSkillsBodyDto: {
       isDoctor: boolean;
       /** @description Replaces the list; active services, no duplicates. */
@@ -4600,6 +4665,47 @@ export interface components {
       /** Format: date-time */
       lastSeenAt: string;
     };
+    ShiftTemplateDto: {
+      /** Format: uuid */
+      branchId: string;
+      /** Format: uuid */
+      id: string;
+      name: string;
+      /** @description Ascending local intervals in five-minute steps; no overlap or midnight. */
+      segments: components['schemas']['ShiftTemplateSegmentDto'][];
+      /** @enum {string} */
+      status: 'active' | 'archived';
+      version: number;
+    };
+    ShiftTemplateListDto: {
+      items: components['schemas']['ShiftTemplateDto'][];
+      /** @description No template, including archived templates, has ever been created. */
+      suggestable: boolean;
+    };
+    ShiftTemplateResultDto: {
+      /** Format: uuid */
+      branchId: string;
+      /** Format: uuid */
+      id: string;
+      name: string;
+      /** @description Ascending local intervals in five-minute steps; no overlap or midnight. */
+      segments: components['schemas']['ShiftTemplateSegmentDto'][];
+      /** @enum {string} */
+      status: 'active' | 'archived';
+      version: number;
+      warnings: components['schemas']['ShiftTemplateWarningDto'][];
+    };
+    ShiftTemplateSegmentDto: {
+      /** @example 12:00 */
+      endsLocal: string;
+      /** @example 08:00 */
+      startsLocal: string;
+    };
+    ShiftTemplateWarningDto: {
+      /** @enum {string} */
+      code: 'OUTSIDE_OPENING_HOURS';
+      position: number;
+    };
     SpaVersionDto: {
       version: number;
     };
@@ -4715,6 +4821,9 @@ export interface components {
       code: string;
       features: string[];
       name: string;
+    };
+    SuggestedShiftTemplatesDto: {
+      created: components['schemas']['ShiftTemplateResultDto'][];
     };
     TemplatePatchDto: {
       confirmed?: string | null;
@@ -7356,6 +7465,403 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listShiftTemplates: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        branchId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ShiftTemplateListDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST) or overlapping segments (SHIFT_OVERLAP). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing the route permission (PERMISSION_DENIED). The user lacks the functional permission shift.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch inactive, outside scope, missing, malformed or in another tenant; template missing (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT) or active name taken (TEMPLATE_NAME_TAKEN). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Archived templates only allow status restoration (TEMPLATE_ARCHIVED). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createShiftTemplate: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        branchId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateShiftTemplateBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ShiftTemplateResultDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST) or overlapping segments (SHIFT_OVERLAP). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing the route permission (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission shift.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch inactive, outside scope, missing, malformed or in another tenant; template missing (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT) or active name taken (TEMPLATE_NAME_TAKEN). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Archived templates only allow status restoration (TEMPLATE_ARCHIVED). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  seedSuggestedShiftTemplates: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        branchId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The branch already has templates; created is empty. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SuggestedShiftTemplatesDto'];
+        };
+      };
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SuggestedShiftTemplatesDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST) or overlapping segments (SHIFT_OVERLAP). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing the route permission (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission shift.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch inactive, outside scope, missing, malformed or in another tenant; template missing (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT) or active name taken (TEMPLATE_NAME_TAKEN). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Archived templates only allow status restoration (TEMPLATE_ARCHIVED). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  putShiftTemplate: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        branchId: string;
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PutShiftTemplateBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ShiftTemplateResultDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST) or overlapping segments (SHIFT_OVERLAP). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing the route permission (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission shift.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch inactive, outside scope, missing, malformed or in another tenant; template missing (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT) or active name taken (TEMPLATE_NAME_TAKEN). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Archived templates only allow status restoration (TEMPLATE_ARCHIVED). */
+      422: {
         headers: {
           [name: string]: unknown;
         };

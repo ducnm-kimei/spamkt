@@ -1,0 +1,58 @@
+// S5-05a: branch shift-template contracts (migration 0061). Local times never cross midnight.
+import { z } from 'zod';
+import { isWellFormedText } from './auth.ts';
+
+export const SHIFT_ERROR_CODES = {
+  SHIFT_OVERLAP: 'SHIFT_OVERLAP',
+  VERSION_CONFLICT: 'VERSION_CONFLICT',
+  TEMPLATE_NAME_TAKEN: 'TEMPLATE_NAME_TAKEN',
+  TEMPLATE_ARCHIVED: 'TEMPLATE_ARCHIVED',
+  PERFORMER_NOT_ELIGIBLE: 'PERFORMER_NOT_ELIGIBLE',
+} as const;
+export const SHIFT_TEMPLATE_STATUSES = ['active', 'archived'] as const;
+
+const trimmed = (min: number, max: number) =>
+  z
+    .string()
+    .refine((s) => !s.includes('\u0000') && isWellFormedText(s), 'NUL or lone surrogate')
+    .transform((s) => s.trim())
+    .refine((s) => [...s].length >= min && [...s].length <= max, `not ${min}-${max} chars`);
+const name = trimmed(1, 60);
+const hm = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5][05]$/, 'HH:MM in five-minute steps');
+export const shiftTemplateSegmentSchema = z
+  .strictObject({ startsLocal: hm, endsLocal: hm })
+  .refine((s) => s.startsLocal < s.endsLocal, 'startsLocal before endsLocal');
+export type ShiftTemplateSegment = z.infer<typeof shiftTemplateSegmentSchema>;
+export const shiftTemplateSegmentsSchema = z
+  .array(shiftTemplateSegmentSchema)
+  .min(1)
+  .max(6)
+  .refine(
+    (segments) => segments.every((s, i) => i === 0 || segments[i - 1]!.endsLocal <= s.startsLocal),
+    'segments must be ordered and non-overlapping',
+  );
+export const shiftTemplateCreateSchema = z.strictObject({
+  name,
+  segments: shiftTemplateSegmentsSchema,
+});
+export const shiftTemplatePutSchema = z.strictObject({
+  version: z.int32().min(1),
+  name,
+  status: z.enum(SHIFT_TEMPLATE_STATUSES),
+  segments: shiftTemplateSegmentsSchema,
+});
+export type ShiftTemplateCreateBody = z.infer<typeof shiftTemplateCreateSchema>;
+export type ShiftTemplatePutBody = z.infer<typeof shiftTemplatePutSchema>;
+
+export const SUGGESTED_SHIFT_TEMPLATES = [
+  { name: 'Sáng', segments: [{ startsLocal: '08:00', endsLocal: '12:00' }] },
+  { name: 'Chiều', segments: [{ startsLocal: '13:00', endsLocal: '17:00' }] },
+  { name: 'Tối', segments: [{ startsLocal: '17:00', endsLocal: '20:00' }] },
+  {
+    name: 'Full',
+    segments: [
+      { startsLocal: '08:00', endsLocal: '12:00' },
+      { startsLocal: '13:00', endsLocal: '17:00' },
+    ],
+  },
+] as const;

@@ -1,0 +1,28 @@
+// S5-05a; CLAUDE.md invariants 1, 2, 3. Call inside withTenant on freshly loaded permissions.
+import { scopeOf, type EffectivePermissions } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import type { Tx } from '../../platform/db/index.js';
+import { isUuid, requireAny } from '../booking/booking-access.js';
+
+type Key = 'shift.manage' | 'shift.view';
+export const requireShiftKey = (p: EffectivePermissions, key: Key): void => requireAny(p, [key]);
+
+export async function shiftBranchCovered(
+  tx: Tx,
+  userId: string,
+  effective: EffectivePermissions,
+  branchId: string,
+  key: Key,
+): Promise<boolean> {
+  if (!isUuid(branchId)) return false;
+  const scope = scopeOf(effective, key);
+  if (scope === undefined) return false;
+  const own = key === 'shift.view' && scope.own;
+  const { rows } = await tx.execute(sql`SELECT 1 FROM branches b
+    WHERE b.id = ${branchId}::uuid AND b.status = 'active' AND (${scope.all}::boolean
+      OR b.id = ANY(${sql.param(scope.branchIds)}::uuid[])
+      OR (${own}::boolean AND EXISTS (SELECT 1 FROM user_branch_roles r
+        WHERE r.tenant_id = b.tenant_id AND r.user_id = ${userId}::uuid
+          AND (r.branch_id = b.id OR r.branch_id IS NULL))))`);
+  return rows.length > 0;
+}
