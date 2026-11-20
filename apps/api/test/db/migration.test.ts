@@ -15,7 +15,13 @@ import {
   loadAppDatabaseConfig,
   type RelayDatabaseConfig,
 } from '../../src/platform/config/database.js';
-import { onFreshConnection, onRelayConnection, sqlState, type Query } from '../support/db.js';
+import {
+  onFreshConnection,
+  onGatewayConnection,
+  onRelayConnection,
+  sqlState,
+  type Query,
+} from '../support/db.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { createTestTenant, freshSlug } from '../support/tenant-fixture.js';
 
@@ -29,9 +35,10 @@ const TABLES = [
   'audit_logs',
 ] as const;
 
+afterAll(closeDatabase);
+
 // Migration 0021 (S1-08c): the durable RBAC revision as spa_app sees it. The owner-side catalog,
-// every trigger and the savepoint case are in test/db/rbac-revision.test.sql. Defined first: the
-// next describe closes the database pool when it ends.
+// every trigger and the savepoint case are in test/db/rbac-revision.test.sql.
 describe('migration 0021: rbac_revisions as spa_app', () => {
   const revisionOf = (tenantId: string) =>
     withTenant(tenantId, async (tx) => {
@@ -187,13 +194,9 @@ describe('migrations 0000-0003: tenant tables', () => {
     // migrator credentials, so the key row and its tenant stay behind (tenants are never deleted,
     // test/support/tenant-fixture.ts): a random UUID v7 tenant that RLS hides from every other
     // tenant. No test may assume an empty table.
-    try {
-      await withTenant(tenantId, async (tx) => {
-        await tx.delete(schema.branches).where(eq(schema.branches.tenantId, tenantId));
-      });
-    } finally {
-      await closeDatabase();
-    }
+    await withTenant(tenantId, async (tx) => {
+      await tx.delete(schema.branches).where(eq(schema.branches.tenantId, tenantId));
+    });
   });
 
   it('connects as spa_app, without elevated attributes', async () => {
@@ -614,6 +617,11 @@ describe('migrations 0000-0003: tenant tables', () => {
           'branch_performers.is_doctor',
           'branch_performers.status',
           'branch_performers.updated_at',
+          // S5-02a, migration 0061: template metadata only; segments have no UPDATE grant.
+          'shift_templates.name',
+          'shift_templates.status',
+          'shift_templates.updated_at',
+          'shift_templates.version',
           // S4-03a, migration 0055: never a key, customer-supplied or consent column.
           'appointments.blocked_until',
           'appointments.customer_not_notified',
@@ -1163,21 +1171,129 @@ describe('migrations 0000-0003: tenant tables', () => {
   });
 });
 
+describe('migration 0061: shift template runtime privileges', () => {
+  const insertTemplate = (t: { tenant: string; branch: string; template: string }) =>
+    sql`INSERT INTO shift_templates (id, tenant_id, branch_id, name)
+        VALUES (${t.template}, ${t.tenant}, ${t.branch}, 'Morning')`;
+  const insertSegment = (t: { tenant: string; branch: string; template: string }, position = 1) =>
+    sql`INSERT INTO shift_template_segments
+          (id, tenant_id, template_id, branch_id, position, starts_local, ends_local)
+        VALUES (${uuidv7()}, ${t.tenant}, ${t.template}, ${t.branch}, ${position}, '08:00', '12:00')`;
+  const fixture = async () => ({
+    tenant: await createTestTenant('Shift templates'),
+    branch: uuidv7(),
+    template: uuidv7(),
+  });
+
+  it('isolates tenant rows and only allows spa_app to update template metadata or replace segments', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    await withTenant(b.tenant, async (tx) => {
+      await tx.insert(schema.branches).values({ id: b.branch, tenantId: b.tenant, name: 'Branch' });
+      await tx.execute(insertTemplate(b));
+      await tx.execute(insertSegment(b));
+    });
+    const rollback = new Error('rollback shift template test');
+    try {
+      await expect(
+        withTenant(a.tenant, async (tx) => {
+          await tx
+            .insert(schema.branches)
+            .values({ id: a.branch, tenantId: a.tenant, name: 'Branch' });
+          await tx.execute(insertTemplate(a));
+          await tx.execute(insertSegment(a));
+          expect((await tx.execute(sql`SELECT id FROM shift_templates`)).rows).toEqual([
+            { id: a.template },
+          ]);
+          const segments = await tx.execute(sql`SELECT template_id FROM shift_template_segments`);
+          expect(segments.rows).toEqual([{ template_id: a.template }]);
+          for (const statement of [
+            insertTemplate({ ...b, template: uuidv7() }),
+            insertSegment(b, 2),
+            sql`DELETE FROM shift_templates WHERE id = ${a.template}`,
+            sql`UPDATE shift_template_segments SET ends_local = '11:00' WHERE template_id = ${a.template}`,
+            sql`UPDATE shift_templates SET branch_id = ${b.branch} WHERE id = ${a.template}`,
+          ]) {
+            await tx.execute(sql`SAVEPOINT shift_template_probe`);
+            expect(await sqlState(tx.execute(statement))).toBe('42501');
+            await tx.execute(sql`ROLLBACK TO SAVEPOINT shift_template_probe`);
+            await tx.execute(sql`RELEASE SAVEPOINT shift_template_probe`);
+          }
+          const updated = await tx.execute(sql`UPDATE shift_templates
+            SET name = 'Renamed', status = 'archived', version = 2, updated_at = now()
+            WHERE id = ${a.template} RETURNING name, status, version`);
+          expect(updated.rows).toEqual([{ name: 'Renamed', status: 'archived', version: 2 }]);
+          const deleted = await tx.execute(sql`DELETE FROM shift_template_segments
+            WHERE template_id = ${a.template} RETURNING template_id`);
+          expect(deleted.rows).toEqual([{ template_id: a.template }]);
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+    } finally {
+      await asOwnerTenant(b.tenant, async (client) => {
+        await client.query('DELETE FROM shift_template_segments WHERE template_id = $1', [
+          b.template,
+        ]);
+        await client.query('DELETE FROM shift_templates WHERE id = $1', [b.template]);
+        await client.query('DELETE FROM branches WHERE id = $1', [b.branch]);
+      });
+    }
+  });
+
+  it.each(['spa_platform', 'spa_gateway', 'spa_relay'])(
+    '%s cannot select or insert either table',
+    async (role) => {
+      const statements = [
+        'SELECT id FROM shift_templates',
+        'SELECT id FROM shift_template_segments',
+        `INSERT INTO shift_templates (id, tenant_id, branch_id, name)
+       VALUES (gen_random_uuid(), $1, gen_random_uuid(), 'Restricted')`,
+        `INSERT INTO shift_template_segments (id, tenant_id, template_id, branch_id, position, starts_local, ends_local)
+       VALUES (gen_random_uuid(), $1, gen_random_uuid(), gen_random_uuid(), 1, '08:00', '12:00')`,
+      ];
+      const tenant = uuidv7();
+      const probe = async (q: Query) => {
+        expect(await q('SELECT current_user AS who')).toEqual([{ who: role }]);
+        // Give each statement a local tenant context and roll it back even if it unexpectedly works.
+        for (const statement of statements) {
+          await q('BEGIN');
+          try {
+            await q("SELECT set_config('app.tenant_id', $1, true)", [tenant]);
+            expect(await sqlState(q(statement, statement.includes('$1') ? [tenant] : []))).toBe(
+              '42501',
+            );
+          } finally {
+            await q('ROLLBACK');
+          }
+        }
+      };
+      if (role === 'spa_platform') {
+        await onRelayConnection(probe, platformConfig());
+      } else if (role === 'spa_gateway') {
+        await onGatewayConnection(probe);
+      } else {
+        await onRelayConnection(probe);
+      }
+    },
+  );
+});
+
+/** Read when a probe connects (never at collection); fails by variable name, never value. */
+function platformConfig(): RelayDatabaseConfig {
+  const { DB_PLATFORM_USER: user, DB_PLATFORM_PASSWORD: secret } = process.env;
+  if (user !== 'spa_platform' || !secret) {
+    throw new Error('DB_PLATFORM_USER=spa_platform and DB_PLATFORM_PASSWORD must be set (tools)');
+  }
+  const { host, port, database } = loadAppDatabaseConfig();
+  return Object.freeze({ host, port, database, user, password: () => secret });
+}
+
 // Migration 0008 (S1-03b, CLAUDE.md invariant 1 exception 3) and 010-roles.sh, as seen by spa_platform
 // itself. The connection is a short-lived test probe on the tools service's DB_PLATFORM_* (the
 // validated parser and withPlatform / withPlatformTenant arrive in S1-03c); "withPlatformTenant(A)"
 // is emulated as a transaction-local app.tenant_id. Every write is rolled back: spa_platform has no
 // DELETE on tenants, so nothing it creates here may persist.
 describe('migration 0008: spa_platform bootstrap grants', () => {
-  /** Read when a probe connects (never at collection); fails by variable name, never value. */
-  const platformConfig = (): RelayDatabaseConfig => {
-    const { DB_PLATFORM_USER: user, DB_PLATFORM_PASSWORD: secret } = process.env;
-    if (user !== 'spa_platform' || !secret) {
-      throw new Error('DB_PLATFORM_USER=spa_platform and DB_PLATFORM_PASSWORD must be set (tools)');
-    }
-    const { host, port, database } = loadAppDatabaseConfig();
-    return Object.freeze({ host, port, database, user, password: () => secret });
-  };
   const platform = <T>(steps: (q: Query) => Promise<T>) =>
     onRelayConnection(steps, platformConfig());
   /** Runs `steps` in a transaction scoped to `tenant` (set_config local), then rolls back. A failed

@@ -3242,6 +3242,71 @@ export const staffSkills = pgTable(
   ],
 ).enableRLS();
 
+// S5-02a, migration 0061: archive templates and replace segments. SQL enforces no_overlap.
+const SHIFT_TEMPLATE_STATUSES = ['active', 'archived'] as const;
+
+export const shiftTemplates = pgTable(
+  'shift_templates',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    name: text('name').notNull(),
+    status: text('status', { enum: SHIFT_TEMPLATE_STATUSES }).notNull().default('active'),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('shift_templates_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('shift_templates_tenant_id_id_branch_id_key').on(t.tenantId, t.id, t.branchId),
+    branchFk('shift_templates_branch_fk', t),
+    check('shift_templates_name_length', sql`char_length(${t.name}) BETWEEN 1 AND 60`),
+    check('shift_templates_status', sql`${t.status} IN (${inList(SHIFT_TEMPLATE_STATUSES)})`),
+    check('shift_templates_version_positive', sql`${t.version} >= 1`),
+    index('shift_templates_branch_idx').on(t.tenantId, t.branchId),
+    uniqueIndex('shift_templates_active_name_key')
+      .on(t.tenantId, t.branchId, sql`lower(${t.name})`)
+      .where(sql`${t.status} = 'active'`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const shiftTemplateSegments = pgTable(
+  'shift_template_segments',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    templateId: uuid('template_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    position: smallint('position').notNull(),
+    startsLocal: time('starts_local').notNull(),
+    endsLocal: time('ends_local').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('shift_template_segments_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'shift_template_segments_template_fk',
+      columns: [t.tenantId, t.templateId, t.branchId],
+      foreignColumns: [shiftTemplates.tenantId, shiftTemplates.id, shiftTemplates.branchId],
+    }),
+    unique('shift_template_segments_position_key').on(t.tenantId, t.templateId, t.position),
+    check('shift_template_segments_position_positive', sql`${t.position} >= 1`),
+    check('shift_template_segments_range', sql`${t.startsLocal} < ${t.endsLocal}`),
+    check('shift_template_segments_ends_before_midnight', sql`${t.endsLocal} < time '24:00'`),
+    check(
+      'shift_template_segments_starts_step',
+      sql`extract(second FROM ${t.startsLocal}) = 0 AND extract(minute FROM ${t.startsLocal})::int % 5 = 0`,
+    ),
+    check(
+      'shift_template_segments_ends_step',
+      sql`extract(second FROM ${t.endsLocal}) = 0 AND extract(minute FROM ${t.endsLocal})::int % 5 = 0`,
+    ),
+    index('shift_template_segments_template_idx').on(t.tenantId, t.templateId, t.branchId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 // S4-03a, migration 0055 (erd.md §14, decisions 34, 36): appointments and their append-only status
 // history. spa_app only (erd.md §2.2): appointments SELECT, INSERT, UPDATE of the 14 mutable
 // columns (no DELETE); keys_final (refuse_column_change) keeps customer_id, branch_id, service_id,
