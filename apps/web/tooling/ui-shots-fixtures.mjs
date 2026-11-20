@@ -1,6 +1,7 @@
 // Fake screenshot data only; never imported by the product runtime.
 export const INBOX_FIXTURE_CONVERSATION_ID = '0199f000-0000-7000-8000-00000000c001';
 export const BOOKING_FIXTURE_TOKEN = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+export const BOOKING_PROPOSAL_FIXTURE_TOKEN = 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
 const instant = '2026-11-03T08:00:00.000Z';
 /** @param {string} suffix */
 const id = (suffix) => `0199f000-0000-7000-8000-00000000${suffix}`;
@@ -206,12 +207,43 @@ const bookingSlots = {
   })),
 };
 
-/** @param {string} path @param {string} method */
-export function bookingFixture(path, method) {
+/** @param {string} path @param {string} method @param {number} [now] */
+export function bookingFixture(path, method, now = Date.now()) {
   const url = new URL(path, 'http://ui-shots.local');
   const base = `/api/public/booking/${BOOKING_FIXTURE_TOKEN}`;
-  if (method !== 'GET') return undefined;
-  if (url.pathname === base) return { status: 200, body: bookingView };
-  if (url.pathname === `${base}/slots`) return { status: 200, body: bookingSlots };
+  const firstSlot = bookingSlots.slots[0];
+  if (method === 'GET') {
+    if (url.pathname === base) return { status: 200, body: bookingView };
+    if (url.pathname === `${base}/slots`) return { status: 200, body: bookingSlots };
+    if (url.pathname === `/api/public/booking/${BOOKING_PROPOSAL_FIXTURE_TOKEN}`)
+      return {
+        status: 200,
+        body: {
+          kind: 'proposal',
+          tenant: bookingView.tenant,
+          branch: bookingView.branch,
+          service: { name: 'Chăm sóc da cơ bản', durationMinutes: 60 },
+          originalStartsAt: '2099-01-01T07:00:00.000Z',
+          proposedStartsAt: '2099-01-01T09:00:00.000Z',
+          confirmBefore: '2099-12-31T23:59:59.000Z',
+        },
+      };
+  }
+  if (method === 'POST' && firstSlot) {
+    if (url.pathname === `${base}/hold`)
+      return {
+        status: 200,
+        body: { ...firstSlot, expiresAt: new Date(now + 15 * 60_000).toISOString() },
+      };
+    if (url.pathname === `${base}/requests`)
+      return {
+        status: 200,
+        body: {
+          status: 'pending',
+          startsAt: firstSlot.startsAt,
+          serviceName: 'Chăm sóc da cơ bản',
+        },
+      };
+  }
   return undefined;
 }

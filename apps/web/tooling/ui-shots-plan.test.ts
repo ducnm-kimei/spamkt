@@ -1,11 +1,17 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
-import { BOOKING_FIXTURE_TOKEN, INBOX_FIXTURE_CONVERSATION_ID } from './ui-shots-fixtures.mjs';
+import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  BOOKING_FIXTURE_TOKEN,
+  BOOKING_PROPOSAL_FIXTURE_TOKEN,
+  INBOX_FIXTURE_CONVERSATION_ID,
+} from './ui-shots-fixtures.mjs';
 import {
   APPOINTMENT_FIXTURE_ID,
   APPOINTMENTS_FIXTURE_DATE,
 } from './ui-shots-appointments-fixtures.mjs';
-import { parseArgs, planShots, routes } from './ui-shots-plan.mjs';
+import { parseArgs, planShots, routes, validateShotStep } from './ui-shots-plan.mjs';
 
 const credentials = { UI_SHOTS_EMAIL: 'owner@example.test', UI_SHOTS_PASSWORD: 'fake-secret-42' };
 
@@ -13,7 +19,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(188); // Previous 148 + five appointment routes × 2 widths × 2 modes × 2 sides.
+    expect(shots).toHaveLength(216); // Previous 188 + 24 booking step shots + 4 proposal shots.
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -40,6 +46,138 @@ describe('ui-shots planner', () => {
     expect(route?.productPath).toMatch(/\/dat-lich\/[A-Za-z0-9_-]{43}$/);
   });
 
+  it('plans shared booking steps through time, information and thank-you', () => {
+    const timeSteps = [
+      { side: 'both', selector: 'input[type="radio"]' },
+      { side: 'product', role: 'button', name: '^Tiếp tục' },
+      { side: 'demo', selector: 'button[type="submit"]' },
+    ];
+    const informationSteps = [
+      ...timeSteps,
+      { side: 'product', selector: 'ul li button' },
+      { side: 'demo', selector: '.slots button:not([disabled])' },
+      { side: 'demo', selector: 'button[type="submit"]' },
+    ];
+    const thanksSteps = [
+      ...informationSteps,
+      { side: 'demo', selector: 'input[required]', fill: 'Khách mẫu' },
+      { side: 'demo', selector: 'input[inputmode="tel"]', fill: '0900000000' },
+      { side: 'both', selector: 'input[type="checkbox"]' },
+      { side: 'product', role: 'button', name: '^Xác nhận đặt lịch' },
+      { side: 'demo', selector: 'button[type="submit"]' },
+    ];
+    for (const [id, steps] of [
+      ['dat-lich-gio', timeSteps],
+      ['dat-lich-thong-tin', informationSteps],
+      ['dat-lich-cam-on', thanksSteps],
+    ] as const) {
+      expect(routes.find((route) => route.id === id)).toMatchObject({
+        productPath: `/dat-lich/${BOOKING_FIXTURE_TOKEN}`,
+        demoHash: '#/book/q1',
+        auth: 'none',
+        fixture: 'booking',
+        steps,
+        note: 'dữ liệu giả; đếm ngược giữ chỗ lệch vài giây giữa các lần chụp',
+      });
+      expect(planShots(parseArgs(['--routes', id], {}))).toHaveLength(8);
+    }
+    const plannedInformation = routes.find((route) => route.id === 'dat-lich-thong-tin')?.steps;
+    const plannedTime = routes.find((route) => route.id === 'dat-lich-gio')?.steps;
+    expect(plannedInformation?.slice(0, plannedTime?.length)).toEqual(plannedTime);
+    expect(
+      routes
+        .find((route) => route.id === 'dat-lich-cam-on')
+        ?.steps?.slice(0, plannedInformation?.length),
+    ).toEqual(plannedInformation);
+  });
+
+  it('plans the public proposal fixture without a demo counterpart', () => {
+    expect(routes.find((route) => route.id === 'dat-lich-de-xuat')).toMatchObject({
+      productPath: `/dat-lich/${BOOKING_PROPOSAL_FIXTURE_TOKEN}`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'booking',
+      steps: [],
+      note: 'dữ liệu giả',
+    });
+    const shots = planShots(parseArgs(['--routes', 'dat-lich-de-xuat'], {}));
+    expect(shots).toHaveLength(4);
+    expect(shots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
+  });
+
+  it('settles delayed UI results after every step even when network idle already resolved', async () => {
+    const runner = await readFile(
+      new URL('../../../scripts/ui-shots/run.mjs', import.meta.url),
+      'utf8',
+    );
+    // Execute the actual runner loop without starting its Docker/browser entry point.
+    const stepLoop = runner.slice(
+      runner.indexOf('    for (const step of route.steps ?? []) {'),
+      runner.indexOf('    // The demo login ships fake filled credentials'),
+    );
+    const settleConstant = runner.match(/^const SETTLE_MS = \d+;$/m)?.[0] ?? '';
+    const displayed: string[] = [];
+    let state = 'loading';
+    vi.useFakeTimers();
+    try {
+      const result = runInNewContext(
+        `(async () => { ${settleConstant}\n${stepLoop}\nreturn readState(); })()`,
+        {
+          route: {
+            steps: [
+              { side: 'product', selector: 'button' },
+              { side: 'product', selector: 'button' },
+            ],
+          },
+          shot: { side: 'product', width: 390 },
+          readState: () => state,
+          page: {
+            locator: () => ({
+              first: () => ({
+                click: async () => {
+                  displayed.push(state);
+                  state = 'loading';
+                  setTimeout(() => {
+                    state = 'ready';
+                  }, 250);
+                },
+              }),
+            }),
+            waitForLoadState: async () => {},
+            waitForTimeout: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+          },
+        },
+      ) as Promise<string>;
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await result).toBe('ready');
+      expect(displayed).toEqual(['loading', 'ready']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows only approved fake values in input or textarea fill steps', () => {
+    const fills = routes
+      .flatMap((route) => route.steps ?? [])
+      .filter((step) => step.fill !== undefined);
+    expect(new Set(fills.map((step) => step.fill))).toEqual(new Set(['Khách mẫu', '0900000000']));
+    for (const step of fills) expect(() => validateShotStep(step)).not.toThrow();
+    expect(() =>
+      validateShotStep({ side: 'demo', selector: 'textarea', fill: 'Khách mẫu' }),
+    ).not.toThrow();
+  });
+
+  it.each([
+    { side: 'demo', selector: 'button', fill: 'Khách mẫu' },
+    { side: 'demo', selector: 'input[required]', fill: 'Unknown name' },
+    { side: 'demo', selector: 'input[inputmode="tel"]', fill: '0912345678' },
+    { side: 'demo', role: 'button', fill: 'Khách mẫu' },
+    { side: 'demo', selector: 'input, button', fill: 'Khách mẫu' },
+    { side: 'demo', selector: 'input + button', fill: 'Khách mẫu' },
+  ] as const)('rejects unsafe fill step %j', (step) => {
+    expect(() => validateShotStep(step)).toThrow();
+  });
+
   it('plans static inbox fixture routes and click steps without changing old routes', () => {
     const fixtureId = INBOX_FIXTURE_CONVERSATION_ID;
     for (const id of ['inbox-data', 'inbox-thread', 'inbox-panel']) {
@@ -63,6 +201,10 @@ describe('ui-shots planner', () => {
           'inbox-thread',
           'inbox-panel',
           'dat-lich',
+          'dat-lich-gio',
+          'dat-lich-thong-tin',
+          'dat-lich-cam-on',
+          'dat-lich-de-xuat',
           'lich-hen-ngay',
           'lich-hen-tuan',
           'lich-hen-cho-duyet',

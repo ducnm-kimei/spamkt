@@ -6,12 +6,15 @@ import {
   conversationListSchema,
   markReadResultSchema,
   messagePageSchema,
+  publicBookingRequestResponseSchema,
   publicBookingViewSchema,
+  publicHoldResponseSchema,
   publicSlotsResponseSchema,
 } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import {
   BOOKING_FIXTURE_TOKEN,
+  BOOKING_PROPOSAL_FIXTURE_TOKEN,
   INBOX_FIXTURE_CONVERSATION_ID,
   bookingFixture,
   inboxFixture,
@@ -113,7 +116,9 @@ describe('ui-shots inbox fixture', () => {
 
 describe('ui-shots booking fixture', () => {
   const viewPath = `/api/public/booking/${BOOKING_FIXTURE_TOKEN}`;
+  const proposalPath = `/api/public/booking/${BOOKING_PROPOSAL_FIXTURE_TOKEN}`;
   const slotsPath = `${viewPath}/slots?service=0199f000-0000-7000-8000-00000000b101&date=2099-01-01`;
+  const now = Date.parse('2026-11-20T08:00:00.000Z');
 
   it('returns schema-valid public booking view data', () => {
     const result = bookingFixture(viewPath, 'GET');
@@ -129,17 +134,70 @@ describe('ui-shots booking fixture', () => {
     expect(slots.slots).toHaveLength(6);
   });
 
+  it('returns a schema-valid proposal for a separate stable token', () => {
+    expect(BOOKING_PROPOSAL_FIXTURE_TOKEN).toMatch(/^[B]{43}$/);
+    const result = bookingFixture(proposalPath, 'GET');
+    expect(result?.status).toBe(200);
+    const view = publicBookingViewSchema.parse(result?.body);
+    expect(view.kind).toBe('proposal');
+    if (view.kind !== 'proposal') throw new Error('Expected proposal fixture');
+    expect(view).toMatchObject({
+      tenant: { name: 'Spa Hoa Sen' },
+      branch: { name: 'Cơ sở Quận 1' },
+      service: { name: 'Chăm sóc da cơ bản', durationMinutes: 60 },
+      originalStartsAt: '2099-01-01T07:00:00.000Z',
+      proposedStartsAt: '2099-01-01T09:00:00.000Z',
+      confirmBefore: '2099-12-31T23:59:59.000Z',
+    });
+    expect(Date.parse(view.proposedStartsAt)).toBeGreaterThan(Date.parse(view.originalStartsAt));
+  });
+
+  it('holds the first slot for exactly fifteen minutes from the supplied clock', () => {
+    const result = bookingFixture(`${viewPath}/hold`, 'POST', now);
+    expect(result?.status).toBe(200);
+    const hold = publicHoldResponseSchema.parse(result?.body);
+    const firstSlot = publicSlotsResponseSchema.parse(bookingFixture(slotsPath, 'GET')?.body)
+      .slots[0];
+    expect({ startsAt: hold.startsAt, endsAt: hold.endsAt }).toEqual(firstSlot);
+    expect(Date.parse(hold.expiresAt) - now).toBe(15 * 60_000);
+  });
+
+  it('returns a schema-valid pending request for the first slot', () => {
+    const result = bookingFixture(`${viewPath}/requests`, 'POST');
+    expect(result?.status).toBe(200);
+    expect(publicBookingRequestResponseSchema.parse(result?.body)).toEqual({
+      status: 'pending',
+      startsAt: '2099-01-01T08:00:00.000Z',
+      serviceName: 'Chăm sóc da cơ bản',
+    });
+  });
+
   it.each([
     ['/api/public/booking/wrong-token', 'GET'],
     [viewPath, 'POST'],
     ['/api/public/booking/not-a-route', 'GET'],
+    ['/api/public/booking/wrong/hold', 'POST'],
+    ['/api/public/booking/wrong/requests', 'POST'],
+    [`${proposalPath}/slots`, 'GET'],
+    [`${proposalPath}/hold`, 'POST'],
+    [`${proposalPath}/requests`, 'POST'],
+    [`${proposalPath}/proposal/confirm`, 'POST'],
+    [proposalPath, 'POST'],
+    [`${viewPath}/hold`, 'GET'],
+    [`${viewPath}/requests`, 'GET'],
   ] as const)('does not match %s %s', (path, method) => {
     expect(bookingFixture(path, method)).toBeUndefined();
   });
 
   it('uses masked phone data only', () => {
-    const result = bookingFixture(viewPath, 'GET');
-    expect(JSON.stringify(result)).not.toMatch(/\b0[1-9]\d{8}\b|\+84\d{9}\b/);
-    expect(JSON.stringify(result)).toContain('09xx xxx 123');
+    const results = [
+      bookingFixture(viewPath, 'GET'),
+      bookingFixture(slotsPath, 'GET'),
+      bookingFixture(proposalPath, 'GET'),
+      bookingFixture(`${viewPath}/hold`, 'POST', now),
+      bookingFixture(`${viewPath}/requests`, 'POST'),
+    ];
+    expect(JSON.stringify(results)).not.toMatch(/0[1-9]\d{8}|\+84\d{9}/);
+    expect(JSON.stringify(results[0])).toContain('09xx xxx 123');
   });
 });
