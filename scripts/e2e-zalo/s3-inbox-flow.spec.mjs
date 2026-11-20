@@ -160,6 +160,10 @@ test('S3 inbox: queue, push, auto-assign, transfer, mention, clinical gate', asy
   let record = '';
   let passed = false;
   try {
+    if (process.env.E2E_S3_CLEANUP_ONLY === '1') {
+      h = takeHandoff();
+      return; // S4 setup failed before any browser flow; the same finally removes S3's devices/account.
+    }
     const people = {};
     await step('s3-login', async () => {
       h = takeHandoff();
