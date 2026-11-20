@@ -1,6 +1,7 @@
 // S3-20g (make test, CLAUDE.md invariant 7): scans the log files that test/setup/log-tee.ts wrote
 // (every logger of the @spamkt/api suites, at debug) for a full Vietnamese mobile number and for
-// skin/health data. Plain Node ESM, no dependency. Usage: node log-scan.mjs <dir>; reads every
+// skin/health data, booking tokens in URLs and booking fixture markers. Plain Node ESM, no
+// dependency. Usage: node log-scan.mjs <dir>; reads every
 // <dir>/*.ndjson line by line (streamed). Prints `<file>:<line> <rule>` per finding, never the
 // matched value, then `log-scan: <files> files, <lines> lines, <n> findings`.
 // Exit 0 clean, 1 findings, 2 when <dir> is missing or holds no .ndjson file (the tee did not run:
@@ -34,6 +35,11 @@ const PHONE = /(?<!\d)(?:\+?84[ .-]?|0)[35789](?:[ .-]?\d){8}(?!\d)/;
  * (customer-timeline-http), CLINICAL-SENTINEL (audit tests). */
 const CLINICAL_MARKER = /LEAK-(?:SKIN|NOTE)-|CLIN(?:W|ICAL)?-[A-Z0-9]/;
 const CLINICAL_KEY = new RegExp(`"(?:${CLINICAL_KEYS.join('|')})"\\s*:`);
+// Match a 32-byte base64url token in booking URLs, or the hardening fixture's bare canary.
+// The context keeps unrelated opaque values (e.g. Redis key hashes) out of this rule.
+const BOOKING_TOKEN =
+  /(?:\/(?:public\/booking|dat-lich)\/[A-Za-z0-9_-]{43}|(?<![A-Za-z0-9_-])BOOKINGSWEEP-[A-Za-z0-9_-]{30})(?![A-Za-z0-9_-])/;
+const BOOKING_NOTE = /private-note-booking-sweep/;
 
 /** The rules one line breaks, each once, in a fixed order. */
 export function scanLine(line) {
@@ -42,6 +48,8 @@ export function scanLine(line) {
   if (PHONE.test(line.replace(UUID, '<uuid>'))) rules.push('phone');
   if (CLINICAL_MARKER.test(line)) rules.push('clinical-marker');
   if (CLINICAL_KEY.test(line)) rules.push('clinical-key');
+  if (BOOKING_TOKEN.test(line)) rules.push('booking-token');
+  if (BOOKING_NOTE.test(line)) rules.push('booking-note');
   return rules;
 }
 
