@@ -3662,6 +3662,8 @@ export const appointments = pgTable(
     idempotencyKey: text('idempotency_key'),
     version: integer('version').notNull().default(1),
     ...timestamps(),
+    performerAckAt: timestamp('performer_ack_at', { withTimezone: true }),
+    performerAckBy: uuid('performer_ack_by'),
   },
   (t): PgTableExtraConfigValue[] => [
     unique('appointments_tenant_id_id_key').on(t.tenantId, t.id),
@@ -3717,6 +3719,10 @@ export const appointments = pgTable(
       sql`char_length(${t.idempotencyKey}) BETWEEN 8 AND 64`,
     ),
     check('appointments_version_positive', sql`${t.version} >= 1`),
+    check(
+      'appointments_performer_ack_pair',
+      sql`(${t.performerAckAt} IS NULL) = (${t.performerAckBy} IS NULL)`,
+    ),
     foreignKey({
       name: 'appointments_customer_fk',
       columns: [t.tenantId, t.customerId],
@@ -3730,6 +3736,11 @@ export const appointments = pgTable(
     }),
     performerFk('appointments_performer_fk', t, t.performerUserId),
     performerFk('appointments_preferred_performer_fk', t, t.preferredPerformerUserId),
+    foreignKey({
+      name: 'appointments_performer_ack_by_fk',
+      columns: [t.tenantId, t.performerAckBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
     foreignKey({
       name: 'appointments_resource_fk',
       columns: [t.tenantId, t.branchId, t.resourceId],
@@ -3752,6 +3763,9 @@ export const appointments = pgTable(
     index('appointments_performer_idx')
       .on(t.tenantId, t.performerUserId, t.startsAt)
       .where(sql`${t.performerUserId} IS NOT NULL`),
+    index('appointments_performer_ack_by_idx')
+      .on(t.tenantId, t.performerAckBy)
+      .where(sql`${t.performerAckBy} IS NOT NULL`),
     index('appointments_resource_idx')
       .on(t.tenantId, t.resourceId, t.startsAt)
       .where(sql`${t.resourceId} IS NOT NULL`),
@@ -3775,6 +3789,50 @@ export const appointments = pgTable(
     index('appointments_created_by_idx')
       .on(t.tenantId, t.createdBy)
       .where(sql`${t.createdBy} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+const APPOINTMENT_REMINDER_KINDS = ['reminder_24h', 'reminder_2h'] as const;
+const APPOINTMENT_REMINDER_STATUSES = ['queued', 'sent', 'skipped', 'failed'] as const;
+
+export const appointmentReminders = pgTable(
+  'appointment_reminders',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    appointmentId: uuid('appointment_id').notNull(),
+    kind: text('kind', { enum: APPOINTMENT_REMINDER_KINDS }).notNull(),
+    startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
+    dueAt: timestamp('due_at', { withTimezone: true }).notNull(),
+    status: text('status', { enum: APPOINTMENT_REMINDER_STATUSES }).notNull().default('queued'),
+    reasonCode: text('reason_code'),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    outboundMessageId: uuid('outbound_message_id'),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('appointment_reminders_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('appointment_reminders_dedupe_key').on(t.tenantId, t.appointmentId, t.kind, t.startsAt),
+    branchFk('appointment_reminders_branch_fk', t),
+    foreignKey({
+      name: 'appointment_reminders_appointment_fk',
+      columns: [t.tenantId, t.appointmentId, t.branchId],
+      foreignColumns: [appointments.tenantId, appointments.id, appointments.branchId],
+    }),
+    check('appointment_reminders_kind', sql`${t.kind} IN (${inList(APPOINTMENT_REMINDER_KINDS)})`),
+    check(
+      'appointment_reminders_status',
+      sql`${t.status} IN (${inList(APPOINTMENT_REMINDER_STATUSES)})`,
+    ),
+    check(
+      'appointment_reminders_reason_code_format',
+      sql`${t.reasonCode} ~ '^[a-z][a-z0-9_]{0,39}$'`,
+    ),
+    index('appointment_reminders_status_due_idx').on(t.tenantId, t.status, t.dueAt),
+    index('appointment_reminders_branch_due_idx').on(t.tenantId, t.branchId, t.dueAt),
+    index('appointment_reminders_appointment_idx').on(t.tenantId, t.appointmentId, t.branchId),
     tenantIsolation(),
   ],
 ).enableRLS();

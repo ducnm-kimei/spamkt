@@ -449,6 +449,13 @@
       "when": 1794080000000,
       "tag": "0063_s5_time_off_swaps",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1794090000000,
+      "tag": "0064_s5_appointment_reminders",
+      "breakpoints": true
     }
   ]
 }

@@ -25,11 +25,11 @@ BEGIN
  -- constraints, index count, and what spa_app must not hold.
  FOR r IN SELECT * FROM (VALUES
   ('public.appointments'::regclass, 'spa_app:INSERT,spa_app:SELECT',
-   'id,tenant_id,customer_id,branch_id,service_id,performer_user_id,preferred_performer_user_id,resource_id,starts_at,ends_at,blocked_until,proposed_starts_at,proposed_ends_at,proposed_expires_at,status,source,booking_link_id,created_by,customer_note,internal_note,contact_name,contact_phone_e164,consent_text_version,consented_at,customer_not_notified,idempotency_key,version,created_at,updated_at',
-   'blocked_until:spa_app:UPDATE,customer_not_notified:spa_app:UPDATE,ends_at:spa_app:UPDATE,internal_note:spa_app:UPDATE,performer_user_id:spa_app:UPDATE,preferred_performer_user_id:spa_app:UPDATE,proposed_ends_at:spa_app:UPDATE,proposed_expires_at:spa_app:UPDATE,proposed_starts_at:spa_app:UPDATE,resource_id:spa_app:UPDATE,starts_at:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE',
+   'id,tenant_id,customer_id,branch_id,service_id,performer_user_id,preferred_performer_user_id,resource_id,starts_at,ends_at,blocked_until,proposed_starts_at,proposed_ends_at,proposed_expires_at,status,source,booking_link_id,created_by,customer_note,internal_note,contact_name,contact_phone_e164,consent_text_version,consented_at,customer_not_notified,idempotency_key,version,created_at,updated_at,performer_ack_at,performer_ack_by',
+   'blocked_until:spa_app:UPDATE,customer_not_notified:spa_app:UPDATE,ends_at:spa_app:UPDATE,internal_note:spa_app:UPDATE,performer_ack_at:spa_app:UPDATE,performer_ack_by:spa_app:UPDATE,performer_user_id:spa_app:UPDATE,preferred_performer_user_id:spa_app:UPDATE,proposed_ends_at:spa_app:UPDATE,proposed_expires_at:spa_app:UPDATE,proposed_starts_at:spa_app:UPDATE,resource_id:spa_app:UPDATE,starts_at:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE',
    'keys_final:refuse_column_change(),no_truncate:refuse_truncate()',
-   'appointments_booking_link_fk,appointments_branch_fk,appointments_consent_pair,appointments_consent_required,appointments_consent_text_version_format,appointments_contact_name_length,appointments_contact_phone_format,appointments_created_by_fk,appointments_customer_fk,appointments_customer_note_length,appointments_idempotency_key_length,appointments_internal_note_length,appointments_performer_fk,appointments_performer_required,appointments_pkey,appointments_preferred_performer_fk,appointments_proposal_complete,appointments_proposal_order,appointments_proposal_required,appointments_resource_fk,appointments_service_fk,appointments_source,appointments_source_creator,appointments_source_link,appointments_status,appointments_tenant_id_id_branch_id_key,appointments_tenant_id_id_key,appointments_time_order,appointments_version_positive',
-   15, ARRAY['DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']),
+   'appointments_booking_link_fk,appointments_branch_fk,appointments_consent_pair,appointments_consent_required,appointments_consent_text_version_format,appointments_contact_name_length,appointments_contact_phone_format,appointments_created_by_fk,appointments_customer_fk,appointments_customer_note_length,appointments_idempotency_key_length,appointments_internal_note_length,appointments_performer_ack_by_fk,appointments_performer_ack_pair,appointments_performer_fk,appointments_performer_required,appointments_pkey,appointments_preferred_performer_fk,appointments_proposal_complete,appointments_proposal_order,appointments_proposal_required,appointments_resource_fk,appointments_service_fk,appointments_source,appointments_source_creator,appointments_source_link,appointments_status,appointments_tenant_id_id_branch_id_key,appointments_tenant_id_id_key,appointments_time_order,appointments_version_positive',
+   16, ARRAY['DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']),
   ('public.appointment_status_history'::regclass, 'spa_app:SELECT',
    'id,tenant_id,appointment_id,from_status,to_status,actor_kind,actor_user_id,reason_code,reason,created_at',
    'actor_kind:spa_app:INSERT,actor_user_id:spa_app:INSERT,appointment_id:spa_app:INSERT,from_status:spa_app:INSERT,id:spa_app:INSERT,reason:spa_app:INSERT,reason_code:spa_app:INSERT,tenant_id:spa_app:INSERT,to_status:spa_app:INSERT',
@@ -93,7 +93,8 @@ BEGIN
   ('appointments_performer_fk', 'FOREIGN KEY (tenant_id, branch_id, performer_user_id) REFERENCES branch_performers(tenant_id, branch_id, user_id)'),
   ('appointments_preferred_performer_fk', 'FOREIGN KEY (tenant_id, branch_id, preferred_performer_user_id) REFERENCES branch_performers(tenant_id, branch_id, user_id)'),
   ('appointments_resource_fk', 'FOREIGN KEY (tenant_id, branch_id, resource_id) REFERENCES resources(tenant_id, branch_id, id)'),
-  ('appointments_created_by_fk', 'FOREIGN KEY (tenant_id, created_by) REFERENCES users(tenant_id, id)'),
+   ('appointments_created_by_fk', 'FOREIGN KEY (tenant_id, created_by) REFERENCES users(tenant_id, id)'),
+   ('appointments_performer_ack_by_fk', 'FOREIGN KEY (tenant_id, performer_ack_by) REFERENCES users(tenant_id, id)'),
   ('appointment_status_history_pkey', 'PRIMARY KEY (id)'),
   ('appointment_status_history_tenant_id_id_key', 'UNIQUE (tenant_id, id)'),
   ('appointment_status_history_appointment_fk', 'FOREIGN KEY (tenant_id, appointment_id) REFERENCES appointments(tenant_id, id)'),
@@ -115,7 +116,8 @@ BEGIN
   ('appointments_idempotency_key', 'CREATE UNIQUE INDEX % USING btree (tenant_id, booking_link_id, idempotency_key) WHERE (idempotency_key IS NOT NULL)'),
   ('appointments_service_idx', 'CREATE INDEX % USING btree (tenant_id, service_id)'),
   ('appointments_preferred_performer_idx', 'CREATE INDEX % USING btree (tenant_id, preferred_performer_user_id) WHERE (preferred_performer_user_id IS NOT NULL)'),
-  ('appointments_created_by_idx', 'CREATE INDEX % USING btree (tenant_id, created_by) WHERE (created_by IS NOT NULL)'),
+   ('appointments_created_by_idx', 'CREATE INDEX % USING btree (tenant_id, created_by) WHERE (created_by IS NOT NULL)'),
+   ('appointments_performer_ack_by_idx', 'CREATE INDEX % USING btree (tenant_id, performer_ack_by) WHERE (performer_ack_by IS NOT NULL)'),
   ('appointment_status_history_appointment_idx', 'CREATE INDEX % USING btree (tenant_id, appointment_id, created_at, id)'),
   ('appointment_status_history_actor_idx', 'CREATE INDEX % USING btree (tenant_id, actor_user_id) WHERE (actor_user_id IS NOT NULL)')
  ) AS v(name, def) LOOP
@@ -294,7 +296,7 @@ BEGIN
   ('UPDATE appointments SET created_by = $5 WHERE id = $1', '42501'),
   ('UPDATE appointment_status_history SET reason = ''x'' WHERE appointment_id = $1', '42501'),
   ('DELETE FROM appointment_status_history WHERE appointment_id = $1', '42501'),
-  ('TRUNCATE appointments, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds', '42501'),
+   ('TRUNCATE appointments, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, appointment_reminders', '42501'),
   ('TRUNCATE appointments CASCADE', '42501'),
   ('TRUNCATE appointment_status_history', '42501')
  ) AS v(s, c) LOOP

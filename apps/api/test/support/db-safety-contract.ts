@@ -531,6 +531,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'customer_not_notified',
           'ends_at',
           'internal_note',
+          'performer_ack_at',
+          'performer_ack_by',
           'performer_user_id',
           'preferred_performer_user_id',
           'proposed_ends_at',
@@ -542,6 +544,13 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'updated_at',
           'version',
         ],
+      },
+    },
+    // S5-03b, migration 0064: delivery metadata only, never the reminder key or due time.
+    'public.appointment_reminders': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: ['outbound_message_id', 'reason_code', 'sent_at', 'status', 'updated_at'],
       },
     },
     'public.appointment_status_history': {
@@ -826,8 +835,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // customer_clinical_notes, customer_clinical_profiles, customer_clinical_photos,
   // push_subscriptions, user_notification_settings, customer_phone_claims, services,
   // branch_services, resources, branch_opening_hours, branch_closures, branch_booking_settings,
-  // branch_performers, staff_skills, appointments, appointment_status_history, booking_links,
-  // appointment_holds, shift_templates, shift_template_segments, shifts, time_off_requests,
+  // branch_performers, staff_skills, appointments, appointment_reminders, appointment_status_history,
+  // booking_links, appointment_holds, shift_templates, shift_template_segments, shifts, time_off_requests,
   // time_off_request_history, shift_swap_requests, shift_swap_request_history (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
