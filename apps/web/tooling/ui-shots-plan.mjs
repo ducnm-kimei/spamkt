@@ -1,8 +1,12 @@
 import { BOOKING_FIXTURE_TOKEN, INBOX_FIXTURE_CONVERSATION_ID } from './ui-shots-fixtures.mjs';
+import {
+  APPOINTMENT_FIXTURE_ID,
+  APPOINTMENTS_FIXTURE_DATE,
+} from './ui-shots-appointments-fixtures.mjs';
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, note: string, fixture?: 'inbox' | 'booking', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, note: string, fixture?: 'inbox' | 'booking' | 'appointments', steps?: ShotStep[]}} ShotRoute */
 /** @type {ReadonlyArray<Readonly<ShotRoute>>} */
 export const routes = Object.freeze(
   /** @type {ShotRoute[]} */ ([
@@ -67,6 +71,51 @@ export const routes = Object.freeze(
         { side: 'both', role: 'button', name: '^Thông tin khách', maxWidth: 1100 },
       ],
       note: 'sheet/hộp thoại thông tin khách dưới 1100 px',
+    },
+    {
+      id: 'lich-hen-ngay',
+      productPath: `/lich-hen?tab=ngay&date=${APPOINTMENTS_FIXTURE_DATE}`,
+      demoHash: '#/appointments',
+      auth: 'tenant',
+      fixture: 'appointments',
+      steps: [],
+      note: 'dữ liệu giả; ngày cố định',
+    },
+    {
+      id: 'lich-hen-tuan',
+      productPath: `/lich-hen?tab=tuan&date=${APPOINTMENTS_FIXTURE_DATE}`,
+      demoHash: '#/appointments',
+      auth: 'tenant',
+      fixture: 'appointments',
+      steps: [{ side: 'demo', role: 'button', name: '^Theo tuần' }],
+      note: 'dữ liệu giả; ngày cố định',
+    },
+    {
+      id: 'lich-hen-cho-duyet',
+      productPath: '/lich-hen?tab=cho-duyet',
+      demoHash: '#/appointments',
+      auth: 'tenant',
+      fixture: 'appointments',
+      steps: [{ side: 'demo', role: 'button', name: '^Chờ duyệt' }],
+      note: 'dữ liệu giả; ngày cố định',
+    },
+    {
+      id: 'lich-hen-chi-tiet',
+      productPath: `/lich-hen?tab=ngay&date=${APPOINTMENTS_FIXTURE_DATE}&id=${APPOINTMENT_FIXTURE_ID}`,
+      demoHash: '#/appointments',
+      auth: 'tenant',
+      fixture: 'appointments',
+      steps: [{ side: 'demo', selector: '.appointment-block' }],
+      note: 'dữ liệu giả; ngày cố định; sheet chi tiết',
+    },
+    {
+      id: 'lich-hen-form',
+      productPath: `/lich-hen?tab=ngay&date=${APPOINTMENTS_FIXTURE_DATE}`,
+      demoHash: '#/appointments',
+      auth: 'tenant',
+      fixture: 'appointments',
+      steps: [{ side: 'both', role: 'button', name: '^Tạo lịch hẹn' }],
+      note: 'dữ liệu giả; ngày cố định; form tạo lịch, trống',
     },
     {
       id: 'customers',

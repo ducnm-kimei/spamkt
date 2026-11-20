@@ -1,6 +1,10 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { BOOKING_FIXTURE_TOKEN, INBOX_FIXTURE_CONVERSATION_ID } from './ui-shots-fixtures.mjs';
+import {
+  APPOINTMENT_FIXTURE_ID,
+  APPOINTMENTS_FIXTURE_DATE,
+} from './ui-shots-appointments-fixtures.mjs';
 import { parseArgs, planShots, routes } from './ui-shots-plan.mjs';
 
 const credentials = { UI_SHOTS_EMAIL: 'owner@example.test', UI_SHOTS_PASSWORD: 'fake-secret-42' };
@@ -9,7 +13,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(148); // Previous 140 + the public booking route × 2 widths × 2 modes × 2 sides.
+    expect(shots).toHaveLength(188); // Previous 148 + five appointment routes × 2 widths × 2 modes × 2 sides.
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -52,13 +56,64 @@ describe('ui-shots planner', () => {
       { side: 'both', role: 'button', name: '^Thông tin khách', maxWidth: 1100 },
     ]);
     for (const route of routes) {
-      if (!['inbox-data', 'inbox-thread', 'inbox-panel', 'dat-lich'].includes(route.id)) {
+      expect(() => new URL(route.productPath, 'http://product.test')).not.toThrow();
+      if (
+        ![
+          'inbox-data',
+          'inbox-thread',
+          'inbox-panel',
+          'dat-lich',
+          'lich-hen-ngay',
+          'lich-hen-tuan',
+          'lich-hen-cho-duyet',
+          'lich-hen-chi-tiet',
+          'lich-hen-form',
+        ].includes(route.id)
+      ) {
         expect(route.fixture).toBeUndefined();
       }
       for (const step of route.steps ?? []) {
         expect(['product', 'demo', 'both']).toContain(step.side);
       }
     }
+  });
+
+  it('plans appointment fixture routes with the expected targets and demo interactions', () => {
+    const expected = [
+      ['lich-hen-ngay', `/lich-hen?tab=ngay&date=${APPOINTMENTS_FIXTURE_DATE}`, []],
+      [
+        'lich-hen-tuan',
+        `/lich-hen?tab=tuan&date=${APPOINTMENTS_FIXTURE_DATE}`,
+        [{ side: 'demo', role: 'button', name: '^Theo tuần' }],
+      ],
+      [
+        'lich-hen-cho-duyet',
+        '/lich-hen?tab=cho-duyet',
+        [{ side: 'demo', role: 'button', name: '^Chờ duyệt' }],
+      ],
+      [
+        'lich-hen-chi-tiet',
+        `/lich-hen?tab=ngay&date=${APPOINTMENTS_FIXTURE_DATE}&id=${APPOINTMENT_FIXTURE_ID}`,
+        [{ side: 'demo', selector: '.appointment-block' }],
+      ],
+      [
+        'lich-hen-form',
+        `/lich-hen?tab=ngay&date=${APPOINTMENTS_FIXTURE_DATE}`,
+        [{ side: 'both', role: 'button', name: '^Tạo lịch hẹn' }],
+      ],
+    ] as const;
+    for (const [id, productPath, steps] of expected) {
+      const route = routes.find((item) => item.id === id);
+      expect(route).toMatchObject({
+        productPath,
+        demoHash: '#/appointments',
+        auth: 'tenant',
+        fixture: 'appointments',
+        steps,
+      });
+      expect(new URL(productPath, 'http://product.test').pathname).toBe('/lich-hen');
+    }
+    expect(routes.filter((route) => route.id.startsWith('lich-hen-'))).toHaveLength(5);
   });
 
   it.each([
