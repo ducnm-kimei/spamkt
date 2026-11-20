@@ -340,7 +340,15 @@ test('S4 proposal: customer confirms another time', async ({ browser }) => {
   const log = () => saleA.getByRole('log', { name: 'Tin nhắn', exact: true });
   const sheet = (page) => page.getByRole('dialog', { name: h.serviceName, exact: true });
   const pendingTab = () => manager.getByRole('tab', { name: /^Chờ duyệt/ });
-  const badgeCount = async () => Number((await pendingTab().textContent())?.match(/\((\d+)\)/)?.[1]);
+  const pendingCountResponse = () => publicResponse(manager, '/api/appointments/pending-count', 'GET');
+  async function readPendingCount(loaded) {
+    const response = await loaded;
+    expect(response.status()).toBe(200);
+    const { count } = await response.json();
+    // The tab initially renders zero while the real count is loading.
+    await expect(pendingTab()).toHaveText(`Chờ duyệt (${count})`, wait);
+    return count;
+  }
   const calendarRow = () => manager.getByRole('tabpanel').getByRole('link')
     .and(manager.locator(`[href*="id=${appointmentId}"]`));
   const pushes = (kind) => pushLines(record).filter((line) => line.kind === kind &&
@@ -391,14 +399,15 @@ test('S4 proposal: customer confirms another time', async ({ browser }) => {
       await detail('submit-status', async () => expect((await submitted).status()).toBe(201));
       await detail('pending-receipt', () => expect(customer.getByText('Chờ nhân viên xác nhận', { exact: true })).toBeVisible(wait));
 
+      const pendingLoaded = pendingCountResponse();
       await detail('open-manager-calendar', () => manager.goto(at('/lich-hen')));
       await detail('open-pending-tab', () => pendingTab().click());
       const row = manager.getByRole('tabpanel').getByRole('link').filter({ hasText: h.serviceName });
       await detail('pending-row-count', () => expect(row).toHaveCount(1, wait));
       await detail('pending-row-status', () => expect(row.getByText('Chờ duyệt', { exact: true })).toBeVisible(wait));
       await detail('pending-badge-before-proposal', async () => {
-        await expect.poll(badgeCount, wait).toBeGreaterThan(0);
-        pendingBefore = await badgeCount();
+        pendingBefore = await readPendingCount(pendingLoaded);
+        expect(pendingBefore).toBeGreaterThan(0);
       });
       appointmentId = await detail('pending-row-id', async () => new URL(await row.getAttribute('href'), at('/')).searchParams.get('id'));
       await detail('appointment-id-valid', () => expect(UUID.test(appointmentId)).toBe(true));
@@ -466,9 +475,10 @@ test('S4 proposal: customer confirms another time', async ({ browser }) => {
       await detail('used-proposal-not-found', unavailable);
       await detail('open-unknown-proposal', () => customer.goto(at(`/dat-lich/${randomBytes(32).toString('base64url')}`)));
       await detail('unknown-proposal-not-found', unavailable);
+      const pendingLoaded = pendingCountResponse();
       await detail('open-confirmed-calendar', () => manager.goto(at(`/lich-hen?date=${date}`)));
       await detail('confirmed-row-status', () => expect(calendarRow().getByText('Đã xác nhận', { exact: true })).toBeVisible(wait));
-      await detail('pending-badge-after-confirm', () => expect.poll(badgeCount, wait).toBe(pendingBefore - 1));
+      await detail('pending-badge-after-confirm', async () => expect(await readPendingCount(pendingLoaded)).toBe(pendingBefore - 1));
       await detail('confirmed-history', () => calendarRow().click());
       const history = sheet(manager).getByRole('listitem');
       await detail('confirmed-history-row', () => expect(history.filter({ hasText: /→ Đã xác nhận$/ })).toHaveCount(1, wait));
