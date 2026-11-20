@@ -33,11 +33,11 @@
 // (setup, login, connect, qr, connected, staff, device); passwords, tokens and emails are never
 // printed.
 // SMOKE_MODE=e2e-setup-s4 (S4-16f): the same fresh-tenant and connected-account steps, then an owner
-// provisions Manager, Sale A and KTV; enables public booking; creates a service, room, branch hours
-// and KTV skill through the real HTTP API; registers Sale A's synthetic push device; and seeds one
+// provisions Manager, Sale A and two KTVs; enables public booking; creates a service, room, branch hours
+// and both KTV skills through the real HTTP API; registers Sale A's synthetic push device; and seeds one
 // fake inbound customer message assigned to Sale A. Its handoff carries only the browser inputs
-// (tenantId, host, accountId, owner, manager, saleA, ktv, serviceName, endpointHash) and is consumed
-// by the S4 setup guard/spec. Any failure exits 30; passwords, tokens and emails are never printed.
+// (tenantId, host, accountId, owner, manager, saleA, ktv, otherKtv, serviceName, endpointHash) and is consumed
+// by the S4 booking spec. Any setup failure exits 30; passwords, tokens and emails are never printed.
 import { createECDH, createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
@@ -459,6 +459,13 @@ async function setupS4(
     `KTV ${suffix}`,
     's4-setup',
   );
+  const otherKtv = await createStaff(
+    host,
+    token,
+    { branchId: ctx.branchId, roleId: roleOf('technician') },
+    `Other KTV ${suffix}`,
+    's4-setup',
+  );
 
   // Configure the public booking page and a service/resource pair through the owner API.
   await expectStatus(
@@ -523,17 +530,19 @@ async function setupS4(
     ),
     200,
   );
-  await expectStatus(
-    's4-setup',
-    call(
-      host,
-      'PUT',
-      `/branches/${ctx.branchId}/staff-skills/${ktv.userId}`,
-      { isDoctor: false, status: 'active', serviceIds: [service.id] },
-      token,
-    ),
-    200,
-  );
+  for (const performer of [ktv, otherKtv]) {
+    await expectStatus(
+      's4-setup',
+      call(
+        host,
+        'PUT',
+        `/branches/${ctx.branchId}/staff-skills/${performer.userId}`,
+        { isDoctor: false, status: 'active', serviceIds: [service.id] },
+        token,
+      ),
+      200,
+    );
+  }
 
   const endpointHash = await registerSyntheticDevice(host, saleA, 's4-setup');
 
@@ -583,6 +592,7 @@ async function setupS4(
     manager,
     saleA,
     ktv,
+    otherKtv,
     serviceName,
     endpointHash,
   });

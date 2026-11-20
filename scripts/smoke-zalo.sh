@@ -16,7 +16,7 @@
 #   fresh tenant, allowlist, a one-time handoff file on the gateway volume) and the Playwright spec
 #   (scripts/e2e-zalo/, Compose service `e2e-zalo`) drives the UI through Caddy: login -> connect ->
 #   QR -> connected -> inbound -> reply -> sent. The same exit codes: 10 setup (driver), 11-17 the
-#   step of the spec's last `e2e-zalo: FAILED at <step>` line, 1 anything else.
+#   step of the first `e2e-zalo: FAILED at <step>` line, 1 anything else.
 #   S3-20h (plan D5, D6, D8, D9): before any setup the dev `worker` is stopped and a test-only e2e
 #   worker (`${project}-e2e-worker`: `docker compose run` of the same service and image running
 #   apps/api/test/smoke/e2e-push-worker.ts) takes its place: the production worker options plus a
@@ -27,10 +27,10 @@
 #   (scripts/e2e-zalo/s3-inbox-flow.spec.mjs) runs next to the S2 one: s3-login -> s3-queue (one
 #   push) -> s3-reply -> s3-autoassign -> s3-transfer -> s3-mention -> s3-profile -> s3-push.
 #   S4-16f: then the driver runs SMOKE_MODE=e2e-setup-s4 (a separate fresh tenant with booking
-#   fixtures and a handoff), and the S4 setup guard runs alongside the S2 and S3 specs until S4-16g.
+#   fixtures and a handoff), then the S4 booking main-flow spec runs after S3.
 #   Exit codes: 4 also "e2e worker did not start"; 20 the S3 setup (driver); 21 s3-login,
 #   22 s3-queue, 23 s3-reply, 24 s3-autoassign, 25 s3-transfer, 26 s3-mention, 27 s3-profile,
-#   28 s3-push; 30 the S4 setup/handoff guard; 31 s4-link, 32 s4-hold, 33 s4-pending,
+#   28 s3-push; 30 the S4 driver setup; 31 s4-link (including bad handoff), 32 s4-hold, 33 s4-pending,
 #   34 s4-approve, 35 s4-sent, 36 s4-ktv, 37 s4-done, 38 s4-propose, 39 s4-confirm.
 #   Always afterwards: handoffs and the push record removed, the e2e worker removed and the dev
 #   worker started again (also after a failure, with the e2e worker's last log lines printed: codes,
@@ -47,7 +47,7 @@ SCRIPTED_DIR=/data/scripted-zca
 SEAMS='^(apps/zalo-gateway/|apps/api/src/modules/(channel|chat)/|apps/api/src/platform/queue/worker\.module\.ts$|packages/shared/src/(messaging|zalo-streams|channel-accounts)\.ts$)'
 if [ "${1:-}" = --seams ]; then printf '%s\n' "$SEAMS"; exit 0; fi
 # The UI of the Zalo flow and the e2e itself (one source of truth for cook2 verify.sh).
-E2E_PATHS='^(apps/web/(components/(channel|inbox)/|lib/(channel|inbox)/|app/\(main\)/\(app\)/(hop-chat|cai-dat/kenh-zalo)/|messages/vi\.json$)|scripts/e2e-zalo/|deploy/docker/e2e-zalo\.Dockerfile$)'
+E2E_PATHS='^(apps/web/(components/(channel|inbox|appointments|public-booking|settings/booking)/|lib/(channel|inbox|appointments|public-booking|booking)/|app/(\(main\)/\(app\)/(hop-chat|lich-hen|cai-dat/(kenh-zalo|dat-lich))|dat-lich)/|messages/vi\.json$)|scripts/e2e-zalo/|deploy/docker/e2e-zalo\.Dockerfile$)'
 if [ "${1:-}" = --e2e-paths ]; then printf '%s\n' "$E2E_PATHS"; exit 0; fi
 E2E=
 case "${1:-}" in
@@ -168,7 +168,14 @@ rc=$?
 log "e2e setup S4: a fresh tenant and booking flow fixtures through the driver"
 driver -e SMOKE_MODE=e2e-setup-s4 -e SMOKE_HANDOFF="$S4_HANDOFF"
 rc=$?
-[ "$rc" -eq 0 ] || fail 30 "e2e step s4-setup"
+if [ "$rc" -ne 0 ]; then
+  # No browser spec has run yet: consume S3's handoff through its existing finally cleanup.
+  $COMPOSE run --rm --build --no-deps -e E2E_S3_CLEANUP_ONLY=1 \
+    -e E2E_S3_HANDOFF="$S3_HANDOFF" \
+    -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" \
+    e2e-zalo s3-inbox-flow.spec.mjs || log "S3 cleanup failed after S4 setup failure"
+  fail 30 "e2e step s4-setup"
+fi
 
 log "e2e: the browser through Caddy (scripts/e2e-zalo/)"
 E2E_OUT=$(mktemp "${TMPDIR:-/tmp}/e2e-zalo.XXXXXX") || fail 1 "cannot create a temporary file"
@@ -180,7 +187,7 @@ $COMPOSE run --rm --build --no-deps -e E2E_HANDOFF="$HANDOFF" \
 rc=$?
 cat "$E2E_OUT"
 if [ "$rc" -eq 0 ]; then log "e2e PASSED"; exit 0; fi
-step=$(sed -n 's/^e2e-zalo: FAILED at \([a-z][a-z0-9-]*\)[[:space:]]*$/\1/p' "$E2E_OUT" | tail -n 1)
+step=$(sed -n 's/^e2e-zalo: FAILED at \([a-z][a-z0-9-]*\)[[:space:]]*$/\1/p' "$E2E_OUT" | sed -n '1p')
 case "$step" in
   login) code=11 ;;
   connect) code=12 ;;

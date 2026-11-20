@@ -1,0 +1,391 @@
+// DEV/TEST ONLY (S4-16g): real UI, fake Zalo SDK and recording push transport; no real services.
+// The driver owns files; finally removes synthetic devices and the fake channel via the API.
+// Never print credentials, booking links, phone numbers, push endpoints or raw Playwright errors.
+import { createECDH, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { join, resolve } from 'node:path';
+import { test as base, expect } from '@playwright/test';
+
+const CONTROL_DIR = '/zalodata/scripted-zca';
+const HANDOFF_DIR = `${CONTROL_DIR}/e2e/`;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const seconds = (process.env.E2E_STEP_TIMEOUT_S || '60').trim();
+if (!/^\d{1,3}$/.test(seconds) || +seconds < 1 || +seconds > 600)
+  throw new Error('E2E_STEP_TIMEOUT_S must be a whole number 1-600');
+const STEP_MS = Number(seconds) * 1000;
+const wait = { timeout: STEP_MS };
+const ROOT_DOMAIN = process.env.TENANT_ROOT_DOMAIN?.trim() || 'spa.localhost';
+const test = base.extend({
+  launchOptions: [
+    // eslint-disable-next-line no-empty-pattern
+    async ({}, use) => {
+      const caddy = await lookup('caddy', { family: 4 });
+      await use({ args: [`--host-resolver-rules=MAP *.${ROOT_DOMAIN} ${caddy.address}`, '--no-proxy-server'] });
+    },
+    { scope: 'worker' },
+  ],
+});
+test.use({ trace: 'off', video: 'off', screenshot: 'off' });
+test.describe.configure({ mode: 'serial' });
+
+const isPerson = (p) => typeof p?.login === 'string' && p.login.length > 0 &&
+  typeof p.password === 'string' && p.password.length > 0 && UUID.test(p.userId) &&
+  typeof p.name === 'string' && p.name.length > 0;
+function takeHandoff() {
+  const file = process.env.E2E_S4_HANDOFF?.trim() ?? '';
+  if (!file || resolve(file) !== file || !file.startsWith(HANDOFF_DIR))
+    throw new Error('E2E_S4_HANDOFF must be under the e2e handoff directory');
+  try {
+    const h = JSON.parse(readFileSync(file, 'utf8'));
+    if (!(UUID.test(h?.tenantId) && UUID.test(h.accountId) &&
+      typeof h.host === 'string' && /^[a-z0-9.-]+$/.test(h.host) &&
+      h.host.endsWith(`.${ROOT_DOMAIN}`) && h.owner?.login && h.owner?.password &&
+      ['saleA', 'manager', 'ktv', 'otherKtv'].every((key) => isPerson(h[key])) &&
+      h.ktv.userId.toLowerCase() !== h.otherKtv.userId.toLowerCase() &&
+      typeof h.serviceName === 'string' && h.serviceName.length > 0 &&
+      typeof h.endpointHash === 'string' && /^[0-9a-f]{16}$/.test(h.endpointHash)))
+      throw new Error('invalid');
+    return h;
+  } catch {
+    throw new Error('e2e-zalo: the S4 handoff file is missing or invalid');
+  } finally {
+    rmSync(file, { force: true });
+  }
+}
+function recordFile() {
+  const file = process.env.E2E_PUSH_RECORD?.trim() ?? '';
+  if (!file || resolve(file) !== file || !file.startsWith(HANDOFF_DIR) || !file.endsWith('.jsonl'))
+    throw new Error('E2E_PUSH_RECORD must be a .jsonl file under the e2e handoff directory');
+  return file;
+}
+function pushLines(file) {
+  return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter((line) => line.trim())
+    .map((line) => JSON.parse(line)) : [];
+}
+const step = async (name, fn) => {
+  let label = 'setup', reported = false;
+  const report = () => {
+    if (!reported) { reported = true; console.log(`e2e-zalo: detail ${name} ${label}`); }
+  };
+  const detail = async (fixedLabel, run) => {
+    label = fixedLabel;
+    try { return await run(); } catch {
+      report();
+      throw new Error(`e2e-zalo: step ${name} failed`);
+    }
+  };
+  try {
+    await test.step(name, () => fn(detail), { timeout: STEP_MS });
+  } catch {
+    report(); // Also diagnose an outer step timeout without logging twice on an inner failure.
+    console.log(`e2e-zalo: FAILED at ${name}`);
+    throw new Error(`e2e-zalo: step ${name} failed`);
+  }
+  console.log(`e2e-zalo: ok ${name}`);
+};
+async function personPage(browser, contexts) {
+  const context = await browser.newContext({ locale: 'vi-VN', timezoneId: 'Asia/Ho_Chi_Minh' });
+  contexts.push(context);
+  await context.addInitScript(
+    "try { localStorage.setItem('spamkt.push.onboarding', 'later'); } catch (e) { void e; }",
+  );
+  const page = await context.newPage();
+  page.setDefaultTimeout(STEP_MS);
+  page.setDefaultNavigationTimeout(STEP_MS);
+  return page;
+}
+async function logIn(page, at, person) {
+  await page.goto(at('/dang-nhap'));
+  await page.getByLabel('Số điện thoại hoặc email', { exact: true }).fill(person.login);
+  await page.getByLabel('Mật khẩu', { exact: true }).fill(person.password);
+  await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
+  await expect(page).not.toHaveURL(/dang-nhap/, wait);
+}
+const publicResponse = (page, suffix, method) => page.waitForResponse((res) =>
+  new URL(res.url()).pathname.endsWith(suffix) && res.request().method() === method,
+  wait,
+);
+async function openSlots(page, url, serviceName, date) {
+  await page.goto(url);
+  await page.getByRole('radio', { name: serviceName, exact: false }).check();
+  const loaded = publicResponse(page, '/slots', 'GET');
+  await page.getByRole('button', { name: 'Tiếp tục', exact: true }).click();
+  let response = await loaded;
+  if (date && await page.getByLabel('Ngày đặt lịch', { exact: true }).inputValue() !== date) {
+    const changed = publicResponse(page, '/slots', 'GET');
+    await page.getByLabel('Ngày đặt lịch', { exact: true }).fill(date);
+    response = await changed;
+  }
+  expect(response.status()).toBe(200);
+  return (await response.json()).slots;
+}
+
+test('S4 booking: customer message to completed appointment', async ({ browser }) => {
+  test.setTimeout(9 * STEP_MS + 60_000);
+  const contexts = [];
+  let h, record, saleA, manager, ktv, customer, duplicate, bookingUrl, date, appointmentId;
+  let conversationId, managerEndpoints, ktvEndpoints;
+  let passed = false;
+  const at = (path) => `http://${h.host}${path}`;
+  const log = () => saleA.getByRole('log', { name: 'Tin nhắn', exact: true });
+  const sheet = (page) => page.getByRole('dialog', { name: h.serviceName, exact: true });
+  const completedStatus = (page) => sheet(page).locator('span.rounded-badge').filter({ hasText: /^Hoàn thành$/ });
+  // The current recording worker writes payload.id as conversationId even for appointment kinds.
+  const pushes = (kind) => pushLines(record).filter((line) => line.kind === kind &&
+    (line.appointmentId ?? line.conversationId) === appointmentId);
+  const noSalePush = () => expect(pushes('appointment_pending').filter((p) => p.endpoint === h.endpointHash)).toHaveLength(0);
+  try {
+    await step('s4-link', async (detail) => {
+      h = await detail('handoff', takeHandoff);
+      record = await detail('push-record-path', recordFile);
+      saleA = await detail('sale-context', () => personPage(browser, contexts));
+      manager = await detail('manager-context', () => personPage(browser, contexts));
+      ktv = await detail('ktv-context', () => personPage(browser, contexts));
+      await detail('sale-login', () => logIn(saleA, at, h.saleA));
+      await detail('manager-login', () => logIn(manager, at, h.manager));
+      await detail('ktv-login', () => logIn(ktv, at, h.ktv));
+      // The setup registers only Sale A; exercise delivery/exclusion with devices for all staff.
+      managerEndpoints = [await detail('manager-device', () => registerDevice(h, h.manager))];
+      ktvEndpoints = [await detail('ktv-device', () => registerDevice(h, h.ktv))];
+      await detail('other-ktv-device', () => registerDevice(h, h.otherKtv));
+      await detail('open-inbox', () => saleA.goto(at('/hop-chat')));
+      const thread = saleA.getByRole('link').filter({ hasText: 'e2e S4 inbound ' });
+      await detail('seeded-thread-count', () => expect(thread).toHaveCount(1, wait));
+      const href = await detail('seeded-thread-href', () => thread.getAttribute('href'));
+      conversationId = /\/hop-chat\/([0-9a-f-]{36})/i.exec(href ?? '')?.[1];
+      await detail('conversation-id', () => expect(UUID.test(conversationId)).toBe(true));
+      await detail('open-thread', () => thread.click());
+      await detail('booking-link-button', () => saleA.getByRole('button', { name: 'Gửi link đặt lịch', exact: true }).click());
+      await detail('confirm-booking-link', () => saleA.getByRole('dialog', { name: 'Gửi link đặt lịch?', exact: true })
+        .getByRole('button', { name: 'Gửi link', exact: true }).click());
+      const message = log().locator('[data-slot="message"]').filter({ hasText: '/dat-lich/' });
+      await detail('booking-message-count', () => expect(message).toHaveCount(1, wait));
+      await detail('booking-message-sent', () => expect(message.getByText('Đã gửi', { exact: true })).toBeVisible(wait));
+      // Read the body paragraph so the adjacent sender/time cannot be appended to the token.
+      const text = await detail('booking-message-text', () => message.locator('p').filter({ hasText: '/dat-lich/' }).textContent());
+      // Phone masking may alter a numeric hostname; use the path on the known tenant host.
+      const bookingHref = /\/dat-lich\/[A-Za-z0-9_-]+/.exec(text ?? '')?.[0];
+      await detail('booking-url-present', () => expect(Boolean(bookingHref)).toBe(true));
+      const url = await detail('booking-url-parse', () => new URL(bookingHref, at('/')));
+      await detail('booking-url-host', () => expect(url.host).toBe(h.host));
+      await detail('booking-url-path', () => expect(url.pathname).toMatch(/^\/dat-lich\/[A-Za-z0-9_-]+$/));
+      bookingUrl = url.href;
+    });
+
+    await step('s4-hold', async (detail) => {
+      customer = await detail('customer-context', () => personPage(browser, contexts));
+      let holds = 0, requests = 0;
+      customer.on('request', (req) => {
+        if (req.method() !== 'POST') return;
+        const path = new URL(req.url()).pathname;
+        if (/\/public\/booking\/[^/]+\/hold$/.test(path)) holds++;
+        if (/\/public\/booking\/[^/]+\/requests$/.test(path)) requests++;
+      });
+      let slots = await detail('initial-slots', () => openSlots(customer, bookingUrl, h.serviceName));
+      const input = customer.getByLabel('Ngày đặt lịch', { exact: true });
+      date = await detail('initial-date', () => input.inputValue());
+      const max = await detail('last-bookable-date', () => input.getAttribute('max'));
+      while (!slots.length && date < max) {
+        date = new Date(Date.parse(`${date}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+        const loaded = publicResponse(customer, '/slots', 'GET');
+        await detail('next-slot-date', () => input.fill(date));
+        const res = await detail('next-slots-response', () => loaded);
+        await detail('next-slots-status', () => expect(res.status()).toBe(200));
+        slots = await detail('next-slots-body', async () => (await res.json()).slots);
+      }
+      await detail('available-slot-count', () => expect(slots.length).toBeGreaterThan(0));
+      // Two tabs on the same link can replace its hold, but only one request may consume it.
+      duplicate = await detail('duplicate-context', () => personPage(browser, contexts));
+      await detail('duplicate-slots', () => openSlots(duplicate, bookingUrl, h.serviceName, date));
+      const slotName = new Intl.DateTimeFormat('vi-VN', {
+        timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit',
+      }).format(new Date(slots[0].startsAt));
+      await detail('select-slot', () => customer.getByRole('button', { name: slotName, exact: true }).click());
+      await detail('contact-name', () => customer.getByLabel('Tên', { exact: true }).fill('Khách E2E'));
+      const phone = `090${Date.now().toString().slice(-7)}`;
+      await detail('contact-phone', () => customer.getByLabel('Số điện thoại', { exact: true }).fill(phone));
+      await detail('customer-consent', () => customer.getByRole('checkbox', { name: /^Tôi đồng ý cung cấp thông tin để / }).check());
+      await detail('duplicate-select-slot', () => duplicate.getByRole('button', { name: slotName, exact: true }).click());
+      await detail('duplicate-consent', () => duplicate.getByRole('checkbox', { name: /^Tôi đồng ý cung cấp thông tin để / }).check());
+      const submitted = publicResponse(customer, '/requests', 'POST');
+      await detail('submit-booking', () => customer.getByRole('button', { name: 'Xác nhận đặt lịch', exact: true }).click());
+      await detail('submit-status', async () => expect((await submitted).status()).toBe(201));
+      await detail('pending-receipt', () => expect(customer.getByText('Chờ nhân viên xác nhận', { exact: true })).toBeVisible(wait));
+      await detail('hold-request-count', () => expect(holds).toBe(1));
+      await detail('submit-request-count', () => expect(requests).toBe(1));
+      await detail('reload-booking', () => customer.reload());
+      await detail('reloaded-service', () => expect(customer.getByRole('radio', { name: h.serviceName, exact: false })).toBeVisible(wait));
+      await detail('masked-local-phone', () => expect(customer.getByRole('main')).not.toContainText(phone, wait));
+      await detail('masked-international-phone', () => expect(customer.getByRole('main')).not.toContainText(`+84${phone.slice(1)}`, wait));
+      const conflict = publicResponse(duplicate, '/requests', 'POST');
+      await detail('duplicate-submit', () => duplicate.getByRole('button', { name: 'Xác nhận đặt lịch', exact: true }).click());
+      await detail('duplicate-conflict-status', async () => expect((await conflict).status()).toBe(409));
+      await detail('duplicate-refusal-visible', () => expect(duplicate.getByRole('heading', {
+        name: 'Bạn đang có một yêu cầu đặt lịch với spa. Vui lòng kiểm tra Zalo hoặc liên hệ spa.', exact: true,
+      })).toBeVisible(wait));
+      await detail('final-hold-request-count', () => expect(holds).toBe(1));
+      await detail('final-submit-request-count', () => expect(requests).toBe(1));
+    });
+
+    await step('s4-pending', async (detail) => {
+      await detail('open-manager-calendar', () => manager.goto(at('/lich-hen')));
+      await detail('calendar-heading', () => expect(manager.getByRole('heading', { name: 'Lịch hẹn', exact: true })).toBeVisible(wait));
+      await detail('open-pending-tab', () => manager.getByRole('tab', { name: /^Chờ duyệt/ }).click());
+      const row = manager.getByRole('tabpanel').getByRole('link').filter({ hasText: h.serviceName });
+      await detail('pending-row-count', () => expect(row).toHaveCount(1, wait));
+      await detail('pending-row-status', () => expect(row.getByText('Chờ duyệt', { exact: true })).toBeVisible(wait));
+      appointmentId = await detail('pending-row-id', async () => new URL(await row.getAttribute('href'), at('/')).searchParams.get('id'));
+      await detail('appointment-id-valid', () => expect(UUID.test(appointmentId)).toBe(true));
+      await detail('pending-push-count', () => expect.poll(() => pushes('appointment_pending').length, wait).toBe(1));
+      await detail('pending-push-manager', () => expect(managerEndpoints).toContain(pushes('appointment_pending')[0].endpoint));
+      await detail('pending-push-no-sale', noSalePush);
+      await detail('open-pending-detail', () => row.click()); // UI barrier before re-reading the record.
+      await detail('pending-detail-approve-button', () => expect(sheet(manager).getByRole('button', { name: 'Duyệt', exact: true })).toBeVisible(wait));
+      await detail('barrier-pending-push-count', () => expect(pushes('appointment_pending')).toHaveLength(1));
+      await detail('barrier-pending-push-no-sale', noSalePush);
+    });
+
+    await step('s4-approve', async (detail) => {
+      await detail('open-approval-dialog', () => sheet(manager).getByRole('button', { name: 'Duyệt', exact: true }).click());
+      const dialog = manager.getByRole('dialog', { name: 'Duyệt lịch hẹn', exact: true });
+      await detail('select-performer', () => dialog.getByRole('radio', { name: h.ktv.name, exact: true }).check());
+      await detail('confirm-approval', () => dialog.getByRole('button', { name: 'Xác nhận duyệt', exact: true }).click());
+      await detail('approval-dialog-closed', () => expect(dialog).toBeHidden(wait));
+      await detail('approved-check-in-button', () => expect(sheet(manager).getByRole('button', { name: 'Check-in', exact: true })).toBeVisible(wait));
+      await detail('approved-performer-name', () => expect(sheet(manager).getByText(h.ktv.name, { exact: true })).toBeVisible(wait));
+    });
+
+    await step('s4-sent', async (detail) => {
+      await detail('open-customer-thread', () => saleA.goto(at(`/hop-chat/${conversationId}`)));
+      // The request also queues a received notice: its sent label cannot prove approval delivery.
+      const result = log().locator('[data-slot="message"]').filter({ hasText: 'đã xác nhận lịch' })
+        .filter({ hasText: h.serviceName });
+      await detail('confirmation-message-count', () => expect(result).toHaveCount(1, wait));
+      await detail('confirmation-message-sent', () => expect(result.getByText('Đã gửi', { exact: true })).toBeVisible(wait));
+      await detail('thread-send-error-count', () => expect(log().getByText('Lỗi', { exact: true })).toHaveCount(0, wait));
+    });
+
+    await step('s4-ktv', async (detail) => {
+      await detail('open-performer-calendar', () => ktv.goto(at(`/lich-hen?date=${date}`)));
+      const panel = ktv.getByRole('tabpanel');
+      const row = panel.getByRole('link').filter({ hasText: h.serviceName }).first();
+      await detail('performer-appointment-visible', () => expect(row).toBeVisible(wait));
+      await detail('performer-appointment-confirmed', () => expect(row.getByText('Đã xác nhận', { exact: true })).toBeVisible(wait));
+      const ids = await detail('performer-calendar-ids', () => panel.getByRole('link').evaluateAll((links) => links.map((link) =>
+        new URL(link.href).searchParams.get('id'))));
+      await detail('performer-calendar-scope', () => expect([...new Set(ids)]).toEqual([appointmentId]));
+      await detail('performer-no-unassigned-region', () => expect(panel.getByRole('region', { name: 'Chưa gán', exact: true })).toHaveCount(0, wait));
+      await detail('other-ktv-fixture', () => expect(isPerson(h.otherKtv) && h.otherKtv.userId !== h.ktv.userId).toBe(true));
+      const other = await detail('other-ktv-context', () => personPage(browser, contexts));
+      await detail('other-ktv-login', () => logIn(other, at, h.otherKtv));
+      const loaded = other.waitForResponse((res) => new URL(res.url()).pathname === '/api/appointments' && res.request().method() === 'GET', wait);
+      await detail('open-other-ktv-calendar', () => other.goto(at(`/lich-hen?date=${date}`)));
+      const response = await detail('other-ktv-list-response', () => loaded);
+      await detail('other-ktv-list-status', () => expect(response.status()).toBe(200));
+      const items = await detail('other-ktv-list-body', async () => (await response.json()).items);
+      await detail('other-ktv-appointment-excluded', () => expect(items.map((item) => item.id)).not.toContain(appointmentId));
+      await detail('other-ktv-calendar-loaded', () => expect(other.getByText('Đang tải lịch hẹn', { exact: true })).toBeHidden(wait));
+      await detail('other-ktv-no-appointment-link', () => expect(other.getByRole('tabpanel').getByRole('link').and(other.locator(`[href*="${appointmentId}"]`))).toHaveCount(0, wait));
+      await detail('performer-assignment-push', () => expect.poll(() => pushes('appointment_assigned').filter((p) => ktvEndpoints.includes(p.endpoint)).length, wait).toBe(1));
+      await detail('assignment-push-count', () => expect(pushes('appointment_assigned')).toHaveLength(1));
+      await detail('assignment-push-no-others', () => expect(pushes('appointment_assigned').filter((p) => !ktvEndpoints.includes(p.endpoint))).toHaveLength(0));
+    });
+
+    await step('s4-done', async (detail) => {
+      await detail('manager-check-in', () => sheet(manager).getByRole('button', { name: 'Check-in', exact: true }).click());
+      await detail('checked-in-status', () => expect(sheet(manager).getByText('Đã check-in', { exact: true })).toBeVisible(wait));
+      await detail('open-performer-detail', () => ktv.goto(at(`/lich-hen?date=${date}&id=${appointmentId}`)));
+      await detail('performer-start', () => sheet(ktv).getByRole('button', { name: 'Đang làm', exact: true }).click());
+      await detail('performer-complete-enabled', () => expect(sheet(ktv).getByRole('button', { name: 'Hoàn thành', exact: true })).toBeEnabled(wait));
+      await detail('performer-complete', () => sheet(ktv).getByRole('button', { name: 'Hoàn thành', exact: true }).click());
+      await detail('performer-complete-button-gone', () => expect(sheet(ktv).getByRole('button', { name: 'Hoàn thành', exact: true })).toHaveCount(0, wait));
+      await detail('performer-completed-status', () => expect(completedStatus(ktv)).toHaveText('Hoàn thành', wait));
+      await detail('reload-manager-detail', () => manager.reload());
+      await detail('manager-complete-button-gone', () => expect(sheet(manager).getByRole('button', { name: 'Hoàn thành', exact: true })).toHaveCount(0, wait));
+      await detail('manager-completed-status', () => expect(completedStatus(manager)).toHaveText('Hoàn thành', wait));
+      await detail('history-heading', () => expect(sheet(manager).getByRole('heading', { name: 'Lịch sử', exact: true })).toBeVisible(wait));
+      const transitions = sheet(manager).getByRole('listitem').filter({ hasText: '→' });
+      await detail('history-transition-count', () => expect(transitions).toHaveCount(4, wait));
+      for (const [status, label] of [['Đã xác nhận', 'history-confirmed'], ['Đã check-in', 'history-checked-in'], ['Đang làm', 'history-in-progress'], ['Hoàn thành', 'history-completed']])
+        await detail(label, () => expect(transitions.filter({ hasText: new RegExp(`→ ${status}$`) })).toHaveCount(1, wait));
+      await detail('final-pending-push-count', () => expect(pushes('appointment_pending')).toHaveLength(1));
+      await detail('final-pending-push-no-sale', noSalePush);
+      await detail('final-assignment-push-endpoints', () => expect(pushes('appointment_assigned').map((p) => p.endpoint)).toEqual(ktvEndpoints));
+    });
+    passed = true;
+  } finally {
+    for (const context of contexts) await context.close().catch(() => undefined);
+    if (h) await cleanup(h);
+    if (passed) console.log('e2e-zalo: PASSED');
+  }
+});
+
+/** HTTP through Caddy; APIRequestContext does not share Chromium's tenant host resolver. */
+async function api(host, method, path, body, token) {
+  const caddy = await lookup('caddy', { family: 4 });
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+  const headers = { host, accept: 'application/json' };
+  if (method !== 'GET') {
+    headers.origin = `http://${host}`;
+    headers['sec-fetch-site'] = 'same-origin';
+    headers['content-length'] = String(payload === undefined ? 0 : Buffer.byteLength(payload));
+    if (payload !== undefined) headers['content-type'] = 'application/json';
+  }
+  if (token) headers.authorization = `Bearer ${token}`;
+  return new Promise((done, fail) => {
+    const req = httpRequest({ host: caddy.address, port: 80, path: `/api${path}`, method, headers, timeout: 15_000 }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => (text += chunk));
+      res.on('end', () => {
+        let body;
+        try { body = text ? JSON.parse(text) : null; } catch { body = null; }
+        done({ status: res.statusCode ?? 0, body });
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('HTTP_TIMEOUT')));
+    req.on('error', fail);
+    req.end(payload);
+  });
+}
+async function loginToken(h, person) {
+  const res = await api(h.host, 'POST', '/auth/login', { identifier: person.login, password: person.password });
+  if (res.status !== 200 || typeof res.body?.accessToken !== 'string') throw new Error('login');
+  return res.body.accessToken;
+}
+async function devices(h, token) {
+  const list = await api(h.host, 'GET', '/push/subscriptions', undefined, token);
+  if (list.status !== 200 || !Array.isArray(list.body?.items)) throw new Error('devices');
+  return list.body.items;
+}
+async function registerDevice(h, person) {
+  const keys = createECDH('prime256v1');
+  keys.generateKeys();
+  const endpoint = `https://fcm.googleapis.com/fcm/send/e2e-${randomUUID()}`;
+  const res = await api(h.host, 'POST', '/push/subscriptions', { subscription: { endpoint,
+    keys: { p256dh: keys.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') },
+  } }, await loginToken(h, person));
+  if (res.status !== 200) throw new Error('register device');
+  return createHash('sha256').update(endpoint).digest('hex').slice(0, 16);
+}
+async function cleanup(h) {
+  for (const person of [h.saleA, h.manager, h.ktv, h.otherKtv]) {
+    try {
+      const token = await loginToken(h, person);
+      for (const device of await devices(h, token)) {
+        const res = await api(h.host, 'DELETE', `/push/subscriptions/${device.id}`, undefined, token);
+        if (res.status < 200 || res.status >= 300) throw new Error('remove');
+      }
+    } catch { console.log('e2e-zalo: S4 cleanup failed (remove device)'); }
+  }
+  try {
+    const token = await loginToken(h, h.owner);
+    const res = await api(h.host, 'DELETE', `/channel-accounts/${h.accountId}`, undefined, token);
+    if (res.status < 200 || res.status >= 300) throw new Error('remove');
+  } catch { console.log('e2e-zalo: S4 cleanup failed (remove account)'); }
+  try {
+    rmSync(join(CONTROL_DIR, 'allow', h.tenantId), { force: true });
+  } catch { console.log('e2e-zalo: S4 cleanup failed (allowlist)'); }
+}
