@@ -130,6 +130,7 @@ export const BRANCH_BOOKING_SETTING_FIELDS = [
 ] as const;
 // S4-05e: staff_skill.changed codes (ids and booleans only, never a name).
 export const STAFF_SKILL_CHANGED_FIELDS = ['is_doctor', 'status', 'services'] as const;
+export const SHIFT_TEMPLATE_CHANGED_FIELDS = ['name', 'status', 'segments'] as const;
 const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
@@ -337,6 +338,11 @@ export const AUDIT_ACTIONS = Object.freeze({
       .refine(distinct),
     closuresAdded: count,
     closuresRemoved: count,
+  }),
+  'shift_template.changed': define('shift_template', BY_USER, REQUIRED, {
+    branchId: uuid,
+    fieldCodes: z.array(z.enum(SHIFT_TEMPLATE_CHANGED_FIELDS)).min(1).max(3).refine(distinct),
+    segmentCount: count,
   }),
   'staff_skill.changed': define('user', BY_USER, REQUIRED, {
     branchId: uuid,

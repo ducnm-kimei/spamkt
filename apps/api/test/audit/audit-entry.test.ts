@@ -102,6 +102,7 @@ describe('audit action catalogue', () => {
       'role.deleted',
       'role.updated',
       'service.changed', // S4-05c
+      'shift_template.changed', // S5-05a
       'staff_skill.changed', // S4-05e
       'tenant.settings_changed',
       'user.activation_link_created',
@@ -608,6 +609,29 @@ describe('session and lockout events (S1-07d)', () => {
     expect(sanitizeAuditEntry(failed({ after })).after).toEqual(after);
     rejection(failed({ after: { ...after, identifierKind: 'phone' } }));
     rejection(failed({ after, objectId: owner }));
+  });
+});
+
+describe('shift template audit action (S5-05a)', () => {
+  it('keeps branch, changed fields and segment count, rejecting template names', () => {
+    const entry = {
+      action: 'shift_template.changed',
+      actor: user(),
+      objectId: uuidv7(),
+      after: { branchId: uuidv7(), fieldCodes: ['name', 'status', 'segments'], segmentCount: 2 },
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({
+      objectType: 'shift_template',
+      after: entry.after,
+    });
+    for (const extra of [
+      { name: 'Sáng' },
+      { fieldCodes: [] },
+      { fieldCodes: ['name', 'name'] },
+      { fieldCodes: ['reason'] },
+      { segmentCount: -1 },
+    ])
+      rejection({ ...entry, after: { ...entry.after, ...extra } });
   });
 });
 

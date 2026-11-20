@@ -550,6 +550,31 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
   },
+  // S5-05a: callRoute leaves :branchId literal, so covered permission holders reach the scoped
+  // 404. Real branch success/scope/tenant cases: test/shift/shift-templates-http.test.ts.
+  'GET /branches/:branchId/shift-templates': { kind: 'none', ok: 404, okCode: 'NOT_FOUND' },
+  'POST /branches/:branchId/shift-templates': {
+    kind: 'none',
+    body: () => ({ name: 'Matrix', segments: [{ startsLocal: '08:00', endsLocal: '12:00' }] }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'PUT /branches/:branchId/shift-templates/:id': {
+    kind: 'none',
+    body: () => ({
+      version: 1,
+      name: 'Matrix',
+      status: 'active',
+      segments: [{ startsLocal: '08:00', endsLocal: '12:00' }],
+    }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /branches/:branchId/shift-templates/suggested': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
   'POST /roles': {
