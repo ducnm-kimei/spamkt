@@ -7504,7 +7504,7 @@ export interface operations {
           'application/json': components['schemas']['ShiftTemplateListDto'];
         };
       };
-      /** @description Invalid body (BAD_REQUEST) or overlapping segments (SHIFT_OVERLAP). */
+      /** @description Invalid body (BAD_REQUEST). */
       400: {
         headers: {
           [name: string]: unknown;
@@ -7596,7 +7596,7 @@ export interface operations {
           'application/json': components['schemas']['ShiftTemplateResultDto'];
         };
       };
-      /** @description Invalid body (BAD_REQUEST) or overlapping segments (SHIFT_OVERLAP). */
+      /** @description Invalid body (BAD_REQUEST). */
       400: {
         headers: {
           [name: string]: unknown;
@@ -7702,7 +7702,7 @@ export interface operations {
           'application/json': components['schemas']['SuggestedShiftTemplatesDto'];
         };
       };
-      /** @description Invalid body (BAD_REQUEST) or overlapping segments (SHIFT_OVERLAP). */
+      /** @description Invalid body (BAD_REQUEST). */
       400: {
         headers: {
           [name: string]: unknown;
@@ -7804,7 +7804,7 @@ export interface operations {
           'application/json': components['schemas']['ShiftTemplateResultDto'];
         };
       };
-      /** @description Invalid body (BAD_REQUEST) or overlapping segments (SHIFT_OVERLAP). */
+      /** @description Invalid body (BAD_REQUEST). */
       400: {
         headers: {
           [name: string]: unknown;

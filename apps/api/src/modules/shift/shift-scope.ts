@@ -22,6 +22,8 @@ export async function shiftBranchCovered(
     WHERE b.id = ${branchId}::uuid AND b.status = 'active' AND (${scope.all}::boolean
       OR b.id = ANY(${sql.param(scope.branchIds)}::uuid[])
       OR (${own}::boolean AND EXISTS (SELECT 1 FROM user_branch_roles r
+        JOIN role_permissions rp ON rp.tenant_id = r.tenant_id AND rp.role_id = r.role_id
+          AND rp.permission_key = 'shift.view'
         WHERE r.tenant_id = b.tenant_id AND r.user_id = ${userId}::uuid
           AND (r.branch_id = b.id OR r.branch_id IS NULL))))`);
   return rows.length > 0;

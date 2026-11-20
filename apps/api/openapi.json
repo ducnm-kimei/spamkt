@@ -11080,7 +11080,7 @@
                 }
               }
             },
-            "description": "Invalid body (BAD_REQUEST) or overlapping segments (SHIFT_OVERLAP)."
+            "description": "Invalid body (BAD_REQUEST)."
           },
           "401": {
             "content": {
@@ -11212,7 +11212,7 @@
                 }
               }
             },
-            "description": "Invalid body (BAD_REQUEST) or overlapping segments (SHIFT_OVERLAP)."
+            "description": "Invalid body (BAD_REQUEST)."
           },
           "401": {
             "content": {
@@ -11356,7 +11356,7 @@
                 }
               }
             },
-            "description": "Invalid body (BAD_REQUEST) or overlapping segments (SHIFT_OVERLAP)."
+            "description": "Invalid body (BAD_REQUEST)."
           },
           "401": {
             "content": {
@@ -11509,7 +11509,7 @@
                 }
               }
             },
-            "description": "Invalid body (BAD_REQUEST) or overlapping segments (SHIFT_OVERLAP)."
+            "description": "Invalid body (BAD_REQUEST)."
           },
           "401": {
             "content": {

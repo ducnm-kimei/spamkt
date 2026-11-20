@@ -71,7 +71,7 @@ export class SuggestedShiftTemplatesDto {
 const uuidParam = (name: string) => ({ name, schema: { type: 'string', format: 'uuid' } }) as const;
 const problems = () =>
   applyDecorators(
-    ApiProblemResponse(400, 'Invalid body (BAD_REQUEST) or overlapping segments (SHIFT_OVERLAP).'),
+    ApiProblemResponse(400, 'Invalid body (BAD_REQUEST).'),
     ApiProblemResponse(401, 'Unauthenticated.'),
     ApiProblemResponse(403, 'Missing the route permission (PERMISSION_DENIED).'),
     ApiProblemResponse(

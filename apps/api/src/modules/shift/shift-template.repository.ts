@@ -1,5 +1,5 @@
 // S5-05a; migration 0061 column grants; all calls use the service's withTenant transaction.
-import { SHIFT_ERROR_CODES, type ShiftTemplateSegment } from '@spamkt/shared';
+import { API_ERROR_CODES, type ShiftTemplateSegment } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
@@ -88,7 +88,7 @@ export async function replaceSegments(
       VALUES (${uuidv7()}::uuid, current_setting('app.tenant_id')::uuid, ${templateId}::uuid,
         ${branchId}::uuid, ${index + 1}, ${s.startsLocal}::time, ${s.endsLocal}::time)`);
   } catch (e) {
-    if (isOverlap(e)) throw new AppException(400, SHIFT_ERROR_CODES.SHIFT_OVERLAP);
+    if (isOverlap(e)) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     throw e;
   }
 }

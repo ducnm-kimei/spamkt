@@ -405,6 +405,37 @@ describe('shift templates HTTP', () => {
     );
   });
 
+  it.each(['branch', 'chain'] as const)(
+    'does not extend own shift.view through a %s chat-only role',
+    async (location) => {
+      const roleId = uuidv7();
+      await withTenant(tenant, async (tx) => {
+        await tx.insert(roles).values({ id: roleId, tenantId: tenant, name: `Chat ${roleId}` });
+        await tx.insert(rolePermissions).values({
+          tenantId: tenant,
+          roleId,
+          permissionKey: 'chat.view',
+          scope: 'branch',
+        });
+        await tx.insert(userBranchRoles).values({
+          tenantId: tenant,
+          userId: actors.own.userId,
+          roleId,
+          branchId: location === 'branch' ? B : null,
+        });
+      });
+      try {
+        expect((await call('own', 'GET', path(A))).status).toBe(200);
+        expect(codeOf(await call('own', 'GET', path(B)))).toBe('404 NOT_FOUND');
+      } finally {
+        await withTenant(tenant, (tx) =>
+          tx.execute(sql`DELETE FROM user_branch_roles
+            WHERE user_id = ${actors.own.userId}::uuid AND role_id = ${roleId}::uuid`),
+        );
+      }
+    },
+  );
+
   it('rejects invalid bodies without changing templates or audit', async () => {
     const branch = await freshBranch();
     const t = await create(branch);
