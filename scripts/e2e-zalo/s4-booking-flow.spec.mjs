@@ -5,10 +5,11 @@ import { createECDH, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { test as base, expect } from '@playwright/test';
 
-const HANDOFF_DIR = '/zalodata/scripted-zca/e2e/';
+const CONTROL_DIR = '/zalodata/scripted-zca';
+const HANDOFF_DIR = `${CONTROL_DIR}/e2e/`;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const seconds = (process.env.E2E_STEP_TIMEOUT_S || '60').trim();
 if (!/^\d{1,3}$/.test(seconds) || +seconds < 1 || +seconds > 600)
@@ -41,7 +42,8 @@ function takeHandoff() {
     if (!(UUID.test(h?.tenantId) && UUID.test(h.accountId) &&
       typeof h.host === 'string' && /^[a-z0-9.-]+$/.test(h.host) &&
       h.host.endsWith(`.${ROOT_DOMAIN}`) && h.owner?.login && h.owner?.password &&
-      ['saleA', 'manager', 'ktv'].every((key) => isPerson(h[key])) &&
+      ['saleA', 'manager', 'ktv', 'otherKtv'].every((key) => isPerson(h[key])) &&
+      h.ktv.userId.toLowerCase() !== h.otherKtv.userId.toLowerCase() &&
       typeof h.serviceName === 'string' && h.serviceName.length > 0 &&
       typeof h.endpointHash === 'string' && /^[0-9a-f]{16}$/.test(h.endpointHash)))
       throw new Error('invalid');
@@ -129,6 +131,7 @@ test('S4 booking: customer message to completed appointment', async ({ browser }
   const at = (path) => `http://${h.host}${path}`;
   const log = () => saleA.getByRole('log', { name: 'Tin nhắn', exact: true });
   const sheet = (page) => page.getByRole('dialog', { name: h.serviceName, exact: true });
+  const completedStatus = (page) => sheet(page).locator('span.rounded-badge').filter({ hasText: /^Hoàn thành$/ });
   // The current recording worker writes payload.id as conversationId even for appointment kinds.
   const pushes = (kind) => pushLines(record).filter((line) => line.kind === kind &&
     (line.appointmentId ?? line.conversationId) === appointmentId);
@@ -143,10 +146,10 @@ test('S4 booking: customer message to completed appointment', async ({ browser }
       await detail('sale-login', () => logIn(saleA, at, h.saleA));
       await detail('manager-login', () => logIn(manager, at, h.manager));
       await detail('ktv-login', () => logIn(ktv, at, h.ktv));
-      // S4-16f registers only Sale A: add a synthetic manager device, using the recording worker.
+      // The setup registers only Sale A; exercise delivery/exclusion with devices for all staff.
       managerEndpoints = [await detail('manager-device', () => registerDevice(h, h.manager))];
-      ktvEndpoints = await detail('ktv-devices', async () => (await devices(h, await loginToken(h, h.ktv))).length
-        ? [await registerDevice(h, h.ktv)] : []);
+      ktvEndpoints = [await detail('ktv-device', () => registerDevice(h, h.ktv))];
+      await detail('other-ktv-device', () => registerDevice(h, h.otherKtv));
       await detail('open-inbox', () => saleA.goto(at('/hop-chat')));
       const thread = saleA.getByRole('link').filter({ hasText: 'e2e S4 inbound ' });
       await detail('seeded-thread-count', () => expect(thread).toHaveCount(1, wait));
@@ -162,9 +165,10 @@ test('S4 booking: customer message to completed appointment', async ({ browser }
       await detail('booking-message-sent', () => expect(message.getByText('Đã gửi', { exact: true })).toBeVisible(wait));
       // Read the body paragraph so the adjacent sender/time cannot be appended to the token.
       const text = await detail('booking-message-text', () => message.locator('p').filter({ hasText: '/dat-lich/' }).textContent());
-      const bookingHref = /https?:\/\/[^\s]*\/dat-lich\/[A-Za-z0-9_-]+/.exec(text ?? '')?.[0];
+      // Phone masking may alter a numeric hostname; use the path on the known tenant host.
+      const bookingHref = /\/dat-lich\/[A-Za-z0-9_-]+/.exec(text ?? '')?.[0];
       await detail('booking-url-present', () => expect(Boolean(bookingHref)).toBe(true));
-      const url = await detail('booking-url-parse', () => new URL(bookingHref));
+      const url = await detail('booking-url-parse', () => new URL(bookingHref, at('/')));
       await detail('booking-url-host', () => expect(url.host).toBe(h.host));
       await detail('booking-url-path', () => expect(url.pathname).toMatch(/^\/dat-lich\/[A-Za-z0-9_-]+$/));
       bookingUrl = url.href;
@@ -273,26 +277,20 @@ test('S4 booking: customer message to completed appointment', async ({ browser }
         new URL(link.href).searchParams.get('id'))));
       await detail('performer-calendar-scope', () => expect([...new Set(ids)]).toEqual([appointmentId]));
       await detail('performer-no-unassigned-region', () => expect(panel.getByRole('region', { name: 'Chưa gán', exact: true })).toHaveCount(0, wait));
-      if (h.otherKtv) {
-        await detail('other-ktv-fixture', () => expect(isPerson(h.otherKtv) && h.otherKtv.userId !== h.ktv.userId).toBe(true));
-        const other = await detail('other-ktv-context', () => personPage(browser, contexts));
-        await detail('other-ktv-login', () => logIn(other, at, h.otherKtv));
-        const loaded = other.waitForResponse((res) => new URL(res.url()).pathname === '/api/appointments' && res.request().method() === 'GET', wait);
-        await detail('open-other-ktv-calendar', () => other.goto(at(`/lich-hen?date=${date}`)));
-        const response = await detail('other-ktv-list-response', () => loaded);
-        await detail('other-ktv-list-status', () => expect(response.status()).toBe(200));
-        const items = await detail('other-ktv-list-body', async () => (await response.json()).items);
-        await detail('other-ktv-appointment-excluded', () => expect(items.map((item) => item.id)).not.toContain(appointmentId));
-        await detail('other-ktv-calendar-loaded', () => expect(other.getByText('Đang tải lịch hẹn', { exact: true })).toBeHidden(wait));
-        await detail('other-ktv-no-appointment-link', () => expect(other.getByRole('tabpanel').getByRole('link').and(other.locator(`[href*="${appointmentId}"]`))).toHaveCount(0, wait));
-      } else {
-        console.log('e2e-zalo: S4 non-performer assertion omitted: setup supplied no other KTV fixture');
-      }
-      if (ktvEndpoints.length) {
-        await detail('performer-assignment-push', () => expect.poll(() => pushes('appointment_assigned').filter((p) => ktvEndpoints.includes(p.endpoint)).length, wait).toBe(1));
-      } else {
-        console.log('e2e-zalo: S4 assignment push assertion omitted: setup registered no KTV device');
-      }
+      await detail('other-ktv-fixture', () => expect(isPerson(h.otherKtv) && h.otherKtv.userId !== h.ktv.userId).toBe(true));
+      const other = await detail('other-ktv-context', () => personPage(browser, contexts));
+      await detail('other-ktv-login', () => logIn(other, at, h.otherKtv));
+      const loaded = other.waitForResponse((res) => new URL(res.url()).pathname === '/api/appointments' && res.request().method() === 'GET', wait);
+      await detail('open-other-ktv-calendar', () => other.goto(at(`/lich-hen?date=${date}`)));
+      const response = await detail('other-ktv-list-response', () => loaded);
+      await detail('other-ktv-list-status', () => expect(response.status()).toBe(200));
+      const items = await detail('other-ktv-list-body', async () => (await response.json()).items);
+      await detail('other-ktv-appointment-excluded', () => expect(items.map((item) => item.id)).not.toContain(appointmentId));
+      await detail('other-ktv-calendar-loaded', () => expect(other.getByText('Đang tải lịch hẹn', { exact: true })).toBeHidden(wait));
+      await detail('other-ktv-no-appointment-link', () => expect(other.getByRole('tabpanel').getByRole('link').and(other.locator(`[href*="${appointmentId}"]`))).toHaveCount(0, wait));
+      await detail('performer-assignment-push', () => expect.poll(() => pushes('appointment_assigned').filter((p) => ktvEndpoints.includes(p.endpoint)).length, wait).toBe(1));
+      await detail('assignment-push-count', () => expect(pushes('appointment_assigned')).toHaveLength(1));
+      await detail('assignment-push-no-others', () => expect(pushes('appointment_assigned').filter((p) => !ktvEndpoints.includes(p.endpoint))).toHaveLength(0));
     });
 
     await step('s4-done', async (detail) => {
@@ -302,9 +300,11 @@ test('S4 booking: customer message to completed appointment', async ({ browser }
       await detail('performer-start', () => sheet(ktv).getByRole('button', { name: 'Đang làm', exact: true }).click());
       await detail('performer-complete-enabled', () => expect(sheet(ktv).getByRole('button', { name: 'Hoàn thành', exact: true })).toBeEnabled(wait));
       await detail('performer-complete', () => sheet(ktv).getByRole('button', { name: 'Hoàn thành', exact: true }).click());
-      await detail('performer-completed-status', () => expect(sheet(ktv).getByText('Hoàn thành', { exact: true })).toBeVisible(wait));
+      await detail('performer-complete-button-gone', () => expect(sheet(ktv).getByRole('button', { name: 'Hoàn thành', exact: true })).toHaveCount(0, wait));
+      await detail('performer-completed-status', () => expect(completedStatus(ktv)).toHaveText('Hoàn thành', wait));
       await detail('reload-manager-detail', () => manager.reload());
-      await detail('manager-completed-status', () => expect(sheet(manager).getByText('Hoàn thành', { exact: true })).toBeVisible(wait));
+      await detail('manager-complete-button-gone', () => expect(sheet(manager).getByRole('button', { name: 'Hoàn thành', exact: true })).toHaveCount(0, wait));
+      await detail('manager-completed-status', () => expect(completedStatus(manager)).toHaveText('Hoàn thành', wait));
       await detail('history-heading', () => expect(sheet(manager).getByRole('heading', { name: 'Lịch sử', exact: true })).toBeVisible(wait));
       const transitions = sheet(manager).getByRole('listitem').filter({ hasText: '→' });
       await detail('history-transition-count', () => expect(transitions).toHaveCount(4, wait));
@@ -312,6 +312,7 @@ test('S4 booking: customer message to completed appointment', async ({ browser }
         await detail(label, () => expect(transitions.filter({ hasText: new RegExp(`→ ${status}$`) })).toHaveCount(1, wait));
       await detail('final-pending-push-count', () => expect(pushes('appointment_pending')).toHaveLength(1));
       await detail('final-pending-push-no-sale', noSalePush);
+      await detail('final-assignment-push-endpoints', () => expect(pushes('appointment_assigned').map((p) => p.endpoint)).toEqual(ktvEndpoints));
     });
     passed = true;
   } finally {
@@ -370,7 +371,7 @@ async function registerDevice(h, person) {
   return createHash('sha256').update(endpoint).digest('hex').slice(0, 16);
 }
 async function cleanup(h) {
-  for (const person of [h.saleA, h.manager, h.ktv]) {
+  for (const person of [h.saleA, h.manager, h.ktv, h.otherKtv]) {
     try {
       const token = await loginToken(h, person);
       for (const device of await devices(h, token)) {
@@ -384,4 +385,7 @@ async function cleanup(h) {
     const res = await api(h.host, 'DELETE', `/channel-accounts/${h.accountId}`, undefined, token);
     if (res.status < 200 || res.status >= 300) throw new Error('remove');
   } catch { console.log('e2e-zalo: S4 cleanup failed (remove account)'); }
+  try {
+    rmSync(join(CONTROL_DIR, 'allow', h.tenantId), { force: true });
+  } catch { console.log('e2e-zalo: S4 cleanup failed (allowlist)'); }
 }

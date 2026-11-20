@@ -30,7 +30,7 @@
 #   fixtures and a handoff), then the S4 booking main-flow spec runs after S3.
 #   Exit codes: 4 also "e2e worker did not start"; 20 the S3 setup (driver); 21 s3-login,
 #   22 s3-queue, 23 s3-reply, 24 s3-autoassign, 25 s3-transfer, 26 s3-mention, 27 s3-profile,
-#   28 s3-push; 30 the S4 setup/handoff guard; 31 s4-link, 32 s4-hold, 33 s4-pending,
+#   28 s3-push; 30 the S4 driver setup; 31 s4-link (including bad handoff), 32 s4-hold, 33 s4-pending,
 #   34 s4-approve, 35 s4-sent, 36 s4-ktv, 37 s4-done, 38 s4-propose, 39 s4-confirm.
 #   Always afterwards: handoffs and the push record removed, the e2e worker removed and the dev
 #   worker started again (also after a failure, with the e2e worker's last log lines printed: codes,
@@ -47,7 +47,7 @@ SCRIPTED_DIR=/data/scripted-zca
 SEAMS='^(apps/zalo-gateway/|apps/api/src/modules/(channel|chat)/|apps/api/src/platform/queue/worker\.module\.ts$|packages/shared/src/(messaging|zalo-streams|channel-accounts)\.ts$)'
 if [ "${1:-}" = --seams ]; then printf '%s\n' "$SEAMS"; exit 0; fi
 # The UI of the Zalo flow and the e2e itself (one source of truth for cook2 verify.sh).
-E2E_PATHS='^(apps/web/(components/(channel|inbox)/|lib/(channel|inbox)/|app/\(main\)/\(app\)/(hop-chat|cai-dat/kenh-zalo)/|messages/vi\.json$)|scripts/e2e-zalo/|deploy/docker/e2e-zalo\.Dockerfile$)'
+E2E_PATHS='^(apps/web/(components/(channel|inbox|appointments|public-booking|settings/booking)/|lib/(channel|inbox|appointments|public-booking|booking)/|app/(\(main\)/\(app\)/(hop-chat|lich-hen|cai-dat/(kenh-zalo|dat-lich))|dat-lich)/|messages/vi\.json$)|scripts/e2e-zalo/|deploy/docker/e2e-zalo\.Dockerfile$)'
 if [ "${1:-}" = --e2e-paths ]; then printf '%s\n' "$E2E_PATHS"; exit 0; fi
 E2E=
 case "${1:-}" in
