@@ -1,6 +1,6 @@
 # ERD
 
-Brief: §4, §5, §6, §7, §12, §13 · Trạng thái: nháp (phần S0, S1 đã có trong code; phần S2 chờ duyệt) · Cập nhật: 2026-11-14 (S4-01a: mục 14 Dịch vụ & lịch, mục 2.2, quyết định 34-39, truy vết US-BKG), 2026-11-08 (S3-01 bổ sung chat S3 + push; S3-01b khách, nhãn, gộp, đồng ý, da/sức khỏe), 2026-11-09 S3-04: migration 0046, 0047
+Brief: §4, §5, §6, §7, §12, §13 · Trạng thái: nháp (phần S0, S1 đã có trong code; phần S2 chờ duyệt) · Cập nhật: 2026-11-20 (S5-01a: mục 15 Ca làm, nghỉ, nhắc lịch, mục 2.2, quyết định 40-41, truy vết US-SHF/US-BKG), 2026-11-14 (S4-01a: mục 14 Dịch vụ & lịch, mục 2.2, quyết định 34-39, truy vết US-BKG), 2026-11-08 (S3-01 bổ sung chat S3 + push; S3-01b khách, nhãn, gộp, đồng ý, da/sức khỏe), 2026-11-09 S3-04: migration 0046, 0047
 
 File này viết dần theo sprint. Hiện có: **Hạ tầng** (S0, đã chạy), **Tổ chức**, **Người dùng & quyền**, **Nền tảng** (S1), **Kênh Zalo** (mục 8), **Khách hàng tối thiểu** (mục 9), **Chat** (mục 10) (S2-01, chưa có migration: S2-03…S2-05, S2-18). Để giữ số mục mà tài liệu khác đang dẫn (`erd.md` §2, §4, mục 7), nhóm S2 nằm sau mục 7. **Dịch vụ & lịch** đã viết ở mục 14 (S4-01a, chưa có migration: S4-02, S4-03). Các nhóm Khách hàng đầy đủ, Ca làm, Campaign, Thông báo, Kho (brief §12) viết khi lập kế hoạch S3–S8.
 
@@ -127,8 +127,7 @@ erDiagram
   users |o--o{ time_off_requests : "quyết định nghỉ"
   time_off_requests ||--o{ time_off_request_history : "lịch sử append-only"
   users |o--o{ time_off_request_history : "thực hiện"
-  branch_performers ||--o{ shift_swap_requests : "xin đổi ca của mình"
-  shifts ||--o{ shift_swap_requests : "ca nguồn"
+  branch_performers ||--o{ shift_swap_requests : "xin đổi toàn bộ ca ngày nguồn của mình"
   shift_templates ||--o{ shift_swap_requests : "mẫu đích cùng cơ sở"
   users |o--o{ shift_swap_requests : "quyết định đổi ca"
   shift_swap_requests ||--o{ shift_swap_request_history : "lịch sử append-only"
@@ -235,9 +234,9 @@ Bổ sung S5-01a (thiết kế mục 15; migration dự kiến 0061–0064, ki�
 | `shift_templates` | tenant | SELECT, INSERT; UPDATE chỉ `name`, `status`, `version`, `updated_at`; không DELETE | không | không | mẫu lưu trữ; mục 15 |
 | `shift_template_segments` | tenant | SELECT, INSERT, DELETE; không UPDATE | không | không | đổi đoạn cùng transaction với `shift_templates.version`; `no_overlap` |
 | `shifts` | tenant, dữ liệu kế hoạch | SELECT, INSERT, DELETE; UPDATE chỉ `starts_at`, `ends_at`, `version`, `updated_at` | không | không | xóa qua service, audit `shift.changed`; quyết định 40 |
-| `time_off_requests` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `decided_by`, `decided_at`, `version`, `updated_at`; không DELETE | không | không | khoảng nghỉ/người yêu cầu bất biến; hủy bằng trạng thái |
+| `time_off_requests` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `decided_by`, `decided_at`, `decision_reason`, `version`, `updated_at`; không DELETE | không | không | khoảng nghỉ/người yêu cầu bất biến; hủy bằng trạng thái |
 | `time_off_request_history` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | `refuse_update_delete()` + `refuse_truncate()` |
-| `shift_swap_requests` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `decided_by`, `decided_at`, `version`, `updated_at`; không DELETE | không | không | ca nguồn/mẫu đích bất biến; duyệt cùng transaction đổi ca |
+| `shift_swap_requests` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `decided_by`, `decided_at`, `decision_reason`, `version`, `updated_at`; không DELETE | không | không | ngày nguồn/mẫu đích bất biến; duyệt cùng transaction xóa toàn bộ ca ngày nguồn và thêm các đoạn ca đích |
 | `shift_swap_request_history` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | `refuse_update_delete()` + `refuse_truncate()` |
 | `appointment_reminders` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `reason_code`, `sent_at`, `outbound_message_id`, `updated_at`; không DELETE | không | không | unique theo lịch + loại + giờ hẹn; mục 15 |
 
@@ -442,7 +441,7 @@ Quyết định S4 (S4-01a, 14/11/2026; cook chọn theo ủy quyền, chủ d�
 
 Quyết định S5 (S5-01a, 20/11/2026):
 
-40. **A. Chồng ca bằng khóa dòng, giữ quyết định 34.** Mọi ghi ca, nghỉ, lịch, giữ chỗ đều khóa `resources` liên quan (id tăng dần, nếu có) → **mọi dòng `branch_performers` của người liên quan trên toàn tenant**, `ORDER BY user_id, branch_id`, rồi kiểm chồng lấn và khả dụng trong cùng transaction. Dùng `FOR NO KEY UPDATE` như phần khóa chống trùng ở mục 14 để tương thích `KEY SHARE` của FK; không thêm thứ tự khóa thứ hai. Ca/nghỉ của một người và lịch/giữ chỗ chiếm người làm được kiểm **trên toàn tenant**, kể cả khác cơ sở. Duyệt đổi ca cũng giữ khóa đến khi đổi `shifts`, trạng thái yêu cầu, lịch sử và audit/outbox cùng hoàn tất. **Phương án loại:** exclusion constraint `tstzrange` (cần `btree_gist`, R3, đụng `deploy/`); advisory lock theo ngày (khóa thô, tạo thứ tự khóa thứ hai). **Tiêu chí:** 20 yêu cầu song song, kể cả khi ca/nghỉ vừa đổi, không ra hai ca chồng, hai lịch chồng hay lịch mới được nhận ngoài ca (S5-16); lịch có sẵn bị ảnh hưởng chỉ cảnh báo theo Q-48 (a), không tự hủy/đổi.
+40. **A. Chồng ca bằng khóa dòng, giữ quyết định 34.** Mọi ghi ca, nghỉ, lịch, giữ chỗ đều khóa `resources` liên quan (id tăng dần, nếu có) → **mọi dòng `branch_performers` của người liên quan trên toàn tenant**, `ORDER BY user_id, branch_id`, rồi kiểm chồng lấn và khả dụng trong cùng transaction. Dùng `FOR NO KEY UPDATE` như phần khóa chống trùng ở mục 14 (S4-06) để tương thích `KEY SHARE` của FK; không thêm thứ tự khóa thứ hai. Ca/nghỉ của một người và lịch/giữ chỗ chiếm người làm được kiểm **trên toàn tenant**, kể cả khác cơ sở. Duyệt đổi ca cũng giữ khóa đến khi xóa toàn bộ `shifts` của người xin tại cơ sở trong `source_work_date`, thêm các đoạn mẫu đích cho `target_work_date`, cập nhật trạng thái yêu cầu, lịch sử và audit/outbox cùng hoàn tất. **Phương án loại:** exclusion constraint `tstzrange` (cần `btree_gist`, R3, đụng `deploy/`); advisory lock theo ngày (khóa thô, tạo thứ tự khóa thứ hai). **Tiêu chí:** 20 yêu cầu song song, kể cả khi ca/nghỉ vừa đổi, không ra hai ca chồng, hai lịch chồng hay lịch mới được nhận ngoài ca (S5-16); lịch có sẵn bị ảnh hưởng chỉ cảnh báo theo Q-48 (a), không tự hủy/đổi.
 41. **B. Khả dụng theo ca tính từ khoảng thời gian.** `computeAvailableSlots` nhận thêm tập khoảng "được làm" từ `shifts` của cơ sở, trừ khoảng nghỉ `approved` của người làm trên toàn tenant; tiếp tục trừ lịch/giữ chỗ và dọn phòng theo quyết định 36. `use_shifts = false` không truyền tập khoảng mới, giữ nguyên đường cũ và kết quả S4. "Lịch bị ảnh hưởng" ở cơ sở `use_shifts = true` là lịch `pending|confirmed|checked_in` có khung `[starts_at, blocked_until)` không nằm trọn trong khoảng ca được làm hoặc chạm nghỉ đã duyệt; tính lúc truy vấn, không có bảng trạng thái. Ca/nghỉ đổi chỉ cảnh báo, người có `appointment.approve` xử lý (Q-48 (a)). **Phương án loại:** bảng khả dụng materialize và bảng trạng thái lịch bị ảnh hưởng (dễ lệch dữ liệu khi ca/nghỉ/lịch đổi). **Tiêu chí:** test bảng nhiều đoạn ca/nghỉ, biên dọn phòng, người làm nhiều cơ sở; hồi quy `use_shifts = false` y hệt S4; danh sách ảnh hưởng tự hết khi lịch được xử lý hoặc ca được khôi phục; cổng đua S5-16 và p95 khả dụng < 300 ms với 30 người làm, 200 lịch/cơ sở/ngày.
 
 Mã audit mới S3 (chỉ id và mã, không nội dung; S3-02/S3-05 thêm vào `apps/api/src/modules/audit/audit-entry.ts`, hiện chưa có): `customer.assignee_added`, `customer.assignee_removed` (đối tượng `customer`; trường `user_id`, `kind`, `mode` = `auto` \| `manual`, `conversation_id`; S3-06a), `quick_reply.changed` (đối tượng `quick_reply`; trường `action`, `branch_id`; S3-08b), `push.subscription_changed` (id, action; không endpoint), `notification_settings.changed` (user_id, khóa đã đổi), `internal_note.deleted` (đối tượng `internal_note`; trường `conversation_id`; S3-07a), `message.recalled_viewed` (đối tượng `message`; trường `conversation_id`; S3-09b). Đổi `inbox.slaMinutes`, `push.privacyMode`, `clinical.consentTextVersion` dùng mã đã có `tenant.settings_changed`.
@@ -804,7 +803,7 @@ Ingest S2-09 phải đặt `source_url=NULL`, tạo dòng `failed` kèm `error_c
 | US-SHF-03 bật khả dụng theo ca | `branch_booking_settings.use_shifts`, `shifts` (15) | `shifts.md` (công tắc, cảnh báo thiếu ca) |
 | US-SHF-04 xin nghỉ | `time_off_requests`, `time_off_request_history` (15) | `shifts.md` (xin nghỉ) |
 | US-SHF-05 duyệt nghỉ | `time_off_requests`, `time_off_request_history` (15), `appointments` (14) | `shifts.md` (duyệt, lịch bị ảnh hưởng) |
-| US-SHF-06 xin đổi ca của mình | `shift_swap_requests`, `shift_swap_request_history`, `shifts` (15) | `shifts.md` (đổi ca) |
+| US-SHF-06 xin đổi toàn bộ ca ngày của mình | `shift_swap_requests.source_work_date`, `target_work_date`, `target_template_id`, `shift_swap_request_history`, `shifts` (15); duyệt xóa mọi đoạn ngày nguồn và thêm các đoạn mẫu đích cùng transaction | `shifts.md` (đổi ca cả ngày) |
 | US-SHF-07 khả dụng trừ ca/nghỉ | `shifts`, `time_off_requests` (15), `appointments`, `appointment_holds` (14); quyết định 40, 41 | `shifts.md`, `appointments.md` |
 | US-SHF-08 lưới và kéo-thả | `shifts`, `time_off_requests` (15), `appointments.version`, `resources` (14) | `shifts.md` (ngày/tuần/người, danh sách điện thoại) |
 | US-SHF-09 thông báo ca/nghỉ | `shifts`, các yêu cầu/lịch sử (15), `notifications`, `user_notification_settings`, `push_subscriptions` (12), outbox (6) | `shifts.md`, `my-day.md` |
@@ -1134,6 +1133,8 @@ GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `name`, `status`, `version`, `upda
 
 Trigger `no_overlap` chặn các khoảng `[starts_local, ends_local)` chồng nhau cùng mẫu; tuần tự hóa bằng khóa dòng `shift_templates` cha trước khi kiểm. Service giữ khóa mẫu và thay đoạn (DELETE + INSERT) trong **cùng transaction** với tăng `shift_templates.version`, đảm bảo mẫu còn ít nhất một đoạn. GRANT `spa_app`: SELECT, INSERT, DELETE; không UPDATE.
 
+Giới hạn `ends_local < time '24:00'` là có chủ đích: không cho ca kết thúc đúng 00:00 của ngày kế tiếp.
+
 ### `shifts` (S5-02b)
 
 | Cột | Kiểu | Ghi chú |
@@ -1142,13 +1143,13 @@ Trigger `no_overlap` chặn các khoảng `[starts_local, ends_local)` chồng n
 | `branch_id` | uuid not null | FK `(tenant_id, branch_id)` → `branches (tenant_id, id)` |
 | `user_id` | uuid not null | FK `(tenant_id, branch_id, user_id)` → `branch_performers (tenant_id, branch_id, user_id)`; service chỉ xếp người đang active |
 | `template_id` | uuid null | FK `(tenant_id, template_id, branch_id)` → `shift_templates (tenant_id, id, branch_id)`; index cùng bộ cột khi khác null; mẫu nguồn, không đồng bộ giờ theo mẫu |
-| `work_date` | date not null | ngày treo tường `Asia/Ho_Chi_Minh`; service kiểm các đầu giờ thuộc ngày này qua hàm dùng chung |
+| `work_date` | date not null | ngày treo tường; CHECK `work_date = (starts_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date` và `work_date = (ends_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date` (cả hai đầu cùng ngày) |
 | `starts_at`, `ends_at` | timestamptz not null | CHECK `starts_at < ends_at`; CHECK từng đầu `extract(epoch FROM …) % 300 = 0` (bước 5 phút, không giây lẻ); UTC từ đoạn giờ treo tường |
 | `created_by` | uuid not null | FK `(tenant_id, created_by)` → `users (tenant_id, id)`; index `(tenant_id, created_by)` |
 | `version` | integer not null default 1 | CHECK `>= 1`; sửa dùng khóa lạc quan |
 | `created_at`, `updated_at` | timestamptz not null default now() | UTC |
 
-Index `(tenant_id, user_id, starts_at)`, `(tenant_id, branch_id, starts_at)`, `(tenant_id, branch_id, user_id)` cho FK. **Không exclusion constraint**: service kiểm chồng ca của cùng người trên toàn tenant dưới khóa quyết định 40, lỗi 409 `SHIFT_OVERLAP`. GRANT `spa_app`: SELECT, INSERT, DELETE (xóa ca hợp lệ vì ca là dữ liệu kế hoạch, qua service ghi audit `shift.changed`); UPDATE chỉ `starts_at`, `ends_at`, `version`, `updated_at`. Đổi ngày/mẫu = thay dòng trong cùng transaction; sao chép/lặp tối đa 12 tuần bỏ ngày đã có ca, không ghi đè. Đổi/xóa ca vẫn lưu khi ảnh hưởng lịch cũ và trả id cảnh báo theo quyết định 41.
+Index `(tenant_id, user_id, starts_at)`, `(tenant_id, branch_id, starts_at)`, `(tenant_id, branch_id, user_id)` cho FK. **Không exclusion constraint**: service kiểm chồng ca của cùng người trên toàn tenant dưới khóa quyết định 40, lỗi 409 `SHIFT_OVERLAP`. GRANT `spa_app`: SELECT, INSERT, DELETE (xóa ca hợp lệ vì ca là dữ liệu kế hoạch, qua service ghi audit `shift.changed`); UPDATE chỉ `starts_at`, `ends_at`, `version`, `updated_at`. UPDATE giờ chỉ trong cùng `work_date`, không cần và không cấp quyền cập nhật `work_date` cùng `starts_at`/`ends_at`; CHECK từ chối đầu giờ sang ngày khác. Đổi ngày/mẫu = thay dòng trong cùng transaction; sao chép/lặp tối đa 12 tuần bỏ ngày đã có ca, không ghi đè. Đổi/xóa ca vẫn lưu khi ảnh hưởng lịch cũ và trả id cảnh báo theo quyết định 41.
 
 ### `branch_booking_settings.use_shifts` (S5-02b; bổ sung bảng mục 14)
 
@@ -1172,10 +1173,11 @@ Quyền ghi `booking.settings` phủ cơ sở; dùng `version` hiện có, audit
 | `requested_by` | uuid not null | FK `(tenant_id, requested_by)` → `users (tenant_id, id)`; chính người xin hoặc Quản lý ghi nghỉ trực tiếp |
 | `decided_by` | uuid null | FK `(tenant_id, decided_by)` → `users (tenant_id, id)` |
 | `decided_at` | timestamptz null | CHECK cả hai cột quyết định cùng có khi `status IN ('approved','rejected')`, cùng null khi `pending` hoặc `cancelled` |
+| `decision_reason` | text null | CHECK `char_length(decision_reason) <= 200`; CHECK `decision_reason IS NULL OR status = 'rejected'`; lý do từ chối tự do, không vào log/audit/outbox/push |
 | `version` | integer not null default 1 | CHECK `>= 1`; duyệt cùng lúc chỉ một thắng; 409 `VERSION_CONFLICT` / `INVALID_TRANSITION` |
 | `created_at`, `updated_at` | timestamptz not null default now() | UTC |
 
-Index `(tenant_id, user_id, starts_at) WHERE status IN ('pending','approved')`, `(tenant_id, branch_id, status, starts_at)`, `(tenant_id, requested_by)`, `(tenant_id, decided_by) WHERE decided_by IS NOT NULL`. Chồng nghỉ còn hiệu lực (`pending|approved`) của một người **trên toàn tenant** kiểm ở service dưới khóa quyết định 40 → 409 `TIME_OFF_OVERLAP`; chỉ `approved` trừ khả dụng ở mọi cơ sở. `shift.register` chỉ tạo/hủy cho chính mình; `shift.manage` phủ cơ sở được duyệt/từ chối hoặc ghi nghỉ trực tiếp `approved`. Không tự đổi lịch khi duyệt; trả lịch bị ảnh hưởng. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `status`, `decided_by`, `decided_at`, `version`, `updated_at`; không DELETE. Lịch sử + audit `time_off.requested|decided|created_by_manager` cùng transaction, không chép `reason`.
+Index `(tenant_id, user_id, starts_at) WHERE status IN ('pending','approved')`, `(tenant_id, branch_id, status, starts_at)`, `(tenant_id, requested_by)`, `(tenant_id, decided_by) WHERE decided_by IS NOT NULL`. Chồng nghỉ còn hiệu lực (`pending|approved`) của một người **trên toàn tenant** kiểm ở service dưới khóa quyết định 40 → 409 `TIME_OFF_OVERLAP`; chỉ `approved` trừ khả dụng ở mọi cơ sở. `shift.register` chỉ tạo/hủy cho chính mình; `shift.manage` phủ cơ sở được duyệt/từ chối hoặc ghi nghỉ trực tiếp `approved`. Không tự đổi lịch khi duyệt; trả lịch bị ảnh hưởng. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `status`, `decided_by`, `decided_at`, `decision_reason`, `version`, `updated_at`; không DELETE. Lịch sử + audit `time_off.requested|decided|created_by_manager` cùng transaction, không chép `reason` hay `decision_reason`.
 
 ### `time_off_request_history` (S5-03a, append-only)
 
@@ -1190,6 +1192,8 @@ Index `(tenant_id, user_id, starts_at) WHERE status IN ('pending','approved')`, 
 
 Index `(tenant_id, request_id, created_at, id)`, `(tenant_id, actor_user_id)`. Mỗi lần tạo/chuyển trạng thái ghi cùng transaction với yêu cầu. GRANT `spa_app`: SELECT, INSERT theo cột (không `created_at`); **REVOKE UPDATE, DELETE**; trigger `refuse_update_delete()` và `refuse_truncate()` chặn cả chủ bảng.
 
+Bảng cố ý không có `branch_id`: phạm vi cơ sở được lọc bằng JOIN yêu cầu cha `time_off_requests`; lịch sử không chứa `decision_reason`.
+
 ### `shift_swap_requests` (S5-03a)
 
 | Cột | Kiểu | Ghi chú |
@@ -1197,17 +1201,18 @@ Index `(tenant_id, request_id, created_at, id)`, `(tenant_id, actor_user_id)`. M
 | `id`, `tenant_id` | uuid not null | `UNIQUE (tenant_id, id)` |
 | `branch_id` | uuid not null | FK `(tenant_id, branch_id)` → `branches (tenant_id, id)` |
 | `user_id` | uuid not null | FK `(tenant_id, branch_id, user_id)` → `branch_performers`; index cùng bộ cột |
-| `shift_id` | uuid not null | FK `(tenant_id, shift_id)` → `shifts (tenant_id, id)`; service kiểm ca của đúng `user_id` và `branch_id` khi xin và khi duyệt |
+| `source_work_date` | date not null | ngày nguồn treo tường `Asia/Ho_Chi_Minh`; yêu cầu cho toàn bộ ca của người xin tại cơ sở trong ngày này, không FK tới từng đoạn `shifts` |
 | `target_work_date` | date not null | ngày đích theo `Asia/Ho_Chi_Minh` |
 | `target_template_id` | uuid not null | FK `(tenant_id, target_template_id, branch_id)` → `shift_templates (tenant_id, id, branch_id)`; mẫu đích cùng cơ sở |
 | `reason` | text null | CHECK `char_length(reason) <= 500`; ghi chú tự do, không vào log/audit/outbox/push |
 | `status` | text not null default 'pending' | CHECK `IN ('pending','approved','rejected','cancelled')` |
 | `decided_by` | uuid null | FK `(tenant_id, decided_by)` → `users (tenant_id, id)` |
 | `decided_at` | timestamptz null | CHECK như nghỉ: hai cột quyết định cùng có khi `approved` hoặc `rejected`, cùng null khi `pending` hoặc `cancelled` |
+| `decision_reason` | text null | CHECK `char_length(decision_reason) <= 200`; CHECK `decision_reason IS NULL OR status = 'rejected'`; lý do từ chối tự do, không vào log/audit/outbox/push |
 | `version` | integer not null default 1 | CHECK `>= 1`; khóa lạc quan |
 | `created_at`, `updated_at` | timestamptz not null default now() | UTC |
 
-Index `(tenant_id, shift_id)`, `(tenant_id, target_template_id, branch_id)`, `(tenant_id, branch_id, status, target_work_date)`, `(tenant_id, decided_by) WHERE decided_by IS NOT NULL`. Q-45 (a): người xin là `user_id`, ca **của chính mình**, Quản lý phủ cơ sở duyệt, không có đồng nghiệp tham gia. Duyệt = cập nhật/đổi `shifts` trong **cùng transaction** dưới khóa quyết định 40, kiểm lại mẫu đang active và chồng ca toàn tenant; chồng → 409 `SHIFT_OVERLAP`, toàn bộ rollback, yêu cầu vẫn pending. Không tự đổi lịch hẹn; chỉ cảnh báo theo quyết định 41. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `status`, `decided_by`, `decided_at`, `version`, `updated_at`; không DELETE. Audit `shift_swap.requested|decided`, lịch sử và audit `shift.changed` cùng transaction.
+Index `(tenant_id, branch_id, user_id, source_work_date)`, `(tenant_id, target_template_id, branch_id)`, `(tenant_id, branch_id, status, target_work_date)`, `(tenant_id, decided_by) WHERE decided_by IS NOT NULL`. Q-45 (a): người xin là `user_id`, đổi **toàn bộ ca ngày nguồn của chính mình tại cơ sở đó**, Quản lý phủ cơ sở duyệt, không có đồng nghiệp tham gia. Service kiểm người xin có ít nhất một dòng `shifts` cho `(branch_id, user_id, source_work_date)` cả lúc xin và lúc duyệt. Duyệt theo thứ tự: lấy khóa quyết định 40 → kiểm lại ca nguồn và mẫu đích đang active → DELETE mọi dòng `shifts` của người xin tại cơ sở trong `source_work_date` → INSERT các đoạn của `target_template_id` cho `target_work_date`, kiểm lại chồng ca trên toàn tenant → cập nhật trạng thái yêu cầu, lịch sử và audit. Tất cả trong **cùng transaction**; chồng → 409 `SHIFT_OVERLAP`, toàn bộ rollback, ca nguồn giữ nguyên và yêu cầu vẫn pending. Không tự đổi lịch hẹn; chỉ cảnh báo theo quyết định 41. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `status`, `decided_by`, `decided_at`, `decision_reason`, `version`, `updated_at`; không DELETE. Audit `shift_swap.requested|decided`, lịch sử và audit `shift.changed` cùng transaction; không chép `reason` hay `decision_reason`.
 
 ### `shift_swap_request_history` (S5-03a, append-only)
 
@@ -1221,6 +1226,8 @@ Index `(tenant_id, shift_id)`, `(tenant_id, target_template_id, branch_id)`, `(t
 | `created_at` | timestamptz not null default clock_timestamp() | mốc server; **không `updated_at`** |
 
 Index `(tenant_id, request_id, created_at, id)`, `(tenant_id, actor_user_id)`. GRANT `spa_app`: SELECT, INSERT theo cột (không `created_at`); **REVOKE UPDATE, DELETE**; trigger `refuse_update_delete()` và `refuse_truncate()` chặn cả chủ bảng. Ghi cùng transaction với mọi lần tạo/chuyển trạng thái, không chứa lý do tự do.
+
+Bảng cố ý không có `branch_id`: phạm vi cơ sở được lọc bằng JOIN yêu cầu cha `shift_swap_requests`; lịch sử không chứa `decision_reason`.
 
 ### `appointment_reminders` (S5-03b)
 
@@ -1239,6 +1246,8 @@ Index `(tenant_id, request_id, created_at, id)`, `(tenant_id, actor_user_id)`. G
 | `created_at`, `updated_at` | timestamptz not null default now() | UTC |
 
 **UNIQUE `(tenant_id, appointment_id, kind, starts_at)`**; index `(tenant_id, status, due_at)` (job quét), `(tenant_id, branch_id, due_at)`, `(tenant_id, appointment_id, branch_id)` (FK). GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `status`, `reason_code`, `sent_at`, `outbound_message_id`, `updated_at`; không DELETE. Chỉ nhắc lịch confirmed; kiểm lại trạng thái và giờ hẹn trước khi gửi, hủy/đổi trạng thái/dời giờ thì nhắc cũ không gửi; dời giờ tạo khóa giờ mới. Quay lại cùng giờ cũ dùng lại khóa hiện có, không tạo thêm tin trùng.
+
+Cơ chế idempotency: job quét dùng `INSERT … ON CONFLICT (tenant_id, appointment_id, kind, starts_at) DO NOTHING`. Sender nhận một dòng đến hạn bằng `SELECT … FOR UPDATE SKIP LOCKED` trong transaction của `withTenant`; job BullMQ trên `send-<channel_account_id>` dùng `jobId` xác định `reminder:<reminder id>`, thêm trùng là no-op. Ghi `outbound_message_id` và `status` trong cùng transaction với enqueue. Khi retry sau crash, dòng chưa `sent` được thêm lại bằng đúng `jobId` đó, không tạo tin trùng; giữ nguyên các trạng thái `queued`, `sent`, `skipped`, `failed`.
 
 Q-47: mốc 24h/2h, bỏ nhắc 24h đã qua; nhắc 2h chỉ khi còn ≥ 30 phút. Chỉ gửi 07:00–21:00 `Asia/Ho_Chi_Minh`; ngoài khung dời tới 07:00 tiếp theo nếu còn trước hẹn ≥ 30 phút, không thì skipped. Tôn trọng `opt_outs` khi bảng có (S5 không tạo bảng này); không có hội thoại trên tài khoản của cơ sở thì skipped, không tạo hội thoại. Mọi tin qua hàng đợi theo tài khoản `send-<channel_account_id>`, tuần tự, rate limit, ưu tiên tin giao dịch dưới chat tay và trên campaign; lỗi ghi failed, retry hữu hạn theo hàng đợi. Audit `appointment_reminder.sent|skipped|failed` chỉ id + mã, không nội dung tin/tên/SĐT. Cờ bật/tắt từng loại và mẫu nhắc dùng `tenants.settings` cùng quyền UPDATE `settings` đã có, server yêu cầu `booking.settings` all, mặc định bật cả hai; không thêm bảng cấu hình mới.
 
