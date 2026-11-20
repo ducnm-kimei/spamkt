@@ -251,14 +251,14 @@ Nguồn: `SHF-shifts.md`, `BKG-booking.md` US-BKG-19…21, `erd.md` mục 15; Q-
 
 | Kind | Người nhận |
 | --- | --- |
-| `time_off_requested` | Người có `shift.manage` phủ cơ sở của yêu cầu nghỉ |
+| `time_off_requested` | Người có `shift.manage` phủ cơ sở của yêu cầu nghỉ, trừ người xin (`requested_by`) |
 | `time_off_decided` | Người xin nghỉ |
 | `shift_changed` | Người có ca bị đổi; gộp một tin cho mỗi người nếu sửa nhiều ca |
 | `appointments_affected` | Người có `appointment.approve` phủ cơ sở của lịch bị ảnh hưởng |
 
 Nhắc lịch `reminder_24h`/`reminder_2h` là tin Zalo cho khách, không phải push. Gửi trong 07:00–21:00 `Asia/Ho_Chi_Minh`, tôn trọng `opt_outs`, bỏ nhắc 24h khi mốc đã qua và chỉ gửi nhắc 2h nếu còn ít nhất 30 phút. Tin qua hàng đợi `send-<channel_account_id>`, ưu tiên “tin tự động giao dịch” (dưới chat tay, trên campaign); chỉ gửi khi khách có hội thoại trên tài khoản của cơ sở.
 
-**6. Realtime và kiểm thử.** `shift.changed` mang id và chỉ tới người xem được ca; `time_off.changed` chỉ tới người xem được yêu cầu. Số “Cần xử lý” dùng `appointments.pending_changed` hiện có và đúng phạm vi `appointment.approve`. Mỗi route ca, nghỉ, đổi ca, báo cáo, Tổng quan, bộ đếm, realtime và push phải có đủ bốn ca §8: quyền đúng trong phạm vi → OK; thiếu quyền → 403; ngoài phạm vi → 404; tenant khác → không thấy. Kiểm tra cả trường hợp người vừa mất quyền không nhận realtime/push và mở thông báo bị 404.
+**6. Realtime và kiểm thử.** `shift.changed` mang id và chỉ tới người có `shift.view` phủ ca đó: scope `branch` nhận ca thuộc cơ sở được cấp, scope `own` chỉ nhận ca của chính mình. `time_off.changed` chỉ tới người xem được yêu cầu. Số “Cần xử lý” dùng `appointments.pending_changed` hiện có và đúng phạm vi `appointment.approve`. Mỗi route ca, nghỉ, đổi ca, báo cáo, Tổng quan, bộ đếm, realtime và push phải có đủ bốn ca §8: quyền đúng trong phạm vi → OK; thiếu quyền → 403; ngoài phạm vi → 404; tenant khác → không thấy. Kiểm tra cả trường hợp người vừa mất quyền không nhận realtime/push và mở thông báo bị 404.
 
 ### 7.5 Mã S5
 
@@ -282,7 +282,7 @@ Nhắc lịch `reminder_24h`/`reminder_2h` là tin Zalo cho khách, không phả
 
 **Kind thông báo/push:** `time_off_requested`, `time_off_decided`, `shift_changed`, `appointments_affected` (người nhận theo §7.4.5).
 
-**Realtime:** `shift.changed` (id) cho người xem được ca; `time_off.changed` cho người xem được yêu cầu; số “Cần xử lý” qua `appointments.pending_changed` hiện có.
+**Realtime:** `shift.changed` (id) chỉ tới người có `shift.view` phủ ca đó: scope `branch` nhận ca thuộc cơ sở được cấp, scope `own` chỉ nhận ca của chính mình. `time_off.changed` chỉ tới người xem được yêu cầu; số “Cần xử lý” qua `appointments.pending_changed` hiện có.
 
 **Mã lỗi:**
 

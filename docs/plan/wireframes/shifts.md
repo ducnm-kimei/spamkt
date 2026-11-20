@@ -1,6 +1,6 @@
 # Wireframe: Lịch làm việc, nghỉ và nhắc lịch
 
-Brief: §8, §9 · Story: US-SHF-01…12; US-BKG-19, US-BKG-21 · Vai trò: Chủ sở hữu, Quản lý, nhân viên (mục theo quyền; own chỉ thấy mình) · Cập nhật: 2026-11-20
+Brief: §8, §9 · Story: US-SHF-01…12; US-BKG-19, US-BKG-21 · Vai trò: Chủ sở hữu, Quản lý, nhân viên (mục theo quyền; own chỉ có ở role tùy chỉnh) · Cập nhật: 2026-11-20
 
 **Chuẩn hình ảnh:** bố cục lưới từ `docs/design/demo/src/pages/Appointments.tsx` (`Shifts`); đầu trang, hộp thoại và trạng thái theo `appointments.md`; khung chung theo `app-shell.md`. Lưới desktop có cột người làm, hàng giờ; ngoài ca màu xám, nghỉ có nhãn, lịch có nền theo trạng thái kèm nhãn chữ. Mobile dùng danh sách theo ngày, không thu nhỏ lưới.
 
@@ -26,7 +26,7 @@ Brief: §8, §9 · Story: US-SHF-01…12; US-BKG-19, US-BKG-21 · Vai trò: Ch�
 └──────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-1. Chế độ ngày/tuần/theo người/nghỉ. Bộ lọc nhân viên và cơ sở không cấp thêm phạm vi. Người chỉ có `shift.view` `own` chỉ thấy lịch và ca của chính mình.
+1. Chế độ ngày/tuần/theo người/nghỉ. Bộ lọc nhân viên và cơ sở không cấp thêm phạm vi. `shift.view` `branch` xem ca của cả cơ sở được cấp; `own` chỉ xem ca của chính người dùng và chỉ áp dụng khi role được cấp scope tùy chỉnh đó.
 2. Ngày, điều hướng và hành động theo quyền. Người có `shift.manage` được xếp ca; có thể sao chép tuần trước hoặc lặp ca cho tối đa 12 tuần. Ngày đã có ca được bỏ qua, liệt kê, không ghi đè.
 3. Cột là người làm; hàng là giờ địa phương `Asia/Ho_Chi_Minh`. Có bộ lọc theo mẫu/nhân viên. Màu trạng thái luôn kèm chữ và không là tín hiệu duy nhất.
 4. Ca theo mẫu hiển thị tên và từng đoạn giờ. Bấm ô mở hộp thoại gán/sửa ca; thay ca kiểm trùng toàn tenant. Kéo lịch `pending`/`confirmed` để đổi người hoặc giờ; ô không hợp lệ nêu lý do, lỗi thì lịch trở về vị trí cũ. Bàn phím có hành động “Dời tới…” thay cho kéo-thả.
@@ -50,7 +50,7 @@ Brief: §8, §9 · Story: US-SHF-01…12; US-BKG-19, US-BKG-21 · Vai trò: Ch�
 ```
 
 9. Tuần có cột theo ngày, dòng theo người; chế độ “Theo người” chọn một người và xếp các đoạn ca theo giờ. “Lặp lại N tuần” giới hạn 12 tuần, bỏ qua ngày đã có ca.
-10. Thao tác gán ca cần `shift.manage` phủ cơ sở. Người `own` chỉ thấy hàng/dòng của mình, không thể gán hoặc sửa ca người khác.
+10. Thao tác gán ca cần `shift.manage` phủ cơ sở. Chỉ người có `shift.view` scope `own` (role tùy chỉnh) bị giới hạn ở hàng/dòng của mình; không thể gán hoặc sửa ca người khác nếu thiếu `shift.manage`.
 
 ## Hộp thoại gán ca, mẫu ca và nghỉ
 
@@ -130,7 +130,7 @@ Brief: §8, §9 · Story: US-SHF-01…12; US-BKG-19, US-BKG-21 · Vai trò: Ch�
 +--------------------------------------+
 ```
 
-Trên điện thoại, lưới thành danh sách theo giờ/người; chọn ngày, xem ca, nghỉ và lịch theo trạng thái. Hộp thoại thành bottom sheet, hành động có nhãn và vùng chạm tối thiểu 44 px. Người `own` chỉ thấy mình. Mục “Cần xử lý” chỉ hiện với người có quyền phù hợp.
+Trên điện thoại, lưới thành danh sách theo giờ/người; chọn ngày, xem ca, nghỉ và lịch theo trạng thái. Hộp thoại thành bottom sheet, hành động có nhãn và vùng chạm tối thiểu 44 px. Người có scope `own` chỉ thấy mình; `branch` thấy ca cả cơ sở được cấp. Mục “Cần xử lý” chỉ hiện với người có quyền phù hợp.
 
 ## Trạng thái rỗng, tải, lỗi
 
@@ -147,7 +147,8 @@ Trên điện thoại, lưới thành danh sách theo giờ/người; chọn ng�
 | --- | --- | --- |
 | Chủ sở hữu (`shift.manage` all) | Ca/nghỉ/đổi ca mọi cơ sở trong phạm vi | Xếp ca, quản lý mẫu, nghỉ trực tiếp, duyệt yêu cầu |
 | Quản lý (`shift.manage` branch) | Cơ sở được gán | Xếp/duyệt trong cơ sở; không tự duyệt yêu cầu của mình |
-| Nhân viên (`shift.view` own, `shift.register` own) | Chỉ ca, nghỉ, đổi ca của mình | Xin nghỉ/đổi ca; tự hủy nghỉ còn chờ |
+| Nhân viên theo template (`shift.view` branch) | Ca của cả cơ sở; trên “Lịch của tôi” chỉ ca của mình | Xin nghỉ/đổi ca của mình nếu có `shift.register` `own`; tự hủy nghỉ còn chờ |
+| Role tùy chỉnh có `shift.view` own | Chỉ ca của chính người dùng | Chỉ xem; yêu cầu ghi cần `shift.register` |
 | Người chỉ `shift.view` branch/all | Ca trong phạm vi | Chỉ xem; không xếp ca hoặc duyệt |
 | Không có `shift.view` | Không có mục Lịch làm việc | API trực tiếp → 403 |
 
