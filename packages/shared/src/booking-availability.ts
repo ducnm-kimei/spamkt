@@ -2,6 +2,8 @@
 // is epoch ms UTC and every input is a parameter (no clock), so API and web share one source.
 import { isOccupyingStatus } from './appointment-status.ts';
 import { localDateTimeToUtcMs, parseHm, utcMsToLocal } from './booking-time.ts';
+import { buildShiftPresence, intersectIntervals } from './shift-availability.ts';
+import type { ShiftSegment, TimeOffWindow } from './shift-availability.ts';
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
@@ -51,6 +53,10 @@ export interface AvailabilityInput {
   performers: readonly { userId: string; isDoctor: boolean }[];
   preferredPerformerId?: string | null;
   performerPresence?: Readonly<Record<string, readonly TimeInterval[]>>;
+  useShifts?: boolean;
+  branchId?: string;
+  shifts?: readonly ShiftSegment[];
+  timeOff?: readonly TimeOffWindow[];
   appointments: readonly AvailabilityAppointment[];
   holds: readonly AvailabilityHold[];
   excludeAppointmentId?: string;
@@ -120,10 +126,32 @@ function occupyingFrames(input: AvailabilityInput): Frame[] {
   return [...fromAppointments, ...fromHolds];
 }
 
+function effectivePresence(
+  input: AvailabilityInput,
+): Readonly<Record<string, readonly TimeInterval[]>> | undefined {
+  if (input.useShifts !== true) return input.performerPresence;
+  if (input.branchId === undefined) throw new RangeError('branchId required with useShifts');
+  const shiftPresence = buildShiftPresence({
+    branchId: input.branchId,
+    shifts: input.shifts ?? [],
+    timeOff: input.timeOff ?? [],
+  });
+  const presence: Record<string, TimeInterval[]> = {};
+  for (const performer of input.performers) {
+    const intervals = shiftPresence[performer.userId] ?? [];
+    const callerIntervals = input.performerPresence?.[performer.userId];
+    presence[performer.userId] = callerIntervals
+      ? intersectIntervals(intervals, callerIntervals)
+      : intervals;
+  }
+  return presence;
+}
+
 function buildSlot(
   input: AvailabilityInput,
   frames: readonly Frame[],
   opening: readonly TimeInterval[],
+  presence: Readonly<Record<string, readonly TimeInterval[]>> | undefined,
   startsAt: number,
 ): Slot | null {
   const { service } = input;
@@ -155,7 +183,7 @@ function buildSlot(
       (p) =>
         (!service.requiresDoctor || p.isDoctor) && (preferred === null || p.userId === preferred),
     )
-    .filter((p) => within(input.performerPresence?.[p.userId] ?? opening, startsAt, blockedUntil))
+    .filter((p) => within(presence?.[p.userId] ?? opening, startsAt, blockedUntil))
     .filter(
       (p) =>
         !frames.some((f) => f.performerUserId === p.userId && overlaps(f, startsAt, blockedUntil)),
@@ -180,9 +208,16 @@ export function computeAvailableSlots(input: AvailabilityInput): Slot[] {
   const zone = input.timeZone ?? 'Asia/Ho_Chi_Minh';
   const opening = openingIntervals(input, zone);
   const frames = occupyingFrames(input);
+  const presence = effectivePresence(input);
   const slots: Slot[] = [];
   for (let m = 0; m < 1440; m += input.slotStepMinutes) {
-    const slot = buildSlot(input, frames, opening, localDateTimeToUtcMs(input.date, m, zone));
+    const slot = buildSlot(
+      input,
+      frames,
+      opening,
+      presence,
+      localDateTimeToUtcMs(input.date, m, zone),
+    );
     if (slot) slots.push(slot);
   }
   return slots.sort((a, b) => a.startsAt - b.startsAt);
@@ -192,5 +227,11 @@ export function computeAvailableSlots(input: AvailabilityInput): Slot[] {
 export function evaluateSlot(input: AvailabilityInput, startsAt: number): Slot | null {
   validate(input);
   const zone = input.timeZone ?? 'Asia/Ho_Chi_Minh';
-  return buildSlot(input, occupyingFrames(input), openingIntervals(input, zone), startsAt);
+  return buildSlot(
+    input,
+    occupyingFrames(input),
+    openingIntervals(input, zone),
+    effectivePresence(input),
+    startsAt,
+  );
 }
