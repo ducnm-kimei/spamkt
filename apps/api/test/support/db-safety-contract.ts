@@ -496,6 +496,31 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT', 'INSERT', 'DELETE'],
       columns: { UPDATE: ['ends_at', 'starts_at', 'updated_at', 'version'] },
     },
+    // S5-03a, migration 0063: no DELETE; request state only is mutable, histories are append-only.
+    'public.time_off_requests': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: ['decided_at', 'decided_by', 'decision_reason', 'status', 'updated_at', 'version'],
+      },
+    },
+    'public.shift_swap_requests': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: ['decided_at', 'decided_by', 'decision_reason', 'status', 'updated_at', 'version'],
+      },
+    },
+    'public.time_off_request_history': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: ['actor_user_id', 'from_status', 'id', 'request_id', 'tenant_id', 'to_status'],
+      },
+    },
+    'public.shift_swap_request_history': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: ['actor_user_id', 'from_status', 'id', 'request_id', 'tenant_id', 'to_status'],
+      },
+    },
     // S4-03a, migration 0055: no DELETE of an appointment; keys, customer-supplied fields and
     // consent stay as written (keys_final). History is append-only, created_at server-stamped.
     'public.appointments': {
@@ -802,7 +827,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // push_subscriptions, user_notification_settings, customer_phone_claims, services,
   // branch_services, resources, branch_opening_hours, branch_closures, branch_booking_settings,
   // branch_performers, staff_skills, appointments, appointment_status_history, booking_links,
-  // appointment_holds, shift_templates, shift_template_segments, shifts (erd.md §2).
+  // appointment_holds, shift_templates, shift_template_segments, shifts, time_off_requests,
+  // time_off_request_history, shift_swap_requests, shift_swap_request_history (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT

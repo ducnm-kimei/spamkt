@@ -120,7 +120,7 @@ BEGIN
   ('INSERT INTO shift_templates (id,tenant_id,branch_id,name) VALUES (gen_random_uuid(),$3,$5,''Other'')', '42501'),
   ('INSERT INTO shift_template_segments (id,tenant_id,template_id,branch_id,position,starts_local,ends_local) VALUES (gen_random_uuid(),$3,$4,$5,2,''14:00'',''15:00'')', '42501'),
   ('TRUNCATE shift_template_segments', '42501'),
-  ('TRUNCATE shift_templates, shift_template_segments, shifts', '42501')
+  ('TRUNCATE shift_templates, shift_template_segments, shifts, time_off_requests, shift_swap_requests, time_off_request_history, shift_swap_request_history', '42501')
  ) AS v(s,c) LOOP
   BEGIN
    IF stmt LIKE 'TRUNCATE %' THEN EXECUTE stmt; ELSE EXECUTE stmt USING a, ba, b, tb, bb; END IF;
