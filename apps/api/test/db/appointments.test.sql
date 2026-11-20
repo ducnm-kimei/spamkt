@@ -93,8 +93,8 @@ BEGIN
   ('appointments_performer_fk', 'FOREIGN KEY (tenant_id, branch_id, performer_user_id) REFERENCES branch_performers(tenant_id, branch_id, user_id)'),
   ('appointments_preferred_performer_fk', 'FOREIGN KEY (tenant_id, branch_id, preferred_performer_user_id) REFERENCES branch_performers(tenant_id, branch_id, user_id)'),
   ('appointments_resource_fk', 'FOREIGN KEY (tenant_id, branch_id, resource_id) REFERENCES resources(tenant_id, branch_id, id)'),
-   ('appointments_created_by_fk', 'FOREIGN KEY (tenant_id, created_by) REFERENCES users(tenant_id, id)'),
-   ('appointments_performer_ack_by_fk', 'FOREIGN KEY (tenant_id, performer_ack_by) REFERENCES users(tenant_id, id)'),
+  ('appointments_created_by_fk', 'FOREIGN KEY (tenant_id, created_by) REFERENCES users(tenant_id, id)'),
+  ('appointments_performer_ack_by_fk', 'FOREIGN KEY (tenant_id, performer_ack_by) REFERENCES users(tenant_id, id)'),
   ('appointment_status_history_pkey', 'PRIMARY KEY (id)'),
   ('appointment_status_history_tenant_id_id_key', 'UNIQUE (tenant_id, id)'),
   ('appointment_status_history_appointment_fk', 'FOREIGN KEY (tenant_id, appointment_id) REFERENCES appointments(tenant_id, id)'),
@@ -116,8 +116,8 @@ BEGIN
   ('appointments_idempotency_key', 'CREATE UNIQUE INDEX % USING btree (tenant_id, booking_link_id, idempotency_key) WHERE (idempotency_key IS NOT NULL)'),
   ('appointments_service_idx', 'CREATE INDEX % USING btree (tenant_id, service_id)'),
   ('appointments_preferred_performer_idx', 'CREATE INDEX % USING btree (tenant_id, preferred_performer_user_id) WHERE (preferred_performer_user_id IS NOT NULL)'),
-   ('appointments_created_by_idx', 'CREATE INDEX % USING btree (tenant_id, created_by) WHERE (created_by IS NOT NULL)'),
-   ('appointments_performer_ack_by_idx', 'CREATE INDEX % USING btree (tenant_id, performer_ack_by) WHERE (performer_ack_by IS NOT NULL)'),
+  ('appointments_created_by_idx', 'CREATE INDEX % USING btree (tenant_id, created_by) WHERE (created_by IS NOT NULL)'),
+  ('appointments_performer_ack_by_idx', 'CREATE INDEX % USING btree (tenant_id, performer_ack_by) WHERE (performer_ack_by IS NOT NULL)'),
   ('appointment_status_history_appointment_idx', 'CREATE INDEX % USING btree (tenant_id, appointment_id, created_at, id)'),
   ('appointment_status_history_actor_idx', 'CREATE INDEX % USING btree (tenant_id, actor_user_id) WHERE (actor_user_id IS NOT NULL)')
  ) AS v(name, def) LOOP
@@ -296,7 +296,7 @@ BEGIN
   ('UPDATE appointments SET created_by = $5 WHERE id = $1', '42501'),
   ('UPDATE appointment_status_history SET reason = ''x'' WHERE appointment_id = $1', '42501'),
   ('DELETE FROM appointment_status_history WHERE appointment_id = $1', '42501'),
-   ('TRUNCATE appointments, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, appointment_reminders', '42501'),
+  ('TRUNCATE appointments, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, appointment_reminders', '42501'),
   ('TRUNCATE appointments CASCADE', '42501'),
   ('TRUNCATE appointment_status_history', '42501')
  ) AS v(s, c) LOOP
