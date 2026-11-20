@@ -10,12 +10,30 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import { parseArgs, planShots, routes } from '../../apps/web/tooling/ui-shots-plan.mjs';
 
 import { bookingFixture, inboxFixture } from '../../apps/web/tooling/ui-shots-fixtures.mjs';
+import {
+  APPOINTMENTS_FIXTURE_PATTERNS,
+  appointmentsFixture,
+} from '../../apps/web/tooling/ui-shots-appointments-fixtures.mjs';
 
 const env = process.env;
 const productOrigin = 'http://demo.spa.localhost';
 const demoOrigin = 'http://127.0.0.1:4173';
 const seedTenant = '0199f000-0000-7000-8000-00000000d001';
 const instruction = 'Run make up, make migrate, then SEED_ALLOW=dev make seed (see README first-time activation).';
+const fixtures = {
+  inbox: {
+    patterns: ['**/api/conversations**', '**/api/messages/**', '**/api/channel-accounts/status**'],
+    handler: (url, method) => inboxFixture(url.pathname + url.search, method),
+  },
+  booking: {
+    patterns: ['**/api/public/booking/**'],
+    handler: (url, method) => bookingFixture(url.pathname + url.search, method),
+  },
+  appointments: {
+    patterns: APPOINTMENTS_FIXTURE_PATTERNS,
+    handler: (url, method) => appointmentsFixture(url.pathname + url.search, method),
+  },
+};
 
 // Allow tenant lookup/cache warmup before declaring the fake dev tenant unavailable.
 async function checkStack() {
@@ -84,33 +102,21 @@ async function capture(browser, shot, out) {
       key: shot.side === 'product' ? 'spamkt-theme' : 'spamkt-demo-theme', mode: shot.mode,
     });
     const page = await context.newPage();
-    if (route.fixture === 'inbox' && shot.side === 'product') {
-      for (const pattern of ['**/api/conversations**', '**/api/messages/**', '**/api/channel-accounts/status**']) {
+    if (route.fixture && shot.side === 'product') {
+      const fixture = fixtures[route.fixture];
+      for (const pattern of fixture.patterns) {
         await page.route(pattern, async (intercept) => {
           const request = intercept.request();
           const url = new URL(request.url());
           // Page handlers take precedence over the context origin guard.
           if (url.origin !== origin) return intercept.abort();
-          const result = inboxFixture(url.pathname + url.search, request.method());
+          const result = fixture.handler(url, request.method());
           await intercept.fulfill({
             status: result?.status ?? 404, contentType: 'application/json',
             body: JSON.stringify(result?.body ?? { code: 'UI_SHOTS_NOT_FOUND' }),
           });
         });
       }
-    }
-    if (route.fixture === 'booking' && shot.side === 'product') {
-      await page.route('**/api/public/booking/**', async (intercept) => {
-        const request = intercept.request();
-        const url = new URL(request.url());
-        if (url.origin !== origin) return intercept.abort();
-        const result = bookingFixture(url.pathname + url.search, request.method());
-        await intercept.fulfill({
-          status: result?.status ?? 404,
-          contentType: 'application/json',
-          body: JSON.stringify(result?.body ?? { code: 'UI_SHOTS_NOT_FOUND' }),
-        });
-      });
     }
     page.setDefaultTimeout(30000);
     page.setDefaultNavigationTimeout(60000);
@@ -129,7 +135,12 @@ async function capture(browser, shot, out) {
     const target = origin + (shot.side === 'product' ? route.productPath : '/' + route.demoHash);
     const response = await page.goto(target, { waitUntil: 'networkidle' });
     if (response && !response.ok()) throw new Error('navigation failed');
-    if (shot.side === 'product' && new URL(page.url()).pathname !== route.productPath) throw new Error('unexpected redirect');
+    if (shot.side === 'product') {
+      const expected = new URL(route.productPath, origin);
+      const actual = new URL(page.url());
+      if (actual.pathname + actual.search !== expected.pathname + expected.search)
+        throw new Error('unexpected redirect');
+    }
     if (shot.side === 'demo' && new URL(page.url()).hash !== route.demoHash) throw new Error('unexpected redirect');
     for (const step of route.steps ?? []) {
       if (step.side !== 'both' && step.side !== shot.side) continue;
