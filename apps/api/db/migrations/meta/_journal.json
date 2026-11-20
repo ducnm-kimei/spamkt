@@ -435,6 +435,13 @@
       "when": 1794060000000,
       "tag": "0061_s5_shift_templates",
       "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1794070000000,
+      "tag": "0062_s5_shifts",
+      "breakpoints": true
     }
   ]
 }

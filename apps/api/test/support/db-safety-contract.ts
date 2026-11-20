@@ -474,6 +474,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'min_lead_minutes',
           'slot_step_minutes',
           'updated_at',
+          'use_shifts',
           'version',
         ],
       },
@@ -491,6 +492,10 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       columns: { UPDATE: ['name', 'status', 'updated_at', 'version'] },
     },
     'public.shift_template_segments': { table: ['SELECT', 'INSERT', 'DELETE'] },
+    'public.shifts': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['ends_at', 'starts_at', 'updated_at', 'version'] },
+    },
     // S4-03a, migration 0055: no DELETE of an appointment; keys, customer-supplied fields and
     // consent stay as written (keys_final). History is append-only, created_at server-stamped.
     'public.appointments': {
@@ -797,7 +802,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // push_subscriptions, user_notification_settings, customer_phone_claims, services,
   // branch_services, resources, branch_opening_hours, branch_closures, branch_booking_settings,
   // branch_performers, staff_skills, appointments, appointment_status_history, booking_links,
-  // appointment_holds, shift_templates, shift_template_segments (erd.md §2).
+  // appointment_holds, shift_templates, shift_template_segments, shifts (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT

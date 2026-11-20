@@ -612,6 +612,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           'branch_booking_settings.min_lead_minutes',
           'branch_booking_settings.slot_step_minutes',
           'branch_booking_settings.updated_at',
+          'branch_booking_settings.use_shifts',
           'branch_booking_settings.version',
           // S4-02b, migration 0054: never a key column.
           'branch_performers.is_doctor',
@@ -622,6 +623,10 @@ describe('migrations 0000-0003: tenant tables', () => {
           'shift_templates.status',
           'shift_templates.updated_at',
           'shift_templates.version',
+          'shifts.ends_at',
+          'shifts.starts_at',
+          'shifts.updated_at',
+          'shifts.version',
           // S4-03a, migration 0055: never a key, customer-supplied or consent column.
           'appointments.blocked_until',
           'appointments.customer_not_notified',
@@ -1265,6 +1270,114 @@ describe('migration 0061: shift template runtime privileges', () => {
           } finally {
             await q('ROLLBACK');
           }
+        }
+      };
+      if (role === 'spa_platform') {
+        await onRelayConnection(probe, platformConfig());
+      } else if (role === 'spa_gateway') {
+        await onGatewayConnection(probe);
+      } else {
+        await onRelayConnection(probe);
+      }
+    },
+  );
+});
+
+describe('migration 0062: shift runtime privileges', () => {
+  const fixture = async () => ({
+    tenant: await createTestTenant('Shifts'),
+    branch: uuidv7(),
+    user: uuidv7(),
+    shift: uuidv7(),
+  });
+  type Fixture = Awaited<ReturnType<typeof fixture>>;
+  type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
+  const insertShift = (t: Fixture, id = t.shift) => sql`INSERT INTO shifts
+    (id, tenant_id, branch_id, user_id, work_date, starts_at, ends_at, created_by)
+    VALUES (${id}, ${t.tenant}, ${t.branch}, ${t.user}, '2026-11-20',
+      '2026-11-20 01:00Z', '2026-11-20 05:00Z', ${t.user})`;
+  const seed = async (tx: Tx, t: Fixture) => {
+    await tx.insert(schema.branches).values({ id: t.branch, tenantId: t.tenant, name: 'Branch' });
+    await tx.execute(sql`INSERT INTO users (id, tenant_id, full_name, email)
+      VALUES (${t.user}, ${t.tenant}, 'Performer', 'performer@spa.vn')`);
+    await tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
+      VALUES (${t.tenant}, ${t.branch}, ${t.user})`);
+    await tx.execute(insertShift(t));
+  };
+
+  it('isolates shifts and allows spa_app to edit only shift times, version and updated_at', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    await withTenant(b.tenant, (tx) => seed(tx, b));
+    const rollback = new Error('rollback shifts test');
+    try {
+      await expect(
+        withTenant(a.tenant, async (tx) => {
+          await seed(tx, a);
+          expect((await tx.execute(sql`SELECT id FROM shifts`)).rows).toEqual([{ id: a.shift }]);
+          for (const [statement, code] of [
+            [insertShift(b, uuidv7()), '42501'],
+            [sql`UPDATE shifts SET work_date = work_date WHERE id = ${a.shift}`, '42501'],
+            [sql`UPDATE shifts SET user_id = user_id WHERE id = ${a.shift}`, '42501'],
+            [sql`UPDATE shifts SET branch_id = branch_id WHERE id = ${a.shift}`, '42501'],
+            [sql`UPDATE shifts SET template_id = NULL WHERE id = ${a.shift}`, '42501'],
+            [sql`UPDATE shifts SET ends_at = '2026-11-20 17:00Z' WHERE id = ${a.shift}`, '23514'],
+            [sql`DELETE FROM branch_booking_settings WHERE branch_id = ${a.branch}`, '42501'],
+            [sql`TRUNCATE branch_booking_settings`, '42501'],
+          ] as const) {
+            await tx.execute(sql`SAVEPOINT shift_probe`);
+            expect(await sqlState(tx.execute(statement))).toBe(code);
+            await tx.execute(sql`ROLLBACK TO SAVEPOINT shift_probe`);
+            await tx.execute(sql`RELEASE SAVEPOINT shift_probe`);
+          }
+          const updated = await tx.execute(sql`UPDATE shifts SET starts_at = '2026-11-20 01:05Z',
+            ends_at = '2026-11-20 05:05Z', version = version + 1, updated_at = now()
+            WHERE id = ${a.shift} RETURNING id, version`);
+          expect(updated.rows).toEqual([{ id: a.shift, version: 2 }]);
+          const deleted = await tx.execute(
+            sql`DELETE FROM shifts WHERE id = ${a.shift} RETURNING id`,
+          );
+          expect(deleted.rows).toEqual([{ id: a.shift }]);
+
+          const settings = await tx.execute(
+            sql`INSERT INTO branch_booking_settings (tenant_id, branch_id)
+                VALUES (${a.tenant}, ${a.branch}) RETURNING use_shifts`,
+          );
+          expect(settings.rows).toEqual([{ use_shifts: false }]);
+          const enabled = await tx.execute(sql`UPDATE branch_booking_settings SET use_shifts = true
+            WHERE branch_id = ${a.branch} RETURNING use_shifts`);
+          expect(enabled.rows).toEqual([{ use_shifts: true }]);
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+    } finally {
+      await asOwnerTenant(b.tenant, async (client) => {
+        await client.query('DELETE FROM shifts WHERE id = $1', [b.shift]);
+        await client.query('DELETE FROM branch_performers WHERE user_id = $1', [b.user]);
+        await client.query('DELETE FROM users WHERE id = $1', [b.user]);
+        await client.query('DELETE FROM branches WHERE id = $1', [b.branch]);
+      });
+    }
+  });
+
+  it.each(['spa_platform', 'spa_gateway', 'spa_relay'])(
+    '%s cannot select or insert shifts',
+    async (role) => {
+      const insert = `INSERT INTO shifts (id, tenant_id, branch_id, user_id, work_date, starts_at, ends_at, created_by)
+        VALUES (gen_random_uuid(), $1, gen_random_uuid(), gen_random_uuid(), '2026-11-20',
+          '2026-11-20 01:00Z', '2026-11-20 05:00Z', gen_random_uuid())`;
+      const probe = async (q: Query) => {
+        expect(await q('SELECT current_user AS who')).toEqual([{ who: role }]);
+        await q('BEGIN');
+        try {
+          const tenant = uuidv7();
+          await q("SELECT set_config('app.tenant_id', $1, true)", [tenant]);
+          await q('SAVEPOINT shift_probe');
+          expect(await sqlState(q('SELECT id FROM shifts'))).toBe('42501');
+          await q('ROLLBACK TO SAVEPOINT shift_probe');
+          expect(await sqlState(q(insert, [tenant]))).toBe('42501');
+        } finally {
+          await q('ROLLBACK');
         }
       };
       if (role === 'spa_platform') {

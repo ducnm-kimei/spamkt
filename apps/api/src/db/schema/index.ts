@@ -3105,6 +3105,7 @@ export const branchBookingSettings = pgTable(
     // and its closures.
     version: integer('version').notNull().default(1),
     ...timestamps(),
+    useShifts: boolean('use_shifts').notNull().default(false),
   },
   (t) => [
     primaryKey({ name: 'branch_booking_settings_pkey', columns: [t.tenantId, t.branchId] }),
@@ -3303,6 +3304,67 @@ export const shiftTemplateSegments = pgTable(
       sql`extract(second FROM ${t.endsLocal}) = 0 AND extract(minute FROM ${t.endsLocal})::int % 5 = 0`,
     ),
     index('shift_template_segments_template_idx').on(t.tenantId, t.templateId, t.branchId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S5-02b, migration 0062: one segment per row. The scheduling service checks overlaps.
+export const shifts = pgTable(
+  'shifts',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    templateId: uuid('template_id'),
+    workDate: date('work_date').notNull(),
+    startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
+    endsAt: timestamp('ends_at', { withTimezone: true }).notNull(),
+    createdBy: uuid('created_by').notNull(),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('shifts_tenant_id_id_key').on(t.tenantId, t.id),
+    branchFk('shifts_branch_fk', t),
+    foreignKey({
+      name: 'shifts_performer_fk',
+      columns: [t.tenantId, t.branchId, t.userId],
+      foreignColumns: [
+        branchPerformers.tenantId,
+        branchPerformers.branchId,
+        branchPerformers.userId,
+      ],
+    }),
+    foreignKey({
+      name: 'shifts_template_fk',
+      columns: [t.tenantId, t.templateId, t.branchId],
+      foreignColumns: [shiftTemplates.tenantId, shiftTemplates.id, shiftTemplates.branchId],
+    }),
+    foreignKey({
+      name: 'shifts_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    check('shifts_range', sql`${t.startsAt} < ${t.endsAt}`),
+    check('shifts_starts_step', sql`extract(epoch FROM ${t.startsAt}) % 300 = 0`),
+    check('shifts_ends_step', sql`extract(epoch FROM ${t.endsAt}) % 300 = 0`),
+    check(
+      'shifts_work_date_start',
+      sql`${t.workDate} = (${t.startsAt} AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`,
+    ),
+    check(
+      'shifts_work_date_end',
+      sql`${t.workDate} = (${t.endsAt} AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`,
+    ),
+    check('shifts_version_positive', sql`${t.version} >= 1`),
+    index('shifts_user_starts_idx').on(t.tenantId, t.userId, t.startsAt),
+    index('shifts_branch_starts_idx').on(t.tenantId, t.branchId, t.startsAt),
+    index('shifts_performer_idx').on(t.tenantId, t.branchId, t.userId),
+    index('shifts_template_idx')
+      .on(t.tenantId, t.templateId, t.branchId)
+      .where(sql`${t.templateId} IS NOT NULL`),
+    index('shifts_created_by_idx').on(t.tenantId, t.createdBy),
     tenantIsolation(),
   ],
 ).enableRLS();
