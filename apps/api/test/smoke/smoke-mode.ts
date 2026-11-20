@@ -1,0 +1,19 @@
+export const S3_SETUP_EXIT = 20;
+export const S4_SETUP_EXIT = 30;
+
+const SETUP_FAILURE_EXIT_CODES = {
+  'e2e-setup-s3': S3_SETUP_EXIT,
+  'e2e-setup-s4': S4_SETUP_EXIT,
+} as const;
+
+export type SmokeMode = '' | 'e2e-setup' | keyof typeof SETUP_FAILURE_EXIT_CODES;
+
+export function isSmokeMode(mode: string): mode is SmokeMode {
+  return mode === '' || mode === 'e2e-setup' || Object.hasOwn(SETUP_FAILURE_EXIT_CODES, mode);
+}
+
+export function setupFailureExitCode(mode: string): number | undefined {
+  return Object.hasOwn(SETUP_FAILURE_EXIT_CODES, mode)
+    ? SETUP_FAILURE_EXIT_CODES[mode as keyof typeof SETUP_FAILURE_EXIT_CODES]
+    : undefined;
+}
