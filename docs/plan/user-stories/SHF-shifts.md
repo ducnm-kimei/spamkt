@@ -3,7 +3,7 @@
 Brief: §9 (ca làm, khả dụng, kỹ năng, tài nguyên, chế độ xem, nhận lịch, theo dõi, khóa lạc quan), §8 (nhắc lịch), §5 (quyền `shift.*`), §13 · Phase: 1 · Sprint: S5 (US-SHF-01…12; nhắc lịch và "đã nhận" là US-BKG-19…21 trong `BKG-booking.md`)
 
 Quy ước chung:
-- Quyền theo `permissions.md` §2: `shift.manage` (Chủ sở hữu `all`, Quản lý `branch`), `shift.view` (`own`/`branch`/`all`), `shift.register` (`own`, tạo yêu cầu nghỉ/đổi ca cho chính mình). Điều kiện SQL theo phạm vi: `permissions.md` §7.3 (viết ở S5-01). Thiếu quyền → 403; ca/yêu cầu ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi.
+- Quyền theo `permissions.md` §2: `shift.manage` (Chủ sở hữu `all`, Quản lý `branch`), `shift.view` (`own`/`branch`/`all`), `shift.register` (`own`, tạo yêu cầu nghỉ/đổi ca cho chính mình). Điều kiện SQL theo phạm vi: `permissions.md` §7.4 (viết ở S5-01b). Thiếu quyền → 403; ca/yêu cầu ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi.
 - Ca làm gắn **người làm** (`branch_performers`, S4) ở một cơ sở; giờ lưu UTC, nhập và hiển thị `Asia/Ho_Chi_Minh` (bất biến 10). Một người có thể có ca ở hai cơ sở nhưng **không chồng giờ trên toàn tenant**.
 - **Khả dụng = ca làm − lịch đã nhận − nghỉ − thời gian dọn phòng** (brief §9). Cơ sở chưa bật "tính theo ca" (`use_shifts`, mặc định tắt) giữ nguyên cách tính của S4 (Q-44 (a)): chuyển cơ sở sang "tính theo ca" là thao tác có chủ đích, không đổi hành vi ngầm.
 - Không tự hủy, không tự đổi lịch đã nhận khi ca/nghỉ đổi: hệ thống **cảnh báo** lịch bị ảnh hưởng, người có `appointment.approve` xử lý.
