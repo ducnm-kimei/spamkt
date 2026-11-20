@@ -627,6 +627,19 @@ describe('migrations 0000-0003: tenant tables', () => {
           'shifts.starts_at',
           'shifts.updated_at',
           'shifts.version',
+          // S5-03a, migration 0063: request decisions only, never identifying/request fields.
+          'time_off_requests.decided_at',
+          'time_off_requests.decided_by',
+          'time_off_requests.decision_reason',
+          'time_off_requests.status',
+          'time_off_requests.updated_at',
+          'time_off_requests.version',
+          'shift_swap_requests.decided_at',
+          'shift_swap_requests.decided_by',
+          'shift_swap_requests.decision_reason',
+          'shift_swap_requests.status',
+          'shift_swap_requests.updated_at',
+          'shift_swap_requests.version',
           // S4-03a, migration 0055: never a key, customer-supplied or consent column.
           'appointments.blocked_until',
           'appointments.customer_not_notified',
@@ -652,6 +665,23 @@ describe('migrations 0000-0003: tenant tables', () => {
           'id',
           'reason',
           'reason_code',
+          'tenant_id',
+          'to_status',
+        ]),
+        // S5-03a, migration 0063: server-stamped, append-only request history.
+        ...insert('time_off_request_history', [
+          'actor_user_id',
+          'from_status',
+          'id',
+          'request_id',
+          'tenant_id',
+          'to_status',
+        ]),
+        ...insert('shift_swap_request_history', [
+          'actor_user_id',
+          'from_status',
+          'id',
+          'request_id',
           'tenant_id',
           'to_status',
         ]),
@@ -1376,6 +1406,172 @@ describe('migration 0062: shift runtime privileges', () => {
           expect(await sqlState(q('SELECT id FROM shifts'))).toBe('42501');
           await q('ROLLBACK TO SAVEPOINT shift_probe');
           expect(await sqlState(q(insert, [tenant]))).toBe('42501');
+        } finally {
+          await q('ROLLBACK');
+        }
+      };
+      if (role === 'spa_platform') {
+        await onRelayConnection(probe, platformConfig());
+      } else if (role === 'spa_gateway') {
+        await onGatewayConnection(probe);
+      } else {
+        await onRelayConnection(probe);
+      }
+    },
+  );
+});
+
+describe('migration 0063: time-off and shift-swap runtime privileges', () => {
+  const fixture = async () => ({
+    tenant: await createTestTenant('Time off and swaps'),
+    branch: uuidv7(),
+    user: uuidv7(),
+    template: uuidv7(),
+    timeOff: uuidv7(),
+    shiftSwap: uuidv7(),
+  });
+  type Fixture = Awaited<ReturnType<typeof fixture>>;
+  type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
+  const insertTimeOff = (t: Fixture, id = t.timeOff) => sql`INSERT INTO time_off_requests
+    (id, tenant_id, branch_id, user_id, starts_at, ends_at, requested_by)
+    VALUES (${id}, ${t.tenant}, ${t.branch}, ${t.user}, '2026-11-22 01:00Z', '2026-11-22 02:00Z', ${t.user})`;
+  const insertShiftSwap = (t: Fixture, id = t.shiftSwap) => sql`INSERT INTO shift_swap_requests
+    (id, tenant_id, branch_id, user_id, source_work_date, target_work_date, target_template_id)
+    VALUES (${id}, ${t.tenant}, ${t.branch}, ${t.user}, '2026-11-22', '2026-11-23', ${t.template})`;
+  const seed = async (tx: Tx, t: Fixture) => {
+    await tx.insert(schema.branches).values({ id: t.branch, tenantId: t.tenant, name: 'Branch' });
+    await tx.execute(sql`INSERT INTO users (id, tenant_id, full_name, email)
+      VALUES (${t.user}, ${t.tenant}, 'Performer', ${`${t.user}@spa.vn`})`);
+    await tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
+      VALUES (${t.tenant}, ${t.branch}, ${t.user})`);
+    await tx.insert(schema.shiftTemplates).values({
+      id: t.template,
+      tenantId: t.tenant,
+      branchId: t.branch,
+      name: 'Morning',
+    });
+    await tx.execute(insertTimeOff(t));
+    await tx.execute(insertShiftSwap(t));
+  };
+
+  it('isolates both request tables, limits updates and inserts append-only histories', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    await withTenant(b.tenant, (tx) => seed(tx, b));
+    const rollback = new Error('rollback time-off and shift-swap test');
+    try {
+      await expect(
+        withTenant(a.tenant, async (tx) => {
+          await seed(tx, a);
+          expect((await tx.execute(sql`SELECT id FROM time_off_requests`)).rows).toEqual([
+            { id: a.timeOff },
+          ]);
+          expect((await tx.execute(sql`SELECT id FROM shift_swap_requests`)).rows).toEqual([
+            { id: a.shiftSwap },
+          ]);
+
+          for (const statement of [
+            insertTimeOff(b, uuidv7()),
+            insertShiftSwap(b, uuidv7()),
+            sql`UPDATE time_off_requests SET user_id = user_id WHERE id = ${a.timeOff}`,
+            sql`UPDATE time_off_requests SET branch_id = branch_id WHERE id = ${a.timeOff}`,
+            sql`UPDATE time_off_requests SET starts_at = starts_at WHERE id = ${a.timeOff}`,
+            sql`UPDATE time_off_requests SET requested_by = requested_by WHERE id = ${a.timeOff}`,
+            sql`UPDATE shift_swap_requests SET user_id = user_id WHERE id = ${a.shiftSwap}`,
+            sql`UPDATE shift_swap_requests SET branch_id = branch_id WHERE id = ${a.shiftSwap}`,
+            sql`UPDATE shift_swap_requests SET source_work_date = source_work_date WHERE id = ${a.shiftSwap}`,
+            sql`DELETE FROM time_off_requests WHERE id = ${a.timeOff}`,
+            sql`DELETE FROM shift_swap_requests WHERE id = ${a.shiftSwap}`,
+            sql`UPDATE time_off_request_history SET to_status = 'approved' WHERE tenant_id = ${a.tenant}`,
+            sql`DELETE FROM time_off_request_history WHERE tenant_id = ${a.tenant}`,
+            sql`TRUNCATE time_off_request_history`,
+            sql`UPDATE shift_swap_request_history SET to_status = 'approved' WHERE tenant_id = ${a.tenant}`,
+            sql`DELETE FROM shift_swap_request_history WHERE tenant_id = ${a.tenant}`,
+            sql`TRUNCATE shift_swap_request_history`,
+            sql`DELETE FROM shift_swap_requests WHERE id = ${a.shiftSwap}`,
+          ] as const) {
+            await tx.execute(sql`SAVEPOINT request_privilege_probe`);
+            expect(await sqlState(tx.execute(statement))).toBe('42501');
+            await tx.execute(sql`ROLLBACK TO SAVEPOINT request_privilege_probe`);
+            await tx.execute(sql`RELEASE SAVEPOINT request_privilege_probe`);
+          }
+
+          const updatedTimeOff = await tx.execute(sql`UPDATE time_off_requests
+            SET status = 'approved', decided_by = ${a.user}, decided_at = clock_timestamp(),
+              version = version + 1, updated_at = now()
+            WHERE id = ${a.timeOff} RETURNING version`);
+          expect(updatedTimeOff.rows).toEqual([{ version: 2 }]);
+          const updatedShiftSwap = await tx.execute(sql`UPDATE shift_swap_requests
+            SET status = 'rejected', decided_by = ${a.user}, decided_at = clock_timestamp(),
+              decision_reason = 'No coverage', version = version + 1, updated_at = now()
+            WHERE id = ${a.shiftSwap} RETURNING version`);
+          expect(updatedShiftSwap.rows).toEqual([{ version: 2 }]);
+
+          const timeOffHistory = await tx.execute(sql`INSERT INTO time_off_request_history
+            (id, tenant_id, request_id, from_status, to_status, actor_user_id)
+            VALUES (${uuidv7()}, ${a.tenant}, ${a.timeOff}, NULL, 'pending', ${a.user})
+            RETURNING created_at`);
+          expect(timeOffHistory.rows[0]?.created_at).toEqual(expect.any(String));
+          const shiftSwapHistory = await tx.execute(sql`INSERT INTO shift_swap_request_history
+            (id, tenant_id, request_id, from_status, to_status, actor_user_id)
+            VALUES (${uuidv7()}, ${a.tenant}, ${a.shiftSwap}, NULL, 'pending', ${a.user})
+            RETURNING created_at`);
+          expect(shiftSwapHistory.rows[0]?.created_at).toEqual(expect.any(String));
+
+          await tx.execute(sql`SAVEPOINT history_timestamp_probe`);
+          expect(
+            await sqlState(
+              tx.execute(sql`INSERT INTO time_off_request_history
+              (id, tenant_id, request_id, from_status, to_status, created_at)
+              VALUES (${uuidv7()}, ${a.tenant}, ${a.timeOff}, NULL, 'pending', now())`),
+            ),
+          ).toBe('42501');
+          await tx.execute(sql`ROLLBACK TO SAVEPOINT history_timestamp_probe`);
+          await tx.execute(sql`RELEASE SAVEPOINT history_timestamp_probe`);
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+    } finally {
+      await asOwnerTenant(b.tenant, async (client) => {
+        await client.query('DELETE FROM shift_swap_requests WHERE id = $1', [b.shiftSwap]);
+        await client.query('DELETE FROM time_off_requests WHERE id = $1', [b.timeOff]);
+        await client.query('DELETE FROM shift_templates WHERE id = $1', [b.template]);
+        await client.query('DELETE FROM branch_performers WHERE user_id = $1', [b.user]);
+        await client.query('DELETE FROM users WHERE id = $1', [b.user]);
+        await client.query('DELETE FROM branches WHERE id = $1', [b.branch]);
+      });
+    }
+  });
+
+  it.each(['spa_platform', 'spa_gateway', 'spa_relay'])(
+    '%s cannot select or insert any time-off or shift-swap table',
+    async (role) => {
+      const tables = [
+        'time_off_requests',
+        'shift_swap_requests',
+        'time_off_request_history',
+        'shift_swap_request_history',
+      ];
+      const probe = async (q: Query) => {
+        expect(await q('SELECT current_user AS who')).toEqual([{ who: role }]);
+        await q('BEGIN');
+        try {
+          const tenant = uuidv7();
+          await q("SELECT set_config('app.tenant_id', $1, true)", [tenant]);
+          for (const table of tables) {
+            await q('SAVEPOINT request_role_probe');
+            expect(await sqlState(q(`SELECT * FROM ${table}`))).toBe('42501');
+            await q('ROLLBACK TO SAVEPOINT request_role_probe');
+            await q('RELEASE SAVEPOINT request_role_probe');
+            await q('SAVEPOINT request_role_probe');
+            expect(
+              await sqlState(
+                q(`INSERT INTO ${table} (id, tenant_id) VALUES ($1, $2)`, [uuidv7(), tenant]),
+              ),
+            ).toBe('42501');
+            await q('ROLLBACK TO SAVEPOINT request_role_probe');
+            await q('RELEASE SAVEPOINT request_role_probe');
+          }
         } finally {
           await q('ROLLBACK');
         }

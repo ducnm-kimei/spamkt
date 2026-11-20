@@ -3369,6 +3369,233 @@ export const shifts = pgTable(
   ],
 ).enableRLS();
 
+// S5-03a, migration 0063 (erd.md §15): time-off and shift-swap requests retain their own history.
+// Service code owns overlap/state-transition rules; histories omit notes and are append-only.
+const REQUEST_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
+
+export const timeOffRequests = pgTable(
+  'time_off_requests',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
+    endsAt: timestamp('ends_at', { withTimezone: true }).notNull(),
+    allDay: boolean('all_day').notNull().default(false),
+    reason: text('reason'),
+    status: text('status', { enum: REQUEST_STATUSES }).notNull().default('pending'),
+    requestedBy: uuid('requested_by').notNull(),
+    decidedBy: uuid('decided_by'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    decisionReason: text('decision_reason'),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('time_off_requests_tenant_id_id_key').on(t.tenantId, t.id),
+    branchFk('time_off_requests_branch_fk', t),
+    foreignKey({
+      name: 'time_off_requests_performer_fk',
+      columns: [t.tenantId, t.branchId, t.userId],
+      foreignColumns: [
+        branchPerformers.tenantId,
+        branchPerformers.branchId,
+        branchPerformers.userId,
+      ],
+    }),
+    foreignKey({
+      name: 'time_off_requests_requested_by_fk',
+      columns: [t.tenantId, t.requestedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    foreignKey({
+      name: 'time_off_requests_decided_by_fk',
+      columns: [t.tenantId, t.decidedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    check('time_off_requests_range', sql`${t.startsAt} < ${t.endsAt}`),
+    check('time_off_requests_reason_length', sql`char_length(${t.reason}) <= 500`),
+    check('time_off_requests_status', sql`${t.status} IN (${inList(REQUEST_STATUSES)})`),
+    check('time_off_requests_decision_reason_length', sql`char_length(${t.decisionReason}) <= 200`),
+    check(
+      'time_off_requests_decision_reason_rejected',
+      sql`${t.decisionReason} IS NULL OR ${t.status} = 'rejected'`,
+    ),
+    check('time_off_requests_version_positive', sql`${t.version} >= 1`),
+    check(
+      'time_off_requests_decision_fields_pair',
+      sql`(${t.decidedBy} IS NULL) = (${t.decidedAt} IS NULL)`,
+    ),
+    check(
+      'time_off_requests_decision_status_pair',
+      sql`(${t.status} IN ('approved','rejected')) = (${t.decidedBy} IS NOT NULL)`,
+    ),
+    index('time_off_requests_active_user_starts_idx')
+      .on(t.tenantId, t.userId, t.startsAt)
+      .where(sql`${t.status} IN ('pending','approved')`),
+    index('time_off_requests_branch_status_starts_idx').on(
+      t.tenantId,
+      t.branchId,
+      t.status,
+      t.startsAt,
+    ),
+    index('time_off_requests_performer_idx').on(t.tenantId, t.branchId, t.userId),
+    index('time_off_requests_requested_by_idx').on(t.tenantId, t.requestedBy),
+    index('time_off_requests_decided_by_idx')
+      .on(t.tenantId, t.decidedBy)
+      .where(sql`${t.decidedBy} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const shiftSwapRequests = pgTable(
+  'shift_swap_requests',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    sourceWorkDate: date('source_work_date').notNull(),
+    targetWorkDate: date('target_work_date').notNull(),
+    targetTemplateId: uuid('target_template_id').notNull(),
+    reason: text('reason'),
+    status: text('status', { enum: REQUEST_STATUSES }).notNull().default('pending'),
+    decidedBy: uuid('decided_by'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    decisionReason: text('decision_reason'),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('shift_swap_requests_tenant_id_id_key').on(t.tenantId, t.id),
+    branchFk('shift_swap_requests_branch_fk', t),
+    foreignKey({
+      name: 'shift_swap_requests_performer_fk',
+      columns: [t.tenantId, t.branchId, t.userId],
+      foreignColumns: [
+        branchPerformers.tenantId,
+        branchPerformers.branchId,
+        branchPerformers.userId,
+      ],
+    }),
+    foreignKey({
+      name: 'shift_swap_requests_target_template_fk',
+      columns: [t.tenantId, t.targetTemplateId, t.branchId],
+      foreignColumns: [shiftTemplates.tenantId, shiftTemplates.id, shiftTemplates.branchId],
+    }),
+    foreignKey({
+      name: 'shift_swap_requests_decided_by_fk',
+      columns: [t.tenantId, t.decidedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    check('shift_swap_requests_reason_length', sql`char_length(${t.reason}) <= 500`),
+    check('shift_swap_requests_status', sql`${t.status} IN (${inList(REQUEST_STATUSES)})`),
+    check(
+      'shift_swap_requests_decision_reason_length',
+      sql`char_length(${t.decisionReason}) <= 200`,
+    ),
+    check(
+      'shift_swap_requests_decision_reason_rejected',
+      sql`${t.decisionReason} IS NULL OR ${t.status} = 'rejected'`,
+    ),
+    check('shift_swap_requests_version_positive', sql`${t.version} >= 1`),
+    check(
+      'shift_swap_requests_decision_fields_pair',
+      sql`(${t.decidedBy} IS NULL) = (${t.decidedAt} IS NULL)`,
+    ),
+    check(
+      'shift_swap_requests_decision_status_pair',
+      sql`(${t.status} IN ('approved','rejected')) = (${t.decidedBy} IS NOT NULL)`,
+    ),
+    index('shift_swap_requests_source_idx').on(t.tenantId, t.branchId, t.userId, t.sourceWorkDate),
+    index('shift_swap_requests_target_template_idx').on(t.tenantId, t.targetTemplateId, t.branchId),
+    index('shift_swap_requests_target_status_idx').on(
+      t.tenantId,
+      t.branchId,
+      t.status,
+      t.targetWorkDate,
+    ),
+    index('shift_swap_requests_decided_by_idx')
+      .on(t.tenantId, t.decidedBy)
+      .where(sql`${t.decidedBy} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+const requestHistoryStatusCheck = (column: AnyPgColumn) =>
+  sql`${column} IN (${inList(REQUEST_STATUSES)})`;
+
+export const timeOffRequestHistory = pgTable(
+  'time_off_request_history',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    requestId: uuid('request_id').notNull(),
+    fromStatus: text('from_status', { enum: REQUEST_STATUSES }),
+    toStatus: text('to_status', { enum: REQUEST_STATUSES }).notNull(),
+    actorUserId: uuid('actor_user_id'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    unique('time_off_request_history_tenant_id_id_key').on(t.tenantId, t.id),
+    check('time_off_request_history_from_status', requestHistoryStatusCheck(t.fromStatus)),
+    check('time_off_request_history_to_status', requestHistoryStatusCheck(t.toStatus)),
+    foreignKey({
+      name: 'time_off_request_history_request_fk',
+      columns: [t.tenantId, t.requestId],
+      foreignColumns: [timeOffRequests.tenantId, timeOffRequests.id],
+    }),
+    foreignKey({
+      name: 'time_off_request_history_actor_fk',
+      columns: [t.tenantId, t.actorUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('time_off_request_history_request_idx').on(t.tenantId, t.requestId, t.createdAt, t.id),
+    index('time_off_request_history_actor_idx')
+      .on(t.tenantId, t.actorUserId)
+      .where(sql`${t.actorUserId} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const shiftSwapRequestHistory = pgTable(
+  'shift_swap_request_history',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    requestId: uuid('request_id').notNull(),
+    fromStatus: text('from_status', { enum: REQUEST_STATUSES }),
+    toStatus: text('to_status', { enum: REQUEST_STATUSES }).notNull(),
+    actorUserId: uuid('actor_user_id'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    unique('shift_swap_request_history_tenant_id_id_key').on(t.tenantId, t.id),
+    check('shift_swap_request_history_from_status', requestHistoryStatusCheck(t.fromStatus)),
+    check('shift_swap_request_history_to_status', requestHistoryStatusCheck(t.toStatus)),
+    foreignKey({
+      name: 'shift_swap_request_history_request_fk',
+      columns: [t.tenantId, t.requestId],
+      foreignColumns: [shiftSwapRequests.tenantId, shiftSwapRequests.id],
+    }),
+    foreignKey({
+      name: 'shift_swap_request_history_actor_fk',
+      columns: [t.tenantId, t.actorUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('shift_swap_request_history_request_idx').on(t.tenantId, t.requestId, t.createdAt, t.id),
+    index('shift_swap_request_history_actor_idx')
+      .on(t.tenantId, t.actorUserId)
+      .where(sql`${t.actorUserId} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 // S4-03a, migration 0055 (erd.md §14, decisions 34, 36): appointments and their append-only status
 // history. spa_app only (erd.md §2.2): appointments SELECT, INSERT, UPDATE of the 14 mutable
 // columns (no DELETE); keys_final (refuse_column_change) keeps customer_id, branch_id, service_id,
