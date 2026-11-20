@@ -1,5 +1,6 @@
 // Fake screenshot data only; never imported by the product runtime.
 export const INBOX_FIXTURE_CONVERSATION_ID = '0199f000-0000-7000-8000-00000000c001';
+export const INBOX_FIXTURE_CUSTOMER_ID = '0199f000-0000-7000-8000-00000000d001';
 export const BOOKING_FIXTURE_TOKEN = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 export const BOOKING_PROPOSAL_FIXTURE_TOKEN = 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
 const instant = '2026-11-03T08:00:00.000Z';
@@ -7,7 +8,7 @@ const instant = '2026-11-03T08:00:00.000Z';
 const id = (suffix) => `0199f000-0000-7000-8000-00000000${suffix}`;
 const branchId = id('b001');
 const channelAccountId = id('a001');
-const customerId = id('d001');
+const customerId = INBOX_FIXTURE_CUSTOMER_ID;
 const names = [
   'Khách Mây mẫu',
   'Khách Nắng mẫu',
@@ -108,11 +109,50 @@ const notes = [
   },
 ];
 
-/** @param {string} path @param {string} method */
-export function inboxFixture(path, method) {
+/** @param {number} now @param {number} days */
+function upcomingAppointment(now, days) {
+  const hourMs = 60 * 60_000;
+  const ictOffset = 7 * hourMs;
+  const localStart = new Date(now + days * 24 * hourMs + ictOffset);
+  localStart.setUTCHours(days === 1 ? 9 : 10, 0, 0, 0);
+  const startsAt = new Date(localStart.valueOf() - ictOffset);
+  const endsAt = new Date(startsAt.valueOf() + hourMs);
+  const blockedUntil = new Date(endsAt.valueOf() + 15 * 60_000);
+  return {
+    id: id(days === 1 ? 'a601' : 'a602'),
+    branchId,
+    serviceId: id('a551'),
+    performerUserId: id('a591'),
+    resourceId: null,
+    startsAt: startsAt.toISOString(),
+    endsAt: endsAt.toISOString(),
+    blockedUntil: blockedUntil.toISOString(),
+    version: 1,
+    status: days === 1 ? 'confirmed' : 'pending',
+    serviceName: 'Chăm sóc da cơ bản',
+    performerName: 'Kỹ thuật viên Lan mẫu',
+    contactName: null,
+    contactPhoneE164: null,
+    customerNote: null,
+    internalNote: null,
+    customerNotNotified: false,
+    customer: { id: customerId, name: 'Khách Mây mẫu' },
+  };
+}
+
+/** @param {string} path @param {string} method @param {number} [now] */
+export function inboxFixture(path, method, now = Date.now()) {
   const pathname = path.split('?')[0] ?? '';
   const thread = `/api/conversations/${INBOX_FIXTURE_CONVERSATION_ID}`;
   if (method === 'GET') {
+    if (pathname === `/api/customers/${INBOX_FIXTURE_CUSTOMER_ID}/appointments`)
+      return {
+        status: 200,
+        body: {
+          items: [upcomingAppointment(now, 1), upcomingAppointment(now, 2)],
+          nextCursor: null,
+        },
+      };
     if (pathname === '/api/conversations')
       return { status: 200, body: { items, nextCursor: null } };
     if (pathname === '/api/conversations/counts') return { status: 200, body: { unassigned: 3 } };

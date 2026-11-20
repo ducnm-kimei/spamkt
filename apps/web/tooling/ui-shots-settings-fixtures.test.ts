@@ -1,0 +1,122 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest';
+import type { components } from '../lib/api/schema';
+import { appointmentsFixture } from './ui-shots-appointments-fixtures.mjs';
+import { SETTINGS_FIXTURE_PATTERNS, settingsFixture } from './ui-shots-settings-fixtures.mjs';
+
+type Dto = components['schemas'];
+const firstId = '0199f000-0000-7000-8000-00000000c501';
+const branchPath = (branchId: string, resource: string) => `/api/branches/${branchId}/${resource}`;
+
+describe('ui-shots settings fixture', () => {
+  it('returns tenant booking settings with four templates', () => {
+    const result = settingsFixture('/api/tenant/booking', 'GET');
+    expect(result?.status).toBe(200);
+    expect(result?.body).toMatchObject({
+      publicEnabled: true,
+      consentTextVersion: 'v1',
+      messageTemplates: {
+        confirmed: expect.objectContaining({ isDefault: true }),
+        proposed: expect.objectContaining({ isDefault: true }),
+        received: expect.objectContaining({ isDefault: true }),
+        rejected: expect.objectContaining({ isDefault: false }),
+      },
+    });
+    expect(
+      Object.keys((result?.body as { messageTemplates: object }).messageTemplates),
+    ).toHaveLength(4);
+  });
+
+  it('echoes branch ids while keeping branch settings otherwise identical', () => {
+    const first = settingsFixture(branchPath(firstId, 'booking-settings'), 'GET');
+    const secondId = '0199f000-0000-7000-8000-00000000c502';
+    const second = settingsFixture(branchPath(secondId, 'booking-settings'), 'GET');
+    expect(first?.status).toBe(200);
+    expect(second?.status).toBe(200);
+    const firstSettings = first?.body as Dto['BranchBookingSettingsDto'];
+    expect(firstSettings.branchId).toBe(firstId);
+    expect(second?.body).toEqual({ ...firstSettings, branchId: secondId });
+
+    expect(firstSettings.openingHours).toEqual(
+      [1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, opensAt: '08:00', closesAt: '20:00' })),
+    );
+    expect(firstSettings).toMatchObject({
+      closures: [expect.objectContaining({ date: expect.any(String), reason: expect.any(String) })],
+      maxAdvanceDays: 30,
+      minLeadMinutes: 60,
+      slotStepMinutes: 30,
+      version: 1,
+    });
+  });
+
+  it('returns services with archived and doctor-required cases and three active staff entries', () => {
+    const services = settingsFixture('/api/services?includeArchived=true', 'GET');
+    const skills = settingsFixture(branchPath(firstId, 'staff-skills'), 'GET');
+    expect(services?.status).toBe(200);
+    const serviceItems = (services?.body as Dto['BookingServiceListDto']).items;
+    expect(serviceItems).toHaveLength(4);
+    expect(serviceItems.filter(({ status }) => status === 'archived')).toHaveLength(1);
+    expect(serviceItems.filter(({ requiresDoctor }) => requiresDoctor)).toHaveLength(1);
+    expect(serviceItems.filter(({ priceVnd }) => priceVnd !== null)).toHaveLength(2);
+    expect(skills?.status).toBe(200);
+    const staff = (skills?.body as Dto['StaffSkillsListDto']).items;
+    expect(staff).toHaveLength(3);
+    expect(staff.every(({ status }) => status === 'active')).toBe(true);
+    expect(staff.filter(({ isDoctor }) => isDoctor)).toHaveLength(1);
+    const branchServices = settingsFixture(branchPath(firstId, 'services'), 'GET');
+    const branchServiceIds = new Set(
+      (branchServices?.body as Dto['BranchServiceListDto']).items.map(({ service }) => service.id),
+    );
+    expect(
+      staff.every(
+        ({ serviceIds }) =>
+          serviceIds.length > 0 && serviceIds.every((id) => branchServiceIds.has(id)),
+      ),
+    ).toBe(true);
+  });
+
+  it.each(['services', 'resources'] as const)(
+    'delegates branch %s to the appointments fixture',
+    (resource) => {
+      const path = branchPath(firstId, resource);
+      expect(settingsFixture(path, 'GET')).toEqual(appointmentsFixture(path, 'GET'));
+    },
+  );
+
+  it.each([
+    ['/api/tenant/booking', 'PATCH'],
+    [branchPath(firstId, 'booking-settings'), 'PUT'],
+    ['/api/services', 'POST'],
+  ])('rejects non-GET requests with a fixed read-only response: %s %s', (path, method) => {
+    expect(settingsFixture(path, method)).toEqual({
+      status: 409,
+      body: { code: 'UI_SHOTS_READ_ONLY' },
+    });
+  });
+
+  it('returns not found for unmatched GET paths and exposes the fixture request patterns', () => {
+    expect(settingsFixture('/api/tenant/unknown', 'GET')).toEqual({
+      status: 404,
+      body: { code: 'UI_SHOTS_NOT_FOUND' },
+    });
+    expect(SETTINGS_FIXTURE_PATTERNS).toEqual([
+      '**/api/tenant/booking',
+      '**/api/branches/*/booking-settings',
+      '**/api/branches/*/staff-skills',
+      '**/api/services**',
+      '**/api/branches/*/services',
+      '**/api/branches/*/resources',
+    ]);
+  });
+
+  it('contains no unmasked phone numbers in fixture responses', () => {
+    const bodies = [
+      '/api/tenant/booking',
+      '/api/services?includeArchived=true',
+      ...['booking-settings', 'staff-skills', 'services', 'resources'].map((resource) =>
+        branchPath(firstId, resource),
+      ),
+    ].map((path) => settingsFixture(path, 'GET')?.body);
+    expect(JSON.stringify(bodies)).not.toMatch(/0[1-9]\d{8}|\+84/);
+  });
+});

@@ -19,7 +19,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(216); // Previous 188 + 24 booking step shots + 4 proposal shots.
+    expect(shots).toHaveLength(228); // Previous 216 + 4 settings shots + 8 inbox-appointment shots.
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -193,6 +193,30 @@ describe('ui-shots planner', () => {
       { side: 'demo', selector: '.conversation' },
       { side: 'both', role: 'button', name: '^Thông tin khách', maxWidth: 1100 },
     ]);
+    expect(routes.find((route) => route.id === 'inbox-appointments')).toMatchObject({
+      productPath: `/hop-chat/${fixtureId}`,
+      demoHash: '#/chat',
+      auth: 'tenant',
+      fixture: 'inbox',
+      steps: routes.find((route) => route.id === 'inbox-panel')?.steps,
+      note: 'thẻ lịch hẹn sắp tới; giờ tính theo đồng hồ khi chụp',
+    });
+    expect(routes.find((route) => route.id === 'inbox-appointments')?.steps).toEqual(
+      routes.find((route) => route.id === 'inbox-panel')?.steps,
+    );
+    expect(planShots(parseArgs(['--routes', 'inbox-appointments'], credentials))).toHaveLength(8);
+    expect(routes.find((route) => route.id === 'cai-dat-dat-lich')).toMatchObject({
+      productPath: '/cai-dat/dat-lich',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'settings',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả',
+    });
+    expect(planShots(parseArgs(['--routes', 'cai-dat-dat-lich'], credentials))).toHaveLength(4);
+    expect(routes.find((route) => route.id === 'cai-dat-dat-lich')?.note).toBe(
+      'không có trong demo; dữ liệu giả',
+    );
     for (const route of routes) {
       expect(() => new URL(route.productPath, 'http://product.test')).not.toThrow();
       if (
@@ -200,6 +224,8 @@ describe('ui-shots planner', () => {
           'inbox-data',
           'inbox-thread',
           'inbox-panel',
+          'inbox-appointments',
+          'cai-dat-dat-lich',
           'dat-lich',
           'dat-lich-gio',
           'dat-lich-thong-tin',
