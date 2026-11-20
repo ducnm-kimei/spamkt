@@ -1,12 +1,53 @@
-import { BOOKING_FIXTURE_TOKEN, INBOX_FIXTURE_CONVERSATION_ID } from './ui-shots-fixtures.mjs';
+import {
+  BOOKING_FIXTURE_TOKEN,
+  BOOKING_PROPOSAL_FIXTURE_TOKEN,
+  INBOX_FIXTURE_CONVERSATION_ID,
+} from './ui-shots-fixtures.mjs';
 import {
   APPOINTMENT_FIXTURE_ID,
   APPOINTMENTS_FIXTURE_DATE,
 } from './ui-shots-appointments-fixtures.mjs';
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
-/** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number}} ShotStep */
+/** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
 /** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, note: string, fixture?: 'inbox' | 'booking' | 'appointments', steps?: ShotStep[]}} ShotRoute */
+
+/** @param {ShotStep} step */
+export function validateShotStep(step) {
+  if (step.fill === undefined) return;
+  if (
+    !/^(?:input|textarea)(?:\[[^\]\r\n]+\])*$/.test(step.selector ?? '') ||
+    !['Khách mẫu', '0900000000'].includes(step.fill)
+  ) {
+    throw new Error('Fill steps require an input or textarea and an approved fake value');
+  }
+}
+
+/** @type {ShotStep[]} */
+const bookingTimeSteps = [
+  { side: 'both', selector: 'input[type="radio"]' },
+  { side: 'product', role: 'button', name: '^Tiếp tục' },
+  { side: 'demo', selector: 'button[type="submit"]' },
+];
+/** @type {ShotStep[]} */
+const bookingInformationSteps = [
+  ...bookingTimeSteps,
+  { side: 'product', selector: 'ul li button' },
+  { side: 'demo', selector: 'form button[type="button"]:not([disabled])' },
+  // Unlike the product, the demo advances only when its time form is submitted.
+  { side: 'demo', selector: 'button[type="submit"]' },
+];
+/** @type {ShotStep[]} */
+const bookingThanksSteps = [
+  ...bookingInformationSteps,
+  { side: 'demo', selector: 'input[required]', fill: 'Khách mẫu' },
+  { side: 'demo', selector: 'input[inputmode="tel"]', fill: '0900000000' },
+  { side: 'both', selector: 'input[type="checkbox"]' },
+  { side: 'product', role: 'button', name: '^Xác nhận đặt lịch' },
+  { side: 'demo', selector: 'button[type="submit"]' },
+];
+const bookingStepNote = 'dữ liệu giả; đếm ngược giữ chỗ lệch vài giây giữa các lần chụp';
+
 /** @type {ReadonlyArray<Readonly<ShotRoute>>} */
 export const routes = Object.freeze(
   /** @type {ShotRoute[]} */ ([
@@ -41,6 +82,27 @@ export const routes = Object.freeze(
       fixture: 'booking',
       steps: [],
       note: 'dữ liệu giả; lệch cố ý với demo: tên tenant thay LAVENDER, không ô SĐT trống',
+    },
+    ...[
+      { id: 'dat-lich-gio', steps: [...bookingTimeSteps] },
+      { id: 'dat-lich-thong-tin', steps: [...bookingInformationSteps] },
+      { id: 'dat-lich-cam-on', steps: [...bookingThanksSteps] },
+    ].map((route) => ({
+      ...route,
+      productPath: `/dat-lich/${BOOKING_FIXTURE_TOKEN}`,
+      demoHash: '#/book/q1',
+      auth: 'none',
+      fixture: /** @type {const} */ ('booking'),
+      note: bookingStepNote,
+    })),
+    {
+      id: 'dat-lich-de-xuat',
+      productPath: `/dat-lich/${BOOKING_PROPOSAL_FIXTURE_TOKEN}`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'booking',
+      steps: [],
+      note: `${bookingStepNote}; không có trong demo`,
     },
     {
       id: 'inbox-data',
@@ -175,7 +237,10 @@ export const routes = Object.freeze(
       note: '',
     },
     { id: 'audit', productPath: '/cai-dat/nhat-ky', demoHash: '#/audit', auth: 'tenant', note: '' },
-  ]).map((route) => Object.freeze(route)),
+  ]).map((route) => {
+    for (const step of route.steps ?? []) validateShotStep(step);
+    return Object.freeze(route);
+  }),
 );
 
 /** @param {string[]} argv @param {Record<string, string | undefined>} env */

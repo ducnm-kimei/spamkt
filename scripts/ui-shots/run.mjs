@@ -145,7 +145,8 @@ async function capture(browser, shot, out) {
     for (const step of route.steps ?? []) {
       if (step.side !== 'both' && step.side !== shot.side) continue;
       if (step.maxWidth !== undefined && step.maxWidth < shot.width) continue;
-      if (step.selector) await page.locator(step.selector).first().click();
+      if (step.fill !== undefined) await page.locator(step.selector).first().fill(step.fill);
+      else if (step.selector) await page.locator(step.selector).first().click();
       else await page.getByRole(step.role, { name: new RegExp(step.name) }).first().click();
       await page.waitForLoadState('networkidle');
     }
@@ -174,7 +175,8 @@ function comparison(results) {
     '<h1>UI shots</h1><p>Image fonts differ from your machine. Compare visually.</p>' +
     [...groups].map(([key, shots]) => `<section><h2>${key}</h2><table><thead><tr><th>Product</th><th>Demo</th></tr></thead><tbody><tr>${['product', 'demo'].map((side) => {
       const shot = shots.find((item) => item.side === side);
-      const note = side === 'demo' && key.startsWith('account /') ? 'không có trong demo' : 'not selected';
+      const route = routes.find(({ id }) => id === shots[0].id);
+      const note = side === 'demo' && route?.demoHash === null ? 'không có trong demo' : 'not selected';
       return `<td>${shot?.status === 'captured' ? `<a href="${shot.file}"><img alt="${key} ${side}" src="${shot.file}"></a>` : shot?.skipped ?? shot?.reason ?? note}</td>`;
     }).join('')}</tr></tbody></table></section>`).join('') + '</html>';
 }
