@@ -16,6 +16,7 @@ import {
 } from '../../apps/web/tooling/ui-shots-appointments-fixtures.mjs';
 
 const env = process.env;
+const SETTLE_MS = 300;
 const productOrigin = 'http://demo.spa.localhost';
 const demoOrigin = 'http://127.0.0.1:4173';
 const seedTenant = '0199f000-0000-7000-8000-00000000d001';
@@ -149,6 +150,7 @@ async function capture(browser, shot, out) {
       else if (step.selector) await page.locator(step.selector).first().click();
       else await page.getByRole(step.role, { name: new RegExp(step.name) }).first().click();
       await page.waitForLoadState('networkidle');
+      await page.waitForTimeout(SETTLE_MS);
     }
     // The demo login ships fake filled credentials: remove them from comparison images too.
     if (shot.side === 'demo' && shot.id === 'login') {

@@ -1,5 +1,7 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
+import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BOOKING_FIXTURE_TOKEN,
   BOOKING_PROPOSAL_FIXTURE_TOKEN,
@@ -53,7 +55,7 @@ describe('ui-shots planner', () => {
     const informationSteps = [
       ...timeSteps,
       { side: 'product', selector: 'ul li button' },
-      { side: 'demo', selector: 'form button[type="button"]:not([disabled])' },
+      { side: 'demo', selector: '.slots button:not([disabled])' },
       { side: 'demo', selector: 'button[type="submit"]' },
     ];
     const thanksSteps = [
@@ -96,11 +98,62 @@ describe('ui-shots planner', () => {
       auth: 'none',
       fixture: 'booking',
       steps: [],
-      note: 'dữ liệu giả; đếm ngược giữ chỗ lệch vài giây giữa các lần chụp; không có trong demo',
+      note: 'dữ liệu giả',
     });
     const shots = planShots(parseArgs(['--routes', 'dat-lich-de-xuat'], {}));
     expect(shots).toHaveLength(4);
     expect(shots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
+  });
+
+  it('settles delayed UI results after every step even when network idle already resolved', async () => {
+    const runner = await readFile(
+      new URL('../../../scripts/ui-shots/run.mjs', import.meta.url),
+      'utf8',
+    );
+    // Execute the actual runner loop without starting its Docker/browser entry point.
+    const stepLoop = runner.slice(
+      runner.indexOf('    for (const step of route.steps ?? []) {'),
+      runner.indexOf('    // The demo login ships fake filled credentials'),
+    );
+    const settleConstant = runner.match(/^const SETTLE_MS = \d+;$/m)?.[0] ?? '';
+    const displayed: string[] = [];
+    let state = 'loading';
+    vi.useFakeTimers();
+    try {
+      const result = runInNewContext(
+        `(async () => { ${settleConstant}\n${stepLoop}\nreturn readState(); })()`,
+        {
+          route: {
+            steps: [
+              { side: 'product', selector: 'button' },
+              { side: 'product', selector: 'button' },
+            ],
+          },
+          shot: { side: 'product', width: 390 },
+          readState: () => state,
+          page: {
+            locator: () => ({
+              first: () => ({
+                click: async () => {
+                  displayed.push(state);
+                  state = 'loading';
+                  setTimeout(() => {
+                    state = 'ready';
+                  }, 250);
+                },
+              }),
+            }),
+            waitForLoadState: async () => {},
+            waitForTimeout: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+          },
+        },
+      ) as Promise<string>;
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await result).toBe('ready');
+      expect(displayed).toEqual(['loading', 'ready']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('allows only approved fake values in input or textarea fill steps', () => {

@@ -33,7 +33,7 @@ const bookingTimeSteps = [
 const bookingInformationSteps = [
   ...bookingTimeSteps,
   { side: 'product', selector: 'ul li button' },
-  { side: 'demo', selector: 'form button[type="button"]:not([disabled])' },
+  { side: 'demo', selector: '.slots button:not([disabled])' },
   // Unlike the product, the demo advances only when its time form is submitted.
   { side: 'demo', selector: 'button[type="submit"]' },
 ];
@@ -102,7 +102,7 @@ export const routes = Object.freeze(
       auth: 'none',
       fixture: 'booking',
       steps: [],
-      note: `${bookingStepNote}; không có trong demo`,
+      note: 'dữ liệu giả',
     },
     {
       id: 'inbox-data',
