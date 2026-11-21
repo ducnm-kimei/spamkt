@@ -41,6 +41,7 @@ export class BranchBookingSettingsDto {
   @ApiProperty(SCALARS.lead) minLeadMinutes!: number;
   @ApiProperty(SCALARS.advance) maxAdvanceDays!: number;
   @ApiProperty(SCALARS.step) slotStepMinutes!: number;
+  @ApiProperty({ type: Boolean }) useShifts!: boolean;
   @ApiProperty({ type: [OpeningIntervalDto], maxItems: 14 }) openingHours!: OpeningIntervalDto[];
   @ApiProperty({ type: [ClosureDto], maxItems: shared.BOOKING_CLOSURES_MAX })
   closures!: ClosureDto[];
@@ -51,6 +52,8 @@ export class PutBranchBookingSettingsBodyDto {
   @ApiProperty(SCALARS.lead) minLeadMinutes!: number;
   @ApiProperty(SCALARS.advance) maxAdvanceDays!: number;
   @ApiProperty(SCALARS.step) slotStepMinutes!: number;
+  @ApiProperty({ type: Boolean, required: false, description: 'Omit to keep the current value.' })
+  useShifts?: boolean;
   @ApiProperty({
     type: [OpeningIntervalDto],
     maxItems: 14,
@@ -59,6 +62,21 @@ export class PutBranchBookingSettingsBodyDto {
   openingHours!: OpeningIntervalDto[];
   @ApiProperty({ type: [ClosureDto], maxItems: shared.BOOKING_CLOSURES_MAX })
   closures!: ClosureDto[];
+}
+
+class UncoveredDayDto {
+  @ApiProperty({ type: String, format: 'date' }) date!: string;
+  @ApiProperty({ type: 'integer', minimum: 1 }) missing!: number;
+}
+
+class ShiftCoverageDto {
+  @ApiProperty({ type: 'integer', enum: [shared.SHIFT_COVERAGE_WINDOW_DAYS] }) windowDays!: number;
+  @ApiProperty({ type: String, format: 'date', description: 'Today in Asia/Ho_Chi_Minh.' })
+  from!: string;
+  @ApiProperty({ type: 'integer', minimum: 0 }) activePerformers!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) performersWithoutShift!: number;
+  @ApiProperty({ type: [UncoveredDayDto], maxItems: shared.SHIFT_COVERAGE_WINDOW_DAYS })
+  uncoveredDays!: UncoveredDayDto[];
 }
 
 const branchParam = { name: 'branchId', schema: { type: 'string', format: 'uuid' } } as const;
@@ -85,6 +103,23 @@ export class BranchSettingsController {
   async get(@Req() req: Request, @Param('branchId') branchId: string) {
     scopeAccessOf(req, 'booking.settings');
     return guarded(this.svc.get(actorOf(req), branchId));
+  }
+
+  @Get('shift-coverage')
+  @RequirePermission('booking.settings')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'getBranchShiftCoverage',
+    summary: 'Shift coverage gaps for active performers over the next 14 days, including today.',
+  })
+  @ApiParam(branchParam)
+  @ApiOkResponse({ type: ShiftCoverageDto })
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_SETTINGS)
+  @ApiProblemResponse(404, MISSING)
+  async coverage(@Req() req: Request, @Param('branchId') branchId: string) {
+    scopeAccessOf(req, 'booking.settings');
+    return guarded(this.svc.coverage(actorOf(req), branchId));
   }
 
   @Put()

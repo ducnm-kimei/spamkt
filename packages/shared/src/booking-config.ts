@@ -12,6 +12,7 @@ export const BOOKING_SERVICE_MAX = 300;
 export const BOOKING_RESOURCE_MAX_PER_BRANCH = 100;
 export const BOOKING_CLOSURES_MAX = 200;
 export const BOOKING_OPENING_INTERVALS_PER_DAY = 2;
+export const SHIFT_COVERAGE_WINDOW_DAYS = 14;
 export const BOOKING_RESOURCE_KIND_CODES = ['room', 'bed', 'machine'] as const;
 export const BOOKING_CONFIG_STATUS_CODES = ['active', 'archived'] as const;
 export const BOOKING_PERFORMER_STATUSES = ['active', 'inactive'] as const;
@@ -246,6 +247,7 @@ export const branchBookingSettingsPutSchema = z
     minLeadMinutes,
     maxAdvanceDays,
     slotStepMinutes,
+    useShifts: z.boolean().optional(),
     openingHours,
     closures,
   })
@@ -258,12 +260,24 @@ export const branchBookingSettingsSchema = z.strictObject({
   minLeadMinutes,
   maxAdvanceDays,
   slotStepMinutes,
+  useShifts: z.boolean(),
   openingHours,
   closures: z
     .array(z.strictObject({ date: closureDate, reason: outText(0, 200).nullable() }))
     .max(BOOKING_CLOSURES_MAX),
 });
 export type BranchBookingSettings = z.infer<typeof branchBookingSettingsSchema>;
+
+export const shiftCoverageSchema = z.strictObject({
+  windowDays: z.literal(SHIFT_COVERAGE_WINDOW_DAYS),
+  from: closureDate,
+  activePerformers: z.int().min(0),
+  performersWithoutShift: z.int().min(0),
+  uncoveredDays: z
+    .array(z.strictObject({ date: closureDate, missing: z.int().min(1) }))
+    .max(SHIFT_COVERAGE_WINDOW_DAYS),
+});
+export type ShiftCoverage = z.infer<typeof shiftCoverageSchema>;
 
 // ===== Staff skills of one performer at one branch (PUT replaces the list, last write wins).
 const serviceIds = z

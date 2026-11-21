@@ -99,6 +99,7 @@ function setup({
         minLeadMinutes: 60,
         maxAdvanceDays: 14,
         slotStepMinutes: 15,
+        useShifts: false,
         openingHours: [],
         closures: [],
       } satisfies components['schemas']['BranchBookingSettingsDto']);

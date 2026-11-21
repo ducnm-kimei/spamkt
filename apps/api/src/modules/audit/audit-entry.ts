@@ -128,6 +128,7 @@ export const BRANCH_BOOKING_SETTING_FIELDS = [
   'slot_step_minutes',
   'opening_hours',
   'closures',
+  'use_shifts',
 ] as const;
 // S4-05e: staff_skill.changed codes (ids and booleans only, never a name).
 export const STAFF_SKILL_CHANGED_FIELDS = ['is_doctor', 'status', 'services'] as const;
