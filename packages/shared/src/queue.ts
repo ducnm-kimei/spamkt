@@ -39,7 +39,11 @@ export const JOB_CATALOGUE = {
   // S3-15e1 (US-PUSH-03; brainstorm §3.7–8; invariants 1, 7): notification id only.
   'push.notify': { queue: 'push', data: { 1: jobData({ notificationId: uuid }) } },
   'campaign.dispatch': { queue: 'campaign', data: { 1: jobData({ campaignId: uuid }) } },
-  'reminder.appointment': { queue: 'reminder', data: { 1: jobData({ appointmentId: uuid }) } },
+  // S5-08b: v1 had no producer/handler or in-flight jobs before adding startsAt.
+  'reminder.appointment': {
+    queue: 'reminder',
+    data: { 1: z.strictObject({ appointmentId: uuid, startsAt: z.iso.datetime() }) },
+  },
   // S3-16b (US-INB-14; brainstorm §3.3; invariants 1, 7): conversation id only. Its worker comes
   // in S3-16c; until then the job waits in the `reminder` queue.
   'sla.check': { queue: 'reminder', data: { 1: jobData({ conversationId: uuid }) } },

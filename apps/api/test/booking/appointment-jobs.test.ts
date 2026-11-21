@@ -224,7 +224,7 @@ it.each([expiry, overdue])('%s cannot see or change another tenant appointment',
   expect(await state(data.appointmentId)).toEqual(before);
   expect((await state(data.appointmentId, f.foreignTenant)).row).toEqual([]);
 });
-it('POST pending enqueues once on retry, confirmed enqueues only assignment, and propose enqueues the marked expiry', async () => {
+it('POST pending enqueues once on retry, confirmed enqueues assignment and reminder, and propose enqueues the marked expiry', async () => {
   const key = uuid();
   const pending = await f.call('sale', 'POST', '/appointments', f.body, key);
   expect(pending.status, pending.text).toBe(200);
@@ -289,9 +289,13 @@ it('POST pending enqueues once on retry, confirmed enqueues only assignment, and
     status: 'confirmed',
   });
   expect(confirmed.status, confirmed.text).toBe(200);
-  const confirmedId = json(confirmed.text).id;
+  const confirmedId = json(confirmed.text).id as string;
   const assignedJobId = uuidv5(
     `${confirmedId}/notify/appointment_assigned/${f.actors.staff.userId}:${json(confirmed.text).version}`,
+    uuidv5.URL,
+  );
+  const reminderJobId = uuidv5(
+    `${confirmedId.toLowerCase()}/reminder/${json(confirmed.text).startsAt}/${json(confirmed.text).version}`,
     uuidv5.URL,
   );
   expect(
@@ -300,7 +304,8 @@ it('POST pending enqueues once on retry, confirmed enqueues only assignment, and
       async (tx) =>
         (
           await tx.execute(sql`SELECT id,payload FROM outbox_events
-          WHERE event_type='queue.job' AND payload->'data'->>'appointmentId'=${confirmedId}`)
+          WHERE event_type='queue.job' AND payload->'data'->>'appointmentId'=${confirmedId}
+          ORDER BY payload->>'type'`)
         ).rows,
     ),
   ).toEqual([
@@ -312,6 +317,16 @@ it('POST pending enqueues once on retry, confirmed enqueues only assignment, and
         version: 1,
         jobId: assignedJobId,
         data: { appointmentId: confirmedId, kind: 'appointment_assigned' },
+      },
+    },
+    {
+      id: reminderJobId,
+      payload: {
+        tenantId: f.tenant,
+        type: 'reminder.appointment',
+        version: 1,
+        jobId: reminderJobId,
+        data: { appointmentId: confirmedId, startsAt: json(confirmed.text).startsAt },
       },
     },
   ]);

@@ -24,3 +24,23 @@ describe('appointment.notify job (S4-11a)', () => {
     expect(jobRequestSchema.safeParse(job(data)).success).toBe(false);
   });
 });
+
+describe('reminder.appointment v1 (S5-08b)', () => {
+  const startsAt = '2027-01-15T03:00:00.000Z';
+  const reminder = (data: Record<string, unknown>) => ({
+    tenantId,
+    type: 'reminder.appointment',
+    version: 1,
+    data,
+  });
+  it('accepts only the appointment id and scheduled ISO start', () => {
+    expect(jobRequestSchema.safeParse(reminder({ appointmentId, startsAt })).success).toBe(true);
+  });
+  it.each([
+    ['missing startsAt', { appointmentId }],
+    ['message text', { appointmentId, startsAt, text: 'private' }],
+    ['invalid startsAt', { appointmentId, startsAt: 'tomorrow' }],
+  ])('rejects %s', (_name, data) => {
+    expect(jobRequestSchema.safeParse(reminder(data)).success).toBe(false);
+  });
+});

@@ -44,11 +44,15 @@ const conflict = (code: keyof typeof CHAT_SEND_ERROR_CODES) =>
   new AppException(409, CHAT_SEND_ERROR_CODES[code]);
 const isUuid = (value: string) => z.uuid().safeParse(value).success;
 /** The send job of a message: ids only, never the text (staff chat runs first). */
-const sendJob = (tenantId: string, messageId: string) => ({
+const sendJob = (
+  tenantId: string,
+  messageId: string,
+  priority: 'manual' | 'reminder' = 'manual',
+) => ({
   tenantId,
   type: 'message.send' as const,
   version: 1,
-  data: { messageId, priority: 'manual' },
+  data: { messageId, priority },
 });
 type RetryText = 'sentAt' | 'conversationId' | 'accountId' | 'origin' | 'lifecycle';
 type RetryRow = Record<RetryText, string> & {
@@ -213,6 +217,7 @@ async function writeQueued(
     accountId: string;
     origin: 'staff' | 'system';
     userId: string | null;
+    priority?: 'manual' | 'reminder';
   },
 ): Promise<{ id: string; sentAt: string }> {
   const {
@@ -260,11 +265,13 @@ async function writeQueued(
     contentKind: 'text',
   });
   const account = await verifyAccount(tx, accountId, accountBelongsToTenant);
-  await enqueue(tx, sendJob(tenantId, id), account);
+  await enqueue(tx, sendJob(tenantId, id, input.priority), account);
   return { id, sentAt };
 }
 
-export type QueueSystemInput = Omit<QueueOutboundInput, 'userId'>;
+export type QueueSystemInput = Omit<QueueOutboundInput, 'userId'> & {
+  readonly priority?: 'manual' | 'reminder';
+};
 type SystemQueueResult =
   | { queued: true; row: OutboundRow }
   | { queued: false; reason: 'replayed' | 'not_found' | 'not_one_to_one' | 'channel_removed' };
