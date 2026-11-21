@@ -61,6 +61,7 @@ const detail: AppointmentDetail = {
   status: 'pending',
   allowedActions: ['edit'],
   history: [],
+  reminders: [],
   performerUserId: null,
   performerName: null,
   resourceId: null,

@@ -21,6 +21,7 @@ import { scopedNotFound } from '../rbac/scope-sql.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AvailabilityService } from './availability.service.js';
 import { allowedActionsOf } from './appointment-actions.js';
+import { listReminders } from './appointment-reminder.repository.js';
 import {
   resolveTransitionAccess,
   TRANSITION_POLICY,
@@ -267,6 +268,7 @@ export class AppointmentsService {
           ...item,
           createdAt: new Date(item.createdAt).toISOString(),
         })),
+        reminders: await listReminders(tx, row.id, row.startsAt),
       };
     });
   }

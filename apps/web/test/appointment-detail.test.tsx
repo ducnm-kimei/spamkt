@@ -34,6 +34,7 @@ const appointment: AppointmentDetail = {
   resourceId: null,
   allowedActions: ['confirm', 'propose', 'reject', 'edit'],
   history: [],
+  reminders: [],
 };
 const people = [
   { userId: uid(4), name: 'Lan', free: true },

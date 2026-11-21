@@ -9,6 +9,7 @@ import type { TRANSITION_REASON_CODES } from './appointment-transition-dto.js';
 import { queueAppointmentNotice, rejectNoticeReason } from './appointment-notice.js';
 import { enqueueAppointmentNotify } from './appointment-notify.js';
 import { enqueueAppointmentReminder } from './appointment-reminder.job.js';
+import { skipPendingReminders } from './appointment-reminder.repository.js';
 export async function loadForTransition(tx: Tx, id: string, scope: SQL) {
   return (
     await tx.execute<Row>(sql`SELECT ${projection},branch_id::text AS "branchId",service_id::text AS "serviceId",customer_id::text AS "customerId"
@@ -54,6 +55,8 @@ export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) 
     WHERE id=${row.id} AND version=${version} AND status=${row.status} RETURNING ${projection}`)
   ).rows[0];
   if (!saved) throw fail(409, 'VERSION_CONFLICT');
+  if (row.status === 'confirmed' && to !== 'confirmed')
+    await skipPendingReminders(tx, row.id, 'not_confirmed');
   await tx.execute(sql`INSERT INTO appointment_status_history(id,tenant_id,appointment_id,from_status,to_status,actor_kind,actor_user_id,reason_code,reason)
     VALUES (${uuid()},current_setting('app.tenant_id')::uuid,${row.id},${row.status},${to},${actor.kind === 'anonymous' ? 'customer' : actor.kind},${actor.kind === 'user' ? actor.id : null},${reasonCode ?? null},${reason ?? null})`);
   await tx.execute(sql`INSERT INTO outbox_events(id,tenant_id,event_type,payload_version,payload)

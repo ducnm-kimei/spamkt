@@ -18,6 +18,7 @@ const audit = new AuditWriter();
 type Reminder = { id: string; kind: ReminderKind; dueAt: Date | string };
 type SkipReason =
   ReminderSkipReason | 'rescheduled' | 'no_conversation' | 'channel_removed' | 'opted_out';
+type ReminderResultStatus = 'scheduled' | 'queued' | 'sent' | 'failed' | 'skipped';
 const record = (tx: Tx, id: string, row: Pick<Reminder, 'id' | 'kind'>, reasonCode?: SkipReason) =>
   audit.record(tx, {
     action: reasonCode ? 'appointment_reminder.skipped' : 'appointment_reminder.queued',
@@ -31,6 +32,79 @@ export async function reminderOptedOut(_tx: Tx, _customerId: string): Promise<bo
   void _tx;
   void _customerId;
   return false;
+}
+
+export async function skipPendingReminders(
+  tx: Tx,
+  appointmentId: string,
+  reason: 'rescheduled' | 'not_confirmed',
+  keepStartsAt?: string,
+): Promise<void> {
+  const keepStart =
+    keepStartsAt === undefined
+      ? sql``
+      : sql`AND starts_at <> ${new Date(keepStartsAt)}::timestamptz`;
+  const skipped = (
+    await tx.execute<Reminder & { reason: SkipReason }>(sql`
+      UPDATE appointment_reminders SET status='skipped',reason_code=${reason},
+        updated_at=clock_timestamp()
+      WHERE appointment_id=${appointmentId}::uuid AND status='queued' AND outbound_message_id IS NULL
+        ${keepStart}
+      RETURNING id::text,kind,reason_code AS reason`)
+  ).rows;
+  for (const row of skipped) await record(tx, appointmentId, row, row.reason);
+}
+
+export async function listReminders(
+  tx: Tx,
+  appointmentId: string,
+  startsAt: string | Date,
+): Promise<
+  {
+    kind: ReminderKind;
+    status: ReminderResultStatus;
+    reasonCode: string | null;
+    dueAt: string;
+    sentAt: string | null;
+  }[]
+> {
+  const rows = (
+    await tx.execute<{
+      kind: ReminderKind;
+      status: string;
+      reasonCode: string | null;
+      dueAt: Date | string;
+      outboundMessageId: string | null;
+      sendStatus: string | null;
+      sentAt: Date | string | null;
+    }>(sql`
+      SELECT r.kind,r.status,r.reason_code AS "reasonCode",r.due_at AS "dueAt",
+        r.outbound_message_id::text AS "outboundMessageId",m.send_status AS "sendStatus",
+        m.sent_at AS "sentAt"
+      FROM appointment_reminders r
+      LEFT JOIN messages m ON m.tenant_id=r.tenant_id AND m.id=r.outbound_message_id
+      WHERE r.appointment_id=${appointmentId}::uuid AND r.starts_at=${startsAt}::timestamptz
+      ORDER BY r.due_at,r.kind`)
+  ).rows;
+  return rows.map((row) => {
+    const status: ReminderResultStatus =
+      row.status === 'skipped'
+        ? 'skipped'
+        : row.status === 'queued' && row.outboundMessageId === null
+          ? 'scheduled'
+          : row.sendStatus === 'sent'
+            ? 'sent'
+            : row.sendStatus === 'failed'
+              ? 'failed'
+              : 'queued';
+    return {
+      kind: row.kind,
+      status,
+      reasonCode: status === 'skipped' ? row.reasonCode : null,
+      dueAt: new Date(row.dueAt).toISOString(),
+      sentAt: status === 'sent' && row.sentAt !== null ? new Date(row.sentAt).toISOString() : null,
+    };
+  });
 }
 
 /** Appointment lock serializes planning, transitions and concurrent scans under tenant RLS. */
@@ -58,16 +132,8 @@ export async function processAppointmentReminders(
   const now = nowMs ?? row.now;
   const appointmentStartsAt = new Date(row.startsAt).getTime();
   const start = new Date(appointmentStartsAt).toISOString();
-  const stale = (
-    await tx.execute<Reminder & { reason: SkipReason }>(sql`
-    UPDATE appointment_reminders SET status='skipped',
-      reason_code=CASE WHEN starts_at<>${start}::timestamptz THEN 'rescheduled' ELSE 'not_confirmed' END,
-      updated_at=clock_timestamp()
-    WHERE appointment_id=${id}::uuid AND status='queued' AND outbound_message_id IS NULL
-      AND (starts_at<>${start}::timestamptz OR ${row.status !== 'confirmed'})
-    RETURNING id::text,kind,reason_code AS reason`)
-  ).rows;
-  for (const r of stale) await record(tx, id, r, r.reason);
+  await skipPendingReminders(tx, id, 'rescheduled', start);
+  if (row.status !== 'confirmed') await skipPendingReminders(tx, id, 'not_confirmed');
   if (row.status !== 'confirmed' || appointmentStartsAt !== Date.parse(startsAt)) return null;
   const settings = effectiveBookingSettings(row.settings);
   for (const kind of REMINDER_KINDS) {
