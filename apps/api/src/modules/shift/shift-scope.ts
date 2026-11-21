@@ -36,3 +36,23 @@ export async function shiftBranchCovered(
           AND (r.branch_id = b.id OR r.branch_id IS NULL))))`);
   return rows.length > 0;
 }
+
+export async function timeOffAccess(
+  tx: Tx,
+  userId: string,
+  effective: EffectivePermissions,
+  branchId: string,
+): Promise<{ manage: boolean; register: boolean }> {
+  const manage = await shiftBranchCovered(tx, userId, effective, branchId, 'shift.manage');
+  const registerScope = scopeOf(effective, 'shift.register');
+  const register =
+    registerScope !== undefined &&
+    isUuid(branchId) &&
+    (
+      await tx.execute(sql`SELECT 1 FROM branch_performers p
+      JOIN branches b ON b.id = p.branch_id AND b.status = 'active'
+      WHERE p.branch_id = ${branchId}::uuid AND p.user_id = ${userId}::uuid
+        AND p.status = 'active'`)
+    ).rows.length > 0;
+  return { manage, register };
+}

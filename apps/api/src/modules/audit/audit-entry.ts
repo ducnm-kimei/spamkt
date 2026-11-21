@@ -357,6 +357,21 @@ export const AUDIT_ACTIONS = Object.freeze({
     fieldCodes: z.array(z.enum(SHIFT_TEMPLATE_CHANGED_FIELDS)).min(1).max(3).refine(distinct),
     segmentCount: count,
   }),
+  'time_off.requested': define('time_off', BY_USER, REQUIRED, {
+    branchId: uuid,
+    userId: uuid,
+    allDay: flag,
+  }),
+  'time_off.created_by_manager': define('time_off', BY_USER, REQUIRED, {
+    branchId: uuid,
+    userId: uuid,
+    allDay: flag,
+  }),
+  'time_off.cancelled': define('time_off', BY_USER, REQUIRED, {
+    branchId: uuid,
+    userId: uuid,
+    allDay: flag,
+  }),
   'staff_skill.changed': define('user', BY_USER, REQUIRED, {
     branchId: uuid,
     fieldCodes: z
