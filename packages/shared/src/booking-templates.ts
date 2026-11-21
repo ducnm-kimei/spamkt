@@ -3,9 +3,12 @@ import { maskPhonesInText } from './inbox.ts';
 import { isWellFormedText } from './auth.ts';
 import { containsPhoneInText } from './phone-in-text.ts';
 import { consentTextVersionSchema } from './customer-clinical.ts';
+import { REMINDER_KINDS, type ReminderKind } from './appointment-reminder-plan.ts';
 
 export const BOOKING_TEMPLATE_KEYS = ['received', 'confirmed', 'proposed', 'rejected'] as const;
 export type BookingTemplateKey = (typeof BOOKING_TEMPLATE_KEYS)[number];
+export const BOOKING_MESSAGE_KEYS = [...BOOKING_TEMPLATE_KEYS, ...REMINDER_KINDS] as const;
+export type BookingMessageKey = (typeof BOOKING_MESSAGE_KEYS)[number];
 export const BOOKING_TEMPLATE_VARIABLES = {
   ten_khach: 100,
   dich_vu: 120,
@@ -20,6 +23,8 @@ export const BOOKING_TEMPLATE_ALLOWED = {
   confirmed: common,
   proposed: [...common, 'link'],
   rejected: [...common, 'ly_do'],
+  reminder_24h: common,
+  reminder_2h: common,
 } as const;
 export const BOOKING_TEMPLATE_MAX = 1000;
 export const BOOKING_RENDERED_MAX = 4000;
@@ -32,6 +37,10 @@ export const DEFAULT_BOOKING_TEMPLATES = {
     'Chào {ten_khach}, {co_so} đề xuất lịch {dich_vu} lúc {gio_hen}. Quý khách vui lòng xác nhận tại {link}.',
   rejected:
     'Chào {ten_khach}, {co_so} rất tiếc chưa thể nhận lịch {dich_vu} lúc {gio_hen}: {ly_do}. Mong quý khách thông cảm.',
+  reminder_24h:
+    'Chào {ten_khach}, {co_so} xin nhắc lịch {dich_vu} của quý khách lúc {gio_hen}. Hẹn gặp quý khách!',
+  reminder_2h:
+    'Chào {ten_khach}, lịch {dich_vu} của quý khách tại {co_so} sẽ bắt đầu lúc {gio_hen}. Hẹn gặp quý khách!',
 } as const;
 const length = (text: string) => [...text].length;
 type Variable = keyof typeof BOOKING_TEMPLATE_VARIABLES;
@@ -46,7 +55,7 @@ export function maxRenderedLength(text: string): number {
 }
 /** Render only the variables allowed by this template, using Unicode code-point bounds. */
 export function renderBookingTemplate(
-  key: BookingTemplateKey,
+  key: BookingMessageKey,
   text: string,
   vars: Partial<Record<Variable, string>>,
 ): string {
@@ -91,7 +100,7 @@ export type BookingTemplateError =
   | 'TEMPLATE_CONTAINS_PHONE'
   | 'TEMPLATE_RENDERED_TOO_LONG';
 export function validateBookingTemplate(
-  key: BookingTemplateKey,
+  key: BookingMessageKey,
   text: string,
 ): { ok: true } | { ok: false; code: BookingTemplateError } {
   const fail = (code: BookingTemplateError) => ({ ok: false as const, code });
@@ -113,18 +122,27 @@ const templates = z.strictObject({
   confirmed: z.string().nullable().optional(),
   proposed: z.string().nullable().optional(),
   rejected: z.string().nullable().optional(),
+  reminder_24h: z.string().nullable().optional(),
+  reminder_2h: z.string().nullable().optional(),
 });
 export const tenantBookingPatchSchema = z
   .strictObject({
     publicEnabled: z.boolean().optional(),
     messageTemplates: templates.optional(),
+    reminders: z
+      .strictObject({
+        reminder_24h: z.boolean().optional(),
+        reminder_2h: z.boolean().optional(),
+      })
+      .optional(),
     consentTextVersion: consentTextVersionSchema.nullable().optional(),
   })
   .refine(
     (body) =>
       body.publicEnabled !== undefined ||
       body.consentTextVersion !== undefined ||
-      Object.values(body.messageTemplates ?? {}).some((value) => value !== undefined),
+      Object.values(body.messageTemplates ?? {}).some((value) => value !== undefined) ||
+      Object.values(body.reminders ?? {}).some((value) => value !== undefined),
     'one field required',
   );
 export type TenantBookingPatch = z.infer<typeof tenantBookingPatchSchema>;
@@ -135,8 +153,8 @@ export const bookingSettingsObject = (value: unknown): Record<string, unknown> =
 export function effectiveBookingSettings(settings: unknown) {
   const booking = bookingSettingsObject(bookingSettingsObject(settings).booking);
   const stored = bookingSettingsObject(booking.messageTemplates);
-  const messageTemplates = {} as Record<BookingTemplateKey, { text: string; isDefault: boolean }>;
-  for (const key of BOOKING_TEMPLATE_KEYS) {
+  const messageTemplates = {} as Record<BookingMessageKey, { text: string; isDefault: boolean }>;
+  for (const key of BOOKING_MESSAGE_KEYS) {
     const text = stored[key];
     const valid = typeof text === 'string' && validateBookingTemplate(key, text).ok;
     messageTemplates[key] = {
@@ -144,10 +162,16 @@ export function effectiveBookingSettings(settings: unknown) {
       isDefault: !valid,
     };
   }
+  const storedReminders = bookingSettingsObject(booking.reminders);
+  const reminders: Record<ReminderKind, boolean> = {
+    reminder_24h: storedReminders.reminder_24h !== false,
+    reminder_2h: storedReminders.reminder_2h !== false,
+  };
   const consent = consentTextVersionSchema.safeParse(booking.consentTextVersion);
   return {
     publicEnabled: booking.publicEnabled === true,
     messageTemplates,
+    reminders,
     consentTextVersion: consent.success ? consent.data : null,
   };
 }

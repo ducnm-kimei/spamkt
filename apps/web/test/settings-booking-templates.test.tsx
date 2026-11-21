@@ -38,11 +38,14 @@ const manager = {
 const bookingDefaults: Booking = {
   publicEnabled: false,
   consentTextVersion: null,
+  reminders: { reminder_24h: true, reminder_2h: true },
   messageTemplates: {
     received: { text: DEFAULT_BOOKING_TEMPLATES.received, isDefault: true },
     confirmed: { text: DEFAULT_BOOKING_TEMPLATES.confirmed, isDefault: true },
     proposed: { text: DEFAULT_BOOKING_TEMPLATES.proposed, isDefault: true },
     rejected: { text: DEFAULT_BOOKING_TEMPLATES.rejected, isDefault: true },
+    reminder_24h: { text: DEFAULT_BOOKING_TEMPLATES.reminder_24h, isDefault: true },
+    reminder_2h: { text: DEFAULT_BOOKING_TEMPLATES.reminder_2h, isDefault: true },
   },
 };
 const bookingLabel = 'Đã nhận yêu cầu';

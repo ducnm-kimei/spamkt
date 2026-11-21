@@ -1,6 +1,10 @@
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
-import { DEFAULT_BOOKING_TEMPLATES } from '@spamkt/shared';
+import {
+  BOOKING_MESSAGE_KEYS,
+  bookingSettingsObject,
+  DEFAULT_BOOKING_TEMPLATES,
+} from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -112,6 +116,57 @@ it('templates audit keys only, reject phones without writes, reset, repeated pat
   const reset = await call('owner', 'PATCH', { messageTemplates: { received: null } });
   expect(json(reset.text).messageTemplates).toMatchObject({
     received: { text: DEFAULT_BOOKING_TEMPLATES.received, isDefault: true },
+  });
+});
+it('defaults reminder toggles on, audits changes once, and isolates them by tenant', async () => {
+  const defaults = await call('owner', 'GET');
+  expect(defaults.status).toBe(200);
+  const settings = json(defaults.text);
+  expect(settings.reminders).toEqual({ reminder_24h: true, reminder_2h: true });
+  expect(Object.keys(bookingSettingsObject(settings.messageTemplates)).sort()).toEqual(
+    [...BOOKING_MESSAGE_KEYS].sort(),
+  );
+
+  const body = { reminders: { reminder_2h: false } };
+  const before = await audits();
+  expect(codeOf(await call('manager', 'PATCH', body))).toBe('403 PERMISSION_DENIED');
+  expect(await audits()).toEqual(before);
+  expect((await call('owner', 'PATCH', body)).status).toBe(200);
+  expect(json((await call('owner', 'GET')).text).reminders).toEqual({
+    reminder_24h: true,
+    reminder_2h: false,
+  });
+  const rows = await audits();
+  expect(rows).toHaveLength(before.length + 1);
+  expect(rows.at(-1)).toEqual({
+    before: { reminder_2h: true },
+    after: { reminder_2h: false, settingKeys: ['booking_reminder_2h'] },
+  });
+  expect((await call('owner', 'PATCH', body)).status).toBe(200);
+  expect(await audits()).toEqual(rows);
+  expect(json((await call('other', 'GET')).text).reminders).toMatchObject({ reminder_2h: true });
+});
+
+it('audits reminder template keys only, rejects phones, and resets to the default', async () => {
+  const text = 'Xin nhắc lịch lúc {gio_hen}';
+  const custom = await call('owner', 'PATCH', { messageTemplates: { reminder_2h: text } });
+  expect(custom.status).toBe(200);
+  expect(json(custom.text).messageTemplates).toMatchObject({
+    reminder_2h: { text, isDefault: false },
+  });
+  const before = await audits();
+  expect(before.at(-1)?.after.templateKeys).toEqual(['reminder_2h']);
+  expect(JSON.stringify(before)).not.toContain(text);
+  const bad = await call('owner', 'PATCH', {
+    messageTemplates: { reminder_24h: 'gọi 0901234567' },
+  });
+  expect(codeOf(bad)).toBe('400 TEMPLATE_CONTAINS_PHONE');
+  expect(bad.text).not.toContain('0901234567');
+  expect(await audits()).toEqual(before);
+  const reset = await call('owner', 'PATCH', { messageTemplates: { reminder_2h: null } });
+  expect(reset.status).toBe(200);
+  expect(json(reset.text).messageTemplates).toMatchObject({
+    reminder_2h: { text: DEFAULT_BOOKING_TEMPLATES.reminder_2h, isDefault: true },
   });
 });
 it('preserves other tenant settings and versions consent without exposing text', async () => {

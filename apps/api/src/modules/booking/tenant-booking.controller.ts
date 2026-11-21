@@ -18,10 +18,17 @@ class BookingTemplatesDto {
   @ApiProperty({ type: BookingTemplateDto }) confirmed!: BookingTemplateDto;
   @ApiProperty({ type: BookingTemplateDto }) proposed!: BookingTemplateDto;
   @ApiProperty({ type: BookingTemplateDto }) rejected!: BookingTemplateDto;
+  @ApiProperty({ type: BookingTemplateDto }) reminder_24h!: BookingTemplateDto;
+  @ApiProperty({ type: BookingTemplateDto }) reminder_2h!: BookingTemplateDto;
+}
+class BookingReminderSettingsDto {
+  @ApiProperty() reminder_24h!: boolean;
+  @ApiProperty() reminder_2h!: boolean;
 }
 class BookingSettingsDto {
   @ApiProperty() publicEnabled!: boolean;
   @ApiProperty({ type: BookingTemplatesDto }) messageTemplates!: BookingTemplatesDto;
+  @ApiProperty({ type: BookingReminderSettingsDto }) reminders!: BookingReminderSettingsDto;
   @ApiProperty({ type: String, nullable: true }) consentTextVersion!: string | null;
 }
 class TemplatePatchDto {
@@ -33,10 +40,19 @@ class TemplatePatchDto {
     string | null;
   @ApiProperty({ required: false, type: String, nullable: true, maxLength: 1000 }) rejected?:
     string | null;
+  @ApiProperty({ required: false, type: String, nullable: true, maxLength: 1000 }) reminder_24h?:
+    string | null;
+  @ApiProperty({ required: false, type: String, nullable: true, maxLength: 1000 }) reminder_2h?:
+    string | null;
+}
+class ReminderTogglesDto {
+  @ApiProperty({ required: false }) reminder_24h?: boolean;
+  @ApiProperty({ required: false }) reminder_2h?: boolean;
 }
 class BookingPatchDto {
   @ApiProperty({ required: false }) publicEnabled?: boolean;
   @ApiProperty({ required: false, type: TemplatePatchDto }) messageTemplates?: TemplatePatchDto;
+  @ApiProperty({ required: false, type: ReminderTogglesDto }) reminders?: ReminderTogglesDto;
   @ApiProperty({
     required: false,
     type: String,

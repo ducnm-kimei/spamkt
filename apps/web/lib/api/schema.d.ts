@@ -2854,6 +2854,11 @@ export interface components {
       consentTextVersion?: string | null;
       messageTemplates?: components['schemas']['TemplatePatchDto'];
       publicEnabled?: boolean;
+      reminders?: components['schemas']['ReminderTogglesDto'];
+    };
+    BookingReminderSettingsDto: {
+      reminder_24h: boolean;
+      reminder_2h: boolean;
     };
     BookingResourceDto: {
       /** Format: uuid */
@@ -2898,6 +2903,7 @@ export interface components {
       consentTextVersion: string | null;
       messageTemplates: components['schemas']['BookingTemplatesDto'];
       publicEnabled: boolean;
+      reminders: components['schemas']['BookingReminderSettingsDto'];
     };
     BookingTemplateDto: {
       isDefault: boolean;
@@ -2908,6 +2914,8 @@ export interface components {
       proposed: components['schemas']['BookingTemplateDto'];
       received: components['schemas']['BookingTemplateDto'];
       rejected: components['schemas']['BookingTemplateDto'];
+      reminder_24h: components['schemas']['BookingTemplateDto'];
+      reminder_2h: components['schemas']['BookingTemplateDto'];
     };
     BranchBookingSettingsDto: {
       /** Format: uuid */
@@ -4768,6 +4776,10 @@ export interface components {
       reason: string;
       version: number;
     };
+    ReminderTogglesDto: {
+      reminder_24h?: boolean;
+      reminder_2h?: boolean;
+    };
     ResponseMetricsDto: {
       /** @description First responses recorded. */
       answered: number;
@@ -5237,6 +5249,8 @@ export interface components {
       proposed?: string | null;
       received?: string | null;
       rejected?: string | null;
+      reminder_24h?: string | null;
+      reminder_2h?: string | null;
     };
     TenantProfileDto: {
       /** @description Slug plus the configured tenant root domain; null when none is configured. */

@@ -12,7 +12,7 @@
 import { isValidRequestId } from '@spamkt/logger';
 import {
   APPOINTMENT_STATUSES,
-  BOOKING_TEMPLATE_KEYS,
+  BOOKING_MESSAGE_KEYS,
   CHANNEL_KINDS,
   CLINICAL_PROFILE_FIELDS,
   CONSENT_METHODS,
@@ -21,6 +21,7 @@ import {
   CUSTOMER_FIELD_TYPES,
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
+  REMINDER_KINDS,
   SLA_MINUTES_MAX,
   SLA_MINUTES_MIN,
   auditPermissionGrantSchema,
@@ -464,6 +465,25 @@ export const AUDIT_ACTIONS = Object.freeze({
       .max(4)
       .refine(distinct),
   }),
+  'appointment_reminder.queued': define('appointment', [systemActor], REQUIRED, {
+    kind: z.enum(REMINDER_KINDS),
+    reminderId: uuid,
+  }),
+  'appointment_reminder.skipped': define('appointment', [systemActor], REQUIRED, {
+    kind: z.enum(REMINDER_KINDS),
+    reminderId: uuid,
+    reasonCode: z.enum([
+      'kind_disabled',
+      'not_confirmed',
+      'due_passed',
+      'too_late',
+      'outside_window',
+      'rescheduled',
+      'no_conversation',
+      'channel_removed',
+      'opted_out',
+    ]),
+  }),
   'campaign.created': define('campaign', BY_USER, REQUIRED, campaignFields),
   'campaign.approved': define('campaign', BY_USER, REQUIRED),
   // The system stops a campaign itself when its error rate passes the threshold (invariant 6).
@@ -486,9 +506,11 @@ export const AUDIT_ACTIONS = Object.freeze({
     // S3-12b: the consent text version label, a restricted pattern (never the text), before/after.
     consentTextVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN).nullable(),
     publicEnabled: flag,
+    reminder_24h: flag,
+    reminder_2h: flag,
     templateKeys: z
-      .array(z.enum(BOOKING_TEMPLATE_KEYS))
-      .max(BOOKING_TEMPLATE_KEYS.length)
+      .array(z.enum(BOOKING_MESSAGE_KEYS))
+      .max(BOOKING_MESSAGE_KEYS.length)
       .refine(distinct),
     autoApproveBookings: flag,
     displayName: changed,

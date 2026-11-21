@@ -755,8 +755,23 @@
           },
           "publicEnabled": {
             "type": "boolean"
+          },
+          "reminders": {
+            "$ref": "#/components/schemas/ReminderTogglesDto"
           }
         },
+        "type": "object"
+      },
+      "BookingReminderSettingsDto": {
+        "properties": {
+          "reminder_24h": {
+            "type": "boolean"
+          },
+          "reminder_2h": {
+            "type": "boolean"
+          }
+        },
+        "required": ["reminder_24h", "reminder_2h"],
         "type": "object"
       },
       "BookingResourceDto": {
@@ -911,9 +926,12 @@
           },
           "publicEnabled": {
             "type": "boolean"
+          },
+          "reminders": {
+            "$ref": "#/components/schemas/BookingReminderSettingsDto"
           }
         },
-        "required": ["publicEnabled", "messageTemplates", "consentTextVersion"],
+        "required": ["publicEnabled", "messageTemplates", "reminders", "consentTextVersion"],
         "type": "object"
       },
       "BookingTemplateDto": {
@@ -941,9 +959,22 @@
           },
           "rejected": {
             "$ref": "#/components/schemas/BookingTemplateDto"
+          },
+          "reminder_24h": {
+            "$ref": "#/components/schemas/BookingTemplateDto"
+          },
+          "reminder_2h": {
+            "$ref": "#/components/schemas/BookingTemplateDto"
           }
         },
-        "required": ["received", "confirmed", "proposed", "rejected"],
+        "required": [
+          "received",
+          "confirmed",
+          "proposed",
+          "rejected",
+          "reminder_24h",
+          "reminder_2h"
+        ],
         "type": "object"
       },
       "BranchBookingSettingsDto": {
@@ -6044,6 +6075,17 @@
         "required": ["version", "reason"],
         "type": "object"
       },
+      "ReminderTogglesDto": {
+        "properties": {
+          "reminder_24h": {
+            "type": "boolean"
+          },
+          "reminder_2h": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "ResponseMetricsDto": {
         "properties": {
           "answered": {
@@ -7365,6 +7407,16 @@
             "type": "string"
           },
           "rejected": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "reminder_24h": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "reminder_2h": {
             "maxLength": 1000,
             "nullable": true,
             "type": "string"

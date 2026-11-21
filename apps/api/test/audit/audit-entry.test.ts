@@ -58,6 +58,8 @@ describe('audit action catalogue', () => {
       'appointment.created', // S4-07b
       'appointment.status_changed', // S4-08a
       'appointment.updated',
+      'appointment_reminder.queued',
+      'appointment_reminder.skipped',
       'auth.lockout_cleared',
       'auth.login_failed',
       'auth.login_succeeded',
@@ -147,6 +149,25 @@ describe('audit action catalogue', () => {
 });
 
 describe('sanitizeAuditEntry', () => {
+  it.each(['appointment_reminder.queued', 'appointment_reminder.skipped'] as const)(
+    'accepts only system actors and allowlisted fields for %s',
+    (action) => {
+      const after = {
+        kind: 'reminder_2h',
+        reminderId: uuidv7(),
+        ...(action === 'appointment_reminder.skipped' ? { reasonCode: 'kind_disabled' } : {}),
+      };
+      const entry = { action, actor: { kind: 'system' }, objectId: uuidv7(), after };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'appointment', after });
+      rejection({ action, actor: entry.actor, after });
+      rejection({ ...entry, after: { ...after, text: SENTINELS.message } });
+      rejection({ ...entry, actor: user() });
+      if (action === 'appointment_reminder.skipped') {
+        rejection({ ...entry, after: { ...after, reasonCode: SENTINELS.message } });
+      }
+    },
+  );
+
   it('keeps allowlisted ids and codes and derives the object type from the action', () => {
     const actor = user();
     const roleId = uuidv7();
@@ -413,7 +434,7 @@ describe('sanitizeAuditEntry', () => {
     const optional = ['auth.login_failed'];
     for (const action of AUDIT_ACTION_NAMES.filter((a) => !optional.includes(a))) {
       const actor =
-        action === 'campaign.stopped'
+        action === 'campaign.stopped' || action.startsWith('appointment_reminder.')
           ? { kind: 'system' }
           : action === 'user.password_set'
             ? { kind: 'anonymous' }
