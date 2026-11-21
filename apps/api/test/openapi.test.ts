@@ -254,12 +254,29 @@ describe('OpenAPI generation', () => {
       '/auth/refresh',
       '/branches', // S1-12c
       '/branches/{branchId}/booking-settings', // S4-05d2
+      '/branches/{branchId}/booking-settings/shift-coverage', // S5-05c
       '/branches/{branchId}/resources', // S4-05d
       '/branches/{branchId}/resources/{resourceId}',
       '/branches/{branchId}/services', // S4-05c
       '/branches/{branchId}/services/{serviceId}',
+      '/branches/{branchId}/shift-swaps', // S5-06c
+      '/branches/{branchId}/shift-swaps/{id}',
+      '/branches/{branchId}/shift-swaps/{id}/approve',
+      '/branches/{branchId}/shift-swaps/{id}/cancel',
+      '/branches/{branchId}/shift-swaps/{id}/reject',
+      '/branches/{branchId}/shift-templates', // S5-05a
+      '/branches/{branchId}/shift-templates/suggested',
+      '/branches/{branchId}/shift-templates/{id}',
+      '/branches/{branchId}/shifts', // S5-05b
+      '/branches/{branchId}/shifts/copy-week',
+      '/branches/{branchId}/shifts/{userId}/{workDate}',
       '/branches/{branchId}/staff-skills', // S4-05e
       '/branches/{branchId}/staff-skills/{userId}',
+      '/branches/{branchId}/time-off', // S5-06a
+      '/branches/{branchId}/time-off/{id}', // S5-06b
+      '/branches/{branchId}/time-off/{id}/approve',
+      '/branches/{branchId}/time-off/{id}/cancel',
+      '/branches/{branchId}/time-off/{id}/reject',
       '/branches/{id}', // S1-12c
       '/branches/{id}/archive', // S1-12d
       '/channel-accounts',
@@ -823,6 +840,36 @@ describe('pagination schemas', () => {
         'StaffSkillsResultDto',
         'TemplatePatchDto',
         'UpdateBookingResourceBodyDto',
+        // S5-05a..c: shift templates, roster and coverage.
+        'CopyShiftWeekBodyDto',
+        'CreateShiftTemplateBodyDto',
+        'PutShiftDayBodyDto',
+        'PutShiftTemplateBodyDto',
+        'ShiftCopyResultDto',
+        'ShiftCoverageDto',
+        'ShiftDayResultDto',
+        'ShiftDto',
+        'ShiftListDto',
+        'ShiftTemplateDto',
+        'ShiftTemplateListDto',
+        'ShiftTemplateResultDto',
+        'ShiftTemplateSegmentDto',
+        'ShiftTemplateWarningDto',
+        'SkippedShiftDayDto',
+        'SuggestedShiftTemplatesDto',
+        'UncoveredDayDto',
+        // S5-06a..c: time-off requests and shift swaps.
+        'CancelTimeOffDto',
+        'CreateShiftSwapDto',
+        'CreateTimeOffDto',
+        'DecisionDto',
+        'RejectDto',
+        'RejectTimeOffDto',
+        'SwapItemDto',
+        'SwapResultDto',
+        'TimeOffDecisionDto',
+        'TimeOffItemDto',
+        'TimeOffListDto',
         ...Object.keys(NOTIFICATION_MODELS),
         ...Object.keys(REPORT_MODELS),
         ...Object.keys(QUICK_REPLY_MODELS),
@@ -1379,6 +1426,34 @@ it('documents staff appointment writes and idempotency header', async () => {
   expect(doc.paths['/appointments']?.post?.parameters).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ name: 'Idempotency-Key', in: 'header', required: true }),
+    ]),
+  );
+});
+
+it('documents shift swap list query parameters (S5-06c)', async () => {
+  const doc = await createOpenApiDocument();
+  const operation = doc.paths['/branches/{branchId}/shift-swaps']?.get;
+  expect(operation?.operationId).toBe('listShiftSwapRequests');
+  expect(operation?.parameters).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        in: 'query',
+        name: 'from',
+        required: true,
+        schema: { type: 'string', format: 'date' },
+      }),
+      expect.objectContaining({
+        in: 'query',
+        name: 'to',
+        required: true,
+        schema: { type: 'string', format: 'date' },
+      }),
+      expect.objectContaining({
+        in: 'query',
+        name: 'status',
+        required: false,
+        schema: { type: 'string', enum: ['pending', 'approved', 'rejected', 'cancelled'] },
+      }),
     ]),
   );
 });

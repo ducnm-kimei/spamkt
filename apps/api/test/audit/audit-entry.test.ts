@@ -103,6 +103,9 @@ describe('audit action catalogue', () => {
       'role.updated',
       'service.changed', // S4-05c
       'shift.changed', // S5-05b
+      'shift_swap.cancelled', // S5-06c
+      'shift_swap.decided', // S5-06c
+      'shift_swap.requested', // S5-06c
       'shift_template.changed', // S5-05a
       'staff_skill.changed', // S4-05e
       'tenant.settings_changed',
@@ -630,7 +633,7 @@ it('accepts use_shifts in the branch booking settings audit', () => {
 });
 
 describe('shift roster audit action (S5-05b)', () => {
-  it.each(['set', 'clear', 'copy_week', 'repeat_weeks'])(
+  it.each(['set', 'clear', 'copy_week', 'repeat_weeks', 'swap'])(
     'accepts %s with ids, counts and dates only',
     (mode) => {
       const entry = {
@@ -660,6 +663,54 @@ describe('shift roster audit action (S5-05b)', () => {
         rejection({ ...entry, after: { ...entry.after, ...extra } });
     },
   );
+});
+
+describe('shift swap audit actions (S5-06c)', () => {
+  it('allows cancellation ids but rejects private reason and decision fields', () => {
+    const entry = {
+      action: 'shift_swap.cancelled',
+      actor: user(),
+      objectId: uuidv7(),
+      after: { branchId: uuidv7(), userId: uuidv7() },
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({
+      objectType: 'shift_swap',
+      after: entry.after,
+    });
+    for (const extra of [
+      { reason: 'private' },
+      { decisionReason: 'private' },
+      { status: 'pending' },
+    ])
+      rejection({ ...entry, after: { ...entry.after, ...extra } });
+  });
+
+  it('stores only ids and the closed decision status', () => {
+    const branchId = uuidv7();
+    const userId = uuidv7();
+    expect(
+      sanitizeAuditEntry({
+        action: 'shift_swap.requested',
+        actor: user(),
+        objectId: uuidv7(),
+        after: { branchId, userId },
+      }).after,
+    ).toEqual({ branchId, userId });
+    expect(
+      sanitizeAuditEntry({
+        action: 'shift_swap.decided',
+        actor: user(),
+        objectId: uuidv7(),
+        after: { branchId, userId, status: 'approved' },
+      }).after,
+    ).toEqual({ branchId, userId, status: 'approved' });
+    rejection({
+      action: 'shift_swap.requested',
+      actor: user(),
+      objectId: uuidv7(),
+      after: { branchId, userId, reason: 'private' },
+    });
+  });
 });
 
 describe('shift template audit action (S5-05a)', () => {

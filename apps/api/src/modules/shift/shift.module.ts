@@ -8,10 +8,18 @@ import { ShiftService } from './shift.service.js';
 import { TimeOffController } from './time-off.controller.js';
 import { TimeOffDecisionService } from './time-off-decision.service.js';
 import { TimeOffService } from './time-off.service.js';
+import { ShiftSwapController } from './shift-swap.controller.js';
+import { ShiftSwapService } from './shift-swap.service.js';
 
 @Module({
   imports: [AuditModule, RbacModule],
-  controllers: [ShiftTemplateController, ShiftController, TimeOffController],
-  providers: [ShiftTemplateService, ShiftService, TimeOffService, TimeOffDecisionService],
+  controllers: [ShiftTemplateController, ShiftController, TimeOffController, ShiftSwapController],
+  providers: [
+    ShiftTemplateService,
+    ShiftService,
+    TimeOffService,
+    TimeOffDecisionService,
+    ShiftSwapService,
+  ],
 })
 export class ShiftModule {}
