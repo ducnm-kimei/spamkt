@@ -254,11 +254,12 @@ describe('time-off HTTP', () => {
         WHERE branch_id = ${A}::uuid AND user_id = ${actors.manager.userId}::uuid`),
     );
     const managerSelf = await call('manager', 'POST', path(), allDay(futureDate(34)));
-    expect(managerSelf.status, managerSelf.text).toBe(404);
+    expect(codeOf(managerSelf)).toBe('403 PERMISSION_DENIED');
     const selfRowsAfter = await withTenant(tenant, (tx) =>
       tx.execute(sql`SELECT id FROM time_off_requests
         WHERE branch_id = ${A}::uuid AND user_id = ${actors.manager.userId}::uuid`),
     );
+    expect(selfRowsAfter.rows).toHaveLength(0);
     expect(selfRowsAfter.rows).toEqual(selfRowsBefore.rows);
 
     const managerRequest = await call(

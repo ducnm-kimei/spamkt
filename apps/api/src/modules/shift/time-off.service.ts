@@ -5,6 +5,7 @@ import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { effectiveOf, isUuid, requireAny } from '../booking/booking-access.js';
+import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import { timeOffAccess } from './shift-scope.js';
 import * as repo from './time-off.repository.js';
@@ -31,15 +32,10 @@ export class TimeOffService {
       const target = (body.userId ?? actor.userId).toLowerCase();
       const access = await timeOffAccess(tx, actor.userId, p, branchId);
       const targetIsSelf = target === actor.userId.toLowerCase();
-      if (targetIsSelf && !access.register) throw missing();
-      const selfRequest = targetIsSelf;
-      if (!selfRequest && !access.manage) {
-        if (shared.scopeOf(p, 'shift.register') || shared.scopeOf(p, 'shift.manage'))
-          throw missing();
-        requireAny(p, ['shift.register', 'shift.manage']);
-      }
-      const manager = !selfRequest;
       if (!access.manage && !access.register) throw missing();
+      if (targetIsSelf && !access.register) throw new AppException(403, PERMISSION_DENIED);
+      if (!targetIsSelf && !access.manage) throw missing();
+      const manager = !targetIsSelf;
       const eligible = await shiftRepo.eligiblePerformers(tx, branchId, [target]);
       if (eligible.length === 0) {
         if (manager) throw new AppException(422, shared.SHIFT_ERROR_CODES.PERFORMER_NOT_ELIGIBLE);
