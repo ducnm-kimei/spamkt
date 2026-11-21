@@ -8,6 +8,7 @@ import * as access from './booking-access.js';
 import * as repo from './tenant-booking.repository.js';
 
 type Actor = { tenantId: string; userId: string };
+type ReminderChanges = Partial<Record<shared.ReminderKind, boolean>>;
 @Injectable()
 export class TenantBookingService {
   constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
@@ -25,7 +26,7 @@ export class TenantBookingService {
       const parsed = shared.tenantBookingPatchSchema.safeParse(raw);
       if (!parsed.success) throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
       const body = parsed.data;
-      for (const key of shared.BOOKING_TEMPLATE_KEYS) {
+      for (const key of shared.BOOKING_MESSAGE_KEYS) {
         const text = body.messageTemplates?.[key];
         if (typeof text !== 'string') continue;
         const result = shared.validateBookingTemplate(key, text);
@@ -36,11 +37,11 @@ export class TenantBookingService {
       const settings = shared.bookingSettingsObject(row.settings);
       const booking = { ...shared.bookingSettingsObject(settings.booking) };
       const was = shared.effectiveBookingSettings(settings);
-      const before: { publicEnabled?: boolean; consentTextVersion?: string } = {};
-      const after: {
+      const before: ReminderChanges & { publicEnabled?: boolean; consentTextVersion?: string } = {};
+      const after: ReminderChanges & {
         publicEnabled?: boolean;
         consentTextVersion?: string | null;
-        templateKeys?: shared.BookingTemplateKey[];
+        templateKeys?: shared.BookingMessageKey[];
         settingKeys: string[];
       } = { settingKeys: [] };
       if (body.publicEnabled !== undefined && body.publicEnabled !== was.publicEnabled) {
@@ -58,9 +59,21 @@ export class TenantBookingService {
         after.consentTextVersion = body.consentTextVersion;
         after.settingKeys.push('booking_consent_text_version');
       }
+      const reminders = { ...shared.bookingSettingsObject(booking.reminders) };
+      for (const kind of shared.REMINDER_KINDS) {
+        const enabled = body.reminders?.[kind];
+        if (enabled === undefined || enabled === was.reminders[kind]) continue;
+        reminders[kind] = enabled;
+        before[kind] = was.reminders[kind];
+        after[kind] = enabled;
+        after.settingKeys.push(`booking_${kind}`);
+      }
+      if (shared.REMINDER_KINDS.some((kind) => after[kind] !== undefined)) {
+        booking.reminders = reminders;
+      }
       const templates = { ...shared.bookingSettingsObject(booking.messageTemplates) };
-      const changed: shared.BookingTemplateKey[] = [];
-      for (const key of shared.BOOKING_TEMPLATE_KEYS) {
+      const changed: shared.BookingMessageKey[] = [];
+      for (const key of shared.BOOKING_MESSAGE_KEYS) {
         const text = body.messageTemplates?.[key];
         if (
           text === undefined ||

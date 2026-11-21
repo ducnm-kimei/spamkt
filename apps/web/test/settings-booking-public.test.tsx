@@ -45,11 +45,14 @@ const template = { text: 'Tin mặc định', isDefault: true };
 const defaults: Booking = {
   publicEnabled: false,
   consentTextVersion: 'v3',
+  reminders: { reminder_24h: true, reminder_2h: true },
   messageTemplates: {
     received: template,
     confirmed: template,
     proposed: template,
     rejected: template,
+    reminder_24h: template,
+    reminder_2h: template,
   },
 };
 function setup({

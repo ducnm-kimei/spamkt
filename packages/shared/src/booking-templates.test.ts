@@ -12,9 +12,15 @@ import {
   renderBookingTemplate,
   formatAppointmentTime,
 } from './booking-templates.ts';
+import { REMINDER_KINDS } from './appointment-reminder-plan.ts';
+
+const messageKeys = [...BOOKING_TEMPLATE_KEYS, ...REMINDER_KINDS] as const;
 
 describe('booking templates', () => {
-  it.each(BOOKING_TEMPLATE_KEYS)('renders the default %s template', (key) => {
+  it('keeps the four booking template keys used by the web editor', () => {
+    expect(BOOKING_TEMPLATE_KEYS).toEqual(['received', 'confirmed', 'proposed', 'rejected']);
+  });
+  it.each(messageKeys)('renders the default %s template', (key) => {
     const vars = {
       ten_khach: 'Lan',
       dich_vu: 'Chăm sóc da',
@@ -27,6 +33,16 @@ describe('booking templates', () => {
     expect(rendered).not.toMatch(/\{(?:ten_khach|dich_vu|gio_hen|co_so|link|ly_do)\}/);
     expect(rendered).toContain('Lan');
     expect(rendered).toContain('09:30 18/11/2026');
+  });
+  it('does not render a booking link in a reminder', () => {
+    const vars = { ten_khach: 'Lan', gio_hen: '09:30', dich_vu: 'Massage', co_so: 'Spa' };
+    const text = DEFAULT_BOOKING_TEMPLATES.reminder_24h;
+    const rendered = renderBookingTemplate('reminder_24h', text, vars);
+    const withLink = { ...vars, link: 'x' };
+    expect(renderBookingTemplate('reminder_24h', text, withLink)).toBe(rendered);
+    expect(renderBookingTemplate('reminder_24h', `${text} {link}`, withLink)).toBe(
+      `${rendered} {link}`,
+    );
   });
   it('bounds a template made of maximum-sized variables', () => {
     const template = '{ten_khach}'.repeat(90) + '{gio_hen}' + 'x';
@@ -75,7 +91,7 @@ describe('booking templates', () => {
   it('formats appointment timestamps in Vietnam time, including a UTC date rollover', () => {
     expect(formatAppointmentTime('2026-11-17T18:30:00Z')).toBe('01:30 18/11/2026');
   });
-  it.each(BOOKING_TEMPLATE_KEYS)('%s accepts precisely its allowed variables', (key) => {
+  it.each(messageKeys)('%s accepts precisely its allowed variables', (key) => {
     for (const variable of BOOKING_TEMPLATE_ALLOWED[key])
       expect(validateBookingTemplate(key, `{${variable}}`)).toEqual({ ok: true });
     expect(validateBookingTemplate(key, DEFAULT_BOOKING_TEMPLATES[key])).toEqual({ ok: true });
@@ -87,6 +103,8 @@ describe('booking templates', () => {
     ['received', '{{ten_khach}}'],
     ['received', '{TEN_KHACH}'],
     ['received', '{foo}'],
+    ['reminder_2h', '{link}'],
+    ['reminder_2h', '{ly_do}'],
   ] as const)('rejects invalid %s variable %s', (key, text) => {
     expect(validateBookingTemplate(key, text)).toEqual({
       ok: false,
@@ -146,6 +164,12 @@ describe('booking templates', () => {
       code: 'TEMPLATE_CONTAINS_PHONE',
     });
   });
+  it('rejects phones in reminder templates', () => {
+    expect(validateBookingTemplate('reminder_24h', 'gọi 0901234567')).toEqual({
+      ok: false,
+      code: 'TEMPLATE_CONTAINS_PHONE',
+    });
+  });
   it.each(['+10%', '500.000đ', 'Phòng 12', '15/11 lúc 09:30', '2 buổi', '1.200.000đ'])(
     'allows ordinary numbers %s',
     (text) => {
@@ -187,7 +211,9 @@ describe('booking templates', () => {
       const effective = effectiveBookingSettings(settings);
       expect(effective.publicEnabled).toBe(false);
       expect(effective.consentTextVersion).toBeNull();
-      for (const key of BOOKING_TEMPLATE_KEYS)
+      expect(effective.reminders).toEqual({ reminder_24h: true, reminder_2h: true });
+      expect(Object.keys(effective.messageTemplates)).toEqual([...messageKeys]);
+      for (const key of messageKeys)
         expect(effective.messageTemplates[key]).toEqual({
           text: DEFAULT_BOOKING_TEMPLATES[key],
           isDefault: true,
@@ -195,8 +221,21 @@ describe('booking templates', () => {
     },
   );
   it.each([
+    [{ reminder_2h: false }, false],
+    [{ reminder_2h: 'false' }, true],
+    [[], true],
+  ])('reads only boolean false as a disabled reminder (%j)', (reminders, enabled) => {
+    expect(effectiveBookingSettings({ booking: { reminders } }).reminders).toEqual({
+      reminder_24h: true,
+      reminder_2h: enabled,
+    });
+  });
+  it.each([
     {},
     { messageTemplates: {} },
+    { reminders: {} },
+    { reminders: { reminder_1h: true } },
+    { reminders: { reminder_2h: 'false' } },
     { unknown: true },
     { consentTextVersion: 'bad label' },
     { messageTemplates: { other: 'x' } },
@@ -224,5 +263,9 @@ describe('booking templates', () => {
       consentTextVersion: 'v1',
       messageTemplates: { received: { text: 'Xin chào', isDefault: false } },
     });
+  });
+  it('accepts disabling an individual reminder', () => {
+    const body = { reminders: { reminder_2h: false } };
+    expect(tenantBookingPatchSchema.parse(body)).toEqual(body);
   });
 });

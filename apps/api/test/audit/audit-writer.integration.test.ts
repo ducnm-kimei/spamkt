@@ -437,6 +437,24 @@ describe('AuditWriter.record (S0-07b)', () => {
         const out: { action: string; id: string }[] = [];
         for (const action of AUDIT_ACTION_NAMES) {
           if (action === 'auth.login_failed') continue; // standalone only
+          if (
+            action === 'appointment_reminder.queued' ||
+            action === 'appointment_reminder.skipped'
+          ) {
+            const reminder = {
+              actor: { kind: 'system' as const },
+              objectId: realV7(),
+            };
+            const after = { kind: 'reminder_2h' as const, reminderId: realV7() };
+            const { id } = await writer.record(
+              tx,
+              action === 'appointment_reminder.skipped'
+                ? { ...reminder, action, after: { ...after, reasonCode: 'kind_disabled' } }
+                : { ...reminder, action, after },
+            );
+            out.push({ action, id });
+            continue;
+          }
           const after =
             action === 'auth.session_revoked'
               ? { reason: 'self' }

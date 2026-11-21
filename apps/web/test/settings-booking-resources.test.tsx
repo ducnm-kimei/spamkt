@@ -78,11 +78,14 @@ function setup({
       return json({
         publicEnabled: false,
         consentTextVersion: null,
+        reminders: { reminder_24h: true, reminder_2h: true },
         messageTemplates: {
           received: { text: 'Tin mặc định', isDefault: true },
           confirmed: { text: 'Tin mặc định', isDefault: true },
           proposed: { text: 'Tin mặc định', isDefault: true },
           rejected: { text: 'Tin mặc định', isDefault: true },
+          reminder_24h: { text: 'Tin mặc định', isDefault: true },
+          reminder_2h: { text: 'Tin mặc định', isDefault: true },
         },
       } satisfies components['schemas']['BookingSettingsDto']);
     if (call.path === '/services' && call.method === 'GET') return json({ items: [] });
