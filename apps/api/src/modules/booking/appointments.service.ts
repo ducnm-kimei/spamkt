@@ -5,7 +5,8 @@ import { and, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { AuditWriter } from '../audit/audit-writer.js';
-import { branchCovered, effectiveOf } from './booking-access.js';
+import { branchCovered, effectiveOf, isUuid } from './booking-access.js';
+import { loadAffected } from './appointment-affected.repository.js';
 import {
   appointmentAvailabilityQuerySchema,
   appointmentQuerySchema,
@@ -142,6 +143,71 @@ export class AppointmentsService {
           tx,
           and(access.where, appointmentScopeWhere({ userId: actor.userId, scope: approve }))!,
         ),
+      };
+    });
+  }
+  async affected(actor: Actor, raw: unknown): Promise<shared.AffectedAppointmentsResponse> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const access = await this.access(tx, actor);
+      const approve = shared.scopeOf(access.effective, 'appointment.approve');
+      if (!approve) throw denied();
+      const parsed = shared.affectedAppointmentsQuerySchema.safeParse(raw ?? {});
+      if (!parsed.success) throw new AppException(422, 'BAD_REQUEST');
+      const { branchId, from, to } = parsed.data;
+      if (branchId !== undefined) {
+        if (!isUuid(branchId)) throw scopedNotFound();
+        for (const scope of [access.scope, approve]) {
+          // Limit the branch helper to this scope, as on the write path.
+          const permissions = { 'appointment.create': scope };
+          if (
+            !(await branchCovered(
+              tx,
+              actor.userId,
+              { isOwner: false, permissions },
+              branchId,
+              true,
+            ))
+          )
+            throw scopedNotFound();
+        }
+      }
+      const first =
+        from ??
+        (
+          await tx.execute<{ today: string }>(sql`
+            SELECT (clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS today`)
+        ).rows[0]!.today;
+      const last =
+        to ??
+        new Date(Date.parse(first) + (shared.AFFECTED_DEFAULT_DAYS - 1) * 86_400_000)
+          .toISOString()
+          .slice(0, 10);
+      const span = Date.parse(last) - Date.parse(first);
+      if (span < 0 || span > 30 * 86_400_000) throw new AppException(422, 'BAD_REQUEST');
+      const fromMs = shared.localDayUtcRange(first)[0];
+      let toMs: number;
+      try {
+        toMs = shared.localDayUtcRange(last)[1];
+      } catch {
+        throw new AppException(422, 'BAD_REQUEST');
+      }
+      const list = await loadAffected(tx, {
+        scopeWhere: and(
+          access.where,
+          appointmentScopeWhere({ userId: actor.userId, scope: approve }),
+        )!,
+        ...(branchId === undefined ? {} : { branchId }),
+        fromMs,
+        toMs,
+      });
+      return {
+        items: list.slice(0, shared.AFFECTED_LIMIT).map((item) => ({
+          ...item,
+          startsAt: new Date(item.startsAt).toISOString(),
+          blockedUntil: new Date(item.blockedUntil).toISOString(),
+        })),
+        count: list.length,
+        truncated: list.length > shared.AFFECTED_LIMIT,
       };
     });
   }
