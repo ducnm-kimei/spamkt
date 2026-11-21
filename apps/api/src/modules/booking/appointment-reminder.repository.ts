@@ -81,14 +81,24 @@ export async function processAppointmentReminders(
     const reason = plan.action === 'skip' ? plan.reasonCode : null;
     const dueAt =
       plan.action === 'send' ? plan.dueAt : appointmentStartsAt - REMINDER_LEAD_MS[kind];
-    const inserted = (
-      await tx.execute<Reminder>(sql`INSERT INTO appointment_reminders
+    // due_at is immutable to spa_app. A prior queued plan for this same start has the
+    // same deterministic due time; only revive it when the current plan still permits sending.
+    const changed = (
+      await tx.execute<
+        Reminder & { reason: SkipReason | null }
+      >(sql`INSERT INTO appointment_reminders
       (id,tenant_id,branch_id,appointment_id,kind,starts_at,due_at,status,reason_code)
       VALUES (${uuid()},current_setting('app.tenant_id')::uuid,${row.branchId}::uuid,${id}::uuid,
         ${kind},${start}::timestamptz,${new Date(dueAt)},${reason ? 'skipped' : 'queued'},${reason})
-      ON CONFLICT ON CONSTRAINT appointment_reminders_dedupe_key DO NOTHING RETURNING id::text,kind`)
+      ON CONFLICT ON CONSTRAINT appointment_reminders_dedupe_key DO UPDATE
+        SET status='queued',reason_code=NULL,updated_at=clock_timestamp()
+        WHERE appointment_reminders.status='skipped'
+          AND appointment_reminders.reason_code IN ('rescheduled','not_confirmed')
+          AND appointment_reminders.outbound_message_id IS NULL
+          AND EXCLUDED.status='queued' AND appointment_reminders.due_at=EXCLUDED.due_at
+      RETURNING id::text,kind,reason_code AS reason`)
     ).rows[0];
-    if (inserted && reason) await record(tx, id, inserted, reason);
+    if (changed?.reason) await record(tx, id, changed, changed.reason);
   }
   const due = (
     await tx.execute<Reminder>(sql`SELECT id::text,kind,due_at AS "dueAt"

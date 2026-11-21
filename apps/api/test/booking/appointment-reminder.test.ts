@@ -168,6 +168,119 @@ it.each(['rescheduled', 'not_confirmed'])('invalidates pending rows: %s', async 
       after: { kind: reminder.kind, reminderId: reminder.id, reasonCode: reason },
     });
 });
+it.each(['rescheduled', 'not_confirmed'] as const)(
+  'revives %s rows on returning to A, then sends each reminder once',
+  async (reason) => {
+    const a = await appointment();
+    await run(a);
+    const original = (await state(a)).reminders;
+    await withTenant(f.tenant, (tx) =>
+      tx.execute(
+        reason === 'rescheduled'
+          ? sql`UPDATE appointments SET starts_at=starts_at+interval '1 hour',ends_at=ends_at+interval '1 hour',blocked_until=blocked_until+interval '1 hour' WHERE id=${a.id}`
+          : sql`UPDATE appointments SET status='cancelled' WHERE id=${a.id}`,
+      ),
+    );
+    expect(await run(a)).toBeNull();
+    expect(
+      (await state(a)).reminders.every((r) => r.status === 'skipped' && r.reason === reason),
+    ).toBe(true);
+    await withTenant(f.tenant, (tx) =>
+      tx.execute(
+        reason === 'rescheduled'
+          ? sql`UPDATE appointments SET starts_at=starts_at-interval '1 hour',ends_at=ends_at-interval '1 hour',blocked_until=blocked_until-interval '1 hour' WHERE id=${a.id}`
+          : sql`UPDATE appointments SET status='confirmed' WHERE id=${a.id}`,
+      ),
+    );
+    expect(await run(a)).toBe(due - early);
+    expect((await state(a)).reminders).toEqual(original);
+    await run(a, due);
+    await run(a, due);
+    const first = await state(a);
+    expect(first.messages).toHaveLength(1);
+    expect(first.jobs).toHaveLength(1);
+    expect(first.reminders[0]!.messageId).toBe(first.messages[0]!.id);
+    await run(a, Date.parse('2027-01-15T01:00:00Z'));
+    await run(a, Date.parse('2027-01-15T01:00:00Z'));
+    const both = await state(a);
+    expect(both.messages).toHaveLength(2);
+    expect(both.jobs).toHaveLength(2);
+    expect(new Set(both.reminders.map((r) => r.messageId)).size).toBe(2);
+    const audits = await withTenant(f.tenant, (tx) =>
+      tx.execute(sql`SELECT action FROM audit_logs WHERE object_id=${a.id}`),
+    );
+    expect(audits.rows.filter((r) => r.action === 'appointment_reminder.skipped')).toHaveLength(2);
+    expect(audits.rows.filter((r) => r.action === 'appointment_reminder.queued')).toHaveLength(2);
+  },
+);
+it.each(['queued', 'sent', 'skipped'] as const)(
+  'preserves a %s row already holding a message through A-B-A',
+  async (status) => {
+    const a = await appointment();
+    await run(a);
+    await run(a, due);
+    const saved = await withTenant(f.tenant, async (tx) => {
+      await tx.execute(sql`UPDATE appointment_reminders SET status=${status},reason_code=${status === 'skipped' ? 'rescheduled' : null}
+      WHERE appointment_id=${a.id} AND kind='reminder_24h'`);
+      return (
+        await tx.execute(
+          sql`SELECT * FROM appointment_reminders WHERE appointment_id=${a.id} AND kind='reminder_24h'`,
+        )
+      ).rows;
+    });
+    await withTenant(f.tenant, (tx) =>
+      tx.execute(
+        sql`UPDATE appointments SET starts_at=starts_at+interval '1 hour',ends_at=ends_at+interval '1 hour',blocked_until=blocked_until+interval '1 hour' WHERE id=${a.id}`,
+      ),
+    );
+    await run(a, due);
+    await withTenant(f.tenant, (tx) =>
+      tx.execute(
+        sql`UPDATE appointments SET starts_at=starts_at-interval '1 hour',ends_at=ends_at-interval '1 hour',blocked_until=blocked_until-interval '1 hour' WHERE id=${a.id}`,
+      ),
+    );
+    await run(a, due);
+    await run(a, due);
+    const after = await withTenant(f.tenant, (tx) =>
+      tx.execute(
+        sql`SELECT * FROM appointment_reminders WHERE appointment_id=${a.id} AND kind='reminder_24h'`,
+      ),
+    );
+    expect(after.rows).toEqual(saved);
+    expect((await state(a)).messages).toHaveLength(1);
+    expect((await state(a)).jobs).toHaveLength(1);
+  },
+);
+it.each([
+  'kind_disabled',
+  'no_conversation',
+  'channel_removed',
+  'due_passed',
+  'too_late',
+  'outside_window',
+  'opted_out',
+])('never revives another skip reason: %s', async (reason) => {
+  const a = await appointment();
+  await run(a);
+  const saved = await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`UPDATE appointment_reminders SET status='skipped',reason_code=${reason}
+        WHERE appointment_id=${a.id} AND kind='reminder_24h'`);
+    return (
+      await tx.execute(
+        sql`SELECT * FROM appointment_reminders WHERE appointment_id=${a.id} AND kind='reminder_24h'`,
+      )
+    ).rows;
+  });
+  await run(a, due);
+  await run(a, due);
+  const after = await withTenant(f.tenant, (tx) =>
+    tx.execute(
+      sql`SELECT * FROM appointment_reminders WHERE appointment_id=${a.id} AND kind='reminder_24h'`,
+    ),
+  );
+  expect(after.rows).toEqual(saved);
+  expect((await state(a)).messages).toEqual([]);
+});
 it.each([
   ['none', 'no_conversation'],
   ['removed', 'channel_removed'],

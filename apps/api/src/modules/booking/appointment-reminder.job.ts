@@ -35,10 +35,21 @@ export async function enqueueAppointmentReminder(
 
 const runner: JobRunner = {
   async run(data, job) {
-    const delay = await job.inTenant((tx) =>
-      processAppointmentReminders(tx, String(data.appointmentId), String(data.startsAt)),
-    );
-    if (delay !== null) await job.delay(Math.min(delay, 3_600_000));
+    const id = String(data.appointmentId);
+    const startsAt = String(data.startsAt);
+    const delay = await job.inTenant(async (tx) => {
+      const next = await processAppointmentReminders(tx, id, startsAt);
+      if (next !== null) return next;
+      const pending = (
+        await tx.execute<{ queued: boolean }>(sql`SELECT EXISTS (
+          SELECT 1 FROM appointment_reminders WHERE appointment_id=${id}::uuid
+            AND starts_at=${startsAt}::timestamptz AND status='queued'
+            AND outbound_message_id IS NULL) AS queued`)
+      ).rows[0]!.queued;
+      return pending ? 0 : null;
+    });
+    // A replay leaves the due row pending: back off instead of immediately scanning it again.
+    if (delay !== null) await job.delay(Math.min(delay <= 0 ? 60_000 : delay, 3_600_000));
   },
 };
 export const APPOINTMENT_REMINDER_HANDLERS: JobHandlers = {
