@@ -478,7 +478,7 @@ describe('GET /branches/:branchId/booking-settings/shift-coverage', () => {
     await readCoverage();
   });
 
-  it('counts a shift at another branch of the tenant and omits the fully covered day', async () => {
+  it('does not count a shift at another branch of the tenant toward coverage', async () => {
     const bid = await newBranch();
     const other = await newBranch();
     const userId = await newPerformer(bid);
@@ -493,8 +493,8 @@ describe('GET /branches/:branchId/booking-settings/shift-coverage', () => {
       windowDays: 14,
       from: days[0],
       activePerformers: 1,
-      performersWithoutShift: 0,
-      uncoveredDays: days.slice(1).map((date) => ({ date, missing: 1 })),
+      performersWithoutShift: 1,
+      uncoveredDays: days.map((date) => ({ date, missing: 1 })),
     });
   });
 });

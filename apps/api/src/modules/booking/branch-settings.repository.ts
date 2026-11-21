@@ -65,7 +65,7 @@ export async function bumpSettings(tx: Tx, branchId: string, s: Scalars) {
   )[0]!;
 }
 
-/** Roster is branch-scoped. A performer's shifts anywhere in this tenant count toward coverage. */
+/** Roster and shifts are branch-scoped. */
 export async function shiftCoverage(tx: Tx, branchId: string, fromDate?: string) {
   const [coverage] = await rowsOf<Omit<ShiftCoverage, 'windowDays'>>(
     tx,
@@ -81,6 +81,7 @@ export async function shiftCoverage(tx: Tx, branchId: string, fromDate?: string)
         SELECT DISTINCT s.user_id, s.work_date
         FROM performers p
         JOIN shifts s ON s.tenant_id = p.tenant_id AND s.user_id = p.user_id
+          AND s.branch_id = ${branchId}::uuid
         CROSS JOIN window_start w
         WHERE s.starts_at >= (w.day::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
           AND s.starts_at < ((w.day + ${SHIFT_COVERAGE_WINDOW_DAYS}::int)::timestamp
