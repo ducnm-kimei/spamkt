@@ -59,6 +59,21 @@ export const timeOffListQuerySchema = z
     'ordered range of at most 62 days',
   );
 export const timeOffCancelSchema = z.strictObject({ version: z.int32().min(1) });
+export const timeOffApproveSchema = timeOffCancelSchema;
+export const timeOffRejectSchema = z.strictObject({
+  version: z.int32().min(1),
+  reason: z
+    .string()
+    .refine(
+      (value) => !value.includes('\u0000') && isWellFormedText(value),
+      'NUL or lone surrogate',
+    )
+    .transform((value) => value.trim())
+    .refine(
+      (value) => [...value].length >= 1 && [...value].length <= 200,
+      'reason must be 1-200 chars',
+    ),
+});
 
 export function timeOffRangeMs(body: TimeOffCreateBody): [number, number] {
   let range: [number, number];
@@ -88,4 +103,11 @@ export type TimeOffDto = {
   decidedAt: string | null;
   decisionReason: string | null;
   version: number;
+};
+
+export type TimeOffDecisionResult = {
+  request: TimeOffDto;
+  /** At most 200 IDs; affectedCount includes every affected appointment. */
+  affectedAppointmentIds: string[];
+  affectedCount: number;
 };

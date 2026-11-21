@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { timeOffCreateSchema, timeOffRangeMs } from './shift-requests.ts';
+import * as requests from './shift-requests.ts';
+
+const { timeOffCreateSchema, timeOffRangeMs } = requests;
 
 describe('time-off request contracts', () => {
   it.each([
@@ -63,5 +65,30 @@ describe('time-off request contracts', () => {
     });
     expect(parsed.success).toBe(true);
     if (parsed.success) expect(parsed.data.reason).toBeUndefined();
+  });
+});
+
+describe('time-off decision contracts', () => {
+  it('uses the cancellation version contract for approval', () => {
+    expect(requests.timeOffApproveSchema).toBe(requests.timeOffCancelSchema);
+  });
+
+  it('trims rejection reasons and accepts 200 Unicode code points', () => {
+    const reason = '🌿'.repeat(200);
+    expect(requests.timeOffRejectSchema.safeParse({ version: 1, reason: ` ${reason} ` })).toEqual({
+      success: true,
+      data: { version: 1, reason },
+    });
+  });
+
+  it.each([
+    { version: 1 },
+    { version: 1, reason: ' ' },
+    { version: 1, reason: 'x'.repeat(201) },
+    { version: 1, reason: '\u0000' },
+    { version: 1, reason: '\ud800' },
+    { version: 0, reason: 'Valid reason' },
+  ])('rejects invalid rejection input %j', (body) => {
+    expect(requests.timeOffRejectSchema.safeParse(body).success).toBe(false);
   });
 });

@@ -108,6 +108,7 @@ describe('audit action catalogue', () => {
       'tenant.settings_changed',
       'time_off.cancelled',
       'time_off.created_by_manager',
+      'time_off.decided',
       'time_off.requested',
       'user.activation_link_created',
       'user.created',

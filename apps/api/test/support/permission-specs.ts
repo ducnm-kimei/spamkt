@@ -552,6 +552,25 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     body: () => ({ version: 1 }),
     note: 'The literal :branchId is malformed; self-only cancellation is covered in time-off-http.test.ts.',
   },
+  // S5-06b: the generic driver leaves :branchId literal. The route metadata supplies the
+  // shift.manage gate; real branch success, scope and tenant cases are in time-off-http.test.ts.
+  'GET /branches/:branchId/time-off/:id': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /branches/:branchId/time-off/:id/approve': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
+  },
+  'POST /branches/:branchId/time-off/:id/reject': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1, reason: 'Unable to cover the shift' }),
+  },
   'GET /branches/:branchId/booking-settings/shift-coverage': {
     kind: 'none',
     ok: 404,

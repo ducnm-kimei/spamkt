@@ -372,6 +372,12 @@ export const AUDIT_ACTIONS = Object.freeze({
     userId: uuid,
     allDay: flag,
   }),
+  'time_off.decided': define('time_off', BY_USER, REQUIRED, {
+    branchId: uuid,
+    userId: uuid,
+    status: z.enum(['approved', 'rejected']),
+    affectedCount: count,
+  }),
   'staff_skill.changed': define('user', BY_USER, REQUIRED, {
     branchId: uuid,
     fieldCodes: z
