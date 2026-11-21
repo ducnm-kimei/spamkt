@@ -13,9 +13,9 @@ export const SHIFT_REQUEST_ERROR_CODES = {
 const reasonSchema = z
   .string()
   .refine((value) => !value.includes('\u0000') && isWellFormedText(value), 'NUL or lone surrogate')
-  .transform((value) => value.trim())
+  .transform((value) => value.trim() || undefined)
   .refine(
-    (value) => [...value].length >= 1 && [...value].length <= 500,
+    (value) => value === undefined || ([...value].length >= 1 && [...value].length <= 500),
     'reason must be 1-500 chars',
   );
 

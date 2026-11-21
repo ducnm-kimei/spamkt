@@ -1,5 +1,6 @@
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
+import { utcMsToLocal } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -18,7 +19,7 @@ import {
 } from '../support/session-http.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
-type Key = 'owner' | 'manager' | 'register' | 'none' | 'foreign';
+type Key = 'owner' | 'manager' | 'register' | 'registerB' | 'none' | 'foreign';
 let server: Server;
 let tenant: string;
 let foreignTenant: string;
@@ -27,6 +28,10 @@ let B: string;
 let actors: Record<Key, SignedIn>;
 
 const path = (branch = A) => `/branches/${branch}/time-off`;
+const futureDate = (days: number) =>
+  new Date(Date.parse(utcMsToLocal(Date.now()).date) + days * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
 const call = (key: Key, method: string, url: string, body?: unknown) =>
   send(
     server.port,
@@ -39,7 +44,7 @@ const call = (key: Key, method: string, url: string, body?: unknown) =>
     },
   );
 const allDay = (
-  fromDate = '2027-01-04',
+  fromDate = futureDate(30),
   toDate = fromDate,
   extra: Record<string, unknown> = {},
 ) => ({ allDay: true, fromDate, toDate, ...extra });
@@ -47,7 +52,7 @@ const allDay = (
 beforeAll(async () => {
   [tenant, foreignTenant] = [await createTestTenant(), await createTestTenant()];
   const entries: [Key, SignedIn][] = [];
-  for (const key of ['owner', 'manager', 'register', 'none', 'foreign'] as const)
+  for (const key of ['owner', 'manager', 'register', 'registerB', 'none', 'foreign'] as const)
     entries.push([
       key,
       await signedIn(key === 'foreign' ? foreignTenant : tenant, `Time off ${key}`),
@@ -63,9 +68,11 @@ beforeAll(async () => {
     const ids = await seedSystemRoles(tx, tenant);
     const managerRole = uuid();
     const registerRole = uuid();
+    const viewRole = uuid();
     await tx.insert(roles).values([
       { id: managerRole, tenantId: tenant, name: `Time manager ${managerRole}` },
       { id: registerRole, tenantId: tenant, name: `Time register ${registerRole}` },
+      { id: viewRole, tenantId: tenant, name: `Time view ${viewRole}` },
     ]);
     await tx.insert(rolePermissions).values([
       {
@@ -80,17 +87,23 @@ beforeAll(async () => {
         permissionKey: 'shift.register',
         scope: 'own',
       },
+      { tenantId: tenant, roleId: viewRole, permissionKey: 'shift.view', scope: 'own' },
     ]);
     await tx.insert(userBranchRoles).values([
       { tenantId: tenant, userId: actors.owner.userId, roleId: ids.owner, branchId: null },
       { tenantId: tenant, userId: actors.manager.userId, roleId: managerRole, branchId: A },
       { tenantId: tenant, userId: actors.register.userId, roleId: registerRole, branchId: A },
       { tenantId: tenant, userId: actors.register.userId, roleId: registerRole, branchId: B },
+      { tenantId: tenant, userId: actors.registerB.userId, roleId: registerRole, branchId: B },
+      { tenantId: tenant, userId: actors.registerB.userId, roleId: viewRole, branchId: A },
     ]);
     for (const branchId of [A, B])
       for (const key of ['manager', 'register'] as const)
         await tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
           VALUES (${tenant}::uuid, ${branchId}::uuid, ${actors[key].userId}::uuid)`);
+    await tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
+      VALUES (${tenant}::uuid, ${A}::uuid, ${actors.owner.userId}::uuid),
+        (${tenant}::uuid, ${A}::uuid, ${actors.registerB.userId}::uuid)`);
   });
 
   await withTenant(foreignTenant, async (tx) => {
@@ -120,9 +133,12 @@ afterAll(async () => {
 describe('time-off HTTP', () => {
   it('enforces permissions, branch scope and tenant isolation', async () => {
     expect(codeOf(await call('none', 'POST', path(), allDay()))).toBe('403 PERMISSION_DENIED');
-    expect(codeOf(await call('none', 'GET', `${path()}?from=2027-01-01&to=2027-01-02`))).toBe(
+    expect(codeOf(await call('none', 'POST', path(), { unexpected: true }))).toBe(
       '403 PERMISSION_DENIED',
     );
+    expect(
+      codeOf(await call('none', 'GET', `${path()}?from=${futureDate(30)}&to=${futureDate(31)}`)),
+    ).toBe('403 PERMISSION_DENIED');
     expect(codeOf(await call('none', 'POST', `${path()}/${uuid()}/cancel`, { version: 1 }))).toBe(
       '403 PERMISSION_DENIED',
     );
@@ -132,7 +148,7 @@ describe('time-off HTTP', () => {
           'register',
           'POST',
           path(),
-          allDay('2027-01-04', '2027-01-04', { userId: actors.manager.userId }),
+          allDay(futureDate(30), futureDate(30), { userId: actors.manager.userId }),
         ),
       ),
     ).toBe('404 NOT_FOUND');
@@ -142,14 +158,40 @@ describe('time-off HTTP', () => {
           'manager',
           'POST',
           path(B),
-          allDay('2027-01-04', '2027-01-04', { userId: actors.register.userId }),
+          allDay(futureDate(30), futureDate(30), { userId: actors.register.userId }),
         ),
       ),
     ).toBe('404 NOT_FOUND');
     expect(codeOf(await call('foreign', 'POST', path(), allDay()))).toBe('404 NOT_FOUND');
     expect(
       codeOf(
-        await call('manager', 'GET', `/branches/${uuid()}/time-off?from=2027-01-01&to=2027-01-02`),
+        await call(
+          'manager',
+          'GET',
+          `/branches/${uuid()}/time-off?from=${futureDate(30)}&to=${futureDate(31)}`,
+        ),
+      ),
+    ).toBe('404 NOT_FOUND');
+  });
+
+  it('requires the register scope to cover the branch for create, list, and cancel', async () => {
+    const date = futureDate(30);
+    expect(codeOf(await call('registerB', 'POST', path(), allDay(date)))).toBe('404 NOT_FOUND');
+    expect(codeOf(await call('registerB', 'GET', `${path()}?from=${date}&to=${date}`))).toBe(
+      '404 NOT_FOUND',
+    );
+    const managerCreated = await call(
+      'manager',
+      'POST',
+      path(),
+      allDay(date, date, { userId: actors.registerB.userId }),
+    );
+    expect(managerCreated.status, managerCreated.text).toBe(201);
+    expect(
+      codeOf(
+        await call('registerB', 'POST', `${path()}/${json(managerCreated.text).id}/cancel`, {
+          version: 1,
+        }),
       ),
     ).toBe('404 NOT_FOUND');
   });
@@ -160,7 +202,7 @@ describe('time-off HTTP', () => {
       'register',
       'POST',
       path(),
-      allDay('2027-01-04', '2027-01-04', { reason }),
+      allDay(futureDate(30), futureDate(30), { reason }),
     );
     expect(own.status, own.text).toBe(201);
     expect(json(own.text)).toMatchObject({
@@ -175,7 +217,7 @@ describe('time-off HTTP', () => {
       'manager',
       'POST',
       path(),
-      allDay('2027-01-06', '2027-01-06', { userId: actors.register.userId, reason }),
+      allDay(futureDate(32), futureDate(32), { userId: actors.register.userId, reason }),
     );
     expect(managed.status, managed.text).toBe(201);
     expect(json(managed.text)).toMatchObject({
@@ -207,10 +249,29 @@ describe('time-off HTTP', () => {
   });
 
   it('lists own requests to staff and all branch requests to managers', async () => {
-    const managerRequest = await call('manager', 'POST', path(), allDay('2027-01-08'));
+    const selfRowsBefore = await withTenant(tenant, (tx) =>
+      tx.execute(sql`SELECT id FROM time_off_requests
+        WHERE branch_id = ${A}::uuid AND user_id = ${actors.manager.userId}::uuid`),
+    );
+    const managerSelf = await call('manager', 'POST', path(), allDay(futureDate(34)));
+    expect(managerSelf.status, managerSelf.text).toBe(404);
+    const selfRowsAfter = await withTenant(tenant, (tx) =>
+      tx.execute(sql`SELECT id FROM time_off_requests
+        WHERE branch_id = ${A}::uuid AND user_id = ${actors.manager.userId}::uuid`),
+    );
+    expect(selfRowsAfter.rows).toEqual(selfRowsBefore.rows);
+
+    const managerRequest = await call(
+      'manager',
+      'POST',
+      path(),
+      allDay(futureDate(34), futureDate(34), { userId: actors.owner.userId }),
+    );
     expect(managerRequest.status, managerRequest.text).toBe(201);
-    const ownList = await call('register', 'GET', `${path()}?from=2027-01-01&to=2027-01-31`);
-    const managerList = await call('manager', 'GET', `${path()}?from=2027-01-01&to=2027-01-31`);
+    const from = futureDate(25);
+    const to = futureDate(50);
+    const ownList = await call('register', 'GET', `${path()}?from=${from}&to=${to}`);
+    const managerList = await call('manager', 'GET', `${path()}?from=${from}&to=${to}`);
     expect(ownList.status, ownList.text).toBe(200);
     expect(
       (json(ownList.text).items as { userId: string }[]).every(
@@ -225,14 +286,14 @@ describe('time-off HTTP', () => {
 
   it('validates range and cancels only pending requests with optimistic versioning', async () => {
     for (const body of [
-      allDay('2027-01-01', '2027-03-04'),
-      allDay('2027-01-01', '2027-01-01', { reason: 'x'.repeat(501) }),
+      allDay(futureDate(60), futureDate(123)),
+      allDay(futureDate(60), futureDate(60), { reason: 'x'.repeat(501) }),
     ])
       expect(codeOf(await call('register', 'POST', path(), body))).toBe('400 BAD_REQUEST');
     expect(codeOf(await call('register', 'POST', path(), allDay('2020-01-01')))).toBe(
       '422 TIME_OFF_IN_PAST',
     );
-    const request = await call('register', 'POST', path(), allDay('2027-02-01'));
+    const request = await call('register', 'POST', path(), allDay(futureDate(40)));
     expect(request.status, request.text).toBe(201);
     const id = json(request.text).id as string;
     expect(codeOf(await call('register', 'POST', `${path()}/${id}/cancel`, { version: 2 }))).toBe(
@@ -247,7 +308,8 @@ describe('time-off HTTP', () => {
   });
 
   it('blocks active overlaps across branches but ignores cancelled requests', async () => {
-    const pending = await call('register', 'POST', path(), allDay('2027-03-01'));
+    const date = futureDate(50);
+    const pending = await call('register', 'POST', path(), allDay(date));
     expect(pending.status, pending.text).toBe(201);
     expect(
       codeOf(
@@ -255,7 +317,7 @@ describe('time-off HTTP', () => {
           'owner',
           'POST',
           path(B),
-          allDay('2027-03-01', '2027-03-01', { userId: actors.register.userId }),
+          allDay(date, date, { userId: actors.register.userId }),
         ),
       ),
     ).toBe('409 TIME_OFF_OVERLAP');
@@ -266,7 +328,7 @@ describe('time-off HTTP', () => {
       'owner',
       'POST',
       path(B),
-      allDay('2027-03-01', '2027-03-01', { userId: actors.register.userId }),
+      allDay(date, date, { userId: actors.register.userId }),
     );
     expect(afterCancel.status, afterCancel.text).toBe(201);
     expect(json(afterCancel.text).status).toBe('approved');

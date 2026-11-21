@@ -53,4 +53,15 @@ describe('time-off request contracts', () => {
       }).success,
     ).toBe(true);
   });
+
+  it('treats an empty reason as absent', () => {
+    const parsed = timeOffCreateSchema.safeParse({
+      allDay: true,
+      fromDate: '2026-12-01',
+      toDate: '2026-12-01',
+      reason: '',
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.reason).toBeUndefined();
+  });
 });

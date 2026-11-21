@@ -22,15 +22,17 @@ export class TimeOffService {
   create(actor: Actor, rawBranchId: string, raw: unknown, context?: AuditContext) {
     return withTenant(actor.tenantId, async (tx) => {
       const p = await effectiveOf(tx, actor.userId);
+      requireAny(p, ['shift.register', 'shift.manage']);
       const parsed = shared.timeOffCreateSchema.safeParse(raw);
       if (!parsed.success) throw bad();
-      requireAny(p, ['shift.register', 'shift.manage']);
       if (!isUuid(rawBranchId)) throw missing();
       const branchId = rawBranchId.toLowerCase();
       const body = parsed.data;
       const target = (body.userId ?? actor.userId).toLowerCase();
       const access = await timeOffAccess(tx, actor.userId, p, branchId);
-      const selfRequest = target === actor.userId.toLowerCase() && access.register;
+      const targetIsSelf = target === actor.userId.toLowerCase();
+      if (targetIsSelf && !access.register) throw missing();
+      const selfRequest = targetIsSelf;
       if (!selfRequest && !access.manage) {
         if (shared.scopeOf(p, 'shift.register') || shared.scopeOf(p, 'shift.manage'))
           throw missing();

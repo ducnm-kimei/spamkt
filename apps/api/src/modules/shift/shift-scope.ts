@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { isUuid, requireAny } from '../booking/booking-access.js';
 
-type Key = 'shift.manage' | 'shift.view';
+type Key = 'shift.manage' | 'shift.register' | 'shift.view';
 export const requireShiftKey = (p: EffectivePermissions, key: Key): void => requireAny(p, [key]);
 
 /** A broader grant at another branch must not broaden an own grant at this branch. */
@@ -25,13 +25,13 @@ export async function shiftBranchCovered(
   if (!isUuid(branchId)) return false;
   const scope = scopeOf(effective, key);
   if (scope === undefined) return false;
-  const own = key === 'shift.view' && scope.own;
+  const own = (key === 'shift.view' || key === 'shift.register') && scope.own;
   const { rows } = await tx.execute(sql`SELECT 1 FROM branches b
     WHERE b.id = ${branchId}::uuid AND b.status = 'active' AND (${scope.all}::boolean
       OR b.id = ANY(${sql.param(scope.branchIds)}::uuid[])
       OR (${own}::boolean AND EXISTS (SELECT 1 FROM user_branch_roles r
         JOIN role_permissions rp ON rp.tenant_id = r.tenant_id AND rp.role_id = r.role_id
-          AND rp.permission_key = 'shift.view'
+          AND rp.permission_key = ${key}
         WHERE r.tenant_id = b.tenant_id AND r.user_id = ${userId}::uuid
           AND (r.branch_id = b.id OR r.branch_id IS NULL))))`);
   return rows.length > 0;
@@ -44,13 +44,17 @@ export async function timeOffAccess(
   branchId: string,
 ): Promise<{ manage: boolean; register: boolean }> {
   const manage = await shiftBranchCovered(tx, userId, effective, branchId, 'shift.manage');
-  const registerScope = scopeOf(effective, 'shift.register');
+  const registerCovered = await shiftBranchCovered(
+    tx,
+    userId,
+    effective,
+    branchId,
+    'shift.register',
+  );
   const register =
-    registerScope !== undefined &&
-    isUuid(branchId) &&
+    registerCovered &&
     (
       await tx.execute(sql`SELECT 1 FROM branch_performers p
-      JOIN branches b ON b.id = p.branch_id AND b.status = 'active'
       WHERE p.branch_id = ${branchId}::uuid AND p.user_id = ${userId}::uuid
         AND p.status = 'active'`)
     ).rows.length > 0;
