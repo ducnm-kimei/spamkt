@@ -198,7 +198,11 @@ describe('branchBookingSettingsPutSchema', () => {
   const hours = (...list: [number, string, string][]) =>
     list.map(([weekday, opensAt, closesAt]) => ({ weekday, opensAt, closesAt }));
   it.each<[string, Record<string, unknown>, boolean]>([
-    ['base', {}, true],
+    ['useShifts omitted (legacy client)', {}, true],
+    ['useShifts enabled', { useShifts: true }, true],
+    ['useShifts disabled', { useShifts: false }, true],
+    ['useShifts string', { useShifts: 'yes' }, false],
+    ['unknown key', { unknown: true }, false],
     ['version 3', { version: 3 }, true],
     ['version -1', { version: -1 }, false],
     ['version 1.5', { version: 1.5 }, false],
@@ -409,6 +413,7 @@ describe('response schemas', () => {
     const settings = {
       branchId: U1,
       version: 0,
+      useShifts: false,
       minLeadMinutes: 60,
       maxAdvanceDays: 14,
       slotStepMinutes: 15,
@@ -416,6 +421,7 @@ describe('response schemas', () => {
       closures: [{ date: '2026-12-31', reason: null }],
     };
     expect(ok(branchBookingSettingsSchema, settings)).toBe(true);
+    expect(ok(branchBookingSettingsSchema, { ...settings, useShifts: undefined })).toBe(false);
     expect(ok(branchBookingSettingsSchema, { ...settings, autoApprove: false })).toBe(false);
     expect(
       ok(staffSkillsEntrySchema, {

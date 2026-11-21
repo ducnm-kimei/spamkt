@@ -528,6 +528,12 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
   },
   'GET /branches/:branchId/booking-settings': { kind: 'none', ok: 404, okCode: 'NOT_FOUND' },
+  'GET /branches/:branchId/booking-settings/shift-coverage': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Literal :branchId is malformed; real branch scope/tenant cases: test/booking/branch-settings-http.test.ts.',
+  },
   'PUT /branches/:branchId/booking-settings': {
     kind: 'none',
     body: () => ({

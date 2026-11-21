@@ -10,7 +10,15 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app.module.js';
-import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
+import {
+  branchPerformers,
+  branches,
+  rolePermissions,
+  roles,
+  userBranchRoles,
+  users,
+} from '../../src/db/schema/index.js';
+import { lockRbacRevision } from '../../src/modules/rbac/revision-lock.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { send } from '../support/http.js';
@@ -42,6 +50,7 @@ const call = (key: Key, method: string, path: string, body?: unknown) =>
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 const path = (branch: string) => `/branches/${branch}/booking-settings`;
+const coveragePath = (branch: string) => `${path(branch)}/shift-coverage`;
 const problemOf = (text: string) => {
   const b = json(text);
   delete b.requestId;
@@ -82,6 +91,52 @@ const newBranch = async () => {
   );
   return id;
 };
+const newPerformer = (
+  branchId: string,
+  status: 'active' | 'inactive' = 'active',
+  disabled = false,
+  withRole = true,
+) =>
+  withTenant(ta, async (tx) => {
+    const userId = uuidv7();
+    await lockRbacRevision(tx);
+    await tx.insert(users).values({
+      id: userId,
+      tenantId: ta,
+      fullName: 'Coverage performer',
+      email: `${userId}@test.vn`,
+      status: disabled ? 'disabled' : 'active',
+      disabledAt: disabled ? new Date() : null,
+    });
+    await tx.insert(branchPerformers).values({ tenantId: ta, branchId, userId, status });
+    if (withRole) {
+      const ids = await seedSystemRoles(tx, ta);
+      await tx.insert(userBranchRoles).values({
+        tenantId: ta,
+        userId,
+        roleId: ids.technician,
+        branchId,
+      });
+    }
+    return userId;
+  });
+
+const coverageDates = () =>
+  withTenant(ta, async (tx) => {
+    const { rows } = await tx.execute<{ date: string }>(
+      sql`SELECT to_char((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + n, 'YYYY-MM-DD') AS date
+        FROM generate_series(-1, 14) AS days(n) ORDER BY n`,
+    );
+    return rows.map(({ date }) => date);
+  });
+const seedShift = (branchId: string, userId: string, date: string, hour = 1) =>
+  withTenant(ta, (tx) =>
+    tx.execute(sql`INSERT INTO shifts (id, tenant_id, branch_id, user_id, work_date, starts_at,
+      ends_at, created_by) VALUES (${uuidv7()}, ${ta}, ${branchId}, ${userId}, ${date}::date,
+      ((${date}::date + make_time(${hour}::int, 0, 0)) AT TIME ZONE 'Asia/Ho_Chi_Minh'),
+      ((${date}::date + make_time(${hour}::int, 30, 0)) AT TIME ZONE 'Asia/Ho_Chi_Minh'),
+      ${actors.owner.userId})`),
+  );
 
 beforeAll(async () => {
   [ta, tb] = [await createTestTenant(), await createTestTenant()];
@@ -178,6 +233,7 @@ describe('/branches/:branchId/booking-settings', () => {
       minLeadMinutes: 60,
       maxAdvanceDays: 14,
       slotStepMinutes: 15,
+      useShifts: false,
       openingHours: [],
       closures: [],
     });
@@ -225,6 +281,66 @@ describe('/branches/:branchId/booking-settings', () => {
     ]);
     expect(first.map((r) => r.status).sort()).toEqual([200, 409]);
     expect((await read('owner', fresh)).version).toBe(1);
+  });
+
+  it('enables shifts on the first save and audits the change from the default', async () => {
+    const bid = await newBranch();
+    const reply = await put('owner', bid, payload({ useShifts: true }));
+    expect(reply.status, reply.text).toBe(200);
+    expect(await read('owner', bid)).toMatchObject({ version: 1, useShifts: true });
+    const rows = await audits(ta, bid);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.after.fieldCodes).toContain('use_shifts');
+  });
+
+  it('toggles shifts with versioning, preserves the setting for legacy PUTs and leaves appointments intact', async () => {
+    const bid = await newBranch();
+    const performer = await newPerformer(bid);
+    const service = uuidv7();
+    const customer = uuidv7();
+    const appointment = uuidv7();
+    await withTenant(ta, async (tx) => {
+      await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes)
+        VALUES (${service}, ${ta}, 'Coverage treatment', 30)`);
+      await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
+        VALUES (${ta}, ${bid}, ${service})`);
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
+        VALUES (${customer}, ${ta}, ${bid}, 'manual')`);
+      await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id,
+        service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by)
+        VALUES (${appointment}, ${ta}, ${customer}, ${bid}, ${service}, ${performer},
+        now() + interval '1 day', now() + interval '1 day 30 minutes',
+        now() + interval '1 day 30 minutes', 'confirmed', 'staff', ${actors.owner.userId})`);
+    });
+    const appointments = () =>
+      withTenant(
+        ta,
+        async (tx) =>
+          (await tx.execute(sql`SELECT * FROM appointments WHERE branch_id = ${bid}::uuid`)).rows,
+      );
+    const before = await appointments();
+    expect(before).toMatchObject([{ id: appointment, status: 'confirmed' }]);
+    expect((await put('owner', bid, payload())).status).toBe(200);
+    expect(await read('owner', bid)).toMatchObject({ version: 1, useShifts: false });
+    const enabled = await put('owner', bid, payload({ version: 1, useShifts: true }));
+    expect(enabled.status, enabled.text).toBe(200);
+    expect(await read('owner', bid)).toMatchObject({ version: 2, useShifts: true });
+    expect(await appointments()).toEqual(before);
+    const afterEnable = await audits(ta, bid);
+    expect(afterEnable).toHaveLength(2);
+    expect(afterEnable[1]!.after.fieldCodes).toEqual(['use_shifts']);
+
+    for (const same of [payload({ version: 2 }), payload({ version: 2, useShifts: true })]) {
+      const reply = await put('owner', bid, same);
+      expect(reply.status, reply.text).toBe(200);
+      expect(json(reply.text)).toMatchObject({ version: 2, useShifts: true });
+    }
+    expect(await audits(ta, bid)).toEqual(afterEnable);
+
+    const disabled = await put('owner', bid, payload({ version: 2, useShifts: false }));
+    expect(disabled.status, disabled.text).toBe(200);
+    expect(await read('owner', bid)).toMatchObject({ version: 3, useShifts: false });
+    expect(await appointments()).toEqual(before);
   });
 
   it('rejects bad bodies with 400 and leaves nothing behind', async () => {
@@ -289,5 +405,121 @@ describe('/branches/:branchId/booking-settings', () => {
     expect(JSON.stringify(rows)).not.toContain(MARKER);
     expect(JSON.stringify(rows)).not.toContain('2027-01-01');
     expect(logs.join('\n')).not.toContain(MARKER);
+  });
+});
+
+describe('GET /branches/:branchId/booking-settings/shift-coverage', () => {
+  it('requires booking.settings in scope and sees a revocation on the same session', async () => {
+    const allowed = await call('settingsA', 'GET', coveragePath(A));
+    expect(allowed.status, allowed.text).toBe(200);
+    expect(allowed.headers['cache-control']).toBe('no-store');
+    expect(codeOf(await call('saleA', 'GET', coveragePath(A)))).toBe('403 PERMISSION_DENIED');
+    const misses = await Promise.all([
+      call('settingsA', 'GET', coveragePath(B)),
+      call('ownerT2', 'GET', coveragePath(A)),
+    ]);
+    for (const miss of misses) expect(codeOf(miss)).toBe('404 NOT_FOUND');
+    expect(problemOf(misses[0]!.text)).toEqual(problemOf(misses[1]!.text));
+    const assignments = await withTenant(ta, async (tx) => {
+      await lockRbacRevision(tx);
+      return (
+        await tx.execute<{ role_id: string }>(sql`DELETE FROM user_branch_roles
+          WHERE user_id = ${actors.settingsA.userId}::uuid AND branch_id = ${A}::uuid
+          RETURNING role_id`)
+      ).rows;
+    });
+    expect(assignments).toHaveLength(1);
+    try {
+      expect(codeOf(await call('settingsA', 'GET', coveragePath(A)))).toBe('403 PERMISSION_DENIED');
+    } finally {
+      await withTenant(ta, async (tx) => {
+        await lockRbacRevision(tx);
+        await tx.insert(userBranchRoles).values({
+          tenantId: ta,
+          userId: actors.settingsA.userId,
+          roleId: assignments[0]!.role_id,
+          branchId: A,
+        });
+      });
+    }
+  });
+
+  it('counts each active performer once per local date and ignores shifts outside the 14-day window', async () => {
+    const bid = await newBranch();
+    const scheduled = await newPerformer(bid);
+    const unscheduled = await newPerformer(bid);
+    const dates = await coverageDates();
+    const days = dates.slice(1, -1);
+    await seedShift(bid, scheduled, days[0]!);
+    await seedShift(bid, scheduled, days[0]!, 2);
+    await seedShift(bid, scheduled, days[3]!);
+    await seedShift(bid, unscheduled, dates[0]!);
+    await seedShift(bid, unscheduled, dates[15]!);
+
+    const reply = await call('owner', 'GET', coveragePath(bid));
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text)).toEqual({
+      windowDays: 14,
+      from: days[0],
+      activePerformers: 2,
+      performersWithoutShift: 1,
+      uncoveredDays: days.map((date, i) => ({ date, missing: i === 0 || i === 3 ? 1 : 2 })),
+    });
+  });
+
+  it('returns no uncovered days when the branch has no active performers with active accounts', async () => {
+    const bid = await newBranch();
+    const [, today] = await coverageDates();
+    const expected = {
+      windowDays: 14,
+      from: today,
+      activePerformers: 0,
+      performersWithoutShift: 0,
+      uncoveredDays: [],
+    };
+    const readCoverage = async () => {
+      const reply = await call('owner', 'GET', coveragePath(bid));
+      expect(reply.status, reply.text).toBe(200);
+      expect(json(reply.text)).toEqual(expected);
+    };
+    await readCoverage();
+    await newPerformer(bid, 'inactive');
+    await newPerformer(bid, 'active', true);
+    await readCoverage();
+  });
+
+  it('does not count an active performer without a role at the branch', async () => {
+    const bid = await newBranch();
+    await newPerformer(bid, 'active', false, false);
+    const [, today] = await coverageDates();
+    const reply = await call('owner', 'GET', coveragePath(bid));
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text)).toEqual({
+      windowDays: 14,
+      from: today,
+      activePerformers: 0,
+      performersWithoutShift: 0,
+      uncoveredDays: [],
+    });
+  });
+
+  it('does not count a shift at another branch of the tenant toward coverage', async () => {
+    const bid = await newBranch();
+    const other = await newBranch();
+    const userId = await newPerformer(bid);
+    await withTenant(ta, (tx) =>
+      tx.insert(branchPerformers).values({ tenantId: ta, branchId: other, userId }),
+    );
+    const days = (await coverageDates()).slice(1, -1);
+    await seedShift(other, userId, days[0]!);
+    const reply = await call('owner', 'GET', coveragePath(bid));
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text)).toEqual({
+      windowDays: 14,
+      from: days[0],
+      activePerformers: 1,
+      performersWithoutShift: 1,
+      uncoveredDays: days.map((date) => ({ date, missing: 1 })),
+    });
   });
 });

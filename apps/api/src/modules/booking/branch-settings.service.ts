@@ -61,11 +61,17 @@ export class BranchSettingsService {
     return this.inBranch(actor, branchId, (tx) => this.read(tx, branchId, false));
   }
 
+  coverage(actor: Actor, branchId: string) {
+    return this.inBranch(actor, branchId, async (tx) =>
+      shared.shiftCoverageSchema.parse(await repo.shiftCoverage(tx, branchId)),
+    );
+  }
+
   async put(actor: Actor, branchId: string, raw: unknown, c?: AuditContext) {
     const parsed = shared.branchBookingSettingsPutSchema.safeParse(raw);
     if (!parsed.success) throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
     const b = parsed.data;
-    const next: repo.Scalars = {
+    const scalars = {
       minLeadMinutes: b.minLeadMinutes,
       maxAdvanceDays: b.maxAdvanceDays,
       slotStepMinutes: b.slotStepMinutes,
@@ -74,9 +80,13 @@ export class BranchSettingsService {
       const first = b.version === 0;
       // version 0: insert (a concurrent first write wins: 409). Else lock the row, check version.
       const cur = first
-        ? await repo.insertSettings(tx, branchId, next)
+        ? await repo.insertSettings(tx, branchId, {
+            ...scalars,
+            useShifts: b.useShifts ?? repo.DEFAULT_SCALARS.useShifts,
+          })
         : await repo.findSettings(tx, branchId, true);
       if (cur === undefined || (!first && cur.version !== b.version)) throw conflict();
+      const next: repo.Scalars = { ...scalars, useShifts: b.useShifts ?? cur.useShifts };
       const was = first ? undefined : await this.read(tx, branchId, false);
       const codes: Code[] = SCALAR_CODES.filter(([k]) => first || cur[k] !== next[k]).map(
         ([, code]) => code,
@@ -91,6 +101,9 @@ export class BranchSettingsService {
       );
       if (hoursChanged) codes.push('opening_hours');
       if (remove.length + add.length + reasons.length > 0) codes.push('closures');
+      if (next.useShifts !== (first ? repo.DEFAULT_SCALARS.useShifts : cur.useShifts)) {
+        codes.push('use_shifts');
+      }
       if (codes.length === 0) return was!; // unchanged: no version bump, no audit
       try {
         if (!first) await repo.bumpSettings(tx, branchId, next);

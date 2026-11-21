@@ -613,6 +613,18 @@ describe('session and lockout events (S1-07d)', () => {
   });
 });
 
+it('accepts use_shifts in the branch booking settings audit', () => {
+  const after = { fieldCodes: ['use_shifts'], closuresAdded: 0, closuresRemoved: 0 };
+  expect(
+    sanitizeAuditEntry({
+      action: 'branch.booking_settings_changed',
+      actor: user(),
+      objectId: uuidv7(),
+      after,
+    }).after,
+  ).toEqual(after);
+});
+
 describe('shift roster audit action (S5-05b)', () => {
   it.each(['set', 'clear', 'copy_week', 'repeat_weeks'])(
     'accepts %s with ids, counts and dates only',

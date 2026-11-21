@@ -347,6 +347,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/branches/{branchId}/booking-settings/shift-coverage': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Shift coverage gaps for active performers over the next 14 days, including today. */
+    get: operations['getBranchShiftCoverage'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/branches/{branchId}/resources': {
     parameters: {
       query?: never;
@@ -2696,6 +2713,7 @@ export interface components {
       openingHours: components['schemas']['OpeningIntervalDto'][];
       /** @enum {integer} */
       slotStepMinutes: 5 | 10 | 15 | 30 | 60;
+      useShifts: boolean;
       /** @description 0: no settings saved yet. */
       version: number;
     };
@@ -4422,6 +4440,8 @@ export interface components {
       openingHours: components['schemas']['OpeningIntervalDto'][];
       /** @enum {integer} */
       slotStepMinutes: 5 | 10 | 15 | 30 | 60;
+      /** @description Omit to keep the current value. */
+      useShifts?: boolean;
       /** @description Version last read (0: none yet). */
       version: number;
     };
@@ -4739,6 +4759,18 @@ export interface components {
       created: number;
       skipped: components['schemas']['SkippedShiftDayDto'][];
     };
+    ShiftCoverageDto: {
+      activePerformers: number;
+      /**
+       * Format: date
+       * @description Today in Asia/Ho_Chi_Minh.
+       */
+      from: string;
+      performersWithoutShift: number;
+      uncoveredDays: components['schemas']['UncoveredDayDto'][];
+      /** @enum {integer} */
+      windowDays: 14;
+    };
     ShiftDayResultDto: {
       affectedAppointmentIds: string[];
       version: number;
@@ -5004,6 +5036,11 @@ export interface components {
        * @description Takes the kind of the assignee removed.
        */
       toUserId: string;
+    };
+    UncoveredDayDto: {
+      /** Format: date */
+      date: string;
+      missing: number;
     };
     UpdateAppointmentDto: {
       internalNote?: string | null;
@@ -7160,6 +7197,67 @@ export interface operations {
       };
       /** @description Overlapping opening hours (OPENING_HOURS_OVERLAP). */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getBranchShiftCoverage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        branchId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ShiftCoverageDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing booking.settings (PERMISSION_DENIED). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch archived or not covered, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };

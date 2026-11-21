@@ -1,10 +1,16 @@
 // S4-05d; erd.md §14 (branch_booking_settings, branch_opening_hours, branch_closures; GRANT
 // columns of migration 0053). Inside the caller's withTenant (RLS). auto_approve is never named.
+import { SHIFT_COVERAGE_WINDOW_DAYS, type ShiftCoverage } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 
-export type Scalars = { minLeadMinutes: number; maxAdvanceDays: number; slotStepMinutes: number };
+export type Scalars = {
+  minLeadMinutes: number;
+  maxAdvanceDays: number;
+  slotStepMinutes: number;
+  useShifts: boolean;
+};
 export type Interval = { weekday: number; opensAt: string; closesAt: string };
 export type Closure = { date: string; reason: string | null };
 /** DB defaults of a branch without a settings row (version 0). */
@@ -12,12 +18,13 @@ export const DEFAULT_SCALARS: Scalars = {
   minLeadMinutes: 60,
   maxAdvanceDays: 14,
   slotStepMinutes: 15,
+  useShifts: false,
 };
 
 const rowsOf = async <T extends Record<string, unknown>>(tx: Tx, query: SQL) =>
   (await tx.execute<T>(query)).rows;
 const SETTINGS = sql`min_lead_minutes AS "minLeadMinutes", max_advance_days AS "maxAdvanceDays",
-  slot_step_minutes AS "slotStepMinutes", version`;
+  slot_step_minutes AS "slotStepMinutes", use_shifts AS "useShifts", version`;
 
 /** The settings row (undefined: none yet); `lock` takes FOR UPDATE for a write. */
 export async function findSettings(tx: Tx, branchId: string, lock: boolean) {
@@ -36,9 +43,9 @@ export async function insertSettings(tx: Tx, branchId: string, s: Scalars) {
     await rowsOf<Scalars & { version: number }>(
       tx,
       sql`INSERT INTO branch_booking_settings (tenant_id, branch_id, min_lead_minutes,
-        max_advance_days, slot_step_minutes)
+        max_advance_days, slot_step_minutes, use_shifts)
         VALUES (current_setting('app.tenant_id')::uuid, ${branchId}::uuid, ${s.minLeadMinutes},
-          ${s.maxAdvanceDays}, ${s.slotStepMinutes})
+          ${s.maxAdvanceDays}, ${s.slotStepMinutes}, ${s.useShifts})
         ON CONFLICT (tenant_id, branch_id) DO NOTHING RETURNING ${SETTINGS}`,
     )
   )[0];
@@ -51,10 +58,53 @@ export async function bumpSettings(tx: Tx, branchId: string, s: Scalars) {
       tx,
       sql`UPDATE branch_booking_settings SET min_lead_minutes = ${s.minLeadMinutes},
         max_advance_days = ${s.maxAdvanceDays}, slot_step_minutes = ${s.slotStepMinutes},
-        version = version + 1, updated_at = now() WHERE branch_id = ${branchId}::uuid
+        use_shifts = ${s.useShifts}, version = version + 1, updated_at = now()
+        WHERE branch_id = ${branchId}::uuid
         RETURNING ${SETTINGS}`,
     )
   )[0]!;
+}
+
+/** Roster and shifts are branch-scoped. */
+export async function shiftCoverage(tx: Tx, branchId: string, fromDate?: string) {
+  const [coverage] = await rowsOf<Omit<ShiftCoverage, 'windowDays'>>(
+    tx,
+    sql`WITH window_start AS (
+        SELECT COALESCE(${fromDate ?? null}::date, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS day
+      ), performers AS (
+        SELECT bp.tenant_id, bp.user_id
+        FROM branch_performers bp
+        JOIN users u ON u.tenant_id = bp.tenant_id AND u.id = bp.user_id
+        WHERE bp.tenant_id = current_setting('app.tenant_id')::uuid
+          AND bp.branch_id = ${branchId}::uuid AND bp.status = 'active' AND u.status = 'active'
+          AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.tenant_id = bp.tenant_id
+            AND r.user_id = bp.user_id AND (r.branch_id = bp.branch_id OR r.branch_id IS NULL))
+      ), scheduled AS (
+        SELECT DISTINCT s.user_id, s.work_date
+        FROM performers p
+        JOIN shifts s ON s.tenant_id = p.tenant_id AND s.user_id = p.user_id
+          AND s.branch_id = ${branchId}::uuid
+        CROSS JOIN window_start w
+        WHERE s.starts_at >= (w.day::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+          AND s.starts_at < ((w.day + ${SHIFT_COVERAGE_WINDOW_DAYS}::int)::timestamp
+            AT TIME ZONE 'Asia/Ho_Chi_Minh')
+      ), totals AS (
+        SELECT count(*)::int AS active FROM performers
+      ), missing_by_day AS (
+        SELECT w.day + n AS day, t.active - count(s.user_id)::int AS missing
+        FROM window_start w CROSS JOIN totals t
+        CROSS JOIN generate_series(0, ${SHIFT_COVERAGE_WINDOW_DAYS - 1}::int) AS days(n)
+        LEFT JOIN scheduled s ON s.work_date = w.day + n
+        GROUP BY w.day + n, t.active
+      )
+      SELECT to_char(w.day, 'YYYY-MM-DD') AS "from", t.active AS "activePerformers",
+        t.active - (SELECT count(DISTINCT user_id)::int FROM scheduled) AS "performersWithoutShift",
+        (SELECT COALESCE(jsonb_agg(jsonb_build_object('date', to_char(day, 'YYYY-MM-DD'),
+          'missing', missing) ORDER BY day), '[]'::jsonb)
+          FROM missing_by_day WHERE missing > 0) AS "uncoveredDays"
+      FROM window_start w CROSS JOIN totals t`,
+  );
+  return { ...coverage, windowDays: SHIFT_COVERAGE_WINDOW_DAYS };
 }
 
 export const listHours = (tx: Tx, branchId: string) =>
