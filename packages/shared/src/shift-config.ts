@@ -1,6 +1,7 @@
 // S5-05a: branch shift-template contracts (migration 0061). Local times never cross midnight.
 import { z } from 'zod';
 import { isWellFormedText } from './auth.ts';
+import { localDayUtcRange } from './booking-time.ts';
 
 export const SHIFT_ERROR_CODES = {
   SHIFT_OVERLAP: 'SHIFT_OVERLAP',
@@ -43,6 +44,39 @@ export const shiftTemplatePutSchema = z.strictObject({
 });
 export type ShiftTemplateCreateBody = z.infer<typeof shiftTemplateCreateSchema>;
 export type ShiftTemplatePutBody = z.infer<typeof shiftTemplatePutSchema>;
+
+export const shiftDateSchema = z.iso.date().refine((date) => {
+  try {
+    localDayUtcRange(date);
+    return true;
+  } catch {
+    return false;
+  }
+}, 'supported calendar date');
+export const shiftPutSchema = z.strictObject({
+  version: z.int32().min(0),
+  templateId: z.uuid().nullable(),
+});
+export const shiftCopyWeekSchema = z.strictObject({
+  sourceWeekStart: shiftDateSchema,
+  repeatWeeks: z.int().min(1).max(12),
+  userId: z.uuid().optional(),
+});
+export const shiftListQuerySchema = z
+  .strictObject({ from: shiftDateSchema, to: shiftDateSchema })
+  .refine(
+    ({ from, to }) => to >= from && Date.parse(to) - Date.parse(from) < 62 * 86_400_000,
+    'ordered range of at most 62 calendar days',
+  );
+export const shiftOverlapDetailsSchema = z.strictObject({
+  dates: z.array(shiftDateSchema).min(1).max(84),
+});
+export type ShiftDayResult = { version: number; affectedAppointmentIds: string[] };
+export type ShiftCopyResult = {
+  created: number;
+  skipped: { userId: string; workDate: string; reason: 'already_has_shift' }[];
+  affectedAppointmentIds: string[];
+};
 
 export const SUGGESTED_SHIFT_TEMPLATES = [
   { name: 'Sáng', segments: [{ startsLocal: '08:00', endsLocal: '12:00' }] },

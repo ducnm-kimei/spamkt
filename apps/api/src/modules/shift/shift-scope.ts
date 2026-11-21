@@ -7,6 +7,14 @@ import { isUuid, requireAny } from '../booking/booking-access.js';
 type Key = 'shift.manage' | 'shift.view';
 export const requireShiftKey = (p: EffectivePermissions, key: Key): void => requireAny(p, [key]);
 
+/** A broader grant at another branch must not broaden an own grant at this branch. */
+export function shiftOnlyUserId(p: EffectivePermissions, branchId: string, userId: string) {
+  const scope = scopeOf(p, 'shift.view');
+  return scope?.all || scope?.branchIds.some((id) => id.toLowerCase() === branchId.toLowerCase())
+    ? undefined
+    : userId;
+}
+
 export async function shiftBranchCovered(
   tx: Tx,
   userId: string,

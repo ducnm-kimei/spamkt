@@ -26,6 +26,7 @@ import {
   PROBLEM_CONTENT_TYPE,
   PROBLEM_DETAIL_MAX,
   type Problem,
+  shiftOverlapDetailsSchema,
 } from '@spamkt/shared';
 
 export type Classified = {
@@ -36,6 +37,7 @@ export type Classified = {
   retryAfter?: number;
   /** An expected, already-reported 5xx: no `request failed` line, a warn access line. */
   quiet?: boolean;
+  details?: { dates: string[] };
 };
 
 /** Retry-After (seconds) of a 503 for a failed tenant directory lookup. */
@@ -56,6 +58,7 @@ export class AppException extends HttpException {
     readonly detail?: string,
     /** A 503's Retry-After, and quiet: expected and reported (rate-limited) by the thrower. */
     readonly retry: Pick<Classified, 'retryAfter' | 'quiet'> = {},
+    readonly details?: { dates: string[] },
   ) {
     super({ code }, status);
   }
@@ -81,12 +84,17 @@ function classify(error: unknown): Classified {
     if (!ERROR_CODE_PATTERN.test(code)) return { status };
     const safe =
       typeof detail === 'string' && detail.length <= PROBLEM_DETAIL_MAX ? detail : undefined;
+    const overlap =
+      status === 409 && code === 'SHIFT_OVERLAP'
+        ? shiftOverlapDetailsSchema.safeParse(error.details)
+        : undefined;
     // toProblem turns a status outside 400–599 into a 500: a detail only on a real 4xx.
     return {
       status,
       code,
       detail: status >= 400 && status < 500 ? safe : undefined,
       ...error.retry,
+      ...(overlap?.success ? { details: overlap.data } : {}),
     };
   }
   // Any other HttpException (Nest's, a library's, or Express' SyntaxError/URIError that Nest 12's
@@ -127,6 +135,7 @@ export function toProblem(
     requestId: requestIdOf(req),
   };
   if (classified.detail !== undefined) problem.detail = classified.detail;
+  if (classified.details !== undefined) Object.assign(problem, { details: classified.details });
   return problem;
 }
 

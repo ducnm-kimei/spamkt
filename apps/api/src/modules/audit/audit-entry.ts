@@ -52,6 +52,7 @@ const grants = z.array(auditPermissionGrantSchema).max(MAX_LIST);
 const changed = z.union([z.literal(AUDIT_CHANGED), z.custom<Sensitive<unknown>>(Sensitive.is)]);
 const flag = z.boolean();
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const dateStr = z.iso.date();
 
 // Actors. `anonymous` is an unauthenticated caller (failed login, or user.password_set whose
 // objectId comes from the stored token, never the request): no id, username or phone. No
@@ -131,6 +132,7 @@ export const BRANCH_BOOKING_SETTING_FIELDS = [
 // S4-05e: staff_skill.changed codes (ids and booleans only, never a name).
 export const STAFF_SKILL_CHANGED_FIELDS = ['is_doctor', 'status', 'services'] as const;
 export const SHIFT_TEMPLATE_CHANGED_FIELDS = ['name', 'status', 'segments'] as const;
+export const SHIFT_CHANGE_MODES = ['set', 'clear', 'copy_week', 'repeat_weeks'] as const;
 const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
@@ -146,6 +148,16 @@ const campaignFields = {
 
 /** Every auditable action. Names are dotted lowercase codes (audit_logs_action_format). */
 export const AUDIT_ACTIONS = Object.freeze({
+  'shift.changed': define('branch', BY_USER, REQUIRED, {
+    mode: z.enum(SHIFT_CHANGE_MODES),
+    createdCount: count,
+    removedCount: count,
+    skippedCount: count,
+    affectedCount: count,
+    fromDate: dateStr,
+    toDate: dateStr,
+    userId: uuid.optional(),
+  }),
   // Tenant authentication (S1-07; US-TEN-01..03, US-AUD-01). Never the submitted identifier, a
   // password, a token or a digest: only which KIND of identifier was typed, ids and closed codes.
   // objectId: the user who logged in; sessionId the session it opened.
