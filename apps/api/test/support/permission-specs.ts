@@ -528,6 +528,30 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
   },
   'GET /branches/:branchId/booking-settings': { kind: 'none', ok: 404, okCode: 'NOT_FOUND' },
+  // S5-06a: time-off routes reload shift permissions in the service. The literal branch path is
+  // malformed in this generic matrix, so authorized callers reach a scoped 404 after the gate.
+  'POST /branches/:branchId/time-off': {
+    kind: 'none',
+    anyOf: ['shift.register', 'shift.manage'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ allDay: true, fromDate: '2099-01-01', toDate: '2099-01-01' }),
+  },
+  'GET /branches/:branchId/time-off': {
+    kind: 'none',
+    anyOf: ['shift.register', 'shift.manage'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'The literal :branchId is malformed; branch scope and list filtering are covered in time-off-http.test.ts.',
+  },
+  'POST /branches/:branchId/time-off/:id/cancel': {
+    kind: 'none',
+    anyOf: ['shift.register'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
+    note: 'The literal :branchId is malformed; self-only cancellation is covered in time-off-http.test.ts.',
+  },
   'GET /branches/:branchId/booking-settings/shift-coverage': {
     kind: 'none',
     ok: 404,

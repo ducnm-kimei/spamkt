@@ -106,6 +106,9 @@ describe('audit action catalogue', () => {
       'shift_template.changed', // S5-05a
       'staff_skill.changed', // S4-05e
       'tenant.settings_changed',
+      'time_off.cancelled',
+      'time_off.created_by_manager',
+      'time_off.requested',
       'user.activation_link_created',
       'user.created',
       'user.disabled',
