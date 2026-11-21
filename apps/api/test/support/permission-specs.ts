@@ -191,6 +191,7 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // after the permission gate, including for another tenant.
   'GET /appointments': { kind: 'none', anyOf: ['appointment.view'] },
   'GET /appointments/pending-count': { kind: 'none', anyOf: ['appointment.approve'] },
+  'GET /appointments/affected': { kind: 'none', anyOf: ['appointment.approve'] },
   'GET /appointments/availability': {
     kind: 'none',
     anyOf: ['appointment.create', 'appointment.approve'],

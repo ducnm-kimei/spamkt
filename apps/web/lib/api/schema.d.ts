@@ -16,6 +16,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/appointments/affected': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['listAffectedAppointments'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/appointments/availability': {
     parameters: {
       query?: never;
@@ -2584,6 +2600,36 @@ export interface components {
       kind: 'sale' | 'technician' | 'doctor';
       /** Format: uuid */
       userId: string;
+    };
+    AffectedAppointmentItemDto: {
+      /** Format: uuid */
+      appointmentId: string;
+      /** Format: date-time */
+      blockedUntil: string;
+      /** Format: uuid */
+      branchId: string;
+      /** Format: uuid */
+      performerUserId: string;
+      /** @enum {string} */
+      reason: 'off_shift' | 'time_off';
+      /** Format: date-time */
+      startsAt: string;
+      /** @enum {string} */
+      status:
+        | 'pending'
+        | 'proposed'
+        | 'confirmed'
+        | 'rejected'
+        | 'checked_in'
+        | 'in_progress'
+        | 'completed'
+        | 'cancelled'
+        | 'no_show';
+    };
+    AffectedAppointmentsResponseDto: {
+      count: number;
+      items: components['schemas']['AffectedAppointmentItemDto'][];
+      truncated: boolean;
     };
     AppointmentAvailabilityDto: {
       slots: components['schemas']['AppointmentAvailabilitySlotDto'][];
@@ -5547,6 +5593,78 @@ export interface operations {
         };
       };
       /** @description Invalid body, key or confirmed allocation. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listAffectedAppointments: {
+    parameters: {
+      query?: {
+        to?: string;
+        from?: string;
+        branchId?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AffectedAppointmentsResponseDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing appointment.view or appointment.approve. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch missing or outside the caller scope. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Invalid query or date range. */
       422: {
         headers: {
           [name: string]: unknown;

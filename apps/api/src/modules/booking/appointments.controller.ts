@@ -17,9 +17,16 @@ import {
   ApiOkResponse,
   ApiOperation,
   ApiParam,
+  ApiProperty,
   ApiQuery,
   ApiTags,
 } from '@nestjs/swagger';
+import {
+  AFFECTED_REASONS,
+  APPOINTMENT_STATUSES,
+  type AffectedAppointmentItem,
+  type AffectedAppointmentsResponse,
+} from '@spamkt/shared';
 import type { Request } from 'express';
 import { guarded } from '../../platform/http/request.js';
 import { ApiProblemResponse } from '../../platform/openapi/dto.js';
@@ -41,6 +48,22 @@ import {
   AppointmentWriteResultDto,
 } from './appointment-write-dto.js';
 import { AppointmentsService } from './appointments.service.js';
+
+class AffectedAppointmentItemDto implements AffectedAppointmentItem {
+  @ApiProperty({ format: 'uuid' }) appointmentId!: string;
+  @ApiProperty({ format: 'uuid' }) branchId!: string;
+  @ApiProperty({ format: 'uuid' }) performerUserId!: string;
+  @ApiProperty({ enum: APPOINTMENT_STATUSES }) status!: AffectedAppointmentItem['status'];
+  @ApiProperty({ format: 'date-time' }) startsAt!: string;
+  @ApiProperty({ format: 'date-time' }) blockedUntil!: string;
+  @ApiProperty({ enum: AFFECTED_REASONS }) reason!: AffectedAppointmentItem['reason'];
+}
+
+class AffectedAppointmentsResponseDto implements AffectedAppointmentsResponse {
+  @ApiProperty({ type: [AffectedAppointmentItemDto] }) items!: AffectedAppointmentItemDto[];
+  @ApiProperty({ type: 'integer' }) count!: number;
+  @ApiProperty() truncated!: boolean;
+}
 
 @ApiTags('booking')
 @Controller('appointments')
@@ -115,6 +138,20 @@ export class AppointmentsController {
   async pendingCount(@Req() req: Request) {
     return guarded(this.service.pendingCount(actorOf(req)));
   }
+  @Get('affected')
+  @Authenticated()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'listAffectedAppointments' })
+  @ApiQuery({ name: 'branchId', type: String, format: 'uuid', required: false })
+  @ApiQuery({ name: 'from', type: String, format: 'date', required: false })
+  @ApiQuery({ name: 'to', type: String, format: 'date', required: false })
+  @ApiOkResponse({ type: AffectedAppointmentsResponseDto })
+  @ApiProblemResponse(403, 'Missing appointment.view or appointment.approve.')
+  @ApiProblemResponse(404, 'Branch missing or outside the caller scope.')
+  @ApiProblemResponse(422, 'Invalid query or date range.')
+  affected(@Req() req: Request, @Query() query: Record<string, unknown>) {
+    return guarded(this.service.affected(actorOf(req), query));
+  }
   @Get('availability')
   @Authenticated()
   @Header('Cache-Control', 'no-store')
@@ -153,4 +190,6 @@ export const APPOINTMENT_MODELS = {
   AppointmentHistoryDto,
   AppointmentListDto,
   AppointmentDetailDto,
+  AffectedAppointmentItemDto,
+  AffectedAppointmentsResponseDto,
 };

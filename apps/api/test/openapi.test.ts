@@ -234,6 +234,7 @@ describe('OpenAPI generation', () => {
     const doc = await createOpenApiDocument([ShutdownProbeModule]);
     expect(Object.keys(doc.paths).sort()).toEqual([
       '/appointments', // S4-07a
+      '/appointments/affected',
       '/appointments/availability',
       '/appointments/pending-count',
       '/appointments/{id}',
