@@ -63,6 +63,16 @@ export const listShifts = (
     ORDER BY user_id, work_date, starts_at, id`,
   );
 
+export async function activeTemplateIds(tx: Tx, branchId: string, templateIds: readonly string[]) {
+  if (templateIds.length === 0) return new Set<string>();
+  const rows = await rowsOf<{ id: string }>(
+    tx,
+    sql`SELECT id::text FROM shift_templates WHERE branch_id = ${branchId}::uuid
+      AND id = ANY(${sql.param(templateIds)}::uuid[]) AND status = 'active'`,
+  );
+  return new Set(rows.map((r) => r.id));
+}
+
 export const dayVersion = async (tx: Tx, branchId: string, userId: string, workDate: string) =>
   (
     await rowsOf<{ version: number }>(

@@ -312,6 +312,65 @@ describe('shift roster HTTP', () => {
     expect(await list()).toEqual(before);
     expect((await list('owner', B)).filter((r) => r.workDate === date)).toEqual([]);
   });
+  it.each(['archived', 'active'] as const)(
+    'copies two weeks with preserved hours and only keeps an active template link (%s)',
+    async (status) => {
+      const templateId = await template();
+      const sourceWeekStart = status === 'archived' ? '2027-01-04' : '2027-02-01';
+      const dates = Array.from({ length: 21 }, (_, i) =>
+        new Date(Date.parse(sourceWeekStart) + i * 86_400_000).toISOString().slice(0, 10),
+      );
+      for (const workDate of dates.slice(0, 7)) {
+        const r = await put(workDate, 0, templateId);
+        expect(r.status, r.text).toBe(200);
+      }
+      if (status === 'archived') {
+        const r = await call('owner', 'PUT', `/branches/${A}/shift-templates/${templateId}`, {
+          version: 1,
+          name: `Archived ${templateId}`,
+          status,
+          segments,
+        });
+        expect(r.status, r.text).toBe(200);
+      }
+      const r = await call('owner', 'POST', `${path()}/copy-week`, {
+        sourceWeekStart,
+        repeatWeeks: 2,
+        userId: actors.own.userId,
+      });
+      expect(r.status, r.text).toBe(200);
+      expect(json(r.text)).toEqual({ created: 28, skipped: [], affectedAppointmentIds: [] });
+      const copiedDates = dates.slice(7);
+      const copied = await withTenant(
+        tenant,
+        async (tx) =>
+          (
+            await tx.execute<{
+              workDate: string;
+              templateId: string | null;
+              startsLocal: string;
+              endsLocal: string;
+            }>(
+              sql`SELECT work_date::text AS "workDate", template_id::text AS "templateId",
+            to_char(starts_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'HH24:MI') AS "startsLocal",
+            to_char(ends_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'HH24:MI') AS "endsLocal"
+            FROM shifts WHERE branch_id = ${A}::uuid AND user_id = ${actors.own.userId}::uuid
+              AND work_date = ANY(${sql.param(copiedDates)}::date[])
+            ORDER BY work_date, starts_at`,
+            )
+          ).rows,
+      );
+      expect(copied).toEqual(
+        copiedDates.flatMap((workDate) =>
+          segments.map((segment) => ({
+            workDate,
+            templateId: status === 'active' ? templateId : null,
+            ...segment,
+          })),
+        ),
+      );
+    },
+  );
   it('copies weeks and preserves occupied dates across the tenant', async () => {
     const other = await template(B);
     expect((await put('2026-12-07', 0, other, B)).status).toBe(200);

@@ -186,6 +186,10 @@ export class ShiftService {
         addDays(b.sourceWeekStart, 6),
         requested?.[0],
       );
+      const templateIds = source.flatMap((r) => (r.templateId === null ? [] : [r.templateId]));
+      const activeTemplateIds = await repo.activeTemplateIds(tx, branchId, [
+        ...new Set(templateIds),
+      ]);
       const dates = Array.from({ length: b.repeatWeeks * 7 }, (_, i) =>
         addDays(b.sourceWeekStart, i + 7),
       );
@@ -201,7 +205,10 @@ export class ShiftService {
             const startsLocal = hm(Date.parse(r.startsAt));
             segments.push({ startsLocal, endsLocal: hm(Date.parse(r.endsAt)) });
             days.set(r.workDate, segments);
-            templateByStart.set(`${r.workDate}:${startsLocal}`, r.templateId);
+            templateByStart.set(
+              `${r.workDate}:${startsLocal}`,
+              r.templateId !== null && activeTemplateIds.has(r.templateId) ? r.templateId : null,
+            );
           }
           const plan = shared.planRepeatWeeks({
             userId,
