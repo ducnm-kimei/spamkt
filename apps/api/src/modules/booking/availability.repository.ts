@@ -25,7 +25,8 @@ const rowsOf = async <T>(tx: Tx, query: SQL) =>
   (await tx.execute<T & Record<string, unknown>>(query)).rows;
 const TIME_ZONE = 'Asia/Ho_Chi_Minh';
 
-/** Six queries, independent of candidate count. DB clock sampled once per load, never Node time. */
+/** Six queries, eight when the branch uses shifts; independent of candidate count. DB clock sampled once per load, never Node time. */
+// After lockFrame, shifts/leave share branch_performers locks with shift.repository.ts:lockPerformers; no new lock needed.
 export async function loadAvailabilityInput(
   tx: Tx,
   params: AvailabilityParams,
@@ -60,6 +61,7 @@ export async function loadAvailabilityInput(
       minLeadMinutes: number;
       maxAdvanceDays: number;
       slotStepMinutes: number;
+      useShifts: boolean;
       openingHours: AvailabilityInput['openingHours'];
       closureDates: string[];
     }>(
@@ -68,6 +70,7 @@ export async function loadAvailabilityInput(
       coalesce(s.min_lead_minutes, ${DEFAULT_SCALARS.minLeadMinutes}) AS "minLeadMinutes",
       coalesce(s.max_advance_days, ${DEFAULT_SCALARS.maxAdvanceDays}) AS "maxAdvanceDays",
       coalesce(s.slot_step_minutes, ${DEFAULT_SCALARS.slotStepMinutes}) AS "slotStepMinutes",
+      coalesce(s.use_shifts, false) AS "useShifts",
       coalesce((SELECT jsonb_agg(jsonb_build_object('weekday', h.weekday,
         'opensAt', to_char(h.opens_at, 'HH24:MI'), 'closesAt', to_char(h.closes_at, 'HH24:MI'))
         ORDER BY h.weekday, h.opens_at) FROM branch_opening_hours h
@@ -79,6 +82,7 @@ export async function loadAvailabilityInput(
     )
   )[0];
   if (!config) throw scopedNotFound();
+  const { useShifts, ...cfg } = config;
   if (!isUuid(serviceId)) throw new AppException(422, C.SERVICE_NOT_FOUND);
   const service = (
     await rowsOf<AvailabilityInput['service']>(
@@ -104,7 +108,7 @@ export async function loadAvailabilityInput(
         );
   const empty = (performers: AvailabilityInput['performers']): AvailabilityInput => ({
     ...normalized,
-    ...config,
+    ...cfg,
     timeZone: TIME_ZONE,
     service,
     resources,
@@ -156,9 +160,32 @@ export async function loadAvailabilityInput(
     FROM appointment_holds WHERE ${candidate} AND released_at IS NULL
       AND expires_at > clock_timestamp()`,
   );
+  let presence: Pick<AvailabilityInput, 'useShifts' | 'branchId' | 'shifts' | 'timeOff'> = {};
+  if (useShifts) {
+    const shifts = await rowsOf<NonNullable<AvailabilityInput['shifts']>[number]>(
+      tx,
+      sql`SELECT user_id::text AS "userId", branch_id::text AS "branchId",
+      (extract(epoch FROM starts_at)*1000)::float8 AS "startMs",
+      (extract(epoch FROM ends_at)*1000)::float8 AS "endMs"
+      FROM shifts WHERE branch_id = ${branchId}::uuid
+        AND user_id = ANY(${performerIds}::uuid[]) AND starts_at < ${end} AND ends_at > ${start}
+      ORDER BY user_id, starts_at`,
+    );
+    const timeOff = await rowsOf<NonNullable<AvailabilityInput['timeOff']>[number]>(
+      tx,
+      sql`SELECT user_id::text AS "userId", status,
+      (extract(epoch FROM starts_at)*1000)::float8 AS "startMs",
+      (extract(epoch FROM ends_at)*1000)::float8 AS "endMs"
+      FROM time_off_requests WHERE user_id = ANY(${performerIds}::uuid[]) AND status = 'approved'
+        AND starts_at < ${end} AND ends_at > ${start}
+      ORDER BY user_id, starts_at`,
+    );
+    presence = { useShifts: true, branchId: branchId.toLowerCase(), shifts, timeOff };
+  }
   return {
     ...normalized,
-    ...config,
+    ...cfg,
+    ...presence,
     timeZone: TIME_ZONE,
     service,
     resources,

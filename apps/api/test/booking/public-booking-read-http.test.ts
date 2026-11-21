@@ -7,6 +7,7 @@ import {
   problemSchema,
   publicBookingViewSchema,
   publicSlotsResponseSchema,
+  localDateTimeToUtcMs,
   utcMsToLocal,
 } from '@spamkt/shared';
 import { createApp } from '../../src/app.module.js';
@@ -257,6 +258,59 @@ it('uses the link branch, validates strict query keys and returns only public sl
     );
   }
   expect((await read(proposal, suffix)).status).toBe(404);
+});
+it('publishes only slot times with shifts enabled and conceals out-of-shift performers', async () => {
+  const date = f.body.startsAt.slice(0, 10);
+  const start = localDateTimeToUtcMs(date, 540, 'Asia/Ho_Chi_Minh');
+  const shiftId = uuid();
+  const busyId = uuid();
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(
+      sql`UPDATE branch_booking_settings SET use_shifts=true WHERE branch_id=${f.branch}`,
+    );
+    await tx.execute(sql`INSERT INTO shifts(id,tenant_id,branch_id,user_id,work_date,starts_at,ends_at,created_by,version)
+      VALUES (${shiftId},${f.tenant},${f.branch},${f.actors.staff.userId},${date}::date,
+        ${new Date(start)},${new Date(start + 3600000)},${f.actors.owner.userId},1)`);
+  });
+  try {
+    const suffix = `/slots?service=${f.service}&date=${date}&performer=${f.actors.staff.userId}`;
+    const r = await read(booking, suffix);
+    expect(r.status, r.text).toBe(200);
+    headers(r);
+    const raw = json(r.text) as { slots: { startsAt: string; endsAt: string }[] };
+    expect(raw.slots.length).toBeGreaterThan(0);
+    for (const slot of raw.slots) {
+      expect(Object.keys(slot).sort()).toEqual(['endsAt', 'startsAt']);
+      expect(Date.parse(slot.startsAt)).toBeGreaterThanOrEqual(start);
+      expect(Date.parse(slot.endsAt) + 5 * 60000).toBeLessThanOrEqual(start + 3600000);
+    }
+    for (const secret of ['shift', 'timeOff', 'reason', f.actors.staff.userId])
+      expect(r.text).not.toContain(secret);
+    await withTenant(f.tenant, (tx) =>
+      tx.execute(sql`INSERT INTO appointments(id,tenant_id,
+      customer_id,branch_id,service_id,performer_user_id,resource_id,starts_at,ends_at,
+      blocked_until,status,source,created_by)
+      VALUES (${busyId},${f.tenant},${f.customer},${f.branch},${f.service},${f.actors.staff.userId},
+        ${f.resource},${new Date(start)},${new Date(start + 1800000)},${new Date(start + 2100000)},
+        'confirmed','staff',${f.actors.owner.userId})`),
+    );
+    const busy = await read(booking, suffix);
+    expect(busy.status, busy.text).toBe(200);
+    expect(json(busy.text)).toEqual({ slots: [] });
+    await withTenant(f.tenant, (tx) => tx.execute(sql`DELETE FROM shifts WHERE id=${shiftId}`));
+    const outside = await read(booking, suffix);
+    expect(outside.status, outside.text).toBe(200);
+    expect(json(outside.text)).toEqual({ slots: [] });
+    expect(outside.text).toBe(busy.text);
+  } finally {
+    await withTenant(f.tenant, async (tx) => {
+      await tx.execute(sql`DELETE FROM shifts WHERE id=${shiftId}`);
+      await tx.execute(sql`UPDATE appointments SET status='cancelled' WHERE id=${busyId}`);
+      await tx.execute(
+        sql`UPDATE branch_booking_settings SET use_shifts=false WHERE branch_id=${f.branch}`,
+      );
+    });
+  }
 });
 it('staff availability ignores the branch lead time while public slots enforce it', async () => {
   try {
