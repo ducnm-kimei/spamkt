@@ -35,7 +35,10 @@ export class AppointmentTransitionController {
   @ApiOkResponse({ type: AppointmentWriteResultDto })
   @ApiProblemResponse(403, 'Missing appointment.approve.')
   @ApiProblemResponse(404, 'Appointment outside scope.')
-  @ApiProblemResponse(409, 'INVALID_TRANSITION, INVALID_STATE, VERSION_CONFLICT or SLOT_TAKEN.')
+  @ApiProblemResponse(
+    409,
+    'INVALID_TRANSITION, INVALID_STATE, VERSION_CONFLICT, SLOT_TAKEN or PERFORMER_OFF_SHIFT.',
+  )
   @ApiProblemResponse(422, 'Invalid body, RESOURCE_REQUIRED or PERFORMER_NOT_QUALIFIED.')
   confirm(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
     return guarded(this.service.confirm(actorOf(req), id, body, auditContextOf(req)));
@@ -50,7 +53,10 @@ export class AppointmentTransitionController {
   @ApiOkResponse({ type: ProposeAppointmentResultDto })
   @ApiProblemResponse(403, 'Missing appointment.approve.')
   @ApiProblemResponse(404, 'Appointment outside scope.')
-  @ApiProblemResponse(409, 'INVALID_TRANSITION, VERSION_CONFLICT or SLOT_TAKEN.')
+  @ApiProblemResponse(
+    409,
+    'INVALID_TRANSITION, VERSION_CONFLICT, SLOT_TAKEN or PERFORMER_OFF_SHIFT.',
+  )
   @ApiProblemResponse(422, 'Invalid body or proposal time.')
   propose(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
     // Same origin rule as booking links: TenantMiddleware accepted this Host and SameOriginGuard

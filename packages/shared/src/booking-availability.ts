@@ -147,6 +147,18 @@ function effectivePresence(
   return presence;
 }
 
+/** Whether a pinned performer covers the complete occupied frame under shift-aware settings. */
+export function isPerformerOnShift(
+  input: AvailabilityInput,
+  userId: string,
+  startsAt: number,
+  blockedUntil: number,
+): boolean {
+  if (input.useShifts !== true) return true;
+  const intervals = effectivePresence(input)?.[userId];
+  return intervals !== undefined && within(intervals, startsAt, blockedUntil);
+}
+
 function buildSlot(
   input: AvailabilityInput,
   frames: readonly Frame[],

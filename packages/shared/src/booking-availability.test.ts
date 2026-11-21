@@ -3,6 +3,7 @@ import {
   computeAvailableSlots,
   evaluateSlot,
   isHoldActive,
+  isPerformerOnShift,
   type AvailabilityInput,
 } from './booking-availability.ts';
 import { localDateTimeToUtcMs, localDayUtcRange, utcMsToLocal } from './booking-time.ts';
@@ -490,5 +491,88 @@ describe('shift-aware availability', () => {
     expect(computeAvailableSlots(ignored)).toEqual(computeAvailableSlots(s4));
     expect(() => computeAvailableSlots(base({ useShifts: true }))).toThrow(RangeError);
     expect(() => evaluateSlot(base({ useShifts: true }), at(10))).toThrow(RangeError);
+  });
+
+  it.each([
+    ['undefined useShifts with no shift', base(), at(11, 15), at(12), true, 'p1'],
+    ['false useShifts with no shift', base({ useShifts: false }), at(11, 15), at(12), true, 'p1'],
+    [
+      'shift end is the exclusive boundary',
+      shifted({ shifts: [segment(at(9), at(12))] }),
+      at(11, 15),
+      at(12),
+      true,
+      'p1',
+    ],
+    [
+      'frame overlaps shift end',
+      shifted({ shifts: [segment(at(9), at(12))] }),
+      at(11, 30),
+      at(12, 15),
+      false,
+      'p1',
+    ],
+    [
+      'touching shift intervals cover one frame',
+      shifted({ shifts: [segment(at(9), at(10)), segment(at(10), at(11))] }),
+      at(9, 45),
+      at(10, 15),
+      true,
+      'p1',
+    ],
+    [
+      'shift at another branch does not count',
+      shifted({ shifts: [segment(at(9), at(12), 'b2')] }),
+      at(10),
+      at(10, 30),
+      false,
+      'p1',
+    ],
+    [
+      'approved leave overlapping the frame removes coverage',
+      shifted({
+        shifts: [segment(at(9), at(12))],
+        timeOff: [leave(at(10), at(10, 30))],
+      }),
+      at(9, 45),
+      at(10, 15),
+      false,
+      'p1',
+    ],
+    [
+      'approved leave ending at start does not overlap',
+      shifted({
+        shifts: [segment(at(9), at(12))],
+        timeOff: [leave(at(9, 30), at(10))],
+      }),
+      at(10),
+      at(10, 30),
+      true,
+      'p1',
+    ],
+    ...(['pending', 'rejected'] as const).map(
+      (status) =>
+        [
+          `${status} leave does not remove coverage`,
+          shifted({
+            shifts: [segment(at(9), at(12))],
+            timeOff: [leave(at(10), at(10, 30), status)],
+          }),
+          at(10),
+          at(10, 30),
+          true,
+          'p1',
+        ] as const,
+    ),
+    [
+      'unknown performer has no shift presence',
+      shifted({ shifts: [segment(at(9), at(12))] }),
+      at(10),
+      at(10, 30),
+      false,
+      'missing',
+    ],
+  ] as const)('%s', (_name, input, from, until, expected, userId) => {
+    expect(isPerformerOnShift(input, userId, from, until)).toBe(expected);
   });
 });

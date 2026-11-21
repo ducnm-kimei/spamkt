@@ -19,6 +19,7 @@ describe('shift template contracts', () => {
       TEMPLATE_NAME_TAKEN: 'TEMPLATE_NAME_TAKEN',
       TEMPLATE_ARCHIVED: 'TEMPLATE_ARCHIVED',
       PERFORMER_NOT_ELIGIBLE: 'PERFORMER_NOT_ELIGIBLE',
+      PERFORMER_OFF_SHIFT: 'PERFORMER_OFF_SHIFT',
     });
   });
   it('accepts split shifts and trims names', () => {
