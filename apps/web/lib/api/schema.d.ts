@@ -455,7 +455,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    get: operations['ShiftSwapController_detail'];
+    get: operations['getShiftSwapRequest'];
     put?: never;
     post?: never;
     delete?: never;
@@ -473,7 +473,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    post: operations['ShiftSwapController_approve'];
+    post: operations['approveShiftSwapRequest'];
     delete?: never;
     options?: never;
     head?: never;
@@ -505,7 +505,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    post: operations['ShiftSwapController_reject'];
+    post: operations['rejectShiftSwapRequest'];
     delete?: never;
     options?: never;
     head?: never;
@@ -8013,7 +8013,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description SWAP_SOURCE_EMPTY or TEMPLATE_ARCHIVED. */
+      /** @description SWAP_SOURCE_EMPTY, TEMPLATE_ARCHIVED, PERFORMER_NOT_ELIGIBLE or SWAP_DATE_IN_PAST. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -8114,7 +8114,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description SWAP_SOURCE_EMPTY or TEMPLATE_ARCHIVED. */
+      /** @description SWAP_SOURCE_EMPTY, TEMPLATE_ARCHIVED, PERFORMER_NOT_ELIGIBLE or SWAP_DATE_IN_PAST. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -8136,7 +8136,7 @@ export interface operations {
       };
     };
   };
-  ShiftSwapController_detail: {
+  getShiftSwapRequest: {
     parameters: {
       query?: never;
       header?: never;
@@ -8203,7 +8203,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description SWAP_SOURCE_EMPTY or TEMPLATE_ARCHIVED. */
+      /** @description SWAP_SOURCE_EMPTY, TEMPLATE_ARCHIVED, PERFORMER_NOT_ELIGIBLE or SWAP_DATE_IN_PAST. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -8225,7 +8225,7 @@ export interface operations {
       };
     };
   };
-  ShiftSwapController_approve: {
+  approveShiftSwapRequest: {
     parameters: {
       query?: never;
       header?: never;
@@ -8305,7 +8305,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description SWAP_SOURCE_EMPTY or TEMPLATE_ARCHIVED. */
+      /** @description SWAP_SOURCE_EMPTY, TEMPLATE_ARCHIVED, PERFORMER_NOT_ELIGIBLE or SWAP_DATE_IN_PAST. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -8407,7 +8407,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description SWAP_SOURCE_EMPTY or TEMPLATE_ARCHIVED. */
+      /** @description SWAP_SOURCE_EMPTY, TEMPLATE_ARCHIVED, PERFORMER_NOT_ELIGIBLE or SWAP_DATE_IN_PAST. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -8429,7 +8429,7 @@ export interface operations {
       };
     };
   };
-  ShiftSwapController_reject: {
+  rejectShiftSwapRequest: {
     parameters: {
       query?: never;
       header?: never;
@@ -8509,7 +8509,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description SWAP_SOURCE_EMPTY or TEMPLATE_ARCHIVED. */
+      /** @description SWAP_SOURCE_EMPTY, TEMPLATE_ARCHIVED, PERFORMER_NOT_ELIGIBLE or SWAP_DATE_IN_PAST. */
       422: {
         headers: {
           [name: string]: unknown;

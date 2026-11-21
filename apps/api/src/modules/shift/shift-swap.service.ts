@@ -18,6 +18,7 @@ import {
   segmentsOfTemplate,
   loadAffectedInputs,
   listShifts,
+  eligiblePerformers,
 } from './shift.repository.js';
 import * as repo from './shift-swap.repository.js';
 
@@ -55,6 +56,10 @@ async function affectedOnSource(tx: Tx, row: shared.ShiftSwapDto, preview = fals
     row.sourceWorkDate,
     row.userId,
   );
+  if (row.targetWorkDate !== row.sourceWorkDate)
+    source.push(
+      ...(await listShifts(tx, row.branchId, row.targetWorkDate, row.targetWorkDate, row.userId)),
+    );
   const removed = new Set(
     source.map((shift) => `${Date.parse(shift.startsAt)}:${Date.parse(shift.endsAt)}`),
   );
@@ -98,7 +103,8 @@ export class ShiftSwapService {
       const branchId = rawBranchId.toLowerCase();
       const access = await timeOffAccess(tx, actor.userId, p, branchId);
       if (!access.register) throw missing();
-      if (parsed.data.targetWorkDate < shared.utcMsToLocal(Date.now()).date) throw bad();
+      const today = shared.utcMsToLocal(Date.now()).date;
+      if (parsed.data.sourceWorkDate < today || parsed.data.targetWorkDate < today) throw bad();
       await lockPerformers(tx, [actor.userId]);
       if (!(await timeOffAccess(tx, actor.userId, p, branchId)).register) throw missing();
       if ((await repo.sourceShiftCount(tx, branchId, actor.userId, parsed.data.sourceWorkDate)) < 1)
@@ -151,7 +157,7 @@ export class ShiftSwapService {
     });
   }
 
-  cancel(actor: Actor, rawBranchId: string, rawId: string, raw: unknown) {
+  cancel(actor: Actor, rawBranchId: string, rawId: string, raw: unknown, context?: AuditContext) {
     return withTenant(actor.tenantId, async (tx) => {
       const p = await effectiveOf(tx, actor.userId);
       requireAny(p, ['shift.register']);
@@ -172,6 +178,13 @@ export class ShiftSwapService {
       const saved = await repo.cancelSwap(tx, id, parsed.data.version);
       if (!saved) throw new AppException(409, C.VERSION_CONFLICT);
       await repo.insertSwapHistory(tx, id, 'pending', 'cancelled', actor.userId);
+      await this.audit.record(tx, {
+        action: 'shift_swap.cancelled',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: id,
+        after: { branchId, userId: row.userId },
+        ...(context === undefined ? {} : { context }),
+      });
       return saved;
     });
   }
@@ -225,6 +238,11 @@ export class ShiftSwapService {
       let planned: import('./shift.repository.js').NewShift[] = [];
       let removedCount = 0;
       if (status === 'approved') {
+        if ((await eligiblePerformers(tx, branchId, [row.userId])).length !== 1)
+          throw new AppException(422, C.PERFORMER_NOT_ELIGIBLE);
+        const today = shared.utcMsToLocal(Date.now()).date;
+        if (row.sourceWorkDate < today || row.targetWorkDate < today)
+          throw new AppException(422, C.SWAP_DATE_IN_PAST);
         if ((await repo.sourceShiftCount(tx, branchId, row.userId, row.sourceWorkDate)) < 1)
           throw new AppException(422, C.SWAP_SOURCE_EMPTY);
         const template = await segmentsOfTemplate(tx, branchId, row.targetTemplateId);
@@ -243,14 +261,13 @@ export class ShiftSwapService {
             templateId: row.targetTemplateId,
             version: targetVersion + 1,
           }));
-        const overlap = await overlapDates(tx, planned, {
-          branchId,
-          userId: row.userId,
-          workDate: row.sourceWorkDate,
-        });
+        // Both days are replaced under the performer lock; a later failure restores both.
+        removedCount = await deleteDay(tx, branchId, row.userId, row.sourceWorkDate);
+        if (row.targetWorkDate !== row.sourceWorkDate)
+          removedCount += await deleteDay(tx, branchId, row.userId, row.targetWorkDate);
+        const overlap = await overlapDates(tx, planned);
         if (overlap.length > 0)
           throw new AppException(409, C.SHIFT_OVERLAP, undefined, {}, { dates: overlap });
-        removedCount = await deleteDay(tx, branchId, row.userId, row.sourceWorkDate);
         await insertShifts(tx, branchId, actor.userId, planned);
       }
       const saved = await repo.swapCas(tx, id, version, status, actor.userId, reason);

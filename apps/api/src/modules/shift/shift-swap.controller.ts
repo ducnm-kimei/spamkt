@@ -64,7 +64,10 @@ const problems = () =>
     ApiProblemResponse(403, 'Missing shift permission.'),
     ApiProblemResponse(404, 'Outside scope or tenant.'),
     ApiProblemResponse(409, 'SHIFT_OVERLAP, VERSION_CONFLICT or INVALID_TRANSITION.'),
-    ApiProblemResponse(422, 'SWAP_SOURCE_EMPTY or TEMPLATE_ARCHIVED.'),
+    ApiProblemResponse(
+      422,
+      'SWAP_SOURCE_EMPTY, TEMPLATE_ARCHIVED, PERFORMER_NOT_ELIGIBLE or SWAP_DATE_IN_PAST.',
+    ),
   );
 
 @ApiTags('shift')
@@ -111,12 +114,15 @@ export class ShiftSwapController {
   @ApiOkResponse({ type: SwapItemDto })
   @problems()
   cancel(@Req() req: Request, @Param('branchId') branchId: string, @Param('id') id: string) {
-    return guarded(this.service.cancel(actorOf(req), branchId, id, req.body as unknown));
+    return guarded(
+      this.service.cancel(actorOf(req), branchId, id, req.body as unknown, auditContextOf(req)),
+    );
   }
 
   @Get(':id')
   @RequirePermission('shift.manage')
   @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'getShiftSwapRequest' })
   @ApiOkResponse({ type: SwapResultDto })
   @problems()
   detail(@Req() req: Request, @Param('branchId') branchId: string, @Param('id') id: string) {
@@ -128,6 +134,7 @@ export class ShiftSwapController {
   @RequirePermission('shift.manage')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'approveShiftSwapRequest' })
   @ApiBody({ type: DecisionDto })
   @ApiOkResponse({ type: SwapResultDto })
   @problems()
@@ -142,6 +149,7 @@ export class ShiftSwapController {
   @RequirePermission('shift.manage')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'rejectShiftSwapRequest' })
   @ApiBody({ type: RejectDto })
   @ApiOkResponse({ type: SwapResultDto })
   @problems()

@@ -163,6 +163,10 @@ export const AUDIT_ACTIONS = Object.freeze({
     branchId: uuid,
     userId: uuid,
   }),
+  'shift_swap.cancelled': define('shift_swap', BY_USER, REQUIRED, {
+    branchId: uuid,
+    userId: uuid,
+  }),
   'shift_swap.decided': define('shift_swap', BY_USER, REQUIRED, {
     branchId: uuid,
     userId: uuid,

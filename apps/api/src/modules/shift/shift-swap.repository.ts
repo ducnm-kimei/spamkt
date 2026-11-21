@@ -1,4 +1,4 @@
-import type { ShiftSwapDto } from '@spamkt/shared';
+import { utcMsToLocal, type ShiftSwapDto } from '@spamkt/shared';
 import { sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
@@ -44,8 +44,9 @@ export const listSwaps = (
   rowsOf<ShiftSwapDto & Record<string, unknown>>(
     tx,
     sql`SELECT ${projection} FROM shift_swap_requests
-    WHERE branch_id = ${branchId}::uuid AND source_work_date <= ${new Date(toMs).toISOString()}::date
-      AND target_work_date >= ${new Date(fromMs).toISOString()}::date
+    WHERE branch_id = ${branchId}::uuid
+      AND LEAST(source_work_date, target_work_date) <= ${utcMsToLocal(toMs - 1).date}::date
+      AND GREATEST(source_work_date, target_work_date) >= ${utcMsToLocal(fromMs).date}::date
       ${status === undefined ? sql`` : sql`AND status = ${status}`}
       ${onlyUserId === undefined ? sql`` : sql`AND user_id = ${onlyUserId}::uuid`}
     ORDER BY source_work_date, id LIMIT 500`,

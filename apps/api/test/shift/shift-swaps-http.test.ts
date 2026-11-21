@@ -75,10 +75,10 @@ const call = (key: Key, method: string, url: string, body?: unknown) =>
     },
   );
 
-async function template(branch = A) {
+async function template(branch = A, segments = targetSegments) {
   const response = await call('owner', 'POST', `/branches/${branch}/shift-templates`, {
     name: `Swap ${uuid()}`,
-    segments: targetSegments,
+    segments,
   });
   expect(response.status, response.text).toBe(201);
   return json(response.text).id as string;
@@ -458,7 +458,7 @@ describe('own shift swap requests HTTP', () => {
     const target = after.filter(
       (s) => s.branchId === A && s.userId === row.userId && s.workDate === date(25),
     );
-    expect(target).toHaveLength(3);
+    expect(target).toHaveLength(2);
     expect(target.filter((s) => s.templateId === full)).toEqual(
       targetSegments.map((s) =>
         expect.objectContaining({
@@ -470,7 +470,12 @@ describe('own shift swap requests HTTP', () => {
     );
     expect(after.filter((s) => before.some((old) => old.id === s.id))).toEqual(
       before.filter(
-        (s) => !(s.branchId === A && s.userId === row.userId && s.workDate === date(24)),
+        (s) =>
+          !(
+            s.branchId === A &&
+            s.userId === row.userId &&
+            [date(24), date(25)].includes(s.workDate)
+          ),
       ),
     );
     const persisted = await requestRows(row.id);
@@ -493,7 +498,7 @@ describe('own shift swap requests HTTP', () => {
         after: {
           mode: 'swap',
           createdCount: 2,
-          removedCount: 2,
+          removedCount: 3,
           skippedCount: 0,
           affectedCount: 0,
           fromDate: date(24),
@@ -506,6 +511,7 @@ describe('own shift swap requests HTTP', () => {
 
   it('rolls back an overlap with another branch, preserving source, pending request, history and audit', async () => {
     const row = await pending(date(26), date(27));
+    await seedDay(date(27), 'own', A, [{ startsLocal: '19:00', endsLocal: '20:00' }]);
     await seedDay(date(27), 'own', B);
     const before = { shifts: await shiftRows(), effects: await requestRows(row.id) };
     const response = await call('manager', 'POST', `${path()}/${row.id}/approve`, { version: 1 });
@@ -766,5 +772,179 @@ describe('shift swap affected appointment warnings', () => {
       expect.objectContaining({ after: expect.objectContaining({ affectedCount: 201 }) }),
     ]);
     expect(await bookingSnapshot()).toEqual(before);
+  });
+});
+
+describe('shift swap review regressions', () => {
+  it('replaces an existing target template even when its hours overlap the requested template', async () => {
+    const previousTemplate = await template(A, sourceSegments);
+    const source = date(48);
+    const target = date(49);
+    const row = await pending(source, target);
+    const assigned = await call('owner', 'PUT', `/branches/${A}/shifts/${row.userId}/${target}`, {
+      version: 0,
+      templateId: previousTemplate,
+    });
+    expect(assigned.status, assigned.text).toBe(200);
+    const response = await call('manager', 'POST', `${path()}/${row.id}/approve`, { version: 1 });
+    expect(response.status, response.text).toBe(200);
+    const rows = await shiftRows();
+    expect(
+      rows.filter((s) => s.branchId === A && s.userId === row.userId && s.workDate === source),
+    ).toEqual([]);
+    const destination = rows.filter(
+      (s) => s.branchId === A && s.userId === row.userId && s.workDate === target,
+    );
+    expect(destination).toEqual(
+      targetSegments.map((segment) =>
+        expect.objectContaining({
+          templateId: full,
+          startsAt: at(target, segment.startsLocal),
+          endsAt: at(target, segment.endsLocal),
+          version: 2,
+        }),
+      ),
+    );
+  });
+
+  it('serializes two requests to one destination day without mixing non-overlapping templates', async () => {
+    const morning = [{ startsLocal: '08:00', endsLocal: '12:00' }];
+    const afternoon = [{ startsLocal: '13:00', endsLocal: '17:00' }];
+    const morningTemplate = await template(A, morning);
+    const afternoonTemplate = await template(A, afternoon);
+    const first = await pending(date(50), date(52), 'own', morningTemplate);
+    const second = await pending(date(51), date(52), 'own', afternoonTemplate);
+    const responses = await Promise.all(
+      [first, second].map((row) =>
+        call('manager', 'POST', `${path()}/${row.id}/approve`, { version: 1 }),
+      ),
+    );
+    for (const response of responses) expect(response.status, response.text).toBe(200);
+    const rows = (await shiftRows()).filter((s) => s.branchId === A && s.userId === first.userId);
+    expect(rows.filter((s) => [date(50), date(51)].includes(s.workDate))).toEqual([]);
+    const destination = rows.filter((s) => s.workDate === date(52));
+    expect(destination).toHaveLength(1);
+    const segment = destination[0]!.templateId === morningTemplate ? morning[0]! : afternoon[0]!;
+    expect([morningTemplate, afternoonTemplate]).toContain(destination[0]!.templateId);
+    expect(destination[0]).toMatchObject({
+      version: 2,
+      startsAt: at(date(52), segment.startsLocal),
+      endsAt: at(date(52), segment.endsLocal),
+    });
+    for (const row of [first, second])
+      expect((await requestRows(row.id)).request).toMatchObject({ status: 'approved', version: 2 });
+  });
+
+  it('rejects approval after the performer is suspended and preserves all transaction effects', async () => {
+    const row = await pending(date(54), date(55));
+    await withTenant(tenant, (tx) =>
+      tx.execute(sql`UPDATE branch_performers SET status = 'inactive'
+        WHERE branch_id = ${A}::uuid AND user_id = ${row.userId}::uuid`),
+    );
+    try {
+      const before = { shifts: await shiftRows(), effects: await requestRows(row.id) };
+      const response = await call('manager', 'POST', `${path()}/${row.id}/approve`, { version: 1 });
+      expect(codeOf(response)).toBe('422 PERFORMER_NOT_ELIGIBLE');
+      expect(await shiftRows()).toEqual(before.shifts);
+      expect(await requestRows(row.id)).toEqual(before.effects);
+      expect(before.effects.request).toMatchObject({ status: 'pending', version: 1 });
+    } finally {
+      await withTenant(tenant, (tx) =>
+        tx.execute(sql`UPDATE branch_performers SET status = 'active'
+          WHERE branch_id = ${A}::uuid AND user_id = ${row.userId}::uuid`),
+      );
+    }
+  });
+
+  it('lists reverse-date requests at both local date boundaries and excludes the preceding local day', async () => {
+    const reverse = await pending(date(58), date(56));
+    const preceding = await pending(date(57), date(57));
+    for (const day of [date(56), date(58)]) {
+      const response = await call('own', 'GET', listPath(day));
+      expect(response.status, response.text).toBe(200);
+      const ids = (json(response.text).items as ShiftSwapDto[]).map((row) => row.id);
+      expect(ids).toContain(reverse.id);
+      expect(ids).not.toContain(preceding.id);
+    }
+  });
+
+  it.each([
+    { source: -3, target: 60 },
+    { source: 60, target: -1 },
+  ])(
+    'refuses creation with a past local date %j before persisting effects',
+    async ({ source, target }) => {
+      await seedDay(date(source));
+      const before = { shifts: await shiftRows(), effects: await requestRows(uuid()) };
+      const response = await call('own', 'POST', path(), bodyOf(date(source), date(target)));
+      expect(codeOf(response)).toBe('400 BAD_REQUEST');
+      expect(await shiftRows()).toEqual(before.shifts);
+      expect(await requestRows(uuid())).toEqual(before.effects);
+    },
+  );
+
+  it('allows today as both the source and target local date', async () => {
+    const row = await pending(today, today);
+    expect(row).toMatchObject({ sourceWorkDate: today, targetWorkDate: today, status: 'pending' });
+  });
+
+  it.each([
+    { source: -2, target: 62 },
+    { source: 64, target: -2 },
+  ])(
+    'rechecks elapsed dates when approving a saved pending request %j',
+    async ({ source, target }) => {
+      // Persist an older pending request without changing the HTTP authentication clock.
+      const id = uuid();
+      await seedDay(date(source));
+      await withTenant(tenant, async (tx) => {
+        await tx.execute(sql`INSERT INTO shift_swap_requests
+        (id, tenant_id, branch_id, user_id, source_work_date, target_work_date, target_template_id)
+        VALUES (${id}::uuid, ${tenant}::uuid, ${A}::uuid, ${actors.own.userId}::uuid,
+          ${date(source)}::date, ${date(target)}::date, ${full}::uuid)`);
+        await tx.execute(sql`INSERT INTO shift_swap_request_history
+        (id, tenant_id, request_id, from_status, to_status, actor_user_id)
+        VALUES (${uuid()}::uuid, ${tenant}::uuid, ${id}::uuid, NULL, 'pending', ${actors.own.userId}::uuid)`);
+      });
+      const before = { shifts: await shiftRows(), effects: await requestRows(id) };
+      const response = await call('manager', 'POST', `${path()}/${id}/approve`, { version: 1 });
+      expect(codeOf(response)).toBe('422 SWAP_DATE_IN_PAST');
+      expect(await shiftRows()).toEqual(before.shifts);
+      expect(await requestRows(id)).toEqual(before.effects);
+      expect(before.effects.request).toMatchObject({ status: 'pending', version: 1 });
+    },
+  );
+
+  it('records a single cancellation audit and history in the same transaction without private text', async () => {
+    const reason = `cancel-private-${uuid()}`;
+    const row = await pending(date(66), date(67), 'own', full, reason);
+    const url = `${path()}/${row.id}/cancel`;
+    const before = await shiftRows();
+    const response = await call('own', 'POST', url, { version: 1 });
+    expect(response.status, response.text).toBe(200);
+    expect(json(response.text)).toMatchObject({ status: 'cancelled', version: 2, reason });
+    const persisted = await requestRows(row.id);
+    expect(persisted.history.filter((h) => h.to_status === 'cancelled')).toHaveLength(1);
+    const cancelledAudit = persisted.audit.filter(
+      (a) => a.object_id === row.id && a.action === 'shift_swap.cancelled',
+    );
+    expect(cancelledAudit).toEqual([
+      expect.objectContaining({ after: { branchId: A, userId: row.userId } }),
+    ]);
+    const { request, ...effects } = persisted;
+    expect(request).toMatchObject({ status: 'cancelled', version: 2 });
+    expect(JSON.stringify(effects)).not.toContain(reason);
+    expect(persisted.outbox.filter((e) => e.id === cancelledAudit[0]?.id)).toEqual([
+      expect.objectContaining({
+        event_type: 'audit.shift_swap.cancelled',
+        payload: expect.objectContaining({
+          object: { type: 'shift_swap', id: row.id },
+          after: { branchId: A, userId: row.userId },
+        }),
+      }),
+    ]);
+    expect(codeOf(await call('own', 'POST', url, { version: 1 }))).toBe('409 VERSION_CONFLICT');
+    expect(await requestRows(row.id)).toEqual(persisted);
+    expect(await shiftRows()).toEqual(before);
   });
 });
