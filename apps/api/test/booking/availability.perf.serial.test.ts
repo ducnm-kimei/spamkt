@@ -92,3 +92,67 @@ it('prints p95 getAvailableSlots with 50 resources, 30 performers and 500 appoin
   console.info('availability getAvailableSlots p95 ms', p95, 'samples', measurements.length);
   expect(p95).toBeLessThan(300);
 });
+
+it('keeps p95 below 300 ms with shifts, 30 performers, 200 appointments and 30 approved leaves', async () => {
+  const tid = await createTestTenant();
+  const f = await withTenant(tid, async (tx) => {
+    const f = await fixture(tx, tid);
+    const date = (
+      await tx.execute<{ date: string }>(sql`SELECT to_char(
+      clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh' + interval '1 day','YYYY-MM-DD') AS date`)
+    ).rows[0]!.date;
+    await tx.execute(
+      sql`UPDATE branch_booking_settings SET use_shifts=true WHERE branch_id=${f.branchId}`,
+    );
+    await tx.execute(sql`INSERT INTO resources(id,tenant_id,branch_id,name,kind)
+      SELECT gen_random_uuid(),${tid},${f.branchId},'Room ' || n,'room' FROM generate_series(1,49) n`);
+    await tx.execute(sql`INSERT INTO users(id,tenant_id,full_name,email,status)
+      SELECT md5(${tid} || ':' || n)::uuid,${tid},'Perf',n || '@perf.vn','active' FROM generate_series(1,29) n`);
+    await tx.execute(sql`INSERT INTO user_branch_roles(id,tenant_id,user_id,role_id,branch_id)
+      SELECT gen_random_uuid(),${tid},id,${f.roleId},${f.branchId} FROM users WHERE id <> ${f.userId}`);
+    await tx.execute(sql`INSERT INTO branch_performers(tenant_id,branch_id,user_id)
+      SELECT ${tid},${f.branchId},id FROM users WHERE id <> ${f.userId}`);
+    await tx.execute(sql`INSERT INTO staff_skills(tenant_id,branch_id,user_id,service_id)
+      SELECT ${tid},${f.branchId},id,${f.serviceId} FROM users WHERE id <> ${f.userId}`);
+    await tx.execute(sql`INSERT INTO shifts(id,tenant_id,branch_id,user_id,work_date,starts_at,ends_at,created_by,version)
+      SELECT gen_random_uuid(),${tid},${f.branchId},p.user_id,${date}::date,
+        (${date}::date + s.opens) AT TIME ZONE 'Asia/Ho_Chi_Minh',
+        (${date}::date + s.closes) AT TIME ZONE 'Asia/Ho_Chi_Minh',${f.userId},1
+      FROM branch_performers p CROSS JOIN (VALUES ('08:00'::time,'12:00'::time),('13:00'::time,'20:00'::time)) s(opens,closes)
+      WHERE p.branch_id=${f.branchId}`);
+    await tx.execute(sql`INSERT INTO time_off_requests(id,tenant_id,branch_id,user_id,starts_at,ends_at,status,requested_by,decided_by,decided_at)
+      SELECT gen_random_uuid(),${tid},${f.branchId},user_id,
+        (${date}::date + time '10:00') AT TIME ZONE 'Asia/Ho_Chi_Minh',
+        (${date}::date + time '11:00') AT TIME ZONE 'Asia/Ho_Chi_Minh',
+        'approved',user_id,${f.userId},now() FROM branch_performers WHERE branch_id=${f.branchId}`);
+    await tx.execute(sql`INSERT INTO appointments(id,tenant_id,customer_id,branch_id,service_id,
+      performer_user_id,resource_id,starts_at,ends_at,blocked_until,status,source,created_by)
+      SELECT gen_random_uuid(),${tid},${f.customerId},${f.branchId},${f.serviceId},
+        md5(${tid} || ':' || (1 + n % 29))::uuid,${f.resourceId},
+        base + n % 24 * interval '30 minutes',base + n % 24 * interval '30 minutes' + interval '30 minutes',
+        base + n % 24 * interval '30 minutes' + interval '45 minutes','confirmed','staff',${f.userId}
+      FROM generate_series(1,200) n CROSS JOIN
+        (SELECT (${date}::date + time '08:00') AT TIME ZONE 'Asia/Ho_Chi_Minh' AS base) d`);
+    const counts = (
+      await tx.execute(sql`SELECT
+      (SELECT count(*)::int FROM branch_performers WHERE branch_id=${f.branchId}) AS performers,
+      (SELECT count(*)::int FROM shifts) AS shifts,
+      (SELECT count(*)::int FROM time_off_requests) AS leave,
+      (SELECT count(*)::int FROM appointments) AS appointments`)
+    ).rows[0];
+    expect(counts).toEqual({ performers: 30, shifts: 60, leave: 30, appointments: 200 });
+    return { ...f, date };
+  });
+  const params = { branchId: f.branchId, serviceId: f.serviceId, date: f.date };
+  for (let i = 0; i < 3; i++) await service.getAvailableSlots(tid, params);
+  const measurements: number[] = [];
+  for (let i = 0; i < 30; i++) {
+    const start = performance.now();
+    const slots = await service.getAvailableSlots(tid, params);
+    measurements.push(performance.now() - start);
+    expect(slots.length).toBeGreaterThan(0);
+  }
+  const p95 = measurements.sort((a, b) => a - b)[Math.ceil(measurements.length * 0.95) - 1]!;
+  console.info('shift availability getAvailableSlots p95 ms', p95, 'samples', measurements.length);
+  expect(p95).toBeLessThan(300);
+});
