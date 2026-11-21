@@ -109,3 +109,12 @@ export const sourceShiftCount = (tx: Tx, branchId: string, userId: string, date:
     sql`SELECT count(*)::int AS count FROM shifts WHERE branch_id = ${branchId}::uuid
     AND user_id = ${userId}::uuid AND work_date = ${date}::date`,
   ).then((rows) => rows[0]!.count);
+
+/** Call after lockPerformers so concurrent creates and decisions serialize on this source. */
+export const hasPendingSource = (tx: Tx, branchId: string, userId: string, workDate: string) =>
+  rowsOf<{ id: string }>(
+    tx,
+    sql`SELECT id::text FROM shift_swap_requests WHERE branch_id = ${branchId}::uuid
+      AND user_id = ${userId}::uuid AND source_work_date = ${workDate}::date
+      AND status = 'pending' LIMIT 1`,
+  ).then((rows) => rows.length > 0);

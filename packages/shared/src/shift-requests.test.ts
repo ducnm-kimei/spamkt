@@ -94,6 +94,13 @@ describe('time-off decision contracts', () => {
 });
 
 describe('shift swap request contracts', () => {
+  it('exposes a stable error code for an already pending source day', () => {
+    expect(requests.SHIFT_REQUEST_ERROR_CODES).toHaveProperty(
+      'SWAP_ALREADY_PENDING',
+      'SWAP_ALREADY_PENDING',
+    );
+  });
+
   it('exposes a stable error code for dates that elapsed before approval', () => {
     expect(requests.SHIFT_REQUEST_ERROR_CODES).toHaveProperty(
       'SWAP_DATE_IN_PAST',

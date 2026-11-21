@@ -11663,6 +11663,33 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "enum": ["pending", "approved", "rejected", "cancelled"],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -11740,7 +11767,7 @@
                 }
               }
             },
-            "description": "SHIFT_OVERLAP, VERSION_CONFLICT or INVALID_TRANSITION."
+            "description": "SHIFT_OVERLAP, SWAP_ALREADY_PENDING, VERSION_CONFLICT or INVALID_TRANSITION."
           },
           "422": {
             "content": {
@@ -11871,7 +11898,7 @@
                 }
               }
             },
-            "description": "SHIFT_OVERLAP, VERSION_CONFLICT or INVALID_TRANSITION."
+            "description": "SHIFT_OVERLAP, SWAP_ALREADY_PENDING, VERSION_CONFLICT or INVALID_TRANSITION."
           },
           "415": {
             "content": {
@@ -12013,7 +12040,7 @@
                 }
               }
             },
-            "description": "SHIFT_OVERLAP, VERSION_CONFLICT or INVALID_TRANSITION."
+            "description": "SHIFT_OVERLAP, SWAP_ALREADY_PENDING, VERSION_CONFLICT or INVALID_TRANSITION."
           },
           "422": {
             "content": {
@@ -12156,7 +12183,7 @@
                 }
               }
             },
-            "description": "SHIFT_OVERLAP, VERSION_CONFLICT or INVALID_TRANSITION."
+            "description": "SHIFT_OVERLAP, SWAP_ALREADY_PENDING, VERSION_CONFLICT or INVALID_TRANSITION."
           },
           "415": {
             "content": {
@@ -12309,7 +12336,7 @@
                 }
               }
             },
-            "description": "SHIFT_OVERLAP, VERSION_CONFLICT or INVALID_TRANSITION."
+            "description": "SHIFT_OVERLAP, SWAP_ALREADY_PENDING, VERSION_CONFLICT or INVALID_TRANSITION."
           },
           "415": {
             "content": {
@@ -12461,7 +12488,7 @@
                 }
               }
             },
-            "description": "SHIFT_OVERLAP, VERSION_CONFLICT or INVALID_TRANSITION."
+            "description": "SHIFT_OVERLAP, SWAP_ALREADY_PENDING, VERSION_CONFLICT or INVALID_TRANSITION."
           },
           "415": {
             "content": {

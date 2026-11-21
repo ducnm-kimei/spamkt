@@ -943,14 +943,45 @@ describe('shift swap review regressions', () => {
     },
   );
 
-  it('allows today as both the source and target local date', async () => {
-    const row = await pending(today, today);
-    expect(row).toMatchObject({ sourceWorkDate: today, targetWorkDate: today, status: 'pending' });
+  it.each([
+    { source: 0, target: 1, key: 'other' },
+    { source: 1, target: 0, key: 'own' },
+    { source: 0, target: 0, key: 'owner' },
+  ] as const)(
+    'rejects today at creation for either local work date %j',
+    async ({ source, target, key }) => {
+      await seedDay(date(source), key);
+      const before = { shifts: await shiftRows(), effects: await requestRows(uuid()) };
+      const response = await call(key, 'POST', path(), bodyOf(date(source), date(target)));
+      expect(codeOf(response)).toBe('422 SWAP_DATE_IN_PAST');
+      expect(await shiftRows()).toEqual(before.shifts);
+      expect(await requestRows(uuid())).toEqual(before.effects);
+    },
+  );
+
+  it('allows tomorrow as both local work dates at creation and approval', async () => {
+    const tomorrow = date(1);
+    const row = await pending(tomorrow, tomorrow, 'other');
+    expect(row).toMatchObject({
+      sourceWorkDate: tomorrow,
+      targetWorkDate: tomorrow,
+      status: 'pending',
+    });
+    const response = await call('manager', 'POST', `${path()}/${row.id}/approve`, { version: 1 });
+    expect(response.status, response.text).toBe(200);
+    expect(json(response.text)).toMatchObject({ request: { status: 'approved', version: 2 } });
+    const shifts = (await shiftRows()).filter(
+      (s) => s.branchId === A && s.userId === row.userId && s.workDate === tomorrow,
+    );
+    expect(shifts).toHaveLength(targetSegments.length);
+    expect(shifts.every((s) => s.templateId === full && s.version === 4)).toBe(true);
   });
 
   it.each([
     { source: -2, target: 62 },
     { source: 64, target: -2 },
+    { source: 0, target: 62 },
+    { source: 65, target: 0 },
   ])(
     'rechecks elapsed dates when approving a saved pending request %j',
     async ({ source, target }) => {
@@ -1026,6 +1057,88 @@ describe('shift swap review regressions', () => {
     expect(await shiftRows()).toEqual(before.shifts);
     expect(await requestRows(row.id)).toEqual(before.effects);
   }, 15_000);
+
+  it('rejects a second pending request even when the first swaps within its source day', async () => {
+    const row = await pending(date(78), date(78));
+    const before = { shifts: await shiftRows(), effects: await requestRows(row.id) };
+    const duplicate = await call('own', 'POST', path(), bodyOf(date(78), date(80)));
+    expect(codeOf(duplicate)).toBe('409 SWAP_ALREADY_PENDING');
+    expect(await shiftRows()).toEqual(before.shifts);
+    expect(await requestRows(row.id)).toEqual(before.effects);
+    const requests = await withTenant(tenant, (tx) =>
+      tx.execute(sql`SELECT id::text
+      FROM shift_swap_requests WHERE branch_id = ${A}::uuid AND user_id = ${row.userId}::uuid
+        AND source_work_date = ${row.sourceWorkDate}::date`),
+    );
+    expect(requests.rows).toEqual([{ id: row.id }]);
+
+    // The same source day at another branch or for another performer is independent.
+    await seedDay(date(78), 'own', B);
+    const anotherBranch = await call(
+      'own',
+      'POST',
+      path(B),
+      bodyOf(date(78), date(79), foreignBranchTemplate),
+    );
+    expect(anotherBranch.status, anotherBranch.text).toBe(201);
+    const anotherPerformer = await pending(date(78), date(79), 'other');
+    expect(anotherPerformer.userId).toBe(actors.other.userId);
+  });
+
+  it.each([
+    { action: 'cancel', source: 80, target: 81, key: 'own' },
+    { action: 'reject', source: 82, target: 83, key: 'manager' },
+  ] as const)(
+    'allows a new request after the pending request is $action',
+    async ({ action, source, target, key }) => {
+      const row = await pending(date(source), date(target));
+      const before = await shiftRows();
+      const decision = await call(key, 'POST', `${path()}/${row.id}/${action}`, {
+        version: 1,
+        ...(action === 'reject' ? { reason: 'Schedule changed' } : {}),
+      });
+      expect(decision.status, decision.text).toBe(200);
+      const response = await call('own', 'POST', path(), bodyOf(date(source), date(target)));
+      expect(response.status, response.text).toBe(201);
+      const replacement = json(response.text) as unknown as ShiftSwapDto;
+      expect(replacement.id).not.toBe(row.id);
+      expect(replacement).toMatchObject({
+        sourceWorkDate: row.sourceWorkDate,
+        status: 'pending',
+        version: 1,
+      });
+      expect(await shiftRows()).toEqual(before);
+      expect((await requestRows(row.id)).request).toMatchObject({
+        status: action === 'cancel' ? 'cancelled' : 'rejected',
+        version: 2,
+      });
+    },
+  );
+
+  it('serializes concurrent creation so only one pending request claims a source day', async () => {
+    const source = date(84);
+    await seedDay(source);
+    const before = await shiftRows();
+    const responses = await Promise.all(
+      [date(85), date(86)].map((target) => call('own', 'POST', path(), bodyOf(source, target))),
+    );
+    expect(responses.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(codeOf(responses.find((r) => r.status === 409)!)).toBe('409 SWAP_ALREADY_PENDING');
+    const winner = json(responses.find((r) => r.status === 201)!.text) as unknown as ShiftSwapDto;
+    expect(winner).toMatchObject({ sourceWorkDate: source, status: 'pending', version: 1 });
+    const requests = await withTenant(tenant, (tx) =>
+      tx.execute(sql`SELECT id::text
+      FROM shift_swap_requests WHERE branch_id = ${A}::uuid AND user_id = ${winner.userId}::uuid
+        AND source_work_date = ${source}::date AND status = 'pending'`),
+    );
+    expect(requests.rows).toEqual([{ id: winner.id }]);
+    const persisted = await requestRows(winner.id);
+    expect(persisted.history).toHaveLength(1);
+    expect(persisted.audit.filter((a) => a.object_id === winner.id)).toEqual([
+      expect.objectContaining({ action: 'shift_swap.requested' }),
+    ]);
+    expect(await shiftRows()).toEqual(before);
+  });
 
   it('records a single cancellation audit and history in the same transaction without private text', async () => {
     const reason = `cancel-private-${uuid()}`;

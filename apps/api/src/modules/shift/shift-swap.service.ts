@@ -99,11 +99,13 @@ export class ShiftSwapService {
       const branchId = rawBranchId.toLowerCase();
       const access = await timeOffAccess(tx, actor.userId, p, branchId);
       if (!access.register) throw missing();
-      const today = shared.utcMsToLocal(Date.now()).date;
-      if (parsed.data.sourceWorkDate < today || parsed.data.targetWorkDate < today)
-        throw new AppException(422, C.SWAP_DATE_IN_PAST);
       await lockPerformers(tx, [actor.userId]);
       if (!(await timeOffAccess(tx, actor.userId, p, branchId)).register) throw missing();
+      const today = shared.utcMsToLocal(Date.now()).date;
+      if (parsed.data.sourceWorkDate <= today || parsed.data.targetWorkDate <= today)
+        throw new AppException(422, C.SWAP_DATE_IN_PAST);
+      if (await repo.hasPendingSource(tx, branchId, actor.userId, parsed.data.sourceWorkDate))
+        throw new AppException(409, C.SWAP_ALREADY_PENDING);
       if ((await repo.sourceShiftCount(tx, branchId, actor.userId, parsed.data.sourceWorkDate)) < 1)
         throw new AppException(422, C.SWAP_SOURCE_EMPTY);
       const template = await segmentsOfTemplate(tx, branchId, parsed.data.targetTemplateId);
@@ -239,7 +241,7 @@ export class ShiftSwapService {
         if ((await eligiblePerformers(tx, branchId, [row.userId])).length !== 1)
           throw new AppException(422, C.PERFORMER_NOT_ELIGIBLE);
         const today = shared.utcMsToLocal(Date.now()).date;
-        if (row.sourceWorkDate < today || row.targetWorkDate < today)
+        if (row.sourceWorkDate <= today || row.targetWorkDate <= today)
           throw new AppException(422, C.SWAP_DATE_IN_PAST);
         if ((await repo.sourceShiftCount(tx, branchId, row.userId, row.sourceWorkDate)) < 1)
           throw new AppException(422, C.SWAP_SOURCE_EMPTY);

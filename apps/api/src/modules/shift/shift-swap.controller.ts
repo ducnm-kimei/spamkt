@@ -17,6 +17,7 @@ import {
   ApiParam,
   ApiProperty,
   ApiPropertyOptional,
+  ApiQuery,
   ApiTags,
 } from '@nestjs/swagger';
 import type { Request } from 'express';
@@ -63,7 +64,10 @@ const problems = () =>
     ApiProblemResponse(401, 'Unauthenticated.'),
     ApiProblemResponse(403, 'Missing shift permission.'),
     ApiProblemResponse(404, 'Outside scope or tenant.'),
-    ApiProblemResponse(409, 'SHIFT_OVERLAP, VERSION_CONFLICT or INVALID_TRANSITION.'),
+    ApiProblemResponse(
+      409,
+      'SHIFT_OVERLAP, SWAP_ALREADY_PENDING, VERSION_CONFLICT or INVALID_TRANSITION.',
+    ),
     ApiProblemResponse(
       422,
       'SWAP_SOURCE_EMPTY, TEMPLATE_ARCHIVED, PERFORMER_NOT_ELIGIBLE or SWAP_DATE_IN_PAST.',
@@ -94,6 +98,13 @@ export class ShiftSwapController {
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ operationId: 'listShiftSwapRequests' })
   @ApiParam({ name: 'branchId', format: 'uuid' })
+  @ApiQuery({ name: 'from', type: String, format: 'date' })
+  @ApiQuery({ name: 'to', type: String, format: 'date' })
+  @ApiQuery({
+    name: 'status',
+    enum: ['pending', 'approved', 'rejected', 'cancelled'],
+    required: false,
+  })
   @ApiOkResponse({
     schema: {
       type: 'object',

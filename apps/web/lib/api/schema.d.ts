@@ -7947,7 +7947,11 @@ export interface operations {
   };
   listShiftSwapRequests: {
     parameters: {
-      query?: never;
+      query: {
+        status?: 'pending' | 'approved' | 'rejected' | 'cancelled';
+        to: string;
+        from: string;
+      };
       header?: never;
       path: {
         branchId: string;
@@ -8004,7 +8008,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description SHIFT_OVERLAP, VERSION_CONFLICT or INVALID_TRANSITION. */
+      /** @description SHIFT_OVERLAP, SWAP_ALREADY_PENDING, VERSION_CONFLICT or INVALID_TRANSITION. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -8096,7 +8100,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description SHIFT_OVERLAP, VERSION_CONFLICT or INVALID_TRANSITION. */
+      /** @description SHIFT_OVERLAP, SWAP_ALREADY_PENDING, VERSION_CONFLICT or INVALID_TRANSITION. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -8194,7 +8198,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description SHIFT_OVERLAP, VERSION_CONFLICT or INVALID_TRANSITION. */
+      /** @description SHIFT_OVERLAP, SWAP_ALREADY_PENDING, VERSION_CONFLICT or INVALID_TRANSITION. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -8287,7 +8291,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description SHIFT_OVERLAP, VERSION_CONFLICT or INVALID_TRANSITION. */
+      /** @description SHIFT_OVERLAP, SWAP_ALREADY_PENDING, VERSION_CONFLICT or INVALID_TRANSITION. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -8389,7 +8393,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description SHIFT_OVERLAP, VERSION_CONFLICT or INVALID_TRANSITION. */
+      /** @description SHIFT_OVERLAP, SWAP_ALREADY_PENDING, VERSION_CONFLICT or INVALID_TRANSITION. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -8491,7 +8495,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description SHIFT_OVERLAP, VERSION_CONFLICT or INVALID_TRANSITION. */
+      /** @description SHIFT_OVERLAP, SWAP_ALREADY_PENDING, VERSION_CONFLICT or INVALID_TRANSITION. */
       409: {
         headers: {
           [name: string]: unknown;
