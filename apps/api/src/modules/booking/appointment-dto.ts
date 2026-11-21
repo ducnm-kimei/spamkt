@@ -1,6 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { z } from 'zod';
-import { APPOINTMENT_STATUSES, maskPhone } from '@spamkt/shared';
+import { APPOINTMENT_STATUSES, maskPhone, REMINDER_KINDS } from '@spamkt/shared';
 import { cutOf, nameOf } from '../chat/content-mask.js';
 import { APPOINTMENT_ACTIONS } from './appointment-actions.js';
 
@@ -37,8 +37,17 @@ export class AppointmentHistoryDto {
   @ApiProperty({ nullable: true }) reasonCode!: string | null;
   @ApiProperty() createdAt!: string;
 }
+export class AppointmentReminderDto {
+  @ApiProperty({ enum: REMINDER_KINDS }) kind!: (typeof REMINDER_KINDS)[number];
+  @ApiProperty({ enum: ['scheduled', 'queued', 'sent', 'failed', 'skipped'] })
+  status!: 'scheduled' | 'queued' | 'sent' | 'failed' | 'skipped';
+  @ApiProperty({ nullable: true }) reasonCode!: string | null;
+  @ApiProperty({ format: 'date-time' }) dueAt!: string;
+  @ApiProperty({ format: 'date-time', nullable: true }) sentAt!: string | null;
+}
 export class AppointmentDetailDto extends AppointmentDto {
   @ApiProperty({ type: [AppointmentHistoryDto] }) history!: AppointmentHistoryDto[];
+  @ApiProperty({ type: [AppointmentReminderDto] }) reminders!: AppointmentReminderDto[];
   @ApiProperty({
     type: [String],
     enum: APPOINTMENT_ACTIONS,

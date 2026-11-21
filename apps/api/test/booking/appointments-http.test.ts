@@ -287,6 +287,44 @@ describe('appointments HTTP', () => {
     expect(codeOf(await call('noView', '/appointments/not-a-uuid'))).toBe('403 PERMISSION_DENIED');
     expect(codeOf(await call('owner', '/appointments/not-a-uuid'))).toBe('404 NOT_FOUND');
   });
+  it('returns only current-start reminder results in appointment detail', async () => {
+    const before = json((await call('owner', `/appointments/${appointmentA}`)).text);
+    expect(before.reminders).toEqual([]);
+    const reminder = await withTenant(ta, async (tx) => {
+      const startsAt = (
+        await tx.execute<{ startsAt: Date | string }>(
+          sql`SELECT starts_at AS "startsAt" FROM appointments WHERE id=${appointmentA}`,
+        )
+      ).rows[0]!.startsAt;
+      const dueAt = new Date(startsAt).toISOString();
+      const id = uuid();
+      await tx.execute(sql`INSERT INTO appointment_reminders
+        (id,tenant_id,branch_id,appointment_id,kind,starts_at,due_at)
+        SELECT ${id}::uuid,tenant_id,branch_id,id,'reminder_24h',${dueAt}::timestamptz,${dueAt}::timestamptz
+        FROM appointments WHERE id=${appointmentA}
+        UNION ALL
+        SELECT ${uuid()}::uuid,tenant_id,branch_id,id,'reminder_2h',starts_at-interval '1 hour',
+          ${new Date(new Date(startsAt).getTime() - 3_600_000).toISOString()}::timestamptz
+        FROM appointments WHERE id=${appointmentA}`);
+      return { dueAt };
+    });
+    const response = await call('owner', `/appointments/${appointmentA}`);
+    expect(response.status, response.text).toBe(200);
+    const detail = json(response.text);
+    const reminders = detail.reminders as Record<string, unknown>[];
+    expect(reminders).toEqual([
+      {
+        kind: 'reminder_24h',
+        status: 'scheduled',
+        reasonCode: null,
+        dueAt: reminder.dueAt,
+        sentAt: null,
+      },
+    ]);
+    expect(Object.keys(reminders[0]!).sort()).toEqual(
+      ['kind', 'status', 'reasonCode', 'dueAt', 'sentAt'].sort(),
+    );
+  });
   it('does not advertise transition actions for appointments in an archived branch', async () => {
     await withTenant(ta, (tx) =>
       tx.execute(

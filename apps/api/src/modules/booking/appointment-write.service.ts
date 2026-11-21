@@ -17,6 +17,8 @@ import {
 } from './appointment-write-dto.js';
 import * as repo from './appointment-write.repository.js';
 import { enqueueAppointmentNotify } from './appointment-notify.js';
+import { enqueueAppointmentReminder } from './appointment-reminder.job.js';
+import { skipPendingReminders } from './appointment-reminder.repository.js';
 type Actor = { tenantId: string; userId: string };
 function parse<T extends z.ZodType>(schema: T, raw: unknown): z.output<T> {
   const parsed = schema.safeParse(raw);
@@ -162,6 +164,12 @@ export class AppointmentWriteService {
         )
       ).rows[0];
       if (!row) throw repo.fail(409, 'VERSION_CONFLICT');
+      if (codes.includes('starts_at')) {
+        const startsAt = new Date(row.startsAt).toISOString();
+        await skipPendingReminders(tx, row.id, 'rescheduled', startsAt);
+        if (row.status === 'confirmed')
+          await enqueueAppointmentReminder(tx, row.id, startsAt, row.version);
+      }
       if (
         row.performerUserId !== null &&
         row.performerUserId !== cur.performerUserId &&

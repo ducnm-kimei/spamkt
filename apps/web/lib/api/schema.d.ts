@@ -2678,6 +2678,7 @@ export interface components {
       performerName: Record<string, never> | null;
       /** Format: uuid */
       performerUserId: Record<string, never> | null;
+      reminders: components['schemas']['AppointmentReminderDto'][];
       /** Format: uuid */
       resourceId: Record<string, never> | null;
       /** Format: uuid */
@@ -2724,6 +2725,17 @@ export interface components {
     AppointmentListDto: {
       items: components['schemas']['AppointmentDto'][];
       truncated: boolean;
+    };
+    AppointmentReminderDto: {
+      /** Format: date-time */
+      dueAt: string;
+      /** @enum {string} */
+      kind: 'reminder_24h' | 'reminder_2h';
+      reasonCode: Record<string, never> | null;
+      /** Format: date-time */
+      sentAt: Record<string, never> | null;
+      /** @enum {string} */
+      status: 'scheduled' | 'queued' | 'sent' | 'failed' | 'skipped';
     };
     AppointmentTimelineItemDto: {
       /** Format: date-time */

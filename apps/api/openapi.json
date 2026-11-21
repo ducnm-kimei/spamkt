@@ -227,6 +227,12 @@
             "nullable": true,
             "type": "object"
           },
+          "reminders": {
+            "items": {
+              "$ref": "#/components/schemas/AppointmentReminderDto"
+            },
+            "type": "array"
+          },
           "resourceId": {
             "format": "uuid",
             "nullable": true,
@@ -269,6 +275,7 @@
           "customerNotNotified",
           "customer",
           "history",
+          "reminders",
           "allowedActions"
         ],
         "type": "object"
@@ -412,6 +419,33 @@
           }
         },
         "required": ["items", "truncated"],
+        "type": "object"
+      },
+      "AppointmentReminderDto": {
+        "properties": {
+          "dueAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["reminder_24h", "reminder_2h"],
+            "type": "string"
+          },
+          "reasonCode": {
+            "nullable": true,
+            "type": "object"
+          },
+          "sentAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "object"
+          },
+          "status": {
+            "enum": ["scheduled", "queued", "sent", "failed", "skipped"],
+            "type": "string"
+          }
+        },
+        "required": ["kind", "status", "reasonCode", "dueAt", "sentAt"],
         "type": "object"
       },
       "AppointmentTimelineItemDto": {

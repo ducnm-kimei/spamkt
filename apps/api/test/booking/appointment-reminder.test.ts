@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { v5 as uuidv5 } from 'uuid';
-import { processAppointmentReminders } from '../../src/modules/booking/appointment-reminder.repository.js';
+import {
+  listReminders,
+  processAppointmentReminders,
+  skipPendingReminders,
+} from '../../src/modules/booking/appointment-reminder.repository.js';
 import {
   enqueueAppointmentReminder,
   APPOINTMENT_REMINDER_HANDLERS,
@@ -78,13 +82,30 @@ const state = (a: Appointment, tenant = f.tenant) =>
     ).rows,
     jobs: (
       await tx.execute<{
-        payload: { type: string; data: { messageId: string; priority: string }; jobId: string };
+        payload: {
+          type: string;
+          data: {
+            messageId?: string;
+            priority?: string;
+            appointmentId?: string;
+            startsAt?: string;
+          };
+          jobId: string;
+        };
       }>(sql`
     SELECT payload FROM outbox_events WHERE event_type='queue.job' AND
     (payload->'data'->>'appointmentId'=${a.id} OR payload->'data'->>'messageId' IN
       (SELECT outbound_message_id::text FROM appointment_reminders WHERE appointment_id=${a.id}))`)
     ).rows,
   }));
+const seedPendingRows = (a: Appointment) =>
+  withTenant(f.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO appointment_reminders
+      (id,tenant_id,branch_id,appointment_id,kind,starts_at,due_at)
+      VALUES
+        (${uuid()},${f.tenant},${f.branch},${a.id},'reminder_24h',${a.startsAt}::timestamptz,${a.startsAt}::timestamptz-interval '24 hours'),
+        (${uuid()},${f.tenant},${f.branch},${a.id},'reminder_2h',${a.startsAt}::timestamptz,${a.startsAt}::timestamptz-interval '2 hours')`),
+  );
 
 it('plans both reminders without sending, with the exact next due time', async () => {
   const a = await appointment();
@@ -168,6 +189,203 @@ it.each(['rescheduled', 'not_confirmed'])('invalidates pending rows: %s', async 
       after: { kind: reminder.kind, reminderId: reminder.id, reasonCode: reason },
     });
 });
+it('immediately skips pending reminders and preserves rows already in the send queue', async () => {
+  const a = await appointment();
+  await run(a);
+  await run(a, due);
+  await withTenant(f.tenant, async (tx) => {
+    await skipPendingReminders(tx, a.id, 'not_confirmed');
+  });
+  const s = await state(a);
+  expect(s.reminders).toHaveLength(2);
+  expect(s.reminders).toContainEqual(
+    expect.objectContaining({
+      kind: 'reminder_24h',
+      status: 'queued',
+      messageId: expect.any(String),
+    }),
+  );
+  expect(s.reminders).toContainEqual(
+    expect.objectContaining({ kind: 'reminder_2h', status: 'skipped', reason: 'not_confirmed' }),
+  );
+  const audits = await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`SELECT action,"after" FROM audit_logs
+      WHERE object_id=${a.id} AND action='appointment_reminder.skipped'`),
+  );
+  expect(audits.rows).toHaveLength(1);
+  expect(audits.rows[0]!.after).toMatchObject({ kind: 'reminder_2h', reasonCode: 'not_confirmed' });
+});
+it('maps planned and queued reminders to public results without selecting message content', async () => {
+  const a = await appointment();
+  await run(a);
+  const planned = await withTenant(f.tenant, (tx) => listReminders(tx, a.id, a.startsAt));
+  expect(planned).toHaveLength(2);
+  expect(planned.map((item) => item.status)).toEqual(['scheduled', 'scheduled']);
+  expect(planned[0]).toMatchObject({
+    kind: 'reminder_24h',
+    reasonCode: null,
+    dueAt: '2027-01-14T03:00:00.000Z',
+    sentAt: null,
+  });
+
+  await run(a, due);
+  const sentMessage = await withTenant(f.tenant, async (tx) => {
+    const id = (
+      await tx.execute<{ id: string }>(sql`SELECT outbound_message_id::text AS id
+        FROM appointment_reminders WHERE appointment_id=${a.id} AND kind='reminder_24h'`)
+    ).rows[0]!.id;
+    await tx.execute(sql`UPDATE messages SET send_status='sent' WHERE id=${id}`);
+    return (
+      await tx.execute<{ sentAt: Date | string }>(
+        sql`SELECT sent_at AS "sentAt" FROM messages WHERE id=${id}`,
+      )
+    ).rows[0]!;
+  });
+  await run(a, Date.parse('2027-01-15T01:00:00Z'));
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`UPDATE messages SET send_status='failed'
+      WHERE id=(SELECT outbound_message_id FROM appointment_reminders
+        WHERE appointment_id=${a.id} AND kind='reminder_2h')`);
+  });
+  const results = await withTenant(f.tenant, (tx) => listReminders(tx, a.id, a.startsAt));
+  expect(results).toEqual([
+    {
+      kind: 'reminder_24h',
+      status: 'sent',
+      reasonCode: null,
+      dueAt: '2027-01-14T03:00:00.000Z',
+      sentAt: new Date(sentMessage.sentAt).toISOString(),
+    },
+    {
+      kind: 'reminder_2h',
+      status: 'failed',
+      reasonCode: null,
+      dueAt: '2027-01-15T01:00:00.000Z',
+      sentAt: null,
+    },
+  ]);
+  expect(JSON.stringify(results)).not.toContain(privateText);
+
+  const skipped = await appointment(start, 'none');
+  await run(skipped);
+  await run(skipped, due);
+  const skippedResults = await withTenant(f.tenant, (tx) =>
+    listReminders(tx, skipped.id, skipped.startsAt),
+  );
+  expect(skippedResults).toContainEqual({
+    kind: 'reminder_24h',
+    status: 'skipped',
+    reasonCode: 'no_conversation',
+    dueAt: '2027-01-14T03:00:00.000Z',
+    sentAt: null,
+  });
+});
+it('reschedules immediately, preserves the old skipped rows, and versions each reminder job', async () => {
+  const startAt = new Date(Date.parse(f.body.startsAt) + 90 * 60_000).toISOString();
+  const created = await f.call('owner', 'POST', '/appointments', {
+    ...f.body,
+    startsAt: startAt,
+    status: 'confirmed',
+  });
+  expect(created.status, created.text).toBe(200);
+  const { id } = JSON.parse(created.text) as { id: string };
+  const a = { id, startsAt: startAt };
+  await seedPendingRows(a);
+  const movedAt = new Date(Date.parse(startAt) + 60 * 60_000).toISOString();
+  const move = await f.call('owner', 'PATCH', `/appointments/${id}`, {
+    version: 1,
+    startsAt: movedAt,
+  });
+  expect(move.status, move.text).toBe(200);
+  expect(await withTenant(f.tenant, (tx) => listReminders(tx, id, movedAt))).toEqual([]);
+  expect((await state(a)).reminders).toHaveLength(2);
+  expect(
+    (await state(a)).reminders.every(
+      (item) => item.status === 'skipped' && item.reason === 'rescheduled',
+    ),
+  ).toBe(true);
+
+  const back = await f.call('owner', 'PATCH', `/appointments/${id}`, {
+    version: 2,
+    startsAt: startAt,
+  });
+  expect(back.status, back.text).toBe(200);
+  const saved = await state(a);
+  expect(saved.reminders).toHaveLength(2);
+  expect(
+    saved.reminders.every((item) => item.status === 'skipped' && item.reason === 'rescheduled'),
+  ).toBe(true);
+  const reminderJobs = saved.jobs
+    .map((item) => item.payload)
+    .filter((payload) => payload.type === 'reminder.appointment');
+  expect(reminderJobs).toHaveLength(3);
+  expect(new Set(reminderJobs.map((job) => job.jobId)).size).toBe(3);
+  expect(reminderJobs.map((job) => job.data.startsAt).sort()).toEqual(
+    [startAt, startAt, movedAt].sort(),
+  );
+});
+it('does not enqueue a new reminder job for an internal-note-only patch', async () => {
+  const startAt = new Date(Date.parse(f.body.startsAt) + 4 * 60 * 60_000).toISOString();
+  const created = await f.call('owner', 'POST', '/appointments', {
+    ...f.body,
+    startsAt: startAt,
+    status: 'confirmed',
+  });
+  expect(created.status, created.text).toBe(200);
+  const { id } = JSON.parse(created.text) as { id: string };
+  const a = { id, startsAt: startAt };
+  await seedPendingRows(a);
+  const before = await state(a);
+  const patch = await f.call('owner', 'PATCH', `/appointments/${id}`, {
+    version: 1,
+    internalNote: 'private staff note',
+  });
+  expect(patch.status, patch.text).toBe(200);
+  const after = await state(a);
+  expect(after.reminders).toEqual(before.reminders);
+  expect(after.jobs.filter((item) => item.payload.type === 'reminder.appointment')).toEqual(
+    before.jobs.filter((item) => item.payload.type === 'reminder.appointment'),
+  );
+});
+it.each(['cancelled', 'checked_in', 'no_show'] as const)(
+  'skips pending reminders in the transition transaction: %s',
+  async (to) => {
+    const a = await appointment();
+    await run(a);
+    if (to === 'cancelled') await run(a, due);
+    await withTenant(f.tenant, async (tx) => {
+      const row = (await loadForTransition(tx, a.id, sql`true`))!;
+      await applyTransition(tx, new AuditWriter(), {
+        row,
+        to,
+        version: row.version,
+        actor: { kind: 'system' },
+      });
+    });
+    const reminders = (await state(a)).reminders;
+    expect(reminders).toHaveLength(2);
+    if (to === 'cancelled') {
+      expect(reminders).toContainEqual(
+        expect.objectContaining({
+          kind: 'reminder_24h',
+          status: 'queued',
+          messageId: expect.any(String),
+        }),
+      );
+      expect(reminders).toContainEqual(
+        expect.objectContaining({
+          kind: 'reminder_2h',
+          status: 'skipped',
+          reason: 'not_confirmed',
+        }),
+      );
+    } else {
+      expect(
+        reminders.every((item) => item.status === 'skipped' && item.reason === 'not_confirmed'),
+      ).toBe(true);
+    }
+  },
+);
 it.each(['rescheduled', 'not_confirmed'] as const)(
   'revives %s rows on returning to A, then sends each reminder once',
   async (reason) => {
