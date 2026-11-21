@@ -95,6 +95,7 @@ const newPerformer = (
   branchId: string,
   status: 'active' | 'inactive' = 'active',
   disabled = false,
+  withRole = true,
 ) =>
   withTenant(ta, async (tx) => {
     const userId = uuidv7();
@@ -108,6 +109,15 @@ const newPerformer = (
       disabledAt: disabled ? new Date() : null,
     });
     await tx.insert(branchPerformers).values({ tenantId: ta, branchId, userId, status });
+    if (withRole) {
+      const ids = await seedSystemRoles(tx, ta);
+      await tx.insert(userBranchRoles).values({
+        tenantId: ta,
+        userId,
+        roleId: ids.technician,
+        branchId,
+      });
+    }
     return userId;
   });
 
@@ -476,6 +486,21 @@ describe('GET /branches/:branchId/booking-settings/shift-coverage', () => {
     await newPerformer(bid, 'inactive');
     await newPerformer(bid, 'active', true);
     await readCoverage();
+  });
+
+  it('does not count an active performer without a role at the branch', async () => {
+    const bid = await newBranch();
+    await newPerformer(bid, 'active', false, false);
+    const [, today] = await coverageDates();
+    const reply = await call('owner', 'GET', coveragePath(bid));
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text)).toEqual({
+      windowDays: 14,
+      from: today,
+      activePerformers: 0,
+      performersWithoutShift: 0,
+      uncoveredDays: [],
+    });
   });
 
   it('does not count a shift at another branch of the tenant toward coverage', async () => {

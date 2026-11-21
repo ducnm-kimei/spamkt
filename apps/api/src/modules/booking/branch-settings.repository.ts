@@ -77,6 +77,8 @@ export async function shiftCoverage(tx: Tx, branchId: string, fromDate?: string)
         JOIN users u ON u.tenant_id = bp.tenant_id AND u.id = bp.user_id
         WHERE bp.tenant_id = current_setting('app.tenant_id')::uuid
           AND bp.branch_id = ${branchId}::uuid AND bp.status = 'active' AND u.status = 'active'
+          AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.tenant_id = bp.tenant_id
+            AND r.user_id = bp.user_id AND (r.branch_id = bp.branch_id OR r.branch_id IS NULL))
       ), scheduled AS (
         SELECT DISTINCT s.user_id, s.work_date
         FROM performers p
