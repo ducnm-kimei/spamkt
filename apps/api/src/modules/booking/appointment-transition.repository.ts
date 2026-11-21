@@ -8,6 +8,7 @@ import { projection, fail, type Row } from './appointment-write.repository.js';
 import type { TRANSITION_REASON_CODES } from './appointment-transition-dto.js';
 import { queueAppointmentNotice, rejectNoticeReason } from './appointment-notice.js';
 import { enqueueAppointmentNotify } from './appointment-notify.js';
+import { enqueueAppointmentReminder } from './appointment-reminder.job.js';
 export async function loadForTransition(tx: Tx, id: string, scope: SQL) {
   return (
     await tx.execute<Row>(sql`SELECT ${projection},branch_id::text AS "branchId",service_id::text AS "serviceId",customer_id::text AS "customerId"
@@ -82,6 +83,8 @@ export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) 
       kind: to,
       ...(to === 'rejected' ? { reason: rejectNoticeReason(reasonCode) } : {}),
     });
+  if (to === 'confirmed')
+    await enqueueAppointmentReminder(tx, row.id, saved.startsAt, saved.version);
   await audit.record(tx, {
     action: 'appointment.status_changed',
     actor,
