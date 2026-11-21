@@ -4,6 +4,7 @@ import { withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { customerAccessOf } from '../customer/customer-scope.js';
+import { shiftBranchCovered } from '../shift/shift-scope.js';
 import { effectiveOf } from './booking-access.js';
 import { maskAppointment } from './appointment-dto.js';
 import { appointmentScopeWhere } from './appointment-scope.js';
@@ -69,30 +70,51 @@ export class MeTodayService {
             : null,
         };
       });
-      const shifts = (await todayRepo.shiftsOf(tx, userId, today, tomorrow)).map((row) => ({
-        branchId: row.branchId,
-        workDate: row.workDate,
-        startsAt: new Date(row.startsAt).toISOString(),
-        endsAt: new Date(row.endsAt).toISOString(),
-      }));
-      const timeOff = (
-        await todayRepo.timeOffOf(tx, userId, new Date(fromMs), new Date(tomorrowEndMs))
-      ).map((row) => ({
-        branchId: row.branchId,
-        startsAt: new Date(row.startsAt).toISOString(),
-        endsAt: new Date(row.endsAt).toISOString(),
-        status: row.status,
-      }));
-      const offToday: MeTodayDto['offToday'] = timeOff.some(
+      const shiftRows = await todayRepo.shiftsOf(tx, userId, today, tomorrow);
+      const timeOffRows = await todayRepo.timeOffOf(
+        tx,
+        userId,
+        new Date(fromMs),
+        new Date(tomorrowEndMs),
+      );
+      const branchCoverage = new Map<string, boolean>();
+      for (const row of [...shiftRows, ...timeOffRows]) {
+        if (!branchCoverage.has(row.branchId))
+          branchCoverage.set(
+            row.branchId,
+            await shiftBranchCovered(tx, userId, effective, row.branchId, 'shift.view'),
+          );
+      }
+      const shifts = shiftRows
+        .filter((row) => branchCoverage.get(row.branchId))
+        .map((row) => ({
+          branchId: row.branchId,
+          workDate: row.workDate,
+          startsAt: new Date(row.startsAt).toISOString(),
+          endsAt: new Date(row.endsAt).toISOString(),
+        }));
+      const timeOff = timeOffRows
+        .filter((row) => branchCoverage.get(row.branchId))
+        .map((row) => ({
+          branchId: row.branchId,
+          startsAt: new Date(row.startsAt).toISOString(),
+          endsAt: new Date(row.endsAt).toISOString(),
+          status: row.status,
+        }));
+      const hasShiftToday = shifts.some((row) => row.workDate === today);
+      const hasApprovedLeaveToday = timeOff.some(
         (row) =>
           row.status === 'approved' &&
           Date.parse(row.startsAt) < toMs &&
           Date.parse(row.endsAt) > fromMs,
-      )
-        ? 'time_off'
-        : !shifts.some((row) => row.workDate === today) && (await todayRepo.usesShifts(tx, userId))
-          ? 'no_shift'
-          : null;
+      );
+      const offToday: MeTodayDto['offToday'] = hasShiftToday
+        ? null
+        : hasApprovedLeaveToday
+          ? 'time_off'
+          : (await todayRepo.usesShifts(tx, userId))
+            ? 'no_shift'
+            : null;
       return { date: today, appointments, shifts, timeOff, offToday };
     });
   }

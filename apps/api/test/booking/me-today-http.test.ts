@@ -47,18 +47,24 @@ const addAppointment = async (
   );
   return id;
 };
-const addShift = (offset: number, userId = f.actors.staff.userId) =>
+const addShift = (offset: number, userId = f.actors.staff.userId, branchId = f.branch) =>
   withTenant(f.tenant, (tx) =>
     tx.execute(sql`INSERT INTO shifts
     (id,tenant_id,branch_id,user_id,work_date,starts_at,ends_at,created_by)
-    VALUES (${uuid()},${f.tenant},${f.branch},${userId},${day(offset)}::date,
+    VALUES (${uuid()},${f.tenant},${branchId},${userId},${day(offset)}::date,
       ${at(offset * 1440 + 480)},${at(offset * 1440 + 1020)},${f.actors.owner.userId})`),
   );
-const addLeave = (status: string, start: number, end: number, userId = f.actors.staff.userId) =>
+const addLeave = (
+  status: string,
+  start: number,
+  end: number,
+  userId = f.actors.staff.userId,
+  branchId = f.branch,
+) =>
   withTenant(f.tenant, (tx) =>
     tx.execute(sql`INSERT INTO time_off_requests
     (id,tenant_id,branch_id,user_id,starts_at,ends_at,status,requested_by,decided_by,decided_at,reason)
-    VALUES (${uuid()},${f.tenant},${f.branch},${userId},${at(start)},${at(end)},${status},
+    VALUES (${uuid()},${f.tenant},${branchId},${userId},${at(start)},${at(end)},${status},
       ${userId},${status === 'pending' ? null : f.actors.owner.userId},
       ${status === 'pending' ? null : new Date()},'private leave reason')`),
   );
@@ -250,6 +256,55 @@ it('returns approved and pending leave without reasons and prioritizes approved 
     },
   ]);
   expect(reply.text).not.toMatch(/reason|private leave/);
+});
+
+it('keeps the leave banner off when a scheduled shift and partial approved leave coexist', async () => {
+  await addShift(0);
+  const appointment = await addAppointment(660);
+  await addLeave('approved', 540, 600);
+  const reply = await get('staff');
+  expect(reply.status, reply.text).toBe(200);
+  const body = json(reply.text);
+  expect(body.offToday).toBeNull();
+  expect(body.shifts).toHaveLength(1);
+  expect(body.timeOff).toHaveLength(1);
+  expect(appointmentsOf(reply.text).map((row) => row.id)).toEqual([appointment]);
+});
+
+it('filters my shifts and leave by shift.view branch scope before calculating offToday', async () => {
+  const userId = f.actors.staff.userId;
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO branch_performers(tenant_id,branch_id,user_id)
+      VALUES (${f.tenant},${f.other},${userId})`),
+  );
+  // The technician has shift.view at A only, despite being a performer at B too.
+  await addShift(0, userId, f.other);
+  await addLeave('approved', 540, 600, userId, f.other);
+  const hidden = await get('staff');
+  expect(hidden.status, hidden.text).toBe(200);
+  expect(json(hidden.text)).toMatchObject({ shifts: [], timeOff: [], offToday: null });
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`UPDATE branch_booking_settings SET use_shifts=true WHERE branch_id=${f.branch}`),
+  );
+  const noVisibleShift = await get('staff');
+  expect(noVisibleShift.status, noVisibleShift.text).toBe(200);
+  expect(json(noVisibleShift.text)).toMatchObject({
+    shifts: [],
+    timeOff: [],
+    offToday: 'no_shift',
+  });
+  await addLeave('approved', 660, 720);
+  const visibleLeave = await get('staff');
+  expect(visibleLeave.status, visibleLeave.text).toBe(200);
+  expect(json(visibleLeave.text).offToday).toBe('time_off');
+  expect(json(visibleLeave.text).timeOff).toEqual([
+    {
+      branchId: f.branch,
+      startsAt: at(660).toISOString(),
+      endsAt: at(720).toISOString(),
+      status: 'approved',
+    },
+  ]);
 });
 
 it('reports no_shift only when active membership requires shifts and today has none', async () => {
