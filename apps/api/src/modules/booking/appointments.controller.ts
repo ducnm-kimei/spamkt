@@ -63,7 +63,7 @@ export class AppointmentsController {
   @ApiOkResponse({ type: AppointmentWriteResultDto })
   @ApiProblemResponse(403, 'Missing create or branch approval for confirmed.')
   @ApiProblemResponse(404, 'Customer or branch outside scope.')
-  @ApiProblemResponse(409, 'SLOT_TAKEN.')
+  @ApiProblemResponse(409, 'SLOT_TAKEN or PERFORMER_OFF_SHIFT.')
   @ApiProblemResponse(422, 'Invalid body, key or confirmed allocation.')
   create(@Req() req: Request, @Body() body: unknown, @Headers('idempotency-key') key: unknown) {
     return guarded(this.writes.create(actorOf(req), body, key, auditContextOf(req)));
@@ -77,7 +77,7 @@ export class AppointmentsController {
   @ApiOkResponse({ type: AppointmentWriteResultDto })
   @ApiProblemResponse(403, 'Missing appointment.approve.')
   @ApiProblemResponse(404, 'Appointment outside branch scope.')
-  @ApiProblemResponse(409, 'SLOT_TAKEN, INVALID_STATE or VERSION_CONFLICT.')
+  @ApiProblemResponse(409, 'SLOT_TAKEN, PERFORMER_OFF_SHIFT, INVALID_STATE or VERSION_CONFLICT.')
   @ApiProblemResponse(422, 'Invalid body or allocation.')
   update(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
     return guarded(this.writes.update(actorOf(req), id, body, auditContextOf(req)));

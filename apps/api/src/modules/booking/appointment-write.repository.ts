@@ -3,7 +3,7 @@ import { enqueueAppointmentNotify } from './appointment-notify.js';
 import { queueAppointmentNotice } from './appointment-notice.js';
 import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
-import { evaluateSlot } from '@spamkt/shared';
+import { evaluateSlot, isPerformerOnShift, SHIFT_ERROR_CODES } from '@spamkt/shared';
 import type { Tx } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { loadAvailabilityInput } from './availability.repository.js';
@@ -81,6 +81,9 @@ export async function frameFor(
       ((minimumBlockedUntil ?? startsAt) - startsAt) / 60000 - input.service.durationMinutes,
     ),
   };
+  const blockedUntil = startsAt + (service.durationMinutes + service.cleanupMinutes) * 60000;
+  if (b.performerUserId && !isPerformerOnShift(input, b.performerUserId, startsAt, blockedUntil))
+    throw fail(409, SHIFT_ERROR_CODES.PERFORMER_OFF_SHIFT);
   const frame = evaluateSlot({ ...input, service, minLeadMinutes: 0 }, startsAt);
   if (!frame || (b.performerUserId && !frame.freePerformerIds.includes(b.performerUserId)))
     throw fail(409, 'SLOT_TAKEN');

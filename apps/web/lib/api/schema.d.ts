@@ -5528,7 +5528,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description SLOT_TAKEN. */
+      /** @description SLOT_TAKEN or PERFORMER_OFF_SHIFT. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -5816,7 +5816,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description SLOT_TAKEN, INVALID_STATE or VERSION_CONFLICT. */
+      /** @description SLOT_TAKEN, PERFORMER_OFF_SHIFT, INVALID_STATE or VERSION_CONFLICT. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -6184,7 +6184,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description INVALID_TRANSITION, INVALID_STATE, VERSION_CONFLICT or SLOT_TAKEN. */
+      /** @description INVALID_TRANSITION, INVALID_STATE, VERSION_CONFLICT, SLOT_TAKEN or PERFORMER_OFF_SHIFT. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -6368,7 +6368,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description INVALID_TRANSITION, VERSION_CONFLICT or SLOT_TAKEN. */
+      /** @description INVALID_TRANSITION, VERSION_CONFLICT, SLOT_TAKEN or PERFORMER_OFF_SHIFT. */
       409: {
         headers: {
           [name: string]: unknown;
