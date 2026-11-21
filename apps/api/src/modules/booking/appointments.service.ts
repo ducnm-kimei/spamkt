@@ -51,7 +51,7 @@ export class AppointmentsService {
       customer,
     };
   }
-  private async auditPhones(
+  async auditPhones(
     tx: Tx,
     actor: Actor,
     rows: readonly {

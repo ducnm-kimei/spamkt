@@ -76,6 +76,8 @@ const call = (
 function expectation(row: Row, spec: RouteSpec, actor: Actor, loc: Loc, tenant: TenantWorld) {
   const ok = spec.ok ?? row.httpCode;
   const okCode = spec.okCode ?? '';
+  if (spec.allOf?.some((p) => !coverageOf(matrix, tenant, actor, p).holds))
+    return { status: 403, code: 'PERMISSION_DENIED' };
   if (
     spec.anyOf?.some((p) => coverageOf(matrix, tenant, actor, p).holds) === false &&
     !(spec.performerOwn !== undefined && holdsOwnScope(matrix, actor, spec.performerOwn))
@@ -249,6 +251,8 @@ describe.each(guardedRows)('$access $route', (row) => {
       const bad: string[] = [];
       for (const actor of world.actors) {
         const gate =
+          (spec.allOf === undefined ||
+            spec.allOf.every((p) => coverageOf(matrix, world.a, actor, p).holds)) &&
           (row.access !== 'permission' ||
             coverageOf(matrix, world.a, actor, row.permission!).holds) &&
           (spec.anyOf === undefined ||

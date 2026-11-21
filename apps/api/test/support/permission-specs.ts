@@ -58,6 +58,8 @@ export interface RouteSpec {
   /** S4-05c: an @Authenticated route whose service needs ONE of these permissions (any scope):
    * an actor holding none of them is refused (403 PERMISSION_DENIED) before any lookup. */
   readonly anyOf?: readonly string[];
+  /** An authenticated route whose service requires every listed permission (any scope). */
+  readonly allOf?: readonly string[];
   /** S4-08c: a permission whose `own` scope also passes the gate (the assigned performer). */
   readonly performerOwn?: string;
   /** S4-05c: a tenant-wide write that needs its permission chain-wide (`all`): a holder with a
@@ -96,6 +98,7 @@ export const PUBLIC_SPECS: Record<string, PublicSpec> = {
 const pwOf = new Map<string, string>();
 
 export const ROUTE_SPECS: Record<string, RouteSpec> = {
+  'GET /me/today': { kind: 'none', allOf: ['appointment.view', 'shift.view'] },
   'GET /tenant/booking': { kind: 'none' },
   'PATCH /tenant/booking': {
     kind: 'none',

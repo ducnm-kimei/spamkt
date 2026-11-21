@@ -33,6 +33,8 @@ import { HoldService } from './hold.service.js';
 import { AppointmentsController } from './appointments.controller.js';
 import { AppointmentWriteService } from './appointment-write.service.js';
 import { AppointmentsService } from './appointments.service.js';
+import { MeTodayController } from './me-today.controller.js';
+import { MeTodayService } from './me-today.service.js';
 import { CustomerAppointmentsController } from './customer-appointments.controller.js';
 
 const BOOKING_PUBLIC_REDIS = Symbol('BOOKING_PUBLIC_REDIS');
@@ -49,6 +51,7 @@ const BOOKING_PUBLIC_REDIS = Symbol('BOOKING_PUBLIC_REDIS');
     BranchSettingsController,
     StaffSkillsController,
     AppointmentsController,
+    MeTodayController,
     AppointmentTransitionController,
     AppointmentAckController,
   ],
@@ -85,6 +88,7 @@ const BOOKING_PUBLIC_REDIS = Symbol('BOOKING_PUBLIC_REDIS');
     StaffSkillsService,
     HoldService,
     AppointmentsService,
+    MeTodayService,
     AppointmentWriteService,
     AppointmentTransitionService,
     AppointmentAckService,

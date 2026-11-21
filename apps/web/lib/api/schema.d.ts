@@ -1692,6 +1692,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/me/today': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['getMyToday'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/messages/{id}/retry': {
     parameters: {
       query?: never;
@@ -4173,6 +4189,61 @@ export interface components {
        * @enum {string|null}
        */
       systemKey: 'owner' | 'manager' | 'doctor' | 'sale' | 'technician' | null;
+    };
+    MeTodayAppointmentDto: {
+      /** Format: uuid */
+      branchId: string;
+      contactPhoneE164: string | null;
+      customer: components['schemas']['MeTodayCustomerDto'];
+      /** Format: date-time */
+      endsAt: string;
+      /** Format: uuid */
+      id: string;
+      /** Format: date-time */
+      performerAckAt: string | null;
+      /** Format: uuid */
+      resourceId: string | null;
+      resourceName: string | null;
+      serviceName: string;
+      /** Format: date-time */
+      startsAt: string;
+      /** @enum {string} */
+      status: 'confirmed' | 'checked_in' | 'in_progress' | 'completed' | 'no_show';
+      version: number;
+    };
+    MeTodayCustomerDto: {
+      /** Format: uuid */
+      id: string | null;
+      name: string;
+    };
+    MeTodayDto: {
+      appointments: components['schemas']['MeTodayAppointmentDto'][];
+      /** Format: date */
+      date: string;
+      /** @enum {string|null} */
+      offToday: 'time_off' | 'no_shift' | null;
+      shifts: components['schemas']['MeTodayShiftDto'][];
+      timeOff: components['schemas']['MeTodayTimeOffDto'][];
+    };
+    MeTodayShiftDto: {
+      /** Format: uuid */
+      branchId: string;
+      /** Format: date-time */
+      endsAt: string;
+      /** Format: date-time */
+      startsAt: string;
+      /** Format: date */
+      workDate: string;
+    };
+    MeTodayTimeOffDto: {
+      /** Format: uuid */
+      branchId: string;
+      /** Format: date-time */
+      endsAt: string;
+      /** Format: date-time */
+      startsAt: string;
+      /** @enum {string} */
+      status: 'approved' | 'pending';
     };
     MeUserDto: {
       email: string | null;
@@ -15495,6 +15566,65 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getMyToday: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MeTodayDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing appointment.view or shift.view. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };
