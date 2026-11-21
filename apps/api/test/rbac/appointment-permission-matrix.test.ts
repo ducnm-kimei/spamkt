@@ -201,6 +201,12 @@ function appointmentExpected(
     return ['pending', 'confirmed'].includes(a.status) ? ok() : conflict('INVALID_STATE');
   }
   if (!holds(actor, 'appointment.view')) return denied;
+  if (row.route === 'POST /appointments/:id/ack') {
+    const access = appointmentReach(actor, a);
+    if (access !== 'ok') return fromAccess(access);
+    if (a.performerKey !== actor.key && a.performerKey !== actor.userId) return notFound;
+    return a.status === 'confirmed' ? ok() : conflict('INVALID_STATE');
+  }
   return fromAccess(appointmentReach(actor, a));
 }
 

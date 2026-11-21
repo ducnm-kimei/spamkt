@@ -465,6 +465,7 @@ export const AUDIT_ACTIONS = Object.freeze({
       .max(4)
       .refine(distinct),
   }),
+  'appointment.acknowledged': define('appointment', BY_USER, REQUIRED),
   'appointment_reminder.queued': define('appointment', [systemActor], REQUIRED, {
     kind: z.enum(REMINDER_KINDS),
     reminderId: uuid,

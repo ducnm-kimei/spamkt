@@ -158,9 +158,10 @@ export class AppointmentWriteService {
         ...(next.resourceId !== cur.resourceId ? ['resource' as const] : []),
         ...(next.internalNote !== cur.internalNote ? ['internal_note' as const] : []),
       ];
+      const clearAck = codes.includes('performer') || codes.includes('starts_at');
       const row = (
         await tx.execute<repo.Row>(
-          sql`UPDATE appointments SET starts_at=${new Date(next.startsAt)},ends_at=${frame ? new Date(frame.endsAt) : new Date(cur.endsAt)},blocked_until=${frame ? new Date(frame.blockedUntil) : new Date(cur.blockedUntil)},performer_user_id=${next.performerUserId},resource_id=${next.resourceId},internal_note=${next.internalNote},version=version+1,updated_at=clock_timestamp() WHERE id=${cur.id} AND version=${b.version} AND status=${cur.status} RETURNING ${repo.projection}`,
+          sql`UPDATE appointments SET starts_at=${new Date(next.startsAt)},ends_at=${frame ? new Date(frame.endsAt) : new Date(cur.endsAt)},blocked_until=${frame ? new Date(frame.blockedUntil) : new Date(cur.blockedUntil)},performer_user_id=${next.performerUserId},resource_id=${next.resourceId},internal_note=${next.internalNote},performer_ack_at=${clearAck ? null : sql`performer_ack_at`},performer_ack_by=${clearAck ? null : sql`performer_ack_by`},version=version+1,updated_at=clock_timestamp() WHERE id=${cur.id} AND version=${b.version} AND status=${cur.status} RETURNING ${repo.projection}`,
         )
       ).rows[0];
       if (!row) throw repo.fail(409, 'VERSION_CONFLICT');

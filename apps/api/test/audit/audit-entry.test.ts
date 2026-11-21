@@ -55,6 +55,7 @@ describe('audit action catalogue', () => {
 
   it('covers every mandatory audit category (tenant-data skill, CLAUDE.md invariant 8)', () => {
     expect([...AUDIT_ACTION_NAMES].sort()).toEqual([
+      'appointment.acknowledged',
       'appointment.created', // S4-07b
       'appointment.status_changed', // S4-08a
       'appointment.updated',

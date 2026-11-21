@@ -13,6 +13,8 @@ import { AppointmentSpaTransitionService } from './appointment-spa-transition.se
 // S4-05: tenant and branch booking configuration.
 import { AppointmentTransitionController } from './appointment-transition.controller.js';
 import { AppointmentTransitionService } from './appointment-transition.service.js';
+import { AppointmentAckController } from './appointment-ack.controller.js';
+import { AppointmentAckService } from './appointment-ack.service.js';
 import { Inject, Module, type OnApplicationShutdown } from '@nestjs/common';
 import { AvailabilityService } from './availability.service.js';
 import { AuditModule } from '../audit/audit.module.js';
@@ -48,6 +50,7 @@ const BOOKING_PUBLIC_REDIS = Symbol('BOOKING_PUBLIC_REDIS');
     StaffSkillsController,
     AppointmentsController,
     AppointmentTransitionController,
+    AppointmentAckController,
   ],
   exports: [AvailabilityService, HoldService],
   providers: [
@@ -84,6 +87,7 @@ const BOOKING_PUBLIC_REDIS = Symbol('BOOKING_PUBLIC_REDIS');
     AppointmentsService,
     AppointmentWriteService,
     AppointmentTransitionService,
+    AppointmentAckService,
     AppointmentSpaTransitionService,
   ],
 })
