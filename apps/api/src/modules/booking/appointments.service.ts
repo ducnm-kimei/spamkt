@@ -182,6 +182,8 @@ export class AppointmentsService {
         new Date(Date.parse(first) + (shared.AFFECTED_DEFAULT_DAYS - 1) * 86_400_000)
           .toISOString()
           .slice(0, 10);
+      const span = Date.parse(last) - Date.parse(first);
+      if (span < 0 || span > 30 * 86_400_000) throw new AppException(422, 'BAD_REQUEST');
       const fromMs = shared.localDayUtcRange(first)[0];
       let toMs: number;
       try {

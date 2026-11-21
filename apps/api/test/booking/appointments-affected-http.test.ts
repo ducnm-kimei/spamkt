@@ -200,6 +200,21 @@ it('rejects invalid queries and returns an empty result for a branch without aff
   expect(json(reply.text)).toEqual({ items: [], count: 0, truncated: false });
 });
 
+it.each([
+  ['far in the future', 3650, 422],
+  ['before today', -1, 422],
+  ['exactly 30 days ahead', 30, 200],
+])('validates a to-only query ending %s', async (_label, days, status) => {
+  const { rows } = await withTenant(f.tenant, (tx) =>
+    tx.execute<{ endDate: string }>(sql`
+      SELECT ((clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${days}::integer)::text
+        AS "endDate"`),
+  );
+  const reply = await call('owner', `?to=${rows[0]!.endDate}`);
+  expect(reply.status, reply.text).toBe(status);
+  if (status === 422) expect(codeOf(reply)).toBe('422 BAD_REQUEST');
+});
+
 it('caps items at 200 and counts all 201 affected appointments', async () => {
   const start = new Date(localDateTimeToUtcMs(later, 0));
   const ids = Array.from({ length: 201 }, () => uuid());
