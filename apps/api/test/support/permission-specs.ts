@@ -571,6 +571,48 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     body: () => ({ version: 1, reason: 'Unable to cover the shift' }),
   },
+  // S5-06c: shift-swap routes; literal :branchId reaches the scoped 404 after the permission gate.
+  'POST /branches/:branchId/shift-swaps': {
+    kind: 'none',
+    anyOf: ['shift.register', 'shift.manage'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({
+      sourceWorkDate: '2026-11-23',
+      targetWorkDate: '2026-11-24',
+      targetTemplateId: uuidv7(),
+    }),
+  },
+  'GET /branches/:branchId/shift-swaps': {
+    kind: 'none',
+    anyOf: ['shift.register', 'shift.manage'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /branches/:branchId/shift-swaps/:id/cancel': {
+    kind: 'none',
+    anyOf: ['shift.register'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
+  },
+  'GET /branches/:branchId/shift-swaps/:id': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /branches/:branchId/shift-swaps/:id/approve': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
+  },
+  'POST /branches/:branchId/shift-swaps/:id/reject': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1, reason: 'Unable to cover the shift' }),
+  },
   'GET /branches/:branchId/booking-settings/shift-coverage': {
     kind: 'none',
     ok: 404,

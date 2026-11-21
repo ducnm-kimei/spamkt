@@ -133,7 +133,7 @@ export const BRANCH_BOOKING_SETTING_FIELDS = [
 // S4-05e: staff_skill.changed codes (ids and booleans only, never a name).
 export const STAFF_SKILL_CHANGED_FIELDS = ['is_doctor', 'status', 'services'] as const;
 export const SHIFT_TEMPLATE_CHANGED_FIELDS = ['name', 'status', 'segments'] as const;
-export const SHIFT_CHANGE_MODES = ['set', 'clear', 'copy_week', 'repeat_weeks'] as const;
+export const SHIFT_CHANGE_MODES = ['set', 'clear', 'copy_week', 'repeat_weeks', 'swap'] as const;
 const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
@@ -158,6 +158,15 @@ export const AUDIT_ACTIONS = Object.freeze({
     fromDate: dateStr,
     toDate: dateStr,
     userId: uuid.optional(),
+  }),
+  'shift_swap.requested': define('shift_swap', BY_USER, REQUIRED, {
+    branchId: uuid,
+    userId: uuid,
+  }),
+  'shift_swap.decided': define('shift_swap', BY_USER, REQUIRED, {
+    branchId: uuid,
+    userId: uuid,
+    status: z.enum(['approved', 'rejected']),
   }),
   // Tenant authentication (S1-07; US-TEN-01..03, US-AUD-01). Never the submitted identifier, a
   // password, a token or a digest: only which KIND of identifier was typed, ids and closed codes.

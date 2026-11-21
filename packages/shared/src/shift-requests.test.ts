@@ -92,3 +92,40 @@ describe('time-off decision contracts', () => {
     expect(requests.timeOffRejectSchema.safeParse(body).success).toBe(false);
   });
 });
+
+describe('shift swap request contracts', () => {
+  it('accepts a strict self-service swap request', () => {
+    expect(
+      requests.shiftSwapCreateSchema.safeParse({
+        sourceWorkDate: '2026-12-01',
+        targetWorkDate: '2026-12-02',
+        targetTemplateId: '01900000-0000-7000-8000-000000000001',
+        reason: 'Appointment conflict',
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    { sourceWorkDate: '2026-12-01', targetWorkDate: '2026-12-02', targetTemplateId: 'bad' },
+    {
+      sourceWorkDate: '2026-12-01',
+      targetWorkDate: '2026-12-02',
+      targetTemplateId: '01900000-0000-7000-8000-000000000001',
+      userId: '01900000-0000-7000-8000-000000000002',
+    },
+    {
+      sourceWorkDate: '2026-12-01',
+      targetWorkDate: '2026-12-02',
+      targetTemplateId: '01900000-0000-7000-8000-000000000001',
+      reason: 'x'.repeat(501),
+    },
+  ])('rejects malformed or target-user input %j', (body) => {
+    expect(requests.shiftSwapCreateSchema.safeParse(body).success).toBe(false);
+  });
+
+  it('reuses phase-b decision request contracts', () => {
+    expect(requests.shiftSwapCancelSchema).toBe(requests.timeOffCancelSchema);
+    expect(requests.shiftSwapApproveSchema).toBe(requests.timeOffApproveSchema);
+    expect(requests.shiftSwapRejectSchema).toBe(requests.timeOffRejectSchema);
+  });
+});

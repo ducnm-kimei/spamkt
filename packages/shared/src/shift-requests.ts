@@ -9,6 +9,9 @@ export const SHIFT_REQUEST_ERROR_CODES = {
   INVALID_TRANSITION: 'INVALID_TRANSITION',
   VERSION_CONFLICT: 'VERSION_CONFLICT',
 } as const;
+export const SHIFT_SWAP_ERROR_CODES = {
+  SWAP_SOURCE_EMPTY: 'SWAP_SOURCE_EMPTY',
+} as const;
 
 const reasonSchema = z
   .string()
@@ -75,6 +78,18 @@ export const timeOffRejectSchema = z.strictObject({
     ),
 });
 
+export const shiftSwapCreateSchema = z.strictObject({
+  sourceWorkDate: shiftDateSchema,
+  targetWorkDate: shiftDateSchema,
+  targetTemplateId: z.uuid(),
+  reason: reasonSchema.optional(),
+});
+export type ShiftSwapCreateBody = z.infer<typeof shiftSwapCreateSchema>;
+export const shiftSwapListQuerySchema = timeOffListQuerySchema;
+export const shiftSwapCancelSchema = timeOffCancelSchema;
+export const shiftSwapApproveSchema = timeOffApproveSchema;
+export const shiftSwapRejectSchema = timeOffRejectSchema;
+
 export function timeOffRangeMs(body: TimeOffCreateBody): [number, number] {
   let range: [number, number];
   if (body.allDay) {
@@ -110,4 +125,24 @@ export type TimeOffDecisionResult = {
   /** At most 200 IDs; affectedCount includes every affected appointment. */
   affectedAppointmentIds: string[];
   affectedCount: number;
+};
+
+export type ShiftSwapDto = {
+  id: string;
+  branchId: string;
+  userId: string;
+  sourceWorkDate: string;
+  targetWorkDate: string;
+  targetTemplateId: string;
+  reason: string | null;
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled';
+  decidedBy: string | null;
+  decidedAt: string | null;
+  decisionReason: string | null;
+  version: number;
+};
+
+export type ShiftSwapDecisionResult = {
+  request: ShiftSwapDto;
+  affectedAppointmentIds: string[];
 };
