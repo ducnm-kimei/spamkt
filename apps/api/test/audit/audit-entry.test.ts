@@ -102,6 +102,7 @@ describe('audit action catalogue', () => {
       'role.deleted',
       'role.updated',
       'service.changed', // S4-05c
+      'shift.changed', // S5-05b
       'shift_template.changed', // S5-05a
       'staff_skill.changed', // S4-05e
       'tenant.settings_changed',
@@ -610,6 +611,39 @@ describe('session and lockout events (S1-07d)', () => {
     rejection(failed({ after: { ...after, identifierKind: 'phone' } }));
     rejection(failed({ after, objectId: owner }));
   });
+});
+
+describe('shift roster audit action (S5-05b)', () => {
+  it.each(['set', 'clear', 'copy_week', 'repeat_weeks'])(
+    'accepts %s with ids, counts and dates only',
+    (mode) => {
+      const entry = {
+        action: 'shift.changed',
+        actor: user(),
+        objectId: uuidv7(),
+        after: {
+          mode,
+          createdCount: 2,
+          removedCount: 0,
+          skippedCount: 1,
+          affectedCount: 0,
+          fromDate: '2026-11-23',
+          toDate: '2026-12-07',
+          userId: uuidv7(),
+        },
+      };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'branch', after: entry.after });
+      for (const extra of [
+        { userNames: ['Private'] },
+        { name: 'Private' },
+        { reason: 'Private' },
+        { createdCount: -1 },
+        { fromDate: 'bad' },
+        { mode: 'unknown' },
+      ])
+        rejection({ ...entry, after: { ...entry.after, ...extra } });
+    },
+  );
 });
 
 describe('shift template audit action (S5-05a)', () => {

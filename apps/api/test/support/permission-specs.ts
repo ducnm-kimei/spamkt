@@ -575,6 +575,21 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
   },
+  // S5-05b: literal :branchId reaches the scoped 404 after the permission gate.
+  // Real branch success/scope/tenant and revoked-grant cases: test/shift/shifts-http.test.ts.
+  'GET /branches/:branchId/shifts': { kind: 'none', ok: 404, okCode: 'NOT_FOUND' },
+  'PUT /branches/:branchId/shifts/:userId/:workDate': {
+    kind: 'none',
+    body: () => ({ version: 0, templateId: null }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /branches/:branchId/shifts/copy-week': {
+    kind: 'none',
+    body: () => ({ sourceWeekStart: '2026-11-23', repeatWeeks: 1 }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
   'POST /roles': {
