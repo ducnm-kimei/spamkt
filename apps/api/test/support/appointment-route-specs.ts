@@ -39,6 +39,7 @@ export const APPOINTMENT_ROUTE_TABLE: Record<string, AppointmentRouteRow> = {
     kind: 'none',
   },
   'GET /appointments/:id': { permission: ['appointment.view'], kind: 'appointment' },
+  'POST /appointments/:id/ack': { permission: ['appointment.view'], kind: 'appointment' },
   'POST /appointments': {
     permission: ['appointment.create', 'customer.view'],
     kind: 'appointment',

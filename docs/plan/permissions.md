@@ -193,6 +193,7 @@ Payload chỉ có `kind` + id; chế độ riêng tư của tenant bật → ch�
 | `booking_link.revoked` | thu hồi link |
 | `appointment.created` | tạo lịch (nguồn `staff` hoặc `booking_link`) |
 | `appointment.updated` | sửa/dời lịch (mã trường đổi) |
+| `appointment.acknowledged` | người làm bấm "Đã nhận" lịch (chỉ id) |
 | `appointment.status_changed` | mọi chuyển trạng thái |
 
 **Outbox** (payload chỉ id): `appointment.pending`, `appointment.proposed`, `appointment.confirmed`, `appointment.rejected`, `appointment.checked_in`, `appointment.in_progress`, `appointment.completed` (thêm id khách, dịch vụ, cơ sở), `appointment.cancelled`, `appointment.no_show`, `appointment.updated` (phát khi sửa/dời/đổi người/phòng/ghi chú có trường đổi).

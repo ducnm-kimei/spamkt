@@ -206,6 +206,13 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'random UUID is not an appointment; the route must still enforce appointment.view before its scoped 404.',
   },
+  'POST /appointments/:id/ack': {
+    kind: 'none',
+    anyOf: ['appointment.view'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Random UUID checks the view gate first; appointment-ack-http covers performer identity and idempotency.',
+  },
   // S4-07b: random IDs/fixtures are intentionally outside a write scope; permissions are still
   // checked before the scoped 404 and the body is validated at the route boundary.
   'POST /appointments': {
