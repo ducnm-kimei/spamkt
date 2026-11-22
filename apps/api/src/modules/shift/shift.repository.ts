@@ -45,6 +45,22 @@ export async function eligiblePerformers(tx: Tx, branchId: string, userIds?: rea
   return rows.map((r) => r.userId);
 }
 
+export type RosterPerformer = { userId: string; displayName: string; isDoctor: boolean };
+
+/** Names for the schedule grid; same eligibility as eligiblePerformers, never phone/email/role. */
+export const rosterPerformers = (tx: Tx, branchId: string, onlyUserId?: string) =>
+  rowsOf<RosterPerformer>(
+    tx,
+    sql`SELECT p.user_id::text AS "userId", u.full_name AS "displayName", p.is_doctor AS "isDoctor"
+    FROM branch_performers p
+    JOIN users u ON u.tenant_id = p.tenant_id AND u.id = p.user_id
+    WHERE p.branch_id = ${branchId}::uuid AND p.status = 'active' AND u.status = 'active'
+      AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.tenant_id = p.tenant_id
+        AND r.user_id = p.user_id AND (r.branch_id = p.branch_id OR r.branch_id IS NULL))
+      ${onlyUserId === undefined ? sql`` : sql`AND p.user_id = ${onlyUserId}::uuid`}
+    ORDER BY u.full_name, p.user_id LIMIT 201`,
+  );
+
 export const listShifts = (
   tx: Tx,
   branchId: string,

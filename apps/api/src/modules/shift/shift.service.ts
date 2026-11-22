@@ -57,14 +57,10 @@ export class ShiftService {
     return this.inBranch(actor, branchId, 'shift.view', async (tx, p) => {
       const q = shared.shiftListQuerySchema.safeParse(raw);
       if (!q.success) throw bad();
+      const onlyUserId = shiftOnlyUserId(p, branchId, actor.userId);
       return {
-        items: await repo.listShifts(
-          tx,
-          branchId,
-          q.data.from,
-          q.data.to,
-          shiftOnlyUserId(p, branchId, actor.userId),
-        ),
+        items: await repo.listShifts(tx, branchId, q.data.from, q.data.to, onlyUserId),
+        performers: (await repo.rosterPerformers(tx, branchId, onlyUserId)).slice(0, 200),
       };
     });
   }
