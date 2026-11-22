@@ -1,0 +1,299 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IntlProvider } from 'use-intl';
+import { SchedulePage } from '../components/shifts/schedule-page';
+import type { Me } from '../lib/auth/use-me';
+import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
+
+const D = '2026-11-16';
+const at = (time: string) => `${D}T${time}:00+07:00`;
+
+const mocks = vi.hoisted(() => ({
+  get: vi.fn(),
+  sync: vi.fn(),
+  replace: vi.fn(),
+  search: 'date=2026-11-16',
+}));
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ replace: mocks.replace }),
+  useSearchParams: () => new URLSearchParams(mocks.search),
+}));
+vi.mock('@/lib/auth/auth-provider', () => ({
+  useAuthSession: () => ({ api: () => ({ GET: mocks.get }) }),
+}));
+vi.mock('@/lib/realtime/realtime-provider', () => ({ useRealtimeSync: mocks.sync }));
+
+const ok = (data: unknown) => ({ data, response: new Response(null, { status: 200 }) });
+const fail = (status: number) => ({ error: {}, response: new Response(null, { status }) });
+
+const AN = { userId: 'u1', displayName: 'An Nguyễn', isDoctor: false };
+const BINH = { userId: 'u2', displayName: 'Bình Trần', isDoctor: true };
+const shift = (userId: string) => ({
+  id: `s-${userId}`,
+  branchId: 'branch-a',
+  userId,
+  workDate: D,
+  startsAt: at('09:00'),
+  endsAt: at('12:00'),
+  templateId: null,
+  version: 1,
+});
+const timeOffItem = (userId: string, status: string, reason = 'Lý do riêng tư') => ({
+  id: `t-${userId}-${status}`,
+  branchId: 'branch-a',
+  userId,
+  status,
+  allDay: true,
+  startsAt: at('00:00'),
+  endsAt: `2026-11-17T00:00:00+07:00`,
+  reason,
+});
+const appt = (over: Record<string, unknown> = {}) => ({
+  id: 'a1',
+  branchId: 'branch-a',
+  serviceId: 's',
+  serviceName: 'Peel da',
+  status: 'confirmed',
+  version: 1,
+  customer: { id: null, name: 'Khách Lan' },
+  performerUserId: 'u1',
+  performerName: 'An Nguyễn',
+  startsAt: at('09:00'),
+  endsAt: at('10:30'),
+  blockedUntil: at('10:30'),
+  ...over,
+});
+
+type Responses = {
+  performers?: unknown[];
+  shifts?: unknown[];
+  timeOff?: () => unknown;
+  appts?: unknown[];
+  shiftsResult?: () => unknown;
+};
+function respond(r: Responses = {}) {
+  mocks.get.mockImplementation((path: string) => {
+    if (path === '/branches/{branchId}/shifts')
+      return Promise.resolve(
+        r.shiftsResult?.() ??
+          ok({
+            items: r.shifts ?? [shift('u1'), shift('u2')],
+            performers: r.performers ?? [AN, BINH],
+            performersTruncated: false,
+          }),
+      );
+    if (path === '/branches/{branchId}/time-off')
+      return Promise.resolve(r.timeOff?.() ?? ok({ items: [] }));
+    if (path === '/appointments')
+      return Promise.resolve(ok({ items: r.appts ?? [], truncated: false }));
+    return Promise.reject(new Error(`unexpected ${path}`));
+  });
+}
+
+const scope = { all: false, branchIds: ['branch-a'], assigned: false, own: false };
+const makeMe = (withAppointments = true): Me => ({
+  user: { id: 'u1', fullName: 'An', email: null, phoneMasked: null },
+  isOwner: false,
+  memberships: [],
+  branches: [{ id: 'branch-a', name: 'Cơ sở A' }],
+  permissions: {
+    'shift.view': scope,
+    ...(withAppointments ? { 'appointment.view': scope } : {}),
+  },
+});
+const show = (me: Me = makeMe()) =>
+  render(
+    <IntlProvider locale={DEFAULT_LOCALE} messages={messages} timeZone={TIME_ZONE}>
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <SchedulePage me={me} />
+      </QueryClientProvider>
+    </IntlProvider>,
+  );
+const gridTable = () => screen.getByRole('table', { name: 'Lịch làm việc theo giờ' });
+
+beforeEach(() => {
+  mocks.search = `date=${D}`;
+  respond();
+});
+afterEach(() => {
+  cleanup();
+  mocks.get.mockReset();
+  mocks.sync.mockReset();
+  mocks.replace.mockReset();
+});
+
+describe('schedule page', () => {
+  it('renders one column per roster person plus the time column', async () => {
+    show();
+    const table = await waitFor(gridTable);
+    const headers = within(table).getAllByRole('columnheader');
+    expect(headers.map((h) => h.textContent)).toEqual(['Giờ', 'An Nguyễn', 'Bình Trần']);
+  });
+
+  it('an own-scope user with a roster of one sees exactly one person column', async () => {
+    respond({ performers: [AN], shifts: [shift('u1')] });
+    show();
+    const table = await waitFor(gridTable);
+    expect(within(table).getAllByRole('columnheader')).toHaveLength(2);
+    expect(screen.queryByText('Bình Trần')).toBeNull();
+  });
+
+  it('shows the empty state for an empty roster without crashing', async () => {
+    respond({ performers: [], shifts: [] });
+    show();
+    expect(await screen.findByText('Chưa có ca trong ngày này.', { selector: 'h2' })).toBeTruthy();
+    expect(screen.queryByRole('table')).toBeNull();
+  });
+
+  it('never calls GET /appointments without appointment.view', async () => {
+    show(makeMe(false));
+    await waitFor(gridTable);
+    expect(mocks.get.mock.calls.map((c) => c[0])).not.toContain('/appointments');
+  });
+
+  it('keeps the grid and shows no error when time off answers 403', async () => {
+    respond({ timeOff: () => fail(403) });
+    show();
+    await waitFor(gridTable);
+    expect(screen.queryByText('Không tải được lịch làm việc.')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('labels approved and pending time off, ignores rejected and never shows the reason', async () => {
+    // u3 has no shift and no time off, so its cells are the off-shift ones; u1 and u2 are off all day.
+    respond({
+      performers: [AN, BINH, { userId: 'u3', displayName: 'Cường Lê', isDoctor: false }],
+      timeOff: () =>
+        ok({
+          items: [
+            timeOffItem('u1', 'approved'),
+            timeOffItem('u2', 'pending'),
+            timeOffItem('u2', 'rejected'),
+          ],
+        }),
+    });
+    show();
+    const table = await waitFor(gridTable);
+    await waitFor(() => expect(within(table).getAllByText('Nghỉ phép').length).toBeGreaterThan(0));
+    expect(within(table).getAllByText('Nghỉ chờ duyệt').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Lý do riêng tư/)).toBeNull();
+    expect(within(table).getAllByText('Ngoài ca').length).toBeGreaterThan(0);
+  });
+
+  it('draws a confirmed appointment as a link card with status text, hides a cancelled one', async () => {
+    respond({
+      appts: [
+        appt(),
+        appt({ id: 'a2', status: 'cancelled', customer: { id: null, name: 'Khách Hủy' } }),
+      ],
+    });
+    show();
+    const table = await waitFor(gridTable);
+    const link = await within(table).findByRole('link', { name: /Khách Lan/ });
+    expect(link.getAttribute('href')).toBe('/lich-hen?id=a1');
+    expect(within(link).getByText('Đã xác nhận')).toBeTruthy();
+    expect(within(link).getByText('Peel da')).toBeTruthy();
+    expect(screen.queryByText('Khách Hủy')).toBeNull();
+  });
+
+  it('adds an unassigned column only for appointments without a performer', async () => {
+    respond({ appts: [appt({ performerUserId: null, performerName: null })] });
+    show();
+    const table = await waitFor(gridTable);
+    await within(table).findByRole('link', { name: /Khách Lan/ });
+    expect(within(table).getAllByRole('columnheader')[1]?.textContent).toBe('Chưa gán');
+  });
+
+  it('shows an error with retry and keeps the date', async () => {
+    respond({ shiftsResult: () => fail(500) });
+    show();
+    expect(await screen.findByText('Không tải được lịch làm việc.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+    expect((screen.getByLabelText('Ngày xem lịch') as HTMLInputElement).value).toBe(D);
+  });
+
+  it('refreshes on shift, time off and appointment changes', async () => {
+    show();
+    await waitFor(gridTable);
+    expect(mocks.sync).toHaveBeenCalled();
+    expect(mocks.sync.mock.calls[0]?.[0]).toEqual([
+      'shift.changed',
+      'time_off.changed',
+      'appointment.changed',
+    ]);
+  });
+
+  it('moves the date by a day on the day tab and keeps the tab in the URL', async () => {
+    show();
+    await waitFor(gridTable);
+    fireEvent.click(screen.getByRole('button', { name: 'Kỳ sau' }));
+    expect(mocks.replace).toHaveBeenCalledWith('/lich-lam-viec?date=2026-11-17', {
+      scroll: false,
+    });
+  });
+
+  it('the person tab lists the week of the chosen person only', async () => {
+    mocks.search = `tab=nguoi&date=${D}&user=u2`;
+    show();
+    expect(await screen.findAllByRole('heading', { name: 'Bình Trần', level: 3 })).toHaveLength(7);
+    expect(screen.queryByRole('heading', { name: 'An Nguyễn', level: 3 })).toBeNull();
+  });
+
+  it('warns with a retry when time off fails with a 500 and still draws the grid', async () => {
+    respond({ timeOff: () => fail(500) });
+    show();
+    expect(
+      await screen.findByText('Không tải được ngày nghỉ phép.', { exact: false }),
+    ).toBeTruthy();
+    expect(gridTable()).toBeTruthy();
+    const calls = () =>
+      mocks.get.mock.calls.filter((c) => c[0] === '/branches/{branchId}/time-off').length;
+    const before = calls();
+    fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+    await waitFor(() => expect(calls()).toBeGreaterThan(before));
+  });
+
+  it('warns with a retry when appointments fail and still draws the grid', async () => {
+    respond({ appts: undefined });
+    const base = mocks.get.getMockImplementation();
+    mocks.get.mockImplementation((path: string, ...rest: unknown[]) =>
+      path === '/appointments' ? Promise.resolve(fail(500)) : base?.(path, ...rest),
+    );
+    show();
+    expect(await screen.findByText('Không tải được lịch hẹn.', { exact: false })).toBeTruthy();
+    expect(gridTable()).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+  });
+
+  it('is not empty when there are no shifts but there is approved time off', async () => {
+    respond({ shifts: [], timeOff: () => ok({ items: [timeOffItem('u1', 'approved')] }) });
+    show();
+    const table = await waitFor(gridTable);
+    await waitFor(() => expect(within(table).getAllByText('Nghỉ phép').length).toBeGreaterThan(0));
+    expect(screen.queryByText('Chưa có ca trong ngày này.')).toBeNull();
+  });
+
+  it('is not empty when there are no shifts but there is an appointment (week tab)', async () => {
+    mocks.search = `tab=tuan&date=${D}`;
+    respond({ shifts: [], appts: [appt()] });
+    show();
+    expect((await screen.findAllByText('Khách Lan')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('Chưa có ca trong tuần này.')).toBeNull();
+  });
+
+  it('names a column for a performer outside the roster even without a name', async () => {
+    respond({ appts: [appt({ performerUserId: 'u9', performerName: null })] });
+    show();
+    const table = await waitFor(gridTable);
+    await within(table).findByRole('link', { name: /Khách Lan/ });
+    expect(
+      within(table)
+        .getAllByRole('columnheader')
+        .map((h) => h.textContent),
+    ).toContain('Nhân viên');
+  });
+});

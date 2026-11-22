@@ -2663,5 +2663,45 @@
         "generic": "Chưa lưu được. Hãy thử lại."
       }
     }
+  },
+  "schedule": {
+    "title": "Lịch làm việc",
+    "tabs": {
+      "label": "Kiểu xem lịch",
+      "day": "Theo ngày",
+      "week": "Theo tuần",
+      "person": "Theo người"
+    },
+    "date": {
+      "label": "Ngày xem lịch",
+      "previous": "Kỳ trước",
+      "next": "Kỳ sau"
+    },
+    "branch": "Cơ sở",
+    "person": "Nhân viên",
+    "time": "Giờ",
+    "unassigned": "Chưa gán",
+    "offShift": "Ngoài ca",
+    "inShift": "Trong ca",
+    "timeOff": "Nghỉ phép",
+    "timeOffPending": "Nghỉ chờ duyệt",
+    "shift": "Ca làm",
+    "doctor": "Bác sỹ",
+    "noBranch": "Bạn chưa được xem lịch của cơ sở nào.",
+    "empty": {
+      "day": "Chưa có ca trong ngày này.",
+      "week": "Chưa có ca trong tuần này."
+    },
+    "noEntries": "Không có lịch.",
+    "loading": "Đang tải lịch làm việc…",
+    "loadError": "Không tải được lịch làm việc.",
+    "retry": "Thử lại",
+    "truncated": "Danh sách nhân viên quá dài, chỉ hiển thị một phần.",
+    "timeOffError": "Không tải được ngày nghỉ phép. Ca hiển thị có thể chưa đúng.",
+    "appointmentsError": "Không tải được lịch hẹn. Lịch hiển thị có thể thiếu.",
+    "performerFallback": "Nhân viên",
+    "appointmentsTruncated": "Có hơn 500 lịch hẹn, chỉ hiển thị một phần.",
+    "gridLabel": "Lịch làm việc theo giờ",
+    "weekLabel": "Lịch làm việc theo tuần"
   }
 }
