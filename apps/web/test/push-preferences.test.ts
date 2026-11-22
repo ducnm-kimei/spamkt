@@ -55,6 +55,22 @@ describe('toggleKind', () => {
     expect(toggleKind(off, 'mention', true).kindsDisabled).toEqual(['queue']);
     expect(off.pushEnabled).toBe(true);
   });
+
+  it('keeps shift kinds already disabled and never duplicates them', () => {
+    const settings = { ...base, kindsDisabled: ['shift_changed', 'sla'] as const };
+    const off = toggleKind(
+      { ...base, kindsDisabled: [...settings.kindsDisabled] },
+      'mention',
+      false,
+    );
+    expect(off.kindsDisabled).toEqual(['mention', 'sla', 'shift_changed']);
+    expect(toggleKind(off, 'mention', true).kindsDisabled).toEqual(['sla', 'shift_changed']);
+    expect(toggleKind(off, 'sla', false).kindsDisabled).toEqual([
+      'mention',
+      'sla',
+      'shift_changed',
+    ]);
+  });
 });
 
 describe('quietDraftValid', () => {

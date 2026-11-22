@@ -3,13 +3,23 @@
 // nothing). Keys carry the tenant: spamkt:push:cd:<tenant>:<user>:<conversation>:<group> (cooldown),
 // spamkt:push:cap:<tenant>:<user> (per-user cap), spamkt:push:metric:<tenant>:<YYYY-MM-DD UTC>.
 // Values are counts only. A Redis error throws: the caller does not send (fail closed).
+import { SHIFT_PUSH_KINDS } from '@spamkt/shared';
 import type { Redis } from 'ioredis';
 import { z } from 'zod';
 import type { ApiPushDeliveryConfig } from '../../platform/config/config.module.js';
 import type { BusinessPushKind } from './push-payload.js';
 
 /** Cooldown groups: a message and a queue push of one conversation share `chat`. */
-export const PUSH_GROUPS = ['chat', 'mention', 'assigned', 'sla', 'appointment'] as const;
+export const PUSH_GROUPS = [
+  'chat',
+  'mention',
+  'assigned',
+  'sla',
+  'appointment',
+  // One group per shift kind: shift_changed and appointments_affected share the branch id, so a
+  // shared cooldown would drop the later push.
+  ...SHIFT_PUSH_KINDS,
+] as const;
 export type PushGroup = (typeof PUSH_GROUPS)[number];
 export const pushGroupOf = (kind: BusinessPushKind): PushGroup =>
   kind === 'appointment_pending' ||

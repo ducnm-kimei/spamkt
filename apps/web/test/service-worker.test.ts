@@ -2,7 +2,7 @@
 // Workbox is mocked only to record what the worker asks it to cache; no network, no push service.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { APPOINTMENT_PUSH_KINDS, PUSH_SETTING_KINDS } from '@spamkt/shared';
+import { APPOINTMENT_PUSH_KINDS, PUSH_SETTING_KINDS, SHIFT_PUSH_KINDS } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotificationClickLike, PushEventLike, WindowClientLike } from '../sw/worker';
 
@@ -506,12 +506,20 @@ describe('push', () => {
 
 describe('safeText (same rules and limits as the API)', () => {
   it('keeps its business kinds equal to PUSH_SETTING_KINDS of @spamkt/shared', () => {
-    expect(worker.BUSINESS_KINDS.filter((kind) => !kind.startsWith('appointment_'))).toEqual([
-      ...PUSH_SETTING_KINDS,
-    ]);
+    expect(
+      worker.BUSINESS_KINDS.filter((kind) =>
+        (PUSH_SETTING_KINDS as readonly string[]).includes(kind),
+      ),
+    ).toEqual([...PUSH_SETTING_KINDS]);
     expect(worker.BUSINESS_KINDS.filter((kind) => kind.startsWith('appointment_'))).toEqual([
       ...APPOINTMENT_PUSH_KINDS,
     ]);
+    expect(
+      worker.BUSINESS_KINDS.filter((kind) =>
+        (SHIFT_PUSH_KINDS as readonly string[]).includes(kind),
+      ),
+    ).toEqual([...SHIFT_PUSH_KINDS]);
+    expect(worker.SCHEDULE_KINDS).toEqual([...SHIFT_PUSH_KINDS]);
   });
 
   it('mirrors the API constants', () => {
@@ -643,6 +651,31 @@ describe('notificationclick', () => {
     } finally {
       kinds.pop();
     }
+  });
+
+  it('schedule payloads open their screen, set no push marker, tag schedule:<id>', () => {
+    const paths: Record<string, string> = {
+      time_off_requested: `/lich-lam-viec?tab=nghi&request=${ID}`,
+      time_off_decided: `/lich-lam-viec?tab=nghi&request=${ID}`,
+      shift_changed: `/lich-lam-viec?branch=${ID}`,
+      appointments_affected: `/lich-hen?branch=${ID}`,
+    };
+    for (const kind of SHIFT_PUSH_KINDS) {
+      expect(worker.clickTarget({ kind, id: ID }, ORIGIN)).toBe(`${ORIGIN}${paths[kind]}`);
+      const shown = worker.notificationFor({ v: 1, kind, id: ID, title: 'spamkt', body: 'x' });
+      expect(shown.options.tag).toBe(`schedule:${kind}:${ID}`);
+      expect(shown.options.data).toEqual({ kind, id: ID });
+      expect(worker.clickTarget({ kind, id: 'not-a-uuid' }, ORIGIN)).toBe(fallback);
+      expect(
+        worker.notificationFor({ v: 1, kind, id: 'not-a-uuid', title: 'x', body: 'x' }).title,
+      ).toBe('spamkt');
+    }
+  });
+
+  it('shift_changed and appointments_affected of one branch get different tags', () => {
+    const tag = (kind: string) =>
+      worker.notificationFor({ v: 1, kind, id: ID, title: 'spamkt', body: 'x' }).options.tag;
+    expect(tag('shift_changed')).not.toBe(tag('appointments_affected'));
   });
 
   it('appointment payloads build a same-origin appointment route and ignore hostile URL fields', async () => {

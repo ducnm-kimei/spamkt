@@ -12,6 +12,7 @@ import {
   APPOINTMENT_PUSH_KINDS,
   inQuietHours,
   scopeOf,
+  SHIFT_PUSH_KINDS,
   type EffectivePermissions,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
@@ -28,9 +29,12 @@ import { claimPush, type PushMetric, pushGroupOf, recordPushMetric } from './pus
 import {
   buildAppointmentPayload,
   buildNotificationPayload,
+  buildSchedulePayload,
   type AppointmentPushKind,
   type NotificationPushKind,
+  type ShiftPushKind,
 } from './push-payload.js';
+import { shiftBranchCovered, timeOffAccess } from '../shift/shift-scope.js';
 import { appointmentScopeWhere } from '../booking/appointment-scope.js';
 import { customerScopeWhere } from '../customer/customer-scope.js';
 import { recordTestResult } from './push-subscriptions.repository.js';
@@ -93,6 +97,59 @@ const customerVisibleTo =
     return result.rows.length === 1;
   };
 
+/** Audience of a shift or time-off push, re-checked at send time (invariant 2). */
+const scheduleVisible =
+  (kind: ShiftPushKind, refId: string) =>
+  async (tx: Tx, userId: string, effective: EffectivePermissions): Promise<boolean> => {
+    if (kind === 'shift_changed')
+      return shiftBranchCovered(tx, userId, effective, refId, 'shift.view');
+    if (kind === 'appointments_affected') {
+      const lower = refId.toLowerCase();
+      const covers = (scope: ReturnType<typeof scopeOf>) =>
+        scope !== undefined &&
+        (scope.all || scope.branchIds.some((id) => id.toLowerCase() === lower));
+      return (
+        covers(scopeOf(effective, 'appointment.view')) &&
+        covers(scopeOf(effective, 'appointment.approve'))
+      );
+    }
+    const result = await tx.execute<{ branchId: string; userId: string; requestedBy: string }>(
+      sql`SELECT branch_id AS "branchId", user_id AS "userId", requested_by AS "requestedBy"
+        FROM time_off_requests WHERE id = ${refId}::uuid`,
+    );
+    const request = result.rows[0];
+    if (request === undefined) return false;
+    const access = await timeOffAccess(tx, userId, effective, request.branchId);
+    return kind === 'time_off_requested'
+      ? access.manage && userId !== request.requestedBy
+      : request.userId === userId && (access.register || access.manage);
+  };
+
+const isScheduleTarget = (
+  target: PushTarget,
+): target is Extract<PushTarget, { scheduleId: string }> => 'scheduleId' in target;
+const isAppointmentTarget = (
+  target: PushTarget,
+): target is Extract<PushTarget, { appointmentId: string }> => 'appointmentId' in target;
+const SCHEDULE_TOPIC_CODE: Readonly<Record<ShiftPushKind, string>> = {
+  time_off_requested: 'tr',
+  time_off_decided: 'td',
+  shift_changed: 'sc',
+  appointments_affected: 'af',
+};
+/** Web Push topic (<= 32 base64url-safe chars). Schedule targets: kind code + 30 hex of the id,
+ * so two kinds about one branch do not replace each other at the push service. */
+export const topicOf = (target: PushTarget): string => {
+  const id = destinationOf(target).replaceAll('-', '');
+  return isScheduleTarget(target) ? `${SCHEDULE_TOPIC_CODE[target.kind]}${id.slice(0, 30)}` : id;
+};
+const destinationOf = (target: PushTarget): string =>
+  isScheduleTarget(target)
+    ? target.scheduleId
+    : isAppointmentTarget(target)
+      ? target.appointmentId
+      : target.conversationId;
+
 /** One push of one conversation to its recipients (push.notify of S3-15e1 reuses it). */
 export type PushTarget =
   | {
@@ -103,6 +160,13 @@ export type PushTarget =
       readonly name: string | null;
       readonly privacy: boolean;
       /** userId → its live session ids (liveRecipients' answer). */
+      readonly recipients: ReadonlyMap<string, ReadonlySet<string>>;
+    }
+  | {
+      readonly kind: ShiftPushKind;
+      readonly scheduleId: string;
+      readonly sentAtMs: number;
+      readonly privacy: boolean;
       readonly recipients: ReadonlyMap<string, ReadonlySet<string>>;
     }
   | {
@@ -165,9 +229,12 @@ export function createPushDeliveryHandlers(deps: PushDeliveryDeps): JobHandlers 
         const appointmentKind = APPOINTMENT_PUSH_KINDS.some(
           (kind) => kind === kindResult.rows[0]?.kind,
         );
-        const deliveryRow = appointmentKind
-          ? await repo.findDeliverableAppointmentNotification(tx, notificationId, PUSH_MAX_AGE_S)
-          : await repo.findDeliverableNotification(tx, notificationId, PUSH_MAX_AGE_S);
+        const scheduleKind = SHIFT_PUSH_KINDS.some((kind) => kind === kindResult.rows[0]?.kind);
+        const deliveryRow = scheduleKind
+          ? await repo.findDeliverableScheduleNotification(tx, notificationId, PUSH_MAX_AGE_S)
+          : appointmentKind
+            ? await repo.findDeliverableAppointmentNotification(tx, notificationId, PUSH_MAX_AGE_S)
+            : await repo.findDeliverableNotification(tx, notificationId, PUSH_MAX_AGE_S);
         if (deliveryRow === undefined) return undefined;
         const privacy = await repo.tenantPushPrivacy(tx);
         return {
@@ -178,6 +245,20 @@ export function createPushDeliveryHandlers(deps: PushDeliveryDeps): JobHandlers 
       });
       if (found === undefined || found.candidates.size === 0) return;
       const { row, privacy, candidates } = found;
+      if (!('conversationId' in row) && !('appointmentId' in row)) {
+        const schedule = row;
+        const { recipients } = await liveRecipients(deps, job.tenantId, candidates, async () => [
+          { visible: scheduleVisible(schedule.kind, schedule.refId) },
+        ]);
+        await deliverToRecipients(deps, job, {
+          kind: schedule.kind,
+          scheduleId: schedule.refId,
+          sentAtMs: new Date(schedule.createdAt).getTime(),
+          privacy,
+          recipients: recipients[0] ?? new Map(),
+        });
+        return;
+      }
       if ('appointmentId' in row) {
         // Privacy off: the name goes only to users the appointment DTO would welcome (customer.view
         // covering this customer); appointmentVisible alone proves appointment.view, not that.
@@ -250,16 +331,16 @@ export async function deliverToRecipients(
     return (
       s !== undefined &&
       s.pushEnabled &&
-      ('appointmentId' in target || !s.kindsDisabled.includes(target.kind)) &&
+      (isAppointmentTarget(target) || !s.kindsDisabled.includes(target.kind)) &&
       !inQuietHours(s, at)
     );
   });
   if (wanted.length === 0) return;
+  const destinationId = destinationOf(target);
   const open =
-    'appointmentId' in target
+    isAppointmentTarget(target) || isScheduleTarget(target)
       ? new Map<string, Set<string>>()
       : await openConversations(deps.redis, job.tenantId, wanted, at.getTime());
-  const destinationId = 'appointmentId' in target ? target.appointmentId : target.conversationId;
   const away = wanted.filter((userId) => !open.get(userId)?.has(destinationId));
   if (away.length === 0 || now().getTime() - target.sentAtMs > PUSH_MAX_AGE_S * 1000) return;
   const claimed = new Map<string, ReadonlySet<string>>();
@@ -319,31 +400,30 @@ async function sendClaimed(
     return opened;
   });
   const payloadWithName = (customerName: string | null): string =>
-    'appointmentId' in target
-      ? buildAppointmentPayload({
-          kind: target.kind,
-          appointmentId: target.appointmentId,
-          privacy: target.privacy,
-          customerName,
-        })
-      : buildNotificationPayload({
-          kind: target.kind,
-          conversationId: target.conversationId,
-          ...(target.ref === undefined ? {} : { ref: target.ref }),
-          privacy: target.privacy,
-          customerName,
-        });
-  const named = payloadWithName(target.name);
+    isScheduleTarget(target)
+      ? buildSchedulePayload({ kind: target.kind, id: target.scheduleId, privacy: target.privacy })
+      : isAppointmentTarget(target)
+        ? buildAppointmentPayload({
+            kind: target.kind,
+            appointmentId: target.appointmentId,
+            privacy: target.privacy,
+            customerName,
+          })
+        : buildNotificationPayload({
+            kind: target.kind,
+            conversationId: target.conversationId,
+            ...(target.ref === undefined ? {} : { ref: target.ref }),
+            privacy: target.privacy,
+            customerName,
+          });
+  const named = payloadWithName('name' in target ? target.name : null);
   // Fail closed: an appointment push without the customer-visibility audience never names anyone.
-  const nameRecipients = 'appointmentId' in target ? target.nameRecipients : undefined;
-  const anonymous = 'appointmentId' in target ? payloadWithName(null) : named;
+  const nameRecipients = isAppointmentTarget(target) ? target.nameRecipients : undefined;
+  const anonymous = isAppointmentTarget(target) ? payloadWithName(null) : named;
   const options = {
     TTL: PUSH_TTL_S,
     urgency: 'high',
-    topic: ('appointmentId' in target ? target.appointmentId : target.conversationId).replaceAll(
-      '-',
-      '',
-    ),
+    topic: topicOf(target),
     timeout: PUSH_SEND_TIMEOUT_MS,
     vapidDetails: {
       subject: push.subject,

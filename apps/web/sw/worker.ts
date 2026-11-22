@@ -30,12 +30,22 @@ export const PUSH_KINDS: readonly string[] = [
   'appointment_pending_overdue',
   'appointment_assigned',
   'appointment_proposal_failed',
+  'time_off_requested',
+  'time_off_decided',
+  'shift_changed',
+  'appointments_affected',
 ];
 export const APPOINTMENT_KINDS: readonly string[] = [
   'appointment_pending',
   'appointment_pending_overdue',
   'appointment_assigned',
   'appointment_proposal_failed',
+];
+export const SCHEDULE_KINDS: readonly string[] = [
+  'time_off_requested',
+  'time_off_decided',
+  'shift_changed',
+  'appointments_affected',
 ];
 export const PUSH_TITLE_MAX = 80;
 export const PUSH_BODY_MAX = 160;
@@ -56,6 +66,7 @@ export const BUSINESS_KINDS: readonly string[] = [
   'assigned',
   'sla',
   ...APPOINTMENT_KINDS,
+  ...SCHEDULE_KINDS,
 ];
 /** Query marker the signed-in shell reports and strips (lib/push/opened.ts). */
 const MARKER = 'push';
@@ -72,6 +83,10 @@ export const CLICK_PATHS = new Map<string, (id: string) => string>([
   ['appointment_pending_overdue', (id) => `/lich-hen?id=${id}`],
   ['appointment_assigned', (id) => `/lich-hen?id=${id}`],
   ['appointment_proposal_failed', (id) => `/lich-hen?id=${id}`],
+  ['time_off_requested', (id) => `/lich-lam-viec?tab=nghi&request=${id}`],
+  ['time_off_decided', (id) => `/lich-lam-viec?tab=nghi&request=${id}`],
+  ['shift_changed', (id) => `/lich-lam-viec?branch=${id}`],
+  ['appointments_affected', (id) => `/lich-hen?branch=${id}`],
 ]);
 const FALLBACK_PATH = '/';
 
@@ -175,10 +190,12 @@ export function notificationFor(payload: unknown): { title: string; options: Opt
   const appointment = APPOINTMENT_KINDS.includes(known.kind);
   const group = appointment
     ? 'appointment'
-    : BUSINESS_KINDS.includes(known.kind)
-      ? 'conversation'
-      : 'diagnostic';
-  const tag = `${group}:${known.id}`;
+    : SCHEDULE_KINDS.includes(known.kind)
+      ? 'schedule'
+      : BUSINESS_KINDS.includes(known.kind)
+        ? 'conversation'
+        : 'diagnostic';
+  const tag = group === 'schedule' ? `schedule:${known.kind}:${known.id}` : `${group}:${known.id}`;
   return {
     title: safeText(title, PUSH_TITLE_MAX, GENERIC_PUSH_TITLE),
     options: { ...base, tag, renotify: true, data: known, body: text },
@@ -189,10 +206,12 @@ export function notificationFor(payload: unknown): { title: string; options: Opt
 export function clickTarget(data: unknown, origin: string): string {
   const known = target(data);
   const path = known && CLICK_PATHS.get(known.kind)?.(known.id);
-  const appointment = known !== undefined && APPOINTMENT_KINDS.includes(known.kind);
+  const markerless =
+    known !== undefined &&
+    (APPOINTMENT_KINDS.includes(known.kind) || SCHEDULE_KINDS.includes(known.kind));
   const url = new URL(path ?? FALLBACK_PATH, origin);
   if (known && BUSINESS_KINDS.includes(known.kind) && path) {
-    if (!appointment) url.searchParams.set(MARKER, known.kind);
+    if (!markerless) url.searchParams.set(MARKER, known.kind);
     if (known.ref) url.searchParams.set('note', known.ref);
   }
   return url.href;

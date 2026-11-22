@@ -2,11 +2,12 @@
 // no name, no content, byte-exact generic copy. Privacy off: the customer name, phones always
 // masked (format characters stripped first), bounded, fixed copy per kind; never message or note
 // text (there is no parameter for it). Only v, kind, id, ref (mention), title, body.
-import { PUSH_SETTING_KINDS } from '@spamkt/shared';
+import { PUSH_SETTING_KINDS, SHIFT_PUSH_KINDS } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import {
   buildNotificationPayload,
   buildAppointmentPayload,
+  buildSchedulePayload,
   buildPushPayload,
   NOTIFICATION_PUSH_KINDS,
   type NotificationPushKind,
@@ -49,6 +50,10 @@ describe('push kinds', () => {
       'appointment_pending_overdue',
       'appointment_assigned',
       'appointment_proposal_failed',
+      'time_off_requested',
+      'time_off_decided',
+      'shift_changed',
+      'appointments_affected',
     ]);
     expect(NOTIFICATION_PUSH_KINDS).toEqual(PUSH_SETTING_KINDS);
   });
@@ -244,5 +249,41 @@ describe('buildAppointmentPayload', () => {
     { kind: 'appointment_pending', appointmentId: 'not-a-uuid' },
   ])('rejects invalid input %j', (input) => {
     expect(() => buildAppointmentPayload({ ...input, privacy: true } as never)).toThrow(TypeError);
+  });
+});
+
+describe('buildSchedulePayload', () => {
+  const id = '0192f1c0-0000-7000-8000-000000000001';
+  const bodies = {
+    time_off_requested: 'Có yêu cầu nghỉ chờ duyệt',
+    time_off_decided: 'Yêu cầu nghỉ của bạn đã được xử lý',
+    shift_changed: 'Ca làm của bạn có thay đổi',
+    appointments_affected: 'Có lịch hẹn cần xử lý do đổi ca hoặc nghỉ',
+  } as const;
+
+  it.each(SHIFT_PUSH_KINDS)('%s: id and fixed copy only', (kind) => {
+    expect(JSON.parse(buildSchedulePayload({ kind, id, privacy: false }))).toEqual({
+      v: 1,
+      kind,
+      id,
+      title: 'spamkt',
+      body: bodies[kind],
+    });
+    expect(JSON.parse(buildSchedulePayload({ kind, id, privacy: true }))).toEqual({
+      v: 1,
+      kind,
+      id,
+      title: 'spamkt',
+      body: 'Bạn có thông báo mới',
+    });
+  });
+
+  it('rejects other kinds and non-UUID ids', () => {
+    expect(() => buildSchedulePayload({ kind: 'message' as never, id, privacy: false })).toThrow(
+      TypeError,
+    );
+    expect(() => buildSchedulePayload({ kind: 'shift_changed', id: 'x', privacy: false })).toThrow(
+      'invalid push payload input',
+    );
   });
 });

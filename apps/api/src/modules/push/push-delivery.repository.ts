@@ -215,3 +215,36 @@ export async function findDeliverableAppointmentNotification(
         OR (n.kind = 'appointment_proposal_failed' AND a.status = 'proposed'))`);
   return rows[0];
 }
+
+export type DeliverableScheduleNotification = {
+  readonly userId: string;
+  readonly kind:
+    'time_off_requested' | 'time_off_decided' | 'shift_changed' | 'appointments_affected';
+  readonly refId: string;
+  readonly createdAt: Date | string;
+};
+
+/** Shift and time-off notifications: age, unread state, the request's pending/decided state, or an
+ * active branch. Audience scope is checked later, at send time (scheduleVisible). */
+export async function findDeliverableScheduleNotification(
+  tx: Tx,
+  notificationId: string,
+  maxAgeS: number,
+): Promise<DeliverableScheduleNotification | undefined> {
+  const { rows } = await tx.execute<DeliverableScheduleNotification>(sql`SELECT
+      n.user_id AS "userId", n.kind, n.ref_id AS "refId", n.created_at AS "createdAt"
+    FROM notifications n
+    WHERE n.id = ${notificationId} AND n.created_at >= now() - make_interval(secs => ${maxAgeS})
+      AND n.read_at IS NULL AND n.conversation_id IS NULL AND n.ref_id IS NOT NULL
+      AND n.kind IN ('time_off_requested', 'time_off_decided', 'shift_changed',
+        'appointments_affected')
+      AND ((n.kind = 'time_off_requested' AND EXISTS (SELECT 1 FROM time_off_requests t
+          WHERE t.tenant_id = n.tenant_id AND t.id = n.ref_id AND t.status = 'pending'))
+        OR (n.kind = 'time_off_decided' AND EXISTS (SELECT 1 FROM time_off_requests t
+          WHERE t.tenant_id = n.tenant_id AND t.id = n.ref_id AND t.user_id = n.user_id
+            AND t.status IN ('approved', 'rejected')))
+        OR (n.kind IN ('shift_changed', 'appointments_affected') AND EXISTS (
+          SELECT 1 FROM branches b WHERE b.tenant_id = n.tenant_id AND b.id = n.ref_id
+            AND b.status = 'active')))`);
+  return rows[0];
+}
