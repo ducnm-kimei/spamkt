@@ -868,6 +868,29 @@
         "forbidden": "Bạn không có quyền quản lý ca làm.",
         "gone": "Không tìm thấy mẫu hoặc cơ sở.",
         "generic": "Có lỗi xảy ra. Hãy thử lại."
+      },
+      "useShifts": {
+        "title": "Dùng ca làm",
+        "loading": "Đang tải cấu hình ca làm",
+        "switch": "Đặt lịch theo ca làm của cơ sở",
+        "on": "Đang bật",
+        "off": "Đang tắt",
+        "hint": "Khi bật, giờ trống của lịch đặt lấy từ ca đã xếp cho từng người thay vì giờ mở cửa.",
+        "confirmTitle": "Bật dùng ca làm?",
+        "confirmBody": "Còn {people} người chưa có ca, {days} ngày chưa đủ ca trong 14 ngày tới; lịch đặt có thể thiếu giờ trống.",
+        "confirmUnknown": "Không kiểm tra được độ phủ ca làm; lịch đặt có thể thiếu giờ trống nếu chưa xếp ca.",
+        "confirm": "Vẫn bật",
+        "reloaded": "Cấu hình đã được người khác thay đổi, đã tải lại. Hãy thử lại."
+      },
+      "reminders": {
+        "title": "Nhắc lịch",
+        "loading": "Đang tải cấu hình nhắc lịch",
+        "reminder_24h": "Nhắc trước 24 giờ",
+        "reminder_2h": "Nhắc trước 2 giờ",
+        "on": "Đang bật",
+        "off": "Đang tắt",
+        "hint": "Chỉ gửi cho lịch đã xác nhận, trong khung 07:00–21:00, và tôn trọng danh sách khách không nhận tin.",
+        "templatesTitle": "Mẫu tin nhắc lịch"
       }
     },
     "booking": {
@@ -886,7 +909,9 @@
           "received": "Đã nhận yêu cầu",
           "confirmed": "Đã xác nhận",
           "proposed": "Đề xuất giờ khác",
-          "rejected": "Từ chối"
+          "rejected": "Từ chối",
+          "reminder_24h": "Nhắc trước 24 giờ",
+          "reminder_2h": "Nhắc trước 2 giờ"
         },
         "variables": "Biến (bấm để chèn)",
         "preview": "Xem trước (dữ liệu giả)",
@@ -967,8 +992,15 @@
         "edit": "Sửa",
         "archive": "Lưu trữ",
         "restore": "Khôi phục",
-        "status": { "active": "Đang dùng", "archived": "Đã lưu trữ" },
-        "kind": { "room": "Phòng", "bed": "Giường", "machine": "Máy" },
+        "status": {
+          "active": "Đang dùng",
+          "archived": "Đã lưu trữ"
+        },
+        "kind": {
+          "room": "Phòng",
+          "bed": "Giường",
+          "machine": "Máy"
+        },
         "name": "Tên tài nguyên",
         "kindLabel": "Loại tài nguyên",
         "empty": "Cơ sở chưa có phòng/giường/máy. Dịch vụ cần tài nguyên sẽ không có khung giờ.",
@@ -1795,7 +1827,11 @@
     "assignee": {
       "title": "Người phụ trách",
       "none": "Chưa có người phụ trách",
-      "kind": { "sale": "Sale", "technician": "KTV", "doctor": "Bác sỹ" },
+      "kind": {
+        "sale": "Sale",
+        "technician": "KTV",
+        "doctor": "Bác sỹ"
+      },
       "add": "Thêm người phụ trách",
       "change": "Đổi",
       "changeFor": "Đổi {name}",
@@ -2009,35 +2045,6 @@
       "channelDown": "Zalo cơ sở {branch} đang mất kết nối. Tin mới của cơ sở này sẽ về khi kết nối lại.",
       "channelMore": "và {count} cơ sở khác",
       "openChannel": "Mở Kênh Zalo"
-    }
-  },
-  "platform": {
-    "brand": "Quản trị nền tảng",
-    "login": {
-      "title": "Quản trị nền tảng",
-      "email": "Email",
-      "password": "Mật khẩu",
-      "totp": "Mã xác thực (6 số)",
-      "totpHint": "Mã trong ứng dụng xác thực của bạn.",
-      "submit": "Đăng nhập",
-      "submitting": "Đang đăng nhập…",
-      "required": "Nhập email, mật khẩu và mã 6 số.",
-      "offline": "Không có kết nối. Hãy kiểm tra mạng rồi thử lại.",
-      "showPassword": "Hiện mật khẩu",
-      "hidePassword": "Ẩn mật khẩu"
-    },
-    "errors": {
-      "invalid": "Sai thông tin đăng nhập.",
-      "tooMany": "Thử lại sau {minutes} phút.",
-      "tooManyUnknown": "Thử lại sau ít phút.",
-      "unavailable": "Chưa đăng nhập được. Thử lại sau ít phút."
-    },
-    "shell": {
-      "loading": "Đang tải…",
-      "logout": "Thoát",
-      "empty": "Danh sách và quản lý tenant sẽ có ở bản sau.",
-      "unavailable": "Không kết nối được máy chủ.",
-      "retry": "Thử lại"
     }
   },
   "platform": {
@@ -2488,7 +2495,10 @@
       "photos": {
         "title": "Ảnh trước / sau",
         "count": "{count} ảnh",
-        "kind": { "before": "Trước", "after": "Sau" },
+        "kind": {
+          "before": "Trước",
+          "after": "Sau"
+        },
         "unknownDate": "Chưa rõ ngày",
         "unknownUser": "Nhân viên",
         "meta": "{date} · {by}",

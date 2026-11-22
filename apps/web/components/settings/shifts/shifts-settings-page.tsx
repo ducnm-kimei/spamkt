@@ -5,7 +5,10 @@ import { ForbiddenPage } from '@/components/app/status-page';
 import { SettingsFrame } from '@/components/settings/settings-frame';
 import { Notice } from '@/components/ui/notice';
 import { can, useMe, type Me } from '@/lib/auth/use-me';
+import { bookingScope, isBookingAll } from '@/lib/booking/access';
 import { shiftBranches } from '@/lib/shift/templates';
+import { RemindersCard } from './reminders-card';
+import { UseShiftsCard } from './use-shifts-card';
 import { ShiftTemplatesPanel } from './shift-templates-panel';
 
 export function ShiftsSettingsPage() {
@@ -27,6 +30,8 @@ function ShiftsSettings({ me }: Readonly<{ me: Me }>) {
     ? selected
     : (branches[0]?.id ?? '');
   const selectId = useId();
+  const scope = bookingScope(me);
+  const covers = !!scope && (scope.all || scope.branchIds.includes(branchId));
   if (branches.length === 0) return <Notice>{t('noBranch')}</Notice>;
   return (
     <div className="flex min-w-0 flex-col gap-6">
@@ -47,6 +52,8 @@ function ShiftsSettings({ me }: Readonly<{ me: Me }>) {
           ))}
         </select>
       </div>
+      {covers ? <UseShiftsCard key={`use-${branchId}`} branchId={branchId} /> : null}
+      {isBookingAll(me) ? <RemindersCard /> : null}
       <ShiftTemplatesPanel key={branchId} branchId={branchId} />
     </div>
   );
