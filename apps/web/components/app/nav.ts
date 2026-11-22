@@ -58,6 +58,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   // Display only: the API scopes the customer list to what the user may see (S3-18a).
   { key: 'customers', href: '/khach-hang', permission: 'customer.view', group: 'workspace' },
   { key: 'appointments', href: '/lich-hen', permission: 'appointment.view', group: 'workspace' },
+  { key: 'reports', href: '/bao-cao', permission: 'report.view', group: 'workspace' },
   { key: 'staff', href: '/nhan-vien', group: 'manage', tabs: STAFF_TABS },
   // Display only: the API decides who may read the trail (audit.view at scope all, the owner).
   { key: 'auditLog', href: '/cai-dat/nhat-ky', permission: 'audit.view', group: 'manage' },
