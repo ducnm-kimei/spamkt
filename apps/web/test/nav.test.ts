@@ -34,6 +34,7 @@ const ownerKeys = [
   'inbox',
   'customers',
   'appointments',
+  'reports',
   'staff',
   'auditLog',
   'settings',
@@ -42,10 +43,10 @@ const ownerKeys = [
 describe('navigation', () => {
   it.each([
     ['owner', ownerKeys],
-    ['manager', ['overview', 'inbox', 'customers', 'appointments', 'staff', 'settings']],
-    ['sale', ['overview', 'inbox', 'customers', 'appointments', 'settings']],
-    ['technician', ['overview', 'inbox', 'customers', 'appointments', 'settings']],
-    ['doctor', ['overview', 'inbox', 'customers', 'appointments', 'settings']],
+    ['manager', ['overview', 'inbox', 'customers', 'appointments', 'reports', 'staff', 'settings']],
+    ['sale', ['overview', 'inbox', 'customers', 'appointments', 'reports', 'settings']],
+    ['technician', ['overview', 'inbox', 'customers', 'appointments', 'reports', 'settings']],
+    ['doctor', ['overview', 'inbox', 'customers', 'appointments', 'reports', 'settings']],
   ] as const)('shows the ordered menu for %s', (role, keys) => {
     expect(visibleNavItems(fromRole(role)).map((item) => item.key)).toEqual(keys);
   });
