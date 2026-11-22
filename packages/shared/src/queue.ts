@@ -31,6 +31,7 @@ const jobData = <
     string,
     | typeof uuid
     | z.ZodNullable<typeof uuid>
+    | z.ZodOptional<typeof uuid>
     | z.ZodArray<typeof uuid>
     | z.ZodEnum<Readonly<Record<string, string>>>
   >,
@@ -83,6 +84,8 @@ export const JOB_CATALOGUE = {
         branchId: uuid,
         refId: uuid,
         opId: uuid,
+        // Batches of one change share this id for the dedupe key; absent means the job's own opId.
+        groupId: uuid.optional(),
         actorId: uuid.nullable(),
         userIds: z.array(uuid).max(200),
         appointmentIds: z.array(uuid).max(200),

@@ -234,6 +234,64 @@ it('splits long lists into jobs of at most 200 ids, de-duplicated and idempotent
   expect(await run([], [])).toEqual([]);
 });
 
+it('gives one notice per manager across all batches of a change, and one per change', async () => {
+  const actor = f.actors.owner.userId;
+  const approver = users['approver A']!;
+  const live: string[] = [];
+  const liveAppointment = async (n: number) => {
+    const id = `${n.toString(16).padStart(8, '0')}-${uuid().slice(9)}`;
+    live.push(id);
+    await withTenant(f.tenant, (tx) =>
+      tx.execute(sql`INSERT INTO appointments
+        (id,tenant_id,customer_id,branch_id,service_id,performer_user_id,status,source,created_by,
+         starts_at,ends_at,blocked_until)
+        VALUES (${id},${f.tenant},${f.customer},${f.branch},${f.service},${f.actors.staff.userId},'pending',
+          'staff',${actor},now()+interval '1 hour',now()+interval '90 minutes',now()+interval '95 minutes')`),
+    );
+    return id;
+  };
+  // Ids sort by their numeric prefix, so a live appointment opens each batch of 200.
+  const ids = await Promise.all(
+    Array.from({ length: 450 }, async (_, n) =>
+      n % 200 === 0 ? liveAppointment(n) : `${n.toString(16).padStart(8, '0')}-${uuid().slice(9)}`,
+    ),
+  );
+  const announce = (appointments: string[]) =>
+    withTenant(f.tenant, async (tx) => {
+      const before = await tx.execute<{ id: string }>(sql`SELECT id FROM outbox_events
+        WHERE event_type='queue.job' AND payload->>'type'='shift.notify'`);
+      await announceShiftChange(tx, {
+        branchId: f.branch,
+        userIds: [],
+        fromDate: '2030-03-01',
+        toDate: '2030-03-02',
+        actorId: actor,
+        affectedAppointmentIds: appointments,
+      });
+      const after = await tx.execute<{ id: string; payload: { data: Input } }>(sql`
+        SELECT id,payload FROM outbox_events
+        WHERE event_type='queue.job' AND payload->>'type'='shift.notify'`);
+      const seen = new Set(before.rows.map((r) => r.id));
+      return after.rows.filter((r) => !seen.has(r.id)).map((r) => r.payload.data);
+    });
+  const first = await announce(ids);
+  expect(first).toHaveLength(3);
+  const group = first[0]!.groupId!;
+  expect(new Set(first.map((j) => j.groupId))).toEqual(new Set([group]));
+  expect(new Set(first.map((j) => j.opId)).size).toBe(3);
+  for (const job of first) await run(job);
+  const mine = async (g: string) =>
+    (await notices(`appointments_affected:${g}`)).filter((r) => r.user_id === approver);
+  expect(await mine(group)).toHaveLength(1);
+
+  const second = await announce([live[0]!]);
+  expect(second).toHaveLength(1);
+  expect(second[0]!.groupId).not.toBe(group);
+  await run(second[0]!);
+  expect(await mine(second[0]!.groupId!)).toHaveLength(1);
+  expect(await mine(group)).toHaveLength(1);
+});
+
 it('checks live appointments and both branch grants, and retries without another push or bell', async () => {
   const id = uuid();
   const actor = f.actors.owner.userId;

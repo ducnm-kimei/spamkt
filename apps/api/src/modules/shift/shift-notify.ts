@@ -71,6 +71,7 @@ export async function announceShiftChange(
       ...target,
       kind: 'appointments_affected',
       opId: i === 0 ? affectedOp : uuidv5(`${opId}/appointments_affected/${i}`, uuidv5.URL),
+      groupId: affectedOp,
       userIds: [],
       appointmentIds: batch,
     });
@@ -123,7 +124,7 @@ async function notificationTarget(
   tx: Tx,
   input: ShiftNotifyInput,
 ): Promise<NotificationTarget | undefined> {
-  const { kind, refId, branchId, opId, actorId, userIds, appointmentIds } = input;
+  const { kind, refId, branchId, opId, groupId, actorId, userIds, appointmentIds } = input;
   if (kind === 'time_off_requested' || kind === 'time_off_decided') {
     const { rows } = await tx.execute<TimeOff>(sql`
       SELECT status, user_id AS "userId", requested_by AS "requestedBy",
@@ -160,7 +161,7 @@ async function notificationTarget(
   if (kind === 'shift_changed') {
     return {
       refId: branchId,
-      dedupeKey: `${kind}:${opId}`,
+      dedupeKey: `${kind}:${groupId ?? opId}`,
       audience: {
         exclude: actorId,
         only: userIds,
@@ -176,7 +177,7 @@ async function notificationTarget(
   if (!rows.length) return;
   return {
     refId: branchId,
-    dedupeKey: `${kind}:${opId}`,
+    dedupeKey: `${kind}:${groupId ?? opId}`,
     audience: {
       exclude: actorId,
       allows(_id, permissions) {
