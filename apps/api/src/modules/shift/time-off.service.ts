@@ -82,15 +82,30 @@ export class TimeOffService {
       });
       if (manager) await repo.insertDecidedOutbox(tx, row);
       else await repo.insertRequestedOutbox(tx, row);
+      const notifyTarget = { branchId, refId: row.id, opId: row.id, actorId: actor.userId };
       await enqueueShiftNotify(tx, {
+        ...notifyTarget,
         kind: manager ? 'time_off_decided' : 'time_off_requested',
-        branchId,
-        refId: row.id,
-        opId: row.id,
-        actorId: actor.userId,
         userIds: [],
         appointmentIds: [],
       });
+      if (manager) {
+        // Already approved: the same affected-appointments notice as the approval path.
+        const affected = await repo.affectedForWindow(
+          tx,
+          row.branchId,
+          row.userId,
+          Date.parse(row.startsAt),
+          Date.parse(row.endsAt),
+        );
+        if (affected.ids.length > 0)
+          await enqueueShiftNotify(tx, {
+            ...notifyTarget,
+            kind: 'appointments_affected',
+            userIds: [],
+            appointmentIds: affected.ids.slice(0, 200),
+          });
+      }
       return row;
     });
   }

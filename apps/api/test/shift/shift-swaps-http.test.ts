@@ -176,7 +176,8 @@ const bookingSnapshot = () =>
     messages: (await tx.execute(sql`SELECT * FROM messages ORDER BY id, created_at`)).rows,
     events: (
       await tx.execute(sql`SELECT id, event_type, payload FROM outbox_events
-        WHERE event_type NOT LIKE 'audit.%' AND event_type NOT IN ('shift.changed','queue.job') ORDER BY id`)
+        WHERE event_type NOT LIKE 'audit.%' AND event_type <> 'shift.changed'
+          AND NOT (event_type = 'queue.job' AND payload->>'type' = 'shift.notify') ORDER BY id`)
     ).rows,
   }));
 
@@ -319,7 +320,10 @@ describe('own shift swap requests HTTP', () => {
       persisted.outbox.filter(
         (e) =>
           !String(e.event_type).startsWith('audit.') &&
-          !['shift.changed', 'queue.job'].includes(String(e.event_type)),
+          e.event_type !== 'shift.changed' &&
+          !(
+            e.event_type === 'queue.job' && (e.payload as { type?: string }).type === 'shift.notify'
+          ),
       ),
     ).toEqual([]);
   });
@@ -671,7 +675,10 @@ describe('own shift swap requests HTTP', () => {
       effects.outbox.filter(
         (e) =>
           !String(e.event_type).startsWith('audit.') &&
-          !['shift.changed', 'queue.job'].includes(String(e.event_type)),
+          e.event_type !== 'shift.changed' &&
+          !(
+            e.event_type === 'queue.job' && (e.payload as { type?: string }).type === 'shift.notify'
+          ),
       ),
     ).toEqual([]);
     const detail = await call('manager', 'GET', url);

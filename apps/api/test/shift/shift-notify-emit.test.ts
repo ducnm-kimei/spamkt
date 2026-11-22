@@ -297,6 +297,21 @@ describe('time off', () => {
     expect(await freshNotices()).toEqual(['time_off_decided:register']);
   });
 
+  it('a manager creating leave for U over an appointment: U gets decided, the covering approver gets appointments_affected, the creator nothing', async () => {
+    const date = dayOf(150);
+    await appointmentAt(date, actors.register.userId);
+    const res = await create('manager', date, { userId: actors.register.userId });
+    expect(res.status, res.text).toBe(201);
+    await runJobs();
+    expect(await freshNotices()).toEqual(
+      [
+        'appointments_affected:approver',
+        'appointments_affected:owner',
+        'time_off_decided:register',
+      ].sort(),
+    );
+  });
+
   it('approving with an affected appointment: requester gets decided, the covering approver gets appointments_affected', async () => {
     const date = dayOf(120);
     await appointmentAt(date, actors.register.userId);
