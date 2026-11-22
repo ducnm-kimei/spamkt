@@ -9,8 +9,9 @@ export const APPOINTMENT_REPORT_MAX_ROWS = 200; // rows of byBranch, of byPerfor
 export const APPOINTMENT_REPORT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 
 const isoDate = z.iso.date();
-// A requested day before 2000 is refused, so the database never sees an out-of-range date.
-const requestDate = isoDate.refine((day) => day >= '2000-01-01');
+// A requested day before 2000 or after 2100 is refused, so neither the database nor the day range
+// math ever sees an out-of-range date.
+const requestDate = isoDate.refine((day) => day >= '2000-01-01' && day <= '2100-01-01');
 
 /** GET /reports/appointments query, without `branchIds` (parseBranchFilter checks that key). */
 export const appointmentReportQuerySchema = z.strictObject({

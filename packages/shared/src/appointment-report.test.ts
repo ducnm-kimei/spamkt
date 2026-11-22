@@ -34,10 +34,13 @@ describe('appointment report contracts', () => {
       }).success,
     ).toBe(true);
     expect(APPOINTMENT_REPORT_MAX_DAYS).toBe(92);
+    expect(appointmentReportQuerySchema.safeParse({ to: '2100-01-01' }).success).toBe(true);
   });
   it.each([
     [{ foo: 1 }],
     [{ from: '1999-12-31' }],
+    [{ to: '9999-12-31' }],
+    [{ from: '2100-01-02' }],
     [{ to: '2026-13-01' }],
     [{ performerUserId: 'not-a-uuid' }],
   ])('refuses %j', (query) => {

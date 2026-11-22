@@ -84,7 +84,9 @@ export function buildAppointmentReportQuery(
     round(coalesce(sum(worked_secs), 0) / 60)::int AS "workedMinutes"`;
   const shiftMinutes = sql`round(coalesce(sum(secs), 0) / 60)::int`;
   return sql`WITH appt AS (
-      SELECT a.branch_id, a.performer_user_id, a.status, a.customer_id,
+      SELECT a.branch_id, a.performer_user_id, a.status,
+        COALESCE((SELECT merged.merged_into_id FROM customers merged
+          WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id), a.customer_id) AS customer_id,
         CASE WHEN a.status = 'completed' AND h.ci IS NOT NULL AND h.co IS NOT NULL AND h.co >= h.ci
           THEN extract(epoch FROM h.co - h.ci) ELSE 0 END AS worked_secs
       FROM appointments a

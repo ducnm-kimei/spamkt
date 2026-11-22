@@ -281,6 +281,7 @@ describe('appointment report HTTP', () => {
       'foo=1',
       'performerUserId=nope',
       'from=1999-01-01',
+      'to=9999-12-31',
     ]) {
       expect(codeOf(await f.get(f.owner.token, query))).toBe('400 BAD_REQUEST');
     }
@@ -303,6 +304,25 @@ describe('appointment report HTTP', () => {
     await f.appointment(f.a, f.p1.userId, 'no_show', f.c3, at(12));
     const report = await f.parsed(f.owner.token, `from=${day}&to=${day}`);
     expect(report.totals).toMatchObject({ noShowRate: 0.25, customerCount: 1, workedMinutes: 0 });
+  });
+
+  it('counts a merged customer once with the customer it was merged into', async () => {
+    const f = await fixture();
+    const day = '2026-02-11';
+    const at = (h: number) => new Date(localDateTimeToUtcMs(day, h * 60, ZONE)).toISOString();
+    const [target, source] = [uuidv7(), uuidv7()];
+    await withTenant(f.tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
+        VALUES (${target},${f.tenantId},${f.a},'manual','Merge target')`);
+      await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name,merged_into_id,merged_at)
+        VALUES (${source},${f.tenantId},${f.a},'manual','Merge source',${target},now())`);
+    });
+    await f.appointment(f.a, f.p1.userId, 'completed', source, at(9));
+    await f.appointment(f.a, f.p1.userId, 'completed', target, at(10));
+    const report = await f.parsed(f.owner.token, `from=${day}&to=${day}`);
+    expect(report.totals.customerCount).toBe(1);
+    expect(report.byBranch.map((r) => r.customerCount)).toEqual([1]);
+    expect(report.byPerformer.map((r) => r.customerCount)).toEqual([1]);
   });
 
   it('matches summarizeStaffActivity on the same data', async () => {
