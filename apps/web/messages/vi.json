@@ -149,6 +149,25 @@
       }
     }
   },
+  "dashboard": {
+    "title": "Tổng quan",
+    "subtitle": "Việc cần làm hôm nay trong phạm vi bạn được xem",
+    "loadError": "Không tải được dữ liệu.",
+    "retry": "Thử lại",
+    "emptyScope": "Chưa có số liệu nào trong phạm vi của bạn.",
+    "allDone": "Bạn đã hoàn thành các việc hôm nay.",
+    "overdue": "{count} quá hạn",
+    "cards": {
+      "unansweredChats": { "label": "Tin cần trả lời", "action": "Mở hộp chat" },
+      "appointmentsToday": { "label": "Lịch hôm nay", "action": "Xem lịch hôm nay" },
+      "appointmentsPending": { "label": "Chờ duyệt", "action": "Xem lịch chờ duyệt" },
+      "affectedAppointments": { "label": "Cần xử lý", "action": "Xem lịch bị ảnh hưởng" },
+      "unacknowledged": { "label": "Lịch chưa nhận trước 2 giờ", "action": "Xem lịch chưa nhận" },
+      "timeOffPending": { "label": "Nghỉ chờ duyệt", "action": "Xem đơn nghỉ" },
+      "newCustomers7d": { "label": "Khách mới 7 ngày", "action": "Mở danh sách khách" },
+      "zaloAlerts": { "label": "Zalo cần xem", "action": "Mở kênh Zalo" }
+    }
+  },
   "shell": {
     "notifications": {
       "label": "Thông báo",
@@ -197,6 +216,7 @@
     "loading": "Đang tải…",
     "mainNav": "Menu chính",
     "nav": {
+      "overview": "Tổng quan",
       "inbox": "Hộp chat Zalo",
       "customers": "Khách hàng",
       "appointments": "Lịch hẹn",

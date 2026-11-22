@@ -447,6 +447,7 @@ describe('demo sidebar', () => {
     [
       'owner',
       [
+        'Tổng quan',
         'Hộp chat Zalo',
         'Khách hàng',
         'Lịch hẹn',
@@ -455,10 +456,13 @@ describe('demo sidebar', () => {
         'Cài đặt',
       ],
     ],
-    ['manager', ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Nhân viên & quyền', 'Cài đặt']],
-    ['sale', ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Cài đặt']],
-    ['technician', ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Cài đặt']],
-    ['custom', ['Hộp chat Zalo', 'Cài đặt']],
+    [
+      'manager',
+      ['Tổng quan', 'Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Nhân viên & quyền', 'Cài đặt'],
+    ],
+    ['sale', ['Tổng quan', 'Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Cài đặt']],
+    ['technician', ['Tổng quan', 'Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Cài đặt']],
+    ['custom', ['Tổng quan', 'Hộp chat Zalo', 'Cài đặt']],
   ] as const)('renders the ordered groups for %s', async (role, labels) => {
     const grants =
       role === 'custom'
