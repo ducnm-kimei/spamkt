@@ -46,6 +46,8 @@ export async function eligiblePerformers(tx: Tx, branchId: string, userIds?: rea
 }
 
 export type RosterPerformer = { userId: string; displayName: string; isDoctor: boolean };
+/** `scheduled` is internal (has a shift in range); the service strips it before responding. */
+export type RosterRow = RosterPerformer & { scheduled: boolean };
 
 /**
  * Names for the schedule grid: eligible performers plus anyone with a shift in the listed range
@@ -58,10 +60,12 @@ export const rosterPerformers = (
   to: string,
   onlyUserId?: string,
 ) =>
-  rowsOf<RosterPerformer>(
+  rowsOf<RosterRow>(
     tx,
-    sql`SELECT u.id::text AS "userId", u.full_name AS "displayName",
-      COALESCE(p.is_doctor, false) AS "isDoctor"
+    sql`SELECT * FROM (SELECT u.id::text AS "userId", u.full_name AS "displayName",
+      COALESCE(p.is_doctor, false) AS "isDoctor",
+      EXISTS (SELECT 1 FROM shifts s WHERE s.tenant_id = u.tenant_id AND s.user_id = u.id
+        AND s.branch_id = ${branchId}::uuid AND s.work_date BETWEEN ${from}::date AND ${to}::date) AS scheduled
     FROM users u
     LEFT JOIN branch_performers p ON p.tenant_id = u.tenant_id AND p.user_id = u.id
       AND p.branch_id = ${branchId}::uuid
@@ -73,7 +77,7 @@ export const rosterPerformers = (
         AND s.branch_id = ${branchId}::uuid AND s.work_date BETWEEN ${from}::date AND ${to}::date)
     )
       ${onlyUserId === undefined ? sql`` : sql`AND u.id = ${onlyUserId}::uuid`}
-    ORDER BY u.full_name, u.id LIMIT 201`,
+    ORDER BY scheduled DESC, u.full_name, u.id LIMIT 201) r ORDER BY "displayName", "userId"`,
   );
 
 export const listShifts = (

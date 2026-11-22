@@ -58,11 +58,23 @@ export class ShiftService {
       const q = shared.shiftListQuerySchema.safeParse(raw);
       if (!q.success) throw bad();
       const onlyUserId = shiftOnlyUserId(p, branchId, actor.userId);
+      const items = await repo.listShifts(tx, branchId, q.data.from, q.data.to, onlyUserId);
       const roster = await repo.rosterPerformers(tx, branchId, q.data.from, q.data.to, onlyUserId);
+      const truncated = roster.length > 200;
+      if (truncated) {
+        // Keep everyone who has a shift in range; drop the last unscheduled name.
+        let drop = roster.length - 1;
+        while (drop > 0 && roster[drop]!.scheduled) drop--;
+        roster.splice(drop, 1);
+      }
       return {
-        items: await repo.listShifts(tx, branchId, q.data.from, q.data.to, onlyUserId),
-        performers: roster.slice(0, 200),
-        performersTruncated: roster.length > 200,
+        items,
+        performers: roster.map(({ userId, displayName, isDoctor }) => ({
+          userId,
+          displayName,
+          isDoctor,
+        })),
+        performersTruncated: truncated,
       };
     });
   }

@@ -35,6 +35,7 @@ let B: string;
 let C: string;
 let revokedRole: string;
 let scheduledInactive: string;
+let lastBulk: string;
 let actors: Record<Key, SignedIn>;
 let ineligible: string[];
 const HOST = { a: `sr-${uuidv7()}.spa.localhost`, b: `sr-b-${uuidv7()}.spa.localhost` };
@@ -112,6 +113,10 @@ beforeAll(async () => {
     scheduledInactive = extra[0]!.userId;
     await tx.execute(sql`INSERT INTO shifts (id, tenant_id, branch_id, user_id, work_date,
       starts_at, ends_at, created_by) VALUES (${uuidv7()}::uuid, ${tenant}::uuid, ${A}::uuid,
+      ${extra[1]!.userId}::uuid, '2026-12-09', '2026-12-09T01:00:00Z', '2026-12-09T05:00:00Z',
+      ${actors.owner.userId}::uuid)`);
+    await tx.execute(sql`INSERT INTO shifts (id, tenant_id, branch_id, user_id, work_date,
+      starts_at, ends_at, created_by) VALUES (${uuidv7()}::uuid, ${tenant}::uuid, ${A}::uuid,
       ${scheduledInactive}::uuid, '2026-12-08', '2026-12-08T01:00:00Z', '2026-12-08T05:00:00Z',
       ${actors.owner.userId}::uuid)`);
     // Branch C: exactly 201 eligible performers (role manager on branch C).
@@ -131,6 +136,13 @@ beforeAll(async () => {
         branchId: C,
       });
       await tx.execute(setup(userId, C));
+      if (i === 200) {
+        lastBulk = userId;
+        await tx.execute(sql`INSERT INTO shifts (id, tenant_id, branch_id, user_id, work_date,
+          starts_at, ends_at, created_by) VALUES (${uuidv7()}::uuid, ${tenant}::uuid, ${C}::uuid,
+          ${userId}::uuid, '2026-12-10', '2026-12-10T01:00:00Z', '2026-12-10T05:00:00Z',
+          ${actors.owner.userId}::uuid)`);
+      }
     }
   });
   await withTenant(otherTenant, async (tx) => {
@@ -170,27 +182,27 @@ describe('shift list roster HTTP', () => {
       'Bravo',
       'Charlie',
       'Inactive performer',
+      'Inactive user',
     ]);
     expect(body.performersTruncated).toBe(false);
     for (const p of body.performers)
       expect(Object.keys(p).sort()).toEqual(['displayName', 'isDoctor', 'userId']);
     expect(body.performers.find((p) => p.displayName === 'Bravo')?.isDoctor).toBe(true);
     expect(body.performers.find((p) => p.displayName === 'Alpha')?.isDoctor).toBe(false);
-    expect(r.text).not.toContain(ineligible[1]!);
     expect(r.text).not.toContain(ineligible[2]!);
   });
 
-  it('lists an inactive performer only through a shift; never disabled users or users without a role row', async () => {
+  it('lists inactive or disabled users only through a shift in range; never a role-less user without one', async () => {
     const r = await call('owner', url(A));
     const ids = (json(r.text) as { performers: Roster[] }).performers.map((p) => p.userId);
     expect(ids).toContain(scheduledInactive);
-    expect(ids).toHaveLength(4);
-    for (const id of ineligible.filter((i) => i !== scheduledInactive))
-      expect(ids).not.toContain(id);
+    expect(ids).toContain(ineligible[1]);
+    expect(ids).not.toContain(ineligible[2]);
+    expect(ids).toHaveLength(5);
     const other = await call('owner', `/branches/${A}/shifts?from=2026-12-14&to=2026-12-20`);
     const later = (json(other.text) as { performers: Roster[] }).performers.map((p) => p.userId);
     expect(later).toHaveLength(3);
-    expect(later).not.toContain(scheduledInactive);
+    for (const id of ineligible) expect(later).not.toContain(id);
   });
 
   it('own scope sees only the caller as performer and in items', async () => {
@@ -233,5 +245,7 @@ describe('shift list roster HTTP', () => {
     const body = json(r.text) as { performers: Roster[]; performersTruncated: boolean };
     expect(body.performers).toHaveLength(200);
     expect(body.performersTruncated).toBe(true);
+    // The alphabetically last name has a shift in range, so it must survive the cut.
+    expect(body.performers.map((p) => p.userId)).toContain(lastBulk);
   });
 });
