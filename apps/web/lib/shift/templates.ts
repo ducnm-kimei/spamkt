@@ -72,8 +72,10 @@ export function shiftErrorKey(error: unknown): ShiftErrorKey {
   return 'generic';
 }
 
-export const warningPositions = (result: Pick<ShiftTemplateResult, 'warnings'>): number[] =>
-  [...new Set(result.warnings.map((warning) => warning.position))].sort((a, b) => a - b);
+export const warningPositions = (
+  result: Partial<Pick<ShiftTemplateResult, 'warnings'>>,
+): number[] =>
+  [...new Set((result.warnings ?? []).map((warning) => warning.position))].sort((a, b) => a - b);
 
 export const shiftTemplatesKey = (branchId: string) =>
   ['settings', 'shifts', 'templates', branchId] as const;

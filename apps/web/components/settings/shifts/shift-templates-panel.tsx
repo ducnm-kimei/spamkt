@@ -27,10 +27,14 @@ export function ShiftTemplatesPanel({ branchId }: Readonly<{ branchId: string }>
   const query = useShiftTemplates(branchId);
   const save = useSaveShiftTemplate(branchId);
   const seed = useSeedShiftTemplates(branchId);
-  const [editing, setEditing] = useState<ShiftTemplate | 'new' | null>(null);
-  const [archiving, setArchiving] = useState<ShiftTemplate | null>(null);
+  const [editingId, setEditing] = useState<string | 'new' | null>(null);
+  const [archivingId, setArchiving] = useState<string | null>(null);
   const [warning, setWarning] = useState<number[]>([]);
   const items = query.data?.items ?? [];
+  const editingTemplate =
+    editingId && editingId !== 'new' ? (items.find((i) => i.id === editingId) ?? null) : null;
+  const editing = editingId === 'new' ? 'new' : editingTemplate;
+  const archiving = archivingId ? (items.find((i) => i.id === archivingId) ?? null) : null;
   const active = items.filter((item) => item.status === 'active');
   const archived = items.filter((item) => item.status === 'archived');
 
@@ -83,7 +87,7 @@ export function ShiftTemplatesPanel({ branchId }: Readonly<{ branchId: string }>
                       aria-label={`${t('edit')} ${row.name}`}
                       onClick={() => {
                         save.reset();
-                        setEditing(row);
+                        setEditing(row.id);
                       }}
                     >
                       {t('edit')}
@@ -94,7 +98,7 @@ export function ShiftTemplatesPanel({ branchId }: Readonly<{ branchId: string }>
                       aria-label={`${t('archive')} ${row.name}`}
                       onClick={() => {
                         save.reset();
-                        setArchiving(row);
+                        setArchiving(row.id);
                       }}
                     >
                       {t('archive')}
@@ -183,7 +187,7 @@ export function ShiftTemplatesPanel({ branchId }: Readonly<{ branchId: string }>
       </CardContent>
       {editing ? (
         <ShiftTemplateDialog
-          key={editing === 'new' ? 'new' : `${editing.id}-${editing.version}`}
+          key={editing === 'new' ? 'new' : editing.id}
           branchId={branchId}
           template={editing === 'new' ? null : editing}
           onClose={() => setEditing(null)}

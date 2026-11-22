@@ -133,16 +133,12 @@ export function ShiftTemplateDialog({
               id={nameId}
               value={draft.name}
               aria-invalid={nameError}
-              aria-describedby={errorId}
+              aria-describedby={nameMessage ? errorId : undefined}
               onChange={(event) => edit({ ...draft, name: event.target.value })}
             />
             {nameMessage ? <FormError id={errorId}>{nameMessage}</FormError> : null}
           </div>
-          <fieldset
-            className="flex min-w-0 flex-col gap-3"
-            aria-invalid={segmentsMessage !== null}
-            aria-describedby={`${errorId}-segments`}
-          >
+          <fieldset className="flex min-w-0 flex-col gap-3">
             <legend className="mb-2 text-sm font-medium">{t('segments')}</legend>
             {draft.segments.map((segment, index) => (
               <div key={index} className="flex min-w-0 flex-wrap items-end gap-2">
@@ -185,11 +181,9 @@ export function ShiftTemplateDialog({
                 ) : null}
               </div>
             ))}
-            <div id={`${errorId}-segments`}>
-              {segmentsMessage ? (
-                <FormError id={`${errorId}-segments-msg`}>{segmentsMessage}</FormError>
-              ) : null}
-            </div>
+            {segmentsMessage ? (
+              <FormError id={`${errorId}-segments-msg`}>{segmentsMessage}</FormError>
+            ) : null}
             {draft.segments.length < SHIFT_SEGMENTS_MAX ? (
               <Button
                 variant="outline"

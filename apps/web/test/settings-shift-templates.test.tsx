@@ -136,6 +136,66 @@ describe('shift templates settings', () => {
     await waitFor(() => expect(gets(calls).length).toBeGreaterThanOrEqual(2));
   });
 
+  it('resends the refreshed version after a conflict, keeping the draft', async () => {
+    let conflicted = false;
+    const calls = setup({
+      onRequest: (call) => {
+        if (call.method === 'PUT') {
+          if (!conflicted) {
+            conflicted = true;
+            return problem(409, 'VERSION_CONFLICT');
+          }
+          return json({ ...morning, version: 5 });
+        }
+        if (conflicted && call.method === 'GET' && call.path === listPath())
+          return json({ items: [{ ...morning, version: 4 }, old], suggestable: false });
+        return undefined;
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Sửa Ca sáng' }));
+    fireEvent.change(screen.getByLabelText('Tên mẫu'), { target: { value: 'Ca sáng 2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu mẫu' }));
+    await screen.findByText(/vừa được người khác sửa/);
+    await waitFor(() => expect(gets(calls).length).toBeGreaterThanOrEqual(2));
+    expect((screen.getByLabelText('Tên mẫu') as HTMLInputElement).value).toBe('Ca sáng 2');
+    await new Promise((r) => setTimeout(r, 50));
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu mẫu' }));
+    await waitFor(() => expect(writes(calls)).toHaveLength(2));
+    expect(writes(calls)[1]!.body).toMatchObject({ version: 4, name: 'Ca sáng 2' });
+  });
+
+  it('resends the refreshed version when archiving after a conflict', async () => {
+    let conflicted = false;
+    const calls = setup({
+      onRequest: (call) => {
+        if (call.method === 'PUT') {
+          if (!conflicted) {
+            conflicted = true;
+            return problem(409, 'VERSION_CONFLICT');
+          }
+          return json({ ...morning, version: 5, status: 'archived' });
+        }
+        if (conflicted && call.method === 'GET' && call.path === listPath())
+          return json({ items: [{ ...morning, version: 4 }, old], suggestable: false });
+        return undefined;
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Lưu trữ Ca sáng' }));
+    const confirm = () =>
+      fireEvent.click(
+        within(screen.getByRole('dialog', { name: 'Lưu trữ mẫu ca?' })).getByRole('button', {
+          name: 'Lưu trữ',
+        }),
+      );
+    confirm();
+    await screen.findByText(/vừa được người khác sửa/);
+    await waitFor(() => expect(gets(calls).length).toBeGreaterThanOrEqual(2));
+    await new Promise((r) => setTimeout(r, 50));
+    confirm();
+    await waitFor(() => expect(writes(calls)).toHaveLength(2));
+    expect(writes(calls)[1]!.body).toMatchObject({ version: 4, status: 'archived' });
+  });
+
   it('shows a name-taken error beside the name and keeps the dialog open', async () => {
     setup({
       onRequest: (call) =>
