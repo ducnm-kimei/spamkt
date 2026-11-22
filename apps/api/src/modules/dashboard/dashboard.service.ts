@@ -10,14 +10,12 @@ import {
   dashboardResponseSchema,
   effectiveSlaMinutes,
   localDayUtcRange,
-  scopeOf,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { withTenant } from '../../platform/db/index.js';
-import { appointmentScopeWhere } from '../booking/appointment-scope.js';
 import { loadAffected } from '../booking/appointment-affected.repository.js';
 import { effectiveOf } from '../booking/booking-access.js';
-import { DASHBOARD_CARD_SQL, type DashboardWindow } from './dashboard-cards.js';
+import { approvalScopeWhere, DASHBOARD_CARD_SQL, type DashboardWindow } from './dashboard-cards.js';
 
 const DAY_MS = 86_400_000;
 const addDays = (day: string, days: number) =>
@@ -41,7 +39,6 @@ export class DashboardService {
       const window: DashboardWindow = {
         dayStart: iso(dayStart),
         dayEnd: iso(dayEnd),
-        tomorrowEnd: iso(localDayUtcRange(addDays(today, 1))[1]),
         weekStart: iso(localDayUtcRange(addDays(today, -6))[0]),
         slaMinutes,
       };
@@ -59,10 +56,10 @@ export class DashboardService {
       }
       if (cards.unansweredChats)
         cards.unansweredChats = { ...(cards.unansweredChats as object), slaMinutes };
-      const approve = scopeOf(effective, 'appointment.approve');
-      if (approve) {
+      const approvalWhere = approvalScopeWhere(effective, userId);
+      if (approvalWhere) {
         const items = await loadAffected(tx, {
-          scopeWhere: appointmentScopeWhere({ userId, scope: approve }),
+          scopeWhere: approvalWhere,
           fromMs: dayStart,
           toMs: localDayUtcRange(addDays(today, AFFECTED_DEFAULT_DAYS - 1))[1],
         });

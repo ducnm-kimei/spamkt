@@ -10,10 +10,9 @@ import { customerAccessOf, customerScopeWhere, notMerged } from '../customer/cus
 import { scopePredicate } from '../rbac/scope-sql.js';
 
 export interface DashboardWindow {
-  /** Instants (ISO, UTC) of the Vietnam day: [dayStart, dayEnd), end of tomorrow, 7-day start. */
+  /** Instants (ISO, UTC) of the Vietnam day: [dayStart, dayEnd), 7-day start. */
   readonly dayStart: string;
   readonly dayEnd: string;
-  readonly tomorrowEnd: string;
   readonly weekStart: string;
   readonly slaMinutes: number | null;
 }
@@ -25,6 +24,14 @@ type Card = (
 ) => SQL | undefined;
 
 const ts = (iso: string) => sql`${iso}::timestamptz`;
+/** Approval cards need both appointment.view and appointment.approve: the two scopes are AND-ed. */
+export function approvalScopeWhere(effective: EffectivePermissions, userId: string) {
+  const view = scopeOf(effective, 'appointment.view');
+  const approve = scopeOf(effective, 'appointment.approve');
+  if (!view || !approve) return undefined;
+  return sql`(${appointmentScopeWhere({ userId, scope: view })} AND ${appointmentScopeWhere({ userId, scope: approve })})`;
+}
+
 const count = (from: SQL, where: SQL) => sql`SELECT count(*)::int FROM ${from} WHERE ${where}`;
 
 // Appointment cards alias the table as `a` (appointmentScopeWhere names its columns that way).
@@ -54,12 +61,9 @@ export const DASHBOARD_CARD_SQL: Record<Exclude<DashboardCardKey, 'affectedAppoi
       AND a.status IN ('confirmed', 'checked_in', 'in_progress', 'completed', 'no_show')`,
   ),
   appointmentsPending: (effective, userId) => {
-    const scope = scopeOf(effective, 'appointment.approve');
-    if (!scope) return undefined;
-    return count(
-      sql`appointments a`,
-      sql`a.status = 'pending' AND ${appointmentScopeWhere({ userId, scope })}`,
-    );
+    const where = approvalScopeWhere(effective, userId);
+    if (!where) return undefined;
+    return count(sql`appointments a`, sql`a.status = 'pending' AND ${where}`);
   },
   timeOffPending: (effective, userId) => {
     const scope = scopeOf(effective, 'shift.manage');
@@ -86,8 +90,11 @@ export const DASHBOARD_CARD_SQL: Record<Exclude<DashboardCardKey, 'affectedAppoi
         AND ${scopePredicate(CHANNEL_ACCOUNT_RESOURCE, { userId, scope })}`,
     );
   },
-  unacknowledged: appointmentCard(
-    (w) => sql`a.status = 'confirmed' AND a.performer_ack_at IS NULL AND a.starts_at >= now()
-      AND a.starts_at < ${ts(w.tomorrowEnd)}`,
-  ),
+  // US-BKG-20: the caller's own confirmed appointments starting within 2 hours, not acknowledged.
+  unacknowledged: (effective, userId) =>
+    appointmentCard(
+      () => sql`a.performer_user_id = ${userId}::uuid AND a.status = 'confirmed'
+        AND a.performer_ack_at IS NULL AND a.starts_at >= now()
+        AND a.starts_at < now() + interval '2 hours'`,
+    )(effective, userId, undefined as never),
 };

@@ -121,12 +121,15 @@ async function fixture({ branches: branchCount = 2, rows = 1 }: Options = {}) {
       status: string,
       start: ReturnType<typeof vn>,
       customer: string,
+      acked = true,
     ) =>
       tx.execute(sql`INSERT INTO appointments(id,tenant_id,customer_id,branch_id,service_id,
-        performer_user_id,status,source,created_by,starts_at,ends_at,blocked_until,customer_note)
+        performer_user_id,status,source,created_by,starts_at,ends_at,blocked_until,customer_note,performer_ack_at,performer_ack_by)
         VALUES (${uuidv7()},${tenantId},${customer},${branch},${service},${who},${status},'staff',
-        ${owner!.userId},${start},${start} + interval '30 minutes',${start} + interval '30 minutes',${MARKER})`);
-    // Today 00:00 and 23:59 (Vietnam), tomorrow 23:59, the day after at 00:00.
+        ${owner!.userId},${start},${start} + interval '30 minutes',${start} + interval '30 minutes',${MARKER},
+        ${acked ? sql`now()` : null},${acked ? who : null})`);
+    // Today 00:00 and 23:59 (Vietnam), tomorrow 23:59, the day after at 00:00. All acknowledged, so
+    // the 2-hour "unacknowledged" card is 0 whatever the clock says; its cases have their own test.
     await appointment(a, tech!.userId, 'confirmed', vn('0 minutes'), ca);
     await appointment(b, owner!.userId, 'confirmed', vn('23 hours 59 minutes'), cb);
     await appointment(a, tech!.userId, 'confirmed', vn('1 day 23 hours 59 minutes'), ca);
@@ -148,9 +151,25 @@ async function fixture({ branches: branchCount = 2, rows = 1 }: Options = {}) {
     expect(reply.status, reply.text).toBe(200);
     return dashboardResponseSchema.parse(JSON.parse(reply.text));
   };
+  const addAppointment = (branch: string, who: string, interval: string) =>
+    withTenant(tenantId, async (tx) => {
+      const [customer] = (
+        await tx.execute<{ id: string }>(
+          sql`SELECT id FROM customers WHERE primary_branch_id = ${branch} LIMIT 1`,
+        )
+      ).rows;
+      const start = sql`now() + ${interval}::interval`;
+      await tx.execute(sql`INSERT INTO appointments(id,tenant_id,customer_id,branch_id,service_id,
+        performer_user_id,status,source,created_by,starts_at,ends_at,blocked_until)
+        SELECT ${uuidv7()},${tenantId},${customer!.id},${branch},${service},${who},'confirmed','staff',
+        ${owner!.userId},${start},${start} + interval '30 minutes',${start} + interval '30 minutes'`);
+    });
   return {
     tenantId,
     host,
+    branchA: a,
+    branchB: b,
+    addAppointment,
     get,
     parsed,
     owner: owner!,
@@ -186,7 +205,7 @@ describe('dashboard HTTP', () => {
       timeOffPending: 2,
       newCustomers7d: 2, // the merged and the 10-day-old customers do not count
       zaloAlerts: 2,
-      unacknowledged: 2, // today 23:59 (B) and tomorrow 23:59; the day after at 00:00 is out
+      unacknowledged: 0,
       affectedAppointments: { capped: false },
     });
     expect(cards.unansweredChats).toMatchObject({ awaiting: 4, overdueSla: 2 });
@@ -201,7 +220,7 @@ describe('dashboard HTTP', () => {
       timeOffPending: 1,
       newCustomers7d: 1,
       zaloAlerts: 1,
-      unacknowledged: 1,
+      unacknowledged: 0,
     });
     expect(cards.unansweredChats).toMatchObject({ awaiting: 2, overdueSla: 1 });
   });
@@ -209,7 +228,7 @@ describe('dashboard HTTP', () => {
   it('technician (own scope): only own appointments; cards without permission have no key', async () => {
     const f = await fixture();
     const { cards } = await f.parsed(f.tech.token);
-    expect(cards).toMatchObject({ appointmentsToday: 1, unacknowledged: 1 });
+    expect(cards).toMatchObject({ appointmentsToday: 1, unacknowledged: 0 });
     for (const key of [
       'appointmentsPending',
       'timeOffPending',
@@ -217,6 +236,54 @@ describe('dashboard HTTP', () => {
       'affectedAppointments',
     ])
       expect(cards).not.toHaveProperty(key);
+  });
+
+  it("unacknowledged: only the caller's own confirmed appointments starting within 2 hours", async () => {
+    const f = await fixture();
+    await f.addAppointment(f.branchB, f.owner.userId, '30 minutes'); // counts
+    await f.addAppointment(f.branchB, f.owner.userId, '3 hours'); // too far
+    await f.addAppointment(f.branchA, f.tech.userId, '45 minutes'); // another performer
+    expect((await f.parsed()).cards.unacknowledged).toBe(1);
+    expect((await f.parsed(f.tech.token)).cards.unacknowledged).toBe(1);
+    expect((await f.parsed(f.manager.token)).cards.unacknowledged).toBe(0);
+  });
+
+  it('approval cards need appointment.view and appointment.approve, counted in both scopes', async () => {
+    const f = await fixture();
+    const grant = (user: string, perms: [string, string][], branch: string) =>
+      withTenant(f.tenantId, async (tx) => {
+        const role = uuidv7();
+        await tx.execute(
+          sql`INSERT INTO roles(id,tenant_id,name) VALUES (${role},${f.tenantId},${`R ${role}`})`,
+        );
+        for (const [key, scope] of perms)
+          await tx.execute(sql`INSERT INTO role_permissions(tenant_id,role_id,permission_key,scope)
+            VALUES (${f.tenantId},${role},${key},${scope})`);
+        await tx.execute(sql`INSERT INTO user_branch_roles(id,tenant_id,user_id,role_id,branch_id)
+          VALUES (${uuidv7()},${f.tenantId},${user},${role},${branch})`);
+      });
+    // Approve on A and B, view only on A: counts only branch A (one pending in each).
+    const partial = await signedIn(f.tenantId, 'Partial');
+    await grant(
+      partial.userId,
+      [
+        ['appointment.view', 'branch'],
+        ['appointment.approve', 'branch'],
+      ],
+      f.branchA,
+    );
+    await grant(partial.userId, [['appointment.approve', 'branch']], f.branchB);
+    const { cards } = await f.parsed(partial.token);
+    expect(cards.appointmentsPending).toBe(1);
+    expect(cards.affectedAppointments?.count).toBe(
+      (await f.parsed(f.manager.token)).cards.affectedAppointments?.count,
+    );
+    // Approve without view: both cards are absent.
+    const blind = await signedIn(f.tenantId, 'Blind');
+    await grant(blind.userId, [['appointment.approve', 'branch']], f.branchA);
+    const blindCards = (await f.parsed(blind.token)).cards;
+    expect(blindCards).not.toHaveProperty('appointmentsPending');
+    expect(blindCards).not.toHaveProperty('affectedAppointments');
   });
 
   it('a user with none of the permissions gets 200 and no cards; no token gets 401', async () => {
