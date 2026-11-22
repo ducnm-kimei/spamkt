@@ -7,6 +7,7 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { effectiveOf, isUuid, requireAny } from '../booking/booking-access.js';
 import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
+import { enqueueShiftNotify } from './shift-notify.js';
 import { timeOffAccess } from './shift-scope.js';
 import * as repo from './time-off.repository.js';
 import * as shiftRepo from './shift.repository.js';
@@ -80,6 +81,16 @@ export class TimeOffService {
         ...(context === undefined ? {} : { context }),
       });
       if (manager) await repo.insertDecidedOutbox(tx, row);
+      else await repo.insertRequestedOutbox(tx, row);
+      await enqueueShiftNotify(tx, {
+        kind: manager ? 'time_off_decided' : 'time_off_requested',
+        branchId,
+        refId: row.id,
+        opId: row.id,
+        actorId: actor.userId,
+        userIds: [],
+        appointmentIds: [],
+      });
       return row;
     });
   }
@@ -136,6 +147,7 @@ export class TimeOffService {
         after: { branchId, userId: row.userId, allDay: row.allDay },
         ...(context === undefined ? {} : { context }),
       });
+      await repo.insertCancelledOutbox(tx, saved);
       return saved;
     });
   }

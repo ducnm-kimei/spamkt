@@ -7,6 +7,7 @@ import type { AuditContext, SHIFT_CHANGE_MODES } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { effectiveOf, isUuid } from '../booking/booking-access.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
+import { announceShiftChange } from './shift-notify.js';
 import { requireShiftKey, shiftBranchCovered, shiftOnlyUserId } from './shift-scope.js';
 import * as repo from './shift.repository.js';
 
@@ -155,10 +156,16 @@ export class ShiftService {
         userId,
         context,
       );
-      return {
-        version: rows.length === 0 ? 0 : version + 1,
-        affectedAppointmentIds: affected.slice(0, 200).map((a) => a.appointmentId),
-      };
+      const affectedAppointmentIds = affected.slice(0, 200).map((a) => a.appointmentId);
+      await announceShiftChange(tx, {
+        branchId,
+        userIds: [userId],
+        fromDate: workDate,
+        toDate: workDate,
+        actorId: actor.userId,
+        affectedAppointmentIds,
+      });
+      return { version: rows.length === 0 ? 0 : version + 1, affectedAppointmentIds };
     });
   }
 
@@ -253,6 +260,15 @@ export class ShiftService {
         requested?.[0],
         context,
       );
+      if (rows.length > 0)
+        await announceShiftChange(tx, {
+          branchId,
+          userIds: [...new Set(rows.map((r) => r.userId))],
+          fromDate: dates[0]!,
+          toDate: dates.at(-1)!,
+          actorId: actor.userId,
+          affectedAppointmentIds: [],
+        });
       return { created: rows.length, skipped, affectedAppointmentIds: [] };
     });
   }

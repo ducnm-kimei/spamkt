@@ -9,6 +9,7 @@ import { channelHealthItemSchema, channelStatusItemSchema } from './channel-heal
 import { API_ERROR_CODES } from './errors.ts';
 import { conversationStatusSchema, INBOX_CONTENT_KINDS, INBOX_SEND_STATUSES } from './inbox.ts';
 import { messageOriginSchema } from './messaging.ts';
+import { shiftDateSchema } from './shift-config.ts';
 
 /** The path a browser connects to (Caddy strips `/api`); the server listens on the other one. */
 export const REALTIME_PUBLIC_PATH = '/api/socket.io';
@@ -29,6 +30,8 @@ export const REALTIME_EVENTS = {
   conversationSlaOverdue: 'conversation.sla_overdue',
   appointmentChanged: 'appointment.changed',
   appointmentsPendingChanged: 'appointments.pending_changed',
+  shiftChanged: 'shift.changed',
+  timeOffChanged: 'time_off.changed',
   resync: 'realtime.resync',
 } as const;
 export type RealtimeEventName = (typeof REALTIME_EVENTS)[keyof typeof REALTIME_EVENTS];
@@ -109,6 +112,20 @@ export const realtimeAppointmentChangedSchema = z.strictObject({
 /** S4-11d: the recipient's pending-approval list changed; to who may view AND approve the
  * appointment. No count and no id: they reload GET /appointments/pending-count. */
 export const realtimeAppointmentsPendingChangedSchema = z.strictObject({});
+/** S5-10b (permissions.md §7.4.5; invariants 2, 7): shifts of a branch changed in a date range;
+ * never who works, which template or why. The recipient reloads the schedule. */
+export const realtimeShiftChangedSchema = z.strictObject({
+  branchId: z.uuid(),
+  fromDate: shiftDateSchema,
+  toDate: shiftDateSchema,
+});
+/** S5-10b: a time-off request the recipient may see changed; its id and current status only,
+ * never the reason, the dates or the requester's name. */
+export const realtimeTimeOffChangedSchema = z.strictObject({
+  requestId: z.uuid(),
+  branchId: z.uuid(),
+  status: z.enum(['pending', 'approved', 'rejected', 'cancelled']),
+});
 
 /** S3-15b (US-PUSH-03; brainstorm §3.2; invariants 2, 7): the only client → server event. A hint
  * "this socket has this conversation open" that can only lower the caller's own pushes, never grant
@@ -146,5 +163,7 @@ export interface RealtimeServerEvents {
   'conversation.sla_overdue': z.infer<typeof realtimeConversationSlaOverdueSchema>;
   'appointment.changed': z.infer<typeof realtimeAppointmentChangedSchema>;
   'appointments.pending_changed': z.infer<typeof realtimeAppointmentsPendingChangedSchema>;
+  'shift.changed': z.infer<typeof realtimeShiftChangedSchema>;
+  'time_off.changed': z.infer<typeof realtimeTimeOffChangedSchema>;
   'realtime.resync': z.infer<typeof realtimeResyncSchema>;
 }

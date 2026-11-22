@@ -32,6 +32,8 @@ import {
   realtimeNoteDeletedSchema,
   realtimeNotificationsChangedSchema,
   realtimeResyncSchema,
+  realtimeShiftChangedSchema,
+  realtimeTimeOffChangedSchema,
 } from './realtime.ts';
 import * as barrel from './index.ts';
 
@@ -93,6 +95,17 @@ const cases: [string, z.ZodType, Record<string, unknown>][] = [
     { appointmentId: id, status: 'pending' },
   ],
   ['appointments.pending_changed', realtimeAppointmentsPendingChangedSchema, {}],
+  // S5-10b: the branch and the date range, never who works or why; a status, never a reason.
+  [
+    'shift.changed',
+    realtimeShiftChangedSchema,
+    { branchId: id, fromDate: '2026-11-23', toDate: '2026-11-29' },
+  ],
+  [
+    'time_off.changed',
+    realtimeTimeOffChangedSchema,
+    { requestId: id, branchId: id, status: 'pending' },
+  ],
 ];
 
 describe('realtime contract', () => {
@@ -114,6 +127,8 @@ describe('realtime contract', () => {
       conversationSlaOverdue: 'conversation.sla_overdue',
       appointmentChanged: 'appointment.changed',
       appointmentsPendingChanged: 'appointments.pending_changed',
+      shiftChanged: 'shift.changed',
+      timeOffChanged: 'time_off.changed',
       resync: 'realtime.resync',
     });
     expect(REALTIME_HANDSHAKE_CODES).toEqual([

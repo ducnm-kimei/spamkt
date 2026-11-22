@@ -40,12 +40,16 @@ export interface RecipientRule {
 
 // S4-11d: appointment events are not chat events — this table models a conversation (ChatConv),
 // so their recipients are covered by realtime/appointment-fanout.test.ts instead.
+// S5-10b: shift.changed and time_off.changed are not chat events either (permissions.md §7.4.5-6,
+// US-SHF-09); realtime/shift-fanout.test.ts covers their recipients.
 type RuledRealtime = Exclude<
   RealtimeEventName,
   | 'channel.health_changed'
   | 'channel.status_changed'
   | 'appointment.changed'
   | 'appointments.pending_changed'
+  | 'shift.changed'
+  | 'time_off.changed'
   | 'realtime.resync'
 >;
 
