@@ -168,7 +168,11 @@
         "appointment_pending": "Có lịch hẹn mới chờ duyệt",
         "appointment_pending_overdue": "Lịch hẹn chờ duyệt sắp tới giờ",
         "appointment_assigned": "Bạn được giao lịch hẹn",
-        "appointment_proposal_failed": "Đề xuất giờ khác chưa gửi được"
+        "appointment_proposal_failed": "Đề xuất giờ khác chưa gửi được",
+        "time_off_requested": "Có yêu cầu nghỉ chờ duyệt",
+        "time_off_decided": "Yêu cầu nghỉ của bạn đã có kết quả",
+        "shift_changed": "Ca làm của bạn có thay đổi",
+        "appointments_affected": "Có lịch hẹn bị ảnh hưởng bởi ca làm"
       }
     },
     "mobileNav": {

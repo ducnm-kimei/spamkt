@@ -205,6 +205,35 @@ it('queues one shift change for distinct affected users and skips the empty audi
   expect(await recipients(`shift_changed:${jobs.opId}`)).toEqual([own]);
 });
 
+it('splits long lists into jobs of at most 200 ids, de-duplicated and idempotent', async () => {
+  const ids = (n: number) => Array.from({ length: n }, () => uuid());
+  const many = ids(450);
+  const dup = ids(150);
+  const base = { branchId: f.branch, fromDate: '2030-02-01', toDate: '2030-02-02', actorId: null };
+  const run = (userIds: string[], affectedAppointmentIds: string[]) =>
+    withTenant(f.tenant, async (tx) => {
+      const before = (
+        await tx.execute<{ id: string }>(sql`SELECT id FROM outbox_events
+          WHERE event_type='queue.job' AND payload->>'type'='shift.notify'`)
+      ).rows.map((r) => r.id);
+      await announceShiftChange(tx, { ...base, userIds, affectedAppointmentIds });
+      const rows = await tx.execute<{ id: string; payload: { data: Input } }>(sql`
+        SELECT id,payload FROM outbox_events
+        WHERE event_type='queue.job' AND payload->>'type'='shift.notify'`);
+      return rows.rows.filter((r) => !before.includes(r.id)).map((r) => r.payload.data);
+    });
+  const shifts = await run(many, []);
+  expect(shifts.map((j) => j.userIds.length).sort((x, y) => x - y)).toEqual([50, 200, 200]);
+  expect(new Set(shifts.flatMap((j) => j.userIds))).toEqual(
+    new Set(many.map((x) => x.toLowerCase())),
+  );
+  expect(new Set(shifts.map((j) => j.opId)).size).toBe(3);
+  const affected = await run([], [...dup, ...dup.map((x) => x.toUpperCase())]);
+  expect(affected).toHaveLength(1);
+  expect(affected[0]!.appointmentIds).toHaveLength(150);
+  expect(await run([], [])).toEqual([]);
+});
+
 it('checks live appointments and both branch grants, and retries without another push or bell', async () => {
   const id = uuid();
   const actor = f.actors.owner.userId;

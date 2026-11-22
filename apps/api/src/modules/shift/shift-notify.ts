@@ -41,32 +41,38 @@ export async function announceShiftChange(
   },
 ) {
   const branchId = input.branchId.toLowerCase();
-  const userIds = [...new Set(input.userIds.map((id) => id.toLowerCase()))]
-    .sort()
-    .slice(0, RECIPIENTS_MAX);
-  const { fromDate, toDate, actorId, affectedAppointmentIds } = input;
+  const unique = (ids: readonly string[]) => [...new Set(ids.map((id) => id.toLowerCase()))].sort();
+  const userIds = unique(input.userIds);
+  const appointmentIds = unique(input.affectedAppointmentIds);
+  const { fromDate, toDate, actorId } = input;
   const opId = uuidv7();
   const payload = JSON.stringify({ branchId, userIds, fromDate, toDate });
   await tx.execute(sql`INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
     VALUES (${opId}::uuid, current_setting('app.tenant_id')::uuid, 'shift.changed', 1, ${payload}::jsonb)`);
 
+  // One job carries at most RECIPIENTS_MAX ids; longer lists are split with stable batch op ids.
   const target = { branchId, refId: branchId, actorId };
-  if (userIds.length) {
+  const batches = (ids: string[]) =>
+    Array.from({ length: Math.ceil(ids.length / RECIPIENTS_MAX) }, (_, i) =>
+      ids.slice(i * RECIPIENTS_MAX, (i + 1) * RECIPIENTS_MAX),
+    );
+  for (const [i, batch] of batches(userIds).entries()) {
     await enqueueShiftNotify(tx, {
       ...target,
       kind: 'shift_changed',
-      opId,
-      userIds,
+      opId: i === 0 ? opId : uuidv5(`${opId}/shift_changed/${i}`, uuidv5.URL),
+      userIds: batch,
       appointmentIds: [],
     });
   }
-  if (affectedAppointmentIds.length) {
+  const affectedOp = uuidv5(`${opId}/appointments_affected`, uuidv5.URL);
+  for (const [i, batch] of batches(appointmentIds).entries()) {
     await enqueueShiftNotify(tx, {
       ...target,
       kind: 'appointments_affected',
-      opId: uuidv5(`${opId}/appointments_affected`, uuidv5.URL),
+      opId: i === 0 ? affectedOp : uuidv5(`${opId}/appointments_affected/${i}`, uuidv5.URL),
       userIds: [],
-      appointmentIds: [...affectedAppointmentIds],
+      appointmentIds: batch,
     });
   }
 }

@@ -1,6 +1,8 @@
 -- S5-10a: widen two text CHECKs without changing RLS or grants. Hand-written, no snapshot.
 -- ALTER TABLE takes ACCESS EXCLUSIVE locks and validates existing rows. Both checks only widen,
 -- so they can run with the other pending migrations in one transaction.
+-- ADD CONSTRAINT rescans notifications and user_notification_settings under ACCESS EXCLUSIVE
+-- (small tables at this point).
 -- Rollback: restore the previous checks (0057 and 0048) only once no
 -- notification rows or disabled-kind arrays contain any of the four S5 kinds.
 ALTER TABLE "notifications"
