@@ -4,7 +4,8 @@ import {
   BOOKING_TEMPLATE_ALLOWED,
   BOOKING_TEMPLATE_MAX,
   validateBookingTemplate,
-  type BookingTemplateKey,
+  BOOKING_TEMPLATE_KEYS,
+  type BookingMessageKey,
 } from '@spamkt/shared';
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
@@ -20,25 +21,27 @@ import { usePatchTenantBooking, useTenantBooking } from '@/lib/booking/tenant-bo
 import {
   insertVariable,
   previewTemplate,
-  TEMPLATE_LABEL_KEYS,
   templateErrorKey,
   type TemplateErrorKey,
 } from '@/lib/booking/templates';
 import { ApiError } from '@/lib/api/client';
 
-type TemplateKey = BookingTemplateKey;
+type TemplateKey = BookingMessageKey;
 type TemplateError = Exclude<TemplateErrorKey, 'templateInvalid'>;
 const AREA =
   'min-h-32 w-full rounded-control border border-line bg-surface-raised px-3 py-2 text-base text-ink placeholder:text-ink-muted pointer-fine:text-sm focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand aria-invalid:border-2 aria-invalid:border-danger';
 
-export function TemplatesCard() {
+export function TemplatesCard({
+  keys = BOOKING_TEMPLATE_KEYS,
+  title,
+}: Readonly<{ keys?: readonly BookingMessageKey[]; title?: string }>) {
   const t = useTranslations('settings.booking.templates');
   const booking = useTranslations('settings.booking');
   const errors = useTranslations('settings.booking.templates.errors');
   const query = useTenantBooking(true);
   const update = usePatchTenantBooking();
   const { toast } = useToast();
-  const [selected, setSelected] = useState<TemplateKey>('received');
+  const [selected, setSelected] = useState<TemplateKey>(keys[0]!);
   const [drafts, setDrafts] = useState<Partial<Record<TemplateKey, string>>>({});
   const [invalid, setInvalid] = useState<TemplateError | null>(null);
   const [asking, setAsking] = useState(false);
@@ -84,13 +87,13 @@ export function TemplatesCard() {
       event.key === 'Home'
         ? 0
         : event.key === 'End'
-          ? TEMPLATE_LABEL_KEYS.length - 1
+          ? keys.length - 1
           : offset
-            ? (index + offset + TEMPLATE_LABEL_KEYS.length) % TEMPLATE_LABEL_KEYS.length
+            ? (index + offset + keys.length) % keys.length
             : -1;
     if (target < 0) return;
     event.preventDefault();
-    const key = TEMPLATE_LABEL_KEYS[target]!;
+    const key = keys[target]!;
     select(key);
     options.current[target]?.focus();
   };
@@ -134,7 +137,7 @@ export function TemplatesCard() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle as="h2">{t('title')}</CardTitle>
+        <CardTitle as="h2">{title ?? t('title')}</CardTitle>
       </CardHeader>
       <CardContent className="flex min-w-0 flex-col gap-5">
         {query.isPending ? (
@@ -153,7 +156,7 @@ export function TemplatesCard() {
         {data && template ? (
           <>
             <div role="radiogroup" aria-label={t('pick')} className="flex flex-wrap gap-2">
-              {TEMPLATE_LABEL_KEYS.map((key, index) => (
+              {keys.map((key, index) => (
                 <Button
                   key={key}
                   ref={(node) => {

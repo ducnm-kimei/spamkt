@@ -1,7 +1,7 @@
 import {
   BOOKING_TEMPLATE_KEYS,
   renderBookingTemplate,
-  type BookingTemplateKey,
+  type BookingMessageKey,
 } from '@spamkt/shared';
 
 export const TEMPLATE_LABEL_KEYS = BOOKING_TEMPLATE_KEYS;
@@ -14,7 +14,7 @@ export const PREVIEW_VARS = {
   ly_do: 'Hôm nay spa kín lịch',
 } as const;
 
-export function previewTemplate(key: BookingTemplateKey, text: string): string {
+export function previewTemplate(key: BookingMessageKey, text: string): string {
   return renderBookingTemplate(key, text, PREVIEW_VARS);
 }
 
