@@ -252,6 +252,11 @@ BEGIN
  UPDATE user_notification_settings SET quiet_enabled = false WHERE user_id = ua;
  UPDATE user_notification_settings SET quiet_start = NULL, quiet_end = NULL WHERE user_id = ua;
  UPDATE user_notification_settings SET kinds_disabled = ARRAY['message','queue','mention','assigned','sla'] WHERE user_id = ua;
+ UPDATE user_notification_settings SET kinds_disabled = ARRAY['shift_changed'] WHERE user_id = ua;
+ BEGIN
+  UPDATE user_notification_settings SET kinds_disabled = ARRAY['bogus'] WHERE user_id = ua;
+  RAISE EXCEPTION 'expected 23514: bogus kind';
+ EXCEPTION WHEN sqlstate '23514' THEN NULL; END;
  BEGIN
   UPDATE user_notification_settings SET kinds_disabled = ARRAY['message','campaign'] WHERE user_id = ua;
   RAISE EXCEPTION 'expected 23514: unknown kind';

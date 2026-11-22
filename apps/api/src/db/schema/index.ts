@@ -2457,7 +2457,17 @@ export const APPOINTMENT_NOTIFICATION_KINDS = [
   'appointment_assigned',
   'appointment_proposal_failed',
 ] as const;
-const ALL_NOTIFICATION_KINDS = [...NOTIFICATION_KINDS, ...APPOINTMENT_NOTIFICATION_KINDS] as const;
+export const SHIFT_NOTIFICATION_KINDS = [
+  'time_off_requested',
+  'time_off_decided',
+  'shift_changed',
+  'appointments_affected',
+] as const;
+const ALL_NOTIFICATION_KINDS = [
+  ...NOTIFICATION_KINDS,
+  ...APPOINTMENT_NOTIFICATION_KINDS,
+  ...SHIFT_NOTIFICATION_KINDS,
+] as const;
 // spa_app: SELECT, INSERT, DELETE; UPDATE read_at/updated_at only. No copied customer content.
 export const notifications = pgTable(
   'notifications',
@@ -2569,6 +2579,10 @@ export const pushSubscriptions = pgTable(
 // SELECT, INSERT; UPDATE of every column but tenant_id, user_id, created_at; no DELETE. The tenant
 // privacy mode is tenants.settings push.privacyMode (zod), not a column here.
 export const PUSH_NOTIFICATION_KINDS = ['message', 'queue', 'mention', 'assigned', 'sla'] as const;
+const PUSH_SETTING_COLUMN_KINDS = [
+  ...PUSH_NOTIFICATION_KINDS,
+  ...SHIFT_NOTIFICATION_KINDS,
+] as const;
 export const QUIET_MODES = ['custom', 'shift'] as const;
 export const userNotificationSettings = pgTable(
   'user_notification_settings',
@@ -2576,7 +2590,7 @@ export const userNotificationSettings = pgTable(
     tenantId: uuid('tenant_id').notNull(),
     userId: uuid('user_id').notNull(),
     pushEnabled: boolean('push_enabled').notNull().default(true),
-    kindsDisabled: text('kinds_disabled', { enum: PUSH_NOTIFICATION_KINDS })
+    kindsDisabled: text('kinds_disabled', { enum: PUSH_SETTING_COLUMN_KINDS })
       .array()
       .notNull()
       .default(sql`'{}'::text[]`),
@@ -2590,7 +2604,7 @@ export const userNotificationSettings = pgTable(
     primaryKey({ name: 'user_notification_settings_pkey', columns: [t.tenantId, t.userId] }),
     check(
       'user_notification_settings_kinds_disabled',
-      sql`${t.kindsDisabled} <@ ARRAY[${inList(PUSH_NOTIFICATION_KINDS)}]::text[]`,
+      sql`${t.kindsDisabled} <@ ARRAY[${inList(PUSH_SETTING_COLUMN_KINDS)}]::text[]`,
     ),
     check(
       'user_notification_settings_quiet_window',

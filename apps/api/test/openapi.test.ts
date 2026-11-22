@@ -134,6 +134,7 @@ import {
   pushTestRequestSchema,
   pushTestResponseSchema,
   notificationSettingsSchema,
+  PUSH_DISABLEABLE_KINDS,
   PUSH_SETTING_KINDS,
 } from '@spamkt/shared';
 import { DEV_PUSH_MODELS } from '../src/modules/push/dev-push.module.js';
@@ -874,7 +875,7 @@ describe('pagination schemas', () => {
         'TimeOffDecisionDto',
         'TimeOffItemDto',
         'TimeOffListDto',
-        // S5-08, S5-09: reminders, acknowledge, my day.
+        // S5-08a/c, S5-09a/b: reminder settings and results, acknowledge, my day.
         'AppointmentAckDto',
         'AppointmentReminderDto',
         'BookingReminderSettingsDto',
@@ -1392,9 +1393,9 @@ it('documents notification settings constraints (S3-14c)', async () => {
   expect(dto?.properties).toMatchObject({
     kindsDisabled: {
       type: 'array',
-      maxItems: 5,
+      maxItems: 9,
       uniqueItems: true,
-      items: { type: 'string', enum: [...PUSH_SETTING_KINDS] },
+      items: { type: 'string', enum: [...PUSH_DISABLEABLE_KINDS] },
     },
     quietStart: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$', nullable: true },
     quietEnd: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$', nullable: true },
