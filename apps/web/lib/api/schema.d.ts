@@ -5291,6 +5291,14 @@ export interface components {
     };
     ShiftListDto: {
       items: components['schemas']['ShiftDto'][];
+      performers: components['schemas']['ShiftPerformerDto'][];
+      performersTruncated: boolean;
+    };
+    ShiftPerformerDto: {
+      displayName: string;
+      isDoctor: boolean;
+      /** Format: uuid */
+      userId: string;
     };
     ShiftTemplateDto: {
       /** Format: uuid */

@@ -7320,9 +7320,36 @@
               "$ref": "#/components/schemas/ShiftDto"
             },
             "type": "array"
+          },
+          "performers": {
+            "items": {
+              "$ref": "#/components/schemas/ShiftPerformerDto"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "performersTruncated": {
+            "type": "boolean"
           }
         },
-        "required": ["items"],
+        "required": ["items", "performers", "performersTruncated"],
+        "type": "object"
+      },
+      "ShiftPerformerDto": {
+        "properties": {
+          "displayName": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "isDoctor": {
+            "type": "boolean"
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["userId", "displayName", "isDoctor"],
         "type": "object"
       },
       "ShiftTemplateDto": {
