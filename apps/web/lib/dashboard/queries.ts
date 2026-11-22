@@ -33,8 +33,12 @@ const DASHBOARD_EVENTS = [
   'time_off.changed',
 ] as const;
 
-/** A burst of events within this window triggers a single GET /dashboard. */
-const DASHBOARD_REFRESH_DEBOUNCE_MS = 1_000;
+/**
+ * Trailing throttle: the first event schedules one GET /dashboard this long
+ * later; events arriving while it is pending are covered by it. Not a debounce,
+ * so a steady stream of events (busy inbox) still refreshes every window.
+ */
+const DASHBOARD_REFRESH_THROTTLE_MS = 1_000;
 
 export function useDashboardRealtime() {
   const client = useQueryClient();
@@ -47,10 +51,10 @@ export function useDashboardRealtime() {
     [],
   );
   useRealtimeSync(DASHBOARD_EVENTS, () => {
-    if (timer.current !== undefined) clearTimeout(timer.current);
+    if (timer.current !== undefined) return;
     timer.current = setTimeout(() => {
       timer.current = undefined;
       void client.invalidateQueries({ queryKey: DASHBOARD_KEY });
-    }, DASHBOARD_REFRESH_DEBOUNCE_MS);
+    }, DASHBOARD_REFRESH_THROTTLE_MS);
   });
 }

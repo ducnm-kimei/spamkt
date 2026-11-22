@@ -25,7 +25,10 @@ function Probe({ fetchDashboard }: { fetchDashboard: () => Promise<unknown> }) {
 
 async function setup() {
   const fetchDashboard = vi.fn(async () => ({ cards: [] }));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    // gcTime Infinity: no cache-GC timer, so vi.getTimerCount() only sees the refresh timer.
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -95,10 +98,43 @@ describe('dashboard realtime refresh', () => {
     expect(fetchDashboard).toHaveBeenCalledTimes(2);
   });
 
+  it('still refetches about 1000 ms after the first event when events keep arriving', async () => {
+    const { fetchDashboard } = await setup();
+    // Events every 400 ms, never a quiet second: a pure debounce would never fire.
+    act(() => realtime.onSync?.());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    act(() => realtime.onSync?.());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    act(() => realtime.onSync?.());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(fetchDashboard).toHaveBeenCalledTimes(2);
+    act(() => realtime.onSync?.());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    act(() => realtime.onSync?.());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    act(() => realtime.onSync?.());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(fetchDashboard).toHaveBeenCalledTimes(3);
+  });
+
   it('drops a pending refresh on unmount', async () => {
     const { fetchDashboard, view } = await setup();
     act(() => realtime.onSync?.());
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
     view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2_000);
     });
