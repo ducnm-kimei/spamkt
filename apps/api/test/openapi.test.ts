@@ -326,6 +326,7 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/phones/{identityId}',
       '/customers/{id}/tags/{tagId}', // S3-10c
       '/customers/{id}/timeline', // S3-13a
+      '/dashboard', // S5-11b
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',
@@ -885,6 +886,10 @@ describe('pagination schemas', () => {
         'MeTodayShiftDto',
         'MeTodayTimeOffDto',
         'ReminderTogglesDto',
+        'DashboardCardsDto', // S5-11b
+        'DashboardDto',
+        'AffectedCardDto',
+        'UnansweredChatsCardDto',
         ...Object.keys(NOTIFICATION_MODELS),
         ...Object.keys(REPORT_MODELS),
         ...Object.keys(QUICK_REPLY_MODELS),

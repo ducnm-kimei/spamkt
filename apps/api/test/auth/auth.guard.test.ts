@@ -604,6 +604,7 @@ describe('route access metadata', () => {
           'GET /appointments/:id': 'authenticated',
           'POST /appointments/:id/ack': 'authenticated', // S5-09a
           'GET /me/today': 'authenticated', // S5-09b
+          'GET /dashboard': 'authenticated', // S5-11b; each card rechecks its own permission
           'POST /appointments/:id/confirm': 'authenticated', // service rechecks the appointment permission
           'POST /appointments/:id/propose': 'authenticated', // service rechecks the appointment permission
           'POST /appointments/:id/reject': 'authenticated', // service rechecks the appointment permission

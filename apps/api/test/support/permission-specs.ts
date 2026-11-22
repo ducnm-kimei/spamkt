@@ -99,6 +99,7 @@ const pwOf = new Map<string, string>();
 
 export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /me/today': { kind: 'none', allOf: ['appointment.view', 'shift.view'] },
+  'GET /dashboard': { kind: 'none' }, // S5-11b: any signed-in user; cards need their own permission
   'GET /tenant/booking': { kind: 'none' },
   'PATCH /tenant/booking': {
     kind: 'none',

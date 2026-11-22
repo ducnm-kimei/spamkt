@@ -1,0 +1,357 @@
+// S5-11b; invariants 1, 2, 7: real HTTP, each dashboard card only with its permission, counted in
+// that permission's scope; no private data; a fixed number of statements.
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { dashboardResponseSchema, type DashboardResponse } from '@spamkt/shared';
+import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
+import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { countStatements } from '../support/count-statements.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
+import {
+  bindHost,
+  call,
+  codeOf,
+  signedIn,
+  startServer,
+  type Server,
+} from '../support/session-http.js';
+
+let server: Server;
+beforeAll(async () => {
+  server = await startServer();
+});
+afterAll(async () => {
+  await server?.app.close();
+  await closeDatabase();
+});
+
+const MARKER = 'PRIVATE-DASHBOARD-MARKER';
+const ZONE = 'Asia/Ho_Chi_Minh';
+// Vietnam midnight of today, plus an interval, as a timestamptz.
+const vn = (interval: string) =>
+  sql`((date_trunc('day', now() AT TIME ZONE ${ZONE}) + ${interval}::interval) AT TIME ZONE ${ZONE})`;
+
+interface Options {
+  branches?: number;
+  rows?: number;
+}
+
+async function fixture({ branches: branchCount = 2, rows = 1 }: Options = {}) {
+  const tenantId = await createTestTenant(`Dashboard ${uuidv7()}`);
+  const host = `dashboard-${uuidv7()}.spa.localhost`;
+  bindHost(host, tenantId);
+  const [owner, manager, tech, denied] = await Promise.all(
+    ['Owner', 'Manager', 'Tech', 'Custom'].map((n) => signedIn(tenantId, n)),
+  );
+  const branchIds = Array.from({ length: branchCount }, () => uuidv7());
+  const [a, b] = branchIds as [string, string];
+  const service = uuidv7();
+  await withTenant(tenantId, async (tx) => {
+    const roles = await seedSystemRoles(tx, tenantId);
+    for (const [i, id] of branchIds.entries())
+      await tx.execute(
+        sql`INSERT INTO branches(id,tenant_id,name) VALUES (${id},${tenantId},${`Branch ${i}`})`,
+      );
+    const none = uuidv7();
+    await tx.execute(sql`INSERT INTO roles(id,tenant_id,name) VALUES (${none},${tenantId},'None')`);
+    for (const [who, role, branch] of [
+      [owner!, roles.owner, null],
+      [manager!, roles.manager, a],
+      [tech!, roles.technician, a],
+      [denied!, none, null],
+    ] as const)
+      await tx.execute(sql`INSERT INTO user_branch_roles(id,tenant_id,user_id,role_id,branch_id)
+        VALUES (${uuidv7()},${tenantId},${who.userId},${role},${branch})`);
+    await tx.execute(sql`INSERT INTO services(id,tenant_id,name,duration_minutes)
+      VALUES (${service},${tenantId},'Treatment',30)`);
+    for (const [branch, who] of [
+      [a, tech!],
+      [b, owner!],
+    ] as const) {
+      await tx.execute(sql`INSERT INTO branch_services(tenant_id,branch_id,service_id)
+        VALUES (${tenantId},${branch},${service})`);
+      await tx.execute(sql`INSERT INTO branch_performers(tenant_id,branch_id,user_id)
+        VALUES (${tenantId},${branch},${who.userId})`);
+      await tx.execute(sql`INSERT INTO staff_skills(tenant_id,branch_id,user_id,service_id)
+        VALUES (${tenantId},${branch},${who.userId},${service})`);
+    }
+    const customerAt = async (branch: string, createdAt: ReturnType<typeof vn> | null) => {
+      const id = uuidv7();
+      await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name,created_at)
+        VALUES (${id},${tenantId},${branch},'manual',${MARKER},${createdAt ?? sql`now()`})`);
+      return id;
+    };
+    const ca = await customerAt(a, null);
+    const merged = await customerAt(a, null);
+    await tx.execute(
+      sql`UPDATE customers SET merged_into_id = ${ca}, merged_at = now() WHERE id = ${merged}`,
+    );
+    await customerAt(a, vn('-10 days'));
+    const cb = await customerAt(b, null);
+    for (let i = 1; i < rows; i++) await customerAt(a, null);
+    // Channel accounts: A needs a QR, B was taken over.
+    for (const [branch, state] of [
+      [a, 'blocked'],
+      [b, 'taken_over'],
+    ] as const) {
+      const account = await createChannelAccount(
+        tx,
+        { tenantId, branchId: branch, kind: 'zalo_personal', createdBy: owner!.userId },
+        1,
+      );
+      if (!account.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+      await tx.execute(
+        sql`UPDATE channel_accounts SET session_state = ${state} WHERE id = ${account.id}`,
+      );
+      // Conversations awaiting a reply: one fresh, one three days old (past any threshold).
+      for (const since of ['0 seconds', '-3 days']) {
+        const id = uuidv7();
+        const customer = branch === a ? ca : cb;
+        await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+          customer_id, thread_type, thread_id, status_at, last_message_at, awaiting_reply_since)
+          VALUES (${id}, ${tenantId}, ${branch}, ${account.id}, ${customer}, 'user', ${id}, now(), now(),
+          now() + ${since}::interval)`);
+      }
+    }
+    const appointment = async (
+      branch: string,
+      who: string,
+      status: string,
+      start: ReturnType<typeof vn>,
+      customer: string,
+      acked = true,
+    ) =>
+      tx.execute(sql`INSERT INTO appointments(id,tenant_id,customer_id,branch_id,service_id,
+        performer_user_id,status,source,created_by,starts_at,ends_at,blocked_until,customer_note,performer_ack_at,performer_ack_by)
+        VALUES (${uuidv7()},${tenantId},${customer},${branch},${service},${who},${status},'staff',
+        ${owner!.userId},${start},${start} + interval '30 minutes',${start} + interval '30 minutes',${MARKER},
+        ${acked ? sql`now()` : null},${acked ? who : null})`);
+    // Today 00:00 and 23:59 (Vietnam), tomorrow 23:59, the day after at 00:00. All acknowledged, so
+    // the 2-hour "unacknowledged" card is 0 whatever the clock says; its cases have their own test.
+    await appointment(a, tech!.userId, 'confirmed', vn('0 minutes'), ca);
+    await appointment(b, owner!.userId, 'confirmed', vn('23 hours 59 minutes'), cb);
+    await appointment(a, tech!.userId, 'confirmed', vn('1 day 23 hours 59 minutes'), ca);
+    await appointment(a, tech!.userId, 'confirmed', vn('2 days'), ca);
+    await appointment(a, tech!.userId, 'pending', vn('1 day 12 hours'), ca);
+    await appointment(b, owner!.userId, 'pending', vn('1 day 14 hours'), cb);
+    // Pending time off: one per branch.
+    for (const [branch, who] of [
+      [a, tech!],
+      [b, owner!],
+    ] as const)
+      await tx.execute(sql`INSERT INTO time_off_requests(id,tenant_id,branch_id,user_id,starts_at,ends_at,requested_by)
+        VALUES (${uuidv7()},${tenantId},${branch},${who.userId},now() + interval '5 days',
+        now() + interval '5 days 1 hour',${who.userId})`);
+  });
+  const get = (token = owner!.token) => call(server, 'GET', host, '/dashboard', token);
+  const parsed = async (token?: string): Promise<DashboardResponse> => {
+    const reply = await get(token);
+    expect(reply.status, reply.text).toBe(200);
+    return dashboardResponseSchema.parse(JSON.parse(reply.text));
+  };
+  const addAppointment = (branch: string, who: string, interval: string) =>
+    withTenant(tenantId, async (tx) => {
+      const [customer] = (
+        await tx.execute<{ id: string }>(
+          sql`SELECT id FROM customers WHERE primary_branch_id = ${branch} LIMIT 1`,
+        )
+      ).rows;
+      const start = sql`now() + ${interval}::interval`;
+      await tx.execute(sql`INSERT INTO appointments(id,tenant_id,customer_id,branch_id,service_id,
+        performer_user_id,status,source,created_by,starts_at,ends_at,blocked_until)
+        SELECT ${uuidv7()},${tenantId},${customer!.id},${branch},${service},${who},'confirmed','staff',
+        ${owner!.userId},${start},${start} + interval '30 minutes',${start} + interval '30 minutes'`);
+    });
+  return {
+    tenantId,
+    host,
+    branchA: a,
+    branchB: b,
+    addAppointment,
+    get,
+    parsed,
+    owner: owner!,
+    manager: manager!,
+    tech: tech!,
+    denied: denied!,
+  };
+}
+
+const CARD_KEYS = [
+  'affectedAppointments',
+  'appointmentsPending',
+  'appointmentsToday',
+  'newCustomers7d',
+  'timeOffPending',
+  'unacknowledged',
+  'unansweredChats',
+  'zaloAlerts',
+];
+
+describe('dashboard HTTP', () => {
+  it('owner: all cards, numbers match the fixture, no private data, other tenants do not count', async () => {
+    const f = await fixture();
+    await fixture(); // Another tenant with identical data must not change the numbers.
+    const reply = await f.get();
+    expect(reply.headers['cache-control']).toBe('no-store');
+    expect(reply.text).not.toContain(MARKER);
+    const { cards } = dashboardResponseSchema.parse(JSON.parse(reply.text));
+    expect(Object.keys(cards).sort()).toEqual(CARD_KEYS);
+    expect(cards).toMatchObject({
+      appointmentsToday: 2,
+      appointmentsPending: 2,
+      timeOffPending: 2,
+      newCustomers7d: 2, // the merged and the 10-day-old customers do not count
+      zaloAlerts: 2,
+      unacknowledged: 0,
+      affectedAppointments: { capped: false },
+    });
+    expect(cards.unansweredChats).toMatchObject({ awaiting: 4, overdueSla: 2 });
+  });
+
+  it('manager of branch A: only branch A is counted', async () => {
+    const f = await fixture();
+    const { cards } = await f.parsed(f.manager.token);
+    expect(cards).toMatchObject({
+      appointmentsToday: 1,
+      appointmentsPending: 1,
+      timeOffPending: 1,
+      newCustomers7d: 1,
+      zaloAlerts: 1,
+      unacknowledged: 0,
+    });
+    expect(cards.unansweredChats).toMatchObject({ awaiting: 2, overdueSla: 1 });
+  });
+
+  it('technician (own scope): only own appointments; cards without permission have no key', async () => {
+    const f = await fixture();
+    const { cards } = await f.parsed(f.tech.token);
+    expect(cards).toMatchObject({ appointmentsToday: 1, unacknowledged: 0 });
+    for (const key of [
+      'appointmentsPending',
+      'timeOffPending',
+      'zaloAlerts',
+      'affectedAppointments',
+    ])
+      expect(cards).not.toHaveProperty(key);
+  });
+
+  it("unacknowledged: only the caller's own confirmed appointments starting within 2 hours", async () => {
+    const f = await fixture();
+    await f.addAppointment(f.branchB, f.owner.userId, '30 minutes'); // counts
+    await f.addAppointment(f.branchB, f.owner.userId, '3 hours'); // too far
+    await f.addAppointment(f.branchA, f.tech.userId, '45 minutes'); // another performer
+    expect((await f.parsed()).cards.unacknowledged).toBe(1);
+    expect((await f.parsed(f.tech.token)).cards.unacknowledged).toBe(1);
+    expect((await f.parsed(f.manager.token)).cards.unacknowledged).toBe(0);
+  });
+
+  it('approval cards need appointment.view and appointment.approve, counted in both scopes', async () => {
+    const f = await fixture();
+    const grant = (user: string, perms: [string, string][], branch: string) =>
+      withTenant(f.tenantId, async (tx) => {
+        const role = uuidv7();
+        await tx.execute(
+          sql`INSERT INTO roles(id,tenant_id,name) VALUES (${role},${f.tenantId},${`R ${role}`})`,
+        );
+        for (const [key, scope] of perms)
+          await tx.execute(sql`INSERT INTO role_permissions(tenant_id,role_id,permission_key,scope)
+            VALUES (${f.tenantId},${role},${key},${scope})`);
+        await tx.execute(sql`INSERT INTO user_branch_roles(id,tenant_id,user_id,role_id,branch_id)
+          VALUES (${uuidv7()},${f.tenantId},${user},${role},${branch})`);
+      });
+    // Approve on A and B, view only on A: counts only branch A (one pending in each).
+    const partial = await signedIn(f.tenantId, 'Partial');
+    await grant(
+      partial.userId,
+      [
+        ['appointment.view', 'branch'],
+        ['appointment.approve', 'branch'],
+      ],
+      f.branchA,
+    );
+    await grant(partial.userId, [['appointment.approve', 'branch']], f.branchB);
+    const { cards } = await f.parsed(partial.token);
+    expect(cards.appointmentsPending).toBe(1);
+    expect(cards.affectedAppointments?.count).toBe(
+      (await f.parsed(f.manager.token)).cards.affectedAppointments?.count,
+    );
+    // Approve without view: both cards are absent.
+    const blind = await signedIn(f.tenantId, 'Blind');
+    await grant(blind.userId, [['appointment.approve', 'branch']], f.branchA);
+    const blindCards = (await f.parsed(blind.token)).cards;
+    expect(blindCards).not.toHaveProperty('appointmentsPending');
+    expect(blindCards).not.toHaveProperty('affectedAppointments');
+  });
+
+  it('a user with none of the permissions gets 200 and no cards; no token gets 401', async () => {
+    const f = await fixture();
+    const reply = await f.get(f.denied.token);
+    expect(reply.status).toBe(200);
+    expect(JSON.parse(reply.text)).toMatchObject({ cards: {} });
+    expect(codeOf(await call(server, 'GET', f.host, '/dashboard'))).toMatch(/^401/);
+  });
+
+  it('a permission revoked now removes the card on the next call with the same token', async () => {
+    const f = await fixture();
+    expect(await f.parsed(f.manager.token)).toMatchObject({ cards: { zaloAlerts: 1 } });
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(
+        sql`DELETE FROM role_permissions WHERE permission_key = 'channel.view' AND role_id IN (SELECT id FROM roles WHERE system_key IS DISTINCT FROM 'owner')`,
+      ),
+    );
+    const { cards } = await f.parsed(f.manager.token);
+    expect(cards).not.toHaveProperty('zaloAlerts');
+    expect(cards).toHaveProperty('appointmentsToday');
+  });
+
+  it('SLA off: slaMinutes null and nothing overdue', async () => {
+    const f = await fixture();
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`UPDATE tenants SET settings = '{"inbox":{"slaMinutes":null}}'::jsonb`),
+    );
+    expect((await f.parsed()).cards.unansweredChats).toEqual({
+      awaiting: 4,
+      overdueSla: 0,
+      slaMinutes: null,
+    });
+  });
+
+  it('empty tenant: permitted cards are 0, not absent', async () => {
+    const tenantId = await createTestTenant(`Dashboard empty ${uuidv7()}`);
+    const host = `dashboard-empty-${uuidv7()}.spa.localhost`;
+    bindHost(host, tenantId);
+    const owner = await signedIn(tenantId, 'Owner');
+    await withTenant(tenantId, async (tx) => {
+      const roles = await seedSystemRoles(tx, tenantId);
+      await tx.execute(sql`INSERT INTO user_branch_roles(id,tenant_id,user_id,role_id,branch_id)
+        VALUES (${uuidv7()},${tenantId},${owner.userId},${roles.owner},NULL)`);
+    });
+    const reply = await call(server, 'GET', host, '/dashboard', owner.token);
+    const { cards } = dashboardResponseSchema.parse(JSON.parse(reply.text));
+    expect(cards).toMatchObject({
+      appointmentsToday: 0,
+      appointmentsPending: 0,
+      timeOffPending: 0,
+      newCustomers7d: 0,
+      zaloAlerts: 0,
+      unacknowledged: 0,
+      affectedAppointments: { count: 0, capped: false },
+    });
+    expect(cards.unansweredChats).toMatchObject({ awaiting: 0, overdueSla: 0 });
+  });
+
+  it('runs the same number of statements for 1 branch/few rows and 5 branches/many rows', async () => {
+    const small = await fixture({ branches: 2, rows: 1 });
+    const large = await fixture({ branches: 5, rows: 50 });
+    const pattern = /./;
+    const run = (f: typeof small) =>
+      countStatements(pattern, async () => {
+        expect((await f.get()).status).toBe(200);
+      });
+    await run(small); // warm up (sessions, caches)
+    expect(await run(large)).toBe(await run(small));
+  });
+});
