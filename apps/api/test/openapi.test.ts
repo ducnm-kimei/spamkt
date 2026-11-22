@@ -365,6 +365,7 @@ describe('OpenAPI generation', () => {
       '/quick-replies', // S3-08b
       '/quick-replies/{id}',
       '/readyz',
+      '/reports/appointments', // S5-11a
       '/reports/response-times', // S3-16e
       '/roles', // S1-14b
       '/roles/{id}',

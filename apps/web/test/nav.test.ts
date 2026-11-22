@@ -171,18 +171,25 @@ describe('settings tabs', () => {
         'branches',
         'channel',
         'booking',
+        'shifts',
         'quickReplies',
         'customerData',
         'notifications',
         'appearance',
       ],
     ],
-    ['manager', ['channel', 'booking', 'quickReplies', 'notifications', 'appearance']],
+    ['manager', ['channel', 'booking', 'shifts', 'quickReplies', 'notifications', 'appearance']],
     ['sale', ['notifications', 'appearance']],
     ['technician', ['notifications', 'appearance']],
     ['doctor', ['notifications', 'appearance']],
   ] as const)('shows the permitted tabs for %s', (role, keys) => {
     expect(visibleTabs(SETTINGS_TABS, fromRole(role)).map((tab) => tab.key)).toEqual(keys);
+  });
+  it('places the shifts tab right after booking', () => {
+    const tab = SETTINGS_TABS.find((entry) => entry.key === 'shifts');
+    expect(tab?.href).toBe('/cai-dat/ca-lam');
+    const keys = SETTINGS_TABS.map((entry) => entry.key);
+    expect(keys.indexOf('shifts')).toBe(keys.indexOf('booking') + 1);
   });
   it.each([
     [{ 'booking.settings': { ...NONE, all: true } }, true],

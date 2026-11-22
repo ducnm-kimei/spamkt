@@ -602,6 +602,8 @@ describe('route access metadata', () => {
           'GET /appointments/pending-count': 'authenticated',
           'GET /appointments/affected': 'authenticated',
           'GET /appointments/:id': 'authenticated',
+          'POST /appointments/:id/ack': 'authenticated', // S5-09a
+          'GET /me/today': 'authenticated', // S5-09b
           'POST /appointments/:id/confirm': 'authenticated', // service rechecks the appointment permission
           'POST /appointments/:id/propose': 'authenticated', // service rechecks the appointment permission
           'POST /appointments/:id/reject': 'authenticated', // service rechecks the appointment permission
@@ -682,6 +684,7 @@ describe('route access metadata', () => {
           'GET /customers/duplicates': 'permission:customer.view', // S3-11f
           'GET /customers/:id/timeline': 'permission:customer.view', // S3-13a
           'GET /reports/response-times': 'permission:report.view', // S3-16e
+          'GET /reports/appointments': 'permission:report.view', // S5-11a
           'POST /customers/:id/phone/reveal': 'permission:customer.phone.full',
           'GET /customers/:id/consents': 'permission:customer.view', // S3-12d
           'POST /customers/:id/consents': 'permission:customer.clinical.note',
