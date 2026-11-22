@@ -3,6 +3,7 @@
 // hours draft can be sent, and the lock-screen preview copy. Display rules only; the API checks.
 import {
   notificationSettingsSchema,
+  PUSH_DISABLEABLE_KINDS,
   PUSH_SETTING_KINDS,
   type NotificationSettings,
 } from '@spamkt/shared';
@@ -27,7 +28,7 @@ export function toggleKind(
   const disabled = new Set(settings.kindsDisabled);
   if (on) disabled.delete(kind);
   else disabled.add(kind);
-  return { ...settings, kindsDisabled: PUSH_SETTING_KINDS.filter((k) => disabled.has(k)) };
+  return { ...settings, kindsDisabled: PUSH_DISABLEABLE_KINDS.filter((k) => disabled.has(k)) };
 }
 
 /** Same check the API applies: off is valid; on needs two different HH:MM values. */
