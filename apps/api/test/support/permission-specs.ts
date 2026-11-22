@@ -303,6 +303,8 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /customers/duplicates': { kind: 'none' },
   // S3-16e: aggregates; out of scope is not counted (200). Four cases: test/report/response-times-http.test.ts.
   'GET /reports/response-times': { kind: 'none' },
+  // S5-11a: aggregates; out of scope is not counted (200). Cases: test/report/appointment-report-http.test.ts.
+  'GET /reports/appointments': { kind: 'none' },
   'POST /customers/:id/phone/reveal': { kind: 'customer', body: () => ({}) },
   // S3-12d: consent status is customer.view data; recording needs customer.clinical.note within
   // customer.view ∩ its scope, at a branch it covers. The matrix tenant sets no consent text

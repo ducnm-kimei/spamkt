@@ -2245,6 +2245,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/reports/appointments': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Appointments by status, performer and branch, with worked and scheduled minutes.
+     * @description Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Out-of-scope data is not counted. No revenue, customer name, phone or note.
+     */
+    get: operations['getAppointmentReport'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/reports/response-times': {
     parameters: {
       query?: never;
@@ -2774,6 +2794,69 @@ export interface components {
       sentAt: Record<string, never> | null;
       /** @enum {string} */
       status: 'scheduled' | 'queued' | 'sent' | 'failed' | 'skipped';
+    };
+    AppointmentReportBranchDto: {
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      byStatus: components['schemas']['AppointmentStatusCountsDto'];
+      /** @description Distinct customers of completed appointments. */
+      customerCount: number;
+      /** @description no_show / (completed + no_show); null when both are 0. */
+      noShowRate: number | null;
+      /** @description Minutes of scheduled shifts. */
+      scheduledMinutes: number;
+      /** @description Minutes check-in to completion, completed only. */
+      workedMinutes: number;
+    };
+    AppointmentReportDto: {
+      byBranch: components['schemas']['AppointmentReportBranchDto'][];
+      byPerformer: components['schemas']['AppointmentReportPerformerDto'][];
+      /** Format: date */
+      from: string;
+      /** @enum {string} */
+      timeZone: 'Asia/Ho_Chi_Minh';
+      /** Format: date */
+      to: string;
+      totals: components['schemas']['AppointmentReportTotalsDto'];
+    };
+    AppointmentReportPerformerDto: {
+      byStatus: components['schemas']['AppointmentStatusCountsDto'];
+      /** @description Distinct customers of completed appointments. */
+      customerCount: number;
+      name: string | null;
+      /** @description no_show / (completed + no_show); null when both are 0. */
+      noShowRate: number | null;
+      /** @description Minutes of scheduled shifts. */
+      scheduledMinutes: number;
+      /** Format: uuid */
+      userId: string;
+      /** @description Minutes check-in to completion, completed only. */
+      workedMinutes: number;
+    };
+    AppointmentReportTotalsDto: {
+      byStatus: components['schemas']['AppointmentStatusCountsDto'];
+      /** @description Distinct customers of completed appointments. */
+      customerCount: number;
+      /** @description no_show / (completed + no_show); null when both are 0. */
+      noShowRate: number | null;
+      /** @description Minutes of scheduled shifts. */
+      scheduledMinutes: number;
+      /** @description Appointments without a performer. */
+      unassignedCount: number;
+      /** @description Minutes check-in to completion, completed only. */
+      workedMinutes: number;
+    };
+    AppointmentStatusCountsDto: {
+      cancelled: number;
+      checked_in: number;
+      completed: number;
+      confirmed: number;
+      in_progress: number;
+      no_show: number;
+      pending: number;
+      proposed: number;
+      rejected: number;
     };
     AppointmentTimelineItemDto: {
       /** Format: date-time */
@@ -18512,6 +18595,80 @@ export interface operations {
       /** @description Not ready (code NOT_READY); names no dependency. */
       503: {
         headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getAppointmentReport: {
+    parameters: {
+      query?: {
+        performerUserId?: string;
+        /** @description Comma-separated branch ids (or repeated); only narrows the scope. */
+        branchIds?: string;
+        to?: string;
+        from?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AppointmentReportDto'];
+        };
+      };
+      /** @description Unknown key, malformed day or id, from after to or more than 92 days (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing report.view (PERMISSION_DENIED). The user lacks the functional permission report.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
           [name: string]: unknown;
         };
         content: {
