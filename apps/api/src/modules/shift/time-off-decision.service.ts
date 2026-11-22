@@ -7,6 +7,7 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { effectiveOf, isUuid } from '../booking/booking-access.js';
 import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
+import { enqueueShiftNotify } from './shift-notify.js';
 import { requireShiftKey, shiftBranchCovered } from './shift-scope.js';
 import { lockPerformers } from './shift.repository.js';
 import * as repo from './time-off.repository.js';
@@ -104,6 +105,20 @@ export class TimeOffDecisionService {
         ...(context === undefined ? {} : { context }),
       });
       await repo.insertDecidedOutbox(tx, saved);
+      const target = { branchId, refId: id, opId: id, actorId: actor.userId };
+      await enqueueShiftNotify(tx, {
+        ...target,
+        kind: 'time_off_decided',
+        userIds: [],
+        appointmentIds: [],
+      });
+      if (status === 'approved' && result.affectedAppointmentIds.length > 0)
+        await enqueueShiftNotify(tx, {
+          ...target,
+          kind: 'appointments_affected',
+          userIds: [],
+          appointmentIds: result.affectedAppointmentIds.slice(0, 200),
+        });
       return result;
     });
   }

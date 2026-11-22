@@ -97,6 +97,9 @@ describe('coverage: every S3 realtime event and push kind has a row', () => {
         // S4-11d: appointment events are covered by realtime/appointment-fanout.test.ts.
         e !== REALTIME_EVENTS.appointmentChanged &&
         e !== REALTIME_EVENTS.appointmentsPendingChanged &&
+        // S5-10b: shift and time-off events are covered by realtime/shift-fanout.test.ts.
+        e !== REALTIME_EVENTS.shiftChanged &&
+        e !== REALTIME_EVENTS.timeOffChanged &&
         e !== REALTIME_EVENTS.resync,
     ),
     ...NOTIFICATION_PUSH_KINDS,

@@ -23,6 +23,7 @@ import { createAppointmentFanout } from './appointment-fanout.js';
 import { createChannelFanout } from './channel-fanout.js';
 import { createChatFanout } from './chat-fanout.js';
 import { type RealtimeOptions, RealtimeServer } from './realtime.server.js';
+import { createShiftFanout } from './shift-fanout.js';
 
 type Handler<T> = (tenantId: string, data: T) => void | Promise<void>;
 function on<T>(type: string, v: number, s: z.ZodType<T>, h: Handler<T>): EventSubscription {
@@ -64,6 +65,7 @@ export class RealtimeLifecycle implements OnApplicationBootstrap, OnModuleDestro
       ...createChatFanout(deps).subscriptions,
       ...createChannelFanout(deps).subscriptions,
       ...createAppointmentFanout(deps).subscriptions,
+      ...createShiftFanout(deps).subscriptions,
     ];
   }
   onApplicationBootstrap(): void {

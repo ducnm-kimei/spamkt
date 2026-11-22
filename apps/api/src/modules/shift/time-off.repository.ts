@@ -169,9 +169,16 @@ export const insertHistory = (
     VALUES (${uuidv7()}::uuid, current_setting('app.tenant_id')::uuid, ${requestId}::uuid,
       ${from}, ${to}, ${actorId}::uuid)`);
 
-export const insertDecidedOutbox = (tx: Tx, row: TimeOffDto) =>
+const insertTimeOffOutbox = (tx: Tx, row: TimeOffDto, type: string, suffix: string) =>
   tx.execute(sql`INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
-    VALUES (${uuidv5(`${row.id.toLowerCase()}/decided`, uuidv5.URL)}::uuid,
-      current_setting('app.tenant_id')::uuid, 'time_off.decided', 1,
+    VALUES (${uuidv5(`${row.id.toLowerCase()}/${suffix}`, uuidv5.URL)}::uuid,
+      current_setting('app.tenant_id')::uuid, ${type}, 1,
       ${JSON.stringify({ requestId: row.id, branchId: row.branchId, userId: row.userId, status: row.status })}::jsonb)
     ON CONFLICT DO NOTHING`);
+
+export const insertDecidedOutbox = (tx: Tx, row: TimeOffDto) =>
+  insertTimeOffOutbox(tx, row, 'time_off.decided', 'decided');
+export const insertRequestedOutbox = (tx: Tx, row: TimeOffDto) =>
+  insertTimeOffOutbox(tx, row, 'time_off.requested', 'requested');
+export const insertCancelledOutbox = (tx: Tx, row: TimeOffDto) =>
+  insertTimeOffOutbox(tx, row, 'time_off.cancelled', 'cancelled');

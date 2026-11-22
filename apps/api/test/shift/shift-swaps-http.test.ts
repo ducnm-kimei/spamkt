@@ -176,7 +176,8 @@ const bookingSnapshot = () =>
     messages: (await tx.execute(sql`SELECT * FROM messages ORDER BY id, created_at`)).rows,
     events: (
       await tx.execute(sql`SELECT id, event_type, payload FROM outbox_events
-        WHERE event_type NOT LIKE 'audit.%' ORDER BY id`)
+        WHERE event_type NOT LIKE 'audit.%' AND event_type <> 'shift.changed'
+          AND NOT (event_type = 'queue.job' AND payload->>'type' = 'shift.notify') ORDER BY id`)
     ).rows,
   }));
 
@@ -315,7 +316,16 @@ describe('own shift swap requests HTTP', () => {
         after: { branchId: A, userId: actors.own.userId },
       }),
     ]);
-    expect(persisted.outbox.filter((e) => !String(e.event_type).startsWith('audit.'))).toEqual([]);
+    expect(
+      persisted.outbox.filter(
+        (e) =>
+          !String(e.event_type).startsWith('audit.') &&
+          e.event_type !== 'shift.changed' &&
+          !(
+            e.event_type === 'queue.job' && (e.payload as { type?: string }).type === 'shift.notify'
+          ),
+      ),
+    ).toEqual([]);
   });
 
   it('rejects an extra userId and requires register scope plus active performer membership', async () => {
@@ -661,7 +671,16 @@ describe('own shift swap requests HTTP', () => {
     expect(JSON.stringify(effects)).not.toContain(reason);
     expect(JSON.stringify(effects)).not.toContain(decisionReason);
     expect(JSON.stringify(effects)).not.toMatch(/"(?:reason|decision_reason|decisionReason)":/);
-    expect(effects.outbox.filter((e) => !String(e.event_type).startsWith('audit.'))).toEqual([]);
+    expect(
+      effects.outbox.filter(
+        (e) =>
+          !String(e.event_type).startsWith('audit.') &&
+          e.event_type !== 'shift.changed' &&
+          !(
+            e.event_type === 'queue.job' && (e.payload as { type?: string }).type === 'shift.notify'
+          ),
+      ),
+    ).toEqual([]);
     const detail = await call('manager', 'GET', url);
     expect(detail.status, detail.text).toBe(200);
     expect(json(detail.text)).toEqual(json(response.text));

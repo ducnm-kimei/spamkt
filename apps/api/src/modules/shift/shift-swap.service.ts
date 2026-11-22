@@ -20,6 +20,7 @@ import {
   listShifts,
   eligiblePerformers,
 } from './shift.repository.js';
+import { announceShiftChange } from './shift-notify.js';
 import * as repo from './shift-swap.repository.js';
 
 type Actor = { tenantId: string; userId: string };
@@ -293,7 +294,19 @@ export class ShiftSwapService {
         after: { branchId, userId: row.userId, status },
         ...(context === undefined ? {} : { context }),
       });
-      if (status === 'approved')
+      if (status === 'approved') {
+        const fromDate =
+          row.sourceWorkDate < row.targetWorkDate ? row.sourceWorkDate : row.targetWorkDate;
+        const toDate =
+          row.sourceWorkDate > row.targetWorkDate ? row.sourceWorkDate : row.targetWorkDate;
+        await announceShiftChange(tx, {
+          branchId,
+          userIds: [row.userId],
+          fromDate,
+          toDate,
+          actorId: actor.userId,
+          affectedAppointmentIds,
+        });
         await this.audit.record(tx, {
           action: 'shift.changed',
           actor: { kind: 'user', id: actor.userId },
@@ -312,6 +325,7 @@ export class ShiftSwapService {
           },
           ...(context === undefined ? {} : { context }),
         });
+      }
       return { request: saved, affectedAppointmentIds };
     });
   }

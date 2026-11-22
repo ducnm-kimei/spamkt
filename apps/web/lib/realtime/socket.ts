@@ -22,6 +22,8 @@ import {
   realtimeNoteDeletedSchema,
   realtimeNotificationsChangedSchema,
   realtimeResyncSchema,
+  realtimeShiftChangedSchema,
+  realtimeTimeOffChangedSchema,
   type PushPresence,
   type RealtimeEventName,
   type RealtimeServerEvents,
@@ -67,6 +69,8 @@ export const REALTIME_PARSERS: Parsers = {
   'notifications.changed': realtimeNotificationsChangedSchema,
   'appointment.changed': realtimeAppointmentChangedSchema,
   'appointments.pending_changed': realtimeAppointmentsPendingChangedSchema,
+  'shift.changed': realtimeShiftChangedSchema,
+  'time_off.changed': realtimeTimeOffChangedSchema,
   'realtime.resync': realtimeResyncSchema,
 };
 
