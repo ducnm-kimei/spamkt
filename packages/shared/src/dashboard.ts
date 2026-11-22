@@ -1,0 +1,41 @@
+// S5-11b: dashboard cards. One card per permission; a card without its permission is absent
+// from the response (never 0). Only counts: no names, phones, texts or health data.
+import { z } from 'zod';
+import type { Permission } from './permissions.ts';
+
+export const DASHBOARD_CARDS = {
+  unansweredChats: 'chat.view',
+  appointmentsToday: 'appointment.view',
+  appointmentsPending: 'appointment.approve',
+  timeOffPending: 'shift.manage',
+  newCustomers7d: 'customer.view',
+  zaloAlerts: 'channel.view',
+  affectedAppointments: 'appointment.approve',
+  unacknowledged: 'appointment.view',
+} as const satisfies Record<string, Permission>;
+
+export type DashboardCardKey = keyof typeof DASHBOARD_CARDS;
+
+const count = z.number().int().min(0);
+
+export const dashboardResponseSchema = z.strictObject({
+  date: z.iso.date(),
+  cards: z.strictObject({
+    unansweredChats: z
+      .strictObject({
+        awaiting: count,
+        overdueSla: count,
+        slaMinutes: z.number().int().min(1).nullable(),
+      })
+      .optional(),
+    appointmentsToday: count.optional(),
+    appointmentsPending: count.optional(),
+    timeOffPending: count.optional(),
+    newCustomers7d: count.optional(),
+    zaloAlerts: count.optional(),
+    affectedAppointments: z.strictObject({ count, capped: z.boolean() }).optional(),
+    unacknowledged: count.optional(),
+  }),
+});
+
+export type DashboardResponse = z.infer<typeof dashboardResponseSchema>;

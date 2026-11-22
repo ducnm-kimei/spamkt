@@ -35,6 +35,7 @@ export * from './dev-push.ts';
 export * from './push.ts';
 export * from './sla.ts';
 export * from './reports.ts';
+export * from './dashboard.ts';
 export * from './appointment-report.ts';
 export * from './session-management.ts';
 export * from './credential-token.ts';

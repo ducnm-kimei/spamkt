@@ -21,6 +21,7 @@ import { BookingModule } from './modules/booking/booking.module.js';
 import { ShiftModule } from './modules/shift/shift.module.js';
 import { CustomerModule } from './modules/customer/customer.module.js';
 import { RealtimeModule } from './modules/realtime/realtime.module.js';
+import { DashboardModule } from './modules/dashboard/dashboard.module.js';
 import { ReportModule } from './modules/report/report.module.js';
 import type { RealtimeOptions } from './modules/realtime/realtime.server.js';
 import { UserModule } from './modules/user/user.module.js';
@@ -115,6 +116,7 @@ export async function createApp(
     BookingModule, // S4-05c: service catalogue and per-branch services (booking.settings).
     ShiftModule,
     ReportModule, // S3-16e: response time report (report.view).
+    DashboardModule, // S5-11b: dashboard cards.
     RealtimeModule.forRoot(options.realtime), // S2-15: Socket.IO on this HTTP server (api only)
     UserModule,
     AuditLogModule,

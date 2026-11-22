@@ -1,0 +1,93 @@
+// S5-11b; CLAUDE.md invariant 2: one scalar SQL fragment per count card, each built from the
+// scope of the card's own permission. A card without its permission yields undefined: the
+// subselect and the key are left out altogether (never 0). Values are bind parameters.
+import { type DashboardCardKey, type EffectivePermissions, scopeOf } from '@spamkt/shared';
+import { type SQL, sql } from 'drizzle-orm';
+import { appointmentScopeWhere } from '../booking/appointment-scope.js';
+import { CHANNEL_ACCOUNT_RESOURCE } from '../channel/channel-health.repository.js';
+import { CONVERSATION_VIEW } from '../chat/conversation-scope.js';
+import { customerAccessOf, customerScopeWhere, notMerged } from '../customer/customer-scope.js';
+import { scopePredicate } from '../rbac/scope-sql.js';
+
+export interface DashboardWindow {
+  /** Instants (ISO, UTC) of the Vietnam day: [dayStart, dayEnd), end of tomorrow, 7-day start. */
+  readonly dayStart: string;
+  readonly dayEnd: string;
+  readonly tomorrowEnd: string;
+  readonly weekStart: string;
+  readonly slaMinutes: number | null;
+}
+
+type Card = (
+  effective: EffectivePermissions,
+  userId: string,
+  window: DashboardWindow,
+) => SQL | undefined;
+
+const ts = (iso: string) => sql`${iso}::timestamptz`;
+const count = (from: SQL, where: SQL) => sql`SELECT count(*)::int FROM ${from} WHERE ${where}`;
+
+// Appointment cards alias the table as `a` (appointmentScopeWhere names its columns that way).
+const appointmentCard =
+  (extra: (w: DashboardWindow) => SQL): Card =>
+  (effective, userId, window) => {
+    const scope = scopeOf(effective, 'appointment.view');
+    if (!scope) return undefined;
+    return count(
+      sql`appointments a`,
+      sql`${extra(window)} AND ${appointmentScopeWhere({ userId, scope })}`,
+    );
+  };
+
+export const DASHBOARD_CARD_SQL: Record<Exclude<DashboardCardKey, 'affectedAppointments'>, Card> = {
+  unansweredChats: (effective, userId, w) => {
+    const scope = scopeOf(effective, 'chat.view');
+    if (!scope) return undefined;
+    const overdue = sql`coalesce(awaiting_reply_since <= now() - make_interval(mins => ${w.slaMinutes}::int), false)`;
+    return sql`SELECT json_build_object('awaiting', count(*)::int,
+      'overdueSla', (count(*) FILTER (WHERE ${overdue}))::int)
+      FROM conversations
+      WHERE awaiting_reply_since IS NOT NULL AND ${scopePredicate(CONVERSATION_VIEW, { userId, scope })}`;
+  },
+  appointmentsToday: appointmentCard(
+    (w) => sql`a.starts_at >= ${ts(w.dayStart)} AND a.starts_at < ${ts(w.dayEnd)}
+      AND a.status IN ('confirmed', 'checked_in', 'in_progress', 'completed', 'no_show')`,
+  ),
+  appointmentsPending: (effective, userId) => {
+    const scope = scopeOf(effective, 'appointment.approve');
+    if (!scope) return undefined;
+    return count(
+      sql`appointments a`,
+      sql`a.status = 'pending' AND ${appointmentScopeWhere({ userId, scope })}`,
+    );
+  },
+  timeOffPending: (effective, userId) => {
+    const scope = scopeOf(effective, 'shift.manage');
+    if (!scope) return undefined;
+    return count(
+      sql`time_off_requests t`,
+      sql`t.status = 'pending' AND ${scopePredicate({ branchId: sql`t.branch_id` }, { userId, scope })}`,
+    );
+  },
+  newCustomers7d: (effective, userId, w) => {
+    if (!scopeOf(effective, 'customer.view')) return undefined;
+    const access = customerAccessOf(effective, userId);
+    return count(
+      sql`customers`,
+      sql`${notMerged} AND customers.created_at >= ${ts(w.weekStart)} AND ${customerScopeWhere(access)}`,
+    );
+  },
+  zaloAlerts: (effective, userId) => {
+    const scope = scopeOf(effective, 'channel.view');
+    if (!scope) return undefined;
+    return count(
+      sql`channel_accounts`,
+      sql`lifecycle = 'active' AND session_state IN ('qr_required', 'taken_over', 'blocked')
+        AND ${scopePredicate(CHANNEL_ACCOUNT_RESOURCE, { userId, scope })}`,
+    );
+  },
+  unacknowledged: appointmentCard(
+    (w) => sql`a.status = 'confirmed' AND a.performer_ack_at IS NULL AND a.starts_at >= now()
+      AND a.starts_at < ${ts(w.tomorrowEnd)}`,
+  ),
+};
