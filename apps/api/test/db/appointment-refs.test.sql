@@ -29,15 +29,16 @@ BEGIN
  IF got IS DISTINCT FROM 'CREATE INDEX customer_clinical_notes_appointment_idx ON public.customer_clinical_notes USING btree (tenant_id, appointment_id) WHERE (appointment_id IS NOT NULL)' THEN
   RAISE EXCEPTION 'customer_clinical_notes_appointment_idx is %', got;
  END IF;
+ -- S5-10a (0065) extends both kind checks while preserving the appointment kinds.
  SELECT pg_get_constraintdef(oid) INTO got FROM pg_constraint
-  WHERE conrelid = 'public.notifications'::regclass AND conname = 'notifications_kind';
- IF got IS DISTINCT FROM 'CHECK ((kind = ANY (ARRAY[''mention''::text, ''assigned''::text, ''queue''::text, ''sla''::text, ''appointment_pending''::text, ''appointment_pending_overdue''::text, ''appointment_assigned''::text, ''appointment_proposal_failed''::text])))' THEN
+   WHERE conrelid = 'public.notifications'::regclass AND conname = 'notifications_kind';
+  IF got IS DISTINCT FROM 'CHECK ((kind = ANY (ARRAY[''mention''::text, ''assigned''::text, ''queue''::text, ''sla''::text, ''appointment_pending''::text, ''appointment_pending_overdue''::text, ''appointment_assigned''::text, ''appointment_proposal_failed''::text, ''time_off_requested''::text, ''time_off_decided''::text, ''shift_changed''::text, ''appointments_affected''::text])))' THEN
   RAISE EXCEPTION 'notifications_kind is %', got;
  END IF;
- -- The kinds_disabled setting is left to S4-11.
  SELECT pg_get_constraintdef(oid) INTO got FROM pg_constraint
-  WHERE conname = 'user_notification_settings_kinds_disabled';
- IF got IS NULL OR got NOT LIKE '%''sla''%' OR got LIKE '%appointment%' THEN
+  WHERE conrelid = 'public.user_notification_settings'::regclass
+    AND conname = 'user_notification_settings_kinds_disabled';
+ IF got IS DISTINCT FROM 'CHECK ((kinds_disabled <@ ARRAY[''message''::text, ''queue''::text, ''mention''::text, ''assigned''::text, ''sla''::text, ''time_off_requested''::text, ''time_off_decided''::text, ''shift_changed''::text, ''appointments_affected''::text]))' THEN
   RAISE EXCEPTION 'user_notification_settings_kinds_disabled changed: %', got;
  END IF;
 

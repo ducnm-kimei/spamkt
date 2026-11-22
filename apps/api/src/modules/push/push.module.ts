@@ -28,6 +28,7 @@ import {
 import {
   API_ERROR_CODES,
   PUSH_SETTING_KINDS,
+  PUSH_DISABLEABLE_KINDS,
   notificationSettingsSchema,
   type NotificationSettings,
   PUSH_DEVICE_MAX,
@@ -112,8 +113,8 @@ class NotificationSettingsDto implements NotificationSettings {
   pushEnabled!: boolean;
   @ApiProperty({
     type: 'array',
-    items: { type: 'string', enum: [...PUSH_SETTING_KINDS] },
-    maxItems: 5,
+    items: { type: 'string', enum: [...PUSH_DISABLEABLE_KINDS] },
+    maxItems: 9,
     uniqueItems: true,
   })
   kindsDisabled!: NotificationSettings['kindsDisabled'];

@@ -134,6 +134,7 @@ import {
   pushTestRequestSchema,
   pushTestResponseSchema,
   notificationSettingsSchema,
+  PUSH_DISABLEABLE_KINDS,
   PUSH_SETTING_KINDS,
 } from '@spamkt/shared';
 import { DEV_PUSH_MODELS } from '../src/modules/push/dev-push.module.js';
@@ -238,6 +239,7 @@ describe('OpenAPI generation', () => {
       '/appointments/availability',
       '/appointments/pending-count',
       '/appointments/{id}',
+      '/appointments/{id}/ack', // S5-09a
       '/appointments/{id}/cancel',
       '/appointments/{id}/check-in',
       '/appointments/{id}/complete',
@@ -331,6 +333,7 @@ describe('OpenAPI generation', () => {
       '/me/password', // S1-09h
       '/me/sessions', // S1-09e
       '/me/sessions/{id}',
+      '/me/today', // S5-09b
       '/messages/{id}/retry', // S2-14a
       '/notifications', // S3-07c
       '/notifications/read',
@@ -871,6 +874,16 @@ describe('pagination schemas', () => {
         'TimeOffDecisionDto',
         'TimeOffItemDto',
         'TimeOffListDto',
+        // S5-08a/c, S5-09a/b: reminder settings and results, acknowledge, my day.
+        'AppointmentAckDto',
+        'AppointmentReminderDto',
+        'BookingReminderSettingsDto',
+        'MeTodayAppointmentDto',
+        'MeTodayCustomerDto',
+        'MeTodayDto',
+        'MeTodayShiftDto',
+        'MeTodayTimeOffDto',
+        'ReminderTogglesDto',
         ...Object.keys(NOTIFICATION_MODELS),
         ...Object.keys(REPORT_MODELS),
         ...Object.keys(QUICK_REPLY_MODELS),
@@ -1379,9 +1392,9 @@ it('documents notification settings constraints (S3-14c)', async () => {
   expect(dto?.properties).toMatchObject({
     kindsDisabled: {
       type: 'array',
-      maxItems: 5,
+      maxItems: 9,
       uniqueItems: true,
-      items: { type: 'string', enum: [...PUSH_SETTING_KINDS] },
+      items: { type: 'string', enum: [...PUSH_DISABLEABLE_KINDS] },
     },
     quietStart: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$', nullable: true },
     quietEnd: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$', nullable: true },

@@ -7,6 +7,7 @@
 // catalogue fixes each type's queue kind and, per version, its data: a strict object of ids and
 // codes only (no free text, phone or content). The payload never names a queue, prefix or options.
 import { z } from 'zod';
+import { SHIFT_PUSH_KINDS } from './push.ts';
 
 /** Outbox event type of a job, and the version of the envelope stored in its payload. */
 export const JOB_EVENT_TYPE = 'queue.job';
@@ -24,9 +25,15 @@ export type QueueKind = SharedQueueName | 'send';
 
 /** A UUID, lowercased at parse time so payloads, columns and comparisons agree. */
 const uuid = z.uuid().transform((v) => v.toLowerCase());
-/** Job data: a strict object whose fields are ids or closed code sets (z.enum), nothing else. */
+/** Job data: a strict object of ids (including nullable ids and lists) and closed code sets. */
 const jobData = <
-  S extends Record<string, typeof uuid | z.ZodEnum<Readonly<Record<string, string>>>>,
+  S extends Record<
+    string,
+    | typeof uuid
+    | z.ZodNullable<typeof uuid>
+    | z.ZodArray<typeof uuid>
+    | z.ZodEnum<Readonly<Record<string, string>>>
+  >,
 >(
   shape: S,
 ) => z.strictObject(shape);
@@ -65,6 +72,20 @@ export const JOB_CATALOGUE = {
           'appointment_assigned',
           'appointment_proposal_failed',
         ]),
+      }),
+    },
+  },
+  'shift.notify': {
+    queue: 'reminder',
+    data: {
+      1: jobData({
+        kind: z.enum(SHIFT_PUSH_KINDS),
+        branchId: uuid,
+        refId: uuid,
+        opId: uuid,
+        actorId: uuid.nullable(),
+        userIds: z.array(uuid).max(200),
+        appointmentIds: z.array(uuid).max(200),
       }),
     },
   },
