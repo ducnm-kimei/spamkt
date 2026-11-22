@@ -242,4 +242,58 @@ describe('schedule page', () => {
     expect(await screen.findAllByRole('heading', { name: 'Bình Trần', level: 3 })).toHaveLength(7);
     expect(screen.queryByRole('heading', { name: 'An Nguyễn', level: 3 })).toBeNull();
   });
+
+  it('warns with a retry when time off fails with a 500 and still draws the grid', async () => {
+    respond({ timeOff: () => fail(500) });
+    show();
+    expect(
+      await screen.findByText('Không tải được ngày nghỉ phép.', { exact: false }),
+    ).toBeTruthy();
+    expect(gridTable()).toBeTruthy();
+    const calls = () =>
+      mocks.get.mock.calls.filter((c) => c[0] === '/branches/{branchId}/time-off').length;
+    const before = calls();
+    fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+    await waitFor(() => expect(calls()).toBeGreaterThan(before));
+  });
+
+  it('warns with a retry when appointments fail and still draws the grid', async () => {
+    respond({ appts: undefined });
+    const base = mocks.get.getMockImplementation();
+    mocks.get.mockImplementation((path: string, ...rest: unknown[]) =>
+      path === '/appointments' ? Promise.resolve(fail(500)) : base?.(path, ...rest),
+    );
+    show();
+    expect(await screen.findByText('Không tải được lịch hẹn.', { exact: false })).toBeTruthy();
+    expect(gridTable()).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+  });
+
+  it('is not empty when there are no shifts but there is approved time off', async () => {
+    respond({ shifts: [], timeOff: () => ok({ items: [timeOffItem('u1', 'approved')] }) });
+    show();
+    const table = await waitFor(gridTable);
+    await waitFor(() => expect(within(table).getAllByText('Nghỉ phép').length).toBeGreaterThan(0));
+    expect(screen.queryByText('Chưa có ca trong ngày này.')).toBeNull();
+  });
+
+  it('is not empty when there are no shifts but there is an appointment (week tab)', async () => {
+    mocks.search = `tab=tuan&date=${D}`;
+    respond({ shifts: [], appts: [appt()] });
+    show();
+    expect((await screen.findAllByText('Khách Lan')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('Chưa có ca trong tuần này.')).toBeNull();
+  });
+
+  it('names a column for a performer outside the roster even without a name', async () => {
+    respond({ appts: [appt({ performerUserId: 'u9', performerName: null })] });
+    show();
+    const table = await waitFor(gridTable);
+    await within(table).findByRole('link', { name: /Khách Lan/ });
+    expect(
+      within(table)
+        .getAllByRole('columnheader')
+        .map((h) => h.textContent),
+    ).toContain('Nhân viên');
+  });
 });

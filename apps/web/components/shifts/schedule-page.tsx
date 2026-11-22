@@ -105,11 +105,11 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
     if (a.performerUserId && !roster.some((p) => p.userId === a.performerUserId))
       extra.set(a.performerUserId, {
         userId: a.performerUserId,
-        displayName: a.performerName ?? '',
+        displayName: a.performerName ?? t('performerFallback'),
         isDoctor: false,
       });
   const people = [...roster, ...extra.values()];
-  const empty = segments.length === 0 && (tab !== 'ngay' || appts.length === 0);
+  const empty = segments.length === 0 && offItems.length === 0 && appts.length === 0;
   const weekList = weekDates(monday).map((day) => ({
     day,
     people: mobileEntries(people, segments, offItems, appts, day, unassignedName).filter(
@@ -291,6 +291,30 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
             {appointments.data?.truncated ? (
               <div className="mb-3">
                 <Notice tone="warning">{t('appointmentsTruncated')}</Notice>
+              </div>
+            ) : null}
+            {timeOff.isError ? (
+              <div className="mb-3">
+                <Notice tone="warning" live>
+                  <p className="font-medium">{t('timeOffError')}</p>
+                  <Button variant="outline" className="mt-2" onClick={() => void timeOff.refetch()}>
+                    {t('retry')}
+                  </Button>
+                </Notice>
+              </div>
+            ) : null}
+            {appointments.isError ? (
+              <div className="mb-3">
+                <Notice tone="warning" live>
+                  <p className="font-medium">{t('appointmentsError')}</p>
+                  <Button
+                    variant="outline"
+                    className="mt-2"
+                    onClick={() => void appointments.refetch()}
+                  >
+                    {t('retry')}
+                  </Button>
+                </Notice>
               </div>
             ) : null}
             {body()}

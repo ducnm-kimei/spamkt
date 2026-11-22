@@ -2697,6 +2697,9 @@
     "loadError": "Không tải được lịch làm việc.",
     "retry": "Thử lại",
     "truncated": "Danh sách nhân viên quá dài, chỉ hiển thị một phần.",
+    "timeOffError": "Không tải được ngày nghỉ phép. Ca hiển thị có thể chưa đúng.",
+    "appointmentsError": "Không tải được lịch hẹn. Lịch hiển thị có thể thiếu.",
+    "performerFallback": "Nhân viên",
     "appointmentsTruncated": "Có hơn 500 lịch hẹn, chỉ hiển thị một phần.",
     "gridLabel": "Lịch làm việc theo giờ",
     "weekLabel": "Lịch làm việc theo tuần"
