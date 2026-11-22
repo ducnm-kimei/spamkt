@@ -195,7 +195,7 @@ export function notificationFor(payload: unknown): { title: string; options: Opt
       : BUSINESS_KINDS.includes(known.kind)
         ? 'conversation'
         : 'diagnostic';
-  const tag = `${group}:${known.id}`;
+  const tag = group === 'schedule' ? `schedule:${known.kind}:${known.id}` : `${group}:${known.id}`;
   return {
     title: safeText(title, PUSH_TITLE_MAX, GENERIC_PUSH_TITLE),
     options: { ...base, tag, renotify: true, data: known, body: text },

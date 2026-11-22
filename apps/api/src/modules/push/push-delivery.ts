@@ -131,6 +131,18 @@ const isScheduleTarget = (
 const isAppointmentTarget = (
   target: PushTarget,
 ): target is Extract<PushTarget, { appointmentId: string }> => 'appointmentId' in target;
+const SCHEDULE_TOPIC_CODE: Readonly<Record<ShiftPushKind, string>> = {
+  time_off_requested: 'tr',
+  time_off_decided: 'td',
+  shift_changed: 'sc',
+  appointments_affected: 'af',
+};
+/** Web Push topic (<= 32 base64url-safe chars). Schedule targets: kind code + 30 hex of the id,
+ * so two kinds about one branch do not replace each other at the push service. */
+export const topicOf = (target: PushTarget): string => {
+  const id = destinationOf(target).replaceAll('-', '');
+  return isScheduleTarget(target) ? `${SCHEDULE_TOPIC_CODE[target.kind]}${id.slice(0, 30)}` : id;
+};
 const destinationOf = (target: PushTarget): string =>
   isScheduleTarget(target)
     ? target.scheduleId
@@ -411,7 +423,7 @@ async function sendClaimed(
   const options = {
     TTL: PUSH_TTL_S,
     urgency: 'high',
-    topic: destinationOf(target).replaceAll('-', ''),
+    topic: topicOf(target),
     timeout: PUSH_SEND_TIMEOUT_MS,
     vapidDetails: {
       subject: push.subject,

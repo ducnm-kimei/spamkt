@@ -224,7 +224,8 @@ export type DeliverableScheduleNotification = {
   readonly createdAt: Date | string;
 };
 
-/** Shift and time-off notifications: age, unread state and the current state of the thing they name. */
+/** Shift and time-off notifications: age, unread state, the request's pending/decided state, or an
+ * active branch. Audience scope is checked later, at send time (scheduleVisible). */
 export async function findDeliverableScheduleNotification(
   tx: Tx,
   notificationId: string,

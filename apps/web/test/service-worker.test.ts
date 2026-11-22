@@ -663,13 +663,19 @@ describe('notificationclick', () => {
     for (const kind of SHIFT_PUSH_KINDS) {
       expect(worker.clickTarget({ kind, id: ID }, ORIGIN)).toBe(`${ORIGIN}${paths[kind]}`);
       const shown = worker.notificationFor({ v: 1, kind, id: ID, title: 'spamkt', body: 'x' });
-      expect(shown.options.tag).toBe(`schedule:${ID}`);
+      expect(shown.options.tag).toBe(`schedule:${kind}:${ID}`);
       expect(shown.options.data).toEqual({ kind, id: ID });
       expect(worker.clickTarget({ kind, id: 'not-a-uuid' }, ORIGIN)).toBe(fallback);
       expect(
         worker.notificationFor({ v: 1, kind, id: 'not-a-uuid', title: 'x', body: 'x' }).title,
       ).toBe('spamkt');
     }
+  });
+
+  it('shift_changed and appointments_affected of one branch get different tags', () => {
+    const tag = (kind: string) =>
+      worker.notificationFor({ v: 1, kind, id: ID, title: 'spamkt', body: 'x' }).options.tag;
+    expect(tag('shift_changed')).not.toBe(tag('appointments_affected'));
   });
 
   it('appointment payloads build a same-origin appointment route and ignore hostile URL fields', async () => {

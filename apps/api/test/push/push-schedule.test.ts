@@ -24,6 +24,7 @@ import { config } from '../support/session-http.js';
 const redis = new Redis(redisOptions(config.redis));
 redis.on('error', () => undefined);
 const permissions = new PermissionsService(new PermissionCache(redis));
+const topics: string[] = [];
 const calls: { endpoint: string; payload: string }[] = [];
 const deps: PushDeliveryDeps = {
   config: {
@@ -38,7 +39,8 @@ const deps: PushDeliveryDeps = {
   crypto: pushCrypto,
   redis,
   logger: createLogger('debug', { write: () => undefined }),
-  transport: async (subscription, payload) => {
+  transport: async (subscription, payload, options) => {
+    topics.push(String(options.topic));
     calls.push({ endpoint: subscription.endpoint, payload });
     return { statusCode: 201 };
   },
@@ -72,17 +74,9 @@ beforeAll(async () => {
       VALUES (${t.tenantId},${t.q1},${actors.performer.userId})`),
   );
 }, 120_000);
-beforeEach(async () => {
+beforeEach(() => {
   calls.length = 0;
-  // The cooldown is per (user, destination, group): shift_changed and appointments_affected of the
-  // same branch share it, so each case starts clean (the cooldown case itself asserts it).
-  const keys: string[] = [];
-  for await (const batch of redis.scanStream({
-    match: `spamkt:push:cd:${t.tenantId}:*`,
-    count: 1000,
-  }))
-    keys.push(...batch);
-  if (keys.length) await redis.del(...keys);
+  topics.length = 0;
 });
 afterAll(async () => {
   try {
@@ -283,7 +277,20 @@ it.each(['disabled', 'quiet'] as const)('%s settings suppress a schedule push', 
   expect(endpoints()).toEqual(devicesOf(actor));
 });
 
-it('the schedule cooldown group stops a repeat and sends nothing twice', async () => {
+it('one user in both audiences of a branch gets both pushes, on different topics', async () => {
+  const manager = await staffWithDevice(t, [{ role: 'manager', loc: 'q1' }]); // fresh: own cooldown
+  await run(await notification(t.q1, manager, 'shift_changed'));
+  await run(await notification(t.q1, manager, 'appointments_affected'));
+  expect(calls.map((call) => JSON.parse(call.payload).kind)).toEqual([
+    'shift_changed',
+    'appointments_affected',
+  ]);
+  expect(topics).toHaveLength(2);
+  expect(new Set(topics).size).toBe(2);
+  for (const topic of topics) expect(topic).toMatch(/^[A-Za-z0-9_-]{1,32}$/);
+});
+
+it('the schedule cooldown stops a repeat and sends nothing twice', async () => {
   const id = await timeOff();
   const other = await timeOff();
   for (const ref of [id, id, other])
@@ -311,12 +318,12 @@ describe('privacy off', () => {
     '%s carries fixed copy and no names, reasons, phones or user ids',
     async (kind, body) => {
       const ref = kind === 'time_off_requested' ? await timeOff() : t.q1;
-      const actor = actors.owner;
+      const actor = await staffWithDevice(t, [{ role: 'owner', loc: 'chain' }]); // fresh: own cooldown
       await run(await notification(ref, actor, kind));
       expect(calls).toHaveLength(1);
       expect(JSON.parse(calls[0]!.payload)).toEqual({ v: 1, kind, id: ref, title: 'spamkt', body });
       expect(calls[0]!.payload).not.toContain(actors.performer.userId);
-      expect(calls[0]!.payload).not.toContain(actors.owner.userId);
+      expect(calls[0]!.payload).not.toContain(actor.userId);
     },
   );
 });
