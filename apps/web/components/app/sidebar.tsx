@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Flower2,
+  LayoutDashboard,
   CalendarDays,
   MessageCircle,
   ScrollText,
@@ -25,6 +26,7 @@ import { can } from '@/lib/auth/use-me';
 import { usePendingAppointmentCount } from '@/lib/appointments/queries';
 
 const icons = {
+  overview: LayoutDashboard,
   inbox: MessageCircle,
   customers: Users,
   appointments: CalendarDays,

@@ -1,0 +1,114 @@
+'use client';
+
+import Link from 'next/link';
+import { useFormatter, useTranslations } from 'use-intl';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Notice } from '@/components/ui/notice';
+import { PageHeading } from '@/components/ui/page-heading';
+import { Skeleton, SkeletonGroup } from '@/components/ui/skeleton';
+import type { Me } from '@/lib/auth/use-me';
+import { expectedKeys, isEmptyDay, visibleCards, type VisibleCard } from '@/lib/dashboard/model';
+import { useDashboard, useDashboardRealtime } from '@/lib/dashboard/queries';
+
+const GRID = 'grid grid-cols-3 gap-5 phone:grid-cols-1';
+const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand';
+
+function CardBody({ card }: Readonly<{ card: VisibleCard }>) {
+  const t = useTranslations('dashboard');
+  return (
+    <>
+      <p className="text-sm font-medium text-ink-muted">{t(`cards.${card.key}.label`)}</p>
+      <p className="text-4xl font-semibold text-ink">
+        {card.count}
+        {card.capped ? '+' : ''}
+      </p>
+      {card.href ? (
+        <p className="text-sm font-medium text-brand">{t(`cards.${card.key}.action`)}</p>
+      ) : null}
+    </>
+  );
+}
+
+function StatCard({ card }: Readonly<{ card: VisibleCard }>) {
+  const t = useTranslations('dashboard');
+  const showOverdue = (card.overdue ?? 0) > 0 && card.slaMinutes != null;
+  return (
+    <Card className="gap-1 px-[22px] phone:px-[18px]" data-card={card.key}>
+      {card.href ? (
+        <Link href={card.href} className={`flex min-h-11 flex-col gap-1 rounded-control ${FOCUS}`}>
+          <CardBody card={card} />
+        </Link>
+      ) : (
+        <div className="flex min-h-11 flex-col gap-1">
+          <CardBody card={card} />
+        </div>
+      )}
+      {showOverdue ? (
+        <Link
+          href="/hop-chat?sla=overdue"
+          className={`flex min-h-11 items-center text-sm font-medium text-danger ${FOCUS}`}
+        >
+          {t('overdue', { count: card.overdue ?? 0 })}
+        </Link>
+      ) : null}
+    </Card>
+  );
+}
+
+export function DashboardPage({ me }: Readonly<{ me: Me }>) {
+  const t = useTranslations('dashboard');
+  const shell = useTranslations('shell');
+  const format = useFormatter();
+  const dashboard = useDashboard();
+  useDashboardRealtime();
+  const data = dashboard.data;
+  const cards = data ? visibleCards(data, data.date) : [];
+  const dateLine = data
+    ? format.dateTime(new Date(`${data.date}T12:00:00Z`), {
+        dateStyle: 'full',
+        timeZone: 'UTC',
+      })
+    : undefined;
+
+  return (
+    <div className="space-y-6">
+      <PageHeading
+        title={t('title')}
+        description={dateLine ? `${t('subtitle')} · ${dateLine}` : t('subtitle')}
+      />
+      {dashboard.isPending ? (
+        <SkeletonGroup role="status">
+          <span className="sr-only">{shell('loading')}</span>
+          <div aria-hidden="true" className={GRID}>
+            {expectedKeys(me).map((key) => (
+              <Skeleton key={key} className="h-[120px]" />
+            ))}
+          </div>
+        </SkeletonGroup>
+      ) : null}
+      {dashboard.isError ? (
+        <Notice tone="danger" live>
+          <p className="font-medium">{t('loadError')}</p>
+          <Button variant="outline" className="mt-2" onClick={() => void dashboard.refetch()}>
+            {t('retry')}
+          </Button>
+        </Notice>
+      ) : null}
+      {data && cards.length === 0 ? (
+        <EmptyState title={t('title')} description={t('emptyScope')} />
+      ) : null}
+      {cards.length > 0 ? (
+        <>
+          <div className={GRID}>
+            {cards.map((card) => (
+              <StatCard key={card.key} card={card} />
+            ))}
+          </div>
+          {isEmptyDay(cards) ? <p className="text-sm text-ink-muted">{t('allDone')}</p> : null}
+        </>
+      ) : null}
+    </div>
+  );
+}

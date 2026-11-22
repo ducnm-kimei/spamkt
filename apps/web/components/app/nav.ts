@@ -51,6 +51,8 @@ export type NavItem = NavItemBase &
   );
 
 export const NAV_ITEMS: readonly NavItem[] = [
+  // Everyone lands here; the cards on it follow the permissions (S5-15a).
+  { key: 'overview', href: '/', group: 'workspace' },
   // Display only: the API scopes every conversation list (S2-17).
   { key: 'inbox', href: '/hop-chat', permission: 'chat.view', group: 'workspace' },
   // Display only: the API scopes the customer list to what the user may see (S3-18a).
@@ -82,9 +84,6 @@ export const isNavCurrent = (item: NavItem, pathname: string): boolean =>
   item.tabs !== undefined
     ? item.tabs.some((tab) => tabMatches(tab, pathname))
     : pathname === item.href || pathname.startsWith(`${item.href}/`);
-
-export const homePath = (me: Pick<Me, 'permissions'>): '/hop-chat' | '/tai-khoan' =>
-  can(me, 'chat.view') ? '/hop-chat' : '/tai-khoan';
 
 export const navGroups = (items: readonly NavItem[]) =>
   (['workspace', 'manage'] as const)
