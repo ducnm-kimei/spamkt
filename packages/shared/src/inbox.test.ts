@@ -395,6 +395,10 @@ describe('notification schemas (S3-07c)', () => {
       'appointment_pending_overdue',
       'appointment_assigned',
       'appointment_proposal_failed',
+      'time_off_requested',
+      'time_off_decided',
+      'shift_changed',
+      'appointments_affected',
     ]);
   });
   it('the query: limit 1..50, default 20, an optional cursor, nothing else', () => {
@@ -412,6 +416,15 @@ describe('notification schemas (S3-07c)', () => {
     expect(notificationItemSchema.parse(entry)).toEqual(entry);
     const hidden = { ...entry, kind: 'assigned', conversation: null, noteId: null };
     expect(notificationItemSchema.parse(hidden)).toEqual(hidden);
+    for (const kind of [
+      'time_off_requested',
+      'time_off_decided',
+      'shift_changed',
+      'appointments_affected',
+    ]) {
+      const shift = { ...entry, kind, conversation: null, noteId: null };
+      expect(notificationItemSchema.parse(shift), kind).toEqual(shift);
+    }
     expect(notificationItemSchema.safeParse({ ...entry, readAt: at }).success).toBe(true);
     for (const key of ['customerId', 'title', 'body', 'refId', 'userId']) {
       expect(notificationItemSchema.safeParse({ ...entry, [key]: 'x' }).success, key).toBe(false);

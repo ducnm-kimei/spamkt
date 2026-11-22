@@ -4401,7 +4401,11 @@ export interface components {
         | 'appointment_pending'
         | 'appointment_pending_overdue'
         | 'appointment_assigned'
-        | 'appointment_proposal_failed';
+        | 'appointment_proposal_failed'
+        | 'time_off_requested'
+        | 'time_off_decided'
+        | 'shift_changed'
+        | 'appointments_affected';
       /**
        * Format: uuid
        * @description The note of a mention, only while its conversation is visible.
@@ -4418,7 +4422,17 @@ export interface components {
       unreadCount: number;
     };
     NotificationSettingsDto: {
-      kindsDisabled: ('message' | 'queue' | 'mention' | 'assigned' | 'sla')[];
+      kindsDisabled: (
+        | 'message'
+        | 'queue'
+        | 'mention'
+        | 'assigned'
+        | 'sla'
+        | 'time_off_requested'
+        | 'time_off_decided'
+        | 'shift_changed'
+        | 'appointments_affected'
+      )[];
       pushEnabled: boolean;
       quietEnabled: boolean;
       quietEnd: string | null;

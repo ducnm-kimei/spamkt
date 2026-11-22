@@ -246,6 +246,8 @@ describe('notification push producer boundary (S3-15e1)', () => {
       'modules/chat/notes/mentions.ts',
       // S3-16c: the sla.check runner (US-INB-14).
       'modules/chat/sla/sla-check.ts',
+      // S5-10a: the shift.notify runner (permissions.md §7.4.5).
+      'modules/shift/shift-notify.ts',
     ]);
     for (const path of writers)
       expect(missingNotificationPush(readFileSync(new URL(path, src), 'utf8')), path).toBe(false);

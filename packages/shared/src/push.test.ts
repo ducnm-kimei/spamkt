@@ -156,6 +156,7 @@ describe('personal notification settings (S3-14c)', () => {
     { quietStart: '7:00' },
     { kindsDisabled: ['unknown'] },
     { kindsDisabled: ['message', 'message'] },
+    { kindsDisabled: ['shift_changed', 'shift_changed'] },
     { userId: randomUUID() },
     { quietMode: 'shift' },
   ])('refuses invalid settings %j', (change) => {
@@ -163,6 +164,30 @@ describe('personal notification settings (S3-14c)', () => {
       notificationSettingsSchema.safeParse({ ...NOTIFICATION_SETTINGS_DEFAULTS, ...change })
         .success,
     ).toBe(false);
+  });
+  const allDisableable = [
+    'message',
+    'queue',
+    'mention',
+    'assigned',
+    'sla',
+    'time_off_requested',
+    'time_off_decided',
+    'shift_changed',
+    'appointments_affected',
+  ];
+  it('accepts all nine disableable kinds', () => {
+    const settings = { ...NOTIFICATION_SETTINGS_DEFAULTS, kindsDisabled: allDisableable };
+    expect(notificationSettingsSchema.parse(settings)).toEqual(settings);
+  });
+  it('enforces the nine-entry limit', () => {
+    const parsed = notificationSettingsSchema.safeParse({
+      ...NOTIFICATION_SETTINGS_DEFAULTS,
+      kindsDisabled: [...allDisableable, 'message'],
+    });
+    expect(parsed.error?.issues).toContainEqual(
+      expect.objectContaining({ code: 'too_big', maximum: 9, path: ['kindsDisabled'] }),
+    );
   });
   it('defaults to push on and quiet hours off, accepting null times', () => {
     expect(notificationSettingsSchema.parse(NOTIFICATION_SETTINGS_DEFAULTS)).toEqual({
@@ -201,12 +226,14 @@ describe('push opened contract', () => {
   it.each(PUSH_SETTING_KINDS)('accepts %s', (kind) => {
     expect(pushOpenedRequestSchema.parse({ kind })).toEqual({ kind });
   });
-  it.each([{}, { kind: 'diagnostic' }, { kind: 'message', tenantId: randomUUID() }])(
-    'rejects missing, diagnostic or extra fields: %j',
-    (input) => {
-      expect(pushOpenedRequestSchema.safeParse(input).success).toBe(false);
-    },
-  );
+  it.each([
+    {},
+    { kind: 'diagnostic' },
+    { kind: 'shift_changed' },
+    { kind: 'message', tenantId: randomUUID() },
+  ])('rejects missing, unsupported or extra fields: %j', (input) => {
+    expect(pushOpenedRequestSchema.safeParse(input).success).toBe(false);
+  });
   it('exports a stable unavailable code', () => {
     expect(PUSH_ERROR_CODES.METRIC_UNAVAILABLE).toBe('PUSH_METRIC_UNAVAILABLE');
   });

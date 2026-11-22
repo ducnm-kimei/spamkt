@@ -62,6 +62,13 @@ export const PUSH_ERROR_CODES = {
 } as const satisfies Record<string, ErrorCode>;
 
 export const PUSH_SETTING_KINDS = ['message', 'queue', 'mention', 'assigned', 'sla'] as const;
+export const SHIFT_PUSH_KINDS = [
+  'time_off_requested',
+  'time_off_decided',
+  'shift_changed',
+  'appointments_affected',
+] as const;
+export const PUSH_DISABLEABLE_KINDS = [...PUSH_SETTING_KINDS, ...SHIFT_PUSH_KINDS] as const;
 export const APPOINTMENT_PUSH_KINDS = [
   'appointment_pending',
   'appointment_pending_overdue',
@@ -76,8 +83,8 @@ export const notificationSettingsSchema = z
   .strictObject({
     pushEnabled: z.boolean(),
     kindsDisabled: z
-      .array(z.enum(PUSH_SETTING_KINDS))
-      .max(5)
+      .array(z.enum(PUSH_DISABLEABLE_KINDS))
+      .max(9)
       .refine((values) => new Set(values).size === values.length),
     quietEnabled: z.boolean(),
     quietStart: hhmm.nullable(),

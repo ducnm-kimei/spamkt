@@ -162,6 +162,7 @@ describe('sla.check runner (S3-16c)', () => {
       'booking.proposal_expiry',
       'booking.pending_overdue',
       'appointment.notify',
+      'shift.notify',
       'reminder.appointment',
     ]);
     expect(found[0]!.concurrency).toBe(4);
