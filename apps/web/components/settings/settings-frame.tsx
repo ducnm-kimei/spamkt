@@ -21,6 +21,7 @@ export function SettingsFrame({
         | 'tabs.branches'
         | 'tabs.channel'
         | 'tabs.booking'
+        | 'tabs.shifts'
         | 'tabs.quickReplies'
         | 'tabs.customerData'
         | 'tabs.notifications'
