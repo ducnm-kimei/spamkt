@@ -47,18 +47,33 @@ export async function eligiblePerformers(tx: Tx, branchId: string, userIds?: rea
 
 export type RosterPerformer = { userId: string; displayName: string; isDoctor: boolean };
 
-/** Names for the schedule grid; same eligibility as eligiblePerformers, never phone/email/role. */
-export const rosterPerformers = (tx: Tx, branchId: string, onlyUserId?: string) =>
+/**
+ * Names for the schedule grid: eligible performers plus anyone with a shift in the listed range
+ * (e.g. a performer set inactive after being scheduled). Never phone/email/role.
+ */
+export const rosterPerformers = (
+  tx: Tx,
+  branchId: string,
+  from: string,
+  to: string,
+  onlyUserId?: string,
+) =>
   rowsOf<RosterPerformer>(
     tx,
-    sql`SELECT p.user_id::text AS "userId", u.full_name AS "displayName", p.is_doctor AS "isDoctor"
-    FROM branch_performers p
-    JOIN users u ON u.tenant_id = p.tenant_id AND u.id = p.user_id
-    WHERE p.branch_id = ${branchId}::uuid AND p.status = 'active' AND u.status = 'active'
-      AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.tenant_id = p.tenant_id
-        AND r.user_id = p.user_id AND (r.branch_id = p.branch_id OR r.branch_id IS NULL))
-      ${onlyUserId === undefined ? sql`` : sql`AND p.user_id = ${onlyUserId}::uuid`}
-    ORDER BY u.full_name, p.user_id LIMIT 201`,
+    sql`SELECT u.id::text AS "userId", u.full_name AS "displayName",
+      COALESCE(p.is_doctor, false) AS "isDoctor"
+    FROM users u
+    LEFT JOIN branch_performers p ON p.tenant_id = u.tenant_id AND p.user_id = u.id
+      AND p.branch_id = ${branchId}::uuid
+    WHERE (
+      (p.user_id IS NOT NULL AND p.status = 'active' AND u.status = 'active'
+        AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.tenant_id = p.tenant_id
+          AND r.user_id = p.user_id AND (r.branch_id = p.branch_id OR r.branch_id IS NULL)))
+      OR EXISTS (SELECT 1 FROM shifts s WHERE s.tenant_id = u.tenant_id AND s.user_id = u.id
+        AND s.branch_id = ${branchId}::uuid AND s.work_date BETWEEN ${from}::date AND ${to}::date)
+    )
+      ${onlyUserId === undefined ? sql`` : sql`AND u.id = ${onlyUserId}::uuid`}
+    ORDER BY u.full_name, u.id LIMIT 201`,
   );
 
 export const listShifts = (

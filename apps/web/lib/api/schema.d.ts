@@ -5292,6 +5292,7 @@ export interface components {
     ShiftListDto: {
       items: components['schemas']['ShiftDto'][];
       performers: components['schemas']['ShiftPerformerDto'][];
+      performersTruncated: boolean;
     };
     ShiftPerformerDto: {
       displayName: string;

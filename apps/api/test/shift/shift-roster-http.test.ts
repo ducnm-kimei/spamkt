@@ -33,6 +33,8 @@ let otherTenant: string;
 let A: string;
 let B: string;
 let C: string;
+let revokedRole: string;
+let scheduledInactive: string;
 let actors: Record<Key, SignedIn>;
 let ineligible: string[];
 const HOST = { a: `sr-${uuidv7()}.spa.localhost`, b: `sr-b-${uuidv7()}.spa.localhost` };
@@ -45,6 +47,11 @@ const url = (branch: string) => `/branches/${branch}/shifts?from=2026-12-07&to=2
 const call = (key: Key, path: string) =>
   send(server.port, 'GET', `${key === 'foreign' ? HOST.b : HOST.a}:${server.port}`, path, {
     lines: [['authorization', `Bearer ${actors[key].token}`]],
+  });
+const patch = (path: string, body: unknown) =>
+  send(server.port, body === null ? 'GET' : 'PATCH', `${HOST.a}:${server.port}`, path, {
+    lines: [['authorization', `Bearer ${actors.owner.token}`]],
+    ...(body === null ? {} : { body: JSON.stringify(body) }),
   });
 const setup = (userId: string, branchId: string, isDoctor = false, status = 'active') =>
   sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id, is_doctor, status)
@@ -66,7 +73,7 @@ beforeAll(async () => {
   ];
   ineligible = extra.map((e) => e.userId);
   [A, B, C] = [uuidv7(), uuidv7(), uuidv7()];
-  const revokedRole = uuidv7();
+  revokedRole = uuidv7();
   const ownRole = uuidv7();
   await withTenant(tenant, async (tx) => {
     await tx.insert(branches).values([
@@ -102,7 +109,12 @@ beforeAll(async () => {
     await tx.execute(
       sql`UPDATE users SET status = 'disabled', disabled_at = now() WHERE id = ${extra[1]!.userId}::uuid`,
     );
-    // Branch C: exactly 201 eligible performers (chain-wide role via the owner role).
+    scheduledInactive = extra[0]!.userId;
+    await tx.execute(sql`INSERT INTO shifts (id, tenant_id, branch_id, user_id, work_date,
+      starts_at, ends_at, created_by) VALUES (${uuidv7()}::uuid, ${tenant}::uuid, ${A}::uuid,
+      ${scheduledInactive}::uuid, '2026-12-08', '2026-12-08T01:00:00Z', '2026-12-08T05:00:00Z',
+      ${actors.owner.userId}::uuid)`);
+    // Branch C: exactly 201 eligible performers (role manager on branch C).
     for (let i = 0; i < 201; i++) {
       const userId = uuidv7();
       await tx.insert(users).values({
@@ -148,20 +160,37 @@ describe('shift list roster HTTP', () => {
   it('owner gets the eligible performers sorted by name with exactly three keys', async () => {
     const r = await call('owner', url(A));
     expect(r.status, r.text).toBe(200);
-    const body = json(r.text) as { items: unknown[]; performers: Roster[] };
-    expect(body.performers.map((p) => p.displayName)).toEqual(['Alpha', 'Bravo', 'Charlie']);
+    const body = json(r.text) as {
+      items: unknown[];
+      performers: Roster[];
+      performersTruncated: boolean;
+    };
+    expect(body.performers.map((p) => p.displayName)).toEqual([
+      'Alpha',
+      'Bravo',
+      'Charlie',
+      'Inactive performer',
+    ]);
+    expect(body.performersTruncated).toBe(false);
     for (const p of body.performers)
       expect(Object.keys(p).sort()).toEqual(['displayName', 'isDoctor', 'userId']);
     expect(body.performers.find((p) => p.displayName === 'Bravo')?.isDoctor).toBe(true);
     expect(body.performers.find((p) => p.displayName === 'Alpha')?.isDoctor).toBe(false);
-    for (const id of ineligible) expect(r.text).not.toContain(id);
+    expect(r.text).not.toContain(ineligible[1]!);
+    expect(r.text).not.toContain(ineligible[2]!);
   });
 
-  it('does not list inactive performers, disabled users or users without a role row', async () => {
+  it('lists an inactive performer only through a shift; never disabled users or users without a role row', async () => {
     const r = await call('owner', url(A));
     const ids = (json(r.text) as { performers: Roster[] }).performers.map((p) => p.userId);
-    expect(ids).toHaveLength(3);
-    for (const id of ineligible) expect(ids).not.toContain(id);
+    expect(ids).toContain(scheduledInactive);
+    expect(ids).toHaveLength(4);
+    for (const id of ineligible.filter((i) => i !== scheduledInactive))
+      expect(ids).not.toContain(id);
+    const other = await call('owner', `/branches/${A}/shifts?from=2026-12-14&to=2026-12-20`);
+    const later = (json(other.text) as { performers: Roster[] }).performers.map((p) => p.userId);
+    expect(later).toHaveLength(3);
+    expect(later).not.toContain(scheduledInactive);
   });
 
   it('own scope sees only the caller as performer and in items', async () => {
@@ -183,12 +212,14 @@ describe('shift list roster HTTP', () => {
 
   it('a just-revoked grant is rejected with the same token', async () => {
     expect((await call('revoked', url(A))).status).toBe(200);
-    await withTenant(tenant, (tx) =>
-      tx.execute(sql`DELETE FROM role_permissions WHERE permission_key = 'shift.view'
-        AND role_id IN (SELECT role_id FROM user_branch_roles WHERE user_id = ${actors.revoked.userId}::uuid)`),
-    );
-    const r = await call('revoked', url(A));
-    expect([403, 404], r.text).toContain(r.status);
+    const role = await patch(`/roles/${revokedRole}`, null);
+    expect(role.status, role.text).toBe(200);
+    const revoke = await patch(`/roles/${revokedRole}`, {
+      version: json(role.text).version,
+      grants: [],
+    });
+    expect(revoke.status, revoke.text).toBe(200);
+    expect(codeOf(await call('revoked', url(A)))).toBe('403 PERMISSION_DENIED');
   });
 
   it('body has no email, phone or at-sign', async () => {
@@ -199,6 +230,8 @@ describe('shift list roster HTTP', () => {
   it('returns 200 with 200 performers when 201 are eligible', async () => {
     const r = await call('owner', url(C));
     expect(r.status, r.text).toBe(200);
-    expect((json(r.text) as { performers: Roster[] }).performers).toHaveLength(200);
+    const body = json(r.text) as { performers: Roster[]; performersTruncated: boolean };
+    expect(body.performers).toHaveLength(200);
+    expect(body.performersTruncated).toBe(true);
   });
 });

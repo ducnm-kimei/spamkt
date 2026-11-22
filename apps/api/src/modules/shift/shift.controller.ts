@@ -69,12 +69,13 @@ class ShiftDto {
 }
 class ShiftPerformerDto {
   @ApiProperty({ format: 'uuid' }) userId!: string;
-  @ApiProperty({ minLength: 1, maxLength: 200 }) displayName!: string;
+  @ApiProperty({ minLength: 1 }) displayName!: string;
   @ApiProperty() isDoctor!: boolean;
 }
 class ShiftListDto {
   @ApiProperty({ type: [ShiftDto] }) items!: ShiftDto[];
   @ApiProperty({ type: [ShiftPerformerDto], maxItems: 200 }) performers!: ShiftPerformerDto[];
+  @ApiProperty() performersTruncated!: boolean;
 }
 const uuidParam = (name: string) => ({ name, schema: { type: 'string', format: 'uuid' } }) as const;
 const problems = () =>

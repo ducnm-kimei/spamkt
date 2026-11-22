@@ -7327,15 +7327,17 @@
             },
             "maxItems": 200,
             "type": "array"
+          },
+          "performersTruncated": {
+            "type": "boolean"
           }
         },
-        "required": ["items", "performers"],
+        "required": ["items", "performers", "performersTruncated"],
         "type": "object"
       },
       "ShiftPerformerDto": {
         "properties": {
           "displayName": {
-            "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },

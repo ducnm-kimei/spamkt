@@ -58,9 +58,11 @@ export class ShiftService {
       const q = shared.shiftListQuerySchema.safeParse(raw);
       if (!q.success) throw bad();
       const onlyUserId = shiftOnlyUserId(p, branchId, actor.userId);
+      const roster = await repo.rosterPerformers(tx, branchId, q.data.from, q.data.to, onlyUserId);
       return {
         items: await repo.listShifts(tx, branchId, q.data.from, q.data.to, onlyUserId),
-        performers: (await repo.rosterPerformers(tx, branchId, onlyUserId)).slice(0, 200),
+        performers: roster.slice(0, 200),
+        performersTruncated: roster.length > 200,
       };
     });
   }
