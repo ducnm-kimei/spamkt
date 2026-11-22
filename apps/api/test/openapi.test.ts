@@ -238,6 +238,7 @@ describe('OpenAPI generation', () => {
       '/appointments/availability',
       '/appointments/pending-count',
       '/appointments/{id}',
+      '/appointments/{id}/ack', // S5-09a
       '/appointments/{id}/cancel',
       '/appointments/{id}/check-in',
       '/appointments/{id}/complete',
@@ -331,6 +332,7 @@ describe('OpenAPI generation', () => {
       '/me/password', // S1-09h
       '/me/sessions', // S1-09e
       '/me/sessions/{id}',
+      '/me/today', // S5-09b
       '/messages/{id}/retry', // S2-14a
       '/notifications', // S3-07c
       '/notifications/read',
@@ -362,6 +364,7 @@ describe('OpenAPI generation', () => {
       '/quick-replies', // S3-08b
       '/quick-replies/{id}',
       '/readyz',
+      '/reports/appointments', // S5-11a
       '/reports/response-times', // S3-16e
       '/roles', // S1-14b
       '/roles/{id}',
@@ -871,6 +874,16 @@ describe('pagination schemas', () => {
         'TimeOffDecisionDto',
         'TimeOffItemDto',
         'TimeOffListDto',
+        // S5-08, S5-09: reminders, acknowledge, my day.
+        'AppointmentAckDto',
+        'AppointmentReminderDto',
+        'BookingReminderSettingsDto',
+        'MeTodayAppointmentDto',
+        'MeTodayCustomerDto',
+        'MeTodayDto',
+        'MeTodayShiftDto',
+        'MeTodayTimeOffDto',
+        'ReminderTogglesDto',
         ...Object.keys(NOTIFICATION_MODELS),
         ...Object.keys(REPORT_MODELS),
         ...Object.keys(QUICK_REPLY_MODELS),
