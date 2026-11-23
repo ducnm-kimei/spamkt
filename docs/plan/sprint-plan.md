@@ -1,10 +1,10 @@
 # Kế hoạch sprint Phase 1
 
-Brief: §1, §14 · Trạng thái: nháp · Cập nhật: 2026-11-08 (chuẩn hình ảnh theo demo), 2026-11-14 (S4)
+Brief: §1, §14 · Trạng thái: nháp · Cập nhật: 2026-11-08 (chuẩn hình ảnh theo demo), 2026-11-14 (S4), 2026-11-24 (S6)
 
 Code do Claude + Codex thực hiện tự động theo `docs/plan/workflow/agent-workflow.md`; chủ dự án duyệt PR và điều khiển từ app Claude. **Sprint là nhóm task theo thứ tự**, chạy bằng `make cook T=<sprint>`; task chi tiết của từng sprint ở `docs/plan/tasks/<sprint>.md` (S0 đã có). Mốc thời gian thật phụ thuộc tốc độ duyệt PR nhạy cảm và PoC với spa thật.
 
-Story ID cấp theo skill `user-story` (S1, S2, S3, S4 đã có; S5+ cấp khi viết story); bảng dưới dùng mã module.
+Story ID cấp theo skill `user-story` (S1…S6 đã có; S7+ cấp khi viết story); bảng dưới dùng mã module.
 
 | Sprint | Giai đoạn brief §14 | Mục tiêu demo được | Module | Phụ thuộc |
 | --- | --- | --- | --- | --- |
@@ -14,8 +14,8 @@ Story ID cấp theo skill `user-story` (S1, S2, S3, S4 đã có; S5+ cấp khi v
 | S3 | 2. Chat + CRM | Chỉ định/chuyển hội thoại, ghi chú nội bộ, @mention, quick reply, SLA; Web Push theo quyền; hồ sơ khách + identities + gộp trùng, timeline, che SĐT, dữ liệu da/sức khỏe + consent; người có `chat.view` ở `branch`/`all` cũng được tự gán khi nhắn trả lời đầu tiên và nhận push khách lạ như người có `chat.queue` (chủ dự án 02/11); mở đầu bằng S3-00a…S3-00e đưa giao diện S1/S2 về demo đã duyệt (token, chế độ tối, khung app PC/mobile, hộp chat, Cài đặt/Kết nối Zalo/Nhân viên, Super Admin), sau cùng S3-21 soát ảnh so với demo. Story: US-INB-09…17, US-PUSH-01…09, US-CUS-01…11; task: `tasks/S3.md` (26 task) | INB, PUSH, CUS | S2 (S2-21), S0-11; Q-06, Q-07, Q-10, Q-13, Q-28 chặn một phần; Q-29…Q-35 không chặn |
 | S4 | 3. Đặt lịch + ca làm | Dịch vụ, phòng/giường, giờ mở cửa, kỹ năng tối thiểu (nhân viên làm được dịch vụ nào), link đặt lịch có token (trang công khai, rate limit), giữ chỗ 15 phút, duyệt/đề xuất/từ chối, máy trạng thái lịch hẹn + trạng thái tại spa, tin Zalo tự động qua hàng đợi, push theo quyền, trang Lịch hẹn. Quyền mới `booking.settings` (Q-40). Khả dụng trước S5 chưa trừ ca làm; Chủ sở hữu bật trang công khai sớm được (Q-44 (a)). Story: US-BKG-01…18; task: `tasks/S4.md` (17 task) | BKG | S3 (S3-20); Q-37…Q-44 đã chốt 14/11; link chung (Q-38 (a)) để sau; liệu trình (Q-35) còn mở |
 | S5 | 3. Đặt lịch + ca làm | Mẫu ca, xếp ca, nghỉ/đổi ca (đổi ca của chính mình, Q-45), kỹ năng trên lưới (dữ liệu kỹ năng có từ S4), lưới lịch kéo-thả, khả dụng trừ ca/nghỉ (cờ `use_shifts` theo cơ sở), nhắc lịch 24h/2h, "Đã nhận", "lịch của tôi hôm nay", Tổng quan rút gọn (Q-29 (a)), Báo cáo (Q-30 (a)). Story: US-SHF-01…12, US-BKG-19…21; task: `tasks/S5.md` (17 task) | SHF, BKG | S4; Q-45…Q-48 chọn theo đề xuất 20/11; tự nhận lịch chưa gán (Q-46) hoãn |
-| S6 | 4. Campaign | Segment động, broadcast, quy tắc bảo vệ (khung giờ, tần suất, opt-out, 24h, hạn mức chưa kết bạn), tự tạm dừng | CMP | S3, S5 |
-| S7 | 4. Campaign | Campaign theo sự kiện + drip + tái kích hoạt, báo cáo (gửi, lỗi, trả lời, lịch phát sinh); import/export Excel khách | CMP, CUS | S6 |
+| S6 | 4. Campaign | Segment động, broadcast (một cơ sở + một Zalo, duyệt tuỳ chọn), quy tắc bảo vệ kiểm ở server hai lần (khung giờ, tần suất, opt-out "dừng", bỏ hội thoại mở / liên hệ 24h, chỉ khách có hội thoại trên Zalo gửi, hạn mức chưa kết bạn), mọi tin qua `send-<id>` ưu tiên thấp nhất, tự tạm dừng (lỗi vượt ngưỡng, kênh rớt, tenant tạm ngưng); campaign bật theo gói, tắt cho spa thật tới khi có số đo Q-01. Story: US-CMP-01…16; task: `tasks/S6.md` (16 task) | CMP | S3, S5; Q-01 (số đo) chặn bật cho spa thật, không chặn code; Q-49…Q-57 mở, mặc định theo đề xuất |
+| S7 | 4. Campaign | Campaign theo sự kiện + drip + tái kích hoạt, báo cáo (gửi, lỗi, trả lời, lịch phát sinh qua `booking_links.campaign_id` của S6); import/export Excel khách; xét lại ảnh trong tin (Q-56), `findUser`/kết bạn (Q-49, Q-50) sau PoC | CMP, CUS | S6 |
 | S8 | 5. Hoàn thiện | Schema + API skeleton kho, kiểm thử tải chat, bảo mật, onboarding cài PWA, tài liệu vận hành, go-live 3–5 spa | INV, tất cả | S7 |
 
 **Cổng qua giai đoạn (§14):** S0 — spike chạy ổn 7 ngày với 1 spa thật, không mất tin; S1 — kiểm thử phân quyền đạt (task S1-22 xanh + chủ dự án xác nhận báo cáo); S3 — spa pilot dùng chat hằng ngày; S5 — không trùng lịch trong pilot; S7 — không tài khoản pilot nào bị hạn chế.
@@ -38,7 +38,7 @@ Story ID cấp theo skill `user-story` (S1, S2, S3, S4 đã có; S5+ cấp khi v
 | `Booking.tsx` (`PublicBooking`, `AppointmentForm`) | trang đặt lịch công khai, tạo lịch từ chat/hồ sơ | S4 |
 | `Appointments.tsx` (`Appointments`) | lịch hẹn ngày/tuần, chờ duyệt, chi tiết | S4 |
 | `Appointments.tsx` (`Shifts`) | lịch làm việc, ca, nghỉ | S5 |
-| `Campaigns.tsx` | campaign: broadcast, theo sự kiện, drip, tái kích hoạt, trình tạo, hàng rào (chỉ đọc) | S6, S7 |
+| `Campaigns.tsx` | campaign: broadcast, theo sự kiện, drip, tái kích hoạt, trình tạo, hàng rào (chỉ đọc) | S6 (danh sách, chi tiết, trình tạo broadcast, segment: S6-12, S6-13), S7 (sự kiện, drip, tái kích hoạt, số liệu phản hồi/đặt lịch) |
 | `Dashboard.tsx` (`Dashboard`) | Tổng quan | S5 (S5-15, bản rút gọn, Q-29) |
 | `Dashboard.tsx` (`Reports`) | Báo cáo | S5 (S5-15, bản rút gọn, Q-30), báo cáo phản hồi (S3-16), campaign (S7) |
 | `Inventory.tsx` | sản phẩm & kho, bán hàng | không làm giao diện Phase 1: S8 chỉ schema + API skeleton (brief §11); bán hàng/thu tiền Phase 2 |
