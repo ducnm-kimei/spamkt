@@ -1,8 +1,18 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { QueryClient } from '@tanstack/react-query';
+import { myDayKey } from '../lib/my-day/model';
+import { useState } from 'react';
 import { MyDayPage } from '../components/my-day/my-day-page';
 import { json, mockApi, ownerMe, problem, renderScreen, uid } from './helpers/api-harness';
+
+let forceRerender: () => void = () => {};
+function Rerenderable() {
+  const [, setTick] = useState(0);
+  forceRerender = () => setTick((n) => n + 1);
+  return <MyDayPage />;
+}
 
 const mocks = vi.hoisted(() => ({ search: '', replace: vi.fn() }));
 vi.mock('next/navigation', () => ({
@@ -111,6 +121,45 @@ describe('my day page', () => {
     renderScreen(<MyDayPage />);
     await screen.findByText(/Peel da/);
     await waitFor(() => expect(document.querySelector('[aria-current="true"]')).not.toBeNull());
+  });
+
+  it('keeps the highlight after the param is removed', async () => {
+    mocks.search = `appointment=${A}`;
+    mocks.replace.mockImplementation(() => {
+      mocks.search = '';
+    });
+    script(() => json(today()));
+    renderScreen(<Rerenderable />);
+    await screen.findByText(/Peel da/);
+    await waitFor(() => expect(mocks.replace).toHaveBeenCalled());
+    act(() => forceRerender());
+    expect(document.querySelector('[aria-current="true"]')).not.toBeNull();
+    mocks.replace.mockReset();
+  });
+
+  it('keeps the not-visible notice after the param is removed', async () => {
+    mocks.search = `appointment=${uid(99)}`;
+    mocks.replace.mockImplementation(() => {
+      mocks.search = '';
+    });
+    script(() => json(today()));
+    renderScreen(<Rerenderable />);
+    await screen.findByText('Không còn xem được lịch này');
+    await waitFor(() => expect(mocks.replace).toHaveBeenCalled());
+    act(() => forceRerender());
+    expect(screen.getByText('Không còn xem được lịch này')).toBeTruthy();
+    mocks.replace.mockReset();
+  });
+
+  it('does not report missing from a stale cache, highlights after refetch', async () => {
+    mocks.search = `appointment=${A}`;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(myDayKey(ownerMe.user.id), today({ appointments: [] }));
+    script(() => json(today()));
+    renderScreen(<MyDayPage />, client);
+    await screen.findByText(/Peel da/);
+    expect(screen.queryByText('Không còn xem được lịch này')).toBeNull();
+    expect(document.querySelector('[aria-current="true"]')).not.toBeNull();
   });
 
   it('shows the masked phone as the server sent it', async () => {

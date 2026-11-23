@@ -163,6 +163,12 @@ describe('navigation', () => {
     const keys = NAV_ITEMS.map((item) => item.key);
     expect(keys.indexOf('myDay')).toBe(keys.indexOf('appointments') + 1);
     expect(visibleNavItems({ permissions: {} }).map((item) => item.key)).not.toContain('myDay');
+    const shown = (permissions: Me['permissions']) =>
+      visibleNavItems({ permissions }).map((item) => item.key);
+    const own = { ...NONE, own: true };
+    expect(shown({ 'appointment.view': own })).not.toContain('myDay');
+    expect(shown({ 'shift.view': own })).not.toContain('myDay');
+    expect(shown({ 'appointment.view': own, 'shift.view': own })).toContain('myDay');
   });
 
   it('shows the schedule entry only with shift.view, right after appointments', () => {

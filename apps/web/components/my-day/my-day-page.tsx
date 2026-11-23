@@ -34,25 +34,34 @@ export function MyDayPage() {
   const ack = useAckAppointment();
   const [open, setOpen] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const handled = useRef(false);
+  const handled = useRef<string | null>(null);
+  const [focus, setFocus] = useState<string | null>(null);
   const param = params.get('appointment');
   const data = query.data;
-  const target = data ? focusTarget(param, data.appointments) : null;
+  const fresh = query.isFetchedAfterMount || !query.isFetching;
+  const target = focus;
 
   useEffect(() => {
-    if (!data || handled.current || !param) return;
-    handled.current = true;
-    if (target && target !== 'missing') {
+    if (!param) {
+      handled.current = null;
+      return;
+    }
+    if (!data || handled.current === param) return;
+    const found = focusTarget(param, data.appointments);
+    if (found === 'missing' && !fresh) return;
+    handled.current = param;
+    setFocus(found);
+    if (found && found !== 'missing') {
       const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
       document
-        .getElementById(`appointment-${target}`)
+        .getElementById(`appointment-${found}`)
         ?.scrollIntoView?.({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
     }
     const next = new URLSearchParams(params.toString());
     next.delete('appointment');
     const rest = next.toString();
     router.replace(rest ? `/lich-cua-toi?${rest}` : '/lich-cua-toi');
-  }, [data, param, target, params, router]);
+  }, [data, fresh, param, params, router]);
 
   if (query.error instanceof ApiError && query.error.status === 403) return <ForbiddenPage />;
 
