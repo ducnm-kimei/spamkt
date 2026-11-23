@@ -39,6 +39,6 @@ Story ID cấp theo skill `user-story` (S1, S2, S3, S4 đã có; S5+ cấp khi v
 | `Appointments.tsx` (`Appointments`) | lịch hẹn ngày/tuần, chờ duyệt, chi tiết | S4 |
 | `Appointments.tsx` (`Shifts`) | lịch làm việc, ca, nghỉ | S5 |
 | `Campaigns.tsx` | campaign: broadcast, theo sự kiện, drip, tái kích hoạt, trình tạo, hàng rào (chỉ đọc) | S6, S7 |
-| `Dashboard.tsx` (`Dashboard`) | Tổng quan | **chưa có trong kế hoạch**: Q-29 (đề xuất S5, bản rút gọn) |
-| `Dashboard.tsx` (`Reports`) | Báo cáo | **chưa có trong kế hoạch** ngoài báo cáo phản hồi (S3-16) và campaign (S7): Q-30 |
+| `Dashboard.tsx` (`Dashboard`) | Tổng quan | S5 (S5-15, bản rút gọn, Q-29) |
+| `Dashboard.tsx` (`Reports`) | Báo cáo | S5 (S5-15, bản rút gọn, Q-30), báo cáo phản hồi (S3-16), campaign (S7) |
 | `Inventory.tsx` | sản phẩm & kho, bán hàng | không làm giao diện Phase 1: S8 chỉ schema + API skeleton (brief §11); bán hàng/thu tiền Phase 2 |
