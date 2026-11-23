@@ -15,8 +15,9 @@ export type DateRange = { from: string; to: string };
 /** Branches where the user holds `shift.view` (display only: the API filters by access anyway). */
 export function viewBranches(me: Pick<Me, 'permissions' | 'branches'>) {
   const scope = me.permissions['shift.view'];
+  // An own grant covers the branches the user works at (`me.branches`); the API narrows the roster.
   return me.branches.filter(
-    (branch) => scope && (scope.all || scope.branchIds.includes(branch.id)),
+    (branch) => scope && (scope.all || scope.own || scope.branchIds.includes(branch.id)),
   );
 }
 

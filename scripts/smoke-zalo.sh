@@ -32,6 +32,10 @@
 #   22 s3-queue, 23 s3-reply, 24 s3-autoassign, 25 s3-transfer, 26 s3-mention, 27 s3-profile,
 #   28 s3-push; 30 the S4 driver setup; 31 s4-link (including bad handoff), 32 s4-hold, 33 s4-pending,
 #   34 s4-approve, 35 s4-sent, 36 s4-ktv, 37 s4-done, 38 s4-propose, 39 s4-confirm.
+#   S5-13d: then the driver runs SMOKE_MODE=e2e-setup-s5 (a fresh tenant with schedule fixtures, no Zalo
+#   account) and the S5 schedule spec runs last: 40 the S5 driver setup; 41 s5-login, 42 s5-move,
+#   43 s5-refuse, 44 s5-conflict, 45 s5-own, 46 s5-noapprove. The paths of --e2e-paths include the
+#   work-schedule UI (components/lib shifts, app lich-lam-viec).
 #   Always afterwards: handoffs and the push record removed, the e2e worker removed and the dev
 #   worker started again (also after a failure, with the e2e worker's last log lines printed: codes,
 #   no secrets).
@@ -47,7 +51,7 @@ SCRIPTED_DIR=/data/scripted-zca
 SEAMS='^(apps/zalo-gateway/|apps/api/src/modules/(channel|chat)/|apps/api/src/platform/queue/worker\.module\.ts$|packages/shared/src/(messaging|zalo-streams|channel-accounts)\.ts$)'
 if [ "${1:-}" = --seams ]; then printf '%s\n' "$SEAMS"; exit 0; fi
 # The UI of the Zalo flow and the e2e itself (one source of truth for cook2 verify.sh).
-E2E_PATHS='^(apps/web/(components/(channel|inbox|appointments|public-booking|settings/booking)/|lib/(channel|inbox|appointments|public-booking|booking)/|app/(\(main\)/\(app\)/(hop-chat|lich-hen|cai-dat/(kenh-zalo|dat-lich))|dat-lich)/|messages/vi\.json$)|scripts/e2e-zalo/|deploy/docker/e2e-zalo\.Dockerfile$)'
+E2E_PATHS='^(apps/web/(components/(channel|inbox|appointments|public-booking|settings/booking|shifts)/|lib/(channel|inbox|appointments|public-booking|booking|shifts)/|app/(\(main\)/\(app\)/(hop-chat|lich-hen|lich-lam-viec|cai-dat/(kenh-zalo|dat-lich))|dat-lich)/|messages/vi\.json$)|scripts/e2e-zalo/|deploy/docker/e2e-zalo\.Dockerfile$)'
 if [ "${1:-}" = --e2e-paths ]; then printf '%s\n' "$E2E_PATHS"; exit 0; fi
 E2E=
 case "${1:-}" in
@@ -77,6 +81,7 @@ E2E_OUT=
 HANDOFF=
 S3_HANDOFF=
 S4_HANDOFF=
+S5_HANDOFF=
 RECORD=
 E2E_WORKER="${project}-e2e-worker"
 WORKER_SWAPPED=
@@ -97,7 +102,7 @@ cleanup() {
     docker rm -f "$E2E_WORKER" >/dev/null 2>&1 || true
     $COMPOSE run --rm --no-deps -v "${project}_zalodata:/zalodata" --entrypoint rm worker \
       -f "$HANDOFF" "$HANDOFF.tmp" "$S3_HANDOFF" "$S3_HANDOFF.tmp" \
-      "$S4_HANDOFF" "$S4_HANDOFF.tmp" "$RECORD" "$RECORD.ready" >/dev/null 2>&1 || true
+      "$S4_HANDOFF" "$S4_HANDOFF.tmp" "$S5_HANDOFF" "$S5_HANDOFF.tmp" "$RECORD" "$RECORD.ready" >/dev/null 2>&1 || true
     $COMPOSE up -d worker >/dev/null 2>&1 ||
       printf 'smoke-zalo: could not start the dev worker again (make up)\n' >&2
   fi
@@ -135,6 +140,7 @@ RUN_ID="$(date +%s)-$$"
 HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID.json
 S3_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s3.json
 S4_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s4.json
+S5_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s5.json
 RECORD=/zalodata/scripted-zca/e2e/push-$RUN_ID.jsonl
 
 # S3-20h (D8, D9): the recording e2e worker replaces the dev worker before any device exists.
@@ -177,10 +183,22 @@ if [ "$rc" -ne 0 ]; then
   fail 30 "e2e step s4-setup"
 fi
 
+log "e2e setup S5: a fresh tenant with schedule fixtures (no Zalo account) through the driver"
+driver -e SMOKE_MODE=e2e-setup-s5 -e SMOKE_HANDOFF="$S5_HANDOFF"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  # No browser spec has run yet: consume S3's handoff through its existing finally cleanup.
+  $COMPOSE run --rm --build --no-deps -e E2E_S3_CLEANUP_ONLY=1 \
+    -e E2E_S3_HANDOFF="$S3_HANDOFF" \
+    -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" \
+    e2e-zalo s3-inbox-flow.spec.mjs || log "S3 cleanup failed after S5 setup failure"
+  fail 40 "e2e step s5-setup"
+fi
+
 log "e2e: the browser through Caddy (scripts/e2e-zalo/)"
 E2E_OUT=$(mktemp "${TMPDIR:-/tmp}/e2e-zalo.XXXXXX") || fail 1 "cannot create a temporary file"
 $COMPOSE run --rm --build --no-deps -e E2E_HANDOFF="$HANDOFF" \
-  -e E2E_S3_HANDOFF="$S3_HANDOFF" -e E2E_S4_HANDOFF="$S4_HANDOFF" \
+  -e E2E_S3_HANDOFF="$S3_HANDOFF" -e E2E_S4_HANDOFF="$S4_HANDOFF" -e E2E_S5_HANDOFF="$S5_HANDOFF" \
   -e E2E_PUSH_RECORD="$RECORD" \
   -e E2E_STEP_TIMEOUT_S="${E2E_STEP_TIMEOUT_S:-${SMOKE_STEP_TIMEOUT_S:-60}}" \
   -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" e2e-zalo >"$E2E_OUT" 2>&1
@@ -214,6 +232,13 @@ case "$step" in
   s4-done) code=37 ;;
   s4-propose) code=38 ;;
   s4-confirm) code=39 ;;
+  s5-setup) code=40 ;;
+  s5-login) code=41 ;;
+  s5-move) code=42 ;;
+  s5-refuse) code=43 ;;
+  s5-conflict) code=44 ;;
+  s5-own) code=45 ;;
+  s5-noapprove) code=46 ;;
   *) code=1 step="${step:-unknown}" ;;
 esac
 fail "$code" "e2e step $step"
