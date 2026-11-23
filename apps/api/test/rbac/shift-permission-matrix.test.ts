@@ -22,7 +22,9 @@ import {
 } from '../support/permission-world.js';
 import { codeOf, bindHost, json, openSession, startServer } from '../support/session-http.js';
 import {
+  addDays,
   isShiftRoute,
+  planDays,
   missingRows,
   SHIFT_ROUTE_TABLE,
   staleRows,
@@ -43,7 +45,8 @@ type Key =
   | 'none'
   | 'todayUser'
   | 'apptOnly'
-  | 'foreign';
+  | 'foreign'
+  | 'foreignReg';
 interface Who {
   readonly userId: string;
   readonly token: string;
@@ -59,23 +62,15 @@ const notFound404 = '404 NOT_FOUND';
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 const B = '/branches/:branchId';
 
-const dayStamp = (days: number) =>
-  new Date(Date.parse(utcMsToLocal(Date.now()).date) + days * 86_400_000)
-    .toISOString()
-    .slice(0, 10);
-let dayCounter = 10;
+const todayVn = utcMsToLocal(Date.now()).date;
+const dayStamp = (days: number) => addDays(todayVn, days);
+// A fixed Monday block (monday, monday + 7: what copy-week writes); free days start after it.
+const plan = planDays(todayVn);
+let dayCounter = plan.firstFree;
 const nextDay = () => dayStamp(dayCounter++);
-/** A Monday at least `days` days away: copy-week needs an ISO Monday. */
-function nextMonday() {
-  const d = new Date(Date.parse(dayStamp(dayCounter)));
-  const iso = d.getUTCDay() || 7;
-  const monday = new Date(d.getTime() + ((8 - iso) % 7) * 86_400_000);
-  dayCounter += 8;
-  return monday.toISOString().slice(0, 10);
-}
 
 function hit(key: Key, method: string, url: string, body?: unknown): Promise<Reply> {
-  const tenant = key === 'foreign' ? world.b : world.a;
+  const tenant = key === 'foreign' || key === 'foreignReg' ? world.b : world.a;
   return send(server.port, method, `${tenant.host}:${server.port}`, url, {
     body: body === undefined ? null : JSON.stringify(body),
     lines: [['authorization', `Bearer ${who[key].token}`]],
@@ -145,8 +140,10 @@ interface Case {
   /** Holders of the permission without scope over the target: 404, like a missing id. */
   readonly out: readonly Key[];
   readonly ok: { readonly actor: Key; readonly status: number };
-  /** Whether another tenant's owner gets 404 (false: the route has no id of a record). */
+  /** Whether another tenant's user gets 404 (false: the route has no id of a record). */
   readonly foreign?: false;
+  /** The other tenant's actor; default: its owner. Use one holding the permission to prove isolation. */
+  readonly foreignActor?: Key;
   readonly check?: (reply: Reply) => void;
   /** A fresh target in Q1; the ok call runs last because it may change it. */
   readonly target: () => Promise<{ url: string; body?: unknown }>;
@@ -194,6 +191,7 @@ const requestCases = (
   [`POST ${B}/${base}`]: {
     forbidden: manageOnly,
     out: ['mgrQ3', 'techQ3'],
+    ...(base === 'shift-swaps' ? { foreignActor: 'foreignReg' as const } : {}),
     ok: { actor: 'techA', status: 201 },
     target: create,
   },
@@ -206,8 +204,8 @@ const requestCases = (
   [`POST ${B}/${base}/:id/cancel`]: {
     forbidden: manageOnly,
     out: ['techB', 'mgrQ3', 'techQ3'],
-    // The other tenant's owner has no shift.register: 403 before any lookup.
-    foreign: false,
+    // Holds shift.register in its own tenant: the 404 is isolation, not the functional gate.
+    foreignActor: 'foreignReg',
     ok: { actor: 'techA', status: 200 },
     target: async () => ({
       url: `/branches/${q1}/${base}/${await make('techA')}/cancel`,
@@ -282,7 +280,7 @@ const CASES: Record<string, Case> = {
     out: ['mgrQ3'],
     ok: { actor: 'mgrQ1', status: 200 },
     target: async () => {
-      const monday = nextMonday();
+      const monday = plan.monday;
       await putShift('techA', monday);
       return {
         url: `/branches/${q1}/shifts/copy-week`,
@@ -337,7 +335,7 @@ const CASES: Record<string, Case> = {
     out: [],
     foreign: false,
     ok: { actor: 'mgrQ1', status: 200 },
-    target: async () => ({ url: `/reports/appointments?branchIds=${q1}` }),
+    target: async () => ({ url: `/reports/appointments?branchIds=${q1}&${range()}` }),
   },
 };
 
@@ -371,6 +369,9 @@ beforeAll(async () => {
   who.owner = { userId: owner, token: (await openSession(world.a.tenantId, owner)).token };
   const foreign = await addStaff(world.b, [{ loc: 'chain', role: 'owner' }]);
   who.foreign = { userId: foreign, token: (await openSession(world.b.tenantId, foreign)).token };
+  const regB = await addRoleWithGrants(world.b, [{ permission: 'shift.register', scope: 'own' }]);
+  const regUser = await addRoleHolder(world.b, regB, 'q1');
+  who.foreignReg = { userId: regUser, token: (await openSession(world.b.tenantId, regUser)).token };
   await holder('mgrQ1', manager, 'q1', q1);
   await holder('mgrQ3', manager, 'q3');
   await holder('techA', technician, 'q1', q1);
@@ -423,9 +424,10 @@ describe('four cases per S5 route', () => {
           expect(shape(reply)).toEqual(shape(gone));
         }
         if (c.foreign !== false) {
-          const reply = await hit('foreign', method, t.url, t.body);
+          const f = c.foreignActor ?? 'foreign';
+          const reply = await hit(f, method, t.url, t.body);
           expect(codeOf(reply), 'another tenant').toBe(notFound404);
-          expect(shape(reply)).toEqual(shape(await hit('foreign', method, missing, t.body)));
+          expect(shape(reply)).toEqual(shape(await hit(f, method, missing, t.body)));
         }
         const ok = await hit(c.ok.actor, method, t.url, t.body);
         expect(ok.status, ok.text).toBe(c.ok.status);
@@ -540,12 +542,21 @@ describe('scope and state rules', () => {
     }
   });
 
-  it('the report counts only the scope: Q3 manager asking for Q1 sees none of it', async () => {
-    const reply = await hit('mgrQ3', 'GET', `/reports/appointments?branchIds=${q1}`);
+  it('the report counts only the scope: Q3 manager and another tenant see no Q1 row', async () => {
+    // The window holds Q1 shifts (techA and techB, set up in beforeAll).
+    const url = `/reports/appointments?branchIds=${q1}&${range()}`;
+    const branches = (r: Reply) =>
+      (json(r.text).byBranch as { branchId: string }[]).map((b) => b.branchId);
+    const control = await hit('mgrQ1', 'GET', url);
+    expect(control.status, control.text).toBe(200);
+    expect(branches(control)).toContain(q1);
+    const reply = await hit('mgrQ3', 'GET', url);
     expect(reply.status, reply.text).toBe(200);
+    expect(branches(reply)).not.toContain(q1);
     expect(reply.text).not.toContain(q1);
-    const other = await hit('foreign', 'GET', `/reports/appointments?branchIds=${q1}`);
+    const other = await hit('foreign', 'GET', url);
     expect(other.status, other.text).toBe(200);
+    expect(branches(other)).not.toContain(q1);
     expect(other.text).not.toContain(q1);
   });
 

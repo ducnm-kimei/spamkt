@@ -1,6 +1,13 @@
 // S5-16a: the pure checker of the S5 permission matrix (no DB, no server).
 import { describe, expect, it } from 'vitest';
-import { isShiftRoute, missingRows, SHIFT_ROUTE_TABLE, staleRows } from './shift-route-specs.js';
+import {
+  addDays,
+  isShiftRoute,
+  missingRows,
+  planDays,
+  SHIFT_ROUTE_TABLE,
+  staleRows,
+} from './shift-route-specs.js';
 
 const BRANCH = '/branches/:branchId';
 
@@ -77,5 +84,19 @@ describe('missingRows / staleRows', () => {
       'GET /branches/:branchId/gone',
     ]);
     expect(staleRows([{ route: 'GET /dashboard' }], { 'GET /dashboard': {} })).toEqual([]);
+  });
+});
+
+describe('planDays', () => {
+  it('for every weekday of today: an ISO Monday, free days clear of it and of the week after', () => {
+    for (let i = 0; i < 14; i++) {
+      const today = addDays('2026-11-23', i);
+      const { monday, firstFree } = planDays(today);
+      expect(new Date(Date.parse(monday)).getUTCDay(), today).toBe(1);
+      expect(Date.parse(monday)).toBeGreaterThanOrEqual(Date.parse(addDays(today, 10)));
+      const free = Array.from({ length: 50 }, (_, k) => addDays(today, firstFree + k));
+      expect(free).not.toContain(monday);
+      expect(free).not.toContain(addDays(monday, 7));
+    }
   });
 });

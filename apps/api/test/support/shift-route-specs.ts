@@ -88,3 +88,19 @@ export function staleRows(
     .filter((r) => !mounted.has(r))
     .sort();
 }
+
+const DAY_MS = 86_400_000;
+/** `date` (YYYY-MM-DD) moved by `days`, as YYYY-MM-DD. */
+export const addDays = (date: string, days: number): string =>
+  new Date(Date.parse(date) + days * DAY_MS).toISOString().slice(0, 10);
+
+/**
+ * Day plan of the matrix, from the Vietnam day `today`: the first ISO Monday at least `from` days
+ * ahead, and the offset where the free days start. copy-week writes `monday` and `monday + 7`, so
+ * every later free day lies after both and never collides with either.
+ */
+export function planDays(today: string, from = 10): { monday: string; firstFree: number } {
+  const iso = new Date(Date.parse(addDays(today, from))).getUTCDay() || 7;
+  const offset = from + ((8 - iso) % 7);
+  return { monday: addDays(today, offset), firstFree: offset + 8 };
+}
