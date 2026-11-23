@@ -78,31 +78,65 @@ function timeOffItems(branchId) {
   ];
 }
 
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+/** @param {string} date Start of a Vietnam local day, as epoch ms. */
+const vnMidnight = (date) => Date.parse(`${date}T00:00:00.000+07:00`);
+
+/**
+ * Branch id from the most recent shifts/time-off request. The schedule page drops
+ * appointments whose branchId differs from the real branch (from the unfaked /api/me),
+ * and the appointments URL carries no branch, so this echoes the one the page asked for.
+ * The page declares the shift queries before the appointments one, so they are sent first.
+ * @type {string | null}
+ */
+let lastBranchId = null;
+
 /** @param {string} path @param {string} method */
 export function scheduleFixture(path, method) {
   const url = new URL(path, 'http://ui-shots.local');
   const branchMatch = /^\/api\/branches\/([^/]+)\/(shifts|time-off)$/.exec(url.pathname);
-  if (!branchMatch) return appointmentsFixture(path, method);
-  if (method !== 'GET') return { status: 409, body: { code: 'UI_SHOTS_READ_ONLY' } };
-
-  const from = url.searchParams.get('from');
-  const to = url.searchParams.get('to');
-  if (!from || !to || !Number.isFinite(Date.parse(from)) || !Number.isFinite(Date.parse(to))) {
-    return { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };
-  }
-  const lower = Date.parse(from);
-  const upper = Date.parse(to);
-  /** @param {{ startsAt: string }} entry */
-  const inRange = ({ startsAt }) => {
-    const time = Date.parse(startsAt);
-    return time >= lower && time < upper;
-  };
-  const branchId = decodeURIComponent(branchMatch[1] ?? '');
-  if (branchMatch[2] === 'shifts') {
+  if (!branchMatch) {
+    const result = appointmentsFixture(path, method);
+    const body = /** @type {{ items?: Array<Record<string, unknown>> } | undefined} */ (
+      result?.body
+    );
+    if (
+      !lastBranchId ||
+      method !== 'GET' ||
+      url.pathname !== '/api/appointments' ||
+      !Array.isArray(body?.items)
+    ) {
+      return result;
+    }
+    const branchId = lastBranchId;
     return {
-      status: 200,
-      body: { items: shiftItems(branchId).filter(inRange), performers, performersTruncated: false },
+      ...result,
+      body: { ...body, items: body.items.map((item) => ({ ...item, branchId })) },
     };
   }
-  return { status: 200, body: { items: timeOffItems(branchId).filter(inRange) } };
+  if (method !== 'GET') return { status: 409, body: { code: 'UI_SHOTS_READ_ONLY' } };
+
+  // The page sends plain Vietnam local dates, inclusive at both ends (from == to on the day tab).
+  const from = url.searchParams.get('from') ?? '';
+  const to = url.searchParams.get('to') ?? '';
+  const rangeStart = vnMidnight(from);
+  const rangeEnd = vnMidnight(to) + 24 * 3_600_000;
+  if (
+    !DATE_ONLY.test(from) ||
+    !DATE_ONLY.test(to) ||
+    !Number.isFinite(rangeStart) ||
+    !Number.isFinite(rangeEnd)
+  ) {
+    return { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };
+  }
+  const branchId = decodeURIComponent(branchMatch[1] ?? '');
+  lastBranchId = branchId;
+  if (branchMatch[2] === 'shifts') {
+    const items = shiftItems(branchId).filter(({ workDate }) => workDate >= from && workDate <= to);
+    return { status: 200, body: { items, performers, performersTruncated: false } };
+  }
+  const items = timeOffItems(branchId).filter(
+    ({ startsAt, endsAt }) => Date.parse(startsAt) < rangeEnd && Date.parse(endsAt) > rangeStart,
+  );
+  return { status: 200, body: { items } };
 }
