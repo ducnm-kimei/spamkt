@@ -4788,6 +4788,10 @@ export interface components {
       code: string;
       /** @description Only on a 4xx carrying a business code. */
       detail?: string;
+      /** @description Business extras of a 4xx (e.g. the dates of a SHIFT_OVERLAP); nothing else passes. */
+      details?: {
+        dates?: string[];
+      };
       /** @description Route pattern of the request (never raw ids), or /:unmatched. */
       instance: string;
       /** @description Correlates with the server log; empty if the request-id middleware did not run. */

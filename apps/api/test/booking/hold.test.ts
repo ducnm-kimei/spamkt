@@ -243,7 +243,7 @@ it('converts a hold that was valid at creation when conversion moves inside mini
         sql`SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now`,
       )
     ).rows[0]!.now;
-    const startsAt = now + 121 * 60_000;
+    const startsAt = now + 125 * 60_000; // 5 min of slack over the 120 min lead: a loaded suite run may take over a minute here
     await tx.execute(sql`UPDATE branch_booking_settings SET min_lead_minutes=120
       WHERE branch_id=${base.branchId}`);
     return { ...base, startsAt };

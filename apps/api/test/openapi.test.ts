@@ -856,6 +856,7 @@ describe('pagination schemas', () => {
         'ShiftDayResultDto',
         'ShiftDto',
         'ShiftListDto',
+        'ShiftPerformerDto',
         'ShiftTemplateDto',
         'ShiftTemplateListDto',
         'ShiftTemplateResultDto',
