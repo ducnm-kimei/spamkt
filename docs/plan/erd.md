@@ -135,6 +135,18 @@ erDiagram
   branches ||--o{ appointment_reminders : "nhắc tại cơ sở"
   appointments ||--o{ appointment_reminders : "nhắc theo giờ hẹn"
   users |o--o{ appointments : "đã nhận (performer_ack_by)"
+  %% Campaign (S6)
+  customers ||--o| opt_outs : "trạng thái không nhận hiện tại"
+  customers ||--o{ opt_out_events : "lịch sử opt-out (append-only)"
+  branches |o--o{ segments : "cơ sở (null = toàn spa)"
+  segments ||--o{ campaigns : "đối tượng"
+  branches ||--o{ campaigns : "tại cơ sở"
+  channel_accounts ||--o{ campaigns : "tài khoản gửi"
+  campaigns ||--o{ campaign_status_history : "lịch sử trạng thái (append-only)"
+  campaigns ||--o{ campaign_recipients : "người nhận"
+  customers ||--o{ campaign_recipients : "khách nhận"
+  conversations |o--o{ campaign_recipients : "hội thoại gửi"
+  campaigns |o--o{ booking_links : "link đặt lịch của campaign"
 ```
 
 ## 2. Phạm vi bảng và role DB
@@ -239,6 +251,20 @@ Bổ sung S5-01a (thiết kế mục 15; migration dự kiến 0061–0064, ki�
 | `shift_swap_requests` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `decided_by`, `decided_at`, `decision_reason`, `version`, `updated_at`; không DELETE | không | không | ngày nguồn/mẫu đích bất biến; duyệt cùng transaction xóa toàn bộ ca ngày nguồn và thêm các đoạn ca đích |
 | `shift_swap_request_history` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | `refuse_update_delete()` + `refuse_truncate()` |
 | `appointment_reminders` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `reason_code`, `sent_at`, `outbound_message_id`, `updated_at`; không DELETE | không | không | unique theo lịch + loại + giờ hẹn; mục 15 |
+
+### 2.3 Bảng S6: Campaign (S6-01; migration từ 0066, kiểm số trên origin/dev)
+
+Không ngoại lệ RLS mới, không role mới, không hàm `SECURITY DEFINER` mới; mọi đọc/ghi (kể cả job `campaign.dispatch`, `campaign.send` và bộ phát hiện opt-out) chạy `spa_app` trong `withTenant`. `spa_platform`, `spa_gateway`, `spa_relay` **không có quyền nào** trên mọi bảng dưới đây (test catalog âm từng bảng). `spa_app` không có TRUNCATE, không DELETE. Cột được UPDATE là các cột đánh `=` ở mục 16; danh sách dưới đây phải khớp đúng.
+
+| Bảng | Loại | `spa_app` | `spa_gateway` | `spa_platform` | Ghi chú |
+| --- | --- | --- | --- | --- | --- |
+| `opt_outs` | tenant, trạng thái hiện tại | SELECT, INSERT; UPDATE chỉ `status`, `source`, `source_message_id`, `source_message_sent_at`, `changed_by`, `changed_at`, `updated_at`; không DELETE | không | không | PK `(tenant_id, customer_id)`; quyết định 44 |
+| `opt_out_events` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | `refuse_update_delete()` + `refuse_truncate()` |
+| `segments` | tenant | SELECT, INSERT; UPDATE chỉ `name`, `filter`, `filter_version`, `status`, `archived_at`, `version`, `updated_at`; không DELETE | không | không | lưu trữ thay xóa; `branch_id`, `created_by` bất biến |
+| `campaigns` | tenant | SELECT, INSERT; UPDATE chỉ `name`, `status`, `segment_id`, `template`, `filter_snapshot`, `filter_version`, `rules_snapshot`, `starts_at`, `approved_by`, `approved_at`, `rejection_reason`, `paused_by`, `pause_reason`, `paused_at`, `edited_since_approval`, `completed_at`, `cancelled_at`, `version`, `updated_at`; không DELETE | không | không | `branch_id`, `channel_account_id`, `kind`, `created_by` bất biến |
+| `campaign_status_history` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | `refuse_update_delete()` + `refuse_truncate()` |
+| `campaign_recipients` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `reason_code`, `message_id`, `message_sent_at`, `queued_at`, `decided_at`, `updated_at`; không DELETE | không | không | `campaign_id`, `channel_account_id`, `customer_id`, `conversation_id` bất biến; quyết định 42, 43, 46 |
+| `booking_links` (bổ sung) | tenant | thêm `campaign_id` vào GRANT INSERT; **không** UPDATE cột này | không | không | quyết định 47; mục 16 |
 
 ## 3. Tổ chức
 
@@ -443,6 +469,16 @@ Quyết định S5 (S5-01a, 20/11/2026):
 
 40. **A. Chồng ca bằng khóa dòng, giữ quyết định 34.** Mọi ghi ca, nghỉ, lịch, giữ chỗ đều khóa `resources` liên quan (id tăng dần, nếu có) → **mọi dòng `branch_performers` của người liên quan trên toàn tenant**, `ORDER BY user_id, branch_id`, rồi kiểm chồng lấn và khả dụng trong cùng transaction. Dùng `FOR NO KEY UPDATE` như phần khóa chống trùng ở mục 14 (S4-06) để tương thích `KEY SHARE` của FK; không thêm thứ tự khóa thứ hai. Ca/nghỉ của một người và lịch/giữ chỗ chiếm người làm được kiểm **trên toàn tenant**, kể cả khác cơ sở. Duyệt đổi ca cũng giữ khóa đến khi xóa toàn bộ `shifts` của người xin tại cơ sở trong `source_work_date`, thêm các đoạn mẫu đích cho `target_work_date`, cập nhật trạng thái yêu cầu, lịch sử và audit/outbox cùng hoàn tất. **Phương án loại:** exclusion constraint `tstzrange` (cần `btree_gist`, R3, đụng `deploy/`); advisory lock theo ngày (khóa thô, tạo thứ tự khóa thứ hai). **Tiêu chí:** 20 yêu cầu song song, kể cả khi ca/nghỉ vừa đổi, không ra hai ca chồng, hai lịch chồng hay lịch mới được nhận ngoài ca (S5-16); lịch có sẵn bị ảnh hưởng chỉ cảnh báo theo Q-48 (a), không tự hủy/đổi.
 41. **B. Khả dụng theo ca tính từ khoảng thời gian.** `computeAvailableSlots` nhận thêm tập khoảng "được làm" từ `shifts` của cơ sở, trừ khoảng nghỉ `approved` của người làm trên toàn tenant; tiếp tục trừ lịch/giữ chỗ và dọn phòng theo quyết định 36. `use_shifts = false` không truyền tập khoảng mới, giữ nguyên đường cũ và kết quả S4. "Lịch bị ảnh hưởng" ở cơ sở `use_shifts = true` là lịch `pending|confirmed|checked_in` có khung `[starts_at, blocked_until)` không nằm trọn trong khoảng ca được làm hoặc chạm nghỉ đã duyệt; tính lúc truy vấn, không có bảng trạng thái. Ca/nghỉ đổi chỉ cảnh báo, người có `appointment.approve` xử lý (Q-48 (a)). **Phương án loại:** bảng khả dụng materialize và bảng trạng thái lịch bị ảnh hưởng (dễ lệch dữ liệu khi ca/nghỉ/lịch đổi). **Tiêu chí:** test bảng nhiều đoạn ca/nghỉ, biên dọn phòng, người làm nhiều cơ sở; hồi quy `use_shifts = false` y hệt S4; danh sách ảnh hưởng tự hết khi lịch được xử lý hoặc ca được khôi phục; cổng đua S5-16 và p95 khả dụng < 300 ms với 30 người làm, 200 lịch/cơ sở/ngày.
+
+Quyết định S6 (S6-01, 24/11/2026; cook chọn, chủ dự án có thể đổi):
+
+42. **Trần tần suất tuần tự hóa bằng khóa dòng `customers` `FOR NO KEY UPDATE`, không advisory lock.** Job `campaign.dispatch` xử lý **mỗi người nhận một transaction**: `campaigns` `FOR SHARE` (trạng thái còn `running`) → hồ sơ giữ lại (theo `merged_into_id`) `customers` `FOR NO KEY UPDATE` → đếm `campaign_recipients` `status IN ('queued','sent')` có `queued_at >= now() - interval '7 days'` trên **mọi hồ sơ của chuỗi gộp** và mọi campaign của tenant → kiểm các quy tắc còn lại → chèn recipient `queued` (hoặc `skipped` + mã lý do) + outbox job `campaign.send`, cùng commit. **Thứ tự khóa toàn cục:** `channel_accounts` → `campaigns` → `customers` → `campaign_recipients` → `conversations` → `messages`. Ingest và tự gán của quyết định 21 (`customers` → `conversations` → `messages`) là dãy con; job gửi: `campaigns` `FOR SHARE` → recipient `FOR UPDATE`, **không khóa `customers`**; tạm dừng/hủy: `campaigns` → `campaign_recipients`; tự tạm dừng do kênh: `channel_accounts` → `campaigns`; opt-out: `customers` → `opt_outs`; không chạm khóa `resources`/`branch_performers` của quyết định 34, 40. Mọi đường tự tạm dừng (ngưỡng lỗi sau khi ghi kết quả một recipient, kênh rớt, tenant bị tạm ngưng) khóa `campaigns` **trước** mọi dòng `campaign_recipients`: đọc tỉ lệ lỗi trong một transaction ngắn riêng, rồi mở transaction mới `campaigns` → `campaign_recipients`; không bao giờ đi recipient → `campaigns` (ngược chiều tạm dừng/hủy, có nguy cơ deadlock). Ghi kết quả gửi (quyết định 46) khóa dòng `campaign_recipients` trước `messages`, đúng thứ tự toàn cục `campaign_recipients` → `conversations` → `messages`. Mỗi transaction chỉ giữ **một** khóa khách nên không tạo vòng với gộp khách (khóa hai hồ sơ). **Phương án loại:** advisory lock theo khách (khóa theo id hồ sơ bị lọt khi hai campaign nhắm hai hồ sơ của cùng chuỗi gộp, và thêm một thứ tự khóa thứ hai như quyết định 34 đã loại). Nạp dần: mỗi tài khoản gửi giữ tối đa 20 recipient `queued` (US-CMP-10). Idempotent: unique `(tenant_id, campaign_id, customer_id)` + `external_message_id` UUID v5 theo `(campaign_id, customer_id)`, nên chạy lại điều phối, worker khởi động lại hay hai worker song song đều ra tối đa một tin mỗi người nhận.
+43. **Tin campaign tạo muộn nhất, trong job `campaign.send` v1 `{recipientId}`** (hàng đợi `send-<channel_account_id>`, ưu tiên `campaign`): sau khi giữ chỗ rate limit, trong **cùng transaction** kiểm lại quy tắc (khung giờ, opt-out, chăm sóc tay, trạng thái campaign), chèn dòng `messages` `origin = 'campaign'` (cùng link đặt lịch nếu mẫu có `{link_dat_lich}`, quyết định 47) và claim lần 0 (`send_attempts = 1`, `send_error = 'unknown'`), ghi `campaign_recipients.message_id`/`message_sent_at`, commit **trước** khi đẩy sang kênh; recipient đã có `message_id` (job chạy lại) thì đi nhánh settle của `message.send`. Tin bị bỏ không bao giờ có dòng `messages` nên không thể bị gửi; bỏ sau khi đã giữ chỗ thì `releaseSend`. Không đổi CHECK của `messages`; quyết định 9 giữ nguyên. **Phương án loại:** tạo tin lúc nạp + `send_error = 'cancelled'` (đổi CHECK trên bảng phân vùng, hộp chat hiện bong bóng đã hủy); tạo tin ngay trước khi thêm job (job vẫn chờ rate limit, tin bị bỏ thì không DELETE được dòng vì `spa_app` không có DELETE trên `messages`). Lệch chữ với US-CMP-10 ("mỗi người nhận hợp lệ tạo một dòng `messages` `queued` + job `message.send`"): chủ dự án đọc lại.
+44. **Opt-out = `opt_outs` (trạng thái hiện tại, một dòng mỗi hồ sơ) + `opt_out_events` (append-only).** Khách không nhận nếu **bất kỳ** hồ sơ trong chuỗi gộp có `opted_out`; "đồng ý nhận lại" đặt mọi dòng của chuỗi về `opted_in`, mỗi dòng đổi ghi một sự kiện. Không dùng `consents` (đồng ý xử lý dữ liệu da/sức khỏe là khái niệm khác, quyết định 30).
+45. **Duyệt chụp bộ lọc và quy tắc vào campaign** (`filter_snapshot`, `rules_snapshot`); lúc điều phối và lúc gửi, quy tắc hiệu lực là **chặt hơn** giữa bản chụp và cài đặt hiện tại của tenant (khung giờ giao nhau, tần suất và ngưỡng lỗi lấy số nhỏ hơn), nên đổi cài đặt chỉ siết được campaign đã duyệt (US-CMP-15).
+46. **`campaign_recipients.status` do lõi ghi** (điều phối, job gửi, settle kết quả); giao diện kết quả đọc `messages.send_status` qua cặp `(message_id, message_sent_at)`, không nhân bản số liệu. `sent` của recipient gồm cả tin `unknown` (không thử lại, vẫn tính vào trần tần suất).
+47. **Link đặt lịch của campaign** (`booking_links.campaign_id`) không tính vào trần 3 link `booking` còn hạn của một khách (đếm `WHERE campaign_id IS NULL`), không thu hồi link do nhân viên tạo; `created_by` = người tạo campaign, `conversation_id` = hội thoại của recipient (cùng cơ sở theo quyết định 37).
+48. **Campaign bật theo gói**: giá trị `campaign` trong `plans.features` (theo đề xuất (a) của Q-57); `spa_app` đã có SELECT `plans`. Gói thiếu cờ → 403 `CAMPAIGN_DISABLED` cho API segment/campaign/cài đặt campaign và job điều phối không nạp thêm; ghi/đọc opt-out và phát hiện từ khóa **không** phụ thuộc gói.
 
 Mã audit mới S3 (chỉ id và mã, không nội dung; S3-02/S3-05 thêm vào `apps/api/src/modules/audit/audit-entry.ts`, hiện chưa có): `customer.assignee_added`, `customer.assignee_removed` (đối tượng `customer`; trường `user_id`, `kind`, `mode` = `auto` \| `manual`, `conversation_id`; S3-06a), `quick_reply.changed` (đối tượng `quick_reply`; trường `action`, `branch_id`; S3-08b), `push.subscription_changed` (id, action; không endpoint), `notification_settings.changed` (user_id, khóa đã đổi), `internal_note.deleted` (đối tượng `internal_note`; trường `conversation_id`; S3-07a), `message.recalled_viewed` (đối tượng `message`; trường `conversation_id`; S3-09b). Đổi `inbox.slaMinutes`, `push.privacyMode`, `clinical.consentTextVersion` dùng mã đã có `tenant.settings_changed`.
 
@@ -813,6 +849,29 @@ Ingest S2-09 phải đặt `source_url=NULL`, tạo dòng `failed` kèm `error_c
 | US-BKG-19 nhắc lịch 24h/2h | `appointment_reminders` (15), `appointments` (14), `tenants.settings` (mẫu/cờ nhắc; dùng quyền settings hiện có) | `booking-settings.md`, `appointments.md` (kết quả nhắc) |
 | US-BKG-20 Đã nhận | `appointments.performer_ack_at`, `appointments.performer_ack_by` (15) | `my-day.md`, `appointments.md`, `dashboard.md` |
 | US-BKG-21 lịch bị ảnh hưởng | truy vấn `shifts`, `time_off_requests`, `branch_booking_settings.use_shifts` (15) + `appointments` (14); quyết định 41, không bảng trạng thái | `appointments.md` (Cần xử lý), `dashboard.md` |
+
+### Truy vết story S6 (US-CMP-01…16) → bảng / endpoint / wireframe
+
+Endpoint và tên job là dự kiến cho S6-05…; số mục trong ngoặc là mục của file này. Wireframe là `campaigns.md` trừ khi ghi khác; "Người nhận" là tab của mục Chi tiết, máy trạng thái ở mục 16.
+
+| Story | Bảng (mục) | Endpoint / job | Wireframe |
+| --- | --- | --- | --- |
+| US-CMP-01 segment động | `segments` (16), `customers`, `customer_tags`, `customer_assignees` (9), `appointments` (14) | `GET/POST/PATCH /api/segments`, `POST /api/segments/preview` | Segment |
+| US-CMP-02 danh sách và chi tiết | `campaigns`, `campaign_status_history`, `campaign_recipients` (16), `channel_accounts` (8) | `GET /api/campaigns`, `GET /api/campaigns/:id` | Danh sách, Chi tiết; `app-shell.md` (mục Campaign chăm sóc) |
+| US-CMP-03 tạo broadcast | `campaigns`, `segments`, `booking_links.campaign_id` (16), `channel_accounts` (8), `plans.features` (3) | `POST /api/campaigns`, `PATCH /api/campaigns/:id`, `POST /api/campaigns/:id/submit` | Tạo campaign |
+| US-CMP-04 duyệt | `campaigns.filter_snapshot`, `rules_snapshot`, `approved_by`, `rejection_reason`, `campaign_status_history` (16); quyết định 45 | `POST /api/campaigns/:id/approve`, `/:id/reject` | Chi tiết, máy trạng thái (16) |
+| US-CMP-05 khung giờ | `tenants.settings.campaign`, `campaigns.rules_snapshot`, `starts_at` (16) | job `campaign.dispatch`, `campaign.send` | Tạo campaign, Cài đặt → Campaign |
+| US-CMP-06 tần suất | `campaign_recipients.queued_at`, `status` (16), `customers` (9); quyết định 42 | job `campaign.dispatch` | Người nhận |
+| US-CMP-07 opt-out | `opt_outs`, `opt_out_events` (16), `messages` (10), outbox `message.received` (6); quyết định 44 | `POST /api/customers/:id/opt-out`, `/api/customers/:id/opt-in`; tiêu thụ `message.received` | Hồ sơ khách và hộp chat, Người nhận |
+| US-CMP-08 bỏ qua chăm sóc tay | `conversations`, `messages` (10), `campaign_recipients.reason_code` (16) | job `campaign.dispatch`, `campaign.send` (kiểm lại) | Người nhận |
+| US-CMP-09 chỉ khách CRM | `campaign_recipients.conversation_id` (16), `conversations` (10), `customers` (9) | job `campaign.dispatch` | Tạo campaign, Người nhận |
+| US-CMP-10 hàng đợi theo tài khoản | `campaign_recipients` (16), `messages` `origin = 'campaign'` (10); quyết định 42, 43 | job `campaign.dispatch`, `campaign.send` (`send-<channel_account_id>`, ưu tiên `campaign`) | Chi tiết |
+| US-CMP-11 tự tạm dừng | `campaigns.pause_reason`, `campaign_status_history`, `campaign_recipients` (16), `channel_accounts` (8), `tenants` (3) | job `campaign.dispatch`, `campaign.send`; `POST /api/campaigns/:id/resume` | Danh sách, Chi tiết, máy trạng thái (16) |
+| US-CMP-12 tạm dừng, tiếp tục, hủy | `campaigns.version`, `edited_since_approval`, `campaign_status_history` (16) | `POST /api/campaigns/:id/pause`, `/:id/resume`, `/:id/cancel` | Chi tiết, máy trạng thái (16) |
+| US-CMP-13 kết quả người nhận | `campaign_recipients` (16), `messages.send_status` (10); quyết định 46 | `GET /api/campaigns/:id/recipients` | Người nhận |
+| US-CMP-14 khách trả lời | `conversations`, `messages` (10), `customer_assignees` (9); không bảng mới | luồng tin vào sẵn có; tiêu thụ `message.received` cho opt-out | Hồ sơ khách và hộp chat |
+| US-CMP-15 cài đặt campaign | `tenants.settings.campaign` (16), `plans.features` (3); quyết định 45, 48 | `GET/PATCH /api/tenant/settings/campaign` | Cài đặt → Campaign |
+| US-CMP-16 thông báo, realtime | `notifications`, `user_notification_settings`, `push_subscriptions` (12), outbox (6), `campaigns` (16) | outbox → thông báo/Web Push; realtime phòng campaign | Danh sách, Chi tiết; `app-shell.md` |
 
 ## 12. Chat S3 + push (S3-01; chat: migration 0042 (S3-02a), 0043 (S3-02b); push: migration 0048 (S3-05a))
 
@@ -1259,3 +1318,154 @@ Q-47: mốc 24h/2h, bỏ nhắc 24h đã qua; nhắc 2h chỉ khi còn ≥ 30 ph
 | `performer_ack_by` | uuid null | FK `(tenant_id, performer_ack_by)` → `users (tenant_id, id)`; index `(tenant_id, performer_ack_by) WHERE performer_ack_by IS NOT NULL` |
 
 CHECK `(performer_ack_at IS NULL) = (performer_ack_by IS NULL)`. Thêm **đúng hai cột này** vào GRANT UPDATE hiện có của `appointments`, giữ trigger `keys_final` và mọi cột bất biến ở mục 14. Server yêu cầu `appointment.view` phủ lịch và `performer_user_id = tôi`, người khác → 404; thao tác nhận idempotent. Server xóa **cả hai cột** trong cùng transaction khi đổi người làm hoặc dời giờ để nhận lại; audit `appointment.acknowledged` chỉ id, realtime chỉ người có quyền xem. Không thêm cơ chế tự nhận lịch chưa gán (Q-46 (a)).
+
+## 16. Campaign (S6-01; migration từ 0066: S6-02, S6-03, S6-04)
+
+Brief §10, §3, §6, §7; US-CMP-01…16; quyết định 42–48. Mọi bảng mới dưới đây có `id uuid` khóa chính UUID v7 (trừ `opt_outs`: PK `(tenant_id, customer_id)`, một dòng mỗi hồ sơ), `tenant_id uuid not null`, `UNIQUE (tenant_id, id)`, `created_at`, `updated_at timestamptz not null default now()` lưu UTC (lịch sử append-only không có `updated_at`, `created_at default clock_timestamp()`); mọi FK là FK tổng hợp bắt đầu bằng `tenant_id`, `ON DELETE RESTRICT`. ENABLE + FORCE RLS + policy `tenant_isolation` (USING + WITH CHECK theo `current_setting('app.tenant_id')::uuid`) + GRANT cho `spa_app` **trong cùng migration**, trigger `refuse_truncate()` trên từng bảng. Mọi cột mã lý do (`reason_code`) là mã, không văn bản tự do: CHECK `~ '^[a-z][a-z0-9_]{0,39}$'` khi khác null. Quyền theo role ở mục 2.3; cột `=` là cột `spa_app` có UPDATE (cùng `updated_at`), cột còn lại bất biến sau INSERT. Log, audit, outbox và payload job/realtime/push chỉ chứa id + mã: không tên khách, SĐT, nội dung mẫu, giá trị bộ lọc, lý do từ chối.
+
+Phạm vi theo đề xuất của các câu Q-49…Q-57 (`open-questions.md`), cook không tự trả lời: theo đề xuất (b) của Q-49 cho S6 coi mọi khách là "chưa rõ kết bạn" (không cột kết bạn); theo đề xuất (a) của Q-50 người nhận cần hội thoại 1–1 trên đúng tài khoản gửi, không có thì `skipped` `no_thread`; theo đề xuất (1a), (2a), (3a), (4a) của Q-51 từ khóa opt-out cố định của nền tảng, không gửi tin xác nhận; theo đề xuất (a) của Q-52 cờ "Campaign cần duyệt" mặc định bật; theo đề xuất (a) của Q-53 ngưỡng tự tạm dừng; theo đề xuất (a) của Q-54 quy tắc chăm sóc tay; theo đề xuất (a) của Q-55 tenant chỉ siết; theo đề xuất (a) của Q-56 nội dung chỉ chữ + biến; theo đề xuất (a) của Q-57 bật theo gói (quyết định 48).
+
+### `opt_outs` (S6-02)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `tenant_id`, `customer_id` | uuid not null | | **PK `(tenant_id, customer_id)`**; FK `(tenant_id, customer_id)` → `customers (tenant_id, id)` |
+| `status` | text not null | = | CHECK `IN ('opted_out','opted_in')` |
+| `source` | text not null | = | CHECK `IN ('customer_keyword','staff')` |
+| `source_message_id`, `source_message_sent_at` | uuid, timestamptz null | = | cặp khóa tin khách gửi từ khóa; **không FK** (`messages` phân vùng theo `sent_at`); CHECK `(source_message_id IS NULL) = (source_message_sent_at IS NULL)`; CHECK `source <> 'customer_keyword' OR source_message_id IS NOT NULL` |
+| `changed_by` | uuid null | = | FK `(tenant_id, changed_by)` → `users (tenant_id, id)`; null = hệ thống (từ khóa); CHECK `source <> 'staff' OR changed_by IS NOT NULL` |
+| `changed_at` | timestamptz not null | = | mốc đổi trạng thái gần nhất |
+| `created_at`, `updated_at` | timestamptz not null default now() | = (`updated_at`) | UTC |
+
+Index `(tenant_id, changed_by) WHERE changed_by IS NOT NULL`. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ cột `=`; không DELETE. Ghi bằng `INSERT … ON CONFLICT (tenant_id, customer_id) DO UPDATE` dưới khóa `customers` `FOR NO KEY UPDATE` của hồ sơ (quyết định 42: `customers` → `opt_outs`), cùng transaction với `opt_out_events`, audit `customer.opt_out_changed` (id + mã) và outbox. Hiệu lực theo chuỗi gộp và nhận lại theo quyết định 44; hook `reminderOptedOut` của nhắc lịch (S5) đọc bảng này.
+
+### `opt_out_events` (S6-02, append-only)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `id`, `tenant_id` | uuid not null | | `UNIQUE (tenant_id, id)` |
+| `customer_id` | uuid not null | | FK `(tenant_id, customer_id)` → `customers (tenant_id, id)` |
+| `action` | text not null | | CHECK `IN ('opted_out','opted_in')` |
+| `source` | text not null | | CHECK `IN ('customer_keyword','staff')` |
+| `reason_code` | text not null | | CHECK `IN ('keyword','customer_request','entered_by_mistake')`; CHECK `(source = 'customer_keyword') = (reason_code = 'keyword')` |
+| `actor_user_id` | uuid null | | FK `(tenant_id, actor_user_id)` → `users (tenant_id, id)`; null = hệ thống; CHECK `(source = 'staff') = (actor_user_id IS NOT NULL)` |
+| `source_message_id`, `source_message_sent_at` | uuid, timestamptz null | | như `opt_outs`; CHECK cặp; CHECK `(source = 'customer_keyword') = (source_message_id IS NOT NULL)` |
+| `created_at` | timestamptz not null default clock_timestamp() | | **không `updated_at`** |
+
+**UNIQUE `(tenant_id, source_message_id)` WHERE `source_message_id IS NOT NULL`** (bộ phát hiện từ khóa chạy lại sự kiện `message.received` không ghi trùng). Index `(tenant_id, customer_id, created_at, id)`, `(tenant_id, actor_user_id) WHERE actor_user_id IS NOT NULL`. GRANT `spa_app`: SELECT, INSERT theo cột (không `created_at`); **REVOKE UPDATE, DELETE**; trigger `refuse_update_delete()` + `refuse_truncate()` chặn cả chủ bảng.
+
+### `segments` (S6-03)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `id`, `tenant_id` | uuid not null | | `UNIQUE (tenant_id, id)` |
+| `branch_id` | uuid null | | FK `(tenant_id, branch_id)` → `branches (tenant_id, id)`; **null = toàn spa** (cần `campaign.create` `all`) |
+| `name` | text not null | = | CHECK `char_length(name) BETWEEN 1 AND 120` |
+| `filter` | jsonb not null | = | bộ lọc theo schema zod có phiên bản (chỉ id/mã/khoảng ngày, không văn bản tự do, không SĐT); CHECK `jsonb_typeof(filter) = 'object'` và `octet_length(filter::text) <= 8192` |
+| `filter_version` | smallint not null | = | CHECK `>= 1`; phiên bản schema của `filter` |
+| `status` | text not null default 'active' | = | CHECK `IN ('active','archived')` |
+| `archived_at` | timestamptz null | = | CHECK `(status = 'archived') = (archived_at IS NOT NULL)` |
+| `created_by` | uuid not null | | FK `(tenant_id, created_by)` → `users (tenant_id, id)` |
+| `version` | integer not null default 1 | = | CHECK `>= 1`; khóa lạc quan, 409 `VERSION_CONFLICT` |
+| `created_at`, `updated_at` | timestamptz not null default now() | = (`updated_at`) | UTC |
+
+**Unique index `(tenant_id, branch_id, name)` `NULLS NOT DISTINCT` WHERE `status = 'active'`** (PostgreSQL 16; hai segment toàn spa cùng tên cũng trùng). Index `(tenant_id, branch_id, status)`, `(tenant_id, created_by)`. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ cột `=`; không DELETE (đã dùng thì lưu trữ). Sửa segment đang được campaign `scheduled|running` dùng → 409 `SEGMENT_IN_USE` (kiểm ở service, campaign giữ `filter_snapshot`). Audit `segment.changed` (id, hành động, mã trường lọc đổi; không giá trị).
+
+### `campaigns` (S6-03)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `id`, `tenant_id` | uuid not null | | `UNIQUE (tenant_id, id)`, **`UNIQUE (tenant_id, id, branch_id)`** (đích FK của `booking_links`), **`UNIQUE (tenant_id, id, channel_account_id)`** (đích FK của `campaign_recipients`) |
+| `branch_id`, `channel_account_id` | uuid not null | | FK `(tenant_id, channel_account_id, branch_id)` → `channel_accounts (tenant_id, id, branch_id)`: tài khoản gửi thuộc đúng cơ sở; FK `(tenant_id, branch_id)` → `branches`; service chỉ nhận tài khoản `active` |
+| `kind` | text not null default 'broadcast' | | CHECK `kind = 'broadcast'` (S7 nới CHECK cho theo sự kiện, drip, tái kích hoạt) |
+| `name` | text not null | = | CHECK `char_length(name) BETWEEN 1 AND 120` |
+| `status` | text not null default 'draft' | = | CHECK `IN ('draft','pending_approval','scheduled','running','paused','auto_paused','completed','cancelled','rejected')`; chuyển theo "Máy trạng thái" dưới đây |
+| `segment_id` | uuid not null | = | FK `(tenant_id, segment_id)` → `segments (tenant_id, id)`; segment cùng cơ sở hoặc toàn spa: **kiểm ở service** |
+| `template` | text not null | = | CHECK `char_length(template) BETWEEN 1 AND 1000`; biến `{ten_khach}`, `{co_so}`, `{link_dat_lich}` (theo đề xuất (a) của Q-56); không log/audit nội dung |
+| `filter_snapshot` | jsonb null | = | bản chụp `segments.filter` lúc duyệt/lên lịch (quyết định 45); CHECK object và `octet_length(filter_snapshot::text) <= 8192` khi khác null |
+| `filter_version` | smallint null | = | phiên bản của `filter_snapshot`; CHECK `(filter_snapshot IS NULL) = (filter_version IS NULL)` |
+| `rules_snapshot` | jsonb null | = | bản chụp `tenants.settings.campaign` lúc duyệt; CHECK object khi khác null |
+| `starts_at` | timestamptz null | = | giờ bắt đầu, ở tương lai và trong khung gửi (service, 422 `OUTSIDE_SEND_WINDOW`); CHECK `starts_at IS NOT NULL OR status IN ('draft','cancelled')` |
+| `created_by` | uuid not null | | FK `(tenant_id, created_by)` → `users (tenant_id, id)` |
+| `approved_by`, `approved_at` | uuid, timestamptz null | = | FK `(tenant_id, approved_by)` → `users`; người lên lịch khi tắt duyệt; CHECK cặp cùng null/khác null |
+| `rejection_reason` | text null | = | CHECK `char_length <= 500`; CHECK `status <> 'rejected' OR rejection_reason IS NOT NULL`; chỉ người tạo và người duyệt thấy; **không vào log, audit, outbox** |
+| `paused_by` | uuid null | = | FK `(tenant_id, paused_by)` → `users`; null = hệ thống |
+| `pause_reason` | text null | = | CHECK `IN ('manual','error_rate','channel_down','tenant_suspended')`; CHECK `(status IN ('paused','auto_paused')) = (pause_reason IS NOT NULL)`, `status <> 'paused' OR pause_reason = 'manual'`, `status <> 'auto_paused' OR pause_reason <> 'manual'` |
+| `paused_at` | timestamptz null | = | CHECK `(pause_reason IS NULL) = (paused_at IS NULL)` |
+| `edited_since_approval` | boolean not null default false | = | sửa khi `paused|auto_paused` đặt true; tiếp tục thẳng chỉ khi false |
+| `completed_at`, `cancelled_at` | timestamptz null | = | CHECK `(status = 'completed') = (completed_at IS NOT NULL)`, `(status = 'cancelled') = (cancelled_at IS NOT NULL)` |
+| `version` | integer not null default 1 | = | CHECK `>= 1`; mọi chuyển trạng thái/sửa dùng `WHERE version = :v` (409 `VERSION_CONFLICT`) |
+| `created_at`, `updated_at` | timestamptz not null default now() | = (`updated_at`) | UTC |
+
+CHECK đã duyệt: `status NOT IN ('scheduled','running','paused','auto_paused','completed') OR (filter_snapshot IS NOT NULL AND rules_snapshot IS NOT NULL AND approved_at IS NOT NULL)`. Index `(tenant_id, branch_id, status)` (danh sách, đếm tối đa 5 campaign `scheduled|running` mỗi cơ sở), `(tenant_id, status, starts_at)` (job bắt đầu), `(tenant_id, segment_id)`, `(tenant_id, created_by)`, `(tenant_id, channel_account_id, status)` (tự tạm dừng theo tài khoản). GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ cột `=`; không DELETE. Trigger: `branch_id`, `channel_account_id`, `kind`, `created_by` bất biến (cột không có GRANT UPDATE; trigger chặn cả chủ bảng). Người duyệt khác người tạo khi bật duyệt (theo đề xuất (a) của Q-52): kiểm ở service. Audit `campaign.created`, `campaign.config_changed` (mã trường), `campaign.approved`, `campaign.rejected`, `campaign.stopped` (actor `system` khi tự tạm dừng).
+
+### `campaign_status_history` (S6-03, append-only)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `id`, `tenant_id` | uuid not null | | `UNIQUE (tenant_id, id)` |
+| `campaign_id` | uuid not null | | FK `(tenant_id, campaign_id)` → `campaigns (tenant_id, id)` |
+| `from_status` | text null | | null ở dòng tạo; khi có CHECK cùng 9 mã của `campaigns.status` |
+| `to_status` | text not null | | CHECK cùng 9 mã |
+| `actor_user_id` | uuid null | | FK `(tenant_id, actor_user_id)` → `users (tenant_id, id)`; **null = hệ thống** |
+| `reason_code` | text null | | mã (`manual`, `error_rate`, `channel_down`, `tenant_suspended`, `edited`, …), CHECK regex chung; không chứa lý do từ chối |
+| `created_at` | timestamptz not null default clock_timestamp() | | **không `updated_at`** |
+
+Index `(tenant_id, campaign_id, created_at, id)`, `(tenant_id, actor_user_id) WHERE actor_user_id IS NOT NULL`. Mỗi chuyển trạng thái ghi cùng transaction với `campaigns`. Cố ý không có `branch_id`: phạm vi lọc bằng JOIN `campaigns`. GRANT `spa_app`: SELECT, INSERT theo cột (không `created_at`); **REVOKE UPDATE, DELETE**; trigger `refuse_update_delete()` + `refuse_truncate()`.
+
+### `campaign_recipients` (S6-04)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `id`, `tenant_id` | uuid not null | | `UNIQUE (tenant_id, id)`; `id` là `recipientId` của job `campaign.send` |
+| `campaign_id`, `channel_account_id` | uuid not null | | FK `(tenant_id, campaign_id, channel_account_id)` → `campaigns (tenant_id, id, channel_account_id)` |
+| `customer_id` | uuid not null | | FK `(tenant_id, customer_id)` → `customers (tenant_id, id)`; hồ sơ giữ lại lúc điều phối |
+| `conversation_id` | uuid null | | FK `(tenant_id, conversation_id, channel_account_id)` → `conversations (tenant_id, id, channel_account_id)` (`conversations_message_account_key`): hội thoại 1–1 trên đúng tài khoản gửi; CHECK `status = 'skipped' OR conversation_id IS NOT NULL` |
+| `status` | text not null default 'pending' | = | CHECK `IN ('pending','queued','sent','failed','skipped')`; do lõi ghi (quyết định 46); `queued → pending` khi tạm dừng/ngoài khung giờ |
+| `reason_code` | text null | = | mã (`frequency_cap`, `opted_out`, `open_conversation`, `recent_contact`, `no_thread`, `outside_window`, `campaign_cancelled`, `blocked`, …), CHECK regex chung; CHECK `status NOT IN ('skipped','failed') OR reason_code IS NOT NULL` |
+| `message_id`, `message_sent_at` | uuid, timestamptz null | = | cặp khóa dòng `messages` tạo trong `campaign.send` (quyết định 43); **không FK** (`messages` phân vùng); CHECK cặp cùng null/khác null |
+| `queued_at` | timestamptz null | = | mốc vào hàng đợi gần nhất (đếm trần tần suất, quyết định 42); CHECK `status NOT IN ('queued','sent') OR queued_at IS NOT NULL` |
+| `decided_at` | timestamptz null | = | mốc kết quả cuối; CHECK `(status IN ('sent','failed','skipped')) = (decided_at IS NOT NULL)` |
+| `created_at`, `updated_at` | timestamptz not null default now() | = (`updated_at`) | UTC |
+
+**UNIQUE `(tenant_id, campaign_id, customer_id)`** (idempotent, quyết định 42). Index `(tenant_id, campaign_id, status)` (nạp dần, số liệu, danh sách), `(tenant_id, customer_id, queued_at) WHERE status IN ('queued','sent')` (trần tần suất), `(tenant_id, conversation_id, channel_account_id) WHERE conversation_id IS NOT NULL` (FK), `(tenant_id, message_id) WHERE message_id IS NOT NULL` (settle kết quả gửi). Cố ý không có `branch_id`: phạm vi lọc bằng JOIN `campaigns`. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ cột `=`; không DELETE. Tên khách chỉ hiện khi có `customer.view` phủ khách, SĐT luôn che.
+
+### `booking_links.campaign_id` (S6-04; bổ sung bảng mục 14)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `campaign_id` | uuid null | | FK `(tenant_id, campaign_id, branch_id)` → `campaigns (tenant_id, id, branch_id)`: link cùng cơ sở với campaign; CHECK `campaign_id IS NULL OR purpose = 'booking'`; index `(tenant_id, campaign_id, branch_id) WHERE campaign_id IS NOT NULL` |
+
+Thêm `campaign_id` vào GRANT INSERT của `spa_app`; **không** UPDATE cột này; giữ quyết định 37, 38 và trigger `revoked_final`. Link tạo trong `campaign.send` cùng transaction với tin (quyết định 43), hạn 7 ngày, chỉ token digest; không tính vào trần 3 link (quyết định 47).
+
+### `tenants.settings.campaign` (S6-04, zod; `spa_app` đã có UPDATE cột `settings`)
+
+| Khóa | Kiểu | Mặc định | Biên (chỉ siết, theo đề xuất (a) của Q-55) |
+| --- | --- | --- | --- |
+| `sendWindowStart`, `sendWindowEnd` | `HH:MM` giờ `Asia/Ho_Chi_Minh` | `08:00`, `20:00` | cả hai trong 08:00–20:00, `start < end` |
+| `maxPerCustomer7d` | integer | 2 | 1–2 |
+| `autoPauseErrorPct` | integer | 10 | 5–10 |
+| `approvalRequired` | boolean | true (theo đề xuất (a) của Q-52) | |
+
+Ngoài biên → 422. Chỉ Chủ sở hữu (quyền settings sẵn có) ghi; audit `tenant.settings_changed` với mã khóa `campaign.*`. Áp theo quyết định 45.
+
+### `plans.features` giá trị `campaign` (S6-04; bổ sung bảng mục 3)
+
+Giá trị mới `campaign` trong `plans.features` (text[] sẵn có); không đổi schema. Theo quyết định 48.
+
+### Máy trạng thái `campaigns.status`
+
+| Từ | Sang | Ai |
+| --- | --- | --- |
+| `draft`, `rejected` | `pending_approval`, `scheduled` | người tạo (`scheduled` chỉ khi được lên lịch thẳng, US-CMP-04) |
+| `pending_approval` | `scheduled`, `rejected` | người có `campaign.approve` theo US-CMP-04 |
+| `scheduled` | `running` | hệ thống (tới `starts_at`) |
+| `scheduled`, `running` | `paused` | `campaign.create` hoặc `campaign.approve` phủ cơ sở |
+| `running` | `auto_paused`, `completed` | hệ thống |
+| `paused`, `auto_paused` | `scheduled`, `running` | chỉ khi `edited_since_approval = false` (về `scheduled` nếu chưa tới `starts_at`) |
+| `paused`, `auto_paused` | `pending_approval` | mọi sửa nội dung, đối tượng hay quy tắc |
+| mọi trạng thái chưa cuối | `cancelled` | `campaign.create` hoặc `campaign.approve` phủ cơ sở; người nhận `pending` → `skipped` `campaign_cancelled` |
+
+Ghi chú: campaign `scheduled` không bị tự tạm dừng khi kênh rớt hay tenant bị tạm ngưng (chưa gửi gì). Tới `starts_at`, job điều phối kiểm lại; nếu kênh rớt hoặc tenant bị tạm ngưng thì chuyển `scheduled` → `running` → `auto_paused` với `pause_reason` `channel_down`/`tenant_suspended` trước khi gửi bất kỳ tin nào.
+
+Trạng thái cuối: `completed`, `cancelled`. Chuyển sai → 409 `INVALID_TRANSITION`; mỗi chuyển ghi `campaign_status_history` + audit cùng transaction.
