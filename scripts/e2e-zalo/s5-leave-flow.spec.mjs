@@ -40,7 +40,7 @@ function takeHandoff() {
     throw new Error('E2E_S5B_HANDOFF must be under the e2e handoff directory');
   try {
     const h = JSON.parse(readFileSync(file, 'utf8'));
-    if (!(UUID.test(h?.tenantId) && typeof h.host === 'string' && /^[a-z0-9.-]+$/.test(h.host) &&
+    if (!(UUID.test(h?.tenantId) && UUID.test(h.accountId) && typeof h.host === 'string' && /^[a-z0-9.-]+$/.test(h.host) &&
       h.host.endsWith(`.${ROOT_DOMAIN}`) && h.owner?.login && h.owner?.password &&
       ['manager', 'saleA', 'ktv', 'otherKtv'].every((key) => isPerson(h[key])) &&
       typeof h.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(h.date) &&
@@ -342,7 +342,26 @@ async function loginToken(h, person) {
   if (res.status !== 200 || typeof res.body?.accessToken !== 'string') throw new Error('login');
   return res.body.accessToken;
 }
+async function devices(h, token) {
+  const list = await api(h.host, 'GET', '/push/subscriptions', undefined, token);
+  if (list.status !== 200 || !Array.isArray(list.body?.items)) throw new Error('devices');
+  return list.body.items;
+}
 async function cleanup(h) {
+  for (const person of [h.saleA, h.manager, h.ktv, h.otherKtv]) {
+    try {
+      const token = await loginToken(h, person);
+      for (const device of await devices(h, token)) {
+        const res = await api(h.host, 'DELETE', `/push/subscriptions/${device.id}`, undefined, token);
+        if (res.status < 200 || res.status >= 300) throw new Error('remove');
+      }
+    } catch { console.log('e2e-zalo: S5b cleanup failed (remove device)'); }
+  }
+  try {
+    const token = await loginToken(h, h.owner);
+    const res = await api(h.host, 'DELETE', `/channel-accounts/${h.accountId}`, undefined, token);
+    if (res.status < 200 || res.status >= 300) throw new Error('remove');
+  } catch { console.log('e2e-zalo: S5b cleanup failed (remove account)'); }
   try {
     rmSync(join(CONTROL_DIR, 'allow', h.tenantId), { force: true });
   } catch { console.log('e2e-zalo: S5b cleanup failed (allowlist)'); }
