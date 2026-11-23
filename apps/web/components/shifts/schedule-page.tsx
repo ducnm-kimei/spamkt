@@ -2,6 +2,7 @@
 
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -26,8 +27,10 @@ import {
   useScheduleRealtime,
   viewBranches,
 } from '@/lib/shifts/queries';
+import { AssignShiftDialog, type AssignCell } from './assign-shift-dialog';
 import { DayGrid, WeekGrid } from './schedule-grid';
 import { ScheduleList } from './schedule-list';
+import { WeekActions } from './week-actions';
 
 type ScheduleTab = 'ngay' | 'tuan' | 'nguoi';
 const TABS: readonly ScheduleTab[] = ['ngay', 'tuan', 'nguoi'];
@@ -63,6 +66,10 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
   const weekEnd = dateAtOffset(monday, 6);
   const range = tab === 'ngay' ? { from: date, to: date } : { from: monday, to: weekEnd };
   const canAppointments = can(me, 'appointment.view');
+  // Display only: the API enforces shift.manage; a 403 hides the actions until the page reloads.
+  const [revoked, setRevoked] = useState(false);
+  const [assignCell, setAssignCell] = useState<AssignCell | null>(null);
+  const canManage = can(me, 'shift.manage') && !revoked;
 
   const shifts = useBranchShifts(branchId, range);
   const timeOff = useBranchTimeOff(branchId, range);
@@ -80,6 +87,13 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
   );
   const userId =
     roster.find((p) => p.userId === search.get('user'))?.userId ?? roster[0]?.userId ?? '';
+
+  const nameOf = (id: string) => roster.find((p) => p.userId === id)?.displayName ?? '';
+  const assignDefault = (): AssignCell | null => {
+    const id = tab === 'nguoi' ? userId : (roster[0]?.userId ?? '');
+    return id ? { userId: id, workDate: date } : null;
+  };
+  const onAssign = canManage ? setAssignCell : undefined;
 
   const href = (next: { tab?: ScheduleTab; date?: string; branch?: string; user?: string }) => {
     const params = new URLSearchParams(search.toString());
@@ -109,7 +123,12 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
         isDoctor: false,
       });
   const people = [...roster, ...extra.values()];
-  const empty = segments.length === 0 && offItems.length === 0 && appts.length === 0;
+  // A manager still gets the grid when it is empty: that is where the first shifts are assigned.
+  const empty =
+    segments.length === 0 &&
+    offItems.length === 0 &&
+    appts.length === 0 &&
+    !(canManage && roster.length > 0);
   const weekList = weekDates(monday).map((day) => ({
     day,
     people: mobileEntries(people, segments, offItems, appts, day, unassignedName).filter(
@@ -162,6 +181,7 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
             timeOff={offItems}
             appts={appts}
             unassignedName={hasUnassigned ? unassignedName : null}
+            onAssign={onAssign}
           />
           <div className="lg:hidden">
             <ScheduleList people={weekList.find((d) => d.day === date)?.people ?? []} />
@@ -177,6 +197,7 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
             shifts={segments}
             timeOff={offItems}
             onSelectDay={(day) => href({ tab: 'ngay', date: day })}
+            onAssign={onAssign}
           />
           <div className="flex flex-col gap-4 lg:hidden">
             {weekList.map(({ day, people: list }) => (
@@ -317,7 +338,28 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
                 </Notice>
               </div>
             ) : null}
+            {canManage && tab !== 'ngay' && roster.length > 0 ? (
+              <div className="mb-3">
+                <WeekActions
+                  branchId={branchId}
+                  monday={monday}
+                  userId={tab === 'nguoi' ? userId : null}
+                  onAssign={() => setAssignCell(assignDefault())}
+                  onForbidden={() => setRevoked(true)}
+                />
+              </div>
+            ) : null}
             {body()}
+            {canManage ? (
+              <AssignShiftDialog
+                branchId={branchId}
+                cell={assignCell}
+                personName={assignCell ? nameOf(assignCell.userId) : ''}
+                shifts={segments}
+                onClose={() => setAssignCell(null)}
+                onForbidden={() => setRevoked(true)}
+              />
+            ) : null}
           </section>
         </>
       )}

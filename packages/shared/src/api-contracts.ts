@@ -25,6 +25,8 @@ export const problemSchema = z.object({
   instance: z.string().startsWith('/'),
   requestId: z.string(),
   detail: z.string().max(PROBLEM_DETAIL_MAX).optional(),
+  // Business extras the server may attach (e.g. the dates of a SHIFT_OVERLAP); nothing else passes.
+  details: z.object({ dates: z.array(z.string()).max(84) }).optional(),
 });
 export type Problem = z.infer<typeof problemSchema>;
 
