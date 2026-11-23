@@ -5933,6 +5933,19 @@
             "maxLength": 500,
             "type": "string"
           },
+          "details": {
+            "description": "Business extras of a 4xx (e.g. the dates of a SHIFT_OVERLAP); nothing else passes.",
+            "properties": {
+              "dates": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 84,
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
           "instance": {
             "description": "Route pattern of the request (never raw ids), or /:unmatched.",
             "pattern": "^/",

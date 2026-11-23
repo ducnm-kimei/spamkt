@@ -55,6 +55,15 @@ export class ProblemDto implements Problem {
     description: 'Only on a 4xx carrying a business code.',
   })
   detail?: string;
+
+  @ApiPropertyOptional({
+    type: 'object',
+    properties: { dates: { type: 'array', items: { type: 'string' }, maxItems: 84 } },
+    required: ['dates'],
+    description:
+      'Business extras of a 4xx (e.g. the dates of a SHIFT_OVERLAP); nothing else passes.',
+  })
+  details?: { dates: string[] };
 }
 
 /** What a problem response may add to its description: response headers (e.g. Retry-After). */
