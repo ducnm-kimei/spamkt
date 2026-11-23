@@ -1,9 +1,11 @@
 export const S3_SETUP_EXIT = 20;
 export const S4_SETUP_EXIT = 30;
+export const S5_SETUP_EXIT = 40;
 
 const SETUP_FAILURE_EXIT_CODES = {
   'e2e-setup-s3': S3_SETUP_EXIT,
   'e2e-setup-s4': S4_SETUP_EXIT,
+  'e2e-setup-s5': S5_SETUP_EXIT,
 } as const;
 
 export type SmokeMode = '' | 'e2e-setup' | keyof typeof SETUP_FAILURE_EXIT_CODES;

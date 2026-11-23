@@ -362,7 +362,8 @@ smoke-zalo: ## Full-stack Zalo smoke with the fake zca SDK on this project's sta
 # S3 (queue + one push -> reply -> auto-assign -> transfer -> @mention -> clinical tab refused), plus
 # the S4 setup/handoff guard (S4-16f; booking-flow steps arrive in S4-16g).
 # Exit codes as smoke-zalo: 10-17 the failing S2 step, 20-28 the failing S3 step,
-# 30-39 the S4 setup and booking-flow steps, 4 gateway/worker.
+# 30-39 the S4 setup and booking-flow steps, 40-46 the S5 setup and work-schedule grid steps (S5-13d,
+# no Zalo account connected), 4 gateway/worker.
 e2e-zalo: ## Browser e2e with the fake zca SDK and a recording push transport (S2 connect/reply, S3 queue/push/assign/mention; never real Zalo)
 	COMPOSE="$(COMPOSE)" MAKE="$(MAKE)" TOOLS_BUILD="$(TOOLS_BUILD)" sh scripts/smoke-zalo.sh --e2e
 

@@ -145,6 +145,18 @@ describe('schedule page', () => {
     expect(screen.queryByText('Bình Trần')).toBeNull();
   });
 
+  it('a user whose shift.view is only own still gets the grid of their branch', async () => {
+    const own = { all: false, branchIds: [], assigned: false, own: true };
+    respond({ performers: [AN], shifts: [shift('u1')] });
+    show({ ...makeMe(), permissions: { 'shift.view': own, 'appointment.view': own } });
+    const table = await waitFor(gridTable);
+    expect(
+      within(table)
+        .getAllByRole('columnheader')
+        .map((h) => h.textContent),
+    ).toEqual(['Giờ', 'An Nguyễn']);
+  });
+
   it('shows the empty state for an empty roster without crashing', async () => {
     respond({ performers: [], shifts: [] });
     show();

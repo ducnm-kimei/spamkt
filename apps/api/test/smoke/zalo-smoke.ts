@@ -38,6 +38,11 @@
 // fake inbound customer message assigned to Sale A. Its handoff carries only the browser inputs
 // (tenantId, host, accountId, owner, manager, saleA, ktv, otherKtv, serviceName, endpointHash) and is consumed
 // by the S4 booking spec. Any setup failure exits 30; passwords, tokens and emails are never printed.
+// SMOKE_MODE=e2e-setup-s5 (S5-13d): a fresh tenant and owner login only (no Zalo account is connected).
+// The owner creates two roles (own-only, view-only), four staff (KTV An/Binh/Chi, a view-only
+// receptionist), a service with skills, shift templates and day shifts two Vietnam days ahead, and four
+// appointments, all through the real HTTP API. The handoff (tenantId, host, date, owner, persons,
+// appts) is consumed by the S5 schedule spec. Any setup failure exits 40; secrets are never printed.
 import { createECDH, createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
@@ -49,10 +54,11 @@ import {
   isSmokeMode,
   S3_SETUP_EXIT,
   S4_SETUP_EXIT,
+  S5_SETUP_EXIT,
   setupFailureExitCode,
   type SmokeMode,
 } from './smoke-mode.js';
-export { S3_SETUP_EXIT, S4_SETUP_EXIT };
+export { S3_SETUP_EXIT, S4_SETUP_EXIT, S5_SETUP_EXIT };
 
 export const SMOKE_EXIT = Object.freeze({
   setup: 10,
@@ -64,7 +70,7 @@ export const SMOKE_EXIT = Object.freeze({
   reply: 16,
   sent: 17,
 });
-type Step = keyof typeof SMOKE_EXIT | 'staff' | 'device' | 's4-setup';
+type Step = keyof typeof SMOKE_EXIT | 'staff' | 'device' | 's4-setup' | 's5-setup';
 
 class StepError extends Error {
   constructor(
@@ -98,7 +104,7 @@ function readSettings(): void {
   if (!isSmokeMode(mode))
     throw new StepError(
       'setup',
-      'SMOKE_MODE must be empty, e2e-setup, e2e-setup-s3 or e2e-setup-s4',
+      'SMOKE_MODE must be empty, e2e-setup, e2e-setup-s3, e2e-setup-s4 or e2e-setup-s5',
     );
   MODE = mode;
   API_HOST = env('SMOKE_API_HOST', 'caddy');
@@ -129,6 +135,7 @@ function call(
   path: string,
   body?: unknown,
   token?: string,
+  extraHeaders?: Record<string, string>,
 ): Promise<Reply> {
   const payload = body === undefined ? undefined : JSON.stringify(body);
   const headers: Record<string, string> = { host, accept: 'application/json' };
@@ -139,6 +146,7 @@ function call(
     if (payload !== undefined) headers['content-type'] = 'application/json';
   }
   if (token) headers.authorization = `Bearer ${token}`;
+  if (extraHeaders) Object.assign(headers, extraHeaders);
   return new Promise((resolve, reject) => {
     const req = request(
       { host: API_HOST, port: API_PORT, path: `/api${path}`, method, headers, timeout: 10_000 },
@@ -598,6 +606,200 @@ async function setupS4(
   });
 }
 
+/** e2e-setup-s5: schedule fixtures (roles, staff, shifts, appointments) for the S5 grid spec. */
+async function setupS5(
+  host: string,
+  token: string,
+  ctx: { tenantId: string; owner: { login: string; password: string } },
+) {
+  const S = 's5-setup';
+  const branches = await expectStatus(S, call(host, 'GET', '/branches', undefined, token), 200);
+  const branchId = items(branches)[0]?.id;
+  if (typeof branchId !== 'string') throw new StepError(S, 'no branch');
+  const roles = await expectStatus(S, call(host, 'GET', '/roles', undefined, token), 200);
+  const techId = items(roles).find((r) => r.systemKey === 'technician')?.id;
+  if (typeof techId !== 'string') throw new StepError(S, 'no system role technician');
+  const sfx = randomBytes(3).toString('hex');
+  const makeRole = async (name: string, grants: { permission: string; scope: string }[]) => {
+    const created = await expectStatus(
+      S,
+      call(host, 'POST', '/roles', { name, grants }, token),
+      201,
+    );
+    if (typeof created.id !== 'string') throw new StepError(S, 'no role id');
+    return created.id;
+  };
+  const ownRoleId = await makeRole(`E2E chi minh ${sfx}`, [
+    { permission: 'shift.view', scope: 'own' },
+    { permission: 'appointment.view', scope: 'own' },
+  ]);
+  const viewRoleId = await makeRole(`E2E xem lich ${sfx}`, [
+    { permission: 'shift.view', scope: 'branch' },
+    { permission: 'appointment.view', scope: 'branch' },
+  ]);
+  const ktvA = await createStaff(host, token, { branchId, roleId: techId }, `KTV An ${sfx}`, S);
+  const ktvB = await createStaff(host, token, { branchId, roleId: techId }, `KTV Binh ${sfx}`, S);
+  const ktvC = await createStaff(host, token, { branchId, roleId: ownRoleId }, `KTV Chi ${sfx}`, S);
+  const viewer = await createStaff(
+    host,
+    token,
+    { branchId, roleId: viewRoleId },
+    `Le tan ${sfx}`,
+    S,
+  );
+
+  const service = await expectStatus(
+    S,
+    call(
+      host,
+      'POST',
+      '/services',
+      { name: `S5 dich vu ${sfx}`, durationMinutes: 30, cleanupMinutes: 0 },
+      token,
+    ),
+    201,
+  );
+  const serviceId = service.id;
+  if (typeof serviceId !== 'string') throw new StepError(S, 'no service id');
+  await expectStatus(
+    S,
+    call(host, 'PUT', `/branches/${branchId}/services/${serviceId}`, { enabled: true }, token),
+    200,
+  );
+  await expectStatus(
+    S,
+    call(
+      host,
+      'PUT',
+      `/branches/${branchId}/booking-settings`,
+      {
+        version: 0,
+        minLeadMinutes: 0,
+        maxAdvanceDays: 14,
+        slotStepMinutes: 15,
+        openingHours: Array.from({ length: 7 }, (_, index) => ({
+          weekday: index + 1,
+          opensAt: '08:00',
+          closesAt: '20:00',
+        })),
+        closures: [],
+      },
+      token,
+    ),
+    200,
+  );
+  for (const p of [ktvA, ktvB, ktvC])
+    await expectStatus(
+      S,
+      call(
+        host,
+        'PUT',
+        `/branches/${branchId}/staff-skills/${p.userId}`,
+        { isDoctor: false, status: 'active', serviceIds: [serviceId] },
+        token,
+      ),
+      200,
+    );
+
+  const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(
+    Date.now() + 2 * 86_400_000,
+  );
+  const makeTemplate = async (name: string, endsLocal: string) => {
+    const t = await expectStatus(
+      S,
+      call(
+        host,
+        'POST',
+        `/branches/${branchId}/shift-templates`,
+        { name, segments: [{ startsLocal: '08:00', endsLocal }] },
+        token,
+      ),
+      201,
+    );
+    if (typeof t.id !== 'string') throw new StepError(S, 'no template id');
+    return t.id;
+  };
+  const dayTpl = await makeTemplate(`Ca ngay ${sfx}`, '17:00');
+  const morningTpl = await makeTemplate(`Ca sang ${sfx}`, '12:00');
+  for (const [p, templateId] of [
+    [ktvA, dayTpl],
+    [ktvB, morningTpl],
+    [ktvC, dayTpl],
+  ] as const)
+    await expectStatus(
+      S,
+      call(
+        host,
+        'PUT',
+        `/branches/${branchId}/shifts/${p.userId}/${date}`,
+        { version: 0, templateId },
+        token,
+      ),
+      200,
+    );
+
+  const book = async (
+    kind: string,
+    time: string,
+    performer: Staff,
+    status: 'pending' | 'confirmed',
+  ) => {
+    const customerName = `Khach E2E ${kind} ${sfx}`;
+    const customer = await expectStatus(
+      S,
+      call(
+        host,
+        'POST',
+        '/customers',
+        { fullName: customerName, primaryBranchId: branchId },
+        token,
+      ),
+      201,
+    );
+    if (typeof customer.id !== 'string') throw new StepError(S, 'no customer id');
+    const appt = await expectStatus(
+      S,
+      call(
+        host,
+        'POST',
+        '/appointments',
+        {
+          customerId: customer.id,
+          branchId,
+          serviceId,
+          startsAt: `${date}T${time}:00+07:00`,
+          performerUserId: performer.userId,
+          status,
+        },
+        token,
+        { 'Idempotency-Key': uuidv7() },
+      ),
+      200,
+    );
+    if (typeof appt.id !== 'string') throw new StepError(S, 'no appointment id');
+    return { id: appt.id, customerName };
+  };
+  const appts = {
+    move: await book('move', '09:00', ktvA, 'confirmed'),
+    refuse: await book('refuse', '13:00', ktvA, 'confirmed'),
+    conflict: await book('conflict', '15:00', ktvA, 'confirmed'),
+    own: await book('own', '10:00', ktvC, 'confirmed'),
+  };
+
+  say('e2e setup S5', `date ${date}, ktv ${ktvA.userId}, ${ktvB.userId}, ${ktvC.userId}`);
+  writeHandoff(S, {
+    tenantId: ctx.tenantId,
+    host,
+    date,
+    owner: ctx.owner,
+    ktvA,
+    ktvB,
+    ktvC,
+    viewer,
+    appts,
+  });
+}
+
 /** Resolves `true` after all eight steps, `false` after an e2e setup alone. */
 async function run(): Promise<boolean> {
   readSettings();
@@ -616,6 +818,13 @@ async function run(): Promise<boolean> {
 
   const { token, password } = await loginOwner(host, tenant.activation.token, email);
   say('login');
+  if (MODE === 'e2e-setup-s5') {
+    await setupS5(host, token, {
+      tenantId: tenant.tenantId,
+      owner: { login: email, password },
+    });
+    return false; // the steps s5-* run in the browser (scripts/e2e-zalo/s5-schedule-flow.spec.mjs)
+  }
   const { branchId, accountId } = await connectAccount(host, token);
   say('connect', `channel account ${accountId}`);
 
@@ -720,7 +929,14 @@ try {
   process.exitCode = 0;
 } catch (err) {
   const setupExitCode = setupFailureExitCode(MODE);
-  if (err instanceof StepError && setupExitCode === S4_SETUP_EXIT) {
+  if (setupExitCode === S5_SETUP_EXIT) {
+    process.stderr.write(
+      err instanceof StepError
+        ? `smoke-zalo: FAILED at s5-setup ${err.step}: ${err.reason}\n`
+        : `smoke-zalo: FAILED at s5-setup: ${err instanceof Error ? err.name : 'error'}\n`,
+    );
+    process.exitCode = setupExitCode;
+  } else if (err instanceof StepError && setupExitCode === S4_SETUP_EXIT) {
     process.stderr.write(`smoke-zalo: FAILED at s4-setup ${err.step}: ${err.reason}\n`);
     process.exitCode = setupExitCode;
   } else if (setupExitCode === S4_SETUP_EXIT) {

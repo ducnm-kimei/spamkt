@@ -9,6 +9,7 @@ import ts from 'typescript';
 
 const source = readFileSync(new URL('../smoke-zalo.sh', import.meta.url), 'utf8');
 const bookingSpec = readFileSync(new URL('./s4-booking-flow.spec.mjs', import.meta.url), 'utf8');
+const scheduleSpec = readFileSync(new URL('./s5-schedule-flow.spec.mjs', import.meta.url), 'utf8');
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const person = (n) => ({ userId: id(n), name: `Staff ${n}`, login: `staff-${n}@example.invalid`, password: 'test-only-password' });
 const handoff = () => ({ tenantId: id(1), accountId: id(2), host: 'e2e.spa.localhost',
@@ -195,4 +196,135 @@ test('failed S4 setup runs the S3 cleanup path before exit 30', () => {
   assert.match(result.stdout, /E2E_S3_CLEANUP_ONLY=1/);
   assert.match(result.stdout, /E2E_S3_HANDOFF=\/zalodata\/scripted-zca\/e2e\/s3.json/);
   assert.match(result.stdout, /e2e-zalo s3-inbox-flow\.spec\.mjs/);
+});
+
+const s5Handoff = () => ({ tenantId: id(1), host: 'e2e.spa.localhost', date: '2026-11-25', owner: person(3),
+  ktvA: person(4), ktvB: person(5), ktvC: person(6), viewer: person(7),
+  appts: Object.fromEntries(['move', 'refuse', 'conflict', 'own'].map((key, n) => [key, { id: id(10 + n), customerName: `Customer ${key}` }])) });
+
+function readS5Handoff(data) {
+  const code = scheduleSpec.slice(scheduleSpec.indexOf('const isPerson ='), scheduleSpec.indexOf('const step = async'));
+  return vm.runInNewContext(`${code}\ntakeHandoff();`, {
+    UUID: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    HANDOFF_DIR: '/zalodata/scripted-zca/e2e/', ROOT_DOMAIN: 'spa.localhost', resolve: (file) => file,
+    process: { env: { E2E_S5_HANDOFF: '/zalodata/scripted-zca/e2e/test-s5.json' } },
+    readFileSync: () => JSON.stringify(data), rmSync: () => undefined,
+  });
+}
+
+async function runSetupS5(now) {
+  const driver = readFileSync(new URL('../../apps/api/test/smoke/zalo-smoke.ts', import.meta.url), 'utf8');
+  const setup = driver.slice(driver.indexOf('async function setupS5('), driver.indexOf('/** Resolves `true`'));
+  const js = ts.transpileModule(setup, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const calls = [], staff = [];
+  let written, n = 100;
+  const RealDate = Date;
+  const run = vm.runInNewContext(`${js}\nsetupS5;`, {
+    randomBytes: () => Buffer.alloc(3, 1), uuidv7: () => id(30), say: () => undefined,
+    StepError: Error, items: (body) => body.items, Intl, Date: now === undefined ? RealDate : { now: () => now },
+    createStaff: async (host, token, assignment, name) => {
+      const actor = { ...person(40 + staff.length), name };
+      staff.push({ actor, assignment });
+      return actor;
+    },
+    writeHandoff: (step, data) => { written = data; },
+    expectStatus: async (step, promise, expected) => {
+      const response = await promise;
+      assert.equal(response.status, expected);
+      return response.body;
+    },
+    call: async (host, method, path, body, token, headers) => {
+      calls.push({ method, path, body, headers });
+      if (path === '/branches') return { status: 200, body: { items: [{ id: id(60) }] } };
+      if (path === '/roles' && method === 'GET') return { status: 200, body: { items: [{ systemKey: 'technician', id: id(61) }] } };
+      if (method === 'POST') return { status: path === '/appointments' ? 200 : 201, body: { id: id(n++) } };
+      return { status: 200, body: {} };
+    },
+  });
+  await run('e2e.spa.localhost', 'test-token', { tenantId: id(1), owner: person(3) });
+  return { calls, staff, written };
+}
+
+test('S5 setup builds staff, shifts, own/view roles and four idempotent appointments', async () => {
+  const { calls, staff, written } = await runSetupS5();
+  const ids = ['ktvA', 'ktvB', 'ktvC', 'viewer'].map((key) => written[key].userId);
+  assert.equal(new Set(ids).size, 4);
+  assert.equal(calls.filter((c) => c.method === 'PUT' && c.path.includes('/staff-skills/')).length, 3);
+  const shifts = calls.filter((c) => c.method === 'PUT' && c.path.includes('/shifts/'));
+  assert.equal(shifts.length, 3);
+  for (const shift of shifts) assert.equal(shift.body.version, 0);
+  const templateOf = (actor) => shifts.find((c) => c.path.includes(`/shifts/${actor.userId}/`)).body.templateId;
+  assert.notEqual(templateOf(written.ktvB), templateOf(written.ktvA));
+  const appts = calls.filter((c) => c.method === 'POST' && c.path === '/appointments');
+  assert.equal(appts.length, 4);
+  for (const a of appts) {
+    assert.ok(a.headers['Idempotency-Key']);
+    assert.match(a.body.startsAt, /\+07:00$/);
+  }
+  const roles = calls.filter((c) => c.method === 'POST' && c.path === '/roles');
+  assert.equal(roles.length, 2);
+  const own = roles.find((r) => r.body.grants.every((g) => g.scope === 'own'));
+  assert.ok(own);
+  assert.equal(own.body.grants.length, 2);
+  const view = roles.find((r) => r !== own);
+  assert.ok(view.body.grants.every((g) => g.permission !== 'appointment.approve'));
+  assert.equal(staff.length, 4);
+  for (const key of ['move', 'refuse', 'conflict', 'own']) assert.ok(written.appts[key].id && written.appts[key].customerName);
+});
+
+test('S5 setup schedules two Vietnam days ahead', async () => {
+  // 2026-11-23 18:00 UTC is already 24 November 01:00 in Vietnam, so the shift date is 26 November.
+  const { written } = await runSetupS5(Date.UTC(2026, 10, 23, 18, 0, 0));
+  assert.equal(written.date, '2026-11-26');
+});
+
+test('S5 handoff rejects a missing appointment, duplicate users and a bad date', () => {
+  assert.equal(readS5Handoff(s5Handoff()).appts.conflict.id, id(12));
+  const missing = s5Handoff();
+  delete missing.appts.conflict;
+  assert.throws(() => readS5Handoff(missing), /S5 handoff file is missing or invalid/);
+  const duplicate = s5Handoff();
+  duplicate.ktvB.userId = duplicate.ktvA.userId.toUpperCase();
+  assert.throws(() => readS5Handoff(duplicate), /S5 handoff file is missing or invalid/);
+  const badDate = s5Handoff();
+  badDate.date = '25/11/2026';
+  assert.throws(() => readS5Handoff(badDate), /S5 handoff file is missing or invalid/);
+});
+
+test('S5 failures map to exit 44 and 40', () => {
+  const mapping = source.slice(source.indexOf('case "$step" in'));
+  for (const [step, code] of [['s5-conflict', 44], ['s5-setup', 40]]) {
+    const result = spawnSync('sh', ['-c', `fail() { exit "$1"; }\n${mapping}`], {
+      env: { ...process.env, step }, encoding: 'utf8',
+    });
+    assert.equal(result.status, code);
+  }
+});
+
+test('work schedule UI changes select the browser gate', () => {
+  const result = spawnSync('sh', ['scripts/smoke-zalo.sh', '--e2e-paths'], { encoding: 'utf8' });
+  assert.equal(result.status, 0);
+  const paths = new RegExp(result.stdout.trim());
+  for (const file of ['components/shifts/schedule-grid.tsx', 'lib/shifts/move.ts', 'app/(main)/(app)/lich-lam-viec/page.tsx'])
+    assert.ok(paths.test(`apps/web/${file}`), `browser gate must include ${file}`);
+  assert.equal(paths.test('apps/web/components/ui/badge.tsx'), false);
+});
+
+test('S5 cleanup always attempts allowlist removal and reports a fixed failure label', async () => {
+  const code = scheduleSpec.slice(scheduleSpec.indexOf('async function cleanup(h)'));
+  for (const removalFails of [false, true]) {
+    const files = [], logs = [];
+    const cleanup = vm.runInNewContext(`${code}\ncleanup;`, {
+      CONTROL_DIR: '/zalodata/scripted-zca', join,
+      rmSync: (file, options) => {
+        files.push(file);
+        assert.equal(options.force, true);
+        if (removalFails) throw new Error('private filesystem error');
+      },
+      console: { log: (line) => logs.push(line) },
+    });
+    await cleanup(s5Handoff());
+    assert.deepEqual(files, [`/zalodata/scripted-zca/allow/${id(1)}`]);
+    assert.deepEqual(logs, removalFails ? ['e2e-zalo: S5 cleanup failed (allowlist)'] : []);
+  }
 });
