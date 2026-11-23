@@ -34,11 +34,14 @@ interface World {
   service: string;
   customer: string;
   templateId: string;
+  templateVersion: number;
   actors: Record<Key, SignedIn>;
 }
 
-const RAND = uuid().replaceAll('-', '').slice(0, 8).toUpperCase();
+// The tail of a UUID v7 is random (its head is a timestamp).
+const RAND = uuid().replaceAll('-', '').slice(-8).toUpperCase();
 const REASON = `private-note-shift-sweep ${RAND}`;
+const REJECT_REASON = `${REASON} reject`;
 const TEMPLATE_TEXT = `private-note-shift-sweep template ${RAND}`;
 const staffName = (key: Key) => `SHIFTSWEEP-NAME-${key.toUpperCase()}${RAND}`;
 const CUSTOMER_NAME = `SHIFTSWEEP-NAME-C${RAND}`;
@@ -46,6 +49,7 @@ const PHONE = '+84912345678';
 const PHONE_DIGITS = '912345678';
 const CANARIES = [
   REASON,
+  REJECT_REASON,
   TEMPLATE_TEXT,
   'private-note-shift-sweep',
   CUSTOMER_NAME,
@@ -94,6 +98,7 @@ async function world(tag: string): Promise<World> {
     service: uuid(),
     customer: uuid(),
     templateId: '',
+    templateVersion: 0,
     actors,
   };
   bindHost(w.host, tenant);
@@ -157,6 +162,7 @@ async function world(tag: string): Promise<World> {
   });
   ok(created, 201, 'create template');
   w.templateId = String(json(created.text).id);
+  w.templateVersion = Number(json(created.text).version);
   return w;
 }
 
@@ -236,6 +242,20 @@ async function drive(w: World): Promise<string> {
   });
   ok(tpl, 200, 'reminder template');
 
+  // Shift templates: edit the existing one, then ask for suggestions (the branch has templates,
+  // so nothing is created: 200).
+  ok(
+    await call(w, 'manager', 'PUT', `${base}/shift-templates/${w.templateId}`, {
+      version: w.templateVersion,
+      name: `Afternoon edited ${uuid()}`,
+      segments: [{ startsLocal: '13:00', endsLocal: '17:00' }],
+      status: 'active',
+    }),
+    200,
+    'PUT template',
+  );
+  ok(await call(w, 'manager', 'POST', `${base}/shift-templates/suggested`), 200, 'suggested');
+
   // Shifts: one PUT, then copy-week of a Monday that holds one.
   const date = dayOf(40);
   const put = await call(w, 'owner', 'PUT', `${base}/shifts/${w.actors.register.userId}/${date}`, {
@@ -284,7 +304,7 @@ async function drive(w: World): Promise<string> {
   ok(
     await call(w, 'manager', 'POST', `${base}/time-off/${created[2]}/reject`, {
       version: 1,
-      reason: REASON,
+      reason: REJECT_REASON,
     }),
     200,
     'reject time-off',
@@ -295,22 +315,37 @@ async function drive(w: World): Promise<string> {
     'list',
   );
 
-  // Shift swap with a reason, approved.
-  const source = dayOf(50);
-  await seedShift(w, 'register', source);
-  const swap = await call(w, 'register', 'POST', `${base}/shift-swaps`, {
-    sourceWorkDate: source,
-    targetWorkDate: dayOf(60),
-    targetTemplateId: w.templateId,
-    reason: REASON,
-  });
-  ok(swap, 201, 'create swap');
+  // Shift swaps with a reason, one per source day: approve one, reject one, cancel one.
+  const swaps: string[] = [];
+  for (const offset of [50, 51, 52]) {
+    const source = dayOf(offset);
+    await seedShift(w, 'register', source);
+    const swap = await call(w, 'register', 'POST', `${base}/shift-swaps`, {
+      sourceWorkDate: source,
+      targetWorkDate: dayOf(offset + 10),
+      targetTemplateId: w.templateId,
+      reason: REASON,
+    });
+    ok(swap, 201, 'create swap');
+    swaps.push(String(json(swap.text).id));
+  }
   ok(
-    await call(w, 'manager', 'POST', `${base}/shift-swaps/${String(json(swap.text).id)}/approve`, {
-      version: 1,
-    }),
+    await call(w, 'manager', 'POST', `${base}/shift-swaps/${swaps[0]}/approve`, { version: 1 }),
     200,
     'approve swap',
+  );
+  ok(
+    await call(w, 'manager', 'POST', `${base}/shift-swaps/${swaps[1]}/reject`, {
+      version: 1,
+      reason: REJECT_REASON,
+    }),
+    200,
+    'reject swap',
+  );
+  ok(
+    await call(w, 'register', 'POST', `${base}/shift-swaps/${swaps[2]}/cancel`, { version: 1 }),
+    200,
+    'cancel swap',
   );
 
   // The technician's appointment of the canary customer, its ack and today view.
@@ -363,15 +398,19 @@ describe('S5 privacy sweep', () => {
   });
 
   it('keeps the reason of a rejected request out of every store', async () => {
-    const rows = await withTenant(
+    const counts = await withTenant(
       A.tenant,
       async (tx) =>
         (
-          await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM time_off_requests
-          WHERE status = 'rejected' AND reason = ${REASON}`)
-        ).rows[0]!.n,
+          await tx.execute<{ timeOff: number; swaps: number }>(sql`SELECT
+          (SELECT count(*)::int FROM time_off_requests WHERE status = 'rejected'
+            AND reason = ${REASON} AND decision_reason = ${REJECT_REASON}) AS "timeOff",
+          (SELECT count(*)::int FROM shift_swap_requests WHERE status = 'rejected'
+            AND reason = ${REASON} AND decision_reason = ${REJECT_REASON}) AS swaps`)
+        ).rows[0],
     );
-    expect(rows).toBe(1); // the sweep rejected one request with the canary reason
+    // The sweep rejected one time-off and one swap request; both stored the reject reason.
+    expect(counts).toEqual({ timeOff: 1, swaps: 1 });
     const s = await stores(A);
     expect(
       [...s.audit, ...s.outbox, ...s.notifications].filter((t) => t.includes(RAND)).length,
