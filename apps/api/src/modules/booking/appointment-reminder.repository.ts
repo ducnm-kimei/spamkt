@@ -12,6 +12,7 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
+import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
 import { queueReminderNotice } from './appointment-notice.js';
 
 const audit = new AuditWriter();
@@ -26,13 +27,6 @@ const record = (tx: Tx, id: string, row: Pick<Reminder, 'id' | 'kind'>, reasonCo
     objectId: id,
     after: { kind: row.kind, reminderId: row.id, ...(reasonCode ? { reasonCode } : {}) },
   });
-
-/** S6 opt_outs: replace with the tenant-scoped customer opt-out lookup. */
-export async function reminderOptedOut(_tx: Tx, _customerId: string): Promise<boolean> {
-  void _tx;
-  void _customerId;
-  return false;
-}
 
 export async function skipPendingReminders(
   tx: Tx,
@@ -182,7 +176,7 @@ export async function processAppointmentReminders(
     if (!settings.reminders[r.kind]) reason = 'kind_disabled';
     else if (typeof decision === 'object') reason = decision.skip;
     else if (decision === 'wait') continue;
-    else if (await reminderOptedOut(tx, row.customerId)) reason = 'opted_out';
+    else if (await isCustomerOptedOut(tx, row.customerId)) reason = 'opted_out';
     else {
       const notice = await queueReminderNotice(tx, {
         appointmentId: id,
