@@ -7,10 +7,11 @@ import {
   APPOINTMENT_FIXTURE_ID,
   APPOINTMENTS_FIXTURE_DATE,
 } from './ui-shots-appointments-fixtures.mjs';
+import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'settings', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'schedule' | 'settings', steps?: ShotStep[]}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -189,6 +190,33 @@ export const routes = Object.freeze(
       fixture: 'appointments',
       steps: [{ side: 'both', role: 'button', name: '^Tạo lịch hẹn' }],
       note: 'dữ liệu giả; ngày cố định; form tạo lịch, trống',
+    },
+    {
+      id: 'lich-lam-viec-ngay',
+      productPath: `/lich-lam-viec?tab=ngay&date=${SCHEDULE_FIXTURE_DATE}`,
+      demoHash: '#/shifts',
+      auth: 'tenant',
+      fixture: 'schedule',
+      steps: [],
+      note: 'dữ liệu giả; ngày cố định',
+    },
+    {
+      id: 'lich-lam-viec-tuan',
+      productPath: `/lich-lam-viec?tab=tuan&date=${SCHEDULE_FIXTURE_DATE}`,
+      demoHash: '#/shifts',
+      auth: 'tenant',
+      fixture: 'schedule',
+      steps: [],
+      note: 'dữ liệu giả; ngày cố định',
+    },
+    {
+      id: 'lich-lam-viec-nguoi',
+      productPath: `/lich-lam-viec?tab=nguoi&date=${SCHEDULE_FIXTURE_DATE}`,
+      demoHash: '#/shifts',
+      auth: 'tenant',
+      fixture: 'schedule',
+      steps: [],
+      note: 'dữ liệu giả; ngày cố định',
     },
     {
       id: 'customers',

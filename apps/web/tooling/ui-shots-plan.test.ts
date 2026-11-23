@@ -11,6 +11,7 @@ import {
   APPOINTMENT_FIXTURE_ID,
   APPOINTMENTS_FIXTURE_DATE,
 } from './ui-shots-appointments-fixtures.mjs';
+import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
 import { parseArgs, planShots, routes, validateShotStep } from './ui-shots-plan.mjs';
 
 const credentials = { UI_SHOTS_EMAIL: 'owner@example.test', UI_SHOTS_PASSWORD: 'fake-secret-42' };
@@ -19,7 +20,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(228); // Previous 216 + 4 settings shots + 8 inbox-appointment shots.
+    expect(shots).toHaveLength(252); // 228 + 24 work-schedule shots (S5-13e).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -236,6 +237,9 @@ describe('ui-shots planner', () => {
           'lich-hen-cho-duyet',
           'lich-hen-chi-tiet',
           'lich-hen-form',
+          'lich-lam-viec-ngay',
+          'lich-lam-viec-tuan',
+          'lich-lam-viec-nguoi',
         ].includes(route.id)
       ) {
         expect(route.fixture).toBeUndefined();
@@ -282,6 +286,19 @@ describe('ui-shots planner', () => {
       expect(new URL(productPath, 'http://product.test').pathname).toBe('/lich-hen');
     }
     expect(routes.filter((route) => route.id.startsWith('lich-hen-'))).toHaveLength(5);
+  });
+
+  it.each(['ngay', 'tuan', 'nguoi'] as const)('plans the work schedule route (%s)', (tab) => {
+    const id = `lich-lam-viec-${tab}`;
+    expect(routes.find((route) => route.id === id)).toMatchObject({
+      productPath: `/lich-lam-viec?tab=${tab}&date=${SCHEDULE_FIXTURE_DATE}`,
+      demoHash: '#/shifts',
+      auth: 'tenant',
+      fixture: 'schedule',
+      steps: [],
+      note: 'dữ liệu giả; ngày cố định',
+    });
+    expect(planShots(parseArgs(['--routes', id], {}))).toHaveLength(8);
   });
 
   it.each([
