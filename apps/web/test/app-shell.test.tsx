@@ -450,14 +450,18 @@ describe('demo sidebar', () => {
         'Hộp chat Zalo',
         'Khách hàng',
         'Lịch hẹn',
+        'Nghỉ & đổi ca',
         'Nhân viên & quyền',
         'Nhật ký hoạt động',
         'Cài đặt',
       ],
     ],
-    ['manager', ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Nhân viên & quyền', 'Cài đặt']],
+    [
+      'manager',
+      ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Nghỉ & đổi ca', 'Nhân viên & quyền', 'Cài đặt'],
+    ],
     ['sale', ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Cài đặt']],
-    ['technician', ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Cài đặt']],
+    ['technician', ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Nghỉ & đổi ca', 'Cài đặt']],
     ['custom', ['Hộp chat Zalo', 'Cài đặt']],
   ] as const)('renders the ordered groups for %s', async (role, labels) => {
     const grants =

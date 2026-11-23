@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Flower2,
+  CalendarClock,
   CalendarDays,
   MessageCircle,
   ScrollText,
@@ -28,6 +29,7 @@ const icons = {
   inbox: MessageCircle,
   customers: Users,
   appointments: CalendarDays,
+  shiftRequests: CalendarClock,
   staff: UsersRound,
   auditLog: ScrollText,
   settings: Settings,

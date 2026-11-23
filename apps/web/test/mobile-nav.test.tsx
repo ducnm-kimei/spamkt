@@ -119,12 +119,16 @@ describe('mobile navigation', () => {
         'Hộp chat Zalo',
         'Khách hàng',
         'Lịch hẹn',
+        'Nghỉ & đổi ca',
         'Nhân viên & quyền',
         'Nhật ký hoạt động',
         'Cài đặt',
       ],
     ],
-    ['manager', ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Nhân viên & quyền', 'Cài đặt']],
+    [
+      'manager',
+      ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Nghỉ & đổi ca', 'Nhân viên & quyền', 'Cài đặt'],
+    ],
   ] as const)('opens the ordered workspace for %s and logs out once', async (role, labels) => {
     const onLogout = vi.fn();
     render(<Harness me={makeMe(fromRole(role))} onLogout={onLogout} />);

@@ -30,15 +30,23 @@ const fromRole = (role: SystemRoleKey): Pick<Me, 'permissions'> => ({
     ]),
   ),
 });
-const ownerKeys = ['inbox', 'customers', 'appointments', 'staff', 'auditLog', 'settings'];
+const ownerKeys = [
+  'inbox',
+  'customers',
+  'appointments',
+  'shiftRequests',
+  'staff',
+  'auditLog',
+  'settings',
+];
 
 describe('navigation', () => {
   it.each([
     ['owner', ownerKeys],
-    ['manager', ['inbox', 'customers', 'appointments', 'staff', 'settings']],
+    ['manager', ['inbox', 'customers', 'appointments', 'shiftRequests', 'staff', 'settings']],
     ['sale', ['inbox', 'customers', 'appointments', 'settings']],
-    ['technician', ['inbox', 'customers', 'appointments', 'settings']],
-    ['doctor', ['inbox', 'customers', 'appointments', 'settings']],
+    ['technician', ['inbox', 'customers', 'appointments', 'shiftRequests', 'settings']],
+    ['doctor', ['inbox', 'customers', 'appointments', 'shiftRequests', 'settings']],
   ] as const)('shows the ordered menu for %s', (role, keys) => {
     expect(visibleNavItems(fromRole(role)).map((item) => item.key)).toEqual(keys);
   });
