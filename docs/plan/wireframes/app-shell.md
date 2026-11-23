@@ -89,11 +89,14 @@ Mọi hộp thoại (`Dialog`) dưới 760 px thành sheet: bo trên 20 px, than
 | Khách hàng | `/khach-hang` | `customer.view` | S3-18 |
 | Lịch hẹn | `/lich-hen` | `appointment.view` | S4 |
 | Lịch làm việc | `/lich-lam-viec` | `shift.view` | S5 |
-| Campaign chăm sóc | (S6) | `campaign.create` hoặc `campaign.approve` | S6 |
+| Campaign chăm sóc | `/campaign` | `campaign.create` hoặc `campaign.approve`, và gói có `campaign` | S6 |
 | Nhân viên & quyền | `/nhan-vien` (tab), `/vai-tro` (tab) | `user.manage` hoặc `role.manage` | S1 |
 | Báo cáo | `/bao-cao` | `report.view` | S5 |
 | Nhật ký hoạt động | `/cai-dat/nhat-ky` | `audit.view` | S1 |
 | Cài đặt | `/cai-dat` (tab) | luôn (tab cá nhân "Giao diện", "Thông báo"); tab "Thông tin spa", "Cơ sở" theo `tenant.settings`, "Kết nối Zalo" theo `channel.view` | S1–S3 |
+
+Mục Campaign (S6) ẩn khỏi menu khi gói của tenant không có `campaign`; gọi thẳng `/campaign` hoặc API thì server trả 403 `CAMPAIGN_DISABLED` (màn hình báo "Gói hiện tại chưa có Campaign").
+
 
 Tên mục theo Q-31 (đề xuất chữ của demo). Tổng quan rút gọn theo Q-29 (a); Báo cáo theo Q-30 (a). Thẻ và menu chỉ hiện khi có quyền, server lọc theo phạm vi. Số “Cần xử lý” trên mục Lịch hẹn chỉ dành cho `appointment.approve` và được tính trong phạm vi lịch xem được (US-BKG-21). Trên mobile, mục dưới “Lịch” mở “Lịch của tôi”; “Lịch hẹn” và “Lịch làm việc” vẫn có trong “Thêm” theo quyền. Không có mục "Sản phẩm & kho" ở Phase 1.
 
