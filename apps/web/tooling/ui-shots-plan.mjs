@@ -8,10 +8,11 @@ import {
   APPOINTMENTS_FIXTURE_DATE,
 } from './ui-shots-appointments-fixtures.mjs';
 import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
+import { REPORT_FIXTURE_FROM, REPORT_FIXTURE_TO } from './ui-shots-overview-fixtures.mjs';
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'schedule' | 'settings', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'schedule' | 'settings' | 'overview', steps?: ShotStep[]}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -217,6 +218,24 @@ export const routes = Object.freeze(
       fixture: 'schedule',
       steps: [],
       note: 'dữ liệu giả; ngày cố định',
+    },
+    {
+      id: 'tong-quan',
+      productPath: '/',
+      demoHash: '#/',
+      auth: 'tenant',
+      fixture: 'overview',
+      steps: [],
+      note: 'dữ liệu giả; ngày cố định; demo có hero, biểu đồ, danh sách mà sản phẩm chưa có',
+    },
+    {
+      id: 'bao-cao',
+      productPath: `/bao-cao?from=${REPORT_FIXTURE_FROM}&to=${REPORT_FIXTURE_TO}`,
+      demoHash: '#/reports',
+      auth: 'tenant',
+      fixture: 'overview',
+      steps: [],
+      note: 'dữ liệu giả; khoảng ngày cố định',
     },
     {
       id: 'customers',
