@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IntlProvider } from 'use-intl';
+import { ToastProvider } from '../components/ui/toast';
 import { SchedulePage } from '../components/shifts/schedule-page';
 import type { Me } from '../lib/auth/use-me';
 import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
@@ -109,7 +110,9 @@ const show = (me: Me = makeMe()) =>
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
-        <SchedulePage me={me} />
+        <ToastProvider>
+          <SchedulePage me={me} />
+        </ToastProvider>
       </QueryClientProvider>
     </IntlProvider>,
   );

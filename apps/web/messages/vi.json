@@ -2847,6 +2847,33 @@
     "performerFallback": "Nhân viên",
     "appointmentsTruncated": "Có hơn 500 lịch hẹn, chỉ hiển thị một phần.",
     "gridLabel": "Lịch làm việc theo giờ",
+    "move": {
+      "open": "Dời tới…",
+      "openAria": "Dời lịch hẹn {time} của {name} tới giờ hoặc người khác",
+      "title": "Dời lịch hẹn",
+      "person": "Người thực hiện",
+      "time": "Giờ bắt đầu",
+      "choose": "Chọn",
+      "confirm": "Dời lịch",
+      "cancel": "Hủy",
+      "cellRefused": "Không dời được tới ô này",
+      "moved": "Đã dời lịch hẹn tới {time}, {name}",
+      "refused": {
+        "off_shift": "Không dời được lịch hẹn: {name} không có ca vào giờ đó",
+        "time_off": "Không dời được lịch hẹn: {name} nghỉ phép vào giờ đó",
+        "overlap": "Không dời được lịch hẹn: {name} đã có lịch vào giờ đó",
+        "noop": "Lịch hẹn vẫn ở chỗ cũ"
+      },
+      "error": {
+        "offShift": "Người này không có ca vào giờ đó",
+        "slotTaken": "Khung giờ đã có lịch",
+        "invalidState": "Lịch đã đổi trạng thái",
+        "conflict": "Lịch vừa được người khác sửa, đã tải lại",
+        "forbidden": "Bạn không có quyền dời lịch hẹn",
+        "gone": "Lịch hẹn không còn, đã tải lại",
+        "generic": "Không dời được lịch hẹn. Thử lại sau."
+      }
+    },
     "weekLabel": "Lịch làm việc theo tuần",
     "assign": {
       "open": "Xếp ca",

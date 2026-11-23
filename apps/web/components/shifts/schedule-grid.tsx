@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import type { ReactNode } from 'react';
+import type { DragEvent, ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import type { Appointment } from '@/lib/appointments/model';
 import {
@@ -16,6 +16,7 @@ import {
 } from '@/lib/shifts/grid';
 import { formatDayMonth } from '@/lib/shifts/mutations';
 import { cn } from '@/lib/utils';
+import { useScheduleMove, type ScheduleMoveApi } from './move-appointment-dialog';
 import { ScheduleAppointment } from './schedule-list';
 
 type Column = { userId: string | null; name: string };
@@ -52,6 +53,27 @@ function CellContent({
   );
 }
 
+function dropHandlers(
+  move: ScheduleMoveApi,
+  appts: readonly Appointment[],
+  userId: string,
+  date: string,
+  startMin: number,
+) {
+  return {
+    onDragOver: (event: DragEvent<HTMLElement>) => {
+      if (move.dragRef.current) event.preventDefault();
+    },
+    onDrop: (event: DragEvent<HTMLElement>) => {
+      event.preventDefault();
+      const id = move.dragRef.current ?? event.dataTransfer.getData('text/plain');
+      move.dragRef.current = null;
+      const dragged = appts.find((a) => a.id === id);
+      if (dragged && move.canMove(dragged)) move.tryMove(dragged, { userId, date, startMin });
+    },
+  };
+}
+
 const stateClass = {
   worked: 'bg-surface',
   off_shift: 'bg-line/60 text-ink-muted',
@@ -78,6 +100,7 @@ export function DayGrid({
   onAssign?: (cell: { userId: string; workDate: string }) => void;
 }>) {
   const t = useTranslations('schedule');
+  const move = useScheduleMove();
   const rows = gridRows(date, shifts, appts);
   const columns: Column[] = [
     ...(unassignedName === null ? [] : [{ userId: null, name: unassignedName }]),
@@ -130,16 +153,35 @@ export function DayGrid({
                         shifts,
                         timeOff,
                       );
+                const refused =
+                  move?.refusal &&
+                  move.refusal.userId === column.userId &&
+                  move.refusal.startMin === row.startMin
+                    ? move.refusal
+                    : null;
+                const refusedId = `refusal-${column.userId}-${row.startMin}`;
                 return (
                   <td
                     key={column.userId ?? 'unassigned'}
                     rowSpan={block?.span}
+                    data-user-id={column.userId ?? ''}
+                    data-row-min={row.startMin}
                     className={cn(cellBase, stateClass[state])}
+                    title={refused?.text}
+                    aria-describedby={refused ? refusedId : undefined}
+                    {...(move && column.userId !== null
+                      ? dropHandlers(move, appts, column.userId, date, row.startMin)
+                      : {})}
                   >
+                    {refused ? (
+                      <span id={refusedId} className="sr-only">
+                        {refused.text}
+                      </span>
+                    ) : null}
                     {block ? (
                       <div className="flex flex-col gap-1">
                         {block.items.map((a) => (
-                          <ScheduleAppointment key={a.id} appointment={a} />
+                          <ScheduleAppointment key={a.id} appointment={a} draggable />
                         ))}
                       </div>
                     ) : (
