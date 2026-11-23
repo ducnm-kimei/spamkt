@@ -149,6 +149,25 @@
       }
     }
   },
+  "dashboard": {
+    "title": "Tổng quan",
+    "subtitle": "Việc cần làm hôm nay trong phạm vi bạn được xem",
+    "loadError": "Không tải được dữ liệu.",
+    "retry": "Thử lại",
+    "emptyScope": "Chưa có số liệu nào trong phạm vi của bạn.",
+    "allDone": "Bạn đã hoàn thành các việc hôm nay.",
+    "overdue": "{count} quá hạn",
+    "cards": {
+      "unansweredChats": { "label": "Tin cần trả lời", "action": "Mở hộp chat" },
+      "appointmentsToday": { "label": "Lịch hôm nay", "action": "Xem lịch hôm nay" },
+      "appointmentsPending": { "label": "Chờ duyệt", "action": "Xem lịch chờ duyệt" },
+      "affectedAppointments": { "label": "Cần xử lý", "action": "Xem lịch bị ảnh hưởng" },
+      "unacknowledged": { "label": "Lịch chưa nhận trước 2 giờ", "action": "Xem lịch chưa nhận" },
+      "timeOffPending": { "label": "Nghỉ chờ duyệt", "action": "Xem đơn nghỉ" },
+      "newCustomers7d": { "label": "Khách mới 7 ngày", "action": "Mở danh sách khách" },
+      "zaloAlerts": { "label": "Zalo cần xem", "action": "Mở kênh Zalo" }
+    }
+  },
   "shell": {
     "notifications": {
       "label": "Thông báo",
@@ -197,10 +216,13 @@
     "loading": "Đang tải…",
     "mainNav": "Menu chính",
     "nav": {
+      "overview": "Tổng quan",
       "inbox": "Hộp chat Zalo",
       "customers": "Khách hàng",
       "appointments": "Lịch hẹn",
+      "schedule": "Lịch làm việc",
       "shiftRequests": "Nghỉ & đổi ca",
+      "reports": "Báo cáo",
       "account": "Tài khoản của tôi",
       "staff": "Nhân viên & quyền",
       "settings": "Cài đặt",
@@ -432,6 +454,58 @@
       "retry": "Thử lại",
       "error": "Chưa thực hiện được. Thử lại sau ít phút."
     }
+  },
+  "reports": {
+    "title": "Báo cáo",
+    "description": "Số liệu lịch hẹn và giờ làm trong phạm vi bạn được xem",
+    "filters": {
+      "label": "Bộ lọc báo cáo",
+      "from": "Từ ngày",
+      "to": "Đến ngày",
+      "branch": "Cơ sở",
+      "performer": "Người làm",
+      "allBranches": "Tất cả trong phạm vi",
+      "allPerformers": "Tất cả người làm"
+    },
+    "range": {
+      "order": "Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.",
+      "tooLong": "Khoảng ngày tối đa là 92 ngày."
+    },
+    "cards": {
+      "byStatus": "Lịch theo trạng thái",
+      "customers": "Khách duy nhất",
+      "worked": "Giờ làm thực tế",
+      "scheduled": "Giờ ca",
+      "noShowRate": "Tỉ lệ vắng",
+      "noShowNote": "Vắng / (hoàn thành + vắng)",
+      "unassigned": "Chưa gán người làm",
+      "hoursUnit": "giờ"
+    },
+    "table": {
+      "byPerformer": "Theo người làm",
+      "byBranch": "Theo cơ sở",
+      "performer": "Người làm",
+      "branch": "Cơ sở",
+      "unnamed": "Chưa có tên",
+      "completed": "Lịch hoàn thành",
+      "worked": "Giờ làm",
+      "scheduled": "Giờ ca",
+      "noShow": "Vắng"
+    },
+    "status": {
+      "pending": "Chờ duyệt",
+      "proposed": "Đề xuất giờ khác",
+      "confirmed": "Đã xác nhận",
+      "rejected": "Từ chối",
+      "checked_in": "Đã check-in",
+      "in_progress": "Đang làm",
+      "completed": "Hoàn thành",
+      "cancelled": "Đã hủy",
+      "no_show": "Vắng mặt"
+    },
+    "empty": "Không có dữ liệu trong khoảng ngày này.",
+    "loadError": "Không tải được dữ liệu.",
+    "retry": "Thử lại"
   },
   "status": {
     "home": "Về trang chủ",
@@ -2734,5 +2808,45 @@
       "invalid": "Thông tin chưa hợp lệ. Hãy kiểm tra lại.",
       "generic": "Chưa gửi được. Hãy thử lại."
     }
+  },
+  "schedule": {
+    "title": "Lịch làm việc",
+    "tabs": {
+      "label": "Kiểu xem lịch",
+      "day": "Theo ngày",
+      "week": "Theo tuần",
+      "person": "Theo người"
+    },
+    "date": {
+      "label": "Ngày xem lịch",
+      "previous": "Kỳ trước",
+      "next": "Kỳ sau"
+    },
+    "branch": "Cơ sở",
+    "person": "Nhân viên",
+    "time": "Giờ",
+    "unassigned": "Chưa gán",
+    "offShift": "Ngoài ca",
+    "inShift": "Trong ca",
+    "timeOff": "Nghỉ phép",
+    "timeOffPending": "Nghỉ chờ duyệt",
+    "shift": "Ca làm",
+    "doctor": "Bác sỹ",
+    "noBranch": "Bạn chưa được xem lịch của cơ sở nào.",
+    "empty": {
+      "day": "Chưa có ca trong ngày này.",
+      "week": "Chưa có ca trong tuần này."
+    },
+    "noEntries": "Không có lịch.",
+    "loading": "Đang tải lịch làm việc…",
+    "loadError": "Không tải được lịch làm việc.",
+    "retry": "Thử lại",
+    "truncated": "Danh sách nhân viên quá dài, chỉ hiển thị một phần.",
+    "timeOffError": "Không tải được ngày nghỉ phép. Ca hiển thị có thể chưa đúng.",
+    "appointmentsError": "Không tải được lịch hẹn. Lịch hiển thị có thể thiếu.",
+    "performerFallback": "Nhân viên",
+    "appointmentsTruncated": "Có hơn 500 lịch hẹn, chỉ hiển thị một phần.",
+    "gridLabel": "Lịch làm việc theo giờ",
+    "weekLabel": "Lịch làm việc theo tuần"
   }
 }

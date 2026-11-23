@@ -3,8 +3,10 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Flower2,
+  LayoutDashboard,
   CalendarClock,
   CalendarDays,
+  ChartColumn,
   MessageCircle,
   ScrollText,
   Settings,
@@ -26,10 +28,13 @@ import { can } from '@/lib/auth/use-me';
 import { usePendingAppointmentCount } from '@/lib/appointments/queries';
 
 const icons = {
+  overview: LayoutDashboard,
   inbox: MessageCircle,
   customers: Users,
   appointments: CalendarDays,
-  shiftRequests: CalendarClock,
+  schedule: CalendarClock,
+  shiftRequests: CalendarDays,
+  reports: ChartColumn,
   staff: UsersRound,
   auditLog: ScrollText,
   settings: Settings,

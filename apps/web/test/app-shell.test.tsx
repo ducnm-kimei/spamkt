@@ -447,10 +447,13 @@ describe('demo sidebar', () => {
     [
       'owner',
       [
+        'Tổng quan',
         'Hộp chat Zalo',
         'Khách hàng',
         'Lịch hẹn',
+        'Lịch làm việc',
         'Nghỉ & đổi ca',
+        'Báo cáo',
         'Nhân viên & quyền',
         'Nhật ký hoạt động',
         'Cài đặt',
@@ -458,11 +461,44 @@ describe('demo sidebar', () => {
     ],
     [
       'manager',
-      ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Nghỉ & đổi ca', 'Nhân viên & quyền', 'Cài đặt'],
+      [
+        'Tổng quan',
+        'Hộp chat Zalo',
+        'Khách hàng',
+        'Lịch hẹn',
+        'Lịch làm việc',
+        'Nghỉ & đổi ca',
+        'Báo cáo',
+        'Nhân viên & quyền',
+        'Cài đặt',
+      ],
     ],
-    ['sale', ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Cài đặt']],
-    ['technician', ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Nghỉ & đổi ca', 'Cài đặt']],
-    ['custom', ['Hộp chat Zalo', 'Cài đặt']],
+    [
+      'sale',
+      [
+        'Tổng quan',
+        'Hộp chat Zalo',
+        'Khách hàng',
+        'Lịch hẹn',
+        'Lịch làm việc',
+        'Báo cáo',
+        'Cài đặt',
+      ],
+    ],
+    [
+      'technician',
+      [
+        'Tổng quan',
+        'Hộp chat Zalo',
+        'Khách hàng',
+        'Lịch hẹn',
+        'Lịch làm việc',
+        'Nghỉ & đổi ca',
+        'Báo cáo',
+        'Cài đặt',
+      ],
+    ],
+    ['custom', ['Tổng quan', 'Hộp chat Zalo', 'Cài đặt']],
   ] as const)('renders the ordered groups for %s', async (role, labels) => {
     const grants =
       role === 'custom'

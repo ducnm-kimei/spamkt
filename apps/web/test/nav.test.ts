@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url';
 import { SYSTEM_ROLE_TEMPLATES, type SystemRoleKey } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import {
-  homePath,
   isNavCurrent,
   NAV_ITEMS,
   navGroups,
@@ -31,10 +30,13 @@ const fromRole = (role: SystemRoleKey): Pick<Me, 'permissions'> => ({
   ),
 });
 const ownerKeys = [
+  'overview',
   'inbox',
   'customers',
   'appointments',
+  'schedule',
   'shiftRequests',
+  'reports',
   'staff',
   'auditLog',
   'settings',
@@ -43,31 +45,73 @@ const ownerKeys = [
 describe('navigation', () => {
   it.each([
     ['owner', ownerKeys],
-    ['manager', ['inbox', 'customers', 'appointments', 'shiftRequests', 'staff', 'settings']],
-    ['sale', ['inbox', 'customers', 'appointments', 'settings']],
-    ['technician', ['inbox', 'customers', 'appointments', 'shiftRequests', 'settings']],
-    ['doctor', ['inbox', 'customers', 'appointments', 'shiftRequests', 'settings']],
+    [
+      'manager',
+      [
+        'overview',
+        'inbox',
+        'customers',
+        'appointments',
+        'schedule',
+        'shiftRequests',
+        'reports',
+        'staff',
+        'settings',
+      ],
+    ],
+    ['sale', ['overview', 'inbox', 'customers', 'appointments', 'schedule', 'reports', 'settings']],
+    [
+      'technician',
+      [
+        'overview',
+        'inbox',
+        'customers',
+        'appointments',
+        'schedule',
+        'shiftRequests',
+        'reports',
+        'settings',
+      ],
+    ],
+    [
+      'doctor',
+      [
+        'overview',
+        'inbox',
+        'customers',
+        'appointments',
+        'schedule',
+        'shiftRequests',
+        'reports',
+        'settings',
+      ],
+    ],
   ] as const)('shows the ordered menu for %s', (role, keys) => {
     expect(visibleNavItems(fromRole(role)).map((item) => item.key)).toEqual(keys);
   });
 
   it.each([
-    [{ 'chat.view': { ...NONE, assigned: true } }, ['inbox', 'settings']],
-    [{}, ['settings']],
-    [{ 'chat.view': NONE }, ['settings']],
+    [{ 'chat.view': { ...NONE, assigned: true } }, ['overview', 'inbox', 'settings']],
+    [{}, ['overview', 'settings']],
+    [{ 'chat.view': NONE }, ['overview', 'settings']],
   ])('requires a nonempty scope: %j', (permissions, keys) => {
     expect(visibleNavItems({ permissions }).map((item) => item.key)).toEqual(keys);
   });
 
   it('links only to existing screens', () => {
     for (const item of visibleNavItems(fromRole('owner'))) {
-      expect(item.href).not.toBe('/');
+      if (item.key !== 'overview') expect(item.href).not.toBe('/');
       expect(item.href).not.toContain('san-pham');
     }
     for (const item of NAV_ITEMS) {
       expect(
         existsSync(
-          fileURLToPath(new URL(`../app/(main)/(app)${item.href}/page.tsx`, import.meta.url)),
+          fileURLToPath(
+            new URL(
+              `../app/(main)/(app)${item.href === '/' ? '' : item.href}/page.tsx`,
+              import.meta.url,
+            ),
+          ),
         ),
       ).toBe(true);
     }
@@ -75,9 +119,9 @@ describe('navigation', () => {
 
   // S3-18a; US-CUS-01; brainstorm §3.1; invariant 2: "Khách hàng" follows customer.view alone.
   it.each([
-    [{ 'customer.view': { ...NONE, assigned: true } }, ['customers', 'settings']],
-    [{ 'chat.view': { ...NONE, all: true } }, ['inbox', 'settings']],
-    [{ 'customer.view': NONE }, ['settings']],
+    [{ 'customer.view': { ...NONE, assigned: true } }, ['overview', 'customers', 'settings']],
+    [{ 'chat.view': { ...NONE, all: true } }, ['overview', 'inbox', 'settings']],
+    [{ 'customer.view': NONE }, ['overview', 'settings']],
   ])('shows the customers entry only with customer.view: %j', (permissions, keys) => {
     expect(visibleNavItems({ permissions }).map((item) => item.key)).toEqual(keys);
   });
@@ -97,6 +141,17 @@ describe('navigation', () => {
         (item) => item.key,
       ),
     ).toContain('appointments');
+  });
+
+  it('shows the schedule entry only with shift.view, right after appointments', () => {
+    const keys = NAV_ITEMS.map((item) => item.key);
+    expect(keys.indexOf('schedule')).toBe(keys.indexOf('appointments') + 1);
+    expect(NAV_ITEMS.find((item) => item.key === 'schedule')?.href).toBe('/lich-lam-viec');
+    const shown = (permissions: Me['permissions']) =>
+      visibleNavItems({ permissions }).map((item) => item.key);
+    expect(shown({ 'appointment.view': { ...NONE, own: true } })).not.toContain('schedule');
+    expect(shown({ 'shift.view': { ...NONE, own: true } })).toContain('schedule');
+    expect(shown({ 'shift.view': NONE })).not.toContain('schedule');
   });
 
   it.each(['tenant.settings', 'channel.view', 'neither'] as const)(
@@ -135,24 +190,9 @@ describe('navigation', () => {
   });
 
   it.each([
-    [{ ...NONE, all: true }, '/hop-chat'],
-    [{ ...NONE, branchIds: [BRANCH] }, '/hop-chat'],
-    [{ ...NONE, assigned: true }, '/hop-chat'],
-    [{ ...NONE, own: true }, '/hop-chat'],
-    [NONE, '/tai-khoan'],
-    [undefined, '/tai-khoan'],
-  ])('chooses a non-root home for scope %j', (scope, path) => {
-    const me: Pick<Me, 'permissions'> = {
-      permissions: scope ? { 'chat.view': scope } : {},
-    };
-    expect(homePath(me)).toBe(path);
-    expect(homePath(me)).not.toBe('/');
-  });
-
-  it.each([
     [fromRole('owner'), ['workspace', 'manage']],
     [fromRole('sale'), ['workspace', 'manage']],
-    [{ permissions: {} }, ['manage']],
+    [{ permissions: {} }, ['workspace', 'manage']],
   ])('omits empty groups and preserves item order: %j', (me, groups) => {
     const items = visibleNavItems(me);
     expect(navGroups(items).map((group) => group.key)).toEqual(groups);
@@ -271,5 +311,17 @@ describe('settings tabs', () => {
     expect(visibleNavItems(fromRole(role)).find((item) => item.key === 'settings')?.href).toBe(
       href,
     );
+  });
+});
+
+describe('current nav item', () => {
+  it('marks only the nested route when a longer href matches', () => {
+    const current = NAV_ITEMS.filter((item) => isNavCurrent(item, '/lich-lam-viec/nghi')).map(
+      (item) => item.key,
+    );
+    expect(current).toEqual(['shiftRequests']);
+    expect(
+      NAV_ITEMS.filter((item) => isNavCurrent(item, '/lich-lam-viec')).map((item) => item.key),
+    ).toEqual(['schedule']);
   });
 });

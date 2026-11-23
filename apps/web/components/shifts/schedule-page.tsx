@@ -1,0 +1,326 @@
+'use client';
+
+import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useTranslations } from 'use-intl';
+import { Button } from '@/components/ui/button';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Notice } from '@/components/ui/notice';
+import { PageHeading } from '@/components/ui/page-heading';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Tabs } from '@/components/ui/tabs';
+import { dayRange, parseDate, weekRange, type Appointment } from '@/lib/appointments/model';
+import { useAppointments } from '@/lib/appointments/queries';
+import { can, type Me } from '@/lib/auth/use-me';
+import {
+  activeTimeOff,
+  mobileEntries,
+  mondayOf,
+  visibleAppointment,
+  weekDates,
+  type Performer,
+} from '@/lib/shifts/grid';
+import {
+  useBranchShifts,
+  useBranchTimeOff,
+  useScheduleRealtime,
+  viewBranches,
+} from '@/lib/shifts/queries';
+import { DayGrid, WeekGrid } from './schedule-grid';
+import { ScheduleList } from './schedule-list';
+
+type ScheduleTab = 'ngay' | 'tuan' | 'nguoi';
+const TABS: readonly ScheduleTab[] = ['ngay', 'tuan', 'nguoi'];
+const PANEL_ID = 'schedule-panel';
+
+const todayInVietnam = () =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+
+function dateAtOffset(value: string, offset: number) {
+  const date = new Date(`${value}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + offset);
+  return date.toISOString().slice(0, 10);
+}
+
+const selectClass =
+  'h-11 min-w-0 rounded-control border border-line bg-surface-raised px-2 text-sm text-ink';
+
+export function SchedulePage({ me }: Readonly<{ me: Me }>) {
+  const t = useTranslations('schedule');
+  const router = useRouter();
+  const search = useSearchParams();
+  const rawTab = search.get('tab');
+  const tab: ScheduleTab = TABS.find((value) => value === rawTab) ?? 'ngay';
+  const date = parseDate(search.get('date'), todayInVietnam());
+  const branches = viewBranches(me);
+  const branchId = branches.find((b) => b.id === search.get('branch'))?.id ?? branches[0]?.id ?? '';
+  const monday = mondayOf(date);
+  const weekEnd = dateAtOffset(monday, 6);
+  const range = tab === 'ngay' ? { from: date, to: date } : { from: monday, to: weekEnd };
+  const canAppointments = can(me, 'appointment.view');
+
+  const shifts = useBranchShifts(branchId, range);
+  const timeOff = useBranchTimeOff(branchId, range);
+  const appointments = useAppointments(
+    tab === 'ngay' ? dayRange(date) : weekRange(date),
+    canAppointments && Boolean(branchId),
+  );
+  useScheduleRealtime();
+
+  const roster: Performer[] = shifts.data?.performers ?? [];
+  const segments = shifts.data?.items ?? [];
+  const offItems = activeTimeOff(timeOff.data?.items ?? []);
+  const appts = ((appointments.data?.items ?? []) as Appointment[]).filter(
+    (a) => a.branchId === branchId && visibleAppointment(a),
+  );
+  const userId =
+    roster.find((p) => p.userId === search.get('user'))?.userId ?? roster[0]?.userId ?? '';
+
+  const href = (next: { tab?: ScheduleTab; date?: string; branch?: string; user?: string }) => {
+    const params = new URLSearchParams(search.toString());
+    for (const [key, value] of Object.entries(next)) if (value) params.set(key, value);
+    return `/lich-lam-viec?${params.toString()}`;
+  };
+  const update = (next: Parameters<typeof href>[0]) =>
+    router.replace(href(next), { scroll: false });
+  const shiftDate = (delta: number) => update({ date: dateAtOffset(date, delta) });
+  const titleDate = new Intl.DateTimeFormat('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(new Date(`${date}T12:00:00+07:00`));
+
+  const unassignedName = t('unassigned');
+  const hasUnassigned = tab === 'ngay' && appts.some((a) => a.performerUserId === null);
+  // An appointment whose performer is not in the roster still gets a column rather than vanishing.
+  const extra = new Map<string, Performer>();
+  for (const a of appts)
+    if (a.performerUserId && !roster.some((p) => p.userId === a.performerUserId))
+      extra.set(a.performerUserId, {
+        userId: a.performerUserId,
+        displayName: a.performerName ?? t('performerFallback'),
+        isDoctor: false,
+      });
+  const people = [...roster, ...extra.values()];
+  const empty = segments.length === 0 && offItems.length === 0 && appts.length === 0;
+  const weekList = weekDates(monday).map((day) => ({
+    day,
+    people: mobileEntries(people, segments, offItems, appts, day, unassignedName).filter(
+      (p) => tab !== 'nguoi' || p.userId === userId,
+    ),
+  }));
+  const dayLabel = (day: string) =>
+    new Intl.DateTimeFormat('vi-VN', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      weekday: 'long',
+      day: '2-digit',
+      month: '2-digit',
+    }).format(new Date(`${day}T12:00:00+07:00`));
+
+  const body = () => {
+    if (shifts.isPending) {
+      return (
+        <div role="status" className="flex flex-col gap-3">
+          <span className="sr-only">{t('loading')}</span>
+          <Skeleton className="h-14" />
+          <Skeleton className="h-24" />
+          <Skeleton className="h-24" />
+        </div>
+      );
+    }
+    if (shifts.isError)
+      return (
+        <Notice tone="danger" live>
+          <p className="font-medium">{t('loadError')}</p>
+          <Button variant="outline" className="mt-2" onClick={() => void shifts.refetch()}>
+            {t('retry')}
+          </Button>
+        </Notice>
+      );
+    if (empty)
+      return (
+        <EmptyState
+          as="h2"
+          title={tab === 'ngay' ? t('empty.day') : t('empty.week')}
+          description={tab === 'ngay' ? t('empty.day') : t('empty.week')}
+        />
+      );
+    if (tab === 'ngay')
+      return (
+        <>
+          <DayGrid
+            date={date}
+            roster={people}
+            shifts={segments}
+            timeOff={offItems}
+            appts={appts}
+            unassignedName={hasUnassigned ? unassignedName : null}
+          />
+          <div className="lg:hidden">
+            <ScheduleList people={weekList.find((d) => d.day === date)?.people ?? []} />
+          </div>
+        </>
+      );
+    if (tab === 'tuan')
+      return (
+        <>
+          <WeekGrid
+            monday={monday}
+            roster={people}
+            shifts={segments}
+            timeOff={offItems}
+            onSelectDay={(day) => href({ tab: 'ngay', date: day })}
+          />
+          <div className="flex flex-col gap-4 lg:hidden">
+            {weekList.map(({ day, people: list }) => (
+              <section key={day} aria-label={dayLabel(day)}>
+                <h2 className="mb-2 text-sm font-semibold text-ink">{dayLabel(day)}</h2>
+                <ScheduleList people={list} />
+              </section>
+            ))}
+          </div>
+        </>
+      );
+    return (
+      <div className="flex flex-col gap-4">
+        {weekList.map(({ day, people: list }) => (
+          <section key={day} aria-label={dayLabel(day)}>
+            <h2 className="mb-2 text-sm font-semibold text-ink">{dayLabel(day)}</h2>
+            <ScheduleList people={list} />
+          </section>
+        ))}
+      </div>
+    );
+  };
+
+  return (
+    <div className="flex flex-col gap-5">
+      <PageHeading title={t('title')} />
+      {branches.length === 0 ? (
+        <EmptyState as="h2" title={t('noBranch')} description={t('noBranch')} />
+      ) : (
+        <>
+          <div className="flex flex-col gap-3 border-b border-line sm:flex-row sm:items-end sm:justify-between">
+            <Tabs
+              label={t('tabs.label')}
+              value={tab}
+              onChange={(value) => update({ tab: value as ScheduleTab })}
+              items={[
+                { value: 'ngay', label: t('tabs.day'), panelId: PANEL_ID },
+                { value: 'tuan', label: t('tabs.week'), panelId: PANEL_ID },
+                { value: 'nguoi', label: t('tabs.person'), panelId: PANEL_ID },
+              ]}
+            />
+            <div className="mb-2 flex min-w-0 flex-wrap items-center gap-2">
+              {branches.length > 1 ? (
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <span>{t('branch')}</span>
+                  <select
+                    className={selectClass}
+                    value={branchId}
+                    onChange={(event) => update({ branch: event.target.value })}
+                  >
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {tab === 'nguoi' && roster.length > 0 ? (
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <span>{t('person')}</span>
+                  <select
+                    className={selectClass}
+                    value={userId}
+                    onChange={(event) => update({ user: event.target.value })}
+                  >
+                    {roster.map((p) => (
+                      <option key={p.userId} value={p.userId}>
+                        {p.displayName}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              <Button
+                variant="ghost"
+                aria-label={t('date.previous')}
+                onClick={() => shiftDate(tab === 'ngay' ? -1 : -7)}
+              >
+                <ChevronLeft aria-hidden="true" />
+              </Button>
+              <span className="hidden items-center gap-2 text-sm font-medium sm:flex">
+                <CalendarDays aria-hidden="true" className="size-4 shrink-0 text-ink-muted" />
+                {titleDate}
+              </span>
+              <input
+                aria-label={t('date.label')}
+                className="h-11 rounded-control border border-line bg-surface-raised px-2 text-base text-ink sm:text-sm"
+                type="date"
+                value={date}
+                onChange={(event) => update({ date: event.target.value })}
+              />
+              <Button
+                variant="ghost"
+                aria-label={t('date.next')}
+                onClick={() => shiftDate(tab === 'ngay' ? 1 : 7)}
+              >
+                <ChevronRight aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+          <section
+            id={PANEL_ID}
+            role="tabpanel"
+            aria-label={t(`tabs.${tab === 'ngay' ? 'day' : tab === 'tuan' ? 'week' : 'person'}`)}
+          >
+            {shifts.data?.performersTruncated ? (
+              <div className="mb-3">
+                <Notice tone="warning">{t('truncated')}</Notice>
+              </div>
+            ) : null}
+            {appointments.data?.truncated ? (
+              <div className="mb-3">
+                <Notice tone="warning">{t('appointmentsTruncated')}</Notice>
+              </div>
+            ) : null}
+            {timeOff.isError ? (
+              <div className="mb-3">
+                <Notice tone="warning" live>
+                  <p className="font-medium">{t('timeOffError')}</p>
+                  <Button variant="outline" className="mt-2" onClick={() => void timeOff.refetch()}>
+                    {t('retry')}
+                  </Button>
+                </Notice>
+              </div>
+            ) : null}
+            {appointments.isError ? (
+              <div className="mb-3">
+                <Notice tone="warning" live>
+                  <p className="font-medium">{t('appointmentsError')}</p>
+                  <Button
+                    variant="outline"
+                    className="mt-2"
+                    onClick={() => void appointments.refetch()}
+                  >
+                    {t('retry')}
+                  </Button>
+                </Notice>
+              </div>
+            ) : null}
+            {body()}
+          </section>
+        </>
+      )}
+    </div>
+  );
+}

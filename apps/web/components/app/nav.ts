@@ -51,11 +51,15 @@ export type NavItem = NavItemBase &
   );
 
 export const NAV_ITEMS: readonly NavItem[] = [
+  // Everyone lands here; the cards on it follow the permissions (S5-15a).
+  { key: 'overview', href: '/', group: 'workspace' },
   // Display only: the API scopes every conversation list (S2-17).
   { key: 'inbox', href: '/hop-chat', permission: 'chat.view', group: 'workspace' },
   // Display only: the API scopes the customer list to what the user may see (S3-18a).
   { key: 'customers', href: '/khach-hang', permission: 'customer.view', group: 'workspace' },
   { key: 'appointments', href: '/lich-hen', permission: 'appointment.view', group: 'workspace' },
+  // Display only: the API scopes the roster and shifts (S5-13n).
+  { key: 'schedule', href: '/lich-lam-viec', permission: 'shift.view', group: 'workspace' },
   // Display only: the API checks shift.register / shift.manage and their scope (S5-14a).
   {
     key: 'shiftRequests',
@@ -63,6 +67,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     anyOf: ['shift.register', 'shift.manage'],
     group: 'workspace',
   },
+  { key: 'reports', href: '/bao-cao', permission: 'report.view', group: 'workspace' },
   { key: 'staff', href: '/nhan-vien', group: 'manage', tabs: STAFF_TABS },
   // Display only: the API decides who may read the trail (audit.view at scope all, the owner).
   { key: 'auditLog', href: '/cai-dat/nhat-ky', permission: 'audit.view', group: 'manage' },
@@ -85,13 +90,20 @@ export const visibleNavItems = (
     return visible ? [item] : [];
   });
 
+const hrefMatches = (href: string, pathname: string): boolean =>
+  pathname === href || pathname.startsWith(`${href}/`);
+
+// Only one item is current: a nested route (/lich-lam-viec/nghi) belongs to the longest matching href.
 export const isNavCurrent = (item: NavItem, pathname: string): boolean =>
   item.tabs !== undefined
     ? item.tabs.some((tab) => tabMatches(tab, pathname))
-    : pathname === item.href || pathname.startsWith(`${item.href}/`);
-
-export const homePath = (me: Pick<Me, 'permissions'>): '/hop-chat' | '/tai-khoan' =>
-  can(me, 'chat.view') ? '/hop-chat' : '/tai-khoan';
+    : hrefMatches(item.href, pathname) &&
+      !NAV_ITEMS.some(
+        (other) =>
+          other.tabs === undefined &&
+          other.href.length > item.href.length &&
+          hrefMatches(other.href, pathname),
+      );
 
 export const navGroups = (items: readonly NavItem[]) =>
   (['workspace', 'manage'] as const)

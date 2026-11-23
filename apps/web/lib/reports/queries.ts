@@ -1,0 +1,29 @@
+'use client';
+
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { unwrap } from '@/lib/api/client';
+import { useAuthSession } from '@/lib/auth/auth-provider';
+import { validateRange, type ReportFilters } from './model';
+
+export function useAppointmentReport(filters: ReportFilters, enabled = true) {
+  const session = useAuthSession();
+  return useQuery({
+    queryKey: ['reports', 'appointments', filters],
+    enabled: enabled && validateRange(filters.from, filters.to) === 'ok',
+    staleTime: 30_000,
+    placeholderData: keepPreviousData,
+    queryFn: () =>
+      unwrap(
+        session.api().GET('/reports/appointments', {
+          params: {
+            query: {
+              ...(filters.from ? { from: filters.from } : {}),
+              ...(filters.to ? { to: filters.to } : {}),
+              ...(filters.branch ? { branchIds: filters.branch } : {}),
+              ...(filters.performer ? { performerUserId: filters.performer } : {}),
+            },
+          },
+        }),
+      ),
+  });
+}

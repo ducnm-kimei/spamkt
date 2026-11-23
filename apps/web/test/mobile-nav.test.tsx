@@ -116,10 +116,13 @@ describe('mobile navigation', () => {
     [
       'owner',
       [
+        'Tổng quan',
         'Hộp chat Zalo',
         'Khách hàng',
         'Lịch hẹn',
+        'Lịch làm việc',
         'Nghỉ & đổi ca',
+        'Báo cáo',
         'Nhân viên & quyền',
         'Nhật ký hoạt động',
         'Cài đặt',
@@ -127,7 +130,17 @@ describe('mobile navigation', () => {
     ],
     [
       'manager',
-      ['Hộp chat Zalo', 'Khách hàng', 'Lịch hẹn', 'Nghỉ & đổi ca', 'Nhân viên & quyền', 'Cài đặt'],
+      [
+        'Tổng quan',
+        'Hộp chat Zalo',
+        'Khách hàng',
+        'Lịch hẹn',
+        'Lịch làm việc',
+        'Nghỉ & đổi ca',
+        'Báo cáo',
+        'Nhân viên & quyền',
+        'Cài đặt',
+      ],
     ],
   ] as const)('opens the ordered workspace for %s and logs out once', async (role, labels) => {
     const onLogout = vi.fn();
