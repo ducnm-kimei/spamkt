@@ -2776,6 +2776,35 @@
     "performerFallback": "Nhân viên",
     "appointmentsTruncated": "Có hơn 500 lịch hẹn, chỉ hiển thị một phần.",
     "gridLabel": "Lịch làm việc theo giờ",
-    "weekLabel": "Lịch làm việc theo tuần"
+    "weekLabel": "Lịch làm việc theo tuần",
+    "assign": {
+      "open": "Xếp ca",
+      "title": "Xếp ca",
+      "person": "Nhân viên",
+      "date": "Ngày",
+      "choose": "Chọn ca",
+      "dayOff": "Nghỉ (xóa ca)",
+      "templatesLoading": "Đang tải mẫu ca…",
+      "noTemplates": "Cơ sở chưa có mẫu ca đang dùng.",
+      "save": "Lưu ca",
+      "cancel": "Hủy",
+      "cellLabel": "Xếp ca cho {name} ngày {date}",
+      "conflict": "Ca vừa được người khác sửa, đã tải lại.",
+      "overlap": "Trùng ca ở cơ sở khác vào các ngày: {dates}",
+      "notEligible": "Nhân viên này không đủ điều kiện nhận ca ở cơ sở này.",
+      "archived": "Mẫu ca đã được lưu trữ, vui lòng chọn mẫu khác.",
+      "generic": "Không lưu được ca. Vui lòng thử lại.",
+      "affected": "{count} lịch hẹn có thể bị ảnh hưởng, xem ở Cần xử lý",
+      "saved": "Đã lưu ca."
+    },
+    "weekActions": {
+      "label": "Thao tác xếp ca theo tuần",
+      "copyPrevious": "Sao chép tuần trước",
+      "repeat": "Lặp lại {count} tuần",
+      "repeatCount": "Số tuần lặp lại",
+      "repeatConfirm": "Lặp lại",
+      "copied": "Đã tạo {count} ca.",
+      "skipped": "Đã bỏ qua vì đã có ca: {dates}"
+    }
   }
 }

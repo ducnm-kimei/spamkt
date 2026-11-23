@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import type { ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import type { Appointment } from '@/lib/appointments/model';
 import {
@@ -13,6 +14,7 @@ import {
   type ShiftSegment,
   type TimeOffItem,
 } from '@/lib/shifts/grid';
+import { formatDayMonth } from '@/lib/shifts/mutations';
 import { cn } from '@/lib/utils';
 import { ScheduleAppointment } from './schedule-list';
 
@@ -32,6 +34,24 @@ function StateText({ state }: Readonly<{ state: 'time_off' | 'time_off_pending' 
   );
 }
 
+function CellContent({
+  onAssign,
+  label,
+  children,
+}: Readonly<{ onAssign?: () => void; label: string; children: ReactNode }>) {
+  if (!onAssign) return children;
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={onAssign}
+      className="block min-h-11 w-full text-left focus-visible:outline-2 focus-visible:outline-brand"
+    >
+      {children}
+    </button>
+  );
+}
+
 const stateClass = {
   worked: 'bg-surface',
   off_shift: 'bg-line/60 text-ink-muted',
@@ -46,6 +66,7 @@ export function DayGrid({
   timeOff,
   appts,
   unassignedName,
+  onAssign,
 }: Readonly<{
   date: string;
   roster: readonly Performer[];
@@ -53,6 +74,8 @@ export function DayGrid({
   timeOff: readonly TimeOffItem[];
   appts: readonly Appointment[];
   unassignedName: string | null;
+  /** Only given to people with shift.manage: the cell becomes a button. */
+  onAssign?: (cell: { userId: string; workDate: string }) => void;
 }>) {
   const t = useTranslations('schedule');
   const rows = gridRows(date, shifts, appts);
@@ -119,10 +142,24 @@ export function DayGrid({
                           <ScheduleAppointment key={a.id} appointment={a} />
                         ))}
                       </div>
-                    ) : state === 'worked' ? (
-                      <span className="sr-only">{column.userId ? t('inShift') : ''}</span>
                     ) : (
-                      <StateText state={state} />
+                      <CellContent
+                        onAssign={
+                          column.userId && onAssign
+                            ? () => onAssign({ userId: column.userId as string, workDate: date })
+                            : undefined
+                        }
+                        label={t('assign.cellLabel', {
+                          name: column.name,
+                          date: formatDayMonth(date),
+                        })}
+                      >
+                        {state === 'worked' ? (
+                          <span className="sr-only">{column.userId ? t('inShift') : ''}</span>
+                        ) : (
+                          <StateText state={state} />
+                        )}
+                      </CellContent>
                     )}
                   </td>
                 );
@@ -149,12 +186,15 @@ export function WeekGrid({
   shifts,
   timeOff,
   onSelectDay,
+  onAssign,
 }: Readonly<{
   monday: string;
   roster: readonly Performer[];
   shifts: readonly ShiftSegment[];
   timeOff: readonly TimeOffItem[];
   onSelectDay: (date: string) => string;
+  /** Only given to people with shift.manage: the cell becomes a button. */
+  onAssign?: (cell: { userId: string; workDate: string }) => void;
 }>) {
   const t = useTranslations('schedule');
   const matrix = weekMatrix(roster, shifts, monday);
@@ -190,12 +230,24 @@ export function WeekGrid({
                 const state = off ?? (day.off ? 'off_shift' : 'worked');
                 return (
                   <td key={day.date} className={cn(cellBase, stateClass[state])}>
-                    {off || day.off ? <StateText state={off ?? 'off_shift'} /> : null}
-                    {day.labels.map((label) => (
-                      <span key={label} className="block">
-                        {label}
-                      </span>
-                    ))}
+                    <CellContent
+                      onAssign={
+                        onAssign
+                          ? () => onAssign({ userId: person.userId, workDate: day.date })
+                          : undefined
+                      }
+                      label={t('assign.cellLabel', {
+                        name: person.name,
+                        date: formatDayMonth(day.date),
+                      })}
+                    >
+                      {off || day.off ? <StateText state={off ?? 'off_shift'} /> : null}
+                      {day.labels.map((label) => (
+                        <span key={label} className="block">
+                          {label}
+                        </span>
+                      ))}
+                    </CellContent>
                   </td>
                 );
               })}

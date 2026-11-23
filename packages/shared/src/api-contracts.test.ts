@@ -48,6 +48,20 @@ describe('problemSchema', () => {
     expect(problemSchema.parse(problem)).toEqual(problem);
   });
 
+  it('keeps details.dates of a 409 and still parses a problem without details', () => {
+    const withDetails = {
+      ...business,
+      code: 'SHIFT_OVERLAP',
+      details: { dates: ['2026-11-24', '2026-11-25'] },
+    };
+    expect(problemSchema.parse(withDetails)).toEqual(withDetails);
+    expect(problemSchema.parse(business)).toEqual(business);
+    expect(
+      problemSchema.safeParse({ ...business, details: { dates: new Array(85).fill('2026-11-24') } })
+        .success,
+    ).toBe(false);
+  });
+
   it('uses the RFC 9457 media type', () => {
     expect(PROBLEM_CONTENT_TYPE).toBe('application/problem+json');
   });

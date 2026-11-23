@@ -9,6 +9,7 @@ export type TimeOffItem = Pick<
   'userId' | 'startsAt' | 'endsAt' | 'allDay' | 'status'
 >;
 export type ShiftSegment = Pick<ShiftDto, 'userId' | 'workDate' | 'startsAt' | 'endsAt'>;
+export type ShiftRow = ShiftSegment & Pick<ShiftDto, 'version'>;
 export type GridAppointment = Pick<
   Appointment,
   'id' | 'startsAt' | 'endsAt' | 'status' | 'performerUserId'
@@ -249,3 +250,48 @@ export function columnBlocks<T extends GridAppointment>(
   }
   return blocks;
 }
+
+/** Highest `version` of the person's rows on that date (the PUT version), 0 when there is none. */
+export function dayVersion(
+  shifts: readonly Pick<ShiftRow, 'userId' | 'workDate' | 'version'>[],
+  userId: string,
+  workDate: string,
+): number {
+  return shifts
+    .filter((s) => s.userId === userId && s.workDate === workDate)
+    .reduce((max, s) => Math.max(max, s.version), 0);
+}
+
+export const isMonday = (date: string): boolean =>
+  /^\d{4}-\d{2}-\d{2}$/.test(date) && mondayOf(date) === date;
+
+export const shiftDateBy = (date: string, days: number): string => {
+  const d = new Date(`${date}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+
+export const REPEAT_WEEKS_MAX = 12;
+export const validRepeatWeeks = (n: number): boolean =>
+  Number.isInteger(n) && n >= 1 && n <= REPEAT_WEEKS_MAX;
+
+/**
+ * Body of POST copy-week. The API copies the source week forward: "previous" copies the Monday
+ * before the displayed week once, "repeat" copies the displayed week `repeatWeeks` times.
+ */
+export function copyWeekBody(
+  mode: 'previous' | 'repeat',
+  displayedMonday: string,
+  repeatWeeks: number,
+  userId: string | null,
+): { sourceWeekStart: string; repeatWeeks: number; userId?: string } {
+  const base =
+    mode === 'previous'
+      ? { sourceWeekStart: shiftDateBy(displayedMonday, -7), repeatWeeks: 1 }
+      : { sourceWeekStart: displayedMonday, repeatWeeks };
+  return userId ? { ...base, userId } : base;
+}
+
+/** "08:00–12:00 + 13:00–17:00" */
+export const segmentsText = (segments: readonly { startsLocal: string; endsLocal: string }[]) =>
+  segments.map((s) => `${s.startsLocal}–${s.endsLocal}`).join(' + ');
