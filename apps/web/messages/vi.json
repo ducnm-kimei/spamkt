@@ -2806,7 +2806,49 @@
       "forbidden": "Bạn không có quyền gửi hoặc hủy yêu cầu này.",
       "gone": "Không tìm thấy yêu cầu hoặc cơ sở này.",
       "invalid": "Thông tin chưa hợp lệ. Hãy kiểm tra lại.",
-      "generic": "Chưa gửi được. Hãy thử lại."
+      "generic": "Chưa gửi được. Hãy thử lại.",
+      "swapOverlap": "Ca mới chồng với ca đang có; yêu cầu vẫn chờ duyệt."
+    },
+    "tabs": { "label": "Danh sách yêu cầu", "mine": "Của tôi", "pending": "Chờ duyệt" },
+    "pending": {
+      "empty": "Không có yêu cầu chờ duyệt.",
+      "emptyHint": "Yêu cầu nghỉ và đổi ca của nhân viên trong 2 tháng tới sẽ hiện ở đây.",
+      "someone": "Nhân viên",
+      "kindOff": "Nghỉ",
+      "kindSwap": "Đổi ca",
+      "viewAffected": "Xem lịch ảnh hưởng"
+    },
+    "affected": {
+      "heading": "Lịch hẹn bị ảnh hưởng",
+      "more": "và {n} lịch khác",
+      "gone": "Không còn xem được lịch này",
+      "loading": "Đang tải…",
+      "loadError": "Không tải được chi tiết yêu cầu.",
+      "none": "Không có lịch hẹn bị ảnh hưởng.",
+      "open": "Mở lịch hẹn"
+    },
+    "decide": {
+      "approve": "Duyệt",
+      "reject": "Từ chối",
+      "approveAnyway": "Vẫn duyệt",
+      "back": "Xem lại",
+      "cancel": "Hủy",
+      "approveTitle": "Duyệt yêu cầu này?",
+      "approveBody": "Yêu cầu sẽ được duyệt và không còn lịch hẹn nào bị ảnh hưởng.",
+      "affectedWarning": "Còn {n} lịch hẹn đã nhận bị ảnh hưởng. Hệ thống không tự hủy hay đổi lịch; bạn cần xử lý từng lịch.",
+      "rejectTitle": "Từ chối yêu cầu này?",
+      "rejectNote": "Lý do chỉ người xin thấy trong yêu cầu, không đưa vào thông báo.",
+      "reasonLabel": "Lý do từ chối",
+      "reasonRule": "Nhập lý do từ 1 đến {max} ký tự.",
+      "loadError": "Không tải được chi tiết yêu cầu.",
+      "errors": {
+        "conflict": "Yêu cầu vừa được người khác xử lý.",
+        "stale": "Yêu cầu đã được quyết định.",
+        "swapOverlap": "Ca mới chồng với ca đang có; yêu cầu vẫn chờ duyệt.",
+        "forbidden": "Bạn không có quyền xử lý yêu cầu này.",
+        "gone": "Yêu cầu không còn trong phạm vi.",
+        "generic": "Chưa xử lý được. Hãy thử lại."
+      }
     }
   },
   "schedule": {

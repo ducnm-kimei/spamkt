@@ -131,3 +131,33 @@ describe('windowOf', () => {
     expect(windowOf('2026-12-01')).toEqual({ from: '2026-12-01', to: '2027-01-31' });
   });
 });
+
+describe('manager decision helpers', () => {
+  const off = (id: string, userId: string, status: string, startsAt = '2026-12-01T00:00:00.000Z') =>
+    ({ id, userId, status, startsAt }) as never;
+  it('decidable keeps only pending requests of other people, earliest first', async () => {
+    const { decidable } = await import('../lib/shift/requests');
+    const rows = decidable(
+      [
+        off('a', 'me', 'pending'),
+        off('b', 'x', 'approved'),
+        off('c', 'x', 'pending', '2026-12-05T00:00:00.000Z'),
+      ],
+      [{ id: 'd', userId: 'y', status: 'pending', sourceWorkDate: '2026-12-02' } as never],
+      'me',
+    );
+    expect(rows.map((r) => r.item.id)).toEqual(['d', 'c']);
+  });
+  it('nameOf falls back to a neutral label without the id', async () => {
+    const { nameOf } = await import('../lib/shift/requests');
+    const id = '0190b2c0-0000-7000-8000-000000000009';
+    expect(nameOf(new Map(), id, 'Nhân viên')).toBe('Nhân viên');
+    expect(nameOf(new Map([[id, 'Lan']]), id, 'Nhân viên')).toBe('Lan');
+  });
+  it('rejectReason trims and counts by code point', async () => {
+    const { rejectReason } = await import('../lib/shift/requests');
+    expect(rejectReason('   ')).toBeNull();
+    expect(rejectReason('a'.repeat(201))).toBeNull();
+    expect(rejectReason(` ${'😀'.repeat(200)} `)).toBe('😀'.repeat(200));
+  });
+});
