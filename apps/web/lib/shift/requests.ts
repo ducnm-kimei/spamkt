@@ -27,10 +27,15 @@ const addDays = (date: string, days: number) =>
   new Date(Date.parse(date) + DAY_MS * days).toISOString().slice(0, 10);
 
 // Display helper only: the API checks the permission and its scope on every request.
+// `me.branches` are the user's own branches, so an own/assigned scope (a technician's
+// `shift.register: own`) covers each of them; the API decides per request.
 export function requestBranches(me: Pick<Me, 'permissions' | 'branches'>) {
   const scopes = [me.permissions['shift.register'], me.permissions['shift.manage']];
   return me.branches.filter((branch) =>
-    scopes.some((scope) => scope && (scope.all || scope.branchIds.includes(branch.id))),
+    scopes.some(
+      (scope) =>
+        scope && (scope.all || scope.own || scope.assigned || scope.branchIds.includes(branch.id)),
+    ),
   );
 }
 

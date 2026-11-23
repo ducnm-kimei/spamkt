@@ -124,6 +124,15 @@ describe('requestBranches', () => {
     ).toHaveLength(2);
     expect(requestBranches(me({}))).toEqual([]);
   });
+  it('gives an own or assigned register scope every branch the user belongs to', () => {
+    const me = (permissions: Record<string, unknown>) => ({ branches, permissions }) as never;
+    const ownOnly = { all: false, branchIds: [], assigned: false, own: true };
+    expect(requestBranches(me({ 'shift.register': ownOnly })).map((b) => b.id)).toEqual(['a', 'b']);
+    expect(
+      requestBranches(me({ 'shift.register': { ...ownOnly, own: false, assigned: true } })),
+    ).toHaveLength(2);
+    expect(requestBranches(me({ 'shift.register': scope(false, []) }))).toEqual([]);
+  });
 });
 
 describe('windowOf', () => {
