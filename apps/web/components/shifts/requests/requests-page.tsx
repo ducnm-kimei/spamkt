@@ -9,6 +9,8 @@ import { PageHeading } from '@/components/ui/page-heading';
 import { can, useMe, type Me } from '@/lib/auth/use-me';
 import { requestBranches } from '@/lib/shift/requests';
 import { SwapDialog, TimeOffDialog } from './request-dialogs';
+import { Tabs } from '@/components/ui/tabs';
+import { PendingTab } from './pending-tab';
 import { RequestList } from './request-list';
 
 export function RequestsPage() {
@@ -23,6 +25,7 @@ function Requests({ me }: Readonly<{ me: Me }>) {
   const t = useTranslations('shiftRequests');
   const branches = requestBranches(me);
   const [selected, setSelected] = useState(() => branches[0]?.id ?? '');
+  const [tab, setTab] = useState<'mine' | 'pending'>('mine');
   const [dialog, setDialog] = useState<'timeOff' | 'swap' | null>(null);
   const [today] = useState(() => utcMsToLocal(Date.now()).date);
   const selectId = useId();
@@ -30,6 +33,9 @@ function Requests({ me }: Readonly<{ me: Me }>) {
     ? selected
     : (branches[0]?.id ?? '');
   const canWrite = can(me, 'shift.register');
+  const manage = me.permissions['shift.manage'];
+  const canManage = Boolean(manage && (manage.all || manage.branchIds.includes(branchId)));
+  const activeTab = canManage ? tab : 'mine';
   if (branches.length === 0) return <Notice>{t('noBranch')}</Notice>;
   return (
     <div className="flex min-w-0 flex-col gap-6">
@@ -65,7 +71,24 @@ function Requests({ me }: Readonly<{ me: Me }>) {
         </select>
       </div>
       {canWrite ? null : <Notice>{t('readOnly')}</Notice>}
-      <RequestList key={branchId} userId={me.user.id} branchId={branchId} today={today} />
+      {canManage ? (
+        <Tabs
+          label={t('tabs.label')}
+          value={activeTab}
+          onChange={(value) => setTab(value === 'pending' ? 'pending' : 'mine')}
+          items={[
+            { value: 'mine', label: t('tabs.mine'), panelId: 'req-panel' },
+            { value: 'pending', label: t('tabs.pending'), panelId: 'req-panel' },
+          ]}
+        />
+      ) : null}
+      <div id="req-panel" role="tabpanel" className="min-w-0">
+        {activeTab === 'pending' ? (
+          <PendingTab key={branchId} meId={me.user.id} branchId={branchId} today={today} />
+        ) : (
+          <RequestList key={branchId} userId={me.user.id} branchId={branchId} today={today} />
+        )}
+      </div>
       {dialog === 'timeOff' ? (
         <TimeOffDialog
           userId={me.user.id}

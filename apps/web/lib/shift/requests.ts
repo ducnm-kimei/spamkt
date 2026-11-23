@@ -113,6 +113,7 @@ export function swapDraftError(draft: SwapDraft, today: string): SwapErrorKey | 
 }
 
 export type RequestErrorKey =
+  | 'swapOverlap'
   | 'overlap'
   | 'past'
   | 'swapPending'
@@ -136,6 +137,8 @@ export function errorKeyOf(error: unknown): RequestErrorKey {
       return 'swapPending';
     case SHIFT_SWAP_ERROR_CODES.SWAP_SOURCE_EMPTY:
       return 'sourceEmpty';
+    case SHIFT_ERROR_CODES.SHIFT_OVERLAP:
+      return 'swapOverlap';
     case SHIFT_ERROR_CODES.TEMPLATE_ARCHIVED:
       return 'templateArchived';
     case SHIFT_REQUEST_ERROR_CODES.VERSION_CONFLICT:
@@ -228,4 +231,153 @@ export function useRequestMutations(userId: string, branchId: string) {
     onError,
   });
   return { createTimeOff, createSwap, cancel, refresh };
+}
+
+export const DECISION_REASON_MAX = 200;
+export const AFFECTED_SHOWN = 10;
+export type RequestKind = 'time-off' | 'swap';
+export type PendingRow =
+  | { kind: 'time-off'; sortDate: string; item: TimeOffItem }
+  | { kind: 'swap'; sortDate: string; item: SwapItem };
+
+/** Pending requests of other people, time-off and swaps merged, earliest start first. */
+export function decidable(
+  timeOff: readonly TimeOffItem[] | undefined,
+  swaps: readonly SwapItem[] | undefined,
+  meId: string,
+): PendingRow[] {
+  const rows: PendingRow[] = [
+    ...(timeOff ?? [])
+      .filter((i) => i.status === 'pending' && i.userId !== meId)
+      .map((item) => ({ kind: 'time-off' as const, sortDate: item.startsAt, item })),
+    ...(swaps ?? [])
+      .filter((i) => i.status === 'pending' && i.userId !== meId)
+      .map((item) => ({ kind: 'swap' as const, sortDate: item.sourceWorkDate, item })),
+  ];
+  return rows.sort((a, b) => a.sortDate.localeCompare(b.sortDate));
+}
+
+/** Trimmed reject reason, or null when empty or over the limit (counted by code point). */
+export function rejectReason(raw: string): string | null {
+  const reason = raw.trim();
+  const length = [...reason].length;
+  return length >= 1 && length <= DECISION_REASON_MAX ? reason : null;
+}
+
+export const nameOf = (
+  names: ReadonlyMap<string, string>,
+  userId: string,
+  fallback = 'Nhân viên',
+) => names.get(userId) ?? fallback;
+
+export type DecisionErrorKey =
+  'conflict' | 'stale' | 'swapOverlap' | 'forbidden' | 'gone' | 'generic';
+export function decisionErrorKey(error: unknown): DecisionErrorKey {
+  const key = errorKeyOf(error);
+  return key === 'conflict' ||
+    key === 'stale' ||
+    key === 'swapOverlap' ||
+    key === 'forbidden' ||
+    key === 'gone'
+    ? key
+    : 'generic';
+}
+
+export function useRosterNames(branchId: string, today: string) {
+  const session = useAuthSession();
+  const query = useQuery({
+    queryKey: ['shift-requests', 'roster', branchId, today],
+    queryFn: ({ signal }) =>
+      unwrap(
+        session.api().GET(SHIFTS_PATH, {
+          params: { path: { branchId }, query: swapSourceWindow(today) },
+          signal,
+        }),
+      ),
+  });
+  const names = new Map<string, string>();
+  for (const p of query.data?.performers ?? []) names.set(p.userId, p.displayName);
+  return names;
+}
+
+export function useTemplateNames(branchId: string) {
+  const session = useAuthSession();
+  const query = useQuery({
+    queryKey: ['shift-requests', 'templates', branchId],
+    queryFn: ({ signal }) =>
+      unwrap(session.api().GET(TEMPLATES_PATH, { params: { path: { branchId } }, signal })),
+  });
+  return new Map((query.data?.items ?? []).map((t) => [t.id, t.name] as const));
+}
+
+export interface RequestDetail {
+  affectedAppointmentIds: string[];
+  affectedCount?: number;
+  request: { id: string; version: number };
+}
+const DETAIL_KEY = (branchId: string, kind: RequestKind, id: string) =>
+  ['shift-requests', 'detail', branchId, kind, id] as const;
+
+export function useRequestDetail(branchId: string, kind: RequestKind, id: string | null) {
+  const session = useAuthSession();
+  return useQuery<RequestDetail>({
+    queryKey: DETAIL_KEY(branchId, kind, id ?? ''),
+    enabled: id !== null,
+    retry: false,
+    queryFn: ({ signal }) => {
+      const params = { path: { branchId, id: id ?? '' } };
+      return kind === 'time-off'
+        ? unwrap(session.api().GET('/branches/{branchId}/time-off/{id}', { params, signal }))
+        : unwrap(session.api().GET('/branches/{branchId}/shift-swaps/{id}', { params, signal }));
+    },
+  });
+}
+
+export type DecideVars =
+  | { kind: RequestKind; id: string; action: 'approve'; version: number }
+  | { kind: RequestKind; id: string; action: 'reject'; version: number; reason: string };
+
+export function useDecide(branchId: string) {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  const refresh = () => client.invalidateQueries({ queryKey: ['shift-requests'] });
+  const mutation = useMutation<unknown, Error, DecideVars>({
+    mutationFn: (v) => {
+      const params = { path: { branchId, id: v.id } };
+      const api = session.api();
+      if (v.kind === 'time-off')
+        return v.action === 'approve'
+          ? unwrap(
+              api.POST('/branches/{branchId}/time-off/{id}/approve', {
+                params,
+                body: { version: v.version },
+              }),
+            )
+          : unwrap(
+              api.POST('/branches/{branchId}/time-off/{id}/reject', {
+                params,
+                body: { version: v.version, reason: v.reason },
+              }),
+            );
+      return v.action === 'approve'
+        ? unwrap(
+            api.POST('/branches/{branchId}/shift-swaps/{id}/approve', {
+              params,
+              body: { version: v.version },
+            }),
+          )
+        : unwrap(
+            api.POST('/branches/{branchId}/shift-swaps/{id}/reject', {
+              params,
+              body: { version: v.version, reason: v.reason },
+            }),
+          );
+    },
+    onSuccess: refresh,
+    onError: (error) => {
+      const key = decisionErrorKey(error);
+      if (key === 'conflict' || key === 'stale' || key === 'gone') void refresh();
+    },
+  });
+  return { mutation, refresh };
 }
