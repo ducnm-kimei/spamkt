@@ -11,7 +11,7 @@ export const APPOINTMENTS_FIXTURE_PATTERNS = [
 const id = (suffix) => `0199f000-0000-7000-8000-00000000${suffix}`;
 const branchId = id('a599');
 const serviceIds = [id('a551'), id('a552')];
-const performers = {
+export const FIXTURE_PERFORMERS = {
   lan: { id: id('a591'), name: 'Kỹ thuật viên Lan mẫu' },
   minh: { id: id('a592'), name: 'Bác sỹ Minh mẫu' },
 };
@@ -34,7 +34,7 @@ function appointment(input) {
   );
   const endsAt = new Date(startsAt.valueOf() + duration * 60_000);
   const blockedUntil = new Date(endsAt.valueOf() + 15 * 60_000);
-  const performer = input.performer ? performers[input.performer] : null;
+  const performer = input.performer ? FIXTURE_PERFORMERS[input.performer] : null;
   return {
     id: id(`a5${String(input.number).padStart(2, '0')}`),
     branchId,

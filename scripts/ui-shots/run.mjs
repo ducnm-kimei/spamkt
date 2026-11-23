@@ -15,6 +15,10 @@ import {
   appointmentsFixture,
 } from '../../apps/web/tooling/ui-shots-appointments-fixtures.mjs';
 import {
+  SCHEDULE_FIXTURE_PATTERNS,
+  scheduleFixture,
+} from '../../apps/web/tooling/ui-shots-schedule-fixtures.mjs';
+import {
   SETTINGS_FIXTURE_PATTERNS,
   settingsFixture,
 } from '../../apps/web/tooling/ui-shots-settings-fixtures.mjs';
@@ -42,6 +46,10 @@ const fixtures = {
   appointments: {
     patterns: APPOINTMENTS_FIXTURE_PATTERNS,
     handler: (url, method) => appointmentsFixture(url.pathname + url.search, method),
+  },
+  schedule: {
+    patterns: SCHEDULE_FIXTURE_PATTERNS,
+    handler: (url, method) => scheduleFixture(url.pathname + url.search, method),
   },
   settings: {
     patterns: SETTINGS_FIXTURE_PATTERNS,
