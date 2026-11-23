@@ -1,6 +1,6 @@
 # Wireframe: Campaign chăm sóc
 
-Brief: §10, §7 (segment) · Story: US-CMP-01…16 · Vai trò: Chủ sở hữu (`campaign.*` `all`), Quản lý (`campaign.*` `branch`); role khác không thấy menu · Cập nhật: 2026-11-24
+Brief: §10, §7 (segment) · Story: US-CMP-01…16 · Vai trò: Chủ sở hữu (`campaign.*` `all`), Quản lý (`campaign.*` `branch`); role khác không thấy menu · Chốt S6-01: 2026-11-24
 
 **Chuẩn hình ảnh:** `docs/design/demo/src/pages/Campaigns.tsx` (đầu trang có eyebrow "CHĂM SÓC ĐÚNG LÚC, GẮN KẾT DÀI LÂU", dải thông báo "Chỉ gửi cho khách có trong CRM…", tab loại, lưới thẻ hai cột, hộp thoại tạo theo bước, mục "Hàng rào an toàn" chỉ đọc); khung chung `app-shell.md`. Khác demo (theo story, không theo demo): thẻ không có "Đã xem"/"Phản hồi"/"Đặt lịch" (S7, Q-33); tab Theo sự kiện/Drip/Tái kích hoạt hiện "Sắp có"; bước "Loại chiến dịch" chỉ chọn được Broadcast; hàng rào là danh sách chỉ đọc (không ô tích); thêm bước chọn cơ sở + tài khoản Zalo và trạng thái Chờ duyệt.
 
@@ -58,6 +58,67 @@ Brief: §10, §7 (segment) · Story: US-CMP-01…16 · Vai trò: Chủ sở hữ
 
 Tab **Người nhận**: bảng Khách · Trạng thái · Lý do · Thời điểm; lọc trạng thái/lý do; tên khách theo `customer.view`, không có thì "Khách #a1b2"; SĐT luôn che; nút "Mở hội thoại" theo `chat.view`.
 
+## Máy trạng thái
+
+```
+  [Nháp] ───────────┬──gửi duyệt──► [Chờ duyệt] ──từ chối──► [Bị từ chối]
+                    │                    │                       │
+                    │                    │ duyệt                 │ sửa, gửi duyệt lại / lên lịch thẳng
+                    │ lên lịch thẳng     ▼                       │
+                    └──────────────► [Đã lên lịch] ◄─────────────┘
+                                         │ tới giờ bắt đầu
+                                         ▼
+                                    [Đang gửi] ──hết người nhận──► [Hoàn thành]
+                                     │       │
+                     tạm dừng tay    │       │ lỗi vượt ngưỡng · Zalo mất kết nối · tenant tạm ngưng
+      (từ Đã lên lịch hoặc Đang gửi) ▼       ▼
+                                [Tạm dừng] [Tự tạm dừng]
+                                     │       │
+                                     ├───────┴──tiếp tục──► Đã lên lịch (chưa tới giờ) hoặc Đang gửi
+                                     └──sửa──► [Chờ duyệt] (phải duyệt lại)
+
+  Mọi trạng thái chưa cuối ──hủy──► [Đã hủy]          Trạng thái cuối: Hoàn thành, Đã hủy
+```
+
+Cạnh: `draft|rejected → pending_approval|scheduled`; `pending_approval → scheduled|rejected`; `scheduled → running`; `scheduled|running → paused`; `running → auto_paused|completed`; `paused|auto_paused →` tiếp tục → `scheduled` (chưa tới `starts_at`) hoặc `running`, chỉ khi chưa sửa sau duyệt (`edited_since_approval = false`, không thì 409 `INVALID_TRANSITION`), hoặc sửa → `pending_approval`; mọi trạng thái chưa cuối (`draft`, `pending_approval`, `scheduled`, `running`, `paused`, `auto_paused`, `rejected`) → `cancelled`. Trạng thái cuối: Hoàn thành, Đã hủy. Mỗi lần chuyển ghi `campaign_status_history`; chi tiết ở `erd.md` mục 16 "Máy trạng thái `campaigns.status`".
+
+Nút theo trạng thái và quyền (điều kiện đầy đủ ở `permissions.md` §7.6 mục 3; nút ẩn khi không đủ quyền, server vẫn quyết):
+
+| Trạng thái | Nút | Hiện khi |
+| --- | --- | --- |
+| Nháp, Bị từ chối | Sửa, Gửi duyệt | `campaign.create` phủ |
+| Nháp, Bị từ chối | Xác nhận lên lịch | `campaign.approve` `all`, hoặc duyệt tắt và `campaign.approve` phủ |
+| Chờ duyệt | Duyệt, Từ chối (bắt buộc lý do) | Duyệt bật: `campaign.approve` `all`; duyệt tắt: `campaign.approve` phủ; không hiện với người tạo |
+| Đã lên lịch, Đang gửi | Tạm dừng | `campaign.create` hoặc `campaign.approve` phủ |
+| Tạm dừng | Tiếp tục | Người đã tạm dừng hoặc `campaign.approve` phủ |
+| Tự tạm dừng | Tiếp tục | Chỉ `campaign.approve` phủ |
+| Tạm dừng, Tự tạm dừng | Sửa (về Chờ duyệt) | `campaign.create` phủ |
+| Mọi trạng thái chưa cuối | Hủy (hộp xác nhận) | `campaign.create` hoặc `campaign.approve` phủ |
+| Hoàn thành, Đã hủy | (chỉ xem) | — |
+
+## Người nhận
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────┐
+│ [Tổng quan] [Người nhận]                                                             │
+│ Trạng thái [Tất cả ▾]  Lý do [Tất cả ▾]                                              │
+│ Khách            SĐT            Trạng thái       Lý do                    Thời điểm   │
+│ Ngọc Anh         09xx xxx 123   Đã gửi           —                        20/10 09:04 │
+│ Khách #a1b2      09xx xxx 456   Bỏ qua           Đang có hội thoại mở     20/10 09:00 │
+│ Thu Hà           09xx xxx 789   Lỗi              Gửi thất bại             20/10 09:06 │
+│ Minh Thư         09xx xxx 321   Chờ              —                        —           │
+│                                                     [Mở hội thoại]                    │
+│ [Tải thêm]                                                                           │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- Cột Khách: tên khi có `customer.view` phủ khách, không thì "Khách #<4 ký tự đầu id>". SĐT luôn che.
+- Trạng thái: Chờ, Trong hàng đợi, Đã gửi, Lỗi, Bỏ qua, Không rõ (nhãn luôn kèm chữ).
+- Lý do: nhãn bỏ qua theo `permissions.md` §7.7; Lỗi hiện câu theo mã lỗi gửi.
+- Lọc theo trạng thái và lý do; phân trang cursor ("Tải thêm"). Không có nút xuất.
+- "Mở hội thoại" chỉ khi có `chat.view` phủ hội thoại.
+- Mobile: mỗi người nhận là một thẻ (tên, trạng thái, lý do, thời điểm).
+
 ## Tạo campaign (hộp thoại theo bước)
 
 ```
@@ -112,6 +173,7 @@ Segment đang được campaign đã lên lịch/đang gửi dùng: nút Sửa m
 
 - Hồ sơ khách: nhãn "Không nhận campaign" cạnh hạng; menu "Khách từ chối nhận tin" / "Khách đồng ý nhận lại" (`customer.edit`), hộp xác nhận chọn lý do mã.
 - Hộp chat: tin campaign có nhãn "Campaign" (như "Tin tự động"); dòng hệ thống nội bộ "Khách đã yêu cầu dừng nhận tin campaign"; panel khách hiện nhãn không nhận.
+- Tin campaign chỉ xuất hiện trong hộp chat khi bắt đầu gửi (tin được tạo trong job gửi); tin của người nhận bị bỏ qua không hiện.
 
 ## Mobile 390 px
 
@@ -122,4 +184,9 @@ Danh sách là các thẻ một cột; tab loại cuộn ngang; nút "Tạo camp
 - Chưa có campaign: minh họa + "Tạo campaign đầu tiên" (chỉ khi có `campaign.create`).
 - Không có tài khoản Zalo kết nối ở cơ sở: thông báo + liên kết Kết nối Zalo (`channel.view`).
 - 409 `VERSION_CONFLICT`: "Campaign vừa được người khác thay đổi" + tải lại; 409 `SEGMENT_IN_USE`, `INVALID_TRANSITION`; 422 `OUTSIDE_SEND_WINDOW`, `TEMPLATE_INVALID`, `CAMPAIGN_KIND_UNAVAILABLE`.
+- 403 `CAMPAIGN_DISABLED` (gói chưa có Campaign): menu ẩn; truy cập thẳng route → thông báo "Gói hiện tại chưa có tính năng Campaign. Liên hệ để nâng gói."
+- 403 `CAMPAIGN_SELF_APPROVAL`: "Không thể tự duyệt campaign do chính bạn tạo" (nút Duyệt vốn ẩn với người tạo).
+- 409 `CAMPAIGN_LIMIT_REACHED`: nêu giới hạn 5 campaign đang lên lịch/đang gửi mỗi cơ sở hoặc 5.000 người nhận.
+- 422 `CAMPAIGN_CHANNEL_UNAVAILABLE`: "Tài khoản Zalo chưa kết nối hoặc không thuộc cơ sở này" + liên kết Kết nối Zalo.
+- Câu hiển thị đầy đủ: `permissions.md` §7.7.
 - Thiếu quyền: menu ẩn; truy cập thẳng route → trang 403 chung; campaign ngoài phạm vi → 404.

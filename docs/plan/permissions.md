@@ -295,6 +295,115 @@ Nhắc lịch `reminder_24h`/`reminder_2h` là tin Zalo cho khách, không phả
 | `VERSION_CONFLICT` | 409 | Mã chung đã có: “Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.” |
 | `INVALID_TRANSITION` | 409 | Mã chung đã có (§7.2): “Không thể chuyển lịch hẹn sang trạng thái này.” |
 
+### 7.6 Campaign, segment, opt-out (S6)
+
+Nguồn: `CMP-campaign.md` US-CMP-01…16, `erd.md` mục 16 (`opt_outs`, `opt_out_events`, `segments`, `campaigns`, `campaign_status_history`, `campaign_recipients`); luồng duyệt theo đề xuất (a) của Q-52, bật campaign theo gói theo đề xuất (a) của Q-57 (hai câu hỏi còn mở, chủ dự án chốt ở S6-08 / S6-03). Quyền `campaign.create`, `campaign.approve`, `customer.*`, `chat.view`, `tenant.settings` đã có trong bảng §2/§3; **không sửa bảng quyền hoặc role template** trong S6-01b. Thiếu quyền chức năng → 403; bản ghi ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi. `all` luôn vẫn chịu RLS theo `tenant_id`.
+
+**1. Điều kiện phạm vi SQL.** Cùng quy tắc cho truy vấn API, danh sách, chi tiết, bộ đếm, realtime và push. `c` là bí danh của `campaigns`; `s` là `segments`. `campaign_recipients` và `campaign_status_history` lọc qua campaign cha `c`. `:branchIds` là các cơ sở hiệu lực của người dùng.
+
+| Quyền / phạm vi | `campaigns c` | `segments s` |
+| --- | --- | --- |
+| `campaign.create` / `campaign.approve` `all` | không thêm điều kiện (RLS) | không thêm điều kiện (RLS), gồm segment toàn spa (`s.branch_id is null`) |
+| `campaign.create` / `campaign.approve` `branch` | `c.branch_id = ANY(:branchIds)` | `s.branch_id = ANY(:branchIds)` (segment toàn spa không thấy) |
+
+`campaign.create` và `campaign.approve` chỉ nhận `branch`/`all`. Segment toàn spa (`branch_id` null) chỉ người có phạm vi `all` xem, dùng và sửa; người phạm vi `branch` gọi tới → 404 `NOT_FOUND`.
+
+**2. Hàm phạm vi dùng chung.** `apps/api/src/modules/campaign/campaign-scope.ts`, theo mẫu `apps/api/src/modules/booking/appointment-scope.ts` và `apps/api/src/modules/shift/shift-scope.ts`. Tất cả API, bộ đếm, sự kiện realtime và push gọi cùng hàm; không lọc phạm vi chỉ ở giao diện.
+
+**3. Hành động.** "Phủ" = quyền có phạm vi phủ `campaigns.branch_id` (với segment: phủ `segments.branch_id`; segment toàn spa cần `all`).
+
+| Hành động | Điều kiện |
+| --- | --- |
+| Xem campaign (danh sách, chi tiết, lịch sử) | `campaign.create` hoặc `campaign.approve` phủ |
+| Tạo, sửa (chỉ khi `draft`, `rejected`, `paused`, `auto_paused`) | `campaign.create` phủ. Sửa khi `paused`/`auto_paused` luôn đưa campaign về `pending_approval`, không ngoại lệ theo người sửa |
+| Gửi duyệt | `campaign.create` phủ |
+| Lên lịch thẳng (không qua `pending_approval`) | `campaign.approve` `all`; hoặc cài đặt "Campaign cần duyệt" tắt và `campaign.approve` phủ |
+| Duyệt / từ chối | Duyệt bật: `campaign.approve` `all` và khác `created_by` (cùng người → 403 `CAMPAIGN_SELF_APPROVAL`). Duyệt tắt: `campaign.approve` phủ, khác người tạo. Từ chối bắt buộc lý do (cột riêng của campaign, không vào log hay audit) |
+| Tạm dừng | `campaign.create` hoặc `campaign.approve` phủ |
+| Tiếp tục sau tạm dừng tay (`paused`) | Người đã tạm dừng (`paused_by`) hoặc `campaign.approve` phủ |
+| Tiếp tục sau tự tạm dừng (`auto_paused`) | Chỉ `campaign.approve` phủ |
+| Tiếp tục khi campaign đã sửa sau duyệt | 409 `INVALID_TRANSITION` (campaign đã về `pending_approval`, phải duyệt lại) |
+| Hủy | `campaign.create` hoặc `campaign.approve` phủ |
+| Segment: tạo, sửa, lưu trữ | `campaign.create` phủ cơ sở của segment (segment toàn spa: `all`) |
+| Segment: xem trước | Số đếm tính theo phạm vi của người gọi; danh sách mẫu ≤ 20 khách chỉ gồm khách mà người gọi có `customer.view` phủ, SĐT luôn che |
+| Người nhận của campaign | Xem được campaign. Tên khách chỉ khi có `customer.view` phủ khách, không thì "Khách #<4 ký tự đầu id>"; nút mở hội thoại khi có `chat.view` phủ hội thoại |
+| Ghi opt-out / nhận lại | `customer.edit` phủ khách (403/404 như §5) |
+| Thấy nhãn "Không nhận campaign" | Ai xem được hồ sơ khách (`customer.view`) hoặc hội thoại (`chat.view`). Opt-out không phụ thuộc gói |
+| Cài đặt → Campaign | `tenant.settings`; audit `tenant.settings_changed` |
+
+Gói của tenant không có tính năng `campaign` (theo đề xuất (a) của Q-57): mọi API campaign và segment trả 403 `CAMPAIGN_DISABLED`, kiểm **sau** quyền chức năng và **trước** phạm vi; menu ẩn. API opt-out vẫn chạy.
+
+**4. Chống leo thang.** Theo §6. Không thêm quyền ngoài danh mục hiện có; tạo campaign không trao quyền duyệt, có `campaign.approve` không cho tự duyệt campaign của mình.
+
+**5. Người nhận thông báo và push.** Xác định người nhận tại lúc gửi bằng hàm phạm vi mục 2; mở thông báo kiểm lại quyền hiện tại, mất quyền → 404. Payload chỉ id + mã; chế độ riêng tư bật thì không hiện tên campaign.
+
+| Kind | Người nhận |
+| --- | --- |
+| `campaign_pending_approval` | Người duyệt được campaign theo mục 3, trừ người tạo |
+| `campaign_decided` | Người tạo (`created_by`) |
+| `campaign_auto_paused` | Người có `campaign.create` hoặc `campaign.approve` phủ cơ sở của campaign |
+
+**6. Realtime.** `campaign.changed` chỉ mang `campaignId`, tới người xem được campaign (mục 3); gộp tối đa 1 sự kiện mỗi 2 giây cho mỗi campaign; client tải lại qua API. Tin khách trả lời campaign đi theo luồng hội thoại thường và quy tắc §7.1.
+
+**7. Kiểm thử.** Mỗi endpoint mới (campaign, segment, người nhận, opt-out, cài đặt) có đủ bốn ca §8. Test âm bắt buộc: Quản lý phạm vi `branch` sửa campaign `paused` rồi bấm "Tiếp tục" → 409 `INVALID_TRANSITION`; người tạo tự duyệt → 403 `CAMPAIGN_SELF_APPROVAL`; người phạm vi `branch` gọi segment toàn spa → 404 `NOT_FOUND`. Kiểm cả người vừa mất quyền không nhận realtime/push và mở thông báo bị 404.
+
+### 7.7 Mã S6
+
+**Audit** (cùng transaction với thao tác gốc; chỉ id + mã, không tên campaign, nội dung tin, lý do tự do, tên hay SĐT khách):
+
+| Mã | Khi nào | Trường |
+| --- | --- | --- |
+| `segment.changed` (mới) | Tạo, sửa, lưu trữ segment | `action`, mã các trường lọc đã đổi |
+| `campaign.created` (dùng lại) | Tạo campaign | id |
+| `campaign.config_changed` (dùng lại) | Sửa campaign | mã trường đã đổi; nội dung tin chỉ ghi "đã thay đổi" |
+| `campaign.approved` (dùng lại) | Duyệt, kể cả lên lịch thẳng | id |
+| `campaign.rejected` (mới) | Từ chối | id (lý do nằm ở cột riêng, không vào audit) |
+| `campaign.paused` (mới) | Người dùng tạm dừng tay | id, actor user |
+| `campaign.resumed` (mới) | Tiếp tục sau tạm dừng | id, trạng thái trước |
+| `campaign.cancelled` (mới) | Hủy | id |
+| `campaign.stopped` (dùng lại) | Actor `system`: tự tạm dừng hoặc hoàn thành | `reason`: `error_rate`, `channel_down`, `tenant_suspended` (mở rộng ở S6-08), `completed`; giá trị `manual` cũ giữ để đọc, không ghi mới |
+| `customer.opt_out_changed` (mới) | Ghi opt-out hoặc nhận lại | `action`, `source`, `reasonCode`; actor `system` khi do từ khóa của khách |
+
+**Outbox** (payload chỉ id + mã): `campaign.status_changed` (`campaignId`, `from`, `to`, `reasonCode`), `customer.opted_out` (`customerId`).
+
+**Job:** `campaign.dispatch` (đã có, `{campaignId}`); `campaign.send` v1 `{recipientId}` trên hàng đợi `send-<channel_account_id>`, ưu tiên `campaign` (thấp nhất). Tin nhắn được tạo trong job ngay trước khi gọi kênh (`erd.md` quyết định 43).
+
+**Kind thông báo/push:** `campaign_pending_approval`, `campaign_decided`, `campaign_auto_paused` (người nhận theo §7.6 mục 5).
+
+**Realtime:** `campaign.changed` (`campaignId`), theo §7.6 mục 6.
+
+**Mã lỗi:**
+
+| Mã | HTTP | Câu hiển thị |
+| --- | --- | --- |
+| `SEGMENT_IN_USE` | 409 | “Segment đang được campaign sử dụng.” |
+| `OUTSIDE_SEND_WINDOW` | 422 | “Giờ bắt đầu nằm ngoài khung giờ gửi.” |
+| `TEMPLATE_INVALID` | 422 | “Nội dung có biến không hợp lệ hoặc quá dài.” |
+| `CAMPAIGN_KIND_UNAVAILABLE` | 422 | “Loại campaign này chưa được hỗ trợ.” |
+| `CAMPAIGN_DISABLED` | 403 | “Gói hiện tại chưa có tính năng Campaign.” |
+| `CAMPAIGN_LIMIT_REACHED` | 409 | “Đã đạt giới hạn: tối đa 5 campaign đang lên lịch hoặc đang gửi mỗi cơ sở, 5.000 người nhận mỗi campaign.” |
+| `CAMPAIGN_SELF_APPROVAL` | 403 | “Không thể tự duyệt campaign do chính bạn tạo.” |
+| `CAMPAIGN_CHANNEL_UNAVAILABLE` | 422 | “Tài khoản Zalo chưa kết nối hoặc không thuộc cơ sở này.” |
+| `VERSION_CONFLICT` | 409 | Mã chung đã có: “Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.” |
+| `INVALID_TRANSITION` | 409 | Mã chung đã có (§7.2): “Không thể chuyển campaign sang trạng thái này.” |
+
+**Lý do bỏ qua người nhận** (`campaign_recipients.status = skipped`):
+
+| Mã | Nhãn |
+| --- | --- |
+| `opted_out` | Không nhận campaign |
+| `frequency_cap` | Đủ số tin trong 7 ngày |
+| `open_conversation` | Đang có hội thoại mở |
+| `recent_contact` | Vừa trao đổi trong 24 giờ |
+| `no_thread` | Chưa có hội thoại trên Zalo này |
+| `merged` | Hồ sơ đã gộp |
+| `channel_removed` | Tài khoản Zalo đã gỡ |
+| `campaign_cancelled` | Campaign đã hủy |
+
+Không phải lý do bỏ qua: hết khung giờ gửi, campaign tạm dừng, chạm hạn mức khách chưa kết bạn giữ người nhận ở `pending` (Chờ). `failed` mang mã lỗi gửi (`SendErrorCode`).
+
+**Lý do tạm dừng:** `manual`, `error_rate`, `channel_down`, `tenant_suspended`. **Lý do opt-out:** `keyword`, `customer_request`, `entered_by_mistake`.
+
 ## 8. Bốn ca test bắt buộc
 
 Mỗi repository/endpoint mới có test:
