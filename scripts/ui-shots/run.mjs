@@ -27,6 +27,10 @@ import {
   OVERVIEW_FIXTURE_PATTERNS,
   overviewFixture,
 } from '../../apps/web/tooling/ui-shots-overview-fixtures.mjs';
+import {
+  SHIFTS_FIXTURE_PATTERNS,
+  shiftsFixture,
+} from '../../apps/web/tooling/ui-shots-shifts-fixtures.mjs';
 
 const env = process.env;
 const SETTLE_MS = 300;
@@ -63,6 +67,10 @@ const fixtures = {
   overview: {
     patterns: OVERVIEW_FIXTURE_PATTERNS,
     handler: (url, method) => overviewFixture(url.pathname + url.search, method),
+  },
+  shifts: {
+    patterns: SHIFTS_FIXTURE_PATTERNS,
+    handler: (url, method) => shiftsFixture(url.pathname + url.search, method),
   },
 };
 

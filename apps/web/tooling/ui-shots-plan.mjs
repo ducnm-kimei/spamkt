@@ -12,7 +12,7 @@ import { REPORT_FIXTURE_FROM, REPORT_FIXTURE_TO } from './ui-shots-overview-fixt
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'schedule' | 'settings' | 'overview', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'schedule' | 'settings' | 'overview' | 'shifts', steps?: ShotStep[]}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -236,6 +236,24 @@ export const routes = Object.freeze(
       fixture: 'overview',
       steps: [],
       note: 'dữ liệu giả; khoảng ngày cố định',
+    },
+    {
+      id: 'lich-cua-toi',
+      productPath: '/lich-cua-toi',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'shifts',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả; ngày cố định',
+    },
+    {
+      id: 'cai-dat-ca-lam',
+      productPath: '/cai-dat/ca-lam',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'shifts',
+      steps: [],
+      note: 'không có trong demo (demo chỉ có lưới #/shifts); dữ liệu giả',
     },
     {
       id: 'customers',
