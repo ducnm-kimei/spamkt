@@ -47,7 +47,7 @@ Quy ước chung:
 - [ ] Nội dung S6: chữ 1–1.000 ký tự sau khi điền biến (≤ 4.000 của `messaging.ts`), biến `{ten_khach}`, `{co_so}`, `{link_dat_lich}` (Q-56); biến lạ → 422 `TEMPLATE_INVALID`. Không có ảnh ở S6 (Q-56).
 - [ ] `{ten_khach}` lấy họ tên, rồi tên Zalo; thiếu tên hoặc tên trông như SĐT thì dùng "Quý khách" (không bao giờ đưa SĐT vào tin). `{link_dat_lich}` tạo link đặt lịch có token của S4 cho đúng khách + cơ sở lúc đưa vào hàng đợi (hạn 7 ngày), ghi `campaign_id` trên link để S7 tính lịch phát sinh.
 - [ ] Xem trước với một khách mẫu trong phạm vi `customer.view` của người soạn, hoặc tên giả "Ngọc Anh" khi không có quyền.
-- [ ] Giờ bắt đầu phải ở tương lai và trong khung giờ gửi (US-CMP-05); campaign chỉ sửa được ở Nháp, Bị từ chối hoặc Tạm dừng (sửa nội dung khi Tạm dừng đưa về Chờ duyệt nếu tenant bật duyệt).
+- [ ] Giờ bắt đầu phải ở tương lai và trong khung giờ gửi (US-CMP-05); campaign chỉ sửa được ở Nháp, Bị từ chối hoặc Tạm dừng (mọi sửa nội dung, đối tượng hay quy tắc khi Tạm dừng đưa về Chờ duyệt, bất kể tenant bật hay tắt duyệt, trừ khi người sửa có `campaign.approve` phủ cơ sở; người không có quyền đó không tiếp tục được campaign đã sửa).
 - [ ] Hạn mức theo gói: tối đa 5 campaign đang `scheduled`/`running` mỗi cơ sở, 5.000 người nhận mỗi campaign (cook đề xuất, cấu hình nền tảng, chỉ siết).
 - [ ] Audit `campaign.created` / `campaign.config_changed` với mã trường; nội dung chỉ ghi "đã thay đổi".
 
@@ -161,7 +161,7 @@ Quy ước chung:
 
 **Tiêu chí nghiệm thu**
 - [ ] Tạm dừng: `campaign.create` hoặc `campaign.approve` phủ cơ sở; có hiệu lực ≤ 5 giây (tin đã vào hàng đợi không gửi nữa, trừ tin đang gọi kênh).
-- [ ] Tiếp tục sau tạm dừng thủ công: người đã tạm dừng hoặc người có `campaign.approve`; sau tự tạm dừng: chỉ `campaign.approve` (US-CMP-11).
+- [ ] Tiếp tục sau tạm dừng thủ công: người đã tạm dừng hoặc người có `campaign.approve`; sau tự tạm dừng: chỉ `campaign.approve` (US-CMP-11). Campaign đã bị sửa sau duyệt chỉ tiếp tục được sau khi duyệt lại (người chỉ có `campaign.create` không tự tiếp tục được).
 - [ ] Hủy: dừng vĩnh viễn, người nhận `pending` thành `skipped` lý do `campaign_cancelled`; không hoàn tác.
 - [ ] Mọi chuyển trạng thái theo máy trạng thái của S6-05 (chuyển sai → 409 `INVALID_TRANSITION`), `version`, ghi lịch sử append-only + audit.
 
