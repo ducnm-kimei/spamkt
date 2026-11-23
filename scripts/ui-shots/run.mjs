@@ -23,6 +23,11 @@ import {
   settingsFixture,
 } from '../../apps/web/tooling/ui-shots-settings-fixtures.mjs';
 
+import {
+  OVERVIEW_FIXTURE_PATTERNS,
+  overviewFixture,
+} from '../../apps/web/tooling/ui-shots-overview-fixtures.mjs';
+
 const env = process.env;
 const SETTLE_MS = 300;
 const productOrigin = 'http://demo.spa.localhost';
@@ -54,6 +59,10 @@ const fixtures = {
   settings: {
     patterns: SETTINGS_FIXTURE_PATTERNS,
     handler: (url, method) => settingsFixture(url.pathname + url.search, method),
+  },
+  overview: {
+    patterns: OVERVIEW_FIXTURE_PATTERNS,
+    handler: (url, method) => overviewFixture(url.pathname + url.search, method),
   },
 };
 

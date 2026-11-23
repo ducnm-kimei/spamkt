@@ -1,0 +1,177 @@
+// Fake overview and report responses for screenshots only; never imported by product runtime code.
+import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
+
+export const OVERVIEW_FIXTURE_DATE = SCHEDULE_FIXTURE_DATE;
+export const REPORT_FIXTURE_FROM = '2026-10-28';
+export const REPORT_FIXTURE_TO = '2026-11-03';
+
+export const OVERVIEW_FIXTURE_PATTERNS = [
+  '**/api/dashboard',
+  '**/api/reports/appointments**',
+  '**/api/reports/response-times**',
+];
+
+const STATUSES = [
+  'pending',
+  'proposed',
+  'confirmed',
+  'rejected',
+  'checked_in',
+  'in_progress',
+  'completed',
+  'cancelled',
+  'no_show',
+];
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** @param {string} suffix */
+const id = (suffix) => `0199f000-0000-7000-8000-00000000${suffix}`;
+
+/** @param {Record<string, number>} some */
+function byStatus(some) {
+  return Object.fromEntries(STATUSES.map((s) => [s, some[s] ?? 0]));
+}
+
+/** @param {Record<string, number>} status @param {number} customerCount @param {number} worked @param {number} scheduled */
+function metrics(status, customerCount, worked, scheduled) {
+  const done = (status.completed ?? 0) + (status.no_show ?? 0);
+  return {
+    byStatus: byStatus(status),
+    customerCount,
+    workedMinutes: worked,
+    scheduledMinutes: scheduled,
+    noShowRate: done === 0 ? null : Math.round(((status.no_show ?? 0) / done) * 1000) / 1000,
+  };
+}
+
+/** @type {Record<string, number>} */
+const statusA = {
+  pending: 1,
+  confirmed: 4,
+  checked_in: 1,
+  in_progress: 1,
+  completed: 9,
+  cancelled: 2,
+  no_show: 1,
+};
+/** @type {Record<string, number>} */
+const statusB = { pending: 1, proposed: 1, confirmed: 2, rejected: 1, completed: 5, cancelled: 1 };
+const sumStatus = Object.fromEntries(
+  STATUSES.map((s) => [s, (statusA[s] ?? 0) + (statusB[s] ?? 0)]),
+);
+
+const branches = [
+  { branchId: id('e001'), branchName: 'Cơ sở Cầu Giấy mẫu' },
+  { branchId: id('e002'), branchName: 'Cơ sở Thanh Xuân mẫu' },
+];
+
+/** @param {URL} url */
+function range(url) {
+  const from = url.searchParams.get('from') ?? '';
+  const to = url.searchParams.get('to') ?? '';
+  return {
+    from: DAY.test(from) ? from : REPORT_FIXTURE_FROM,
+    to: DAY.test(to) ? to : REPORT_FIXTURE_TO,
+  };
+}
+
+const dashboard = {
+  date: OVERVIEW_FIXTURE_DATE,
+  cards: {
+    unansweredChats: { awaiting: 5, overdueSla: 2, slaMinutes: 15 },
+    appointmentsToday: 8,
+    appointmentsPending: 3,
+    timeOffPending: 1,
+    newCustomers7d: 12,
+    zaloAlerts: 1,
+    affectedAppointments: { count: 2, capped: false },
+    unacknowledged: 4,
+  },
+};
+
+/** @param {URL} url */
+function appointmentReport(url) {
+  return {
+    ...range(url),
+    timeZone: 'Asia/Ho_Chi_Minh',
+    totals: { ...metrics(sumStatus, 17, 1260, 2400), unassignedCount: 1 },
+    byBranch: [
+      { ...branches[0], ...metrics(statusA, 10, 840, 1440) },
+      { ...branches[1], ...metrics(statusB, 7, 420, 960) },
+    ],
+    byPerformer: [
+      {
+        userId: id('e101'),
+        name: 'Kỹ thuật viên Lan mẫu',
+        ...metrics({ completed: 7, no_show: 1, confirmed: 2 }, 7, 540, 960),
+      },
+      {
+        userId: id('e102'),
+        name: 'Bác sỹ Minh mẫu',
+        ...metrics({ completed: 5, confirmed: 1 }, 5, 420, 720),
+      },
+      {
+        userId: id('e103'),
+        name: 'Kỹ thuật viên Mai mẫu',
+        ...metrics({ pending: 1, confirmed: 1 }, 0, 0, 720),
+      },
+    ],
+  };
+}
+
+/** @param {number} conversations @param {number} answered @param {number} within @param {number} overdue @param {number | null} median @param {number | null} p90 */
+function response(conversations, answered, within, overdue, median, p90) {
+  const counted = answered + overdue;
+  return {
+    conversations,
+    answered,
+    answeredWithinSla: within,
+    overdueOpen: overdue,
+    withinSlaRate: counted === 0 ? null : Math.round((within / counted) * 1000) / 1000,
+    medianSeconds: median,
+    p90Seconds: p90,
+  };
+}
+
+/** @param {URL} url */
+function responseReport(url) {
+  return {
+    ...range(url),
+    timeZone: 'Asia/Ho_Chi_Minh',
+    slaMinutes: 15,
+    totals: response(40, 34, 28, 2, 240, 780),
+    byBranch: [
+      { ...branches[0], ...response(24, 21, 18, 1, 210, 700) },
+      { ...branches[1], ...response(16, 13, 10, 1, 300, 900) },
+    ],
+    byResponder: [
+      {
+        origin: 'staff',
+        userId: id('e101'),
+        name: 'Kỹ thuật viên Lan mẫu',
+        ...response(18, 17, 15, 0, 180, 600),
+      },
+      {
+        origin: 'staff',
+        userId: id('e102'),
+        name: 'Bác sỹ Minh mẫu',
+        ...response(10, 9, 7, 0, 320, 840),
+      },
+      { origin: 'other_device', userId: null, name: null, ...response(8, 8, 6, 0, 400, 1000) },
+    ],
+  };
+}
+
+/** @param {string} path @param {string} method */
+export function overviewFixture(path, method) {
+  const url = new URL(path, 'http://ui-shots.local');
+  if (method !== 'GET') return { status: 409, body: { code: 'UI_SHOTS_READ_ONLY' } };
+  if (url.pathname === '/api/dashboard') return { status: 200, body: dashboard };
+  if (url.pathname === '/api/reports/appointments') {
+    return { status: 200, body: appointmentReport(url) };
+  }
+  if (url.pathname === '/api/reports/response-times') {
+    return { status: 200, body: responseReport(url) };
+  }
+  return { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };
+}

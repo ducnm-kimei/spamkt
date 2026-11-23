@@ -20,7 +20,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(252); // 228 + 24 work-schedule shots (S5-13e).
+    expect(shots).toHaveLength(268); // 228 + 24 work-schedule shots (S5-13e) + 16 overview/report shots (S5-17a).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -240,6 +240,8 @@ describe('ui-shots planner', () => {
           'lich-lam-viec-ngay',
           'lich-lam-viec-tuan',
           'lich-lam-viec-nguoi',
+          'tong-quan',
+          'bao-cao',
         ].includes(route.id)
       ) {
         expect(route.fixture).toBeUndefined();
@@ -299,6 +301,23 @@ describe('ui-shots planner', () => {
       note: 'dữ liệu giả; ngày cố định',
     });
     expect(planShots(parseArgs(['--routes', id], {}))).toHaveLength(8);
+  });
+
+  it.each([
+    ['tong-quan', '/', '#/'],
+    ['bao-cao', '/bao-cao?from=2026-10-28&to=2026-11-03', '#/reports'],
+  ] as const)('plans the overview route (%s)', (id, productPath, demoHash) => {
+    expect(routes.find((route) => route.id === id)).toMatchObject({
+      productPath,
+      demoHash,
+      auth: 'tenant',
+      fixture: 'overview',
+      steps: [],
+    });
+    expect(planShots(parseArgs(['--routes', id], {}))).toHaveLength(8);
+    const withAuth = planShots(parseArgs(['--routes', id], credentials));
+    expect(withAuth).toHaveLength(8);
+    expect(withAuth.some((shot) => 'skipped' in shot && shot.skipped)).toBe(false);
   });
 
   it.each([
