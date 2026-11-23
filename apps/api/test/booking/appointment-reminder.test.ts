@@ -57,9 +57,9 @@ async function appointment(startsAt = start, channel: 'active' | 'removed' | 'no
       VALUES (${id},${f.tenant},${customer},${f.branch},${f.service},${f.actors.staff.userId},'confirmed','staff',${f.actors.owner.userId},
       ${startsAt}::timestamptz,${startsAt}::timestamptz+interval '30 minutes',${startsAt}::timestamptz+interval '35 minutes')`);
   });
-  return { id, startsAt };
+  return { id, startsAt, customer };
 }
-type Appointment = Awaited<ReturnType<typeof appointment>>;
+type Appointment = Pick<Awaited<ReturnType<typeof appointment>>, 'id' | 'startsAt'>;
 const run = (a: Appointment, now = early, tenant = f.tenant) =>
   withTenant(tenant, (tx) => processAppointmentReminders(tx, a.id, a.startsAt, now));
 const state = (a: Appointment, tenant = f.tenant) =>
@@ -616,4 +616,100 @@ it('audits only ids and codes, once per changed reminder', async () => {
     expect(JSON.stringify(all.rows)).not.toContain(secret);
     expect(f.logs.join('')).not.toContain(secret);
   }
+});
+
+const optOut = (tenant: string, customer: string, owner = f.actors.owner.userId) =>
+  withTenant(tenant, (tx) =>
+    tx.execute(sql`INSERT INTO opt_outs(tenant_id,customer_id,status,source,changed_by,changed_at)
+      VALUES (${tenant},${customer},'opted_out','staff',${owner},now())`),
+  );
+const sendCount = async (a: Appointment) => {
+  const s = await state(a);
+  return { messages: s.messages.length, jobs: s.jobs.length };
+};
+const r24 = async (a: Appointment) =>
+  (await state(a)).reminders.find((r) => r.kind === 'reminder_24h')!;
+
+it('skips a due reminder for an opted-out customer without message or job', async () => {
+  const a = await appointment();
+  await run(a);
+  await optOut(f.tenant, a.customer);
+  await run(a, due);
+  expect(await r24(a)).toMatchObject({ status: 'skipped', reason: 'opted_out' });
+  expect(await sendCount(a)).toEqual({ messages: 0, jobs: 0 });
+  const audits = await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`SELECT "after" FROM audit_logs
+      WHERE object_id=${a.id} AND action='appointment_reminder.skipped'`),
+  );
+  const reminder = await r24(a);
+  expect(audits.rows).toContainEqual({
+    after: { kind: 'reminder_24h', reminderId: reminder.id, reasonCode: 'opted_out' },
+  });
+});
+it('skips when the opt-out is on a merged profile of the same chain', async () => {
+  const a = await appointment();
+  const merged = uuid();
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
+      VALUES (${merged},${f.tenant},${f.branch},'manual','merged profile')`);
+    await tx.execute(
+      sql`UPDATE customers SET merged_into_id=${a.customer},merged_at=now() WHERE id=${merged}`,
+    );
+  });
+  await run(a);
+  await optOut(f.tenant, merged);
+  await run(a, due);
+  expect(await r24(a)).toMatchObject({ status: 'skipped', reason: 'opted_out' });
+});
+it('skips when the appointment sits on a merged profile and the kept one opted out', async () => {
+  const a = await appointment();
+  const kept = uuid();
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
+      VALUES (${kept},${f.tenant},${f.branch},'manual','kept profile')`);
+    await tx.execute(
+      sql`UPDATE customers SET merged_into_id=${kept},merged_at=now() WHERE id=${a.customer}`,
+    );
+  });
+  await run(a);
+  await optOut(f.tenant, kept);
+  await run(a, due);
+  expect(await r24(a)).toMatchObject({ status: 'skipped', reason: 'opted_out' });
+});
+it('sends again after the customer opts back in', async () => {
+  const a = await appointment();
+  await run(a);
+  await optOut(f.tenant, a.customer);
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`UPDATE opt_outs SET status='opted_in',source='staff',changed_at=now()
+      WHERE customer_id=${a.customer}`),
+  );
+  await run(a, due);
+  expect(await sendCount(a)).toEqual({ messages: 1, jobs: 1 });
+  expect((await r24(a)).status).not.toBe('skipped');
+});
+it('ignores an opt-out of a customer in another tenant', async () => {
+  const a = await appointment();
+  await run(a);
+  await optOut(f.foreignTenant, f.foreignCustomer, f.actors.foreign.userId);
+  await run(a, due);
+  expect(await sendCount(a)).toEqual({ messages: 1, jobs: 1 });
+});
+it('applies opt-out only at send time, not before the reminder is due', async () => {
+  const a = await appointment();
+  await run(a);
+  await optOut(f.tenant, a.customer);
+  await run(a, early);
+  expect(await r24(a)).toMatchObject({ status: 'queued' });
+});
+it('leaves a reminder already handed to the send queue untouched by a later opt-out', async () => {
+  const a = await appointment();
+  await run(a);
+  await run(a, due);
+  await optOut(f.tenant, a.customer);
+  await run(a, due);
+  const reminder = await r24(a);
+  expect(reminder.messageId).not.toBeNull();
+  expect(reminder.status).not.toBe('skipped');
+  expect(await sendCount(a)).toEqual({ messages: 1, jobs: 1 });
 });
