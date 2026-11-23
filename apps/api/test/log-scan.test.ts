@@ -22,9 +22,18 @@ import type { LogLevel } from '@spamkt/logger';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createIngestLogger } from '../src/modules/channel/inbound/core-consumer.js';
 
-type Rule = 'phone' | 'clinical-marker' | 'clinical-key' | 'booking-token' | 'booking-note';
+type Rule =
+  | 'phone'
+  | 'clinical-marker'
+  | 'clinical-key'
+  | 'booking-token'
+  | 'booking-note'
+  | 'shift-note'
+  | 'shift-name';
 const BOOKING_TOKEN = `BOOKINGSWEEP-${'a'.repeat(29)}A`;
 const BOOKING_NOTE = 'private-note-booking-sweep';
+const SHIFT_NOTE = 'private-note-shift-sweep';
+const SHIFT_NAME = 'SHIFTSWEEP-NAME-A1';
 interface ScanModule {
   CLINICAL_KEYS: readonly string[];
   scanLine(line: string): Rule[];
@@ -172,6 +181,21 @@ describe('scanLine', () => {
   ])('scans booking markers: %s', (_name, text, rules) => {
     expect(scanner.scanLine(text)).toEqual(rules);
   });
+
+  it.each([
+    ['shift reason canary', line({ msg: SHIFT_NOTE }), ['shift-note']],
+    ['shift name canary', SHIFT_NAME, ['shift-name']],
+    [
+      'both markers, repeated',
+      `${SHIFT_NAME} ${SHIFT_NOTE} `.repeat(2),
+      ['shift-note', 'shift-name'],
+    ],
+    ['name marker without suffix', 'SHIFTSWEEP-NAME-', []],
+    ['truncated reason marker', 'private-note-shift', []],
+    ['lowercase name marker', 'shiftsweep-name-a', []],
+  ])('scans shift markers: %s', (_name, text, rules) => {
+    expect(scanner.scanLine(text)).toEqual(rules);
+  });
 });
 
 // The keys of the clinical answers (customerClinicalSchema, nested; the write answers) and of the
@@ -262,20 +286,22 @@ describe('scanDir and the CLI', () => {
     );
     writeFileSync(
       join(dir, 'b.ndjson'),
-      `${line({ note: 'LEAK-NOTE-zz' })}\n${line({ msg: `${BOOKING_TOKEN} ${BOOKING_NOTE}` })}\n`,
+      `${line({ note: 'LEAK-NOTE-zz' })}\n${line({ msg: `${BOOKING_TOKEN} ${BOOKING_NOTE}` })}\n${line({ msg: `${SHIFT_NOTE} ${SHIFT_NAME}` })}\n`,
     );
     writeFileSync(join(dir, 'c.txt'), `${PHONE}\n`); // not a log file: not read
 
     const result = await scanner.scanDir(dir);
     expect(result).toEqual({
       files: 2,
-      lines: 5,
+      lines: 6,
       findings: [
         { file: 'a.ndjson', line: 2, rule: 'phone' },
         { file: 'a.ndjson', line: 3, rule: 'clinical-key' },
         { file: 'b.ndjson', line: 1, rule: 'clinical-marker' },
         { file: 'b.ndjson', line: 2, rule: 'booking-token' },
         { file: 'b.ndjson', line: 2, rule: 'booking-note' },
+        { file: 'b.ndjson', line: 3, rule: 'shift-note' },
+        { file: 'b.ndjson', line: 3, rule: 'shift-name' },
       ],
     });
     expect(JSON.stringify(result)).not.toContain('912345678');
@@ -288,13 +314,17 @@ describe('scanDir and the CLI', () => {
       'b.ndjson:1 clinical-marker',
       'b.ndjson:2 booking-token',
       'b.ndjson:2 booking-note',
-      'log-scan: 2 files, 5 lines, 5 findings',
+      'b.ndjson:3 shift-note',
+      'b.ndjson:3 shift-name',
+      'log-scan: 2 files, 6 lines, 7 findings',
     ]);
     for (const text of [r.out, r.err]) {
       expect(text).not.toContain('912345678');
       expect(text).not.toContain('LEAK-NOTE-zz');
       expect(text).not.toContain(BOOKING_TOKEN);
       expect(text).not.toContain(BOOKING_NOTE);
+      expect(text).not.toContain(SHIFT_NOTE);
+      expect(text).not.toContain(SHIFT_NAME);
     }
   });
 
