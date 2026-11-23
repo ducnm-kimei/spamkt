@@ -33,6 +33,7 @@ const icons = {
   customers: Users,
   appointments: CalendarDays,
   schedule: CalendarClock,
+  shiftRequests: CalendarDays,
   reports: ChartColumn,
   staff: UsersRound,
   auditLog: ScrollText,

@@ -60,6 +60,13 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { key: 'appointments', href: '/lich-hen', permission: 'appointment.view', group: 'workspace' },
   // Display only: the API scopes the roster and shifts (S5-13n).
   { key: 'schedule', href: '/lich-lam-viec', permission: 'shift.view', group: 'workspace' },
+  // Display only: the API checks shift.register / shift.manage and their scope (S5-14a).
+  {
+    key: 'shiftRequests',
+    href: '/lich-lam-viec/nghi',
+    anyOf: ['shift.register', 'shift.manage'],
+    group: 'workspace',
+  },
   { key: 'reports', href: '/bao-cao', permission: 'report.view', group: 'workspace' },
   { key: 'staff', href: '/nhan-vien', group: 'manage', tabs: STAFF_TABS },
   // Display only: the API decides who may read the trail (audit.view at scope all, the owner).
@@ -83,10 +90,20 @@ export const visibleNavItems = (
     return visible ? [item] : [];
   });
 
+const hrefMatches = (href: string, pathname: string): boolean =>
+  pathname === href || pathname.startsWith(`${href}/`);
+
+// Only one item is current: a nested route (/lich-lam-viec/nghi) belongs to the longest matching href.
 export const isNavCurrent = (item: NavItem, pathname: string): boolean =>
   item.tabs !== undefined
     ? item.tabs.some((tab) => tabMatches(tab, pathname))
-    : pathname === item.href || pathname.startsWith(`${item.href}/`);
+    : hrefMatches(item.href, pathname) &&
+      !NAV_ITEMS.some(
+        (other) =>
+          other.tabs === undefined &&
+          other.href.length > item.href.length &&
+          hrefMatches(other.href, pathname),
+      );
 
 export const navGroups = (items: readonly NavItem[]) =>
   (['workspace', 'manage'] as const)

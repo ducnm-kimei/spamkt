@@ -1,0 +1,231 @@
+import {
+  SHIFT_ERROR_CODES,
+  SHIFT_REQUEST_ERROR_CODES,
+  SHIFT_SWAP_ERROR_CODES,
+} from '@spamkt/shared';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ApiError, unwrap } from '@/lib/api/client';
+import type { components } from '@/lib/api/schema';
+import { useAuthSession } from '@/lib/auth/auth-provider';
+import type { Me } from '@/lib/auth/use-me';
+
+export type TimeOffItem = components['schemas']['TimeOffItemDto'];
+export type SwapItem = components['schemas']['SwapItemDto'];
+export type RequestStatus = TimeOffItem['status'];
+type TimeOffBody = components['schemas']['CreateTimeOffDto'];
+type SwapBody = components['schemas']['CreateShiftSwapDto'];
+
+export const TIME_OFF_PATH = '/branches/{branchId}/time-off';
+export const TIME_OFF_CANCEL_PATH = '/branches/{branchId}/time-off/{id}/cancel';
+export const SWAPS_PATH = '/branches/{branchId}/shift-swaps';
+export const SWAP_CANCEL_PATH = '/branches/{branchId}/shift-swaps/{id}/cancel';
+export const SHIFTS_PATH = '/branches/{branchId}/shifts';
+export const TEMPLATES_PATH = '/branches/{branchId}/shift-templates';
+export const REASON_MAX = 500;
+const DAY_MS = 86_400_000;
+const addDays = (date: string, days: number) =>
+  new Date(Date.parse(date) + DAY_MS * days).toISOString().slice(0, 10);
+
+// Display helper only: the API checks the permission and its scope on every request.
+export function requestBranches(me: Pick<Me, 'permissions' | 'branches'>) {
+  const scopes = [me.permissions['shift.register'], me.permissions['shift.manage']];
+  return me.branches.filter((branch) =>
+    scopes.some((scope) => scope && (scope.all || scope.branchIds.includes(branch.id))),
+  );
+}
+
+/** The API list holds everyone's requests for a manager; this screen shows the user's own. */
+export const ownRequests = <T extends { userId: string }>(
+  items: readonly T[] | undefined,
+  userId: string,
+): T[] => (items ?? []).filter((item) => item.userId === userId);
+
+/** List window: `from` today, `to` 61 days later (the API allows at most 62 days). */
+export const windowOf = (today: string) => ({ from: today, to: addDays(today, 61) });
+export const swapSourceWindow = (today: string) => ({ from: today, to: addDays(today, 13) });
+
+export interface TimeOffDraft {
+  allDay: boolean;
+  fromDate: string;
+  toDate: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  reason: string;
+}
+export const emptyTimeOffDraft = (today: string): TimeOffDraft => ({
+  allDay: true,
+  fromDate: today,
+  toDate: today,
+  date: today,
+  startTime: '13:00',
+  endTime: '17:00',
+  reason: '',
+});
+
+export function buildTimeOffBody(draft: TimeOffDraft): TimeOffBody {
+  const reason = draft.reason.trim();
+  const extra = reason ? { reason } : {};
+  if (draft.allDay)
+    return { allDay: true, fromDate: draft.fromDate, toDate: draft.toDate, ...extra };
+  return {
+    allDay: false,
+    startsAt: `${draft.date}T${draft.startTime}:00+07:00`,
+    endsAt: `${draft.date}T${draft.endTime}:00+07:00`,
+    ...extra,
+  };
+}
+
+export type DraftErrorKey = 'range' | 'time' | 'past' | 'reason';
+export function draftError(draft: TimeOffDraft, today: string): DraftErrorKey | null {
+  if ([...draft.reason.trim()].length > REASON_MAX) return 'reason';
+  if (draft.allDay) {
+    if (!draft.fromDate || !draft.toDate || draft.toDate < draft.fromDate) return 'range';
+    return draft.fromDate < today ? 'past' : null;
+  }
+  if (!draft.date || !draft.startTime || !draft.endTime || draft.endTime <= draft.startTime)
+    return 'time';
+  return draft.date < today ? 'past' : null;
+}
+
+export interface SwapDraft {
+  sourceWorkDate: string;
+  targetWorkDate: string;
+  targetTemplateId: string;
+  reason: string;
+}
+export const buildSwapBody = (draft: SwapDraft): SwapBody => {
+  const reason = draft.reason.trim();
+  return {
+    sourceWorkDate: draft.sourceWorkDate,
+    targetWorkDate: draft.targetWorkDate,
+    targetTemplateId: draft.targetTemplateId,
+    ...(reason ? { reason } : {}),
+  };
+};
+export type SwapErrorKey = 'source' | 'target' | 'template' | 'past' | 'reason';
+export function swapDraftError(draft: SwapDraft, today: string): SwapErrorKey | null {
+  if (!draft.sourceWorkDate) return 'source';
+  if (!draft.targetWorkDate) return 'target';
+  if (draft.targetWorkDate < today) return 'past';
+  if (!draft.targetTemplateId) return 'template';
+  return [...draft.reason.trim()].length > REASON_MAX ? 'reason' : null;
+}
+
+export type RequestErrorKey =
+  | 'overlap'
+  | 'past'
+  | 'swapPending'
+  | 'sourceEmpty'
+  | 'templateArchived'
+  | 'conflict'
+  | 'stale'
+  | 'forbidden'
+  | 'gone'
+  | 'invalid'
+  | 'generic';
+export function errorKeyOf(error: unknown): RequestErrorKey {
+  if (!(error instanceof ApiError)) return 'generic';
+  switch (error.code) {
+    case SHIFT_REQUEST_ERROR_CODES.TIME_OFF_OVERLAP:
+      return 'overlap';
+    case SHIFT_REQUEST_ERROR_CODES.TIME_OFF_IN_PAST:
+    case SHIFT_REQUEST_ERROR_CODES.SWAP_DATE_IN_PAST:
+      return 'past';
+    case SHIFT_REQUEST_ERROR_CODES.SWAP_ALREADY_PENDING:
+      return 'swapPending';
+    case SHIFT_SWAP_ERROR_CODES.SWAP_SOURCE_EMPTY:
+      return 'sourceEmpty';
+    case SHIFT_ERROR_CODES.TEMPLATE_ARCHIVED:
+      return 'templateArchived';
+    case SHIFT_REQUEST_ERROR_CODES.VERSION_CONFLICT:
+      return 'conflict';
+    case SHIFT_REQUEST_ERROR_CODES.INVALID_TRANSITION:
+      return 'stale';
+  }
+  if (error.status === 403) return 'forbidden';
+  if (error.status === 404) return 'gone';
+  if (error.status === 400) return 'invalid';
+  return 'generic';
+}
+
+// The reason text never goes in a key. Keys carry the user, so one user's list is never another's.
+const listKey = (userId: string, branchId: string) => ['shift-requests', userId, branchId] as const;
+
+export function useRequestLists(userId: string, branchId: string, today: string) {
+  const session = useAuthSession();
+  const params = { path: { branchId }, query: windowOf(today) };
+  const timeOff = useQuery({
+    queryKey: [...listKey(userId, branchId), 'time-off', today],
+    queryFn: ({ signal }) => unwrap(session.api().GET(TIME_OFF_PATH, { params, signal })),
+  });
+  const swaps = useQuery({
+    queryKey: [...listKey(userId, branchId), 'swaps', today],
+    queryFn: ({ signal }) => unwrap(session.api().GET(SWAPS_PATH, { params, signal })),
+  });
+  return { timeOff, swaps };
+}
+
+export function useSwapOptions(userId: string, branchId: string, today: string) {
+  const session = useAuthSession();
+  const path = { branchId };
+  const shifts = useQuery({
+    queryKey: [...listKey(userId, branchId), 'own-shifts', today],
+    queryFn: ({ signal }) =>
+      unwrap(
+        session
+          .api()
+          .GET(SHIFTS_PATH, { params: { path, query: swapSourceWindow(today) }, signal }),
+      ),
+  });
+  const templates = useQuery({
+    queryKey: [...listKey(userId, branchId), 'templates'],
+    queryFn: ({ signal }) =>
+      unwrap(session.api().GET(TEMPLATES_PATH, { params: { path }, signal })),
+  });
+  return { shifts, templates };
+}
+
+type CancelVars = { kind: 'time-off' | 'swap'; id: string; version: number };
+
+export function useRequestMutations(userId: string, branchId: string) {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  const path = { branchId };
+  const refresh = () => client.invalidateQueries({ queryKey: listKey(userId, branchId) });
+  // A stale version or state means the list is out of date: reload it before the next try.
+  const onError = (error: unknown) => {
+    const key = errorKeyOf(error);
+    if (key === 'conflict' || key === 'stale') void refresh();
+  };
+  const createTimeOff = useMutation({
+    mutationFn: (body: TimeOffBody) =>
+      unwrap(session.api().POST(TIME_OFF_PATH, { params: { path }, body })),
+    onSuccess: refresh,
+    onError,
+  });
+  const createSwap = useMutation({
+    mutationFn: (body: SwapBody) =>
+      unwrap(session.api().POST(SWAPS_PATH, { params: { path }, body })),
+    onSuccess: refresh,
+    onError,
+  });
+  const cancel = useMutation<unknown, Error, CancelVars>({
+    mutationFn: ({ kind, id, version }) =>
+      kind === 'time-off'
+        ? unwrap(
+            session.api().POST(TIME_OFF_CANCEL_PATH, {
+              params: { path: { branchId, id } },
+              body: { version },
+            }),
+          )
+        : unwrap(
+            session
+              .api()
+              .POST(SWAP_CANCEL_PATH, { params: { path: { branchId, id } }, body: { version } }),
+          ),
+    onSuccess: refresh,
+    onError,
+  });
+  return { createTimeOff, createSwap, cancel, refresh };
+}

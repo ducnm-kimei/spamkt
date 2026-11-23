@@ -35,6 +35,7 @@ const ownerKeys = [
   'customers',
   'appointments',
   'schedule',
+  'shiftRequests',
   'reports',
   'staff',
   'auditLog',
@@ -52,6 +53,7 @@ describe('navigation', () => {
         'customers',
         'appointments',
         'schedule',
+        'shiftRequests',
         'reports',
         'staff',
         'settings',
@@ -60,11 +62,29 @@ describe('navigation', () => {
     ['sale', ['overview', 'inbox', 'customers', 'appointments', 'schedule', 'reports', 'settings']],
     [
       'technician',
-      ['overview', 'inbox', 'customers', 'appointments', 'schedule', 'reports', 'settings'],
+      [
+        'overview',
+        'inbox',
+        'customers',
+        'appointments',
+        'schedule',
+        'shiftRequests',
+        'reports',
+        'settings',
+      ],
     ],
     [
       'doctor',
-      ['overview', 'inbox', 'customers', 'appointments', 'schedule', 'reports', 'settings'],
+      [
+        'overview',
+        'inbox',
+        'customers',
+        'appointments',
+        'schedule',
+        'shiftRequests',
+        'reports',
+        'settings',
+      ],
     ],
   ] as const)('shows the ordered menu for %s', (role, keys) => {
     expect(visibleNavItems(fromRole(role)).map((item) => item.key)).toEqual(keys);
@@ -291,5 +311,17 @@ describe('settings tabs', () => {
     expect(visibleNavItems(fromRole(role)).find((item) => item.key === 'settings')?.href).toBe(
       href,
     );
+  });
+});
+
+describe('current nav item', () => {
+  it('marks only the nested route when a longer href matches', () => {
+    const current = NAV_ITEMS.filter((item) => isNavCurrent(item, '/lich-lam-viec/nghi')).map(
+      (item) => item.key,
+    );
+    expect(current).toEqual(['shiftRequests']);
+    expect(
+      NAV_ITEMS.filter((item) => isNavCurrent(item, '/lich-lam-viec')).map((item) => item.key),
+    ).toEqual(['schedule']);
   });
 });
