@@ -38,6 +38,10 @@
 // fake inbound customer message assigned to Sale A. Its handoff carries only the browser inputs
 // (tenantId, host, accountId, owner, manager, saleA, ktv, otherKtv, serviceName, endpointHash) and is consumed
 // by the S4 booking spec. Any setup failure exits 30; passwords, tokens and emails are never printed.
+// SMOKE_MODE=e2e-setup-s5b (S5-16e): the S4 setup (connected scripted account, assigned inbound thread,
+// manager, Sale A, technicians with the service skill), plus one shift template; `use_shifts` stays
+// off and no shift or leave exists (the spec does those through the UI). The handoff keeps every S4 key
+// and adds date (Vietnam tomorrow), templateName, templateId. Any setup failure exits 50.
 // SMOKE_MODE=e2e-setup-s5 (S5-13d): a fresh tenant and owner login only (no Zalo account is connected).
 // The owner creates two roles (own-only, view-only), four staff (KTV An/Binh/Chi, a view-only
 // receptionist), a service with skills, shift templates and day shifts two Vietnam days ahead, and four
@@ -55,10 +59,11 @@ import {
   S3_SETUP_EXIT,
   S4_SETUP_EXIT,
   S5_SETUP_EXIT,
+  S5B_SETUP_EXIT,
   setupFailureExitCode,
   type SmokeMode,
 } from './smoke-mode.js';
-export { S3_SETUP_EXIT, S4_SETUP_EXIT, S5_SETUP_EXIT };
+export { S3_SETUP_EXIT, S4_SETUP_EXIT, S5_SETUP_EXIT, S5B_SETUP_EXIT };
 
 export const SMOKE_EXIT = Object.freeze({
   setup: 10,
@@ -70,7 +75,7 @@ export const SMOKE_EXIT = Object.freeze({
   reply: 16,
   sent: 17,
 });
-type Step = keyof typeof SMOKE_EXIT | 'staff' | 'device' | 's4-setup' | 's5-setup';
+type Step = keyof typeof SMOKE_EXIT | 'staff' | 'device' | 's4-setup' | 's5-setup' | 's5b-setup';
 
 class StepError extends Error {
   constructor(
@@ -104,7 +109,7 @@ function readSettings(): void {
   if (!isSmokeMode(mode))
     throw new StepError(
       'setup',
-      'SMOKE_MODE must be empty, e2e-setup, e2e-setup-s3, e2e-setup-s4 or e2e-setup-s5',
+      'SMOKE_MODE must be empty, e2e-setup, e2e-setup-s3, e2e-setup-s4, e2e-setup-s5 or e2e-setup-s5b',
     );
   MODE = mode;
   API_HOST = env('SMOKE_API_HOST', 'caddy');
@@ -438,6 +443,7 @@ async function setupS4(
     accountId: string;
     owner: { login: string; password: string };
   },
+  emit = true,
 ) {
   const roles = await expectStatus('s4-setup', call(host, 'GET', '/roles', undefined, token), 200);
   const roleOf = (key: string) => {
@@ -592,7 +598,7 @@ async function setupS4(
   );
 
   say('e2e setup S4', `manager ${manager.userId}, sale ${saleA.userId}, ktv ${ktv.userId}`);
-  writeHandoff('s4-setup', {
+  const handoff = {
     tenantId: ctx.tenantId,
     host,
     accountId: ctx.accountId,
@@ -603,7 +609,9 @@ async function setupS4(
     otherKtv,
     serviceName,
     endpointHash,
-  });
+  };
+  if (emit) writeHandoff('s4-setup', handoff);
+  return handoff;
 }
 
 /** e2e-setup-s5: schedule fixtures (roles, staff, shifts, appointments) for the S5 grid spec. */
@@ -701,9 +709,7 @@ async function setupS5(
       200,
     );
 
-  const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(
-    Date.now() + 2 * 86_400_000,
-  );
+  const date = vietnamDatePlus(2);
   const makeTemplate = async (name: string, endsLocal: string) => {
     const t = await expectStatus(
       S,
@@ -800,6 +806,50 @@ async function setupS5(
   });
 }
 
+/** The Vietnam calendar date (YYYY-MM-DD) `days` days after today. */
+function vietnamDatePlus(days: number): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(
+    Date.now() + days * 86_400_000,
+  );
+}
+
+/** e2e-setup-s5b: the S4 fixtures plus one shift template; use_shifts, shifts and leave stay for the spec. */
+async function setupS5b(
+  host: string,
+  token: string,
+  ctx: {
+    tenantId: string;
+    branchId: string;
+    accountId: string;
+    owner: { login: string; password: string };
+  },
+) {
+  const S = 's5b-setup';
+  let s4: Awaited<ReturnType<typeof setupS4>>;
+  try {
+    s4 = await setupS4(host, token, ctx, false);
+  } catch (err) {
+    if (err instanceof StepError && err.step === 's4-setup') throw new StepError(S, err.reason);
+    throw err;
+  }
+  const date = vietnamDatePlus(1);
+  const templateName = `Ca E2E ${randomBytes(3).toString('hex')}`;
+  const t = await expectStatus(
+    S,
+    call(
+      host,
+      'POST',
+      `/branches/${ctx.branchId}/shift-templates`,
+      { name: templateName, segments: [{ startsLocal: '09:00', endsLocal: '11:00' }] },
+      token,
+    ),
+    201,
+  );
+  if (typeof t.id !== 'string') throw new StepError(S, 'no template id');
+  say('e2e setup S5b', `date ${date}, template ${t.id}`);
+  writeHandoff(S, { ...s4, date, templateName, templateId: t.id });
+}
+
 /** Resolves `true` after all eight steps, `false` after an e2e setup alone. */
 async function run(): Promise<boolean> {
   readSettings();
@@ -844,6 +894,17 @@ async function run(): Promise<boolean> {
       });
       keep = true;
       return false; // the steps s3-* run in the browser (scripts/e2e-zalo/s3-inbox-flow.spec.mjs)
+    }
+
+    if (MODE === 'e2e-setup-s5b') {
+      await setupS5b(host, token, {
+        tenantId: tenant.tenantId,
+        branchId,
+        accountId,
+        owner: { login: email, password },
+      });
+      keep = true;
+      return false; // the steps s5b-* run in the browser (S5-16f)
     }
 
     if (MODE === 'e2e-setup-s4') {
@@ -929,7 +990,14 @@ try {
   process.exitCode = 0;
 } catch (err) {
   const setupExitCode = setupFailureExitCode(MODE);
-  if (setupExitCode === S5_SETUP_EXIT) {
+  if (setupExitCode === S5B_SETUP_EXIT) {
+    process.stderr.write(
+      err instanceof StepError
+        ? `smoke-zalo: FAILED at s5b-setup ${err.step}: ${err.reason}\n`
+        : `smoke-zalo: FAILED at s5b-setup: ${err instanceof Error ? err.name : 'error'}\n`,
+    );
+    process.exitCode = setupExitCode;
+  } else if (setupExitCode === S5_SETUP_EXIT) {
     process.stderr.write(
       err instanceof StepError
         ? `smoke-zalo: FAILED at s5-setup ${err.step}: ${err.reason}\n`

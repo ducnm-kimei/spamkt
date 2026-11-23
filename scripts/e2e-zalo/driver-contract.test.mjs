@@ -328,3 +328,109 @@ test('S5 cleanup always attempts allowlist removal and reports a fixed failure l
     assert.deepEqual(logs, removalFails ? ['e2e-zalo: S5 cleanup failed (allowlist)'] : []);
   }
 });
+
+const driverSource = () => readFileSync(new URL('../../apps/api/test/smoke/zalo-smoke.ts', import.meta.url), 'utf8');
+const transpile = (code) => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+
+async function runSetupS5b({ now, s4Fails } = {}) {
+  const driver = driverSource();
+  const js = transpile(driver.slice(driver.indexOf('/** The Vietnam calendar date'), driver.indexOf('/** Resolves `true`')));
+  const calls = [], writes = [];
+  const RealDate = Date;
+  class StepError extends Error {
+    constructor(step, reason) { super(`${step}: ${reason}`); this.step = step; this.reason = reason; }
+  }
+  const run = vm.runInNewContext(`${js}\nsetupS5b;`, {
+    randomBytes: () => Buffer.alloc(3, 1), say: () => undefined, StepError, Intl,
+    Date: now === undefined ? RealDate : { now: () => now },
+    setupS4: async (host, token, ctx, emit) => {
+      assert.equal(emit, false);
+      if (s4Fails) throw new StepError('s4-setup', 'no system role technician');
+      return handoff();
+    },
+    writeHandoff: (step, data) => writes.push({ step, data }),
+    expectStatus: async (step, promise, expected) => {
+      const response = await promise;
+      assert.equal(response.status, expected);
+      return response.body;
+    },
+    call: async (host, method, path, body) => {
+      calls.push({ method, path, body });
+      return { status: 201, body: { id: id(70) } };
+    },
+  });
+  await run('e2e.spa.localhost', 'test-token', { tenantId: id(1), branchId: id(52), accountId: id(2), owner: person(3) });
+  return { calls, writes };
+}
+
+test('S5b setup keeps the S4 handoff keys and only adds a shift template', async () => {
+  const { calls, writes } = await runSetupS5b();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].step, 's5b-setup');
+  const data = writes[0].data;
+  for (const key of Object.keys(handoff())) assert.deepEqual(data[key], handoff()[key], key);
+  assert.equal(data.templateId, id(70));
+  assert.match(data.templateName, /^Ca E2E /);
+  assert.match(data.date, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(calls.filter((c) => c.method === 'POST' && c.path === `/branches/${id(52)}/shift-templates`).length, 1);
+  assert.equal(calls.filter((c) => c.method === 'PUT' && c.path.includes('/shifts/')).length, 0);
+  assert.equal(calls.filter((c) => c.method === 'PUT' && c.path.includes('booking-settings')).length, 0);
+  assert.equal(calls.length, 1);
+});
+
+test('S5b setup schedules one Vietnam day ahead', async () => {
+  // 2026-11-23 18:00 UTC is already 24 November in Vietnam, so tomorrow is 25 November.
+  const { writes } = await runSetupS5b({ now: Date.UTC(2026, 10, 23, 18, 0, 0) });
+  assert.equal(writes[0].data.date, '2026-11-25');
+});
+
+test('a failed s4-setup inside S5b surfaces as s5b-setup', async () => {
+  await assert.rejects(runSetupS5b({ s4Fails: true }), (err) => err.step === 's5b-setup' && /technician/.test(err.reason));
+});
+
+test('setupS4 emits its handoff only by default', async () => {
+  const driver = driverSource();
+  const js = transpile(driver.slice(driver.indexOf('async function setupS4('), driver.indexOf('/** Resolves `true`')));
+  for (const [args, expected] of [[[], 1], [[false], 0]]) {
+    let inbound, writes = 0;
+    const roles = ['manager', 'sale', 'technician'].map((systemKey, index) => ({ systemKey, id: id(20 + index) }));
+    const run = vm.runInNewContext(`${js}\nsetupS4;`, {
+      randomBytes: () => Buffer.alloc(3, 1), uuidv7: () => id(30), join, CONTROL_DIR: '/zalodata/scripted-zca',
+      say: () => undefined, StepError: Error, items: (body) => body.items, Intl, Date,
+      createStaff: async (host, token, role, name) => ({ ...person(40), name }),
+      registerSyntheticDevice: async () => '0123456789abcdef',
+      writeFileSync: (file, text) => { inbound = JSON.parse(text); }, renameSync: () => undefined,
+      writeHandoff: () => { writes += 1; }, until: async (step, fn) => fn(),
+      expectStatus: async (step, promise) => (await promise).body,
+      call: async (host, method, path) => {
+        if (path === '/roles') return { status: 200, body: { items: roles } };
+        if (path === '/services') return { status: 201, body: { id: id(50) } };
+        if (path === '/conversations') return { status: 200, body: { items: [{ id: id(51), channelAccountId: id(2) }] } };
+        if (path.endsWith('/messages')) return { status: 200, body: { items: [{ direction: 'inbound', text: inbound.text }] } };
+        return { status: 200, body: {} };
+      },
+    });
+    const result = await run('e2e.spa.localhost', 'test-token', { tenantId: id(1), branchId: id(52), accountId: id(2), owner: person(3) }, ...args);
+    assert.equal(writes, expected);
+    assert.equal(result.serviceName.length > 0, true);
+  }
+});
+
+test('S5b failures map to exit 50, 55 and 57; S4 and S5 mappings are unchanged', () => {
+  const mapping = source.slice(source.indexOf('case "$step" in'));
+  for (const [step, code] of [['s5b-setup', 50], ['s5b-approve', 55], ['s5b-myday', 57], ['s4-link', 31], ['s5-setup', 40]]) {
+    const result = spawnSync('sh', ['-c', `fail() { exit "$1"; }\n${mapping}`], {
+      env: { ...process.env, step }, encoding: 'utf8',
+    });
+    assert.equal(result.status, code, step);
+  }
+});
+
+test('my-day and leave UI changes select the browser gate', () => {
+  const result = spawnSync('sh', ['scripts/smoke-zalo.sh', '--e2e-paths'], { encoding: 'utf8' });
+  assert.equal(result.status, 0);
+  const paths = new RegExp(result.stdout.trim());
+  for (const file of ['components/my-day/my-day-page.tsx', 'app/(main)/(app)/lich-cua-toi/page.tsx'])
+    assert.ok(paths.test(`apps/web/${file}`), `browser gate must include ${file}`);
+  assert.equal(paths.test('apps/web/components/ui/badge.tsx'), false);
+});
