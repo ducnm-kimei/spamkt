@@ -23,6 +23,8 @@ export const CUSTOMER_LINKS = {
   customer_notes: 'lineage',
   customer_assignee_events: 'lineage',
   consents: 'lineage',
+  opt_outs: 'lineage',
+  opt_out_events: 'lineage',
   customer_clinical_profiles: 'lineage',
   customer_clinical_notes: 'lineage',
   customer_clinical_photos: 'lineage',

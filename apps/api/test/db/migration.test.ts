@@ -663,6 +663,14 @@ describe('migrations 0000-0003: tenant tables', () => {
           'appointment_reminders.sent_at',
           'appointment_reminders.status',
           'appointment_reminders.updated_at',
+          // S6-02a, migration 0066: opt-out state only, never tenant_id or customer_id.
+          'opt_outs.changed_at',
+          'opt_outs.changed_by',
+          'opt_outs.source',
+          'opt_outs.source_message_id',
+          'opt_outs.source_message_sent_at',
+          'opt_outs.status',
+          'opt_outs.updated_at',
         ].map((col) => ({ col, privileges: 'UPDATE' })),
         // S4-03a, migration 0055: append-only, no created_at.
         ...insert('appointment_status_history', [
@@ -692,6 +700,18 @@ describe('migrations 0000-0003: tenant tables', () => {
           'request_id',
           'tenant_id',
           'to_status',
+        ]),
+        // S6-02a, migration 0066: append-only opt-out history, no created_at.
+        ...insert('opt_out_events', [
+          'action',
+          'actor_user_id',
+          'customer_id',
+          'id',
+          'reason_code',
+          'source',
+          'source_message_id',
+          'source_message_sent_at',
+          'tenant_id',
         ]),
         // S4-03b, migration 0056: never revoked_at / released_at, created_at or updated_at.
         ...insert('booking_links', [

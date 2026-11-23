@@ -521,6 +521,37 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         INSERT: ['actor_user_id', 'from_status', 'id', 'request_id', 'tenant_id', 'to_status'],
       },
     },
+    // S6-02a, migration 0066: current opt-out state (no DELETE) and its append-only history.
+    'public.opt_outs': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'changed_at',
+          'changed_by',
+          'source',
+          'source_message_id',
+          'source_message_sent_at',
+          'status',
+          'updated_at',
+        ],
+      },
+    },
+    'public.opt_out_events': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'action',
+          'actor_user_id',
+          'customer_id',
+          'id',
+          'reason_code',
+          'source',
+          'source_message_id',
+          'source_message_sent_at',
+          'tenant_id',
+        ],
+      },
+    },
     // S4-03a, migration 0055: no DELETE of an appointment; keys, customer-supplied fields and
     // consent stay as written (keys_final). History is append-only, created_at server-stamped.
     'public.appointments': {
@@ -837,7 +868,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // branch_services, resources, branch_opening_hours, branch_closures, branch_booking_settings,
   // branch_performers, staff_skills, appointments, appointment_reminders, appointment_status_history,
   // booking_links, appointment_holds, shift_templates, shift_template_segments, shifts, time_off_requests,
-  // time_off_request_history, shift_swap_requests, shift_swap_request_history (erd.md §2).
+  // time_off_request_history, shift_swap_requests, shift_swap_request_history, opt_outs,
+  // opt_out_events (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT

@@ -151,6 +151,12 @@ async function fixture() {
         sql`INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by) VALUES (${uuidv7()},${tenantId},${id},${b},'clinical_data','granted','v1','staff_attested',${u1})`,
       );
       await tx.execute(
+        sql`INSERT INTO opt_outs (tenant_id,customer_id,status,source,changed_by,changed_at) VALUES (${tenantId},${id},'opted_out','staff',${u1},now())`,
+      );
+      await tx.execute(
+        sql`INSERT INTO opt_out_events (id,tenant_id,customer_id,action,source,reason_code,actor_user_id) VALUES (${uuidv7()},${tenantId},${id},'opted_out','staff','customer_request',${u1})`,
+      );
+      await tx.execute(
         sql`INSERT INTO customer_clinical_profiles (id,tenant_id,customer_id,skin_condition_enc,key_version,updated_by) VALUES (${uuidv7()},${tenantId},${id},${envelope},1,${u1})`,
       );
       await tx.execute(

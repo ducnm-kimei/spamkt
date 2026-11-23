@@ -4058,3 +4058,113 @@ export const appointmentHolds = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// S6-02a, migration 0066; erd.md section 16, decision 44. opt_outs is the current marketing opt-out
+// state, one row per customer profile (no id); effective across the merge lineage
+// (modules/customer/opt-out.repository.ts). Written with INSERT ... ON CONFLICT (tenant_id,
+// customer_id) DO UPDATE; spa_app has no DELETE. source_message_* has no FK: messages is
+// partitioned by sent_at.
+export const OPT_OUT_STATUSES = ['opted_out', 'opted_in'] as const;
+export const OPT_OUT_SOURCES = ['customer_keyword', 'staff'] as const;
+export const OPT_OUT_REASON_CODES = ['keyword', 'customer_request', 'entered_by_mistake'] as const;
+
+export const optOuts = pgTable(
+  'opt_outs',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    status: text('status', { enum: OPT_OUT_STATUSES }).notNull(),
+    source: text('source', { enum: OPT_OUT_SOURCES }).notNull(),
+    sourceMessageId: uuid('source_message_id'),
+    sourceMessageSentAt: timestamp('source_message_sent_at', { withTimezone: true }),
+    changedBy: uuid('changed_by'),
+    changedAt: timestamp('changed_at', { withTimezone: true }).notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ name: 'opt_outs_pkey', columns: [t.tenantId, t.customerId] }),
+    foreignKey({
+      name: 'opt_outs_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'opt_outs_changed_by_fk',
+      columns: [t.tenantId, t.changedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check('opt_outs_status', sql`${t.status} IN (${inList(OPT_OUT_STATUSES)})`),
+    check('opt_outs_source', sql`${t.source} IN (${inList(OPT_OUT_SOURCES)})`),
+    check(
+      'opt_outs_message_pair',
+      sql`(${t.sourceMessageId} IS NULL) = (${t.sourceMessageSentAt} IS NULL)`,
+    ),
+    check(
+      'opt_outs_keyword_message',
+      sql`${t.source} <> 'customer_keyword' OR ${t.sourceMessageId} IS NOT NULL`,
+    ),
+    check('opt_outs_staff_actor', sql`${t.source} <> 'staff' OR ${t.changedBy} IS NOT NULL`),
+    index('opt_outs_changed_by_idx')
+      .on(t.tenantId, t.changedBy)
+      .where(sql`${t.changedBy} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// Append-only history of opt_outs (refuse_update_delete() + refuse_truncate() triggers). spa_app
+// has SELECT + column INSERT only (no created_at). The unique source message keeps a replayed
+// message.received from writing the keyword event twice.
+export const optOutEvents = pgTable(
+  'opt_out_events',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    action: text('action', { enum: OPT_OUT_STATUSES }).notNull(),
+    source: text('source', { enum: OPT_OUT_SOURCES }).notNull(),
+    reasonCode: text('reason_code', { enum: OPT_OUT_REASON_CODES }).notNull(),
+    actorUserId: uuid('actor_user_id'),
+    sourceMessageId: uuid('source_message_id'),
+    sourceMessageSentAt: timestamp('source_message_sent_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    unique('opt_out_events_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'opt_out_events_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'opt_out_events_actor_fk',
+      columns: [t.tenantId, t.actorUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check('opt_out_events_action', sql`${t.action} IN (${inList(OPT_OUT_STATUSES)})`),
+    check('opt_out_events_source', sql`${t.source} IN (${inList(OPT_OUT_SOURCES)})`),
+    check('opt_out_events_reason_code', sql`${t.reasonCode} IN (${inList(OPT_OUT_REASON_CODES)})`),
+    check(
+      'opt_out_events_reason_source',
+      sql`(${t.source} = 'customer_keyword') = (${t.reasonCode} = 'keyword')`,
+    ),
+    check('opt_out_events_actor', sql`(${t.source} = 'staff') = (${t.actorUserId} IS NOT NULL)`),
+    check(
+      'opt_out_events_message_pair',
+      sql`(${t.sourceMessageId} IS NULL) = (${t.sourceMessageSentAt} IS NULL)`,
+    ),
+    check(
+      'opt_out_events_message_source',
+      sql`(${t.source} = 'customer_keyword') = (${t.sourceMessageId} IS NOT NULL)`,
+    ),
+    uniqueIndex('opt_out_events_message_key')
+      .on(t.tenantId, t.sourceMessageId)
+      .where(sql`${t.sourceMessageId} IS NOT NULL`),
+    index('opt_out_events_customer_idx').on(t.tenantId, t.customerId, t.createdAt, t.id),
+    index('opt_out_events_actor_idx')
+      .on(t.tenantId, t.actorUserId)
+      .where(sql`${t.actorUserId} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
