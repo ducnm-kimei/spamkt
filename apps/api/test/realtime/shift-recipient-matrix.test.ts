@@ -129,6 +129,21 @@ async function settle() {
   }
 }
 
+/**
+ * appointment.proposed runs on its own fan-out (not the shift one the settle() barrier rides on):
+ * wait until managerQ1, who keeps appointment.approve, has the frame before settle() and any
+ * negative assertion, so "nobody else got it" is not green just because it had not arrived yet.
+ */
+async function awaitPendingFrame() {
+  await vi.waitFor(
+    () => {
+      if (frames(conn('managerQ1'), REALTIME_EVENTS.appointmentsPendingChanged).length === 0)
+        throw new Error('appointments.pending_changed not yet at managerQ1');
+    },
+    { timeout: 10_000, interval: 5 },
+  );
+}
+
 const ruleOf = (name: string) =>
   SHIFT_RECIPIENT_RULES.find((r) => r.channel === 'realtime' && r.name === name)!;
 /** Every socket gets the event exactly as often as the hand-written table says (0 or 1). */
@@ -350,6 +365,7 @@ describe('time_off.changed and appointments.pending_changed', () => {
       userId: uid('technicianA'),
     });
     await publish(a.tenantId, 'appointment.proposed', { appointmentId });
+    await awaitPendingFrame();
     await settle();
     const received = expectAudience(
       REALTIME_EVENTS.appointmentsPendingChanged,
@@ -397,6 +413,7 @@ describe('a user who just lost the permission', () => {
         userId: uid('technicianA'),
       });
       await publish(a.tenantId, 'appointment.proposed', { appointmentId });
+      await awaitPendingFrame();
       await settle();
       const now = (m: Member): ShiftActor =>
         m.name === 'revocable'
