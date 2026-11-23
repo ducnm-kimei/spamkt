@@ -81,10 +81,10 @@ export const CLICK_PATHS = new Map<string, (id: string) => string>([
   ['sla', conversation],
   ['appointment_pending', (id) => `/lich-hen?id=${id}`],
   ['appointment_pending_overdue', (id) => `/lich-hen?id=${id}`],
-  ['appointment_assigned', (id) => `/lich-hen?id=${id}`],
+  ['appointment_assigned', (id) => `/lich-cua-toi?appointment=${id}`],
   ['appointment_proposal_failed', (id) => `/lich-hen?id=${id}`],
-  ['time_off_requested', (id) => `/lich-lam-viec?tab=nghi&request=${id}`],
-  ['time_off_decided', (id) => `/lich-lam-viec?tab=nghi&request=${id}`],
+  ['time_off_requested', (id) => `/lich-lam-viec/nghi?request=${id}`],
+  ['time_off_decided', (id) => `/lich-lam-viec/nghi?request=${id}`],
   ['shift_changed', (id) => `/lich-lam-viec?branch=${id}`],
   ['appointments_affected', (id) => `/lich-hen?branch=${id}`],
 ]);

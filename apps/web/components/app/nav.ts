@@ -58,6 +58,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   // Display only: the API scopes the customer list to what the user may see (S3-18a).
   { key: 'customers', href: '/khach-hang', permission: 'customer.view', group: 'workspace' },
   { key: 'appointments', href: '/lich-hen', permission: 'appointment.view', group: 'workspace' },
+  { key: 'myDay', href: '/lich-cua-toi', permission: 'appointment.view', group: 'workspace' },
   // Display only: the API scopes the roster and shifts (S5-13n).
   { key: 'schedule', href: '/lich-lam-viec', permission: 'shift.view', group: 'workspace' },
   // Display only: the API checks shift.register / shift.manage and their scope (S5-14a).

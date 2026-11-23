@@ -655,8 +655,8 @@ describe('notificationclick', () => {
 
   it('schedule payloads open their screen, set no push marker, tag schedule:<id>', () => {
     const paths: Record<string, string> = {
-      time_off_requested: `/lich-lam-viec?tab=nghi&request=${ID}`,
-      time_off_decided: `/lich-lam-viec?tab=nghi&request=${ID}`,
+      time_off_requested: `/lich-lam-viec/nghi?request=${ID}`,
+      time_off_decided: `/lich-lam-viec/nghi?request=${ID}`,
       shift_changed: `/lich-lam-viec?branch=${ID}`,
       appointments_affected: `/lich-hen?branch=${ID}`,
     };
@@ -696,6 +696,12 @@ describe('notificationclick', () => {
     await click(lastShown().options.data);
     expect(scope.clients.openWindow.mock.calls).toEqual([[path]]);
     expect(new URL(path).origin).toBe(ORIGIN);
+  });
+
+  it('appointment_assigned opens my-day with the appointment id', () => {
+    expect(worker.clickTarget({ kind: 'appointment_assigned', id: ID }, ORIGIN)).toBe(
+      `${ORIGIN}/lich-cua-toi?appointment=${ID}`,
+    );
   });
 
   it('uses generic copy and FALLBACK_PATH for invalid appointment targets or versions', () => {

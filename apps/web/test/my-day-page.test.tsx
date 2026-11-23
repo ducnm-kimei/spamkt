@@ -1,0 +1,140 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MyDayPage } from '../components/my-day/my-day-page';
+import { json, mockApi, ownerMe, problem, renderScreen, uid } from './helpers/api-harness';
+
+const mocks = vi.hoisted(() => ({ search: '', replace: vi.fn() }));
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ replace: mocks.replace }),
+  useSearchParams: () => new URLSearchParams(mocks.search),
+}));
+vi.mock('@/lib/realtime/realtime-provider', () => ({ useRealtimeSync: vi.fn() }));
+vi.mock('../components/appointments/appointment-sheet', () => ({
+  AppointmentSheet: () => <div>sheet</div>,
+}));
+
+const A = uid(50);
+const appt = (over: Record<string, unknown> = {}) => ({
+  id: A,
+  branchId: uid(2),
+  startsAt: '2026-11-15T02:00:00Z',
+  endsAt: '2026-11-15T03:00:00Z',
+  status: 'confirmed',
+  version: 1,
+  serviceName: 'Peel da',
+  resourceId: null,
+  resourceName: 'Phòng 2',
+  customer: { id: uid(60), name: 'Chị Ngọc' },
+  contactPhoneE164: '09xx xxx 123',
+  performerAckAt: null,
+  ...over,
+});
+const today = (over: Record<string, unknown> = {}) => ({
+  date: '2026-11-15',
+  appointments: [appt()],
+  shifts: [
+    {
+      branchId: uid(2),
+      workDate: '2026-11-15',
+      startsAt: '2026-11-15T01:00:00Z',
+      endsAt: '2026-11-15T05:00:00Z',
+    },
+    {
+      branchId: uid(2),
+      workDate: '2026-11-16',
+      startsAt: '2026-11-16T06:00:00Z',
+      endsAt: '2026-11-16T10:00:00Z',
+    },
+  ],
+  timeOff: [],
+  offToday: null,
+  ...over,
+});
+
+function script(body: () => Response, ack?: () => Response) {
+  return mockApi(({ path, method }) => {
+    if (path === '/me') return json(ownerMe);
+    if (path === '/me/today') return body();
+    if (method === 'POST' && path === `/appointments/${A}/ack`) return ack?.();
+    return undefined;
+  });
+}
+const countOf = (calls: { path: string }[], path: string) =>
+  calls.filter((c) => c.path === path).length;
+
+beforeEach(() => {
+  mocks.search = '';
+  mocks.replace.mockClear();
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('my day page', () => {
+  it('acks once, then shows the time and no button', async () => {
+    const calls = script(
+      () => json(today()),
+      () => json({ id: A, performerAckAt: '2026-11-15T02:30:00Z' }),
+    );
+    renderScreen(<MyDayPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Đã nhận' }));
+    expect(await screen.findByText(/Đã nhận lúc 09:30/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Đã nhận' })).toBeNull();
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+  });
+
+  it('404 on ack shows the message and reloads', async () => {
+    const calls = script(
+      () => json(today()),
+      () => problem(404, 'NOT_FOUND'),
+    );
+    renderScreen(<MyDayPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Đã nhận' }));
+    expect(await screen.findByText('Lịch không còn trong danh sách của bạn')).toBeTruthy();
+    await waitFor(() => expect(countOf(calls, '/me/today')).toBe(2));
+  });
+
+  it('a valid id that is not listed says so and calls nothing else', async () => {
+    mocks.search = `appointment=${uid(99)}`;
+    const calls = script(() => json(today()));
+    renderScreen(<MyDayPage />);
+    expect(await screen.findByText('Không còn xem được lịch này')).toBeTruthy();
+    expect(calls.map((c) => c.path).filter((p) => p !== '/me' && p !== '/me/today')).toEqual([]);
+    expect(mocks.replace).toHaveBeenCalledWith('/lich-cua-toi');
+  });
+
+  it('marks the pushed appointment as current', async () => {
+    mocks.search = `appointment=${A}`;
+    script(() => json(today()));
+    renderScreen(<MyDayPage />);
+    await screen.findByText(/Peel da/);
+    await waitFor(() => expect(document.querySelector('[aria-current="true"]')).not.toBeNull());
+  });
+
+  it('shows the masked phone as the server sent it', async () => {
+    script(() => json(today()));
+    renderScreen(<MyDayPage />);
+    expect(await screen.findByText(/09xx xxx 123/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/\d{10}/);
+  });
+
+  it('shows time off, no shift and tomorrow shifts', async () => {
+    script(() => json(today({ offToday: 'time_off', appointments: [] })));
+    renderScreen(<MyDayPage />);
+    expect(await screen.findByText('Bạn nghỉ hôm nay')).toBeTruthy();
+    expect(screen.getByText('Hôm nay bạn chưa có lịch hẹn.')).toBeTruthy();
+    expect(screen.getByText(/Ngày mai: 13:00–17:00/)).toBeTruthy();
+    cleanup();
+    script(() => json(today({ offToday: 'no_shift' })));
+    renderScreen(<MyDayPage />);
+    expect(await screen.findByText('Chưa xếp ca hôm nay')).toBeTruthy();
+  });
+
+  it('403 shows the forbidden page', async () => {
+    script(() => problem(403, 'PERMISSION_DENIED'));
+    renderScreen(<MyDayPage />);
+    expect(await screen.findByText('403')).toBeTruthy();
+  });
+});

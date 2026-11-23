@@ -34,6 +34,7 @@ const ownerKeys = [
   'inbox',
   'customers',
   'appointments',
+  'myDay',
   'schedule',
   'shiftRequests',
   'reports',
@@ -52,6 +53,7 @@ describe('navigation', () => {
         'inbox',
         'customers',
         'appointments',
+        'myDay',
         'schedule',
         'shiftRequests',
         'reports',
@@ -59,7 +61,19 @@ describe('navigation', () => {
         'settings',
       ],
     ],
-    ['sale', ['overview', 'inbox', 'customers', 'appointments', 'schedule', 'reports', 'settings']],
+    [
+      'sale',
+      [
+        'overview',
+        'inbox',
+        'customers',
+        'appointments',
+        'myDay',
+        'schedule',
+        'reports',
+        'settings',
+      ],
+    ],
     [
       'technician',
       [
@@ -67,6 +81,7 @@ describe('navigation', () => {
         'inbox',
         'customers',
         'appointments',
+        'myDay',
         'schedule',
         'shiftRequests',
         'reports',
@@ -80,6 +95,7 @@ describe('navigation', () => {
         'inbox',
         'customers',
         'appointments',
+        'myDay',
         'schedule',
         'shiftRequests',
         'reports',
@@ -143,9 +159,15 @@ describe('navigation', () => {
     ).toContain('appointments');
   });
 
+  it('shows myDay right after appointments, only with appointment.view', () => {
+    const keys = NAV_ITEMS.map((item) => item.key);
+    expect(keys.indexOf('myDay')).toBe(keys.indexOf('appointments') + 1);
+    expect(visibleNavItems({ permissions: {} }).map((item) => item.key)).not.toContain('myDay');
+  });
+
   it('shows the schedule entry only with shift.view, right after appointments', () => {
     const keys = NAV_ITEMS.map((item) => item.key);
-    expect(keys.indexOf('schedule')).toBe(keys.indexOf('appointments') + 1);
+    expect(keys.indexOf('schedule')).toBe(keys.indexOf('myDay') + 1);
     expect(NAV_ITEMS.find((item) => item.key === 'schedule')?.href).toBe('/lich-lam-viec');
     const shown = (permissions: Me['permissions']) =>
       visibleNavItems({ permissions }).map((item) => item.key);
