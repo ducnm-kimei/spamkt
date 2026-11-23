@@ -434,3 +434,10 @@ test('my-day and leave UI changes select the browser gate', () => {
     assert.ok(paths.test(`apps/web/${file}`), `browser gate must include ${file}`);
   assert.equal(paths.test('apps/web/components/ui/badge.tsx'), false);
 });
+
+test('the S5 leave spec is in the browser command and the step mapping stays last', () => {
+  const run = source.slice(source.indexOf('e2e-zalo \\\n  zalo-connect-reply'), source.indexOf('case "$step" in'));
+  assert.ok(run.includes('s5-schedule-flow.spec.mjs s5-leave-flow.spec.mjs'));
+  assert.ok(source.lastIndexOf('s5-leave-flow.spec.mjs') < source.indexOf('case "$step" in'));
+  assert.equal(source.indexOf('case "$step" in'), source.lastIndexOf('case "$step" in'));
+});

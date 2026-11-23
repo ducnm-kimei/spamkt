@@ -217,7 +217,9 @@ $COMPOSE run --rm --build --no-deps -e E2E_HANDOFF="$HANDOFF" \
   -e E2E_S3_HANDOFF="$S3_HANDOFF" -e E2E_S4_HANDOFF="$S4_HANDOFF" -e E2E_S5_HANDOFF="$S5_HANDOFF" -e E2E_S5B_HANDOFF="$S5B_HANDOFF" \
   -e E2E_PUSH_RECORD="$RECORD" \
   -e E2E_STEP_TIMEOUT_S="${E2E_STEP_TIMEOUT_S:-${SMOKE_STEP_TIMEOUT_S:-60}}" \
-  -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" e2e-zalo >"$E2E_OUT" 2>&1
+  -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" e2e-zalo \
+  zalo-connect-reply.spec.mjs s3-inbox-flow.spec.mjs s4-booking-flow.spec.mjs \
+  s5-schedule-flow.spec.mjs s5-leave-flow.spec.mjs >"$E2E_OUT" 2>&1
 rc=$?
 cat "$E2E_OUT"
 if [ "$rc" -eq 0 ]; then log "e2e PASSED"; exit 0; fi
