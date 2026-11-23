@@ -34,6 +34,7 @@ const ownerKeys = [
   'inbox',
   'customers',
   'appointments',
+  'schedule',
   'reports',
   'staff',
   'auditLog',
@@ -43,10 +44,28 @@ const ownerKeys = [
 describe('navigation', () => {
   it.each([
     ['owner', ownerKeys],
-    ['manager', ['overview', 'inbox', 'customers', 'appointments', 'reports', 'staff', 'settings']],
-    ['sale', ['overview', 'inbox', 'customers', 'appointments', 'reports', 'settings']],
-    ['technician', ['overview', 'inbox', 'customers', 'appointments', 'reports', 'settings']],
-    ['doctor', ['overview', 'inbox', 'customers', 'appointments', 'reports', 'settings']],
+    [
+      'manager',
+      [
+        'overview',
+        'inbox',
+        'customers',
+        'appointments',
+        'schedule',
+        'reports',
+        'staff',
+        'settings',
+      ],
+    ],
+    ['sale', ['overview', 'inbox', 'customers', 'appointments', 'schedule', 'reports', 'settings']],
+    [
+      'technician',
+      ['overview', 'inbox', 'customers', 'appointments', 'schedule', 'reports', 'settings'],
+    ],
+    [
+      'doctor',
+      ['overview', 'inbox', 'customers', 'appointments', 'schedule', 'reports', 'settings'],
+    ],
   ] as const)('shows the ordered menu for %s', (role, keys) => {
     expect(visibleNavItems(fromRole(role)).map((item) => item.key)).toEqual(keys);
   });
@@ -102,6 +121,17 @@ describe('navigation', () => {
         (item) => item.key,
       ),
     ).toContain('appointments');
+  });
+
+  it('shows the schedule entry only with shift.view, right after appointments', () => {
+    const keys = NAV_ITEMS.map((item) => item.key);
+    expect(keys.indexOf('schedule')).toBe(keys.indexOf('appointments') + 1);
+    expect(NAV_ITEMS.find((item) => item.key === 'schedule')?.href).toBe('/lich-lam-viec');
+    const shown = (permissions: Me['permissions']) =>
+      visibleNavItems({ permissions }).map((item) => item.key);
+    expect(shown({ 'appointment.view': { ...NONE, own: true } })).not.toContain('schedule');
+    expect(shown({ 'shift.view': { ...NONE, own: true } })).toContain('schedule');
+    expect(shown({ 'shift.view': NONE })).not.toContain('schedule');
   });
 
   it.each(['tenant.settings', 'channel.view', 'neither'] as const)(
