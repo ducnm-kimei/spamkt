@@ -20,7 +20,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(268); // 228 + 24 work-schedule shots (S5-13e) + 16 overview/report shots (S5-17a).
+    expect(shots).toHaveLength(276); // 228 + 24 work-schedule shots (S5-13e) + 16 overview/report shots (S5-17a) + 8 My Day/shift settings shots (S5-17b).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -242,6 +242,8 @@ describe('ui-shots planner', () => {
           'lich-lam-viec-nguoi',
           'tong-quan',
           'bao-cao',
+          'lich-cua-toi',
+          'cai-dat-ca-lam',
         ].includes(route.id)
       ) {
         expect(route.fixture).toBeUndefined();
@@ -318,6 +320,22 @@ describe('ui-shots planner', () => {
     const withAuth = planShots(parseArgs(['--routes', id], credentials));
     expect(withAuth).toHaveLength(8);
     expect(withAuth.some((shot) => 'skipped' in shot && shot.skipped)).toBe(false);
+  });
+
+  it.each([
+    ['lich-cua-toi', '/lich-cua-toi'],
+    ['cai-dat-ca-lam', '/cai-dat/ca-lam'],
+  ] as const)('plans the shifts route (%s) without a demo side', (id, productPath) => {
+    expect(routes.find((route) => route.id === id)).toMatchObject({
+      productPath,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'shifts',
+      steps: [],
+    });
+    const shots = planShots(parseArgs(['--routes', id], {}));
+    expect(shots).toHaveLength(4);
+    expect(shots.some((shot) => shot.side === 'demo')).toBe(false);
   });
 
   it.each([
