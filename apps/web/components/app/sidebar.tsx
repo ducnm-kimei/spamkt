@@ -4,6 +4,7 @@ import { usePathname } from 'next/navigation';
 import {
   Flower2,
   LayoutDashboard,
+  CalendarCheck,
   CalendarClock,
   CalendarDays,
   ChartColumn,
@@ -34,6 +35,7 @@ const icons = {
   appointments: CalendarDays,
   schedule: CalendarClock,
   shiftRequests: CalendarDays,
+  myDay: CalendarCheck,
   reports: ChartColumn,
   staff: UsersRound,
   auditLog: ScrollText,

@@ -45,9 +45,30 @@ interface NavItemBase {
 
 export type NavItem = NavItemBase &
   (
-    | { readonly permission?: Permission; readonly anyOf?: never; readonly tabs?: never }
-    | { readonly permission?: never; readonly anyOf: readonly Permission[]; readonly tabs?: never }
-    | { readonly permission?: never; readonly anyOf?: never; readonly tabs: readonly NavTab[] }
+    | {
+        readonly permission?: Permission;
+        readonly anyOf?: never;
+        readonly allOf?: never;
+        readonly tabs?: never;
+      }
+    | {
+        readonly permission?: never;
+        readonly anyOf: readonly Permission[];
+        readonly allOf?: never;
+        readonly tabs?: never;
+      }
+    | {
+        readonly permission?: never;
+        readonly anyOf?: never;
+        readonly allOf: readonly Permission[];
+        readonly tabs?: never;
+      }
+    | {
+        readonly permission?: never;
+        readonly anyOf?: never;
+        readonly allOf?: never;
+        readonly tabs: readonly NavTab[];
+      }
   );
 
 export const NAV_ITEMS: readonly NavItem[] = [
@@ -58,6 +79,13 @@ export const NAV_ITEMS: readonly NavItem[] = [
   // Display only: the API scopes the customer list to what the user may see (S3-18a).
   { key: 'customers', href: '/khach-hang', permission: 'customer.view', group: 'workspace' },
   { key: 'appointments', href: '/lich-hen', permission: 'appointment.view', group: 'workspace' },
+  // GET /me/today needs both permissions (403 otherwise).
+  {
+    key: 'myDay',
+    href: '/lich-cua-toi',
+    allOf: ['appointment.view', 'shift.view'],
+    group: 'workspace',
+  },
   // Display only: the API scopes the roster and shifts (S5-13n).
   { key: 'schedule', href: '/lich-lam-viec', permission: 'shift.view', group: 'workspace' },
   // Display only: the API checks shift.register / shift.manage and their scope (S5-14a).
@@ -86,7 +114,9 @@ export const visibleNavItems = (
     const visible =
       item.anyOf !== undefined
         ? item.anyOf.some((permission) => can(me, permission))
-        : item.permission === undefined || can(me, item.permission);
+        : item.allOf !== undefined
+          ? item.allOf.every((permission) => can(me, permission))
+          : item.permission === undefined || can(me, item.permission);
     return visible ? [item] : [];
   });
 

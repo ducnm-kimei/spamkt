@@ -220,6 +220,7 @@
       "inbox": "Hộp chat Zalo",
       "customers": "Khách hàng",
       "appointments": "Lịch hẹn",
+      "myDay": "Lịch của tôi",
       "schedule": "Lịch làm việc",
       "shiftRequests": "Nghỉ & đổi ca",
       "reports": "Báo cáo",
@@ -2946,5 +2947,22 @@
       "copied": "Đã tạo {count} ca.",
       "skipped": "Đã bỏ qua vì đã có ca: {dates}"
     }
+  },
+  "myDay": {
+    "title": "Lịch của tôi",
+    "shiftToday": "Ca hôm nay: {range}",
+    "shiftTomorrow": "Ngày mai: {range}",
+    "timeOff": "Bạn nghỉ hôm nay",
+    "noShift": "Chưa xếp ca hôm nay",
+    "noAppointments": "Hôm nay bạn chưa có lịch hẹn.",
+    "ack": "Đã nhận",
+    "acked": "Đã nhận lúc {time}",
+    "details": "Chi tiết",
+    "notVisible": "Không còn xem được lịch này",
+    "ackGone": "Lịch không còn trong danh sách của bạn",
+    "ackChanged": "Lịch đã đổi, đã tải lại",
+    "ackError": "Không nhận được lịch. Vui lòng thử lại.",
+    "loadError": "Không tải được lịch của bạn.",
+    "retry": "Thử lại"
   }
 }
