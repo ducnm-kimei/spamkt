@@ -43,6 +43,11 @@ const edges: Edge[] = [
 ];
 const roles: CampaignActorRole[] = ['create', 'approve', 'system'];
 
+const NO_FLAGS = { isCreator: false, isPausedBy: false, editedSinceApproval: false } as const;
+type Flags = { isCreator: boolean; isPausedBy: boolean; editedSinceApproval: boolean };
+const check = (from: string, to: string, r: CampaignActorRole[], flags: Partial<Flags> = {}) =>
+  checkCampaignTransition({ from, to, roles: r, ...NO_FLAGS, ...flags });
+
 describe('checkCampaignTransition', () => {
   it('matches the hand table for all 81 pairs and each role', () => {
     expect(CAMPAIGN_STATUSES).toHaveLength(9);
@@ -52,7 +57,7 @@ describe('checkCampaignTransition', () => {
           const edge = edges.find((e) => e[0] === from && e[1] === to);
           // paused -> scheduled|running by `create` needs isPausedBy
           const expected = !!edge && edge[2].includes(role);
-          const r = checkCampaignTransition({ from, to, roles: [role], isPausedBy: true });
+          const r = check(from, to, [role], { isPausedBy: true });
           expect(r.ok, `${from}->${to} ${role}`).toBe(expected);
           if (!r.ok) expect(r.code).toBe('INVALID_TRANSITION');
         }
@@ -62,72 +67,101 @@ describe('checkCampaignTransition', () => {
   it('terminal, unknown and same-status are invalid', () => {
     for (const from of ['completed', 'cancelled', 'bogus', 'draft']) {
       const to = from === 'draft' ? 'draft' : 'running';
-      expect(checkCampaignTransition({ from, to, roles: ['create', 'approve', 'system'] })).toEqual(
-        {
-          ok: false,
-          code: 'INVALID_TRANSITION',
-        },
-      );
+      expect(check(from, to, ['create', 'approve', 'system'])).toEqual({
+        ok: false,
+        code: 'INVALID_TRANSITION',
+      });
     }
-    expect(checkCampaignTransition({ from: 'draft', to: 'bogus', roles: ['create'] }).ok).toBe(
-      false,
-    );
+    expect(check('draft', 'bogus', ['create']).ok).toBe(false);
   });
   it('self approval', () => {
     for (const to of ['scheduled', 'rejected']) {
-      expect(
-        checkCampaignTransition({
-          from: 'pending_approval',
-          to,
-          roles: ['approve'],
-          isCreator: true,
-        }),
-      ).toEqual({ ok: false, code: 'CAMPAIGN_SELF_APPROVAL' });
+      expect(check('pending_approval', to, ['approve'], { isCreator: true })).toEqual({
+        ok: false,
+        code: 'CAMPAIGN_SELF_APPROVAL',
+      });
     }
-    expect(
-      checkCampaignTransition({
-        from: 'pending_approval',
-        to: 'scheduled',
-        roles: ['approve'],
-        isCreator: false,
-      }).ok,
-    ).toBe(true);
+    expect(check('pending_approval', 'scheduled', ['approve'], { isCreator: false }).ok).toBe(true);
   });
   it('edited campaign cannot resume', () => {
     for (const from of ['paused', 'auto_paused']) {
       for (const to of ['scheduled', 'running']) {
-        expect(
-          checkCampaignTransition({ from, to, roles: ['approve'], editedSinceApproval: true }),
-        ).toEqual({ ok: false, code: 'INVALID_TRANSITION' });
+        expect(check(from, to, ['approve'], { editedSinceApproval: true })).toEqual({
+          ok: false,
+          code: 'INVALID_TRANSITION',
+        });
       }
     }
-    expect(
-      checkCampaignTransition({
-        from: 'paused',
-        to: 'pending_approval',
-        roles: ['create'],
-        editedSinceApproval: true,
-      }).ok,
-    ).toBe(true);
+    expect(check('paused', 'pending_approval', ['create'], { editedSinceApproval: true }).ok).toBe(
+      true,
+    );
   });
   it('create role resume rules', () => {
-    expect(
-      checkCampaignTransition({ from: 'auto_paused', to: 'running', roles: ['create'] }).ok,
-    ).toBe(false);
-    expect(checkCampaignTransition({ from: 'paused', to: 'running', roles: ['create'] }).ok).toBe(
-      false,
-    );
-    expect(
-      checkCampaignTransition({
-        from: 'paused',
-        to: 'running',
-        roles: ['create'],
-        isPausedBy: true,
-      }).ok,
-    ).toBe(true);
-    expect(
-      checkCampaignTransition({ from: 'paused', to: 'running', roles: ['create', 'approve'] }).ok,
-    ).toBe(true);
+    expect(check('auto_paused', 'running', ['create']).ok).toBe(false);
+    expect(check('paused', 'running', ['create']).ok).toBe(false);
+    expect(check('paused', 'running', ['create'], { isPausedBy: true }).ok).toBe(true);
+    expect(check('paused', 'running', ['create', 'approve']).ok).toBe(true);
+  });
+  // Guard flags are required inputs: every row states all three explicitly.
+  it.each([
+    {
+      name: 'creator with approve role approving own campaign',
+      from: 'pending_approval',
+      to: 'scheduled',
+      roles: ['approve'],
+      flags: { isCreator: true, isPausedBy: false, editedSinceApproval: false },
+      expected: { ok: false, code: 'CAMPAIGN_SELF_APPROVAL' },
+    },
+    {
+      name: 'creator with approve role rejecting own campaign',
+      from: 'pending_approval',
+      to: 'rejected',
+      roles: ['approve'],
+      flags: { isCreator: true, isPausedBy: false, editedSinceApproval: false },
+      expected: { ok: false, code: 'CAMPAIGN_SELF_APPROVAL' },
+    },
+    {
+      name: 'create-only role resuming a pause made by someone else (to running)',
+      from: 'paused',
+      to: 'running',
+      roles: ['create'],
+      flags: { isCreator: true, isPausedBy: false, editedSinceApproval: false },
+      expected: { ok: false, code: 'INVALID_TRANSITION' },
+    },
+    {
+      name: 'create-only role resuming a pause made by someone else (to scheduled)',
+      from: 'paused',
+      to: 'scheduled',
+      roles: ['create'],
+      flags: { isCreator: true, isPausedBy: false, editedSinceApproval: false },
+      expected: { ok: false, code: 'INVALID_TRANSITION' },
+    },
+    {
+      name: 'own pause but edited since approval',
+      from: 'paused',
+      to: 'running',
+      roles: ['create'],
+      flags: { isCreator: true, isPausedBy: true, editedSinceApproval: true },
+      expected: { ok: false, code: 'INVALID_TRANSITION' },
+    },
+    {
+      name: 'approver resuming auto_paused after edit',
+      from: 'auto_paused',
+      to: 'scheduled',
+      roles: ['create', 'approve'],
+      flags: { isCreator: false, isPausedBy: false, editedSinceApproval: true },
+      expected: { ok: false, code: 'INVALID_TRANSITION' },
+    },
+    {
+      name: 'own pause, not edited',
+      from: 'paused',
+      to: 'scheduled',
+      roles: ['create'],
+      flags: { isCreator: true, isPausedBy: true, editedSinceApproval: false },
+      expected: { ok: true },
+    },
+  ] as const)('$name', ({ from, to, roles: r, flags, expected }) => {
+    expect(checkCampaignTransition({ from, to, roles: r, ...flags })).toEqual(expected);
   });
 });
 

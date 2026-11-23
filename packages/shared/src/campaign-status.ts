@@ -63,9 +63,10 @@ export function checkCampaignTransition(input: {
   from: string;
   to: string;
   roles: readonly CampaignActorRole[];
-  isCreator?: boolean;
-  isPausedBy?: boolean;
-  editedSinceApproval?: boolean;
+  // Required on purpose: the anti self-approval / resume guards must never be skipped by omission.
+  isCreator: boolean;
+  isPausedBy: boolean;
+  editedSinceApproval: boolean;
 }): CampaignTransitionResult {
   const invalid = { ok: false, code: 'INVALID_TRANSITION' } as const;
   const { from, to, roles } = input;
