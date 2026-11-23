@@ -264,11 +264,8 @@ export function rejectReason(raw: string): string | null {
   return length >= 1 && length <= DECISION_REASON_MAX ? reason : null;
 }
 
-export const nameOf = (
-  names: ReadonlyMap<string, string>,
-  userId: string,
-  fallback = 'Nhân viên',
-) => names.get(userId) ?? fallback;
+export const nameOf = (names: ReadonlyMap<string, string>, userId: string, fallback: string) =>
+  names.get(userId) ?? fallback;
 
 export type DecisionErrorKey =
   'conflict' | 'stale' | 'swapOverlap' | 'forbidden' | 'gone' | 'generic';

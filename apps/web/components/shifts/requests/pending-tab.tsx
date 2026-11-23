@@ -11,6 +11,7 @@ import { useRealtimeSync } from '@/lib/realtime/realtime-provider';
 import {
   decidable,
   nameOf,
+  useRequestDetail,
   useRequestLists,
   useRequestMutations,
   useRosterNames,
@@ -19,7 +20,6 @@ import {
 } from '@/lib/shift/requests';
 import { AffectedList } from './affected-list';
 import { DecisionDialog } from './decision-dialog';
-import { useRequestDetail } from '@/lib/shift/requests';
 
 const dayLabel = (date: string) => `${date.slice(8, 10)}/${date.slice(5, 7)}`;
 const hm = (m: number) =>

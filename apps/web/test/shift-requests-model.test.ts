@@ -151,8 +151,8 @@ describe('manager decision helpers', () => {
   it('nameOf falls back to a neutral label without the id', async () => {
     const { nameOf } = await import('../lib/shift/requests');
     const id = '0190b2c0-0000-7000-8000-000000000009';
-    expect(nameOf(new Map(), id)).toBe('Nhân viên');
-    expect(nameOf(new Map([[id, 'Lan']]), id)).toBe('Lan');
+    expect(nameOf(new Map(), id, 'Nhân viên')).toBe('Nhân viên');
+    expect(nameOf(new Map([[id, 'Lan']]), id, 'Nhân viên')).toBe('Lan');
   });
   it('rejectReason trims and counts by code point', async () => {
     const { rejectReason } = await import('../lib/shift/requests');

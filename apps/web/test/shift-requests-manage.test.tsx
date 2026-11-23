@@ -207,6 +207,23 @@ describe('manager decision tab', () => {
     );
   });
 
+  it.each([
+    ['VERSION_CONFLICT', 409, 'Yêu cầu vừa được người khác xử lý.'],
+    ['INVALID_TRANSITION', 409, 'Yêu cầu đã được quyết định.'],
+    ['PERMISSION_DENIED', 403, 'Bạn không có quyền xử lý yêu cầu này.'],
+    ['NOT_FOUND', 404, 'Yêu cầu không còn trong phạm vi.'],
+  ])('keeps the dialog open with a message on %s', async (code, status, text) => {
+    setup({ on: (c) => (c.method === 'POST' ? problem(status, code) : undefined) });
+    await openPending();
+    fireEvent.click(await screen.findByRole('button', { name: 'Duyệt' }));
+    const lastApprove = () =>
+      screen.getAllByRole('button', { name: 'Duyệt' }).at(-1) as HTMLElement;
+    await waitFor(() => expect(lastApprove().getAttribute('aria-disabled')).toBe('false'));
+    fireEvent.click(lastApprove());
+    await screen.findByText(text);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
   it('keeps the dialog open on SHIFT_OVERLAP', async () => {
     setup({ on: (c) => (c.method === 'POST' ? problem(409, 'SHIFT_OVERLAP') : undefined) });
     await openPending();

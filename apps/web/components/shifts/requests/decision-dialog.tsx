@@ -46,14 +46,7 @@ export function DecisionDialog({
       mode === 'approve'
         ? ({ kind, id, action: 'approve', version } as const)
         : ({ kind, id, action: 'reject', version, reason: reason ?? '' } as const);
-    mutation.mutate(vars, {
-      onSuccess: onDone,
-      onError: (error) => {
-        const key = decisionErrorKey(error);
-        if (key === 'conflict' || key === 'stale' || key === 'gone' || key === 'forbidden')
-          onDone();
-      },
-    });
+    mutation.mutate(vars, { onSuccess: onDone });
   };
   const footer = (
     <>

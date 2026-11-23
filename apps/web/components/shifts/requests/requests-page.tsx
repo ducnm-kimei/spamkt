@@ -6,11 +6,11 @@ import { ForbiddenPage } from '@/components/app/status-page';
 import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
 import { PageHeading } from '@/components/ui/page-heading';
+import { Tabs } from '@/components/ui/tabs';
 import { can, useMe, type Me } from '@/lib/auth/use-me';
 import { requestBranches } from '@/lib/shift/requests';
-import { SwapDialog, TimeOffDialog } from './request-dialogs';
-import { Tabs } from '@/components/ui/tabs';
 import { PendingTab } from './pending-tab';
+import { SwapDialog, TimeOffDialog } from './request-dialogs';
 import { RequestList } from './request-list';
 
 export function RequestsPage() {
