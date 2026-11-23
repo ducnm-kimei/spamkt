@@ -28,6 +28,7 @@ import {
   viewBranches,
 } from '@/lib/shifts/queries';
 import { AssignShiftDialog, type AssignCell } from './assign-shift-dialog';
+import { ScheduleMoveProvider } from './move-appointment-dialog';
 import { DayGrid, WeekGrid } from './schedule-grid';
 import { ScheduleList } from './schedule-list';
 import { WeekActions } from './week-actions';
@@ -349,7 +350,15 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
                 />
               </div>
             ) : null}
-            {body()}
+            <ScheduleMoveProvider
+              me={me}
+              roster={people}
+              shifts={segments}
+              timeOff={offItems}
+              appts={appts}
+            >
+              {body()}
+            </ScheduleMoveProvider>
             {canManage ? (
               <AssignShiftDialog
                 branchId={branchId}

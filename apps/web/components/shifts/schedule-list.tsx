@@ -5,6 +5,7 @@ import { useTranslations } from 'use-intl';
 import { Badge } from '@/components/ui/badge';
 import type { Appointment } from '@/lib/appointments/model';
 import { minuteLabel, vnMinutes, type CellState, type MobilePerson } from '@/lib/shifts/grid';
+import { useScheduleMove } from './move-appointment-dialog';
 
 export const timeRange = (startsAt: string, endsAt: string) =>
   `${minuteLabel(vnMinutes(startsAt))}–${minuteLabel(vnMinutes(endsAt))}`;
@@ -12,20 +13,63 @@ export const timeRange = (startsAt: string, endsAt: string) =>
 const statusTone = (status: string) =>
   status === 'pending' ? 'warning' : status === 'confirmed' ? 'success' : 'neutral';
 
-export function ScheduleAppointment({ appointment }: Readonly<{ appointment: Appointment }>) {
+export function ScheduleAppointment({
+  appointment,
+  draggable = false,
+}: Readonly<{ appointment: Appointment; draggable?: boolean }>) {
   const t = useTranslations('appointments');
-  return (
+  const ts = useTranslations('schedule');
+  const move = useScheduleMove();
+  const movable = move?.canMove(appointment) ?? false;
+  const drag = movable && draggable ? move : null;
+  const time = timeRange(appointment.startsAt, appointment.endsAt);
+  const card = (
     <Link
       href={`/lich-hen?id=${encodeURIComponent(appointment.id)}`}
+      data-appointment-id={appointment.id}
+      draggable={drag ? true : undefined}
+      onDragStart={
+        drag
+          ? (event) => {
+              event.dataTransfer.setData('text/plain', appointment.id);
+              event.dataTransfer.effectAllowed = 'move';
+              drag.dragRef.current = appointment.id;
+            }
+          : undefined
+      }
+      onDragEnd={
+        drag
+          ? () => {
+              drag.dragRef.current = null;
+            }
+          : undefined
+      }
       className="block rounded-control border border-line bg-surface-raised p-2 text-left text-xs text-ink hover:border-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
     >
       <span className="flex flex-wrap items-center justify-between gap-1">
-        <span className="font-semibold">{timeRange(appointment.startsAt, appointment.endsAt)}</span>
+        <span className="font-semibold">{time}</span>
         <Badge tone={statusTone(appointment.status)}>{t(`status.${appointment.status}`)}</Badge>
       </span>
       <span className="mt-1 block font-medium">{appointment.customer.name}</span>
       <span className="block text-ink-muted">{appointment.serviceName}</span>
     </Link>
+  );
+  if (!movable || !move) return card;
+  return (
+    <div className="flex flex-col gap-1">
+      {card}
+      <button
+        type="button"
+        aria-label={ts('move.openAria', {
+          time,
+          name: appointment.performerName ?? ts('unassigned'),
+        })}
+        onClick={() => move.open(appointment)}
+        className="self-start rounded-control border border-line px-2 py-1 text-xs font-medium text-ink hover:border-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+      >
+        {ts('move.open')}
+      </button>
+    </div>
   );
 }
 
