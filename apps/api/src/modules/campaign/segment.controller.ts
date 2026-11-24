@@ -4,6 +4,7 @@ import {
   Controller,
   Get,
   Header,
+  HttpCode,
   Inject,
   Param,
   Patch,
@@ -29,6 +30,7 @@ import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { RequirePermission } from '../../platform/security/route-access.js';
 import { actorOf, auditContextOf } from '../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../rbac/permission.guard.js';
+import { SegmentPreviewService } from './segment-preview.service.js';
 import { SegmentService } from './segment.service.js';
 
 const STATUS = { enum: [...shared.SEGMENT_API_STATUSES] };
@@ -61,6 +63,29 @@ export class SegmentListDto {
   @ApiProperty({ type: [SegmentDto] }) items!: SegmentDto[];
   @ApiProperty({ type: String, nullable: true }) nextCursor!: string | null;
 }
+export class SegmentPreviewBodyDto {
+  @ApiProperty({ format: 'uuid' }) channelAccountId!: string;
+  @ApiPropertyOptional({ type: String, format: 'uuid' }) segmentId?: string;
+  @ApiPropertyOptional({ type: 'integer', enum: [1] }) filterVersion?: 1;
+  @ApiPropertyOptional(FILTER) filter?: Record<string, unknown>;
+}
+export class SegmentPreviewExclusionDto {
+  @ApiProperty({ enum: [...shared.SEGMENT_PREVIEW_REASONS] }) reason!: string;
+  @ApiProperty({ type: 'integer' }) count!: number;
+}
+export class SegmentPreviewSampleDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ type: String, nullable: true }) name!: string | null;
+  @ApiProperty({ type: String, nullable: true }) phone!: string | null;
+}
+export class SegmentPreviewResponseDto {
+  @ApiProperty({ type: 'integer' }) total!: number;
+  @ApiProperty({ type: 'integer' }) afterExclusions!: number;
+  @ApiProperty({ type: [SegmentPreviewExclusionDto] }) exclusions!: SegmentPreviewExclusionDto[];
+  @ApiProperty({ type: [String], enum: ['frequency_cap'] }) notEvaluated!: 'frequency_cap'[];
+  @ApiProperty({ type: [SegmentPreviewSampleDto], nullable: true })
+  sample!: SegmentPreviewSampleDto[] | null;
+}
 const problems = () =>
   applyDecorators(
     ApiProblemResponse(400, 'Invalid body, query or filter (BAD_REQUEST).'),
@@ -84,7 +109,10 @@ const idParam = { name: 'id', schema: { type: 'string', format: 'uuid' } } as co
 @ApiTags('campaign')
 @Controller('segments')
 export class SegmentController {
-  constructor(@Inject(SegmentService) private readonly svc: SegmentService) {}
+  constructor(
+    @Inject(SegmentService) private readonly svc: SegmentService,
+    @Inject(SegmentPreviewService) private readonly previewSvc: SegmentPreviewService,
+  ) {}
 
   @Get()
   @RequirePermission(KEY)
@@ -114,6 +142,22 @@ export class SegmentController {
   async create(@Req() req: Request): Promise<SegmentDto> {
     scopeAccessOf(req, KEY);
     return guarded(this.svc.create(actorOf(req), req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post('preview')
+  @HttpCode(200)
+  @RequirePermission(KEY)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'previewSegment',
+    summary: 'Count a segment after the safety exclusions; masked sample only with customer.view.',
+  })
+  @ApiBody({ type: SegmentPreviewBodyDto })
+  @ApiOkResponse({ type: SegmentPreviewResponseDto })
+  @problems()
+  async preview(@Req() req: Request): Promise<SegmentPreviewResponseDto> {
+    scopeAccessOf(req, KEY);
+    return guarded(this.previewSvc.preview(actorOf(req), req.body as unknown));
   }
 
   @Get(':id')

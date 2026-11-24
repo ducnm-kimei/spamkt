@@ -6,6 +6,8 @@ import {
   segmentCreateSchema,
   segmentListQuerySchema,
   segmentPatchSchema,
+  segmentPreviewBodySchema,
+  SEGMENT_PREVIEW_SAMPLE_MAX,
   segmentFilterV1Schema,
   type SegmentFilterV1,
 } from './segment-filter.ts';
@@ -187,5 +189,25 @@ describe('segment API schemas (S6-07a)', () => {
       { search: 'x' },
     ])
       expect(parseSegmentFilter(1, raw)).toEqual({ ok: false, code: 'INVALID_FILTER' });
+  });
+});
+
+describe('segmentPreviewBodySchema', () => {
+  const acc = '0190a000-0000-7000-8000-0000000000aa';
+  const ok = (v: unknown) => segmentPreviewBodySchema.safeParse(v).success;
+  it('takes exactly one of segmentId or filter with filterVersion', () => {
+    expect(SEGMENT_PREVIEW_SAMPLE_MAX).toBe(20);
+    expect(ok({ channelAccountId: acc, segmentId: U1 })).toBe(true);
+    expect(ok({ channelAccountId: acc, filterVersion: 1, filter: { tiers: ['vip'] } })).toBe(true);
+    expect(ok({ channelAccountId: acc })).toBe(false);
+    expect(ok({ channelAccountId: acc, segmentId: U1, filterVersion: 1, filter: {} })).toBe(false);
+    expect(ok({ channelAccountId: acc, filter: {} })).toBe(false);
+    expect(ok({ channelAccountId: acc, filterVersion: 1 })).toBe(false);
+  });
+  it('rejects a missing account, a bad version and extra keys', () => {
+    expect(ok({ segmentId: U1 })).toBe(false);
+    expect(ok({ channelAccountId: acc, filterVersion: 2, filter: {} })).toBe(false);
+    expect(ok({ channelAccountId: acc, segmentId: U1, extra: 1 })).toBe(false);
+    expect(ok({ channelAccountId: 'x', segmentId: U1 })).toBe(false);
   });
 });

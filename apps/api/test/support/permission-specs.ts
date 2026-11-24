@@ -492,6 +492,13 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
       filter: { tiers: ['vip'] },
     }),
   },
+  'POST /segments/preview': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ channelAccountId: uuidv7(), filterVersion: 1, filter: { tiers: ['vip'] } }),
+    note: 'The literal channel account is none (404 after the permission gate). Four cases: test/campaign/segment-preview.test.ts.',
+  },
   'GET /segments/:id': { kind: 'segment' },
   'PATCH /segments/:id': {
     kind: 'segment',

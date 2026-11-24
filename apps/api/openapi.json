@@ -7253,6 +7253,91 @@
         "required": ["items", "nextCursor"],
         "type": "object"
       },
+      "SegmentPreviewBodyDto": {
+        "properties": {
+          "channelAccountId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "filter": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "filterVersion": {
+            "enum": [1],
+            "type": "integer"
+          },
+          "segmentId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["channelAccountId"],
+        "type": "object"
+      },
+      "SegmentPreviewExclusionDto": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "reason": {
+            "enum": ["no_thread", "opted_out", "open_conversation", "recent_contact"],
+            "type": "string"
+          }
+        },
+        "required": ["reason", "count"],
+        "type": "object"
+      },
+      "SegmentPreviewResponseDto": {
+        "properties": {
+          "afterExclusions": {
+            "type": "integer"
+          },
+          "exclusions": {
+            "items": {
+              "$ref": "#/components/schemas/SegmentPreviewExclusionDto"
+            },
+            "type": "array"
+          },
+          "notEvaluated": {
+            "items": {
+              "enum": ["frequency_cap"],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sample": {
+            "items": {
+              "$ref": "#/components/schemas/SegmentPreviewSampleDto"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": ["total", "afterExclusions", "exclusions", "notEvaluated", "sample"],
+        "type": "object"
+      },
+      "SegmentPreviewSampleDto": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "nullable": true,
+            "type": "string"
+          },
+          "phone": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": ["id", "name", "phone"],
+        "type": "object"
+      },
       "SendMessageBodyDto": {
         "properties": {
           "externalMessageId": {
@@ -29646,6 +29731,130 @@
           }
         ],
         "summary": "Create a segment.",
+        "tags": ["campaign"],
+        "x-permission": "campaign.create",
+        "x-route-access": "permission"
+      }
+    },
+    "/segments/preview": {
+      "post": {
+        "operationId": "previewSegment",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SegmentPreviewBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SegmentPreviewResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body, query or filter (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing campaign.create (PERMISSION_DENIED) or plan without campaign (CAMPAIGN_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission campaign.create at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Branch or segment outside scope, missing, inactive or in another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Stale version (VERSION_CONFLICT), active name taken (SEGMENT_NAME_TAKEN) or used by a scheduled or running campaign (SEGMENT_IN_USE)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Count a segment after the safety exclusions; masked sample only with customer.view.",
         "tags": ["campaign"],
         "x-permission": "campaign.create",
         "x-route-access": "permission"
