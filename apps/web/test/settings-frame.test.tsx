@@ -72,7 +72,7 @@ async function tabs() {
 }
 
 describe('settings route tabs', () => {
-  it('shows six ordered owner tabs, a single page heading and the tenant eyebrow', async () => {
+  it('shows seven ordered owner tabs, a single page heading and the tenant eyebrow', async () => {
     mockApi(routes(owner));
     renderScreen(<SettingsPage />);
     const links = await tabs();
@@ -81,11 +81,13 @@ describe('settings route tabs', () => {
       ['Cơ sở', '/cai-dat/co-so'],
       ['Kết nối Zalo', '/cai-dat/kenh-zalo'],
       ['Dữ liệu khách', '/cai-dat/du-lieu-khach'],
+      ['Campaign', '/cai-dat/campaign'],
       ['Thông báo', '/cai-dat/thong-bao'],
       ['Giao diện', '/cai-dat/giao-dien'],
     ]);
     expect(links.map((link) => link.getAttribute('aria-current'))).toEqual([
       'page',
+      null,
       null,
       null,
       null,
