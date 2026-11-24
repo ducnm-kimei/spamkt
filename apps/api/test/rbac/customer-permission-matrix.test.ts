@@ -447,7 +447,8 @@ async function decorate(w: CustomerWorld): Promise<void> {
 // (the customer row, its identities, tags, consents, skin/health rows, merges, phone claims and
 // audit rows; invariants 1, 2, 3, 7, 8).
 
-type WriteCheck = 'create' | 'edit' | 'merge' | 'clinicalWrite' | 'clinicalNote' | 'consentRecord';
+type WriteCheck =
+  'create' | 'edit' | 'optOut' | 'merge' | 'clinicalWrite' | 'clinicalNote' | 'consentRecord';
 
 /** The permission the documents name for each write (permissions.md §2, §7.1 item 2h; US-CUS-03,
  * 05, 06, 08, 10): profile, phones, tags, merge and creation with customer.edit; skin/health
@@ -455,6 +456,7 @@ type WriteCheck = 'create' | 'edit' | 'merge' | 'clinicalWrite' | 'clinicalNote'
 const WRITE_PERMISSION_OF: Record<WriteCheck, CustomerPermission> = {
   create: 'customer.edit',
   edit: 'customer.edit',
+  optOut: 'customer.edit',
   merge: 'customer.edit',
   clinicalWrite: 'customer.clinical.note',
   clinicalNote: 'customer.clinical.note',
@@ -605,6 +607,15 @@ const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
       };
     },
   },
+  // S6-06c: staff opt-out / opt-in (customer.edit within customer.view, unmerged profile).
+  'POST /customers/:id/opt-out': {
+    check: 'optOut',
+    prepare: async () => ({ body: { reasonCode: 'customer_request' } }),
+  },
+  'POST /customers/:id/opt-in': {
+    check: 'optOut',
+    prepare: async () => ({ body: { reasonCode: 'entered_by_mistake' } }),
+  },
   'POST /customers/:id/phones': {
     check: 'edit',
     prepare: async () => ({ body: { phone: newPhone().national } }),
@@ -728,6 +739,9 @@ function writeExpected(
   switch (spec.check) {
     case 'edit':
       return customerEditable(m, 'a', actor, seen) ? ok : NOT_FOUND;
+    case 'optOut':
+      // S6-06c: a merged profile answers the same 404 as one out of scope (opt-out.service.ts).
+      return !cust.merged && customerEditable(m, 'a', actor, seen) ? ok : NOT_FOUND;
     case 'merge': {
       // Both sides are copies of `cust`: the same reach (customer-access.test.ts). A merged copy
       // follows merged_into_id to the kept fixture (mergeOutcome: 409 CUSTOMER_MERGED for whoever
@@ -779,7 +793,8 @@ async function stateOf(w: CustomerWorld, custs: readonly CustomerFixture[]): Pro
         'photos', (SELECT count(*) FROM customer_clinical_photos WHERE customer_id IN (${list})),
         'merges', (SELECT count(*) FROM customer_merges
           WHERE kept_customer_id IN (${list}) OR merged_customer_id IN (${list})),
-        'claims', (SELECT count(*) FROM customer_phone_claims WHERE customer_id IN (${list}))
+        'claims', (SELECT count(*) FROM customer_phone_claims WHERE customer_id IN (${list})),
+        'optOuts', (SELECT count(*) FROM opt_out_events WHERE customer_id IN (${list}))
       )::text AS s`,
     );
     out.push(`${key}:${rowsFound[0]!.s}`);

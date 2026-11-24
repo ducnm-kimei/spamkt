@@ -12,6 +12,7 @@ import { CustomerService } from './customer.service.js';
 import { CustomerIdentityService } from './customer-identity.service.js';
 import { CustomerMergeService } from './customer-merge.service.js';
 import { CustomerWriteService } from './customer-write.service.js';
+import { OptOutService } from './opt-out.service.js';
 import { DefinitionsController } from './definitions.controller.js';
 import { DefinitionsService } from './definitions.service.js';
 import { TIMELINE_SOURCES } from './timeline/sources.js';
@@ -28,6 +29,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     CustomerWriteService,
     CustomerIdentityService,
     CustomerMergeService,
+    OptOutService,
     DefinitionsService,
     ConsentsService, // S3-12d: consents (clinical/), injects AuditWriter
     ClinicalService, // S3-12e: audited clinical reads, injects AuditWriter and CryptoService

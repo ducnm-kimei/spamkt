@@ -66,6 +66,9 @@ const profile = {
   conversations: [],
   canEdit: true,
   canRevealPhone: false,
+  optedOut: false,
+  optedOutAt: null,
+  optOutSource: null,
 };
 const side = (id: string, name: string | null, version: number) => ({
   id,

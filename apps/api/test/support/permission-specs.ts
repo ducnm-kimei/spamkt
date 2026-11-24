@@ -426,6 +426,15 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'mergedCustomerId is a fresh id (no customer: 404 after the permission and scope gates); a merge needs a recorded phone duplicate. Four cases: test/customer/customer-merge-http.test.ts.',
   },
+  // S6-06c: staff opt-out / opt-in, idempotent by state (a repeat answers 200 with no write).
+  'POST /customers/:id/opt-out': {
+    kind: 'customer',
+    body: () => ({ reasonCode: 'customer_request' }),
+  },
+  'POST /customers/:id/opt-in': {
+    kind: 'customer',
+    body: () => ({ reasonCode: 'entered_by_mistake' }),
+  },
   // S3-10c: tag catalogue and custom field definitions (read customer.view, write
   // tenant.settings), tag assignment (customer.edit in scope).
   'GET /customer-tags': { kind: 'none' },

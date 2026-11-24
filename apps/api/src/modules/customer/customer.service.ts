@@ -67,6 +67,7 @@ export function maskedDetail(
     address: text(row.address),
     createdAt: at(row.createdAt),
     updatedAt: at(row.updatedAt),
+    optedOutAt: row.optedOutAt === null ? null : at(row.optedOutAt),
     customFields: Object.fromEntries(
       Object.entries(customFields).map(([k, v]) => [k, typeof v === 'string' ? text(v) : v]),
     ),

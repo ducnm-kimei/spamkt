@@ -133,10 +133,14 @@ export async function listCustomers(...args: Parameters<typeof buildCustomerList
 
 // S3-10b: one profile, raw (the service masks). Every query runs under RLS in the caller's tx.
 type Detail = shared.CustomerDetail;
-type Raw<K extends keyof Detail> = Omit<Detail, K | 'customFields' | 'createdAt' | 'updatedAt'> & {
+type Raw<K extends keyof Detail> = Omit<
+  Detail,
+  K | 'customFields' | 'createdAt' | 'updatedAt' | 'optedOutAt'
+> & {
   customFields: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
+  optedOutAt: string | null;
 };
 export type IdentityRow = {
   kind: 'zalo' | 'phone';
@@ -184,8 +188,15 @@ export async function findCustomerDetail(
       customers.custom_fields AS "customFields", customers.created_at AS "createdAt",
       customers.updated_at AS "updatedAt", json_build_object('id', b.id, 'name', b.name) AS "primaryBranch",
       ${scope.phoneFullOf(access)} AS "phoneFull", ${canEdit} AS "canEdit",
-      ${scope.phoneFullOf(access)} AS "canRevealPhone"
+      ${scope.phoneFullOf(access)} AS "canRevealPhone",
+      (oo.changed_at IS NOT NULL) AS "optedOut", oo.changed_at AS "optedOutAt",
+      oo.source AS "optOutSource"
     FROM customers JOIN branches b ON b.tenant_id = customers.tenant_id AND b.id = customers.primary_branch_id
+    LEFT JOIN LATERAL (SELECT o.changed_at, o.source FROM opt_outs o
+      WHERE o.tenant_id = customers.tenant_id AND o.status = 'opted_out'
+        AND o.customer_id IN (SELECT k.id FROM customers k WHERE k.tenant_id = customers.tenant_id
+          AND coalesce(k.merged_into_id, k.id) = customers.id)
+      ORDER BY o.changed_at DESC LIMIT 1) oo ON true
     WHERE customers.id = ${kept} AND ${scope.notMerged} AND ${scope.customerScopeWhere(access)}`,
     ),
   );

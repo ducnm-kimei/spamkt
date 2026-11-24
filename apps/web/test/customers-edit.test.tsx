@@ -67,6 +67,9 @@ const profile = (over: Record<string, unknown> = {}) => ({
   conversations: [],
   canEdit: true,
   canRevealPhone: false,
+  optedOut: false,
+  optedOutAt: null,
+  optOutSource: null,
   ...over,
 });
 const DEFS = [

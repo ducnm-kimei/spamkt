@@ -43,6 +43,7 @@ import { parseBranchFilter } from '../rbac/scope-sql.js';
 import { CustomerService } from './customer.service.js';
 import { CustomerIdentityService } from './customer-identity.service.js';
 import { CustomerMergeService } from './customer-merge.service.js';
+import { OptOutService } from './opt-out.service.js';
 import { CustomerWriteService } from './customer-write.service.js';
 import { TIMELINE_ITEM_DTOS } from './timeline/sources.js';
 import { TimelineActorDto } from './timeline/timeline-source.js';
@@ -143,6 +144,10 @@ export class CustomerDetailDto implements Detail {
   @ApiProperty({ enum: [...shared.CUSTOMER_STAGES] }) stage!: Detail['stage'];
   @ApiProperty({ format: 'date-time' }) createdAt!: string;
   @ApiProperty({ format: 'date-time' }) updatedAt!: string;
+  @ApiProperty() optedOut!: boolean;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true }) optedOutAt!: string | null;
+  @ApiProperty({ enum: ['customer_keyword', 'staff'], nullable: true })
+  optOutSource!: Detail['optOutSource'];
   @ApiProperty({ type: CustomerBranchDto }) primaryBranch!: Detail['primaryBranch'];
   @ApiProperty({ type: [CustomerAssigneeDto], maxItems: 50 }) assignees!: Detail['assignees'];
   @ApiProperty({ type: [CustomerDetailTagDto], maxItems: 100 }) tags!: Detail['tags'];
@@ -235,6 +240,13 @@ export class MergeCustomerBodyDto implements shared.MergeCustomerBody {
   @ApiProperty({ type: 'integer', minimum: 1, description: 'Version of the merged one last read.' })
   mergedVersion!: number;
 }
+export class CustomerOptOutBodyDto implements shared.CustomerOptOutBody {
+  @ApiProperty({ enum: ['customer_request'] }) reasonCode!: 'customer_request';
+}
+export class CustomerOptInBodyDto implements shared.CustomerOptInBody {
+  @ApiProperty({ enum: ['customer_request', 'entered_by_mistake'] })
+  reasonCode!: 'customer_request' | 'entered_by_mistake';
+}
 class CustomerDuplicateSideDto implements shared.CustomerDuplicateSide {
   @ApiProperty(UUID) id!: string;
   @ApiProperty(MASKED) name!: string | null;
@@ -283,6 +295,8 @@ export const CUSTOMER_MODELS = {
   CustomerDuplicateListDto,
   CustomerPhoneBodyDto,
   MergeCustomerBodyDto,
+  CustomerOptOutBodyDto,
+  CustomerOptInBodyDto,
   CustomerBranchDto,
   CustomerTagRefDto,
   CustomerSaleAssigneeDto,
@@ -322,6 +336,7 @@ export class CustomerController {
     @Inject(CustomerWriteService) private readonly writes: CustomerWriteService,
     @Inject(CustomerIdentityService) private readonly identities: CustomerIdentityService,
     @Inject(CustomerMergeService) private readonly merges: CustomerMergeService,
+    @Inject(OptOutService) private readonly optOuts: OptOutService,
     @Inject(CustomerTimelineService) private readonly timeline: CustomerTimelineService,
   ) {}
   @Get()
@@ -516,6 +531,48 @@ export class CustomerController {
   async merge(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerDetail> {
     scopeAccessOf(req, 'customer.edit');
     return guarded(this.merges.merge(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post(':id/opt-out')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.edit')
+  @ApiOperation({
+    operationId: 'optOutCustomer',
+    description:
+      'Opts the customer out of automated messages. Idempotent: already opted out answers 200 with no write.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiBody({ type: CustomerOptOutBodyDto })
+  @ApiOkResponse({ type: CustomerDetailDto, description: 'The profile, masked.' })
+  @ApiProblemResponse(400, BAD)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_EDIT)
+  @ApiProblemResponse(404, `Merged, outside customer.view or customer.edit. ${NOT_FOUND}`)
+  async optOut(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerDetail> {
+    scopeAccessOf(req, 'customer.edit');
+    return guarded(this.optOuts.optOut(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post(':id/opt-in')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.edit')
+  @ApiOperation({
+    operationId: 'optInCustomer',
+    description:
+      'Staff records that the customer takes messages again. Idempotent: not opted out answers 200 with no write.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiBody({ type: CustomerOptInBodyDto })
+  @ApiOkResponse({ type: CustomerDetailDto, description: 'The profile, masked.' })
+  @ApiProblemResponse(400, BAD)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_EDIT)
+  @ApiProblemResponse(404, `Merged, outside customer.view or customer.edit. ${NOT_FOUND}`)
+  async optIn(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerDetail> {
+    scopeAccessOf(req, 'customer.edit');
+    return guarded(this.optOuts.optIn(actorOf(req), id, req.body as unknown, auditContextOf(req)));
   }
 
   @Post(':id/phones')

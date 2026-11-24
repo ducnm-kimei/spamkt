@@ -116,6 +116,9 @@ const detail = {
   ],
   canEdit: false,
   canRevealPhone: true,
+  optedOut: false,
+  optedOutAt: null,
+  optOutSource: null,
 };
 describe('customer profile contracts', () => {
   it('accepts a masked profile', () => {

@@ -76,6 +76,9 @@ const summaryOf = (canEdit: boolean, tags: unknown[] = [VIP]) => ({
   tags: tags.map((tag) => ({ ...(tag as object), archived: false })),
   canEdit,
   canRevealPhone: false,
+  optedOut: false,
+  optedOutAt: null,
+  optOutSource: null,
 });
 const NOTE = {
   kind: 'customer_note',
