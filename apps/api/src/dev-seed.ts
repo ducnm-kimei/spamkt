@@ -17,7 +17,7 @@
 //      subscription SEED_SUBSCRIPTION_MISSING (spa_platform cannot create it since 0029): reset the dev DB.
 //      Existing fixture rows are validated,
 //      never renamed or overwritten; keys are never rotated.
-//      c. the plan (TRIAL_PLAN) when its code is absent, then the tenant's subscription must exist
+//      c. the fixture's plan (DEV_FULL_PLAN for the demo) when its code is absent, then the tenant's subscription must exist
 //         (made by provision_tenant; spa_platform cannot create one since 0029); then, as spa_app,
 //         used_branches = its active branches.
 //   2. apps/api/db/dev/seed-domains.sql, run by psql in the Compose `migrate` service (the only
