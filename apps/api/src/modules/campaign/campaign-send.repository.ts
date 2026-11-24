@@ -3,8 +3,11 @@
 // prepareCampaignSend rechecks every rule in ONE transaction and either creates the campaign
 // message (attempt 0 already claimed, no job: the runner pushes it after commit) or drops the
 // recipient (skipped(reason) or back to pending). A dropped recipient never has a messages row.
-// Lock order: campaigns FOR SHARE → campaign_recipients FOR UPDATE → conversations → messages; no
-// lock on customers (decision 42) and none on channel_accounts (zalo-channel gotcha #456).
+// Lock order (the feed's, campaign-feed.repository.ts): campaigns FOR SHARE → the recipient's
+// customer FOR NO KEY UPDATE → campaign_recipients FOR UPDATE → conversations → messages; none on
+// channel_accounts (zalo-channel gotcha #456). The customer lock serializes with a merge (which
+// locks both customers before moving conversations), so the merged / opt-out / open thread / 24h
+// checks and the message see the same profile; the thread's customer is re-read before queueing.
 import {
   type CampaignSkipReason,
   campaignCustomerName,
@@ -95,7 +98,9 @@ async function skipped(tx: Tx, recipientId: string, reason: CampaignSkipReason) 
   return { kind: 'dropped' } as const;
 }
 
-/** Back to the feed: the dispatch job queues it again when the campaign and its rules allow. */
+/** Back to the feed: the campaign.dispatch job keeps running while a recipient of the campaign is
+ * queued without a message (hasWaitingRecipients), so it picks this one up again when the campaign
+ * and its rules allow. */
 async function backToPending(tx: Tx, recipientId: string) {
   await tx.execute(sql`UPDATE campaign_recipients SET status = 'pending', queued_at = NULL,
       updated_at = clock_timestamp()
@@ -110,11 +115,13 @@ export async function prepareCampaignSend(
   input: { recipientId: string; accountId: string; now: number },
 ): Promise<PrepareResult> {
   const { recipientId, accountId, now } = input;
-  const head = await tx.execute<{ campaign: string }>(sql`SELECT campaign_id::text AS campaign
+  const head = await tx.execute<{ campaign: string; customer: string }>(sql`SELECT
+      campaign_id::text AS campaign, customer_id::text AS customer
     FROM campaign_recipients
     WHERE id = ${recipientId}::uuid AND channel_account_id = ${accountId}::uuid`);
   const campaignId = head.rows[0]?.campaign;
-  if (campaignId === undefined) return { kind: 'gone' };
+  const customerId = head.rows[0]?.customer;
+  if (campaignId === undefined || customerId === undefined) return { kind: 'gone' };
 
   const locked = await tx.execute<CampaignLock>(sql`SELECT status, template,
       link_origin AS "linkOrigin", created_by::text AS "createdBy", branch_id::text AS "branchId",
@@ -122,6 +129,18 @@ export async function prepareCampaignSend(
     FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`);
   const campaign = locked.rows[0];
   if (campaign === undefined) return { kind: 'gone' };
+
+  // Lock first, then read: a merge committed while this waited is seen (READ COMMITTED re-reads
+  // the locked row), so a merged profile is never sent to.
+  const person = await tx.execute<{
+    merged: boolean;
+    fullName: string | null;
+    displayName: string | null;
+  }>(sql`SELECT merged_into_id IS NOT NULL AS merged, full_name AS "fullName",
+      display_name AS "displayName"
+    FROM customers WHERE id = ${customerId}::uuid FOR NO KEY UPDATE`);
+  const customer = person.rows[0];
+  if (customer === undefined) return { kind: 'gone' };
 
   const held =
     await tx.execute<RecipientLock>(sql`SELECT current_setting('app.tenant_id') AS tenant,
@@ -131,8 +150,9 @@ export async function prepareCampaignSend(
     FROM campaign_recipients
     WHERE id = ${recipientId}::uuid AND channel_account_id = ${accountId}::uuid FOR UPDATE`);
   const r = held.rows[0];
-  if (r === undefined || r.campaign !== campaignId || r.status !== 'queued')
+  if (r === undefined || r.campaign !== campaignId || r.customer !== customerId)
     return { kind: 'gone' };
+  if (r.status !== 'queued') return { kind: 'gone' };
   if (r.messageId !== null && r.messageSentAt !== null)
     return { kind: 'settle', messageId: r.messageId, messageSentAt: r.messageSentAt };
 
@@ -147,15 +167,6 @@ export async function prepareCampaignSend(
   if (account.rows[0]?.lifecycle === 'removed') return skipped(tx, recipientId, 'channel_removed');
   if (r.conversation === null) return skipped(tx, recipientId, 'no_thread');
 
-  const person = await tx.execute<{
-    merged: boolean;
-    fullName: string | null;
-    displayName: string | null;
-  }>(sql`SELECT merged_into_id IS NOT NULL AS merged, full_name AS "fullName",
-      display_name AS "displayName"
-    FROM customers WHERE id = ${r.customer}::uuid`);
-  const customer = person.rows[0];
-  if (customer === undefined) return { kind: 'gone' };
   const [facts] = await contactFacts(tx, [r.customer], accountId);
   const lastContact = facts?.lastContactAt ?? null;
   const decision = decideRecipient({
@@ -198,6 +209,12 @@ export async function prepareCampaignSend(
     bookingLink,
   });
   if (!rendered.ok) return skipped(tx, recipientId, 'link_unavailable');
+
+  // The thread still belongs to the checked profile (a merge moves it only while holding the
+  // customer lock, held here): otherwise it was never checked for the profile it now belongs to.
+  const thread = await tx.execute<{ customer: string | null }>(sql`SELECT
+      customer_id::text AS customer FROM conversations WHERE id = ${r.conversation}::uuid`);
+  if (thread.rows[0]?.customer !== r.customer) return skipped(tx, recipientId, 'merged');
 
   const { id, sentAt } = await queueCampaignMessage(tx, {
     tenantId: r.tenant,

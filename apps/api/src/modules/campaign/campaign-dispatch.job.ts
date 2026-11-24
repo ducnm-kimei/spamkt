@@ -3,7 +3,9 @@
 // scheduled → running (system actor: history + outbox, no audit row) and snapshots recipients.
 // S6-09b: a running campaign is then fed in ticks that re-schedule the job (delay): at most
 // FEED_BATCH pending recipients per tick, one transaction each (campaign-feed.repository.ts).
-// No recipient left pending ends the job (completion is S6-10a). Nothing is logged.
+// No recipient left pending ends the job, unless some are still queued without a message (they
+// may come back to pending from campaign.send): then it looks again later. Completion is S6-10a.
+// Nothing is logged.
 import {
   type CampaignRules,
   isInSendWindow,
@@ -17,7 +19,13 @@ import {
   loadForDispatch,
   snapshotRecipients,
 } from './campaign-dispatch.repository.js';
-import { FEED_BATCH, feedOne, feedRules, pendingRecipientIds } from './campaign-feed.repository.js';
+import {
+  FEED_BATCH,
+  feedOne,
+  feedRules,
+  hasWaitingRecipients,
+  pendingRecipientIds,
+} from './campaign-feed.repository.js';
 import type { CampaignRow } from './campaign.repository.js';
 import { applyCampaignTransition } from './campaign-transition.repository.js';
 
@@ -25,7 +33,8 @@ import { applyCampaignTransition } from './campaign-transition.repository.js';
 export const DISPATCH_GATE_RETRY_MS = 3_600_000;
 /** Pause between two feed ticks of a running campaign. */
 export const FEED_TICK_MS = 5_000;
-/** The account already holds MAX_WAITING_PER_ACCOUNT queued recipients: look again later. */
+/** The account already holds MAX_WAITING_PER_ACCOUNT queued recipients, or nothing is pending but
+ * recipients still wait for campaign.send: look again later. */
 export const FEED_FULL_RETRY_MS = 60_000;
 
 type Job = Parameters<JobRunner['run']>[1];
@@ -40,7 +49,8 @@ type Tick =
   | { next: 'delay'; ms: number }
   | { next: 'feed'; rules: CampaignRules; ids: string[] };
 
-/** One feed tick of a running campaign; always ends in a delay, unless nothing is left to feed. */
+/** One feed tick of a running campaign; always ends in a delay, unless nothing is left to feed
+ * (no pending recipient and none queued without a message). */
 async function feed(campaignId: string, job: Job, now: Clock): Promise<void> {
   const tick = await job.inTenant(async (tx): Promise<Tick> => {
     const row = await loadForDispatch(tx, campaignId);
@@ -53,10 +63,15 @@ async function feed(campaignId: string, job: Job, now: Clock): Promise<void> {
       return { next: 'delay', ms: WINDOW_CLOSED_RETRY_MS };
     if (!isInSendWindow(t, rules.sendWindowStart, rules.sendWindowEnd))
       return { next: 'delay', ms: nextWindowStart(t, rules.sendWindowStart) - t };
-    return { next: 'feed', rules, ids: await pendingRecipientIds(tx, campaignId, FEED_BATCH) };
+    const ids = await pendingRecipientIds(tx, campaignId, FEED_BATCH);
+    if (ids.length === 0)
+      return (await hasWaitingRecipients(tx, campaignId))
+        ? { next: 'delay', ms: FEED_FULL_RETRY_MS }
+        : { next: 'done' };
+    return { next: 'feed', rules, ids };
   });
   if (tick.next === 'delay') return job.delay(tick.ms);
-  if (tick.next === 'done' || tick.ids.length === 0) return;
+  if (tick.next === 'done') return;
   for (const recipientId of tick.ids) {
     const t = now();
     const result = await job.inTenant((tx) =>

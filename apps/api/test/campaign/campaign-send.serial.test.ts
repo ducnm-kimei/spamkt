@@ -451,6 +451,47 @@ it('a customer opted out on another profile of its merge lineage is skipped opte
   expect(gw.commands).toHaveLength(0);
 });
 
+it('a merge that commits while the send waits on the customer lock skips merged, no message', async () => {
+  const gw = gateway();
+  const t = await target();
+  const kept = uuidv7();
+  await withTenant(w.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
+      VALUES (${kept}, ${w.tenant}, ${w.A}, 'manual', 'Khach giu')`);
+  });
+  // The merge holds the customer row lock and moves the thread to the kept profile; the send starts
+  // and blocks, then the merge commits.
+  let locked!: () => void;
+  let release!: () => void;
+  const isLocked = new Promise<void>((resolve) => (locked = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const merge = withTenant(w.tenant, async (tx) => {
+    await tx.execute(sql`UPDATE customers SET merged_into_id = ${kept}::uuid, merged_at = now()
+      WHERE id = ${t.customer}::uuid`);
+    await tx.execute(sql`UPDATE conversations SET customer_id = ${kept}::uuid
+      WHERE id = ${t.conversation}::uuid`);
+    locked();
+    await gate;
+  });
+  await isLocked;
+  const send = run(t.recipientId).then(
+    (v) => ({ ok: true, v }),
+    (error: unknown) => ({ ok: false, error }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  release();
+  await merge;
+  expect(await send).toEqual({ ok: true, v: null });
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'merged',
+    messageId: null,
+  });
+  expect(await messagesOf(t.conversation)).toEqual([]);
+  expect(gw.commands).toHaveLength(0);
+  expect(await inCampaignSet(t.ext)).toBe(false);
+});
+
 it('at 21:00 VN the recipient goes back to pending, nothing is sent', async () => {
   const gw = gateway();
   const t = await target();

@@ -47,6 +47,15 @@ export async function pendingRecipientIds(
   return rows.map((r) => r.id);
 }
 
+/** Recipients of the campaign still queued without a message: campaign.send may send one back to
+ * pending (paused, outside the window, defer), so the feed job must not end while any is left. */
+export async function hasWaitingRecipients(tx: Tx, campaignId: string): Promise<boolean> {
+  const { rows } = await tx.execute<{ found: boolean }>(sql`SELECT EXISTS (SELECT 1
+    FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid AND status = 'queued'
+      AND message_id IS NULL) AS found`);
+  return rows[0]?.found === true;
+}
+
 export type FeedResult = 'queued' | 'skipped' | 'gone' | 'full' | 'stopped' | { defer: number };
 
 type Recipient = { tenant: string; account: string; customer: string };

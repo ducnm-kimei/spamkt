@@ -337,6 +337,30 @@ it('changes nothing for a paused campaign and ends the job', async () => {
   expect(count(before, 'pending')).toBe(2);
 });
 
+it('keeps the job alive while a recipient is still queued without a message', async () => {
+  const day = freshDay();
+  await customer(day);
+  const c = await snapshotted(day);
+  expect(await run(c.id)).toBe(FEED_TICK_MS);
+  expect((await recipients(c.id)).map((r) => r.status)).toEqual(['queued']);
+  // No pending left, one queued waiting for campaign.send: look again, do not end.
+  expect(await run(c.id)).toBe(FEED_FULL_RETRY_MS);
+  // campaign.send sent it back to pending (outside the window, defer): the job feeds it again.
+  await w.exec(
+    `UPDATE campaign_recipients SET status = 'pending', queued_at = NULL WHERE campaign_id = $1`,
+    [c.id],
+  );
+  expect(await run(c.id)).toBe(FEED_TICK_MS);
+  expect((await recipients(c.id)).map((r) => r.status)).toEqual(['queued']);
+  // Nothing pending and nothing waiting: the job ends.
+  await w.exec(
+    `UPDATE campaign_recipients SET status = 'skipped', reason_code = 'opted_out', decided_at = now()
+     WHERE campaign_id = $1`,
+    [c.id],
+  );
+  expect(await run(c.id)).toBeNull();
+});
+
 it('does nothing for a running campaign of another tenant', async () => {
   const foreign = await w.create('foreign');
   await w.force(foreign.id, 'running', w.otherTenant);
