@@ -10,11 +10,13 @@
 # log next to it. cook-merge-check.sh accepts a PR only with ok=true for its CURRENT head, or for a commit with
 # the identical tree. Exit 0 = every step passed, 1 = a step failed, 2 = infrastructure (fetch, clone, lock).
 #
-# Three levels (owner decision 12/11/2026): PR = fast tests only; task (COOK_CI_TIER=task, task-gate.sh) = fast
-# tests + the SQL checks (test-sql: RLS, tenant isolation, catalog) + isolation/RBAC suites over the whole task's
-# diff (COOK_CI_SINCE = last green task gate); sprint (COOK_CI_TIER=sprint, sprint-gate.sh) = the heavy suite
-# (make test), build-images and the E2E smoke (make smoke-zalo). Modes: task -> gen-check lint migrate test-task
-# test-sql web-check; sprint -> full + build-images smoke-zalo.
+# Three levels (owner decision 12/11/2026; task level made LIGHT 24/11/2026, same model as workshopman-crm): PR = fast
+# tests only; task (COOK_CI_TIER=task, task-gate.sh) = gen-check, lint, migrate (the catalog gate: RLS ENABLE/FORCE and
+# grants per role, the structural tenant guard) and the Vitest of the modules the task's OWN commits changed
+# (COOK_CI_FILES, from task-gate.sh; else the diff since COOK_CI_SINCE) + the root boundary scans + web-check. No
+# test-sql, no isolation/RBAC suites at the task level: they run in make test at the sprint gate (COOK_CI_TIER=sprint,
+# sprint-gate.sh) = the heavy suite (make test), build-images and the E2E smoke (make smoke-zalo). Modes: task ->
+# gen-check lint migrate test-task web-check; sprint -> full + build-images smoke-zalo.
 # History (10/11/2026, same model as workshopman-crm #878): the full suite on every PR took 10-36 min and up to
 # 18 h of machine time a day, so the PR gate runs a fast tier; the full suite now runs once per sprint
 # (scripts/cook2-helpers/sprint-gate.sh), the task gate runs the light task tier. Modes, from the files changed against origin/dev:
@@ -75,8 +77,11 @@ PY
 MB=$(git merge-base "origin/$BASE_BRANCH" "$SHA" 2>/dev/null || true)
 CHANGED=""
 [ -n "$MB" ] && CHANGED=$(git diff --name-only "$MB" "$SHA")
-# Task level: the diff since the last green task gate, not against the merge base (the gate runs on dev itself).
-if [ "${COOK_CI_TIER:-}" = task ] && [ -n "${COOK_CI_SINCE:-}" ] && git cat-file -e "$COOK_CI_SINCE^{commit}" 2>/dev/null; then
+# Task level: the files of the task's own commits (COOK_CI_FILES, newline-separated, from task-gate.sh), else the diff
+# since the last green task gate, not against the merge base (the gate runs on dev itself).
+if [ "${COOK_CI_TIER:-}" = task ] && [ -n "${COOK_CI_FILES:-}" ]; then
+  CHANGED=$COOK_CI_FILES
+elif [ "${COOK_CI_TIER:-}" = task ] && [ -n "${COOK_CI_SINCE:-}" ] && git cat-file -e "$COOK_CI_SINCE^{commit}" 2>/dev/null; then
   CHANGED=$(git diff --name-only "$COOK_CI_SINCE" "$SHA")
 fi
 # A change here can break any test, or touches tenant isolation, permissions, the database, crypto, realtime or
@@ -163,11 +168,15 @@ fast_tests() {
   if grep -qE '^(apps|packages)/[^/]+/src/' <<< "$CHANGED"; then
     for f in $(git ls-tree --name-only "$SHA" test/ 2>/dev/null | grep -E '\.test\.ts$'); do add "$f"; done
   fi
-  if grep -qE "$SENSITIVE" <<< "$CHANGED" || [ "$MODE" = task ]; then add apps/api/test/isolation/; add apps/api/test/rbac/; fi
-  # Task level: the schema/doc-parsing suites and the root boundary tests always run (a task may change a migration,
-  # the permission catalog or a parsed doc, which the module mapping does not see; also the first run, no SINCE).
+  # PR level only: the isolation and RBAC suites ride along with sensitive source. The LIGHT task level leaves them to
+  # make test at the sprint gate (24/11/2026); the catalog gate in its migrate step is the structural tenant guard.
+  if [ "$MODE" != task ] && grep -qE "$SENSITIVE" <<< "$CHANGED"; then add apps/api/test/isolation/; add apps/api/test/rbac/; fi
+  # Task level: the root boundary scans always run (seconds), and the schema/doc-parsing suites when the task changed
+  # a migration, the schema or a parsed doc, which the module mapping does not see.
   if [ "$MODE" = task ]; then
-    has_dir apps/api/test/db && add apps/api/test/db/
+    if grep -qE '^(apps/api/db/|apps/api/src/db/|docs/plan/(permissions|erd)\.md$|packages/shared/src/(permissions|rbac|roles)\.ts$)' <<< "$CHANGED"; then
+      has_dir apps/api/test/db && add apps/api/test/db/
+    fi
     for f in $(git ls-tree --name-only "$SHA" test/ 2>/dev/null | grep -E '\.test\.ts$'); do add "$f"; done
   fi
   # Drop files already covered by a selected directory (Vitest filters are path substrings).
@@ -193,7 +202,7 @@ case "$MODE" in
   fast)
     STEPS="gen-check lint migrate test-fast web-check"
     grep -qE '^(apps/web/|packages/)' <<< "$CHANGED" && STEPS="$STEPS web-build" ;;
-  task) STEPS="gen-check lint migrate test-task test-sql web-check" ;;
+  task) STEPS="gen-check lint migrate test-task web-check" ;;
   full) STEPS="gen-check lint migrate test web-check web-build"
     [ "${COOK_CI_TIER:-}" = sprint ] && STEPS="$STEPS build-images smoke-zalo" ;;
 esac
@@ -327,6 +336,8 @@ if [[ "$REF" =~ ^[0-9]+$ ]]; then HEAVY_LABEL=${COOK_HEAVY_LABEL:-PR#$REF}; else
 heavy() { case "${COOK_CI_TIER:-}" in task|sprint|full) cook_heavy "$HEAVY_LABEL" "$@" ;; *) "$@" ;; esac; }
 # Fast tier tests: the selection of fast_tests above, on the same migrated test database as make test.
 test_fast() {
+  # An empty filter list would make Vitest run EVERY test: a light task tier with nothing selected runs none.
+  [ -n "${FAST_TESTS// /}" ] || { echo "no test selected for $MODE: vitest skipped"; return 0; }
   make test-db || return 1
   echo "vitest run $FAST_TESTS"
   # shellcheck disable=SC2086  # one path filter per word on purpose
