@@ -1,0 +1,144 @@
+// S6-09b; CLAUDE.md invariants 1, 6; erd.md decisions 42, 43; Q-49 (b). The feed step of the
+// campaign.dispatch job, inside the caller's withTenant: one pending recipient per transaction is
+// decided by decideRecipient and becomes skipped(reason) or queued + a campaign.send job on its
+// account's send queue. No messages row here (decision 43: the send job creates it).
+// Lock order: advisory lock of the account (a leaf: taken first, while no row lock is held) →
+// campaigns FOR SHARE → the kept customer FOR NO KEY UPDATE → campaign_recipients. channel_accounts
+// is read without a row lock (zalo-channel gotcha #456).
+import {
+  type CampaignRules,
+  decideRecipient,
+  effectiveCampaignSettings,
+  effectiveRules,
+} from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import { v5 as uuidv5 } from 'uuid';
+import type { Tx } from '../../platform/db/index.js';
+import { enqueue, verifyAccount } from '../../platform/queue/index.js';
+import { accountBelongsToTenant } from '../channel/channel-account.repository.js';
+import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
+import type { CampaignRow } from './campaign.repository.js';
+import { contactFacts, tenantCampaignSettings } from './segment-preview.repository.js';
+
+/** Recipients queued on one account and still without a message (US-CMP-10). */
+export const MAX_WAITING_PER_ACCOUNT = 20;
+/** Pending recipients read per feed tick. */
+export const FEED_BATCH = 20;
+
+/** The tighter of the approval snapshot and the tenant's current settings (decision 45). A snapshot
+ * key that is missing or invalid reads as the platform bound, so the current setting decides it. */
+export async function feedRules(
+  tx: Tx,
+  row: Pick<CampaignRow, 'rulesSnapshot'>,
+): Promise<CampaignRules> {
+  const current = effectiveCampaignSettings(await tenantCampaignSettings(tx));
+  const snapshot = row.rulesSnapshot === null ? null : effectiveCampaignSettings(row.rulesSnapshot);
+  return effectiveRules(snapshot, current);
+}
+
+export async function pendingRecipientIds(
+  tx: Tx,
+  campaignId: string,
+  limit: number,
+): Promise<string[]> {
+  const { rows } = await tx.execute<{ id: string }>(sql`SELECT id::text AS id
+    FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid AND status = 'pending'
+    ORDER BY id LIMIT ${limit}`);
+  return rows.map((r) => r.id);
+}
+
+export type FeedResult = 'queued' | 'skipped' | 'gone' | 'full' | 'stopped' | { defer: number };
+
+type Recipient = { tenant: string; account: string; customer: string };
+
+const msOf = (rows: { t: number }[]) => rows.map((r) => Number(r.t));
+
+async function skip(tx: Tx, recipientId: string, reason: string): Promise<FeedResult> {
+  const { rowCount } = await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped',
+      reason_code = ${reason}, decided_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE id = ${recipientId}::uuid AND status = 'pending'`);
+  return (rowCount ?? 0) > 0 ? 'skipped' : 'gone';
+}
+
+/** Decides one pending recipient of a running campaign (erd.md decision 42). */
+export async function feedOne(
+  tx: Tx,
+  input: { campaignId: string; recipientId: string; rules: CampaignRules; now: number },
+): Promise<FeedResult> {
+  const { campaignId, recipientId, rules, now } = input;
+  const found = await tx.execute<Recipient>(sql`SELECT current_setting('app.tenant_id') AS tenant,
+      channel_account_id::text AS account, customer_id::text AS customer
+    FROM campaign_recipients
+    WHERE id = ${recipientId}::uuid AND campaign_id = ${campaignId}::uuid AND status = 'pending'`);
+  const r = found.rows[0];
+  if (r === undefined) return 'gone';
+  const key = `campaign_feed:${r.tenant.toLowerCase()}:${r.account.toLowerCase()}`;
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+
+  const campaign = await tx.execute<{ status: string }>(
+    sql`SELECT status FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`,
+  );
+  if (campaign.rows[0]?.status !== 'running') return 'stopped';
+
+  const account = await tx.execute<{ lifecycle: string }>(
+    sql`SELECT lifecycle FROM channel_accounts WHERE id = ${r.account}::uuid`,
+  );
+  if (account.rows[0]?.lifecycle !== 'active') return skip(tx, recipientId, 'channel_removed');
+
+  // Lock first, then read: a merge committed while this waited is seen (READ COMMITTED re-reads
+  // the locked row), so a merged profile is never queued.
+  const kept = await tx.execute<{
+    kept: string;
+  }>(sql`SELECT coalesce(merged_into_id, id)::text AS kept
+    FROM customers WHERE id = ${r.customer}::uuid FOR NO KEY UPDATE`);
+  if (kept.rows[0]?.kept !== r.customer) return skip(tx, recipientId, 'merged');
+
+  const waiting = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n
+    FROM campaign_recipients WHERE channel_account_id = ${r.account}::uuid
+      AND status = 'queued' AND message_id IS NULL`);
+  if ((waiting.rows[0]?.n ?? 0) >= MAX_WAITING_PER_ACCOUNT) return 'full';
+
+  const [facts] = await contactFacts(tx, [r.customer], r.account);
+  const lastContact = facts?.lastContactAt ?? null;
+  const optedOut = await isCustomerOptedOut(tx, r.customer);
+  // Every profile of the merge lineage, every campaign of the tenant (decision 42).
+  const week = await tx.execute<{ t: number }>(sql`SELECT
+      (extract(epoch FROM q.queued_at) * 1000)::float8 AS t
+    FROM campaign_recipients q JOIN customers c ON c.tenant_id = q.tenant_id AND c.id = q.customer_id
+    WHERE coalesce(c.merged_into_id, c.id) = ${r.customer}::uuid
+      AND q.status IN ('queued', 'sent') AND q.queued_at >= now() - interval '7 days'`);
+  // Q-49 (b): every customer counts as not yet a friend, so the account's low quota binds all.
+  const day = await tx.execute<{ t: number }>(sql`SELECT
+      (extract(epoch FROM queued_at) * 1000)::float8 AS t
+    FROM campaign_recipients WHERE channel_account_id = ${r.account}::uuid
+      AND status IN ('queued', 'sent') AND queued_at >= now() - interval '24 hours'`);
+
+  const decision = decideRecipient({
+    now,
+    rules,
+    merged: false,
+    hasThread: facts?.hasThread ?? false,
+    optedOut,
+    conversationStatuses: facts?.statuses ?? [],
+    lastContactAt: lastContact === null ? null : Number(lastContact),
+    queuedAtTimes: msOf(week.rows),
+    unfriended: { recentSendsMs: msOf(day.rows) },
+  });
+  if (decision.action === 'skip') return skip(tx, recipientId, decision.reason);
+  if (decision.action === 'defer') return { defer: decision.until };
+
+  const queued = await tx.execute<{ at: string }>(sql`UPDATE campaign_recipients
+    SET status = 'queued', queued_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE id = ${recipientId}::uuid AND status = 'pending'
+    RETURNING to_char(queued_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`);
+  const at = queued.rows[0]?.at;
+  if (at === undefined) return 'gone';
+  const ref = await verifyAccount(tx, r.account, accountBelongsToTenant);
+  await enqueue(
+    tx,
+    { tenantId: r.tenant, type: 'campaign.send', version: 1, data: { recipientId } },
+    ref,
+    { jobId: uuidv5(`${recipientId}/send/${at}`, uuidv5.URL) },
+  );
+  return 'queued';
+}

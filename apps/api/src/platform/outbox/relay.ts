@@ -56,7 +56,7 @@ import {
   type QueueName,
   queueOfJob,
   SEND_PRIORITY,
-  type SendPriority,
+  sendPriorityOfJob,
 } from '@spamkt/shared';
 import { createLogger, type DestinationStream, type LogLevel } from '@spamkt/logger';
 import { type JobsOptions, Queue } from 'bullmq';
@@ -349,9 +349,12 @@ export class OutboxPublisher {
       const queue = queueOfJob(job);
       const account = accountOfQueue(queue);
       if (account !== undefined && !this.ownership) return 'RELAY_ACCOUNT_UNVERIFIED';
+      // Every send job runs at its priority (staff chat before campaigns); none is unranked.
+      const priority = sendPriorityOfJob(job);
+      if (account !== undefined && priority === undefined) return 'RELAY_JOB_INVALID';
       const options =
-        account !== undefined
-          ? { ...SEND_JOB_OPTIONS, priority: SEND_PRIORITY[job.data.priority as SendPriority] }
+        account !== undefined && priority !== undefined
+          ? { ...SEND_JOB_OPTIONS, priority: SEND_PRIORITY[priority] }
           : RELAYED_JOB_OPTIONS;
       const jobId = relayJobId(event);
       const deliver = () => this.queue(c, queue).add(job.type, job, { ...options, jobId });

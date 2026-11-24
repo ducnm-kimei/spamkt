@@ -108,6 +108,9 @@ export const JOB_CATALOGUE = {
     queue: 'send',
     data: { 1: jobData({ messageId: uuid, priority: z.enum(['manual', 'reminder', 'campaign']) }) },
   },
+  // S6-09b (invariant 6; erd.md decisions 42-43): one campaign recipient queued on its account's
+  // send queue, always at campaign priority. The message row is created by the send runner.
+  'campaign.send': { queue: 'send', data: { 1: jobData({ recipientId: uuid }) } },
 } as const satisfies Record<string, { queue: QueueKind; data: Record<number, z.ZodType> }>;
 export type JobType = keyof typeof JOB_CATALOGUE;
 export const JOB_TYPES = Object.keys(JOB_CATALOGUE) as [JobType, ...JobType[]];
@@ -116,6 +119,20 @@ export const JOB_TYPES = Object.keys(JOB_CATALOGUE) as [JobType, ...JobType[]];
  * appointment reminders before campaigns (CLAUDE.md invariant 6, zalo-channel skill). */
 export const SEND_PRIORITY = { manual: 1, reminder: 2, campaign: 3 } as const;
 export type SendPriority = keyof typeof SEND_PRIORITY;
+
+/** The send priority of a job: campaign.send is always 'campaign', message.send carries its own;
+ * undefined for any other type or an unknown priority (the relay refuses such a send job). */
+export function sendPriorityOfJob(job: {
+  type: JobType;
+  data: Record<string, unknown>;
+}): SendPriority | undefined {
+  if (job.type === 'campaign.send') return 'campaign';
+  if (job.type !== 'message.send') return undefined;
+  const priority = job.data.priority;
+  return typeof priority === 'string' && Object.hasOwn(SEND_PRIORITY, priority)
+    ? (priority as SendPriority)
+    : undefined;
+}
 
 /** The data schema of (type, version); undefined for a version this build does not know. */
 export function jobDataSchema(type: JobType, version: number): z.ZodType | undefined {
