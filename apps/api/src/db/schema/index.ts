@@ -3919,6 +3919,8 @@ export const appointmentStatusHistory = pgTable(
 // hard-deleted; revoked_at kept once. appointment_holds: temporary holds, DELETE only once released
 // or expired (delete_guard); released_at kept once. created_at is the transaction now(): compute
 // expires_at in SQL as now() + interval '...' (the expiry caps compare against created_at).
+// S6-04b, migration 0070 (erd.md decision 47): campaign_id (INSERT only) ties a 'booking' link to a
+// campaign of the same tenant and branch.
 export const BOOKING_LINK_PURPOSES = ['booking', 'proposal'] as const;
 export const APPOINTMENT_HOLD_KINDS = ['booking', 'proposal'] as const;
 
@@ -3937,6 +3939,7 @@ export const bookingLinks = pgTable(
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
     createdBy: uuid('created_by').notNull(),
     ...timestamps(),
+    campaignId: uuid('campaign_id'),
   },
   (t) => [
     unique('booking_links_tenant_id_id_key').on(t.tenantId, t.id),
@@ -3952,6 +3955,10 @@ export const bookingLinks = pgTable(
       'booking_links_expiry_window',
       sql`${t.expiresAt} > ${t.createdAt} AND ${t.expiresAt} <= ${t.createdAt} + interval '7 days'`,
     ),
+    check(
+      'booking_links_campaign_purpose',
+      sql`${t.campaignId} IS NULL OR ${t.purpose} = 'booking'`,
+    ),
     foreignKey({
       name: 'booking_links_customer_fk',
       columns: [t.tenantId, t.customerId],
@@ -3966,6 +3973,11 @@ export const bookingLinks = pgTable(
       name: 'booking_links_appointment_fk',
       columns: [t.tenantId, t.appointmentId, t.branchId],
       foreignColumns: [appointments.tenantId, appointments.id, appointments.branchId],
+    }),
+    foreignKey({
+      name: 'booking_links_campaign_fk',
+      columns: [t.tenantId, t.campaignId, t.branchId],
+      foreignColumns: [campaigns.tenantId, campaigns.id, campaigns.branchId],
     }),
     foreignKey({
       name: 'booking_links_created_by_fk',
@@ -3984,6 +3996,9 @@ export const bookingLinks = pgTable(
       .where(sql`${t.appointmentId} IS NOT NULL`),
     index('booking_links_conversation_idx').on(t.tenantId, t.conversationId, t.branchId),
     index('booking_links_created_by_idx').on(t.tenantId, t.createdBy),
+    index('booking_links_campaign_idx')
+      .on(t.tenantId, t.campaignId, t.branchId)
+      .where(sql`${t.campaignId} IS NOT NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();

@@ -1,7 +1,8 @@
 -- S4-03b, migration 0056: exact catalog and owner-side data contract of booking_links (token
 -- digests, no hard delete) and appointment_holds (temporary rows, delete guard), plus the
 -- booking_links FK of appointments; always rolled back. Digests are local sha256 values of random
--- uuids, never a real token.
+-- uuids, never a real token. S6-04b, migration 0070: booking_links.campaign_id (INSERT only, FK to
+-- a campaign of the same tenant and branch, 'booking' links only).
 \set ON_ERROR_STOP 1
 BEGIN;
 DO $suite$
@@ -17,6 +18,8 @@ DECLARE
  appt uuid := gen_random_uuid(); appt2 uuid := gen_random_uuid(); appt3 uuid := gen_random_uuid();
  lk uuid := gen_random_uuid(); lk2 uuid := gen_random_uuid(); lkp uuid := gen_random_uuid();
  h1 uuid := gen_random_uuid(); h2 uuid := gen_random_uuid(); hp uuid := gen_random_uuid();
+ sga uuid := gen_random_uuid(); sgb uuid := gen_random_uuid(); lkc uuid := gen_random_uuid();
+ cp1 uuid := gen_random_uuid(); cp2 uuid := gen_random_uuid(); cpb uuid := gen_random_uuid();
  dig bytea := sha256(gen_random_uuid()::text::bytea);
  t0 constant timestamptz := '2030-01-07 03:00+00';
  lbase jsonb; hbase jsonb; abase jsonb; patch jsonb;
@@ -28,11 +31,11 @@ BEGIN
  -- ===== Catalog, per table.
  FOR r IN SELECT * FROM (VALUES
   ('public.booking_links'::regclass, 'spa_app:SELECT',
-   'id,tenant_id,customer_id,branch_id,conversation_id,purpose,appointment_id,token_digest,expires_at,revoked_at,created_by,created_at,updated_at',
-   'appointment_id:spa_app:INSERT,branch_id:spa_app:INSERT,conversation_id:spa_app:INSERT,created_by:spa_app:INSERT,customer_id:spa_app:INSERT,expires_at:spa_app:INSERT,id:spa_app:INSERT,purpose:spa_app:INSERT,revoked_at:spa_app:UPDATE,tenant_id:spa_app:INSERT,token_digest:spa_app:INSERT,updated_at:spa_app:UPDATE',
+   'id,tenant_id,customer_id,branch_id,conversation_id,purpose,appointment_id,token_digest,expires_at,revoked_at,created_by,created_at,updated_at,campaign_id',
+   'appointment_id:spa_app:INSERT,branch_id:spa_app:INSERT,campaign_id:spa_app:INSERT,conversation_id:spa_app:INSERT,created_by:spa_app:INSERT,customer_id:spa_app:INSERT,expires_at:spa_app:INSERT,id:spa_app:INSERT,purpose:spa_app:INSERT,revoked_at:spa_app:UPDATE,tenant_id:spa_app:INSERT,token_digest:spa_app:INSERT,updated_at:spa_app:UPDATE',
    'no_truncate:refuse_truncate(),revoked_final:keep_once_set()',
-   'booking_links_appointment_fk,booking_links_conversation_fk,booking_links_created_by_fk,booking_links_customer_fk,booking_links_expiry_window,booking_links_pkey,booking_links_purpose,booking_links_purpose_appointment,booking_links_tenant_id_id_branch_id_key,booking_links_tenant_id_id_key,booking_links_token_digest_key,booking_links_token_digest_length',
-   8, ARRAY['DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']),
+   'booking_links_appointment_fk,booking_links_campaign_fk,booking_links_campaign_purpose,booking_links_conversation_fk,booking_links_created_by_fk,booking_links_customer_fk,booking_links_expiry_window,booking_links_pkey,booking_links_purpose,booking_links_purpose_appointment,booking_links_tenant_id_id_branch_id_key,booking_links_tenant_id_id_key,booking_links_token_digest_key,booking_links_token_digest_length',
+   9, ARRAY['DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']),
   ('public.appointment_holds'::regclass, 'spa_app:DELETE,spa_app:SELECT',
    'id,tenant_id,kind,booking_link_id,appointment_id,branch_id,resource_id,performer_user_id,starts_at,ends_at,blocked_until,expires_at,released_at,created_at,updated_at',
    'appointment_id:spa_app:INSERT,blocked_until:spa_app:INSERT,booking_link_id:spa_app:INSERT,branch_id:spa_app:INSERT,ends_at:spa_app:INSERT,expires_at:spa_app:INSERT,id:spa_app:INSERT,kind:spa_app:INSERT,performer_user_id:spa_app:INSERT,released_at:spa_app:UPDATE,resource_id:spa_app:INSERT,starts_at:spa_app:INSERT,tenant_id:spa_app:INSERT,updated_at:spa_app:UPDATE',
@@ -108,6 +111,8 @@ BEGIN
   ('booking_links_conversation_fk', 'FOREIGN KEY (tenant_id, conversation_id, branch_id) REFERENCES conversations(tenant_id, id, branch_id)'),
   ('booking_links_appointment_fk', 'FOREIGN KEY (tenant_id, appointment_id, branch_id) REFERENCES appointments(tenant_id, id, branch_id)'),
   ('booking_links_created_by_fk', 'FOREIGN KEY (tenant_id, created_by) REFERENCES users(tenant_id, id)'),
+  ('booking_links_campaign_fk', 'FOREIGN KEY (tenant_id, campaign_id, branch_id) REFERENCES campaigns(tenant_id, id, branch_id)'),
+  ('booking_links_campaign_purpose', 'CHECK (((campaign_id IS NULL) OR (purpose = ''booking''::text)))'),
   ('appointment_holds_pkey', 'PRIMARY KEY (id)'),
   ('appointment_holds_tenant_id_id_key', 'UNIQUE (tenant_id, id)'),
   ('appointment_holds_kind', 'CHECK ((kind = ANY (ARRAY[''booking''::text, ''proposal''::text])))'),
@@ -132,6 +137,7 @@ BEGIN
   ('booking_links_appointment_idx', 'CREATE INDEX % USING btree (tenant_id, appointment_id) WHERE (appointment_id IS NOT NULL)'),
   ('booking_links_conversation_idx', 'CREATE INDEX % USING btree (tenant_id, conversation_id, branch_id)'),
   ('booking_links_created_by_idx', 'CREATE INDEX % USING btree (tenant_id, created_by)'),
+  ('booking_links_campaign_idx', 'CREATE INDEX % USING btree (tenant_id, campaign_id, branch_id) WHERE (campaign_id IS NOT NULL)'),
   ('appointment_holds_open_link_key', 'CREATE UNIQUE INDEX % USING btree (tenant_id, booking_link_id) WHERE ((kind = ''booking''::text) AND (released_at IS NULL))'),
   ('appointment_holds_open_proposal_key', 'CREATE UNIQUE INDEX % USING btree (tenant_id, appointment_id) WHERE ((kind = ''proposal''::text) AND (released_at IS NULL))'),
   ('appointment_holds_performer_idx', 'CREATE INDEX % USING btree (tenant_id, performer_user_id, starts_at)'),
@@ -153,6 +159,11 @@ BEGIN
   IF got IS DISTINCT FROM r.def THEN RAISE EXCEPTION '%: trigger is %', r.name, got; END IF;
  END LOOP;
 
+ -- campaign_id is set once at INSERT (0070): spa_app never updates it.
+ IF has_column_privilege('spa_app', 'public.booking_links', 'campaign_id', 'UPDATE') THEN
+  RAISE EXCEPTION 'booking_links.campaign_id: spa_app must not hold UPDATE';
+ END IF;
+
  -- ===== Data. Tenant B first, then tenant A (the context stays A below).
  PERFORM set_config('app.tenant_id', b::text, true);
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (b,b,'Test','s-' || replace(b::text,'-',''));
@@ -162,6 +173,10 @@ BEGIN
  INSERT INTO channel_accounts (id,tenant_id,branch_id,kind) VALUES (cb,b,bb,'zalo_personal');
  INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
   VALUES (cvb,b,cb,bb,'user','b',custb,now(),now());
+ INSERT INTO segments (id,tenant_id,branch_id,name,filter,filter_version,created_by)
+  VALUES (sgb,b,bb,'VIP','{}',1,ub);
+ INSERT INTO campaigns (id,tenant_id,branch_id,channel_account_id,name,segment_id,template,created_by)
+  VALUES (cpb,b,bb,cb,'Other',sgb,'Hi',ub);
  INSERT INTO booking_links (id,tenant_id,customer_id,branch_id,conversation_id,purpose,token_digest,expires_at,created_by)
   VALUES (gen_random_uuid(),b,custb,bb,cvb,'booking',dig,now() + interval '7 days',ub);
  PERFORM set_config('app.tenant_id', a::text, true);
@@ -173,6 +188,10 @@ BEGIN
  INSERT INTO channel_accounts (id,tenant_id,branch_id,kind) VALUES (ca,a,ba,'zalo_personal'), (ca2,a,ba2,'zalo_personal');
  INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
   VALUES (cv,a,ca,ba,'user','a',cust,now(),now()), (cv2,a,ca2,ba2,'user','a2',cust,now(),now());
+ INSERT INTO segments (id,tenant_id,branch_id,name,filter,filter_version,created_by)
+  VALUES (sga,a,ba,'VIP','{}',1,u1);
+ INSERT INTO campaigns (id,tenant_id,branch_id,channel_account_id,name,segment_id,template,created_by)
+  VALUES (cp1,a,ba,ca,'Campaign',sga,'Hello',u1), (cp2,a,ba2,ca2,'Campaign 2',sga,'Hello',u1);
  INSERT INTO services (id,tenant_id,name,duration_minutes) VALUES (svc,a,'Massage',60);
  INSERT INTO branch_services (tenant_id,branch_id,service_id) VALUES (a,ba,svc), (a,ba2,svc);
  INSERT INTO resources (id,tenant_id,branch_id,name,kind) VALUES (res,a,ba,'Room','room'), (res2,a,ba2,'Room','room');
@@ -186,6 +205,11 @@ BEGIN
    (lk2,a,cust,ba2,cv2,'booking',sha256(gen_random_uuid()::text::bytea),now() + interval '1 minute',u1);
  INSERT INTO booking_links (id,tenant_id,customer_id,branch_id,conversation_id,purpose,appointment_id,token_digest,expires_at,created_by)
   VALUES (lkp,a,cust,ba,cv,'proposal',appt,sha256(gen_random_uuid()::text::bytea),now() + interval '24 hours',u1);
+ -- A campaign booking link at the campaign's branch (0070).
+ INSERT INTO booking_links (id,tenant_id,customer_id,branch_id,conversation_id,purpose,campaign_id,token_digest,expires_at,created_by)
+  VALUES (lkc,a,cust,ba,cv,'booking',cp1,sha256(gen_random_uuid()::text::bytea),now() + interval '7 days',u1);
+ SELECT count(*) INTO n FROM booking_links WHERE id = lkc AND campaign_id = cp1;
+ IF n <> 1 THEN RAISE EXCEPTION 'booking_links campaign_id not stored'; END IF;
  SELECT count(*) INTO n FROM booking_links
   WHERE id = lk AND revoked_at IS NULL AND created_at = now() AND updated_at IS NOT NULL;
  IF n <> 1 THEN RAISE EXCEPTION 'booking_links defaults differ'; END IF;
@@ -209,6 +233,11 @@ BEGIN
   -- A proposal link of branch 2 (its own conversation) cannot point at an appointment of branch 1.
   (jsonb_build_object('purpose', 'proposal', 'appointment_id', appt, 'branch_id', ba2,
    'conversation_id', cv2), '23503', 'booking_links_appointment_fk'),
+  -- campaign_id: same tenant and branch as the link, 'booking' links only (0070).
+  (jsonb_build_object('campaign_id', cp2), '23503', 'booking_links_campaign_fk'),
+  (jsonb_build_object('campaign_id', gen_random_uuid()), '23503', 'booking_links_campaign_fk'),
+  (jsonb_build_object('campaign_id', cpb), '23503', 'booking_links_campaign_fk'),
+  (jsonb_build_object('purpose', 'proposal', 'appointment_id', appt, 'campaign_id', cp1), '23514', 'booking_links_campaign_purpose'),
   (jsonb_build_object('tenant_id', b, 'customer_id', custb, 'branch_id', bb, 'conversation_id', cvb, 'created_by', ub), '42501', NULL)
  ) AS v(p, c, k) LOOP
   BEGIN
@@ -355,7 +384,7 @@ BEGIN
   END;
  END LOOP;
  -- FORCE RLS: each tenant sees its own rows only.
- FOR r IN SELECT * FROM (VALUES ('booking_links', 3, 1), ('appointment_holds', 3, 0)) AS v(t, na, nb) LOOP
+ FOR r IN SELECT * FROM (VALUES ('booking_links', 4, 1), ('appointment_holds', 3, 0)) AS v(t, na, nb) LOOP
   PERFORM set_config('app.tenant_id', a::text, true);
   EXECUTE format('SELECT count(*) FROM %I', r.t) INTO n;
   IF n <> r.na THEN RAISE EXCEPTION '%: % rows in A, expected %', r.t, n, r.na; END IF;

@@ -760,9 +760,11 @@ describe('migrations 0000-0003: tenant tables', () => {
           'tenant_id',
         ]),
         // S4-03b, migration 0056: never revoked_at / released_at, created_at or updated_at.
+        // S6-04b, migration 0070: campaign_id at INSERT only.
         ...insert('booking_links', [
           'appointment_id',
           'branch_id',
+          'campaign_id',
           'conversation_id',
           'created_by',
           'customer_id',
@@ -2537,6 +2539,9 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   '0057_s4_appointment_refs.sql': ['customer_clinical_notes_appointment_fk'],
   // S5-03b: FK of the new nullable acknowledgement user to users; SELECT revoked/restored around validation.
   '0064_s5_appointment_reminders.sql': ['appointments_performer_ack_by_fk'],
+  // S6-04b: FK of the new nullable booking_links.campaign_id (null on every row) to campaigns;
+  // SELECT revoked/restored around validation, as in 0056.
+  '0070_s6_booking_links_campaign.sql': ['booking_links_campaign_fk'],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.
@@ -2903,6 +2908,27 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     );
     expect(statements[fk + 1]?.trim()).toMatch(
       /GRANT SELECT ON TABLE "appointments" TO spa_migrator$/,
+    );
+    expect(text).not.toMatch(
+      /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security|BYPASSRLS)/i,
+    );
+  });
+
+  it('0070 validates the booking_links FK to campaigns without a FORCE RLS join', () => {
+    const text = readFileSync(
+      new URL('../../db/migrations/0070_s6_booking_links_campaign.sql', import.meta.url),
+      'utf8',
+    );
+    const statements = sqlStatements(text);
+    const fk = statements.findIndex((s) =>
+      s.includes('ADD CONSTRAINT "booking_links_campaign_fk"'),
+    );
+    expect(fk).toBeGreaterThan(0);
+    expect(statements[fk - 1]?.trim()).toMatch(
+      /REVOKE SELECT ON TABLE "booking_links" FROM spa_migrator$/,
+    );
+    expect(statements[fk + 1]?.trim()).toMatch(
+      /GRANT SELECT ON TABLE "booking_links" TO spa_migrator$/,
     );
     expect(text).not.toMatch(
       /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security|BYPASSRLS)/i,

@@ -1,7 +1,8 @@
 // S4-03b, migration 0056: booking_links and appointment_holds under real spa_app grants and FORCE
 // RLS, through withTenant with two tenants; plus the decision 34 lock point (branch_performers rows
 // locked FOR NO KEY UPDATE) proved on two real spa_app connections. Digests are local sha256 values
-// of random bytes, never a real token.
+// of random bytes, never a real token. S6-04b, migration 0070: booking_links.campaign_id (INSERT
+// only, composite FK to a campaign of the same tenant and branch).
 import { createHash, randomBytes } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -103,6 +104,7 @@ async function fixture() {
     branchId,
     otherBranchId,
     userId,
+    accountId,
     customerId,
     conversationId,
     linkId,
@@ -188,6 +190,7 @@ describe('booking_links and appointment_holds as spa_app', () => {
     ['UPDATE customer_id', sql`UPDATE booking_links SET customer_id = customer_id`],
     ['UPDATE purpose', sql`UPDATE booking_links SET purpose = purpose`],
     ['UPDATE tenant_id', sql`UPDATE booking_links SET tenant_id = tenant_id`],
+    ['UPDATE campaign_id', sql`UPDATE booking_links SET campaign_id = campaign_id`],
   ] as const)('booking_links: cannot %s (42501)', async (_what, statement) => {
     const a = await fixture();
     expect(await sqlState(asApp(a.tenantId, statement))).toBe('42501');
@@ -204,6 +207,37 @@ describe('booking_links and appointment_holds as spa_app', () => {
       expect(await sqlState(asApp(a.tenantId, statement))).toBe('42501');
     },
   );
+
+  it('booking_links: spa_app inserts a campaign link; a campaign of another tenant is refused (23503)', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    // One segment and one campaign at the fixture branch of each tenant (as the 0069 seed).
+    const seedCampaign = async (f: typeof a) => {
+      const segmentId = uuidv7();
+      const campaignId = uuidv7();
+      await withTenant(f.tenantId, async (tx) => {
+        await tx.execute(sql`INSERT INTO segments
+          (id, tenant_id, branch_id, name, filter, filter_version, created_by)
+          VALUES (${segmentId}, ${f.tenantId}, ${f.branchId}, 'VIP', '{}', 1, ${f.userId})`);
+        await tx.execute(sql`INSERT INTO campaigns
+          (id, tenant_id, branch_id, channel_account_id, name, segment_id, template, created_by)
+          VALUES (${campaignId}, ${f.tenantId}, ${f.branchId}, ${f.accountId}, 'Campaign',
+            ${segmentId}, 'Hello', ${f.userId})`);
+      });
+      return campaignId;
+    };
+    const campaignA = await seedCampaign(a);
+    const campaignB = await seedCampaign(b);
+    const insertCampaignLink = (campaignId: string) => sql`INSERT INTO booking_links
+      (id,tenant_id,customer_id,branch_id,conversation_id,purpose,campaign_id,token_digest,expires_at,created_by)
+      VALUES (${uuidv7()},${a.tenantId},${a.customerId},${a.branchId},${a.conversationId},'booking',
+        ${campaignId},${newDigest()},now() + interval '7 days',${a.userId})
+      RETURNING campaign_id`;
+    expect(await rows(a.tenantId, insertCampaignLink(campaignA))).toEqual([
+      { campaign_id: campaignA },
+    ]);
+    expect(await sqlState(asApp(a.tenantId, insertCampaignLink(campaignB)))).toBe('23503');
+  });
 
   it('booking_links: revokes once, the first revocation stays', async () => {
     const a = await fixture();
