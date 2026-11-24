@@ -385,6 +385,7 @@ Gói của tenant không có tính năng `campaign` (theo đề xuất (a) của
 | `CAMPAIGN_LIMIT_REACHED` | 409 | “Đã đạt giới hạn: tối đa 5 campaign đang lên lịch hoặc đang gửi mỗi cơ sở, 5.000 người nhận mỗi campaign.” |
 | `CAMPAIGN_SELF_APPROVAL` | 403 | “Không thể tự duyệt campaign do chính bạn tạo.” |
 | `CAMPAIGN_CHANNEL_UNAVAILABLE` | 422 | “Tài khoản Zalo chưa kết nối hoặc không thuộc cơ sở này.” |
+| `CAMPAIGN_SEGMENT_UNAVAILABLE` | 422 | “Segment đã lưu trữ, chọn segment khác.” |
 | `VERSION_CONFLICT` | 409 | Mã chung đã có: “Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.” |
 | `INVALID_TRANSITION` | 409 | Mã chung đã có (§7.2): “Không thể chuyển campaign sang trạng thái này.” |
 

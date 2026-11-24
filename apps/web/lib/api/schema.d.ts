@@ -832,6 +832,23 @@ export interface paths {
     patch: operations['patchCampaign'];
     trace?: never;
   };
+  '/campaigns/{id}/approve': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Approve a pending campaign: snapshot, schedule and dispatch job. */
+    post: operations['approveCampaign'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/campaigns/{id}/cancel': {
     parameters: {
       query?: never;
@@ -860,6 +877,57 @@ export interface paths {
     put?: never;
     /** Pause a scheduled or running campaign. */
     post: operations['pauseCampaign'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/campaigns/{id}/reject': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Reject a pending campaign with a reason. */
+    post: operations['rejectCampaign'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/campaigns/{id}/resume': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Resume a paused campaign (scheduled before its start, else running). */
+    post: operations['resumeCampaign'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/campaigns/{id}/schedule': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Schedule a draft or rejected campaign without the approval step. */
+    post: operations['scheduleCampaign'];
     delete?: never;
     options?: never;
     head?: never;
@@ -5308,6 +5376,10 @@ export interface components {
       note?: string;
       /** @enum {string} */
       reasonCode: 'customer_request' | 'unavailable' | 'other';
+      version: number;
+    };
+    RejectCampaignBodyDto: {
+      reason: string;
       version: number;
     };
     RejectDto: {
@@ -11339,7 +11411,108 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), or Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  approveCampaign: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CampaignActionBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CampaignDto'];
+        };
+      };
+      /** @description Invalid body or unknown key (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing permission (PERMISSION_DENIED), plan without campaign (CAMPAIGN_DISABLED) or self approval (CAMPAIGN_SELF_APPROVAL). Not a same-origin request (FORBIDDEN). The user lacks the functional permission campaign.approve at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Campaign or segment outside scope, missing or in another tenant. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT), status that does not allow it (INVALID_TRANSITION) or too many recipient candidates (CAMPAIGN_LIMIT_REACHED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -11440,7 +11613,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), or Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -11541,7 +11714,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), or Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -11554,6 +11727,309 @@ export interface operations {
       503: {
         headers: {
           /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  rejectCampaign: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RejectCampaignBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CampaignDto'];
+        };
+      };
+      /** @description Invalid body or unknown key (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing permission (PERMISSION_DENIED), plan without campaign (CAMPAIGN_DISABLED) or self approval (CAMPAIGN_SELF_APPROVAL). Not a same-origin request (FORBIDDEN). The user lacks the functional permission campaign.approve at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Campaign or segment outside scope, missing or in another tenant. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT), status that does not allow it (INVALID_TRANSITION) or too many recipient candidates (CAMPAIGN_LIMIT_REACHED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  resumeCampaign: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CampaignActionBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CampaignDto'];
+        };
+      };
+      /** @description Invalid body or unknown key (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing permission (PERMISSION_DENIED), plan without campaign (CAMPAIGN_DISABLED) or self approval (CAMPAIGN_SELF_APPROVAL). Not a same-origin request (FORBIDDEN). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Campaign or segment outside scope, missing or in another tenant. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT), status that does not allow it (INVALID_TRANSITION) or too many recipient candidates (CAMPAIGN_LIMIT_REACHED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  scheduleCampaign: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CampaignActionBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CampaignDto'];
+        };
+      };
+      /** @description Invalid body or unknown key (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing permission (PERMISSION_DENIED), plan without campaign (CAMPAIGN_DISABLED) or self approval (CAMPAIGN_SELF_APPROVAL). Not a same-origin request (FORBIDDEN). The user lacks the functional permission campaign.approve at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Campaign or segment outside scope, missing or in another tenant. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Stale version (VERSION_CONFLICT), status that does not allow it (INVALID_TRANSITION) or too many recipient candidates (CAMPAIGN_LIMIT_REACHED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
           'Retry-After'?: number;
           [name: string]: unknown;
         };
@@ -11642,7 +12118,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), or Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;

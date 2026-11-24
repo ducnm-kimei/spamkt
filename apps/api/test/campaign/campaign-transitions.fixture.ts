@@ -1,5 +1,6 @@
 // TEST-ONLY (S6-08b): the world of the campaign transition tests (tenant with branches A and B,
 // a second tenant, a tenant whose plan lacks campaign) and helpers to force a campaign state.
+// S6-08c: a second owner (o2), a second manager at A (ma2), an account and a segment at B.
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
 import { type SQL, sql } from 'drizzle-orm';
@@ -15,7 +16,7 @@ import { send } from '../support/http.js';
 import { config, json, type Server, type SignedIn, signedIn } from '../support/session-http.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
-export type Key = 'owner' | 'ma' | 'mb' | 'mc' | 'sa' | 'foreign' | 'noPlan';
+export type Key = 'owner' | 'o2' | 'ma' | 'ma2' | 'mb' | 'mc' | 'sa' | 'foreign' | 'noPlan';
 export type Campaign = Record<string, unknown> & { id: string; status: string; version: number };
 const DAY = '2011-03-11';
 
@@ -40,11 +41,11 @@ export async function transitionWorld() {
   const tenantOf = (key: Key) =>
     key === 'foreign' ? otherTenant : key === 'noPlan' ? planless : tenant;
   const actors = {} as Record<Key, SignedIn>;
-  for (const key of ['owner', 'ma', 'mb', 'mc', 'sa', 'foreign', 'noPlan'] as const)
+  for (const key of ['owner', 'o2', 'ma', 'ma2', 'mb', 'mc', 'sa', 'foreign', 'noPlan'] as const)
     actors[key] = await signedIn(tenantOf(key), `Staff ${key}`);
   const [A, B, F, N] = [uuidv7(), uuidv7(), uuidv7(), uuidv7()];
   for (const [t, keys, list] of [
-    [tenant, ['owner', 'ma', 'mb', 'mc', 'sa'], [A, B]],
+    [tenant, ['owner', 'o2', 'ma', 'ma2', 'mb', 'mc', 'sa'], [A, B]],
     [otherTenant, ['foreign'], [F]],
     [planless, ['noPlan'], [N]],
   ] as const)
@@ -62,12 +63,14 @@ export async function transitionWorld() {
       });
       const roleOf = {
         owner: ids.owner,
+        o2: ids.owner,
         ma: ids.manager,
+        ma2: ids.manager,
         mb: ids.manager,
         mc: creatorOnly,
         sa: ids.sale,
       };
-      const branchOf = { ma: A, mb: B, mc: A, sa: A };
+      const branchOf = { ma: A, ma2: A, mb: B, mc: A, sa: A };
       for (const key of keys)
         await tx.insert(userBranchRoles).values({
           tenantId: t,
@@ -87,6 +90,7 @@ export async function transitionWorld() {
     return id;
   };
   const accA = await account(tenant, A);
+  const accB = await account(tenant, B);
   const accF = await account(otherTenant, F);
   const accN = await account(planless, N);
   const customers: { customer: string; conversation: string }[] = [];
@@ -131,6 +135,7 @@ export async function transitionWorld() {
   };
   const segA = await segmentOf('owner', A);
   const segA2 = await segmentOf('owner', A);
+  const segB = await segmentOf('owner', B);
   const segF = await segmentOf('foreign', F);
   const segN = uuidv7();
   await asOwnerTenant(planless, (c) =>
@@ -198,6 +203,19 @@ export async function transitionWorld() {
         ],
       ),
     );
+  /** Sets tenants.settings.campaign.approvalRequired of the main tenant. */
+  const approval = (on: boolean) =>
+    asOwnerTenant(tenant, (c) =>
+      c.query(
+        `UPDATE tenants SET settings = jsonb_set(COALESCE(settings, '{}'::jsonb), '{campaign}',
+           COALESCE(settings->'campaign', '{}'::jsonb) || jsonb_build_object('approvalRequired', $2::boolean))
+         WHERE id = $1`,
+        [tenant, on],
+      ),
+    );
+  /** Runs one statement as the table owner in the main tenant. */
+  const exec = (text: string, params: unknown[] = []) =>
+    asOwnerTenant(tenant, (c) => c.query(text, params));
   const rows = <T extends Record<string, unknown>>(q: SQL) =>
     withTenant(tenant, async (tx) => (await tx.execute<T>(q)).rows);
   const close = async () => {
@@ -208,8 +226,13 @@ export async function transitionWorld() {
     tenant,
     actors,
     A,
+    B,
+    accB,
     segA,
     segA2,
+    segB,
+    approval,
+    exec,
     call,
     create,
     planlessCampaign,

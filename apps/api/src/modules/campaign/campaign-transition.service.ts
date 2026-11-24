@@ -1,14 +1,15 @@
-// S6-08b; CLAUDE.md invariants 1, 2, 6, 8. Campaign edit, submit, pause and cancel: permissions,
-// plan, scope, version and the status table are rechecked in withTenant; every status change goes
-// through applyCampaignTransition.
+// S6-08b/c; CLAUDE.md invariants 1, 2, 6, 8. Campaign edit, submit, pause, cancel, approve, reject,
+// schedule and resume: permissions, plan, scope, version and the status table are rechecked in
+// withTenant; every status change goes through applyCampaignTransition.
 import { Inject, Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
+import { type SQL, sql } from 'drizzle-orm';
 import { type Tx, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
-import { effectiveOf } from '../booking/booking-access.js';
+import { effectiveOf, requireAny } from '../booking/booking-access.js';
+import { PERMISSION_DENIED as DENIED } from '../rbac/permission.guard.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import {
   campaignViewWhere,
@@ -24,6 +25,7 @@ import {
   type CampaignTransitionAudit,
   skipPendingRecipients,
 } from './campaign-transition.repository.js';
+import * as active from './campaign-schedule.repository.js';
 import * as repo from './campaign.repository.js';
 import { tenantCampaignSettings } from './segment-preview.repository.js';
 
@@ -53,13 +55,14 @@ export class CampaignTransitionService {
 
   private run(
     actor: Actor,
-    need: 'create' | 'view',
+    need: 'create' | 'view' | 'approve',
     id: string,
     fn: (tx: Tx, p: shared.EffectivePermissions, row: Row) => Promise<Row>,
   ): Promise<Row> {
     return withTenant(actor.tenantId, async (tx) => {
       const p = await effectiveOf(tx, actor.userId);
       if (need === 'create') requireCampaignCreate(p);
+      else if (need === 'approve') requireAny(p, ['campaign.approve']);
       else requireCampaignView(p);
       await requireCampaignEnabled(tx);
       const row = await repo.findCampaign(tx, campaignViewWhere(p, actor.userId), id, true);
@@ -69,8 +72,14 @@ export class CampaignTransitionService {
   }
 
   /** Throws 409/403 unless the status table lets this user move `row` to `to`. */
-  private check(p: shared.EffectivePermissions, userId: string, row: Row, to: string) {
-    const roles = (['create', 'approve'] as const).filter((r) =>
+  private check(
+    p: shared.EffectivePermissions,
+    userId: string,
+    row: Row,
+    to: string,
+    only?: readonly ('create' | 'approve')[],
+  ) {
+    const roles = (only ?? (['create', 'approve'] as const)).filter((r) =>
       keyCovers(p, `campaign.${r}`, row.branchId),
     );
     const r = shared.checkCampaignTransition({
@@ -238,5 +247,130 @@ export class CampaignTransitionService {
 
   cancel(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
     return this.move(actor, id, raw, c, { to: 'cancelled' });
+  }
+
+  /**
+   * Entering scheduled/running: account, start (approve/schedule only), live segment, recipient
+   * limit, then the branch lock (after the row lock) and at most 5 scheduled|running per branch.
+   */
+  private async enter(tx: Tx, row: Row, startRules: shared.CampaignSettings | null) {
+    if (!(await repo.channelAccountUsable(tx, row.channelAccountId, row.branchId)))
+      throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
+    const start = row.startsAt === null ? Number.NaN : Date.parse(row.startsAt);
+    if (startRules !== null && !shared.startsAtAllowed(start, Date.now(), startRules))
+      throw fail(422, C.OUTSIDE_SEND_WINDOW);
+    const segment = await active.activeSegment(tx, row.segmentId);
+    if (segment === undefined) throw fail(422, C.CAMPAIGN_SEGMENT_UNAVAILABLE);
+    const filter = shared.parseSegmentFilter(segment.filterVersion, segment.filter);
+    if (!filter.ok) throw fail(422, C.CAMPAIGN_SEGMENT_UNAVAILABLE);
+    const n = await repo.countRecipientCandidates(tx, filter.filter, row.channelAccountId);
+    if (n > shared.CAMPAIGN_LIMITS.recipientsPerCampaign) throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
+    await active.lockActive(tx, row.branchId);
+    if (
+      (await active.activeCount(tx, row.branchId, row.id)) >= shared.CAMPAIGN_LIMITS.activePerBranch
+    )
+      throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
+    return segment;
+  }
+
+  /** approve, reject, schedule: Q-52 (a) gates, version, status table, entry checks, snapshot. */
+  private decide(
+    actor: Actor,
+    id: string,
+    raw: unknown,
+    c: AuditContext | undefined,
+    kind: 'approve' | 'reject' | 'schedule',
+  ) {
+    return this.run(actor, 'approve', id, async (tx, p, row) => {
+      if (!keyCovers(p, 'campaign.approve', row.branchId)) throw scopedNotFound();
+      const settings = shared.effectiveCampaignSettings(await tenantCampaignSettings(tx));
+      const all = shared.scopeOf(p, 'campaign.approve')?.all === true;
+      if (kind === 'schedule') {
+        if (!all && settings.approvalRequired) throw fail(403, DENIED);
+      } else {
+        if (sameId(row.createdBy, actor.userId)) throw fail(403, C.CAMPAIGN_SELF_APPROVAL);
+        if (settings.approvalRequired && !all) throw fail(403, DENIED);
+      }
+      const body =
+        kind === 'reject'
+          ? shared.campaignRejectSchema.safeParse(raw)
+          : shared.campaignActionBodySchema.safeParse(raw);
+      if (!body.success) throw fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
+      const version = body.data.version;
+      if (version !== row.version) throw fail(409, C.VERSION_CONFLICT);
+      const from = kind === 'schedule' ? ['draft', 'rejected'] : ['pending_approval'];
+      if (!from.includes(row.status)) throw fail(409, C.INVALID_TRANSITION);
+      const to = kind === 'reject' ? 'rejected' : 'scheduled';
+      this.check(p, actor.userId, row, to, ['approve']);
+      let set: SQL[];
+      if ('reason' in body.data) {
+        set = [sql`rejection_reason = ${body.data.reason}`];
+      } else {
+        const segment = await this.enter(tx, row, settings);
+        const rules = {
+          sendWindowStart: settings.sendWindowStart,
+          sendWindowEnd: settings.sendWindowEnd,
+          maxPerCustomer7d: settings.maxPerCustomer7d,
+          autoPauseErrorPct: settings.autoPauseErrorPct,
+        };
+        set = [
+          sql`filter_snapshot = ${JSON.stringify(segment.filter)}::jsonb,
+            filter_version = ${segment.filterVersion}, rules_snapshot = ${JSON.stringify(rules)}::jsonb,
+            approved_by = ${actor.userId}::uuid, approved_at = clock_timestamp(),
+            edited_since_approval = false, rejection_reason = NULL`,
+        ];
+      }
+      const saved = await applyCampaignTransition(tx, this.audit, {
+        row,
+        to,
+        version,
+        actorUserId: actor.userId,
+        reasonCode: kind === 'schedule' ? 'direct' : null,
+        set,
+        audit: { action: kind === 'reject' ? 'campaign.rejected' : 'campaign.approved' },
+        context: c,
+      });
+      if (to === 'scheduled') await active.enqueueCampaignDispatch(tx, row.id, saved.version);
+      return saved;
+    });
+  }
+
+  approve(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
+    return this.decide(actor, id, raw, c, 'approve');
+  }
+
+  reject(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
+    return this.decide(actor, id, raw, c, 'reject');
+  }
+
+  schedule(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
+    return this.decide(actor, id, raw, c, 'schedule');
+  }
+
+  /** paused|auto_paused → scheduled before the start, else running; never an edited campaign. */
+  resume(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
+    return this.run(actor, 'view', id, async (tx, p, row) => {
+      const body = shared.campaignActionBodySchema.safeParse(raw);
+      if (!body.success) throw fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
+      if (body.data.version !== row.version) throw fail(409, C.VERSION_CONFLICT);
+      const from = row.status;
+      if ((from !== 'paused' && from !== 'auto_paused') || row.startsAt === null)
+        throw fail(409, C.INVALID_TRANSITION);
+      const to = shared.resumeTarget(Date.parse(row.startsAt), Date.now());
+      this.check(p, actor.userId, row, to);
+      await this.enter(tx, row, null);
+      const saved = await applyCampaignTransition(tx, this.audit, {
+        row,
+        to,
+        version: body.data.version,
+        actorUserId: actor.userId,
+        reasonCode: null,
+        set: [sql`pause_reason = NULL, paused_at = NULL`],
+        audit: { action: 'campaign.resumed', after: { from } },
+        context: c,
+      });
+      await active.enqueueCampaignDispatch(tx, row.id, saved.version);
+      return saved;
+    });
   }
 }

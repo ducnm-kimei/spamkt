@@ -1,4 +1,4 @@
-// S6-08a/b: campaign API contract (create/patch/action bodies, list query, DTO, error codes). Pure.
+// S6-08a/b/c: campaign API contract (create/patch/action bodies, list query, DTO, error codes). Pure.
 import { z } from 'zod';
 import { isWellFormedText } from './auth.ts';
 import { isInSendWindow } from './campaign-rules.ts';
@@ -17,6 +17,7 @@ export const CAMPAIGN_ERROR_CODES = {
   CAMPAIGN_LIMIT_REACHED: 'CAMPAIGN_LIMIT_REACHED',
   CAMPAIGN_SELF_APPROVAL: 'CAMPAIGN_SELF_APPROVAL',
   CAMPAIGN_CHANNEL_UNAVAILABLE: 'CAMPAIGN_CHANNEL_UNAVAILABLE',
+  CAMPAIGN_SEGMENT_UNAVAILABLE: 'CAMPAIGN_SEGMENT_UNAVAILABLE',
   VERSION_CONFLICT: 'VERSION_CONFLICT',
   INVALID_TRANSITION: 'INVALID_TRANSITION',
 } as const;
@@ -53,6 +54,17 @@ export const campaignPatchSchema = z.strictObject({
 export type CampaignPatchBody = z.infer<typeof campaignPatchSchema>;
 /** Body of submit, pause and cancel. */
 export const campaignActionBodySchema = z.strictObject({ version: campaignVersion });
+/** S6-08c: body of reject. The reason lives only in campaigns.rejection_reason (never audit/log). */
+export const campaignRejectSchema = z.strictObject({
+  version: campaignVersion,
+  reason: z
+    .string()
+    .max(4000)
+    .refine((s) => !s.includes('\u0000') && isWellFormedText(s), 'NUL or lone surrogate')
+    .transform((s) => s.trim())
+    .refine((s) => [...s].length >= 1 && [...s].length <= 500, 'not 1-500 chars'),
+});
+export type CampaignRejectBody = z.infer<typeof campaignRejectSchema>;
 
 export const campaignListQuerySchema = z.strictObject({
   status: z.enum(CAMPAIGN_STATUSES).optional(),

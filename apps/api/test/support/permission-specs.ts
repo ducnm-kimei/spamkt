@@ -569,6 +569,38 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     body: () => ({ version: 1 }),
     note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaign-transitions-http.test.ts.',
   },
+  // S6-08c: approve, reject, schedule (campaign.approve) and resume (creator or approver). The
+  // campaign lookup precedes the body, so the literal :id is 404 after the permission gate.
+  // Four cases with scope and tenant: test/campaign/campaign-approval-http.test.ts.
+  'POST /campaigns/:id/approve': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
+    note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaign-approval-http.test.ts.',
+  },
+  'POST /campaigns/:id/reject': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1, reason: 'Noi dung chua phu hop' }),
+    note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaign-approval-http.test.ts.',
+  },
+  'POST /campaigns/:id/schedule': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
+    note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaign-approval-http.test.ts.',
+  },
+  'POST /campaigns/:id/resume': {
+    kind: 'none',
+    anyOf: ['campaign.create', 'campaign.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
+    note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaign-approval-http.test.ts.',
+  },
   'GET /quick-replies': { kind: 'none' },
   'POST /quick-replies': {
     kind: 'none',
