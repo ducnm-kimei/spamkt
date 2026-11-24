@@ -15,6 +15,7 @@ import { useToast } from '@/components/ui/toast';
 import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { conversationAvatarOf } from '@/lib/inbox/model';
+import { OptOutMenu } from './opt-out-menu';
 
 type Profile = components['schemas']['CustomerDetailDto'];
 
@@ -55,8 +56,9 @@ export function ProfileHeader({ profile }: Readonly<{ profile: Profile }>) {
       />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <h1 className="text-2xl font-bold break-words text-ink">{name}</h1>
-        {profile.tags.length > 0 ? (
+        {profile.tags.length > 0 || profile.optedOut ? (
           <div className="flex flex-wrap gap-1">
+            {profile.optedOut ? <Badge tone="warning">{t('optOut.label')}</Badge> : null}
             {profile.tags.map((tag) => (
               <Badge key={tag.id} tone={toneOf(tag.color)}>
                 {tag.name}
@@ -71,6 +73,9 @@ export function ProfileHeader({ profile }: Readonly<{ profile: Profile }>) {
           {' · '}
           {t('profile.source', { name: t(`source.${profile.source}`) })}
         </p>
+        {profile.optedOut && profile.optOutSource ? (
+          <p className="text-xs text-ink-muted">{t(`optOut.hint.${profile.optOutSource}`)}</p>
+        ) : null}
       </div>
       {showButton ? (
         phones === null ? (
@@ -83,6 +88,7 @@ export function ProfileHeader({ profile }: Readonly<{ profile: Profile }>) {
           </Button>
         )
       ) : null}
+      <OptOutMenu profile={profile} />
     </header>
   );
 }
