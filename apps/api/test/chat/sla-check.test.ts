@@ -164,6 +164,7 @@ describe('sla.check runner (S3-16c)', () => {
       'appointment.notify',
       'shift.notify',
       'reminder.appointment',
+      'customer.opt_out_detect',
     ]);
     expect(found[0]!.concurrency).toBe(4);
   });

@@ -60,6 +60,14 @@ export const JOB_CATALOGUE = {
     data: { 1: z.strictObject({ appointmentId: uuid, proposedStartsAt: z.iso.datetime() }) },
   },
   'booking.pending_overdue': { queue: 'reminder', data: { 1: jobData({ appointmentId: uuid }) } },
+  // S6-06b (Q-51 1a; invariants 4, 7): an inbound message that matched an opt-out keyword. Ids and
+  // the message time only, never its text; the runner re-reads and re-checks the message.
+  'customer.opt_out_detect': {
+    queue: 'reminder',
+    data: {
+      1: z.strictObject({ messageId: uuid, conversationId: uuid, sentAt: z.iso.datetime() }),
+    },
+  },
   // S4-11a: in-app notification of an appointment event to the staff who may see and approve it.
   // Ids and the kind only (invariant 7); the runner re-reads the appointment.
   'appointment.notify': {

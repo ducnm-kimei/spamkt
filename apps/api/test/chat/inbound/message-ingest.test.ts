@@ -604,3 +604,95 @@ describe('live message push producer (S3-15d2)', () => {
     expect(await pushJobs(f)).toHaveLength(1);
   });
 });
+
+// S6-06b (Q-51 1a; invariants 4, 7): an exact opt-out keyword from the customer commits one
+// ids-only `customer.opt_out_detect` job with the message, in the same transaction; anything else
+// commits none. The message and its message.received event are written either way.
+const optOutJobs = (f: Fixture) =>
+  withTenant(
+    f.tenantId,
+    async (tx) =>
+      (
+        await tx.execute<{ id: string; payload: { data: Record<string, unknown> } }>(sql`
+      SELECT id, payload FROM outbox_events WHERE event_type = 'queue.job'
+        AND payload->>'type' = 'customer.opt_out_detect'`)
+      ).rows,
+  );
+const receivedEvents = (f: Fixture) =>
+  withTenant(
+    f.tenantId,
+    async (tx) =>
+      (await tx.execute(sql`SELECT id FROM outbox_events WHERE event_type = 'message.received'`))
+        .rows,
+  );
+describe('opt-out keyword producer (S6-06b)', () => {
+  it.each(['Dừng.', 'STOP', 'khong nhan tin'])(
+    'commits exactly one ids-only job for %s, with the message and its event',
+    async (text) => {
+      const f = await fixture();
+      const m = event(f, { text });
+      await f.fake.inject(m);
+      const outcomes = consume(f);
+      await drained(f, outcomes, 2);
+      const data = await snapshot(f);
+      expect(data.messages).toHaveLength(1);
+      expect(await receivedEvents(f)).toHaveLength(1);
+      const jobs = await optOutJobs(f);
+      expect(jobs).toHaveLength(1);
+      const msg = data.messages[0]!;
+      expect(jobs[0]!.payload.data).toEqual({
+        messageId: msg.id,
+        conversationId: data.conversations[0]!.id,
+        sentAt: new Date(msg.sent_at).toISOString(),
+      });
+      const outbox = await withTenant(f.tenantId, async (tx) =>
+        JSON.stringify((await tx.execute(sql`SELECT payload FROM outbox_events`)).rows),
+      );
+      for (const leak of [text, 'Dừng', 'dung', 'STOP', 'khong nhan tin']) {
+        expect(outbox).not.toContain(leak);
+        expect(logs.join('')).not.toContain(leak);
+      }
+    },
+  );
+  it.each([
+    ['a longer sentence', { text: 'dừng lại nhé' }],
+    ['another word after stop', { text: 'stop spam' }],
+    ['a non-keyword', { text: 'huy' }],
+    ['a text over 200 characters', { text: `dung ${'a'.repeat(250)}` }],
+    [
+      'a photo',
+      {
+        text: 'stop',
+        msgType: 'chat.photo',
+        attachment: {
+          href: 'https://example.vn/a.jpg',
+          thumb: null,
+          description: null,
+          params: null,
+        },
+      },
+    ],
+    [
+      'the spa phone (other_device)',
+      { text: 'dừng', origin: 'other_device', direction: 'outbound' },
+    ],
+  ] as const)('commits no job for %s', async (_label, overrides) => {
+    const f = await fixture();
+    await f.fake.inject(event(f, overrides as Partial<InboundMessage>));
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    expect((await snapshot(f)).messages).toHaveLength(1);
+    expect(await optOutJobs(f)).toEqual([]);
+  });
+  it('keeps one message and one job when the same message is delivered twice', async () => {
+    const f = await fixture();
+    const m = event(f, { text: 'dung' });
+    await f.fake.inject(m);
+    f.setReplay();
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 4);
+    expect((await snapshot(f)).messages).toHaveLength(1);
+    expect(await optOutJobs(f)).toHaveLength(1);
+  });
+});
