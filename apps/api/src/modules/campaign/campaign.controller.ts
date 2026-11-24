@@ -1,6 +1,7 @@
-// S6-08a/b: campaign drafts (create, list, detail) and edit/submit/pause/cancel, no-store; the
-// services recheck grants, plan and scope in withTenant. Reading, pausing and cancelling need
-// campaign.create or campaign.approve, checked by the service.
+// S6-08a/b/c: campaign drafts (create, list, detail), edit/submit/pause/cancel and
+// approve/reject/schedule/resume, no-store; the services recheck grants, plan and scope in
+// withTenant. Reading, pausing, cancelling and resuming need campaign.create or campaign.approve,
+// checked by the service.
 import {
   applyDecorators,
   Controller,
@@ -50,6 +51,9 @@ export class CreateCampaignBodyDto {
 }
 export class CampaignActionBodyDto {
   @ApiProperty({ type: 'integer', minimum: 1, maximum: 2147483647 }) version!: number;
+}
+export class RejectCampaignBodyDto extends CampaignActionBodyDto {
+  @ApiProperty({ type: String, minLength: 1, maxLength: 500 }) reason!: string;
 }
 export class PatchCampaignBodyDto extends CampaignActionBodyDto {
   @ApiPropertyOptional({ type: String, minLength: 1, maxLength: 120 }) name?: string;
@@ -133,10 +137,11 @@ const move = (
     ),
     ApiProblemResponse(
       422,
-      'Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), or Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE).',
+      'Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE).',
     ),
   );
 const KEY = 'campaign.create';
+const APPROVE = 'campaign.approve';
 
 @ApiTags('campaign')
 @Controller('campaigns')
@@ -219,5 +224,36 @@ export class CampaignController {
   @move('cancelCampaign', 'Cancel a campaign for good.')
   async cancel(@Req() req: Request, @Param('id') id: string): Promise<CampaignDto> {
     return guarded(this.moves.cancel(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post(':id/approve')
+  @RequirePermission(APPROVE)
+  @move('approveCampaign', 'Approve a pending campaign: snapshot, schedule and dispatch job.')
+  async approve(@Req() req: Request, @Param('id') id: string): Promise<CampaignDto> {
+    scopeAccessOf(req, APPROVE);
+    return guarded(this.moves.approve(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post(':id/reject')
+  @RequirePermission(APPROVE)
+  @move('rejectCampaign', 'Reject a pending campaign with a reason.', RejectCampaignBodyDto)
+  async reject(@Req() req: Request, @Param('id') id: string): Promise<CampaignDto> {
+    scopeAccessOf(req, APPROVE);
+    return guarded(this.moves.reject(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post(':id/schedule')
+  @RequirePermission(APPROVE)
+  @move('scheduleCampaign', 'Schedule a draft or rejected campaign without the approval step.')
+  async schedule(@Req() req: Request, @Param('id') id: string): Promise<CampaignDto> {
+    scopeAccessOf(req, APPROVE);
+    return guarded(this.moves.schedule(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post(':id/resume')
+  @Authenticated()
+  @move('resumeCampaign', 'Resume a paused campaign (scheduled before its start, else running).')
+  async resume(@Req() req: Request, @Param('id') id: string): Promise<CampaignDto> {
+    return guarded(this.moves.resume(actorOf(req), id, req.body as unknown, auditContextOf(req)));
   }
 }

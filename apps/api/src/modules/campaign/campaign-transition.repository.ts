@@ -10,7 +10,15 @@ import type { AuditWriter } from '../audit/audit-writer.js';
 import { CAMPAIGN_PROJECTION, type CampaignRow, campaignRowOf } from './campaign.repository.js';
 
 export type CampaignTransitionAudit =
-  | { action: 'campaign.submitted' | 'campaign.paused' | 'campaign.cancelled' }
+  | {
+      action:
+        | 'campaign.submitted'
+        | 'campaign.paused'
+        | 'campaign.cancelled'
+        | 'campaign.approved'
+        | 'campaign.rejected';
+    }
+  | { action: 'campaign.resumed'; after: { from: 'paused' | 'auto_paused' } }
   | {
       action: 'campaign.config_changed';
       after: Partial<Record<'name' | 'template' | 'audience' | 'startsAt', 'changed'>>;

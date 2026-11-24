@@ -510,6 +510,11 @@ export const AUDIT_ACTIONS = Object.freeze({
   'campaign.submitted': define('campaign', BY_USER, REQUIRED),
   'campaign.paused': define('campaign', BY_USER, REQUIRED),
   'campaign.cancelled': define('campaign', BY_USER, REQUIRED),
+  // S6-08c: the rejection reason stays in campaigns.rejection_reason, never in the audit.
+  'campaign.rejected': define('campaign', BY_USER, REQUIRED),
+  'campaign.resumed': define('campaign', BY_USER, REQUIRED, {
+    from: z.enum(['paused', 'auto_paused']),
+  }),
   'notification_settings.changed': define('user', BY_USER, REQUIRED, {
     settingKeys: z
       .array(z.enum(['push_enabled', 'kinds_disabled', 'quiet_hours']))
