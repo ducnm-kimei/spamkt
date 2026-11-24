@@ -601,6 +601,28 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     body: () => ({ version: 1 }),
     note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaign-approval-http.test.ts.',
   },
+  // S6-08d: recipients and history (creator or approver, campaign scope); tenant campaign
+  // settings (tenant.settings). Four cases with scope and tenant:
+  // test/campaign/campaign-recipients-http.test.ts, test/campaign/campaign-settings-http.test.ts.
+  'GET /campaigns/:id/recipients': {
+    kind: 'none',
+    anyOf: ['campaign.create', 'campaign.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaign-recipients-http.test.ts.',
+  },
+  'GET /campaigns/:id/history': {
+    kind: 'none',
+    anyOf: ['campaign.create', 'campaign.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaign-recipients-http.test.ts.',
+  },
+  'GET /tenant/campaign': { kind: 'none' },
+  'PATCH /tenant/campaign': {
+    kind: 'none',
+    body: () => ({ approvalRequired: true }),
+  },
   'GET /quick-replies': { kind: 'none' },
   'POST /quick-replies': {
     kind: 'none',

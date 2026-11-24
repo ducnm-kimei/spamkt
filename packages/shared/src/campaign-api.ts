@@ -1,4 +1,4 @@
-// S6-08a/b/c: campaign API contract (create/patch/action bodies, list query, DTO, error codes). Pure.
+// S6-08a/b/c/d: campaign API contract (create/patch/action bodies, list query, DTO, error codes). Pure.
 import { z } from 'zod';
 import { isWellFormedText } from './auth.ts';
 import { isInSendWindow } from './campaign-rules.ts';
@@ -20,6 +20,7 @@ export const CAMPAIGN_ERROR_CODES = {
   CAMPAIGN_SEGMENT_UNAVAILABLE: 'CAMPAIGN_SEGMENT_UNAVAILABLE',
   VERSION_CONFLICT: 'VERSION_CONFLICT',
   INVALID_TRANSITION: 'INVALID_TRANSITION',
+  CAMPAIGN_SETTINGS_INVALID: 'CAMPAIGN_SETTINGS_INVALID',
 } as const;
 
 export const CAMPAIGN_LIMITS = { activePerBranch: 5, recipientsPerCampaign: 5000 } as const;
@@ -74,6 +75,48 @@ export const campaignListQuerySchema = z.strictObject({
 });
 export type CampaignListQuery = z.infer<typeof campaignListQuerySchema>;
 
+// S6-08d: recipients list of one campaign; reason is a code (same format as the CHECK).
+export const CAMPAIGN_RECIPIENT_STATUSES = [
+  'pending',
+  'queued',
+  'sent',
+  'failed',
+  'skipped',
+] as const;
+export type CampaignRecipientStatus = (typeof CAMPAIGN_RECIPIENT_STATUSES)[number];
+export const campaignRecipientQuerySchema = z.strictObject({
+  status: z.enum(CAMPAIGN_RECIPIENT_STATUSES).optional(),
+  reason: z
+    .string()
+    .regex(/^[a-z][a-z0-9_]{0,39}$/)
+    .optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(30),
+  cursor: z.string().max(200).optional(),
+});
+export type CampaignRecipientQuery = z.infer<typeof campaignRecipientQuerySchema>;
+
+/** Name, masked phone and conversation are null outside the caller's customer/chat scope. */
+export interface CampaignRecipientDto {
+  id: string;
+  customerId: string;
+  shortId: string;
+  name: string | null;
+  phone: string | null;
+  conversationId: string | null;
+  status: CampaignRecipientStatus;
+  reasonCode: string | null;
+  queuedAt: string | null;
+  decidedAt: string | null;
+}
+export interface CampaignHistoryDto {
+  fromStatus: CampaignStatus | null;
+  toStatus: CampaignStatus;
+  actorUserId: string | null;
+  reasonCode: string | null;
+  createdAt: string;
+}
+export type CampaignRecipientCounts = Record<CampaignRecipientStatus, number>;
+
 /** A start must be in the future and inside the tenant's local send window. */
 export function startsAtAllowed(
   startsAtMs: number,
@@ -110,4 +153,5 @@ export interface CampaignDto {
   version: number;
   createdAt: string;
   updatedAt: string;
+  recipientCounts: CampaignRecipientCounts;
 }

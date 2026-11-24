@@ -195,8 +195,9 @@ export class CampaignTransitionService {
         context: c,
       });
       // Pending rows were built from the old audience; they must not be sent after re-approval.
-      if (after.audience) await skipPendingRecipients(tx, row.id, 'audience_changed');
-      return saved;
+      if (!after.audience) return saved;
+      await skipPendingRecipients(tx, row.id, 'audience_changed');
+      return repo.withFreshCounts(tx, saved);
     });
   }
 
@@ -229,8 +230,9 @@ export class CampaignTransitionService {
         audit: { action: AUDIT_OF[m.to] },
         context: c,
       });
-      if (m.to === 'cancelled') await skipPendingRecipients(tx, row.id, 'campaign_cancelled');
-      return saved;
+      if (m.to !== 'cancelled') return saved;
+      await skipPendingRecipients(tx, row.id, 'campaign_cancelled');
+      return repo.withFreshCounts(tx, saved);
     });
   }
 

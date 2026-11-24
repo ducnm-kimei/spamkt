@@ -1,7 +1,8 @@
-// S6-08a/b; migration campaigns grants. All calls run in the service's withTenant transaction (RLS).
-import type { CampaignDto, SegmentFilterV1 } from '@spamkt/shared';
-import { type SQL, sql } from 'drizzle-orm';
+// S6-08a/b/d; migration campaigns grants. All calls run in the service's withTenant transaction (RLS).
+import type { CampaignDto, CampaignSettings, SegmentFilterV1 } from '@spamkt/shared';
+import { eq, type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
+import { tenants } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import { isUuid } from '../booking/booking-access.js';
 import { encodeInboxCursor } from '../chat/inbox-cursor.js';
@@ -11,6 +12,14 @@ export type CampaignRow = CampaignDto;
 type Row = CampaignRow & { cursorAt: string } & Record<string, unknown>;
 const iso = (col: SQL) => sql`to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 const c = (name: string) => sql.raw(`campaigns.${name}`);
+/** Per-status recipient counts of the campaign row in scope (`campaigns` alias). */
+const RECIPIENT_COUNTS = sql`(SELECT jsonb_build_object('pending', count(*) FILTER (WHERE r.status = 'pending'),
+      'queued', count(*) FILTER (WHERE r.status = 'queued'),
+      'sent', count(*) FILTER (WHERE r.status = 'sent'),
+      'failed', count(*) FILTER (WHERE r.status = 'failed'),
+      'skipped', count(*) FILTER (WHERE r.status = 'skipped'))
+    FROM campaign_recipients r WHERE r.tenant_id = campaigns.tenant_id
+      AND r.campaign_id = campaigns.id)`;
 export const CAMPAIGN_PROJECTION = sql`campaigns.id::text AS id, campaigns.branch_id::text AS "branchId",
   campaigns.channel_account_id::text AS "channelAccountId", campaigns.kind, campaigns.name,
   campaigns.status, campaigns.segment_id::text AS "segmentId", campaigns.template,
@@ -22,6 +31,7 @@ export const CAMPAIGN_PROJECTION = sql`campaigns.id::text AS id, campaigns.branc
   ${iso(c('paused_at'))} AS "pausedAt", campaigns.edited_since_approval AS "editedSinceApproval",
   ${iso(c('completed_at'))} AS "completedAt", ${iso(c('cancelled_at'))} AS "cancelledAt",
   campaigns.version, ${iso(c('created_at'))} AS "createdAt", ${iso(c('updated_at'))} AS "updatedAt",
+  ${RECIPIENT_COUNTS} AS "recipientCounts",
   to_char(campaigns.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"`;
 const strip = (row: Row): CampaignRow => {
   const rest: Partial<Row> = { ...row };
@@ -33,6 +43,15 @@ const rowsOf = async (tx: Tx, query: SQL) => (await tx.execute<Row>(query)).rows
 export async function campaignRowOf(tx: Tx, query: SQL): Promise<CampaignRow | undefined> {
   const row = (await rowsOf(tx, query))[0];
   return row === undefined ? undefined : strip(row);
+}
+
+/** Re-reads recipientCounts after recipients changed in this transaction (RETURNING is stale). */
+export async function withFreshCounts(tx: Tx, row: CampaignRow): Promise<CampaignRow> {
+  const r = await tx.execute<{ recipientCounts: CampaignRow['recipientCounts'] }>(
+    sql`SELECT ${RECIPIENT_COUNTS} AS "recipientCounts" FROM campaigns WHERE campaigns.id = ${row.id}::uuid`,
+  );
+  const counts = r.rows[0]?.recipientCounts;
+  return counts === undefined ? row : { ...row, recipientCounts: counts };
 }
 
 export interface CampaignContent {
@@ -172,4 +191,17 @@ export async function countRecipientCandidates(
       AND cv.customer_id = i.id AND cv.channel_account_id = ${accountId}::uuid
       AND cv.thread_type = 'user'`);
   return rows[0]?.n ?? 0;
+}
+
+/** S6-08d: called only with the tenant row locked (lockTenantProfile); other settings keys survive. */
+export async function saveCampaignSettings(
+  tx: Tx,
+  tenantId: string,
+  settings: Record<string, unknown>,
+  campaign: CampaignSettings,
+): Promise<void> {
+  await tx
+    .update(tenants)
+    .set({ settings: { ...settings, campaign } })
+    .where(eq(tenants.id, tenantId));
 }

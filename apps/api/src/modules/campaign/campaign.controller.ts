@@ -1,5 +1,5 @@
-// S6-08a/b/c: campaign drafts (create, list, detail), edit/submit/pause/cancel and
-// approve/reject/schedule/resume, no-store; the services recheck grants, plan and scope in
+// S6-08a/b/c/d: campaign drafts (create, list, detail), edit/submit/pause/cancel,
+// approve/reject/schedule/resume, recipients and history, no-store; the services recheck grants, plan and scope in
 // withTenant. Reading, pausing, cancelling and resuming need campaign.create or campaign.approve,
 // checked by the service.
 import {
@@ -33,6 +33,7 @@ import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { Authenticated, RequirePermission } from '../../platform/security/route-access.js';
 import { actorOf, auditContextOf } from '../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../rbac/permission.guard.js';
+import { CampaignRecipientsService } from './campaign-recipients.service.js';
 import { CampaignTransitionService } from './campaign-transition.service.js';
 import { CampaignService } from './campaign.service.js';
 
@@ -61,6 +62,14 @@ export class PatchCampaignBodyDto extends CampaignActionBodyDto {
   @ApiPropertyOptional({ type: String, maxLength: 4000 }) template?: string;
   @ApiPropertyOptional(timeOrNull) startsAt?: string | null;
 }
+const COUNT = { type: 'integer', minimum: 0 } as const;
+export class CampaignRecipientCountsDto {
+  @ApiProperty(COUNT) pending!: number;
+  @ApiProperty(COUNT) queued!: number;
+  @ApiProperty(COUNT) sent!: number;
+  @ApiProperty(COUNT) failed!: number;
+  @ApiProperty(COUNT) skipped!: number;
+}
 export class CampaignDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ format: 'uuid' }) branchId!: string;
@@ -88,6 +97,41 @@ export class CampaignDto {
   @ApiProperty({ type: 'integer' }) version!: number;
   @ApiProperty({ format: 'date-time' }) createdAt!: string;
   @ApiProperty({ format: 'date-time' }) updatedAt!: string;
+  @ApiProperty({ type: CampaignRecipientCountsDto }) recipientCounts!: CampaignRecipientCountsDto;
+}
+const RECIPIENT_STATUS = { type: String, enum: [...shared.CAMPAIGN_RECIPIENT_STATUSES] };
+export class CampaignRecipientDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ format: 'uuid' }) customerId!: string;
+  @ApiProperty({ type: String, minLength: 4, maxLength: 4 }) shortId!: string;
+  @ApiProperty({ type: String, nullable: true, description: 'Null outside customer.view.' })
+  name!: string | null;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Always masked; null outside customer.view.',
+  })
+  phone!: string | null;
+  @ApiProperty({ ...uuidOrNull, description: 'Null outside chat.view / chat.queue.' })
+  conversationId!: string | null;
+  @ApiProperty(RECIPIENT_STATUS) status!: string;
+  @ApiProperty({ type: String, nullable: true }) reasonCode!: string | null;
+  @ApiProperty(timeOrNull) queuedAt!: string | null;
+  @ApiProperty(timeOrNull) decidedAt!: string | null;
+}
+export class CampaignRecipientListDto {
+  @ApiProperty({ type: [CampaignRecipientDto] }) items!: CampaignRecipientDto[];
+  @ApiProperty({ type: String, nullable: true }) nextCursor!: string | null;
+}
+export class CampaignHistoryDto {
+  @ApiProperty({ ...STATUS, nullable: true }) fromStatus!: string | null;
+  @ApiProperty(STATUS) toStatus!: string;
+  @ApiProperty(uuidOrNull) actorUserId!: string | null;
+  @ApiProperty({ type: String, nullable: true }) reasonCode!: string | null;
+  @ApiProperty({ format: 'date-time' }) createdAt!: string;
+}
+export class CampaignHistoryListDto {
+  @ApiProperty({ type: [CampaignHistoryDto] }) items!: CampaignHistoryDto[];
 }
 export class CampaignListDto {
   @ApiProperty({ type: [CampaignDto] }) items!: CampaignDto[];
@@ -149,6 +193,7 @@ export class CampaignController {
   constructor(
     @Inject(CampaignService) private readonly svc: CampaignService,
     @Inject(CampaignTransitionService) private readonly moves: CampaignTransitionService,
+    @Inject(CampaignRecipientsService) private readonly recipients: CampaignRecipientsService,
   ) {}
 
   @Get()
@@ -190,6 +235,50 @@ export class CampaignController {
   @problems()
   async get(@Req() req: Request, @Param('id') id: string): Promise<CampaignDto> {
     return guarded(this.svc.get(actorOf(req), id));
+  }
+
+  @Get(':id/recipients')
+  @Authenticated()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'listCampaignRecipients',
+    summary: 'Recipients of one campaign in scope, newest first; phones masked.',
+  })
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiQuery({ name: 'status', required: false, ...RECIPIENT_STATUS })
+  @ApiQuery({
+    name: 'reason',
+    required: false,
+    schema: { type: 'string', pattern: '^[a-z][a-z0-9_]{0,39}$' },
+  })
+  @ApiQuery({
+    name: 'limit',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: 50 },
+  })
+  @ApiQuery({ name: 'cursor', required: false, schema: { type: 'string', maxLength: 200 } })
+  @ApiOkResponse({ type: CampaignRecipientListDto })
+  @problems()
+  async recipientList(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Query() query: unknown,
+  ): Promise<CampaignRecipientListDto> {
+    return guarded(this.recipients.list(actorOf(req), id, query));
+  }
+
+  @Get(':id/history')
+  @Authenticated()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'listCampaignHistory',
+    summary: 'Status transitions of one campaign in scope, oldest first.',
+  })
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiOkResponse({ type: CampaignHistoryListDto })
+  @problems()
+  async history(@Req() req: Request, @Param('id') id: string): Promise<CampaignHistoryListDto> {
+    return guarded(this.recipients.history(actorOf(req), id));
   }
 
   @Patch(':id')
