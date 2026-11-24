@@ -214,6 +214,7 @@ export class InboxService {
           channelAccountRemoved,
           customerPrimaryBranchId,
           customerPrimaryBranchName,
+          customerOptedOut,
           ...listRow
         } = row;
         let customer: ConversationDetail['customer'] = null;
@@ -236,6 +237,7 @@ export class InboxService {
             primaryBranchId: customerPrimaryBranchId!,
             primaryBranchName: customerPrimaryBranchName!,
             phone,
+            optedOut: customerOptedOut,
           };
         }
         return conversationDetailSchema.parse({

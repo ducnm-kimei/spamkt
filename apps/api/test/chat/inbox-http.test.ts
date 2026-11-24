@@ -319,7 +319,7 @@ describe('GET /conversations/:id', () => {
     expect(detail).toMatchObject({
       id: c.c1.id,
       name: 'Lan',
-      customer: { id: c.c1.customerId, displayName: 'Lan', phone: null },
+      customer: { id: c.c1.customerId, displayName: 'Lan', phone: null, optedOut: false },
       canSend: true,
       canViewRecalled: true,
       channelAccount: { removed: false },

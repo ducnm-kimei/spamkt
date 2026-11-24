@@ -3530,6 +3530,8 @@ export interface components {
       displayName: string | null;
       /** Format: uuid */
       id: string;
+      /** @description The customer sent a stop keyword: no campaign (S6-06). */
+      optedOut: boolean;
       /** @description E.164 with customer.phone.full (audited), otherwise masked. */
       phone: string | null;
       /** Format: uuid */

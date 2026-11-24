@@ -462,6 +462,7 @@ describe('phone flag and detail', () => {
       phoneFull: true,
       customerPrimaryBranchId: A.q1,
       customerPrimaryBranchName: `Branch ${A.q1}`,
+      customerOptedOut: false,
       branchName: `Branch ${A.q1}`,
       channelAccountId: A.ca1,
       channelAccountDisplayName: null,
@@ -479,9 +480,42 @@ describe('phone flag and detail', () => {
       customerId: null,
       customerPrimaryBranchId: null,
       customerPrimaryBranchName: null,
+      customerOptedOut: false,
       phone: null,
       phoneFull: false,
     });
+  });
+
+  it('detail flags customerOptedOut for a direct and a merged-profile opt-out', async () => {
+    const owner = access(A.user.owner, scope({ all: true }), scope({ all: true }));
+    const rollback = new Error('rollback');
+    const optOut = (customerId: string) => sql`INSERT INTO opt_outs (tenant_id, customer_id,
+        status, source, changed_by, changed_at)
+      VALUES (${A.tenantId}, ${customerId}, 'opted_out', 'staff', ${A.user.owner}, now())`;
+    const flag = async (tx: Tx) =>
+      (await findConversationDetail(tx, owner, scope({ all: true }), c.c1.id, undefined))
+        .customerOptedOut;
+    // Each case rolls back so the shared world keeps no opt-out row.
+    await expect(
+      withTenant(A.tenantId, async (tx) => {
+        await tx.execute(optOut(c.c1.customerId!));
+        expect(await flag(tx)).toBe(true);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+    await expect(
+      withTenant(A.tenantId, async (tx) => {
+        const merged = uuidv7();
+        await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source,
+            merged_into_id, merged_at)
+          VALUES (${merged}, ${A.tenantId}, ${A.q1}, 'manual', ${c.c1.customerId}, now())`);
+        expect(await flag(tx)).toBe(false);
+        await tx.execute(optOut(merged));
+        expect(await flag(tx)).toBe(true);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+    expect(await withTenant(A.tenantId, flag)).toBe(false);
   });
 
   it('never returns the seeded thread ids', async () => {

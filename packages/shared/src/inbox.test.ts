@@ -53,7 +53,14 @@ const detail = {
   canSend: true,
   canViewRecalled: true,
   channelAccount: { id, displayName: 'Spa Q1', removed: false },
-  customer: { id, displayName: 'Lan', primaryBranchId: id, primaryBranchName: 'Q1', phone: null },
+  customer: {
+    id,
+    displayName: 'Lan',
+    primaryBranchId: id,
+    primaryBranchName: 'Q1',
+    phone: null,
+    optedOut: false,
+  },
 };
 const attachment = {
   id,
