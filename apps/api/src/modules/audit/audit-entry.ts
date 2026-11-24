@@ -288,6 +288,12 @@ export const AUDIT_ACTIONS = Object.freeze({
     textVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN),
     branchId: uuid,
   }),
+  // S6-06a (Q-51 (a)): opt-out or opt-in of the kept profile; ids and codes only, never message text.
+  'customer.opt_out_changed': define('customer', [userActor, systemActor], REQUIRED, {
+    action: z.enum(['opted_out', 'opted_in']),
+    source: z.enum(['customer_keyword', 'staff']),
+    reasonCode: z.enum(['keyword', 'customer_request', 'entered_by_mistake']),
+  }),
   // A clinical item written: never its content, a file name or object key. `fields` (profile
   // only) names the profile fields changed, never their values.
   'customer.clinical_changed': define('customer', BY_USER, REQUIRED, {

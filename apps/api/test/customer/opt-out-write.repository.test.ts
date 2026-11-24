@@ -1,0 +1,186 @@
+// S6-06a: applyOptOutChange writes opt_outs, opt_out_events, audit and outbox in one transaction.
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import { isCustomerOptedOut } from '../../src/modules/customer/opt-out.repository.js';
+import {
+  applyOptOutChange,
+  type OptOutChange,
+} from '../../src/modules/customer/opt-out-write.repository.js';
+import { fixture, withTenant, sql, uuid } from '../booking/appointments-write.fixture.js';
+
+let f: Awaited<ReturnType<typeof fixture>>;
+const audit = new AuditWriter();
+beforeAll(async () => {
+  f = await fixture();
+});
+afterAll(async () => {
+  await f?.close();
+});
+
+async function customer(): Promise<string> {
+  const id = uuid();
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source)
+      VALUES (${id},${f.tenant},${f.branch},'manual')`),
+  );
+  return id;
+}
+const keyword = (id = uuid()): OptOutChange => ({
+  action: 'opted_out',
+  source: 'customer_keyword',
+  message: { id, sentAt: new Date().toISOString() },
+});
+const staffOut = (): OptOutChange => ({
+  action: 'opted_out',
+  source: 'staff',
+  reasonCode: 'customer_request',
+  actorUserId: f.actors.owner.userId,
+});
+const staffIn = (): OptOutChange => ({
+  action: 'opted_in',
+  source: 'staff',
+  reasonCode: 'entered_by_mistake',
+  actorUserId: f.actors.owner.userId,
+});
+const apply = (id: string, change: OptOutChange) =>
+  withTenant(f.tenant, (tx) => applyOptOutChange(tx, audit, id, change));
+async function counts(id: string) {
+  return withTenant(f.tenant, async (tx) => {
+    const one = async (q: ReturnType<typeof sql>) =>
+      Number((await tx.execute<{ n: string }>(q)).rows[0]!.n);
+    return {
+      events: await one(
+        sql`SELECT count(*) AS n FROM opt_out_events WHERE customer_id=${id}::uuid`,
+      ),
+      audit: await one(
+        sql`SELECT count(*) AS n FROM audit_logs WHERE action='customer.opt_out_changed' AND object_id=${id}::uuid`,
+      ),
+      outbox: await one(
+        sql`SELECT count(*) AS n FROM outbox_events WHERE event_type='customer.opted_out' AND payload->>'customerId'=${id}`,
+      ),
+    };
+  });
+}
+
+it('records a keyword opt-out with event, audit and outbox', async () => {
+  const c = await customer();
+  expect(await apply(c, keyword())).toEqual({ changed: true, keptCustomerId: c });
+  const row = await withTenant(f.tenant, async (tx) => ({
+    out: (
+      await tx.execute<{ status: string; source: string }>(
+        sql`SELECT status, source FROM opt_outs WHERE customer_id=${c}::uuid`,
+      )
+    ).rows[0],
+    ev: (
+      await tx.execute<{ reason_code: string; actor_user_id: string | null }>(
+        sql`SELECT reason_code, actor_user_id FROM opt_out_events WHERE customer_id=${c}::uuid`,
+      )
+    ).rows,
+    audit: (
+      await tx.execute<{ actor_kind: string; after: unknown }>(
+        sql`SELECT actor_kind, after FROM audit_logs WHERE object_id=${c}::uuid AND action='customer.opt_out_changed'`,
+      )
+    ).rows,
+    outbox: (
+      await tx.execute<{ payload: unknown }>(
+        sql`SELECT payload FROM outbox_events WHERE event_type='customer.opted_out' AND payload->>'customerId'=${c}`,
+      )
+    ).rows,
+  }));
+  expect(row.out).toMatchObject({ status: 'opted_out', source: 'customer_keyword' });
+  expect(row.ev).toEqual([{ reason_code: 'keyword', actor_user_id: null }]);
+  expect(row.audit).toHaveLength(1);
+  expect(row.audit[0]!.actor_kind).toBe('system');
+  expect(row.outbox).toHaveLength(1);
+  const blob = JSON.stringify([row.audit, row.outbox]);
+  expect(blob).not.toContain('dung');
+});
+
+it('ignores a replay of the same message and another message once opted out', async () => {
+  const c = await customer();
+  const msg = uuid();
+  await apply(c, keyword(msg));
+  const before = await counts(c);
+  expect((await apply(c, keyword(msg))).changed).toBe(false);
+  expect((await apply(c, keyword())).changed).toBe(false);
+  expect(await counts(c)).toEqual(before);
+});
+
+it('writes on the kept profile of a merged one', async () => {
+  const kept = await customer();
+  const merged = await customer();
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(
+      sql`UPDATE customers SET merged_into_id=${kept}, merged_at=now() WHERE id=${merged}`,
+    ),
+  );
+  expect(await apply(merged, keyword())).toEqual({ changed: true, keptCustomerId: kept });
+  const rows = await withTenant(f.tenant, (tx) =>
+    tx.execute<{ customer_id: string }>(
+      sql`SELECT customer_id FROM opt_outs WHERE customer_id IN (${kept},${merged})`,
+    ),
+  );
+  expect(rows.rows.map((r) => r.customer_id)).toEqual([kept]);
+  for (const id of [kept, merged])
+    expect(await withTenant(f.tenant, (tx) => isCustomerOptedOut(tx, id))).toBe(true);
+});
+
+it('opts in every opted_out row of the lineage with one audit', async () => {
+  const kept = await customer();
+  const merged = await customer();
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO opt_outs(tenant_id,customer_id,status,source,changed_by,changed_at)
+      VALUES (${f.tenant},${merged},'opted_out','staff',${f.actors.owner.userId},now())`),
+  );
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(
+      sql`UPDATE customers SET merged_into_id=${kept}, merged_at=now() WHERE id=${merged}`,
+    ),
+  );
+  await apply(kept, staffOut()).then((r) => expect(r.changed).toBe(false));
+  expect((await apply(kept, staffIn())).changed).toBe(true);
+  const after = await withTenant(f.tenant, async (tx) => ({
+    open: (
+      await tx.execute(
+        sql`SELECT 1 FROM opt_outs WHERE customer_id IN (${kept},${merged}) AND status='opted_out'`,
+      )
+    ).rows.length,
+    events: (
+      await tx.execute(
+        sql`SELECT 1 FROM opt_out_events WHERE action='opted_in' AND customer_id IN (${kept},${merged})`,
+      )
+    ).rows.length,
+    audits: (
+      await tx.execute(
+        sql`SELECT 1 FROM audit_logs WHERE action='customer.opt_out_changed' AND object_id=${kept}::uuid`,
+      )
+    ).rows.length,
+  }));
+  expect(after).toEqual({ open: 0, events: 1, audits: 1 });
+});
+
+it('staff opt-out then opt-in; opt-in without opt-out changes nothing', async () => {
+  const c = await customer();
+  expect((await apply(c, staffIn())).changed).toBe(false);
+  expect((await apply(c, staffOut())).changed).toBe(true);
+  expect((await apply(c, staffIn())).changed).toBe(true);
+  expect(await withTenant(f.tenant, (tx) => isCustomerOptedOut(tx, c))).toBe(false);
+  expect((await counts(c)).events).toBe(2);
+});
+
+it('fails without a tenant and for a customer of another tenant', async () => {
+  const c = await customer();
+  await expect(
+    withTenant(f.tenant, async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);
+      return applyOptOutChange(tx, audit, c, keyword());
+    }),
+  ).rejects.toThrow();
+  await expect(
+    withTenant(f.tenant, (tx) => applyOptOutChange(tx, audit, uuid(), keyword())),
+  ).rejects.toThrow('CUSTOMER_NOT_FOUND');
+  const other = await withTenant(f.tenant, async () => c);
+  await expect(
+    withTenant(f.foreignTenant, (tx) => applyOptOutChange(tx, audit, other, keyword())),
+  ).rejects.toThrow('CUSTOMER_NOT_FOUND');
+});

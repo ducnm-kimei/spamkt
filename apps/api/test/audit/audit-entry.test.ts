@@ -89,6 +89,7 @@ describe('audit action catalogue', () => {
       'customer.exported',
       'customer.identity_changed',
       'customer.merged',
+      'customer.opt_out_changed',
       'customer.phone_viewed',
       'customer.tag_added',
       'customer.tag_removed',
@@ -1364,4 +1365,28 @@ describe('consent and clinical events (S3-12c)', () => {
       rejection({ action, actor: user(), after: {} });
     },
   );
+});
+
+describe('opt-out event (S6-06a)', () => {
+  const entry = (after: unknown, actor: unknown) => ({
+    action: 'customer.opt_out_changed',
+    actor,
+    objectId: uuidv7(),
+    after,
+  });
+  const keyword = { action: 'opted_out', source: 'customer_keyword', reasonCode: 'keyword' };
+  const staff = { action: 'opted_in', source: 'staff', reasonCode: 'entered_by_mistake' };
+  it('keeps ids and codes', () => {
+    expect(sanitizeAuditEntry(entry(keyword, { kind: 'system' }))).toMatchObject({
+      after: keyword,
+    });
+    expect(sanitizeAuditEntry(entry(staff, user()))).toMatchObject({ after: staff });
+  });
+  it.each([
+    [{ ...staff, reasonCode: 'free text' }, user()],
+    [{ ...staff, body: 'dung' }, user()],
+    [{ ...staff, source: 'staff' }, { kind: 'anonymous' }],
+  ])('rejects %j', (after, actor) => {
+    rejection(entry(after, actor));
+  });
 });
