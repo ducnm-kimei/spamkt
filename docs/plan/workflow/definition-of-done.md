@@ -46,7 +46,7 @@ Một task chỉ được coi là **xong** khi thỏa **mọi** mục dưới đ
 
 ## 5. Test
 
-- [ ] Test xanh: test đúng phạm vi phase trong worktree ở mỗi PR (cộng `make migrate` + catalog gate khi chạm DB/RLS/quyền; **không** chạy toàn bộ `make test` theo phase); cổng task (`task-gate.sh`: test fast + `test-sql`, `isolation`, `rbac`) xanh thì task `done`; test nặng, full CI, build image và E2E ở cổng sprint (`sprint-gate.sh`) (từ 10/11/2026 không chạy local CI cho từng PR). Không test nào gọi mạng ra ngoài: Zalo dùng `FakeChannel`, Web Push dùng giả lập.
+- [ ] Test xanh: test đúng phạm vi phase trong worktree ở mỗi PR (cộng `make migrate` + catalog gate khi chạm DB/RLS/quyền; **không** chạy toàn bộ `make test` theo phase); cổng task nhẹ (`task-gate.sh`, 24/11/2026 như workshopman-crm: gen-check, lint, `migrate` + catalog gate, Vitest đúng các module mà commit của task đã đổi, web-check; đỏ chỉ đánh dấu task đỏ, không đóng băng `dev`) xanh thì task `done` ngay (`mark-done.sh`); `test-sql`, bộ `isolation`/`rbac`, toàn bộ `make test`, build image và E2E ở cổng sprint (`sprint-gate.sh`, đỏ thì đóng băng `dev`) (từ 10/11/2026 không chạy local CI cho từng PR). Không test nào gọi mạng ra ngoài: Zalo dùng `FakeChannel`, Web Push dùng giả lập.
 - [ ] Test tích hợp dùng Postgres và Redis của Compose (không testcontainers), mỗi test dữ liệu riêng, không phụ thuộc thứ tự chạy.
 - [ ] **Mỗi repository/endpoint mới** có đủ 4 ca: đúng quyền trong phạm vi → OK; thiếu quyền → 403; ngoài phạm vi → 404; tenant khác → không thấy (`permissions.md` §8).
 - [ ] Logic thuần (rate limit, tính khung giờ trống, máy trạng thái lịch hẹn, quy tắc campaign, chống leo thang quyền) có test dạng bảng.

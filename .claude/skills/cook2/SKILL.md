@@ -5,8 +5,9 @@ description: Luồng tự động thứ hai (thử nghiệm, đo so sánh với 
 
 # Cook2: Claude lập kế hoạch, Codex viết code
 
-Đối số: `<target> [auto|owner] [tiếp tục: …]`.
-- `<target>`: một sprint (`S2`), làm lần lượt mọi task `todo` theo thứ tự phụ thuộc, **mỗi phase một phiên** (§5); hoặc một task (`S2-03`).
+Đối số: `<target> [auto|owner] [lane <sprint>] [tiếp tục: …]`.
+- `<target>`: một sprint (`S2`): bạn là **luồng chính, chỉ điều phối** (§12), mỗi task chạy trong một **luồng phụ** riêng, tối đa 3 cùng lúc; hoặc một task (`S2-03`), **mỗi phase một phiên** (§5).
+- `lane <sprint>`: phiên này là luồng phụ do luồng chính mở (`scripts/cook2-lanes.sh spawn`), làm đúng một task theo §12 "Luồng phụ".
 - Chế độ merge: `auto` (mặc định, luật §8) hoặc `owner` (không bao giờ tự merge).
 - Có chữ **"tiếp tục"**: runner gọi lại sau khi hết limit hoặc lỗi mạng, làm theo §5.
 
@@ -48,8 +49,9 @@ Chính sách ở `scripts/cook3-helpers/models.json` (cho cả cook2 và cook3),
 ## 2. Thành phần
 
 - `scripts/cook2-runner.sh` (runner nền, §10), `make cook2 T=<target> [MERGE=owner]`, `make cook2-status T=…`, `make cook2-check`.
+- Song song (§12): `scripts/cook2-lanes.sh` (`slots`, `status`, `list`, `claim`, `result`, `release`, `spawn`, `reap`, `heavy`), `scripts/cook2-lane-close.sh`, `scripts/cook2-account.sh` (một tài khoản Claude cho cả repo; `make cook2-account|cook2-pause|cook2-switch`), `make cook2-lanes`, `make cook2-board T=<sprint>`. Helper của luồng chính: `leader-tick.sh` (sự kiện cần phán đoán), `sprint-board.sh` (bảng luồng phụ, chạy lại luồng treo), `record-done.sh`, `restart-runner.sh`, `finished.sh`.
 - `scripts/cook2-progress.sh event|pr|status` (§11). Mọi lỗi của nó không làm dừng cook2.
-- `scripts/cook2-helpers/`: `phase.sh` (Codex + kiểm chứng + tự sửa), `verify.sh` (chỉ kiểm chứng), `handoff.sh` (kết thúc phiên), `ask-owner.sh` (cần chủ dự án), `ship.sh` (commit, push, PR, nhãn rủi ro), `vt.sh` (test web), `resolve.sh` (resolve luồng review), `finish.sh` (review, follow-up, test web, local CI tầng PR, cổng, merge), `task-gate.sh` (full CI một lần cho mỗi task, đỏ thì đóng băng `dev`). Đọc dòng đầu mỗi script để biết tham số.
+- `scripts/cook2-helpers/`: `phase.sh` (Codex + kiểm chứng + tự sửa), `verify.sh` (chỉ kiểm chứng), `handoff.sh` (kết thúc phiên), `ask-owner.sh` (cần chủ dự án), `ship.sh` (commit, push, PR, nhãn rủi ro), `vt.sh` (test web), `resolve.sh` (resolve luồng review), `finish.sh` (review, follow-up, test web, local CI tầng PR, cổng, merge), `task-gate.sh` (cổng task **nhẹ** một lần cho mỗi task; đỏ chỉ đánh dấu task đỏ; xanh thì `mark-done.sh` ghi `done`), `sprint-gate.sh` (test nặng một lần cho mỗi sprint, đỏ thì đóng băng `dev`). Đọc dòng đầu mỗi script để biết tham số.
 - Dùng lại của dự án (chỉ đọc, không sửa): `scripts/cook-notify.sh`, `scripts/cook-merge-check.sh`, `scripts/cook-local-ci.sh` (CI GitHub tắt từ 23/10/2026, test trên máy là cổng), `.github/scripts/pr_risk.py`, `docs/plan/workflow/risk-assessment.schema.json`, `docs/plan/workflow/definition-of-done.md`.
 
 ## 3. Cách ly và điều kiện bắt đầu
@@ -61,7 +63,7 @@ Chính sách ở `scripts/cook3-helpers/models.json` (cho cả cook2 và cook3),
 - Điều kiện tiên quyết: `git ls-remote origin dev` có; `codex --version`, `codex login status`, `gh auth status`, `docker info` đều ổn (`scripts/cook2-runner.sh --check`). Codex hết limit hoặc hết token: **không dừng**, chuyển sang agent Claude viết code (§6.3a). Codex lỗi khác (chưa đăng nhập, không chạy được) thì dừng và báo.
 - Task phải `todo` và mọi phụ thuộc `done` trong `docs/plan/tasks/<sprint>.md`. Task đang `planning`/`in_progress`/`doing` do luồng khác lấy: **dừng và báo**. Chưa có file task của sprint: giao **agent mới** (opus) dùng skill `sprint-plan` (và `user-story` cho story còn thiếu) viết `docs/plan/tasks/<sprint>.md` theo `docs/plan/sprint-plan.md`, brief, `CLAUDE.md`, `open-questions.md`; câu hỏi mức chủ dự án ghi vào `open-questions.md`, không tự trả lời. Mở PR docs (`cook2-trial`, `needs-owner`), thông báo, in `COOK_RESULT: stopped`. Chủ dự án `merge #N` (trong phiên: làm theo §7) rồi làm tiếp sprint.
 - **Đối chiếu bảng với thực tế** trước khi lập hàng đợi: với mỗi task `todo`, `gh pr list --state merged --search "<task-id> in:title"` và `gh pr list --state open --search …`, `git ls-remote origin 'refs/heads/*<task-id>*'`. Mọi phase đã merge thì coi `done` và sửa bảng (một PR docs nhỏ). Còn PR mở thì làm tiếp từ đó.
-- Khi bắt đầu chạy task: đổi trạng thái task trong bảng sang `in_progress` bằng chính PR phase đầu (không push thẳng `dev`).
+- Khi bắt đầu chạy task ở chế độ một task (không phải luồng phụ): đổi trạng thái task trong bảng sang `in_progress` bằng chính PR phase đầu (không push thẳng `dev`). **Luồng phụ không sửa** `docs/plan/tasks/<sprint>.md`, `sprint-plan.md`, roadmap (claim đã giữ task; nhiều luồng sửa các dòng sát nhau của một bảng là xung đột merge): cổng task xanh tự ghi `done` (`mark-done.sh`), phần còn lại ghi vào mô tả PR cuối để luồng chính chép.
 
 ## 4. Lưu điểm dừng (bắt buộc)
 
@@ -122,7 +124,7 @@ Bảng lệnh (`merge #N`, `sửa #N`, `codex hết limit`, `dùng codex`, `đó
 - Dùng `--dangerously-bypass-approvals-and-sandbox` cho Codex; dùng Codex để review.
 - Gọi dịch vụ thật (Zalo, push, S3 thật) từ test hoặc Codex.
 - Tự trả lời câu hỏi mức chủ dự án (`open-questions.md`, thay đổi quy tắc nghiệp vụ).
-- Chạy nhiều phiên cook2 cho một target, hoặc song song nhiều task (runner có khóa; kiểm `ListAgents` trước khi tiếp tục).
+- Chạy nhiều phiên cook2 cho một target (runner có khóa; kiểm `ListAgents` trước khi tiếp tục). Chạy quá 3 luồng task cùng lúc, hai luồng cùng một task (luôn `claim` trước), hay mở luồng phụ bằng cách nào khác ngoài `scripts/cook2-lanes.sh spawn`. Luồng chính tự làm task.
 - Dùng model vượt `opus` (không `fable`); gọi Agent không có thẻ vai trò hay sai model của §1a; dùng `haiku` cho review hay chấm rủi ro.
 - Báo xong, ghi `[x]` hay báo "xanh" khi chưa chạy lệnh trên head hiện tại; tin báo cáo thành công của Codex/agent mà không xem diff.
 - Giao vòng sửa khi chưa rõ nguyên nhân gốc; sửa lần ba sau hai lần trượt.
@@ -138,8 +140,26 @@ Khi dừng hoặc xong: tóm tắt cho chủ dự án, gửi **một** thông b�
 
 ## 10. Runner
 
-`make cook2-bg T=… [MERGE=owner]` (chạy tách khỏi terminal), `make cook2-stop T=…`; hoặc `scripts/cook2-runner.sh <target> [auto|owner]`: tạo worktree và `.env` riêng, khóa một runner mỗi target, đóng phiên nền cũ trong worktree, khởi động `claude --bg --remote-control cook2-<target>`, theo dõi, mở **phiên mới** khi có `handoff.sh`, hết limit (giờ reset + 120 giây), lỗi mạng (lùi 60…900 giây rồi chờ có mạng) hoặc phiên đứng yên. Đỗ khi `COOK_RESULT: stopped` hoặc `step` là `needs_owner`/`blocked`: báo chủ dự án, dừng container của project, bật `cook2-<target>-wake` để nhận chat. Khi thoát: đóng phiên, dọn helper và container một lần, dừng stack. Chi tiết và biến cấu hình: đầu file script.
+`make cook2-bg T=… [MERGE=owner]` (chạy tách khỏi terminal), `make cook2-stop T=…`; hoặc `scripts/cook2-runner.sh <target> [auto|owner]`: tạo worktree và `.env` riêng, khóa một runner mỗi target, đóng phiên nền cũ trong worktree, khởi động `claude --bg --remote-control cook2-<target>`, theo dõi, mở **phiên mới** khi có `handoff.sh`, hết limit (giờ reset + 120 giây), lỗi mạng (lùi 60…900 giây rồi chờ có mạng) hoặc phiên đứng yên. Đỗ khi `COOK_RESULT: stopped` hoặc `step` là `needs_owner`/`blocked`: báo chủ dự án, dừng container của project, bật `cook2-<target>-wake` để nhận chat. Luồng chính đỗ thì runner chạy `leader-tick.sh` mỗi ~3 phút và chỉ mở phiên mới khi có sự kiện cần phán đoán. Luồng phụ **không đỗ**: in `COOK_RESULT` (hay cổng task xanh, hay đã ghi `result` vào claim) thì runner đóng nó (`cook2-lane-close.sh`). Mỗi ~10 phút runner đóng luồng phụ mà runner đã chết (`cook2-lanes.sh reap`) và dừng stack không ai dùng (`idle-stop`). Khi thoát: đóng phiên, dọn helper và container một lần, dừng stack. Chi tiết và biến cấu hình: đầu file script.
 
 ## 11. Tiến độ
 
 `scripts/cook2-progress.sh event <target> "<msg>"`, `… pr <target> <PR> opened|ready|needs-owner|mergeable|fixing|merged|blocked`, `… status <target>`. Log ở `.cook2/<target>/progress.log`; thông báo qua `scripts/cook-notify.sh` (ntfy nếu có `COOK_NTFY_URL`), không bao giờ kèm tiêu đề PR, dữ liệu khách hay secret.
+
+## 12. Song song (tối đa 3 luồng task + 1 luồng chính; lấy từ workshopman-crm 24/11/2026)
+
+Máy chạy tối đa **3 luồng task** (runner của task `S6-03`, ...) của repo cùng lúc (`COOK2_MAX_PARALLEL`, `=1` thì tuần tự), **cộng 1 luồng chính** (runner của sprint `S6`) không giữ chỗ. Runner của task tự chờ khi đủ 3; luồng chỉ còn chờ cổng task (xếp sau khóa nặng) không giữ chỗ. Claim nằm trong checkout chính (`.cook2/claims/<task>/`), mọi worktree đều thấy. Một tài khoản Claude cho cả repo (`<main>/.cook2/account`): luồng phụ luôn dùng nó; đổi bằng `make cook2-switch A=acc2` (dừng hết, ghim, chạy lại) hay chạy luồng chính với `CLAUDE_CONFIG_DIR=…`.
+
+**Luồng chính** (target sprint). **Không tự làm task nào**: không brainstorm, không kế hoạch, không executor, không PR code. Lần đầu: §3 (điều kiện, đối chiếu bảng với thực tế), lập `queue` trong `state.json`, mở luồng phụ cho các task đủ điều kiện, rồi **một lượt rồi đỗ**: `scripts/cook2-helpers/leader-tick.sh <sprint> --show` → xử lý từng dòng → `leader-tick.sh <sprint> --ack` → `COOK_RESULT: stopped` kèm danh sách luồng đang chạy. Runner chạy `leader-tick.sh --record` mỗi ~3 phút lúc đỗ (dựng bảng `.cook2/boards/<sprint>.md` của checkout chính, ghi dòng `done` của luồng phụ đã xong bằng PR docs tự merge, tìm luồng treo, chỗ trống) và **chỉ mở phiên mới khi có sự kiện mới**; chủ dự án nhắn vào cũng mở như thường. Không dùng `cook2-lanes.sh wait`, không vòng chờ.
+- Sự kiện: `RESULT <task> needs_owner|blocked|stopped` (luồng phụ báo việc chỉ luồng chính/chủ dự án quyết: ghi vào bảng task bằng PR docs nhỏ, báo chủ dự án theo §7 nếu cần, rồi `cook2-lanes.sh release <task>`); `DONE <task>` (script chưa ghi được dòng `done`, thường vì cổng merge từ chối PR `docs/<task>-done`: xem và ghi tay); `RED <task>` (cổng task đỏ: luồng phụ của task đó mở PR sửa; task phụ thuộc chưa mở); `LANE <task> TREO|chỉ-phiên` (quá 40 phút vẫn kẹt sau khi đã thử chạy lại: báo chủ dự án một dòng); `SLOT free=<n> candidates=<ids>` (còn chỗ, task `todo` đủ phụ thuộc, chưa claim); `GATE` (mọi dòng `done`: chạy cổng sprint, báo cáo cuối gộp §9, cập nhật `sprint-plan.md`).
+- **Mở luồng phụ** khi có `SLOT`: chọn theo thứ tự đề xuất task đủ **cả**: `todo`, phụ thuộc `done` (không đỏ ở cổng task), không chờ câu hỏi mở chưa trả lời, chưa có claim, **không chạm cùng vùng code** với luồng đang chạy (cùng bảng/migration, cùng module, cùng trang web; hai migration cùng lúc cũng không, vì số thứ tự journal; phân vân thì không mở). Rồi `scripts/cook2-lanes.sh spawn <task> <sprint> <auto|owner>` (một task một lần; luồng phụ dùng cùng luồng cook2/cook3/cook4 và chế độ merge của luồng chính), `cook2-progress.sh event <sprint> "$(scripts/cook2-lanes.sh status --line)"`, ghi `queue[<task>] = "lane"`. Không mở thì cứ `--ack`: script không hỏi lại tới khi tập ứng viên hay chỗ trống đổi.
+- Đọc `.cook2/boards/<sprint>.md` (checkout chính) thay vì đọc lại handoff của từng luồng; chỉ mở `handoff.md`/`progress.log` của đúng luồng cần chi tiết. Luồng `TREO` đã được `sprint-board.sh --heal` (cron, hoặc `make cook2-board T=<sprint> HEAL=1`) chạy lại; luồng `chỉ-phiên` hay luồng chính không runner thì báo chủ dự án, không tự sửa.
+- Lệnh `merge #N` của chủ dự án cho PR của một luồng phụ đã đóng nhắn vào luồng chính: làm theo §7. `dừng` ở luồng chính: lưu state, không mở thêm luồng; luồng phụ chạy tiếp tới khi chủ dự án nhắn `dừng` vào `cook2-<task>`.
+- Báo cáo `trạng thái` và báo cáo cuối kể cả các luồng phụ (task, PR, trạng thái, Remote Control `cook2-<task>`). Sprint chỉ `COOK_RESULT: done` khi mọi task `done` và cổng sprint xanh.
+
+**Luồng phụ** (đối số `lane <sprint>`; claim đã đứng tên task; worktree `../spamkt-cook2-<task>`, stack và Remote Control `cook2-<task>` riêng, không có phiên `-watch`):
+- Làm đúng một task theo §3–§6 như chế độ một task (mỗi phase một phiên), với chế độ merge của sprint; không cần chủ dự án đồng ý trước.
+- Không sửa bảng task, `sprint-plan.md`, roadmap (§3); không mở luồng phụ khác.
+- Hết task (cổng task xanh), hay dừng: `scripts/cook2-lanes.sh result <task> done|needs_owner|blocked|stopped "<PR, lý do>"` **trước** dòng `COOK_RESULT`; không tự `release`. Trước đó push hết và ghi mọi câu hỏi/PR chờ vào `result` và mô tả PR: runner **đóng luồng ngay** (dừng phiên, lưu state vào `<main>/.cook2/lanes/<task>-state/`, gỡ stack và worktree nếu không còn thay đổi chưa push). Làm tiếp task đó sau: `make cook2-bg T=<task>` (khôi phục state đã lưu).
+
+**Cả hai:** lệnh nặng chạy qua khóa nặng chung của máy (`scripts/cook2-lanes.sh heavy <lệnh>`, hay `scripts/cook-heavy.sh`); stack không dùng thì `docker compose stop` (runner cũng tự dừng stack của worktree cook2 không tiến trình nào dùng trong 20 phút). Không bao giờ đụng stack `spamkt` của chủ dự án hay worktree/stack của luồng khác.

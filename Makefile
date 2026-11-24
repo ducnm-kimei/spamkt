@@ -27,7 +27,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (the sprint tier of local CI) runs at once. Phase tests (make test-paths) and the PR/task tiers do not take it (16/11/2026). Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cook cook-check cook-status cook2 cook2-xc cook2-check cook2-status cook3 cook3-bg cook4 cook4-bg up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cook cook-check cook-status cook2 cook2-xc cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch cook3 cook3-bg cook4 cook4-bg up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -476,6 +476,24 @@ cook2-status: ## Where /cook2 is now: state, last events, open cook2-trial PRs, 
 
 cook2-check: ## Check the tools make cook2 needs (claude, codex + login, gh, docker, python3 + tzdata, curl, perl)
 	@scripts/cook2-runner.sh --check
+
+# Parallel lanes (ported from workshopman-crm, 24/11/2026; cook2 SKILL.md "Song song"): a sprint target is the leader and
+# opens one lane per task (scripts/cook2-lanes.sh spawn), at most COOK2_MAX_PARALLEL (3) lanes + the leader.
+cook2-lanes: ## How many cook2 lanes run now: task, step, Remote Control name of each, claims
+	@scripts/cook2-lanes.sh status
+
+cook2-board: ## Sprint board of the lanes (T=S6): running, hung, waiting for the owner; HEAL=1 restarts hung lanes
+	@test -n "$(T)" || (echo "usage: make cook2-board T=S6 [HEAL=1]" && exit 1)
+	@scripts/cook2-helpers/sprint-board.sh $(T) $(if $(HEAL),--heal)
+
+cook2-account: ## Pinned Claude account of this repo, each live cook2 runner with its account, paused runs
+	@scripts/cook2-account.sh status
+
+cook2-pause: ## Stop every cook2 runner and session of this repo, keep worktrees/PRs/state (continue with cook2-switch)
+	@scripts/cook2-account.sh pause
+
+cook2-switch: ## Continue the paused cook2 runs on another Claude account: A=acc2 (none = this shell's CLAUDE_CONFIG_DIR)
+	@scripts/cook2-account.sh switch $(A)
 
 clean: ## Stop and DELETE this Compose project's volumes (database included)
 	$(COMPOSE) --profile '*' down -v --remove-orphans
