@@ -62,6 +62,36 @@ async function counts(id: string) {
   });
 }
 
+// Polls until a backend of this database waits on a row lock taken by the opt-out writer.
+async function optOutWaitingOnLock(): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    const { rows } = await withTenant(f.tenant, (tx) =>
+      tx.execute(sql`SELECT 1 FROM pg_stat_activity
+                      WHERE datname = current_database() AND wait_event_type = 'Lock'
+                        AND query LIKE '%FOR NO KEY UPDATE%'`),
+    );
+    if (rows.length > 0) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error('opt-out writer never waited on a lock');
+}
+// True once another transaction can lock the row without waiting.
+async function lockableNow(id: string): Promise<boolean> {
+  try {
+    await withTenant(f.tenant, (tx) =>
+      tx.execute(sql`SELECT 1 FROM customers WHERE id=${id}::uuid FOR NO KEY UPDATE NOWAIT`),
+    );
+    return true;
+  } catch (error) {
+    if (pgCode(error) === '55P03') return false;
+    throw error;
+  }
+}
+function pgCode(error: unknown): string | undefined {
+  const e = error as { code?: string; cause?: { code?: string } };
+  return e.cause?.code ?? e.code;
+}
+
 it('records a keyword opt-out with event, audit and outbox', async () => {
   const c = await customer();
   expect(await apply(c, keyword())).toEqual({ changed: true, keptCustomerId: c });
@@ -192,11 +222,59 @@ it('re-reads the lineage root after the lock when a merge commits meanwhile', as
   });
   await lockTaken;
   const optIn = apply(x, staffIn()); // reads kept=X, then waits on the X lock
-  await new Promise((r) => setTimeout(r, 300));
+  await optOutWaitingOnLock();
   release();
   await merge;
   expect(await optIn).toEqual({ changed: true, keptCustomerId: y });
   expect(await withTenant(f.tenant, (tx) => isCustomerOptedOut(tx, y))).toBe(false);
+});
+
+it('holds one customer lock: releases the merged-away row before waiting on the root', async () => {
+  const x = await customer();
+  const y = await customer();
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO opt_outs(tenant_id,customer_id,status,source,changed_by,changed_at)
+      VALUES (${f.tenant},${y},'opted_out','staff',${f.actors.owner.userId},now())`),
+  );
+  const gate = () => {
+    let open!: () => void;
+    const opened = new Promise<void>((r) => (open = r));
+    return { open, opened };
+  };
+  const yHeld = gate();
+  const yRelease = gate();
+  // Holds Y so the opt-out, after following X to Y, has to wait on Y. FOR SHARE: blocks the
+  // opt-out's FOR NO KEY UPDATE but not the merge guard's FOR SHARE on Y (no test deadlock).
+  const holder = withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`SELECT 1 FROM customers WHERE id=${y}::uuid FOR SHARE`);
+    yHeld.open();
+    await yRelease.opened;
+  });
+  await yHeld.opened;
+  const xHeld = gate();
+  const mergeRelease = gate();
+  const merge = withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`SELECT 1 FROM customers WHERE id=${x}::uuid FOR UPDATE`);
+    xHeld.open();
+    await mergeRelease.opened;
+    await tx.execute(sql`UPDATE customers SET merged_into_id=${y}, merged_at=now() WHERE id=${x}`);
+  });
+  await xHeld.opened;
+  const optIn = apply(x, staffIn()); // reads kept=X, waits on X
+  await optOutWaitingOnLock();
+  mergeRelease.open();
+  await merge;
+  // The opt-out now waits on Y; it must not still hold X.
+  let free = false;
+  for (let i = 0; i < 200 && !free; i++) {
+    free = await lockableNow(x);
+    if (!free) await new Promise((r) => setTimeout(r, 25));
+  }
+  expect(free).toBe(true);
+  await optOutWaitingOnLock();
+  yRelease.open();
+  await holder;
+  expect(await optIn).toEqual({ changed: true, keptCustomerId: y });
 });
 
 it('acts on the root when called with a merged-away id and audits the root', async () => {
@@ -218,17 +296,15 @@ it('throws CUSTOMER_NOT_FOUND for a non-uuid id', async () => {
 
 it('fails without a tenant and for a customer of another tenant', async () => {
   const c = await customer();
-  await expect(
-    withTenant(f.tenant, async (tx) => {
-      await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);
-      return applyOptOutChange(tx, audit, c, keyword());
-    }),
-  ).rejects.toThrow();
+  const missing = await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);
+    return applyOptOutChange(tx, audit, c, keyword());
+  }).catch((error: unknown) => error);
+  expect(pgCode(missing)).toBe('22P02'); // current_setting('app.tenant_id')::uuid on ''
   await expect(
     withTenant(f.tenant, (tx) => applyOptOutChange(tx, audit, uuid(), keyword())),
   ).rejects.toThrow('CUSTOMER_NOT_FOUND');
-  const other = await withTenant(f.tenant, async () => c);
   await expect(
-    withTenant(f.foreignTenant, (tx) => applyOptOutChange(tx, audit, other, keyword())),
+    withTenant(f.foreignTenant, (tx) => applyOptOutChange(tx, audit, c, keyword())),
   ).rejects.toThrow('CUSTOMER_NOT_FOUND');
 });

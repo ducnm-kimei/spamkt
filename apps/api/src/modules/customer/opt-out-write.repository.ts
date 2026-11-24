@@ -27,7 +27,10 @@ const uuid = z.uuid();
 const MAX_ROOT_HOPS = 5;
 
 // Lock-then-validate (decision 42): a merge may commit while we wait on the lock, so after taking
-// it re-read merged_into_id and follow it until the locked row is not merged away.
+// it re-read merged_into_id and follow it until the locked row is not merged away. Each transaction
+// holds one customer lock: a lock on a merged-away row is released by rolling back to a savepoint
+// before the next candidate is locked (holding it while waiting on the root deadlocks with
+// applyMerge, which locks the root and then updates the rows merged into it).
 async function lockLineageRoot(tx: Tx, customerId: string): Promise<string> {
   let candidate = customerId;
   for (let hop = 0; hop < MAX_ROOT_HOPS; hop++) {
@@ -37,14 +40,21 @@ async function lockLineageRoot(tx: Tx, customerId: string): Promise<string> {
     );
     const kept = found.rows[0]?.kept;
     if (kept === undefined) throw new Error('CUSTOMER_NOT_FOUND');
+    await tx.execute(sql`SAVEPOINT opt_out_lock`);
     const locked = await tx.execute<{ mergedIntoId: string | null }>(
       sql`SELECT merged_into_id AS "mergedIntoId" FROM customers
           WHERE tenant_id = ${TENANT} AND id = ${kept}::uuid FOR NO KEY UPDATE`,
     );
-    const row = locked.rows[0];
-    if (row === undefined) throw new Error('CUSTOMER_NOT_FOUND');
-    if (row.mergedIntoId === null) return kept;
-    candidate = row.mergedIntoId;
+    // undefined: row gone; null: kept root; otherwise the row it was merged into.
+    const next = locked.rows[0]?.mergedIntoId;
+    if (next === null) {
+      await tx.execute(sql`RELEASE SAVEPOINT opt_out_lock`);
+      return kept;
+    }
+    await tx.execute(sql`ROLLBACK TO SAVEPOINT opt_out_lock`);
+    await tx.execute(sql`RELEASE SAVEPOINT opt_out_lock`);
+    if (next === undefined) throw new Error('CUSTOMER_NOT_FOUND');
+    candidate = next;
   }
   throw new Error('CUSTOMER_LINEAGE_UNSTABLE');
 }
