@@ -7,6 +7,7 @@ import {
   CustomerAppointmentsCard,
 } from '@/components/appointments/customer-appointments-card';
 import { Avatar } from '@/components/ui/avatar';
+import { Badge } from '@/components/ui/badge';
 import type { components } from '@/lib/api/schema';
 import { can, useMe } from '@/lib/auth/use-me';
 import { useCustomerNotes, useCustomerSummary } from '@/lib/inbox/customer';
@@ -61,6 +62,7 @@ export function CustomerPanel({
         {customer.phone !== null ? (
           <p className="text-sm text-ink-muted">{customer.phone}</p>
         ) : null}
+        {customer.optedOut ? <Badge tone="warning">{t('optOut.label')}</Badge> : null}
         {canView ? (
           <Link
             href={`/khach-hang/${customer.id}`}

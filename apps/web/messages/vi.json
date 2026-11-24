@@ -1890,6 +1890,10 @@
     }
   },
   "inbox": {
+    "optOut": {
+      "label": "Không nhận campaign",
+      "line": "Khách đã yêu cầu dừng nhận tin campaign"
+    },
     "bookingLink": {
       "button": "Gửi link đặt lịch",
       "confirmTitle": "Gửi link đặt lịch?",
@@ -2366,6 +2370,39 @@
     }
   },
   "customers": {
+    "optOut": {
+      "label": "Không nhận campaign",
+      "reason": "Lý do",
+      "reasons": {
+        "customer_request": "Khách yêu cầu",
+        "entered_by_mistake": "Ghi nhầm trước đó"
+      },
+      "hint": {
+        "customer_keyword": "Khách đã nhắn từ khóa dừng nhận tin.",
+        "staff": "Nhân viên đã ghi nhận khách từ chối nhận tin."
+      },
+      "out": {
+        "action": "Khách từ chối nhận tin",
+        "title": "Ghi nhận khách từ chối nhận tin?",
+        "body": "Khách sẽ không nhận campaign và tin nhắc lịch tự động. Tin chat tay vẫn gửi được.",
+        "confirm": "Xác nhận"
+      },
+      "in": {
+        "action": "Khách đồng ý nhận lại",
+        "title": "Ghi nhận khách đồng ý nhận lại?",
+        "body": "Khách sẽ nhận lại campaign và tin nhắc lịch tự động.",
+        "confirm": "Xác nhận"
+      },
+      "saved": {
+        "out": "Đã ghi nhận khách từ chối nhận tin.",
+        "in": "Đã ghi nhận khách đồng ý nhận lại."
+      },
+      "errors": {
+        "forbidden": "Bạn không có quyền sửa khách này.",
+        "notFound": "Không tìm thấy hồ sơ khách.",
+        "generic": "Chưa lưu được. Thử lại sau."
+      }
+    },
     "unnamed": "Khách chưa có tên",
     "source": {
       "zalo": "Zalo",

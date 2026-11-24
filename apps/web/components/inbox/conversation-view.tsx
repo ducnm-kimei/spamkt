@@ -49,6 +49,7 @@ import { Composer } from './composer';
 import { CustomerPanel } from './customer-panel';
 import { SendViewContext, type SendView } from './message-bubble';
 import { MessageList } from './message-list';
+import { OptOutLine } from './opt-out-line';
 import { SendActions } from './send-actions';
 
 const SKELETON_ROWS = 6;
@@ -326,6 +327,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
             deletingNote={deleteNote.isPending}
           />
         </SendViewContext.Provider>
+        {customer?.optedOut ? <OptOutLine /> : null}
         <Composer
           state={composerState}
           fromQueue={params.get('tab') === 'unassigned'}
