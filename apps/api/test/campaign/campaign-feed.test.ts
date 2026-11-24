@@ -1,0 +1,368 @@
+// S6-09b: the campaign.dispatch feed loop. One pending recipient per transaction (erd.md decision
+// 42) becomes skipped(reason) or queued + one campaign.send job on its account's send queue; at most
+// 20 queued recipients wait per account; the window, frequency cap, opt-out (whole merge lineage),
+// open conversation / recent contact and the not-yet-friend quota (Q-49 (b)) are checked on the
+// server. The clock is fixed at 10:00 VN two local days ahead: rows queued during the test (real
+// clock) then fall outside the hourly and daily quota windows, and rows a case places relative to
+// that clock still count.
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import {
+  createCampaignDispatchHandlers,
+  FEED_FULL_RETRY_MS,
+  FEED_TICK_MS,
+} from '../../src/modules/campaign/campaign-dispatch.job.js';
+import { withTenant } from '../../src/platform/db/index.js';
+import type { JobRunner } from '../../src/platform/queue/index.js';
+import { type Campaign, transitionWorld } from './campaign-transitions.fixture.js';
+
+let w: Awaited<ReturnType<typeof transitionWorld>>;
+beforeAll(async () => {
+  w = await transitionWorld();
+}, 60_000);
+afterAll(async () => {
+  await w?.close();
+});
+// Each case starts with no active campaign and nothing waiting on the account.
+beforeEach(async () => {
+  await w.exec(`UPDATE campaigns SET status = 'cancelled', cancelled_at = now(),
+      pause_reason = NULL, paused_at = NULL WHERE status IN ('scheduled', 'running')`);
+  await w.exec(`UPDATE campaign_recipients SET status = 'skipped', reason_code = 'campaign_cancelled',
+      decided_at = now() WHERE status IN ('pending', 'queued') AND message_id IS NULL`);
+});
+
+const LOCAL_DAY = new Date(Date.now() + 7 * 3_600_000 + 2 * 86_400_000).toISOString().slice(0, 10);
+const at = (hm: string) => Date.parse(`${LOCAL_DAY}T${hm}:00+07:00`);
+const NOW = at('10:00');
+const NIGHT = at('21:00');
+const MIN = 60_000;
+const DAY_MS = 86_400_000;
+const iso = (ms: number) => new Date(ms).toISOString();
+
+class Delayed extends Error {
+  constructor(readonly ms: number) {
+    super('TEST_DELAYED');
+  }
+}
+/** Runs campaign.dispatch v1 on the clock `now`; returns the delay asked for, else null. With
+ * `failAfter`, the job context throws instead of opening transaction number failAfter + 1. */
+async function run(
+  campaignId: string,
+  opts: { now?: number; tenantId?: string; failAfter?: number } = {},
+): Promise<number | null> {
+  const now = opts.now ?? NOW;
+  const tenantId = opts.tenantId ?? w.tenant;
+  const handler = createCampaignDispatchHandlers({ now: () => now })['campaign.dispatch']?.[1];
+  let calls = 0;
+  try {
+    await (handler as JobRunner).run(
+      { campaignId },
+      {
+        tenantId,
+        jobId: uuidv7(),
+        inTenant: (fn) => {
+          calls += 1;
+          if (opts.failAfter !== undefined && calls > opts.failAfter)
+            return Promise.reject(new Error('TEST_CRASH'));
+          return withTenant(tenantId, fn);
+        },
+        delay: async (ms) => {
+          throw new Delayed(ms);
+        },
+        rateLimit: async () => {
+          throw new Error('UNEXPECTED_RATE_LIMIT');
+        },
+      },
+    );
+  } catch (error) {
+    if (error instanceof Delayed) return error.ms;
+    throw error;
+  }
+  return null;
+}
+
+let dayN = 0;
+/** A creation day of its own, so each case's filter matches only its own customers. */
+const freshDay = () => {
+  const d = new Date(Date.UTC(2014, 0, 1 + dayN++)).toISOString().slice(0, 10);
+  return { at: `${d}T05:00:00Z`, filter: { createdFrom: d, createdTo: d } };
+};
+type Day = ReturnType<typeof freshDay>;
+
+/** A customer of `day` (merged into `merged` when given) with a user thread on account A. */
+async function customer(
+  day: Day,
+  opts: { status?: string; merged?: string; thread?: boolean } = {},
+): Promise<{ id: string; conversation: string }> {
+  const id = uuidv7();
+  const conversation = uuidv7();
+  await withTenant(w.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at,
+        full_name, merged_into_id, merged_at)
+      VALUES (${id}, ${w.tenant}, ${w.A}, 'manual', ${day.at}::timestamptz, 'Khach ' || ${id},
+        ${opts.merged ?? null}::uuid, CASE WHEN ${opts.merged ?? null}::uuid IS NULL THEN NULL ELSE now() END)`);
+    if (opts.thread !== false)
+      await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+          customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        VALUES (${conversation}, ${w.tenant}, ${w.A}, ${w.accA}, ${id}, 'user',
+          ${`thr-${uuidv7()}`}, ${opts.status ?? 'done'}, now(), now())`);
+  });
+  return { id, conversation };
+}
+const customers = async (day: Day, n: number) => {
+  const list = [];
+  for (let i = 0; i < n; i++) list.push(await customer(day));
+  return list;
+};
+
+/** A branch-A campaign on account A forced to scheduled (due) with `filter`. */
+async function scheduled(filter: object): Promise<Campaign> {
+  const c = await w.create('ma');
+  await w.exec(
+    `UPDATE campaigns SET status = 'scheduled', starts_at = now() - interval '1 minute',
+       filter_snapshot = $2::jsonb, filter_version = 1, rules_snapshot = '{}'::jsonb,
+       approved_by = $3, approved_at = now()
+     WHERE id = $1`,
+    [c.id, JSON.stringify(filter), w.actors.owner.userId],
+  );
+  return c;
+}
+/** A scheduled campaign of `day`, snapshotted at night: running, its recipients still pending. */
+async function snapshotted(day: Day): Promise<Campaign> {
+  const c = await scheduled(day.filter);
+  expect(await run(c.id, { now: NIGHT })).toBe(11 * 60 * MIN);
+  return c;
+}
+/** A cancelled campaign of account A holding queued recipients at the given times. */
+async function queuedEarlier(list: { customer: string; conversation: string; at: number }[]) {
+  const old = await w.create('ma');
+  await w.force(old.id, 'cancelled');
+  for (const r of list)
+    await w.exec(
+      `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id,
+         conversation_id, status, queued_at)
+       VALUES ($1, $2, $3, $4, $5, $6, 'queued', $7::timestamptz)`,
+      [uuidv7(), w.tenant, old.id, w.accA, r.customer, r.conversation, iso(r.at)],
+    );
+}
+
+type Row = { id: string; customer: string; status: string; reason: string | null };
+const recipients = (campaignId: string, tenant = w.tenant) =>
+  withTenant(tenant, async (tx) => {
+    const { rows } = await tx.execute<Row & { message: string | null }>(sql`SELECT id::text AS id,
+        customer_id::text AS customer, status, reason_code AS reason, message_id::text AS message
+      FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid ORDER BY id`);
+    for (const r of rows) expect(r.message).toBeNull();
+    return rows.map((row) => {
+      const { message: _ignored, ...r } = row;
+      void _ignored;
+      return r;
+    });
+  });
+const count = (rows: Row[], status: string) => rows.filter((r) => r.status === status).length;
+/** campaign.send jobs per recipient of the campaign. */
+const sendJobs = async (campaignId: string) =>
+  w.rows<{ recipient: string; n: number; account: string }>(sql`SELECT
+      payload->'data'->>'recipientId' AS recipient, count(*)::int AS n,
+      min(payload->>'channelAccountId') AS account
+    FROM outbox_events WHERE event_type = 'queue.job' AND payload->>'type' = 'campaign.send'
+      AND payload->'data'->>'recipientId' IN (SELECT id::text FROM campaign_recipients
+        WHERE campaign_id = ${campaignId}::uuid)
+    GROUP BY 1`);
+
+it('keeps at most 20 queued per account, one campaign.send each, across campaigns', async () => {
+  const day = freshDay();
+  await customers(day, 25);
+  const c = await scheduled(day.filter);
+  expect(await run(c.id)).toBe(FEED_TICK_MS);
+  let rows = await recipients(c.id);
+  expect([count(rows, 'queued'), count(rows, 'pending')]).toEqual([20, 5]);
+  expect(await run(c.id)).toBe(FEED_FULL_RETRY_MS);
+  rows = await recipients(c.id);
+  expect([count(rows, 'queued'), count(rows, 'pending')]).toEqual([20, 5]);
+  const jobs = await sendJobs(c.id);
+  expect(jobs).toHaveLength(20);
+  expect(jobs.every((j) => j.n === 1 && j.account === w.accA)).toBe(true);
+  const queuedIds = rows.filter((r) => r.status === 'queued').map((r) => r.id);
+  expect(jobs.map((j) => j.recipient).sort()).toEqual([...queuedIds].sort());
+
+  // A second campaign on the same account: the ceiling counts every campaign.
+  const day2 = freshDay();
+  await customers(day2, 5);
+  const c2 = await scheduled(day2.filter);
+  expect(await run(c2.id)).toBe(FEED_FULL_RETRY_MS);
+  const rows2 = await recipients(c2.id);
+  expect([count(rows2, 'queued'), count(rows2, 'pending')]).toEqual([0, 5]);
+  expect(await sendJobs(c2.id)).toEqual([]);
+}, 60_000);
+
+it('queues nothing outside the send window and waits for the next 08:00', async () => {
+  const day = freshDay();
+  await customers(day, 2);
+  const c = await scheduled(day.filter);
+  expect(await run(c.id, { now: NIGHT })).toBe(at('08:00') + DAY_MS - NIGHT);
+  expect(count(await recipients(c.id), 'queued')).toBe(0);
+  expect(await sendJobs(c.id)).toEqual([]);
+});
+
+it('two campaigns racing on one customer stay under the weekly cap', async () => {
+  const day = freshDay();
+  const x = await customer(day);
+  await queuedEarlier([{ customer: x.id, conversation: x.conversation, at: NOW - 3 * DAY_MS }]);
+  const [c1, c2] = [await scheduled(day.filter), await scheduled(day.filter)];
+  await Promise.all([run(c1.id), run(c2.id)]);
+  const rows = [...(await recipients(c1.id)), ...(await recipients(c2.id))];
+  expect(rows.map((r) => [r.status, r.reason]).sort()).toEqual([
+    ['queued', null],
+    ['skipped', 'frequency_cap'],
+  ]);
+  expect((await sendJobs(c1.id)).length + (await sendJobs(c2.id)).length).toBe(1);
+});
+
+it('skips a recipient whose profile was merged after the snapshot', async () => {
+  const day = freshDay();
+  const x = await customer(day);
+  const c = await snapshotted(day);
+  const kept = await customer(freshDay(), { thread: false });
+  await w.exec(`UPDATE customers SET merged_into_id = $2, merged_at = now() WHERE id = $1`, [
+    x.id,
+    kept.id,
+  ]);
+  await run(c.id);
+  expect(await recipients(c.id)).toEqual([
+    expect.objectContaining({ customer: x.id, status: 'skipped', reason: 'merged' }),
+  ]);
+  expect(await sendJobs(c.id)).toEqual([]);
+});
+
+it('skips a customer opted out on another profile of its merge lineage', async () => {
+  const day = freshDay();
+  const x = await customer(day);
+  const child = await customer(day, { merged: x.id, thread: false });
+  await withTenant(w.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO opt_outs (tenant_id, customer_id, status, source, changed_by, changed_at)
+      VALUES (${w.tenant}, ${child.id}, 'opted_out', 'staff', ${w.actors.owner.userId}, now())`),
+  );
+  const c = await scheduled(day.filter);
+  await run(c.id);
+  expect(await recipients(c.id)).toEqual([
+    expect.objectContaining({ customer: x.id, status: 'skipped', reason: 'opted_out' }),
+  ]);
+});
+
+it('skips an open conversation and a staff message 2 hours ago', async () => {
+  const day = freshDay();
+  const open = await customer(day, { status: 'open' });
+  const recent = await customer(day);
+  const sent = iso(NOW - 2 * 60 * MIN);
+  await withTenant(w.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+        channel_account_id, direction, origin, msg_type, content_kind, text, external_message_id,
+        send_status, sent_by_user_id, received_at)
+      VALUES (${uuidv7()}, ${w.tenant}, ${sent}::timestamptz, ${recent.conversation}, ${w.accA},
+        'outbound', 'staff', 'webchat', 'text', 'xin chao', ${uuidv7()}, 'sent',
+        ${w.actors.owner.userId}, ${sent}::timestamptz)`),
+  );
+  const c = await scheduled(day.filter);
+  await run(c.id);
+  const rows = await recipients(c.id);
+  expect(rows.find((r) => r.customer === open.id)).toMatchObject({
+    status: 'skipped',
+    reason: 'open_conversation',
+  });
+  expect(rows.find((r) => r.customer === recent.id)).toMatchObject({
+    status: 'skipped',
+    reason: 'recent_contact',
+  });
+});
+
+it('defers the next recipient while 3 were queued on the account in the last hour', async () => {
+  const earlier = await customers(freshDay(), 3);
+  await queuedEarlier(
+    earlier.map((e, i) => ({
+      customer: e.id,
+      conversation: e.conversation,
+      at: NOW - (50 - 10 * i) * MIN,
+    })),
+  );
+  const day = freshDay();
+  await customer(day);
+  const c = await scheduled(day.filter);
+  expect(await run(c.id)).toBe(10 * MIN);
+  expect((await recipients(c.id)).map((r) => r.status)).toEqual(['pending']);
+  expect(await sendJobs(c.id)).toEqual([]);
+});
+
+it('changes nothing for a paused campaign and ends the job', async () => {
+  const day = freshDay();
+  await customers(day, 2);
+  const c = await snapshotted(day);
+  await w.force(c.id, 'paused');
+  const before = await recipients(c.id);
+  expect(await run(c.id)).toBeNull();
+  expect(await recipients(c.id)).toEqual(before);
+  expect(count(before, 'pending')).toBe(2);
+});
+
+it('does nothing for a running campaign of another tenant', async () => {
+  const foreign = await w.create('foreign');
+  await w.force(foreign.id, 'running', w.otherTenant);
+  const before = await recipients(foreign.id, w.otherTenant);
+  expect(await run(foreign.id, { tenantId: w.tenant })).toBeNull();
+  expect(await recipients(foreign.id, w.otherTenant)).toEqual(before);
+  const [row] = await withTenant(
+    w.otherTenant,
+    async (tx) =>
+      (
+        await tx.execute<{ status: string }>(
+          sql`SELECT status FROM campaigns WHERE id = ${foreign.id}::uuid`,
+        )
+      ).rows,
+  );
+  expect(row?.status).toBe('running');
+});
+
+it('two runners in parallel queue each recipient once', async () => {
+  const day = freshDay();
+  await customers(day, 25);
+  const c = await snapshotted(day);
+  await Promise.all([run(c.id), run(c.id)]);
+  const rows = await recipients(c.id);
+  expect([count(rows, 'queued'), count(rows, 'pending')]).toEqual([20, 5]);
+  const jobs = await sendJobs(c.id);
+  expect(jobs).toHaveLength(20);
+  expect(jobs.every((j) => j.n === 1)).toBe(true);
+}, 60_000);
+
+it('a runner that dies after 5 recipients is resumed without a second job', async () => {
+  const day = freshDay();
+  await customers(day, 25);
+  const c = await snapshotted(day);
+  // Transactions: 1 dispatch read, 2 feed tick, 3..7 five recipients; the 8th throws.
+  await expect(run(c.id, { failAfter: 7 })).rejects.toThrow('TEST_CRASH');
+  expect(count(await recipients(c.id), 'queued')).toBe(5);
+  expect(await run(c.id)).toBe(FEED_FULL_RETRY_MS);
+  const rows = await recipients(c.id);
+  expect([count(rows, 'queued'), count(rows, 'pending')]).toEqual([20, 5]);
+  const jobs = await sendJobs(c.id);
+  expect(jobs).toHaveLength(20);
+  expect(jobs.every((j) => j.n === 1)).toBe(true);
+}, 60_000);
+
+// Last: the account stays removed.
+it('skips channel_removed on a removed account, with no job', async () => {
+  const day = freshDay();
+  const x = await customer(day);
+  const c = await snapshotted(day);
+  await w.exec(
+    `UPDATE channel_accounts SET lifecycle = 'removed', desired_state = 'stopped', removed_at = now()
+     WHERE id = $1`,
+    [w.accA],
+  );
+  await run(c.id);
+  expect(await recipients(c.id)).toEqual([
+    expect.objectContaining({ customer: x.id, status: 'skipped', reason: 'channel_removed' }),
+  ]);
+  expect(await sendJobs(c.id)).toEqual([]);
+});

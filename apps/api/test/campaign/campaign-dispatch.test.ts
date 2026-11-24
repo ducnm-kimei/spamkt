@@ -1,11 +1,17 @@
 // S6-09a: the campaign.dispatch runner waits for starts_at, checks plan and tenant, then moves
 // scheduled → running and snapshots recipients in one transaction; a re-snapshot brings back the
 // skipped/audience_changed rows that still match. Approve stores the request origin.
+// S6-09b: a running campaign goes on to the feed loop; the cases run at a fixed clock outside the
+// send window (21:00 VN), so the snapshot stays pending and the job waits for 08:00.
 import { CAMPAIGN_LIMITS, PLAN_FEATURE_CAMPAIGN } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
-import { DISPATCH_GATE_RETRY_MS } from '../../src/modules/campaign/campaign-dispatch.job.js';
+import {
+  createCampaignDispatchHandlers,
+  DISPATCH_GATE_RETRY_MS,
+  FEED_TICK_MS,
+} from '../../src/modules/campaign/campaign-dispatch.job.js';
 import { withTenant } from '../../src/platform/db/index.js';
 import type { JobRunner } from '../../src/platform/queue/index.js';
 import { WORKER_REGISTRATIONS } from '../../src/platform/queue/worker.module.js';
@@ -31,11 +37,24 @@ class Delayed extends Error {
     super('TEST_DELAYED');
   }
 }
-/** Runs the registered campaign.dispatch v1 runner; returns the delay asked for, else null. */
-async function run(campaignId: string, tenantId = w.tenant): Promise<number | null> {
-  const handler = WORKER_REGISTRATIONS.filter((r) => r.queue === 'campaign')
-    .flatMap((r) => Object.entries(r.handlers))
-    .find(([type]) => type === 'campaign.dispatch')?.[1]?.[1];
+/** `HH:MM` local (Asia/Ho_Chi_Minh) tomorrow as UTC ms: always after the real clock. */
+const tomorrowAt = (hm: string) =>
+  Date.parse(
+    `${new Date(Date.now() + 7 * 3_600_000 + 86_400_000).toISOString().slice(0, 10)}T${hm}:00+07:00`,
+  );
+const NIGHT = tomorrowAt('21:00');
+/** From 21:00 to the next 08:00 VN (default window 08:00–20:00). */
+const UNTIL_MORNING = 11 * 3_600_000;
+
+/** Runs the registered campaign.dispatch v1 runner (or one on a fixed clock `now`); returns the
+ * delay asked for, else null. */
+async function run(campaignId: string, tenantId = w.tenant, now?: number): Promise<number | null> {
+  const handler =
+    now === undefined
+      ? WORKER_REGISTRATIONS.filter((r) => r.queue === 'campaign')
+          .flatMap((r) => Object.entries(r.handlers))
+          .find(([type]) => type === 'campaign.dispatch')?.[1]?.[1]
+      : createCampaignDispatchHandlers({ now: () => now })['campaign.dispatch']?.[1];
   expect(handler, 'campaign.dispatch v1 must be registered on queue campaign').toBeDefined();
   try {
     await (handler as JobRunner).run(
@@ -174,7 +193,7 @@ it('starts a due campaign: running, pending with thread, skipped without, no aud
   const lonely = await customer(day);
   const c = await scheduled(day.filter);
   const audits = (await state(c.id)).audits;
-  expect(await run(c.id)).toBeNull();
+  expect(await run(c.id, w.tenant, NIGHT)).toBe(UNTIL_MORNING);
   const s = await state(c.id);
   expect(s.status).toBe('running');
   expect(sorted(s.recipients)).toEqual(sorted([...withThread.map(pendingOf), noThread(lonely.id)]));
@@ -189,7 +208,7 @@ it('leaves out merged customers and skips a thread on another account', async ()
   await customer(day, { merged: kept.id });
   const elsewhere = await customer(day, { thread: 'B' });
   const c = await scheduled(day.filter);
-  expect(await run(c.id)).toBeNull();
+  expect(await run(c.id, w.tenant, NIGHT)).toBe(UNTIL_MORNING);
   expect(sorted((await state(c.id)).recipients)).toEqual(
     sorted([pendingOf(kept), noThread(elsewhere.id)]),
   );
@@ -210,7 +229,7 @@ it('keeps every threaded customer when the snapshot hits the recipient limit', a
   const threaded = await customer(day, { thread: 'A' });
   expect(threaded.id > lonely[lonely.length - 1]!).toBe(true);
   const c = await scheduled(day.filter);
-  expect(await run(c.id)).toBeNull();
+  expect(await run(c.id, w.tenant, NIGHT)).toBe(UNTIL_MORNING);
   const { recipients } = await state(c.id);
   expect(recipients).toHaveLength(limit);
   expect(recipients.find((r) => r.customer === threaded.id)).toEqual(pendingOf(threaded));
@@ -224,9 +243,9 @@ it('changes nothing on a second run', async () => {
   await customer(day, { thread: 'A' });
   await customer(day);
   const c = await scheduled(day.filter);
-  expect(await run(c.id)).toBeNull();
+  expect(await run(c.id, w.tenant, NIGHT)).toBe(UNTIL_MORNING);
   const first = await state(c.id);
-  expect(await run(c.id)).toBeNull();
+  expect(await run(c.id, w.tenant, NIGHT)).toBe(UNTIL_MORNING);
   expect(await state(c.id)).toEqual(first);
   expect(first.history).toHaveLength(1);
   expect(first.recipients).toHaveLength(2);
@@ -237,7 +256,10 @@ it('starts once when two runners race', async () => {
   for (let i = 0; i < 3; i++) await customer(day, { thread: 'A' });
   await customer(day);
   const c = await scheduled(day.filter);
-  expect(await Promise.all([run(c.id), run(c.id)])).toEqual([null, null]);
+  expect(await Promise.all([run(c.id, w.tenant, NIGHT), run(c.id, w.tenant, NIGHT)])).toEqual([
+    UNTIL_MORNING,
+    UNTIL_MORNING,
+  ]);
   const s = await state(c.id);
   expect(s.status).toBe('running');
   expect(s.history).toHaveLength(1);
@@ -258,7 +280,7 @@ it('re-snapshot brings back skipped/audience_changed rows that still match, keep
        VALUES ($1, $2, $3, $4, $5, $6, 'skipped', 'audience_changed', now())`,
       [uuidv7(), w.tenant, c.id, w.accA, r.id, r.conversation],
     );
-  expect(await run(c.id)).toBeNull();
+  expect(await run(c.id, w.tenant, NIGHT)).toBe(UNTIL_MORNING);
   expect(sorted((await state(c.id)).recipients)).toEqual(
     sorted([
       pendingOf(back),
@@ -271,6 +293,27 @@ it('re-snapshot brings back skipped/audience_changed rows that still match, keep
       },
     ]),
   );
+});
+
+it('feeds a due campaign inside the send window: queued recipients, then the next tick', async () => {
+  const day = freshDay();
+  const list = [await customer(day, { thread: 'A' }), await customer(day, { thread: 'A' })];
+  // The helper opens every thread; an open conversation would skip the customer (Q-54 (a)).
+  await w.exec(`UPDATE conversations SET status = 'done' WHERE id = ANY($1::uuid[])`, [
+    list.map((c) => c.conversation),
+  ]);
+  const c = await scheduled(day.filter);
+  expect(await run(c.id, w.tenant, tomorrowAt('10:00'))).toBe(FEED_TICK_MS);
+  const s = await state(c.id);
+  expect(s.status).toBe('running');
+  expect(s.recipients.map((r) => r.status)).toEqual(['queued', 'queued']);
+  const jobs = await w.rows<{
+    recipient: string;
+  }>(sql`SELECT payload->'data'->>'recipientId' AS recipient
+    FROM outbox_events WHERE event_type = 'queue.job' AND payload->>'type' = 'campaign.send'
+      AND payload->'data'->>'recipientId' IN (SELECT id::text FROM campaign_recipients
+        WHERE campaign_id = ${c.id}::uuid)`);
+  expect(jobs).toHaveLength(2);
 });
 
 it.each(['paused', 'cancelled'] as const)('leaves a %s campaign unchanged', async (status) => {

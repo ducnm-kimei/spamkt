@@ -576,3 +576,41 @@ it('main enables push, while an unconfigured worker never consumes the push queu
     await push.close();
   }
 });
+
+// S6-09b (invariant 6): campaign.send rides its account's send queue at campaign priority (3), after
+// staff chat; a message.send keeps the priority its data names.
+it('relays campaign.send at campaign priority and message.send at its own', async () => {
+  const tenantId = await createTestTenant();
+  const { account, queue } = sendQueueOf(tenantId);
+  const [campaign, manual] = await withTenant(tenantId, async (tx) => {
+    const ref = await verifyAccount(tx, account, ownsAccount);
+    const c = await enqueue(
+      tx,
+      { tenantId, type: 'campaign.send', version: 1, data: { recipientId: uuidv7() } },
+      ref,
+    );
+    const m = await enqueueSend(tenantId, account, tx);
+    return [c.jobId, m.jobId];
+  });
+  const publisher = new OutboxPublisher(
+    () => redis.duplicate(),
+    createRelayLogger('silent'),
+    relayOwnership(ownsAccount),
+  );
+  try {
+    expect(
+      await publisher.publish([await eventOf(tenantId, campaign), await eventOf(tenantId, manual)]),
+    ).toEqual({ published: [campaign, manual], failed: false });
+  } finally {
+    await publisher.close();
+  }
+  const relayed = async (id: string) => (await queue.getJob(relayJobId({ tenantId, id })))!;
+  const c = await relayed(campaign);
+  expect(c.name).toBe('campaign.send');
+  expect(c.opts.priority).toBe(3);
+  expect(c.data).toMatchObject({
+    channelAccountId: account,
+    data: { recipientId: expect.any(String) },
+  });
+  expect((await relayed(manual)).opts.priority).toBe(1);
+});

@@ -1,7 +1,15 @@
 // S6-09a; CLAUDE.md invariants 1, 6, 8; erd.md decision 42. campaign.dispatch v1 on queue
 // `campaign`: waits for starts_at, checks tenant and plan, then in ONE transaction moves
 // scheduled → running (system actor: history + outbox, no audit row) and snapshots recipients.
-// Feeding the send queue is S6-09b; a running campaign is left as it is here.
+// S6-09b: a running campaign is then fed in ticks that re-schedule the job (delay): at most
+// FEED_BATCH pending recipients per tick, one transaction each (campaign-feed.repository.ts).
+// No recipient left pending ends the job (completion is S6-10a). Nothing is logged.
+import {
+  type CampaignRules,
+  isInSendWindow,
+  nextWindowStart,
+  WINDOW_CLOSED_RETRY_MS,
+} from '@spamkt/shared';
 import type { JobHandlers, JobRunner } from '../../platform/queue/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import {
@@ -9,27 +17,71 @@ import {
   loadForDispatch,
   snapshotRecipients,
 } from './campaign-dispatch.repository.js';
+import { FEED_BATCH, feedOne, feedRules, pendingRecipientIds } from './campaign-feed.repository.js';
 import type { CampaignRow } from './campaign.repository.js';
 import { applyCampaignTransition } from './campaign-transition.repository.js';
 
 /** Plan without campaign or tenant suspended: look again in an hour. */
 export const DISPATCH_GATE_RETRY_MS = 3_600_000;
+/** Pause between two feed ticks of a running campaign. */
+export const FEED_TICK_MS = 5_000;
+/** The account already holds MAX_WAITING_PER_ACCOUNT queued recipients: look again later. */
+export const FEED_FULL_RETRY_MS = 60_000;
 
 type Job = Parameters<JobRunner['run']>[1];
-type Step = { next: 'done' } | { next: 'delay'; ms: number } | { next: 'start'; row: CampaignRow };
+type Clock = () => number;
+type Step =
+  | { next: 'done' }
+  | { next: 'delay'; ms: number }
+  | { next: 'start'; row: CampaignRow }
+  | { next: 'feed' };
+type Tick =
+  | { next: 'done' }
+  | { next: 'delay'; ms: number }
+  | { next: 'feed'; rules: CampaignRules; ids: string[] };
 
-async function dispatch(campaignId: string, job: Job, again: boolean): Promise<void> {
+/** One feed tick of a running campaign; always ends in a delay, unless nothing is left to feed. */
+async function feed(campaignId: string, job: Job, now: Clock): Promise<void> {
+  const tick = await job.inTenant(async (tx): Promise<Tick> => {
+    const row = await loadForDispatch(tx, campaignId);
+    if (row?.status !== 'running') return { next: 'done' };
+    if (!(await campaignGate(tx))) return { next: 'delay', ms: DISPATCH_GATE_RETRY_MS };
+    const rules = await feedRules(tx, row);
+    const t = now();
+    // `HH:MM` strings of one length compare as times.
+    if (rules.sendWindowStart >= rules.sendWindowEnd)
+      return { next: 'delay', ms: WINDOW_CLOSED_RETRY_MS };
+    if (!isInSendWindow(t, rules.sendWindowStart, rules.sendWindowEnd))
+      return { next: 'delay', ms: nextWindowStart(t, rules.sendWindowStart) - t };
+    return { next: 'feed', rules, ids: await pendingRecipientIds(tx, campaignId, FEED_BATCH) };
+  });
+  if (tick.next === 'delay') return job.delay(tick.ms);
+  if (tick.next === 'done' || tick.ids.length === 0) return;
+  for (const recipientId of tick.ids) {
+    const t = now();
+    const result = await job.inTenant((tx) =>
+      feedOne(tx, { campaignId, recipientId, rules: tick.rules, now: t }),
+    );
+    if (result === 'stopped') return;
+    if (result === 'full') return job.delay(FEED_FULL_RETRY_MS);
+    if (typeof result === 'object') return job.delay(Math.max(1_000, result.defer - t));
+  }
+  return job.delay(FEED_TICK_MS);
+}
+
+async function dispatch(campaignId: string, job: Job, now: Clock, again: boolean): Promise<void> {
   const step = await job.inTenant(async (tx): Promise<Step> => {
     const row = await loadForDispatch(tx, campaignId);
     if (row === undefined || (row.status !== 'scheduled' && row.status !== 'running'))
       return { next: 'done' };
+    if (row.status === 'running') return { next: 'feed' };
     if (!(await campaignGate(tx))) return { next: 'delay', ms: DISPATCH_GATE_RETRY_MS };
-    if (row.status === 'running') return { next: 'done' };
-    const wait = row.startsAt === null ? 0 : Date.parse(row.startsAt) - Date.now();
+    const wait = row.startsAt === null ? 0 : Date.parse(row.startsAt) - now();
     return wait > 0 ? { next: 'delay', ms: Math.ceil(wait) } : { next: 'start', row };
   });
   if (step.next === 'delay') return job.delay(step.ms);
   if (step.next === 'done') return;
+  if (step.next === 'feed') return feed(campaignId, job, now);
   const { row } = step;
   try {
     await job.inTenant(async (tx) => {
@@ -48,17 +100,20 @@ async function dispatch(campaignId: string, job: Job, again: boolean): Promise<v
   } catch (error) {
     // Another runner, a pause or a cancel won: re-read once and follow the committed state.
     if (!again && error instanceof AppException && error.code === 'VERSION_CONFLICT')
-      return dispatch(campaignId, job, true);
+      return dispatch(campaignId, job, now, true);
     throw error;
   }
+  return feed(campaignId, job, now);
 }
 
-const runner: JobRunner = {
-  async run(data, job) {
-    await dispatch(String(data.campaignId), job, false);
-  },
-};
+export function createCampaignDispatchHandlers(deps: { now?: () => number } = {}): JobHandlers {
+  const now = deps.now ?? Date.now;
+  const runner: JobRunner = {
+    async run(data, job) {
+      await dispatch(String(data.campaignId), job, now, false);
+    },
+  };
+  return { 'campaign.dispatch': { 1: runner } };
+}
 
-export const CAMPAIGN_DISPATCH_HANDLERS: JobHandlers = {
-  'campaign.dispatch': { 1: runner },
-};
+export const CAMPAIGN_DISPATCH_HANDLERS: JobHandlers = createCampaignDispatchHandlers();

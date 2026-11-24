@@ -229,6 +229,9 @@ describe('job catalogue and schemas (@spamkt/shared)', () => {
     expect(queueOfJob({ type: 'push.deliver' })).toBe('push');
     expect(queueOfJob({ type: 'sla.check' })).toBe('reminder'); // S3-16b: worker in S3-16c
     expect(queueOfJob({ type: 'message.send', channelAccountId: account })).toBe(`send-${account}`);
+    expect(queueOfJob({ type: 'campaign.send', channelAccountId: account })).toBe(
+      `send-${account}`,
+    );
     expect(sendQueueName(account.toUpperCase())).toBe(`send-${account}`);
     for (const bad of ['', 'x', `${account}:x`, '*', `../${account}`]) {
       expect(() => sendQueueName(bad)).toThrow();
