@@ -698,6 +698,15 @@ describe('migrations 0000-0003: tenant tables', () => {
           'campaigns.template',
           'campaigns.updated_at',
           'campaigns.version',
+          // S6-04a, migration 0069: recipient state only, never campaign, account, customer
+          // or conversation.
+          'campaign_recipients.decided_at',
+          'campaign_recipients.message_id',
+          'campaign_recipients.message_sent_at',
+          'campaign_recipients.queued_at',
+          'campaign_recipients.reason_code',
+          'campaign_recipients.status',
+          'campaign_recipients.updated_at',
         ].map((col) => ({ col, privileges: 'UPDATE' })),
         // S4-03a, migration 0055: append-only, no created_at.
         ...insert('appointment_status_history', [
@@ -1945,6 +1954,117 @@ describe('migration 0068: campaign status history', () => {
             ),
           ).toBe('42501');
           await q('ROLLBACK TO SAVEPOINT history_role_probe');
+        } finally {
+          await q('ROLLBACK');
+        }
+      };
+      if (role === 'spa_platform') {
+        await onRelayConnection(probe, platformConfig());
+      } else if (role === 'spa_gateway') {
+        await onGatewayConnection(probe);
+      } else {
+        await onRelayConnection(probe);
+      }
+    },
+  );
+});
+
+describe('migration 0069: campaign recipients runtime privileges', () => {
+  const ids = () => ({
+    branch: uuidv7(),
+    user: uuidv7(),
+    account: uuidv7(),
+    segment: uuidv7(),
+    campaign: uuidv7(),
+    customer: uuidv7(),
+    conversation: uuidv7(),
+    recipient: uuidv7(),
+  });
+  type Ids = ReturnType<typeof ids>;
+  type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
+  // Seeds one tenant with a campaign, a customer and its 1-1 conversation on the sending
+  // account, inside the caller's transaction (never committed).
+  const seed = async (tx: Tx, tenant: string, t: Ids) => {
+    await tx.execute(sql`SELECT set_config('app.tenant_id', ${tenant}, true)`);
+    await tx.insert(schema.branches).values([{ id: t.branch, tenantId: tenant, name: 'Branch' }]);
+    await tx.execute(sql`INSERT INTO users (id, tenant_id, full_name, email)
+      VALUES (${t.user}, ${tenant}, 'Marketer', ${`${t.user}@spa.vn`})`);
+    await tx.execute(sql`INSERT INTO channel_accounts (id, tenant_id, branch_id, kind, created_by)
+      VALUES (${t.account}, ${tenant}, ${t.branch}, 'zalo_personal', ${t.user})`);
+    await tx.execute(sql`INSERT INTO segments (id, tenant_id, branch_id, name, filter, filter_version, created_by)
+      VALUES (${t.segment}, ${tenant}, ${t.branch}, 'VIP', '{"tags":[]}', 1, ${t.user})`);
+    await tx.execute(sql`INSERT INTO campaigns
+      (id, tenant_id, branch_id, channel_account_id, name, segment_id, template, created_by)
+      VALUES (${t.campaign}, ${tenant}, ${t.branch}, ${t.account}, 'Campaign', ${t.segment}, 'Hello', ${t.user})`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
+      VALUES (${t.customer}, ${tenant}, ${t.branch}, 'zalo')`);
+    await tx.execute(sql`INSERT INTO conversations
+      (id, tenant_id, channel_account_id, branch_id, thread_type, thread_id, customer_id, status_at, last_message_at)
+      VALUES (${t.conversation}, ${tenant}, ${t.account}, ${t.branch}, 'user', ${`thread-${t.customer}`}, ${t.customer}, now(), now())`);
+  };
+
+  it('lets spa_app insert and move a recipient forward but never re-point or delete it', async () => {
+    const tenant = await createTestTenant('Campaign recipients');
+    const t = ids();
+    const rollback = new Error('rollback campaign recipients test');
+    await expect(
+      withTenant(tenant, async (tx) => {
+        await seed(tx, tenant, t);
+        await tx.execute(sql`INSERT INTO campaign_recipients
+          (id, tenant_id, campaign_id, channel_account_id, customer_id, conversation_id)
+          VALUES (${t.recipient}, ${tenant}, ${t.campaign}, ${t.account}, ${t.customer}, ${t.conversation})`);
+        const queued = await tx.execute(sql`UPDATE campaign_recipients
+          SET status = 'queued', queued_at = now(), updated_at = now()
+          WHERE id = ${t.recipient} RETURNING status`);
+        expect(queued.rows).toEqual([{ status: 'queued' }]);
+
+        const deny = async (statement: ReturnType<typeof sql>, code: string) => {
+          await tx.execute(sql`SAVEPOINT recipient_probe`);
+          const state = await sqlState(tx.execute(statement));
+          await tx.execute(sql`ROLLBACK TO SAVEPOINT recipient_probe`);
+          await tx.execute(sql`RELEASE SAVEPOINT recipient_probe`);
+          expect(state).toBe(code);
+        };
+        for (const column of [
+          'customer_id',
+          'conversation_id',
+          'campaign_id',
+          'channel_account_id',
+          'tenant_id',
+        ]) {
+          const key = sql.identifier(column);
+          await deny(
+            sql`UPDATE campaign_recipients SET ${key} = ${key} WHERE id = ${t.recipient}`,
+            '42501',
+          );
+        }
+        await deny(sql`DELETE FROM campaign_recipients WHERE id = ${t.recipient}`, '42501');
+        await deny(sql`TRUNCATE campaign_recipients`, '42501');
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  });
+
+  it('fails without a tenant context on a fresh connection', async () => {
+    await onFreshConnection(async (q) => {
+      // 42704: unrecognized configuration parameter "app.tenant_id".
+      expect(await sqlState(q('SELECT count(*) FROM campaign_recipients'))).toBe('42704');
+    });
+  });
+
+  it.each(['spa_platform', 'spa_gateway', 'spa_relay'])(
+    '%s cannot select or insert campaign recipients',
+    async (role) => {
+      const probe = async (q: Query) => {
+        expect(await q('SELECT current_user AS who')).toEqual([{ who: role }]);
+        await q('BEGIN');
+        try {
+          await q("SELECT set_config('app.tenant_id', $1, true)", [uuidv7()]);
+          await q('SAVEPOINT recipient_probe');
+          expect(await sqlState(q('SELECT * FROM campaign_recipients'))).toBe('42501');
+          await q('ROLLBACK TO SAVEPOINT recipient_probe');
+          expect(await sqlState(q('INSERT INTO campaign_recipients DEFAULT VALUES'))).toBe('42501');
+          await q('ROLLBACK TO SAVEPOINT recipient_probe');
         } finally {
           await q('ROLLBACK');
         }

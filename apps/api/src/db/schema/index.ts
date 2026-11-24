@@ -4414,3 +4414,93 @@ export const campaignStatusHistory = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// S6-04a, migration 0069: one row per (campaign, customer), the recipient's state (erd.md §16).
+// The account is the campaign's (composite FK); the conversation, when set, is on that account.
+// reason_code is a code only (format CHECK, no list). message_id has no FK (messages is
+// partitioned, decision 43) and pairs with message_sent_at. spa_app: SELECT, INSERT and UPDATE of
+// the state columns only; no DELETE; no_truncate trigger. No other role has access.
+export const CAMPAIGN_RECIPIENT_STATUSES = [
+  'pending',
+  'queued',
+  'sent',
+  'failed',
+  'skipped',
+] as const;
+
+export const campaignRecipients = pgTable(
+  'campaign_recipients',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    campaignId: uuid('campaign_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    conversationId: uuid('conversation_id'),
+    status: text('status', { enum: CAMPAIGN_RECIPIENT_STATUSES }).notNull().default('pending'),
+    reasonCode: text('reason_code'),
+    messageId: uuid('message_id'),
+    messageSentAt: timestamp('message_sent_at', { withTimezone: true }),
+    queuedAt: timestamp('queued_at', { withTimezone: true }),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('campaign_recipients_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('campaign_recipients_campaign_customer_key').on(t.tenantId, t.campaignId, t.customerId),
+    foreignKey({
+      name: 'campaign_recipients_campaign_fk',
+      columns: [t.tenantId, t.campaignId, t.channelAccountId],
+      foreignColumns: [campaigns.tenantId, campaigns.id, campaigns.channelAccountId],
+    }),
+    foreignKey({
+      name: 'campaign_recipients_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'campaign_recipients_conversation_fk',
+      columns: [t.tenantId, t.conversationId, t.channelAccountId],
+      foreignColumns: [conversations.tenantId, conversations.id, conversations.channelAccountId],
+    }),
+    check(
+      'campaign_recipients_status',
+      sql`${t.status} IN (${inList(CAMPAIGN_RECIPIENT_STATUSES)})`,
+    ),
+    check(
+      'campaign_recipients_reason_code_format',
+      sql`${t.reasonCode} ~ '^[a-z][a-z0-9_]{0,39}$'`,
+    ),
+    check(
+      'campaign_recipients_conversation_required',
+      sql`${t.status} = 'skipped' OR ${t.conversationId} IS NOT NULL`,
+    ),
+    check(
+      'campaign_recipients_reason_required',
+      sql`${t.status} NOT IN ('skipped', 'failed') OR ${t.reasonCode} IS NOT NULL`,
+    ),
+    check(
+      'campaign_recipients_message_pair',
+      sql`(${t.messageId} IS NULL) = (${t.messageSentAt} IS NULL)`,
+    ),
+    check(
+      'campaign_recipients_queued_at',
+      sql`${t.status} NOT IN ('queued', 'sent') OR ${t.queuedAt} IS NOT NULL`,
+    ),
+    check(
+      'campaign_recipients_decided_at',
+      sql`(${t.status} IN ('sent', 'failed', 'skipped')) = (${t.decidedAt} IS NOT NULL)`,
+    ),
+    index('campaign_recipients_campaign_status_idx').on(t.tenantId, t.campaignId, t.status),
+    index('campaign_recipients_customer_queued_idx')
+      .on(t.tenantId, t.customerId, t.queuedAt)
+      .where(sql`${t.status} IN ('queued', 'sent')`),
+    index('campaign_recipients_conversation_idx')
+      .on(t.tenantId, t.conversationId, t.channelAccountId)
+      .where(sql`${t.conversationId} IS NOT NULL`),
+    index('campaign_recipients_message_idx')
+      .on(t.tenantId, t.messageId)
+      .where(sql`${t.messageId} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();

@@ -92,13 +92,13 @@ BEGIN
  END IF;
  BEGIN
   -- Include the referencing history table (0068) so the FK check reaches the TRUNCATE guard.
-  TRUNCATE campaigns, campaign_status_history;
+  TRUNCATE campaigns, campaign_status_history, campaign_recipients;
   RAISE EXCEPTION 'expected no_truncate guard on campaigns';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;
  BEGIN
   -- Include the referencing table so the FK check reaches the TRUNCATE guard.
-  TRUNCATE segments, campaigns, campaign_status_history;
+  TRUNCATE segments, campaigns, campaign_status_history, campaign_recipients;
   RAISE EXCEPTION 'expected no_truncate guard on segments';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;

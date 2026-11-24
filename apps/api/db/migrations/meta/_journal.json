@@ -484,6 +484,13 @@
       "when": 1794130000000,
       "tag": "0068_s6_campaign_status_history",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1794140000000,
+      "tag": "0069_s6_campaign_recipients",
+      "breakpoints": true
     }
   ]
 }
