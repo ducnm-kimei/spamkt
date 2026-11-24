@@ -266,6 +266,14 @@ export async function findConversationDetail(
       channelAccountRemoved: accountRemoved.mapWith(Boolean),
       customerPrimaryBranchId: customers.primaryBranchId,
       customerPrimaryBranchName: primaryBranch.name,
+      // S6-06d: boolean only; opt-out is per customer lineage, tenant-wide.
+      customerOptedOut: sql<boolean>`EXISTS (SELECT 1 FROM opt_outs o
+        WHERE o.tenant_id = ${conversations.tenantId} AND o.status = 'opted_out'
+          AND o.customer_id IN (SELECT k.id FROM customers k
+            WHERE k.tenant_id = ${conversations.tenantId}
+              AND coalesce(k.merged_into_id, k.id) = coalesce(${customers.mergedIntoId}, ${customers.id})))`.mapWith(
+        Boolean,
+      ),
       // The earliest `phone` identity (E.164), unmasked.
       phone: sql<string | null>`(SELECT i.value FROM customer_identities i
         WHERE i.tenant_id = ${conversations.tenantId}
@@ -282,7 +290,12 @@ export async function findConversationDetail(
     .limit(1);
   const r = foundInScope(rows);
   const { channelAccountDisplayName, customerPrimaryBranchId, customerPrimaryBranchName } = r;
-  const extra = { channelAccountDisplayName, customerPrimaryBranchId, customerPrimaryBranchName };
+  const extra = {
+    channelAccountDisplayName,
+    customerPrimaryBranchId,
+    customerPrimaryBranchName,
+    customerOptedOut: r.customerOptedOut,
+  };
   const flags = {
     canSend: r.canSend,
     canViewRecalled: r.canViewRecalled,

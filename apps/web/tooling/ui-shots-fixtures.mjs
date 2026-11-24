@@ -48,6 +48,7 @@ const detail = {
     primaryBranchId: branchId,
     primaryBranchName: 'Cơ sở Q1',
     phone: '09xx xxx 123',
+    optedOut: false,
   },
 };
 const texts = [

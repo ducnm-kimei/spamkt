@@ -114,6 +114,7 @@ export const conversationDetailSchema = z.strictObject({
       primaryBranchId: z.uuid(),
       primaryBranchName: branchName,
       phone: z.string().regex(PHONE_VIEW).nullable(),
+      optedOut: z.boolean(),
     })
     .nullable(),
 });

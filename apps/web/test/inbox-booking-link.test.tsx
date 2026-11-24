@@ -53,6 +53,7 @@ const conversation: components['schemas']['ConversationDetailDto'] = {
     displayName: 'Thu Hà',
     primaryBranchId: uid(2),
     primaryBranchName: 'Cơ sở Q1',
+    optedOut: false,
     phone: null,
   },
 };

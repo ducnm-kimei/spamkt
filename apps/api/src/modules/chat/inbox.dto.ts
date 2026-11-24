@@ -81,6 +81,8 @@ export class ConversationCustomerDto implements CustomerView {
     description: 'E.164 with customer.phone.full (audited), otherwise masked.',
   })
   phone!: string | null;
+  @ApiProperty({ description: 'The customer sent a stop keyword: no campaign (S6-06).' })
+  optedOut!: boolean;
 }
 export class ConversationDetailDto extends ConversationListItemDto implements ConversationDetail {
   @ApiProperty({ format: 'date-time' }) statusAt!: string;

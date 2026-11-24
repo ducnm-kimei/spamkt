@@ -152,6 +152,7 @@ const CUSTOMER = {
   displayName: 'Thu Hà',
   primaryBranchId: uid(2),
   primaryBranchName: 'Cơ sở Q1',
+  optedOut: false,
   phone: '09xx xxx 123',
 };
 const detailOf = (over: Record<string, unknown> = {}) => ({

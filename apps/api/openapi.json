@@ -2433,6 +2433,10 @@
             "format": "uuid",
             "type": "string"
           },
+          "optedOut": {
+            "description": "The customer sent a stop keyword: no campaign (S6-06).",
+            "type": "boolean"
+          },
           "phone": {
             "description": "E.164 with customer.phone.full (audited), otherwise masked.",
             "nullable": true,
@@ -2448,7 +2452,14 @@
             "type": "string"
           }
         },
-        "required": ["id", "displayName", "primaryBranchId", "primaryBranchName", "phone"],
+        "required": [
+          "id",
+          "displayName",
+          "primaryBranchId",
+          "primaryBranchName",
+          "phone",
+          "optedOut"
+        ],
         "type": "object"
       },
       "ConversationDayTimelineItemDto": {

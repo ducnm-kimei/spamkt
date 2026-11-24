@@ -462,6 +462,7 @@ describe('phone flag and detail', () => {
       phoneFull: true,
       customerPrimaryBranchId: A.q1,
       customerPrimaryBranchName: `Branch ${A.q1}`,
+      customerOptedOut: false,
       branchName: `Branch ${A.q1}`,
       channelAccountId: A.ca1,
       channelAccountDisplayName: null,
@@ -479,6 +480,7 @@ describe('phone flag and detail', () => {
       customerId: null,
       customerPrimaryBranchId: null,
       customerPrimaryBranchName: null,
+      customerOptedOut: false,
       phone: null,
       phoneFull: false,
     });
