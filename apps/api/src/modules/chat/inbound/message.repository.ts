@@ -1,6 +1,11 @@
 import { sql } from 'drizzle-orm';
-import { v7 as uuidv7 } from 'uuid';
-import { mediaRefSchema, type InboundMessage, type MessageOrigin } from '@spamkt/shared';
+import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
+import {
+  matchesOptOutKeyword,
+  mediaRefSchema,
+  type InboundMessage,
+  type MessageOrigin,
+} from '@spamkt/shared';
 import { enqueue } from '../../../platform/queue/index.js';
 import {
   MESSAGE_RECEIVED_EVENT,
@@ -82,6 +87,29 @@ export async function insertMessage(tx: Tx, row: MessageRow): Promise<void> {
     contentKind: row.contentKind,
     live: row.delivery === 'live', // S3-15a (brainstorm §3.1)
   });
+  // S6-06b (Q-51 1a): a pure pre-filter, no I/O; the job re-reads and re-checks under RLS.
+  const optOut =
+    row.origin === 'customer' &&
+    row.direction === 'inbound' &&
+    row.contentKind === 'text' &&
+    row.text !== null &&
+    matchesOptOutKeyword(row.text);
+  if (optOut)
+    await enqueue(
+      tx,
+      {
+        tenantId: row.tenantId,
+        type: 'customer.opt_out_detect',
+        version: 1,
+        data: {
+          messageId: row.id,
+          conversationId: row.conversationId,
+          sentAt: new Date(row.sentAt).toISOString(),
+        },
+      },
+      undefined,
+      { jobId: uuidv5(`${row.id}/opt-out-detect`, uuidv5.URL) },
+    );
   // Only downloadable media get an attachment row: a sticker has catalogue ids, no file of its own
   // (it renders from contentKind), and a link's address is message content (link_url).
   if (!row.attachment || !MEDIA_KINDS.has(row.contentKind)) return;

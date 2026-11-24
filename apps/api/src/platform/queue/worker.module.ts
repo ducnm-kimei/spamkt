@@ -46,6 +46,7 @@ import { createAppointmentNotifyHandlers } from '../../modules/booking/appointme
 import { createShiftNotifyHandlers } from '../../modules/shift/shift-notify.js';
 import { PENDING_OVERDUE_HANDLERS } from '../../modules/booking/appointment-overdue.job.js';
 import { APPOINTMENT_REMINDER_HANDLERS } from '../../modules/booking/appointment-reminder.job.js';
+import { OPT_OUT_DETECT_HANDLERS } from '../../modules/customer/opt-out-detect.job.js';
 import { createSlaCheckHandlers } from '../../modules/chat/sla/sla-check.js';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
@@ -105,6 +106,7 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
       ...createAppointmentNotifyHandlers(),
       ...createShiftNotifyHandlers(),
       ...APPOINTMENT_REMINDER_HANDLERS,
+      ...OPT_OUT_DETECT_HANDLERS,
     },
     concurrency: 4,
   },
