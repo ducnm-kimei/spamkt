@@ -236,6 +236,38 @@ it('skips a recipient whose profile was merged after the snapshot', async () => 
   expect(await sendJobs(c.id)).toEqual([]);
 });
 
+it('skips a recipient merged by a transaction that commits while the feed waits on its lock', async () => {
+  const day = freshDay();
+  const x = await customer(day);
+  const c = await snapshotted(day);
+  const kept = await customer(freshDay(), { thread: false });
+  // The merge holds the customer row lock; the feed starts (outside that transaction's async
+  // context) and blocks on it, then the merge commits.
+  let locked!: () => void;
+  let release!: () => void;
+  const isLocked = new Promise<void>((resolve) => (locked = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const merge = withTenant(w.tenant, async (tx) => {
+    await tx.execute(sql`UPDATE customers SET merged_into_id = ${kept.id}::uuid, merged_at = now()
+      WHERE id = ${x.id}::uuid`);
+    locked();
+    await gate;
+  });
+  await isLocked;
+  const feed = run(c.id).then(
+    (v) => ({ ok: true, v }),
+    (error: unknown) => ({ ok: false, error }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  release();
+  await merge;
+  expect(await feed).toEqual(expect.objectContaining({ ok: true }));
+  expect(await recipients(c.id)).toEqual([
+    expect.objectContaining({ customer: x.id, status: 'skipped', reason: 'merged' }),
+  ]);
+  expect(await sendJobs(c.id)).toEqual([]);
+});
+
 it('skips a customer opted out on another profile of its merge lineage', async () => {
   const day = freshDay();
   const x = await customer(day);

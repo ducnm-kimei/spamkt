@@ -85,12 +85,13 @@ export async function feedOne(
   );
   if (account.rows[0]?.lifecycle !== 'active') return skip(tx, recipientId, 'channel_removed');
 
+  // Lock first, then read: a merge committed while this waited is seen (READ COMMITTED re-reads
+  // the locked row), so a merged profile is never queued.
   const kept = await tx.execute<{
     kept: string;
   }>(sql`SELECT coalesce(merged_into_id, id)::text AS kept
-    FROM customers WHERE id = ${r.customer}::uuid`);
+    FROM customers WHERE id = ${r.customer}::uuid FOR NO KEY UPDATE`);
   if (kept.rows[0]?.kept !== r.customer) return skip(tx, recipientId, 'merged');
-  await tx.execute(sql`SELECT id FROM customers WHERE id = ${r.customer}::uuid FOR NO KEY UPDATE`);
 
   const waiting = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n
     FROM campaign_recipients WHERE channel_account_id = ${r.account}::uuid
