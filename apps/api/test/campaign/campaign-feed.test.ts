@@ -387,6 +387,26 @@ it('decides "nothing left" in one statement covering pending and queued without 
   expect(await unfinished()).toBe(false);
 });
 
+// A campaign.send job lost (unknown type, foreign account, a throw with attempts 1) leaves its
+// recipient queued without a message: past CAMPAIGN_QUEUED_MAX_MS it is skipped send_expired, frees
+// the account's waiting slot and the job ends instead of looking again forever.
+it('skips send_expired a recipient queued without a message for over a day; the job ends', async () => {
+  const day = freshDay();
+  await customer(day);
+  const c = await snapshotted(day);
+  expect(await run(c.id)).toBe(FEED_TICK_MS);
+  expect((await recipients(c.id)).map((r) => r.status)).toEqual(['queued']);
+  await w.exec(
+    `UPDATE campaign_recipients SET queued_at = now() - interval '25 hours' WHERE campaign_id = $1`,
+    [c.id],
+  );
+  expect(await withTenant(w.tenant, (tx) => hasUnfinishedRecipients(tx, c.id))).toBe(false);
+  expect(await run(c.id)).toBeNull();
+  expect((await recipients(c.id)).map((r) => [r.status, r.reason])).toEqual([
+    ['skipped', 'send_expired'],
+  ]);
+});
+
 it('does nothing for a running campaign of another tenant', async () => {
   const foreign = await w.create('foreign');
   await w.force(foreign.id, 'running', w.otherTenant);

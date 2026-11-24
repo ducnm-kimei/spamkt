@@ -72,7 +72,13 @@ export async function createLink(tx: Tx, tenantId: string, userId: string, targe
 
 /** S6-09c (erd.md decision 47): the booking link of one campaign message, inside the campaign.send
  * runner's transaction. Outside the cap of 3 live staff links (no advisory lock, no customer lock,
- * nothing revoked); created_by is the campaign's creator. */
+ * nothing revoked); created_by is the campaign's creator. The caller makes the token first
+ * (newCampaignLinkToken) and inserts the link only once the message is certain to be queued. */
+export function newCampaignLinkToken(): { bytes: Buffer; token: string } {
+  const bytes = randomBytes(32);
+  return { bytes, token: bytes.toString('base64url') };
+}
+
 export async function createCampaignLink(
   tx: Tx,
   input: {
@@ -82,12 +88,11 @@ export async function createCampaignLink(
     conversationId: string;
     campaignId: string;
     createdBy: string;
+    bytes: Buffer;
   },
-): Promise<{ token: string }> {
-  const bytes = randomBytes(32);
+): Promise<void> {
   await tx.execute(sql`INSERT INTO booking_links (id,tenant_id,customer_id,branch_id,conversation_id,
       purpose,token_digest,expires_at,created_by,campaign_id)
     VALUES (${uuid()},${input.tenantId},${input.customerId},${input.branchId},${input.conversationId},
-      'booking',${digest(bytes)},now()+interval '7 days',${input.createdBy},${input.campaignId})`);
-  return { token: bytes.toString('base64url') };
+      'booking',${digest(input.bytes)},now()+interval '7 days',${input.createdBy},${input.campaignId})`);
 }

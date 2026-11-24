@@ -205,8 +205,15 @@ describe('decideAutoPause', () => {
 });
 
 describe('CAMPAIGN_SKIP_REASONS', () => {
-  it('ends with link_unavailable (S6-09c: the booking link of a template cannot be made)', () => {
-    expect(CAMPAIGN_SKIP_REASONS).toContain('link_unavailable');
-    expect(CAMPAIGN_SKIP_REASONS.at(-1)).toBe('link_unavailable');
+  it('has the S6-09c reasons: link_unavailable, campaign_completed, send_expired (in that order, last)', () => {
+    expect(CAMPAIGN_SKIP_REASONS.slice(-3)).toEqual([
+      'link_unavailable',
+      'campaign_completed',
+      'send_expired',
+    ]);
+  });
+
+  it('every reason fits the reason_code CHECK of campaign_recipients', () => {
+    for (const reason of CAMPAIGN_SKIP_REASONS) expect(reason).toMatch(/^[a-z][a-z0-9_]{0,39}$/);
   });
 });

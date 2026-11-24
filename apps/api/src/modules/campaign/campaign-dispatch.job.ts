@@ -4,7 +4,9 @@
 // S6-09b: a running campaign is then fed in ticks that re-schedule the job (delay): at most
 // FEED_BATCH pending recipients per tick, one transaction each (campaign-feed.repository.ts).
 // No recipient left pending ends the job, unless some are still queued without a message (they
-// may come back to pending from campaign.send): then it looks again later. Completion is S6-10a.
+// may come back to pending from campaign.send): then it looks again later. A queued recipient whose
+// send job is lost is skipped send_expired after CAMPAIGN_QUEUED_MAX_MS, so the job always ends.
+// Completion is S6-10a.
 // Nothing is logged.
 import {
   type CampaignRules,
@@ -20,6 +22,7 @@ import {
   snapshotRecipients,
 } from './campaign-dispatch.repository.js';
 import {
+  expireStaleRecipients,
   FEED_BATCH,
   feedOne,
   feedRules,
@@ -63,6 +66,7 @@ async function feed(campaignId: string, job: Job, now: Clock): Promise<void> {
       return { next: 'delay', ms: WINDOW_CLOSED_RETRY_MS };
     if (!isInSendWindow(t, rules.sendWindowStart, rules.sendWindowEnd))
       return { next: 'delay', ms: nextWindowStart(t, rules.sendWindowStart) - t };
+    await expireStaleRecipients(tx, campaignId);
     const ids = await pendingRecipientIds(tx, campaignId, FEED_BATCH);
     // Nothing pending: one statement over pending and queued-without-message decides whether to
     // look again (a recipient campaign.send just sent back to pending) or end.

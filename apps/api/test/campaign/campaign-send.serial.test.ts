@@ -157,8 +157,9 @@ afterAll(async () => {
   await w?.close();
 });
 
-/** The fake gateway of account A: pops, claims `gateway` (NX) like the real one, replies sent. */
-function gateway() {
+/** The fake gateway of account A: pops, claims `gateway` (NX) like the real one, replies sent (or
+ * a non-retryable failure `fail`, a command that never left). */
+function gateway(fail?: 'invalid_command') {
   const conn = new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: null });
   conn.on('error', () => undefined);
   const commands: ZaloSendRequest[] = [];
@@ -172,15 +173,20 @@ function gateway() {
       const claim = zaloSendClaimKey(w.accA, command.externalMessageId, attempt);
       if ((await redis.set(claim, ZALO_SEND_CLAIM_GATEWAY, 'EX', 600, 'NX')) !== 'OK') continue;
       commands.push(request);
-      const reply = sendResultSchema.parse({
-        status: 'sent',
+      const base = {
         tenantId: command.tenantId,
         channelAccountId: command.channelAccountId,
         externalMessageId: command.externalMessageId,
+      };
+      const sent = {
+        status: 'sent',
+        ...base,
         externalEventId: uuidv7(),
         cliMsgId: null,
         sentAt: new Date().toISOString(),
-      });
+      };
+      const failed = { status: 'failed', ...base, error: fail, retryable: false };
+      const reply = sendResultSchema.parse(fail ? failed : sent);
       const box = zaloSendReplyKey(w.accA, command.externalMessageId, attempt);
       await redis.set(box, JSON.stringify(reply), 'EX', 600);
     }
@@ -207,10 +213,11 @@ class Limited extends Error {
     super('TEST_RATE_LIMITED');
   }
 }
-/** Runs campaign.send v1 once; returns the delay or rate limit asked for, else null. */
+/** Runs campaign.send v1 once; returns the delay or rate limit asked for, else null. `failFirst`:
+ * the first transaction of the run throws (a DB error); `addedAt`: the job's age. */
 async function run(
   recipientId: string,
-  opts: { now?: number; tenantId?: string } = {},
+  opts: { now?: number; tenantId?: string; addedAt?: number; failFirst?: boolean } = {},
 ): Promise<{ delay: number } | { rateLimit: number } | null> {
   const handlers = createSendHandlers({
     connect: () => new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 }),
@@ -219,6 +226,7 @@ async function run(
   });
   const runner = handlers.handlers['campaign.send']?.[1] as JobRunner;
   const tenantId = opts.tenantId ?? w.tenant;
+  let fail = opts.failFirst === true;
   try {
     await runner.run(
       { recipientId },
@@ -226,8 +234,12 @@ async function run(
         tenantId,
         jobId: uuidv7(),
         channelAccountId: w.accA,
-        addedAt: Date.now(),
-        inTenant: (fn) => withTenant(tenantId, fn),
+        addedAt: opts.addedAt ?? Date.now(),
+        inTenant: (fn) => {
+          if (!fail) return withTenant(tenantId, fn);
+          fail = false;
+          return Promise.reject(new Error('TEST_DB_DOWN'));
+        },
         delay: async (ms) => {
           throw new Delayed(ms);
         },
@@ -427,6 +439,141 @@ it('a cancelled campaign skips campaign_cancelled', async () => {
   expect(gw.commands).toHaveLength(0);
 });
 
+it('a completed campaign skips campaign_completed', async () => {
+  const gw = gateway();
+  const t = await target();
+  await w.force(t.campaignId, 'completed');
+  expect(await run(t.recipientId)).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'campaign_completed',
+    messageId: null,
+  });
+  expect(gw.commands).toHaveLength(0);
+});
+
+// An edit moves the campaign out of running (back to approval, then scheduled) and may change its
+// audience; skipPendingRecipients reaches only pending rows. A queued recipient must not come back
+// to pending (it would be sent after re-approval even outside the new audience): it is skipped
+// audience_changed, and the next start's snapshot re-pends it only if it still matches.
+it('a campaign edited back to scheduled skips its queued recipient audience_changed', async () => {
+  const gw = gateway();
+  const t = await target();
+  await w.force(t.campaignId, 'scheduled');
+  expect(await run(t.recipientId)).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'audience_changed',
+    messageId: null,
+  });
+  expect(await messagesOf(t.conversation)).toEqual([]);
+  expect(gw.commands).toHaveLength(0);
+  expect(await redis.get(rateKey(w.accA, 'next'))).toBeNull();
+});
+
+// The thread is locked before the facts are read: a change committed under the thread lock while
+// the send waits (a staff action, a customer writing in) is seen, never read stale and then queued.
+it('a thread reopened while the send waits on the thread lock is skipped, no message', async () => {
+  const gw = gateway();
+  const t = await target();
+  let locked!: () => void;
+  let release!: () => void;
+  const isLocked = new Promise<void>((resolve) => (locked = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const reopen = withTenant(w.tenant, async (tx) => {
+    await tx.execute(sql`UPDATE conversations SET status = 'open', status_at = now()
+      WHERE id = ${t.conversation}::uuid`);
+    locked();
+    await gate;
+  });
+  await isLocked;
+  const send = run(t.recipientId).then(
+    (v) => ({ ok: true, v }),
+    (error: unknown) => ({ ok: false, error }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  release();
+  await reopen;
+  expect(await send).toEqual({ ok: true, v: null });
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'open_conversation',
+    messageId: null,
+  });
+  expect(await messagesOf(t.conversation)).toEqual([]);
+  expect(gw.commands).toHaveLength(0);
+});
+
+it('a {link_dat_lich} recipient skipped because its thread moved leaves no campaign link', async () => {
+  const gw = gateway();
+  const t = await target({
+    template: 'Dat lich tai {link_dat_lich}',
+    linkOrigin: 'https://demo.spa.localhost',
+  });
+  const other = uuidv7();
+  await withTenant(w.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
+      VALUES (${other}, ${w.tenant}, ${w.A}, 'manual', 'Khach khac')`);
+    // The database only lets a thread move to the merge target of its customer.
+    await tx.execute(sql`UPDATE customers SET merged_into_id = ${other}::uuid, merged_at = now()
+      WHERE id = ${t.customer}::uuid`);
+    await tx.execute(sql`UPDATE conversations SET customer_id = ${other}::uuid
+      WHERE id = ${t.conversation}::uuid`);
+  });
+  expect(await run(t.recipientId)).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({ status: 'skipped', reason: 'merged' });
+  const links = await w.rows<{ id: string }>(sql`SELECT id::text AS id FROM booking_links
+    WHERE campaign_id = ${t.campaignId}::uuid`);
+  expect(links).toEqual([]);
+  expect(gw.commands).toHaveLength(0);
+});
+
+it('a recipient queued over a day ago without a message is skipped send_expired', async () => {
+  const gw = gateway();
+  const t = await target();
+  await w.exec(
+    `UPDATE campaign_recipients SET queued_at = now() - interval '25 hours' WHERE id = $1`,
+    [t.recipientId],
+  );
+  expect(await run(t.recipientId)).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'send_expired',
+    messageId: null,
+  });
+  expect(gw.commands).toHaveLength(0);
+});
+
+it('a failing run is delayed, but past a day it skips send_expired instead', async () => {
+  const gw = gateway();
+  const t = await target();
+  expect(await run(t.recipientId, { failFirst: true })).toEqual({ delay: expect.any(Number) });
+  expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued', messageId: null });
+  const old = Date.now() - 25 * 3_600_000;
+  expect(await run(t.recipientId, { failFirst: true, addedAt: old })).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'send_expired',
+    messageId: null,
+  });
+  expect(gw.commands).toHaveLength(0);
+});
+
+it(
+  'a campaign message the gateway refused before sending gives its quota slot back',
+  async () => {
+    const gw = gateway('invalid_command');
+    const t = await target();
+    expect(await run(t.recipientId)).toBeNull();
+    expect(gw.commands).toHaveLength(1);
+    const [m] = await messagesOf(t.conversation);
+    expect(m).toMatchObject({ origin: 'campaign', status: 'failed' });
+    expect(await inCampaignSet(t.ext)).toBe(false);
+    expect(await redis.zscore(rateKey(w.accA, 'all'), `${t.ext}:0`)).toBeNull();
+  },
+  LONG,
+);
+
 it('a customer who wrote in after queueing is skipped (care first), with no command', async () => {
   const gw = gateway();
   const t = await target();
@@ -500,6 +647,11 @@ it('at 21:00 VN the recipient goes back to pending, nothing is sent', async () =
   expect(await messagesOf(t.conversation)).toEqual([]);
   expect(gw.commands).toHaveLength(0);
   expect(await inCampaignSet(t.ext)).toBe(false);
+  // Dropped by the recheck before the limiter: no gap is left for the account's staff sends.
+  expect(await redis.get(rateKey(w.accA, 'next'))).toBeNull();
+  expect(await redis.zscore(rateKey(w.accA, 'all'), `${t.ext}:0`)).toBeNull();
+  const manual = await reserveSend(redis, w.accA, `${uuidv7()}:0`, 'send', CORE_SEND_LIMITS);
+  expect(manual).toEqual({ ok: true });
 });
 
 it(

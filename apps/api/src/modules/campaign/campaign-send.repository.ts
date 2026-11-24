@@ -3,11 +3,15 @@
 // prepareCampaignSend rechecks every rule in ONE transaction and either creates the campaign
 // message (attempt 0 already claimed, no job: the runner pushes it after commit) or drops the
 // recipient (skipped(reason) or back to pending). A dropped recipient never has a messages row.
+// With `checkOnly` it stops where the message would be made (the runner rechecks before it takes
+// the limiter, so a dropped recipient never holds the account's gap).
 // Lock order (the feed's, campaign-feed.repository.ts): campaigns FOR SHARE → the recipient's
-// customer FOR NO KEY UPDATE → campaign_recipients FOR UPDATE → conversations → messages; none on
-// channel_accounts (zalo-channel gotcha #456). The customer lock serializes with a merge (which
-// locks both customers before moving conversations), so the merged / opt-out / open thread / 24h
-// checks and the message see the same profile; the thread's customer is re-read before queueing.
+// customer FOR NO KEY UPDATE → campaign_recipients FOR UPDATE → the customer's user threads FOR
+// UPDATE (ordered by id) → messages; none on channel_accounts (zalo-channel gotcha #456). The
+// customer lock serializes with a merge (which locks both customers before moving conversations)
+// and with ingest; the thread locks serialize with a staff reply (writeQueued locks its
+// conversation). Every fact (merged, thread owner, opt-out, open thread, 24h contact) is read
+// after those locks, so the checks and the message see the same profile and threads.
 import {
   type CampaignSkipReason,
   campaignCustomerName,
@@ -20,12 +24,12 @@ import {
 import { sql } from 'drizzle-orm';
 import { v5 as uuidv5 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
-import { createCampaignLink } from '../booking/booking-link.repository.js';
+import { createCampaignLink, newCampaignLinkToken } from '../booking/booking-link.repository.js';
 import { queueCampaignMessage } from '../chat/send/outbound.repository.js';
 import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
 import type { CampaignRow } from './campaign.repository.js';
 import { campaignGate } from './campaign-dispatch.repository.js';
-import { feedRules } from './campaign-feed.repository.js';
+import { CAMPAIGN_QUEUED_MAX_MS, feedRules } from './campaign-feed.repository.js';
 import { contactFacts } from './segment-preview.repository.js';
 
 /** The campaign message key of one recipient (decision 42): UUID v5 of (campaign, customer). */
@@ -69,6 +73,8 @@ export async function peekCampaignRecipient(
 
 export type PrepareResult =
   | { kind: 'send'; messageId: string; sentAt: string }
+  /** checkOnly: every rule passes, nothing was written. */
+  | { kind: 'ready' }
   | { kind: 'settle'; messageId: string; messageSentAt: string }
   | { kind: 'dropped' }
   | { kind: 'gone' };
@@ -89,7 +95,17 @@ type RecipientLock = {
   status: string;
   messageId: string | null;
   messageSentAt: string | null;
+  expired: boolean;
 };
+
+/** A queued recipient still without a message after CAMPAIGN_QUEUED_MAX_MS (its job lost or
+ * failing): skipped send_expired, so the feed ends and the account's waiting slot is free. */
+export async function expireCampaignRecipient(tx: Tx, recipientId: string, accountId: string) {
+  await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped',
+      reason_code = 'send_expired', decided_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE id = ${recipientId}::uuid AND channel_account_id = ${accountId}::uuid
+      AND status = 'queued' AND message_id IS NULL`);
+}
 
 async function skipped(tx: Tx, recipientId: string, reason: CampaignSkipReason) {
   await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped', reason_code = ${reason},
@@ -109,10 +125,11 @@ async function backToPending(tx: Tx, recipientId: string) {
 }
 
 /** Rechecks the rules of a queued recipient on `accountId` at `now` and creates its message
- * (erd.md decision 43), or drops it. The caller holds the limiter reservations. */
+ * (erd.md decision 43), or drops it. Without `checkOnly` the caller holds the limiter
+ * reservations. */
 export async function prepareCampaignSend(
   tx: Tx,
-  input: { recipientId: string; accountId: string; now: number },
+  input: { recipientId: string; accountId: string; now: number; checkOnly?: boolean },
 ): Promise<PrepareResult> {
   const { recipientId, accountId, now } = input;
   const head = await tx.execute<{ campaign: string; customer: string }>(sql`SELECT
@@ -146,7 +163,9 @@ export async function prepareCampaignSend(
     await tx.execute<RecipientLock>(sql`SELECT current_setting('app.tenant_id') AS tenant,
       campaign_id::text AS campaign, customer_id::text AS customer,
       conversation_id::text AS conversation, status, message_id::text AS "messageId",
-      ${ISO_US('message_sent_at')} AS "messageSentAt"
+      ${ISO_US('message_sent_at')} AS "messageSentAt",
+      queued_at < clock_timestamp() - ${CAMPAIGN_QUEUED_MAX_MS}::bigint * interval '1 millisecond'
+        AS expired
     FROM campaign_recipients
     WHERE id = ${recipientId}::uuid AND channel_account_id = ${accountId}::uuid FOR UPDATE`);
   const r = held.rows[0];
@@ -155,17 +174,37 @@ export async function prepareCampaignSend(
   if (r.status !== 'queued') return { kind: 'gone' };
   if (r.messageId !== null && r.messageSentAt !== null)
     return { kind: 'settle', messageId: r.messageId, messageSentAt: r.messageSentAt };
+  if (r.expired) return skipped(tx, recipientId, 'send_expired');
 
-  if (campaign.status === 'cancelled' || campaign.status === 'completed')
-    return skipped(tx, recipientId, 'campaign_cancelled');
-  if (campaign.status !== 'running' || !(await campaignGate(tx)))
+  if (campaign.status === 'cancelled') return skipped(tx, recipientId, 'campaign_cancelled');
+  if (campaign.status === 'completed') return skipped(tx, recipientId, 'campaign_completed');
+  // Paused keeps its audience (an edit moves the campaign to pending_approval): back to the feed,
+  // which picks the recipient up on resume.
+  if (campaign.status === 'paused' || campaign.status === 'auto_paused')
     return backToPending(tx, recipientId);
+  // Draft, pending_approval, rejected, scheduled: the campaign was edited since this recipient was
+  // queued and its audience may have changed. skipPendingRecipients only reaches pending rows, so
+  // this one is skipped audience_changed here; the snapshot at the next start puts it back to
+  // pending when it is still in the audience (snapshotRecipients), never otherwise.
+  if (campaign.status !== 'running') return skipped(tx, recipientId, 'audience_changed');
+  if (!(await campaignGate(tx))) return backToPending(tx, recipientId);
 
   const account = await tx.execute<{ lifecycle: string }>(
     sql`SELECT lifecycle FROM channel_accounts WHERE id = ${accountId}::uuid`,
   );
   if (account.rows[0]?.lifecycle === 'removed') return skipped(tx, recipientId, 'channel_removed');
   if (r.conversation === null) return skipped(tx, recipientId, 'no_thread');
+
+  // The customer's user threads (contactFacts reads them) and the recipient's thread, locked
+  // before any fact is read: a staff reply or an inbound message committed meanwhile is seen.
+  await tx.execute(sql`SELECT id FROM conversations
+    WHERE (customer_id = ${r.customer}::uuid AND thread_type = 'user') OR id = ${r.conversation}::uuid
+    ORDER BY id FOR UPDATE`);
+  // The thread still belongs to the checked profile (a merge moves it only while holding the
+  // customer lock, held here): otherwise it was never checked for the profile it now belongs to.
+  const thread = await tx.execute<{ customer: string | null }>(sql`SELECT
+      customer_id::text AS customer FROM conversations WHERE id = ${r.conversation}::uuid`);
+  if (thread.rows[0]?.customer !== r.customer) return skipped(tx, recipientId, 'merged');
 
   const [facts] = await contactFacts(tx, [r.customer], accountId);
   const lastContact = facts?.lastContactAt ?? null;
@@ -185,7 +224,9 @@ export async function prepareCampaignSend(
   const branch = await tx.execute<{ name: string }>(
     sql`SELECT name FROM branches WHERE id = ${campaign.branchId}::uuid`,
   );
-  let bookingLink: string | null = null;
+  // The token is made first and the link inserted only once the text renders, so a skipped
+  // recipient never leaves a live booking link.
+  let link: ReturnType<typeof newCampaignLinkToken> | null = null;
   if (templateUsesBookingLink(campaign.template)) {
     const tenant = await tx.execute<{ settings: unknown }>(
       sql`SELECT settings FROM tenants WHERE id = current_setting('app.tenant_id')::uuid`,
@@ -193,29 +234,29 @@ export async function prepareCampaignSend(
     const enabled = effectiveBookingSettings(tenant.rows[0]?.settings).publicEnabled;
     if (campaign.linkOrigin === null || !enabled)
       return skipped(tx, recipientId, 'link_unavailable');
-    const { token } = await createCampaignLink(tx, {
+    link = newCampaignLinkToken();
+  }
+  const rendered = renderCampaignTemplate(campaign.template, {
+    customerName: campaignCustomerName(customer.fullName, customer.displayName),
+    branchName: branch.rows[0]?.name ?? '',
+    bookingLink:
+      link === null || campaign.linkOrigin === null
+        ? null
+        : publicBookingUrl(campaign.linkOrigin, link.token),
+  });
+  if (!rendered.ok) return skipped(tx, recipientId, 'link_unavailable');
+  if (input.checkOnly === true) return { kind: 'ready' };
+
+  if (link !== null)
+    await createCampaignLink(tx, {
       tenantId: r.tenant,
       customerId: r.customer,
       branchId: campaign.branchId,
       conversationId: r.conversation,
       campaignId,
       createdBy: campaign.createdBy,
+      bytes: link.bytes,
     });
-    bookingLink = publicBookingUrl(campaign.linkOrigin, token);
-  }
-  const rendered = renderCampaignTemplate(campaign.template, {
-    customerName: campaignCustomerName(customer.fullName, customer.displayName),
-    branchName: branch.rows[0]?.name ?? '',
-    bookingLink,
-  });
-  if (!rendered.ok) return skipped(tx, recipientId, 'link_unavailable');
-
-  // The thread still belongs to the checked profile (a merge moves it only while holding the
-  // customer lock, held here): otherwise it was never checked for the profile it now belongs to.
-  const thread = await tx.execute<{ customer: string | null }>(sql`SELECT
-      customer_id::text AS customer FROM conversations WHERE id = ${r.conversation}::uuid`);
-  if (thread.rows[0]?.customer !== r.customer) return skipped(tx, recipientId, 'merged');
-
   const { id, sentAt } = await queueCampaignMessage(tx, {
     tenantId: r.tenant,
     conversationId: r.conversation,
