@@ -99,8 +99,8 @@ async function skipped(tx: Tx, recipientId: string, reason: CampaignSkipReason) 
 }
 
 /** Back to the feed: the campaign.dispatch job keeps running while a recipient of the campaign is
- * queued without a message (hasWaitingRecipients), so it picks this one up again when the campaign
- * and its rules allow. */
+ * pending or queued without a message (hasUnfinishedRecipients), so it picks this one up again
+ * when the campaign and its rules allow. */
 async function backToPending(tx: Tx, recipientId: string) {
   await tx.execute(sql`UPDATE campaign_recipients SET status = 'pending', queued_at = NULL,
       updated_at = clock_timestamp()

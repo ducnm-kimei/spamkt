@@ -47,12 +47,14 @@ export async function pendingRecipientIds(
   return rows.map((r) => r.id);
 }
 
-/** Recipients of the campaign still queued without a message: campaign.send may send one back to
- * pending (paused, outside the window, defer), so the feed job must not end while any is left. */
-export async function hasWaitingRecipients(tx: Tx, campaignId: string): Promise<boolean> {
+/** Whether the campaign still has work for the feed: a recipient pending, or queued without a
+ * message (campaign.send may send it back to pending: paused, outside the window, defer). One
+ * statement on one snapshot covering both states, so a recipient moving queued -> pending between
+ * two reads cannot be missed and the feed job never ends while one is left. */
+export async function hasUnfinishedRecipients(tx: Tx, campaignId: string): Promise<boolean> {
   const { rows } = await tx.execute<{ found: boolean }>(sql`SELECT EXISTS (SELECT 1
-    FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid AND status = 'queued'
-      AND message_id IS NULL) AS found`);
+    FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid
+      AND (status = 'pending' OR (status = 'queued' AND message_id IS NULL))) AS found`);
   return rows[0]?.found === true;
 }
 

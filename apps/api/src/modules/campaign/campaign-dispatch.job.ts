@@ -23,7 +23,7 @@ import {
   FEED_BATCH,
   feedOne,
   feedRules,
-  hasWaitingRecipients,
+  hasUnfinishedRecipients,
   pendingRecipientIds,
 } from './campaign-feed.repository.js';
 import type { CampaignRow } from './campaign.repository.js';
@@ -64,8 +64,10 @@ async function feed(campaignId: string, job: Job, now: Clock): Promise<void> {
     if (!isInSendWindow(t, rules.sendWindowStart, rules.sendWindowEnd))
       return { next: 'delay', ms: nextWindowStart(t, rules.sendWindowStart) - t };
     const ids = await pendingRecipientIds(tx, campaignId, FEED_BATCH);
+    // Nothing pending: one statement over pending and queued-without-message decides whether to
+    // look again (a recipient campaign.send just sent back to pending) or end.
     if (ids.length === 0)
-      return (await hasWaitingRecipients(tx, campaignId))
+      return (await hasUnfinishedRecipients(tx, campaignId))
         ? { next: 'delay', ms: FEED_FULL_RETRY_MS }
         : { next: 'done' };
     return { next: 'feed', rules, ids };

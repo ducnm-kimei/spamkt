@@ -13,6 +13,7 @@ import {
   FEED_FULL_RETRY_MS,
   FEED_TICK_MS,
 } from '../../src/modules/campaign/campaign-dispatch.job.js';
+import { hasUnfinishedRecipients } from '../../src/modules/campaign/campaign-feed.repository.js';
 import { withTenant } from '../../src/platform/db/index.js';
 import type { JobRunner } from '../../src/platform/queue/index.js';
 import { type Campaign, transitionWorld } from './campaign-transitions.fixture.js';
@@ -359,6 +360,31 @@ it('keeps the job alive while a recipient is still queued without a message', as
     [c.id],
   );
   expect(await run(c.id)).toBeNull();
+});
+
+// The feed reads pending ids, then (only when none) asks one EXISTS covering pending and queued
+// without a message. Two separate reads (queued, then pending) could miss a recipient that
+// campaign.send moved queued -> pending in between: the job would end with it pending forever.
+it('decides "nothing left" in one statement covering pending and queued without a message', async () => {
+  const day = freshDay();
+  await customer(day);
+  const c = await snapshotted(day);
+  const unfinished = () => withTenant(w.tenant, (tx) => hasUnfinishedRecipients(tx, c.id));
+  const set = (cols: string) =>
+    w.exec(`UPDATE campaign_recipients SET ${cols} WHERE campaign_id = $1`, [c.id]);
+  // Sent back to pending by campaign.send after the feed saw no pending: still unfinished.
+  expect((await recipients(c.id)).map((r) => r.status)).toEqual(['pending']);
+  expect(await unfinished()).toBe(true);
+  // Queued without a message: campaign.send may still send it back.
+  await set(`status = 'queued', queued_at = now()`);
+  expect(await unfinished()).toBe(true);
+  // Queued with its message: campaign.send owns it now.
+  await set(`message_id = '${uuidv7()}', message_sent_at = now()`);
+  expect(await unfinished()).toBe(false);
+  // Nothing pending or queued.
+  await set(`status = 'skipped', reason_code = 'opted_out', decided_at = now(),
+    message_id = NULL, message_sent_at = NULL`);
+  expect(await unfinished()).toBe(false);
 });
 
 it('does nothing for a running campaign of another tenant', async () => {
