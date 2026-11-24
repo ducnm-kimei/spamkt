@@ -141,6 +141,7 @@ const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
   audience: changed,
+  startsAt: changed, // S6-08b
   kind: z.enum(['broadcast', 'event', 'drip', 'reactivation']),
   sendWindowStart: hhmm,
   sendWindowEnd: hhmm,
@@ -502,9 +503,13 @@ export const AUDIT_ACTIONS = Object.freeze({
   'campaign.approved': define('campaign', BY_USER, REQUIRED),
   // The system stops a campaign itself when its error rate passes the threshold (invariant 6).
   'campaign.stopped': define('campaign', [userActor, systemActor], REQUIRED, {
-    reason: z.enum(['manual', 'error_rate', 'completed']),
+    reason: z.enum(['manual', 'error_rate', 'completed', 'channel_down', 'tenant_suspended']),
   }),
   'campaign.config_changed': define('campaign', BY_USER, REQUIRED, campaignFields),
+  // S6-08b: status transitions by a user; the history row holds from/to, the audit only the act.
+  'campaign.submitted': define('campaign', BY_USER, REQUIRED),
+  'campaign.paused': define('campaign', BY_USER, REQUIRED),
+  'campaign.cancelled': define('campaign', BY_USER, REQUIRED),
   'notification_settings.changed': define('user', BY_USER, REQUIRED, {
     settingKeys: z
       .array(z.enum(['push_enabled', 'kinds_disabled', 'quiet_hours']))

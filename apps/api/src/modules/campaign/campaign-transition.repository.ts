@@ -1,0 +1,76 @@
+// S6-08b; CLAUDE.md invariants 1, 6, 8. The only write of campaigns.status: CAS on version, history,
+// outbox event and audit in the caller's withTenant transaction.
+import type { CampaignStatus } from '@spamkt/shared';
+import { type SQL, sql } from 'drizzle-orm';
+import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
+import type { Tx } from '../../platform/db/index.js';
+import { AppException } from '../../platform/errors/problem.filter.js';
+import type { AuditContext } from '../audit/audit-entry.js';
+import type { AuditWriter } from '../audit/audit-writer.js';
+import { CAMPAIGN_PROJECTION, type CampaignRow, campaignRowOf } from './campaign.repository.js';
+
+export type CampaignTransitionAudit =
+  | { action: 'campaign.submitted' | 'campaign.paused' | 'campaign.cancelled' }
+  | {
+      action: 'campaign.config_changed';
+      after: Partial<Record<'name' | 'template' | 'audience' | 'startsAt', 'changed'>>;
+    };
+
+export interface CampaignTransitionInput {
+  row: CampaignRow;
+  to: CampaignStatus;
+  version: number;
+  actorUserId: string | null;
+  reasonCode: string | null;
+  /** Extra SET items of this transition (pause columns, new content…). */
+  set: SQL[];
+  audit: CampaignTransitionAudit;
+  context?: AuditContext | undefined;
+}
+
+const conflict = () => new AppException(409, 'VERSION_CONFLICT');
+
+export async function applyCampaignTransition(
+  tx: Tx,
+  audit: AuditWriter,
+  input: CampaignTransitionInput,
+): Promise<CampaignRow> {
+  const { row, to, version, actorUserId, reasonCode } = input;
+  // Before any status check, so the loser of a race always gets VERSION_CONFLICT.
+  if (row.version !== version) throw conflict();
+  const extra = input.set.length === 0 ? sql`` : sql`, ${sql.join(input.set, sql`, `)}`;
+  const saved = await campaignRowOf(
+    tx,
+    sql`UPDATE campaigns SET status = ${to}, version = version + 1,
+        updated_at = clock_timestamp()${extra}
+      WHERE id = ${row.id}::uuid AND version = ${version} AND status = ${row.status}
+      RETURNING ${CAMPAIGN_PROJECTION}`,
+  );
+  if (saved === undefined) throw conflict();
+  await tx.execute(sql`INSERT INTO campaign_status_history (id, tenant_id, campaign_id, from_status,
+      to_status, actor_user_id, reason_code)
+    VALUES (${uuidv7()}::uuid, current_setting('app.tenant_id')::uuid, ${row.id}::uuid, ${row.status},
+      ${to}, ${actorUserId}::uuid, ${reasonCode})`);
+  const payload = { campaignId: row.id, from: row.status, to, reasonCode };
+  await tx.execute(sql`INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
+    VALUES (${uuidv5(`${row.id.toLowerCase()}/status/${saved.version}`, uuidv5.URL)}::uuid,
+      current_setting('app.tenant_id')::uuid, 'campaign.status_changed', 1,
+      ${JSON.stringify(payload)}::jsonb)
+    ON CONFLICT DO NOTHING`);
+  const entry = {
+    ...input.audit,
+    actor: actorUserId === null ? { kind: 'system' } : { kind: 'user', id: actorUserId },
+    objectId: row.id,
+    ...(input.context === undefined ? {} : { context: input.context }),
+  } as Parameters<AuditWriter['record']>[1];
+  await audit.record(tx, entry);
+  return saved;
+}
+
+/** Cancel: recipients not yet queued are skipped; queued or sent ones are left as they are. */
+export async function skipPendingRecipients(tx: Tx, campaignId: string): Promise<void> {
+  await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped',
+      reason_code = 'campaign_cancelled', decided_at = clock_timestamp(),
+      updated_at = clock_timestamp()
+    WHERE campaign_id = ${campaignId}::uuid AND status = 'pending'`);
+}

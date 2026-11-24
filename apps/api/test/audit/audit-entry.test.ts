@@ -72,9 +72,12 @@ describe('audit action catalogue', () => {
       'branch.created',
       'branch.updated',
       'campaign.approved',
+      'campaign.cancelled', // S6-08b
       'campaign.config_changed',
       'campaign.created',
+      'campaign.paused', // S6-08b
       'campaign.stopped',
+      'campaign.submitted', // S6-08b
       'channel.connected',
       'channel.removed',
       'channel.rescanned',
