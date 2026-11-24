@@ -1,0 +1,127 @@
+// S6-08a; CLAUDE.md invariants 1, 2, 6, 8. Campaign drafts: permissions, plan and scope are rechecked
+// in the transaction; no status transition here.
+import { Inject, Injectable } from '@nestjs/common';
+import * as shared from '@spamkt/shared';
+import { type Tx, withTenant } from '../../platform/db/index.js';
+import { AppException } from '../../platform/errors/problem.filter.js';
+import type { AuditContext } from '../audit/audit-entry.js';
+import { AuditWriter } from '../audit/audit-writer.js';
+import { effectiveOf } from '../booking/booking-access.js';
+import { decodeInboxCursor } from '../chat/inbox-cursor.js';
+import { scopedNotFound } from '../rbac/scope-sql.js';
+import {
+  campaignViewWhere,
+  keyCovers,
+  requireCampaignCreate,
+  requireCampaignEnabled,
+  requireCampaignView,
+  segmentScopeWhere,
+} from './campaign-scope.js';
+import * as repo from './campaign.repository.js';
+import { tenantCampaignSettings } from './segment-preview.repository.js';
+import { branchActive } from './segment.repository.js';
+
+type Actor = { tenantId: string; userId: string };
+const C = shared.CAMPAIGN_ERROR_CODES;
+const fail = (status: number, code: string) => new AppException(status, code);
+const badRequest = () => fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
+const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+@Injectable()
+export class CampaignService {
+  constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
+
+  private run<T>(
+    actor: Actor,
+    need: 'create' | 'view',
+    fn: (tx: Tx, p: shared.EffectivePermissions) => Promise<T>,
+  ): Promise<T> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const p = await effectiveOf(tx, actor.userId);
+      if (need === 'create') requireCampaignCreate(p);
+      else requireCampaignView(p);
+      await requireCampaignEnabled(tx);
+      return fn(tx, p);
+    });
+  }
+
+  list(actor: Actor, raw: unknown) {
+    return this.run(actor, 'view', async (tx, p) => {
+      const q = shared.campaignListQuerySchema.safeParse(raw);
+      if (!q.success) throw badRequest();
+      const after = q.data.cursor === undefined ? undefined : decodeInboxCursor(q.data.cursor);
+      if (q.data.cursor !== undefined && after === undefined) throw badRequest();
+      const page = await repo.listCampaigns(
+        tx,
+        campaignViewWhere(p, actor.userId),
+        { status: q.data.status, branchId: q.data.branchId },
+        q.data.limit,
+        after,
+      );
+      return { ...page, items: page.items.map((row) => ({ ...row, rejectionReason: null })) };
+    });
+  }
+
+  get(actor: Actor, id: string) {
+    return this.run(actor, 'view', async (tx, p) => {
+      const row = await repo.findCampaign(tx, campaignViewWhere(p, actor.userId), id, false);
+      if (row === undefined) throw scopedNotFound();
+      const seesReason =
+        sameId(actor.userId, row.createdBy) || keyCovers(p, 'campaign.approve', row.branchId);
+      return seesReason ? row : { ...row, rejectionReason: null };
+    });
+  }
+
+  create(actor: Actor, raw: unknown, c?: AuditContext) {
+    return this.run(actor, 'create', async (tx, p) => {
+      const parsed = shared.campaignCreateSchema.safeParse(raw);
+      if (!keyCovers(p, 'campaign.create', parsed.success ? parsed.data.branchId : null)) {
+        // A malformed body only becomes a 400 once the caller could have reached some scope.
+        if (!parsed.success && shared.scopeOf(p, 'campaign.create') !== undefined)
+          throw badRequest();
+        throw scopedNotFound();
+      }
+      if (!parsed.success) throw badRequest();
+      const b = parsed.data;
+      if (b.kind !== undefined && b.kind !== 'broadcast')
+        throw fail(422, C.CAMPAIGN_KIND_UNAVAILABLE);
+      if (!(await branchActive(tx, b.branchId))) throw scopedNotFound();
+      const segment = await repo.segmentForCampaign(
+        tx,
+        segmentScopeWhere(p, actor.userId),
+        b.segmentId,
+        b.branchId,
+      );
+      if (segment === undefined) throw scopedNotFound();
+      if (!(await repo.channelAccountUsable(tx, b.channelAccountId, b.branchId)))
+        throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
+      if (!shared.validateCampaignTemplate(b.template).ok) throw fail(422, C.TEMPLATE_INVALID);
+      if (b.startsAt !== null) {
+        const settings = shared.effectiveCampaignSettings(await tenantCampaignSettings(tx));
+        if (!shared.startsAtAllowed(Date.parse(b.startsAt), Date.now(), settings))
+          throw fail(422, C.OUTSIDE_SEND_WINDOW);
+      }
+      const filter = shared.parseSegmentFilter(segment.filterVersion, segment.filter);
+      if (!filter.ok) throw badRequest();
+      const candidates = await repo.countRecipientCandidates(tx, filter.filter, b.channelAccountId);
+      if (candidates > shared.CAMPAIGN_LIMITS.recipientsPerCampaign)
+        throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
+      const row = await repo.insertCampaign(tx, actor.userId, {
+        name: b.name,
+        branchId: b.branchId,
+        channelAccountId: b.channelAccountId,
+        segmentId: segment.id,
+        template: b.template,
+        startsAt: b.startsAt,
+      });
+      await this.audit.record(tx, {
+        action: 'campaign.created',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: row.id,
+        after: { kind: 'broadcast', branchIds: [row.branchId] },
+        ...(c === undefined ? {} : { context: c }),
+      });
+      return row;
+    });
+  }
+}

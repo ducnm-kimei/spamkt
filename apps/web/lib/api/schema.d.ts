@@ -796,6 +796,41 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/campaigns': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List campaigns in scope, newest first. */
+    get: operations['listCampaigns'];
+    put?: never;
+    /** Create a broadcast campaign draft. */
+    post: operations['createCampaign'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/campaigns/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Read one campaign in scope. */
+    get: operations['getCampaign'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/channel-accounts': {
     parameters: {
       query?: never;
@@ -3228,6 +3263,67 @@ export interface components {
       /** @description E.164, null clears. */
       phone?: string | null;
     };
+    CampaignDto: {
+      /** Format: date-time */
+      approvedAt: string | null;
+      /** Format: uuid */
+      approvedBy: string | null;
+      /** Format: uuid */
+      branchId: string;
+      /** Format: date-time */
+      cancelledAt: string | null;
+      /** Format: uuid */
+      channelAccountId: string;
+      /** Format: date-time */
+      completedAt: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      createdBy: string;
+      editedSinceApproval: boolean;
+      filterSnapshot: {
+        [key: string]: unknown;
+      } | null;
+      filterVersion: number | null;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      kind: 'broadcast';
+      name: string;
+      /** @enum {string|null} */
+      pauseReason: 'manual' | 'error_rate' | 'channel_down' | 'tenant_suspended' | null;
+      /** Format: date-time */
+      pausedAt: string | null;
+      /** Format: uuid */
+      pausedBy: string | null;
+      rejectionReason: string | null;
+      rulesSnapshot: {
+        [key: string]: unknown;
+      } | null;
+      /** Format: uuid */
+      segmentId: string;
+      /** Format: date-time */
+      startsAt: string | null;
+      /** @enum {string} */
+      status:
+        | 'draft'
+        | 'pending_approval'
+        | 'scheduled'
+        | 'running'
+        | 'paused'
+        | 'auto_paused'
+        | 'completed'
+        | 'cancelled'
+        | 'rejected';
+      template: string;
+      /** Format: date-time */
+      updatedAt: string;
+      version: number;
+    };
+    CampaignListDto: {
+      items: components['schemas']['CampaignDto'][];
+      nextCursor: string | null;
+    };
     CancelAppointmentDto: {
       note?: string;
       /** @enum {string} */
@@ -3776,6 +3872,20 @@ export interface components {
       /** @enum {string|null} */
       resourceKind?: 'room' | 'bed' | 'machine' | null;
       sortOrder?: number;
+    };
+    CreateCampaignBodyDto: {
+      /** Format: uuid */
+      branchId: string;
+      /** Format: uuid */
+      channelAccountId: string;
+      /** @enum {string} */
+      kind?: 'broadcast';
+      name: string;
+      /** Format: uuid */
+      segmentId: string;
+      /** Format: date-time */
+      startsAt: string | null;
+      template: string;
     };
     CreateCustomerBodyDto: {
       /** @description Trimmed; blank is null. */
@@ -10790,6 +10900,293 @@ export interface operations {
       503: {
         headers: {
           /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listCampaigns: {
+    parameters: {
+      query?: {
+        cursor?: string;
+        limit?: number;
+        branchId?: string;
+        status?:
+          | 'draft'
+          | 'pending_approval'
+          | 'scheduled'
+          | 'running'
+          | 'paused'
+          | 'auto_paused'
+          | 'completed'
+          | 'cancelled'
+          | 'rejected';
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CampaignListDto'];
+        };
+      };
+      /** @description Invalid body or query (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing campaign.create or campaign.approve (PERMISSION_DENIED) or plan without campaign (CAMPAIGN_DISABLED). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Campaign, branch or segment outside scope, missing, inactive or in another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Too many recipient candidates (CAMPAIGN_LIMIT_REACHED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Invalid template (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), kind other than broadcast (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createCampaign: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateCampaignBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CampaignDto'];
+        };
+      };
+      /** @description Invalid body or query (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing campaign.create or campaign.approve (PERMISSION_DENIED) or plan without campaign (CAMPAIGN_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission campaign.create at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Campaign, branch or segment outside scope, missing, inactive or in another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Too many recipient candidates (CAMPAIGN_LIMIT_REACHED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Invalid template (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), kind other than broadcast (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getCampaign: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CampaignDto'];
+        };
+      };
+      /** @description Invalid body or query (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing campaign.create or campaign.approve (PERMISSION_DENIED) or plan without campaign (CAMPAIGN_DISABLED). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Campaign, branch or segment outside scope, missing, inactive or in another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Too many recipient candidates (CAMPAIGN_LIMIT_REACHED). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Invalid template (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), kind other than broadcast (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
           'Retry-After'?: number;
           [name: string]: unknown;
         };

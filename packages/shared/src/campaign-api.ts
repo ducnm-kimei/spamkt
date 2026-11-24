@@ -1,0 +1,87 @@
+// S6-08a: campaign draft API contract (create body, list query, DTO, error codes). Pure.
+import { z } from 'zod';
+import { isWellFormedText } from './auth.ts';
+import { isInSendWindow } from './campaign-rules.ts';
+import type { CampaignSettings } from './campaign-settings.ts';
+import {
+  CAMPAIGN_STATUSES,
+  type CampaignPauseReason,
+  type CampaignStatus,
+} from './campaign-status.ts';
+
+export const CAMPAIGN_ERROR_CODES = {
+  TEMPLATE_INVALID: 'TEMPLATE_INVALID',
+  OUTSIDE_SEND_WINDOW: 'OUTSIDE_SEND_WINDOW',
+  CAMPAIGN_KIND_UNAVAILABLE: 'CAMPAIGN_KIND_UNAVAILABLE',
+  CAMPAIGN_DISABLED: 'CAMPAIGN_DISABLED',
+  CAMPAIGN_LIMIT_REACHED: 'CAMPAIGN_LIMIT_REACHED',
+  CAMPAIGN_SELF_APPROVAL: 'CAMPAIGN_SELF_APPROVAL',
+  CAMPAIGN_CHANNEL_UNAVAILABLE: 'CAMPAIGN_CHANNEL_UNAVAILABLE',
+  VERSION_CONFLICT: 'VERSION_CONFLICT',
+  INVALID_TRANSITION: 'INVALID_TRANSITION',
+} as const;
+
+export const CAMPAIGN_LIMITS = { activePerBranch: 5, recipientsPerCampaign: 5000 } as const;
+
+const campaignName = z
+  .string()
+  .refine((s) => !s.includes('\u0000') && isWellFormedText(s), 'NUL or lone surrogate')
+  .transform((s) => s.trim())
+  .refine((s) => [...s].length >= 1 && [...s].length <= 120, 'not 1-120 chars');
+
+export const campaignCreateSchema = z.strictObject({
+  name: campaignName,
+  branchId: z.uuid(),
+  channelAccountId: z.uuid(),
+  segmentId: z.uuid(),
+  template: z.string().max(4000),
+  startsAt: z.iso.datetime({ offset: true }).nullable(),
+  kind: z.string().max(40).optional(),
+});
+export type CampaignCreateBody = z.infer<typeof campaignCreateSchema>;
+
+export const campaignListQuerySchema = z.strictObject({
+  status: z.enum(CAMPAIGN_STATUSES).optional(),
+  branchId: z.uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(30),
+  cursor: z.string().max(200).optional(),
+});
+export type CampaignListQuery = z.infer<typeof campaignListQuerySchema>;
+
+/** A start must be in the future and inside the tenant's local send window. */
+export function startsAtAllowed(
+  startsAtMs: number,
+  nowMs: number,
+  s: Pick<CampaignSettings, 'sendWindowStart' | 'sendWindowEnd'>,
+): boolean {
+  return startsAtMs > nowMs && isInSendWindow(startsAtMs, s.sendWindowStart, s.sendWindowEnd);
+}
+
+/** One campaign as the API returns it (every column but tenant_id; times ISO UTC). */
+export interface CampaignDto {
+  id: string;
+  branchId: string;
+  channelAccountId: string;
+  kind: 'broadcast';
+  name: string;
+  status: CampaignStatus;
+  segmentId: string;
+  template: string;
+  filterSnapshot: Record<string, unknown> | null;
+  filterVersion: number | null;
+  rulesSnapshot: Record<string, unknown> | null;
+  startsAt: string | null;
+  createdBy: string;
+  approvedBy: string | null;
+  approvedAt: string | null;
+  rejectionReason: string | null;
+  pausedBy: string | null;
+  pauseReason: CampaignPauseReason | null;
+  pausedAt: string | null;
+  editedSinceApproval: boolean;
+  completedAt: string | null;
+  cancelledAt: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}

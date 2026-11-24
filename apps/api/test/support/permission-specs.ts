@@ -504,6 +504,38 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     kind: 'segment',
     body: () => ({ version: 1, name: `Nhom ${uuidv7().slice(-12)}` }),
   },
+  // S6-08a: campaign drafts. The literal segment/campaign is none (404 after the permission
+  // and scope gates). Four cases with scope and tenant: test/campaign/campaigns-http.test.ts.
+  'GET /campaigns': { kind: 'none', anyOf: ['campaign.create', 'campaign.approve'] },
+  'POST /campaigns': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: ({ tenant, actor }) => ({
+      name: `Chien dich ${uuidv7().slice(-12)}`,
+      branchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+      channelAccountId: uuidv7(),
+      segmentId: uuidv7(),
+      template: 'Chao {ten_khach}',
+      startsAt: null,
+    }),
+    foreignBody: ({ foreign }) => ({
+      name: `Chien dich ${uuidv7().slice(-12)}`,
+      branchId: foreign.q1,
+      channelAccountId: uuidv7(),
+      segmentId: uuidv7(),
+      template: 'Chao {ten_khach}',
+      startsAt: null,
+    }),
+    note: 'The literal segment is none (404 after the permission and scope gates). Four cases: test/campaign/campaigns-http.test.ts.',
+  },
+  'GET /campaigns/:id': {
+    kind: 'none',
+    anyOf: ['campaign.create', 'campaign.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaigns-http.test.ts.',
+  },
   'GET /quick-replies': { kind: 'none' },
   'POST /quick-replies': {
     kind: 'none',
