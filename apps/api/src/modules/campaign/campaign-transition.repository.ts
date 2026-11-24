@@ -68,6 +68,7 @@ export async function applyCampaignTransition(
 }
 
 /** Cancel: recipients not yet queued are skipped; queued or sent ones are left as they are. */
+// Contract: S6-09 must check campaigns.status before each send, so a queued one is not sent.
 export async function skipPendingRecipients(tx: Tx, campaignId: string): Promise<void> {
   await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped',
       reason_code = 'campaign_cancelled', decided_at = clock_timestamp(),

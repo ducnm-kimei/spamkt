@@ -6,7 +6,7 @@ import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { expect } from 'vitest';
 import { createApp } from '../../src/app.module.js';
-import { branches, userBranchRoles } from '../../src/db/schema/index.js';
+import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
@@ -15,7 +15,7 @@ import { send } from '../support/http.js';
 import { config, json, type Server, type SignedIn, signedIn } from '../support/session-http.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
-export type Key = 'owner' | 'ma' | 'mb' | 'sa' | 'foreign' | 'noPlan';
+export type Key = 'owner' | 'ma' | 'mb' | 'mc' | 'sa' | 'foreign' | 'noPlan';
 export type Campaign = Record<string, unknown> & { id: string; status: string; version: number };
 const DAY = '2011-03-11';
 
@@ -40,19 +40,34 @@ export async function transitionWorld() {
   const tenantOf = (key: Key) =>
     key === 'foreign' ? otherTenant : key === 'noPlan' ? planless : tenant;
   const actors = {} as Record<Key, SignedIn>;
-  for (const key of ['owner', 'ma', 'mb', 'sa', 'foreign', 'noPlan'] as const)
+  for (const key of ['owner', 'ma', 'mb', 'mc', 'sa', 'foreign', 'noPlan'] as const)
     actors[key] = await signedIn(tenantOf(key), `Staff ${key}`);
   const [A, B, F, N] = [uuidv7(), uuidv7(), uuidv7(), uuidv7()];
   for (const [t, keys, list] of [
-    [tenant, ['owner', 'ma', 'mb', 'sa'], [A, B]],
+    [tenant, ['owner', 'ma', 'mb', 'mc', 'sa'], [A, B]],
     [otherTenant, ['foreign'], [F]],
     [planless, ['noPlan'], [N]],
   ] as const)
     await withTenant(t, async (tx) => {
       await tx.insert(branches).values(list.map((id) => ({ id, tenantId: t, name: id })));
       const ids = await seedSystemRoles(tx, t);
-      const roleOf = { owner: ids.owner, ma: ids.manager, mb: ids.manager, sa: ids.sale };
-      const branchOf = { ma: A, mb: B, sa: A };
+      // mc: a custom role with campaign.create on branch A and no campaign.approve.
+      const creatorOnly = uuidv7();
+      await tx.insert(roles).values({ id: creatorOnly, tenantId: t, name: `Tạo ${creatorOnly}` });
+      await tx.insert(rolePermissions).values({
+        tenantId: t,
+        roleId: creatorOnly,
+        permissionKey: 'campaign.create',
+        scope: 'branch',
+      });
+      const roleOf = {
+        owner: ids.owner,
+        ma: ids.manager,
+        mb: ids.manager,
+        mc: creatorOnly,
+        sa: ids.sale,
+      };
+      const branchOf = { ma: A, mb: B, mc: A, sa: A };
       for (const key of keys)
         await tx.insert(userBranchRoles).values({
           tenantId: t,

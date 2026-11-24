@@ -1,5 +1,6 @@
 // S6-08b: campaign edit, submit, pause and cancel over real HTTP: roles, scope, tenant, plan,
 // version, status table, history, outbox and audit (never the name or template text).
+import * as shared from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -243,5 +244,90 @@ describe('campaign transitions: audit and plan', () => {
     const id = await w.planlessCampaign();
     for (const action of ['patch', 'submit', 'pause', 'cancel'])
       expect(await code('noPlan', id, action, v1)).toBe('403 CAMPAIGN_DISABLED');
+  });
+});
+
+describe('campaign transitions: review fixes', () => {
+  const setRow = (id: string, set: ReturnType<typeof sql>) =>
+    w.rows(sql`UPDATE campaigns SET ${set} WHERE id = ${id}::uuid RETURNING id`);
+  const reject = (id: string) =>
+    setRow(id, sql`status = 'rejected', rejection_reason = 'Lý do từ chối'`);
+
+  it('resubmits a paused or auto-paused campaign and clears the pause columns', async () => {
+    for (const status of ['paused', 'auto_paused']) {
+      const d = await w.create('ma');
+      await w.force(d.id, status);
+      const c = await ok('ma', d.id, 'submit', v1);
+      expect(c).toMatchObject({
+        status: 'pending_approval',
+        pauseReason: null,
+        pausedAt: null,
+        pausedBy: null,
+      });
+    }
+  });
+
+  it('refuses a null start on a rejected campaign but not on a draft', async () => {
+    const r = await w.create('ma');
+    await reject(r.id);
+    expect(await code('ma', r.id, 'patch', { version: 1, startsAt: null })).toBe(
+      '422 OUTSIDE_SEND_WINDOW',
+    );
+    const d = await w.create('ma');
+    expect(await ok('ma', d.id, 'patch', { version: 1, startsAt: null })).toMatchObject({
+      status: 'draft',
+      startsAt: null,
+    });
+  });
+
+  it('shows the rejection reason only to the creator or an approver', async () => {
+    const reasonOf = async (key: Key) => {
+      const d = await w.create('ma');
+      await reject(d.id);
+      return (await ok(key, d.id, 'cancel', v1)).rejectionReason;
+    };
+    expect(await reasonOf('mc')).toBeNull();
+    expect(await reasonOf('ma')).toBe('Lý do từ chối');
+    expect(await reasonOf('owner')).toBe('Lý do từ chối');
+    const d = await w.create('ma');
+    await reject(d.id);
+    expect(
+      (await ok('mc', d.id, 'patch', { version: 1, name: 'Khác' })).rejectionReason,
+    ).toBeNull();
+  });
+
+  it('rechecks the start when a paused campaign goes back to approval', async () => {
+    const d = await w.create('ma');
+    await w.force(d.id, 'paused');
+    await setRow(d.id, sql`starts_at = now() - interval '1 day'`);
+    expect(await code('ma', d.id, 'patch', { version: 1, name: 'Tên khác' })).toBe(
+      '422 OUTSIDE_SEND_WINDOW',
+    );
+  });
+
+  it('rechecks the segment and the recipient limit on submit', async () => {
+    const seg = await w.call('owner', 'POST', '/segments', {
+      name: `Nhóm ${uuidv7()}`,
+      branchId: w.A,
+      filterVersion: 1,
+      filter: { createdFrom: '2011-03-11', createdTo: '2011-03-11' },
+    });
+    const s = json(seg.text) as { id: string; version: number };
+    const d = await w.create('ma', { segmentId: s.id });
+    const arch = await w.call('owner', 'PATCH', `/segments/${s.id}`, {
+      version: s.version,
+      status: 'archived',
+    });
+    expect(arch.status, arch.text).toBe(200);
+    expect(await code('ma', d.id, 'submit', v1)).toBe('404 NOT_FOUND');
+    const big = await w.create('ma');
+    const limits = shared.CAMPAIGN_LIMITS as { recipientsPerCampaign: number };
+    const was = limits.recipientsPerCampaign;
+    limits.recipientsPerCampaign = 1;
+    try {
+      expect(await code('ma', big.id, 'submit', v1)).toBe('409 CAMPAIGN_LIMIT_REACHED');
+    } finally {
+      limits.recipientsPerCampaign = was;
+    }
   });
 });

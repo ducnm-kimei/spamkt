@@ -17,6 +17,7 @@ import {
   requireCampaignEnabled,
   requireCampaignView,
   segmentScopeWhere,
+  withVisibleRejection,
 } from './campaign-scope.js';
 import {
   applyCampaignTransition,
@@ -42,18 +43,18 @@ const setOf = (to: keyof typeof AUDIT_OF, userId: string) =>
     ? [sql`pause_reason = 'manual', paused_by = ${userId}::uuid, paused_at = clock_timestamp()`]
     : to === 'cancelled'
       ? [sql`cancelled_at = clock_timestamp(), pause_reason = NULL, paused_at = NULL`]
-      : [];
+      : [sql`pause_reason = NULL, paused_at = NULL, paused_by = NULL`];
 
 @Injectable()
 export class CampaignTransitionService {
   constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
 
-  private run<T>(
+  private run(
     actor: Actor,
     need: 'create' | 'view',
     id: string,
-    fn: (tx: Tx, p: shared.EffectivePermissions, row: Row) => Promise<T>,
-  ): Promise<T> {
+    fn: (tx: Tx, p: shared.EffectivePermissions, row: Row) => Promise<Row>,
+  ): Promise<Row> {
     return withTenant(actor.tenantId, async (tx) => {
       const p = await effectiveOf(tx, actor.userId);
       if (need === 'create') requireCampaignCreate(p);
@@ -61,7 +62,7 @@ export class CampaignTransitionService {
       await requireCampaignEnabled(tx);
       const row = await repo.findCampaign(tx, campaignViewWhere(p, actor.userId), id, true);
       if (row === undefined) throw scopedNotFound();
-      return fn(tx, p, row);
+      return withVisibleRejection(p, actor.userId, await fn(tx, p, row));
     });
   }
 
@@ -87,6 +88,43 @@ export class CampaignTransitionService {
       throw fail(422, C.OUTSIDE_SEND_WINDOW);
   }
 
+  /** An active, in-scope segment of the branch within the recipient limit; returns its id. */
+  private async audience(
+    tx: Tx,
+    p: shared.EffectivePermissions,
+    userId: string,
+    row: Row,
+    id: string,
+  ) {
+    const segment = await repo.segmentForCampaign(
+      tx,
+      segmentScopeWhere(p, userId),
+      id,
+      row.branchId,
+    );
+    if (segment === undefined) throw scopedNotFound();
+    const filter = shared.parseSegmentFilter(segment.filterVersion, segment.filter);
+    if (!filter.ok) throw fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
+    const n = await repo.countRecipientCandidates(tx, filter.filter, row.channelAccountId);
+    if (n > shared.CAMPAIGN_LIMITS.recipientsPerCampaign) throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
+    return segment.id;
+  }
+
+  /** Every check a campaign must pass to (re)enter approval: start, channel, template, audience. */
+  private async ready(
+    tx: Tx,
+    p: shared.EffectivePermissions,
+    userId: string,
+    row: Row,
+    next: repo.CampaignContent,
+  ): Promise<string> {
+    await this.startAllowed(tx, next.startsAt);
+    if (!(await repo.channelAccountUsable(tx, row.channelAccountId, row.branchId)))
+      throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
+    if (!shared.validateCampaignTemplate(next.template).ok) throw fail(422, C.TEMPLATE_INVALID);
+    return this.audience(tx, p, userId, row, next.segmentId);
+  }
+
   edit(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
     return this.run(actor, 'create', id, async (tx, p, row) => {
       if (!keyCovers(p, 'campaign.create', row.branchId)) throw scopedNotFound();
@@ -108,26 +146,16 @@ export class CampaignTransitionService {
       const ms = (t: string | null) => (t === null ? null : Date.parse(t));
       if (ms(next.startsAt) !== ms(row.startsAt)) after.startsAt = 'changed';
       if (Object.keys(after).length === 0) return row;
-      if (after.template && !shared.validateCampaignTemplate(next.template).ok)
-        throw fail(422, C.TEMPLATE_INVALID);
       const toApproval = row.status === 'paused' || row.status === 'auto_paused';
-      // Back in approval a start is required (CHECK campaigns_starts_at); a new one must be valid.
-      if (after.startsAt && next.startsAt !== null) await this.startAllowed(tx, next.startsAt);
-      if (toApproval && next.startsAt === null) throw fail(422, C.OUTSIDE_SEND_WINDOW);
-      if (after.audience) {
-        const segment = await repo.segmentForCampaign(
-          tx,
-          segmentScopeWhere(p, actor.userId),
-          next.segmentId,
-          row.branchId,
-        );
-        if (segment === undefined) throw scopedNotFound();
-        const filter = shared.parseSegmentFilter(segment.filterVersion, segment.filter);
-        if (!filter.ok) throw fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
-        const n = await repo.countRecipientCandidates(tx, filter.filter, row.channelAccountId);
-        if (n > shared.CAMPAIGN_LIMITS.recipientsPerCampaign)
-          throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
-        next.segmentId = segment.id;
+      if (toApproval) next.segmentId = await this.ready(tx, p, actor.userId, row, next);
+      else {
+        if (after.template && !shared.validateCampaignTemplate(next.template).ok)
+          throw fail(422, C.TEMPLATE_INVALID);
+        // Only a draft may lose its start (CHECK campaigns_starts_at); a new one must be valid.
+        if (next.startsAt === null ? row.status !== 'draft' : after.startsAt)
+          await this.startAllowed(tx, next.startsAt);
+        if (after.audience)
+          next.segmentId = await this.audience(tx, p, actor.userId, row, next.segmentId);
       }
       const audit: CampaignTransitionAudit = { action: 'campaign.config_changed', after };
       if (!toApproval) {
@@ -150,7 +178,7 @@ export class CampaignTransitionService {
         reasonCode: 'edited',
         set: [
           ...repo.contentSet(next),
-          sql`edited_since_approval = true, pause_reason = NULL, paused_at = NULL`,
+          sql`edited_since_approval = true, pause_reason = NULL, paused_at = NULL, paused_by = NULL`,
         ],
         audit,
         context: c,
@@ -166,7 +194,7 @@ export class CampaignTransitionService {
     c: AuditContext | undefined,
     m: {
       to: 'pending_approval' | 'paused' | 'cancelled';
-      before?: (tx: Tx, row: Row) => Promise<void>;
+      before?: (tx: Tx, p: shared.EffectivePermissions, row: Row) => Promise<unknown>;
     },
   ) {
     const submit = m.to === 'pending_approval';
@@ -176,7 +204,7 @@ export class CampaignTransitionService {
       if (!body.success) throw fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
       if (body.data.version !== row.version) throw fail(409, C.VERSION_CONFLICT);
       this.check(p, actor.userId, row, m.to);
-      await m.before?.(tx, row);
+      await m.before?.(tx, p, row);
       const saved = await applyCampaignTransition(tx, this.audit, {
         row,
         to: m.to,
@@ -195,12 +223,7 @@ export class CampaignTransitionService {
   submit(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
     return this.move(actor, id, raw, c, {
       to: 'pending_approval',
-      before: async (tx, row) => {
-        await this.startAllowed(tx, row.startsAt);
-        if (!(await repo.channelAccountUsable(tx, row.channelAccountId, row.branchId)))
-          throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
-        if (!shared.validateCampaignTemplate(row.template).ok) throw fail(422, C.TEMPLATE_INVALID);
-      },
+      before: (tx, p, row) => this.ready(tx, p, actor.userId, row, row),
     });
   }
 
