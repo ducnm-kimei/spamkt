@@ -92,8 +92,12 @@ it('records a keyword opt-out with event, audit and outbox', async () => {
   expect(row.audit).toHaveLength(1);
   expect(row.audit[0]!.actor_kind).toBe('system');
   expect(row.outbox).toHaveLength(1);
-  const blob = JSON.stringify([row.audit, row.outbox]);
-  expect(blob).not.toContain('dung');
+  expect(row.audit[0]!.after).toEqual({
+    action: 'opted_out',
+    source: 'customer_keyword',
+    reasonCode: 'keyword',
+  });
+  expect(row.outbox[0]!.payload).toEqual({ customerId: c });
 });
 
 it('ignores a replay of the same message and another message once opted out', async () => {
@@ -166,6 +170,50 @@ it('staff opt-out then opt-in; opt-in without opt-out changes nothing', async ()
   expect((await apply(c, staffIn())).changed).toBe(true);
   expect(await withTenant(f.tenant, (tx) => isCustomerOptedOut(tx, c))).toBe(false);
   expect((await counts(c)).events).toBe(2);
+});
+
+it('re-reads the lineage root after the lock when a merge commits meanwhile', async () => {
+  const x = await customer();
+  const y = await customer();
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO opt_outs(tenant_id,customer_id,status,source,changed_by,changed_at)
+      VALUES (${f.tenant},${y},'opted_out','staff',${f.actors.owner.userId},now())`),
+  );
+  let locked!: () => void;
+  const lockTaken = new Promise<void>((r) => (locked = r));
+  let release!: () => void;
+  const released = new Promise<void>((r) => (release = r));
+  // The "merge": holds the X lock, then points X at Y and commits.
+  const merge = withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`SELECT 1 FROM customers WHERE id=${x}::uuid FOR UPDATE`);
+    locked();
+    await released;
+    await tx.execute(sql`UPDATE customers SET merged_into_id=${y}, merged_at=now() WHERE id=${x}`);
+  });
+  await lockTaken;
+  const optIn = apply(x, staffIn()); // reads kept=X, then waits on the X lock
+  await new Promise((r) => setTimeout(r, 300));
+  release();
+  await merge;
+  expect(await optIn).toEqual({ changed: true, keptCustomerId: y });
+  expect(await withTenant(f.tenant, (tx) => isCustomerOptedOut(tx, y))).toBe(false);
+});
+
+it('acts on the root when called with a merged-away id and audits the root', async () => {
+  const kept = await customer();
+  const merged = await customer();
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(
+      sql`UPDATE customers SET merged_into_id=${kept}, merged_at=now() WHERE id=${merged}`,
+    ),
+  );
+  await apply(merged, staffOut());
+  expect(await counts(kept)).toEqual({ events: 1, audit: 1, outbox: 1 });
+  expect(await counts(merged)).toEqual({ events: 0, audit: 0, outbox: 0 });
+});
+
+it('throws CUSTOMER_NOT_FOUND for a non-uuid id', async () => {
+  await expect(apply('not-a-uuid', keyword())).rejects.toThrow('CUSTOMER_NOT_FOUND');
 });
 
 it('fails without a tenant and for a customer of another tenant', async () => {

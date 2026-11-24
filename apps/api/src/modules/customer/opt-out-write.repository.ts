@@ -6,6 +6,7 @@
 // 23505 would abort the transaction.
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
+import { z } from 'zod';
 import type { Tx } from '../../platform/db/index.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import type { AuditWriter } from '../audit/audit-writer.js';
@@ -22,6 +23,32 @@ export type OptOutChange =
 
 const TENANT = sql`current_setting('app.tenant_id')::uuid`;
 
+const uuid = z.uuid();
+const MAX_ROOT_HOPS = 5;
+
+// Lock-then-validate (decision 42): a merge may commit while we wait on the lock, so after taking
+// it re-read merged_into_id and follow it until the locked row is not merged away.
+async function lockLineageRoot(tx: Tx, customerId: string): Promise<string> {
+  let candidate = customerId;
+  for (let hop = 0; hop < MAX_ROOT_HOPS; hop++) {
+    const found = await tx.execute<{ kept: string }>(
+      sql`SELECT coalesce(merged_into_id, id) AS kept FROM customers
+          WHERE tenant_id = ${TENANT} AND id = ${candidate}::uuid`,
+    );
+    const kept = found.rows[0]?.kept;
+    if (kept === undefined) throw new Error('CUSTOMER_NOT_FOUND');
+    const locked = await tx.execute<{ mergedIntoId: string | null }>(
+      sql`SELECT merged_into_id AS "mergedIntoId" FROM customers
+          WHERE tenant_id = ${TENANT} AND id = ${kept}::uuid FOR NO KEY UPDATE`,
+    );
+    const row = locked.rows[0];
+    if (row === undefined) throw new Error('CUSTOMER_NOT_FOUND');
+    if (row.mergedIntoId === null) return kept;
+    candidate = row.mergedIntoId;
+  }
+  throw new Error('CUSTOMER_LINEAGE_UNSTABLE');
+}
+
 export async function applyOptOutChange(
   tx: Tx,
   audit: AuditWriter,
@@ -29,15 +56,8 @@ export async function applyOptOutChange(
   change: OptOutChange,
   ctx?: AuditContext,
 ): Promise<{ changed: boolean; keptCustomerId: string }> {
-  const found = await tx.execute<{ kept: string }>(
-    sql`SELECT coalesce(merged_into_id, id) AS kept FROM customers
-        WHERE tenant_id = ${TENANT} AND id = ${customerId}::uuid`,
-  );
-  const kept = found.rows[0]?.kept;
-  if (kept === undefined) throw new Error('CUSTOMER_NOT_FOUND');
-  await tx.execute(
-    sql`SELECT 1 FROM customers WHERE tenant_id = ${TENANT} AND id = ${kept}::uuid FOR NO KEY UPDATE`,
-  );
+  if (!uuid.safeParse(customerId).success) throw new Error('CUSTOMER_NOT_FOUND');
+  const kept = await lockLineageRoot(tx, customerId);
   const { rows: chain } = await tx.execute<{ customerId: string; status: string }>(
     sql`SELECT o.customer_id AS "customerId", o.status FROM opt_outs o
         WHERE o.tenant_id = ${TENANT}
