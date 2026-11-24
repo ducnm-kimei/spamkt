@@ -24,6 +24,7 @@ export function SettingsFrame({
         | 'tabs.shifts'
         | 'tabs.quickReplies'
         | 'tabs.customerData'
+        | 'tabs.campaign'
         | 'tabs.notifications'
         | 'tabs.appearance',
     ),

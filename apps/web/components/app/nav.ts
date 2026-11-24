@@ -21,6 +21,7 @@ export const SETTINGS_TABS: readonly NavTab[] = [
   { key: 'quickReplies', href: '/cai-dat/tin-mau', permission: 'chat.assign' },
   // S3-18l: the tab follows tenant.settings; the page also needs customer.view (the API checks both).
   { key: 'customerData', href: '/cai-dat/du-lieu-khach', permission: 'tenant.settings' },
+  { key: 'campaign', href: '/cai-dat/campaign', permission: 'tenant.settings' },
   { key: 'notifications', href: '/cai-dat/thong-bao' },
   { key: 'appearance', href: '/cai-dat/giao-dien' },
 ];

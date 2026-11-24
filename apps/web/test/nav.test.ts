@@ -250,6 +250,7 @@ describe('settings tabs', () => {
         'shifts',
         'quickReplies',
         'customerData',
+        'campaign',
         'notifications',
         'appearance',
       ],
@@ -260,6 +261,17 @@ describe('settings tabs', () => {
     ['doctor', ['notifications', 'appearance']],
   ] as const)('shows the permitted tabs for %s', (role, keys) => {
     expect(visibleTabs(SETTINGS_TABS, fromRole(role)).map((tab) => tab.key)).toEqual(keys);
+  });
+  it.each([
+    [{ 'tenant.settings': { ...NONE, all: true } }, true],
+    [{ 'campaign.approve': { ...NONE, all: true } }, false],
+    [{ 'tenant.settings': NONE }, false],
+  ])('shows the campaign tab only with tenant.settings: %j', (permissions, shown) => {
+    const keys = visibleTabs(SETTINGS_TABS, { permissions }).map((tab) => tab.key);
+    expect(keys.includes('campaign')).toBe(shown);
+    expect(SETTINGS_TABS.find((tab) => tab.key === 'campaign')?.href).toBe('/cai-dat/campaign');
+    const all = SETTINGS_TABS.map((tab) => tab.key);
+    expect(all.indexOf('campaign')).toBe(all.indexOf('customerData') + 1);
   });
   it('places the shifts tab right after booking', () => {
     const tab = SETTINGS_TABS.find((entry) => entry.key === 'shifts');

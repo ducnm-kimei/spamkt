@@ -840,6 +840,7 @@
       "shifts": "Ca làm",
       "quickReplies": "Tin mẫu",
       "customerData": "Dữ liệu khách",
+      "campaign": "Campaign",
       "notifications": "Thông báo",
       "appearance": "Giao diện"
     },
@@ -899,6 +900,38 @@
         "ios": "iPhone",
         "desktop": "Máy tính",
         "other": "Thiết bị khác"
+      }
+    },
+    "campaign": {
+      "title": "Quy tắc gửi campaign",
+      "description": "Chỉ siết chặt hơn quy tắc của nền tảng, không nới được.",
+      "loading": "Đang tải cài đặt campaign",
+      "retry": "Thử lại",
+      "window": {
+        "legend": "Khung giờ gửi",
+        "hint": "Trong khoảng 08:00 đến 20:00.",
+        "start": "Từ",
+        "end": "Đến"
+      },
+      "maxPerCustomer": { "label": "Tối đa mỗi khách", "unit": "tin / 7 ngày" },
+      "autoPause": { "label": "Tự tạm dừng khi lỗi vượt", "unit": "%" },
+      "approval": {
+        "label": "Campaign cần Chủ sở hữu duyệt",
+        "on": "Bật",
+        "hint": "Hiện chưa thể tắt bước duyệt."
+      },
+      "save": "Lưu thay đổi",
+      "saved": "Đã lưu",
+      "limits": {
+        "title": "Hạn mức mỗi tài khoản Zalo",
+        "unfriended": "Khách chưa kết bạn: tối đa {perHour} tin/giờ, {perDay} tin/ngày.",
+        "note": "Do nền tảng đặt, chỉ để xem. Các con số sẽ chốt sau khi đo thử (PoC)."
+      },
+      "errors": {
+        "disabled": "Gói hiện tại chưa có tính năng Campaign. Liên hệ để nâng gói.",
+        "invalid": "Giá trị nằm ngoài phạm vi cho phép. Kiểm tra lại khung giờ và các con số.",
+        "forbidden": "Bạn không có quyền đổi cài đặt này.",
+        "generic": "Chưa lưu được. Thử lại sau."
       }
     },
     "shifts": {
