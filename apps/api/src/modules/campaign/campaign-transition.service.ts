@@ -42,7 +42,9 @@ const setOf = (to: keyof typeof AUDIT_OF, userId: string) =>
   to === 'paused'
     ? [sql`pause_reason = 'manual', paused_by = ${userId}::uuid, paused_at = clock_timestamp()`]
     : to === 'cancelled'
-      ? [sql`cancelled_at = clock_timestamp(), pause_reason = NULL, paused_at = NULL`]
+      ? [
+          sql`cancelled_at = clock_timestamp(), pause_reason = NULL, paused_at = NULL, paused_by = NULL`,
+        ]
       : [sql`pause_reason = NULL, paused_at = NULL, paused_by = NULL`];
 
 @Injectable()
@@ -170,7 +172,7 @@ export class CampaignTransitionService {
         return saved;
       }
       this.check(p, actor.userId, row, 'pending_approval');
-      return applyCampaignTransition(tx, this.audit, {
+      const saved = await applyCampaignTransition(tx, this.audit, {
         row,
         to: 'pending_approval',
         version: b.version,
@@ -183,6 +185,9 @@ export class CampaignTransitionService {
         audit,
         context: c,
       });
+      // Pending rows were built from the old audience; they must not be sent after re-approval.
+      if (after.audience) await skipPendingRecipients(tx, row.id, 'audience_changed');
+      return saved;
     });
   }
 
@@ -215,7 +220,7 @@ export class CampaignTransitionService {
         audit: { action: AUDIT_OF[m.to] },
         context: c,
       });
-      if (m.to === 'cancelled') await skipPendingRecipients(tx, row.id);
+      if (m.to === 'cancelled') await skipPendingRecipients(tx, row.id, 'campaign_cancelled');
       return saved;
     });
   }

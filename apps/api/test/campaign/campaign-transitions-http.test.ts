@@ -331,3 +331,40 @@ describe('campaign transitions: review fixes', () => {
     }
   });
 });
+
+describe('campaign transitions: review round 2', () => {
+  const recipients = (id: string) =>
+    w.rows<{ status: string; reason_code: string | null }>(
+      sql`SELECT status, reason_code FROM campaign_recipients WHERE campaign_id = ${id}::uuid`,
+    );
+
+  it('skips pending recipients when a paused campaign changes its audience', async () => {
+    const d = await w.create('ma');
+    await w.force(d.id, 'paused');
+    await w.recipient(d.id, 0, 'pending');
+    await ok('ma', d.id, 'patch', { version: 1, segmentId: w.segA2 });
+    expect(await recipients(d.id)).toEqual([
+      { status: 'skipped', reason_code: 'audience_changed' },
+    ]);
+  });
+
+  it('keeps pending recipients when a paused campaign changes only its name', async () => {
+    const d = await w.create('ma');
+    await w.force(d.id, 'paused');
+    await w.recipient(d.id, 0, 'pending');
+    await ok('ma', d.id, 'patch', { version: 1, name: 'Tên khác hẳn' });
+    expect(await recipients(d.id)).toEqual([{ status: 'pending', reason_code: null }]);
+  });
+
+  it('clears pausedBy when a paused campaign is cancelled', async () => {
+    const d = await w.create('ma');
+    await w.force(d.id, 'running');
+    expect(await ok('ma', d.id, 'pause', v1)).toMatchObject({ pausedBy: w.actors.ma.userId });
+    expect(await ok('ma', d.id, 'cancel', { version: 2 })).toMatchObject({ pausedBy: null });
+    expect(
+      await w.rows<{ paused_by: string | null }>(
+        sql`SELECT paused_by::text FROM campaigns WHERE id = ${d.id}::uuid`,
+      ),
+    ).toEqual([{ paused_by: null }]);
+  });
+});
