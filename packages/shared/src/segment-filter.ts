@@ -157,3 +157,35 @@ export interface SegmentDto {
   createdAt: string;
   updatedAt: string;
 }
+
+// S6-07b: preview body. Exactly one of segmentId or (filterVersion + filter).
+export const SEGMENT_PREVIEW_SAMPLE_MAX = 20;
+export const segmentPreviewBodySchema = z
+  .strictObject({
+    channelAccountId: z.uuid(),
+    segmentId: z.uuid().optional(),
+    filterVersion: z.literal(SEGMENT_FILTER_VERSION).optional(),
+    filter: filterBody.optional(),
+  })
+  .refine(
+    (v) =>
+      v.segmentId === undefined
+        ? v.filter !== undefined && v.filterVersion !== undefined
+        : v.filter === undefined && v.filterVersion === undefined,
+    { message: 'give segmentId, or filter with filterVersion' },
+  );
+export type SegmentPreviewBody = z.infer<typeof segmentPreviewBodySchema>;
+
+export const SEGMENT_PREVIEW_REASONS = [
+  'no_thread',
+  'opted_out',
+  'open_conversation',
+  'recent_contact',
+] as const;
+export interface SegmentPreviewDto {
+  total: number;
+  afterExclusions: number;
+  exclusions: { reason: (typeof SEGMENT_PREVIEW_REASONS)[number]; count: number }[];
+  notEvaluated: 'frequency_cap'[];
+  sample: { id: string; name: string | null; phone: string | null }[] | null;
+}
