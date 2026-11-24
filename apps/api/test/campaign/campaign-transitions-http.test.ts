@@ -127,6 +127,7 @@ describe('campaign pause and cancel', () => {
     const c = await ok('ma', d.id, 'cancel', v1);
     expect(c).toMatchObject({ status: 'cancelled', pauseReason: null, pausedAt: null });
     expect(c.cancelledAt).not.toBeNull();
+    expect(c.recipientCounts).toEqual({ pending: 0, queued: 1, sent: 0, failed: 0, skipped: 1 });
     const recipients = await w.rows<{ status: string; reason_code: string | null }>(
       sql`SELECT status, reason_code FROM campaign_recipients WHERE campaign_id = ${d.id}::uuid
         ORDER BY status`,
@@ -342,8 +343,11 @@ describe('campaign transitions: review round 2', () => {
     const d = await w.create('ma');
     await w.force(d.id, 'paused');
     await w.recipient(d.id, 0, 'pending');
-    await ok('ma', d.id, 'patch', { version: 1, segmentId: w.segA2 });
+    await w.recipient(d.id, 1, 'pending');
+    const c = await ok('ma', d.id, 'patch', { version: 1, segmentId: w.segA2 });
+    expect(c.recipientCounts).toEqual({ pending: 0, queued: 0, sent: 0, failed: 0, skipped: 2 });
     expect(await recipients(d.id)).toEqual([
+      { status: 'skipped', reason_code: 'audience_changed' },
       { status: 'skipped', reason_code: 'audience_changed' },
     ]);
   });

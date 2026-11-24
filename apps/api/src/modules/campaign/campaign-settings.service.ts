@@ -54,6 +54,8 @@ export class CampaignSettingsService {
       const base = shared.effectiveCampaignSettings(settings.campaign);
       const change = shared.campaignSettingsSchema.safeParse(raw);
       if (!change.success) throw invalid();
+      // Q-55 open: turning approval off loosens the default, so only `true` is accepted for now.
+      if (change.data.approvalRequired === false) throw invalid();
       const merged: shared.CampaignSettings = { ...base, ...change.data };
       if (!shared.campaignSettingsSchema.safeParse(merged).success) throw invalid();
       const settingKeys = (Object.keys(SETTING_CODES) as Key[])

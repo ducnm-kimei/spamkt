@@ -79,6 +79,14 @@ describe('PATCH /tenant/campaign (S6-08d)', () => {
   it('refuses an unknown key, a non-object body, a manager and a planless tenant', async () => {
     expect(codeOf(await patch({ foo: 1 }))).toBe('422 CAMPAIGN_SETTINGS_INVALID');
     expect(codeOf(await patch({ approvalRequired: 'yes' }))).toBe('422 CAMPAIGN_SETTINGS_INVALID');
+    // Q-55 stays open: turning approval off loosens the default and is refused for now.
+    expect(codeOf(await patch({ approvalRequired: false }))).toBe('422 CAMPAIGN_SETTINGS_INVALID');
+    expect(codeOf(await patch({ maxPerCustomer7d: 1, approvalRequired: false }))).toBe(
+      '422 CAMPAIGN_SETTINGS_INVALID',
+    );
+    expect((await patch({ approvalRequired: true })).status).toBe(200);
+    const g = await w.call('owner', 'GET', '/tenant/campaign');
+    expect(json(g.text)).toMatchObject({ approvalRequired: true, maxPerCustomer7d: 2 });
     expect(codeOf(await patch([1]))).toBe('400 BAD_REQUEST');
     expect(codeOf(await patch({ maxPerCustomer7d: 1 }, 'ma'))).toBe('403 PERMISSION_DENIED');
     expect(codeOf(await patch({ maxPerCustomer7d: 1 }, 'noPlan'))).toBe('403 CAMPAIGN_DISABLED');
@@ -86,17 +94,17 @@ describe('PATCH /tenant/campaign (S6-08d)', () => {
 
   it('saves, audits setting codes only, and writes nothing when unchanged', async () => {
     const before = (await audits()).length;
-    const r = await patch({ maxPerCustomer7d: 1, approvalRequired: false });
+    const r = await patch({ maxPerCustomer7d: 1, autoPauseErrorPct: 5 });
     expect(r.status, r.text).toBe(200);
-    expect(json(r.text)).toEqual({ ...DEFAULTS, maxPerCustomer7d: 1, approvalRequired: false });
+    expect(json(r.text)).toEqual({ ...DEFAULTS, maxPerCustomer7d: 1, autoPauseErrorPct: 5 });
     const stored = await w.rows<{ c: Record<string, unknown> }>(
       sql`SELECT settings->'campaign' AS c FROM tenants WHERE id = ${w.tenant}::uuid`,
     );
-    expect(stored[0]!.c).toMatchObject({ maxPerCustomer7d: 1, approvalRequired: false });
+    expect(stored[0]!.c).toMatchObject({ maxPerCustomer7d: 1, autoPauseErrorPct: 5 });
     const rows = await audits();
     expect(rows).toHaveLength(before + 1);
     expect(rows.at(-1)!.after).toEqual({
-      settingKeys: ['campaign_max_per_customer_7d', 'campaign_approval_required'],
+      settingKeys: ['campaign_max_per_customer_7d', 'campaign_auto_pause_error_pct'],
     });
     expect((await patch({ maxPerCustomer7d: 1 })).status).toBe(200);
     expect((await patch({})).status).toBe(200);

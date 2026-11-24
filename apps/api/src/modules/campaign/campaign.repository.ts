@@ -12,6 +12,14 @@ export type CampaignRow = CampaignDto;
 type Row = CampaignRow & { cursorAt: string } & Record<string, unknown>;
 const iso = (col: SQL) => sql`to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 const c = (name: string) => sql.raw(`campaigns.${name}`);
+/** Per-status recipient counts of the campaign row in scope (`campaigns` alias). */
+const RECIPIENT_COUNTS = sql`(SELECT jsonb_build_object('pending', count(*) FILTER (WHERE r.status = 'pending'),
+      'queued', count(*) FILTER (WHERE r.status = 'queued'),
+      'sent', count(*) FILTER (WHERE r.status = 'sent'),
+      'failed', count(*) FILTER (WHERE r.status = 'failed'),
+      'skipped', count(*) FILTER (WHERE r.status = 'skipped'))
+    FROM campaign_recipients r WHERE r.tenant_id = campaigns.tenant_id
+      AND r.campaign_id = campaigns.id)`;
 export const CAMPAIGN_PROJECTION = sql`campaigns.id::text AS id, campaigns.branch_id::text AS "branchId",
   campaigns.channel_account_id::text AS "channelAccountId", campaigns.kind, campaigns.name,
   campaigns.status, campaigns.segment_id::text AS "segmentId", campaigns.template,
@@ -23,13 +31,7 @@ export const CAMPAIGN_PROJECTION = sql`campaigns.id::text AS id, campaigns.branc
   ${iso(c('paused_at'))} AS "pausedAt", campaigns.edited_since_approval AS "editedSinceApproval",
   ${iso(c('completed_at'))} AS "completedAt", ${iso(c('cancelled_at'))} AS "cancelledAt",
   campaigns.version, ${iso(c('created_at'))} AS "createdAt", ${iso(c('updated_at'))} AS "updatedAt",
-  (SELECT jsonb_build_object('pending', count(*) FILTER (WHERE r.status = 'pending'),
-      'queued', count(*) FILTER (WHERE r.status = 'queued'),
-      'sent', count(*) FILTER (WHERE r.status = 'sent'),
-      'failed', count(*) FILTER (WHERE r.status = 'failed'),
-      'skipped', count(*) FILTER (WHERE r.status = 'skipped'))
-    FROM campaign_recipients r WHERE r.tenant_id = campaigns.tenant_id
-      AND r.campaign_id = campaigns.id) AS "recipientCounts",
+  ${RECIPIENT_COUNTS} AS "recipientCounts",
   to_char(campaigns.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"`;
 const strip = (row: Row): CampaignRow => {
   const rest: Partial<Row> = { ...row };
@@ -41,6 +43,15 @@ const rowsOf = async (tx: Tx, query: SQL) => (await tx.execute<Row>(query)).rows
 export async function campaignRowOf(tx: Tx, query: SQL): Promise<CampaignRow | undefined> {
   const row = (await rowsOf(tx, query))[0];
   return row === undefined ? undefined : strip(row);
+}
+
+/** Re-reads recipientCounts after recipients changed in this transaction (RETURNING is stale). */
+export async function withFreshCounts(tx: Tx, row: CampaignRow): Promise<CampaignRow> {
+  const r = await tx.execute<{ recipientCounts: CampaignRow['recipientCounts'] }>(
+    sql`SELECT ${RECIPIENT_COUNTS} AS "recipientCounts" FROM campaigns WHERE campaigns.id = ${row.id}::uuid`,
+  );
+  const counts = r.rows[0]?.recipientCounts;
+  return counts === undefined ? row : { ...row, recipientCounts: counts };
 }
 
 export interface CampaignContent {
