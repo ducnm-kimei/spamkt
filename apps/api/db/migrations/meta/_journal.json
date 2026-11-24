@@ -498,6 +498,13 @@
       "when": 1794150000000,
       "tag": "0070_s6_booking_links_campaign",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1794160000000,
+      "tag": "0071_s6_campaign_link_origin",
+      "breakpoints": true
     }
   ]
 }

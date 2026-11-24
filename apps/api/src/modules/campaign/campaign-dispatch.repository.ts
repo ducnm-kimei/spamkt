@@ -1,0 +1,65 @@
+// S6-09a; CLAUDE.md invariants 1, 6; erd.md decision 42. Reads and writes of the campaign.dispatch
+// job inside the caller's withTenant: the row, the plan/tenant gate and the recipient snapshot.
+import { CAMPAIGN_LIMITS, planHasCampaign, type SegmentFilterV1 } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import type { Tx } from '../../platform/db/index.js';
+import { CAMPAIGN_PROJECTION, type CampaignRow, campaignRowOf } from './campaign.repository.js';
+import { matchingCustomerIds } from './segment-preview.repository.js';
+
+const BATCH = 500;
+
+export const loadForDispatch = (tx: Tx, id: string): Promise<CampaignRow | undefined> =>
+  campaignRowOf(tx, sql`SELECT ${CAMPAIGN_PROJECTION} FROM campaigns WHERE id = ${id}::uuid`);
+
+/** True when the tenant is active and its plan includes campaign (never throws). */
+export async function campaignGate(tx: Tx): Promise<boolean> {
+  const tenant = await tx.execute<{ status: string }>(
+    sql`SELECT status FROM tenants WHERE id = current_setting('app.tenant_id')::uuid`,
+  );
+  if (tenant.rows[0]?.status !== 'active') return false;
+  const { rows } = await tx.execute<{ features: string[] }>(sql`SELECT p.features
+    FROM subscriptions s JOIN plans p ON p.id = s.plan_id
+    WHERE s.tenant_id = current_setting('app.tenant_id')::uuid`);
+  return rows[0] !== undefined && planHasCampaign(rows[0].features);
+}
+
+/**
+ * Recipients of `row.filterSnapshot` (non-merged customers, ordered by id, at most
+ * recipientsPerCampaign): with a user thread on the campaign's account → pending, else skipped
+ * no_thread. Idempotent on (tenant_id, campaign_id, customer_id); a skipped/audience_changed row
+ * that matches again with a thread goes back to pending. Returns the rows written.
+ */
+export async function snapshotRecipients(tx: Tx, row: CampaignRow): Promise<number> {
+  const ids = await matchingCustomerIds(tx, (row.filterSnapshot ?? {}) as SegmentFilterV1);
+  if (ids.length === 0) return 0;
+  const { rows } = await tx.execute<{ customer: string; conversation: string | null }>(sql`
+    SELECT c.id::text AS customer, (SELECT cv.id::text FROM conversations cv
+        WHERE cv.customer_id = c.id AND cv.channel_account_id = ${row.channelAccountId}::uuid
+          AND cv.thread_type = 'user'
+        ORDER BY cv.last_inbound_at DESC NULLS LAST, cv.id LIMIT 1) AS conversation
+    FROM unnest(${sql.param(ids)}::uuid[]) AS i(id)
+    JOIN customers c ON c.id = i.id AND c.merged_into_id IS NULL
+    ORDER BY c.id LIMIT ${CAMPAIGN_LIMITS.recipientsPerCampaign}`);
+  let written = 0;
+  for (let at = 0; at < rows.length; at += BATCH) {
+    const batch = rows.slice(at, at + BATCH);
+    const result = await tx.execute(sql`INSERT INTO campaign_recipients (id, tenant_id, campaign_id,
+        channel_account_id, customer_id, conversation_id, status, reason_code, decided_at)
+      SELECT b.id, current_setting('app.tenant_id')::uuid, ${row.id}::uuid,
+        ${row.channelAccountId}::uuid, b.customer, b.conversation,
+        CASE WHEN b.conversation IS NULL THEN 'skipped' ELSE 'pending' END,
+        CASE WHEN b.conversation IS NULL THEN 'no_thread' END,
+        CASE WHEN b.conversation IS NULL THEN clock_timestamp() END
+      FROM unnest(${sql.param(batch.map(() => uuidv7()))}::uuid[],
+        ${sql.param(batch.map((r) => r.customer))}::uuid[],
+        ${sql.param(batch.map((r) => r.conversation))}::uuid[]) AS b(id, customer, conversation)
+      ON CONFLICT (tenant_id, campaign_id, customer_id) DO UPDATE SET status = 'pending',
+        reason_code = NULL, decided_at = NULL, updated_at = clock_timestamp()
+      WHERE campaign_recipients.status = 'skipped'
+        AND campaign_recipients.reason_code = 'audience_changed'
+        AND campaign_recipients.conversation_id IS NOT NULL AND EXCLUDED.status = 'pending'`);
+    written += result.rowCount ?? 0;
+  }
+  return written;
+}

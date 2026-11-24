@@ -261,7 +261,7 @@ Không ngoại lệ RLS mới, không role mới, không hàm `SECURITY DEFINER`
 | `opt_outs` | tenant, trạng thái hiện tại | SELECT, INSERT; UPDATE chỉ `status`, `source`, `source_message_id`, `source_message_sent_at`, `changed_by`, `changed_at`, `updated_at`; không DELETE | không | không | PK `(tenant_id, customer_id)`; quyết định 44 |
 | `opt_out_events` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | `refuse_update_delete()` + `refuse_truncate()` |
 | `segments` | tenant | SELECT, INSERT; UPDATE chỉ `name`, `filter`, `filter_version`, `status`, `archived_at`, `version`, `updated_at`; không DELETE | không | không | lưu trữ thay xóa; `branch_id`, `created_by` bất biến |
-| `campaigns` | tenant | SELECT, INSERT; UPDATE chỉ `name`, `status`, `segment_id`, `template`, `filter_snapshot`, `filter_version`, `rules_snapshot`, `starts_at`, `approved_by`, `approved_at`, `rejection_reason`, `paused_by`, `pause_reason`, `paused_at`, `edited_since_approval`, `completed_at`, `cancelled_at`, `version`, `updated_at`; không DELETE | không | không | `branch_id`, `channel_account_id`, `kind`, `created_by` bất biến |
+| `campaigns` | tenant | SELECT, INSERT; UPDATE chỉ `name`, `status`, `segment_id`, `template`, `filter_snapshot`, `filter_version`, `rules_snapshot`, `starts_at`, `approved_by`, `approved_at`, `rejection_reason`, `paused_by`, `pause_reason`, `paused_at`, `edited_since_approval`, `completed_at`, `cancelled_at`, `link_origin`, `version`, `updated_at`; không DELETE | không | không | `branch_id`, `channel_account_id`, `kind`, `created_by` bất biến |
 | `campaign_status_history` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | `refuse_update_delete()` + `refuse_truncate()` |
 | `campaign_recipients` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `reason_code`, `message_id`, `message_sent_at`, `queued_at`, `decided_at`, `updated_at`; không DELETE | không | không | `campaign_id`, `channel_account_id`, `customer_id`, `conversation_id` bất biến; quyết định 42, 43, 46 |
 | `booking_links` (bổ sung) | tenant | thêm `campaign_id` vào GRANT INSERT; **không** UPDATE cột này | không | không | quyết định 47; mục 16 |
@@ -1394,6 +1394,7 @@ Index `(tenant_id, changed_by) WHERE changed_by IS NOT NULL`. GRANT `spa_app`: S
 | `paused_at` | timestamptz null | = | CHECK `(pause_reason IS NULL) = (paused_at IS NULL)` |
 | `edited_since_approval` | boolean not null default false | = | sửa khi `paused|auto_paused` đặt true; tiếp tục thẳng chỉ khi false |
 | `completed_at`, `cancelled_at` | timestamptz null | = | CHECK `(status = 'completed') = (completed_at IS NOT NULL)`, `(status = 'cancelled') = (cancelled_at IS NOT NULL)` |
+| `link_origin` | text null | = | S6-09a (migration 0071): origin của request duyệt/lên lịch (`http(s)://host[:cổng]`, không path; không khớp thì null), CHECK `link_origin IS NULL OR link_origin ~ '^https?://[a-z0-9.-]+(:[0-9]{1,5})?$'`; worker S6-09c dùng để tạo link đặt lịch của campaign trên đúng tên miền tenant |
 | `version` | integer not null default 1 | = | CHECK `>= 1`; mọi chuyển trạng thái/sửa dùng `WHERE version = :v` (409 `VERSION_CONFLICT`) |
 | `created_at`, `updated_at` | timestamptz not null default now() | = (`updated_at`) | UTC |
 

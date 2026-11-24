@@ -32,7 +32,8 @@ export interface CampaignTransitionInput {
   reasonCode: string | null;
   /** Extra SET items of this transition (pause columns, new content…). */
   set: SQL[];
-  audit: CampaignTransitionAudit;
+  /** null only for a system transition (actorUserId null): history and outbox, no audit row. */
+  audit: CampaignTransitionAudit | null;
   context?: AuditContext | undefined;
 }
 
@@ -40,10 +41,13 @@ const conflict = () => new AppException(409, 'VERSION_CONFLICT');
 
 export async function applyCampaignTransition(
   tx: Tx,
-  audit: AuditWriter,
+  audit: AuditWriter | null,
   input: CampaignTransitionInput,
 ): Promise<CampaignRow> {
   const { row, to, version, actorUserId, reasonCode } = input;
+  // A user's transition always writes its audit row (invariant 8); only the system may skip it.
+  if ((audit === null || input.audit === null) && actorUserId !== null)
+    throw new Error('audit required');
   // Before any status check, so the loser of a race always gets VERSION_CONFLICT.
   if (row.version !== version) throw conflict();
   const extra = input.set.length === 0 ? sql`` : sql`, ${sql.join(input.set, sql`, `)}`;
@@ -65,6 +69,7 @@ export async function applyCampaignTransition(
       current_setting('app.tenant_id')::uuid, 'campaign.status_changed', 1,
       ${JSON.stringify(payload)}::jsonb)
     ON CONFLICT DO NOTHING`);
+  if (audit === null || input.audit === null) return saved;
   const entry = {
     ...input.audit,
     actor: actorUserId === null ? { kind: 'system' } : { kind: 'user', id: actorUserId },

@@ -18,7 +18,7 @@ BEGIN
   ('public.segments'::regclass,
    'archived_at:spa_app:UPDATE,filter:spa_app:UPDATE,filter_version:spa_app:UPDATE,name:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE'),
   ('public.campaigns'::regclass,
-   'approved_at:spa_app:UPDATE,approved_by:spa_app:UPDATE,cancelled_at:spa_app:UPDATE,completed_at:spa_app:UPDATE,edited_since_approval:spa_app:UPDATE,filter_snapshot:spa_app:UPDATE,filter_version:spa_app:UPDATE,name:spa_app:UPDATE,pause_reason:spa_app:UPDATE,paused_at:spa_app:UPDATE,paused_by:spa_app:UPDATE,rejection_reason:spa_app:UPDATE,rules_snapshot:spa_app:UPDATE,segment_id:spa_app:UPDATE,starts_at:spa_app:UPDATE,status:spa_app:UPDATE,template:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE')
+   'approved_at:spa_app:UPDATE,approved_by:spa_app:UPDATE,cancelled_at:spa_app:UPDATE,completed_at:spa_app:UPDATE,edited_since_approval:spa_app:UPDATE,filter_snapshot:spa_app:UPDATE,filter_version:spa_app:UPDATE,link_origin:spa_app:UPDATE,name:spa_app:UPDATE,pause_reason:spa_app:UPDATE,paused_at:spa_app:UPDATE,paused_by:spa_app:UPDATE,rejection_reason:spa_app:UPDATE,rules_snapshot:spa_app:UPDATE,segment_id:spa_app:UPDATE,starts_at:spa_app:UPDATE,status:spa_app:UPDATE,template:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE')
  ) AS v(tbl, column_acl) LOOP
   tbl := r.tbl;
   IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = tbl AND relrowsecurity AND relforcerowsecurity
