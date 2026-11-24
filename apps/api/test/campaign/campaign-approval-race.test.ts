@@ -1,8 +1,8 @@
 // S6-08c: simultaneous approvals: the row lock gives one success per version, the branch lock keeps
-// at most 5 scheduled|running per branch.
+// at most 5 scheduled|running per branch, the segment row lock keeps archive and approval apart.
 import { type SQL, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { codeOf } from '../support/session-http.js';
+import { codeOf, json } from '../support/session-http.js';
 import { transitionWorld } from './campaign-transitions.fixture.js';
 
 let w: Awaited<ReturnType<typeof transitionWorld>>;
@@ -48,4 +48,41 @@ it('keeps the branch at 5 active when two approvals race for the last place', as
     await count(sql`SELECT count(*)::int AS n FROM campaigns WHERE branch_id = ${w.A}::uuid
       AND status IN ('scheduled', 'running')`),
   ).toBe(5);
+});
+
+it('never leaves a scheduled campaign on an archived segment when approve races archive', async () => {
+  await w.exec(`UPDATE campaigns SET status = 'cancelled', cancelled_at = now(),
+      pause_reason = NULL, paused_at = NULL WHERE status IN ('scheduled', 'running')`);
+  for (let round = 0; round < 4; round++) {
+    const created = await w.call('owner', 'POST', '/segments', {
+      name: `Đua ${round} ${Date.now()}`,
+      branchId: w.A,
+      filterVersion: 1,
+      filter: { createdFrom: '2011-03-11', createdTo: '2011-03-11' },
+    });
+    expect(created.status, created.text).toBe(201);
+    const seg = json(created.text) as { id: string; version: number };
+    const d = await w.create('ma', { segmentId: seg.id });
+    const sub = await w.call('ma', 'POST', `/campaigns/${d.id}/submit`, { version: 1 });
+    expect(sub.status, sub.text).toBe(200);
+    const [a, b] = await Promise.all([
+      approve('owner', d.id),
+      w.call('o2', 'PATCH', `/segments/${seg.id}`, { version: seg.version, status: 'archived' }),
+    ]);
+    const outcome = [codeOf(a), codeOf(b)];
+    expect([
+      ['200', '409 SEGMENT_IN_USE'],
+      ['422 CAMPAIGN_SEGMENT_UNAVAILABLE', '200'],
+    ]).toContainEqual(outcome);
+    const [row] = await w.rows<{ c: string; s: string }>(
+      sql`SELECT c.status AS c, s.status AS s FROM campaigns c JOIN segments s ON s.id = c.segment_id
+        WHERE c.id = ${d.id}::uuid`,
+    );
+    expect(row!.c === 'scheduled' && row!.s === 'archived').toBe(false);
+    await w.exec(
+      `UPDATE campaigns SET status = 'cancelled', cancelled_at = now(),
+        pause_reason = NULL, paused_at = NULL WHERE id = $1 AND status = 'scheduled'`,
+      [d.id],
+    );
+  }
 });

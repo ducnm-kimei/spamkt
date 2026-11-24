@@ -230,7 +230,12 @@ describe('resume', () => {
   it('goes back to scheduled before the start, running after it, a job per version', async () => {
     const early = await paused('ma');
     const c = await ok('ma', early, 'resume', v(4));
-    expect(c).toMatchObject({ status: 'scheduled', pauseReason: null, pausedAt: null });
+    expect(c).toMatchObject({
+      status: 'scheduled',
+      pauseReason: null,
+      pausedAt: null,
+      pausedBy: null,
+    });
     const resumed = (await audits(early)).filter((a) => a.action === 'campaign.resumed');
     expect(resumed.map((a) => a.after)).toEqual([{ from: 'paused' }]);
     expect(await jobs(early)).toHaveLength(2);
@@ -238,8 +243,25 @@ describe('resume', () => {
     await w.exec(`UPDATE campaigns SET starts_at = now() - interval '1 minute' WHERE id = $1`, [
       late,
     ]);
-    expect((await ok('ma', late, 'resume', v(4))).status).toBe('running');
+    await w.recipient(late, 0, 'pending');
+    expect(await ok('ma', late, 'resume', v(4))).toMatchObject({
+      status: 'running',
+      pausedBy: null,
+    });
     expect(await jobs(late)).toHaveLength(2);
+  });
+
+  it('after the start, a campaign that never ran (no recipients) goes back to scheduled', async () => {
+    const id = await paused('ma');
+    await w.exec(`UPDATE campaigns SET starts_at = now() - interval '1 minute' WHERE id = $1`, [
+      id,
+    ]);
+    expect(await ok('ma', id, 'resume', v(4))).toMatchObject({
+      status: 'scheduled',
+      pausedBy: null,
+    });
+    expect((await history(id)).at(-1)?.to_status).toBe('scheduled');
+    expect(await jobs(id)).toHaveLength(2);
   });
 
   it('lets a creator resume only their own pause; an approver resumes any', async () => {

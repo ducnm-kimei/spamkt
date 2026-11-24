@@ -356,7 +356,11 @@ export class CampaignTransitionService {
       const from = row.status;
       if ((from !== 'paused' && from !== 'auto_paused') || row.startsAt === null)
         throw fail(409, C.INVALID_TRANSITION);
-      const to = shared.resumeTarget(Date.parse(row.startsAt), Date.now());
+      const target = shared.resumeTarget(Date.parse(row.startsAt), Date.now());
+      // S6-09a snapshots recipients only on scheduled → running: a campaign paused before it ever
+      // ran goes back to scheduled, and the dispatch starts it at once since starts_at has passed.
+      const to =
+        target === 'running' && !(await active.hasRecipients(tx, row.id)) ? 'scheduled' : target;
       this.check(p, actor.userId, row, to);
       await this.enter(tx, row, null);
       const saved = await applyCampaignTransition(tx, this.audit, {
@@ -365,7 +369,7 @@ export class CampaignTransitionService {
         version: body.data.version,
         actorUserId: actor.userId,
         reasonCode: null,
-        set: [sql`pause_reason = NULL, paused_at = NULL`],
+        set: [sql`pause_reason = NULL, paused_at = NULL, paused_by = NULL`],
         audit: { action: 'campaign.resumed', after: { from } },
         context: c,
       });

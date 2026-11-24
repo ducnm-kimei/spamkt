@@ -23,14 +23,19 @@ export async function activeCount(tx: Tx, branchId: string, excludeId: string): 
   return rows[0]?.n ?? 0;
 }
 
-/** The segment's filter when it is still active (no scope: the campaign row was already checked). */
+/**
+ * The segment's filter when it is still active (no scope: the campaign row was already checked).
+ * FOR SHARE conflicts with the FOR NO KEY UPDATE that segment edit/archive takes before
+ * `segmentInUse`, so an approval and an archive of the same segment serialize: the later one
+ * re-reads the committed state (archived → no row → 422; scheduled campaign → 409 SEGMENT_IN_USE).
+ */
 export async function activeSegment(
   tx: Tx,
   segmentId: string,
 ): Promise<{ filter: unknown; filterVersion: number } | undefined> {
   const { rows } = await tx.execute<{ filter: unknown; filterVersion: number }>(
     sql`SELECT filter, filter_version::int AS "filterVersion" FROM segments
-      WHERE id = ${segmentId}::uuid AND status = 'active'`,
+      WHERE id = ${segmentId}::uuid AND status = 'active' FOR SHARE`,
   );
   return rows[0];
 }
@@ -51,4 +56,12 @@ export async function enqueueCampaignDispatch(
     undefined,
     { jobId: uuidv5(`${campaignId.toLowerCase()}/dispatch/${version}`, uuidv5.URL) },
   );
+}
+
+/** True when the dispatch already snapshotted recipients (the campaign has run at least once). */
+export async function hasRecipients(tx: Tx, campaignId: string): Promise<boolean> {
+  const { rows } = await tx.execute(
+    sql`SELECT 1 FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid LIMIT 1`,
+  );
+  return rows.length > 0;
 }
