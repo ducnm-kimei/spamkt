@@ -119,7 +119,9 @@ describe('campaign pause and cancel', () => {
     expect(await audits(d.id, 'campaign.paused')).toHaveLength(1);
   });
 
-  it('cancels a paused campaign and skips only its pending recipients', async () => {
+  // A queued recipient without a message (its job still waiting) is skipped too; one with a
+  // message is left alone (campaign-send.serial.test.ts).
+  it('cancels a paused campaign and skips its pending and unsent queued recipients', async () => {
     const d = await w.create('ma');
     await w.force(d.id, 'paused');
     await w.recipient(d.id, 0, 'pending');
@@ -127,13 +129,13 @@ describe('campaign pause and cancel', () => {
     const c = await ok('ma', d.id, 'cancel', v1);
     expect(c).toMatchObject({ status: 'cancelled', pauseReason: null, pausedAt: null });
     expect(c.cancelledAt).not.toBeNull();
-    expect(c.recipientCounts).toEqual({ pending: 0, queued: 1, sent: 0, failed: 0, skipped: 1 });
+    expect(c.recipientCounts).toEqual({ pending: 0, queued: 0, sent: 0, failed: 0, skipped: 2 });
     const recipients = await w.rows<{ status: string; reason_code: string | null }>(
       sql`SELECT status, reason_code FROM campaign_recipients WHERE campaign_id = ${d.id}::uuid
         ORDER BY status`,
     );
     expect(recipients).toEqual([
-      { status: 'queued', reason_code: null },
+      { status: 'skipped', reason_code: 'campaign_cancelled' },
       { status: 'skipped', reason_code: 'campaign_cancelled' },
     ]);
     expect(await audits(d.id, 'campaign.cancelled')).toHaveLength(1);
@@ -339,11 +341,13 @@ describe('campaign transitions: review round 2', () => {
       sql`SELECT status, reason_code FROM campaign_recipients WHERE campaign_id = ${id}::uuid`,
     );
 
-  it('skips pending recipients when a paused campaign changes its audience', async () => {
+  // The queued one has no message yet (its campaign.send job waits on the quota): it was built
+  // from the old audience too, and must not be sent after re-approval.
+  it('skips pending and unsent queued recipients when a paused campaign changes its audience', async () => {
     const d = await w.create('ma');
     await w.force(d.id, 'paused');
     await w.recipient(d.id, 0, 'pending');
-    await w.recipient(d.id, 1, 'pending');
+    await w.recipient(d.id, 1, 'queued');
     const c = await ok('ma', d.id, 'patch', { version: 1, segmentId: w.segA2 });
     expect(c.recipientCounts).toEqual({ pending: 0, queued: 0, sent: 0, failed: 0, skipped: 2 });
     expect(await recipients(d.id)).toEqual([

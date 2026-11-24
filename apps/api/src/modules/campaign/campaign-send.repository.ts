@@ -99,12 +99,24 @@ type RecipientLock = {
 };
 
 /** A queued recipient still without a message after CAMPAIGN_QUEUED_MAX_MS (its job lost or
- * failing): skipped send_expired, so the feed ends and the account's waiting slot is free. */
-export async function expireCampaignRecipient(tx: Tx, recipientId: string, accountId: string) {
-  await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped',
-      reason_code = 'send_expired', decided_at = clock_timestamp(), updated_at = clock_timestamp()
-    WHERE id = ${recipientId}::uuid AND channel_account_id = ${accountId}::uuid
-      AND status = 'queued' AND message_id IS NULL`);
+ * failing): skipped send_expired, so the feed ends and the account's waiting slot is free. True
+ * when the job has nothing left to do: the row was expired here, or is no longer queued on
+ * `accountId`. False when it is still queued with a message (its job must settle it). */
+export async function expireCampaignRecipient(
+  tx: Tx,
+  recipientId: string,
+  accountId: string,
+): Promise<boolean> {
+  const { rows } = await tx.execute<{ done: boolean }>(sql`WITH expired AS (
+      UPDATE campaign_recipients SET status = 'skipped',
+        reason_code = 'send_expired', decided_at = clock_timestamp(), updated_at = clock_timestamp()
+      WHERE id = ${recipientId}::uuid AND channel_account_id = ${accountId}::uuid
+        AND status = 'queued' AND message_id IS NULL
+      RETURNING id)
+    SELECT EXISTS (SELECT 1 FROM expired) OR NOT EXISTS (SELECT 1 FROM campaign_recipients
+      WHERE id = ${recipientId}::uuid AND channel_account_id = ${accountId}::uuid
+        AND status = 'queued') AS done`);
+  return rows[0]?.done === true;
 }
 
 async function skipped(tx: Tx, recipientId: string, reason: CampaignSkipReason) {
@@ -174,18 +186,19 @@ export async function prepareCampaignSend(
   if (r.status !== 'queued') return { kind: 'gone' };
   if (r.messageId !== null && r.messageSentAt !== null)
     return { kind: 'settle', messageId: r.messageId, messageSentAt: r.messageSentAt };
-  if (r.expired) return skipped(tx, recipientId, 'send_expired');
-
+  // Cancelled or completed first: the reason says why it was never sent, even past the bound.
   if (campaign.status === 'cancelled') return skipped(tx, recipientId, 'campaign_cancelled');
   if (campaign.status === 'completed') return skipped(tx, recipientId, 'campaign_completed');
+  if (r.expired) return skipped(tx, recipientId, 'send_expired');
   // Paused keeps its audience (an edit moves the campaign to pending_approval): back to the feed,
   // which picks the recipient up on resume.
   if (campaign.status === 'paused' || campaign.status === 'auto_paused')
     return backToPending(tx, recipientId);
   // Draft, pending_approval, rejected, scheduled: the campaign was edited since this recipient was
-  // queued and its audience may have changed. skipPendingRecipients only reaches pending rows, so
-  // this one is skipped audience_changed here; the snapshot at the next start puts it back to
-  // pending when it is still in the audience (snapshotRecipients), never otherwise.
+  // queued and its audience may have changed. skipPendingRecipients already skips queued rows
+  // without a message on an audience change; this covers any edit it did not reach: skipped
+  // audience_changed here, and the snapshot at the next start puts it back to pending when it is
+  // still in the audience (snapshotRecipients), never otherwise.
   if (campaign.status !== 'running') return skipped(tx, recipientId, 'audience_changed');
   if (!(await campaignGate(tx))) return backToPending(tx, recipientId);
 

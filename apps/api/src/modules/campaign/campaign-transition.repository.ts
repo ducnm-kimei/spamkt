@@ -81,9 +81,11 @@ export async function applyCampaignTransition(
 }
 
 /**
- * Cancel or audience change: recipients not yet queued are skipped; queued or sent ones are left
- * as they are. Contract: S6-09 must check campaigns.status before each send, so a queued one is
- * not sent.
+ * Cancel or audience change: recipients without a message (pending, or queued with their
+ * campaign.send job still waiting, e.g. on the not-yet-friend quota) are skipped; a recipient whose
+ * message exists is left as it is (it cannot be recalled; its job settles it). The send job locks
+ * the recipient row FOR UPDATE, so it serializes with this UPDATE, and a job that then finds the
+ * row no longer queued sends nothing (gone).
  */
 export async function skipPendingRecipients(
   tx: Tx,
@@ -93,5 +95,6 @@ export async function skipPendingRecipients(
   await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped',
       reason_code = ${reasonCode}, decided_at = clock_timestamp(),
       updated_at = clock_timestamp()
-    WHERE campaign_id = ${campaignId}::uuid AND status = 'pending'`);
+    WHERE campaign_id = ${campaignId}::uuid
+      AND (status = 'pending' OR (status = 'queued' AND message_id IS NULL))`);
 }

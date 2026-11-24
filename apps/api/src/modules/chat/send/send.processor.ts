@@ -170,16 +170,22 @@ export function createSendHandlers(deps: {
   }
 
   /** Past SETTLE_MAX_MS, a run that cannot decide gives up without throwing: an attempt in flight
-   * becomes unknown, any other `queued` row fails `temporary` (staff can retry it). */
+   * becomes unknown, any other `queued` row fails `temporary` (staff can retry it); that one never
+   * left, so a campaign message gives its quota slot back. */
   async function giveUp(ctx: Ctx, messageId: string, account: string) {
-    await ctx.inTenant(async (tx) => {
+    const failed = await ctx.inTenant(async (tx) => {
       const row = await load(tx, messageId);
-      if (!row || row.channelAccountId !== account || row.sendStatus !== 'queued') return;
-      if (row.origin !== 'staff' && row.origin !== 'campaign' && row.origin !== 'system') return;
-      if (row.sendAttempts > 0 && row.sendError === IN_FLIGHT)
+      if (!row || row.channelAccountId !== account || row.sendStatus !== 'queued') return null;
+      if (row.origin !== 'staff' && row.origin !== 'campaign' && row.origin !== 'system')
+        return null;
+      if (row.sendAttempts > 0 && row.sendError === IN_FLIGHT) {
         await result.markSendUnknown(tx, row);
-      else await result.markSendFailed(tx, row, 'temporary');
+        return null;
+      }
+      await result.markSendFailed(tx, row, 'temporary');
+      return row;
     });
+    if (failed !== null) await freeCampaignQuota(failed);
   }
 
   const runner: JobRunner = {
@@ -303,12 +309,10 @@ export function createSendHandlers(deps: {
       // For the catch branches (ctx.delay throws: never inside a try).
       const later = async () => {
         if (now() > addedAt + CAMPAIGN_QUEUED_MAX_MS) {
+          // Not done while it still has a message: the delayed run settles it.
           const done = await ctx
             .inTenant((tx) => expireCampaignRecipient(tx, recipientId, account))
-            .then(
-              () => true,
-              () => false,
-            );
+            .catch(() => false);
           if (done) return;
         }
         return ctx.delay(result.SEND_RETRY_BASE_MS);

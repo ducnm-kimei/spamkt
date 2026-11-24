@@ -28,11 +28,17 @@ import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { accountOfTenant } from '../../src/modules/channel/channel-account.repository.js';
+import { skipPendingRecipients } from '../../src/modules/campaign/campaign-transition.repository.js';
 import {
+  queueCampaignMessage,
   queueOutboundMessage,
   type SendAccess,
 } from '../../src/modules/chat/send/outbound.repository.js';
-import { CORE_SEND_LIMITS, reserveSend } from '../../src/modules/chat/send/send-rate.js';
+import {
+  CORE_SEND_LIMITS,
+  reserveCampaignQuota,
+  reserveSend,
+} from '../../src/modules/chat/send/send-rate.js';
 import { createSendHandlers } from '../../src/modules/chat/send/send.processor.js';
 import { verifiedScope } from '../../src/modules/rbac/scope-sql.js';
 import {
@@ -214,22 +220,30 @@ class Limited extends Error {
   }
 }
 /** Runs campaign.send v1 once; returns the delay or rate limit asked for, else null. `failFirst`:
- * the first transaction of the run throws (a DB error); `addedAt`: the job's age. */
+ * the first transaction of the run throws (a DB error); `addedAt`: the job's age. `message`: the
+ * id is a messages id and message.send v1 runs instead (priority campaign). */
 async function run(
   recipientId: string,
-  opts: { now?: number; tenantId?: string; addedAt?: number; failFirst?: boolean } = {},
+  opts: {
+    now?: number;
+    tenantId?: string;
+    addedAt?: number;
+    failFirst?: boolean;
+    message?: boolean;
+  } = {},
 ): Promise<{ delay: number } | { rateLimit: number } | null> {
   const handlers = createSendHandlers({
     connect: () => new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 }),
     timing: TIMING,
     campaignNow: () => opts.now ?? NOW,
   });
-  const runner = handlers.handlers['campaign.send']?.[1] as JobRunner;
+  const job = opts.message === true ? 'message.send' : 'campaign.send';
+  const runner = handlers.handlers[job]?.[1] as JobRunner;
   const tenantId = opts.tenantId ?? w.tenant;
   let fail = opts.failFirst === true;
   try {
     await runner.run(
-      { recipientId },
+      opts.message === true ? { messageId: recipientId, priority: 'campaign' } : { recipientId },
       {
         tenantId,
         jobId: uuidv7(),
@@ -439,6 +453,24 @@ it('a cancelled campaign skips campaign_cancelled', async () => {
   expect(gw.commands).toHaveLength(0);
 });
 
+// Cancelled is checked before the 24 h bound: the reason says why it was never sent.
+it('a cancelled campaign skips campaign_cancelled even past the queued bound', async () => {
+  const gw = gateway();
+  const t = await target();
+  await w.force(t.campaignId, 'cancelled');
+  await w.exec(
+    `UPDATE campaign_recipients SET queued_at = now() - interval '25 hours' WHERE id = $1`,
+    [t.recipientId],
+  );
+  expect(await run(t.recipientId)).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'campaign_cancelled',
+    messageId: null,
+  });
+  expect(gw.commands).toHaveLength(0);
+});
+
 it('a completed campaign skips campaign_completed', async () => {
   const gw = gateway();
   const t = await target();
@@ -453,9 +485,10 @@ it('a completed campaign skips campaign_completed', async () => {
 });
 
 // An edit moves the campaign out of running (back to approval, then scheduled) and may change its
-// audience; skipPendingRecipients reaches only pending rows. A queued recipient must not come back
-// to pending (it would be sent after re-approval even outside the new audience): it is skipped
-// audience_changed, and the next start's snapshot re-pends it only if it still matches.
+// audience; one skipPendingRecipients did not reach (no audience change) leaves a queued
+// recipient. It must not come back to pending (it would be sent after re-approval even outside
+// the new audience): it is skipped audience_changed, and the next start's snapshot re-pends it
+// only if it still matches.
 it('a campaign edited back to scheduled skips its queued recipient audience_changed', async () => {
   const gw = gateway();
   const t = await target();
@@ -557,6 +590,75 @@ it('a failing run is delayed, but past a day it skips send_expired instead', asy
     messageId: null,
   });
   expect(gw.commands).toHaveLength(0);
+});
+
+// A recipient with a message cannot be expired: past the bound with a failing peek, the job is
+// delayed (its next run settles the message), never ended with the message left queued.
+it(
+  'a recipient with a message, old job and failing run is delayed, not dropped',
+  async () => {
+    gateway();
+    const t = await target();
+    expect(await run(t.recipientId)).toBeNull();
+    const before = await recipient(t.recipientId);
+    expect(before?.messageId).not.toBeNull();
+    const old = Date.now() - 25 * 3_600_000;
+    expect(await run(t.recipientId, { failFirst: true, addedAt: old })).toEqual({
+      delay: expect.any(Number),
+    });
+    expect(await recipient(t.recipientId)).toEqual(before);
+  },
+  LONG,
+);
+
+// Cancel and audience change reach queued recipients still without a message, never one whose
+// message exists (it cannot be recalled; its job settles it).
+it('skipPendingRecipients leaves a recipient with a message untouched', async () => {
+  gateway();
+  const t = await target();
+  expect(await run(t.recipientId)).toBeNull();
+  const before = await recipient(t.recipientId);
+  expect(before).toMatchObject({ status: 'queued', messageId: expect.any(String) });
+  for (const reason of ['audience_changed', 'campaign_cancelled'] as const)
+    await withTenant(w.tenant, (tx) => skipPendingRecipients(tx, t.campaignId, reason));
+  expect(await recipient(t.recipientId)).toEqual(before);
+});
+
+it('skipPendingRecipients skips a queued recipient without a message; its job then sends nothing', async () => {
+  const gw = gateway();
+  const t = await target();
+  await withTenant(w.tenant, (tx) => skipPendingRecipients(tx, t.campaignId, 'audience_changed'));
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'audience_changed',
+    messageId: null,
+  });
+  expect(await run(t.recipientId)).toBeNull();
+  expect(await messagesOf(t.conversation)).toEqual([]);
+  expect(gw.commands).toHaveLength(0);
+});
+
+// giveUp fails a never-sent campaign message `temporary`: its not-yet-friend slot comes back.
+it('a campaign message given up past a day, never sent, gives its quota slot back', async () => {
+  const t = await target();
+  const { id } = await withTenant(w.tenant, (tx) =>
+    queueCampaignMessage(tx, {
+      tenantId: w.tenant,
+      conversationId: t.conversation,
+      accountId: w.accA,
+      externalMessageId: t.ext,
+      text: 'x',
+    }),
+  );
+  // Attempt 0 was refused retryably (not in flight): the message certainly never left.
+  await w.exec(`UPDATE messages SET send_error = 'temporary' WHERE id = $1`, [id]);
+  expect((await reserveCampaignQuota(redis, w.accA, `${t.ext}:0`)).ok).toBe(true);
+  expect(await inCampaignSet(t.ext)).toBe(true);
+  const old = Date.now() - 25 * 3_600_000;
+  expect(await run(id, { message: true, failFirst: true, addedAt: old })).toBeNull();
+  const [m] = await messagesOf(t.conversation);
+  expect(m).toMatchObject({ id, status: 'failed' });
+  expect(await inCampaignSet(t.ext)).toBe(false);
 });
 
 it(
