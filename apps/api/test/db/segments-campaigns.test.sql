@@ -91,13 +91,14 @@ BEGIN
   RAISE EXCEPTION 'campaigns_refuse_identity_change: spa_app must not hold EXECUTE';
  END IF;
  BEGIN
-  TRUNCATE campaigns;
+  -- Include the referencing history table (0068) so the FK check reaches the TRUNCATE guard.
+  TRUNCATE campaigns, campaign_status_history;
   RAISE EXCEPTION 'expected no_truncate guard on campaigns';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;
  BEGIN
   -- Include the referencing table so the FK check reaches the TRUNCATE guard.
-  TRUNCATE segments, campaigns;
+  TRUNCATE segments, campaigns, campaign_status_history;
   RAISE EXCEPTION 'expected no_truncate guard on segments';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;
