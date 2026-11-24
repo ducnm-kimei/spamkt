@@ -681,6 +681,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         INSERT: [
           'appointment_id',
           'branch_id',
+          // S6-04b, migration 0070: set once at INSERT, never UPDATE.
+          'campaign_id',
           'conversation_id',
           'created_by',
           'customer_id',

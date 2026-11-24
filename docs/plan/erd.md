@@ -1434,9 +1434,9 @@ Index `(tenant_id, campaign_id, created_at, id)`, `(tenant_id, actor_user_id) WH
 
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
-| `campaign_id` | uuid null | | FK `(tenant_id, campaign_id, branch_id)` → `campaigns (tenant_id, id, branch_id)`: link cùng cơ sở với campaign; CHECK `campaign_id IS NULL OR purpose = 'booking'`; index `(tenant_id, campaign_id, branch_id) WHERE campaign_id IS NOT NULL` |
+| `campaign_id` | uuid null | | FK `booking_links_campaign_fk` `(tenant_id, campaign_id, branch_id)` → `campaigns (tenant_id, id, branch_id)`: link cùng cơ sở với campaign; CHECK `booking_links_campaign_purpose` `campaign_id IS NULL OR purpose = 'booking'`; index `booking_links_campaign_idx` `(tenant_id, campaign_id, branch_id) WHERE campaign_id IS NOT NULL` |
 
-Thêm `campaign_id` vào GRANT INSERT của `spa_app`; **không** UPDATE cột này; giữ quyết định 37, 38 và trigger `revoked_final`. Link tạo trong `campaign.send` cùng transaction với tin (quyết định 43), hạn 7 ngày, chỉ token digest; không tính vào trần 3 link (quyết định 47).
+Thêm `campaign_id` vào GRANT INSERT của `spa_app`; **không** UPDATE cột này; giữ quyết định 37, 38 và trigger `revoked_final`. Link tạo trong `campaign.send` cùng transaction với tin (quyết định 43), hạn 7 ngày, chỉ token digest; không tính vào trần 3 link (quyết định 47). Migration 0070 (S6-04b); FK validated with the owner's SELECT revoked, as 0056.
 
 ### `tenants.settings.campaign` (S6-04, zod; `spa_app` đã có UPDATE cột `settings`)
 
