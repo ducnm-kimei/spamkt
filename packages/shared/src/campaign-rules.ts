@@ -11,6 +11,7 @@ export const CAMPAIGN_SKIP_REASONS = [
   'merged',
   'channel_removed',
   'campaign_cancelled',
+  'audience_changed',
 ] as const;
 export type CampaignSkipReason = (typeof CAMPAIGN_SKIP_REASONS)[number];
 export type CampaignDeferReason = 'outside_window' | 'window_closed' | 'unfriended_quota';

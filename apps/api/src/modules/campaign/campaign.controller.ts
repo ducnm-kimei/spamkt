@@ -1,12 +1,15 @@
-// S6-08a: campaign drafts (create, list, detail), no-store; the service rechecks grants, plan and
-// scope in withTenant. Reading needs campaign.create or campaign.approve, checked by the service.
+// S6-08a/b: campaign drafts (create, list, detail) and edit/submit/pause/cancel, no-store; the
+// services recheck grants, plan and scope in withTenant. Reading, pausing and cancelling need
+// campaign.create or campaign.approve, checked by the service.
 import {
   applyDecorators,
   Controller,
   Get,
   Header,
+  HttpCode,
   Inject,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -29,6 +32,7 @@ import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { Authenticated, RequirePermission } from '../../platform/security/route-access.js';
 import { actorOf, auditContextOf } from '../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../rbac/permission.guard.js';
+import { CampaignTransitionService } from './campaign-transition.service.js';
 import { CampaignService } from './campaign.service.js';
 
 const STATUS = { type: String, enum: [...shared.CAMPAIGN_STATUSES] };
@@ -43,6 +47,15 @@ export class CreateCampaignBodyDto {
   @ApiProperty({ type: String, maxLength: 4000 }) template!: string;
   @ApiProperty(timeOrNull) startsAt!: string | null;
   @ApiPropertyOptional({ type: String, maxLength: 40, enum: ['broadcast'] }) kind?: string;
+}
+export class CampaignActionBodyDto {
+  @ApiProperty({ type: 'integer', minimum: 1, maximum: 2147483647 }) version!: number;
+}
+export class PatchCampaignBodyDto extends CampaignActionBodyDto {
+  @ApiPropertyOptional({ type: String, minLength: 1, maxLength: 120 }) name?: string;
+  @ApiPropertyOptional({ format: 'uuid' }) segmentId?: string;
+  @ApiPropertyOptional({ type: String, maxLength: 4000 }) template?: string;
+  @ApiPropertyOptional(timeOrNull) startsAt?: string | null;
 }
 export class CampaignDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
@@ -94,12 +107,44 @@ const problems = () =>
       'Invalid template (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), kind other than broadcast (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE).',
     ),
   );
+/** One edit/submit/pause/cancel route: 200 with the saved campaign, body carries the version. */
+const move = (
+  operationId: string,
+  summary: string,
+  body: typeof CampaignActionBodyDto = CampaignActionBodyDto,
+) =>
+  applyDecorators(
+    HttpCode(200),
+    Header('Cache-Control', 'no-store'),
+    ApiOperation({ operationId, summary }),
+    ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } }),
+    ApiBody({ type: body }),
+    ApiOkResponse({ type: CampaignDto }),
+    ApiProblemResponse(400, 'Invalid body or unknown key (BAD_REQUEST).'),
+    ApiProblemResponse(401, 'Unauthenticated.'),
+    ApiProblemResponse(
+      403,
+      'Missing permission (PERMISSION_DENIED), plan without campaign (CAMPAIGN_DISABLED) or self approval (CAMPAIGN_SELF_APPROVAL).',
+    ),
+    ApiProblemResponse(404, 'Campaign or segment outside scope, missing or in another tenant.'),
+    ApiProblemResponse(
+      409,
+      'Stale version (VERSION_CONFLICT), status that does not allow it (INVALID_TRANSITION) or too many recipient candidates (CAMPAIGN_LIMIT_REACHED).',
+    ),
+    ApiProblemResponse(
+      422,
+      'Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), or Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE).',
+    ),
+  );
 const KEY = 'campaign.create';
 
 @ApiTags('campaign')
 @Controller('campaigns')
 export class CampaignController {
-  constructor(@Inject(CampaignService) private readonly svc: CampaignService) {}
+  constructor(
+    @Inject(CampaignService) private readonly svc: CampaignService,
+    @Inject(CampaignTransitionService) private readonly moves: CampaignTransitionService,
+  ) {}
 
   @Get()
   @Authenticated()
@@ -140,5 +185,39 @@ export class CampaignController {
   @problems()
   async get(@Req() req: Request, @Param('id') id: string): Promise<CampaignDto> {
     return guarded(this.svc.get(actorOf(req), id));
+  }
+
+  @Patch(':id')
+  @RequirePermission(KEY)
+  @move(
+    'patchCampaign',
+    'Edit a draft, rejected or paused campaign (a paused one goes back to approval).',
+    PatchCampaignBodyDto,
+  )
+  async patch(@Req() req: Request, @Param('id') id: string): Promise<CampaignDto> {
+    scopeAccessOf(req, KEY);
+    return guarded(this.moves.edit(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post(':id/submit')
+  @RequirePermission(KEY)
+  @move('submitCampaign', 'Send a campaign for approval.')
+  async submit(@Req() req: Request, @Param('id') id: string): Promise<CampaignDto> {
+    scopeAccessOf(req, KEY);
+    return guarded(this.moves.submit(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post(':id/pause')
+  @Authenticated()
+  @move('pauseCampaign', 'Pause a scheduled or running campaign.')
+  async pause(@Req() req: Request, @Param('id') id: string): Promise<CampaignDto> {
+    return guarded(this.moves.pause(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post(':id/cancel')
+  @Authenticated()
+  @move('cancelCampaign', 'Cancel a campaign for good.')
+  async cancel(@Req() req: Request, @Param('id') id: string): Promise<CampaignDto> {
+    return guarded(this.moves.cancel(actorOf(req), id, req.body as unknown, auditContextOf(req)));
   }
 }

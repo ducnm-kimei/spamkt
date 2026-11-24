@@ -1,4 +1,4 @@
-// S6-08a; migration campaigns grants. All calls run in the service's withTenant transaction (RLS).
+// S6-08a/b; migration campaigns grants. All calls run in the service's withTenant transaction (RLS).
 import type { CampaignDto, SegmentFilterV1 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -29,6 +29,34 @@ const strip = (row: Row): CampaignRow => {
   return rest as CampaignRow;
 };
 const rowsOf = async (tx: Tx, query: SQL) => (await tx.execute<Row>(query)).rows;
+/** First row of a query that selects or returns CAMPAIGN_PROJECTION, without its cursor column. */
+export async function campaignRowOf(tx: Tx, query: SQL): Promise<CampaignRow | undefined> {
+  const row = (await rowsOf(tx, query))[0];
+  return row === undefined ? undefined : strip(row);
+}
+
+export interface CampaignContent {
+  name: string;
+  segmentId: string;
+  template: string;
+  startsAt: string | null;
+}
+/** SET items for the editable content (S6-08b); identity columns are never written. */
+export const contentSet = (b: CampaignContent): SQL[] => [
+  sql`name = ${b.name}`,
+  sql`segment_id = ${b.segmentId}::uuid`,
+  sql`template = ${b.template}`,
+  sql`starts_at = ${b.startsAt}::timestamptz`,
+];
+
+/** Draft or rejected edit: status unchanged, CAS on version; undefined when the version moved. */
+export const updateCampaignContent = (tx: Tx, id: string, version: number, b: CampaignContent) =>
+  campaignRowOf(
+    tx,
+    sql`UPDATE campaigns SET ${sql.join(contentSet(b), sql`, `)}, version = version + 1,
+        updated_at = clock_timestamp()
+      WHERE id = ${id}::uuid AND version = ${version} RETURNING ${CAMPAIGN_PROJECTION}`,
+  );
 
 export async function findCampaign(
   tx: Tx,
@@ -37,14 +65,11 @@ export async function findCampaign(
   lock: boolean,
 ): Promise<CampaignRow | undefined> {
   if (!isUuid(id)) return undefined;
-  const row = (
-    await rowsOf(
-      tx,
-      sql`SELECT ${CAMPAIGN_PROJECTION} FROM campaigns WHERE ${where} AND campaigns.id = ${id}::uuid
-        ${lock ? sql`FOR UPDATE` : sql``}`,
-    )
-  )[0];
-  return row === undefined ? undefined : strip(row);
+  return campaignRowOf(
+    tx,
+    sql`SELECT ${CAMPAIGN_PROJECTION} FROM campaigns WHERE ${where} AND campaigns.id = ${id}::uuid
+      ${lock ? sql`FOR UPDATE` : sql``}`,
+  );
 }
 
 export async function listCampaigns(

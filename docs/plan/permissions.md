@@ -356,6 +356,7 @@ Gói của tenant không có tính năng `campaign` (theo đề xuất (a) của
 | `segment.changed` (mới) | Tạo, sửa, lưu trữ segment | `action`, mã các trường lọc đã đổi |
 | `campaign.created` (dùng lại) | Tạo campaign | id |
 | `campaign.config_changed` (dùng lại) | Sửa campaign | mã trường đã đổi; nội dung tin chỉ ghi "đã thay đổi" |
+| `campaign.submitted` (mới) | Gửi duyệt (kể cả sửa campaign tạm dừng, quay lại chờ duyệt) | id |
 | `campaign.approved` (dùng lại) | Duyệt, kể cả lên lịch thẳng | id |
 | `campaign.rejected` (mới) | Từ chối | id (lý do nằm ở cột riêng, không vào audit) |
 | `campaign.paused` (mới) | Người dùng tạm dừng tay | id, actor user |

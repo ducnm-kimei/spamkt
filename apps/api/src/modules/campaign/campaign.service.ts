@@ -16,6 +16,7 @@ import {
   requireCampaignEnabled,
   requireCampaignView,
   segmentScopeWhere,
+  withVisibleRejection,
 } from './campaign-scope.js';
 import * as repo from './campaign.repository.js';
 import { tenantCampaignSettings } from './segment-preview.repository.js';
@@ -25,7 +26,6 @@ type Actor = { tenantId: string; userId: string };
 const C = shared.CAMPAIGN_ERROR_CODES;
 const fail = (status: number, code: string) => new AppException(status, code);
 const badRequest = () => fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
-const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 @Injectable()
 export class CampaignService {
@@ -66,9 +66,7 @@ export class CampaignService {
     return this.run(actor, 'view', async (tx, p) => {
       const row = await repo.findCampaign(tx, campaignViewWhere(p, actor.userId), id, false);
       if (row === undefined) throw scopedNotFound();
-      const seesReason =
-        sameId(actor.userId, row.createdBy) || keyCovers(p, 'campaign.approve', row.branchId);
-      return seesReason ? row : { ...row, rejectionReason: null };
+      return withVisibleRejection(p, actor.userId, row);
     });
   }
 

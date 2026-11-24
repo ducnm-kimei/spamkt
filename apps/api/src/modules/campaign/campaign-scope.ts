@@ -29,6 +29,16 @@ export function keyCovers(
   return scope.branchIds.some((b) => b.toLowerCase() === id);
 }
 
+/** The rejection reason is shown only to the campaign's creator or an approver of its branch. */
+export function withVisibleRejection<
+  T extends { createdBy: string | null; branchId: string; rejectionReason: string | null },
+>(p: EffectivePermissions, userId: string, row: T): T {
+  const creator = row.createdBy !== null && row.createdBy.toLowerCase() === userId.toLowerCase();
+  return creator || keyCovers(p, 'campaign.approve', row.branchId)
+    ? row
+    : { ...row, rejectionReason: null };
+}
+
 export const campaignBranchCovered = (p: EffectivePermissions, branchId: string | null): boolean =>
   keyCovers(p, 'campaign.create', branchId);
 

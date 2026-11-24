@@ -1,4 +1,4 @@
-// S6-08a: campaign draft API contract (create body, list query, DTO, error codes). Pure.
+// S6-08a/b: campaign API contract (create/patch/action bodies, list query, DTO, error codes). Pure.
 import { z } from 'zod';
 import { isWellFormedText } from './auth.ts';
 import { isInSendWindow } from './campaign-rules.ts';
@@ -39,6 +39,20 @@ export const campaignCreateSchema = z.strictObject({
   kind: z.string().max(40).optional(),
 });
 export type CampaignCreateBody = z.infer<typeof campaignCreateSchema>;
+
+// S6-08b: optimistic lock of every campaign write (campaigns.version is an int4).
+const campaignVersion = z.number().int().min(1).max(2147483647);
+/** Editable content only: branch, sending account and kind are immutable (no UPDATE grant). */
+export const campaignPatchSchema = z.strictObject({
+  version: campaignVersion,
+  name: campaignName.optional(),
+  segmentId: z.uuid().optional(),
+  template: z.string().max(4000).optional(),
+  startsAt: z.iso.datetime({ offset: true }).nullable().optional(),
+});
+export type CampaignPatchBody = z.infer<typeof campaignPatchSchema>;
+/** Body of submit, pause and cancel. */
+export const campaignActionBodySchema = z.strictObject({ version: campaignVersion });
 
 export const campaignListQuerySchema = z.strictObject({
   status: z.enum(CAMPAIGN_STATUSES).optional(),

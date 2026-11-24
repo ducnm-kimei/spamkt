@@ -536,6 +536,39 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaigns-http.test.ts.',
   },
+  // S6-08b: campaign transitions. The campaign lookup precedes the body, so the literal :id
+  // (no campaign) is 404 after the permission gate. Four cases with scope and tenant:
+  // test/campaign/campaign-transitions-http.test.ts.
+  'PATCH /campaigns/:id': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1, name: `Chien dich ${uuidv7().slice(-12)}` }),
+    note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaign-transitions-http.test.ts.',
+  },
+  'POST /campaigns/:id/submit': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
+    note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaign-transitions-http.test.ts.',
+  },
+  'POST /campaigns/:id/pause': {
+    kind: 'none',
+    anyOf: ['campaign.create', 'campaign.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
+    note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaign-transitions-http.test.ts.',
+  },
+  'POST /campaigns/:id/cancel': {
+    kind: 'none',
+    anyOf: ['campaign.create', 'campaign.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 1 }),
+    note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaign-transitions-http.test.ts.',
+  },
   'GET /quick-replies': { kind: 'none' },
   'POST /quick-replies': {
     kind: 'none',
