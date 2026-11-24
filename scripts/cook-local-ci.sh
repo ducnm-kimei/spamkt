@@ -214,6 +214,9 @@ fi
 # a merge commit, a re-push), with a mode that covers this one. COOK_CI_FORCE=1 runs anyway.
 reuse() {
   [ -z "${COOK_CI_FORCE:-}" ] || return 1
+  # The task tier selects its tests from the task's own files (COOK_CI_FILES): a green result of another task on the same
+  # head (or tree) says nothing about this one. Always run it.
+  [ "$MODE" != task ] || return 1
   ok_file "$OUT/$SHA.json" "$MODE" >/dev/null && { echo "OK local CI $SHORT (already green)"; return 0; }
   local tree s f m
   tree=$(git rev-parse --verify -q "$SHA^{tree}") || return 1

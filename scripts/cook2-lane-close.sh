@@ -85,10 +85,11 @@ fi
 if [ -d "$WT" ] && [ -z "$KEEP_WT" ]; then
   dirty=$(git -C "$WT" status --porcelain 2>/dev/null | grep -vE '^\?\? (\.claude/skills/cook[0-9]/|\.cook2/|\.cook/|scripts/cook[^ ]*|\.env)$' | head -1)
   unpushed=$(git -C "$WT" rev-list -1 HEAD --not --remotes 2>/dev/null)
+  # A kept worktree gets the no-close mark: reap must not come back every 10 minutes (and stop a session the owner opened there).
   if [ -n "$dirty" ]; then
-    log "keep worktree $WT: uncommitted changes ($dirty)"
+    log "keep worktree $WT: uncommitted changes ($dirty)"; mkdir -p "$WT/.cook2/$TASK/runner" && touch "$WT/.cook2/$TASK/runner/no-close"
   elif [ -n "$unpushed" ]; then
-    log "keep worktree $WT: commit ${unpushed:0:7} not pushed"
+    log "keep worktree $WT: commit ${unpushed:0:7} not pushed"; mkdir -p "$WT/.cook2/$TASK/runner" && touch "$WT/.cook2/$TASK/runner/no-close"
   else
     cd "$MAIN" || exit 1
     if ! git worktree remove --force "$WT" >>"$LOGF" 2>&1; then

@@ -11,7 +11,7 @@
 # the failing sha), so the task cannot be marked done and no task depending on it may start. The agent opens a FIX PR
 # (skill systematic-debugging, at most 2 fix rounds) through the normal PR gate, then runs the gate again. Only the
 # sprint gate still freezes dev (.cook/ci-freeze).
-# Green: clears every red mark whose failing sha the green head contains, records <task dir>/task-gate.json and marks the
+# Green: clears this task's red mark when the green head contains its failing sha, records <task dir>/task-gate.json and marks the
 #        task done (mark-done.sh: done mark + auto-merged docs PR for the table row), exit 0.
 # Red (CI exit 1, a real failure): marks the task red, exit 1.
 # Infra (CI exit other than 0/1, or a red test step whose Vitest never printed its summary, or every failure a timeout):
@@ -68,12 +68,9 @@ if [ $rc -ne 0 ] && [ $rc -ne 1 ]; then
   tail -15 "$W/task-gate.log"; echo "task gate $T did not run (infrastructure error, not marked): run it again"; exit 2
 fi
 if [ $rc -eq 0 ]; then
-  for f in "$RED"/*; do
-    [ -f "$f" ] || continue
-    failed=$(head -1 "$f"); t=$(basename "$f")
-    # Cleared only when the green head contains the failing commit (the fix is in); an unknown sha stays red.
-    git merge-base --is-ancestor "$failed" "$sha" 2>/dev/null && rm -f "$f"
-  done
+  # Only THIS task's red mark: the light gate tests only this task's files, so a green run says nothing about another task.
+  # Cleared only when the green head contains the failing commit (the fix is in); an unknown sha stays red.
+  if [ -f "$RED/$T" ] && git merge-base --is-ancestor "$(head -1 "$RED/$T")" "$sha" 2>/dev/null; then rm -f "$RED/$T"; fi
   echo "$sha" > "$main/.cook/task-gate-green"
   if [ -f "$RED/$T" ]; then
     record "$T" false "" "$W/task-gate.json"

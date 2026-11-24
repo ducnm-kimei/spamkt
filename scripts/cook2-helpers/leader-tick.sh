@@ -53,6 +53,18 @@ for line in open(TF, encoding="utf-8").read().splitlines():
     rows[m.group(1)] = {"deps": cells[-dep_from_end], "status": cells[-1]}   # from the end: a description may hold a stray "|"
 if not rows:
     sys.exit(0)   # table unreadable (offline): say nothing, never wake on a hiccup
+def deps(text):
+    # "S6-01, S6-03" and ranges "S6-09…S6-14" / "S6-09..S6-14" / "S6-09–S6-14" (every task in between)
+    out = []
+    for a, sep, b in re.findall(r"(S\d+-\d+[a-z]?)(?:\s*(…|\.\.\.?|–|—|đến)\s*(S\d+-\d+[a-z]?))?", text):
+        out.append(a)
+        if sep and b:
+            pa, na = a.rsplit("-", 1); pb, nb = b.rsplit("-", 1)
+            ia, ib = int(re.match(r"\d+", na).group()), int(re.match(r"\d+", nb).group())
+            if pa == pb and ia < ib:
+                out += ["%s-%0*d" % (pa, len(re.match(r"\d+", na).group()), i) for i in range(ia + 1, ib)]
+            out.append(b)
+    return out
 def mark(t): return os.path.exists(f"{MAIN}/.cook2/done/{t}")
 def isdone(st): return st.startswith("done")
 def done(t):
@@ -83,7 +95,7 @@ if FREE > 0:
     for t, r in rows.items():
         if not r["status"].startswith("todo"): continue
         if t in claims or os.path.isdir(PREFIX + t.lower()): continue
-        if all(done(d) for d in re.findall(r"S\d+-\d+[a-z]?", r["deps"]) if d != t): cands.append(t)
+        if all(done(d) for d in deps(r["deps"]) if d != t): cands.append(t)
     if cands: lines.append(f"SLOT free={FREE} candidates={','.join(cands)}")
 if all(isdone(r["status"]) for r in rows.values()):
     lines.append("GATE")

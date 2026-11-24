@@ -443,7 +443,7 @@ if [ -n "${COOK_NTFY_URL:-}" ]; then printf 'COOK_NTFY_URL=%s\n' "$COOK_NTFY_URL
 PARK_HOURS=${COOK_PARK_HOURS:-12}        # parked this long with no chat: exit
 IDLE_MIN=${COOK_IDLE_RESTART_MIN:-15}    # idle this long with nothing running: restart fresh
 HANDOFF="$DIR/handoff"
-PROJDIR="$HOME/.claude/projects/$(pwd | sed 's#[^a-zA-Z0-9]#-#g')"
+PROJDIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(pwd | sed 's#[^a-zA-Z0-9]#-#g')"   # the pinned account's transcripts
 RUNNING=".cook2/$TARGET/running"
 SESSION="" SHORT="" STARTED=0 fails=0 net_fails=0 empty=0 parked="" parked_at=0 handled="" hoff_wait=0 same_sig="" same_count=0
 
@@ -569,7 +569,7 @@ watch_start
 # Single coordinator: close idle background sessions left in this checkout, refuse if one is still working.
 while read -r old st; do
   [ -n "$old" ] || continue
-  [ "$st" = busy ] && { echo "cook2-runner: phiên $old đang chạy trong worktree này; claude stop $old rồi chạy lại" >&2; exit 1; }
+  [ "$st" = busy ] && { echo "cook2-runner: phiên $old đang chạy trong worktree này; claude stop $old rồi chạy lại" >&2; NO_LANE_CLOSE=1; exit 1; }   # never close a lane whose session works
   claude stop "$old" >/dev/null 2>&1 && log "đóng phiên cũ $old"
 done < <(claude agents --json 2>/dev/null | python3 -c '
 import json, os, sys

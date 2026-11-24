@@ -99,7 +99,8 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     [ -d "$CL/$t" ] || { echo "no claim for $t" >&2; exit 1; }
     echo "$s" > "$CL/$t/status"; printf '%s\n' "$*" > "$CL/$t/result" ;;
   release)
-    t=${1:?task}; rm -rf "${CL:?}/$t" ;;
+    t=${1:?task}; cook2_is_task "$t" || { echo "release takes one task id (S6-03)" >&2; exit 2; }
+    rm -rf "${CL:?}/$t" ;;
   spawn)
     t=${1:?task}; sp=${2:?sprint}; m=${3:-auto}
     cook2_is_task "$t" || { echo "spawn takes one task id (S6-03)" >&2; exit 2; }
