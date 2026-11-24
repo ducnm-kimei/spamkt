@@ -4168,3 +4168,202 @@ export const optOutEvents = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// S6-03a, migration 0067; erd.md section 16. segments are saved customer filters (zod-versioned
+// JSON, ids/codes only); branch_id null = spa-wide. Active names are unique per (tenant, branch)
+// with NULLS NOT DISTINCT in SQL (Drizzle's index builder cannot express it; the migration is the
+// source of truth). spa_app has no DELETE: a used segment is archived.
+export const SEGMENT_STATUSES = ['active', 'archived'] as const;
+
+export const segments = pgTable(
+  'segments',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id'),
+    name: text('name').notNull(),
+    filter: jsonb('filter').notNull(),
+    filterVersion: smallint('filter_version').notNull(),
+    status: text('status', { enum: SEGMENT_STATUSES }).notNull().default('active'),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    createdBy: uuid('created_by').notNull(),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('segments_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'segments_branch_fk',
+      columns: [t.tenantId, t.branchId],
+      foreignColumns: [branches.tenantId, branches.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'segments_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check('segments_name', sql`char_length(${t.name}) BETWEEN 1 AND 120`),
+    check(
+      'segments_filter',
+      sql`jsonb_typeof(${t.filter}) = 'object' AND octet_length(${t.filter}::text) <= 8192`,
+    ),
+    check('segments_filter_version', sql`${t.filterVersion} >= 1`),
+    check('segments_status', sql`${t.status} IN (${inList(SEGMENT_STATUSES)})`),
+    check('segments_archived', archivedMatchesStatus(t)),
+    check('segments_version', sql`${t.version} >= 1`),
+    uniqueIndex('segments_active_name_key')
+      .on(t.tenantId, t.branchId, t.name)
+      .where(sql`${t.status} = 'active'`),
+    index('segments_branch_status_idx').on(t.tenantId, t.branchId, t.status),
+    index('segments_created_by_idx').on(t.tenantId, t.createdBy),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S6-03a, migration 0067; erd.md section 16 ("campaigns" and its state machine). S6 is broadcast
+// only. The sending account belongs to the campaign branch (composite FK); branch_id,
+// channel_account_id, kind and created_by have no UPDATE grant and the identity_final trigger
+// refuses them for the owner too. Snapshots are taken at approval/scheduling (decision 45).
+// rejection_reason and template never go to logs, audit or outbox.
+export const CAMPAIGN_KINDS = ['broadcast'] as const;
+export const CAMPAIGN_STATUSES = [
+  'draft',
+  'pending_approval',
+  'scheduled',
+  'running',
+  'paused',
+  'auto_paused',
+  'completed',
+  'cancelled',
+  'rejected',
+] as const;
+export const CAMPAIGN_PAUSE_REASONS = [
+  'manual',
+  'error_rate',
+  'channel_down',
+  'tenant_suspended',
+] as const;
+
+export const campaigns = pgTable(
+  'campaigns',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    kind: text('kind', { enum: CAMPAIGN_KINDS }).notNull().default('broadcast'),
+    name: text('name').notNull(),
+    status: text('status', { enum: CAMPAIGN_STATUSES }).notNull().default('draft'),
+    segmentId: uuid('segment_id').notNull(),
+    template: text('template').notNull(),
+    filterSnapshot: jsonb('filter_snapshot'),
+    filterVersion: smallint('filter_version'),
+    rulesSnapshot: jsonb('rules_snapshot'),
+    startsAt: timestamp('starts_at', { withTimezone: true }),
+    createdBy: uuid('created_by').notNull(),
+    approvedBy: uuid('approved_by'),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    rejectionReason: text('rejection_reason'),
+    pausedBy: uuid('paused_by'),
+    pauseReason: text('pause_reason', { enum: CAMPAIGN_PAUSE_REASONS }),
+    pausedAt: timestamp('paused_at', { withTimezone: true }),
+    editedSinceApproval: boolean('edited_since_approval').notNull().default(false),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('campaigns_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('campaigns_tenant_id_id_branch_id_key').on(t.tenantId, t.id, t.branchId),
+    unique('campaigns_tenant_id_id_channel_account_id_key').on(
+      t.tenantId,
+      t.id,
+      t.channelAccountId,
+    ),
+    foreignKey({
+      name: 'campaigns_channel_account_fk',
+      columns: [t.tenantId, t.channelAccountId, t.branchId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id, channelAccounts.branchId],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'campaigns_branch_fk',
+      columns: [t.tenantId, t.branchId],
+      foreignColumns: [branches.tenantId, branches.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'campaigns_segment_fk',
+      columns: [t.tenantId, t.segmentId],
+      foreignColumns: [segments.tenantId, segments.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'campaigns_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'campaigns_approved_by_fk',
+      columns: [t.tenantId, t.approvedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'campaigns_paused_by_fk',
+      columns: [t.tenantId, t.pausedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check('campaigns_kind', sql`${t.kind} = 'broadcast'`),
+    check('campaigns_status', sql`${t.status} IN (${inList(CAMPAIGN_STATUSES)})`),
+    check('campaigns_name', sql`char_length(${t.name}) BETWEEN 1 AND 120`),
+    check('campaigns_template', sql`char_length(${t.template}) BETWEEN 1 AND 1000`),
+    check(
+      'campaigns_filter_snapshot',
+      sql`jsonb_typeof(${t.filterSnapshot}) = 'object' AND octet_length(${t.filterSnapshot}::text) <= 8192`,
+    ),
+    check('campaigns_filter_version', sql`${t.filterVersion} >= 1`),
+    check(
+      'campaigns_filter_pair',
+      sql`(${t.filterSnapshot} IS NULL) = (${t.filterVersion} IS NULL)`,
+    ),
+    check('campaigns_rules_snapshot', sql`jsonb_typeof(${t.rulesSnapshot}) = 'object'`),
+    check(
+      'campaigns_starts_at',
+      sql`${t.startsAt} IS NOT NULL OR ${t.status} IN ('draft', 'cancelled')`,
+    ),
+    check('campaigns_approved_pair', sql`(${t.approvedBy} IS NULL) = (${t.approvedAt} IS NULL)`),
+    check(
+      'campaigns_approved',
+      sql`${t.status} NOT IN ('scheduled', 'running', 'paused', 'auto_paused', 'completed') OR (${t.filterSnapshot} IS NOT NULL AND ${t.rulesSnapshot} IS NOT NULL AND ${t.approvedAt} IS NOT NULL)`,
+    ),
+    check('campaigns_rejection_reason', sql`char_length(${t.rejectionReason}) <= 500`),
+    check(
+      'campaigns_rejected_reason',
+      sql`${t.status} <> 'rejected' OR ${t.rejectionReason} IS NOT NULL`,
+    ),
+    check('campaigns_pause_reason', sql`${t.pauseReason} IN (${inList(CAMPAIGN_PAUSE_REASONS)})`),
+    check(
+      'campaigns_paused_status',
+      sql`(${t.status} IN ('paused', 'auto_paused')) = (${t.pauseReason} IS NOT NULL)`,
+    ),
+    check('campaigns_paused_manual', sql`${t.status} <> 'paused' OR ${t.pauseReason} = 'manual'`),
+    check(
+      'campaigns_auto_paused_reason',
+      sql`${t.status} <> 'auto_paused' OR ${t.pauseReason} <> 'manual'`,
+    ),
+    check('campaigns_paused_at', sql`(${t.pauseReason} IS NULL) = (${t.pausedAt} IS NULL)`),
+    check(
+      'campaigns_completed_at',
+      sql`(${t.status} = 'completed') = (${t.completedAt} IS NOT NULL)`,
+    ),
+    check(
+      'campaigns_cancelled_at',
+      sql`(${t.status} = 'cancelled') = (${t.cancelledAt} IS NOT NULL)`,
+    ),
+    check('campaigns_version', sql`${t.version} >= 1`),
+    index('campaigns_branch_status_idx').on(t.tenantId, t.branchId, t.status),
+    index('campaigns_status_starts_at_idx').on(t.tenantId, t.status, t.startsAt),
+    index('campaigns_segment_idx').on(t.tenantId, t.segmentId),
+    index('campaigns_created_by_idx').on(t.tenantId, t.createdBy),
+    index('campaigns_channel_account_status_idx').on(t.tenantId, t.channelAccountId, t.status),
+    tenantIsolation(),
+  ],
+).enableRLS();

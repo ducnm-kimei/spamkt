@@ -552,6 +552,48 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S6-03a, migration 0067: no DELETE (archive/cancel instead); segments never change branch or
+    // creator; campaigns never change branch, sending account, kind or creator (identity_final).
+    'public.segments': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'archived_at',
+          'filter',
+          'filter_version',
+          'name',
+          'status',
+          'updated_at',
+          'version',
+        ],
+      },
+    },
+    'public.campaigns': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'approved_at',
+          'approved_by',
+          'cancelled_at',
+          'completed_at',
+          'edited_since_approval',
+          'filter_snapshot',
+          'filter_version',
+          'name',
+          'pause_reason',
+          'paused_at',
+          'paused_by',
+          'rejection_reason',
+          'rules_snapshot',
+          'segment_id',
+          'starts_at',
+          'status',
+          'template',
+          'updated_at',
+          'version',
+        ],
+      },
+    },
     // S4-03a, migration 0055: no DELETE of an appointment; keys, customer-supplied fields and
     // consent stay as written (keys_final). History is append-only, created_at server-stamped.
     'public.appointments': {
@@ -869,7 +911,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // branch_performers, staff_skills, appointments, appointment_reminders, appointment_status_history,
   // booking_links, appointment_holds, shift_templates, shift_template_segments, shifts, time_off_requests,
   // time_off_request_history, shift_swap_requests, shift_swap_request_history, opt_outs,
-  // opt_out_events (erd.md §2).
+  // opt_out_events, segments, campaigns (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT

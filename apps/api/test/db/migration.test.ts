@@ -671,6 +671,33 @@ describe('migrations 0000-0003: tenant tables', () => {
           'opt_outs.source_message_sent_at',
           'opt_outs.status',
           'opt_outs.updated_at',
+          // S6-03a, migration 0067: never branch, sending account, kind or creator.
+          'segments.archived_at',
+          'segments.filter',
+          'segments.filter_version',
+          'segments.name',
+          'segments.status',
+          'segments.updated_at',
+          'segments.version',
+          'campaigns.approved_at',
+          'campaigns.approved_by',
+          'campaigns.cancelled_at',
+          'campaigns.completed_at',
+          'campaigns.edited_since_approval',
+          'campaigns.filter_snapshot',
+          'campaigns.filter_version',
+          'campaigns.name',
+          'campaigns.pause_reason',
+          'campaigns.paused_at',
+          'campaigns.paused_by',
+          'campaigns.rejection_reason',
+          'campaigns.rules_snapshot',
+          'campaigns.segment_id',
+          'campaigns.starts_at',
+          'campaigns.status',
+          'campaigns.template',
+          'campaigns.updated_at',
+          'campaigns.version',
         ].map((col) => ({ col, privileges: 'UPDATE' })),
         // S4-03a, migration 0055: append-only, no created_at.
         ...insert('appointment_status_history', [
@@ -1584,6 +1611,166 @@ describe('migration 0064: reminder and acknowledgement runtime privileges', () =
           expect(await sqlState(q('INSERT INTO appointment_reminders DEFAULT VALUES'))).toBe(
             '42501',
           );
+        } finally {
+          await q('ROLLBACK');
+        }
+      };
+      if (role === 'spa_platform') {
+        await onRelayConnection(probe, platformConfig());
+      } else if (role === 'spa_gateway') {
+        await onGatewayConnection(probe);
+      } else {
+        await onRelayConnection(probe);
+      }
+    },
+  );
+});
+
+describe('migration 0067: segments and campaigns runtime privileges', () => {
+  const ids = () => ({
+    branch: uuidv7(),
+    otherBranch: uuidv7(),
+    user: uuidv7(),
+    account: uuidv7(),
+    otherAccount: uuidv7(),
+    segment: uuidv7(),
+    campaign: uuidv7(),
+  });
+  type Ids = ReturnType<typeof ids>;
+  type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
+  const useTenant = (tx: Tx, tenant: string) =>
+    tx.execute(sql`SELECT set_config('app.tenant_id', ${tenant}, true)`);
+  const insertCampaign = (
+    tenant: string,
+    t: { branch: string; account: string; segment: string; user: string },
+    id = uuidv7(),
+  ) => sql`INSERT INTO campaigns
+    (id, tenant_id, branch_id, channel_account_id, name, segment_id, template, created_by)
+    VALUES (${id}, ${tenant}, ${t.branch}, ${t.account}, 'Campaign', ${t.segment}, 'Hello', ${t.user})`;
+  // Seeds one tenant inside the caller's transaction (switching app.tenant_id), never committed.
+  const seed = async (tx: Tx, tenant: string, t: Ids) => {
+    await useTenant(tx, tenant);
+    await tx.insert(schema.branches).values([
+      { id: t.branch, tenantId: tenant, name: 'Branch' },
+      { id: t.otherBranch, tenantId: tenant, name: 'Other branch' },
+    ]);
+    await tx.execute(sql`INSERT INTO users (id, tenant_id, full_name, email)
+      VALUES (${t.user}, ${tenant}, 'Marketer', ${`${t.user}@spa.vn`})`);
+    await tx.execute(sql`INSERT INTO channel_accounts (id, tenant_id, branch_id, kind, created_by)
+      VALUES (${t.account}, ${tenant}, ${t.branch}, 'zalo_personal', ${t.user}),
+        (${t.otherAccount}, ${tenant}, ${t.otherBranch}, 'zalo_personal', ${t.user})`);
+    await tx.execute(sql`INSERT INTO segments (id, tenant_id, branch_id, name, filter, filter_version, created_by)
+      VALUES (${t.segment}, ${tenant}, ${t.branch}, 'VIP', '{"tags":[]}', 1, ${t.user})`);
+    await tx.execute(insertCampaign(tenant, t, t.campaign));
+  };
+
+  it('isolates rows, keeps the campaign identity and lets spa_app move a campaign forward', async () => {
+    const tenantA = await createTestTenant('Campaigns A');
+    const tenantB = await createTestTenant('Campaigns B');
+    const a = ids();
+    const b = ids();
+    const rollback = new Error('rollback campaigns test');
+    await expect(
+      withTenant(tenantA, async (tx) => {
+        await seed(tx, tenantB, b);
+        await seed(tx, tenantA, a);
+        expect((await tx.execute(sql`SELECT id FROM segments`)).rows).toEqual([{ id: a.segment }]);
+        expect((await tx.execute(sql`SELECT id FROM campaigns`)).rows).toEqual([
+          { id: a.campaign },
+        ]);
+
+        const deny = async (statement: ReturnType<typeof sql>, code: string) => {
+          await tx.execute(sql`SAVEPOINT campaign_probe`);
+          const state = await sqlState(tx.execute(statement));
+          await tx.execute(sql`ROLLBACK TO SAVEPOINT campaign_probe`);
+          await tx.execute(sql`RELEASE SAVEPOINT campaign_probe`);
+          expect(state).toBe(code);
+        };
+        // WITH CHECK: a row of another tenant cannot be written from tenant A.
+        await deny(insertCampaign(tenantB, b), '42501');
+        // The sending account must belong to the campaign branch.
+        await deny(insertCampaign(tenantA, { ...a, account: a.otherAccount }), '23503');
+        // Account, segment or user of another tenant.
+        await deny(insertCampaign(tenantA, { ...a, account: b.account }), '23503');
+        await deny(insertCampaign(tenantA, { ...a, segment: b.segment }), '23503');
+        await deny(insertCampaign(tenantA, { ...a, user: b.user }), '23503');
+        await deny(
+          sql`INSERT INTO segments (id, tenant_id, name, filter, filter_version, created_by)
+            VALUES (${uuidv7()}, ${tenantA}, 'Spa-wide', '{}', 1, ${b.user})`,
+          '23503',
+        );
+        await deny(
+          sql`INSERT INTO campaigns
+            (id, tenant_id, branch_id, channel_account_id, kind, name, segment_id, template, created_by)
+            VALUES (${uuidv7()}, ${tenantA}, ${a.branch}, ${a.account}, 'drip', 'Drip', ${a.segment}, 'Hi', ${a.user})`,
+          '23514',
+        );
+        for (const column of [
+          'branch_id',
+          'channel_account_id',
+          'kind',
+          'created_by',
+          'tenant_id',
+        ]) {
+          const key = sql.identifier(column);
+          await deny(sql`UPDATE campaigns SET ${key} = ${key} WHERE id = ${a.campaign}`, '42501');
+        }
+        for (const column of ['branch_id', 'created_by', 'tenant_id']) {
+          const key = sql.identifier(column);
+          await deny(sql`UPDATE segments SET ${key} = ${key} WHERE id = ${a.segment}`, '42501');
+        }
+        await deny(sql`DELETE FROM campaigns WHERE id = ${a.campaign}`, '42501');
+        await deny(sql`DELETE FROM segments WHERE id = ${a.segment}`, '42501');
+        await deny(sql`TRUNCATE campaigns`, '42501');
+        await deny(sql`TRUNCATE segments`, '42501');
+
+        const scheduled = await tx.execute(sql`UPDATE campaigns
+          SET status = 'scheduled', starts_at = '2030-01-07 03:00Z', filter_snapshot = '{"tags":[]}',
+            filter_version = 1, rules_snapshot = '{}', approved_by = ${a.user}, approved_at = now(),
+            version = version + 1, updated_at = now()
+          WHERE id = ${a.campaign} AND version = 1
+          RETURNING status, version`);
+        expect(scheduled.rows).toEqual([{ status: 'scheduled', version: 2 }]);
+        const paused = await tx.execute(sql`UPDATE campaigns
+          SET status = 'paused', pause_reason = 'manual', paused_by = ${a.user}, paused_at = now(),
+            edited_since_approval = true, version = version + 1, updated_at = now()
+          WHERE id = ${a.campaign} AND version = 2
+          RETURNING status, pause_reason, edited_since_approval`);
+        expect(paused.rows).toEqual([
+          { status: 'paused', pause_reason: 'manual', edited_since_approval: true },
+        ]);
+        const archived = await tx.execute(sql`UPDATE segments
+          SET status = 'archived', archived_at = now(), version = version + 1, updated_at = now()
+          WHERE id = ${a.segment} RETURNING status`);
+        expect(archived.rows).toEqual([{ status: 'archived' }]);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  });
+
+  it('fails without a tenant context on a fresh connection', async () => {
+    await onFreshConnection(async (q) => {
+      // 42704: unrecognized configuration parameter "app.tenant_id".
+      expect(await sqlState(q('SELECT count(*) FROM segments'))).toBe('42704');
+      expect(await sqlState(q('SELECT count(*) FROM campaigns'))).toBe('42704');
+    });
+  });
+
+  it.each(['spa_platform', 'spa_gateway', 'spa_relay'])(
+    '%s cannot select or insert segments and campaigns',
+    async (role) => {
+      const probe = async (q: Query) => {
+        expect(await q('SELECT current_user AS who')).toEqual([{ who: role }]);
+        await q('BEGIN');
+        try {
+          await q("SELECT set_config('app.tenant_id', $1, true)", [uuidv7()]);
+          for (const table of ['segments', 'campaigns']) {
+            await q('SAVEPOINT campaign_probe');
+            expect(await sqlState(q(`SELECT * FROM ${table}`))).toBe('42501');
+            await q('ROLLBACK TO SAVEPOINT campaign_probe');
+            expect(await sqlState(q(`INSERT INTO ${table} DEFAULT VALUES`))).toBe('42501');
+            await q('ROLLBACK TO SAVEPOINT campaign_probe');
+          }
         } finally {
           await q('ROLLBACK');
         }
