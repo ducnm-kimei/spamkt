@@ -12,6 +12,7 @@ export const CAMPAIGN_SKIP_REASONS = [
   'channel_removed',
   'campaign_cancelled',
   'audience_changed',
+  'link_unavailable',
 ] as const;
 export type CampaignSkipReason = (typeof CAMPAIGN_SKIP_REASONS)[number];
 export type CampaignDeferReason = 'outside_window' | 'window_closed' | 'unfriended_quota';

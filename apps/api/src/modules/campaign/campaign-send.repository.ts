@@ -1,0 +1,213 @@
+// S6-09c; CLAUDE.md invariants 1, 6; erd.md decisions 42, 43, 47. The DB steps of the campaign.send
+// job, inside the runner's withTenant. peekCampaignRecipient reads the recipient without a lock;
+// prepareCampaignSend rechecks every rule in ONE transaction and either creates the campaign
+// message (attempt 0 already claimed, no job: the runner pushes it after commit) or drops the
+// recipient (skipped(reason) or back to pending). A dropped recipient never has a messages row.
+// Lock order: campaigns FOR SHARE → campaign_recipients FOR UPDATE → conversations → messages; no
+// lock on customers (decision 42) and none on channel_accounts (zalo-channel gotcha #456).
+import {
+  type CampaignSkipReason,
+  campaignCustomerName,
+  decideRecipient,
+  effectiveBookingSettings,
+  publicBookingUrl,
+  renderCampaignTemplate,
+  templateUsesBookingLink,
+} from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import { v5 as uuidv5 } from 'uuid';
+import type { Tx } from '../../platform/db/index.js';
+import { createCampaignLink } from '../booking/booking-link.repository.js';
+import { queueCampaignMessage } from '../chat/send/outbound.repository.js';
+import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
+import type { CampaignRow } from './campaign.repository.js';
+import { campaignGate } from './campaign-dispatch.repository.js';
+import { feedRules } from './campaign-feed.repository.js';
+import { contactFacts } from './segment-preview.repository.js';
+
+/** The campaign message key of one recipient (decision 42): UUID v5 of (campaign, customer). */
+export const campaignExternalMessageId = (campaignId: string, customerId: string) =>
+  uuidv5(`${campaignId.toLowerCase()}/${customerId.toLowerCase()}`, uuidv5.URL).toLowerCase();
+
+const ISO_US = (col: string) =>
+  sql.raw(`to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`);
+
+export type PeekResult =
+  | { kind: 'gone' }
+  | { kind: 'settle'; messageId: string; messageSentAt: string }
+  | { kind: 'ready'; externalMessageId: string };
+
+/** The recipient of a campaign.send job on `accountId`: gone (missing, another account or tenant,
+ * no longer queued), settle (its message exists: a re-run), or ready to be sent. */
+export async function peekCampaignRecipient(
+  tx: Tx,
+  recipientId: string,
+  accountId: string,
+): Promise<PeekResult> {
+  const { rows } = await tx.execute<{
+    campaign: string;
+    customer: string;
+    account: string;
+    status: string;
+    messageId: string | null;
+    messageSentAt: string | null;
+  }>(sql`SELECT campaign_id::text AS campaign, customer_id::text AS customer,
+      channel_account_id::text AS account, status, message_id::text AS "messageId",
+      ${ISO_US('message_sent_at')} AS "messageSentAt"
+    FROM campaign_recipients WHERE id = ${recipientId}::uuid`);
+  const r = rows[0];
+  if (r === undefined || r.account.toLowerCase() !== accountId.toLowerCase())
+    return { kind: 'gone' };
+  if (r.status !== 'queued') return { kind: 'gone' };
+  if (r.messageId !== null && r.messageSentAt !== null)
+    return { kind: 'settle', messageId: r.messageId, messageSentAt: r.messageSentAt };
+  return { kind: 'ready', externalMessageId: campaignExternalMessageId(r.campaign, r.customer) };
+}
+
+export type PrepareResult =
+  | { kind: 'send'; messageId: string; sentAt: string }
+  | { kind: 'settle'; messageId: string; messageSentAt: string }
+  | { kind: 'dropped' }
+  | { kind: 'gone' };
+
+type CampaignLock = {
+  status: string;
+  template: string;
+  linkOrigin: string | null;
+  createdBy: string;
+  branchId: string;
+  rulesSnapshot: CampaignRow['rulesSnapshot'];
+};
+type RecipientLock = {
+  tenant: string;
+  campaign: string;
+  customer: string;
+  conversation: string | null;
+  status: string;
+  messageId: string | null;
+  messageSentAt: string | null;
+};
+
+async function skipped(tx: Tx, recipientId: string, reason: CampaignSkipReason) {
+  await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped', reason_code = ${reason},
+      decided_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE id = ${recipientId}::uuid AND status = 'queued' AND message_id IS NULL`);
+  return { kind: 'dropped' } as const;
+}
+
+/** Back to the feed: the dispatch job queues it again when the campaign and its rules allow. */
+async function backToPending(tx: Tx, recipientId: string) {
+  await tx.execute(sql`UPDATE campaign_recipients SET status = 'pending', queued_at = NULL,
+      updated_at = clock_timestamp()
+    WHERE id = ${recipientId}::uuid AND status = 'queued' AND message_id IS NULL`);
+  return { kind: 'dropped' } as const;
+}
+
+/** Rechecks the rules of a queued recipient on `accountId` at `now` and creates its message
+ * (erd.md decision 43), or drops it. The caller holds the limiter reservations. */
+export async function prepareCampaignSend(
+  tx: Tx,
+  input: { recipientId: string; accountId: string; now: number },
+): Promise<PrepareResult> {
+  const { recipientId, accountId, now } = input;
+  const head = await tx.execute<{ campaign: string }>(sql`SELECT campaign_id::text AS campaign
+    FROM campaign_recipients
+    WHERE id = ${recipientId}::uuid AND channel_account_id = ${accountId}::uuid`);
+  const campaignId = head.rows[0]?.campaign;
+  if (campaignId === undefined) return { kind: 'gone' };
+
+  const locked = await tx.execute<CampaignLock>(sql`SELECT status, template,
+      link_origin AS "linkOrigin", created_by::text AS "createdBy", branch_id::text AS "branchId",
+      rules_snapshot AS "rulesSnapshot"
+    FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`);
+  const campaign = locked.rows[0];
+  if (campaign === undefined) return { kind: 'gone' };
+
+  const held =
+    await tx.execute<RecipientLock>(sql`SELECT current_setting('app.tenant_id') AS tenant,
+      campaign_id::text AS campaign, customer_id::text AS customer,
+      conversation_id::text AS conversation, status, message_id::text AS "messageId",
+      ${ISO_US('message_sent_at')} AS "messageSentAt"
+    FROM campaign_recipients
+    WHERE id = ${recipientId}::uuid AND channel_account_id = ${accountId}::uuid FOR UPDATE`);
+  const r = held.rows[0];
+  if (r === undefined || r.campaign !== campaignId || r.status !== 'queued')
+    return { kind: 'gone' };
+  if (r.messageId !== null && r.messageSentAt !== null)
+    return { kind: 'settle', messageId: r.messageId, messageSentAt: r.messageSentAt };
+
+  if (campaign.status === 'cancelled' || campaign.status === 'completed')
+    return skipped(tx, recipientId, 'campaign_cancelled');
+  if (campaign.status !== 'running' || !(await campaignGate(tx)))
+    return backToPending(tx, recipientId);
+
+  const account = await tx.execute<{ lifecycle: string }>(
+    sql`SELECT lifecycle FROM channel_accounts WHERE id = ${accountId}::uuid`,
+  );
+  if (account.rows[0]?.lifecycle === 'removed') return skipped(tx, recipientId, 'channel_removed');
+  if (r.conversation === null) return skipped(tx, recipientId, 'no_thread');
+
+  const person = await tx.execute<{
+    merged: boolean;
+    fullName: string | null;
+    displayName: string | null;
+  }>(sql`SELECT merged_into_id IS NOT NULL AS merged, full_name AS "fullName",
+      display_name AS "displayName"
+    FROM customers WHERE id = ${r.customer}::uuid`);
+  const customer = person.rows[0];
+  if (customer === undefined) return { kind: 'gone' };
+  const [facts] = await contactFacts(tx, [r.customer], accountId);
+  const lastContact = facts?.lastContactAt ?? null;
+  const decision = decideRecipient({
+    now,
+    rules: await feedRules(tx, campaign),
+    merged: customer.merged,
+    hasThread: true,
+    optedOut: await isCustomerOptedOut(tx, r.customer),
+    conversationStatuses: facts?.statuses ?? [],
+    lastContactAt: lastContact === null ? null : Number(lastContact),
+    queuedAtTimes: [],
+  });
+  if (decision.action === 'skip') return skipped(tx, recipientId, decision.reason);
+  if (decision.action === 'defer') return backToPending(tx, recipientId);
+
+  const branch = await tx.execute<{ name: string }>(
+    sql`SELECT name FROM branches WHERE id = ${campaign.branchId}::uuid`,
+  );
+  let bookingLink: string | null = null;
+  if (templateUsesBookingLink(campaign.template)) {
+    const tenant = await tx.execute<{ settings: unknown }>(
+      sql`SELECT settings FROM tenants WHERE id = current_setting('app.tenant_id')::uuid`,
+    );
+    const enabled = effectiveBookingSettings(tenant.rows[0]?.settings).publicEnabled;
+    if (campaign.linkOrigin === null || !enabled)
+      return skipped(tx, recipientId, 'link_unavailable');
+    const { token } = await createCampaignLink(tx, {
+      tenantId: r.tenant,
+      customerId: r.customer,
+      branchId: campaign.branchId,
+      conversationId: r.conversation,
+      campaignId,
+      createdBy: campaign.createdBy,
+    });
+    bookingLink = publicBookingUrl(campaign.linkOrigin, token);
+  }
+  const rendered = renderCampaignTemplate(campaign.template, {
+    customerName: campaignCustomerName(customer.fullName, customer.displayName),
+    branchName: branch.rows[0]?.name ?? '',
+    bookingLink,
+  });
+  if (!rendered.ok) return skipped(tx, recipientId, 'link_unavailable');
+
+  const { id, sentAt } = await queueCampaignMessage(tx, {
+    tenantId: r.tenant,
+    conversationId: r.conversation,
+    accountId,
+    externalMessageId: campaignExternalMessageId(campaignId, r.customer),
+    text: rendered.text,
+  });
+  await tx.execute(sql`UPDATE campaign_recipients SET message_id = ${id}::uuid,
+      message_sent_at = ${sentAt}::timestamptz, updated_at = clock_timestamp()
+    WHERE id = ${recipientId}::uuid`);
+  return { kind: 'send', messageId: id, sentAt };
+}

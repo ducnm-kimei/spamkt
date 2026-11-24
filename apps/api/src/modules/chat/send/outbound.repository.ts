@@ -215,9 +215,12 @@ async function writeQueued(
   tx: Tx,
   input: Omit<QueueOutboundInput, 'userId'> & {
     accountId: string;
-    origin: 'staff' | 'system';
+    origin: 'staff' | 'system' | 'campaign';
     userId: string | null;
     priority?: 'manual' | 'reminder';
+    /** S6-09c (erd.md decision 43): the row is written with attempt 0 already claimed and no job;
+     * the caller (the campaign.send runner) pushes it itself. */
+    claimed?: boolean;
   },
 ): Promise<{ id: string; sentAt: string }> {
   const {
@@ -231,12 +234,14 @@ async function writeQueued(
   } = input;
   const id = uuidv7();
   const sentAt = new Date().toISOString();
+  const claimed = input.claimed === true;
+  // A claimed row: attempt 0 is taken (send_attempts 1, send_error the in-flight `unknown`).
   await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
       channel_account_id, direction, origin, msg_type, content_kind, text, external_message_id,
-      send_status, sent_by_user_id, received_at)
+      send_status, sent_by_user_id, received_at, send_attempts, send_error)
     VALUES (${id}, current_setting('app.tenant_id')::uuid, ${sentAt}, ${conversationId},
       ${accountId}, 'outbound', ${origin}, 'webchat', 'text', ${text}, ${key}, 'queued', ${userId},
-      ${sentAt})`);
+      ${sentAt}, ${claimed ? 1 : 0}, ${claimed ? 'unknown' : null})`);
   // No ON CONFLICT: a concurrent duplicate is 23505, the whole transaction rolls back.
   await tx.execute(sql`INSERT INTO message_keys (id, tenant_id, channel_account_id, kind,
       conversation_id, key, message_id, message_sent_at)
@@ -264,9 +269,28 @@ async function writeQueued(
     origin,
     contentKind: 'text',
   });
+  if (claimed) return { id, sentAt };
   const account = await verifyAccount(tx, accountId, accountBelongsToTenant);
   await enqueue(tx, sendJob(tenantId, id, input.priority), account);
   return { id, sentAt };
+}
+
+/** S6-09c (erd.md decision 43): the campaign message of one recipient, inside the campaign.send
+ * runner's transaction, attempt 0 already claimed and no job (the runner pushes it after commit).
+ * The caller holds the recipient row; the conversation is locked here, before the message
+ * (campaign_recipients → conversations → messages). No user, no SLA, no assignment. */
+export async function queueCampaignMessage(
+  tx: Tx,
+  input: {
+    readonly tenantId: string;
+    readonly conversationId: string;
+    readonly accountId: string;
+    readonly externalMessageId: string;
+    readonly text: string;
+  },
+): Promise<{ id: string; sentAt: string }> {
+  await lockConversationState(tx, input.conversationId);
+  return writeQueued(tx, { ...input, origin: 'campaign', userId: null, claimed: true });
 }
 
 export type QueueSystemInput = Omit<QueueOutboundInput, 'userId'> & {

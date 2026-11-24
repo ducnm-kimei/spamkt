@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { decideAutoPause } from './campaign-auto-pause.ts';
 import {
+  CAMPAIGN_SKIP_REASONS,
   DAY_MS,
   HOUR_MS,
   WINDOW_CLOSED_RETRY_MS,
@@ -200,5 +201,12 @@ describe('decideAutoPause', () => {
   it('priority', () => {
     expect(p(mk(10, 10), 10, true, true)).toEqual({ pause: true, reason: 'tenant_suspended' });
     expect(p(mk(10, 10), 10, true)).toEqual({ pause: true, reason: 'channel_down' });
+  });
+});
+
+describe('CAMPAIGN_SKIP_REASONS', () => {
+  it('ends with link_unavailable (S6-09c: the booking link of a template cannot be made)', () => {
+    expect(CAMPAIGN_SKIP_REASONS).toContain('link_unavailable');
+    expect(CAMPAIGN_SKIP_REASONS.at(-1)).toBe('link_unavailable');
   });
 });

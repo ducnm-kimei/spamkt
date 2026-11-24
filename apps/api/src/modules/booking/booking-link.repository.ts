@@ -52,7 +52,8 @@ export async function createLink(tx: Tx, tenantId: string, userId: string, targe
   const revoked = await tx.execute<{ id: string }>(sql`WITH live AS (
     SELECT id,row_number() OVER (ORDER BY created_at,id) AS position,count(*) OVER () AS total
     FROM booking_links WHERE customer_id=${customerId} AND branch_id=${branchId}
-      AND purpose='booking' AND revoked_at IS NULL AND expires_at>clock_timestamp()
+      AND purpose='booking' AND campaign_id IS NULL AND revoked_at IS NULL
+      AND expires_at>clock_timestamp()
   ) UPDATE booking_links SET revoked_at=clock_timestamp(),updated_at=clock_timestamp()
     WHERE id IN (SELECT id FROM live WHERE position<=total-${BOOKING_LINK_MAX_LIVE - 1}) RETURNING id::text`);
   const bytes = randomBytes(32);
@@ -67,4 +68,26 @@ export async function createLink(tx: Tx, tenantId: string, userId: string, targe
     token: bytes.toString('base64url'),
     revokedLinkIds: revoked.rows.map((r) => r.id),
   };
+}
+
+/** S6-09c (erd.md decision 47): the booking link of one campaign message, inside the campaign.send
+ * runner's transaction. Outside the cap of 3 live staff links (no advisory lock, no customer lock,
+ * nothing revoked); created_by is the campaign's creator. */
+export async function createCampaignLink(
+  tx: Tx,
+  input: {
+    tenantId: string;
+    customerId: string;
+    branchId: string;
+    conversationId: string;
+    campaignId: string;
+    createdBy: string;
+  },
+): Promise<{ token: string }> {
+  const bytes = randomBytes(32);
+  await tx.execute(sql`INSERT INTO booking_links (id,tenant_id,customer_id,branch_id,conversation_id,
+      purpose,token_digest,expires_at,created_by,campaign_id)
+    VALUES (${uuid()},${input.tenantId},${input.customerId},${input.branchId},${input.conversationId},
+      'booking',${digest(bytes)},now()+interval '7 days',${input.createdBy},${input.campaignId})`);
+  return { token: bytes.toString('base64url') };
 }

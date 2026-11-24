@@ -1,0 +1,658 @@
+// S6-09c (CLAUDE.md invariants 1, 4, 6, 7; erd.md decisions 42, 43, 47): the campaign.send v1
+// runner of the send queues. It reserves the not-yet-friend quota and the limiter, rechecks the
+// rules in one transaction, creates the campaign message (attempt 0 claimed) and settles it through
+// the message.send runner; a dropped recipient never has a messages row. The runner is called
+// directly with a test job context (rules clock fixed at 10:00 VN two local days ahead) and a fake
+// gateway on Redis; the priority case runs the real worker and relay. No Zalo: the fake gateway
+// replies itself. A serial file: the relay claims the pending outbox rows of every tenant. Redis
+// keys are test-owned (the fixture's accounts) and removed after each test; never KEYS or FLUSH.
+import { Writable } from 'node:stream';
+import type { INestApplicationContext } from '@nestjs/common';
+import { createLogger } from '@spamkt/logger';
+import {
+  QUEUE_PREFIX,
+  sendQueueName,
+  sendResultSchema,
+  ZALO_SEND_CLAIM_GATEWAY,
+  zaloSendClaimKey,
+  zaloSendCommandKey,
+  zaloSendReplyKey,
+  type ZaloSendRequest,
+  zaloSendRequestSchema,
+} from '@spamkt/shared';
+import { eventually } from '@spamkt/shared/testing/eventually';
+import { Queue } from 'bullmq';
+import { sql } from 'drizzle-orm';
+import { Redis } from 'ioredis';
+import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import { accountOfTenant } from '../../src/modules/channel/channel-account.repository.js';
+import {
+  queueOutboundMessage,
+  type SendAccess,
+} from '../../src/modules/chat/send/outbound.repository.js';
+import { CORE_SEND_LIMITS, reserveSend } from '../../src/modules/chat/send/send-rate.js';
+import { createSendHandlers } from '../../src/modules/chat/send/send.processor.js';
+import { verifiedScope } from '../../src/modules/rbac/scope-sql.js';
+import {
+  type ApiConfig,
+  loadApiConfig,
+  redisOptions,
+} from '../../src/platform/config/config.module.js';
+import {
+  closeOutboxRelay,
+  openDatabase,
+  openOutboxRelay,
+  relayBatch,
+  withTenant,
+} from '../../src/platform/db/index.js';
+import { relayJobId } from '../../src/platform/outbox/relay.js';
+import { enqueue, type JobRunner, verifyAccount } from '../../src/platform/queue/index.js';
+import {
+  createWorker,
+  SEND_QUEUES_KEY,
+  startWorker,
+} from '../../src/platform/queue/worker.module.js';
+import { transitionWorld } from './campaign-transitions.fixture.js';
+
+const env = { ...process.env, NODE_ENV: 'test', APP_ROLE: 'worker', LOG_LEVEL: 'debug' };
+const config: ApiConfig = loadApiConfig(env);
+const redis = new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 });
+redis.on('error', () => {
+  /* Awaited commands report failures. */
+});
+const TIMING = { acceptMs: 300, resultMs: 900 };
+const LONG = 60_000;
+const MIN = 60_000;
+const LOCAL_DAY = new Date(Date.now() + 7 * 3_600_000 + 2 * 86_400_000).toISOString().slice(0, 10);
+const at = (hm: string) => Date.parse(`${LOCAL_DAY}T${hm}:00+07:00`);
+const NOW = at('10:00');
+const NIGHT = at('21:00');
+
+// Every log line of the worker: never a template text, a customer name or a phone.
+let raw = '';
+const destination = new Writable({
+  write(chunk: Buffer, _encoding, done) {
+    raw += chunk.toString();
+    done();
+  },
+});
+const secrets: string[] = [];
+
+let w: Awaited<ReturnType<typeof transitionWorld>>;
+let app: INestApplicationContext | undefined;
+const gateways: { stop(): Promise<void> }[] = [];
+const keys = new Set<string>();
+
+const rateKey = (account: string, set: string) => `spamkt:send-rate:${account}:${set}`;
+const campaignKey = (account: string) => rateKey(account, 'all:campaign');
+const limiterKeys = (account: string) => [
+  rateKey(account, 'all'),
+  rateKey(account, 'bulk'),
+  rateKey(account, 'next'),
+  campaignKey(account),
+];
+const ownKeys = (account: string, ext: string) => {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    keys.add(zaloSendClaimKey(account, ext, attempt));
+    keys.add(zaloSendReplyKey(account, ext, attempt));
+  }
+};
+
+async function drain(): Promise<void> {
+  for (;;) {
+    const { claimed } = await relayBatch(100, async (events) => ({
+      published: events.map((e) => e.id),
+    }));
+    if (claimed === 0) return;
+  }
+}
+async function stopWorker(): Promise<void> {
+  const current = app;
+  app = undefined;
+  if (!current) return;
+  await current.close(); // closes both pools: reopened for the rest of the file
+  openDatabase();
+  openOutboxRelay();
+}
+async function startSendWorker() {
+  await stopWorker();
+  app = await createWorker(config, createLogger('debug', destination), {
+    ingest: false,
+    registrations: [],
+    send: { limits: {}, timing: TIMING },
+    relay: { idleMs: 50, backoffMs: [50, 200] },
+    destination,
+  });
+  await startWorker(app);
+}
+
+beforeAll(async () => {
+  w = await transitionWorld();
+  openOutboxRelay();
+  // Booking pages on for the main tenant (the link template cases need it).
+  await w.exec(
+    `UPDATE tenants SET settings = jsonb_set(COALESCE(settings, '{}'::jsonb), '{booking}',
+       COALESCE(settings->'booking', '{}'::jsonb) || '{"publicEnabled": true}'::jsonb)
+     WHERE id = $1`,
+    [w.tenant],
+  );
+}, LONG);
+beforeEach(async () => {
+  await redis.del(...limiterKeys(w.accA));
+});
+afterEach(async () => {
+  await stopWorker();
+  for (const g of gateways.splice(0)) await g.stop();
+  await redis.del(...limiterKeys(w.accA), zaloSendCommandKey(w.accA));
+  if (keys.size) await redis.del(...keys);
+  keys.clear();
+  for (const secret of secrets) expect(raw).not.toContain(secret);
+});
+afterAll(async () => {
+  await stopWorker();
+  redis.disconnect();
+  await closeOutboxRelay();
+  await w?.close();
+});
+
+/** The fake gateway of account A: pops, claims `gateway` (NX) like the real one, replies sent. */
+function gateway() {
+  const conn = new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: null });
+  conn.on('error', () => undefined);
+  const commands: ZaloSendRequest[] = [];
+  let stopped = false;
+  const loop = (async () => {
+    while (!stopped) {
+      const popped = await conn.brpop(zaloSendCommandKey(w.accA), 1).catch(() => null);
+      if (!popped) continue;
+      const request = zaloSendRequestSchema.parse(JSON.parse(popped[1]));
+      const { command, attempt } = request;
+      const claim = zaloSendClaimKey(w.accA, command.externalMessageId, attempt);
+      if ((await redis.set(claim, ZALO_SEND_CLAIM_GATEWAY, 'EX', 600, 'NX')) !== 'OK') continue;
+      commands.push(request);
+      const reply = sendResultSchema.parse({
+        status: 'sent',
+        tenantId: command.tenantId,
+        channelAccountId: command.channelAccountId,
+        externalMessageId: command.externalMessageId,
+        externalEventId: uuidv7(),
+        cliMsgId: null,
+        sentAt: new Date().toISOString(),
+      });
+      const box = zaloSendReplyKey(w.accA, command.externalMessageId, attempt);
+      await redis.set(box, JSON.stringify(reply), 'EX', 600);
+    }
+  })();
+  const handle = {
+    commands,
+    async stop() {
+      stopped = true;
+      await loop;
+      conn.disconnect();
+    },
+  };
+  gateways.push(handle);
+  return handle;
+}
+
+class Delayed extends Error {
+  constructor(readonly ms: number) {
+    super('TEST_DELAYED');
+  }
+}
+class Limited extends Error {
+  constructor(readonly ms: number) {
+    super('TEST_RATE_LIMITED');
+  }
+}
+/** Runs campaign.send v1 once; returns the delay or rate limit asked for, else null. */
+async function run(
+  recipientId: string,
+  opts: { now?: number; tenantId?: string } = {},
+): Promise<{ delay: number } | { rateLimit: number } | null> {
+  const handlers = createSendHandlers({
+    connect: () => new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 }),
+    timing: TIMING,
+    campaignNow: () => opts.now ?? NOW,
+  });
+  const runner = handlers.handlers['campaign.send']?.[1] as JobRunner;
+  const tenantId = opts.tenantId ?? w.tenant;
+  try {
+    await runner.run(
+      { recipientId },
+      {
+        tenantId,
+        jobId: uuidv7(),
+        channelAccountId: w.accA,
+        addedAt: Date.now(),
+        inTenant: (fn) => withTenant(tenantId, fn),
+        delay: async (ms) => {
+          throw new Delayed(ms);
+        },
+        rateLimit: async (ms) => {
+          throw new Limited(ms);
+        },
+      },
+    );
+  } catch (error) {
+    if (error instanceof Delayed) return { delay: error.ms };
+    if (error instanceof Limited) return { rateLimit: error.ms };
+    throw error;
+  } finally {
+    await handlers.close();
+  }
+  return null;
+}
+
+type Target = {
+  campaignId: string;
+  customer: string;
+  conversation: string;
+  recipientId: string;
+  ext: string;
+};
+/** A running branch-A campaign on account A with one queued recipient (a fresh customer with a
+ * `done` user thread). `optedOutChild`: a merged child profile of that customer is opted out. */
+async function target(
+  opts: { template?: string; linkOrigin?: string | null; optedOutChild?: boolean } = {},
+): Promise<Target> {
+  const c = await w.create('ma');
+  await w.force(c.id, 'running');
+  const template = opts.template ?? `Uu dai ${uuidv7()} cho {ten_khach} tai {co_so}`;
+  secrets.push(template.replace(/\{[a-z_]+\}/g, '').trim());
+  await w.exec(`UPDATE campaigns SET template = $2, link_origin = $3 WHERE id = $1`, [
+    c.id,
+    template,
+    opts.linkOrigin ?? null,
+  ]);
+  const customer = uuidv7();
+  const conversation = uuidv7();
+  const name = `Khach ${uuidv7()}`;
+  secrets.push(name);
+  await withTenant(w.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
+      VALUES (${customer}, ${w.tenant}, ${w.A}, 'manual', ${name})`);
+    await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+      VALUES (${conversation}, ${w.tenant}, ${w.A}, ${w.accA}, ${customer}, 'user',
+        ${`thr-${uuidv7()}`}, 'done', now() - interval '3 days', now() - interval '3 days')`);
+    if (opts.optedOutChild) {
+      const child = uuidv7();
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
+          merged_into_id, merged_at)
+        VALUES (${child}, ${w.tenant}, ${w.A}, 'manual', 'Khach phu', ${customer}, now())`);
+      await tx.execute(sql`INSERT INTO opt_outs (tenant_id, customer_id, status, source, changed_by,
+          changed_at)
+        VALUES (${w.tenant}, ${child}, 'opted_out', 'staff', ${w.actors.owner.userId}, now())`);
+    }
+  });
+  const recipientId = uuidv7();
+  await w.exec(
+    `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id,
+       conversation_id, status, queued_at)
+     VALUES ($1, $2, $3, $4, $5, $6, 'queued', now())`,
+    [recipientId, w.tenant, c.id, w.accA, customer, conversation],
+  );
+  const ext = uuidv5(`${c.id}/${customer}`, uuidv5.URL).toLowerCase();
+  ownKeys(w.accA, ext);
+  return { campaignId: c.id, customer, conversation, recipientId, ext };
+}
+
+type RecipientRow = {
+  status: string;
+  reason: string | null;
+  queuedAt: string | null;
+  messageId: string | null;
+};
+const recipient = async (id: string, tenant = w.tenant): Promise<RecipientRow | undefined> =>
+  withTenant(tenant, async (tx) => {
+    const { rows } = await tx.execute<RecipientRow>(sql`SELECT status, reason_code AS reason,
+        queued_at::text AS "queuedAt", message_id::text AS "messageId"
+      FROM campaign_recipients WHERE id = ${id}::uuid`);
+    return rows[0];
+  });
+const messagesOf = (conversation: string) =>
+  w.rows<{
+    id: string;
+    origin: string;
+    text: string;
+    ext: string;
+    status: string;
+  }>(sql`SELECT id::text AS id, origin, text, external_message_id::text AS ext,
+      send_status AS status
+    FROM messages WHERE conversation_id = ${conversation}::uuid AND direction = 'outbound'`);
+const inCampaignSet = async (ext: string) =>
+  (await redis.zscore(campaignKey(w.accA), `${ext}:0`)) !== null;
+
+it(
+  'sends a valid queued recipient once: campaign origin and priority, uuidv5 key, message_id set',
+  async () => {
+    const gw = gateway();
+    const t = await target();
+    expect(await run(t.recipientId)).toBeNull();
+    expect(gw.commands).toHaveLength(1);
+    expect(gw.commands[0]!.command).toMatchObject({
+      externalMessageId: t.ext,
+      origin: 'campaign',
+      priority: 'campaign',
+    });
+    expect(gw.commands[0]!.attempt).toBe(0);
+    const [m] = await messagesOf(t.conversation);
+    expect(m).toMatchObject({ origin: 'campaign', ext: t.ext, status: 'sent' });
+    expect(m!.text).not.toContain('{ten_khach}');
+    const r = await recipient(t.recipientId);
+    expect(r).toMatchObject({ status: 'queued', messageId: m!.id });
+    expect(await inCampaignSet(t.ext)).toBe(true);
+  },
+  LONG,
+);
+
+it(
+  'a {link_dat_lich} template gets its own campaign link; the 3 live staff links stay',
+  async () => {
+    const gw = gateway();
+    const origin = 'https://demo.spa.localhost';
+    const t = await target({ template: 'Dat lich tai {link_dat_lich}', linkOrigin: origin });
+    for (let i = 0; i < 3; i += 1)
+      await w.exec(
+        `INSERT INTO booking_links (id, tenant_id, customer_id, branch_id, conversation_id, purpose,
+           token_digest, expires_at, created_by)
+         VALUES ($1, $2, $3, $4, $5, 'booking', sha256(convert_to(random()::text, 'UTF8')),
+           now() + interval '7 days', $6)`,
+        [uuidv7(), w.tenant, t.customer, w.A, t.conversation, w.actors.owner.userId],
+      );
+    expect(await run(t.recipientId)).toBeNull();
+    expect(gw.commands).toHaveLength(1);
+    const links = await w.rows<{
+      campaign: string | null;
+      revoked: boolean;
+      createdBy: string;
+    }>(sql`SELECT campaign_id::text AS campaign, revoked_at IS NOT NULL AS revoked,
+        created_by::text AS "createdBy"
+      FROM booking_links WHERE customer_id = ${t.customer}::uuid`);
+    const own = links.filter((l) => l.campaign === t.campaignId);
+    expect(own).toHaveLength(1);
+    expect(own[0]!.createdBy).toBe(w.actors.ma.userId); // the campaign's creator
+    expect(links.filter((l) => l.campaign === null).map((l) => l.revoked)).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    const [m] = await messagesOf(t.conversation);
+    expect(m!.text).toContain(`${origin}/dat-lich/`);
+  },
+  LONG,
+);
+
+it('skips link_unavailable without a link origin: no message, no command, quota freed', async () => {
+  const gw = gateway();
+  const t = await target({ template: 'Dat lich tai {link_dat_lich}', linkOrigin: null });
+  expect(await run(t.recipientId)).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'link_unavailable',
+    messageId: null,
+  });
+  expect(await messagesOf(t.conversation)).toEqual([]);
+  expect(gw.commands).toHaveLength(0);
+  expect(await inCampaignSet(t.ext)).toBe(false);
+  expect(await redis.zscore(rateKey(w.accA, 'all'), `${t.ext}:0`)).toBeNull();
+});
+
+it('a campaign paused after queueing sends its recipient back to pending', async () => {
+  const gw = gateway();
+  const t = await target();
+  await w.force(t.campaignId, 'paused');
+  expect(await run(t.recipientId)).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'pending',
+    queuedAt: null,
+    messageId: null,
+  });
+  expect(await messagesOf(t.conversation)).toEqual([]);
+  expect(gw.commands).toHaveLength(0);
+});
+
+it('a cancelled campaign skips campaign_cancelled', async () => {
+  const gw = gateway();
+  const t = await target();
+  await w.force(t.campaignId, 'cancelled');
+  expect(await run(t.recipientId)).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'campaign_cancelled',
+  });
+  expect(gw.commands).toHaveLength(0);
+});
+
+it('a customer who wrote in after queueing is skipped (care first), with no command', async () => {
+  const gw = gateway();
+  const t = await target();
+  await w.exec(
+    `UPDATE conversations SET status = 'open', status_at = now(), last_inbound_at = now()
+     WHERE id = $1`,
+    [t.conversation],
+  );
+  expect(await run(t.recipientId)).toBeNull();
+  const r = await recipient(t.recipientId);
+  expect(r?.status).toBe('skipped');
+  expect(['open_conversation', 'recent_contact']).toContain(r?.reason);
+  expect(await messagesOf(t.conversation)).toEqual([]);
+  expect(gw.commands).toHaveLength(0);
+});
+
+it('a customer opted out on another profile of its merge lineage is skipped opted_out', async () => {
+  const gw = gateway();
+  const t = await target({ optedOutChild: true });
+  expect(await run(t.recipientId)).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({ status: 'skipped', reason: 'opted_out' });
+  expect(gw.commands).toHaveLength(0);
+});
+
+it('at 21:00 VN the recipient goes back to pending, nothing is sent', async () => {
+  const gw = gateway();
+  const t = await target();
+  expect(await run(t.recipientId, { now: NIGHT })).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({ status: 'pending', queuedAt: null });
+  expect(await messagesOf(t.conversation)).toEqual([]);
+  expect(gw.commands).toHaveLength(0);
+  expect(await inCampaignSet(t.ext)).toBe(false);
+});
+
+it(
+  'running the job twice pushes once and keeps message_id',
+  async () => {
+    const gw = gateway();
+    const t = await target();
+    expect(await run(t.recipientId)).toBeNull();
+    const first = (await recipient(t.recipientId))?.messageId;
+    expect(first).toBeTruthy();
+    expect(await run(t.recipientId)).toBeNull();
+    expect(gw.commands).toHaveLength(1);
+    expect((await recipient(t.recipientId))?.messageId).toBe(first);
+    expect(await messagesOf(t.conversation)).toHaveLength(1);
+  },
+  LONG,
+);
+
+it(
+  'a gateway that never took the first push: the re-run sends once, same message_id',
+  async () => {
+    const t = await target();
+    // No gateway: attempt 0 is fenced (never sendable) and the job is delayed for a retry.
+    const first = await run(t.recipientId);
+    expect(first).toEqual({ delay: expect.any(Number) });
+    const messageId = (await recipient(t.recipientId))?.messageId;
+    expect(messageId).toBeTruthy();
+    const gw = gateway();
+    await redis.del(rateKey(w.accA, 'next')); // the test opens the gap
+    expect(await run(t.recipientId)).toBeNull();
+    expect(gw.commands).toHaveLength(1);
+    expect(gw.commands[0]!.command.externalMessageId).toBe(t.ext);
+    expect((await recipient(t.recipientId))?.messageId).toBe(messageId);
+    const list = await messagesOf(t.conversation);
+    expect(list).toHaveLength(1);
+    expect(list[0]!.status).toBe('sent');
+  },
+  LONG,
+);
+
+it('3 campaign sends in the hour delay the 4th with no command; a staff send still fits', async () => {
+  const gw = gateway();
+  const t = await target();
+  const [s, us] = await redis.time();
+  const now = Number(s) * 1000 + Math.floor(Number(us) / 1000);
+  await redis.zadd(
+    campaignKey(w.accA),
+    ...[1, 2, 3].flatMap((i) => [now - (40 - 10 * i) * MIN, `seed-${i}`]),
+  );
+  const result = await run(t.recipientId);
+  expect(result).toEqual({ delay: expect.any(Number) });
+  const waited = (result as { delay: number }).delay;
+  expect(waited).toBeGreaterThan(25 * MIN);
+  expect(waited).toBeLessThanOrEqual(31 * MIN);
+  expect(gw.commands).toHaveLength(0);
+  expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued', messageId: null });
+  expect(await messagesOf(t.conversation)).toEqual([]);
+  expect(await redis.zscore(rateKey(w.accA, 'all'), `${t.ext}:0`)).toBeNull();
+  const manual = await reserveSend(redis, w.accA, `${uuidv7()}:0`, 'send', CORE_SEND_LIMITS);
+  expect(manual).toEqual({ ok: true });
+});
+
+it('a recipient of another tenant on a job of this tenant changes nothing', async () => {
+  const gw = gateway();
+  const foreign = await w.create('foreign');
+  const id = uuidv7();
+  await withTenant(w.otherTenant, async (tx) => {
+    const { rows } = await tx.execute<{ account: string; branch: string }>(sql`SELECT
+        channel_account_id::text AS account, branch_id::text AS branch
+      FROM campaigns WHERE id = ${foreign.id}::uuid`);
+    const { account, branch } = rows[0]!;
+    const customer = uuidv7();
+    const conversation = uuidv7();
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
+      VALUES (${customer}, ${w.otherTenant}, ${branch}, 'manual', 'Khach B')`);
+    await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+      VALUES (${conversation}, ${w.otherTenant}, ${branch}, ${account}, ${customer}, 'user',
+        ${`thr-${uuidv7()}`}, 'done', now(), now())`);
+    await tx.execute(sql`INSERT INTO campaign_recipients (id, tenant_id, campaign_id,
+        channel_account_id, customer_id, conversation_id, status, queued_at)
+      VALUES (${id}, ${w.otherTenant}, ${foreign.id}, ${account}, ${customer}, ${conversation},
+        'queued', now())`);
+  });
+  const before = await recipient(id, w.otherTenant);
+  expect(await run(id, { tenantId: w.tenant })).toBeNull();
+  expect(await recipient(id, w.otherTenant)).toEqual(before);
+  expect(before).toMatchObject({ status: 'queued', messageId: null });
+  expect(gw.commands).toHaveLength(0);
+});
+
+it(
+  'with 200 campaign.send jobs waiting, a staff message reaches the gateway first; no text logged',
+  async () => {
+    await drain();
+    const gw = gateway();
+    const c = await w.create('ma');
+    await w.force(c.id, 'running');
+    const template = `Khuyen mai ${uuidv7()} {ten_khach}`;
+    secrets.push(template.replace('{ten_khach}', '').trim());
+    await w.exec(`UPDATE campaigns SET template = $2 WHERE id = $1`, [c.id, template]);
+    const made = await w.exec(
+      `WITH c AS (
+         INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
+         SELECT gen_random_uuid(), $1, $2, 'manual', 'Bulk ' || g FROM generate_series(1, 200) g
+         RETURNING id),
+       v AS (
+         INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
+           thread_type, thread_id, status, status_at, last_message_at)
+         SELECT gen_random_uuid(), $1, $2, $3, c.id, 'user', 'thr-' || c.id, 'done',
+           now() - interval '3 days', now() - interval '3 days' FROM c
+         RETURNING id, customer_id)
+       INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id,
+         conversation_id, status, queued_at)
+       SELECT gen_random_uuid(), $1, $4, $3, v.customer_id, v.id, 'queued', now() FROM v
+       RETURNING id::text AS id, customer_id::text AS customer`,
+      [w.tenant, w.A, w.accA, c.id],
+    );
+    const ids = (made.rows as { id: string; customer: string }[]).map((r) => r.id);
+    expect(ids).toHaveLength(200);
+    for (const r of made.rows as { customer: string }[])
+      ownKeys(w.accA, uuidv5(`${c.id}/${r.customer}`, uuidv5.URL));
+    await withTenant(w.tenant, async (tx) => {
+      const ref = await verifyAccount(tx, w.accA, accountOfTenant);
+      for (const recipientId of ids)
+        await enqueue(
+          tx,
+          { tenantId: w.tenant, type: 'campaign.send', version: 1, data: { recipientId } },
+          ref,
+        );
+    });
+    // The staff message: a thread of its own on account A, queued after the 200 jobs.
+    const t = await target();
+    const ext = uuidv7();
+    ownKeys(w.accA, ext);
+    const text = `Chi oi ${uuidv7()}`;
+    secrets.push(text);
+    const owner = w.actors.owner.userId;
+    const scope = verifiedScope({ all: true, branchIds: [], assigned: false, own: false });
+    const access: SendAccess = { userId: owner, send: scope, queueReach: undefined };
+    const { row: manual } = await withTenant(w.tenant, (tx) =>
+      queueOutboundMessage(
+        tx,
+        access,
+        {
+          tenantId: w.tenant,
+          userId: owner,
+          conversationId: t.conversation,
+          externalMessageId: ext,
+          text,
+        },
+        new AuditWriter(),
+      ),
+    );
+    // Closed for an hour while the relay queues all 201 jobs: nothing can start.
+    const [s, us] = await redis.time();
+    const now = Number(s) * 1000 + Math.floor(Number(us) / 1000);
+    await redis.set(rateKey(w.accA, 'next'), now + 60 * MIN, 'PX', 60 * MIN);
+    const queue = new Queue(sendQueueName(w.accA), {
+      connection: redisOptions(config.redis),
+      prefix: QUEUE_PREFIX,
+    });
+    try {
+      await startSendWorker();
+      // The relay publishes in outbox order: once the staff job is queued, all 200 are too.
+      const eventId = (
+        await w.rows<{ id: string }>(sql`SELECT id::text AS id FROM outbox_events
+          WHERE event_type = 'queue.job' AND payload->'data'->>'messageId' = ${manual.message.id}`)
+      )[0]!.id;
+      await vi.waitFor(
+        async () =>
+          expect(await queue.getJob(relayJobId({ tenantId: w.tenant, id: eventId }))).toBeDefined(),
+        { timeout: LONG, interval: 200 },
+      );
+      expect(gw.commands).toHaveLength(0);
+      // Opening: a fresh worker, the limiter keys and the queue's rate limit removed.
+      await stopWorker();
+      await redis.del(...limiterKeys(w.accA));
+      await queue.removeRateLimitKey();
+      await startSendWorker();
+      await eventually(() => expect(gw.commands.length).toBeGreaterThanOrEqual(1));
+      expect(gw.commands[0]!.command).toMatchObject({
+        externalMessageId: ext,
+        origin: 'staff',
+        priority: 'manual',
+      });
+      await stopWorker();
+    } finally {
+      await queue.obliterate({ force: true }).catch(() => undefined);
+      await queue.close();
+      await redis.srem(SEND_QUEUES_KEY, sendQueueName(w.accA));
+      await redis.del(`${QUEUE_PREFIX}:${sendQueueName(w.accA)}:limiter`);
+    }
+    for (const secret of ['Bulk 1', 'Bulk 200']) expect(raw).not.toContain(secret);
+  },
+  3 * LONG,
+);

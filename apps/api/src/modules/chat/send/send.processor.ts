@@ -15,6 +15,12 @@ import { sql } from 'drizzle-orm';
 import type { Redis } from 'ioredis';
 import type { Tx } from '../../../platform/db/index.js';
 import type { JobHandlers, JobRunner } from '../../../platform/queue/index.js';
+import {
+  peekCampaignRecipient,
+  type PeekResult,
+  prepareCampaignSend,
+  type PrepareResult,
+} from '../../campaign/campaign-send.repository.js';
 import type { LockedAccount } from '../../channel/inbound/ingest.js';
 import {
   fenceSendAttempt,
@@ -25,7 +31,9 @@ import {
 import {
   CORE_SEND_LIMITS,
   type CoreSendLimits,
+  releaseCampaignQuota,
   releaseSend,
+  reserveCampaignQuota,
   reserveSend,
   type SendWait,
 } from './send-rate.js';
@@ -81,15 +89,19 @@ async function load(tx: Tx, messageId: string): Promise<Row | undefined> {
   return rows[0] && { ...rows[0], sendAttempts: Number(rows[0].sendAttempts) };
 }
 
-/** The `message.send` v1 runner of the send queues; close() ends its Redis connection. */
+/** The `message.send` v1 and `campaign.send` v1 runners of the send queues; close() ends their
+ * Redis connection. */
 export function createSendHandlers(deps: {
   connect: () => Redis;
   limits?: CoreSendLimits;
   timing?: GatewayTiming;
   random?: () => number;
   now?: () => number;
+  /** The clock of the campaign rules (send window), apart from the send timing clock `now`. */
+  campaignNow?: () => number;
 }): { handlers: JobHandlers; close(): Promise<void> } {
   const { limits = CORE_SEND_LIMITS, now = Date.now } = deps;
+  const campaignNow = deps.campaignNow ?? now;
   let redis: Redis | undefined;
   const conn = () => (redis ??= deps.connect().on('error', () => undefined)); // awaited commands fail
 
@@ -257,8 +269,71 @@ export function createSendHandlers(deps: {
       if (decision.action === 'retry') return ctx.delay(decision.delayMs);
     },
   };
+  // S6-09c (erd.md decision 43): one campaign recipient. The not-yet-friend quota and the send
+  // limiter are reserved first (bulk share), then ONE transaction rechecks the rules and creates
+  // the message with attempt 0 claimed; the push and its result are the message.send runner's
+  // settle path. A dropped recipient has no messages row and frees both reservations. A re-run
+  // whose message exists settles it, never a second message. A job never throws; no logging.
+  const campaignRunner: JobRunner = {
+    async run(data, ctx): Promise<void> {
+      const { channelAccountId: account } = ctx;
+      if (account === undefined) return;
+      const recipientId = String(data.recipientId);
+      const settle = (messageId: string, sentAt: string) =>
+        runner.run({ messageId, priority: 'campaign' }, { ...ctx, addedAt: Date.parse(sentAt) });
+      let peek: PeekResult;
+      try {
+        peek = await ctx.inTenant((tx) => peekCampaignRecipient(tx, recipientId, account));
+      } catch {
+        return ctx.delay(result.SEND_RETRY_BASE_MS);
+      }
+      if (peek.kind === 'gone') return;
+      if (peek.kind === 'settle') return settle(peek.messageId, peek.messageSentAt);
+
+      const member = `${peek.externalMessageId}:0`;
+      const release = async () => {
+        await releaseSend(conn(), account, member).catch(() => undefined);
+        await releaseCampaignQuota(conn(), account, member).catch(() => undefined);
+      };
+      // ctx.delay / ctx.rateLimit throw (they never return): called outside every try below.
+      let quota: { ok: true } | { ok: false; waitMs: number };
+      let reserved: { ok: true } | SendWait = { ok: true };
+      try {
+        quota = await reserveCampaignQuota(conn(), account, member);
+        if (quota.ok)
+          reserved = await reserveSend(conn(), account, member, 'bulk', limits, deps.random);
+      } catch {
+        await release(); // nothing was sent
+        return ctx.delay(result.SEND_RETRY_BASE_MS);
+      }
+      if (!quota.ok) return ctx.delay(quota.waitMs);
+      if (!reserved.ok) {
+        await releaseCampaignQuota(conn(), account, member).catch(() => undefined);
+        // Only the bulk share is full: this job alone waits, staff sends keep the queue (inv. 6).
+        return reserved.scope === 'bulk'
+          ? ctx.delay(reserved.waitMs)
+          : ctx.rateLimit(reserved.waitMs);
+      }
+      let prepared: PrepareResult;
+      try {
+        prepared = await ctx.inTenant((tx) =>
+          prepareCampaignSend(tx, { recipientId, accountId: account, now: campaignNow() }),
+        );
+      } catch {
+        // Rolled back: no message, nothing pushed. The next run decides again.
+        await release();
+        return ctx.delay(result.SEND_RETRY_BASE_MS);
+      }
+      if (prepared.kind === 'dropped' || prepared.kind === 'gone') return release();
+      // A concurrent run created it meanwhile: same member, its reservation is that run's too.
+      if (prepared.kind === 'settle') return settle(prepared.messageId, prepared.messageSentAt);
+      // Attempt 0 is claimed: the settle path pushes it under the reservation held here. addedAt
+      // is the claim time, so a long wait on the limiter before it never makes the attempt stale.
+      return settle(prepared.messageId, prepared.sentAt);
+    },
+  };
   return {
-    handlers: { 'message.send': { 1: runner } },
+    handlers: { 'message.send': { 1: runner }, 'campaign.send': { 1: campaignRunner } },
     async close() {
       const current = redis;
       redis = undefined;
