@@ -128,6 +128,13 @@ export class SegmentService {
       if (codes.length === 0) return current;
       if (await repo.segmentInUse(tx, id)) throw fail(409, C.SEGMENT_IN_USE);
       const status = b.status ?? current.status;
+      if (
+        status === 'active' &&
+        current.status === 'archived' &&
+        current.branchId !== null &&
+        !(await repo.branchActive(tx, current.branchId))
+      )
+        throw scopedNotFound();
       const row = await repo.updateSegment(tx, id, current.version, {
         name: b.name ?? current.name,
         filter,

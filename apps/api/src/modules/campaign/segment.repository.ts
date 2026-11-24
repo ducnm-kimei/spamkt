@@ -99,7 +99,11 @@ export async function updateSegment(
     sql`UPDATE segments SET name = ${patch.name}, filter = ${JSON.stringify(patch.filter)}::jsonb,
       filter_version = ${patch.filterVersion}, status = ${patch.status}, version = version + 1,
       updated_at = now(),
-      archived_at = ${patch.status === 'archived' ? sql`now()` : sql`NULL`}
+      archived_at = ${
+        patch.status === 'archived'
+          ? sql`CASE WHEN status = 'archived' THEN archived_at ELSE now() END`
+          : sql`NULL`
+      }
       WHERE id = ${id}::uuid AND version = ${version} RETURNING ${COLUMNS}`,
   );
   return rows[0] === undefined ? undefined : strip(rows[0]);

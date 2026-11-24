@@ -247,6 +247,57 @@ describe('segments HTTP: rules', () => {
     expect(again.id).not.toBe(s.id);
   });
 
+  it('keeps archived_at on edits of an archived segment and clears it on restore', async () => {
+    const archivedAt = (id: string) =>
+      withTenant(tenant, async (tx) => {
+        const { rows } = await tx.execute<{ at: string | null }>(
+          sql`SELECT archived_at::text AS at FROM segments WHERE id = ${id}::uuid`,
+        );
+        return rows[0]?.at ?? null;
+      });
+    const s = await create('owner', { branchId: A });
+    const archived = await patch('owner', s, { status: 'archived' });
+    expect(archived.status, archived.text).toBe(200);
+    const first = await archivedAt(s.id);
+    expect(first).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 20));
+    const renamed = await patch('owner', json(archived.text) as unknown as Seg, {
+      name: `Nhóm ${uuidv7()}`,
+    });
+    expect(renamed.status, renamed.text).toBe(200);
+    expect(await archivedAt(s.id)).toBe(first);
+    const restored = await patch('owner', json(renamed.text) as unknown as Seg, {
+      status: 'active',
+    });
+    expect(restored.status, restored.text).toBe(200);
+    expect(await archivedAt(s.id)).toBeNull();
+  });
+
+  it('restoring an archived segment of a no longer active branch answers 404', async () => {
+    const gone = uuidv7();
+    await withTenant(tenant, (tx) =>
+      tx.insert(branches).values({ id: gone, tenantId: tenant, name: 'Gone' }),
+    );
+    const s = await create('owner', { branchId: gone });
+    const archived = await patch('owner', s, { status: 'archived' });
+    expect(archived.status, archived.text).toBe(200);
+    await withTenant(tenant, (tx) =>
+      tx.execute(sql`UPDATE branches SET status = 'archived', archived_at = now()
+        WHERE id = ${gone}::uuid`),
+    );
+    const restore = await patch('owner', json(archived.text) as unknown as Seg, {
+      status: 'active',
+    });
+    expect(codeOf(restore)).toBe('404 NOT_FOUND');
+    const after = await withTenant(tenant, async (tx) => {
+      const { rows } = await tx.execute<{ status: string }>(
+        sql`SELECT status FROM segments WHERE id = ${s.id}::uuid`,
+      );
+      return rows[0]?.status;
+    });
+    expect(after).toBe('archived');
+  });
+
   it('a segment used by a scheduled campaign cannot be changed or archived; a completed one can', async () => {
     const used = await create('owner', { branchId: A });
     await campaignOf(used, 'scheduled');
