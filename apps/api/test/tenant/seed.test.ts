@@ -257,9 +257,12 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     expect(DEMO_FIXTURE.plan).toBe(DEV_FULL_PLAN);
   });
 
-  it('gives the demo a dev_full subscription counting its active branches; a rerun keeps it', async () => {
-    await createSeedTenant(DEMO_FIXTURE, initialize);
-    const first = await subscriptionOf(DEMO_FIXTURE.tenantId);
+  it('a DEV_FULL_PLAN fixture gets a dev_full subscription counting its active branches; a rerun keeps it', async () => {
+    // A fresh tenant, not DEMO_FIXTURE: the shared test DB may hold the demo from an older seed
+    // (provisioning skips an existing tenant and keeps its subscription).
+    const fixture = { ...fresh(), plan: DEV_FULL_PLAN };
+    await createSeedTenant(fixture, initialize);
+    const first = await subscriptionOf(fixture.tenantId);
     expect(first).toHaveLength(1);
     expect(first[0]).toMatchObject({ code: 'dev_full', usedBranches: 2, usedUsers: 1 });
     const features = () =>
@@ -267,8 +270,8 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
         tx.select({ features: plans.features }).from(plans).where(eq(plans.code, 'dev_full')),
       );
     expect(await features()).toEqual([{ features: ['campaign'] }]);
-    await createSeedTenant(DEMO_FIXTURE, initialize);
-    expect(await subscriptionOf(DEMO_FIXTURE.tenantId)).toEqual(first);
+    await createSeedTenant(fixture, initialize);
+    expect(await subscriptionOf(fixture.tenantId)).toEqual(first);
     expect(await features()).toEqual([{ features: ['campaign'] }]);
   });
 
