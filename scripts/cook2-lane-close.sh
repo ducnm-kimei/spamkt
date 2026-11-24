@@ -101,4 +101,11 @@ if [ -d "$WT" ] && [ -z "$KEEP_WT" ]; then
     if [ -e "$WT" ]; then log "worktree $WT could not be removed"; else log "worktree $WT removed"; fi
   fi
 fi
+
+# 6. a slot is free now: open the next ready task (one pass, detached; COOK2_AUTOFILL=0 turns it off)
+if [ "${COOK2_AUTOFILL:-1}" != "0" ] && [ -x "$HERE/cook2-helpers/auto-fill.sh" ]; then
+  SPRINT=${TASK%%-*}
+  nohup "$HERE/cook2-helpers/auto-fill.sh" "$SPRINT" auto >>"$LOGF" 2>&1 </dev/null 9>&- &
+  log "auto-fill $SPRINT started (pid $!)"
+fi
 exit 0
