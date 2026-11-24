@@ -10,6 +10,7 @@ import {
   type EffectivePermissions,
   effectivePermissionsOf,
   type Permission,
+  PLAN_FEATURE_CAMPAIGN,
   type RoleGrants,
   type SystemRoleKey,
 } from '@spamkt/shared';
@@ -136,7 +137,7 @@ export const branchOf = (t: TenantWorld, loc: Loc): string | null =>
   loc === 'chain' ? null : loc === 'q1' ? t.q1 : t.q3;
 
 async function tenantWorld(label: string, bindHost: (host: string, tenantId: string) => void) {
-  const planId = await createTestPlan(50, 500);
+  const planId = await createTestPlan(50, 500, { features: [PLAN_FEATURE_CAMPAIGN] });
   const provisioned = await createProvisionedTenant({ planId, name: `Spa ${label}` });
   const tenantId = provisioned.tenantId;
   const host = `s122-${label}-${uuidv7().slice(-8)}.spa.localhost`;
@@ -263,6 +264,25 @@ export async function addCustomer(t: TenantWorld): Promise<string> {
     tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
       VALUES (${id}, ${t.tenantId}, ${branchId}, 'manual')`),
   );
+  return id;
+}
+
+/** S6-07a: a fresh chain-wide segment (branch_id null: only `all` scopes reach it), created by the
+ * tenant's owner. Explicit SQL as spa_app. */
+export async function addSegment(t: TenantWorld): Promise<string> {
+  const id = uuidv7();
+  await withTenant(t.tenantId, async (tx) => {
+    const [owner] = await tx
+      .select({ userId: userBranchRoles.userId })
+      .from(userBranchRoles)
+      .where(eq(userBranchRoles.roleId, t.roleIds.owner))
+      .limit(1);
+    if (owner === undefined) throw new Error('FIXTURE_OWNER_MISSING');
+    await tx.execute(sql`INSERT INTO segments (id, tenant_id, branch_id, name, filter, filter_version,
+        created_by)
+      VALUES (${id}, ${t.tenantId}, NULL, ${`Nhom ${id.slice(-12)}`}, '{"tiers":["vip"]}'::jsonb, 1,
+        ${owner.userId})`);
+  });
   return id;
 }
 

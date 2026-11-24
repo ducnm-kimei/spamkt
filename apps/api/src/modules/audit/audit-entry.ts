@@ -22,6 +22,7 @@ import {
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
   REMINDER_KINDS,
+  SEGMENT_FILTER_FIELDS,
   SLA_MINUTES_MAX,
   SLA_MINUTES_MIN,
   auditPermissionGrantSchema,
@@ -133,6 +134,7 @@ export const BRANCH_BOOKING_SETTING_FIELDS = [
 ] as const;
 // S4-05e: staff_skill.changed codes (ids and booleans only, never a name).
 export const STAFF_SKILL_CHANGED_FIELDS = ['is_doctor', 'status', 'services'] as const;
+export const SEGMENT_CHANGED_FIELDS = ['name', 'status', ...SEGMENT_FILTER_FIELDS] as const;
 export const SHIFT_TEMPLATE_CHANGED_FIELDS = ['name', 'status', 'segments'] as const;
 export const SHIFT_CHANGE_MODES = ['set', 'clear', 'copy_week', 'repeat_weeks', 'swap'] as const;
 const campaignFields = {
@@ -371,6 +373,11 @@ export const AUDIT_ACTIONS = Object.freeze({
       .refine(distinct),
     closuresAdded: count,
     closuresRemoved: count,
+  }),
+  'segment.changed': define('segment', BY_USER, REQUIRED, {
+    change: z.enum(['created', 'updated', 'archived', 'restored']),
+    branchId: uuid.nullable(),
+    fieldCodes: z.array(z.enum(SEGMENT_CHANGED_FIELDS)).min(1).max(13).refine(distinct),
   }),
   'shift_template.changed': define('shift_template', BY_USER, REQUIRED, {
     branchId: uuid,

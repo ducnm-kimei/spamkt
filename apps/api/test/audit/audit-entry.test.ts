@@ -105,6 +105,7 @@ describe('audit action catalogue', () => {
       'role.created',
       'role.deleted',
       'role.updated',
+      'segment.changed', // S6-07a
       'service.changed', // S4-05c
       'shift.changed', // S5-05b
       'shift_swap.cancelled', // S5-06c
@@ -754,6 +755,26 @@ describe('shift template audit action (S5-05a)', () => {
       { fieldCodes: ['name', 'name'] },
       { fieldCodes: ['reason'] },
       { segmentCount: -1 },
+    ])
+      rejection({ ...entry, after: { ...entry.after, ...extra } });
+  });
+});
+
+describe('segment audit action (S6-07a)', () => {
+  it('keeps change, branch and field codes, rejecting names and bad codes', () => {
+    const entry = {
+      action: 'segment.changed',
+      actor: user(),
+      objectId: uuidv7(),
+      after: { change: 'updated', branchId: null, fieldCodes: ['name', 'tiers', 'status'] },
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'segment', after: entry.after });
+    for (const extra of [
+      { name: 'VIP' },
+      { fieldCodes: [] },
+      { fieldCodes: ['name', 'name'] },
+      { fieldCodes: ['phone'] },
+      { change: 'deleted' },
     ])
       rejection({ ...entry, after: { ...entry.after, ...extra } });
   });

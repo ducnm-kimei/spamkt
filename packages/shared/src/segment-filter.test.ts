@@ -3,6 +3,9 @@ import {
   SEGMENT_FILTER_FIELDS,
   changedFilterFields,
   parseSegmentFilter,
+  segmentCreateSchema,
+  segmentListQuerySchema,
+  segmentPatchSchema,
   segmentFilterV1Schema,
   type SegmentFilterV1,
 } from './segment-filter.ts';
@@ -139,5 +142,50 @@ describe('buildSegmentWhere', () => {
   });
   it('unknown key throws', () => {
     expect(() => buildSegmentWhere({ phone: 'x' } as never)).toThrow(RangeError);
+  });
+});
+
+describe('segment API schemas (S6-07a)', () => {
+  const base = { name: 'VIP', branchId: null, filterVersion: 1, filter: {} };
+  it('accepts a valid create body and trims the name', () => {
+    expect(segmentCreateSchema.parse({ ...base, name: '  VIP  ' }).name).toBe('VIP');
+  });
+  it.each([
+    { filterVersion: 2 },
+    { name: '' },
+    { name: '   ' },
+    { name: 'x'.repeat(121) },
+    { filter: undefined },
+    { extra: 1 },
+  ])('rejects create body %j', (patch) => {
+    expect(segmentCreateSchema.safeParse({ ...base, ...patch }).success).toBe(false);
+  });
+  it('patch: rejects branchId, lone filter or filterVersion, bad version', () => {
+    expect(segmentPatchSchema.safeParse({ version: 1, name: 'A' }).success).toBe(true);
+    expect(segmentPatchSchema.safeParse({ version: 1, filterVersion: 1, filter: {} }).success).toBe(
+      true,
+    );
+    for (const bad of [
+      { version: 1, branchId: null },
+      { version: 1, filter: {} },
+      { version: 1, filterVersion: 1 },
+      { version: 0 },
+      { name: 'A' },
+    ])
+      expect(segmentPatchSchema.safeParse(bad).success).toBe(false);
+  });
+  it('list query defaults and bounds', () => {
+    expect(segmentListQuerySchema.parse({})).toEqual({ status: 'active', limit: 30 });
+    expect(segmentListQuerySchema.safeParse({ limit: '51' }).success).toBe(false);
+  });
+  it('filters with phone, skin, health or free text are INVALID_FILTER', () => {
+    for (const raw of [
+      { phone: '+84901234567' },
+      { skinType: 'dry' },
+      { allergy: ['x'] },
+      { note: 'x' },
+      { search: 'x' },
+    ])
+      expect(parseSegmentFilter(1, raw)).toEqual({ ok: false, code: 'INVALID_FILTER' });
   });
 });
