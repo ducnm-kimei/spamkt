@@ -27,8 +27,27 @@ export async function optedOutCustomerIds(
   tx: Tx,
   customerIds: readonly string[],
 ): Promise<Set<string>> {
-  if (customerIds.length === 0) return new Set();
-  const ids = customerIds.map((id) => z.uuid().parse(id));
+  // Postgres returns uuid::text lowercase; map back to every input spelling so that
+  // set.has(input) holds for any case the caller passed.
+  const byLower = new Map<string, string[]>();
+  for (const input of customerIds) {
+    const key = z.uuid().parse(input).toLowerCase();
+    byLower.set(key, [...(byLower.get(key) ?? []), input]);
+  }
+  const out = new Set<string>();
+  const unique = [...byLower.keys()];
+  for (let i = 0; i < unique.length; i += OPTED_OUT_BATCH) {
+    for (const id of await optedOutChunk(tx, unique.slice(i, i + OPTED_OUT_BATCH))) {
+      for (const input of byLower.get(id) ?? []) out.add(input);
+    }
+  }
+  return out;
+}
+
+// One bind parameter per id; stays well under the 65535 parameter limit of the wire protocol.
+const OPTED_OUT_BATCH = 10_000;
+
+async function optedOutChunk(tx: Tx, ids: readonly string[]): Promise<string[]> {
   const { rows } = await tx.execute<{ id: string }>(sql`SELECT i.id::text AS id
     FROM unnest(ARRAY[${sql.join(
       ids.map((id) => sql`${id}::uuid`),
@@ -44,5 +63,5 @@ export async function optedOutCustomerIds(
             AND coalesce(c.merged_into_id, c.id) = (
               SELECT coalesce(k.merged_into_id, k.id) FROM customers k
               WHERE k.tenant_id = current_setting('app.tenant_id')::uuid AND k.id = i.id)))`);
-  return new Set(rows.map((r) => r.id));
+  return rows.map((r) => r.id);
 }

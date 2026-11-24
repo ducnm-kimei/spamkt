@@ -130,6 +130,18 @@ it('batch: returns only the opted-out ids, merged lineage both ways, opt-in clea
   expect(await batch([a, b])).toEqual(new Set());
 });
 
+it('batch: an uppercase input id of an opted-out customer is returned as given', async () => {
+  const a = await customer();
+  const b = await customer();
+  await setStatus(a, 'opted_out');
+  const upper = a.toUpperCase();
+  const set = await batch([upper, b.toUpperCase()]);
+  expect(set.has(upper)).toBe(true);
+  expect(set).toEqual(new Set([upper]));
+  // Both spellings of the same id: each input string is in the set.
+  expect(await batch([a, upper])).toEqual(new Set([a, upper]));
+});
+
 it('batch: another tenant id is never in the set; no tenant context fails', async () => {
   await withTenant(f.foreignTenant, (tx) =>
     tx.execute(sql`INSERT INTO opt_outs(tenant_id,customer_id,status,source,changed_by,changed_at)
