@@ -73,6 +73,9 @@ const profile = {
   conversations: [],
   canEdit: false,
   canRevealPhone: false,
+  optedOut: false,
+  optedOutAt: null,
+  optOutSource: null,
 };
 const consentEntry = {
   id: uid(80),

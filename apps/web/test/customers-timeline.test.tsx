@@ -55,6 +55,9 @@ const profile = (conversations: unknown[] = []) => ({
   conversations,
   canEdit: false,
   canRevealPhone: false,
+  optedOut: false,
+  optedOutAt: null,
+  optOutSource: null,
 });
 const NOW_ISO = new Date().toISOString();
 const base = { at: NOW_ISO };

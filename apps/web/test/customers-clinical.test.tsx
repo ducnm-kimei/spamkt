@@ -70,6 +70,9 @@ const profile = {
   conversations: [],
   canEdit: false,
   canRevealPhone: false,
+  optedOut: false,
+  optedOutAt: null,
+  optOutSource: null,
 };
 const consentEntry = (status: 'granted' | 'withdrawn') => ({
   id: uid(80),

@@ -88,6 +88,9 @@ export const customerDetailSchema = z.strictObject({
   stage: z.enum(CUSTOMER_STAGES),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
+  optedOut: z.boolean(),
+  optedOutAt: z.iso.datetime().nullable(),
+  optOutSource: z.enum(['customer_keyword', 'staff']).nullable(),
   primaryBranch: z.strictObject({ id: z.uuid(), name: z.string() }),
   assignees: z
     .array(
@@ -230,6 +233,17 @@ export const mergeCustomerBodySchema = z.strictObject({
   mergedVersion: z.int().min(1),
 });
 export type MergeCustomerBody = z.infer<typeof mergeCustomerBodySchema>;
+
+/** S6-06c: staff opt-out / opt-in (reason is a closed code, never free text); both answer
+ * customerDetailSchema. */
+export const customerOptOutBodySchema = z.strictObject({
+  reasonCode: z.enum(['customer_request']),
+});
+export type CustomerOptOutBody = z.infer<typeof customerOptOutBodySchema>;
+export const customerOptInBodySchema = z.strictObject({
+  reasonCode: z.enum(['customer_request', 'entered_by_mistake']),
+});
+export type CustomerOptInBody = z.infer<typeof customerOptInBodySchema>;
 
 /** S3-11f: recorded phone duplicates (claim of one, phone held by the other), both sides in
  * customer.view; newest first, no cursor. Phones always masked; never a blind index or Zalo uid. */
