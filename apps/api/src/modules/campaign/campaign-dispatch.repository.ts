@@ -25,7 +25,7 @@ export async function campaignGate(tx: Tx): Promise<boolean> {
 }
 
 /**
- * Recipients of `row.filterSnapshot` (non-merged customers, ordered by id, at most
+ * Recipients of `row.filterSnapshot` (non-merged customers, threaded first then by id, at most
  * recipientsPerCampaign): with a user thread on the campaign's account → pending, else skipped
  * no_thread. Idempotent on (tenant_id, campaign_id, customer_id); a skipped/audience_changed row
  * that matches again with a thread goes back to pending. Returns the rows written.
@@ -33,14 +33,17 @@ export async function campaignGate(tx: Tx): Promise<boolean> {
 export async function snapshotRecipients(tx: Tx, row: CampaignRow): Promise<number> {
   const ids = await matchingCustomerIds(tx, (row.filterSnapshot ?? {}) as SegmentFilterV1);
   if (ids.length === 0) return 0;
+  // Threaded customers first: approval caps only them at the limit, so the LIMIT may cut
+  // surplus no_thread rows but never a customer who would receive the campaign.
   const { rows } = await tx.execute<{ customer: string; conversation: string | null }>(sql`
-    SELECT c.id::text AS customer, (SELECT cv.id::text FROM conversations cv
-        WHERE cv.customer_id = c.id AND cv.channel_account_id = ${row.channelAccountId}::uuid
-          AND cv.thread_type = 'user'
-        ORDER BY cv.last_inbound_at DESC NULLS LAST, cv.id LIMIT 1) AS conversation
-    FROM unnest(${sql.param(ids)}::uuid[]) AS i(id)
-    JOIN customers c ON c.id = i.id AND c.merged_into_id IS NULL
-    ORDER BY c.id LIMIT ${CAMPAIGN_LIMITS.recipientsPerCampaign}`);
+    SELECT s.id::text AS customer, s.conversation::text AS conversation FROM (
+      SELECT c.id, (SELECT cv.id FROM conversations cv
+          WHERE cv.customer_id = c.id AND cv.channel_account_id = ${row.channelAccountId}::uuid
+            AND cv.thread_type = 'user'
+          ORDER BY cv.last_inbound_at DESC NULLS LAST, cv.id LIMIT 1) AS conversation
+      FROM unnest(${sql.param(ids)}::uuid[]) AS i(id)
+      JOIN customers c ON c.id = i.id AND c.merged_into_id IS NULL) AS s
+    ORDER BY s.conversation IS NULL, s.id LIMIT ${CAMPAIGN_LIMITS.recipientsPerCampaign}`);
   let written = 0;
   for (let at = 0; at < rows.length; at += BATCH) {
     const batch = rows.slice(at, at + BATCH);

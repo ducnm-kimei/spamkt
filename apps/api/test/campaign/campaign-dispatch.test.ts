@@ -1,7 +1,7 @@
 // S6-09a: the campaign.dispatch runner waits for starts_at, checks plan and tenant, then moves
 // scheduled → running and snapshots recipients in one transaction; a re-snapshot brings back the
 // skipped/audience_changed rows that still match. Approve stores the request origin.
-import { PLAN_FEATURE_CAMPAIGN } from '@spamkt/shared';
+import { CAMPAIGN_LIMITS, PLAN_FEATURE_CAMPAIGN } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -194,6 +194,30 @@ it('leaves out merged customers and skips a thread on another account', async ()
     sorted([pendingOf(kept), noThread(elsewhere.id)]),
   );
 });
+
+it('keeps every threaded customer when the snapshot hits the recipient limit', async () => {
+  // Approval counts only threaded customers, so the LIMIT must cut the no_thread surplus,
+  // never a threaded customer whose id sorts after the unthreaded ones.
+  const day = freshDay();
+  const limit = CAMPAIGN_LIMITS.recipientsPerCampaign;
+  const lonely = Array.from({ length: limit }, () => uuidv7()).sort();
+  await withTenant(w.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at,
+        full_name)
+      SELECT i.id, ${w.tenant}, ${w.A}, 'manual', ${day.at}::timestamptz, 'Khach ' || i.id
+      FROM unnest(${sql.param(lonely)}::uuid[]) AS i(id)`),
+  );
+  const threaded = await customer(day, { thread: 'A' });
+  expect(threaded.id > lonely[lonely.length - 1]!).toBe(true);
+  const c = await scheduled(day.filter);
+  expect(await run(c.id)).toBeNull();
+  const { recipients } = await state(c.id);
+  expect(recipients).toHaveLength(limit);
+  expect(recipients.find((r) => r.customer === threaded.id)).toEqual(pendingOf(threaded));
+  expect(recipients.filter((r) => r.status === 'skipped' && r.reason === 'no_thread')).toHaveLength(
+    limit - 1,
+  );
+}, 60_000);
 
 it('changes nothing on a second run', async () => {
   const day = freshDay();
