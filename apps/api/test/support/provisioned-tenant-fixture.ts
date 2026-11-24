@@ -47,7 +47,7 @@ export async function createTestPlatformAdmin(): Promise<string> {
 export async function createTestPlan(
   maxBranches = 3,
   maxUsers = 10,
-  options: { listsFirst?: boolean } = {},
+  options: { listsFirst?: boolean; features?: string[] } = {},
 ): Promise<string> {
   const id = uuidv7();
   // `listsFirst`: the newest plan sorts first by code, so a capped listing (100 rows, ordered by code)
@@ -62,6 +62,7 @@ export async function createTestPlan(
       name: 'Test',
       maxBranches,
       maxUsers,
+      ...(options.features === undefined ? {} : { features: options.features }),
     }),
   );
   return id;

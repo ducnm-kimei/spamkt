@@ -16,6 +16,7 @@ import {
   addCustomer,
   addFailedMessage,
   addRole,
+  addSegment,
   addStaff,
   type Actor,
   type Loc,
@@ -119,6 +120,8 @@ export async function makeTarget(
       return { id: await addFailedMessage(tenant), loc: 'chain' };
     case 'customer':
       return { id: await addCustomer(tenant), loc: 'chain' };
+    case 'segment':
+      return { id: await addSegment(tenant), loc: 'chain' };
     case 'role':
       return { id: await addRole(tenant), loc: 'chain' };
     case 'pushSubscription': {

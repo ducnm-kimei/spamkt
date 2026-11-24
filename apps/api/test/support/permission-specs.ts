@@ -22,7 +22,8 @@ export type TargetKind =
   | 'channelAccount'
   | 'conversation'
   | 'message'
-  | 'customer';
+  | 'customer'
+  | 'segment';
 
 export interface TargetRef {
   readonly id: string;
@@ -472,6 +473,29 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
     note: 'callRoute fills :id only; the literal :tagId is no tag (404 after the permission and scope gates). Four cases: test/customer/customer-tags-http.test.ts.',
+  },
+  // S6-07a: segments (campaign.create over the segment's branch; fixture segments are chain-wide).
+  // Four cases with scope and tenant: test/campaign/segments-http.test.ts.
+  'GET /segments': { kind: 'none' },
+  'POST /segments': {
+    kind: 'none',
+    body: ({ tenant, actor }) => ({
+      branchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+      name: `Nhom ${uuidv7().slice(-12)}`,
+      filterVersion: 1,
+      filter: { tiers: ['vip'] },
+    }),
+    foreignBody: ({ foreign }) => ({
+      branchId: foreign.q1,
+      name: `Nhom ${uuidv7().slice(-12)}`,
+      filterVersion: 1,
+      filter: { tiers: ['vip'] },
+    }),
+  },
+  'GET /segments/:id': { kind: 'segment' },
+  'PATCH /segments/:id': {
+    kind: 'segment',
+    body: () => ({ version: 1, name: `Nhom ${uuidv7().slice(-12)}` }),
   },
   'GET /quick-replies': { kind: 'none' },
   'POST /quick-replies': {

@@ -1,6 +1,7 @@
 // S6-05a; US-CMP segments: versioned segment filter schema. Pure; no free text, phone or
 // skin/health fields (invariant 7).
 import { z } from 'zod';
+import { isWellFormedText } from './auth.ts';
 import {
   CUSTOMER_GENDERS,
   CUSTOMER_SOURCES,
@@ -100,4 +101,59 @@ export function parseSegmentFilter(version: number, raw: unknown): ParsedSegment
 /** Field codes whose values differ, in SEGMENT_FILTER_FIELDS order; never the values. */
 export function changedFilterFields(a: SegmentFilterV1, b: SegmentFilterV1): string[] {
   return SEGMENT_FILTER_FIELDS.filter((f) => JSON.stringify(a[f]) !== JSON.stringify(b[f]));
+}
+
+export const SEGMENT_ERROR_CODES = {
+  SEGMENT_IN_USE: 'SEGMENT_IN_USE',
+  SEGMENT_NAME_TAKEN: 'SEGMENT_NAME_TAKEN',
+  CAMPAIGN_DISABLED: 'CAMPAIGN_DISABLED',
+  VERSION_CONFLICT: 'VERSION_CONFLICT',
+} as const;
+export const SEGMENT_API_STATUSES = ['active', 'archived'] as const;
+
+const segmentName = z
+  .string()
+  .refine((s) => !s.includes('\u0000') && isWellFormedText(s), 'NUL or lone surrogate')
+  .transform((s) => s.trim())
+  .refine((s) => [...s].length >= 1 && [...s].length <= 120, 'not 1-120 chars');
+const filterBody = z.record(z.string(), z.unknown());
+
+export const segmentCreateSchema = z.strictObject({
+  name: segmentName,
+  branchId: z.uuid().nullable(),
+  filterVersion: z.literal(SEGMENT_FILTER_VERSION),
+  filter: filterBody,
+});
+export type SegmentCreateBody = z.infer<typeof segmentCreateSchema>;
+
+export const segmentPatchSchema = z
+  .strictObject({
+    version: z.number().int().min(1).max(2147483647),
+    name: segmentName.optional(),
+    filterVersion: z.literal(SEGMENT_FILTER_VERSION).optional(),
+    filter: filterBody.optional(),
+    status: z.enum(SEGMENT_API_STATUSES).optional(),
+  })
+  .refine((v) => (v.filter === undefined) === (v.filterVersion === undefined), {
+    message: 'filter and filterVersion go together',
+  });
+export type SegmentPatchBody = z.infer<typeof segmentPatchSchema>;
+
+export const segmentListQuerySchema = z.strictObject({
+  status: z.enum(SEGMENT_API_STATUSES).default('active'),
+  limit: z.coerce.number().int().min(1).max(50).default(30),
+  cursor: z.string().max(200).optional(),
+});
+export type SegmentListQuery = z.infer<typeof segmentListQuerySchema>;
+
+export interface SegmentDto {
+  id: string;
+  branchId: string | null;
+  name: string;
+  filterVersion: number;
+  filter: Record<string, unknown>;
+  status: 'active' | 'archived';
+  version: number;
+  createdAt: string;
+  updatedAt: string;
 }
