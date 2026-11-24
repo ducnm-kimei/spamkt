@@ -579,6 +579,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'edited_since_approval',
           'filter_snapshot',
           'filter_version',
+          'link_origin',
           'name',
           'pause_reason',
           'paused_at',

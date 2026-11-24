@@ -224,9 +224,11 @@ export async function transitionWorld() {
   };
   return {
     tenant,
+    otherTenant,
     actors,
     A,
     B,
+    accA,
     accB,
     segA,
     segA2,

@@ -35,6 +35,10 @@ type Changed = Extract<CampaignTransitionAudit, { action: 'campaign.config_chang
 const C = shared.CAMPAIGN_ERROR_CODES;
 const fail = (status: number, code: string) => new AppException(status, code);
 const sameId = (a: string | null, b: string) => a !== null && a.toLowerCase() === b.toLowerCase();
+/** campaigns.link_origin: the request origin when it fits CHECK campaigns_link_origin_format. */
+const LINK_ORIGIN = /^https?:\/\/[a-z0-9.-]+(:[0-9]{1,5})?$/;
+const linkOriginOf = (origin: string | undefined) =>
+  origin !== undefined && LINK_ORIGIN.test(origin) ? origin : null;
 const AUDIT_OF = {
   pending_approval: 'campaign.submitted',
   paused: 'campaign.paused',
@@ -282,6 +286,7 @@ export class CampaignTransitionService {
     raw: unknown,
     c: AuditContext | undefined,
     kind: 'approve' | 'reject' | 'schedule',
+    origin?: string,
   ) {
     return this.run(actor, 'approve', id, async (tx, p, row) => {
       if (!keyCovers(p, 'campaign.approve', row.branchId)) throw scopedNotFound();
@@ -319,7 +324,8 @@ export class CampaignTransitionService {
           sql`filter_snapshot = ${JSON.stringify(segment.filter)}::jsonb,
             filter_version = ${segment.filterVersion}, rules_snapshot = ${JSON.stringify(rules)}::jsonb,
             approved_by = ${actor.userId}::uuid, approved_at = clock_timestamp(),
-            edited_since_approval = false, rejection_reason = NULL`,
+            edited_since_approval = false, rejection_reason = NULL,
+            link_origin = ${linkOriginOf(origin)}`,
         ];
       }
       const saved = await applyCampaignTransition(tx, this.audit, {
@@ -337,16 +343,16 @@ export class CampaignTransitionService {
     });
   }
 
-  approve(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
-    return this.decide(actor, id, raw, c, 'approve');
+  approve(actor: Actor, id: string, raw: unknown, c?: AuditContext, origin?: string) {
+    return this.decide(actor, id, raw, c, 'approve', origin);
   }
 
   reject(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
     return this.decide(actor, id, raw, c, 'reject');
   }
 
-  schedule(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
-    return this.decide(actor, id, raw, c, 'schedule');
+  schedule(actor: Actor, id: string, raw: unknown, c?: AuditContext, origin?: string) {
+    return this.decide(actor, id, raw, c, 'schedule', origin);
   }
 
   /** paused|auto_paused → scheduled before the start, else running; never an edited campaign. */

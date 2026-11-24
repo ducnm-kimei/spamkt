@@ -186,6 +186,13 @@ const move = (
   );
 const KEY = 'campaign.create';
 const APPROVE = 'campaign.approve';
+/** As booking-link.controller: TenantMiddleware accepted this Host and SameOriginGuard checked its
+ * single value; the protocol follows the TRUST_PROXY policy, never a forwarded host header. */
+const originOf = (req: Request): string => {
+  const origin = new URL(`${req.protocol}://${req.headers.host!}`);
+  origin.hostname = origin.hostname.replace(/\.$/, '');
+  return origin.origin;
+};
 
 @ApiTags('campaign')
 @Controller('campaigns')
@@ -320,7 +327,9 @@ export class CampaignController {
   @move('approveCampaign', 'Approve a pending campaign: snapshot, schedule and dispatch job.')
   async approve(@Req() req: Request, @Param('id') id: string): Promise<CampaignDto> {
     scopeAccessOf(req, APPROVE);
-    return guarded(this.moves.approve(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+    return guarded(
+      this.moves.approve(actorOf(req), id, req.body as unknown, auditContextOf(req), originOf(req)),
+    );
   }
 
   @Post(':id/reject')
@@ -336,7 +345,15 @@ export class CampaignController {
   @move('scheduleCampaign', 'Schedule a draft or rejected campaign without the approval step.')
   async schedule(@Req() req: Request, @Param('id') id: string): Promise<CampaignDto> {
     scopeAccessOf(req, APPROVE);
-    return guarded(this.moves.schedule(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+    return guarded(
+      this.moves.schedule(
+        actorOf(req),
+        id,
+        req.body as unknown,
+        auditContextOf(req),
+        originOf(req),
+      ),
+    );
   }
 
   @Post(':id/resume')

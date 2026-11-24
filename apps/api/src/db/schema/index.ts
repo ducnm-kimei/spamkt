@@ -4285,6 +4285,8 @@ export const campaigns = pgTable(
     editedSinceApproval: boolean('edited_since_approval').notNull().default(false),
     completedAt: timestamp('completed_at', { withTimezone: true }),
     cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    // S6-09a (migration 0071): origin of the approve/schedule request, for campaign booking links.
+    linkOrigin: text('link_origin'),
     version: integer('version').notNull().default(1),
     ...timestamps(),
   },
@@ -4345,6 +4347,10 @@ export const campaigns = pgTable(
       sql`${t.startsAt} IS NOT NULL OR ${t.status} IN ('draft', 'cancelled')`,
     ),
     check('campaigns_approved_pair', sql`(${t.approvedBy} IS NULL) = (${t.approvedAt} IS NULL)`),
+    check(
+      'campaigns_link_origin_format',
+      sql`${t.linkOrigin} IS NULL OR ${t.linkOrigin} ~ '^https?://[a-z0-9.-]+(:[0-9]{1,5})?$'`,
+    ),
     check(
       'campaigns_approved',
       sql`${t.status} NOT IN ('scheduled', 'running', 'paused', 'auto_paused', 'completed') OR (${t.filterSnapshot} IS NOT NULL AND ${t.rulesSnapshot} IS NOT NULL AND ${t.approvedAt} IS NOT NULL)`,

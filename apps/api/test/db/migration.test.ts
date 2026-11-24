@@ -686,6 +686,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           'campaigns.edited_since_approval',
           'campaigns.filter_snapshot',
           'campaigns.filter_version',
+          'campaigns.link_origin',
           'campaigns.name',
           'campaigns.pause_reason',
           'campaigns.paused_at',

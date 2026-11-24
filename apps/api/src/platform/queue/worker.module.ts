@@ -46,6 +46,7 @@ import { createAppointmentNotifyHandlers } from '../../modules/booking/appointme
 import { createShiftNotifyHandlers } from '../../modules/shift/shift-notify.js';
 import { PENDING_OVERDUE_HANDLERS } from '../../modules/booking/appointment-overdue.job.js';
 import { APPOINTMENT_REMINDER_HANDLERS } from '../../modules/booking/appointment-reminder.job.js';
+import { CAMPAIGN_DISPATCH_HANDLERS } from '../../modules/campaign/campaign-dispatch.job.js';
 import { OPT_OUT_DETECT_HANDLERS } from '../../modules/customer/opt-out-detect.job.js';
 import { createSlaCheckHandlers } from '../../modules/chat/sla/sla-check.js';
 import { Queue, Worker } from 'bullmq';
@@ -110,6 +111,8 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
     },
     concurrency: 4,
   },
+  // S6-09a: campaign.dispatch starts a due campaign (scheduled → running + recipient snapshot).
+  { queue: 'campaign', handlers: { ...CAMPAIGN_DISPATCH_HANDLERS }, concurrency: 2 },
 ];
 
 /** The pub/sub event subscriptions of the production worker (S1-16m). */
