@@ -594,6 +594,21 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S6-03b, migration 0068: append-only campaign status history, created_at server-stamped.
+    'public.campaign_status_history': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'actor_user_id',
+          'campaign_id',
+          'from_status',
+          'id',
+          'reason_code',
+          'tenant_id',
+          'to_status',
+        ],
+      },
+    },
     // S4-03a, migration 0055: no DELETE of an appointment; keys, customer-supplied fields and
     // consent stay as written (keys_final). History is append-only, created_at server-stamped.
     'public.appointments': {
@@ -911,7 +926,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // branch_performers, staff_skills, appointments, appointment_reminders, appointment_status_history,
   // booking_links, appointment_holds, shift_templates, shift_template_segments, shifts, time_off_requests,
   // time_off_request_history, shift_swap_requests, shift_swap_request_history, opt_outs,
-  // opt_out_events, segments, campaigns (erd.md §2).
+  // opt_out_events, segments, campaigns, campaign_status_history (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT

@@ -477,6 +477,13 @@
       "when": 1794120000000,
       "tag": "0067_s6_segments_campaigns",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1794130000000,
+      "tag": "0068_s6_campaign_status_history",
+      "breakpoints": true
     }
   ]
 }

@@ -728,6 +728,16 @@ describe('migrations 0000-0003: tenant tables', () => {
           'tenant_id',
           'to_status',
         ]),
+        // S6-03b, migration 0068: append-only campaign status history, no created_at.
+        ...insert('campaign_status_history', [
+          'actor_user_id',
+          'campaign_id',
+          'from_status',
+          'id',
+          'reason_code',
+          'tenant_id',
+          'to_status',
+        ]),
         // S6-02a, migration 0066: append-only opt-out history, no created_at.
         ...insert('opt_out_events', [
           'action',
@@ -1771,6 +1781,170 @@ describe('migration 0067: segments and campaigns runtime privileges', () => {
             expect(await sqlState(q(`INSERT INTO ${table} DEFAULT VALUES`))).toBe('42501');
             await q('ROLLBACK TO SAVEPOINT campaign_probe');
           }
+        } finally {
+          await q('ROLLBACK');
+        }
+      };
+      if (role === 'spa_platform') {
+        await onRelayConnection(probe, platformConfig());
+      } else if (role === 'spa_gateway') {
+        await onGatewayConnection(probe);
+      } else {
+        await onRelayConnection(probe);
+      }
+    },
+  );
+});
+
+describe('migration 0068: campaign status history', () => {
+  const ids = () => ({
+    branch: uuidv7(),
+    user: uuidv7(),
+    account: uuidv7(),
+    segment: uuidv7(),
+    campaign: uuidv7(),
+  });
+  type Ids = ReturnType<typeof ids>;
+  type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
+  const useTenant = (tx: Tx, tenant: string) =>
+    tx.execute(sql`SELECT set_config('app.tenant_id', ${tenant}, true)`);
+  // Seeds one tenant with one campaign inside the caller's transaction, never committed.
+  const seed = async (tx: Tx, tenant: string, t: Ids) => {
+    await useTenant(tx, tenant);
+    await tx.insert(schema.branches).values({ id: t.branch, tenantId: tenant, name: 'Branch' });
+    await tx.execute(sql`INSERT INTO users (id, tenant_id, full_name, email)
+      VALUES (${t.user}, ${tenant}, 'Marketer', ${`${t.user}@spa.vn`})`);
+    await tx.execute(sql`INSERT INTO channel_accounts (id, tenant_id, branch_id, kind, created_by)
+      VALUES (${t.account}, ${tenant}, ${t.branch}, 'zalo_personal', ${t.user})`);
+    await tx.execute(sql`INSERT INTO segments (id, tenant_id, branch_id, name, filter, filter_version, created_by)
+      VALUES (${t.segment}, ${tenant}, ${t.branch}, 'VIP', '{"tags":[]}', 1, ${t.user})`);
+    await tx.execute(sql`INSERT INTO campaigns
+      (id, tenant_id, branch_id, channel_account_id, name, segment_id, template, created_by)
+      VALUES (${t.campaign}, ${tenant}, ${t.branch}, ${t.account}, 'Campaign', ${t.segment}, 'Hello', ${t.user})`);
+  };
+  const history = (
+    tenant: string,
+    campaign: string,
+    to: string,
+    opts: { from?: string | null; actor?: string | null; reason?: string | null; id?: string } = {},
+  ) => sql`INSERT INTO campaign_status_history
+    (id, tenant_id, campaign_id, from_status, to_status, actor_user_id, reason_code)
+    VALUES (${opts.id ?? uuidv7()}, ${tenant}, ${campaign}, ${opts.from ?? null}, ${to},
+      ${opts.actor ?? null}, ${opts.reason ?? null})`;
+
+  it('appends rows per tenant, rejects bad references and codes, and never changes a row', async () => {
+    const tenantA = await createTestTenant('Campaign history A');
+    const tenantB = await createTestTenant('Campaign history B');
+    const a = ids();
+    const b = ids();
+    const rollback = new Error('rollback campaign history test');
+    await expect(
+      withTenant(tenantA, async (tx) => {
+        await seed(tx, tenantB, b);
+        await tx.execute(history(tenantB, b.campaign, 'draft'));
+        await seed(tx, tenantA, a);
+
+        // Empty history for a new campaign.
+        expect(
+          (
+            await tx.execute(
+              sql`SELECT id FROM campaign_status_history WHERE campaign_id = ${a.campaign}`,
+            )
+          ).rows,
+        ).toEqual([]);
+
+        // Creation row: from_status NULL, actor NULL = system; created_at is server-stamped.
+        const first = uuidv7();
+        const second = uuidv7();
+        const created = await tx.execute(sql`${history(tenantA, a.campaign, 'draft', { id: first })}
+          RETURNING created_at`);
+        expect(created.rows[0]?.created_at).toEqual(expect.any(String));
+        await tx.execute(
+          history(tenantA, a.campaign, 'pending_approval', {
+            id: second,
+            from: 'draft',
+            actor: a.user,
+            reason: 'edited',
+          }),
+        );
+        const ordered = await tx.execute(sql`SELECT id, from_status, to_status, actor_user_id
+          FROM campaign_status_history WHERE campaign_id = ${a.campaign} ORDER BY created_at, id`);
+        expect(ordered.rows).toEqual([
+          { id: first, from_status: null, to_status: 'draft', actor_user_id: null },
+          {
+            id: second,
+            from_status: 'draft',
+            to_status: 'pending_approval',
+            actor_user_id: a.user,
+          },
+        ]);
+        // RLS: tenant A sees only its own rows.
+        expect(
+          (await tx.execute(sql`SELECT DISTINCT tenant_id FROM campaign_status_history`)).rows,
+        ).toEqual([{ tenant_id: tenantA }]);
+
+        const deny = async (statement: ReturnType<typeof sql>, code: string) => {
+          await tx.execute(sql`SAVEPOINT history_probe`);
+          const state = await sqlState(tx.execute(statement));
+          await tx.execute(sql`ROLLBACK TO SAVEPOINT history_probe`);
+          await tx.execute(sql`RELEASE SAVEPOINT history_probe`);
+          expect(state).toBe(code);
+        };
+        // WITH CHECK: a row of another tenant cannot be written from tenant A.
+        await deny(history(tenantB, b.campaign, 'draft'), '42501');
+        // Campaign or actor of another tenant.
+        await deny(history(tenantA, b.campaign, 'draft'), '23503');
+        await deny(history(tenantA, a.campaign, 'draft', { actor: b.user }), '23503');
+        // Codes outside the nine statuses or the shared reason_code regex.
+        await deny(history(tenantA, a.campaign, 'bogus'), '23514');
+        await deny(history(tenantA, a.campaign, 'draft', { from: 'bogus' }), '23514');
+        await deny(history(tenantA, a.campaign, 'paused', { reason: 'Bad Code' }), '23514');
+        // created_at is not insertable; no UPDATE, DELETE or TRUNCATE for spa_app.
+        await deny(
+          sql`INSERT INTO campaign_status_history (id, tenant_id, campaign_id, to_status, created_at)
+            VALUES (${uuidv7()}, ${tenantA}, ${a.campaign}, 'draft', now())`,
+          '42501',
+        );
+        await deny(
+          sql`UPDATE campaign_status_history SET to_status = 'running' WHERE id = ${first}`,
+          '42501',
+        );
+        await deny(sql`DELETE FROM campaign_status_history WHERE id = ${first}`, '42501');
+        await deny(sql`TRUNCATE campaign_status_history`, '42501');
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  });
+
+  it('fails without a tenant context on a fresh connection', async () => {
+    await onFreshConnection(async (q) => {
+      // 42704: unrecognized configuration parameter "app.tenant_id".
+      expect(await sqlState(q('SELECT count(*) FROM campaign_status_history'))).toBe('42704');
+    });
+  });
+
+  it.each(['spa_platform', 'spa_gateway', 'spa_relay'])(
+    '%s cannot select or insert campaign status history',
+    async (role) => {
+      const probe = async (q: Query) => {
+        expect(await q('SELECT current_user AS who')).toEqual([{ who: role }]);
+        await q('BEGIN');
+        try {
+          const tenant = uuidv7();
+          await q("SELECT set_config('app.tenant_id', $1, true)", [tenant]);
+          await q('SAVEPOINT history_role_probe');
+          expect(await sqlState(q('SELECT * FROM campaign_status_history'))).toBe('42501');
+          await q('ROLLBACK TO SAVEPOINT history_role_probe');
+          expect(
+            await sqlState(
+              q(
+                `INSERT INTO campaign_status_history (id, tenant_id, campaign_id, to_status)
+                  VALUES ($1, $2, $3, 'draft')`,
+                [uuidv7(), tenant, uuidv7()],
+              ),
+            ),
+          ).toBe('42501');
+          await q('ROLLBACK TO SAVEPOINT history_role_probe');
         } finally {
           await q('ROLLBACK');
         }

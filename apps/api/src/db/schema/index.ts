@@ -4367,3 +4367,50 @@ export const campaigns = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// S6-03b, migration 0068: append-only history of campaigns.status (erd.md §16). One row per
+// transition in the same transaction as the campaigns update; actor_user_id NULL = system;
+// reason_code is a code only (never the rejection reason). spa_app: SELECT + INSERT without
+// created_at; REVOKE UPDATE/DELETE plus append_only and no_truncate triggers.
+const campaignHistoryStatusCheck = (column: AnyPgColumn) =>
+  sql`${column} IN (${inList(CAMPAIGN_STATUSES)})`;
+
+export const campaignStatusHistory = pgTable(
+  'campaign_status_history',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    campaignId: uuid('campaign_id').notNull(),
+    fromStatus: text('from_status', { enum: CAMPAIGN_STATUSES }),
+    toStatus: text('to_status', { enum: CAMPAIGN_STATUSES }).notNull(),
+    actorUserId: uuid('actor_user_id'),
+    reasonCode: text('reason_code'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    unique('campaign_status_history_tenant_id_id_key').on(t.tenantId, t.id),
+    check('campaign_status_history_from_status', campaignHistoryStatusCheck(t.fromStatus)),
+    check('campaign_status_history_to_status', campaignHistoryStatusCheck(t.toStatus)),
+    check(
+      'campaign_status_history_reason_code_format',
+      sql`${t.reasonCode} ~ '^[a-z][a-z0-9_]{0,39}$'`,
+    ),
+    foreignKey({
+      name: 'campaign_status_history_campaign_fk',
+      columns: [t.tenantId, t.campaignId],
+      foreignColumns: [campaigns.tenantId, campaigns.id],
+    }),
+    foreignKey({
+      name: 'campaign_status_history_actor_fk',
+      columns: [t.tenantId, t.actorUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('campaign_status_history_campaign_idx').on(t.tenantId, t.campaignId, t.createdAt, t.id),
+    index('campaign_status_history_actor_idx')
+      .on(t.tenantId, t.actorUserId)
+      .where(sql`${t.actorUserId} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
