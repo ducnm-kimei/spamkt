@@ -71,3 +71,10 @@ export function effectiveCampaignSettings(raw: unknown): CampaignSettings {
     approvalRequired: pick(z.boolean(), 'approvalRequired', d.approvalRequired),
   };
 }
+
+// S6-03c: plan feature flag that unlocks the campaign module for a tenant.
+export const PLAN_FEATURE_CAMPAIGN = 'campaign';
+
+export function planHasCampaign(features: readonly string[]): boolean {
+  return features.includes(PLAN_FEATURE_CAMPAIGN);
+}

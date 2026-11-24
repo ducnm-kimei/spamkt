@@ -20,6 +20,7 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createLogger } from '@spamkt/logger';
+import { PLAN_FEATURE_CAMPAIGN } from '@spamkt/shared';
 import { type Env, processEnv } from './platform/config/config.module.js';
 
 /** The only database and host the seed writes to (compose.yaml `seed` service). */
@@ -35,6 +36,7 @@ export interface SeedPlan {
   readonly name: string;
   readonly maxBranches: number;
   readonly maxUsers: number;
+  readonly features?: readonly string[];
 }
 
 /**
@@ -49,6 +51,19 @@ export const TRIAL_PLAN: SeedPlan = Object.freeze({
   name: 'Dùng thử',
   maxBranches: 2,
   maxUsers: 10,
+});
+
+/**
+ * Dev plan of the demo tenant with the campaign feature (S6-03c). An already seeded dev DB keeps
+ * its subscription on 'trial' (existing plans and subscriptions are not changed).
+ */
+export const DEV_FULL_PLAN: SeedPlan = Object.freeze({
+  id: '0199f000-0000-7000-8000-00000000a002',
+  code: 'dev_full',
+  name: 'Dev đầy đủ',
+  maxBranches: 2,
+  maxUsers: 10,
+  features: Object.freeze([PLAN_FEATURE_CAMPAIGN]),
 });
 
 /** A seed fixture: fixed ids, so every run targets the same rows. */
@@ -71,7 +86,7 @@ export const DEMO_FIXTURE: SeedFixture = Object.freeze({
   tenantId: '0199f000-0000-7000-8000-00000000d001',
   name: 'Spa Demo',
   slug: 'demo',
-  plan: TRIAL_PLAN,
+  plan: DEV_FULL_PLAN,
   branches: Object.freeze([
     Object.freeze({ id: '0199f000-0000-7000-8000-00000000d101', name: 'Spa Demo - Cơ sở 1' }),
     Object.freeze({ id: '0199f000-0000-7000-8000-00000000d102', name: 'Spa Demo - Cơ sở 2' }),

@@ -14,6 +14,8 @@ export interface PlanDefinition {
   readonly name: string;
   readonly maxBranches: number;
   readonly maxUsers: number;
+  /** Plan features (text[]); when absent the column's DB default applies. */
+  readonly features?: readonly string[];
 }
 
 /**
@@ -24,7 +26,11 @@ export interface PlanDefinition {
  */
 export async function ensurePlan(plan: PlanDefinition): Promise<string | undefined> {
   return withPlatform(async (tx) => {
-    await tx.insert(plans).values(plan).onConflictDoNothing();
+    const { features, ...columns } = plan;
+    await tx
+      .insert(plans)
+      .values(features ? { ...columns, features: [...features] } : columns)
+      .onConflictDoNothing();
     const [row] = await tx.select({ id: plans.id }).from(plans).where(eq(plans.code, plan.code));
     return row?.id;
   });

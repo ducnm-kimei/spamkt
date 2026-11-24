@@ -3,6 +3,7 @@ import {
   CAMPAIGN_SETTINGS_DEFAULTS,
   campaignSettingsSchema,
   effectiveCampaignSettings,
+  planHasCampaign,
 } from './campaign-settings.ts';
 
 const ok = (v: unknown): boolean => campaignSettingsSchema.safeParse(v).success;
@@ -90,5 +91,17 @@ describe('effectiveCampaignSettings', () => {
       sendWindowEnd: '18:00',
       autoPauseErrorPct: 5,
     });
+  });
+});
+
+describe('planHasCampaign', () => {
+  it('is false for an empty feature list', () => {
+    expect(planHasCampaign([])).toBe(false);
+  });
+  it('is false when only other features are present', () => {
+    expect(planHasCampaign(['inventory'])).toBe(false);
+  });
+  it('is true when the campaign feature is present', () => {
+    expect(planHasCampaign(['campaign'])).toBe(true);
   });
 });

@@ -14,6 +14,7 @@
 //     behind, hidden by RLS (test/support/tenant-fixture.ts).
 //   - Host resolution of demo.spa.localhost through the real ConfiguredTenantResolver over a stub
 //     directory answering what lookup_tenant answers once step 2 ran (proven in the SQL suite).
+import { planHasCampaign } from '@spamkt/shared';
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -50,6 +51,7 @@ import { createBareTenant, setQuotas } from '../support/bare-tenant-fixture.js';
 import {
   databaseRefusal,
   DEMO_FIXTURE,
+  DEV_FULL_PLAN,
   type SeedFixture,
   seedRefusal,
   TRIAL_PLAN,
@@ -249,13 +251,25 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     expect(text).toContain(`VALUES ('${id}', '${code}', '${name}', ${maxBranches}, ${maxUsers})`);
   });
 
-  it('gives the demo a trial subscription counting its active branches; a rerun keeps it', async () => {
+  it('DEV_FULL_PLAN has the campaign feature, TRIAL_PLAN none', () => {
+    expect(planHasCampaign(DEV_FULL_PLAN.features ?? [])).toBe(true);
+    expect(planHasCampaign(TRIAL_PLAN.features ?? [])).toBe(false);
+    expect(DEMO_FIXTURE.plan).toBe(DEV_FULL_PLAN);
+  });
+
+  it('gives the demo a dev_full subscription counting its active branches; a rerun keeps it', async () => {
     await createSeedTenant(DEMO_FIXTURE, initialize);
     const first = await subscriptionOf(DEMO_FIXTURE.tenantId);
     expect(first).toHaveLength(1);
-    expect(first[0]).toMatchObject({ code: 'trial', usedBranches: 2, usedUsers: 1 });
+    expect(first[0]).toMatchObject({ code: 'dev_full', usedBranches: 2, usedUsers: 1 });
+    const features = () =>
+      withPlatform((tx) =>
+        tx.select({ features: plans.features }).from(plans).where(eq(plans.code, 'dev_full')),
+      );
+    expect(await features()).toEqual([{ features: ['campaign'] }]);
     await createSeedTenant(DEMO_FIXTURE, initialize);
     expect(await subscriptionOf(DEMO_FIXTURE.tenantId)).toEqual(first);
+    expect(await features()).toEqual([{ features: ['campaign'] }]);
   });
 
   it('keeps operator edits (plan and subscription quotas); usage above a quota is stored', async () => {
