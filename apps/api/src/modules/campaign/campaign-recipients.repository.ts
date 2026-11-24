@@ -1,0 +1,99 @@
+// S6-08d; CLAUDE.md invariants 1, 2, 7. Read-only recipients and history of one campaign inside
+// the caller's withTenant. Name and phone only inside customer.view (phone always masked),
+// conversation id only inside chat.view/chat.queue; otherwise null.
+import { type CampaignHistoryDto, type CampaignRecipientDto, maskPhone } from '@spamkt/shared';
+import { type SQL, sql } from 'drizzle-orm';
+import type { Tx } from '../../platform/db/index.js';
+import { nameOf } from '../chat/content-mask.js';
+import { type ConversationAccess, conversationScopeWhere } from '../chat/conversation-scope.js';
+import { encodeInboxCursor } from '../chat/inbox-cursor.js';
+import { type CustomerAccess, customerScopeWhere } from '../customer/customer-scope.js';
+
+const iso = (col: string) =>
+  sql.raw(`to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`);
+
+type RecipientRow = Omit<CampaignRecipientDto, 'name' | 'phone' | 'shortId'> & {
+  fullName: string | null;
+  displayName: string | null;
+  phone: string | null;
+  cursorAt: string;
+};
+
+export async function listRecipients(
+  tx: Tx,
+  campaignId: string,
+  customerAccess: CustomerAccess | undefined,
+  conversationAccess: ConversationAccess | undefined,
+  f: { status?: string | undefined; reason?: string | undefined },
+  limit: number,
+  after: { at: string; id: string } | undefined,
+) {
+  const seen: SQL = customerAccess === undefined ? sql`false` : customerScopeWhere(customerAccess);
+  const chat: SQL =
+    conversationAccess === undefined ? sql`false` : conversationScopeWhere(conversationAccess);
+  const status = f.status === undefined ? sql`` : sql`AND campaign_recipients.status = ${f.status}`;
+  const reason =
+    f.reason === undefined ? sql`` : sql`AND campaign_recipients.reason_code = ${f.reason}`;
+  const cursor =
+    after === undefined
+      ? sql``
+      : sql`AND (campaign_recipients.created_at, campaign_recipients.id)
+          < (${after.at}::timestamptz, ${after.id}::uuid)`;
+  const { rows } = await tx.execute<RecipientRow>(sql`
+    SELECT campaign_recipients.id::text AS id, campaign_recipients.customer_id::text AS "customerId",
+      CASE WHEN ${seen} THEN customers.full_name END AS "fullName",
+      CASE WHEN ${seen} THEN customers.display_name END AS "displayName",
+      CASE WHEN ${seen} THEN (SELECT i.value FROM customer_identities i
+        WHERE i.tenant_id = customers.tenant_id AND i.customer_id = customers.id
+          AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1) END AS phone,
+      CASE WHEN EXISTS (SELECT 1 FROM conversations
+        WHERE conversations.tenant_id = campaign_recipients.tenant_id
+          AND conversations.id = campaign_recipients.conversation_id AND ${chat})
+        THEN campaign_recipients.conversation_id::text END AS "conversationId",
+      campaign_recipients.status, campaign_recipients.reason_code AS "reasonCode",
+      ${iso('campaign_recipients.queued_at')} AS "queuedAt",
+      ${iso('campaign_recipients.decided_at')} AS "decidedAt",
+      to_char(campaign_recipients.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+        AS "cursorAt"
+    FROM campaign_recipients
+    JOIN customers ON customers.tenant_id = campaign_recipients.tenant_id
+      AND customers.id = campaign_recipients.customer_id
+    WHERE campaign_recipients.campaign_id = ${campaignId}::uuid ${status} ${reason} ${cursor}
+    ORDER BY campaign_recipients.created_at DESC, campaign_recipients.id DESC
+    LIMIT ${limit + 1}`);
+  const head = rows.slice(0, limit);
+  const last = head.at(-1);
+  return {
+    items: head.map((r): CampaignRecipientDto => ({
+      id: r.id,
+      customerId: r.customerId,
+      shortId: r.customerId.slice(0, 4),
+      name: nameOf(r.fullName ?? r.displayName, false),
+      phone: r.phone === null ? null : maskPhone(r.phone),
+      conversationId: r.conversationId,
+      status: r.status,
+      reasonCode: r.reasonCode,
+      queuedAt: r.queuedAt,
+      decidedAt: r.decidedAt,
+    })),
+    nextCursor:
+      rows.length > limit && last !== undefined ? encodeInboxCursor(last.cursorAt, last.id) : null,
+  };
+}
+
+/** Status transitions oldest first; only the five public fields (never a rejection reason). */
+export async function listHistory(tx: Tx, campaignId: string): Promise<CampaignHistoryDto[]> {
+  const { rows } = await tx.execute<CampaignHistoryDto & Record<string, unknown>>(sql`
+    SELECT h.from_status AS "fromStatus", h.to_status AS "toStatus",
+      h.actor_user_id::text AS "actorUserId", h.reason_code AS "reasonCode",
+      ${iso('h.created_at')} AS "createdAt"
+    FROM campaign_status_history h WHERE h.campaign_id = ${campaignId}::uuid
+    ORDER BY h.created_at, h.id LIMIT 500`);
+  return rows.map((r) => ({
+    fromStatus: r.fromStatus,
+    toStatus: r.toStatus,
+    actorUserId: r.actorUserId,
+    reasonCode: r.reasonCode,
+    createdAt: r.createdAt,
+  }));
+}
