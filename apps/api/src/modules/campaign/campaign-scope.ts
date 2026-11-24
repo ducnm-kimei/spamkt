@@ -1,7 +1,7 @@
 // S6-07a; CLAUDE.md invariants 1, 2. Campaign permission and scope helpers.
 import { type EffectivePermissions, planHasCampaign, scopeOf } from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
-import { segments } from '../../db/schema/index.js';
+import { or, type SQL, sql } from 'drizzle-orm';
+import { campaigns, segments } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { requireAny } from '../booking/booking-access.js';
@@ -10,14 +10,37 @@ import { scopePredicate, type ScopedResource } from '../rbac/scope-sql.js';
 export const requireCampaignCreate = (p: EffectivePermissions): void =>
   requireAny(p, ['campaign.create']);
 
+export const requireCampaignView = (p: EffectivePermissions): void =>
+  requireAny(p, ['campaign.create', 'campaign.approve']);
+
+type CampaignKey = 'campaign.create' | 'campaign.approve';
+
 /** Pure: spa-wide (null) needs `all`; a branch needs `all` or the branch in the set. */
-export function campaignBranchCovered(p: EffectivePermissions, branchId: string | null): boolean {
-  const scope = scopeOf(p, 'campaign.create');
+export function keyCovers(
+  p: EffectivePermissions,
+  key: CampaignKey,
+  branchId: string | null,
+): boolean {
+  const scope = scopeOf(p, key);
   if (scope === undefined) return false;
   if (scope.all) return true;
   if (branchId === null) return false;
   const id = branchId.toLowerCase();
   return scope.branchIds.some((b) => b.toLowerCase() === id);
+}
+
+export const campaignBranchCovered = (p: EffectivePermissions, branchId: string | null): boolean =>
+  keyCovers(p, 'campaign.create', branchId);
+
+/** Campaigns a creator or approver may read; renders "campaigns"."branch_id": never alias campaigns. */
+export function campaignViewWhere(p: EffectivePermissions, userId: string): SQL {
+  const parts = (['campaign.create', 'campaign.approve'] as const).flatMap((key) => {
+    const scope = scopeOf(p, key);
+    return scope === undefined
+      ? []
+      : [scopePredicate({ branchId: campaigns.branchId }, { userId, scope })];
+  });
+  return parts.length === 0 ? sql`false` : sql`(${or(...parts)!})`;
 }
 
 const SEGMENT_RESOURCE: ScopedResource = { branchId: segments.branchId };

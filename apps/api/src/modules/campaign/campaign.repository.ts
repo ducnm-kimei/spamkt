@@ -1,0 +1,150 @@
+// S6-08a; migration campaigns grants. All calls run in the service's withTenant transaction (RLS).
+import type { CampaignDto, SegmentFilterV1 } from '@spamkt/shared';
+import { type SQL, sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import type { Tx } from '../../platform/db/index.js';
+import { isUuid } from '../booking/booking-access.js';
+import { encodeInboxCursor } from '../chat/inbox-cursor.js';
+import { matchingCustomerIds } from './segment-preview.repository.js';
+
+export type CampaignRow = CampaignDto;
+type Row = CampaignRow & { cursorAt: string } & Record<string, unknown>;
+const iso = (col: SQL) => sql`to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+const c = (name: string) => sql.raw(`campaigns.${name}`);
+export const CAMPAIGN_PROJECTION = sql`campaigns.id::text AS id, campaigns.branch_id::text AS "branchId",
+  campaigns.channel_account_id::text AS "channelAccountId", campaigns.kind, campaigns.name,
+  campaigns.status, campaigns.segment_id::text AS "segmentId", campaigns.template,
+  campaigns.filter_snapshot AS "filterSnapshot", campaigns.filter_version::int AS "filterVersion",
+  campaigns.rules_snapshot AS "rulesSnapshot", ${iso(c('starts_at'))} AS "startsAt",
+  campaigns.created_by::text AS "createdBy", campaigns.approved_by::text AS "approvedBy",
+  ${iso(c('approved_at'))} AS "approvedAt", campaigns.rejection_reason AS "rejectionReason",
+  campaigns.paused_by::text AS "pausedBy", campaigns.pause_reason AS "pauseReason",
+  ${iso(c('paused_at'))} AS "pausedAt", campaigns.edited_since_approval AS "editedSinceApproval",
+  ${iso(c('completed_at'))} AS "completedAt", ${iso(c('cancelled_at'))} AS "cancelledAt",
+  campaigns.version, ${iso(c('created_at'))} AS "createdAt", ${iso(c('updated_at'))} AS "updatedAt",
+  to_char(campaigns.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"`;
+const strip = (row: Row): CampaignRow => {
+  const rest: Partial<Row> = { ...row };
+  delete rest.cursorAt;
+  return rest as CampaignRow;
+};
+const rowsOf = async (tx: Tx, query: SQL) => (await tx.execute<Row>(query)).rows;
+
+export async function findCampaign(
+  tx: Tx,
+  where: SQL,
+  id: string,
+  lock: boolean,
+): Promise<CampaignRow | undefined> {
+  if (!isUuid(id)) return undefined;
+  const row = (
+    await rowsOf(
+      tx,
+      sql`SELECT ${CAMPAIGN_PROJECTION} FROM campaigns WHERE ${where} AND campaigns.id = ${id}::uuid
+        ${lock ? sql`FOR UPDATE` : sql``}`,
+    )
+  )[0];
+  return row === undefined ? undefined : strip(row);
+}
+
+export async function listCampaigns(
+  tx: Tx,
+  where: SQL,
+  f: { status?: string | undefined; branchId?: string | undefined },
+  limit: number,
+  after: { at: string; id: string } | undefined,
+) {
+  const status = f.status === undefined ? sql`` : sql`AND campaigns.status = ${f.status}`;
+  const branch =
+    f.branchId === undefined ? sql`` : sql`AND campaigns.branch_id = ${f.branchId}::uuid`;
+  const cursor =
+    after === undefined
+      ? sql``
+      : sql`AND (campaigns.created_at, campaigns.id) < (${after.at}::timestamptz, ${after.id}::uuid)`;
+  const page = await rowsOf(
+    tx,
+    sql`SELECT ${CAMPAIGN_PROJECTION} FROM campaigns WHERE ${where} ${status} ${branch} ${cursor}
+      ORDER BY campaigns.created_at DESC, campaigns.id DESC LIMIT ${limit + 1}`,
+  );
+  const head = page.slice(0, limit);
+  const last = head.at(-1);
+  return {
+    items: head.map(strip),
+    nextCursor:
+      page.length > limit && last !== undefined ? encodeInboxCursor(last.cursorAt, last.id) : null,
+  };
+}
+
+export async function insertCampaign(
+  tx: Tx,
+  userId: string,
+  b: {
+    name: string;
+    branchId: string;
+    channelAccountId: string;
+    segmentId: string;
+    template: string;
+    startsAt: string | null;
+  },
+): Promise<CampaignRow> {
+  const id = uuidv7();
+  const rows = await rowsOf(
+    tx,
+    sql`INSERT INTO campaigns (id, tenant_id, branch_id, channel_account_id, kind, name, status,
+        segment_id, template, starts_at, created_by)
+      VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${b.branchId}::uuid,
+        ${b.channelAccountId}::uuid, 'broadcast', ${b.name}, 'draft', ${b.segmentId}::uuid,
+        ${b.template}, ${b.startsAt}::timestamptz, ${userId}::uuid)
+      RETURNING ${CAMPAIGN_PROJECTION}`,
+  );
+  await tx.execute(sql`INSERT INTO campaign_status_history (id, tenant_id, campaign_id, from_status,
+      to_status, actor_user_id, reason_code)
+    VALUES (${uuidv7()}::uuid, current_setting('app.tenant_id')::uuid, ${id}::uuid, NULL, 'draft',
+      ${userId}::uuid, NULL)`);
+  return strip(rows[0]!);
+}
+
+export async function channelAccountUsable(
+  tx: Tx,
+  accountId: string,
+  branchId: string,
+): Promise<boolean> {
+  const { rows } = await tx.execute(sql`SELECT 1 FROM channel_accounts
+    WHERE id = ${accountId}::uuid AND branch_id = ${branchId}::uuid
+      AND lifecycle = 'active'`);
+  return rows.length > 0;
+}
+
+export async function segmentForCampaign(
+  tx: Tx,
+  segWhere: SQL,
+  segmentId: string,
+  branchId: string,
+): Promise<{ id: string; filterVersion: number; filter: unknown } | undefined> {
+  const { rows } = await tx.execute<{ id: string; filterVersion: number; filter: unknown }>(
+    sql`SELECT segments.id::text AS id, segments.filter_version::int AS "filterVersion", segments.filter
+      FROM segments WHERE ${segWhere} AND segments.id = ${segmentId}::uuid
+        AND segments.status = 'active'
+        AND (segments.branch_id IS NULL OR segments.branch_id = ${branchId}::uuid)`,
+  );
+  return rows[0];
+}
+
+/** Customers matching the filter with a user thread on the account. The ids are joined from unnest,
+ * not `= ANY(array)` (see sampleCustomers: ANY seq-scans and times out on large id lists). */
+export async function countRecipientCandidates(
+  tx: Tx,
+  filter: SegmentFilterV1,
+  accountId: string,
+): Promise<number> {
+  const ids = await matchingCustomerIds(tx, filter);
+  if (ids.length === 0) return 0;
+  const { rows } = await tx.execute<{
+    n: number;
+  }>(sql`SELECT count(DISTINCT cv.customer_id)::int AS n
+    FROM unnest(${sql.param(ids)}::uuid[]) AS i(id)
+    JOIN conversations cv ON cv.tenant_id = current_setting('app.tenant_id')::uuid
+      AND cv.customer_id = i.id AND cv.channel_account_id = ${accountId}::uuid
+      AND cv.thread_type = 'user'`);
+  return rows[0]?.n ?? 0;
+}

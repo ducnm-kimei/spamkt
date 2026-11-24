@@ -82,3 +82,4 @@ export * from './campaign-rules.ts';
 export * from './campaign-auto-pause.ts';
 export * from './opt-out-keyword.ts';
 export * from './campaign-settings.ts';
+export * from './campaign-api.ts';
