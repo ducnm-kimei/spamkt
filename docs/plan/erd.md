@@ -1413,7 +1413,7 @@ CHECK đã duyệt: `status NOT IN ('scheduled','running','paused','auto_paused'
 
 Index `(tenant_id, campaign_id, created_at, id)`, `(tenant_id, actor_user_id) WHERE actor_user_id IS NOT NULL`. Mỗi chuyển trạng thái ghi cùng transaction với `campaigns`. Cố ý không có `branch_id`: phạm vi lọc bằng JOIN `campaigns`. GRANT `spa_app`: SELECT, INSERT theo cột (không `created_at`); **REVOKE UPDATE, DELETE**; trigger `refuse_update_delete()` + `refuse_truncate()`.
 
-### `campaign_recipients` (S6-04)
+### `campaign_recipients` (S6-04a, migration 0069)
 
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
