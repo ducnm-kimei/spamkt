@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CAMPAIGN_PUSH_KINDS } from './push.ts';
 import {
   CHAT_NOTE_ERROR_CODES,
   conversationDetailSchema,
@@ -391,6 +392,7 @@ describe('notification schemas (S3-07c)', () => {
     readAt: null,
     conversation: { id, name: 'Chi Lan' },
     noteId: id,
+    campaign: null,
   };
   it('names the kinds of the notifications table', () => {
     expect(NOTIFICATION_KINDS).toEqual([
@@ -424,7 +426,7 @@ describe('notification schemas (S3-07c)', () => {
   });
   it('an item is strict; out of scope it carries no conversation and no note', () => {
     expect(notificationItemSchema.parse(entry)).toEqual(entry);
-    const hidden = { ...entry, kind: 'assigned', conversation: null, noteId: null };
+    const hidden = { ...entry, kind: 'assigned', conversation: null, noteId: null, campaign: null };
     expect(notificationItemSchema.parse(hidden)).toEqual(hidden);
     for (const kind of [
       'time_off_requested',
@@ -435,6 +437,13 @@ describe('notification schemas (S3-07c)', () => {
       const shift = { ...entry, kind, conversation: null, noteId: null };
       expect(notificationItemSchema.parse(shift), kind).toEqual(shift);
     }
+    for (const kind of CAMPAIGN_PUSH_KINDS) {
+      const campaign = { ...entry, kind, conversation: null, noteId: null, campaign: { id } };
+      expect(notificationItemSchema.parse(campaign), kind).toEqual(campaign);
+    }
+    expect(
+      notificationItemSchema.safeParse({ ...entry, campaign: { id, name: 'x' } }).success,
+    ).toBe(false);
     expect(notificationItemSchema.safeParse({ ...entry, readAt: at }).success).toBe(true);
     for (const key of ['customerId', 'title', 'body', 'refId', 'userId']) {
       expect(notificationItemSchema.safeParse({ ...entry, [key]: 'x' }).success, key).toBe(false);

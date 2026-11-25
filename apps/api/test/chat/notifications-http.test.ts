@@ -223,7 +223,7 @@ describe('GET /notifications and POST /notifications/read', () => {
     expect(sale.items[1]).toMatchObject({ conversation: masked, noteId: null });
     expect(sale.unreadCount).toBe(2);
     expect(Object.keys(sale.items[0]!).sort()).toEqual(
-      ['conversation', 'createdAt', 'id', 'kind', 'noteId', 'readAt'].sort(),
+      ['campaign', 'conversation', 'createdAt', 'id', 'kind', 'noteId', 'readAt'].sort(),
     );
     [saleMention, saleAssigned] = [sale.items[0]!.id, sale.items[1]!.id];
   });
@@ -285,6 +285,68 @@ describe('GET /notifications and POST /notifications/read', () => {
     ]);
     expect(reply.text).not.toContain(conv.id);
     expect(reply.text).not.toContain(PHONE);
+  });
+
+  it('campaign kinds carry the campaign id only while the caller still passes its view scope', async () => {
+    const campaignId = uuidv7();
+    const segmentId = uuidv7();
+    await withTenant(ta, async (tx) => {
+      const acc = (
+        await tx.execute<{ id: string }>(
+          sql`SELECT id FROM channel_accounts WHERE branch_id = ${B} LIMIT 1`,
+        )
+      ).rows[0]!;
+      await tx.execute(sql`INSERT INTO segments (id, tenant_id, branch_id, name, filter,
+          filter_version, created_by) VALUES (${segmentId}, ${ta}, ${B}, 'S', '{}'::jsonb, 1,
+          ${u.mgrB.userId})`);
+      await tx.execute(sql`INSERT INTO campaigns (id, tenant_id, branch_id, channel_account_id,
+          name, segment_id, template, created_by)
+        VALUES (${campaignId}, ${ta}, ${B}, ${acc.id}, 'Campaign', ${segmentId}, 'Hello',
+          ${u.mgrB.userId})`);
+    });
+    const insert = (kind: string, userId: string) =>
+      withTenant(ta, async (tx) => {
+        const id = uuidv7();
+        await tx.execute(sql`INSERT INTO notifications (id, tenant_id, user_id, kind,
+            conversation_id, ref_id, dedupe_key)
+          VALUES (${id}, ${ta}, ${userId}, ${kind}, NULL, ${campaignId}, ${`fixture:${id}`})`);
+        return id;
+      });
+    const own = await insert('campaign_auto_paused', u.mgrB.userId);
+    const sale = await insert('campaign_auto_paused', u.counter.userId);
+    const assigned = (await rows(ta, u.mgrB.userId, 1))[0]!;
+    const byId = async (who: SignedIn) =>
+      new Map((await listed(who, '?limit=50')).items.map((item) => [item.id, item]));
+    const before = await byId(u.mgrB);
+    expect(before.get(own)!.campaign).toEqual({ id: campaignId });
+    expect(before.get(assigned)!.campaign).toBeNull();
+    // A sale has no campaign permission: the row stays listed, without the campaign.
+    expect((await byId(u.counter)).get(sale)!.campaign).toBeNull();
+    // Downgrade the manager to a sale role: the same row loses the campaign.
+    const saleRole = await withTenant(ta, async (tx) => {
+      const found = await tx.execute<{ id: string }>(
+        sql`SELECT id FROM roles WHERE system_key = 'sale'`,
+      );
+      return found.rows[0]!.id;
+    });
+    const saved = await withTenant(ta, async (tx) => {
+      const found = await tx.execute<{ roleId: string }>(
+        sql`SELECT role_id AS "roleId" FROM user_branch_roles WHERE user_id = ${u.mgrB.userId}`,
+      );
+      await tx.execute(
+        sql`UPDATE user_branch_roles SET role_id = ${saleRole} WHERE user_id = ${u.mgrB.userId}`,
+      );
+      return found.rows[0]!.roleId;
+    });
+    try {
+      expect((await byId(u.mgrB)).get(own)!.campaign).toBeNull();
+    } finally {
+      await withTenant(ta, (tx) =>
+        tx.execute(
+          sql`UPDATE user_branch_roles SET role_id = ${saved} WHERE user_id = ${u.mgrB.userId}`,
+        ),
+      );
+    }
   });
 
   it('keyset pages: no repeat, no gap, also on equal instants; 400 on a bad cursor or limit', async () => {

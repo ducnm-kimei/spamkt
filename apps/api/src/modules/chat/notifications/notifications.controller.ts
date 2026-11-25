@@ -37,6 +37,9 @@ export class NotificationConversationDto {
   })
   name!: string | null;
 }
+export class NotificationCampaignDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+}
 export class NotificationItemDto implements NotificationItem {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ enum: NOTIFICATION_KINDS }) kind!: NotificationItem['kind'];
@@ -55,6 +58,12 @@ export class NotificationItemDto implements NotificationItem {
     description: 'The note of a mention, only while its conversation is visible.',
   })
   noteId!: string | null;
+  @ApiProperty({
+    type: NotificationCampaignDto,
+    nullable: true,
+    description: 'Only for campaign kinds, while the caller still passes the campaign view scope.',
+  })
+  campaign!: NotificationItem['campaign'];
 }
 export class NotificationListDto implements NotificationList {
   @ApiProperty({ type: [NotificationItemDto], maxItems: MAX }) items!: NotificationItemDto[];
@@ -73,6 +82,7 @@ export class MarkNotificationsReadResultDto implements MarkNotificationsReadResu
 }
 export const NOTIFICATION_MODELS = {
   NotificationConversationDto,
+  NotificationCampaignDto,
   NotificationItemDto,
   NotificationListDto,
   MarkNotificationsReadResultDto,

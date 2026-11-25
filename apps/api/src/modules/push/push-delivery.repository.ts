@@ -248,3 +248,36 @@ export async function findDeliverableScheduleNotification(
             AND b.status = 'active')))`);
   return rows[0];
 }
+
+export type DeliverableCampaignNotification = {
+  readonly userId: string;
+  readonly kind: 'campaign_pending_approval' | 'campaign_decided' | 'campaign_auto_paused';
+  readonly campaignId: string;
+  readonly createdAt: Date | string;
+  readonly branchId: string;
+  readonly createdBy: string | null;
+};
+
+/** Campaign notifications: age, unread state and the campaign's state for the kind. Selects no
+ * name. Audience scope is checked later, at send time (campaignVisible). */
+export async function findDeliverableCampaignNotification(
+  tx: Tx,
+  notificationId: string,
+  maxAgeS: number,
+): Promise<DeliverableCampaignNotification | undefined> {
+  const { rows } = await tx.execute<DeliverableCampaignNotification>(sql`SELECT
+      n.user_id AS "userId", n.kind, n.ref_id AS "campaignId", n.created_at AS "createdAt",
+      c.branch_id AS "branchId", c.created_by AS "createdBy"
+    FROM notifications n
+    JOIN campaigns c ON c.tenant_id = n.tenant_id AND c.id = n.ref_id
+    WHERE n.id = ${notificationId} AND n.created_at >= now() - make_interval(secs => ${maxAgeS})
+      AND n.read_at IS NULL AND n.conversation_id IS NULL AND n.ref_id IS NOT NULL
+      AND n.kind IN ('campaign_pending_approval', 'campaign_decided', 'campaign_auto_paused')
+      AND ((n.kind = 'campaign_pending_approval' AND c.status = 'pending_approval')
+        OR (n.kind = 'campaign_auto_paused' AND c.status = 'auto_paused')
+        OR (n.kind = 'campaign_decided' AND c.created_by = n.user_id AND EXISTS (
+          SELECT 1 FROM campaign_status_history h
+          WHERE h.tenant_id = n.tenant_id AND h.campaign_id = c.id
+            AND h.from_status = 'pending_approval' AND h.to_status IN ('scheduled', 'rejected'))))`);
+  return rows[0];
+}

@@ -65,6 +65,9 @@ describe('pushGroupOf', () => {
       'time_off_decided',
       'shift_changed',
       'appointments_affected',
+      'campaign_pending_approval',
+      'campaign_decided',
+      'campaign_auto_paused',
     ]);
     expect(
       ['message', 'queue', 'mention', 'assigned', 'sla'].map((k) => pushGroupOf(k as never)),

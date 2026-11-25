@@ -4,8 +4,8 @@
 // NOW (no access: the join is false), so a row the caller no longer sees keeps only its kind and
 // time. Names are raw here (the service masks them unless phoneFull). The read marker is the only
 // column written (grant: read_at, updated_at).
-import { type Scope, UNREAD_COUNT_CAP } from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
+import { CAMPAIGN_PUSH_KINDS, type Scope, UNREAD_COUNT_CAP } from '@spamkt/shared';
+import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
 import { enqueue } from '../../../platform/queue/index.js';
 import { type ConversationAccess, conversationScopeWhere } from '../conversation-scope.js';
@@ -20,6 +20,7 @@ export type NotificationRow = {
   readonly conversationId: string | null;
   readonly name: string | null;
   readonly noteId: string | null;
+  readonly campaignId: string | null;
   readonly phoneFull: boolean;
 };
 
@@ -33,6 +34,7 @@ export async function listNotifications(
   userId: string,
   access: ConversationAccess | undefined,
   phone: Scope | undefined,
+  campaignView: SQL,
   { after, limit }: { after: InboxCursor | undefined; limit: number },
 ): Promise<{ rows: NotificationRow[]; nextCursor: string | null }> {
   // `conversations` and `customers` are not aliased: the scope predicates name their columns.
@@ -49,6 +51,10 @@ export async function listNotifications(
         ELSE customers.display_name END AS "name",
       CASE WHEN n.kind = 'mention' AND conversations.id IS NOT NULL THEN n.ref_id::text
         END AS "noteId",
+      CASE WHEN n.kind IN (${sql.join(
+        CAMPAIGN_PUSH_KINDS.map((kind) => sql`${kind}`),
+        sql`, `,
+      )}) AND campaigns.id IS NOT NULL THEN campaigns.id::text END AS "campaignId",
       CASE WHEN conversations.id IS NULL THEN false ELSE ${phoneFull} END AS "phoneFull",
       to_char(n.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
     FROM notifications n
@@ -56,6 +62,11 @@ export async function listNotifications(
       AND conversations.id = n.conversation_id AND ${visible}
     LEFT JOIN customers ON customers.tenant_id = conversations.tenant_id
       AND customers.id = conversations.customer_id
+    LEFT JOIN campaigns ON campaigns.tenant_id = n.tenant_id AND campaigns.id = n.ref_id
+      AND n.kind IN (${sql.join(
+        CAMPAIGN_PUSH_KINDS.map((kind) => sql`${kind}`),
+        sql`, `,
+      )}) AND ${campaignView}
     WHERE n.user_id = ${userId}::uuid AND ${page}
     ORDER BY n.created_at DESC, n.id DESC LIMIT ${limit + 1}`);
   const more = rows.length > limit;

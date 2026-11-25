@@ -34,6 +34,9 @@ export const PUSH_KINDS: readonly string[] = [
   'time_off_decided',
   'shift_changed',
   'appointments_affected',
+  'campaign_pending_approval',
+  'campaign_decided',
+  'campaign_auto_paused',
 ];
 export const APPOINTMENT_KINDS: readonly string[] = [
   'appointment_pending',
@@ -46,6 +49,11 @@ export const SCHEDULE_KINDS: readonly string[] = [
   'time_off_decided',
   'shift_changed',
   'appointments_affected',
+];
+export const CAMPAIGN_KINDS: readonly string[] = [
+  'campaign_pending_approval',
+  'campaign_decided',
+  'campaign_auto_paused',
 ];
 export const PUSH_TITLE_MAX = 80;
 export const PUSH_BODY_MAX = 160;
@@ -67,6 +75,7 @@ export const BUSINESS_KINDS: readonly string[] = [
   'sla',
   ...APPOINTMENT_KINDS,
   ...SCHEDULE_KINDS,
+  ...CAMPAIGN_KINDS,
 ];
 /** Query marker the signed-in shell reports and strips (lib/push/opened.ts). */
 const MARKER = 'push';
@@ -87,6 +96,10 @@ export const CLICK_PATHS = new Map<string, (id: string) => string>([
   ['time_off_decided', (id) => `/lich-lam-viec/nghi?request=${id}`],
   ['shift_changed', (id) => `/lich-lam-viec?branch=${id}`],
   ['appointments_affected', (id) => `/lich-hen?branch=${id}`],
+  // No /campaign/<id> page until S6-12b: the campaign kinds open the home page for now.
+  ['campaign_pending_approval', () => '/'],
+  ['campaign_decided', () => '/'],
+  ['campaign_auto_paused', () => '/'],
 ]);
 const FALLBACK_PATH = '/';
 
@@ -192,10 +205,15 @@ export function notificationFor(payload: unknown): { title: string; options: Opt
     ? 'appointment'
     : SCHEDULE_KINDS.includes(known.kind)
       ? 'schedule'
-      : BUSINESS_KINDS.includes(known.kind)
-        ? 'conversation'
-        : 'diagnostic';
-  const tag = group === 'schedule' ? `schedule:${known.kind}:${known.id}` : `${group}:${known.id}`;
+      : CAMPAIGN_KINDS.includes(known.kind)
+        ? 'campaign'
+        : BUSINESS_KINDS.includes(known.kind)
+          ? 'conversation'
+          : 'diagnostic';
+  const tag =
+    group === 'schedule' || group === 'campaign'
+      ? `${group}:${known.kind}:${known.id}`
+      : `${group}:${known.id}`;
   return {
     title: safeText(title, PUSH_TITLE_MAX, GENERIC_PUSH_TITLE),
     options: { ...base, tag, renotify: true, data: known, body: text },
@@ -208,7 +226,9 @@ export function clickTarget(data: unknown, origin: string): string {
   const path = known && CLICK_PATHS.get(known.kind)?.(known.id);
   const markerless =
     known !== undefined &&
-    (APPOINTMENT_KINDS.includes(known.kind) || SCHEDULE_KINDS.includes(known.kind));
+    (APPOINTMENT_KINDS.includes(known.kind) ||
+      SCHEDULE_KINDS.includes(known.kind) ||
+      CAMPAIGN_KINDS.includes(known.kind));
   const url = new URL(path ?? FALLBACK_PATH, origin);
   if (known && BUSINESS_KINDS.includes(known.kind) && path) {
     if (!markerless) url.searchParams.set(MARKER, known.kind);
