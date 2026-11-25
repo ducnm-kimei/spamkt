@@ -20,6 +20,10 @@ export type CampaignTransitionAudit =
     }
   | { action: 'campaign.resumed'; after: { from: 'paused' | 'auto_paused' } }
   | {
+      action: 'campaign.stopped';
+      after: { reason: 'error_rate' | 'completed' | 'channel_down' | 'tenant_suspended' };
+    }
+  | {
       action: 'campaign.config_changed';
       after: Partial<Record<'name' | 'template' | 'audience' | 'startsAt', 'changed'>>;
     };

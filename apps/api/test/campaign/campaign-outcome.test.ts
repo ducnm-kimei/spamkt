@@ -1,0 +1,392 @@
+// S6-10a (erd.md decision 46): a campaign recipient follows the final send_status of its message in
+// the same transaction (sent or unknown -> sent, failed -> failed(send_error)); only a queued row
+// changes. The feed job settles results applied elsewhere (the echo merge), stays alive while a
+// queued recipient's message is unsettled, then completes the campaign (history + system audit).
+import { sendResultSchema } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import type { LockedAccount } from '../../src/modules/channel/inbound/ingest.js';
+import {
+  createCampaignDispatchHandlers,
+  FEED_FULL_RETRY_MS,
+  FEED_TICK_MS,
+} from '../../src/modules/campaign/campaign-dispatch.job.js';
+import {
+  loadForDispatch,
+  snapshotRecipients,
+} from '../../src/modules/campaign/campaign-dispatch.repository.js';
+import {
+  completeIfFinished,
+  settleCampaignRecipient,
+} from '../../src/modules/campaign/campaign-outcome.repository.js';
+import { prepareCampaignSend } from '../../src/modules/campaign/campaign-send.repository.js';
+import { queueCampaignMessage } from '../../src/modules/chat/send/outbound.repository.js';
+import {
+  applySendDecision,
+  markSendFailed,
+  markSendUnknown,
+  type SendTarget,
+} from '../../src/modules/chat/send/send-result.js';
+import { withTenant } from '../../src/platform/db/index.js';
+import type { JobRunner } from '../../src/platform/queue/index.js';
+import { type Campaign, transitionWorld } from './campaign-transitions.fixture.js';
+
+let w: Awaited<ReturnType<typeof transitionWorld>>;
+beforeAll(async () => {
+  w = await transitionWorld();
+}, 60_000);
+afterAll(async () => {
+  await w?.close();
+});
+// Each case starts with no active campaign and nothing waiting on the account.
+beforeEach(async () => {
+  await w.exec(`UPDATE campaigns SET status = 'cancelled', cancelled_at = now(),
+      pause_reason = NULL, paused_at = NULL WHERE status IN ('scheduled', 'running')`);
+  await w.exec(`UPDATE campaign_recipients SET status = 'skipped', reason_code = 'campaign_cancelled',
+      decided_at = now() WHERE status IN ('pending', 'queued') AND message_id IS NULL`);
+});
+
+const LOCAL_DAY = new Date(Date.now() + 7 * 3_600_000 + 2 * 86_400_000).toISOString().slice(0, 10);
+const at = (hm: string) => Date.parse(`${LOCAL_DAY}T${hm}:00+07:00`);
+const NOW = at('10:00');
+const NIGHT = at('21:00');
+
+class Delayed extends Error {
+  constructor(readonly ms: number) {
+    super('TEST_DELAYED');
+  }
+}
+/** Runs campaign.dispatch v1 on the clock `now`; returns the delay asked for, else null. */
+async function run(campaignId: string, now = NOW): Promise<number | null> {
+  const handler = createCampaignDispatchHandlers({ now: () => now })['campaign.dispatch']?.[1];
+  try {
+    await (handler as JobRunner).run(
+      { campaignId },
+      {
+        tenantId: w.tenant,
+        jobId: uuidv7(),
+        inTenant: (fn) => withTenant(w.tenant, fn),
+        delay: async (ms) => {
+          throw new Delayed(ms);
+        },
+        rateLimit: async () => {
+          throw new Error('UNEXPECTED_RATE_LIMIT');
+        },
+      },
+    );
+  } catch (error) {
+    if (error instanceof Delayed) return error.ms;
+    throw error;
+  }
+  return null;
+}
+
+let dayN = 0;
+/** A creation day of its own, so each case's filter matches only its own customers. */
+const freshDay = () => {
+  const d = new Date(Date.UTC(2013, 0, 1 + dayN++)).toISOString().slice(0, 10);
+  return { at: `${d}T05:00:00Z`, filter: { createdFrom: d, createdTo: d } };
+};
+type Day = ReturnType<typeof freshDay>;
+
+/** A customer of `day` with a user thread on account A; returns its conversation. */
+async function customer(day: Day): Promise<string> {
+  const id = uuidv7();
+  const conversation = uuidv7();
+  await withTenant(w.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at,
+        full_name)
+      VALUES (${id}, ${w.tenant}, ${w.A}, 'manual', ${day.at}::timestamptz, 'Khach ' || ${id})`);
+    await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+      VALUES (${conversation}, ${w.tenant}, ${w.A}, ${w.accA}, ${id}, 'user',
+        ${`thr-${uuidv7()}`}, 'done', now(), now())`);
+  });
+  return conversation;
+}
+
+/** A running campaign of `n` new customers, snapshotted at night (recipients pending). */
+async function snapshotted(n: number): Promise<Campaign> {
+  const day = freshDay();
+  for (let i = 0; i < n; i++) await customer(day);
+  const c = await w.create('ma');
+  await w.exec(
+    `UPDATE campaigns SET status = 'scheduled', starts_at = now() - interval '1 minute',
+       filter_snapshot = $2::jsonb, filter_version = 1, rules_snapshot = '{}'::jsonb,
+       approved_by = $3, approved_at = now()
+     WHERE id = $1`,
+    [c.id, JSON.stringify(day.filter), w.actors.owner.userId],
+  );
+  expect(await run(c.id, NIGHT)).toBe(11 * 60 * 60_000);
+  return c;
+}
+
+type Recipient = {
+  id: string;
+  status: string;
+  reason: string | null;
+  decided: boolean;
+  message: string | null;
+};
+const recipients = (campaignId: string) =>
+  w.rows<Recipient>(sql`SELECT id::text AS id, status, reason_code AS reason,
+      decided_at IS NOT NULL AS decided, message_id::text AS message
+    FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid ORDER BY id`);
+const recipientOf = async (id: string) =>
+  (
+    await w.rows<Recipient>(sql`SELECT id::text AS id, status, reason_code AS reason,
+      decided_at IS NOT NULL AS decided, message_id::text AS message
+    FROM campaign_recipients WHERE id = ${id}::uuid`)
+  )[0];
+const campaignOf = async (id: string) =>
+  (
+    await w.rows<{ status: string; completed: boolean }>(sql`SELECT status,
+      completed_at IS NOT NULL AS completed FROM campaigns WHERE id = ${id}::uuid`)
+  )[0];
+const messageStatus = async (id: string) =>
+  (
+    await w.rows<{ status: string }>(
+      sql`SELECT send_status AS status FROM messages WHERE id = ${id}::uuid`,
+    )
+  )[0]?.status;
+
+/** Every recipient of a new running campaign of `n` customers queued, each with its message. */
+async function queuedWithMessages(n: number) {
+  const c = await snapshotted(n);
+  expect(await run(c.id)).toBe(FEED_TICK_MS);
+  const targets: (SendTarget & { recipientId: string })[] = [];
+  for (const r of await recipients(c.id)) {
+    expect(r.status).toBe('queued');
+    const made = await withTenant(w.tenant, (tx) =>
+      prepareCampaignSend(tx, { recipientId: r.id, accountId: w.accA, now: NOW }),
+    );
+    if (made.kind !== 'send') throw new Error(`EXPECTED_SEND_${made.kind}`);
+    const [conv] = await w.rows<{ conversation: string }>(sql`SELECT
+        conversation_id::text AS conversation FROM campaign_recipients WHERE id = ${r.id}::uuid`);
+    targets.push({
+      recipientId: r.id,
+      id: made.messageId,
+      sentAt: made.sentAt,
+      conversationId: conv!.conversation,
+    });
+  }
+  return { c, targets };
+}
+
+const lockedAccount = async () =>
+  (
+    await w.rows<LockedAccount>(sql`SELECT id, tenant_id AS "tenantId",
+      branch_id AS "branchId", kind, lifecycle, session_state AS "sessionState",
+      status_changed_at AS "statusChangedAt", self_uid AS "selfUid"
+    FROM channel_accounts WHERE id = ${w.accA}::uuid`)
+  )[0]!;
+/** The gateway's sent reply for `target`, applied as the processor does. */
+async function applySent(target: SendTarget) {
+  const [m] = await w.rows<{ ext: string }>(sql`SELECT external_message_id::text AS ext
+    FROM messages WHERE id = ${target.id}::uuid`);
+  const result = sendResultSchema.parse({
+    status: 'sent',
+    tenantId: w.tenant,
+    channelAccountId: w.accA,
+    externalMessageId: m!.ext,
+    externalEventId: `z-${uuidv7()}`,
+    cliMsgId: `c-${uuidv7()}`,
+    sentAt: new Date().toISOString(),
+  });
+  if (result.status !== 'sent') throw new Error('EXPECTED_SENT');
+  const account = await lockedAccount();
+  await withTenant(w.tenant, (tx) =>
+    applySendDecision(tx, target, account, { action: 'sent', result }),
+  );
+}
+const completions = (campaignId: string) =>
+  w.rows<{ from: string; to: string; reason: string | null; actor: string | null }>(sql`SELECT
+      from_status AS "from", to_status AS "to", reason_code AS reason, actor_user_id::text AS actor
+    FROM campaign_status_history
+    WHERE campaign_id = ${campaignId}::uuid AND to_status = 'completed'`);
+const stopAudits = (campaignId: string) =>
+  w.rows<{ actor: string; after: unknown }>(sql`SELECT actor_kind AS actor, after FROM audit_logs
+    WHERE object_id = ${campaignId}::uuid AND action = 'campaign.stopped'`);
+
+it('a failed campaign message fails its recipient with the send error, in the same commit', async () => {
+  const { targets } = await queuedWithMessages(1);
+  const t = targets[0]!;
+  await expect(
+    withTenant(w.tenant, async (tx) => {
+      await markSendFailed(tx, t, 'blocked');
+      throw new Error('TEST_ROLLBACK');
+    }),
+  ).rejects.toThrow('TEST_ROLLBACK');
+  expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'queued', decided: false });
+  expect(await messageStatus(t.id)).toBe('queued');
+
+  await withTenant(w.tenant, (tx) => markSendFailed(tx, t, 'blocked'));
+  expect(await messageStatus(t.id)).toBe('failed');
+  expect(await recipientOf(t.recipientId)).toMatchObject({
+    status: 'failed',
+    reason: 'blocked',
+    decided: true,
+    message: t.id,
+  });
+});
+
+it('an unknown campaign message counts its recipient sent (never resent)', async () => {
+  const { targets } = await queuedWithMessages(1);
+  const t = targets[0]!;
+  await withTenant(w.tenant, (tx) => markSendUnknown(tx, t));
+  expect(await messageStatus(t.id)).toBe('unknown');
+  expect(await recipientOf(t.recipientId)).toMatchObject({
+    status: 'sent',
+    reason: null,
+    decided: true,
+  });
+});
+
+it('a sent decision marks its recipient sent', async () => {
+  const { targets } = await queuedWithMessages(1);
+  const t = targets[0]!;
+  await applySent(t);
+  expect(await messageStatus(t.id)).toBe('sent');
+  expect(await recipientOf(t.recipientId)).toMatchObject({
+    status: 'sent',
+    reason: null,
+    decided: true,
+  });
+});
+
+it('a recipient already skipped by the recheck stays skipped when its message fails', async () => {
+  const { targets } = await queuedWithMessages(1);
+  const t = targets[0]!;
+  await w.exec(
+    `UPDATE campaign_recipients SET status = 'skipped', reason_code = 'opted_out',
+       decided_at = now() WHERE id = $1`,
+    [t.recipientId],
+  );
+  await withTenant(w.tenant, (tx) => markSendFailed(tx, t, 'blocked'));
+  expect(await messageStatus(t.id)).toBe('failed');
+  expect(await recipientOf(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'opted_out',
+  });
+});
+
+it('a message without a recipient fails without touching any recipient', async () => {
+  const conversation = await customer(freshDay());
+  const { targets } = await queuedWithMessages(1);
+  const before = await recipientOf(targets[0]!.recipientId);
+  const made = await withTenant(w.tenant, (tx) =>
+    queueCampaignMessage(tx, {
+      tenantId: w.tenant,
+      conversationId: conversation,
+      accountId: w.accA,
+      externalMessageId: uuidv7(),
+      text: 'x',
+    }),
+  );
+  const msg = { id: made.id, sentAt: made.sentAt, conversationId: conversation };
+  await withTenant(w.tenant, (tx) => markSendFailed(tx, msg, 'blocked'));
+  expect(await messageStatus(made.id)).toBe('failed');
+  expect(await withTenant(w.tenant, (tx) => settleCampaignRecipient(tx, made.id))).toBeNull();
+  expect(await recipientOf(targets[0]!.recipientId)).toEqual(before);
+});
+
+it('a settle run in another tenant changes nothing', async () => {
+  const { c, targets } = await queuedWithMessages(1);
+  const t = targets[0]!;
+  await w.exec(`UPDATE messages SET send_status = 'failed', send_error = 'blocked' WHERE id = $1`, [
+    t.id,
+  ]);
+  expect(await withTenant(w.otherTenant, (tx) => settleCampaignRecipient(tx, t.id))).toBeNull();
+  expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'queued', decided: false });
+  // Its own tenant settles it.
+  expect(await withTenant(w.tenant, (tx) => settleCampaignRecipient(tx, t.id))).toBe(c.id);
+  expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'failed', reason: 'blocked' });
+});
+
+it('the feed waits on an unsettled message, then settles it and completes the campaign', async () => {
+  const { c, targets } = await queuedWithMessages(1);
+  const t = targets[0]!;
+  // Nothing pending, one queued recipient whose message is still queued: look again.
+  expect(await run(c.id)).toBe(FEED_FULL_RETRY_MS);
+  expect(await campaignOf(c.id)).toMatchObject({ status: 'running', completed: false });
+  // The echo path marks the message sent without touching the recipient.
+  await w.exec(`UPDATE messages SET send_status = 'sent', send_error = NULL WHERE id = $1`, [t.id]);
+  expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'queued' });
+  expect(await run(c.id)).toBeNull();
+  expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'sent', decided: true });
+  expect(await campaignOf(c.id)).toEqual({ status: 'completed', completed: true });
+  expect(await completions(c.id)).toEqual([
+    { from: 'running', to: 'completed', reason: 'completed', actor: null },
+  ]);
+  expect(await stopAudits(c.id)).toEqual([{ actor: 'system', after: { reason: 'completed' } }]);
+});
+
+it('completeIfFinished completes once', async () => {
+  const { c, targets } = await queuedWithMessages(1);
+  await withTenant(w.tenant, (tx) => markSendUnknown(tx, targets[0]!));
+  expect(await withTenant(w.tenant, (tx) => completeIfFinished(tx, c.id))).toBe(true);
+  expect(await withTenant(w.tenant, (tx) => completeIfFinished(tx, c.id))).toBe(false);
+  expect(await completions(c.id)).toHaveLength(1);
+  expect(await stopAudits(c.id)).toHaveLength(1);
+});
+
+it('completeIfFinished leaves a campaign with a pending recipient running', async () => {
+  const c = await snapshotted(1);
+  expect((await recipients(c.id)).map((r) => r.status)).toEqual(['pending']);
+  expect(await withTenant(w.tenant, (tx) => completeIfFinished(tx, c.id))).toBe(false);
+  expect(await campaignOf(c.id)).toMatchObject({ status: 'running' });
+  expect(await completions(c.id)).toEqual([]);
+});
+
+it('a failed blocked recipient stays failed through a re-snapshot', async () => {
+  const { c, targets } = await queuedWithMessages(1);
+  const t = targets[0]!;
+  await withTenant(w.tenant, (tx) => markSendFailed(tx, t, 'blocked'));
+  await withTenant(w.tenant, async (tx) => {
+    const row = await loadForDispatch(tx, c.id);
+    await snapshotRecipients(tx, row!);
+  });
+  expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'failed', reason: 'blocked' });
+});
+
+it('recipient counts match the messages: sent+unknown, failed, skipped, pending', async () => {
+  const { c, targets } = await queuedWithMessages(5);
+  const [sent, unknown, failed, skipped, pending] = targets as [
+    (typeof targets)[number],
+    (typeof targets)[number],
+    (typeof targets)[number],
+    (typeof targets)[number],
+    (typeof targets)[number],
+  ];
+  await applySent(sent);
+  await withTenant(w.tenant, (tx) => markSendUnknown(tx, unknown));
+  await withTenant(w.tenant, (tx) => markSendFailed(tx, failed, 'blocked'));
+  await w.exec(
+    `UPDATE campaign_recipients SET status = 'skipped', reason_code = 'opted_out',
+       decided_at = now() WHERE id = $1`,
+    [skipped.recipientId],
+  );
+  await withTenant(w.tenant, (tx) => markSendFailed(tx, skipped, 'temporary'));
+  await w.exec(
+    `UPDATE campaign_recipients SET status = 'pending', queued_at = NULL, message_id = NULL,
+       message_sent_at = NULL WHERE id = $1`,
+    [pending.recipientId],
+  );
+  const byStatus = await w.rows<{ status: string; n: number }>(sql`SELECT status, count(*)::int AS n
+    FROM campaign_recipients WHERE campaign_id = ${c.id}::uuid GROUP BY status ORDER BY status`);
+  const n = (s: string) => byStatus.find((r) => r.status === s)?.n ?? 0;
+  const msgs = await w.rows<{ status: string; n: number }>(sql`SELECT m.send_status AS status,
+      count(*)::int AS n
+    FROM campaign_recipients r JOIN messages m ON m.id = r.message_id
+      AND m.sent_at = r.message_sent_at
+    WHERE r.campaign_id = ${c.id}::uuid AND r.status <> 'skipped' GROUP BY 1`);
+  const m = (s: string) => msgs.find((r) => r.status === s)?.n ?? 0;
+  expect(n('sent')).toBe(m('sent') + m('unknown'));
+  expect(n('sent')).toBe(2);
+  expect(n('failed')).toBe(m('failed'));
+  expect(n('failed')).toBe(1);
+  expect(n('skipped')).toBe(1);
+  expect(n('pending') + n('queued')).toBe(1);
+  expect(await withTenant(w.tenant, (tx) => completeIfFinished(tx, c.id))).toBe(false);
+});

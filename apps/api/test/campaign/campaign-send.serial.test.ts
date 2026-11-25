@@ -380,7 +380,7 @@ it(
     expect(m).toMatchObject({ origin: 'campaign', ext: t.ext, status: 'sent' });
     expect(m!.text).not.toContain('{ten_khach}');
     const r = await recipient(t.recipientId);
-    expect(r).toMatchObject({ status: 'queued', messageId: m!.id });
+    expect(r).toMatchObject({ status: 'sent', reason: null, messageId: m!.id });
     expect(await inCampaignSet(t.ext)).toBe(true);
   },
   LONG,
@@ -611,8 +611,19 @@ it(
     gateway();
     const t = await target();
     expect(await run(t.recipientId)).toBeNull();
+    // The fake gateway sends inline and settles the recipient: put message and recipient back in
+    // flight (message queued without a final result, recipient queued on that same message).
+    const sent = await recipient(t.recipientId);
+    expect(sent).toMatchObject({ status: 'sent', messageId: expect.any(String) });
+    await w.exec(`UPDATE messages SET send_status = 'queued', send_error = NULL WHERE id = $1`, [
+      sent?.messageId,
+    ]);
+    await withTenant(w.tenant, (tx) =>
+      tx.execute(sql`UPDATE campaign_recipients SET status = 'queued', reason_code = NULL,
+          decided_at = NULL WHERE id = ${t.recipientId}::uuid`),
+    );
     const before = await recipient(t.recipientId);
-    expect(before?.messageId).not.toBeNull();
+    expect(before).toMatchObject({ status: 'queued', reason: null, messageId: sent?.messageId });
     const old = Date.now() - 25 * 3_600_000;
     expect(await run(t.recipientId, { failFirst: true, addedAt: old })).toEqual({
       delay: expect.any(Number),
@@ -629,7 +640,7 @@ it('skipPendingRecipients leaves a recipient with a message untouched', async ()
   const t = await target();
   expect(await run(t.recipientId)).toBeNull();
   const before = await recipient(t.recipientId);
-  expect(before).toMatchObject({ status: 'queued', messageId: expect.any(String) });
+  expect(before).toMatchObject({ status: 'sent', messageId: expect.any(String) });
   for (const reason of ['audience_changed', 'campaign_cancelled'] as const)
     await withTenant(w.tenant, (tx) => skipPendingRecipients(tx, t.campaignId, reason));
   expect(await recipient(t.recipientId)).toEqual(before);
@@ -814,7 +825,7 @@ it(
       command: { externalMessageId: t.ext, origin: 'campaign' },
     });
     expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'sent' });
-    expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued', messageId: id });
+    expect(await recipient(t.recipientId)).toMatchObject({ status: 'sent', messageId: id });
   },
   LONG,
 );
@@ -899,7 +910,7 @@ it(
       command: { externalMessageId: t.ext, origin: 'campaign' },
     });
     expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'sent' });
-    expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued', messageId: id });
+    expect(await recipient(t.recipientId)).toMatchObject({ status: 'sent', messageId: id });
   },
   LONG,
 );
@@ -939,8 +950,8 @@ it(
     await optOutCustomer(t.customer);
     expect(await run(t.recipientId)).toBeNull();
     expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'sent' });
-    // The skip of the recheck was rolled back: the message did go out.
-    expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued', messageId: id });
+    // The skip of the recheck was rolled back: the message did go out, its recipient is sent.
+    expect(await recipient(t.recipientId)).toMatchObject({ status: 'sent', messageId: id });
   },
   LONG,
 );

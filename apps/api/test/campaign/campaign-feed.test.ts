@@ -161,6 +161,9 @@ const recipients = (campaignId: string, tenant = w.tenant) =>
       return r;
     });
   });
+const campaignStatus = async (id: string) =>
+  (await w.rows<{ status: string }>(sql`SELECT status FROM campaigns WHERE id = ${id}::uuid`))[0]
+    ?.status;
 const count = (rows: Row[], status: string) => rows.filter((r) => r.status === status).length;
 /** campaign.send jobs per recipient of the campaign. */
 const sendJobs = async (campaignId: string) =>
@@ -360,6 +363,7 @@ it('keeps the job alive while a recipient is still queued without a message', as
     [c.id],
   );
   expect(await run(c.id)).toBeNull();
+  expect(await campaignStatus(c.id)).toBe('completed');
 });
 
 // The feed reads pending ids, then (only when none) asks one EXISTS covering pending and queued
@@ -405,6 +409,7 @@ it('skips send_expired a recipient queued without a message for over a day; the 
   expect((await recipients(c.id)).map((r) => [r.status, r.reason])).toEqual([
     ['skipped', 'send_expired'],
   ]);
+  expect(await campaignStatus(c.id)).toBe('completed');
 });
 
 it('does nothing for a running campaign of another tenant', async () => {
