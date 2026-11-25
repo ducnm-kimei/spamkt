@@ -3,8 +3,14 @@
 // never resent, decision 46), failed -> failed(send_error). Only a `queued` row changes (a recipient
 // the S6-09c recheck skipped stays skipped). A running campaign with no recipient left pending or
 // queued completes (system transition, audit campaign.stopped reason completed).
-// Lock order: campaigns FOR UPDATE -> campaign_recipients (completeIfFinished locks the campaign
-// first, in its own transaction). No lock on channel_accounts (zalo-channel gotcha #456).
+// Lock order of a settle (send result, failed/unknown finish, echo merge): the caller's account
+// lock (send result and echo only, unchanged) -> campaign_recipients FOR UPDATE of the message
+// (lockRecipientOfMessage) -> messages UPDATE -> conversations -> the recipient UPDATE. The
+// recipient comes before the message row because prepareCampaignSend / recheckCampaignRetry lock
+// customer -> campaign_recipients FOR UPDATE -> user threads -> messages: both sides then queue on
+// the recipient row first and never wait on each other in opposite order (no deadlock). The feed
+// tick locks only recipient rows. completeIfFinished locks campaigns FOR UPDATE -> recipients in
+// its own transaction. No new lock on channel_accounts (zalo-channel gotcha #456).
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
@@ -21,6 +27,13 @@ const SETTLE = sql`status = CASE WHEN m.send_status = 'failed' THEN 'failed' ELS
 const FINAL = sql`m.id = r.message_id AND m.sent_at = r.message_sent_at
     AND m.send_status IN ('sent', 'failed', 'unknown')`;
 
+/** Locks the campaign recipient of `messageId` (none for a staff message: a no-op). Called before
+ * the first UPDATE of that messages row in every path that ends in settleCampaignRecipient. */
+export async function lockRecipientOfMessage(tx: Tx, messageId: string): Promise<void> {
+  await tx.execute(sql`SELECT 1 FROM campaign_recipients WHERE message_id = ${messageId}::uuid
+    FOR UPDATE`);
+}
+
 /** Settles the queued recipient of `messageId` from its message (same transaction as the final
  * send_status). Returns the campaign id changed, null when there is none (a staff message, a
  * recipient no longer queued, a message of another tenant, a message not final yet). */
@@ -33,8 +46,8 @@ export async function settleCampaignRecipient(tx: Tx, messageId: string): Promis
   return rows[0]?.campaign ?? null;
 }
 
-/** Settles every queued recipient of the campaign whose message is already final (a result applied
- * by a path that does not settle, e.g. the echo merge). Returns the rows changed. */
+/** Settles every queued recipient of the campaign whose message is already final (a safety net: every
+ * path that makes a message final settles it itself). Returns the rows changed. */
 export async function syncSettledRecipients(tx: Tx, campaignId: string): Promise<number> {
   const result = await tx.execute(sql`UPDATE campaign_recipients r
     SET ${SETTLE}

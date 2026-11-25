@@ -6,10 +6,11 @@
 // No recipient left pending ends the job, unless some are still queued without a message (they
 // may come back to pending from campaign.send): then it looks again later. A queued recipient whose
 // send job is lost is skipped send_expired after CAMPAIGN_QUEUED_MAX_MS, so the job always ends.
-// S6-10a: each tick first settles queued recipients whose message is already final (a result the
-// send path did not settle, e.g. the echo merge); the job stays alive while a queued recipient's
-// message is unsettled, then completes the campaign in a transaction of its own (campaigns FOR
-// UPDATE first, campaign-outcome.repository.ts).
+// S6-10a: each tick first settles queued recipients whose message is already final (a safety net),
+// then skips send_expired those whose message is still not final after CAMPAIGN_QUEUED_MAX_MS (its
+// message.send job lost); the job stays alive while a fresh queued recipient's message is
+// unsettled, then completes the campaign in a transaction of its own (campaigns FOR UPDATE first,
+// campaign-outcome.repository.ts).
 // Nothing is logged.
 import {
   type CampaignRules,
@@ -26,6 +27,7 @@ import {
 } from './campaign-dispatch.repository.js';
 import {
   expireStaleRecipients,
+  expireUnsettledRecipients,
   FEED_BATCH,
   feedOne,
   feedRules,
@@ -78,6 +80,7 @@ async function feed(campaignId: string, job: Job, now: Clock): Promise<void> {
       return { next: 'delay', ms: nextWindowStart(t, rules.sendWindowStart) - t };
     await expireStaleRecipients(tx, campaignId);
     await syncSettledRecipients(tx, campaignId);
+    await expireUnsettledRecipients(tx, campaignId);
     const ids = await pendingRecipientIds(tx, campaignId, FEED_BATCH);
     // Nothing pending: one statement over pending and queued-without-message decides whether to
     // look again (a recipient campaign.send just sent back to pending); then a queued recipient

@@ -3,13 +3,16 @@
 // under SEND_AUTO_ATTEMPTS and inside SEND_RETRY_WINDOW_MS, else failed; failed unknown or no result
 // -> unknown (never resent, the echo reconciles it, #63); any other code -> failed. A real change of
 // send_status writes one message.status_changed (ids and codes only). A campaign message's
-// recipient follows in the same transaction (S6-10a).
+// recipient follows in the same transaction (S6-10a), locked before the message row.
 import { MAX_SEND_ATTEMPTS, RETRYABLE_SEND_ERRORS, type SendResult } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
 import type { LockedAccount } from '../../channel/inbound/ingest.js';
 import { MESSAGE_STATUS_CHANGED_EVENT, writeChatEvent } from '../chat-events.js';
-import { settleCampaignRecipient } from '../../campaign/campaign-outcome.repository.js';
+import {
+  lockRecipientOfMessage,
+  settleCampaignRecipient,
+} from '../../campaign/campaign-outcome.repository.js';
 import { applySentResult } from '../inbound/echo-merge.js';
 
 export const SEND_AUTO_ATTEMPTS = 5;
@@ -56,6 +59,8 @@ export function decideSendOutcome(
 
 const ISO_SENT_AT = sql`to_char(sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 async function finish(tx: Tx, msg: SendTarget, status: 'failed' | 'unknown', code: string) {
+  // The campaign recipient before the message row (lock order, campaign-outcome.repository.ts).
+  await lockRecipientOfMessage(tx, msg.id);
   const { rows } = await tx.execute<{ sentAt: string }>(sql`UPDATE messages
     SET send_status = ${status}, send_error = ${code}, updated_at = now()
     WHERE id = ${msg.id}::uuid AND sent_at = ${msg.sentAt}::timestamptz AND send_status = 'queued'
@@ -93,8 +98,8 @@ export async function applySendDecision(
       // whichever lands first (invariant 5), instead of both creating a visible row.
       await tx.execute(sql`SELECT 1 FROM channel_accounts WHERE id = ${account.id}::uuid
         FOR NO KEY UPDATE`);
+      // applySentResult locks and settles the campaign recipient (also for the echo path).
       await applySentResult(tx, account, decision.result);
-      await settleCampaignRecipient(tx, msg.id);
       return;
     case 'retry': // its code replaces the processor's in-flight marker: a new attempt may follow
       await tx.execute(sql`UPDATE messages SET send_error = ${decision.code}, updated_at = now()

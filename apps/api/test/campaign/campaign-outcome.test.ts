@@ -1,8 +1,10 @@
 // S6-10a (erd.md decision 46): a campaign recipient follows the final send_status of its message in
 // the same transaction (sent or unknown -> sent, failed -> failed(send_error)); only a queued row
-// changes. The feed job settles results applied elsewhere (the echo merge), stays alive while a
-// queued recipient's message is unsettled, then completes the campaign (history + system audit).
-import { sendResultSchema } from '@spamkt/shared';
+// changes, whatever the campaign's status (send result, finish and echo merge alike). The feed job
+// settles results a raw write left unsettled, skips send_expired a queued recipient whose message is
+// still unfinished after CAMPAIGN_QUEUED_MAX_MS, stays alive while a fresh one is unsettled, then
+// completes the campaign (history + system audit). A settle and a retry recheck never deadlock.
+import { inboundMessageSchema, sendResultSchema } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -20,7 +22,11 @@ import {
   completeIfFinished,
   settleCampaignRecipient,
 } from '../../src/modules/campaign/campaign-outcome.repository.js';
-import { prepareCampaignSend } from '../../src/modules/campaign/campaign-send.repository.js';
+import {
+  prepareCampaignSend,
+  recheckCampaignRetry,
+} from '../../src/modules/campaign/campaign-send.repository.js';
+import { handleOwnEcho } from '../../src/modules/chat/inbound/echo-merge.js';
 import { queueCampaignMessage } from '../../src/modules/chat/send/outbound.repository.js';
 import {
   applySendDecision,
@@ -310,7 +316,7 @@ it('the feed waits on an unsettled message, then settles it and completes the ca
   // Nothing pending, one queued recipient whose message is still queued: look again.
   expect(await run(c.id)).toBe(FEED_FULL_RETRY_MS);
   expect(await campaignOf(c.id)).toMatchObject({ status: 'running', completed: false });
-  // The echo path marks the message sent without touching the recipient.
+  // A raw write marks the message sent without touching the recipient (the safety net settles it).
   await w.exec(`UPDATE messages SET send_status = 'sent', send_error = NULL WHERE id = $1`, [t.id]);
   expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'queued' });
   expect(await run(c.id)).toBeNull();
@@ -389,4 +395,141 @@ it('recipient counts match the messages: sent+unknown, failed, skipped, pending'
   expect(n('skipped')).toBe(1);
   expect(n('pending') + n('queued')).toBe(1);
   expect(await withTenant(w.tenant, (tx) => completeIfFinished(tx, c.id))).toBe(false);
+});
+
+/** The gateway's own echo of `target` (origin campaign), merged as ingest does. */
+async function applyEcho(target: SendTarget) {
+  const [m] = await w.rows<{ ext: string; thread: string }>(sql`SELECT
+      m.external_message_id::text AS ext, c.thread_id AS thread
+    FROM messages m JOIN conversations c ON c.id = m.conversation_id
+    WHERE m.id = ${target.id}::uuid`);
+  const event = inboundMessageSchema.parse({
+    type: 'message',
+    tenantId: w.tenant,
+    channelAccountId: w.accA,
+    externalEventId: `z-${uuidv7()}`,
+    cliMsgId: `c-${uuidv7()}`,
+    threadType: 'user',
+    threadId: m!.thread,
+    senderUid: null,
+    senderName: null,
+    msgType: 'webchat',
+    ts: new Date().toISOString(),
+    receivedAt: new Date().toISOString(),
+    quoteMsgId: null,
+    text: 'x',
+    attachment: null,
+    delivery: 'live',
+    direction: 'outbound',
+    origin: 'campaign',
+    externalMessageId: m!.ext,
+  });
+  const account = await lockedAccount();
+  return withTenant(w.tenant, async (tx) => {
+    await tx.execute(sql`SELECT 1 FROM channel_accounts WHERE id = ${w.accA}::uuid
+      FOR NO KEY UPDATE`);
+    return handleOwnEcho(tx, account, event);
+  });
+}
+
+it('a stale queued recipient whose message never finished is skipped send_expired and the job ends', async () => {
+  const { c, targets } = await queuedWithMessages(3);
+  const [stale, fresh, finalStale] = targets as [
+    (typeof targets)[number],
+    (typeof targets)[number],
+    (typeof targets)[number],
+  ];
+  // Two queued past the bound: one message still queued (its message.send job lost), one already
+  // failed by a path that did not settle it.
+  await w.exec(
+    `UPDATE campaign_recipients SET queued_at = now() - interval '25 hours' WHERE id = ANY($1::uuid[])`,
+    [[stale.recipientId, finalStale.recipientId]],
+  );
+  await w.exec(`UPDATE messages SET send_status = 'failed', send_error = 'blocked' WHERE id = $1`, [
+    finalStale.id,
+  ]);
+  // The fresh one (inside the bound, message unfinished) keeps the job alive.
+  expect(await run(c.id)).toBe(FEED_FULL_RETRY_MS);
+  expect(await recipientOf(stale.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'send_expired',
+    decided: true,
+    message: stale.id,
+  });
+  expect(await recipientOf(finalStale.recipientId)).toMatchObject({
+    status: 'failed',
+    reason: 'blocked',
+  });
+  expect(await recipientOf(fresh.recipientId)).toMatchObject({ status: 'queued', decided: false });
+  expect(await campaignOf(c.id)).toMatchObject({ status: 'running' });
+
+  await applySent(fresh);
+  expect(await run(c.id)).toBeNull();
+  expect(await campaignOf(c.id)).toEqual({ status: 'completed', completed: true });
+  // A late result for the expired one does not overwrite it.
+  await applySent(stale);
+  expect(await messageStatus(stale.id)).toBe('sent');
+  expect(await recipientOf(stale.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'send_expired',
+  });
+});
+
+it('an echo marking a message sent settles its recipient even after the campaign was cancelled', async () => {
+  const { c, targets } = await queuedWithMessages(1);
+  const t = targets[0]!;
+  await w.exec(`UPDATE campaigns SET status = 'cancelled', cancelled_at = now() WHERE id = $1`, [
+    c.id,
+  ]);
+  expect(await applyEcho(t)).toBe(true);
+  expect(await messageStatus(t.id)).toBe('sent');
+  expect(await recipientOf(t.recipientId)).toMatchObject({
+    status: 'sent',
+    reason: null,
+    decided: true,
+  });
+});
+
+it('an echo after the unknown result keeps the recipient sent (settled once)', async () => {
+  const { targets } = await queuedWithMessages(1);
+  const t = targets[0]!;
+  await w.exec(
+    `UPDATE campaigns SET status = 'paused', pause_reason = 'manual', paused_at = now()
+     WHERE id = (SELECT campaign_id FROM campaign_recipients WHERE id = $1)`,
+    [t.recipientId],
+  );
+  await withTenant(w.tenant, (tx) => markSendUnknown(tx, t));
+  expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'sent' });
+  expect(await applyEcho(t)).toBe(true);
+  expect(await messageStatus(t.id)).toBe('sent');
+  expect(await recipientOf(t.recipientId)).toMatchObject({ status: 'sent', reason: null });
+});
+
+it('a settle from a send result and a concurrent retry recheck of the same recipient both complete', async () => {
+  const { targets } = await queuedWithMessages(1);
+  const t = targets[0]!;
+  let locked!: () => void;
+  const held = new Promise<void>((resolve) => {
+    locked = resolve;
+  });
+  // The recheck holds the recipient (prepare's lock order), then reaches for the message row
+  // while the settle is already waiting: the settle must wait on the recipient, not hold the
+  // message row (else a deadlock).
+  const recheck = withTenant(w.tenant, async (tx) => {
+    const out = await recheckCampaignRetry(tx, { messageId: t.id, accountId: w.accA, now: NOW });
+    locked();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await tx.execute(sql`SELECT 1 FROM messages WHERE id = ${t.id}::uuid
+      AND sent_at = ${t.sentAt}::timestamptz FOR UPDATE`);
+    return out;
+  });
+  await held;
+  const settle = applySent(t);
+  const [out] = await Promise.all([recheck, settle]);
+  expect(await messageStatus(t.id)).toBe('sent');
+  // A recheck that dropped it first keeps its skip; otherwise the settle marks it sent.
+  expect(await recipientOf(t.recipientId)).toMatchObject({
+    status: out.kind === 'dropped' ? 'skipped' : 'sent',
+    decided: true,
+  });
 });

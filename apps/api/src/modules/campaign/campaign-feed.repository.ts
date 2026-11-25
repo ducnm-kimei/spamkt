@@ -76,6 +76,22 @@ export async function expireStaleRecipients(tx: Tx, campaignId: string): Promise
   return result.rowCount ?? 0;
 }
 
+/** S6-10a: skips send_expired (message_id kept) the campaign's queued recipients older than
+ * CAMPAIGN_QUEUED_MAX_MS whose message has no final send_status yet (its message.send job is gone,
+ * e.g. Redis lost): the feed job then always ends (decision 43). Run after syncSettledRecipients,
+ * so a final message settles sent/failed instead. Only queued rows change, so a late result no
+ * longer overwrites it (settleCampaignRecipient touches queued rows only). */
+export async function expireUnsettledRecipients(tx: Tx, campaignId: string): Promise<number> {
+  const result = await tx.execute(sql`UPDATE campaign_recipients r SET status = 'skipped',
+      reason_code = 'send_expired', decided_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE r.campaign_id = ${campaignId}::uuid AND r.status = 'queued' AND r.message_id IS NOT NULL
+      AND NOT (${QUEUED_FRESH})
+      AND NOT EXISTS (SELECT 1 FROM messages m
+        WHERE m.id = r.message_id AND m.sent_at = r.message_sent_at
+          AND m.send_status IN ('sent', 'failed', 'unknown'))`);
+  return result.rowCount ?? 0;
+}
+
 export type FeedResult = 'queued' | 'skipped' | 'gone' | 'full' | 'stopped' | { defer: number };
 
 type Recipient = { tenant: string; account: string; customer: string };
