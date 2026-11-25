@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { CAMPAIGN_STATUSES } from '@spamkt/shared';
+import { CAMPAIGN_RECIPIENT_STATUSES, CAMPAIGN_STATUSES } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../lib/api/client';
 import {
@@ -12,14 +12,24 @@ import {
   guardrailItems,
   historyActor,
   historyReasonKey,
+  parseDetailTab,
   parseKind,
   parseStatus,
   pauseNotice,
+  RECIPIENT_REASON_CODES,
+  RECIPIENT_STATUS_TONE,
+  recipientName,
+  recipientReasonKey,
   STATUS_TONE,
 } from '../lib/campaign/model';
 
 const vi = JSON.parse(readFileSync(new URL('../messages/vi.json', import.meta.url), 'utf8')) as {
-  campaign: { status: Record<string, string> };
+  campaign: {
+    status: Record<string, string>;
+    recipientStatus: Record<string, string>;
+    skip: Record<string, string>;
+    error: Record<string, string>;
+  };
 };
 const zero = { pending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 };
 
@@ -168,5 +178,48 @@ describe('campaign pause/resume rules', () => {
     expect(historyReasonKey('manual')).toBe('manual');
     expect(historyReasonKey('weird_code')).toBeNull();
     expect(historyReasonKey(null)).toBeNull();
+  });
+});
+
+describe('recipient helpers', () => {
+  it('parses the detail tab', () => {
+    expect(['nguoi-nhan', 'bogus', null].map(parseDetailTab)).toEqual([
+      'nguoi-nhan',
+      'tong-quan',
+      'tong-quan',
+    ]);
+  });
+  it('has a tone and label for every recipient status', () => {
+    for (const s of CAMPAIGN_RECIPIENT_STATUSES) {
+      expect(RECIPIENT_STATUS_TONE[s]).toBeTruthy();
+      expect(vi.campaign.recipientStatus[s]).toBeTruthy();
+    }
+  });
+  it('has an API-valid code and a label for every reason code', () => {
+    for (const code of RECIPIENT_REASON_CODES) {
+      expect(code).toMatch(/^[a-z][a-z0-9_]{0,39}$/);
+      expect(vi.campaign.skip[code] ?? vi.campaign.error[code]).toBeTruthy();
+    }
+    expect(new Set(RECIPIENT_REASON_CODES).size).toBe(RECIPIENT_REASON_CODES.length);
+  });
+  it('names a recipient by name, else by short id', () => {
+    expect(recipientName({ name: 'Ngọc Anh', shortId: 'a1b2' })).toEqual({
+      kind: 'name',
+      value: 'Ngọc Anh',
+    });
+    for (const name of [null, '']) {
+      expect(recipientName({ name, shortId: 'a1b2' })).toEqual({ kind: 'short', shortId: 'a1b2' });
+    }
+  });
+  it('maps reason codes to label keys, never raw codes', () => {
+    const key = (status: 'skipped' | 'failed' | 'sent' | 'pending', reasonCode: string | null) =>
+      recipientReasonKey({ status, reasonCode });
+    expect(key('skipped', 'open_conversation')).toBe('skip.open_conversation');
+    expect(key('skipped', 'weird')).toBe('skip.unknown');
+    expect(key('failed', 'blocked')).toBe('error.blocked');
+    expect(key('failed', 'weird')).toBe('error.unknown');
+    expect(key('skipped', null)).toBeNull();
+    expect(key('sent', 'blocked')).toBeNull();
+    expect(key('pending', null)).toBeNull();
   });
 });

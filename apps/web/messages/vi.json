@@ -462,6 +462,55 @@
     }
   },
   "campaign": {
+    "tabs": { "label": "Chi tiết campaign", "overview": "Tổng quan", "recipients": "Người nhận" },
+    "recipients": {
+      "table": "Người nhận campaign",
+      "customer": "Khách",
+      "phone": "SĐT",
+      "status": "Trạng thái",
+      "reason": "Lý do",
+      "time": "Thời điểm",
+      "anonymous": "Khách #{shortId}",
+      "openChat": "Mở hội thoại",
+      "statusFilter": "Trạng thái",
+      "reasonFilter": "Lý do",
+      "all": "Tất cả",
+      "empty": "Không có người nhận phù hợp.",
+      "emptyHint": "Thử đổi bộ lọc trạng thái hoặc lý do.",
+      "loadError": "Không tải được danh sách người nhận."
+    },
+    "recipientStatus": {
+      "pending": "Chờ",
+      "queued": "Trong hàng đợi",
+      "sent": "Đã gửi",
+      "failed": "Lỗi",
+      "skipped": "Bỏ qua"
+    },
+    "skip": {
+      "opted_out": "Không nhận campaign",
+      "frequency_cap": "Đủ số tin trong 7 ngày",
+      "open_conversation": "Đang có hội thoại mở",
+      "recent_contact": "Vừa trao đổi trong 24 giờ",
+      "no_thread": "Chưa có hội thoại Zalo",
+      "merged": "Hồ sơ đã gộp",
+      "channel_removed": "Tài khoản Zalo đã gỡ",
+      "campaign_cancelled": "Campaign đã hủy",
+      "audience_changed": "Nhóm khách đã đổi",
+      "link_unavailable": "Link đặt lịch không dùng được",
+      "campaign_completed": "Campaign đã kết thúc",
+      "send_expired": "Quá hạn gửi",
+      "unknown": "Bỏ qua"
+    },
+    "error": {
+      "not_connected": "Zalo chưa kết nối",
+      "rate_limited": "Vượt hạn mức gửi",
+      "blocked": "Khách đã chặn",
+      "invalid_recipient": "Người nhận không hợp lệ",
+      "temporary": "Lỗi tạm thời",
+      "unknown": "Gửi thất bại",
+      "quote_unsupported": "Không gửi được trích dẫn",
+      "invalid_command": "Lệnh gửi không hợp lệ"
+    },
     "eyebrow": "Chăm sóc đúng lúc, gắn kết dài lâu",
     "title": "Campaign chăm sóc",
     "notice": "Chỉ gửi cho khách có trong CRM. Mọi tin đều qua hàng đợi theo tài khoản Zalo.",

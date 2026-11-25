@@ -1,5 +1,13 @@
 // Campaign list: pure helpers. Display only; the API scopes the list and enforces the plan.
-import { CAMPAIGN_ERROR_CODES, CAMPAIGN_STATUSES, type CampaignStatus } from '@spamkt/shared';
+import {
+  CAMPAIGN_ERROR_CODES,
+  CAMPAIGN_RECIPIENT_STATUSES,
+  CAMPAIGN_SKIP_REASONS,
+  CAMPAIGN_STATUSES,
+  sendErrorCodeSchema,
+  type CampaignRecipientStatus,
+  type CampaignStatus,
+} from '@spamkt/shared';
 import { ApiError } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { can, type Me } from '@/lib/auth/use-me';
@@ -177,4 +185,54 @@ export function actionErrorKey(error: unknown): ActionErrorKey {
   if (error.status === 403) return 'forbidden';
   if (error.status === 404) return 'notFound';
   return 'generic';
+}
+
+export type DetailTab = 'tong-quan' | 'nguoi-nhan';
+export function parseDetailTab(raw: string | null): DetailTab {
+  return raw === 'nguoi-nhan' ? 'nguoi-nhan' : 'tong-quan';
+}
+
+export type CampaignRecipient = components['schemas']['CampaignRecipientDto'];
+
+export const RECIPIENT_STATUS_TONE: Record<
+  CampaignRecipientStatus,
+  'brand' | 'success' | 'warning' | 'danger' | 'neutral'
+> = {
+  pending: 'neutral',
+  queued: 'brand',
+  sent: 'success',
+  failed: 'danger',
+  skipped: 'warning',
+};
+export { CAMPAIGN_RECIPIENT_STATUSES };
+
+export const RECIPIENT_REASON_CODES: readonly string[] = [
+  ...new Set<string>([...CAMPAIGN_SKIP_REASONS, ...sendErrorCodeSchema.options]),
+];
+
+export function recipientName(
+  r: Pick<CampaignRecipient, 'name' | 'shortId'>,
+): { kind: 'name'; value: string } | { kind: 'short'; shortId: string } {
+  return r.name !== null && r.name !== ''
+    ? { kind: 'name', value: r.name }
+    : { kind: 'short', shortId: r.shortId };
+}
+
+// Raw codes are never shown: an unknown code maps to the generic label.
+export function recipientReasonKey(
+  r: Pick<CampaignRecipient, 'status' | 'reasonCode'>,
+): string | null {
+  const code = r.reasonCode;
+  if (code === null) return null;
+  if (r.status === 'skipped') {
+    return (CAMPAIGN_SKIP_REASONS as readonly string[]).includes(code)
+      ? `skip.${code}`
+      : 'skip.unknown';
+  }
+  if (r.status === 'failed') {
+    return (sendErrorCodeSchema.options as readonly string[]).includes(code)
+      ? `error.${code}`
+      : 'error.unknown';
+  }
+  return null;
 }
