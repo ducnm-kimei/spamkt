@@ -221,7 +221,9 @@ export async function evaluateCampaignOfMessage(tx: Tx, messageId: string): Prom
     FROM campaign_recipients WHERE message_id = ${messageId}::uuid`);
   const r = rows[0];
   if (r === undefined) return;
-  // S6-11c: one realtime nudge per message (the fan-out coalesces them); same tx as the result.
+  // S6-11c: one best-effort realtime nudge per message (the fan-out coalesces them), written in
+  // this evaluation's own tx after the result committed; the caller swallows a failure here.
+  // Status changes are covered by campaign.status_changed.
   await tx.execute(sql`INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
     VALUES (${uuidv5(`${messageId.toLowerCase()}/campaign-progress`, uuidv5.URL)}::uuid,
       current_setting('app.tenant_id')::uuid, 'campaign.progress', 1,

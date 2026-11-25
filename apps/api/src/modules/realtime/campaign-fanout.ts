@@ -18,7 +18,12 @@ import { z } from 'zod';
 import type { Tx } from '../../platform/db/index.js';
 import type { EventSubscription } from '../../platform/outbox/subscriber.js';
 import { campaignViewWhere } from '../campaign/campaign-scope.js';
-import { type Audience, createFanout, type FanoutDeps } from './chat-fanout.js';
+import {
+  type Audience,
+  createFanout,
+  type FanoutDeps,
+  REALTIME_SEEN_EVENTS,
+} from './chat-fanout.js';
 import type { Visible } from './recipients.js';
 
 export const CAMPAIGN_FANOUT_EVENTS = ['campaign.status_changed', 'campaign.progress'] as const;
@@ -130,6 +135,22 @@ export function createThrottle(
   };
 }
 
+/** Hands each event id to the throttle once: the outbox relay is at-least-once, and a redelivered
+ * id (already emitted, so skipped by the fan-out's seen set) must not replace a newer pending
+ * task. The newest `cap` ids are remembered, the oldest dropped first. */
+export function submitOnce(
+  throttle: Pick<ReturnType<typeof createThrottle>, 'submit'>,
+  cap: number,
+) {
+  const handed = new Set<string>(); // insertion order: the oldest id goes first
+  return (eventId: string, key: string, task: () => Promise<void>): Promise<void> => {
+    if (handed.has(eventId)) return Promise.resolve();
+    handed.add(eventId);
+    if (handed.size > cap) handed.delete(handed.values().next().value!);
+    return throttle.submit(key, task);
+  };
+}
+
 export function createCampaignFanout(
   deps: FanoutDeps,
   clock: ThrottleClock = realClock,
@@ -138,11 +159,12 @@ export function createCampaignFanout(
   const throttle = createThrottle(CAMPAIGN_EMIT_WINDOW_MS, clock, () =>
     deps.logger.warn(LOG.realtimeDegraded, { code: 'REALTIME_FANOUT_FAILED' }),
   );
+  const submit = submitOnce(throttle, REALTIME_SEEN_EVENTS);
   const subscriptions = CAMPAIGN_FANOUT_EVENTS.map((type): EventSubscription => {
     const handle: EventSubscription['handle'] = ({ eventId, tenantId, data }) => {
       const { campaignId } = data as EventData;
-      // The latest pending event's id is the one the trailing run uses: never a seen one.
-      return throttle.submit(`${tenantId}:${campaignId}`, () =>
+      // A redelivered id is dropped before the throttle, so the pending task is a new event's.
+      return submit(eventId, `${tenantId}:${campaignId}`, () =>
         fanOut(eventId, tenantId, planFor(campaignId)),
       );
     };

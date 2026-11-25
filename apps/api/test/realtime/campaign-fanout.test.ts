@@ -13,6 +13,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import {
   CAMPAIGN_EMIT_WINDOW_MS,
   createThrottle,
+  submitOnce,
   type ThrottleClock,
 } from '../../src/modules/realtime/campaign-fanout.js';
 import { redisOptions } from '../../src/platform/config/config.module.js';
@@ -69,6 +70,25 @@ describe('campaign emit throttle (pure, fake clock)', () => {
       });
     return { advance, emits, throttle, send, timers };
   }
+
+  it('a redelivered event inside the window does not replace the pending one', () => {
+    const r = rig();
+    // Like chat-fanout: an id already emitted is skipped.
+    const fannedOut = new Set<string>();
+    const fanOut = (id: string) => async () => {
+      if (fannedOut.has(id)) return;
+      fannedOut.add(id);
+      r.emits.push(id);
+    };
+    const submit = submitOnce(r.throttle, 10);
+    void submit('E1', 'c1', fanOut('E1'));
+    r.advance(100);
+    void submit('E2', 'c1', fanOut('E2'));
+    r.advance(500);
+    void submit('E1', 'c1', fanOut('E1')); // at-least-once relay redelivers E1
+    r.advance(10_000);
+    expect(r.emits).toEqual(['E1', 'E2']);
+  });
 
   it('one event emits once at t=0', () => {
     const r = rig();

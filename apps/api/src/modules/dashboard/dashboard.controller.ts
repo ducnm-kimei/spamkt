@@ -34,6 +34,7 @@ class DashboardCardsDto {
   @ApiPropertyOptional(optionalCount) zaloAlerts?: number;
   @ApiPropertyOptional({ type: AffectedCardDto }) affectedAppointments?: AffectedCardDto;
   @ApiPropertyOptional(optionalCount) unacknowledged?: number;
+  @ApiPropertyOptional(optionalCount) autoPausedCampaigns?: number;
 }
 
 export class DashboardDto {

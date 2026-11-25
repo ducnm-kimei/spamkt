@@ -4551,6 +4551,7 @@ export interface components {
       affectedAppointments?: components['schemas']['AffectedCardDto'];
       appointmentsPending?: number;
       appointmentsToday?: number;
+      autoPausedCampaigns?: number;
       newCustomers7d?: number;
       timeOffPending?: number;
       unacknowledged?: number;
