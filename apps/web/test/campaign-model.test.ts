@@ -111,7 +111,7 @@ describe('campaign pause/resume rules', () => {
     expect(actionErrorKey(err(404, 'NOT_FOUND'))).toBe('notFound');
     expect(actionErrorKey(err(500, 'INTERNAL'))).toBe('generic');
   });
-  it('canCancel: any open status with a create or approve grant', () => {
+  it('canCancel: any open status with create or approve permission', () => {
     const ALL = { all: true, branchIds: [], assigned: false, own: false };
     const me = {
       user: { id: 'u' },

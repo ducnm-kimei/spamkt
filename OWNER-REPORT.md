@@ -7,3 +7,6 @@
 - Push campaign mở `/campaign/<id>` nhưng route có ở S6-12b. → đã chọn: tạm mở trang chủ (`FALLBACK_PATH`), S6-12b nối đường dẫn.
 - Link/push không kiểm gói (`planHasCampaign`): tenant hạ gói vẫn nhận push, bấm ra 403. → đã chọn: giữ nguyên, ghi follow-up.
 - Cooldown push 60s theo (user, campaign, kind): duyệt lại trong 60s không có push (chuông vẫn có). → đã chọn: chấp nhận, ghi follow-up.
+
+## S6-12a (PR #1174)
+- Lọc loại campaign chạy ở trình duyệt vì API danh sách chưa có tham số `kind`; nếu sau này có nhiều loại, trang đầu có thể rỗng mà vẫn có "Tải thêm". → đã chọn: không đổi API (S6 chỉ có broadcast), ghi follow-up.
