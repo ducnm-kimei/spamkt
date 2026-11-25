@@ -15,6 +15,15 @@ import { sql } from 'drizzle-orm';
 import type { Redis } from 'ioredis';
 import type { Tx } from '../../../platform/db/index.js';
 import type { JobHandlers, JobRunner } from '../../../platform/queue/index.js';
+import { CAMPAIGN_QUEUED_MAX_MS } from '../../campaign/campaign-feed.repository.js';
+import {
+  expireCampaignRecipient,
+  peekCampaignRecipient,
+  type PeekResult,
+  prepareCampaignSend,
+  type PrepareResult,
+  recheckCampaignRetry,
+} from '../../campaign/campaign-send.repository.js';
 import type { LockedAccount } from '../../channel/inbound/ingest.js';
 import {
   fenceSendAttempt,
@@ -25,7 +34,9 @@ import {
 import {
   CORE_SEND_LIMITS,
   type CoreSendLimits,
+  releaseCampaignQuota,
   releaseSend,
+  reserveCampaignQuota,
   reserveSend,
   type SendWait,
 } from './send-rate.js';
@@ -60,6 +71,8 @@ const SETTLE_MAX_MS = 24 * HOUR_MS;
 /** Past this age a missing claim key may have expired (ZALO_SEND_CLAIM_TTL_S is 48 h; kept well
  * below it), so a missing claim no longer proves that the attempt was never taken. */
 const CLAIM_SAFE_MS = 12 * HOUR_MS;
+/** Thrown inside campaignSettleRules' transaction to roll its writes back: the gateway took it. */
+class AttemptTaken extends Error {}
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 type Ctx = Parameters<JobRunner['run']>[1];
 
@@ -81,17 +94,24 @@ async function load(tx: Tx, messageId: string): Promise<Row | undefined> {
   return rows[0] && { ...rows[0], sendAttempts: Number(rows[0].sendAttempts) };
 }
 
-/** The `message.send` v1 runner of the send queues; close() ends its Redis connection. */
+/** The `message.send` v1 and `campaign.send` v1 runners of the send queues; close() ends their
+ * Redis connection. */
 export function createSendHandlers(deps: {
   connect: () => Redis;
   limits?: CoreSendLimits;
   timing?: GatewayTiming;
   random?: () => number;
   now?: () => number;
+  /** The clock of the campaign rules (send window), apart from the send timing clock `now`. */
+  campaignNow?: () => number;
 }): { handlers: JobHandlers; close(): Promise<void> } {
   const { limits = CORE_SEND_LIMITS, now = Date.now } = deps;
+  const campaignNow = deps.campaignNow ?? now;
   let redis: Redis | undefined;
   const conn = () => (redis ??= deps.connect().on('error', () => undefined)); // awaited commands fail
+  /** Contexts of settle runs whose caller claimed attempt 0 in the transaction that checked its
+   * rules (campaignRunner right after prepareCampaignSend): that settle needs no second check. */
+  const claimedNow = new WeakSet<Ctx>();
 
   /** The decision write after a push: retried briefly; if it still fails, the job is delayed and
    * the next run settles the same attempt (IN_FLIGHT) from its stored reply, never a new push. */
@@ -127,6 +147,61 @@ export function createSendHandlers(deps: {
     }
   }
 
+  /** S6-09c: a campaign message that certainly never left gives its not-yet-friend quota slot back
+   * (the campaign.send runner reserved it under attempt 0's member). Best effort. */
+  async function freeCampaignQuota(row: Row) {
+    if (row.origin !== 'campaign') return;
+    const account = row.channelAccountId.toLowerCase();
+    const member = `${row.externalMessageId}:0`;
+    await releaseCampaignQuota(conn(), account, member).catch(() => undefined);
+  }
+
+  /** S6-09c (invariant 6): before a retry attempt of a campaign message, the campaign rules again
+   * (send window, campaign status, opt-out, care first). A failing rule fails the message with its
+   * last not-sent code and skips the recipient, in one transaction; a paused campaign waits. */
+  async function campaignRetryRules(
+    tx: Tx,
+    row: Row,
+    account: string,
+  ): Promise<'ready' | 'wait' | 'dropped'> {
+    const rules = await recheckCampaignRetry(tx, {
+      messageId: row.id,
+      accountId: account,
+      now: campaignNow(),
+    });
+    if (rules.kind === 'ready' || rules.kind === 'wait') return rules.kind;
+    await result.markSendFailed(tx, row, row.sendError ?? 'temporary');
+    return 'dropped';
+  }
+
+  /** S6-09c (#1156 review round 8, invariant 6): a run settling a claimed campaign attempt that it
+   * did not claim itself (the claiming run died before the push, or was delayed after it) checks
+   * the rules again, attempt 0 included. Failing rules fail the message and skip the recipient
+   * (as for a retry), but only once the attempt is fenced, in the same transaction: an attempt the
+   * gateway already took rolls that back and is settled as before. A paused campaign fences the
+   * attempt (never pushed while paused): its settle answers not_accepted, and the retry waits. */
+  async function campaignSettleRules(ctx: Ctx, row: Row, attempt: number, account: string) {
+    const fence = () => fenceSendAttempt(conn(), account, row.externalMessageId, attempt);
+    const decided = await ctx
+      .inTenant(async (tx) => {
+        const rules = await recheckCampaignRetry(tx, {
+          messageId: row.id,
+          accountId: account,
+          now: campaignNow(),
+        });
+        if (rules.kind === 'ready' || rules.kind === 'wait') return rules.kind;
+        if (!(await fence())) throw new AttemptTaken();
+        await result.markSendFailed(tx, row, 'temporary'); // never left: retryable by staff
+        return 'dropped' as const;
+      })
+      .catch((error: unknown) => {
+        if (error instanceof AttemptTaken) return 'taken' as const;
+        throw error;
+      });
+    if (decided === 'wait') await fence();
+    return decided === 'dropped' ? 'dropped' : 'settle';
+  }
+
   /** The guards of a fresh run, for a claimed attempt being settled. Only an attempt the gateway
    * never took is decided here: it is fenced first (claim `core`, so it can never go out), then a
    * removed account fails it and a stale one becomes unknown. True when the row was decided. */
@@ -141,21 +216,28 @@ export function createSendHandlers(deps: {
       await ctx.inTenant((tx) => result.markSendFailed(tx, row, 'channel_removed'));
       const member = `${row.externalMessageId}:${attempt}`;
       await releaseSend(conn(), account, member).catch(() => undefined); // it was never sent
+      await freeCampaignQuota(row);
     } else await ctx.inTenant((tx) => result.markSendUnknown(tx, row));
     return true;
   }
 
   /** Past SETTLE_MAX_MS, a run that cannot decide gives up without throwing: an attempt in flight
-   * becomes unknown, any other `queued` row fails `temporary` (staff can retry it). */
+   * becomes unknown, any other `queued` row fails `temporary` (staff can retry it); that one never
+   * left, so a campaign message gives its quota slot back. */
   async function giveUp(ctx: Ctx, messageId: string, account: string) {
-    await ctx.inTenant(async (tx) => {
+    const failed = await ctx.inTenant(async (tx) => {
       const row = await load(tx, messageId);
-      if (!row || row.channelAccountId !== account || row.sendStatus !== 'queued') return;
-      if (row.origin !== 'staff' && row.origin !== 'campaign' && row.origin !== 'system') return;
-      if (row.sendAttempts > 0 && row.sendError === IN_FLIGHT)
+      if (!row || row.channelAccountId !== account || row.sendStatus !== 'queued') return null;
+      if (row.origin !== 'staff' && row.origin !== 'campaign' && row.origin !== 'system')
+        return null;
+      if (row.sendAttempts > 0 && row.sendError === IN_FLIGHT) {
         await result.markSendUnknown(tx, row);
-      else await result.markSendFailed(tx, row, 'temporary');
+        return null;
+      }
+      await result.markSendFailed(tx, row, 'temporary');
+      return row;
     });
+    if (failed !== null) await freeCampaignQuota(failed);
   }
 
   const runner: JobRunner = {
@@ -175,30 +257,63 @@ export function createSendHandlers(deps: {
             return await ctx.inTenant((tx) => result.markSendUnknown(tx, row));
           if (await closeStale(ctx, row, pending, addedAt)) return;
           const member = `${row.externalMessageId}:${pending}`;
+          const recheck = row.origin === 'campaign' && !claimedNow.has(ctx);
+          if (recheck && (await campaignSettleRules(ctx, row, pending, account)) === 'dropped') {
+            await releaseSend(conn(), account, member).catch(() => undefined); // never sent
+            return await freeCampaignQuota(row);
+          }
           ready = { row, attempt: pending, member, settle: true };
         } else {
           const attempt = row.sendAttempts;
-          if (row.account.lifecycle === 'removed')
-            return await ctx.inTenant((tx) => result.markSendFailed(tx, row, 'channel_removed'));
+          if (row.account.lifecycle === 'removed') {
+            await ctx.inTenant((tx) => result.markSendFailed(tx, row, 'channel_removed'));
+            return await freeCampaignQuota(row);
+          }
           // Owner decision (review of #462): time spent waiting on the limiter before the first
           // attempt never expires a message; the window runs only once an attempt was made. No
           // first-attempt time is stored, so it is measured from the job's addedAt.
           const expired = attempt > 0 && now() > addedAt + result.SEND_RETRY_WINDOW_MS;
-          if (expired || attempt > ZALO_SEND_MAX_ATTEMPT)
-            return await ctx.inTenant((tx) =>
+          if (expired || attempt > ZALO_SEND_MAX_ATTEMPT) {
+            await ctx.inTenant((tx) =>
               result.markSendFailed(tx, row, row.sendError ?? 'temporary'),
             );
+            return await freeCampaignQuota(row); // its last attempt was a retry: never sent
+          }
+          // A campaign retry, like attempt 0 (campaignRunner): the rules are checked before the
+          // limiter (a dropped retry never takes the account's gap), then again in the claim's
+          // own transaction (prepareCampaignSend's lock order, messages last), so an opt-out,
+          // cancel or staff reply committed after the first check is seen before any push. A
+          // check that throws is delayed by the catch below, like any other pre-push error.
+          const campaignRetry = attempt > 0 && row.origin === 'campaign';
+          const rules = campaignRetry
+            ? await ctx.inTenant((tx) => campaignRetryRules(tx, row, account))
+            : 'ready';
+          if (rules === 'dropped') return await freeCampaignQuota(row); // nothing was reserved
           const member = `${row.externalMessageId}:${attempt}`;
           const kind = priority === 'manual' ? 'send' : 'bulk';
-          const reserved = await reserveSend(conn(), account, member, kind, limits, deps.random);
+          let reserved: { ok: true } | SendWait =
+            rules === 'wait'
+              ? { ok: false, waitMs: result.SEND_RETRY_BASE_MS, scope: 'bulk' }
+              : await reserveSend(conn(), account, member, kind, limits, deps.random);
           if (reserved.ok) {
-            const claimed = await ctx.inTenant((tx) =>
-              tx.execute(sql`UPDATE messages SET send_attempts = send_attempts + 1,
-                  send_error = ${IN_FLIGHT}, updated_at = now()
+            const claim = await ctx.inTenant(async (tx) => {
+              if (campaignRetry) {
+                const again = await campaignRetryRules(tx, row, account);
+                if (again !== 'ready') return again;
+              }
+              const claimed = await tx.execute(sql`UPDATE messages
+                SET send_attempts = send_attempts + 1, send_error = ${IN_FLIGHT}, updated_at = now()
                 WHERE id = ${row.id}::uuid AND sent_at = ${row.sentAt}::timestamptz
-                  AND send_status = 'queued' AND send_attempts = ${attempt} RETURNING id`),
-            );
-            if (claimed.rows.length === 0) return await releaseSend(conn(), account, member);
+                  AND send_status = 'queued' AND send_attempts = ${attempt} RETURNING id`);
+              return claimed.rows.length === 0 ? 'lost' : 'claimed';
+            });
+            if (claim === 'lost') return await releaseSend(conn(), account, member);
+            if (claim !== 'claimed') {
+              // Dropped (failed and skipped in that transaction) or paused: never pushed.
+              await releaseSend(conn(), account, member).catch(() => undefined);
+              if (claim === 'dropped') return await freeCampaignQuota(row);
+              reserved = { ok: false, waitMs: result.SEND_RETRY_BASE_MS, scope: 'bulk' };
+            }
           }
           ready = reserved.ok ? { row, attempt, member, settle: false } : reserved;
         }
@@ -254,11 +369,111 @@ export function createSendHandlers(deps: {
         decision.action === 'retry' ||
         (decision.action === 'failed' && NOT_SENT.has(decision.code));
       if (free) await releaseSend(conn(), account, member).catch(() => undefined); // best effort
+      if (decision.action === 'failed' && NOT_SENT.has(decision.code)) await freeCampaignQuota(row);
       if (decision.action === 'retry') return ctx.delay(decision.delayMs);
     },
   };
+  // S6-09c (erd.md decision 43): one campaign recipient. The rules are rechecked first, holding no
+  // reservation (a dropped recipient never takes the account's gap, so staff sends keep their
+  // place); then the not-yet-friend quota and the send limiter are reserved (bulk share) and ONE
+  // transaction rechecks the rules again and creates the message with attempt 0 claimed; the push
+  // and its result are the message.send runner's settle path. A recipient dropped after the
+  // reservation (a race) has no messages row and frees both reservations. A re-run whose message
+  // exists settles it, never a second message. A failing run is delayed, but not past
+  // CAMPAIGN_QUEUED_MAX_MS: then the recipient is skipped send_expired. A job never throws; no
+  // logging.
+  const campaignRunner: JobRunner = {
+    async run(data, ctx): Promise<void> {
+      const { channelAccountId: account, addedAt = now() } = ctx;
+      if (account === undefined) return;
+      const recipientId = String(data.recipientId);
+      const settle = (messageId: string, sentAt: string, checked = false) => {
+        const settling = { ...ctx, addedAt: Date.parse(sentAt) };
+        if (checked) claimedNow.add(settling);
+        return runner.run({ messageId, priority: 'campaign' }, settling);
+      };
+      // For the catch branches (ctx.delay throws: never inside a try).
+      const later = async () => {
+        if (now() > addedAt + CAMPAIGN_QUEUED_MAX_MS) {
+          // Not done while it still has a message: the delayed run settles it.
+          const done = await ctx
+            .inTenant((tx) => expireCampaignRecipient(tx, recipientId, account))
+            .catch(() => false);
+          if (done) return;
+        }
+        return ctx.delay(result.SEND_RETRY_BASE_MS);
+      };
+      const prepare = (checkOnly: boolean) =>
+        ctx.inTenant((tx) =>
+          prepareCampaignSend(tx, {
+            recipientId,
+            accountId: account,
+            now: campaignNow(),
+            checkOnly,
+          }),
+        );
+      let peek: PeekResult;
+      try {
+        peek = await ctx.inTenant((tx) => peekCampaignRecipient(tx, recipientId, account));
+      } catch {
+        return later();
+      }
+      if (peek.kind === 'gone') return;
+      if (peek.kind === 'settle') return settle(peek.messageId, peek.messageSentAt);
+
+      let checked: PrepareResult;
+      try {
+        checked = await prepare(true);
+      } catch {
+        return later(); // rolled back, nothing reserved
+      }
+      if (checked.kind === 'settle') return settle(checked.messageId, checked.messageSentAt);
+      if (checked.kind === 'send') return settle(checked.messageId, checked.sentAt);
+      if (checked.kind !== 'ready') return; // dropped or gone: the limiter was never touched
+
+      const member = `${peek.externalMessageId}:0`;
+      const release = async () => {
+        await releaseSend(conn(), account, member).catch(() => undefined);
+        await releaseCampaignQuota(conn(), account, member).catch(() => undefined);
+      };
+      // ctx.delay / ctx.rateLimit throw (they never return): called outside every try below.
+      let quota: { ok: true } | { ok: false; waitMs: number };
+      let reserved: { ok: true } | SendWait = { ok: true };
+      try {
+        quota = await reserveCampaignQuota(conn(), account, member);
+        if (quota.ok)
+          reserved = await reserveSend(conn(), account, member, 'bulk', limits, deps.random);
+      } catch {
+        await release(); // nothing was sent
+        return later();
+      }
+      if (!quota.ok) return ctx.delay(quota.waitMs);
+      if (!reserved.ok) {
+        await releaseCampaignQuota(conn(), account, member).catch(() => undefined);
+        // Only the bulk share is full: this job alone waits, staff sends keep the queue (inv. 6).
+        return reserved.scope === 'bulk'
+          ? ctx.delay(reserved.waitMs)
+          : ctx.rateLimit(reserved.waitMs);
+      }
+      let prepared: PrepareResult;
+      try {
+        prepared = await prepare(false);
+      } catch {
+        // Rolled back: no message, nothing pushed. The next run decides again.
+        await release();
+        return later();
+      }
+      // A concurrent run created it meanwhile: same member, its reservation is that run's too.
+      if (prepared.kind === 'settle') return settle(prepared.messageId, prepared.messageSentAt);
+      if (prepared.kind !== 'send') return release();
+      // Attempt 0 is claimed: the settle path pushes it under the reservation held here. addedAt
+      // is the claim time, so a long wait on the limiter before it never makes the attempt stale.
+      // Its rules were just checked in that claim's transaction: no second check (claimedNow).
+      return settle(prepared.messageId, prepared.sentAt, true);
+    },
+  };
   return {
-    handlers: { 'message.send': { 1: runner } },
+    handlers: { 'message.send': { 1: runner }, 'campaign.send': { 1: campaignRunner } },
     async close() {
       const current = redis;
       redis = undefined;

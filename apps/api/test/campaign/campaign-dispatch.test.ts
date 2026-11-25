@@ -295,6 +295,29 @@ it('re-snapshot brings back skipped/audience_changed rows that still match, keep
   );
 });
 
+// S6-09c: a row skipped by a dropped retry keeps its (failed) message. Its key (decision 42) is
+// unique in message_keys, so a revived row could never be sent and would loop on that message: it
+// stays skipped, message link kept, whatever that message's status (sent, in flight, failed).
+it('re-snapshot leaves a skipped/audience_changed row that already has a message', async () => {
+  const day = freshDay();
+  const withMessage = await customer(day, { thread: 'A' });
+  const c = await scheduled(day.filter);
+  const recipientId = uuidv7();
+  const messageId = uuidv7();
+  await w.exec(
+    `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id,
+       conversation_id, status, reason_code, decided_at, queued_at, message_id, message_sent_at)
+     VALUES ($1, $2, $3, $4, $5, $6, 'skipped', 'audience_changed', now(), now(), $7, now())`,
+    [recipientId, w.tenant, c.id, w.accA, withMessage.id, withMessage.conversation, messageId],
+  );
+  expect(await run(c.id, w.tenant, NIGHT)).toBe(UNTIL_MORNING);
+  const rows = await w.rows<{ status: string; reason: string | null; message: string | null }>(
+    sql`SELECT status, reason_code AS reason, message_id::text AS message
+      FROM campaign_recipients WHERE id = ${recipientId}::uuid`,
+  );
+  expect(rows).toEqual([{ status: 'skipped', reason: 'audience_changed', message: messageId }]);
+});
+
 it('feeds a due campaign inside the send window: queued recipients, then the next tick', async () => {
   const day = freshDay();
   const list = [await customer(day, { thread: 'A' }), await customer(day, { thread: 'A' })];

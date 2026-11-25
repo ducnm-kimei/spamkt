@@ -198,7 +198,8 @@ export class CampaignTransitionService {
         audit,
         context: c,
       });
-      // Pending rows were built from the old audience; they must not be sent after re-approval.
+      // Pending and unsent queued rows were built from the old audience; they must not be sent
+      // after re-approval.
       if (!after.audience) return saved;
       await skipPendingRecipients(tx, row.id, 'audience_changed');
       return repo.withFreshCounts(tx, saved);
@@ -235,6 +236,7 @@ export class CampaignTransitionService {
         context: c,
       });
       if (m.to !== 'cancelled') return saved;
+      // Pending and unsent queued recipients; one whose message exists is left to its job.
       await skipPendingRecipients(tx, row.id, 'campaign_cancelled');
       return repo.withFreshCounts(tx, saved);
     });

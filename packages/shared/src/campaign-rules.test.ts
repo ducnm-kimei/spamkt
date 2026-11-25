@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { decideAutoPause } from './campaign-auto-pause.ts';
 import {
+  CAMPAIGN_SKIP_REASONS,
   DAY_MS,
   HOUR_MS,
   WINDOW_CLOSED_RETRY_MS,
@@ -200,5 +201,19 @@ describe('decideAutoPause', () => {
   it('priority', () => {
     expect(p(mk(10, 10), 10, true, true)).toEqual({ pause: true, reason: 'tenant_suspended' });
     expect(p(mk(10, 10), 10, true)).toEqual({ pause: true, reason: 'channel_down' });
+  });
+});
+
+describe('CAMPAIGN_SKIP_REASONS', () => {
+  it('has the S6-09c reasons: link_unavailable, campaign_completed, send_expired (in that order, last)', () => {
+    expect(CAMPAIGN_SKIP_REASONS.slice(-3)).toEqual([
+      'link_unavailable',
+      'campaign_completed',
+      'send_expired',
+    ]);
+  });
+
+  it('every reason fits the reason_code CHECK of campaign_recipients', () => {
+    for (const reason of CAMPAIGN_SKIP_REASONS) expect(reason).toMatch(/^[a-z][a-z0-9_]{0,39}$/);
   });
 });

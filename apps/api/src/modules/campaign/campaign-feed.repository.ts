@@ -22,6 +22,12 @@ import { contactFacts, tenantCampaignSettings } from './segment-preview.reposito
 
 /** Recipients queued on one account and still without a message (US-CMP-10). */
 export const MAX_WAITING_PER_ACCOUNT = 20;
+/** A queued recipient still without a message this long after queued_at has lost its campaign.send
+ * job (or the job keeps failing): it is skipped send_expired and no longer holds a waiting slot, so
+ * the feed can end (the job's own catch branches use the same bound). */
+export const CAMPAIGN_QUEUED_MAX_MS = 24 * 3_600_000;
+const QUEUED_FRESH = sql`queued_at >= clock_timestamp()
+  - ${CAMPAIGN_QUEUED_MAX_MS}::bigint * interval '1 millisecond'`;
 /** Pending recipients read per feed tick. */
 export const FEED_BATCH = 20;
 
@@ -45,6 +51,29 @@ export async function pendingRecipientIds(
     FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid AND status = 'pending'
     ORDER BY id LIMIT ${limit}`);
   return rows.map((r) => r.id);
+}
+
+/** Whether the campaign still has work for the feed: a recipient pending, or queued without a
+ * message (campaign.send may send it back to pending: paused, outside the window, defer). One
+ * statement on one snapshot covering both states, so a recipient moving queued -> pending between
+ * two reads cannot be missed and the feed job never ends while one is left. */
+export async function hasUnfinishedRecipients(tx: Tx, campaignId: string): Promise<boolean> {
+  const { rows } = await tx.execute<{ found: boolean }>(sql`SELECT EXISTS (SELECT 1
+    FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid
+      AND (status = 'pending'
+        OR (status = 'queued' AND message_id IS NULL AND ${QUEUED_FRESH}))) AS found`);
+  return rows[0]?.found === true;
+}
+
+/** Skips send_expired the campaign's queued recipients older than CAMPAIGN_QUEUED_MAX_MS that still
+ * have no message (their send job is gone). Only campaign_recipients rows are locked; a send job
+ * that creates the message first wins (the guard is re-evaluated on the locked row). */
+export async function expireStaleRecipients(tx: Tx, campaignId: string): Promise<number> {
+  const result = await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped',
+      reason_code = 'send_expired', decided_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE campaign_id = ${campaignId}::uuid AND status = 'queued' AND message_id IS NULL
+      AND NOT (${QUEUED_FRESH})`);
+  return result.rowCount ?? 0;
 }
 
 export type FeedResult = 'queued' | 'skipped' | 'gone' | 'full' | 'stopped' | { defer: number };
@@ -95,7 +124,7 @@ export async function feedOne(
 
   const waiting = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n
     FROM campaign_recipients WHERE channel_account_id = ${r.account}::uuid
-      AND status = 'queued' AND message_id IS NULL`);
+      AND status = 'queued' AND message_id IS NULL AND ${QUEUED_FRESH}`);
   if ((waiting.rows[0]?.n ?? 0) >= MAX_WAITING_PER_ACCOUNT) return 'full';
 
   const [facts] = await contactFacts(tx, [r.customer], r.account);

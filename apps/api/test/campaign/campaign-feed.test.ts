@@ -13,6 +13,7 @@ import {
   FEED_FULL_RETRY_MS,
   FEED_TICK_MS,
 } from '../../src/modules/campaign/campaign-dispatch.job.js';
+import { hasUnfinishedRecipients } from '../../src/modules/campaign/campaign-feed.repository.js';
 import { withTenant } from '../../src/platform/db/index.js';
 import type { JobRunner } from '../../src/platform/queue/index.js';
 import { type Campaign, transitionWorld } from './campaign-transitions.fixture.js';
@@ -335,6 +336,75 @@ it('changes nothing for a paused campaign and ends the job', async () => {
   expect(await run(c.id)).toBeNull();
   expect(await recipients(c.id)).toEqual(before);
   expect(count(before, 'pending')).toBe(2);
+});
+
+it('keeps the job alive while a recipient is still queued without a message', async () => {
+  const day = freshDay();
+  await customer(day);
+  const c = await snapshotted(day);
+  expect(await run(c.id)).toBe(FEED_TICK_MS);
+  expect((await recipients(c.id)).map((r) => r.status)).toEqual(['queued']);
+  // No pending left, one queued waiting for campaign.send: look again, do not end.
+  expect(await run(c.id)).toBe(FEED_FULL_RETRY_MS);
+  // campaign.send sent it back to pending (outside the window, defer): the job feeds it again.
+  await w.exec(
+    `UPDATE campaign_recipients SET status = 'pending', queued_at = NULL WHERE campaign_id = $1`,
+    [c.id],
+  );
+  expect(await run(c.id)).toBe(FEED_TICK_MS);
+  expect((await recipients(c.id)).map((r) => r.status)).toEqual(['queued']);
+  // Nothing pending and nothing waiting: the job ends.
+  await w.exec(
+    `UPDATE campaign_recipients SET status = 'skipped', reason_code = 'opted_out', decided_at = now()
+     WHERE campaign_id = $1`,
+    [c.id],
+  );
+  expect(await run(c.id)).toBeNull();
+});
+
+// The feed reads pending ids, then (only when none) asks one EXISTS covering pending and queued
+// without a message. Two separate reads (queued, then pending) could miss a recipient that
+// campaign.send moved queued -> pending in between: the job would end with it pending forever.
+it('decides "nothing left" in one statement covering pending and queued without a message', async () => {
+  const day = freshDay();
+  await customer(day);
+  const c = await snapshotted(day);
+  const unfinished = () => withTenant(w.tenant, (tx) => hasUnfinishedRecipients(tx, c.id));
+  const set = (cols: string) =>
+    w.exec(`UPDATE campaign_recipients SET ${cols} WHERE campaign_id = $1`, [c.id]);
+  // Sent back to pending by campaign.send after the feed saw no pending: still unfinished.
+  expect((await recipients(c.id)).map((r) => r.status)).toEqual(['pending']);
+  expect(await unfinished()).toBe(true);
+  // Queued without a message: campaign.send may still send it back.
+  await set(`status = 'queued', queued_at = now()`);
+  expect(await unfinished()).toBe(true);
+  // Queued with its message: campaign.send owns it now.
+  await set(`message_id = '${uuidv7()}', message_sent_at = now()`);
+  expect(await unfinished()).toBe(false);
+  // Nothing pending or queued.
+  await set(`status = 'skipped', reason_code = 'opted_out', decided_at = now(),
+    message_id = NULL, message_sent_at = NULL`);
+  expect(await unfinished()).toBe(false);
+});
+
+// A campaign.send job lost (unknown type, foreign account, a throw with attempts 1) leaves its
+// recipient queued without a message: past CAMPAIGN_QUEUED_MAX_MS it is skipped send_expired, frees
+// the account's waiting slot and the job ends instead of looking again forever.
+it('skips send_expired a recipient queued without a message for over a day; the job ends', async () => {
+  const day = freshDay();
+  await customer(day);
+  const c = await snapshotted(day);
+  expect(await run(c.id)).toBe(FEED_TICK_MS);
+  expect((await recipients(c.id)).map((r) => r.status)).toEqual(['queued']);
+  await w.exec(
+    `UPDATE campaign_recipients SET queued_at = now() - interval '25 hours' WHERE campaign_id = $1`,
+    [c.id],
+  );
+  expect(await withTenant(w.tenant, (tx) => hasUnfinishedRecipients(tx, c.id))).toBe(false);
+  expect(await run(c.id)).toBeNull();
+  expect((await recipients(c.id)).map((r) => [r.status, r.reason])).toEqual([
+    ['skipped', 'send_expired'],
+  ]);
 });
 
 it('does nothing for a running campaign of another tenant', async () => {

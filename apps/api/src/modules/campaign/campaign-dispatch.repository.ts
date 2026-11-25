@@ -28,7 +28,10 @@ export async function campaignGate(tx: Tx): Promise<boolean> {
  * Recipients of `row.filterSnapshot` (non-merged customers, threaded first then by id, at most
  * recipientsPerCampaign): with a user thread on the campaign's account → pending, else skipped
  * no_thread. Idempotent on (tenant_id, campaign_id, customer_id); a skipped/audience_changed row
- * that matches again with a thread goes back to pending. Returns the rows written.
+ * that matches again with a thread goes back to pending, only while it has no message (S6-09c): a
+ * row whose message exists (sent, in flight, or failed by a dropped retry) keeps that message and
+ * stays skipped, because its key (decision 42, unique in message_keys) can never be queued twice
+ * and a revived row would loop on a decided message. Returns the rows written.
  */
 export async function snapshotRecipients(tx: Tx, row: CampaignRow): Promise<number> {
   const ids = await matchingCustomerIds(tx, (row.filterSnapshot ?? {}) as SegmentFilterV1);
@@ -61,7 +64,8 @@ export async function snapshotRecipients(tx: Tx, row: CampaignRow): Promise<numb
         reason_code = NULL, decided_at = NULL, updated_at = clock_timestamp()
       WHERE campaign_recipients.status = 'skipped'
         AND campaign_recipients.reason_code = 'audience_changed'
-        AND campaign_recipients.conversation_id IS NOT NULL AND EXCLUDED.status = 'pending'`);
+        AND campaign_recipients.conversation_id IS NOT NULL AND EXCLUDED.status = 'pending'
+        AND campaign_recipients.message_id IS NULL`);
     written += result.rowCount ?? 0;
   }
   return written;
