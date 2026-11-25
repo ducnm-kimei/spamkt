@@ -100,6 +100,8 @@ describe('coverage: every S3 realtime event and push kind has a row', () => {
         // S5-10b: shift and time-off events are covered by realtime/shift-fanout.test.ts.
         e !== REALTIME_EVENTS.shiftChanged &&
         e !== REALTIME_EVENTS.timeOffChanged &&
+        // S6-11c: campaign.changed is covered by realtime/campaign-fanout.test.ts.
+        e !== REALTIME_EVENTS.campaignChanged &&
         e !== REALTIME_EVENTS.resync,
     ),
     ...NOTIFICATION_PUSH_KINDS,

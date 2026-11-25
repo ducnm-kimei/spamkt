@@ -1,6 +1,6 @@
 // Overview cards (S5-15a). The server decides which cards exist; a key missing from `cards` is not
 // shown and never replaced by 0.
-import { DASHBOARD_CARDS, type DashboardCardKey, type DashboardResponse } from '@spamkt/shared';
+import { dashboardCardAnyOf, type DashboardCardKey, type DashboardResponse } from '@spamkt/shared';
 import { can, type Me } from '@/lib/auth/use-me';
 
 // Display order. Cards without `href` have no target screen yet (S5-13/14): plain cards, no link.
@@ -16,6 +16,7 @@ export const DASHBOARD_CARD_VIEWS: readonly {
   { key: 'timeOffPending' },
   { key: 'newCustomers7d', href: () => '/khach-hang' },
   { key: 'zaloAlerts', href: () => '/cai-dat/kenh-zalo' },
+  { key: 'autoPausedCampaigns' },
 ];
 
 export interface VisibleCard {
@@ -59,4 +60,6 @@ export const isEmptyDay = (cards: readonly VisibleCard[]): boolean =>
 
 /** Only to size the loading skeleton; never a source of numbers. */
 export const expectedKeys = (me: Pick<Me, 'permissions'>): DashboardCardKey[] =>
-  DASHBOARD_CARD_VIEWS.map(({ key }) => key).filter((key) => can(me, DASHBOARD_CARDS[key]));
+  DASHBOARD_CARD_VIEWS.map(({ key }) => key).filter((key) =>
+    dashboardCardAnyOf(key).some((permission) => can(me, permission)),
+  );

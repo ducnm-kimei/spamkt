@@ -1,14 +1,26 @@
 // S5-11b: dashboard contract; a card is present only with its permission.
 import { describe, expect, it } from 'vitest';
-import { DASHBOARD_CARDS, dashboardResponseSchema } from './dashboard.ts';
+import {
+  DASHBOARD_CARDS,
+  type DashboardCardKey,
+  dashboardCardAnyOf,
+  dashboardResponseSchema,
+} from './dashboard.ts';
 import { PERMISSIONS } from './permissions.ts';
 
 describe('dashboard contract', () => {
   it('maps every card to a permission of the catalogue', () => {
-    expect(Object.keys(DASHBOARD_CARDS)).toHaveLength(8);
-    for (const permission of Object.values(DASHBOARD_CARDS)) {
-      expect(PERMISSIONS).toContain(permission);
+    expect(Object.keys(DASHBOARD_CARDS)).toHaveLength(9);
+    for (const key of Object.keys(DASHBOARD_CARDS) as DashboardCardKey[]) {
+      for (const permission of dashboardCardAnyOf(key)) expect(PERMISSIONS).toContain(permission);
     }
+  });
+  it('maps a card to one permission or any-of a list', () => {
+    expect(dashboardCardAnyOf('zaloAlerts')).toEqual(['channel.view']);
+    expect(dashboardCardAnyOf('autoPausedCampaigns')).toEqual([
+      'campaign.create',
+      'campaign.approve',
+    ]);
   });
   it('accepts absent cards', () => {
     expect(dashboardResponseSchema.parse({ date: '2026-11-22', cards: {} }).cards).toEqual({});
@@ -23,10 +35,13 @@ describe('dashboard contract', () => {
       zaloAlerts: 0,
       affectedAppointments: { count: 2, capped: false },
       unacknowledged: 1,
+      autoPausedCampaigns: 2,
     };
     expect(dashboardResponseSchema.parse({ date: '2026-11-22', cards }).cards).toEqual(cards);
   });
   it.each([
+    { date: '2026-11-22', cards: { autoPausedCampaigns: -1 } },
+    { date: '2026-11-22', cards: { autoPausedCampaigns: 1.5 } },
     { date: '2026-11-22', cards: { other: 1 } },
     { date: '2026-11-22', cards: { appointmentsToday: -1 } },
     { date: '2026-11-22', cards: {}, extra: 1 },

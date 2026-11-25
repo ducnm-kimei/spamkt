@@ -25,6 +25,7 @@
 // tick never reads old results for this: it checks the account itself).
 import { AUTO_PAUSE_WINDOW, decideAutoPause } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
+import { v5 as uuidv5 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { CAMPAIGN_PROJECTION, type CampaignRow, campaignRowOf } from './campaign.repository.js';
@@ -220,6 +221,12 @@ export async function evaluateCampaignOfMessage(tx: Tx, messageId: string): Prom
     FROM campaign_recipients WHERE message_id = ${messageId}::uuid`);
   const r = rows[0];
   if (r === undefined) return;
+  // S6-11c: one realtime nudge per message (the fan-out coalesces them); same tx as the result.
+  await tx.execute(sql`INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
+    VALUES (${uuidv5(`${messageId.toLowerCase()}/campaign-progress`, uuidv5.URL)}::uuid,
+      current_setting('app.tenant_id')::uuid, 'campaign.progress', 1,
+      ${JSON.stringify({ campaignId: r.campaign })}::jsonb)
+    ON CONFLICT DO NOTHING`);
   if (r.status === 'failed' && (NOT_COUNTED as readonly (string | null)[]).includes(r.reason)) {
     await pauseRunningCampaigns(tx, { accountId: r.account }, 'channel_down');
     return;

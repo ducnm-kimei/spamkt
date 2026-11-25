@@ -165,7 +165,8 @@
       "unacknowledged": { "label": "Lịch chưa nhận trước 2 giờ", "action": "Xem lịch chưa nhận" },
       "timeOffPending": { "label": "Nghỉ chờ duyệt", "action": "Xem đơn nghỉ" },
       "newCustomers7d": { "label": "Khách mới 7 ngày", "action": "Mở danh sách khách" },
-      "zaloAlerts": { "label": "Zalo cần xem", "action": "Mở kênh Zalo" }
+      "zaloAlerts": { "label": "Zalo cần xem", "action": "Mở kênh Zalo" },
+      "autoPausedCampaigns": { "label": "Chiến dịch tự tạm dừng", "action": "Xem chiến dịch" }
     }
   },
   "shell": {

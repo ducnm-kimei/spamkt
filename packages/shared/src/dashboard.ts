@@ -12,9 +12,17 @@ export const DASHBOARD_CARDS = {
   zaloAlerts: 'channel.view',
   affectedAppointments: 'appointment.approve',
   unacknowledged: 'appointment.view',
-} as const satisfies Record<string, Permission>;
+  // S6-11c: any-of; the card exists for whoever holds at least one of them.
+  autoPausedCampaigns: ['campaign.create', 'campaign.approve'],
+} as const satisfies Record<string, Permission | readonly Permission[]>;
 
 export type DashboardCardKey = keyof typeof DASHBOARD_CARDS;
+
+/** The permissions of a card as a list (any-of). */
+export const dashboardCardAnyOf = (key: DashboardCardKey): readonly Permission[] => {
+  const value: Permission | readonly Permission[] = DASHBOARD_CARDS[key];
+  return typeof value === 'string' ? [value] : value;
+};
 
 const count = z.number().int().min(0);
 
@@ -35,6 +43,7 @@ export const dashboardResponseSchema = z.strictObject({
     zaloAlerts: count.optional(),
     affectedAppointments: z.strictObject({ count, capped: z.boolean() }).optional(),
     unacknowledged: count.optional(),
+    autoPausedCampaigns: count.optional(),
   }),
 });
 

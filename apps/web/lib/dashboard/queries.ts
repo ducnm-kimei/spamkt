@@ -21,6 +21,7 @@ export function useDashboard() {
 /** Events that can change any Overview card (chats, SLA, Zalo, shifts, appointments). */
 const DASHBOARD_EVENTS = [
   'appointment.changed',
+  'campaign.changed',
   'appointments.pending_changed',
   'message.received',
   'conversation.updated',
