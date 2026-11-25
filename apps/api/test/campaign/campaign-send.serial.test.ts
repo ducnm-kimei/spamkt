@@ -819,6 +819,132 @@ it(
   LONG,
 );
 
+/** A campaign message of `t` whose attempt 0 was claimed by prepareCampaignSend but never pushed
+ * (the run died before the push, or was delayed): IN_FLIGHT, no gateway claim, its quota slot and
+ * limiter slot still held under attempt 0. The campaign.send re-run settles it (peek -> settle). */
+async function claimedState(t: Target) {
+  const id = await retryState(t);
+  await w.exec(`UPDATE messages SET send_attempts = 1, send_error = 'unknown' WHERE id = $1`, [id]);
+  const held = await reserveSend(redis, w.accA, `${t.ext}:0`, 'bulk', CORE_SEND_LIMITS);
+  expect(held.ok).toBe(true);
+  return id;
+}
+const optOutCustomer = (customer: string) =>
+  w.exec(
+    `INSERT INTO opt_outs (tenant_id, customer_id, status, source, changed_by, changed_at)
+     VALUES ($1, $2, 'opted_out', 'staff', $3, now())`,
+    [w.tenant, customer, w.actors.owner.userId],
+  );
+
+// #1156 review round 8: the settle of an attempt 0 the gateway never took rechecks the rules,
+// like a retry, so a change committed after prepareCampaignSend is seen before the push.
+it('a claimed attempt 0 whose customer opted out before the push is not pushed on re-run', async () => {
+  const gw = gateway();
+  const t = await target();
+  const id = await claimedState(t);
+  await optOutCustomer(t.customer);
+  expect(await run(t.recipientId)).toBeNull();
+  expect(gw.commands).toHaveLength(0);
+  expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'failed' });
+  expect(await sendErrorOf(id)).toBe('temporary');
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'opted_out',
+    messageId: id,
+  });
+  expect(await inCampaignSet(t.ext)).toBe(false);
+  expect(await redis.zscore(rateKey(w.accA, 'all'), `${t.ext}:0`)).toBeNull();
+  // Fenced: the command a dead run may have left in the list can never go out.
+  expect(await redis.get(zaloSendClaimKey(w.accA, t.ext, 0))).toBe('core');
+});
+
+it('a claimed attempt 0 re-run after the send window closed is not pushed: skipped', async () => {
+  const gw = gateway();
+  const t = await target();
+  const id = await claimedState(t);
+  expect(await run(t.recipientId, { now: NIGHT })).toBeNull();
+  expect(gw.commands).toHaveLength(0);
+  expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'failed' });
+  const r = await recipient(t.recipientId);
+  expect(r).toMatchObject({ status: 'skipped', messageId: id });
+  expect(r?.reason).toMatch(/^(outside_window|window_closed)$/);
+  expect(await inCampaignSet(t.ext)).toBe(false);
+});
+
+it('a claimed attempt 0 of a campaign cancelled before the push is not pushed on re-run', async () => {
+  const gw = gateway();
+  const t = await target();
+  const id = await claimedState(t);
+  await w.force(t.campaignId, 'cancelled');
+  expect(await run(t.recipientId)).toBeNull();
+  expect(gw.commands).toHaveLength(0);
+  expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'failed' });
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'campaign_cancelled',
+  });
+  expect(await inCampaignSet(t.ext)).toBe(false);
+});
+
+it(
+  'a claimed attempt 0 whose rules still hold is pushed once on re-run',
+  async () => {
+    const gw = gateway();
+    const t = await target();
+    const id = await claimedState(t);
+    expect(await run(t.recipientId)).toBeNull();
+    expect(gw.commands).toHaveLength(1);
+    expect(gw.commands[0]).toMatchObject({
+      attempt: 0,
+      command: { externalMessageId: t.ext, origin: 'campaign' },
+    });
+    expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'sent' });
+    expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued', messageId: id });
+  },
+  LONG,
+);
+
+it(
+  'a claimed attempt 0 of a campaign paused before the push is fenced, not pushed',
+  async () => {
+    const gw = gateway();
+    const t = await target();
+    const id = await claimedState(t);
+    await w.force(t.campaignId, 'paused');
+    expect(await run(t.recipientId)).toHaveProperty('delay');
+    expect(gw.commands).toHaveLength(0);
+    expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'queued' });
+    expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued', messageId: id });
+    expect(await redis.get(zaloSendClaimKey(w.accA, t.ext, 0))).toBe('core');
+  },
+  LONG,
+);
+
+it(
+  'a claimed attempt 0 the gateway already took is settled from its reply, even after an opt-out',
+  async () => {
+    const t = await target();
+    const id = await claimedState(t);
+    await redis.set(zaloSendClaimKey(w.accA, t.ext, 0), ZALO_SEND_CLAIM_GATEWAY, 'EX', 600);
+    const reply = sendResultSchema.parse({
+      status: 'sent',
+      tenantId: w.tenant,
+      channelAccountId: w.accA,
+      externalMessageId: t.ext,
+      externalEventId: uuidv7(),
+      cliMsgId: null,
+      sentAt: new Date().toISOString(),
+    });
+    await redis.set(zaloSendReplyKey(w.accA, t.ext, 0), JSON.stringify(reply), 'EX', 600);
+    await optOutCustomer(t.customer);
+    expect(await run(t.recipientId)).toBeNull();
+    expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'sent' });
+    // The skip of the recheck was rolled back: the message did go out.
+    expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued', messageId: id });
+  },
+  LONG,
+);
+
 it(
   'a staff message retry at 21:00 VN is pushed: campaign rules never apply to it',
   async () => {

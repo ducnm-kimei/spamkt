@@ -71,6 +71,8 @@ const SETTLE_MAX_MS = 24 * HOUR_MS;
 /** Past this age a missing claim key may have expired (ZALO_SEND_CLAIM_TTL_S is 48 h; kept well
  * below it), so a missing claim no longer proves that the attempt was never taken. */
 const CLAIM_SAFE_MS = 12 * HOUR_MS;
+/** Thrown inside campaignSettleRules' transaction to roll its writes back: the gateway took it. */
+class AttemptTaken extends Error {}
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 type Ctx = Parameters<JobRunner['run']>[1];
 
@@ -107,6 +109,9 @@ export function createSendHandlers(deps: {
   const campaignNow = deps.campaignNow ?? now;
   let redis: Redis | undefined;
   const conn = () => (redis ??= deps.connect().on('error', () => undefined)); // awaited commands fail
+  /** Contexts of settle runs whose caller claimed attempt 0 in the transaction that checked its
+   * rules (campaignRunner right after prepareCampaignSend): that settle needs no second check. */
+  const claimedNow = new WeakSet<Ctx>();
 
   /** The decision write after a push: retried briefly; if it still fails, the job is delayed and
    * the next run settles the same attempt (IN_FLIGHT) from its stored reply, never a new push. */
@@ -169,6 +174,34 @@ export function createSendHandlers(deps: {
     return 'dropped';
   }
 
+  /** S6-09c (#1156 review round 8, invariant 6): a run settling a claimed campaign attempt that it
+   * did not claim itself (the claiming run died before the push, or was delayed after it) checks
+   * the rules again, attempt 0 included. Failing rules fail the message and skip the recipient
+   * (as for a retry), but only once the attempt is fenced, in the same transaction: an attempt the
+   * gateway already took rolls that back and is settled as before. A paused campaign fences the
+   * attempt (never pushed while paused): its settle answers not_accepted, and the retry waits. */
+  async function campaignSettleRules(ctx: Ctx, row: Row, attempt: number, account: string) {
+    const fence = () => fenceSendAttempt(conn(), account, row.externalMessageId, attempt);
+    const decided = await ctx
+      .inTenant(async (tx) => {
+        const rules = await recheckCampaignRetry(tx, {
+          messageId: row.id,
+          accountId: account,
+          now: campaignNow(),
+        });
+        if (rules.kind === 'ready' || rules.kind === 'wait') return rules.kind;
+        if (!(await fence())) throw new AttemptTaken();
+        await result.markSendFailed(tx, row, 'temporary'); // never left: retryable by staff
+        return 'dropped' as const;
+      })
+      .catch((error: unknown) => {
+        if (error instanceof AttemptTaken) return 'taken' as const;
+        throw error;
+      });
+    if (decided === 'wait') await fence();
+    return decided === 'dropped' ? 'dropped' : 'settle';
+  }
+
   /** The guards of a fresh run, for a claimed attempt being settled. Only an attempt the gateway
    * never took is decided here: it is fenced first (claim `core`, so it can never go out), then a
    * removed account fails it and a stale one becomes unknown. True when the row was decided. */
@@ -224,6 +257,11 @@ export function createSendHandlers(deps: {
             return await ctx.inTenant((tx) => result.markSendUnknown(tx, row));
           if (await closeStale(ctx, row, pending, addedAt)) return;
           const member = `${row.externalMessageId}:${pending}`;
+          const recheck = row.origin === 'campaign' && !claimedNow.has(ctx);
+          if (recheck && (await campaignSettleRules(ctx, row, pending, account)) === 'dropped') {
+            await releaseSend(conn(), account, member).catch(() => undefined); // never sent
+            return await freeCampaignQuota(row);
+          }
           ready = { row, attempt: pending, member, settle: true };
         } else {
           const attempt = row.sendAttempts;
@@ -349,8 +387,11 @@ export function createSendHandlers(deps: {
       const { channelAccountId: account, addedAt = now() } = ctx;
       if (account === undefined) return;
       const recipientId = String(data.recipientId);
-      const settle = (messageId: string, sentAt: string) =>
-        runner.run({ messageId, priority: 'campaign' }, { ...ctx, addedAt: Date.parse(sentAt) });
+      const settle = (messageId: string, sentAt: string, checked = false) => {
+        const settling = { ...ctx, addedAt: Date.parse(sentAt) };
+        if (checked) claimedNow.add(settling);
+        return runner.run({ messageId, priority: 'campaign' }, settling);
+      };
       // For the catch branches (ctx.delay throws: never inside a try).
       const later = async () => {
         if (now() > addedAt + CAMPAIGN_QUEUED_MAX_MS) {
@@ -427,7 +468,8 @@ export function createSendHandlers(deps: {
       if (prepared.kind !== 'send') return release();
       // Attempt 0 is claimed: the settle path pushes it under the reservation held here. addedAt
       // is the claim time, so a long wait on the limiter before it never makes the attempt stale.
-      return settle(prepared.messageId, prepared.sentAt);
+      // Its rules were just checked in that claim's transaction: no second check (claimedNow).
+      return settle(prepared.messageId, prepared.sentAt, true);
     },
   };
   return {
