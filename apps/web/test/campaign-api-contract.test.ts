@@ -1,10 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { CAMPAIGNS_PATH } from '../lib/campaign/queries';
+import { CAMPAIGN_PAUSE_PATH, CAMPAIGN_RESUME_PATH, CAMPAIGNS_PATH } from '../lib/campaign/queries';
 
 const schema = readFileSync(new URL('../lib/api/schema.d.ts', import.meta.url), 'utf8');
 it('uses paths present in the generated schema', () => {
   expect(CAMPAIGNS_PATH).toBe('/campaigns');
   expect(schema).toContain("'/campaigns':");
   expect(schema).toContain("'/campaigns/{id}':");
+});
+it('has the pause and resume paths in the generated schema', () => {
+  expect(schema).toContain(`'${CAMPAIGN_PAUSE_PATH}':`);
+  expect(schema).toContain(`'${CAMPAIGN_RESUME_PATH}':`);
 });

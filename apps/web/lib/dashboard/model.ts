@@ -16,7 +16,7 @@ export const DASHBOARD_CARD_VIEWS: readonly {
   { key: 'timeOffPending' },
   { key: 'newCustomers7d', href: () => '/khach-hang' },
   { key: 'zaloAlerts', href: () => '/cai-dat/kenh-zalo' },
-  { key: 'autoPausedCampaigns' },
+  { key: 'autoPausedCampaigns', href: () => '/campaign?trang-thai=auto_paused' },
 ];
 
 export interface VisibleCard {

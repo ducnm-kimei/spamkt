@@ -1,8 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { CAMPAIGN_STATUSES } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
+import { ApiError } from '../lib/api/client';
 import {
+  actionErrorKey,
   branchNameOf,
+  canPause,
+  canResume,
   countsOf,
   parseKind,
   parseStatus,
@@ -52,5 +56,55 @@ describe('campaign model', () => {
   });
   it('returns null for an unknown branch', () => {
     expect(branchNameOf({ branches: [{ id: 'a', name: 'A' }] }, 'zzz')).toBeNull();
+  });
+});
+
+describe('campaign pause/resume rules', () => {
+  const U = '0190b2c0-0000-7000-8000-000000000001';
+  const V = '0190b2c0-0000-7000-8000-000000000002';
+  const NONE = { all: false, branchIds: [], assigned: false, own: false };
+  const ALL = { all: true, branchIds: [], assigned: false, own: false };
+  const meWith = (perms: Record<string, typeof ALL>) =>
+    ({ user: { id: U }, permissions: perms }) as never;
+  const create = meWith({ 'campaign.create': ALL });
+  const approve = meWith({ 'campaign.approve': ALL });
+  const both = meWith({ 'campaign.create': ALL, 'campaign.approve': ALL });
+  const c = (status: string, over: Record<string, unknown> = {}) =>
+    ({ status, pausedBy: null, editedSinceApproval: false, ...over }) as never;
+  const rows: [string, unknown, unknown, boolean, boolean][] = [
+    ['running', create, null, false, false],
+    ['scheduled', approve, null, false, false],
+    ['paused', create, U, false, true],
+    ['paused', create, V, false, false],
+    ['paused', approve, V, false, true],
+    ['paused', approve, V, true, false],
+    ['auto_paused', create, null, false, false],
+    ['auto_paused', approve, null, false, true],
+    ['paused', create, null, false, false],
+  ];
+  it.each(rows)('%s %#', (status, me, pausedBy, edited, resume) => {
+    const campaign = c(status, { pausedBy, editedSinceApproval: edited });
+    expect(canResume(campaign, me as never)).toBe(resume);
+    expect(canPause(campaign, me as never)).toBe(status === 'running' || status === 'scheduled');
+  });
+  it('hides pause after permissions are revoked', () => {
+    const revoked = meWith({ 'campaign.create': NONE, 'campaign.approve': NONE });
+    expect(canPause(c('running'), revoked)).toBe(false);
+  });
+  it('allows neither in other statuses', () => {
+    for (const status of ['draft', 'pending_approval', 'rejected', 'completed', 'cancelled']) {
+      expect(canPause(c(status), both)).toBe(false);
+      expect(canResume(c(status), both)).toBe(false);
+    }
+  });
+  it('maps errors to keys', () => {
+    const err = (status: number, code: string) => new ApiError(status, null, 'r', code as never);
+    expect(actionErrorKey(new Error('x'))).toBe('generic');
+    expect(actionErrorKey(err(409, 'VERSION_CONFLICT'))).toBe('versionConflict');
+    expect(actionErrorKey(err(409, 'INVALID_TRANSITION'))).toBe('invalidTransition');
+    expect(actionErrorKey(err(403, 'CAMPAIGN_DISABLED'))).toBe('disabled');
+    expect(actionErrorKey(err(403, 'PERMISSION_DENIED'))).toBe('forbidden');
+    expect(actionErrorKey(err(404, 'NOT_FOUND'))).toBe('notFound');
+    expect(actionErrorKey(err(500, 'INTERNAL'))).toBe('generic');
   });
 });

@@ -80,3 +80,12 @@ describe('expectedKeys', () => {
     expect(expectedKeys(me({ 'chat.view': NONE }))).toEqual([]);
   });
 });
+
+describe('autoPausedCampaigns link', () => {
+  it('opens the auto-paused campaign list', () => {
+    const cards = visibleCards({ date: DATE, cards: { autoPausedCampaigns: 2 } }, DATE);
+    expect(cards).toEqual([
+      { key: 'autoPausedCampaigns', count: 2, href: '/campaign?trang-thai=auto_paused' },
+    ]);
+  });
+});
