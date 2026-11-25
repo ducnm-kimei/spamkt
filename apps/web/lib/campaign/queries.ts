@@ -1,6 +1,6 @@
 'use client';
 
-import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { CampaignStatus } from '@spamkt/shared';
 import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
@@ -8,6 +8,9 @@ import { useRealtimeSync } from '@/lib/realtime/realtime-provider';
 
 export const CAMPAIGNS_KEY = ['campaigns'] as const;
 export const CAMPAIGNS_PATH = '/campaigns';
+export const CAMPAIGN_PATH = '/campaigns/{id}';
+export const CAMPAIGN_HISTORY_PATH = '/campaigns/{id}/history';
+export const CAMPAIGN_CANCEL_PATH = '/campaigns/{id}/cancel';
 export const CAMPAIGN_PAUSE_PATH = '/campaigns/{id}/pause';
 export const CAMPAIGN_RESUME_PATH = '/campaigns/{id}/resume';
 
@@ -35,6 +38,28 @@ export function useCampaignList(status: CampaignStatus | null, enabled = true) {
   });
 }
 
+export function useCampaign(id: string, enabled = true) {
+  const session = useAuthSession();
+  return useQuery({
+    queryKey: [...CAMPAIGNS_KEY, 'detail', id],
+    enabled,
+    retry: false,
+    queryFn: ({ signal }) =>
+      unwrap(session.api().GET(CAMPAIGN_PATH, { params: { path: { id } }, signal })),
+  });
+}
+
+export function useCampaignHistory(id: string, enabled = true) {
+  const session = useAuthSession();
+  return useQuery({
+    queryKey: [...CAMPAIGNS_KEY, 'history', id],
+    enabled,
+    retry: false,
+    queryFn: ({ signal }) =>
+      unwrap(session.api().GET(CAMPAIGN_HISTORY_PATH, { params: { path: { id } }, signal })),
+  });
+}
+
 // Always reload: the payload is never patched into the cache.
 export function useCampaignRealtime() {
   const client = useQueryClient();
@@ -43,13 +68,14 @@ export function useCampaignRealtime() {
   });
 }
 
-export function useCampaignAction(kind: 'pause' | 'resume') {
+export function useCampaignAction(kind: 'pause' | 'resume' | 'cancel') {
   const session = useAuthSession();
   const client = useQueryClient();
   return useMutation({
     mutationFn: ({ id, version }: { id: string; version: number }) => {
       const request = { params: { path: { id } }, body: { version } };
       if (kind === 'pause') return unwrap(session.api().POST(CAMPAIGN_PAUSE_PATH, request));
+      if (kind === 'cancel') return unwrap(session.api().POST(CAMPAIGN_CANCEL_PATH, request));
       return unwrap(session.api().POST(CAMPAIGN_RESUME_PATH, request));
     },
     onSettled: () => client.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
