@@ -96,6 +96,13 @@ export const NAV_ITEMS: readonly NavItem[] = [
     anyOf: ['shift.register', 'shift.manage'],
     group: 'workspace',
   },
+  // Display only: the API scopes the list to the campaigns the user may see (S6-12a).
+  {
+    key: 'campaign',
+    href: '/campaign',
+    anyOf: ['campaign.create', 'campaign.approve'],
+    group: 'workspace',
+  },
   { key: 'reports', href: '/bao-cao', permission: 'report.view', group: 'workspace' },
   { key: 'staff', href: '/nhan-vien', group: 'manage', tabs: STAFF_TABS },
   // Display only: the API decides who may read the trail (audit.view at scope all, the owner).
