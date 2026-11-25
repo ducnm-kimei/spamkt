@@ -5,9 +5,13 @@ import { ApiError } from '../lib/api/client';
 import {
   actionErrorKey,
   branchNameOf,
+  canCancel,
   canPause,
   canResume,
   countsOf,
+  guardrailItems,
+  historyActor,
+  historyReasonKey,
   parseKind,
   parseStatus,
   pauseNotice,
@@ -106,5 +110,63 @@ describe('campaign pause/resume rules', () => {
     expect(actionErrorKey(err(403, 'PERMISSION_DENIED'))).toBe('forbidden');
     expect(actionErrorKey(err(404, 'NOT_FOUND'))).toBe('notFound');
     expect(actionErrorKey(err(500, 'INTERNAL'))).toBe('generic');
+  });
+  it('canCancel: any open status with create or approve permission', () => {
+    const ALL = { all: true, branchIds: [], assigned: false, own: false };
+    const me = {
+      user: { id: 'u' },
+      permissions: { 'campaign.create': ALL },
+      isOwner: false,
+    } as never;
+    for (const status of [
+      'draft',
+      'pending_approval',
+      'scheduled',
+      'running',
+      'paused',
+      'auto_paused',
+      'rejected',
+    ] as const)
+      expect(canCancel({ status }, me)).toBe(true);
+    for (const status of ['completed', 'cancelled'] as const)
+      expect(canCancel({ status }, me)).toBe(false);
+    const none = { user: { id: 'u' }, permissions: {}, isOwner: false } as never;
+    expect(canCancel({ status: 'running' }, none)).toBe(false);
+  });
+
+  it('guardrailItems: fixed order, bad fields dropped', () => {
+    const full = guardrailItems({
+      sendWindowStart: '08:00',
+      sendWindowEnd: '20:00',
+      maxPerCustomer7d: 2,
+      autoPauseErrorPct: 10,
+    });
+    expect(full.map((i) => i.key)).toEqual([
+      'window',
+      'perCustomer',
+      'openConversation',
+      'optOut',
+      'unfriended',
+      'autoPause',
+    ]);
+    expect(full[0]?.params).toEqual({ start: '08:00', end: '20:00' });
+    expect(guardrailItems(null)).toEqual([]);
+    expect(guardrailItems({}).map((i) => i.key)).toEqual([
+      'openConversation',
+      'optOut',
+      'unfriended',
+    ]);
+    expect(
+      guardrailItems({ sendWindowStart: 8, sendWindowEnd: '20:00' }).map((i) => i.key),
+    ).not.toContain('window');
+  });
+
+  it('history helpers', () => {
+    expect(historyActor(null, 'U')).toBe('system');
+    expect(historyActor('U', 'U')).toBe('self');
+    expect(historyActor('V', 'U')).toBe('staff');
+    expect(historyReasonKey('manual')).toBe('manual');
+    expect(historyReasonKey('weird_code')).toBeNull();
+    expect(historyReasonKey(null)).toBeNull();
   });
 });

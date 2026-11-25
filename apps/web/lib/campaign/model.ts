@@ -91,6 +91,81 @@ export function canResume(
   );
 }
 
+export function canCancel(c: Pick<Campaign, 'status'>, me: Actor): boolean {
+  return (
+    c.status !== 'completed' &&
+    c.status !== 'cancelled' &&
+    (can(me, 'campaign.create') || can(me, 'campaign.approve'))
+  );
+}
+
+export type GuardrailItem = {
+  key: 'window' | 'perCustomer' | 'openConversation' | 'optOut' | 'unfriended' | 'autoPause';
+  params: Record<string, string | number>;
+};
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export function guardrailItems(rules: Campaign['rulesSnapshot']): GuardrailItem[] {
+  if (!rules) return [];
+  const items: GuardrailItem[] = [];
+  const { sendWindowStart: start, sendWindowEnd: end } = rules;
+  if (typeof start === 'string' && typeof end === 'string' && HHMM.test(start) && HHMM.test(end))
+    items.push({ key: 'window', params: { start, end } });
+  const n = rules.maxPerCustomer7d;
+  if (typeof n === 'number' && Number.isFinite(n))
+    items.push({ key: 'perCustomer', params: { n } });
+  items.push(
+    { key: 'openConversation', params: {} },
+    { key: 'optOut', params: {} },
+    { key: 'unfriended', params: {} },
+  );
+  const pct = rules.autoPauseErrorPct;
+  if (typeof pct === 'number' && Number.isFinite(pct))
+    items.push({ key: 'autoPause', params: { pct } });
+  return items;
+}
+
+export function historyActor(
+  actorUserId: string | null,
+  meId: string,
+): 'system' | 'self' | 'staff' {
+  if (actorUserId === null) return 'system';
+  return actorUserId === meId ? 'self' : 'staff';
+}
+
+const HISTORY_REASONS = [
+  'manual',
+  'error_rate',
+  'channel_down',
+  'tenant_suspended',
+  'completed',
+] as const;
+export type HistoryReasonKey = (typeof HISTORY_REASONS)[number];
+
+export function historyReasonKey(code: string | null): HistoryReasonKey | null {
+  return HISTORY_REASONS.find((reason) => reason === code) ?? null;
+}
+
+const START_FORMAT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Ho_Chi_Minh',
+  day: '2-digit',
+  month: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+// dd/MM HH:mm in Asia/Ho_Chi_Minh; "—" when missing or invalid.
+export function formatCampaignTime(iso: string | null): string {
+  if (iso === null) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  const part = (type: string) =>
+    START_FORMAT.formatToParts(date).find((p) => p.type === type)?.value ?? '';
+  return `${part('day')}/${part('month')} ${part('hour')}:${part('minute')}`;
+}
+
 export type ActionErrorKey =
   'versionConflict' | 'invalidTransition' | 'disabled' | 'forbidden' | 'notFound' | 'generic';
 

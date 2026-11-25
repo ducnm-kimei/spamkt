@@ -12,6 +12,7 @@ export function ConfirmDialog({
   title,
   body,
   confirmLabel,
+  cancelLabel,
   pending = false,
   error = null,
   onConfirm,
@@ -21,6 +22,8 @@ export function ConfirmDialog({
   title: string;
   body: string;
   confirmLabel: string;
+  /** Defaults to the common "cancel" label. */
+  cancelLabel?: string;
   pending?: boolean;
   error?: string | null;
   onConfirm: () => void;
@@ -37,7 +40,7 @@ export function ConfirmDialog({
       footer={
         <>
           <Button variant="outline" onClick={onClose}>
-            {t('cancel')}
+            {cancelLabel ?? t('cancel')}
           </Button>
           <Button aria-disabled={pending} onClick={onConfirm}>
             {confirmLabel}

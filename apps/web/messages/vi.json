@@ -506,7 +506,41 @@
     "loadMore": "Tải thêm",
     "empty": { "title": "Chưa có campaign", "body": "Campaign bạn có quyền xem sẽ hiện ở đây." },
     "disabled": "Gói hiện tại chưa có tính năng Campaign. Liên hệ để nâng gói.",
-    "actions": { "pause": "Tạm dừng", "resume": "Tiếp tục" },
+    "actions": { "pause": "Tạm dừng", "resume": "Tiếp tục", "cancel": "Hủy" },
+    "cancelDialog": {
+      "title": "Hủy campaign?",
+      "body": "Campaign sẽ dừng hẳn, tin chưa gửi sẽ không được gửi. Không thể hoàn tác.",
+      "confirm": "Hủy campaign",
+      "keep": "Giữ lại"
+    },
+    "detail": {
+      "back": "Campaign",
+      "loadError": "Không tải được campaign.",
+      "content": "Nội dung (xem trước)",
+      "guardrails": "Hàng rào an toàn",
+      "start": "Bắt đầu",
+      "branch": "Cơ sở",
+      "history": "Lịch sử",
+      "rejection": "Lý do từ chối",
+      "view": "Xem chi tiết"
+    },
+    "guardrails": {
+      "window": "Gửi trong khung {start}–{end}",
+      "perCustomer": "Tối đa {n} tin mỗi khách trong 7 ngày",
+      "openConversation": "Bỏ qua khách đang có hội thoại mở hoặc liên hệ trong 24 giờ",
+      "optOut": "Loại khách trong danh sách không nhận",
+      "unfriended": "Hạn mức thấp hơn cho khách chưa kết bạn",
+      "autoPause": "Tự tạm dừng khi lỗi vượt {pct}%",
+      "none": "Chưa chụp quy tắc (campaign chưa gửi duyệt)"
+    },
+    "actor": { "system": "Hệ thống", "self": "Bạn", "staff": "Nhân viên" },
+    "historyReason": {
+      "manual": "tạm dừng tay",
+      "error_rate": "tỉ lệ lỗi vượt ngưỡng",
+      "channel_down": "Zalo mất kết nối",
+      "tenant_suspended": "tài khoản tạm ngưng",
+      "completed": "hết người nhận"
+    },
     "actionError": {
       "versionConflict": "Campaign vừa được người khác thay đổi. Đã tải lại.",
       "invalidTransition": "Không thể chuyển campaign sang trạng thái này.",

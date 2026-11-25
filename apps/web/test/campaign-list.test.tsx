@@ -101,6 +101,17 @@ describe('campaign list', () => {
     noForbidden();
   });
 
+  it('links each card to its detail page', async () => {
+    setup();
+    renderScreen(<CampaignListPage me={owner} />);
+    await screen.findByText('Campaign 1');
+    const links = screen.getAllByRole('link', { name: 'Xem chi tiết' });
+    expect(links.map((l) => l.getAttribute('href'))).toEqual([
+      `/campaign/${uid(101)}`,
+      `/campaign/${uid(102)}`,
+    ]);
+  });
+
   it('keeps the coming-soon tabs inert', async () => {
     setup();
     renderScreen(<CampaignListPage me={owner} />);
