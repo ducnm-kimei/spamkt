@@ -227,6 +227,7 @@
       "myDay": "Lịch của tôi",
       "schedule": "Lịch làm việc",
       "shiftRequests": "Nghỉ & đổi ca",
+      "campaign": "Campaign chăm sóc",
       "reports": "Báo cáo",
       "account": "Tài khoản của tôi",
       "staff": "Nhân viên & quyền",
@@ -459,6 +460,52 @@
       "retry": "Thử lại",
       "error": "Chưa thực hiện được. Thử lại sau ít phút."
     }
+  },
+  "campaign": {
+    "eyebrow": "Chăm sóc đúng lúc, gắn kết dài lâu",
+    "title": "Campaign chăm sóc",
+    "notice": "Chỉ gửi cho khách có trong CRM. Mọi tin đều qua hàng đợi theo tài khoản Zalo.",
+    "kinds": {
+      "label": "Loại campaign",
+      "all": "Tất cả",
+      "broadcast": "Broadcast",
+      "event": "Theo sự kiện",
+      "drip": "Drip",
+      "reactivation": "Tái kích hoạt",
+      "soon": "Sắp có"
+    },
+    "statusFilter": { "label": "Trạng thái", "all": "Tất cả" },
+    "status": {
+      "draft": "Nháp",
+      "pending_approval": "Chờ duyệt",
+      "scheduled": "Đã lên lịch",
+      "running": "Đang gửi",
+      "paused": "Tạm dừng",
+      "auto_paused": "Tự tạm dừng",
+      "completed": "Hoàn thành",
+      "cancelled": "Đã hủy",
+      "rejected": "Bị từ chối"
+    },
+    "card": {
+      "kind": "Broadcast",
+      "expected": "{count} dự kiến",
+      "sent": "Đã gửi {count}",
+      "failed": "Lỗi {count}",
+      "skipped": "Bỏ qua {count}",
+      "waiting": "Chờ {count}"
+    },
+    "pauseReason": {
+      "error_rate": "Tỉ lệ lỗi vượt ngưỡng {pct}%. Kiểm tra phiên Zalo trước khi tiếp tục.",
+      "error_rate_plain": "Tỉ lệ lỗi vượt ngưỡng. Kiểm tra phiên Zalo trước khi tiếp tục.",
+      "channel_down": "Zalo của cơ sở mất kết nối. Kết nối lại rồi tiếp tục.",
+      "tenant_suspended": "Tài khoản spa đang tạm ngưng."
+    },
+    "loading": "Đang tải campaign",
+    "loadError": "Không tải được danh sách campaign.",
+    "retry": "Thử lại",
+    "loadMore": "Tải thêm",
+    "empty": { "title": "Chưa có campaign", "body": "Campaign bạn có quyền xem sẽ hiện ở đây." },
+    "disabled": "Gói hiện tại chưa có tính năng Campaign. Liên hệ để nâng gói."
   },
   "reports": {
     "title": "Báo cáo",
