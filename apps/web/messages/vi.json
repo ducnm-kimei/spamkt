@@ -505,7 +505,15 @@
     "retry": "Thử lại",
     "loadMore": "Tải thêm",
     "empty": { "title": "Chưa có campaign", "body": "Campaign bạn có quyền xem sẽ hiện ở đây." },
-    "disabled": "Gói hiện tại chưa có tính năng Campaign. Liên hệ để nâng gói."
+    "disabled": "Gói hiện tại chưa có tính năng Campaign. Liên hệ để nâng gói.",
+    "actions": { "pause": "Tạm dừng", "resume": "Tiếp tục" },
+    "actionError": {
+      "versionConflict": "Campaign vừa được người khác thay đổi. Đã tải lại.",
+      "invalidTransition": "Không thể chuyển campaign sang trạng thái này.",
+      "forbidden": "Bạn không có quyền thực hiện thao tác này.",
+      "notFound": "Campaign không còn tồn tại hoặc bạn không có quyền xem.",
+      "generic": "Chưa thực hiện được. Thử lại sau ít phút."
+    }
   },
   "reports": {
     "title": "Báo cáo",
