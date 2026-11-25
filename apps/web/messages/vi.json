@@ -191,7 +191,10 @@
         "time_off_requested": "Có yêu cầu nghỉ chờ duyệt",
         "time_off_decided": "Yêu cầu nghỉ của bạn đã có kết quả",
         "shift_changed": "Ca làm của bạn có thay đổi",
-        "appointments_affected": "Có lịch hẹn bị ảnh hưởng bởi ca làm"
+        "appointments_affected": "Có lịch hẹn bị ảnh hưởng bởi ca làm",
+        "campaign_pending_approval": "Có chiến dịch chờ duyệt",
+        "campaign_decided": "Chiến dịch của bạn đã có kết quả duyệt",
+        "campaign_auto_paused": "Chiến dịch tự tạm dừng do tỉ lệ lỗi cao"
       }
     },
     "mobileNav": {

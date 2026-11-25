@@ -4927,7 +4927,10 @@ export interface components {
         | 'time_off_requested'
         | 'time_off_decided'
         | 'shift_changed'
-        | 'appointments_affected';
+        | 'appointments_affected'
+        | 'campaign_pending_approval'
+        | 'campaign_decided'
+        | 'campaign_auto_paused';
       /**
        * Format: uuid
        * @description The note of a mention, only while its conversation is visible.
@@ -4954,6 +4957,9 @@ export interface components {
         | 'time_off_decided'
         | 'shift_changed'
         | 'appointments_affected'
+        | 'campaign_pending_approval'
+        | 'campaign_decided'
+        | 'campaign_auto_paused'
       )[];
       pushEnabled: boolean;
       quietEnabled: boolean;

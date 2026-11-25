@@ -1,7 +1,10 @@
 // S6-07a: pure campaign branch coverage.
 import type { EffectivePermissions } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
-import { campaignBranchCovered } from '../../src/modules/campaign/campaign-scope.js';
+import {
+  campaignApproverMay,
+  campaignBranchCovered,
+} from '../../src/modules/campaign/campaign-scope.js';
 
 const A = '0190a000-0000-7000-8000-00000000000a';
 const B = '0190a000-0000-7000-8000-00000000000b';
@@ -30,5 +33,30 @@ describe('campaignBranchCovered', () => {
     expect(campaignBranchCovered(grant({ all: false, branchIds: [A] }), A.toUpperCase())).toBe(
       true,
     );
+  });
+});
+
+describe('campaignApproverMay', () => {
+  const U = '0190a000-0000-7000-8000-0000000000c1';
+  const C = '0190a000-0000-7000-8000-0000000000c2';
+  const approve = (scope: { all: boolean; branchIds: string[] }): EffectivePermissions => ({
+    isOwner: false,
+    permissions: { 'campaign.approve': { ...scope, assigned: false, own: false } },
+  });
+  const row = { branchId: A, createdBy: C };
+  const all = { all: true, branchIds: [] };
+  it('all approves when approval is required or not, never as creator', () => {
+    expect(campaignApproverMay(approve(all), U, row, true)).toBe(true);
+    expect(campaignApproverMay(approve(all), C.toUpperCase(), row, true)).toBe(false);
+    expect(campaignApproverMay(approve(all), C, row, false)).toBe(false);
+  });
+  it('branch approver only when approval is not required', () => {
+    const branch = approve({ all: false, branchIds: [A] });
+    expect(campaignApproverMay(branch, U, row, true)).toBe(false);
+    expect(campaignApproverMay(branch, U, row, false)).toBe(true);
+    expect(campaignApproverMay(approve({ all: false, branchIds: [B] }), U, row, false)).toBe(false);
+  });
+  it('create only never approves', () => {
+    expect(campaignApproverMay(grant(all), U, row, false)).toBe(false);
   });
 });

@@ -8,6 +8,7 @@ import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import type { AuditWriter } from '../audit/audit-writer.js';
 import { CAMPAIGN_PROJECTION, type CampaignRow, campaignRowOf } from './campaign.repository.js';
+import { enqueueCampaignNotify } from './campaign-notify.js';
 
 export type CampaignTransitionAudit =
   | {
@@ -73,6 +74,15 @@ export async function applyCampaignTransition(
       current_setting('app.tenant_id')::uuid, 'campaign.status_changed', 1,
       ${JSON.stringify(payload)}::jsonb)
     ON CONFLICT DO NOTHING`);
+  const notifyKind =
+    to === 'pending_approval'
+      ? 'campaign_pending_approval'
+      : row.status === 'pending_approval' && (to === 'scheduled' || to === 'rejected')
+        ? 'campaign_decided'
+        : to === 'auto_paused'
+          ? 'campaign_auto_paused'
+          : undefined;
+  if (notifyKind !== undefined) await enqueueCampaignNotify(tx, row.id, notifyKind, saved.version);
   if (audit === null || input.audit === null) return saved;
   const entry = {
     ...input.audit,

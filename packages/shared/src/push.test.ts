@@ -175,18 +175,21 @@ describe('personal notification settings (S3-14c)', () => {
     'time_off_decided',
     'shift_changed',
     'appointments_affected',
+    'campaign_pending_approval',
+    'campaign_decided',
+    'campaign_auto_paused',
   ];
-  it('accepts all nine disableable kinds', () => {
+  it('accepts all twelve disableable kinds', () => {
     const settings = { ...NOTIFICATION_SETTINGS_DEFAULTS, kindsDisabled: allDisableable };
     expect(notificationSettingsSchema.parse(settings)).toEqual(settings);
   });
-  it('enforces the nine-entry limit', () => {
+  it('enforces the twelve-entry limit', () => {
     const parsed = notificationSettingsSchema.safeParse({
       ...NOTIFICATION_SETTINGS_DEFAULTS,
       kindsDisabled: [...allDisableable, 'message'],
     });
     expect(parsed.error?.issues).toContainEqual(
-      expect.objectContaining({ code: 'too_big', maximum: 9, path: ['kindsDisabled'] }),
+      expect.objectContaining({ code: 'too_big', maximum: 12, path: ['kindsDisabled'] }),
     );
   });
   it('defaults to push on and quiet hours off, accepting null times', () => {

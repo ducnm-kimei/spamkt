@@ -43,6 +43,7 @@ import {
 import { recallHandler } from '../../modules/chat/inbound/recall.js';
 import { PROPOSAL_EXPIRY_HANDLERS } from '../../modules/booking/appointment-expiry.job.js';
 import { createAppointmentNotifyHandlers } from '../../modules/booking/appointment-notify.js';
+import { createCampaignNotifyHandlers } from '../../modules/campaign/campaign-notify.js';
 import { createShiftNotifyHandlers } from '../../modules/shift/shift-notify.js';
 import { PENDING_OVERDUE_HANDLERS } from '../../modules/booking/appointment-overdue.job.js';
 import { APPOINTMENT_REMINDER_HANDLERS } from '../../modules/booking/appointment-reminder.job.js';
@@ -110,6 +111,7 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
       ...PENDING_OVERDUE_HANDLERS,
       ...createAppointmentNotifyHandlers(),
       ...createShiftNotifyHandlers(),
+      ...createCampaignNotifyHandlers(),
       ...APPOINTMENT_REMINDER_HANDLERS,
       ...OPT_OUT_DETECT_HANDLERS,
     },

@@ -2463,10 +2463,16 @@ export const SHIFT_NOTIFICATION_KINDS = [
   'shift_changed',
   'appointments_affected',
 ] as const;
+export const CAMPAIGN_NOTIFICATION_KINDS = [
+  'campaign_pending_approval',
+  'campaign_decided',
+  'campaign_auto_paused',
+] as const;
 const ALL_NOTIFICATION_KINDS = [
   ...NOTIFICATION_KINDS,
   ...APPOINTMENT_NOTIFICATION_KINDS,
   ...SHIFT_NOTIFICATION_KINDS,
+  ...CAMPAIGN_NOTIFICATION_KINDS,
 ] as const;
 // spa_app: SELECT, INSERT, DELETE; UPDATE read_at/updated_at only. No copied customer content.
 export const notifications = pgTable(
@@ -2582,6 +2588,7 @@ export const PUSH_NOTIFICATION_KINDS = ['message', 'queue', 'mention', 'assigned
 const PUSH_SETTING_COLUMN_KINDS = [
   ...PUSH_NOTIFICATION_KINDS,
   ...SHIFT_NOTIFICATION_KINDS,
+  ...CAMPAIGN_NOTIFICATION_KINDS,
 ] as const;
 export const QUIET_MODES = ['custom', 'shift'] as const;
 export const userNotificationSettings = pgTable(
