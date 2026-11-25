@@ -678,9 +678,9 @@ describe('notificationclick', () => {
     }
   });
 
-  it('campaign payloads open /campaign/<id>, set no push marker, tag campaign:<kind>:<id>', () => {
+  it('campaign payloads open the home page until S6-12b, set no push marker, tag campaign:<kind>:<id>', () => {
     for (const kind of CAMPAIGN_PUSH_KINDS) {
-      expect(worker.clickTarget({ kind, id: ID }, ORIGIN)).toBe(`${ORIGIN}/campaign/${ID}`);
+      expect(worker.clickTarget({ kind, id: ID }, ORIGIN)).toBe(fallback);
       const shown = worker.notificationFor({ v: 1, kind, id: ID, title: 'spamkt', body: 'x' });
       expect(shown.options.tag).toBe(`campaign:${kind}:${ID}`);
       expect(shown.options.data).toEqual({ kind, id: ID });
