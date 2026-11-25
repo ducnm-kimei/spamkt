@@ -161,6 +161,9 @@ const recipients = (campaignId: string, tenant = w.tenant) =>
       return r;
     });
   });
+const campaignStatus = async (id: string) =>
+  (await w.rows<{ status: string }>(sql`SELECT status FROM campaigns WHERE id = ${id}::uuid`))[0]
+    ?.status;
 const count = (rows: Row[], status: string) => rows.filter((r) => r.status === status).length;
 /** campaign.send jobs per recipient of the campaign. */
 const sendJobs = async (campaignId: string) =>
@@ -360,6 +363,7 @@ it('keeps the job alive while a recipient is still queued without a message', as
     [c.id],
   );
   expect(await run(c.id)).toBeNull();
+  expect(await campaignStatus(c.id)).toBe('completed');
 });
 
 // The feed reads pending ids, then (only when none) asks one EXISTS covering pending and queued
@@ -405,6 +409,7 @@ it('skips send_expired a recipient queued without a message for over a day; the 
   expect((await recipients(c.id)).map((r) => [r.status, r.reason])).toEqual([
     ['skipped', 'send_expired'],
   ]);
+  expect(await campaignStatus(c.id)).toBe('completed');
 });
 
 it('does nothing for a running campaign of another tenant', async () => {
@@ -453,6 +458,122 @@ it('a runner that dies after 5 recipients is resumed without a second job', asyn
 }, 60_000);
 
 // Last: the account stays removed.
+// S6-10a: a recipient skipped send_expired keeps its message, which may still leave; a failure
+// other than the gateway's "never left" codes may have reached Zalo. Both count toward the weekly
+// cap and the not-yet-friend quota; a never-sent failure or an expiry without a message does not.
+type Earlier = { status: 'sent' | 'failed' | 'skipped'; reason: string | null; message: boolean };
+const KINDS: [string, Earlier, boolean][] = [
+  [
+    'skipped send_expired with a message counts',
+    { status: 'skipped', reason: 'send_expired', message: true },
+    true,
+  ],
+  ['failed blocked counts', { status: 'failed', reason: 'blocked', message: true }, true],
+  [
+    'failed temporary does not count',
+    { status: 'failed', reason: 'temporary', message: true },
+    false,
+  ],
+  [
+    'skipped send_expired without a message does not count',
+    { status: 'skipped', reason: 'send_expired', message: false },
+    false,
+  ],
+];
+/** A cancelled campaign of account A holding decided recipients queued at the given times. */
+async function decidedEarlier(
+  list: { customer: string; conversation: string; at: number; kind: Earlier }[],
+): Promise<string> {
+  const old = await w.create('ma');
+  await w.force(old.id, 'cancelled');
+  for (const r of list)
+    await w.exec(
+      `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id,
+         conversation_id, status, reason_code, message_id, message_sent_at, queued_at, decided_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::uuid,
+         CASE WHEN $9::uuid IS NULL THEN NULL ELSE $10::timestamptz END, $10::timestamptz, now())`,
+      [
+        uuidv7(),
+        w.tenant,
+        old.id,
+        w.accA,
+        r.customer,
+        r.conversation,
+        r.kind.status,
+        r.kind.reason,
+        r.kind.message ? uuidv7() : null,
+        iso(r.at),
+      ],
+    );
+  return old.id;
+}
+/** Moves the rows of `campaignId` out of every quota window, so later cases do not see them. */
+const ageOut = (campaignId: string) =>
+  w.exec(
+    `UPDATE campaign_recipients SET queued_at = now() - interval '30 days' WHERE campaign_id = $1`,
+    [campaignId],
+  );
+
+it.each(KINDS)('weekly cap: an earlier recipient %s', async (_name, kind, counts) => {
+  const day = freshDay();
+  const x = await customer(day);
+  // The weekly cap is 2: one sent send plus one of `kind` reach it only when `kind` counts.
+  // A campaign holds one recipient per customer, so they sit in two earlier campaigns.
+  const olds = [
+    await decidedEarlier([
+      {
+        customer: x.id,
+        conversation: x.conversation,
+        at: NOW - 4 * DAY_MS,
+        kind: { status: 'sent', reason: null, message: true },
+      },
+    ]),
+    await decidedEarlier([
+      { customer: x.id, conversation: x.conversation, at: NOW - 3 * DAY_MS, kind },
+    ]),
+  ];
+  try {
+    const c = await scheduled(day.filter);
+    await run(c.id);
+    expect((await recipients(c.id)).map((r) => [r.status, r.reason])).toEqual([
+      counts ? ['skipped', 'frequency_cap'] : ['queued', null],
+    ]);
+  } finally {
+    for (const old of olds) await ageOut(old);
+  }
+});
+
+it.each(KINDS)(
+  'not-yet-friend daily quota: an earlier recipient %s',
+  async (_name, kind, counts) => {
+    // 24 sent + 1 of `kind`, 2 to 14 hours ago (at most 2 per hour): 25 reach the daily quota.
+    const earlier = await customers(freshDay(), 25);
+    const old = await decidedEarlier(
+      earlier.map((e, i) => ({
+        customer: e.id,
+        conversation: e.conversation,
+        at: NOW - (2 * 60 + 30 * i) * MIN,
+        kind: i === 0 ? kind : { status: 'sent', reason: null, message: true },
+      })),
+    );
+    try {
+      const day = freshDay();
+      await customer(day);
+      const c = await scheduled(day.filter);
+      const delay = await run(c.id);
+      if (counts) {
+        expect(delay).toBe(10 * 60 * MIN);
+        expect((await recipients(c.id)).map((r) => r.status)).toEqual(['pending']);
+      } else {
+        expect((await recipients(c.id)).map((r) => r.status)).toEqual(['queued']);
+      }
+    } finally {
+      await ageOut(old);
+    }
+  },
+  60_000,
+);
+
 it('skips channel_removed on a removed account, with no job', async () => {
   const day = freshDay();
   const x = await customer(day);

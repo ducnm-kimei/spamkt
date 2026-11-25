@@ -6,7 +6,11 @@
 // No recipient left pending ends the job, unless some are still queued without a message (they
 // may come back to pending from campaign.send): then it looks again later. A queued recipient whose
 // send job is lost is skipped send_expired after CAMPAIGN_QUEUED_MAX_MS, so the job always ends.
-// Completion is S6-10a.
+// S6-10a: each tick first settles queued recipients whose message is already final (a safety net),
+// then skips send_expired those whose message is still not final after CAMPAIGN_QUEUED_MAX_MS (its
+// message.send job lost); the job stays alive while a fresh queued recipient's message is
+// unsettled, then completes the campaign in a transaction of its own (campaigns FOR UPDATE first,
+// campaign-outcome.repository.ts).
 // Nothing is logged.
 import {
   type CampaignRules,
@@ -23,6 +27,7 @@ import {
 } from './campaign-dispatch.repository.js';
 import {
   expireStaleRecipients,
+  expireUnsettledRecipients,
   FEED_BATCH,
   feedOne,
   feedRules,
@@ -30,6 +35,11 @@ import {
   pendingRecipientIds,
 } from './campaign-feed.repository.js';
 import type { CampaignRow } from './campaign.repository.js';
+import {
+  completeIfFinished,
+  hasUnsettledRecipients,
+  syncSettledRecipients,
+} from './campaign-outcome.repository.js';
 import { applyCampaignTransition } from './campaign-transition.repository.js';
 
 /** Plan without campaign or tenant suspended: look again in an hour. */
@@ -49,11 +59,13 @@ type Step =
   | { next: 'feed' };
 type Tick =
   | { next: 'done' }
+  | { next: 'complete' }
   | { next: 'delay'; ms: number }
   | { next: 'feed'; rules: CampaignRules; ids: string[] };
 
 /** One feed tick of a running campaign; always ends in a delay, unless nothing is left to feed
- * (no pending recipient and none queued without a message). */
+ * (no pending recipient, none queued without a message, none whose message is unsettled): then the
+ * campaign completes and the job ends. */
 async function feed(campaignId: string, job: Job, now: Clock): Promise<void> {
   const tick = await job.inTenant(async (tx): Promise<Tick> => {
     const row = await loadForDispatch(tx, campaignId);
@@ -67,17 +79,30 @@ async function feed(campaignId: string, job: Job, now: Clock): Promise<void> {
     if (!isInSendWindow(t, rules.sendWindowStart, rules.sendWindowEnd))
       return { next: 'delay', ms: nextWindowStart(t, rules.sendWindowStart) - t };
     await expireStaleRecipients(tx, campaignId);
+    await syncSettledRecipients(tx, campaignId);
+    await expireUnsettledRecipients(tx, campaignId);
     const ids = await pendingRecipientIds(tx, campaignId, FEED_BATCH);
     // Nothing pending: one statement over pending and queued-without-message decides whether to
-    // look again (a recipient campaign.send just sent back to pending) or end.
-    if (ids.length === 0)
-      return (await hasUnfinishedRecipients(tx, campaignId))
-        ? { next: 'delay', ms: FEED_FULL_RETRY_MS }
-        : { next: 'done' };
+    // look again (a recipient campaign.send just sent back to pending); then a queued recipient
+    // whose message has no final result yet keeps the job alive; else the campaign completes.
+    if (ids.length === 0) {
+      if (await hasUnfinishedRecipients(tx, campaignId))
+        return { next: 'delay', ms: FEED_FULL_RETRY_MS };
+      if (await hasUnsettledRecipients(tx, campaignId))
+        return { next: 'delay', ms: FEED_FULL_RETRY_MS };
+      return { next: 'complete' };
+    }
     return { next: 'feed', rules, ids };
   });
   if (tick.next === 'delay') return job.delay(tick.ms);
   if (tick.next === 'done') return;
+  if (tick.next === 'complete') {
+    // Its own transaction: the campaign is locked before any recipient row (the tick above locked
+    // recipients). False: a recipient came back meanwhile (look again) or the campaign is no
+    // longer running (the next tick ends the job).
+    if (await job.inTenant((tx) => completeIfFinished(tx, campaignId))) return;
+    return job.delay(FEED_FULL_RETRY_MS);
+  }
   for (const recipientId of tick.ids) {
     const t = now();
     const result = await job.inTenant((tx) =>

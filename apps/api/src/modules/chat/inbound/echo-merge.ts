@@ -1,6 +1,10 @@
 import { sql } from 'drizzle-orm';
 import type { InboundMessage, SendResult } from '@spamkt/shared';
 import type { Tx } from '../../../platform/db/index.js';
+import {
+  lockRecipientOfMessage,
+  settleCampaignRecipient,
+} from '../../campaign/campaign-outcome.repository.js';
 import { createIngestLogger } from '../../channel/inbound/core-consumer.js';
 import type { LockedAccount } from '../../channel/inbound/ingest.js';
 import { nextConversation, previewOf } from './conversation-state.js';
@@ -69,7 +73,12 @@ export async function applySentResult(
   );
   if (!key || !('messageId' in key)) throw new SendRowNotFound();
   const canonical = await findMessage(tx, { id: key.messageId, sentAt: key.sentAt });
+  // S6-10a: the campaign recipient before the first UPDATE of the message (lock order of
+  // campaign-outcome.repository.ts), then settled in this transaction whatever the campaign's
+  // status (send result and echo alike; a no-op for a staff message).
+  await lockRecipientOfMessage(tx, canonical.id);
   await setSendStatus(tx, canonical, 'sent');
+  await settleCampaignRecipient(tx, canonical.id);
   if (result.externalEventId === null && result.cliMsgId === null) return;
   const kind = result.externalEventId ? 'zalo_msg_id' : 'cli_msg_id';
   const providerKey = result.externalEventId ?? result.cliMsgId;
