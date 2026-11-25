@@ -18,6 +18,11 @@
 // AUTO_PAUSE_WINDOW results (at least AUTO_PAUSE_MIN_RESULTS; not_connected / channel_removed not
 // counted) moves it running -> auto_paused(error_rate) once (CAS on version), and its queued
 // recipients without a message go back to pending; else it may complete.
+// S6-10c (Q-53 (a), Q-19 (a), decision 49): pauseRunningCampaigns moves every running campaign of
+// an account (channel_down) or of the tenant (tenant_suspended) to auto_paused, locking campaigns
+// FOR UPDATE one by one in id order while the caller holds no campaign lock. A final result
+// failed not_connected / channel_removed pauses every running campaign of its account (the feed
+// tick never reads old results for this: it checks the account itself).
 import { AUTO_PAUSE_WINDOW, decideAutoPause } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
@@ -156,6 +161,28 @@ export async function autoPauseCampaign(
     WHERE campaign_id = ${row.id}::uuid AND status = 'queued' AND message_id IS NULL`);
 }
 
+/** running -> auto_paused(reason) for every running campaign of the account or of the caller's
+ * tenant, in id order, each under its row lock (the caller holds no campaign lock). Returns how
+ * many this call paused (0 when none is running, or another tenant's account under RLS). */
+export async function pauseRunningCampaigns(
+  tx: Tx,
+  scope: { accountId: string } | { tenant: true },
+  reason: 'channel_down' | 'tenant_suspended',
+): Promise<number> {
+  const onAccount =
+    'accountId' in scope ? sql`AND channel_account_id = ${scope.accountId}::uuid` : sql``;
+  const { rows } = await tx.execute<{ id: string }>(sql`SELECT id::text AS id FROM campaigns
+    WHERE status = 'running' ${onAccount} ORDER BY id`);
+  let paused = 0;
+  for (const { id } of rows) {
+    const row = await lockCampaign(tx, id);
+    if (row?.status !== 'running') continue;
+    await autoPauseCampaign(tx, row, reason);
+    paused += 1;
+  }
+  return paused;
+}
+
 /** Evaluates a running campaign under its row lock: auto-pause on the error rate (the tighter of
  * the snapshot and the tenant's rules), else completion. Not running (or another tenant's id,
  * invisible under RLS): 'none'. */
@@ -179,10 +206,23 @@ export async function evaluateCampaign(
   return (await completeLocked(tx, row)) ? 'completed' : 'none';
 }
 
-/** evaluateCampaign for the campaign of `messageId` (none for a staff message: a no-op). */
+/** evaluateCampaign for the campaign of `messageId` (none for a staff message: a no-op). A
+ * recipient failed not_connected / channel_removed (the account was down or removed) instead pauses
+ * every running campaign of its account channel_down (S6-10c). */
 export async function evaluateCampaignOfMessage(tx: Tx, messageId: string): Promise<void> {
-  const { rows } = await tx.execute<{ campaign: string }>(sql`SELECT campaign_id::text AS campaign
+  const { rows } = await tx.execute<{
+    campaign: string;
+    status: string;
+    reason: string | null;
+    account: string;
+  }>(sql`SELECT campaign_id::text AS campaign, status, reason_code AS reason,
+      channel_account_id::text AS account
     FROM campaign_recipients WHERE message_id = ${messageId}::uuid`);
-  const campaignId = rows[0]?.campaign;
-  if (campaignId !== undefined) await evaluateCampaign(tx, campaignId);
+  const r = rows[0];
+  if (r === undefined) return;
+  if (r.status === 'failed' && (NOT_COUNTED as readonly (string | null)[]).includes(r.reason)) {
+    await pauseRunningCampaigns(tx, { accountId: r.account }, 'channel_down');
+    return;
+  }
+  await evaluateCampaign(tx, r.campaign);
 }

@@ -574,7 +574,9 @@ it.each(KINDS)(
   60_000,
 );
 
-it('skips channel_removed on a removed account, with no job', async () => {
+// S6-10c (decision 49): the tick sees the removed account before feeding anyone and pauses the
+// campaign channel_down; its recipient stays pending (never sent).
+it('pauses channel_down on a removed account, with no job', async () => {
   const day = freshDay();
   const x = await customer(day);
   const c = await snapshotted(day);
@@ -583,9 +585,10 @@ it('skips channel_removed on a removed account, with no job', async () => {
      WHERE id = $1`,
     [w.accA],
   );
-  await run(c.id);
+  expect(await run(c.id)).toBeNull();
+  expect(await campaignStatus(c.id)).toBe('auto_paused');
   expect(await recipients(c.id)).toEqual([
-    expect.objectContaining({ customer: x.id, status: 'skipped', reason: 'channel_removed' }),
+    expect.objectContaining({ customer: x.id, status: 'pending' }),
   ]);
   expect(await sendJobs(c.id)).toEqual([]);
 });

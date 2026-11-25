@@ -402,17 +402,22 @@ it('stores the request origin in link_origin on approve', async () => {
 });
 
 // Last: suspending a tenant cuts its sessions for good (tenants_session_cutoff).
-it('retries later when the tenant is suspended', async () => {
+// S6-10c (decision 49): a due campaign of a suspended tenant starts, then its first feed tick
+// pauses it tenant_suspended before any send.
+it('starts then pauses tenant_suspended when the tenant is suspended', async () => {
   const foreign = await w.create('foreign');
   await w.force(foreign.id, 'scheduled', w.otherTenant);
-  await w.exec(`UPDATE campaigns SET starts_at = now() - interval '1 minute' WHERE id = $1`, [
-    foreign.id,
-  ]);
-  await asOwnerTenant(w.otherTenant, (c) =>
-    c.query(`UPDATE tenants SET status = 'suspended' WHERE id = $1`, [w.otherTenant]),
-  );
-  expect(await run(foreign.id, w.otherTenant)).toBe(DISPATCH_GATE_RETRY_MS);
+  await asOwnerTenant(w.otherTenant, async (c) => {
+    await c.query(`UPDATE campaigns SET starts_at = now() - interval '1 minute' WHERE id = $1`, [
+      foreign.id,
+    ]);
+    await c.query(`UPDATE tenants SET status = 'suspended' WHERE id = $1`, [w.otherTenant]);
+  });
+  expect(await run(foreign.id, w.otherTenant)).toBeNull();
   const s = await state(foreign.id, w.otherTenant);
-  expect(s.status).toBe('scheduled');
-  expect(s.recipients).toEqual([]);
+  expect(s.status).toBe('auto_paused');
+  expect(s.history).toEqual([{ from: 'scheduled', to: 'running', actor: null }]);
+  // Nothing more on a second run.
+  expect(await run(foreign.id, w.otherTenant)).toBeNull();
+  expect((await state(foreign.id, w.otherTenant)).status).toBe('auto_paused');
 });

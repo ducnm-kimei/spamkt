@@ -1,5 +1,7 @@
 // S6-09a; CLAUDE.md invariants 1, 6; erd.md decision 42. Reads and writes of the campaign.dispatch
 // job inside the caller's withTenant: the row, the plan/tenant gate and the recipient snapshot.
+// S6-10c (Q-53 (a), Q-19 (a)): tenantSuspended / accountDown, the durable stop checks of each feed
+// tick (channel_accounts read without a row lock, zalo-channel gotcha #456).
 import { CAMPAIGN_LIMITS, planHasCampaign, type SegmentFilterV1 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -22,6 +24,30 @@ export async function campaignGate(tx: Tx): Promise<boolean> {
     FROM subscriptions s JOIN plans p ON p.id = s.plan_id
     WHERE s.tenant_id = current_setting('app.tenant_id')::uuid`);
   return rows[0] !== undefined && planHasCampaign(rows[0].features);
+}
+
+/** Session states that stop the campaigns of an account (channel_down). */
+export const CHANNEL_DOWN_STATES = ['qr_required', 'taken_over', 'blocked'] as const;
+
+/** True when the caller's tenant is suspended. */
+export async function tenantSuspended(tx: Tx): Promise<boolean> {
+  const { rows } = await tx.execute<{ status: string }>(
+    sql`SELECT status FROM tenants WHERE id = current_setting('app.tenant_id')::uuid`,
+  );
+  return rows[0]?.status === 'suspended';
+}
+
+/** True when the account is missing (another tenant's, under RLS), not active, or its session is in
+ * CHANNEL_DOWN_STATES. No row lock. */
+export async function accountDown(tx: Tx, accountId: string): Promise<boolean> {
+  const { rows } = await tx.execute<{ lifecycle: string; session_state: string }>(sql`SELECT
+      lifecycle, session_state FROM channel_accounts WHERE id = ${accountId}::uuid`);
+  const row = rows[0];
+  return (
+    row === undefined ||
+    row.lifecycle !== 'active' ||
+    (CHANNEL_DOWN_STATES as readonly string[]).includes(row.session_state)
+  );
 }
 
 /**
