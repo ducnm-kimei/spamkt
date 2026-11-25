@@ -87,13 +87,18 @@ export async function completeIfFinished(tx: Tx, campaignId: string): Promise<bo
   return row !== undefined && completeLocked(tx, row);
 }
 
+/** Whether a recipient of the campaign is still pending or queued (work left to send or settle). */
+async function hasWorkLeft(tx: Tx, campaignId: string): Promise<boolean> {
+  const { rows } = await tx.execute<{ found: boolean }>(sql`SELECT EXISTS (SELECT 1
+    FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid
+      AND status IN ('pending', 'queued')) AS found`);
+  return rows[0]?.found !== false;
+}
+
 /** completeIfFinished on a campaign row the caller already locked FOR UPDATE. */
 async function completeLocked(tx: Tx, row: CampaignRow): Promise<boolean> {
   if (row.status !== 'running') return false;
-  const { rows } = await tx.execute<{ found: boolean }>(sql`SELECT EXISTS (SELECT 1
-    FROM campaign_recipients WHERE campaign_id = ${row.id}::uuid
-      AND status IN ('pending', 'queued')) AS found`);
-  if (rows[0]?.found !== false) return false;
+  if (await hasWorkLeft(tx, row.id)) return false;
   await applyCampaignTransition(tx, audit, {
     row,
     to: 'completed',
@@ -110,8 +115,9 @@ async function completeLocked(tx: Tx, row: CampaignRow): Promise<boolean> {
 export const NOT_COUNTED = ['not_connected', 'channel_removed'] as const;
 
 /** The campaign's newest AUTO_PAUSE_WINDOW results, newest first (NOT_COUNTED left out), decided
- * after its latest resume (paused|auto_paused -> running), so the results that paused it do not
- * pause it again on the first tick after the owner resumes it. Never resumed: no lower bound. */
+ * after the campaign last entered running (any from_status: a resume, or scheduled -> running after
+ * an edit sent a paused campaign back to approval), so the results that paused it do not pause it
+ * again on the first tick after it runs again. Never entered running: no lower bound. */
 export async function recentResults(tx: Tx, campaignId: string): Promise<('sent' | 'failed')[]> {
   const excluded = sql.join(
     NOT_COUNTED.map((c) => sql`${c}`),
@@ -121,8 +127,8 @@ export async function recentResults(tx: Tx, campaignId: string): Promise<('sent'
     FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid
       AND (status = 'sent' OR (status = 'failed' AND reason_code NOT IN (${excluded})))
       AND decided_at > COALESCE((SELECT max(h.created_at) FROM campaign_status_history h
-        WHERE h.campaign_id = ${campaignId}::uuid AND h.to_status = 'running'
-          AND h.from_status IN ('paused', 'auto_paused')), '-infinity'::timestamptz)
+        WHERE h.campaign_id = ${campaignId}::uuid AND h.to_status = 'running'),
+        '-infinity'::timestamptz)
     ORDER BY decided_at DESC, id DESC LIMIT ${AUTO_PAUSE_WINDOW}`);
   return rows.map((r) => r.status);
 }

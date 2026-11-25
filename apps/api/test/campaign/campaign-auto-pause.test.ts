@@ -302,3 +302,36 @@ it('after a resume only results decided since then count; enough new failures pa
   expect(await evaluate(id)).toBe('paused');
   expect(await pauses(id)).toHaveLength(2);
 });
+
+/** A system transition of `id` to `to` as the real path writes it (CAS on version, history row). */
+const move = (id: string, to: 'pending_approval' | 'scheduled' | 'running') =>
+  withTenant(w.tenant, async (tx) => {
+    const row = await lockCampaign(tx, id);
+    if (row === undefined) throw new Error('campaign missing');
+    await applyCampaignTransition(tx, null, {
+      row,
+      to,
+      version: row.version,
+      actorUserId: null,
+      reasonCode: null,
+      set: to === 'pending_approval' ? [sql`pause_reason = NULL, paused_at = NULL`] : [],
+      audit: null,
+    });
+  });
+
+it('an auto-paused campaign edited, approved and started again does not re-read old failures', async () => {
+  const id = await running();
+  await results(id, [...many(17, 'sent'), ...many(3, 'failed:temporary')]);
+  expect(await evaluate(id)).toBe('paused');
+  // Edit (auto_paused -> pending_approval), approve (-> scheduled), dispatch (scheduled -> running).
+  await move(id, 'pending_approval');
+  await move(id, 'scheduled');
+  await move(id, 'running');
+  expect(await evaluate(id)).toBe('none');
+  expect(await campaignOf(id)).toMatchObject({ status: 'running' });
+  expect(await pauses(id)).toHaveLength(1);
+  // New failures after it entered running again pause it.
+  await results(id, [...many(7, 'sent'), ...many(3, 'failed:temporary')], true);
+  expect(await evaluate(id)).toBe('paused');
+  expect(await pauses(id)).toHaveLength(2);
+});
