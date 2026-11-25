@@ -58,6 +58,10 @@ import {
   redisOptions,
 } from '../config/config.module.js';
 import { tenantSuspendedSubscription } from '../../modules/auth/tenant-suspension.consumer.js';
+import {
+  channelDownSubscription,
+  withCampaignTenantStop,
+} from '../../modules/campaign/campaign-stop.consumer.js';
 import { TOKEN_CLEANUP_HANDLERS } from '../../modules/auth/token-cleanup.job.js';
 import { HOLD_CLEANUP_HANDLERS } from '../../modules/booking/hold-cleanup.job.js';
 import { closeOutboxRelay, DatabaseLifecycle, openOutboxRelay } from '../db/index.js';
@@ -115,9 +119,12 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
   { queue: 'campaign', handlers: { ...CAMPAIGN_DISPATCH_HANDLERS }, concurrency: 2 },
 ];
 
-/** The pub/sub event subscriptions of the production worker (S1-16m). */
+/** The pub/sub event subscriptions of the production worker (S1-16m). S6-10c: tenant.suspended
+ * also stops the tenant's running campaigns (one subscription per type), and a channel dropping
+ * stops its account's running campaigns. */
 export const WORKER_SUBSCRIPTIONS: readonly EventSubscription[] = [
-  tenantSuspendedSubscription as EventSubscription,
+  withCampaignTenantStop(tenantSuspendedSubscription) as EventSubscription,
+  channelDownSubscription as EventSubscription,
 ];
 
 export interface WorkerOptions {

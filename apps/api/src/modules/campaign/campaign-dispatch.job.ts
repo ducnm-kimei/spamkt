@@ -15,6 +15,13 @@
 // order of the send-side evaluation and prepareCampaignSend), settles final results, then evaluates
 // the campaign (auto-pause on the error rate, or completion), so an evaluation lost after a send
 // result is redone here. Outside the window a tick only waits (a campaign is never completed then).
+// S6-10c (Q-53 (a), Q-19 (a), decision 49): each tick of a running campaign first checks the tenant
+// and the account (the durable path; pub/sub in campaign-stop.consumer.ts has no replay): a
+// suspended tenant pauses all its running campaigns tenant_suspended, a removed or down account
+// (qr_required, taken_over, blocked) pauses all running campaigns of the account channel_down, and
+// the job ends, before any recipient is fed. Never from an old result: a resumed campaign runs again
+// once the account is up. A due scheduled campaign of a suspended tenant still starts (scheduled ->
+// running), so its first tick pauses it before any send.
 // Nothing is logged.
 import {
   type CampaignRules,
@@ -25,9 +32,11 @@ import {
 import type { JobHandlers, JobRunner } from '../../platform/queue/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import {
+  accountDown,
   campaignGate,
   loadForDispatch,
   snapshotRecipients,
+  tenantSuspended,
 } from './campaign-dispatch.repository.js';
 import {
   expireStaleRecipients,
@@ -43,6 +52,7 @@ import {
   evaluateCampaign,
   hasUnsettledRecipients,
   lockCampaign,
+  pauseRunningCampaigns,
   syncSettledRecipients,
 } from './campaign-outcome.repository.js';
 import { applyCampaignTransition } from './campaign-transition.repository.js';
@@ -75,6 +85,15 @@ async function feed(campaignId: string, job: Job, now: Clock): Promise<void> {
   const tick = await job.inTenant(async (tx): Promise<Tick> => {
     const row = await loadForDispatch(tx, campaignId);
     if (row?.status !== 'running') return { next: 'done' };
+    // Before the gate and any campaign row lock (pauseRunningCampaigns locks in id order).
+    if (await tenantSuspended(tx)) {
+      await pauseRunningCampaigns(tx, { tenant: true }, 'tenant_suspended');
+      return { next: 'done' };
+    }
+    if (await accountDown(tx, row.channelAccountId)) {
+      await pauseRunningCampaigns(tx, { accountId: row.channelAccountId }, 'channel_down');
+      return { next: 'done' };
+    }
     if (!(await campaignGate(tx))) return { next: 'delay', ms: DISPATCH_GATE_RETRY_MS };
     const rules = await feedRules(tx, row);
     const t = now();
@@ -128,8 +147,13 @@ async function dispatch(campaignId: string, job: Job, now: Clock, again: boolean
     if (row === undefined || (row.status !== 'scheduled' && row.status !== 'running'))
       return { next: 'done' };
     if (row.status === 'running') return { next: 'feed' };
-    if (!(await campaignGate(tx))) return { next: 'delay', ms: DISPATCH_GATE_RETRY_MS };
     const wait = row.startsAt === null ? 0 : Date.parse(row.startsAt) - now();
+    if (!(await campaignGate(tx))) {
+      // A due campaign of a suspended tenant starts so that its first feed tick pauses it
+      // tenant_suspended (decision 49); a plan without campaign keeps waiting.
+      if (wait <= 0 && (await tenantSuspended(tx))) return { next: 'start', row };
+      return { next: 'delay', ms: DISPATCH_GATE_RETRY_MS };
+    }
     return wait > 0 ? { next: 'delay', ms: Math.ceil(wait) } : { next: 'start', row };
   });
   if (step.next === 'delay') return job.delay(step.ms);

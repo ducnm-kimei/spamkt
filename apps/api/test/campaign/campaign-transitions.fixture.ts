@@ -83,7 +83,9 @@ export async function transitionWorld() {
     const id = uuidv7();
     await asOwnerTenant(t, (c) =>
       c.query(
-        `INSERT INTO channel_accounts (id, tenant_id, branch_id, kind) VALUES ($1, $2, $3, 'zalo_personal')`,
+        // S6-10c: connected, so the feed tick does not pause its campaigns channel_down.
+        `INSERT INTO channel_accounts (id, tenant_id, branch_id, kind, session_state)
+         VALUES ($1, $2, $3, 'zalo_personal', 'connected')`,
         [id, t, branch],
       ),
     );
