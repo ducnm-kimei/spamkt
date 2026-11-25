@@ -529,11 +529,8 @@ describe('safeText (same rules and limits as the API)', () => {
 
   it('mirrors the API constants', () => {
     expect(worker.PUSH_PAYLOAD_VERSION).toBe(api.PUSH_PAYLOAD_VERSION);
-    // S6-11b: the API sends the campaign kinds; the worker learns them in S6-12 (until then
-    // they show the generic notification).
-    expect(worker.PUSH_KINDS).toEqual(
-      api.PUSH_KINDS.filter((kind) => !(CAMPAIGN_PUSH_KINDS as readonly string[]).includes(kind)),
-    );
+    expect(worker.PUSH_KINDS).toEqual(api.PUSH_KINDS);
+    expect(worker.CAMPAIGN_KINDS).toEqual(CAMPAIGN_PUSH_KINDS);
     expect(worker.APPOINTMENT_KINDS).toEqual(APPOINTMENT_PUSH_KINDS);
     expect(worker.PUSH_TITLE_MAX).toBe(api.PUSH_TITLE_MAX);
     expect(worker.PUSH_BODY_MAX).toBe(api.PUSH_BODY_MAX);
@@ -678,6 +675,16 @@ describe('notificationclick', () => {
       expect(
         worker.notificationFor({ v: 1, kind, id: 'not-a-uuid', title: 'x', body: 'x' }).title,
       ).toBe('spamkt');
+    }
+  });
+
+  it('campaign payloads open /campaign/<id>, set no push marker, tag campaign:<kind>:<id>', () => {
+    for (const kind of CAMPAIGN_PUSH_KINDS) {
+      expect(worker.clickTarget({ kind, id: ID }, ORIGIN)).toBe(`${ORIGIN}/campaign/${ID}`);
+      const shown = worker.notificationFor({ v: 1, kind, id: ID, title: 'spamkt', body: 'x' });
+      expect(shown.options.tag).toBe(`campaign:${kind}:${ID}`);
+      expect(shown.options.data).toEqual({ kind, id: ID });
+      expect(worker.clickTarget({ kind, id: 'not-a-uuid' }, ORIGIN)).toBe(fallback);
     }
   });
 
