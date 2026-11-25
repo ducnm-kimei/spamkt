@@ -39,6 +39,10 @@ import {
   reserveCampaignQuota,
   reserveSend,
 } from '../../src/modules/chat/send/send-rate.js';
+import {
+  SEND_RETRY_BASE_MS,
+  SEND_RETRY_WINDOW_MS,
+} from '../../src/modules/chat/send/send-result.js';
 import { createSendHandlers } from '../../src/modules/chat/send/send.processor.js';
 import { verifiedScope } from '../../src/modules/rbac/scope-sql.js';
 import {
@@ -221,7 +225,8 @@ class Limited extends Error {
 }
 /** Runs campaign.send v1 once; returns the delay or rate limit asked for, else null. `failFirst`:
  * the first transaction of the run throws (a DB error); `addedAt`: the job's age. `message`: the
- * id is a messages id and message.send v1 runs instead (priority campaign). */
+ * id is a messages id and message.send v1 runs instead (priority campaign). `beforeTx(n)`: runs and
+ * commits before the run's n-th transaction (0-based), e.g. a change racing the claim. */
 async function run(
   recipientId: string,
   opts: {
@@ -231,6 +236,7 @@ async function run(
     failFirst?: boolean;
     message?: boolean;
     priority?: 'manual' | 'campaign';
+    beforeTx?: (n: number) => Promise<void>;
   } = {},
 ): Promise<{ delay: number } | { rateLimit: number } | null> {
   const handlers = createSendHandlers({
@@ -242,6 +248,7 @@ async function run(
   const runner = handlers.handlers[job]?.[1] as JobRunner;
   const tenantId = opts.tenantId ?? w.tenant;
   let fail = opts.failFirst === true;
+  let txs = 0;
   try {
     await runner.run(
       opts.message === true
@@ -252,7 +259,8 @@ async function run(
         jobId: uuidv7(),
         channelAccountId: w.accA,
         addedAt: opts.addedAt ?? Date.now(),
-        inTenant: (fn) => {
+        inTenant: async (fn) => {
+          await opts.beforeTx?.(txs++);
           if (!fail) return withTenant(tenantId, fn);
           fail = false;
           return Promise.reject(new Error('TEST_DB_DOWN'));
@@ -736,6 +744,60 @@ it('a campaign retry of a cancelled campaign is not pushed: skipped campaign_can
     status: 'skipped',
     reason: 'campaign_cancelled',
   });
+  expect(await inCampaignSet(t.ext)).toBe(false);
+});
+
+// The rules of a retry are checked before the limiter, then again in the claim's own transaction
+// (#1156 review round 7): a change committed between the two (the run's transactions 1 and 2,
+// after load) is seen there, so the retry is never pushed and its reservations come back.
+it('a campaign retry whose customer opts out after the first check is not pushed', async () => {
+  const gw = gateway();
+  const t = await target();
+  const id = await retryState(t);
+  const optOut = async (n: number) => {
+    if (n !== 2) return;
+    await w.exec(
+      `INSERT INTO opt_outs (tenant_id, customer_id, status, source, changed_by, changed_at)
+       VALUES ($1, $2, 'opted_out', 'staff', $3, now())`,
+      [w.tenant, t.customer, w.actors.owner.userId],
+    );
+  };
+  expect(await run(id, { message: true, beforeTx: optOut })).toBeNull();
+  expect(gw.commands).toHaveLength(0);
+  expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'failed' });
+  expect(await sendErrorOf(id)).toBe('not_connected');
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'opted_out',
+    messageId: id,
+  });
+  expect(await inCampaignSet(t.ext)).toBe(false);
+  expect(await redis.zscore(rateKey(w.accA, 'all'), `${t.ext}:1`)).toBeNull();
+});
+
+it('a campaign retry paused after the first check waits: no push, nothing held', async () => {
+  const gw = gateway();
+  const t = await target();
+  const id = await retryState(t);
+  const pause = async (n: number) => {
+    if (n === 2) await w.force(t.campaignId, 'paused');
+  };
+  expect(await run(id, { message: true, beforeTx: pause })).toEqual({ delay: SEND_RETRY_BASE_MS });
+  expect(gw.commands).toHaveLength(0);
+  expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'queued' });
+  expect(await sendErrorOf(id)).toBe('not_connected');
+  expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued', messageId: id });
+  expect(await redis.zscore(rateKey(w.accA, 'all'), `${t.ext}:1`)).toBeNull();
+});
+
+it('a campaign retry past the retry window fails and gives its quota slot back', async () => {
+  const gw = gateway();
+  const t = await target();
+  const id = await retryState(t);
+  const addedAt = Date.now() - SEND_RETRY_WINDOW_MS - 60_000;
+  expect(await run(id, { message: true, addedAt })).toBeNull();
+  expect(gw.commands).toHaveLength(0);
+  expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'failed' });
   expect(await inCampaignSet(t.ext)).toBe(false);
 });
 

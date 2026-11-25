@@ -235,31 +235,47 @@ export function createSendHandlers(deps: {
           // attempt never expires a message; the window runs only once an attempt was made. No
           // first-attempt time is stored, so it is measured from the job's addedAt.
           const expired = attempt > 0 && now() > addedAt + result.SEND_RETRY_WINDOW_MS;
-          if (expired || attempt > ZALO_SEND_MAX_ATTEMPT)
-            return await ctx.inTenant((tx) =>
+          if (expired || attempt > ZALO_SEND_MAX_ATTEMPT) {
+            await ctx.inTenant((tx) =>
               result.markSendFailed(tx, row, row.sendError ?? 'temporary'),
             );
-          // Checked before the limiter: a dropped retry never takes the account's gap. A check
-          // that throws is delayed by the catch below, like any other pre-push error.
-          const rules =
-            attempt > 0 && row.origin === 'campaign'
-              ? await ctx.inTenant((tx) => campaignRetryRules(tx, row, account))
-              : 'ready';
+            return await freeCampaignQuota(row); // its last attempt was a retry: never sent
+          }
+          // A campaign retry, like attempt 0 (campaignRunner): the rules are checked before the
+          // limiter (a dropped retry never takes the account's gap), then again in the claim's
+          // own transaction (prepareCampaignSend's lock order, messages last), so an opt-out,
+          // cancel or staff reply committed after the first check is seen before any push. A
+          // check that throws is delayed by the catch below, like any other pre-push error.
+          const campaignRetry = attempt > 0 && row.origin === 'campaign';
+          const rules = campaignRetry
+            ? await ctx.inTenant((tx) => campaignRetryRules(tx, row, account))
+            : 'ready';
           if (rules === 'dropped') return await freeCampaignQuota(row); // nothing was reserved
           const member = `${row.externalMessageId}:${attempt}`;
           const kind = priority === 'manual' ? 'send' : 'bulk';
-          const reserved: { ok: true } | SendWait =
+          let reserved: { ok: true } | SendWait =
             rules === 'wait'
               ? { ok: false, waitMs: result.SEND_RETRY_BASE_MS, scope: 'bulk' }
               : await reserveSend(conn(), account, member, kind, limits, deps.random);
           if (reserved.ok) {
-            const claimed = await ctx.inTenant((tx) =>
-              tx.execute(sql`UPDATE messages SET send_attempts = send_attempts + 1,
-                  send_error = ${IN_FLIGHT}, updated_at = now()
+            const claim = await ctx.inTenant(async (tx) => {
+              if (campaignRetry) {
+                const again = await campaignRetryRules(tx, row, account);
+                if (again !== 'ready') return again;
+              }
+              const claimed = await tx.execute(sql`UPDATE messages
+                SET send_attempts = send_attempts + 1, send_error = ${IN_FLIGHT}, updated_at = now()
                 WHERE id = ${row.id}::uuid AND sent_at = ${row.sentAt}::timestamptz
-                  AND send_status = 'queued' AND send_attempts = ${attempt} RETURNING id`),
-            );
-            if (claimed.rows.length === 0) return await releaseSend(conn(), account, member);
+                  AND send_status = 'queued' AND send_attempts = ${attempt} RETURNING id`);
+              return claimed.rows.length === 0 ? 'lost' : 'claimed';
+            });
+            if (claim === 'lost') return await releaseSend(conn(), account, member);
+            if (claim !== 'claimed') {
+              // Dropped (failed and skipped in that transaction) or paused: never pushed.
+              await releaseSend(conn(), account, member).catch(() => undefined);
+              if (claim === 'dropped') return await freeCampaignQuota(row);
+              reserved = { ok: false, waitMs: result.SEND_RETRY_BASE_MS, scope: 'bulk' };
+            }
           }
           ready = reserved.ok ? { row, attempt, member, settle: false } : reserved;
         }
