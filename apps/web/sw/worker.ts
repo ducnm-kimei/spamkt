@@ -96,7 +96,10 @@ export const CLICK_PATHS = new Map<string, (id: string) => string>([
   ['time_off_decided', (id) => `/lich-lam-viec/nghi?request=${id}`],
   ['shift_changed', (id) => `/lich-lam-viec?branch=${id}`],
   ['appointments_affected', (id) => `/lich-hen?branch=${id}`],
-  // Campaign kinds have no click path until the /campaign/<id> page exists (S6-12b): home.
+  // No /campaign/<id> page until S6-12b: the campaign kinds open the home page for now.
+  ['campaign_pending_approval', () => '/'],
+  ['campaign_decided', () => '/'],
+  ['campaign_auto_paused', () => '/'],
 ]);
 const FALLBACK_PATH = '/';
 
