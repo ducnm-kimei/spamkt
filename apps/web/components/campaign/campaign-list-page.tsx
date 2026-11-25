@@ -1,6 +1,7 @@
 'use client';
 
 import { Megaphone } from 'lucide-react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useId } from 'react';
 import { useTranslations } from 'use-intl';
@@ -12,7 +13,7 @@ import { PageHeading } from '@/components/ui/page-heading';
 import { Skeleton } from '@/components/ui/skeleton';
 import { tabClassName } from '@/components/ui/tabs';
 import { ApiError } from '@/lib/api/client';
-import type { Me } from '@/lib/auth/use-me';
+import { can, type Me } from '@/lib/auth/use-me';
 import {
   ENABLED_KINDS,
   KIND_TABS,
@@ -59,7 +60,17 @@ export function CampaignListPage({ me }: Readonly<{ me: Me }>) {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeading eyebrow={t('eyebrow')} title={t('title')} />
+      <PageHeading
+        eyebrow={t('eyebrow')}
+        title={t('title')}
+        actions={
+          can(me, 'campaign.create') ? (
+            <Button asChild variant="outline">
+              <Link href="/campaign/segment">{t('segment.link')}</Link>
+            </Button>
+          ) : null
+        }
+      />
       <Notice>{t('notice')}</Notice>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div
