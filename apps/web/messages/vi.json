@@ -596,6 +596,46 @@
       "forbidden": "Bạn không có quyền thực hiện thao tác này.",
       "notFound": "Campaign không còn tồn tại hoặc bạn không có quyền xem.",
       "generic": "Chưa thực hiện được. Thử lại sau ít phút."
+    },
+    "segment": {
+      "link": "Segment",
+      "title": "Segment",
+      "tabs": { "label": "Trạng thái segment", "active": "Đang dùng", "archived": "Lưu trữ" },
+      "tenantWide": "Toàn spa",
+      "unknownBranch": "Cơ sở khác",
+      "updated": "Cập nhật {time}",
+      "archive": "Lưu trữ",
+      "restore": "Khôi phục",
+      "archiveDialog": {
+        "title": "Lưu trữ segment?",
+        "body": "Segment sẽ không dùng được cho campaign mới. Bạn có thể khôi phục sau.",
+        "confirm": "Lưu trữ",
+        "keep": "Giữ lại"
+      },
+      "empty": { "title": "Chưa có segment", "body": "Segment bạn tạo sẽ hiện ở đây." },
+      "emptyArchived": {
+        "title": "Chưa có segment lưu trữ",
+        "body": "Segment đã lưu trữ sẽ hiện ở đây."
+      },
+      "loadError": "Không tải được danh sách segment.",
+      "loading": "Đang tải segment"
+    },
+    "errors": {
+      "segmentInUse": "Segment đang được campaign sử dụng.",
+      "segmentNameTaken": "Đã có segment đang dùng với tên này.",
+      "versionConflict": "Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.",
+      "invalidTransition": "Không thể chuyển campaign sang trạng thái này.",
+      "limitReached": "Đã đạt giới hạn: tối đa 5 campaign đang lên lịch hoặc đang gửi mỗi cơ sở, 5.000 người nhận mỗi campaign.",
+      "outsideWindow": "Giờ bắt đầu nằm ngoài khung giờ gửi.",
+      "templateInvalid": "Nội dung có biến không hợp lệ hoặc quá dài.",
+      "kindUnavailable": "Loại campaign này chưa được hỗ trợ.",
+      "channelUnavailable": "Tài khoản Zalo chưa kết nối hoặc không thuộc cơ sở này.",
+      "segmentUnavailable": "Segment đã lưu trữ, chọn segment khác.",
+      "selfApproval": "Không thể tự duyệt campaign do chính bạn tạo.",
+      "invalid": "Dữ liệu chưa hợp lệ. Kiểm tra lại rồi thử lại.",
+      "forbidden": "Bạn không có quyền thực hiện thao tác này.",
+      "notFound": "Không tìm thấy hoặc bạn không có quyền xem.",
+      "generic": "Chưa thực hiện được. Thử lại sau ít phút."
     }
   },
   "reports": {
