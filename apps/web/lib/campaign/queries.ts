@@ -1,7 +1,7 @@
 'use client';
 
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { CampaignStatus } from '@spamkt/shared';
+import type { CampaignRecipientStatus, CampaignStatus } from '@spamkt/shared';
 import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { useRealtimeSync } from '@/lib/realtime/realtime-provider';
@@ -10,6 +10,7 @@ export const CAMPAIGNS_KEY = ['campaigns'] as const;
 export const CAMPAIGNS_PATH = '/campaigns';
 export const CAMPAIGN_PATH = '/campaigns/{id}';
 export const CAMPAIGN_HISTORY_PATH = '/campaigns/{id}/history';
+export const CAMPAIGN_RECIPIENTS_PATH = '/campaigns/{id}/recipients';
 export const CAMPAIGN_CANCEL_PATH = '/campaigns/{id}/cancel';
 export const CAMPAIGN_PAUSE_PATH = '/campaigns/{id}/pause';
 export const CAMPAIGN_RESUME_PATH = '/campaigns/{id}/resume';
@@ -57,6 +58,36 @@ export function useCampaignHistory(id: string, enabled = true) {
     retry: false,
     queryFn: ({ signal }) =>
       unwrap(session.api().GET(CAMPAIGN_HISTORY_PATH, { params: { path: { id } }, signal })),
+  });
+}
+
+export function useCampaignRecipients(
+  id: string,
+  filter: { status: CampaignRecipientStatus | null; reason: string | null },
+  enabled = true,
+) {
+  const session = useAuthSession();
+  return useInfiniteQuery({
+    queryKey: [...CAMPAIGNS_KEY, 'recipients', id, filter.status, filter.reason],
+    enabled,
+    retry: false,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) =>
+      unwrap(
+        session.api().GET(CAMPAIGN_RECIPIENTS_PATH, {
+          params: {
+            path: { id },
+            query: {
+              limit: 30,
+              ...(filter.status ? { status: filter.status } : {}),
+              ...(filter.reason ? { reason: filter.reason } : {}),
+              ...(pageParam ? { cursor: pageParam } : {}),
+            },
+          },
+          signal,
+        }),
+      ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
 }
 

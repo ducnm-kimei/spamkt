@@ -5,6 +5,7 @@ import {
   CAMPAIGN_HISTORY_PATH,
   CAMPAIGN_PATH,
   CAMPAIGN_PAUSE_PATH,
+  CAMPAIGN_RECIPIENTS_PATH,
   CAMPAIGN_RESUME_PATH,
   CAMPAIGNS_PATH,
 } from '../lib/campaign/queries';
@@ -22,4 +23,8 @@ it('has the pause and resume paths in the generated schema', () => {
 it('has the detail, history and cancel paths in the generated schema', () => {
   for (const path of [CAMPAIGN_PATH, CAMPAIGN_HISTORY_PATH, CAMPAIGN_CANCEL_PATH])
     expect(schema).toContain(`'${path}':`);
+});
+it('has the recipients path in the generated schema', () => {
+  expect(CAMPAIGN_RECIPIENTS_PATH).toBe('/campaigns/{id}/recipients');
+  expect(schema).toContain(`'${CAMPAIGN_RECIPIENTS_PATH}':`);
 });

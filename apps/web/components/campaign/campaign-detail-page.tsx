@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslations } from 'use-intl';
 import { CAMPAIGN_ERROR_CODES } from '@spamkt/shared';
 import { ForbiddenPage, NotFoundPage } from '@/components/app/status-page';
@@ -8,16 +9,20 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
+import { tabClassName } from '@/components/ui/tabs';
 import { ApiError } from '@/lib/api/client';
 import { can, useMe } from '@/lib/auth/use-me';
-import { STATUS_TONE } from '@/lib/campaign/model';
+import { parseDetailTab, STATUS_TONE } from '@/lib/campaign/model';
 import { useCampaign, useCampaignRealtime } from '@/lib/campaign/queries';
 import { CampaignActions } from './campaign-actions';
 import { CampaignOverview } from './campaign-overview';
+import { CampaignRecipients } from './campaign-recipients';
 
 export function CampaignDetailPage({ id }: Readonly<{ id: string }>) {
   const t = useTranslations('campaign');
   const me = useMe();
+  const router = useRouter();
+  const tab = parseDetailTab(useSearchParams().get('tab'));
   const allowed =
     !!me.data && (can(me.data, 'campaign.create') || can(me.data, 'campaign.approve'));
   const campaign = useCampaign(id, allowed);
@@ -58,7 +63,33 @@ export function CampaignDetailPage({ id }: Readonly<{ id: string }>) {
         <Badge tone={STATUS_TONE[data.status]}>{t(`status.${data.status}`)}</Badge>
       </div>
       <CampaignActions campaign={data} me={me.data} showCancel />
-      <CampaignOverview campaign={data} me={me.data} />
+      <div role="tablist" aria-label={t('tabs.label')} className="flex gap-1 border-b border-line">
+        {(['tong-quan', 'nguoi-nhan'] as const).map((value) => (
+          <button
+            key={value}
+            type="button"
+            role="tab"
+            id={`campaign-tab-${value}`}
+            aria-selected={tab === value}
+            aria-controls="campaign-tabpanel"
+            className={tabClassName(tab === value)}
+            onClick={() =>
+              router.replace(`/campaign/${id}${value === 'tong-quan' ? '' : `?tab=${value}`}`, {
+                scroll: false,
+              })
+            }
+          >
+            {t(value === 'tong-quan' ? 'tabs.overview' : 'tabs.recipients')}
+          </button>
+        ))}
+      </div>
+      <div role="tabpanel" id="campaign-tabpanel" aria-labelledby={`campaign-tab-${tab}`}>
+        {tab === 'nguoi-nhan' ? (
+          <CampaignRecipients campaignId={id} />
+        ) : (
+          <CampaignOverview campaign={data} me={me.data} />
+        )}
+      </div>
     </div>
   );
 }
