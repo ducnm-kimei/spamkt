@@ -230,6 +230,7 @@ async function run(
     addedAt?: number;
     failFirst?: boolean;
     message?: boolean;
+    priority?: 'manual' | 'campaign';
   } = {},
 ): Promise<{ delay: number } | { rateLimit: number } | null> {
   const handlers = createSendHandlers({
@@ -243,7 +244,9 @@ async function run(
   let fail = opts.failFirst === true;
   try {
     await runner.run(
-      opts.message === true ? { messageId: recipientId, priority: 'campaign' } : { recipientId },
+      opts.message === true
+        ? { messageId: recipientId, priority: opts.priority ?? 'campaign' }
+        : { recipientId },
       {
         tenantId,
         jobId: uuidv7(),
@@ -672,6 +675,128 @@ it(
     expect(m).toMatchObject({ origin: 'campaign', status: 'failed' });
     expect(await inCampaignSet(t.ext)).toBe(false);
     expect(await redis.zscore(rateKey(w.accA, 'all'), `${t.ext}:0`)).toBeNull();
+  },
+  LONG,
+);
+
+/** A campaign message of `t` whose attempt 0 ended retry not_connected (it never left): the
+ * message.send job retries it as attempt 1; its quota slot is still held under attempt 0. */
+async function retryState(t: Target) {
+  const { id } = await withTenant(w.tenant, async (tx) => {
+    const made = await queueCampaignMessage(tx, {
+      tenantId: w.tenant,
+      conversationId: t.conversation,
+      accountId: w.accA,
+      externalMessageId: t.ext,
+      text: `Uu dai ${uuidv7()}`,
+    });
+    await tx.execute(sql`UPDATE campaign_recipients SET message_id = ${made.id}::uuid,
+        message_sent_at = ${made.sentAt}::timestamptz WHERE id = ${t.recipientId}::uuid`);
+    return made;
+  });
+  await w.exec(
+    `UPDATE messages SET send_attempts = 1, send_error = 'not_connected' WHERE id = $1`,
+    [id],
+  );
+  expect((await reserveCampaignQuota(redis, w.accA, `${t.ext}:0`)).ok).toBe(true);
+  return id;
+}
+const sendErrorOf = async (id: string) =>
+  (
+    await w.rows<{ error: string | null }>(
+      sql`SELECT send_error AS error FROM messages WHERE id = ${id}::uuid`,
+    )
+  )[0]?.error;
+
+it('a campaign retry after the send window closed is not pushed: failed, recipient skipped', async () => {
+  const gw = gateway();
+  const t = await target();
+  const id = await retryState(t);
+  expect(await run(id, { message: true, now: NIGHT })).toBeNull();
+  expect(gw.commands).toHaveLength(0);
+  const [m] = await messagesOf(t.conversation);
+  expect(m).toMatchObject({ id, status: 'failed' });
+  expect(await sendErrorOf(id)).toBe('not_connected');
+  const r = await recipient(t.recipientId);
+  expect(r).toMatchObject({ status: 'skipped', messageId: id });
+  expect(r?.reason).toMatch(/^(outside_window|window_closed)$/);
+  expect(await inCampaignSet(t.ext)).toBe(false);
+  expect(await redis.zscore(rateKey(w.accA, 'all'), `${t.ext}:1`)).toBeNull();
+});
+
+it('a campaign retry of a cancelled campaign is not pushed: skipped campaign_cancelled', async () => {
+  const gw = gateway();
+  const t = await target();
+  const id = await retryState(t);
+  await w.force(t.campaignId, 'cancelled');
+  expect(await run(id, { message: true })).toBeNull();
+  expect(gw.commands).toHaveLength(0);
+  expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'failed' });
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'campaign_cancelled',
+  });
+  expect(await inCampaignSet(t.ext)).toBe(false);
+});
+
+it(
+  'a campaign retry whose rules still hold is pushed as attempt 1',
+  async () => {
+    const gw = gateway();
+    const t = await target();
+    const id = await retryState(t);
+    expect(await run(id, { message: true })).toBeNull();
+    expect(gw.commands).toHaveLength(1);
+    expect(gw.commands[0]).toMatchObject({
+      attempt: 1,
+      command: { externalMessageId: t.ext, origin: 'campaign' },
+    });
+    expect((await messagesOf(t.conversation))[0]).toMatchObject({ id, status: 'sent' });
+    expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued', messageId: id });
+  },
+  LONG,
+);
+
+it(
+  'a staff message retry at 21:00 VN is pushed: campaign rules never apply to it',
+  async () => {
+    const gw = gateway();
+    const t = await target();
+    const ext = uuidv7();
+    ownKeys(w.accA, ext);
+    const owner = w.actors.owner.userId;
+    const scope = verifiedScope({ all: true, branchIds: [], assigned: false, own: false });
+    const access: SendAccess = { userId: owner, send: scope, queueReach: undefined };
+    const text = `Chi oi ${uuidv7()}`;
+    secrets.push(text);
+    const { row } = await withTenant(w.tenant, (tx) =>
+      queueOutboundMessage(
+        tx,
+        access,
+        {
+          tenantId: w.tenant,
+          userId: owner,
+          conversationId: t.conversation,
+          externalMessageId: ext,
+          text,
+        },
+        new AuditWriter(),
+      ),
+    );
+    const id = row.message.id;
+    await w.exec(
+      `UPDATE messages SET send_attempts = 1, send_error = 'not_connected' WHERE id = $1`,
+      [id],
+    );
+    expect(await run(id, { message: true, priority: 'manual', now: NIGHT })).toBeNull();
+    expect(gw.commands).toHaveLength(1);
+    expect(gw.commands[0]).toMatchObject({
+      attempt: 1,
+      command: { externalMessageId: ext, origin: 'staff' },
+    });
+    const sent = (await messagesOf(t.conversation)).find((m) => m.id === id);
+    expect(sent).toMatchObject({ origin: 'staff', status: 'sent' });
+    expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued', messageId: null });
   },
   LONG,
 );

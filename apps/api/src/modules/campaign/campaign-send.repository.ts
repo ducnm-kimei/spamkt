@@ -13,6 +13,7 @@
 // conversation). Every fact (merged, thread owner, opt-out, open thread, 24h contact) is read
 // after those locks, so the checks and the message see the same profile and threads.
 import {
+  type CampaignDeferReason,
   type CampaignSkipReason,
   campaignCustomerName,
   decideRecipient,
@@ -77,6 +78,8 @@ export type PrepareResult =
   | { kind: 'ready' }
   | { kind: 'settle'; messageId: string; messageSentAt: string }
   | { kind: 'dropped' }
+  /** retryOf: the campaign is paused (or the tenant gate is shut); nothing was written. */
+  | { kind: 'wait' }
   | { kind: 'gone' };
 
 type CampaignLock = {
@@ -119,10 +122,19 @@ export async function expireCampaignRecipient(
   return rows[0]?.done === true;
 }
 
-async function skipped(tx: Tx, recipientId: string, reason: CampaignSkipReason) {
+/** `retryOf`: the recipient's message whose retry is dropped (a deferral reason then names the rule
+ * that failed, e.g. window_closed); otherwise only a recipient without a message is skipped. */
+async function skipped(
+  tx: Tx,
+  recipientId: string,
+  reason: CampaignSkipReason | CampaignDeferReason,
+  retryOf?: string,
+) {
+  const message =
+    retryOf === undefined ? sql`message_id IS NULL` : sql`message_id = ${retryOf}::uuid`;
   await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped', reason_code = ${reason},
       decided_at = clock_timestamp(), updated_at = clock_timestamp()
-    WHERE id = ${recipientId}::uuid AND status = 'queued' AND message_id IS NULL`);
+    WHERE id = ${recipientId}::uuid AND status = 'queued' AND ${message}`);
   return { kind: 'dropped' } as const;
 }
 
@@ -136,14 +148,41 @@ async function backToPending(tx: Tx, recipientId: string) {
   return { kind: 'dropped' } as const;
 }
 
+/** S6-09c (invariant 6): the rules again before a retry attempt of the campaign message
+ * `messageId` (its earlier attempt never left): ready (push it), wait (paused: delay, no push) or
+ * dropped/gone (never push; a dropped recipient was skipped with the failing rule). The caller
+ * fails the message in the same transaction. */
+export async function recheckCampaignRetry(
+  tx: Tx,
+  input: { messageId: string; accountId: string; now: number },
+): Promise<PrepareResult> {
+  const { rows } = await tx.execute<{ id: string }>(sql`SELECT id::text AS id
+    FROM campaign_recipients
+    WHERE message_id = ${input.messageId}::uuid AND channel_account_id = ${input.accountId}::uuid`);
+  const recipientId = rows[0]?.id;
+  if (recipientId === undefined) return { kind: 'gone' };
+  return prepareCampaignSend(tx, { ...input, recipientId, retryOf: input.messageId });
+}
+
 /** Rechecks the rules of a queued recipient on `accountId` at `now` and creates its message
  * (erd.md decision 43), or drops it. Without `checkOnly` the caller holds the limiter
- * reservations. */
+ * reservations. `retryOf` (recheckCampaignRetry): the recipient's existing message, checked
+ * only (no expiry, link or text: they were settled when it was made); a paused campaign waits. */
 export async function prepareCampaignSend(
   tx: Tx,
-  input: { recipientId: string; accountId: string; now: number; checkOnly?: boolean },
+  input: {
+    recipientId: string;
+    accountId: string;
+    now: number;
+    checkOnly?: boolean;
+    retryOf?: string;
+  },
 ): Promise<PrepareResult> {
-  const { recipientId, accountId, now } = input;
+  const { recipientId, accountId, now, retryOf } = input;
+  const skip = (reason: CampaignSkipReason | CampaignDeferReason) =>
+    skipped(tx, recipientId, reason, retryOf);
+  const defer = () =>
+    retryOf === undefined ? backToPending(tx, recipientId) : ({ kind: 'wait' } as const);
   const head = await tx.execute<{ campaign: string; customer: string }>(sql`SELECT
       campaign_id::text AS campaign, customer_id::text AS customer
     FROM campaign_recipients
@@ -184,29 +223,30 @@ export async function prepareCampaignSend(
   if (r === undefined || r.campaign !== campaignId || r.customer !== customerId)
     return { kind: 'gone' };
   if (r.status !== 'queued') return { kind: 'gone' };
-  if (r.messageId !== null && r.messageSentAt !== null)
+  if (retryOf !== undefined) {
+    if (r.messageId?.toLowerCase() !== retryOf.toLowerCase()) return { kind: 'gone' };
+  } else if (r.messageId !== null && r.messageSentAt !== null)
     return { kind: 'settle', messageId: r.messageId, messageSentAt: r.messageSentAt };
   // Cancelled or completed first: the reason says why it was never sent, even past the bound.
-  if (campaign.status === 'cancelled') return skipped(tx, recipientId, 'campaign_cancelled');
-  if (campaign.status === 'completed') return skipped(tx, recipientId, 'campaign_completed');
-  if (r.expired) return skipped(tx, recipientId, 'send_expired');
+  if (campaign.status === 'cancelled') return skip('campaign_cancelled');
+  if (campaign.status === 'completed') return skip('campaign_completed');
+  if (r.expired && retryOf === undefined) return skip('send_expired');
   // Paused keeps its audience (an edit moves the campaign to pending_approval): back to the feed,
   // which picks the recipient up on resume.
-  if (campaign.status === 'paused' || campaign.status === 'auto_paused')
-    return backToPending(tx, recipientId);
+  if (campaign.status === 'paused' || campaign.status === 'auto_paused') return defer();
   // Draft, pending_approval, rejected, scheduled: the campaign was edited since this recipient was
   // queued and its audience may have changed. skipPendingRecipients already skips queued rows
   // without a message on an audience change; this covers any edit it did not reach: skipped
   // audience_changed here, and the snapshot at the next start puts it back to pending when it is
   // still in the audience (snapshotRecipients), never otherwise.
-  if (campaign.status !== 'running') return skipped(tx, recipientId, 'audience_changed');
-  if (!(await campaignGate(tx))) return backToPending(tx, recipientId);
+  if (campaign.status !== 'running') return skip('audience_changed');
+  if (!(await campaignGate(tx))) return defer();
 
   const account = await tx.execute<{ lifecycle: string }>(
     sql`SELECT lifecycle FROM channel_accounts WHERE id = ${accountId}::uuid`,
   );
-  if (account.rows[0]?.lifecycle === 'removed') return skipped(tx, recipientId, 'channel_removed');
-  if (r.conversation === null) return skipped(tx, recipientId, 'no_thread');
+  if (account.rows[0]?.lifecycle === 'removed') return skip('channel_removed');
+  if (r.conversation === null) return skip('no_thread');
 
   // The customer's user threads (contactFacts reads them) and the recipient's thread, locked
   // before any fact is read: a staff reply or an inbound message committed meanwhile is seen.
@@ -217,7 +257,7 @@ export async function prepareCampaignSend(
   // customer lock, held here): otherwise it was never checked for the profile it now belongs to.
   const thread = await tx.execute<{ customer: string | null }>(sql`SELECT
       customer_id::text AS customer FROM conversations WHERE id = ${r.conversation}::uuid`);
-  if (thread.rows[0]?.customer !== r.customer) return skipped(tx, recipientId, 'merged');
+  if (thread.rows[0]?.customer !== r.customer) return skip('merged');
 
   const [facts] = await contactFacts(tx, [r.customer], accountId);
   const lastContact = facts?.lastContactAt ?? null;
@@ -231,8 +271,10 @@ export async function prepareCampaignSend(
     lastContactAt: lastContact === null ? null : Number(lastContact),
     queuedAtTimes: [],
   });
-  if (decision.action === 'skip') return skipped(tx, recipientId, decision.reason);
-  if (decision.action === 'defer') return backToPending(tx, recipientId);
+  if (decision.action === 'skip') return skip(decision.reason);
+  if (decision.action === 'defer')
+    return retryOf === undefined ? backToPending(tx, recipientId) : skip(decision.reason);
+  if (retryOf !== undefined) return { kind: 'ready' };
 
   const branch = await tx.execute<{ name: string }>(
     sql`SELECT name FROM branches WHERE id = ${campaign.branchId}::uuid`,

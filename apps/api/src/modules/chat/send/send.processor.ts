@@ -22,6 +22,7 @@ import {
   type PeekResult,
   prepareCampaignSend,
   type PrepareResult,
+  recheckCampaignRetry,
 } from '../../campaign/campaign-send.repository.js';
 import type { LockedAccount } from '../../channel/inbound/ingest.js';
 import {
@@ -150,6 +151,24 @@ export function createSendHandlers(deps: {
     await releaseCampaignQuota(conn(), account, member).catch(() => undefined);
   }
 
+  /** S6-09c (invariant 6): before a retry attempt of a campaign message, the campaign rules again
+   * (send window, campaign status, opt-out, care first). A failing rule fails the message with its
+   * last not-sent code and skips the recipient, in one transaction; a paused campaign waits. */
+  async function campaignRetryRules(
+    tx: Tx,
+    row: Row,
+    account: string,
+  ): Promise<'ready' | 'wait' | 'dropped'> {
+    const rules = await recheckCampaignRetry(tx, {
+      messageId: row.id,
+      accountId: account,
+      now: campaignNow(),
+    });
+    if (rules.kind === 'ready' || rules.kind === 'wait') return rules.kind;
+    await result.markSendFailed(tx, row, row.sendError ?? 'temporary');
+    return 'dropped';
+  }
+
   /** The guards of a fresh run, for a claimed attempt being settled. Only an attempt the gateway
    * never took is decided here: it is fenced first (claim `core`, so it can never go out), then a
    * removed account fails it and a stale one becomes unknown. True when the row was decided. */
@@ -220,9 +239,19 @@ export function createSendHandlers(deps: {
             return await ctx.inTenant((tx) =>
               result.markSendFailed(tx, row, row.sendError ?? 'temporary'),
             );
+          // Checked before the limiter: a dropped retry never takes the account's gap. A check
+          // that throws is delayed by the catch below, like any other pre-push error.
+          const rules =
+            attempt > 0 && row.origin === 'campaign'
+              ? await ctx.inTenant((tx) => campaignRetryRules(tx, row, account))
+              : 'ready';
+          if (rules === 'dropped') return await freeCampaignQuota(row); // nothing was reserved
           const member = `${row.externalMessageId}:${attempt}`;
           const kind = priority === 'manual' ? 'send' : 'bulk';
-          const reserved = await reserveSend(conn(), account, member, kind, limits, deps.random);
+          const reserved: { ok: true } | SendWait =
+            rules === 'wait'
+              ? { ok: false, waitMs: result.SEND_RETRY_BASE_MS, scope: 'bulk' }
+              : await reserveSend(conn(), account, member, kind, limits, deps.random);
           if (reserved.ok) {
             const claimed = await ctx.inTenant((tx) =>
               tx.execute(sql`UPDATE messages SET send_attempts = send_attempts + 1,
