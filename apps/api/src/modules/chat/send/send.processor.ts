@@ -53,7 +53,8 @@ type Row = result.SendTarget &
       statusOrderAt: string;
     };
   };
-/** Codes the gateway answers only when the command never left: the limiter slot is returned. */
+/** Codes the gateway answers only when the command never left: the limiter slot is returned.
+ * Keep in sync with CAMPAIGN_NOT_SENT_CODES of campaign/campaign-feed.repository.ts. */
 const NOT_SENT = new Set(
   'not_connected temporary rate_limited invalid_command quote_unsupported'.split(' '),
 );

@@ -28,6 +28,21 @@ export const MAX_WAITING_PER_ACCOUNT = 20;
 export const CAMPAIGN_QUEUED_MAX_MS = 24 * 3_600_000;
 const QUEUED_FRESH = sql`queued_at >= clock_timestamp()
   - ${CAMPAIGN_QUEUED_MAX_MS}::bigint * interval '1 millisecond'`;
+/** send_error codes the gateway answers only when the command never left (keep in sync with
+ * NOT_SENT of chat/send/send.processor.ts): any other failure may have reached Zalo. */
+export const CAMPAIGN_NOT_SENT_CODES = [
+  'not_connected',
+  'temporary',
+  'rate_limited',
+  'invalid_command',
+  'quote_unsupported',
+] as const;
+/** Recipients that count as a send toward the weekly cap and the not-yet-friend quota: queued or
+ * sent, skipped send_expired while its message may still leave, failed after reaching Zalo. */
+const COUNTS_AS_SENT = (q: string) =>
+  sql.raw(`(${q}status IN ('queued', 'sent')
+    OR (${q}status = 'skipped' AND ${q}reason_code = 'send_expired' AND ${q}message_id IS NOT NULL)
+    OR (${q}status = 'failed' AND ${q}reason_code NOT IN (${CAMPAIGN_NOT_SENT_CODES.map((c) => `'${c}'`).join(', ')})))`);
 /** Pending recipients read per feed tick. */
 export const FEED_BATCH = 20;
 
@@ -151,12 +166,12 @@ export async function feedOne(
       (extract(epoch FROM q.queued_at) * 1000)::float8 AS t
     FROM campaign_recipients q JOIN customers c ON c.tenant_id = q.tenant_id AND c.id = q.customer_id
     WHERE coalesce(c.merged_into_id, c.id) = ${r.customer}::uuid
-      AND q.status IN ('queued', 'sent') AND q.queued_at >= now() - interval '7 days'`);
+      AND ${COUNTS_AS_SENT('q.')} AND q.queued_at >= now() - interval '7 days'`);
   // Q-49 (b): every customer counts as not yet a friend, so the account's low quota binds all.
   const day = await tx.execute<{ t: number }>(sql`SELECT
       (extract(epoch FROM queued_at) * 1000)::float8 AS t
     FROM campaign_recipients WHERE channel_account_id = ${r.account}::uuid
-      AND status IN ('queued', 'sent') AND queued_at >= now() - interval '24 hours'`);
+      AND ${COUNTS_AS_SENT('')} AND queued_at >= now() - interval '24 hours'`);
 
   const decision = decideRecipient({
     now,

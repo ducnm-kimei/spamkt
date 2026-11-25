@@ -639,11 +639,24 @@ it('skipPendingRecipients leaves a recipient with a message untouched', async ()
   gateway();
   const t = await target();
   expect(await run(t.recipientId)).toBeNull();
-  const before = await recipient(t.recipientId);
-  expect(before).toMatchObject({ status: 'sent', messageId: expect.any(String) });
+  const sent = await recipient(t.recipientId);
+  expect(sent).toMatchObject({ status: 'sent', messageId: expect.any(String) });
   for (const reason of ['audience_changed', 'campaign_cancelled'] as const)
     await withTenant(w.tenant, (tx) => skipPendingRecipients(tx, t.campaignId, reason));
-  expect(await recipient(t.recipientId)).toEqual(before);
+  expect(await recipient(t.recipientId)).toEqual(sent);
+  // Still in flight: queued on a message without a final result is left too.
+  await w.exec(`UPDATE messages SET send_status = 'queued', send_error = NULL WHERE id = $1`, [
+    sent?.messageId,
+  ]);
+  await withTenant(w.tenant, (tx) =>
+    tx.execute(sql`UPDATE campaign_recipients SET status = 'queued', reason_code = NULL,
+        decided_at = NULL WHERE id = ${t.recipientId}::uuid`),
+  );
+  const queued = await recipient(t.recipientId);
+  expect(queued).toMatchObject({ status: 'queued', messageId: sent?.messageId });
+  for (const reason of ['audience_changed', 'campaign_cancelled'] as const)
+    await withTenant(w.tenant, (tx) => skipPendingRecipients(tx, t.campaignId, reason));
+  expect(await recipient(t.recipientId)).toEqual(queued);
 });
 
 it('skipPendingRecipients skips a queued recipient without a message; its job then sends nothing', async () => {
