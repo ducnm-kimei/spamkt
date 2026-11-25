@@ -20,6 +20,7 @@ import {
 } from '../../src/modules/campaign/campaign-dispatch.repository.js';
 import {
   completeIfFinished,
+  evaluateCampaignOfMessage,
   settleCampaignRecipient,
 } from '../../src/modules/campaign/campaign-outcome.repository.js';
 import {
@@ -532,4 +533,29 @@ it('a settle from a send result and a concurrent retry recheck of the same recip
     status: out.kind === 'dropped' ? 'skipped' : 'sent',
     decided: true,
   });
+});
+
+// S6-11c: one `campaign.progress` outbox row per message result (payload: the campaign id only).
+const progressRows = (campaignId: string) =>
+  w.rows<{ payload: Record<string, unknown> }>(sql`SELECT payload FROM outbox_events
+    WHERE event_type = 'campaign.progress' AND payload->>'campaignId' = ${campaignId}`);
+
+it('a final result writes one campaign.progress row, a repeat for the same message none', async () => {
+  const { c, targets } = await queuedWithMessages(1);
+  const t = targets[0]!;
+  await applySent(t);
+  expect(await progressRows(c.id)).toHaveLength(0); // the send processor evaluates afterwards
+  await withTenant(w.tenant, (tx) => evaluateCampaignOfMessage(tx, t.id));
+  expect((await progressRows(c.id)).map((r) => r.payload)).toEqual([{ campaignId: c.id }]);
+  await withTenant(w.tenant, (tx) => evaluateCampaignOfMessage(tx, t.id));
+  expect(await progressRows(c.id)).toHaveLength(1);
+});
+
+it('a staff message (no recipient row) writes no campaign.progress row', async () => {
+  const before = await w.rows<{ n: number }>(sql`SELECT count(*)::int AS n FROM outbox_events
+    WHERE event_type = 'campaign.progress'`);
+  await withTenant(w.tenant, (tx) => evaluateCampaignOfMessage(tx, uuidv7()));
+  const after = await w.rows<{ n: number }>(sql`SELECT count(*)::int AS n FROM outbox_events
+    WHERE event_type = 'campaign.progress'`);
+  expect(after[0]!.n).toBe(before[0]!.n);
 });

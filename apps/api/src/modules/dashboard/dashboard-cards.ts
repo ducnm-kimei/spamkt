@@ -7,6 +7,7 @@ import { appointmentScopeWhere } from '../booking/appointment-scope.js';
 import { CHANNEL_ACCOUNT_RESOURCE } from '../channel/channel-health.repository.js';
 import { CONVERSATION_VIEW } from '../chat/conversation-scope.js';
 import { customerAccessOf, customerScopeWhere, notMerged } from '../customer/customer-scope.js';
+import { campaignViewWhere } from '../campaign/campaign-scope.js';
 import { scopePredicate } from '../rbac/scope-sql.js';
 
 export interface DashboardWindow {
@@ -88,6 +89,15 @@ export const DASHBOARD_CARD_SQL: Record<Exclude<DashboardCardKey, 'affectedAppoi
       sql`channel_accounts`,
       sql`lifecycle = 'active' AND session_state IN ('qr_required', 'taken_over', 'blocked')
         AND ${scopePredicate(CHANNEL_ACCOUNT_RESOURCE, { userId, scope })}`,
+    );
+  },
+  // S6-11c: campaigns the caller may view (create or approve, any-of) that paused themselves.
+  autoPausedCampaigns: (effective, userId) => {
+    if (!scopeOf(effective, 'campaign.create') && !scopeOf(effective, 'campaign.approve'))
+      return undefined;
+    return count(
+      sql`campaigns`,
+      sql`status = 'auto_paused' AND ${campaignViewWhere(effective, userId)}`,
     );
   },
   // US-BKG-20: the caller's own confirmed appointments starting within 2 hours, not acknowledged.

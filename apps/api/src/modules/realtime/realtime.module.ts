@@ -20,6 +20,7 @@ import { AUDIT_PAYLOAD_VERSION, auditEventType } from '../audit/audit-writer.js'
 import { PermissionsService } from '../rbac/permissions.service.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { createAppointmentFanout } from './appointment-fanout.js';
+import { createCampaignFanout } from './campaign-fanout.js';
 import { createChannelFanout } from './channel-fanout.js';
 import { createChatFanout } from './chat-fanout.js';
 import { type RealtimeOptions, RealtimeServer } from './realtime.server.js';
@@ -52,6 +53,7 @@ export const REALTIME_SESSION_SUBSCRIPTIONS = (server: RealtimeServer): EventSub
 export class RealtimeLifecycle implements OnApplicationBootstrap, OnModuleDestroy {
   #subscriber: EventSubscriber | undefined;
   subscriberConnection: Redis | undefined; // the event subscriber's (tests drop it: resync)
+  readonly #campaign: ReturnType<typeof createCampaignFanout>;
   readonly #fanout: EventSubscription[]; // created once: a seen-id LRU, a queue per tenant each
   constructor(
     private readonly server: RealtimeServer,
@@ -61,11 +63,13 @@ export class RealtimeLifecycle implements OnApplicationBootstrap, OnModuleDestro
     @Inject(LOGGER) logger: AppLogger,
   ) {
     const deps = { server, permissions, logger };
+    this.#campaign = createCampaignFanout(deps);
     this.#fanout = [
       ...createChatFanout(deps).subscriptions,
       ...createChannelFanout(deps).subscriptions,
       ...createAppointmentFanout(deps).subscriptions,
       ...createShiftFanout(deps).subscriptions,
+      ...this.#campaign.subscriptions,
     ];
   }
   onApplicationBootstrap(): void {
@@ -73,6 +77,7 @@ export class RealtimeLifecycle implements OnApplicationBootstrap, OnModuleDestro
     this.server.attach(this.http.httpAdapter.getHttpServer());
   }
   async onModuleDestroy(): Promise<void> {
+    this.#campaign.close();
     await this.#subscriber?.close();
     await this.server.close();
   }

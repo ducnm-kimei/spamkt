@@ -4534,6 +4534,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "autoPausedCampaigns": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "newCustomers7d": {
             "minimum": 0,
             "type": "integer"

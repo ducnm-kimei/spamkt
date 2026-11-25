@@ -183,6 +183,7 @@ const CARD_KEYS = [
   'affectedAppointments',
   'appointmentsPending',
   'appointmentsToday',
+  'autoPausedCampaigns',
   'newCustomers7d',
   'timeOffPending',
   'unacknowledged',
@@ -286,6 +287,70 @@ describe('dashboard HTTP', () => {
     expect(blindCards).not.toHaveProperty('affectedAppointments');
   });
 
+  it('autoPausedCampaigns: counts auto_paused campaigns in the view scope; absent without campaign permission', async () => {
+    const f = await fixture();
+    const other = await fixture(); // its auto_paused campaign must never be counted here
+    const addCampaign = (t: typeof f, branch: string, status: string) =>
+      withTenant(t.tenantId, async (tx) => {
+        const owner = t.owner.userId;
+        const account = await createChannelAccount(
+          tx,
+          { tenantId: t.tenantId, branchId: branch, kind: 'zalo_personal', createdBy: owner },
+          100,
+        );
+        if (!account.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+        const [segment, id] = [uuidv7(), uuidv7()];
+        await tx.execute(sql`INSERT INTO segments (id, tenant_id, branch_id, name, filter,
+            filter_version, created_by)
+          VALUES (${segment}, ${t.tenantId}, ${branch}, ${`S-${segment}`}, '{}'::jsonb, 1, ${owner})`);
+        await tx.execute(sql`INSERT INTO campaigns (id, tenant_id, branch_id, channel_account_id,
+            name, segment_id, template, created_by)
+          VALUES (${id}, ${t.tenantId}, ${branch}, ${account.id}, 'N', ${segment}, 'Hello', ${owner})`);
+        await tx.execute(sql`UPDATE campaigns SET status = ${status}::text,
+            starts_at = now() + interval '1 day', filter_snapshot = '{}'::jsonb, filter_version = 1,
+            rules_snapshot = '{}'::jsonb, approved_by = ${owner}, approved_at = now(),
+            pause_reason = CASE ${status}::text WHEN 'auto_paused' THEN 'error_rate'
+              WHEN 'paused' THEN 'manual' END,
+            paused_at = CASE WHEN ${status}::text IN ('paused', 'auto_paused') THEN now() END
+          WHERE id = ${id}`);
+      });
+    await addCampaign(f, f.branchA, 'auto_paused');
+    await addCampaign(f, f.branchA, 'auto_paused');
+    await addCampaign(f, f.branchB, 'auto_paused');
+    await addCampaign(f, f.branchB, 'paused'); // another status: not counted
+    await addCampaign(other, other.branchA, 'auto_paused');
+    await addCampaign(other, other.branchA, 'auto_paused');
+    await addCampaign(other, other.branchA, 'auto_paused');
+    await addCampaign(other, other.branchA, 'auto_paused');
+    expect((await f.parsed()).cards.autoPausedCampaigns).toBe(3);
+
+    const scoped = await signedIn(f.tenantId, 'Q3');
+    await withTenant(f.tenantId, async (tx) => {
+      const role = uuidv7();
+      await tx.execute(
+        sql`INSERT INTO roles(id,tenant_id,name) VALUES (${role},${f.tenantId},${`R ${role}`})`,
+      );
+      await tx.execute(sql`INSERT INTO role_permissions(tenant_id,role_id,permission_key,scope)
+        VALUES (${f.tenantId},${role},'campaign.create','branch')`);
+      await tx.execute(sql`INSERT INTO user_branch_roles(id,tenant_id,user_id,role_id,branch_id)
+        VALUES (${uuidv7()},${f.tenantId},${scoped.userId},${role},${f.branchA})`);
+    });
+    expect((await f.parsed(scoped.token)).cards.autoPausedCampaigns).toBe(2);
+
+    const chatOnly = await signedIn(f.tenantId, 'ChatOnly');
+    await withTenant(f.tenantId, async (tx) => {
+      const role = uuidv7();
+      await tx.execute(
+        sql`INSERT INTO roles(id,tenant_id,name) VALUES (${role},${f.tenantId},${`R ${role}`})`,
+      );
+      await tx.execute(sql`INSERT INTO role_permissions(tenant_id,role_id,permission_key,scope)
+        VALUES (${f.tenantId},${role},'chat.view','all')`);
+      await tx.execute(sql`INSERT INTO user_branch_roles(id,tenant_id,user_id,role_id,branch_id)
+        VALUES (${uuidv7()},${f.tenantId},${chatOnly.userId},${role},NULL)`);
+    });
+    expect((await f.parsed(chatOnly.token)).cards).not.toHaveProperty('autoPausedCampaigns');
+  });
+
   it('a user with none of the permissions gets 200 and no cards; no token gets 401', async () => {
     const f = await fixture();
     const reply = await f.get(f.denied.token);
@@ -338,6 +403,7 @@ describe('dashboard HTTP', () => {
       newCustomers7d: 0,
       zaloAlerts: 0,
       unacknowledged: 0,
+      autoPausedCampaigns: 0,
       affectedAppointments: { count: 0, capped: false },
     });
     expect(cards.unansweredChats).toMatchObject({ awaiting: 0, overdueSla: 0 });

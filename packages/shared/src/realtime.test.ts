@@ -126,6 +126,7 @@ describe('realtime contract', () => {
       notificationsChanged: 'notifications.changed',
       conversationSlaOverdue: 'conversation.sla_overdue',
       appointmentChanged: 'appointment.changed',
+      campaignChanged: 'campaign.changed',
       appointmentsPendingChanged: 'appointments.pending_changed',
       shiftChanged: 'shift.changed',
       timeOffChanged: 'time_off.changed',
