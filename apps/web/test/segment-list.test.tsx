@@ -183,6 +183,34 @@ describe('segment list', () => {
     ).toBeGreaterThan(0);
   });
 
+  it('offers edit only on rows the manager may change', async () => {
+    setup([segment(1, { branchId: null }), segment(2)]);
+    renderScreen(<SegmentListPage me={manager} />);
+    await screen.findByText('Segment 1');
+    expect(within(rowOf('Segment 1')).queryByRole('link', { name: 'Sửa' })).toBeNull();
+    expect(within(rowOf('Segment 2')).getByRole('link', { name: 'Sửa' }).getAttribute('href')).toBe(
+      `/campaign/segment?sua=${uid(102)}`,
+    );
+    expect(screen.getByRole('link', { name: '+ Segment mới' }).getAttribute('href')).toBe(
+      '/campaign/segment?sua=moi',
+    );
+  });
+
+  it('opens the editor below the list from ?sua=moi', async () => {
+    params = new URLSearchParams('sua=moi');
+    setup([segment(1)]);
+    renderScreen(<SegmentListPage me={owner} />);
+    expect(await screen.findByRole('heading', { level: 2, name: 'Segment mới' })).toBeTruthy();
+    expect(await screen.findByLabelText('Tên segment')).toBeTruthy();
+  });
+
+  it('hides the new button without campaign.create', async () => {
+    setup([]);
+    renderScreen(<SegmentListPage me={approver} />);
+    await screen.findByText('Chưa có segment');
+    expect(screen.queryByRole('link', { name: '+ Segment mới' })).toBeNull();
+  });
+
   it('shows the empty state', async () => {
     setup([]);
     renderScreen(<SegmentListPage me={owner} />);

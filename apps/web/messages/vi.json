@@ -618,7 +618,44 @@
         "body": "Segment đã lưu trữ sẽ hiện ở đây."
       },
       "loadError": "Không tải được danh sách segment.",
-      "loading": "Đang tải segment"
+      "loading": "Đang tải segment",
+      "form": {
+        "createTitle": "Segment mới",
+        "new": "Segment mới",
+        "editTitle": "Sửa segment",
+        "edit": "Sửa",
+        "name": "Tên segment",
+        "scope": "Phạm vi",
+        "tiers": "Hạng",
+        "stages": "Giai đoạn",
+        "genders": "Giới tính",
+        "sources": "Nguồn",
+        "months": "Tháng sinh",
+        "month": "Tháng {n}",
+        "tagsAny": "Có nhãn (bất kỳ)",
+        "tagsNone": "Không có nhãn",
+        "sale": "Người phụ trách",
+        "saleAny": "Tất cả",
+        "saleHas": "Có Sale phụ trách",
+        "saleNone": "Chưa có Sale",
+        "saleKept": "Sale đã chọn trước đó",
+        "appointment": "Lịch hoàn thành",
+        "apptAny": "Tất cả",
+        "apptNever": "Chưa từng hoàn thành lịch",
+        "apptBetween": "Hoàn thành trong khoảng",
+        "from": "Từ ngày",
+        "to": "Đến ngày",
+        "created": "Ngày tạo hồ sơ",
+        "save": "Lưu",
+        "cancel": "Hủy",
+        "notEditable": "Bộ lọc này tạo bằng phiên bản khác, chỉ sửa được tên.",
+        "errors": {
+          "name": "Tên segment cần 1–120 ký tự.",
+          "createdRange": "Ngày tạo hồ sơ: ngày kết thúc phải sau ngày bắt đầu.",
+          "apptRange": "Chọn đủ hai ngày, ngày kết thúc sau ngày bắt đầu.",
+          "filter": "Bộ lọc chưa hợp lệ (tối đa 20 nhãn mỗi ô)."
+        }
+      }
     },
     "errors": {
       "segmentInUse": "Segment đang được campaign sử dụng.",
