@@ -68,7 +68,17 @@ export const SHIFT_PUSH_KINDS = [
   'shift_changed',
   'appointments_affected',
 ] as const;
-export const PUSH_DISABLEABLE_KINDS = [...PUSH_SETTING_KINDS, ...SHIFT_PUSH_KINDS] as const;
+// S6-11a: campaign approval and auto-pause notices.
+export const CAMPAIGN_PUSH_KINDS = [
+  'campaign_pending_approval',
+  'campaign_decided',
+  'campaign_auto_paused',
+] as const;
+export const PUSH_DISABLEABLE_KINDS = [
+  ...PUSH_SETTING_KINDS,
+  ...SHIFT_PUSH_KINDS,
+  ...CAMPAIGN_PUSH_KINDS,
+] as const;
 export const APPOINTMENT_PUSH_KINDS = [
   'appointment_pending',
   'appointment_pending_overdue',
@@ -84,7 +94,7 @@ export const notificationSettingsSchema = z
     pushEnabled: z.boolean(),
     kindsDisabled: z
       .array(z.enum(PUSH_DISABLEABLE_KINDS))
-      .max(9)
+      .max(PUSH_DISABLEABLE_KINDS.length)
       .refine((values) => new Set(values).size === values.length),
     quietEnabled: z.boolean(),
     quietStart: hhmm.nullable(),

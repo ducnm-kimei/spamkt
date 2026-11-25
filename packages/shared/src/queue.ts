@@ -7,7 +7,7 @@
 // catalogue fixes each type's queue kind and, per version, its data: a strict object of ids and
 // codes only (no free text, phone or content). The payload never names a queue, prefix or options.
 import { z } from 'zod';
-import { SHIFT_PUSH_KINDS } from './push.ts';
+import { CAMPAIGN_PUSH_KINDS, SHIFT_PUSH_KINDS } from './push.ts';
 
 /** Outbox event type of a job, and the version of the envelope stored in its payload. */
 export const JOB_EVENT_TYPE = 'queue.job';
@@ -33,6 +33,7 @@ const jobData = <
     | z.ZodNullable<typeof uuid>
     | z.ZodOptional<typeof uuid>
     | z.ZodArray<typeof uuid>
+    | z.ZodNumber
     | z.ZodEnum<Readonly<Record<string, string>>>
   >,
 >(
@@ -81,6 +82,16 @@ export const JOB_CATALOGUE = {
           'appointment_assigned',
           'appointment_proposal_failed',
         ]),
+      }),
+    },
+  },
+  'campaign.notify': {
+    queue: 'reminder',
+    data: {
+      1: jobData({
+        campaignId: uuid,
+        kind: z.enum(CAMPAIGN_PUSH_KINDS),
+        version: z.number().int().min(1),
       }),
     },
   },

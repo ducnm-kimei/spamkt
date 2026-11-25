@@ -406,6 +406,9 @@ describe('notification schemas (S3-07c)', () => {
       'time_off_decided',
       'shift_changed',
       'appointments_affected',
+      'campaign_pending_approval',
+      'campaign_decided',
+      'campaign_auto_paused',
     ]);
   });
   it('the query: limit 1..50, default 20, an optional cursor, nothing else', () => {

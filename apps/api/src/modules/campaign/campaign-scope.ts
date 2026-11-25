@@ -29,6 +29,21 @@ export function keyCovers(
   return scope.branchIds.some((b) => b.toLowerCase() === id);
 }
 
+/**
+ * Pure: may this user approve the campaign now. Mirrors the transition service: covers the branch,
+ * is not the creator, and with approval required needs the spa-wide `all` scope.
+ */
+export function campaignApproverMay(
+  p: EffectivePermissions,
+  userId: string,
+  row: { branchId: string; createdBy: string | null },
+  approvalRequired: boolean,
+): boolean {
+  if (!keyCovers(p, 'campaign.approve', row.branchId)) return false;
+  if (row.createdBy !== null && row.createdBy.toLowerCase() === userId.toLowerCase()) return false;
+  return !approvalRequired || scopeOf(p, 'campaign.approve')?.all === true;
+}
+
 /** The rejection reason is shown only to the campaign's creator or an approver of its branch. */
 export function withVisibleRejection<
   T extends { createdBy: string | null; branchId: string; rejectionReason: string | null },
