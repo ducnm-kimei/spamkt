@@ -89,7 +89,7 @@ const FOUR = [
     conversationId: uid(400),
     decidedAt: '2026-12-01T03:00:00.000Z',
   }),
-  rec(2, { shortId: 'a1b2', status: 'skipped', reasonCode: 'open_conversation' }),
+  rec(2, { shortId: 'zk9x', status: 'skipped', reasonCode: 'open_conversation' }),
   rec(3, { status: 'failed', reasonCode: 'blocked' }),
   rec(4),
 ];
@@ -116,7 +116,7 @@ describe('campaign recipients tab', () => {
     const table = await screen.findByRole('table', { name: 'Người nhận campaign' });
     expect(within(table).getAllByRole('row')).toHaveLength(5);
     expect(within(table).getByText('Ngọc Anh')).toBeTruthy();
-    expect(within(table).getByText('Khách #a1b2')).toBeTruthy();
+    expect(within(table).getByText('Khách #zk9x')).toBeTruthy();
     expect(within(table).getAllByText('09xx xxx 123')).toHaveLength(4);
     expect(within(table).getByText('Đang có hội thoại mở')).toBeTruthy();
     expect(within(table).getByText('Khách đã chặn')).toBeTruthy();
