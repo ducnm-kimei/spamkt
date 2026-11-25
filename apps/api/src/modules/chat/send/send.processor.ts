@@ -16,6 +16,7 @@ import type { Redis } from 'ioredis';
 import type { Tx } from '../../../platform/db/index.js';
 import type { JobHandlers, JobRunner } from '../../../platform/queue/index.js';
 import { CAMPAIGN_QUEUED_MAX_MS } from '../../campaign/campaign-feed.repository.js';
+import { evaluateCampaignOfMessage } from '../../campaign/campaign-outcome.repository.js';
 import {
   expireCampaignRecipient,
   peekCampaignRecipient,
@@ -366,6 +367,11 @@ export function createSendHandlers(deps: {
       };
       const apply = (tx: Tx) => result.applySendDecision(tx, row, locked, decision);
       if ((await record(ctx, row, addedAt, apply)) === 'stop') return;
+      // S6-10b: a final campaign result re-evaluates its campaign (auto-pause, completion) in its own
+      // transaction; the result is already committed, so a failure here changes nothing sent (the
+      // feed tick evaluates again).
+      if (row.origin === 'campaign' && decision.action !== 'retry')
+        await ctx.inTenant((tx) => evaluateCampaignOfMessage(tx, row.id)).catch(() => undefined);
       const free =
         decision.action === 'retry' ||
         (decision.action === 'failed' && NOT_SENT.has(decision.code));

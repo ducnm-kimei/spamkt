@@ -169,7 +169,7 @@ afterAll(async () => {
 
 /** The fake gateway of account A: pops, claims `gateway` (NX) like the real one, replies sent (or
  * a non-retryable failure `fail`, a command that never left). */
-function gateway(fail?: 'invalid_command') {
+function gateway(fail?: 'invalid_command' | 'blocked') {
   const conn = new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: null });
   conn.on('error', () => undefined);
   const commands: ZaloSendRequest[] = [];
@@ -1288,3 +1288,49 @@ it(
   },
   3 * LONG,
 );
+
+// S6-10b: a final result evaluates its campaign right after it is committed.
+it('a final failed result auto-pauses the campaign at the threshold', async () => {
+  const gw = gateway('blocked');
+  const t = await target();
+  // 9 settled results, 2 failed, older than the one this run decides.
+  for (let i = 0; i < 9; i += 1) {
+    const customer = uuidv7();
+    const conversation = uuidv7();
+    await withTenant(w.tenant, async (tx) => {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
+        VALUES (${customer}, ${w.tenant}, ${w.A}, 'manual', 'Khach cu')`);
+      await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+          customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        VALUES (${conversation}, ${w.tenant}, ${w.A}, ${w.accA}, ${customer}, 'user',
+          ${`thr-${uuidv7()}`}, 'done', now(), now())`);
+    });
+    await w.exec(
+      `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id,
+         conversation_id, status, reason_code, queued_at, decided_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() - interval '1 hour',
+         now() - ($9::int * interval '1 minute'))`,
+      [
+        uuidv7(),
+        w.tenant,
+        t.campaignId,
+        w.accA,
+        customer,
+        conversation,
+        i < 2 ? 'failed' : 'sent',
+        i < 2 ? 'temporary' : null,
+        10 - i,
+      ],
+    );
+  }
+  expect(await run(t.recipientId)).toBeNull();
+  expect(gw.commands).toHaveLength(1);
+  expect(await recipient(t.recipientId)).toMatchObject({ status: 'failed', reason: 'blocked' });
+  // 3 failed of 10 = 30 % > 10 %.
+  const [c] = await w.rows<{ status: string; reason: string | null }>(sql`SELECT status,
+      pause_reason AS reason FROM campaigns WHERE id = ${t.campaignId}::uuid`);
+  expect(c).toEqual({ status: 'auto_paused', reason: 'error_rate' });
+  const audits = await w.rows<{ actor: string; after: unknown }>(sql`SELECT actor_kind AS actor,
+      after FROM audit_logs WHERE object_id = ${t.campaignId}::uuid AND action = 'campaign.stopped'`);
+  expect(audits).toEqual([{ actor: 'system', after: { reason: 'error_rate' } }]);
+});

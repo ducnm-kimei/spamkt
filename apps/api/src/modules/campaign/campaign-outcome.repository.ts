@@ -11,10 +11,18 @@
 // the recipient row first and never wait on each other in opposite order (no deadlock). The feed
 // tick locks only recipient rows. completeIfFinished locks campaigns FOR UPDATE -> recipients in
 // its own transaction. No new lock on channel_accounts (zalo-channel gotcha #456).
+// S6-10b (Q-53 (a), decision 45): after every final result, and on every feed tick, a running
+// campaign is evaluated under its row lock (campaigns FOR UPDATE first, then recipients, the order
+// of prepareCampaignSend and the feed): more than the threshold % failed among its newest
+// AUTO_PAUSE_WINDOW results (at least AUTO_PAUSE_MIN_RESULTS; not_connected / channel_removed not
+// counted) moves it running -> auto_paused(error_rate) once (CAS on version), and its queued
+// recipients without a message go back to pending; else it may complete.
+import { AUTO_PAUSE_WINDOW, decideAutoPause } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { CAMPAIGN_PROJECTION, type CampaignRow, campaignRowOf } from './campaign.repository.js';
+import { feedRules } from './campaign-feed.repository.js';
 import { applyCampaignTransition } from './campaign-transition.repository.js';
 
 const audit = new AuditWriter();
@@ -75,9 +83,14 @@ export const lockCampaign = (tx: Tx, id: string): Promise<CampaignRow | undefine
  * completed it; false otherwise (not running, work left, or already completed). */
 export async function completeIfFinished(tx: Tx, campaignId: string): Promise<boolean> {
   const row = await lockCampaign(tx, campaignId);
-  if (row?.status !== 'running') return false;
+  return row !== undefined && completeLocked(tx, row);
+}
+
+/** completeIfFinished on a campaign row the caller already locked FOR UPDATE. */
+async function completeLocked(tx: Tx, row: CampaignRow): Promise<boolean> {
+  if (row.status !== 'running') return false;
   const { rows } = await tx.execute<{ found: boolean }>(sql`SELECT EXISTS (SELECT 1
-    FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid
+    FROM campaign_recipients WHERE campaign_id = ${row.id}::uuid
       AND status IN ('pending', 'queued')) AS found`);
   if (rows[0]?.found !== false) return false;
   await applyCampaignTransition(tx, audit, {
@@ -90,4 +103,74 @@ export async function completeIfFinished(tx: Tx, campaignId: string): Promise<bo
     audit: { action: 'campaign.stopped', after: { reason: 'completed' } },
   });
   return true;
+}
+
+/** Failed results that say nothing about the campaign (the account was down or removed). */
+export const NOT_COUNTED = ['not_connected', 'channel_removed'] as const;
+
+/** The campaign's newest AUTO_PAUSE_WINDOW results, newest first (NOT_COUNTED left out). */
+export async function recentResults(tx: Tx, campaignId: string): Promise<('sent' | 'failed')[]> {
+  const excluded = sql.join(
+    NOT_COUNTED.map((c) => sql`${c}`),
+    sql`, `,
+  );
+  const { rows } = await tx.execute<{ status: 'sent' | 'failed' }>(sql`SELECT status
+    FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid
+      AND (status = 'sent' OR (status = 'failed' AND reason_code NOT IN (${excluded})))
+    ORDER BY decided_at DESC, id DESC LIMIT ${AUTO_PAUSE_WINDOW}`);
+  return rows.map((r) => r.status);
+}
+
+/** running -> auto_paused(reason), system actor (history, outbox, audit campaign.stopped); its
+ * queued recipients without a message go back to pending (nothing more is sent; a recipient whose
+ * message exists is settled by its job, whose recheck waits while paused). The caller holds the
+ * campaign row lock; a stale row fails the version CAS (VERSION_CONFLICT). */
+export async function autoPauseCampaign(
+  tx: Tx,
+  row: CampaignRow,
+  reason: 'error_rate' | 'channel_down' | 'tenant_suspended',
+): Promise<void> {
+  await applyCampaignTransition(tx, audit, {
+    row,
+    to: 'auto_paused',
+    version: row.version,
+    actorUserId: null,
+    reasonCode: reason,
+    set: [sql`pause_reason = ${reason}, paused_at = clock_timestamp(), paused_by = NULL`],
+    audit: { action: 'campaign.stopped', after: { reason } },
+  });
+  await tx.execute(sql`UPDATE campaign_recipients SET status = 'pending', queued_at = NULL,
+      updated_at = clock_timestamp()
+    WHERE campaign_id = ${row.id}::uuid AND status = 'queued' AND message_id IS NULL`);
+}
+
+/** Evaluates a running campaign under its row lock: auto-pause on the error rate (the tighter of
+ * the snapshot and the tenant's rules), else completion. Not running (or another tenant's id,
+ * invisible under RLS): 'none'. */
+export async function evaluateCampaign(
+  tx: Tx,
+  campaignId: string,
+): Promise<'paused' | 'completed' | 'none'> {
+  const row = await lockCampaign(tx, campaignId);
+  if (row?.status !== 'running') return 'none';
+  const rules = await feedRules(tx, row);
+  const decision = decideAutoPause({
+    results: await recentResults(tx, campaignId),
+    thresholdPct: rules.autoPauseErrorPct,
+    channelDown: false,
+    tenantSuspended: false,
+  });
+  if (decision.pause) {
+    await autoPauseCampaign(tx, row, 'error_rate');
+    return 'paused';
+  }
+  return (await completeLocked(tx, row)) ? 'completed' : 'none';
+}
+
+/** evaluateCampaign for the campaign of `messageId` (none for a staff message: a no-op). */
+export async function evaluateCampaignOfMessage(tx: Tx, messageId: string): Promise<void> {
+  const { rows } = await tx.execute<{ campaign: string }>(sql`SELECT campaign_id::text AS campaign
+    FROM campaign_recipients WHERE message_id = ${messageId}::uuid`);
+  const campaignId = rows[0]?.campaign;
+  if (campaignId !== undefined) await evaluateCampaign(tx, campaignId);
 }

@@ -11,6 +11,10 @@
 // message.send job lost); the job stays alive while a fresh queued recipient's message is
 // unsettled, then completes the campaign in a transaction of its own (campaigns FOR UPDATE first,
 // campaign-outcome.repository.ts).
+// S6-10b: inside the send window, each tick locks the campaign row before any recipient row (the
+// order of the send-side evaluation and prepareCampaignSend), settles final results, then evaluates
+// the campaign (auto-pause on the error rate, or completion), so an evaluation lost after a send
+// result is redone here. Outside the window a tick only waits (a campaign is never completed then).
 // Nothing is logged.
 import {
   type CampaignRules,
@@ -36,8 +40,9 @@ import {
 } from './campaign-feed.repository.js';
 import type { CampaignRow } from './campaign.repository.js';
 import {
-  completeIfFinished,
+  evaluateCampaign,
   hasUnsettledRecipients,
+  lockCampaign,
   syncSettledRecipients,
 } from './campaign-outcome.repository.js';
 import { applyCampaignTransition } from './campaign-transition.repository.js';
@@ -78,8 +83,11 @@ async function feed(campaignId: string, job: Job, now: Clock): Promise<void> {
       return { next: 'delay', ms: WINDOW_CLOSED_RETRY_MS };
     if (!isInSendWindow(t, rules.sendWindowStart, rules.sendWindowEnd))
       return { next: 'delay', ms: nextWindowStart(t, rules.sendWindowStart) - t };
+    // The campaign row first, then recipient rows (campaign-outcome.repository.ts lock order).
+    await lockCampaign(tx, campaignId);
     await expireStaleRecipients(tx, campaignId);
     await syncSettledRecipients(tx, campaignId);
+    if ((await evaluateCampaign(tx, campaignId)) !== 'none') return { next: 'done' };
     await expireUnsettledRecipients(tx, campaignId);
     const ids = await pendingRecipientIds(tx, campaignId, FEED_BATCH);
     // Nothing pending: one statement over pending and queued-without-message decides whether to
@@ -97,10 +105,9 @@ async function feed(campaignId: string, job: Job, now: Clock): Promise<void> {
   if (tick.next === 'delay') return job.delay(tick.ms);
   if (tick.next === 'done') return;
   if (tick.next === 'complete') {
-    // Its own transaction: the campaign is locked before any recipient row (the tick above locked
-    // recipients). False: a recipient came back meanwhile (look again) or the campaign is no
-    // longer running (the next tick ends the job).
-    if (await job.inTenant((tx) => completeIfFinished(tx, campaignId))) return;
+    // Its own transaction (campaign row first). 'none': a recipient came back meanwhile (look
+    // again) or the campaign is no longer running (the next tick ends the job).
+    if ((await job.inTenant((tx) => evaluateCampaign(tx, campaignId))) !== 'none') return;
     return job.delay(FEED_FULL_RETRY_MS);
   }
   for (const recipientId of tick.ids) {
