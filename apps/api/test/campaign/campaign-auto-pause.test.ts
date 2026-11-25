@@ -7,11 +7,15 @@
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { evaluateCampaign } from '../../src/modules/campaign/campaign-outcome.repository.js';
+import {
+  evaluateCampaign,
+  lockCampaign,
+} from '../../src/modules/campaign/campaign-outcome.repository.js';
 import {
   prepareCampaignSend,
   recheckCampaignRetry,
 } from '../../src/modules/campaign/campaign-send.repository.js';
+import { applyCampaignTransition } from '../../src/modules/campaign/campaign-transition.repository.js';
 import { withTenant } from '../../src/platform/db/index.js';
 import { transitionWorld } from './campaign-transitions.fixture.js';
 
@@ -55,8 +59,9 @@ async function customer(): Promise<{ customer: string; conversation: string }> {
 }
 
 /** Settled results of `campaignId`, oldest first (`sent` or `failed:<code>`): the last one is the
- * newest (decided_at one second apart, the newest one second ago). */
-async function results(campaignId: string, list: string[]): Promise<void> {
+ * newest (decided_at one second apart, the newest one second ago; `later`: one millisecond apart
+ * from now on, so after anything committed before this call). */
+async function results(campaignId: string, list: string[], later = false): Promise<void> {
   const n = list.length;
   for (const [i, item] of list.entries()) {
     const [status, code] = item.split(':');
@@ -65,8 +70,20 @@ async function results(campaignId: string, list: string[]): Promise<void> {
       `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id,
          conversation_id, status, reason_code, queued_at, decided_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() - interval '1 hour',
-         now() - ($9::int * interval '1 second'))`,
-      [uuidv7(), w.tenant, campaignId, w.accA, id, conversation, status, code ?? null, n - i],
+         CASE WHEN $10::boolean THEN now() + ($9::int * interval '1 millisecond')
+           ELSE now() - ($9::int * interval '1 second') END)`,
+      [
+        uuidv7(),
+        w.tenant,
+        campaignId,
+        w.accA,
+        id,
+        conversation,
+        status,
+        code ?? null,
+        later ? i + 1 : n - i,
+        later,
+      ],
     );
   }
 }
@@ -256,4 +273,32 @@ it('a manually paused campaign is not evaluated', async () => {
   expect(await evaluate(id)).toBe('none');
   expect(await campaignOf(id)).toMatchObject({ status: 'paused', reason: 'manual' });
   expect(await pauses(id)).toEqual([]);
+});
+
+it('after a resume only results decided since then count; enough new failures pause again', async () => {
+  const id = await running();
+  await results(id, [...many(17, 'sent'), ...many(3, 'failed:temporary')]);
+  expect(await evaluate(id)).toBe('paused');
+  // The owner's resume (CampaignTransitionService.resume): auto_paused -> running.
+  await withTenant(w.tenant, async (tx) => {
+    const row = await lockCampaign(tx, id);
+    if (row === undefined) throw new Error('campaign missing');
+    await applyCampaignTransition(tx, null, {
+      row,
+      to: 'running',
+      version: row.version,
+      actorUserId: null,
+      reasonCode: null,
+      set: [sql`pause_reason = NULL, paused_at = NULL, paused_by = NULL`],
+      audit: null,
+    });
+  });
+  // The first feed tick after the resume does not read the results that paused it.
+  expect(await evaluate(id)).toBe('none');
+  expect(await campaignOf(id)).toMatchObject({ status: 'running', reason: null });
+  expect(await pauses(id)).toHaveLength(1);
+  // New results after the resume are counted on their own.
+  await results(id, [...many(7, 'sent'), ...many(3, 'failed:temporary')], true);
+  expect(await evaluate(id)).toBe('paused');
+  expect(await pauses(id)).toHaveLength(2);
 });

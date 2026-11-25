@@ -9,8 +9,9 @@
 // recipient comes before the message row because prepareCampaignSend / recheckCampaignRetry lock
 // customer -> campaign_recipients FOR UPDATE -> user threads -> messages: both sides then queue on
 // the recipient row first and never wait on each other in opposite order (no deadlock). The feed
-// tick locks only recipient rows. completeIfFinished locks campaigns FOR UPDATE -> recipients in
-// its own transaction. No new lock on channel_accounts (zalo-channel gotcha #456).
+// tick, evaluateCampaign and completeIfFinished (kept for tests and callers outside the settle
+// paths; no src caller today) lock campaigns FOR UPDATE first, then recipient rows. No new lock on
+// channel_accounts (zalo-channel gotcha #456).
 // S6-10b (Q-53 (a), decision 45): after every final result, and on every feed tick, a running
 // campaign is evaluated under its row lock (campaigns FOR UPDATE first, then recipients, the order
 // of prepareCampaignSend and the feed): more than the threshold % failed among its newest
@@ -108,7 +109,9 @@ async function completeLocked(tx: Tx, row: CampaignRow): Promise<boolean> {
 /** Failed results that say nothing about the campaign (the account was down or removed). */
 export const NOT_COUNTED = ['not_connected', 'channel_removed'] as const;
 
-/** The campaign's newest AUTO_PAUSE_WINDOW results, newest first (NOT_COUNTED left out). */
+/** The campaign's newest AUTO_PAUSE_WINDOW results, newest first (NOT_COUNTED left out), decided
+ * after its latest resume (paused|auto_paused -> running), so the results that paused it do not
+ * pause it again on the first tick after the owner resumes it. Never resumed: no lower bound. */
 export async function recentResults(tx: Tx, campaignId: string): Promise<('sent' | 'failed')[]> {
   const excluded = sql.join(
     NOT_COUNTED.map((c) => sql`${c}`),
@@ -117,6 +120,9 @@ export async function recentResults(tx: Tx, campaignId: string): Promise<('sent'
   const { rows } = await tx.execute<{ status: 'sent' | 'failed' }>(sql`SELECT status
     FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid
       AND (status = 'sent' OR (status = 'failed' AND reason_code NOT IN (${excluded})))
+      AND decided_at > COALESCE((SELECT max(h.created_at) FROM campaign_status_history h
+        WHERE h.campaign_id = ${campaignId}::uuid AND h.to_status = 'running'
+          AND h.from_status IN ('paused', 'auto_paused')), '-infinity'::timestamptz)
     ORDER BY decided_at DESC, id DESC LIMIT ${AUTO_PAUSE_WINDOW}`);
   return rows.map((r) => r.status);
 }
