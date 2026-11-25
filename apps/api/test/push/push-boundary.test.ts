@@ -242,6 +242,8 @@ describe('notification push producer boundary (S3-15e1)', () => {
     );
     expect(writers.sort()).toEqual([
       'modules/booking/appointment-notify.ts',
+      // S6-11b: the campaign.notify runner.
+      'modules/campaign/campaign-notify.ts',
       'modules/chat/assignees/assignee-writes.ts',
       'modules/chat/notes/mentions.ts',
       // S3-16c: the sla.check runner (US-INB-14).

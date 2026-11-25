@@ -2,7 +2,12 @@
 // on, the payload has no sender or text at all (push service and lock screen see generic copy). No
 // URL ever: the worker builds the click target from `kind` and the UUID `id`. Tenant settings: S3.
 import { randomUUID } from 'node:crypto';
-import { APPOINTMENT_PUSH_KINDS, maskPhone, SHIFT_PUSH_KINDS } from '@spamkt/shared';
+import {
+  APPOINTMENT_PUSH_KINDS,
+  CAMPAIGN_PUSH_KINDS,
+  maskPhone,
+  SHIFT_PUSH_KINDS,
+} from '@spamkt/shared';
 import { z } from 'zod';
 
 /** Notification kinds the service worker accepts (a whitelist on both sides). */
@@ -15,6 +20,7 @@ export const PUSH_KINDS = [
   'sla',
   ...APPOINTMENT_PUSH_KINDS,
   ...SHIFT_PUSH_KINDS,
+  ...CAMPAIGN_PUSH_KINDS,
 ] as const;
 export type PushKind = (typeof PUSH_KINDS)[number];
 /** Business kinds (S3-15c): the same list as the shared PUSH_SETTING_KINDS (a test compares). */
@@ -22,7 +28,9 @@ export const NOTIFICATION_PUSH_KINDS = ['message', 'queue', 'mention', 'assigned
 export type NotificationPushKind = (typeof NOTIFICATION_PUSH_KINDS)[number];
 export type AppointmentPushKind = (typeof APPOINTMENT_PUSH_KINDS)[number];
 export type ShiftPushKind = (typeof SHIFT_PUSH_KINDS)[number];
-export type BusinessPushKind = NotificationPushKind | AppointmentPushKind | ShiftPushKind;
+export type CampaignPushKind = (typeof CAMPAIGN_PUSH_KINDS)[number];
+export type BusinessPushKind =
+  NotificationPushKind | AppointmentPushKind | ShiftPushKind | CampaignPushKind;
 
 /** Payload shape version; the worker ignores versions it does not know. */
 export const PUSH_PAYLOAD_VERSION = 1;
@@ -245,5 +253,34 @@ export function buildSchedulePayload(input: SchedulePayloadInput): string {
     id: input.id.toLowerCase(),
     title: GENERIC_PUSH_TITLE,
     body: input.privacy ? GENERIC_PUSH_BODY : SCHEDULE_PUSH_BODY[input.kind],
+  });
+}
+
+export interface CampaignPayloadInput {
+  readonly kind: CampaignPushKind;
+  readonly id: string;
+  readonly privacy: boolean;
+}
+
+const CAMPAIGN_PUSH_BODY: Readonly<Record<CampaignPushKind, string>> = {
+  campaign_pending_approval: 'Có campaign chờ duyệt',
+  campaign_decided: 'Campaign của bạn đã được xử lý',
+  campaign_auto_paused: 'Có campaign tự tạm dừng',
+};
+
+/** Id and fixed copy only: the campaign name is never a parameter, privacy on or off. */
+export function buildCampaignPayload(input: CampaignPayloadInput): string {
+  if (
+    !(CAMPAIGN_PUSH_KINDS as readonly string[]).includes(input.kind) ||
+    !uuid.safeParse(input.id).success
+  ) {
+    throw new TypeError('invalid push payload input');
+  }
+  return JSON.stringify({
+    v: PUSH_PAYLOAD_VERSION,
+    kind: input.kind,
+    id: input.id.toLowerCase(),
+    title: GENERIC_PUSH_TITLE,
+    body: input.privacy ? GENERIC_PUSH_BODY : CAMPAIGN_PUSH_BODY[input.kind],
   });
 }

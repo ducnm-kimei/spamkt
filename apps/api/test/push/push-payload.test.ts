@@ -2,11 +2,12 @@
 // no name, no content, byte-exact generic copy. Privacy off: the customer name, phones always
 // masked (format characters stripped first), bounded, fixed copy per kind; never message or note
 // text (there is no parameter for it). Only v, kind, id, ref (mention), title, body.
-import { PUSH_SETTING_KINDS, SHIFT_PUSH_KINDS } from '@spamkt/shared';
+import { CAMPAIGN_PUSH_KINDS, PUSH_SETTING_KINDS, SHIFT_PUSH_KINDS } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import {
   buildNotificationPayload,
   buildAppointmentPayload,
+  buildCampaignPayload,
   buildSchedulePayload,
   buildPushPayload,
   NOTIFICATION_PUSH_KINDS,
@@ -54,6 +55,9 @@ describe('push kinds', () => {
       'time_off_decided',
       'shift_changed',
       'appointments_affected',
+      'campaign_pending_approval',
+      'campaign_decided',
+      'campaign_auto_paused',
     ]);
     expect(NOTIFICATION_PUSH_KINDS).toEqual(PUSH_SETTING_KINDS);
   });
@@ -285,5 +289,46 @@ describe('buildSchedulePayload', () => {
     expect(() => buildSchedulePayload({ kind: 'shift_changed', id: 'x', privacy: false })).toThrow(
       'invalid push payload input',
     );
+  });
+});
+
+describe('buildCampaignPayload', () => {
+  const id = '0192F1C0-0000-7000-8000-000000000002';
+  const NAME = 'Khuyến mãi tháng 12';
+  const bodies = {
+    campaign_pending_approval: 'Có campaign chờ duyệt',
+    campaign_decided: 'Campaign của bạn đã được xử lý',
+    campaign_auto_paused: 'Có campaign tự tạm dừng',
+  } as const;
+
+  it.each(CAMPAIGN_PUSH_KINDS)('%s: exactly v, kind, id, title, body', (kind) => {
+    const off = JSON.parse(buildCampaignPayload({ kind, id, privacy: false }));
+    expect(Object.keys(off).sort()).toEqual(['body', 'id', 'kind', 'title', 'v']);
+    expect(off).toEqual({
+      v: 1,
+      kind,
+      id: id.toLowerCase(),
+      title: 'spamkt',
+      body: bodies[kind],
+    });
+    expect(JSON.parse(buildCampaignPayload({ kind, id, privacy: true })).body).toBe(
+      'Bạn có thông báo mới',
+    );
+  });
+
+  it('never carries a campaign name, even if the input has one', () => {
+    for (const privacy of [true, false]) {
+      const input = { kind: 'campaign_decided', id, privacy, name: NAME, campaignName: NAME };
+      expect(buildCampaignPayload(input as never)).not.toContain(NAME);
+    }
+  });
+
+  it('rejects other kinds and non-UUID ids', () => {
+    expect(() => buildCampaignPayload({ kind: 'message' as never, id, privacy: false })).toThrow(
+      TypeError,
+    );
+    expect(() =>
+      buildCampaignPayload({ kind: 'campaign_decided', id: 'x', privacy: false }),
+    ).toThrow('invalid push payload input');
   });
 });

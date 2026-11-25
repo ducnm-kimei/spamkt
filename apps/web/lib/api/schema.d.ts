@@ -4901,6 +4901,10 @@ export interface components {
       /** @description Opaque cursor of older notes. */
       nextCursor: string | null;
     };
+    NotificationCampaignDto: {
+      /** Format: uuid */
+      id: string;
+    };
     NotificationConversationDto: {
       /** Format: uuid */
       id: string;
@@ -4908,6 +4912,8 @@ export interface components {
       name: string | null;
     };
     NotificationItemDto: {
+      /** @description Only for campaign kinds, while the caller still passes the campaign view scope. */
+      campaign: components['schemas']['NotificationCampaignDto'] | null;
       /** @description null once the caller no longer sees the conversation (or has no chat access). */
       conversation: components['schemas']['NotificationConversationDto'] | null;
       /** Format: date-time */

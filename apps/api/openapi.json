@@ -5463,6 +5463,16 @@
         "required": ["items", "nextCursor"],
         "type": "object"
       },
+      "NotificationCampaignDto": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["id"],
+        "type": "object"
+      },
       "NotificationConversationDto": {
         "properties": {
           "id": {
@@ -5480,6 +5490,16 @@
       },
       "NotificationItemDto": {
         "properties": {
+          "campaign": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/NotificationCampaignDto"
+              }
+            ],
+            "description": "Only for campaign kinds, while the caller still passes the campaign view scope.",
+            "nullable": true,
+            "type": "object"
+          },
           "conversation": {
             "allOf": [
               {
@@ -5530,7 +5550,7 @@
             "type": "string"
           }
         },
-        "required": ["id", "kind", "createdAt", "readAt", "conversation", "noteId"],
+        "required": ["id", "kind", "createdAt", "readAt", "conversation", "noteId", "campaign"],
         "type": "object"
       },
       "NotificationListDto": {

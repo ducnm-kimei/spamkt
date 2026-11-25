@@ -10,6 +10,8 @@
 // message text is ever read).
 import {
   APPOINTMENT_PUSH_KINDS,
+  CAMPAIGN_PUSH_KINDS,
+  effectiveCampaignSettings,
   inQuietHours,
   scopeOf,
   SHIFT_PUSH_KINDS,
@@ -28,12 +30,16 @@ import * as repo from './push-delivery.repository.js';
 import { claimPush, type PushMetric, pushGroupOf, recordPushMetric } from './push-limits.js';
 import {
   buildAppointmentPayload,
+  buildCampaignPayload,
   buildNotificationPayload,
   buildSchedulePayload,
   type AppointmentPushKind,
+  type CampaignPushKind,
   type NotificationPushKind,
   type ShiftPushKind,
 } from './push-payload.js';
+import { campaignApproverMay, campaignViewWhere } from '../campaign/campaign-scope.js';
+import { tenantCampaignSettings } from '../campaign/segment-preview.repository.js';
 import { shiftBranchCovered, timeOffAccess } from '../shift/shift-scope.js';
 import { appointmentScopeWhere } from '../booking/appointment-scope.js';
 import { customerScopeWhere } from '../customer/customer-scope.js';
@@ -97,6 +103,22 @@ const customerVisibleTo =
     return result.rows.length === 1;
   };
 
+/** Audience of a campaign push, re-checked at send time (invariant 2): the view scope of now; the
+ * approval kind also needs the approver rule, the decision kind is the creator's alone. */
+const campaignVisible =
+  (row: repo.DeliverableCampaignNotification, approvalRequired: boolean) =>
+  async (tx: Tx, userId: string, effective: EffectivePermissions): Promise<boolean> => {
+    const visible = await tx.execute(
+      sql`SELECT 1 FROM campaigns WHERE id = ${row.campaignId}::uuid AND ${campaignViewWhere(effective, userId)}`,
+    );
+    if (visible.rows.length === 0) return false;
+    if (row.kind === 'campaign_pending_approval')
+      return campaignApproverMay(effective, userId, row, approvalRequired);
+    if (row.kind === 'campaign_decided')
+      return row.createdBy !== null && row.createdBy.toLowerCase() === userId.toLowerCase();
+    return true;
+  };
+
 /** Audience of a shift or time-off push, re-checked at send time (invariant 2). */
 const scheduleVisible =
   (kind: ShiftPushKind, refId: string) =>
@@ -128,6 +150,9 @@ const scheduleVisible =
 const isScheduleTarget = (
   target: PushTarget,
 ): target is Extract<PushTarget, { scheduleId: string }> => 'scheduleId' in target;
+const isCampaignTarget = (
+  target: PushTarget,
+): target is Extract<PushTarget, { campaignId: string }> => 'campaignId' in target;
 const isAppointmentTarget = (
   target: PushTarget,
 ): target is Extract<PushTarget, { appointmentId: string }> => 'appointmentId' in target;
@@ -137,18 +162,29 @@ const SCHEDULE_TOPIC_CODE: Readonly<Record<ShiftPushKind, string>> = {
   shift_changed: 'sc',
   appointments_affected: 'af',
 };
+const CAMPAIGN_TOPIC_CODE: Readonly<Record<CampaignPushKind, string>> = {
+  campaign_pending_approval: 'cp',
+  campaign_decided: 'cd',
+  campaign_auto_paused: 'ca',
+};
 /** Web Push topic (<= 32 base64url-safe chars). Schedule targets: kind code + 30 hex of the id,
  * so two kinds about one branch do not replace each other at the push service. */
 export const topicOf = (target: PushTarget): string => {
   const id = destinationOf(target).replaceAll('-', '');
-  return isScheduleTarget(target) ? `${SCHEDULE_TOPIC_CODE[target.kind]}${id.slice(0, 30)}` : id;
+  return isScheduleTarget(target)
+    ? `${SCHEDULE_TOPIC_CODE[target.kind]}${id.slice(0, 30)}`
+    : isCampaignTarget(target)
+      ? `${CAMPAIGN_TOPIC_CODE[target.kind]}${id.slice(0, 30)}`
+      : id;
 };
 const destinationOf = (target: PushTarget): string =>
   isScheduleTarget(target)
     ? target.scheduleId
-    : isAppointmentTarget(target)
-      ? target.appointmentId
-      : target.conversationId;
+    : isCampaignTarget(target)
+      ? target.campaignId
+      : isAppointmentTarget(target)
+        ? target.appointmentId
+        : target.conversationId;
 
 /** One push of one conversation to its recipients (push.notify of S3-15e1 reuses it). */
 export type PushTarget =
@@ -165,6 +201,13 @@ export type PushTarget =
   | {
       readonly kind: ShiftPushKind;
       readonly scheduleId: string;
+      readonly sentAtMs: number;
+      readonly privacy: boolean;
+      readonly recipients: ReadonlyMap<string, ReadonlySet<string>>;
+    }
+  | {
+      readonly kind: CampaignPushKind;
+      readonly campaignId: string;
       readonly sentAtMs: number;
       readonly privacy: boolean;
       readonly recipients: ReadonlyMap<string, ReadonlySet<string>>;
@@ -230,21 +273,46 @@ export function createPushDeliveryHandlers(deps: PushDeliveryDeps): JobHandlers 
           (kind) => kind === kindResult.rows[0]?.kind,
         );
         const scheduleKind = SHIFT_PUSH_KINDS.some((kind) => kind === kindResult.rows[0]?.kind);
-        const deliveryRow = scheduleKind
-          ? await repo.findDeliverableScheduleNotification(tx, notificationId, PUSH_MAX_AGE_S)
-          : appointmentKind
-            ? await repo.findDeliverableAppointmentNotification(tx, notificationId, PUSH_MAX_AGE_S)
-            : await repo.findDeliverableNotification(tx, notificationId, PUSH_MAX_AGE_S);
+        const campaignKind = CAMPAIGN_PUSH_KINDS.some((kind) => kind === kindResult.rows[0]?.kind);
+        const deliveryRow = campaignKind
+          ? await repo.findDeliverableCampaignNotification(tx, notificationId, PUSH_MAX_AGE_S)
+          : scheduleKind
+            ? await repo.findDeliverableScheduleNotification(tx, notificationId, PUSH_MAX_AGE_S)
+            : appointmentKind
+              ? await repo.findDeliverableAppointmentNotification(
+                  tx,
+                  notificationId,
+                  PUSH_MAX_AGE_S,
+                )
+              : await repo.findDeliverableNotification(tx, notificationId, PUSH_MAX_AGE_S);
         if (deliveryRow === undefined) return undefined;
         const privacy = await repo.tenantPushPrivacy(tx);
+        const approvalRequired =
+          deliveryRow.kind === 'campaign_pending_approval'
+            ? effectiveCampaignSettings(await tenantCampaignSettings(tx)).approvalRequired
+            : false;
         return {
           row: deliveryRow,
           privacy,
+          approvalRequired,
           candidates: await repo.subscriptionCandidates(tx, [deliveryRow.userId]),
         };
       });
       if (found === undefined || found.candidates.size === 0) return;
-      const { row, privacy, candidates } = found;
+      const { row, privacy, candidates, approvalRequired } = found;
+      if ('campaignId' in row) {
+        const { recipients } = await liveRecipients(deps, job.tenantId, candidates, async () => [
+          { visible: campaignVisible(row, approvalRequired) },
+        ]);
+        await deliverToRecipients(deps, job, {
+          kind: row.kind,
+          campaignId: row.campaignId,
+          sentAtMs: new Date(row.createdAt).getTime(),
+          privacy,
+          recipients: recipients[0] ?? new Map(),
+        });
+        return;
+      }
       if (!('conversationId' in row) && !('appointmentId' in row)) {
         const schedule = row;
         const { recipients } = await liveRecipients(deps, job.tenantId, candidates, async () => [
@@ -338,7 +406,7 @@ export async function deliverToRecipients(
   if (wanted.length === 0) return;
   const destinationId = destinationOf(target);
   const open =
-    isAppointmentTarget(target) || isScheduleTarget(target)
+    isAppointmentTarget(target) || isScheduleTarget(target) || isCampaignTarget(target)
       ? new Map<string, Set<string>>()
       : await openConversations(deps.redis, job.tenantId, wanted, at.getTime());
   const away = wanted.filter((userId) => !open.get(userId)?.has(destinationId));
@@ -402,20 +470,26 @@ async function sendClaimed(
   const payloadWithName = (customerName: string | null): string =>
     isScheduleTarget(target)
       ? buildSchedulePayload({ kind: target.kind, id: target.scheduleId, privacy: target.privacy })
-      : isAppointmentTarget(target)
-        ? buildAppointmentPayload({
+      : isCampaignTarget(target)
+        ? buildCampaignPayload({
             kind: target.kind,
-            appointmentId: target.appointmentId,
+            id: target.campaignId,
             privacy: target.privacy,
-            customerName,
           })
-        : buildNotificationPayload({
-            kind: target.kind,
-            conversationId: target.conversationId,
-            ...(target.ref === undefined ? {} : { ref: target.ref }),
-            privacy: target.privacy,
-            customerName,
-          });
+        : isAppointmentTarget(target)
+          ? buildAppointmentPayload({
+              kind: target.kind,
+              appointmentId: target.appointmentId,
+              privacy: target.privacy,
+              customerName,
+            })
+          : buildNotificationPayload({
+              kind: target.kind,
+              conversationId: target.conversationId,
+              ...(target.ref === undefined ? {} : { ref: target.ref }),
+              privacy: target.privacy,
+              customerName,
+            });
   const named = payloadWithName('name' in target ? target.name : null);
   // Fail closed: an appointment push without the customer-visibility audience never names anyone.
   const nameRecipients = isAppointmentTarget(target) ? target.nameRecipients : undefined;

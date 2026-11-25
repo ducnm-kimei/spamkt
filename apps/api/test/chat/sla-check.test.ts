@@ -163,6 +163,7 @@ describe('sla.check runner (S3-16c)', () => {
       'booking.pending_overdue',
       'appointment.notify',
       'shift.notify',
+      'campaign.notify',
       'reminder.appointment',
       'customer.opt_out_detect',
     ]);

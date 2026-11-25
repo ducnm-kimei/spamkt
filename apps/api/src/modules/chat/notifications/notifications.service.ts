@@ -19,6 +19,7 @@ import {
 } from '@spamkt/shared';
 import { withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
+import { campaignViewWhere } from '../../campaign/campaign-scope.js';
 import { loadEffectivePermissions } from '../../rbac/permissions.repository.js';
 import { verifiedScope } from '../../rbac/scope-sql.js';
 import { NOTIFICATIONS_CHANGED_EVENT, writeChatEvent } from '../chat-events.js';
@@ -46,6 +47,7 @@ const itemOf = (row: NotificationRow) => ({
           name: row.name === null || row.phoneFull ? row.name : maskPhonesInText(row.name),
         },
   noteId: row.noteId,
+  campaign: row.campaignId === null ? null : { id: row.campaignId },
 });
 
 @Injectable()
@@ -68,7 +70,14 @@ export class NotificationsService {
       }
       const full = scopeOf(loaded.effective, 'customer.phone.full');
       const phone = full === undefined ? undefined : verifiedScope(full);
-      const page = await listNotifications(tx, actor.userId, access, phone, { after, limit });
+      const page = await listNotifications(
+        tx,
+        actor.userId,
+        access,
+        phone,
+        campaignViewWhere(loaded.effective, actor.userId),
+        { after, limit },
+      );
       return { ...page, unreadCount: await countUnread(tx, actor.userId) };
     });
     return notificationListSchema.parse({

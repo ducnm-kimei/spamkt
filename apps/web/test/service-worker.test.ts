@@ -2,7 +2,12 @@
 // Workbox is mocked only to record what the worker asks it to cache; no network, no push service.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { APPOINTMENT_PUSH_KINDS, PUSH_SETTING_KINDS, SHIFT_PUSH_KINDS } from '@spamkt/shared';
+import {
+  APPOINTMENT_PUSH_KINDS,
+  CAMPAIGN_PUSH_KINDS,
+  PUSH_SETTING_KINDS,
+  SHIFT_PUSH_KINDS,
+} from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotificationClickLike, PushEventLike, WindowClientLike } from '../sw/worker';
 
@@ -524,7 +529,11 @@ describe('safeText (same rules and limits as the API)', () => {
 
   it('mirrors the API constants', () => {
     expect(worker.PUSH_PAYLOAD_VERSION).toBe(api.PUSH_PAYLOAD_VERSION);
-    expect(worker.PUSH_KINDS).toEqual(api.PUSH_KINDS);
+    // S6-11b: the API sends the campaign kinds; the worker learns them in S6-12 (until then
+    // they show the generic notification).
+    expect(worker.PUSH_KINDS).toEqual(
+      api.PUSH_KINDS.filter((kind) => !(CAMPAIGN_PUSH_KINDS as readonly string[]).includes(kind)),
+    );
     expect(worker.APPOINTMENT_KINDS).toEqual(APPOINTMENT_PUSH_KINDS);
     expect(worker.PUSH_TITLE_MAX).toBe(api.PUSH_TITLE_MAX);
     expect(worker.PUSH_BODY_MAX).toBe(api.PUSH_BODY_MAX);

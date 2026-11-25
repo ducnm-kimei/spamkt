@@ -281,6 +281,7 @@ export const notificationItemSchema = z.strictObject({
   readAt: instant.nullable(),
   conversation: z.strictObject({ id: z.uuid(), name: name.nullable() }).nullable(),
   noteId: z.uuid().nullable(),
+  campaign: z.strictObject({ id: z.uuid() }).nullable(),
 });
 export const notificationListSchema = z.strictObject({
   ...pageOf(notificationItemSchema).shape,

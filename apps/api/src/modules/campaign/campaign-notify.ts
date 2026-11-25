@@ -1,13 +1,14 @@
 // S6-11a; CLAUDE.md invariants 1, 2, 7. Durable job: in-app notifications for a campaign that was
 // submitted, decided or auto-paused. Recipients come from each user's CURRENT permissions when the
 // job runs. The job, notifications and bell carry ids and codes only: never the name, template,
-// rejection reason or pause reason. Push is S6-11b.
+// rejection reason or pause reason. S6-11b: each new row enqueues push.notify in this transaction.
 import { CAMPAIGN_PUSH_KINDS, effectiveCampaignSettings, JOB_CATALOGUE } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { enqueue, type JobHandlers, type JobRunner } from '../../platform/queue/index.js';
 import { NOTIFICATIONS_CHANGED_EVENT, writeChatEvent } from '../chat/chat-events.js';
+import { enqueueNotificationPush } from '../chat/notifications/notifications.repository.js';
 import { loadEffectivePermissions } from '../rbac/permissions.repository.js';
 import { campaignApproverMay, campaignViewWhere } from './campaign-scope.js';
 import { tenantCampaignSettings } from './segment-preview.repository.js';
@@ -119,7 +120,10 @@ async function notifyCampaign(
       VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${userId}::uuid, ${kind},
         NULL, ${campaignId}::uuid, ${dedupeKey})
       ON CONFLICT (tenant_id, user_id, dedupe_key) DO NOTHING RETURNING id::text AS id`);
-    if (inserted.rows[0]) notified.push(userId);
+    if (inserted.rows[0]) {
+      await enqueueNotificationPush(tx, inserted.rows[0].id);
+      notified.push(userId);
+    }
   }
   for (let i = 0; i < notified.length; i += BELL_BATCH) {
     await writeChatEvent(tx, NOTIFICATIONS_CHANGED_EVENT, {
