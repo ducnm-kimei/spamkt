@@ -9,6 +9,8 @@ import Page from '../app/(main)/(app)/campaign/moi/page';
 import { CampaignWizard } from '../components/campaign/campaign-wizard';
 import { WizardStepConfirm } from '../components/campaign/wizard-step-confirm';
 import type { Me } from '../lib/auth/use-me';
+import type { Campaign } from '../lib/campaign/model';
+import { CAMPAIGNS_KEY } from '../lib/campaign/queries';
 import { CAMPAIGN_SETTINGS_KEY } from '../lib/campaign/settings';
 import * as wizardModel from '../lib/campaign/wizard';
 import {
@@ -23,7 +25,11 @@ import {
 } from './helpers/api-harness';
 
 const push = vi.fn();
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
+let search = '';
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push }),
+  useSearchParams: () => new URLSearchParams(search),
+}));
 vi.mock('next/link', () => ({
   default: ({ href, children, ...props }: { href: string; children: ReactNode }) => (
     <a href={href} {...props}>
@@ -31,6 +37,11 @@ vi.mock('next/link', () => ({
     </a>
   ),
 }));
+beforeEach(() => {
+  search = '';
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-01T01:00:00Z'));
+});
 afterEach(() => {
   cleanup();
   push.mockClear();
@@ -123,7 +134,12 @@ function setup() {
 const posts = (calls: Call[]) => calls.filter((c) => c.path === '/segments/preview');
 const heading = (name: string) => screen.findByRole('heading', { level: 2, name });
 const select = (label: string) => screen.findByLabelText<HTMLSelectElement>(label);
-const next = () => userEvent.click(screen.getByRole('button', { name: 'Tiếp tục' }));
+const next = async () => {
+  vi.advanceTimersByTime(500);
+  await userEvent.click(screen.getByRole('button', { name: 'Tiếp tục' }));
+  // Deliberate navigation allows time to read each step. Rapid taps are tested without this helper.
+  vi.advanceTimersByTime(500);
+};
 
 async function toContent() {
   await toAudience();
@@ -347,11 +363,6 @@ const timeValues = (s: HTMLSelectElement) =>
   [...s.options].map((o) => o.value).filter((v) => v !== '');
 
 describe('campaign wizard: content, schedule and draft', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-12-01T01:00:00Z'));
-  });
-
   it('inserts a variable at the caret and gives the focus back', async () => {
     setupSave();
     renderScreen(<CampaignWizard me={owner} />);
@@ -757,11 +768,6 @@ async function toConfirm() {
 }
 
 describe('campaign wizard: guardrails and confirmation', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-12-01T01:00:00Z'));
-  });
-
   it('lists the spa guardrails without checkboxes for the owner', async () => {
     setupConfirm();
     renderScreen(<CampaignWizard me={owner} />);
@@ -1151,6 +1157,60 @@ describe('campaign wizard: guardrails and confirmation', () => {
     expect(push).not.toHaveBeenCalled();
   });
 
+  it('does not skip step 5 on rapid forward taps with detail 1', async () => {
+    const calls = setupConfirm();
+    renderScreen(<CampaignWizard me={manager} />);
+    await toSchedule();
+    await fillSchedule();
+    fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục' }), { detail: 1 });
+    await heading('Hàng rào an toàn');
+    fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục' }), { detail: 1 });
+    expect(screen.getByRole('heading', { level: 2, name: 'Hàng rào an toàn' })).toBeTruthy();
+    vi.advanceTimersByTime(499);
+    fireEvent.submit(screen.getByRole('button', { name: 'Tiếp tục' }).closest('form')!);
+    expect(screen.getByRole('heading', { level: 2, name: 'Hàng rào an toàn' })).toBeTruthy();
+    vi.advanceTimersByTime(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục' }), { detail: 1 });
+    await heading('Xác nhận');
+    expect(saves(calls)).toHaveLength(0);
+  });
+
+  it.each(['click', 'keyboard'])(
+    'ignores confirm for 500 ms after entering the step, then accepts %s',
+    async (input) => {
+      const calls = setupConfirm();
+      renderScreen(<CampaignWizard me={manager} />);
+      await toGuardrails();
+      fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục' }), { detail: 1 });
+      await heading('Xác nhận');
+      fireEvent.click(confirmButton(), { detail: 1 });
+      vi.advanceTimersByTime(499);
+      fireEvent.submit(confirmButton().closest('form')!);
+      expect(saves(calls)).toHaveLength(0);
+      expect(push).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      if (input === 'click') await userEvent.click(confirmButton());
+      else {
+        confirmButton().focus();
+        await userEvent.keyboard('{Enter}');
+      }
+      await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+      expect(saves(calls).map((c) => c.method)).toEqual(['POST', 'POST']);
+    },
+  );
+
+  it('allows saving a draft immediately after entering confirmation', async () => {
+    const calls = setupConfirm();
+    renderScreen(<CampaignWizard me={manager} />);
+    await toGuardrails();
+    fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục' }), { detail: 1 });
+    await heading('Xác nhận');
+    await userEvent.click(saveButton());
+    await screen.findByText('Đã lưu nháp.');
+    expect(saves(calls).map((c) => [c.method, c.path])).toEqual([['POST', '/campaigns']]);
+    expect(push).not.toHaveBeenCalled();
+  });
+
   it('ignores a follow-up confirm click with detail 2, then accepts a single click', async () => {
     const calls = setupConfirm();
     renderScreen(<CampaignWizard me={manager} />);
@@ -1274,5 +1334,554 @@ describe('campaign wizard: guardrails and confirmation', () => {
     expect(saves(calls).map((c) => c.method)).toEqual(['POST', 'PATCH', 'POST']);
     expect(saves(calls)[1]?.body).toEqual({ version: 1, template: 'New visible content' });
     expect(saves(calls)[2]?.body).toEqual({ version: 2 });
+  });
+});
+
+const editCampaign = (status: Campaign['status'] = 'draft'): Campaign => ({
+  ...dto(5, 'Chào {ten_khach}'),
+  kind: 'broadcast',
+  status,
+  startsAt: STARTS_AT,
+  createdBy: manager.user.id,
+  createdAt: '2026-11-20T03:00:00.000Z',
+  updatedAt: '2026-11-20T03:00:00.000Z',
+  approvedAt: null,
+  approvedBy: null,
+  cancelledAt: null,
+  completedAt: null,
+  pausedAt: null,
+  pausedBy: null,
+  pauseReason: null,
+  rejectionReason: null,
+  editedSinceApproval: false,
+  filterSnapshot: null,
+  filterVersion: null,
+  rulesSnapshot: null,
+  recipientCounts: { pending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 },
+});
+
+function setupEdit(
+  initial = editCampaign(),
+  route?: (c: Call) => Response | Promise<Response> | undefined,
+  me = manager,
+) {
+  search = `sua=${initial.id}`;
+  let stored = initial;
+  return setupConfirm((c) => {
+    const overridden = route?.(c);
+    if (overridden !== undefined) return overridden;
+    if (c.path === '/me') return json(me);
+    if (c.path === `/campaigns/${initial.id}`) {
+      if (c.method === 'PATCH') {
+        stored = {
+          ...stored,
+          ...c.body,
+          version: stored.version + 1,
+          status:
+            stored.status === 'paused' || stored.status === 'auto_paused'
+              ? 'pending_approval'
+              : stored.status,
+        };
+      }
+      return json(stored);
+    }
+    if (c.path.endsWith('/submit') || c.path.endsWith('/schedule'))
+      return json({ ...stored, version: stored.version + 1 });
+    return undefined;
+  });
+}
+const campaignWrites = (calls: Call[]) => saves(calls).filter((c) => c.method !== 'GET');
+async function editedContent() {
+  await screen.findByRole('heading', { level: 1, name: 'Sửa campaign' });
+  await next();
+  await heading('Đối tượng');
+  await screen.findByRole('option', { name: 'Khách Q1' });
+  await next();
+  await heading('Nội dung');
+}
+async function editedConfirm(template?: string) {
+  await editedContent();
+  if (template !== undefined) fill(template);
+  await next();
+  await heading('Lịch gửi');
+  expect(screen.getByLabelText<HTMLInputElement>('Ngày bắt đầu').value).toBe('2026-12-02');
+  expect((await select('Giờ bắt đầu (giờ Việt Nam)')).value).toBe('09:00');
+  await next();
+  await heading('Hàng rào an toàn');
+  await next();
+  await heading('Xác nhận');
+}
+
+describe('campaign wizard: edit', () => {
+  it('prefills the route and locks the sending branch and account from the start', async () => {
+    const calls = setupEdit();
+    renderScreen(<Page />);
+    await screen.findByRole('heading', { level: 1, name: 'Sửa campaign' });
+    expect(screen.getByLabelText<HTMLInputElement>('Tên campaign').value).toBe('Tri ân tháng 11');
+    expect(screen.queryByLabelText('Cơ sở')).toBeNull();
+    expect(screen.queryByLabelText('Tài khoản Zalo gửi')).toBeNull();
+    expect(screen.getByText('Không đổi được cơ sở và tài khoản Zalo sau khi đã lưu.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: '← Campaign' }).getAttribute('href')).toBe(
+      `/campaign/${CAMPAIGN_ID}`,
+    );
+    expect(screen.getByRole('link', { name: 'Hủy' }).getAttribute('href')).toBe(
+      `/campaign/${CAMPAIGN_ID}`,
+    );
+    await next();
+    await screen.findByRole('option', { name: 'Khách Q1' });
+    expect((await select('Segment')).value).toBe(uid(50));
+    await next();
+    expect(textarea().value).toBe('Chào {ten_khach}');
+    expect(campaignWrites(calls)).toHaveLength(0);
+  });
+
+  it.each([
+    ['draft', manager, 'Gửi duyệt', 'submit'],
+    ['rejected', manager, 'Gửi duyệt', 'submit'],
+    ['draft', owner, 'Xác nhận lên lịch', 'schedule'],
+  ] as const)(
+    'patches changed content before confirming %s via %s',
+    async (status, me, label, action) => {
+      const calls = setupEdit(editCampaign(status), undefined, me);
+      renderScreen(<Page />);
+      await editedConfirm('Chào {ten_khach}!');
+      await userEvent.click(confirmButton(label));
+      await vi.waitFor(() => expect(push).toHaveBeenCalledWith(`/campaign/${CAMPAIGN_ID}`));
+      expect(campaignWrites(calls).map((c) => [c.method, c.path, c.body])).toEqual([
+        ['PATCH', `/campaigns/${CAMPAIGN_ID}`, { version: 5, template: 'Chào {ten_khach}!' }],
+        ['POST', `/campaigns/${CAMPAIGN_ID}/${action}`, { version: 6 }],
+      ]);
+    },
+  );
+
+  it('submits an unchanged campaign with its existing version and no PATCH', async () => {
+    const calls = setupEdit();
+    renderScreen(<Page />);
+    await editedConfirm();
+    await userEvent.click(confirmButton());
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith(`/campaign/${CAMPAIGN_ID}`));
+    expect(campaignWrites(calls).map((c) => [c.method, c.path, c.body])).toEqual([
+      ['POST', `/campaigns/${CAMPAIGN_ID}/submit`, { version: 5 }],
+    ]);
+  });
+
+  it('saves edits as a draft without creating or submitting a campaign', async () => {
+    const calls = setupEdit();
+    renderScreen(<Page />);
+    await editedContent();
+    fill('Nội dung mới');
+    await userEvent.click(saveButton());
+    await screen.findByText('Đã lưu nháp.');
+    expect(campaignWrites(calls).map((c) => [c.method, c.body])).toEqual([
+      ['PATCH', { version: 5, template: 'Nội dung mới' }],
+    ]);
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it.each(['paused', 'auto_paused'] as const)(
+    'resubmits %s edits through one PATCH and hides draft, submit and schedule actions',
+    async (status) => {
+      const calls = setupEdit(editCampaign(status), undefined, owner);
+      renderScreen(<Page />);
+      await screen.findByRole('heading', { level: 1, name: 'Sửa campaign' });
+      expect(screen.queryByRole('button', { name: 'Lưu nháp' })).toBeNull();
+      await editedConfirm('Chào {ten_khach}!');
+      for (const name of ['Lưu nháp', 'Gửi duyệt', 'Xác nhận lên lịch'])
+        expect(screen.queryByRole('button', { name })).toBeNull();
+      await userEvent.click(confirmButton('Lưu và gửi duyệt lại'));
+      await vi.waitFor(() => expect(push).toHaveBeenCalledWith(`/campaign/${CAMPAIGN_ID}`));
+      expect(campaignWrites(calls).map((c) => [c.method, c.path, c.body])).toEqual([
+        ['PATCH', `/campaigns/${CAMPAIGN_ID}`, { version: 5, template: 'Chào {ten_khach}!' }],
+      ]);
+    },
+  );
+
+  it('returns to an unchanged paused campaign without a mutation', async () => {
+    const calls = setupEdit(editCampaign('paused'));
+    renderScreen(<Page />);
+    await editedConfirm();
+    await userEvent.click(confirmButton('Lưu và gửi duyệt lại'));
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith(`/campaign/${CAMPAIGN_ID}`));
+    expect(campaignWrites(calls)).toHaveLength(0);
+  });
+
+  it('shows a PATCH version conflict without submitting or navigating', async () => {
+    const calls = setupEdit(editCampaign(), (c) =>
+      c.method === 'PATCH' ? problem(409, 'VERSION_CONFLICT') : undefined,
+    );
+    renderScreen(<Page />);
+    await editedConfirm('Chào {ten_khach}!');
+    await userEvent.click(confirmButton());
+    expect((await screen.findByText(CONFLICT)).closest('[role="alert"]')).toBeTruthy();
+    expect(campaignWrites(calls).map((c) => c.method)).toEqual(['PATCH']);
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('requires a new segment when the saved segment is no longer among the active options', async () => {
+    const calls = setupEdit({ ...editCampaign(), segmentId: uid(99) });
+    renderScreen(<Page />);
+    await screen.findByRole('heading', { level: 1, name: 'Sửa campaign' });
+    await next();
+    await screen.findByRole('option', { name: 'Khách Q1' });
+    expect((await select('Segment')).value).toBe('');
+    await next();
+    expect(screen.getByRole('heading', { level: 2, name: 'Đối tượng' })).toBeTruthy();
+    expect(screen.getByText('Chọn segment.').closest('[role="alert"]')).toBeTruthy();
+    expect(campaignWrites(calls)).toHaveLength(0);
+    await userEvent.selectOptions(await select('Segment'), uid(50));
+    await next();
+    await heading('Nội dung');
+  });
+
+  it('shows a notice with a detail link for a running campaign', async () => {
+    setupEdit(editCampaign('running'));
+    renderScreen(<Page />);
+    expect(await screen.findByText('Campaign ở trạng thái này không sửa được.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Xem chi tiết' }).getAttribute('href')).toBe(
+      `/campaign/${CAMPAIGN_ID}`,
+    );
+    expect(screen.queryByLabelText('Tên campaign')).toBeNull();
+  });
+
+  it.each([
+    [404, 'NOT_FOUND', /404/],
+    [403, 'CAMPAIGN_DISABLED', 'Gói hiện tại chưa có tính năng Campaign. Liên hệ để nâng gói.'],
+  ] as const)('handles edit loading error %s %s', async (status, code, text) => {
+    setupEdit(editCampaign(), (c) =>
+      c.path === `/campaigns/${CAMPAIGN_ID}` ? problem(status, code) : undefined,
+    );
+    renderScreen(<Page />);
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.queryByLabelText('Tên campaign')).toBeNull();
+  });
+
+  it('retries a failed edit load', async () => {
+    let failed = true;
+    setupEdit(editCampaign(), (c) =>
+      c.path === `/campaigns/${CAMPAIGN_ID}` && failed ? problem(500, 'INTERNAL') : undefined,
+    );
+    renderScreen(<Page />);
+    expect(await screen.findByText('Không tải được campaign.')).toBeTruthy();
+    failed = false;
+    await userEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+    expect(await screen.findByLabelText<HTMLInputElement>('Tên campaign')).toBeTruthy();
+  });
+
+  it('shows a skeleton while the edit request is pending', async () => {
+    let release: (r: Response) => void = () => undefined;
+    const pending = new Promise<Response>((resolve) => (release = resolve));
+    setupEdit(editCampaign(), (c) =>
+      c.path === `/campaigns/${CAMPAIGN_ID}` ? pending : undefined,
+    );
+    renderScreen(<Page />);
+    expect(await screen.findByRole('status', { name: 'Đang tải campaign' })).toBeTruthy();
+    expect(screen.queryByLabelText('Tên campaign')).toBeNull();
+    await act(async () => release(json(editCampaign())));
+    expect(await screen.findByLabelText('Tên campaign')).toBeTruthy();
+  });
+
+  it('rejects editing a campaign outside the create permission branch', async () => {
+    setupEdit({ ...editCampaign(), branchId: uid(3) });
+    renderScreen(<Page />);
+    expect(await screen.findByText(/403/)).toBeTruthy();
+    expect(screen.queryByLabelText('Tên campaign')).toBeNull();
+  });
+
+  it('keeps the create route when there is no sua parameter and reads no campaign detail', async () => {
+    const calls = setupEdit();
+    search = '';
+    renderScreen(<Page />);
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Tạo campaign chăm sóc' }),
+    ).toBeTruthy();
+    expect(screen.getByLabelText<HTMLInputElement>('Tên campaign').value).toBe('');
+    expect(saves(calls)).toHaveLength(0);
+  });
+});
+
+const detailKey = (id = CAMPAIGN_ID) => [...CAMPAIGNS_KEY, 'detail', id];
+const editClient = () =>
+  new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+function pendingResponse() {
+  let release: (response: Response) => void = () => undefined;
+  const response = new Promise<Response>((resolve) => (release = resolve));
+  return { response, release: (value: Response) => release(value) };
+}
+function SeedCampaignCache({
+  client,
+  campaign,
+  children,
+}: {
+  client: QueryClient;
+  campaign: Campaign;
+  children: ReactNode;
+}) {
+  // SignedIn establishes the session and clears the cache before this wrapper renders.
+  useState(() =>
+    client.setQueryData(detailKey(campaign.id), campaign, { updatedAt: Date.now() - 60_000 }),
+  );
+  return children;
+}
+
+describe('campaign wizard: edit query regressions', () => {
+  it.each([
+    [500, 'INTERNAL'],
+    [404, 'NOT_FOUND'],
+    [403, 'CAMPAIGN_DISABLED'],
+    [200, 'running'],
+  ] as const)('keeps typed input after a detail refetch returns %s %s', async (status, code) => {
+    const client = editClient();
+    let refetching = false;
+    setupEdit(editCampaign(), (c) => {
+      if (refetching && c.method === 'GET' && c.path === `/campaigns/${CAMPAIGN_ID}`)
+        return status === 200 ? json(editCampaign('running')) : problem(status, code);
+      return undefined;
+    });
+    renderScreen(<Page />, client);
+    const name = await screen.findByLabelText<HTMLInputElement>('Tên campaign');
+    fireEvent.change(name, { target: { value: 'Tên đang sửa' } });
+    refetching = true;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: CAMPAIGNS_KEY });
+      // Query observer notifications are scheduled after the request settles.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(client.getQueryState(detailKey())?.status).toBe(status === 200 ? 'success' : 'error');
+    expect(screen.getByLabelText('Tên campaign')).toBe(name);
+    expect(name.value).toBe('Tên đang sửa');
+    expect(screen.queryByText('Không tải được campaign.')).toBeNull();
+    expect(screen.queryByText('Campaign ở trạng thái này không sửa được.')).toBeNull();
+  });
+
+  it('keeps the paused wizard through its PATCH refetch until navigation', async () => {
+    const client = editClient();
+    const refreshed = pendingResponse();
+    let patched = false;
+    const calls = setupEdit(editCampaign('paused'), (c) => {
+      if (c.method === 'PATCH') {
+        patched = true;
+        return json({ ...editCampaign('pending_approval'), template: 'Nội dung mới', version: 6 });
+      }
+      if (patched && c.method === 'GET' && c.path === `/campaigns/${CAMPAIGN_ID}`)
+        return refreshed.response;
+      return undefined;
+    });
+    const view = renderScreen(<Page />, client);
+    await editedConfirm('Nội dung mới');
+    let sawNotEditable = false;
+    const observer = new MutationObserver((changes) => {
+      for (const change of changes)
+        for (const node of change.addedNodes)
+          if (node.textContent?.includes('Campaign ở trạng thái này không sửa được.'))
+            sawNotEditable = true;
+    });
+    observer.observe(view.container, { childList: true, subtree: true });
+    try {
+      await userEvent.click(confirmButton('Lưu và gửi duyệt lại'));
+      await vi.waitFor(() =>
+        expect(
+          calls.filter((c) => c.method === 'GET' && c.path === `/campaigns/${CAMPAIGN_ID}`),
+        ).toHaveLength(2),
+      );
+      expect(push).not.toHaveBeenCalled();
+      await act(async () => {
+        refreshed.release(json(editCampaign('pending_approval')));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await vi.waitFor(() => expect(push).toHaveBeenCalledWith(`/campaign/${CAMPAIGN_ID}`));
+      expect(client.getQueryData<Campaign>(detailKey())?.status).toBe('pending_approval');
+      expect(screen.getByRole('heading', { level: 2, name: 'Xác nhận' })).toBeTruthy();
+      expect(screen.queryByText('Campaign ở trạng thái này không sửa được.')).toBeNull();
+      expect(sawNotEditable).toBe(false);
+      expect(campaignWrites(calls).map((c) => c.method)).toEqual(['PATCH']);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
+  it.each([false, true])(
+    'waits for a stale campaign reload before taking its snapshot (reload fails: %s)',
+    async (fails) => {
+      const client = editClient();
+      const reload = pendingResponse();
+      const cached = { ...editCampaign(), name: 'Tên trong cache', version: 4 };
+      const fresh = { ...editCampaign(), name: 'Tên mới từ server' };
+      setupEdit(fresh, (c) =>
+        c.method === 'GET' && c.path === `/campaigns/${CAMPAIGN_ID}` ? reload.response : undefined,
+      );
+      renderScreen(
+        <SeedCampaignCache client={client} campaign={cached}>
+          <Page />
+        </SeedCampaignCache>,
+        client,
+      );
+      expect(await screen.findByRole('status', { name: 'Đang tải campaign' })).toBeTruthy();
+      expect(screen.queryByLabelText('Tên campaign')).toBeNull();
+      await act(async () => reload.release(fails ? problem(500, 'INTERNAL') : json(fresh)));
+      expect((await screen.findByLabelText<HTMLInputElement>('Tên campaign')).value).toBe(
+        fails ? cached.name : fresh.name,
+      );
+      expect(screen.queryByText('Không tải được campaign.')).toBeNull();
+    },
+  );
+
+  it('takes a new snapshot when the sua id changes', async () => {
+    const other = { ...editCampaign(), id: uid(71), name: 'Campaign khác' };
+    setupEdit(editCampaign(), (c) =>
+      c.path === `/campaigns/${other.id}` ? json(other) : undefined,
+    );
+    function SwitchCampaign() {
+      const [id, setId] = useState(CAMPAIGN_ID);
+      search = `sua=${id}`;
+      return (
+        <>
+          <button onClick={() => setId(other.id)}>Open another campaign</button>
+          <Page />
+        </>
+      );
+    }
+    renderScreen(<SwitchCampaign />);
+    fireEvent.change(await screen.findByLabelText('Tên campaign'), {
+      target: { value: 'Tên đang sửa' },
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Open another campaign' }));
+    await vi.waitFor(() =>
+      expect(screen.getByLabelText<HTMLInputElement>('Tên campaign').value).toBe(other.name),
+    );
+    expect(screen.getByRole('link', { name: '← Campaign' }).getAttribute('href')).toBe(
+      `/campaign/${other.id}`,
+    );
+  });
+});
+
+describe('campaign wizard: saved segment lookup regressions', () => {
+  it('loads the saved segment from page 2 once, selects it and submits successfully', async () => {
+    const client = editClient();
+    const secondPage = pendingResponse();
+    const calls = setupEdit(editCampaign(), (c) => {
+      if (c.method !== 'GET' || c.path !== '/segments') return undefined;
+      return new URLSearchParams(c.search).has('cursor')
+        ? secondPage.response
+        : json({
+            items: Array.from({ length: 30 }, (_, i) => segment(10 + i, `Segment ${i}`, uid(2))),
+            nextCursor: 'page-2',
+          });
+    });
+    renderScreen(<Page />, client);
+    await screen.findByRole('heading', { level: 1, name: 'Sửa campaign' });
+    await vi.waitFor(() =>
+      expect(
+        calls.filter((c) => c.path === '/segments' && c.search.includes('cursor=page-2')),
+      ).toHaveLength(1),
+    );
+    expect(saveButton().getAttribute('aria-disabled')).not.toBe('true');
+    await next();
+    await heading('Đối tượng');
+    await act(async () =>
+      secondPage.release(json({ items: [segment(50, 'Khách Q1', uid(2))], nextCursor: null })),
+    );
+    await screen.findByRole('option', { name: 'Khách Q1' });
+    expect((await select('Segment')).value).toBe(uid(50));
+    expect(
+      calls
+        .filter((c) => c.path === '/segments')
+        .map((c) => new URLSearchParams(c.search).get('cursor')),
+    ).toEqual([null, 'page-2']);
+    for (const label of ['Nội dung', 'Lịch gửi', 'Hàng rào an toàn', 'Xác nhận']) {
+      await next();
+      await heading(label);
+    }
+    expect(screen.getByText('Khách Q1')).toBeTruthy();
+    await userEvent.click(confirmButton());
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith(`/campaign/${CAMPAIGN_ID}`));
+    expect(campaignWrites(calls).map((c) => [c.method, c.path, c.body])).toEqual([
+      ['POST', `/campaigns/${CAMPAIGN_ID}/submit`, { version: 5 }],
+    ]);
+  });
+
+  it('allows saving edits while the segment list is still loading', async () => {
+    const list = pendingResponse();
+    const calls = setupEdit(editCampaign(), (c) =>
+      c.path === '/segments' ? list.response : undefined,
+    );
+    renderScreen(<Page />);
+    fireEvent.change(await screen.findByLabelText('Tên campaign'), {
+      target: { value: 'Tên mới' },
+    });
+    expect(saveButton().getAttribute('aria-disabled')).not.toBe('true');
+    await userEvent.click(saveButton());
+    await screen.findByText('Đã lưu nháp.');
+    expect(campaignWrites(calls).map((c) => [c.method, c.body])).toEqual([
+      ['PATCH', { version: 5, name: 'Tên mới' }],
+    ]);
+    await act(async () => list.release(json(segments)));
+  });
+
+  it.each(['first page', 'next page'])(
+    'keeps the saved segment after the %s fails and allows save and confirm',
+    async (failedPage) => {
+      const client = editClient();
+      const calls = setupEdit(editCampaign(), (c) => {
+        if (c.path !== '/segments') return undefined;
+        if (failedPage === 'next page' && !new URLSearchParams(c.search).has('cursor'))
+          return json({ items: [segment(52, 'Khách khác', null)], nextCursor: 'page-2' });
+        return problem(500, 'INTERNAL');
+      });
+      renderScreen(<Page />, client);
+      await screen.findByLabelText('Tên campaign');
+      await vi.waitFor(() =>
+        expect(client.getQueryState(['segments', 'list', 'active'])?.status).toBe('error'),
+      );
+      fireEvent.change(screen.getByLabelText('Tên campaign'), { target: { value: 'Tên mới' } });
+      expect(saveButton().getAttribute('aria-disabled')).not.toBe('true');
+      await userEvent.click(saveButton());
+      await screen.findByText('Đã lưu nháp.');
+      for (const label of ['Đối tượng', 'Nội dung', 'Lịch gửi', 'Hàng rào an toàn', 'Xác nhận']) {
+        await next();
+        await heading(label);
+        expect(screen.queryByText('Chọn segment.')).toBeNull();
+        if (failedPage === 'next page')
+          expect(calls.filter((c) => c.path === '/segments')).toHaveLength(2);
+        else expect(calls.filter((c) => c.path === '/segments')).toHaveLength(1);
+      }
+      await userEvent.click(confirmButton());
+      await vi.waitFor(() => expect(push).toHaveBeenCalledWith(`/campaign/${CAMPAIGN_ID}`));
+      expect(campaignWrites(calls).map((c) => [c.method, c.body])).toEqual([
+        ['PATCH', { version: 5, name: 'Tên mới' }],
+        ['POST', { version: 6 }],
+      ]);
+      if (failedPage === 'next page')
+        expect(calls.filter((c) => c.path === '/segments')).toHaveLength(2);
+    },
+  );
+
+  it('retries the saved segment lookup when refresh is explicitly requested', async () => {
+    const client = editClient();
+    let recovered = false;
+    const calls = setupEdit(editCampaign(), (c) => {
+      if (c.path !== '/segments') return undefined;
+      if (!new URLSearchParams(c.search).has('cursor'))
+        return json({ items: [segment(52, 'Khách khác', null)], nextCursor: 'page-2' });
+      return recovered
+        ? json({ items: [segment(50, 'Khách Q1', uid(2))], nextCursor: null })
+        : problem(500, 'INTERNAL');
+    });
+    renderScreen(<Page />, client);
+    await screen.findByLabelText('Tên campaign');
+    await vi.waitFor(() =>
+      expect(client.getQueryState(['segments', 'list', 'active'])?.status).toBe('error'),
+    );
+    await next();
+    await heading('Đối tượng');
+    expect(calls.filter((c) => c.path === '/segments')).toHaveLength(2);
+    recovered = true;
+    await userEvent.click(screen.getByRole('button', { name: 'Làm mới' }));
+    await screen.findByRole('option', { name: 'Khách Q1' });
+    expect((await select('Segment')).value).toBe(uid(50));
+    expect(
+      calls
+        .filter((c) => c.path === '/segments')
+        .map((c) => new URLSearchParams(c.search).get('cursor')),
+    ).toEqual([null, 'page-2', null, 'page-2']);
   });
 });

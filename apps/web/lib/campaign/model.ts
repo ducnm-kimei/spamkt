@@ -4,6 +4,7 @@ import {
   CAMPAIGN_RECIPIENT_STATUSES,
   CAMPAIGN_SKIP_REASONS,
   CAMPAIGN_STATUSES,
+  isEditableCampaignStatus,
   sendErrorCodeSchema,
   type CampaignRecipientStatus,
   type CampaignStatus,
@@ -87,6 +88,13 @@ export function campaignCovers(
 ): boolean {
   const scope = me.permissions[key];
   return scope?.all === true || (scope?.branchIds.includes(branchId) ?? false);
+}
+
+export function canEdit(
+  c: Pick<Campaign, 'status' | 'branchId'>,
+  me: Pick<Me, 'permissions'>,
+): boolean {
+  return isEditableCampaignStatus(c.status) && campaignCovers(me, 'campaign.create', c.branchId);
 }
 
 export function canSubmit(c: ReviewCampaign, me: Actor): boolean {

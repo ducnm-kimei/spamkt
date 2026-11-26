@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { FormError } from '@/components/auth/auth-card';
@@ -11,6 +12,7 @@ import { can, type Me } from '@/lib/auth/use-me';
 import { useCampaignErrorText } from '@/lib/campaign/errors';
 import {
   canDecide,
+  canEdit,
   canSchedule,
   canSubmit,
   formatCampaignTime,
@@ -53,7 +55,9 @@ export function CampaignReview({ campaign, me }: Props) {
   const showSubmit = canSubmit(campaign, me);
   const showSchedule = canSchedule(campaign, me, s);
   const showDecide = canDecide(campaign, me, s);
-  const showButtons = showDecide || (campaign.startsAt !== null && (showSubmit || showSchedule));
+  const showEdit = canEdit(campaign, me);
+  const showButtons =
+    showEdit || showDecide || (campaign.startsAt !== null && (showSubmit || showSchedule));
   const needStart = campaign.startsAt === null && showSubmit;
 
   useEffect(() => {
@@ -135,6 +139,11 @@ export function CampaignReview({ campaign, me }: Props) {
     <>
       {showButtons ? (
         <div className="flex flex-wrap gap-2">
+          {showEdit ? (
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/campaign/moi?sua=${campaign.id}`}>{t('edit')}</Link>
+            </Button>
+          ) : null}
           {campaign.startsAt !== null && showSubmit ? (
             <Button size="sm" aria-disabled={pending} onClick={() => void transition(submitAction)}>
               {t('submit')}
@@ -165,6 +174,9 @@ export function CampaignReview({ campaign, me }: Props) {
             </>
           ) : null}
         </div>
+      ) : null}
+      {showEdit && (campaign.status === 'paused' || campaign.status === 'auto_paused') ? (
+        <p className="text-sm text-ink-muted">{t('editPausedNote')}</p>
       ) : null}
       {needStart ? <p className="text-sm text-ink-muted">{t('needStart')}</p> : null}
       {dialog === null && failure !== null ? (

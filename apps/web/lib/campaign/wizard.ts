@@ -12,6 +12,7 @@ import {
   validateCampaignTemplate,
 } from '@spamkt/shared';
 import type { Me } from '@/lib/auth/use-me';
+import type { Campaign } from './model';
 
 export const WIZARD_STEPS = [
   'loai',
@@ -55,6 +56,15 @@ export function emptyWizardDraft(branchId: string): WizardDraft {
     startDate: '',
     startTime: '',
   };
+}
+
+export function draftFromCampaign(
+  c: Pick<
+    Campaign,
+    'name' | 'branchId' | 'channelAccountId' | 'segmentId' | 'template' | 'startsAt'
+  >,
+): WizardDraft {
+  return { branchId: c.branchId, channelAccountId: c.channelAccountId, ...savedFields(c) };
 }
 
 export function campaignBranches(me: Pick<Me, 'permissions' | 'branches'>): Me['branches'] {
@@ -272,18 +282,28 @@ export interface SavedCampaign {
   startsAt: string | null;
 }
 
+export function savedFromCampaign(c: SavedCampaign): SavedCampaign {
+  return {
+    id: c.id,
+    version: c.version,
+    name: c.name,
+    segmentId: c.segmentId,
+    template: c.template,
+    startsAt: c.startsAt,
+  };
+}
+
 /** Draft fields of a saved campaign; the start time in Asia/Ho_Chi_Minh. */
 export function savedFields(
-  saved: SavedCampaign,
+  saved: Pick<SavedCampaign, 'name' | 'segmentId' | 'template' | 'startsAt'>,
 ): Pick<WizardDraft, 'name' | 'segmentId' | 'template' | 'startDate' | 'startTime'> {
   const ms = saved.startsAt === null ? Number.NaN : Date.parse(saved.startsAt);
   let startDate = '';
   let startTime = '';
   if (!Number.isNaN(ms)) {
     const local = utcMsToLocal(ms);
-    const pad = (n: number) => String(n).padStart(2, '0');
     startDate = local.date;
-    startTime = `${pad(Math.floor(local.minutes / 60))}:${pad(local.minutes % 60)}`;
+    startTime = toHm(local.minutes);
   }
   return {
     name: saved.name,
