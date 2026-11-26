@@ -158,7 +158,19 @@ if [ -n "${COOK2_IMPLEMENTER:-}" ]; then
 else
   IMPL=$(cat "$IMPL_FILE" 2>/dev/null || echo claude)
 fi
-if [ "$IMPL" = opencode ]; then
+# Orchestrator: claude (default) or opencode ("full OpenCode": OpenCode plays every role, see scripts/workflow-stable/oc-backend.sh).
+# Set by make workflow-stable-ocfull (COOK2_ORCH=opencode) or by the automatic fallback when the Claude usage limit is hit; recorded in
+# .cook2/<target>/orchestrator, and for a fallback in .cook2/<target>/fallback ("<until epoch> <previous implementer>"): once the Claude
+# limit has reset, the next session goes back to Claude.
+ORCH_FILE=".cook2/$TARGET/orchestrator"; FALLBACK_FILE=".cook2/$TARGET/fallback"; ORCH_WRITE=""
+if [ -n "${COOK2_ORCH:-}" ]; then
+  case "$COOK2_ORCH" in claude|opencode) ;; *) echo "cook2-runner: COOK2_ORCH must be claude or opencode, got '$COOK2_ORCH'" >&2; exit 2 ;; esac
+  ORCH=$COOK2_ORCH; ORCH_WRITE=1
+else
+  ORCH=$(cat "$ORCH_FILE" 2>/dev/null || echo claude)
+fi
+if [ "$ORCH" = opencode ]; then IMPL=opencode; [ -n "${COOK2_ORCH:-}" ] && IMPL_WRITE=1; fi
+if [ "$IMPL" = opencode ] || [ "$ORCH" = opencode ]; then
   bash "$SRC/scripts/workflow-stable/opencode.sh" --check >&2 || { echo "cook2-runner: the opencode implementer cannot start (see above)" >&2; exit 2; }
 fi
 LOG="$DIR/runner.log"
@@ -176,7 +188,10 @@ notify() {
 }
 strip_ansi() { sed -E $'s/\x1b\\[[0-9;?]*[a-zA-Z]//g; s/\x1b\\][^\x07]*\x07//g'; }
 
+# shellcheck source=scripts/workflow-stable/oc-backend.sh
+. "$SRC/scripts/workflow-stable/oc-backend.sh"
 session_field() { # $1 short id, $2 field
+  case "$1" in oc-*) oc_field "$1" "$2"; return ;; esac
   claude agents --json --all 2>/dev/null | python3 -c '
 import json, sys
 for s in json.load(sys.stdin):
@@ -263,6 +278,11 @@ start_session() { # no args
     prompt="$FLOW $TARGET $MERGE_MODE$LANE_ARG"
   fi
   prompt="$prompt$FILL_HINT$(prep_hint)${WAKE_HINT:+ $WAKE_HINT}"; WAKE_HINT=""
+  orch_refresh
+  if [ "$ORCH" = opencode ]; then
+    oc_start "$(cat "$SRC/scripts/workflow-stable/opencode-orchestrator.md") ${prompt#"$FLOW "}" || { log "không khởi động được phiên OpenCode"; return 1; }
+    log "phiên OpenCode $SHORT: $prompt"; STARTED=$(date +%s); return 0
+  fi
   out=$(claude --bg --model "$COOK_MODEL" --remote-control "cook2-$TARGET" --permission-mode "$MODE" "$prompt" </dev/null 2>&1)
   SHORT=$(printf '%s' "$out" | strip_ansi | grep -oE 'claude stop [a-z0-9]+' | awk '{print $3}' | head -1)
   if [ -z "$SHORT" ]; then log "không khởi động được phiên: $(printf '%s' "$out" | strip_ansi | tail -3)"; return 1; fi
@@ -277,6 +297,7 @@ start_session() { # no args
 # The server runs in its own process group so wake_stop also ends any session it spawned.
 WAKE_PID="" WAKE_FAILED=""
 wake_start() {
+  [ "$ORCH" = opencode ] && return 0   # no Remote Control in full OpenCode: a parked leader is woken by leader-tick only
   [ -n "$WAKE_FAILED" ] && return 1
   [ -n "$WAKE_PID" ] && kill -0 "$WAKE_PID" 2>/dev/null && return 0
   perl -e 'setpgrp(0, 0); exec @ARGV' claude remote-control --name "cook2-$TARGET-wake" --no-create-session-in-dir \
@@ -384,6 +405,12 @@ if [ -n "$IMPL_WRITE" ]; then
   if [ "$IMPL" = opencode ]; then printf '%s\n' opencode > "$IMPL_FILE"; printf '%s\n' "${COOK2_OC_MODEL:-gpt-6.1-sol}" > "$OC_MODEL_FILE"
   else rm -f "$IMPL_FILE" "$OC_MODEL_FILE"; fi
 fi
+if [ -n "$ORCH_WRITE" ]; then
+  if [ "$ORCH" = opencode ]; then
+    printf '%s\n' opencode > "$ORCH_FILE"
+    if [ -n "${COOK2_FALLBACK_UNTIL:-}" ]; then printf '%s %s\n' "$COOK2_FALLBACK_UNTIL" "${COOK2_FALLBACK_PREV:-claude}" > "$FALLBACK_FILE"; else rm -f "$FALLBACK_FILE"; fi
+  else rm -f "$ORCH_FILE" "$FALLBACK_FILE"; fi
+fi
 PARK_HOURS=${COOK_PARK_HOURS:-12}        # parked this long with no chat: exit
 IDLE_MIN=${COOK_IDLE_RESTART_MIN:-15}    # idle this long with nothing running: restart fresh
 HANDOFF="$DIR/handoff"
@@ -403,6 +430,7 @@ PY
 # The last assistant message of the session, from its transcript; `claude logs` is terminal output whose
 # cursor moves eat spaces, and a remote-controlled session does not reach state "done" when its turn ends.
 dump_output() {
+  case "$SHORT" in oc-*) oc_dump "$SHORT"; return ;; esac
   local f="$PROJDIR/$SESSION.jsonl"
   if [ -n "$SESSION" ] && [ -f "$f" ]; then
     python3 - "$f" <<'PY' 2>/dev/null
@@ -450,6 +478,7 @@ stack_stop() { docker compose stop >/dev/null 2>&1 || true; }
 record_usage() { [ -n "$SESSION" ] && python3 scripts/cook2-usage.py "$PROJDIR" "$SESSION" "$(state_field task)" "$(state_field phase)" "$1" >> ".cook2/$TARGET/usage.md" 2>/dev/null; }
 close_session() { # $1 why
   [ -n "$SHORT" ] || return 0
+  case "$SHORT" in oc-*) oc_close "$SHORT"; return 0 ;; esac
   record_usage "$1"
   claude stop "$SHORT" >/dev/null 2>&1 || true
 }
@@ -648,6 +677,18 @@ while :; do
   fi
 
   wait=$(limit_wait "$out")
+  if [ -n "$wait" ] && [ "$ORCH" != opencode ] && [ "${COOK2_LIMIT_FALLBACK:-on}" != off ] && oc_check; then
+    # Claude is out of tokens: do not sleep until the reset, run the WHOLE flow on OpenCode until then (oc-backend.sh).
+    [ "$wait" -lt 0 ] && wait=$FALLBACK_WAIT
+    printf '%s %s\n' "$(( $(date +%s) + wait + BUFFER ))" "$IMPL" > "$FALLBACK_FILE"
+    printf '%s\n' opencode > "$ORCH_FILE"; printf '%s\n' opencode > "$IMPL_FILE"
+    [ -f "$OC_MODEL_FILE" ] || printf '%s\n' "${COOK2_OC_MODEL:-gpt-6.1-sol}" > "$OC_MODEL_FILE"
+    ORCH=opencode; IMPL=opencode
+    resume_at=$(python3 -c 'import sys,datetime as d; print((d.datetime.now()+d.timedelta(seconds=int(sys.argv[1]))).strftime("%H:%M %d/%m"))' "$((wait + BUFFER))")
+    notify "Hết limit Claude: $TARGET chạy full OpenCode (sol) tới khi limit reset lúc $resume_at, rồi quay lại Claude."
+    fails=0 net_fails=0
+    rotate "hết limit Claude, chuyển full OpenCode" keep; continue
+  fi
   if [ -n "$wait" ]; then
     [ "$wait" -lt 0 ] && wait=$FALLBACK_WAIT
     resume_at=$(python3 -c 'import sys,datetime as d; print((d.datetime.now()+d.timedelta(seconds=int(sys.argv[1]))).strftime("%H:%M %d/%m"))' "$((wait + BUFFER))")

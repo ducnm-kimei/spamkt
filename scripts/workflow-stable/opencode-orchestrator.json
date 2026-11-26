@@ -1,0 +1,45 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permission": {
+    "bash": {
+      "*": "allow",
+      "gh pr merge*": "deny",
+      "git push --force*": "deny",
+      "git push -f *": "deny",
+      "git push * --force*": "deny",
+      "git push origin main*": "deny",
+      "git push origin dev*": "deny",
+      "git push origin HEAD:main*": "deny",
+      "git push origin HEAD:dev*": "deny",
+      "* down -v*": "deny",
+      "*zalo-reset*": "deny",
+      "*merge-pr.sh*--owner*": "deny",
+      "*finish.sh*--owner*": "deny"
+    },
+    "edit": {
+      "*": "allow",
+      "docs/brief/*": "deny",
+      "*/docs/brief/*": "deny",
+      "scripts/cook-merge-check.sh": "deny",
+      "scripts/cook-local-ci.sh": "deny",
+      "scripts/merge-pr.sh": "deny",
+      "scripts/workflow-stable/finish.sh": "deny",
+      "scripts/workflow-stable/task-gate.sh": "deny",
+      "scripts/workflow-stable/sprint-gate.sh": "deny",
+      "scripts/workflow-stable/common.sh": "deny",
+      "scripts/workflow-stable/models.json": "deny",
+      "scripts/workflow-stable/model.py": "deny",
+      ".claude/settings.json": "deny",
+      ".claude/settings.local.json": "deny",
+      ".claude/hooks/*": "deny"
+    }
+  },
+  "agent": {
+    "ws-reviewer": {
+      "mode": "subagent",
+      "description": "Independent reviewer of one PR or diff (fresh context, never the author). Give it the reviewer brief from .claude/agents/<name>.md and the PR number and SHA.",
+      "model": "xingchi/gpt-6-astra",
+      "permission": { "edit": { "*": "deny" } }
+    }
+  }
+}

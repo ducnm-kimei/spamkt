@@ -249,6 +249,7 @@ hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the
 	python3 -m unittest discover -s .github/scripts/test -p 'test_*.py'
 	python3 -m unittest discover -s scripts/workflow-stable -p 'test_*.py'
 	bash scripts/workflow-stable/phase.test.sh
+	bash scripts/workflow-stable/oc-backend.test.sh
 
 fmt: ## Prettier on maintained code and config
 	$(TOOLS) npm run fmt
@@ -419,6 +420,10 @@ workflow-stable-bg: ## make workflow-stable detached from this terminal or tool 
 workflow-stable-oc: ## workflow-stable-bg with OpenCode as the code writer on a third-party API key (sol): Claude brainstorms, plans, verifies, reviews; T=S6 or S6-11, MERGE=owner, OC_MODEL=gpt-6.1-sol
 	@test -n "$(T)" || (echo "usage: make workflow-stable-oc T=S6|S6-11 [MERGE=owner] [OC_MODEL=gpt-6.1-sol]" && exit 1)
 	@COOK2_IMPLEMENTER=opencode COOK2_OC_MODEL="$(or $(OC_MODEL),gpt-6.1-sol)" $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+
+workflow-stable-ocfull: ## workflow-stable-bg with OpenCode (sol) in EVERY role (orchestrate, brainstorm, plan, code, review); also what a run falls back to when Claude hits its usage limit (COOK2_LIMIT_FALLBACK=off disables)
+	@test -n "$(T)" || (echo "usage: make workflow-stable-ocfull T=S6|S6-11 [MERGE=owner] [OC_MODEL=gpt-6.1-sol]" && exit 1)
+	@COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode COOK2_OC_MODEL="$(or $(OC_MODEL),gpt-6.1-sol)" $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
 cook2-stop: ## Stop the /cook2 runner of T: closes its session, leftover helpers and containers, stops its stack
 	@test -n "$(T)" || (echo "usage: make cook2-stop T=S2" && exit 1)
