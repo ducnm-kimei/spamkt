@@ -67,7 +67,9 @@ export function campaignBranches(me: Pick<Me, 'permissions' | 'branches'>): Me['
 export type WizardAction =
   | { type: 'set'; patch: Partial<Omit<WizardDraft, 'branchId'>> }
   | { type: 'branch'; branchId: string }
-  | { type: 'reset'; draft: WizardDraft };
+  | { type: 'reset'; draft: WizardDraft }
+  /** Replace the editable fields with the server copy (after a 409); branch and account stay. */
+  | { type: 'load'; saved: SavedCampaign };
 
 export function wizardReducer(state: WizardDraft, action: WizardAction): WizardDraft {
   switch (action.type) {
@@ -78,6 +80,8 @@ export function wizardReducer(state: WizardDraft, action: WizardAction): WizardD
       return { ...state, branchId: action.branchId, channelAccountId: '', segmentId: '' };
     case 'reset':
       return action.draft;
+    case 'load':
+      return { ...state, ...savedFields(action.saved) };
   }
 }
 
@@ -266,6 +270,28 @@ export interface SavedCampaign {
   segmentId: string;
   template: string;
   startsAt: string | null;
+}
+
+/** Draft fields of a saved campaign; the start time in Asia/Ho_Chi_Minh. */
+export function savedFields(
+  saved: SavedCampaign,
+): Pick<WizardDraft, 'name' | 'segmentId' | 'template' | 'startDate' | 'startTime'> {
+  const ms = saved.startsAt === null ? Number.NaN : Date.parse(saved.startsAt);
+  let startDate = '';
+  let startTime = '';
+  if (!Number.isNaN(ms)) {
+    const local = utcMsToLocal(ms);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    startDate = local.date;
+    startTime = `${pad(Math.floor(local.minutes / 60))}:${pad(local.minutes % 60)}`;
+  }
+  return {
+    name: saved.name,
+    segmentId: saved.segmentId,
+    template: saved.template,
+    startDate,
+    startTime,
+  };
 }
 
 export function createBody(d: WizardDraft, startsAt: string | null | undefined) {

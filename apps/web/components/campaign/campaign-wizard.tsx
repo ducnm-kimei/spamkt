@@ -70,9 +70,12 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
     null,
   );
   const saving = useRef(false);
+  // Counts the user's edits, so a save that settles after later typing does not claim "saved".
+  const edits = useRef(0);
   const session = useAuthSession();
   // Any edit makes an earlier "Đã lưu nháp." / error notice stale.
   const dispatch = (action: WizardAction) => {
+    edits.current += 1;
     setSaveState(null);
     dispatchDraft(action);
   };
@@ -112,6 +115,7 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
       return;
     }
     saving.current = true;
+    const editsAtStart = edits.current;
     setSaveState(null);
     const request =
       saved === null || body === null
@@ -120,12 +124,13 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
     void request
       .then((dto) => {
         setSaved(savedOf(dto));
-        setSaveState({ ok: true });
+        if (edits.current === editsAtStart) setSaveState({ ok: true });
       })
       .catch((error: unknown) => {
         setSaveState({ ok: false, error });
-        // Someone else changed the campaign: reload its version (the user's edits stay in the
-        // draft) so the next Lưu nháp sends only the differences against the fresh copy.
+        // Someone else changed the campaign: reload the server copy into both the saved state
+        // and the draft (the user's unsaved edits are dropped), so the next Lưu nháp cannot
+        // overwrite the colleague's change with stale values. The conflict notice stays.
         if (
           saved !== null &&
           error instanceof ApiError &&
@@ -134,7 +139,11 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
           return unwrap(
             session.api().GET(CAMPAIGN_PATH, { params: { path: { id: saved.id } } }),
           ).then(
-            (fresh) => setSaved(savedOf(fresh)),
+            (fresh) => {
+              const copy = savedOf(fresh);
+              setSaved(copy);
+              dispatchDraft({ type: 'load', saved: copy });
+            },
             () => undefined,
           );
         }

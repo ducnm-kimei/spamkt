@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // S6-13e/f: campaign wizard, steps 1 (type & sending place) to 4 (schedule) and Lưu nháp.
-import { cleanup, fireEvent, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -569,7 +569,7 @@ describe('campaign wizard: content, schedule and draft', () => {
     await screen.findByText('Đã lưu nháp.');
   });
 
-  it('reloads the version after a conflict so the next save succeeds', async () => {
+  it('reloads the server copy after a conflict and does not overwrite it', async () => {
     let patches = 0;
     const calls = mockApi((c) => {
       if (c.path === '/channel-accounts/health') return json(health);
@@ -579,7 +579,7 @@ describe('campaign wizard: content, schedule and draft', () => {
       if (c.path === '/campaigns' && c.method === 'POST')
         return json(dto(1, String(c.body.template)), 201);
       if (c.path === `/campaigns/${CAMPAIGN_ID}` && c.method === 'GET')
-        return json(dto(2, 'Chào {ten_khach}'));
+        return json({ ...dto(2, 'Chào {ten_khach}'), name: 'Server name' });
       if (c.path === `/campaigns/${CAMPAIGN_ID}` && c.method === 'PATCH') {
         patches += 1;
         return patches === 1
@@ -595,19 +595,47 @@ describe('campaign wizard: content, schedule and draft', () => {
     await screen.findByText('Đã lưu nháp.');
     fill('Chào {ten_khach}!');
     await userEvent.click(saveButton());
-    expect(
-      await screen.findByText('Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.'),
-    ).toBeTruthy();
-    await vi.waitFor(() =>
-      expect(calls.some((c) => c.method === 'GET' && c.path === `/campaigns/${CAMPAIGN_ID}`)).toBe(
-        true,
-      ),
-    );
-    expect(textarea().value).toBe('Chào {ten_khach}!');
+    const conflict = 'Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.';
+    expect(await screen.findByText(conflict)).toBeTruthy();
+    await vi.waitFor(() => expect(textarea().value).toBe('Chào {ten_khach}'));
+    expect(screen.getByText(conflict)).toBeTruthy();
     await userEvent.click(saveButton());
     await screen.findByText('Đã lưu nháp.');
+    expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: '1. Loại & nơi gửi' }));
+    await heading('Loại & nơi gửi');
+    expect(screen.getByLabelText<HTMLInputElement>('Tên campaign').value).toBe('Server name');
+  });
+
+  it('does not report saved when the draft changed while the save was in flight', async () => {
+    let release: (r: Response) => void = () => undefined;
+    const pending = new Promise<Response>((r) => {
+      release = r;
+    });
+    const calls = mockApi((c) => {
+      if (c.path === '/channel-accounts/health') return json(health);
+      if (c.path === '/segments' && c.method === 'GET') return json(segments);
+      if (c.path === '/segments/preview') return json(preview);
+      if (c.path === '/tenant/campaign') return json(SETTINGS);
+      if (c.path === '/campaigns' && c.method === 'POST') return pending;
+      if (c.path === `/campaigns/${CAMPAIGN_ID}` && c.method === 'PATCH')
+        return json(dto(2, String(c.body.template)));
+      return undefined;
+    });
+    renderScreen(<CampaignWizard me={owner} />);
+    await toContent();
+    fill('Chào {ten_khach}');
+    await userEvent.click(saveButton());
+    fill('Chào {ten_khach}!');
+    await act(async () => {
+      release(json(dto(1, 'Chào {ten_khach}'), 201));
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(screen.queryByText('Đã lưu nháp.')).toBeNull();
+    await userEvent.click(saveButton());
+    await vi.waitFor(() => expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1));
     const patched = calls.filter((c) => c.method === 'PATCH');
-    expect(patched).toHaveLength(2);
-    expect(patched[1]?.body).toMatchObject({ version: 2, template: 'Chào {ten_khach}!' });
+    expect(patched[0]?.body).toMatchObject({ version: 1, template: 'Chào {ten_khach}!' });
+    expect(await screen.findByText('Đã lưu nháp.')).toBeTruthy();
   });
 });
