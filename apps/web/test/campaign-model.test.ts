@@ -2,12 +2,17 @@ import { readFileSync } from 'node:fs';
 import { CAMPAIGN_RECIPIENT_STATUSES, CAMPAIGN_STATUSES } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../lib/api/client';
+import type { Me } from '../lib/auth/use-me';
 import {
   actionErrorKey,
   branchNameOf,
+  campaignCovers,
   canCancel,
+  canDecide,
   canPause,
   canResume,
+  canSchedule,
+  canSubmit,
   countsOf,
   guardrailItems,
   historyActor,
@@ -21,6 +26,7 @@ import {
   recipientName,
   recipientReasonKey,
   STATUS_TONE,
+  type Campaign,
 } from '../lib/campaign/model';
 
 const vi = JSON.parse(readFileSync(new URL('../messages/vi.json', import.meta.url), 'utf8')) as {
@@ -178,6 +184,83 @@ describe('campaign pause/resume rules', () => {
     expect(historyReasonKey('manual')).toBe('manual');
     expect(historyReasonKey('weird_code')).toBeNull();
     expect(historyReasonKey(null)).toBeNull();
+  });
+});
+
+describe('campaign review rules', () => {
+  const ALL = { all: true, branchIds: [], assigned: false, own: false };
+  const BRANCH = { ...ALL, all: false, branchIds: ['branch-a'] };
+  const NONE = { ...ALL, all: false };
+  const actor = (permissions: Me['permissions']): Pick<Me, 'user' | 'permissions'> => ({
+    user: { id: 'reviewer', fullName: 'Reviewer', email: null, phoneMasked: null },
+    permissions,
+  });
+  const owner = actor({ 'campaign.approve': ALL });
+  const manager = actor({ 'campaign.approve': BRANCH });
+  const campaign = (
+    status: Campaign['status'],
+    branchId = 'branch-a',
+    createdBy = 'creator',
+  ): Pick<Campaign, 'status' | 'branchId' | 'createdBy'> => ({ status, branchId, createdBy });
+
+  it.each(['campaign.create', 'campaign.approve'] as const)('covers the branch for %s', (key) => {
+    expect(campaignCovers(actor({ [key]: ALL }), key, 'branch-b')).toBe(true);
+    expect(campaignCovers(actor({ [key]: BRANCH }), key, 'branch-a')).toBe(true);
+    expect(campaignCovers(actor({ [key]: BRANCH }), key, 'branch-b')).toBe(false);
+    expect(campaignCovers(actor({}), key, 'branch-a')).toBe(false);
+    expect(campaignCovers(actor({ [key]: NONE }), key, 'branch-a')).toBe(false);
+    expect(
+      campaignCovers(actor({ [key]: { ...NONE, own: true, assigned: true } }), key, 'branch-a'),
+    ).toBe(false);
+  });
+
+  it.each([
+    ['draft', 'branch-a', true],
+    ['rejected', 'branch-a', true],
+    ['draft', 'branch-b', false],
+    ['pending_approval', 'branch-a', false],
+    ['running', 'branch-a', false],
+  ] as const)('canSubmit: %s in %s', (status, branchId, expected) => {
+    const creator = actor({ 'campaign.create': BRANCH });
+    expect(canSubmit(campaign(status, branchId), creator)).toBe(expected);
+  });
+
+  it.each([
+    [owner, null, 'draft', 'branch-a', true],
+    [owner, { approvalRequired: true }, 'rejected', 'branch-b', true],
+    [manager, null, 'draft', 'branch-a', false],
+    [manager, { approvalRequired: false }, 'draft', 'branch-a', true],
+    [manager, { approvalRequired: true }, 'draft', 'branch-a', false],
+    [manager, { approvalRequired: false }, 'draft', 'branch-b', false],
+    [owner, null, 'pending_approval', 'branch-a', false],
+  ] as const)('canSchedule %#', (me, settings, status, branchId, expected) => {
+    expect(canSchedule(campaign(status, branchId), me, settings)).toBe(expected);
+  });
+
+  it.each([
+    [owner, null, 'pending_approval', 'creator', 'branch-a', true],
+    [owner, null, 'pending_approval', 'reviewer', 'branch-a', false],
+    [manager, null, 'pending_approval', 'creator', 'branch-a', false],
+    [manager, { approvalRequired: false }, 'pending_approval', 'creator', 'branch-a', true],
+    [manager, { approvalRequired: true }, 'pending_approval', 'creator', 'branch-a', false],
+    [manager, { approvalRequired: false }, 'pending_approval', 'creator', 'branch-b', false],
+    [owner, null, 'draft', 'creator', 'branch-a', false],
+  ] as const)('canDecide %#', (me, settings, status, createdBy, branchId, expected) => {
+    expect(canDecide(campaign(status, branchId, createdBy), me, settings)).toBe(expected);
+  });
+
+  const revokedPermissions: Me['permissions'][] = [{}, { 'campaign.approve': NONE }];
+  it.each(revokedPermissions)('hides review actions after revocation: %j', (p) => {
+    const revoked = actor(p);
+    expect(canSubmit(campaign('draft'), revoked)).toBe(false);
+    expect(canSchedule(campaign('draft'), revoked, { approvalRequired: false })).toBe(false);
+    const pending = campaign('pending_approval');
+    expect(canDecide(pending, revoked, { approvalRequired: false })).toBe(false);
+    // Create permission remains sufficient to submit; it never grants approval or scheduling.
+    const creator = actor({ ...p, 'campaign.create': ALL });
+    expect(canSubmit(campaign('rejected'), creator)).toBe(true);
+    expect(canSchedule(campaign('draft'), creator, { approvalRequired: false })).toBe(false);
+    expect(canDecide(campaign('pending_approval'), creator, null)).toBe(false);
   });
 });
 

@@ -11,6 +11,7 @@ import {
 import { ApiError } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { can, type Me } from '@/lib/auth/use-me';
+import { confirmMode } from './wizard';
 
 export type Campaign = components['schemas']['CampaignDto'];
 
@@ -77,6 +78,46 @@ export function branchNameOf(me: Pick<Me, 'branches'>, branchId: string): string
 }
 
 type Actor = Pick<Me, 'user' | 'permissions'>;
+type ReviewCampaign = Pick<Campaign, 'status' | 'branchId' | 'createdBy'>;
+
+export function campaignCovers(
+  me: Pick<Me, 'permissions'>,
+  key: 'campaign.create' | 'campaign.approve',
+  branchId: string,
+): boolean {
+  const scope = me.permissions[key];
+  return scope?.all === true || (scope?.branchIds.includes(branchId) ?? false);
+}
+
+export function canSubmit(c: ReviewCampaign, me: Actor): boolean {
+  return (
+    (c.status === 'draft' || c.status === 'rejected') &&
+    campaignCovers(me, 'campaign.create', c.branchId)
+  );
+}
+
+export function canSchedule(
+  c: ReviewCampaign,
+  me: Actor,
+  settings: { approvalRequired: boolean } | null,
+): boolean {
+  return (
+    (c.status === 'draft' || c.status === 'rejected') &&
+    confirmMode(me, settings, c.branchId) === 'schedule'
+  );
+}
+
+export function canDecide(
+  c: ReviewCampaign,
+  me: Actor,
+  settings: { approvalRequired: boolean } | null,
+): boolean {
+  return (
+    c.status === 'pending_approval' &&
+    c.createdBy !== me.user.id &&
+    confirmMode(me, settings, c.branchId) === 'schedule'
+  );
+}
 
 // Show/hide only; the server still answers 403/404/409.
 export function canPause(c: Pick<Campaign, 'status'>, me: Actor): boolean {

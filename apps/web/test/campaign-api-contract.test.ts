@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import {
+  CAMPAIGN_APPROVE_PATH,
   CAMPAIGN_CANCEL_PATH,
   CAMPAIGN_HISTORY_PATH,
   CAMPAIGN_PATH,
   CAMPAIGN_PAUSE_PATH,
   CAMPAIGN_RECIPIENTS_PATH,
+  CAMPAIGN_REJECT_PATH,
   CAMPAIGN_RESUME_PATH,
   CAMPAIGN_SCHEDULE_PATH,
   CAMPAIGN_SUBMIT_PATH,
@@ -52,5 +54,11 @@ it('has the submit and schedule paths in the generated schema', () => {
   expect(CAMPAIGN_SUBMIT_PATH).toBe('/campaigns/{id}/submit');
   expect(CAMPAIGN_SCHEDULE_PATH).toBe('/campaigns/{id}/schedule');
   for (const path of [CAMPAIGN_SUBMIT_PATH, CAMPAIGN_SCHEDULE_PATH])
+    expect(schema).toContain(`'${path}':`);
+});
+it('has the approve and reject paths in the generated schema', () => {
+  expect(CAMPAIGN_APPROVE_PATH).toBe('/campaigns/{id}/approve');
+  expect(CAMPAIGN_REJECT_PATH).toBe('/campaigns/{id}/reject');
+  for (const path of [CAMPAIGN_APPROVE_PATH, CAMPAIGN_REJECT_PATH])
     expect(schema).toContain(`'${path}':`);
 });
