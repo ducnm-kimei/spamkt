@@ -268,7 +268,7 @@ Quy ước S7 (thêm vào quy ước chung ở đầu file, không thay):
 **Là** Chủ sở hữu, **tôi muốn** tự mời lại khách đã lâu chưa đến, **để** kéo khách ngủ đông quay lại (brief §10 "Khách 60 ngày chưa đến").
 
 **Tiêu chí nghiệm thu**
-- [ ] Campaign `reactivation` với N ngày (30–365, mặc định 60) theo định nghĩa Q-61 (đề xuất: lịch hẹn `completed` gần nhất cách ≥ N ngày, không có lịch `pending`/`confirmed` tương lai; khách chưa từng hoàn thành lịch không thuộc nhóm này).
+- [ ] Campaign `reactivation` với N ngày (30–365, mặc định 60) theo định nghĩa Q-61 (đề xuất: lịch hẹn `completed` gần nhất cách ≥ N ngày, không có lịch `pending`/`confirmed` tương lai, không có lịch `proposed`/`checked_in`/`in_progress` còn mở bất kể giờ bắt đầu; khách chưa từng hoàn thành lịch không thuộc nhóm này).
 - [ ] Job hằng ngày đánh giá; mỗi khách tối đa một lượt mỗi campaign trong 90 ngày (Q-61); khách có lịch mới sau khi vào lượt mà tin chưa gửi → `skipped`.
 - [ ] Bộ lọc segment tuỳ chọn (nhãn, hạng…) để thu hẹp; xem trước trả số khách đủ điều kiện và số còn lại sau loại trừ an toàn như US-CMP-01.
 - [ ] Nạp dần như US-CMP-10 (một ngày có thể tới hàng nghìn khách: không chiếm hàng đợi, phần dư `pending`), chịu hạn mức người nhận theo gói của US-CMP-03 tính theo **ngày**.
