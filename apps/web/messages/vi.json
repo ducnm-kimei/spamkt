@@ -562,6 +562,27 @@
       "confirm": "Hủy campaign",
       "keep": "Giữ lại"
     },
+    "review": {
+      "approve": "Duyệt",
+      "reject": "Từ chối",
+      "submit": "Gửi duyệt",
+      "schedule": "Xác nhận lên lịch",
+      "needStart": "Campaign chưa có giờ bắt đầu, chưa gửi duyệt được.",
+      "approveDialog": {
+        "title": "Duyệt campaign?",
+        "body": "Campaign sẽ được lên lịch gửi lúc {start}. Các hàng rào an toàn vẫn áp dụng.",
+        "confirm": "Duyệt",
+        "keep": "Để sau"
+      },
+      "rejectDialog": {
+        "title": "Từ chối campaign",
+        "reason": "Lý do từ chối",
+        "count": "{n}/500",
+        "confirm": "Từ chối",
+        "keep": "Giữ lại"
+      },
+      "reasonRequired": "Nhập lý do từ chối."
+    },
     "detail": {
       "back": "Campaign",
       "loadError": "Không tải được campaign.",

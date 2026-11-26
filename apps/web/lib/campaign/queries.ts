@@ -17,6 +17,8 @@ export const CAMPAIGN_PAUSE_PATH = '/campaigns/{id}/pause';
 export const CAMPAIGN_RESUME_PATH = '/campaigns/{id}/resume';
 export const CAMPAIGN_SUBMIT_PATH = '/campaigns/{id}/submit';
 export const CAMPAIGN_SCHEDULE_PATH = '/campaigns/{id}/schedule';
+export const CAMPAIGN_APPROVE_PATH = '/campaigns/{id}/approve';
+export const CAMPAIGN_REJECT_PATH = '/campaigns/{id}/reject';
 
 export function useCampaignList(status: CampaignStatus | null, enabled = true) {
   const session = useAuthSession();
@@ -102,7 +104,7 @@ export function useCampaignRealtime() {
   });
 }
 
-type CampaignAction = 'pause' | 'resume' | 'cancel' | 'submit' | 'schedule';
+type CampaignAction = 'pause' | 'resume' | 'cancel' | 'submit' | 'schedule' | 'approve';
 const ACTION_PATHS: Record<
   CampaignAction,
   | typeof CAMPAIGN_PAUSE_PATH
@@ -110,12 +112,14 @@ const ACTION_PATHS: Record<
   | typeof CAMPAIGN_CANCEL_PATH
   | typeof CAMPAIGN_SUBMIT_PATH
   | typeof CAMPAIGN_SCHEDULE_PATH
+  | typeof CAMPAIGN_APPROVE_PATH
 > = {
   pause: CAMPAIGN_PAUSE_PATH,
   resume: CAMPAIGN_RESUME_PATH,
   cancel: CAMPAIGN_CANCEL_PATH,
   submit: CAMPAIGN_SUBMIT_PATH,
   schedule: CAMPAIGN_SCHEDULE_PATH,
+  approve: CAMPAIGN_APPROVE_PATH,
 };
 
 export function useCampaignAction(kind: CampaignAction) {
@@ -126,6 +130,21 @@ export function useCampaignAction(kind: CampaignAction) {
       const request = { params: { path: { id } }, body: { version } };
       return unwrap(session.api().POST(ACTION_PATHS[kind], request));
     },
+    onSettled: () => client.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
+  });
+}
+
+export function useRejectCampaign() {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, version, reason }: { id: string; version: number; reason: string }) =>
+      unwrap(
+        session.api().POST(CAMPAIGN_REJECT_PATH, {
+          params: { path: { id } },
+          body: { version, reason },
+        }),
+      ),
     onSettled: () => client.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
   });
 }
