@@ -67,7 +67,9 @@ export function campaignBranches(me: Pick<Me, 'permissions' | 'branches'>): Me['
 export type WizardAction =
   | { type: 'set'; patch: Partial<Omit<WizardDraft, 'branchId'>> }
   | { type: 'branch'; branchId: string }
-  | { type: 'reset'; draft: WizardDraft };
+  | { type: 'reset'; draft: WizardDraft }
+  /** Replace the editable fields with the server copy (after a 409); branch and account stay. */
+  | { type: 'load'; saved: SavedCampaign };
 
 export function wizardReducer(state: WizardDraft, action: WizardAction): WizardDraft {
   switch (action.type) {
@@ -78,6 +80,8 @@ export function wizardReducer(state: WizardDraft, action: WizardAction): WizardD
       return { ...state, branchId: action.branchId, channelAccountId: '', segmentId: '' };
     case 'reset':
       return action.draft;
+    case 'load':
+      return { ...state, ...savedFields(action.saved) };
   }
 }
 
@@ -242,8 +246,15 @@ export function localToday(nowMs: number): string {
   return utcMsToLocal(nowMs).date;
 }
 
-export function draftStartsAt(d: WizardDraft, ctx: WizardContext): string | null {
-  return stepErrors('lich', d, ctx).length === 0 ? startsAtIso(d.startDate, d.startTime) : null;
+/**
+ * Start time to save with a draft: null when date and time are both empty, undefined when what
+ * was typed is not valid yet (past, outside the window, date without time) so the save leaves
+ * the stored start time as it is.
+ */
+export function draftStartsAt(d: WizardDraft, ctx: WizardContext): string | null | undefined {
+  if (d.startDate === '' && d.startTime === '') return null;
+  if (stepErrors('lich', d, ctx).length > 0) return undefined;
+  return startsAtIso(d.startDate, d.startTime) ?? undefined;
 }
 
 export function canSaveDraft(d: WizardDraft, ctx: WizardContext): boolean {
@@ -261,14 +272,37 @@ export interface SavedCampaign {
   startsAt: string | null;
 }
 
-export function createBody(d: WizardDraft, startsAt: string | null) {
+/** Draft fields of a saved campaign; the start time in Asia/Ho_Chi_Minh. */
+export function savedFields(
+  saved: SavedCampaign,
+): Pick<WizardDraft, 'name' | 'segmentId' | 'template' | 'startDate' | 'startTime'> {
+  const ms = saved.startsAt === null ? Number.NaN : Date.parse(saved.startsAt);
+  let startDate = '';
+  let startTime = '';
+  if (!Number.isNaN(ms)) {
+    const local = utcMsToLocal(ms);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    startDate = local.date;
+    startTime = `${pad(Math.floor(local.minutes / 60))}:${pad(local.minutes % 60)}`;
+  }
+  return {
+    name: saved.name,
+    segmentId: saved.segmentId,
+    template: saved.template,
+    startDate,
+    startTime,
+  };
+}
+
+export function createBody(d: WizardDraft, startsAt: string | null | undefined) {
   return {
     name: d.name.trim(),
     branchId: d.branchId,
     channelAccountId: d.channelAccountId,
     segmentId: d.segmentId,
     template: d.template,
-    startsAt,
+    // Nothing is stored yet, so a not-yet-valid start time creates the draft without one.
+    startsAt: startsAt ?? null,
     kind: 'broadcast' as const,
   };
 }
@@ -279,7 +313,7 @@ const sameInstant = (a: string | null, b: string | null) =>
 export function patchBody(
   saved: SavedCampaign,
   d: WizardDraft,
-  startsAt: string | null,
+  startsAt: string | null | undefined,
 ): {
   version: number;
   name?: string;
@@ -292,7 +326,7 @@ export function patchBody(
   if (name !== saved.name.trim()) body.name = name;
   if (d.segmentId !== saved.segmentId) body.segmentId = d.segmentId;
   if (d.template !== saved.template) body.template = d.template;
-  if (!sameInstant(saved.startsAt, startsAt)) body.startsAt = startsAt;
+  if (startsAt !== undefined && !sameInstant(saved.startsAt, startsAt)) body.startsAt = startsAt;
   return Object.keys(body).length === 1 ? null : body;
 }
 

@@ -1,5 +1,6 @@
 'use client';
 // S6-13e: wizard step 1. Name, kind (broadcast only for now), branch and the sending Zalo account.
+// S6-13f: once saved, branch and account are read-only (the API cannot change them).
 import Link from 'next/link';
 import { useId, type Dispatch } from 'react';
 import { useTranslations } from 'use-intl';
@@ -36,7 +37,13 @@ export function FieldError({ id, show, text }: { id: string; show: boolean; text
   ) : null;
 }
 
-export function WizardStepBasics({ me, draft, dispatch, errors }: Readonly<StepProps>) {
+export function WizardStepBasics({
+  me,
+  draft,
+  dispatch,
+  errors,
+  locked = false,
+}: Readonly<StepProps & { locked?: boolean }>) {
   const t = useTranslations('campaign');
   const id = useId();
   const nameError = errors.includes('name');
@@ -84,36 +91,72 @@ export function WizardStepBasics({ me, draft, dispatch, errors }: Readonly<StepP
           );
         })}
       </fieldset>
-      <div className="flex flex-col gap-1">
-        <label htmlFor={`${id}-branch`} className="text-sm font-medium text-ink">
-          {t('wizard.branch')}
-        </label>
-        <select
-          id={`${id}-branch`}
-          className={SEGMENT_SELECT}
-          value={draft.branchId}
-          aria-invalid={branchError || undefined}
-          aria-describedby={branchError ? `${id}-branch-error` : undefined}
-          onChange={(e) => dispatch({ type: 'branch', branchId: e.target.value })}
-        >
-          {campaignBranches(me).map((branch) => (
-            <option key={branch.id} value={branch.id}>
-              {branch.name}
-            </option>
-          ))}
-        </select>
-        <FieldError id={`${id}-branch-error`} show={branchError} text={t('wizard.errors.branch')} />
-      </div>
-      {can(me, 'channel.view') ? (
-        <AccountField draft={draft} dispatch={dispatch} invalid={errors.includes('account')} />
+      {locked ? (
+        <LockedPlace me={me} draft={draft} />
       ) : (
-        <Notice>{t('wizard.noChannelView')}</Notice>
+        <>
+          <div className="flex flex-col gap-1">
+            <label htmlFor={`${id}-branch`} className="text-sm font-medium text-ink">
+              {t('wizard.branch')}
+            </label>
+            <select
+              id={`${id}-branch`}
+              className={SEGMENT_SELECT}
+              value={draft.branchId}
+              aria-invalid={branchError || undefined}
+              aria-describedby={branchError ? `${id}-branch-error` : undefined}
+              onChange={(e) => dispatch({ type: 'branch', branchId: e.target.value })}
+            >
+              {campaignBranches(me).map((branch) => (
+                <option key={branch.id} value={branch.id}>
+                  {branch.name}
+                </option>
+              ))}
+            </select>
+            <FieldError
+              id={`${id}-branch-error`}
+              show={branchError}
+              text={t('wizard.errors.branch')}
+            />
+          </div>
+          {can(me, 'channel.view') ? (
+            <AccountField draft={draft} dispatch={dispatch} invalid={errors.includes('account')} />
+          ) : (
+            <Notice>{t('wizard.noChannelView')}</Notice>
+          )}
+          {!can(me, 'channel.view') && errors.includes('account') ? (
+            <FieldError id={`${id}-account-error`} show text={t('wizard.errors.account')} />
+          ) : null}
+        </>
       )}
-      {!can(me, 'channel.view') && errors.includes('account') ? (
-        <FieldError id={`${id}-account-error`} show text={t('wizard.errors.account')} />
-      ) : null}
     </div>
   );
+}
+
+function LockedPlace({ me, draft }: Readonly<Pick<StepProps, 'me' | 'draft'>>) {
+  const t = useTranslations('campaign.wizard');
+  const branch = me.branches.find((b) => b.id === draft.branchId);
+  return (
+    <div className="flex flex-col gap-2">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+        <dt className="font-medium text-ink">{t('branch')}</dt>
+        <dd className="text-ink">{branch?.name ?? '—'}</dd>
+        <dt className="font-medium text-ink">{t('account')}</dt>
+        <dd className="text-ink">
+          {can(me, 'channel.view') ? <AccountLabel draft={draft} /> : '—'}
+        </dd>
+      </dl>
+      <p className="text-sm text-ink-muted">{t('locked')}</p>
+    </div>
+  );
+}
+
+function AccountLabel({ draft }: Readonly<Pick<StepProps, 'draft'>>) {
+  const health = useChannelHealth();
+  const account = accountOptions(health.data?.items ?? [], draft.branchId).find(
+    (o) => o.id === draft.channelAccountId,
+  );
+  return account?.label ?? '—';
 }
 
 function AccountField({
