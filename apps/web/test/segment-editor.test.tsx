@@ -193,4 +193,35 @@ describe('segment editor', () => {
     await userEvent.keyboard(' ');
     expect((vip as HTMLInputElement).checked).toBe(true);
   });
+
+  it('shows the preview button to a user who can view Zalo channels', async () => {
+    const viewer = {
+      ...owner,
+      permissions: { ...owner.permissions, 'channel.view': ALL },
+    } as unknown as Me;
+    const calls = mockApi((c) => {
+      if (c.path === '/me') return json(viewer);
+      if (c.path === '/customer-tags') return json({ items: [] });
+      if (c.path === '/channel-accounts/health') {
+        return json({
+          items: [
+            {
+              id: uid(10),
+              branchId: uid(2),
+              branchName: 'Cơ sở Q1',
+              displayName: null,
+              sessionState: 'connected',
+            },
+          ],
+          nextCursor: null,
+          asOf: '2026-11-20T03:00:00.000Z',
+        });
+      }
+      return undefined;
+    });
+    renderScreen(<SegmentEditor me={viewer} id="moi" />);
+    expect(await screen.findByRole('button', { name: 'Xem số khách' })).toBeTruthy();
+    expect(screen.getByText('Số khách xem trước')).toBeTruthy();
+    expect(writes(calls)).toHaveLength(0);
+  });
 });

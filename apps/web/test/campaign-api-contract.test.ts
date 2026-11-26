@@ -9,7 +9,7 @@ import {
   CAMPAIGN_RESUME_PATH,
   CAMPAIGNS_PATH,
 } from '../lib/campaign/queries';
-import { SEGMENT_PATH, SEGMENTS_PATH } from '../lib/campaign/segment-queries';
+import { SEGMENT_PATH, SEGMENT_PREVIEW_PATH, SEGMENTS_PATH } from '../lib/campaign/segment-queries';
 
 const schema = readFileSync(new URL('../lib/api/schema.d.ts', import.meta.url), 'utf8');
 it('uses paths present in the generated schema', () => {
@@ -33,4 +33,8 @@ it('has the segment paths in the generated schema', () => {
   expect(SEGMENTS_PATH).toBe('/segments');
   expect(SEGMENT_PATH).toBe('/segments/{id}');
   for (const path of [SEGMENTS_PATH, SEGMENT_PATH]) expect(schema).toContain(`'${path}':`);
+});
+it('has the segment preview path in the generated schema', () => {
+  expect(SEGMENT_PREVIEW_PATH).toBe('/segments/preview');
+  expect(schema).toContain(`'${SEGMENT_PREVIEW_PATH}':`);
 });
