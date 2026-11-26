@@ -21,6 +21,8 @@ export function isReactivationEligible(input: {
 
   let lastCompletedAt: number | null = null;
   for (const appointment of input.appointments) {
+    // Q-61: Checked-in or in-progress appointments always block, regardless of startsAt.
+    if (appointment.status === 'checked_in' || appointment.status === 'in_progress') return false;
     if (
       (appointment.status === 'pending' ||
         appointment.status === 'proposed' ||

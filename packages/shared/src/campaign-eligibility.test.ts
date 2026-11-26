@@ -76,7 +76,24 @@ describe('isReactivationEligible', () => {
       appointments: [done(90 * DAY_MS), appointment('confirmed', NOW - 1)],
       expected: true,
     },
-    ...['cancelled', 'rejected', 'no_show', 'checked_in', 'in_progress'].map((status) => ({
+    ...['checked_in', 'in_progress'].flatMap((status) => [
+      {
+        name: `past ${status} appointment blocks reactivation`,
+        appointments: [done(90 * DAY_MS), appointment(status, NOW - HOUR_MS)],
+        expected: false,
+      },
+      {
+        name: `${status} appointment starting exactly now blocks reactivation`,
+        appointments: [done(90 * DAY_MS), appointment(status, NOW)],
+        expected: false,
+      },
+      {
+        name: `future ${status} appointment blocks reactivation`,
+        appointments: [done(90 * DAY_MS), appointment(status, NOW + DAY_MS)],
+        expected: false,
+      },
+    ]),
+    ...['cancelled', 'rejected', 'no_show'].map((status) => ({
       name: `ignores ${status} status`,
       appointments: [done(90 * DAY_MS), appointment(status)],
       expected: true,
