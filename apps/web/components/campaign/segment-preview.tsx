@@ -40,7 +40,10 @@ export function SegmentPreview({
     body = <PreviewRunner {...runner} channelAccountId={channelAccountId} />;
   else body = <AccountPicker {...runner} branchId={branchId} />;
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-3 rounded-control border p-4">
+    <section
+      aria-labelledby={headingId}
+      className="flex flex-col gap-3 rounded-control border border-line p-4"
+    >
       <h2 id={headingId} className="text-sm font-semibold text-ink">
         {t('title')}
       </h2>

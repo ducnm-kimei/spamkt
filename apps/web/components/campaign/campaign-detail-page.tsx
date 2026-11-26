@@ -63,8 +63,10 @@ export function CampaignDetailPage({ id }: Readonly<{ id: string }>) {
         <h1 className="text-2xl font-bold text-balance text-ink">{data.name}</h1>
         <Badge tone={STATUS_TONE[data.status]}>{t(`status.${data.status}`)}</Badge>
       </div>
-      <CampaignActions campaign={data} me={me.data} showCancel />
-      <CampaignReview campaign={data} me={me.data} />
+      <div className="flex flex-wrap items-center gap-2 empty:hidden [&>[role]]:basis-full [&>p]:basis-full">
+        <CampaignActions campaign={data} me={me.data} showCancel />
+        <CampaignReview campaign={data} me={me.data} />
+      </div>
       <div role="tablist" aria-label={t('tabs.label')} className="flex gap-1 border-b border-line">
         {(['tong-quan', 'nguoi-nhan'] as const).map((value) => (
           <button

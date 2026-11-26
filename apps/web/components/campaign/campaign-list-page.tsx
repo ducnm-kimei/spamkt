@@ -63,6 +63,7 @@ export function CampaignListPage({ me }: Readonly<{ me: Me }>) {
       <PageHeading
         eyebrow={t('eyebrow')}
         title={t('title')}
+        description={t('subtitle')}
         actions={
           can(me, 'campaign.create') ? (
             <>

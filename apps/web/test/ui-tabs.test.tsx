@@ -2,10 +2,18 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { TabLinks, Tabs } from '@/components/ui/tabs';
 
-afterEach(cleanup);
+const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+afterEach(() => {
+  cleanup();
+  if (originalScrollIntoView) {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', originalScrollIntoView);
+  } else {
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+  }
+});
 
 const items = [
   { value: 'all', label: 'Tất cả', panelId: 'panel-all' },
@@ -74,4 +82,46 @@ it('uses navigation links and aria-current for route tabs', () => {
   expect(links[0]?.hasAttribute('aria-current')).toBe(false);
   expect(links[1]?.getAttribute('aria-current')).toBe('page');
   expect(links[1]?.getAttribute('href')).toBe('/cai-dat/kenh-zalo');
+});
+
+it('scrolls the current route link into view when the value changes', () => {
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  const items = [
+    { href: '/cai-dat', label: 'Thông tin spa' },
+    { href: '/cai-dat/kenh-zalo', label: 'Kết nối Zalo' },
+  ];
+  const { rerender } = render(<TabLinks label="Cài đặt" items={items} value="/cai-dat" />);
+  expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', inline: 'nearest' });
+  expect(scrollIntoView.mock.contexts[0]).toBe(screen.getByRole('link', { name: 'Thông tin spa' }));
+  expect(screen.getByRole('link', { name: 'Thông tin spa' }).getAttribute('aria-current')).toBe(
+    'page',
+  );
+
+  rerender(<TabLinks label="Cài đặt" items={items} value="/cai-dat/kenh-zalo" />);
+  expect(scrollIntoView).toHaveBeenCalledTimes(2);
+  expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'nearest', inline: 'nearest' });
+  expect(scrollIntoView.mock.contexts[1]).toBe(screen.getByRole('link', { name: 'Kết nối Zalo' }));
+  expect(screen.getByRole('link', { name: 'Kết nối Zalo' }).getAttribute('aria-current')).toBe(
+    'page',
+  );
+});
+
+it('does not scroll when no route link matches the value', () => {
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  render(
+    <TabLinks
+      label="Cài đặt"
+      items={[
+        { href: '/cai-dat', label: 'Thông tin spa' },
+        { href: '/cai-dat/kenh-zalo', label: 'Kết nối Zalo' },
+      ]}
+      value="/khong-khop"
+    />,
+  );
+  expect(screen.getAllByRole('link').every((link) => !link.hasAttribute('aria-current'))).toBe(
+    true,
+  );
+  expect(scrollIntoView).not.toHaveBeenCalled();
 });

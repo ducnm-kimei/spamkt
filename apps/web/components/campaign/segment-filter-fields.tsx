@@ -37,7 +37,7 @@ function CheckGroup<T extends string | number>({
           >
             <input
               type="checkbox"
-              className="size-5"
+              className="size-5 accent-brand"
               checked={value.includes(option)}
               onChange={() => onChange(toggleValue(value, option, options))}
             />

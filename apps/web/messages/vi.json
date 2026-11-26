@@ -513,6 +513,7 @@
     },
     "eyebrow": "Chăm sóc đúng lúc, gắn kết dài lâu",
     "title": "Campaign chăm sóc",
+    "subtitle": "Những lời quan tâm được gửi đi một cách có trách nhiệm.",
     "notice": "Chỉ gửi cho khách có trong CRM. Mọi tin đều qua hàng đợi theo tài khoản Zalo.",
     "kinds": {
       "label": "Loại campaign",
@@ -537,11 +538,13 @@
     },
     "card": {
       "kind": "Broadcast",
-      "expected": "{count} dự kiến",
-      "sent": "Đã gửi {count}",
-      "failed": "Lỗi {count}",
-      "skipped": "Bỏ qua {count}",
-      "waiting": "Chờ {count}"
+      "expected": "{count} dự kiến"
+    },
+    "stats": {
+      "sent": "Đã gửi",
+      "failed": "Lỗi",
+      "skipped": "Bỏ qua",
+      "waiting": "Chờ"
     },
     "pauseReason": {
       "error_rate": "Tỉ lệ lỗi vượt ngưỡng {pct}%. Kiểm tra phiên Zalo trước khi tiếp tục.",

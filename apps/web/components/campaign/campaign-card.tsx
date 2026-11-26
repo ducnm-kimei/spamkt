@@ -1,5 +1,6 @@
 'use client';
 
+import { Flower2 } from 'lucide-react';
 import Link from 'next/link';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@/components/ui/badge';
@@ -24,7 +25,10 @@ export function CampaignCard({ campaign, me }: Readonly<{ campaign: Campaign; me
   return (
     <Card>
       <CardContent className="flex flex-col gap-3">
-        <div>
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex size-11 items-center justify-center rounded-control bg-brand-soft text-brand">
+            <Flower2 aria-hidden="true" className="size-6" />
+          </div>
           <Badge tone={STATUS_TONE[campaign.status]}>{t(`status.${campaign.status}`)}</Badge>
         </div>
         <h2 className="text-lg font-semibold text-ink">{campaign.name}</h2>
@@ -33,14 +37,7 @@ export function CampaignCard({ campaign, me }: Readonly<{ campaign: Campaign; me
           {branch ? ` · ${branch}` : ''}
         </p>
         <p className="font-semibold text-ink">{t('card.expected', { count: counts.expected })}</p>
-        <p className="text-sm text-ink-muted">
-          {[
-            t('card.sent', { count: counts.sent }),
-            t('card.failed', { count: counts.failed }),
-            t('card.skipped', { count: counts.skipped }),
-            t('card.waiting', { count: counts.waiting }),
-          ].join(' · ')}
-        </p>
+        <CampaignStats counts={counts} />
         {pause ? (
           <Notice tone="warning">
             {pause.key === 'error_rate'
@@ -56,5 +53,19 @@ export function CampaignCard({ campaign, me }: Readonly<{ campaign: Campaign; me
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+export function CampaignStats({ counts }: Readonly<{ counts: ReturnType<typeof countsOf> }>) {
+  const t = useTranslations('campaign.stats');
+  return (
+    <dl className="grid grid-cols-4 gap-2 border-y border-line py-3">
+      {(['sent', 'failed', 'skipped', 'waiting'] as const).map((key) => (
+        <div key={key} className="flex flex-col-reverse">
+          <dt className="text-xs text-ink-muted">{t(key)}</dt>
+          <dd className="text-xl font-semibold text-ink">{counts[key]}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
