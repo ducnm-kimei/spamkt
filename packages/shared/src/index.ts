@@ -79,6 +79,7 @@ export * from './phone-in-text.ts';
 export * from './booking-link.ts';
 export * from './public-booking.ts';
 export * from './campaign-rules.ts';
+export * from './campaign-schedule.ts';
 export * from './campaign-auto-pause.ts';
 export * from './opt-out-keyword.ts';
 export * from './campaign-settings.ts';
