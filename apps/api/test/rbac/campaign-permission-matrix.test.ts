@@ -35,7 +35,8 @@ const mounted = discover(server.app);
 const routes = Object.keys(CAMPAIGN_ROUTE_TABLE);
 const DENIED = ['sale', 'ktv', 'doctor', 'none', 'revoked'] as const;
 type Denied = (typeof DENIED)[number];
-type Key = 'owner' | 'mgrQ1' | 'mgrQ3' | 'createQ1' | 'foreign' | 'noPlan' | Denied;
+type SingleKey = 'createQ1' | 'approveQ1' | 'settingsOnly';
+type Key = 'owner' | 'mgrQ1' | 'mgrQ3' | 'foreign' | 'noPlan' | SingleKey | Denied;
 interface Who {
   readonly tenant: TenantWorld;
   readonly userId: string;
@@ -64,6 +65,30 @@ let createPending: Campaign;
 let planlessCustomer: string;
 const forbidden = '403 PERMISSION_DENIED';
 const notFound = '404 NOT_FOUND';
+const SINGLE_PERMISSIONS = [
+  ['createQ1', 'campaign.create'],
+  ['approveQ1', 'campaign.approve'],
+  ['settingsOnly', 'tenant.settings'],
+] as const;
+const successCode = (route: string) =>
+  route === 'POST /campaigns' || route === 'POST /segments' ? '201' : '200';
+
+// permissions.md §7.6 item 3: while approvalRequired is true, approving/rejecting/scheduling
+// needs campaign.approve at all scope (campaign-transition.service.ts:295-301).
+// All targets are created by mgrQ1, so none is a self-approval by approveQ1.
+const SINGLE_PERMISSION_EXCEPTIONS: Partial<Record<SingleKey, Readonly<Record<string, string>>>> = {
+  approveQ1: {
+    'POST /campaigns/:id/approve': forbidden,
+    'POST /campaigns/:id/reject': forbidden,
+    'POST /campaigns/:id/schedule': forbidden,
+  },
+  createQ1: {
+    // permissions.md §7.6 item 3: only paused_by or an approver may resume a manual pause.
+    // The target was paused by mgrQ1; campaign-status.ts:80-83 returns INVALID_TRANSITION,
+    // mapped to HTTP 409 by campaign-transition.service.ts:97 (not PERMISSION_DENIED).
+    'POST /campaigns/:id/resume': '409 INVALID_TRANSITION',
+  },
+};
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 const missingUrl = (url: string) => url.replace(UUID, () => uuid());
 const shape = (reply: Reply) => {
@@ -253,6 +278,19 @@ async function target(route: string, fresh = false): Promise<Target> {
   throw new Error(`Missing handwritten target: ${route}`);
 }
 
+async function cancelFreshTarget(t: Target): Promise<void> {
+  if (t.method === 'GET') return;
+  const id = /^\/campaigns\/([0-9a-f-]+)(?:\/|$)/.exec(t.url)?.[1];
+  if (id === undefined) return;
+  const reply = await hit('owner', 'GET', `/campaigns/${id}`);
+  expect(reply.status, reply.text).toBe(200);
+  const campaign = json(reply.text) as unknown as Campaign;
+  if (campaign.status !== 'cancelled' && campaign.status !== 'completed') {
+    // Keep the real per-branch active limit available for the next independent write case.
+    await move('owner', campaign, 'cancel');
+  }
+}
+
 async function historyCounts(): Promise<number[]> {
   const counts: number[] = [];
   for (const campaign of [...Object.values(campaigns), createPending]) {
@@ -295,6 +333,16 @@ beforeAll(async () => {
   who.mgrQ1 = await holder(world.a, manager, 'q1');
   who.mgrQ3 = await holder(world.a, manager, 'q3');
   who.createQ1 = await holder(world.a, creator, 'q1');
+  who.approveQ1 = await holder(
+    world.a,
+    await addRoleWithGrants(world.a, [{ permission: 'campaign.approve', scope: 'branch' }]),
+    'q1',
+  );
+  who.settingsOnly = await holder(
+    world.a,
+    await addRoleWithGrants(world.a, [{ permission: 'tenant.settings', scope: 'all' }]),
+    'q1',
+  );
   who.foreign = await holder(world.b, await addRoleWithGrants(world.b, GRANTS.owner), 'chain');
   who.noPlan = await holder(planless, planless.roleIds.owner, 'chain');
 
@@ -403,13 +451,48 @@ describe('S6 functional permission, plan, scope and tenant matrix', () => {
   }
 });
 
+describe('S6 handwritten permission column against single-permission actors', () => {
+  for (const [route, row] of Object.entries(CAMPAIGN_ROUTE_TABLE)) {
+    for (const [key, permission] of SINGLE_PERMISSIONS) {
+      it(`${key}: ${route}`, async () => {
+        // Fresh Q1 targets avoid state/version conflicts and use a Q1 segment/account. No extra
+        // grant is needed for these references: campaign.service.ts:87-95 and
+        // segment-preview.service.ts:33-37 check the caller's campaign scope directly.
+        const t = await target(route, true);
+        const expected = row.permission.includes(permission)
+          ? (SINGLE_PERMISSION_EXCEPTIONS[key]?.[route] ?? successCode(route))
+          : forbidden;
+        try {
+          const reply = await hit(key, t.method, t.url, t.body);
+          expect(codeOf(reply), `${key} holds only ${permission}: ${route}: ${reply.text}`).toBe(
+            expected,
+          );
+        } finally {
+          await cancelFreshTarget(t);
+        }
+      }, 60_000);
+    }
+  }
+
+  it('a create-only holder can resume the campaign they paused themselves', async () => {
+    const campaign = await newCampaign('scheduled');
+    const url = `/campaigns/${campaign.id}/resume`;
+    try {
+      const paused = await move('createQ1', campaign, 'pause');
+      const reply = await hit('createQ1', 'POST', url, { version: paused.version });
+      expect(codeOf(reply), reply.text).toBe('200');
+    } finally {
+      await cancelFreshTarget({ method: 'POST', url });
+    }
+  });
+});
+
 describe('S6 in-scope permission holders', () => {
   for (const route of routes) {
     it(`owner can call ${route} with a valid target`, async () => {
       const t = await target(route, true);
       const reply = await hit('owner', t.method, t.url, t.body);
-      const expected = route === 'POST /campaigns' || route === 'POST /segments' ? '201' : '200';
-      expect(codeOf(reply), reply.text).toBe(expected);
+      expect(codeOf(reply), reply.text).toBe(successCode(route));
     });
   }
 

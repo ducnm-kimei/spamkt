@@ -14,7 +14,7 @@ import {
   segmentPreviewBodySchema,
 } from '@spamkt/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { ZodType } from 'zod';
+import { z, type ZodType } from 'zod';
 import type { Reply } from '../support/http.js';
 
 const ID = '01900000-0000-7000-8000-000000000001';
@@ -63,6 +63,16 @@ const objectSamples: Record<string, unknown>[] = [
   { kind: 'never' },
   filter.appointment,
 ];
+const SAFE_LEAF_TYPES = new Set(['string', 'number', 'boolean', 'literal', 'enum', 'never']);
+// segment-filter.ts:119 uses a raw record only for these three versioned filter envelopes.
+// SegmentService.validFilter and SegmentPreviewService parse it with segmentFilterV1Schema,
+// whose strict object/union shapes are inspected separately above and exercised over HTTP below.
+// Match both the exact path and schema instance; no other record gets this exception.
+const FILTER_RECORDS = new Map<string, ZodType>([
+  ['segmentCreateSchema.filter', segmentCreateSchema.shape.filter],
+  ['segmentPatchSchema.filter.unwrap', segmentPatchSchema.shape.filter.unwrap()],
+  ['segmentPreviewBodySchema.filter.unwrap', segmentPreviewBodySchema.shape.filter.unwrap()],
+]);
 
 // Inspect the public Zod v4 shape/options/unwrap/element APIs; def.type distinguishes containers.
 interface InspectableSchema {
@@ -73,10 +83,12 @@ interface InspectableSchema {
   unwrap?: () => ZodType;
 }
 
-function inspect(schema: ZodType, path: string, seen = new Set<ZodType>()): void {
-  if (seen.has(schema)) return;
-  seen.add(schema);
+function inspect(schema: ZodType, path: string, ancestors = new Set<ZodType>()): void {
   const node = schema as unknown as InspectableSchema;
+  if (SAFE_LEAF_TYPES.has(node.def.type)) return;
+  if (ancestors.has(schema)) throw new Error(`Recursive schema at ${path}`);
+  // Track ancestors, not all visited nodes: a shared record must be checked at every use site.
+  const next = new Set(ancestors).add(schema);
   if (node.def.type === 'object') {
     expect(node.shape, `${path}: object shape`).toBeDefined();
     const catchall = node.def.catchall as unknown as InspectableSchema | undefined;
@@ -86,23 +98,61 @@ function inspect(schema: ZodType, path: string, seen = new Set<ZodType>()): void
     expect(schema.safeParse({ ...valid, phones: ['0912345678'] }).success, path).toBe(false);
     for (const [key, child] of Object.entries(node.shape!)) {
       expect(key, `${path}.${key}: forbidden recipient input`).not.toMatch(FORBIDDEN_KEY);
-      inspect(child, `${path}.${key}`, seen);
+      inspect(child, `${path}.${key}`, next);
     }
+    return;
   }
   if (node.def.type === 'union') {
-    for (const [index, option] of (node.options ?? []).entries()) {
-      inspect(option, `${path}.options[${index}]`, seen);
+    if (!node.options?.length) throw new Error(`Missing union options at ${path}`);
+    for (const [index, option] of node.options.entries()) {
+      inspect(option, `${path}.options[${index}]`, next);
     }
+    return;
   }
-  if (node.unwrap) inspect(node.unwrap(), `${path}.unwrap`, seen);
-  if (node.def.type === 'array' && node.element) inspect(node.element, `${path}[]`, seen);
+  if (['optional', 'nullable', 'default'].includes(node.def.type)) {
+    if (!node.unwrap) throw new Error(`Missing unwrap for ${node.def.type} at ${path}`);
+    inspect(node.unwrap(), `${path}.unwrap`, next);
+    return;
+  }
+  if (node.def.type === 'array') {
+    if (!node.element) throw new Error(`Missing array element at ${path}`);
+    inspect(node.element, `${path}[]`, next);
+    return;
+  }
   if (node.def.type === 'pipe') {
-    if (node.def.in) inspect(node.def.in, `${path}.in`, seen);
-    if (node.def.out) inspect(node.def.out, `${path}.out`, seen);
+    if (!node.def.in || !node.def.out) throw new Error(`Incomplete pipe at ${path}`);
+    inspect(node.def.in, `${path}.in`, next);
+    inspect(node.def.out, `${path}.out`, next);
+    return;
   }
+  if (node.def.type === 'transform' && path.endsWith('.out')) {
+    // Output transforms (trimmed campaign names/reasons) follow an inspected pipe input.
+    // A standalone transform accepting arbitrary input is deliberately not allowed.
+    return;
+  }
+  if (node.def.type === 'record') {
+    if (FILTER_RECORDS.get(path) !== schema) throw new Error(`Unapproved record at ${path}`);
+    return;
+  }
+  throw new Error(`Unhandled schema type ${node.def.type} at ${path}`);
 }
 
 describe('S6 recipient schema contract (pure)', () => {
+  it.each([
+    { type: 'record', schema: z.record(z.string(), z.unknown()) },
+    { type: 'unknown', schema: z.unknown() },
+    { type: 'any', schema: z.any() },
+    { type: 'map', schema: z.map(z.string(), z.string()) },
+  ])('fails closed on an unapproved $type node', ({ schema }) => {
+    expect(() => inspect(schema, 'unapproved')).toThrow();
+  });
+
+  it('does not allow an arbitrary record just because its path names an approved filter', () => {
+    expect(() =>
+      inspect(z.record(z.string(), z.unknown()), 'segmentCreateSchema.filter'),
+    ).toThrow();
+  });
+
   it.each(schemas)(
     '$name has no recipient identity keys and every object is strict',
     ({ name, schema, valid }) => {
@@ -116,6 +166,7 @@ describe('S6 recipient schema contract (pure)', () => {
 describe('S6 recipient HTTP contract', () => {
   let request: (method: string, url: string, body?: unknown) => Promise<Reply>;
   let codeOf: (reply: Reply) => string;
+  let json: (text: string) => Record<string, unknown>;
   let close: (() => Promise<void>) | undefined;
   let mounted: string[];
   let validCampaign: Record<string, unknown>;
@@ -139,6 +190,7 @@ describe('S6 recipient HTTP contract', () => {
     };
     mounted = driver.discover(server.app).map(({ route }) => route);
     codeOf = http.codeOf;
+    json = http.json;
     // buildWorld already supplies a campaign-enabled subscription for tenant A.
     const { a, actors } = await fixtures.buildWorld(http.bindHost);
     const owner = actors.find(({ key }) => key === 'owner');
@@ -210,6 +262,50 @@ describe('S6 recipient HTTP contract', () => {
     });
     expect(codeOf(reply), reply.text).toBe('400 BAD_REQUEST');
   });
+
+  it.each(['phones', 'zaloIds', 'uids', 'customerIds', 'recipients'])(
+    'rejects nested filter.%s on create, patch and preview, with valid-filter controls',
+    async (key) => {
+      const validFilter = { tiers: ['vip'] };
+      const invalidFilter = {
+        ...validFilter,
+        [key]: key === 'phones' ? ['0912345678'] : [ID],
+      };
+      // segment.service.ts:26-29 (create:106, patch:122) and
+      // segment-preview.service.ts:53-54 map invalid versioned filters to 400 BAD_REQUEST.
+      const create = await request('POST', '/segments', {
+        ...validSegment,
+        name: `Nested ${key}`,
+        filter: invalidFilter,
+      });
+      expect(codeOf(create), create.text).toBe('400 BAD_REQUEST');
+      const createControl = await request('POST', '/segments', {
+        ...validSegment,
+        name: `Control ${key}`,
+        filter: validFilter,
+      });
+      expect(codeOf(createControl), createControl.text).toBe('201');
+      const segment = json(createControl.text);
+      const patchBody = { version: Number(segment.version), filterVersion: 1 };
+      const patchUrl = `/segments/${String(segment.id)}`;
+      const patch = await request('PATCH', patchUrl, { ...patchBody, filter: invalidFilter });
+      expect(codeOf(patch), patch.text).toBe('400 BAD_REQUEST');
+      // The unchanged version also proves that rejecting the invalid filter did not write it.
+      const patchControl = await request('PATCH', patchUrl, { ...patchBody, filter: validFilter });
+      expect(codeOf(patchControl), patchControl.text).toBe('200');
+      expect(json(patchControl.text).filter).toEqual(validFilter);
+      const preview = await request('POST', '/segments/preview', {
+        ...validPreview,
+        filter: invalidFilter,
+      });
+      expect(codeOf(preview), preview.text).toBe('400 BAD_REQUEST');
+      const previewControl = await request('POST', '/segments/preview', {
+        ...validPreview,
+        filter: validFilter,
+      });
+      expect(codeOf(previewControl), previewControl.text).toBe('200');
+    },
+  );
 
   it('mounts no endpoint for supplying campaign recipients', () => {
     expect(
