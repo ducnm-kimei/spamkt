@@ -207,4 +207,4 @@ Giai đoạn này mọi gói `max_branches = 1` (Q-27 hoãn): quy tắc "cơ s�
 ## Câu hỏi mở
 
 - Q-07 (gộp theo Zalo ID giữa hai tài khoản), Q-27 (khách thuộc tenant khi mở nhiều cơ sở, hoãn), Q-28 (đồng ý xử lý dữ liệu da/sức khỏe) trong `open-questions.md`.
-- Mới (S7, 26/11): Q-66 import (định dạng, trùng, khách import và campaign, quyền), Q-67 export (định dạng, SĐT trong file, giới hạn).
+- Mới (S7, 26/11): Q-66 import (định dạng, trùng, khách import và campaign, quyền), Q-67 export (định dạng, SĐT trong file, giới hạn). **Chủ dự án chốt 26/11/2026: làm theo đề xuất.**
