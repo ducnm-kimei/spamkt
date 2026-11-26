@@ -7,6 +7,8 @@ import {
   CAMPAIGN_PAUSE_PATH,
   CAMPAIGN_RECIPIENTS_PATH,
   CAMPAIGN_RESUME_PATH,
+  CAMPAIGN_SCHEDULE_PATH,
+  CAMPAIGN_SUBMIT_PATH,
   CAMPAIGNS_PATH,
 } from '../lib/campaign/queries';
 import { SEGMENT_PATH, SEGMENT_PREVIEW_PATH, SEGMENTS_PATH } from '../lib/campaign/segment-queries';
@@ -45,4 +47,10 @@ it('has the create and patch operations for the wizard draft', () => {
   };
   expect(block(CAMPAIGNS_PATH)).toContain("post: operations['createCampaign']");
   expect(block(CAMPAIGN_PATH)).toContain("patch: operations['patchCampaign']");
+});
+it('has the submit and schedule paths in the generated schema', () => {
+  expect(CAMPAIGN_SUBMIT_PATH).toBe('/campaigns/{id}/submit');
+  expect(CAMPAIGN_SCHEDULE_PATH).toBe('/campaigns/{id}/schedule');
+  for (const path of [CAMPAIGN_SUBMIT_PATH, CAMPAIGN_SCHEDULE_PATH])
+    expect(schema).toContain(`'${path}':`);
 });

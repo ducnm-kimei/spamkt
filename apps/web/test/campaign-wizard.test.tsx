@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
-// S6-13e/f: campaign wizard, steps 1 (type & sending place) to 4 (schedule) and Lưu nháp.
+// S6-13e/f/g: campaign wizard, draft persistence and submit/schedule confirmation.
+import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Page from '../app/(main)/(app)/campaign/moi/page';
 import { CampaignWizard } from '../components/campaign/campaign-wizard';
+import { WizardStepConfirm } from '../components/campaign/wizard-step-confirm';
 import type { Me } from '../lib/auth/use-me';
+import { CAMPAIGN_SETTINGS_KEY } from '../lib/campaign/settings';
+import * as wizardModel from '../lib/campaign/wizard';
 import {
   json,
   managerMe,
@@ -18,6 +22,8 @@ import {
   type Call,
 } from './helpers/api-harness';
 
+const push = vi.fn();
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
 vi.mock('next/link', () => ({
   default: ({ href, children, ...props }: { href: string; children: ReactNode }) => (
     <a href={href} {...props}>
@@ -27,6 +33,8 @@ vi.mock('next/link', () => ({
 }));
 afterEach(() => {
   cleanup();
+  push.mockClear();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -35,7 +43,12 @@ const ALL = { all: true, branchIds: [], assigned: false, own: false };
 const Q1 = { all: false, branchIds: [uid(2)], assigned: false, own: false };
 const owner = {
   ...ownerMe,
-  permissions: { ...ownerMe.permissions, 'campaign.create': ALL, 'channel.view': ALL },
+  permissions: {
+    ...ownerMe.permissions,
+    'campaign.create': ALL,
+    'campaign.approve': ALL,
+    'channel.view': ALL,
+  },
 } as unknown as Me;
 const ownerNoChannel = {
   ...ownerMe,
@@ -43,7 +56,12 @@ const ownerNoChannel = {
 } as unknown as Me;
 const manager = {
   ...managerMe,
-  permissions: { ...managerMe.permissions, 'campaign.create': Q1, 'channel.view': Q1 },
+  permissions: {
+    ...managerMe.permissions,
+    'campaign.create': Q1,
+    'campaign.approve': Q1,
+    'channel.view': Q1,
+  },
 } as unknown as Me;
 
 const Q1_ACCOUNT = uid(10);
@@ -111,6 +129,7 @@ async function toContent() {
   await toAudience();
   await screen.findByRole('option', { name: 'Khách Q1' });
   await userEvent.selectOptions(await select('Segment'), uid(50));
+  await screen.findByText('312 khách phù hợp sau loại trừ an toàn');
   await next();
   await heading('Nội dung');
 }
@@ -264,11 +283,11 @@ describe('campaign wizard', () => {
     );
   });
 
-  it('has no Tiếp tục on step 4 while it is the last active step', async () => {
+  it('continues from step 4 now that the final two steps are active', async () => {
     setup();
     renderScreen(<CampaignWizard me={owner} />);
     await toSchedule();
-    expect(screen.queryByRole('button', { name: 'Tiếp tục' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Tiếp tục' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Hủy' }).getAttribute('href')).toBe('/campaign');
   });
 
@@ -685,5 +704,430 @@ describe('campaign wizard: content, schedule and draft', () => {
     const patched = calls.filter((c) => c.method === 'PATCH');
     expect(patched[0]?.body).toMatchObject({ version: 1, template: 'Chào {ten_khach}!' });
     expect(await screen.findByText('Đã lưu nháp.')).toBeTruthy();
+  });
+});
+
+const STARTS_AT = '2026-12-02T02:00:00.000Z';
+const GUARD_SETTINGS = { ...SETTINGS, maxPerCustomer7d: 1, autoPauseErrorPct: 8 };
+const DRAFT_KEPT = 'Bản nháp đã được lưu, bạn có thể mở lại để sửa.';
+const CONFLICT = 'Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.';
+const confirmButton = (name = 'Gửi duyệt') => screen.getByRole('button', { name });
+
+function setupConfirm(
+  route?: (c: Call) => Response | Promise<Response> | undefined,
+  settings = GUARD_SETTINGS,
+) {
+  let stored = { ...dto(1, 'Chào {ten_khach}'), startsAt: STARTS_AT };
+  return mockApi((c) => {
+    const overridden = route?.(c);
+    if (overridden !== undefined) return overridden;
+    if (c.path === '/channel-accounts/health') return json(health);
+    if (c.path === '/segments' && c.method === 'GET') return json(segments);
+    if (c.path === '/segments/preview')
+      return json({ ...preview, sample: [{ id: uid(60), name: 'Ngọc Anh', phone: null }] });
+    if (c.path === '/tenant/campaign') return json(settings);
+    if (c.path === '/campaigns' && c.method === 'POST') {
+      stored = { ...stored, ...c.body };
+      return json(stored, 201);
+    }
+    if (c.path === `/campaigns/${CAMPAIGN_ID}`) {
+      if (c.method === 'PATCH') stored = { ...stored, ...c.body, version: stored.version + 1 };
+      return json(stored);
+    }
+    if (c.path.endsWith('/submit') || c.path.endsWith('/schedule'))
+      return json({ ...stored, version: stored.version + 1 });
+    return undefined;
+  });
+}
+
+async function fillSchedule() {
+  fireEvent.change(screen.getByLabelText('Ngày bắt đầu'), { target: { value: '2026-12-02' } });
+  await userEvent.selectOptions(await select('Giờ bắt đầu (giờ Việt Nam)'), '09:00');
+}
+async function toGuardrails() {
+  await toSchedule();
+  await fillSchedule();
+  await next();
+  await heading('Hàng rào an toàn');
+}
+async function toConfirm() {
+  await toGuardrails();
+  await next();
+  await heading('Xác nhận');
+}
+
+describe('campaign wizard: guardrails and confirmation', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-01T01:00:00Z'));
+  });
+
+  it('lists the spa guardrails without checkboxes for the owner', async () => {
+    setupConfirm();
+    renderScreen(<CampaignWizard me={owner} />);
+    await toGuardrails();
+    expect(screen.getByText('Gửi trong khung 09:00–17:00')).toBeTruthy();
+    expect(screen.getByText('Tối đa 1 tin mỗi khách trong 7 ngày')).toBeTruthy();
+    expect(screen.getByText('Tự tạm dừng khi lỗi vượt 8%')).toBeTruthy();
+    expect(screen.getByText(/Hạn mức gửi mỗi tài khoản Zalo do nền tảng đặt/)).toBeTruthy();
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+    expect(screen.queryByText(/Đây là mức tối đa của nền tảng/)).toBeNull();
+  });
+
+  it('lists the default rules without reading settings for a manager', async () => {
+    const calls = setupConfirm();
+    renderScreen(<CampaignWizard me={manager} />);
+    await toGuardrails();
+    expect(screen.getByText('Gửi trong khung 08:00–20:00')).toBeTruthy();
+    expect(screen.getByText('Tối đa 2 tin mỗi khách trong 7 ngày')).toBeTruthy();
+    expect(screen.getByText(/Đây là mức tối đa của nền tảng/)).toBeTruthy();
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+    expect(calls.filter((c) => c.path === '/tenant/campaign')).toHaveLength(0);
+  });
+
+  it('uses default rules when the settings request fails', async () => {
+    setupConfirm((c) => (c.path === '/tenant/campaign' ? problem(500, 'INTERNAL') : undefined));
+    renderScreen(<CampaignWizard me={owner} />);
+    await toGuardrails();
+    expect(screen.getByText('Gửi trong khung 08:00–20:00')).toBeTruthy();
+    expect(screen.getByText(/Đây là mức tối đa của nền tảng/)).toBeTruthy();
+  });
+
+  it.each([
+    ['owner', owner, GUARD_SETTINGS, 'Xác nhận lên lịch', 'schedule'],
+    ['manager', manager, GUARD_SETTINGS, 'Gửi duyệt', 'submit'],
+    [
+      'manager without required approval',
+      { ...manager, permissions: { ...manager.permissions, 'tenant.settings': ALL } },
+      { ...GUARD_SETTINGS, approvalRequired: false },
+      'Xác nhận lên lịch',
+      'schedule',
+    ],
+  ] as const)('persists then confirms as %s', async (_role, me, settings, button, action) => {
+    const calls = setupConfirm(undefined, settings);
+    renderScreen(<CampaignWizard me={me} />);
+    await toConfirm();
+    expect(screen.queryByRole('button', { name: 'Tiếp tục' })).toBeNull();
+    expect(saveButton()).toBeTruthy();
+    await userEvent.click(confirmButton(button));
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith(`/campaign/${CAMPAIGN_ID}`));
+    expect(saves(calls).map((c) => [c.method, c.path])).toEqual([
+      ['POST', '/campaigns'],
+      ['POST', `/campaigns/${CAMPAIGN_ID}/${action}`],
+    ]);
+    expect(saves(calls)[0]?.body.startsAt).toBe(STARTS_AT);
+    expect(saves(calls)[1]?.body).toEqual({ version: 1 });
+  });
+
+  it('summarizes labels, preview count, local start and a text-only message', async () => {
+    const calls = setupConfirm();
+    const view = renderScreen(<CampaignWizard me={owner} />);
+    await toContent();
+    fill('<b>Chào</b> {ten_khach} tại {co_so}');
+    await next();
+    await fillSchedule();
+    await next();
+    await next();
+    await heading('Xác nhận');
+    const definitions = screen.getAllByRole('definition');
+    const entries = screen
+      .getAllByRole('term')
+      .map((term, i) => [term.textContent, definitions[i]?.textContent]);
+    expect(entries).toEqual([
+      ['Tên', 'Tri ân tháng 11'],
+      ['Loại', 'Broadcast'],
+      ['Cơ sở', 'Cơ sở Q1'],
+      ['Zalo gửi', 'Zalo Q1'],
+      ['Segment', 'Khách Q1'],
+      ['Số khách xem trước', '312 khách'],
+      ['Bắt đầu', '02/12 09:00'],
+    ]);
+    expect(screen.getByText('<b>Chào</b> Ngọc Anh tại Cơ sở Q1')).toBeTruthy();
+    expect(view.container.querySelector('b')).toBeNull();
+    expect(view.container.textContent).not.toMatch(/Đã xem|Phản hồi|Đặt lịch/);
+    expect(
+      screen.getByText(
+        'Tin chat tay luôn được gửi trước tin campaign. Số khách lúc gửi có thể khác số xem trước.',
+      ),
+    ).toBeTruthy();
+    expect(saves(calls)).toHaveLength(0);
+    expect(
+      calls.some((c) => /^\/segments\/[^/]+$/.test(c.path) && c.path !== '/segments/preview'),
+    ).toBe(false);
+  });
+
+  it('reads cached segment pages and hides the account without channel.view', () => {
+    const calls = setupConfirm();
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    function SeededSegments({ children }: { children: ReactNode }) {
+      // SignedIn establishes the session (and clears the cache) before this wrapper renders.
+      useState(() =>
+        client.setQueryData(['segments', 'list', 'active'], {
+          pages: [
+            { items: [], nextCursor: 'next' },
+            { items: [segment(50, 'Cached segment', uid(2))], nextCursor: null },
+          ],
+          pageParams: [undefined, 'next'],
+        }),
+      );
+      return children;
+    }
+    renderScreen(
+      <SeededSegments>
+        <WizardStepConfirm
+          me={ownerNoChannel}
+          draft={{ ...wizardModel.emptyWizardDraft(uid(90)), segmentId: uid(50) }}
+          preview={null}
+          startsAt={null}
+          message={null}
+        />
+      </SeededSegments>,
+      client,
+    );
+    expect(screen.getAllByRole('definition').map((item) => item.textContent)).toEqual([
+      '',
+      'Broadcast',
+      '—',
+      '—',
+      'Cached segment',
+      '—',
+      '—',
+    ]);
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each([false, true])(
+    'keeps the draft after an action error and retries (edited: %s)',
+    async (edited) => {
+      let attempts = 0;
+      const calls = setupConfirm((c) => {
+        if (c.path.endsWith('/submit') && ++attempts === 1)
+          return problem(422, 'OUTSIDE_SEND_WINDOW');
+        return undefined;
+      });
+      renderScreen(<CampaignWizard me={manager} />);
+      await toConfirm();
+      await userEvent.click(confirmButton());
+      expect(
+        (await screen.findByText('Giờ bắt đầu nằm ngoài khung giờ gửi.')).closest('[role="alert"]'),
+      ).toBeTruthy();
+      expect(screen.getByText(DRAFT_KEPT)).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'Xem campaign' }).getAttribute('href')).toBe(
+        `/campaign/${CAMPAIGN_ID}`,
+      );
+      expect(push).not.toHaveBeenCalled();
+      if (edited) {
+        await userEvent.click(screen.getByRole('button', { name: '3. Nội dung' }));
+        fill('Chào {ten_khach}!');
+        await next();
+        await next();
+        await next();
+      }
+      await userEvent.click(confirmButton());
+      await vi.waitFor(() => expect(push).toHaveBeenCalledWith(`/campaign/${CAMPAIGN_ID}`));
+      expect(saves(calls).map((c) => c.method)).toEqual(
+        edited ? ['POST', 'POST', 'PATCH', 'POST'] : ['POST', 'POST', 'POST'],
+      );
+      expect(calls.filter((c) => c.path === '/campaigns' && c.method === 'POST')).toHaveLength(1);
+      expect(saves(calls).at(-1)?.body).toEqual({ version: edited ? 2 : 1 });
+      if (edited)
+        expect(saves(calls)[2]?.body).toEqual({ version: 1, template: 'Chào {ten_khach}!' });
+    },
+  );
+
+  it.each([
+    [
+      409,
+      'CAMPAIGN_LIMIT_REACHED',
+      'Đã đạt giới hạn: tối đa 5 campaign đang lên lịch hoặc đang gửi mỗi cơ sở, 5.000 người nhận mỗi campaign.',
+    ],
+    [422, 'CAMPAIGN_SEGMENT_UNAVAILABLE', 'Segment đã lưu trữ, chọn segment khác.'],
+    [409, 'VERSION_CONFLICT', CONFLICT],
+  ] as const)('shows the exact action error for %i %s', async (status, code, text) => {
+    setupConfirm((c) => (c.path.endsWith('/submit') ? problem(status, code) : undefined));
+    renderScreen(<CampaignWizard me={manager} />);
+    await toConfirm();
+    await userEvent.click(confirmButton());
+    expect((await screen.findByText(text)).closest('[role="alert"]')).toBeTruthy();
+    expect(screen.getByText(DRAFT_KEPT)).toBeTruthy();
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it.each(['submit', 'schedule'])(
+    'reloads once after a %s conflict and waits for another click',
+    async (action) => {
+      let attempts = 0;
+      const calls = setupConfirm((c) => {
+        if (c.path.endsWith(`/${action}`) && ++attempts === 1)
+          return problem(409, 'VERSION_CONFLICT');
+        if (c.path === `/campaigns/${CAMPAIGN_ID}` && c.method === 'GET')
+          return json({ ...dto(7, 'Server content'), name: 'Server name', startsAt: STARTS_AT });
+        return undefined;
+      });
+      renderScreen(<CampaignWizard me={action === 'submit' ? manager : owner} />);
+      await toConfirm();
+      const button = action === 'submit' ? 'Gửi duyệt' : 'Xác nhận lên lịch';
+      await userEvent.click(confirmButton(button));
+      await screen.findByText('Server name');
+      expect(screen.getByText('Server content')).toBeTruthy();
+      expect(screen.getByText(CONFLICT)).toBeTruthy();
+      expect(saves(calls).map((c) => c.method)).toEqual(['POST', 'POST', 'GET']);
+      expect(push).not.toHaveBeenCalled();
+      await userEvent.click(confirmButton(button));
+      await vi.waitFor(() => expect(push).toHaveBeenCalledWith(`/campaign/${CAMPAIGN_ID}`));
+      expect(saves(calls).at(-1)?.body).toEqual({ version: 7 });
+      expect(calls.filter((c) => c.path.endsWith(`/${action}`))).toHaveLength(2);
+      expect(
+        calls.filter((c) => c.method === 'GET' && c.path.startsWith('/campaigns/')),
+      ).toHaveLength(1);
+    },
+  );
+
+  it('does not chain the action after a PATCH conflict while confirming', async () => {
+    const calls = setupConfirm((c) => {
+      if (c.method === 'PATCH') return problem(409, 'VERSION_CONFLICT');
+      if (c.path === `/campaigns/${CAMPAIGN_ID}` && c.method === 'GET')
+        return json({ ...dto(4, 'New server content'), startsAt: STARTS_AT });
+      return undefined;
+    });
+    renderScreen(<CampaignWizard me={manager} />);
+    await toContent();
+    fill('Chào {ten_khach}');
+    await userEvent.click(saveButton());
+    await screen.findByText('Đã lưu nháp.');
+    fill('Changed content');
+    await next();
+    await fillSchedule();
+    await next();
+    await next();
+    await userEvent.click(confirmButton());
+    await screen.findByText('New server content');
+    expect(screen.getByText(CONFLICT)).toBeTruthy();
+    expect(calls.filter((c) => c.path.endsWith('/submit'))).toHaveLength(0);
+    await userEvent.click(confirmButton());
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith(`/campaign/${CAMPAIGN_ID}`));
+    expect(saves(calls).at(-1)?.body).toEqual({ version: 4 });
+  });
+
+  it('returns to the first invalid step before persisting a jumped confirmation', async () => {
+    const calls = setupConfirm();
+    renderScreen(<CampaignWizard me={manager} />);
+    await toSchedule();
+    // Simulate a jump with a previously valid field cleared; schedule validation still passes.
+    const reducer = wizardModel.wizardReducer;
+    vi.spyOn(wizardModel, 'wizardReducer').mockImplementation((state, action) => ({
+      ...reducer(state, action),
+      name: '',
+    }));
+    await fillSchedule();
+    await next();
+    await next();
+    await userEvent.click(confirmButton());
+    await heading('Loại & nơi gửi');
+    expect(
+      screen.getByText('Tên campaign cần 1–120 ký tự.').closest('[role="alert"]'),
+    ).toBeTruthy();
+    expect(saves(calls)).toHaveLength(0);
+  });
+
+  it.each(['past', 'outside window'])(
+    'returns to schedule when the start becomes %s at confirmation',
+    async (reason) => {
+      const calls = setupConfirm();
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderScreen(<CampaignWizard me={owner} />, client);
+      await toConfirm();
+      if (reason === 'past') vi.setSystemTime(new Date('2026-12-03T01:00:00Z'));
+      else
+        await act(async () => {
+          client.setQueryData(CAMPAIGN_SETTINGS_KEY, {
+            ...GUARD_SETTINGS,
+            sendWindowStart: '10:00',
+          });
+        });
+      await userEvent.click(confirmButton('Xác nhận lên lịch'));
+      await heading('Lịch gửi');
+      const error =
+        reason === 'past'
+          ? 'Giờ bắt đầu phải sau thời điểm hiện tại.'
+          : 'Giờ bắt đầu nằm ngoài khung giờ gửi.';
+      expect(screen.getByText(error).closest('[role="alert"]')).toBeTruthy();
+      expect(saves(calls)).toHaveLength(0);
+    },
+  );
+
+  it.each(['draft', 'confirm'])('shares the saving lock while %s is in flight', async (first) => {
+    let release: (r: Response) => void = () => undefined;
+    const pending = new Promise<Response>((r) => {
+      release = r;
+    });
+    const calls = setupConfirm((c) =>
+      c.path === '/campaigns' && c.method === 'POST' ? pending : undefined,
+    );
+    renderScreen(<CampaignWizard me={manager} />);
+    await toConfirm();
+    await userEvent.click(first === 'draft' ? saveButton() : confirmButton());
+    expect(saveButton().getAttribute('aria-disabled')).toBe('true');
+    expect(confirmButton().getAttribute('aria-disabled')).toBe('true');
+    await userEvent.click(first === 'draft' ? confirmButton() : saveButton());
+    await userEvent.click(confirmButton());
+    expect(saves(calls)).toHaveLength(1);
+    release(json({ ...dto(1, 'Chào {ten_khach}'), startsAt: STARTS_AT }, 201));
+    if (first === 'draft') {
+      await screen.findByText('Đã lưu nháp.');
+      expect(calls.filter((c) => c.path.endsWith('/submit'))).toHaveLength(0);
+    } else await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+  });
+
+  it('reaches confirmation with Tab and sends one flow on Enter', async () => {
+    const calls = setupConfirm();
+    renderScreen(<CampaignWizard me={manager} />);
+    await toConfirm();
+    expect(document.activeElement).toBe(await heading('Xác nhận'));
+    for (let i = 0; i < 6 && document.activeElement !== confirmButton(); i += 1)
+      await userEvent.tab();
+    expect(document.activeElement).toBe(confirmButton());
+    await userEvent.keyboard('{Enter}');
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+    expect(saves(calls).map((c) => c.method)).toEqual(['POST', 'POST']);
+  });
+
+  it('keeps confirmation locked after success until navigation on a double click', async () => {
+    const calls = setupConfirm();
+    renderScreen(<CampaignWizard me={manager} />);
+    await toConfirm();
+    await userEvent.dblClick(confirmButton());
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+    expect(saves(calls).map((c) => c.method)).toEqual(['POST', 'POST']);
+    expect(confirmButton().getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('does not confirm old content if the user edits while persistence is in flight', async () => {
+    let release: (r: Response) => void = () => undefined;
+    const pending = new Promise<Response>((r) => {
+      release = r;
+    });
+    const calls = setupConfirm((c) =>
+      c.path === '/campaigns' && c.method === 'POST' ? pending : undefined,
+    );
+    renderScreen(<CampaignWizard me={manager} />);
+    await toConfirm();
+    await userEvent.click(confirmButton());
+    await userEvent.click(screen.getByRole('button', { name: '3. Nội dung' }));
+    fill('New visible content');
+    await act(async () => {
+      release(json({ ...dto(1, 'Chào {ten_khach}'), startsAt: STARTS_AT }, 201));
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(saves(calls).map((c) => c.method)).toEqual(['POST']);
+    expect(textarea().value).toBe('New visible content');
+    await next();
+    await next();
+    await next();
+    await userEvent.click(confirmButton());
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+    expect(saves(calls).map((c) => c.method)).toEqual(['POST', 'PATCH', 'POST']);
+    expect(saves(calls)[1]?.body).toEqual({ version: 1, template: 'New visible content' });
+    expect(saves(calls)[2]?.body).toEqual({ version: 2 });
   });
 });

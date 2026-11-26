@@ -674,6 +674,8 @@
     },
     "wizard": {
       "title": "Tạo campaign chăm sóc",
+      "open": "Tạo campaign",
+      "openFirst": "Tạo campaign đầu tiên",
       "back": "Campaign",
       "stepsLabel": "Các bước tạo campaign",
       "stepOf": "Bước {n}/{total} · {label}",
@@ -729,6 +731,22 @@
       "draftSaved": "Đã lưu nháp.",
       "viewDraft": "Xem campaign",
       "locked": "Không đổi được cơ sở và tài khoản Zalo sau khi đã lưu.",
+      "accountLimits": "Hạn mức gửi mỗi tài khoản Zalo do nền tảng đặt (tin/giờ, tin/ngày, thấp hơn cho khách chưa kết bạn); con số chốt sau PoC.",
+      "rulesDefault": "Đây là mức tối đa của nền tảng; spa có thể đặt chặt hơn trong Cài đặt → Campaign.",
+      "summary": {
+        "name": "Tên",
+        "kind": "Loại",
+        "branch": "Cơ sở",
+        "account": "Zalo gửi",
+        "segment": "Segment",
+        "audience": "Số khách xem trước",
+        "count": "{count} khách",
+        "start": "Bắt đầu"
+      },
+      "priorityNote": "Tin chat tay luôn được gửi trước tin campaign. Số khách lúc gửi có thể khác số xem trước.",
+      "submit": "Gửi duyệt",
+      "schedule": "Xác nhận lên lịch",
+      "draftKept": "Bản nháp đã được lưu, bạn có thể mở lại để sửa.",
       "errors": {
         "name": "Tên campaign cần 1–120 ký tự.",
         "branch": "Chọn cơ sở.",
