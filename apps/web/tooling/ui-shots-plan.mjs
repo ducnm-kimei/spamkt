@@ -10,10 +10,11 @@ import {
 import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
 import { REPORT_FIXTURE_FROM, REPORT_FIXTURE_TO } from './ui-shots-overview-fixtures.mjs';
 import { PLATFORM_FIXTURE_TENANT_ID } from './ui-shots-platform-fixtures.mjs';
+import { CAMPAIGN_FIXTURE_ID, SEGMENT_FIXTURE_ID } from './ui-shots-campaign-fixtures.mjs';
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign', steps?: ShotStep[]}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -255,6 +256,51 @@ export const routes = Object.freeze(
       fixture: 'shifts',
       steps: [],
       note: 'không có trong demo (demo chỉ có lưới #/shifts); dữ liệu giả',
+    },
+    {
+      id: 'campaign',
+      productPath: '/campaign',
+      demoHash: '#/campaigns',
+      auth: 'tenant',
+      fixture: 'campaign',
+      steps: [],
+      note: 'dữ liệu giả',
+    },
+    {
+      id: 'campaign-chi-tiet',
+      productPath: `/campaign/${CAMPAIGN_FIXTURE_ID}`,
+      demoHash: '#/campaigns',
+      auth: 'tenant',
+      fixture: 'campaign',
+      steps: [{ side: 'demo', role: 'button', name: '^Xem chi tiết' }],
+      note: 'dữ liệu giả; sản phẩm là trang, demo là hộp thoại',
+    },
+    {
+      id: 'campaign-tao',
+      productPath: '/campaign/moi',
+      demoHash: '#/campaigns',
+      auth: 'tenant',
+      fixture: 'campaign',
+      steps: [{ side: 'demo', role: 'button', name: '^Tạo campaign' }],
+      note: 'dữ liệu giả; bước 1; demo điền sẵn tên',
+    },
+    {
+      id: 'campaign-segment',
+      productPath: `/campaign/segment?sua=${SEGMENT_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'campaign',
+      steps: [{ side: 'product', role: 'button', name: '^Xem số khách' }],
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'cai-dat-campaign',
+      productPath: '/cai-dat/campaign',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'campaign',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả',
     },
     {
       id: 'customers',

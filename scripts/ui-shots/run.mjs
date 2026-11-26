@@ -32,6 +32,10 @@ import {
   shiftsFixture,
 } from '../../apps/web/tooling/ui-shots-shifts-fixtures.mjs';
 import {
+  CAMPAIGN_FIXTURE_PATTERNS,
+  campaignFixture,
+} from '../../apps/web/tooling/ui-shots-campaign-fixtures.mjs';
+import {
   PLATFORM_FIXTURE_PATTERNS,
   platformFixture,
 } from '../../apps/web/tooling/ui-shots-platform-fixtures.mjs';
@@ -77,6 +81,10 @@ const fixtures = {
   shifts: {
     patterns: SHIFTS_FIXTURE_PATTERNS,
     handler: (url, method) => shiftsFixture(url.pathname + url.search, method),
+  },
+  campaign: {
+    patterns: CAMPAIGN_FIXTURE_PATTERNS,
+    handler: (url, method) => campaignFixture(url.pathname + url.search, method),
   },
   platform: {
     patterns: PLATFORM_FIXTURE_PATTERNS,

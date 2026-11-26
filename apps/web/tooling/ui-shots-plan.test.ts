@@ -20,7 +20,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(288); // 228 + 24 work-schedule shots (S5-13e) + 16 overview/report shots (S5-17a) + 8 My Day/shift settings shots (S5-17b) + 12 platform shots (S7-19a).
+    expect(shots).toHaveLength(320); // 288 existing shots + 32 campaign shots (S6-16a).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -244,6 +244,11 @@ describe('ui-shots planner', () => {
           'bao-cao',
           'lich-cua-toi',
           'cai-dat-ca-lam',
+          'campaign',
+          'campaign-chi-tiet',
+          'campaign-tao',
+          'campaign-segment',
+          'cai-dat-campaign',
           'quan-tri-kenh-zalo',
           'quan-tri-kenh-zalo-tenant',
         ].includes(route.id)
@@ -338,6 +343,52 @@ describe('ui-shots planner', () => {
     const shots = planShots(parseArgs(['--routes', id], {}));
     expect(shots).toHaveLength(4);
     expect(shots.some((shot) => shot.side === 'demo')).toBe(false);
+  });
+
+  it.each([
+    ['campaign', '/campaign', '#/campaigns', [], 'dữ liệu giả'],
+    [
+      'campaign-chi-tiet',
+      '/campaign/0199f000-0000-7000-8000-00000000c101',
+      '#/campaigns',
+      [{ side: 'demo', role: 'button', name: '^Xem chi tiết' }],
+      'dữ liệu giả; sản phẩm là trang, demo là hộp thoại',
+    ],
+    [
+      'campaign-tao',
+      '/campaign/moi',
+      '#/campaigns',
+      [{ side: 'demo', role: 'button', name: '^Tạo campaign' }],
+      'dữ liệu giả; bước 1; demo điền sẵn tên',
+    ],
+    [
+      'campaign-segment',
+      '/campaign/segment?sua=0199f000-0000-7000-8000-00000000c201',
+      null,
+      [{ side: 'product', role: 'button', name: '^Xem số khách' }],
+      'không có trong demo; dữ liệu giả',
+    ],
+    ['cai-dat-campaign', '/cai-dat/campaign', null, [], 'không có trong demo; dữ liệu giả'],
+  ] as const)('plans the campaign route (%s)', (id, productPath, demoHash, steps, note) => {
+    expect(routes.find((route) => route.id === id)).toEqual({
+      id,
+      productPath,
+      demoHash,
+      steps,
+      note,
+      auth: 'tenant',
+      fixture: 'campaign',
+    });
+    const shots = planShots(parseArgs(['--routes', id], credentials));
+    expect(shots).toHaveLength(demoHash ? 8 : 4);
+    expect(shots.every((shot) => !shot.skipped)).toBe(true);
+    expect(shots.filter((shot) => shot.side === 'demo')).toHaveLength(demoHash ? 4 : 0);
+    expect(planShots(parseArgs(['--routes', id], {})).filter((shot) => shot.skipped)).toHaveLength(
+      4,
+    );
+    expect(routes.findIndex((route) => route.id === id)).toBeLessThan(
+      routes.findIndex((route) => route.id === 'customers'),
+    );
   });
 
   it('plans platform health shots without credentials on the platform host', () => {
