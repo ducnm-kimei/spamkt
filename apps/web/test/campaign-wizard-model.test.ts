@@ -119,7 +119,9 @@ describe('campaign wizard: schedule step', () => {
   });
   it('gives startsAt only when the schedule step is valid', () => {
     expect(draftStartsAt(valid, ctx)).toBe('2026-12-01T02:00:00.000Z');
-    expect(draftStartsAt({ ...valid, startTime: '07:00' }, ctx)).toBeNull();
+    expect(draftStartsAt({ ...valid, startTime: '07:00' }, ctx)).toBeUndefined();
+    expect(draftStartsAt({ ...valid, startTime: '' }, ctx)).toBeUndefined();
+    expect(draftStartsAt({ ...valid, startDate: '', startTime: '' }, ctx)).toBeNull();
   });
 });
 
@@ -249,6 +251,15 @@ describe('campaign wizard: request bodies', () => {
     const at = { ...saved, startsAt: '2026-12-01T09:00:00+07:00' };
     expect(patchBody(at, draft, '2026-12-01T02:00:00.000Z')).toBeNull();
     expect(patchBody(at, draft, null)).toEqual({ version: 3, startsAt: null });
+  });
+  it('keeps the saved start time while the typed one is invalid', () => {
+    const at = { ...saved, startsAt: '2026-12-01T02:00:00.000Z' };
+    expect(patchBody(at, draft, undefined)).toBeNull();
+    expect(patchBody(at, { ...draft, template: 'X' }, undefined)).toEqual({
+      version: 3,
+      template: 'X',
+    });
+    expect(createBody(valid, undefined).startsAt).toBeNull();
   });
 });
 

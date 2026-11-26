@@ -242,8 +242,15 @@ export function localToday(nowMs: number): string {
   return utcMsToLocal(nowMs).date;
 }
 
-export function draftStartsAt(d: WizardDraft, ctx: WizardContext): string | null {
-  return stepErrors('lich', d, ctx).length === 0 ? startsAtIso(d.startDate, d.startTime) : null;
+/**
+ * Start time to save with a draft: null when date and time are both empty, undefined when what
+ * was typed is not valid yet (past, outside the window, date without time) so the save leaves
+ * the stored start time as it is.
+ */
+export function draftStartsAt(d: WizardDraft, ctx: WizardContext): string | null | undefined {
+  if (d.startDate === '' && d.startTime === '') return null;
+  if (stepErrors('lich', d, ctx).length > 0) return undefined;
+  return startsAtIso(d.startDate, d.startTime) ?? undefined;
 }
 
 export function canSaveDraft(d: WizardDraft, ctx: WizardContext): boolean {
@@ -261,14 +268,15 @@ export interface SavedCampaign {
   startsAt: string | null;
 }
 
-export function createBody(d: WizardDraft, startsAt: string | null) {
+export function createBody(d: WizardDraft, startsAt: string | null | undefined) {
   return {
     name: d.name.trim(),
     branchId: d.branchId,
     channelAccountId: d.channelAccountId,
     segmentId: d.segmentId,
     template: d.template,
-    startsAt,
+    // Nothing is stored yet, so a not-yet-valid start time creates the draft without one.
+    startsAt: startsAt ?? null,
     kind: 'broadcast' as const,
   };
 }
@@ -279,7 +287,7 @@ const sameInstant = (a: string | null, b: string | null) =>
 export function patchBody(
   saved: SavedCampaign,
   d: WizardDraft,
-  startsAt: string | null,
+  startsAt: string | null | undefined,
 ): {
   version: number;
   name?: string;
@@ -292,7 +300,7 @@ export function patchBody(
   if (name !== saved.name.trim()) body.name = name;
   if (d.segmentId !== saved.segmentId) body.segmentId = d.segmentId;
   if (d.template !== saved.template) body.template = d.template;
-  if (!sameInstant(saved.startsAt, startsAt)) body.startsAt = startsAt;
+  if (startsAt !== undefined && !sameInstant(saved.startsAt, startsAt)) body.startsAt = startsAt;
   return Object.keys(body).length === 1 ? null : body;
 }
 

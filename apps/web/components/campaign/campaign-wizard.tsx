@@ -4,13 +4,15 @@
 import Link from 'next/link';
 import { useEffect, useId, useReducer, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import type { SegmentPreviewDto } from '@spamkt/shared';
+import { CAMPAIGN_ERROR_CODES, type SegmentPreviewDto } from '@spamkt/shared';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Notice } from '@/components/ui/notice';
+import { ApiError, unwrap } from '@/lib/api/client';
+import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, type Me } from '@/lib/auth/use-me';
 import { useCampaignErrorText } from '@/lib/campaign/errors';
-import { useCreateCampaign, usePatchCampaign } from '@/lib/campaign/queries';
+import { CAMPAIGN_PATH, useCreateCampaign, usePatchCampaign } from '@/lib/campaign/queries';
 import { useCampaignSettings } from '@/lib/campaign/settings';
 import {
   campaignBranches,
@@ -27,6 +29,7 @@ import {
   WIZARD_STEPS,
   wizardReducer,
   type SavedCampaign,
+  type WizardAction,
   type WizardDraft,
   type WizardStep,
 } from '@/lib/campaign/wizard';
@@ -53,7 +56,7 @@ const savedOf = (dto: SavedCampaign): SavedCampaign => ({
 
 export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
   const t = useTranslations('campaign.wizard');
-  const [draft, dispatch] = useReducer(
+  const [draft, dispatchDraft] = useReducer(
     wizardReducer,
     campaignBranches(me)[0]?.id ?? '',
     emptyWizardDraft,
@@ -67,6 +70,12 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
     null,
   );
   const saving = useRef(false);
+  const session = useAuthSession();
+  // Any edit makes an earlier "Đã lưu nháp." / error notice stale.
+  const dispatch = (action: WizardAction) => {
+    setSaveState(null);
+    dispatchDraft(action);
+  };
   const create = useCreateCampaign();
   const patch = usePatchCampaign();
   const errorText = useCampaignErrorText();
@@ -113,7 +122,24 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
         setSaved(savedOf(dto));
         setSaveState({ ok: true });
       })
-      .catch((error: unknown) => setSaveState({ ok: false, error }))
+      .catch((error: unknown) => {
+        setSaveState({ ok: false, error });
+        // Someone else changed the campaign: reload its version (the user's edits stay in the
+        // draft) so the next Lưu nháp sends only the differences against the fresh copy.
+        if (
+          saved !== null &&
+          error instanceof ApiError &&
+          error.code === CAMPAIGN_ERROR_CODES.VERSION_CONFLICT
+        ) {
+          return unwrap(
+            session.api().GET(CAMPAIGN_PATH, { params: { path: { id: saved.id } } }),
+          ).then(
+            (fresh) => setSaved(savedOf(fresh)),
+            () => undefined,
+          );
+        }
+        return undefined;
+      })
       .finally(() => {
         saving.current = false;
       });
@@ -180,7 +206,7 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
               draft={draft}
               dispatch={dispatch}
               errors={errorsOf('loai')}
-              locked={saved !== null}
+              locked={saved !== null || create.isPending || patch.isPending}
             />
           ) : null}
           {step === 'doi-tuong' ? (

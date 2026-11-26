@@ -313,7 +313,10 @@ function setupSave(post?: () => Response) {
       return json({ ...preview, sample: [{ id: uid(60), name: 'Ngọc Anh', phone: null }] });
     if (c.path === '/tenant/campaign') return json(SETTINGS);
     if (c.path === '/campaigns' && c.method === 'POST')
-      return post?.() ?? json(dto(1, String(c.body.template)), 201);
+      return (
+        post?.() ??
+        json({ ...dto(1, String(c.body.template)), startsAt: c.body.startsAt ?? null }, 201)
+      );
     if (c.path === `/campaigns/${CAMPAIGN_ID}` && c.method === 'PATCH')
       return json(dto(2, String(c.body.template)));
     return undefined;
@@ -511,5 +514,100 @@ describe('campaign wizard: content, schedule and draft', () => {
     await userEvent.click(saveButton());
     expect((await screen.findByText(text)).closest('[role="alert"]')).toBeTruthy();
     expect(screen.queryByText('Đã lưu nháp.')).toBeNull();
+  });
+
+  it('keeps the saved start time when the typed one becomes invalid', async () => {
+    const calls = setupSave();
+    renderScreen(<CampaignWizard me={owner} />);
+    await toSchedule();
+    fireEvent.change(screen.getByLabelText('Ngày bắt đầu'), { target: { value: '2026-12-02' } });
+    await screen.findByRole('option', { name: '10:00' });
+    await userEvent.selectOptions(await select('Giờ bắt đầu (giờ Việt Nam)'), '10:00');
+    await userEvent.click(saveButton());
+    await screen.findByText('Đã lưu nháp.');
+    expect(saves(calls)[0]?.body.startsAt).toBe('2026-12-02T03:00:00.000Z');
+
+    fireEvent.change(screen.getByLabelText('Ngày bắt đầu'), { target: { value: '2026-11-30' } });
+    await userEvent.click(saveButton());
+    await screen.findByText('Đã lưu nháp.');
+    expect(saves(calls)).toHaveLength(1);
+  });
+
+  it('clears the saved notice once the draft is edited', async () => {
+    setupSave();
+    renderScreen(<CampaignWizard me={owner} />);
+    await toContent();
+    fill('Chào {ten_khach}');
+    await userEvent.click(saveButton());
+    await screen.findByText('Đã lưu nháp.');
+    fill('Chào {ten_khach}!');
+    expect(screen.queryByText('Đã lưu nháp.')).toBeNull();
+  });
+
+  it('locks the branch and the account while the first save is in flight', async () => {
+    let release: (r: Response) => void = () => undefined;
+    const pending = new Promise<Response>((r) => {
+      release = r;
+    });
+    mockApi((c) => {
+      if (c.path === '/channel-accounts/health') return json(health);
+      if (c.path === '/segments' && c.method === 'GET') return json(segments);
+      if (c.path === '/segments/preview') return json(preview);
+      if (c.path === '/tenant/campaign') return json(SETTINGS);
+      if (c.path === '/campaigns' && c.method === 'POST') return pending;
+      return undefined;
+    });
+    renderScreen(<CampaignWizard me={owner} />);
+    await toContent();
+    fill('Chào {ten_khach}');
+    await userEvent.click(saveButton());
+    await userEvent.click(screen.getByRole('button', { name: '1. Loại & nơi gửi' }));
+    await heading('Loại & nơi gửi');
+    expect(screen.queryByLabelText('Cơ sở')).toBeNull();
+    expect(screen.queryByLabelText('Tài khoản Zalo gửi')).toBeNull();
+    release(json(dto(1, 'Chào {ten_khach}'), 201));
+    await screen.findByText('Đã lưu nháp.');
+  });
+
+  it('reloads the version after a conflict so the next save succeeds', async () => {
+    let patches = 0;
+    const calls = mockApi((c) => {
+      if (c.path === '/channel-accounts/health') return json(health);
+      if (c.path === '/segments' && c.method === 'GET') return json(segments);
+      if (c.path === '/segments/preview') return json(preview);
+      if (c.path === '/tenant/campaign') return json(SETTINGS);
+      if (c.path === '/campaigns' && c.method === 'POST')
+        return json(dto(1, String(c.body.template)), 201);
+      if (c.path === `/campaigns/${CAMPAIGN_ID}` && c.method === 'GET')
+        return json(dto(2, 'Chào {ten_khach}'));
+      if (c.path === `/campaigns/${CAMPAIGN_ID}` && c.method === 'PATCH') {
+        patches += 1;
+        return patches === 1
+          ? problem(409, 'VERSION_CONFLICT')
+          : json(dto(Number(c.body.version) + 1, String(c.body.template)));
+      }
+      return undefined;
+    });
+    renderScreen(<CampaignWizard me={owner} />);
+    await toContent();
+    fill('Chào {ten_khach}');
+    await userEvent.click(saveButton());
+    await screen.findByText('Đã lưu nháp.');
+    fill('Chào {ten_khach}!');
+    await userEvent.click(saveButton());
+    expect(
+      await screen.findByText('Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.'),
+    ).toBeTruthy();
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.method === 'GET' && c.path === `/campaigns/${CAMPAIGN_ID}`)).toBe(
+        true,
+      ),
+    );
+    expect(textarea().value).toBe('Chào {ten_khach}!');
+    await userEvent.click(saveButton());
+    await screen.findByText('Đã lưu nháp.');
+    const patched = calls.filter((c) => c.method === 'PATCH');
+    expect(patched).toHaveLength(2);
+    expect(patched[1]?.body).toMatchObject({ version: 2, template: 'Chào {ten_khach}!' });
   });
 });
