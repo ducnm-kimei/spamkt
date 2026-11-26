@@ -33,6 +33,7 @@ const LINK =
 
 export function ChannelHealthTenant({ id }: Readonly<{ id: string }>) {
   const t = useTranslations('platform.channelHealth.detail');
+  const h = useTranslations('platform.channelHealth');
   const c = useTranslations('channel');
   const p = useTranslations('platform');
   const format = useFormatter();
@@ -113,14 +114,32 @@ export function ChannelHealthTenant({ id }: Readonly<{ id: string }>) {
               {p(`tenants.status.${first.tenant.status}`)}
             </Badge>
           </div>
-          <Link
-            href={`/quan-tri/tenant/${first.tenant.id}`}
-            className={buttonVariants({ variant: 'secondary' })}
-          >
-            {t('openTenant')}
-          </Link>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-sm text-ink-muted">
+              {h('updated', {
+                time: format.dateTime(new Date(first.asOf), {
+                  dateStyle: 'short',
+                  timeStyle: 'short',
+                }),
+              })}
+            </span>
+            <Button
+              variant="secondary"
+              aria-disabled={health.isFetching}
+              onClick={() => void health.refetch()}
+            >
+              {h('refresh')}
+            </Button>
+            <Link
+              href={`/quan-tri/tenant/${first.tenant.id}`}
+              className={buttonVariants({ variant: 'secondary' })}
+            >
+              {t('openTenant')}
+            </Link>
+          </div>
         </header>
       ) : null}
+      {first ? <p className="text-sm text-ink-muted">{t('gateNote')}</p> : null}
       {health.isPending ? (
         <p role="status" className="text-ink-muted">
           {c('loading')}

@@ -2569,7 +2569,8 @@
         "title": "Theo tenant",
         "aria": "Sức khỏe phiên Zalo theo tenant",
         "empty": "Chưa có tài khoản Zalo nào trên nền tảng.",
-        "noMatch": "Không có tenant nào khớp bộ lọc."
+        "noMatch": "Không có tenant nào khớp bộ lọc.",
+        "showAll": "Xem tất cả tenant"
       },
       "columns": {
         "tenant": "Tenant",
@@ -2588,6 +2589,7 @@
         "copyFailed": "Không sao chép được.",
         "reasonWithCode": "{reason} ({code})",
         "notice": "Super Admin không kết nối, quét lại hay gỡ tài khoản. Liên hệ Chủ sở hữu của spa.",
+        "gateNote": "Cổng giai đoạn 4: trang chỉ cho thấy trạng thái hiện tại và số lần rớt trong 24 giờ gần nhất, không lưu lịch sử và không đếm campaign. Số campaign tự tạm dừng xem ở trang Campaign của tenant. Kết luận cổng do chủ dự án xác nhận.",
         "empty": "Tenant này chưa có tài khoản Zalo nào."
       }
     },
