@@ -110,6 +110,41 @@ async function openDialog(action: 'Duyệt' | 'Từ chối', title: string) {
 }
 
 describe('campaign review from detail', () => {
+  it.each(['draft', 'rejected', 'paused', 'auto_paused'])(
+    'links to the edit wizard for a %s campaign',
+    async (status) => {
+      setup({ campaign: () => json(detail({ status, startsAt: null })) });
+      renderDetail();
+      await ready();
+      const edit = screen.getByRole('link', { name: 'Sửa' });
+      expect(edit.getAttribute('href')).toBe(`/campaign/moi?sua=${ID}`);
+      expect(edit.parentElement?.firstElementChild).toBe(edit);
+      const note = screen.queryByText('Sửa campaign đang tạm dừng sẽ đưa campaign về Chờ duyệt.');
+      expect(note !== null).toBe(status === 'paused' || status === 'auto_paused');
+    },
+  );
+
+  it.each(['pending_approval', 'scheduled', 'running', 'completed', 'cancelled'])(
+    'hides the edit link for a %s campaign',
+    async (status) => {
+      setup({ campaign: () => json(detail({ status })) });
+      renderDetail();
+      await ready();
+      expect(screen.queryByRole('link', { name: 'Sửa' })).toBeNull();
+    },
+  );
+
+  it.each([
+    [manager, uid(3)],
+    [{ ...manager, permissions: {} }, uid(2)],
+  ] as const)('hides edit without create permission covering the branch: %#', (me, branchId) => {
+    setup();
+    renderScreen(
+      <CampaignReview campaign={detail({ status: 'draft', branchId }) as Campaign} me={me} />,
+    );
+    expect(screen.queryByRole('link', { name: 'Sửa' })).toBeNull();
+  });
+
   it('offers both decisions to an owner who did not create the pending campaign', async () => {
     setup();
     renderDetail();

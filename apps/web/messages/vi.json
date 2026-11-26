@@ -563,6 +563,8 @@
       "keep": "Giữ lại"
     },
     "review": {
+      "edit": "Sửa",
+      "editPausedNote": "Sửa campaign đang tạm dừng sẽ đưa campaign về Chờ duyệt.",
       "approve": "Duyệt",
       "reject": "Từ chối",
       "submit": "Gửi duyệt",
@@ -696,6 +698,9 @@
     },
     "wizard": {
       "title": "Tạo campaign chăm sóc",
+      "editTitle": "Sửa campaign",
+      "resubmit": "Lưu và gửi duyệt lại",
+      "notEditable": "Campaign ở trạng thái này không sửa được.",
       "open": "Tạo campaign",
       "openFirst": "Tạo campaign đầu tiên",
       "back": "Campaign",

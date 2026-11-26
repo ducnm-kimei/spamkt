@@ -16,18 +16,21 @@ import { ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, type Me } from '@/lib/auth/use-me';
 import { useCampaignErrorText } from '@/lib/campaign/errors';
+import type { Campaign } from '@/lib/campaign/model';
 import {
   CAMPAIGN_PATH,
   useCampaignAction,
   useCreateCampaign,
   usePatchCampaign,
 } from '@/lib/campaign/queries';
+import { useSegmentList } from '@/lib/campaign/segment-queries';
 import { useCampaignSettings } from '@/lib/campaign/settings';
 import {
   campaignBranches,
   canSaveDraft,
   confirmMode,
   createBody,
+  draftFromCampaign,
   draftStartsAt,
   emptyWizardDraft,
   firstInvalidStep,
@@ -35,6 +38,7 @@ import {
   patchBody,
   prevStep,
   previewMessage,
+  savedFromCampaign,
   sendWindowOf,
   STEP_LABEL,
   stepErrors,
@@ -60,21 +64,10 @@ const startedTyping = (s: WizardStep, d: WizardDraft) =>
   (s === 'noi-dung' && d.template !== '') ||
   (s === 'lich' && (d.startDate !== '' || d.startTime !== ''));
 
-const savedOf = (dto: SavedCampaign): SavedCampaign => ({
-  id: dto.id,
-  version: dto.version,
-  name: dto.name,
-  segmentId: dto.segmentId,
-  template: dto.template,
-  startsAt: dto.startsAt,
-});
-
-export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
+export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Campaign }>) {
   const t = useTranslations('campaign.wizard');
-  const [draft, dispatchDraft] = useReducer(
-    wizardReducer,
-    campaignBranches(me)[0]?.id ?? '',
-    emptyWizardDraft,
+  const [draft, dispatchDraft] = useReducer(wizardReducer, initial, (c) =>
+    c ? draftFromCampaign(c) : emptyWizardDraft(campaignBranches(me)[0]?.id ?? ''),
   );
   const [step, setStep] = useState<WizardStep>('loai');
   const [shown, setShown] = useState<ReadonlySet<WizardStep>>(new Set());
@@ -89,12 +82,16 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
     previewResult.channelAccountId === draft.channelAccountId
       ? previewResult.dto
       : null;
-  const [saved, setSaved] = useState<SavedCampaign | null>(null);
+  const [saved, setSaved] = useState<SavedCampaign | null>(() =>
+    initial ? savedFromCampaign(initial) : null,
+  );
+  const resubmit = initial?.status === 'paused' || initial?.status === 'auto_paused';
   const [busy, setBusy] = useState<'draft' | 'confirm' | null>(null);
   const [saveState, setSaveState] = useState<{ ok: true } | { ok: false; error: unknown } | null>(
     null,
   );
   const saving = useRef<'draft' | 'confirm' | null>(null);
+  const enteredStepAt = useRef(Number.NEGATIVE_INFINITY);
   // Counts the user's edits, so a save that settles after later typing does not claim "saved".
   const edits = useRef(0);
   const session = useAuthSession();
@@ -115,6 +112,14 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
   const action = useCampaignAction(mode);
   const sendWindow = sendWindowOf(settings.data ?? null);
   const ctx = { nowMs: Date.now(), window: sendWindow };
+  const segments = useSegmentList('active', !!initial || step === 'doi-tuong');
+  const segmentAvailable = segments.data?.pages.some((page) =>
+    page.items.some(
+      (s) => s.id === draft.segmentId && (s.branchId === draft.branchId || s.branchId === null),
+    ),
+  );
+  // Match step 2's placeholder when the saved segment is absent from the active options.
+  const checkedDraft = initial && !segmentAvailable ? { ...draft, segmentId: '' } : draft;
   const headingRef = useRef<HTMLHeadingElement>(null);
   const focusedStep = useRef(step);
 
@@ -130,24 +135,26 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
   const current = WIZARD_STEPS.indexOf(step);
   const label = t(`steps.${STEP_LABEL[step]}`);
   const errorsOf = (s: WizardStep) =>
-    shown.has(s) || startedTyping(s, draft) ? stepErrors(s, draft, ctx) : [];
-  const saveAllowed = canSaveDraft(draft, ctx);
+    shown.has(s) || startedTyping(s, checkedDraft) ? stepErrors(s, checkedDraft, ctx) : [];
+  const saveAllowed = canSaveDraft(checkedDraft, ctx);
   const branchName = me.branches.find((b) => b.id === draft.branchId)?.name ?? '';
   const goTo = (target: WizardStep) => {
-    if (saving.current !== 'confirm') setStep(target);
+    if (saving.current === 'confirm' || target === step) return;
+    enteredStepAt.current = Date.now();
+    setStep(target);
   };
 
   const saveDraft = async (intent: 'draft' | 'confirm') => {
-    if (saving.current) return;
+    if (saving.current || (resubmit && intent === 'draft')) return;
     const context = { ...ctx, nowMs: Date.now() };
     if (intent === 'confirm') {
-      const invalid = firstInvalidStep(draft, context, 'xac-nhan');
+      const invalid = firstInvalidStep(checkedDraft, context, 'xac-nhan');
       if (invalid !== null) {
-        setStep(invalid);
+        goTo(invalid);
         setShown((prev) => new Set(prev).add(invalid));
         return;
       }
-    } else if (!canSaveDraft(draft, context)) return;
+    } else if (!canSaveDraft(checkedDraft, context)) return;
     const startsAt =
       intent === 'confirm'
         ? startsAtIso(draft.startDate, draft.startTime)
@@ -165,12 +172,12 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
           saved !== null && body !== null
             ? await patch.mutateAsync({ id: saved.id, body })
             : await create.mutateAsync(createBody(draft, startsAt));
-        persisted = savedOf(dto);
+        persisted = savedFromCampaign(dto);
         setSaved(persisted);
       }
       if (edits.current !== editsAtStart) return;
       if (intent === 'confirm' && persisted !== null) {
-        await action.mutateAsync({ id: persisted.id, version: persisted.version });
+        if (!resubmit) await action.mutateAsync({ id: persisted.id, version: persisted.version });
         router.push(`/campaign/${persisted.id}`);
         navigating = true;
       } else setSaveState({ ok: true });
@@ -190,7 +197,7 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
         ).then(
           (fresh) => {
             if (edits.current === editsAtReload) {
-              const copy = savedOf(fresh);
+              const copy = savedFromCampaign(fresh);
               setSaved(copy);
               dispatchDraft({ type: 'load', saved: copy });
             }
@@ -209,25 +216,27 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
 
   const goNext = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (saving.current) return;
+    // Touch browsers may report detail=1 for both taps. Protect forward moves and confirmation
+    // with the time the step was entered, including keyboard form submission.
+    if (saving.current || Date.now() - enteredStepAt.current < 500) return;
     if (step === 'xac-nhan') {
       void saveDraft('confirm');
       return;
     }
-    if (stepErrors(step, draft, ctx).length > 0) {
+    if (stepErrors(step, checkedDraft, ctx).length > 0) {
       setShown((prev) => new Set(prev).add(step));
       return;
     }
-    if (forward !== null) setStep(forward);
+    if (forward !== null) goTo(forward);
   };
 
   return (
     <div className="flex flex-col gap-4">
       <Button asChild variant="ghost" size="sm" className="self-start">
-        <Link href="/campaign">← {t('back')}</Link>
+        <Link href={initial ? `/campaign/${initial.id}` : '/campaign'}>← {t('back')}</Link>
       </Button>
       <Card className="mx-auto w-full max-w-3xl gap-5 px-[22px] phone:px-[18px]">
-        <h1 className="text-xl font-semibold text-ink">{t('title')}</h1>
+        <h1 className="text-xl font-semibold text-ink">{t(initial ? 'editTitle' : 'title')}</h1>
         <ol
           aria-label={t('stepsLabel')}
           className="flex flex-wrap gap-x-4 gap-y-1 text-sm phone:hidden"
@@ -356,15 +365,17 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
               <Link href="/campaign">{t('cancel')}</Link>
             </Button>
             <div className="flex flex-wrap justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                aria-disabled={!saveAllowed || busy !== null || undefined}
-                aria-describedby={saveAllowed ? undefined : hintId}
-                onClick={() => void saveDraft('draft')}
-              >
-                {t('saveDraft')}
-              </Button>
+              {resubmit ? null : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-disabled={!saveAllowed || busy !== null || undefined}
+                  aria-describedby={saveAllowed ? undefined : hintId}
+                  onClick={() => void saveDraft('draft')}
+                >
+                  {t('saveDraft')}
+                </Button>
+              )}
               {back === null ? null : (
                 <Button
                   variant="outline"
@@ -383,7 +394,7 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
                     if (event.detail > 1) event.preventDefault();
                   }}
                 >
-                  {t(mode)}
+                  {t(resubmit ? 'resubmit' : mode)}
                 </Button>
               ) : forward === null ? null : (
                 <Button key="next" type="submit">
@@ -392,7 +403,7 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
               )}
             </div>
           </div>
-          {saveAllowed ? null : (
+          {saveAllowed || resubmit ? null : (
             <p id={hintId} className="text-sm text-ink-muted">
               {t('draftHint')}
             </p>

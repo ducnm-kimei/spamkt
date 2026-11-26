@@ -4,6 +4,7 @@ import {
   canSaveDraft,
   confirmMode,
   createBody,
+  draftFromCampaign,
   draftStartsAt,
   emptyWizardDraft,
   firstInvalidStep,
@@ -13,6 +14,7 @@ import {
   patchBody,
   prevStep,
   previewMessage,
+  savedFromCampaign,
   sendWindowOf,
   startsAtIso,
   stepErrors,
@@ -177,6 +179,30 @@ describe('campaign wizard: template editing and preview', () => {
 });
 
 describe('campaign wizard: draft state', () => {
+  it.each([
+    ['2026-12-02T02:00:00.000Z', '2026-12-02', '09:00'],
+    ['2026-12-01T23:30:00.000Z', '2026-12-02', '06:30'],
+    [null, '', ''],
+    ['x', '', ''],
+  ])('prefills a campaign starting at %s in Vietnam time', (startsAt, startDate, startTime) => {
+    const campaign = { ...saved, branchId: uid(2), channelAccountId: uid(5), startsAt };
+    expect(draftFromCampaign(campaign)).toEqual({
+      name: saved.name,
+      branchId: uid(2),
+      channelAccountId: uid(5),
+      segmentId: saved.segmentId,
+      template: saved.template,
+      startDate,
+      startTime,
+    });
+  });
+  it('takes a separate saved snapshot with the current version and editable fields', () => {
+    const campaign = { ...saved, branchId: uid(2), channelAccountId: uid(5) };
+    const snapshot = savedFromCampaign(campaign);
+    expect(snapshot).toEqual(saved);
+    expect(snapshot).not.toBe(campaign);
+    expect(patchBody(snapshot, draftFromCampaign(campaign), null)).toBeNull();
+  });
   it('clears account and segment when the branch changes', () => {
     const next = wizardReducer(valid, { type: 'branch', branchId: uid(3) });
     expect(next).toEqual({ ...valid, branchId: uid(3), channelAccountId: '', segmentId: '' });

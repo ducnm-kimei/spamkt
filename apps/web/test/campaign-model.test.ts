@@ -9,6 +9,7 @@ import {
   campaignCovers,
   canCancel,
   canDecide,
+  canEdit,
   canPause,
   canResume,
   canSchedule,
@@ -202,6 +203,34 @@ describe('campaign review rules', () => {
     branchId = 'branch-a',
     createdBy = 'creator',
   ): Pick<Campaign, 'status' | 'branchId' | 'createdBy'> => ({ status, branchId, createdBy });
+
+  it.each([
+    ['draft', true],
+    ['rejected', true],
+    ['paused', true],
+    ['auto_paused', true],
+    ['pending_approval', false],
+    ['scheduled', false],
+    ['running', false],
+    ['completed', false],
+    ['cancelled', false],
+  ] as const)('canEdit: %s', (status, expected) => {
+    expect(canEdit(campaign(status), actor({ 'campaign.create': BRANCH }))).toBe(expected);
+    expect(canEdit(campaign(status, 'branch-b'), actor({ 'campaign.create': ALL }))).toBe(expected);
+  });
+
+  it('requires campaign.create covering the campaign branch to edit', () => {
+    expect(canEdit(campaign('draft', 'branch-b'), actor({ 'campaign.create': BRANCH }))).toBe(
+      false,
+    );
+    const revoked: Me['permissions'][] = [
+      {},
+      { 'campaign.create': NONE },
+      { 'campaign.approve': ALL },
+    ];
+    for (const permissions of revoked)
+      expect(canEdit(campaign('draft'), actor(permissions))).toBe(false);
+  });
 
   it.each(['campaign.create', 'campaign.approve'] as const)('covers the branch for %s', (key) => {
     expect(campaignCovers(actor({ [key]: ALL }), key, 'branch-b')).toBe(true);
