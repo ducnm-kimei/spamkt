@@ -27,7 +27,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (the sprint tier of local CI) runs at once. Phase tests (make test-paths) and the PR/task tiers do not take it (16/11/2026). Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull workflow-stable-fallback cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -422,9 +422,12 @@ workflow-stable-oc: ## workflow-stable-bg with OpenCode as the code writer on a 
 	@test -n "$(T)" || (echo "usage: make workflow-stable-oc T=S6|S6-11 [MERGE=owner] [OC_MODEL=gpt-6.1-sol]" && exit 1)
 	@COOK2_IMPLEMENTER=opencode COOK2_OC_MODEL="$(or $(OC_MODEL),gpt-6.1-sol)" $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
-workflow-stable-ocfull: ## workflow-stable-bg with OpenCode (sol) in EVERY role (orchestrate, brainstorm, plan, code, review); also what a run falls back to when Claude hits its usage limit (COOK2_LIMIT_FALLBACK=off disables)
+workflow-stable-ocfull: ## workflow-stable-bg with OpenCode (sol) in EVERY role (orchestrate, brainstorm, plan, code, review); also what a run falls back to when Claude hits its usage limit if the owner switched make workflow-stable-fallback V=on
 	@test -n "$(T)" || (echo "usage: make workflow-stable-ocfull T=S6|S6-11 [MERGE=owner] [OC_MODEL=gpt-6.1-sol]" && exit 1)
 	@COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode COOK2_OC_MODEL="$(or $(OC_MODEL),gpt-6.1-sol)" $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+
+workflow-stable-fallback: ## Owner switch: on|off = when Claude hits its usage limit the run continues on full OpenCode (unsandboxed third-party orchestrator, R0/R1 merges only) instead of waiting for the reset. Default off. Usage: make workflow-stable-fallback V=on
+	@case "$(V)" in on|off) mkdir -p .cook2 && printf '%s\n' "$(V)" > .cook2/limit-fallback && echo "limit fallback: $(V) (.cook2/limit-fallback; takes effect at the next Claude limit, running runners read it then)" ;; *) echo "usage: make workflow-stable-fallback V=on|off (now: $$(cat .cook2/limit-fallback 2>/dev/null || echo off))"; exit 1 ;; esac
 
 cook2-stop: ## Stop the /cook2 runner of T: closes its session, leftover helpers and containers, stops its stack
 	@test -n "$(T)" || (echo "usage: make cook2-stop T=S2" && exit 1)

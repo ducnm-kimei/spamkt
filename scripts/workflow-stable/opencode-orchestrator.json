@@ -27,7 +27,16 @@
       "*volume rm*": "deny",
       "*volume prune*": "deny",
       "*-p spamkt *": "deny",
-      "*git branch -f*": "deny"
+      "*git branch -f*": "deny",
+      "*COOK2_FULL_OC*": "deny",
+      "*--auto R3*": "deny",
+      "*--auto R2*": "deny",
+      "*--auto=R*": "deny",
+      "git -C* push*": "deny",
+      "git --git-dir* push*": "deny",
+      "*curl*pulls*merge*": "deny",
+      "*api.github.com*merge*": "deny",
+      "*unset *COOK2*": "deny"
     },
     "edit": {
       "*": "allow",
@@ -44,7 +53,15 @@
       "scripts/workflow-stable/model.py": "deny",
       ".claude/settings.json": "deny",
       ".claude/settings.local.json": "deny",
-      ".claude/hooks/*": "deny"
+      ".claude/hooks/*": "deny",
+      "scripts/cook2-helpers/*": "deny",
+      "scripts/cook3-helpers/*": "deny",
+      "scripts/workflow-stable/opencode-orchestrator.json": "deny",
+      "scripts/workflow-stable/oc-backend.sh": "deny",
+      "scripts/workflow-stable/opencode.sh": "deny",
+      "scripts/cook2-runner.sh": "deny",
+      "scripts/cook2-lanes.sh": "deny",
+      "scripts/cook-notify.sh": "deny"
     }
   },
   "agent": {

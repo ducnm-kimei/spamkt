@@ -41,7 +41,7 @@ Khác bản workshopman-crm: spamkt không có chế độ `parallel` tạm dừ
 
 ## 5. Biến thể: full OpenCode (và dự phòng khi Claude hết token)
 
-`make workflow-stable-ocfull T=S6` chạy cả luồng bằng OpenCode (`gpt-6.1-sol`, reviewer `gpt-6-astra`). Đây cũng là chỗ runner tự chuyển sang khi Claude chạm usage limit (thay vì ngủ tới giờ reset), rồi tự quay lại Claude sau mốc reset; tắt bằng `COOK2_LIMIT_FALLBACK=off`. Khác biệt và giới hạn (không Remote Control, không `guard.py`, quyền thay bằng cấu hình OpenCode) ở mục "Luồng full OpenCode" của skill.
+`make workflow-stable-ocfull T=S6` chạy cả luồng bằng OpenCode (`gpt-6.1-sol`, reviewer `gpt-6-astra`). Đây cũng là chỗ runner tự chuyển sang khi Claude chạm usage limit (thay vì ngủ tới giờ reset), rồi tự quay lại Claude sau mốc reset; chỉ khi chủ dự án bật công tắc `make workflow-stable-fallback V=on` (mặc định tắt). **Rủi ro chủ dự án chấp nhận khi bật:** phiên điều phối OpenCode không sandbox, có token gh/docker, danh sách chặn lách được (biến `COOK2_FULL_OC`, `git -C . push`, `curl` API GitHub, ghi script rồi chạy), và dev không có branch protection ở phía GitHub. Giảm nhẹ: chỉ merge R0/R1 (cổng), `opencode run --pure`, denies trong `opencode-orchestrator.json`, review bằng `ws-reviewer`, PR gắn `owner-spot-check`. Khác biệt và giới hạn (không Remote Control, không `guard.py`, quyền thay bằng cấu hình OpenCode) ở mục "Luồng full OpenCode" của skill.
 
 ## 6. Cách chạy
 

@@ -686,7 +686,7 @@ while :; do
   fi
 
   wait=$(limit_wait "$out")
-  if [ -n "$wait" ] && [ "$ORCH" != opencode ] && [ "${COOK2_LIMIT_FALLBACK:-on}" != off ] && oc_check; then
+  if [ -n "$wait" ] && [ "$ORCH" != opencode ] && [ "${COOK2_LIMIT_FALLBACK:-$(cat "$MAIN/.cook2/limit-fallback" 2>/dev/null || echo off)}" = on ] && oc_check; then
     # Claude is out of tokens: do not sleep until the reset, run the WHOLE flow on OpenCode until then (oc-backend.sh).
     [ "$wait" -lt 0 ] && wait=$FALLBACK_WAIT
     printf '%s %s\n' "$(( $(date +%s) + wait + BUFFER ))" "$IMPL" > "$FALLBACK_FILE"
