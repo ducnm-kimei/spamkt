@@ -128,11 +128,12 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
       })
       .catch((error: unknown) => {
         setSaveState({ ok: false, error });
-        // Someone else changed the campaign: reload the server copy into the saved state (fresh
-        // version) and, unless the user typed while the reload was in flight, into the draft too
-        // (the unsaved edits are dropped), so the next Lưu nháp cannot overwrite the colleague's
-        // change with stale values. Text typed during the reload is kept. The conflict notice
-        // stays either way.
+        // Someone else changed the campaign: reload the server copy into both the saved state
+        // (fresh version) and the draft (the unsaved edits are dropped), so the next Lưu nháp
+        // cannot overwrite the colleague's change with stale values. If the user typed while the
+        // reload was in flight, keep their text and the old saved copy (old version) instead: the
+        // draft still holds stale fields, so the next Lưu nháp must hit 409 again and reload.
+        // The conflict notice stays either way.
         if (
           saved !== null &&
           error instanceof ApiError &&
@@ -143,9 +144,11 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
             session.api().GET(CAMPAIGN_PATH, { params: { path: { id: saved.id } } }),
           ).then(
             (fresh) => {
-              const copy = savedOf(fresh);
-              setSaved(copy);
-              if (edits.current === editsAtReload) dispatchDraft({ type: 'load', saved: copy });
+              if (edits.current === editsAtReload) {
+                const copy = savedOf(fresh);
+                setSaved(copy);
+                dispatchDraft({ type: 'load', saved: copy });
+              }
               // Typing cleared the notice; the conflict still stands, so show it again.
               setSaveState({ ok: false, error });
             },

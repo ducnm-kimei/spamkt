@@ -607,12 +607,12 @@ describe('campaign wizard: content, schedule and draft', () => {
     expect(screen.getByLabelText<HTMLInputElement>('Tên campaign').value).toBe('Server name');
   });
 
-  it('keeps what the user typed while the conflict reload was in flight', async () => {
+  it('keeps what the user typed during the conflict reload and keeps the old version', async () => {
     let release: (r: Response) => void = () => undefined;
     const pendingGet = new Promise<Response>((r) => {
       release = r;
     });
-    mockApi((c) => {
+    const calls = mockApi((c) => {
       if (c.path === '/channel-accounts/health') return json(health);
       if (c.path === '/segments' && c.method === 'GET') return json(segments);
       if (c.path === '/segments/preview') return json(preview);
@@ -645,6 +645,14 @@ describe('campaign wizard: content, schedule and draft', () => {
       'Tri ân tháng 11 (mới)',
     );
     expect(screen.getByText(conflict)).toBeTruthy();
+    // The draft still holds the stale template, so the saved copy must keep the old version:
+    // the next Lưu nháp hits 409 again instead of overwriting the colleague's change.
+    await userEvent.click(saveButton());
+    await vi.waitFor(() => expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(2));
+    const last = calls.filter((c) => c.method === 'PATCH')[1];
+    expect(last?.body.version).toBe(1);
+    expect(last?.body.template).toBe('Chào {ten_khach}!');
+    expect(await screen.findByText(conflict)).toBeTruthy();
   });
 
   it('does not report saved when the draft changed while the save was in flight', async () => {
