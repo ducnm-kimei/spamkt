@@ -152,7 +152,7 @@ test-suite: test-db
 
 sprint-gate: ## Heavy level: make sprint-gate S=S3 (whole make test, build-images, E2E smoke on origin/dev)
 	@test -n "$(S)" || { echo "usage: make sprint-gate S=S3"; exit 2; }
-	bash scripts/cook2-helpers/sprint-gate.sh $(S)
+	bash scripts/workflow-stable/sprint-gate.sh $(S)
 
 # Phase check (cook2 verify.sh): only the given test paths, no test-sql, no test-migrate-gate. The whole
 # suite (make test) runs once per task at the task gate. Usage: make test-paths P="apps/api/test/push/ apps/api/test/rbac/"
@@ -244,13 +244,11 @@ test-db: ## Create (once) and migrate the test database TEST_DB (part of make te
 lint: hooks-test ## ESLint + Prettier check (workspace typecheck joins with the first workspace), after the hook tests
 	$(TOOLS) npm run lint
 
-hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the cook3 helpers and sprint-report.py, host python3, no Docker
+hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the workflow-stable helpers (model policy, sprint-report) and phase.test.sh, host python3, no Docker
 	python3 -m unittest discover -s .claude/hooks/test -p 'test_*.py'
 	python3 -m unittest discover -s .github/scripts/test -p 'test_*.py'
-	python3 -m unittest discover -s scripts/cook3-helpers -p 'test_*.py'
-	python3 -m unittest discover -s scripts/cook2-helpers -p 'test_*.py'
-	bash scripts/cook3-helpers/phase.test.sh
-	bash scripts/cook2-helpers/codex.test.sh
+	python3 -m unittest discover -s scripts/workflow-stable -p 'test_*.py'
+	bash scripts/workflow-stable/phase.test.sh
 
 fmt: ## Prettier on maintained code and config
 	$(TOOLS) npm run fmt
@@ -394,22 +392,7 @@ zalo-reset: ## Stop the gateway and DELETE its saved Zalo sessions, quota and de
 zalo-replay-dead: ## Re-drive one account's dead-lettered Zalo raw entries, idempotent (ARGS="--account <uuid> [--id <dead id>]... [--code <code>]... [--dry-run]"; TEST account only)
 	$(COMPOSE) --profile zalo run --rm --build zalo-gateway node --conditions=@spamkt/source --import @swc-node/register/esm-register src/tools/replay-dead.ts $(ARGS)
 
-cook: ## Run /cook in the background with Remote Control, auto-resume after Claude usage-limit resets (T=S0 or T=S0-03)
-	@test -n "$(T)" || (echo "usage: make cook T=S0" && exit 1)
-	@test "$(COOK_V1)" = 1 || (echo "make cook: cook v1 is retired since 09/11/2026, use make cook2 T=$(T) (COOK_V1=1 to force)" && exit 1)
-	@scripts/cook-runner.sh --check
-	@if command -v caffeinate >/dev/null 2>&1; then exec caffeinate -dims scripts/cook-runner.sh $(T); \
-	elif command -v systemd-inhibit >/dev/null 2>&1 && systemd-inhibit --what=idle:sleep true 2>/dev/null; then \
-	  exec systemd-inhibit --what=idle:sleep --why="cook $(T)" scripts/cook-runner.sh $(T); \
-	else exec scripts/cook-runner.sh $(T); fi
-
-cook-status: ## Where /cook is now: state, runner log, progress log, open PRs, progress issue (T=S0)
-	@scripts/cook-progress.sh status $(or $(T),S0)
-
-cook-check: ## Check the tools make cook needs (claude, codex, gh, docker, python3, curl)
-	@scripts/cook-runner.sh --check
-
-# cook2 (.claude/skills/cook2/SKILL.md): Claude plans and reviews, Codex writes code, in its own worktree
+# workflow-stable (.claude/skills/workflow-stable/SKILL.md, docs/plan/workflow/workflow-stable.md): Claude plays every role, in its own worktree
 # ../spamkt-cook2-<t> with its own Compose project. COOK2_AWAKE keeps the machine awake (the screen may sleep):
 # caffeinate -ims (macOS); systemd-inhibit idle:sleep, or idle only when polkit denies sleep to a non-seat session (Linux).
 COOK2_AWAKE = if command -v caffeinate >/dev/null 2>&1; then set -- caffeinate -ims; \
@@ -420,50 +403,18 @@ COOK2_AWAKE = if command -v caffeinate >/dev/null 2>&1; then set -- caffeinate -
 	else set --; fi
 # Built in the shell: make's word functions (abspath, notdir) split a path with spaces ("World War").
 COOK2_WT = $(shell printf '%s/%s-cook2-%s' "$$(dirname "$(CURDIR)")" "$$(basename "$(CURDIR)")" "$$(printf '%s' '$(T)' | tr '[:upper:]' '[:lower:]')")
-cook2: ## Run /cook2 in the background (T=S2 or T=S2-03, MERGE=owner to never auto-merge), Remote Control cook2-<T>
-	@test -n "$(T)" || (echo "usage: make cook2 T=S2 [MERGE=owner]" && exit 1)
+workflow-stable: ## Run /workflow-stable (the only flow): a sprint (T=S6) or ONE task (T=S6-11); MERGE=owner to never auto-merge; Remote Control cook2-<T>
+	@test -n "$(T)" || (echo "usage: make workflow-stable T=S6|S6-11 [MERGE=owner]" && exit 1)
 	@scripts/cook2-runner.sh --check $(T)
 	@$(COOK2_AWAKE); exec "$$@" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto)
 
-cook2-bg: ## make cook2 detached from this terminal or tool session, output in .cook2/make-cook2-<T>.out
-	@test -n "$(T)" || (echo "usage: make cook2-bg T=S2 [MERGE=owner]" && exit 1)
+workflow-stable-bg: ## make workflow-stable detached from this terminal or tool session, output in .cook2/make-cook2-<T>.out
+	@test -n "$(T)" || (echo "usage: make workflow-stable-bg T=S6 [MERGE=owner]" && exit 1)
 	@scripts/cook2-runner.sh --check $(T) >/dev/null
 	@mkdir -p .cook2
 	@$(COOK2_AWAKE); \
 	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
-	@echo "cook2 $(T) started; make cook2-status T=$(T), stop with make cook2-stop T=$(T)"
-
-# cook3 (.claude/skills/cook3/SKILL.md): the cook2 runner with COOK_FLOW=3, CLAUDE writes the code instead of Codex
-# (no Codex needed). The flow is recorded per target (.cook2/<T>/flow in the control worktree), so a later
-# make cook2-bg on the same target keeps cook3; COOK_FLOW=2 make cook2-bg T=<T> switches back explicitly.
-cook3: ## Run /cook3 (cook2 with Claude implementing, no Codex) in the background: T=S2 or T=S2-03, MERGE=owner
-	@test -n "$(T)" || (echo "usage: make cook3 T=S2 [MERGE=owner]" && exit 1)
-	@COOK_FLOW=3 $(MAKE) --no-print-directory cook2 T=$(T) MERGE=$(MERGE)
-
-cook3-bg: ## make cook3 detached from this terminal or tool session; status/stop with make cook2-status|cook2-stop T=<T>
-	@test -n "$(T)" || (echo "usage: make cook3-bg T=S2 [MERGE=owner]" && exit 1)
-	@COOK_FLOW=3 $(MAKE) --no-print-directory cook2-bg T=$(T) MERGE=$(MERGE)
-
-# cook4 (.claude/skills/cook4/SKILL.md): cook2 with Codex on a third-party API key instead of the ChatGPT login.
-# COOK4_CODEX_HOME is a CODEX_HOME whose config.toml names an API model_provider with env_key, and whose env file
-# holds that key (scripts/cook2-helpers/codex.sh). Recorded per target like the flow; no codex login needed.
-COOK4_CODEX_HOME ?= $(HOME)/.codex-acc2
-cook4: ## Run /cook4 (cook2, Codex on the API key profile COOK4_CODEX_HOME) in the background: T=S2 or T=S2-03, MERGE=owner
-	@test -n "$(T)" || (echo "usage: make cook4 T=S2 [MERGE=owner] [COOK4_CODEX_HOME=dir]" && exit 1)
-	@COOK_FLOW=4 COOK4_CODEX_HOME="$(COOK4_CODEX_HOME)" $(MAKE) --no-print-directory cook2 T=$(T) MERGE=$(MERGE)
-
-cook4-bg: ## make cook4 detached from this terminal or tool session; status/stop with make cook2-status|cook2-stop T=<T>
-	@test -n "$(T)" || (echo "usage: make cook4-bg T=S2 [MERGE=owner] [COOK4_CODEX_HOME=dir]" && exit 1)
-	@COOK_FLOW=4 COOK4_CODEX_HOME="$(COOK4_CODEX_HOME)" $(MAKE) --no-print-directory cook2-bg T=$(T) MERGE=$(MERGE)
-
-cook2-xc: ## cook2-bg with OpenCode (not Codex) as implementer on a third-party API key (~/.codex-acc2); Claude account = this shell's CLAUDE_CONFIG_DIR
-	@test -n "$(T)" || (echo "usage: make cook2-xc T=S3 [MERGE=owner]" && exit 1)
-	@f="$${COOK2_XC_ENV:-$$HOME/.codex-acc2/env}"; \
-	test -r "$$f" || { echo "cook2-xc: $$f missing (THIRDPARTY_API_KEY=...; config in $$HOME/.codex-acc2/config.toml)"; exit 1; }; \
-	set -a; . "$$f"; set +a; \
-	h="$${COOK2_XC_HOME:-$$HOME/.codex-acc2}"; \
-	CODEX_HOME="$$h" COOK4_CODEX_HOME="$$h" COOK4_AGENT=opencode COOK4_OC_MODEL="$${COOK4_OC_MODEL:-gpt-6-astra}" \
-	$(MAKE) --no-print-directory cook2-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+	@echo "workflow-stable $(T) started; make cook2-status T=$(T), stop with make cook2-stop T=$(T)"
 
 cook2-stop: ## Stop the /cook2 runner of T: closes its session, leftover helpers and containers, stops its stack
 	@test -n "$(T)" || (echo "usage: make cook2-stop T=S2" && exit 1)
@@ -484,7 +435,7 @@ cook2-lanes: ## How many cook2 lanes run now: task, step, Remote Control name of
 
 cook2-board: ## Sprint board of the lanes (T=S6): running, hung, waiting for the owner; HEAL=1 restarts hung lanes
 	@test -n "$(T)" || (echo "usage: make cook2-board T=S6 [HEAL=1]" && exit 1)
-	@scripts/cook2-helpers/sprint-board.sh $(T) $(if $(HEAL),--heal)
+	@scripts/workflow-stable/sprint-board.sh $(T) $(if $(HEAL),--heal)
 
 cook2-account: ## Pinned Claude account of this repo, each live cook2 runner with its account, paused runs
 	@scripts/cook2-account.sh status

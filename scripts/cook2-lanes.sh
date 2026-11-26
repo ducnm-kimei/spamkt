@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Parallel lanes for cook2/cook3/cook4 (ported from workshopman-crm, 24/11/2026): a sprint run (the leader, target S6)
+# Parallel lanes for workflow-stable (ported from workshopman-crm, 24/11/2026): a sprint run (the leader, target S6)
 # hands each task to its own task runner (a "lane", target S6-03), at most COOK2_MAX_PARALLEL task runners at a time
 # (default 3; cook2-runner.sh enforces it too). The sprint runner itself is not counted: 3 lanes + 1 leader = 4 runners.
 # Claims live in the MAIN checkout (.cook2/claims/<task>/, git-ignored) so every worktree sees the same set.
@@ -10,10 +10,15 @@
 #   scripts/cook2-lanes.sh claim <task> <owner>       # atomic; exit 1 if a live runner holds it, 4 if the task is done
 #   scripts/cook2-lanes.sh result <task> <status> [text]   # a lane reports: done|needs_owner|blocked|stopped
 #   scripts/cook2-lanes.sh release <task>             # leader, after recording the result in the tasks table
-#   scripts/cook2-lanes.sh spawn <task> <sprint> [auto|owner]   # claim + start `make cook2-bg T=<task>` as a lane
+#   scripts/cook2-lanes.sh spawn <task> <sprint> [auto|owner]   # claim + start `make workflow-stable-bg T=<task>` as a lane
 #   scripts/cook2-lanes.sh wait [seconds]             # block until a lane changes or the time passes ("changed"/"timeout")
 #   scripts/cook2-lanes.sh reap                       # close lanes whose runner is dead (session, stack, worktree via
 #                                                     # cook2-lane-close.sh); runners call it every ~10 minutes
+#   workflow-stable pipeline (owner 25/11/2026; markers in <main>/.cook2/prep/<sprint>, .cook2/planned/<task>):
+#   scripts/cook2-lanes.sh prep <sprint> <auto|owner> # leader of the sprint being gated: open the NEXT sprint in PREP mode (its leader
+#                                                     # and plan-only lanes: brainstorm + plan, no code); one sprint ahead at most
+#   scripts/cook2-lanes.sh unprep <sprint>            # end PREP mode by hand (leader-tick does it itself once the previous sprint is done)
+#   scripts/cook2-lanes.sh planned <task> [text]      # a plan-only lane finished brainstorm + plan: mark it (claim status `planned`)
 #   scripts/cook2-lanes.sh idle-stop [minutes]        # stop (keep volumes) Compose stacks of this repo's cook2 worktrees
 #                                                     # that no process uses and nothing (re)started for <minutes> (20)
 #   scripts/cook2-lanes.sh heavy <cmd...>             # run a heavy command under the ONE machine-wide heavy lock shared
@@ -32,17 +37,18 @@ mkdir -p "$CL" "$MAIN/.cook2/lanes"
 runner_alive() { [ -n "$(cook2_runner_pid "$1")" ]; }
 # A runner whose only job left is its task gate (all PRs merged) is queued behind the ONE machine-wide heavy lock and
 # does no work: it holds no slot, or three queued gates would stop every new task from starting.
-gate_waiting() { pgrep -f "cook2-helpers/task-gate\.sh $1( |\$)" >/dev/null 2>&1; }
+gate_waiting() { pgrep -f "workflow-stable/task-gate\.sh $1( |\$)" >/dev/null 2>&1; }
 live_runners() {
   local pid t n=0
   while IFS=$'\t' read -r pid t; do
     [ -n "$t" ] || continue
     cook2_is_task "$t" || continue   # the sprint leader holds no slot
-    gate_waiting "$t" || n=$((n + 1))
+    gate_waiting "$t" && continue
+    n=$((n + 1)); [ -n "${COOK2_SLOTS_LIST:-}" ] && echo "  counts: $t (pid $pid)" >&2
   done < <(cook2_runners)
   echo "$n"
 }
-finished() { bash "$HERE/cook2-helpers/finished.sh" task "$1"; }
+finished() { bash "$HERE/workflow-stable/finished.sh" task "$1"; }
 
 cmd=${1:-}; shift || true
 case "$cmd" in
@@ -88,6 +94,10 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     if finished "$t"; then echo "$t is done (green task gate mark or done row on origin)" >&2; exit 4; fi
     if ! mkdir "$CL/$t" 2>/dev/null; then
       cur=$(cat "$CL/$t/owner" 2>/dev/null)
+      # a `planned` claim (plan-only lane finished) re-claimed by the same task: the coding lane starts clean, not as "planned"
+      if [ "$cur" = "$o" ] && [ "$(cat "$CL/$t/status" 2>/dev/null)" = planned ] && ! runner_alive "$cur"; then
+        rm -f "$CL/$t/status" "$CL/$t/result" "$MAIN/.cook2/planned/$t"; date -u +%FT%TZ > "$CL/$t/since"; exit 0
+      fi
       [ "$cur" = "$o" ] && exit 0
       if runner_alive "$cur" || [ -f "$CL/$t/status" ]; then echo "claimed by $cur" >&2; exit 1; fi
       rm -rf "${CL:?}/$t"; mkdir "$CL/$t" || exit 1     # stale claim of a dead runner that reported nothing
@@ -95,9 +105,32 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     echo "$o" > "$CL/$t/owner"; date -u +%FT%TZ > "$CL/$t/since" ;;
   result)
     t=${1:?task}; s=${2:?status}; shift 2
-    case "$s" in done|needs_owner|blocked|stopped) ;; *) echo "status must be done|needs_owner|blocked|stopped" >&2; exit 2 ;; esac
+    case "$s" in done|needs_owner|blocked|stopped|planned) ;; *) echo "status must be done|needs_owner|blocked|stopped|planned" >&2; exit 2 ;; esac
     [ -d "$CL/$t" ] || { echo "no claim for $t" >&2; exit 1; }
     echo "$s" > "$CL/$t/status"; printf '%s\n' "$*" > "$CL/$t/result" ;;
+  planned)
+    t=${1:?task}; shift; cook2_is_task "$t" || { echo "planned takes one task id (S6-03)" >&2; exit 2; }
+    mkdir -p "$MAIN/.cook2/planned"; printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" > "$MAIN/.cook2/planned/$t"
+    "$0" result "$t" planned "$*" ;;
+  unprep)
+    cook2_is_sprint "${1:-}" || { echo "unprep takes a sprint like S17" >&2; exit 2; }
+    [ -e "$MAIN/.cook2/prep/$1" ] || { echo "no PREP marker for $1" >&2; exit 1; }
+    rm -f "$MAIN/.cook2/prep/$1" ;;   # by hand: no OPEN event (the sprint still opens through SLOT)
+  prep)
+    sp=${1:?sprint}; m=${2:?merge mode: auto|owner (the mode of the calling leader)}
+    cook2_is_sprint "$sp" || { echo "prep takes a sprint like S17 auto|owner" >&2; exit 2; }
+    case "$m" in auto|owner) ;; *) echo "prep: merge mode must be auto or owner (the mode of the calling leader)" >&2; exit 2 ;; esac
+    if ls "$MAIN"/.cook2/prep/S* >/dev/null 2>&1; then echo "a sprint is already being prepared ($(ls "$MAIN"/.cook2/prep | tr '\n' ' ')): one sprint ahead at most" >&2; exit 1; fi
+    if bash "$HERE/workflow-stable/finished.sh" sprint "$sp"; then echo "$sp is finished: nothing to prepare" >&2; exit 4; fi
+    if runner_alive "$sp" || [ -d "$(cook2_wt "$sp")" ]; then echo "$sp already has a leader or worktree: not preparing it again" >&2; exit 1; fi
+    mkdir -p "$MAIN/.cook2/prep"; : > "$MAIN/.cook2/prep/$sp"
+    log="$MAIN/.cook2/lanes/$sp-prep.log"
+    ( cd "$MAIN" && setsid nohup make --no-print-directory workflow-stable-bg T="$sp" MERGE="$( [ "$m" = owner ] && echo owner )" </dev/null >>"$log" 2>&1 & )
+    # a sprint leader makes its worktree and runs the checks first: give it up to 3 minutes. The marker is NOT removed on a slow start
+    # (a leader that started late without it would code during the previous sprint's gate); `unprep <sprint>` cancels by hand.
+    for _i in $(seq 1 "${COOK2_PREP_WAIT_POLLS:-36}"); do runner_alive "$sp" && break; sleep 5; done
+    if runner_alive "$sp"; then echo "preparing $sp (leader in PREP mode, merge $m; log: $log, Remote Control: cook2-$sp)"
+    else echo "leader $sp is not up after 3 minutes (marker kept: it may still be starting); see $log; cancel with: cook2-lanes.sh unprep $sp" >&2; tail -5 "$log" >&2; exit 1; fi ;;
   release)
     t=${1:?task}; cook2_is_task "$t" || { echo "release takes one task id (S6-03)" >&2; exit 2; }
     rm -rf "${CL:?}/$t" ;;
@@ -108,17 +141,11 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     case "$m" in auto|owner) ;; *) echo "spawn: merge mode must be auto or owner" >&2; exit 2 ;; esac
     if finished "$t"; then echo "$t is done (green task gate mark or done row on origin): not spawning" >&2; exit 4; fi
     read -r live max free <<<"$("$0" slots)"
-    [ "$free" -gt 0 ] || { echo "no free slot ($live/$max runners live)" >&2; exit 1; }
+    [ "$free" -gt 0 ] || { echo "no free slot ($live/$max runners live):" >&2; COOK2_SLOTS_LIST=1 "$0" slots >/dev/null; exit 1; }
     "$0" claim "$t" "$t" || exit 1
-    # A lane runs the leader's flow (cook2/cook3/cook4) and, for cook4, its Codex API profile.
-    lw=$(cook2_wt "$sp")
-    flow=${COOK_FLOW:-$(cat "$lw/.cook2/$sp/flow" 2>/dev/null || echo 2)}
-    chome=$(head -n 1 "$lw/.cook2/$sp/codex-home" 2>/dev/null)
+    rm -f "$MAIN/.cook2/lanes/$t.reap-kept"
     log="$MAIN/.cook2/lanes/$t.log"
-    # `env`: an assignment that comes out of an expansion is not an assignment to bash but the command name, so
-    # ${chome:+COOK4_CODEX_HOME=...} before `make` failed every cook4 lane spawn ("No such file or directory").
-    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" COOK_FLOW="$flow" ${chome:+COOK4_CODEX_HOME="$chome"} \
-        make --no-print-directory cook2-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
+    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
     for _ in 1 2 3 4 5 6; do sleep 5; runner_alive "$t" && break; done
     if runner_alive "$t" || pgrep -f "cook2-runner\.sh $t( |\$)" >/dev/null 2>&1; then
       echo "spawned lane $t (log: $log, Remote Control: cook2-$t)"
@@ -158,6 +185,9 @@ print(int(max(ts)) if ts else 0)')
     # (.cook2/<task>/lane-of): single-task runs of the owner are never reaped. cook2-lane-close.sh keeps a worktree that
     # holds uncommitted or unpushed work.
     prefix=$(cook2_wt_prefix)
+    for m in "$MAIN"/.cook2/lanes/*.reap-kept; do   # worktree gone (cleaned by hand): forget the marker
+      [ -e "$m" ] || continue; mt=$(basename "$m" .reap-kept); [ -d "$(cook2_wt "$mt")" ] || rm -f "$m"
+    done
     for w in "$prefix"s*-*; do
       [ -d "$w" ] || continue
       t=$(cook2_target_of "$w"); cook2_is_task "$t" || continue
@@ -187,9 +217,12 @@ print("busy" if bad or any(s.get("cwd") == sys.argv[1] and s.get("state") == "wo
       gate_waiting "$t" && continue
       st=$(cat "$CL/$t/status" 2>/dev/null)
       case "$st" in needs_owner|blocked) continue ;; esac
+      # a kept worktree (uncommitted work) makes every later pass repeat the same reap: report it once, until the lane is spawned again
+      [ -e "$MAIN/.cook2/lanes/$t.reap-kept" ] && continue
       echo "reap: lane $t has no runner (claim status: ${st:-none})"
       [ -n "${COOK2_REAP_DRY:-}" ] && continue
       bash "$HERE/cook2-lane-close.sh" "$t" "${st:-stopped}" 2>&1 | tail -4
+      [ -d "$w" ] && touch "$MAIN/.cook2/lanes/$t.reap-kept"   # worktree kept (unsaved work): do not reap it again every pass
     done ;;
   heavy)
     [ $# -gt 0 ] || { echo "heavy <cmd...>" >&2; exit 2; }

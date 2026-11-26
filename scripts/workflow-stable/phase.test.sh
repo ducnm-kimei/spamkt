@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Tests of the cook3 implementer path of scripts/workflow-stable/phase.sh, no Docker, no real Claude or Codex:
+# a throwaway repo with a bare origin, fake `claude`/`codex` on PATH and a fake verify.sh (red once, then green).
+# Run by make hooks-test.
+set -uo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+SRC=$(cd "$HERE/../.." && pwd)
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+fails=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+
+git init -q --bare -b dev "$T/origin.git"
+git clone -q "$T/origin.git" "$T/repo" 2>/dev/null
+cd "$T/repo" || exit 1
+git config user.email t@example.invalid && git config user.name t
+mkdir -p scripts && cp -R "$SRC/scripts/workflow-stable" scripts/
+cat > scripts/workflow-stable/verify.sh <<'V'
+#!/usr/bin/env bash
+. "$(dirname "$0")/common.sh"
+W=$(cook2_dir "$1"); n=$(( $(cat "$W/verify-count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$W/verify-count"
+[ "$n" -ge 2 ] && exit 0
+echo "FAKE-RED: test x failed" > "$W/verify-$2.txt"; exit 1
+V
+printf '.cook2/\n' > .gitignore
+git add -A && git commit -qm init && git push -q origin HEAD:dev
+mkdir -p "$T/bin" .cook2/S9/S9-01
+cat > "$T/bin/claude" <<'C'
+#!/usr/bin/env bash
+n=$(ls "$FAKE_DIR" | wc -l); printf '%s\n' "$*" > "$FAKE_DIR/call-$((n + 1))"; echo claude >> "$FAKE_LOG"
+echo "change $RANDOM" >> impl.txt
+echo '{"result":"done: impl.txt","usage":{"input_tokens":11,"cache_read_input_tokens":22,"output_tokens":33},"total_cost_usd":0.5,"num_turns":3}'
+C
+cat > "$T/bin/codex" <<'C'
+#!/usr/bin/env bash
+echo "codex $*" >> "$FAKE_LOG"; echo "session id: 00000000-0000-0000-0000-000000000000"; echo "change" >> impl.txt
+C
+chmod +x "$T/bin/claude" "$T/bin/codex"
+mkdir -p "$T/calls"
+export PATH="$T/bin:$PATH" FAKE_LOG="$T/calls.log" FAKE_DIR="$T/calls" COOK2_SPRINT=S9 COMPOSE_PROJECT_NAME=cook3-phase-test
+unset COOK2_IMPLEMENTER COOK3_COMPLEXITY COOK3_RISK COOK3_MODEL COOK3_EFFORT COOK3_BUDGET_USD COOK2_RESUME COOK2_RESUME_KIND COOK4_CODEX_HOME COOK4_AGENT COOK4_OC_MODEL COOK4_OC_NOSANDBOX COOK4_REAL_CODEX CODEX_HOME   # a cook4 shell must not change what these tests prove
+echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01a.md
+echo '{"complexity": "medium"}' > .cook2/S9/state.json
+echo 3 > .cook2/S9/flow
+
+out=$(bash scripts/workflow-stable/phase.sh S9-01 S9-01a cook2/S9-01a-x 2>&1); rc=$?
+W=.cook2/S9/S9-01
+check "the Claude implementer is the only one and passes after one automatic round" '[ "$rc" = 0 ] && grep -q "implementer: claude" <<<"$out" && grep -q "VERIFY: pass after 1 automatic rounds" <<<"$out"'
+check "never calls codex" '! grep -q "^codex" "$FAKE_LOG"'
+check "first run: complexity from state.json -> sonnet, effort medium, \$10, json output, no session kept" \
+  'grep -q -- "--model sonnet --effort medium --max-budget-usd 10 --permission-mode bypassPermissions --no-session-persistence --output-format json" "$T/calls/call-1"'
+check "first run carries the phase prompt and the no-commit rule" 'grep -q "write impl.txt" "$T/calls/call-1" && grep -q "Do NOT commit, push" "$T/calls/call-1"'
+check "automatic round is a follow-up run with the verify excerpt, half budget" \
+  'grep -q "FOLLOW-UP run of phase S9-01a" "$T/calls/call-2" && grep -q "FAKE-RED" "$T/calls/call-2" && grep -q -- "--max-budget-usd 5 " "$T/calls/call-2" && ! grep -q "write impl.txt" "$T/calls/call-2"'
+check "report and usage recorded" 'grep -q "done: impl.txt" "$W/claude-S9-01a.log" && grep -q "cost_usd=0.5" "$W/metrics.md" && [ -f "$W/claude-S9-01a-2.json" ]'
+
+# Session fix round 2 on an R3 phase: opus, effort capped at medium.
+rm -f "$W/verify-count" "$T"/calls/*; : > "$FAKE_LOG"; echo 1 > "$W/fix-rounds-S9-01a"
+out=$(COOK2_RESUME="fix the null check" COOK3_RISK=R3 bash scripts/workflow-stable/phase.sh S9-01 S9-01a cook2/S9-01a-x 2>&1)
+check "session fix round 2 escalates to opus, caps effort and counts the round" 'grep -q -- "--model opus --effort medium" "$T/calls/call-1" && grep -q "fix the null check" "$T/calls/call-1" && [ "$(cat "$W/fix-rounds-S9-01a")" = 2 ]'
+
+check "a wrong complexity is refused, not turned into medium" \
+  '! COOK2_RESUME_KIND=continue COOK2_RESUME="x" COOK3_COMPLEXITY=High bash scripts/workflow-stable/phase.sh S9-01 S9-01a cook2/S9-01a-x >/dev/null 2>&1'
+
+git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null; git switch -q dev 2>/dev/null || git switch -q -c dev origin/dev
+rm -f .cook2/S9/flow "$W/verify-count" "$W/fix-rounds-S9-01a"; : > "$FAKE_LOG"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01b.md
+out=$(bash scripts/workflow-stable/phase.sh S9-01 S9-01b cook2/S9-01b-y 2>&1)
+
+[ "$fails" = 0 ] && echo "phase.test.sh: all ok" || { echo "phase.test.sh: $fails failed"; exit 1; }

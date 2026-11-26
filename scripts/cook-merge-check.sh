@@ -44,7 +44,6 @@ done
 [ -n "$MODE" ] || { echo "FAIL: --auto or --owner required"; exit 2; }
 cd "$(git rev-parse --show-toplevel)" || exit 2
 fail=()
-
 info=$(gh pr view "$PR" --json state,baseRefName,headRefOid,labels 2>/dev/null) || { echo "FAIL: cannot read PR #$PR"; exit 1; }
 read -r state base head labels < <(printf '%s' "$info" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["state"],d["baseRefName"],d["headRefOid"],",".join(l["name"] for l in d["labels"]) or "-")')
 [ "$state" = "OPEN" ] || fail+=("PR không mở ($state)")
@@ -58,6 +57,14 @@ fi
 
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 main=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}') # .cook lives in the main checkout
+# workflow-stable: a sprint in PREP mode (marker <main>/.cook2/prep/<sprint>, set by cook2-lanes.sh prep) is only brainstormed and planned:
+# none of its PRs may merge until the previous sprint's gate is green and the marker is gone. Checked here because both merge paths
+# (finish.sh, merge-pr.sh) call this trusted copy; the sprint is read from the PR's own head branch and title, not from a caller argument.
+if meta=$(gh pr view "$PR" --json headRefName,title --jq '.headRefName+" "+.title' 2>/dev/null) && [ -n "$meta" ]; then
+  for sp in $(printf '%s' "$meta" | grep -oE 'S[0-9]+' | sort -u); do
+    [ -e "$main/.cook2/prep/$sp" ] && fail+=("sprint $sp đang ở chế độ chuẩn bị (chỉ brainstorm và kế hoạch), chưa được merge tới khi cổng sprint trước xanh")
+  done
+else fail+=("không đọc được nhánh/tiêu đề của PR để kiểm chế độ chuẩn bị (fail-closed)"); fi
 # --auto R3 accepts only a full run: the fast tier tests only what the changed files reach (two-tier CI, owner
 # decision 10/11/2026), and web-only/docs runs skip the backend. A result without a mode predates the tiers and
 # is full when it lists a test step.
@@ -75,7 +82,7 @@ sys.exit(0 if ok else 1)' "$f" "$need_full" "${2:-}"
 }
 git fetch -q origin dev "pull/$PR/head" 2>/dev/null || true # the head must be local to compare trees
 tree=$(git rev-parse --verify -q "$head^{tree}" 2>/dev/null || true)
-# Sprint gate red (scripts/cook2-helpers/sprint-gate.sh): dev is frozen until a green full run contains the failing
+# Sprint gate red (scripts/workflow-stable/sprint-gate.sh): dev is frozen until a green full run contains the failing
 # commit. Meanwhile only a fix merges: COOK_CI_FIX_FREEZE=1 with --auto R3 or --owner, AND its head must contain the
 # failing commit AND pass the FULL local CI itself (finish.sh / merge-pr.sh run it), so an unrelated PR that sets
 # the variable cannot slip in: it would carry the red commit and fail the same suite.

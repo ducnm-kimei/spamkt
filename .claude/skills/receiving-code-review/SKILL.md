@@ -37,4 +37,4 @@ Chỉ chuyển cho Codex/agent các phát hiện **nghiêm trọng đã xác nh�
 
 ## Trả lời luồng
 
-Không viết lời cảm ơn hay "bạn nói đúng quá"; nói việc đã làm. Mỗi luồng trả lời rồi resolve: nhóm 1 → `Fixed in <sha>`; nhóm 2 → `Chờ chủ dự án quyết (xem mô tả PR)`; nhóm 3 → `Deferred → #<issue>`; sai → lý do + bằng chứng. Nhận xét đăng lên PR viết tiếng Việt, đơn giản. Trả lời trong luồng của nhận xét (`gh api repos/{owner}/{repo}/pulls/{pr}/comments/{id}/replies`), không viết bình luận chung; resolve sau khi đã trả lời hết (`scripts/cook2-helpers/resolve.sh <PR>`, hoặc `finish.sh` làm hộ).
+Không viết lời cảm ơn hay "bạn nói đúng quá"; nói việc đã làm. Mỗi luồng trả lời rồi resolve: nhóm 1 → `Fixed in <sha>`; nhóm 2 → `Chờ chủ dự án quyết (xem mô tả PR)`; nhóm 3 → `Deferred → #<issue>`; sai → lý do + bằng chứng. Nhận xét đăng lên PR viết tiếng Việt, đơn giản. Trả lời trong luồng của nhận xét (`gh api repos/{owner}/{repo}/pulls/{pr}/comments/{id}/replies`), không viết bình luận chung; resolve sau khi đã trả lời hết (`scripts/workflow-stable/resolve.sh <PR>`, hoặc `finish.sh` làm hộ).
