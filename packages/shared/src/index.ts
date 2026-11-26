@@ -72,6 +72,7 @@ export * from './booking-templates.ts';
 export * from './segment-filter.ts';
 export * from './segment-sql.ts';
 export * from './campaign-status.ts';
+export * from './campaign-enrollment.ts';
 export * from './campaign-template.ts';
 export * from './appointment-reminder-plan.ts';
 export * from './shift-report.ts';
