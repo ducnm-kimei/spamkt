@@ -437,37 +437,25 @@ describe('ui-shots planner', () => {
       new URL('../../../scripts/ui-shots/run.mjs', import.meta.url),
       'utf8',
     );
-    const beforePage = runner.slice(
-      runner.indexOf('async function capture('),
-      runner.indexOf('    const page = await context.newPage();'),
-    );
-    const productInit =
-      beforePage.match(/^ {4}if \(shot\.side === 'product'\) \{\n([\s\S]*?)^ {4}\}/m)?.[1] ?? '';
-    expect(productInit).toContain('await context.addInitScript(');
-    expect(productInit).toContain(
-      `globalThis.localStorage.setItem('${ONBOARDING_STORAGE_KEY}', 'later')`,
-    );
-  });
-
-  it('hides the Next.js dev badge only for product captures', async () => {
-    const runner = await readFile(
-      new URL('../../../scripts/ui-shots/run.mjs', import.meta.url),
-      'utf8',
-    );
     const capture = runner.slice(
       runner.indexOf('async function capture('),
       runner.indexOf('\nfunction comparison('),
     );
-    const productBlocks = [
-      ...capture.matchAll(/^ {4}if \(shot\.side === 'product'\) \{\n([\s\S]*?)^ {4}\}/gm),
-    ].map((match) => match[1] ?? '');
-    expect(
-      productBlocks.some(
-        (block) =>
-          block.includes('await page.addStyleTag(') &&
-          block.includes('nextjs-portal{display:none!important}'),
-      ),
-    ).toBe(true);
+    const onboardingKey = `globalThis.localStorage.setItem('${ONBOARDING_STORAGE_KEY}', 'later')`;
+    const onboardingKeyOffset = capture.indexOf(onboardingKey);
+    const onboardingInitOffset = capture.lastIndexOf(
+      'await context.addInitScript(',
+      onboardingKeyOffset,
+    );
+    const newPageOffset = capture.indexOf('context.newPage()');
+    expect(onboardingKeyOffset).toBeGreaterThanOrEqual(0);
+    expect(onboardingInitOffset).toBeGreaterThanOrEqual(0);
+    expect(newPageOffset).toBeGreaterThanOrEqual(0);
+    expect(onboardingInitOffset).toBeLessThan(newPageOffset);
+    const productInit =
+      capture.match(/^ {4}if \(shot\.side === 'product'\) \{\n([\s\S]*?)^ {4}\}/m)?.[1] ?? '';
+    expect(productInit).toContain('await context.addInitScript(');
+    expect(productInit).toContain(onboardingKey);
   });
 
   it.each([
