@@ -29,11 +29,14 @@ type Rule =
   | 'booking-token'
   | 'booking-note'
   | 'shift-note'
-  | 'shift-name';
+  | 'shift-name'
+  | 'campaign-canary';
 const BOOKING_TOKEN = `BOOKINGSWEEP-${'a'.repeat(29)}A`;
 const BOOKING_NOTE = 'private-note-booking-sweep';
 const SHIFT_NOTE = 'private-note-shift-sweep';
 const SHIFT_NAME = 'SHIFTSWEEP-NAME-A1';
+const CAMPAIGN_CANARY = 'CAMPAIGNSWEEP-NAME-A1';
+const CAMPAIGN_NOTE = 'private-note-campaign-sweep';
 interface ScanModule {
   CLINICAL_KEYS: readonly string[];
   scanLine(line: string): Rule[];
@@ -194,6 +197,25 @@ describe('scanLine', () => {
     ['truncated reason marker', 'private-note-shift', []],
     ['lowercase name marker', 'shiftsweep-name-a', []],
   ])('scans shift markers: %s', (_name, text, rules) => {
+    expect(scanner.scanLine(text)).toEqual(rules);
+  });
+
+  it.each([
+    ['campaign name canary', line({ msg: CAMPAIGN_CANARY }), ['campaign-canary']],
+    ['campaign template or rejection reason', line({ msg: CAMPAIGN_NOTE }), ['campaign-canary']],
+    ['bare campaign prefix', 'CAMPAIGNSWEEP', []],
+    ['campaign id only', line({ campaignId: '0190f0e1-aaaa-7bbb-8ccc-0123456789ab' }), []],
+    [
+      'phone and campaign canary',
+      line({ msg: `${CAMPAIGN_CANARY} +84912345678` }),
+      ['phone', 'campaign-canary'],
+    ],
+    [
+      'shift and campaign markers',
+      `${SHIFT_NAME} ${CAMPAIGN_CANARY} ${CAMPAIGN_NOTE}`,
+      ['shift-name', 'campaign-canary'],
+    ],
+  ])('scans campaign markers: %s', (_name, text, rules) => {
     expect(scanner.scanLine(text)).toEqual(rules);
   });
 });

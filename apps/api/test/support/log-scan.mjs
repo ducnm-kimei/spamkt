@@ -1,7 +1,7 @@
 // S3-20g (make test, CLAUDE.md invariant 7): scans the log files that test/setup/log-tee.ts wrote
 // (every logger of the @spamkt/api suites, at debug) for a full Vietnamese mobile number and for
-// skin/health data, booking tokens in URLs, booking fixture markers and shift sweep canaries
-// (leave/swap reason, staff and customer names of the S5 privacy sweep). Plain Node ESM, no
+// skin/health data, booking tokens in URLs, booking fixture markers, shift sweep canaries
+// (leave/swap reason, staff and customer names) and campaign sweep canaries. Plain Node ESM, no
 // dependency. Usage: node log-scan.mjs <dir>; reads every
 // <dir>/*.ndjson line by line (streamed). Prints `<file>:<line> <rule>` per finding, never the
 // matched value, then `log-scan: <files> files, <lines> lines, <n> findings`.
@@ -43,6 +43,7 @@ const BOOKING_TOKEN =
 const BOOKING_NOTE = /private-note-booking-sweep/;
 const SHIFT_NOTE = /private-note-shift-sweep/;
 const SHIFT_NAME = /SHIFTSWEEP-NAME-[A-Z0-9]/;
+const CAMPAIGN_CANARY = /CAMPAIGNSWEEP-[A-Z]+-[A-Z0-9]|private-note-campaign-sweep/;
 
 /** The rules one line breaks, each once, in a fixed order. */
 export function scanLine(line) {
@@ -55,6 +56,7 @@ export function scanLine(line) {
   if (BOOKING_NOTE.test(line)) rules.push('booking-note');
   if (SHIFT_NOTE.test(line)) rules.push('shift-note');
   if (SHIFT_NAME.test(line)) rules.push('shift-name');
+  if (CAMPAIGN_CANARY.test(line)) rules.push('campaign-canary');
   return rules;
 }
 
