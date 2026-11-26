@@ -3,6 +3,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { CampaignRecipientStatus, CampaignStatus } from '@spamkt/shared';
 import { unwrap } from '@/lib/api/client';
+import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { useRealtimeSync } from '@/lib/realtime/realtime-provider';
 
@@ -109,6 +110,28 @@ export function useCampaignAction(kind: 'pause' | 'resume' | 'cancel') {
       if (kind === 'cancel') return unwrap(session.api().POST(CAMPAIGN_CANCEL_PATH, request));
       return unwrap(session.api().POST(CAMPAIGN_RESUME_PATH, request));
     },
+    onSettled: () => client.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
+  });
+}
+
+type CreateCampaignBody = components['schemas']['CreateCampaignBodyDto'];
+type PatchCampaignBody = components['schemas']['PatchCampaignBodyDto'];
+
+export function useCreateCampaign() {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: CreateCampaignBody) => unwrap(session.api().POST(CAMPAIGNS_PATH, { body })),
+    onSettled: () => client.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
+  });
+}
+
+export function usePatchCampaign() {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, body }: { id: string; body: PatchCampaignBody }) =>
+      unwrap(session.api().PATCH(CAMPAIGN_PATH, { params: { path: { id } }, body })),
     onSettled: () => client.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
   });
 }

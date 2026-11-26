@@ -38,3 +38,11 @@ it('has the segment preview path in the generated schema', () => {
   expect(SEGMENT_PREVIEW_PATH).toBe('/segments/preview');
   expect(schema).toContain(`'${SEGMENT_PREVIEW_PATH}':`);
 });
+it('has the create and patch operations for the wizard draft', () => {
+  const block = (path: string) => {
+    const start = schema.indexOf(`  '${path}': {`);
+    return schema.slice(start, schema.indexOf('\n  };', start));
+  };
+  expect(block(CAMPAIGNS_PATH)).toContain("post: operations['createCampaign']");
+  expect(block(CAMPAIGN_PATH)).toContain("patch: operations['patchCampaign']");
+});

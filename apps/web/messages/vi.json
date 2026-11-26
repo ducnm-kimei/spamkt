@@ -708,11 +708,41 @@
       "moreSegments": "Tải thêm segment",
       "refresh": "Làm mới",
       "noSegment": "Chưa có segment dùng được cho cơ sở này.",
+      "content": "Nội dung tin nhắn",
+      "count": "{n}/{max} ký tự",
+      "insert": {
+        "ten_khach": "Chèn tên khách",
+        "co_so": "Chèn tên cơ sở",
+        "link_dat_lich": "Chèn link đặt lịch"
+      },
+      "previewTitle": "Xem trước trên Zalo",
+      "previewEmpty": "Nhập nội dung hợp lệ để xem trước.",
+      "linkLabel": "[link đặt lịch]",
+      "noImage": "Campaign hiện chỉ gửi chữ, chưa gửi ảnh.",
+      "startDate": "Ngày bắt đầu",
+      "startTime": "Giờ bắt đầu (giờ Việt Nam)",
+      "timePlaceholder": "Chọn giờ",
+      "windowNote": "Tin chỉ được đưa vào hàng đợi trong khung {start}–{end}. Tin chat tay luôn được ưu tiên.",
+      "windowDefault": "Khung giờ của spa có thể hẹp hơn; giờ ngoài khung sẽ bị từ chối.",
+      "saveDraft": "Lưu nháp",
+      "draftHint": "Cần tên, cơ sở, Zalo, segment và nội dung để lưu nháp.",
+      "draftSaved": "Đã lưu nháp.",
+      "viewDraft": "Xem campaign",
+      "locked": "Không đổi được cơ sở và tài khoản Zalo sau khi đã lưu.",
       "errors": {
         "name": "Tên campaign cần 1–120 ký tự.",
         "branch": "Chọn cơ sở.",
         "account": "Chọn tài khoản Zalo gửi.",
-        "segment": "Chọn segment."
+        "segment": "Chọn segment.",
+        "templateEmpty": "Nhập nội dung tin nhắn.",
+        "templateTooLong": "Nội dung tối đa 1.000 ký tự.",
+        "templateVariable": "Chỉ dùng các biến '{ten_khach}', '{co_so}', '{link_dat_lich}'.",
+        "templatePhone": "Không đưa số điện thoại vào nội dung.",
+        "templateRenderedTooLong": "Nội dung sau khi thay biến quá dài.",
+        "templateCharacter": "Nội dung có ký tự không hợp lệ.",
+        "startMissing": "Chọn ngày và giờ bắt đầu.",
+        "startPast": "Giờ bắt đầu phải sau thời điểm hiện tại.",
+        "startOutsideWindow": "Giờ bắt đầu nằm ngoài khung giờ gửi."
       }
     },
     "errors": {
