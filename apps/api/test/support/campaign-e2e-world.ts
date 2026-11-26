@@ -27,6 +27,7 @@ import {
   createCampaignDispatchHandlers,
   FEED_TICK_MS,
 } from '../../src/modules/campaign/campaign-dispatch.job.js';
+import { channelDownSubscription } from '../../src/modules/campaign/campaign-stop.consumer.js';
 import { accountOfTenant } from '../../src/modules/channel/channel-account.repository.js';
 import {
   queueOutboundMessage,
@@ -373,6 +374,10 @@ async function gateway(w: CampaignE2eWorld, account: string, redis: Redis) {
   const fake = new FakeChannel({ echo: 'none', now: () => new Date() });
   await fake.start({ tenantId: w.tenant, channelAccountId: account, kind: 'zalo_personal' });
   const commands: ZaloSendRequest[] = [];
+  let failNext = 0;
+  let failed = 0;
+  let beforeFailureReply: ((failure: number) => Promise<void>) | undefined;
+  let onCommand: (() => Promise<void>) | undefined;
   let stopped = false;
   let failure: unknown;
   const loop = (async () => {
@@ -384,7 +389,21 @@ async function gateway(w: CampaignE2eWorld, account: string, redis: Redis) {
       const claim = zaloSendClaimKey(account, command.externalMessageId, attempt);
       if ((await redis.set(claim, ZALO_SEND_CLAIM_GATEWAY, 'EX', 600, 'NX')) !== 'OK') continue;
       commands.push(request);
-      const reply = sendResultSchema.parse(await fake.send(command));
+      await onCommand?.();
+      let result: unknown;
+      if (failNext > 0) {
+        failNext--;
+        await beforeFailureReply?.(++failed);
+        result = {
+          tenantId: command.tenantId,
+          channelAccountId: account,
+          externalMessageId: command.externalMessageId,
+          status: 'failed',
+          error: 'invalid_command',
+          retryable: false,
+        };
+      } else result = await fake.send(command);
+      const reply = sendResultSchema.parse(result);
       await redis.set(
         zaloSendReplyKey(account, command.externalMessageId, attempt),
         JSON.stringify(reply),
@@ -397,6 +416,15 @@ async function gateway(w: CampaignE2eWorld, account: string, redis: Redis) {
   });
   return {
     commands,
+    failing(n: number, beforeReply?: (failure: number) => Promise<void>) {
+      if (!Number.isInteger(n) || n < 0) throw new Error('E2E_INVALID_FAILURE_COUNT');
+      failNext = n;
+      failed = 0;
+      beforeFailureReply = beforeReply;
+    },
+    beforeReply(callback?: () => Promise<void>) {
+      onCommand = callback;
+    },
     check() {
       if (failure) throw failure;
     },
@@ -433,36 +461,69 @@ export async function startHarness(w: CampaignE2eWorld) {
   await queue.setGlobalConcurrency(1);
   const gw = await gateway(w, w.account, redis);
   const other = await gateway(w, w.accountQ3, redis);
-  const handlers = createSendHandlers({
-    connect,
-    timing: { acceptMs: 300, resultMs: 900 },
-    campaignNow: w.now,
-  });
+  const queues = new Map([[w.account, queue]]);
   const jobs: ObservedJob[] = [];
   const errors: unknown[] = [];
   let maxWaiting = 0;
-  let pauseAfter: number | undefined;
-  let worker: Worker | undefined;
+  const pauseAfter = new Map<string, number>();
+  const workers: { worker: Worker; kill(): Promise<void>; close(): Promise<void> }[] = [];
   let ingest: ReturnType<typeof ingestHarness> | undefined;
   let inbound: IngestFixture | undefined;
   let outcomes: string[] = [];
   let inboundCount = 0;
 
-  async function startSendWorker() {
+  const commandsFor = (account: string) => (account === w.account ? gw.commands : other.commands);
+  async function startSendWorker(account = w.account) {
+    if (account !== w.account && account !== w.accountQ3) throw new Error('E2E_UNKNOWN_ACCOUNT');
+    let owned = queues.get(account);
+    if (!owned) {
+      owned = new Queue(sendQueueName(account), {
+        connection: redisOptions(config.redis),
+        prefix: QUEUE_PREFIX,
+      });
+      queues.set(account, owned);
+      await owned.pause();
+      await owned.setGlobalConcurrency(1);
+    }
+    const currentQueue = owned;
+    const handlers = createSendHandlers({
+      connect,
+      timing: { acceptMs: 300, resultMs: 900 },
+      campaignNow: w.now,
+    });
+    let dead = false;
+    let death: Promise<void> | undefined;
+    // BullMQ close(true) stops the Worker but cannot terminate a JavaScript function already
+    // awaiting Redis. Fence that dead process's *future* contexts too: otherwise its zombie
+    // processor could commit the reply after the forced close and make the restart test vacuous.
+    // These abandoned promises have no timers/sockets; the replacement runs the original handlers.
+    const abandoned = () => new Promise<never>(() => undefined);
+    const guarded = (runner: JobRunner): JobRunner => ({
+      run: (data, context) =>
+        runner.run(data, {
+          ...context,
+          inTenant: (fn) => (dead ? abandoned() : context.inTenant(fn)),
+          delay: (ms) => (dead ? abandoned() : context.delay(ms)),
+          rateLimit: (ms) => (dead ? abandoned() : context.rateLimit(ms)),
+        }),
+    });
     const processor = jobProcessor(
-      sendQueueName(w.account),
-      handlers.handlers,
+      sendQueueName(account),
+      {
+        'campaign.send': { 1: guarded(handlers.handlers['campaign.send']![1] as JobRunner) },
+        'message.send': { 1: guarded(handlers.handlers['message.send']![1] as JobRunner) },
+      },
       createJobLogger('silent'),
       {
         accountBelongsToTenant: accountOfTenant,
-        rateLimit: (ms) => worker!.rateLimit(ms),
+        rateLimit: (ms) => worker.rateLimit(ms),
       },
     );
-    worker = new Worker(
-      sendQueueName(w.account),
+    const worker: Worker = new Worker(
+      sendQueueName(account),
       async (job, token) => {
         // Fast-forward only the 5–10 s inter-message gap. Keep all hour/day quota reservations.
-        await redis.del(rateKey(w.account, 'next'));
+        await redis.del(rateKey(account, 'next'));
         jobs.push({
           queue: job.queueName,
           priority: job.opts.priority ?? 0,
@@ -470,16 +531,39 @@ export async function startHarness(w: CampaignE2eWorld) {
           recipientId: job.data.data.recipientId as string | undefined,
         });
         await processor(job, token);
-        if (pauseAfter !== undefined && gw.commands.length >= pauseAfter) await queue.pause();
+        const target = pauseAfter.get(account);
+        if (target !== undefined && commandsFor(account).length >= target)
+          await currentQueue.pause();
       },
       {
         connection: { ...redisOptions(config.redis), maxRetriesPerRequest: null },
         prefix: QUEUE_PREFIX,
         concurrency: 1,
+        // Bound the real stalled-job recovery after a force-close; keep locks renewed normally.
+        lockDuration: 1_000,
+        stalledInterval: 100,
       },
     );
     worker.on('error', (error) => errors.push(error));
     worker.on('failed', (_job, error) => errors.push(error));
+    workers.push({
+      worker,
+      kill() {
+        if (!death) {
+          dead = true;
+          death = (async () => {
+            await worker.close(true);
+            await handlers.close();
+          })();
+        }
+        return death;
+      },
+      async close() {
+        if (death) await death;
+        else await worker.close();
+        await handlers.close();
+      },
+    });
     await worker.waitUntilReady();
   }
   await startSendWorker();
@@ -506,24 +590,28 @@ export async function startHarness(w: CampaignE2eWorld) {
       if (result.claimed === 0) return;
     }
   }
-  async function drain(maxSends?: number) {
+  async function drain(maxSends?: number, account = w.account) {
+    const owned = queues.get(account);
+    if (!owned) throw new Error('E2E_WORKER_REQUIRED');
+    const commands = commandsFor(account);
     const [waiting] = await w.rows<{
       n: number;
     }>(sql`SELECT count(*)::int AS n FROM campaign_recipients
-      WHERE channel_account_id = ${w.account}::uuid AND status = 'queued' AND message_id IS NULL
+      WHERE channel_account_id = ${account}::uuid AND status = 'queued' AND message_id IS NULL
         AND queued_at >= clock_timestamp() - interval '24 hours'`);
     maxWaiting = Math.max(maxWaiting, waiting!.n);
     expect(waiting!.n).toBeLessThanOrEqual(20);
     await relay();
-    pauseAfter = maxSends === undefined ? undefined : gw.commands.length + maxSends;
-    await queue.resume();
+    if (maxSends === undefined) pauseAfter.delete(account);
+    else pauseAfter.set(account, commands.length + maxSends);
+    await owned.resume();
     try {
       await vi.waitFor(
         async () => {
           gw.check();
           other.check();
           expect(errors).toEqual([]);
-          const counts = await queue.getJobCounts(
+          const counts = await owned.getJobCounts(
             'wait',
             'prioritized',
             'active',
@@ -533,37 +621,85 @@ export async function startHarness(w: CampaignE2eWorld) {
           expect(counts.active).toBe(0);
           expect(counts.failed).toBe(0);
           expect(counts.delayed).toBe(0);
-          if (pauseAfter === undefined)
-            expect((counts.wait ?? 0) + (counts.prioritized ?? 0)).toBe(0);
+          const target = pauseAfter.get(account);
+          if (target === undefined) expect((counts.wait ?? 0) + (counts.prioritized ?? 0)).toBe(0);
           else {
-            expect(gw.commands).toHaveLength(pauseAfter);
-            expect(await queue.isPaused()).toBe(true);
+            expect(commands).toHaveLength(target);
+            expect(await owned.isPaused()).toBe(true);
           }
         },
         { timeout: 10_000, interval: 10 },
       );
     } finally {
-      await queue.pause();
-      pauseAfter = undefined;
+      await owned.pause();
+      pauseAfter.delete(account);
     }
+  }
+  async function waitingJobs(account = w.account): Promise<ObservedJob[]> {
+    const owned = queues.get(account);
+    if (!owned) throw new Error('E2E_WORKER_REQUIRED');
+    return (await owned.getJobs(['wait', 'prioritized'])).map((job) => ({
+      queue: job.queueName,
+      priority: job.opts.priority ?? 0,
+      type: String(job.data.type),
+      recipientId: job.data.data.recipientId as string | undefined,
+    }));
   }
   return {
     commands: gw.commands,
     otherCommands: other.commands,
     jobs,
     relay,
-    drain,
+    drain: (maxSends?: number) => drain(maxSends),
+    async startSecondWorker(account = w.account) {
+      await startSendWorker(account);
+      return {
+        drain: (maxSends?: number) => drain(maxSends, account),
+        waitingJobs: () => waitingJobs(account),
+      };
+    },
+    async killWorker(afterCommands?: number) {
+      const first = workers[0];
+      if (!first) throw new Error('E2E_WORKER_REQUIRED');
+      if (afterCommands === undefined) return first.kill();
+      if (!Number.isInteger(afterCommands) || afterCommands <= gw.commands.length)
+        throw new Error('E2E_ARM_KILL_BEFORE_COMMAND');
+      let killed = false;
+      gw.beforeReply(async () => {
+        if (gw.commands.length !== afterCommands) return;
+        gw.beforeReply();
+        await first.kill();
+        killed = true;
+      });
+      await vi.waitFor(
+        () => {
+          gw.check();
+          expect(killed).toBe(true);
+        },
+        { timeout: 10_000, interval: 10 },
+      );
+    },
+    gatewayFailing: (n: number, beforeReply?: (failure: number) => Promise<void>) =>
+      gw.failing(n, beforeReply),
+    async emitChannelDown(account: string) {
+      if (account !== w.account && account !== w.accountQ3) throw new Error('E2E_UNKNOWN_ACCOUNT');
+      await w.rows(sql`UPDATE channel_accounts SET session_state = 'qr_required'
+        WHERE id = ${account}::uuid`);
+      await channelDownSubscription.handle({
+        eventId: uuidv7(),
+        tenantId: w.tenant,
+        data: {
+          channelAccountId: account,
+          state: 'qr_required',
+          reason: null,
+          at: new Date().toISOString(),
+        },
+      });
+    },
     get maxWaiting() {
       return maxWaiting;
     },
-    async waitingJobs(): Promise<ObservedJob[]> {
-      return (await queue.getJobs(['wait', 'prioritized'])).map((job) => ({
-        queue: job.queueName,
-        priority: job.opts.priority ?? 0,
-        type: String(job.data.type),
-        recipientId: job.data.data.recipientId as string | undefined,
-      }));
-    },
+    waitingJobs: () => waitingJobs(),
     async advanceTo(now: number) {
       const elapsed = now - w.now();
       if (elapsed < 0) throw new Error('E2E_CLOCK_CANNOT_GO_BACKWARDS');
@@ -641,10 +777,8 @@ export async function startHarness(w: CampaignE2eWorld) {
       return stored;
     },
     async stop() {
-      await queue.pause();
-      await worker?.close();
-      worker = undefined;
-      await handlers.close();
+      for (const owned of queues.values()) await owned.pause();
+      for (const worker of workers) await worker.close();
       await publisher.close();
       await Promise.all([gw.stop(), other.stop()]);
       if (ingest && inbound) {
@@ -666,12 +800,11 @@ export async function startHarness(w: CampaignE2eWorld) {
         }
       for (const account of [w.account, w.accountQ3]) {
         const owned =
-          account === w.account
-            ? queue
-            : new Queue(sendQueueName(account), {
-                connection: redisOptions(config.redis),
-                prefix: QUEUE_PREFIX,
-              });
+          queues.get(account) ??
+          new Queue(sendQueueName(account), {
+            connection: redisOptions(config.redis),
+            prefix: QUEUE_PREFIX,
+          });
         await owned.obliterate({ force: true });
         await owned.close();
         await redis.srem(SEND_QUEUES_KEY, sendQueueName(account));
