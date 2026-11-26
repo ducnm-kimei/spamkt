@@ -1,6 +1,6 @@
 # cook2 §7: lệnh của chủ dự án qua chat
 
-Phần của `.claude/skills/cook2/SKILL.md` (bảng lệnh và mẫu trả lời của §7), tách ra để mỗi phiên chỉ nạp phần lõi; đọc file này **trước khi** làm bước đó. Luật giữ nguyên văn; mâu thuẫn thì theo thứ tự ưu tiên ở đầu SKILL.md.
+Phần của `.claude/skills/workflow-stable/SKILL.md` (bảng lệnh và mẫu trả lời của §7), tách ra để mỗi phiên chỉ nạp phần lõi; đọc file này **trước khi** làm bước đó. Luật giữ nguyên văn; mâu thuẫn thì theo thứ tự ưu tiên ở đầu SKILL.md.
 
 ## 7. Lệnh của chủ dự án (bảng)
 

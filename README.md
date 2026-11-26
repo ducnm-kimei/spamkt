@@ -20,7 +20,7 @@ Trên điện thoại: app Claude → mục Code → phiên **cook-S0** → nh�
 
 ### Cook2 (thử nghiệm, đo so sánh với cook)
 
-Luồng thứ hai: Claude brainstorm và lập kế hoạch (sonnet cho task dễ, opus cho task vừa và khó), **Codex viết code** từng phase, Claude kiểm chứng trong Docker, review độc lập bằng `code-review`, merge qua cổng `scripts/cook-merge-check.sh` (cùng test trên máy với cook), ghi số đo thời gian và token. Chạy trong worktree riêng `../spamkt-cook2-<sprint>` với stack Docker và cổng riêng, không đụng stack chính hay cook cũ. PR gắn nhãn `cook2-trial`. Quy trình: [`.claude/skills/cook2/SKILL.md`](.claude/skills/cook2/SKILL.md).
+Luồng thứ hai: Claude brainstorm và lập kế hoạch (sonnet cho task dễ, opus cho task vừa và khó), **Codex viết code** từng phase, Claude kiểm chứng trong Docker, review độc lập bằng `code-review`, merge qua cổng `scripts/cook-merge-check.sh` (cùng test trên máy với cook), ghi số đo thời gian và token. Chạy trong worktree riêng `../spamkt-cook2-<sprint>` với stack Docker và cổng riêng, không đụng stack chính hay cook cũ. PR gắn nhãn `cook2-trial`. Quy trình: [`.claude/skills/workflow-stable/SKILL.md`](.claude/skills/workflow-stable/SKILL.md).
 
 ```bash
 make cook2-check                 # kiểm tra claude, codex (đã đăng nhập), gh, docker, python3 + tzdata, curl, perl

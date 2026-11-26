@@ -27,7 +27,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (the sprint tier of local CI) runs at once. Phase tests (make test-paths) and the PR/task tiers do not take it (16/11/2026). Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cook cook-check cook-status cook2 cook2-xc cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch cook3 cook3-bg cook4 cook4-bg up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -250,6 +250,7 @@ hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the
 	python3 -m unittest discover -s scripts/workflow-stable -p 'test_*.py'
 	bash scripts/workflow-stable/phase.test.sh
 	bash scripts/workflow-stable/oc-backend.test.sh
+	bash scripts/workflow-stable/leader-tick.test.sh
 
 fmt: ## Prettier on maintained code and config
 	$(TOOLS) npm run fmt
@@ -434,7 +435,7 @@ cook2-status: ## Where /cook2 is now: state, last events, open cook2-trial PRs, 
 	@test -n "$(T)" || (echo "usage: make cook2-status T=S2" && exit 1)
 	@if [ -d "$(COOK2_WT)" ]; then cd "$(COOK2_WT)" && scripts/cook2-progress.sh status $(T); else echo "no cook2 worktree $(COOK2_WT)"; fi
 
-cook2-check: ## Check the tools make cook2 needs (claude, codex + login, gh, docker, python3 + tzdata, curl, perl)
+cook2-check: ## Check the tools make cook2 needs (claude, gh, docker, python3 + tzdata, curl, perl)
 	@scripts/cook2-runner.sh --check
 
 # Parallel lanes (ported from workshopman-crm, 24/11/2026; cook2 SKILL.md "Song song"): a sprint target is the leader and

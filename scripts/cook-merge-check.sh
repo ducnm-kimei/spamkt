@@ -61,10 +61,16 @@ main=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}') 
 # none of its PRs may merge until the previous sprint's gate is green and the marker is gone. Checked here because both merge paths
 # (finish.sh, merge-pr.sh) call this trusted copy; the sprint is read from the PR's own head branch and title, not from a caller argument.
 if meta=$(gh pr view "$PR" --json headRefName,title --jq '.headRefName+" "+.title' 2>/dev/null) && [ -n "$meta" ]; then
-  for sp in $(printf '%s' "$meta" | grep -oE 'S[0-9]+' | sort -u); do
+  # only task codes (S7-04b, from the branch name or the title): a title that merely mentions "S8" is not a PR of S8
+  for sp in $(printf '%s' "$meta" | grep -oiE 'S[0-9]+-[0-9]+' | sed -E 's/-.*//' | tr '[:lower:]' '[:upper:]' | sort -u); do
     [ -e "$main/.cook2/prep/$sp" ] && fail+=("sprint $sp đang ở chế độ chuẩn bị (chỉ brainstorm và kế hoạch), chưa được merge tới khi cổng sprint trước xanh")
   done
 else fail+=("không đọc được nhánh/tiêu đề của PR để kiểm chế độ chuẩn bị (fail-closed)"); fi
+# Full OpenCode (oc-backend.sh exports COOK2_FULL_OC=1 to the orchestrator it runs): a third-party model on the unsandboxed
+# orchestrator and no guard.py, so it may only merge R0/R1; R2/R3 (needs-owner, owner_only zones) wait for Claude or the owner.
+if [ -n "${COOK2_FULL_OC:-}" ] && [ "$MODE" = auto ] && { [ "$ALLOW" = R2 ] || [ "$ALLOW" = R3 ]; }; then
+  fail+=("phiên full OpenCode chỉ merge R0/R1 (--auto $ALLOW cần Claude hoặc chủ dự án)")
+fi
 # --auto R3 accepts only a full run: the fast tier tests only what the changed files reach (two-tier CI, owner
 # decision 10/11/2026), and web-only/docs runs skip the backend. A result without a mode predates the tiers and
 # is full when it lists a test step.

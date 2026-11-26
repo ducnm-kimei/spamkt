@@ -41,6 +41,8 @@ CLOG="$W/codex-$CODE.log"
 # still orchestrates, plans, verifies and reviews). COOK2_IMPLEMENTER, else the target's file .cook2/<target>/implementer
 # (written by the runner, inherited by lanes), else claude.
 IMPL=${COOK2_IMPLEMENTER:-$(cat ".cook2/$COOK2_SPRINT/implementer" 2>/dev/null)}
+# a target of the retired cook4 flow (flow = 4) keeps the API-key implementer, now OpenCode
+[ -z "$IMPL" ] && [ "$(cat ".cook2/$COOK2_SPRINT/flow" 2>/dev/null)" = 4 ] && IMPL=opencode
 IMPL=${IMPL:-claude}
 case "$IMPL" in claude|opencode) ;; *) cook2_die "COOK2_IMPLEMENTER must be claude or opencode, got '$IMPL'" ;; esac
 CLOG="$W/$IMPL-$CODE.log"
@@ -141,7 +143,8 @@ run_opencode() {
     if [ -n "$1" ] && [ -n "$sid" ]; then
       perl -e "alarm $t; exec @ARGV" "$ocs" exec resume "$sid" "$text" < /dev/null 2>&1
     elif [ -n "$1" ]; then
-      perl -e "alarm $t; exec @ARGV" "$ocs" exec resume --last "$text" < /dev/null 2>&1
+      # no session id of THIS phase yet (the implementer changed mid-phase): a fresh run, never --last (it could join another phase)
+      perl -e "alarm $t; exec @ARGV" "$ocs" exec --sandbox workspace-write "$text" < /dev/null 2>&1
     else
       perl -e "alarm $t; exec @ARGV" "$ocs" exec --sandbox workspace-write "$text" < /dev/null 2>&1
     fi

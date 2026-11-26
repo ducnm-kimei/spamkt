@@ -35,8 +35,9 @@ PY
   printf '%s' "$prompt" > "$d/$SHORT.prompt"
   (
     set -a; . "$envf"; set +a
-    export OPENCODE_CONFIG_CONTENT="$cfg" COOK2_IMPLEMENTER=opencode COOK2_ORCH=opencode COOK2_OC_MODEL="$model" COOK2_SPRINT="${COOK2_SPRINT:-}"
-    exec perl -e 'setpgrp(0, 0); exec @ARGV' "${COOK2_OC_BIN:-opencode}" run --format json --auto -m "$OC_PROVIDER/$model" \
+    # COOK2_FULL_OC marks the merge gate (cook-merge-check.sh); the implementer/orchestrator choice is read from .cook2/<T>/ files, not the environment
+    export OPENCODE_CONFIG_CONTENT="$cfg" COOK2_FULL_OC=1 COOK2_OC_MODEL="$model" COOK2_SPRINT="${COOK2_SPRINT:-}"
+    exec perl -e 'setpgrp(0, 0); exec @ARGV' "${COOK2_OC_BIN:-opencode}" run --pure --format json --auto -m "$OC_PROVIDER/$model" \
       --dir "$PWD" --title "cook2-$TARGET" "$prompt" </dev/null >"$d/$SHORT.jsonl" 2>"$d/$SHORT.err"
   ) &
   echo $! > "$d/$SHORT.pid"
@@ -65,9 +66,11 @@ PY
   esac
 }
 
-oc_dump() { # last assistant text of the turn, plus error events and stderr (so limit/network detection sees them)
-  python3 -I - "$DIR/oc/$1.jsonl" "$DIR/oc/$1.err" <<'PY'
-import json, sys
+oc_dump() { # last assistant text of the turn, plus error events and stderr (so limit/network detection sees them); the API key is masked
+  local envf=${COOK2_OC_ENV:-$HOME/.codex-acc2/env} key=""
+  [ -r "$envf" ] && key=$(sed -n -E 's/^(export )?THIRDPARTY_API_KEY=//p' "$envf" | head -1 | tr -d "\"'")
+  OC_KEY="$key" python3 -I - "$DIR/oc/$1.jsonl" "$DIR/oc/$1.err" <<'PY'
+import json, os, sys
 last, errs = "", []
 try:
     for line in open(sys.argv[1], errors="replace"):
@@ -83,9 +86,11 @@ try:
 except OSError: pass
 try: err = open(sys.argv[2], errors="replace").read().strip()
 except OSError: err = ""
-print(last)
-for e in errs[-3:]: print("opencode error:", e)
-if err: print("opencode stderr:", err[-600:])
+key = os.environ.get("OC_KEY", "")
+red = (lambda t: t.replace(key, "***")) if key else (lambda t: t)
+print(red(last))
+for e in errs[-3:]: print("opencode error:", red(e))
+if err: print("opencode stderr:", red(err[-600:]))
 PY
 }
 

@@ -1,6 +1,6 @@
 # cook2 §9: số đo và báo cáo cuối
 
-Phần của `.claude/skills/cook2/SKILL.md` (phần số đo của §9), tách ra để mỗi phiên chỉ nạp phần lõi; đọc file này **trước khi** làm bước đó. Luật giữ nguyên văn; mâu thuẫn thì theo thứ tự ưu tiên ở đầu SKILL.md.
+Phần của `.claude/skills/workflow-stable/SKILL.md` (phần số đo của §9), tách ra để mỗi phiên chỉ nạp phần lõi; đọc file này **trước khi** làm bước đó. Luật giữ nguyên văn; mâu thuẫn thì theo thứ tự ưu tiên ở đầu SKILL.md.
 
 ## 9. Số đo bắt buộc (`<W>/metrics.md` mỗi task)
 

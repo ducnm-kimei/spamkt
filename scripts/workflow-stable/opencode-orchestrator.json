@@ -14,7 +14,20 @@
       "* down -v*": "deny",
       "*zalo-reset*": "deny",
       "*merge-pr.sh*--owner*": "deny",
-      "*finish.sh*--owner*": "deny"
+      "*finish.sh*--owner*": "deny",
+      "*gh pr merge*": "deny",
+      "*gh api*merge*": "deny",
+      "*gh api*pulls*-X PUT*": "deny",
+      "git push*:dev*": "deny",
+      "git push*:main*": "deny",
+      "git push*refs/heads/dev*": "deny",
+      "git push*refs/heads/main*": "deny",
+      "git push* +*": "deny",
+      "*--volumes*": "deny",
+      "*volume rm*": "deny",
+      "*volume prune*": "deny",
+      "*-p spamkt *": "deny",
+      "*git branch -f*": "deny"
     },
     "edit": {
       "*": "allow",
@@ -39,7 +52,11 @@
       "mode": "subagent",
       "description": "Independent reviewer of one PR or diff (fresh context, never the author). Give it the reviewer brief from .claude/agents/<name>.md and the PR number and SHA.",
       "model": "xingchi/gpt-6-astra",
-      "permission": { "edit": { "*": "deny" } }
+      "permission": {
+        "edit": {
+          "*": "deny"
+        }
+      }
     }
   }
 }

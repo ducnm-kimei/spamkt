@@ -81,6 +81,7 @@ def deps(text):
                 out += ["%s-%0*d" % (pa, len(re.match(r"\d+", na).group()), i) for i in range(ia + 1, ib)]
             out.append(b)
     return out
+planned = lambda t: os.path.exists(f"{MAIN}/.cook2/planned/{t}")
 def mark(t): return os.path.exists(f"{MAIN}/.cook2/done/{t}")
 def isdone(st): return st.startswith("done")
 def done(t):

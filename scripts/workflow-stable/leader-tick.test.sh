@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Tests of scripts/workflow-stable/leader-tick.sh: events of a normal sprint and of a sprint in PREP mode (PLAN/OPEN/PREP),
+# no Docker, no network. A throwaway repo with its own copy of the scripts; the task table comes from COOK2_TICK_TABLE.
+#   bash scripts/workflow-stable/leader-tick.test.sh   (exit 0 = pass)
+set -uo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd); SRC=$(cd "$HERE/../.." && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+fails=0; check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+git init -q --bare -b dev "$T/origin.git"; git clone -q "$T/origin.git" "$T/spamkt" 2>/dev/null; cd "$T/spamkt" || exit 1
+git config user.email t@example.invalid; git config user.name t
+mkdir -p scripts docs/plan/tasks; cp -R "$SRC/scripts/workflow-stable" scripts/; cp "$SRC"/scripts/cook2-*.sh scripts/ 2>/dev/null; cp "$SRC/scripts/cook-heavy.sh" scripts/ 2>/dev/null
+printf '.cook2/\n.cook/\n' > .gitignore
+mkdir -p "$T/pt"; cat > "$T/pt/S9.md" <<'M'
+| ID | Task | Phụ thuộc | Vùng nhạy cảm | Rủi ro | Trạng thái |
+| --- | --- | --- | --- | --- | --- |
+| S9-01 | a | — | — | R1 | todo |
+| S9-02 | b | S9-01 | — | R1 | todo |
+M
+cat > "$T/pt/S9done.md" <<'M'
+| ID | Task | Phụ thuộc | Vùng nhạy cảm | Rủi ro | Trạng thái |
+| --- | --- | --- | --- | --- | --- |
+| S9-01 | a | — | — | R1 | done |
+M
+git add -A && git commit -qm init && git push -q origin HEAD:dev
+tick() { COOK2_TICK_TABLE="$1" COOK2_TICK_FREE="${2:-2}" bash scripts/workflow-stable/leader-tick.sh S9 >/dev/null 2>&1; cat .cook2/boards/S9.events.md 2>/dev/null; }
+
+ev=$(tick "$T/pt/S9.md")
+check "normal sprint: SLOT lists only the task whose dependencies are done" 'grep -q "^SLOT free=2 candidates=S9-01$" <<<"$ev" && ! grep -q "^PLAN" <<<"$ev"'
+mkdir -p .cook2/prep && : > .cook2/prep/S9
+ev=$(tick "$T/pt/S9.md")
+check "PREP mode: PLAN lists every todo task (dependencies need not be done) and there is no SLOT" 'grep -q "^PLAN free=2 candidates=S9-01,S9-02$" <<<"$ev" && ! grep -q "^SLOT" <<<"$ev"'
+mkdir -p .cook2/planned && echo planned > .cook2/planned/S9-01
+ev=$(tick "$T/pt/S9.md")
+check "PREP mode: a planned task is no longer offered" 'grep -q "^PLAN free=2 candidates=S9-02$" <<<"$ev"'
+rm -rf .cook2/prep .cook2/planned
+ev=$(tick "$T/pt/S9done.md")
+check "every row done: GATE" 'grep -q "^GATE$" <<<"$ev"'
+mkdir -p docs/plan/tasks; printf '| ID | Task | Phụ thuộc | Vùng nhạy cảm | Rủi ro | Trạng thái |\n| --- | --- | --- | --- | --- | --- |\n| S10-01 | x | — | — | R1 | todo |\n' > docs/plan/tasks/S10.md
+git add -A && git commit -qm s10 && git push -q origin HEAD:dev
+ev=$(tick "$T/pt/S9done.md")
+check "GATE with the next sprint's table on origin: PREP S10" 'grep -q "^GATE$" <<<"$ev" && grep -q "^PREP S10$" <<<"$ev"'
+[ "$fails" = 0 ] && echo "leader-tick.test.sh: all ok" || { echo "leader-tick.test.sh: $fails failed"; exit 1; }

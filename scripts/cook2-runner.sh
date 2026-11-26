@@ -7,6 +7,8 @@
 #   scripts/cook2-runner.sh --check       # only check the required tools
 #   make workflow-stable T=S2 [MERGE=owner]   # same, kept awake by caffeinate (macOS) or systemd-inhibit (Linux)
 #
+set -uo pipefail
+unset COOK2_FULL_OC   # set by oc-backend.sh for the OpenCode orchestrator only: never inherited by a runner or Claude session it starts
 TARGET=${1:?usage: scripts/cook2-runner.sh <sprint|task-id> [auto|owner] | --check [<target>]}
 
 if [ "$TARGET" = "--check" ]; then
@@ -156,7 +158,12 @@ if [ -n "${COOK2_IMPLEMENTER:-}" ]; then
   case "$COOK2_IMPLEMENTER" in claude|opencode) ;; *) echo "cook2-runner: COOK2_IMPLEMENTER must be claude or opencode, got '$COOK2_IMPLEMENTER'" >&2; exit 2 ;; esac
   IMPL=$COOK2_IMPLEMENTER; IMPL_WRITE=1
 else
-  IMPL=$(cat "$IMPL_FILE" 2>/dev/null || echo claude)
+  IMPL=$(cat "$IMPL_FILE" 2>/dev/null || true)
+  # a target started by the retired cook4 flow (.cook2/<T>/flow = 4: Codex on the sol API profile) continues on OpenCode, same model
+  if [ -z "$IMPL" ] && [ "$(cat ".cook2/$TARGET/flow" 2>/dev/null)" = 4 ]; then
+    IMPL=opencode; IMPL_WRITE=1; echo "cook2-runner: $TARGET ran cook4 (flow 4): continuing with the OpenCode implementer (gpt-6.1-sol)" >&2
+  fi
+  IMPL=${IMPL:-claude}
 fi
 # Orchestrator: claude (default) or opencode ("full OpenCode": OpenCode plays every role, see scripts/workflow-stable/oc-backend.sh).
 # Set by make workflow-stable-ocfull (COOK2_ORCH=opencode) or by the automatic fallback when the Claude usage limit is hit; recorded in
@@ -262,6 +269,7 @@ cook_result() { # $1 file with stripped output → prints done|stopped or nothin
 # Every session starts fresh: state lives in .cook2/<target>/state.json, so a new session costs about 35k
 # tokens of context, while continuing an old one re-reads everything it has accumulated on every turn.
 start_session() { # no args
+  LEADER_IDLE_POLLS=0
   local prompt out
   local report=".cook2/$TARGET/sprint-report.md" fresh=""
   # SKILL.md §5: the session resumes from this report, but only when it was just built; a missing helper (old
@@ -516,6 +524,7 @@ LANE_CLOSED="" NO_LANE_CLOSE=""
 close_lane() { # $1 done|stopped
   [ -n "${COOK2_LANE_OF:-}" ] || return 0
   LANE_CLOSED=1
+  case "$SHORT" in oc-*) oc_close "$SHORT" ;; esac   # an OpenCode orchestrator is no Claude session: lane-close cannot stop it by cwd
   wake_stop
   record_usage "lane $1"
   cleanup_leftovers

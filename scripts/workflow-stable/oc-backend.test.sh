@@ -8,7 +8,7 @@ fails=0; check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails
 cd "$T" || exit 1; mkdir -p .cook2/S9 runner
 cat > fake-opencode <<'F'
 #!/usr/bin/env bash
-echo "$*" > "$FAKE_ARGS"; echo "key=${THIRDPARTY_API_KEY:-} model=${COOK2_OC_MODEL:-} impl=${COOK2_IMPLEMENTER:-}" >> "$FAKE_ARGS"
+echo "$*" > "$FAKE_ARGS"; echo "key=${THIRDPARTY_API_KEY:-} model=${COOK2_OC_MODEL:-} full=${COOK2_FULL_OC:-} impl=${COOK2_IMPLEMENTER:-}" >> "$FAKE_ARGS"
 printf '%s\n' "${OPENCODE_CONFIG_CONTENT:-}" > "$FAKE_CFG"
 echo '{"type":"text","sessionID":"ses_testsession1","part":{"text":"working"}}'
 sleep "${FAKE_SLEEP:-0}"
@@ -27,11 +27,13 @@ check "oc_start starts a background run and names the session oc-<epoch>" '[ "$r
 sleep 3
 check "a finished run is idle/done and its session id is read from the events" '[ "$(oc_field "$SHORT" status)" = idle ] && [ "$(oc_field "$SHORT" state)" = done ] && [ "$(oc_field "$SHORT" sessionId)" = ses_testsession1 ]'
 check "the last assistant text ends with the COOK_RESULT line" 'oc_dump "$SHORT" | grep -q "^COOK_RESULT: stopped$"'
-check "model, key and implementer reach the run; the prompt is the last argument" 'grep -q -- "-m xingchi/gpt-6.1-sol" "$T/args" && grep -q "PROMPT-TEXT" "$T/args" && grep -q "key=k-test model=gpt-6.1-sol impl=opencode" "$T/args"'
+check "model, key and the full-OpenCode marker reach the run (no implementer env, --pure); the prompt is the last argument" 'grep -q -- "-m xingchi/gpt-6.1-sol" "$T/args" && grep -q "PROMPT-TEXT" "$T/args" && grep -q "key=k-test model=gpt-6.1-sol full=1 impl=\$" "$T/args" && grep -q -- "--pure" "$T/args"'
 check "the orchestrator config denies merge and force push and has the reviewer agent on the review model" \
   'python3 -c "
 import json,sys; c=json.load(open(sys.argv[1])); b=c[\"permission\"][\"bash\"]
 assert b[\"gh pr merge*\"]==\"deny\" and b[\"git push --force*\"]==\"deny\"; assert c[\"agent\"][\"ws-reviewer\"][\"model\"]==\"xingchi/gpt-6-astra\"" "$T/cfg"'
+echo '{"type":"error","error":{"data":{"message":"boom k-test leaked"}}}' >> "$DIR/oc/$SHORT.jsonl"
+check "oc_dump masks the API key" '! oc_dump "$SHORT" | grep -q "k-test" && oc_dump "$SHORT" | grep -q "boom \*\*\* leaked"'
 FAKE_SLEEP=30 oc_start "x"; s2=$SHORT; sleep 1; oc_close "$s2"; sleep 1
 check "oc_close stops the run" '[ "$(oc_field "$s2" status)" = idle ]'
 
