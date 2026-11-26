@@ -67,6 +67,16 @@ describe('isReactivationEligible', () => {
       expected: false,
     })),
     {
+      name: 'proposed with original start one hour ago blocks reactivation',
+      appointments: [done(90 * DAY_MS), appointment('proposed', NOW - HOUR_MS)],
+      expected: false,
+    },
+    {
+      name: 'proposed with original start one day ago blocks reactivation',
+      appointments: [done(90 * DAY_MS), appointment('proposed', NOW - DAY_MS)],
+      expected: false,
+    },
+    {
       name: 'confirmed starting exactly now blocks reactivation',
       appointments: [done(90 * DAY_MS), appointment('confirmed', NOW)],
       expected: false,
