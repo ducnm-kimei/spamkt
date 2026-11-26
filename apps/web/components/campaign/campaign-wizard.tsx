@@ -2,6 +2,7 @@
 // Six-step wizard; saving and confirming share one lock and draft persistence flow.
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useReducer, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -23,7 +24,7 @@ import {
   useCreateCampaign,
   usePatchCampaign,
 } from '@/lib/campaign/queries';
-import { useSegmentList } from '@/lib/campaign/segment-queries';
+import { SEGMENTS_KEY, useSegmentList } from '@/lib/campaign/segment-queries';
 import { useCampaignSettings } from '@/lib/campaign/settings';
 import {
   campaignBranches,
@@ -112,14 +113,42 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
   const action = useCampaignAction(mode);
   const sendWindow = sendWindowOf(settings.data ?? null);
   const ctx = { nowMs: Date.now(), window: sendWindow };
+  const client = useQueryClient();
+  const editing = initial !== undefined;
+  useEffect(() => {
+    if (!editing) return;
+    // Audience and confirmation mount their own observers of this shared list. Once it fails,
+    // entering another step must not restart it; explicit refresh still works. Restore on exit.
+    const key = [...SEGMENTS_KEY, 'list', 'active'];
+    const previous = client.getQueryDefaults(key);
+    const onMount = previous.refetchOnMount ?? client.getDefaultOptions().queries?.refetchOnMount;
+    client.setQueryDefaults(key, {
+      ...previous,
+      retryOnMount: false,
+      refetchOnMount: (query) => {
+        if (query.state.status === 'error') return false;
+        return typeof onMount === 'function' ? onMount(query) : (onMount ?? true);
+      },
+    });
+    return () => {
+      client.setQueryDefaults(key, previous);
+    };
+  }, [client, editing]);
   const segments = useSegmentList('active', !!initial || step === 'doi-tuong');
   const segmentAvailable = segments.data?.pages.some((page) =>
     page.items.some(
       (s) => s.id === draft.segmentId && (s.branchId === draft.branchId || s.branchId === null),
     ),
   );
-  // Match step 2's placeholder when the saved segment is absent from the active options.
-  const checkedDraft = initial && !segmentAvailable ? { ...draft, segmentId: '' } : draft;
+  const { hasNextPage, isFetching, isError, fetchNextPage } = segments;
+  const findSavedSegment = initial !== undefined && !segmentAvailable;
+  useEffect(() => {
+    if (findSavedSegment && hasNextPage && !isFetching && !isError)
+      void fetchNextPage({ cancelRefetch: false });
+  }, [findSavedSegment, hasNextPage, isFetching, isError, fetchNextPage]);
+  // Only a successful, complete lookup proves the saved segment is unavailable.
+  const segmentUnavailable = segments.isSuccess && !isFetching && !hasNextPage && !segmentAvailable;
+  const checkedDraft = initial && segmentUnavailable ? { ...draft, segmentId: '' } : draft;
   const headingRef = useRef<HTMLHeadingElement>(null);
   const focusedStep = useRef(step);
 
@@ -362,7 +391,7 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
           ) : null}
           <div className="flex justify-between gap-2 border-t border-line pt-4 phone:sticky phone:bottom-0 phone:bg-surface phone:pb-4">
             <Button asChild variant="ghost">
-              <Link href="/campaign">{t('cancel')}</Link>
+              <Link href={initial ? `/campaign/${initial.id}` : '/campaign'}>{t('cancel')}</Link>
             </Button>
             <div className="flex flex-wrap justify-end gap-2">
               {resubmit ? null : (
