@@ -115,7 +115,9 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     flow=${COOK_FLOW:-$(cat "$lw/.cook2/$sp/flow" 2>/dev/null || echo 2)}
     chome=$(head -n 1 "$lw/.cook2/$sp/codex-home" 2>/dev/null)
     log="$MAIN/.cook2/lanes/$t.log"
-    ( cd "$MAIN" && COOK2_LANE_OF="$sp" COOK_FLOW="$flow" ${chome:+COOK4_CODEX_HOME="$chome"} \
+    # `env`: an assignment that comes out of an expansion is not an assignment to bash but the command name, so
+    # ${chome:+COOK4_CODEX_HOME=...} before `make` failed every cook4 lane spawn ("No such file or directory").
+    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" COOK_FLOW="$flow" ${chome:+COOK4_CODEX_HOME="$chome"} \
         make --no-print-directory cook2-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
     for _ in 1 2 3 4 5 6; do sleep 5; runner_alive "$t" && break; done
     if runner_alive "$t" || pgrep -f "cook2-runner\.sh $t( |\$)" >/dev/null 2>&1; then
