@@ -672,6 +672,49 @@
         "fixFilter": "Sửa bộ lọc để xem số khách."
       }
     },
+    "wizard": {
+      "title": "Tạo campaign chăm sóc",
+      "back": "Campaign",
+      "stepsLabel": "Các bước tạo campaign",
+      "stepOf": "Bước {n}/{total} · {label}",
+      "steps": {
+        "type": "Loại & nơi gửi",
+        "audience": "Đối tượng",
+        "content": "Nội dung",
+        "schedule": "Lịch gửi",
+        "guardrails": "Hàng rào an toàn",
+        "confirm": "Xác nhận"
+      },
+      "prev": "Quay lại",
+      "next": "Tiếp tục",
+      "cancel": "Hủy",
+      "name": "Tên campaign",
+      "kindHint": {
+        "broadcast": "Gửi một lần cho một nhóm khách",
+        "event": "Gửi sau một sự kiện, ví dụ hoàn thành dịch vụ",
+        "drip": "Chuỗi tin theo hành trình",
+        "reactivation": "Kết nối lại khách lâu chưa đến"
+      },
+      "branch": "Cơ sở",
+      "account": "Tài khoản Zalo gửi",
+      "accountPlaceholder": "Chọn tài khoản Zalo",
+      "accountState": "Trạng thái hiện tại: {state}. Tin chỉ gửi khi Zalo đã kết nối.",
+      "noAccount": "Cơ sở này chưa có tài khoản Zalo kết nối.",
+      "connect": "Kết nối Zalo",
+      "noChannelView": "Cần quyền xem Kênh Zalo để chọn tài khoản gửi.",
+      "segment": "Segment",
+      "segmentPlaceholder": "Chọn segment",
+      "newSegment": "Tạo segment mới (mở tab mới)",
+      "moreSegments": "Tải thêm segment",
+      "refresh": "Làm mới",
+      "noSegment": "Chưa có segment dùng được cho cơ sở này.",
+      "errors": {
+        "name": "Tên campaign cần 1–120 ký tự.",
+        "branch": "Chọn cơ sở.",
+        "account": "Chọn tài khoản Zalo gửi.",
+        "segment": "Chọn segment."
+      }
+    },
     "errors": {
       "segmentInUse": "Segment đang được campaign sử dụng.",
       "segmentNameTaken": "Đã có segment đang dùng với tên này.",

@@ -1,0 +1,116 @@
+'use client';
+// S6-13e: wizard step 2. A segment of the chosen branch (or tenant-wide) and its preview from the
+// chosen Zalo account; the server computes every count.
+import Link from 'next/link';
+import { useId, type Dispatch, type ReactNode } from 'react';
+import { useTranslations } from 'use-intl';
+import type { SegmentPreviewDto } from '@spamkt/shared';
+import { Button } from '@/components/ui/button';
+import { Notice } from '@/components/ui/notice';
+import { Skeleton } from '@/components/ui/skeleton';
+import type { Me } from '@/lib/auth/use-me';
+import { useCampaignErrorText } from '@/lib/campaign/errors';
+import { useSegmentList } from '@/lib/campaign/segment-queries';
+import type { WizardAction, WizardDraft, WizardError } from '@/lib/campaign/wizard';
+import { SEGMENT_SELECT } from './segment-filter-fields';
+import { SegmentPreview } from './segment-preview';
+import { FieldError } from './wizard-step-basics';
+
+export function WizardStepAudience({
+  me,
+  draft,
+  dispatch,
+  errors,
+  onPreview,
+}: Readonly<{
+  me: Me;
+  draft: WizardDraft;
+  dispatch: Dispatch<WizardAction>;
+  errors: readonly WizardError[];
+  onPreview: (dto: SegmentPreviewDto) => void;
+}>) {
+  const t = useTranslations('campaign');
+  const errorText = useCampaignErrorText();
+  const id = useId();
+  const list = useSegmentList('active');
+  const invalid = errors.includes('segment');
+  const usable = (list.data?.pages ?? [])
+    .flatMap((page) => page.items)
+    .filter((s) => s.branchId === draft.branchId || s.branchId === null);
+  const chosen = usable.find((s) => s.id === draft.segmentId);
+
+  let field: ReactNode;
+  if (list.isPending) field = <Skeleton className="h-11" />;
+  else if (list.isError)
+    field = (
+      <Notice tone="danger" live>
+        {errorText(list.error)}
+      </Notice>
+    );
+  else if (usable.length === 0 && !list.hasNextPage)
+    field = <Notice>{t('wizard.noSegment')}</Notice>;
+  else
+    field = (
+      <div className="flex flex-col gap-1">
+        <label htmlFor={id} className="text-sm font-medium text-ink">
+          {t('wizard.segment')}
+        </label>
+        <select
+          id={id}
+          className={SEGMENT_SELECT}
+          value={chosen?.id ?? ''}
+          aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? `${id}-error` : undefined}
+          onChange={(e) => dispatch({ type: 'set', patch: { segmentId: e.target.value } })}
+        >
+          <option value="" disabled>
+            {t('wizard.segmentPlaceholder')}
+          </option>
+          {usable.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.branchId === null ? `${s.name} · ${t('segment.tenantWide')}` : s.name}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
+
+  return (
+    <div className="flex flex-col gap-4">
+      {field}
+      <FieldError id={`${id}-error`} show={invalid} text={t('wizard.errors.segment')} />
+      <div className="flex flex-wrap items-center gap-2">
+        {list.hasNextPage ? (
+          <Button
+            variant="outline"
+            size="sm"
+            aria-disabled={list.isFetchingNextPage}
+            onClick={() => {
+              if (!list.isFetchingNextPage) void list.fetchNextPage();
+            }}
+          >
+            {t('wizard.moreSegments')}
+          </Button>
+        ) : null}
+        <Button variant="ghost" size="sm" onClick={() => void list.refetch()}>
+          {t('wizard.refresh')}
+        </Button>
+        <Button asChild variant="ghost" size="sm">
+          <Link href="/campaign/segment?sua=moi" target="_blank" rel="noopener">
+            {t('wizard.newSegment')}
+          </Link>
+        </Button>
+      </div>
+      {chosen === undefined ? null : (
+        <SegmentPreview
+          me={me}
+          branchId={draft.branchId}
+          source={{ segmentId: chosen.id }}
+          channelAccountId={draft.channelAccountId}
+          auto
+          onResult={onPreview}
+        />
+      )}
+    </div>
+  );
+}
