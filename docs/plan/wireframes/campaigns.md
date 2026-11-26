@@ -190,3 +190,134 @@ Danh sách là các thẻ một cột; tab loại cuộn ngang; nút "Tạo camp
 - 422 `CAMPAIGN_CHANNEL_UNAVAILABLE`: "Tài khoản Zalo chưa kết nối hoặc không thuộc cơ sở này" + liên kết Kết nối Zalo.
 - Câu hiển thị đầy đủ: `permissions.md` §7.7.
 - Thiếu quyền: menu ẩn; truy cập thẳng route → trang 403 chung; campaign ngoài phạm vi → 404.
+
+## S7: Danh sách
+
+Story: US-CMP-17…25; phần S7 bổ sung cho các khối S6 ở trên. Giữ khung demo `Campaigns.tsx`, lưới thẻ hai cột; bốn tab loại đều có dữ liệu khi API đã bật. Khác demo: bỏ chỉ số xem tin theo Q-33; dùng nhãn Đã trả lời và Lịch phát sinh với cách tính ở báo cáo.
+
+```text
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│ [1] Campaign chăm sóc                                      [Segment] [+ Tạo campaign]   │
+│ [Broadcast] [Theo sự kiện] [Drip] [Tái kích hoạt]         Trạng thái [Tất cả ▾]            │
+│ ┌───────────────────────────────────────┐ ┌───────────────────────────────────────────┐ │
+│ │ Tri ân tháng 12 · Broadcast           │ │ Sau Peel · Theo sự kiện                   │ │
+│ │ Gửi một lần · 01/12 09:00             │ │ Hoàn thành Peel · sau 1 ngày               │ │
+│ │ Đã gửi 80 · Lỗi 1 · Đang chờ 19       │ │ Kết thúc 25/02 · Đang chạy                 │ │
+│ │ Đã trả lời 8 · Lịch phát sinh 3        │ │ Đã gửi 20 · Lỗi 0 · Đang chờ 5             │ │
+│ │ [Xem chi tiết] [Tạm dừng]             │ │ Đã trả lời 2 · Lịch phát sinh 1            │ │
+│ └───────────────────────────────────────┘ └───────────────────────────────────────────┘ │
+│ ┌───────────────────────────────────────┐ ┌───────────────────────────────────────────┐ │
+│ │ Chào khách mới · Drip                 │ │ Mời quay lại · Tái kích hoạt               │ │
+│ │ Khách mới · sau 1 giờ                 │ │ Chưa quay lại 60 ngày · Kết thúc 25/02      │ │
+│ │ Kết thúc 25/02 · Đang chạy            │ │ Đã gửi 40 · Lỗi 1 · Đang chờ 9             │ │
+│ │ Đã gửi 180 · Lỗi 1 · Đang chờ 15      │ │ Đã trả lời 4 · Lịch phát sinh 2            │ │
+│ │ Đã trả lời 18 · Lịch phát sinh 3       │ │ [Xem chi tiết] [Tạm dừng]                  │ │
+│ │ [2] Ngày 0 · Chào mừng →              │ │                                           │ │
+│ │ Ngày 2 · Hỏi thăm                     │ │                                           │ │
+│ │ [Xem chi tiết] [Tạm dừng]             │ │                                           │ │
+│ └───────────────────────────────────────┘ └───────────────────────────────────────────┘ │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+1. Thẻ có loại, kích hoạt tóm tắt, cơ sở/tài khoản gửi, trạng thái và các số đếm như hình; ba loại chạy liên tục có “Kết thúc dd/mm”. Broadcast giữ lịch gửi và cách kết thúc S6. Lọc chỉ trong phạm vi campaign; loại API chưa bật vẫn “Sắp có”.
+2. Sơ đồ nằm trong thẻ Drip, mốc ngày cộng dồn như demo; bấm mở chi tiết. Mobile 390 px: thẻ một cột, tab cuộn ngang, mỗi dòng ≤ 40 cột; số đếm chia hai dòng.
+
+## S7: Tạo campaign
+
+```text
+┌──────────────────────────── Tạo campaign chăm sóc ─────────────────────────────────────┐
+│ 1. Loại & nơi gửi · 2. Đối tượng · 3. Nội dung                                          │
+│ 4. Lịch & thời hạn · 5. Hàng rào · 6. Xác nhận                                          │
+│ [3] Loại [Drip ▾] · Cơ sở [Q.1 ▾] · Zalo [Spa Q1 ▾]                                    │
+│ Điểm vào [Khách mới ▾] · Độ trễ [1 giờ]                                                 │
+│ [4] Bước 3: Nội dung                                                                  │
+│ Bước 1 · Sau [0] ngày  [Chào chị {ten_khach}, cảm ơn chị đã đến spa…]                     │
+│ Bước 2 · Sau [2] ngày  [Chị cần tư vấn thêm không? {link_dat_lich}]                       │
+│ [+ Thêm bước] (tối đa 5)                                                              │
+│ Ngày 0 · Chào mừng → Ngày 2 · Hỏi thăm                                                 │
+│ [5] Bắt đầu [01/12/2026 09:00] · Ngày kết thúc [25/02/2027] [còn 86 ngày]                │
+│ [6] Xem trước khách mẫu: Ngọc Anh · bong bóng nội dung từng bước                         │
+│ [Lưu nháp]                                               [Quay lại] [Tiếp tục →]        │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+3. **B1 Loại & nơi gửi:** Broadcast / Theo sự kiện / Drip / Tái kích hoạt; loại API chưa bật mờ “Sắp có”. Tên, cơ sở và tài khoản Zalo `active` như S6. Theo sự kiện chọn Hoàn thành dịch vụ (đa chọn dịch vụ của cơ sở hoặc “Mọi dịch vụ”, độ trễ 1 giờ–30 ngày), Sinh nhật, hoặc Khách mới (độ trễ 1 giờ–7 ngày). Drip chọn điểm vào Vào segment hoặc một sự kiện trên. Tái kích hoạt: N ngày 30–365, mặc định 60 (Q-61 (a)).
+4. **B2 Đối tượng:** segment tùy chọn, bắt buộc với Vào segment; Broadcast vẫn cần segment như S6. Tái kích hoạt/Vào segment hiện “Đủ điều kiện 125 · Còn lại sau loại trừ 100”, kèm số loại theo từng quy tắc S6. Với sự kiện: “Người nhận xác định khi sự kiện xảy ra”. **B3 Nội dung:** sự kiện/tái kích hoạt có một ô; Drip có 2–5 bước “Sau [n] ngày” (0–60 ngày so với bước trước, bước 1 từ lúc vào), mỗi bước một nội dung, [+ Thêm bước] bị vô hiệu khi đủ 5; sơ đồ ngày cộng dồn. Chỉ chữ + biến S6, ảnh chờ PoC (Q-56).
+
+5. **B4 Lịch & thời hạn:** bắt đầu theo giờ VN; **Ngày kết thúc bắt buộc** cho ba loại chạy liên tục, sau ngày bắt đầu và ≤ 90 ngày từ kích hoạt; chip “còn n ngày” (Q-69 (a)). **B5 Hàng rào (chỉ đọc):** giữ hàng rào S6 và thêm đúng các dòng:
+
+   - “Mỗi khách tối đa một lượt mỗi campaign (sinh nhật: mỗi năm)”
+   - “Dừng chuỗi khi khách trả lời, đặt lịch qua link, từ chối nhận, rời segment hoặc hồ sơ được gộp”
+   - “Tin quá 24 giờ so với mốc dự kiến bị bỏ, không gửi dồn”
+   - “Tự kết thúc vào ngày kết thúc; gia hạn cần duyệt lại”
+
+6. **B6 Xác nhận:** tóm tắt loại, kích hoạt, đối tượng, các bước và thời hạn; xem trước từng tin với khách mẫu dùng dữ liệu giả. Nút Gửi duyệt/Xác nhận lên lịch theo S6; mọi kiểm tra được server kiểm lại. Khác demo: cấu hình kích hoạt, thời hạn, luồng duyệt và hàng rào chỉ đọc theo Q-58…Q-60, Q-69. Mobile 390 px: một bước mỗi màn, nút điều hướng dính đáy; sơ đồ xếp dọc, dòng ≤ 40 cột.
+
+Lỗi hiện **dưới trường tương ứng**, giữ dữ liệu đã nhập; chép câu từ `permissions.md` §7.9:
+
+| Trường | Mã | Câu hiển thị |
+| --- | --- | --- |
+| Kích hoạt (B1) | `TRIGGER_INVALID` | Cấu hình kích hoạt không hợp lệ. |
+| Chuỗi bước (B3) | `STEPS_INVALID` | Chuỗi cần 2–5 bước, cách 0–60 ngày. |
+| Ngày kết thúc (B4) | `END_DATE_REQUIRED` | Cần chọn ngày kết thúc. |
+| Ngày kết thúc (B4) | `END_DATE_INVALID` | Ngày kết thúc sau ngày bắt đầu, tối đa 90 ngày. |
+
+## S7: Chi tiết và báo cáo
+
+```text
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│ [7] Chào khách mới · Drip · Khách mới sau 1 giờ                 [Tạm dừng] [Hủy]         │
+│ Đến 25/02 (còn 86 ngày) · Lần kiểm gần nhất 09:00                                        │
+│ Campaign chưa được kiểm trong 2 giờ. Tạm dừng rồi Tiếp tục để chạy lại.                  │
+│ [Tổng quan] [Lượt] [Người nhận] [Lịch sử]                                                │
+│ Ngày 0 · Chào mừng (12 khách) → Ngày 2 · Hỏi thăm (3 khách)                              │
+│ [8] Báo cáo · Khoảng ngày [01/12 00:00]–[02/12 23:59] · Giờ VN                           │
+│ Dự kiến 200 · Đã gửi 180 · Lỗi 1 · Bỏ qua 4 · Đang chờ 15                                │
+│ Đã trả lời 18 · 10% (/ Đã gửi, 72 giờ) · Lịch phát sinh 3 · Đã hoàn thành 2 (7 ngày)      │
+│ Lỗi: not_connected 1 · Bỏ qua: Đủ số tin trong 7 ngày 3 · Chưa có hội thoại trên Zalo này 1│
+│ Bước  Dự kiến  Đã gửi  Lỗi  Bỏ qua  Đang chờ  Đã trả lời / %   Lịch / Hoàn thành         │
+│ 1     100      85      0    3       12        10 / 11,8%        2 / 1                    │
+│ 2     100      95      1    1       3         8 / 8,4%          1 / 1                    │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+7. Dải cảnh báo chỉ hiện khi `last_tick_at` cũ quá 2 giờ; Tạm dừng/Tiếp tục theo quyền S6 để khởi động chuỗi lập lịch mới (quyết định 51). Số trên sơ đồ là khách đang ở từng bước. Người nhận thêm lọc bước; Lịch sử giữ trạng thái/người/thời điểm như S6.
+8. Báo cáo chỉ số tổng hợp theo `Asia/Ho_Chi_Minh`: Lỗi nhóm mã gửi, Bỏ qua dùng nguyên nhãn `permissions.md` §7.7/§7.9. Đã trả lời theo Q-64 (a): cùng hội thoại trong 72 giờ, trừ opt-out, quy cho tin campaign gần nhất; tỉ lệ chia Đã gửi (0 tin → “—”). Lịch phát sinh theo Q-63 (a): qua link có mã campaign, tạo trong 7 ngày từ tin chứa link, kèm số đã hoàn thành. Không có tên/SĐT/nội dung trả lời hoặc nút xuất (Q-65 (2a)); số liệu cập nhật realtime như S6. Khác demo: khối báo cáo, bảng bước và cảnh báo theo US-CMP-19, -21, -23. Mobile 390 px: chỉ số thành thẻ, bảng bước thành từng khối dọc, tab cuộn ngang; dòng ≤ 40 cột.
+
+## S7: Lượt
+
+```text
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│ [9] [Tổng quan] [Lượt] [Người nhận] [Lịch sử]                                            │
+│ Bước [Tất cả ▾] · Trạng thái [Tất cả ▾] · Lý do [Tất cả ▾]                               │
+│ Khách       Nguồn             Bước   Trạng thái / Lý do                      Mốc vào     │
+│ Ngọc Anh    Lịch hẹn          1      Đang chạy                               01/12 09:00 │
+│ Khách #ab12 Sinh nhật 2026    1      Hoàn thành                              01/12 08:00 │
+│ Khách #cd34 Khách mới         2      Đã dừng · Khách đã trả lời               01/12 10:00 │
+│ Khách #ef56 Vào segment       1      Đã dừng · Khách không còn trong nhóm     01/12 11:00 │
+│ Khách #ab34 Tái kích hoạt     1      Đã dừng · Khách đã có lịch mới           01/12 12:00 │
+│ [Tải thêm]                                                                             │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+9. Mỗi hàng là một lượt của khách, tên chỉ khi `customer.view` phủ khách; thiếu thì “Khách #ab12” (4 ký tự đầu id). Trạng thái `active|completed|stopped` tương ứng Đang chạy / Hoàn thành / Đã dừng; lý do dùng nguyên nhãn §7.7/§7.9, không hiện lượt mốc nền `excluded/baseline`. Lọc theo bước hiện tại, trạng thái và lý do; bấm bước mở Người nhận đã lọc bước đó. Khác demo: tab Lượt theo US-CMP-21. Mobile 390 px: mỗi lượt một thẻ, nguồn/bước/mốc vào xuống dòng, bộ lọc trong sheet; dòng ≤ 40 cột.
+
+## S7: Trạng thái, thông báo, quyền
+
+- Rỗng: “Chưa có campaign loại này.”; lượt rỗng: “Chưa có lượt tham gia.”; báo cáo rỗng: “Không có dữ liệu trong khoảng ngày này.” Đang tải: skeleton thẻ/sơ đồ/bảng; lỗi: “Không tải được dữ liệu. [Thử lại]”, giữ bộ lọc. Kênh rớt: dải tự tạm dừng như S6; thiếu tài khoản: `CAMPAIGN_CHANNEL_UNAVAILABLE` → “Tài khoản Zalo chưa kết nối hoặc không thuộc cơ sở này.”, liên kết Kết nối Zalo theo `channel.view`.
+- `campaign_ending`: “Campaign sắp kết thúc sau 3 ngày”, một lần cho mỗi `ends_at`; `campaign_ended`: “Campaign đã kết thúc”. Người nhận theo §7.6 mục 5/§7.8 mục 5, kiểm lại quyền khi gửi và mở; không thông báo theo từng lượt. Chế độ riêng tư không tên campaign trên màn hình khóa, payload chỉ id + mã.
+- Nút/menu ẩn theo `permissions.md` §7.6/§7.8; báo cáo, lượt, người nhận qua phạm vi campaign cha: `campaign.create` hoặc `campaign.approve` phủ cơ sở; `report.view` không đủ. Thiếu quyền chức năng → 403; ngoài phạm vi/tenant khác hoặc mất quyền khi mở thông báo → 404. Không có quyền xem khách thì tên thay mã, SĐT luôn che. Khác demo: các trạng thái/quyền theo story và Q-65 (1a).
+
+Mobile 390 px, ví dụ thẻ và thời hạn (≤ 40 cột; không cuộn ngang nội dung):
+
+```text
++--------------------------------------+
+| Sau Peel · Theo sự kiện              |
+| Hoàn thành Peel · sau 1 ngày         |
+| Kết thúc 25/02 · còn 86 ngày         |
+| Đã gửi 20 · Lỗi 0 · Đang chờ 5       |
+| Đã trả lời 2 · Lịch phát sinh 1      |
+| Ngày kết thúc [25/02/2027]           |
+| [Xem chi tiết]                       |
++--------------------------------------+
+```

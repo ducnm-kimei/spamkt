@@ -1,8 +1,8 @@
 # Wireframe: Tổng quan và Báo cáo
 
-Brief: §8, §9 · Story: US-SHF-10, US-SHF-11, US-BKG-21 · Vai trò: mọi nhân viên, thẻ theo quyền và phạm vi server · Cập nhật: 2026-11-20
+Brief: §8, §9, §10 · Story: US-SHF-10, US-SHF-11, US-BKG-21, US-CMP-23 · Vai trò: mọi nhân viên, thẻ theo quyền và phạm vi server · Cập nhật: 2026-11-26
 
-**Chuẩn hình ảnh:** đầu trang và thẻ theo `appointments.md`; tham khảo bố cục `docs/design/demo/src/pages/Dashboard.tsx` (`Dashboard`, `Reports`) nhưng không dùng các thẻ hoặc số liệu ngoài quyết định Q-29 (a), Q-30 (a). Khung chung theo `app-shell.md`.
+**Chuẩn hình ảnh:** đầu trang và thẻ theo `appointments.md`; tham khảo bố cục `docs/design/demo/src/pages/Dashboard.tsx` (`Dashboard`, `Reports`) với thẻ/số liệu theo Q-29 (a), Q-30 (a), S7 thêm Q-65 (1a). Khung chung theo `app-shell.md`.
 
 **Route:** Tổng quan `/`; Báo cáo `/bao-cao`. Bấm thẻ mở màn hình liên quan với bộ lọc ngày/cơ sở/phạm vi đã chọn. Thẻ không có quyền **không hiện**, không thay bằng số 0.
 
@@ -24,6 +24,11 @@ Brief: §8, §9 · Story: US-SHF-10, US-SHF-11, US-BKG-21 · Vai trò: mọi nh�
 │ └───────────────────┘ └───────────────────┘ └───────────────────┘                    │
 │ [8] Lịch chưa nhận trước 2 giờ · 2                         [Mở danh sách]            │
 │ [9] Cần xử lý · 2 lịch bị ảnh hưởng                       [Mở lịch hẹn]             │
+│ ┌────────────────────────────────────┐                                               │
+│ │ [13] Lịch từ campaign              │                                               │
+│ │ [01/11/2026]–[15/11/2026]           │                                               │
+│ │ 3 phát sinh · 2 đã hoàn thành      │                                               │
+│ └────────────────────────────────────┘                                               │
 └──────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -53,6 +58,10 @@ Brief: §8, §9 · Story: US-SHF-10, US-SHF-11, US-BKG-21 · Vai trò: mọi nh�
 │ │ [11] Giờ ca: 104             │ │ [12] Tỉ lệ vắng: 3,2%        │                    │
 │ │ Theo ngày và người làm       │ │ Vắng / (hoàn thành + vắng)  │                    │
 │ └──────────────────────────────┘ └──────────────────────────────┘                    │
+│ ┌────────────────────────────────────┐                                               │
+│ │ [13] Lịch từ campaign              │                                               │
+│ │ 3 phát sinh · 2 đã hoàn thành      │                                               │
+│ └────────────────────────────────────┘                                               │
 └──────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -60,7 +69,9 @@ Brief: §8, §9 · Story: US-SHF-10, US-SHF-11, US-BKG-21 · Vai trò: mọi nh�
 11. Giờ làm thực tế là tổng `check-in → hoàn thành` của lịch hoàn thành; giờ ca là tổng thời lượng ca trong khoảng đã chọn. Nhóm theo ngày/người làm chỉ trong phạm vi quyền.
 12. Tỉ lệ vắng = `no_show / (completed + no_show)`. Lịch theo trạng thái dùng các nhóm không trùng nhau; khách duy nhất là số đếm, không có danh sách cá nhân.
 
-Không có doanh thu, kho hay campaign trong Tổng quan hoặc Báo cáo (Q-29 (a), Q-30 (a)); không có dữ liệu doanh thu.
+S7 thêm đúng ô “Lịch từ campaign” vào Tổng quan và Báo cáo (US-CMP-23, Q-65 (1a)); các giới hạn doanh thu/kho theo Q-29 (a), Q-30 (a).
+
+13. Số lịch phát sinh + số đã hoàn thành trong khoảng ngày/cơ sở đã chọn, hiển thị giờ VN; Tổng quan mặc định hôm nay. Chỉ cộng campaign mà `campaign.create` hoặc `campaign.approve` phủ cơ sở (Q-65 (1a), `permissions.md` §7.8); thiếu quyền thì trường `campaignBookings` vắng khỏi phản hồi và ô không render. `report.view` vẫn cần để mở Báo cáo, riêng quyền này không đủ xem ô. Tính lịch qua link có mã campaign, tạo trong 7 ngày từ tin chứa link (Q-63 (a)); chỉ số tổng hợp. Theo ô trong demo `Dashboard.tsx` (`Reports`); khác demo: thêm số hoàn thành và ô tại Tổng quan theo US-CMP-23.
 
 ## Mobile 390 px (≤ 40 cột)
 
@@ -76,6 +87,8 @@ Không có doanh thu, kho hay campaign trong Tổng quan hoặc Báo cáo (Q-29 
 | Lịch chưa nhận · 2 |
 | Cần xử lý · 2 |
 | [Mở danh sách] |
+| Lịch từ campaign · 3 phát sinh |
+| Đã hoàn thành · 2 |
 | Chat · Khách · Lịch · Thêm |
 +--------------------------------------+
 ```
@@ -100,6 +113,7 @@ Thẻ xếp một cột, bấm mở màn hình lọc sẵn. Thẻ không có quy
 | `customer.view` | Số khách mới, không tên |
 | `channel.view` | Cảnh báo kết nối ở cơ sở được xem |
 | `report.view` | `/bao-cao` và số liệu đúng scope `own`/`branch`/`all` |
+| `campaign.create` hoặc `campaign.approve` | “Lịch từ campaign” ở Tổng quan/Báo cáo, chỉ campaign trong phạm vi; không quyền thì không render |
 | Không có quyền cho thẻ | Thẻ không hiện; không hiện số 0 giả |
 
 ## Truy vết story → khối
@@ -109,3 +123,4 @@ Thẻ xếp một cột, bấm mở màn hình lọc sẵn. Thẻ không có quy
 | US-SHF-10 | Báo cáo [10–12] |
 | US-SHF-11 | Tổng quan [1–9] |
 | US-BKG-21 | “Cần xử lý” [9] |
+| US-CMP-23 | “Lịch từ campaign” ở Tổng quan và Báo cáo [13] |
