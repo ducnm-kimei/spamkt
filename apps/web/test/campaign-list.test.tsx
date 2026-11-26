@@ -12,6 +12,10 @@ import { json, mockApi, ownerMe, problem, renderScreen, roleOf, uid } from './he
 const owner: Me = {
   ...ownerMe,
   memberships: [{ branch: null, role: { ...roleOf(30, 'Chủ sở hữu'), systemKey: 'owner' } }],
+  permissions: {
+    ...ownerMe.permissions,
+    'campaign.create': { all: true, branchIds: [], assigned: false, own: false },
+  },
 };
 
 let captured: () => void = () => undefined;
@@ -177,6 +181,34 @@ describe('campaign list', () => {
     renderScreen(<CampaignListPage me={owner} />);
     expect(await screen.findByText('Chưa có campaign')).toBeTruthy();
     noForbidden();
+  });
+
+  it('opens the wizard before the Segment action for campaign.create', async () => {
+    setup();
+    renderScreen(<CampaignListPage me={owner} />);
+    await screen.findByText('Campaign 1');
+    const create = screen.getByRole('link', { name: '+ Tạo campaign' });
+    const segment = screen.getByRole('link', { name: 'Segment' });
+    expect(create.getAttribute('href')).toBe('/campaign/moi');
+    expect(create.compareDocumentPosition(segment) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('offers the first campaign link in the empty state', async () => {
+    setup(() => json({ items: [], nextCursor: null }));
+    renderScreen(<CampaignListPage me={owner} />);
+    const create = await screen.findByRole('link', { name: 'Tạo campaign đầu tiên' });
+    expect(create.getAttribute('href')).toBe('/campaign/moi');
+  });
+
+  it.each([false, true])('hides both create links for approval only (empty: %s)', async (empty) => {
+    setup(() => json({ items: empty ? [] : [FIRST], nextCursor: null }));
+    const approver: Me = {
+      ...owner,
+      permissions: { 'campaign.approve': owner.permissions['campaign.create']! },
+    };
+    renderScreen(<CampaignListPage me={approver} />);
+    await screen.findByText(empty ? 'Chưa có campaign' : 'Campaign 1');
+    expect(screen.queryByRole('link', { name: /Tạo campaign/ })).toBeNull();
   });
 
   it('reloads on campaign.changed', async () => {

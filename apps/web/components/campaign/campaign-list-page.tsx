@@ -65,9 +65,14 @@ export function CampaignListPage({ me }: Readonly<{ me: Me }>) {
         title={t('title')}
         actions={
           can(me, 'campaign.create') ? (
-            <Button asChild variant="outline">
-              <Link href="/campaign/segment">{t('segment.link')}</Link>
-            </Button>
+            <>
+              <Button asChild>
+                <Link href="/campaign/moi">+ {t('wizard.open')}</Link>
+              </Button>
+              <Button asChild variant="outline">
+                <Link href="/campaign/segment">{t('segment.link')}</Link>
+              </Button>
+            </>
           ) : null
         }
       />
@@ -148,7 +153,18 @@ export function CampaignListPage({ me }: Readonly<{ me: Me }>) {
           </Button>
         </div>
       ) : items.length === 0 && !list.hasNextPage ? (
-        <EmptyState icon={Megaphone} title={t('empty.title')} description={t('empty.body')} />
+        <EmptyState
+          icon={Megaphone}
+          title={t('empty.title')}
+          description={t('empty.body')}
+          actions={
+            can(me, 'campaign.create') ? (
+              <Button asChild>
+                <Link href="/campaign/moi">{t('wizard.openFirst')}</Link>
+              </Button>
+            ) : null
+          }
+        />
       ) : (
         <>
           <div className="grid grid-cols-2 gap-4 phone:grid-cols-1">

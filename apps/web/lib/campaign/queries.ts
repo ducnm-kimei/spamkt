@@ -15,6 +15,8 @@ export const CAMPAIGN_RECIPIENTS_PATH = '/campaigns/{id}/recipients';
 export const CAMPAIGN_CANCEL_PATH = '/campaigns/{id}/cancel';
 export const CAMPAIGN_PAUSE_PATH = '/campaigns/{id}/pause';
 export const CAMPAIGN_RESUME_PATH = '/campaigns/{id}/resume';
+export const CAMPAIGN_SUBMIT_PATH = '/campaigns/{id}/submit';
+export const CAMPAIGN_SCHEDULE_PATH = '/campaigns/{id}/schedule';
 
 export function useCampaignList(status: CampaignStatus | null, enabled = true) {
   const session = useAuthSession();
@@ -100,15 +102,29 @@ export function useCampaignRealtime() {
   });
 }
 
-export function useCampaignAction(kind: 'pause' | 'resume' | 'cancel') {
+type CampaignAction = 'pause' | 'resume' | 'cancel' | 'submit' | 'schedule';
+const ACTION_PATHS: Record<
+  CampaignAction,
+  | typeof CAMPAIGN_PAUSE_PATH
+  | typeof CAMPAIGN_RESUME_PATH
+  | typeof CAMPAIGN_CANCEL_PATH
+  | typeof CAMPAIGN_SUBMIT_PATH
+  | typeof CAMPAIGN_SCHEDULE_PATH
+> = {
+  pause: CAMPAIGN_PAUSE_PATH,
+  resume: CAMPAIGN_RESUME_PATH,
+  cancel: CAMPAIGN_CANCEL_PATH,
+  submit: CAMPAIGN_SUBMIT_PATH,
+  schedule: CAMPAIGN_SCHEDULE_PATH,
+};
+
+export function useCampaignAction(kind: CampaignAction) {
   const session = useAuthSession();
   const client = useQueryClient();
   return useMutation({
     mutationFn: ({ id, version }: { id: string; version: number }) => {
       const request = { params: { path: { id } }, body: { version } };
-      if (kind === 'pause') return unwrap(session.api().POST(CAMPAIGN_PAUSE_PATH, request));
-      if (kind === 'cancel') return unwrap(session.api().POST(CAMPAIGN_CANCEL_PATH, request));
-      return unwrap(session.api().POST(CAMPAIGN_RESUME_PATH, request));
+      return unwrap(session.api().POST(ACTION_PATHS[kind], request));
     },
     onSettled: () => client.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
   });
