@@ -2,6 +2,7 @@
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { ONBOARDING_STORAGE_KEY } from '../lib/push/onboarding';
 import {
   BOOKING_FIXTURE_TOKEN,
   BOOKING_PROPOSAL_FIXTURE_TOKEN,
@@ -429,6 +430,44 @@ describe('ui-shots planner', () => {
     );
     expect(runner).toContain('MAP admin.spa.localhost');
     expect(runner).toContain("route.host === 'platform'");
+  });
+
+  it('dismisses push onboarding only for product captures before creating the page', async () => {
+    const runner = await readFile(
+      new URL('../../../scripts/ui-shots/run.mjs', import.meta.url),
+      'utf8',
+    );
+    const beforePage = runner.slice(
+      runner.indexOf('async function capture('),
+      runner.indexOf('    const page = await context.newPage();'),
+    );
+    const productInit =
+      beforePage.match(/^ {4}if \(shot\.side === 'product'\) \{\n([\s\S]*?)^ {4}\}/m)?.[1] ?? '';
+    expect(productInit).toContain('await context.addInitScript(');
+    expect(productInit).toContain(
+      `globalThis.localStorage.setItem('${ONBOARDING_STORAGE_KEY}', 'later')`,
+    );
+  });
+
+  it('hides the Next.js dev badge only for product captures', async () => {
+    const runner = await readFile(
+      new URL('../../../scripts/ui-shots/run.mjs', import.meta.url),
+      'utf8',
+    );
+    const capture = runner.slice(
+      runner.indexOf('async function capture('),
+      runner.indexOf('\nfunction comparison('),
+    );
+    const productBlocks = [
+      ...capture.matchAll(/^ {4}if \(shot\.side === 'product'\) \{\n([\s\S]*?)^ {4}\}/gm),
+    ].map((match) => match[1] ?? '');
+    expect(
+      productBlocks.some(
+        (block) =>
+          block.includes('await page.addStyleTag(') &&
+          block.includes('nextjs-portal{display:none!important}'),
+      ),
+    ).toBe(true);
   });
 
   it.each([

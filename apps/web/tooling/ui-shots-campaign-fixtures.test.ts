@@ -113,7 +113,6 @@ describe('ui-shots campaign fixture', () => {
       );
       expect([id('d101'), id('d102')]).toContain(item.branchId);
       expect(item.kind).toBe('broadcast');
-      expect(item.segmentId).toBe(SEGMENT_FIXTURE_ID);
       expect(item.createdBy).toBe(id('c601'));
       expect(item.name).toContain('mẫu');
       expect(item.template).not.toMatch(/[{}]/);
@@ -128,12 +127,53 @@ describe('ui-shots campaign fixture', () => {
           approvedAt: null,
         });
       } else {
-        expect(item).toMatchObject({ filterSnapshot: {}, filterVersion: 1, rulesSnapshot: rules });
+        expect(item).toMatchObject({ filterVersion: 1, rulesSnapshot: rules });
         expect(item.approvedBy).toEqual(expect.any(String));
         expect(item.approvedAt).toEqual(expect.any(String));
       }
       if (item.status === 'draft') expect(item.startsAt).toBeNull();
     }
+  });
+
+  it.each(['draft', 'pending_approval'])('has no recipients before approval: %s', (status) => {
+    const { items } = read<{ items: CampaignDto[] }>(`${campaignsPath}?status=${status}`);
+    expect(items).toHaveLength(1);
+    expect(items[0]?.recipientCounts).toEqual({
+      pending: 0,
+      queued: 0,
+      sent: 0,
+      failed: 0,
+      skipped: 0,
+    });
+  });
+
+  it('uses existing segments available to each campaign branch', () => {
+    const { items: segments } = read<{ items: SegmentDto[] }>(segmentsPath);
+    for (const item of read<{ items: CampaignDto[] }>(campaignsPath).items) {
+      const segment = segments.find((segment) => segment.id === item.segmentId);
+      expect(segment).toBeDefined();
+      expect([item.branchId, null]).toContain(segment?.branchId);
+      expect(item.segmentId).toBe(item.branchId === id('d102') ? id('c202') : SEGMENT_FIXTURE_ID);
+    }
+  });
+
+  it.each(['c101', 'c102', 'c105'])(
+    'copies the selected segment filter on approval: %s',
+    (suffix) => {
+      const item = read<CampaignDto>(`${campaignsPath}/${id(suffix)}`);
+      const segment = read<SegmentDto>(`${segmentsPath}/${item.segmentId}`);
+      expect(item.approvedAt).not.toBeNull();
+      expect(item.filterSnapshot).toEqual(segment.filter);
+      expect(item.filterSnapshot).not.toBe(segment.filter);
+    },
+  );
+
+  it.each([
+    ['c101', { pending: 40, queued: 0, sent: 42, failed: 6, skipped: 8 }],
+    ['c102', { pending: 60, queued: 5, sent: 30, failed: 1, skipped: 4 }],
+    ['c105', { pending: 0, queued: 0, sent: 90, failed: 2, skipped: 8 }],
+  ] as const)('preserves recipient counts after sending starts: %s', (suffix, counts) => {
+    expect(read<CampaignDto>(`${campaignsPath}/${id(suffix)}`).recipientCounts).toEqual(counts);
   });
 
   it.each([

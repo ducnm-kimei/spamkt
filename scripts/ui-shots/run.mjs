@@ -199,6 +199,12 @@ async function capture(browser, shot, out) {
       key: shot.side === 'product' ? 'spamkt-theme' : 'spamkt-demo-theme',
       mode: shot.mode,
     });
+    if (shot.side === 'product') {
+      // Keep blocked-notification onboarding out of product screenshots.
+      await context.addInitScript(() =>
+        globalThis.localStorage.setItem('spamkt.push.onboarding', 'later'),
+      );
+    }
     const page = await context.newPage();
     if (route.fixture && shot.side === 'product') {
       const fixture = fixtures[route.fixture];
@@ -261,6 +267,9 @@ async function capture(browser, shot, out) {
       content:
         '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}',
     });
+    if (shot.side === 'product') {
+      await page.addStyleTag({ content: 'nextjs-portal{display:none!important}' });
+    }
     await page.evaluate(() => globalThis.document.fonts.ready);
     await page.waitForLoadState('networkidle');
     await mkdir(dirname(join(out, shot.file)), { recursive: true });
