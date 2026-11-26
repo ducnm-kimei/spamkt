@@ -9,6 +9,8 @@ describe('smoke setup modes', () => {
     ['e2e-setup-s4', true],
     ['e2e-setup-s5', true],
     ['e2e-setup-s5b', true],
+    ['e2e-setup-s6', true],
+    ['e2e-setup-s7', false],
     ['unknown', false],
   ] as const)('accepts mode %j: %s', (mode, expected) => {
     expect(isSmokeMode(mode)).toBe(expected);
@@ -19,11 +21,13 @@ describe('smoke setup modes', () => {
     ['e2e-setup-s4', 30],
     ['e2e-setup-s5', 40],
     ['e2e-setup-s5b', 50],
+    ['e2e-setup-s6', 60],
   ] as const)('maps %s setup failures to exit %i', (mode, exitCode) => {
     expect(setupFailureExitCode(mode)).toBe(exitCode);
   });
 
   it('does not assign a setup exit code to other modes', () => {
+    expect(setupFailureExitCode('')).toBeUndefined();
     expect(setupFailureExitCode('e2e-setup')).toBeUndefined();
     expect(setupFailureExitCode('unknown')).toBeUndefined();
   });

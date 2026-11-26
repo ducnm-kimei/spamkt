@@ -47,23 +47,31 @@
 // receptionist), a service with skills, shift templates and day shifts two Vietnam days ahead, and four
 // appointments, all through the real HTTP API. The handoff (tenantId, host, date, owner, persons,
 // appts) is consumed by the S5 schedule spec. Any setup failure exits 40; secrets are never printed.
+// SMOKE_MODE=e2e-setup-s6 (S6-15f): a fresh tenant with a campaign-enabled plan, a connected fake
+// account, a manager, Sale A and one inbound customer thread assigned to Sale A. The conversation
+// is marked done and two days old through withTenant; no staff message is sent. The private handoff
+// (tenantId, host, accountId, conversationId, customerId, customerUid, owner, manager, saleA) is left
+// for the S6 campaign spec, which removes the account. Any setup failure exits 60.
 import { createECDH, createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { PLAN_FEATURE_CAMPAIGN } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { createProvisionedTenant } from '../support/provisioned-tenant-fixture.js';
-import { closeDatabase } from '../../src/platform/db/index.js';
+import { createProvisionedTenant, createTestPlan } from '../support/provisioned-tenant-fixture.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import {
   isSmokeMode,
   S3_SETUP_EXIT,
   S4_SETUP_EXIT,
   S5_SETUP_EXIT,
   S5B_SETUP_EXIT,
+  S6_SETUP_EXIT,
   setupFailureExitCode,
   type SmokeMode,
 } from './smoke-mode.js';
-export { S3_SETUP_EXIT, S4_SETUP_EXIT, S5_SETUP_EXIT, S5B_SETUP_EXIT };
+export { S3_SETUP_EXIT, S4_SETUP_EXIT, S5_SETUP_EXIT, S5B_SETUP_EXIT, S6_SETUP_EXIT };
 
 export const SMOKE_EXIT = Object.freeze({
   setup: 10,
@@ -75,7 +83,8 @@ export const SMOKE_EXIT = Object.freeze({
   reply: 16,
   sent: 17,
 });
-type Step = keyof typeof SMOKE_EXIT | 'staff' | 'device' | 's4-setup' | 's5-setup' | 's5b-setup';
+type Step =
+  keyof typeof SMOKE_EXIT | 'staff' | 'device' | 's4-setup' | 's5-setup' | 's5b-setup' | 's6-setup';
 
 class StepError extends Error {
   constructor(
@@ -109,7 +118,7 @@ function readSettings(): void {
   if (!isSmokeMode(mode))
     throw new StepError(
       'setup',
-      'SMOKE_MODE must be empty, e2e-setup, e2e-setup-s3, e2e-setup-s4, e2e-setup-s5 or e2e-setup-s5b',
+      'SMOKE_MODE must be empty, e2e-setup, e2e-setup-s3, e2e-setup-s4, e2e-setup-s5, e2e-setup-s5b or e2e-setup-s6',
     );
   MODE = mode;
   API_HOST = env('SMOKE_API_HOST', 'caddy');
@@ -231,7 +240,7 @@ function writeHandoff(step: Step, data: object) {
 const newPassword = () => `Smoke-${randomBytes(12).toString('base64url')}!`;
 
 /** 1 setup: a tenant of its own every run (no branch limit, no leftover account in the way). */
-async function setupTenant() {
+async function setupTenant(options: { campaign?: boolean } = {}) {
   const email = `smoke-${uuidv7()}@example.vn`;
   let tenant: Awaited<ReturnType<typeof createProvisionedTenant>>;
   try {
@@ -239,6 +248,9 @@ async function setupTenant() {
       name: 'Spa smoke',
       ownerEmail: email,
       rootDomain: ROOT_DOMAIN,
+      ...(options.campaign
+        ? { planId: await createTestPlan(3, 10, { features: [PLAN_FEATURE_CAMPAIGN] }) }
+        : {}),
     });
   } catch (err) {
     throw new StepError('setup', `provision failed: ${(err as { code?: string }).code ?? 'error'}`);
@@ -850,10 +862,103 @@ async function setupS5b(
   writeHandoff(S, { ...s4, date, templateName, templateId: t.id });
 }
 
+/** e2e-setup-s6 after step 5: a campaign-eligible customer, branch manager and assigned sale. */
+async function setupS6(
+  host: string,
+  token: string,
+  ctx: {
+    tenantId: string;
+    branchId: string;
+    accountId: string;
+    owner: { login: string; password: string };
+  },
+) {
+  const S = 's6-setup';
+  const roles = await expectStatus(S, call(host, 'GET', '/roles', undefined, token), 200);
+  const roleOf = (key: string) => {
+    const id = items(roles).find((r) => r.systemKey === key)?.id;
+    if (typeof id !== 'string') throw new StepError(S, `no system role ${key}`);
+    return id;
+  };
+  const suffix = randomBytes(3).toString('hex');
+  const manager = await createStaff(
+    host,
+    token,
+    { branchId: ctx.branchId, roleId: roleOf('manager') },
+    `Manager ${suffix}`,
+    S,
+  );
+  const saleA = await createStaff(
+    host,
+    token,
+    { branchId: ctx.branchId, roleId: roleOf('sale') },
+    `Sale ${suffix}`,
+    S,
+  );
+
+  const customerUid = `9${Date.now()}${randomBytes(2).readUInt16BE()}`.slice(0, 19);
+  const msgId = `8${Date.now()}${randomBytes(2).readUInt16BE()}`.slice(0, 19);
+  const text = `e2e S6 inbound ${uuidv7()}`;
+  const dir = join(CONTROL_DIR, ctx.accountId);
+  const next = join(dir, `inbound-${msgId}.json.tmp`);
+  writeFileSync(next, JSON.stringify({ msgId, uid: customerUid, text }));
+  renameSync(next, join(dir, `inbound-${msgId}.json`));
+  const { conversationId, customerId } = await until(S, async () => {
+    const list = await expectStatus(S, call(host, 'GET', '/conversations', undefined, token), 200);
+    const conversation = items(list).find((item) => item.channelAccountId === ctx.accountId);
+    if (!conversation) return 'no conversation yet';
+    if (typeof conversation.id !== 'string' || typeof conversation.customerId !== 'string')
+      return 'conversation without a customer yet';
+    const page = await expectStatus(
+      S,
+      call(host, 'GET', `/conversations/${conversation.id}/messages`, undefined, token),
+      200,
+    );
+    return items(page).some((message) => message.direction === 'inbound' && message.text === text)
+      ? { conversationId: conversation.id, customerId: conversation.customerId }
+      : 'conversation without the inbound message yet';
+  });
+  await expectStatus(
+    S,
+    call(
+      host,
+      'POST',
+      `/conversations/${conversationId}/assignees`,
+      { userId: saleA.userId, kind: 'sale' },
+      token,
+    ),
+    201,
+  );
+  // Keep recent_contact clear: only the customer has sent a message during setup.
+  await withTenant(ctx.tenantId, (tx) =>
+    tx.execute(sql`
+      UPDATE conversations
+      SET status = 'done', status_at = now() - interval '2 days',
+          last_inbound_at = now() - interval '2 days', updated_at = now()
+      WHERE id = ${conversationId}
+    `),
+  );
+  say(
+    'e2e setup S6',
+    `conversation ${conversationId}, manager ${manager.userId}, sale ${saleA.userId}`,
+  );
+  writeHandoff(S, {
+    tenantId: ctx.tenantId,
+    host,
+    accountId: ctx.accountId,
+    conversationId,
+    customerId,
+    customerUid,
+    owner: ctx.owner,
+    manager,
+    saleA,
+  });
+}
+
 /** Resolves `true` after all eight steps, `false` after an e2e setup alone. */
 async function run(): Promise<boolean> {
   readSettings();
-  const { tenant, email, host } = await setupTenant();
+  const { tenant, email, host } = await setupTenant({ campaign: MODE === 'e2e-setup-s6' });
   if (MODE === 'e2e-setup') {
     writeHandoff('setup', {
       tenantId: tenant.tenantId,
@@ -905,6 +1010,17 @@ async function run(): Promise<boolean> {
       });
       keep = true;
       return false; // the steps s5b-* run in the browser (S5-16f)
+    }
+
+    if (MODE === 'e2e-setup-s6') {
+      await setupS6(host, token, {
+        tenantId: tenant.tenantId,
+        branchId,
+        accountId,
+        owner: { login: email, password },
+      });
+      keep = true;
+      return false; // the S6 campaign spec removes the connected account (S6-15g)
     }
 
     if (MODE === 'e2e-setup-s4') {
@@ -990,7 +1106,14 @@ try {
   process.exitCode = 0;
 } catch (err) {
   const setupExitCode = setupFailureExitCode(MODE);
-  if (setupExitCode === S5B_SETUP_EXIT) {
+  if (setupExitCode === S6_SETUP_EXIT) {
+    process.stderr.write(
+      err instanceof StepError
+        ? `smoke-zalo: FAILED at s6-setup ${err.step}: ${err.reason}\n`
+        : `smoke-zalo: FAILED at s6-setup: ${err instanceof Error ? err.name : 'error'}\n`,
+    );
+    process.exitCode = setupExitCode;
+  } else if (setupExitCode === S5B_SETUP_EXIT) {
     process.stderr.write(
       err instanceof StepError
         ? `smoke-zalo: FAILED at s5b-setup ${err.step}: ${err.reason}\n`
