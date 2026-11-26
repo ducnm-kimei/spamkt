@@ -20,7 +20,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(276); // 228 + 24 work-schedule shots (S5-13e) + 16 overview/report shots (S5-17a) + 8 My Day/shift settings shots (S5-17b).
+    expect(shots).toHaveLength(288); // 228 + 24 work-schedule shots (S5-13e) + 16 overview/report shots (S5-17a) + 8 My Day/shift settings shots (S5-17b) + 12 platform shots (S7-19a).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -244,6 +244,8 @@ describe('ui-shots planner', () => {
           'bao-cao',
           'lich-cua-toi',
           'cai-dat-ca-lam',
+          'quan-tri-kenh-zalo',
+          'quan-tri-kenh-zalo-tenant',
         ].includes(route.id)
       ) {
         expect(route.fixture).toBeUndefined();
@@ -336,6 +338,46 @@ describe('ui-shots planner', () => {
     const shots = planShots(parseArgs(['--routes', id], {}));
     expect(shots).toHaveLength(4);
     expect(shots.some((shot) => shot.side === 'demo')).toBe(false);
+  });
+
+  it('plans platform health shots without credentials on the platform host', () => {
+    expect(routes.find((route) => route.id === 'quan-tri-kenh-zalo')).toMatchObject({
+      productPath: '/quan-tri/kenh-zalo',
+      demoHash: '#/admin',
+      auth: 'none',
+      host: 'platform',
+      fixture: 'platform',
+      steps: [],
+      note: 'dữ liệu giả; demo gộp tenant và sức khỏe phiên trong một trang',
+    });
+    const shots = planShots(parseArgs(['--routes', 'quan-tri-kenh-zalo', '--require-auth'], {}));
+    expect(shots).toHaveLength(8);
+    expect(shots.every((shot) => !shot.skipped)).toBe(true);
+    expect(shots.filter((shot) => shot.side === 'demo')).toHaveLength(4);
+
+    expect(routes.find((route) => route.id === 'quan-tri-kenh-zalo-tenant')).toMatchObject({
+      productPath: '/quan-tri/kenh-zalo/0199f000-0000-7000-8000-00000000e101',
+      demoHash: null,
+      auth: 'none',
+      host: 'platform',
+      fixture: 'platform',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả',
+    });
+    const detailShots = planShots(
+      parseArgs(['--routes', 'quan-tri-kenh-zalo-tenant', '--require-auth'], {}),
+    );
+    expect(detailShots).toHaveLength(4);
+    expect(detailShots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
+  });
+
+  it('routes platform product captures through the admin host and resolver', async () => {
+    const runner = await readFile(
+      new URL('../../../scripts/ui-shots/run.mjs', import.meta.url),
+      'utf8',
+    );
+    expect(runner).toContain('MAP admin.spa.localhost');
+    expect(runner).toContain("route.host === 'platform'");
   });
 
   it.each([

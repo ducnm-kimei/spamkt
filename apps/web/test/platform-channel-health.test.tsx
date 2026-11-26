@@ -195,6 +195,44 @@ describe('channel health overview', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Làm mới' }));
     await waitFor(() => expect(calls).toHaveLength(2));
   });
+
+  it('shows all tenants from an empty filter while keeping the search', async () => {
+    const calls = mockApi(() => json(list([])));
+    renderScreen(<ChannelHealthOverview />);
+    await screen.findByText('Không có tenant nào khớp bộ lọc.');
+    const search = screen.getByRole('searchbox', { name: 'Tìm tên hoặc slug tenant' });
+    await userEvent.type(search, 'spa-khoe');
+    await waitFor(() => expect(calls.some((c) => c.search.includes('q=spa-khoe'))).toBe(true));
+    expect((screen.getByRole('combobox', { name: 'Bộ lọc' }) as HTMLSelectElement).value).toBe(
+      'unhealthy',
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: 'Xem tất cả tenant' }));
+
+    await waitFor(() => {
+      const params = new URLSearchParams(calls.at(-1)?.search);
+      expect(params.get('filter')).toBe('all');
+      expect(params.get('q')).toBe('spa-khoe');
+    });
+    expect((search as HTMLInputElement).value).toBe('spa-khoe');
+    expect(screen.queryByRole('button', { name: 'Xem tất cả tenant' })).toBeNull();
+  });
+
+  it('has no show-all action when the empty list is already unfiltered', async () => {
+    const calls = mockApi(() => json(list([])));
+    renderScreen(<ChannelHealthOverview />);
+    await screen.findByText('Không có tenant nào khớp bộ lọc.');
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Bộ lọc' }), 'all');
+    await waitFor(() => expect(calls.at(-1)?.search).toContain('filter=all'));
+    expect(screen.queryByRole('button', { name: 'Xem tất cả tenant' })).toBeNull();
+  });
+
+  it('has no show-all action when there are no accounts on the platform', async () => {
+    mockApi(() => json(list([], null, { total: 0, byState: zero, unconfirmed: 0, drops24h: 0 })));
+    renderScreen(<ChannelHealthOverview />);
+    await screen.findByText('Chưa có tài khoản Zalo nào trên nền tảng.');
+    expect(screen.queryByRole('button', { name: 'Xem tất cả tenant' })).toBeNull();
+  });
 });
 
 const ID = uid(60);
@@ -217,8 +255,77 @@ const detail = (items: unknown[], nextCursor: string | null = null) => ({
   items,
   nextCursor,
 });
+const GATE_NOTE =
+  'Cổng giai đoạn 4: trang chỉ cho thấy trạng thái hiện tại và số lần rớt trong 24 giờ gần nhất, không lưu lịch sử và không đếm campaign. Số campaign tự tạm dừng xem ở trang Campaign của tenant. Kết luận cổng do chủ dự án xác nhận.';
 
 describe('channel health of one tenant', () => {
+  it('shows the full as-of date and local time with the phase 4 gate limits', async () => {
+    mockApi(() => json(detail([account(1)])));
+    renderScreen(<ChannelHealthTenant id={ID} />);
+    await screen.findByRole('table', { name: 'Tài khoản Zalo của tenant' });
+    const updated = screen.getByText(/Cập nhật lúc .*09:42/);
+    expect(updated.textContent).toContain('7/11/26');
+    expect(screen.getByText(GATE_NOTE)).toBeTruthy();
+    expect(screen.getByRole('note').textContent).toContain('Super Admin không kết nối');
+  });
+
+  it('refreshes the tenant accounts and advances the as-of time', async () => {
+    let requests = 0;
+    let finishRefresh: ((response: Response) => void) | undefined;
+    const calls = mockApi(() => {
+      requests += 1;
+      return requests === 1
+        ? json(detail([account(1)]))
+        : new Promise<Response>((resolve) => {
+            finishRefresh = resolve;
+          });
+    });
+    renderScreen(<ChannelHealthTenant id={ID} />);
+    await screen.findByRole('table', { name: 'Tài khoản Zalo của tenant' });
+    expect(screen.getByText(/Cập nhật lúc .*09:42/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Làm mới' }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(screen.getByRole('button', { name: 'Làm mới' }).getAttribute('aria-disabled')).toBe(
+      'true',
+    );
+    finishRefresh!(json({ ...detail([account(2)]), asOf: '2026-11-07T02:50:00.000Z' }));
+    expect(await screen.findByText(/Cập nhật lúc .*09:50/)).toBeTruthy();
+    expect(screen.getByText('…0072')).toBeTruthy();
+    expect(screen.queryByText('…0071')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Làm mới' }).getAttribute('aria-disabled')).toBe(
+      'false',
+    );
+    expect(calls.every((c) => c.path === `/platform/channel-health/tenants/${ID}`)).toBe(true);
+  });
+
+  it('keeps the previous table and as-of time when refresh returns 503', async () => {
+    let requests = 0;
+    const calls = mockApi(() =>
+      ++requests === 1 ? json(detail([account(1)])) : problem(503, 'SERVICE_UNAVAILABLE'),
+    );
+    renderScreen(<ChannelHealthTenant id={ID} />);
+    await screen.findByRole('table', { name: 'Tài khoản Zalo của tenant' });
+    const updated = screen.getByText(/Cập nhật lúc .*09:42/).textContent;
+    await userEvent.click(screen.getByRole('button', { name: 'Làm mới' }));
+    expect(await screen.findByText('Không tải được.')).toBeTruthy();
+    expect(calls).toHaveLength(2);
+    expect(screen.getByRole('table', { name: 'Tài khoản Zalo của tenant' })).toBeTruthy();
+    expect(screen.getByText('…0071')).toBeTruthy();
+    expect(screen.getByText(/Cập nhật lúc .*09:42/).textContent).toBe(updated);
+    expect(screen.getByText(GATE_NOTE)).toBeTruthy();
+  });
+
+  it('shows the as-of time and gate limits even for a tenant without accounts', async () => {
+    mockApi(() => json(detail([])));
+    renderScreen(<ChannelHealthTenant id={ID} />);
+    await screen.findByText('Tenant này chưa có tài khoản Zalo nào.');
+    expect(screen.getByText(/Cập nhật lúc .*09:42/)).toBeTruthy();
+    expect(screen.getByText(GATE_NOTE)).toBeTruthy();
+    expect(screen.getByText('Tenant này chưa có tài khoản Zalo nào.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Làm mới' })).toBeTruthy();
+    expect(screen.queryByRole('table')).toBeNull();
+  });
+
   it('lists accounts by short code, state, reason with close code, and has no action', async () => {
     const calls = mockApi((c) =>
       c.path === `/platform/channel-health/tenants/${ID}`
@@ -285,5 +392,7 @@ describe('channel health of one tenant', () => {
     renderScreen(<ChannelHealthTenant id={ID} />);
     expect(await screen.findByText(/Không tìm thấy tenant/)).toBeTruthy();
     expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Làm mới' })).toBeNull();
+    expect(screen.queryByText(GATE_NOTE)).toBeNull();
   });
 });
