@@ -25,6 +25,8 @@ const rules = {
 /** @param {string} suffix @param {string} status @param {string} name @param {boolean} [otherBranch] */
 function campaign(suffix, status, name, otherBranch = false) {
   const approved = !['draft', 'pending_approval'].includes(status);
+  const segment = segments[otherBranch ? 1 : 0];
+  if (!segment) throw new Error('UI_SHOTS_SEGMENT_NOT_FOUND');
   return {
     id: id(suffix),
     branchId: id(otherBranch ? 'd102' : 'd101'),
@@ -32,9 +34,9 @@ function campaign(suffix, status, name, otherBranch = false) {
     kind: 'broadcast',
     name,
     status,
-    segmentId: SEGMENT_FIXTURE_ID,
+    segmentId: segment.id,
     template: 'Spa gửi bạn lời chúc an vui và hẹn gặp lại trong buổi chăm sóc sắp tới.',
-    filterSnapshot: approved ? {} : null,
+    filterSnapshot: approved ? structuredClone(segment.filter) : null,
     filterVersion: approved ? 1 : null,
     rulesSnapshot: approved ? rules : null,
     startsAt: status === 'draft' ? null : STARTS_AT,
@@ -51,29 +53,9 @@ function campaign(suffix, status, name, otherBranch = false) {
     version: 1,
     createdAt: CREATED_AT,
     updatedAt: AS_OF,
-    recipientCounts: { pending: 128, queued: 0, sent: 0, failed: 0, skipped: 0 },
+    recipientCounts: { pending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 },
   };
 }
-
-const campaigns = [
-  {
-    ...campaign('c101', 'auto_paused', 'Tái kết nối khách mẫu'),
-    pauseReason: 'error_rate',
-    pausedAt: AS_OF,
-    recipientCounts: { pending: 40, queued: 0, sent: 42, failed: 6, skipped: 8 },
-  },
-  {
-    ...campaign('c102', 'running', 'Chăm sóc khách mẫu', true),
-    recipientCounts: { pending: 60, queued: 5, sent: 30, failed: 1, skipped: 4 },
-  },
-  campaign('c103', 'pending_approval', 'Sinh nhật khách mẫu'),
-  campaign('c104', 'draft', 'Ưu đãi khách mẫu', true),
-  {
-    ...campaign('c105', 'completed', 'Tri ân khách mẫu'),
-    completedAt: AS_OF,
-    recipientCounts: { pending: 0, queued: 0, sent: 90, failed: 2, skipped: 8 },
-  },
-];
 
 const history = [
   {
@@ -140,6 +122,26 @@ const segments = [
   createdAt: CREATED_AT,
   updatedAt: AS_OF,
 }));
+
+const campaigns = [
+  {
+    ...campaign('c101', 'auto_paused', 'Tái kết nối khách mẫu'),
+    pauseReason: 'error_rate',
+    pausedAt: AS_OF,
+    recipientCounts: { pending: 40, queued: 0, sent: 42, failed: 6, skipped: 8 },
+  },
+  {
+    ...campaign('c102', 'running', 'Chăm sóc khách mẫu', true),
+    recipientCounts: { pending: 60, queued: 5, sent: 30, failed: 1, skipped: 4 },
+  },
+  campaign('c103', 'pending_approval', 'Sinh nhật khách mẫu'),
+  campaign('c104', 'draft', 'Ưu đãi khách mẫu', true),
+  {
+    ...campaign('c105', 'completed', 'Tri ân khách mẫu'),
+    completedAt: AS_OF,
+    recipientCounts: { pending: 0, queued: 0, sent: 90, failed: 2, skipped: 8 },
+  },
+];
 
 const preview = {
   total: 128,

@@ -2,6 +2,7 @@
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { ONBOARDING_STORAGE_KEY } from '../lib/push/onboarding';
 import {
   BOOKING_FIXTURE_TOKEN,
   BOOKING_PROPOSAL_FIXTURE_TOKEN,
@@ -429,6 +430,32 @@ describe('ui-shots planner', () => {
     );
     expect(runner).toContain('MAP admin.spa.localhost');
     expect(runner).toContain("route.host === 'platform'");
+  });
+
+  it('dismisses push onboarding only for product captures before creating the page', async () => {
+    const runner = await readFile(
+      new URL('../../../scripts/ui-shots/run.mjs', import.meta.url),
+      'utf8',
+    );
+    const capture = runner.slice(
+      runner.indexOf('async function capture('),
+      runner.indexOf('\nfunction comparison('),
+    );
+    const onboardingKey = `globalThis.localStorage.setItem('${ONBOARDING_STORAGE_KEY}', 'later')`;
+    const onboardingKeyOffset = capture.indexOf(onboardingKey);
+    const onboardingInitOffset = capture.lastIndexOf(
+      'await context.addInitScript(',
+      onboardingKeyOffset,
+    );
+    const newPageOffset = capture.indexOf('context.newPage()');
+    expect(onboardingKeyOffset).toBeGreaterThanOrEqual(0);
+    expect(onboardingInitOffset).toBeGreaterThanOrEqual(0);
+    expect(newPageOffset).toBeGreaterThanOrEqual(0);
+    expect(onboardingInitOffset).toBeLessThan(newPageOffset);
+    const productInit =
+      capture.match(/^ {4}if \(shot\.side === 'product'\) \{\n([\s\S]*?)^ {4}\}/m)?.[1] ?? '';
+    expect(productInit).toContain('await context.addInitScript(');
+    expect(productInit).toContain(onboardingKey);
   });
 
   it.each([
