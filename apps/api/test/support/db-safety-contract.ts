@@ -626,6 +626,42 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S7-02b, migration 0073: import/export snapshots and processing state only; no DELETE.
+    'public.customer_imports': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'completed_at',
+          'confirmed_at',
+          'confirmed_by',
+          'created_count',
+          'duplicate_count',
+          'errors',
+          'failure_code',
+          'file_deleted_at',
+          'invalid_count',
+          'processed_rows',
+          'status',
+          'updated_at',
+          'version',
+        ],
+      },
+    },
+    'public.customer_exports': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'completed_at',
+          'failure_code',
+          'file_deleted_at',
+          'file_expires_at',
+          'file_key',
+          'status',
+          'updated_at',
+          'version',
+        ],
+      },
+    },
     // S4-03a, migration 0055: no DELETE of an appointment; keys, customer-supplied fields and
     // consent stay as written (keys_final). History is append-only, created_at server-stamped.
     'public.appointments': {

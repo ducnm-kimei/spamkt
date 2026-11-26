@@ -4,7 +4,7 @@ import { E164_PHONE_PATTERN, isWellFormedText } from './auth.ts';
 import type { ErrorCode } from './errors.ts';
 import { INBOX_CONVERSATION_STATUSES } from './inbox.ts';
 
-export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking'] as const;
+export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking', 'import'] as const;
 export const CUSTOMER_TIERS = ['new', 'loyal', 'vip'] as const;
 export const CUSTOMER_STAGES = ['consulting', 'booked', 'in_treatment', 'dormant'] as const;
 export const CUSTOMER_GENDERS = ['male', 'female', 'other', 'unknown'] as const;
