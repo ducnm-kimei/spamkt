@@ -91,7 +91,7 @@ PY
 
 oc_close() { # $1 short id
   local p; p=$(cat "$DIR/oc/$1.pid" 2>/dev/null)
-  [ -n "$p" ] && kill -TERM -- "-$p" 2>/dev/null
+  [ -n "$p" ] && { kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null; }   # group first; the pid itself if setpgrp has not run yet
   return 0
 }
 

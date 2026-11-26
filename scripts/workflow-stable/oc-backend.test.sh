@@ -32,7 +32,7 @@ check "the orchestrator config denies merge and force push and has the reviewer 
   'python3 -c "
 import json,sys; c=json.load(open(sys.argv[1])); b=c[\"permission\"][\"bash\"]
 assert b[\"gh pr merge*\"]==\"deny\" and b[\"git push --force*\"]==\"deny\"; assert c[\"agent\"][\"ws-reviewer\"][\"model\"]==\"xingchi/gpt-6-astra\"" "$T/cfg"'
-FAKE_SLEEP=30 oc_start "x"; s2=$SHORT; oc_close "$s2"; sleep 1
+FAKE_SLEEP=30 oc_start "x"; s2=$SHORT; sleep 1; oc_close "$s2"; sleep 1
 check "oc_close stops the run" '[ "$(oc_field "$s2" status)" = idle ]'
 
 # fallback expiry
