@@ -190,7 +190,7 @@ BEGIN
   RAISE EXCEPTION 'expected 23514';
  EXCEPTION WHEN sqlstate '23514' THEN NULL; END;
  BEGIN
-  UPDATE customers SET source='import' WHERE id=x;
+   UPDATE customers SET source='excel' WHERE id=x;
   RAISE EXCEPTION 'expected 23514';
  EXCEPTION WHEN sqlstate '23514' THEN NULL; END;
  BEGIN

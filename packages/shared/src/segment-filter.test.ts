@@ -34,6 +34,14 @@ describe('segmentFilterV1Schema', () => {
     ).toBe(true);
   });
   it.each([
+    { sources: ['zalo'] },
+    { sources: ['manual'] },
+    { sources: ['booking'] },
+    { sources: ['zalo', 'manual', 'booking'] },
+  ])('accepts segment sources $sources', (raw) => {
+    expect(segmentFilterV1Schema.safeParse(raw).success).toBe(true);
+  });
+  it.each([
     ['unknown key', { phone: '0912345678' }],
     ['empty array', { tagIdsAny: [] }],
     ['21 uuids', { tagIdsNone: uuids(21) }],
@@ -44,6 +52,8 @@ describe('segmentFilterV1Schema', () => {
     ['impossible date', { createdFrom: '2026-02-30' }],
     ['duplicate tiers', { tiers: ['vip', 'vip'] }],
     ['empty stages', { stages: [] }],
+    ['import source', { sources: ['import'] }],
+    ['mixed import source', { sources: ['zalo', 'import'] }],
     ['sale without users', { sale: { kind: 'sale' } }],
     [
       'appointment to before from',

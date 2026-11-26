@@ -708,6 +708,28 @@ describe('migrations 0000-0003: tenant tables', () => {
           'campaign_recipients.reason_code',
           'campaign_recipients.status',
           'campaign_recipients.updated_at',
+          // S7-02b: import/export state only; actor, snapshot and counts stay fixed.
+          'customer_imports.confirmed_by',
+          'customer_imports.confirmed_at',
+          'customer_imports.status',
+          'customer_imports.processed_rows',
+          'customer_imports.created_count',
+          'customer_imports.duplicate_count',
+          'customer_imports.invalid_count',
+          'customer_imports.errors',
+          'customer_imports.failure_code',
+          'customer_imports.file_deleted_at',
+          'customer_imports.completed_at',
+          'customer_imports.version',
+          'customer_imports.updated_at',
+          'customer_exports.status',
+          'customer_exports.file_key',
+          'customer_exports.file_expires_at',
+          'customer_exports.file_deleted_at',
+          'customer_exports.failure_code',
+          'customer_exports.completed_at',
+          'customer_exports.version',
+          'customer_exports.updated_at',
         ].map((col) => ({ col, privileges: 'UPDATE' })),
         // S4-03a, migration 0055: append-only, no created_at.
         ...insert('appointment_status_history', [
@@ -2079,6 +2101,139 @@ describe('migration 0069: campaign recipients runtime privileges', () => {
       } else {
         await onRelayConnection(probe);
       }
+    },
+  );
+});
+
+describe('migration 0073: customer import/export runtime privileges', () => {
+  const fixture = async (label: string) => ({
+    tenant: await createTestTenant(label),
+    user: uuidv7(),
+    branch: uuidv7(),
+    importId: uuidv7(),
+    exportId: uuidv7(),
+  });
+  type Fixture = Awaited<ReturnType<typeof fixture>>;
+  type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
+  const seed = async (tx: Tx, t: Fixture) => {
+    await tx.execute(sql`INSERT INTO users (id, tenant_id, full_name, email)
+      VALUES (${t.user}, ${t.tenant}, 'Import/export user', ${`${t.user}@spa.vn`})`);
+    await tx.execute(sql`INSERT INTO customer_imports
+      (id, tenant_id, created_by, file_key, file_bytes, row_count, branch_ids,
+       preview_valid, preview_duplicate, preview_invalid, file_expires_at)
+      VALUES (${t.importId}, ${t.tenant}, ${t.user}, ${`tenants/${t.tenant}/imports/test.xlsx`},
+        1, 0, ARRAY[${t.branch}]::uuid[], 0, 0, 0, now() + interval '1 hour')`);
+    await tx.execute(sql`INSERT INTO customer_exports
+      (id, tenant_id, created_by, format, filter, branch_ids, row_count)
+      VALUES (${t.exportId}, ${t.tenant}, ${t.user}, 'xlsx', '{}', ARRAY[${t.branch}]::uuid[], 0)`);
+  };
+
+  it('isolates both tables, allows state updates only, and rejects foreign-tenant writes', async () => {
+    const a = await fixture('Customer import/export A');
+    const b = await fixture('Customer import/export B');
+    await withTenant(b.tenant, (tx) => seed(tx, b));
+    const rollback = new Error('rollback customer import/export probe');
+    await expect(
+      withTenant(a.tenant, async (tx) => {
+        await seed(tx, a);
+        for (const table of ['customer_imports', 'customer_exports'] as const) {
+          expect((await tx.execute(sql.raw(`SELECT id FROM ${table}`))).rows).toContainEqual({
+            id: table === 'customer_imports' ? a.importId : a.exportId,
+          });
+          expect(
+            (
+              await tx.execute(
+                sql`SELECT id FROM ${sql.raw(table)} WHERE id = ${table === 'customer_imports' ? b.importId : b.exportId}`,
+              )
+            ).rows,
+          ).toEqual([]);
+          const foreignId = table === 'customer_imports' ? b.importId : b.exportId;
+          expect(
+            (
+              await tx.execute(
+                sql`UPDATE ${sql.raw(table)} SET updated_at = now() WHERE id = ${foreignId} RETURNING id`,
+              )
+            ).rows,
+          ).toEqual([]);
+          await tx.execute(sql`SAVEPOINT import_export_probe`);
+          const foreignInsert =
+            table === 'customer_imports'
+              ? sql`INSERT INTO customer_imports
+                  (id,tenant_id,created_by,file_key,file_bytes,row_count,branch_ids,preview_valid,preview_duplicate,preview_invalid,file_expires_at)
+                  VALUES (${uuidv7()},${b.tenant},${b.user},${`tenants/${b.tenant}/imports/foreign.xlsx`},1,0,ARRAY[${b.branch}]::uuid[],0,0,0,now()+interval '1 hour')`
+              : sql`INSERT INTO customer_exports
+                  (id,tenant_id,created_by,format,filter,branch_ids,row_count)
+                  VALUES (${uuidv7()},${b.tenant},${b.user},'xlsx','{}',ARRAY[${b.branch}]::uuid[],0)`;
+          expect(await sqlState(tx.execute(foreignInsert))).toBe('42501');
+          await tx.execute(sql`ROLLBACK TO SAVEPOINT import_export_probe`);
+          await tx.execute(sql`RELEASE SAVEPOINT import_export_probe`);
+
+          const id = table === 'customer_imports' ? a.importId : a.exportId;
+          for (const column of ['created_by', 'branch_ids', 'row_count']) {
+            const key = sql.identifier(column);
+            await tx.execute(sql`SAVEPOINT import_export_probe`);
+            expect(
+              await sqlState(
+                tx.execute(sql`UPDATE ${sql.raw(table)} SET ${key} = ${key} WHERE id = ${id}`),
+              ),
+            ).toBe('42501');
+            await tx.execute(sql`ROLLBACK TO SAVEPOINT import_export_probe`);
+            await tx.execute(sql`RELEASE SAVEPOINT import_export_probe`);
+          }
+          await tx.execute(sql`SAVEPOINT import_export_probe`);
+          expect(
+            await sqlState(tx.execute(sql`DELETE FROM ${sql.raw(table)} WHERE id = ${id}`)),
+          ).toBe('42501');
+          await tx.execute(sql`ROLLBACK TO SAVEPOINT import_export_probe`);
+          await tx.execute(sql`RELEASE SAVEPOINT import_export_probe`);
+          await tx.execute(sql`SAVEPOINT import_export_probe`);
+          expect(await sqlState(tx.execute(sql`TRUNCATE ${sql.raw(table)}`))).toBe('42501');
+          await tx.execute(sql`ROLLBACK TO SAVEPOINT import_export_probe`);
+          await tx.execute(sql`RELEASE SAVEPOINT import_export_probe`);
+        }
+        const importUpdate = await tx.execute(sql`UPDATE customer_imports
+          SET status = 'running', confirmed_by = ${a.user}, confirmed_at = now(), updated_at = now()
+          WHERE id = ${a.importId} RETURNING status`);
+        expect(importUpdate.rows).toEqual([{ status: 'running' }]);
+        const exportUpdate = await tx.execute(sql`UPDATE customer_exports
+          SET status = 'running', updated_at = now() WHERE id = ${a.exportId} RETURNING status`);
+        expect(exportUpdate.rows).toEqual([{ status: 'running' }]);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  });
+
+  it.each(['customer_imports', 'customer_exports'] as const)(
+    '%s fails without app.tenant_id on a fresh connection',
+    async (table) => {
+      await onFreshConnection(async (q) => {
+        expect(await sqlState(q(`SELECT count(*) FROM ${table}`))).toBe('42704');
+      });
+    },
+  );
+
+  it.each(['spa_platform', 'spa_gateway', 'spa_relay'])(
+    '%s cannot select or insert either customer import/export table',
+    async (role) => {
+      const probe = async (q: Query) => {
+        expect(await q('SELECT current_user AS who')).toEqual([{ who: role }]);
+        await q('BEGIN');
+        try {
+          await q("SELECT set_config('app.tenant_id', $1, true)", [uuidv7()]);
+          for (const table of ['customer_imports', 'customer_exports']) {
+            await q('SAVEPOINT import_export_role_probe');
+            expect(await sqlState(q(`SELECT * FROM ${table}`))).toBe('42501');
+            await q('ROLLBACK TO SAVEPOINT import_export_role_probe');
+            expect(await sqlState(q(`INSERT INTO ${table} DEFAULT VALUES`))).toBe('42501');
+            await q('ROLLBACK TO SAVEPOINT import_export_role_probe');
+          }
+        } finally {
+          await q('ROLLBACK');
+        }
+      };
+      if (role === 'spa_platform') await onRelayConnection(probe, platformConfig());
+      else if (role === 'spa_gateway') await onGatewayConnection(probe);
+      else await onRelayConnection(probe);
     },
   );
 });

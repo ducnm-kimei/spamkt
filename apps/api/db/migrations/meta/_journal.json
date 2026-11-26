@@ -512,6 +512,13 @@
       "when": 1794170000000,
       "tag": "0072_s6_campaign_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1794180000000,
+      "tag": "0073_s7_customer_import_export",
+      "breakpoints": true
     }
   ]
 }

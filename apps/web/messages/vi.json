@@ -2794,7 +2794,8 @@
     "source": {
       "zalo": "Zalo",
       "manual": "Thêm tay",
-      "booking": "Link đặt lịch"
+      "booking": "Link đặt lịch",
+      "import": "Nhập từ Excel"
     },
     "tier": {
       "new": "Mới",
