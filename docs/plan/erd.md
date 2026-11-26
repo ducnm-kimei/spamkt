@@ -143,7 +143,11 @@ erDiagram
   branches ||--o{ campaigns : "tại cơ sở"
   channel_accounts ||--o{ campaigns : "tài khoản gửi"
   campaigns ||--o{ campaign_status_history : "lịch sử trạng thái (append-only)"
+  campaigns ||--o{ campaign_enrollments : "lượt tham gia"
+  customers ||--o{ campaign_enrollments : "khách tham gia"
+  appointments |o--o{ campaign_enrollments : "lịch hẹn kích hoạt"
   campaigns ||--o{ campaign_recipients : "người nhận"
+  campaign_enrollments |o--o{ campaign_recipients : "người nhận theo bước"
   customers ||--o{ campaign_recipients : "khách nhận"
   conversations |o--o{ campaign_recipients : "hội thoại gửi"
   campaigns |o--o{ booking_links : "link đặt lịch của campaign"
@@ -489,9 +493,10 @@ Quyết định S6 (S6-01, 24/11/2026; cook chọn, chủ dự án có thể đ�
 Quyết định S7 (S7-01a):
 
 50. **Lượt và khóa nguồn** (S7, Q-58 (a)): mỗi lượt nằm trong `campaign_enrollments`; unique `campaign_enrollments_source_key (tenant_id, campaign_id, source_key, customer_id)` khóa nguồn `birthday:<YYYY>` cho sinh nhật, `customer` cho mọi loại khác.
-    - Tạo lượt theo thứ tự khóa của quyết định 42, dưới khóa `customers` của hồ sơ giữ lại; kiểm `NOT EXISTS` lượt cùng campaign và `source_key` trên **mọi hồ sơ của chuỗi gộp**. `INSERT … ON CONFLICT DO NOTHING` lượt; khi chèn được lượt, cùng transaction tạo recipient bước 1 `pending`, `due_at` = `anchor_at` + độ trễ (`delayMinutes` hoặc `delayDays`, theo trigger/bước). Không tạo nếu `due_at + 24h` đã qua.
+    - Tạo lượt theo thứ tự khóa của quyết định 42, dưới khóa `customers` của hồ sơ giữ lại; kiểm `NOT EXISTS` lượt cùng campaign và `source_key` trên **mọi hồ sơ của chuỗi gộp**. `INSERT … ON CONFLICT DO NOTHING` lượt; khi chèn được lượt, cùng transaction tạo recipient bước 1 `pending` với `conversation_id` null, `due_at` = `anchor_at` + độ trễ (`delayMinutes` hoặc `delayDays`, theo trigger/bước). Không tạo nếu `due_at + 24h` đã qua.
+    - Khi tới `due_at`, vòng nạp chọn dưới các khóa của quyết định 42 hội thoại `user` của khách trên đúng tài khoản gửi, `last_inbound_at` mới nhất (`ORDER BY last_inbound_at DESC NULLS LAST, id`, như điều phối broadcast); ghi `conversation_id` cùng transaction chuyển `queued`; không có hội thoại → `skipped/no_thread`. Không `findUser`. Bước đã `queued` rồi quay về `pending` phải chọn lại hội thoại.
     - Sửa `steps`/`trigger` khi đang chạy đưa campaign về `pending_approval`; khi đó không bước nào được gửi. Vì vậy lúc `running`, các cột hiện tại luôn là bản đã duyệt; lượt dở tiếp tục theo bản duyệt lại, không giữ một bản `campaign_steps` riêng cho từng lượt.
-    - Vòng nạp tạo bước kế khi bước trước có kết quả (`sent|failed|skipped`): `due_at` = `due_at` bước trước + `delayDays` của bước kế; bước bị bỏ không làm dời mốc. Hết bước → lượt `completed`. Duyệt lại mà bớt bước → recipient chờ thuộc bước đã mất thành `skipped/steps_changed`.
+    - Vòng nạp tạo bước kế `pending` với `conversation_id` null khi bước trước có kết quả (`sent|failed|skipped`): `due_at` = `due_at` bước trước + `delayDays` của bước kế; bước bị bỏ không làm dời mốc. Hết bước → lượt `completed`. Duyệt lại mà bớt bước → recipient chờ thuộc bước đã mất thành `skipped/steps_changed`.
     - Trần lượt mới mỗi campaign/ngày `Asia/Ho_Chi_Minh` bằng trần người nhận S6: **5.000**; phần dư xét ở tick sau.
 51. **Bộ lập lịch `campaign.tick`** (S7, `event|drip|reactivation`): job v1 `{campaignId, version, slot}` trong envelope chuẩn có `tenantId`, hàng đợi `campaign`; `slot` = `YYYY-MM-DDTHH` giờ `Asia/Ho_Chi_Minh`, jobId `uuidv5("<campaign>/tick/<version>/<slot>")`.
     - Chờ tới đầu slot; thoát nếu campaign không còn `running` hoặc khác `version`. Nếu `now >= ends_at`, chuyển campaign → `completed`, lượt đang hoạt động → `stopped/campaign_ended`, recipient chờ → `skipped`, cùng transaction theo thứ tự khóa của quyết định 42.
@@ -1462,7 +1467,7 @@ Index `(tenant_id, campaign_id, created_at, id)`, `(tenant_id, actor_user_id) WH
 | `enrollment_id` | uuid null | | null = broadcast; FK `campaign_recipients_enrollment_fk (tenant_id, enrollment_id, campaign_id)` → `campaign_enrollments (tenant_id, id, campaign_id)` |
 | `step_no` | smallint not null default 1 | | CHECK `step_no BETWEEN 1 AND 5`, `enrollment_id IS NOT NULL OR step_no = 1` |
 | `due_at` | timestamptz null | | CHECK `(enrollment_id IS NULL) = (due_at IS NULL)`; mốc bước, không dời khi bước trước bị bỏ |
-| `conversation_id` | uuid null | | FK `(tenant_id, conversation_id, channel_account_id)` → `conversations (tenant_id, id, channel_account_id)` (`conversations_message_account_key`): hội thoại 1–1 trên đúng tài khoản gửi; CHECK `status = 'skipped' OR conversation_id IS NOT NULL` |
+| `conversation_id` | uuid null | = | FK `(tenant_id, conversation_id, channel_account_id)` → `conversations (tenant_id, id, channel_account_id)` (`conversations_message_account_key`): hội thoại 1–1 trên đúng tài khoản gửi; CHECK `status = 'skipped' OR conversation_id IS NOT NULL OR (status = 'pending' AND enrollment_id IS NOT NULL)` (S7-03b thay constraint, không sửa 0069); feeder ghi khi tới hạn, broadcast không đổi |
 | `status` | text not null default 'pending' | = | CHECK `IN ('pending','queued','sent','failed','skipped')`; do lõi ghi (quyết định 46); `queued → pending` khi tạm dừng/ngoài khung giờ |
 | `reason_code` | text null | = | mã (`frequency_cap`, `opted_out`, `open_conversation`, `recent_contact`, `no_thread`, `outside_window`, `campaign_cancelled`, `blocked`, …), CHECK regex chung; CHECK `status NOT IN ('skipped','failed') OR reason_code IS NOT NULL` |
 | `message_id`, `message_sent_at` | uuid, timestamptz null | = | cặp khóa dòng `messages` tạo trong `campaign.send` (quyết định 43); **không FK** (`messages` phân vùng); CHECK cặp cùng null/khác null |
