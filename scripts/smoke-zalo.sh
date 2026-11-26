@@ -50,7 +50,7 @@ MAKE=${MAKE:-make}
 TOOLS_BUILD=${TOOLS_BUILD---build}
 SCRIPTED_DIR=/data/scripted-zca
 # The Zalo seams (one source of truth): cook2 verify.sh runs this smoke when a phase's diff matches.
-SEAMS='^(apps/zalo-gateway/|apps/api/src/modules/(channel|chat)/|apps/api/src/platform/queue/worker\.module\.ts$|packages/shared/src/(messaging|zalo-streams|channel-accounts)\.ts$)'
+SEAMS='^(apps/zalo-gateway/|apps/api/src/modules/(campaign|channel|chat)/|apps/api/src/platform/queue/worker\.module\.ts$|packages/shared/src/(messaging|zalo-streams|channel-accounts)\.ts$)'
 if [ "${1:-}" = --seams ]; then printf '%s\n' "$SEAMS"; exit 0; fi
 # The UI of the Zalo flow and the e2e itself (one source of truth for cook2 verify.sh).
 E2E_PATHS='^(apps/web/(components/(channel|inbox|appointments|public-booking|settings/booking|settings/shifts|shifts|my-day)/|lib/(channel|inbox|appointments|public-booking|booking|shift|shifts|my-day)/|app/(\(main\)/\(app\)/(hop-chat|lich-hen|lich-lam-viec|lich-cua-toi|cai-dat/(kenh-zalo|dat-lich|ca-lam))|dat-lich)/|messages/vi\.json$)|scripts/e2e-zalo/|deploy/docker/e2e-zalo\.Dockerfile$)'
