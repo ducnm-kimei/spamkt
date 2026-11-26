@@ -53,7 +53,7 @@ if [ -d "$CLAIM" ] && [ ! -f "$CLAIM/status" ]; then
   log "claim had no result: recorded stopped"
 fi
 
-# 3. state, so a restarted lane (make cook2-bg T=$TASK) continues instead of starting over
+# 3. state, so a restarted lane (make workflow-stable-bg T=$TASK) continues instead of starting over
 KEEP_WT=""
 if [ -d "$WT/.cook2/$TASK" ]; then
   rm -rf "${MAIN:?}/.cook2/lanes/$TASK-state"
@@ -83,7 +83,7 @@ fi
 
 # 5. the worktree, only when nothing in it would be lost
 if [ -d "$WT" ] && [ -z "$KEEP_WT" ]; then
-  dirty=$(git -C "$WT" status --porcelain 2>/dev/null | grep -vE '^\?\? (\.claude/skills/cook[0-9]/|\.cook2/|\.cook/|scripts/cook[^ ]*|\.env)$' | head -1)
+  dirty=$(git -C "$WT" status --porcelain 2>/dev/null | grep -vE '^\?\? (\.claude/skills/workflow-stable/|\.cook2/|\.cook/|scripts/cook[^ ]*|\.env)$' | head -1)
   unpushed=$(git -C "$WT" rev-list -1 HEAD --not --remotes 2>/dev/null)
   # A kept worktree gets the no-close mark: reap must not come back every 10 minutes (and stop a session the owner opened there).
   if [ -n "$dirty" ]; then

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Merge one PR into dev through the deterministic gate, outside cook2 (docs/plan/reports/harness-upgrade-plan.md P1).
 # The guard hook (.claude/hooks/guard.py) refuses a raw `gh pr merge`; this script and
-# scripts/cook2-helpers/finish.sh are the gated ways to merge.
+# scripts/workflow-stable/finish.sh are the gated ways to merge.
 #
 #   scripts/merge-pr.sh <PR> --auto R0|R1|R2 [--reviewed <sha>]
 #   scripts/merge-pr.sh <PR> --auto R3 --reviewed <sha>   # P5: needs the [security-review <sha7>] comment
 #   scripts/merge-pr.sh <PR> --owner [--reviewed <sha>]   # the owner's own merge, never from a cook2 worktree
 #
 # Steps, each must pass: (only with COOK_CI_PER_PR=1: local CI on the PR head; by default the full suite runs once
-# per task at scripts/cook2-helpers/task-gate.sh),
+# per task at scripts/workflow-stable/task-gate.sh),
 # cook-merge-check.sh with the same arguments prints "OK #<PR> …", then squash merge of exactly that head
 # (--match-head-commit: a push during CI is never merged unchecked). Both gate scripts are taken from
 # origin/dev, never from this checkout, so a PR that edits them does not judge itself.
@@ -29,7 +29,7 @@ for f in cook-local-ci.sh cook-merge-check.sh; do
 done
 head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || { echo "merge-pr: cannot read PR #$PR" >&2; exit 1; }
 # No local CI per PR (owner decision 10/11/2026): the full suite runs once per task on dev
-# (scripts/cook2-helpers/task-gate.sh). COOK_CI_PER_PR=1 restores it.
+# (scripts/workflow-stable/task-gate.sh). COOK_CI_PER_PR=1 restores it.
 main_co=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
 fixing_freeze=""
 [ -f "$main_co/.cook/ci-freeze" ] && [ -n "${COOK_CI_FIX_FREEZE:-}" ] && fixing_freeze=1 # the fix needs full CI

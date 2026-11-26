@@ -1,76 +1,24 @@
 #!/usr/bin/env bash
-# Keeps /cook2 running in the background across Claude usage-limit resets and network errors
-# (.claude/skills/cook2/SKILL.md §10). Separate from the old /cook (scripts/cook-runner.sh, .cook/).
+# Keeps /workflow-stable running in the background across Claude usage-limit resets and network errors
+# (.claude/skills/workflow-stable/SKILL.md §10). The only flow: Claude plays every role (brainstorm, plan, code, review).
 #
 #   scripts/cook2-runner.sh S2            # a sprint, merge mode auto
 #   scripts/cook2-runner.sh S2-03 owner   # one task, never auto-merge
 #   scripts/cook2-runner.sh --check       # only check the required tools
-#   make cook2 T=S2 [MERGE=owner]         # same, kept awake by caffeinate (macOS) or systemd-inhibit (Linux)
-#   make cook3 T=S2 [MERGE=owner]         # cook3: the same machinery, CLAUDE writes the code instead of Codex
-#   make cook4 T=S2 [MERGE=owner]         # cook4: cook2 with Codex on a third-party API key (COOK4_CODEX_HOME)
+#   make workflow-stable T=S2 [MERGE=owner]   # same, kept awake by caffeinate (macOS) or systemd-inhibit (Linux)
 #
-# Flow: COOK_FLOW=2 (/cook2, Codex implements), 3 (/cook3, Claude implements, no Codex needed) or 4 (/cook4, Codex
-# implements on the API key profile COOK4_CODEX_HOME, no codex login, never the ChatGPT login). One flow per
-# target, recorded in .cook2/<target>/flow of the control worktree: an explicit COOK_FLOW (make cook3 sets 3)
-# writes it; a restart without COOK_FLOW (make cook2-bg again, a hand-typed runner) keeps what was recorded, so a
-# cook3 run never flips back to cook2. phase.sh reads the same file to pick the implementer. Default 2.
-# cook4 also records the profile directory in .cook2/<target>/codex-home, read by scripts/cook2-helpers/codex.sh
-# (the Claude background session does not inherit this runner's environment); a restart keeps it unless
-# COOK4_CODEX_HOME is given again.
-#
-# Isolation: the run lives in a control worktree ../spamkt-cook2-<target> (created from origin/dev), with
-# its own .env (COMPOSE_PROJECT_NAME=spamkt-cook2-<target> and host ports derived from the target number),
-# so the owner's stack and the old /cook are never touched. State: .cook2/<target>/ in that worktree.
-# One runner per target (lock .cook2/<target>/runner/lock). Run under nohup or tmux on a server.
-#
-# Run it detached with make cook2-bg (survives the terminal that started it); stop with make cook2-stop.
-# Env (defaults): COOK_IDLE_RESTART_MIN (15), COOK_PERMISSION_MODE (bypassPermissions), COOK_MAX_HOURS (48), COOK_MAX_FAILS (3),
-#   COOK_MAX_NET_RETRIES (10), COOK_POLL_SECONDS (60), COOK_FALLBACK_WAIT (1800), COOK_RESET_BUFFER (120),
-#   COOK_PARK_HOURS (12), COOK_TZ (zone of printed reset times), COOK_NTFY_URL (phone push),
-#   COOK2_MODEL (orchestrator model, default sonnet; never above opus).
-#
-# How it works: starts /cook2 as a Claude Code background session with Remote Control cook2-<target> and
-# polls it. Sessions are short: when one ends its phase (helper handoff.sh), hits a usage limit, a
-# network/API error or stalls with nothing running, the runner closes it and starts a NEW session, which
-# recovers from .cook2/<target>/state.json without redoing finished steps. Every closed session gets a
-# line in .cook2/<target>/usage.md. The run ends when /cook2 prints COOK_RESULT: done; on COOK_RESULT:
-# stopped or a wait for the owner it parks: notifies, stops this project's containers, waits for chat.
-# On exit it closes the session, kills leftover helpers and one-off containers and stops the stack.
-#
-# Parallel lanes (ported from workshopman-crm, 24/11/2026; SKILL.md "Song song"): a SPRINT target is the leader. It never
-# works a task itself; it opens one lane per task with scripts/cook2-lanes.sh spawn (a task runner started with
-# COOK2_LANE_OF=<sprint>, its own worktree, stack and Remote Control cook2-<task>), at most COOK2_MAX_PARALLEL (3) lanes,
-# the leader holding no slot. While the leader is parked, this runner runs scripts/cook2-helpers/leader-tick.sh every
-# ~3 minutes and wakes it only when an event needs judgment. A lane does not park: when it ends (COOK_RESULT, a green task
-# gate, a result in its claim) the runner closes it (scripts/cook2-lane-close.sh: session, stack, worktree; state
-# archived for a restart). Every ~10 minutes the runner also reaps lanes whose runner died and stops idle stacks.
-# Claude account: one per repo (scripts/cook2-lib.sh, <main>/.cook2/account); lanes always use it.
 set -uo pipefail
-
+unset COOK2_FULL_OC   # set by oc-backend.sh for the OpenCode orchestrator only: never inherited by a runner or Claude session it starts
 TARGET=${1:?usage: scripts/cook2-runner.sh <sprint|task-id> [auto|owner] | --check [<target>]}
 
 if [ "$TARGET" = "--check" ]; then
   ok=1
-  # scripts/cook2-runner.sh --check [<target>]: without COOK_FLOW, the flow recorded for that target decides
-  # (a restart of a cook3 target with make cook2-bg must not demand Codex).
-  if [ -z "${COOK_FLOW:-}" ] && [ -n "${2:-}" ]; then
-    _main=$(git -C "$(dirname "$0")/.." worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
-    _wt="$(dirname "$_main")/$(basename "$_main")-cook2-$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
-    COOK_FLOW=$(cat "$_wt/.cook2/$2/flow" 2>/dev/null)
-    [ "${COOK_FLOW:-}" = 4 ] && [ -z "${COOK4_CODEX_HOME:-}" ] && COOK4_CODEX_HOME=$(head -n 1 "$_wt/.cook2/$2/codex-home" 2>/dev/null)
-  fi
-  tools="claude codex gh docker python3 curl git perl"
-  [ "${COOK_FLOW:-2}" = 3 ] && tools="claude gh docker python3 curl git perl"
+  tools="claude gh docker python3 curl git perl"
   for c in $tools; do
     if command -v "$c" >/dev/null 2>&1; then printf 'ok      %s\n' "$c"; else printf 'MISSING %s\n' "$c"; ok=0; fi
   done
   gh auth status >/dev/null 2>&1 && echo "ok      gh auth" || { echo "FAIL    gh auth status"; ok=0; }
   docker info >/dev/null 2>&1 && echo "ok      docker daemon (no sudo)" || { echo "FAIL    docker info (daemon down or needs sudo)"; ok=0; }
-  if [ "${COOK_FLOW:-2}" = 3 ]; then echo "skip    codex (cook3: Claude writes the code)"
-  elif [ "${COOK_FLOW:-2}" = 4 ]; then
-    echo "skip    codex login (cook4: API key profile)"
-    COOK4_CODEX_HOME=${COOK4_CODEX_HOME:-} "$(dirname "$0")/cook2-helpers/codex.sh" --check || { echo "FAIL    cook4 profile (set COOK4_CODEX_HOME to a CODEX_HOME with an API provider and its key)"; ok=0; }
-  else codex login status >/dev/null 2>&1 && echo "ok      codex login" || { echo "FAIL    codex login status (cook2 has no fallback without Codex; make cook3 does not need it)"; ok=0; }; fi
   . "$(dirname "$0")/cook2-lib.sh"   # read-only here: --check never writes the account pin
   [ -n "${COOK2_LANE_OF:-}" ] || [ -z "${CLAUDE_CONFIG_DIR:-}" ] && { _pin=$(cat "$(cook_account_file)" 2>/dev/null); [ -n "$_pin" ] && export CLAUDE_CONFIG_DIR=$_pin; }
   cook_account_logged_in && echo "ok      claude login (${CLAUDE_CONFIG_DIR:-default config dir})" || { echo "FAIL    claude login (${CLAUDE_CONFIG_DIR:-default config dir}): scripts/cook2-account.sh switch <account>"; ok=0; }
@@ -98,9 +46,9 @@ cook_account_apply || exit 1
 cook_account_logged_in || { echo "cook2-runner: Claude account ${CLAUDE_CONFIG_DIR:-default} is not logged in; scripts/cook2-account.sh switch <account>" >&2; exit 1; }
 [ -n "${COOK2_LANE_OF:-}" ] && ! cook2_is_task "$TARGET" && { echo "cook2-runner: a lane takes one task id, got $TARGET" >&2; exit 2; }
 # A finished task or sprint never gets a new session: task = done mark (green task gate) or `done` row on origin/dev;
-# sprint = green sprint gate and every row `done` (scripts/cook2-helpers/finished.sh).
+# sprint = green sprint gate and every row `done` (scripts/workflow-stable/finished.sh).
 FIN_KIND=""; cook2_is_task "$TARGET" && FIN_KIND=task; cook2_is_sprint "$TARGET" && FIN_KIND=sprint
-if bash "$(dirname "$0")/cook2-helpers/finished.sh" "$FIN_KIND" "$TARGET" 2>/dev/null; then
+if bash "$(dirname "$0")/workflow-stable/finished.sh" "$FIN_KIND" "$TARGET" 2>/dev/null; then
   echo "cook2-runner: $TARGET đã xong ($FIN_KIND: dấu done hoặc dòng done trên origin, cổng xanh); không mở phiên mới" >&2; exit 0
 fi
 # At most COOK2_MAX_PARALLEL (default 3) TASK runners of this repo at once: each owns a Docker stack. A task runner over the
@@ -115,7 +63,7 @@ if cook2_is_task "$TARGET" && command -v flock >/dev/null 2>&1; then
     _live=0; _who=""
     while IFS=$'\t' read -r _pid _t; do
       [ -n "$_t" ] && [ "$_pid" != $$ ] && [ "$_t" != "$TARGET" ] && cook2_is_task "$_t" || continue
-      pgrep -f "cook2-helpers/task-gate\.sh $_t( |\$)" >/dev/null 2>&1 && continue
+      pgrep -f "workflow-stable/task-gate\.sh $_t( |\$)" >/dev/null 2>&1 && continue
       _live=$((_live + 1)); _who="$_who $_t"
     done < <(cook2_runners)
     [ "$_live" -lt "$MAX_PAR" ] && break
@@ -141,12 +89,12 @@ if [ ! -d "$WT" ]; then
     echo "lane state restored from $MAIN/.cook2/lanes/$TARGET-state"
   fi
 fi
-# Copy the cook2 skill and scripts when origin/dev does not have them yet (never overwrite). The copies stay
+# Copy the workflow-stable skill and scripts when origin/dev does not have them yet (never overwrite). The copies stay
 # untracked and are excluded, so a phase commit never picks them up.
-for f in .claude/skills/cook2 .claude/skills/cook3 .claude/skills/cook4 scripts/cook3-helpers scripts/cook2-runner.sh scripts/cook2-progress.sh scripts/cook2-helpers \
+for f in .claude/skills/workflow-stable scripts/workflow-stable scripts/cook2-runner.sh scripts/cook2-progress.sh \
          scripts/cook2-lib.sh scripts/cook2-lanes.sh scripts/cook2-lane-close.sh scripts/cook2-account.sh \
-         scripts/cook2-helpers/finished.sh scripts/cook2-helpers/mark-done.sh scripts/cook2-helpers/record-done.sh \
-         scripts/cook2-helpers/leader-tick.sh scripts/cook2-helpers/sprint-board.sh scripts/cook2-helpers/restart-runner.sh; do
+         scripts/workflow-stable/finished.sh scripts/workflow-stable/mark-done.sh scripts/workflow-stable/record-done.sh \
+         scripts/workflow-stable/leader-tick.sh scripts/workflow-stable/sprint-board.sh scripts/workflow-stable/restart-runner.sh; do
   if [ -e "$SRC/$f" ] && [ ! -e "$WT/$f" ]; then
     mkdir -p "$WT/$(dirname "$f")" && cp -R "$SRC/$f" "$WT/$f"
     ex="$(git -C "$WT" rev-parse --git-common-dir)/info/exclude"
@@ -186,39 +134,52 @@ rm -f "$DIR/no-close"
 # Started by a sprint leader as a parallel lane: the session must know. A sprint target is the leader: it coordinates only.
 LANE_ARG=""; [ -n "${COOK2_LANE_OF:-}" ] && LANE_ARG=" lane $COOK2_LANE_OF"
 FILL_HINT=""
-cook2_is_sprint "$TARGET" && FILL_HINT=" Bạn là LUỒNG ĐIỀU PHỐI (SKILL.md \"Song song\"): không tự làm task nào. Một lượt: scripts/cook2-helpers/leader-tick.sh $TARGET --show, xử lý từng dòng sự kiện, --ack, rồi COOK_RESULT: stopped; runner gọi lại khi có việc."
+cook2_is_sprint "$TARGET" && FILL_HINT=" Bạn là LUỒNG ĐIỀU PHỐI (SKILL.md \"Song song\"): không tự làm task nào (không brainstorm, executor hay PR code). Chỉ xử lý MỘT lượt rồi đỗ, không lặp và không dùng cook2-lanes.sh wait: scripts/workflow-stable/leader-tick.sh $TARGET --show, xử lý từng dòng sự kiện (RESULT, DONE, RED, LANE, SLOT, GATE, và với /workflow-stable: PREP, PLAN, OPEN; mở luồng phụ bằng cook2-lanes.sh spawn khi đủ điều kiện), leader-tick.sh $TARGET --ack, rồi dòng CUỐI là COOK_RESULT: stopped kèm danh sách luồng đang chạy (kể cả khi chỉ vừa trả lời chat của chủ dự án). Hết chỗ thì đỗ, runner sẽ đánh thức khi có sự kiện."
+# PREP mode (workflow-stable pipeline): the next sprint is prepared while the previous one runs its gate. The marker
+# <main>/.cook2/prep/<sprint> is set by `cook2-lanes.sh prep` and removed by leader-tick once the previous sprint is finished.
+# Computed at every session start (prompt), so a restarted runner keeps the mode and a session opened after OPEN does not get it.
+prep_hint() {
+  local sp="${COOK2_LANE_OF:-$TARGET}"; sp=${sp%%-*}
+  [ -e "$MAIN/.cook2/prep/$sp" ] || return 0
+  if [ -n "${COOK2_LANE_OF:-}" ]; then
+    printf '%s' " CHẾ ĐỘ CHUẨN BỊ (sprint trước đang chạy cổng): chỉ làm Bước 0–2 (đọc task, brainstorm + cổng G1, kế hoạch + cổng G2, prompt từng phase). Mọi câu hỏi dùng đề xuất mặc định, ghi vào brainstorm.md mục Open points là 'mặc định, chưa xác nhận bởi chủ dự án'. KHÔNG viết code, KHÔNG tạo nhánh hay PR, KHÔNG chạy Docker. Xong: ghi state.json step=planned, chạy scripts/cook2-lanes.sh planned <task> '<tóm tắt>', rồi in COOK_RESULT: stopped."
+  elif cook2_is_sprint "$TARGET"; then
+    printf '%s' " CHẾ ĐỘ CHUẨN BỊ: sprint trước đang chạy cổng. Sự kiện của bạn là PLAN (không phải SLOT): mở luồng phụ chuẩn bị bằng cook2-lanes.sh spawn (chỉ brainstorm + kế hoạch, spawn tự nhận chế độ này), không cần phụ thuộc đã done, không mở luồng viết code, không merge, không đánh dấu done. Khi leader-tick báo OPEN thì sprint mở: làm như leader bình thường (task đã planned được mở lại để viết code từ kế hoạch có sẵn)."
+  fi
+}
 WAKE_HINT=""
-FLOW_FILE=".cook2/$TARGET/flow"
-FLOW_WRITE=""
-if [ -n "${COOK_FLOW:-}" ]; then
-  case "$COOK_FLOW" in 2|3|4) ;; *) echo "cook2-runner: COOK_FLOW must be 2, 3 or 4, got '$COOK_FLOW'" >&2; exit 2 ;; esac
-  FLOW_WRITE=1   # written only once this runner holds the lock: a refused second runner never flips a live run
+FLOW="/workflow-stable"
+# Implementer of the phases: claude (default) or opencode (OpenCode on a third-party API key, model COOK2_OC_MODEL, default
+# gpt-6.1-sol; make workflow-stable-oc). Recorded per target in .cook2/<target>/implementer (+ oc-model) once the lock is held;
+# phase.sh reads it (the Claude background session does not inherit this environment), lanes inherit it from the leader, and a
+# restart without COOK2_IMPLEMENTER keeps what was recorded.
+IMPL_FILE=".cook2/$TARGET/implementer"; OC_MODEL_FILE=".cook2/$TARGET/oc-model"; IMPL_WRITE=""
+if [ -n "${COOK2_IMPLEMENTER:-}" ]; then
+  case "$COOK2_IMPLEMENTER" in claude|opencode) ;; *) echo "cook2-runner: COOK2_IMPLEMENTER must be claude or opencode, got '$COOK2_IMPLEMENTER'" >&2; exit 2 ;; esac
+  IMPL=$COOK2_IMPLEMENTER; IMPL_WRITE=1
 else
-  COOK_FLOW=$(cat "$FLOW_FILE" 2>/dev/null || echo 2)
-  case "$COOK_FLOW" in 2|3|4) ;; *) echo "cook2-runner: $WT/$FLOW_FILE must hold 2, 3 or 4" >&2; exit 2 ;; esac
+  IMPL=$(cat "$IMPL_FILE" 2>/dev/null || true)
+  # a target started by the retired cook4 flow (.cook2/<T>/flow = 4: Codex on the sol API profile) continues on OpenCode, same model
+  if [ -z "$IMPL" ] && [ "$(cat ".cook2/$TARGET/flow" 2>/dev/null)" = 4 ]; then
+    IMPL=opencode; IMPL_WRITE=1; echo "cook2-runner: $TARGET ran cook4 (flow 4): continuing with the OpenCode implementer (gpt-6.1-sol)" >&2
+  fi
+  IMPL=${IMPL:-claude}
 fi
-# cook4: the Codex API profile, checked now (fail closed) and recorded once the lock is held (below).
-CODEX_HOME_FILE=".cook2/$TARGET/codex-home"
-if [ "$COOK_FLOW" = 4 ]; then
-  COOK4_CODEX_HOME=${COOK4_CODEX_HOME:-$(head -n 1 "$CODEX_HOME_FILE" 2>/dev/null)}
-  [ -n "$COOK4_CODEX_HOME" ] || { echo "cook2-runner: cook4 needs COOK4_CODEX_HOME (a CODEX_HOME with an API provider)" >&2; exit 2; }
-  COOK4_CODEX_HOME=$(cd "$COOK4_CODEX_HOME" 2>/dev/null && pwd) || { echo "cook2-runner: COOK4_CODEX_HOME is not a directory" >&2; exit 2; }
-  COOK4_CODEX_HOME=$COOK4_CODEX_HOME "$SRC/scripts/cook2-helpers/codex.sh" --check || exit 2   # $SRC: the worktree may sit on an older phase branch
-  # Inherited by the background session: even a plain `codex` call (an older phase.sh on a phase branch) then
-  # uses the profile, and without its key it fails instead of using the ChatGPT login. The key itself is not
-  # exported here; codex.sh reads it from the profile.
-  export COOK4_CODEX_HOME CODEX_HOME=$COOK4_CODEX_HOME
-  # Every `codex` the session runs, direct or through an older phase.sh, goes through codex.sh: a copy of it
-  # first on PATH (.cook2/ is git-ignored), with the real binary in COOK4_REAL_CODEX.
-  COOK4_REAL_CODEX=$(command -v codex) || { echo "cook2-runner: codex not on PATH" >&2; exit 2; }
-  case "$COOK4_REAL_CODEX" in "$WT/.cook2/"*) echo "cook2-runner: PATH already holds the cook4 shim; start from a clean shell" >&2; exit 2 ;; esac
-  mkdir -p ".cook2/$TARGET/bin" && cp "$SRC/scripts/cook2-helpers/codex.sh" ".cook2/$TARGET/bin/codex" && chmod +x ".cook2/$TARGET/bin/codex"
-  # opencode.sh beside the shim: codex.sh finds it next to itself when the profile selects the opencode agent
-  [ -f "$SRC/scripts/cook2-helpers/opencode.sh" ] && cp "$SRC/scripts/cook2-helpers/opencode.sh" ".cook2/$TARGET/bin/opencode.sh" && chmod +x ".cook2/$TARGET/bin/opencode.sh"
-  export COOK4_REAL_CODEX PATH="$WT/.cook2/$TARGET/bin:$PATH"
+# Orchestrator: claude (default) or opencode ("full OpenCode": OpenCode plays every role, see scripts/workflow-stable/oc-backend.sh).
+# Set by make workflow-stable-ocfull (COOK2_ORCH=opencode) or by the automatic fallback when the Claude usage limit is hit; recorded in
+# .cook2/<target>/orchestrator, and for a fallback in .cook2/<target>/fallback ("<until epoch> <previous implementer>"): once the Claude
+# limit has reset, the next session goes back to Claude.
+ORCH_FILE=".cook2/$TARGET/orchestrator"; FALLBACK_FILE=".cook2/$TARGET/fallback"; ORCH_WRITE=""
+if [ -n "${COOK2_ORCH:-}" ]; then
+  case "$COOK2_ORCH" in claude|opencode) ;; *) echo "cook2-runner: COOK2_ORCH must be claude or opencode, got '$COOK2_ORCH'" >&2; exit 2 ;; esac
+  ORCH=$COOK2_ORCH; ORCH_WRITE=1
+else
+  ORCH=$(cat "$ORCH_FILE" 2>/dev/null || echo claude)
 fi
-export COOK_FLOW
-FLOW="/cook$COOK_FLOW"
+if [ "$ORCH" = opencode ]; then IMPL=opencode; [ -n "${COOK2_ORCH:-}" ] && IMPL_WRITE=1; fi
+if [ "$IMPL" = opencode ] || [ "$ORCH" = opencode ]; then
+  bash "$SRC/scripts/workflow-stable/opencode.sh" --check >&2 || { echo "cook2-runner: the opencode implementer cannot start (see above)" >&2; exit 2; }
+fi
 LOG="$DIR/runner.log"
 DEADLINE=$(($(date +%s) + MAX_HOURS * 3600))
 
@@ -234,7 +195,10 @@ notify() {
 }
 strip_ansi() { sed -E $'s/\x1b\\[[0-9;?]*[a-zA-Z]//g; s/\x1b\\][^\x07]*\x07//g'; }
 
+# shellcheck source=scripts/workflow-stable/oc-backend.sh
+. "$SRC/scripts/workflow-stable/oc-backend.sh"
 session_field() { # $1 short id, $2 field
+  case "$1" in oc-*) oc_field "$1" "$2"; return ;; esac
   claude agents --json --all 2>/dev/null | python3 -c '
 import json, sys
 for s in json.load(sys.stdin):
@@ -305,11 +269,12 @@ cook_result() { # $1 file with stripped output → prints done|stopped or nothin
 # Every session starts fresh: state lives in .cook2/<target>/state.json, so a new session costs about 35k
 # tokens of context, while continuing an old one re-reads everything it has accumulated on every turn.
 start_session() { # no args
+  LEADER_IDLE_POLLS=0
   local prompt out
   local report=".cook2/$TARGET/sprint-report.md" fresh=""
   # SKILL.md §5: the session resumes from this report, but only when it was just built; a missing helper (old
   # worktree) or a failed build keeps the old resume prompt, so a stale report is never read as fresh.
-  if [ "$(python3 scripts/cook2-helpers/sprint-report.py "$TARGET" 2>/dev/null)" = "$report" ] \
+  if [ "$(python3 scripts/workflow-stable/sprint-report.py "$TARGET" 2>/dev/null)" = "$report" ] \
     && ! head -1 "$report" 2>/dev/null | grep -q 'LỖI khi sinh'; then fresh=1; fi
   if [ -f ".cook2/$TARGET/state.json" ]; then
     if [ -n "$fresh" ]; then
@@ -320,7 +285,12 @@ start_session() { # no args
   else
     prompt="$FLOW $TARGET $MERGE_MODE$LANE_ARG"
   fi
-  prompt="$prompt$FILL_HINT${WAKE_HINT:+ $WAKE_HINT}"; WAKE_HINT=""
+  prompt="$prompt$FILL_HINT$(prep_hint)${WAKE_HINT:+ $WAKE_HINT}"; WAKE_HINT=""
+  orch_refresh
+  if [ "$ORCH" = opencode ]; then
+    oc_start "$(cat "$SRC/scripts/workflow-stable/opencode-orchestrator.md") ${prompt#"$FLOW "}" || { log "không khởi động được phiên OpenCode"; return 1; }
+    log "phiên OpenCode $SHORT: $prompt"; STARTED=$(date +%s); return 0
+  fi
   out=$(claude --bg --model "$COOK_MODEL" --remote-control "cook2-$TARGET" --permission-mode "$MODE" "$prompt" </dev/null 2>&1)
   SHORT=$(printf '%s' "$out" | strip_ansi | grep -oE 'claude stop [a-z0-9]+' | awk '{print $3}' | head -1)
   if [ -z "$SHORT" ]; then log "không khởi động được phiên: $(printf '%s' "$out" | strip_ansi | tail -3)"; return 1; fi
@@ -330,11 +300,12 @@ start_session() { # no args
 }
 
 # While parked, a Remote Control server listens for the owner's chat and starts a Claude session only
-# when a message arrives (no Claude process, no tokens until then). The parked /cook session itself is
+# when a message arrives (no Claude process, no tokens until then). The parked /workflow-stable session itself is
 # stopped by Claude Code after a while idle (about an hour) and then no longer receives chat.
 # The server runs in its own process group so wake_stop also ends any session it spawned.
 WAKE_PID="" WAKE_FAILED=""
 wake_start() {
+  [ "$ORCH" = opencode ] && return 0   # no Remote Control in full OpenCode: a parked leader is woken by leader-tick only
   [ -n "$WAKE_FAILED" ] && return 1
   [ -n "$WAKE_PID" ] && kill -0 "$WAKE_PID" 2>/dev/null && return 0
   perl -e 'setpgrp(0, 0); exec @ARGV' claude remote-control --name "cook2-$TARGET-wake" --no-create-session-in-dir \
@@ -366,13 +337,13 @@ watch_guide() { # $1 = main checkout
   cat > "$wt/$DIR/WATCH.md" <<GUIDE
 # Giám sát cook2 $TARGET (phiên song song của chủ dự án)
 
-Bạn chạy ở checkout chính \`$1\`, thay cho ssh vào server. **Không** chạy /cook2 hay /cook3, không tự viết code của task; chỉ làm việc chủ dự án nhắn.
+Bạn chạy ở checkout chính \`$1\`, thay cho ssh vào server. **Không** chạy /workflow-stable, không tự viết code của task; chỉ làm việc chủ dự án nhắn.
 Worktree của runner: \`$wt\` (đừng sửa file ở đó khi runner chạy). Mọi đường dẫn dưới đây là tuyệt đối.
 
 - Trạng thái: \`cat $wt/.cook2/$TARGET/state.json\`, \`tail -30 $wt/$DIR/runner.log\`, \`claude agents\`, log task: \`$wt/.cook2/$TARGET/<task>/\`.
 - Treo = phiên \`busy\` hàng chục phút không đổi \`state.json\` và không có tiến trình con, hoặc runner đang \`sleep\` mà task chưa xong.
 - Dừng runner: SIGTERM pid trong \`$wt/$DIR/lock/pid\` (\`make cook2-stop\` hỏng khi đường dẫn có dấu cách). Phiên này sống tiếp sau khi runner dừng.
-- Chạy lại, cùng tài khoản Claude: \`cd $1 && CLAUDE_CONFIG_DIR=\$CLAUDE_CONFIG_DIR make cook2-bg T=$TARGET\`; trước đó cập nhật worktree: \`git -C $wt switch --detach origin/dev\`.
+- Chạy lại, cùng tài khoản Claude: \`cd $1 && CLAUDE_CONFIG_DIR=\$CLAUDE_CONFIG_DIR make workflow-stable-bg T=$TARGET\`; trước đó cập nhật worktree: \`git -C $wt switch --detach origin/dev\`.
 - Merge: chỉ khi chủ dự án nhắn rõ "merge #N": review PR (skill code-review), rồi \`scripts/merge-pr.sh <PR> --owner --reviewed <sha>\` ở \`$1\` (tin nhắn của chủ dự án là sự cho phép; cần số PR và sha rõ ràng); PR R0–R2 có thể \`--auto\`. Không tự merge khi không được nhắn.
 - Không đổi cổng merge/hook khi không được yêu cầu, không trả lời câu hỏi mở của \`docs/plan/open-questions.md\` thay chủ dự án; luật ở CLAUDE.md.
 GUIDE
@@ -434,12 +405,20 @@ exec 8>&-   # parallel-limit lock: this runner now counts as live
 other=$(ps -axo pid=,ppid=,command= | awk -v me=$$ -v pp=$PPID -v t="$TARGET" '
   $1 != me && $1 != pp && $2 != me && $0 !~ /awk/ && $0 ~ ("cook2-runner\\.sh " t "( |$)") && $0 !~ /caffeinate|systemd-inhibit/ {print $1}' | head -1)
 [ -z "$other" ] || { rm -rf "$LOCK"; echo "cook2-runner: another runner for $TARGET is running (pid $other); stop it first" >&2; exit 1; }
-[ -n "$FLOW_WRITE" ] && printf '%s\n' "$COOK_FLOW" > "$FLOW_FILE"
-if [ "$COOK_FLOW" = 4 ]; then printf '%s\n' "$COOK4_CODEX_HOME" > "$CODEX_HOME_FILE"; else rm -f "$CODEX_HOME_FILE"; fi
-# Hand the ntfy URL to the /cook2 session (it may not inherit this environment); see cook-notify.sh.
+# Hand the ntfy URL to the /workflow-stable session (it may not inherit this environment); see cook-notify.sh.
 mkdir -p .cook
 if [ -n "${COOK_NTFY_URL:-}" ]; then printf 'COOK_NTFY_URL=%s\n' "$COOK_NTFY_URL" > .cook/notify.env; else rm -f .cook/notify.env; fi
 
+if [ -n "$IMPL_WRITE" ]; then
+  if [ "$IMPL" = opencode ]; then printf '%s\n' opencode > "$IMPL_FILE"; printf '%s\n' "${COOK2_OC_MODEL:-gpt-6.1-sol}" > "$OC_MODEL_FILE"
+  else rm -f "$IMPL_FILE" "$OC_MODEL_FILE"; fi
+fi
+if [ -n "$ORCH_WRITE" ]; then
+  if [ "$ORCH" = opencode ]; then
+    printf '%s\n' opencode > "$ORCH_FILE"
+    if [ -n "${COOK2_FALLBACK_UNTIL:-}" ]; then printf '%s %s\n' "$COOK2_FALLBACK_UNTIL" "${COOK2_FALLBACK_PREV:-claude}" > "$FALLBACK_FILE"; else rm -f "$FALLBACK_FILE"; fi
+  else rm -f "$ORCH_FILE" "$FALLBACK_FILE"; fi
+fi
 PARK_HOURS=${COOK_PARK_HOURS:-12}        # parked this long with no chat: exit
 IDLE_MIN=${COOK_IDLE_RESTART_MIN:-15}    # idle this long with nothing running: restart fresh
 HANDOFF="$DIR/handoff"
@@ -459,6 +438,7 @@ PY
 # The last assistant message of the session, from its transcript; `claude logs` is terminal output whose
 # cursor moves eat spaces, and a remote-controlled session does not reach state "done" when its turn ends.
 dump_output() {
+  case "$SHORT" in oc-*) oc_dump "$SHORT"; return ;; esac
   local f="$PROJDIR/$SESSION.jsonl"
   if [ -n "$SESSION" ] && [ -f "$f" ]; then
     python3 - "$f" <<'PY' 2>/dev/null
@@ -506,6 +486,7 @@ stack_stop() { docker compose stop >/dev/null 2>&1 || true; }
 record_usage() { [ -n "$SESSION" ] && python3 scripts/cook2-usage.py "$PROJDIR" "$SESSION" "$(state_field task)" "$(state_field phase)" "$1" >> ".cook2/$TARGET/usage.md" 2>/dev/null; }
 close_session() { # $1 why
   [ -n "$SHORT" ] || return 0
+  case "$SHORT" in oc-*) oc_close "$SHORT"; return 0 ;; esac
   record_usage "$1"
   claude stop "$SHORT" >/dev/null 2>&1 || true
 }
@@ -543,6 +524,7 @@ LANE_CLOSED="" NO_LANE_CLOSE=""
 close_lane() { # $1 done|stopped
   [ -n "${COOK2_LANE_OF:-}" ] || return 0
   LANE_CLOSED=1
+  case "$SHORT" in oc-*) oc_close "$SHORT" ;; esac   # an OpenCode orchestrator is no Claude session: lane-close cannot stop it by cwd
   wake_stop
   record_usage "lane $1"
   cleanup_leftovers
@@ -591,22 +573,34 @@ while :; do
     "$SRC/scripts/cook2-lanes.sh" idle-stop 2>/dev/null | while read -r l; do log "$l"; done
     "$SRC/scripts/cook2-lanes.sh" reap 2>/dev/null | while read -r l; do log "$l"; done
   fi
+  # Idle LEADER without a COOK_RESULT (it answered the owner's chat and ended its turn without parking): nothing else would ever run
+  # leader-tick for it, so after COOK2_LEADER_IDLE_POLLS consecutive idle polls treat it as parked (S16 of workshopman-crm, 25/11/2026:
+  # idle 1 hour with a free slot and a ready task). A session that is busy again resets the count.
+  if [ -z "$parked" ] && [ -z "${COOK2_LANE_OF:-}" ] && cook2_is_sprint "$TARGET" && [ -n "$SHORT" ]; then
+    if [ "$(session_field "$SHORT" status)" = "idle" ]; then LEADER_IDLE_POLLS=$(( ${LEADER_IDLE_POLLS:-0} + 1 )); else LEADER_IDLE_POLLS=0; fi
+    if [ "$LEADER_IDLE_POLLS" -ge "${COOK2_LEADER_IDLE_POLLS:-3}" ]; then
+      log "leader $SHORT idle ${LEADER_IDLE_POLLS} lần poll không có COOK_RESULT: coi như đã đỗ, chạy leader-tick"
+      # same signature the parked branch compares: an old COOK_RESULT still in the log tail must not read as a new result
+      dump_output > "$DIR/last-$SHORT.txt" 2>/dev/null
+      LEADER_IDLE_POLLS=0; parked=$(grep -v '^[[:space:]]*$' "$DIR/last-$SHORT.txt" | tail -n 3 | cksum); parked_at=$(date +%s); wake_start
+    fi
+  fi
   # Parked LEADER: every ~3 minutes the mechanical pass (leader-tick.sh: board, lane results, done rows, free slots with
   # candidates, a finished sprint). Exit 10 = something only the leader can judge: open ONE fresh session with a hint.
   # Never while another session of the worktree works (the owner may be chatting); after 2 wakes on the same unacknowledged
   # events, stop waking and tell the owner.
   if [ -n "$parked" ] && cook2_is_sprint "$TARGET" && [ $(( $(date +%s) - TICK_CHECK )) -ge 180 ]; then
     TICK_CHECK=$(date +%s)
-    timeout 600 "$SRC/scripts/cook2-helpers/leader-tick.sh" "$TARGET" --record >/dev/null 2>&1; _trc=$?
+    timeout 600 "$SRC/scripts/workflow-stable/leader-tick.sh" "$TARGET" --record >/dev/null 2>&1; _trc=$?
     _tdig=$(cksum < "$MAIN/.cook2/boards/$TARGET.events.md" 2>/dev/null)
     [ "$_tdig" != "$TICK_LASTDIG" ] && { TICK_LASTDIG=$_tdig; TICK_REWAKES=0; }
     if [ "$_trc" -eq 10 ] && [ "$TICK_REWAKES" -ge 2 ]; then
-      [ "$TICK_REWAKES" -eq 2 ] && { notify "Leader $TARGET đã được đánh thức 2 lần mà chưa xác nhận (--ack) sự kiện; dừng đánh thức tự động. Xem: scripts/cook2-helpers/leader-tick.sh $TARGET --show"; TICK_REWAKES=3; }
+      [ "$TICK_REWAKES" -eq 2 ] && { notify "Leader $TARGET đã được đánh thức 2 lần mà chưa xác nhận (--ack) sự kiện; dừng đánh thức tự động. Xem: scripts/workflow-stable/leader-tick.sh $TARGET --show"; TICK_REWAKES=3; }
     elif [ "$_trc" -eq 10 ] && [ "$(session_field "$SHORT" status)" != busy ] && ! other_busy; then
       log "leader-tick: có việc cần phán đoán ($(tr '\n' ';' < "$MAIN/.cook2/boards/$TARGET.events.md" 2>/dev/null | cut -c1-200)); mở phiên leader"
       TICK_REWAKES=$((TICK_REWAKES + 1)); TICK_WOKE=$(date +%s)
       close_session "leader-tick"; unpark; rm -f "$HANDOFF"; handled="" hoff_wait=0
-      WAKE_HINT="Phiên mở vì leader-tick có việc cần phán đoán: chạy scripts/cook2-helpers/leader-tick.sh $TARGET --show, xử lý từng dòng (RESULT/DONE/RED/LANE/SLOT/GATE), rồi scripts/cook2-helpers/leader-tick.sh $TARGET --ack và kết thúc bằng COOK_RESULT: stopped. Không chạy scripts/cook2-lanes.sh wait, không lặp vòng chờ."
+      WAKE_HINT="Phiên mở vì leader-tick có việc cần phán đoán: chạy scripts/workflow-stable/leader-tick.sh $TARGET --show, xử lý từng dòng (RESULT/DONE/RED/LANE/SLOT/GATE, và với /workflow-stable: PREP/PLAN/OPEN), rồi scripts/workflow-stable/leader-tick.sh $TARGET --ack và kết thúc bằng COOK_RESULT: stopped. Không chạy scripts/cook2-lanes.sh wait, không lặp vòng chờ."
       start_session || { notify "Không mở được phiên leader $TARGET"; exit 1; }
       continue
     fi
@@ -614,7 +608,7 @@ while :; do
   # Finished meanwhile (every ~5 minutes: it fetches origin): never reopen it.
   if [ $(( $(date +%s) - FIN_CHECK )) -ge 300 ]; then
     FIN_CHECK=$(date +%s)
-    if bash "$SRC/scripts/cook2-helpers/finished.sh" "$FIN_KIND" "$TARGET" 2>/dev/null; then FIN=1; else FIN=""; fi
+    if bash "$SRC/scripts/workflow-stable/finished.sh" "$FIN_KIND" "$TARGET" 2>/dev/null; then FIN=1; else FIN=""; fi
   fi
   if [ -n "$FIN" ] && [ "$(session_field "$SHORT" status)" != busy ]; then
     if [ -n "${COOK2_LANE_OF:-}" ]; then notify "Luồng phụ $TARGET xong (cổng task xanh hoặc dòng done); đóng để nhả chỗ."; close_lane done; exit 0; fi
@@ -623,7 +617,7 @@ while :; do
   # Never time out the park under a session the owner is using.
   [ -n "$parked" ] && other_busy && parked_at=$(date +%s)
   if [ -n "$parked" ] && { [ "$(date +%s)" -ge "$DEADLINE" ] || [ $(( $(date +%s) - parked_at )) -ge $(( PARK_HOURS * 3600 )) ]; }; then
-    notify "$FLOW $TARGET không có chat sau ${PARK_HOURS} giờ; runner thoát. Chạy lại make cook2-bg T=$TARGET khi cần."; exit 0
+    notify "$FLOW $TARGET không có chat sau ${PARK_HOURS} giờ; runner thoát. Chạy lại make workflow-stable-bg T=$TARGET khi cần."; exit 0
   fi
   if [ -z "$parked" ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then notify "Dừng: quá ${MAX_HOURS} giờ"; exit 1; fi
 
@@ -667,7 +661,7 @@ while :; do
       # A lane does not park: its result is in its claim and the leader reports it, so it frees its slot, stack and
       # worktree now (owner commands for its PRs go to the leader cook2-<sprint>).
       if [ -n "${COOK2_LANE_OF:-}" ]; then
-        notify "Luồng phụ $TARGET dừng ($(cat "$MAIN/.cook2/claims/$TARGET/status" 2>/dev/null || echo '?')), đã đóng để nhả chỗ. Lệnh cho PR của nó nhắn vào cook2-$COOK2_LANE_OF; chạy tiếp: make cook2-bg T=$TARGET."
+        notify "Luồng phụ $TARGET dừng ($(cat "$MAIN/.cook2/claims/$TARGET/status" 2>/dev/null || echo '?')), đã đóng để nhả chỗ. Lệnh cho PR của nó nhắn vào cook2-$COOK2_LANE_OF; chạy tiếp: make workflow-stable-bg T=$TARGET."
         close_lane stopped; exit 0
       fi
       # A leader that parks again right after a leader-tick wake: no "needs you" ping, unless a lane asks something (RESULT).
@@ -681,6 +675,7 @@ while :; do
   if [ -n "${COOK2_LANE_OF:-}" ] && [ -z "$(limit_wait "$out")" ] && ! is_net_error "$out"; then
     case "$(cat "$MAIN/.cook2/claims/$TARGET/status" 2>/dev/null)" in
       done) notify "Luồng phụ $TARGET xong (kết quả trong claim, thiếu dòng COOK_RESULT); đóng để nhả chỗ."; close_lane done; exit 0 ;;
+      planned) notify "Luồng phụ $TARGET đã lập kế hoạch xong (chế độ chuẩn bị, thiếu dòng COOK_RESULT); đóng để nhả chỗ."; close_lane stopped; exit 0 ;;
       stopped|needs_owner|blocked) notify "Luồng phụ $TARGET dừng (kết quả trong claim, thiếu dòng COOK_RESULT); đóng để nhả chỗ."; close_lane stopped; exit 0 ;;
     esac
   fi
@@ -691,6 +686,18 @@ while :; do
   fi
 
   wait=$(limit_wait "$out")
+  if [ -n "$wait" ] && [ "$ORCH" != opencode ] && [ "${COOK2_LIMIT_FALLBACK:-$(cat "$MAIN/.cook2/limit-fallback" 2>/dev/null || echo off)}" = on ] && oc_check; then
+    # Claude is out of tokens: do not sleep until the reset, run the WHOLE flow on OpenCode until then (oc-backend.sh).
+    [ "$wait" -lt 0 ] && wait=$FALLBACK_WAIT
+    printf '%s %s\n' "$(( $(date +%s) + wait + BUFFER ))" "$IMPL" > "$FALLBACK_FILE"
+    printf '%s\n' opencode > "$ORCH_FILE"; printf '%s\n' opencode > "$IMPL_FILE"
+    [ -f "$OC_MODEL_FILE" ] || printf '%s\n' "${COOK2_OC_MODEL:-gpt-6.1-sol}" > "$OC_MODEL_FILE"
+    ORCH=opencode; IMPL=opencode
+    resume_at=$(python3 -c 'import sys,datetime as d; print((d.datetime.now()+d.timedelta(seconds=int(sys.argv[1]))).strftime("%H:%M %d/%m"))' "$((wait + BUFFER))")
+    notify "Hết limit Claude: $TARGET chạy full OpenCode (sol) tới khi limit reset lúc $resume_at, rồi quay lại Claude."
+    fails=0 net_fails=0
+    rotate "hết limit Claude, chuyển full OpenCode" keep; continue
+  fi
   if [ -n "$wait" ]; then
     [ "$wait" -lt 0 ] && wait=$FALLBACK_WAIT
     resume_at=$(python3 -c 'import sys,datetime as d; print((d.datetime.now()+d.timedelta(seconds=int(sys.argv[1]))).strftime("%H:%M %d/%m"))' "$((wait + BUFFER))")

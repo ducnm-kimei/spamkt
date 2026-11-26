@@ -1,5 +1,5 @@
 # Sourced by cook2-runner.sh, cook2-lanes.sh, cook2-lane-close.sh, cook2-account.sh and the lane helpers of
-# scripts/cook2-helpers/ (ported from workshopman-crm, 24/11/2026). Never run on its own.
+# scripts/workflow-stable/ (ported from workshopman-crm, 24/11/2026). Never run on its own.
 # shellcheck shell=bash
 #
 # Naming: the control worktree of a target is <parent of main>/<main name>-cook2-<target in lower case>
@@ -10,7 +10,7 @@
 # <main checkout>/.cook2/account (git-ignored), the path of a Claude config dir. Rules:
 #   - a lane (COOK2_LANE_OF set) always uses the pin: lanes opened by a leader session never drift to another account;
 #   - a leader or single-task runner started with CLAUDE_CONFIG_DIR set pins that account (the owner's habit:
-#     CLAUDE_CONFIG_DIR=$HOME/.claude-acc2 make cook2-bg T=S6); without it, the pin applies;
+#     CLAUDE_CONFIG_DIR=$HOME/.claude-acc2 make workflow-stable-bg T=S6); without it, the pin applies;
 #   - no pin and no variable: Claude's default config dir, nothing is pinned;
 #   - scripts/cook2-account.sh switch <account> pins and resumes paused runs on it.
 
