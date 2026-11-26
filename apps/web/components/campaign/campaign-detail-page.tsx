@@ -17,6 +17,7 @@ import { useCampaign, useCampaignRealtime } from '@/lib/campaign/queries';
 import { CampaignActions } from './campaign-actions';
 import { CampaignOverview } from './campaign-overview';
 import { CampaignRecipients } from './campaign-recipients';
+import { CampaignReview } from './campaign-review';
 
 export function CampaignDetailPage({ id }: Readonly<{ id: string }>) {
   const t = useTranslations('campaign');
@@ -63,6 +64,7 @@ export function CampaignDetailPage({ id }: Readonly<{ id: string }>) {
         <Badge tone={STATUS_TONE[data.status]}>{t(`status.${data.status}`)}</Badge>
       </div>
       <CampaignActions campaign={data} me={me.data} showCancel />
+      <CampaignReview campaign={data} me={me.data} />
       <div role="tablist" aria-label={t('tabs.label')} className="flex gap-1 border-b border-line">
         {(['tong-quan', 'nguoi-nhan'] as const).map((value) => (
           <button
