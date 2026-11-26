@@ -4,7 +4,7 @@ Mục đích: tìm khách trong phạm vi, xem và sửa hồ sơ, gắn SĐT, g
 
 **Chuẩn hình ảnh:** `docs/design/demo/src/pages/Customers.tsx` (`Customers`, `CustomerDetail`); đối chiếu `docs/plan/reports/ui-demo-gap.md` mục 8, C-3, C-6, C-8, C-9; task S3-18. Khung app (sidebar trái, topbar, thanh điều hướng dưới trên mobile): `app-shell.md`; khung ASCII dưới đây chỉ vẽ vùng nội dung. Không lấy từ demo: "Tổng chi tiêu", lịch sử mua hàng (C-3), "Liệu trình đang sử dụng" (Q-35), SĐT theo tên vai trò (C-6), sửa nhãn/ghi chú không kiểm quyền (C-8), gộp một chạm (C-9).
 
-Ngoài phạm vi S3 (chỗ để sẵn, không hiện nút): "Xuất CSV" (S7, `customer.export`), "Tạo lịch hẹn", lịch hẹn sắp tới, liệu trình, tổng chi tiêu (S4+), "Không nhận tin marketing" (S6).
+Các phần mở sau S3: Nhập khách / Xuất danh sách (S7, theo các mục S7 bên dưới), "Tạo lịch hẹn", lịch hẹn sắp tới, liệu trình, tổng chi tiêu (S4+), "Không nhận tin marketing" (S6).
 
 ## Desktop: danh sách khách
 
@@ -13,6 +13,7 @@ Ngoài phạm vi S3 (chỗ để sẵn, không hiện nút): "Xuất CSV" (S7, `
 │ MỖI KHÁCH HÀNG LÀ MỘT CÂU CHUYỆN                  (khung app, chuông: app-shell.md)          │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ [1] Khách hàng  [128 hồ sơ]                                              [+ Thêm khách hàng] │
+│                                                        [Nhập khách] [Xuất danh sách]        │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ [2] ⚠ Có 2 hồ sơ có thể trùng (cùng số điện thoại).                         [Xem và gộp →]   │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
@@ -32,6 +33,8 @@ Ngoài phạm vi S3 (chỗ để sẵn, không hiện nút): "Xuất CSV" (S7, `
 2. Gợi ý trùng (US-CUS-06): chỉ đếm cặp mà user xem được cả hai; chỉ hiện với người có `customer.edit` phủ cả hai.
 3. Tìm: tên (≥ 2 ký tự) hoặc SĐT **đầy đủ** (không tìm một phần SĐT). Lọc ở server; bộ chọn cơ sở chỉ là bộ lọc.
 4. Cursor 30 dòng. Khách đã gộp không hiện.
+
+S7 (US-CUS-12, -13): [Nhập khách] cần `customer.import`; [Xuất danh sách] cần `customer.export` cùng `customer.view`, mỗi nút ẩn khi thiếu quyền. Khác demo: “Xuất CSV” → “Xuất danh sách”, file `.xlsx` (Q-67 (1a)); demo không có nhập.
 
 ## Desktop: hồ sơ, thẻ "Tổng quan"
 
@@ -70,11 +73,13 @@ Ngoài phạm vi S3 (chỗ để sẵn, không hiện nút): "Xuất CSV" (S7, `
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ [12] Lọc: Tất cả ▾ (Tin nhắn · Ghi chú · Người phụ trách · Phân loại · Đồng ý · Hồ sơ da)    │
+│ [12] Lọc: Tất cả ▾ (Tin nhắn · Ghi chú · Người phụ trách · Phân loại · Đồng ý ·                │
+│ Hồ sơ da · Campaign)                                                                         │
 │ Hôm nay                                                                                      │
 │  09:41  💬 Hội thoại Zalo Q.1 · 6 tin · "Chị ơi còn lịch chiều nay…"        [Mở hộp chat]    │
 │  09:45  📝 Ghi chú nội bộ · Lan: "Khách muốn peel, hẹn tư vấn"                               │
 │  09:46  👤 Lan được tự gán làm Sale phụ trách                                               │
+│  09:50  📣 Campaign · Chăm sóc sau Peel · Đã gửi                                              │
 │ Hôm qua                                                                                      │
 │  16:20  🏷 Đổi hạng: Mới → VIP · Quản lý Hương                                               │
 │  15:02  🔒 Cập nhật hồ sơ da (chỉ hiện với người có quyền, không nội dung)                   │
@@ -86,6 +91,8 @@ Ngoài phạm vi S3 (chỗ để sẵn, không hiện nút): "Xuất CSV" (S7, `
 
 12. Timeline (US-CUS-07): cursor 30 mục; mỗi loại mục lọc theo quyền riêng (tin/ghi chú theo `chat.view`); SĐT trong nội dung che theo quyền. S4 thêm "Lịch hẹn" vào cùng danh sách.
 13. Chỉ hội thoại user xem được theo `chat.view`; không có thì "Không có hội thoại trong phạm vi của bạn".
+
+S7 (US-CUS-14): bộ lọc thêm “Campaign”, mục “📣 Campaign · <tên hoặc 'Campaign'> · Đã gửi / Gửi lỗi”, kèm thời điểm; không nội dung. Cần `customer.view` phủ khách; chỉ tin `sent`/`failed` trên cả chuỗi hồ sơ gộp, không mục `skipped`. Tên campaign chỉ hiện khi `campaign.create` hoặc `campaign.approve` phủ cơ sở, không thì nhãn “Campaign” (`permissions.md` §7.8 mục 4). Khác demo: mục Campaign trên timeline; nội dung tin chỉ mở trong hộp chat theo `chat.view`.
 
 ## Thẻ "Hồ sơ da & sức khỏe" và "Đồng ý"
 
@@ -193,3 +200,67 @@ Lỗi: tải lịch lỗi "Không tải được lịch hẹn. [Thử lại]" (c
 | Sale (`assigned`) | lịch của khách mình phụ trách | có, vào "Chờ duyệt" |
 | KTV (`own`) | chỉ lịch mình là người làm | không |
 | Bác sỹ | theo `appointment.view` | không |
+
+## S7: Hộp thoại nhập khách từ Excel
+
+Story: US-CUS-12; mở từ Nhập khách, quyền `customer.import` phạm vi `branch`/`all` (`permissions.md` §7.8). Khác demo: không có hộp thoại nhập trong demo.
+
+```text
+┌────────────────────── Nhập khách từ Excel ─────────────────────────┐
+│ [18] 1. Chọn file  →  2. Xem trước  →  3. Kết quả                   │
+│ [Tải file mẫu] [Chọn file .xlsx]                                   │
+│ .xlsx · ≤ 5 MB · ≤ 5.000 dòng · 1 sheet theo mẫu                    │
+│ [19] Xem trước: Hợp lệ 120 · Trùng 3 · Lỗi 2                        │
+│ Dòng 1  · 09xx xxx 123 · Hợp lệ                                    │
+│ Dòng 12 · SĐT không hợp lệ                                          │
+│ Khách nhập không nhận campaign Khách mới;                          │
+│ chỉ nhận tin khi đã có chat Zalo                                   │
+│                                      [Quay lại] [Xác nhận nhập]    │
+│ [20] Đang nhập… 80/125 dòng → Đã tạo 120 · Bỏ qua 3 · Lỗi 2        │
+│ Bỏ qua: SĐT đã có trong hệ thống                                   │
+│ File gốc xóa sau 7 ngày                                    [Đóng]  │
+└───────────────────────────────────────────────────────────────────┘
+```
+
+18. File mẫu có cột nhận theo US-CUS-12; cơ sở chính từng dòng phải trong phạm vi. Tối đa 3 lần/ngày/tenant, một lần đang chạy/tenant, tổng khách theo hạn mức gói.
+19. Lỗi dòng theo `permissions.md` §7.9: `name_required`, `phone_invalid`, `phone_exists`, `phone_duplicate_file`, `branch_invalid`, `birth_date_invalid`, `gender_invalid`, `tag_unknown`, `too_long`; bảng lỗi chỉ số dòng + mã đã dịch, SĐT xem trước luôn che. Trùng SĐT bỏ qua, không ghi đè/gộp; không dẫn tới hồ sơ ngoài phạm vi. Ghi chú cố định: “Khách nhập không nhận campaign Khách mới; chỉ nhận tin khi đã có chat Zalo”.
+20. Sau xác nhận chạy nền, hiển thị tiến độ rồi ba số kết quả; đóng/mở lại xem cùng lần nhập. “File gốc xóa sau 7 ngày” từ lúc tải lên; chỉ người tạo được xem lần nhập. Lỗi theo §7.9, hiện cạnh chọn file hoặc xác nhận, giữ lần nhập hiện tại:
+
+| Mã | Câu hiển thị |
+| --- | --- |
+| `IMPORT_FILE_INVALID` | File sai mẫu .xlsx hoặc quá giới hạn. |
+| `IMPORT_IN_PROGRESS` | Đang có lần nhập chạy. |
+| `IMPORT_LIMIT` | Hết lượt nhập hoặc số khách của gói. |
+
+## S7: Hộp thoại xuất danh sách khách
+
+Story: US-CUS-13; mở từ Xuất danh sách. Khác demo: tạo nền và tải `.xlsx` theo Q-67 (1a), thay xuất trực tiếp CSV.
+
+```text
+┌────────────────────── Xuất danh sách khách ────────────────────────┐
+│ [21] Bộ lọc hiện tại: Cơ sở Q.1 · Nhãn VIP · Phụ trách Lan           │
+│ Ô tìm kiếm không áp dụng khi xuất                                  │
+│ Dự kiến 1.280 dòng · SĐT luôn được che                              │
+│ Cột: Họ tên · SĐT · Cơ sở chính · Nhãn · Hạng · Giai đoạn            │
+│      Nguồn · Ngày tạo · Người phụ trách                            │
+│ Tối đa 20.000 dòng · 5 lần/ngày/người                              │
+│ [22] [Tạo file] → Đang tạo… → [Tải file .xlsx]                       │
+│ Link hết hạn sau 5 phút, file xóa sau 24 giờ                        │
+└───────────────────────────────────────────────────────────────────┘
+```
+
+21. Phạm vi = `customer.view` ∩ `customer.export`, áp thêm bộ lọc hiện tại nhưng bỏ ô tìm kiếm, không xuất khách đã gộp. SĐT luôn che kể cả có `customer.phone.full`; cột cố định như hình, mọi ô kiểu text; không dữ liệu da/sức khỏe, nội dung tin, Zalo ID hay ghi chú.
+22. Chỉ người tạo xem/tải lần xuất; tải kiểm lại cả hai quyền trên phạm vi đã chụp: thiếu quyền chức năng → 403, người khác hoặc ngoài phạm vi → 404; link ≤ 5 phút, file xóa 24 giờ từ khi sẵn sàng. Lỗi `EXPORT_LIMIT` (409) hiện ở nút Tạo file: “Vượt giới hạn xuất (20.000 dòng, 5 lần/ngày).” (`permissions.md` §7.9).
+
+Biến thể quyền/mobile cho hai hộp thoại: nút ẩn khi thiếu quyền; mặc định chỉ Chủ sở hữu có quyền nhập/xuất, Quản lý chỉ nhập khi được cấp `customer.import` (tối đa `branch`); xem/tải theo §7.8. Mobile 390 px đưa Nhập/Xuất vào menu “⋯”, hộp thoại thành bottom sheet, bộ lọc/cột/bảng lỗi xếp dọc (≤ 40 cột). Đang tải: skeleton; lỗi tải tiến độ/tạo file: “Không tải được dữ liệu. [Thử lại]”; không tạo yêu cầu mới khi thử tải lại, danh sách rỗng vẫn giữ các nút theo quyền.
+
+```text
++--------------------------------------+
+| Khách hàng                       [⋯] |
+| [Nhập khách] [Xuất danh sách]        |
+| ── Nhập khách từ Excel ──            |
+| Hợp lệ 120 · Trùng 3 · Lỗi 2         |
+| Dòng 12 · SĐT không hợp lệ           |
+| [Xác nhận nhập]                      |
++--------------------------------------+
+```
