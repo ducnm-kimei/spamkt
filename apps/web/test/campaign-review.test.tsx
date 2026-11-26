@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
+import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CampaignDetailPage } from '../components/campaign/campaign-detail-page';
+import { CampaignReview } from '../components/campaign/campaign-review';
 import type { Me } from '../lib/auth/use-me';
+import type { Campaign } from '../lib/campaign/model';
 import {
   json,
   managerMe,
@@ -333,6 +336,165 @@ describe('campaign review from detail', () => {
     const cancelled = !fireEvent(dialog, new Event('cancel', { cancelable: true }));
     if (!cancelled) act(() => (dialog as HTMLDialogElement).close());
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(posts(calls)).toHaveLength(0);
+  });
+});
+
+describe('campaign review after detail changes', () => {
+  const changedText = 'Campaign vừa thay đổi. Xem lại rồi thử lại.';
+  const versionError = 'Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.';
+  const decisions = [
+    ['Duyệt', 'Duyệt campaign?', 'approve'],
+    ['Từ chối', 'Từ chối campaign', 'reject'],
+  ] as const;
+  const reviewButtons = ['Duyệt', 'Từ chối', 'Gửi duyệt', 'Xác nhận lên lịch'];
+
+  function renderWithRefetch() {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderScreen(<CampaignDetailPage id={ID} />, client);
+    return () =>
+      act(async () => {
+        await client.invalidateQueries({ queryKey: ['campaigns', 'detail', ID] });
+      });
+  }
+
+  it.each(decisions)('reviews the new version after stale %s', async (label, title, path) => {
+    let current = detail();
+    const calls = setup({ campaign: () => json(current) });
+    const refetch = renderWithRefetch();
+    let dialog = await openDialog(label, title);
+    if (path === 'reject')
+      await userEvent.type(within(dialog).getByLabelText('Lý do từ chối'), 'Lý do cũ');
+    current = detail({ version: 6 });
+    await refetch();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const notice = await screen.findByText(changedText);
+    expect(notice.closest('[role="status"]')).not.toBeNull();
+    expect(posts(calls)).toHaveLength(0);
+
+    dialog = await openDialog(label, title);
+    expect(screen.queryByText(changedText)).toBeNull();
+    if (path === 'reject') {
+      const reason = within(dialog).getByLabelText<HTMLTextAreaElement>('Lý do từ chối');
+      expect(reason.value).toBe('');
+      await userEvent.type(reason, 'Lý do mới');
+    }
+    await userEvent.click(within(dialog).getByRole('button', { name: label }));
+    await waitFor(() => expect(gets(calls)).toHaveLength(3));
+    expect(posts(calls)).toHaveLength(1);
+    expect(posts(calls)[0]).toMatchObject({
+      path: `/campaigns/${ID}/${path}`,
+      body: { version: 6, ...(path === 'reject' ? { reason: 'Lý do mới' } : {}) },
+    });
+  });
+
+  it.each(decisions)('keeps the %s conflict after refetch', async (label, title, path) => {
+    let current = detail();
+    const calls = setup({
+      campaign: () => json(current),
+      post: () => {
+        current = detail({ version: 6 });
+        return problem(409, 'VERSION_CONFLICT');
+      },
+    });
+    renderDetail();
+    const dialog = await openDialog(label, title);
+    if (path === 'reject')
+      await userEvent.type(within(dialog).getByLabelText('Lý do từ chối'), 'Sai giá');
+    await userEvent.click(within(dialog).getByRole('button', { name: label }));
+    await waitFor(() => expect(gets(calls)).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const notice = await screen.findByRole('alert');
+    expect(notice.textContent).toContain(versionError);
+    expect(notice.closest('dialog')).toBeNull();
+    expect(screen.queryByText(changedText)).toBeNull();
+    expect(posts(calls)).toHaveLength(1);
+    expect(posts(calls)[0]).toMatchObject({
+      path: `/campaigns/${ID}/${path}`,
+      body: { version: 5, ...(path === 'reject' ? { reason: 'Sai giá' } : {}) },
+    });
+  });
+
+  it('preserves the rejection error when the refetched campaign is already scheduled', async () => {
+    let current = detail();
+    const calls = setup({
+      campaign: () => json(current),
+      post: () => {
+        current = detail({ status: 'scheduled', version: 6 });
+        return problem(409, 'INVALID_TRANSITION');
+      },
+    });
+    renderDetail();
+    const dialog = await openDialog('Từ chối', 'Từ chối campaign');
+    await userEvent.type(within(dialog).getByLabelText('Lý do từ chối'), 'Sai giá');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Từ chối' }));
+    await waitFor(() => expect(gets(calls)).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const notice = await screen.findByRole('alert');
+    expect(notice.textContent).toContain('Không thể chuyển campaign sang trạng thái này.');
+    expect(notice.closest('dialog')).toBeNull();
+    expect(screen.queryByText(changedText)).toBeNull();
+    for (const name of reviewButtons) expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(posts(calls)).toHaveLength(1);
+  });
+
+  it('preserves a manager submit error when their review buttons disappear', async () => {
+    let current = detail({ status: 'draft', createdBy: manager.user.id });
+    const calls = setup({
+      me: manager,
+      campaign: () => json(current),
+      post: () => {
+        current = detail({ status: 'pending_approval', version: 6, createdBy: manager.user.id });
+        return problem(409, 'VERSION_CONFLICT');
+      },
+    });
+    renderDetail();
+    await userEvent.click(await screen.findByRole('button', { name: 'Gửi duyệt' }));
+    await waitFor(() => expect(gets(calls)).toHaveLength(2));
+    const notice = await screen.findByRole('alert');
+    expect(notice.textContent).toContain(versionError);
+    expect(notice.closest('dialog')).toBeNull();
+    expect(screen.queryByText(changedText)).toBeNull();
+    for (const name of reviewButtons) expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(posts(calls)).toHaveLength(1);
+    expect(calls.some((call) => call.path === '/tenant/campaign')).toBe(false);
+  });
+
+  it.each(decisions)('allows the successful %s refetch', async (label, title, path) => {
+    let current = detail();
+    const calls = setup({
+      campaign: () => json(current),
+      post: () => {
+        current = detail({
+          status: path === 'approve' ? 'scheduled' : 'rejected',
+          rejectionReason: path === 'reject' ? 'Sai giá' : null,
+          version: 6,
+        });
+        return json(current);
+      },
+    });
+    renderDetail();
+    const dialog = await openDialog(label, title);
+    if (path === 'reject')
+      await userEvent.type(within(dialog).getByLabelText('Lý do từ chối'), 'Sai giá');
+    await userEvent.click(within(dialog).getByRole('button', { name: label }));
+    await waitFor(() => expect(gets(calls)).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText(changedText)).toBeNull();
+    expect(posts(calls)).toHaveLength(1);
+  });
+
+  it('renders nothing and skips tenant settings for a running campaign', async () => {
+    const calls = setup();
+    renderScreen(
+      <div data-testid="review">
+        <CampaignReview campaign={detail({ status: 'running' }) as Campaign} me={owner} />
+      </div>,
+    );
+    await act(async () => undefined);
+    expect(screen.getByTestId('review').innerHTML).toBe('');
+    expect(calls.some((call) => call.path === '/tenant/campaign')).toBe(false);
     expect(posts(calls)).toHaveLength(0);
   });
 });

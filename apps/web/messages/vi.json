@@ -568,6 +568,7 @@
       "submit": "Gửi duyệt",
       "schedule": "Xác nhận lên lịch",
       "needStart": "Campaign chưa có giờ bắt đầu, chưa gửi duyệt được.",
+      "changed": "Campaign vừa thay đổi. Xem lại rồi thử lại.",
       "approveDialog": {
         "title": "Duyệt campaign?",
         "body": "Campaign sẽ được lên lịch gửi lúc {start}. Các hàng rào an toàn vẫn áp dụng.",

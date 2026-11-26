@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { FormError } from '@/components/auth/auth-card';
 import { Button } from '@/components/ui/button';
@@ -20,29 +20,29 @@ import { useCampaignAction, useRejectCampaign } from '@/lib/campaign/queries';
 import { useCampaignSettings } from '@/lib/campaign/settings';
 
 type Props = Readonly<{ campaign: Campaign; me: Me }>;
+type ReviewDialog = Pick<Campaign, 'id' | 'version' | 'status' | 'startsAt'> & {
+  kind: 'approve' | 'reject';
+};
 
 export function CampaignReview({ campaign, me }: Props) {
-  // Other statuses do not need the tenant settings request.
-  return campaign.status === 'draft' ||
+  const reviewable =
+    campaign.status === 'draft' ||
     campaign.status === 'rejected' ||
-    campaign.status === 'pending_approval' ? (
-    <ReviewControls campaign={campaign} me={me} />
-  ) : null;
-}
-
-function ReviewControls({ campaign, me }: Props) {
+    campaign.status === 'pending_approval';
   const t = useTranslations('campaign.review');
   const errorText = useCampaignErrorText();
-  const settings = useCampaignSettings(can(me, 'tenant.settings'));
+  // Keep request results mounted through every status without fetching irrelevant settings.
+  const settings = useCampaignSettings(reviewable && can(me, 'tenant.settings'));
   const s = settings.data ?? null;
   const submitAction = useCampaignAction('submit');
   const scheduleAction = useCampaignAction('schedule');
   const approveAction = useCampaignAction('approve');
   const rejectAction = useRejectCampaign();
-  const actions = [submitAction, scheduleAction, approveAction, rejectAction];
-  const pending = actions.some((action) => action.isPending);
   const inFlight = useRef(false);
-  const [dialog, setDialog] = useState<'approve' | 'reject' | null>(null);
+  const [pending, setPending] = useState(false);
+  const [dialog, setDialog] = useState<ReviewDialog | null>(null);
+  const [failure, setFailure] = useState<unknown>(null);
+  const [changed, setChanged] = useState(false);
   const [reason, setReason] = useState('');
   const [reasonInvalid, setReasonInvalid] = useState(false);
   const reasonRef = useRef<HTMLTextAreaElement>(null);
@@ -53,111 +53,153 @@ function ReviewControls({ campaign, me }: Props) {
   const showSubmit = canSubmit(campaign, me);
   const showSchedule = canSchedule(campaign, me, s);
   const showDecide = canDecide(campaign, me, s);
+  const showButtons = showDecide || (campaign.startsAt !== null && (showSubmit || showSchedule));
+  const needStart = campaign.startsAt === null && showSubmit;
+
+  useEffect(() => {
+    if (
+      dialog === null ||
+      pending ||
+      inFlight.current ||
+      (dialog.id === campaign.id &&
+        dialog.version === campaign.version &&
+        dialog.status === campaign.status)
+    )
+      return;
+    setDialog(null);
+    setReason('');
+    setReasonInvalid(false);
+    setChanged(failure === null);
+  }, [campaign.id, campaign.version, campaign.status, dialog, pending, failure]);
+
   const resetErrors = () => {
-    actions.forEach((action) => action.reset());
+    setFailure(null);
     setReasonInvalid(false);
   };
-  const callbacks = {
-    onSuccess: () => setDialog(null),
-    onSettled: () => {
-      inFlight.current = false;
-    },
+  const closeDialog = () => {
+    setDialog(null);
+    setReason('');
+    setReasonInvalid(false);
   };
-  const run = (request: () => void) => {
+  const run = async (request: () => Promise<unknown>) => {
     // Mutation state updates on the next render; lock immediately against repeated clicks.
     if (inFlight.current) return;
     inFlight.current = true;
+    setPending(true);
     resetErrors();
-    request();
+    setChanged(false);
+    try {
+      // mutateAsync also awaits onSettled's refetch. Keep the dialog pinned until the outcome
+      // is known, so a successful decision's own refetch cannot produce a change notice.
+      await request();
+      closeDialog();
+    } catch (error) {
+      setFailure(error);
+    } finally {
+      inFlight.current = false;
+      setPending(false);
+    }
   };
-  const transition = (action: typeof submitAction) =>
-    run(() => action.mutate({ id: campaign.id, version: campaign.version }, callbacks));
+  const transition = (
+    action: typeof submitAction,
+    reviewed: Pick<Campaign, 'id' | 'version'> = campaign,
+  ) => run(() => action.mutateAsync({ id: reviewed.id, version: reviewed.version }));
   const openDialog = (next: 'approve' | 'reject') => {
     if (inFlight.current) return;
     resetErrors();
+    setChanged(false);
     setReason('');
-    setDialog(next);
+    const { id, version, status, startsAt } = campaign;
+    setDialog({ kind: next, id, version, status, startsAt });
   };
   const reject = () => {
-    if (inFlight.current) return;
+    if (inFlight.current || dialog?.kind !== 'reject') return;
     const trimmed = reason.trim();
     if (!trimmed) {
       setReasonInvalid(true);
       reasonRef.current?.focus();
       return;
     }
-    run(() =>
-      rejectAction.mutate(
-        { id: campaign.id, version: campaign.version, reason: trimmed },
-        callbacks,
-      ),
-    );
+    const { id, version } = dialog;
+    void run(() => rejectAction.mutateAsync({ id, version, reason: trimmed }));
   };
-  const failure = actions.find((action) => action.error)?.error;
   const rejectionError = reasonInvalid
     ? t('reasonRequired')
-    : rejectAction.error
-      ? errorText(rejectAction.error)
+    : dialog?.kind === 'reject' && failure !== null
+      ? errorText(failure)
       : null;
 
-  if (!showSubmit && !showSchedule && !showDecide) return null;
+  if (!showButtons && !needStart && dialog === null && failure === null && !changed) return null;
 
   return (
     <>
-      <div className="flex flex-wrap gap-2">
-        {campaign.startsAt !== null && showSubmit ? (
-          <Button size="sm" aria-disabled={pending} onClick={() => transition(submitAction)}>
-            {t('submit')}
-          </Button>
-        ) : null}
-        {campaign.startsAt !== null && showSchedule ? (
-          <Button size="sm" aria-disabled={pending} onClick={() => transition(scheduleAction)}>
-            {t('schedule')}
-          </Button>
-        ) : null}
-        {showDecide ? (
-          <>
-            <Button size="sm" aria-disabled={pending} onClick={() => openDialog('approve')}>
-              {t('approve')}
+      {showButtons ? (
+        <div className="flex flex-wrap gap-2">
+          {campaign.startsAt !== null && showSubmit ? (
+            <Button size="sm" aria-disabled={pending} onClick={() => void transition(submitAction)}>
+              {t('submit')}
             </Button>
+          ) : null}
+          {campaign.startsAt !== null && showSchedule ? (
             <Button
-              variant="outline"
               size="sm"
               aria-disabled={pending}
-              onClick={() => openDialog('reject')}
+              onClick={() => void transition(scheduleAction)}
             >
-              {t('reject')}
+              {t('schedule')}
             </Button>
-          </>
-        ) : null}
-      </div>
-      {campaign.startsAt === null && showSubmit ? (
-        <p className="text-sm text-ink-muted">{t('needStart')}</p>
+          ) : null}
+          {showDecide ? (
+            <>
+              <Button size="sm" aria-disabled={pending} onClick={() => openDialog('approve')}>
+                {t('approve')}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                aria-disabled={pending}
+                onClick={() => openDialog('reject')}
+              >
+                {t('reject')}
+              </Button>
+            </>
+          ) : null}
+        </div>
       ) : null}
-      {dialog === null && failure ? (
+      {needStart ? <p className="text-sm text-ink-muted">{t('needStart')}</p> : null}
+      {dialog === null && failure !== null ? (
         <Notice tone="danger" live>
           {errorText(failure)}
         </Notice>
       ) : null}
+      {dialog === null && failure === null && changed ? (
+        <Notice tone="warning" live>
+          {t('changed')}
+        </Notice>
+      ) : null}
       <ConfirmDialog
-        open={dialog === 'approve'}
+        open={dialog?.kind === 'approve'}
         title={t('approveDialog.title')}
-        body={t('approveDialog.body', { start: formatCampaignTime(campaign.startsAt) })}
+        body={t('approveDialog.body', {
+          start: formatCampaignTime(dialog ? dialog.startsAt : campaign.startsAt),
+        })}
         confirmLabel={t('approveDialog.confirm')}
         cancelLabel={t('approveDialog.keep')}
         pending={pending}
-        error={approveAction.error ? errorText(approveAction.error) : null}
-        onConfirm={() => transition(approveAction)}
-        onClose={() => setDialog(null)}
+        error={dialog?.kind === 'approve' && failure !== null ? errorText(failure) : null}
+        onConfirm={() => {
+          if (dialog?.kind === 'approve') void transition(approveAction, dialog);
+        }}
+        onClose={closeDialog}
       />
       <Dialog
-        open={dialog === 'reject'}
+        open={dialog?.kind === 'reject'}
         title={t('rejectDialog.title')}
-        onOpenChange={(open) => !open && setDialog(null)}
+        onOpenChange={(open) => !open && closeDialog()}
         dismissOnBackdrop={false}
         footer={
           <>
-            <Button variant="outline" onClick={() => setDialog(null)}>
+            <Button variant="outline" onClick={closeDialog}>
               {t('rejectDialog.keep')}
             </Button>
             <Button aria-disabled={pending} onClick={reject}>
