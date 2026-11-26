@@ -1,6 +1,6 @@
 # CMP — Campaign chăm sóc
 
-Brief: §10 (loại campaign, các bước tạo, quy tắc bảo vệ, báo cáo), §3 (rủi ro khóa tài khoản), §6 (luồng gửi, ưu tiên chat tay), §7 (segment, khách trong CRM), §5 (`campaign.create`, `campaign.approve`), §13, §14 (hạn mức khách chưa kết bạn đo ở PoC) · Phase: 1 · Sprint: S6 (US-CMP-01…16: segment, broadcast, quy tắc bảo vệ, tự tạm dừng). S7 cấp tiếp từ US-CMP-17 (theo sự kiện, drip, tái kích hoạt, báo cáo campaign, link đặt lịch có mã campaign); import/export Excel thuộc CUS.
+Brief: §10 (loại campaign, các bước tạo, quy tắc bảo vệ, báo cáo), §3 (rủi ro khóa tài khoản), §6 (luồng gửi, ưu tiên chat tay), §7 (segment, khách trong CRM), §5 (`campaign.create`, `campaign.approve`), §13, §14 (hạn mức khách chưa kết bạn đo ở PoC) · Phase: 1 · Sprint: S6 (US-CMP-01…16: segment, broadcast, quy tắc bảo vệ, tự tạm dừng); S7 (US-CMP-17…28: theo sự kiện, drip, tái kích hoạt, lượt người nhận, lịch phát sinh qua link có mã campaign, báo cáo, xét lại ảnh/kết bạn sau PoC, cổng giai đoạn 4); import/export Excel thuộc CUS (US-CUS-12…14) · Trạng thái: nháp · Cập nhật: 2026-11-26
 
 Quy ước chung:
 - Quyền theo `permissions.md` §2: `campaign.create` (tạo/sửa nháp, gửi duyệt, tạm dừng, segment) và `campaign.approve` (duyệt/từ chối, tiếp tục sau khi tự tạm dừng); Chủ sở hữu `all`, Quản lý `branch`, role khác tắt. Không thêm quyền xem riêng: xem campaign cần một trong hai quyền phủ cơ sở của campaign. Điều kiện SQL phạm vi: `permissions.md` §7.6 (viết ở S6-01). Thiếu quyền → 403; campaign/segment ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi.
@@ -213,9 +213,174 @@ Quy ước chung:
 
 **Ưu tiên:** Should · **Ước lượng:** M
 
+## S7: campaign chạy liên tục, báo cáo
+
+Quy ước S7 (thêm vào quy ước chung ở đầu file, không thay):
+- **Phụ thuộc S6 chưa xong** (`tasks/S6.md`, 26/11/2026): S6-13 (web trình tạo campaign, phần g–i) đang chạy, S6-15 (bộ test S6: ma trận quyền, ưu tiên hàng đợi, đua điều phối, quy tắc bảo vệ đầu-cuối) và S6-16 (soát ảnh) còn `todo`. Story S7 **không** giả định các phần đó đã có: task S7 chạm điều phối/quy tắc bảo vệ phụ thuộc S6-15 xanh; task web S7 mở rộng trình tạo phụ thuộc S6-13 `done`. Cổng sprint S6 đỏ thì không bắt đầu task S7 phụ thuộc.
+- "Campaign chạy liên tục" = loại `event`, `drip`, `reactivation` (mã đã có trong `audit-entry.ts`, S6 trả 422 `CAMPAIGN_KIND_UNAVAILABLE`). Chúng dùng **chung** máy trạng thái, luồng duyệt (US-CMP-04), quy tắc bảo vệ (US-CMP-05…09, -11), hàng đợi (US-CMP-10) và phạm vi (`permissions.md` §7.6) của S6; không có đường điều phối hay đường gửi thứ hai.
+- Mỗi lần một khách được đưa vào campaign chạy liên tục là một **lượt** (US-CMP-21); quy tắc bảo vệ kiểm ở server **hai lần cho mỗi tin** của lượt (lúc đưa vào hàng đợi và ngay trước khi gọi kênh), không phải một lần lúc khách vào chuỗi.
+- Nguồn kích hoạt chỉ là dữ liệu đã có trong CRM của tenant (sự kiện outbox, hồ sơ khách, lịch hẹn); không có kích hoạt từ danh sách nhập ngoài, khách tạo bằng import (US-CUS-12) **không** kích hoạt "Khách mới" (Q-62).
+- Campaign tắt theo gói cho spa thật (Q-57 (a), `tasks/S6.md` dòng Cổng) áp nguyên cho S7.
+- Test và smoke chỉ dùng `FakeChannel`/SDK giả, đồng hồ giả cho mốc ngày; không gọi Zalo thật (bất biến 10).
+
+## US-CMP-17: Campaign theo sự kiện "Lịch hẹn hoàn thành"
+
+**Là** Quản lý, **tôi muốn** tự gửi tin hỏi thăm sau X giờ/ngày khi khách hoàn thành một dịch vụ, **để** chăm sóc sau liệu trình đều đặn (brief §10 "Hỏi thăm da 1 ngày sau peel").
+
+**Tiêu chí nghiệm thu**
+- [ ] Tạo campaign `event` với kích hoạt `appointment_completed`: chọn cơ sở + tài khoản Zalo `active` của cơ sở, một hoặc nhiều dịch vụ của cơ sở (hoặc "mọi dịch vụ"), độ trễ 1 giờ – 30 ngày, nội dung theo luật US-CMP-03 (chữ + biến S6; ảnh theo US-CMP-26). Bộ lọc segment tuỳ chọn để thu hẹp.
+- [ ] Kích hoạt từ sự kiện outbox `appointment.completed` (payload `appointmentId`, `customerId`, `serviceId`, `branchId` đã có); chỉ lịch của **đúng cơ sở** campaign; consumer idempotent theo `(campaign_id, appointment_id)`: sự kiện giao hai lần, worker khởi động lại → một lượt.
+- [ ] Lịch hoàn thành **trước** lúc campaign được kích hoạt (duyệt/lên lịch) không tạo lượt (không gửi bù quá khứ). Lịch bị chuyển khỏi `completed` trước mốc gửi (sửa nhầm) → lượt `skipped` lý do mã.
+- [ ] Khách lặp lại sự kiện: theo Q-58 (đề xuất: tối đa một lượt mỗi khách mỗi campaign).
+- [ ] Mốc gửi = `completed_at` + độ trễ; rơi ngoài khung giờ thì theo US-CMP-05, quá hạn hiệu lực thì theo Q-59. Lỗi consumer không làm hỏng chuyển trạng thái lịch hẹn (chạy sau commit qua outbox).
+- [ ] Test bảng: trễ 1 giờ / 1 ngày qua nửa đêm UTC, dịch vụ không khớp, cơ sở khác, khách đã gộp (lượt tính theo hồ sơ giữ lại), opt-out sau khi vào lượt.
+
+**Ưu tiên:** Must · **Ước lượng:** L
+
+## US-CMP-18: Campaign theo sự kiện "Sinh nhật" và "Khách mới"
+
+**Là** Quản lý, **tôi muốn** gửi lời chúc sinh nhật và tin chào khách mới tự động, **để** khách cảm thấy được quan tâm (brief §10).
+
+**Tiêu chí nghiệm thu**
+- [ ] Kích hoạt `birthday`: job hằng ngày theo `Asia/Ho_Chi_Minh` chọn khách có `birth_date` trùng ngày/tháng (29/02 theo Q-62), gửi từ đầu khung giờ; mỗi khách tối đa một lượt mỗi năm mỗi campaign.
+- [ ] Kích hoạt `new_customer`: theo định nghĩa của Q-62 (đề xuất: hồ sơ mới nguồn `zalo`, `booking`, `manual`, sau lúc campaign kích hoạt, gửi sau độ trễ 1 giờ – 7 ngày); khách nguồn import **không bao giờ** kích hoạt. Cần sự kiện outbox `customer.created` mới (hiện chỉ có audit).
+- [ ] Người nhận vẫn phải có hội thoại 1–1 trên đúng tài khoản gửi (`no_thread`, Q-50 (a)); khách chỉ có SĐT không được tra `findUser` để gửi.
+- [ ] Không gửi bù: job chạy lại cùng ngày, hoặc chạy trễ sau sự cố, không tạo lượt trùng (khóa idempotent theo `(campaign_id, customer_id, năm)` / `(campaign_id, customer_id)`); bỏ lỡ cả ngày thì không gửi chúc muộn.
+- [ ] Đổi `birth_date` không tạo lượt thứ hai trong cùng năm; ngày sinh không đưa vào log, audit, payload job.
+
+**Ưu tiên:** Should · **Ước lượng:** M
+
+## US-CMP-19: Chuỗi nhiều bước (drip)
+
+**Là** Quản lý, **tôi muốn** tạo chuỗi tin cách nhau X ngày cho khách vào phân khúc, **để** chăm sóc theo hành trình (brief §10 "Ngày 1 hỏi thăm → ngày 7 nhắc dưỡng → ngày 25 mời buổi tiếp").
+
+**Tiêu chí nghiệm thu**
+- [ ] Campaign `drip`: 2–5 bước, mỗi bước có nội dung riêng và khoảng cách so với bước trước (0–60 ngày; bước 1 tính từ lúc vào chuỗi). Điểm vào: khách **vào** segment động sau lúc campaign kích hoạt (đánh giá lại tối thiểu mỗi ngày), hoặc một sự kiện của US-CMP-17/-18.
+- [ ] Mỗi bước là một tin riêng qua hàng đợi `send-<channel_account_id>` ưu tiên `campaign`, đi qua **đủ** quy tắc bảo vệ hai lần; bước bị `skipped` vì tần suất/hội thoại mở xử lý theo Q-59, không làm lệch mốc các bước sau.
+- [ ] Dừng chuỗi của khách theo Q-60 (đề xuất: khi opt-out, trả lời, đặt lịch qua link, không còn trong segment, hoặc hồ sơ bị gộp vào hồ sơ đang ở chuỗi); dừng ghi lý do mã trên lượt.
+- [ ] Sửa nội dung/khoảng cách khi đang chạy đưa campaign về Chờ duyệt (luật US-CMP-03, -04); lượt đang dở dùng bản chụp đã duyệt cho tới khi duyệt lại.
+- [ ] Hiển thị sơ đồ bước như demo (`Campaigns.tsx`, "Ngày 0 · Chào mừng → Ngày 2 · …"), số khách đang ở từng bước.
+
+**Ưu tiên:** Must · **Ước lượng:** L
+
+## US-CMP-20: Tái kích hoạt khách lâu chưa quay lại
+
+**Là** Chủ sở hữu, **tôi muốn** tự mời lại khách đã lâu chưa đến, **để** kéo khách ngủ đông quay lại (brief §10 "Khách 60 ngày chưa đến").
+
+**Tiêu chí nghiệm thu**
+- [ ] Campaign `reactivation` với N ngày (30–365, mặc định 60) theo định nghĩa Q-61 (đề xuất: lịch hẹn `completed` gần nhất cách ≥ N ngày, không có lịch `pending`/`confirmed` tương lai; khách chưa từng hoàn thành lịch không thuộc nhóm này).
+- [ ] Job hằng ngày đánh giá; mỗi khách tối đa một lượt mỗi campaign trong 90 ngày (Q-61); khách có lịch mới sau khi vào lượt mà tin chưa gửi → `skipped`.
+- [ ] Bộ lọc segment tuỳ chọn (nhãn, hạng…) để thu hẹp; xem trước trả số khách đủ điều kiện và số còn lại sau loại trừ an toàn như US-CMP-01.
+- [ ] Nạp dần như US-CMP-10 (một ngày có thể tới hàng nghìn khách: không chiếm hàng đợi, phần dư `pending`), chịu hạn mức người nhận theo gói của US-CMP-03 tính theo **ngày**.
+
+**Ưu tiên:** Must · **Ước lượng:** M
+
+## US-CMP-21: Lượt người nhận, vòng đời và idempotent của campaign chạy liên tục
+
+**Là** Chủ sở hữu, **tôi muốn** campaign chạy liên tục không bao giờ gửi trùng và dừng được ngay, **để** không có khách nào bị nhắn lặp hay nhắn sau khi tôi đã dừng.
+
+**Tiêu chí nghiệm thu**
+- [ ] Mỗi lượt có khóa idempotent theo nguồn (`appointment_id`, năm sinh nhật, ngày vào segment, bước drip); mỗi tin có `external_message_id` UUID v5 theo `(campaign_id, lượt, bước)`. Hiện unique `(tenant_id, campaign_id, customer_id)` của `campaign_recipients` (migration 0069) chỉ cho một tin mỗi khách: S7 cần migration mới (không sửa 0069) và cập nhật `erd.md` quyết định 42.
+- [ ] Test đua: hai worker, sự kiện trùng, job hằng ngày chạy hai lần, worker chết giữa chừng → mỗi (lượt, bước) tối đa một tin; trần tần suất US-CMP-06 vẫn đúng khi broadcast và drip cùng nhắm một khách.
+- [ ] Vòng đời: Nháp → Chờ duyệt → Đang chạy ↔ Tạm dừng/Tự tạm dừng → Kết thúc/Đã hủy; ngày kết thúc theo Q-69 (đề xuất: bắt buộc, ≤ 90 ngày, gia hạn cần duyệt lại). Tạm dừng có hiệu lực ≤ 5 giây cho mọi lượt; khi tạm dừng **không** tạo lượt mới và không gửi bù sự kiện xảy ra trong lúc dừng.
+- [ ] Hạn mức theo gói: campaign chạy liên tục tính vào trần 5 campaign `scheduled`/`running` mỗi cơ sở của US-CMP-03.
+- [ ] Tự tạm dừng (US-CMP-11) áp cho từng campaign chạy liên tục (cửa sổ 20 tin gần nhất), kênh rớt/tenant tạm ngưng dừng mọi campaign của tài khoản/tenant.
+- [ ] Phạm vi: mọi route lượt/người nhận lọc qua campaign theo `permissions.md` §7.6 (403 thiếu quyền, 404 ngoài phạm vi/tenant khác, 4 ca); không route nào nhận danh sách SĐT/Zalo ID.
+
+**Ưu tiên:** Must · **Ước lượng:** L
+
+## US-CMP-22: Link đặt lịch có mã campaign và lịch phát sinh
+
+**Là** Chủ sở hữu, **tôi muốn** biết campaign nào đem lại lịch hẹn, **để** đánh giá hiệu quả (brief §10 "số lịch hẹn phát sinh trong 7 ngày sau tin, gắn qua link đặt lịch có mã campaign").
+
+**Tiêu chí nghiệm thu**
+- [ ] Mọi loại campaign dùng `{link_dat_lich}` tạo link có token của S4 ghi `booking_links.campaign_id` (đã có, migration 0070) cho đúng khách + cơ sở; lịch tạo qua link có `appointments.booking_link_id` (đã có).
+- [ ] "Lịch phát sinh" theo Q-63 (đề xuất: chỉ lịch tạo qua link có `campaign_id`, tạo trong 7 ngày kể từ `message_sent_at` của tin chứa link; đếm thêm số đã `completed`); không tính lịch nhân viên tạo tay.
+- [ ] Link quá hạn/thu hồi vẫn không mở được (luật S4); khách đặt qua link của campaign khác thì tính cho campaign của link đó.
+- [ ] Truy vấn số lịch phát sinh chạy dưới RLS + phạm vi campaign; p95 < 300 ms cho campaign 5.000 người nhận (index `booking_links_campaign_idx` đã có).
+
+**Ưu tiên:** Must · **Ước lượng:** M
+
+## US-CMP-23: Báo cáo campaign
+
+**Là** Chủ sở hữu hoặc Quản lý, **tôi muốn** xem số tin đã gửi, lỗi, tỉ lệ trả lời và lịch phát sinh của từng campaign, **để** biết campaign nào nên làm tiếp (brief §10 "Báo cáo").
+
+**Tiêu chí nghiệm thu**
+- [ ] Chi tiết campaign (và từng bước drip) hiện: người nhận dự kiến, Đã gửi, Lỗi (theo mã), Bỏ qua (theo lý do), Đang chờ, Đã trả lời + tỉ lệ (Q-64), Lịch phát sinh + đã hoàn thành (US-CMP-22). "Đã xem" không có (Q-33).
+- [ ] Số liệu lấy từ nguồn gốc (`campaign_recipients`, `messages.send_status`, tin vào, `booking_links`/`appointments`), không nhân bản lệch; khoảng ngày nhập/hiển thị `Asia/Ho_Chi_Minh`.
+- [ ] Quyền xem theo Q-65 (đề xuất: chỉ `campaign.create`/`campaign.approve` phủ cơ sở, `report.view` không đủ); thiếu → 403, campaign ngoài phạm vi → 404; tổng của nhiều campaign chỉ tính campaign trong phạm vi.
+- [ ] Báo cáo chỉ là số tổng hợp: không tên khách, SĐT hay nội dung tin trả lời; danh sách người nhận vẫn theo US-CMP-13 (tên theo `customer.view`, SĐT luôn che). Không xuất file người nhận ở S7 (Q-65).
+- [ ] Trang Báo cáo/Tổng quan: chỉ số "Lịch từ campaign" như demo (`Dashboard.tsx`) cho người có quyền theo Q-65; người không có quyền không thấy ô này (không hiện 0).
+- [ ] Cập nhật realtime theo US-CMP-16 (gộp ≤ 1 sự kiện / 2 giây / campaign).
+
+**Ưu tiên:** Must · **Ước lượng:** M
+
+## US-CMP-24: Trình tạo campaign cho sự kiện, drip, tái kích hoạt
+
+**Là** Quản lý, **tôi muốn** tạo ba loại campaign mới bằng cùng trình tạo theo bước của S6, **để** không phải học giao diện khác.
+
+**Tiêu chí nghiệm thu**
+- [ ] Phụ thuộc S6-13 `done`. Bước "Loại" mở Theo sự kiện / Drip / Tái kích hoạt (S6 hiện "Sắp có"); các bước theo demo `Campaigns.tsx` trong khung `wireframes/app-shell.md`; chỗ khác demo ghi `open-questions.md`.
+- [ ] Bước "Quy tắc bảo vệ" chỉ đọc, hiện thêm luật lượt (Q-58), luật dừng chuỗi (Q-60), ngày kết thúc (Q-69).
+- [ ] Xem trước dùng khách mẫu theo luật US-CMP-03; ảnh 1280/390 px cạnh demo (`definition-of-done.md` §7).
+- [ ] Mọi kiểm ở giao diện chỉ là gợi ý; server từ chối cùng mã lỗi khi gọi API trực tiếp (test API).
+
+**Ưu tiên:** Must · **Ước lượng:** L
+
+## US-CMP-25: Thông báo cho campaign chạy liên tục
+
+**Là** Chủ sở hữu hoặc Quản lý, **tôi muốn** được báo khi campaign chạy liên tục sắp hết hạn, đã kết thúc hoặc tự tạm dừng, **để** quyết định gia hạn hay dừng.
+
+**Tiêu chí nghiệm thu**
+- [ ] Dùng lại kind S6 (`campaign_auto_paused`, `campaign_decided`, `campaign_pending_approval`); thêm `campaign_ending` (3 ngày trước ngày kết thúc) và `campaign_ended`. Người nhận tính bằng hàm phạm vi campaign lúc gửi; mở thông báo kiểm lại quyền (mất quyền → 404).
+- [ ] Không thông báo theo từng lượt/người nhận (tránh ngập push); payload chỉ id + mã; chế độ riêng tư không hiện tên campaign trên màn hình khóa.
+
+**Ưu tiên:** Should · **Ước lượng:** S
+
+## US-CMP-26: Ảnh trong tin campaign (xét lại sau PoC, Q-56)
+
+**Là** Quản lý, **tôi muốn** gửi kèm một ảnh trong tin campaign, **để** ưu đãi trực quan hơn (brief §10 "text, ảnh").
+
+**Tiêu chí nghiệm thu**
+- [ ] **Chỉ làm khi chủ dự án xét lại Q-56 sau PoC** và xác nhận đã kiểm gửi ảnh qua zca-js 2.2.0 trên **tài khoản Zalo thử nghiệm** (danh sách kiểm chứng spike); chưa xác nhận thì task S7 tương ứng `blocked`, không tự mở.
+- [ ] Khi mở: thêm kiểu nội dung ảnh vào `MessagingChannel`/`sendContentSchema` (chừa `zalo_oa`), chỉ `apps/zalo-gateway` gọi zca-js; ảnh JPEG/PNG ≤ 5 MB, kiểm loại theo nội dung, bỏ EXIF, key `tenants/<tenant_id>/campaign/…`; một ảnh mỗi tin.
+- [ ] Tin có ảnh vẫn qua hàng đợi theo tài khoản, tính một tin trong rate limiter; test với `FakeChannel`, smoke với SDK giả.
+
+**Ưu tiên:** Could · **Ước lượng:** M
+
+## US-CMP-27: Trạng thái kết bạn và khách chưa có hội thoại (xét lại sau PoC, Q-49, Q-50)
+
+**Là** Chủ sở hữu, **tôi muốn** campaign phân biệt khách đã kết bạn với Zalo của cơ sở, **để** áp hạn mức thấp chỉ cho người chưa kết bạn.
+
+**Tiêu chí nghiệm thu**
+- [ ] **Chỉ làm khi chủ dự án xét lại Q-49/Q-50 sau PoC** (cần số đo Q-01 và kiểm `getAllFriends`/`findUser` trên tài khoản thử nghiệm); trước đó giữ hành vi S6: mọi khách "chưa rõ", khách không có hội thoại `skipped` `no_thread`.
+- [ ] Khi mở theo Q-49 (a): cờ kết bạn lưu theo identity `zalo_uid` **kèm `channel_account_id`**, không suy ra cho tài khoản khác, không gộp uid giữa hai tài khoản (Q-07); `listFriends` tối đa 1 lần/ngày/tài khoản.
+- [ ] Nếu Q-50 chọn (b)/(c): `findUser` chỉ từng khách có trong CRM, trong hạn mức 10 lần/giờ của ADR 0001, không bao giờ tra hàng loạt từ file import; uid tìm được lưu cho đúng tài khoản tra.
+
+**Ưu tiên:** Could · **Ước lượng:** L
+
+## US-CMP-28: Theo dõi cổng giai đoạn 4 "không tài khoản pilot nào bị hạn chế"
+
+**Là** chủ dự án, **tôi muốn** có số liệu sức khỏe tài khoản Zalo trong thời gian chạy campaign pilot, **để** quyết định qua cổng §14.
+
+**Tiêu chí nghiệm thu**
+- [ ] Super Admin thấy theo từng tài khoản pilot (từ `platform_channel_health`, không thêm quyền đọc chéo tenant): số lần rớt/`taken_over` 24 giờ, số campaign tự tạm dừng (bảng này không có dữ liệu campaign: cách đếm theo Q-70), không có tên khách/tin.
+- [ ] Tiêu chí qua cổng theo Q-68; kết luận "không bị hạn chế" là **chủ dự án xác nhận** trên thiết bị/tài khoản Zalo thật của spa pilot và ghi `OWNER-REPORT.md`, cook không tự kết luận.
+
+**Ưu tiên:** Must · **Ước lượng:** S
+
+## Ngoài phạm vi S7
+
+- A/B test campaign, ZNS / Zalo OA, báo cáo sâu (Phase 2, brief §1).
+- Gửi cho số lạ hoặc danh sách nhập ngoài CRM (bất biến 6); kích hoạt campaign từ file import.
+- Xuất file danh sách người nhận campaign (Q-65); "Đã xem" (Q-33).
+- Tin xác nhận opt-out cho khách (Q-51 (4)); nới quy tắc bảo vệ ngoài biên Q-55.
+
 ## Câu hỏi mở
 
 - Q-01 (hạn mức campaign tin/giờ, tin/ngày, khách chưa kết bạn): còn mở, đo ở PoC; S6 dùng mặc định thận trọng, chỉ siết.
 - Q-09 (khách chấp nhận kết bạn, `friend_event` ADD): chờ PoC; S6 không dùng.
 - Q-33 ("Đã xem"): S6 không hiện.
 - Mới (S6, 24/11): Q-49 trạng thái kết bạn, Q-50 người nhận không có hội thoại trên tài khoản gửi, Q-51 opt-out (từ khóa, phạm vi, nhận lại, tin xác nhận), Q-52 luồng duyệt mặc định, Q-53 ngưỡng tự tạm dừng, Q-54 định nghĩa "hội thoại mở" và 24h, Q-55 tenant chỉnh quy tắc trong biên nào, Q-56 nội dung (ảnh, link đặt lịch), Q-57 bật campaign cho spa thật theo gói khi Q-01 chưa đo. Chi tiết và đề xuất ở `open-questions.md`.
+- Q-49, Q-50, Q-56: S7 xét lại sau PoC (US-CMP-26, -27); nội dung câu hỏi giữ nguyên, chủ dự án quyết.
+- Mới (S7, 26/11): Q-58 lượt lặp lại mỗi khách, Q-59 tin bị chặn bởi quy tắc bảo vệ thì bỏ hay dời, Q-60 dừng chuỗi drip, Q-61 định nghĩa tái kích hoạt, Q-62 sinh nhật/khách mới, Q-63 lịch phát sinh, Q-64 tỉ lệ trả lời, Q-65 quyền xem báo cáo campaign và xuất người nhận, Q-68 đo cổng giai đoạn 4, Q-69 ngày kết thúc campaign chạy liên tục, Q-70 Super Admin đếm campaign tự tạm dừng (thêm khi lập `tasks/S7.md`). Import/export: Q-66, Q-67 (CUS).
