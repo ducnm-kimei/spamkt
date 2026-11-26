@@ -406,6 +406,71 @@ Không phải lý do bỏ qua: hết khung giờ gửi, campaign tạm dừng, c
 
 **Lý do tạm dừng:** `manual`, `error_rate`, `channel_down`, `tenant_suspended`. **Lý do opt-out:** `keyword`, `customer_request`, `entered_by_mistake`.
 
+### 7.8 Campaign chạy liên tục, import/export, timeline (S7)
+
+**1. Campaign chạy liên tục và báo cáo.** Dùng nguyên phạm vi, hành động và luồng duyệt §7.6. Lượt (`campaign_enrollments`), người nhận và báo cáo đều lọc qua campaign cha. Báo cáo theo Q-65 (1a) cần `campaign.create` hoặc `campaign.approve` phủ cơ sở campaign; `report.view` không đủ. Thiếu quyền chức năng → 403, ngoài phạm vi hoặc tenant khác → 404. Tổng nhiều campaign chỉ cộng các campaign trong phạm vi; ô "Lịch từ campaign" **vắng khỏi phản hồi**, không trả 0, khi người gọi không có quyền campaign ở cơ sở nào.
+
+Lịch phát sinh theo Q-63 (a): qua `booking_links.campaign_id`, được tạo trong **7 ngày từ `message_sent_at`**; báo cáo kèm số lịch `completed`. Không xuất người nhận (Q-65 (2a)). Không có route nhận SĐT, Zalo ID hay mã lần nhập làm đối tượng gửi hoặc segment.
+
+**2. Nhập khách.** Quyền mới, nhạy cảm `customer.import`, chỉ có phạm vi `branch`/`all`. Mặc định chỉ Chủ sở hữu có `all`; Quản lý tắt nhưng có thể được cấp `branch`; Sale/KTV/Bác sỹ tắt. Cấp quyền tuân thủ chống leo thang §6. **S7-02b thêm quyền vào §2 cùng role template**. Mỗi dòng phải có cơ sở chính trong phạm vi người nhập; không hợp lệ hoặc ngoài phạm vi → lỗi dòng `branch_invalid`, không tiết lộ cơ sở. Tối đa **3 lần/ngày/tenant**, **một lần đang chạy/tenant**; tổng khách không vượt hạn mức gói.
+
+**3. Xuất và quyền trên file.** Phạm vi xuất là giao **`customer.view` ∩ `customer.export`**: áp đồng thời cả hai điều kiện SQL theo cơ sở chính của khách; khách đã gộp không xuất. Phạm vi được chụp lúc yêu cầu; tối đa **20.000 dòng**, **5 lần/ngày/người**. File `.xlsx` chỉ có SĐT che, mọi ô kiểu text; không có lựa chọn xuất SĐT đầy đủ.
+
+Lần nhập và lần xuất **chỉ người tạo** được xem/tải; người khác → 404. Endpoint tải kiểm lại quyền hiện tại (nhập: `customer.import`; xuất: cả `customer.view` và `customer.export` phủ phạm vi đã chụp), trả `Cache-Control: no-store`; URL ký có hạn ≤ 300 giây và chỉ người tạo dùng được. Sau `file_expires_at` từ chối tải dù file chưa purge; thời hạn theo `erd.md` quyết định 53 và §9.
+
+**4. Timeline "Campaign" (US-CUS-14).** Cần `customer.view` phủ khách. Chỉ hiện tin `sent`/`failed` trên cả chuỗi hồ sơ gộp, không hiện `skipped` hoặc nội dung tin. Tên campaign chỉ hiện khi `campaign.create` hoặc `campaign.approve` phủ cơ sở campaign; không có thì nhãn "Campaign".
+
+**5. Thông báo.** `campaign_ending` gửi 3 ngày trước `ends_at`, một lần cho mỗi giá trị `ends_at`; `campaign_ended` khi campaign kết thúc. Người nhận như `campaign_auto_paused` (§7.6 mục 5), kiểm lại quyền lúc gửi; thông báo theo campaign, không theo từng lượt.
+
+**6. Kiểm thử.** Mọi route và sự kiện mới có đủ bốn ca §8; kiểm cả quyền xem/tải của người tạo, mất quyền trước lúc tải và phạm vi realtime/push.
+
+### 7.9 Mã S7
+
+**Audit** (cùng transaction với thao tác gốc; payload/log/audit chỉ id + mã và các trường số đếm/cờ quy định dưới đây, không dữ liệu khách hay nội dung file/tin):
+
+| Mã | Khi nào | Trường |
+| --- | --- | --- |
+| `customer.imported` (mới) | Transaction kết thúc lần nhập; actor là người xác nhận (`confirmed_by`) | `status`, `created`, `duplicate`, `invalid` |
+| `customer.exported` (dùng lại) | Tạo yêu cầu xuất | `fullPhone: false` |
+| `campaign.config_changed` (dùng lại) | Sửa cấu hình campaign | Thêm mã trường `trigger`, `steps`, `endsAt`; không ghi giá trị nội dung |
+| `campaign.stopped` (dùng lại) | Campaign hết hạn, actor `system` | Thêm `reason = 'ended'` |
+
+**Outbox:** `customer.created` v1 (mới) `{customerId, source}`, cùng transaction tạo hồ sơ nguồn `zalo|manual|booking`; không phát cho `import` hoặc hồ sơ do gộp. `appointment.completed` dùng lại. Cả hai có consumer tạo lượt theo `erd.md` quyết định 51, không tạo lượt trong transaction nguồn.
+
+**Job** (v1, envelope chuẩn có `tenantId`; worker qua `withTenant`): `campaign.tick` `{campaignId, version, slot}` và feeder `campaign.dispatch` theo quyết định 51; `customer.import` `{importId}`, `customer.export` `{exportId}`, `customer.file_purge` `{kind, id}` theo quyết định 53. Purge có jobId `uuidv5("<id>/purge")`, hoãn tới `file_expires_at`; endpoint từ chối tải sau hạn.
+
+**Kind thông báo/push:** thêm `campaign_ending`, `campaign_ended` (người nhận và mốc gửi theo §7.8 mục 5).
+
+**Mã lỗi:**
+
+| Mã | HTTP | Câu hiển thị |
+| --- | --- | --- |
+| `TRIGGER_INVALID` | 422 | “Cấu hình kích hoạt không hợp lệ.” |
+| `STEPS_INVALID` | 422 | “Chuỗi cần 2–5 bước, cách 0–60 ngày.” |
+| `END_DATE_REQUIRED` | 422 | “Cần chọn ngày kết thúc.” |
+| `END_DATE_INVALID` | 422 | “Ngày kết thúc sau ngày bắt đầu, tối đa 90 ngày.” |
+| `IMPORT_FILE_INVALID` | 422 | “File sai mẫu .xlsx hoặc quá giới hạn.” |
+| `IMPORT_IN_PROGRESS` | 409 | “Đang có lần nhập chạy.” |
+| `IMPORT_LIMIT` | 409 | “Hết lượt nhập hoặc số khách của gói.” |
+| `EXPORT_LIMIT` | 409 | “Vượt giới hạn xuất (20.000 dòng, 5 lần/ngày).” |
+
+**Lý do bỏ qua người nhận** (bổ sung §7.7, `campaign_recipients.status = skipped`):
+
+| Mã | Nhãn |
+| --- | --- |
+| `expired` | Quá hạn gửi |
+| `appointment_reverted` | Lịch nguồn không còn hoàn thành |
+| `rebooked` | Khách đã có lịch mới |
+| `campaign_ended` | Campaign đã kết thúc |
+| `steps_changed` | Bước đã bị bỏ khi duyệt lại |
+| `replied` | Khách đã trả lời |
+| `booked` | Khách đã đặt lịch qua campaign |
+| `left_segment` | Khách không còn trong nhóm |
+
+**Lý do dừng lượt:** các mã CHECK `campaign_enrollments.stop_reason` trong `erd.md` §16, **trừ `baseline`** (`baseline` chỉ cho lượt `excluded`, không phải `stopped`); các điều kiện dừng theo quyết định 51–52.
+
+**Mã dòng nhập:** `name_required`, `phone_invalid`, `phone_exists`, `phone_duplicate_file`, `branch_invalid`, `birth_date_invalid`, `gender_invalid`, `tag_unknown`, `too_long`. Lỗi dòng chỉ `{row, code}`; payload/log/audit không chứa tên, SĐT, Zalo ID hoặc giá trị dòng nhập.
+
 ## 8. Bốn ca test bắt buộc
 
 Mỗi repository/endpoint mới có test:
