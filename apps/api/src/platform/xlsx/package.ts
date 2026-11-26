@@ -1,0 +1,154 @@
+import { XlsxError, XLSX_LIMITS, type XlsxLimits } from './errors.js';
+import { parseXml } from './xml.js';
+import { openXlsxZip, type XlsxZip } from './zip.js';
+
+export interface XlsxPackage {
+  zip: XlsxZip;
+  sheetPath: string;
+  sharedStringsPath: string | null;
+  stylesPath: string | null;
+  date1904: boolean;
+}
+
+type Attributes = Readonly<Record<string, string>>;
+type Relationship = { id: string; type: string; target: string; mode: string | undefined };
+
+const fail = (reason: ConstructorParameters<typeof XlsxError>[0]): never => {
+  throw new XlsxError(reason);
+};
+
+async function scanXml(
+  zip: XlsxZip,
+  path: string,
+  open: (name: string, attrs: Attributes, stack: readonly string[]) => void,
+): Promise<string> {
+  const stack: string[] = [];
+  let root = '';
+  await parseXml(zip.read(path), {
+    open(name, attrs) {
+      if (stack.length === 0) root = name;
+      stack.push(name);
+      open(name, attrs, stack);
+    },
+    close() {
+      stack.pop();
+    },
+  });
+  return root;
+}
+
+async function relationships(zip: XlsxZip, path: string): Promise<Relationship[]> {
+  const result: Relationship[] = [];
+  const root = await scanXml(zip, path, (name, attrs) => {
+    if (name === 'Relationship' && attrs.Id && attrs.Type && attrs.Target)
+      result.push({ id: attrs.Id, type: attrs.Type, target: attrs.Target, mode: attrs.TargetMode });
+  });
+  if (root !== 'Relationships') fail('invalid_workbook');
+  return result;
+}
+
+function resolveTarget(source: string, target: string): string {
+  if (!target || target.includes('\\') || target.startsWith('//')) fail('invalid_workbook');
+  const parts = target.startsWith('/') ? [] : source.split('/').slice(0, -1);
+  for (const part of target.replace(/^\//u, '').split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (parts.length === 0) fail('invalid_workbook');
+      parts.pop();
+    } else parts.push(part);
+  }
+  if (!parts.length) fail('invalid_workbook');
+  return parts.join('/');
+}
+
+function usedTarget(source: string, relationship: Relationship): string {
+  if (relationship.mode?.toLowerCase() === 'external') fail('invalid_workbook');
+  const target = resolveTarget(source, relationship.target);
+  return target;
+}
+
+function findRelationship(list: readonly Relationship[], id: string): Relationship {
+  const found = list.filter((relationship) => relationship.id === id);
+  if (found.length !== 1) fail('invalid_workbook');
+  return found[0]!;
+}
+
+export async function openXlsxPackage(
+  input: Uint8Array,
+  limits: XlsxLimits = XLSX_LIMITS,
+): Promise<XlsxPackage> {
+  const zip = await openXlsxZip(input, limits);
+  for (const name of zip.names) {
+    const lower = name.toLowerCase();
+    if (
+      /(?:^|\/)vbaproject[^/]*\.bin$/u.test(lower) ||
+      /(?:^|\/)vbadata\.xml$/u.test(lower) ||
+      ['xl/macrosheets/', 'xl/dialogsheets/', 'xl/activex/'].some((prefix) => lower.startsWith(prefix))
+    )
+      fail('macro_enabled');
+  }
+  if (!zip.has('[Content_Types].xml')) fail('not_xlsx');
+
+  const contentTypes = new Map<string, string>();
+  const contentRoot = await scanXml(zip, '[Content_Types].xml', (name, attrs) => {
+    const value = attrs.ContentType;
+    if (value && /macroenabled|vbaproject/iu.test(value)) fail('macro_enabled');
+    if (name === 'Override' && attrs.PartName && value) {
+      const part = attrs.PartName.startsWith('/') ? attrs.PartName.slice(1) : attrs.PartName;
+      contentTypes.set(part.toLowerCase(), value);
+    }
+  });
+  if (contentRoot !== 'Types') fail('not_xlsx');
+
+  if (!zip.has('_rels/.rels')) fail('not_xlsx');
+  const rootRelations = await relationships(zip, '_rels/.rels');
+  const workbookRelation = rootRelations.filter((relationship) => relationship.type.endsWith('/officeDocument'));
+  if (workbookRelation.length !== 1) fail('not_xlsx');
+  const workbookPath = usedTarget('', workbookRelation[0]!);
+  if (
+    contentTypes.get(workbookPath.toLowerCase()) !==
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'
+  )
+    fail('not_xlsx');
+  if (!zip.has(workbookPath)) fail('invalid_workbook');
+
+  let workbookRoot = '';
+  let date1904 = false;
+  let sheetCount = 0;
+  let sheetId = '';
+  workbookRoot = await scanXml(zip, workbookPath, (name, attrs, stack) => {
+    if (name === 'workbookPr' && stack.length === 2)
+      date1904 = attrs.date1904 === '1' || attrs.date1904 === 'true';
+    if (name === 'sheet' && stack.length === 3 && stack[1] === 'sheets') {
+      sheetCount++;
+      const id = Object.entries(attrs).find(([key]) => key.includes(':') && key.slice(key.lastIndexOf(':') + 1) === 'id')?.[1];
+      if (sheetCount === 1) sheetId = id ?? '';
+      if (sheetCount > 1) fail('multiple_sheets');
+    }
+  });
+  if (workbookRoot !== 'workbook' || sheetCount === 0 || !sheetId) fail('invalid_workbook');
+
+  const relsPath = `${workbookPath.slice(0, workbookPath.lastIndexOf('/') + 1)}_rels/${workbookPath.slice(workbookPath.lastIndexOf('/') + 1)}.rels`;
+  if (!zip.has(relsPath)) fail('invalid_workbook');
+  const workbookRelations = await relationships(zip, relsPath);
+  const sheetRelation = findRelationship(workbookRelations, sheetId);
+  if (!sheetRelation.type.endsWith('/worksheet')) fail('invalid_workbook');
+  const sheetPath = usedTarget(workbookPath, sheetRelation);
+  if (!zip.has(sheetPath)) fail('invalid_workbook');
+
+  const optionalPath = (typeSuffix: string): string | null => {
+    const found = workbookRelations.filter((relationship) => relationship.type.endsWith(typeSuffix));
+    if (!found.length) return null;
+    if (found.length !== 1) fail('invalid_workbook');
+    const path = usedTarget(workbookPath, found[0]!);
+    if (!zip.has(path)) fail('invalid_workbook');
+    return path;
+  };
+  return {
+    zip,
+    sheetPath,
+    sharedStringsPath: optionalPath('/sharedStrings'),
+    stylesPath: optionalPath('/styles'),
+    date1904,
+  };
+}
