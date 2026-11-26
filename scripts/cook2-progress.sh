@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Progress log and phone notices of cook2 (.claude/skills/cook2/SKILL.md §11). Never stops cook2: always exit 0.
+# Progress log and phone notices of cook2 (.claude/skills/workflow-stable/SKILL.md §11). Never stops cook2: always exit 0.
 #
 #   scripts/cook2-progress.sh event  <target> "<phase>: <việc vừa xong>"
 #   scripts/cook2-progress.sh pr     <target> <PR> opened|ready|needs-owner|mergeable|fixing|merged|blocked
 #   scripts/cook2-progress.sh status <target>
 #
-# event and pr also regenerate .cook2/<target>/sprint-report.md (scripts/cook2-helpers/sprint-report.py, SKILL.md §5),
+# event and pr also regenerate .cook2/<target>/sprint-report.md (scripts/workflow-stable/sprint-report.py, SKILL.md §5),
 # the one file a new session reads to resume.
 #
 # Events go to .cook2/<target>/progress.log (date + time). Notices never carry PR titles, customer data or
@@ -77,5 +77,5 @@ if q: print("  queue: " + ", ".join(f"{t}={v}" for t,v in q.items()))' "$D/state
     ;;
 esac
 # In the background: gh may take up to 25 s and must not hold up the session's turn.
-case "$cmd" in event|pr) (python3 scripts/cook2-helpers/sprint-report.py "$TARGET" </dev/null >/dev/null 2>&1 &) ;; esac
+case "$cmd" in event|pr) (python3 scripts/workflow-stable/sprint-report.py "$TARGET" </dev/null >/dev/null 2>&1 &) ;; esac
 exit 0

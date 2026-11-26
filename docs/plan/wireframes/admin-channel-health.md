@@ -39,16 +39,19 @@ Nguồn dữ liệu: bảng toàn hệ thống `platform_channel_health` (Q-25 (
 2. Số tài khoản (`lifecycle = active`) theo từng trạng thái trong 6 trạng thái ADR 0001, nhãn như `channel-accounts.md` chú thích 2. Bấm một ô → lọc danh sách theo trạng thái đó.
 3. "Rớt 24h" toàn nền tảng = tổng số lần rời `connected` trong 24 giờ trượt; "Chưa xác nhận" = `connected` nhưng dò sống có phản hồi cuối quá 3 phút. Hai chỉ số tăng đột ngột cùng lúc trên nhiều tenant là dấu hiệu sự cố gateway / giao thức Zalo.
 4. Lọc ở server, phân trang cursor; mặc định "Có tài khoản không ổn" (bất kỳ tài khoản nào khác `connected`, hoặc chưa xác nhận). Tenant tạm ngưng hiện ⊘ (listener vẫn chạy, Q-19 (a)).
+   S7-19: tenant pilot được tìm theo tên/slug, hệ thống không có cờ pilot. Chọn "Tất cả" để xem cả tenant đang khỏe.
 5. Đếm theo trạng thái của tenant; không có tên cơ sở.
 6. Lần nhận sự kiện cuối gần nhất / xa nhất trong các tài khoản của tenant (tài khoản "im" lâu bất thường dễ thấy).
 
-Trạng thái rỗng: "Chưa có tài khoản Zalo nào trên nền tảng." Lỗi tải: "Không tải được. [Thử lại]". Gọi trang/API từ host của tenant → 404.
+Trạng thái rỗng: "Chưa có tài khoản Zalo nào trên nền tảng." Khi nền tảng có tài khoản nhưng danh sách rỗng do bộ lọc: "Không có tenant nào khớp bộ lọc. [Xem tất cả tenant]"; nút chuyển sang "Tất cả", giữ ô tìm (S7-19). Đã chọn "Tất cả" hoặc nền tảng chưa có tài khoản thì không có nút này. Lỗi tải: "Không tải được. [Thử lại]". Gọi trang/API từ host của tenant → 404.
 
 ## Chi tiết một tenant: từng tài khoản kênh
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
 │ ← Kênh Zalo   Spa Hoa Mai (hoamai)   ● Hoạt động                          [Mở trang tenant]  │
+│                                            Cập nhật lúc 09:42 26/11/26 [Làm mới]            │
+│ [9] Cổng giai đoạn 4: trạng thái hiện tại + rớt 24h; không lưu lịch sử, không đếm campaign.   │
 ├────────────┬──────────────┬──────────────────────┬──────────┬──────────┬─────────┬───────────┤
 │ [7] Mã TK  │ Trạng thái   │ Lý do                │ Nhận cuối│ Dò sống  │ Rớt 24h │ Đổi lúc   │
 ├────────────┼──────────────┼──────────────────────┼──────────┼──────────┼─────────┼───────────┤
@@ -61,6 +64,7 @@ Trạng thái rỗng: "Chưa có tài khoản Zalo nào trên nền tảng." L�
 
 7. Mã tài khoản = 4 ký tự cuối của `channel_account_id` (bấm để sao chép đủ id khi cần điều tra log gateway); không có tên cơ sở hay tên Zalo. Lý do: nhãn + mã đóng (nếu có), cùng bảng mã như `channel-accounts.md` chú thích 4.
 8. Dòng nhắc cố định thay cho nút thao tác (US-ADM-07). "Mở trang tenant" tới chi tiết tenant ở `admin-tenants.md`.
+9. S7-19: "Cập nhật lúc" lấy `asOf`, hiển thị ngày và giờ Việt Nam; [Làm mới] đọc lại toàn bộ các trang đã tải. Mốc và dòng giới hạn vẫn có khi tenant chưa có tài khoản; 404 không hiện. Làm mới lỗi giữ bảng/mốc cũ và báo "Không tải được." Dòng giới hạn là đoạn văn ngay sau đầu trang: "Cổng giai đoạn 4: trang chỉ cho thấy trạng thái hiện tại và số lần rớt trong 24 giờ gần nhất, không lưu lịch sử và không đếm campaign. Số campaign tự tạm dừng xem ở trang Campaign của tenant. Kết luận cổng do chủ dự án xác nhận." Mẫu ghi nhận: `docs/plan/reports/s7-phase4-gate.md`.
 
 ## Ngoài phạm vi S2
 

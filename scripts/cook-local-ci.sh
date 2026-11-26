@@ -19,7 +19,7 @@
 # gen-check lint migrate test-task web-check; sprint -> full + build-images smoke-zalo.
 # History (10/11/2026, same model as workshopman-crm #878): the full suite on every PR took 10-36 min and up to
 # 18 h of machine time a day, so the PR gate runs a fast tier; the full suite now runs once per sprint
-# (scripts/cook2-helpers/sprint-gate.sh), the task gate runs the light task tier. Modes, from the files changed against origin/dev:
+# (scripts/workflow-stable/sprint-gate.sh), the task gate runs the light task tier. Modes, from the files changed against origin/dev:
 #   docs      only docs/ or *.md (except docs tests parse, in FULL_PATHS) -> no step
 #   web-only  only apps/web/, docs/, *.md           -> gen-check, lint, web-test, web-check, web-build
 #   fast      anything else (the PR gate)           -> gen-check, lint (typecheck), migrate (catalog gate),

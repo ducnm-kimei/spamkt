@@ -9,10 +9,11 @@ import {
 } from './ui-shots-appointments-fixtures.mjs';
 import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
 import { REPORT_FIXTURE_FROM, REPORT_FIXTURE_TO } from './ui-shots-overview-fixtures.mjs';
+import { PLATFORM_FIXTURE_TENANT_ID } from './ui-shots-platform-fixtures.mjs';
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'schedule' | 'settings' | 'overview' | 'shifts', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform', steps?: ShotStep[]}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -322,6 +323,26 @@ export const routes = Object.freeze(
       note: '',
     },
     { id: 'audit', productPath: '/cai-dat/nhat-ky', demoHash: '#/audit', auth: 'tenant', note: '' },
+    {
+      id: 'quan-tri-kenh-zalo',
+      productPath: '/quan-tri/kenh-zalo',
+      demoHash: '#/admin',
+      auth: 'none',
+      host: 'platform',
+      fixture: 'platform',
+      steps: [],
+      note: 'dữ liệu giả; demo gộp tenant và sức khỏe phiên trong một trang',
+    },
+    {
+      id: 'quan-tri-kenh-zalo-tenant',
+      productPath: `/quan-tri/kenh-zalo/${PLATFORM_FIXTURE_TENANT_ID}`,
+      demoHash: null,
+      auth: 'none',
+      host: 'platform',
+      fixture: 'platform',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả',
+    },
   ]).map((route) => {
     for (const step of route.steps ?? []) validateShotStep(step);
     return Object.freeze(route);

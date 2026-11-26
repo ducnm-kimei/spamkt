@@ -6,7 +6,7 @@ Turns rules that used to live only in prompts into checks the harness enforces. 
 
 Rules (each blocked call names the right way to do it):
   merge     no raw `gh pr merge` / merge through `gh api`: merges go through the gated scripts
-            (scripts/cook2-helpers/finish.sh, scripts/merge-pr.sh, scripts/cook-stack-merge.sh), which run
+            (scripts/workflow-stable/finish.sh, scripts/merge-pr.sh, scripts/cook-stack-merge.sh), which run
             cook-merge-check.sh first; their own `gh pr merge` runs in a subprocess the hook never sees.
   push      no force push, no push that deletes a branch, no push straight into `main` or `dev`.
   volumes   no `docker compose down -v`, `docker volume rm/prune`, `make zalo-reset` on the shared `spamkt`
@@ -18,7 +18,7 @@ Rules (each blocked call names the right way to do it):
             COOK2_NO_MERGE is set, merge-pr.sh/cook-stack-merge.sh --owner): an --owner merge is the owner's
             own act, run by the owner outside cook2 (agent-workflow.md §6, option A of 09/11/2026).
   model     inside a cook session (cook2 or cook3), every Agent call uses the model of its role
-            (scripts/cook3-helpers/models.json via model.py, owner decision 14/11/2026): the description
+            (scripts/workflow-stable/models.json via model.py, owner decision 14/11/2026): the description
             starts with a role tag ([plan medium], [review R2], [risk], [spec], [implement high R3], [chore]),
             `model` is given and equals the policy; tenant-reviewer, zalo-reviewer and security-reviewer always
             run on opus (model omitted or opus); no fork, no fable, haiku only for chore. The plan/implement
@@ -37,7 +37,7 @@ import subprocess
 import sys
 
 MERGE_HELP = (
-    "merge chỉ đi qua script có cổng: scripts/cook2-helpers/finish.sh (cook2), "
+    "merge chỉ đi qua script có cổng: scripts/workflow-stable/finish.sh (cook2), "
     "scripts/merge-pr.sh <PR> --auto R0|R1|R2|R3 (--owner: chỉ chủ dự án, ngoài phiên cook2)"
 )
 OWNER_HELP = (
@@ -50,7 +50,7 @@ OWNER_MERGE_SCRIPTS = ("merge-pr.sh", "cook-stack-merge.sh")
 SESSION_CWD = ["."]  # the session's own cwd (payload): a `cd` inside the command does not leave the session
 GATE_FILES = re.compile(
     r"^(scripts/cook-merge-check\.sh|scripts/cook-local-ci\.sh|scripts/merge-pr\.sh|scripts/cook-stack-merge\.sh"
-    r"|scripts/cook2-helpers/finish\.sh|scripts/cook2-helpers/task-gate\.sh|scripts/cook2-helpers/sprint-gate\.sh|scripts/cook2-helpers/common\.sh|\.github/scripts/pr_risk\.py|scripts/cook3-helpers/models\.json|scripts/cook3-helpers/model\.py|\.claude/settings(\.local)?\.json|\.claude/hooks/)"
+    r"|scripts/workflow-stable/finish\.sh|scripts/workflow-stable/task-gate\.sh|scripts/workflow-stable/sprint-gate\.sh|scripts/workflow-stable/common\.sh|\.github/scripts/pr_risk\.py|scripts/workflow-stable/models\.json|scripts/workflow-stable/model\.py|\.claude/settings(\.local)?\.json|\.claude/hooks/)"
 )
 PROTECTED_BRANCHES = ("main", "dev")
 SHARED_PROJECT = "spamkt"
@@ -461,7 +461,7 @@ def check_agent(inp, cwd):
     except SystemExit:
         raise
     except Exception as e:  # noqa: BLE001 - fail closed: a malformed policy blocks the agent
-        block("model", "chính sách model lỗi (scripts/cook3-helpers/models.json, model.py): %r" % (e,))
+        block("model", "chính sách model lỗi (scripts/workflow-stable/models.json, model.py): %r" % (e,))
 
 
 def check_agent_policy(inp, top):
@@ -469,12 +469,12 @@ def check_agent_policy(inp, top):
     try:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
-            "cook_model_policy", os.path.join(top or cwd, "scripts", "cook3-helpers", "model.py"))
+            "cook_model_policy", os.path.join(top or cwd, "scripts", "workflow-stable", "model.py"))
         policy = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(policy)
-        cfg = policy.load(os.path.join(top or cwd, "scripts", "cook3-helpers", "models.json"))
+        cfg = policy.load(os.path.join(top or cwd, "scripts", "workflow-stable", "models.json"))
     except Exception as e:  # noqa: BLE001 - fail closed: no policy, no agent
-        block("model", "không đọc được chính sách model (scripts/cook3-helpers/models.json, model.py): %r" % (e,))
+        block("model", "không đọc được chính sách model (scripts/workflow-stable/models.json, model.py): %r" % (e,))
     sub = inp.get("subagent_type") or "general-purpose"
     model = inp.get("model")
     if model and "fable" in model:
@@ -486,7 +486,7 @@ def check_agent_policy(inp, top):
     if pinned and model in (None, "", want):
         return
     if model != want:
-        block("model", "%s (%s) phải chạy model %s theo scripts/cook3-helpers/models.json, đang %s; truyền model=%s"
+        block("model", "%s (%s) phải chạy model %s theo scripts/workflow-stable/models.json, đang %s; truyền model=%s"
               % (sub, (inp.get("description") or "")[:60], want, model or "không truyền (kế thừa phiên)", want))
 
 

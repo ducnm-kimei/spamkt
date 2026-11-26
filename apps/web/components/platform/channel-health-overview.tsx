@@ -259,6 +259,13 @@ export function ChannelHealthOverview() {
               icon={Activity}
               title={p0('emptyTitle')}
               description={first.overview.total === 0 ? t('list.empty') : t('list.noMatch')}
+              actions={
+                first.overview.total > 0 && filter !== 'all' ? (
+                  <Button variant="secondary" onClick={() => setFilter('all')}>
+                    {t('list.showAll')}
+                  </Button>
+                ) : null
+              }
             />
           ) : null}
           {items.length > 0 ? (
