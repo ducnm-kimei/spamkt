@@ -519,6 +519,13 @@
       "when": 1794180000000,
       "tag": "0073_s7_customer_import_export",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1794190000000,
+      "tag": "0074_s7_customer_import_grant",
+      "breakpoints": true
     }
   ]
 }

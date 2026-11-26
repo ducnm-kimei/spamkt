@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { customRoleGrantSchema } from './permissions.ts';
 import { type EffectivePermissions, effectivePermissionsOf, type Scope } from './rbac.ts';
 import {
   canAssign,
@@ -842,5 +843,77 @@ describe('booking.settings: delegated by ordinary escalation rules (Q-40 (1a), S
     ],
   ])('canAssign: %s', (_, actor, role, location, expected) => {
     expect(canAssign(actor, { role, location, target: { isOwner: false } })).toEqual(expected);
+  });
+});
+
+describe('customer.import: sensitive and delegated only within held scope (Q-66 (4a), S7-02c)', () => {
+  const managerB = user([B, system('manager')]);
+  const importer = (scope: string) => custom([['customer.import', scope]]);
+  const manage: Grant[] = [
+    ['user.manage', 'all'],
+    ['role.manage', 'all'],
+    ['customer.view', 'all'],
+    ['customer.edit', 'all'],
+  ];
+  const noImport = user([B, custom(manage)]);
+  const importRole = custom([...manage, ['customer.import', 'branch']]);
+  const importAtB = user([B, importRole]);
+  const revoked = user([
+    B,
+    {
+      ...importRole,
+      grants: importRole.grants.filter((grant) => grant.permission !== 'customer.import'),
+    },
+  ]);
+
+  it.each<[string, EffectivePermissions, string, EscalationVerdict]>([
+    ['owner creates all', owner, 'all', ok],
+    ['owner creates branch', owner, 'branch', ok],
+    ['default manager cannot grant import', managerB, 'branch', refused('ROLE_ESCALATION')],
+    [
+      'user/role.manage and customer.view/edit do not imply import',
+      noImport,
+      'branch',
+      refused('ROLE_ESCALATION'),
+    ],
+    ['branch importer creates branch', importAtB, 'branch', ok],
+    ['branch importer cannot grant all to itself', importAtB, 'all', refused('ROLE_ESCALATION')],
+    ['revoked importer cannot create branch', revoked, 'branch', refused('ROLE_ESCALATION')],
+  ])('canGrantRole: %s', (_, actor, scope, expected) => {
+    expect(
+      canGrantRole(actor, { current: null, next: importer(scope).grants, locations: [] }),
+    ).toEqual(expected);
+  });
+
+  it.each<[string, EffectivePermissions, string, EscalationVerdict]>([
+    ['branch importer assigns at B', importAtB, B, ok],
+    [
+      'branch importer cannot assign at C despite user.manage all',
+      importAtB,
+      C,
+      refused('ROLE_ESCALATION'),
+    ],
+    [
+      'default manager cannot assign outside its managing scope',
+      managerB,
+      C,
+      refused('OUTSIDE_SCOPE'),
+    ],
+    ['revoked importer cannot assign at B', revoked, B, refused('ROLE_ESCALATION')],
+  ])('canAssign: %s', (_, actor, location, expected) => {
+    expect(
+      canAssign(actor, { role: importer('branch'), location, target: { isOwner: false } }),
+    ).toEqual(expected);
+  });
+
+  it.each(['assigned', 'own'])('rejects scope %s in the schema for every actor', (scope) => {
+    expect(customRoleGrantSchema.safeParse({ permission: 'customer.import', scope }).success).toBe(
+      false,
+    );
+    for (const actor of [owner, managerB, noImport, importAtB, revoked]) {
+      expect(
+        canGrantRole(actor, { current: null, next: importer(scope).grants, locations: [] }),
+      ).toEqual(refused('INVALID_GRANT'));
+    }
   });
 });

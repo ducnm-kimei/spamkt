@@ -34,6 +34,7 @@ const DOCUMENTED = [
   'customer.clinical.view',
   'customer.clinical.note',
   'customer.phone.full',
+  'customer.import',
   'customer.export',
   'conversation.delete',
   'appointment.approve',
@@ -64,6 +65,7 @@ const VALID_SCOPES: Record<string, string[]> = {
   'channel.view': ['branch', 'all'],
   'user.manage': ['branch', 'all'],
   'role.manage': ['branch', 'all'],
+  'customer.import': ['branch', 'all'],
   'customer.export': ['branch', 'all'],
   'conversation.delete': ['branch', 'all'],
   'appointment.approve': ['branch', 'all'],
@@ -190,6 +192,28 @@ describe('permission catalogue', () => {
     }
   });
 
+  it('has customer.import as sensitive and delegable at branch/all, immediately before customer.export (Q-66 (4a), S7-02c)', () => {
+    const permission = 'customer.import';
+    expect(PERMISSION_CATALOGUE[permission]).toMatchObject({
+      module: 'customer',
+      scopes: ['branch', 'all'],
+      ownerOnly: false,
+      sensitive: true,
+      phase: 1,
+    });
+    expect(PERMISSIONS.indexOf(permission) + 1).toBe(PERMISSIONS.indexOf('customer.export'));
+    for (const scope of ['branch', 'all'] as const) {
+      expect(isValidPermissionScope(permission, scope)).toBe(true);
+      expect(permissionGrantSchema.safeParse({ permission, scope }).success).toBe(true);
+      expect(customRoleGrantSchema.safeParse({ permission, scope }).success).toBe(true);
+    }
+    for (const scope of ['assigned', 'own'] as const) {
+      expect(isValidPermissionScope(permission, scope)).toBe(false);
+      expect(permissionGrantSchema.safeParse({ permission, scope }).success).toBe(false);
+      expect(customRoleGrantSchema.safeParse({ permission, scope }).success).toBe(false);
+    }
+  });
+
   it('flags the sensitive permissions of invariant 3 and skin/health data', () => {
     expect(named('sensitive').sort()).toEqual(
       [
@@ -198,6 +222,7 @@ describe('permission catalogue', () => {
         'customer.clinical.note',
         'customer.clinical.view',
         'customer.export',
+        'customer.import',
         'customer.phone.full',
       ].sort(),
     );

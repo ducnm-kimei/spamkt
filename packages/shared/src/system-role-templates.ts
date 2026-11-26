@@ -40,6 +40,7 @@ export const SYSTEM_ROLE_TEMPLATES = Object.freeze({
     'customer.clinical.view': 'all',
     'customer.clinical.note': 'all',
     'customer.phone.full': 'all',
+    'customer.import': 'all',
     'customer.export': 'all',
     'conversation.delete': 'all',
     'appointment.approve': 'all',

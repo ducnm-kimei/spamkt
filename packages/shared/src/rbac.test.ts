@@ -215,6 +215,7 @@ describe('effectivePermissionsOf: OR-unions of eligible assignments', () => {
     const owner = of([at(null, system('owner'))]);
     expect(owner.isOwner).toBe(true);
     expect(scopeOf(owner, 'channel.connect')).toEqual(ALL);
+    expect(scopeOf(owner, 'customer.import')).toEqual(ALL);
     // A custom role with every permission at all is still not the owner.
     const grants = PERMISSIONS.map((p) => [p, 'all'] as const);
     const lookalike = of([at(null, role(grants))]);
@@ -228,6 +229,7 @@ describe('effectivePermissionsOf: OR-unions of eligible assignments', () => {
   it('turns the system templates into the expected unions', () => {
     const manager = of([at(B, system('manager'))]);
     expect(scopeOf(manager, 'customer.view')).toEqual(scope({ branchIds: [B] }));
+    expect(scopeOf(manager, 'customer.import')).toBeUndefined(); // off by default
     expect(scopeOf(manager, 'customer.export')).toBeUndefined(); // off by default
     const staff = of([at(A, system('sale')), at(C, system('technician'))]);
     expect(scopeOf(staff, 'customer.view')).toEqual(scope({ assigned: true }));
