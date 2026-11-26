@@ -1,11 +1,15 @@
-// S6-11b: one hand-written recipient table for the campaign events, shared by the notification /
-// push matrix (and by the realtime matrix of S6-11c). Sources: S6-07a scope rules, CLAUDE.md
-// invariant 2. The expected result is computed only from the actor's hand-written grants; it
-// never imports production scope SQL (campaign-scope.ts) or a fan-out implementation.
+// S6-15b: one hand-written campaign recipient table shared by the realtime, notification and push
+// matrices. Sources: permissions.md §7.6 items 5-7; CLAUDE.md invariant 2. Expectations use only the
+// actors' hand-written grants, never production scope SQL (campaign-scope.ts) or a fan-out
+// implementation.
 
 export type CampaignRecipientChannel = 'realtime' | 'notification' | 'push';
-export type CampaignRecipientName =
-  'campaign_pending_approval' | 'campaign_decided' | 'campaign_auto_paused';
+/** Defaults to notification/push kinds for existing exhaustive state maps. */
+export type CampaignRecipientName<
+  Channel extends CampaignRecipientChannel = 'notification' | 'push',
+> = Channel extends 'realtime'
+  ? 'campaign.changed'
+  : 'campaign_pending_approval' | 'campaign_decided' | 'campaign_auto_paused';
 export type CampaignRecipientTest = 'approver-except-creator' | 'creator-with-view' | 'view-scope';
 export type CampaignGrantKey = 'campaign.create' | 'campaign.approve';
 export type CampaignGrantScope = 'all' | 'branch';
@@ -20,6 +24,37 @@ export interface CampaignActor {
   readonly grants: Partial<Record<CampaignGrantKey, CampaignGrantScope>>;
 }
 
+export const CAMPAIGN_ACTORS: readonly CampaignActor[] = [
+  {
+    key: 'owner',
+    branches: [],
+    grants: { 'campaign.create': 'all', 'campaign.approve': 'all' },
+  },
+  { key: 'approverAll', branches: ['q1'], grants: { 'campaign.approve': 'all' } },
+  {
+    key: 'mgrQ1',
+    branches: ['q1'],
+    grants: { 'campaign.create': 'branch', 'campaign.approve': 'branch' },
+  },
+  {
+    key: 'mgrQ3',
+    branches: ['q3'],
+    grants: { 'campaign.create': 'branch', 'campaign.approve': 'branch' },
+  },
+  { key: 'createQ1', branches: ['q1'], grants: { 'campaign.create': 'branch' } },
+  { key: 'approveQ1', branches: ['q1'], grants: { 'campaign.approve': 'branch' } },
+  { key: 'sale', branches: ['q1'], grants: {} },
+  { key: 'ktv', branches: ['q1'], grants: {} },
+  { key: 'doctor', branches: ['q1'], grants: {} },
+  { key: 'none', branches: ['q1'], grants: {} },
+  {
+    key: 'foreign',
+    tenant: 'foreign',
+    branches: [],
+    grants: { 'campaign.create': 'all', 'campaign.approve': 'all' },
+  },
+];
+
 export interface CampaignSubject {
   readonly tenant: 'main' | 'foreign';
   readonly branchId: string;
@@ -30,7 +65,7 @@ export interface CampaignSubject {
 
 export interface CampaignRecipientRule {
   readonly channel: CampaignRecipientChannel;
-  readonly name: CampaignRecipientName;
+  readonly name: CampaignRecipientName<CampaignRecipientChannel>;
   readonly test: CampaignRecipientTest;
   readonly source: string;
 }
@@ -64,8 +99,9 @@ export function campaignRecipientMatches(
   }
 }
 
-const S = 'S6-07a campaign scope; CLAUDE.md invariant 2';
+const S = 'permissions.md §7.6 items 5-7; CLAUDE.md invariant 2';
 export const CAMPAIGN_RECIPIENT_RULES = [
+  { channel: 'realtime', name: 'campaign.changed', test: 'view-scope', source: S },
   {
     channel: 'notification',
     name: 'campaign_pending_approval',
