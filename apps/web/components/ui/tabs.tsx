@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useId, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { cn } from '@/lib/utils';
 
 const tabClasses =
@@ -83,14 +83,21 @@ export function TabLinks({
   items: readonly { href: string; label: string }[];
   value: string;
 }) {
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    ref.current
+      ?.querySelector('[aria-current="page"]')
+      ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [value]);
+
   return (
-    <nav aria-label={label} className="flex gap-1 border-b border-line">
+    <nav ref={ref} aria-label={label} className="flex w-max min-w-full gap-1 border-b border-line">
       {items.map((item) => (
         <Link
           key={item.href}
           href={item.href}
           aria-current={value === item.href ? 'page' : undefined}
-          className={tabClassName(value === item.href)}
+          className={cn(tabClassName(value === item.href), 'shrink-0 whitespace-nowrap')}
         >
           {item.label}
         </Link>

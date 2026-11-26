@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // S6-12a: read-only campaign list. Display only; the server scopes the list and checks the plan.
-import { cleanup, screen, waitFor } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -92,17 +92,55 @@ const noForbidden = () => {
 };
 
 describe('campaign list', () => {
+  it('shows the campaign subtitle', async () => {
+    setup();
+    renderScreen(<CampaignListPage me={owner} />);
+    expect(
+      await screen.findByText('Những lời quan tâm được gửi đi một cách có trách nhiệm.'),
+    ).toBeTruthy();
+  });
+
   it('shows cards, counts, badges and the auto-pause strip', async () => {
     setup();
     renderScreen(<CampaignListPage me={owner} />);
     expect(await screen.findByText('Campaign 1')).toBeTruthy();
     expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(2);
-    expect(screen.getByText('312 dự kiến')).toBeTruthy();
-    expect(screen.getByText(/Đã gửi 120/)).toBeTruthy();
+    const card = within(
+      screen
+        .getByRole('heading', { level: 2, name: 'Campaign 1' })
+        .closest<HTMLElement>('[data-slot="card"]')!,
+    );
+    expect(card.getByText('312 dự kiến')).toBeTruthy();
+    expect(
+      card
+        .getAllByRole('term')
+        .map((term) => [
+          term.textContent,
+          within(term.parentElement!).getByRole('definition').textContent,
+        ]),
+    ).toEqual([
+      ['Đã gửi', '120'],
+      ['Lỗi', '2'],
+      ['Bỏ qua', '41'],
+      ['Chờ', '149'],
+    ]);
     expect(screen.getByText('Đang gửi', { selector: 'span' })).toBeTruthy();
     expect(screen.getAllByText('Tự tạm dừng').length).toBeGreaterThan(0);
     expect(screen.getByText(/Tỉ lệ lỗi vượt ngưỡng 10%/)).toBeTruthy();
     noForbidden();
+  });
+
+  it('shows all four zero counts and zero expected recipients', async () => {
+    setup(() => json({ items: [campaign(1)], nextCursor: null }));
+    renderScreen(<CampaignListPage me={owner} />);
+    await screen.findByRole('heading', { level: 2, name: 'Campaign 1' });
+    expect(screen.getAllByRole('definition').map((definition) => definition.textContent)).toEqual([
+      '0',
+      '0',
+      '0',
+      '0',
+    ]);
+    expect(screen.getByText('0 dự kiến')).toBeTruthy();
   });
 
   it('links each card to its detail page', async () => {

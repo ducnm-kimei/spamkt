@@ -124,6 +124,20 @@ describe('campaign detail', () => {
       await screen.findByRole('heading', { level: 1, name: 'Khuyến mãi tháng 12' }),
     ).toBeTruthy();
     expect(screen.getByText('Đang gửi', { selector: 'span' })).toBeTruthy();
+    expect(screen.getByText('Broadcast')).toBeTruthy();
+    expect(
+      screen
+        .getAllByRole('term')
+        .map((term) => [
+          term.textContent,
+          within(term.parentElement!).getByRole('definition').textContent,
+        ]),
+    ).toEqual([
+      ['Đã gửi', '20'],
+      ['Lỗi', '1'],
+      ['Bỏ qua', '3'],
+      ['Chờ', '10'],
+    ]);
     expect(document.querySelector('.whitespace-pre-wrap')?.textContent).toBe(
       'Chào {ten}, spa có ưu đãi',
     );
