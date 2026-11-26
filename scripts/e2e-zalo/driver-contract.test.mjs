@@ -441,3 +441,58 @@ test('the S5 leave spec is in the browser command and the step mapping stays las
   assert.ok(source.lastIndexOf('s5-leave-flow.spec.mjs') < source.indexOf('case "$step" in'));
   assert.equal(source.indexOf('case "$step" in'), source.lastIndexOf('case "$step" in'));
 });
+
+test('setup modes map driver failures to their reserved exit codes', () => {
+  const modes = readFileSync(new URL('../../apps/api/test/smoke/smoke-mode.ts', import.meta.url), 'utf8');
+  const driver = driverSource();
+  const handler = driver.slice(driver.lastIndexOf('} catch (err) {') + 2, driver.lastIndexOf('} finally {') + 1);
+  for (const [mode, code] of [['e2e-setup-s3', 20], ['e2e-setup-s4', 30], ['e2e-setup-s5', 40],
+    ['e2e-setup-s5b', 50], ['e2e-setup-s6', 60]]) {
+    for (const failure of [new Error('private failure details'), { step: 'login', reason: 'HTTP 500' }]) {
+      const process = { exitCode: undefined, stderr: { write: () => undefined } };
+      const context = vm.createContext({ process, Error, failure,
+        StepError: class { static [Symbol.hasInstance](err) { return typeof err?.step === 'string'; } } });
+      vm.runInContext(transpile(`${modes.replaceAll('export ', '')}\nconst MODE = ${JSON.stringify(mode)};\ntry { throw failure; } ${handler}`), context);
+      assert.equal(process.exitCode, code, `${mode}: ${failure.step ?? 'unexpected error'}`);
+    }
+  }
+});
+
+test('failed S6 setup runs the S3 cleanup path before exit 60', () => {
+  const block = source.slice(source.indexOf('log "e2e setup S6:'), source.indexOf('log "e2e: the browser'));
+  const result = spawnSync('sh', ['-c', `
+    log() { :; }
+    driver() { return 1; }
+    cleanup_s3() { printf '%s\\n' "$*"; }
+    fail() { exit "$1"; }
+    COMPOSE=cleanup_s3
+    S3_HANDOFF=/zalodata/scripted-zca/e2e/s3.json
+    S6_HANDOFF=/zalodata/scripted-zca/e2e/s6.json
+    ${block}
+  `], { encoding: 'utf8' });
+  assert.equal(result.status, 60);
+  assert.match(result.stdout, /E2E_S3_CLEANUP_ONLY=1/);
+  assert.match(result.stdout, /E2E_S3_HANDOFF=\/zalodata\/scripted-zca\/e2e\/s3.json/);
+  assert.match(result.stdout, /e2e-zalo s3-inbox-flow\.spec\.mjs/);
+  assert.ok(source.includes('fail 60 "e2e step s6-setup"'));
+});
+
+test('S6 handoff reaches the browser and is removed by the common cleanup', () => {
+  assert.ok(source.includes('driver -e SMOKE_MODE=e2e-setup-s6 -e SMOKE_HANDOFF="$S6_HANDOFF"'));
+  assert.ok(source.includes('S6_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s6.json'));
+  const browser = source.slice(source.indexOf('log "e2e: the browser'), source.indexOf('case "$step" in'));
+  assert.ok(browser.includes('-e E2E_S6_HANDOFF="$S6_HANDOFF"'));
+  const cleanup = source.slice(source.indexOf('cleanup() {'), source.indexOf('trap cleanup EXIT'));
+  assert.ok(cleanup.includes('"$S6_HANDOFF" "$S6_HANDOFF.tmp"'));
+});
+
+test('campaign UI changes select the browser gate without widening it to customers or the API', () => {
+  const result = spawnSync('sh', ['scripts/smoke-zalo.sh', '--e2e-paths'], { encoding: 'utf8' });
+  assert.equal(result.status, 0);
+  const paths = new RegExp(result.stdout.trim());
+  for (const file of ['apps/web/components/campaign/campaign-wizard.tsx', 'apps/web/lib/campaign/api.ts',
+    'apps/web/app/(main)/(app)/campaign/moi/page.tsx', 'apps/web/app/(main)/(app)/cai-dat/campaign/page.tsx'])
+    assert.ok(paths.test(file), `browser gate must include ${file}`);
+  for (const file of ['apps/web/components/customer/x.tsx', 'apps/api/src/modules/campaign/x.ts'])
+    assert.equal(paths.test(file), false, file);
+});
