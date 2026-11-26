@@ -607,6 +607,46 @@ describe('campaign wizard: content, schedule and draft', () => {
     expect(screen.getByLabelText<HTMLInputElement>('Tên campaign').value).toBe('Server name');
   });
 
+  it('keeps what the user typed while the conflict reload was in flight', async () => {
+    let release: (r: Response) => void = () => undefined;
+    const pendingGet = new Promise<Response>((r) => {
+      release = r;
+    });
+    mockApi((c) => {
+      if (c.path === '/channel-accounts/health') return json(health);
+      if (c.path === '/segments' && c.method === 'GET') return json(segments);
+      if (c.path === '/segments/preview') return json(preview);
+      if (c.path === '/tenant/campaign') return json(SETTINGS);
+      if (c.path === '/campaigns' && c.method === 'POST')
+        return json(dto(1, String(c.body.template)), 201);
+      if (c.path === `/campaigns/${CAMPAIGN_ID}` && c.method === 'GET') return pendingGet;
+      if (c.path === `/campaigns/${CAMPAIGN_ID}` && c.method === 'PATCH')
+        return problem(409, 'VERSION_CONFLICT');
+      return undefined;
+    });
+    renderScreen(<CampaignWizard me={owner} />);
+    await toContent();
+    fill('Chào {ten_khach}');
+    await userEvent.click(saveButton());
+    await screen.findByText('Đã lưu nháp.');
+    fill('Chào {ten_khach}!');
+    await userEvent.click(saveButton());
+    const conflict = 'Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.';
+    await screen.findByText(conflict);
+    await userEvent.click(screen.getByRole('button', { name: '1. Loại & nơi gửi' }));
+    await heading('Loại & nơi gửi');
+    const name = screen.getByLabelText<HTMLInputElement>('Tên campaign');
+    await userEvent.type(name, ' (mới)');
+    await act(async () => {
+      release(json({ ...dto(2, 'Chào {ten_khach}'), name: 'Server name' }));
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(screen.getByLabelText<HTMLInputElement>('Tên campaign').value).toBe(
+      'Tri ân tháng 11 (mới)',
+    );
+    expect(screen.getByText(conflict)).toBeTruthy();
+  });
+
   it('does not report saved when the draft changed while the save was in flight', async () => {
     let release: (r: Response) => void = () => undefined;
     const pending = new Promise<Response>((r) => {
