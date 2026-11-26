@@ -856,6 +856,51 @@ describe('campaign wizard: guardrails and confirmation', () => {
     ).toBe(false);
   });
 
+  it('drops the previous segment preview when the new segment preview fails', async () => {
+    const calls = setupConfirm((c) =>
+      c.path === '/segments/preview' && c.body.segmentId === uid(52)
+        ? problem(422, 'CAMPAIGN_SEGMENT_UNAVAILABLE')
+        : undefined,
+    );
+    renderScreen(<CampaignWizard me={manager} />);
+    await toSchedule();
+    await userEvent.click(screen.getByRole('button', { name: '2. Đối tượng' }));
+    await userEvent.selectOptions(await select('Segment'), uid(52));
+    await screen.findByText('Segment đã lưu trữ, chọn segment khác.');
+    await next();
+    await heading('Nội dung');
+    expect(screen.getByText('Chào Quý khách')).toBeTruthy();
+    expect(screen.queryByText(/Ngọc Anh/)).toBeNull();
+    await next();
+    await fillSchedule();
+    await next();
+    await next();
+    await heading('Xác nhận');
+    const definitions = screen.getAllByRole('definition');
+    expect(definitions[4]?.textContent).toBe('Khách VIP');
+    expect(definitions[5]?.textContent).toBe('—');
+    expect(screen.getByText('Chào Quý khách')).toBeTruthy();
+    expect(screen.queryByText(/Ngọc Anh/)).toBeNull();
+    expect(saves(calls)).toHaveLength(0);
+  });
+
+  it('drops the previous segment preview after a conflict reload changes the segment', async () => {
+    setupConfirm((c) => {
+      if (c.path.endsWith('/submit')) return problem(409, 'VERSION_CONFLICT');
+      if (c.path === `/campaigns/${CAMPAIGN_ID}` && c.method === 'GET')
+        return json({ ...dto(7, 'Chào {ten_khach}'), segmentId: uid(52), startsAt: STARTS_AT });
+      return undefined;
+    });
+    renderScreen(<CampaignWizard me={manager} />);
+    await toConfirm();
+    expect(screen.getByText('Chào Ngọc Anh')).toBeTruthy();
+    await userEvent.click(confirmButton());
+    await screen.findByText('Khách VIP');
+    expect(screen.getAllByRole('definition')[5]?.textContent).toBe('—');
+    expect(screen.getByText('Chào Quý khách')).toBeTruthy();
+    expect(screen.queryByText(/Ngọc Anh/)).toBeNull();
+  });
+
   it('reads cached segment pages and hides the account without channel.view', () => {
     const calls = setupConfirm();
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
@@ -1092,6 +1137,34 @@ describe('campaign wizard: guardrails and confirmation', () => {
     expect(saves(calls).map((c) => c.method)).toEqual(['POST', 'POST']);
   });
 
+  it.each([manager, owner])('does not confirm after a double click on step 5', async (me) => {
+    const calls = setupConfirm();
+    renderScreen(<CampaignWizard me={me} />);
+    await toGuardrails();
+    const before = calls.length;
+    await userEvent.dblClick(screen.getByRole('button', { name: 'Tiếp tục' }));
+    await heading('Xác nhận');
+    expect(
+      calls.slice(before).filter((c) => c.method === 'POST' || c.method === 'PATCH'),
+    ).toHaveLength(0);
+    expect(saves(calls)).toHaveLength(0);
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('ignores a follow-up confirm click with detail 2, then accepts a single click', async () => {
+    const calls = setupConfirm();
+    renderScreen(<CampaignWizard me={manager} />);
+    await toConfirm();
+    await act(async () => {
+      fireEvent.click(confirmButton(), { detail: 2 });
+    });
+    expect(saves(calls)).toHaveLength(0);
+    expect(push).not.toHaveBeenCalled();
+    await userEvent.click(confirmButton());
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+    expect(saves(calls).map((c) => c.method)).toEqual(['POST', 'POST']);
+  });
+
   it('keeps confirmation locked after success until navigation on a double click', async () => {
     const calls = setupConfirm();
     renderScreen(<CampaignWizard me={manager} />);
@@ -1102,7 +1175,60 @@ describe('campaign wizard: guardrails and confirmation', () => {
     expect(confirmButton().getAttribute('aria-disabled')).toBe('true');
   });
 
-  it('does not confirm old content if the user edits while persistence is in flight', async () => {
+  it.each(['submit', 'schedule'])(
+    'locks previous steps while /%s is pending, then navigates on success',
+    async (action) => {
+      let release: (r: Response) => void = () => undefined;
+      const pending = new Promise<Response>((r) => {
+        release = r;
+      });
+      const calls = setupConfirm((c) => (c.path.endsWith(`/${action}`) ? pending : undefined));
+      renderScreen(<CampaignWizard me={action === 'submit' ? manager : owner} />);
+      await toConfirm();
+      await userEvent.click(confirmButton(action === 'submit' ? 'Gửi duyệt' : 'Xác nhận lên lịch'));
+      await vi.waitFor(() =>
+        expect(calls.filter((c) => c.path.endsWith(`/${action}`))).toHaveLength(1),
+      );
+      const back = screen.getByRole('button', { name: 'Quay lại' });
+      const content = screen.getByRole('button', { name: '3. Nội dung' });
+      await userEvent.click(back);
+      await userEvent.click(content);
+      expect(screen.getByRole('heading', { level: 2, name: 'Xác nhận' })).toBeTruthy();
+      expect(back.getAttribute('aria-disabled')).toBe('true');
+      expect(back.hasAttribute('disabled')).toBe(false);
+      expect(content.getAttribute('aria-disabled')).toBe('true');
+      expect(push).not.toHaveBeenCalled();
+      release(json({ ...dto(2, 'Chào {ten_khach}'), status: 'scheduled', startsAt: STARTS_AT }));
+      await vi.waitFor(() => expect(push).toHaveBeenCalledWith(`/campaign/${CAMPAIGN_ID}`));
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(saves(calls).map((c) => c.method)).toEqual(['POST', 'POST']);
+    },
+  );
+
+  it('unlocks previous steps after a failed confirmation', async () => {
+    let release: (r: Response) => void = () => undefined;
+    const pending = new Promise<Response>((r) => {
+      release = r;
+    });
+    const calls = setupConfirm((c) => (c.path.endsWith('/submit') ? pending : undefined));
+    renderScreen(<CampaignWizard me={manager} />);
+    await toConfirm();
+    await userEvent.click(confirmButton());
+    await vi.waitFor(() => expect(calls.filter((c) => c.path.endsWith('/submit'))).toHaveLength(1));
+    await userEvent.click(screen.getByRole('button', { name: 'Quay lại' }));
+    expect(screen.getByRole('heading', { level: 2, name: 'Xác nhận' })).toBeTruthy();
+    release(problem(422, 'OUTSIDE_SEND_WINDOW'));
+    await screen.findByText('Giờ bắt đầu nằm ngoài khung giờ gửi.');
+    const back = screen.getByRole('button', { name: 'Quay lại' });
+    await vi.waitFor(() => expect(back.getAttribute('aria-disabled')).not.toBe('true'));
+    await userEvent.click(back);
+    await heading('Hàng rào an toàn');
+    await userEvent.click(screen.getByRole('button', { name: '3. Nội dung' }));
+    await heading('Nội dung');
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('locks previous steps while confirmation persists the draft', async () => {
     let release: (r: Response) => void = () => undefined;
     const pending = new Promise<Response>((r) => {
       release = r;
@@ -1113,6 +1239,25 @@ describe('campaign wizard: guardrails and confirmation', () => {
     renderScreen(<CampaignWizard me={manager} />);
     await toConfirm();
     await userEvent.click(confirmButton());
+    await userEvent.click(screen.getByRole('button', { name: 'Quay lại' }));
+    await userEvent.click(screen.getByRole('button', { name: '3. Nội dung' }));
+    expect(screen.getByRole('heading', { level: 2, name: 'Xác nhận' })).toBeTruthy();
+    release(json({ ...dto(1, 'Chào {ten_khach}'), startsAt: STARTS_AT }, 201));
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith(`/campaign/${CAMPAIGN_ID}`));
+    expect(saves(calls).map((c) => c.method)).toEqual(['POST', 'POST']);
+  });
+
+  it('does not confirm old content if the user edits while a draft save is in flight', async () => {
+    let release: (r: Response) => void = () => undefined;
+    const pending = new Promise<Response>((r) => {
+      release = r;
+    });
+    const calls = setupConfirm((c) =>
+      c.path === '/campaigns' && c.method === 'POST' ? pending : undefined,
+    );
+    renderScreen(<CampaignWizard me={manager} />);
+    await toConfirm();
+    await userEvent.click(saveButton());
     await userEvent.click(screen.getByRole('button', { name: '3. Nội dung' }));
     fill('New visible content');
     await act(async () => {

@@ -78,14 +78,23 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
   );
   const [step, setStep] = useState<WizardStep>('loai');
   const [shown, setShown] = useState<ReadonlySet<WizardStep>>(new Set());
-  // The last audience preview supplies the sample message and confirmation count.
-  const [preview, setPreview] = useState<SegmentPreviewDto | null>(null);
+  // A request's callback captures the segment/account IDs that its result belongs to.
+  const [previewResult, setPreviewResult] = useState<{
+    segmentId: string;
+    channelAccountId: string;
+    dto: SegmentPreviewDto;
+  } | null>(null);
+  const preview =
+    previewResult?.segmentId === draft.segmentId &&
+    previewResult.channelAccountId === draft.channelAccountId
+      ? previewResult.dto
+      : null;
   const [saved, setSaved] = useState<SavedCampaign | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'draft' | 'confirm' | null>(null);
   const [saveState, setSaveState] = useState<{ ok: true } | { ok: false; error: unknown } | null>(
     null,
   );
-  const saving = useRef(false);
+  const saving = useRef<'draft' | 'confirm' | null>(null);
   // Counts the user's edits, so a save that settles after later typing does not claim "saved".
   const edits = useRef(0);
   const session = useAuthSession();
@@ -124,6 +133,9 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
     shown.has(s) || startedTyping(s, draft) ? stepErrors(s, draft, ctx) : [];
   const saveAllowed = canSaveDraft(draft, ctx);
   const branchName = me.branches.find((b) => b.id === draft.branchId)?.name ?? '';
+  const goTo = (target: WizardStep) => {
+    if (saving.current !== 'confirm') setStep(target);
+  };
 
   const saveDraft = async (intent: 'draft' | 'confirm') => {
     if (saving.current) return;
@@ -141,8 +153,8 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
         ? startsAtIso(draft.startDate, draft.startTime)
         : draftStartsAt(draft, context);
     const body = saved === null ? null : patchBody(saved, draft, startsAt);
-    saving.current = true;
-    setBusy(true);
+    saving.current = intent;
+    setBusy(intent);
     const editsAtStart = edits.current;
     let persisted = saved;
     let navigating = false;
@@ -189,8 +201,8 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
       }
     } finally {
       if (!navigating) {
-        saving.current = false;
-        setBusy(false);
+        saving.current = null;
+        setBusy(null);
       }
     }
   };
@@ -233,7 +245,8 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
                   <button
                     type="button"
                     className="underline-offset-2 hover:underline"
-                    onClick={() => setStep(s)}
+                    aria-disabled={busy === 'confirm' || undefined}
+                    onClick={() => goTo(s)}
                   >
                     {text}
                   </button>
@@ -261,7 +274,7 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
               draft={draft}
               dispatch={dispatch}
               errors={errorsOf('loai')}
-              locked={saved !== null || busy}
+              locked={saved !== null || busy !== null}
             />
           ) : null}
           {step === 'doi-tuong' ? (
@@ -270,7 +283,13 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
               draft={draft}
               dispatch={dispatch}
               errors={errorsOf('doi-tuong')}
-              onPreview={setPreview}
+              onPreview={(dto) =>
+                setPreviewResult({
+                  segmentId: draft.segmentId,
+                  channelAccountId: draft.channelAccountId,
+                  dto,
+                })
+              }
             />
           ) : null}
           {step === 'noi-dung' ? (
@@ -340,23 +359,36 @@ export function CampaignWizard({ me }: Readonly<{ me: Me }>) {
               <Button
                 type="button"
                 variant="outline"
-                aria-disabled={!saveAllowed || busy || undefined}
+                aria-disabled={!saveAllowed || busy !== null || undefined}
                 aria-describedby={saveAllowed ? undefined : hintId}
                 onClick={() => void saveDraft('draft')}
               >
                 {t('saveDraft')}
               </Button>
               {back === null ? null : (
-                <Button variant="outline" onClick={() => setStep(back)}>
+                <Button
+                  variant="outline"
+                  aria-disabled={busy === 'confirm' || undefined}
+                  onClick={() => goTo(back)}
+                >
                   {t('prev')}
                 </Button>
               )}
               {step === 'xac-nhan' ? (
-                <Button type="submit" aria-disabled={busy || undefined}>
+                <Button
+                  key="confirm"
+                  type="submit"
+                  aria-disabled={busy !== null || undefined}
+                  onClick={(event) => {
+                    if (event.detail > 1) event.preventDefault();
+                  }}
+                >
                   {t(mode)}
                 </Button>
               ) : forward === null ? null : (
-                <Button type="submit">{t('next')}</Button>
+                <Button key="next" type="submit">
+                  {t('next')}
+                </Button>
               )}
             </div>
           </div>
