@@ -4,11 +4,13 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
+import type { PreviewBody } from './preview';
 import type { SegmentStatus } from './segment';
 
 export const SEGMENTS_KEY = ['segments'] as const;
 export const SEGMENTS_PATH = '/segments';
 export const SEGMENT_PATH = '/segments/{id}';
+export const SEGMENT_PREVIEW_PATH = '/segments/preview';
 
 type CreateBody = components['schemas']['CreateSegmentBodyDto'];
 type PatchBody = components['schemas']['PatchSegmentBodyDto'];
@@ -59,5 +61,14 @@ export function usePatchSegment() {
     mutationFn: ({ id, body }: { id: string; body: PatchBody }) =>
       unwrap(session.api().PATCH(SEGMENT_PATH, { params: { path: { id } }, body })),
     onSettled: () => client.invalidateQueries({ queryKey: SEGMENTS_KEY }),
+  });
+}
+
+/** S6-13c: counts only; nothing is cached or invalidated, and a failure is not retried. */
+export function useSegmentPreview() {
+  const session = useAuthSession();
+  return useMutation({
+    retry: false,
+    mutationFn: (body: PreviewBody) => unwrap(session.api().POST(SEGMENT_PREVIEW_PATH, { body })),
   });
 }

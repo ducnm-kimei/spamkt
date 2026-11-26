@@ -655,6 +655,21 @@
           "apptRange": "Chọn đủ hai ngày, ngày kết thúc sau ngày bắt đầu.",
           "filter": "Bộ lọc chưa hợp lệ (tối đa 20 nhãn mỗi ô)."
         }
+      },
+      "preview": {
+        "title": "Số khách xem trước",
+        "account": "Tài khoản Zalo gửi",
+        "run": "Xem số khách",
+        "after": "{count} khách phù hợp sau loại trừ an toàn",
+        "total": "Lọc ra {count}",
+        "frequencyNote": "Chưa tính giới hạn số tin mỗi khách; số lúc gửi có thể ít hơn.",
+        "dynamicNote": "Segment luôn cập nhật, số tại lúc gửi có thể khác.",
+        "sample": "Ví dụ khách:",
+        "stale": "Bộ lọc đã đổi. Bấm Xem số khách để tính lại.",
+        "noChannelView": "Cần quyền xem Kênh Zalo để tính số khách theo tài khoản gửi.",
+        "noAccount": "Cơ sở này chưa có tài khoản Zalo.",
+        "connect": "Kết nối Zalo",
+        "fixFilter": "Sửa bộ lọc để xem số khách."
       }
     },
     "errors": {

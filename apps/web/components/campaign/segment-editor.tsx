@@ -18,6 +18,7 @@ import {
   draftErrors,
   draftFromSegment,
   emptySegmentDraft,
+  filterFromDraft,
   segmentCreateBody,
   segmentPatchBody,
   type DraftError,
@@ -25,6 +26,7 @@ import {
 } from '@/lib/campaign/segment-draft';
 import { useCreateSegment, usePatchSegment, useSegment } from '@/lib/campaign/segment-queries';
 import { SEGMENT_SELECT, SegmentFilterFields } from './segment-filter-fields';
+import { SegmentPreview } from './segment-preview';
 
 const LIST = '/campaign/segment';
 const TENANT = 'tenant';
@@ -148,11 +150,22 @@ function SegmentForm({ me, segment }: Readonly<{ me: Me; segment: Segment | null
         </div>
       )}
       {initial.editable ? (
-        <SegmentFilterFields
-          draft={draft}
-          onChange={onChange}
-          showTags={can(me, 'customer.view')}
-        />
+        <>
+          <SegmentFilterFields
+            draft={draft}
+            onChange={onChange}
+            showTags={can(me, 'customer.view')}
+          />
+          {draftErrors(draft).every((e) => e === 'name') ? (
+            <SegmentPreview
+              me={me}
+              branchId={draft.branchId}
+              source={{ filter: filterFromDraft(draft) }}
+            />
+          ) : (
+            <p className="text-sm text-ink-muted">{t('segment.preview.fixFilter')}</p>
+          )}
+        </>
       ) : (
         <Notice tone="warning">{t('segment.form.notEditable')}</Notice>
       )}
