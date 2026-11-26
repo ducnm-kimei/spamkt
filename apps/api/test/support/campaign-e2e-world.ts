@@ -437,7 +437,13 @@ async function gateway(w: CampaignE2eWorld, account: string, redis: Redis) {
   };
 }
 
-export async function startHarness(w: CampaignE2eWorld) {
+export async function startHarness(
+  w: CampaignE2eWorld,
+  options: { resultMs?: number; restartLockDurationMs?: number } = {},
+) {
+  const resultMs = options.resultMs ?? 900;
+  // Held gateway replies need their full result budget plus time for the queue to settle.
+  const drainTimeoutMs = Math.max(10_000, resultMs + 5_000);
   openOutboxRelay();
   // The file is serial: discard unrelated setup/domain events as the existing serial harness does.
   // From here on, every send event of this world goes through the production OutboxPublisher.
@@ -473,7 +479,7 @@ export async function startHarness(w: CampaignE2eWorld) {
   let inboundCount = 0;
 
   const commandsFor = (account: string) => (account === w.account ? gw.commands : other.commands);
-  async function startSendWorker(account = w.account) {
+  async function startSendWorker(account = w.account, lockDuration?: number) {
     if (account !== w.account && account !== w.accountQ3) throw new Error('E2E_UNKNOWN_ACCOUNT');
     let owned = queues.get(account);
     if (!owned) {
@@ -488,7 +494,7 @@ export async function startHarness(w: CampaignE2eWorld) {
     const currentQueue = owned;
     const handlers = createSendHandlers({
       connect,
-      timing: { acceptMs: 300, resultMs: 900 },
+      timing: { acceptMs: 300, resultMs },
       campaignNow: w.now,
     });
     let dead = false;
@@ -539,9 +545,10 @@ export async function startHarness(w: CampaignE2eWorld) {
         connection: { ...redisOptions(config.redis), maxRetriesPerRequest: null },
         prefix: QUEUE_PREFIX,
         concurrency: 1,
-        // Bound the real stalled-job recovery after a force-close; keep locks renewed normally.
-        lockDuration: 1_000,
-        stalledInterval: 100,
+        // Only the worker killed by the restart scenario gets a shorter lock. Its replacement
+        // keeps the default lock but must check promptly for the abandoned job.
+        ...(lockDuration === undefined ? {} : { lockDuration }),
+        ...(options.restartLockDurationMs === undefined ? {} : { stalledInterval: 500 }),
       },
     );
     worker.on('error', (error) => errors.push(error));
@@ -566,7 +573,7 @@ export async function startHarness(w: CampaignE2eWorld) {
     });
     await worker.waitUntilReady();
   }
-  await startSendWorker();
+  await startSendWorker(w.account, options.restartLockDurationMs);
 
   async function relay() {
     for (;;) {
@@ -628,7 +635,7 @@ export async function startHarness(w: CampaignE2eWorld) {
             expect(await owned.isPaused()).toBe(true);
           }
         },
-        { timeout: 10_000, interval: 10 },
+        { timeout: drainTimeoutMs, interval: 10 },
       );
     } finally {
       await owned.pause();
@@ -676,7 +683,7 @@ export async function startHarness(w: CampaignE2eWorld) {
           gw.check();
           expect(killed).toBe(true);
         },
-        { timeout: 10_000, interval: 10 },
+        { timeout: drainTimeoutMs, interval: 10 },
       );
     },
     gatewayFailing: (n: number, beforeReply?: (failure: number) => Promise<void>) =>

@@ -90,8 +90,8 @@ afterEach(async () => {
   if (errors.length) throw new AggregateError(errors, 'E2E_CLEANUP_FAILED');
 }, LONG);
 
-async function harness(world = w) {
-  const h = await startHarness(world);
+async function harness(world = w, options?: Parameters<typeof startHarness>[1]) {
+  const h = await startHarness(world, options);
   harnesses.push(h);
   return h;
 }
@@ -254,7 +254,7 @@ it(
   async () => {
     await w.addCustomers('eligible', EXPECTED.restart.recipients);
     const campaign = await w.approvedCampaign('Restart');
-    const h = await harness();
+    const h = await harness(w, { resultMs: 15_000, restartLockDurationMs: 5_000 });
     await w.dispatch(campaign.id);
     // Arm the death at the gateway boundary before resuming: the second reply is not published
     // until worker one has closed forcibly. A third command cannot slip through this barrier.
@@ -282,11 +282,11 @@ it(
         expect(recipients.find((r) => r.id === original.id)?.messageId).toBe(original.messageId);
       await assertUniqueMessages(campaign.id, h);
     } finally {
-      // Observe a drain failure even when an earlier assertion fails; the outer finally owns queues.
-      await draining;
+      // The main path awaits draining above; cleanup must preserve any earlier assertion failure.
+      await draining.catch(() => undefined);
     }
   },
-  LONG,
+  LONG * 2,
 );
 
 it(
@@ -294,7 +294,7 @@ it(
   async () => {
     const customers = await w.addCustomers('eligible', EXPECTED.errors.recipients);
     const campaign = await w.approvedCampaign('Error rate and resume');
-    const h = await harness();
+    const h = await harness(w, { resultMs: 15_000 });
     for (const hour of HOURS.slice(0, 6)) {
       await h.advanceTo(at(hour));
       await h.pump(campaign.id);
@@ -391,7 +391,7 @@ it(
     expect(h.commands).toHaveLength(EXPECTED.errors.results + 7);
     expect(await campaignOf(campaign.id)).toMatchObject({ status: 'completed', reason: null });
   },
-  LONG,
+  LONG * 2,
 );
 
 it(
