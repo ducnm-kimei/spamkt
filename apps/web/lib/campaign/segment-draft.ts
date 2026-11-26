@@ -2,9 +2,9 @@
 import {
   changedFilterFields,
   type CUSTOMER_GENDERS,
-  type CUSTOMER_SOURCES,
   type CUSTOMER_STAGES,
   type CUSTOMER_TIERS,
+  type SEGMENT_SOURCES,
   segmentFilterV1Schema,
   type SegmentFilterV1,
 } from '@spamkt/shared';
@@ -21,7 +21,7 @@ export interface SegmentDraft {
   tiers: (typeof CUSTOMER_TIERS)[number][];
   stages: (typeof CUSTOMER_STAGES)[number][];
   genders: (typeof CUSTOMER_GENDERS)[number][];
-  sources: (typeof CUSTOMER_SOURCES)[number][];
+  sources: (typeof SEGMENT_SOURCES)[number][];
   birthMonths: number[];
   /** '' = no date. */
   createdFrom: string;

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { isWellFormedText } from './auth.ts';
 import {
   CUSTOMER_GENDERS,
-  CUSTOMER_SOURCES,
+  type CUSTOMER_SOURCES,
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
 } from './customers.ts';
@@ -39,6 +39,13 @@ const appointment = z.discriminatedUnion('kind', [
     .refine((v) => v.to >= v.from, 'to before from'),
 ]);
 
+// CRM imports must not expand campaign targeting (invariant 6; ERD decision 53).
+export const SEGMENT_SOURCES = [
+  'zalo',
+  'manual',
+  'booking',
+] as const satisfies readonly (typeof CUSTOMER_SOURCES)[number][];
+
 export const segmentFilterV1Schema = z
   .strictObject({
     tagIdsAny: uuids.optional(),
@@ -46,7 +53,7 @@ export const segmentFilterV1Schema = z
     tiers: enumList(CUSTOMER_TIERS).optional(),
     stages: enumList(CUSTOMER_STAGES).optional(),
     genders: enumList(CUSTOMER_GENDERS).optional(),
-    sources: enumList(CUSTOMER_SOURCES).optional(),
+    sources: enumList(SEGMENT_SOURCES).optional(),
     birthMonths: z
       .array(z.number().int().min(1).max(12))
       .min(1)
