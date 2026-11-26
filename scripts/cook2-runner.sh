@@ -147,6 +147,20 @@ prep_hint() {
 }
 WAKE_HINT=""
 FLOW="/workflow-stable"
+# Implementer of the phases: claude (default) or opencode (OpenCode on a third-party API key, model COOK2_OC_MODEL, default
+# gpt-6.1-sol; make workflow-stable-oc). Recorded per target in .cook2/<target>/implementer (+ oc-model) once the lock is held;
+# phase.sh reads it (the Claude background session does not inherit this environment), lanes inherit it from the leader, and a
+# restart without COOK2_IMPLEMENTER keeps what was recorded.
+IMPL_FILE=".cook2/$TARGET/implementer"; OC_MODEL_FILE=".cook2/$TARGET/oc-model"; IMPL_WRITE=""
+if [ -n "${COOK2_IMPLEMENTER:-}" ]; then
+  case "$COOK2_IMPLEMENTER" in claude|opencode) ;; *) echo "cook2-runner: COOK2_IMPLEMENTER must be claude or opencode, got '$COOK2_IMPLEMENTER'" >&2; exit 2 ;; esac
+  IMPL=$COOK2_IMPLEMENTER; IMPL_WRITE=1
+else
+  IMPL=$(cat "$IMPL_FILE" 2>/dev/null || echo claude)
+fi
+if [ "$IMPL" = opencode ]; then
+  bash "$SRC/scripts/workflow-stable/opencode.sh" --check >&2 || { echo "cook2-runner: the opencode implementer cannot start (see above)" >&2; exit 2; }
+fi
 LOG="$DIR/runner.log"
 DEADLINE=$(($(date +%s) + MAX_HOURS * 3600))
 
@@ -366,6 +380,10 @@ other=$(ps -axo pid=,ppid=,command= | awk -v me=$$ -v pp=$PPID -v t="$TARGET" '
 mkdir -p .cook
 if [ -n "${COOK_NTFY_URL:-}" ]; then printf 'COOK_NTFY_URL=%s\n' "$COOK_NTFY_URL" > .cook/notify.env; else rm -f .cook/notify.env; fi
 
+if [ -n "$IMPL_WRITE" ]; then
+  if [ "$IMPL" = opencode ]; then printf '%s\n' opencode > "$IMPL_FILE"; printf '%s\n' "${COOK2_OC_MODEL:-gpt-6.1-sol}" > "$OC_MODEL_FILE"
+  else rm -f "$IMPL_FILE" "$OC_MODEL_FILE"; fi
+fi
 PARK_HOURS=${COOK_PARK_HOURS:-12}        # parked this long with no chat: exit
 IDLE_MIN=${COOK_IDLE_RESTART_MIN:-15}    # idle this long with nothing running: restart fresh
 HANDOFF="$DIR/handoff"

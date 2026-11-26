@@ -35,11 +35,16 @@ Khác bản workshopman-crm: spamkt không có chế độ `parallel` tạm dừ
 | W5 | Log `reap` lặp cho lane chết còn worktree chưa commit | `reap` ghi `.cook2/lanes/<task>.reap-kept`, `spawn` xóa dấu |
 | W6 | `.cook2-launch-*.log` hiện `??` | Thêm vào `.gitignore` |
 
-## 4. Cách chạy
+## 4. Biến thể: OpenCode viết code
+
+`make workflow-stable-oc T=S6` giữ nguyên mọi thứ ở trên, chỉ thay người viết code của từng phase bằng OpenCode (model `gpt-6.1-sol`, API key bên thứ ba, chạy trong bubblewrap); Claude vẫn brainstorm, lập kế hoạch, kiểm chứng và review. Chi tiết ở mục "Luồng OpenCode" của skill. Cấu hình: `scripts/workflow-stable/opencode.sh` (`--check`), `.cook2/<target>/implementer`, `.cook2/<target>/oc-model`, `COOK2_OC_MODEL`, `COOK2_OC_ENV` (mặc định `~/.codex-acc2/env`).
+
+## 5. Cách chạy
 
 ```bash
 make workflow-stable T=S6                 # leader sprint (phiên nền, Remote Control cook2-S6)
 make workflow-stable-bg T=S6              # như trên, tách khỏi terminal
+make workflow-stable-oc T=S6              # OpenCode (gpt-6.1-sol) viết code, Claude điều phối + review
 make workflow-stable T=S6-11              # đúng một task
 make workflow-stable T=S6 MERGE=owner     # chủ dự án merge mọi PR
 make cook2-status T=S6 | cook2-stop T=S6 | cook2-lanes | cook2-board T=S6 [HEAL=1]

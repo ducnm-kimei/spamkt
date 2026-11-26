@@ -37,8 +37,13 @@ W=$(cook2_dir "$TASK")
 PROMPT="$W/prompt-$CODE.md"
 CLOG="$W/codex-$CODE.log"
 [ -f "$PROMPT" ] || cook2_die "missing $PROMPT"
-IMPL=claude
-CLOG="$W/claude-$CODE.log"
+# Implementer: claude (default) or opencode (make workflow-stable-oc: OpenCode on a third-party API key writes the code, Claude
+# still orchestrates, plans, verifies and reviews). COOK2_IMPLEMENTER, else the target's file .cook2/<target>/implementer
+# (written by the runner, inherited by lanes), else claude.
+IMPL=${COOK2_IMPLEMENTER:-$(cat ".cook2/$COOK2_SPRINT/implementer" 2>/dev/null)}
+IMPL=${IMPL:-claude}
+case "$IMPL" in claude|opencode) ;; *) cook2_die "COOK2_IMPLEMENTER must be claude or opencode, got '$IMPL'" ;; esac
+CLOG="$W/$IMPL-$CODE.log"
 echo "implementer: $IMPL"
 
 git fetch -q origin || cook2_die "git fetch failed"
@@ -68,18 +73,9 @@ if [ -n "${COOK2_RESUME:-}" ] && [ -z "${COOK2_RESUME_KIND:-}" ]; then
   printf '%s\n' "$((rounds + 1))" > "$ROUNDS_FILE"
 fi
 
-# One fresh `claude -p` run. $1 follow-up text (empty = first attempt), $2 label for the metrics line.
-run_claude() {
-  local started text n fix m e b t cx json usage COOK3_HELPERS
-  started=$(cook2_now)
-  COOK3_HELPERS="$COOK2_HELPERS"
-  cx=${COOK3_COMPLEXITY:-$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("complexity") or "")' ".cook2/$COOK2_SPRINT/state.json" 2>/dev/null)}
-  cx=${cx:-medium}   # no complexity recorded yet: medium; a wrong value is refused by model.py below
-  fix=$(( $(cat "$ROUNDS_FILE" 2>/dev/null || echo 0) + ${attempt:-0} ))
-  if ! read -r m e b t < <(COOK3_COMPLEXITY=$cx COOK3_FIX_ROUND=$fix python3 "$COOK3_HELPERS/model.py" implement) || [ -z "${t:-}" ]; then
-    echo "cook3: model.py refused the inputs (see above)"; rc=2; return
-  fi
-  t=${COOK3_TIMEOUT:-$t}
+# The implementer's instructions (Claude or OpenCode): $1 follow-up text, empty for the first attempt.
+impl_text() {
+  local text
   text="You are the IMPLEMENTER of one phase (one PR) of a larger task, run by a non-interactive cook3 helper in the worktree $COOK2_ROOT. Read CLAUDE.md, then load the project skills the phase prompt names and follow them (test-driven-development for code; tenant-data, zalo-channel, db-migration when the prompt says so).
 Spend tokens like a budget: read only the files the prompt and the plan point to, do not re-read a file you already have, do not scan the whole repo, do not start sub-agents, stop when the acceptance criteria are met.
 Edit the working tree of THIS worktree only. Do NOT commit, push, use gh, merge, run Docker or any make target: right after you finish, the helper runs migrate, gen, fmt, lint and the phase's tests and sends any failure back to a new run. Do not edit process files (.claude/, docs/plan/workflow/, scripts/cook*), add secrets or call real services (Zalo only through FakeChannel); never use .skip or .only. Finish with a short report: files changed, what you ran with its real result, anything you could not do.
@@ -93,6 +89,21 @@ This is a FOLLOW-UP run of phase $CODE: the working tree already holds the earli
 
 $1"
   fi
+  printf '%s' "$text"
+}
+# One fresh `claude -p` run. $1 follow-up text (empty = first attempt), $2 label for the metrics line.
+run_claude() {
+  local started text n fix m e b t cx json usage COOK3_HELPERS
+  started=$(cook2_now)
+  COOK3_HELPERS="$COOK2_HELPERS"
+  cx=${COOK3_COMPLEXITY:-$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("complexity") or "")' ".cook2/$COOK2_SPRINT/state.json" 2>/dev/null)}
+  cx=${cx:-medium}   # no complexity recorded yet: medium; a wrong value is refused by model.py below
+  fix=$(( $(cat "$ROUNDS_FILE" 2>/dev/null || echo 0) + ${attempt:-0} ))
+  if ! read -r m e b t < <(COOK3_COMPLEXITY=$cx COOK3_FIX_ROUND=$fix python3 "$COOK3_HELPERS/model.py" implement) || [ -z "${t:-}" ]; then
+    echo "cook3: model.py refused the inputs (see above)"; rc=2; return
+  fi
+  t=${COOK3_TIMEOUT:-$t}
+  text=$(impl_text "$1")
   n=$(( $(ls "$W"/claude-"$CODE"-*.json 2>/dev/null | wc -l) + 1 ))
   json="$W/claude-$CODE-$n.json"
   echo "== claude -p #$n ${2:-exec} ($started): model $m, effort $e, budget \$$b, timeout ${t}s, complexity $cx, risk ${COOK3_RISK:-R1}, fix round $fix" >> "$CLOG"
@@ -105,7 +116,48 @@ $1"
   [ "$rc" -eq 124 ] && echo "claude: TIME LIMIT ${t}s reached"
   cook2_metric "$TASK" "- $CODE claude ${2:-exec}: $started → $(cook2_now), exit $rc, model $m/$e, budget \$$b, $usage"
 }
-run_impl() { run_claude "$@"; }
+# One OpenCode run (third-party API key, model gpt-6.1-sol by default). $1 follow-up text (empty = first attempt), $2 label.
+# The key is loaded from the owner's env file (outside the repo) into this process only; opencode.sh sandboxes the run.
+run_opencode() {
+  local started text m e b t cx fix model sid ocs envf out tokens
+  started=$(cook2_now)
+  cx=${COOK3_COMPLEXITY:-$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("complexity") or "")' ".cook2/$COOK2_SPRINT/state.json" 2>/dev/null)}
+  cx=${cx:-medium}
+  fix=$(( $(cat "$ROUNDS_FILE" 2>/dev/null || echo 0) + ${attempt:-0} ))
+  if ! read -r m e b t < <(COOK3_COMPLEXITY=$cx COOK3_FIX_ROUND=$fix python3 "$COOK2_HELPERS/model.py" implement) || [ -z "${t:-}" ]; then
+    echo "opencode: model.py refused the inputs (see above)"; rc=2; return
+  fi
+  t=${COOK3_TIMEOUT:-$t}
+  model=${COOK2_OC_MODEL:-$(head -n 1 ".cook2/$COOK2_SPRINT/oc-model" 2>/dev/null)}; model=${model:-gpt-6.1-sol}
+  envf=${COOK2_OC_ENV:-$HOME/.codex-acc2/env}
+  [ -r "$envf" ] || { echo "opencode: $envf missing (THIRDPARTY_API_KEY=...), not started (see $CLOG)"; rc=78; return; }
+  ocs=${COOK2_OC_SCRIPT:-$COOK2_HELPERS/opencode.sh}
+  text=$(impl_text "$1")
+  sid=$(cat "$W/opencode-$CODE.session" 2>/dev/null)
+  echo "== opencode ${2:-exec} ($started): model $model, timeout ${t}s, complexity $cx, risk ${COOK3_RISK:-R1}, fix round $fix" >> "$CLOG"
+  out=$(
+    set -a; . "$envf"; set +a
+    export COOK2_OC_MODEL="$model"
+    if [ -n "$1" ] && [ -n "$sid" ]; then
+      perl -e "alarm $t; exec @ARGV" "$ocs" exec resume "$sid" "$text" < /dev/null 2>&1
+    elif [ -n "$1" ]; then
+      perl -e "alarm $t; exec @ARGV" "$ocs" exec resume --last "$text" < /dev/null 2>&1
+    else
+      perl -e "alarm $t; exec @ARGV" "$ocs" exec --sandbox workspace-write "$text" < /dev/null 2>&1
+    fi
+  )
+  rc=$?
+  printf '%s\n' "$out" >> "$CLOG"
+  [ "$rc" -eq 142 ] && rc=124   # SIGALRM from perl's alarm = time limit
+  [ "$rc" -eq 78 ] && echo "opencode: refused, not started (see $CLOG)"
+  sid=$(grep -oE '^session id: ses_[A-Za-z0-9]{8,}$' "$CLOG" | tail -1 | awk '{print $3}')
+  [ -n "$sid" ] && printf '%s\n' "$sid" > "$W/opencode-$CODE.session"
+  tokens=$(grep -iA1 'tokens used' "$CLOG" | tail -1 | tr -dc '0-9')
+  echo "opencode: exit $rc, model $model, tokens ${tokens:-n/a}, session ${sid:-n/a}"
+  [ "$rc" -eq 124 ] && echo "opencode: TIME LIMIT ${t}s reached"
+  cook2_metric "$TASK" "- $CODE opencode ${2:-exec}: $started → $(cook2_now), exit $rc, model $model, tokens ${tokens:-n/a}"
+}
+run_impl() { if [ "$IMPL" = opencode ]; then run_opencode "$@"; else run_claude "$@"; fi; }
 tree_sig() { { git status --porcelain; git diff; git ls-files -o --exclude-standard -z | xargs -0 cksum 2>/dev/null; } | cksum; }
 
 if [ -n "${COOK2_SKIP_CODEX:-}" ]; then

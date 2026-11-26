@@ -38,10 +38,9 @@ C
 chmod +x "$T/bin/claude" "$T/bin/codex"
 mkdir -p "$T/calls"
 export PATH="$T/bin:$PATH" FAKE_LOG="$T/calls.log" FAKE_DIR="$T/calls" COOK2_SPRINT=S9 COMPOSE_PROJECT_NAME=cook3-phase-test
-unset COOK2_IMPLEMENTER COOK3_COMPLEXITY COOK3_RISK COOK3_MODEL COOK3_EFFORT COOK3_BUDGET_USD COOK2_RESUME COOK2_RESUME_KIND COOK4_CODEX_HOME COOK4_AGENT COOK4_OC_MODEL COOK4_OC_NOSANDBOX COOK4_REAL_CODEX CODEX_HOME   # a cook4 shell must not change what these tests prove
+unset COOK2_IMPLEMENTER COOK2_OC_MODEL COOK2_OC_ENV COOK2_OC_SCRIPT COOK3_COMPLEXITY COOK3_RISK COOK3_MODEL COOK3_EFFORT COOK3_BUDGET_USD COOK2_RESUME COOK2_RESUME_KINDa cook4 shell must not change what these tests prove
 echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01a.md
 echo '{"complexity": "medium"}' > .cook2/S9/state.json
-echo 3 > .cook2/S9/flow
 
 out=$(bash scripts/workflow-stable/phase.sh S9-01 S9-01a cook2/S9-01a-x 2>&1); rc=$?
 W=.cook2/S9/S9-01
@@ -63,7 +62,25 @@ check "a wrong complexity is refused, not turned into medium" \
   '! COOK2_RESUME_KIND=continue COOK2_RESUME="x" COOK3_COMPLEXITY=High bash scripts/workflow-stable/phase.sh S9-01 S9-01a cook2/S9-01a-x >/dev/null 2>&1'
 
 git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null; git switch -q dev 2>/dev/null || git switch -q -c dev origin/dev
-rm -f .cook2/S9/flow "$W/verify-count" "$W/fix-rounds-S9-01a"; : > "$FAKE_LOG"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01b.md
+rm -f "$W/verify-count" "$W/fix-rounds-S9-01a"; : > "$FAKE_LOG"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01b.md
 out=$(bash scripts/workflow-stable/phase.sh S9-01 S9-01b cook2/S9-01b-y 2>&1)
+
+
+# OpenCode implementer (make workflow-stable-oc): the file .cook2/<target>/implementer selects it; a fake opencode.sh stands in.
+git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null; git switch -q dev 2>/dev/null || git switch -q -c dev origin/dev
+cat > "$T/bin/oc.sh" <<'O'
+#!/usr/bin/env bash
+echo "oc $* model=$COOK2_OC_MODEL key=${THIRDPARTY_API_KEY:+set}" >> "$FAKE_LOG"; echo "change" >> impl.txt
+echo "session id: ses_abcdefgh12"; echo "tokens used"; echo 4321
+O
+chmod +x "$T/bin/oc.sh"; echo "THIRDPARTY_API_KEY=k-test" > "$T/oc.env"
+export COOK2_OC_SCRIPT="$T/bin/oc.sh" COOK2_OC_ENV="$T/oc.env"
+echo opencode > .cook2/S9/implementer; echo gpt-6.1-sol > .cook2/S9/oc-model
+rm -f "$W/verify-count" "$W/fix-rounds-S9-01a" "$T"/calls/*; : > "$FAKE_LOG"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01c.md
+out=$(bash scripts/workflow-stable/phase.sh S9-01 S9-01c cook2/S9-01c-z 2>&1); rc=$?
+check "the implementer file selects OpenCode; sol model and key reach it; Claude is not called" \
+  '[ "$rc" = 0 ] && grep -q "implementer: opencode" <<<"$out" && grep -q "^oc exec --sandbox workspace-write" "$FAKE_LOG" && grep -q "model=gpt-6.1-sol key=set" "$FAKE_LOG" && ! grep -q "^claude" "$FAKE_LOG"'
+check "automatic round resumes the OpenCode session" 'grep -q "^oc exec resume ses_abcdefgh12" "$FAKE_LOG" && [ "$(cat "$W/opencode-S9-01c.session")" = ses_abcdefgh12 ] && grep -q "opencode exec" "$W/metrics.md"'
+check "a bad implementer is refused" '! COOK2_IMPLEMENTER=codex bash scripts/workflow-stable/phase.sh S9-01 S9-01c cook2/S9-01c-z >/dev/null 2>&1'
 
 [ "$fails" = 0 ] && echo "phase.test.sh: all ok" || { echo "phase.test.sh: $fails failed"; exit 1; }

@@ -125,7 +125,7 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     if runner_alive "$sp" || [ -d "$(cook2_wt "$sp")" ]; then echo "$sp already has a leader or worktree: not preparing it again" >&2; exit 1; fi
     mkdir -p "$MAIN/.cook2/prep"; : > "$MAIN/.cook2/prep/$sp"
     log="$MAIN/.cook2/lanes/$sp-prep.log"
-    ( cd "$MAIN" && setsid nohup make --no-print-directory workflow-stable-bg T="$sp" MERGE="$( [ "$m" = owner ] && echo owner )" </dev/null >>"$log" 2>&1 & )
+    ( cd "$MAIN" && env ${COOK2_IMPLEMENTER:+COOK2_IMPLEMENTER="$COOK2_IMPLEMENTER"} ${COOK2_OC_MODEL:+COOK2_OC_MODEL="$COOK2_OC_MODEL"} setsid nohup make --no-print-directory workflow-stable-bg T="$sp" MERGE="$( [ "$m" = owner ] && echo owner )" </dev/null >>"$log" 2>&1 & )
     # a sprint leader makes its worktree and runs the checks first: give it up to 3 minutes. The marker is NOT removed on a slow start
     # (a leader that started late without it would code during the previous sprint's gate); `unprep <sprint>` cancels by hand.
     for _i in $(seq 1 "${COOK2_PREP_WAIT_POLLS:-36}"); do runner_alive "$sp" && break; sleep 5; done
@@ -145,7 +145,9 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     "$0" claim "$t" "$t" || exit 1
     rm -f "$MAIN/.cook2/lanes/$t.reap-kept"
     log="$MAIN/.cook2/lanes/$t.log"
-    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
+    # a lane writes its code with the leader's implementer (claude or opencode) and, for opencode, its model
+    lw=$(cook2_wt "$sp"); impl=$(cat "$lw/.cook2/$sp/implementer" 2>/dev/null); ocm=$(head -n 1 "$lw/.cook2/$sp/oc-model" 2>/dev/null)
+    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" ${impl:+COOK2_IMPLEMENTER="$impl"} ${ocm:+COOK2_OC_MODEL="$ocm"} make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
     for _ in 1 2 3 4 5 6; do sleep 5; runner_alive "$t" && break; done
     if runner_alive "$t" || pgrep -f "cook2-runner\.sh $t( |\$)" >/dev/null 2>&1; then
       echo "spawned lane $t (log: $log, Remote Control: cook2-$t)"
