@@ -1,6 +1,6 @@
 # CUS — Hồ sơ khách hàng
 
-Brief: §7 (CRM), §5 (quyền hồ sơ khách), §12 (Khách hàng), §13 (dữ liệu cá nhân) · Phase: 1 · Sprint: S3 (hồ sơ, identities, gộp trùng, timeline, che SĐT, da/sức khỏe + đồng ý); S6 (segment, `opt_outs`); S7 (import/export Excel) · Trạng thái: nháp · Cập nhật: 2026-11-08
+Brief: §7 (CRM), §5 (quyền hồ sơ khách), §12 (Khách hàng), §13 (dữ liệu cá nhân) · Phase: 1 · Sprint: S3 (hồ sơ, identities, gộp trùng, timeline, che SĐT, da/sức khỏe + đồng ý); S6 (segment, `opt_outs`); S7 (US-CUS-12…14: import Excel, export, campaign đã nhận trên timeline) · Trạng thái: nháp · Cập nhật: 2026-11-26
 
 Quy ước chung: khách thuộc **tenant**, một hồ sơ duy nhất trong tenant (`customers` 1–n `customer_identities`). Quyền theo `permissions.md` §2: `customer.view`, `customer.edit` (`assigned`/`branch`/`all`), `customer.phone.full`, `customer.clinical.view`, `customer.clinical.note` (quyền nhạy cảm, tách riêng), `customer.export` (S7). Phạm vi `branch` theo **cơ sở chính** (`customers.primary_branch_id`); `assigned` theo người phụ trách (`customer_assignees`, `permissions.md` §7.1 mục 1). Ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi (bất biến 2). Zalo ID luôn kèm `channel_account_id`; **không gộp khách theo Zalo ID giữa hai tài khoản** khi Q-07 còn mở (bất biến 5). SĐT lưu E.164 + blind index, hiển thị dạng che `09xx xxx 123` khi thiếu `customer.phone.full` (bất biến 7). Không log SĐT đầy đủ, tên khách, dữ liệu da/sức khỏe. Lưu UTC, hiển thị `Asia/Ho_Chi_Minh`. Đã có từ S2: khách tối thiểu tạo từ Zalo (`display_name`, cơ sở chính, identity `zalo_uid`), hàm che SĐT dùng chung (`maskPhone`, `maskPhonesInText`), mã audit `customer.clinical_viewed`, `customer.phone_viewed`.
 
@@ -151,12 +151,60 @@ Giai đoạn này mọi gói `max_branches = 1` (Q-27 hoãn): quy tắc "cơ s�
 
 **Ưu tiên:** Must · **Ước lượng:** S
 
+## US-CUS-12: Import khách từ Excel
+
+**Là** Chủ sở hữu, **tôi muốn** nhập danh sách khách hiện có của spa từ file Excel, **để** không phải gõ lại hồ sơ khi bắt đầu dùng hệ thống (brief §7).
+
+**Tiêu chí nghiệm thu**
+- [ ] Quyền theo Q-66 (4) (đề xuất: quyền mới nhạy cảm `customer.import`, mặc định chỉ Chủ sở hữu `all`, Quản lý có thể được cấp `branch` theo chống leo thang); thiếu → 403. Cơ sở chính của mọi dòng phải trong phạm vi người nhập (cơ sở ngoài phạm vi → dòng lỗi, không lộ cơ sở có tồn tại hay không).
+- [ ] File `.xlsx` (theo Q-66 (1): ≤ 5 MB, ≤ 5.000 dòng, một sheet, dòng tiêu đề theo mẫu tải về); kiểm loại theo nội dung, từ chối macro (`.xlsm`), file mã hóa, công thức; ô bắt đầu bằng `=`, `+`, `-`, `@`, tab, CR được đọc là **chữ**, không bao giờ tính. Giải nén có giới hạn (chống zip bomb, ≤ 50 MB sau giải nén).
+- [ ] Cột nhận: họ tên (bắt buộc), SĐT, ngày sinh, giới tính, nhãn (đã có trong danh mục), nguồn gốc ghi chú, cơ sở chính; **không** có cột Zalo ID, dữ liệu da/sức khỏe, đồng ý, opt-out hay người phụ trách. SĐT chuẩn hóa E.164 + blind index như US-CUS-05; sai → dòng lỗi.
+- [ ] Hai bước: **xem trước** (số dòng hợp lệ, trùng, lỗi theo mã + số dòng; SĐT trong báo cáo luôn che) rồi **xác nhận**; nhập chạy nền theo lô, idempotent theo mã lần nhập (chạy lại không tạo hồ sơ trùng), một lần nhập đang chạy mỗi tenant.
+- [ ] Trùng theo Q-66 (2) (đề xuất: SĐT đã thuộc khách trong tenant → bỏ qua dòng, không ghi đè, không gộp; trùng trong cùng file → giữ dòng đầu); không gộp theo tên; báo cáo kết quả không lộ hồ sơ ngoài phạm vi người nhập ("SĐT đã có trong hệ thống").
+- [ ] Khách nhập có `source = 'import'` (giá trị mới; hiện `CUSTOMER_SOURCES` chỉ `zalo`, `manual`, `booking`), hạng "mới", không có identity Zalo, không hội thoại. **Import không phải đường nhắn tin:** khách import không kích hoạt campaign "Khách mới", chỉ nhận campaign khi đã có hội thoại 1–1 trên tài khoản gửi (US-CMP-09 `no_thread`), không bao giờ được tra `findUser`/gửi lời mời kết bạn hàng loạt (Q-50, Q-66 (3)); test hợp đồng: không route nào nhận mã lần nhập làm đối tượng gửi.
+- [ ] Hạn mức: ≤ 3 lần nhập/ngày/tenant, tổng khách theo gói (cấu hình nền tảng, chỉ siết).
+- [ ] Audit `customer.imported` (mã lần nhập, số dòng theo kết quả; không tên, SĐT); file gốc lưu `tenants/<tenant_id>/imports/…`, xóa sau 7 ngày; log không chứa nội dung ô.
+
+**Ghi chú:** đồng ý xử lý dữ liệu da/sức khỏe (Q-28) và opt-out không nhập từ file; nhân viên ghi trên hồ sơ. **Ưu tiên:** Must · **Ước lượng:** L
+
+## US-CUS-13: Xuất danh sách khách
+
+**Là** Chủ sở hữu, **tôi muốn** xuất danh sách khách theo bộ lọc ra file, **để** lưu trữ hoặc làm việc ngoài hệ thống, và chỉ người được cấp quyền mới làm được (brief §5 mục 4, §7).
+
+**Tiêu chí nghiệm thu**
+- [ ] Cần `customer.export` (quyền nhạy cảm đã có trong danh mục, phạm vi `branch`/`all`; mặc định chỉ Chủ sở hữu `all`, tắt cho Quản lý/Sale/KTV/Bác sỹ); thiếu → 403; nút "Xuất" không hiện cho người không có quyền.
+- [ ] Phạm vi dòng = **giao** của phạm vi `customer.view` và `customer.export` (theo cơ sở chính); bộ lọc như US-CUS-01; khách đã gộp không xuất. Test 4 ca (`permissions.md` §8) + tenant khác.
+- [ ] Định dạng theo Q-67 (1) (đề xuất `.xlsx`; demo "Xuất CSV" đổi theo lựa chọn); cột: họ tên, SĐT, cơ sở chính, nhãn, hạng, giai đoạn, nguồn, ngày tạo, người phụ trách. **Không bao giờ** có dữ liệu da/sức khỏe, nội dung tin, Zalo ID, ghi chú.
+- [ ] SĐT theo Q-67 (2) (đề xuất: luôn che `09xx xxx 123` trong file ở S7, kể cả người có `customer.phone.full`); audit ghi `fullPhone` đúng giá trị thực.
+- [ ] Chống công thức độc: mọi ô chữ ghi kiểu **text**; giá trị bắt đầu bằng `=`, `+`, `-`, `@`, tab, CR được thêm `'` (CSV) hoặc lưu text (xlsx); test với tên khách `=HYPERLINK(...)`.
+- [ ] Giới hạn: ≤ 20.000 dòng/lần, ≤ 5 lần/ngày/người (Q-67 (3)); tạo nền, file ở `tenants/<tenant_id>/exports/…`, tải bằng URL ký ≤ 5 phút chỉ cho người xuất, xóa sau 24 giờ; `Cache-Control: no-store`.
+- [ ] Audit `customer.exported` (đã có trong `audit-entry.ts`: `format`, `rowCount`, `branchIds`, `fields`, `fullPhone`) **cùng transaction** với lúc tạo yêu cầu xuất; ghi audit lỗi → không tạo file.
+
+**Ưu tiên:** Must · **Ước lượng:** M
+
+## US-CUS-14: Campaign đã nhận trên hồ sơ và timeline
+
+**Là** Sale, **tôi muốn** thấy khách đã nhận campaign nào và khi nào, **để** không nhắn trùng ý campaign (brief §7 "Lịch sử: … campaign đã nhận").
+
+**Tiêu chí nghiệm thu**
+- [ ] Nguồn mục timeline mới "Campaign" (qua giao diện nguồn mục của US-CUS-07, không sửa lõi): tên campaign, thời điểm gửi, trạng thái tin; chỉ tin `sent`/`failed`, không mục `skipped`.
+- [ ] Hiện cho người có `customer.view` phủ khách; tên campaign chỉ khi người xem có `campaign.create`/`campaign.approve` phủ cơ sở campaign, không thì "Campaign"; nội dung tin chỉ theo `chat.view` (hộp chat).
+
+**Ưu tiên:** Could · **Ước lượng:** S
+
 ## Ngoài phạm vi S3
 
-- Import/export Excel (`customer.export`): S7. Segment động: S6. Danh sách không nhận (`opt_outs`): S6.
-- Lịch sử lịch hẹn, dịch vụ/liệu trình đã làm, số buổi còn lại, campaign đã nhận: S4–S7 (timeline chừa nguồn mục).
+- Import/export Excel (`customer.export`): S7 (US-CUS-12, -13). Segment động: S6. Danh sách không nhận (`opt_outs`): S6.
+- Lịch sử lịch hẹn, dịch vụ/liệu trình đã làm, số buổi còn lại: S4–S5; campaign đã nhận: S7 (US-CUS-14).
 - Quyền xóa dữ liệu khách theo yêu cầu (brief §13): chưa xếp sprint; cần cùng câu trả lời Q-28 (3).
+
+## Ngoài phạm vi S7
+
+- Import cập nhật/ghi đè hồ sơ có sẵn, import identity Zalo, đồng ý, opt-out, dữ liệu da/sức khỏe (Q-66).
+- Xuất dữ liệu da/sức khỏe, xuất SĐT đầy đủ (Q-67), xuất danh sách người nhận campaign (Q-65).
+- Xuất dữ liệu của một khách theo yêu cầu của chính khách (brief §13): đi cùng quyền xóa dữ liệu, chưa xếp sprint.
 
 ## Câu hỏi mở
 
 - Q-07 (gộp theo Zalo ID giữa hai tài khoản), Q-27 (khách thuộc tenant khi mở nhiều cơ sở, hoãn), Q-28 (đồng ý xử lý dữ liệu da/sức khỏe) trong `open-questions.md`.
+- Mới (S7, 26/11): Q-66 import (định dạng, trùng, khách import và campaign, quyền), Q-67 export (định dạng, SĐT trong file, giới hạn). **Chủ dự án chốt 26/11/2026: làm theo đề xuất.**
