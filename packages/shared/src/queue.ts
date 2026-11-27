@@ -115,6 +115,15 @@ export const JOB_CATALOGUE = {
   'auth.token_cleanup': { queue: 'maintenance', data: { 1: jobData({}) } },
   // Expired booking holds are cleaned per tenant in bounded batches (S4-06b).
   'booking.hold_cleanup': { queue: 'maintenance', data: { 1: jobData({}) } },
+  // S7-15a: customer export jobs contain only the export row id; filters and files stay private.
+  'customer.export': {
+    queue: 'maintenance',
+    data: { 1: jobData({ exportId: uuid }) },
+  },
+  'customer.file_purge': {
+    queue: 'maintenance',
+    data: { 1: z.strictObject({ kind: z.literal('export'), id: uuid }) },
+  },
   'message.send': {
     queue: 'send',
     data: { 1: jobData({ messageId: uuid, priority: z.enum(['manual', 'reminder', 'campaign']) }) },
