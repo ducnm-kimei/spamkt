@@ -6,7 +6,8 @@ export interface ZipFixtureEntry {
   method?: 0 | 8;
   flags?: number;
   localExtra?: Uint8Array | string;
-  dataDescriptor?: boolean;
+  /** `true` writes a signed 16-byte descriptor; given bytes are written verbatim. */
+  dataDescriptor?: boolean | Uint8Array;
   declaredSize?: number;
   offset?: number;
   zip64?: bigint;
@@ -34,7 +35,7 @@ export function buildZip(
     const compressed = method === 8 ? deflateRawSync(data) : data;
     const localExtra = bytes(entry.localExtra ?? new Uint8Array());
     const dataDescriptor = entry.dataDescriptor ?? false;
-    const flags = (entry.flags ?? 0) | 0x800 | (dataDescriptor ? 0x8 : 0);
+    const flags = (entry.flags ?? 0) | 0x800 | (dataDescriptor === false ? 0 : 0x8);
     const declared =
       entry.zip64 === undefined ? (entry.declaredSize ?? data.byteLength) : 0xffffffff;
     const crc = crc32(data);
@@ -43,15 +44,18 @@ export function buildZip(
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(flags, 6);
     local.writeUInt16LE(method, 8);
-    local.writeUInt32LE(dataDescriptor ? 0 : crc, 14);
-    local.writeUInt32LE(dataDescriptor ? 0 : compressed.byteLength, 18);
-    local.writeUInt32LE(dataDescriptor ? 0 : declared, 22);
+    local.writeUInt32LE(dataDescriptor !== false ? 0 : crc, 14);
+    local.writeUInt32LE(dataDescriptor !== false ? 0 : compressed.byteLength, 18);
+    local.writeUInt32LE(dataDescriptor !== false ? 0 : declared, 22);
     local.writeUInt16LE(name.byteLength, 26);
     local.writeUInt16LE(localExtra.byteLength, 28);
     name.copy(local, 30);
     localExtra.copy(local, 30 + name.byteLength);
-    const descriptor = dataDescriptor ? Buffer.alloc(16) : Buffer.alloc(0);
-    if (dataDescriptor) {
+    const descriptor =
+      typeof dataDescriptor === 'boolean'
+        ? Buffer.alloc(dataDescriptor ? 16 : 0)
+        : Buffer.from(dataDescriptor);
+    if (dataDescriptor === true) {
       descriptor.writeUInt32LE(0x08074b50, 0);
       descriptor.writeUInt32LE(crc, 4);
       descriptor.writeUInt32LE(compressed.byteLength, 8);

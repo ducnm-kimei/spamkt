@@ -1,4 +1,5 @@
 import { inspect } from 'node:util';
+import { crc32 } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { XLSX_LIMITS, XlsxError } from '../../src/platform/xlsx/errors.js';
 import { openXlsxPackage } from '../../src/platform/xlsx/package.js';
@@ -22,6 +23,25 @@ async function readAll(
   const chunks: Buffer[] = [];
   for await (const chunk of zip.read(name)) chunks.push(chunk);
   return Buffer.concat(chunks);
+}
+
+function descriptor(
+  data: string,
+  options: {
+    signed: boolean;
+    width: 4 | 8;
+    wrong?: 'crc' | 'compressedSize' | 'uncompressedSize';
+  },
+): Buffer {
+  const { signed, width, wrong } = options;
+  const start = signed ? 4 : 0;
+  const out = Buffer.alloc(start + 4 + 2 * width);
+  if (signed) out.writeUInt32LE(0x08074b50, 0);
+  out.writeUInt32LE((crc32(data) ^ (wrong === 'crc' ? 1 : 0)) >>> 0, start);
+  // Writing the low 32 bits leaves the high half of a zip64 size at zero.
+  out.writeUInt32LE(data.length + (wrong === 'compressedSize' ? 1 : 0), start + 4);
+  out.writeUInt32LE(data.length + (wrong === 'uncompressedSize' ? 1 : 0), start + 4 + width);
+  return out;
 }
 
 async function* xmlChunks(value: Uint8Array, split = value.byteLength): AsyncGenerator<Uint8Array> {
@@ -167,16 +187,35 @@ describe('bounded XLSX ZIP container', () => {
     await reason(readAll(zip, 'missing'), 'invalid_workbook');
   });
 
-  it.each(['local header', 'deflate data'] as const)(
-    'sanitizes invalid %s errors',
-    async (kind) => {
-      const input = buildZip([{ name: 'a', data: 'data' }]);
-      if (kind === 'local header') input.writeUInt16LE(0xffff, 26);
-      else input[31] = 0x07; // BFINAL=1 with the reserved DEFLATE block type.
-      const zip = await openXlsxZip(input);
-      await reason(readAll(zip, 'a'), 'corrupt_zip');
-    },
-  );
+  it('sanitizes invalid local header errors', async () => {
+    const input = buildZip([{ name: 'a', data: 'data' }]);
+    input.writeUInt16LE(0xffff, 26);
+    await reason(openXlsxZip(input), 'corrupt_zip');
+  });
+
+  it('sanitizes invalid deflate data errors', async () => {
+    const input = buildZip([{ name: 'a', data: 'data' }]);
+    input[31] = 0x07; // BFINAL=1 with the reserved DEFLATE block type.
+    const zip = await openXlsxZip(input);
+    await reason(readAll(zip, 'a'), 'corrupt_zip');
+  });
+
+  it('rejects a local header without the local file signature', async () => {
+    const input = buildZip([
+      { name: 'a', data: 'A', method: 0 },
+      { name: 'b', data: 'B', method: 0 },
+    ]);
+    input.writeUInt32LE(0, 32); // B: local header starts at 32.
+    await reason(openXlsxZip(input), 'corrupt_zip');
+  });
+
+  it('rejects a last record that runs into the central directory through its local extra', async () => {
+    const input = buildZip([{ name: 'a', data: 'A', method: 0 }]);
+    // Real layout: record [0,32), central directory from 32. Claiming 4 local extra bytes
+    // moves the data to [35,36), still inside the input but inside the central directory.
+    input.writeUInt16LE(4, 28);
+    await reason(openXlsxZip(input), 'corrupt_zip');
+  });
 
   it('rejects a local-extra overlap: A occupies [0,40), but B claims offset 32', async () => {
     const localExtra = Buffer.from([0xfe, 0xca, 0x04, 0x00, 0xde, 0xad, 0xbe, 0xef]);
@@ -218,6 +257,44 @@ describe('bounded XLSX ZIP container', () => {
       buildZip([{ name: 'descriptor', data: 'descriptor data', method: 0, dataDescriptor: true }]),
     );
     expect((await readAll(withDescriptor, 'descriptor')).toString()).toBe('descriptor data');
+  });
+
+  it.each([
+    ['unsigned 12-byte', false, 4],
+    ['signed zip64 24-byte', true, 8],
+    ['unsigned zip64 20-byte', false, 8],
+  ] as const)('accepts and reads an %s data descriptor', async (_form, signed, width) => {
+    const zip = await openXlsxZip(
+      buildZip([
+        { name: 'a', data: 'A', method: 0, dataDescriptor: descriptor('A', { signed, width }) },
+        { name: 'b', data: 'B', method: 0 },
+      ]),
+    );
+    expect((await readAll(zip, 'a')).toString()).toBe('A');
+    expect((await readAll(zip, 'b')).toString()).toBe('B');
+  });
+
+  it.each(['crc', 'compressedSize', 'uncompressedSize'] as const)(
+    'rejects a data descriptor whose %s differs from the central directory',
+    async (field) => {
+      for (const signed of [true, false]) {
+        const input = buildZip([
+          {
+            name: 'a',
+            data: 'A',
+            method: 0,
+            dataDescriptor: descriptor('A', { signed, width: 4, wrong: field }),
+          },
+        ]);
+        await reason(openXlsxZip(input), 'corrupt_zip');
+      }
+    },
+  );
+
+  it('rejects a data descriptor that runs into the central directory', async () => {
+    const input = buildZip([{ name: 'a', data: 'A', method: 0, dataDescriptor: new Uint8Array() }]);
+    // Bit 3 is set but no descriptor exists: the bytes after the data are the central directory.
+    await reason(openXlsxZip(input), 'corrupt_zip');
   });
 
   it('rejects duplicate names, unsafe paths, overlapping records and unsupported methods', async () => {

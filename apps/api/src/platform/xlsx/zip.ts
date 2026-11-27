@@ -1,6 +1,7 @@
 import type { Readable } from 'node:stream';
 import yauzl from 'yauzl';
 import { XLSX_LIMITS, XlsxError, type XlsxLimits } from './errors.js';
+import { hasDisjointRecords } from './records.js';
 
 export interface XlsxZip {
   readonly names: readonly string[];
@@ -43,10 +44,22 @@ export async function openXlsxZip(
     zipFailure(error);
   }
 
+  // yauzl's cursor (not in its types) is the central directory start it parsed from the end
+  // records, as long as no entry has been read yet. Fail closed if it is ever absent.
+  const centralDirectoryStart = (archive as unknown as { readEntryCursor?: unknown })
+    .readEntryCursor;
+
   const entries = new Map<string, yauzl.Entry>();
   let declaredTotal = 0;
   try {
     if (archive.entryCount > limits.maxEntries) fail('too_many_entries');
+    if (
+      typeof centralDirectoryStart !== 'number' ||
+      !Number.isSafeInteger(centralDirectoryStart) ||
+      centralDirectoryStart < 0 ||
+      centralDirectoryStart > bytes.byteLength
+    )
+      fail('corrupt_zip');
     for await (const entry of archive.eachEntry()) {
       const name = entry.fileName;
       const folded = name.toLowerCase();
@@ -78,19 +91,8 @@ export async function openXlsxZip(
       entries.set(folded, entry);
     }
 
-    const sorted = [...entries.values()].sort(
-      (left, right) => left.relativeOffsetOfLocalHeader - right.relativeOffsetOfLocalHeader,
-    );
-    for (let index = 0; index < sorted.length; index++) {
-      const current = sorted[index]!;
-      const end =
-        BigInt(current.relativeOffsetOfLocalHeader) +
-        30n +
-        BigInt(current.fileNameLength) +
-        BigInt(current.compressedSize);
-      const nextOffset = sorted[index + 1]?.relativeOffsetOfLocalHeader;
-      if (end > BigInt(nextOffset ?? bytes.byteLength)) fail('corrupt_zip');
-    }
+    if (!hasDisjointRecords(bytes, [...entries.values()], centralDirectoryStart))
+      fail('corrupt_zip');
   } catch (error) {
     archive.close();
     if (error instanceof XlsxError) throw error;
