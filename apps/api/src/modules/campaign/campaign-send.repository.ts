@@ -10,8 +10,9 @@
 // UPDATE (ordered by id) → messages; none on channel_accounts (zalo-channel gotcha #456). The
 // customer lock serializes with a merge (which locks both customers before moving conversations)
 // and with ingest; the thread locks serialize with a staff reply (writeQueued locks its
-// conversation). Every fact (merged, thread owner, opt-out, open thread, 24h contact) is read
-// after those locks, so the checks and the message see the same profile and threads.
+// conversation). Every fact (merged, thread owner, same campaign on the lineage, opt-out, open
+// thread, 24h contact) is read after those locks, so the checks and the message see the same
+// profile and threads.
 import {
   type CampaignDeferReason,
   type CampaignSkipReason,
@@ -30,7 +31,11 @@ import { queueCampaignMessage } from '../chat/send/outbound.repository.js';
 import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
 import type { CampaignRow } from './campaign.repository.js';
 import { campaignGate } from './campaign-dispatch.repository.js';
-import { CAMPAIGN_QUEUED_MAX_MS, feedRules } from './campaign-feed.repository.js';
+import {
+  CAMPAIGN_QUEUED_MAX_MS,
+  feedRules,
+  lineageAlreadyReached,
+} from './campaign-feed.repository.js';
 import { contactFacts } from './segment-preview.repository.js';
 
 /** The campaign message key of one recipient (decision 42): UUID v5 of (campaign, customer). */
@@ -258,6 +263,7 @@ export async function prepareCampaignSend(
   const thread = await tx.execute<{ customer: string | null }>(sql`SELECT
       customer_id::text AS customer FROM conversations WHERE id = ${r.conversation}::uuid`);
   if (thread.rows[0]?.customer !== r.customer) return skip('merged');
+  if (await lineageAlreadyReached(tx, campaignId, r.customer)) return skip('merged');
 
   const [facts] = await contactFacts(tx, [r.customer], accountId);
   const lastContact = facts?.lastContactAt ?? null;

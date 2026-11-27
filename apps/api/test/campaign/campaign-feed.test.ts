@@ -240,6 +240,67 @@ it('skips a recipient whose profile was merged after the snapshot', async () => 
   expect(await sendJobs(c.id)).toEqual([]);
 });
 
+it('skips a kept profile whose merged profile already got this campaign', async () => {
+  const day = freshDay();
+  const x = await customer(day);
+  const c = await snapshotted(day);
+  const child = await customer(freshDay(), { merged: x.id });
+  await w.exec(
+    `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id,
+       conversation_id, status, message_id, message_sent_at, queued_at, decided_at)
+     VALUES ($1, $2, $3, $4, $5, $6, 'sent', $7, now(), now() - interval '1 hour', now())`,
+    [uuidv7(), w.tenant, c.id, w.accA, child.id, child.conversation, uuidv7()],
+  );
+  await run(c.id);
+  const rows = await w.rows<Row>(sql`SELECT id::text AS id, customer_id::text AS customer,
+      status, reason_code AS reason FROM campaign_recipients WHERE campaign_id = ${c.id}::uuid`);
+  expect(rows.find((r) => r.customer === x.id)).toMatchObject({
+    status: 'skipped',
+    reason: 'merged',
+  });
+  expect(await sendJobs(c.id)).toEqual([]);
+});
+
+it("a merged profile's row without a message does not block the kept one", async () => {
+  const day = freshDay();
+  const x = await customer(day);
+  const c = await snapshotted(day);
+  const child = await customer(freshDay(), { merged: x.id });
+  await w.exec(
+    `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id,
+       conversation_id, status, queued_at)
+     VALUES ($1, $2, $3, $4, $5, $6, 'queued', now() - interval '1 hour')`,
+    [uuidv7(), w.tenant, c.id, w.accA, child.id, child.conversation],
+  );
+  await run(c.id);
+  const rows = await recipients(c.id);
+  const kept = rows.find((r) => r.customer === x.id);
+  expect(kept).toMatchObject({ status: 'queued', reason: null });
+  expect(await sendJobs(c.id)).toEqual([{ recipient: kept!.id, n: 1, account: w.accA }]);
+});
+
+it('a message of another campaign on the lineage only counts toward the cap', async () => {
+  const day = freshDay();
+  const x = await customer(day);
+  const c = await snapshotted(day);
+  const child = await customer(freshDay(), { merged: x.id });
+  const old = await w.create('ma');
+  await w.force(old.id, 'cancelled');
+  await w.exec(
+    `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id,
+       conversation_id, status, message_id, message_sent_at, queued_at, decided_at)
+     VALUES ($1, $2, $3, $4, $5, $6, 'sent', $7, now(), now() - interval '1 hour', now())`,
+    [uuidv7(), w.tenant, old.id, w.accA, child.id, child.conversation, uuidv7()],
+  );
+  await run(c.id);
+  const rows = await w.rows<Row>(sql`SELECT id::text AS id, customer_id::text AS customer,
+      status, reason_code AS reason FROM campaign_recipients WHERE campaign_id = ${c.id}::uuid`);
+  expect(rows).toEqual([
+    expect.objectContaining({ customer: x.id, status: 'queued', reason: null }),
+  ]);
+  expect(await sendJobs(c.id)).toEqual([{ recipient: rows[0]!.id, n: 1, account: w.accA }]);
+});
+
 it('skips a recipient merged by a transaction that commits while the feed waits on its lock', async () => {
   const day = freshDay();
   const x = await customer(day);
