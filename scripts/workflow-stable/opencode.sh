@@ -121,11 +121,15 @@ if [ "${COOK2_OC_NOSANDBOX:-}" != 1 ]; then
   for d in .cook2 .claude .git; do [ -e "$workdir/$d" ] && bw+=(--ro-bind "$workdir/$d" "$workdir/$d"); done
   # git inside the sandbox (add, commit, restore, stash on THIS worktree's branch): the worktree's own git dir, the shared object
   # store and the cook2/* branch refs (+ their reflogs) are writable. Config, hooks, every other ref and packed-refs stay read-only,
-  # and there is no network credential in the sandbox ($HOME is a tmpfs), so it cannot push: ship.sh pushes outside.
+  # and there is no network credential in the sandbox ($HOME is a tmpfs), so it cannot push: ship.sh pushes outside. Known and accepted: the
+  # cook2/* ref directory is shared, so a run could move the branch of a parallel lane (that lane's PR still goes through verify and review).
   gdir=$(git -C "$workdir" rev-parse --absolute-git-dir 2>/dev/null); cdir=$(git -C "$workdir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
   if [ -n "$gdir" ] && [ -n "$cdir" ]; then
     mkdir -p "$cdir/refs/heads/cook2" "$cdir/logs/refs/heads/cook2" 2>/dev/null
     for d in "$gdir" "$cdir/objects" "$cdir/refs/heads/cook2" "$cdir/logs/refs/heads/cook2"; do [ -d "$d" ] && bw+=(--bind "$d" "$d"); done
+    # commondir and gitdir decide which config/hooks git reads when it runs OUTSIDE the sandbox (phase.sh, ship.sh): a run that could repoint
+    # them (to a directory it wrote in the worktree) would get a core.fsmonitor/hooksPath command executed with the owner's rights. Read-only.
+    for d in commondir gitdir; do [ -e "$gdir/$d" ] && bw+=(--ro-bind "$gdir/$d" "$gdir/$d"); done
   fi
   [ -S /var/run/docker.sock ] && bw+=(--ro-bind /dev/null "$(readlink -f /var/run/docker.sock)")
   [ -d "/run/user/$(id -u)" ] && bw+=(--tmpfs "/run/user/$(id -u)")
