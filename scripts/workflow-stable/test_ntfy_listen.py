@@ -72,6 +72,27 @@ class Parse(unittest.TestCase):
         self.assertIn("MERGED", out)
 
 
+class Reply(unittest.TestCase):
+    def test_reply_headers_are_latin1_safe(self):
+        sent = {}
+        orig = nl.urllib.request.urlopen
+
+        class Resp:
+            def read(self): return b""
+
+        def fake(req, timeout=0):
+            sent["headers"] = dict(req.header_items())
+            return Resp()
+
+        nl.urllib.request.urlopen = fake
+        try:
+            nl.post("http://x.invalid/t", "đã chạy: lệnh")
+        finally:
+            nl.urllib.request.urlopen = orig
+        for v in sent["headers"].values():
+            v.encode("latin-1")   # raises if a header holds a non-latin-1 character (http.client would refuse the request)
+
+
 class Fresh(unittest.TestCase):
     def msg(self, **kw):
         return {"event": "message", "id": "a1", "time": 1000, "message": "status", **kw}
