@@ -39,7 +39,8 @@
 #   S5-16e: then SMOKE_MODE=e2e-setup-s5b (leave, shifts and booking link fixtures): 50 the S5b driver
 #   setup; 51-57 s5b-roster, s5b-enable, s5b-customer, s5b-leave, s5b-approve, s5b-affected, s5b-myday.
 #   S6-15f: then SMOKE_MODE=e2e-setup-s6 (campaign plan, staff and an assigned customer thread):
-#   60 the S6 driver setup; the S6 browser spec follows in S6-15g.
+#   60 the S6 driver setup; S6-15g campaign browser flow: 61 s6-login, 62 s6-segment,
+#   63 s6-campaign, 64 s6-approve, 65 s6-send, 66 s6-reply, 67 s6-stop, 68 s6-label.
 #   Always afterwards: handoffs and the push record removed, the e2e worker removed and the dev
 #   worker started again (also after a failure, with the e2e worker's last log lines printed: codes,
 #   no secrets).
@@ -237,7 +238,7 @@ $COMPOSE run --rm --build --no-deps -e E2E_HANDOFF="$HANDOFF" \
   -e E2E_STEP_TIMEOUT_S="${E2E_STEP_TIMEOUT_S:-${SMOKE_STEP_TIMEOUT_S:-60}}" \
   -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" e2e-zalo \
   zalo-connect-reply.spec.mjs s3-inbox-flow.spec.mjs s4-booking-flow.spec.mjs \
-  s5-schedule-flow.spec.mjs s5-leave-flow.spec.mjs >"$E2E_OUT" 2>&1
+  s5-schedule-flow.spec.mjs s5-leave-flow.spec.mjs s6-campaign-flow.spec.mjs >"$E2E_OUT" 2>&1
 rc=$?
 cat "$E2E_OUT"
 if [ "$rc" -eq 0 ]; then log "e2e PASSED"; exit 0; fi
@@ -284,6 +285,14 @@ case "$step" in
   s5b-affected) code=56 ;;
   s5b-myday) code=57 ;;
   s6-setup) code=60 ;;
+  s6-login) code=61 ;;
+  s6-segment) code=62 ;;
+  s6-campaign) code=63 ;;
+  s6-approve) code=64 ;;
+  s6-send) code=65 ;;
+  s6-reply) code=66 ;;
+  s6-stop) code=67 ;;
+  s6-label) code=68 ;;
   *) code=1 step="${step:-unknown}" ;;
 esac
 fail "$code" "e2e step $step"

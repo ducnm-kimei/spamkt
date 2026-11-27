@@ -496,3 +496,178 @@ test('campaign UI changes select the browser gate without widening it to custome
   for (const file of ['apps/web/components/customer/x.tsx', 'apps/api/src/modules/campaign/x.ts'])
     assert.equal(paths.test(file), false, file);
 });
+
+for (const [step, code] of [
+  ['s6-login', 61], ['s6-segment', 62], ['s6-campaign', 63], ['s6-approve', 64],
+  ['s6-send', 65], ['s6-reply', 66], ['s6-stop', 67], ['s6-label', 68],
+]) {
+  test(`S6 failure at ${step} maps to exit ${code}`, () => {
+    const mapping = source.slice(source.indexOf('case "$step" in'));
+    const result = spawnSync('sh', ['-c', `fail() { exit "$1"; }\n${mapping}`], {
+      env: { ...process.env, step }, encoding: 'utf8',
+    });
+    assert.equal(result.status, code, step);
+  });
+}
+
+test('the S6 campaign spec runs last in the browser command', () => {
+  const browser = source.slice(source.indexOf('log "e2e: the browser'), source.indexOf('case "$step" in'));
+  assert.match(browser, /s5-leave-flow\.spec\.mjs\s+s6-campaign-flow\.spec\.mjs\s+>"\$E2E_OUT"/);
+});
+
+const campaignSpec = () => readFileSync(new URL('./s6-campaign-flow.spec.mjs', import.meta.url), 'utf8');
+
+test('S6 uses the conservative Vietnam send window at both margins', () => {
+  const spec = campaignSpec();
+  const code = spec.slice(spec.indexOf('const vnClock ='), spec.indexOf('/** The real UI'));
+  const inside = vm.runInNewContext(`${code}\ninSendWindow;`, { Intl, Date });
+  for (const [hm, expected] of [
+    ['00:00', false], ['07:59', false], ['08:00', false], ['08:04', false], ['08:05', true],
+    ['19:39', true], ['19:40', false], ['19:59', false], ['20:00', false], ['23:59', false],
+  ]) assert.equal(inside(Date.parse(`2026-11-27T${hm}:00+07:00`)), expected, hm);
+});
+
+test('S6 scheduling respects the branch lead time and rolls over the Vietnam date', () => {
+  const spec = campaignSpec();
+  const code = spec.slice(spec.indexOf('function earliestStart('), spec.indexOf('/** The wizard'));
+  const choose = vm.runInNewContext(`${code}\nearliestStart;`, { Date });
+  const options = Array.from({ length: 24 }, (_, n) => `${String(8 + Math.floor(n / 2)).padStart(2, '0')}:${n % 2 ? '30' : '00'}`);
+  for (const [hm, leadMs, date, time] of [
+    ['07:39:59', 1_200_000, '2026-11-27', '08:00'], ['07:40:00', 1_200_000, '2026-11-27', '08:00'],
+    ['07:45:00', 1_200_000, '2026-11-27', '08:30'], ['07:59:00', 1_200_000, '2026-11-27', '08:30'],
+    ['08:04:00', 1_200_000, '2026-11-27', '08:30'], ['08:05:00', 30_000, '2026-11-27', '08:30'],
+    ['19:10:00', 1_200_000, '2026-11-27', '19:30'], ['19:10:01', 1_200_000, '2026-11-28', '08:00'],
+    ['19:29:00', 30_000, '2026-11-27', '19:30'], ['19:29:45', 30_000, '2026-11-28', '08:00'],
+    ['19:40:00', 1_200_000, '2026-11-28', '08:00'], ['23:59:00', 1_200_000, '2026-11-28', '08:00'],
+  ]) {
+    const selected = choose(options, Date.parse(`2026-11-27T${hm}+07:00`), leadMs);
+    assert.equal(selected.date, date, hm);
+    assert.equal(selected.time, time, hm);
+    assert.equal(selected.ms, Date.parse(`${date}T${time}:00+07:00`), hm);
+  }
+});
+
+function campaignTiming(stepMs, inside, now) {
+  const spec = campaignSpec();
+  const helpers = spec.slice(spec.indexOf('function earliestStart('), spec.indexOf('/** The wizard'));
+  const campaign = spec.slice(spec.indexOf("await step('s6-campaign'"), spec.indexOf("await step('s6-approve'"));
+  const timing = campaign.slice(campaign.indexOf('const now = Date.now();'), campaign.indexOf('const rewrites ='));
+  const slot = campaign.split('\n').find((line) => line.includes('const start = earliestStart('));
+  assert.ok(slot);
+  class Clock extends Date { static now() { return now; } }
+  return vm.runInNewContext(`${helpers}
+    const chooseSlot = earliestStart;
+    let chosenLead;
+    earliestStart = (options, now, lead) => {
+      chosenLead = lead;
+      return chooseSlot(options, now, lead);
+    };
+    ${timing}
+    ${slot}
+    ({ fixedStartsAt, start, chosenLead });`, {
+    STEP_MS: stepMs, Date: Clock, inside, sentCount: undefined, inSendWindow: () => inside,
+    options: Array.from({ length: 24 }, (_, n) => `${String(8 + Math.floor(n / 2)).padStart(2, '0')}:${n % 2 ? '30' : '00'}`),
+  });
+}
+
+test('S6 inside start and UI slot share the step-based lead capped at 15 minutes', () => {
+  const now = Date.parse('2026-11-27T19:39:00+07:00');
+  for (const [stepMs, lead] of [
+    [60_000, 150_000], [1_000, 32_000], [300_000, 630_000], [435_000, 900_000], [600_000, 900_000],
+  ]) {
+    const plan = campaignTiming(stepMs, true, now);
+    assert.equal(plan.fixedStartsAt, new Date(now + lead).toISOString(), `fixed start, STEP_MS=${stepMs}`);
+    assert.equal(plan.chosenLead, lead, `UI lead, STEP_MS=${stepMs}`);
+    assert.ok(plan.start.ms >= now + lead);
+    assert.ok(Date.parse(plan.fixedStartsAt) < Date.parse('2026-11-27T20:00:00+07:00'));
+  }
+});
+
+test('S6 outside slot covers the full test budget with a 20-minute floor', () => {
+  const now = Date.parse('2026-11-27T07:45:00+07:00');
+  for (const [stepMs, lead, time] of [
+    [1_000, 1_200_000, '08:30'], [60_000, 1_200_000, '08:30'],
+    [120_000, 1_260_000, '08:30'], [600_000, 5_100_000, '09:30'],
+  ]) {
+    const plan = campaignTiming(stepMs, false, now);
+    assert.equal(plan.chosenLead, lead, `outside lead, STEP_MS=${stepMs}`);
+    assert.equal(plan.fixedStartsAt, null);
+    assert.equal(plan.start.time, time);
+    assert.ok(plan.start.ms >= now + lead);
+  }
+});
+
+test('S6 start rewrite changes only string startsAt on campaign creates and updates', async () => {
+  const spec = campaignSpec();
+  const begin = spec.indexOf('async function rewriteStartsAt(');
+  assert.notEqual(begin, -1, 'the inside-window timing rewrite must exist');
+  const code = spec.slice(begin, spec.indexOf('/** The wizard'));
+  const install = vm.runInNewContext(`${code}\nrewriteStartsAt;`, { URL });
+  let handler, pattern;
+  const fixed = '2026-11-27T01:07:00.000Z';
+  const count = await install({ route: async (matcher, fn) => { pattern = matcher; handler = fn; } }, fixed);
+  let changed = 0;
+  for (const [method, path, body, rewrite] of [
+    ['POST', '/api/campaigns', { name: 'Fixture', startsAt: '2026-11-28T01:00:00.000Z', segmentId: id(1) }, true],
+    ['PATCH', `/api/campaigns/${id(2)}`, { version: 1, startsAt: '2026-11-28T01:30:00.000Z', template: 'Fixture' }, true],
+    ['POST', '/api/campaigns', { name: 'Draft', startsAt: null }, false],
+    ['PATCH', `/api/campaigns/${id(2)}`, { version: 2, name: 'Fixture' }, false],
+    ['GET', '/api/campaigns', undefined, false],
+    ['DELETE', `/api/campaigns/${id(2)}`, { startsAt: 'unchanged' }, false],
+    ['POST', `/api/campaigns/${id(2)}/submit`, { version: 3 }, false],
+  ]) {
+    let continued = false, overrides;
+    const before = JSON.stringify(body);
+    const url = `http://e2e.spa.localhost${path}`;
+    if (pattern.test(url)) await handler({
+      request: () => ({ method: () => method, url: () => url, postDataJSON: () => body }),
+      continue: async (options) => { continued = true; overrides = options; },
+    });
+    if (rewrite) {
+      assert.equal(continued, true);
+      assert.deepEqual(JSON.parse(overrides.postData), { ...body, startsAt: fixed });
+      assert.deepEqual(Object.keys(overrides), ['postData']);
+      changed += 1;
+    } else assert.equal(overrides, undefined);
+    assert.equal(JSON.stringify(body), before, 'the original body is not mutated');
+    assert.equal(count(), changed);
+  }
+  assert.equal(count(), 2);
+});
+
+test('S6 handoff is consumed once and rejects duplicate actors or an invalid account', () => {
+  const spec = campaignSpec();
+  const code = spec.slice(spec.indexOf('const isPerson ='), spec.indexOf('const step = async'));
+  const fixture = () => ({ tenantId: id(1), accountId: id(2), conversationId: id(8), customerId: id(9),
+    customerUid: '9000000000000000001', host: 'e2e.spa.localhost', owner: person(3), manager: person(4), saleA: person(5) });
+  const consume = (data, removed) => vm.runInNewContext(`${code}\ntakeHandoff();`, {
+    UUID: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    HANDOFF_DIR: '/zalodata/scripted-zca/e2e/', ROOT_DOMAIN: 'spa.localhost', resolve: (file) => file,
+    process: { env: { E2E_S6_HANDOFF: '/zalodata/scripted-zca/e2e/test-s6.json' } },
+    readFileSync: () => JSON.stringify(data), rmSync: (file) => removed.push(file),
+  });
+  const removed = [];
+  assert.equal(consume(fixture(), removed).accountId, id(2));
+  for (const change of [
+    (h) => { h.saleA.userId = h.manager.userId.toUpperCase(); },
+    (h) => { h.manager.login = h.owner.login.toUpperCase(); },
+    (h) => { h.accountId = '../other-account'; },
+  ]) {
+    const data = fixture();
+    change(data);
+    assert.throws(() => consume(data, removed), /S6 handoff file is missing or invalid/);
+  }
+  assert.deepEqual(removed, Array(4).fill('/zalodata/scripted-zca/e2e/test-s6.json'));
+});
+
+test('S6 step failures print exactly one safe marker without private error details', async () => {
+  const spec = campaignSpec();
+  const code = spec.slice(spec.indexOf('const step = async'), spec.indexOf('async function personPage('));
+  const logs = [];
+  const step = vm.runInNewContext(`${code}\nstep;`, {
+    STEP_MS: 1_000, test: { step: async (name, fn) => fn() }, console: { log: (line) => logs.push(line) },
+  });
+  await assert.rejects(step('s6-segment', async () => { throw new Error('private message content'); }),
+    (err) => err.message === 'e2e-zalo: step s6-segment failed' && err.cause === undefined);
+  assert.deepEqual(logs, ['e2e-zalo: FAILED at s6-segment']);
+});
