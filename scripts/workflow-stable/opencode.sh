@@ -14,7 +14,10 @@
 # SANDBOX (OpenCode has none of its own, and runs with --auto): the run goes through bubblewrap, like Codex's
 # `workspace-write`:
 #   - the whole filesystem is read-only; only the working directory (the worktree) is writable, with .cook2 and
-#     .claude read-only inside it; the worktree's git dir lies outside it, so git writes fail (phase.sh relies on that);
+#     .claude read-only inside it; the worktree's git dir and the shared object store lie outside it, so git READS work
+#     (status, diff, log, show) and git WRITES fail (phase.sh and ship.sh commit and push outside the sandbox). Never make the git
+#     dir or objects writable here: a run could forge a blob of origin/dev:scripts/cook-merge-check.sh that merge-pr.sh then runs
+#     outside the sandbox, or repoint commondir so git executes a config command (security review of PR #1263);
 #   - $HOME is an empty tmpfs; only the node install (~/.nvm, read-only), OpenCode's config (read-only) and a data
 #     directory of its own for workflow-stable (~/.local/share/opencode-workflow-stable, read-write, shown to OpenCode as its data dir, so
 #     a run cannot plant anything in the owner's own OpenCode snapshots) are mounted: no ~/.ssh, ~/.config/gh,

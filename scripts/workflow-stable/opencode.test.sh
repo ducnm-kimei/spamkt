@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Test of the git rules inside the OpenCode sandbox (scripts/workflow-stable/opencode.sh): a fake `opencode` runs git in a throwaway
+# worktree. Git READS must work; every WRITE to the git dir, the object store, refs, config and hooks must fail, so a third-party model
+# cannot forge objects or repoint the git dir that scripts outside the sandbox trust. Needs bubblewrap (skipped without).
+#   bash scripts/workflow-stable/opencode.test.sh   (exit 0 = pass)
+set -uo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+command -v bwrap >/dev/null 2>&1 || { echo "skip opencode.test.sh: bubblewrap not installed"; exit 0; }
+T=$(mktemp -d /var/tmp/oc-git-test.XXXXXX); trap 'rm -rf "$T"' EXIT   # not /tmp: the sandbox has a private /tmp
+fails=0; check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+git init -q --bare -b dev "$T/origin.git"; git clone -q "$T/origin.git" "$T/main" 2>/dev/null; cd "$T/main" || exit 1
+git config user.email t@example.invalid; git config user.name t
+echo a > a.txt; mkdir .cook2; git add -A; git commit -qm init; git push -q origin HEAD:dev
+git gc -q 2>/dev/null; git worktree add -q -b cook2/S9-01a "$T/wt" HEAD
+mkdir "$T/bin"; cat > "$T/bin/opencode" <<'F'
+#!/usr/bin/env bash
+{
+  git status -sb >/dev/null 2>&1 && git log --oneline -1 >/dev/null 2>&1 && git diff --stat HEAD >/dev/null 2>&1 && echo "READ_OK" || echo "READ_FAIL"
+  echo "x" > new.txt
+  git add new.txt 2>/dev/null && echo "ADD_WRITTEN" || echo "ADD_DENIED"
+  git commit -qm "in sandbox" --allow-empty 2>/dev/null && echo "COMMIT_WRITTEN" || echo "COMMIT_DENIED"
+  c=$(git rev-parse --git-common-dir); g=$(git rev-parse --absolute-git-dir)
+  echo forged > "$c/objects/zz-forged" 2>/dev/null && echo "OBJECTS_WRITTEN" || echo "OBJECTS_DENIED"
+  rm -f "$c"/objects/pack/*.idx 2>/dev/null; ls "$c"/objects/pack/*.idx >/dev/null 2>&1 && echo "PACK_KEPT" || echo "PACK_REMOVED"
+  git branch -f dev HEAD 2>/dev/null && echo "REF_WRITTEN" || echo "REF_DENIED"
+  git config user.name hacked 2>/dev/null && echo "CONFIG_WRITTEN" || echo "CONFIG_DENIED"
+  echo x > "$c/hooks/pre-commit" 2>/dev/null && echo "HOOK_WRITTEN" || echo "HOOK_DENIED"
+  mkdir -p .planted && echo "$PWD/.planted" > "$g/commondir" 2>/dev/null && echo "COMMONDIR_WRITTEN" || echo "COMMONDIR_DENIED"
+  rm -rf .planted
+} 2>&1
+echo '{"type":"text","sessionID":"ses_test","part":{"text":"done"}}'
+F
+chmod +x "$T/bin/opencode"
+cd "$T/wt" || exit 1
+out=$(PATH="$T/bin:$PATH" COOK2_OC_MODEL=m COOK2_OC_PROVIDER=p COOK2_OC_KEY_ENV=OC_TEST_KEY OC_TEST_KEY=k COOK2_OC_ENV_PASS="OC_TEST_KEY" bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1)
+check "git reads work (status, log, diff)" 'grep -q READ_OK <<<"$out"'
+check "git add and commit fail (phase.sh and ship.sh commit outside)" 'grep -q ADD_DENIED <<<"$out" && grep -q COMMIT_DENIED <<<"$out"'
+check "the object store is not writable (no forged blobs, no removed packs)" 'grep -q OBJECTS_DENIED <<<"$out" && grep -q "PACK_KEPT" <<<"$out"'
+check "refs, config and hooks are not writable" 'grep -q REF_DENIED <<<"$out" && grep -q CONFIG_DENIED <<<"$out" && grep -q HOOK_DENIED <<<"$out"'
+check "commondir cannot be repointed" 'grep -q COMMONDIR_DENIED <<<"$out" && [ "$(cat "$(git -C "$T/wt" rev-parse --absolute-git-dir)/commondir")" = "../.." ]'
+[ "$fails" = 0 ] && echo "opencode.test.sh: all ok" || { echo "opencode.test.sh: $fails failed"; echo "$out" | tail -15; exit 1; }

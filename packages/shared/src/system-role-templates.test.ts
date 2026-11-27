@@ -29,6 +29,7 @@ customer.edit           all branch -      assigned -
 customer.clinical.view  all branch all    -        assigned
 customer.clinical.note  all branch all    -        assigned
 customer.phone.full     all branch -      -        -
+customer.import         all -      -      -        -
 customer.export         all -      -      -        -
 conversation.delete     all -      -      -        -
 appointment.approve     all branch -      -        -
@@ -151,7 +152,7 @@ describe('system role templates', () => {
         clinical ? 'assigned' : undefined,
       );
     }
-    for (const name of ['customer.export', 'conversation.delete'] as const) {
+    for (const name of ['customer.import', 'customer.export', 'conversation.delete'] as const) {
       expect(name in SYSTEM_ROLE_TEMPLATES.manager.grants, `manager ${name}`).toBe(false);
     }
   });

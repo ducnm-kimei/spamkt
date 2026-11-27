@@ -29,9 +29,6 @@
       "*-p spamkt *": "deny",
       "*git branch -f*": "deny",
       "*COOK2_FULL_OC*": "deny",
-      "*--auto R3*": "deny",
-      "*--auto R2*": "deny",
-      "*--auto=R*": "deny",
       "git -C* push*": "deny",
       "git --git-dir* push*": "deny",
       "*curl*pulls*merge*": "deny",
@@ -68,7 +65,7 @@
     "ws-reviewer": {
       "mode": "subagent",
       "description": "Independent reviewer of one PR or diff (fresh context, never the author). Give it the reviewer brief from .claude/agents/<name>.md and the PR number and SHA.",
-      "model": "xingchi/gpt-6-astra",
+      "model": "xingchi/gpt-6.1-sol",
       "permission": {
         "edit": {
           "*": "deny"

@@ -2,7 +2,7 @@
 # Used when the orchestrator is OpenCode instead of Claude: make workflow-stable-ocfull, or the automatic fallback when the Claude
 # usage limit is hit (COOK2_LIMIT_FALLBACK, default on when `opencode.sh --check` passes). OpenCode then plays EVERY role
 # (orchestrate, brainstorm, plan, write code, review) on the third-party API key: model COOK2_OC_MODEL (default gpt-6.1-sol),
-# reviewers on COOK2_OC_REVIEW_MODEL (default gpt-6-astra, agent `ws-reviewer` in opencode-orchestrator.json).
+# reviewers on COOK2_OC_REVIEW_MODEL (default gpt-6.1-sol, agent `ws-reviewer` in opencode-orchestrator.json).
 #
 # A "session" is one background `opencode run --format json` process per runner turn: SHORT is `oc-<epoch>`, its files are
 # $DIR/oc/<SHORT>.{jsonl,err,pid,prompt}. busy = process alive, idle = it ended; the session id (ses_…) is read from the events.
@@ -22,7 +22,7 @@ oc_start() { # $1 prompt -> SHORT=oc-<epoch>, SESSION=""; returns 1 when it coul
   envf=${COOK2_OC_ENV:-$HOME/.codex-acc2/env}
   [ -r "$envf" ] || { log "opencode: $envf missing"; return 1; }
   model=${COOK2_OC_MODEL:-$(head -n 1 ".cook2/$TARGET/oc-model" 2>/dev/null)}; model=${model:-gpt-6.1-sol}
-  rmodel=${COOK2_OC_REVIEW_MODEL:-gpt-6-astra}
+  rmodel=${COOK2_OC_REVIEW_MODEL:-gpt-6.1-sol}
   d="$DIR/oc"; mkdir -p "$d"
   SHORT="oc-$(date +%s)"
   cfg=$(python3 -I - "$SRC/scripts/workflow-stable/opencode-orchestrator.json" "$OC_PROVIDER/$rmodel" <<'PY'

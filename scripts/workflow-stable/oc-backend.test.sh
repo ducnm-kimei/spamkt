@@ -2,6 +2,8 @@
 # Tests of scripts/workflow-stable/oc-backend.sh (full OpenCode session backend), no Docker, no real OpenCode or API:
 # a fake `opencode` prints JSON events.   bash scripts/workflow-stable/oc-backend.test.sh   (exit 0 = pass)
 set -uo pipefail
+# a runner (full OpenCode) exports these to the task gate that runs this test: the fixtures must not inherit them
+unset COOK2_IMPLEMENTER COOK2_ORCH COOK2_OC_MODEL COOK2_FULL_OC COOK2_OC_REVIEW_MODEL COOK2_OC_PROVIDER COOK2_OC_ENV COOK2_OC_BIN
 HERE=$(cd "$(dirname "$0")" && pwd); SRC=$(cd "$HERE/../.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0; check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
@@ -31,7 +33,7 @@ check "model, key and the full-OpenCode marker reach the run (no implementer env
 check "the orchestrator config denies merge and force push and has the reviewer agent on the review model" \
   'python3 -c "
 import json,sys; c=json.load(open(sys.argv[1])); b=c[\"permission\"][\"bash\"]
-assert b[\"gh pr merge*\"]==\"deny\" and b[\"git push --force*\"]==\"deny\"; assert c[\"agent\"][\"ws-reviewer\"][\"model\"]==\"xingchi/gpt-6-astra\"" "$T/cfg"'
+assert b[\"gh pr merge*\"]==\"deny\" and b[\"git push --force*\"]==\"deny\"; assert c[\"agent\"][\"ws-reviewer\"][\"model\"]==\"xingchi/gpt-6.1-sol\"" "$T/cfg"'
 echo '{"type":"error","error":{"data":{"message":"boom k-test leaked"}}}' >> "$DIR/oc/$SHORT.jsonl"
 check "oc_dump masks the API key" '! oc_dump "$SHORT" | grep -q "k-test" && oc_dump "$SHORT" | grep -q "boom \*\*\* leaked"'
 FAKE_SLEEP=30 oc_start "x"; s2=$SHORT; sleep 1; oc_close "$s2"; sleep 1

@@ -81,6 +81,8 @@ export const PERMISSION_CATALOGUE = Object.freeze({
   'customer.clinical.note': p('customer', ASSIGNED, SENSITIVE),
   /** Unmasked phone numbers; without it the API returns `09xx xxx 123`. */
   'customer.phone.full': p('customer', ASSIGNED, SENSITIVE),
+  /** Import CRM customers from Excel (Q-66 (4a)); grants no messaging or campaign sending rights. */
+  'customer.import': p('customer', BRANCH, SENSITIVE),
   'customer.export': p('customer', BRANCH, SENSITIVE),
   'conversation.delete': p('conversation', BRANCH, SENSITIVE),
   'appointment.approve': p('appointment', BRANCH),
