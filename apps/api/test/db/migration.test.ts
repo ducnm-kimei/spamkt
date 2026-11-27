@@ -2234,7 +2234,7 @@ describe('migration 0068: campaign status history', () => {
   );
 });
 
-describe('migrations 0069 / 0076: campaign recipients runtime privileges', () => {
+describe('migrations 0069 / 0076 / 0077: campaign recipients runtime privileges', () => {
   const ids = () => ({
     branch: uuidv7(),
     user: uuidv7(),
@@ -2277,17 +2277,30 @@ describe('migrations 0069 / 0076: campaign recipients runtime privileges', () =>
     await expect(
       withTenant(tenant, async (tx) => {
         await seed(tx, tenant, t);
+        const deny = async (statement: ReturnType<typeof sql>, code: string) => {
+          await tx.execute(sql`SAVEPOINT recipient_probe`);
+          const state = await sqlState(tx.execute(statement));
+          await tx.execute(sql`ROLLBACK TO SAVEPOINT recipient_probe`);
+          await tx.execute(sql`RELEASE SAVEPOINT recipient_probe`);
+          expect(state).toBe(code);
+        };
         await tx.execute(sql`INSERT INTO campaign_recipients
           (id, tenant_id, campaign_id, channel_account_id, customer_id, conversation_id)
           VALUES (${t.recipient}, ${tenant}, ${t.campaign}, ${t.account}, ${t.customer}, ${t.conversation})`);
-        for (const predicate of [sql``, sql`WHERE enrollment_id IS NULL`]) {
-          const retry = await tx.execute(sql`INSERT INTO campaign_recipients
+        await deny(
+          sql`INSERT INTO campaign_recipients
             (id, tenant_id, campaign_id, channel_account_id, customer_id, conversation_id)
             VALUES (${uuidv7()}, ${tenant}, ${t.campaign}, ${t.account}, ${t.customer}, ${t.conversation})
-            ON CONFLICT (tenant_id, campaign_id, customer_id) ${predicate}
-            DO UPDATE SET updated_at = clock_timestamp() RETURNING id`);
-          expect(retry.rows).toEqual([{ id: t.recipient }]);
-        }
+            ON CONFLICT (tenant_id, campaign_id, customer_id)
+            DO UPDATE SET updated_at = clock_timestamp() RETURNING id`,
+          '42P10',
+        );
+        const retry = await tx.execute(sql`INSERT INTO campaign_recipients
+          (id, tenant_id, campaign_id, channel_account_id, customer_id, conversation_id)
+          VALUES (${uuidv7()}, ${tenant}, ${t.campaign}, ${t.account}, ${t.customer}, ${t.conversation})
+          ON CONFLICT (tenant_id, campaign_id, customer_id) WHERE enrollment_id IS NULL
+          DO UPDATE SET updated_at = clock_timestamp() RETURNING id`);
+        expect(retry.rows).toEqual([{ id: t.recipient }]);
         expect(
           (
             await tx.execute(sql`SELECT enrollment_id, due_at, replied_at, step_no
@@ -2306,13 +2319,6 @@ describe('migrations 0069 / 0076: campaign recipients runtime privileges', () =>
           WHERE id = ${t.recipient} RETURNING status`);
         expect(queued.rows).toEqual([{ status: 'queued' }]);
 
-        const deny = async (statement: ReturnType<typeof sql>, code: string) => {
-          await tx.execute(sql`SAVEPOINT recipient_probe`);
-          const state = await sqlState(tx.execute(statement));
-          await tx.execute(sql`ROLLBACK TO SAVEPOINT recipient_probe`);
-          await tx.execute(sql`RELEASE SAVEPOINT recipient_probe`);
-          expect(state).toBe(code);
-        };
         const wrongAccount = ids();
         await seed(tx, tenant, wrongAccount);
         await deny(

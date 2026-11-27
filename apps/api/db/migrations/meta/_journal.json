@@ -540,6 +540,13 @@
       "when": 1794210000000,
       "tag": "0076_s7_campaign_recipient_steps",
       "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1794220000000,
+      "tag": "0077_s7_campaign_recipient_key_cutover",
+      "breakpoints": true
     }
   ]
 }

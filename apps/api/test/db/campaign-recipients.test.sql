@@ -1,5 +1,5 @@
--- S6-04a / S7-03b: recipient catalog, broadcast compatibility, enrollment steps and isolation
--- (migrations 0069 / 0076). Runtime role probes (spa_app, spa_platform, spa_gateway,
+-- S6-04a / S7-03b / S7-03c: recipient catalog, broadcast compatibility, enrollment steps and isolation
+-- (migrations 0069 / 0076 / 0077). Runtime role probes (spa_app, spa_platform, spa_gateway,
 -- spa_relay) live in migration.test.ts. Run as spa_migrator and always roll back.
 \set ON_ERROR_STOP 1
 BEGIN;
@@ -17,7 +17,7 @@ DECLARE
  v1 uuid := gen_random_uuid(); v2 uuid := gen_random_uuid(); v3 uuid := gen_random_uuid();
  uv uuid := gen_random_uuid();
  first_id uuid := gen_random_uuid(); step_id uuid := gen_random_uuid();
- e1 uuid := gen_random_uuid(); ue uuid := gen_random_uuid();
+ e1 uuid := gen_random_uuid(); e2 uuid := gen_random_uuid(); ue uuid := gen_random_uuid();
  r record; got text; role_name text; priv text; n integer;
 BEGIN
  IF current_user <> 'spa_migrator' THEN RAISE EXCEPTION 'suite must run as spa_migrator'; END IF;
@@ -57,10 +57,12 @@ BEGIN
    END IF;
   END LOOP;
  END LOOP;
- -- spa_app: no DELETE; identity columns fixed after INSERT; state columns updatable.
- IF has_table_privilege('spa_app', tbl, 'DELETE') THEN
-  RAISE EXCEPTION 'campaign_recipients: spa_app has DELETE';
- END IF;
+ -- spa_app: no DELETE/TRUNCATE; identity columns fixed after INSERT; state columns updatable.
+ FOREACH priv IN ARRAY ARRAY['DELETE', 'TRUNCATE'] LOOP
+  IF has_table_privilege('spa_app', tbl, priv) THEN
+   RAISE EXCEPTION 'campaign_recipients: spa_app has %', priv;
+  END IF;
+ END LOOP;
  FOREACH role_name IN ARRAY ARRAY['customer_id', 'campaign_id', 'channel_account_id', 'tenant_id', 'id', 'enrollment_id', 'step_no', 'due_at'] LOOP
   IF has_column_privilege('spa_app', tbl, role_name, 'UPDATE') THEN
    RAISE EXCEPTION 'campaign_recipients: spa_app may UPDATE %', role_name;
@@ -96,10 +98,14 @@ BEGIN
   WHERE a.attrelid = tbl AND a.attname = 'step_no';
  IF got IS DISTINCT FROM '1' THEN RAISE EXCEPTION 'campaign_recipients: step_no default is %', got; END IF;
 
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = tbl
+  AND conname = 'campaign_recipients_campaign_customer_key')
+  OR to_regclass('public.campaign_recipients_campaign_customer_key') IS NOT NULL THEN
+  RAISE EXCEPTION 'campaign_recipients: legacy campaign/customer constraint or index still exists';
+ END IF;
  FOR r IN SELECT * FROM (VALUES
   ('campaign_recipients_pkey', 'PRIMARY KEY (id)'),
   ('campaign_recipients_tenant_id_id_key', 'UNIQUE (tenant_id, id)'),
-  ('campaign_recipients_campaign_customer_key', 'UNIQUE (tenant_id, campaign_id, customer_id)'),
   ('campaign_recipients_campaign_fk', 'FOREIGN KEY (tenant_id, campaign_id, channel_account_id) REFERENCES campaigns(tenant_id, id, channel_account_id)'),
   ('campaign_recipients_customer_fk', 'FOREIGN KEY (tenant_id, customer_id) REFERENCES customers(tenant_id, id)'),
   ('campaign_recipients_conversation_fk', 'FOREIGN KEY (tenant_id, conversation_id, channel_account_id) REFERENCES conversations(tenant_id, id, channel_account_id)'),
@@ -114,7 +120,7 @@ BEGIN
  IF got IS DISTINCT FROM 'campaign_recipients_broadcast_step,campaign_recipients_conversation_required,campaign_recipients_decided_at,campaign_recipients_due_pair,campaign_recipients_message_pair,campaign_recipients_queued_at,campaign_recipients_reason_code_format,campaign_recipients_reason_required,campaign_recipients_replied_at,campaign_recipients_status,campaign_recipients_step_no' THEN
   RAISE EXCEPTION 'campaign_recipients: checks are %', got;
  END IF;
- IF (SELECT count(*) FROM pg_constraint WHERE conrelid = tbl) <> 18 THEN
+ IF (SELECT count(*) FROM pg_constraint WHERE conrelid = tbl) <> 17 THEN
   RAISE EXCEPTION 'campaign_recipients: unexpected constraint count';
  END IF;
  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = tbl AND
@@ -122,8 +128,8 @@ BEGIN
   RAISE EXCEPTION 'campaign_recipients: constraints must be validated, with immediate NO ACTION FKs';
  END IF;
 
- IF (SELECT count(*) FROM pg_index WHERE indrelid = tbl) <> 12 THEN
-  RAISE EXCEPTION 'campaign_recipients: expected five key indexes and seven lookup indexes';
+ IF (SELECT count(*) FROM pg_index WHERE indrelid = tbl) <> 11 THEN
+  RAISE EXCEPTION 'campaign_recipients: expected four key indexes and seven lookup indexes';
  END IF;
  FOR r IN SELECT * FROM (VALUES
   ('campaign_recipients_campaign_status_idx', 'CREATE INDEX campaign_recipients_campaign_status_idx ON public.campaign_recipients USING btree (tenant_id, campaign_id, status)'),
@@ -189,7 +195,7 @@ BEGIN
  INSERT INTO campaigns (id,tenant_id,branch_id,channel_account_id,name,segment_id,template,created_by)
   VALUES (c1,tenant,b1,a1,'Campaign',segment,'Hello',marketer);
  INSERT INTO campaigns (id,tenant_id,branch_id,channel_account_id,name,kind,trigger,steps,created_by)
-  VALUES (c2,tenant,b1,a1,'Continuous','drip','{"type":"new_customer"}',
+  VALUES (c2,tenant,b1,a1,'Continuous','drip','{"type":"birthday"}',
    '[{"delayDays":0,"template":"Hello"},{"delayDays":1,"template":"Again"},{"delayDays":2,"template":"Three"},{"delayDays":3,"template":"Four"},{"delayDays":4,"template":"Five"}]',marketer);
  INSERT INTO customers (id,tenant_id,primary_branch_id,source)
   VALUES (k1,tenant,b1,'zalo'),(k2,tenant,b1,'zalo'),(k3,tenant,b1,'zalo');
@@ -198,7 +204,8 @@ BEGIN
          (v2,tenant,a2,b2,'user','k1-a2',k1,now(),now()),
          (v3,tenant,a1,b1,'user','k3-a1',k3,now(),now());
  INSERT INTO campaign_enrollments (id,tenant_id,campaign_id,customer_id,source_key,trigger_type,anchor_at)
-  VALUES (e1,tenant,c2,k1,'customer','new_customer',now());
+  VALUES (e1,tenant,c2,k1,'birthday:2025','birthday',now()),
+         (e2,tenant,c2,k1,'birthday:2026','birthday',now());
 
  -- A pending recipient with its conversation on the campaign's account; defaults applied.
  INSERT INTO campaign_recipients (id,tenant_id,campaign_id,channel_account_id,customer_id,conversation_id)
@@ -209,15 +216,15 @@ BEGIN
   AND created_at IS NOT NULL AND updated_at IS NOT NULL) THEN
   RAISE EXCEPTION 'campaign_recipients: pending row differs';
  END IF;
- -- Unique (tenant_id, campaign_id, customer_id): a second row for the same customer is refused.
+ -- The partial broadcast key still refuses a second NULL-enrollment row for the same customer.
  BEGIN
   INSERT INTO campaign_recipients (id,tenant_id,campaign_id,channel_account_id,customer_id,conversation_id)
    VALUES (gen_random_uuid(),tenant,c1,a1,k1,v1);
   RAISE EXCEPTION 'expected unique_violation';
  EXCEPTION WHEN unique_violation THEN
   GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME;
-  IF got IS DISTINCT FROM 'campaign_recipients_campaign_customer_key' THEN
-   RAISE EXCEPTION 'expected campaign_recipients_campaign_customer_key, got %', got;
+  IF got IS DISTINCT FROM 'campaign_recipients_broadcast_key' THEN
+   RAISE EXCEPTION 'expected campaign_recipients_broadcast_key, got %', got;
   END IF;
  END;
 
@@ -238,12 +245,14 @@ BEGIN
   END;
  END LOOP;
 
- -- Both the deployed writer and the predicate-aware writer infer a unique index and are idempotent.
- INSERT INTO campaign_recipients (id,tenant_id,campaign_id,channel_account_id,customer_id,conversation_id)
-  VALUES (gen_random_uuid(),tenant,c1,a1,k1,v1)
-  ON CONFLICT (tenant_id,campaign_id,customer_id) DO NOTHING;
- GET DIAGNOSTICS n = ROW_COUNT;
- IF n <> 0 THEN RAISE EXCEPTION 'legacy broadcast ON CONFLICT inserted a duplicate'; END IF;
+ -- Only the predicate-aware writer infers a unique index after the legacy key is removed.
+ BEGIN
+  INSERT INTO campaign_recipients (id,tenant_id,campaign_id,channel_account_id,customer_id,conversation_id)
+   VALUES (gen_random_uuid(),tenant,c1,a1,k1,v1)
+   ON CONFLICT (tenant_id,campaign_id,customer_id) DO NOTHING;
+  RAISE EXCEPTION 'expected bare broadcast ON CONFLICT to fail with 42P10';
+ EXCEPTION WHEN SQLSTATE '42P10' THEN NULL;
+ END;
  INSERT INTO campaign_recipients (id,tenant_id,campaign_id,channel_account_id,customer_id,conversation_id)
   VALUES (gen_random_uuid(),tenant,c1,a1,k1,v1)
   ON CONFLICT (tenant_id,campaign_id,customer_id) WHERE enrollment_id IS NULL DO NOTHING;
@@ -276,20 +285,31 @@ BEGIN
  END IF;
  UPDATE campaign_recipients SET status = 'skipped', reason_code = 'no_thread', decided_at = now() WHERE id = step_id;
  IF NOT EXISTS (SELECT 1 FROM campaign_recipients WHERE id = step_id AND status = 'skipped' AND conversation_id IS NULL) THEN
-  RAISE EXCEPTION 'campaign_recipients: skipped enrollment requires a conversation';
+  RAISE EXCEPTION 'campaign_recipients: skipped enrollment without a conversation was not retained';
  END IF;
  UPDATE campaign_recipients SET status = 'pending', reason_code = NULL, decided_at = NULL WHERE id = step_id;
- -- Keep the full legacy key through phase b: a different step is still blocked until phase c.
- BEGIN
-  INSERT INTO campaign_recipients (id,tenant_id,campaign_id,channel_account_id,customer_id,enrollment_id,step_no,due_at)
-   VALUES (gen_random_uuid(),tenant,c2,a1,k1,e1,1,now());
-  RAISE EXCEPTION 'expected legacy customer key to block distinct steps in phase b';
- EXCEPTION WHEN unique_violation THEN
-  GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME;
-  IF got IS DISTINCT FROM 'campaign_recipients_campaign_customer_key' THEN
-   RAISE EXCEPTION 'distinct steps must still fail on the legacy key, got %', got;
-  END IF;
- END;
+ -- One campaign/customer can have distinct steps and repeat the same step in another enrollment.
+ INSERT INTO campaign_recipients (id,tenant_id,campaign_id,channel_account_id,customer_id,enrollment_id,step_no,due_at)
+  VALUES (gen_random_uuid(),tenant,c2,a1,k1,e1,1,now()),
+         (gen_random_uuid(),tenant,c2,a1,k1,e2,1,now());
+ IF (SELECT count(*) FROM campaign_recipients WHERE campaign_id = c2 AND customer_id = k1) <> 3
+  OR NOT EXISTS (SELECT 1 FROM campaign_recipients WHERE campaign_id = c2 AND customer_id = k1 AND enrollment_id = e1 AND step_no = 1)
+  OR NOT EXISTS (SELECT 1 FROM campaign_recipients WHERE campaign_id = c2 AND customer_id = k1 AND enrollment_id = e1 AND step_no = 5)
+  OR NOT EXISTS (SELECT 1 FROM campaign_recipients WHERE campaign_id = c2 AND customer_id = k1 AND enrollment_id = e2 AND step_no = 1) THEN
+  RAISE EXCEPTION 'campaign_recipients: distinct enrollment steps did not coexist for one campaign/customer';
+ END IF;
+ FOR r IN SELECT * FROM (VALUES (e1, 1), (e1, 5), (e2, 1)) AS v(enrollment, step) LOOP
+  BEGIN
+   INSERT INTO campaign_recipients (id,tenant_id,campaign_id,channel_account_id,customer_id,enrollment_id,step_no,due_at)
+    VALUES (gen_random_uuid(),tenant,c2,a1,k1,r.enrollment,r.step,now());
+   RAISE EXCEPTION 'expected duplicate enrollment/step to fail';
+  EXCEPTION WHEN unique_violation THEN
+   GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME;
+   IF got IS DISTINCT FROM 'campaign_recipients_step_key' THEN
+    RAISE EXCEPTION 'expected campaign_recipients_step_key, got %', got;
+   END IF;
+  END;
+ END LOOP;
 
  -- A skipped recipient may have no conversation (no 1-1 thread on the account).
  INSERT INTO campaign_recipients (id,tenant_id,campaign_id,channel_account_id,customer_id,status,reason_code,decided_at)
@@ -317,7 +337,7 @@ BEGIN
   END;
  END LOOP;
 
- -- Isolate every new check using a customer with no recipient row in either campaign.
+ -- Isolate every new check before unique-index enforcement, even for an existing enrollment/step.
  FOR r IN SELECT * FROM (VALUES
   (e1, 0, now(), v3, 'pending', NULL::text, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz, 'campaign_recipients_step_no'),
   (e1, 6, now(), v3, 'pending', NULL, NULL, NULL, NULL, 'campaign_recipients_step_no'),
@@ -376,7 +396,7 @@ BEGIN
  EXCEPTION WHEN insufficient_privilege THEN
   IF SQLERRM NOT LIKE '%row-level security%' THEN RAISE; END IF;
  END;
- IF (SELECT count(*) FROM campaign_recipients) <> 3
+ IF (SELECT count(*) FROM campaign_recipients) <> 5
   OR EXISTS (SELECT 1 FROM campaign_recipients WHERE tenant_id = other) THEN
   RAISE EXCEPTION 'campaign_recipients: tenant isolation differs';
  END IF;
@@ -393,7 +413,7 @@ BEGIN
   RAISE EXCEPTION 'expected no_truncate rejection';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;
- IF (SELECT count(*) FROM campaign_recipients) <> 3 THEN
+ IF (SELECT count(*) FROM campaign_recipients) <> 5 THEN
   RAISE EXCEPTION 'campaign_recipients: rows changed after refused TRUNCATE';
  END IF;
 END

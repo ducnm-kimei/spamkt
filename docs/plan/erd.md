@@ -1569,7 +1569,7 @@ CHECK đã duyệt: `status NOT IN ('scheduled','running','paused','auto_paused'
 
 Index `(tenant_id, campaign_id, created_at, id)`, `(tenant_id, actor_user_id) WHERE actor_user_id IS NOT NULL`. Mỗi chuyển trạng thái ghi cùng transaction với `campaigns`. Cố ý không có `branch_id`: phạm vi lọc bằng JOIN `campaigns`. GRANT `spa_app`: SELECT, INSERT theo cột (không `created_at`); **REVOKE UPDATE, DELETE**; trigger `refuse_update_delete()` + `refuse_truncate()`.
 
-### `campaign_recipients` (S6-04a, migration 0069; S7-03b, migration 0076)
+### `campaign_recipients` (S6-04a, migration 0069; S7-03b, migration 0076; S7-03c, migration 0077)
 
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
@@ -1588,14 +1588,14 @@ Index `(tenant_id, campaign_id, created_at, id)`, `(tenant_id, actor_user_id) WH
 | `replied_at` | timestamptz null | = | CHECK `replied_at IS NULL OR status = 'sent'` |
 | `created_at`, `updated_at` | timestamptz not null default now() | = (`updated_at`) | UTC |
 
-S7-03b (migration 0076) **giữ constraint `campaign_recipients_campaign_customer_key` UNIQUE `(tenant_id, campaign_id, customer_id)`** để mã broadcast cũ và mã có predicate cùng suy ra được unique index; **S7-03c mới bỏ constraint này**. Không sửa migration 0069, không backfill (recipient S6 giữ `enrollment_id`/`due_at`/`replied_at` null, `step_no = 1`). Thêm hai unique index (idempotent, quyết định 42):
+Chống trùng người nhận bằng hai unique index một phần của migration 0076 (quyết định 42); S7-03c (migration 0077) bỏ constraint toàn phần `campaign_recipients_campaign_customer_key`:
 
 - `campaign_recipients_broadcast_key (tenant_id, campaign_id, customer_id) WHERE enrollment_id IS NULL`.
 - `campaign_recipients_step_key (tenant_id, campaign_id, enrollment_id, step_no) WHERE enrollment_id IS NOT NULL`.
 
-`ON CONFLICT` của broadcast phải thêm predicate: `ON CONFLICT (tenant_id, campaign_id, customer_id) WHERE enrollment_id IS NULL`.
+Broadcast dùng `ON CONFLICT (tenant_id, campaign_id, customer_id) WHERE enrollment_id IS NULL`; dạng không có predicate bị PostgreSQL từ chối với SQLSTATE `42P10`.
 
-S7-03b chưa phát sinh recipient chạy liên tục; các bước khác nhau của cùng khách/campaign vẫn bị khóa cũ chặn cho tới S7-03c. FK enrollment dùng cách thu rồi trả SELECT của chủ bảng trong cùng transaction như migration 0070; FK hội thoại theo đúng tài khoản gửi được giữ nguyên. Migration 0076 cấp thêm UPDATE `conversation_id`, `replied_at`; `enrollment_id`, `step_no`, `due_at` vẫn bất biến với `spa_app`.
+Các bước khác nhau của cùng enrollment và các enrollment khác nhau của cùng khách/campaign cùng tồn tại; trùng enrollment/bước vẫn bị chặn. Migration 0077 không backfill hay sửa dữ liệu: recipient S6 giữ nguyên id, `enrollment_id`/`due_at`/`replied_at` null, `step_no = 1`; danh tính tin broadcast theo UUID v5 không đổi. Chỉ khôi phục unique toàn phần khi không có nhóm `(tenant_id, campaign_id, customer_id)` nào có nhiều recipient, sau khi dừng ghi recipient. FK enrollment và FK hội thoại theo đúng tài khoản gửi, CHECK, RLS, ACL và hai unique index một phần được giữ nguyên. Migration 0076 cấp thêm UPDATE `conversation_id`, `replied_at`; `enrollment_id`, `step_no`, `due_at` vẫn bất biến với `spa_app`. Phase này chưa bật luồng ghi recipient chạy liên tục.
 
 Index `(tenant_id, campaign_id, status)` (nạp dần, số liệu, danh sách), `(tenant_id, customer_id, queued_at) WHERE status IN ('queued','sent')` (trần tần suất), `(tenant_id, conversation_id, channel_account_id) WHERE conversation_id IS NOT NULL` (FK), `(tenant_id, message_id) WHERE message_id IS NOT NULL` (settle kết quả gửi); thêm `(tenant_id, campaign_id, due_at) WHERE status = 'pending' AND enrollment_id IS NOT NULL`, `(tenant_id, campaign_id, step_no, status)`, `(tenant_id, conversation_id, message_sent_at) WHERE status = 'sent'`. Cố ý không có `branch_id`: phạm vi lọc bằng JOIN `campaigns`. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ cột `=`; không DELETE. Tên khách chỉ hiện khi có `customer.view` phủ khách, SĐT luôn che.
 
