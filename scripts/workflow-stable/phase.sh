@@ -80,7 +80,7 @@ impl_text() {
   local text
   text="You are the IMPLEMENTER of one phase (one PR) of a larger task, run by a non-interactive cook3 helper in the worktree $COOK2_ROOT. Read CLAUDE.md, then load the project skills the phase prompt names and follow them (test-driven-development for code; tenant-data, zalo-channel, db-migration when the prompt says so).
 Spend tokens like a budget: read only the files the prompt and the plan point to, do not re-read a file you already have, do not scan the whole repo, do not start sub-agents, stop when the acceptance criteria are met.
-Edit the working tree of THIS worktree only. You may use git locally (status, diff, add, commit on the current branch, restore, stash) but do NOT push, use gh, merge, run Docker or any make target: right after you finish, the helper runs migrate, gen, fmt, lint and the phase's tests and sends any failure back to a new run. Do not edit process files (.claude/, docs/plan/workflow/, scripts/cook*), add secrets or call real services (Zalo only through FakeChannel); never use .skip or .only. Finish with a short report: files changed, what you ran with its real result, anything you could not do.
+Edit the working tree of THIS worktree only. Do NOT commit, push, use gh, merge, run Docker or any make target: right after you finish, the helper runs migrate, gen, fmt, lint and the phase's tests and sends any failure back to a new run. Do not edit process files (.claude/, docs/plan/workflow/, scripts/cook*), add secrets or call real services (Zalo only through FakeChannel); never use .skip or .only. Finish with a short report: files changed, what you ran with its real result, anything you could not do.
 "
   if [ -z "$1" ]; then
     text="$text

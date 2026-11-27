@@ -48,7 +48,7 @@ check "the Claude implementer is the only one and passes after one automatic rou
 check "never calls codex" '! grep -q "^codex" "$FAKE_LOG"'
 check "first run: complexity from state.json -> sonnet, effort medium, \$10, json output, no session kept" \
   'grep -q -- "--model sonnet --effort medium --max-budget-usd 10 --permission-mode bypassPermissions --no-session-persistence --output-format json" "$T/calls/call-1"'
-check "first run carries the phase prompt and the no-push rule" 'grep -q "write impl.txt" "$T/calls/call-1" && grep -q "do NOT push" "$T/calls/call-1"'
+check "first run carries the phase prompt and the no-commit rule" 'grep -q "write impl.txt" "$T/calls/call-1" && grep -q "Do NOT commit, push" "$T/calls/call-1"'
 check "automatic round is a follow-up run with the verify excerpt, half budget" \
   'grep -q "FOLLOW-UP run of phase S9-01a" "$T/calls/call-2" && grep -q "FAKE-RED" "$T/calls/call-2" && grep -q -- "--max-budget-usd 5 " "$T/calls/call-2" && ! grep -q "write impl.txt" "$T/calls/call-2"'
 check "report and usage recorded" 'grep -q "done: impl.txt" "$W/claude-S9-01a.log" && grep -q "cost_usd=0.5" "$W/metrics.md" && [ -f "$W/claude-S9-01a-2.json" ]'
