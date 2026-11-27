@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest';
+import { JOB_CATALOGUE, jobRequestSchema } from './index.ts';
+
+const tenantId = '0198b0f0-0000-7000-8000-000000000001';
+const exportId = '0198b0f0-0000-7000-8000-000000000002';
+const exportJob = (data: Record<string, unknown>, tenant = tenantId) => ({
+  tenantId: tenant,
+  type: 'customer.export',
+  version: 1,
+  data,
+});
+const purgeJob = (data: Record<string, unknown>, tenant = tenantId) => ({
+  tenantId: tenant,
+  type: 'customer.file_purge',
+  version: 1,
+  data,
+});
+
+describe('customer.export job (S7-15a)', () => {
+  it('accepts the id-only customer export request on the maintenance queue', () => {
+    expect(jobRequestSchema.safeParse(exportJob({ exportId })).success).toBe(true);
+  });
+
+  it.each([
+    ['an extra phone', { exportId, phone: '+84912345678' }],
+    ['a filter', { exportId, filter: { branchId: tenantId } }],
+    ['an extra key', { exportId, key: 'customer-export.csv' }],
+    ['a URL', { exportId, url: 'https://example.com/customer-export.csv' }],
+    ['a name', { exportId, name: 'customer-export.xlsx' }],
+  ])('rejects %s', (_name, data) => {
+    expect(jobRequestSchema.safeParse(exportJob(data)).success).toBe(false);
+  });
+
+  it('routes export and purge jobs to the maintenance queue', () => {
+    expect(JOB_CATALOGUE['customer.export'].queue).toBe('maintenance');
+    expect(JOB_CATALOGUE['customer.file_purge'].queue).toBe('maintenance');
+  });
+
+  it('accepts export purge jobs and normalizes tenant and export ids', () => {
+    const parsed = jobRequestSchema.safeParse(
+      purgeJob({ kind: 'export', id: exportId.toUpperCase() }, tenantId.toUpperCase()),
+    );
+    expect(parsed.success).toBe(true);
+    if (parsed.success)
+      expect(parsed.data).toMatchObject({ tenantId, data: { kind: 'export', id: exportId } });
+  });
+
+  it('normalizes tenant and export ids on customer export jobs', () => {
+    const parsed = jobRequestSchema.safeParse(
+      exportJob({ exportId: exportId.toUpperCase() }, tenantId.toUpperCase()),
+    );
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data).toMatchObject({ tenantId, data: { exportId } });
+  });
+
+  it.each([
+    ['missing export id', exportJob({})],
+    ['malformed export id', exportJob({ exportId: 'invalid' })],
+    ['wrong export payload kind', exportJob({ kind: 'export', id: exportId })],
+  ])('rejects %s', (_name, request) => {
+    expect(jobRequestSchema.safeParse(request).success).toBe(false);
+  });
+
+  it.each([
+    ['missing purge id', purgeJob({ kind: 'export' })],
+    ['malformed purge id', purgeJob({ kind: 'export', id: 'invalid' })],
+    ['wrong purge kind', purgeJob({ kind: 'import', id: exportId })],
+  ])('rejects %s', (_name, request) => {
+    expect(jobRequestSchema.safeParse(request).success).toBe(false);
+  });
+
+  it('rejects names, phones, filters, keys, and URLs for purge jobs', () => {
+    for (const data of [
+      { kind: 'export', id: exportId, name: 'customer-export.xlsx' },
+      { kind: 'export', id: exportId, phone: '+84912345678' },
+      { kind: 'export', id: exportId, filter: {} },
+      { kind: 'export', id: exportId, key: 'private-key' },
+      { kind: 'export', id: exportId, url: 'https://example.com/file' },
+    ])
+      expect(jobRequestSchema.safeParse(purgeJob(data)).success).toBe(false);
+  });
+});

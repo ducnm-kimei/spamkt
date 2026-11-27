@@ -71,6 +71,54 @@ export const customerListSchema = z.strictObject({
 });
 export type CustomerList = z.infer<typeof customerListSchema>;
 
+/** S7-15a: closed XLSX export columns; phone is always masked in the export. */
+export const CUSTOMER_EXPORT_FIELDS = [
+  'name',
+  'phone',
+  'primary_branch',
+  'tags',
+  'tier',
+  'stage',
+  'source',
+  'created_at',
+  'assignees',
+] as const;
+
+const sortedUniqueIds = (ids: string[]) => [...new Set(ids)].sort();
+export const customerExportRequestSchema = z.strictObject({
+  tagId: z
+    .union([uuid.transform((id) => [id]), z.array(uuid).max(CUSTOMER_TAG_FILTER_MAX)])
+    .transform(sortedUniqueIds)
+    .optional(),
+  source: z.enum(CUSTOMER_SOURCES).optional(),
+  tier: z.enum(CUSTOMER_TIERS).optional(),
+  stage: z.enum(CUSTOMER_STAGES).optional(),
+  assigneeUserId: uuid.optional(),
+  branchIds: z.array(uuid).min(1).max(200).transform(sortedUniqueIds).optional(),
+});
+export type CustomerExportRequest = z.infer<typeof customerExportRequestSchema>;
+
+export const customerExportStatusSchema = z.strictObject({
+  id: uuid,
+  status: z.enum(['pending', 'running', 'ready', 'failed', 'expired']),
+  format: z.literal('xlsx'),
+  rowCount: z.int().min(0).max(20_000),
+  createdAt: z.iso.datetime(),
+  completedAt: z.iso.datetime().nullable(),
+  fileExpiresAt: z.iso.datetime().nullable(),
+  failureCode: z
+    .string()
+    .regex(/^[a-z][a-z0-9_]{0,63}$/)
+    .nullable(),
+});
+export type CustomerExportStatus = z.infer<typeof customerExportStatusSchema>;
+
+export const customerExportDownloadSchema = z.strictObject({
+  url: z.url(),
+  expiresAt: z.iso.datetime(),
+});
+export type CustomerExportDownload = z.infer<typeof customerExportDownloadSchema>;
+
 // S3-10b; US-CUS-02/04: the profile masks every phone; full numbers only from the audited reveal.
 const maskedPhone = customerListItemSchema.shape.phone.unwrap();
 export const customerDetailSchema = z.strictObject({
