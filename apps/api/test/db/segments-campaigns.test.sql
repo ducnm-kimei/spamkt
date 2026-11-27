@@ -1,4 +1,4 @@
--- S6-03a: owner-side catalog and row constraints of segments and campaigns (migration 0067).
+-- S6-03a/S7-03a: owner-side catalog and row constraints of segments and campaigns (0067, 0075).
 -- Runtime role probes (spa_app, spa_platform, spa_gateway, spa_relay) live in migration.test.ts.
 \set ON_ERROR_STOP 1
 BEGIN;
@@ -8,7 +8,9 @@ DECLARE
  tenant uuid := gen_random_uuid(); branch uuid := gen_random_uuid(); other_branch uuid := gen_random_uuid();
  marketer uuid := gen_random_uuid(); account uuid := gen_random_uuid(); other_account uuid := gen_random_uuid();
  segment uuid := gen_random_uuid(); campaign uuid := gen_random_uuid();
- seg_base jsonb; draft jsonb; sched jsonb;
+ seg_base jsonb; draft jsonb; sched jsonb; continuous jsonb; flow_sched jsonb;
+ max_trigger jsonb; max_steps jsonb; patch jsonb; state_patch jsonb;
+ flow uuid := gen_random_uuid(); trigger_type text; flow_kind text;
  r record; got text; tbl regclass;
 BEGIN
  IF current_user <> 'spa_migrator' THEN RAISE EXCEPTION 'suite must run as spa_migrator'; END IF;
@@ -18,7 +20,7 @@ BEGIN
   ('public.segments'::regclass,
    'archived_at:spa_app:UPDATE,filter:spa_app:UPDATE,filter_version:spa_app:UPDATE,name:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE'),
   ('public.campaigns'::regclass,
-   'approved_at:spa_app:UPDATE,approved_by:spa_app:UPDATE,cancelled_at:spa_app:UPDATE,completed_at:spa_app:UPDATE,edited_since_approval:spa_app:UPDATE,filter_snapshot:spa_app:UPDATE,filter_version:spa_app:UPDATE,link_origin:spa_app:UPDATE,name:spa_app:UPDATE,pause_reason:spa_app:UPDATE,paused_at:spa_app:UPDATE,paused_by:spa_app:UPDATE,rejection_reason:spa_app:UPDATE,rules_snapshot:spa_app:UPDATE,segment_id:spa_app:UPDATE,starts_at:spa_app:UPDATE,status:spa_app:UPDATE,template:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE')
+   'approved_at:spa_app:UPDATE,approved_by:spa_app:UPDATE,cancelled_at:spa_app:UPDATE,completed_at:spa_app:UPDATE,edited_since_approval:spa_app:UPDATE,ends_at:spa_app:UPDATE,filter_snapshot:spa_app:UPDATE,filter_version:spa_app:UPDATE,last_tick_at:spa_app:UPDATE,link_origin:spa_app:UPDATE,name:spa_app:UPDATE,pause_reason:spa_app:UPDATE,paused_at:spa_app:UPDATE,paused_by:spa_app:UPDATE,rejection_reason:spa_app:UPDATE,rules_snapshot:spa_app:UPDATE,segment_baseline_at:spa_app:UPDATE,segment_id:spa_app:UPDATE,starts_at:spa_app:UPDATE,status:spa_app:UPDATE,steps:spa_app:UPDATE,template:spa_app:UPDATE,trigger:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE')
  ) AS v(tbl, column_acl) LOOP
   tbl := r.tbl;
   IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = tbl AND relrowsecurity AND relforcerowsecurity
@@ -92,14 +94,14 @@ BEGIN
  END IF;
  BEGIN
   -- Include the referencing tables (0068, 0069, and booking_links of 0070 with its own referencing
-  -- chain) so the FK check reaches the TRUNCATE guard.
-  TRUNCATE campaigns, campaign_status_history, campaign_recipients, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes;
+  -- chain), plus S7 enrollments, so the FK check reaches the TRUNCATE guard.
+  TRUNCATE campaigns, campaign_enrollments, campaign_status_history, campaign_recipients, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes;
   RAISE EXCEPTION 'expected no_truncate guard on campaigns';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;
  BEGIN
   -- Include the referencing table so the FK check reaches the TRUNCATE guard.
-  TRUNCATE segments, campaigns, campaign_status_history, campaign_recipients, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes;
+  TRUNCATE segments, campaigns, campaign_enrollments, campaign_status_history, campaign_recipients, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes;
   RAISE EXCEPTION 'expected no_truncate guard on segments';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;
@@ -175,7 +177,9 @@ BEGIN
  INSERT INTO campaigns (id,tenant_id,branch_id,channel_account_id,name,segment_id,template,created_by)
   VALUES (campaign,tenant,branch,account,'Campaign',segment,'Hello {ten_khach}',marketer);
  IF NOT EXISTS (SELECT 1 FROM campaigns WHERE id = campaign AND kind = 'broadcast' AND status = 'draft'
-  AND NOT edited_since_approval AND version = 1 AND starts_at IS NULL AND created_at = now() AND updated_at = now()) THEN
+  AND NOT edited_since_approval AND version = 1 AND starts_at IS NULL AND ends_at IS NULL
+  AND trigger IS NULL AND steps IS NULL AND segment_baseline_at IS NULL AND last_tick_at IS NULL
+  AND created_at = now() AND updated_at = now()) THEN
   RAISE EXCEPTION 'campaigns: defaults differ';
  END IF;
  draft := jsonb_build_object('tenant_id', tenant, 'branch_id', branch, 'channel_account_id', account, 'kind', 'broadcast',
@@ -184,7 +188,7 @@ BEGIN
  sched := draft || jsonb_build_object('status', 'scheduled', 'starts_at', '2030-01-07T03:00:00Z', 'filter_snapshot', '{}'::jsonb,
   'filter_version', 1, 'rules_snapshot', '{}'::jsonb, 'approved_by', marketer, 'approved_at', now());
  FOR r IN SELECT * FROM (VALUES
-  (draft || '{"kind": "drip"}', '23514', 'campaigns_kind'),
+  (draft || '{"kind": "bogus"}', '23514', 'campaigns_kind'),
   (sched || '{"status": "bogus"}', '23514', 'campaigns_status'),
   (sched || '{"filter_snapshot": null, "filter_version": null}', '23514', 'campaigns_approved'),
   (sched || '{"rules_snapshot": null}', '23514', 'campaigns_approved'),
@@ -244,6 +248,199 @@ BEGIN
  IF (SELECT max(octet_length(filter_snapshot::text)) FROM campaigns WHERE tenant_id = tenant) <> 8192 THEN
   RAISE EXCEPTION 'campaigns: boundary snapshot is not 8192 bytes';
  END IF;
+
+  -- S7: text kinds and nullable configuration columns, without changing S6 identity/index rules.
+  FOR r IN SELECT * FROM (VALUES
+   ('kind', 'text'), ('segment_id', 'uuid'), ('template', 'text'), ('trigger', 'jsonb'),
+   ('steps', 'jsonb'), ('ends_at', 'timestamp with time zone'),
+   ('segment_baseline_at', 'timestamp with time zone'), ('last_tick_at', 'timestamp with time zone')
+  ) AS v(col, typ) LOOP
+   IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.campaigns'::regclass
+    AND attname = r.col AND atttypid = r.typ::regtype AND attnotnull = (r.col = 'kind') AND NOT attisdropped) THEN
+    RAISE EXCEPTION 'campaigns: type/nullability differs for %', r.col;
+   END IF;
+  END LOOP;
+  continuous := draft || jsonb_build_object('kind', 'event', 'segment_id', NULL, 'template', NULL,
+   'trigger', '{"type":"birthday"}'::jsonb, 'steps', '[{"delayDays":0,"template":"x"}]'::jsonb);
+  flow_sched := continuous || jsonb_build_object('status', 'scheduled', 'starts_at', '2030-01-07T03:00:00Z',
+   'ends_at', '2030-02-07T03:00:00Z', 'rules_snapshot', '{}'::jsonb, 'approved_by', marketer, 'approved_at', now());
+
+  -- Parameter validation is for the later API: minimal trigger objects are valid in the DB.
+  -- Exercise every allowed kind/type combination, including a segment_entry with a segment.
+  FOR flow_kind, trigger_type IN SELECT * FROM (VALUES
+   ('event', 'appointment_completed'), ('event', 'birthday'), ('event', 'new_customer'),
+   ('drip', 'appointment_completed'), ('drip', 'birthday'), ('drip', 'new_customer'),
+   ('drip', 'segment_entry'), ('reactivation', 'reactivation')
+  ) AS v(k, t) LOOP
+   patch := jsonb_build_object('kind', flow_kind, 'trigger', jsonb_build_object('type', trigger_type));
+   IF flow_kind = 'drip' THEN
+    patch := patch || '{"steps":[{"delayDays":0,"template":"a"},{"delayDays":60,"template":"b"}]}';
+   END IF;
+   IF trigger_type = 'segment_entry' THEN patch := patch || jsonb_build_object('segment_id', segment); END IF;
+   INSERT INTO campaigns SELECT * FROM jsonb_populate_record(NULL::campaigns,
+    continuous || patch || jsonb_build_object('id', gen_random_uuid()));
+  END LOOP;
+
+  -- Build exact byte boundaries using the actual JSONB text encoding, including its overhead.
+  max_trigger := jsonb_build_object('type', 'birthday', 'padding', repeat('x',
+   4096 - octet_length(jsonb_build_object('type', 'birthday', 'padding', '')::text)));
+  max_steps := jsonb_build_array(jsonb_build_object('delayDays', 0, 'template', 'x', 'padding', repeat('x',
+   16384 - octet_length(jsonb_build_array(jsonb_build_object('delayDays', 0, 'template', 'x', 'padding', ''))::text))));
+  IF octet_length(max_trigger::text) <> 4096 OR octet_length(max_steps::text) <> 16384 THEN
+   RAISE EXCEPTION 'campaigns: JSON boundary fixture size differs';
+  END IF;
+  FOR patch IN SELECT * FROM (VALUES
+   (jsonb_build_object('trigger', max_trigger, 'steps', max_steps)),
+   (jsonb_build_object('steps', jsonb_build_array(jsonb_build_object('delayDays', 0, 'template', repeat('t', 1000))))),
+   -- Five steps and unsorted delays are valid; only the documented per-step bounds apply.
+   ('{"kind":"drip","steps":[{"delayDays":60,"template":"a"},{"delayDays":0,"template":"b"},{"delayDays":1,"template":"c"},{"delayDays":30,"template":"d"},{"delayDays":60,"template":"e"}]}'::jsonb),
+   (jsonb_build_object('trigger', jsonb_build_object('type', 'new_customer', 'delayMinutes', 0)))
+  ) AS v(p) LOOP
+   INSERT INTO campaigns SELECT * FROM jsonb_populate_record(NULL::campaigns,
+    continuous || patch || jsonb_build_object('id', gen_random_uuid()));
+  END LOOP;
+  -- Broadcast template boundaries still work after template becomes nullable.
+  INSERT INTO campaigns SELECT * FROM jsonb_populate_record(NULL::campaigns,
+   draft || jsonb_build_object('id', gen_random_uuid(), 'template', 'x'));
+  INSERT INTO campaigns SELECT * FROM jsonb_populate_record(NULL::campaigns,
+   draft || jsonb_build_object('id', gen_random_uuid(), 'template', repeat('t', 1000)));
+
+  -- Every approved state accepts a continuous campaign without a segment/filter snapshot.
+  -- The same states still require rules/approval, a start/end, and a filter when a segment exists.
+  FOR state_patch IN SELECT * FROM (VALUES
+   ('{}'::jsonb), ('{"status":"running"}'),
+   (jsonb_build_object('status', 'paused', 'pause_reason', 'manual', 'paused_at', now(), 'paused_by', marketer)),
+   (jsonb_build_object('status', 'auto_paused', 'pause_reason', 'error_rate', 'paused_at', now())),
+   (jsonb_build_object('status', 'completed', 'completed_at', now()))
+  ) AS v(p) LOOP
+   INSERT INTO campaigns SELECT * FROM jsonb_populate_record(NULL::campaigns,
+    flow_sched || state_patch || jsonb_build_object('id', gen_random_uuid()));
+   INSERT INTO campaigns SELECT * FROM jsonb_populate_record(NULL::campaigns, flow_sched || state_patch
+    || jsonb_build_object('id', gen_random_uuid(), 'segment_id', segment, 'filter_snapshot', '{}'::jsonb, 'filter_version', 1));
+   FOR r IN SELECT * FROM (VALUES
+    ('end required', '{"ends_at":null}'::jsonb), ('start required', '{"starts_at":null}'),
+    ('rules required', '{"rules_snapshot":null}'), ('approval required', '{"approved_by":null,"approved_at":null}'),
+    ('segment requires snapshot', jsonb_build_object('segment_id', segment))
+   ) AS v(label, p) LOOP
+    BEGIN
+     INSERT INTO campaigns SELECT * FROM jsonb_populate_record(NULL::campaigns,
+      flow_sched || state_patch || r.p || jsonb_build_object('id', gen_random_uuid()));
+     RAISE EXCEPTION 'expected check_violation (%): %', r.label, state_patch;
+    EXCEPTION WHEN check_violation THEN NULL; END;
+   END LOOP;
+  END LOOP;
+  FOR patch IN SELECT * FROM (VALUES
+   -- Draft (above), rejected and cancelled may omit ends_at; the existing starts_at rule remains.
+   (jsonb_build_object('status', 'rejected', 'starts_at', '2030-01-07T03:00:00Z', 'rejection_reason', 'Không phù hợp')),
+   (jsonb_build_object('status', 'cancelled', 'cancelled_at', now())),
+   (jsonb_build_object('status', 'pending_approval', 'starts_at', '2030-01-07T03:00:00Z', 'ends_at', '2030-02-07T03:00:00Z'))
+  ) AS v(p) LOOP
+   INSERT INTO campaigns SELECT * FROM jsonb_populate_record(NULL::campaigns,
+    continuous || patch || jsonb_build_object('id', gen_random_uuid()));
+  END LOOP;
+
+  FOR r IN SELECT * FROM (VALUES
+   ('broadcast segment required', draft || '{"segment_id":null}'),
+   ('broadcast template required', draft || '{"template":null}'),
+   ('broadcast trigger forbidden', draft || '{"trigger":{"type":"birthday"}}'),
+   ('broadcast steps forbidden', draft || '{"steps":[{"delayDays":0,"template":"x"}]}'),
+   ('broadcast end forbidden', sched || '{"ends_at":"2030-02-07T03:00:00Z"}'),
+   ('continuous template forbidden', continuous || '{"template":"x"}'),
+   ('trigger required', continuous || '{"trigger":null}'),
+   ('steps required', continuous || '{"steps":null}'),
+   ('trigger array', continuous || '{"trigger":[]}'),
+   ('trigger string', continuous || '{"trigger":"birthday"}'),
+   ('trigger number', continuous || '{"trigger":1}'),
+   ('trigger boolean', continuous || '{"trigger":true}'),
+   ('trigger missing type', continuous || '{"trigger":{}}'),
+   ('trigger null type', continuous || '{"trigger":{"type":null}}'),
+   ('trigger boolean type', continuous || '{"trigger":{"type":true}}'),
+   ('trigger numeric type', continuous || '{"trigger":{"type":1}}'),
+   ('trigger array type', continuous || '{"trigger":{"type":["birthday"]}}'),
+   ('trigger object type', continuous || '{"trigger":{"type":{}}}'),
+   ('trigger unknown type', continuous || '{"trigger":{"type":"bogus"}}'),
+   ('event segment_entry', continuous || '{"trigger":{"type":"segment_entry"}}' || jsonb_build_object('segment_id', segment)),
+   ('event reactivation', continuous || '{"trigger":{"type":"reactivation"}}'),
+   ('drip reactivation', continuous || '{"kind":"drip","trigger":{"type":"reactivation"},"steps":[{"delayDays":0,"template":"a"},{"delayDays":1,"template":"b"}]}'),
+   ('segment_entry needs segment', continuous || '{"kind":"drip","trigger":{"type":"segment_entry"},"steps":[{"delayDays":0,"template":"a"},{"delayDays":1,"template":"b"}]}'),
+   ('reactivation birthday', continuous || '{"kind":"reactivation"}'),
+   ('trigger over 4096 bytes', continuous || jsonb_build_object('trigger', max_trigger || '{"extra":true}')),
+   ('steps object', continuous || '{"steps":{}}'),
+   ('steps string', continuous || '{"steps":"x"}'),
+   ('steps number', continuous || '{"steps":1}'),
+   ('steps boolean', continuous || '{"steps":true}'),
+   ('zero steps', continuous || '{"steps":[]}'),
+   ('six steps', continuous || jsonb_build_object('kind', 'drip', 'steps',
+    '[{"delayDays":0,"template":"a"},{"delayDays":1,"template":"b"},{"delayDays":2,"template":"c"},{"delayDays":3,"template":"d"},{"delayDays":4,"template":"e"},{"delayDays":5,"template":"f"}]'::jsonb)),
+   ('drip one step', continuous || '{"kind":"drip"}'),
+   ('event two steps', continuous || '{"steps":[{"delayDays":0,"template":"a"},{"delayDays":1,"template":"b"}]}'),
+   ('reactivation two steps', continuous || '{"kind":"reactivation","trigger":{"type":"reactivation"},"steps":[{"delayDays":0,"template":"a"},{"delayDays":1,"template":"b"}]}'),
+   ('event delayed', continuous || '{"steps":[{"delayDays":1,"template":"x"}]}'),
+   ('reactivation delayed', continuous || '{"kind":"reactivation","trigger":{"type":"reactivation"},"steps":[{"delayDays":1,"template":"x"}]}'),
+   ('steps over 16384 bytes', continuous || jsonb_build_object('steps', jsonb_set(max_steps, '{0,padding}', to_jsonb(repeat('x', 16384))))),
+   ('end equals start', flow_sched || '{"ends_at":"2030-01-07T03:00:00Z"}'),
+   ('end before start', flow_sched || '{"ends_at":"2030-01-07T02:59:59Z"}'),
+   ('drip needs end', flow_sched || '{"kind":"drip","ends_at":null,"steps":[{"delayDays":0,"template":"a"},{"delayDays":60,"template":"b"}]}'),
+   ('reactivation needs end', flow_sched || '{"kind":"reactivation","ends_at":null,"trigger":{"type":"reactivation"}}'),
+   ('pending approval needs end', continuous || '{"status":"pending_approval","starts_at":"2030-01-07T03:00:00Z"}'),
+   ('rejected still needs start', continuous || '{"status":"rejected","rejection_reason":"reason"}')
+  ) AS v(label, row_value) LOOP
+   BEGIN
+    INSERT INTO campaigns SELECT * FROM jsonb_populate_record(NULL::campaigns,
+     r.row_value || jsonb_build_object('id', gen_random_uuid()));
+    RAISE EXCEPTION 'expected check_violation: %', r.label;
+   EXCEPTION WHEN check_violation THEN NULL; END;
+  END LOOP;
+
+  -- Malformed steps must be rejected anywhere in the array, including after a valid first step.
+  -- Missing and JSON-null fields must not turn a CHECK into SQL NULL and silently pass.
+  FOR patch IN SELECT * FROM (VALUES
+   ('null'::jsonb), ('true'), ('1'), ('"x"'), ('[]'), ('{}'),
+   ('{"template":"x"}'), ('{"delayDays":0}'),
+   ('{"delayDays":null,"template":"x"}'), ('{"delayDays":0,"template":null}'),
+   ('{"delayDays":-1,"template":"x"}'), ('{"delayDays":61,"template":"x"}'),
+   ('{"delayDays":0.5,"template":"x"}'), ('{"delayDays":"0","template":"x"}'),
+   ('{"delayDays":true,"template":"x"}'), ('{"delayDays":[],"template":"x"}'),
+   ('{"delayDays":{},"template":"x"}'), ('{"delayDays":0,"template":""}'),
+   ('{"delayDays":0,"template":1}'), ('{"delayDays":0,"template":true}'),
+   ('{"delayDays":0,"template":[]}'), ('{"delayDays":0,"template":{}}'),
+   (jsonb_build_object('delayDays', 0, 'template', repeat('t', 1001)))
+  ) AS v(p) LOOP
+   FOREACH flow_kind IN ARRAY ARRAY['event', 'drip', 'reactivation'] LOOP
+    BEGIN
+     INSERT INTO campaigns SELECT * FROM jsonb_populate_record(NULL::campaigns, continuous
+      || jsonb_build_object('id', gen_random_uuid(), 'kind', flow_kind,
+       'trigger', jsonb_build_object('type', CASE WHEN flow_kind = 'reactivation' THEN 'reactivation' ELSE 'birthday' END),
+       'steps', CASE WHEN flow_kind = 'drip' THEN '[{"delayDays":0,"template":"valid"}]'::jsonb || jsonb_build_array(patch)
+        ELSE jsonb_build_array(patch) END));
+     RAISE EXCEPTION 'expected check_violation for % step: %', flow_kind, patch;
+    EXCEPTION WHEN check_violation THEN NULL; END;
+   END LOOP;
+  END LOOP;
+
+  INSERT INTO campaigns SELECT * FROM jsonb_populate_record(NULL::campaigns,
+   continuous || jsonb_build_object('id', flow));
+  -- jsonb_populate_record converts a top-level JSON null to SQL NULL. Use a direct JSONB write
+  -- to test actual JSON null too, for both broadcast and continuous configuration.
+  FOR r IN SELECT * FROM (VALUES
+   (format('UPDATE campaigns SET trigger = ''null''::jsonb WHERE id = %L', flow)),
+   (format('UPDATE campaigns SET steps = ''null''::jsonb WHERE id = %L', flow)),
+   (format('UPDATE campaigns SET trigger = ''null''::jsonb WHERE id = %L', campaign)),
+   (format('UPDATE campaigns SET steps = ''null''::jsonb WHERE id = %L', campaign))
+  ) AS v(stmt) LOOP
+   BEGIN
+    EXECUTE r.stmt;
+    RAISE EXCEPTION 'expected check_violation for JSON null: %', r.stmt;
+   EXCEPTION WHEN check_violation THEN NULL; END;
+  END LOOP;
+  UPDATE campaigns SET trigger = '{"type":"new_customer"}', steps = '[{"delayDays":0,"template":"updated"}]',
+   ends_at = '2030-02-07T03:00:00Z', segment_baseline_at = now(), last_tick_at = now()
+   WHERE id = flow;
+  IF NOT EXISTS (SELECT 1 FROM campaigns WHERE id = flow AND trigger->>'type' = 'new_customer'
+   AND steps->0->>'template' = 'updated' AND ends_at = '2030-02-07T03:00:00Z'
+   AND segment_baseline_at = now() AND last_tick_at = now() AND version = 1) THEN
+   RAISE EXCEPTION 'campaigns: continuous configuration/tick fields did not update';
+  END IF;
 
  -- identity_final stops the owner too (spa_app has no UPDATE grant on these columns).
  FOR r IN SELECT * FROM (VALUES

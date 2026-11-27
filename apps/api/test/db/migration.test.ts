@@ -684,8 +684,10 @@ describe('migrations 0000-0003: tenant tables', () => {
           'campaigns.cancelled_at',
           'campaigns.completed_at',
           'campaigns.edited_since_approval',
+          'campaigns.ends_at',
           'campaigns.filter_snapshot',
           'campaigns.filter_version',
+          'campaigns.last_tick_at',
           'campaigns.link_origin',
           'campaigns.name',
           'campaigns.pause_reason',
@@ -693,12 +695,22 @@ describe('migrations 0000-0003: tenant tables', () => {
           'campaigns.paused_by',
           'campaigns.rejection_reason',
           'campaigns.rules_snapshot',
+          'campaigns.segment_baseline_at',
           'campaigns.segment_id',
           'campaigns.starts_at',
           'campaigns.status',
+          'campaigns.steps',
           'campaigns.template',
+          'campaigns.trigger',
           'campaigns.updated_at',
           'campaigns.version',
+          // S7-03a, migration 0075: enrollment state only; source and identity stay fixed.
+          'campaign_enrollments.current_step',
+          'campaign_enrollments.ended_at',
+          'campaign_enrollments.status',
+          'campaign_enrollments.stop_reason',
+          'campaign_enrollments.updated_at',
+          'campaign_enrollments.version',
           // S6-04a, migration 0069: recipient state only, never campaign, account, customer
           // or conversation.
           'campaign_recipients.decided_at',
@@ -1830,6 +1842,216 @@ describe('migration 0067: segments and campaigns runtime privileges', () => {
   );
 });
 
+describe('migration 0075: campaign enrollment runtime privileges', () => {
+  const fixture = async (label: string) => ({
+    tenant: await createTestTenant(label),
+    branch: uuidv7(),
+    user: uuidv7(),
+    account: uuidv7(),
+    campaign: uuidv7(),
+    customer: uuidv7(),
+    service: uuidv7(),
+    appointment: uuidv7(),
+    enrollment: uuidv7(),
+  });
+  type Fixture = Awaited<ReturnType<typeof fixture>>;
+  type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
+  const seed = async (tx: Tx, t: Fixture) => {
+    await tx.execute(sql`SELECT set_config('app.tenant_id', ${t.tenant}, true)`);
+    await tx.execute(sql`INSERT INTO branches (id, tenant_id, name)
+      VALUES (${t.branch}, ${t.tenant}, 'Enrollment branch')`);
+    await tx.execute(sql`INSERT INTO users (id, tenant_id, full_name, email)
+      VALUES (${t.user}, ${t.tenant}, 'Enrollment user', ${`${t.user}@spa.vn`})`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
+      VALUES (${t.customer}, ${t.tenant}, ${t.branch}, 'manual')`);
+    await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes)
+      VALUES (${t.service}, ${t.tenant}, 'Massage', 60)`);
+    await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
+      VALUES (${t.tenant}, ${t.branch}, ${t.service})`);
+    await tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
+      VALUES (${t.tenant}, ${t.branch}, ${t.user})`);
+    await tx.execute(sql`INSERT INTO appointments
+      (id, tenant_id, customer_id, branch_id, service_id, performer_user_id,
+       starts_at, ends_at, blocked_until, status, source, created_by)
+      VALUES (${t.appointment}, ${t.tenant}, ${t.customer}, ${t.branch}, ${t.service}, ${t.user},
+        '2030-01-07 03:00Z', '2030-01-07 04:00Z', '2030-01-07 04:00Z', 'pending', 'staff', ${t.user})`);
+    await tx.execute(sql`INSERT INTO channel_accounts (id, tenant_id, branch_id, kind, created_by)
+      VALUES (${t.account}, ${t.tenant}, ${t.branch}, 'zalo_personal', ${t.user})`);
+    await tx.execute(sql`INSERT INTO campaigns
+      (id, tenant_id, branch_id, channel_account_id, name, kind, trigger, steps, created_by)
+      VALUES (${t.campaign}, ${t.tenant}, ${t.branch}, ${t.account}, 'Continuous', 'event',
+        '{"type":"new_customer"}', '[{"delayDays":0,"template":"Hello"}]', ${t.user})`);
+  };
+  const insertEnrollment = (t: Pick<Fixture, 'tenant' | 'campaign' | 'customer'>, id = uuidv7()) =>
+    sql`INSERT INTO campaign_enrollments
+      (id, tenant_id, campaign_id, customer_id, source_key, trigger_type, anchor_at)
+      VALUES (${id}, ${t.tenant}, ${t.campaign}, ${t.customer}, 'customer', 'new_customer', '2030-01-07 03:00Z')
+      RETURNING id, status, stop_reason, current_step, ended_at, version`;
+
+  it('isolates tenant rows, enforces composite FKs and limits spa_app updates to enrollment state', async () => {
+    const a = await fixture('Enrollments A');
+    const b = await fixture('Enrollments B');
+    const rollback = new Error('rollback enrollment runtime probe');
+    await expect(
+      withTenant(a.tenant, async (tx) => {
+        expect((await tx.execute(sql`SELECT current_user AS who`)).rows).toEqual([
+          { who: 'spa_app' },
+        ]);
+        await seed(tx, b);
+        await tx.execute(insertEnrollment(b, b.enrollment));
+        await seed(tx, a);
+        expect((await tx.execute(insertEnrollment(a, a.enrollment))).rows).toEqual([
+          {
+            id: a.enrollment,
+            status: 'active',
+            stop_reason: null,
+            current_step: 1,
+            ended_at: null,
+            version: 1,
+          },
+        ]);
+        expect((await tx.execute(sql`SELECT id FROM campaign_enrollments`)).rows).toEqual([
+          { id: a.enrollment },
+        ]);
+        expect(
+          (await tx.execute(sql`SELECT id FROM campaign_enrollments WHERE id = ${b.enrollment}`))
+            .rows,
+        ).toEqual([]);
+        expect(
+          (
+            await tx.execute(sql`UPDATE campaign_enrollments SET current_step = 5
+              WHERE id = ${b.enrollment} RETURNING id`)
+          ).rows,
+        ).toEqual([]);
+
+        const deny = async (statement: ReturnType<typeof sql>, code: string) => {
+          await tx.execute(sql`SAVEPOINT enrollment_probe`);
+          expect(await sqlState(tx.execute(statement))).toBe(code);
+          await tx.execute(sql`ROLLBACK TO SAVEPOINT enrollment_probe`);
+          await tx.execute(sql`RELEASE SAVEPOINT enrollment_probe`);
+        };
+        await deny(insertEnrollment(b), '42501');
+        await deny(insertEnrollment({ ...a, campaign: b.campaign }), '23503');
+        await deny(insertEnrollment({ ...a, customer: b.customer }), '23503');
+        // A fresh source avoids a duplicate source key masking the appointment FK failure.
+        await deny(
+          sql`INSERT INTO campaign_enrollments
+            (id, tenant_id, campaign_id, customer_id, source_key, trigger_type, appointment_id, anchor_at)
+            VALUES (${uuidv7()}, ${a.tenant}, ${a.campaign}, ${a.customer}, 'birthday:2030',
+              'appointment_completed', ${b.appointment}, '2030-01-07 03:00Z')`,
+          '23503',
+        );
+        for (const column of [
+          'id',
+          'tenant_id',
+          'campaign_id',
+          'customer_id',
+          'source_key',
+          'trigger_type',
+          'appointment_id',
+          'anchor_at',
+          'created_at',
+        ]) {
+          const key = sql.identifier(column);
+          await deny(
+            sql`UPDATE campaign_enrollments SET ${key} = ${key} WHERE id = ${a.enrollment}`,
+            '42501',
+          );
+        }
+        await deny(sql`DELETE FROM campaign_enrollments WHERE id = ${a.enrollment}`, '42501');
+        await deny(sql`TRUNCATE campaign_enrollments`, '42501');
+
+        expect(
+          (
+            await tx.execute(sql`UPDATE campaign_enrollments
+              SET current_step = 5, version = version + 1, updated_at = '2030-01-07 04:00Z'
+              WHERE id = ${a.enrollment} AND version = 1
+              RETURNING current_step, version, updated_at = '2030-01-07 04:00Z'::timestamptz AS touched`)
+          ).rows,
+        ).toEqual([{ current_step: 5, version: 2, touched: true }]);
+        expect(
+          (
+            await tx.execute(sql`UPDATE campaign_enrollments
+              SET status = 'stopped', stop_reason = 'replied', ended_at = '2030-01-07 04:00Z',
+                version = version + 1, updated_at = now()
+              WHERE id = ${a.enrollment} AND version = 2
+              RETURNING status, stop_reason, ended_at IS NOT NULL AS ended, version`)
+          ).rows,
+        ).toEqual([{ status: 'stopped', stop_reason: 'replied', ended: true, version: 3 }]);
+        await tx.execute(sql`SELECT set_config('app.tenant_id', ${b.tenant}, true)`);
+        expect(
+          (
+            await tx.execute(sql`SELECT current_step, version FROM campaign_enrollments
+              WHERE id = ${b.enrollment}`)
+          ).rows,
+        ).toEqual([{ current_step: 1, version: 1 }]);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  });
+
+  it('fails closed without a tenant context on a fresh spa_app connection', async () => {
+    await onFreshConnection(async (q) => {
+      expect(await q('SELECT current_user AS who')).toEqual([{ who: 'spa_app' }]);
+      // INSERT forces WITH CHECK evaluation even when this new table is still empty.
+      expect(
+        await sqlState(
+          q(
+            `INSERT INTO campaign_enrollments
+              (id, tenant_id, campaign_id, customer_id, source_key, trigger_type, anchor_at)
+              VALUES ($1, $2, $3, $4, 'customer', 'new_customer', now())`,
+            [uuidv7(), uuidv7(), uuidv7(), uuidv7()],
+          ),
+        ),
+      ).toBe('42704');
+    });
+  });
+
+  it('spa_platform cannot select or insert campaign enrollments with a tenant context', async () => {
+    await withPlatformTenant(uuidv7(), async (tx) => {
+      expect((await tx.execute(sql`SELECT current_user AS who`)).rows).toEqual([
+        { who: 'spa_platform' },
+      ]);
+      await tx.execute(sql`SAVEPOINT enrollment_platform_probe`);
+      expect(await sqlState(tx.execute(sql`SELECT * FROM campaign_enrollments`))).toBe('42501');
+      await tx.execute(sql`ROLLBACK TO SAVEPOINT enrollment_platform_probe`);
+      expect(await sqlState(tx.execute(sql`INSERT INTO campaign_enrollments DEFAULT VALUES`))).toBe(
+        '42501',
+      );
+      await tx.execute(sql`ROLLBACK TO SAVEPOINT enrollment_platform_probe`);
+      await tx.execute(sql`RELEASE SAVEPOINT enrollment_platform_probe`);
+    });
+  });
+
+  it.each(['spa_gateway', 'spa_relay'])(
+    '%s cannot select or insert campaign enrollments',
+    async (role) => {
+      const probe = async (q: Query) => {
+        expect(await q('SELECT current_user AS who')).toEqual([{ who: role }]);
+        await q('BEGIN');
+        try {
+          await q("SELECT set_config('app.tenant_id', $1, true)", [uuidv7()]);
+          await q('SAVEPOINT enrollment_role_probe');
+          expect(await sqlState(q('SELECT * FROM campaign_enrollments'))).toBe('42501');
+          await q('ROLLBACK TO SAVEPOINT enrollment_role_probe');
+          expect(await sqlState(q('INSERT INTO campaign_enrollments DEFAULT VALUES'))).toBe(
+            '42501',
+          );
+          await q('ROLLBACK TO SAVEPOINT enrollment_role_probe');
+          await q('RELEASE SAVEPOINT enrollment_role_probe');
+        } finally {
+          await q('ROLLBACK');
+        }
+      };
+      if (role === 'spa_gateway') {
+        await onGatewayConnection(probe);
+      } else {
+        await onRelayConnection(probe);
+      }
+    },
+  );
+});
+
 describe('migration 0068: campaign status history', () => {
   const ids = () => ({
     branch: uuidv7(),
@@ -2902,8 +3124,18 @@ function fkValidationsTo(migrationSql: string, catalog: FkCatalog): string[] {
     kind !== 'alter-table'
       ? []
       : [...text.matchAll(/\bTYPE\b/gi)].flatMap((m) => {
+          const before = text.slice(0, m.index);
+          const after = text.slice(m.index + m[0].length);
+          // Only JSON's exact 'type' key and .type() method are harmless TYPE tokens.
+          // Keep bare literals visible: dynamic SQL may assemble a real TYPE action from them.
+          if (
+            (m[0] === 'type' && /->>?\s*'$/.test(before) && /^'(?!')/.test(after)) ||
+            (before.endsWith('.') && after.startsWith('('))
+          ) {
+            return [];
+          }
           const label = 'alter column type';
-          const column = ALTER_COLUMN_BEFORE_TYPE.exec(text.slice(0, m.index))?.[1];
+          const column = ALTER_COLUMN_BEFORE_TYPE.exec(before)?.[1];
           if (table === null || column === undefined) return [`${label} ${UNRESOLVED}`];
           if (!catalog.tables.has(table) && !created.has(table)) return [`${label} ${UNRESOLVED}`];
           const name = identName(column);
@@ -3427,6 +3659,31 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
       name: 'non-ASCII unquoted name is not truncated to its ASCII prefix',
       sql: 'ALTER TABLE bảng ATTACH PARTITION p DEFAULT;',
       found: ['attach partition <unresolved>'],
+    },
+    {
+      name: 'JSON key after -> in a CHECK is not a column type change',
+      sql: "ALTER TABLE audit_logs ADD CONSTRAINT json_kind CHECK (payload->'type' IS NOT NULL);",
+      found: [],
+    },
+    {
+      name: 'JSON key after ->> in a CHECK is not a column type change',
+      sql: "ALTER TABLE audit_logs ADD CONSTRAINT json_kind CHECK (payload ->> 'type' = 'event');",
+      found: [],
+    },
+    {
+      name: 'JSONPath type method in a CHECK is not a column type change',
+      sql: `ALTER TABLE audit_logs ADD CONSTRAINT json_kind CHECK (jsonb_path_exists(payload, '$ ? (@.type() == "object")'));`,
+      found: [],
+    },
+    {
+      name: 'JSON CHECK in the same ALTER TABLE does not hide a real column type change',
+      sql: `ALTER TABLE audit_logs ADD CONSTRAINT json_kind CHECK (payload->'type' IS NOT NULL AND payload->>'type' = 'event' AND jsonb_path_exists(payload, '$ ? (@.type() == "object")')), ALTER COLUMN tenant_id TYPE text USING tenant_id::text;`,
+      found: ['alter column type public.audit_logs.tenant_id'],
+    },
+    {
+      name: 'bare dynamic TYPE literal is still a type change',
+      sql: "DO $$ BEGIN EXECUTE 'ALTER TABLE audit_logs ALTER COLUMN ' || c || ' ' || 'TYPE' || ' text'; END $$;",
+      found: ['alter column type <unresolved>'],
     },
     {
       name: 'ALTER COLUMN TYPE on the referencing column of a FK to tenants',

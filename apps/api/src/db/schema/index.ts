@@ -4442,12 +4442,20 @@ export const segments = pgTable(
   ],
 ).enableRLS();
 
-// S6-03a, migration 0067; erd.md section 16 ("campaigns" and its state machine). S6 is broadcast
-// only. The sending account belongs to the campaign branch (composite FK); branch_id,
+// S6-03a/S7-03a, migrations 0067/0075; erd.md section 16 ("campaigns" and its state machine).
+// Broadcasts use a segment/template; continuous campaigns use a trigger and inline JSONB steps.
+// The sending account belongs to the campaign branch (composite FK); branch_id,
 // channel_account_id, kind and created_by have no UPDATE grant and the identity_final trigger
 // refuses them for the owner too. Snapshots are taken at approval/scheduling (decision 45).
-// rejection_reason and template never go to logs, audit or outbox.
-export const CAMPAIGN_KINDS = ['broadcast'] as const;
+// rejection_reason, template and step templates never go to logs, audit or outbox.
+export const CAMPAIGN_KINDS = ['broadcast', 'event', 'drip', 'reactivation'] as const;
+export const CAMPAIGN_TRIGGER_TYPES = [
+  'appointment_completed',
+  'birthday',
+  'new_customer',
+  'segment_entry',
+  'reactivation',
+] as const;
 export const CAMPAIGN_STATUSES = [
   'draft',
   'pending_approval',
@@ -4476,12 +4484,17 @@ export const campaigns = pgTable(
     kind: text('kind', { enum: CAMPAIGN_KINDS }).notNull().default('broadcast'),
     name: text('name').notNull(),
     status: text('status', { enum: CAMPAIGN_STATUSES }).notNull().default('draft'),
-    segmentId: uuid('segment_id').notNull(),
-    template: text('template').notNull(),
+    segmentId: uuid('segment_id'),
+    template: text('template'),
+    trigger: jsonb('trigger'),
+    steps: jsonb('steps'),
     filterSnapshot: jsonb('filter_snapshot'),
     filterVersion: smallint('filter_version'),
     rulesSnapshot: jsonb('rules_snapshot'),
     startsAt: timestamp('starts_at', { withTimezone: true }),
+    endsAt: timestamp('ends_at', { withTimezone: true }),
+    segmentBaselineAt: timestamp('segment_baseline_at', { withTimezone: true }),
+    lastTickAt: timestamp('last_tick_at', { withTimezone: true }),
     createdBy: uuid('created_by').notNull(),
     approvedBy: uuid('approved_by'),
     approvedAt: timestamp('approved_at', { withTimezone: true }),
@@ -4535,10 +4548,44 @@ export const campaigns = pgTable(
       columns: [t.tenantId, t.pausedBy],
       foreignColumns: [users.tenantId, users.id],
     }).onDelete('restrict'),
-    check('campaigns_kind', sql`${t.kind} = 'broadcast'`),
+    check('campaigns_kind', sql`${t.kind} IN (${inList(CAMPAIGN_KINDS)})`),
     check('campaigns_status', sql`${t.status} IN (${inList(CAMPAIGN_STATUSES)})`),
     check('campaigns_name', sql`char_length(${t.name}) BETWEEN 1 AND 120`),
     check('campaigns_template', sql`char_length(${t.template}) BETWEEN 1 AND 1000`),
+    check(
+      'campaigns_kind_config',
+      sql`(${t.kind} = 'broadcast' AND ${t.segmentId} IS NOT NULL AND ${t.template} IS NOT NULL
+        AND ${t.trigger} IS NULL AND ${t.steps} IS NULL)
+        OR (${t.kind} <> 'broadcast' AND ${t.template} IS NULL AND ${t.trigger} IS NOT NULL AND ${t.steps} IS NOT NULL)`,
+    ),
+    check(
+      'campaigns_trigger',
+      sql`${t.trigger} IS NULL OR coalesce(jsonb_typeof(${t.trigger}) = 'object'
+        AND octet_length(${t.trigger}::text) <= 4096 AND jsonb_typeof(${t.trigger}->'type') = 'string'
+        AND CASE ${t.kind}
+          WHEN 'event' THEN ${t.trigger}->>'type' IN ('appointment_completed', 'birthday', 'new_customer')
+          WHEN 'drip' THEN ${t.trigger}->>'type' IN ('appointment_completed', 'birthday', 'new_customer', 'segment_entry')
+          WHEN 'reactivation' THEN ${t.trigger}->>'type' = 'reactivation'
+          ELSE false END, false)`,
+    ),
+    check(
+      'campaigns_trigger_segment',
+      sql`coalesce(${t.trigger}->>'type', '') <> 'segment_entry' OR ${t.segmentId} IS NOT NULL`,
+    ),
+    // JSONPath errors/missing fields fail closed. Regex bounds are <= 250 (Postgres caps them at
+    // 255); the pattern accepts 1..1000 characters, including newlines, without casting JSON.
+    check(
+      'campaigns_steps',
+      sql`${t.steps} IS NULL OR coalesce(CASE WHEN jsonb_typeof(${t.steps}) = 'array' THEN
+        octet_length(${t.steps}::text) <= 16384 AND jsonb_array_length(${t.steps}) BETWEEN 1 AND 5
+        AND jsonb_array_length(jsonb_path_query_array(${t.steps},
+          'strict $[*] ? (@.type() == "object" && @.delayDays.type() == "number" && @.delayDays >= 0 && @.delayDays <= 60 && @.delayDays.floor() == @.delayDays && @.template.type() == "string" && @.template like_regex "^.{1,250}(.{250}){0,3}$" flag "s")',
+          '{}'::jsonb, true)) = jsonb_array_length(${t.steps})
+        AND ((${t.kind} = 'drip' AND jsonb_array_length(${t.steps}) >= 2)
+          OR (${t.kind} IN ('event', 'reactivation') AND jsonb_array_length(${t.steps}) = 1
+            AND ${t.steps}->0->'delayDays' = '0'::jsonb))
+        ELSE false END, false)`,
+    ),
     check(
       'campaigns_filter_snapshot',
       sql`jsonb_typeof(${t.filterSnapshot}) = 'object' AND octet_length(${t.filterSnapshot}::text) <= 8192`,
@@ -4553,6 +4600,12 @@ export const campaigns = pgTable(
       'campaigns_starts_at',
       sql`${t.startsAt} IS NOT NULL OR ${t.status} IN ('draft', 'cancelled')`,
     ),
+    check(
+      'campaigns_ends_at',
+      sql`(${t.kind} <> 'broadcast' OR ${t.endsAt} IS NULL)
+        AND (${t.kind} = 'broadcast' OR ${t.endsAt} IS NOT NULL OR ${t.status} IN ('draft', 'rejected', 'cancelled'))
+        AND (${t.endsAt} IS NULL OR ${t.startsAt} IS NULL OR ${t.endsAt} > ${t.startsAt})`,
+    ),
     check('campaigns_approved_pair', sql`(${t.approvedBy} IS NULL) = (${t.approvedAt} IS NULL)`),
     check(
       'campaigns_link_origin_format',
@@ -4560,7 +4613,7 @@ export const campaigns = pgTable(
     ),
     check(
       'campaigns_approved',
-      sql`${t.status} NOT IN ('scheduled', 'running', 'paused', 'auto_paused', 'completed') OR (${t.filterSnapshot} IS NOT NULL AND ${t.rulesSnapshot} IS NOT NULL AND ${t.approvedAt} IS NOT NULL)`,
+      sql`${t.status} NOT IN ('scheduled', 'running', 'paused', 'auto_paused', 'completed') OR (${t.rulesSnapshot} IS NOT NULL AND ${t.approvedAt} IS NOT NULL AND (${t.segmentId} IS NULL OR ${t.filterSnapshot} IS NOT NULL))`,
     ),
     check('campaigns_rejection_reason', sql`char_length(${t.rejectionReason}) <= 500`),
     check(
@@ -4639,6 +4692,115 @@ export const campaignStatusHistory = pgTable(
     index('campaign_status_history_actor_idx')
       .on(t.tenantId, t.actorUserId)
       .where(sql`${t.actorUserId} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S7-03a, migration 0075: enrollment state, not append-only (erd.md §16). Tenant-composite
+// parents and source identity prevent cross-tenant references and duplicate enrollment.
+// Migration adds FORCE RLS, no_truncate and spa_app SELECT/INSERT plus state-only UPDATE.
+export const CAMPAIGN_ENROLLMENT_STATUSES = ['active', 'completed', 'stopped', 'excluded'] as const;
+export const CAMPAIGN_ENROLLMENT_STOP_REASONS = [
+  'opted_out',
+  'replied',
+  'booked',
+  'left_segment',
+  'merged',
+  'appointment_reverted',
+  'rebooked',
+  'campaign_ended',
+  'campaign_cancelled',
+  'steps_changed',
+  'baseline',
+] as const;
+
+export const campaignEnrollments = pgTable(
+  'campaign_enrollments',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    campaignId: uuid('campaign_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    sourceKey: text('source_key').notNull(),
+    triggerType: text('trigger_type', { enum: CAMPAIGN_TRIGGER_TYPES }).notNull(),
+    appointmentId: uuid('appointment_id'),
+    anchorAt: timestamp('anchor_at', { withTimezone: true }).notNull(),
+    status: text('status', { enum: CAMPAIGN_ENROLLMENT_STATUSES }).notNull().default('active'),
+    stopReason: text('stop_reason', { enum: CAMPAIGN_ENROLLMENT_STOP_REASONS }),
+    currentStep: smallint('current_step').notNull().default(1),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('campaign_enrollments_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('campaign_enrollments_tenant_id_id_campaign_id_key').on(t.tenantId, t.id, t.campaignId),
+    unique('campaign_enrollments_source_key').on(
+      t.tenantId,
+      t.campaignId,
+      t.sourceKey,
+      t.customerId,
+    ),
+    foreignKey({
+      name: 'campaign_enrollments_campaign_fk',
+      columns: [t.tenantId, t.campaignId],
+      foreignColumns: [campaigns.tenantId, campaigns.id],
+    }),
+    foreignKey({
+      name: 'campaign_enrollments_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'campaign_enrollments_appointment_fk',
+      columns: [t.tenantId, t.appointmentId],
+      foreignColumns: [appointments.tenantId, appointments.id],
+    }),
+    check('campaign_enrollments_source', sql`${t.sourceKey} ~ '^(customer|birthday:[0-9]{4})$'`),
+    check(
+      'campaign_enrollments_trigger_type',
+      sql`${t.triggerType} IN (${inList(CAMPAIGN_TRIGGER_TYPES)})`,
+    ),
+    check(
+      'campaign_enrollments_appointment_pair',
+      sql`(${t.triggerType} = 'appointment_completed') = (${t.appointmentId} IS NOT NULL)`,
+    ),
+    check(
+      'campaign_enrollments_status',
+      sql`${t.status} IN (${inList(CAMPAIGN_ENROLLMENT_STATUSES)})`,
+    ),
+    check(
+      'campaign_enrollments_stop_reason',
+      sql`${t.stopReason} IN (${inList(CAMPAIGN_ENROLLMENT_STOP_REASONS)})`,
+    ),
+    check(
+      'campaign_enrollments_stop_pair',
+      sql`(${t.status} IN ('stopped', 'excluded')) = (${t.stopReason} IS NOT NULL)`,
+    ),
+    check(
+      'campaign_enrollments_excluded_baseline',
+      sql`${t.status} <> 'excluded' OR ${t.stopReason} = 'baseline'`,
+    ),
+    check(
+      'campaign_enrollments_stopped_reason',
+      sql`${t.status} <> 'stopped' OR ${t.stopReason} <> 'baseline'`,
+    ),
+    check('campaign_enrollments_current_step', sql`${t.currentStep} BETWEEN 1 AND 5`),
+    check('campaign_enrollments_ended', sql`(${t.status} = 'active') = (${t.endedAt} IS NULL)`),
+    check('campaign_enrollments_version', sql`${t.version} >= 1`),
+    index('campaign_enrollments_campaign_status_step_idx').on(
+      t.tenantId,
+      t.campaignId,
+      t.status,
+      t.currentStep,
+    ),
+    index('campaign_enrollments_customer_active_idx')
+      .on(t.tenantId, t.customerId)
+      .where(sql`${t.status} = 'active'`),
+    index('campaign_enrollments_appointment_idx')
+      .on(t.tenantId, t.appointmentId)
+      .where(sql`${t.appointmentId} IS NOT NULL`),
+    index('campaign_enrollments_campaign_created_idx').on(t.tenantId, t.campaignId, t.createdAt),
     tenantIsolation(),
   ],
 ).enableRLS();
