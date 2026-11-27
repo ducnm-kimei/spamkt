@@ -273,6 +273,18 @@ describe('continuous configuration shapes and stable semantic errors', () => {
     (template) => succeeds(config({ steps: [{ ...step, template }] })),
   );
 
+  it('rejects aggregate drip steps that exceed the campaigns.steps JSON byte limit', () => {
+    const oversizedSteps = Array.from({ length: 5 }, (_, delayDays) => ({
+      delayDays,
+      template: '🌸'.repeat(1000),
+    }));
+    fails(config({ kind: 'drip', steps: oversizedSteps }), 'STEPS_INVALID');
+    expect(
+      contract('campaignContinuousPatchSchema').safeParse({ version: 1, steps: oversizedSteps })
+        .success,
+    ).toBe(false);
+  });
+
   it.each([
     [undefined, 'END_DATE_REQUIRED'],
     [null, 'END_DATE_REQUIRED'],

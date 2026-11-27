@@ -75,7 +75,38 @@ export const campaignStepSchema = z.strictObject({
   template: z.string().refine((text) => validateCampaignTemplate(text).ok, 'TEMPLATE_INVALID'),
 });
 export type CampaignStep = z.infer<typeof campaignStepSchema>;
-const steps = z.array(campaignStepSchema).min(1).max(5);
+const CAMPAIGN_STEPS_MAX_JSON_BYTES = 16384;
+function campaignStepsJsonByteUpperBound(steps: readonly CampaignStep[]): number {
+  const delimiters = 2 + Math.max(steps.length - 1, 0) * 2;
+  return steps.reduce((total, step) => {
+    let templateBytes = 2;
+    for (const character of step.template) {
+      const codePoint = character.codePointAt(0)!;
+      templateBytes +=
+        codePoint <= 0x1f
+          ? 6
+          : codePoint === 0x22 || codePoint === 0x5c
+            ? 2
+            : codePoint <= 0x7f
+              ? 1
+              : codePoint <= 0x7ff
+                ? 2
+                : codePoint <= 0xffff
+                  ? 3
+                  : 4;
+    }
+    // Covers jsonb::text key names, numeric delay, quotes, braces, colons, commas and spaces.
+    return total + templateBytes + 40;
+  }, delimiters);
+}
+const steps = z
+  .array(campaignStepSchema)
+  .min(1)
+  .max(5)
+  .refine(
+    (value) => campaignStepsJsonByteUpperBound(value) <= CAMPAIGN_STEPS_MAX_JSON_BYTES,
+    'STEPS_INVALID',
+  );
 const endDate = z.iso.datetime({ offset: true });
 const segmentId = z.uuid().nullable().optional();
 const name = z
