@@ -31,7 +31,7 @@ check "model, key and the full-OpenCode marker reach the run (no implementer env
 check "the orchestrator config denies merge and force push and has the reviewer agent on the review model" \
   'python3 -c "
 import json,sys; c=json.load(open(sys.argv[1])); b=c[\"permission\"][\"bash\"]
-assert b[\"gh pr merge*\"]==\"deny\" and b[\"git push --force*\"]==\"deny\"; assert c[\"agent\"][\"ws-reviewer\"][\"model\"]==\"xingchi/gpt-6-astra\"" "$T/cfg"'
+assert b[\"gh pr merge*\"]==\"deny\" and b[\"git push --force*\"]==\"deny\"; assert c[\"agent\"][\"ws-reviewer\"][\"model\"]==\"xingchi/gpt-6.1-sol\"" "$T/cfg"'
 echo '{"type":"error","error":{"data":{"message":"boom k-test leaked"}}}' >> "$DIR/oc/$SHORT.jsonl"
 check "oc_dump masks the API key" '! oc_dump "$SHORT" | grep -q "k-test" && oc_dump "$SHORT" | grep -q "boom \*\*\* leaked"'
 FAKE_SLEEP=30 oc_start "x"; s2=$SHORT; sleep 1; oc_close "$s2"; sleep 1
