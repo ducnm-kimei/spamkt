@@ -14,7 +14,8 @@
 # SANDBOX (OpenCode has none of its own, and runs with --auto): the run goes through bubblewrap, like Codex's
 # `workspace-write`:
 #   - the whole filesystem is read-only; only the working directory (the worktree) is writable, with .cook2 and
-#     .claude read-only inside it; the worktree's git dir lies outside it, so git writes fail (phase.sh relies on that);
+#     .claude read-only inside it; git works on the worktree's own branch (add, commit, restore, stash): its git dir, the
+#     object store and the cook2/* refs are writable, config/hooks/other refs are not, and nothing can push (no credentials);
 #   - $HOME is an empty tmpfs; only the node install (~/.nvm, read-only), OpenCode's config (read-only) and a data
 #     directory of its own for workflow-stable (~/.local/share/opencode-workflow-stable, read-write, shown to OpenCode as its data dir, so
 #     a run cannot plant anything in the owner's own OpenCode snapshots) are mounted: no ~/.ssh, ~/.config/gh,
@@ -96,6 +97,7 @@ clean_env() {
   done
   for __oc_v in $(declare -Fx 2>/dev/null | awk '{print $3}'); do unset -f "$__oc_v" 2>/dev/null; done   # exported functions
   export LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}"
+  export GIT_AUTHOR_NAME="cook2 OpenCode" GIT_AUTHOR_EMAIL="noreply@example.invalid" GIT_COMMITTER_NAME="cook2 OpenCode" GIT_COMMITTER_EMAIL="noreply@example.invalid"
   [ -n "$sandboxed" ] && export TMPDIR=/tmp
   return 0
 }
@@ -117,6 +119,14 @@ if [ "${COOK2_OC_NOSANDBOX:-}" != 1 ]; then
   bw+=(--bind "$datadir" "$HOME/.local/share/opencode")
   # .git is a FILE in a worktree (gitdir: …): bind whatever exists, so it cannot be repointed to a planted git dir.
   for d in .cook2 .claude .git; do [ -e "$workdir/$d" ] && bw+=(--ro-bind "$workdir/$d" "$workdir/$d"); done
+  # git inside the sandbox (add, commit, restore, stash on THIS worktree's branch): the worktree's own git dir, the shared object
+  # store and the cook2/* branch refs (+ their reflogs) are writable. Config, hooks, every other ref and packed-refs stay read-only,
+  # and there is no network credential in the sandbox ($HOME is a tmpfs), so it cannot push: ship.sh pushes outside.
+  gdir=$(git -C "$workdir" rev-parse --absolute-git-dir 2>/dev/null); cdir=$(git -C "$workdir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  if [ -n "$gdir" ] && [ -n "$cdir" ]; then
+    mkdir -p "$cdir/refs/heads/cook2" "$cdir/logs/refs/heads/cook2" 2>/dev/null
+    for d in "$gdir" "$cdir/objects" "$cdir/refs/heads/cook2" "$cdir/logs/refs/heads/cook2"; do [ -d "$d" ] && bw+=(--bind "$d" "$d"); done
+  fi
   [ -S /var/run/docker.sock ] && bw+=(--ro-bind /dev/null "$(readlink -f /var/run/docker.sock)")
   [ -d "/run/user/$(id -u)" ] && bw+=(--tmpfs "/run/user/$(id -u)")
   bw+=(--chdir "$workdir")
