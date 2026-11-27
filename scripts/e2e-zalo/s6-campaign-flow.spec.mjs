@@ -201,7 +201,10 @@ test('S6 campaign flow: segment, submit, approve, send, assigned reply and opt-o
       const now = Date.now();
       inside = inSendWindow(now); // Decide once for this campaign, including the conservative margins.
       sentCount = inside ? 1 : 0;
-      const fixedStartsAt = inside ? new Date(now + 120_000).toISOString() : null;
+      const leadMs = inside
+        ? Math.min(2 * STEP_MS + 30_000, 15 * 60_000)
+        : Math.max(20 * 60_000, 8 * STEP_MS + 5 * 60_000);
+      const fixedStartsAt = inside ? new Date(now + leadMs).toISOString() : null;
       const rewrites = inside ? await rewriteStartsAt(manager, fixedStartsAt) : null;
       await manager.goto(at('/campaign/moi'));
       await manager.getByLabel('Tên campaign', { exact: true }).fill(campaignName);
@@ -218,7 +221,7 @@ test('S6 campaign flow: segment, submit, approve, send, assigned reply and opt-o
       const times = manager.getByLabel('Giờ bắt đầu (giờ Việt Nam)', { exact: true });
       const options = await times.getByRole('option').evaluateAll((items) =>
         items.map((item) => item.value).filter((value) => /^\d{2}:\d{2}$/.test(value)));
-      const start = earliestStart(options, Date.now(), inside ? 30_000 : 20 * 60 * 1000);
+      const start = earliestStart(options, Date.now(), leadMs);
       startsAtMs = inside ? Date.parse(fixedStartsAt) : start.ms;
       await manager.getByLabel('Ngày bắt đầu', { exact: true }).fill(start.date);
       await times.selectOption(start.time);
@@ -247,7 +250,7 @@ test('S6 campaign flow: segment, submit, approve, send, assigned reply and opt-o
       await expect(owner.getByText(/^(Đã lên lịch|Đang gửi)$/).first()).toBeVisible(wait);
     });
 
-    // The inside start is fixed at campaign creation + 120 s; outside never waits for its slot.
+    // The inside start uses the campaign's bounded lead; outside never waits for its slot.
     const sendBudget = inside ? Math.max(0, startsAtMs - Date.now()) + STEP_MS : STEP_MS;
     test.setTimeout(8 * STEP_MS + sendBudget + 120_000);
     await step('s6-send', async () => {

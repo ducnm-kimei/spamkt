@@ -547,6 +547,56 @@ test('S6 scheduling respects the branch lead time and rolls over the Vietnam dat
   }
 });
 
+function campaignTiming(stepMs, inside, now) {
+  const spec = campaignSpec();
+  const helpers = spec.slice(spec.indexOf('function earliestStart('), spec.indexOf('/** The wizard'));
+  const campaign = spec.slice(spec.indexOf("await step('s6-campaign'"), spec.indexOf("await step('s6-approve'"));
+  const timing = campaign.slice(campaign.indexOf('const now = Date.now();'), campaign.indexOf('const rewrites ='));
+  const slot = campaign.split('\n').find((line) => line.includes('const start = earliestStart('));
+  assert.ok(slot);
+  class Clock extends Date { static now() { return now; } }
+  return vm.runInNewContext(`${helpers}
+    const chooseSlot = earliestStart;
+    let chosenLead;
+    earliestStart = (options, now, lead) => {
+      chosenLead = lead;
+      return chooseSlot(options, now, lead);
+    };
+    ${timing}
+    ${slot}
+    ({ fixedStartsAt, start, chosenLead });`, {
+    STEP_MS: stepMs, Date: Clock, inside, sentCount: undefined, inSendWindow: () => inside,
+    options: Array.from({ length: 24 }, (_, n) => `${String(8 + Math.floor(n / 2)).padStart(2, '0')}:${n % 2 ? '30' : '00'}`),
+  });
+}
+
+test('S6 inside start and UI slot share the step-based lead capped at 15 minutes', () => {
+  const now = Date.parse('2026-11-27T19:39:00+07:00');
+  for (const [stepMs, lead] of [
+    [60_000, 150_000], [1_000, 32_000], [300_000, 630_000], [435_000, 900_000], [600_000, 900_000],
+  ]) {
+    const plan = campaignTiming(stepMs, true, now);
+    assert.equal(plan.fixedStartsAt, new Date(now + lead).toISOString(), `fixed start, STEP_MS=${stepMs}`);
+    assert.equal(plan.chosenLead, lead, `UI lead, STEP_MS=${stepMs}`);
+    assert.ok(plan.start.ms >= now + lead);
+    assert.ok(Date.parse(plan.fixedStartsAt) < Date.parse('2026-11-27T20:00:00+07:00'));
+  }
+});
+
+test('S6 outside slot covers the full test budget with a 20-minute floor', () => {
+  const now = Date.parse('2026-11-27T07:45:00+07:00');
+  for (const [stepMs, lead, time] of [
+    [1_000, 1_200_000, '08:30'], [60_000, 1_200_000, '08:30'],
+    [120_000, 1_260_000, '08:30'], [600_000, 5_100_000, '09:30'],
+  ]) {
+    const plan = campaignTiming(stepMs, false, now);
+    assert.equal(plan.chosenLead, lead, `outside lead, STEP_MS=${stepMs}`);
+    assert.equal(plan.fixedStartsAt, null);
+    assert.equal(plan.start.time, time);
+    assert.ok(plan.start.ms >= now + lead);
+  }
+});
+
 test('S6 start rewrite changes only string startsAt on campaign creates and updates', async () => {
   const spec = campaignSpec();
   const begin = spec.indexOf('async function rewriteStartsAt(');
