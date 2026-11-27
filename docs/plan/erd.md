@@ -262,6 +262,8 @@ Bổ sung S5-01a (thiết kế mục 15; migration dự kiến 0061–0064, ki�
 
 Không ngoại lệ RLS mới, không role mới, không hàm `SECURITY DEFINER` mới; mọi đọc/ghi (kể cả job `campaign.tick`, `campaign.dispatch`, `campaign.send`, nhập/xuất/dọn file và bộ phát hiện opt-out) chạy `spa_app` trong `withTenant`. `spa_platform`, `spa_gateway`, `spa_relay` **không có quyền nào** trên mọi bảng dưới đây (test catalog âm từng bảng). `spa_app` không có TRUNCATE, không DELETE. Cột được UPDATE là các cột đánh `=` ở mục 16 và hai bảng nhập/xuất ở mục 9; danh sách dưới đây phải khớp đúng.
 
+Migration `0075_s7_campaign_enrollments` (S7-03a) bổ sung cấu hình campaign liên tục và bảng `campaign_enrollments`, kèm RLS bắt buộc, chặn TRUNCATE và quyền cột đúng bảng dưới. Phần nhận khách và gửi tin được triển khai ở các phase sau.
+
 | Bảng | Loại | `spa_app` | `spa_gateway` | `spa_platform` | Ghi chú |
 | --- | --- | --- | --- | --- | --- |
 | `opt_outs` | tenant, trạng thái hiện tại | SELECT, INSERT; UPDATE chỉ `status`, `source`, `source_message_id`, `source_message_sent_at`, `changed_by`, `changed_at`, `updated_at`; không DELETE | không | không | PK `(tenant_id, customer_id)`; quyết định 44 |
@@ -1508,7 +1510,7 @@ Index `(tenant_id, changed_by) WHERE changed_by IS NOT NULL`. GRANT `spa_app`: S
 
 **Unique index `(tenant_id, branch_id, name)` `NULLS NOT DISTINCT` WHERE `status = 'active'`** (PostgreSQL 16; hai segment toàn spa cùng tên cũng trùng). Index `(tenant_id, branch_id, status)`, `(tenant_id, created_by)`. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ cột `=`; không DELETE (đã dùng thì lưu trữ). Sửa segment đang được campaign `scheduled|running` dùng → 409 `SEGMENT_IN_USE` (kiểm ở service, campaign giữ `filter_snapshot`). Audit `segment.changed` (id, hành động, mã trường lọc đổi; không giá trị).
 
-### `campaigns` (S6-03; bổ sung S7-03a)
+### `campaigns` (S6-03; S7-03a, migration 0075)
 
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
@@ -1595,7 +1597,7 @@ S7-03b **bỏ constraint `campaign_recipients_campaign_customer_key`**, không s
 
 Index `(tenant_id, campaign_id, status)` (nạp dần, số liệu, danh sách), `(tenant_id, customer_id, queued_at) WHERE status IN ('queued','sent')` (trần tần suất), `(tenant_id, conversation_id, channel_account_id) WHERE conversation_id IS NOT NULL` (FK), `(tenant_id, message_id) WHERE message_id IS NOT NULL` (settle kết quả gửi); thêm `(tenant_id, campaign_id, due_at) WHERE status = 'pending' AND enrollment_id IS NOT NULL`, `(tenant_id, campaign_id, step_no, status)`, `(tenant_id, conversation_id, message_sent_at) WHERE status = 'sent'`. Cố ý không có `branch_id`: phạm vi lọc bằng JOIN `campaigns`. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ cột `=`; không DELETE. Tên khách chỉ hiện khi có `customer.view` phủ khách, SĐT luôn che.
 
-### `campaign_enrollments` (S7-03a)
+### `campaign_enrollments` (S7-03a, migration 0075)
 
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
@@ -1613,7 +1615,7 @@ Index `(tenant_id, campaign_id, status)` (nạp dần, số liệu, danh sách),
 | `version` | integer not null default 1 | = | CHECK `>= 1`; sửa dùng `WHERE version = :v` |
 | `created_at`, `updated_at` | timestamptz not null default now() | = (`updated_at`) | UTC |
 
-**UNIQUE `campaign_enrollments_source_key (tenant_id, campaign_id, source_key, customer_id)`**. Index `(tenant_id, campaign_id, status, current_step)`, `(tenant_id, customer_id) WHERE status = 'active'`, `(tenant_id, appointment_id) WHERE appointment_id IS NOT NULL`, `(tenant_id, campaign_id, created_at)`. Không có `branch_id`: phạm vi lọc qua JOIN `campaigns`. Cùng migration S7-03a: `ENABLE` + `FORCE ROW LEVEL SECURITY`, policy `tenant_isolation` với `USING` và `WITH CHECK` `tenant_id = current_setting('app.tenant_id')::uuid`, trigger `refuse_truncate()`; GRANT tường minh cho `spa_app`: SELECT, INSERT, UPDATE chỉ cột `=`; không DELETE.
+**UNIQUE `campaign_enrollments_source_key (tenant_id, campaign_id, source_key, customer_id)`**. Index `(tenant_id, campaign_id, status, current_step)`, `(tenant_id, customer_id) WHERE status = 'active'`, `(tenant_id, appointment_id) WHERE appointment_id IS NOT NULL`, `(tenant_id, campaign_id, created_at)`. Không có `branch_id`: phạm vi lọc qua JOIN `campaigns`. Migration 0075: `ENABLE` + `FORCE ROW LEVEL SECURITY`, policy `tenant_isolation` với `USING` và `WITH CHECK` `tenant_id = current_setting('app.tenant_id')::uuid`, trigger `no_truncate` gọi `refuse_truncate()`; GRANT tường minh cho `spa_app`: SELECT, INSERT, UPDATE chỉ cột `=`; không DELETE/TRUNCATE, không cấp quyền cho `PUBLIC`, `spa_platform`, `spa_gateway`, `spa_relay`. Đây là bảng trạng thái có thể cập nhật, không phải append-only.
 
 ### `booking_links.campaign_id` (S6-04; bổ sung bảng mục 14)
 

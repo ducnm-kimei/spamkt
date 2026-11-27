@@ -526,6 +526,13 @@
       "when": 1794190000000,
       "tag": "0074_s7_customer_import_grant",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1794200000000,
+      "tag": "0075_s7_campaign_enrollments",
+      "breakpoints": true
     }
   ]
 }

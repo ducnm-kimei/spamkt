@@ -577,8 +577,10 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'cancelled_at',
           'completed_at',
           'edited_since_approval',
+          'ends_at',
           'filter_snapshot',
           'filter_version',
+          'last_tick_at',
           'link_origin',
           'name',
           'pause_reason',
@@ -586,13 +588,23 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'paused_by',
           'rejection_reason',
           'rules_snapshot',
+          'segment_baseline_at',
           'segment_id',
           'starts_at',
           'status',
+          'steps',
           'template',
+          'trigger',
           'updated_at',
           'version',
         ],
+      },
+    },
+    // S7-03a, migration 0075: mutable enrollment state; identity/source columns are final.
+    'public.campaign_enrollments': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: ['current_step', 'ended_at', 'status', 'stop_reason', 'updated_at', 'version'],
       },
     },
     // S6-03b, migration 0068: append-only campaign status history, created_at server-stamped.
@@ -981,7 +993,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // branch_performers, staff_skills, appointments, appointment_reminders, appointment_status_history,
   // booking_links, appointment_holds, shift_templates, shift_template_segments, shifts, time_off_requests,
   // time_off_request_history, shift_swap_requests, shift_swap_request_history, opt_outs,
-  // opt_out_events, segments, campaigns, campaign_status_history, campaign_recipients (erd.md §2).
+  // opt_out_events, segments, campaigns, campaign_enrollments, campaign_status_history,
+  // campaign_recipients (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT
