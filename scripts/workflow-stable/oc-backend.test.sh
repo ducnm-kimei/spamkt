@@ -2,6 +2,8 @@
 # Tests of scripts/workflow-stable/oc-backend.sh (full OpenCode session backend), no Docker, no real OpenCode or API:
 # a fake `opencode` prints JSON events.   bash scripts/workflow-stable/oc-backend.test.sh   (exit 0 = pass)
 set -uo pipefail
+# a runner (full OpenCode) exports these to the task gate that runs this test: the fixtures must not inherit them
+unset COOK2_IMPLEMENTER COOK2_ORCH COOK2_OC_MODEL COOK2_FULL_OC COOK2_OC_REVIEW_MODEL COOK2_OC_PROVIDER COOK2_OC_ENV COOK2_OC_BIN
 HERE=$(cd "$(dirname "$0")" && pwd); SRC=$(cd "$HERE/../.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0; check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
