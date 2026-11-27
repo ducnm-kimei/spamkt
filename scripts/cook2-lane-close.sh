@@ -93,12 +93,23 @@ if [ -d "$WT" ] && [ -z "$KEEP_WT" ]; then
   else
     cd "$MAIN" || exit 1
     if ! git worktree remove --force "$WT" >>"$LOGF" 2>&1; then
-      # files created as root by containers: delete through docker, then let git forget the worktree
-      docker run --rm -v "$WT":/w alpine:3 sh -c 'rm -rf /w/* /w/.[!.]* /w/..?*' >>"$LOGF" 2>&1
-      rm -rf "$WT" 2>>"$LOGF"
+      # files created as root by containers, or a process still writing into the tree: delete through docker, then let git
+      # forget the worktree; retry, because a stack that was just removed can still be flushing files into it
+      for _try in 1 2 3; do
+        docker run --rm -v "$WT":/w alpine:3 sh -c 'rm -rf /w/* /w/.[!.]* /w/..?*' >>"$LOGF" 2>&1
+        rm -rf "$WT" 2>>"$LOGF"
+        [ -e "$WT" ] || break
+        sleep 3
+      done
       git worktree prune >>"$LOGF" 2>&1
     fi
-    if [ -e "$WT" ]; then log "worktree $WT could not be removed"; else log "worktree $WT removed"; fi
+    if [ -e "$WT" ]; then
+      # git no longer knows this directory (the worktree entry is gone) but it is not empty: a half-deleted tree without .git. Move it
+      # aside, never leave it at the lane's path: the next spawn would reuse it and every git command in it fails ("not a git repository").
+      aside="$MAIN/.cook2/archive/leftover-$(basename "$WT")-$(date +%s)"
+      mkdir -p "$MAIN/.cook2/archive" && mv "$WT" "$aside" 2>>"$LOGF" && log "worktree $WT could not be removed: moved aside to $aside" \
+        || log "worktree $WT could not be removed and could not be moved aside"
+    else log "worktree $WT removed"; fi
   fi
 fi
 exit 0
