@@ -72,5 +72,24 @@ class Parse(unittest.TestCase):
         self.assertIn("MERGED", out)
 
 
+class Fresh(unittest.TestCase):
+    def msg(self, **kw):
+        return {"event": "message", "id": "a1", "time": 1000, "message": "status", **kw}
+
+    def test_new_message_is_handled_once(self):
+        seen = set()
+        self.assertTrue(nl.fresh(self.msg(), seen, 900))
+        seen.add("a1")
+        self.assertFalse(nl.fresh(self.msg(), seen, 900))
+
+    def test_old_messages_are_never_replayed(self):
+        self.assertFalse(nl.fresh(self.msg(time=800), set(), 900))
+
+    def test_keepalive_open_and_empty_events_are_ignored(self):
+        for e in ({"event": "keepalive", "id": "k1", "time": 1000}, {"event": "open", "id": "o1", "time": 1000},
+                  self.msg(message=""), self.msg(id="")):
+            self.assertFalse(nl.fresh(e, set(), 900), e)
+
+
 if __name__ == "__main__":
     unittest.main()

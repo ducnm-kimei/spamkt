@@ -104,6 +104,14 @@ def do_merge(pr, main):
     return run(["scripts/merge-pr.sh", pr, "--auto", "R3", "--reviewed", sha], main)
 
 
+def fresh(e, seen, started):
+    """True for a real, new command message: event 'message', not handled before, not older than this run (a reconnect or a
+    server restart must never replay an old command)."""
+    if e.get("event") != "message" or not e.get("message") or not e.get("id") or e["id"] in seen:
+        return False
+    return int(e.get("time", 0)) >= started
+
+
 def handle(text, main, reply, pin):
     kind, payload = parse(text, pin)
     if kind in ("help", "error"):
@@ -123,8 +131,11 @@ def main():
     cmd_url, reply_url, pin = cfg.get("COOK_NTFY_CMD_URL", ""), cfg.get("COOK_NTFY_URL", ""), cfg.get("COOK_NTFY_PIN", "")
     if not cmd_url or not reply_url:
         sys.exit("ntfy-listen: COOK_NTFY_CMD_URL and COOK_NTFY_URL are required (.cook/notify.env)")
+    if cmd_url.rstrip("/") == reply_url.rstrip("/"):
+        sys.exit("ntfy-listen: COOK_NTFY_CMD_URL must differ from COOK_NTFY_URL (the replies would be read as commands)")
     reply = lambda t: post(reply_url, t)
-    since, backoff = str(int(time.time())), 2
+    started = int(time.time())
+    since, backoff, seen = str(started), 2, set()
     print("ntfy-listen: listening, main checkout %s" % main_co, flush=True)
     while True:
         try:
@@ -135,9 +146,9 @@ def main():
                         e = json.loads(raw)
                     except ValueError:
                         continue
-                    if e.get("id"):
+                    if fresh(e, seen, started):   # open/keepalive events carry ids that are not in ntfy's cache: never use them as `since`
+                        seen.add(e["id"])
                         since = e["id"]
-                    if e.get("event") == "message" and e.get("message"):
                         handle(e["message"], main_co, reply, pin)
         except Exception as ex:
             print("ntfy-listen: reconnecting (%s)" % ex, file=sys.stderr, flush=True)
