@@ -3,6 +3,7 @@ import { crc32 } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { XLSX_LIMITS, XlsxError } from '../../src/platform/xlsx/errors.js';
 import { openXlsxPackage } from '../../src/platform/xlsx/package.js';
+import { hasDisjointRecords } from '../../src/platform/xlsx/records.js';
 import { openXlsxZip } from '../../src/platform/xlsx/zip.js';
 import { parseXml } from '../../src/platform/xlsx/xml.js';
 import { buildZip, xlsxParts, type ZipFixtureEntry } from './fixtures.js';
@@ -217,27 +218,77 @@ describe('bounded XLSX ZIP container', () => {
     await reason(openXlsxZip(input), 'corrupt_zip');
   });
 
-  it('rejects a local-extra overlap: A occupies [0,40), but B claims offset 32', async () => {
-    const localExtra = Buffer.from([0xfe, 0xca, 0x04, 0x00, 0xde, 0xad, 0xbe, 0xef]);
-    // A: local header [0,30), name [30,31), extra [31,39), data [39,40).
-    // The incomplete range calculation ends A at 32 and therefore places B at 32, inside A's extra.
-    const incompleteRangeEnd = 30 + Buffer.byteLength('a') + Buffer.byteLength('A');
-    const input = buildZip([
+  it('rejects a local-extra overlap whose next local header is valid inside the extra', async () => {
+    // B's whole valid local record (header [0,30), name, data) as buildZip writes it.
+    const bLocal = buildZip([{ name: 'b', data: 'B', method: 0 }]).subarray(0, 32);
+    // A: local header [0,30), name [30,31), extra [31,64) = one filler byte + B's local record,
+    // data [64,65). B's real record follows at 65. Without the extra length A would end at 32.
+    const localExtra = Buffer.concat([Buffer.from([0]), bLocal]);
+    const entries = (offset?: number): ZipFixtureEntry[] => [
       { name: 'a', data: 'A', method: 0, localExtra },
-      { name: 'b', data: 'B', method: 0, offset: incompleteRangeEnd },
-    ]);
-    await reason(openXlsxZip(input), 'corrupt_zip');
+      { name: 'b', data: 'B', method: 0, offset },
+    ];
+    const overlapped = buildZip(entries(32));
+    expect(overlapped.readUInt32LE(32)).toBe(0x04034b50);
+    expect(overlapped.subarray(32, 64)).toEqual(bLocal);
+    await reason(openXlsxZip(overlapped), 'corrupt_zip');
+
+    // Control: the same layout with B at its real offset after A's data is accepted.
+    const zip = await openXlsxZip(buildZip(entries()));
+    expect((await readAll(zip, 'a')).toString()).toBe('A');
+    expect((await readAll(zip, 'b')).toString()).toBe('B');
   });
 
-  it('rejects a data-descriptor overlap: A occupies [0,48), but B claims offset 32', async () => {
-    // A: local header [0,30), name [30,31), data [31,32), descriptor [32,48).
-    // The incomplete range calculation omits the 16-byte descriptor and places B at its start.
-    const incompleteRangeEnd = 30 + Buffer.byteLength('a') + Buffer.byteLength('A');
-    const input = buildZip([
-      { name: 'a', data: 'A', method: 0, dataDescriptor: true },
-      { name: 'b', data: 'B', method: 0, offset: incompleteRangeEnd },
-    ]);
-    await reason(openXlsxZip(input), 'corrupt_zip');
+  it('rejects a data-descriptor overlap whose next local header is valid inside the descriptor', () => {
+    const LOCAL_SIGNATURE = 0x04034b50;
+    // A: local header [0,30), name [30,31), data [31,32), unsigned 12-byte descriptor [32,44).
+    // A's central crc32 equals the local header signature, so B's valid local header can start
+    // at 32, inside the descriptor. Without the descriptor length A would end at 32.
+    const build = (bOffset: number) => {
+      const bytes = Buffer.alloc(bOffset + 32);
+      bytes.writeUInt32LE(LOCAL_SIGNATURE, 0);
+      bytes.writeUInt16LE(0x8, 6);
+      bytes.writeUInt16LE(1, 26);
+      bytes.write('a', 30);
+      bytes.write('A', 31);
+      bytes.writeUInt32LE(LOCAL_SIGNATURE, 32); // descriptor crc32
+      bytes.writeUInt32LE(1, 36); // descriptor compressed size
+      bytes.writeUInt32LE(1, 40); // descriptor uncompressed size
+      // B's local header; at 32 its version/flags/method fields share the descriptor's sizes.
+      bytes.writeUInt32LE(LOCAL_SIGNATURE, bOffset);
+      bytes.writeUInt16LE(1, bOffset + 26);
+      bytes.writeUInt16LE(0, bOffset + 28);
+      bytes.write('b', bOffset + 30);
+      bytes.write('B', bOffset + 31);
+      const entries = [
+        {
+          relativeOffsetOfLocalHeader: 0,
+          generalPurposeBitFlag: 0x8,
+          crc32: LOCAL_SIGNATURE,
+          compressedSize: 1,
+          uncompressedSize: 1,
+        },
+        {
+          relativeOffsetOfLocalHeader: bOffset,
+          generalPurposeBitFlag: 0,
+          crc32: crc32('B'),
+          compressedSize: 1,
+          uncompressedSize: 1,
+        },
+      ];
+      return { bytes, entries, centralDirectoryStart: bOffset + 32 };
+    };
+    const overlapped = build(32);
+    expect(overlapped.bytes.readUInt16LE(38) & 0x8).toBe(0); // B itself has no descriptor.
+    expect(
+      hasDisjointRecords(overlapped.bytes, overlapped.entries, overlapped.centralDirectoryStart),
+    ).toBe(false);
+
+    // Control: the same layout with B moved to A's real end (44) is accepted.
+    const disjoint = build(44);
+    expect(
+      hasDisjointRecords(disjoint.bytes, disjoint.entries, disjoint.centralDirectoryStart),
+    ).toBe(true);
   });
 
   it('accepts and reads valid local extras and data descriptors', async () => {
@@ -533,6 +584,16 @@ describe('XLSX OOXML package validation', () => {
     await reason(openXlsxPackage(packageBytes(entries)), 'invalid_workbook');
   });
 
+  it('rejects an oversize [Content_Types].xml made of small valid elements', async () => {
+    const entries = xlsxParts();
+    const original = entries[0]!.data as string;
+    // About 2.4 MiB of tiny elements: no single token is large, only the part total is.
+    entries[0]!.data = original.replace('</Types>', `${'<a/>'.repeat(600_000)}</Types>`);
+    await reason(openXlsxPackage(packageBytes(entries)), 'invalid_xml');
+    // Control: the unpadded part opens.
+    await expect(openXlsxPackage(packageBytes(xlsxParts()))).resolves.toBeDefined();
+  });
+
   it('rejects a package whose content-types root is not Types', async () => {
     const entries = xlsxParts();
     entries[0]!.data = '<Other/>';
@@ -624,6 +685,87 @@ describe('safe streaming XML parser', () => {
       throw error;
     }
     await reason(parseXml(brokenChunks(), {}), 'invalid_xml');
+  });
+
+  describe('single-token bound', () => {
+    const MiB = 1024 * 1024;
+    const forms = [
+      ['text of carriage returns', '<a>', '\r', '</a>'],
+      ['comment', '<a><!--', '-a', '--></a>'],
+      ['CDATA', '<a><![CDATA[', ']a', ']]></a>'],
+    ] as const;
+
+    function tracked(parts: readonly Uint8Array[]) {
+      const state = { requested: 0, finished: false };
+      async function* chunks(): AsyncGenerator<Uint8Array> {
+        for (const part of parts) {
+          state.requested++;
+          yield part;
+        }
+        state.finished = true;
+      }
+      return { chunks: chunks(), state };
+    }
+
+    it.each(forms)(
+      'rejects a huge %s delivered in many chunks early',
+      async (_form, open, unit, close) => {
+        const piece = Buffer.from(unit.repeat((64 * 1024) / unit.length));
+        const parts = [
+          Buffer.from(open),
+          ...Array.from({ length: 64 }, () => piece),
+          Buffer.from(close),
+        ];
+        const { chunks, state } = tracked(parts);
+        await reason(parseXml(chunks, {}), 'invalid_xml');
+        expect(state.finished).toBe(false);
+        expect(state.requested).toBeLessThan(parts.length);
+      },
+    );
+
+    it.each(forms)('rejects a huge %s delivered as one chunk', async (_form, open, unit, close) => {
+      const huge = Buffer.from(open + unit.repeat((4 * MiB) / unit.length));
+      const { chunks, state } = tracked([huge, Buffer.from(close)]);
+      await reason(parseXml(chunks, {}), 'invalid_xml');
+      expect(state.finished).toBe(false);
+      expect(state.requested).toBe(1);
+    });
+
+    it('accepts a long but legal text node', async () => {
+      const body = 'x'.repeat(200_000);
+      const input = Buffer.from(`<a>${body}</a>`);
+      const parts = Array.from({ length: Math.ceil(input.byteLength / 4096) }, (_, i) =>
+        input.subarray(i * 4096, (i + 1) * 4096),
+      );
+      const seen: string[] = [];
+      await parseXml(tracked(parts).chunks, { text: (text) => seen.push(text) });
+      expect(seen.join('')).toBe(body);
+    });
+
+    it('accepts a document far over 1 MiB made of many small elements', async () => {
+      const input = Buffer.from(`<r>${'<c>v</c>'.repeat(400_000)}</r>`);
+      expect(input.byteLength).toBeGreaterThan(3 * MiB);
+      let closes = 0;
+      const handlers = {
+        close: () => {
+          closes++;
+        },
+      };
+      await parseXml(tracked([input]).chunks, handlers);
+      const parts = Array.from({ length: Math.ceil(input.byteLength / 100_000) }, (_, i) =>
+        input.subarray(i * 100_000, (i + 1) * 100_000),
+      );
+      await parseXml(tracked(parts).chunks, handlers);
+      expect(closes).toBe(2 * 400_001);
+    });
+
+    it('applies a total byte cap only when the caller asks for one', async () => {
+      const input = Buffer.from(`<r>${'<c/>'.repeat(10_000)}</r>`);
+      await expect(parseXml(tracked([input]).chunks, {})).resolves.toBeUndefined();
+      const { chunks, state } = tracked([input, Buffer.from(' ')]);
+      await reason(parseXml(chunks, {}, { maxTotalBytes: 1024 }), 'invalid_xml');
+      expect(state.finished).toBe(false);
+    });
   });
 
   it('does not expose source text in parser errors', async () => {

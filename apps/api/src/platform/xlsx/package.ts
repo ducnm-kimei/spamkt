@@ -10,6 +10,9 @@ export interface XlsxPackage {
   date1904: boolean;
 }
 
+/** Metadata parts read here are tiny in real workbooks; sheets and shared strings are not. */
+export const XLSX_METADATA_MAX_BYTES = 2 * 1024 * 1024;
+
 type Attributes = Readonly<Record<string, string>>;
 type Relationship = { id: string; type: string; target: string; mode: string | undefined };
 
@@ -24,16 +27,20 @@ async function scanXml(
 ): Promise<string> {
   const stack: string[] = [];
   let root = '';
-  await parseXml(zip.read(path), {
-    open(name, attrs) {
-      if (stack.length === 0) root = name;
-      stack.push(name);
-      open(name, attrs, stack);
+  await parseXml(
+    zip.read(path),
+    {
+      open(name, attrs) {
+        if (stack.length === 0) root = name;
+        stack.push(name);
+        open(name, attrs, stack);
+      },
+      close() {
+        stack.pop();
+      },
     },
-    close() {
-      stack.pop();
-    },
-  });
+    { maxTotalBytes: XLSX_METADATA_MAX_BYTES },
+  );
   return root;
 }
 

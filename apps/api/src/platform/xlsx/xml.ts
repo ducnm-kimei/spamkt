@@ -7,13 +7,33 @@ export interface XmlHandlers {
   text?(text: string): void;
 }
 
+export interface XmlLimits {
+  /** Total input bytes allowed for the whole part; unbounded when absent. */
+  maxTotalBytes?: number;
+}
+
+/**
+ * Input bytes allowed since the parser last emitted an element or text event. saxes buffers a
+ * whole token (text, comment, CDATA, PI, name, attribute value, half-finished tag) in memory at
+ * many heap bytes per input byte, so one token must stay small; a legal cell is at most 32767
+ * characters.
+ */
+export const XML_MAX_PENDING_BYTES = 1024 * 1024;
+/** Incoming chunks are fed in slices so one huge chunk cannot bypass the pending bound. */
+const XML_SLICE_BYTES = 64 * 1024;
+
 const localName = (name: string) => name.slice(name.lastIndexOf(':') + 1);
 
 export async function parseXml(
   chunks: AsyncIterable<Uint8Array>,
   handlers: XmlHandlers,
+  limits: XmlLimits = {},
 ): Promise<void> {
   const parser = new SaxesParser();
+  const maxTotalBytes = limits.maxTotalBytes ?? Number.POSITIVE_INFINITY;
+  let total = 0;
+  let pending = 0;
+  let progressed = false;
   let depth = 0;
   let attributeCount = 0;
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -31,18 +51,38 @@ export async function parseXml(
     if (attributeCount > 64) throw new XlsxError('invalid_xml');
   });
   parser.on('opentag', (tag) => {
+    progressed = true;
     if (++depth > 64) throw new XlsxError('invalid_xml');
     handlers.open?.(localName(tag.name), { ...tag.attributes });
   });
   parser.on('closetag', (tag) => {
+    progressed = true;
     handlers.close?.(localName(tag.name));
     depth--;
   });
-  parser.on('text', (text) => handlers.text?.(text));
-  parser.on('cdata', (text) => handlers.text?.(text));
+  parser.on('text', (text) => {
+    progressed = true;
+    handlers.text?.(text);
+  });
+  parser.on('cdata', (text) => {
+    progressed = true;
+    handlers.text?.(text);
+  });
+
+  const feed = (slice: Uint8Array) => {
+    total += slice.byteLength;
+    if (total > maxTotalBytes) throw new XlsxError('invalid_xml');
+    progressed = false;
+    parser.write(decoder.decode(slice, { stream: true }));
+    // After an event at most this slice is still unconsumed by an emitted token.
+    pending = progressed ? slice.byteLength : pending + slice.byteLength;
+    if (pending > XML_MAX_PENDING_BYTES) throw new XlsxError('invalid_xml');
+  };
 
   try {
-    for await (const chunk of chunks) parser.write(decoder.decode(chunk, { stream: true }));
+    for await (const chunk of chunks)
+      for (let start = 0; start < chunk.byteLength; start += XML_SLICE_BYTES)
+        feed(chunk.subarray(start, start + XML_SLICE_BYTES));
     parser.write(decoder.decode());
     parser.close();
   } catch (error) {
