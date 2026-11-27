@@ -10,6 +10,30 @@ export function decodeXstring(value: string): string {
   );
 }
 
+const XML_ESCAPES: Readonly<Record<string, string>> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+};
+
+/** Escapes markup for element content and double-quoted attribute values. */
+export function escapeXml(value: string): string {
+  return value.replace(/[&<>"]/gu, (char) => XML_ESCAPES[char]!);
+}
+
+/** XML-safe element content that `decodeXstring` turns back into `value`. The order matters. */
+export function encodeXstring(value: string): string {
+  const literal = value.toWellFormed().replace(/_(?=x[0-9A-Fa-f]{4})/gu, '_x005F_');
+  // Characters XML cannot carry, and CR, which an XML parser would turn into LF.
+  // eslint-disable-next-line no-control-regex -- matching control characters is the point
+  const safe = literal.replace(/[\x00-\x08\x0B-\x1F\uFFFE\uFFFF]/gu, (char) => {
+    const hex = char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0');
+    return `_x${hex}_`;
+  });
+  return escapeXml(safe);
+}
+
 /**
  * Appends raw (still escaped) text, failing as soon as its decoded form, after `used` characters
  * already kept, cannot fit in a cell. Callers check the exact length again after decoding.

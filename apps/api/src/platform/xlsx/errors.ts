@@ -16,6 +16,8 @@ export const XLSX_ERROR_REASONS = [
   'too_many_rows',
   'cell_too_long',
   'too_many_strings',
+  'invalid_input',
+  'write_failed',
 ] as const;
 
 export type XlsxErrorReason = (typeof XLSX_ERROR_REASONS)[number];
