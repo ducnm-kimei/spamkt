@@ -79,7 +79,7 @@ def read_env_file(main):
 
 def post(url, text):
     try:
-        req = urllib.request.Request(url, data=text.encode()[:3500], headers={"Title": "cook2 lệnh"})
+        req = urllib.request.Request(url, data=text.encode()[:3500], headers={"Title": "cook2 command"})
         urllib.request.urlopen(req, timeout=15).read()
     except Exception as e:  # never let a failed reply stop the listener
         print("reply failed:", e, file=sys.stderr)
