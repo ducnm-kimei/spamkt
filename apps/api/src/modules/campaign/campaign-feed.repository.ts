@@ -43,14 +43,15 @@ const COUNTS_AS_SENT = (q: string) =>
   sql.raw(`(${q}status IN ('queued', 'sent')
     OR (${q}status = 'skipped' AND ${q}reason_code = 'send_expired' AND ${q}message_id IS NOT NULL)
     OR (${q}status = 'failed' AND ${q}reason_code NOT IN (${CAMPAIGN_NOT_SENT_CODES.map((c) => `'${c}'`).join(', ')})))`);
-/** Another profile of `customerId`'s merge lineage already has a message of this campaign
- * (any outcome): the kept profile must not get it again (merge after snapshot). */
+/** Another profile of `customerId`'s merge lineage has a message of this campaign that may
+ * have reached Zalo (same rule as the weekly cap), so the kept profile must not get it again. */
 export async function lineageAlreadyReached(tx: Tx, campaignId: string, customerId: string) {
   const { rows } = await tx.execute<{ found: boolean }>(sql`SELECT EXISTS (
     SELECT 1 FROM campaign_recipients q JOIN customers c
       ON c.tenant_id = q.tenant_id AND c.id = q.customer_id
     WHERE q.campaign_id = ${campaignId}::uuid AND q.customer_id <> ${customerId}::uuid
-      AND c.merged_into_id = ${customerId}::uuid AND q.message_id IS NOT NULL) AS found`);
+      AND c.merged_into_id = ${customerId}::uuid AND q.message_id IS NOT NULL
+      AND ${COUNTS_AS_SENT('q.')}) AS found`);
   return rows[0]?.found === true;
 }
 
