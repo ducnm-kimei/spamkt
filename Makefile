@@ -251,6 +251,7 @@ hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the
 	bash scripts/workflow-stable/phase.test.sh
 	bash scripts/workflow-stable/oc-backend.test.sh
 	bash scripts/workflow-stable/leader-tick.test.sh
+	bash scripts/workflow-stable/opencode.test.sh
 
 fmt: ## Prettier on maintained code and config
 	$(TOOLS) npm run fmt
@@ -426,7 +427,7 @@ workflow-stable-ocfull: ## workflow-stable-bg with OpenCode (sol) in EVERY role 
 	@test -n "$(T)" || (echo "usage: make workflow-stable-ocfull T=S6|S6-11 [MERGE=owner] [OC_MODEL=gpt-6.1-sol]" && exit 1)
 	@COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode COOK2_OC_MODEL="$(or $(OC_MODEL),gpt-6.1-sol)" $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
-workflow-stable-fallback: ## Owner switch: on|off = when Claude hits its usage limit the run continues on full OpenCode (unsandboxed third-party orchestrator, R0/R1 merges only) instead of waiting for the reset. Default off. Usage: make workflow-stable-fallback V=on
+workflow-stable-fallback: ## Owner switch: on|off = when Claude hits its usage limit the run continues on full OpenCode (unsandboxed third-party orchestrator) instead of waiting for the reset. Default off. Usage: make workflow-stable-fallback V=on
 	@case "$(V)" in on|off) mkdir -p .cook2 && printf '%s\n' "$(V)" > .cook2/limit-fallback && echo "limit fallback: $(V) (.cook2/limit-fallback; takes effect at the next Claude limit, running runners read it then)" ;; *) echo "usage: make workflow-stable-fallback V=on|off (now: $$(cat .cook2/limit-fallback 2>/dev/null || echo off))"; exit 1 ;; esac
 
 cook2-stop: ## Stop the /cook2 runner of T: closes its session, leftover helpers and containers, stops its stack
