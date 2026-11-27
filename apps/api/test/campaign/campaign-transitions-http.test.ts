@@ -98,6 +98,18 @@ describe('campaign submit', () => {
 });
 
 describe('campaign pause and cancel', () => {
+  it('refuses pause and cancel without a grant, at another branch and in another tenant', async () => {
+    const d = await w.create('ma');
+    await w.force(d.id, 'running');
+    const foreign = await w.create('foreign');
+    expect(await code('sa', d.id, 'cancel', v1)).toBe('403 PERMISSION_DENIED');
+    for (const action of ['pause', 'cancel']) {
+      expect(await code('mb', d.id, action, v1)).toBe('404 NOT_FOUND');
+      expect(await code('owner', foreign.id, action, v1)).toBe('404 NOT_FOUND');
+      expect(await code('owner', uuidv7(), action, v1)).toBe('404 NOT_FOUND');
+    }
+  });
+
   it('pauses a running campaign but not a draft', async () => {
     const d = await w.create('ma');
     expect(await code('ma', d.id, 'pause', v1)).toBe('409 INVALID_TRANSITION');

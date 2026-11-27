@@ -30,6 +30,7 @@ export const CUSTOMER_LINKS = {
   customer_clinical_photos: 'lineage',
   appointments: 'lineage', // S4-03: customer_id is immutable (trigger), read through customerLineage
   booking_links: 'lineage', // S4-04
+  campaign_recipients: 'lineage', // S6-04: rows keep their profile; feed and send read the lineage
   customer_merges: 'history',
   customers: 'self',
 } as const satisfies Record<string, 'move' | 'union' | 'lineage' | 'history' | 'self'>;

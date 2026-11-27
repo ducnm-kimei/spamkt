@@ -572,6 +572,33 @@ it('a {link_dat_lich} recipient skipped because its thread moved leaves no campa
   expect(gw.commands).toHaveLength(0);
 });
 
+it('a kept profile whose merged profile already got this campaign is skipped, no message', async () => {
+  const gw = gateway();
+  const t = await target();
+  const child = uuidv7();
+  await withTenant(w.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
+        merged_into_id, merged_at)
+      VALUES (${child}, ${w.tenant}, ${w.A}, 'manual', 'Khach phu', ${t.customer}, now())`);
+    await tx.execute(sql`INSERT INTO campaign_recipients (id, tenant_id, campaign_id,
+        channel_account_id, customer_id, conversation_id, status, message_id, message_sent_at,
+        queued_at, decided_at)
+      VALUES (${uuidv7()}, ${w.tenant}, ${t.campaignId}, ${w.accA}, ${child}, ${t.conversation},
+        'sent', ${uuidv7()}, now(), now() - interval '1 hour', now())`);
+  });
+  expect(await run(t.recipientId)).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'merged',
+    messageId: null,
+  });
+  expect(gw.commands).toHaveLength(0);
+  expect(
+    await w.rows<{ id: string }>(sql`SELECT id::text AS id FROM messages
+      WHERE external_message_id = ${t.ext}::uuid`),
+  ).toEqual([]);
+});
+
 it('a recipient queued over a day ago without a message is skipped send_expired', async () => {
   const gw = gateway();
   const t = await target();

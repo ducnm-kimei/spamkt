@@ -269,6 +269,8 @@ describe('resume', () => {
     expect(await code('mc', id, 'resume', v(4))).toBe('409 INVALID_TRANSITION');
     expect(await code('sa', id, 'resume', v(4))).toBe('403 PERMISSION_DENIED');
     expect(await code('mb', id, 'resume', v(4))).toBe('404 NOT_FOUND');
+    const foreign = await w.create('foreign');
+    expect(await code('owner', foreign.id, 'resume', v(1))).toBe('404 NOT_FOUND');
     expect((await ok('owner', id, 'resume', v(4))).status).toBe('scheduled');
   });
 

@@ -282,6 +282,17 @@ describe('OpenAPI generation', () => {
       '/branches/{branchId}/time-off/{id}/reject',
       '/branches/{id}', // S1-12c
       '/branches/{id}/archive', // S1-12d
+      '/campaigns', // S6
+      '/campaigns/{id}',
+      '/campaigns/{id}/approve',
+      '/campaigns/{id}/cancel',
+      '/campaigns/{id}/history',
+      '/campaigns/{id}/pause',
+      '/campaigns/{id}/recipients',
+      '/campaigns/{id}/reject',
+      '/campaigns/{id}/resume',
+      '/campaigns/{id}/schedule',
+      '/campaigns/{id}/submit',
       '/channel-accounts',
       '/channel-accounts/health',
       '/channel-accounts/status',
@@ -321,6 +332,8 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/clinical/profile', // S3-12f
       '/customers/{id}/consents', // S3-12d
       '/customers/{id}/merge', // S3-11e
+      '/customers/{id}/opt-in', // S6
+      '/customers/{id}/opt-out',
       '/customers/{id}/phone/reveal',
       '/customers/{id}/phones', // S3-11b
       '/customers/{id}/phones/{identityId}',
@@ -370,10 +383,14 @@ describe('OpenAPI generation', () => {
       '/reports/response-times', // S3-16e
       '/roles', // S1-14b
       '/roles/{id}',
+      '/segments', // S6
+      '/segments/preview',
+      '/segments/{id}',
       '/services', // S4-05c
       '/services/{id}',
       '/tenant', // S1-12a
       '/tenant/booking', // S4-05f
+      '/tenant/campaign', // S6
       '/tenant/login-otp', // S1-11f
       '/tenant/logo', // S1-12f
       '/tenant/logo-upload', // S1-12f
@@ -891,6 +908,29 @@ describe('pagination schemas', () => {
         'DashboardDto',
         'AffectedCardDto',
         'UnansweredChatsCardDto',
+        // S6 campaign, segment
+        'CampaignActionBodyDto',
+        'CampaignDto',
+        'CampaignHistoryDto',
+        'CampaignHistoryListDto',
+        'CampaignListDto',
+        'CampaignRecipientCountsDto',
+        'CampaignRecipientDto',
+        'CampaignRecipientListDto',
+        'CampaignSettingsDto',
+        'CampaignSettingsPatchDto',
+        'CreateCampaignBodyDto',
+        'CreateSegmentBodyDto',
+        'PatchCampaignBodyDto',
+        'PatchSegmentBodyDto',
+        'RejectCampaignBodyDto',
+        'SegmentDto',
+        'SegmentListDto',
+        'SegmentPreviewBodyDto',
+        'SegmentPreviewExclusionDto',
+        'SegmentPreviewResponseDto',
+        'SegmentPreviewSampleDto',
+        'UnfriendedLimitDto',
         ...Object.keys(NOTIFICATION_MODELS),
         ...Object.keys(REPORT_MODELS),
         ...Object.keys(QUICK_REPLY_MODELS),

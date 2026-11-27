@@ -116,6 +116,14 @@ async function fixture() {
       VALUES (${serviceId},${tenantId},'Synthetic service',30)`);
     await tx.execute(sql`INSERT INTO branch_services (tenant_id,branch_id,service_id)
       VALUES (${tenantId},${b},${serviceId})`);
+    const segmentId = uuidv7();
+    const campaignId = uuidv7();
+    await tx.execute(sql`INSERT INTO segments (id,tenant_id,name,filter,filter_version,created_by)
+      VALUES (${segmentId},${tenantId},'Synthetic segment','{}'::jsonb,1,${u1})`);
+    await tx.execute(sql`INSERT INTO campaigns
+      (id,tenant_id,branch_id,channel_account_id,name,segment_id,template,created_by)
+      VALUES (${campaignId},${tenantId},${b},${account2},'Synthetic campaign',${segmentId},
+        'Synthetic template',${u1})`);
     const envelope = Buffer.alloc(40, 0xab);
     for (const id of [k, m, child]) {
       // Reuse m's existing conversation so its move count remains independently asserted.
@@ -141,6 +149,9 @@ async function fixture() {
         (id,tenant_id,customer_id,branch_id,conversation_id,purpose,appointment_id,token_digest,expires_at,created_by)
         VALUES (${uuidv7()},${tenantId},${id},${id === m ? c : b},${conversationId},
           'booking',NULL,${randomBytes(32)},now() + interval '1 day',${u1})`);
+      await tx.execute(sql`INSERT INTO campaign_recipients
+        (id,tenant_id,campaign_id,channel_account_id,customer_id,status,reason_code,decided_at)
+        VALUES (${uuidv7()},${tenantId},${campaignId},${account2},${id},'skipped','merged',now())`);
       await tx.execute(
         sql`INSERT INTO customer_notes (id,tenant_id,customer_id,author_user_id,body) VALUES (${uuidv7()},${tenantId},${id},${u1},'Synthetic note')`,
       );

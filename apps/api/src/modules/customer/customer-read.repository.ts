@@ -73,14 +73,17 @@ export function buildCustomerListQuery(
       ? undefined
       : sql`(customers.created_at, customers.id) < (${after.at}::timestamptz, ${after.id}::uuid)`,
   );
+  // primary_branch_id is NOT NULL + FK (0033), so the join never filtered. Without it the planner
+  // cannot drive the page from branches + Sort on a small per-tenant estimate (S6 gate).
   return sql`SELECT customers.id, customers.full_name AS "fullName", customers.display_name AS "displayName",
-      json_build_object('id', b.id, 'name', b.name) AS "primaryBranch",
+      (SELECT json_build_object('id', b.id, 'name', b.name) FROM branches b
+        WHERE b.tenant_id = customers.tenant_id AND b.id = customers.primary_branch_id) AS "primaryBranch",
       customers.source, customers.tier, customers.stage, customers.created_at AS "createdAt",
       ${scope.phoneFullOf(access)} AS "phoneFull",
       (SELECT i.value FROM customer_identities i WHERE i.tenant_id = customers.tenant_id
         AND i.customer_id = customers.id AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1) AS phone,
       to_char(customers.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
-    FROM customers JOIN branches b ON b.tenant_id = customers.tenant_id AND b.id = customers.primary_branch_id
+    FROM customers
     WHERE ${where} ORDER BY customers.created_at DESC, customers.id DESC LIMIT ${limit + 1}`;
 }
 /** The customer behind a full-phone blind index (unique per tenant), or undefined. Looked up on its
