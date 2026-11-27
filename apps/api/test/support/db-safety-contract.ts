@@ -622,17 +622,19 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
-    // S6-04a, migration 0069: no DELETE; campaign, account, customer and conversation fixed
-    // after INSERT.
+    // S6-04a / S7-03b, migrations 0069 / 0076: no DELETE; campaign, account, customer,
+    // enrollment, step and due time fixed after INSERT; conversation may be attached later.
     'public.campaign_recipients': {
       table: ['SELECT', 'INSERT'],
       columns: {
         UPDATE: [
+          'conversation_id',
           'decided_at',
           'message_id',
           'message_sent_at',
           'queued_at',
           'reason_code',
+          'replied_at',
           'status',
           'updated_at',
         ],

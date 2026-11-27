@@ -1,4 +1,4 @@
--- S7-03a, migration 0075: campaign enrollment catalog, tenant isolation and mutable state.
+-- S7-03a / S7-03b, migrations 0075 / 0076: enrollment catalog, source pairing and isolation.
 -- Run as spa_migrator and always roll back. FORCE RLS applies to the owner; runtime-role
 -- access is checked through effective table/column privileges, without granting role membership.
 \set ON_ERROR_STOP 1
@@ -13,6 +13,7 @@ DECLARE
  account_a uuid := gen_random_uuid(); account_b uuid := gen_random_uuid();
  campaign_a uuid := gen_random_uuid(); campaign_b uuid := gen_random_uuid(); campaign_a2 uuid := gen_random_uuid();
  cust uuid := gen_random_uuid(); cust2 uuid := gen_random_uuid(); cust_b uuid := gen_random_uuid();
+ cust3 uuid := gen_random_uuid(); cust4 uuid := gen_random_uuid();
  svc_a uuid := gen_random_uuid(); svc_b uuid := gen_random_uuid();
  appt_a uuid := gen_random_uuid(); appt_b uuid := gen_random_uuid();
  enrollment uuid := gen_random_uuid(); enrollment_b uuid := gen_random_uuid();
@@ -133,7 +134,7 @@ BEGIN
   RAISE EXCEPTION 'campaign_enrollments: triggers are %', got;
  END IF;
  BEGIN
-  TRUNCATE campaign_enrollments;
+  TRUNCATE campaign_enrollments, campaign_recipients;
   RAISE EXCEPTION 'expected no_truncate guard on campaign_enrollments';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 
@@ -176,7 +177,8 @@ BEGIN
    END IF;
   END IF;
  END LOOP;
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (cust2,a,ba,'manual');
+ INSERT INTO customers (id,tenant_id,primary_branch_id,source)
+  VALUES (cust2,a,ba,'manual'),(cust3,a,ba,'manual'),(cust4,a,ba,'manual');
  INSERT INTO campaigns (id,tenant_id,branch_id,channel_account_id,name,kind,trigger,steps,created_by)
   VALUES (campaign_a2,a,ba,account_a,'Second campaign','event','{"type":"birthday"}',
    '[{"delayDays":0,"template":"x"}]',ua);
@@ -192,6 +194,23 @@ BEGIN
  base := jsonb_build_object('tenant_id', a, 'campaign_id', campaign_a, 'customer_id', cust,
   'source_key', 'birthday:2999', 'trigger_type', 'birthday', 'anchor_at', t0, 'status', 'active',
   'current_step', 1, 'version', 1, 'created_at', now(), 'updated_at', now());
+
+ -- S7-03b / decision 50: both directions of the source/trigger equivalence are mandatory.
+ FOR patch IN SELECT * FROM (VALUES
+  ('{"source_key":"customer","trigger_type":"birthday"}'::jsonb),
+  ('{"source_key":"birthday:2999","trigger_type":"new_customer"}')
+ ) AS v(p) LOOP
+  BEGIN
+   INSERT INTO campaign_enrollments SELECT * FROM jsonb_populate_record(NULL::campaign_enrollments,
+    base || patch || jsonb_build_object('id', gen_random_uuid(), 'customer_id', cust2));
+   RAISE EXCEPTION 'expected campaign_enrollments_source_trigger check_violation: %', patch;
+  EXCEPTION WHEN check_violation THEN
+   GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME;
+   IF got IS DISTINCT FROM 'campaign_enrollments_source_trigger' THEN
+    RAISE EXCEPTION 'source/trigger mismatch failed on %, expected campaign_enrollments_source_trigger', got;
+   END IF;
+  END;
+ END LOOP;
 
  -- RLS hides both SELECT and UPDATE targets and rejects INSERT of another tenant's row.
  IF EXISTS (SELECT 1 FROM campaign_enrollments WHERE id = enrollment_b OR tenant_id = b) THEN
@@ -228,10 +247,10 @@ BEGIN
  FOR patch IN SELECT * FROM (VALUES
   ('{"source_key":"birthday:2030"}'::jsonb), ('{"source_key":"birthday:2031"}'),
   (jsonb_build_object('source_key', 'birthday:2030', 'customer_id', cust2)),
-  (jsonb_build_object('source_key', 'customer', 'campaign_id', campaign_a2)),
+  (jsonb_build_object('source_key', 'customer', 'campaign_id', campaign_a2, 'trigger_type', 'new_customer')),
   (jsonb_build_object('source_key', 'customer', 'customer_id', cust2, 'trigger_type', 'appointment_completed', 'appointment_id', appt_a)),
-  ('{"source_key":"birthday:2032","trigger_type":"segment_entry","current_step":5}'),
-  ('{"source_key":"birthday:2033","trigger_type":"reactivation"}'),
+  (jsonb_build_object('source_key', 'customer', 'customer_id', cust3, 'trigger_type', 'segment_entry', 'current_step', 5)),
+  (jsonb_build_object('source_key', 'customer', 'customer_id', cust4, 'trigger_type', 'reactivation')),
   (jsonb_build_object('source_key', 'birthday:2034', 'status', 'completed', 'ended_at', t0)),
   (jsonb_build_object('source_key', 'birthday:2035', 'status', 'excluded', 'stop_reason', 'baseline', 'ended_at', t0))
  ) AS v(p) LOOP
@@ -265,8 +284,8 @@ BEGIN
   (jsonb_build_object('campaign_id', gen_random_uuid()), 'campaign_enrollments_campaign_fk'),
   (jsonb_build_object('customer_id', cust_b), 'campaign_enrollments_customer_fk'),
   (jsonb_build_object('customer_id', gen_random_uuid()), 'campaign_enrollments_customer_fk'),
-  (jsonb_build_object('trigger_type', 'appointment_completed', 'appointment_id', appt_b), 'campaign_enrollments_appointment_fk'),
-  (jsonb_build_object('trigger_type', 'appointment_completed', 'appointment_id', gen_random_uuid()), 'campaign_enrollments_appointment_fk')
+  (jsonb_build_object('campaign_id', campaign_a2, 'customer_id', cust2, 'source_key', 'customer', 'trigger_type', 'appointment_completed', 'appointment_id', appt_b), 'campaign_enrollments_appointment_fk'),
+  (jsonb_build_object('campaign_id', campaign_a2, 'customer_id', cust2, 'source_key', 'customer', 'trigger_type', 'appointment_completed', 'appointment_id', gen_random_uuid()), 'campaign_enrollments_appointment_fk')
  ) AS v(p, cname) LOOP
   BEGIN
    INSERT INTO campaign_enrollments SELECT * FROM jsonb_populate_record(NULL::campaign_enrollments,
@@ -283,14 +302,14 @@ BEGIN
   ('source prefix', '{"source_key":"xcustomer"}'), ('source suffix', '{"source_key":"customer:2030"}'),
   ('birthday short year', '{"source_key":"birthday:203"}'), ('birthday long year', '{"source_key":"birthday:20300"}'),
   ('birthday non-digits', '{"source_key":"birthday:abcd"}'),
-  ('unknown trigger', '{"trigger_type":"bogus"}'), ('unknown status', '{"status":"bogus"}'),
+  ('unknown trigger', '{"source_key":"customer","trigger_type":"bogus"}'), ('unknown status', '{"status":"bogus"}'),
   ('step zero', '{"current_step":0}'), ('step six', '{"current_step":6}'),
   ('version zero', '{"version":0}'), ('version negative', '{"version":-1}'),
-  ('appointment trigger without appointment', '{"trigger_type":"appointment_completed"}'),
+  ('appointment trigger without appointment', '{"source_key":"customer","trigger_type":"appointment_completed"}'),
   ('birthday with appointment', jsonb_build_object('appointment_id', appt_a)),
-  ('new_customer with appointment', jsonb_build_object('trigger_type', 'new_customer', 'appointment_id', appt_a)),
-  ('segment_entry with appointment', jsonb_build_object('trigger_type', 'segment_entry', 'appointment_id', appt_a)),
-  ('reactivation with appointment', jsonb_build_object('trigger_type', 'reactivation', 'appointment_id', appt_a)),
+  ('new_customer with appointment', jsonb_build_object('source_key', 'customer', 'trigger_type', 'new_customer', 'appointment_id', appt_a)),
+  ('segment_entry with appointment', jsonb_build_object('source_key', 'customer', 'trigger_type', 'segment_entry', 'appointment_id', appt_a)),
+  ('reactivation with appointment', jsonb_build_object('source_key', 'customer', 'trigger_type', 'reactivation', 'appointment_id', appt_a)),
   ('active with end', jsonb_build_object('ended_at', t0)),
   ('active with reason', '{"stop_reason":"opted_out"}'),
   ('completed without end', '{"status":"completed"}'),

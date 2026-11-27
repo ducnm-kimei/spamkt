@@ -163,11 +163,11 @@ BEGIN
   ('UPDATE resources SET branch_id = $7 WHERE id = $6', '42501'),
   -- FORCE RLS on the owner: a row of tenant B under tenant A's context.
   ('INSERT INTO services (id,tenant_id,name,duration_minutes) VALUES (gen_random_uuid(),$8,''Other'',60)', '42501'),
-  -- Include the S7-03a appointment FK child in each explicit list to reach no_truncate.
-  ('TRUNCATE services, branch_services, resources, branch_performers, shifts, staff_skills, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, time_off_requests, shift_swap_requests, time_off_request_history, shift_swap_request_history, campaign_enrollments', '42501'),
+  -- Include both campaign FK descendants in each explicit list to reach no_truncate.
+  ('TRUNCATE services, branch_services, resources, branch_performers, shifts, staff_skills, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, time_off_requests, shift_swap_requests, time_off_request_history, shift_swap_request_history, campaign_enrollments, campaign_recipients', '42501'),
   ('TRUNCATE services CASCADE', '42501'),
-  ('TRUNCATE branch_services, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, campaign_enrollments', '42501'),
-  ('TRUNCATE resources, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, campaign_enrollments', '42501')
+  ('TRUNCATE branch_services, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, campaign_enrollments, campaign_recipients', '42501'),
+  ('TRUNCATE resources, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, campaign_enrollments, campaign_recipients', '42501')
  ) AS v(s, c) LOOP
   BEGIN
    IF stmt LIKE 'TRUNCATE %' THEN EXECUTE stmt; ELSE EXECUTE stmt USING a, ba, svc, bb, svcb, res, ba2, b; END IF;

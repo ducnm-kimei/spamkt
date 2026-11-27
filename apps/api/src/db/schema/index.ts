@@ -2667,6 +2667,8 @@ export const CAMPAIGN_NOTIFICATION_KINDS = [
   'campaign_pending_approval',
   'campaign_decided',
   'campaign_auto_paused',
+  'campaign_ending',
+  'campaign_ended',
 ] as const;
 const ALL_NOTIFICATION_KINDS = [
   ...NOTIFICATION_KINDS,
@@ -4758,6 +4760,10 @@ export const campaignEnrollments = pgTable(
     }),
     check('campaign_enrollments_source', sql`${t.sourceKey} ~ '^(customer|birthday:[0-9]{4})$'`),
     check(
+      'campaign_enrollments_source_trigger',
+      sql`(${t.triggerType} = 'birthday') = (${t.sourceKey} LIKE 'birthday:%')`,
+    ),
+    check(
       'campaign_enrollments_trigger_type',
       sql`${t.triggerType} IN (${inList(CAMPAIGN_TRIGGER_TYPES)})`,
     ),
@@ -4805,11 +4811,12 @@ export const campaignEnrollments = pgTable(
   ],
 ).enableRLS();
 
-// S6-04a, migration 0069: one row per (campaign, customer), the recipient's state (erd.md §16).
+// S6-04a / S7-03b, migrations 0069 / 0076: broadcast identity and enrollment-step recipient state.
+// Retain the full (campaign, customer) key until S7-03c; no continuous writer is enabled here.
 // The account is the campaign's (composite FK); the conversation, when set, is on that account.
 // reason_code is a code only (format CHECK, no list). message_id has no FK (messages is
 // partitioned, decision 43) and pairs with message_sent_at. spa_app: SELECT, INSERT and UPDATE of
-// the state columns only; no DELETE; no_truncate trigger. No other role has access.
+// state and late-bound conversation only; no DELETE; no_truncate trigger. No other role has access.
 export const CAMPAIGN_RECIPIENT_STATUSES = [
   'pending',
   'queued',
@@ -4826,6 +4833,9 @@ export const campaignRecipients = pgTable(
     campaignId: uuid('campaign_id').notNull(),
     channelAccountId: uuid('channel_account_id').notNull(),
     customerId: uuid('customer_id').notNull(),
+    enrollmentId: uuid('enrollment_id'),
+    stepNo: smallint('step_no').notNull().default(1),
+    dueAt: timestamp('due_at', { withTimezone: true }),
     conversationId: uuid('conversation_id'),
     status: text('status', { enum: CAMPAIGN_RECIPIENT_STATUSES }).notNull().default('pending'),
     reasonCode: text('reason_code'),
@@ -4833,11 +4843,18 @@ export const campaignRecipients = pgTable(
     messageSentAt: timestamp('message_sent_at', { withTimezone: true }),
     queuedAt: timestamp('queued_at', { withTimezone: true }),
     decidedAt: timestamp('decided_at', { withTimezone: true }),
+    repliedAt: timestamp('replied_at', { withTimezone: true }),
     ...timestamps(),
   },
   (t) => [
     unique('campaign_recipients_tenant_id_id_key').on(t.tenantId, t.id),
     unique('campaign_recipients_campaign_customer_key').on(t.tenantId, t.campaignId, t.customerId),
+    uniqueIndex('campaign_recipients_broadcast_key')
+      .on(t.tenantId, t.campaignId, t.customerId)
+      .where(sql`${t.enrollmentId} IS NULL`),
+    uniqueIndex('campaign_recipients_step_key')
+      .on(t.tenantId, t.campaignId, t.enrollmentId, t.stepNo)
+      .where(sql`${t.enrollmentId} IS NOT NULL`),
     foreignKey({
       name: 'campaign_recipients_campaign_fk',
       columns: [t.tenantId, t.campaignId, t.channelAccountId],
@@ -4853,6 +4870,22 @@ export const campaignRecipients = pgTable(
       columns: [t.tenantId, t.conversationId, t.channelAccountId],
       foreignColumns: [conversations.tenantId, conversations.id, conversations.channelAccountId],
     }),
+    foreignKey({
+      name: 'campaign_recipients_enrollment_fk',
+      columns: [t.tenantId, t.enrollmentId, t.campaignId],
+      foreignColumns: [
+        campaignEnrollments.tenantId,
+        campaignEnrollments.id,
+        campaignEnrollments.campaignId,
+      ],
+    }),
+    check('campaign_recipients_step_no', sql`${t.stepNo} BETWEEN 1 AND 5`),
+    check(
+      'campaign_recipients_broadcast_step',
+      sql`${t.enrollmentId} IS NOT NULL OR ${t.stepNo} = 1`,
+    ),
+    check('campaign_recipients_due_pair', sql`(${t.enrollmentId} IS NULL) = (${t.dueAt} IS NULL)`),
+    check('campaign_recipients_replied_at', sql`${t.repliedAt} IS NULL OR ${t.status} = 'sent'`),
     check(
       'campaign_recipients_status',
       sql`${t.status} IN (${inList(CAMPAIGN_RECIPIENT_STATUSES)})`,
@@ -4863,7 +4896,8 @@ export const campaignRecipients = pgTable(
     ),
     check(
       'campaign_recipients_conversation_required',
-      sql`${t.status} = 'skipped' OR ${t.conversationId} IS NOT NULL`,
+      sql`${t.status} = 'skipped' OR ${t.conversationId} IS NOT NULL OR
+        (${t.status} = 'pending' AND ${t.enrollmentId} IS NOT NULL)`,
     ),
     check(
       'campaign_recipients_reason_required',
@@ -4891,6 +4925,18 @@ export const campaignRecipients = pgTable(
     index('campaign_recipients_message_idx')
       .on(t.tenantId, t.messageId)
       .where(sql`${t.messageId} IS NOT NULL`),
+    index('campaign_recipients_enrollment_due_idx')
+      .on(t.tenantId, t.campaignId, t.dueAt)
+      .where(sql`${t.status} = 'pending' AND ${t.enrollmentId} IS NOT NULL`),
+    index('campaign_recipients_campaign_step_status_idx').on(
+      t.tenantId,
+      t.campaignId,
+      t.stepNo,
+      t.status,
+    ),
+    index('campaign_recipients_sent_conversation_idx')
+      .on(t.tenantId, t.conversationId, t.messageSentAt)
+      .where(sql`${t.status} = 'sent'`),
     tenantIsolation(),
   ],
 ).enableRLS();

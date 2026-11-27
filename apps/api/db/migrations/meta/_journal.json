@@ -533,6 +533,13 @@
       "when": 1794200000000,
       "tag": "0075_s7_campaign_enrollments",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1794210000000,
+      "tag": "0076_s7_campaign_recipient_steps",
+      "breakpoints": true
     }
   ]
 }
