@@ -38,7 +38,7 @@ C
 chmod +x "$T/bin/claude" "$T/bin/codex"
 mkdir -p "$T/calls"
 export PATH="$T/bin:$PATH" FAKE_LOG="$T/calls.log" FAKE_DIR="$T/calls" COOK2_SPRINT=S9 COMPOSE_PROJECT_NAME=cook3-phase-test
-unset COOK2_IMPLEMENTER COOK2_OC_MODEL COOK2_OC_ENV COOK2_OC_SCRIPT COOK3_COMPLEXITY COOK3_RISK COOK3_MODEL COOK3_EFFORT COOK3_BUDGET_USD COOK2_RESUME COOK2_RESUME_KINDa cook4 shell must not change what these tests prove
+unset COOK2_IMPLEMENTER COOK2_OC_MODEL COOK2_OC_ENV COOK2_OC_SCRIPT COOK2_AUTO_FIX COOK3_COMPLEXITY COOK3_RISK COOK3_MODEL COOK3_EFFORT COOK3_BUDGET_USD COOK2_RESUME COOK2_RESUME_KIND   # a runner's or lane's own environment must not change what these tests prove
 echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01a.md
 echo '{"complexity": "medium"}' > .cook2/S9/state.json
 
