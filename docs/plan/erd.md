@@ -1053,7 +1053,7 @@ Unique index biểu thức `quick_replies_title_key (tenant_id, coalesce(branch_
 | --- | --- | --- |
 | `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
 | `user_id` | uuid not null | FK `(tenant_id, user_id)` → `users`; người nhận |
-| `kind` | text not null | CHECK `notifications_kind`, 15 giá trị (migration 0072, S6-11a thêm 3 kind chiến dịch): chat `mention` \| `assigned` \| `queue` \| `sla`; lịch hẹn (migration 0057, S4-03c; S4-11 ghi) `appointment_pending` \| `appointment_pending_overdue` \| `appointment_assigned` \| `appointment_proposal_failed`, với `conversation_id` null và `ref_id` = id lịch hẹn; ca làm (migration 0065, S5-10a) `time_off_requested` \| `time_off_decided` \| `shift_changed` \| `appointments_affected`, với `conversation_id` null và `ref_id` = id yêu cầu nghỉ (hai kind đầu) hoặc id cơ sở; chiến dịch (migration 0072, S6-11a) `campaign_pending_approval` \| `campaign_decided` \| `campaign_auto_paused`, với `conversation_id` null và `ref_id` = id chiến dịch. `user_notification_settings.kinds_disabled` cho tắt 5 kind chat, 4 kind ca và 3 kind chiến dịch (12 giá trị); S4 không có công tắc tắt riêng từng kind lịch hẹn. Push lịch hẹn (S4-11c) lọc bằng `push_enabled` và giờ im lặng |
+| `kind` | text not null | CHECK `notifications_kind`, 17 giá trị (migration 0076, S7-03b thêm 2 kind kết thúc chiến dịch): chat `mention` \| `assigned` \| `queue` \| `sla`; lịch hẹn (migration 0057, S4-03c; S4-11 ghi) `appointment_pending` \| `appointment_pending_overdue` \| `appointment_assigned` \| `appointment_proposal_failed`, với `conversation_id` null và `ref_id` = id lịch hẹn; ca làm (migration 0065, S5-10a) `time_off_requested` \| `time_off_decided` \| `shift_changed` \| `appointments_affected`, với `conversation_id` null và `ref_id` = id yêu cầu nghỉ (hai kind đầu) hoặc id cơ sở; chiến dịch (migration 0072, 0076) `campaign_pending_approval` \| `campaign_decided` \| `campaign_auto_paused` \| `campaign_ending` \| `campaign_ended`, với `conversation_id` null và `ref_id` = id chiến dịch. CHECK `user_notification_settings.kinds_disabled` nhận 5 kind chat, 4 kind ca và 5 kind chiến dịch (14 giá trị); S7-03b chỉ mở rộng DB/schema, payload push và giao diện cài đặt bổ sung ở task sau. S4 không có công tắc tắt riêng từng kind lịch hẹn. Push lịch hẹn (S4-11c) lọc bằng `push_enabled` và giờ im lặng |
 | `conversation_id` | uuid | FK `(tenant_id, conversation_id)` → `conversations`; null được |
 | `ref_id` | uuid | id ghi chú / bản ghi liên quan; không FK (nhiều loại đích) |
 | `dedupe_key` | text not null | CHECK 1–200 ký tự; ví dụ SLA `sla:<conversation_id>:<awaiting_reply_since>`, mention `mention:<note_id>` |
@@ -1086,7 +1086,7 @@ Unique `push_subscriptions_endpoint_key (tenant_id, endpoint_bidx)`: cùng thi�
 
 ### `user_notification_settings` (S3-05a, migration 0048)
 
-`tenant_id`, `user_id` (PK `(tenant_id, user_id)`, FK `(tenant_id, user_id)` → `users`), `push_enabled` bool not null default true, `kinds_disabled` text[] not null default `'{}'` (CHECK `user_notification_settings_kinds_disabled`: `kinds_disabled <@ ARRAY['message','queue','mention','assigned','sla','time_off_requested','time_off_decided','shift_changed','appointments_affected','campaign_pending_approval','campaign_decided','campaign_auto_paused']::text[]` từ migration 0072, S6-11a (0065 thêm 4 kind ca); phần tử NULL bị từ chối), `quiet_enabled` bool not null default false (đề xuất Q-06: tắt mặc định, chưa chốt), `quiet_start`, `quiet_end` time (giờ treo tường `Asia/Ho_Chi_Minh` cố định, không có cột múi giờ; qua nửa đêm được; CHECK `user_notification_settings_quiet_window`: `NOT quiet_enabled OR (quiet_start IS NOT NULL AND quiet_end IS NOT NULL AND quiet_start <> quiet_end)`), `quiet_mode` text not null default `'custom'` (CHECK `'custom'` \| `'shift'`; `shift` dành cho S5, S3 chỉ ghi `custom`), `created_at`, `updated_at`. Không có dòng = mặc định. Trigger `no_truncate` (`refuse_truncate()`); không DELETE. Audit `notification_settings.changed`.
+`tenant_id`, `user_id` (PK `(tenant_id, user_id)`, FK `(tenant_id, user_id)` → `users`), `push_enabled` bool not null default true, `kinds_disabled` text[] not null default `'{}'` (CHECK `user_notification_settings_kinds_disabled`: `kinds_disabled <@ ARRAY['message','queue','mention','assigned','sla','time_off_requested','time_off_decided','shift_changed','appointments_affected','campaign_pending_approval','campaign_decided','campaign_auto_paused','campaign_ending','campaign_ended']::text[]` từ migration 0076, S7-03b (0072 thêm 3 kind chiến dịch, 0065 thêm 4 kind ca); phần tử NULL bị từ chối), `quiet_enabled` bool not null default false (đề xuất Q-06: tắt mặc định, chưa chốt), `quiet_start`, `quiet_end` time (giờ treo tường `Asia/Ho_Chi_Minh` cố định, không có cột múi giờ; qua nửa đêm được; CHECK `user_notification_settings_quiet_window`: `NOT quiet_enabled OR (quiet_start IS NOT NULL AND quiet_end IS NOT NULL AND quiet_start <> quiet_end)`), `quiet_mode` text not null default `'custom'` (CHECK `'custom'` \| `'shift'`; `shift` dành cho S5, S3 chỉ ghi `custom`), `created_at`, `updated_at`. Không có dòng = mặc định. Trigger `no_truncate` (`refuse_truncate()`); không DELETE. Audit `notification_settings.changed`.
 
 ### `tenants.settings` (khóa S3, zod; `spa_app` đã có UPDATE cột `settings`)
 
@@ -1569,7 +1569,7 @@ CHECK đã duyệt: `status NOT IN ('scheduled','running','paused','auto_paused'
 
 Index `(tenant_id, campaign_id, created_at, id)`, `(tenant_id, actor_user_id) WHERE actor_user_id IS NOT NULL`. Mỗi chuyển trạng thái ghi cùng transaction với `campaigns`. Cố ý không có `branch_id`: phạm vi lọc bằng JOIN `campaigns`. GRANT `spa_app`: SELECT, INSERT theo cột (không `created_at`); **REVOKE UPDATE, DELETE**; trigger `refuse_update_delete()` + `refuse_truncate()`.
 
-### `campaign_recipients` (S6-04a, migration 0069; bổ sung S7-03b)
+### `campaign_recipients` (S6-04a, migration 0069; S7-03b, migration 0076)
 
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
@@ -1588,23 +1588,25 @@ Index `(tenant_id, campaign_id, created_at, id)`, `(tenant_id, actor_user_id) WH
 | `replied_at` | timestamptz null | = | CHECK `replied_at IS NULL OR status = 'sent'` |
 | `created_at`, `updated_at` | timestamptz not null default now() | = (`updated_at`) | UTC |
 
-S7-03b **bỏ constraint `campaign_recipients_campaign_customer_key`**, không sửa migration 0069, không backfill (recipient S6 giữ `enrollment_id`/`due_at` null, `step_no = 1`). Thay bằng hai unique index (idempotent, quyết định 42):
+S7-03b (migration 0076) **giữ constraint `campaign_recipients_campaign_customer_key` UNIQUE `(tenant_id, campaign_id, customer_id)`** để mã broadcast cũ và mã có predicate cùng suy ra được unique index; **S7-03c mới bỏ constraint này**. Không sửa migration 0069, không backfill (recipient S6 giữ `enrollment_id`/`due_at`/`replied_at` null, `step_no = 1`). Thêm hai unique index (idempotent, quyết định 42):
 
 - `campaign_recipients_broadcast_key (tenant_id, campaign_id, customer_id) WHERE enrollment_id IS NULL`.
 - `campaign_recipients_step_key (tenant_id, campaign_id, enrollment_id, step_no) WHERE enrollment_id IS NOT NULL`.
 
 `ON CONFLICT` của broadcast phải thêm predicate: `ON CONFLICT (tenant_id, campaign_id, customer_id) WHERE enrollment_id IS NULL`.
 
+S7-03b chưa phát sinh recipient chạy liên tục; các bước khác nhau của cùng khách/campaign vẫn bị khóa cũ chặn cho tới S7-03c. FK enrollment dùng cách thu rồi trả SELECT của chủ bảng trong cùng transaction như migration 0070; FK hội thoại theo đúng tài khoản gửi được giữ nguyên. Migration 0076 cấp thêm UPDATE `conversation_id`, `replied_at`; `enrollment_id`, `step_no`, `due_at` vẫn bất biến với `spa_app`.
+
 Index `(tenant_id, campaign_id, status)` (nạp dần, số liệu, danh sách), `(tenant_id, customer_id, queued_at) WHERE status IN ('queued','sent')` (trần tần suất), `(tenant_id, conversation_id, channel_account_id) WHERE conversation_id IS NOT NULL` (FK), `(tenant_id, message_id) WHERE message_id IS NOT NULL` (settle kết quả gửi); thêm `(tenant_id, campaign_id, due_at) WHERE status = 'pending' AND enrollment_id IS NOT NULL`, `(tenant_id, campaign_id, step_no, status)`, `(tenant_id, conversation_id, message_sent_at) WHERE status = 'sent'`. Cố ý không có `branch_id`: phạm vi lọc bằng JOIN `campaigns`. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ cột `=`; không DELETE. Tên khách chỉ hiện khi có `customer.view` phủ khách, SĐT luôn che.
 
-### `campaign_enrollments` (S7-03a, migration 0075)
+### `campaign_enrollments` (S7-03a, migration 0075; S7-03b, migration 0076)
 
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
 | `id`, `tenant_id` | uuid not null | | UUID v7 cho `id`; `UNIQUE (tenant_id, id)`, `UNIQUE (tenant_id, id, campaign_id)` (đích FK của recipient) |
 | `campaign_id` | uuid not null | | FK `(tenant_id, campaign_id)` → `campaigns (tenant_id, id)` |
 | `customer_id` | uuid not null | | FK `(tenant_id, customer_id)` → `customers (tenant_id, id)`; hồ sơ giữ lại lúc tạo lượt |
-| `source_key` | text not null | | CHECK `source_key ~ '^(customer\|birthday:[0-9]{4})$'`; `birthday:<YYYY>` hoặc `customer` (quyết định 50) |
+| `source_key` | text not null | | CHECK `source_key ~ '^(customer\|birthday:[0-9]{4})$'`; `birthday:<YYYY>` hoặc `customer` (quyết định 50). Migration 0076 thêm CHECK `campaign_enrollments_source_trigger`: `(trigger_type = 'birthday') = (source_key LIKE 'birthday:%')`; sinh nhật dùng khóa theo năm, mọi trigger khác dùng `customer` |
 | `trigger_type` | text not null | | CHECK `IN ('appointment_completed','birthday','new_customer','segment_entry','reactivation')` |
 | `appointment_id` | uuid null | | FK `(tenant_id, appointment_id)` → `appointments (tenant_id, id)`; CHECK `(trigger_type = 'appointment_completed') = (appointment_id IS NOT NULL)` |
 | `anchor_at` | timestamptz not null | | mốc `completed` ở `appointment_status_history`, `customers.created_at`, đầu khung gửi hoặc lúc vào, tùy nguồn |

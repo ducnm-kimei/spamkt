@@ -711,13 +711,15 @@ describe('migrations 0000-0003: tenant tables', () => {
           'campaign_enrollments.stop_reason',
           'campaign_enrollments.updated_at',
           'campaign_enrollments.version',
-          // S6-04a, migration 0069: recipient state only, never campaign, account, customer
-          // or conversation.
+          // S6-04a / S7-03b, migrations 0069 / 0076: recipient state and late-bound conversation;
+          // never campaign, account, customer, enrollment, step or due time.
+          'campaign_recipients.conversation_id',
           'campaign_recipients.decided_at',
           'campaign_recipients.message_id',
           'campaign_recipients.message_sent_at',
           'campaign_recipients.queued_at',
           'campaign_recipients.reason_code',
+          'campaign_recipients.replied_at',
           'campaign_recipients.status',
           'campaign_recipients.updated_at',
           // S7-02b: import/export state only; actor, snapshot and counts stay fixed.
@@ -1842,7 +1844,7 @@ describe('migration 0067: segments and campaigns runtime privileges', () => {
   );
 });
 
-describe('migration 0075: campaign enrollment runtime privileges', () => {
+describe('migrations 0075 / 0076: campaign enrollment runtime privileges', () => {
   const fixture = async (label: string) => ({
     tenant: await createTestTenant(label),
     branch: uuidv7(),
@@ -1933,14 +1935,30 @@ describe('migration 0075: campaign enrollment runtime privileges', () => {
         await deny(insertEnrollment(b), '42501');
         await deny(insertEnrollment({ ...a, campaign: b.campaign }), '23503');
         await deny(insertEnrollment({ ...a, customer: b.customer }), '23503');
-        // A fresh source avoids a duplicate source key masking the appointment FK failure.
+        // A fresh customer keeps the valid customer/appointment_completed pair unique, so the
+        // appointment FK failure cannot be masked by the source/trigger check or source key.
+        const appointmentCustomer = uuidv7();
+        await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
+          VALUES (${appointmentCustomer}, ${a.tenant}, ${a.branch}, 'manual')`);
         await deny(
           sql`INSERT INTO campaign_enrollments
             (id, tenant_id, campaign_id, customer_id, source_key, trigger_type, appointment_id, anchor_at)
-            VALUES (${uuidv7()}, ${a.tenant}, ${a.campaign}, ${a.customer}, 'birthday:2030',
+            VALUES (${uuidv7()}, ${a.tenant}, ${a.campaign}, ${appointmentCustomer}, 'customer',
               'appointment_completed', ${b.appointment}, '2030-01-07 03:00Z')`,
           '23503',
         );
+        for (const [source, trigger] of [
+          ['customer', 'birthday'],
+          ['birthday:2030', 'new_customer'],
+        ]) {
+          await deny(
+            sql`INSERT INTO campaign_enrollments
+              (id, tenant_id, campaign_id, customer_id, source_key, trigger_type, anchor_at)
+              VALUES (${uuidv7()}, ${a.tenant}, ${a.campaign}, ${appointmentCustomer},
+                ${source}, ${trigger}, '2030-01-07 03:00Z')`,
+            '23514',
+          );
+        }
         for (const column of [
           'id',
           'tenant_id',
@@ -2216,7 +2234,7 @@ describe('migration 0068: campaign status history', () => {
   );
 });
 
-describe('migration 0069: campaign recipients runtime privileges', () => {
+describe('migrations 0069 / 0076: campaign recipients runtime privileges', () => {
   const ids = () => ({
     branch: uuidv7(),
     user: uuidv7(),
@@ -2233,7 +2251,9 @@ describe('migration 0069: campaign recipients runtime privileges', () => {
   // account, inside the caller's transaction (never committed).
   const seed = async (tx: Tx, tenant: string, t: Ids) => {
     await tx.execute(sql`SELECT set_config('app.tenant_id', ${tenant}, true)`);
-    await tx.insert(schema.branches).values([{ id: t.branch, tenantId: tenant, name: 'Branch' }]);
+    await tx
+      .insert(schema.branches)
+      .values([{ id: t.branch, tenantId: tenant, name: `Branch ${t.branch}` }]);
     await tx.execute(sql`INSERT INTO users (id, tenant_id, full_name, email)
       VALUES (${t.user}, ${tenant}, 'Marketer', ${`${t.user}@spa.vn`})`);
     await tx.execute(sql`INSERT INTO channel_accounts (id, tenant_id, branch_id, kind, created_by)
@@ -2250,7 +2270,7 @@ describe('migration 0069: campaign recipients runtime privileges', () => {
       VALUES (${t.conversation}, ${tenant}, ${t.account}, ${t.branch}, 'user', ${`thread-${t.customer}`}, ${t.customer}, now(), now())`);
   };
 
-  it('lets spa_app insert and move a recipient forward but never re-point or delete it', async () => {
+  it('lets spa_app attach a same-account conversation and record a sent reply, with fixed recipient identity', async () => {
     const tenant = await createTestTenant('Campaign recipients');
     const t = ids();
     const rollback = new Error('rollback campaign recipients test');
@@ -2260,6 +2280,27 @@ describe('migration 0069: campaign recipients runtime privileges', () => {
         await tx.execute(sql`INSERT INTO campaign_recipients
           (id, tenant_id, campaign_id, channel_account_id, customer_id, conversation_id)
           VALUES (${t.recipient}, ${tenant}, ${t.campaign}, ${t.account}, ${t.customer}, ${t.conversation})`);
+        for (const predicate of [sql``, sql`WHERE enrollment_id IS NULL`]) {
+          const retry = await tx.execute(sql`INSERT INTO campaign_recipients
+            (id, tenant_id, campaign_id, channel_account_id, customer_id, conversation_id)
+            VALUES (${uuidv7()}, ${tenant}, ${t.campaign}, ${t.account}, ${t.customer}, ${t.conversation})
+            ON CONFLICT (tenant_id, campaign_id, customer_id) ${predicate}
+            DO UPDATE SET updated_at = clock_timestamp() RETURNING id`);
+          expect(retry.rows).toEqual([{ id: t.recipient }]);
+        }
+        expect(
+          (
+            await tx.execute(sql`SELECT enrollment_id, due_at, replied_at, step_no
+              FROM campaign_recipients WHERE id = ${t.recipient}`)
+          ).rows,
+        ).toEqual([{ enrollment_id: null, due_at: null, replied_at: null, step_no: 1 }]);
+
+        await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped', reason_code = 'no_thread',
+          decided_at = now(), conversation_id = NULL WHERE id = ${t.recipient}`);
+        const attached = await tx.execute(sql`UPDATE campaign_recipients
+          SET conversation_id = ${t.conversation}, status = 'pending', reason_code = NULL, decided_at = NULL
+          WHERE id = ${t.recipient} RETURNING conversation_id, status`);
+        expect(attached.rows).toEqual([{ conversation_id: t.conversation, status: 'pending' }]);
         const queued = await tx.execute(sql`UPDATE campaign_recipients
           SET status = 'queued', queued_at = now(), updated_at = now()
           WHERE id = ${t.recipient} RETURNING status`);
@@ -2272,12 +2313,33 @@ describe('migration 0069: campaign recipients runtime privileges', () => {
           await tx.execute(sql`RELEASE SAVEPOINT recipient_probe`);
           expect(state).toBe(code);
         };
+        const wrongAccount = ids();
+        await seed(tx, tenant, wrongAccount);
+        await deny(
+          sql`UPDATE campaign_recipients SET conversation_id = ${wrongAccount.conversation}
+            WHERE id = ${t.recipient}`,
+          '23503',
+        );
+        await deny(
+          sql`UPDATE campaign_recipients SET replied_at = now() WHERE id = ${t.recipient}`,
+          '23514',
+        );
+        const sent = await tx.execute(sql`UPDATE campaign_recipients
+          SET status = 'sent', message_id = ${uuidv7()}, message_sent_at = now(), decided_at = now()
+          WHERE id = ${t.recipient} RETURNING status`);
+        expect(sent.rows).toEqual([{ status: 'sent' }]);
+        const replied = await tx.execute(sql`UPDATE campaign_recipients SET replied_at = now()
+          WHERE id = ${t.recipient} RETURNING replied_at IS NOT NULL AS replied`);
+        expect(replied.rows).toEqual([{ replied: true }]);
         for (const column of [
+          'id',
           'customer_id',
-          'conversation_id',
           'campaign_id',
           'channel_account_id',
           'tenant_id',
+          'enrollment_id',
+          'step_no',
+          'due_at',
         ]) {
           const key = sql.identifier(column);
           await deny(
@@ -2920,6 +2982,9 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // S6-04b: FK of the new nullable booking_links.campaign_id (null on every row) to campaigns;
   // SELECT revoked/restored around validation, as in 0056.
   '0070_s6_booking_links_campaign.sql': ['booking_links_campaign_fk'],
+  // S7-03b: nullable enrollment FK on existing recipients; owner SELECT must be revoked/restored
+  // around validation, as in 0070. The exact entry also detects a missing FK or migration.
+  '0076_s7_campaign_recipient_steps.sql': ['campaign_recipients_enrollment_fk'],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.

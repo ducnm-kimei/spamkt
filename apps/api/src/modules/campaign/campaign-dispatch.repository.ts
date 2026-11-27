@@ -86,7 +86,8 @@ export async function snapshotRecipients(tx: Tx, row: CampaignRow): Promise<numb
       FROM unnest(${sql.param(batch.map(() => uuidv7()))}::uuid[],
         ${sql.param(batch.map((r) => r.customer))}::uuid[],
         ${sql.param(batch.map((r) => r.conversation))}::uuid[]) AS b(id, customer, conversation)
-      ON CONFLICT (tenant_id, campaign_id, customer_id) DO UPDATE SET status = 'pending',
+      ON CONFLICT (tenant_id, campaign_id, customer_id) WHERE enrollment_id IS NULL
+      DO UPDATE SET status = 'pending',
         reason_code = NULL, decided_at = NULL, updated_at = clock_timestamp()
       WHERE campaign_recipients.status = 'skipped'
         AND campaign_recipients.reason_code = 'audience_changed'
