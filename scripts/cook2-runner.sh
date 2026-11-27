@@ -407,6 +407,8 @@ other=$(ps -axo pid=,ppid=,command= | awk -v me=$$ -v pp=$PPID -v t="$TARGET" '
 [ -z "$other" ] || { rm -rf "$LOCK"; echo "cook2-runner: another runner for $TARGET is running (pid $other); stop it first" >&2; exit 1; }
 # Hand the ntfy URL to the /workflow-stable session (it may not inherit this environment); see cook-notify.sh.
 mkdir -p .cook
+# The URL comes from the environment, else from the main checkout's .cook/notify.env (a worktree runner has none of its own).
+[ -n "${COOK_NTFY_URL:-}" ] || COOK_NTFY_URL=$(sed -n 's/^COOK_NTFY_URL=//p' "$MAIN/.cook/notify.env" 2>/dev/null | head -1)
 if [ -n "${COOK_NTFY_URL:-}" ]; then printf 'COOK_NTFY_URL=%s\n' "$COOK_NTFY_URL" > .cook/notify.env; else rm -f .cook/notify.env; fi
 
 if [ -n "$IMPL_WRITE" ]; then
