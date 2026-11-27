@@ -274,7 +274,7 @@ afterAll(async () => {
 
 describe('campaign.changed recipients', () => {
   it.each(['campaign.status_changed', 'campaign.progress'])(
-    '%s reaches create/approve in scope with { campaignId, status } only',
+    '%s reaches create/approve in scope with { campaignId } only',
     async (type) => {
       const id = await newCampaign();
       await publish(a.tenantId, type, { campaignId: id, from: 'draft', to: 'draft' });
@@ -285,7 +285,7 @@ describe('campaign.changed recipients', () => {
         expect(
           ofCampaign(key, id).map((g) => g.payload),
           key,
-        ).toEqual([{ campaignId: id, status: 'draft' }]);
+        ).toEqual([{ campaignId: id }]);
       for (const key of ['createQ3', 'none', 'foreign']) expect(got(key), key).toHaveLength(0);
       expect(JSON.stringify(conns.map((c) => c.got))).not.toContain('PRIVATE');
     },

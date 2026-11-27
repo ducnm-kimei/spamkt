@@ -1,14 +1,13 @@
-// Campaign fan-out (S6-11c; invariants 1, 2, 7). `campaign.changed` { campaignId, status } goes to
+// Campaign fan-out (S6-11c; invariants 1, 2, 7). `campaign.changed` { campaignId } goes to
 // the users GET /campaigns lists the campaign for (campaign.create or campaign.approve in scope, the
 // API's own campaignViewWhere, asked at send time). Triggers: `campaign.status_changed` and
-// `campaign.progress` (a final recipient result). The status is read once per fan-out, so it is the
-// current one; the payload never carries counts, name or reason. Results can arrive in bursts, so
+// `campaign.progress` (a final recipient result). Clients reload through the API; the payload never
+// carries status, counts, name or reason. Results can arrive in bursts, so
 // emits are coalesced per tenant+campaign: the leading one at once, the rest as one trailing emit.
 // Each API instance serves its own sockets, hence per-instance state is right. Delivery (seen-id
 // LRU, per-tenant order, live sessions) is chat-fanout's.
 import { LOG } from '@spamkt/logger';
 import {
-  CAMPAIGN_STATUSES,
   REALTIME_EVENTS,
   realtimeCampaignChangedSchema as campaignChanged,
   scopeOf,
@@ -50,17 +49,13 @@ function campaignVisible(id: string): Visible {
 /** A row that is gone, or of another tenant (RLS), reaches nobody. */
 function planFor(campaignId: string) {
   return async (tx: Tx): Promise<readonly Audience[]> => {
-    const { rows } = await tx.execute<{ status: string }>(
-      sql`SELECT status FROM campaigns WHERE id = ${campaignId}::uuid`,
-    );
-    const current = rows[0];
-    if (current === undefined) return [];
-    const status = z.enum(CAMPAIGN_STATUSES).parse(current.status);
+    const { rows } = await tx.execute(sql`SELECT 1 FROM campaigns WHERE id = ${campaignId}::uuid`);
+    if (rows.length === 0) return [];
     return [
       {
         visible: campaignVisible(campaignId),
         event: REALTIME_EVENTS.campaignChanged,
-        payload: () => campaignChanged.parse({ campaignId, status }),
+        payload: () => campaignChanged.parse({ campaignId }),
       },
     ];
   };

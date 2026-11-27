@@ -1481,7 +1481,7 @@ export const channelAccountStatusEvents = pgTable(
 export const CUSTOMER_GENDERS = ['male', 'female', 'other', 'unknown'] as const;
 export const CUSTOMER_TIERS = ['new', 'loyal', 'vip'] as const;
 export const CUSTOMER_STAGES = ['consulting', 'booked', 'in_treatment', 'dormant'] as const;
-export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking'] as const;
+export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking', 'import'] as const;
 export const CUSTOMER_IDENTITY_KINDS = ['zalo_uid', 'phone'] as const;
 export const CUSTOMER_ASSIGNEE_KINDS = ['sale', 'technician', 'doctor'] as const;
 export const CUSTOMER_ASSIGNEE_EVENT_ACTIONS = ['assigned', 'unassigned'] as const;
@@ -1570,6 +1570,206 @@ export const customers = pgTable(
     index('customers_merged_into_idx')
       .on(t.tenantId, t.mergedIntoId)
       .where(sql`${t.mergedIntoId} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S7-02b, migration 0073; erd.md §9: tenant-scoped file import state. Only processing/confirmation
+// state can change; the upload metadata and branch snapshot are immutable. Files live in the
+// tenant-prefixed object-store namespace and are purged without deleting the request row.
+export const CUSTOMER_IMPORT_STATUSES = [
+  'previewed',
+  'running',
+  'completed',
+  'failed',
+  'expired',
+] as const;
+
+export const customerImports = pgTable(
+  'customer_imports',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    createdBy: uuid('created_by').notNull(),
+    confirmedBy: uuid('confirmed_by'),
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
+    status: text('status', { enum: CUSTOMER_IMPORT_STATUSES }).notNull().default('previewed'),
+    fileKey: text('file_key').notNull(),
+    fileBytes: integer('file_bytes').notNull(),
+    rowCount: integer('row_count').notNull(),
+    branchIds: uuid('branch_ids').array().notNull(),
+    previewValid: integer('preview_valid').notNull(),
+    previewDuplicate: integer('preview_duplicate').notNull(),
+    previewInvalid: integer('preview_invalid').notNull(),
+    processedRows: integer('processed_rows').notNull().default(0),
+    createdCount: integer('created_count').notNull().default(0),
+    duplicateCount: integer('duplicate_count').notNull().default(0),
+    invalidCount: integer('invalid_count').notNull().default(0),
+    errors: jsonb('errors').$type<Array<{ row: number; code: string }>>().notNull().default([]),
+    failureCode: text('failure_code'),
+    fileExpiresAt: timestamp('file_expires_at', { withTimezone: true }).notNull(),
+    fileDeletedAt: timestamp('file_deleted_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('customer_imports_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'customer_imports_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    foreignKey({
+      name: 'customer_imports_confirmed_by_fk',
+      columns: [t.tenantId, t.confirmedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    check(
+      'customer_imports_confirmed_pair',
+      sql`(${t.confirmedBy} IS NULL) = (${t.confirmedAt} IS NULL)`,
+    ),
+    check(
+      'customer_imports_confirmed_by_creator',
+      sql`${t.confirmedBy} IS NULL OR ${t.confirmedBy} = ${t.createdBy}`,
+    ),
+    check('customer_imports_status', sql`${t.status} IN (${inList(CUSTOMER_IMPORT_STATUSES)})`),
+    check(
+      'customer_imports_confirmed_state',
+      sql`(${t.status} IN ('running', 'completed', 'failed')) = (${t.confirmedBy} IS NOT NULL)`,
+    ),
+    check(
+      'customer_imports_file_key_prefix',
+      sql`starts_with(${t.fileKey}, 'tenants/' || ${t.tenantId} || '/imports/')`,
+    ),
+    check('customer_imports_file_bytes', sql`${t.fileBytes} BETWEEN 1 AND 5242880`),
+    check('customer_imports_row_count', sql`${t.rowCount} BETWEEN 0 AND 5000`),
+    check(
+      'customer_imports_branch_ids',
+      sql`cardinality(${t.branchIds}) <= 200 AND array_position(${t.branchIds}, NULL) IS NULL`,
+    ),
+    check(
+      'customer_imports_preview_counts',
+      sql`${t.previewValid} >= 0 AND ${t.previewDuplicate} >= 0 AND ${t.previewInvalid} >= 0`,
+    ),
+    check(
+      'customer_imports_progress_counts',
+      sql`${t.processedRows} >= 0 AND ${t.createdCount} >= 0 AND ${t.duplicateCount} >= 0 AND ${t.invalidCount} >= 0`,
+    ),
+    check(
+      'customer_imports_errors',
+      sql`jsonb_typeof(${t.errors}) = 'array' AND octet_length(${t.errors}::text) <= 262144`,
+    ),
+    check('customer_imports_failure_code_format', sql`${t.failureCode} ~ '^[a-z][a-z0-9_]{0,63}$'`),
+    check(
+      'customer_imports_failure_code_state',
+      sql`(${t.status} = 'failed') = (${t.failureCode} IS NOT NULL)`,
+    ),
+    check(
+      'customer_imports_completed_at',
+      sql`(${t.status} IN ('completed', 'failed')) = (${t.completedAt} IS NOT NULL)`,
+    ),
+    check(
+      'customer_imports_file_expiry',
+      sql`${t.fileExpiresAt} > ${t.createdAt} AND ${t.fileExpiresAt} <= ${t.createdAt} + interval '168 hours'`,
+    ),
+    check(
+      'customer_imports_file_deleted_state',
+      sql`${t.fileDeletedAt} IS NULL OR ${t.status} IN ('completed', 'failed', 'expired')`,
+    ),
+    check(
+      'customer_imports_expired_deleted',
+      sql`${t.status} <> 'expired' OR ${t.fileDeletedAt} IS NOT NULL`,
+    ),
+    check('customer_imports_version', sql`${t.version} >= 1`),
+    uniqueIndex('customer_imports_one_running')
+      .on(t.tenantId)
+      .where(sql`${t.status} = 'running'`),
+    index('customer_imports_created_idx').on(t.tenantId, t.createdAt),
+    index('customer_imports_creator_idx').on(t.tenantId, t.createdBy, t.createdAt),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const CUSTOMER_EXPORT_STATUSES = [
+  'pending',
+  'running',
+  'ready',
+  'failed',
+  'expired',
+] as const;
+
+export const customerExports = pgTable(
+  'customer_exports',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    createdBy: uuid('created_by').notNull(),
+    status: text('status', { enum: CUSTOMER_EXPORT_STATUSES }).notNull().default('pending'),
+    format: text('format').notNull(),
+    filter: jsonb('filter').$type<Record<string, unknown>>().notNull(),
+    branchIds: uuid('branch_ids').array().notNull(),
+    fullPhone: boolean('full_phone').notNull().default(false),
+    rowCount: integer('row_count').notNull(),
+    fileKey: text('file_key'),
+    fileExpiresAt: timestamp('file_expires_at', { withTimezone: true }),
+    fileDeletedAt: timestamp('file_deleted_at', { withTimezone: true }),
+    failureCode: text('failure_code'),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('customer_exports_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'customer_exports_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    check('customer_exports_status', sql`${t.status} IN (${inList(CUSTOMER_EXPORT_STATUSES)})`),
+    check('customer_exports_format', sql`${t.format} = 'xlsx'`),
+    check(
+      'customer_exports_filter',
+      sql`jsonb_typeof(${t.filter}) = 'object' AND octet_length(${t.filter}::text) <= 4096 AND NOT (${t.filter} ? 'q')`,
+    ),
+    check(
+      'customer_exports_branch_ids',
+      sql`cardinality(${t.branchIds}) BETWEEN 1 AND 200 AND array_position(${t.branchIds}, NULL) IS NULL`,
+    ),
+    check('customer_exports_full_phone', sql`${t.fullPhone} = false`),
+    check('customer_exports_row_count', sql`${t.rowCount} BETWEEN 0 AND 20000`),
+    check(
+      'customer_exports_file_key_prefix',
+      sql`${t.fileKey} IS NULL OR starts_with(${t.fileKey}, 'tenants/' || ${t.tenantId} || '/exports/')`,
+    ),
+    check('customer_exports_file_pair', sql`(${t.fileKey} IS NULL) = (${t.fileExpiresAt} IS NULL)`),
+    check(
+      'customer_exports_file_state',
+      sql`(${t.status} <> 'pending' OR ${t.fileKey} IS NULL) AND (${t.status} NOT IN ('ready', 'expired') OR ${t.fileKey} IS NOT NULL)`,
+    ),
+    check(
+      'customer_exports_completed_at',
+      sql`(${t.status} IN ('ready', 'failed', 'expired')) = (${t.completedAt} IS NOT NULL)`,
+    ),
+    check('customer_exports_failure_code_format', sql`${t.failureCode} ~ '^[a-z][a-z0-9_]{0,63}$'`),
+    check(
+      'customer_exports_failure_code_state',
+      sql`(${t.status} = 'failed') = (${t.failureCode} IS NOT NULL)`,
+    ),
+    check(
+      'customer_exports_expired_deleted',
+      sql`${t.status} <> 'expired' OR ${t.fileDeletedAt} IS NOT NULL`,
+    ),
+    check('customer_exports_version', sql`${t.version} >= 1`),
+    check(
+      'customer_exports_ready_expiry',
+      sql`${t.status} NOT IN ('ready', 'expired') OR (${t.fileExpiresAt} > ${t.completedAt} AND ${t.fileExpiresAt} <= ${t.completedAt} + interval '24 hours')`,
+    ),
+    check(
+      'customer_exports_file_deleted_state',
+      sql`${t.fileDeletedAt} IS NULL OR (${t.fileKey} IS NOT NULL AND ${t.status} IN ('failed', 'expired'))`,
+    ),
+    index('customer_exports_creator_idx').on(t.tenantId, t.createdBy, t.createdAt),
     tenantIsolation(),
   ],
 ).enableRLS();

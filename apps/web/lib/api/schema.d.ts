@@ -4367,7 +4367,7 @@ export interface components {
       phone: string | null;
       primaryBranch: components['schemas']['CustomerBranchDto'];
       /** @enum {string} */
-      source: 'zalo' | 'manual' | 'booking';
+      source: 'zalo' | 'manual' | 'booking' | 'import';
       /** @enum {string} */
       stage: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
       tags: components['schemas']['CustomerDetailTagDto'][];
@@ -4435,7 +4435,7 @@ export interface components {
       primaryBranch: components['schemas']['CustomerBranchDto'];
       saleAssignees: components['schemas']['CustomerSaleAssigneeDto'][];
       /** @enum {string} */
-      source: 'zalo' | 'manual' | 'booking';
+      source: 'zalo' | 'manual' | 'booking' | 'import';
       /** @enum {string} */
       stage: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
       tags: components['schemas']['CustomerTagRefDto'][];
@@ -15049,7 +15049,7 @@ export interface operations {
         assigneeUserId?: string;
         stage?: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
         tier?: 'new' | 'loyal' | 'vip';
-        source?: 'zalo' | 'manual' | 'booking';
+        source?: 'zalo' | 'manual' | 'booking' | 'import';
         tagId?: string[];
         q?: string;
       };

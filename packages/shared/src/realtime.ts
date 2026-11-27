@@ -5,7 +5,6 @@
 import { z } from 'zod';
 import { APPOINTMENT_STATUSES } from './appointment-status.ts';
 import { AUTH_ERROR_CODES } from './auth.ts';
-import { CAMPAIGN_STATUSES } from './campaign-status.ts';
 import { channelHealthItemSchema, channelStatusItemSchema } from './channel-health.ts';
 import { API_ERROR_CODES } from './errors.ts';
 import { conversationStatusSchema, INBOX_CONTENT_KINDS, INBOX_SEND_STATUSES } from './inbox.ts';
@@ -111,11 +110,10 @@ export const realtimeAppointmentChangedSchema = z.strictObject({
   appointmentId: z.uuid(),
   status: z.enum(APPOINTMENT_STATUSES),
 });
-/** S6-11c: a campaign the recipient may view changed status or final results; only its id and
- * current status (no counts, name or reason). The recipient reloads GET /campaigns/:id. */
+/** S6-11c; permissions.md §7.6 item 6: a campaign the recipient may view changed status or final
+ * results; only its id. The recipient reloads GET /campaigns/:id. */
 export const realtimeCampaignChangedSchema = z.strictObject({
   campaignId: z.uuid(),
-  status: z.enum(CAMPAIGN_STATUSES),
 });
 /** S4-11d: the recipient's pending-approval list changed; to who may view AND approve the
  * appointment. No count and no id: they reload GET /appointments/pending-count. */

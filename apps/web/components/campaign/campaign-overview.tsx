@@ -17,6 +17,7 @@ import {
   type Campaign,
 } from '@/lib/campaign/model';
 import { useCampaignHistory } from '@/lib/campaign/queries';
+import { CampaignStats } from './campaign-card';
 
 export function CampaignOverview({ campaign, me }: Readonly<{ campaign: Campaign; me: Me }>) {
   const t = useTranslations('campaign');
@@ -31,7 +32,9 @@ export function CampaignOverview({ campaign, me }: Readonly<{ campaign: Campaign
         <Card>
           <CardContent className="flex flex-col gap-2">
             <h2 className="text-base font-semibold text-ink">{t('detail.content')}</h2>
-            <div className="whitespace-pre-wrap text-sm text-ink">{campaign.template}</div>
+            <p className="max-w-sm self-start whitespace-pre-wrap break-words rounded-2xl rounded-bl-sm bg-brand-soft px-4 py-3 text-sm text-brand-deep">
+              {campaign.template}
+            </p>
           </CardContent>
         </Card>
         <Card>
@@ -57,6 +60,7 @@ export function CampaignOverview({ campaign, me }: Readonly<{ campaign: Campaign
       <div className="flex flex-col gap-4">
         <Card>
           <CardContent className="flex flex-col gap-2 text-sm">
+            <p className="font-medium text-ink">{t('card.kind')}</p>
             <p>
               <span className="text-ink-muted">{t('detail.start')}: </span>
               {formatCampaignTime(campaign.startsAt)}
@@ -68,14 +72,7 @@ export function CampaignOverview({ campaign, me }: Readonly<{ campaign: Campaign
             <p className="font-semibold text-ink">
               {t('card.expected', { count: counts.expected })}
             </p>
-            <p className="text-ink-muted">
-              {[
-                t('card.sent', { count: counts.sent }),
-                t('card.failed', { count: counts.failed }),
-                t('card.skipped', { count: counts.skipped }),
-                t('card.waiting', { count: counts.waiting }),
-              ].join(' · ')}
-            </p>
+            <CampaignStats counts={counts} />
             {pause ? (
               <Notice tone="warning">
                 {pause.key === 'error_rate'

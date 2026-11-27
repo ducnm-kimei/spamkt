@@ -126,7 +126,7 @@ for r in sorted(rs, key=lambda r: 0 if r["lane_of"] else 1): print("\t".join([r[
         COOK2_MAX_PARALLEL=$max "$HERE/cook2-lanes.sh" release "$t"
         COOK2_MAX_PARALLEL=$max "$HERE/cook2-lanes.sh" spawn "$t" "$lane" "$m" 2>&1 | tail -2
       else
-        ( cd "$MAIN" && make --no-print-directory cook2-bg T="$t" MERGE="$m" </dev/null >>"$MAIN/.cook2/lanes/$t-leader.log" 2>&1 )
+        ( cd "$MAIN" && make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$MAIN/.cook2/lanes/$t-leader.log" 2>&1 )
         echo "started $t (log .cook2/make-cook2-$t.out)"
       fi
     done

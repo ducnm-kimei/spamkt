@@ -20,6 +20,7 @@ import {
   REALTIME_TRANSPORTS,
   realtimeAppointmentChangedSchema,
   realtimeAppointmentsPendingChangedSchema,
+  realtimeCampaignChangedSchema,
   realtimeChannelHealthChangedSchema,
   realtimeChannelStatusChangedSchema,
   realtimeConversationAccessRevokedSchema,
@@ -95,6 +96,8 @@ const cases: [string, z.ZodType, Record<string, unknown>][] = [
     { appointmentId: id, status: 'pending' },
   ],
   ['appointments.pending_changed', realtimeAppointmentsPendingChangedSchema, {}],
+  // S6-15b: campaign clients reload through the API; only the campaign id is sent.
+  ['campaign.changed', realtimeCampaignChangedSchema, { campaignId: id }],
   // S5-10b: the branch and the date range, never who works or why; a status, never a reason.
   [
     'shift.changed',
@@ -213,6 +216,21 @@ describe('realtime contract', () => {
       expect(realtimeAppointmentsPendingChangedSchema.safeParse({ [key]: 1 }).success).toBe(false);
     }
     expect(realtimeAppointmentsPendingChangedSchema.safeParse(null).success).toBe(false);
+  });
+
+  it('campaign.changed carries only campaignId and refuses status or result fields', () => {
+    const ok = { campaignId: id };
+    expect(realtimeCampaignChangedSchema.parse(ok)).toEqual(ok);
+    for (const [key, value] of Object.entries({
+      status: 'draft',
+      counts: { sent: 1 },
+      name: 'PRIVATE-NAME',
+      reason: 'PRIVATE-REASON',
+    })) {
+      expect(realtimeCampaignChangedSchema.safeParse({ ...ok, [key]: value }).success, key).toBe(
+        false,
+      );
+    }
   });
 
   it('refuses wrong enums and malformed error codes', () => {

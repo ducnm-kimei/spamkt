@@ -2,12 +2,7 @@
 // S6-13b: the filter fields of a segment (segmentFilterV1Schema, except picking Sale users).
 import { useId } from 'react';
 import { useTranslations } from 'use-intl';
-import {
-  CUSTOMER_GENDERS,
-  CUSTOMER_SOURCES,
-  CUSTOMER_STAGES,
-  CUSTOMER_TIERS,
-} from '@spamkt/shared';
+import { CUSTOMER_GENDERS, CUSTOMER_STAGES, CUSTOMER_TIERS, SEGMENT_SOURCES } from '@spamkt/shared';
 import { Input } from '@/components/ui/input';
 import { toggleValue, type SegmentDraft } from '@/lib/campaign/segment-draft';
 import { useCustomerTagDefs } from '@/lib/inbox/queries';
@@ -42,7 +37,7 @@ function CheckGroup<T extends string | number>({
           >
             <input
               type="checkbox"
-              className="size-5"
+              className="size-5 accent-brand"
               checked={value.includes(option)}
               onChange={() => onChange(toggleValue(value, option, options))}
             />
@@ -132,7 +127,7 @@ export function SegmentFilterFields({
       />
       <CheckGroup
         legend={t('sources')}
-        options={CUSTOMER_SOURCES}
+        options={SEGMENT_SOURCES}
         value={draft.sources}
         label={(v) => tc(`source.${v}`)}
         onChange={(sources) => onChange({ sources })}

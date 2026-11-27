@@ -3980,7 +3980,7 @@
             "$ref": "#/components/schemas/CustomerBranchDto"
           },
           "source": {
-            "enum": ["zalo", "manual", "booking"],
+            "enum": ["zalo", "manual", "booking", "import"],
             "type": "string"
           },
           "stage": {
@@ -4224,7 +4224,7 @@
             "type": "array"
           },
           "source": {
-            "enum": ["zalo", "manual", "booking"],
+            "enum": ["zalo", "manual", "booking", "import"],
             "type": "string"
           },
           "stage": {
@@ -22485,7 +22485,7 @@
             "name": "source",
             "required": false,
             "schema": {
-              "enum": ["zalo", "manual", "booking"],
+              "enum": ["zalo", "manual", "booking", "import"],
               "type": "string"
             }
           },

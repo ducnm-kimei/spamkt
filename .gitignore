@@ -24,5 +24,6 @@ vapid-dev/
 zalo-dev/
 *.zalo.key
 
+.cook2-launch-*.log
 # Local visual comparison artifacts (never commit screenshots).
 .ui-shots/

@@ -177,7 +177,7 @@ Giai đoạn này mọi gói `max_branches = 1` (Q-27 hoãn): quy tắc "cơ s�
 - [ ] Định dạng theo Q-67 (1) (đề xuất `.xlsx`; demo "Xuất CSV" đổi theo lựa chọn); cột: họ tên, SĐT, cơ sở chính, nhãn, hạng, giai đoạn, nguồn, ngày tạo, người phụ trách. **Không bao giờ** có dữ liệu da/sức khỏe, nội dung tin, Zalo ID, ghi chú.
 - [ ] SĐT theo Q-67 (2) (đề xuất: luôn che `09xx xxx 123` trong file ở S7, kể cả người có `customer.phone.full`); audit ghi `fullPhone` đúng giá trị thực.
 - [ ] Chống công thức độc: mọi ô chữ ghi kiểu **text**; giá trị bắt đầu bằng `=`, `+`, `-`, `@`, tab, CR được thêm `'` (CSV) hoặc lưu text (xlsx); test với tên khách `=HYPERLINK(...)`.
-- [ ] Giới hạn: ≤ 20.000 dòng/lần, ≤ 5 lần/ngày/người (Q-67 (3)); tạo nền, file ở `tenants/<tenant_id>/exports/…`, tải bằng URL ký ≤ 5 phút chỉ cho người xuất, xóa sau 24 giờ; `Cache-Control: no-store`.
+- [ ] Giới hạn: ≤ 20.000 dòng/lần, ≤ 5 lần/ngày/người (Q-67 (3)); tạo nền, file ở `tenants/<tenant_id>/exports/…`, tải bằng URL ký ≤ 5 phút chỉ cấp cho người xuất, xóa sau 24 giờ; `Cache-Control: no-store`.
 - [ ] Audit `customer.exported` (đã có trong `audit-entry.ts`: `format`, `rowCount`, `branchIds`, `fields`, `fullPhone`) **cùng transaction** với lúc tạo yêu cầu xuất; ghi audit lỗi → không tạo file.
 
 **Ưu tiên:** Must · **Ước lượng:** M

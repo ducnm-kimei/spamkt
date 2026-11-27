@@ -41,8 +41,8 @@ class MergeRule(unittest.TestCase):
             self.assertIn("guard[merge]", err)
 
     def test_allows_gated_scripts_and_mentions(self):
-        for cmd in ("scripts/cook2-helpers/finish.sh S3-01 a 12 'review'", "scripts/merge-pr.sh 12 --auto R1",
-                    "grep -n 'gh pr merge' scripts/cook2-helpers/finish.sh", "gh pr view 12 --json state",
+        for cmd in ("scripts/workflow-stable/finish.sh S3-01 a 12 'review'", "scripts/merge-pr.sh 12 --auto R1",
+                    "grep -n 'gh pr merge' scripts/workflow-stable/finish.sh", "gh pr view 12 --json state",
                     "gh pr list --state merged", "echo \"gh pr merge 1\""):
             self.assertEqual(bash(cmd)[0], 0, cmd)
 
@@ -53,10 +53,10 @@ class MergeRule(unittest.TestCase):
 class OwnerRule(unittest.TestCase):
     """--owner merges are the owner's own act: never from a cook2 session (option A, 09/11/2026)."""
     BLOCKED = (
-        "COOK2_GATE=--owner COOK2_REVIEWED=abc1234 scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
-        "COOK2_GATE=\"--owner\" bash scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
-        "export COOK2_GATE=--owner; scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
-        "env COOK2_GATE=--owner COOK2_REVIEWED=abc1234 scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
+        "COOK2_GATE=--owner COOK2_REVIEWED=abc1234 scripts/workflow-stable/finish.sh S3-01 a 12 'r'",
+        "COOK2_GATE=\"--owner\" bash scripts/workflow-stable/finish.sh S3-01 a 12 'r'",
+        "export COOK2_GATE=--owner; scripts/workflow-stable/finish.sh S3-01 a 12 'r'",
+        "env COOK2_GATE=--owner COOK2_REVIEWED=abc1234 scripts/workflow-stable/finish.sh S3-01 a 12 'r'",
         "scripts/merge-pr.sh 12 --owner",
         "bash scripts/merge-pr.sh 12 --owner --reviewed abc1234",
         "cd /x && /x/scripts/merge-pr.sh 12 --owner",
@@ -65,21 +65,21 @@ class OwnerRule(unittest.TestCase):
         "timeout 1800 scripts/merge-pr.sh 12 --owner",
         "bash -x scripts/merge-pr.sh 12 --owner",
         "nice -n 5 scripts/cook-stack-merge.sh --owner --yes -r 1=none 1",
-        "timeout 1800 env COOK2_GATE=--owner COOK2_REVIEWED=abc1234 scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
-        "G=--owner; export COOK2_GATE=$G; scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
+        "timeout 1800 env COOK2_GATE=--owner COOK2_REVIEWED=abc1234 scripts/workflow-stable/finish.sh S3-01 a 12 'r'",
+        "G=--owner; export COOK2_GATE=$G; scripts/workflow-stable/finish.sh S3-01 a 12 'r'",
         "bash -lc 'scripts/merge-pr.sh 12 --owner'",
         "caffeinate -i timeout -s INT 1800 scripts/merge-pr.sh 12 --owner",
     )
     ALLOWED_IN_COOK2 = (
-        "COOK2_NO_MERGE=1 COOK2_GATE=--owner COOK2_REVIEWED=abc1234 scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
-        "COOK2_GATE=\"--auto R3\" COOK2_REVIEWED=abc1234 scripts/cook2-helpers/finish.sh S3-01 a 12 'r'",
+        "COOK2_NO_MERGE=1 COOK2_GATE=--owner COOK2_REVIEWED=abc1234 scripts/workflow-stable/finish.sh S3-01 a 12 'r'",
+        "COOK2_GATE=\"--auto R3\" COOK2_REVIEWED=abc1234 scripts/workflow-stable/finish.sh S3-01 a 12 'r'",
         "scripts/merge-pr.sh 12 --auto R2",
         "scripts/cook-merge-check.sh 12 --owner --reviewed abc1234",
         "grep -n -- --owner scripts/merge-pr.sh",
         # telling the owner the command to run is not running it (#628 re-review)
         "gh pr comment 12 --body-file - <<EOF\nChủ dự án chạy: scripts/merge-pr.sh 12 --owner --reviewed abc1234\nEOF",
         "echo scripts/merge-pr.sh 12 --owner",
-        "export COOK2_GATE=--owner; cat scripts/cook2-helpers/finish.sh",
+        "export COOK2_GATE=--owner; cat scripts/workflow-stable/finish.sh",
     )
 
     def setUp(self):
@@ -222,7 +222,7 @@ class FileRules(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("guard[gate]", err)
         self.assertEqual(edit(self.p(".claude/settings.json"), {"COOK2_SESSION": "1"})[0], 2)
-        self.assertEqual(edit(self.p("scripts/cook2-helpers/ship.sh", self.cook2))[0], 0)
+        self.assertEqual(edit(self.p("scripts/workflow-stable/ship.sh", self.cook2))[0], 0)
 
     def test_outside_git_and_bad_payload(self):
         self.assertEqual(edit("/nonexistent/dir/file.sql")[0], 0)
@@ -231,7 +231,7 @@ class FileRules(unittest.TestCase):
 
 
 class ModelRule(unittest.TestCase):
-    """Agent calls of a cook session use the model of their role (scripts/cook3-helpers/models.json, 14/11/2026)."""
+    """Agent calls of a cook session use the model of their role (scripts/workflow-stable/models.json, 14/11/2026)."""
     REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
     def setUp(self):
@@ -239,7 +239,7 @@ class ModelRule(unittest.TestCase):
         self.cook2 = os.path.join(tempfile.mkdtemp(), "spamkt-cook2-s9-01")
         os.makedirs(os.path.join(self.cook2, "scripts"))
         git(self.cook2, "init", "-q")
-        shutil.copytree(os.path.join(self.REPO, "scripts", "cook3-helpers"), os.path.join(self.cook2, "scripts", "cook3-helpers"))
+        shutil.copytree(os.path.join(self.REPO, "scripts", "workflow-stable"), os.path.join(self.cook2, "scripts", "workflow-stable"))
         self.plain = tempfile.mkdtemp()
         git(self.plain, "init", "-q")
 
@@ -285,11 +285,11 @@ class ModelRule(unittest.TestCase):
 
     def test_policy_missing_blocks(self):
         import shutil
-        shutil.rmtree(os.path.join(self.cook2, "scripts", "cook3-helpers"))
+        shutil.rmtree(os.path.join(self.cook2, "scripts", "workflow-stable"))
         self.assertEqual(self.agent("[risk] PR 12", "sonnet")[0], 2)
 
     def test_malformed_policy_blocks(self):
-        with open(os.path.join(self.cook2, "scripts", "cook3-helpers", "models.json"), "w") as f:
+        with open(os.path.join(self.cook2, "scripts", "workflow-stable", "models.json"), "w") as f:
             json.dump({"implement": {}}, f)
         rc, err = self.agent("[risk] PR 12", "sonnet")
         self.assertEqual(rc, 2)
@@ -304,7 +304,7 @@ class ModelRule(unittest.TestCase):
         self.assertEqual(self.agent("anything", "opus", cwd=self.plain)[0], 0)
 
     def test_policy_files_are_gate_files(self):
-        for f in ("scripts/cook3-helpers/models.json", "scripts/cook3-helpers/model.py"):
+        for f in ("scripts/workflow-stable/models.json", "scripts/workflow-stable/model.py"):
             rc, err = edit(os.path.join(self.cook2, f))
             self.assertEqual(rc, 2, f)
 

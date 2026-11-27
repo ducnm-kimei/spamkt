@@ -17,7 +17,7 @@ Quy ước chung:
 
 **Tiêu chí nghiệm thu**
 - [ ] Cần `campaign.create` phủ cơ sở của segment; segment toàn spa (`branch_id` null) cần `all`.
-- [ ] Bộ lọc S6 (kết hợp AND, mỗi trường nhiều giá trị là OR): nhãn (có/không có), hạng (`new`/`loyal`/`vip`), giai đoạn, giới tính, tháng sinh, nguồn khách, ngày tạo hồ sơ (khoảng), người phụ trách (có/chưa có Sale, Sale cụ thể), có lịch hẹn `completed` trong khoảng ngày / chưa từng có lịch. Không lọc theo dữ liệu da/sức khỏe, SĐT hay nội dung tin; trường tuỳ biến để sau (quyết định 28 của `erd.md`).
+- [ ] Bộ lọc S6 (kết hợp AND, mỗi trường nhiều giá trị là OR): nhãn (có/không có), hạng (`new`/`loyal`/`vip`), giai đoạn, giới tính, tháng sinh, nguồn khách, ngày tạo hồ sơ (khoảng), người phụ trách (có/chưa có Sale, Sale cụ thể), có lịch hẹn `completed` trong khoảng ngày / chưa từng có lịch. Không lọc theo dữ liệu da/sức khỏe, SĐT hay nội dung tin; trường tuỳ biến để sau (quyết định 28 của `erd.md`). Nguồn khách chỉ gồm `zalo`, `booking`, `manual`; không lọc theo `import` (S7-02b).
 - [ ] Segment là **động**: lưu bộ lọc (JSON theo schema zod có phiên bản), không lưu danh sách khách; kết quả tính lại mỗi lần xem trước và lúc campaign bắt đầu gửi.
 - [ ] Xem trước trả **số khách** sau bộ lọc và số còn lại sau loại trừ an toàn (US-CMP-05…09) cho một tài khoản gửi; danh sách mẫu tối đa 20 khách chỉ khi người xem có `customer.view` phủ khách, tên theo quy tắc hồ sơ, SĐT luôn che. p95 < 300 ms với 20.000 khách.
 - [ ] Khách đã gộp (`merged_into_id` khác null) không bao giờ có trong kết quả; khách gộp được tính theo hồ sơ giữ lại.
@@ -268,7 +268,7 @@ Quy ước S7 (thêm vào quy ước chung ở đầu file, không thay):
 **Là** Chủ sở hữu, **tôi muốn** tự mời lại khách đã lâu chưa đến, **để** kéo khách ngủ đông quay lại (brief §10 "Khách 60 ngày chưa đến").
 
 **Tiêu chí nghiệm thu**
-- [ ] Campaign `reactivation` với N ngày (30–365, mặc định 60) theo định nghĩa Q-61 (đề xuất: lịch hẹn `completed` gần nhất cách ≥ N ngày, không có lịch `pending`/`confirmed` tương lai; khách chưa từng hoàn thành lịch không thuộc nhóm này).
+- [ ] Campaign `reactivation` với N ngày (30–365, mặc định 60) theo định nghĩa Q-61 (đề xuất: lịch hẹn `completed` gần nhất cách ≥ N ngày, không có lịch `pending`/`confirmed` tương lai, không có lịch `proposed`/`checked_in`/`in_progress` còn mở bất kể giờ bắt đầu; khách chưa từng hoàn thành lịch không thuộc nhóm này).
 - [ ] Job hằng ngày đánh giá; mỗi khách tối đa một lượt mỗi campaign trong 90 ngày (Q-61); khách có lịch mới sau khi vào lượt mà tin chưa gửi → `skipped`.
 - [ ] Bộ lọc segment tuỳ chọn (nhãn, hạng…) để thu hẹp; xem trước trả số khách đủ điều kiện và số còn lại sau loại trừ an toàn như US-CMP-01.
 - [ ] Nạp dần như US-CMP-10 (một ngày có thể tới hàng nghìn khách: không chiếm hàng đợi, phần dư `pending`), chịu hạn mức người nhận theo gói của US-CMP-03 tính theo **ngày**.

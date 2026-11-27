@@ -2,6 +2,7 @@
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { ONBOARDING_STORAGE_KEY } from '../lib/push/onboarding';
 import {
   BOOKING_FIXTURE_TOKEN,
   BOOKING_PROPOSAL_FIXTURE_TOKEN,
@@ -20,7 +21,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(276); // 228 + 24 work-schedule shots (S5-13e) + 16 overview/report shots (S5-17a) + 8 My Day/shift settings shots (S5-17b).
+    expect(shots).toHaveLength(320); // 288 existing shots + 32 campaign shots (S6-16a).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -244,6 +245,13 @@ describe('ui-shots planner', () => {
           'bao-cao',
           'lich-cua-toi',
           'cai-dat-ca-lam',
+          'campaign',
+          'campaign-chi-tiet',
+          'campaign-tao',
+          'campaign-segment',
+          'cai-dat-campaign',
+          'quan-tri-kenh-zalo',
+          'quan-tri-kenh-zalo-tenant',
         ].includes(route.id)
       ) {
         expect(route.fixture).toBeUndefined();
@@ -336,6 +344,118 @@ describe('ui-shots planner', () => {
     const shots = planShots(parseArgs(['--routes', id], {}));
     expect(shots).toHaveLength(4);
     expect(shots.some((shot) => shot.side === 'demo')).toBe(false);
+  });
+
+  it.each([
+    ['campaign', '/campaign', '#/campaigns', [], 'dữ liệu giả'],
+    [
+      'campaign-chi-tiet',
+      '/campaign/0199f000-0000-7000-8000-00000000c101',
+      '#/campaigns',
+      [{ side: 'demo', role: 'button', name: '^Xem chi tiết' }],
+      'dữ liệu giả; sản phẩm là trang, demo là hộp thoại',
+    ],
+    [
+      'campaign-tao',
+      '/campaign/moi',
+      '#/campaigns',
+      [{ side: 'demo', role: 'button', name: '^Tạo campaign' }],
+      'dữ liệu giả; bước 1; demo điền sẵn tên',
+    ],
+    [
+      'campaign-segment',
+      '/campaign/segment?sua=0199f000-0000-7000-8000-00000000c201',
+      null,
+      [{ side: 'product', role: 'button', name: '^Xem số khách' }],
+      'không có trong demo; dữ liệu giả',
+    ],
+    ['cai-dat-campaign', '/cai-dat/campaign', null, [], 'không có trong demo; dữ liệu giả'],
+  ] as const)('plans the campaign route (%s)', (id, productPath, demoHash, steps, note) => {
+    expect(routes.find((route) => route.id === id)).toEqual({
+      id,
+      productPath,
+      demoHash,
+      steps,
+      note,
+      auth: 'tenant',
+      fixture: 'campaign',
+    });
+    const shots = planShots(parseArgs(['--routes', id], credentials));
+    expect(shots).toHaveLength(demoHash ? 8 : 4);
+    expect(shots.every((shot) => !shot.skipped)).toBe(true);
+    expect(shots.filter((shot) => shot.side === 'demo')).toHaveLength(demoHash ? 4 : 0);
+    expect(planShots(parseArgs(['--routes', id], {})).filter((shot) => shot.skipped)).toHaveLength(
+      4,
+    );
+    expect(routes.findIndex((route) => route.id === id)).toBeLessThan(
+      routes.findIndex((route) => route.id === 'customers'),
+    );
+  });
+
+  it('plans platform health shots without credentials on the platform host', () => {
+    expect(routes.find((route) => route.id === 'quan-tri-kenh-zalo')).toMatchObject({
+      productPath: '/quan-tri/kenh-zalo',
+      demoHash: '#/admin',
+      auth: 'none',
+      host: 'platform',
+      fixture: 'platform',
+      steps: [],
+      note: 'dữ liệu giả; demo gộp tenant và sức khỏe phiên trong một trang',
+    });
+    const shots = planShots(parseArgs(['--routes', 'quan-tri-kenh-zalo', '--require-auth'], {}));
+    expect(shots).toHaveLength(8);
+    expect(shots.every((shot) => !shot.skipped)).toBe(true);
+    expect(shots.filter((shot) => shot.side === 'demo')).toHaveLength(4);
+
+    expect(routes.find((route) => route.id === 'quan-tri-kenh-zalo-tenant')).toMatchObject({
+      productPath: '/quan-tri/kenh-zalo/0199f000-0000-7000-8000-00000000e101',
+      demoHash: null,
+      auth: 'none',
+      host: 'platform',
+      fixture: 'platform',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả',
+    });
+    const detailShots = planShots(
+      parseArgs(['--routes', 'quan-tri-kenh-zalo-tenant', '--require-auth'], {}),
+    );
+    expect(detailShots).toHaveLength(4);
+    expect(detailShots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
+  });
+
+  it('routes platform product captures through the admin host and resolver', async () => {
+    const runner = await readFile(
+      new URL('../../../scripts/ui-shots/run.mjs', import.meta.url),
+      'utf8',
+    );
+    expect(runner).toContain('MAP admin.spa.localhost');
+    expect(runner).toContain("route.host === 'platform'");
+  });
+
+  it('dismisses push onboarding only for product captures before creating the page', async () => {
+    const runner = await readFile(
+      new URL('../../../scripts/ui-shots/run.mjs', import.meta.url),
+      'utf8',
+    );
+    const capture = runner.slice(
+      runner.indexOf('async function capture('),
+      runner.indexOf('\nfunction comparison('),
+    );
+    const onboardingKey = `globalThis.localStorage.setItem('${ONBOARDING_STORAGE_KEY}', 'later')`;
+    const onboardingKeyOffset = capture.indexOf(onboardingKey);
+    const onboardingInitOffset = capture.lastIndexOf(
+      'await context.addInitScript(',
+      onboardingKeyOffset,
+    );
+    const newPageOffset = capture.indexOf('context.newPage()');
+    expect(onboardingKeyOffset).toBeGreaterThanOrEqual(0);
+    expect(onboardingInitOffset).toBeGreaterThanOrEqual(0);
+    expect(newPageOffset).toBeGreaterThanOrEqual(0);
+    expect(onboardingInitOffset).toBeLessThan(newPageOffset);
+    const productInit =
+      capture.match(/^ {4}if \(shot\.side === 'product'\) \{\n([\s\S]*?)^ {4}\}/m)?.[1] ?? '';
+    expect(productInit).toContain('await context.addInitScript(');
+    expect(productInit).toContain(onboardingKey);
   });
 
   it.each([

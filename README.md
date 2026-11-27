@@ -11,25 +11,25 @@ Nền tảng SaaS multi-tenant giúp chuỗi spa chăm sóc khách qua Zalo: h�
 Code do luồng tự động **cook** thực hiện: Claude Code điều phối, Codex lập kế hoạch (chỉ đọc), agent Claude code trong git worktree, review bằng `code-review`, PR vào nhánh `dev`. Chủ dự án duyệt PR nhạy cảm và điều khiển từ app Claude trên điện thoại (Remote Control). Chi tiết: [`docs/plan/workflow/agent-workflow.md`](docs/plan/workflow/agent-workflow.md).
 
 ```bash
-make cook-check       # kiểm tra claude, codex, gh, docker, python3
-make cook T=S0        # chạy sprint S0 ở phiên nền "cook-S0", tự tiếp tục khi hết limit
-make cook-status      # xem đang làm gì
+make cook2-check       # kiểm tra claude, codex, gh, docker, python3
+make workflow-stable T=S0        # chạy sprint S0 ở phiên nền "cook-S0", tự tiếp tục khi hết limit
+make cook2-status      # xem đang làm gì
 ```
 
 Trên điện thoại: app Claude → mục Code → phiên **cook-S0** → nhắn `trạng thái`, `merge #12`, `sửa #12: …`, `dừng`, `tiếp tục`.
 
 ### Cook2 (thử nghiệm, đo so sánh với cook)
 
-Luồng thứ hai: Claude brainstorm và lập kế hoạch (sonnet cho task dễ, opus cho task vừa và khó), **Codex viết code** từng phase, Claude kiểm chứng trong Docker, review độc lập bằng `code-review`, merge qua cổng `scripts/cook-merge-check.sh` (cùng test trên máy với cook), ghi số đo thời gian và token. Chạy trong worktree riêng `../spamkt-cook2-<sprint>` với stack Docker và cổng riêng, không đụng stack chính hay cook cũ. PR gắn nhãn `cook2-trial`. Quy trình: [`.claude/skills/cook2/SKILL.md`](.claude/skills/cook2/SKILL.md).
+Luồng thứ hai: Claude brainstorm và lập kế hoạch (sonnet cho task dễ, opus cho task vừa và khó), **Codex viết code** từng phase, Claude kiểm chứng trong Docker, review độc lập bằng `code-review`, merge qua cổng `scripts/cook-merge-check.sh` (cùng test trên máy với cook), ghi số đo thời gian và token. Chạy trong worktree riêng `../spamkt-cook2-<sprint>` với stack Docker và cổng riêng, không đụng stack chính hay cook cũ. PR gắn nhãn `cook2-trial`. Quy trình: [`.claude/skills/workflow-stable/SKILL.md`](.claude/skills/workflow-stable/SKILL.md).
 
 ```bash
 make cook2-check                 # kiểm tra claude, codex (đã đăng nhập), gh, docker, python3 + tzdata, curl, perl
-make cook2 T=S2                  # chạy sprint S2 ở phiên nền "cook2-S2", tự merge theo luật
-make cook2 T=S2-03 MERGE=owner   # chạy một task, không bao giờ tự merge
+make workflow-stable T=S2                  # chạy sprint S2 ở phiên nền "cook2-S2", tự merge theo luật
+make workflow-stable T=S2-03 MERGE=owner   # chạy một task, không bao giờ tự merge
 make cook2-status T=S2           # trạng thái, 15 sự kiện gần nhất, PR đang mở, log runner
 ```
 
-Chạy nền lâu: `nohup make cook2 T=S2 > /dev/null 2>&1 &`. Trên điện thoại: phiên **cook2-S2**, cùng các lệnh như cook. Dừng: nhắn `dừng`, hoặc `kill <pid runner>` (xem `make cook2-status`) rồi `claude stop <mã phiên>`. Mỗi sprint chỉ một runner; không chạy cook và cook2 cùng một sprint.
+Chạy nền lâu: `nohup make workflow-stable T=S2 > /dev/null 2>&1 &`. Trên điện thoại: phiên **cook2-S2**, cùng các lệnh như cook. Dừng: nhắn `dừng`, hoặc `kill <pid runner>` (xem `make cook2-status`) rồi `claude stop <mã phiên>`. Mỗi sprint chỉ một runner; không chạy cook và cook2 cùng một sprint.
 
 ## Chạy môi trường dev
 

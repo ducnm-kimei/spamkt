@@ -1,0 +1,61 @@
+# workflow-stable: luồng tự động duy nhất của spamkt
+
+Trạng thái: chủ dự án chốt 26/11/2026 · lấy từ `workflow-stable` của workshopman-crm (nhánh `chore/workflow-stable-pipeline`, 25/11/2026), chỉnh cho spamkt. Từ ngày này `cook`, `cook2` (Codex), `cook3`, `cook4` và `cook2-xc` đã bỏ; chỉ còn `/workflow-stable`. Thứ tự ưu tiên khi mâu thuẫn như `CLAUDE.md`: bất biến > skill dự án > ADR > tài liệu này. Quy trình từng bước ở `.claude/skills/workflow-stable/SKILL.md` (+ `ref/`), rủi ro và merge ở `agent-workflow.md`, chuẩn xong ở `definition-of-done.md`.
+
+## 1. Nguyên tắc
+
+1. **Một sprint, một leader, nhiều lane.** Leader chỉ điều phối. Mỗi task chạy trong một lane (worktree `../spamkt-cook2-<task>`, stack Docker, Remote Control `cook2-<task>`). Tối đa **3 lane task** (`COOK2_MAX_PARALLEL`) cộng 1 leader.
+2. **Leader đỗ, không lặp.** Mỗi lần được đánh thức: `leader-tick.sh <S> --show` → xử lý từng sự kiện → `--ack` → dòng cuối `COOK_RESULT: stopped`. Runner chạy `leader-tick` mỗi ~3 phút khi leader đỗ; leader idle `COOK2_LEADER_IDLE_POLLS` (3) lần poll liên tiếp mà chưa in `COOK_RESULT` cũng được coi là đã đỗ.
+3. **Claude làm mọi vai**, ba ngữ cảnh tách nhau: điều phối, người viết code (`claude -p` riêng, `phase.sh`), reviewer (agent mới, không thấy hội thoại người viết). Model theo `scripts/workflow-stable/models.json`.
+4. **Ba tầng test:** phase (chỉ `verify.sh`), task (`task-gate.sh` nhẹ), sprint (`sprint-gate.sh` nặng + `make smoke-zalo`). Không chạy CI cho từng PR.
+5. **Mọi merge qua cổng script** (`finish.sh`, `merge-pr.sh`, đều chạy `cook-merge-check.sh` lấy từ `origin/dev`). Mọi PR vào `dev`; chỉ chủ dự án merge `dev` → `main`.
+6. **Merge mặc định `auto` cho toàn dự án** (kể cả `needs-owner` và vùng `owner_only`, qua `--auto R3` + security review; xem `CLAUDE.md` "Luật merge vào dev").
+
+## 2. Gối đầu sprint
+
+Cổng sprint mất hàng chục phút; trong lúc đó sprint kế được chuẩn bị (chỉ brainstorm và kế hoạch):
+
+1. Khi mọi task của sprint N đã `done`, `leader-tick` phát `GATE`; nếu bảng task `docs/plan/tasks/S<N+1>.md` đã có trên `origin/dev`, sprint N+1 chưa xong, chưa có leader/worktree và không sprint nào khác đang chuẩn bị thì phát thêm `PREP S<N+1>`.
+2. Leader N chạy `scripts/cook2-lanes.sh prep S<N+1> <auto|owner>` (kế thừa chế độ merge) **trước** khi chạy cổng. Lệnh đặt dấu `.cook2/prep/S<N+1>` và mở leader N+1 ở **chế độ chuẩn bị**.
+3. Leader N+1 nhận `PLAN` (không phải `SLOT`) và `spawn` các lane chỉ làm Bước 0–2 (đọc task, brainstorm + G1, kế hoạch + G2, `prompt-<phase>.md`); mọi câu hỏi dùng đề xuất mặc định ghi "mặc định, chưa xác nhận bởi chủ dự án". Không code, nhánh, PR, Docker, merge. Xong: `state.json` `step=planned` và `cook2-lanes.sh planned <task>`.
+4. **Chặn bằng script:** `cook-merge-check.sh` (dùng chung hai đường merge) từ chối PR có mã sprint đó trong tên nhánh/tiêu đề; `finish.sh` chặn thêm theo tên task (thoát mã 3). Không đọc được PR thì từ chối.
+5. Khi sprint N xong (cổng xanh, mọi dòng `done`), `leader-tick` của N+1 gỡ dấu và phát `OPEN` một lần; leader N+1 làm như bình thường, task `planned` được `spawn` lại và khôi phục kế hoạch. Gỡ tay: `cook2-lanes.sh unprep S<N+1>`.
+6. Chỉ chuẩn bị trước **một** sprint. Dấu mồ côi chặn sprint khác: kiểm `ls .cook2/prep`.
+
+Khác bản workshopman-crm: spamkt không có chế độ `parallel` tạm dừng lane khi chạy cổng sprint, nên không cần bỏ qua runner chuẩn bị ở bước đó.
+
+## 3. Sửa lỗi leader (W1–W6 của workshopman-crm)
+
+| # | Lỗi | Cách sửa ở spamkt |
+| --- | --- | --- |
+| W1 | Prompt leader bảo lặp rồi `wait`, ngược với skill | `FILL_HINT` ở runner: một lượt rồi đỗ, không `wait` |
+| W2 | Leader idle không in `COOK_RESULT` thì không bao giờ được đánh thức | Runner đếm poll idle, coi là đã đỗ sau `COOK2_LEADER_IDLE_POLLS` |
+| W3 | Skill tự mâu thuẫn "mỗi vòng lặp" vs "đỗ" | Skill viết lại theo "mỗi lần được đánh thức" |
+| W4 | `spawn` từ chối `3/3` khi `slots` báo còn chỗ | `spawn` in danh sách runner giữ slot (`COOK2_SLOTS_LIST=1`) |
+| W5 | Log `reap` lặp cho lane chết còn worktree chưa commit | `reap` ghi `.cook2/lanes/<task>.reap-kept`, `spawn` xóa dấu |
+| W6 | `.cook2-launch-*.log` hiện `??` | Thêm vào `.gitignore` |
+
+## 4. Biến thể: OpenCode viết code
+
+`make workflow-stable-oc T=S6` giữ nguyên mọi thứ ở trên, chỉ thay người viết code của từng phase bằng OpenCode (model `gpt-6.1-sol`, API key bên thứ ba, chạy trong bubblewrap); Claude vẫn brainstorm, lập kế hoạch, kiểm chứng và review. Chi tiết ở mục "Luồng OpenCode" của skill. Cấu hình: `scripts/workflow-stable/opencode.sh` (`--check`), `.cook2/<target>/implementer`, `.cook2/<target>/oc-model`, `COOK2_OC_MODEL`, `COOK2_OC_ENV` (mặc định `~/.codex-acc2/env`).
+
+## 5. Biến thể: full OpenCode (và dự phòng khi Claude hết token)
+
+`make workflow-stable-ocfull T=S6` chạy cả luồng bằng OpenCode (`gpt-6.1-sol`, reviewer `gpt-6-astra`). Đây cũng là chỗ runner tự chuyển sang khi Claude chạm usage limit (thay vì ngủ tới giờ reset), rồi tự quay lại Claude sau mốc reset; chỉ khi chủ dự án bật công tắc `make workflow-stable-fallback V=on` (mặc định tắt). **Rủi ro chủ dự án chấp nhận khi bật:** phiên điều phối OpenCode không sandbox, có token gh/docker, danh sách chặn lách được (biến `COOK2_FULL_OC`, `git -C . push`, `curl` API GitHub, ghi script rồi chạy), và dev không có branch protection ở phía GitHub. Giảm nhẹ: chỉ merge R0/R1 (cổng), `opencode run --pure`, denies trong `opencode-orchestrator.json`, review bằng `ws-reviewer`, PR gắn `owner-spot-check`. Khác biệt và giới hạn (không Remote Control, không `guard.py`, quyền thay bằng cấu hình OpenCode) ở mục "Luồng full OpenCode" của skill.
+
+## 6. Cách chạy
+
+```bash
+make workflow-stable T=S6                 # leader sprint (phiên nền, Remote Control cook2-S6)
+make workflow-stable-bg T=S6              # như trên, tách khỏi terminal
+make workflow-stable-oc T=S6              # OpenCode (gpt-6.1-sol) viết code, Claude điều phối + review
+make workflow-stable-ocfull T=S6          # OpenCode làm mọi vai (cũng là dự phòng khi Claude hết limit)
+make workflow-stable T=S6-11              # đúng một task
+make workflow-stable T=S6 MERGE=owner     # chủ dự án merge mọi PR
+make cook2-status T=S6 | cook2-stop T=S6 | cook2-lanes | cook2-board T=S6 [HEAL=1]
+make cook2-account | cook2-pause | cook2-switch A=acc2
+scripts/workflow-stable/leader-tick.sh S6 --show
+scripts/workflow-stable/restart-runner.sh S6 --when-idle   # sau khi sửa script
+```
+
+Chỉ chạy **một** runner mỗi sprint. Tên `cook2-*` của runner/lanes/worktree và thư mục `.cook2/` giữ nguyên để không mất trạng thái các sprint đang chạy.

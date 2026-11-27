@@ -605,6 +605,29 @@ describe('route access metadata', () => {
           'POST /appointments/:id/ack': 'authenticated', // S5-09a
           'GET /me/today': 'authenticated', // S5-09b
           'GET /dashboard': 'authenticated', // S5-11b; each card rechecks its own permission
+          // S6: create OR approve, checked in the services (requireCampaignView + campaignViewWhere: 403/404), test/campaign/*-http.test.ts
+          'GET /campaigns': 'authenticated',
+          'GET /campaigns/:id': 'authenticated',
+          'GET /campaigns/:id/history': 'authenticated',
+          'GET /campaigns/:id/recipients': 'authenticated',
+          'POST /campaigns/:id/cancel': 'authenticated',
+          'POST /campaigns/:id/pause': 'authenticated',
+          'POST /campaigns/:id/resume': 'authenticated',
+          'POST /campaigns': 'permission:campaign.create',
+          'PATCH /campaigns/:id': 'permission:campaign.create',
+          'POST /campaigns/:id/submit': 'permission:campaign.create',
+          'GET /segments': 'permission:campaign.create',
+          'GET /segments/:id': 'permission:campaign.create',
+          'POST /segments': 'permission:campaign.create',
+          'PATCH /segments/:id': 'permission:campaign.create',
+          'POST /segments/preview': 'permission:campaign.create',
+          'POST /campaigns/:id/approve': 'permission:campaign.approve',
+          'POST /campaigns/:id/reject': 'permission:campaign.approve',
+          'POST /campaigns/:id/schedule': 'permission:campaign.approve',
+          'GET /tenant/campaign': 'permission:tenant.settings',
+          'PATCH /tenant/campaign': 'permission:tenant.settings',
+          'POST /customers/:id/opt-in': 'permission:customer.edit',
+          'POST /customers/:id/opt-out': 'permission:customer.edit',
           'POST /appointments/:id/confirm': 'authenticated', // service rechecks the appointment permission
           'POST /appointments/:id/propose': 'authenticated', // service rechecks the appointment permission
           'POST /appointments/:id/reject': 'authenticated', // service rechecks the appointment permission

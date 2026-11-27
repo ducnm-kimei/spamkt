@@ -119,6 +119,7 @@ describe('GET /campaigns/:id/recipients (S6-08d)', () => {
     );
     expect(codeOf(await get('owner', `/campaigns/${cA}/recipients?x=1`))).toBe('400 BAD_REQUEST');
     expect(codeOf(await get('sa', `/campaigns/${cA}/recipients`))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await get('sa', `/campaigns/${cA}/history`))).toBe('403 PERMISSION_DENIED');
     expect(codeOf(await get('mb', `/campaigns/${cA}/recipients`))).toBe('404 NOT_FOUND');
     expect(codeOf(await get('mb', `/campaigns/${cA}/history`))).toBe('404 NOT_FOUND');
     expect(codeOf(await get('owner', `/campaigns/${uuidv7()}/recipients`))).toBe('404 NOT_FOUND');

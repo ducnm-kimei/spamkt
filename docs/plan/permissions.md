@@ -412,11 +412,13 @@ Không phải lý do bỏ qua: hết khung giờ gửi, campaign tạm dừng, c
 
 Lịch phát sinh theo Q-63 (a): qua `booking_links.campaign_id`, được tạo trong **7 ngày từ `message_sent_at`**; báo cáo kèm số lịch `completed`. Không xuất người nhận (Q-65 (2a)). Không có route nhận SĐT, Zalo ID hay mã lần nhập làm đối tượng gửi hoặc segment.
 
-**2. Nhập khách.** Quyền mới, nhạy cảm `customer.import`, chỉ có phạm vi `branch`/`all`. Mặc định chỉ Chủ sở hữu có `all`; Quản lý tắt nhưng có thể được cấp `branch`; Sale/KTV/Bác sỹ tắt. Cấp quyền tuân thủ chống leo thang §6. **S7-02b thêm quyền vào §2 cùng role template**. Mỗi dòng phải có cơ sở chính trong phạm vi người nhập; không hợp lệ hoặc ngoài phạm vi → lỗi dòng `branch_invalid`, không tiết lộ cơ sở. Tối đa **3 lần/ngày/tenant**, **một lần đang chạy/tenant**; tổng khách không vượt hạn mức gói.
+**2. Nhập khách.** Quyền mới, nhạy cảm `customer.import`, chỉ có phạm vi `branch`/`all`. Mặc định chỉ Chủ sở hữu có `all`; Quản lý tắt nhưng có thể được cấp `branch`; Sale/KTV/Bác sỹ tắt. Cấp quyền tuân thủ chống leo thang §6. **S7-02c thêm quyền vào §2 cùng role template**. Chỉ người tạo được xác nhận; API xác nhận kiểm người tạo còn `active` và quyền `customer.import` hiện tại phủ mọi cơ sở trong `branch_ids` (mất quyền chức năng → 403; ngoài phạm vi → 404). Mỗi lô nhập kiểm lại trong transaction của lô, đọc trực tiếp DB, không dùng cache: `confirmed_by` còn `active` và phạm vi `customer.import` hiện tại phủ mọi cơ sở trong `customer_imports.branch_ids`. Không đạt → `failed`, `failure_code = 'permission_revoked'`; giữ nguyên lô đã commit và không nhập thêm; audit `customer.imported` ghi cùng transaction đó. Mỗi dòng phải có cơ sở chính trong phạm vi người nhập và trong `branch_ids` chụp lúc xem trước; không hợp lệ hoặc ngoài phạm vi → lỗi dòng `branch_invalid`, không tiết lộ cơ sở. Tối đa **3 lần/ngày/tenant**, **một lần đang chạy/tenant**; tổng khách không vượt hạn mức gói.
 
 **3. Xuất và quyền trên file.** Phạm vi xuất là giao **`customer.view` ∩ `customer.export`**: áp đồng thời cả hai điều kiện SQL theo cơ sở chính của khách; khách đã gộp không xuất. Phạm vi được chụp lúc yêu cầu; tối đa **20.000 dòng**, **5 lần/ngày/người**. File `.xlsx` chỉ có SĐT che, mọi ô kiểu text; không có lựa chọn xuất SĐT đầy đủ.
 
-Lần nhập và lần xuất **chỉ người tạo** được xem/tải; người khác → 404. Endpoint tải kiểm lại quyền hiện tại (nhập: `customer.import`; xuất: cả `customer.view` và `customer.export` phủ phạm vi đã chụp), trả `Cache-Control: no-store`; URL ký có hạn ≤ 300 giây và chỉ người tạo dùng được. Sau `file_expires_at` từ chối tải dù file chưa purge; thời hạn theo `erd.md` quyết định 53 và §9.
+Lần nhập và lần xuất **chỉ người tạo** được xem/tải; người khác → 404. Endpoint tải kiểm lại quyền hiện tại (nhập: `customer.import`; xuất: cả `customer.view` và `customer.export` phủ phạm vi đã chụp), trả `Cache-Control: no-store`. URL ký chỉ được cấp cho người tạo sau khi kiểm người tạo và quyền hiện tại; URL không ràng buộc người dùng, ai giữ URL đều tải được trong hạn. Hạn tối đa 300 giây và không quá `file_expires_at`; không lưu, không log, không đưa URL vào payload hoặc audit. Sau `file_expires_at` từ chối tải dù file chưa purge; thời hạn theo `erd.md` quyết định 53 và §9.
+
+Job xuất kiểm tra lại ngay trước khi tạo file rằng người tạo còn `active` và cả `customer.view`, `customer.export` hiện tại đều phủ mọi cơ sở trong `branch_ids`; không đạt → `failed/permission_revoked`.
 
 **4. Timeline "Campaign" (US-CUS-14).** Cần `customer.view` phủ khách. Chỉ hiện tin `sent`/`failed` trên cả chuỗi hồ sơ gộp, không hiện `skipped` hoặc nội dung tin. Tên campaign chỉ hiện khi `campaign.create` hoặc `campaign.approve` phủ cơ sở campaign; không có thì nhãn "Campaign".
 
@@ -430,14 +432,15 @@ Lần nhập và lần xuất **chỉ người tạo** được xem/tải; ngư�
 
 | Mã | Khi nào | Trường |
 | --- | --- | --- |
-| `customer.imported` (mới) | Transaction kết thúc lần nhập; actor là người xác nhận (`confirmed_by`) | `status`, `created`, `duplicate`, `invalid` |
-| `customer.exported` (dùng lại) | Tạo yêu cầu xuất | `fullPhone: false` |
+| `customer.imported` (mới) | Transaction kết thúc lần nhập; actor là người xác nhận (`confirmed_by`); ghi cùng transaction của lô kết thúc hoặc lô phát hiện mất quyền | `status`, `created`, `duplicate`, `invalid` |
+| `customer.exported` (dùng lại) | Cùng transaction tạo yêu cầu xuất; audit lỗi thì không tạo yêu cầu | `format: 'xlsx'`, `rowCount` (đếm đồng bộ trong transaction, theo đúng phạm vi và bộ lọc), `branchIds` (= `branch_ids` chụp), `fields` (mảng mã: `name`, `phone`, `primary_branch`, `tags`, `tier`, `stage`, `source`, `created_at`, `assignees`), `fullPhone: false`; nếu `rowCount > 20000`, trả `EXPORT_LIMIT`, không tạo dòng yêu cầu, không audit |
 | `campaign.config_changed` (dùng lại) | Sửa cấu hình campaign | Thêm mã trường `trigger`, `steps`, `endsAt`; không ghi giá trị nội dung |
-| `campaign.stopped` (dùng lại) | Campaign hết hạn, actor `system` | Thêm `reason = 'ended'` |
 
 **Outbox:** `customer.created` v1 (mới) `{customerId, source}`, cùng transaction tạo hồ sơ nguồn `zalo|manual|booking`; không phát cho `import` hoặc hồ sơ do gộp. `appointment.completed` dùng lại. Cả hai có consumer tạo lượt theo `erd.md` quyết định 51, không tạo lượt trong transaction nguồn.
 
-**Job** (v1, envelope chuẩn có `tenantId`; worker qua `withTenant`): `campaign.tick` `{campaignId, version, slot}` và feeder `campaign.dispatch` theo quyết định 51; `customer.import` `{importId}`, `customer.export` `{exportId}`, `customer.file_purge` `{kind, id}` theo quyết định 53. Purge có jobId `uuidv5("<id>/purge")`, hoãn tới `file_expires_at`; endpoint từ chối tải sau hạn.
+Campaign hết hạn dùng `campaign.stopped` với `reason = 'completed'` (actor `system`); broadcast cũng dùng mã này khi xử lý hết người nhận. Phân biệt theo loại campaign; S7 không thêm reason mới.
+
+**Job** (v1, envelope chuẩn có `tenantId`; worker qua `withTenant`): `campaign.tick` `{campaignId, version, slot}` và feeder `campaign.dispatch` theo quyết định 51; `customer.import` `{importId}`, `customer.export` `{exportId}`, `customer.file_purge` `{kind, id}` theo quyết định 53. Job purge theo quy tắc jobId và hạn ở quyết định 53; endpoint từ chối tải sau hạn.
 
 **Kind thông báo/push:** thêm `campaign_ending`, `campaign_ended` (người nhận và mốc gửi theo §7.8 mục 5).
 
@@ -458,7 +461,7 @@ Lần nhập và lần xuất **chỉ người tạo** được xem/tải; ngư�
 
 | Mã | Nhãn |
 | --- | --- |
-| `expired` | Quá hạn gửi |
+| `expired` | Quá mốc dự kiến 24 giờ |
 | `appointment_reverted` | Lịch nguồn không còn hoàn thành |
 | `rebooked` | Khách đã có lịch mới |
 | `campaign_ended` | Campaign đã kết thúc |
@@ -466,6 +469,8 @@ Lần nhập và lần xuất **chỉ người tạo** được xem/tải; ngư�
 | `replied` | Khách đã trả lời |
 | `booked` | Khách đã đặt lịch qua campaign |
 | `left_segment` | Khách không còn trong nhóm |
+
+`expired` chỉ áp dụng cho campaign chạy liên tục, khi tin chưa được tạo và `now > due_at + 24 giờ`. `send_expired` (quyết định 43 trong `erd.md`, mọi loại campaign) là recipient `queued` chưa có tin quá 24 giờ kể từ `queued_at` do lỗi hạ tầng. Nếu cả hai điều kiện cùng khớp, xử lý `send_expired` trước `expired`.
 
 **Lý do dừng lượt:** các mã CHECK `campaign_enrollments.stop_reason` trong `erd.md` §16, **trừ `baseline`** (`baseline` chỉ cho lượt `excluded`, không phải `stopped`); các điều kiện dừng theo quyết định 51–52.
 
