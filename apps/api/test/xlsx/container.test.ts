@@ -1,16 +1,24 @@
 import { inspect } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { XlsxError } from '../../src/platform/xlsx/errors.js';
+import { XLSX_LIMITS, XlsxError } from '../../src/platform/xlsx/errors.js';
 import { openXlsxPackage } from '../../src/platform/xlsx/package.js';
 import { openXlsxZip } from '../../src/platform/xlsx/zip.js';
 import { parseXml } from '../../src/platform/xlsx/xml.js';
 import { buildZip, xlsxParts, type ZipFixtureEntry } from './fixtures.js';
 
 async function reason(promise: Promise<unknown>, expected: string): Promise<void> {
-  await expect(promise).rejects.toMatchObject({ reason: expected });
+  await expect(promise).rejects.toBeInstanceOf(XlsxError);
+  await expect(promise).rejects.toMatchObject({
+    name: 'XlsxError',
+    reason: expected,
+    message: `xlsx rejected: ${expected}`,
+  });
 }
 
-async function readAll(zip: Awaited<ReturnType<typeof openXlsxZip>>, name: string): Promise<Buffer> {
+async function readAll(
+  zip: Awaited<ReturnType<typeof openXlsxZip>>,
+  name: string,
+): Promise<Buffer> {
   const chunks: Buffer[] = [];
   for await (const chunk of zip.read(name)) chunks.push(chunk);
   return Buffer.concat(chunks);
@@ -24,10 +32,18 @@ async function* xmlChunks(value: Uint8Array, split = value.byteLength): AsyncGen
 const packageBytes = (entries: readonly ZipFixtureEntry[] = xlsxParts()) => buildZip(entries);
 
 describe('bounded XLSX ZIP container', () => {
+  it('opens the default package with optional part paths and the default date system', async () => {
+    await expect(openXlsxPackage(packageBytes())).resolves.toMatchObject({
+      sheetPath: 'xl/worksheets/sheet1.xml',
+      sharedStringsPath: 'xl/sharedStrings.xml',
+      stylesPath: 'xl/styles.xml',
+      date1904: false,
+    });
+  });
+
   it('opens a minimal package, prefixed XML names, absolute target and date1904', async () => {
     const entries = xlsxParts({
-      workbookXml:
-        `<x:workbook xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><x:workbookPr date1904="true"/><x:sheets><x:sheet name="One" sheetId="1" r:id="rId1"/></x:sheets></x:workbook>`,
+      workbookXml: `<x:workbook xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><x:workbookPr date1904="true"/><x:sheets><x:sheet name="One" sheetId="1" r:id="rId1"/></x:sheets></x:workbook>`,
     });
     entries[1]!.data = `<x:Relationships xmlns:x="http://schemas.openxmlformats.org/package/2006/relationships"><x:Relationship Id="root" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="/xl/workbook.xml"/></x:Relationships>`;
     entries[3]!.data = `<x:Relationships xmlns:x="http://schemas.openxmlformats.org/package/2006/relationships"><x:Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="/xl/worksheets/sheet1.xml"/><x:Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/><x:Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></x:Relationships>`;
@@ -67,7 +83,10 @@ describe('bounded XLSX ZIP container', () => {
 
   it('enforces declared and actual uncompressed limits, including ZIP64', async () => {
     const fiftyOneMiB = Buffer.alloc(51 * 1024 * 1024);
-    await reason(openXlsxZip(buildZip([{ name: 'huge', data: fiftyOneMiB }])), 'unzipped_too_large');
+    await reason(
+      openXlsxZip(buildZip([{ name: 'huge', data: fiftyOneMiB }])),
+      'unzipped_too_large',
+    );
 
     const claimedSmall = await openXlsxZip(
       buildZip([{ name: 'lying', data: fiftyOneMiB, declaredSize: 10 }]),
@@ -106,24 +125,83 @@ describe('bounded XLSX ZIP container', () => {
     } as const;
     const zip = await openXlsxZip(buildZip([{ name: 'four', data: '1234' }]), limits);
     expect((await readAll(zip, 'four')).toString()).toBe('1234');
-    const mismatched = await openXlsxZip(buildZip([{ name: 'bad', data: '123', declaredSize: 2 }]), limits);
+    const mismatched = await openXlsxZip(
+      buildZip([{ name: 'bad', data: '123', declaredSize: 2 }]),
+      limits,
+    );
     await reason(readAll(mismatched, 'bad'), 'corrupt_zip');
   });
 
+  it.each([0, 8] as const)(
+    'shares the actual byte budget across reads for method %i',
+    async (method) => {
+      const limits = { ...XLSX_LIMITS, maxUnzippedBytes: 7 };
+      const zip = await openXlsxZip(
+        buildZip([
+          { name: 'a', data: '1234', method },
+          { name: 'b', data: '567', method },
+        ]),
+        limits,
+      );
+      expect(zip.has('A')).toBe(true);
+      expect(zip.names).toEqual(['a', 'b']);
+      expect((await readAll(zip, 'A')).toString()).toBe('1234');
+      expect((await readAll(zip, 'B')).toString()).toBe('567');
+      await reason(readAll(zip, 'a'), 'unzipped_too_large');
+    },
+  );
+
+  it('rejects an over-budget chunk before yielding it', async () => {
+    const zip = await openXlsxZip(
+      buildZip([{ name: 'a', data: Buffer.alloc(100_000), declaredSize: 0 }]),
+      { ...XLSX_LIMITS, maxUnzippedBytes: 17 },
+    );
+    const stream = zip.read('a');
+    await reason(stream.next(), 'unzipped_too_large');
+    await expect(stream.next()).resolves.toMatchObject({ done: true });
+  });
+
+  it('rejects a stream shorter than its declared size and a missing entry', async () => {
+    const zip = await openXlsxZip(buildZip([{ name: 'a', data: 'x', declaredSize: 2 }]));
+    await reason(readAll(zip, 'a'), 'corrupt_zip');
+    await reason(readAll(zip, 'missing'), 'invalid_workbook');
+  });
+
+  it.each(['local header', 'deflate data'] as const)(
+    'sanitizes invalid %s errors',
+    async (kind) => {
+      const input = buildZip([{ name: 'a', data: 'data' }]);
+      if (kind === 'local header') input.writeUInt16LE(0xffff, 26);
+      else input[31] = 0x07; // BFINAL=1 with the reserved DEFLATE block type.
+      const zip = await openXlsxZip(input);
+      await reason(readAll(zip, 'a'), 'corrupt_zip');
+    },
+  );
+
   it('rejects duplicate names, unsafe paths, overlapping records and unsupported methods', async () => {
     const invalidEntries: ZipFixtureEntry[][] = [
-      [{ name: 'a', data: 'x' }, { name: 'A', data: 'y' }],
+      [
+        { name: 'a', data: 'x' },
+        { name: 'A', data: 'y' },
+      ],
       [{ name: '../a', data: 'x' }],
       [{ name: 'a\\b', data: 'x' }],
+      [{ name: 'a\u0001b', data: 'x' }],
       [{ name: 'a', data: 'x', method: 12 as ZipFixtureEntry['method'] }],
-      [{ name: 'a', data: 'x' }, { name: 'b', data: 'y', offset: 0 }],
+      [
+        { name: 'a', data: 'x' },
+        { name: 'b', data: 'y', offset: 0 },
+      ],
     ];
     for (const entries of invalidEntries)
       await reason(openXlsxZip(buildZip(entries)), 'corrupt_zip');
   });
 
   it('rejects an entry count above the configured maximum', async () => {
-    const zip = buildZip([{ name: 'a', data: '' }, { name: 'b', data: '' }]);
+    const zip = buildZip([
+      { name: 'a', data: '' },
+      { name: 'b', data: '' },
+    ]);
     await reason(
       openXlsxZip(zip, {
         maxInputBytes: 1024,
@@ -135,6 +213,12 @@ describe('bounded XLSX ZIP container', () => {
       }),
       'too_many_entries',
     );
+  });
+
+  it('checks the entry count before reading a malformed central directory', async () => {
+    const input = buildZip([{ name: 'a', data: '' }], { entryCount: XLSX_LIMITS.maxEntries + 1 });
+    input.writeUInt32LE(0, input.readUInt32LE(input.length - 6));
+    await reason(openXlsxZip(input), 'too_many_entries');
   });
 });
 
@@ -149,11 +233,28 @@ describe('XLSX OOXML package validation', () => {
         );
       },
     ],
-    ['VBA project', (entries: ZipFixtureEntry[]) => entries.push({ name: 'xl/vbaProject.bin', data: 'x' })],
-    ['VBA data', (entries: ZipFixtureEntry[]) => entries.push({ name: 'xl/vbaData.xml', data: 'x' })],
-    ['macro sheet', (entries: ZipFixtureEntry[]) => entries.push({ name: 'xl/macrosheets/sheet1.xml', data: 'x' })],
-    ['dialog sheet', (entries: ZipFixtureEntry[]) => entries.push({ name: 'xl/dialogsheets/sheet1.xml', data: 'x' })],
-    ['ActiveX', (entries: ZipFixtureEntry[]) => entries.push({ name: 'xl/activeX/control.xml', data: 'x' })],
+    [
+      'VBA project',
+      (entries: ZipFixtureEntry[]) => entries.push({ name: 'xl/vbaProject.bin', data: 'x' }),
+    ],
+    [
+      'VBA data',
+      (entries: ZipFixtureEntry[]) => entries.push({ name: 'xl/vbaData.xml', data: 'x' }),
+    ],
+    [
+      'macro sheet',
+      (entries: ZipFixtureEntry[]) =>
+        entries.push({ name: 'xl/macrosheets/sheet1.xml', data: 'x' }),
+    ],
+    [
+      'dialog sheet',
+      (entries: ZipFixtureEntry[]) =>
+        entries.push({ name: 'xl/dialogsheets/sheet1.xml', data: 'x' }),
+    ],
+    [
+      'ActiveX',
+      (entries: ZipFixtureEntry[]) => entries.push({ name: 'xl/activeX/control.xml', data: 'x' }),
+    ],
   ] as const)('rejects %s', async (_label, mutate) => {
     const entries = xlsxParts();
     mutate(entries);
@@ -165,7 +266,10 @@ describe('XLSX OOXML package validation', () => {
     ['XLTX', 'application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml'],
   ] as const)('rejects %s workbook content type', async (_label, contentType) => {
     const entries = xlsxParts();
-    entries[0]!.data = String(entries[0]!.data).replace('spreadsheetml.sheet.main+xml', contentType);
+    entries[0]!.data = String(entries[0]!.data).replace(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml',
+      contentType,
+    );
     await reason(openXlsxPackage(packageBytes(entries)), 'not_xlsx');
   });
 
@@ -180,6 +284,108 @@ describe('XLSX OOXML package validation', () => {
     expect(opened).toMatchObject({ sharedStringsPath: null, stylesPath: null });
   });
 
+  it.each(['1', 'true'] as const)(
+    'normalizes targets from a relocated workbook with date1904=%s',
+    async (date1904) => {
+      const entries = xlsxParts();
+      entries[0]!.data = String(entries[0]!.data).replace(
+        '/xl/workbook.xml',
+        '/docs/books/book.xml',
+      );
+      entries[1]!.data = String(entries[1]!.data).replace(
+        'xl/workbook.xml',
+        '/docs/./books/book.xml',
+      );
+      entries[2]!.name = 'docs/books/book.xml';
+      entries[2]!.data = String(entries[2]!.data)
+        .replace('date1904="0"', `date1904="${date1904}"`)
+        .replace('xmlns:r', 'xmlns:rel')
+        .replaceAll('r:id', 'rel:id');
+      entries[3]!.name = 'docs/books/_rels/book.xml.rels';
+      entries[3]!.data = String(entries[3]!.data)
+        .replace('Target="worksheets/sheet1.xml"', 'Target="../../xl/./worksheets/sheet1.xml"')
+        .replace('Target="sharedStrings.xml"', 'Target="/xl/sharedStrings.xml"')
+        .replace('Target="styles.xml"', 'Target="../../xl/styles.xml"');
+      await expect(openXlsxPackage(packageBytes(entries))).resolves.toMatchObject({
+        sheetPath: 'xl/worksheets/sheet1.xml',
+        sharedStringsPath: 'xl/sharedStrings.xml',
+        stylesPath: 'xl/styles.xml',
+        date1904: true,
+      });
+    },
+  );
+
+  it.each([
+    ['missing package relationships', 1, null, 'not_xlsx'],
+    ['missing office document relationship', 1, '<Relationships/>', 'not_xlsx'],
+    [
+      'nested office document relationship',
+      1,
+      '<Relationships><nested><Relationship Id="a" Type="urn:/officeDocument" Target="xl/workbook.xml"/></nested></Relationships>',
+      'not_xlsx',
+    ],
+    [
+      'nested workbook override',
+      0,
+      '<Types><nested><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></nested></Types>',
+      'not_xlsx',
+    ],
+    [
+      'invalid workbook root',
+      2,
+      '<other><sheets><sheet r:id="rId1"/></sheets></other>',
+      'invalid_workbook',
+    ],
+    [
+      'missing sheet relationship id',
+      2,
+      '<workbook><sheets><sheet id="rId1"/></sheets></workbook>',
+      'invalid_workbook',
+    ],
+    [
+      'ambiguous sheet relationship id',
+      2,
+      '<workbook><sheets><sheet r:id="rId1" x:id="rId2"/></sheets></workbook>',
+      'invalid_workbook',
+    ],
+    ['missing workbook relationships', 3, null, 'invalid_workbook'],
+    [
+      'nested worksheet relationship',
+      3,
+      '<Relationships><nested><Relationship Id="rId1" Type="urn:/worksheet" Target="worksheets/sheet1.xml"/></nested></Relationships>',
+      'invalid_workbook',
+    ],
+    [
+      'duplicate worksheet relationship id',
+      3,
+      '<Relationships><Relationship Id="rId1" Type="urn:/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId1" Type="urn:/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+      'invalid_workbook',
+    ],
+  ] as const)('rejects %s', async (_label, index, xml, expected) => {
+    const entries = xlsxParts();
+    if (xml === null) entries.splice(index, 1);
+    else entries[index]!.data = xml;
+    await reason(openXlsxPackage(packageBytes(entries)), expected);
+  });
+
+  it.each([
+    [1, 'Target="xl/workbook.xml"', 'Target="xl/workbook.xml" TargetMode="External"'],
+    [1, 'Target="xl/workbook.xml"', 'Target="../xl/workbook.xml"'],
+    [3, 'Target="sharedStrings.xml"', 'Target="sharedStrings.xml" TargetMode="External"'],
+    [3, 'Target="sharedStrings.xml"', 'Target="../../strings.xml"'],
+    [3, 'Target="styles.xml"', 'Target="missing.xml"'],
+  ] as const)('rejects unsafe targets in relationship part %i', async (index, before, after) => {
+    const entries = xlsxParts();
+    entries[index]!.data = String(entries[index]!.data).replace(before, after);
+    await reason(openXlsxPackage(packageBytes(entries)), 'invalid_workbook');
+  });
+
+  it('rejects a missing workbook part', async () => {
+    const entries = xlsxParts();
+    entries.splice(2, 1);
+    await reason(openXlsxPackage(packageBytes(entries)), 'invalid_workbook');
+  });
+
   it('rejects workbook sheet counts including hidden sheets', async () => {
     const entries = xlsxParts({
       workbookXml: `<workbook xmlns:r="urn:r"><sheets><sheet name="A" r:id="rId1"/><sheet name="B" state="hidden" r:id="rId2"/></sheets></workbook>`,
@@ -190,10 +396,18 @@ describe('XLSX OOXML package validation', () => {
   });
 
   it.each([
-    ['external target', 'Target="worksheets/sheet1.xml"', 'Target="https://example.invalid/sheet.xml" TargetMode="External"'],
+    [
+      'external target',
+      'Target="worksheets/sheet1.xml"',
+      'Target="https://example.invalid/sheet.xml" TargetMode="External"',
+    ],
     ['root traversal', 'Target="worksheets/sheet1.xml"', 'Target="../../outside.xml"'],
     ['missing part', 'Target="worksheets/sheet1.xml"', 'Target="worksheets/missing.xml"'],
-    ['chartsheet', 'relationships/worksheet" Target="worksheets/sheet1.xml', 'relationships/chartsheet" Target="worksheets/sheet1.xml'],
+    [
+      'chartsheet',
+      'relationships/worksheet" Target="worksheets/sheet1.xml',
+      'relationships/chartsheet" Target="worksheets/sheet1.xml',
+    ],
   ] as const)('rejects invalid worksheet relationship: %s', async (_label, before, after) => {
     const entries = xlsxParts();
     entries[3]!.data = String(entries[3]!.data).replace(before, after);
@@ -208,13 +422,37 @@ describe('XLSX OOXML package validation', () => {
 });
 
 describe('safe streaming XML parser', () => {
+  it('uses local element names while preserving prefixed attribute names', async () => {
+    const events: unknown[] = [];
+    await parseXml(
+      xmlChunks(Buffer.from('<x:root xmlns:x="urn:x" r:id="one"><x:child/></x:root>')),
+      {
+        open: (name, attrs) => events.push(['open', name, attrs]),
+        close: (name) => events.push(['close', name]),
+      },
+    );
+    expect(events).toEqual([
+      ['open', 'root', { 'xmlns:x': 'urn:x', 'r:id': 'one' }],
+      ['open', 'child', {}],
+      ['close', 'child'],
+      ['close', 'root'],
+    ]);
+  });
+
+  it('accepts exactly 64 levels and 64 attributes and resets the attribute count per element', async () => {
+    const attrs = Array.from({ length: 64 }, (_, i) => `a${i}="v"`).join(' ');
+    const xml = `<x>${'<x>'.repeat(62)}<x ${attrs}/><x ${attrs}/>${'</x>'.repeat(62)}</x>`;
+    await expect(parseXml(xmlChunks(Buffer.from(xml)), {})).resolves.toBeUndefined();
+  });
+
   it.each([
     '<!DOCTYPE x [<!ENTITY a "ha"><!ENTITY b "&a;&a;">]><x>&b;</x>',
     '<!DOCTYPE x [<!ENTITY x SYSTEM "file:///etc/passwd">]><x>&x;</x>',
     '<x>&unknown;</x>',
     '<root><child></root>',
+    '<root>',
     `${'<x>'.repeat(65)}${'</x>'.repeat(65)}`,
-    `<x ${Array.from({ length: 65 }, (_, i) => `a${i}="v"`).join(' ')}/>`
+    `<x ${Array.from({ length: 65 }, (_, i) => `a${i}="v"`).join(' ')}/>`,
   ] as const)('rejects unsafe or malformed XML', async (xml) => {
     await reason(parseXml(xmlChunks(Buffer.from(xml)), {}), 'invalid_xml');
   });
@@ -222,6 +460,7 @@ describe('safe streaming XML parser', () => {
   it.each([
     Buffer.from([0xff, 0xfe, 0x3c, 0x00, 0x78, 0x00, 0x2f, 0x00, 0x3e, 0x00]),
     Buffer.from([0x3c, 0x78, 0x3e, 0xc3, 0x28, 0x3c, 0x2f, 0x78, 0x3e]),
+    Buffer.from([0x3c, 0x78, 0x2f, 0x3e, 0xc3]),
   ] as const)('rejects malformed UTF-8/UTF-16 input', async (input) => {
     await reason(parseXml(xmlChunks(input), {}), 'invalid_xml');
   });
@@ -249,6 +488,23 @@ describe('safe streaming XML parser', () => {
       throw expected;
     }
     await expect(parseXml(brokenChunks(), {})).rejects.toBe(expected);
+  });
+
+  it('sanitizes non-XlsxError failures from handlers and chunk sources', async () => {
+    const error = new Error('Nguyễn Mồi 0912345678');
+    await reason(
+      parseXml(xmlChunks(Buffer.from('<x/>')), {
+        open() {
+          throw error;
+        },
+      }),
+      'invalid_xml',
+    );
+    async function* brokenChunks(): AsyncGenerator<Uint8Array> {
+      yield Buffer.from('<x>');
+      throw error;
+    }
+    await reason(parseXml(brokenChunks(), {}), 'invalid_xml');
   });
 
   it('does not expose source text in parser errors', async () => {

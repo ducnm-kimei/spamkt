@@ -8,20 +8,17 @@ export interface XlsxZip {
   read(name: string): AsyncGenerator<Buffer>;
 }
 
-interface IndexedEntry {
-  readonly name: string;
-  readonly entry: yauzl.Entry;
-  readonly size: number;
-  readonly compressedSize: number;
-  readonly offset: number;
+function fail(reason: ConstructorParameters<typeof XlsxError>[0]): never {
+  throw new XlsxError(reason);
 }
 
-const fail = (reason: ConstructorParameters<typeof XlsxError>[0]): never => {
-  throw new XlsxError(reason);
-};
-
-const zipFailure = (error: unknown): never =>
-  fail(error instanceof Error && /strong encryption/iu.test(error.message) ? 'encrypted_or_legacy' : 'corrupt_zip');
+function zipFailure(error: unknown): never {
+  return fail(
+    error instanceof Error && /strong encryption/iu.test(error.message)
+      ? 'encrypted_or_legacy'
+      : 'corrupt_zip',
+  );
+}
 
 export async function openXlsxZip(
   input: Uint8Array,
@@ -46,18 +43,14 @@ export async function openXlsxZip(
     zipFailure(error);
   }
 
-  const entries: IndexedEntry[] = [];
-  const foldedNames = new Set<string>();
+  const entries = new Map<string, yauzl.Entry>();
   let declaredTotal = 0;
   try {
     if (archive.entryCount > limits.maxEntries) fail('too_many_entries');
     for await (const entry of archive.eachEntry()) {
       const name = entry.fileName;
       const folded = name.toLowerCase();
-      if (
-        (entry.generalPurposeBitFlag & (0x1 | 0x40)) !== 0
-      )
-        fail('encrypted_or_legacy');
+      if ((entry.generalPurposeBitFlag & (0x1 | 0x40)) !== 0) fail('encrypted_or_legacy');
       if (
         (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) ||
         !name ||
@@ -65,10 +58,9 @@ export async function openXlsxZip(
         name.includes('\\') ||
         name.startsWith('/') ||
         name.split('/').includes('..') ||
-        foldedNames.has(folded)
+        entries.has(folded)
       )
         fail('corrupt_zip');
-      foldedNames.add(folded);
       const { uncompressedSize: size, compressedSize, relativeOffsetOfLocalHeader: offset } = entry;
       if (!Number.isFinite(size) || size < 0) fail('corrupt_zip');
       if (size > limits.maxUnzippedBytes || declaredTotal > limits.maxUnzippedBytes - size)
@@ -82,16 +74,21 @@ export async function openXlsxZip(
       )
         fail('corrupt_zip');
       declaredTotal += size;
-      if (!Number.isSafeInteger(declaredTotal) || declaredTotal > limits.maxUnzippedBytes)
-        fail('unzipped_too_large');
-      entries.push({ name, entry, size, compressedSize, offset });
+      if (!Number.isSafeInteger(declaredTotal)) fail('unzipped_too_large');
+      entries.set(folded, entry);
     }
 
-    const sorted = [...entries].sort((left, right) => left.offset - right.offset);
+    const sorted = [...entries.values()].sort(
+      (left, right) => left.relativeOffsetOfLocalHeader - right.relativeOffsetOfLocalHeader,
+    );
     for (let index = 0; index < sorted.length; index++) {
       const current = sorted[index]!;
-      const end = BigInt(current.offset) + 30n + BigInt(current.entry.fileNameLength) + BigInt(current.compressedSize);
-      const nextOffset = sorted[index + 1]?.offset;
+      const end =
+        BigInt(current.relativeOffsetOfLocalHeader) +
+        30n +
+        BigInt(current.fileNameLength) +
+        BigInt(current.compressedSize);
+      const nextOffset = sorted[index + 1]?.relativeOffsetOfLocalHeader;
       if (end > BigInt(nextOffset ?? bytes.byteLength)) fail('corrupt_zip');
     }
   } catch (error) {
@@ -100,17 +97,16 @@ export async function openXlsxZip(
     zipFailure(error);
   }
 
-  const byName = new Map(entries.map((entry) => [entry.name.toLowerCase(), entry]));
   let actualTotal = 0;
   return {
-    names: Object.freeze(entries.map(({ name }) => name)),
-    has: (name) => byName.has(name.toLowerCase()),
+    names: Object.freeze([...entries.values()].map((entry) => entry.fileName)),
+    has: (name) => entries.has(name.toLowerCase()),
     async *read(name: string): AsyncGenerator<Buffer> {
-      const indexed = byName.get(name.toLowerCase());
-      if (!indexed) fail('invalid_workbook');
+      const entry = entries.get(name.toLowerCase());
+      if (!entry) fail('invalid_workbook');
       let stream: Readable;
       try {
-        stream = await archive.openReadStreamPromise(indexed.entry);
+        stream = await archive.openReadStreamPromise(entry);
       } catch (error) {
         zipFailure(error);
       }
@@ -127,7 +123,7 @@ export async function openXlsxZip(
           yield Buffer.from(chunk);
         }
         complete = true;
-        if (readSize !== indexed.size) fail('corrupt_zip');
+        if (readSize !== entry.uncompressedSize) fail('corrupt_zip');
       } catch (error) {
         stream.destroy();
         if (error instanceof XlsxError) throw error;

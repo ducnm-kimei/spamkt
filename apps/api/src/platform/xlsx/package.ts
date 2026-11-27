@@ -39,8 +39,8 @@ async function scanXml(
 
 async function relationships(zip: XlsxZip, path: string): Promise<Relationship[]> {
   const result: Relationship[] = [];
-  const root = await scanXml(zip, path, (name, attrs) => {
-    if (name === 'Relationship' && attrs.Id && attrs.Type && attrs.Target)
+  const root = await scanXml(zip, path, (name, attrs, stack) => {
+    if (stack.length === 2 && name === 'Relationship' && attrs.Id && attrs.Type && attrs.Target)
       result.push({ id: attrs.Id, type: attrs.Type, target: attrs.Target, mode: attrs.TargetMode });
   });
   if (root !== 'Relationships') fail('invalid_workbook');
@@ -63,8 +63,7 @@ function resolveTarget(source: string, target: string): string {
 
 function usedTarget(source: string, relationship: Relationship): string {
   if (relationship.mode?.toLowerCase() === 'external') fail('invalid_workbook');
-  const target = resolveTarget(source, relationship.target);
-  return target;
+  return resolveTarget(source, relationship.target);
 }
 
 function findRelationship(list: readonly Relationship[], id: string): Relationship {
@@ -83,17 +82,19 @@ export async function openXlsxPackage(
     if (
       /(?:^|\/)vbaproject[^/]*\.bin$/u.test(lower) ||
       /(?:^|\/)vbadata\.xml$/u.test(lower) ||
-      ['xl/macrosheets/', 'xl/dialogsheets/', 'xl/activex/'].some((prefix) => lower.startsWith(prefix))
+      ['xl/macrosheets/', 'xl/dialogsheets/', 'xl/activex/'].some((prefix) =>
+        lower.startsWith(prefix),
+      )
     )
       fail('macro_enabled');
   }
   if (!zip.has('[Content_Types].xml')) fail('not_xlsx');
 
   const contentTypes = new Map<string, string>();
-  const contentRoot = await scanXml(zip, '[Content_Types].xml', (name, attrs) => {
+  const contentRoot = await scanXml(zip, '[Content_Types].xml', (name, attrs, stack) => {
     const value = attrs.ContentType;
     if (value && /macroenabled|vbaproject/iu.test(value)) fail('macro_enabled');
-    if (name === 'Override' && attrs.PartName && value) {
+    if (stack.length === 2 && name === 'Override' && attrs.PartName && value) {
       const part = attrs.PartName.startsWith('/') ? attrs.PartName.slice(1) : attrs.PartName;
       contentTypes.set(part.toLowerCase(), value);
     }
@@ -102,7 +103,9 @@ export async function openXlsxPackage(
 
   if (!zip.has('_rels/.rels')) fail('not_xlsx');
   const rootRelations = await relationships(zip, '_rels/.rels');
-  const workbookRelation = rootRelations.filter((relationship) => relationship.type.endsWith('/officeDocument'));
+  const workbookRelation = rootRelations.filter((relationship) =>
+    relationship.type.endsWith('/officeDocument'),
+  );
   if (workbookRelation.length !== 1) fail('not_xlsx');
   const workbookPath = usedTarget('', workbookRelation[0]!);
   if (
@@ -112,23 +115,23 @@ export async function openXlsxPackage(
     fail('not_xlsx');
   if (!zip.has(workbookPath)) fail('invalid_workbook');
 
-  let workbookRoot = '';
   let date1904 = false;
   let sheetCount = 0;
   let sheetId = '';
-  workbookRoot = await scanXml(zip, workbookPath, (name, attrs, stack) => {
+  const workbookRoot = await scanXml(zip, workbookPath, (name, attrs, stack) => {
     if (name === 'workbookPr' && stack.length === 2)
       date1904 = attrs.date1904 === '1' || attrs.date1904 === 'true';
     if (name === 'sheet' && stack.length === 3 && stack[1] === 'sheets') {
       sheetCount++;
-      const id = Object.entries(attrs).find(([key]) => key.includes(':') && key.slice(key.lastIndexOf(':') + 1) === 'id')?.[1];
-      if (sheetCount === 1) sheetId = id ?? '';
       if (sheetCount > 1) fail('multiple_sheets');
+      const ids = Object.keys(attrs).filter((key) => /^[^:]+:id$/u.test(key));
+      sheetId = ids.length === 1 ? attrs[ids[0]!]! : '';
     }
   });
   if (workbookRoot !== 'workbook' || sheetCount === 0 || !sheetId) fail('invalid_workbook');
 
-  const relsPath = `${workbookPath.slice(0, workbookPath.lastIndexOf('/') + 1)}_rels/${workbookPath.slice(workbookPath.lastIndexOf('/') + 1)}.rels`;
+  const slash = workbookPath.lastIndexOf('/') + 1;
+  const relsPath = `${workbookPath.slice(0, slash)}_rels/${workbookPath.slice(slash)}.rels`;
   if (!zip.has(relsPath)) fail('invalid_workbook');
   const workbookRelations = await relationships(zip, relsPath);
   const sheetRelation = findRelationship(workbookRelations, sheetId);
@@ -137,7 +140,9 @@ export async function openXlsxPackage(
   if (!zip.has(sheetPath)) fail('invalid_workbook');
 
   const optionalPath = (typeSuffix: string): string | null => {
-    const found = workbookRelations.filter((relationship) => relationship.type.endsWith(typeSuffix));
+    const found = workbookRelations.filter((relationship) =>
+      relationship.type.endsWith(typeSuffix),
+    );
     if (!found.length) return null;
     if (found.length !== 1) fail('invalid_workbook');
     const path = usedTarget(workbookPath, found[0]!);

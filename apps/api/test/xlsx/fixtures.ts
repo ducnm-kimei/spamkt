@@ -1,4 +1,4 @@
-import { deflateRawSync } from 'node:zlib';
+import { crc32, deflateRawSync } from 'node:zlib';
 
 export interface ZipFixtureEntry {
   name: string;
@@ -10,25 +10,18 @@ export interface ZipFixtureEntry {
   zip64?: bigint;
 }
 
-const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, index) => {
-  let value = index;
-  for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
-  return value >>> 0;
-});
-
-function crc32(data: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (const byte of data) {
-    crc = (crc >>> 8) ^ CRC_TABLE[(crc ^ byte) & 0xff]!;
-  }
-  return (crc ^ 0xffffffff) >>> 0;
+export interface ZipFixtureOptions {
+  entryCount?: number;
 }
 
 function bytes(value: Uint8Array | string): Buffer {
   return typeof value === 'string' ? Buffer.from(value, 'utf8') : Buffer.from(value);
 }
 
-export function buildZip(entries: readonly ZipFixtureEntry[]): Buffer {
+export function buildZip(
+  entries: readonly ZipFixtureEntry[],
+  options: ZipFixtureOptions = {},
+): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let localOffset = 0;
@@ -38,7 +31,8 @@ export function buildZip(entries: readonly ZipFixtureEntry[]): Buffer {
     const method = entry.method ?? 8;
     const compressed = method === 8 ? deflateRawSync(data) : data;
     const flags = (entry.flags ?? 0) | 0x800;
-    const declared = entry.zip64 === undefined ? (entry.declaredSize ?? data.byteLength) : 0xffffffff;
+    const declared =
+      entry.zip64 === undefined ? (entry.declaredSize ?? data.byteLength) : 0xffffffff;
     const crc = crc32(data);
     const local = Buffer.alloc(30 + name.byteLength);
     local.writeUInt32LE(0x04034b50, 0);
@@ -78,8 +72,8 @@ export function buildZip(entries: readonly ZipFixtureEntry[]): Buffer {
   const directory = Buffer.concat(centrals);
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(entries.length, 8);
-  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt16LE(options.entryCount ?? entries.length, 8);
+  end.writeUInt16LE(options.entryCount ?? entries.length, 10);
   end.writeUInt32LE(directory.byteLength, 12);
   end.writeUInt32LE(localOffset, 16);
   return Buffer.concat([...locals, directory, end]);
@@ -115,15 +109,21 @@ export function xlsxParts(options: XlsxPartsOptions = {}): ZipFixtureEntry[] {
     },
     {
       name: 'xl/worksheets/sheet1.xml',
-      data: options.sheetXml ?? `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>`,
+      data:
+        options.sheetXml ??
+        `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>`,
     },
     {
       name: 'xl/sharedStrings.xml',
-      data: options.sharedStringsXml ?? `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`,
+      data:
+        options.sharedStringsXml ??
+        `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`,
     },
     {
       name: 'xl/styles.xml',
-      data: options.stylesXml ?? `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`,
+      data:
+        options.stylesXml ??
+        `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`,
     },
     ...(options.extra ?? []),
   ];
