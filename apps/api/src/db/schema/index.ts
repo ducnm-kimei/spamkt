@@ -4811,8 +4811,8 @@ export const campaignEnrollments = pgTable(
   ],
 ).enableRLS();
 
-// S6-04a / S7-03b, migrations 0069 / 0076: broadcast identity and enrollment-step recipient state.
-// Retain the full (campaign, customer) key until S7-03c; no continuous writer is enabled here.
+// S6-04a / S7-03b / S7-03c, migrations 0069 / 0076 / 0077: broadcast and enrollment-step identity.
+// Partial keys separate broadcasts from enrollment steps; no continuous writer is enabled here.
 // The account is the campaign's (composite FK); the conversation, when set, is on that account.
 // reason_code is a code only (format CHECK, no list). message_id has no FK (messages is
 // partitioned, decision 43) and pairs with message_sent_at. spa_app: SELECT, INSERT and UPDATE of
@@ -4848,7 +4848,6 @@ export const campaignRecipients = pgTable(
   },
   (t) => [
     unique('campaign_recipients_tenant_id_id_key').on(t.tenantId, t.id),
-    unique('campaign_recipients_campaign_customer_key').on(t.tenantId, t.campaignId, t.customerId),
     uniqueIndex('campaign_recipients_broadcast_key')
       .on(t.tenantId, t.campaignId, t.customerId)
       .where(sql`${t.enrollmentId} IS NULL`),
