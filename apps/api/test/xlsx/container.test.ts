@@ -178,6 +178,48 @@ describe('bounded XLSX ZIP container', () => {
     },
   );
 
+  it('rejects a local-extra overlap: A occupies [0,40), but B claims offset 32', async () => {
+    const localExtra = Buffer.from([0xfe, 0xca, 0x04, 0x00, 0xde, 0xad, 0xbe, 0xef]);
+    // A: local header [0,30), name [30,31), extra [31,39), data [39,40).
+    // The incomplete range calculation ends A at 32 and therefore places B at 32, inside A's extra.
+    const incompleteRangeEnd = 30 + Buffer.byteLength('a') + Buffer.byteLength('A');
+    const input = buildZip([
+      { name: 'a', data: 'A', method: 0, localExtra },
+      { name: 'b', data: 'B', method: 0, offset: incompleteRangeEnd },
+    ]);
+    await reason(openXlsxZip(input), 'corrupt_zip');
+  });
+
+  it('rejects a data-descriptor overlap: A occupies [0,48), but B claims offset 32', async () => {
+    // A: local header [0,30), name [30,31), data [31,32), descriptor [32,48).
+    // The incomplete range calculation omits the 16-byte descriptor and places B at its start.
+    const incompleteRangeEnd = 30 + Buffer.byteLength('a') + Buffer.byteLength('A');
+    const input = buildZip([
+      { name: 'a', data: 'A', method: 0, dataDescriptor: true },
+      { name: 'b', data: 'B', method: 0, offset: incompleteRangeEnd },
+    ]);
+    await reason(openXlsxZip(input), 'corrupt_zip');
+  });
+
+  it('accepts and reads valid local extras and data descriptors', async () => {
+    const withExtra = await openXlsxZip(
+      buildZip([
+        {
+          name: 'extra',
+          data: 'local extra data',
+          method: 0,
+          localExtra: Buffer.from([0xfe, 0xca, 0x04, 0x00, 0xde, 0xad, 0xbe, 0xef]),
+        },
+      ]),
+    );
+    expect((await readAll(withExtra, 'extra')).toString()).toBe('local extra data');
+
+    const withDescriptor = await openXlsxZip(
+      buildZip([{ name: 'descriptor', data: 'descriptor data', method: 0, dataDescriptor: true }]),
+    );
+    expect((await readAll(withDescriptor, 'descriptor')).toString()).toBe('descriptor data');
+  });
+
   it('rejects duplicate names, unsafe paths, overlapping records and unsupported methods', async () => {
     const invalidEntries: ZipFixtureEntry[][] = [
       [

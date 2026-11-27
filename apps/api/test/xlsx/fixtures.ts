@@ -5,6 +5,8 @@ export interface ZipFixtureEntry {
   data: Uint8Array | string;
   method?: 0 | 8;
   flags?: number;
+  localExtra?: Uint8Array | string;
+  dataDescriptor?: boolean;
   declaredSize?: number;
   offset?: number;
   zip64?: bigint;
@@ -30,21 +32,32 @@ export function buildZip(
     const data = bytes(entry.data);
     const method = entry.method ?? 8;
     const compressed = method === 8 ? deflateRawSync(data) : data;
-    const flags = (entry.flags ?? 0) | 0x800;
+    const localExtra = bytes(entry.localExtra ?? new Uint8Array());
+    const dataDescriptor = entry.dataDescriptor ?? false;
+    const flags = (entry.flags ?? 0) | 0x800 | (dataDescriptor ? 0x8 : 0);
     const declared =
       entry.zip64 === undefined ? (entry.declaredSize ?? data.byteLength) : 0xffffffff;
     const crc = crc32(data);
-    const local = Buffer.alloc(30 + name.byteLength);
+    const local = Buffer.alloc(30 + name.byteLength + localExtra.byteLength);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(flags, 6);
     local.writeUInt16LE(method, 8);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(compressed.byteLength, 18);
-    local.writeUInt32LE(declared, 22);
+    local.writeUInt32LE(dataDescriptor ? 0 : crc, 14);
+    local.writeUInt32LE(dataDescriptor ? 0 : compressed.byteLength, 18);
+    local.writeUInt32LE(dataDescriptor ? 0 : declared, 22);
     local.writeUInt16LE(name.byteLength, 26);
+    local.writeUInt16LE(localExtra.byteLength, 28);
     name.copy(local, 30);
-    locals.push(local, compressed);
+    localExtra.copy(local, 30 + name.byteLength);
+    const descriptor = dataDescriptor ? Buffer.alloc(16) : Buffer.alloc(0);
+    if (dataDescriptor) {
+      descriptor.writeUInt32LE(0x08074b50, 0);
+      descriptor.writeUInt32LE(crc, 4);
+      descriptor.writeUInt32LE(compressed.byteLength, 8);
+      descriptor.writeUInt32LE(declared, 12);
+    }
+    locals.push(local, compressed, descriptor);
 
     const extra = entry.zip64 === undefined ? Buffer.alloc(0) : Buffer.alloc(12);
     if (entry.zip64 !== undefined) {
@@ -67,7 +80,7 @@ export function buildZip(
     name.copy(central, 46);
     extra.copy(central, 46 + name.byteLength);
     centrals.push(central);
-    localOffset += local.byteLength + compressed.byteLength;
+    localOffset += local.byteLength + compressed.byteLength + descriptor.byteLength;
   }
   const directory = Buffer.concat(centrals);
   const end = Buffer.alloc(22);
