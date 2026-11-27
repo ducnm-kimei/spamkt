@@ -5771,7 +5771,7 @@
             "items": {
               "$ref": "#/components/schemas/PermissionCatalogueEntryDto"
             },
-            "maxItems": 31,
+            "maxItems": 32,
             "type": "array"
           }
         },
@@ -5814,6 +5814,7 @@
               "customer.clinical.view",
               "customer.clinical.note",
               "customer.phone.full",
+              "customer.import",
               "customer.export",
               "conversation.delete",
               "appointment.approve",
@@ -7475,7 +7476,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 31,
+            "maxItems": 32,
             "type": "array"
           },
           "name": {
@@ -7503,7 +7504,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 31,
+            "maxItems": 32,
             "type": "array"
           },
           "id": {
@@ -7565,6 +7566,7 @@
               "customer.clinical.view",
               "customer.clinical.note",
               "customer.phone.full",
+              "customer.import",
               "customer.export",
               "conversation.delete",
               "appointment.approve",
@@ -7670,7 +7672,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 31,
+            "maxItems": 32,
             "type": "array"
           },
           "name": {

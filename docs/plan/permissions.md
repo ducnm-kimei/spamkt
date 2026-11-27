@@ -29,6 +29,7 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `customer.clinical.view` (da/sức khỏe) | all | branch | all | — | assigned |
 | `customer.clinical.note` | all | branch | all | — | assigned (ghi chú buổi làm) |
 | `customer.phone.full` | all | branch | — | — (mặc định tắt) | — (mặc định tắt) |
+| `customer.import` (nhập khách từ Excel; Q-66) | all | — (mặc định tắt) | — | — | — |
 | `customer.export` | all | — (mặc định tắt) | — | — | — |
 | `conversation.delete` | all | — | — | — | — |
 | `appointment.approve` | all | branch | — | — | — |
@@ -53,14 +54,14 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
 2. **Chống leo thang:** người tạo/sửa role không cấp được quyền hoặc phạm vi lớn hơn của chính mình (so theo từng quyền, thứ tự `own < assigned < branch < all`).
 3. Role "Chủ sở hữu" không sửa/xóa được; luôn còn ít nhất 1 user mang role này trong tenant.
 4. `channel.connect` chỉ thuộc Chủ sở hữu.
-5. Quyền nhạy cảm (`customer.export`, `customer.phone.full`, `conversation.delete`, `chat.recalled.view`) mặc định tắt cho Sale/KTV. `customer.clinical.*` là quyền riêng (ghi log mỗi lần xem, cần đồng ý của khách): Sale không có; KTV có phạm vi `assigned` theo brief §5.
+5. Quyền nhạy cảm (`customer.import`, `customer.export`, `customer.phone.full`, `conversation.delete`, `chat.recalled.view`) mặc định tắt cho Sale/KTV. `customer.clinical.*` là quyền riêng (ghi log mỗi lần xem, cần đồng ý của khách): Sale không có; KTV có phạm vi `assigned` theo brief §5.
 6. Mọi thay đổi quyền ghi audit log; cache quyền trong Redis bị xóa ngay.
 7. Mỗi quyền chỉ nhận các phạm vi có nghĩa với nó; danh sách nằm cùng danh mục ở `packages/shared/src/permissions.ts` (`scopes`), và schema cấp quyền từ chối cặp quyền/phạm vi không hợp lệ:
 
    | Phạm vi hợp lệ | Quyền |
    | --- | --- |
    | `all` | `channel.connect`, `tenant.settings`, `subscription.manage` |
-   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.view`, `user.manage`, `role.manage`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `audit.view` |
+   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `audit.view` |
    | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `appointment.create`, `inventory.consume` |
    | `own`, `branch`, `all` | `shift.view`, `report.view` |
    | `own`, `assigned`, `branch`, `all` | `appointment.view` |
@@ -412,7 +413,7 @@ Không phải lý do bỏ qua: hết khung giờ gửi, campaign tạm dừng, c
 
 Lịch phát sinh theo Q-63 (a): qua `booking_links.campaign_id`, được tạo trong **7 ngày từ `message_sent_at`**; báo cáo kèm số lịch `completed`. Không xuất người nhận (Q-65 (2a)). Không có route nhận SĐT, Zalo ID hay mã lần nhập làm đối tượng gửi hoặc segment.
 
-**2. Nhập khách.** Quyền mới, nhạy cảm `customer.import`, chỉ có phạm vi `branch`/`all`. Mặc định chỉ Chủ sở hữu có `all`; Quản lý tắt nhưng có thể được cấp `branch`; Sale/KTV/Bác sỹ tắt. Cấp quyền tuân thủ chống leo thang §6. **S7-02c thêm quyền vào §2 cùng role template**. Chỉ người tạo được xác nhận; API xác nhận kiểm người tạo còn `active` và quyền `customer.import` hiện tại phủ mọi cơ sở trong `branch_ids` (mất quyền chức năng → 403; ngoài phạm vi → 404). Mỗi lô nhập kiểm lại trong transaction của lô, đọc trực tiếp DB, không dùng cache: `confirmed_by` còn `active` và phạm vi `customer.import` hiện tại phủ mọi cơ sở trong `customer_imports.branch_ids`. Không đạt → `failed`, `failure_code = 'permission_revoked'`; giữ nguyên lô đã commit và không nhập thêm; audit `customer.imported` ghi cùng transaction đó. Mỗi dòng phải có cơ sở chính trong phạm vi người nhập và trong `branch_ids` chụp lúc xem trước; không hợp lệ hoặc ngoài phạm vi → lỗi dòng `branch_invalid`, không tiết lộ cơ sở. Tối đa **3 lần/ngày/tenant**, **một lần đang chạy/tenant**; tổng khách không vượt hạn mức gói.
+**2. Nhập khách.** Quyền mới, nhạy cảm `customer.import`, chỉ có phạm vi `branch`/`all`. Mặc định chỉ Chủ sở hữu có `all`; Quản lý tắt nhưng có thể được cấp `branch`; Sale/KTV/Bác sỹ tắt. Custom role được cấp `branch`/`all` chỉ trong quyền và phạm vi của người cấp, theo chống leo thang §6. **Quyền ở §2 cùng role template đã thêm ở S7-02c (migration 0074)**. Chỉ người tạo được xác nhận; API xác nhận kiểm người tạo còn `active` và quyền `customer.import` hiện tại phủ mọi cơ sở trong `branch_ids` (mất quyền chức năng → 403; ngoài phạm vi → 404). Mỗi lô nhập kiểm lại trong transaction của lô, đọc trực tiếp DB, không dùng cache: `confirmed_by` còn `active` và phạm vi `customer.import` hiện tại phủ mọi cơ sở trong `customer_imports.branch_ids`. Không đạt → `failed`, `failure_code = 'permission_revoked'`; giữ nguyên lô đã commit và không nhập thêm; audit `customer.imported` ghi cùng transaction đó. Mỗi dòng phải có cơ sở chính trong phạm vi người nhập và trong `branch_ids` chụp lúc xem trước; không hợp lệ hoặc ngoài phạm vi → lỗi dòng `branch_invalid`, không tiết lộ cơ sở. Tối đa **3 lần/ngày/tenant**, **một lần đang chạy/tenant**; tổng khách không vượt hạn mức gói.
 
 **3. Xuất và quyền trên file.** Phạm vi xuất là giao **`customer.view` ∩ `customer.export`**: áp đồng thời cả hai điều kiện SQL theo cơ sở chính của khách; khách đã gộp không xuất. Phạm vi được chụp lúc yêu cầu; tối đa **20.000 dòng**, **5 lần/ngày/người**. File `.xlsx` chỉ có SĐT che, mọi ô kiểu text; không có lựa chọn xuất SĐT đầy đủ.
 
