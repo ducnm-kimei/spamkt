@@ -26,7 +26,12 @@ export type CampaignTransitionAudit =
     }
   | {
       action: 'campaign.config_changed';
-      after: Partial<Record<'name' | 'template' | 'audience' | 'startsAt', 'changed'>>;
+      after: Partial<
+        Record<
+          'name' | 'template' | 'audience' | 'startsAt' | 'trigger' | 'steps' | 'endsAt',
+          'changed'
+        >
+      >;
     };
 
 export interface CampaignTransitionInput {

@@ -281,6 +281,51 @@ describe('sanitizeAuditEntry', () => {
     }
   });
 
+  it.each(['campaign.created', 'campaign.config_changed'])(
+    '%s accepts continuous field markers without adding an audit action',
+    (action) => {
+      const fields = { trigger: AUDIT_CHANGED, steps: AUDIT_CHANGED, endsAt: AUDIT_CHANGED };
+      const entry = sanitizeAuditEntry({
+        action,
+        actor: user(),
+        objectId: uuidv7(),
+        before: fields,
+        after: fields,
+      });
+      expect(entry).toMatchObject({
+        action,
+        objectType: 'campaign',
+        before: fields,
+        after: fields,
+      });
+    },
+  );
+
+  it.each(['trigger', 'steps', 'endsAt'])(
+    'rejects raw continuous %s values on both audit sides',
+    (field) => {
+      const raw = [
+        ...SENTINEL_VALUES,
+        { type: 'appointment_completed', serviceIds: [uuidv7()], delayMinutes: 60 },
+        { tiers: ['vip'], phones: [SENTINELS.phone] },
+        [{ delayDays: 0, template: SENTINELS.message }],
+        '2030-02-01T02:00:00Z',
+        null,
+        60,
+        'changed ',
+        'CHANGED',
+        new Sensitive(SENTINELS.message),
+      ];
+      for (const action of ['campaign.created', 'campaign.config_changed']) {
+        for (const side of ['before', 'after']) {
+          for (const value of raw) {
+            rejection({ action, actor: user(), objectId: uuidv7(), [side]: { [field]: value } });
+          }
+        }
+      }
+    },
+  );
+
   it.each([
     ['unknown action', { action: 'role.renamed' }],
     ['inherited action name', { action: 'toString' }],

@@ -142,6 +142,9 @@ const campaignFields = {
   template: changed, // message content: never stored
   audience: changed,
   startsAt: changed, // S6-08b
+  trigger: z.literal(AUDIT_CHANGED),
+  steps: z.literal(AUDIT_CHANGED),
+  endsAt: z.literal(AUDIT_CHANGED),
   kind: z.enum(['broadcast', 'event', 'drip', 'reactivation']),
   sendWindowStart: hhmm,
   sendWindowEnd: hhmm,

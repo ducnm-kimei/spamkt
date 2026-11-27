@@ -13,12 +13,13 @@ import {
   segmentPatchSchema,
   segmentPreviewBodySchema,
 } from '@spamkt/shared';
+import * as shared from '@spamkt/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z, type ZodType } from 'zod';
 import type { Reply } from '../support/http.js';
 
 const ID = '01900000-0000-7000-8000-000000000001';
-const FORBIDDEN_KEY = /phone|msisdn|zalo|uid|recipient|customerid|externalid|thread/i;
+const FORBIDDEN_KEY = /phone|msisdn|zalo|uid|recipient|customerid|externalid|thread|import_?id/i;
 const filter = {
   tiers: ['vip'],
   sale: { kind: 'sale', userIds: [ID] },
@@ -55,8 +56,63 @@ const schemas = [
   { name: 'segmentFilterV1Schema', schema: segmentFilterV1Schema, valid: filter },
   { name: 'campaignSettingsSchema', schema: campaignSettingsSchema, valid: {} },
 ];
+// S7-06a: register every new input and every trigger/step arm; no new record exemptions.
+const continuousTriggers = [
+  { type: 'appointment_completed', serviceIds: null, delayMinutes: 60 },
+  { type: 'birthday' },
+  { type: 'new_customer', delayMinutes: 60 },
+  { type: 'segment_entry' },
+  { type: 'reactivation', inactiveDays: 60 },
+];
+const continuousSteps = [
+  { delayDays: 0, template: 'Chào {ten_khach}' },
+  { delayDays: 60, template: 'Hẹn gặp tại {co_so}: {link_dat_lich}' },
+];
+const continuousConfigs = [
+  ...continuousTriggers.slice(0, 3).map((trigger) => ({ kind: 'event', trigger })),
+  ...continuousTriggers.slice(0, 4).map((trigger) => ({ kind: 'drip', trigger })),
+  { kind: 'reactivation', trigger: continuousTriggers[4] },
+].map((entry) => ({
+  ...entry,
+  segmentId: ID,
+  steps: entry.kind === 'drip' ? continuousSteps : [continuousSteps[0]],
+  endsAt: '2030-02-01T02:00:00Z',
+}));
+const continuousSchemas = [
+  ...continuousTriggers.map((valid) => ({ name: 'campaignTriggerSchema', valid })),
+  ...continuousSteps.map((valid) => ({ name: 'campaignStepSchema', valid })),
+  ...continuousConfigs.map((valid) => ({ name: 'campaignContinuousConfigSchema', valid })),
+  ...continuousConfigs.map((config) => ({
+    name: 'campaignContinuousCreateSchema',
+    valid: { ...config, name: 'Continuous contract', branchId: ID, channelAccountId: ID },
+  })),
+  { name: 'campaignContinuousPatchSchema', valid: { version: 1 } },
+  {
+    name: 'campaignEligibilityPreviewBodySchema',
+    valid: {
+      branchId: ID,
+      channelAccountId: ID,
+      kind: 'reactivation',
+      trigger: continuousTriggers[4],
+    },
+  },
+  {
+    name: 'campaignEligibilityPreviewBodySchema',
+    valid: {
+      branchId: ID,
+      channelAccountId: ID,
+      kind: 'drip',
+      trigger: continuousTriggers[3],
+      segmentId: ID,
+    },
+  },
+  { name: 'campaignEnrollmentQuerySchema', valid: {} },
+];
 const objectSamples: Record<string, unknown>[] = [
   ...schemas.map(({ valid }) => valid),
+  ...continuousSchemas.map(({ valid }) => valid),
+  ...continuousTriggers,
+  ...continuousSteps,
   { kind: 'has_sale' },
   { kind: 'no_sale' },
   filter.sale,
@@ -158,6 +214,17 @@ describe('S6 recipient schema contract (pure)', () => {
     ({ name, schema, valid }) => {
       expect(schema.safeParse(valid).success, `${name}: valid root fixture`).toBe(true);
       inspect(schema, name);
+    },
+  );
+
+  it.each(continuousSchemas)(
+    '$name has strict inspectable objects and no caller-supplied identities',
+    ({ name, valid }) => {
+      // The barrel exists today; absent future exports fail an assertion, not an import.
+      const schema = (shared as unknown as Record<string, ZodType | undefined>)[name];
+      expect(schema, `${name}: shared export`).toBeDefined();
+      expect(schema!.safeParse(valid).success, `${name}: valid root fixture`).toBe(true);
+      inspect(schema!, name);
     },
   );
 });
