@@ -220,6 +220,19 @@ async function target(route: string, fresh = false): Promise<Target> {
   if (path === '/campaigns') {
     return { method, url: path, ...(method === 'POST' ? { body: campaignBody() } : {}) };
   }
+  if (path === '/campaigns/eligibility-preview') {
+    return {
+      method,
+      url: path,
+      body: {
+        branchId: world.a.q1,
+        channelAccountId: accounts.q1,
+        segmentId: segments.q1,
+        kind: 'reactivation',
+        trigger: { type: 'reactivation' },
+      },
+    };
+  }
   if (path.startsWith('/campaigns/')) {
     const state: State = /\/(approve|reject)$/.test(path)
       ? 'pending_approval'
@@ -407,7 +420,7 @@ describe('S6 route coverage checker', () => {
   it('has a handwritten row for every mounted S6 route and no stale rows', () => {
     expect(missingRows(mounted)).toEqual([]);
     expect(staleRows(mounted.filter(isCampaignRoute))).toEqual([]);
-    expect(mounted.filter(isCampaignRoute)).toHaveLength(20);
+    expect(mounted.filter(isCampaignRoute)).toHaveLength(22);
   });
 });
 
@@ -488,6 +501,19 @@ describe('S6 handwritten permission column against single-permission actors', ()
 });
 
 describe('S6 in-scope permission holders', () => {
+  it.each([
+    { kind: 'reactivation', trigger: { type: 'reactivation' } },
+    { kind: 'drip', trigger: { type: 'segment_entry' } },
+  ])('previews $kind using actual in-scope account and segment references', async (mode) => {
+    const t = await target('POST /campaigns/eligibility-preview');
+    expect(codeOf(await hit('createQ1', t.method, t.url, { ...(t.body as object), ...mode }))).toBe(
+      '200',
+    );
+    expect(
+      codeOf(await hit('approveQ1', t.method, t.url, { ...(t.body as object), ...mode })),
+    ).toBe(forbidden);
+  });
+
   for (const route of routes) {
     it(`owner can call ${route} with a valid target`, async () => {
       const t = await target(route, true);

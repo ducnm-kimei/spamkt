@@ -1686,6 +1686,209 @@
         ],
         "type": "object"
       },
+      "CampaignEligibilityExclusionDto": {
+        "properties": {
+          "count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "enum": [
+              "no_thread",
+              "opted_out",
+              "open_conversation",
+              "recent_contact",
+              "frequency_cap"
+            ],
+            "type": "string"
+          }
+        },
+        "required": ["reason", "count"],
+        "type": "object"
+      },
+      "CampaignEligibilityPreviewBodyDto": {
+        "properties": {
+          "branchId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "channelAccountId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "description": "reactivation requires its matching trigger; drip requires segment_entry.",
+            "enum": ["reactivation", "drip"],
+            "type": "string"
+          },
+          "segmentId": {
+            "description": "Required and non-null for segment_entry.",
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/CampaignEligibilityTriggerDto"
+          }
+        },
+        "required": ["branchId", "channelAccountId", "kind", "trigger"],
+        "type": "object"
+      },
+      "CampaignEligibilityPreviewDto": {
+        "properties": {
+          "afterExclusions": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "exclusions": {
+            "items": {
+              "$ref": "#/components/schemas/CampaignEligibilityExclusionDto"
+            },
+            "maxItems": 5,
+            "type": "array"
+          },
+          "sample": {
+            "description": "Null outside customer.view; scoped names sanitized and phones always masked.",
+            "items": {
+              "$ref": "#/components/schemas/SegmentPreviewSampleDto"
+            },
+            "maxItems": 20,
+            "nullable": true,
+            "type": "array"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["total", "afterExclusions", "exclusions", "sample"],
+        "type": "object"
+      },
+      "CampaignEligibilityTriggerDto": {
+        "properties": {
+          "inactiveDays": {
+            "default": 60,
+            "description": "Reactivation only; segment_entry accepts only type.",
+            "maximum": 365,
+            "minimum": 30,
+            "type": "integer"
+          },
+          "type": {
+            "enum": ["reactivation", "segment_entry"],
+            "type": "string"
+          }
+        },
+        "required": ["type"],
+        "type": "object"
+      },
+      "CampaignEnrollmentListDto": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CampaignEnrollmentReadDto"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": ["items", "nextCursor"],
+        "type": "object"
+      },
+      "CampaignEnrollmentReadDto": {
+        "properties": {
+          "anchorAt": {
+            "description": "Null outside customer.view.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "currentStep": {
+            "maximum": 5,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "customerId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "endedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "description": "Null outside customer.view.",
+            "nullable": true,
+            "type": "string"
+          },
+          "phone": {
+            "description": "Always masked; null outside customer.view.",
+            "nullable": true,
+            "type": "string"
+          },
+          "shortId": {
+            "maxLength": 4,
+            "minLength": 4,
+            "type": "string"
+          },
+          "status": {
+            "enum": ["active", "completed", "stopped"],
+            "type": "string"
+          },
+          "stopReason": {
+            "enum": [
+              "opted_out",
+              "replied",
+              "booked",
+              "left_segment",
+              "merged",
+              "appointment_reverted",
+              "rebooked",
+              "campaign_ended",
+              "campaign_cancelled",
+              "steps_changed"
+            ],
+            "nullable": true,
+            "type": "string"
+          },
+          "triggerType": {
+            "enum": [
+              "appointment_completed",
+              "birthday",
+              "new_customer",
+              "segment_entry",
+              "reactivation"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "customerId",
+          "shortId",
+          "name",
+          "phone",
+          "triggerType",
+          "currentStep",
+          "status",
+          "stopReason",
+          "anchorAt",
+          "createdAt",
+          "endedAt"
+        ],
+        "type": "object"
+      },
       "CampaignHistoryDto": {
         "properties": {
           "actorUserId": {
@@ -17345,6 +17548,130 @@
         "x-route-access": "permission"
       }
     },
+    "/campaigns/eligibility-preview": {
+      "post": {
+        "operationId": "previewCampaignEligibility",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CampaignEligibilityPreviewBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignEligibilityPreviewDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body or unknown key (BAD_REQUEST), invalid preview kind, trigger or required segment (TRIGGER_INVALID)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing campaign.create (PERMISSION_DENIED) or plan without campaign (CAMPAIGN_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission campaign.create at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Branch, active account or segment missing, outside scope or in another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Preview continuous eligibility and safety exclusions without activating a campaign.",
+        "tags": ["campaign"],
+        "x-permission": "campaign.create",
+        "x-route-access": "permission"
+      }
+    },
     "/campaigns/{id}": {
       "get": {
         "operationId": "getCampaign",
@@ -17893,6 +18220,168 @@
           }
         ],
         "summary": "Cancel a campaign for good.",
+        "tags": ["campaign"],
+        "x-route-access": "authenticated"
+      }
+    },
+    "/campaigns/{id}/enrollments": {
+      "get": {
+        "operationId": "listCampaignEnrollments",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "reason",
+            "required": false,
+            "schema": {
+              "enum": [
+                "opted_out",
+                "replied",
+                "booked",
+                "left_segment",
+                "merged",
+                "appointment_reverted",
+                "rebooked",
+                "campaign_ended",
+                "campaign_cancelled",
+                "steps_changed"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "enum": ["active", "completed", "stopped"],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currentStep",
+            "required": false,
+            "schema": {
+              "maximum": 5,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignEnrollmentListDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid query, unknown key or malformed cursor (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing campaign.create or campaign.approve (PERMISSION_DENIED) or plan without campaign (CAMPAIGN_DISABLED)."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Campaign missing, outside scope or in another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying tenant resolution.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List public enrollments of one campaign in scope, newest first; phones always masked.",
         "tags": ["campaign"],
         "x-route-access": "authenticated"
       }

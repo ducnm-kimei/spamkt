@@ -610,10 +610,12 @@ describe('route access metadata', () => {
           'GET /campaigns/:id': 'authenticated',
           'GET /campaigns/:id/history': 'authenticated',
           'GET /campaigns/:id/recipients': 'authenticated',
+          'GET /campaigns/:id/enrollments': 'authenticated',
           'POST /campaigns/:id/cancel': 'authenticated',
           'POST /campaigns/:id/pause': 'authenticated',
           'POST /campaigns/:id/resume': 'authenticated',
           'POST /campaigns': 'permission:campaign.create',
+          'POST /campaigns/eligibility-preview': 'permission:campaign.create',
           'PATCH /campaigns/:id': 'permission:campaign.create',
           'POST /campaigns/:id/submit': 'permission:campaign.create',
           'GET /segments': 'permission:campaign.create',
@@ -704,6 +706,10 @@ describe('route access metadata', () => {
           'GET /notifications': 'authenticated', // S3-07c
           'GET /conversations/:id/quick-replies': 'permission:chat.send', // S3-08c
           'GET /customers': 'permission:customer.view',
+          'GET /customers/imports/template': 'permission:customer.import', // S7-14c/d
+          'POST /customers/imports': 'permission:customer.import',
+          'GET /customers/imports/:id': 'permission:customer.import',
+          'POST /customers/imports/:id/confirm': 'permission:customer.import',
           'GET /customers/:id': 'permission:customer.view', // S3-10b
           'GET /customers/duplicates': 'permission:customer.view', // S3-11f
           'GET /customers/:id/timeline': 'permission:customer.view', // S3-13a

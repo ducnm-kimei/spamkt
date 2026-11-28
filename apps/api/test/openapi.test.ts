@@ -283,9 +283,11 @@ describe('OpenAPI generation', () => {
       '/branches/{id}', // S1-12c
       '/branches/{id}/archive', // S1-12d
       '/campaigns', // S6
+      '/campaigns/eligibility-preview', // S7-06g
       '/campaigns/{id}',
       '/campaigns/{id}/approve',
       '/campaigns/{id}/cancel',
+      '/campaigns/{id}/enrollments',
       '/campaigns/{id}/history',
       '/campaigns/{id}/pause',
       '/campaigns/{id}/recipients',
@@ -321,6 +323,10 @@ describe('OpenAPI generation', () => {
       '/customer-tags/{id}',
       '/customers', // S3-10a
       '/customers/duplicates', // S3-11f
+      '/customers/imports', // S7-14c/d
+      '/customers/imports/template',
+      '/customers/imports/{id}',
+      '/customers/imports/{id}/confirm',
       '/customers/{id}', // S3-10b
       '/customers/{id}/appointments', // S4-07c
       '/customers/{id}/clinical', // S3-12e
@@ -826,6 +832,10 @@ describe('pagination schemas', () => {
         ...Object.keys(NOTE_MODELS),
         ...Object.keys(RECALLED_MODELS),
         ...Object.keys(CUSTOMER_MODELS),
+        'CustomerImportPreviewDto',
+        'CustomerImportRowErrorDto',
+        'CustomerImportStatusDto',
+        'CustomerImportStatusErrorDto',
         ...Object.keys(CLINICAL_MODELS), // S3-12d
         ...Object.keys(CUSTOMER_DEFINITION_MODELS),
         ...Object.keys(BOOKING_SERVICE_MODELS), // S4-05c
@@ -911,6 +921,12 @@ describe('pagination schemas', () => {
         // S6 campaign, segment
         'CampaignActionBodyDto',
         'CampaignDto',
+        'CampaignEligibilityExclusionDto',
+        'CampaignEligibilityPreviewBodyDto',
+        'CampaignEligibilityPreviewDto',
+        'CampaignEligibilityTriggerDto',
+        'CampaignEnrollmentListDto',
+        'CampaignEnrollmentReadDto',
         'CampaignHistoryDto',
         'CampaignHistoryListDto',
         'CampaignListDto',
@@ -919,6 +935,8 @@ describe('pagination schemas', () => {
         'CampaignRecipientListDto',
         'CampaignSettingsDto',
         'CampaignSettingsPatchDto',
+        'CampaignStepInputDto',
+        'CampaignTriggerInputDto',
         'CreateCampaignBodyDto',
         'CreateSegmentBodyDto',
         'PatchCampaignBodyDto',
@@ -951,6 +969,265 @@ describe('pagination schemas', () => {
     const page = schemaOf(doc, 'PageDto');
     expect(page?.required).toEqual(['items', 'nextCursor']);
     expect(page?.properties?.nextCursor).toMatchObject({ type: 'string', nullable: true });
+  });
+
+  it('documents exact continuous read contracts and only the supported campaign input fields', async () => {
+    const doc = await createOpenApiDocument();
+    type Input = Schema & {
+      format?: string;
+      default?: unknown;
+      properties?: Record<string, Input>;
+      items?: Input;
+      oneOf?: Input[];
+      anyOf?: Input[];
+      allOf?: Input[];
+      additionalProperties?: boolean | Input;
+    };
+    const resolve = (node: Input): Input => {
+      if (!node.$ref) return node;
+      expect(node.$ref.startsWith('#/components/schemas/')).toBe(true);
+      const target = doc.components?.schemas?.[node.$ref.split('/').pop()!] as Input | undefined;
+      expect(target, node.$ref).toBeDefined();
+      return target!;
+    };
+    const schema = (name: string) => {
+      const node = doc.components?.schemas?.[name] as Input | undefined;
+      expect(node, name).toBeDefined();
+      return node!;
+    };
+    // Exact field sets, rather than a forbidden-name regex; follow every composition and item.
+    const inspect = (root: Input, expected: Record<string, string[]>) => {
+      const found = new Map<string, Set<string>>();
+      const seen = new Set<string>();
+      const ids = new Set([
+        '$.branchId',
+        '$.channelAccountId',
+        '$.segmentId',
+        '$.trigger.serviceIds[]',
+      ]);
+      const walk = (raw: Input, path: string) => {
+        if (raw.$ref) {
+          const key = `${path}:${raw.$ref}`;
+          if (seen.has(key)) return;
+          seen.add(key);
+        }
+        const node = resolve(raw);
+        expect(node.additionalProperties, path).not.toBe(true);
+        expect(typeof node.additionalProperties === 'object', path).toBe(false);
+        const arms = [...(node.oneOf ?? []), ...(node.anyOf ?? []), ...(node.allOf ?? [])];
+        if (node.type === 'object')
+          expect(Boolean(node.properties) || arms.length > 0, path).toBe(true);
+        if (node.properties) {
+          const keys = found.get(path) ?? new Set<string>();
+          for (const [key, child] of Object.entries(node.properties)) {
+            keys.add(key);
+            walk(child, `${path}.${key}`);
+          }
+          found.set(path, keys);
+        }
+        for (const arm of arms) walk(arm, path);
+        if (node.items) walk(node.items, `${path}[]`);
+        if (node.format === 'uuid') expect(ids.has(path), `documented identity ${path}`).toBe(true);
+      };
+      walk(root, '$');
+      expect(
+        Object.fromEntries([...found].map(([path, keys]) => [path, [...keys].sort()])),
+      ).toEqual(
+        Object.fromEntries(
+          Object.entries(expected).map(([path, keys]) => [path, [...keys].sort()]),
+        ),
+      );
+    };
+    const trigger = ['type', 'serviceIds', 'delayMinutes', 'inactiveDays'];
+    const steps = ['delayDays', 'template'];
+    inspect(schema('CreateCampaignBodyDto'), {
+      $: [
+        'name',
+        'branchId',
+        'channelAccountId',
+        'segmentId',
+        'template',
+        'startsAt',
+        'kind',
+        'trigger',
+        'steps',
+        'endsAt',
+      ],
+      '$.trigger': trigger,
+      '$.steps[]': steps,
+    });
+    inspect(schema('PatchCampaignBodyDto'), {
+      $: ['version', 'name', 'segmentId', 'template', 'startsAt', 'trigger', 'steps', 'endsAt'],
+      '$.trigger': trigger,
+      '$.steps[]': steps,
+    });
+    inspect(schema('CampaignEligibilityPreviewBodyDto'), {
+      $: ['branchId', 'channelAccountId', 'segmentId', 'kind', 'trigger'],
+      '$.trigger': ['type', 'inactiveDays'],
+    });
+    const preview = doc.paths['/campaigns/eligibility-preview']?.post;
+    const enrollments = doc.paths['/campaigns/{id}/enrollments']?.get;
+    expect(preview?.operationId).toBe('previewCampaignEligibility');
+    expect(enrollments?.operationId).toBe('listCampaignEnrollments');
+    for (const operation of [preview, enrollments]) {
+      expect(operation).toBeDefined();
+      expect(operation!.responses['200']).toBeDefined();
+      expect(operation!.responses['201']).toBeUndefined();
+      for (const status of ['400', '401', '403', '404']) {
+        expect(operation!.responses[status]).toMatchObject({
+          content: {
+            [PROBLEM_CONTENT_TYPE]: { schema: { $ref: '#/components/schemas/ProblemDto' } },
+          },
+        });
+      }
+    }
+    expect(preview!.responses['422']).toBeDefined();
+    expect(JSON.stringify(preview!.responses['400'])).toContain('TRIGGER_INVALID');
+    expect(JSON.stringify(preview!.responses['422'])).toContain('CAMPAIGN_SEGMENT_UNAVAILABLE');
+    for (const operation of [preview!, enrollments!]) {
+      expect(JSON.stringify(operation.responses['403'])).toContain('CAMPAIGN_DISABLED');
+      expect(JSON.stringify(operation.responses['404'])).toContain('NOT_FOUND');
+    }
+    const previewInput = schema('CampaignEligibilityPreviewBodyDto');
+    expect(previewInput.required?.slice().sort()).toEqual([
+      'branchId',
+      'channelAccountId',
+      'kind',
+      'trigger',
+    ]);
+    expect(previewInput.properties?.kind).toMatchObject({
+      type: 'string',
+      enum: ['reactivation', 'drip'],
+    });
+    expect(previewInput.properties?.segmentId).toMatchObject({
+      type: 'string',
+      format: 'uuid',
+      nullable: true,
+    });
+    const previewTrigger = resolve(previewInput.properties!.trigger!);
+    expect(previewTrigger.properties?.type).toMatchObject({
+      enum: ['reactivation', 'segment_entry'],
+    });
+    expect(previewTrigger.properties?.inactiveDays).toMatchObject({
+      type: 'integer',
+      minimum: 30,
+      maximum: 365,
+      default: 60,
+    });
+    const previewResult = schema('CampaignEligibilityPreviewDto');
+    expect(Object.keys(previewResult.properties ?? {}).sort()).toEqual([
+      'afterExclusions',
+      'exclusions',
+      'sample',
+      'total',
+    ]);
+    for (const key of ['total', 'afterExclusions'])
+      expect(previewResult.properties?.[key]).toMatchObject({ type: 'integer', minimum: 0 });
+    expect(previewResult.properties?.sample).toMatchObject({
+      type: 'array',
+      nullable: true,
+      maxItems: 20,
+    });
+    expect(schema('CampaignEligibilityExclusionDto').properties?.reason).toMatchObject({
+      enum: ['no_thread', 'opted_out', 'open_conversation', 'recent_contact', 'frequency_cap'],
+    });
+    const parameters = (enrollments!.parameters ?? []).map((p) => {
+      expect('$ref' in p).toBe(false);
+      return p as { name: string; in: string; required?: boolean; schema?: Input };
+    });
+    expect(
+      parameters
+        .filter((p) => p.in === 'query')
+        .map((p) => p.name)
+        .sort(),
+    ).toEqual(['currentStep', 'cursor', 'limit', 'reason', 'status']);
+    const query = (name: string) => parameters.find((p) => p.in === 'query' && p.name === name);
+    expect(query('currentStep')).toMatchObject({
+      required: false,
+      schema: { type: 'integer', minimum: 1, maximum: 5 },
+    });
+    expect(query('limit')).toMatchObject({
+      required: false,
+      schema: { type: 'integer', minimum: 1, maximum: 50, default: 30 },
+    });
+    expect(query('cursor')).toMatchObject({
+      required: false,
+      schema: { type: 'string', maxLength: 200 },
+    });
+    expect(query('status')?.schema?.enum).toEqual(['active', 'completed', 'stopped']);
+    const stopReasons = [
+      'opted_out',
+      'replied',
+      'booked',
+      'left_segment',
+      'merged',
+      'appointment_reverted',
+      'rebooked',
+      'campaign_ended',
+      'campaign_cancelled',
+      'steps_changed',
+    ];
+    expect(query('reason')?.schema?.enum).toEqual(stopReasons);
+    const enrollment = schema('CampaignEnrollmentReadDto');
+    expect(Object.keys(enrollment.properties ?? {}).sort()).toEqual([
+      'anchorAt',
+      'createdAt',
+      'currentStep',
+      'customerId',
+      'endedAt',
+      'id',
+      'name',
+      'phone',
+      'shortId',
+      'status',
+      'stopReason',
+      'triggerType',
+    ]);
+    expect(enrollment.properties?.currentStep).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: 5,
+    });
+    expect(enrollment.properties?.status?.enum).toEqual(['active', 'completed', 'stopped']);
+    expect(enrollment.properties?.stopReason).toMatchObject({ enum: stopReasons, nullable: true });
+    for (const key of ['name', 'phone', 'anchorAt', 'endedAt'])
+      expect(enrollment.properties?.[key]?.nullable).toBe(true);
+    expect(enrollments!.responses['200']).toMatchObject({
+      content: {
+        'application/json': { schema: { $ref: '#/components/schemas/CampaignEnrollmentListDto' } },
+      },
+    });
+    expect(preview!.responses['200']).toMatchObject({
+      content: {
+        'application/json': {
+          schema: { $ref: '#/components/schemas/CampaignEligibilityPreviewDto' },
+        },
+      },
+    });
+    expect(
+      Object.entries(doc.paths).flatMap(([path, item]) =>
+        /\/campaigns\/\{id\}\/(recipients|enrollments)(\/|$)/.test(path)
+          ? ['post', 'put', 'patch', 'delete'].filter((method) => method in item)
+          : [],
+      ),
+    ).toEqual([]);
+    expect(
+      Object.keys(doc.paths).filter((path) => /^\/campaigns.*\/(export|report)(\/|$)/.test(path)),
+    ).toEqual([]);
+    // S7-06f's existing recipient metadata remains part of the mounted read contract.
+    const recipient = schema('CampaignRecipientDto');
+    expect(recipient.properties?.enrollmentId).toMatchObject({
+      type: 'string',
+      format: 'uuid',
+      nullable: true,
+    });
+    expect(recipient.properties?.stepNo).toMatchObject({ type: 'integer', minimum: 1, maximum: 5 });
+    for (const key of ['dueAt', 'repliedAt'])
+      expect(recipient.properties?.[key]).toMatchObject({
+        type: 'string',
+        format: 'date-time',
+        nullable: true,
+      });
   });
 });
 

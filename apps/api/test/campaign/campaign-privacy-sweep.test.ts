@@ -84,6 +84,10 @@ const CANARIES = [
   'CAMPAIGNSWEEP-',
   'private-note-campaign-sweep',
   PHONE_DIGITS,
+  'birthday:2026',
+  '1990-03-11',
+  '{"type":"new_customer","delayMinutes":10079}',
+  '{"type": "new_customer", "delayMinutes": 10079}',
 ];
 /** Only the count is asserted, so a failure cannot print private text. */
 const leaks = (text: string) => CANARIES.filter((canary) => text.includes(canary)).length;
@@ -322,6 +326,129 @@ async function drive(w: World) {
   await call(w, 'owner', 'POST', `/customers/${w.customer}/opt-in`, {
     reasonCode: 'entered_by_mistake',
   });
+  await continuousReads(w, segment.id);
+}
+
+/** S7-06g: stored config/enrollment canaries through both real read routes; no jobs or audits. */
+async function continuousReads(w: World, segment: string) {
+  const campaign = uuid();
+  const enrollment = uuid();
+  await withTenant(w.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO campaigns
+      (id, tenant_id, branch_id, channel_account_id, kind, name, segment_id, trigger, steps, ends_at, created_by)
+      VALUES (${campaign}, ${w.tenant}, ${w.branch}, ${w.account}, 'drip', ${CAMPAIGN_NAME}, ${segment},
+        '{"type":"new_customer","delayMinutes":10079}'::jsonb,
+        ${JSON.stringify([
+          { delayDays: 0, template: TEMPLATE },
+          { delayDays: 1, template: TEMPLATE },
+        ])}::jsonb,
+        now() + interval '30 days', ${w.actors.mgrQ1.userId})`);
+    await tx.execute(sql`UPDATE customers SET full_name = ${`Call ${PHONE}`}, birth_date = '1990-03-11'
+      WHERE id = ${w.customer}::uuid`);
+    await tx.execute(sql`INSERT INTO campaign_enrollments
+      (id, tenant_id, campaign_id, customer_id, source_key, trigger_type, anchor_at, current_step)
+      VALUES (${enrollment}, ${w.tenant}, ${campaign}, ${w.customer}, 'birthday:2026', 'birthday',
+        '2026-11-01T02:00:00Z', 2)`);
+    await tx.execute(sql`INSERT INTO campaign_enrollments
+      (id, tenant_id, campaign_id, customer_id, source_key, trigger_type, anchor_at,
+        status, stop_reason, ended_at, current_step)
+      VALUES (${uuid()}, ${w.tenant}, ${campaign}, ${w.customer}, 'birthday:2025', 'birthday',
+        '2025-11-01T02:00:00Z', 'excluded', 'baseline', '2025-11-01T02:00:00Z', 1)`);
+  });
+  w.campaignIds.push(campaign);
+  const snapshot = () =>
+    withTenant(w.tenant, async (tx) => {
+      const counts = [];
+      for (const table of [
+        'campaigns',
+        'segments',
+        'customers',
+        'campaign_enrollments',
+        'campaign_recipients',
+        'campaign_status_history',
+        'messages',
+        'outbox_events',
+        'audit_logs',
+        'notifications',
+      ])
+        counts.push({
+          table,
+          ...(
+            await tx.execute<{ n: number; digest: string }>(sql`
+      SELECT count(*)::int AS n,
+        md5(coalesce(string_agg(to_jsonb(r)::text, '' ORDER BY to_jsonb(r)::text), '')) AS digest
+      FROM ${sql.raw(table)} r`)
+          ).rows[0]!,
+        });
+      return counts;
+    });
+  const before = await snapshot();
+  try {
+    for (const key of ['owner', 'mgrQ1'] as const) {
+      const previewBody = {
+        branchId: w.branch,
+        channelAccountId: w.account,
+        segmentId: segment,
+        kind: 'drip',
+        trigger: { type: 'segment_entry' },
+      };
+      for (const [method, url, body] of [
+        ['POST', '/campaigns/eligibility-preview', previewBody],
+        [
+          'POST',
+          '/campaigns/eligibility-preview',
+          { ...previewBody, kind: 'reactivation', trigger: { type: 'reactivation' } },
+        ],
+        ['GET', `/campaigns/${campaign}/enrollments`, undefined],
+      ] as const) {
+        const response = (await call(w, key, method, url, body)) as unknown as {
+          total?: number;
+          items?: { id: string; name: string | null; phone: string | null }[];
+        };
+        expect(leaks(JSON.stringify(response)), 'continuous read: payload leak count').toBe(0);
+        if (method === 'GET') {
+          expect(response.items?.length, 'continuous read: visible enrollment count').toBe(1);
+          const row = response.items![0]!;
+          expect(Number(row.id === enrollment), 'continuous read: positive row count').toBe(1);
+          expect(
+            Number(row.name === 'Call 09xx xxx 678'),
+            'continuous read: sanitized name count',
+          ).toBe(1);
+          expect(Number(row.phone === '09xx xxx 678'), 'continuous read: masked phone count').toBe(
+            1,
+          );
+        } else if (body?.kind === 'drip') {
+          expect(response.total, 'continuous read: real candidate count').toBe(1);
+        }
+      }
+      await call(
+        w,
+        key,
+        'POST',
+        '/campaigns/eligibility-preview',
+        {
+          ...previewBody,
+          importBatchId: uuid(),
+          phones: [PHONE],
+        },
+        400,
+      );
+    }
+    expect(
+      Number(JSON.stringify(await snapshot()) !== JSON.stringify(before)),
+      'continuous read: changed store count',
+    ).toBe(0);
+    for (const [name, rows] of Object.entries(await stores(w)))
+      expect(
+        rows.filter((text) => leaks(text) > 0).length,
+        `${name}: continuous read leak count`,
+      ).toBe(0);
+  } finally {
+    await withTenant(w.tenant, (tx) =>
+      tx.execute(sql`UPDATE customers
+      SET full_name = ${CUSTOMER_NAME}, birth_date = NULL WHERE id = ${w.customer}::uuid`),
+    );
+  }
 }
 
 /** Whole rows, including outbox payloads. Tenant B is never read through A's context. */

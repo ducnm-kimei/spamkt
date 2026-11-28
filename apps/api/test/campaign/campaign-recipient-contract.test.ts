@@ -442,7 +442,7 @@ describe('S6 recipient HTTP contract', () => {
     ).toEqual([]);
   });
 
-  it('publishes recipient step/enrollment metadata without mounting the enrollment route', () => {
+  it('publishes recipient step/enrollment metadata with the enrollment route mounted (S7-06g)', () => {
     const operation = spec.paths['/campaigns/{id}/recipients']?.get;
     expect(operation).toBeDefined();
     const parameters = operation!.parameters ?? [];
@@ -473,9 +473,7 @@ describe('S6 recipient HTTP contract', () => {
         format: 'date-time',
         nullable: true,
       });
-    expect(mounted.some((route) => /\/campaigns\/:id\/enrollments(?:\/|$)/.test(route))).toBe(
-      false,
-    );
-    expect(spec.paths['/campaigns/{id}/enrollments']).toBeUndefined();
+    expect(mounted.some((route) => /\/campaigns\/:id\/enrollments(?:\/|$)/.test(route))).toBe(true);
+    expect(spec.paths['/campaigns/{id}/enrollments']).toBeDefined();
   });
 });

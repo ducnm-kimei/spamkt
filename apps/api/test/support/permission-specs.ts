@@ -532,6 +532,24 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // S6-08a: campaign drafts. The literal segment/campaign is none (404 after the permission
   // and scope gates). Four cases with scope and tenant: test/campaign/campaigns-http.test.ts.
   'GET /campaigns': { kind: 'none', anyOf: ['campaign.create', 'campaign.approve'] },
+  'POST /campaigns/eligibility-preview': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: ({ tenant, actor }) => ({
+      branchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+      channelAccountId: uuidv7(),
+      kind: 'reactivation',
+      trigger: { type: 'reactivation' },
+    }),
+    foreignBody: ({ foreign }) => ({
+      branchId: foreign.q1,
+      channelAccountId: uuidv7(),
+      kind: 'reactivation',
+      trigger: { type: 'reactivation' },
+    }),
+    note: 'Literal account is absent; seeded HTTP positives and all four cases: test/campaign/campaign-continuous-routes-http.test.ts.',
+  },
   'POST /campaigns': {
     kind: 'none',
     ok: 404,
@@ -635,6 +653,13 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
     note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaign-recipients-http.test.ts.',
+  },
+  'GET /campaigns/:id/enrollments': {
+    kind: 'none',
+    anyOf: ['campaign.create', 'campaign.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Literal campaign is absent; seeded HTTP positives and all four cases: test/campaign/campaign-continuous-routes-http.test.ts.',
   },
   'GET /campaigns/:id/history': {
     kind: 'none',
