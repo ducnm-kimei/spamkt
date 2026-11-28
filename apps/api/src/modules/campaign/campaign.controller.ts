@@ -38,6 +38,7 @@ import { CampaignTransitionService } from './campaign-transition.service.js';
 import { CampaignService } from './campaign.service.js';
 
 const STATUS = { type: String, enum: [...shared.CAMPAIGN_STATUSES] };
+const KIND = { type: String, enum: ['broadcast', 'event', 'drip', 'reactivation'] };
 const OBJECT = { type: 'object', additionalProperties: true, nullable: true } as const;
 const uuidOrNull = { type: String, format: 'uuid', nullable: true } as const;
 const timeOrNull = { type: String, format: 'date-time', nullable: true } as const;
@@ -74,11 +75,14 @@ export class CampaignDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ format: 'uuid' }) branchId!: string;
   @ApiProperty({ format: 'uuid' }) channelAccountId!: string;
-  @ApiProperty({ type: String, enum: ['broadcast'] }) kind!: string;
+  @ApiProperty(KIND) kind!: shared.CampaignDto['kind'];
   @ApiProperty({ type: String }) name!: string;
   @ApiProperty(STATUS) status!: string;
-  @ApiProperty({ format: 'uuid' }) segmentId!: string;
-  @ApiProperty({ type: String }) template!: string;
+  @ApiProperty({ ...uuidOrNull }) segmentId!: string | null;
+  @ApiProperty({ type: String, nullable: true }) template!: string | null;
+  @ApiPropertyOptional(OBJECT) trigger?: shared.CampaignTrigger | null;
+  @ApiPropertyOptional({ type: 'array', items: { type: 'object' }, nullable: true })
+  steps?: shared.CampaignStep[] | null;
   @ApiProperty(OBJECT) filterSnapshot!: Record<string, unknown> | null;
   @ApiProperty({ type: 'integer', nullable: true }) filterVersion!: number | null;
   @ApiProperty(OBJECT) rulesSnapshot!: Record<string, unknown> | null;
@@ -97,6 +101,9 @@ export class CampaignDto {
   @ApiProperty({ type: 'integer' }) version!: number;
   @ApiProperty({ format: 'date-time' }) createdAt!: string;
   @ApiProperty({ format: 'date-time' }) updatedAt!: string;
+  @ApiPropertyOptional(timeOrNull) endsAt?: string | null;
+  @ApiPropertyOptional(timeOrNull) segmentBaselineAt?: string | null;
+  @ApiPropertyOptional(timeOrNull) lastTickAt?: string | null;
   @ApiProperty({ type: CampaignRecipientCountsDto }) recipientCounts!: CampaignRecipientCountsDto;
 }
 const RECIPIENT_STATUS = { type: String, enum: [...shared.CAMPAIGN_RECIPIENT_STATUSES] };

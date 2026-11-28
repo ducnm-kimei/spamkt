@@ -31,6 +31,7 @@ import { tenantCampaignSettings } from './segment-preview.repository.js';
 
 type Actor = { tenantId: string; userId: string };
 type Row = repo.CampaignRow;
+type BroadcastRow = Extract<Row, { kind: 'broadcast' }>;
 type Changed = Extract<CampaignTransitionAudit, { action: 'campaign.config_changed' }>['after'];
 const C = shared.CAMPAIGN_ERROR_CODES;
 const fail = (status: number, code: string) => new AppException(status, code);
@@ -61,7 +62,7 @@ export class CampaignTransitionService {
     actor: Actor,
     need: 'create' | 'view' | 'approve',
     id: string,
-    fn: (tx: Tx, p: shared.EffectivePermissions, row: Row) => Promise<Row>,
+    fn: (tx: Tx, p: shared.EffectivePermissions, row: BroadcastRow) => Promise<Row>,
   ): Promise<Row> {
     return withTenant(actor.tenantId, async (tx) => {
       const p = await effectiveOf(tx, actor.userId);
@@ -71,6 +72,7 @@ export class CampaignTransitionService {
       await requireCampaignEnabled(tx);
       const row = await repo.findCampaign(tx, campaignViewWhere(p, actor.userId), id, true);
       if (row === undefined) throw scopedNotFound();
+      if (row.kind !== 'broadcast') throw fail(422, C.CAMPAIGN_KIND_UNAVAILABLE);
       return withVisibleRejection(p, actor.userId, await fn(tx, p, row));
     });
   }
@@ -214,7 +216,7 @@ export class CampaignTransitionService {
     c: AuditContext | undefined,
     m: {
       to: 'pending_approval' | 'paused' | 'cancelled';
-      before?: (tx: Tx, p: shared.EffectivePermissions, row: Row) => Promise<unknown>;
+      before?: (tx: Tx, p: shared.EffectivePermissions, row: BroadcastRow) => Promise<unknown>;
     },
   ) {
     const submit = m.to === 'pending_approval';
@@ -261,7 +263,7 @@ export class CampaignTransitionService {
    * Entering scheduled/running: account, start (approve/schedule only), live segment, recipient
    * limit, then the branch lock (after the row lock) and at most 5 scheduled|running per branch.
    */
-  private async enter(tx: Tx, row: Row, startRules: shared.CampaignSettings | null) {
+  private async enter(tx: Tx, row: BroadcastRow, startRules: shared.CampaignSettings | null) {
     if (!(await repo.channelAccountUsable(tx, row.channelAccountId, row.branchId)))
       throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
     const start = row.startsAt === null ? Number.NaN : Date.parse(row.startsAt);

@@ -3456,6 +3456,8 @@ export interface components {
       /** Format: uuid */
       createdBy: string;
       editedSinceApproval: boolean;
+      /** Format: date-time */
+      endsAt?: string | null;
       filterSnapshot: {
         [key: string]: unknown;
       } | null;
@@ -3463,7 +3465,9 @@ export interface components {
       /** Format: uuid */
       id: string;
       /** @enum {string} */
-      kind: 'broadcast';
+      kind: 'broadcast' | 'event' | 'drip' | 'reactivation';
+      /** Format: date-time */
+      lastTickAt?: string | null;
       name: string;
       /** @enum {string|null} */
       pauseReason: 'manual' | 'error_rate' | 'channel_down' | 'tenant_suspended' | null;
@@ -3476,8 +3480,10 @@ export interface components {
       rulesSnapshot: {
         [key: string]: unknown;
       } | null;
+      /** Format: date-time */
+      segmentBaselineAt?: string | null;
       /** Format: uuid */
-      segmentId: string;
+      segmentId: string | null;
       /** Format: date-time */
       startsAt: string | null;
       /** @enum {string} */
@@ -3491,7 +3497,11 @@ export interface components {
         | 'completed'
         | 'cancelled'
         | 'rejected';
-      template: string;
+      steps?: Record<string, never>[] | null;
+      template: string | null;
+      trigger?: {
+        [key: string]: unknown;
+      } | null;
       /** Format: date-time */
       updatedAt: string;
       version: number;

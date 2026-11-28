@@ -23,8 +23,11 @@ const RECIPIENT_COUNTS = sql`(SELECT jsonb_build_object('pending', count(*) FILT
 export const CAMPAIGN_PROJECTION = sql`campaigns.id::text AS id, campaigns.branch_id::text AS "branchId",
   campaigns.channel_account_id::text AS "channelAccountId", campaigns.kind, campaigns.name,
   campaigns.status, campaigns.segment_id::text AS "segmentId", campaigns.template,
+  campaigns.trigger, campaigns.steps,
   campaigns.filter_snapshot AS "filterSnapshot", campaigns.filter_version::int AS "filterVersion",
   campaigns.rules_snapshot AS "rulesSnapshot", ${iso(c('starts_at'))} AS "startsAt",
+  ${iso(c('ends_at'))} AS "endsAt", ${iso(c('segment_baseline_at'))} AS "segmentBaselineAt",
+  ${iso(c('last_tick_at'))} AS "lastTickAt",
   campaigns.created_by::text AS "createdBy", campaigns.approved_by::text AS "approvedBy",
   ${iso(c('approved_at'))} AS "approvedAt", campaigns.rejection_reason AS "rejectionReason",
   campaigns.paused_by::text AS "pausedBy", campaigns.pause_reason AS "pauseReason",
@@ -36,6 +39,14 @@ export const CAMPAIGN_PROJECTION = sql`campaigns.id::text AS id, campaigns.branc
 const strip = (row: Row): CampaignRow => {
   const rest: Partial<Row> = { ...row };
   delete rest.cursorAt;
+  if (rest.kind === 'broadcast') {
+    const optional = rest as Record<string, unknown>;
+    delete optional['trigger'];
+    delete optional['steps'];
+    delete optional['endsAt'];
+    delete optional['segmentBaselineAt'];
+    delete optional['lastTickAt'];
+  }
   return rest as CampaignRow;
 };
 const rowsOf = async (tx: Tx, query: SQL) => (await tx.execute<Row>(query)).rows;
