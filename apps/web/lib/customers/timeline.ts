@@ -12,6 +12,7 @@ export const TIMELINE_GROUPS = {
   all: undefined,
   messages: 'conversation_day',
   appointments: 'appointment',
+  campaign: 'campaign',
   notes: 'internal_note,customer_note',
   assignees: 'assignee',
   profile: 'profile_change,merge',

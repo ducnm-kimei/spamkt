@@ -130,6 +130,73 @@ describe('history tab', () => {
     );
   });
 
+  it('renders campaign items with and without a name, no links, server order', async () => {
+    script({
+      items: [
+        {
+          kind: 'campaign',
+          id: 'cp1',
+          at: NOW_ISO,
+          campaignName: 'Tri an thang 11',
+          status: 'sent',
+        },
+        {
+          kind: 'campaign',
+          id: 'cp2',
+          at: NOW_ISO,
+          campaignName: 'Tri an thang 11',
+          status: 'failed',
+        },
+        { kind: 'campaign', id: 'cp3', at: NOW_ISO, campaignName: null, status: 'sent' },
+        { kind: 'campaign', id: 'cp4', at: NOW_ISO, campaignName: null, status: 'failed' },
+        {
+          kind: 'appointment',
+          id: uid(81),
+          at: NOW_ISO,
+          serviceName: 'Chăm sóc da',
+          status: 'pending',
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    renderScreen(<CustomerProfile id={ID} />);
+    await user.click(await screen.findByRole('tab', { name: 'Lịch sử' }));
+    expect(await screen.findByText('Campaign · Tri an thang 11 · Đã gửi')).toBeTruthy();
+    expect(screen.getByText('Campaign · Tri an thang 11 · Gửi lỗi')).toBeTruthy();
+    expect(screen.getByText('Campaign · Đã gửi')).toBeTruthy();
+    expect(screen.getByText('Campaign · Gửi lỗi')).toBeTruthy();
+    expect(screen.queryByText(/null|undefined/)).toBeNull();
+    const text = document.body.textContent ?? '';
+    expect(text.indexOf('Campaign · Gửi lỗi')).toBeLessThan(text.indexOf('Lịch hẹn · Chăm sóc da'));
+    expect(screen.getAllByRole('link', { name: 'Mở lịch hẹn' })).toHaveLength(1);
+    expect(screen.queryByRole('link', { name: 'Mở hộp chat' })).toBeNull();
+  });
+
+  it('filters by campaign and shows the empty sentence', async () => {
+    const calls = mockApi((call: Call) => {
+      if (call.path === '/me') return json(meWith(['customer.view', 'chat.view']));
+      if (call.path === `/customers/${ID}`) return json(profile());
+      if (call.path === `/customers/${ID}/timeline`) {
+        return json({
+          items: call.search.includes('kinds=campaign') ? [] : ITEMS,
+          nextCursor: null,
+        });
+      }
+      return json({}, 404);
+    });
+    const user = userEvent.setup();
+    renderScreen(<CustomerProfile id={ID} />);
+    await user.click(await screen.findByRole('tab', { name: 'Lịch sử' }));
+    await user.selectOptions(await screen.findByLabelText('Lọc'), 'Campaign');
+    await waitFor(() =>
+      expect(
+        calls.some((c) => c.path.endsWith('/timeline') && c.search.includes('kinds=campaign')),
+      ).toBe(true),
+    );
+    expect(calls.some((c) => c.search.includes('kinds=appointment'))).toBe(false);
+    expect(await screen.findByText('Chưa có hoạt động nào.')).toBeTruthy();
+  });
+
   it('omits an unrecognized appointment status and keeps the detail link', async () => {
     script({
       items: [
