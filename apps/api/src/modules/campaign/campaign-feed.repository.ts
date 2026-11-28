@@ -55,6 +55,26 @@ export async function lineageAlreadyReached(tx: Tx, campaignId: string, customer
   return rows[0]?.found === true;
 }
 
+/** A merge-lineage profile already reached this exact continuous step for the same enrollment
+ * source (birthday years are distinct); a later step remains eligible. */
+export async function lineageStepReached(
+  tx: Tx,
+  campaignId: string,
+  customerId: string,
+  sourceKey: string,
+  stepNo: number,
+) {
+  const { rows } = await tx.execute<{ found: boolean }>(sql`SELECT EXISTS (
+    SELECT 1 FROM campaign_recipients q JOIN customers c
+      ON c.tenant_id = q.tenant_id AND c.id = q.customer_id
+    JOIN campaign_enrollments e ON e.tenant_id = q.tenant_id AND e.id = q.enrollment_id
+    WHERE q.campaign_id = ${campaignId}::uuid AND q.customer_id <> ${customerId}::uuid
+      AND c.merged_into_id = ${customerId}::uuid AND e.source_key = ${sourceKey}
+      AND q.step_no = ${stepNo} AND q.message_id IS NOT NULL
+      AND ${COUNTS_AS_SENT('q.')}) AS found`);
+  return rows[0]?.found === true;
+}
+
 /** Pending recipients read per feed tick. */
 export const FEED_BATCH = 20;
 

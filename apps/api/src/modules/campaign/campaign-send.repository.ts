@@ -5,18 +5,20 @@
 // recipient (skipped(reason) or back to pending). A dropped recipient never has a messages row.
 // With `checkOnly` it stops where the message would be made (the runner rechecks before it takes
 // the limiter, so a dropped recipient never holds the account's gap).
-// Lock order (the feed's, campaign-feed.repository.ts): campaigns FOR SHARE → the recipient's
-// customer FOR NO KEY UPDATE → campaign_recipients FOR UPDATE → the customer's user threads FOR
-// UPDATE (ordered by id) → messages; none on channel_accounts (zalo-channel gotcha #456). The
-// customer lock serializes with a merge (which locks both customers before moving conversations)
-// and with ingest; the thread locks serialize with a staff reply (writeQueued locks its
-// conversation). Every fact (merged, thread owner, same campaign on the lineage, opt-out, open
-// thread, 24h contact) is read after those locks, so the checks and the message see the same
-// profile and threads.
+// Lock order (decision 42): campaigns FOR SHARE → the recipient's customer FOR NO KEY UPDATE →
+// campaign_enrollments FOR UPDATE (continuous only) → campaign_recipients FOR UPDATE → the
+// customer's user threads FOR UPDATE (ordered by id) → messages; none on channel_accounts
+// (zalo-channel gotcha #456). The customer lock serializes with a merge (which locks both customers
+// before moving conversations) and with ingest; the thread locks serialize with a staff reply
+// (writeQueued locks its conversation). Every fact (merged, thread owner, same campaign step on the
+// lineage, opt-out, open thread, 24h contact) is read after those locks, so checks and message
+// creation see the same profile and threads.
 import {
   type CampaignDeferReason,
   type CampaignSkipReason,
+  type EnrollmentStopReason,
   campaignCustomerName,
+  decideStepSend,
   decideRecipient,
   effectiveBookingSettings,
   publicBookingUrl,
@@ -35,12 +37,24 @@ import {
   CAMPAIGN_QUEUED_MAX_MS,
   feedRules,
   lineageAlreadyReached,
+  lineageStepReached,
 } from './campaign-feed.repository.js';
 import { contactFacts } from './segment-preview.repository.js';
 
 /** The campaign message key of one recipient (decision 42): UUID v5 of (campaign, customer). */
 export const campaignExternalMessageId = (campaignId: string, customerId: string) =>
   uuidv5(`${campaignId.toLowerCase()}/${customerId.toLowerCase()}`, uuidv5.URL).toLowerCase();
+
+/** The campaign message key of one continuous enrollment step. */
+export const campaignStepExternalMessageId = (
+  campaignId: string,
+  enrollmentId: string,
+  stepNo: number,
+) =>
+  uuidv5(
+    `${campaignId.toLowerCase()}/${enrollmentId.toLowerCase()}/${stepNo}`,
+    uuidv5.URL,
+  ).toLowerCase();
 
 const ISO_US = (col: string) =>
   sql.raw(`to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`);
@@ -60,11 +74,14 @@ export async function peekCampaignRecipient(
   const { rows } = await tx.execute<{
     campaign: string;
     customer: string;
+    enrollment: string | null;
+    stepNo: number | null;
     account: string;
     status: string;
     messageId: string | null;
     messageSentAt: string | null;
   }>(sql`SELECT campaign_id::text AS campaign, customer_id::text AS customer,
+      enrollment_id::text AS enrollment, step_no AS "stepNo",
       channel_account_id::text AS account, status, message_id::text AS "messageId",
       ${ISO_US('message_sent_at')} AS "messageSentAt"
     FROM campaign_recipients WHERE id = ${recipientId}::uuid`);
@@ -74,7 +91,17 @@ export async function peekCampaignRecipient(
   if (r.status !== 'queued') return { kind: 'gone' };
   if (r.messageId !== null && r.messageSentAt !== null)
     return { kind: 'settle', messageId: r.messageId, messageSentAt: r.messageSentAt };
-  return { kind: 'ready', externalMessageId: campaignExternalMessageId(r.campaign, r.customer) };
+  if (r.enrollment !== null) {
+    if (r.stepNo === null) return { kind: 'gone' };
+    return {
+      kind: 'ready',
+      externalMessageId: campaignStepExternalMessageId(r.campaign, r.enrollment, r.stepNo),
+    };
+  }
+  return {
+    kind: 'ready',
+    externalMessageId: campaignExternalMessageId(r.campaign, r.customer),
+  };
 }
 
 export type PrepareResult =
@@ -90,7 +117,10 @@ export type PrepareResult =
 type CampaignLock = {
   kind: string;
   status: string;
-  template: string;
+  template: string | null;
+  trigger: { type: string } | null;
+  steps: { template: string }[] | null;
+  endsAtMs: number;
   linkOrigin: string | null;
   createdBy: string;
   branchId: string;
@@ -102,6 +132,7 @@ type RecipientLock = {
   customer: string;
   conversation: string | null;
   status: string;
+  dueAtMs: number;
   messageId: string | null;
   messageSentAt: string | null;
   expired: boolean;
@@ -133,7 +164,13 @@ export async function expireCampaignRecipient(
 async function skipped(
   tx: Tx,
   recipientId: string,
-  reason: CampaignSkipReason | CampaignDeferReason,
+  reason:
+    | CampaignSkipReason
+    | CampaignDeferReason
+    | 'expired'
+    | 'campaign_ended'
+    | 'steps_changed'
+    | EnrollmentStopReason,
   retryOf?: string,
 ) {
   const message =
@@ -185,25 +222,41 @@ export async function prepareCampaignSend(
   },
 ): Promise<PrepareResult> {
   const { recipientId, accountId, now, retryOf } = input;
-  const skip = (reason: CampaignSkipReason | CampaignDeferReason) =>
-    skipped(tx, recipientId, reason, retryOf);
+  const skip = (
+    reason:
+      | CampaignSkipReason
+      | CampaignDeferReason
+      | 'expired'
+      | 'campaign_ended'
+      | 'steps_changed'
+      | EnrollmentStopReason,
+  ) => skipped(tx, recipientId, reason, retryOf);
   const defer = () =>
     retryOf === undefined ? backToPending(tx, recipientId) : ({ kind: 'wait' } as const);
-  const head = await tx.execute<{ campaign: string; customer: string }>(sql`SELECT
-      campaign_id::text AS campaign, customer_id::text AS customer
+  const head = await tx.execute<{
+    campaign: string;
+    customer: string;
+    enrollment: string | null;
+    stepNo: number | null;
+  }>(sql`SELECT campaign_id::text AS campaign, customer_id::text AS customer,
+      enrollment_id::text AS enrollment, step_no AS "stepNo"
     FROM campaign_recipients
     WHERE id = ${recipientId}::uuid AND channel_account_id = ${accountId}::uuid`);
   const campaignId = head.rows[0]?.campaign;
   const customerId = head.rows[0]?.customer;
+  const enrollmentId = head.rows[0]?.enrollment ?? null;
+  const stepNo = head.rows[0]?.stepNo ?? null;
   if (campaignId === undefined || customerId === undefined) return { kind: 'gone' };
 
-  const locked = await tx.execute<CampaignLock>(sql`SELECT kind, status, template,
+  const locked = await tx.execute<CampaignLock>(sql`SELECT kind, status, template, trigger, steps,
+      (extract(epoch FROM ends_at) * 1000)::float8 AS "endsAtMs",
       link_origin AS "linkOrigin", created_by::text AS "createdBy", branch_id::text AS "branchId",
       rules_snapshot AS "rulesSnapshot"
     FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`);
   const campaign = locked.rows[0];
   if (campaign === undefined) return { kind: 'gone' };
-  if (campaign.kind !== 'broadcast') return { kind: 'gone' };
+  const continuous = campaign.kind !== 'broadcast';
+  if (continuous !== (enrollmentId !== null)) return { kind: 'gone' };
 
   // Lock first, then read: a merge committed while this waited is seen (READ COMMITTED re-reads
   // the locked row), so a merged profile is never sent to.
@@ -217,11 +270,29 @@ export async function prepareCampaignSend(
   const customer = person.rows[0];
   if (customer === undefined) return { kind: 'gone' };
 
+  let sourceKey: string | null = null;
+  let enrollmentStatus: string | null = null;
+  let enrollmentStopReason: EnrollmentStopReason | null = null;
+  if (continuous) {
+    const enrollment = await tx.execute<{
+      status: string;
+      stopReason: EnrollmentStopReason | null;
+      sourceKey: string;
+    }>(sql`SELECT status, stop_reason AS "stopReason", source_key AS "sourceKey"
+      FROM campaign_enrollments WHERE id = ${enrollmentId}::uuid FOR UPDATE`);
+    const lockedEnrollment = enrollment.rows[0];
+    if (lockedEnrollment === undefined) return { kind: 'gone' };
+    sourceKey = lockedEnrollment.sourceKey;
+    enrollmentStatus = lockedEnrollment.status;
+    enrollmentStopReason = lockedEnrollment.stopReason;
+  }
+
   const held =
     await tx.execute<RecipientLock>(sql`SELECT current_setting('app.tenant_id') AS tenant,
       campaign_id::text AS campaign, customer_id::text AS customer,
       conversation_id::text AS conversation, status, message_id::text AS "messageId",
       ${ISO_US('message_sent_at')} AS "messageSentAt",
+      (extract(epoch FROM due_at) * 1000)::float8 AS "dueAtMs",
       queued_at < clock_timestamp() - ${CAMPAIGN_QUEUED_MAX_MS}::bigint * interval '1 millisecond'
         AS expired
     FROM campaign_recipients
@@ -236,17 +307,17 @@ export async function prepareCampaignSend(
     return { kind: 'settle', messageId: r.messageId, messageSentAt: r.messageSentAt };
   // Cancelled or completed first: the reason says why it was never sent, even past the bound.
   if (campaign.status === 'cancelled') return skip('campaign_cancelled');
-  if (campaign.status === 'completed') return skip('campaign_completed');
+  if (campaign.status === 'completed')
+    return skip(continuous ? 'campaign_ended' : 'campaign_completed');
   if (r.expired && retryOf === undefined) return skip('send_expired');
-  // Paused keeps its audience (an edit moves the campaign to pending_approval): back to the feed,
-  // which picks the recipient up on resume.
+  if (continuous && enrollmentStatus !== 'active')
+    return enrollmentStopReason === null ? { kind: 'gone' } : skip(enrollmentStopReason);
+  if (continuous && campaign.endsAtMs <= now) return skip('campaign_ended');
+  // Paused keeps its audience: back to the feed, which picks the recipient up on resume.
   if (campaign.status === 'paused' || campaign.status === 'auto_paused') return defer();
-  // Draft, pending_approval, rejected, scheduled: the campaign was edited since this recipient was
-  // queued and its audience may have changed. skipPendingRecipients already skips queued rows
-  // without a message on an audience change; this covers any edit it did not reach: skipped
-  // audience_changed here, and the snapshot at the next start puts it back to pending when it is
-  // still in the audience (snapshotRecipients), never otherwise.
-  if (campaign.status !== 'running') return skip('audience_changed');
+  // Continuous campaigns wait for a non-running state to return to running; broadcast edits can
+  // change the audience, so preserve their audience_changed skip.
+  if (campaign.status !== 'running') return continuous ? defer() : skip('audience_changed');
   if (!(await campaignGate(tx))) return defer();
 
   const account = await tx.execute<{ lifecycle: string }>(
@@ -265,11 +336,19 @@ export async function prepareCampaignSend(
   const thread = await tx.execute<{ customer: string | null }>(sql`SELECT
       customer_id::text AS customer FROM conversations WHERE id = ${r.conversation}::uuid`);
   if (thread.rows[0]?.customer !== r.customer) return skip('merged');
-  if (await lineageAlreadyReached(tx, campaignId, r.customer)) return skip('merged');
+  if (continuous && stepNo === null) return skip('steps_changed');
+  const template = continuous ? campaign.steps?.[stepNo! - 1]?.template : campaign.template;
+  if (template === undefined || template === null) return skip('steps_changed');
+  if (
+    continuous
+      ? await lineageStepReached(tx, campaignId, r.customer, sourceKey!, stepNo!)
+      : await lineageAlreadyReached(tx, campaignId, r.customer)
+  )
+    return skip('merged');
 
   const [facts] = await contactFacts(tx, [r.customer], accountId);
   const lastContact = facts?.lastContactAt ?? null;
-  const decision = decideRecipient({
+  const decisionInput = {
     now,
     rules: await feedRules(tx, campaign),
     merged: customer.merged,
@@ -278,10 +357,20 @@ export async function prepareCampaignSend(
     conversationStatuses: facts?.statuses ?? [],
     lastContactAt: lastContact === null ? null : Number(lastContact),
     queuedAtTimes: [],
-  });
+  };
+  const decision =
+    continuous && retryOf === undefined
+      ? decideStepSend({
+          ...decisionInput,
+          dueAt: r.dueAtMs,
+          sameLocalDayOnly: campaign.trigger?.type === 'birthday' && stepNo === 1,
+        })
+      : decideRecipient(decisionInput);
   if (decision.action === 'skip') return skip(decision.reason);
-  if (decision.action === 'defer')
-    return retryOf === undefined ? backToPending(tx, recipientId) : skip(decision.reason);
+  if (decision.action === 'defer') {
+    if (retryOf === undefined) return backToPending(tx, recipientId);
+    return decision.reason === 'not_due' ? { kind: 'wait' } : skip(decision.reason);
+  }
   if (retryOf !== undefined) return { kind: 'ready' };
 
   const branch = await tx.execute<{ name: string }>(
@@ -290,7 +379,7 @@ export async function prepareCampaignSend(
   // The token is made first and the link inserted only once the text renders, so a skipped
   // recipient never leaves a live booking link.
   let link: ReturnType<typeof newCampaignLinkToken> | null = null;
-  if (templateUsesBookingLink(campaign.template)) {
+  if (templateUsesBookingLink(template)) {
     const tenant = await tx.execute<{ settings: unknown }>(
       sql`SELECT settings FROM tenants WHERE id = current_setting('app.tenant_id')::uuid`,
     );
@@ -299,7 +388,7 @@ export async function prepareCampaignSend(
       return skipped(tx, recipientId, 'link_unavailable');
     link = newCampaignLinkToken();
   }
-  const rendered = renderCampaignTemplate(campaign.template, {
+  const rendered = renderCampaignTemplate(template, {
     customerName: campaignCustomerName(customer.fullName, customer.displayName),
     branchName: branch.rows[0]?.name ?? '',
     bookingLink:
@@ -324,7 +413,9 @@ export async function prepareCampaignSend(
     tenantId: r.tenant,
     conversationId: r.conversation,
     accountId,
-    externalMessageId: campaignExternalMessageId(campaignId, r.customer),
+    externalMessageId: continuous
+      ? campaignStepExternalMessageId(campaignId, enrollmentId!, stepNo!)
+      : campaignExternalMessageId(campaignId, r.customer),
     text: rendered.text,
   });
   await tx.execute(sql`UPDATE campaign_recipients SET message_id = ${id}::uuid,
