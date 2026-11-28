@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { E164_PHONE_PATTERN, isWellFormedText } from './auth.ts';
 import type { ErrorCode } from './errors.ts';
 import { INBOX_CONVERSATION_STATUSES } from './inbox.ts';
+import { MASKED_PHONE } from './me.ts';
 
 export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking', 'import'] as const;
 export const CUSTOMER_TIERS = ['new', 'loyal', 'vip'] as const;
@@ -315,3 +316,106 @@ export const customerDuplicateListSchema = z.strictObject({
   items: z.array(customerDuplicateSchema).max(CUSTOMER_DUPLICATES_MAX),
 });
 export type CustomerDuplicateList = z.infer<typeof customerDuplicateListSchema>;
+
+// S7-14 import: a fixed-column XLSX template, a preview, then a confirmed background job. Every
+// response carries ids, counts, closed codes and at most a masked phone (preview only): never a
+// name, phone, branch or tag value read from the file.
+/** Template columns, in this order (no Zalo ID, note, consent, opt-out or assignee column). */
+export const CUSTOMER_IMPORT_HEADERS = [
+  'Họ tên',
+  'SĐT',
+  'Ngày sinh',
+  'Giới tính',
+  'Nhãn',
+  'Cơ sở chính',
+] as const;
+/** Per-row rejection codes; `phone_exists` is decided against the database, the rest in memory. */
+export const CUSTOMER_IMPORT_ROW_ERRORS = [
+  'name_required',
+  'name_invalid',
+  'phone_invalid',
+  'phone_exists',
+  'phone_duplicate_file',
+  'birth_date_invalid',
+  'gender_invalid',
+  'tag_unknown',
+  'branch_required',
+  'branch_invalid',
+] as const;
+export type CustomerImportRowError = (typeof CUSTOMER_IMPORT_ROW_ERRORS)[number];
+/** Same values as the customer_imports.status CHECK (migration 0073). */
+export const CUSTOMER_IMPORT_STATUSES = [
+  'previewed',
+  'running',
+  'completed',
+  'failed',
+  'expired',
+] as const;
+export type CustomerImportStatusValue = (typeof CUSTOMER_IMPORT_STATUSES)[number];
+/** Business error codes of the import routes (kept apart from CUSTOMER_ERROR_CODES). */
+export const CUSTOMER_IMPORT_ERROR_CODES = {
+  /** 400: not a readable workbook with the template headers, or over the size/row limits. */
+  IMPORT_FILE_INVALID: 'IMPORT_FILE_INVALID',
+  /** 409: another import of this spa is being previewed or run. */
+  IMPORT_IN_PROGRESS: 'IMPORT_IN_PROGRESS',
+  /** 429: too many imports in the window. */
+  IMPORT_LIMIT: 'IMPORT_LIMIT',
+  /** 410: the uploaded file expired before confirmation. */
+  IMPORT_EXPIRED: 'IMPORT_EXPIRED',
+} as const satisfies Record<string, ErrorCode>;
+export type CustomerImportErrorCode =
+  (typeof CUSTOMER_IMPORT_ERROR_CODES)[keyof typeof CUSTOMER_IMPORT_ERROR_CODES];
+
+const importCount = z.int().min(0);
+/**
+ * `row` is the real sheet row number (header = 1). The 5,000 limit counts data rows only, and
+ * blank rows may sit between them, so any row of a sheet (up to 1,048,576) is possible.
+ */
+const importRow = z.int().min(2).max(1_048_576);
+const importRowCode = z.enum(CUSTOMER_IMPORT_ROW_ERRORS);
+export const customerImportRowErrorSchema = z
+  .strictObject({
+    row: importRow,
+    code: importRowCode,
+    /** Preview only, on `phone_exists` only, exactly what maskPhone produces (`09xx xxx 123`). */
+    phoneMasked: z.string().regex(MASKED_PHONE).optional(),
+  })
+  .refine((value) => value.phoneMasked === undefined || value.code === 'phone_exists', {
+    path: ['phoneMasked'],
+    message: 'phoneMasked is only allowed on phone_exists',
+  });
+export type CustomerImportRowErrorItem = z.infer<typeof customerImportRowErrorSchema>;
+const IMPORT_ERRORS_MAX = 500;
+/** POST answer: the preview of an uploaded file, before anything is written. */
+export const customerImportPreviewSchema = z.strictObject({
+  id: z.uuid(),
+  status: z.literal('previewed'),
+  rowCount: importCount,
+  valid: importCount,
+  duplicate: importCount,
+  invalid: importCount,
+  errors: z.array(customerImportRowErrorSchema).max(IMPORT_ERRORS_MAX),
+  fileExpiresAt: z.iso.datetime(),
+});
+export type CustomerImportPreview = z.infer<typeof customerImportPreviewSchema>;
+/** GET and confirm answer; row errors carry no phone, even masked. */
+export const customerImportStatusSchema = z.strictObject({
+  id: z.uuid(),
+  status: z.enum(CUSTOMER_IMPORT_STATUSES),
+  rowCount: importCount,
+  preview: z.strictObject({ valid: importCount, duplicate: importCount, invalid: importCount }),
+  processedRows: importCount,
+  created: importCount,
+  duplicate: importCount,
+  invalid: importCount,
+  errors: z.array(z.strictObject({ row: importRow, code: importRowCode })).max(IMPORT_ERRORS_MAX),
+  failureCode: z
+    .string()
+    .regex(/^[a-z][a-z0-9_]{0,63}$/)
+    .nullable(),
+  createdAt: z.iso.datetime(),
+  confirmedAt: z.iso.datetime().nullable(),
+  completedAt: z.iso.datetime().nullable(),
+  fileExpiresAt: z.iso.datetime(),
+});
+export type CustomerImportStatus = z.infer<typeof customerImportStatusSchema>;
