@@ -3595,6 +3595,20 @@ export interface components {
       sendWindowEnd?: string;
       sendWindowStart?: string;
     };
+    CampaignTimelineItemDto: {
+      /** Format: date-time */
+      at: string;
+      campaignName: string | null;
+      /** Format: uuid */
+      id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'CampaignTimelineItemDto';
+      /** @enum {string} */
+      status: 'sent' | 'failed';
+    };
     CancelAppointmentDto: {
       note?: string;
       /** @enum {string} */
@@ -4533,6 +4547,7 @@ export interface components {
         | components['schemas']['CustomerNoteTimelineItemDto']
         | components['schemas']['AssigneeTimelineItemDto']
         | components['schemas']['MergeTimelineItemDto']
+        | components['schemas']['CampaignTimelineItemDto']
         | components['schemas']['ConsentTimelineItemDto']
         | components['schemas']['ProfileChangeTimelineItemDto']
         | components['schemas']['ConversationDayTimelineItemDto']

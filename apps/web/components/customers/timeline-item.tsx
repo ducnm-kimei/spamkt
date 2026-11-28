@@ -5,6 +5,7 @@ import {
   CalendarDays,
   ClipboardList,
   GitMerge,
+  Megaphone,
   MessageCircle,
   ShieldCheck,
   StickyNote,
@@ -41,6 +42,7 @@ const ICONS: Record<TimelineItem['kind'], LucideIcon> = {
   merge: GitMerge,
   consent: ShieldCheck,
   clinical: ClipboardList,
+  campaign: Megaphone,
 };
 
 export function TimelineEntry({
@@ -111,6 +113,14 @@ export function TimelineEntry({
         by: item.recordedBy.name,
       });
       break;
+    case 'campaign': {
+      const status = t(`item.campaignStatus.${item.status}`);
+      text =
+        item.campaignName === null
+          ? t('item.campaignAnon', { status })
+          : t('item.campaign', { name: item.campaignName, status });
+      break;
+    }
     case 'clinical':
       text = t('item.clinical');
       break;

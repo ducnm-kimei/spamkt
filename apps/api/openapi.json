@@ -1938,6 +1938,34 @@
         },
         "type": "object"
       },
+      "CampaignTimelineItemDto": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "campaignName": {
+            "maxLength": 200,
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["campaign"],
+            "type": "string"
+          },
+          "status": {
+            "enum": ["sent", "failed"],
+            "type": "string"
+          }
+        },
+        "required": ["kind", "id", "at", "campaignName", "status"],
+        "type": "object"
+      },
       "CancelAppointmentDto": {
         "properties": {
           "note": {
@@ -4491,6 +4519,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/MergeTimelineItemDto"
+                },
+                {
+                  "$ref": "#/components/schemas/CampaignTimelineItemDto"
                 },
                 {
                   "$ref": "#/components/schemas/ConsentTimelineItemDto"
@@ -25606,7 +25637,7 @@
             "name": "kinds",
             "required": false,
             "schema": {
-              "description": "Comma-separated, no repeats; absent: every kind. Of: appointment, assignee, clinical, consent, conversation_day, customer_note, internal_note, merge, profile_change.",
+              "description": "Comma-separated, no repeats; absent: every kind. Of: appointment, assignee, campaign, clinical, consent, conversation_day, customer_note, internal_note, merge, profile_change.",
               "maxLength": 200,
               "type": "string"
             }

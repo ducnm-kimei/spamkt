@@ -1,7 +1,7 @@
 // S3-13a; US-CUS-07: the customer timeline, newest first, merged from one source per item kind.
 // Every item kind is filtered by its own permission on the server; phones in item text are
 // always masked. Later phases add item variants here (S3-13b: assignee, merge, consent,
-// profile_change; S3-13c: conversation_day, internal_note; S3-13d: clinical).
+// profile_change; S3-13c: conversation_day, internal_note; S3-13d: clinical; S7-13: campaign).
 import { z } from 'zod';
 import { CUSTOMER_ASSIGNEE_KINDS, CUSTOMER_STAGES, CUSTOMER_TIERS } from './customers.ts';
 
@@ -9,6 +9,7 @@ import { CUSTOMER_ASSIGNEE_KINDS, CUSTOMER_STAGES, CUSTOMER_TIERS } from './cust
 export const TIMELINE_KINDS = [
   'appointment',
   'assignee',
+  'campaign',
   'clinical',
   'consent',
   'conversation_day',
@@ -149,11 +150,22 @@ export const clinicalItemSchema = z.strictObject({
 });
 export type ClinicalItem = z.infer<typeof clinicalItemSchema>;
 
+// S7-13: a campaign message sent or failed to the customer (any merged profile); no content.
+export const campaignItemSchema = z.strictObject({
+  kind: z.literal('campaign'),
+  ...itemBase,
+  /** null: the viewer holds neither campaign.create nor campaign.approve over the campaign's branch. */
+  campaignName: upTo(200).nullable(),
+  status: z.enum(['sent', 'failed']),
+});
+export type CampaignItem = z.infer<typeof campaignItemSchema>;
+
 export const timelineItemSchema = z.discriminatedUnion('kind', [
   appointmentItemSchema,
   customerNoteItemSchema,
   assigneeItemSchema,
   mergeItemSchema,
+  campaignItemSchema,
   consentItemSchema,
   profileChangeItemSchema,
   conversationDayItemSchema,
