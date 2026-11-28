@@ -282,20 +282,27 @@ export interface SavedCampaign {
   startsAt: string | null;
 }
 
-export function savedFromCampaign(c: SavedCampaign): SavedCampaign {
+type CampaignFormFields = Pick<SavedCampaign, 'name' | 'startsAt'> & {
+  segmentId: string | null;
+  template: string | null;
+};
+
+export function savedFromCampaign(
+  c: Pick<SavedCampaign, 'id' | 'version'> & CampaignFormFields,
+): SavedCampaign {
   return {
     id: c.id,
     version: c.version,
     name: c.name,
-    segmentId: c.segmentId,
-    template: c.template,
+    segmentId: c.segmentId ?? '',
+    template: c.template ?? '',
     startsAt: c.startsAt,
   };
 }
 
 /** Draft fields of a saved campaign; the start time in Asia/Ho_Chi_Minh. */
 export function savedFields(
-  saved: Pick<SavedCampaign, 'name' | 'segmentId' | 'template' | 'startsAt'>,
+  saved: CampaignFormFields,
 ): Pick<WizardDraft, 'name' | 'segmentId' | 'template' | 'startDate' | 'startTime'> {
   const ms = saved.startsAt === null ? Number.NaN : Date.parse(saved.startsAt);
   let startDate = '';
@@ -307,8 +314,8 @@ export function savedFields(
   }
   return {
     name: saved.name,
-    segmentId: saved.segmentId,
-    template: saved.template,
+    segmentId: saved.segmentId ?? '',
+    template: saved.template ?? '',
     startDate,
     startTime,
   };

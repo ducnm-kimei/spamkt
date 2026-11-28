@@ -1546,6 +1546,11 @@
           "editedSinceApproval": {
             "type": "boolean"
           },
+          "endsAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "filterSnapshot": {
             "additionalProperties": true,
             "nullable": true,
@@ -1560,7 +1565,12 @@
             "type": "string"
           },
           "kind": {
-            "enum": ["broadcast"],
+            "enum": ["broadcast", "event", "drip", "reactivation"],
+            "type": "string"
+          },
+          "lastTickAt": {
+            "format": "date-time",
+            "nullable": true,
             "type": "string"
           },
           "name": {
@@ -1593,8 +1603,14 @@
             "nullable": true,
             "type": "object"
           },
+          "segmentBaselineAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "segmentId": {
             "format": "uuid",
+            "nullable": true,
             "type": "string"
           },
           "startsAt": {
@@ -1616,8 +1632,21 @@
             ],
             "type": "string"
           },
+          "steps": {
+            "items": {
+              "type": "object"
+            },
+            "nullable": true,
+            "type": "array"
+          },
           "template": {
+            "nullable": true,
             "type": "string"
+          },
+          "trigger": {
+            "additionalProperties": true,
+            "nullable": true,
+            "type": "object"
           },
           "updatedAt": {
             "format": "date-time",

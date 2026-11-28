@@ -88,6 +88,7 @@ export type PrepareResult =
   | { kind: 'gone' };
 
 type CampaignLock = {
+  kind: string;
   status: string;
   template: string;
   linkOrigin: string | null;
@@ -196,12 +197,13 @@ export async function prepareCampaignSend(
   const customerId = head.rows[0]?.customer;
   if (campaignId === undefined || customerId === undefined) return { kind: 'gone' };
 
-  const locked = await tx.execute<CampaignLock>(sql`SELECT status, template,
+  const locked = await tx.execute<CampaignLock>(sql`SELECT kind, status, template,
       link_origin AS "linkOrigin", created_by::text AS "createdBy", branch_id::text AS "branchId",
       rules_snapshot AS "rulesSnapshot"
     FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`);
   const campaign = locked.rows[0];
   if (campaign === undefined) return { kind: 'gone' };
+  if (campaign.kind !== 'broadcast') return { kind: 'gone' };
 
   // Lock first, then read: a merge committed while this waited is seen (READ COMMITTED re-reads
   // the locked row), so a merged profile is never sent to.

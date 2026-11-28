@@ -40,6 +40,7 @@ let foreignSegment: string;
 let foreignCampaign: string;
 let segA: string;
 let segAll: string;
+let continuousCampaign: string;
 let actors: Record<Key, SignedIn>;
 const HOST = {
   a: `cp-${uuidv7()}.spa.localhost`,
@@ -207,6 +208,31 @@ beforeAll(async () => {
   server = { app, port: (app.getHttpServer().address() as AddressInfo).port };
   segA = await segment('owner', A);
   segAll = await segment('owner', null);
+  continuousCampaign = uuidv7();
+  await asOwnerTenant(tenant, (pg) =>
+    pg.query(
+      `INSERT INTO campaigns
+         (id, tenant_id, branch_id, channel_account_id, kind, name, status,
+          segment_id, template, trigger, steps, starts_at, ends_at,
+          segment_baseline_at, last_tick_at, created_by)
+       VALUES ($1, $2, $3, $4, 'event', 'Continuous fixture', 'draft',
+               NULL, NULL, $5::jsonb, $6::jsonb, $7::timestamptz, $8::timestamptz,
+               $9::timestamptz, $10::timestamptz, $11)`,
+      [
+        continuousCampaign,
+        tenant,
+        A,
+        accA,
+        JSON.stringify({ type: 'birthday' }),
+        JSON.stringify([{ delayDays: 0, template: 'Chào {ten_khach}' }]),
+        '2030-12-01T02:00:00.123456Z',
+        '2030-12-31T02:00:00.654321Z',
+        '2030-12-01T02:00:00.111222Z',
+        '2030-12-02T02:00:00.333444Z',
+        actors.creator.userId,
+      ],
+    ),
+  );
 }, 60_000);
 afterAll(async () => {
   await server?.app.close();
@@ -219,7 +245,15 @@ describe('campaign drafts: create', () => {
     expect(r.status, r.text).toBe(201);
     expect(r.headers['cache-control']).toBe('no-store');
     const c = json(r.text) as unknown as Campaign;
-    expect(c).toMatchObject({ status: 'draft', version: 1, kind: 'broadcast', branchId: A });
+    expect(c).toMatchObject({
+      status: 'draft',
+      version: 1,
+      kind: 'broadcast',
+      branchId: A,
+      segmentId: segA,
+      template: draft().template,
+      recipientCounts: { pending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 },
+    });
     expect(c).not.toHaveProperty('tenantId');
     const { history, audits } = await withTenant(tenant, async (tx) => ({
       history: (
@@ -280,6 +314,57 @@ describe('campaign drafts: create', () => {
 });
 
 describe('campaign drafts: read', () => {
+  it('returns stored continuous configuration without a tenant id', async () => {
+    const r = await call('creator', 'GET', `/campaigns/${continuousCampaign}`);
+    expect(r.status, r.text).toBe(200);
+    const c = json(r.text) as Campaign;
+    expect(c).toMatchObject({
+      id: continuousCampaign,
+      branchId: A,
+      channelAccountId: accA,
+      kind: 'event',
+      template: null,
+      segmentId: null,
+      trigger: { type: 'birthday' },
+      steps: [{ delayDays: 0, template: 'Chào {ten_khach}' }],
+      startsAt: '2030-12-01T02:00:00.123Z',
+      endsAt: '2030-12-31T02:00:00.654Z',
+      segmentBaselineAt: '2030-12-01T02:00:00.111Z',
+      lastTickAt: '2030-12-02T02:00:00.333Z',
+    });
+    expect(c).not.toHaveProperty('tenantId');
+  });
+
+  it('keeps continuous reads scoped by permission, branch and tenant', async () => {
+    expect(codeOf(await call('sa', 'GET', `/campaigns/${continuousCampaign}`))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+    expect(codeOf(await call('mb', 'GET', `/campaigns/${continuousCampaign}`))).toBe(
+      '404 NOT_FOUND',
+    );
+    expect(codeOf(await call('foreign', 'GET', `/campaigns/${continuousCampaign}`))).toBe(
+      '404 NOT_FOUND',
+    );
+  });
+
+  it('keeps broadcast fields and recipient counts unchanged on list and detail', async () => {
+    const created = await create('ma');
+    const expected = {
+      id: created.id,
+      kind: 'broadcast',
+      segmentId: segA,
+      template: draft().template,
+      status: 'draft',
+      recipientCounts: { pending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 },
+    };
+    expect(
+      (await listAll('ma')).items.find((campaign) => campaign.id === created.id),
+    ).toMatchObject(expected);
+    expect(json((await call('ma', 'GET', `/campaigns/${created.id}`)).text)).toMatchObject(
+      expected,
+    );
+  });
+
   it('lists by scope and tenant', async () => {
     const onA = await create('ma');
     const onB = await create('owner', { branchId: B, channelAccountId: accB, segmentId: segAll });
@@ -320,10 +405,14 @@ describe('campaign drafts: read', () => {
 
   it('refuses a user whose role was removed', async () => {
     expect((await call('mr', 'GET', '/campaigns')).status).toBe(200);
+    expect((await call('mr', 'GET', `/campaigns/${continuousCampaign}`)).status).toBe(200);
     await withTenant(tenant, (tx) =>
       tx.execute(sql`DELETE FROM user_branch_roles WHERE user_id = ${actors.mr.userId}::uuid`),
     );
     expect(codeOf(await call('mr', 'GET', '/campaigns'))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await call('mr', 'GET', `/campaigns/${continuousCampaign}`))).toBe(
+      '403 PERMISSION_DENIED',
+    );
   });
 
   it('pages 31 campaigns as 30 + 1 without duplicates', async () => {

@@ -15,6 +15,7 @@ import {
   prevStep,
   previewMessage,
   savedFromCampaign,
+  savedFields,
   sendWindowOf,
   startsAtIso,
   stepErrors,
@@ -201,7 +202,43 @@ describe('campaign wizard: draft state', () => {
     const snapshot = savedFromCampaign(campaign);
     expect(snapshot).toEqual(saved);
     expect(snapshot).not.toBe(campaign);
+    expect(savedFields(campaign)).toEqual({
+      name: saved.name,
+      segmentId: saved.segmentId,
+      template: saved.template,
+      startDate: '',
+      startTime: '',
+    });
     expect(patchBody(snapshot, draftFromCampaign(campaign), null)).toBeNull();
+  });
+  it('normalizes nullable continuous fields to empty wizard values', () => {
+    const continuous = {
+      id: uid(8),
+      version: 4,
+      name: 'Continuous',
+      segmentId: null,
+      template: null,
+      startsAt: null,
+    } as unknown as Parameters<typeof savedFromCampaign>[0];
+
+    expect(savedFromCampaign(continuous)).toEqual({
+      id: continuous.id,
+      version: continuous.version,
+      name: continuous.name,
+      segmentId: '',
+      template: '',
+      startsAt: null,
+    });
+    const fields = savedFields(continuous);
+    expect(fields).toEqual({
+      name: 'Continuous',
+      segmentId: '',
+      template: '',
+      startDate: '',
+      startTime: '',
+    });
+    expect(stepErrors('doi-tuong', { ...valid, ...fields }, ctx)).toEqual(['segment']);
+    expect(stepErrors('noi-dung', { ...valid, ...fields }, ctx)).toEqual(['templateEmpty']);
   });
   it('clears account and segment when the branch changes', () => {
     const next = wizardReducer(valid, { type: 'branch', branchId: uid(3) });

@@ -2,6 +2,11 @@
 import { z } from 'zod';
 import { isWellFormedText } from './auth.ts';
 import { isInSendWindow } from './campaign-rules.ts';
+import type {
+  CampaignContinuousKind,
+  CampaignStep,
+  CampaignTrigger,
+} from './campaign-continuous.ts';
 import type { CampaignSettings } from './campaign-settings.ts';
 import {
   CAMPAIGN_STATUSES,
@@ -130,16 +135,13 @@ export function startsAtAllowed(
   return startsAtMs > nowMs && isInSendWindow(startsAtMs, s.sendWindowStart, s.sendWindowEnd);
 }
 
-/** One campaign as the API returns it (every column but tenant_id; times ISO UTC). */
-export interface CampaignDto {
+/** Common campaign metadata as the API returns it (every column but tenant_id; times ISO UTC). */
+interface CampaignDtoBase {
   id: string;
   branchId: string;
   channelAccountId: string;
-  kind: 'broadcast';
   name: string;
   status: CampaignStatus;
-  segmentId: string;
-  template: string;
   filterSnapshot: Record<string, unknown> | null;
   filterVersion: number | null;
   rulesSnapshot: Record<string, unknown> | null;
@@ -158,4 +160,31 @@ export interface CampaignDto {
   createdAt: string;
   updatedAt: string;
   recipientCounts: CampaignRecipientCounts;
+  /** Optional for legacy broadcast responses; emitted for continuous rows. */
+  endsAt?: string | null;
+  segmentBaselineAt?: string | null;
+  lastTickAt?: string | null;
 }
+
+/** Existing broadcast DTO shape; continuous-only fields are omitted from broadcast responses. */
+export interface BroadcastCampaignDto extends CampaignDtoBase {
+  kind: 'broadcast';
+  segmentId: string;
+  template: string;
+  trigger?: null;
+  steps?: null;
+}
+
+/** Stored continuous configuration, exposed read-only until its write and dispatch phases land. */
+export interface ContinuousCampaignDto extends CampaignDtoBase {
+  kind: CampaignContinuousKind;
+  segmentId: string | null;
+  template: null;
+  trigger: CampaignTrigger;
+  steps: CampaignStep[];
+  endsAt: string | null;
+  segmentBaselineAt: string | null;
+  lastTickAt: string | null;
+}
+
+export type CampaignDto = BroadcastCampaignDto | ContinuousCampaignDto;
