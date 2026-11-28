@@ -319,6 +319,14 @@ export const AUDIT_ACTIONS = Object.freeze({
     fields: z.array(code).max(MAX_LIST),
     fullPhone: flag,
   }),
+  // S7-14b: objectId = the import (customer_imports.id); actor = its confirmed_by. Final status
+  // and counts only: never a name, phone, branch or tag value from the file.
+  'customer.imported': define('customer_import', BY_USER, REQUIRED, {
+    status: z.enum(['completed', 'failed']),
+    created: count,
+    duplicate: count,
+    invalid: count,
+  }),
   'conversation.deleted': define('conversation', BY_USER, REQUIRED, {
     branchId: uuid,
     channelAccountId: uuid,

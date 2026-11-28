@@ -9,6 +9,12 @@ const exportJob = (data: Record<string, unknown>, tenant = tenantId) => ({
   version: 1,
   data,
 });
+const importJob = (data: Record<string, unknown>, tenant = tenantId) => ({
+  tenantId: tenant,
+  type: 'customer.import',
+  version: 1,
+  data,
+});
 const purgeJob = (data: Record<string, unknown>, tenant = tenantId) => ({
   tenantId: tenant,
   type: 'customer.file_purge',
@@ -64,7 +70,7 @@ describe('customer.export job (S7-15a)', () => {
   it.each([
     ['missing purge id', purgeJob({ kind: 'export' })],
     ['malformed purge id', purgeJob({ kind: 'export', id: 'invalid' })],
-    ['wrong purge kind', purgeJob({ kind: 'import', id: exportId })],
+    ['wrong purge kind', purgeJob({ kind: 'other', id: exportId })],
   ])('rejects %s', (_name, request) => {
     expect(jobRequestSchema.safeParse(request).success).toBe(false);
   });
@@ -78,5 +84,32 @@ describe('customer.export job (S7-15a)', () => {
       { kind: 'export', id: exportId, url: 'https://example.com/file' },
     ])
       expect(jobRequestSchema.safeParse(purgeJob(data)).success).toBe(false);
+  });
+});
+
+describe('customer.import job (S7-14b)', () => {
+  it('accepts the id-only import request on the maintenance queue', () => {
+    expect(JOB_CATALOGUE['customer.import'].queue).toBe('maintenance');
+    const parsed = jobRequestSchema.safeParse(importJob({ importId: exportId.toUpperCase() }));
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data).toMatchObject({ data: { importId: exportId } });
+  });
+
+  it.each([
+    ['missing import id', {}],
+    ['malformed import id', { importId: 'invalid' }],
+    ['an extra key', { importId: exportId, key: 'tenants/x/imports/y.xlsx' }],
+    ['a phone', { importId: exportId, phone: '+84912345678' }],
+  ])('rejects %s', (_name, data) => {
+    expect(jobRequestSchema.safeParse(importJob(data)).success).toBe(false);
+  });
+
+  it('accepts import purge jobs', () => {
+    const parsed = jobRequestSchema.safeParse(
+      purgeJob({ kind: 'import', id: exportId.toUpperCase() }),
+    );
+    expect(parsed.success).toBe(true);
+    if (parsed.success)
+      expect(parsed.data).toMatchObject({ data: { kind: 'import', id: exportId } });
   });
 });

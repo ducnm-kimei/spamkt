@@ -93,6 +93,7 @@ describe('audit action catalogue', () => {
       'customer.created',
       'customer.exported',
       'customer.identity_changed',
+      'customer.imported', // S7-14b
       'customer.merged',
       'customer.opt_out_changed',
       'customer.phone_viewed',
