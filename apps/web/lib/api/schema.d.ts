@@ -3628,6 +3628,10 @@ export interface components {
       customerId: string;
       /** Format: date-time */
       decidedAt: string | null;
+      /** Format: date-time */
+      dueAt?: string | null;
+      /** Format: uuid */
+      enrollmentId?: string | null;
       /** Format: uuid */
       id: string;
       /** @description Null outside customer.view. */
@@ -3637,9 +3641,12 @@ export interface components {
       /** Format: date-time */
       queuedAt: string | null;
       reasonCode: string | null;
+      /** Format: date-time */
+      repliedAt?: string | null;
       shortId: string;
       /** @enum {string} */
       status: 'pending' | 'queued' | 'sent' | 'failed' | 'skipped';
+      stepNo?: number;
     };
     CampaignRecipientListDto: {
       items: components['schemas']['CampaignRecipientDto'][];
@@ -12195,6 +12202,8 @@ export interface operations {
         cursor?: string;
         limit?: number;
         reason?: string;
+        enrollmentId?: string;
+        step?: number;
         status?: 'pending' | 'queued' | 'sent' | 'failed' | 'skipped';
       };
       header?: never;

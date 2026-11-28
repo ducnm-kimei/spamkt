@@ -1805,6 +1805,16 @@
             "nullable": true,
             "type": "string"
           },
+          "dueAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "enrollmentId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -1828,6 +1838,11 @@
             "nullable": true,
             "type": "string"
           },
+          "repliedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "shortId": {
             "maxLength": 4,
             "minLength": 4,
@@ -1836,6 +1851,11 @@
           "status": {
             "enum": ["pending", "queued", "sent", "failed", "skipped"],
             "type": "string"
+          },
+          "stepNo": {
+            "maximum": 5,
+            "minimum": 1,
+            "type": "integer"
           }
         },
         "required": [
@@ -18182,6 +18202,25 @@
             "schema": {
               "pattern": "^[a-z][a-z0-9_]{0,39}$",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "enrollmentId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "step",
+            "required": false,
+            "schema": {
+              "maximum": 5,
+              "minimum": 1,
+              "type": "integer"
             }
           },
           {

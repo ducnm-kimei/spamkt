@@ -9,6 +9,7 @@ import { conversationAccessOf } from '../chat/conversation-scope.js';
 import { decodeInboxCursor } from '../chat/inbox-cursor.js';
 import { customerAccessOf } from '../customer/customer-scope.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
+import * as enrollments from './campaign-enrollments.repository.js';
 import * as recipients from './campaign-recipients.repository.js';
 import {
   campaignViewWhere,
@@ -58,7 +59,33 @@ export class CampaignRecipientsService {
         campaignId,
         customer,
         conversation,
-        { status: q.data.status, reason: q.data.reason },
+        {
+          status: q.data.status,
+          reason: q.data.reason,
+          step: q.data.step,
+          enrollmentId: q.data.enrollmentId,
+        },
+        q.data.limit,
+        after,
+      );
+    });
+  }
+
+  enrollments(actor: Actor, id: string, raw: unknown) {
+    return this.run(actor, id, async ({ tx, p, campaignId }) => {
+      const q = shared.campaignEnrollmentQuerySchema.safeParse(raw);
+      if (!q.success) throw badRequest();
+      const after = q.data.cursor === undefined ? undefined : decodeInboxCursor(q.data.cursor);
+      if (q.data.cursor !== undefined && after === undefined) throw badRequest();
+      const customer =
+        shared.scopeOf(p, 'customer.view') === undefined
+          ? undefined
+          : customerAccessOf(p, actor.userId);
+      return enrollments.listEnrollments(
+        tx,
+        campaignId,
+        customer,
+        { currentStep: q.data.currentStep, status: q.data.status, reason: q.data.reason },
         q.data.limit,
         after,
       );

@@ -1,7 +1,9 @@
 // S6-08d: campaign recipients, history and recipient counts over real HTTP: names, phones and
 // conversation ids only inside the caller's customer/chat scope, phone always masked; scope, tenant.
+import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { codeOf, json } from '../support/session-http.js';
 import { type Key, transitionWorld } from './campaign-transitions.fixture.js';
 
@@ -74,6 +76,10 @@ describe('GET /campaigns/:id/recipients (S6-08d)', () => {
       expect(item.phone).toMatch(/^09xx xxx 123$/);
       expect(item.conversationId).toEqual(expect.any(String));
       expect(item.shortId).toBe((item.customerId as string).slice(0, 4));
+      expect(item.enrollmentId).toBeNull();
+      expect(item.stepNo).toBe(1);
+      expect(item.dueAt).toBeNull();
+      expect(item.repliedAt).toBeNull();
     }
     expect(JSON.stringify(p)).not.toContain('+849');
     const skipped = p.items.find((i) => i.status === 'skipped')!;
@@ -127,6 +133,389 @@ describe('GET /campaigns/:id/recipients (S6-08d)', () => {
     const foreign = await w.create('foreign');
     expect(codeOf(await get('owner', `/campaigns/${foreign.id}/recipients`))).toBe('404 NOT_FOUND');
     expect(codeOf(await get('owner', `/campaigns/${foreign.id}/history`))).toBe('404 NOT_FOUND');
+  });
+});
+
+describe('recipient enrollment and step reads (S7-06f)', () => {
+  let parent: string;
+  let otherParent: string;
+  let enrollment: string;
+  let secondEnrollment: string;
+  let otherEnrollment: string;
+  let foreignEnrollment: string;
+  let customer: string;
+  let conversation: string;
+  const ids: Record<string, string> = {};
+  const DUE = '2026-11-01T02:00:00.000Z';
+  const REPLIED = '2026-11-01T04:00:00.000Z';
+  const PHONE = '+84912345123';
+  const PRIVATE = 'PRIVATE-RECIPIENT-S706f';
+
+  beforeAll(async () => {
+    [
+      parent,
+      otherParent,
+      enrollment,
+      secondEnrollment,
+      otherEnrollment,
+      foreignEnrollment,
+      customer,
+      conversation,
+    ] = Array.from({ length: 8 }, () => uuidv7()) as [
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
+    for (const id of [parent, otherParent])
+      await w.exec(
+        `INSERT INTO campaigns (id, tenant_id, branch_id, channel_account_id, kind, name,
+           segment_id, template, trigger, steps, ends_at, created_by)
+         VALUES ($1, $2, $3, $4, 'drip', 'Recipient steps', $5, NULL,
+           '{"type":"new_customer","delayMinutes":60}'::jsonb, $6::jsonb,
+           now() + interval '30 days', $7)`,
+        [
+          id,
+          w.tenant,
+          w.A,
+          acc,
+          w.segA,
+          JSON.stringify(
+            Array.from({ length: 5 }, (_, i) => ({
+              delayDays: i,
+              template: `Chào {ten_khach} ${PRIVATE}`,
+            })),
+          ),
+          w.actors.ma.userId,
+        ],
+      );
+    await w.exec(
+      `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
+      VALUES ($1, $2, $3, 'manual', $4)`,
+      [customer, w.tenant, w.A, `Call ${PHONE}`],
+    );
+    await w.exec(
+      `INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value, value_bidx)
+      VALUES ($1, $2, $3, 'phone', $4, decode(md5($5) || md5($4), 'hex'))`,
+      [uuidv7(), w.tenant, customer, PHONE, `bidx-${customer}`],
+    );
+    await w.exec(
+      `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+      VALUES ($1, $2, $3, $4, $5, 'user', $6, 'open', now(), now())`,
+      [conversation, w.tenant, w.A, acc, customer, `thr-${uuidv7()}`],
+    );
+    for (const [id, campaign, source, trigger] of [
+      [enrollment, parent, 'customer', 'new_customer'],
+      [secondEnrollment, parent, 'birthday:2026', 'birthday'],
+      [otherEnrollment, otherParent, 'customer', 'new_customer'],
+    ])
+      await w.exec(
+        `INSERT INTO campaign_enrollments (id, tenant_id, campaign_id, customer_id,
+          source_key, trigger_type, anchor_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz)`,
+        [id, w.tenant, campaign, customer, source, trigger, DUE],
+      );
+    const add = async (
+      key: string,
+      campaign: string,
+      e: string,
+      step: number,
+      status: string,
+      reason: string | null,
+    ) => {
+      const id = uuidv7();
+      ids[key] = id;
+      await w.exec(
+        `INSERT INTO campaign_recipients (id, tenant_id, campaign_id,
+          channel_account_id, customer_id, conversation_id, enrollment_id, step_no, due_at,
+          status, reason_code, queued_at, decided_at, message_id, message_sent_at, replied_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz, $10, $11,
+          CASE WHEN $10::text = 'sent' THEN $9::timestamptz END,
+          CASE WHEN $10::text IN ('skipped','failed','sent') THEN $9::timestamptz END,
+          CASE WHEN $10::text = 'sent' THEN $12::uuid END,
+          CASE WHEN $10::text = 'sent' THEN $9::timestamptz END,
+          CASE WHEN $10::text = 'sent' THEN $13::timestamptz END)`,
+        [
+          id,
+          w.tenant,
+          campaign,
+          acc,
+          customer,
+          conversation,
+          e,
+          step,
+          DUE,
+          status,
+          reason,
+          uuidv7(),
+          REPLIED,
+        ],
+      );
+    };
+    await add('first', parent, enrollment, 1, 'pending', null);
+    await add('second', parent, enrollment, 2, 'skipped', 'opted_out');
+    await add('fifth', parent, enrollment, 5, 'sent', null);
+    await add('otherSecond', parent, secondEnrollment, 2, 'skipped', 'replied');
+    await add('otherFifth', parent, secondEnrollment, 5, 'failed', 'opted_out');
+    await add('differentParent', otherParent, otherEnrollment, 2, 'skipped', 'opted_out');
+    const foreign = await w.create('foreign');
+    await asOwnerTenant(w.otherTenant, async (client) => {
+      const foreignCustomer = uuidv7();
+      await client.query(
+        `INSERT INTO customers (id, tenant_id, primary_branch_id, source)
+        SELECT $1, $2, branch_id, 'manual' FROM campaigns WHERE id = $3`,
+        [foreignCustomer, w.otherTenant, foreign.id],
+      );
+      await client.query(
+        `INSERT INTO campaign_enrollments (id, tenant_id, campaign_id,
+          customer_id, source_key, trigger_type, anchor_at)
+        VALUES ($1, $2, $3, $4, 'customer', 'new_customer', now())`,
+        [foreignEnrollment, w.otherTenant, foreign.id, foreignCustomer],
+      );
+    });
+  }, 60_000);
+
+  const url = (query = '') => `/campaigns/${parent}/recipients${query ? `?${query}` : ''}`;
+  const itemIds = (p: Page) => p.items.map((r) => r.id).sort();
+  const snapshot = async () =>
+    (
+      await w.rows(sql`SELECT
+    (SELECT count(*)::int FROM campaign_recipients) AS recipients,
+    (SELECT md5(COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.id)::text, ''))
+      FROM campaign_recipients r) AS recipient_digest,
+    (SELECT count(*)::int FROM campaign_enrollments) AS enrollments,
+    (SELECT md5(COALESCE(jsonb_agg(to_jsonb(e) ORDER BY e.id)::text, ''))
+      FROM campaign_enrollments e) AS enrollment_digest,
+    (SELECT count(*)::int FROM messages) AS messages,
+    (SELECT count(*)::int FROM outbox_events) AS outbox,
+    (SELECT count(*)::int FROM audit_logs) AS audits`)
+    )[0]!;
+
+  it('accepts step=2 over HTTP and returns only second steps', async () => {
+    const p = await page('owner', url('step=2'));
+    expect(itemIds(p)).toEqual([ids.second, ids.otherSecond].sort());
+    expect(p.items.every((r) => r.stepNo === 2)).toBe(true);
+  });
+
+  it('filters steps 1 and 5 and keeps each enrollment distinct', async () => {
+    expect(itemIds(await page('owner', url('step=1')))).toEqual([ids.first]);
+    expect(itemIds(await page('owner', url('step=5')))).toEqual([ids.fifth, ids.otherFifth].sort());
+    expect(itemIds(await page('owner', url(`enrollmentId=${enrollment}`)))).toEqual(
+      [ids.first, ids.second, ids.fifth].sort(),
+    );
+    const sent = (await page('owner', url(`step=5&enrollmentId=${enrollment}`))).items[0]!;
+    expect(sent.enrollmentId).toBe(enrollment);
+    expect(sent.dueAt).toBe(DUE);
+    expect(sent.repliedAt).toBe(REPLIED);
+    expect(sent.status).toBe('sent');
+    expect(sent.reasonCode).toBeNull();
+    expect(sent.queuedAt).toBe(DUE);
+    expect(sent.decidedAt).toBe(DUE);
+    const pending = (await page('owner', url('step=1'))).items[0]!;
+    expect(pending.enrollmentId).toBe(enrollment);
+    expect(pending.dueAt).toBe(DUE);
+    expect(pending.repliedAt).toBeNull();
+    expect(pending.queuedAt).toBeNull();
+    expect(pending.decidedAt).toBeNull();
+  });
+
+  it('ANDs status, reason, step and enrollment with the authorized campaign', async () => {
+    const base = `step=2&enrollmentId=${enrollment}&status=skipped&reason=opted_out`;
+    expect(itemIds(await page('owner', url(base)))).toEqual([ids.second]);
+    expect(itemIds(await page('owner', url(base.replace('step=2', 'step=5'))))).toEqual([]);
+    expect(
+      itemIds(await page('owner', url(base.replace('status=skipped', 'status=failed')))),
+    ).toEqual([]);
+    expect(
+      itemIds(await page('owner', url(base.replace('reason=opted_out', 'reason=replied')))),
+    ).toEqual([]);
+    expect(itemIds(await page('owner', url(base.replace(enrollment, secondEnrollment))))).toEqual(
+      [],
+    );
+    for (const e of [otherEnrollment, foreignEnrollment, uuidv7()])
+      expect(
+        itemIds(
+          await page('owner', url(`step=2&enrollmentId=${e}&status=skipped&reason=opted_out`)),
+        ),
+      ).toEqual([]);
+    expect((await page('owner', `/campaigns/${cA}/recipients?step=2`)).items).toEqual([]);
+    expect((await page('owner', `/campaigns/${cA}/recipients?step=1`)).items).toHaveLength(5);
+  });
+
+  it.each([
+    'step=0',
+    'step=6',
+    'step=1.5',
+    'step=no',
+    'step=1&step=2',
+    'enrollmentId=not-a-uuid',
+    'step%5Bvalue%5D=2',
+    'cursor=zz',
+    `enrollmentId=${uuidv7()}&enrollmentId=${uuidv7()}`,
+    ...[
+      'importId',
+      'importIds',
+      'importBatchId',
+      'phones',
+      'zaloIds',
+      'customerIds',
+      'template',
+    ].map((key) => `${key}=forbidden`),
+  ])('rejects invalid or selector query %s', async (query) => {
+    expect(codeOf(await get('owner', url(query)))).toBe('400 BAD_REQUEST');
+  });
+
+  it('keeps parent authorization ahead of a valid enrollment ID and malformed step', async () => {
+    expect(codeOf(await get('sa', url(`enrollmentId=${enrollment}&step=0`)))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+    expect(codeOf(await get('mb', url(`enrollmentId=${enrollment}&step=0`)))).toBe('404 NOT_FOUND');
+  });
+
+  it('masks phone-like names even for the owner and emits only recipient metadata', async () => {
+    const p = await page('owner', url('step=2'));
+    for (const r of p.items) {
+      expect(r.name === 'Call 09xx xxx 123').toBe(true);
+      expect(r.phone === '09xx xxx 123').toBe(true);
+      expect(r.conversationId).toBe(conversation);
+      expect(Object.keys(r).sort()).toEqual(
+        [
+          'id',
+          'customerId',
+          'shortId',
+          'name',
+          'phone',
+          'conversationId',
+          'status',
+          'reasonCode',
+          'queuedAt',
+          'decidedAt',
+          'enrollmentId',
+          'stepNo',
+          'dueAt',
+          'repliedAt',
+        ].sort(),
+      );
+    }
+    expect([PHONE, PRIVATE, 'birthday:2026'].some((s) => JSON.stringify(p).includes(s))).toBe(
+      false,
+    );
+    for (const r of (await page('mc', url('step=2'))).items) {
+      expect(r.name === null).toBe(true);
+      expect(r.phone === null).toBe(true);
+      expect(r.conversationId).toBeNull();
+    }
+  });
+
+  it('independently scopes chat links and rechecks chat.view revoked after login', async () => {
+    const role = uuidv7();
+    await w.exec('DELETE FROM user_branch_roles WHERE user_id = $1', [w.actors.ma2.userId]);
+    await w.exec('INSERT INTO roles (id, tenant_id, name) VALUES ($1, $2, $3)', [
+      role,
+      w.tenant,
+      `Recipient ${role}`,
+    ]);
+    for (const [permission, scope] of [
+      ['campaign.create', 'branch'],
+      ['customer.view', 'all'],
+      ['chat.view', 'assigned'],
+    ])
+      await w.exec(
+        `INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+        VALUES ($1, $2, $3, $4)`,
+        [w.tenant, role, permission, scope],
+      );
+    await w.exec(
+      `INSERT INTO user_branch_roles (id, tenant_id, user_id, role_id, branch_id)
+      VALUES ($1, $2, $3, $4, $5)`,
+      [uuidv7(), w.tenant, w.actors.ma2.userId, role, w.A],
+    );
+    const outside = await page('ma2', url('step=2'));
+    expect(outside.items.length).toBe(2);
+    expect(outside.items.every((r) => r.conversationId === null && r.name !== null)).toBe(true);
+    await w.exec(
+      `INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind)
+      VALUES ($1, $2, $3, 'sale')`,
+      [w.tenant, customer, w.actors.ma2.userId],
+    );
+    expect(
+      (await page('ma2', url('step=2'))).items.every((r) => r.conversationId === conversation),
+    ).toBe(true);
+    await w.exec('DELETE FROM role_permissions WHERE role_id = $1 AND permission_key = $2', [
+      role,
+      'chat.view',
+    ]);
+    const revoked = await page('ma2', url('step=2'));
+    expect(itemIds(revoked)).toEqual([ids.second, ids.otherSecond].sort());
+    expect(revoked.items.every((r) => r.conversationId === null && r.status === 'skipped')).toBe(
+      true,
+    );
+  });
+
+  it.each(['missing', 'branch'] as const)(
+    'hides recipient dueAt with %s customer scope while preserving owner visibility and result times',
+    async (scope) => {
+      if (scope === 'branch') {
+        const role = uuidv7();
+        await w.exec('DELETE FROM user_branch_roles WHERE user_id = $1', [w.actors.ma2.userId]);
+        await w.exec('INSERT INTO roles (id, tenant_id, name) VALUES ($1, $2, $3)', [
+          role,
+          w.tenant,
+          `Recipient times ${role}`,
+        ]);
+        for (const [permission, reach] of [
+          ['campaign.create', 'all'],
+          ['customer.view', 'branch'],
+          ['customer.phone.full', 'all'],
+        ])
+          await w.exec(
+            `INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+             VALUES ($1, $2, $3, $4)`,
+            [w.tenant, role, permission, reach],
+          );
+        await w.exec(
+          `INSERT INTO user_branch_roles (id, tenant_id, user_id, role_id, branch_id)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [uuidv7(), w.tenant, w.actors.ma2.userId, role, w.B],
+        );
+      }
+      const before = await snapshot();
+      const owner = await page('owner', url());
+      expect(owner.items.length).toBe(5);
+      expect(owner.items.every((row) => row.dueAt === DUE)).toBe(true);
+      const scoped = await page(scope === 'missing' ? 'mc' : 'ma2', url());
+      expect(itemIds(scoped)).toEqual(itemIds(owner));
+      expect(itemIds(scoped)).toContain(ids.otherSecond);
+      expect(itemIds(scoped)).toContain(ids.otherFifth);
+      expect(scoped.items.every((row) => row.dueAt === null)).toBe(true);
+      expect(scoped.items.every((row) => row.name === null && row.phone === null)).toBe(true);
+      expect(
+        scoped.items.every((row) => {
+          const original = owner.items.find((item) => item.id === row.id);
+          return (
+            original !== undefined &&
+            row.status === original.status &&
+            row.queuedAt === original.queuedAt &&
+            row.decidedAt === original.decidedAt
+          );
+        }),
+      ).toBe(true);
+      expect(await snapshot()).toEqual(before);
+    },
+  );
+
+  it('does not mutate identity, due/result data, row counts, outbox or audit on masked reads', async () => {
+    const before = await snapshot();
+    await page('owner', url('step=2'));
+    await page('mc', url(`enrollmentId=${enrollment}`));
+    await page('owner', url(`enrollmentId=${foreignEnrollment}`));
+    expect(codeOf(await get('owner', url('step=0')))).toBe('400 BAD_REQUEST');
+    expect(await snapshot()).toEqual(before);
   });
 });
 

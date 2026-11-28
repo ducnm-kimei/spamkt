@@ -19,7 +19,8 @@ import { z, type ZodType } from 'zod';
 import type { Reply } from '../support/http.js';
 
 const ID = '01900000-0000-7000-8000-000000000001';
-const FORBIDDEN_KEY = /phone|msisdn|zalo|uid|recipient|customerid|externalid|thread|import_?id/i;
+const FORBIDDEN_KEY =
+  /phone|msisdn|zalo|uid|recipient|customerid|externalid|thread|import_?(?:ids?|batch_?id)/i;
 const filter = {
   tiers: ['vip'],
   sale: { kind: 'sale', userIds: [ID] },
@@ -45,6 +46,17 @@ const schemas = [
   },
   { name: 'campaignListQuerySchema', schema: campaignListQuerySchema, valid: {} },
   { name: 'campaignRecipientQuerySchema', schema: campaignRecipientQuerySchema, valid: {} },
+  ...[1, 2, 5].map((step) => ({
+    name: 'campaignRecipientQuerySchema',
+    schema: campaignRecipientQuerySchema,
+    valid: {
+      step: String(step),
+      enrollmentId: ID,
+      status: 'skipped',
+      reason: 'opted_out',
+      limit: '50',
+    },
+  })),
   { name: 'segmentCreateSchema', schema: segmentCreateSchema, valid: segmentBody },
   { name: 'segmentPatchSchema', schema: segmentPatchSchema, valid: { version: 1 } },
   {
@@ -107,6 +119,10 @@ const continuousSchemas = [
     },
   },
   { name: 'campaignEnrollmentQuerySchema', valid: {} },
+  {
+    name: 'campaignEnrollmentQuerySchema',
+    valid: { currentStep: '5', status: 'stopped', reason: 'opted_out', limit: '1' },
+  },
 ];
 const objectSamples: Record<string, unknown>[] = [
   ...schemas.map(({ valid }) => valid),
@@ -227,6 +243,49 @@ describe('S6 recipient schema contract (pure)', () => {
       inspect(schema!, name);
     },
   );
+
+  it.each([
+    'importId',
+    'importIds',
+    'importBatchId',
+    'import_id',
+    'import_batch_id',
+    'phones',
+    'phone',
+    'zaloIds',
+    'uids',
+    'customerIds',
+    'customers',
+    'recipients',
+  ])('rejects selector %s in both read queries without permitting nested objects', (key) => {
+    const queries = [
+      { schema: campaignRecipientQuerySchema, valid: { step: '2', enrollmentId: ID } },
+      { schema: shared.campaignEnrollmentQuerySchema, valid: { currentStep: '2' } },
+    ];
+    for (const { schema, valid } of queries) {
+      expect(schema.safeParse(valid).success).toBe(true);
+      for (const value of [ID, [ID], { ids: [ID] }])
+        expect(schema.safeParse({ ...valid, [key]: value }).success).toBe(false);
+      expect(schema.safeParse({ ...valid, filter: { [key]: [ID] } }).success).toBe(false);
+    }
+  });
+
+  it.each(['0', '6', '1.5', 'bad', ['1', '2'], { value: 2 }].map((step) => ({ step })))(
+    'rejects an invalid recipient step %#',
+    ({ step }) => {
+      expect(campaignRecipientQuerySchema.safeParse({ step }).success).toBe(false);
+    },
+  );
+
+  it('rejects an invalid enrollment ID and does not accept baseline as a public enrollment filter', () => {
+    expect(campaignRecipientQuerySchema.safeParse({ enrollmentId: 'bad-id' }).success).toBe(false);
+    expect(shared.campaignEnrollmentQuerySchema.safeParse({ status: 'excluded' }).success).toBe(
+      false,
+    );
+    expect(shared.campaignEnrollmentQuerySchema.safeParse({ reason: 'baseline' }).success).toBe(
+      false,
+    );
+  });
 });
 
 // Keep DB/server imports inside this suite: selecting the pure suite must not need DB config or IO.
@@ -236,6 +295,7 @@ describe('S6 recipient HTTP contract', () => {
   let json: (text: string) => Record<string, unknown>;
   let close: (() => Promise<void>) | undefined;
   let mounted: string[];
+  let spec: import('@nestjs/swagger').OpenAPIObject;
   let validCampaign: Record<string, unknown>;
   let validSegment: Record<string, unknown>;
   let validPreview: Record<string, unknown>;
@@ -256,6 +316,8 @@ describe('S6 recipient HTTP contract', () => {
       await database.closeDatabase();
     };
     mounted = driver.discover(server.app).map(({ route }) => route);
+    const { SwaggerModule, DocumentBuilder } = await import('@nestjs/swagger');
+    spec = SwaggerModule.createDocument(server.app, new DocumentBuilder().build());
     codeOf = http.codeOf;
     json = http.json;
     // buildWorld already supplies a campaign-enabled subscription for tenant A.
@@ -378,5 +440,42 @@ describe('S6 recipient HTTP contract', () => {
     expect(
       mounted.filter((route) => /^(PUT|POST) \/campaigns\/:id\/recipients(?:\/|$)/.test(route)),
     ).toEqual([]);
+  });
+
+  it('publishes recipient step/enrollment metadata without mounting the enrollment route', () => {
+    const operation = spec.paths['/campaigns/{id}/recipients']?.get;
+    expect(operation).toBeDefined();
+    const parameters = operation!.parameters ?? [];
+    const step = parameters.find((p) => 'name' in p && p.name === 'step');
+    const enrollment = parameters.find((p) => 'name' in p && p.name === 'enrollmentId');
+    expect(step).toMatchObject({
+      in: 'query',
+      required: false,
+      schema: { type: 'integer', minimum: 1, maximum: 5 },
+    });
+    expect(enrollment).toMatchObject({
+      in: 'query',
+      required: false,
+      schema: { type: 'string', format: 'uuid' },
+    });
+    const dto = spec.components?.schemas?.['CampaignRecipientDto'];
+    expect(dto).toBeDefined();
+    if (!dto || !('properties' in dto)) throw new Error('RECIPIENT_DTO_PROPERTIES_MISSING');
+    expect(dto.properties?.['enrollmentId']).toMatchObject({
+      type: 'string',
+      format: 'uuid',
+      nullable: true,
+    });
+    expect(dto.properties?.['stepNo']).toMatchObject({ type: 'integer', minimum: 1, maximum: 5 });
+    for (const key of ['dueAt', 'repliedAt'])
+      expect(dto.properties?.[key]).toMatchObject({
+        type: 'string',
+        format: 'date-time',
+        nullable: true,
+      });
+    expect(mounted.some((route) => /\/campaigns\/:id\/enrollments(?:\/|$)/.test(route))).toBe(
+      false,
+    );
+    expect(spec.paths['/campaigns/{id}/enrollments']).toBeUndefined();
   });
 });

@@ -191,9 +191,41 @@ export class CampaignRecipientDto {
   @ApiProperty({ type: String, nullable: true }) reasonCode!: string | null;
   @ApiProperty(timeOrNull) queuedAt!: string | null;
   @ApiProperty(timeOrNull) decidedAt!: string | null;
+  @ApiPropertyOptional(uuidOrNull) enrollmentId?: string | null;
+  @ApiPropertyOptional({ type: 'integer', minimum: 1, maximum: 5 }) stepNo?: number;
+  @ApiPropertyOptional(timeOrNull) dueAt?: string | null;
+  @ApiPropertyOptional(timeOrNull) repliedAt?: string | null;
 }
 export class CampaignRecipientListDto {
   @ApiProperty({ type: [CampaignRecipientDto] }) items!: CampaignRecipientDto[];
+  @ApiProperty({ type: String, nullable: true }) nextCursor!: string | null;
+}
+/** Prepared for the enrollment route in S7-06g; not registered as an extra OpenAPI model yet. */
+export class CampaignEnrollmentReadDto implements shared.CampaignEnrollmentReadDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ format: 'uuid' }) customerId!: string;
+  @ApiProperty({ type: String, minLength: 4, maxLength: 4 }) shortId!: string;
+  @ApiProperty({ type: String, nullable: true, description: 'Null outside customer.view.' })
+  name!: string | null;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Always masked; null outside customer.view.',
+  })
+  phone!: string | null;
+  @ApiProperty({ type: String, enum: TRIGGER_TYPES }) triggerType!: shared.CampaignTriggerType;
+  @ApiProperty({ type: 'integer', minimum: 1, maximum: 5 }) currentStep!: number;
+  @ApiProperty({ type: String, enum: [...shared.CAMPAIGN_ENROLLMENT_STATUSES] })
+  status!: shared.CampaignEnrollmentStatus;
+  @ApiProperty({ type: String, enum: [...shared.ENROLLMENT_STOP_REASONS], nullable: true })
+  stopReason!: shared.CampaignEnrollmentReadDto['stopReason'];
+  @ApiProperty({ ...timeOrNull, description: 'Null outside customer.view.' })
+  anchorAt!: string | null;
+  @ApiProperty({ type: String, format: 'date-time' }) createdAt!: string;
+  @ApiProperty(timeOrNull) endedAt!: string | null;
+}
+export class CampaignEnrollmentListDto {
+  @ApiProperty({ type: [CampaignEnrollmentReadDto] }) items!: CampaignEnrollmentReadDto[];
   @ApiProperty({ type: String, nullable: true }) nextCursor!: string | null;
 }
 export class CampaignHistoryDto {
@@ -329,6 +361,8 @@ export class CampaignController {
   })
   @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
   @ApiQuery({ name: 'status', required: false, ...RECIPIENT_STATUS })
+  @ApiQuery({ name: 'step', required: false, schema: { type: 'integer', minimum: 1, maximum: 5 } })
+  @ApiQuery({ name: 'enrollmentId', required: false, schema: { type: 'string', format: 'uuid' } })
   @ApiQuery({
     name: 'reason',
     required: false,
