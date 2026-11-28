@@ -41,6 +41,18 @@ describe('TIMELINE_GROUPS', () => {
     expect(TIMELINE_GROUPS.all).toBeUndefined();
     expect(TIMELINE_GROUPS.messages).toBe('conversation_day');
     expect(TIMELINE_GROUPS.appointments).toBe('appointment');
+    expect(TIMELINE_GROUPS.campaign).toBe('campaign');
+    expect(Object.keys(TIMELINE_GROUPS)).toEqual([
+      'all',
+      'messages',
+      'appointments',
+      'campaign',
+      'notes',
+      'assignees',
+      'profile',
+      'consent',
+      'clinical',
+    ]);
     expect(TIMELINE_GROUPS.notes).toBe('internal_note,customer_note');
     expect(TIMELINE_GROUPS.assignees).toBe('assignee');
     expect(TIMELINE_GROUPS.profile).toBe('profile_change,merge');
