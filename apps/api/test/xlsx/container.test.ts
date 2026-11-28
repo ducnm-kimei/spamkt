@@ -120,6 +120,7 @@ describe('bounded XLSX ZIP container', () => {
     ]);
     await reason(
       openXlsxZip(overByTotals, {
+        ...XLSX_LIMITS,
         maxInputBytes: 1024,
         maxUnzippedBytes: 7,
         maxEntries: 5,
@@ -137,6 +138,7 @@ describe('bounded XLSX ZIP container', () => {
 
   it('accepts the exact limit and rejects bytes that do not match the declaration', async () => {
     const limits = {
+      ...XLSX_LIMITS,
       maxInputBytes: 1024,
       maxUnzippedBytes: 4,
       maxEntries: 5,
@@ -181,6 +183,28 @@ describe('bounded XLSX ZIP container', () => {
     await reason(stream.next(), 'unzipped_too_large');
     await expect(stream.next()).resolves.toMatchObject({ done: true });
   });
+
+  it.each([0, 8] as const)(
+    'rejects bytes that do not match the CRC (method %i)',
+    async (method) => {
+      const content = 'stored content of the same size';
+      const good = buildZip([{ name: 'a.txt', data: content, method }]);
+      await expect(readAll(await openXlsxZip(good), 'a.txt')).resolves.toEqual(
+        Buffer.from(content),
+      );
+      const bad = Buffer.from(good);
+      if (method === 0) {
+        const at = bad.indexOf(content);
+        bad.writeUInt8(bad.readUInt8(at) ^ 0x01, at);
+      } else {
+        // Same size, wrong checksum in both headers.
+        const crcOffsets = [14, bad.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 16];
+        for (const offset of crcOffsets)
+          bad.writeUInt32LE((bad.readUInt32LE(offset) ^ 1) >>> 0, offset);
+      }
+      await reason((async () => readAll(await openXlsxZip(bad), 'a.txt'))(), 'corrupt_zip');
+    },
+  );
 
   it('rejects a stream shorter than its declared size and a missing entry', async () => {
     const zip = await openXlsxZip(buildZip([{ name: 'a', data: 'x', declaredSize: 2 }]));
@@ -374,6 +398,7 @@ describe('bounded XLSX ZIP container', () => {
     ]);
     await reason(
       openXlsxZip(zip, {
+        ...XLSX_LIMITS,
         maxInputBytes: 1024,
         maxUnzippedBytes: 1024,
         maxEntries: 1,
@@ -441,6 +466,54 @@ describe('XLSX OOXML package validation', () => {
       contentType,
     );
     await reason(openXlsxPackage(packageBytes(entries)), 'not_xlsx');
+  });
+
+  const override = (part: string, type: string) =>
+    `<Override PartName="${part}" ContentType="${type}"/>`;
+  it.each([
+    [
+      'macro sheet override',
+      override('/xl/custom/a.bin', 'application/vnd.ms-excel.macrosheet+xml'),
+    ],
+    ['ActiveX override', override('/xl/custom/b.bin', 'application/vnd.ms-office.activeX+xml')],
+    [
+      'intl macro sheet default',
+      '<Default Extension="bin" ContentType="application/vnd.ms-excel.intlmacrosheet+xml"/>',
+    ],
+    [
+      'dialog sheet override',
+      override('/xl/custom/c.xml', 'application/vnd.ms-excel.dialogsheet+xml'),
+    ],
+  ] as const)('rejects a %s content type anywhere', async (_label, declaration) => {
+    const entries = xlsxParts();
+    entries[0]!.data = String(entries[0]!.data).replace('</Types>', `${declaration}</Types>`);
+    await reason(openXlsxPackage(packageBytes(entries)), 'macro_enabled');
+  });
+
+  it.each([
+    [1, 'http://schemas.microsoft.com/office/2006/relationships/vbaProject'],
+    [3, 'http://schemas.microsoft.com/office/2006/relationships/VBAPROJECT'],
+    [3, 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/activeXControl'],
+    [3, 'http://schemas.microsoft.com/office/2006/relationships/activeXControlBinary'],
+    [3, 'http://schemas.microsoft.com/office/2006/relationships/xlMacrosheet/macrosheet'],
+    [3, 'http://schemas.microsoft.com/office/2006/relationships/xlIntlMacrosheet/intlMacrosheet'],
+    [3, 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/dialogsheet'],
+  ] as const)('rejects a macro relationship in part %i: %s', async (index, type) => {
+    const entries = xlsxParts();
+    entries[index]!.data = String(entries[index]!.data).replace(
+      '</Relationships>',
+      `<Relationship Id="rIdX" Type="${type}" Target="custom/code.dat"/></Relationships>`,
+    );
+    await reason(openXlsxPackage(packageBytes(entries)), 'macro_enabled');
+  });
+
+  it('rejects a worksheet part without the worksheet content type', async () => {
+    const entries = xlsxParts();
+    entries[0]!.data = String(entries[0]!.data).replace(
+      /<Override PartName="\/xl\/worksheets\/sheet1\.xml"[^>]*\/>/u,
+      '',
+    );
+    await reason(openXlsxPackage(packageBytes(entries)), 'invalid_workbook');
   });
 
   it('rejects missing package content types', async () => {
@@ -766,6 +839,16 @@ describe('safe streaming XML parser', () => {
       await reason(parseXml(chunks, {}, { maxTotalBytes: 1024 }), 'invalid_xml');
       expect(state.finished).toBe(false);
     });
+  });
+
+  it('bounds the element count and stops at the deadline only when asked', async () => {
+    const xml = Buffer.from('<a><b/><c/></a>');
+    await expect(parseXml(xmlChunks(xml), {}, { maxElements: 3 })).resolves.toBeUndefined();
+    await reason(parseXml(xmlChunks(xml), {}, { maxElements: 2 }), 'invalid_xml');
+    await reason(parseXml(xmlChunks(xml), {}, { deadline: Date.now() - 1 }), 'too_slow');
+    await expect(
+      parseXml(xmlChunks(xml), {}, { deadline: Date.now() + 60_000 }),
+    ).resolves.toBeUndefined();
   });
 
   it('does not expose source text in parser errors', async () => {

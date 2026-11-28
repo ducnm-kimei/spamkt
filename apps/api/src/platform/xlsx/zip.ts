@@ -1,4 +1,5 @@
 import type { Readable } from 'node:stream';
+import { crc32 } from 'node:zlib';
 import yauzl from 'yauzl';
 import { XLSX_LIMITS, XlsxError, type XlsxLimits } from './errors.js';
 import { hasDisjointRecords } from './records.js';
@@ -46,6 +47,7 @@ export async function openXlsxZip(
 
   // yauzl's cursor (not in its types) is the central directory start it parsed from the end
   // records, as long as no entry has been read yet. Fail closed if it is ever absent.
+  // Upgrading yauzl must re-run test/xlsx: this and the unchecked CRC below depend on it.
   const centralDirectoryStart = (archive as unknown as { readEntryCursor?: unknown })
     .readEntryCursor;
 
@@ -113,10 +115,12 @@ export async function openXlsxZip(
         zipFailure(error);
       }
       let readSize = 0;
+      let crc = 0;
       let complete = false;
       try {
         for await (const chunk of stream) {
           readSize += chunk.byteLength;
+          crc = crc32(chunk as Buffer, crc);
           actualTotal += chunk.byteLength;
           if (actualTotal > limits.maxUnzippedBytes) {
             stream.destroy();
@@ -126,6 +130,8 @@ export async function openXlsxZip(
         }
         complete = true;
         if (readSize !== entry.uncompressedSize) fail('corrupt_zip');
+        // yauzl does not check the CRC; the central directory value is the one compared.
+        if (crc >>> 0 !== entry.crc32 >>> 0) fail('corrupt_zip');
       } catch (error) {
         stream.destroy();
         if (error instanceof XlsxError) throw error;

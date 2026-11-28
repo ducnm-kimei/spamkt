@@ -106,9 +106,19 @@ describe('writeXlsx text-only cells', () => {
       '_x0041_x0042_',
       '_x0041\r',
       '_\r',
-      '\x00\x0B\x1F\uFFFE\uFFFF',
+      '\x0B\x1F\uFFFE\uFFFF',
     ];
     await expect(readBack(values)).resolves.toEqual(values.map(text));
+  });
+
+  it('escapes NUL, which the reader then refuses with its position', async () => {
+    const file = await collect(write([['a\x00', 'x', 'y']]));
+    expect(await part(file, 'xl/worksheets/sheet1.xml')).toContain('a_x0000_');
+    await expect(readXlsx(file, { headers: HEADERS })).rejects.toMatchObject({
+      reason: 'invalid_character',
+      row: 2,
+      column: 1,
+    });
   });
 
   it('replaces lone surrogates', async () => {
@@ -211,7 +221,8 @@ describe('writeXlsx validation', () => {
     const rows = Array.from({ length: 20_000 }, (_, index) => [`r${index}`, 'x', 'y']);
     const read = await readXlsx(await collect(write(rows)), {
       headers: HEADERS,
-      limits: { maxRows: 20_000 },
+      // The header row is one more `<row>` element than the data rows.
+      limits: { maxRows: 20_000, maxRowElements: 20_001 },
     });
     expect(XLSX_WRITE_MAX_ROWS).toBe(20_000);
     expect(read.rows).toHaveLength(20_000);

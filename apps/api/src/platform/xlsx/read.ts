@@ -19,8 +19,10 @@ export async function readXlsx(
     input,
     limits,
   );
+  // One wall-clock budget for the two parts an attacker can make large.
+  const deadline = Date.now() + limits.maxParseMs;
   const sharedStrings = sharedStringsPath
-    ? await readSharedStrings(zip.read(sharedStringsPath), limits)
+    ? await readSharedStrings(zip.read(sharedStringsPath), limits, deadline)
     : [];
   const dateStyles = stylesPath ? await readDateStyles(zip.read(stylesPath)) : new Set<number>();
   const rows = await readSheet(zip.read(sheetPath), {
@@ -29,6 +31,7 @@ export async function readXlsx(
     dateStyles,
     date1904,
     limits,
+    deadline,
   });
   return { rows };
 }

@@ -16,6 +16,15 @@ export const XLSX_METADATA_MAX_BYTES = 2 * 1024 * 1024;
 type Attributes = Readonly<Record<string, string>>;
 type Relationship = { id: string; type: string; target: string; mode: string | undefined };
 
+/** Content types of VBA, Excel 4 macro sheets, dialog sheets and ActiveX controls. */
+const MACRO_CONTENT_TYPE =
+  /macroenabled|vbaproject|macrosheet|intlmacrosheet|dialogsheet|activex/iu;
+/** Relationship types that point at the same kinds of parts, wherever they are stored. */
+const MACRO_RELATIONSHIP =
+  /\/(?:vbaProject|activeXControl|activeXControlBinary|macrosheet|intlMacrosheet|dialogsheet)$/iu;
+const WORKBOOK_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml';
+const WORKSHEET_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml';
+
 const fail = (reason: ConstructorParameters<typeof XlsxError>[0]): never => {
   throw new XlsxError(reason);
 };
@@ -47,6 +56,8 @@ async function scanXml(
 async function relationships(zip: XlsxZip, path: string): Promise<Relationship[]> {
   const result: Relationship[] = [];
   const root = await scanXml(zip, path, (name, attrs, stack) => {
+    if (name === 'Relationship' && attrs.Type && MACRO_RELATIONSHIP.test(attrs.Type))
+      fail('macro_enabled');
     if (stack.length === 2 && name === 'Relationship' && attrs.Id && attrs.Type && attrs.Target)
       result.push({ id: attrs.Id, type: attrs.Type, target: attrs.Target, mode: attrs.TargetMode });
   });
@@ -97,16 +108,28 @@ export async function openXlsxPackage(
   }
   if (!zip.has('[Content_Types].xml')) fail('not_xlsx');
 
-  const contentTypes = new Map<string, string>();
+  const overrides = new Map<string, string>();
+  const defaults = new Map<string, string>();
   const contentRoot = await scanXml(zip, '[Content_Types].xml', (name, attrs, stack) => {
     const value = attrs.ContentType;
-    if (value && /macroenabled|vbaproject/iu.test(value)) fail('macro_enabled');
-    if (stack.length === 2 && name === 'Override' && attrs.PartName && value) {
+    if (value && MACRO_CONTENT_TYPE.test(value)) fail('macro_enabled');
+    if (stack.length !== 2 || !value) return;
+    if (name === 'Override' && attrs.PartName) {
       const part = attrs.PartName.startsWith('/') ? attrs.PartName.slice(1) : attrs.PartName;
-      contentTypes.set(part.toLowerCase(), value);
-    }
+      overrides.set(part.toLowerCase(), value);
+    } else if (name === 'Default' && attrs.Extension)
+      defaults.set(attrs.Extension.toLowerCase(), value);
   });
   if (contentRoot !== 'Types') fail('not_xlsx');
+  /** The Override of the part, else the Default of its extension (OPC part names fold case). */
+  const contentTypeOf = (path: string): string | undefined => {
+    const part = path.toLowerCase();
+    const dot = part.lastIndexOf('.');
+    return (
+      overrides.get(part) ??
+      (dot > part.lastIndexOf('/') ? defaults.get(part.slice(dot + 1)) : undefined)
+    );
+  };
 
   if (!zip.has('_rels/.rels')) fail('not_xlsx');
   const rootRelations = await relationships(zip, '_rels/.rels');
@@ -115,11 +138,7 @@ export async function openXlsxPackage(
   );
   if (workbookRelation.length !== 1) fail('not_xlsx');
   const workbookPath = usedTarget('', workbookRelation[0]!);
-  if (
-    contentTypes.get(workbookPath.toLowerCase()) !==
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'
-  )
-    fail('not_xlsx');
+  if (contentTypeOf(workbookPath) !== WORKBOOK_TYPE) fail('not_xlsx');
   if (!zip.has(workbookPath)) fail('invalid_workbook');
 
   let date1904 = false;
@@ -144,7 +163,7 @@ export async function openXlsxPackage(
   const sheetRelation = findRelationship(workbookRelations, sheetId);
   if (!sheetRelation.type.endsWith('/worksheet')) fail('invalid_workbook');
   const sheetPath = usedTarget(workbookPath, sheetRelation);
-  if (!zip.has(sheetPath)) fail('invalid_workbook');
+  if (!zip.has(sheetPath) || contentTypeOf(sheetPath) !== WORKSHEET_TYPE) fail('invalid_workbook');
 
   const optionalPath = (typeSuffix: string): string | null => {
     const found = workbookRelations.filter((relationship) =>

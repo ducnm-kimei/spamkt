@@ -23,6 +23,7 @@ export async function readDateStyles(chunks: AsyncIterable<Uint8Array>): Promise
   const stack: string[] = [];
   await parseXml(chunks, {
     open(name, attrs) {
+      if (stack.length === 0 && name !== 'styleSheet') throw new XlsxError('invalid_workbook');
       const parent = stack.length === 2 ? stack[1] : undefined;
       if (parent === 'numFmts' && name === 'numFmt') {
         custom.set(Number(attrs.numFmtId), isDateFormat(attrs.formatCode ?? ''));
@@ -42,14 +43,17 @@ export async function readDateStyles(chunks: AsyncIterable<Uint8Array>): Promise
   return new Set(cellFormats.flatMap((id, index) => (isDate(id) ? [index] : [])));
 }
 
-/** `YYYY-MM-DD` of a date serial, or null outside the range the date system can express. */
+/**
+ * `YYYY-MM-DD` of a whole-day date serial, or null outside the range the date system can express.
+ * A serial with a time part is not a birth date, so it is null too and the cell stays a number.
+ */
 export function serialToIsoDate(serial: number, date1904: boolean): string | null {
   // 1900 system: serials below 61 are shifted by Excel's fictitious 1900-02-29.
   const [epoch, min, end] = date1904
     ? ([Date.UTC(1904, 0, 1), 0, 2_957_004] as const)
     : ([Date.UTC(1899, 11, 30), 61, 2_958_466] as const);
-  if (!(serial >= min && serial < end)) return null;
-  return new Date(epoch + Math.floor(serial) * DAY_MS).toISOString().slice(0, 10);
+  if (!Number.isInteger(serial) || !(serial >= min && serial < end)) return null;
+  return new Date(epoch + serial * DAY_MS).toISOString().slice(0, 10);
 }
 
 /** Text of a numeric cell. Plain integers stay verbatim so long digit strings lose nothing. */
