@@ -5,6 +5,8 @@
 import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createCampaignNotifyHandlers } from '../../src/modules/campaign/campaign-notify.js';
+import type { JobRunner } from '../../src/platform/queue/index.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import * as config from '../../src/modules/campaign/campaign-config.js';
 import type { CampaignRow } from '../../src/modules/campaign/campaign.repository.js';
@@ -211,6 +213,26 @@ describe('first activation (helper behind the gate)', () => {
     expect(e.audits.map((a) => a.action)).toEqual(['campaign.approved']);
     expect(e).toMatchObject({ statusEvents: 1, jobs: [], recipients: 0, enrollments: 0 });
     expect(e.canaries).toBe(0);
+  });
+
+  it('delivers the "approved" notification to the creator of a continuous campaign', async () => {
+    await cancelActive();
+    const id = await continuous({ status: 'pending_approval', by: 'mc' });
+    const row = await activate(id, 1, 'approve');
+    await (createCampaignNotifyHandlers()['campaign.notify']![1] as JobRunner).run(
+      { campaignId: id, kind: 'campaign_decided', version: row.version },
+      {
+        tenantId: w.tenant,
+        jobId: uuidv7(),
+        inTenant: (fn) => withTenant(w.tenant, fn),
+        delay: async () => undefined as never,
+        rateLimit: async () => undefined as never,
+      },
+    );
+    const users = await w.rows<{ user_id: string }>(
+      sql`SELECT user_id::text FROM notifications WHERE ref_id = ${id}::uuid AND kind = 'campaign_decided'`,
+    );
+    expect(users.map((u) => u.user_id)).toEqual([w.actors.mc.userId]);
   });
 
   it('stores a null filter for a campaign without segment', async () => {

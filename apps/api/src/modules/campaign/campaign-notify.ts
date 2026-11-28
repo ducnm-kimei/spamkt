@@ -59,7 +59,7 @@ async function stillCurrent(tx: Tx, c: CampaignState, kind: CampaignNotifyKind, 
   if (c.status === 'draft') return false;
   const { rows } = await tx.execute(sql`SELECT 1 FROM campaign_status_history
     WHERE campaign_id = ${c.id}::uuid AND from_status = 'pending_approval'
-      AND to_status IN ('scheduled','rejected') LIMIT 1`);
+      AND to_status IN ('scheduled','rejected','running') LIMIT 1`);
   return rows.length > 0;
 }
 
