@@ -52,6 +52,8 @@ export class CampaignEligibilityService {
             segment.branchId.toLowerCase() !== account.branchId.toLowerCase())
         )
           throw scopedNotFound();
+        if (segment.status !== 'active')
+          throw new AppException(422, shared.CAMPAIGN_ERROR_CODES.CAMPAIGN_SEGMENT_UNAVAILABLE);
         const f = shared.parseSegmentFilter(segment.filterVersion, segment.filter);
         if (!f.ok) throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
         filter = f.filter;

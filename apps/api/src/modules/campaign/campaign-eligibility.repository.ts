@@ -2,6 +2,7 @@
 import { buildSegmentWhere, DAY_MS, type SegmentFilterV1 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
+import { COUNTS_AS_SENT } from './campaign-feed.repository.js';
 import { whereFragment } from './segment-preview.repository.js';
 
 /** Account reach is independent of the customer's primary branch and customer.view scope. */
@@ -25,7 +26,7 @@ export async function candidateCustomerIds(tx: Tx, filter: SegmentFilterV1, acco
 // profiles when a lineage has more than one merge edge; every descendant retains its root id.
 const lineageOf = (ids: readonly string[]) => sql`WITH RECURSIVE lineage(root, id) AS (
   SELECT i.id, i.id FROM unnest(${sql.param(ids)}::uuid[]) AS i(id)
-  UNION ALL
+  UNION
   SELECT l.root, c.id FROM lineage l JOIN customers c
     ON c.tenant_id = current_setting('app.tenant_id')::uuid AND c.merged_into_id = l.id
 )`;
@@ -84,7 +85,7 @@ export async function safetyFacts(tx: Tx, ids: readonly string[], accountId: str
       SELECT l.root, array_agg((extract(epoch FROM q.queued_at) * 1000)::float8) AS times
       FROM lineage l JOIN campaign_recipients q
         ON q.tenant_id = current_setting('app.tenant_id')::uuid AND q.customer_id = l.id
-      WHERE q.status IN ('queued', 'sent')
+      WHERE ${COUNTS_AS_SENT('q.')}
         AND q.queued_at >= ${new Date(now - 7 * DAY_MS).toISOString()}::timestamptz
       GROUP BY l.root
     )

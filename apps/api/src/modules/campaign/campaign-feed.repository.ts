@@ -39,7 +39,7 @@ export const CAMPAIGN_NOT_SENT_CODES = [
 ] as const;
 /** Recipients that count as a send toward the weekly cap and the not-yet-friend quota: queued or
  * sent, skipped send_expired while its message may still leave, failed after reaching Zalo. */
-const COUNTS_AS_SENT = (q: string) =>
+export const COUNTS_AS_SENT = (q: string) =>
   sql.raw(`(${q}status IN ('queued', 'sent')
     OR (${q}status = 'skipped' AND ${q}reason_code = 'send_expired' AND ${q}message_id IS NOT NULL)
     OR (${q}status = 'failed' AND ${q}reason_code NOT IN (${CAMPAIGN_NOT_SENT_CODES.map((c) => `'${c}'`).join(', ')})))`);

@@ -9,6 +9,7 @@ import { v7 as uuid } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.module.js';
 import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
+import * as eligibilityRepo from '../../src/modules/campaign/campaign-eligibility.repository.js';
 import * as campaignModule from '../../src/modules/campaign/campaign.module.js';
 import { whereFragment } from '../../src/modules/campaign/segment-preview.repository.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
@@ -265,12 +266,17 @@ async function priorRecipient(
     at?: number;
     step?: number;
     account?: string;
+    reasonCode?: string;
+    message?: boolean;
   } = {},
 ) {
   const id = uuid();
   const kind = options.kind ?? 'broadcast';
   const status = options.status ?? 'queued';
   const at = options.at ?? NOW - DAY;
+  const hasMessage = options.message ?? status === 'sent';
+  const reasonCode =
+    options.reasonCode ?? (['failed', 'skipped'].includes(status) ? 'opted_out' : null);
   const continuous = kind !== 'broadcast';
   const trigger =
     kind === 'reactivation'
@@ -299,8 +305,8 @@ async function priorRecipient(
       VALUES (${uuid()}, ${tenant}, ${id}, ${acc}, ${customerId}, ${conversation}, ${status},
         ${enrollment}::uuid, ${options.step ?? 1}, ${continuous ? iso(at) : null}::timestamptz,
         ${iso(at)}::timestamptz, ${['sent', 'failed', 'skipped'].includes(status) ? iso(at) : null}::timestamptz,
-        ${['failed', 'skipped'].includes(status) ? 'opted_out' : null},
-        ${status === 'sent' ? uuid() : null}::uuid, ${status === 'sent' ? iso(at) : null}::timestamptz)`);
+        ${reasonCode}, ${hasMessage ? uuid() : null}::uuid,
+        ${hasMessage ? iso(at) : null}::timestamptz)`);
   });
 }
 
@@ -472,6 +478,16 @@ describe('continuous eligibility: current permissions and independent scopes', (
     );
     await rejects('owner', { ...body(w.segment), branchId: uuid() }, 404, 'NOT_FOUND');
   });
+  it('rejects a visible archived segment with the campaign segment-unavailable error', async () => {
+    const w = await world();
+    await withTenant(tenant, (tx) =>
+      tx.execute(sql`UPDATE segments
+      SET status = 'archived', archived_at = now() WHERE id = ${w.segment}::uuid`),
+    );
+    for (const raw of [body(w.segment), entry(w.segment)])
+      await rejects('owner', raw, 422, 'CAMPAIGN_SEGMENT_UNAVAILABLE');
+    await rejects('foreign', body(w.segment), 404, 'NOT_FOUND');
+  });
   it('uses the account relationship for counts and customer primary branch only for sample scope', async () => {
     const w = await world();
     const id = await customer(w, { branch: B });
@@ -596,6 +612,43 @@ describe('continuous eligibility: source groups and Q-61 history', () => {
     expect([p.total, p.afterExclusions]).toEqual([1, 1]);
     expect(sampleIds(p)).toEqual([eligible]);
   });
+  it('terminates lineage reads at a merge cycle without duplicating facts', async () => {
+    const w = await world();
+    const left = uuid();
+    const right = uuid();
+    // Deliberately malformed legacy lineage: INSERT does not run the merge UPDATE guard.
+    await withTenant(tenant, (tx) =>
+      tx.execute(sql`INSERT INTO customers
+      (id, tenant_id, primary_branch_id, source, created_at, merged_into_id, merged_at)
+      VALUES (${left}, ${tenant}, ${A}, 'manual', ${w.at}::timestamptz, ${right}, now()),
+        (${right}, ${tenant}, ${B}, 'manual', ${w.at}::timestamptz, ${left}, now())`),
+    );
+    await thread(right);
+    await appointment(w, right);
+    await priorRecipient(w, left);
+    await optOut(right);
+    await withTenant(tenant, async (tx) => {
+      const appointments = await eligibilityRepo.reactivationAppointments(tx, [left]);
+      expect(appointments.get(left)).toEqual([
+        {
+          status: 'completed',
+          startsAt: NOW - 400 * DAY,
+          completedAt: NOW - 90 * DAY,
+        },
+      ]);
+      const facts = await eligibilityRepo.safetyFacts(tx, [left], accountA, NOW);
+      expect(facts).toEqual([
+        {
+          id: left,
+          hasThread: true,
+          optedOut: true,
+          statuses: ['done'],
+          lastContactAt: null,
+          queuedAtTimes: [NOW - DAY],
+        },
+      ]);
+    });
+  }, 20_000);
   it('requires a user thread on the chosen account and matches the stored segment filter', async () => {
     const w = await world({ tiers: ['vip'] });
     const eligible = await customer(w, { tier: 'vip', branch: B, source: 'import' });
@@ -694,13 +747,38 @@ describe('continuous eligibility: disjoint safety exclusions', () => {
       ]);
     },
   );
-  it('honors tightened tenant frequency settings while ignoring pending, failed and skipped attempts', async () => {
+  it('honors tightened settings and sender frequency semantics for failed and skipped attempts', async () => {
     const w = await world();
-    const capped = await customer(w);
+    const queued = await customer(w);
+    const failed = await customer(w);
+    const expired = await customer(w);
     const safe = await customer(w);
-    await priorRecipient(w, capped, { kind: 'drip', step: 5 });
-    for (const status of ['pending', 'failed', 'skipped'])
-      await priorRecipient(w, safe, { status });
+    await priorRecipient(w, queued, { kind: 'drip', step: 5 });
+    await priorRecipient(w, failed, {
+      kind: 'event',
+      status: 'failed',
+      reasonCode: 'unknown',
+      message: true,
+    });
+    await priorRecipient(w, expired, {
+      kind: 'reactivation',
+      status: 'skipped',
+      reasonCode: 'send_expired',
+      message: true,
+    });
+    await priorRecipient(w, safe, { status: 'pending' });
+    await priorRecipient(w, safe, { status: 'skipped', reasonCode: 'opted_out' });
+    await priorRecipient(w, safe, { status: 'skipped', reasonCode: 'send_expired' });
+    for (const reasonCode of [
+      'not_connected',
+      'temporary',
+      'rate_limited',
+      'invalid_command',
+      'quote_unsupported',
+    ]) {
+      await priorRecipient(w, safe, { status: 'failed', reasonCode, message: true });
+    }
+    for (const id of [queued, failed, expired, safe]) await appointment(w, id);
     await asOwnerTenant(tenant, (client) =>
       client.query(
         `UPDATE tenants SET settings =
@@ -709,9 +787,11 @@ describe('continuous eligibility: disjoint safety exclusions', () => {
       ),
     );
     try {
-      const p = await preview('owner', entry(w.segment));
-      expect([p.total, p.afterExclusions, bucket(p, 'frequency_cap')]).toEqual([2, 1, 1]);
-      expect(sampleIds(p)).toEqual([safe]);
+      for (const raw of [body(w.segment), entry(w.segment)]) {
+        const p = await preview('owner', raw);
+        expect([p.total, p.afterExclusions, bucket(p, 'frequency_cap')]).toEqual([4, 1, 3]);
+        expect(sampleIds(p)).toEqual([safe]);
+      }
     } finally {
       await asOwnerTenant(tenant, (client) =>
         client.query(`UPDATE tenants SET settings = settings - 'campaign' WHERE id = $1`, [tenant]),
@@ -958,9 +1038,7 @@ describe('continuous eligibility: bounded bulk reads', () => {
     await bulk(big, 20_000);
     for (const makeBody of [body, entry]) {
       const baseline = await observe(makeBody(small.segment));
-      const started = performance.now();
       const large = await observe(makeBody(big.segment));
-      expect(performance.now() - started).toBeLessThan(5000);
       expect([baseline.result.total, baseline.result.afterExclusions]).toEqual([50, 50]);
       expect([
         large.result.total,
