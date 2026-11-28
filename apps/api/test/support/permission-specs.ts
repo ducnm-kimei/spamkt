@@ -399,6 +399,18 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     }),
     foreignBody: ({ foreign }) => ({ fullName: 'Khach Thu', primaryBranchId: foreign.q1 }),
   },
+  // S7-14c: customer.import (tenant level, no customer target). The template answers every holder;
+  // the matrix sends JSON, so a holder of the preview gets 422 content_type before the file is read
+  // (and before the daily limit). Real .xlsx files, branch scope (branch_invalid), revocation and
+  // the other tenant: test/customer-import/import-preview-http.test.ts.
+  'GET /customers/imports/template': { kind: 'none' },
+  'POST /customers/imports': {
+    kind: 'none',
+    body: () => ({}),
+    ok: 422,
+    okCode: 'IMPORT_FILE_INVALID',
+    note: 'JSON is not an .xlsx body; four cases: test/customer-import/import-preview-http.test.ts',
+  },
   'POST /customers/:id/phones': {
     kind: 'customer',
     body: () => ({ phone: `091${randomInt(1000000, 10000000)}` }),

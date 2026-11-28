@@ -100,11 +100,13 @@ interface RouteLike {
 const verbOf = (r: RouteLike) => r.verb ?? r.route.split(' ', 1)[0]!;
 
 /** A mounted customer read route: permission customer.* or a path under /customer*, GET or one of
- * the read-only POSTs (a route there with another permission still needs an entry). */
+ * the read-only POSTs (a route there with another permission still needs an entry), the import
+ * routes aside (CUSTOMER_IMPORT_ROUTES below). */
 export const isCustomerReadRoute = (r: RouteLike): boolean =>
   (r.permission?.startsWith('customer.') === true ||
     (r.route.split(' ')[1] ?? '').startsWith('/customer')) &&
-  (verbOf(r) === 'GET' || CUSTOMER_READ_POSTS.has(r.route));
+  (verbOf(r) === 'GET' || CUSTOMER_READ_POSTS.has(r.route)) &&
+  !CUSTOMER_IMPORT_ROUTES.has(r.route);
 
 /** Mounted customer read routes without an entry in `specs` (a new route turns the matrix red). */
 export const missingCustomerSpecs = (
@@ -139,12 +141,23 @@ export const CUSTOMER_SETTINGS_ROUTES: ReadonlySet<string> = new Set([
   'PATCH /customer-fields/:id',
 ]);
 
+/** S7-14c: the import routes (customer.import, permissions.md §2) read or write no customer the
+ * matrix model reaches: a whole-file upload whose rows name their branch. Their four cases (no
+ * customer.import 403, all 201, branch scope as branch_invalid, the other tenant untouched) are in
+ * test/customer-import/import-preview-http.test.ts and the generic permission matrix; the customer
+ * matrix checks they still declare customer.import. */
+export const CUSTOMER_IMPORT_ROUTES: ReadonlySet<string> = new Set([
+  'GET /customers/imports/template',
+  'POST /customers/imports',
+]);
+
 /** A mounted customer route (read or write): permission customer.* or a path under /customer*,
- * the settings routes aside. */
+ * the settings and import routes aside. */
 export const isCustomerRoute = (r: RouteLike): boolean =>
   (r.permission?.startsWith('customer.') === true ||
     (r.route.split(' ')[1] ?? '').startsWith('/customer')) &&
-  !CUSTOMER_SETTINGS_ROUTES.has(r.route);
+  !CUSTOMER_SETTINGS_ROUTES.has(r.route) &&
+  !CUSTOMER_IMPORT_ROUTES.has(r.route);
 
 /** Mounted customer routes without an entry in `specs` (a new route turns the matrix red). */
 export const missingCustomerRoutes = (

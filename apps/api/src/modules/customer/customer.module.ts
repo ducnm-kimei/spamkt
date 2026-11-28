@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { CryptoModule } from '../../platform/crypto/crypto.module.js';
 import { ClinicalStorage } from '../../platform/storage/clinical-storage.js';
+import { ImportStorage } from '../../platform/storage/import-storage.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { ClinicalController } from './clinical/clinical.controller.js';
@@ -15,6 +16,8 @@ import { CustomerWriteService } from './customer-write.service.js';
 import { OptOutService } from './opt-out.service.js';
 import { DefinitionsController } from './definitions.controller.js';
 import { DefinitionsService } from './definitions.service.js';
+import { ImportController } from './import/import.controller.js';
+import { ImportService } from './import/import.service.js';
 import { TIMELINE_SOURCES } from './timeline/sources.js';
 import { TIMELINE_SOURCES_TOKEN } from './timeline/timeline-source.js';
 import { CustomerTimelineService } from './timeline/timeline.service.js';
@@ -22,7 +25,8 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
 @Module({
   imports: [AuditModule, RbacModule, CryptoModule],
   exports: [ClinicalService],
-  controllers: [CustomerController, DefinitionsController, ClinicalController],
+  // S7-14c: ImportController first, so `customers/:id` never shadows `customers/imports`.
+  controllers: [ImportController, CustomerController, DefinitionsController, ClinicalController],
   // CustomerWriteService (S3-10d) injects AuditWriter and CryptoService.
   providers: [
     CustomerService,
@@ -37,6 +41,8 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     ClinicalStorage,
     CustomerTimelineService, // S3-13a: the timeline core and its source registry
     { provide: TIMELINE_SOURCES_TOKEN, useValue: TIMELINE_SOURCES },
+    ImportService, // S7-14c: upload and preview, injects CryptoService and ImportStorage
+    ImportStorage,
   ],
 })
 export class CustomerModule {}
