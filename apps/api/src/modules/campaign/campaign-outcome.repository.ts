@@ -1,8 +1,9 @@
-// S6-10a; CLAUDE.md invariants 1, 6, 8; erd.md decision 46. A campaign recipient follows the final
-// send_status of its message, inside the caller's withTenant: sent or unknown -> sent (unknown is
+// S6-10a/S7-07a; CLAUDE.md invariants 1, 6, 8; erd.md decision 46. A campaign recipient follows the
+// final message send_status inside the caller's withTenant: sent or unknown -> sent (unknown is
 // never resent, decision 46), failed -> failed(send_error). Only a `queued` row changes (a recipient
 // the S6-09c recheck skipped stays skipped). A running campaign with no recipient left pending or
-// queued completes (system transition, audit campaign.stopped reason completed).
+// queued completes only for a broadcast (system transition, audit campaign.stopped reason
+// completed); continuous campaigns end only at ends_at.
 // Lock order of a settle (send result, failed/unknown finish, echo merge): the caller's account
 // lock (send result and echo only, unchanged) -> campaign_recipients FOR UPDATE of the message
 // (lockRecipientOfMessage) -> messages UPDATE -> conversations -> the recipient UPDATE. The
@@ -103,6 +104,7 @@ async function hasWorkLeft(tx: Tx, campaignId: string): Promise<boolean> {
 
 /** completeIfFinished on a campaign row the caller already locked FOR UPDATE. */
 async function completeLocked(tx: Tx, row: CampaignRow): Promise<boolean> {
+  if (row.kind !== 'broadcast') return false;
   if (row.status !== 'running') return false;
   if (await hasWorkLeft(tx, row.id)) return false;
   await applyCampaignTransition(tx, audit, {
