@@ -3,7 +3,8 @@
 // production transaction helpers behind the gate run here on real Postgres as spa_app in withTenant,
 // with real row/advisory locks. No recipient, enrollment, message, dispatch or tick is produced.
 import { type SQL, sql } from 'drizzle-orm';
-import { v7 as uuidv7 } from 'uuid';
+import { campaignTickSlot } from '@spamkt/shared';
+import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createCampaignNotifyHandlers } from '../../src/modules/campaign/campaign-notify.js';
 import type { JobRunner } from '../../src/platform/queue/index.js';
@@ -183,9 +184,13 @@ const cancelActive = () =>
       paused_at = NULL WHERE status IN ('scheduled', 'running')`);
 
 describe('first activation (helper behind the gate)', () => {
-  it('runs a draft with zero enrollments: server start/approval, snapshots, history, audit, no jobs', async () => {
+  it('runs a draft with zero enrollments: snapshots, history, audit and one tick job', async () => {
     await cancelActive();
     const id = await continuous();
+    await w.exec(
+      `UPDATE campaigns SET segment_baseline_at = now() - interval '1 day' WHERE id = $1`,
+      [id],
+    );
     const before = Date.now();
     const row = await activate(id, 1, 'schedule');
     const after = Date.now();
@@ -211,8 +216,33 @@ describe('first activation (helper behind the gate)', () => {
     const e = await effects(id);
     expect(e.history).toEqual([{ from: 'draft', to: 'running', reason: 'direct' }]);
     expect(e.audits.map((a) => a.action)).toEqual(['campaign.approved']);
-    expect(e).toMatchObject({ statusEvents: 1, jobs: [], recipients: 0, enrollments: 0 });
+    expect(e).toMatchObject({
+      statusEvents: 1,
+      jobs: [{ type: 'campaign.tick' }],
+      recipients: 0,
+      enrollments: 0,
+    });
+    const [tick] = await w.rows<{
+      id: string;
+      data: { campaignId: string; version: number; slot: string };
+    }>(
+      sql`SELECT id::text AS id, payload->'data' AS data FROM outbox_events
+        WHERE event_type = 'queue.job' AND payload->>'type' = 'campaign.tick'
+          AND payload->'data'->>'campaignId' = ${id}`,
+    );
+    expect(tick!.data).toMatchObject({ campaignId: id, version: 2 });
+    expect([campaignTickSlot(before), campaignTickSlot(after)]).toContain(tick!.data.slot);
+    expect(tick!.id).toBe(uuidv5(`${id.toLowerCase()}/tick/2/${tick!.data.slot}`, uuidv5.URL));
     expect(e.canaries).toBe(0);
+
+    const resumed = await continuous({ status: 'auto_paused' });
+    await w.exec(
+      `UPDATE campaigns SET segment_baseline_at = now() - interval '1 day' WHERE id = $1`,
+      [resumed],
+    );
+    await activate(resumed, 1, 'resume');
+    expect(await stored(resumed)).toMatchObject({ status: 'running', version: 2, baseline: null });
+    expect((await effects(resumed)).jobs).toEqual([{ type: 'campaign.tick' }]);
   });
 
   it('delivers the "approved" notification to the creator of a continuous campaign', async () => {
@@ -262,7 +292,7 @@ describe('first activation (helper behind the gate)', () => {
     const e = await effects(id);
     expect((await stored(id)).status).toBe('running');
     expect(e.history).toHaveLength(1);
-    expect(e).toMatchObject({ jobs: [], recipients: 0, enrollments: 0 });
+    expect(e).toMatchObject({ jobs: [{ type: 'campaign.tick' }], recipients: 0, enrollments: 0 });
   });
 
   it('refuses an end date in the past or beyond 90 days from this approval, writing nothing', async () => {
@@ -390,7 +420,11 @@ describe('reapproval after an edit (helper behind the gate)', () => {
     expect(e.history.map((h) => h.to)).toEqual(['pending_approval', 'running']);
     expect(e.audits.map((a) => a.action)).toEqual(['campaign.config_changed', 'campaign.approved']);
     // pending_approval -> running notifies the creator like any decision.
-    expect(e.jobs.map((j) => j.type)).toEqual(['campaign.notify', 'campaign.notify']);
+    expect(e.jobs.map((j) => j.type).sort()).toEqual([
+      'campaign.notify',
+      'campaign.notify',
+      'campaign.tick',
+    ]);
     expect(e.recipients).toBe(0);
   });
 

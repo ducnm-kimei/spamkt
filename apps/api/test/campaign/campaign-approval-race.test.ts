@@ -132,7 +132,8 @@ it('approves a continuous campaign once from two real transactions (row reloaded
       WHERE object_id = ${id}::uuid AND action = 'campaign.approved'`),
   ).toBe(1);
   expect(
-    await count(sql`SELECT count(*)::int AS n FROM outbox_events WHERE event_type = 'queue.job'
-      AND payload->'data'->>'campaignId' = ${id} AND payload->>'type' <> 'campaign.notify'`),
-  ).toBe(0);
+    await w.rows<{ type: string }>(sql`SELECT payload->>'type' AS type FROM outbox_events
+      WHERE event_type = 'queue.job' AND payload->'data'->>'campaignId' = ${id}
+        AND payload->>'type' <> 'campaign.notify'`),
+  ).toEqual([{ type: 'campaign.tick' }]);
 });

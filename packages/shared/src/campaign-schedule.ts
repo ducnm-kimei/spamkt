@@ -1,8 +1,9 @@
 // S7-04a; US-CMP-17, US-CMP-19; Q-59, Q-69; pure: no clock, IO or DB. All instants are UTC ms.
-import { utcMsToLocal } from './booking-time.ts';
+import { localDateTimeToUtcMs, utcMsToLocal } from './booking-time.ts';
 import type { CampaignRecipientStatus } from './campaign-api.ts';
 import {
   DAY_MS,
+  HOUR_MS,
   decideRecipient,
   type CampaignDeferReason,
   type CampaignSkipReason,
@@ -11,6 +12,28 @@ import {
 
 export const STEP_MAX_LATE_MS = DAY_MS;
 export const CAMPAIGN_MAX_DURATION_DAYS = 90;
+
+/** Local calendar-hour slot for the continuous campaign scheduler. */
+export function campaignTickSlot(ms: number): string {
+  const local = utcMsToLocal(ms);
+  const hour = String(Math.floor(local.minutes / 60)).padStart(2, '0');
+  return `${local.date}T${hour}`;
+}
+
+/** Parses a local hourly slot and verifies it round-trips through the configured time zone. */
+export function campaignTickSlotStart(slot: string): number {
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2})$/.exec(slot);
+  if (match === null) throw new RangeError(`invalid campaign tick slot: ${slot}`);
+  const hour = Number(match[2]);
+  if (hour > 23) throw new RangeError(`invalid campaign tick hour: ${slot}`);
+  const start = localDateTimeToUtcMs(match[1]!, hour * 60);
+  if (campaignTickSlot(start) !== slot) throw new RangeError(`invalid campaign tick slot: ${slot}`);
+  return start;
+}
+
+export function nextCampaignTickSlot(slot: string): string {
+  return campaignTickSlot(campaignTickSlotStart(slot) + HOUR_MS);
+}
 
 export function stepDueAt(
   baseAt: number,

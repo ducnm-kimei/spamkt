@@ -25,6 +25,7 @@ import {
   applyCampaignTransition,
   type CampaignTransitionAudit,
   skipPendingRecipients,
+  stopActiveEnrollments,
 } from './campaign-transition.repository.js';
 import * as active from './campaign-schedule.repository.js';
 import * as repo from './campaign.repository.js';
@@ -262,7 +263,11 @@ export class CampaignTransitionService {
       });
       if (m.to !== 'cancelled') return saved;
       // Pending and unsent queued recipients; one whose message exists is left to its job.
-      await skipPendingRecipients(tx, row.id, 'campaign_cancelled');
+      if (row.kind === 'broadcast') {
+        await skipPendingRecipients(tx, row.id, 'campaign_cancelled');
+      } else {
+        await stopActiveEnrollments(tx, row.id, 'campaign_cancelled');
+      }
       return repo.withFreshCounts(tx, saved);
     };
     return this.run(actor, submit ? 'create' : 'view', id, go, go);

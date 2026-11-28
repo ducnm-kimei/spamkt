@@ -48,6 +48,17 @@ export const JOB_CATALOGUE = {
   // S3-15e1 (US-PUSH-03; brainstorm §3.7–8; invariants 1, 7): notification id only.
   'push.notify': { queue: 'push', data: { 1: jobData({ notificationId: uuid }) } },
   'campaign.dispatch': { queue: 'campaign', data: { 1: jobData({ campaignId: uuid }) } },
+  // S7-07c (erd.md decision 51): one tenant-scoped hourly tick for a continuous campaign version.
+  'campaign.tick': {
+    queue: 'campaign',
+    data: {
+      1: z.strictObject({
+        campaignId: uuid,
+        version: z.number().int().min(1),
+        slot: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}$/),
+      }),
+    },
+  },
   // S5-08b: v1 had no producer/handler or in-flight jobs before adding startsAt.
   'reminder.appointment': {
     queue: 'reminder',
