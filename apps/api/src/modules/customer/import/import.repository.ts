@@ -3,8 +3,9 @@
 // Explicit SQL naming only granted columns (customer_imports INSERT, and its UPDATE columns:
 // migration 0073). No query returns a phone, name or file cell: only ids, names of the tenant's own
 // branches and tags (for the in-memory lookup), counts and blind-index matches.
-import type { Scope } from '@spamkt/shared';
+import type { CustomerImportStatus, Scope } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../../platform/db/index.js';
 
 /** Previews of this tenant created since local midnight (Asia/Ho_Chi_Minh), any status. */
@@ -31,11 +32,13 @@ export async function localToday(tx: Tx): Promise<string> {
 export async function importBranches(
   tx: Tx,
   scope: Scope,
+  branchIds?: readonly string[],
 ): Promise<Array<{ id: string; name: string }>> {
   const { rows } = await tx.execute<{ id: string; name: string }>(sql`SELECT id::text AS "id", name
     FROM branches
     WHERE status = 'active' AND (${scope.all}::boolean
       OR id = ANY(${sql.param([...scope.branchIds])}::uuid[]))
+      AND (${branchIds === undefined ? sql`true` : sql`id = ANY(${sql.param([...branchIds])}::uuid[])`})
     ORDER BY id`);
   return rows;
 }
@@ -82,6 +85,152 @@ export async function insertPreview(tx: Tx, row: PreviewRow): Promise<{ fileExpi
     RETURNING to_char(file_expires_at AT TIME ZONE 'UTC',
       'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "at"`);
   return { fileExpiresAt: rows[0]!.at };
+}
+
+export type ImportStatusRow = CustomerImportStatus;
+
+/** Status is visible only to its creator (the tenant itself is already RLS-scoped). */
+export async function statusOf(
+  tx: Tx,
+  id: string,
+  createdBy: string,
+): Promise<ImportStatusRow | undefined> {
+  const { rows } = await tx.execute<ImportStatusRow>(sql`SELECT id::text AS "id", status,
+      row_count AS "rowCount",
+      jsonb_build_object('valid', preview_valid, 'duplicate', preview_duplicate,
+        'invalid', preview_invalid) AS "preview",
+      processed_rows AS "processedRows", created_count AS "created",
+      duplicate_count AS "duplicate", invalid_count AS "invalid", errors,
+      failure_code AS "failureCode",
+      to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",
+      to_char(confirmed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "confirmedAt",
+      to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "completedAt",
+      to_char(file_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "fileExpiresAt"
+    FROM customer_imports WHERE id = ${id}::uuid AND created_by = ${createdBy}::uuid`);
+  return rows[0];
+}
+
+export type ConfirmRow = {
+  status: PurgeRow['status'];
+  branchIds: string[];
+  expired: boolean;
+};
+
+/** The creator's import row locked before confirmation, or undefined if absent. */
+export async function lockForConfirm(
+  tx: Tx,
+  id: string,
+  createdBy: string,
+): Promise<ConfirmRow | undefined> {
+  const { rows } =
+    await tx.execute<ConfirmRow>(sql`SELECT status, branch_ids::text[] AS "branchIds",
+      (status = 'expired' OR file_expires_at <= now()) AS "expired"
+    FROM customer_imports
+    WHERE id = ${id}::uuid AND created_by = ${createdBy}::uuid
+    FOR UPDATE`);
+  return rows[0];
+}
+
+/** Number of confirmations for this tenant since local midnight (Asia/Ho_Chi_Minh). */
+export async function countConfirmationsToday(tx: Tx): Promise<number> {
+  const { rows } = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS "n"
+    FROM customer_imports
+    WHERE confirmed_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Ho_Chi_Minh')
+      AT TIME ZONE 'Asia/Ho_Chi_Minh')`);
+  return rows[0]?.n ?? 0;
+}
+
+/** Starts the row while its creator lock is held. */
+export async function confirmImport(tx: Tx, id: string, userId: string): Promise<void> {
+  await tx.execute(sql`UPDATE customer_imports
+    SET status = 'running', confirmed_by = ${userId}::uuid, confirmed_at = now(), errors = '[]'::jsonb,
+        version = version + 1, updated_at = now()
+    WHERE id = ${id}::uuid`);
+}
+
+export type RunningImport = {
+  status: PurgeRow['status'];
+  fileKey: string;
+  rowCount: number;
+  processedRows: number;
+  branchIds: string[];
+  confirmedBy: string;
+  created: number;
+  duplicate: number;
+  invalid: number;
+  errors: Array<{ row: number; code: string }>;
+};
+
+/** Running import state, locked for one independently committed batch. */
+export async function lockForRun(tx: Tx, id: string): Promise<RunningImport | undefined> {
+  const { rows } = await tx.execute<RunningImport>(sql`SELECT status, file_key AS "fileKey",
+      row_count AS "rowCount", processed_rows AS "processedRows",
+      branch_ids::text[] AS "branchIds", confirmed_by::text AS "confirmedBy",
+      created_count AS "created", duplicate_count AS "duplicate", invalid_count AS "invalid", errors
+    FROM customer_imports WHERE id = ${id}::uuid FOR UPDATE`);
+  return rows[0];
+}
+
+export async function insertImportedCustomer(
+  tx: Tx,
+  row: {
+    fullName: string;
+    primaryBranchId: string;
+    gender: 'male' | 'female' | 'other' | 'unknown';
+    birthDate: string | null;
+  },
+): Promise<string> {
+  const id = uuidv7();
+  await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
+      gender, birth_date)
+    VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${row.primaryBranchId}::uuid,
+      'import', ${row.fullName}, ${row.gender}, ${row.birthDate}::date)`);
+  return id;
+}
+
+export async function insertImportedTag(
+  tx: Tx,
+  customerId: string,
+  tagId: string,
+  createdBy: string,
+): Promise<void> {
+  await tx.execute(sql`INSERT INTO customer_tags (tenant_id, customer_id, tag_id, created_by)
+    VALUES (current_setting('app.tenant_id')::uuid, ${customerId}::uuid, ${tagId}::uuid,
+      ${createdBy}::uuid)`);
+}
+
+/** Persist the post-batch totals/errors with the row lock held, alongside the batch's inserts. */
+export async function updateImportProgress(
+  tx: Tx,
+  id: string,
+  progress: {
+    processedRows: number;
+    created: number;
+    duplicate: number;
+    invalid: number;
+    errors: Array<{ row: number; code: string }>;
+  },
+): Promise<void> {
+  await tx.execute(sql`UPDATE customer_imports
+    SET processed_rows = ${progress.processedRows},
+        created_count = ${progress.created},
+        duplicate_count = ${progress.duplicate},
+        invalid_count = ${progress.invalid},
+        errors = ${JSON.stringify(progress.errors)}::jsonb,
+        version = version + 1, updated_at = now()
+    WHERE id = ${id}::uuid`);
+}
+
+export async function finishImport(
+  tx: Tx,
+  id: string,
+  status: 'completed' | 'failed',
+  failureCode?: string,
+): Promise<void> {
+  await tx.execute(sql`UPDATE customer_imports SET status = ${status},
+      failure_code = ${failureCode ?? null}, completed_at = now(), version = version + 1,
+      updated_at = now()
+    WHERE id = ${id}::uuid`);
 }
 
 export interface PurgeRow {

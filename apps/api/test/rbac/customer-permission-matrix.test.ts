@@ -1046,7 +1046,7 @@ describe('customer route coverage: every customer route, reads and writes (S3-20
         route: 'POST /customers/imports/:id/confirm',
         permission: 'customer.import',
       }),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('a mounted customer route without an entry, or an entry without a route, is reported (negative proof)', () => {

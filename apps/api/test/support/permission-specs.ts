@@ -411,6 +411,19 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'IMPORT_FILE_INVALID',
     note: 'JSON is not an .xlsx body; four cases: test/customer-import/import-preview-http.test.ts',
   },
+  'GET /customers/imports/:id': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Creator-only progress; dedicated cases: test/customer-import/import-confirm-http.test.ts',
+  },
+  'POST /customers/imports/:id/confirm': {
+    kind: 'none',
+    body: () => ({}),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Creator-only confirmation; dedicated cases: test/customer-import/import-confirm-http.test.ts',
+  },
   'POST /customers/:id/phones': {
     kind: 'customer',
     body: () => ({ phone: `091${randomInt(1000000, 10000000)}` }),

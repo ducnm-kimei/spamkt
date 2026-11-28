@@ -30,6 +30,18 @@ const ERRORS_MAX = 500;
 const CODES = shared.CUSTOMER_IMPORT_ERROR_CODES;
 const fileInvalid = (detail: string) => new AppException(422, CODES.IMPORT_FILE_INVALID, detail);
 const limitReached = () => new AppException(409, CODES.IMPORT_LIMIT);
+const notFound = () => new AppException(404, shared.API_ERROR_CODES.NOT_FOUND);
+const importExpired = () => new AppException(409, CODES.IMPORT_EXPIRED);
+
+function isConstraintViolation(error: unknown, constraint: string): boolean {
+  let value: unknown = error;
+  for (let depth = 0; depth < 5 && typeof value === 'object' && value !== null; depth += 1) {
+    const cause = value as { code?: string; constraint?: string; cause?: unknown };
+    if (cause.code === '23505' && cause.constraint === constraint) return true;
+    value = cause.cause;
+  }
+  return false;
+}
 
 /**
  * The raw request body, at most IMPORT_MAX_BYTES: Content-Type must be the xlsx media type
@@ -191,6 +203,52 @@ export class ImportService {
     } catch (error) {
       // Best effort: the purge job was never committed, so nothing else would remove the file.
       await this.storage.deleteObject(tenantId, fileKey).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async status(actor: Actor, id: string): Promise<shared.CustomerImportStatus> {
+    const row = await withTenant(actor.tenantId, (tx) => repo.statusOf(tx, id, actor.userId));
+    if (row === undefined) throw notFound();
+    return shared.customerImportStatusSchema.parse(row);
+  }
+
+  async confirm(actor: Actor, id: string): Promise<shared.CustomerImportStatus> {
+    try {
+      const answer = await withTenant(actor.tenantId, async (tx) => {
+        const row = await repo.lockForConfirm(tx, id, actor.userId);
+        if (row === undefined) throw notFound();
+
+        const scope = scopeIn(await permissionsOf(tx, actor.userId), 'customer.import');
+        if (
+          scope === undefined ||
+          (!scope.all && !row.branchIds.every((branch) => scope.branchIds.includes(branch)))
+        )
+          throw notFound();
+
+        if (row.status === 'running' || row.status === 'completed' || row.status === 'failed') {
+          const current = await repo.statusOf(tx, id, actor.userId);
+          if (current === undefined) throw notFound();
+          return current;
+        }
+        if (row.expired) throw importExpired();
+        if ((await repo.countConfirmationsToday(tx)) >= 3) throw limitReached();
+
+        await repo.confirmImport(tx, id, actor.userId);
+        await enqueue(
+          tx,
+          { tenantId: actor.tenantId, type: 'customer.import', version: 1, data: { importId: id } },
+          undefined,
+          { jobId: uuidv5(`${id}/run`, uuidv5.URL) },
+        );
+        const current = await repo.statusOf(tx, id, actor.userId);
+        if (current === undefined) throw notFound();
+        return current;
+      });
+      return shared.customerImportStatusSchema.parse(answer);
+    } catch (error) {
+      if (isConstraintViolation(error, 'customer_imports_one_running'))
+        throw new AppException(409, CODES.IMPORT_IN_PROGRESS);
       throw error;
     }
   }
