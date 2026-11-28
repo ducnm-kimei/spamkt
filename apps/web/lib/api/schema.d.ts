@@ -806,7 +806,7 @@ export interface paths {
     /** List campaigns in scope, newest first. */
     get: operations['listCampaigns'];
     put?: never;
-    /** Create a broadcast campaign draft. */
+    /** Create a broadcast or continuous campaign draft. */
     post: operations['createCampaign'];
     delete?: never;
     options?: never;
@@ -3595,6 +3595,10 @@ export interface components {
       sendWindowEnd?: string;
       sendWindowStart?: string;
     };
+    CampaignStepInputDto: {
+      delayDays: number;
+      template: string;
+    };
     CampaignTimelineItemDto: {
       /** Format: date-time */
       at: string;
@@ -3608,6 +3612,17 @@ export interface components {
       kind: 'CampaignTimelineItemDto';
       /** @enum {string} */
       status: 'sent' | 'failed';
+    };
+    CampaignTriggerInputDto: {
+      /** @description appointment_completed 60-43200, new_customer 60-10080. */
+      delayMinutes?: number;
+      /** @description reactivation only; 60 when omitted. */
+      inactiveDays?: number;
+      /** @description appointment_completed: services enabled at the branch; null = every service. */
+      serviceIds?: string[] | null;
+      /** @enum {string} */
+      type:
+        'appointment_completed' | 'birthday' | 'new_customer' | 'segment_entry' | 'reactivation';
     };
     CancelAppointmentDto: {
       note?: string;
@@ -4163,14 +4178,29 @@ export interface components {
       branchId: string;
       /** Format: uuid */
       channelAccountId: string;
+      /**
+       * Format: date-time
+       * @description Required for continuous kinds: after activation, at most 90 days from it.
+       */
+      endsAt?: string;
       /** @enum {string} */
-      kind?: 'broadcast';
+      kind?: 'broadcast' | 'event' | 'drip' | 'reactivation';
       name: string;
-      /** Format: uuid */
-      segmentId: string;
-      /** Format: date-time */
-      startsAt: string | null;
-      template: string;
+      /**
+       * Format: uuid
+       * @description Required for broadcast and segment_entry.
+       */
+      segmentId?: string | null;
+      /**
+       * Format: date-time
+       * @description Broadcast only (required there).
+       */
+      startsAt?: string | null;
+      /** @description drip 2-5 steps; event and reactivation exactly 1 step with delayDays 0. */
+      steps?: components['schemas']['CampaignStepInputDto'][];
+      /** @description Broadcast only. */
+      template?: string;
+      trigger?: components['schemas']['CampaignTriggerInputDto'];
     };
     CreateCustomerBodyDto: {
       /** @description Trimmed; blank is null. */
@@ -5035,12 +5065,23 @@ export interface components {
       newPassword: string;
     };
     PatchCampaignBodyDto: {
+      /**
+       * Format: date-time
+       * @description Required for continuous kinds: after activation, at most 90 days from it.
+       */
+      endsAt?: string;
       name?: string;
-      /** Format: uuid */
-      segmentId?: string;
+      /**
+       * Format: uuid
+       * @description Null only on a continuous campaign.
+       */
+      segmentId?: string | null;
       /** Format: date-time */
       startsAt?: string | null;
+      /** @description drip 2-5 steps; event and reactivation exactly 1 step with delayDays 0. */
+      steps?: components['schemas']['CampaignStepInputDto'][];
       template?: string;
+      trigger?: components['schemas']['CampaignTriggerInputDto'];
       version: number;
     };
     PatchSegmentBodyDto: {
@@ -11305,7 +11346,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), kind other than broadcast (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      /** @description Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -11404,7 +11445,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), kind other than broadcast (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      /** @description Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -11492,7 +11533,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), kind other than broadcast (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      /** @description Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -11593,7 +11634,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -11694,7 +11735,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -11795,7 +11836,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -11883,7 +11924,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), kind other than broadcast (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      /** @description Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -11984,7 +12025,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -12077,7 +12118,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), kind other than broadcast (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
+      /** @description Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -12178,7 +12219,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -12279,7 +12320,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -12380,7 +12421,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -12481,7 +12522,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
         headers: {
           [name: string]: unknown;

@@ -1,0 +1,168 @@
+// S7-06c; CLAUDE.md invariants 1, 2, 6, 8. Continuous campaign drafts (event, drip, reactivation):
+// the caller's current permission and plan are checked by the service's run(); here scope and
+// resource visibility come first, then the complete configuration, then the code-owned rollout
+// gate. A valid but unsupported configuration answers 422 CAMPAIGN_KIND_UNAVAILABLE before any
+// write. No one-shot audience cap (5000) and no per-branch active limit apply to a draft.
+import * as shared from '@spamkt/shared';
+import type { Tx } from '../../platform/db/index.js';
+import { AppException } from '../../platform/errors/problem.filter.js';
+import type { AuditContext } from '../audit/audit-entry.js';
+import type { AuditWriter } from '../audit/audit-writer.js';
+import { scopedNotFound } from '../rbac/scope-sql.js';
+import * as config from './campaign-config.repository.js';
+import { keyCovers, segmentScopeWhere } from './campaign-scope.js';
+import * as repo from './campaign.repository.js';
+import { branchActive } from './segment.repository.js';
+
+const C = shared.CAMPAIGN_ERROR_CODES;
+const fail = (status: number, code: string) => new AppException(status, code);
+const badRequest = () => fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
+const KINDS: readonly string[] = ['event', 'drip', 'reactivation'];
+const isContinuousKind = (kind: string): kind is shared.CampaignContinuousKind =>
+  KINDS.includes(kind);
+
+/** Closed rollout gate (ENABLED_CONTINUOUS_TRIGGERS, code-owned; no request/env override). */
+export function requireContinuousAvailable(kind: string, trigger: unknown): void {
+  if (!shared.isCampaignKindAvailable(kind, trigger)) throw fail(422, C.CAMPAIGN_KIND_UNAVAILABLE);
+}
+
+interface ContinuousInput {
+  kind: shared.CampaignContinuousKind;
+  branchId: string;
+  channelAccountId: string;
+  segmentId: string | null | undefined;
+  trigger: unknown;
+  steps: unknown;
+  endsAt: unknown;
+}
+
+/**
+ * Segment visibility (404), sending account (422), then trigger/steps/template/end date and the
+ * trigger's services at this exact branch. The end date is checked against the server's now:
+ * activation starts at approval, which rechecks it.
+ */
+async function validateContinuous(
+  tx: Tx,
+  p: shared.EffectivePermissions,
+  userId: string,
+  input: ContinuousInput,
+): Promise<Omit<config.ContinuousDraftConfig, 'name'>> {
+  if (input.segmentId !== null && input.segmentId !== undefined) {
+    const segment = await repo.segmentForCampaign(
+      tx,
+      segmentScopeWhere(p, userId),
+      input.segmentId,
+      input.branchId,
+    );
+    if (segment === undefined) throw scopedNotFound();
+  }
+  if (!(await repo.channelAccountUsable(tx, input.channelAccountId, input.branchId)))
+    throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
+  const now = Date.now();
+  const r = shared.validateCampaignContinuousConfig(
+    {
+      kind: input.kind,
+      segmentId: input.segmentId,
+      trigger: input.trigger,
+      steps: input.steps,
+      endsAt: input.endsAt,
+    },
+    { activationAt: now, startsAt: now },
+  );
+  if (!r.ok) throw r.code === 'BAD_REQUEST' ? badRequest() : fail(422, r.code);
+  const { trigger, steps, endsAt } = r.config;
+  if (
+    trigger.type === 'appointment_completed' &&
+    trigger.serviceIds !== null &&
+    !(await config.servicesEnabledAtBranch(tx, input.branchId, trigger.serviceIds))
+  )
+    throw fail(422, C.TRIGGER_INVALID);
+  return { segmentId: r.config.segmentId ?? null, trigger, steps, endsAt };
+}
+
+/** POST /campaigns with a non-broadcast kind. */
+export async function createContinuousDraft(
+  tx: Tx,
+  audit: AuditWriter,
+  p: shared.EffectivePermissions,
+  userId: string,
+  raw: unknown,
+  context: AuditContext | undefined,
+): Promise<repo.CampaignRow> {
+  const parsed = shared.campaignContinuousCreateEnvelopeSchema.safeParse(raw);
+  if (!keyCovers(p, 'campaign.create', parsed.success ? parsed.data.branchId : null)) {
+    // A malformed body only becomes a 400 once the caller could have reached some scope.
+    if (!parsed.success && shared.scopeOf(p, 'campaign.create') !== undefined) throw badRequest();
+    throw scopedNotFound();
+  }
+  if (!parsed.success) throw badRequest();
+  const b = parsed.data;
+  if (!(await branchActive(tx, b.branchId))) throw scopedNotFound();
+  const kind = b.kind;
+  if (!isContinuousKind(kind)) throw fail(422, C.CAMPAIGN_KIND_UNAVAILABLE);
+  const valid = await validateContinuous(tx, p, userId, {
+    kind,
+    branchId: b.branchId,
+    channelAccountId: b.channelAccountId,
+    segmentId: b.segmentId,
+    trigger: b.trigger,
+    steps: b.steps,
+    endsAt: b.endsAt,
+  });
+  requireContinuousAvailable(kind, valid.trigger);
+  return config.insertContinuousDraft(tx, audit, {
+    ...valid,
+    name: b.name,
+    kind,
+    branchId: b.branchId,
+    channelAccountId: b.channelAccountId,
+    actorUserId: userId,
+    context,
+  });
+}
+
+/**
+ * PATCH /campaigns/:id of a continuous row: the body is merged with the stored row, the merged
+ * configuration is validated whole, a no-op returns the row, anything else meets the gate.
+ */
+export async function editContinuousDraft(
+  tx: Tx,
+  audit: AuditWriter,
+  p: shared.EffectivePermissions,
+  userId: string,
+  row: repo.CampaignRow,
+  raw: unknown,
+  context: AuditContext | undefined,
+): Promise<repo.CampaignRow> {
+  if (row.kind === 'broadcast' || !keyCovers(p, 'campaign.create', row.branchId))
+    throw scopedNotFound();
+  const parsed = shared.campaignContinuousPatchEnvelopeSchema.safeParse(raw);
+  if (!parsed.success) throw badRequest();
+  const b = parsed.data;
+  if (b.version !== row.version) throw fail(409, C.VERSION_CONFLICT);
+  if (!shared.isEditableCampaignStatus(row.status)) throw fail(409, C.INVALID_TRANSITION);
+  // Editing a paused continuous campaign goes back to approval: lifecycle of S7-06d, closed now.
+  if (row.status !== 'draft' && row.status !== 'rejected')
+    throw fail(422, C.CAMPAIGN_KIND_UNAVAILABLE);
+  const valid = await validateContinuous(tx, p, userId, {
+    kind: row.kind,
+    branchId: row.branchId,
+    channelAccountId: row.channelAccountId,
+    segmentId: b.segmentId === undefined ? row.segmentId : b.segmentId,
+    trigger: b.trigger === undefined ? row.trigger : b.trigger,
+    steps: b.steps === undefined ? row.steps : b.steps,
+    endsAt: b.endsAt === undefined ? row.endsAt : b.endsAt,
+  });
+  const next: config.ContinuousDraftConfig = { ...valid, name: b.name ?? row.name };
+  if (Object.keys(config.continuousChanges(row, next)).length === 0) return row;
+  requireContinuousAvailable(row.kind, next.trigger);
+  const saved = await config.updateContinuousDraft(tx, audit, {
+    row,
+    version: b.version,
+    next,
+    actorUserId: userId,
+    context,
+  });
+  if (saved === undefined) throw fail(409, C.VERSION_CONFLICT);
+  return saved;
+}

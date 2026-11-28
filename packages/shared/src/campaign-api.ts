@@ -62,6 +62,36 @@ export const campaignPatchSchema = z.strictObject({
   startsAt: z.iso.datetime({ offset: true }).nullable().optional(),
 });
 export type CampaignPatchBody = z.infer<typeof campaignPatchSchema>;
+/**
+ * S7-06c: continuous (event/drip/reactivation) create and patch envelopes. Only the root keys are
+ * strict here; trigger, steps and endsAt are checked by validateCampaignContinuousConfig after the
+ * caller's scope so each failure keeps its own code (unknown nested key 400, else 422). No start
+ * time: activation owns it. Branch, account and kind are immutable on patch.
+ */
+export const campaignContinuousCreateEnvelopeSchema = z.strictObject({
+  name: campaignName,
+  branchId: z.uuid(),
+  channelAccountId: z.uuid(),
+  kind: z.string().max(40),
+  segmentId: z.uuid().nullable().optional(),
+  trigger: z.unknown().optional(),
+  steps: z.unknown().optional(),
+  endsAt: z.unknown().optional(),
+});
+export const campaignContinuousPatchEnvelopeSchema = z.strictObject({
+  version: campaignVersion,
+  name: campaignName.optional(),
+  segmentId: z.uuid().nullable().optional(),
+  trigger: z.unknown().optional(),
+  steps: z.unknown().optional(),
+  endsAt: z.unknown().optional(),
+});
+/** A create body is continuous when it names a kind other than broadcast (unknown kinds included). */
+export function isContinuousCampaignBody(raw: unknown): boolean {
+  if (raw === null || typeof raw !== 'object' || !('kind' in raw)) return false;
+  const kind = (raw as { kind?: unknown }).kind;
+  return kind !== undefined && kind !== 'broadcast';
+}
 /** Body of submit, pause and cancel. */
 export const campaignActionBodySchema = z.strictObject({ version: campaignVersion });
 /** S6-08c: body of reject. The reason lives only in campaigns.rejection_reason (never audit/log). */

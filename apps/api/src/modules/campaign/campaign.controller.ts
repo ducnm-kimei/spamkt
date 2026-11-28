@@ -23,6 +23,7 @@ import {
   ApiParam,
   ApiProperty,
   ApiPropertyOptional,
+  type ApiPropertyOptions,
   ApiQuery,
   ApiTags,
 } from '@nestjs/swagger';
@@ -42,14 +43,73 @@ const KIND = { type: String, enum: ['broadcast', 'event', 'drip', 'reactivation'
 const OBJECT = { type: 'object', additionalProperties: true, nullable: true } as const;
 const uuidOrNull = { type: String, format: 'uuid', nullable: true } as const;
 const timeOrNull = { type: String, format: 'date-time', nullable: true } as const;
+const TRIGGER_TYPES = [
+  'appointment_completed',
+  'birthday',
+  'new_customer',
+  'segment_entry',
+  'reactivation',
+];
+/** S7-06c: one object per trigger type; each type accepts only its own parameters. */
+export class CampaignTriggerInputDto {
+  @ApiProperty({ type: String, enum: TRIGGER_TYPES }) type!: string;
+  @ApiPropertyOptional({
+    type: 'array',
+    items: { type: 'string', format: 'uuid' },
+    minItems: 1,
+    maxItems: 50,
+    nullable: true,
+    description: 'appointment_completed: services enabled at the branch; null = every service.',
+  })
+  serviceIds?: string[] | null;
+  @ApiPropertyOptional({
+    type: 'integer',
+    minimum: 60,
+    maximum: 43200,
+    description: 'appointment_completed 60-43200, new_customer 60-10080.',
+  })
+  delayMinutes?: number;
+  @ApiPropertyOptional({
+    type: 'integer',
+    minimum: 30,
+    maximum: 365,
+    description: 'reactivation only; 60 when omitted.',
+  })
+  inactiveDays?: number;
+}
+export class CampaignStepInputDto {
+  @ApiProperty({ type: 'integer', minimum: 0, maximum: 60 }) delayDays!: number;
+  @ApiProperty({ type: String, minLength: 1, maxLength: 1000 }) template!: string;
+}
+const TRIGGER_INPUT = { type: CampaignTriggerInputDto } as const;
+const STEPS_INPUT: ApiPropertyOptions = {
+  type: CampaignStepInputDto,
+  isArray: true,
+  minItems: 1,
+  maxItems: 5,
+  description: 'drip 2-5 steps; event and reactivation exactly 1 step with delayDays 0.',
+};
+const ENDS_AT = {
+  type: String,
+  format: 'date-time',
+  description: 'Required for continuous kinds: after activation, at most 90 days from it.',
+} as const;
+/** Broadcast (kind omitted or broadcast: segmentId, template, startsAt) or continuous (event,
+ * drip, reactivation: trigger, steps, endsAt, optional segmentId, no start time). */
 export class CreateCampaignBodyDto {
   @ApiProperty({ type: String, minLength: 1, maxLength: 120 }) name!: string;
   @ApiProperty({ format: 'uuid' }) branchId!: string;
   @ApiProperty({ format: 'uuid' }) channelAccountId!: string;
-  @ApiProperty({ format: 'uuid' }) segmentId!: string;
-  @ApiProperty({ type: String, maxLength: 4000 }) template!: string;
-  @ApiProperty(timeOrNull) startsAt!: string | null;
-  @ApiPropertyOptional({ type: String, maxLength: 40, enum: ['broadcast'] }) kind?: string;
+  @ApiPropertyOptional({ ...uuidOrNull, description: 'Required for broadcast and segment_entry.' })
+  segmentId?: string | null;
+  @ApiPropertyOptional({ type: String, maxLength: 4000, description: 'Broadcast only.' })
+  template?: string;
+  @ApiPropertyOptional({ ...timeOrNull, description: 'Broadcast only (required there).' })
+  startsAt?: string | null;
+  @ApiPropertyOptional({ type: String, maxLength: 40, enum: KIND.enum }) kind?: string;
+  @ApiPropertyOptional(TRIGGER_INPUT) trigger?: CampaignTriggerInputDto;
+  @ApiPropertyOptional(STEPS_INPUT) steps?: CampaignStepInputDto[];
+  @ApiPropertyOptional(ENDS_AT) endsAt?: string;
 }
 export class CampaignActionBodyDto {
   @ApiProperty({ type: 'integer', minimum: 1, maximum: 2147483647 }) version!: number;
@@ -57,11 +117,17 @@ export class CampaignActionBodyDto {
 export class RejectCampaignBodyDto extends CampaignActionBodyDto {
   @ApiProperty({ type: String, minLength: 1, maxLength: 500 }) reason!: string;
 }
+/** Broadcast rows: name, segmentId, template, startsAt. Continuous rows: name, segmentId (null
+ * clears it), trigger, steps, endsAt; merged with the stored row, then validated whole. */
 export class PatchCampaignBodyDto extends CampaignActionBodyDto {
   @ApiPropertyOptional({ type: String, minLength: 1, maxLength: 120 }) name?: string;
-  @ApiPropertyOptional({ format: 'uuid' }) segmentId?: string;
+  @ApiPropertyOptional({ ...uuidOrNull, description: 'Null only on a continuous campaign.' })
+  segmentId?: string | null;
   @ApiPropertyOptional({ type: String, maxLength: 4000 }) template?: string;
   @ApiPropertyOptional(timeOrNull) startsAt?: string | null;
+  @ApiPropertyOptional(TRIGGER_INPUT) trigger?: CampaignTriggerInputDto;
+  @ApiPropertyOptional(STEPS_INPUT) steps?: CampaignStepInputDto[];
+  @ApiPropertyOptional(ENDS_AT) endsAt?: string;
 }
 const COUNT = { type: 'integer', minimum: 0 } as const;
 export class CampaignRecipientCountsDto {
@@ -159,7 +225,7 @@ const problems = () =>
     ApiProblemResponse(409, 'Too many recipient candidates (CAMPAIGN_LIMIT_REACHED).'),
     ApiProblemResponse(
       422,
-      'Invalid template (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), kind other than broadcast (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE).',
+      'Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE).',
     ),
   );
 /** One edit/submit/pause/cancel route: 200 with the saved campaign, body carries the version. */
@@ -188,7 +254,7 @@ const move = (
     ),
     ApiProblemResponse(
       422,
-      'Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE).',
+      'Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE).',
     ),
   );
 const KEY = 'campaign.create';
@@ -231,7 +297,10 @@ export class CampaignController {
   @Post()
   @RequirePermission(KEY)
   @Header('Cache-Control', 'no-store')
-  @ApiOperation({ operationId: 'createCampaign', summary: 'Create a broadcast campaign draft.' })
+  @ApiOperation({
+    operationId: 'createCampaign',
+    summary: 'Create a broadcast or continuous campaign draft.',
+  })
   @ApiBody({ type: CreateCampaignBodyDto })
   @ApiCreatedResponse({ type: CampaignDto })
   @problems()

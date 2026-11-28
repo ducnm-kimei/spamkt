@@ -11,6 +11,7 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { effectiveOf, requireAny } from '../booking/booking-access.js';
 import { PERMISSION_DENIED as DENIED } from '../rbac/permission.guard.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
+import { editContinuousDraft } from './campaign-config.js';
 import {
   campaignViewWhere,
   keyCovers,
@@ -63,6 +64,7 @@ export class CampaignTransitionService {
     need: 'create' | 'view' | 'approve',
     id: string,
     fn: (tx: Tx, p: shared.EffectivePermissions, row: BroadcastRow) => Promise<Row>,
+    continuous?: (tx: Tx, p: shared.EffectivePermissions, row: Row) => Promise<Row>,
   ): Promise<Row> {
     return withTenant(actor.tenantId, async (tx) => {
       const p = await effectiveOf(tx, actor.userId);
@@ -72,7 +74,11 @@ export class CampaignTransitionService {
       await requireCampaignEnabled(tx);
       const row = await repo.findCampaign(tx, campaignViewWhere(p, actor.userId), id, true);
       if (row === undefined) throw scopedNotFound();
-      if (row.kind !== 'broadcast') throw fail(422, C.CAMPAIGN_KIND_UNAVAILABLE);
+      // S7-06c: only the draft edit handles continuous rows; their other moves stay closed (S7-06d).
+      if (row.kind !== 'broadcast') {
+        if (continuous === undefined) throw fail(422, C.CAMPAIGN_KIND_UNAVAILABLE);
+        return withVisibleRejection(p, actor.userId, await continuous(tx, p, row));
+      }
       return withVisibleRejection(p, actor.userId, await fn(tx, p, row));
     });
   }
@@ -143,69 +149,75 @@ export class CampaignTransitionService {
   }
 
   edit(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
-    return this.run(actor, 'create', id, async (tx, p, row) => {
-      if (!keyCovers(p, 'campaign.create', row.branchId)) throw scopedNotFound();
-      const parsed = shared.campaignPatchSchema.safeParse(raw);
-      if (!parsed.success) throw fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
-      const b = parsed.data;
-      if (b.version !== row.version) throw fail(409, C.VERSION_CONFLICT);
-      if (!shared.isEditableCampaignStatus(row.status)) throw fail(409, C.INVALID_TRANSITION);
-      const next: repo.CampaignContent = {
-        name: b.name ?? row.name,
-        segmentId: b.segmentId ?? row.segmentId,
-        template: b.template ?? row.template,
-        startsAt: b.startsAt === undefined ? row.startsAt : b.startsAt,
-      };
-      const after: Changed = {};
-      if (next.name !== row.name) after.name = 'changed';
-      if (next.template !== row.template) after.template = 'changed';
-      if (!sameId(next.segmentId, row.segmentId)) after.audience = 'changed';
-      const ms = (t: string | null) => (t === null ? null : Date.parse(t));
-      if (ms(next.startsAt) !== ms(row.startsAt)) after.startsAt = 'changed';
-      if (Object.keys(after).length === 0) return row;
-      const toApproval = row.status === 'paused' || row.status === 'auto_paused';
-      if (toApproval) next.segmentId = await this.ready(tx, p, actor.userId, row, next);
-      else {
-        if (after.template && !shared.validateCampaignTemplate(next.template).ok)
-          throw fail(422, C.TEMPLATE_INVALID);
-        // Only a draft may lose its start (CHECK campaigns_starts_at); a new one must be valid.
-        if (next.startsAt === null ? row.status !== 'draft' : after.startsAt)
-          await this.startAllowed(tx, next.startsAt);
-        if (after.audience)
-          next.segmentId = await this.audience(tx, p, actor.userId, row, next.segmentId);
-      }
-      const audit: CampaignTransitionAudit = { action: 'campaign.config_changed', after };
-      if (!toApproval) {
-        const saved = await repo.updateCampaignContent(tx, row.id, b.version, next);
-        if (saved === undefined) throw fail(409, C.VERSION_CONFLICT);
-        await this.audit.record(tx, {
-          ...audit,
-          actor: { kind: 'user', id: actor.userId },
-          objectId: row.id,
-          ...(c === undefined ? {} : { context: c }),
+    return this.run(
+      actor,
+      'create',
+      id,
+      async (tx, p, row) => {
+        if (!keyCovers(p, 'campaign.create', row.branchId)) throw scopedNotFound();
+        const parsed = shared.campaignPatchSchema.safeParse(raw);
+        if (!parsed.success) throw fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
+        const b = parsed.data;
+        if (b.version !== row.version) throw fail(409, C.VERSION_CONFLICT);
+        if (!shared.isEditableCampaignStatus(row.status)) throw fail(409, C.INVALID_TRANSITION);
+        const next: repo.CampaignContent = {
+          name: b.name ?? row.name,
+          segmentId: b.segmentId ?? row.segmentId,
+          template: b.template ?? row.template,
+          startsAt: b.startsAt === undefined ? row.startsAt : b.startsAt,
+        };
+        const after: Changed = {};
+        if (next.name !== row.name) after.name = 'changed';
+        if (next.template !== row.template) after.template = 'changed';
+        if (!sameId(next.segmentId, row.segmentId)) after.audience = 'changed';
+        const ms = (t: string | null) => (t === null ? null : Date.parse(t));
+        if (ms(next.startsAt) !== ms(row.startsAt)) after.startsAt = 'changed';
+        if (Object.keys(after).length === 0) return row;
+        const toApproval = row.status === 'paused' || row.status === 'auto_paused';
+        if (toApproval) next.segmentId = await this.ready(tx, p, actor.userId, row, next);
+        else {
+          if (after.template && !shared.validateCampaignTemplate(next.template).ok)
+            throw fail(422, C.TEMPLATE_INVALID);
+          // Only a draft may lose its start (CHECK campaigns_starts_at); a new one must be valid.
+          if (next.startsAt === null ? row.status !== 'draft' : after.startsAt)
+            await this.startAllowed(tx, next.startsAt);
+          if (after.audience)
+            next.segmentId = await this.audience(tx, p, actor.userId, row, next.segmentId);
+        }
+        const audit: CampaignTransitionAudit = { action: 'campaign.config_changed', after };
+        if (!toApproval) {
+          const saved = await repo.updateCampaignContent(tx, row.id, b.version, next);
+          if (saved === undefined) throw fail(409, C.VERSION_CONFLICT);
+          await this.audit.record(tx, {
+            ...audit,
+            actor: { kind: 'user', id: actor.userId },
+            objectId: row.id,
+            ...(c === undefined ? {} : { context: c }),
+          });
+          return saved;
+        }
+        this.check(p, actor.userId, row, 'pending_approval');
+        const saved = await applyCampaignTransition(tx, this.audit, {
+          row,
+          to: 'pending_approval',
+          version: b.version,
+          actorUserId: actor.userId,
+          reasonCode: 'edited',
+          set: [
+            ...repo.contentSet(next),
+            sql`edited_since_approval = true, pause_reason = NULL, paused_at = NULL, paused_by = NULL`,
+          ],
+          audit,
+          context: c,
         });
-        return saved;
-      }
-      this.check(p, actor.userId, row, 'pending_approval');
-      const saved = await applyCampaignTransition(tx, this.audit, {
-        row,
-        to: 'pending_approval',
-        version: b.version,
-        actorUserId: actor.userId,
-        reasonCode: 'edited',
-        set: [
-          ...repo.contentSet(next),
-          sql`edited_since_approval = true, pause_reason = NULL, paused_at = NULL, paused_by = NULL`,
-        ],
-        audit,
-        context: c,
-      });
-      // Pending and unsent queued rows were built from the old audience; they must not be sent
-      // after re-approval.
-      if (!after.audience) return saved;
-      await skipPendingRecipients(tx, row.id, 'audience_changed');
-      return repo.withFreshCounts(tx, saved);
-    });
+        // Pending and unsent queued rows were built from the old audience; they must not be sent
+        // after re-approval.
+        if (!after.audience) return saved;
+        await skipPendingRecipients(tx, row.id, 'audience_changed');
+        return repo.withFreshCounts(tx, saved);
+      },
+      (tx, p, row) => editContinuousDraft(tx, this.audit, p, actor.userId, row, raw, c),
+    );
   }
 
   /** submit, pause, cancel: version (400/409), status table (409/403), then the transition. */
