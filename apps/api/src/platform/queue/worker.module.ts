@@ -48,6 +48,7 @@ import { createShiftNotifyHandlers } from '../../modules/shift/shift-notify.js';
 import { PENDING_OVERDUE_HANDLERS } from '../../modules/booking/appointment-overdue.job.js';
 import { APPOINTMENT_REMINDER_HANDLERS } from '../../modules/booking/appointment-reminder.job.js';
 import { CAMPAIGN_DISPATCH_HANDLERS } from '../../modules/campaign/campaign-dispatch.job.js';
+import { CAMPAIGN_TICK_HANDLERS } from '../../modules/campaign/campaign-tick.job.js';
 import { OPT_OUT_DETECT_HANDLERS } from '../../modules/customer/opt-out-detect.job.js';
 import { createFilePurgeHandlers } from '../../modules/customer/file-purge.job.js';
 import { CUSTOMER_IMPORT_HANDLERS } from '../../modules/customer/import/import.job.js';
@@ -120,8 +121,12 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
     },
     concurrency: 4,
   },
-  // S6-09a: campaign.dispatch starts a due campaign (scheduled → running + recipient snapshot).
-  { queue: 'campaign', handlers: { ...CAMPAIGN_DISPATCH_HANDLERS }, concurrency: 2 },
+  // S6-09a and S7-07c: dispatch feeds broadcasts/continuous slots; tick advances continuous chains.
+  {
+    queue: 'campaign',
+    handlers: { ...CAMPAIGN_DISPATCH_HANDLERS, ...CAMPAIGN_TICK_HANDLERS },
+    concurrency: 2,
+  },
 ];
 
 /** The pub/sub event subscriptions of the production worker (S1-16m). S6-10c: tenant.suspended

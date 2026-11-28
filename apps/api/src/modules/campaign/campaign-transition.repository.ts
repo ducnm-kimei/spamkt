@@ -118,3 +118,23 @@ export async function skipPendingRecipients(
     WHERE campaign_id = ${campaignId}::uuid
       AND (status = 'pending' OR (status = 'queued' AND message_id IS NULL))`);
 }
+
+/** Stops active continuous enrollments and their unsent recipients after the campaign row is locked. */
+export async function stopActiveEnrollments(
+  tx: Tx,
+  campaignId: string,
+  reason: 'campaign_ended' | 'campaign_cancelled',
+): Promise<void> {
+  await tx.execute(sql`UPDATE campaign_enrollments e SET status = 'stopped',
+      stop_reason = ${reason}, ended_at = clock_timestamp(), version = e.version + 1,
+      updated_at = clock_timestamp()
+    FROM (SELECT id FROM campaign_enrollments WHERE campaign_id = ${campaignId}::uuid
+        AND status = 'active' ORDER BY id FOR UPDATE) l
+    WHERE e.id = l.id`);
+  await tx.execute(sql`UPDATE campaign_recipients r SET status = 'skipped', reason_code = ${reason},
+      decided_at = clock_timestamp(), updated_at = clock_timestamp()
+    FROM (SELECT id FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid
+        AND (status = 'pending' OR (status = 'queued' AND message_id IS NULL))
+      ORDER BY id FOR UPDATE) l
+    WHERE r.id = l.id`);
+}

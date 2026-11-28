@@ -58,12 +58,37 @@ export async function enqueueCampaignDispatch(
   tx: Tx,
   campaignId: string,
   version: number,
+  slot?: string,
 ): Promise<void> {
   await enqueue(
     tx,
     { tenantId: await tenantOf(tx), type: 'campaign.dispatch', version: 1, data: { campaignId } },
     undefined,
-    { jobId: uuidv5(`${campaignId.toLowerCase()}/dispatch/${version}`, uuidv5.URL) },
+    {
+      jobId: uuidv5(
+        `${campaignId.toLowerCase()}/dispatch/${version}${slot === undefined ? '' : `/${slot}`}`,
+        uuidv5.URL,
+      ),
+    },
+  );
+}
+
+export async function enqueueCampaignTick(
+  tx: Tx,
+  campaignId: string,
+  version: number,
+  slot: string,
+): Promise<void> {
+  await enqueue(
+    tx,
+    {
+      tenantId: await tenantOf(tx),
+      type: 'campaign.tick',
+      version: 1,
+      data: { campaignId, version, slot },
+    },
+    undefined,
+    { jobId: uuidv5(`${campaignId.toLowerCase()}/tick/${version}/${slot}`, uuidv5.URL) },
   );
 }
 
@@ -100,8 +125,8 @@ export interface ContinuousActivation {
  * permission, plan, scope, approval policy and closed rollout gate. Row lock and re-read first (the
  * loser of a race gets VERSION_CONFLICT), then the status table, sending account, end date (at most
  * 90 days from this approval, after the first start), segment snapshot source and the branch lock
- * with at most 5 scheduled|running of any kind. No recipient, enrollment, dispatch or tick job:
- * entering running never depends on recipients existing.
+ * with at most 5 scheduled|running of any kind. Continuous entry writes its current-slot tick in
+ * the same transaction; it never depends on recipients or enrollments existing.
  */
 export async function activateContinuous(
   tx: Tx,
@@ -139,7 +164,10 @@ export async function activateContinuous(
     if (!end.ok) throw fail(422, end.code);
   }
   const at = new Date(now).toISOString();
-  const set: SQL[] = [sql`pause_reason = NULL, paused_at = NULL, paused_by = NULL`];
+  const set: SQL[] = [
+    sql`pause_reason = NULL, paused_at = NULL, paused_by = NULL`,
+    sql`segment_baseline_at = NULL`,
+  ];
   if (entry !== 'resume') {
     let filter: { filter: unknown; filterVersion: number } | null = null;
     if (row.segmentId !== null) {
@@ -171,7 +199,7 @@ export async function activateContinuous(
   if ((await activeCount(tx, row.branchId, row.id)) >= shared.CAMPAIGN_LIMITS.activePerBranch)
     throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
   if (entry !== 'resume') await skipRemovedSteps(tx, row.id, row.steps.length);
-  return applyCampaignTransition(tx, audit, {
+  const saved = await applyCampaignTransition(tx, audit, {
     row,
     to: 'running',
     version: input.version,
@@ -184,6 +212,8 @@ export async function activateContinuous(
         : { action: 'campaign.approved' },
     context: input.context,
   });
+  await enqueueCampaignTick(tx, saved.id, saved.version, shared.campaignTickSlot(now));
+  return saved;
 }
 
 /**
