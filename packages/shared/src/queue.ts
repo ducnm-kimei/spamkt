@@ -55,7 +55,7 @@ export const JOB_CATALOGUE = {
       1: z.strictObject({
         campaignId: uuid,
         version: z.number().int().min(1),
-        slot: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}$/),
+        slot: z.string().regex(/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3])$/),
       }),
     },
   },

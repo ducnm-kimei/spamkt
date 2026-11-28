@@ -1,6 +1,6 @@
 // S7-07c; erd.md decision 51. Each current-version tick atomically ends a campaign or schedules the
 // next hourly tick and this slot's continuous feeder.
-import { campaignTickSlotStart, nextCampaignTickSlot } from '@spamkt/shared';
+import { campaignTickSlot, campaignTickSlotStart, nextCampaignTickSlot } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { JobHandlers, JobRunner } from '../../platform/queue/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
@@ -48,8 +48,12 @@ export function createCampaignTickHandlers(deps: { now?: () => number } = {}): J
           return;
         }
 
-        await enqueueCampaignTick(tx, campaignId, version, nextCampaignTickSlot(slot));
-        await enqueueCampaignDispatch(tx, campaignId, version, slot);
+        // A late tick (worker or relay outage) jumps to the current slot instead of replaying each
+        // missed hour: one feeder per campaign, not one per missed slot.
+        const current = campaignTickSlot(now());
+        const effective = current > slot ? current : slot;
+        await enqueueCampaignTick(tx, campaignId, version, nextCampaignTickSlot(effective));
+        await enqueueCampaignDispatch(tx, campaignId, version, effective);
         await tx.execute(sql`UPDATE campaigns SET last_tick_at = clock_timestamp()
           WHERE id = ${campaignId}::uuid`);
       });

@@ -260,6 +260,19 @@ it('writes a slot feeder and next tick once across repeated and concurrent deliv
   expect((await campaignState(id))[0]!.lastTick).not.toBeNull();
 });
 
+it('a late tick jumps to the current slot: one feeder and the next tick after the current hour', async () => {
+  const at = testNow();
+  const current = campaignTickSlot(at);
+  const missed = campaignTickSlot(at - 5 * 3_600_000);
+  const id = await continuous('running', { endsAt: iso(at + DAY_MS) });
+  await runTick(id, 1, missed, at);
+  const records = await jobs(id);
+  const dispatch = records.find((job) => job.type === 'campaign.dispatch')!;
+  const tick = records.find((job) => job.type === 'campaign.tick')!;
+  expect(dispatch.id).toBe(uuidv5(`${id.toLowerCase()}/dispatch/1/${current}`, uuidv5.URL));
+  expect(tick.data).toEqual({ campaignId: id, version: 1, slot: nextCampaignTickSlot(current) });
+});
+
 it('continues one millisecond before ends_at, then completes once at ends_at and stops unsent work', async () => {
   const at = testNow();
   const slot = campaignTickSlot(at);

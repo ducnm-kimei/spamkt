@@ -498,6 +498,7 @@
       "audience_changed": "Nhóm khách đã đổi",
       "link_unavailable": "Link đặt lịch không dùng được",
       "campaign_completed": "Campaign đã kết thúc",
+      "campaign_ended": "Campaign đã kết thúc",
       "send_expired": "Quá hạn gửi",
       "unknown": "Bỏ qua"
     },

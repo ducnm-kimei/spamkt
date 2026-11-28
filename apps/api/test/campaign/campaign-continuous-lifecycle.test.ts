@@ -1,7 +1,7 @@
 // S7-06d: continuous campaign approval, reapproval and the active limit. The public routes stay
 // behind the closed rollout gate (HTTP proves 403/404/409 policy first, then 422 and no write); the
 // production transaction helpers behind the gate run here on real Postgres as spa_app in withTenant,
-// with real row/advisory locks. No recipient, enrollment, message, dispatch or tick is produced.
+// with real row/advisory locks. No recipient, enrollment or message is produced; activation enqueues only the first campaign.tick.
 import { type SQL, sql } from 'drizzle-orm';
 import { campaignTickSlot } from '@spamkt/shared';
 import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
