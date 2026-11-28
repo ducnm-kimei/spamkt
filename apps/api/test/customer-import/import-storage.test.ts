@@ -1,5 +1,6 @@
 // S7-14b: import files live only under tenants/<tenant>/imports/<id>.xlsx and reads are bounded.
-import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { Readable } from 'node:stream';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
 import { loadApiConfig } from '../../src/platform/config/config.module.js';
@@ -93,5 +94,29 @@ describe('customer import storage (S7-14b)', () => {
       storage.putObject(tenantId, key, new Uint8Array(IMPORT_MAX_BYTES + 1)),
     ).rejects.toMatchObject({ name: 'ImportStorageError', code: 'body_too_large' });
     expect(await storage.getObject(tenantId, key)).toBeUndefined();
+  });
+
+  it('maps a network error while reading the body to the retryable 503', async () => {
+    const stubbed = new ImportStorage(apiConfig);
+    const failing = new Readable({
+      read() {
+        this.destroy(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
+      },
+    });
+    const send = (command: unknown) =>
+      Promise.resolve(
+        command instanceof HeadObjectCommand
+          ? { ContentLength: 3 }
+          : command instanceof GetObjectCommand
+            ? { Body: failing }
+            : {},
+      );
+    (stubbed as unknown as { internal: { send: typeof send; destroy(): void } }).internal = {
+      send,
+      destroy: () => undefined,
+    };
+    await expect(
+      stubbed.getObject(tenantId, stubbed.importKey(tenantId, uuidv7())),
+    ).rejects.toMatchObject({ code: 'STORAGE_UNAVAILABLE' });
   });
 });

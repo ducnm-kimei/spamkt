@@ -30,7 +30,7 @@ export function maskPhone(e164: string): string {
 }
 
 /** What maskPhone produces, and nothing else. */
-const MASKED_PHONE = /^(0[1-9]xx xxx [0-9]{3}|xxxx xxx (?:[0-9]{3}|xxx))$/;
+export const MASKED_PHONE = /^(0[1-9]xx xxx [0-9]{3}|xxxx xxx (?:[0-9]{3}|xxx))$/;
 
 const name = z.string().min(1);
 

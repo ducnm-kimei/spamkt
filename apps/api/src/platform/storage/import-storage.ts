@@ -70,7 +70,8 @@ async function collectBody(body: Readable | Uint8Array): Promise<Uint8Array> {
   } catch (error) {
     body.destroy();
     if (error instanceof ImportStorageError) throw error;
-    throw new ImportStorageError('body_failed');
+    // The stream broke mid-read (socket reset, timeout): storage is unavailable, so retryable.
+    throw unavailable();
   }
   try {
     return new Uint8Array(Buffer.concat(chunks, total));

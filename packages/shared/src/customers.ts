@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { E164_PHONE_PATTERN, isWellFormedText } from './auth.ts';
 import type { ErrorCode } from './errors.ts';
 import { INBOX_CONVERSATION_STATUSES } from './inbox.ts';
+import { MASKED_PHONE } from './me.ts';
 
 export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking', 'import'] as const;
 export const CUSTOMER_TIERS = ['new', 'loyal', 'vip'] as const;
@@ -366,15 +367,23 @@ export type CustomerImportErrorCode =
   (typeof CUSTOMER_IMPORT_ERROR_CODES)[keyof typeof CUSTOMER_IMPORT_ERROR_CODES];
 
 const importCount = z.int().min(0);
-/** `row` is the sheet row number (header = 1, at most 5,000 data rows). */
-const importRow = z.int().min(2).max(5001);
+/**
+ * `row` is the real sheet row number (header = 1). The 5,000 limit counts data rows only, and
+ * blank rows may sit between them, so any row of a sheet (up to 1,048,576) is possible.
+ */
+const importRow = z.int().min(2).max(1_048_576);
 const importRowCode = z.enum(CUSTOMER_IMPORT_ROW_ERRORS);
-export const customerImportRowErrorSchema = z.strictObject({
-  row: importRow,
-  code: importRowCode,
-  /** Preview only, masked like every list phone (`09xx xxx 123`). */
-  phoneMasked: z.string().max(20).optional(),
-});
+export const customerImportRowErrorSchema = z
+  .strictObject({
+    row: importRow,
+    code: importRowCode,
+    /** Preview only, on `phone_exists` only, exactly what maskPhone produces (`09xx xxx 123`). */
+    phoneMasked: z.string().regex(MASKED_PHONE).optional(),
+  })
+  .refine((value) => value.phoneMasked === undefined || value.code === 'phone_exists', {
+    path: ['phoneMasked'],
+    message: 'phoneMasked is only allowed on phone_exists',
+  });
 export type CustomerImportRowErrorItem = z.infer<typeof customerImportRowErrorSchema>;
 const IMPORT_ERRORS_MAX = 500;
 /** POST answer: the preview of an uploaded file, before anything is written. */
@@ -400,7 +409,10 @@ export const customerImportStatusSchema = z.strictObject({
   duplicate: importCount,
   invalid: importCount,
   errors: z.array(z.strictObject({ row: importRow, code: importRowCode })).max(IMPORT_ERRORS_MAX),
-  failureCode: z.string().nullable(),
+  failureCode: z
+    .string()
+    .regex(/^[a-z][a-z0-9_]{0,63}$/)
+    .nullable(),
   createdAt: z.iso.datetime(),
   confirmedAt: z.iso.datetime().nullable(),
   completedAt: z.iso.datetime().nullable(),

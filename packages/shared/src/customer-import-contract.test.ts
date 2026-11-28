@@ -118,15 +118,45 @@ describe('customer import schemas (S7-14b)', () => {
     );
   });
 
+  it('accepts only a masked phone, and only on phone_exists', () => {
+    for (const phoneMasked of ['09xx xxx 678', 'xxxx xxx 678', 'xxxx xxx xxx'])
+      expect(
+        customerImportRowErrorSchema.safeParse({ row: 2, code: 'phone_exists', phoneMasked })
+          .success,
+      ).toBe(true);
+    for (const phoneMasked of ['+84912345678', '0912345678', '0912 345 678', '09xx xxx 6789', ''])
+      expect(
+        customerImportRowErrorSchema.safeParse({ row: 2, code: 'phone_exists', phoneMasked })
+          .success,
+      ).toBe(false);
+    for (const code of ['phone_duplicate_file', 'phone_invalid', 'name_required'])
+      expect(
+        customerImportRowErrorSchema.safeParse({ row: 2, code, phoneMasked: '09xx xxx 678' })
+          .success,
+      ).toBe(false);
+  });
+
+  it('keeps failureCode a short machine code', () => {
+    for (const failureCode of [null, 'storage_unavailable', 'x', `a${'b'.repeat(63)}`])
+      expect(customerImportStatusSchema.safeParse({ ...status, failureCode }).success).toBe(true);
+    for (const failureCode of ['', 'Storage', '1abc', 'with space', `a${'b'.repeat(64)}`, 'a-b'])
+      expect(customerImportStatusSchema.safeParse({ ...status, failureCode }).success).toBe(false);
+  });
+
   it('bounds rows, codes and error lists', () => {
     for (const bad of [
       { row: 1, code: 'name_required' },
-      { row: 5002, code: 'name_required' },
+      { row: 1048577, code: 'name_required' },
       { row: 2.5, code: 'name_required' },
       { row: 2, code: 'unknown_code' },
       { row: 2, code: 'phone_exists', phoneMasked: 'x'.repeat(21) },
     ])
       expect(customerImportRowErrorSchema.safeParse(bad).success).toBe(false);
+    // `row` is the real sheet row number; the 5,000 limit counts data rows, not sheet rows.
+    for (const row of [2, 6000, 1048576])
+      expect(customerImportRowErrorSchema.safeParse({ row, code: 'name_required' }).success).toBe(
+        true,
+      );
     const errors = Array.from({ length: 501 }, (_, i) => ({ row: i + 2, code: 'name_required' }));
     expect(customerImportPreviewSchema.safeParse({ ...preview, errors }).success).toBe(false);
     expect(customerImportStatusSchema.safeParse({ ...status, errors }).success).toBe(false);

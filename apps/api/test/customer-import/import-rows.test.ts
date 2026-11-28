@@ -1,7 +1,8 @@
 // S7-14b: pure row rules of the customer import (no DB): first failing rule wins, in-file phone
-// duplicates are claimed only by valid rows, and formulas stay literal text.
+// duplicates keep the first row, ambiguous names are refused, and formulas stay literal text.
 import { describe, expect, it } from 'vitest';
 import {
+  buildNameMap,
   type ImportContext,
   importKey,
   parseImportRow,
@@ -101,6 +102,15 @@ describe('parseImportRow (S7-14b)', () => {
     expect(codeOf({ birth: '29/11/2026' })).toBe('birth_date_invalid');
   });
 
+  it('reads an ISO datetime at exact midnight as its date', () => {
+    for (const birth of ['1990-03-15T00:00:00', typed('1990-03-15T00:00:00', 'date')]) {
+      const result = parseImportRow(row({ birth }), ctx);
+      expect(result.ok && result.value.birthDate).toBe('1990-03-15');
+    }
+    for (const birth of ['1990-03-15T00:00:01', '1990-03-15T12:00:00', '1990-02-30T00:00:00'])
+      expect(codeOf({ birth })).toBe('birth_date_invalid');
+  });
+
   it('maps genders by key', () => {
     const male = parseImportRow(row({ gender: 'nam' }), ctx);
     expect(male.ok && male.value.gender).toBe('male');
@@ -122,6 +132,38 @@ describe('parseImportRow (S7-14b)', () => {
     expect(codeOf({ branch: 'Cơ sở Khác' })).toBe('branch_invalid');
     const keyed = parseImportRow(row({ branch: ' cơ sở quận 1 ' }), ctx);
     expect(keyed.ok && keyed.value.branchId).toBe(BRANCH);
+  });
+
+  it('rejects a name two different branches or tags share after normalization', () => {
+    const OTHER = '0198b0f0-0000-7000-8000-0000000000b9';
+    const ambiguous: ImportContext = {
+      ...ctx,
+      branchesByName: buildNameMap([
+        { id: BRANCH, name: 'Cơ sở Quận 1' },
+        { id: OTHER, name: ' cơ sở quận 1 ' },
+      ]),
+      tagsByName: buildNameMap([
+        { id: VIP, name: 'VIP' },
+        { id: NEW, name: 'vip' },
+        { id: NEW, name: 'Mới' },
+        { id: NEW, name: 'mới' },
+      ]),
+    };
+    expect(parseImportRow(row({ tags: 'Mới' }), ambiguous).ok).toBe(false);
+    expect(parseImportRow(row({ tags: 'Mới' }), ambiguous)).toEqual({
+      ok: false,
+      code: 'branch_invalid',
+    });
+    expect(parseImportRow(row({ tags: 'VIP' }), ambiguous)).toEqual({
+      ok: false,
+      code: 'tag_unknown',
+    });
+    const fine: ImportContext = {
+      ...ambiguous,
+      branchesByName: buildNameMap([{ id: BRANCH, name: 'Cơ sở Quận 1' }]),
+    };
+    const result = parseImportRow(row({ tags: 'mới' }), fine);
+    expect(result.ok && result.value.tagIds).toEqual([NEW]);
   });
 
   it('reports the first failing rule', () => {
@@ -157,9 +199,21 @@ describe('planImport (S7-14b)', () => {
     expect(plan.branchIds).toEqual([BRANCH]);
   });
 
-  it('lets only valid rows claim a phone', () => {
-    const plan = planImport([row({ name: '' }, 2), row({}, 3)], ctx);
-    expect(plan.entries.map((e) => e.result.ok)).toEqual([false, true]);
+  it('keeps the first row: an invalid first row still claims its phone', () => {
+    const plan = planImport([row({ gender: 'Không rõ' }, 2), row({}, 3)], ctx);
+    expect(plan.entries.map((e) => (e.result.ok ? 'ok' : e.result.code))).toEqual([
+      'gender_invalid',
+      'phone_duplicate_file',
+    ]);
+  });
+
+  it('keeps an earlier-order error on a later duplicate row', () => {
+    const plan = planImport([row({}, 2), row({ name: '' }, 3), row({ gender: 'x' }, 4)], ctx);
+    expect(plan.entries.map((e) => (e.result.ok ? 'ok' : e.result.code))).toEqual([
+      'ok',
+      'name_required',
+      'phone_duplicate_file',
+    ]);
   });
 
   it('handles zero rows', () => {
@@ -172,7 +226,10 @@ describe('planImport (S7-14b)', () => {
       ...ctx,
       branchesByName: new Map([...ctx.branchesByName, [importKey('Cơ sở 2'), other]]),
     };
-    const plan = planImport([row({ branch: 'Cơ sở 2', name: '' }, 2), row({}, 3)], two);
+    const plan = planImport(
+      [row({ branch: 'Cơ sở 2', name: '' }, 2), row({ phone: '0912345679' }, 3)],
+      two,
+    );
     expect(plan.branchIds).toEqual([BRANCH]);
   });
 });

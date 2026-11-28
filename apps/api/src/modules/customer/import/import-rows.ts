@@ -14,10 +14,33 @@ import type { XlsxRow } from '../../../platform/xlsx/read.js';
 export const importKey = (name: string): string =>
   name.normalize('NFC').trim().toLocaleLowerCase('vi');
 
+/** Map value of a key that two different ids share: the name cannot be resolved safely. */
+export const AMBIGUOUS_NAME = '';
+
+/** importKey(name) -> id; a key shared by two different ids maps to AMBIGUOUS_NAME. */
+export function buildNameMap(
+  entries: Iterable<{ id: string; name: string }>,
+): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+  for (const { id, name } of entries) {
+    const key = importKey(name);
+    if (key === '') continue;
+    const seen = map.get(key);
+    map.set(key, seen === undefined || seen === id ? id : AMBIGUOUS_NAME);
+  }
+  return map;
+}
+
+/** The id of a typed name, or undefined when unknown or ambiguous. */
+const lookup = (map: ReadonlyMap<string, string>, key: string): string | undefined => {
+  const value = map.get(key);
+  return value === AMBIGUOUS_NAME ? undefined : value;
+};
+
 export interface ImportContext {
-  /** importKey(name) -> id: active branches inside the importer's scope only. */
+  /** Built with buildNameMap: active branches inside the importer's scope only. */
   branchesByName: ReadonlyMap<string, string>;
-  /** importKey(name) -> id: non-archived tags only. */
+  /** Built with buildNameMap: non-archived tags only. */
   tagsByName: ReadonlyMap<string, string>;
   /** Today in Asia/Ho_Chi_Minh, YYYY-MM-DD. */
   today: string;
@@ -51,7 +74,8 @@ const GENDERS: ReadonlyMap<string, ImportGender> = new Map([
   [importKey('Khác'), 'other'],
 ]);
 const DMY = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/u;
-const ISO = /^(\d{4})-(\d{2})-(\d{2})$/u;
+/** A date, or a datetime at exactly midnight (how some sheets store a typed date). */
+const ISO = /^(\d{4})-(\d{2})-(\d{2})(?:T00:00:00)?$/u;
 
 const fail = (code: ImportRowCode): ImportRowResult => ({ ok: false, code });
 
@@ -82,20 +106,30 @@ const textOf = (row: XlsxRow, column: number): string => {
   return cell === undefined || cell.kind === 'empty' ? '' : cell.text;
 };
 
-/** Validates one data row; the first failing rule (in column order) wins. */
-export function parseImportRow(row: XlsxRow, ctx: ImportContext): ImportRowResult {
+/** undefined: invalid; null: empty cell. */
+function phoneOf(row: XlsxRow): string | null | undefined {
+  const phoneText = textOf(row, COLUMN['SĐT']).trim();
+  return phoneText === '' ? null : normalizePhone(phoneText);
+}
+
+/**
+ * Validates one data row; the first failing rule (in column order) wins. `claimedPhones` holds the
+ * phones an earlier row of the same file already claimed (`phone_duplicate_file`, right after the
+ * phone format rule).
+ */
+export function parseImportRow(
+  row: XlsxRow,
+  ctx: ImportContext,
+  claimedPhones?: ReadonlySet<string>,
+): ImportRowResult {
   const fullName = textOf(row, COLUMN['Họ tên']).trim();
   if (fullName === '') return fail('name_required');
   if ([...fullName].length > NAME_MAX || !isWellFormedText(fullName) || fullName.includes('\u0000'))
     return fail('name_invalid');
 
-  const phoneText = textOf(row, COLUMN['SĐT']).trim();
-  let e164: string | null = null;
-  if (phoneText !== '') {
-    const phone = normalizePhone(phoneText);
-    if (phone === undefined) return fail('phone_invalid');
-    e164 = phone;
-  }
+  const e164 = phoneOf(row);
+  if (e164 === undefined) return fail('phone_invalid');
+  if (e164 !== null && claimedPhones?.has(e164)) return fail('phone_duplicate_file');
 
   const birthDate = birthDateOf(row, ctx.today);
   if (birthDate === undefined) return fail('birth_date_invalid');
@@ -108,29 +142,31 @@ export function parseImportRow(row: XlsxRow, ctx: ImportContext): ImportRowResul
   for (const part of textOf(row, COLUMN['Nhãn']).split(',')) {
     const key = importKey(part);
     if (key === '') continue;
-    const tagId = ctx.tagsByName.get(key);
+    const tagId = lookup(ctx.tagsByName, key);
     if (tagId === undefined) return fail('tag_unknown');
     if (!tagIds.includes(tagId)) tagIds.push(tagId);
   }
 
   const branchKey = importKey(textOf(row, COLUMN['Cơ sở chính']));
   if (branchKey === '') return fail('branch_required');
-  const branchId = ctx.branchesByName.get(branchKey);
+  const branchId = lookup(ctx.branchesByName, branchKey);
   if (branchId === undefined) return fail('branch_invalid');
 
   return { ok: true, value: { fullName, e164, birthDate, gender, tagIds, branchId } };
 }
 
-/** Validates every row, then marks a later row whose phone a valid earlier row already claimed. */
+/**
+ * Validates every row in order. In-file duplicates keep the first row: the first row whose phone
+ * parses claims it even when it fails another rule, and a later row with that phone gets
+ * `phone_duplicate_file` unless a rule ordered before it (the name rules) already failed.
+ */
 export function planImport(rows: readonly XlsxRow[], ctx: ImportContext): ImportPlan {
   const claimed = new Set<string>();
   const branchIds = new Set<string>();
   const entries = rows.map((row) => {
-    let result = parseImportRow(row, ctx);
-    if (result.ok && result.value.e164 !== null) {
-      if (claimed.has(result.value.e164)) result = fail('phone_duplicate_file');
-      else claimed.add(result.value.e164);
-    }
+    const result = parseImportRow(row, ctx, claimed);
+    const e164 = phoneOf(row);
+    if (typeof e164 === 'string') claimed.add(e164);
     if (result.ok) branchIds.add(result.value.branchId);
     return { row: row.rowNumber, result };
   });
