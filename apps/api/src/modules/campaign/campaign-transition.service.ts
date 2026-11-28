@@ -11,7 +11,7 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { effectiveOf, requireAny } from '../booking/booking-access.js';
 import { PERMISSION_DENIED as DENIED } from '../rbac/permission.guard.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
-import { editContinuousDraft } from './campaign-config.js';
+import { editContinuousDraft, requireContinuousAvailable } from './campaign-config.js';
 import {
   campaignViewWhere,
   keyCovers,
@@ -74,7 +74,7 @@ export class CampaignTransitionService {
       await requireCampaignEnabled(tx);
       const row = await repo.findCampaign(tx, campaignViewWhere(p, actor.userId), id, true);
       if (row === undefined) throw scopedNotFound();
-      // S7-06c: only the draft edit handles continuous rows; their other moves stay closed (S7-06d).
+      // S7-06d: continuous rows run the same policy checks, then meet the closed rollout gate.
       if (row.kind !== 'broadcast') {
         if (continuous === undefined) throw fail(422, C.CAMPAIGN_KIND_UNAVAILABLE);
         return withVisibleRejection(p, actor.userId, await continuous(tx, p, row));
@@ -83,7 +83,17 @@ export class CampaignTransitionService {
     });
   }
 
-  /** Throws 409/403 unless the status table lets this user move `row` to `to`. */
+  private rolesOf(
+    p: shared.EffectivePermissions,
+    row: Row,
+    only?: readonly ('create' | 'approve')[],
+  ): ('create' | 'approve')[] {
+    return (only ?? (['create', 'approve'] as const)).filter((r) =>
+      keyCovers(p, `campaign.${r}`, row.branchId),
+    );
+  }
+
+  /** Throws 409/403 unless the status table (of the row's kind) lets this user move `row` to `to`. */
   private check(
     p: shared.EffectivePermissions,
     userId: string,
@@ -91,13 +101,11 @@ export class CampaignTransitionService {
     to: string,
     only?: readonly ('create' | 'approve')[],
   ) {
-    const roles = (only ?? (['create', 'approve'] as const)).filter((r) =>
-      keyCovers(p, `campaign.${r}`, row.branchId),
-    );
     const r = shared.checkCampaignTransition({
       from: row.status,
       to,
-      roles,
+      kind: row.kind,
+      roles: this.rolesOf(p, row, only),
       isCreator: sameId(row.createdBy, userId),
       isPausedBy: sameId(row.pausedBy, userId),
       editedSinceApproval: row.editedSinceApproval,
@@ -232,13 +240,16 @@ export class CampaignTransitionService {
     },
   ) {
     const submit = m.to === 'pending_approval';
-    return this.run(actor, submit ? 'create' : 'view', id, async (tx, p, row) => {
+    const go = async (tx: Tx, p: shared.EffectivePermissions, row: Row) => {
       if (submit && !keyCovers(p, 'campaign.create', row.branchId)) throw scopedNotFound();
       const body = shared.campaignActionBodySchema.safeParse(raw);
       if (!body.success) throw fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
       if (body.data.version !== row.version) throw fail(409, C.VERSION_CONFLICT);
       this.check(p, actor.userId, row, m.to);
-      await m.before?.(tx, p, row);
+      // Pause and cancel only reduce activity; a continuous submit meets the closed gate.
+      if (row.kind !== 'broadcast') {
+        if (submit) requireContinuousAvailable(row.kind, row.trigger);
+      } else await m.before?.(tx, p, row);
       const saved = await applyCampaignTransition(tx, this.audit, {
         row,
         to: m.to,
@@ -253,7 +264,8 @@ export class CampaignTransitionService {
       // Pending and unsent queued recipients; one whose message exists is left to its job.
       await skipPendingRecipients(tx, row.id, 'campaign_cancelled');
       return repo.withFreshCounts(tx, saved);
-    });
+    };
+    return this.run(actor, submit ? 'create' : 'view', id, go, go);
   }
 
   submit(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
@@ -304,7 +316,7 @@ export class CampaignTransitionService {
     kind: 'approve' | 'reject' | 'schedule',
     origin?: string,
   ) {
-    return this.run(actor, 'approve', id, async (tx, p, row) => {
+    const go = async (tx: Tx, p: shared.EffectivePermissions, row: Row) => {
       if (!keyCovers(p, 'campaign.approve', row.branchId)) throw scopedNotFound();
       const settings = shared.effectiveCampaignSettings(await tenantCampaignSettings(tx));
       const all = shared.scopeOf(p, 'campaign.approve')?.all === true;
@@ -321,14 +333,28 @@ export class CampaignTransitionService {
       if (!body.success) throw fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
       const version = body.data.version;
       if (version !== row.version) throw fail(409, C.VERSION_CONFLICT);
+      const continuous = row.kind !== 'broadcast';
+      // A valid continuous approve/schedule meets the closed rollout gate before any state check.
+      if (continuous && kind !== 'reject') requireContinuousAvailable(row.kind, row.trigger);
       const from = kind === 'schedule' ? ['draft', 'rejected'] : ['pending_approval'];
       if (!from.includes(row.status)) throw fail(409, C.INVALID_TRANSITION);
-      const to = kind === 'reject' ? 'rejected' : 'scheduled';
+      const to = kind === 'reject' ? 'rejected' : continuous ? 'running' : 'scheduled';
       this.check(p, actor.userId, row, to, ['approve']);
+      if (continuous && kind !== 'reject') {
+        return active.activateContinuous(tx, this.audit, {
+          campaignId: row.id,
+          version,
+          entry: kind,
+          actorUserId: actor.userId,
+          linkOrigin: linkOriginOf(origin),
+          context: c,
+        });
+      }
       let set: SQL[];
       if ('reason' in body.data) {
         set = [sql`rejection_reason = ${body.data.reason}`];
       } else {
+        if (row.kind !== 'broadcast') throw fail(422, C.CAMPAIGN_KIND_UNAVAILABLE);
         const segment = await this.enter(tx, row, settings);
         const rules = {
           sendWindowStart: settings.sendWindowStart,
@@ -356,7 +382,8 @@ export class CampaignTransitionService {
       });
       if (to === 'scheduled') await active.enqueueCampaignDispatch(tx, row.id, saved.version);
       return saved;
-    });
+    };
+    return this.run(actor, 'approve', id, go, go);
   }
 
   approve(actor: Actor, id: string, raw: unknown, c?: AuditContext, origin?: string) {
@@ -373,13 +400,26 @@ export class CampaignTransitionService {
 
   /** paused|auto_paused → scheduled before the start, else running; never an edited campaign. */
   resume(actor: Actor, id: string, raw: unknown, c?: AuditContext) {
-    return this.run(actor, 'view', id, async (tx, p, row) => {
+    const go = async (tx: Tx, p: shared.EffectivePermissions, row: Row) => {
       const body = shared.campaignActionBodySchema.safeParse(raw);
       if (!body.success) throw fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
       if (body.data.version !== row.version) throw fail(409, C.VERSION_CONFLICT);
       const from = row.status;
       if ((from !== 'paused' && from !== 'auto_paused') || row.startsAt === null)
         throw fail(409, C.INVALID_TRANSITION);
+      if (row.kind !== 'broadcast') {
+        // Straight back to running (no scheduled for continuous kinds), behind the closed gate.
+        this.check(p, actor.userId, row, 'running');
+        requireContinuousAvailable(row.kind, row.trigger);
+        return active.activateContinuous(tx, this.audit, {
+          campaignId: row.id,
+          version: body.data.version,
+          entry: 'resume',
+          actorUserId: actor.userId,
+          roles: this.rolesOf(p, row),
+          context: c,
+        });
+      }
       const target = shared.resumeTarget(Date.parse(row.startsAt), Date.now());
       // S6-09a snapshots recipients only on scheduled → running: a campaign paused before it ever
       // ran goes back to scheduled, and the dispatch starts it at once since starts_at has passed.
@@ -399,6 +439,7 @@ export class CampaignTransitionService {
       });
       await active.enqueueCampaignDispatch(tx, row.id, saved.version);
       return saved;
-    });
+    };
+    return this.run(actor, 'view', id, go, go);
   }
 }

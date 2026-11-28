@@ -4,6 +4,7 @@
 // gate. A valid but unsupported configuration answers 422 CAMPAIGN_KIND_UNAVAILABLE before any
 // write. No one-shot audience cap (5000) and no per-branch active limit apply to a draft.
 import * as shared from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
@@ -11,6 +12,7 @@ import type { AuditWriter } from '../audit/audit-writer.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import * as config from './campaign-config.repository.js';
 import { keyCovers, segmentScopeWhere } from './campaign-scope.js';
+import { applyCampaignTransition } from './campaign-transition.repository.js';
 import * as repo from './campaign.repository.js';
 import { branchActive } from './segment.repository.js';
 
@@ -140,10 +142,8 @@ export async function editContinuousDraft(
   if (!parsed.success) throw badRequest();
   const b = parsed.data;
   if (b.version !== row.version) throw fail(409, C.VERSION_CONFLICT);
-  if (!shared.isEditableCampaignStatus(row.status)) throw fail(409, C.INVALID_TRANSITION);
-  // Editing a paused continuous campaign goes back to approval: lifecycle of S7-06d, closed now.
-  if (row.status !== 'draft' && row.status !== 'rejected')
-    throw fail(422, C.CAMPAIGN_KIND_UNAVAILABLE);
+  if (!shared.isEditableCampaignStatusOf(row.status, row.kind))
+    throw fail(409, C.INVALID_TRANSITION);
   const valid = await validateContinuous(tx, p, userId, {
     kind: row.kind,
     branchId: row.branchId,
@@ -156,6 +156,15 @@ export async function editContinuousDraft(
   const next: config.ContinuousDraftConfig = { ...valid, name: b.name ?? row.name };
   if (Object.keys(config.continuousChanges(row, next)).length === 0) return row;
   requireContinuousAvailable(row.kind, next.trigger);
+  // An approved campaign (running, paused, auto_paused) goes back to approval (S7-06d).
+  if (row.status !== 'draft' && row.status !== 'rejected')
+    return requestContinuousReapproval(tx, audit, {
+      row,
+      version: b.version,
+      next,
+      actorUserId: userId,
+      context,
+    });
   const saved = await config.updateContinuousDraft(tx, audit, {
     row,
     version: b.version,
@@ -165,4 +174,56 @@ export async function editContinuousDraft(
   });
   if (saved === undefined) throw fail(409, C.VERSION_CONFLICT);
   return saved;
+}
+
+/**
+ * Edit of an approved continuous campaign (running, paused, auto_paused): any change of the
+ * configuration needs a new approval, whoever edits and whatever the approval setting. The new
+ * configuration is stored with status pending_approval and edited_since_approval in one CAS
+ * transition; the approved filter/rules snapshots stay until the next approval, and nothing is sent
+ * while pending. A no-op returns the row unchanged. The caller validated `next` and the gate.
+ */
+export async function requestContinuousReapproval(
+  tx: Tx,
+  audit: AuditWriter,
+  input: {
+    row: repo.CampaignRow;
+    version: number;
+    next: config.ContinuousDraftConfig;
+    actorUserId: string;
+    context?: AuditContext | undefined;
+  },
+): Promise<repo.CampaignRow> {
+  const { row, next } = input;
+  if (row.version !== input.version) throw fail(409, C.VERSION_CONFLICT);
+  const after = config.continuousChanges(row, next);
+  if (Object.keys(after).length === 0) return row;
+  const check = shared.checkCampaignTransition({
+    from: row.status,
+    to: 'pending_approval',
+    kind: row.kind,
+    roles: ['create'],
+    isCreator: false,
+    isPausedBy: false,
+    editedSinceApproval: row.editedSinceApproval,
+  });
+  if (row.kind === 'broadcast' || row.status === 'draft' || row.status === 'rejected' || !check.ok)
+    throw fail(409, C.INVALID_TRANSITION);
+  return applyCampaignTransition(tx, audit, {
+    row,
+    to: 'pending_approval',
+    version: input.version,
+    actorUserId: input.actorUserId,
+    reasonCode: 'edited',
+    set: [
+      sql`name = ${next.name}`,
+      sql`segment_id = ${next.segmentId}::uuid`,
+      sql`trigger = ${JSON.stringify(next.trigger)}::jsonb`,
+      sql`steps = ${JSON.stringify(next.steps)}::jsonb`,
+      sql`ends_at = ${next.endsAt}::timestamptz`,
+      sql`edited_since_approval = true, pause_reason = NULL, paused_at = NULL, paused_by = NULL`,
+    ],
+    audit: { action: 'campaign.config_changed', after },
+    context: input.context,
+  });
 }

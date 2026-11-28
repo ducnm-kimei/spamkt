@@ -82,7 +82,8 @@ export async function applyCampaignTransition(
   const notifyKind =
     to === 'pending_approval'
       ? 'campaign_pending_approval'
-      : row.status === 'pending_approval' && (to === 'scheduled' || to === 'rejected')
+      : row.status === 'pending_approval' &&
+          (to === 'scheduled' || to === 'rejected' || to === 'running')
         ? 'campaign_decided'
         : to === 'auto_paused'
           ? 'campaign_auto_paused'
