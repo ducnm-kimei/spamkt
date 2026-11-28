@@ -79,12 +79,14 @@ async function createRunning(
 async function run(
   id: string,
   inTenant: Parameters<JobRunner['run']>[1]['inTenant'] = (fn) => withTenant(w.ta, fn),
+  finalAttempt = false,
 ) {
   await runner.run(
     { importId: id },
     {
       tenantId: w.ta,
       jobId: uuidv7(),
+      finalAttempt,
       inTenant,
       delay: async () => {
         throw new Error('UNEXPECTED_DELAY');
@@ -240,6 +242,21 @@ describe('customer.import v1', () => {
     expect(phones.rows[0]!.n).toBe(ROWS);
     expect(await audits(id)).toHaveLength(1);
   }, 60_000);
+
+  it('fails the import on the final attempt so it cannot stay running', async () => {
+    const id = await createRunning(rows(5));
+    let calls = 0;
+    const crash: Parameters<JobRunner['run']>[1]['inTenant'] = async (fn) => {
+      calls += 1;
+      if (calls === 2) throw new InjectedCrash('boom');
+      return withTenant(w.ta, fn);
+    };
+    await expect(run(id, crash)).rejects.toBeInstanceOf(InjectedCrash);
+    expect(await importRow(id)).toMatchObject({ status: 'running' });
+    calls = 0;
+    await expect(run(id, crash, true)).rejects.toBeInstanceOf(InjectedCrash);
+    expect(await importRow(id)).toMatchObject({ status: 'failed', failureCode: 'job_failed' });
+  });
 
   it('rechecks DB permissions per batch and records revoked permission in the failing transaction', async () => {
     const user = await signedIn(w.ta, `Import revoke ${activeMark}`);

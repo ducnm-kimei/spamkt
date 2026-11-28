@@ -80,6 +80,7 @@ class CustomerImportStatusDto implements shared.CustomerImportStatus {
   @ApiProperty({ type: 'integer', minimum: 0 }) rowCount!: number;
   @ApiProperty({
     type: 'object',
+    required: ['valid', 'duplicate', 'invalid'],
     properties: {
       valid: { type: 'integer', minimum: 0 },
       duplicate: { type: 'integer', minimum: 0 },
@@ -95,8 +96,8 @@ class CustomerImportStatusDto implements shared.CustomerImportStatus {
   errors!: CustomerImportStatusErrorDto[];
   @ApiProperty({ type: 'string', nullable: true }) failureCode!: string | null;
   @ApiProperty({ format: 'date-time' }) createdAt!: string;
-  @ApiProperty({ format: 'date-time', nullable: true }) confirmedAt!: string | null;
-  @ApiProperty({ format: 'date-time', nullable: true }) completedAt!: string | null;
+  @ApiProperty({ type: 'string', format: 'date-time', nullable: true }) confirmedAt!: string | null;
+  @ApiProperty({ type: 'string', format: 'date-time', nullable: true }) completedAt!: string | null;
   @ApiProperty({ format: 'date-time' }) fileExpiresAt!: string;
 }
 

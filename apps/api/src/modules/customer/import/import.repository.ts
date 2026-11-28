@@ -143,7 +143,7 @@ export async function countConfirmationsToday(tx: Tx): Promise<number> {
 /** Starts the row while its creator lock is held. */
 export async function confirmImport(tx: Tx, id: string, userId: string): Promise<void> {
   await tx.execute(sql`UPDATE customer_imports
-    SET status = 'running', confirmed_by = ${userId}::uuid, confirmed_at = now(),
+    SET status = 'running', confirmed_by = ${userId}::uuid, confirmed_at = now(), errors = '[]'::jsonb,
         version = version + 1, updated_at = now()
     WHERE id = ${id}::uuid`);
 }

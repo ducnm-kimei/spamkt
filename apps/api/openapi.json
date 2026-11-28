@@ -4398,12 +4398,12 @@
           "completedAt": {
             "format": "date-time",
             "nullable": true,
-            "type": "object"
+            "type": "string"
           },
           "confirmedAt": {
             "format": "date-time",
             "nullable": true,
-            "type": "object"
+            "type": "string"
           },
           "created": {
             "minimum": 0,
@@ -4455,6 +4455,7 @@
                 "type": "integer"
               }
             },
+            "required": ["valid", "duplicate", "invalid"],
             "type": "object"
           },
           "processedRows": {
@@ -4474,7 +4475,6 @@
           "id",
           "status",
           "rowCount",
-          "preview",
           "processedRows",
           "created",
           "duplicate",

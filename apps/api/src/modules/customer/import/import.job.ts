@@ -5,7 +5,12 @@ import { sql } from 'drizzle-orm';
 import type { CryptoService } from '../../../platform/crypto/crypto.service.js';
 import { type Tx } from '../../../platform/db/index.js';
 import { loadEffectivePermissions } from '../../rbac/permissions.repository.js';
-import { type JobHandlers, type JobRunner } from '../../../platform/queue/index.js';
+import {
+  classify,
+  JobError,
+  type JobHandlers,
+  type JobRunner,
+} from '../../../platform/queue/index.js';
 import type { ImportStorage } from '../../../platform/storage/import-storage.js';
 import { XlsxError } from '../../../platform/xlsx/errors.js';
 import { readXlsx, type XlsxRow } from '../../../platform/xlsx/read.js';
@@ -74,7 +79,7 @@ function duplicateCode(result: Extract<ImportRowResult, { ok: false }>): boolean
 async function failRunningImport(
   job: RunnerJob,
   id: string,
-  code: 'file_unreadable' | 'permission_revoked',
+  code: 'file_unreadable' | 'permission_revoked' | 'job_failed',
 ): Promise<void> {
   await job.inTenant(async (tx) => {
     const row = await repo.lockForRun(tx, id);
@@ -218,7 +223,17 @@ export const CUSTOMER_IMPORT_HANDLERS = (
 ): JobHandlers => {
   const runner: JobRunner = {
     async run(data, job) {
-      await runImport(String(data.importId), job, storage, crypto);
+      const id = String(data.importId);
+      try {
+        await runImport(id, job, storage, crypto);
+      } catch (error) {
+        // A failure that BullMQ will not retry (final attempt, permanent or non-retryable
+        // classification) must not leave the import `running`: it would block every later confirm.
+        if (job.finalAttempt === true || !(classify(error) instanceof JobError)) {
+          await failRunningImport(job, id, 'job_failed').catch(() => undefined);
+        }
+        throw error;
+      }
     },
   };
   return { 'customer.import': { 1: runner } };

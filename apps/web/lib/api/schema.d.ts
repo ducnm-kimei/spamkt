@@ -4577,9 +4577,9 @@ export interface components {
     };
     CustomerImportStatusDto: {
       /** Format: date-time */
-      completedAt: Record<string, never> | null;
+      completedAt: string | null;
       /** Format: date-time */
-      confirmedAt: Record<string, never> | null;
+      confirmedAt: string | null;
       created: number;
       /** Format: date-time */
       createdAt: string;
@@ -4591,10 +4591,10 @@ export interface components {
       /** Format: uuid */
       id: string;
       invalid: number;
-      preview: {
-        duplicate?: number;
-        invalid?: number;
-        valid?: number;
+      preview?: {
+        duplicate: number;
+        invalid: number;
+        valid: number;
       };
       processedRows: number;
       rowCount: number;
