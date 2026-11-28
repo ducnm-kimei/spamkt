@@ -268,12 +268,23 @@ describe('customer import database contract', () => {
             (SELECT count(*)::int FROM conversations
               WHERE customer_id IN (SELECT id FROM imported)) AS conversations,
             (SELECT count(*)::int FROM outbox_events
-              WHERE event_type = 'customer.created') AS created_events,
+              WHERE event_type IN ('customer.created', 'audit.customer.created')) AS created_events,
+            (SELECT count(*)::int FROM audit_logs
+              WHERE action = 'customer.created'
+                AND object_id IN (SELECT id FROM imported)) AS created_audits,
             (SELECT count(*)::int FROM outbox_events WHERE event_type = 'queue.job'
               AND payload->>'type' IN ('campaign.send', 'message.send')) AS send_jobs`);
         // S7-08 (todo) consumes customer.created; its absence prevents a "Khách mới" run.
         expect(result.rows).toEqual([
-          { customers: 2, phones: 2, zalo: 0, conversations: 0, created_events: 0, send_jobs: 0 },
+          {
+            customers: 2,
+            phones: 2,
+            zalo: 0,
+            conversations: 0,
+            created_events: 0,
+            created_audits: 0,
+            send_jobs: 0,
+          },
         ]);
       });
     } finally {
