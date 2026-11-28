@@ -120,7 +120,7 @@ type CampaignLock = {
   template: string | null;
   trigger: { type: string } | null;
   steps: { template: string }[] | null;
-  endsAtMs: number;
+  endsAtMs: number | null;
   linkOrigin: string | null;
   createdBy: string;
   branchId: string;
@@ -311,8 +311,9 @@ export async function prepareCampaignSend(
     return skip(continuous ? 'campaign_ended' : 'campaign_completed');
   if (r.expired && retryOf === undefined) return skip('send_expired');
   if (continuous && enrollmentStatus !== 'active')
-    return enrollmentStopReason === null ? { kind: 'gone' } : skip(enrollmentStopReason);
-  if (continuous && campaign.endsAtMs <= now) return skip('campaign_ended');
+    return enrollmentStopReason === null ? skip('campaign_ended') : skip(enrollmentStopReason);
+  if (continuous && campaign.endsAtMs !== null && campaign.endsAtMs <= now)
+    return skip('campaign_ended');
   // Paused keeps its audience: back to the feed, which picks the recipient up on resume.
   if (campaign.status === 'paused' || campaign.status === 'auto_paused') return defer();
   // Continuous campaigns wait for a non-running state to return to running; broadcast edits can

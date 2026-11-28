@@ -259,7 +259,7 @@ type FixtureOptions = {
   stepNo?: number;
   dueAt?: number;
   now?: number;
-  endsAt?: number;
+  endsAt?: number | null;
   status?: string;
   enrollmentStatus?: string;
   stopReason?: string | null;
@@ -290,6 +290,10 @@ async function target(options: FixtureOptions = {}): Promise<Fixture> {
   const tenantSettings = await w.rows<{ campaignRules: unknown }>(sql`SELECT
     settings->'campaign' AS "campaignRules" FROM tenants WHERE id = ${w.tenant}::uuid`);
   const rules = effectiveCampaignSettings(tenantSettings[0]?.campaignRules);
+  const endsAt =
+    options.endsAt === undefined
+      ? new Date(NOW + 30 * DAY_MS).toISOString()
+      : new Date(options.endsAt ?? NOW + 30 * DAY_MS).toISOString();
   await w.exec(
     `INSERT INTO campaigns (id, tenant_id, branch_id, channel_account_id, kind, name, status,
        segment_id, template, trigger, steps, starts_at, ends_at, link_origin, created_by,
@@ -313,7 +317,7 @@ async function target(options: FixtureOptions = {}): Promise<Fixture> {
       ),
       JSON.stringify(steps),
       new Date(NOW - 30 * DAY_MS).toISOString(),
-      new Date(options.endsAt ?? NOW + 30 * DAY_MS).toISOString(),
+      endsAt,
       'https://demo.spa.localhost',
       w.actors.ma.userId,
       JSON.stringify(filter),
@@ -323,6 +327,9 @@ async function target(options: FixtureOptions = {}): Promise<Fixture> {
   );
   if (options.status !== undefined && options.status !== 'running')
     await w.force(campaignId, options.status);
+  // A running campaign must have an end date (campaigns_ends_at), so clear it after the status moves.
+  if (options.endsAt === null)
+    await w.exec('UPDATE campaigns SET ends_at = NULL WHERE id = $1', [campaignId]);
   await withTenant(w.tenant, async (tx) => {
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
       VALUES (${customerId}, ${w.tenant}, ${w.A}, 'manual', ${customerName})`);
@@ -519,6 +526,27 @@ it('uses an enrollment stop reason instead of sending', async () => {
   const t = await target({ enrollmentStatus: 'stopped', stopReason: 'replied' });
   expect(await run(t.recipientId)).toBeNull();
   expect(await recipient(t.recipientId)).toMatchObject({ status: 'skipped', reason: 'replied' });
+  expect(gw.commands).toHaveLength(0);
+});
+
+it('skips a completed enrollment as campaign_ended', async () => {
+  const gw = gateway();
+  const t = await target({ enrollmentStatus: 'completed' });
+  expect(await run(t.recipientId)).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'campaign_ended',
+  });
+  expect(gw.commands).toHaveLength(0);
+});
+
+it('defers a draft continuous campaign with no end date', async () => {
+  const gw = gateway();
+  const t = await target({ status: 'draft', endsAt: null });
+  expect(await run(t.recipientId)).toBeNull();
+  const r = await recipient(t.recipientId);
+  expect(r).toMatchObject({ status: 'pending', queuedAt: null });
+  expect(r?.reason).not.toBe('campaign_ended');
   expect(gw.commands).toHaveLength(0);
 });
 
