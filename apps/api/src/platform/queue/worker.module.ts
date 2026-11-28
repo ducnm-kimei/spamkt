@@ -50,6 +50,7 @@ import { APPOINTMENT_REMINDER_HANDLERS } from '../../modules/booking/appointment
 import { CAMPAIGN_DISPATCH_HANDLERS } from '../../modules/campaign/campaign-dispatch.job.js';
 import { OPT_OUT_DETECT_HANDLERS } from '../../modules/customer/opt-out-detect.job.js';
 import { createFilePurgeHandlers } from '../../modules/customer/file-purge.job.js';
+import { CUSTOMER_IMPORT_HANDLERS } from '../../modules/customer/import/import.job.js';
 import { ImportStorage } from '../storage/import-storage.js';
 import { createSlaCheckHandlers } from '../../modules/chat/sla/sla-check.js';
 import { Queue, Worker } from 'bullmq';
@@ -263,14 +264,17 @@ export class WorkerRuntime implements OnModuleDestroy {
       );
       await this.subscriber.start();
     }
-    // S7-14c: customer.file_purge joins the maintenance batch with the import storage built from
-    // the config, like the media storage below (deletes fail retryably while storage is missing).
+    // S7-14c/d: file purge and customer import share the configured object store in maintenance.
     const importStorage = (this.importStorage = new ImportStorage(config));
     const registrations: WorkerRegistration[] = options.registrations.map((registration) =>
       registration.queue === 'maintenance'
         ? {
             ...registration,
-            handlers: { ...registration.handlers, ...createFilePurgeHandlers(importStorage) },
+            handlers: {
+              ...registration.handlers,
+              ...createFilePurgeHandlers(importStorage),
+              ...CUSTOMER_IMPORT_HANDLERS(importStorage, this.crypto),
+            },
           }
         : registration,
     );
