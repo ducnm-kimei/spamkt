@@ -1,7 +1,12 @@
 // S6-08c: simultaneous approvals: the row lock gives one success per version, the branch lock keeps
 // at most 5 scheduled|running per branch, the segment row lock keeps archive and approval apart.
+// S7-06d: the continuous activation helper (behind the closed gate) reloads its row after the lock.
 import { type SQL, sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import { activateContinuous } from '../../src/modules/campaign/campaign-schedule.repository.js';
+import { withTenant } from '../../src/platform/db/index.js';
 import { codeOf, json } from '../support/session-http.js';
 import { transitionWorld } from './campaign-transitions.fixture.js';
 
@@ -85,4 +90,49 @@ it('never leaves a scheduled campaign on an archived segment when approve races 
       [d.id],
     );
   }
+});
+
+it('approves a continuous campaign once from two real transactions (row reloaded after the lock)', async () => {
+  await w.exec(`UPDATE campaigns SET status = 'cancelled', cancelled_at = now(),
+      pause_reason = NULL, paused_at = NULL WHERE status IN ('scheduled', 'running')`);
+  const id = uuidv7();
+  await w.exec(
+    `INSERT INTO campaigns (id, tenant_id, branch_id, channel_account_id, kind, name, status,
+       segment_id, trigger, steps, starts_at, ends_at, created_by, filter_snapshot, filter_version,
+       rules_snapshot, approved_by, approved_at, edited_since_approval)
+     VALUES ($1, $2, $3, $4, 'event', 'Liên tục', 'pending_approval', $5,
+       '{"type":"birthday"}'::jsonb, '[{"delayDays":0,"template":"Chúc mừng {ten_khach}"}]'::jsonb,
+       now() - interval '2 days', now() + interval '20 days', $6, '{}'::jsonb, 1, '{}'::jsonb, $7,
+       now() - interval '2 days', true)`,
+    [id, w.tenant, w.A, w.accA, w.segA, w.actors.ma.userId, w.actors.owner.userId],
+  );
+  const audit = new AuditWriter();
+  const approveOnce = (key: 'owner' | 'o2') =>
+    withTenant(w.tenant, (tx) =>
+      activateContinuous(tx, audit, {
+        campaignId: id,
+        version: 1,
+        entry: 'approve',
+        actorUserId: w.actors[key].userId,
+      }),
+    ).then(
+      () => 'ok',
+      (e: { getStatus?: () => number; code?: string }) => `${e.getStatus?.()} ${e.code}`,
+    );
+  expect((await Promise.all([approveOnce('owner'), approveOnce('o2')])).sort()).toEqual([
+    '409 VERSION_CONFLICT',
+    'ok',
+  ]);
+  expect(
+    await count(sql`SELECT count(*)::int AS n FROM campaign_status_history
+      WHERE campaign_id = ${id}::uuid AND to_status = 'running'`),
+  ).toBe(1);
+  expect(
+    await count(sql`SELECT count(*)::int AS n FROM audit_logs
+      WHERE object_id = ${id}::uuid AND action = 'campaign.approved'`),
+  ).toBe(1);
+  expect(
+    await count(sql`SELECT count(*)::int AS n FROM outbox_events WHERE event_type = 'queue.job'
+      AND payload->'data'->>'campaignId' = ${id} AND payload->>'type' <> 'campaign.notify'`),
+  ).toBe(0);
 });

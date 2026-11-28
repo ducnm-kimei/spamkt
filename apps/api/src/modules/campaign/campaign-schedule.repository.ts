@@ -1,9 +1,18 @@
 // S6-08c; CLAUDE.md invariants 1, 6. Entering scheduled/running: the per-branch active limit under
 // a transaction lock, the segment snapshot source and the campaign.dispatch job (outbox, same tx).
-import { sql } from 'drizzle-orm';
+// S7-06d: activateContinuous, the continuous approval/schedule/resume transaction (no dispatch).
+import * as shared from '@spamkt/shared';
+import { type SQL, sql } from 'drizzle-orm';
 import { v5 as uuidv5 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
+import { AppException } from '../../platform/errors/problem.filter.js';
 import { enqueue } from '../../platform/queue/index.js';
+import type { AuditContext } from '../audit/audit-entry.js';
+import type { AuditWriter } from '../audit/audit-writer.js';
+import { scopedNotFound } from '../rbac/scope-sql.js';
+import { applyCampaignTransition } from './campaign-transition.repository.js';
+import { type CampaignRow, channelAccountUsable, findCampaign } from './campaign.repository.js';
+import { tenantCampaignSettings } from './segment-preview.repository.js';
 
 const tenantOf = async (tx: Tx) =>
   (await tx.execute<{ id: string }>(sql`SELECT current_setting('app.tenant_id') AS id`)).rows[0]!
@@ -64,4 +73,132 @@ export async function hasRecipients(tx: Tx, campaignId: string): Promise<boolean
     sql`SELECT 1 FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid LIMIT 1`,
   );
   return rows.length > 0;
+}
+
+const C = shared.CAMPAIGN_ERROR_CODES;
+const fail = (status: number, code: string) => new AppException(status, code);
+const ENTRY_FROM = {
+  approve: ['pending_approval'],
+  schedule: ['draft', 'rejected'],
+  resume: ['paused', 'auto_paused'],
+} as const;
+
+export interface ContinuousActivation {
+  campaignId: string;
+  /** The version the caller saw; compared with the row re-read under its lock. */
+  version: number;
+  entry: 'approve' | 'schedule' | 'resume';
+  actorUserId: string;
+  /** Roles the caller holds at the branch (permission/policy checked by the service). */
+  roles?: readonly shared.CampaignActorRole[];
+  linkOrigin?: string | null;
+  context?: AuditContext | undefined;
+}
+
+/**
+ * Continuous campaign (event/drip/reactivation) into running. Called by the service only after its
+ * permission, plan, scope, approval policy and closed rollout gate. Row lock and re-read first (the
+ * loser of a race gets VERSION_CONFLICT), then the status table, sending account, end date (at most
+ * 90 days from this approval, after the first start), segment snapshot source and the branch lock
+ * with at most 5 scheduled|running of any kind. No recipient, enrollment, dispatch or tick job:
+ * entering running never depends on recipients existing.
+ */
+export async function activateContinuous(
+  tx: Tx,
+  audit: AuditWriter,
+  input: ContinuousActivation,
+): Promise<CampaignRow> {
+  const { entry, actorUserId } = input;
+  const row = await findCampaign(tx, sql`true`, input.campaignId, true);
+  if (row === undefined) throw scopedNotFound();
+  if (row.kind === 'broadcast') throw fail(422, C.CAMPAIGN_KIND_UNAVAILABLE);
+  if (row.version !== input.version) throw fail(409, C.VERSION_CONFLICT);
+  if (!(ENTRY_FROM[entry] as readonly string[]).includes(row.status))
+    throw fail(409, C.INVALID_TRANSITION);
+  const sameId = (a: string | null) => a !== null && a.toLowerCase() === actorUserId.toLowerCase();
+  const check = shared.checkCampaignTransition({
+    from: row.status,
+    to: 'running',
+    kind: row.kind,
+    roles: input.roles ?? ['approve'],
+    isCreator: sameId(row.createdBy),
+    isPausedBy: sameId(row.pausedBy),
+    editedSinceApproval: row.editedSinceApproval,
+  });
+  if (!check.ok) throw fail(check.code === 'CAMPAIGN_SELF_APPROVAL' ? 403 : 409, check.code);
+  if (!(await channelAccountUsable(tx, row.channelAccountId, row.branchId)))
+    throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
+  const now = Date.now();
+  const endsAt = row.endsAt === null ? null : Date.parse(row.endsAt);
+  if (entry === 'resume') {
+    // Resume is no approval: the approved window stands, but an ended campaign cannot restart.
+    if (endsAt === null || !(endsAt > now)) throw fail(422, C.END_DATE_INVALID);
+  } else {
+    const startsAt = row.startsAt === null ? now : Date.parse(row.startsAt);
+    const end = shared.checkCampaignEndDate({ activationAt: now, startsAt, endsAt });
+    if (!end.ok) throw fail(422, end.code);
+  }
+  const at = new Date(now).toISOString();
+  const set: SQL[] = [sql`pause_reason = NULL, paused_at = NULL, paused_by = NULL`];
+  if (entry !== 'resume') {
+    let filter: { filter: unknown; filterVersion: number } | null = null;
+    if (row.segmentId !== null) {
+      const segment = await activeSegment(tx, row.segmentId);
+      if (
+        segment === undefined ||
+        !shared.parseSegmentFilter(segment.filterVersion, segment.filter).ok
+      )
+        throw fail(422, C.CAMPAIGN_SEGMENT_UNAVAILABLE);
+      filter = segment;
+    }
+    const settings = shared.effectiveCampaignSettings(await tenantCampaignSettings(tx));
+    const rules = {
+      sendWindowStart: settings.sendWindowStart,
+      sendWindowEnd: settings.sendWindowEnd,
+      maxPerCustomer7d: settings.maxPerCustomer7d,
+      autoPauseErrorPct: settings.autoPauseErrorPct,
+    };
+    set.push(
+      sql`filter_snapshot = ${filter === null ? null : JSON.stringify(filter.filter)}::jsonb,
+        filter_version = ${filter?.filterVersion ?? null}::int,
+        rules_snapshot = ${JSON.stringify(rules)}::jsonb, approved_by = ${actorUserId}::uuid,
+        approved_at = ${at}::timestamptz, starts_at = COALESCE(starts_at, ${at}::timestamptz),
+        edited_since_approval = false, rejection_reason = NULL`,
+    );
+    if (input.linkOrigin !== undefined) set.push(sql`link_origin = ${input.linkOrigin}`);
+  }
+  await lockActive(tx, row.branchId);
+  if ((await activeCount(tx, row.branchId, row.id)) >= shared.CAMPAIGN_LIMITS.activePerBranch)
+    throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
+  if (entry !== 'resume') await skipRemovedSteps(tx, row.id, row.steps.length);
+  return applyCampaignTransition(tx, audit, {
+    row,
+    to: 'running',
+    version: input.version,
+    actorUserId,
+    reasonCode: entry === 'schedule' ? 'direct' : null,
+    set,
+    audit:
+      entry === 'resume'
+        ? { action: 'campaign.resumed', after: { from: row.status as 'paused' | 'auto_paused' } }
+        : { action: 'campaign.approved' },
+    context: input.context,
+  });
+}
+
+/**
+ * Approved steps beyond the new count: their unsent recipients (pending, or queued without a
+ * message) are skipped as steps_changed. A recipient with a message, and every enrollment, customer
+ * and due time, stay as they are. Lock order campaign → enrollments (by id) → recipients (by id).
+ */
+async function skipRemovedSteps(tx: Tx, campaignId: string, steps: number): Promise<void> {
+  await tx.execute(sql`SELECT id FROM campaign_enrollments WHERE campaign_id = ${campaignId}::uuid
+    ORDER BY id FOR UPDATE`);
+  await tx.execute(sql`UPDATE campaign_recipients r SET status = 'skipped',
+      reason_code = 'steps_changed', decided_at = clock_timestamp(), updated_at = clock_timestamp()
+    FROM (SELECT id FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid
+        AND step_no > ${steps}
+        AND (status = 'pending' OR (status = 'queued' AND message_id IS NULL))
+      ORDER BY id FOR UPDATE) l
+    WHERE r.id = l.id`);
 }

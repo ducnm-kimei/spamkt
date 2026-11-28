@@ -52,6 +52,33 @@ const CAMPAIGN_EDGES: Readonly<Record<CampaignStatus, Partial<Record<CampaignSta
   cancelled: {},
 };
 
+// S7-06d: continuous kinds (event, drip, reactivation) never pass through `scheduled`: approval and
+// resume go straight to running, and an edit of a running campaign returns it to approval.
+const CONTINUOUS_EDGES: Readonly<Record<CampaignStatus, Partial<Record<CampaignStatus, Roles>>>> = {
+  draft: { pending_approval: CREATE, running: APPROVE, cancelled: BOTH },
+  rejected: { pending_approval: CREATE, running: APPROVE, cancelled: BOTH },
+  pending_approval: { running: APPROVE, rejected: APPROVE, cancelled: BOTH },
+  scheduled: {},
+  running: {
+    auto_paused: SYSTEM,
+    completed: SYSTEM,
+    paused: BOTH,
+    pending_approval: CREATE,
+    cancelled: BOTH,
+  },
+  paused: { running: BOTH, pending_approval: CREATE, cancelled: BOTH },
+  auto_paused: { running: APPROVE, pending_approval: CREATE, cancelled: BOTH },
+  completed: {},
+  cancelled: {},
+};
+const CONTINUOUS_KINDS: readonly string[] = ['event', 'drip', 'reactivation'];
+
+/** The status table of a kind; undefined (no kind) means broadcast, an unknown kind has none. */
+function edgesOf(kind: string | undefined) {
+  if (kind === undefined || kind === 'broadcast') return CAMPAIGN_EDGES;
+  return CONTINUOUS_KINDS.includes(kind) ? CONTINUOUS_EDGES : undefined;
+}
+
 export type CampaignTransitionResult =
   { ok: true } | { ok: false; code: 'INVALID_TRANSITION' | 'CAMPAIGN_SELF_APPROVAL' };
 
@@ -67,11 +94,14 @@ export function checkCampaignTransition(input: {
   isCreator: boolean;
   isPausedBy: boolean;
   editedSinceApproval: boolean;
+  /** Campaign kind; omitted means broadcast (the S6 table). */
+  kind?: string;
 }): CampaignTransitionResult {
   const invalid = { ok: false, code: 'INVALID_TRANSITION' } as const;
   const { from, to, roles } = input;
-  if (!isCampaignStatus(from) || !isCampaignStatus(to)) return invalid;
-  const allowed = CAMPAIGN_EDGES[from][to];
+  const edges = edgesOf(input.kind);
+  if (edges === undefined || !isCampaignStatus(from) || !isCampaignStatus(to)) return invalid;
+  const allowed = edges[from][to];
   if (!allowed) return invalid;
   const resume =
     (from === 'paused' || from === 'auto_paused') && (to === 'scheduled' || to === 'running');
@@ -81,7 +111,7 @@ export function checkCampaignTransition(input: {
     return !(resume && from === 'paused' && role === 'create' && !input.isPausedBy);
   };
   if (!allowed.some(holds)) return invalid;
-  if (from === 'pending_approval' && (to === 'scheduled' || to === 'rejected')) {
+  if (from === 'pending_approval' && to !== 'cancelled') {
     if (input.isCreator && roles.includes('approve'))
       return { ok: false, code: 'CAMPAIGN_SELF_APPROVAL' };
   }
@@ -97,5 +127,12 @@ export function resumeTarget(startsAt: number, now: number): 'scheduled' | 'runn
 export function isEditableCampaignStatus(status: string): boolean {
   return (
     status === 'draft' || status === 'rejected' || status === 'paused' || status === 'auto_paused'
+  );
+}
+
+/** Kind-aware: a running continuous campaign is editable too (the edit returns it to approval). */
+export function isEditableCampaignStatusOf(status: string, kind: string): boolean {
+  return (
+    isEditableCampaignStatus(status) || (status === 'running' && CONTINUOUS_KINDS.includes(kind))
   );
 }

@@ -278,6 +278,6 @@ export async function findDeliverableCampaignNotification(
         OR (n.kind = 'campaign_decided' AND c.created_by = n.user_id AND EXISTS (
           SELECT 1 FROM campaign_status_history h
           WHERE h.tenant_id = n.tenant_id AND h.campaign_id = c.id
-            AND h.from_status = 'pending_approval' AND h.to_status IN ('scheduled', 'rejected'))))`);
+            AND h.from_status = 'pending_approval' AND h.to_status IN ('scheduled', 'rejected', 'running'))))`);
   return rows[0];
 }
