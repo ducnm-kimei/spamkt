@@ -12,7 +12,7 @@ import { type CustomerAccess, customerScopeWhere } from '../customer/customer-sc
 const iso = (col: string) =>
   sql.raw(`to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`);
 
-type RecipientRow = Omit<CampaignRecipientDto, 'name' | 'phone' | 'shortId'> & {
+type RecipientRow = Required<Omit<CampaignRecipientDto, 'name' | 'phone' | 'shortId'>> & {
   fullName: string | null;
   displayName: string | null;
   phone: string | null;
@@ -24,7 +24,12 @@ export async function listRecipients(
   campaignId: string,
   customerAccess: CustomerAccess | undefined,
   conversationAccess: ConversationAccess | undefined,
-  f: { status?: string | undefined; reason?: string | undefined },
+  f: {
+    status?: string | undefined;
+    reason?: string | undefined;
+    step?: number | undefined;
+    enrollmentId?: string | undefined;
+  },
   limit: number,
   after: { at: string; id: string } | undefined,
 ) {
@@ -34,6 +39,11 @@ export async function listRecipients(
   const status = f.status === undefined ? sql`` : sql`AND campaign_recipients.status = ${f.status}`;
   const reason =
     f.reason === undefined ? sql`` : sql`AND campaign_recipients.reason_code = ${f.reason}`;
+  const step = f.step === undefined ? sql`` : sql`AND campaign_recipients.step_no = ${f.step}`;
+  const enrollment =
+    f.enrollmentId === undefined
+      ? sql``
+      : sql`AND campaign_recipients.enrollment_id = ${f.enrollmentId}::uuid`;
   const cursor =
     after === undefined
       ? sql``
@@ -53,12 +63,17 @@ export async function listRecipients(
       campaign_recipients.status, campaign_recipients.reason_code AS "reasonCode",
       ${iso('campaign_recipients.queued_at')} AS "queuedAt",
       ${iso('campaign_recipients.decided_at')} AS "decidedAt",
+      campaign_recipients.enrollment_id::text AS "enrollmentId",
+      campaign_recipients.step_no AS "stepNo",
+      ${iso('campaign_recipients.due_at')} AS "dueAt",
+      ${iso('campaign_recipients.replied_at')} AS "repliedAt",
       to_char(campaign_recipients.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
         AS "cursorAt"
     FROM campaign_recipients
     JOIN customers ON customers.tenant_id = campaign_recipients.tenant_id
       AND customers.id = campaign_recipients.customer_id
-    WHERE campaign_recipients.campaign_id = ${campaignId}::uuid ${status} ${reason} ${cursor}
+    WHERE campaign_recipients.campaign_id = ${campaignId}::uuid
+      ${status} ${reason} ${step} ${enrollment} ${cursor}
     ORDER BY campaign_recipients.created_at DESC, campaign_recipients.id DESC
     LIMIT ${limit + 1}`);
   const head = rows.slice(0, limit);
@@ -75,6 +90,10 @@ export async function listRecipients(
       reasonCode: r.reasonCode,
       queuedAt: r.queuedAt,
       decidedAt: r.decidedAt,
+      enrollmentId: r.enrollmentId,
+      stepNo: r.stepNo,
+      dueAt: r.dueAt,
+      repliedAt: r.repliedAt,
     })),
     nextCursor:
       rows.length > limit && last !== undefined ? encodeInboxCursor(last.cursorAt, last.id) : null,

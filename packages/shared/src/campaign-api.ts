@@ -4,6 +4,7 @@ import { isWellFormedText } from './auth.ts';
 import { isInSendWindow } from './campaign-rules.ts';
 import type {
   CampaignContinuousKind,
+  CampaignEnrollmentDto,
   CampaignStep,
   CampaignTrigger,
 } from './campaign-continuous.ts';
@@ -129,6 +130,8 @@ export const campaignRecipientQuerySchema = z.strictObject({
     .string()
     .regex(/^[a-z][a-z0-9_]{0,39}$/)
     .optional(),
+  step: z.coerce.number().int().min(1).max(5).optional(),
+  enrollmentId: z.uuid().optional(),
   limit: z.coerce.number().int().min(1).max(50).default(30),
   cursor: z.string().max(200).optional(),
 });
@@ -146,7 +149,28 @@ export interface CampaignRecipientDto {
   reasonCode: string | null;
   queuedAt: string | null;
   decidedAt: string | null;
+  enrollmentId?: string | null;
+  stepNo?: number;
+  dueAt?: string | null;
+  repliedAt?: string | null;
 }
+/** S7-06f: enrollment status reads expose the anchor; chat links belong only to recipients. */
+export type CampaignEnrollmentReadDto = Pick<
+  CampaignEnrollmentDto,
+  | 'id'
+  | 'customerId'
+  | 'shortId'
+  | 'name'
+  | 'phone'
+  | 'triggerType'
+  | 'currentStep'
+  | 'status'
+  | 'stopReason'
+  | 'createdAt'
+  | 'endedAt'
+> & {
+  anchorAt: string;
+};
 export interface CampaignHistoryDto {
   fromStatus: CampaignStatus | null;
   toStatus: CampaignStatus;
