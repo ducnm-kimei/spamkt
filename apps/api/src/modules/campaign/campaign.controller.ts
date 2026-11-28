@@ -69,7 +69,12 @@ export class CampaignTriggerInputDto {
     description: 'appointment_completed 60-43200, new_customer 60-10080.',
   })
   delayMinutes?: number;
-  @ApiPropertyOptional({ type: 'integer', minimum: 30, maximum: 365, default: 60 })
+  @ApiPropertyOptional({
+    type: 'integer',
+    minimum: 30,
+    maximum: 365,
+    description: 'reactivation only; 60 when omitted.',
+  })
   inactiveDays?: number;
 }
 export class CampaignStepInputDto {

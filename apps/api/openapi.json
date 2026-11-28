@@ -1963,7 +1963,7 @@
             "type": "integer"
           },
           "inactiveDays": {
-            "default": 60,
+            "description": "reactivation only; 60 when omitted.",
             "maximum": 365,
             "minimum": 30,
             "type": "integer"

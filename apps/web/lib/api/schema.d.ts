@@ -3602,8 +3602,8 @@ export interface components {
     CampaignTriggerInputDto: {
       /** @description appointment_completed 60-43200, new_customer 60-10080. */
       delayMinutes?: number;
-      /** @default 60 */
-      inactiveDays: number;
+      /** @description reactivation only; 60 when omitted. */
+      inactiveDays?: number;
       /** @description appointment_completed: services enabled at the branch; null = every service. */
       serviceIds?: string[] | null;
       /** @enum {string} */
