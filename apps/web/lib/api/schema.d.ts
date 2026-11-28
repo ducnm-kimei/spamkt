@@ -814,6 +814,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/campaigns/eligibility-preview': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Preview continuous eligibility and safety exclusions without activating a campaign. */
+    post: operations['previewCampaignEligibility'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/campaigns/{id}': {
     parameters: {
       query?: never;
@@ -860,6 +877,23 @@ export interface paths {
     put?: never;
     /** Cancel a campaign for good. */
     post: operations['cancelCampaign'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/campaigns/{id}/enrollments': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List public enrollments of one campaign in scope, newest first; phones always masked. */
+    get: operations['listCampaignEnrollments'];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -3573,6 +3607,87 @@ export interface components {
       /** Format: date-time */
       updatedAt: string;
       version: number;
+    };
+    CampaignEligibilityExclusionDto: {
+      count: number;
+      /** @enum {string} */
+      reason: 'no_thread' | 'opted_out' | 'open_conversation' | 'recent_contact' | 'frequency_cap';
+    };
+    CampaignEligibilityPreviewBodyDto: {
+      /** Format: uuid */
+      branchId: string;
+      /** Format: uuid */
+      channelAccountId: string;
+      /**
+       * @description reactivation requires its matching trigger; drip requires segment_entry.
+       * @enum {string}
+       */
+      kind: 'reactivation' | 'drip';
+      /**
+       * Format: uuid
+       * @description Required and non-null for segment_entry.
+       */
+      segmentId?: string | null;
+      trigger: components['schemas']['CampaignEligibilityTriggerDto'];
+    };
+    CampaignEligibilityPreviewDto: {
+      afterExclusions: number;
+      exclusions: components['schemas']['CampaignEligibilityExclusionDto'][];
+      /** @description Null outside customer.view; scoped names sanitized and phones always masked. */
+      sample: components['schemas']['SegmentPreviewSampleDto'][] | null;
+      total: number;
+    };
+    CampaignEligibilityTriggerDto: {
+      /**
+       * @description Reactivation only; segment_entry accepts only type.
+       * @default 60
+       */
+      inactiveDays: number;
+      /** @enum {string} */
+      type: 'reactivation' | 'segment_entry';
+    };
+    CampaignEnrollmentListDto: {
+      items: components['schemas']['CampaignEnrollmentReadDto'][];
+      nextCursor: string | null;
+    };
+    CampaignEnrollmentReadDto: {
+      /**
+       * Format: date-time
+       * @description Null outside customer.view.
+       */
+      anchorAt: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      currentStep: number;
+      /** Format: uuid */
+      customerId: string;
+      /** Format: date-time */
+      endedAt: string | null;
+      /** Format: uuid */
+      id: string;
+      /** @description Null outside customer.view. */
+      name: string | null;
+      /** @description Always masked; null outside customer.view. */
+      phone: string | null;
+      shortId: string;
+      /** @enum {string} */
+      status: 'active' | 'completed' | 'stopped';
+      /** @enum {string|null} */
+      stopReason:
+        | 'opted_out'
+        | 'replied'
+        | 'booked'
+        | 'left_segment'
+        | 'merged'
+        | 'appointment_reverted'
+        | 'rebooked'
+        | 'campaign_ended'
+        | 'campaign_cancelled'
+        | 'steps_changed'
+        | null;
+      /** @enum {string} */
+      triggerType:
+        'appointment_completed' | 'birthday' | 'new_customer' | 'segment_entry' | 'reactivation';
     };
     CampaignHistoryDto: {
       /** Format: uuid */
@@ -11616,6 +11731,96 @@ export interface operations {
       };
     };
   };
+  previewCampaignEligibility: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CampaignEligibilityPreviewBodyDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CampaignEligibilityPreviewDto'];
+        };
+      };
+      /** @description Invalid body or unknown key (BAD_REQUEST), invalid preview kind, trigger or required segment (TRIGGER_INVALID). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing campaign.create (PERMISSION_DENIED) or plan without campaign (CAMPAIGN_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission campaign.create at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch, active account or segment missing, outside scope or in another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   getCampaign: {
     parameters: {
       query?: never;
@@ -11987,6 +12192,92 @@ export interface operations {
       };
       /** @description Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE). */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listCampaignEnrollments: {
+    parameters: {
+      query?: {
+        cursor?: string;
+        limit?: number;
+        reason?:
+          | 'opted_out'
+          | 'replied'
+          | 'booked'
+          | 'left_segment'
+          | 'merged'
+          | 'appointment_reverted'
+          | 'rebooked'
+          | 'campaign_ended'
+          | 'campaign_cancelled'
+          | 'steps_changed';
+        status?: 'active' | 'completed' | 'stopped';
+        currentStep?: number;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CampaignEnrollmentListDto'];
+        };
+      };
+      /** @description Invalid query, unknown key or malformed cursor (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing campaign.create or campaign.approve (PERMISSION_DENIED) or plan without campaign (CAMPAIGN_DISABLED). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Campaign missing, outside scope or in another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };

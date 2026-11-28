@@ -34,9 +34,11 @@ import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { Authenticated, RequirePermission } from '../../platform/security/route-access.js';
 import { actorOf, auditContextOf } from '../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../rbac/permission.guard.js';
+import { CampaignEligibilityService } from './campaign-eligibility.service.js';
 import { CampaignRecipientsService } from './campaign-recipients.service.js';
 import { CampaignTransitionService } from './campaign-transition.service.js';
 import { CampaignService } from './campaign.service.js';
+import { SegmentPreviewSampleDto } from './segment.controller.js';
 
 const STATUS = { type: String, enum: [...shared.CAMPAIGN_STATUSES] };
 const KIND = { type: String, enum: ['broadcast', 'event', 'drip', 'reactivation'] };
@@ -130,6 +132,51 @@ export class PatchCampaignBodyDto extends CampaignActionBodyDto {
   @ApiPropertyOptional(ENDS_AT) endsAt?: string;
 }
 const COUNT = { type: 'integer', minimum: 0 } as const;
+export class CampaignEligibilityTriggerDto {
+  @ApiProperty({ type: String, enum: ['reactivation', 'segment_entry'] }) type!: string;
+  @ApiPropertyOptional({
+    type: 'integer',
+    minimum: 30,
+    maximum: 365,
+    default: 60,
+    description: 'Reactivation only; segment_entry accepts only type.',
+  })
+  inactiveDays?: number;
+}
+export class CampaignEligibilityPreviewBodyDto {
+  @ApiProperty({ format: 'uuid' }) branchId!: string;
+  @ApiProperty({ format: 'uuid' }) channelAccountId!: string;
+  @ApiProperty({
+    type: String,
+    enum: ['reactivation', 'drip'],
+    description: 'reactivation requires its matching trigger; drip requires segment_entry.',
+  })
+  kind!: string;
+  @ApiProperty({ type: CampaignEligibilityTriggerDto }) trigger!: CampaignEligibilityTriggerDto;
+  @ApiPropertyOptional({ ...uuidOrNull, description: 'Required and non-null for segment_entry.' })
+  segmentId?: string | null;
+}
+export class CampaignEligibilityExclusionDto {
+  @ApiProperty({ type: String, enum: [...shared.CAMPAIGN_PREVIEW_REASONS] })
+  reason!: shared.CampaignPreviewReason;
+  @ApiProperty(COUNT) count!: number;
+}
+export class CampaignEligibilityPreviewDto implements shared.CampaignEligibilityPreviewDto {
+  @ApiProperty(COUNT) total!: number;
+  @ApiProperty(COUNT) afterExclusions!: number;
+  @ApiProperty({
+    type: [CampaignEligibilityExclusionDto],
+    maxItems: shared.CAMPAIGN_PREVIEW_REASONS.length,
+  })
+  exclusions!: CampaignEligibilityExclusionDto[];
+  @ApiProperty({
+    type: [SegmentPreviewSampleDto],
+    nullable: true,
+    maxItems: shared.SEGMENT_PREVIEW_SAMPLE_MAX,
+    description: 'Null outside customer.view; scoped names sanitized and phones always masked.',
+  })
+  sample!: SegmentPreviewSampleDto[] | null;
+}
 export class CampaignRecipientCountsDto {
   @ApiProperty(COUNT) pending!: number;
   @ApiProperty(COUNT) queued!: number;
@@ -200,7 +247,7 @@ export class CampaignRecipientListDto {
   @ApiProperty({ type: [CampaignRecipientDto] }) items!: CampaignRecipientDto[];
   @ApiProperty({ type: String, nullable: true }) nextCursor!: string | null;
 }
-/** Prepared for the enrollment route in S7-06g; not registered as an extra OpenAPI model yet. */
+/** Enrollment reads expose only scoped, sanitized PII and public lifecycle fields. */
 export class CampaignEnrollmentReadDto implements shared.CampaignEnrollmentReadDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ format: 'uuid' }) customerId!: string;
@@ -291,6 +338,31 @@ const move = (
   );
 const KEY = 'campaign.create';
 const APPROVE = 'campaign.approve';
+const continuousReadProblems = (preview = false) =>
+  applyDecorators(
+    ApiProblemResponse(
+      400,
+      preview
+        ? 'Invalid body or unknown key (BAD_REQUEST), invalid preview kind, trigger or required segment (TRIGGER_INVALID).'
+        : 'Invalid query, unknown key or malformed cursor (BAD_REQUEST).',
+    ),
+    ApiProblemResponse(401, 'Unauthenticated.'),
+    ApiProblemResponse(
+      403,
+      preview
+        ? 'Missing campaign.create (PERMISSION_DENIED) or plan without campaign (CAMPAIGN_DISABLED).'
+        : 'Missing campaign.create or campaign.approve (PERMISSION_DENIED) or plan without campaign (CAMPAIGN_DISABLED).',
+    ),
+    ApiProblemResponse(
+      404,
+      preview
+        ? 'Branch, active account or segment missing, outside scope or in another tenant (NOT_FOUND).'
+        : 'Campaign missing, outside scope or in another tenant (NOT_FOUND).',
+    ),
+    ...(preview
+      ? [ApiProblemResponse(422, 'Archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE).')]
+      : []),
+  );
 /** As booking-link.controller: TenantMiddleware accepted this Host and SameOriginGuard checked its
  * single value; the protocol follows the TRUST_PROXY policy, never a forwarded host header. */
 const originOf = (req: Request): string => {
@@ -306,6 +378,7 @@ export class CampaignController {
     @Inject(CampaignService) private readonly svc: CampaignService,
     @Inject(CampaignTransitionService) private readonly moves: CampaignTransitionService,
     @Inject(CampaignRecipientsService) private readonly recipients: CampaignRecipientsService,
+    @Inject(CampaignEligibilityService) private readonly eligibility: CampaignEligibilityService,
   ) {}
 
   @Get()
@@ -339,6 +412,22 @@ export class CampaignController {
   async create(@Req() req: Request): Promise<CampaignDto> {
     scopeAccessOf(req, KEY);
     return guarded(this.svc.create(actorOf(req), req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post('eligibility-preview')
+  @RequirePermission(KEY)
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'previewCampaignEligibility',
+    summary: 'Preview continuous eligibility and safety exclusions without activating a campaign.',
+  })
+  @ApiBody({ type: CampaignEligibilityPreviewBodyDto })
+  @ApiOkResponse({ type: CampaignEligibilityPreviewDto })
+  @continuousReadProblems(true)
+  async eligibilityPreview(@Req() req: Request): Promise<CampaignEligibilityPreviewDto> {
+    scopeAccessOf(req, KEY);
+    return guarded(this.eligibility.preview(actorOf(req), req.body as unknown));
   }
 
   @Get(':id')
@@ -382,6 +471,48 @@ export class CampaignController {
     @Query() query: unknown,
   ): Promise<CampaignRecipientListDto> {
     return guarded(this.recipients.list(actorOf(req), id, query));
+  }
+
+  @Get(':id/enrollments')
+  @Authenticated()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'listCampaignEnrollments',
+    summary:
+      'List public enrollments of one campaign in scope, newest first; phones always masked.',
+  })
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiQuery({
+    name: 'currentStep',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: 5 },
+  })
+  @ApiQuery({
+    name: 'status',
+    required: false,
+    type: String,
+    enum: [...shared.CAMPAIGN_ENROLLMENT_STATUSES],
+  })
+  @ApiQuery({
+    name: 'reason',
+    required: false,
+    type: String,
+    enum: [...shared.ENROLLMENT_STOP_REASONS],
+  })
+  @ApiQuery({
+    name: 'limit',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: 50, default: 30 },
+  })
+  @ApiQuery({ name: 'cursor', required: false, schema: { type: 'string', maxLength: 200 } })
+  @ApiOkResponse({ type: CampaignEnrollmentListDto })
+  @continuousReadProblems()
+  async enrollmentList(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Query() query: unknown,
+  ): Promise<CampaignEnrollmentListDto> {
+    return guarded(this.recipients.enrollments(actorOf(req), id, query));
   }
 
   @Get(':id/history')
