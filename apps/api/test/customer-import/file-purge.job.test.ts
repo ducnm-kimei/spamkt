@@ -1,0 +1,167 @@
+// S7-14c (US-CUS-12; erd.md decision 53; CLAUDE.md invariants 1, 8): customer.file_purge v1 for
+// kind `import` on real RLS and MinIO. Before file_expires_at the job waits and the object stays;
+// after it the object is deleted and the row marked: previewed → expired, running → failed
+// (file_expired) with one customer.imported audit, completed keeps its status. A re-run is a
+// no-op; another tenant's envelope finds nothing (the object stays); kind `export` waits (S7-15b).
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createFilePurgeHandlers } from '../../src/modules/customer/file-purge.job.js';
+import { loadApiConfig } from '../../src/platform/config/config.module.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import type { JobRunner } from '../../src/platform/queue/index.js';
+import { ImportStorage } from '../../src/platform/storage/import-storage.js';
+import { signedIn } from '../support/session-http.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
+
+const storage = new ImportStorage(
+  loadApiConfig({ ...process.env, NODE_ENV: 'test' }, { scrubSecrets: false }),
+);
+const runner = createFilePurgeHandlers(storage)['customer.file_purge']![1] as JobRunner;
+let ta: string;
+let tb: string;
+let userA: string;
+
+class Delayed extends Error {
+  constructor(readonly ms: number) {
+    super('TEST_DELAYED');
+  }
+}
+/** Runs the purge as `tenantId`'s job; returns the delay asked for, else null. */
+async function run(data: Record<string, unknown>, tenantId = ta): Promise<number | null> {
+  try {
+    await runner.run(data, {
+      tenantId,
+      jobId: uuidv7(),
+      inTenant: (fn) => withTenant(tenantId, fn),
+      delay: async (ms) => {
+        throw new Delayed(ms);
+      },
+      rateLimit: async () => {
+        throw new Error('UNEXPECTED_RATE_LIMIT');
+      },
+    });
+  } catch (error) {
+    if (error instanceof Delayed) return error.ms;
+    throw error;
+  }
+  return null;
+}
+
+type Status = 'previewed' | 'running' | 'completed';
+/** An import row of tenant A with its stored object; `expired`: created 8 days ago, file past. */
+async function importRow(status: Status, expired: boolean) {
+  const id = uuidv7();
+  const key = storage.importKey(ta, id);
+  await storage.putObject(ta, key, Uint8Array.of(1, 2, 3));
+  const createdAt = expired ? sql`now() - interval '8 days'` : sql`now()`;
+  const expiresAt = expired ? sql`now() - interval '1 day'` : sql`now() + interval '2 hours'`;
+  const confirmed = status === 'previewed' ? sql`NULL` : sql`${userA}::uuid`;
+  const confirmedAt = status === 'previewed' ? sql`NULL` : createdAt;
+  const completedAt = status === 'completed' ? createdAt : sql`NULL`;
+  await withTenant(ta, (tx) =>
+    tx.execute(sql`INSERT INTO customer_imports (id, tenant_id, created_by, confirmed_by,
+        confirmed_at, status, file_key, file_bytes, row_count, branch_ids, preview_valid,
+        preview_duplicate, preview_invalid, created_count, duplicate_count, invalid_count,
+        completed_at, file_expires_at, created_at, updated_at)
+      VALUES (${id}, ${ta}, ${userA}, ${confirmed}, ${confirmedAt}, ${status}, ${key}, 3, 4, '{}',
+        4, 0, 0, 2, 1, 1, ${completedAt}, ${expiresAt}, ${createdAt}, ${createdAt})`),
+  );
+  return { id, key };
+}
+const rowOf = async (id: string) =>
+  (
+    await withTenant(ta, (tx) =>
+      tx.execute<{
+        status: string;
+        failureCode: string | null;
+        deleted: boolean;
+        completed: boolean;
+        version: number;
+      }>(sql`SELECT status, failure_code AS "failureCode", file_deleted_at IS NOT NULL AS "deleted",
+          completed_at IS NOT NULL AS "completed", version
+        FROM customer_imports WHERE id = ${id}`),
+    )
+  ).rows[0];
+const audits = async (id: string) =>
+  (
+    await withTenant(ta, (tx) =>
+      tx.execute<{ actorId: string; after: unknown }>(sql`SELECT actor_id::text AS "actorId", after
+        FROM audit_logs WHERE action = 'customer.imported' AND object_id = ${id}`),
+    )
+  ).rows;
+const stored = async (key: string) => (await storage.getObject(ta, key)) !== undefined;
+
+beforeAll(async () => {
+  [ta, tb] = [await createTestTenant(), await createTestTenant()];
+  userA = (await signedIn(ta, 'Importer')).userId;
+}, 60_000);
+afterAll(async () => {
+  storage.onModuleDestroy();
+  await closeDatabase();
+});
+
+describe('customer.file_purge (import)', () => {
+  it('before file_expires_at: delayed past the expiry, object and row kept', async () => {
+    const { id, key } = await importRow('previewed', false);
+    const delay = await run({ kind: 'import', id });
+    expect(delay).toBeGreaterThan(2 * 3_600_000 - 60_000);
+    expect(delay).toBeLessThanOrEqual(2 * 3_600_000 + 60_000);
+    expect(await stored(key)).toBe(true);
+    expect(await rowOf(id)).toMatchObject({ status: 'previewed', deleted: false, version: 1 });
+  });
+
+  it('previewed past expiry: object deleted, row expired; a re-run is a no-op', async () => {
+    const { id, key } = await importRow('previewed', true);
+    expect(await run({ kind: 'import', id })).toBeNull();
+    expect(await stored(key)).toBe(false);
+    expect(await rowOf(id)).toMatchObject({ status: 'expired', deleted: true, version: 2 });
+    expect(await run({ kind: 'import', id })).toBeNull();
+    expect(await rowOf(id)).toMatchObject({ status: 'expired', version: 2 });
+    expect(await audits(id)).toEqual([]);
+  });
+
+  it('running past expiry: failed/file_expired with one customer.imported audit', async () => {
+    const { id, key } = await importRow('running', true);
+    expect(await run({ kind: 'import', id })).toBeNull();
+    expect(await stored(key)).toBe(false);
+    expect(await rowOf(id)).toMatchObject({
+      status: 'failed',
+      failureCode: 'file_expired',
+      deleted: true,
+      completed: true,
+      version: 2,
+    });
+    expect(await audits(id)).toEqual([
+      { actorId: userA, after: { status: 'failed', created: 2, duplicate: 1, invalid: 1 } },
+    ]);
+    await run({ kind: 'import', id });
+    expect(await audits(id)).toHaveLength(1);
+  });
+
+  it('completed past expiry: status kept, file_deleted_at set', async () => {
+    const { id, key } = await importRow('completed', true);
+    expect(await run({ kind: 'import', id })).toBeNull();
+    expect(await stored(key)).toBe(false);
+    expect(await rowOf(id)).toMatchObject({
+      status: 'completed',
+      failureCode: null,
+      deleted: true,
+    });
+    expect(await audits(id)).toEqual([]);
+  });
+
+  it("tenant B's envelope with tenant A's id: nothing changes, A's object stays", async () => {
+    const { id, key } = await importRow('previewed', true);
+    expect(await run({ kind: 'import', id }, tb)).toBeNull();
+    expect(await stored(key)).toBe(true);
+    expect(await rowOf(id)).toMatchObject({ status: 'previewed', deleted: false, version: 1 });
+    // The real owner's job still purges it.
+    expect(await run({ kind: 'import', id })).toBeNull();
+    expect(await stored(key)).toBe(false);
+  });
+
+  it('kind export: delayed (S7-15b), never dropped', async () => {
+    expect(await run({ kind: 'export', id: uuidv7() })).toBe(30 * 60_000);
+  });
+});

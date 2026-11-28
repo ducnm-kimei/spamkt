@@ -56,6 +56,7 @@ import {
 } from '../support/customer-access.js';
 import {
   CUSTOMER_PERMISSION_OF,
+  CUSTOMER_IMPORT_ROUTES,
   CUSTOMER_READ_ROUTE_SPECS,
   type CustomerRouteSpec,
   CUSTOMER_SETTINGS_ROUTES,
@@ -1006,9 +1007,11 @@ describe('customer route coverage: every customer route, reads and writes (S3-20
     ).toEqual([]);
   });
 
-  it('the entries are exactly the customer.* routes discover() finds (25 when this was written)', () => {
-    const declared = tenantRows.filter((r) => r.permission?.startsWith('customer.') === true);
-    expect(declared.length).toBeGreaterThanOrEqual(25);
+  it('the entries are exactly the customer.* routes discover() finds, the import routes aside (28 when this was written)', () => {
+    const declared = tenantRows.filter(
+      (r) => r.permission?.startsWith('customer.') === true && !CUSTOMER_IMPORT_ROUTES.has(r.route),
+    );
+    expect(declared.length).toBeGreaterThanOrEqual(28);
     expect(Object.keys(all).length).toBe(declared.length);
     expect(declared.map((r) => r.route).sort()).toEqual(Object.keys(all).sort());
     expect(tenantRows.filter(isCustomerRoute).length).toBe(declared.length);
@@ -1026,6 +1029,24 @@ describe('customer route coverage: every customer route, reads and writes (S3-20
     const settings = tenantRows.filter((r) => CUSTOMER_SETTINGS_ROUTES.has(r.route));
     expect(settings.map((r) => r.route).sort()).toEqual([...CUSTOMER_SETTINGS_ROUTES].sort());
     for (const r of settings) expect(r.permission).toBe('tenant.settings');
+  });
+
+  it('the import routes outside the matrix are mounted and declare customer.import (S7-14c)', () => {
+    const imports = tenantRows.filter((r) => CUSTOMER_IMPORT_ROUTES.has(r.route));
+    expect(imports.map((r) => r.route).sort()).toEqual([...CUSTOMER_IMPORT_ROUTES].sort());
+    for (const r of imports) {
+      expect(r.permission).toBe('customer.import');
+      expect(r.access).toBe('permission');
+    }
+    expect(
+      isCustomerRoute({ route: 'POST /customers/imports', permission: 'customer.import' }),
+    ).toBe(false);
+    expect(
+      isCustomerRoute({
+        route: 'POST /customers/imports/:id/confirm',
+        permission: 'customer.import',
+      }),
+    ).toBe(true);
   });
 
   it('a mounted customer route without an entry, or an entry without a route, is reported (negative proof)', () => {

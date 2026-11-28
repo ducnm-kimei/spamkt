@@ -49,6 +49,8 @@ import { PENDING_OVERDUE_HANDLERS } from '../../modules/booking/appointment-over
 import { APPOINTMENT_REMINDER_HANDLERS } from '../../modules/booking/appointment-reminder.job.js';
 import { CAMPAIGN_DISPATCH_HANDLERS } from '../../modules/campaign/campaign-dispatch.job.js';
 import { OPT_OUT_DETECT_HANDLERS } from '../../modules/customer/opt-out-detect.job.js';
+import { createFilePurgeHandlers } from '../../modules/customer/file-purge.job.js';
+import { ImportStorage } from '../storage/import-storage.js';
 import { createSlaCheckHandlers } from '../../modules/chat/sla/sla-check.js';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
@@ -168,6 +170,7 @@ export class WorkerRuntime implements OnModuleDestroy {
   private subscriber: EventSubscriber | undefined;
   private workers: Worker[] = [];
   private sendHandlers: ReturnType<typeof createSendHandlers> | undefined;
+  private importStorage: ImportStorage | undefined;
   private readonly sendQueues = new Set<QueueName>();
   private discovery: NodeJS.Timeout | undefined;
   private stopping = false;
@@ -260,7 +263,17 @@ export class WorkerRuntime implements OnModuleDestroy {
       );
       await this.subscriber.start();
     }
-    const registrations = [...options.registrations];
+    // S7-14c: customer.file_purge joins the maintenance batch with the import storage built from
+    // the config, like the media storage below (deletes fail retryably while storage is missing).
+    const importStorage = (this.importStorage = new ImportStorage(config));
+    const registrations: WorkerRegistration[] = options.registrations.map((registration) =>
+      registration.queue === 'maintenance'
+        ? {
+            ...registration,
+            handlers: { ...registration.handlers, ...createFilePurgeHandlers(importStorage) },
+          }
+        : registration,
+    );
     if (options.media) {
       if (config.storage)
         registrations.push({
@@ -382,6 +395,8 @@ export class WorkerRuntime implements OnModuleDestroy {
     this.pushRedis?.disconnect();
     this.pushPermissionRedis?.disconnect();
     this.pushRedis = this.pushPermissionRedis = undefined;
+    this.importStorage?.onModuleDestroy(); // after the workers: no purge is in flight
+    this.importStorage = undefined;
     await this.sendHandlers?.close();
     this.sendHandlers = undefined;
     await this.publisher?.close();

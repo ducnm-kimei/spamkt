@@ -11,6 +11,8 @@
 // @SameOriginExempt() opts a controller or route out explicitly; no production route uses it yet (a
 // test keeps an allowlist). It is this policy's own metadata: it grants no tenant-free routing
 // (TenantMiddleware decides that from the method and path) and no authentication exemption.
+// @SameOriginBodyType(type) (S7-14c: the raw .xlsx upload of POST /customers/imports) only adds an
+// accepted body media type besides application/json; the same-origin check still applies.
 import {
   applyDecorators,
   type CanActivate,
@@ -37,6 +39,15 @@ export const SameOriginExempt = (): MethodDecorator & ClassDecorator =>
   applyDecorators(
     SetMetadata(SAME_ORIGIN_EXEMPT, true),
     ApiExtension(SAME_ORIGIN_EXEMPT_EXTENSION, true),
+  );
+
+const BODY_MEDIA_TYPES = Symbol('BODY_MEDIA_TYPES');
+
+/** Accepts these body media types on a route besides application/json; origin still checked. */
+export const SameOriginBodyType = (...types: string[]): MethodDecorator =>
+  SetMetadata(
+    BODY_MEDIA_TYPES,
+    types.map((type) => type.toLowerCase()),
   );
 
 /** The one value of a header, from headersDistinct (headers.host keeps only the first Host and
@@ -83,12 +94,14 @@ const hasBody = (req: Pick<Request, 'headers'>) =>
   req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] ?? 0) > 0;
 
 /** Throws 403 FORBIDDEN unless same-origin, then 415 UNSUPPORTED_MEDIA_TYPE unless a body is
- * declared application/json. */
+ * declared application/json (or one of the route's `accepted` media types). */
 export function assertSameOriginJson(
   req: Pick<Request, 'headers' | 'headersDistinct' | 'protocol'>,
+  accepted: readonly string[] = [],
 ): void {
   if (!isSameOrigin(req)) throw new AppException(403, API_ERROR_CODES.FORBIDDEN);
-  if (hasBody(req) && mediaType(req) !== 'application/json') {
+  const type = mediaType(req);
+  if (hasBody(req) && type !== 'application/json' && !accepted.includes(type ?? '')) {
     throw new AppException(415, API_ERROR_CODES.UNSUPPORTED_MEDIA_TYPE);
   }
 }
@@ -106,7 +119,12 @@ export class SameOriginGuard implements CanActivate {
       context.getHandler(),
       context.getClass(),
     ]);
-    if (exempt !== true) assertSameOriginJson(req);
+    if (exempt === true) return true;
+    const accepted = this.reflector.get<string[] | undefined>(
+      BODY_MEDIA_TYPES,
+      context.getHandler(),
+    );
+    assertSameOriginJson(req, accepted);
     return true;
   }
 }
