@@ -26,7 +26,7 @@ export const MAX_WAITING_PER_ACCOUNT = 20;
  * job (or the job keeps failing): it is skipped send_expired and no longer holds a waiting slot, so
  * the feed can end (the job's own catch branches use the same bound). */
 export const CAMPAIGN_QUEUED_MAX_MS = 24 * 3_600_000;
-const QUEUED_FRESH = sql`queued_at >= clock_timestamp()
+export const QUEUED_FRESH = sql`queued_at >= clock_timestamp()
   - ${CAMPAIGN_QUEUED_MAX_MS}::bigint * interval '1 millisecond'`;
 /** send_error codes the gateway answers only when the command never left (keep in sync with
  * NOT_SENT of chat/send/send.processor.ts): any other failure may have reached Zalo. */
@@ -143,9 +143,13 @@ export type FeedResult = 'queued' | 'skipped' | 'gone' | 'full' | 'stopped' | { 
 
 type Recipient = { tenant: string; account: string; customer: string };
 
-const msOf = (rows: { t: number }[]) => rows.map((r) => Number(r.t));
+export const msOf = (rows: { t: number }[]) => rows.map((r) => Number(r.t));
 
-async function skip(tx: Tx, recipientId: string, reason: string): Promise<FeedResult> {
+export async function skipPendingRecipient(
+  tx: Tx,
+  recipientId: string,
+  reason: string,
+): Promise<FeedResult> {
   const { rowCount } = await tx.execute(sql`UPDATE campaign_recipients SET status = 'skipped',
       reason_code = ${reason}, decided_at = clock_timestamp(), updated_at = clock_timestamp()
     WHERE id = ${recipientId}::uuid AND status = 'pending'`);
@@ -175,7 +179,8 @@ export async function feedOne(
   const account = await tx.execute<{ lifecycle: string }>(
     sql`SELECT lifecycle FROM channel_accounts WHERE id = ${r.account}::uuid`,
   );
-  if (account.rows[0]?.lifecycle !== 'active') return skip(tx, recipientId, 'channel_removed');
+  if (account.rows[0]?.lifecycle !== 'active')
+    return skipPendingRecipient(tx, recipientId, 'channel_removed');
 
   // Lock first, then read: a merge committed while this waited is seen (READ COMMITTED re-reads
   // the locked row), so a merged profile is never queued.
@@ -183,9 +188,9 @@ export async function feedOne(
     kept: string;
   }>(sql`SELECT coalesce(merged_into_id, id)::text AS kept
     FROM customers WHERE id = ${r.customer}::uuid FOR NO KEY UPDATE`);
-  if (kept.rows[0]?.kept !== r.customer) return skip(tx, recipientId, 'merged');
+  if (kept.rows[0]?.kept !== r.customer) return skipPendingRecipient(tx, recipientId, 'merged');
   if (await lineageAlreadyReached(tx, campaignId, r.customer))
-    return skip(tx, recipientId, 'merged');
+    return skipPendingRecipient(tx, recipientId, 'merged');
 
   const waiting = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n
     FROM campaign_recipients WHERE channel_account_id = ${r.account}::uuid
@@ -218,7 +223,7 @@ export async function feedOne(
     queuedAtTimes: msOf(week.rows),
     unfriended: { recentSendsMs: msOf(day.rows) },
   });
-  if (decision.action === 'skip') return skip(tx, recipientId, decision.reason);
+  if (decision.action === 'skip') return skipPendingRecipient(tx, recipientId, decision.reason);
   if (decision.action === 'defer') return { defer: decision.until };
 
   const queued = await tx.execute<{ at: string }>(sql`UPDATE campaign_recipients

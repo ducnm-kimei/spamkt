@@ -10,3 +10,6 @@
 
 ## S6-12a (PR #1174)
 - Lọc loại campaign chạy ở trình duyệt vì API danh sách chưa có tham số `kind`; nếu sau này có nhiều loại, trang đầu có thể rỗng mà vẫn có "Tải thêm". → đã chọn: không đổi API (S6 chỉ có broadcast), ghi follow-up.
+
+## S7-07a (#1322)
+- Retry bước campaign liên tục chưa kiểm trễ >24h/sinh nhật đúng ngày. Đã chọn: giữ nguyên, follow-up cho phase sau.

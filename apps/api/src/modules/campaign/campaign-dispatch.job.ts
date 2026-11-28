@@ -24,6 +24,7 @@
 // running), so its first tick pauses it before any send.
 // Nothing is logged.
 import {
+  HOUR_MS,
   type CampaignRules,
   isInSendWindow,
   nextWindowStart,
@@ -47,6 +48,12 @@ import {
   hasUnfinishedRecipients,
   pendingRecipientIds,
 } from './campaign-feed.repository.js';
+import {
+  advanceCandidates,
+  advanceEnrollment,
+  dueStepRecipientIds,
+  feedStepOne,
+} from './campaign-step-feed.repository.js';
 import type { CampaignRow } from './campaign.repository.js';
 import {
   evaluateCampaign,
@@ -64,6 +71,8 @@ export const FEED_TICK_MS = 5_000;
 /** The account already holds MAX_WAITING_PER_ACCOUNT queued recipients, or nothing is pending but
  * recipients still wait for campaign.send: look again later. */
 export const FEED_FULL_RETRY_MS = 60_000;
+/** Continuous campaigns yield no later than the next minute, including closed-window retries. */
+export const CONTINUOUS_MAX_DELAY_MS = 60_000;
 
 type Job = Parameters<JobRunner['run']>[1];
 type Clock = () => number;
@@ -71,7 +80,8 @@ type Step =
   | { next: 'done' }
   | { next: 'delay'; ms: number }
   | { next: 'start'; row: CampaignRow }
-  | { next: 'feed' };
+  | { next: 'feed' }
+  | { next: 'continuous' };
 type Tick =
   | { next: 'done' }
   | { next: 'complete' }
@@ -141,11 +151,85 @@ async function feed(campaignId: string, job: Job, now: Clock): Promise<void> {
   return job.delay(FEED_TICK_MS);
 }
 
+type ContinuousTick =
+  | { next: 'done' }
+  | { next: 'delay'; ms: number }
+  | { next: 'feed'; rules: CampaignRules; enrollmentIds: string[]; recipientIds: string[] };
+
+async function feedContinuous(campaignId: string, job: Job, now: Clock): Promise<void> {
+  const slotEnd = Math.floor((job.addedAt ?? now()) / HOUR_MS) * HOUR_MS + HOUR_MS;
+  if (now() >= slotEnd) return;
+
+  const tick = await job.inTenant(async (tx): Promise<ContinuousTick> => {
+    const row = await loadForDispatch(tx, campaignId);
+    if (row?.status !== 'running') return { next: 'done' };
+    if (await tenantSuspended(tx)) {
+      await pauseRunningCampaigns(tx, { tenant: true }, 'tenant_suspended');
+      return { next: 'done' };
+    }
+    if (await accountDown(tx, row.channelAccountId)) {
+      await pauseRunningCampaigns(tx, { accountId: row.channelAccountId }, 'channel_down');
+      return { next: 'done' };
+    }
+    if (!(await campaignGate(tx))) return { next: 'done' };
+    const rules = await feedRules(tx, row);
+    const t = now();
+    if (rules.sendWindowStart >= rules.sendWindowEnd)
+      return { next: 'delay', ms: CONTINUOUS_MAX_DELAY_MS };
+    if (!isInSendWindow(t, rules.sendWindowStart, rules.sendWindowEnd))
+      return {
+        next: 'delay',
+        ms: Math.max(
+          1,
+          Math.min(CONTINUOUS_MAX_DELAY_MS, nextWindowStart(t, rules.sendWindowStart) - t),
+        ),
+      };
+
+    await lockCampaign(tx, campaignId);
+    await expireStaleRecipients(tx, campaignId);
+    await syncSettledRecipients(tx, campaignId);
+    if ((await evaluateCampaign(tx, campaignId)) !== 'none') return { next: 'done' };
+    await expireUnsettledRecipients(tx, campaignId);
+    return {
+      next: 'feed',
+      rules,
+      enrollmentIds: await advanceCandidates(tx, campaignId, FEED_BATCH),
+      recipientIds: await dueStepRecipientIds(tx, campaignId, FEED_BATCH, t),
+    };
+  });
+
+  if (tick.next === 'delay') return job.delay(Math.min(CONTINUOUS_MAX_DELAY_MS, tick.ms));
+  if (tick.next === 'done') return;
+
+  let didWork = false;
+  for (const enrollmentId of tick.enrollmentIds) {
+    const result = await job.inTenant((tx) =>
+      advanceEnrollment(tx, { campaignId, enrollmentId, now: now() }),
+    );
+    if (result === 'stopped') return;
+    if (result === 'created' || result === 'completed') didWork = true;
+  }
+  for (const recipientId of tick.recipientIds) {
+    const t = now();
+    const result = await job.inTenant((tx) =>
+      feedStepOne(tx, { campaignId, recipientId, rules: tick.rules, now: t }),
+    );
+    if (result === 'stopped') return;
+    if (result === 'full') return job.delay(CONTINUOUS_MAX_DELAY_MS);
+    if (typeof result === 'object')
+      return job.delay(Math.max(1_000, Math.min(CONTINUOUS_MAX_DELAY_MS, result.defer - t)));
+    if (result === 'queued' || result === 'skipped') didWork = true;
+  }
+  return job.delay(didWork ? FEED_TICK_MS : CONTINUOUS_MAX_DELAY_MS);
+}
+
 async function dispatch(campaignId: string, job: Job, now: Clock, again: boolean): Promise<void> {
   const step = await job.inTenant(async (tx): Promise<Step> => {
     const row = await loadForDispatch(tx, campaignId);
-    if (row === undefined || (row.status !== 'scheduled' && row.status !== 'running'))
-      return { next: 'done' };
+    if (row === undefined) return { next: 'done' };
+    if (row.kind !== 'broadcast')
+      return row.status === 'running' ? { next: 'continuous' } : { next: 'done' };
+    if (row.status !== 'scheduled' && row.status !== 'running') return { next: 'done' };
     if (row.status === 'running') return { next: 'feed' };
     const wait = row.startsAt === null ? 0 : Date.parse(row.startsAt) - now();
     if (!(await campaignGate(tx))) {
@@ -158,6 +242,7 @@ async function dispatch(campaignId: string, job: Job, now: Clock, again: boolean
   });
   if (step.next === 'delay') return job.delay(step.ms);
   if (step.next === 'done') return;
+  if (step.next === 'continuous') return feedContinuous(campaignId, job, now);
   if (step.next === 'feed') return feed(campaignId, job, now);
   const { row } = step;
   try {
@@ -180,7 +265,9 @@ async function dispatch(campaignId: string, job: Job, now: Clock, again: boolean
       return dispatch(campaignId, job, now, true);
     throw error;
   }
-  return feed(campaignId, job, now);
+  return row.kind === 'broadcast'
+    ? feed(campaignId, job, now)
+    : feedContinuous(campaignId, job, now);
 }
 
 export function createCampaignDispatchHandlers(deps: { now?: () => number } = {}): JobHandlers {
