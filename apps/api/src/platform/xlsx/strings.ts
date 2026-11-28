@@ -115,7 +115,11 @@ export async function readSharedStrings(
         } else item?.close(name);
       },
     },
-    { maxTotalBytes: limits.maxPartBytes, ...(deadline === undefined ? {} : { deadline }) },
+    {
+      maxTotalBytes: limits.maxPartBytes,
+      maxElements: limits.maxElements,
+      ...(deadline === undefined ? {} : { deadline }),
+    },
   );
   return strings;
 }

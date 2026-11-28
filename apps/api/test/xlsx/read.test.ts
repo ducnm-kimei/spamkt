@@ -1,7 +1,12 @@
 import { inspect } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { XlsxError, type XlsxLimits } from '../../src/platform/xlsx/errors.js';
-import { isDateFormat, numberText, serialToIsoDate } from '../../src/platform/xlsx/formats.js';
+import { XLSX_LIMITS, XlsxError, type XlsxLimits } from '../../src/platform/xlsx/errors.js';
+import {
+  isDateFormat,
+  numberText,
+  readDateStyles,
+  serialToIsoDate,
+} from '../../src/platform/xlsx/formats.js';
 import { readXlsx } from '../../src/platform/xlsx/read.js';
 import { decodeXstring } from '../../src/platform/xlsx/strings.js';
 import { buildZip, xlsxParts, type XlsxPartsOptions } from './fixtures.js';
@@ -491,6 +496,35 @@ describe('xlsx hardening against hostile workbooks', () => {
       'invalid_xml',
     );
     await expect(readRows(canaryRow + padding, { sharedStringsXml })).resolves.toBeDefined();
+  });
+
+  it('bounds the bytes of the styles part like the other parts', async () => {
+    const stylesXml = styles(new Array<number>(200).fill(0));
+    await rejected(readRows(canaryRow, { stylesXml }, { maxPartBytes: 2_048 }), 'invalid_xml');
+    await expect(readRows(canaryRow, {}, { maxPartBytes: 2_048 })).resolves.toBeDefined();
+  });
+
+  it('applies the parse deadline to the styles part', async () => {
+    async function* chunks() {
+      yield new TextEncoder().encode(`<foo ${NS}/>`);
+    }
+    // Without a deadline the wrong root would be invalid_workbook.
+    await expect(readDateStyles(chunks(), XLSX_LIMITS, performance.now())).rejects.toMatchObject({
+      reason: 'too_slow',
+    });
+    await expect(readDateStyles(chunks(), XLSX_LIMITS)).rejects.toMatchObject({
+      reason: 'invalid_workbook',
+    });
+  });
+
+  it.each<[string, (junk: string) => XlsxPartsOptions]>([
+    ['sheet', (junk) => ({ sheetXml: worksheet(headerRow + canaryRow, junk) })],
+    ['shared strings', (junk) => ({ sheetXml: worksheet(headerRow), sharedStringsXml: sst(junk) })],
+    ['styles', (junk) => ({ sheetXml: worksheet(headerRow), stylesXml: styles([0], '', junk) })],
+  ])('bounds the element count of the %s part', async (_, parts) => {
+    const junk = '<extLst/>'.repeat(300);
+    await rejected(read(parts(junk), { maxElements: 200 }), 'invalid_xml');
+    await expect(read(parts(junk))).resolves.toBeDefined();
   });
 
   it('stops parsing after the deadline', async () => {

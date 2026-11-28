@@ -21,7 +21,7 @@ const MACRO_CONTENT_TYPE =
   /macroenabled|vbaproject|macrosheet|intlmacrosheet|dialogsheet|activex/iu;
 /** Relationship types that point at the same kinds of parts, wherever they are stored. */
 const MACRO_RELATIONSHIP =
-  /\/(?:vbaProject|activeXControl|activeXControlBinary|macrosheet|intlMacrosheet|dialogsheet)$/iu;
+  /\/(?:vbaProject|activeXControl|activeXControlBinary|(?:xl)?(?:intl)?macrosheet|dialogsheet)$/iu;
 const WORKBOOK_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml';
 const WORKSHEET_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml';
 

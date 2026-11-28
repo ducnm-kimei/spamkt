@@ -495,14 +495,18 @@ describe('XLSX OOXML package validation', () => {
     [3, 'http://schemas.microsoft.com/office/2006/relationships/VBAPROJECT'],
     [3, 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/activeXControl'],
     [3, 'http://schemas.microsoft.com/office/2006/relationships/activeXControlBinary'],
-    [3, 'http://schemas.microsoft.com/office/2006/relationships/xlMacrosheet/macrosheet'],
-    [3, 'http://schemas.microsoft.com/office/2006/relationships/xlIntlMacrosheet/intlMacrosheet'],
+    [3, 'http://schemas.microsoft.com/office/2006/relationships/xlMacrosheet'],
+    [3, 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/xlMacrosheet'],
+    [3, 'http://schemas.microsoft.com/office/2006/relationships/xlIntlMacrosheet'],
+    [3, 'http://schemas.microsoft.com/office/2006/relationships/XLMACROSHEET'],
     [3, 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/dialogsheet'],
   ] as const)('rejects a macro relationship in part %i: %s', async (index, type) => {
-    const entries = xlsxParts();
+    // The target is a plain XML part (content type application/xml, no macro folder), so only
+    // the relationship type itself can trigger the refusal.
+    const entries = xlsxParts({ extra: [{ name: 'xl/custom/code.xml', data: '<a/>' }] });
     entries[index]!.data = String(entries[index]!.data).replace(
       '</Relationships>',
-      `<Relationship Id="rIdX" Type="${type}" Target="custom/code.dat"/></Relationships>`,
+      `<Relationship Id="rIdX" Type="${type}" Target="${index === 1 ? 'xl/' : ''}custom/code.xml"/></Relationships>`,
     );
     await reason(openXlsxPackage(packageBytes(entries)), 'macro_enabled');
   });
@@ -845,9 +849,9 @@ describe('safe streaming XML parser', () => {
     const xml = Buffer.from('<a><b/><c/></a>');
     await expect(parseXml(xmlChunks(xml), {}, { maxElements: 3 })).resolves.toBeUndefined();
     await reason(parseXml(xmlChunks(xml), {}, { maxElements: 2 }), 'invalid_xml');
-    await reason(parseXml(xmlChunks(xml), {}, { deadline: Date.now() - 1 }), 'too_slow');
+    await reason(parseXml(xmlChunks(xml), {}, { deadline: performance.now() - 1 }), 'too_slow');
     await expect(
-      parseXml(xmlChunks(xml), {}, { deadline: Date.now() + 60_000 }),
+      parseXml(xmlChunks(xml), {}, { deadline: performance.now() + 60_000 }),
     ).resolves.toBeUndefined();
   });
 

@@ -12,7 +12,7 @@ export interface XmlLimits {
   maxTotalBytes?: number;
   /** Elements allowed in the whole part; unbounded when absent. */
   maxElements?: number;
-  /** Epoch milliseconds after which feeding more input fails with `too_slow`. */
+  /** `performance.now()` milliseconds after which feeding more input fails with `too_slow`. */
   deadline?: number;
 }
 
@@ -80,7 +80,7 @@ export async function parseXml(
     total += slice.byteLength;
     if (total > maxTotalBytes) throw new XlsxError('invalid_xml');
     // Reaching the deadline counts: a zero budget refuses before parsing anything.
-    if (deadline !== undefined && Date.now() >= deadline) throw new XlsxError('too_slow');
+    if (deadline !== undefined && performance.now() >= deadline) throw new XlsxError('too_slow');
     progressed = false;
     parser.write(decoder.decode(slice, { stream: true }));
     // After an event at most this slice is still unconsumed by an emitted token.

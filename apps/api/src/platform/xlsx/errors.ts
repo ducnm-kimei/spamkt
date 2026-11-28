@@ -48,7 +48,9 @@ export const XLSX_LIMITS = {
   maxRowElements: 20_000,
   /** `<c>` elements in the sheet, empty ones included. */
   maxCellElements: 200_000,
-  /** Wall-clock budget for parsing shared strings and the sheet. */
+  /** Elements of any kind in each of the sheet, shared strings and styles parts. */
+  maxElements: 2_000_000,
+  /** Monotonic-clock budget for unzipping and parsing the whole workbook. */
   maxParseMs: 15_000,
 } as const;
 

@@ -1,4 +1,4 @@
-import { XlsxError } from './errors.js';
+import { XlsxError, type XlsxLimits } from './errors.js';
 import { parseXml } from './xml.js';
 
 /** Excel allows 65,490 cell formats; more entries only serve to exhaust memory. */
@@ -17,27 +17,39 @@ export function isDateFormat(code: string): boolean {
 }
 
 /** Indexes into `cellXfs` (a cell's `s` attribute) whose number format shows a date. */
-export async function readDateStyles(chunks: AsyncIterable<Uint8Array>): Promise<Set<number>> {
+export async function readDateStyles(
+  chunks: AsyncIterable<Uint8Array>,
+  limits: XlsxLimits,
+  deadline?: number,
+): Promise<Set<number>> {
   const custom = new Map<number, boolean>();
   const cellFormats: number[] = [];
   const stack: string[] = [];
-  await parseXml(chunks, {
-    open(name, attrs) {
-      if (stack.length === 0 && name !== 'styleSheet') throw new XlsxError('invalid_workbook');
-      const parent = stack.length === 2 ? stack[1] : undefined;
-      if (parent === 'numFmts' && name === 'numFmt') {
-        custom.set(Number(attrs.numFmtId), isDateFormat(attrs.formatCode ?? ''));
-        if (custom.size > MAX_STYLE_ENTRIES) throw new XlsxError('invalid_workbook');
-      } else if (parent === 'cellXfs' && name === 'xf') {
-        if (cellFormats.length >= MAX_STYLE_ENTRIES) throw new XlsxError('invalid_workbook');
-        cellFormats.push(Number(attrs.numFmtId ?? 0));
-      }
-      stack.push(name);
+  await parseXml(
+    chunks,
+    {
+      open(name, attrs) {
+        if (stack.length === 0 && name !== 'styleSheet') throw new XlsxError('invalid_workbook');
+        const parent = stack.length === 2 ? stack[1] : undefined;
+        if (parent === 'numFmts' && name === 'numFmt') {
+          custom.set(Number(attrs.numFmtId), isDateFormat(attrs.formatCode ?? ''));
+          if (custom.size > MAX_STYLE_ENTRIES) throw new XlsxError('invalid_workbook');
+        } else if (parent === 'cellXfs' && name === 'xf') {
+          if (cellFormats.length >= MAX_STYLE_ENTRIES) throw new XlsxError('invalid_workbook');
+          cellFormats.push(Number(attrs.numFmtId ?? 0));
+        }
+        stack.push(name);
+      },
+      close() {
+        stack.pop();
+      },
     },
-    close() {
-      stack.pop();
+    {
+      maxTotalBytes: limits.maxPartBytes,
+      maxElements: limits.maxElements,
+      ...(deadline === undefined ? {} : { deadline }),
     },
-  });
+  );
   const isDate = (id: number) =>
     custom.get(id) ?? BUILT_IN_DATE_RANGES.some(([from, to]) => id >= from && id <= to);
   return new Set(cellFormats.flatMap((id, index) => (isDate(id) ? [index] : [])));

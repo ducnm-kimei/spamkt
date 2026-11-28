@@ -211,6 +211,7 @@ export async function readSheet(
     },
     {
       maxTotalBytes: limits.maxPartBytes,
+      maxElements: limits.maxElements,
       ...(context.deadline === undefined ? {} : { deadline: context.deadline }),
     },
   );
