@@ -299,7 +299,21 @@ describe('campaign drafts: create', () => {
       localTomorrow('20:00'),
     ])
       expect(await createCode('ma', { startsAt })).toBe('422 OUTSIDE_SEND_WINDOW');
-    expect(await createCode('ma', { kind: 'drip' })).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
+    // S7-06c: a complete, valid drip still meets the closed rollout gate and writes nothing.
+    const drip = await call('ma', 'POST', '/campaigns', {
+      name: `Drip ${uuidv7()}`,
+      branchId: A,
+      channelAccountId: accA,
+      kind: 'drip',
+      segmentId: segA,
+      trigger: { type: 'segment_entry' },
+      steps: [
+        { delayDays: 0, template: 'Chào {ten_khach}' },
+        { delayDays: 7, template: 'Hẹn gặp tại {co_so}: {link_dat_lich}' },
+      ],
+      endsAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+    });
+    expect(codeOf(drip)).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
     expect(await createCode('ma', { kind: 'broadcast' })).toBe('201');
     expect(await createCode('ma', { customerIds: [] })).toBe('400 BAD_REQUEST');
   });

@@ -9,6 +9,7 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { effectiveOf } from '../booking/booking-access.js';
 import { decodeInboxCursor } from '../chat/inbox-cursor.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
+import { createContinuousDraft } from './campaign-config.js';
 import {
   campaignViewWhere,
   keyCovers,
@@ -71,6 +72,11 @@ export class CampaignService {
   }
 
   create(actor: Actor, raw: unknown, c?: AuditContext) {
+    // S7-06c: a non-broadcast kind is a continuous draft (validated whole, then the rollout gate).
+    if (shared.isContinuousCampaignBody(raw))
+      return this.run(actor, 'create', (tx, p) =>
+        createContinuousDraft(tx, this.audit, p, actor.userId, raw, c),
+      );
     return this.run(actor, 'create', async (tx, p) => {
       const parsed = shared.campaignCreateSchema.safeParse(raw);
       if (!keyCovers(p, 'campaign.create', parsed.success ? parsed.data.branchId : null)) {

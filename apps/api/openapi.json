@@ -1938,6 +1938,61 @@
         },
         "type": "object"
       },
+      "CampaignStepInputDto": {
+        "properties": {
+          "delayDays": {
+            "maximum": 60,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "template": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": ["delayDays", "template"],
+        "type": "object"
+      },
+      "CampaignTriggerInputDto": {
+        "properties": {
+          "delayMinutes": {
+            "description": "appointment_completed 60-43200, new_customer 60-10080.",
+            "maximum": 43200,
+            "minimum": 60,
+            "type": "integer"
+          },
+          "inactiveDays": {
+            "default": 60,
+            "maximum": 365,
+            "minimum": 30,
+            "type": "integer"
+          },
+          "serviceIds": {
+            "description": "appointment_completed: services enabled at the branch; null = every service.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "nullable": true,
+            "type": "array"
+          },
+          "type": {
+            "enum": [
+              "appointment_completed",
+              "birthday",
+              "new_customer",
+              "segment_entry",
+              "reactivation"
+            ],
+            "type": "string"
+          }
+        },
+        "required": ["type"],
+        "type": "object"
+      },
       "CancelAppointmentDto": {
         "properties": {
           "note": {
@@ -3417,8 +3472,13 @@
             "format": "uuid",
             "type": "string"
           },
+          "endsAt": {
+            "description": "Required for continuous kinds: after activation, at most 90 days from it.",
+            "format": "date-time",
+            "type": "string"
+          },
           "kind": {
-            "enum": ["broadcast"],
+            "enum": ["broadcast", "event", "drip", "reactivation"],
             "maxLength": 40,
             "type": "string"
           },
@@ -3428,20 +3488,36 @@
             "type": "string"
           },
           "segmentId": {
+            "description": "Required for broadcast and segment_entry.",
             "format": "uuid",
+            "nullable": true,
             "type": "string"
           },
           "startsAt": {
+            "description": "Broadcast only (required there).",
             "format": "date-time",
             "nullable": true,
             "type": "string"
           },
+          "steps": {
+            "description": "drip 2-5 steps; event and reactivation exactly 1 step with delayDays 0.",
+            "items": {
+              "$ref": "#/components/schemas/CampaignStepInputDto"
+            },
+            "maxItems": 5,
+            "minItems": 1,
+            "type": "array"
+          },
           "template": {
+            "description": "Broadcast only.",
             "maxLength": 4000,
             "type": "string"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/CampaignTriggerInputDto"
           }
         },
-        "required": ["name", "branchId", "channelAccountId", "segmentId", "template", "startsAt"],
+        "required": ["name", "branchId", "channelAccountId"],
         "type": "object"
       },
       "CreateCustomerBodyDto": {
@@ -5739,13 +5815,20 @@
       },
       "PatchCampaignBodyDto": {
         "properties": {
+          "endsAt": {
+            "description": "Required for continuous kinds: after activation, at most 90 days from it.",
+            "format": "date-time",
+            "type": "string"
+          },
           "name": {
             "maxLength": 120,
             "minLength": 1,
             "type": "string"
           },
           "segmentId": {
+            "description": "Null only on a continuous campaign.",
             "format": "uuid",
+            "nullable": true,
             "type": "string"
           },
           "startsAt": {
@@ -5753,9 +5836,21 @@
             "nullable": true,
             "type": "string"
           },
+          "steps": {
+            "description": "drip 2-5 steps; event and reactivation exactly 1 step with delayDays 0.",
+            "items": {
+              "$ref": "#/components/schemas/CampaignStepInputDto"
+            },
+            "maxItems": 5,
+            "minItems": 1,
+            "type": "array"
+          },
           "template": {
             "maxLength": 4000,
             "type": "string"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/CampaignTriggerInputDto"
           },
           "version": {
             "maximum": 2147483647,
@@ -16830,7 +16925,7 @@
                 }
               }
             },
-            "description": "Invalid template (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), kind other than broadcast (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE)."
+            "description": "Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE)."
           },
           "503": {
             "content": {
@@ -16961,7 +17056,7 @@
                 }
               }
             },
-            "description": "Invalid template (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), kind other than broadcast (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE)."
+            "description": "Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE)."
           },
           "503": {
             "content": {
@@ -16988,7 +17083,7 @@
             "bearer": []
           }
         ],
-        "summary": "Create a broadcast campaign draft.",
+        "summary": "Create a broadcast or continuous campaign draft.",
         "tags": ["campaign"],
         "x-permission": "campaign.create",
         "x-route-access": "permission"
@@ -17085,7 +17180,7 @@
                 }
               }
             },
-            "description": "Invalid template (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), kind other than broadcast (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE)."
+            "description": "Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE)."
           },
           "503": {
             "content": {
@@ -17226,7 +17321,7 @@
                 }
               }
             },
-            "description": "Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
+            "description": "Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
           },
           "503": {
             "content": {
@@ -17370,7 +17465,7 @@
                 }
               }
             },
-            "description": "Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
+            "description": "Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
           },
           "503": {
             "content": {
@@ -17514,7 +17609,7 @@
                 }
               }
             },
-            "description": "Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
+            "description": "Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
           },
           "503": {
             "content": {
@@ -17637,7 +17732,7 @@
                 }
               }
             },
-            "description": "Invalid template (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), kind other than broadcast (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE)."
+            "description": "Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE)."
           },
           "503": {
             "content": {
@@ -17780,7 +17875,7 @@
                 }
               }
             },
-            "description": "Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
+            "description": "Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
           },
           "503": {
             "content": {
@@ -17940,7 +18035,7 @@
                 }
               }
             },
-            "description": "Invalid template (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), kind other than broadcast (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE)."
+            "description": "Invalid template or step text (TEMPLATE_INVALID), start outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger or its services (TRIGGER_INVALID), invalid steps (STEPS_INVALID), missing or invalid end date (END_DATE_REQUIRED, END_DATE_INVALID), kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE) or Zalo account not active at the branch (CAMPAIGN_CHANNEL_UNAVAILABLE)."
           },
           "503": {
             "content": {
@@ -18083,7 +18178,7 @@
                 }
               }
             },
-            "description": "Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
+            "description": "Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
           },
           "503": {
             "content": {
@@ -18227,7 +18322,7 @@
                 }
               }
             },
-            "description": "Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
+            "description": "Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
           },
           "503": {
             "content": {
@@ -18370,7 +18465,7 @@
                 }
               }
             },
-            "description": "Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
+            "description": "Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
           },
           "503": {
             "content": {
@@ -18514,7 +18609,7 @@
                 }
               }
             },
-            "description": "Invalid template (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
+            "description": "Invalid template or step text (TEMPLATE_INVALID), missing start or outside the send window (OUTSIDE_SEND_WINDOW), invalid trigger, steps or end date (TRIGGER_INVALID, STEPS_INVALID, END_DATE_REQUIRED, END_DATE_INVALID), continuous kind or trigger not available yet (CAMPAIGN_KIND_UNAVAILABLE), Zalo account not active (CAMPAIGN_CHANNEL_UNAVAILABLE) or archived segment (CAMPAIGN_SEGMENT_UNAVAILABLE)."
           },
           "503": {
             "content": {
