@@ -13,3 +13,6 @@
 
 ## S7-07a (#1322)
 - Retry bước campaign liên tục chưa kiểm trễ >24h/sinh nhật đúng ngày. Đã chọn: giữ nguyên, follow-up cho phase sau.
+
+## S7-07b (#1324)
+- Enrollment `completed` còn recipient bước `pending` đến hạn: `feedStepOne` trả `gone` nhưng không bỏ qua dòng đó (có thể kẹt đầu hàng 20 dòng). Gần như không xảy ra với code hiện tại. → đã chọn: không đổi trong PR này, ghi follow-up (phương án: `stopReason ?? 'campaign_ended'`).
