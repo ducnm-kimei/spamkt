@@ -1,5 +1,5 @@
 // S7-06a: pure configuration contracts; valid shapes do not enable continuous producers.
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { ZodType } from 'zod';
 import * as shared from './index.ts';
 
@@ -47,6 +47,9 @@ interface ContinuousExports {
   campaignEnrollmentQuerySchema: ZodType;
   campaignEligibilityPreviewDtoSchema: ZodType;
   campaignEnrollmentDtoSchema: ZodType;
+  validateCampaignEligibilityPreview: (
+    input: unknown,
+  ) => { ok: true; body: unknown } | { ok: false; code: 'BAD_REQUEST' | 'TRIGGER_INVALID' };
   validateCampaignContinuousConfig: (
     input: unknown,
     clock: { activationAt: number; startsAt: number },
@@ -516,6 +519,42 @@ describe('eligibility preview contract', () => {
     },
   );
 
+  it('validates read-only previews while activation remains unavailable', () => {
+    const result = contract('validateCampaignEligibilityPreview')(reactivation);
+    expect(result).toEqual({
+      ok: true,
+      body: { ...reactivation, trigger: { type: 'reactivation', inactiveDays: 60 } },
+    });
+    expect(contract('validateCampaignEligibilityPreview')(entry)).toEqual({
+      ok: true,
+      body: entry,
+    });
+    expect(contract('ENABLED_CONTINUOUS_TRIGGERS')).toEqual([]);
+  });
+
+  it.each([
+    [null, 'BAD_REQUEST'],
+    [{ ...reactivation, branchId: 'invalid' }, 'BAD_REQUEST'],
+    [{ ...reactivation, channelAccountId: undefined }, 'BAD_REQUEST'],
+    [{ ...reactivation, kind: 'event', trigger: { type: 'birthday' } }, 'TRIGGER_INVALID'],
+    [{ ...entry, trigger: appointment }, 'TRIGGER_INVALID'],
+    [{ ...entry, trigger: { type: 'new_customer', delayMinutes: 60 } }, 'TRIGGER_INVALID'],
+    [{ ...entry, segmentId: null }, 'TRIGGER_INVALID'],
+    [{ ...reactivation, trigger: { type: 'reactivation', inactiveDays: 29 } }, 'TRIGGER_INVALID'],
+    [{ ...reactivation, kind: 'unknown', source: { importId: ID } }, 'BAD_REQUEST'],
+    [
+      { ...reactivation, trigger: { type: 'reactivation', inactiveDays: 29, phone: ID } },
+      'BAD_REQUEST',
+    ],
+    [{ ...entry, trigger: { ...appointment, importId: ID } }, 'BAD_REQUEST'],
+    [
+      { ...entry, trigger: { type: 'new_customer', delayMinutes: 60, importId: ID } },
+      'BAD_REQUEST',
+    ],
+  ] as const)('maps read-only preview error %# to %s', (input, code) => {
+    expect(contract('validateCampaignEligibilityPreview')(input)).toEqual({ ok: false, code });
+  });
+
   it.each([
     { ...entry, segmentId: undefined },
     { ...entry, segmentId: null },
@@ -529,18 +568,37 @@ describe('eligibility preview contract', () => {
     expect(contract('campaignEligibilityPreviewBodySchema').safeParse(body).success).toBe(false);
   });
 
-  it.each(['phones', 'zaloIds', 'customerIds', 'importId', 'filter', 'filterVersion', 'extra'])(
-    'rejects preview selector %s at root and in either trigger',
-    (key) => {
-      for (const body of [reactivation, entry]) {
-        const schema = contract('campaignEligibilityPreviewBodySchema');
-        expect(schema.safeParse({ ...body, [key]: [ID] }).success).toBe(false);
-        expect(
-          schema.safeParse({ ...body, trigger: { ...body.trigger, [key]: [ID] } }).success,
-        ).toBe(false);
-      }
-    },
-  );
+  it.each([
+    'phones',
+    'phone',
+    'zaloIds',
+    'customerIds',
+    'recipients',
+    'importId',
+    'importIds',
+    'source',
+    'sourceKey',
+    'source_key',
+    'birthDate',
+    'dateOfBirth',
+    'filter',
+    'filterVersion',
+    'activate',
+    'activationAt',
+    'startsAt',
+    'endsAt',
+    'steps',
+    'now',
+    'extra',
+  ])('rejects preview selector %s at root and in either trigger', (key) => {
+    for (const body of [reactivation, entry]) {
+      const schema = contract('campaignEligibilityPreviewBodySchema');
+      expect(schema.safeParse({ ...body, [key]: [ID] }).success).toBe(false);
+      expect(schema.safeParse({ ...body, trigger: { ...body.trigger, [key]: [ID] } }).success).toBe(
+        false,
+      );
+    }
+  });
 
   it('evaluates frequency_cap in its own reasons without altering S6 reasons or recipient statuses', () => {
     expect(shared.SEGMENT_PREVIEW_REASONS).toEqual([
@@ -564,6 +622,35 @@ describe('eligibility preview contract', () => {
       'skipped',
     ]);
   });
+
+  it('keeps the preview DTO and reason types closed', () => {
+    type Reason =
+      'no_thread' | 'opted_out' | 'open_conversation' | 'recent_contact' | 'frequency_cap';
+    expectTypeOf<shared.CampaignPreviewReason>().toEqualTypeOf<Reason>();
+    expectTypeOf<shared.CampaignEligibilityPreviewDto>().toEqualTypeOf<{
+      total: number;
+      afterExclusions: number;
+      exclusions: { reason: Reason; count: number }[];
+      sample: { id: string; name: string | null; phone: string | null }[] | null;
+    }>();
+  });
+
+  it.each([undefined, 30, 60, 365])(
+    'normalizes read-only reactivation preview at inactiveDays %s without opening activation',
+    (inactiveDays) => {
+      const body = {
+        ...reactivation,
+        segmentId: null,
+        trigger: { type: 'reactivation', ...(inactiveDays === undefined ? {} : { inactiveDays }) },
+      };
+      expect(contract('campaignEligibilityPreviewBodySchema').parse(body)).toEqual({
+        ...body,
+        trigger: { type: 'reactivation', inactiveDays: inactiveDays ?? 60 },
+      });
+      expect(contract('isCampaignKindAvailable')('reactivation', body.trigger)).toBe(false);
+      expect(contract('isCampaignKindAvailable')('drip', entry.trigger)).toBe(false);
+    },
+  );
 
   const preview = {
     total: 10,
@@ -607,8 +694,57 @@ describe('eligibility preview contract', () => {
       { ...preview, exclusions: [{ reason: 'unknown', count: 5 }] },
       { ...preview, exclusions: [{ reason: 'opted_out', count: -1 }] },
       { ...preview, exclusions: [{ reason: 'opted_out', count: 0.5 }] },
+      { total: 0, afterExclusions: 0, exclusions: [], sample: preview.sample },
+      { ...preview, exclusions: [{ reason: 'outside_window', count: 5 }] },
+      { ...preview, exclusions: [{ reason: 'unfriended_quota', count: 5 }] },
+      { ...preview, exclusions: [{ reason: 'baseline', count: 5 }] },
     ]) {
       expect(schema.safeParse(body).success).toBe(false);
+    }
+  });
+
+  it('accepts reconciled zeros and rejects internal details at every DTO boundary', () => {
+    const schema = contract('campaignEligibilityPreviewDtoSchema');
+    expect(
+      schema.parse({
+        total: 0,
+        afterExclusions: 0,
+        exclusions: [
+          { reason: 'no_thread', count: 0 },
+          { reason: 'opted_out', count: 0 },
+          { reason: 'open_conversation', count: 0 },
+          { reason: 'recent_contact', count: 0 },
+          { reason: 'frequency_cap', count: 0 },
+        ],
+        sample: [],
+      }),
+    ).toMatchObject({ total: 0, afterExclusions: 0, sample: [] });
+    for (const key of [
+      'notEvaluated',
+      'birthDate',
+      'filter',
+      'appointments',
+      'completedAt',
+      'conversationId',
+      'threadId',
+      'sourceKey',
+      'source_key',
+      'segmentBaselineAt',
+      'enrollmentId',
+      'zaloId',
+    ]) {
+      expect(schema.safeParse({ ...preview, [key]: null }).success, key).toBe(false);
+      expect(
+        schema.safeParse({ ...preview, sample: [{ ...preview.sample[0], [key]: null }] }).success,
+        key,
+      ).toBe(false);
+      expect(
+        schema.safeParse({
+          ...preview,
+          exclusions: preview.exclusions.map((item) => ({ ...item, [key]: null })),
+        }).success,
+        key,
+      ).toBe(false);
     }
   });
 });

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { AuditModule } from '../audit/audit.module.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { CampaignRecipientsService } from './campaign-recipients.service.js';
+import { CampaignEligibilityService } from './campaign-eligibility.service.js';
 import { CampaignSettingsController } from './campaign-settings.controller.js';
 import { CampaignSettingsService } from './campaign-settings.service.js';
 import { CampaignController } from './campaign.controller.js';
@@ -18,6 +19,7 @@ import { SegmentService } from './segment.service.js';
     CampaignService,
     CampaignTransitionService,
     CampaignRecipientsService,
+    CampaignEligibilityService,
     CampaignSettingsService,
     SegmentService,
     SegmentPreviewService,
