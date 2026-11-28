@@ -51,6 +51,11 @@ export function appendBounded(
   return raw + more;
 }
 
+/** True when text holds NUL or a lone surrogate, which no stored customer field may carry. */
+export function hasInvalidCharacter(text: string): boolean {
+  return text.includes('\u0000') || !text.isWellFormed();
+}
+
 /** Gathers the text of one `<si>` or `<is>`: every `<t>` except the phonetic hints in `<rPh>`. */
 export function stringCollector(maxChars: number, row?: number, column?: number) {
   let value = '';
@@ -59,6 +64,7 @@ export function stringCollector(maxChars: number, row?: number, column?: number)
   return {
     open(name: string): void {
       if (name === 'rPh') phonetic++;
+      else if (name === 't' && run !== null) throw new XlsxError('invalid_workbook', row, column);
       else if (name === 't' && phonetic === 0) run = '';
     },
     text(text: string): void {
@@ -79,30 +85,41 @@ export function stringCollector(maxChars: number, row?: number, column?: number)
 export async function readSharedStrings(
   chunks: AsyncIterable<Uint8Array>,
   limits: XlsxLimits,
+  deadline?: number,
 ): Promise<string[]> {
   const strings: string[] = [];
   let depth = 0;
   let item: ReturnType<typeof stringCollector> | null = null;
-  await parseXml(chunks, {
-    open(name) {
-      if (depth === 0 && name !== 'sst') throw new XlsxError('invalid_workbook');
-      if (item) item.open(name);
-      else if (depth === 1 && name === 'si') {
-        if (strings.length >= limits.maxSharedStrings) throw new XlsxError('too_many_strings');
-        item = stringCollector(limits.maxCellChars);
-      }
-      depth++;
+  await parseXml(
+    chunks,
+    {
+      open(name) {
+        if (depth === 0 && name !== 'sst') throw new XlsxError('invalid_workbook');
+        if (item) item.open(name);
+        else if (depth === 1 && name === 'si') {
+          if (strings.length >= limits.maxSharedStrings) throw new XlsxError('too_many_strings');
+          item = stringCollector(limits.maxCellChars);
+        }
+        depth++;
+      },
+      text(text) {
+        item?.text(text);
+      },
+      close(name) {
+        depth--;
+        if (item && depth === 1) {
+          const value = item.value();
+          if (hasInvalidCharacter(value)) throw new XlsxError('invalid_character');
+          strings.push(value);
+          item = null;
+        } else item?.close(name);
+      },
     },
-    text(text) {
-      item?.text(text);
+    {
+      maxTotalBytes: limits.maxPartBytes,
+      maxElements: limits.maxElements,
+      ...(deadline === undefined ? {} : { deadline }),
     },
-    close(name) {
-      depth--;
-      if (item && depth === 1) {
-        strings.push(item.value());
-        item = null;
-      } else item?.close(name);
-    },
-  });
+  );
   return strings;
 }

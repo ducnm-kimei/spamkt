@@ -3599,6 +3599,20 @@ export interface components {
       delayDays: number;
       template: string;
     };
+    CampaignTimelineItemDto: {
+      /** Format: date-time */
+      at: string;
+      campaignName: string | null;
+      /** Format: uuid */
+      id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'CampaignTimelineItemDto';
+      /** @enum {string} */
+      status: 'sent' | 'failed';
+    };
     CampaignTriggerInputDto: {
       /** @description appointment_completed 60-43200, new_customer 60-10080. */
       delayMinutes?: number;
@@ -4563,6 +4577,7 @@ export interface components {
         | components['schemas']['CustomerNoteTimelineItemDto']
         | components['schemas']['AssigneeTimelineItemDto']
         | components['schemas']['MergeTimelineItemDto']
+        | components['schemas']['CampaignTimelineItemDto']
         | components['schemas']['ConsentTimelineItemDto']
         | components['schemas']['ProfileChangeTimelineItemDto']
         | components['schemas']['ConversationDayTimelineItemDto']

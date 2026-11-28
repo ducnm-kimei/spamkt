@@ -20,6 +20,21 @@ describe('customer timeline contract (S3-13a)', () => {
   it('lists the kinds in byte order', () => {
     expect([...TIMELINE_KINDS]).toEqual([...TIMELINE_KINDS].sort());
     expect(TIMELINE_PAGE_MAX).toBe(30);
+    expect(TIMELINE_KINDS[TIMELINE_KINDS.indexOf('assignee') + 1]).toBe('campaign');
+  });
+
+  it('parses campaign items (S7-13): name or null, sent/failed only, no extra keys', () => {
+    const base = { kind: 'campaign', id, at: '2026-11-10T08:15:30.123Z', status: 'sent' };
+    expect(timelineItemSchema.parse({ ...base, campaignName: 'Tet' }).kind).toBe('campaign');
+    expect(timelineItemSchema.parse({ ...base, campaignName: null, status: 'failed' }).kind).toBe(
+      'campaign',
+    );
+    expect(
+      timelineItemSchema.safeParse({ ...base, campaignName: null, status: 'skipped' }).success,
+    ).toBe(false);
+    expect(timelineItemSchema.safeParse({ ...base, campaignName: null, reason: 'x' }).success).toBe(
+      false,
+    );
   });
 
   it('defaults the query: limit 30, every kind', () => {

@@ -22,12 +22,15 @@ import {
 } from './profile-sources.js';
 import type { TimelineSource } from './timeline-source.js';
 import { AppointmentTimelineItemDto, appointmentSource } from './appointment.source.js';
+import { CampaignTimelineItemDto, campaignSource } from './campaign.source.js';
+// S7-13: campaign (sent/failed recipients; the name only with campaign.create/approve).
 
 export const TIMELINE_SOURCES: readonly TimelineSource[] = [
   appointmentSource,
   customerNotesSource,
   assigneeSource,
   mergeSource,
+  campaignSource,
   consentSource,
   profileChangesSource,
   conversationDaySource,
@@ -40,6 +43,7 @@ export const TIMELINE_ITEM_DTOS = [
   CustomerNoteTimelineItemDto,
   AssigneeTimelineItemDto,
   MergeTimelineItemDto,
+  CampaignTimelineItemDto,
   ConsentTimelineItemDto,
   ProfileChangeTimelineItemDto,
   ConversationDayTimelineItemDto,

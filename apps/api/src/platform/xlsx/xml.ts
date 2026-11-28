@@ -10,6 +10,10 @@ export interface XmlHandlers {
 export interface XmlLimits {
   /** Total input bytes allowed for the whole part; unbounded when absent. */
   maxTotalBytes?: number;
+  /** Elements allowed in the whole part; unbounded when absent. */
+  maxElements?: number;
+  /** `performance.now()` milliseconds after which feeding more input fails with `too_slow`. */
+  deadline?: number;
 }
 
 /**
@@ -31,7 +35,10 @@ export async function parseXml(
 ): Promise<void> {
   const parser = new SaxesParser();
   const maxTotalBytes = limits.maxTotalBytes ?? Number.POSITIVE_INFINITY;
+  const maxElements = limits.maxElements ?? Number.POSITIVE_INFINITY;
+  const { deadline } = limits;
   let total = 0;
+  let elements = 0;
   let pending = 0;
   let progressed = false;
   let depth = 0;
@@ -52,7 +59,7 @@ export async function parseXml(
   });
   parser.on('opentag', (tag) => {
     progressed = true;
-    if (++depth > 64) throw new XlsxError('invalid_xml');
+    if (++depth > 64 || ++elements > maxElements) throw new XlsxError('invalid_xml');
     handlers.open?.(localName(tag.name), { ...tag.attributes });
   });
   parser.on('closetag', (tag) => {
@@ -72,6 +79,8 @@ export async function parseXml(
   const feed = (slice: Uint8Array) => {
     total += slice.byteLength;
     if (total > maxTotalBytes) throw new XlsxError('invalid_xml');
+    // Reaching the deadline counts: a zero budget refuses before parsing anything.
+    if (deadline !== undefined && performance.now() >= deadline) throw new XlsxError('too_slow');
     progressed = false;
     parser.write(decoder.decode(slice, { stream: true }));
     // After an event at most this slice is still unconsumed by an emitted token.

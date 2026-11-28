@@ -1,6 +1,6 @@
 import { XlsxError, type XlsxLimits } from './errors.js';
 import { numberText, serialToIsoDate } from './formats.js';
-import { appendBounded, decodeXstring, stringCollector } from './strings.js';
+import { appendBounded, decodeXstring, hasInvalidCharacter, stringCollector } from './strings.js';
 import { parseXml } from './xml.js';
 
 export type XlsxCellKind = 'empty' | 'text' | 'number' | 'date' | 'boolean';
@@ -18,6 +18,8 @@ export interface XlsxSheetContext {
   dateStyles: ReadonlySet<number>;
   date1904: boolean;
   limits: XlsxLimits;
+  /** Epoch milliseconds after which parsing fails with `too_slow`. */
+  deadline?: number;
 }
 
 const MAX_ROW = 1_048_576;
@@ -33,8 +35,8 @@ interface PendingCell {
   inline: ReturnType<typeof stringCollector> | null;
 }
 
-function invalid(): never {
-  throw new XlsxError('invalid_workbook');
+function invalid(row?: number, column?: number): never {
+  throw new XlsxError('invalid_workbook', row, column);
 }
 
 const normalizeHeader = (value: string) => value.normalize('NFC').trim();
@@ -57,10 +59,10 @@ function columnOf(ref: string | undefined, rowNumber: number, previous: number):
   let column = previous + 1;
   if (ref !== undefined) {
     const match = /^([A-Z]{1,3})([1-9]\d*)$/u.exec(ref);
-    if (!match || Number(match[2]) !== rowNumber) invalid();
+    if (!match || Number(match[2]) !== rowNumber) invalid(rowNumber);
     column = columnNumber(match[1]!);
   }
-  if (column <= previous || column > MAX_COLUMN) invalid();
+  if (column <= previous || column > MAX_COLUMN) invalid(rowNumber);
   return column;
 }
 
@@ -73,14 +75,18 @@ function cellValue(cell: PendingCell, rowNumber: number, context: XlsxSheetConte
   else if (raw !== null) {
     if (type === 's') {
       const shared = /^\d+$/u.test(raw) ? context.sharedStrings[Number(raw)] : undefined;
-      text = shared ?? invalid();
+      text = shared ?? invalid(rowNumber, column);
     } else if (type === 'str' || type === 'd') text = decodeXstring(raw);
     else if (raw !== '' && type === 'b') {
-      if (raw !== '0' && raw !== '1') invalid();
+      if (raw !== '0' && raw !== '1') invalid(rowNumber, column);
       text = raw === '1' ? 'TRUE' : 'FALSE';
       kind = 'boolean';
     } else if (raw !== '') {
-      text = numberText(raw);
+      try {
+        text = numberText(raw);
+      } catch {
+        invalid(rowNumber, column);
+      }
       kind = 'number';
       const date = context.dateStyles.has(cell.style)
         ? serialToIsoDate(Number(raw), context.date1904)
@@ -91,6 +97,7 @@ function cellValue(cell: PendingCell, rowNumber: number, context: XlsxSheetConte
       }
     }
   }
+  if (hasInvalidCharacter(text)) throw new XlsxError('invalid_character', rowNumber, column);
   if (text.length > context.limits.maxCellChars)
     throw new XlsxError('cell_too_long', rowNumber, column);
   return text === '' ? { text, kind: 'empty' } : { text, kind };
@@ -108,6 +115,9 @@ export async function readSheet(
   const stack: string[] = [];
   let rowNumber = 0;
   let rowCount = 0;
+  /** Every `<row>` and `<c>` of sheetData, empty ones included. */
+  let rowElements = 0;
+  let cellElements = 0;
   let column = 0;
   let inRow = false;
   /** Cells of the current data row, allocated at its first non-empty cell. */
@@ -138,62 +148,73 @@ export async function readSheet(
     });
   };
 
-  await parseXml(chunks, {
-    open(name, attrs) {
-      const depth = stack.length;
-      stack.push(name);
-      if (depth === 0) {
-        if (name !== 'worksheet') invalid();
-      } else if (cell) {
-        if (name === 'f') throw new XlsxError('formula', rowNumber, cell.column);
-        if (depth === 4 && name === 'v' && cell.type !== 'inlineStr') {
-          if (cell.value !== null) invalid();
-          cell.value = '';
-        } else if (depth === 4 && name === 'is' && cell.type === 'inlineStr') {
-          if (cell.inline) invalid();
-          cell.inline = stringCollector(limits.maxCellChars, rowNumber, cell.column);
-        } else if (stack[4] === 'is') cell.inline?.open(name);
-      } else if (depth === 2 && name === 'row' && stack[1] === 'sheetData') {
-        rowNumber = rowNumberOf(attrs.r, rowNumber);
-        rowCount++;
-        if (rowCount === 1 && rowNumber !== 1) throw new XlsxError('header_mismatch', rowNumber);
-        inRow = true;
-        column = 0;
-        cells = null;
-      } else if (depth === 3 && name === 'c' && inRow) {
-        column = columnOf(attrs.r, rowNumber, column);
-        const type = attrs.t ?? 'n';
-        if (!CELL_TYPES.has(type)) invalid();
-        cell = { column, type, style: Number(attrs.s ?? 0), value: null, inline: null };
-      }
+  await parseXml(
+    chunks,
+    {
+      open(name, attrs) {
+        const depth = stack.length;
+        stack.push(name);
+        if (depth === 0) {
+          if (name !== 'worksheet') invalid();
+        } else if (cell) {
+          if (name === 'f') throw new XlsxError('formula', rowNumber, cell.column);
+          if (depth === 4 && name === 'v') {
+            if (cell.type === 'inlineStr' || cell.value !== null) invalid(rowNumber, cell.column);
+            cell.value = '';
+          } else if (depth === 4 && name === 'is') {
+            if (cell.type !== 'inlineStr' || cell.inline) invalid(rowNumber, cell.column);
+            cell.inline = stringCollector(limits.maxCellChars, rowNumber, cell.column);
+          } else if (stack[4] === 'is') cell.inline?.open(name);
+        } else if (depth === 2 && name === 'row' && stack[1] === 'sheetData') {
+          rowNumber = rowNumberOf(attrs.r, rowNumber);
+          if (++rowElements > limits.maxRowElements)
+            throw new XlsxError('too_many_rows', rowNumber);
+          rowCount++;
+          if (rowCount === 1 && rowNumber !== 1) throw new XlsxError('header_mismatch', rowNumber);
+          inRow = true;
+          column = 0;
+          cells = null;
+        } else if (depth === 3 && name === 'c' && inRow) {
+          column = columnOf(attrs.r, rowNumber, column);
+          if (++cellElements > limits.maxCellElements) invalid(rowNumber, column);
+          const type = attrs.t ?? 'n';
+          if (!CELL_TYPES.has(type)) invalid(rowNumber, column);
+          cell = { column, type, style: Number(attrs.s ?? 0), value: null, inline: null };
+        }
+      },
+      text(text) {
+        if (!cell) return;
+        if (stack[4] === 'is') cell.inline?.text(text);
+        else if (stack.length === 5 && stack[4] === 'v' && cell.value !== null)
+          cell.value = appendBounded(
+            cell.value,
+            text,
+            limits.maxCellChars,
+            0,
+            rowNumber,
+            cell.column,
+          );
+      },
+      close(name) {
+        stack.pop();
+        const depth = stack.length;
+        if (cell) {
+          if (depth === 3) {
+            keep(cell.column, cellValue(cell, rowNumber, context));
+            cell = null;
+          } else if (stack[4] === 'is') cell.inline?.close(name);
+        } else if (depth === 2 && inRow) {
+          inRow = false;
+          if (rowCount === 1) checkHeader();
+        }
+      },
     },
-    text(text) {
-      if (!cell) return;
-      if (stack[4] === 'is') cell.inline?.text(text);
-      else if (stack.length === 5 && stack[4] === 'v' && cell.value !== null)
-        cell.value = appendBounded(
-          cell.value,
-          text,
-          limits.maxCellChars,
-          0,
-          rowNumber,
-          cell.column,
-        );
+    {
+      maxTotalBytes: limits.maxPartBytes,
+      maxElements: limits.maxElements,
+      ...(context.deadline === undefined ? {} : { deadline: context.deadline }),
     },
-    close(name) {
-      stack.pop();
-      const depth = stack.length;
-      if (cell) {
-        if (depth === 3) {
-          keep(cell.column, cellValue(cell, rowNumber, context));
-          cell = null;
-        } else if (stack[4] === 'is') cell.inline?.close(name);
-      } else if (depth === 2 && inRow) {
-        inRow = false;
-        if (rowCount === 1) checkHeader();
-      }
-    },
-  });
+  );
   if (rowCount === 0) throw new XlsxError('header_mismatch');
   return rows;
 }

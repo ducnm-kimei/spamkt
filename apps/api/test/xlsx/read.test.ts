@@ -1,7 +1,12 @@
 import { inspect } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { XlsxError, type XlsxLimits } from '../../src/platform/xlsx/errors.js';
-import { isDateFormat, numberText, serialToIsoDate } from '../../src/platform/xlsx/formats.js';
+import { XLSX_LIMITS, XlsxError, type XlsxLimits } from '../../src/platform/xlsx/errors.js';
+import {
+  isDateFormat,
+  numberText,
+  readDateStyles,
+  serialToIsoDate,
+} from '../../src/platform/xlsx/formats.js';
 import { readXlsx } from '../../src/platform/xlsx/read.js';
 import { decodeXstring } from '../../src/platform/xlsx/strings.js';
 import { buildZip, xlsxParts, type XlsxPartsOptions } from './fixtures.js';
@@ -15,7 +20,8 @@ const inline = (text: string, ref?: string) =>
 const row = (cells: string, r?: number | string) =>
   `<row${r === undefined ? '' : ` r="${r}"`}>${cells}</row>`;
 const headerRow = row(HEADERS.map((name) => inline(name)).join(''), 1);
-const canaryRow = row(CANARIES.map((value) => inline(value)).join(''), 2);
+const canaryRowAt = (r: number) => row(CANARIES.map((value) => inline(value)).join(''), r);
+const canaryRow = canaryRowAt(2);
 const worksheet = (rows: string, tail = '') =>
   `<worksheet ${NS}><sheetData>${rows}</sheetData>${tail}</worksheet>`;
 const sst = (items: string) => `<sst ${NS}>${items}</sst>`;
@@ -143,7 +149,9 @@ describe('xlsx numbers and dates', () => {
     [31470, true, '1990-02-28'],
     [61, false, '1900-03-01'],
     [60.9, false, null],
-    [2958465.5, false, '9999-12-31'],
+    [2958465, false, '9999-12-31'],
+    [2958465.5, false, null],
+    [32932.25, false, null],
     [2958466, false, null],
     [0, true, '1904-01-01'],
     [-1, true, null],
@@ -159,8 +167,7 @@ describe('xlsx numbers and dates', () => {
       '<numFmt numFmtId="164" formatCode="dd/mm/yyyy"/>',
       '<dxfs><dxf><numFmt numFmtId="14" formatCode="0"/></dxf></dxfs>',
     );
-    const cells =
-      '<c s="1"><v>32932</v></c><c s="2" t="n"><v>45658.75</v></c><c s="1"><v>60</v></c>';
+    const cells = '<c s="1"><v>32932</v></c><c s="2" t="n"><v>45658</v></c><c s="1"><v>60</v></c>';
     await expect(cellsOf(cells, { stylesXml })).resolves.toEqual([
       { text: '1990-02-28', kind: 'date' },
       { text: '2025-01-01', kind: 'date' },
@@ -193,6 +200,17 @@ describe('xlsx numbers and dates', () => {
       });
       expect(cell).toEqual({ text: '32932', kind: 'number' });
     }
+  });
+
+  it('keeps a date-styled serial with a time part as a number', async () => {
+    const stylesXml = styles([0, 14]);
+    await expect(
+      cellsOf('<c s="1"><v>45000.5</v></c><c s="1"><v>45000</v></c>', { stylesXml }),
+    ).resolves.toEqual([
+      { text: '45000.5', kind: 'number' },
+      { text: '2023-03-15', kind: 'date' },
+      empty,
+    ]);
   });
 
   it('bounds the number of cell formats', async () => {
@@ -247,6 +265,7 @@ describe('xlsx positions and headers', () => {
   it.each<[string, XlsxPartsOptions]>([
     ['sheet', { sheetXml: `<chartsheet ${NS}>${canaryRow}</chartsheet>` }],
     ['shared strings', { sharedStringsXml: `<types><si><t>Nguyễn Mồi</t></si></types>` }],
+    ['styles', { stylesXml: `<foo><cellXfs><xf numFmtId="14"/></cellXfs></foo>` }],
   ])('rejects a wrong %s root', async (_, parts) => {
     await rejected(read(parts), 'invalid_workbook');
   });
@@ -391,4 +410,125 @@ describe('xlsx refusals and limits', () => {
       await rejected(readXlsx(buildZip(entries), { headers: HEADERS }), 'corrupt_zip');
     },
   );
+});
+
+describe('xlsx hardening against hostile workbooks', () => {
+  it('reads a workbook declared only by a Default content type', async () => {
+    const entries = xlsxParts({ sheetXml: worksheet(headerRow + canaryRow) });
+    entries[0]!.data = String(entries[0]!.data)
+      .replace(
+        '<Default Extension="xml" ContentType="application/xml"/>',
+        '<Default Extension="XML" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
+      )
+      .replace(/<Override PartName="\/xl\/workbook\.xml"[^>]*\/>/u, '');
+    await expect(readXlsx(buildZip(entries), { headers: HEADERS })).resolves.toEqual({
+      rows: [{ rowNumber: 2, cells: CANARIES.map(text) }],
+    });
+  });
+
+  it('rejects a NUL character with its position', async () => {
+    const data = canaryRow + row(inline('a', 'A3') + inline('_x0000_', 'B3'), 3);
+    const error = await rejected(readRows(data), 'invalid_character');
+    expect([error.row, error.column]).toEqual([3, 2]);
+  });
+
+  it.each([
+    ['NUL in str', '<c t="str"><v>a_x0000_</v></c>'],
+    ['lone surrogate inline', inline('_xD800_')],
+  ])('rejects %s', async (_, cell) => {
+    const error = await rejected(readRows(canaryRow + row(cell, 3)), 'invalid_character');
+    expect([error.row, error.column]).toEqual([3, 1]);
+  });
+
+  it('rejects a lone surrogate in a shared string', async () => {
+    const sharedStringsXml = sst(`<si><t>${CANARIES[0]}</t></si><si><t>a_xD800_</t></si>`);
+    await rejected(readRows(canaryRow, { sharedStringsXml }), 'invalid_character');
+  });
+
+  it.each([
+    ['a value in an inline cell', '<c r="A2" t="inlineStr"><v>1</v></c>', 1],
+    ['nested inline runs', '<c r="B2" t="inlineStr"><is><t>a<t>b</t></t></is></c>', 2],
+    ['inline text in a number cell', '<c r="A2"><is><t>x</t></is></c>', 1],
+    ['inline text in a shared cell', '<c r="C2" t="s"><is><t>x</t></is></c>', 3],
+  ])('rejects %s with its position', async (_, cell, atColumn) => {
+    const error = await rejected(readRows(row(cell, 2) + canaryRowAt(3)), 'invalid_workbook');
+    expect([error.row, error.column]).toEqual([2, atColumn]);
+  });
+
+  it.each([
+    ['bad number', '<c r="C4"><v>1e</v></c>', 3],
+    ['shared index out of range', '<c r="B4" t="s"><v>7</v></c>', 2],
+    ['bad boolean', '<c r="D4" t="b"><v>2</v></c>', 4],
+  ])('reports the position of a %s', async (_, cell, atColumn) => {
+    const error = await rejected(readRows(canaryRow + row(cell, 4)), 'invalid_workbook');
+    expect([error.row, error.column]).toEqual([4, atColumn]);
+  });
+
+  it('bounds row elements, even empty ones', async () => {
+    await expect(readRows('<row/>'.repeat(19_999))).resolves.toEqual({ rows: [] });
+    await rejected(readRows(canaryRow + '<row/>'.repeat(20_001)), 'too_many_rows');
+  });
+
+  it('bounds cell elements, even empty ones', async () => {
+    // The header row holds three cells.
+    await expect(readRows(row('<c/>'.repeat(7), 2), {}, { maxCellElements: 10 })).resolves.toEqual({
+      rows: [],
+    });
+    const error = await rejected(
+      readRows(
+        row('<c/>'.repeat(11), 2) + canaryRowAt(3),
+        {},
+        {
+          maxCellElements: 10,
+        },
+      ),
+      'invalid_workbook',
+    );
+    expect([error.row, error.column]).toEqual([2, 8]);
+  });
+
+  it('bounds the bytes of the sheet and shared strings parts', async () => {
+    const padding = row(inline('x'.repeat(2_000)), 3);
+    await rejected(readRows(canaryRow + padding, {}, { maxPartBytes: 1_024 }), 'invalid_xml');
+    const sharedStringsXml = sst(`<si><t>${CANARIES[0]}</t></si>`.repeat(100));
+    await rejected(
+      readRows(canaryRow, { sharedStringsXml }, { maxPartBytes: 1_024 }),
+      'invalid_xml',
+    );
+    await expect(readRows(canaryRow + padding, { sharedStringsXml })).resolves.toBeDefined();
+  });
+
+  it('bounds the bytes of the styles part like the other parts', async () => {
+    const stylesXml = styles(new Array<number>(200).fill(0));
+    await rejected(readRows(canaryRow, { stylesXml }, { maxPartBytes: 2_048 }), 'invalid_xml');
+    await expect(readRows(canaryRow, {}, { maxPartBytes: 2_048 })).resolves.toBeDefined();
+  });
+
+  it('applies the parse deadline to the styles part', async () => {
+    async function* chunks() {
+      yield new TextEncoder().encode(`<foo ${NS}/>`);
+    }
+    // Without a deadline the wrong root would be invalid_workbook.
+    await expect(readDateStyles(chunks(), XLSX_LIMITS, performance.now())).rejects.toMatchObject({
+      reason: 'too_slow',
+    });
+    await expect(readDateStyles(chunks(), XLSX_LIMITS)).rejects.toMatchObject({
+      reason: 'invalid_workbook',
+    });
+  });
+
+  it.each<[string, (junk: string) => XlsxPartsOptions]>([
+    ['sheet', (junk) => ({ sheetXml: worksheet(headerRow + canaryRow, junk) })],
+    ['shared strings', (junk) => ({ sheetXml: worksheet(headerRow), sharedStringsXml: sst(junk) })],
+    ['styles', (junk) => ({ sheetXml: worksheet(headerRow), stylesXml: styles([0], '', junk) })],
+  ])('bounds the element count of the %s part', async (_, parts) => {
+    const junk = '<extLst/>'.repeat(300);
+    await rejected(read(parts(junk), { maxElements: 200 }), 'invalid_xml');
+    await expect(read(parts(junk))).resolves.toBeDefined();
+  });
+
+  it('stops parsing after the deadline', async () => {
+    const data = Array.from({ length: 200 }, (_, i) => row(inline(CANARIES[0]!), i + 2)).join('');
+    await rejected(readRows(data, {}, { maxParseMs: 0 }), 'too_slow');
+  });
 });
