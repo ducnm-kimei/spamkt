@@ -4,7 +4,7 @@ import { isWellFormedText } from './auth.ts';
 import { ENROLLMENT_STOP_REASONS } from './campaign-enrollment.ts';
 import { checkCampaignEndDate } from './campaign-schedule.ts';
 import { validateCampaignTemplate } from './campaign-template.ts';
-import { SEGMENT_PREVIEW_REASONS, SEGMENT_PREVIEW_SAMPLE_MAX } from './segment-filter.ts';
+import { SEGMENT_PREVIEW_SAMPLE_MAX } from './segment-filter.ts';
 
 const appointmentTrigger = z.strictObject({
   type: z.literal('appointment_completed'),
@@ -214,7 +214,35 @@ export const campaignEligibilityPreviewBodySchema = z.discriminatedUnion('kind',
   }),
 ]);
 export type CampaignEligibilityPreviewBody = z.infer<typeof campaignEligibilityPreviewBodySchema>;
-export const CAMPAIGN_PREVIEW_REASONS = [...SEGMENT_PREVIEW_REASONS, 'frequency_cap'] as const;
+const previewEnvelopeSchema = z.strictObject({
+  ...previewScope,
+  kind: z.unknown(),
+  trigger: campaignTriggerSchema,
+  segmentId,
+});
+/** Reuse builder semantics, including unknown-key precedence, without its write rollout gate. */
+export function validateCampaignEligibilityPreview(
+  input: unknown,
+):
+  | { ok: true; body: CampaignEligibilityPreviewBody }
+  | { ok: false; code: 'BAD_REQUEST' | 'TRIGGER_INVALID' } {
+  const envelope = previewEnvelopeSchema.safeParse(input);
+  if (!envelope.success) {
+    const code = configError(envelope.error, undefined);
+    return { ok: false, code: code === 'TRIGGER_INVALID' ? code : 'BAD_REQUEST' };
+  }
+  // The envelope already rejected unknown keys and malformed identities. Remaining failures are
+  // unsupported preview modes or a missing segment, including valid fields of another trigger arm.
+  const parsed = campaignEligibilityPreviewBodySchema.safeParse(envelope.data);
+  return parsed.success ? { ok: true, body: parsed.data } : { ok: false, code: 'TRIGGER_INVALID' };
+}
+export const CAMPAIGN_PREVIEW_REASONS = [
+  'no_thread',
+  'opted_out',
+  'open_conversation',
+  'recent_contact',
+  'frequency_cap',
+] as const;
 export type CampaignPreviewReason = (typeof CAMPAIGN_PREVIEW_REASONS)[number];
 const count = z.number().int().min(0);
 export const campaignEligibilityPreviewDtoSchema = z
