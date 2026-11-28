@@ -2910,6 +2910,9 @@
       "openChat": "Mở hộp chat",
       "openAppointment": "Mở lịch hẹn",
       "item": {
+        "campaign": "Campaign · {name} · {status}",
+        "campaignAnon": "Campaign · {status}",
+        "campaignStatus": { "sent": "Đã gửi", "failed": "Gửi lỗi" },
         "appointment": "Lịch hẹn · {service}",
         "appointmentWithStatus": "Lịch hẹn · {service} · {status}",
         "conversation": "Hội thoại Zalo {branch} · {count} tin · \"{preview}\"",
