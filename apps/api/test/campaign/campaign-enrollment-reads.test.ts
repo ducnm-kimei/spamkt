@@ -17,7 +17,7 @@ type Item = {
   currentStep: number;
   status: string;
   stopReason: string | null;
-  anchorAt: string;
+  anchorAt: string | null;
   createdAt: string;
   endedAt: string | null;
 };
@@ -410,6 +410,37 @@ describe('campaign enrollment reads (S7-06f)', () => {
     expect(new Set([...first.items, ...second.items].map((r) => r.id)).size).toBe(31);
     expect((await read('owner', parent, { limit: '50' })).items.length).toBe(31);
   }, 30_000);
+
+  it.each(['missing', 'branch'] as const)(
+    'hides birthday anchorAt with %s customer scope while preserving owner visibility',
+    async (scope) => {
+      const parent = await campaign();
+      const visible = await enrollment(parent, { year: 2026 });
+      const outside = await enrollment(parent, { year: 2026, customerBranch: 'B' });
+      if (scope === 'branch')
+        await grants('ma2', [
+          ['campaign.create', 'branch'],
+          ['customer.view', 'branch'],
+          ['customer.phone.full', 'all'],
+        ]);
+      const owner = await read('owner', parent);
+      expect(owner.items.map((row) => row.id).sort()).toEqual([visible.id, outside.id].sort());
+      expect(owner.items.every((row) => row.anchorAt === ANCHOR)).toBe(true);
+      const scoped = await read(scope === 'missing' ? 'mc' : 'ma2', parent);
+      expect(scoped.items.map((row) => row.id).sort()).toEqual([visible.id, outside.id].sort());
+      for (const row of scoped.items) {
+        expect(row.triggerType).toBe('birthday');
+        expect(row.status).toBe('active');
+        if (scope === 'branch' && row.id === visible.id) {
+          expect(row.anchorAt === ANCHOR).toBe(true);
+          expect(row.name !== null && row.phone !== null).toBe(true);
+        } else {
+          expect(row.anchorAt === null).toBe(true);
+          expect(row.name === null && row.phone === null).toBe(true);
+        }
+      }
+    },
+  );
 
   it('keeps aggregate status visible without customer.view and scopes/masks PII independently', async () => {
     const parent = await campaign();

@@ -169,7 +169,7 @@ export type CampaignEnrollmentReadDto = Pick<
   | 'createdAt'
   | 'endedAt'
 > & {
-  anchorAt: string;
+  anchorAt: string | null;
 };
 export interface CampaignHistoryDto {
   fromStatus: CampaignStatus | null;

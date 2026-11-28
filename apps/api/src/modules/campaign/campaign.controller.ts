@@ -219,7 +219,8 @@ export class CampaignEnrollmentReadDto implements shared.CampaignEnrollmentReadD
   status!: shared.CampaignEnrollmentStatus;
   @ApiProperty({ type: String, enum: [...shared.ENROLLMENT_STOP_REASONS], nullable: true })
   stopReason!: shared.CampaignEnrollmentReadDto['stopReason'];
-  @ApiProperty({ type: String, format: 'date-time' }) anchorAt!: string;
+  @ApiProperty({ ...timeOrNull, description: 'Null outside customer.view.' })
+  anchorAt!: string | null;
   @ApiProperty({ type: String, format: 'date-time' }) createdAt!: string;
   @ApiProperty(timeOrNull) endedAt!: string | null;
 }

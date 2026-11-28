@@ -55,7 +55,7 @@ export async function listEnrollments(
       campaign_enrollments.trigger_type AS "triggerType",
       campaign_enrollments.current_step AS "currentStep", campaign_enrollments.status,
       campaign_enrollments.stop_reason AS "stopReason",
-      ${iso('campaign_enrollments.anchor_at')} AS "anchorAt",
+      CASE WHEN ${seen} THEN ${iso('campaign_enrollments.anchor_at')} END AS "anchorAt",
       ${iso('campaign_enrollments.created_at')} AS "createdAt",
       ${iso('campaign_enrollments.ended_at')} AS "endedAt",
       to_char(campaign_enrollments.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')

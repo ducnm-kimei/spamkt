@@ -457,6 +457,58 @@ describe('recipient enrollment and step reads (S7-06f)', () => {
     );
   });
 
+  it.each(['missing', 'branch'] as const)(
+    'hides recipient dueAt with %s customer scope while preserving owner visibility and result times',
+    async (scope) => {
+      if (scope === 'branch') {
+        const role = uuidv7();
+        await w.exec('DELETE FROM user_branch_roles WHERE user_id = $1', [w.actors.ma2.userId]);
+        await w.exec('INSERT INTO roles (id, tenant_id, name) VALUES ($1, $2, $3)', [
+          role,
+          w.tenant,
+          `Recipient times ${role}`,
+        ]);
+        for (const [permission, reach] of [
+          ['campaign.create', 'all'],
+          ['customer.view', 'branch'],
+          ['customer.phone.full', 'all'],
+        ])
+          await w.exec(
+            `INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+             VALUES ($1, $2, $3, $4)`,
+            [w.tenant, role, permission, reach],
+          );
+        await w.exec(
+          `INSERT INTO user_branch_roles (id, tenant_id, user_id, role_id, branch_id)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [uuidv7(), w.tenant, w.actors.ma2.userId, role, w.B],
+        );
+      }
+      const before = await snapshot();
+      const owner = await page('owner', url());
+      expect(owner.items.length).toBe(5);
+      expect(owner.items.every((row) => row.dueAt === DUE)).toBe(true);
+      const scoped = await page(scope === 'missing' ? 'mc' : 'ma2', url());
+      expect(itemIds(scoped)).toEqual(itemIds(owner));
+      expect(itemIds(scoped)).toContain(ids.otherSecond);
+      expect(itemIds(scoped)).toContain(ids.otherFifth);
+      expect(scoped.items.every((row) => row.dueAt === null)).toBe(true);
+      expect(scoped.items.every((row) => row.name === null && row.phone === null)).toBe(true);
+      expect(
+        scoped.items.every((row) => {
+          const original = owner.items.find((item) => item.id === row.id);
+          return (
+            original !== undefined &&
+            row.status === original.status &&
+            row.queuedAt === original.queuedAt &&
+            row.decidedAt === original.decidedAt
+          );
+        }),
+      ).toBe(true);
+      expect(await snapshot()).toEqual(before);
+    },
+  );
+
   it('does not mutate identity, due/result data, row counts, outbox or audit on masked reads', async () => {
     const before = await snapshot();
     await page('owner', url('step=2'));

@@ -65,7 +65,7 @@ export async function listRecipients(
       ${iso('campaign_recipients.decided_at')} AS "decidedAt",
       campaign_recipients.enrollment_id::text AS "enrollmentId",
       campaign_recipients.step_no AS "stepNo",
-      ${iso('campaign_recipients.due_at')} AS "dueAt",
+      CASE WHEN ${seen} THEN ${iso('campaign_recipients.due_at')} END AS "dueAt",
       ${iso('campaign_recipients.replied_at')} AS "repliedAt",
       to_char(campaign_recipients.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
         AS "cursorAt"
