@@ -6,6 +6,7 @@ import { unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { useRealtimeSync } from '@/lib/realtime/realtime-provider';
+import type { EligibilityBody } from './continuous';
 
 export const CAMPAIGNS_KEY = ['campaigns'] as const;
 export const CAMPAIGNS_PATH = '/campaigns';
@@ -168,5 +169,19 @@ export function usePatchCampaign() {
     mutationFn: ({ id, body }: { id: string; body: PatchCampaignBody }) =>
       unwrap(session.api().PATCH(CAMPAIGN_PATH, { params: { path: { id } }, body })),
     onSettled: () => client.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
+  });
+}
+
+export function useEligibilityPreview() {
+  const session = useAuthSession();
+  return useMutation({
+    retry: false,
+    mutationFn: (body: EligibilityBody) =>
+      unwrap(
+        session.api().POST('/campaigns/eligibility-preview', {
+          // The generated DTO requires inactiveDays even for segment_entry; shared zod is canonical.
+          body: body as components['schemas']['CampaignEligibilityPreviewBodyDto'],
+        }),
+      ),
   });
 }

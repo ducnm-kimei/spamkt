@@ -1,1 +1,1 @@
-export const CONTINUOUS_UI_COMPLETE = false;
+export const CONTINUOUS_UI_COMPLETE = true;

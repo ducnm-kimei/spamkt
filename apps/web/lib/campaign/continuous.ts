@@ -8,6 +8,7 @@ import {
   type CampaignTrigger,
   type CampaignTriggerType,
 } from '@spamkt/shared';
+import { ApiError } from '@/lib/api/client';
 import { CONTINUOUS_UI_COMPLETE } from './rollout';
 
 export const CONTINUOUS_KINDS = ['event', 'drip', 'reactivation'] as const;
@@ -38,6 +39,57 @@ export interface ContinuousDraft {
   inactiveDays: string;
   steps: StepDraft[];
   endDate: string;
+}
+
+export type EligibilityBody =
+  | {
+      kind: 'reactivation';
+      branchId: string;
+      channelAccountId: string;
+      trigger: { type: 'reactivation'; inactiveDays: number };
+      segmentId?: string;
+    }
+  | {
+      kind: 'drip';
+      branchId: string;
+      channelAccountId: string;
+      trigger: { type: 'segment_entry' };
+      segmentId: string;
+    };
+
+export function eligibilityBody(d: {
+  branchId: string;
+  channelAccountId: string;
+  segmentId: string;
+  continuous?: ContinuousDraft;
+}): EligibilityBody | null {
+  if (!d.continuous || !d.channelAccountId.trim()) return null;
+  const trigger = triggerBody(d.continuous);
+  const scope = { branchId: d.branchId, channelAccountId: d.channelAccountId };
+  if (d.continuous.kind === 'reactivation' && trigger?.type === 'reactivation')
+    return {
+      kind: 'reactivation',
+      ...scope,
+      trigger,
+      ...(d.segmentId ? { segmentId: d.segmentId } : {}),
+    };
+  if (d.continuous.kind === 'drip' && trigger?.type === 'segment_entry' && d.segmentId)
+    return { kind: 'drip', ...scope, trigger, segmentId: d.segmentId };
+  return null;
+}
+
+const SERVER_FIELDS = {
+  TRIGGER_INVALID: { step: 'loai', key: 'triggerInvalid' },
+  STEPS_INVALID: { step: 'noi-dung', key: 'stepsInvalid' },
+  TEMPLATE_INVALID: { step: 'noi-dung', key: 'templateInvalid' },
+  END_DATE_REQUIRED: { step: 'lich', key: 'endDateRequired' },
+  END_DATE_INVALID: { step: 'lich', key: 'endDateInvalid' },
+} as const;
+export type ServerFieldError = (typeof SERVER_FIELDS)[keyof typeof SERVER_FIELDS];
+export function serverFieldError(error: unknown): ServerFieldError | null {
+  return error instanceof ApiError && Object.hasOwn(SERVER_FIELDS, error.code)
+    ? SERVER_FIELDS[error.code as keyof typeof SERVER_FIELDS]
+    : null;
 }
 
 export function emptyContinuous(kind: ContinuousKind): ContinuousDraft {
