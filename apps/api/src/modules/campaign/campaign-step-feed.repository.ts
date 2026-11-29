@@ -16,10 +16,8 @@ import type { Tx } from '../../platform/db/index.js';
 import { enqueue, verifyAccount } from '../../platform/queue/index.js';
 import { accountBelongsToTenant } from '../channel/channel-account.repository.js';
 import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
-import { stopIfRebooked } from './campaign-daily.repository.js';
 import {
   COUNTS_AS_SENT,
-  lineageStepReached,
   MAX_WAITING_PER_ACCOUNT,
   msOf,
   skipPendingRecipient,
@@ -27,7 +25,11 @@ import {
   QUEUED_FRESH,
 } from './campaign-feed.repository.js';
 import { contactFacts } from './segment-preview.repository.js';
-import { stopAppointmentEnrollment } from './campaign-enroll.repository.js';
+import {
+  evaluateEnrollmentStop,
+  lineageStepAlreadyReached,
+  stopEnrollment,
+} from './campaign-enrollment-stop.repository.js';
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -153,64 +155,58 @@ export async function feedStepOne(
   const campaign = await tx.execute<{
     status: string;
     trigger: { type: string } | null;
-    endsAt: number | null;
-  }>(sql`SELECT status, trigger,
-      (extract(epoch FROM ends_at) * 1000)::float8 AS "endsAt"
+  }>(sql`SELECT status, trigger
     FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`);
   const c = campaign.rows[0];
   if (c?.status !== 'running') return 'stopped';
 
-  const account = await tx.execute<{ lifecycle: string }>(
-    sql`SELECT lifecycle FROM channel_accounts WHERE id = ${r.account}::uuid`,
-  );
-  if (account.rows[0]?.lifecycle !== 'active')
-    return skipPendingRecipient(tx, recipientId, 'channel_removed');
-
-  const kept = await tx.execute<{
-    kept: string;
-  }>(sql`SELECT coalesce(merged_into_id, id)::text AS kept
-    FROM customers WHERE id = ${r.customer}::uuid FOR NO KEY UPDATE`);
-  if (kept.rows[0]?.kept !== r.customer) return skipPendingRecipient(tx, recipientId, 'merged');
+  const owner = await tx.execute<{ customer: string; merged: boolean }>(sql`SELECT
+      coalesce(merged_into_id, id)::text AS customer,
+      merged_into_id IS NOT NULL AS merged FROM customers
+    WHERE id = ${r.customer}::uuid FOR NO KEY UPDATE`);
+  const customerId = owner.rows[0]?.customer;
+  if (customerId === undefined) return 'gone';
 
   const enrollment = await tx.execute<{
     status: string;
     stopReason: string | null;
-    sourceKey: string;
-    triggerType: string;
-    appointmentId: string | null;
-    createdAt: number;
-  }>(sql`SELECT status, stop_reason AS "stopReason", source_key AS "sourceKey",
-      trigger_type AS "triggerType", appointment_id::text AS "appointmentId",
-      (extract(epoch FROM created_at) * 1000)::float8 AS "createdAt"
+  }>(sql`SELECT status, stop_reason AS "stopReason"
     FROM campaign_enrollments
     WHERE id = ${r.enrollment}::uuid AND campaign_id = ${campaignId}::uuid FOR UPDATE`);
   const e = enrollment.rows[0];
   if (e === undefined) return 'gone';
   if (e.status !== 'active')
     return e.stopReason === null ? 'gone' : skipPendingRecipient(tx, recipientId, e.stopReason);
-  if (
-    e.triggerType === 'reactivation' &&
-    (await stopIfRebooked(tx, {
-      enrollmentId: r.enrollment,
-      customerId: r.customer,
-      createdAtMs: e.createdAt,
-      recipientId,
-    }))
-  )
-    return skipPendingRecipient(tx, recipientId, 'rebooked');
-  if (c.endsAt !== null && now >= c.endsAt)
-    return skipPendingRecipient(tx, recipientId, 'campaign_ended');
-  if (await lineageStepReached(tx, campaignId, r.customer, e.sourceKey, r.stepNo))
-    return skipPendingRecipient(tx, recipientId, 'merged');
-
-  const optedOut = await isCustomerOptedOut(tx, r.customer);
-  const stopReason = await stopAppointmentEnrollment(tx, {
-    id: r.enrollment,
-    triggerType: e.triggerType,
-    appointmentId: e.appointmentId,
-    optedOut,
+  if (owner.rows[0]?.merged === true) {
+    await stopEnrollment(tx, r.enrollment, 'merged', campaignId);
+    return 'skipped';
+  }
+  const account = await tx.execute<{ lifecycle: string }>(
+    sql`SELECT lifecycle FROM channel_accounts WHERE id = ${r.account}::uuid`,
+  );
+  if (account.rows[0]?.lifecycle !== 'active')
+    return skipPendingRecipient(tx, recipientId, 'channel_removed');
+  const stopReason = await evaluateEnrollmentStop(tx, {
+    campaignId,
+    enrollmentId: r.enrollment,
+    customerId,
+    now,
   });
-  if (stopReason !== null) return skipPendingRecipient(tx, recipientId, stopReason);
+  if (stopReason !== null) {
+    const skipped = await skipPendingRecipient(tx, recipientId, stopReason);
+    return skipped === 'gone' ? 'skipped' : skipped;
+  }
+  if (
+    await lineageStepAlreadyReached(tx, {
+      campaignId,
+      customerId,
+      stepNo: r.stepNo,
+      recipientId,
+      now,
+    })
+  )
+    return skipPendingRecipient(tx, recipientId, 'merged');
+  const optedOut = await isCustomerOptedOut(tx, customerId);
 
   const waiting = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n
     FROM campaign_recipients WHERE channel_account_id = ${r.account}::uuid
@@ -218,15 +214,15 @@ export async function feedStepOne(
   if ((waiting.rows[0]?.n ?? 0) >= MAX_WAITING_PER_ACCOUNT) return 'full';
 
   const thread = await tx.execute<{ id: string }>(sql`SELECT id::text AS id FROM conversations
-    WHERE customer_id = ${r.customer}::uuid AND channel_account_id = ${r.account}::uuid
+    WHERE customer_id = ${customerId}::uuid AND channel_account_id = ${r.account}::uuid
       AND thread_type = 'user'
     ORDER BY last_inbound_at DESC NULLS LAST, id LIMIT 1`);
-  const [facts] = await contactFacts(tx, [r.customer], r.account);
+  const [facts] = await contactFacts(tx, [customerId], r.account);
   const lastContact = facts?.lastContactAt ?? null;
   const week = await tx.execute<{ t: number }>(sql`SELECT
       (extract(epoch FROM q.queued_at) * 1000)::float8 AS t
     FROM campaign_recipients q JOIN customers c ON c.tenant_id = q.tenant_id AND c.id = q.customer_id
-    WHERE coalesce(c.merged_into_id, c.id) = ${r.customer}::uuid
+    WHERE coalesce(c.merged_into_id, c.id) = ${customerId}::uuid
       AND ${COUNTS_AS_SENT('q.')}
       AND q.queued_at >= now() - interval '7 days'`);
   const day = await tx.execute<{ t: number }>(sql`SELECT

@@ -241,24 +241,3 @@ export async function eligibleReactivation(
     isReactivationEligible({ ...input, appointments: appointments.get(id) ?? [] }),
   );
 }
-
-/** Caller holds the enrollment FOR UPDATE; it skips the recipient in this same transaction. */
-export async function stopIfRebooked(
-  tx: Tx,
-  input: { enrollmentId: string; customerId: string; createdAtMs: number; recipientId: string },
-): Promise<boolean> {
-  const { rows } = await tx.execute<{ found: boolean }>(sql`WITH RECURSIVE lineage(id) AS (
-      SELECT ${input.customerId}::uuid
-      UNION
-      SELECT c.id FROM lineage l JOIN customers c
-        ON c.tenant_id = current_setting('app.tenant_id')::uuid AND c.merged_into_id = l.id
-    ) SELECT EXISTS (SELECT 1 FROM appointments a
-      WHERE a.tenant_id = current_setting('app.tenant_id')::uuid
-        AND a.customer_id IN (SELECT id FROM lineage)
-        AND a.created_at >= to_timestamp(${input.createdAtMs} / 1000.0)) AS found`);
-  if (rows[0]?.found !== true) return false;
-  await tx.execute(sql`UPDATE campaign_enrollments SET status = 'stopped', stop_reason = 'rebooked',
-      ended_at = clock_timestamp(), version = version + 1, updated_at = clock_timestamp()
-    WHERE id = ${input.enrollmentId}::uuid AND status = 'active'`);
-  return true;
-}

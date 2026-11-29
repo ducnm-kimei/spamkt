@@ -484,7 +484,7 @@ it.each([
   ['send', 'opted_out'],
   ['feed', 'replied'],
   ['send', 'replied'],
-] as const)('%s keeps %s ahead of appointment_reverted', async (path, reason) => {
+] as const)('%s records %s before sending after source/customer changes', async (path, reason) => {
   const c = await campaign({ drip: true });
   const service = servicesForCampaign.get(c)!;
   const source = await appointment({ service });
@@ -567,7 +567,7 @@ it.each([
   expect(
     await w.rows(sql`SELECT stop_reason AS reason FROM campaign_enrollments
         WHERE campaign_id = ${c}::uuid`),
-  ).not.toContainEqual({ reason: 'appointment_reverted' });
+  ).toEqual([{ reason: reason === 'campaign_ended' && path === 'send' ? null : reason }]);
 });
 
 it('enrolls once from appointment.completed and records the appointment anchor and due step', async () => {

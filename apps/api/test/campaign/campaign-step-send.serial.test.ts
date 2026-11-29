@@ -26,6 +26,7 @@ import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { findLinkByDigest } from '../../src/modules/booking/public/public-booking.repository.js';
 import { accountOfTenant } from '../../src/modules/channel/channel-account.repository.js';
 import { evaluateCampaign } from '../../src/modules/campaign/campaign-outcome.repository.js';
+import { advanceEnrollment } from '../../src/modules/campaign/campaign-step-feed.repository.js';
 import {
   queueOutboundMessage,
   type SendAccess,
@@ -286,7 +287,9 @@ async function target(options: FixtureOptions = {}): Promise<Fixture> {
   secrets.push(...templateCanaries);
   const customerName = `Canary ${customerId}`;
   secrets.push(customerName);
-  const filter = { createdFrom: '2011-03-11', createdTo: '2011-03-11' };
+  // This fixture exercises send rules unrelated to segment membership. An empty snapshot matches
+  // every active profile; enrollment-stop tests provide restrictive snapshots for left_segment.
+  const filter = {};
   const tenantSettings = await w.rows<{ campaignRules: unknown }>(sql`SELECT
     settings->'campaign' AS "campaignRules" FROM tenants WHERE id = ${w.tenant}::uuid`);
   const rules = effectiveCampaignSettings(tenantSettings[0]?.campaignRules);
@@ -532,6 +535,39 @@ it('uses an enrollment stop reason instead of sending', async () => {
   expect(gw.commands).toHaveLength(0);
 });
 
+it('a customer reply after queueing stops the enrollment before the fake gateway sees a command', async () => {
+  const gw = gateway();
+  const t = await target({ stepNo: 2 });
+  const messageId = uuidv7();
+  const repliedAt = NOW + 1;
+  await withTenant(w.tenant, async (tx) => {
+    await tx.execute(sql`UPDATE campaign_enrollments SET current_step = 2
+      WHERE id = ${t.enrollmentId}::uuid`);
+    await tx.execute(sql`INSERT INTO campaign_recipients (id, tenant_id, campaign_id,
+      channel_account_id, customer_id, conversation_id, status, enrollment_id, step_no, due_at,
+      queued_at, decided_at, message_id, message_sent_at)
+      VALUES (${uuidv7()}, ${w.tenant}, ${t.campaignId}, ${w.accA}, ${t.customerId},
+        ${t.conversationId}, 'sent', ${t.enrollmentId}, 1,
+        ${new Date(NOW - MIN).toISOString()}::timestamptz,
+        ${new Date(NOW - MIN).toISOString()}::timestamptz,
+        ${new Date(NOW - MIN).toISOString()}::timestamptz, ${uuidv7()},
+        ${new Date(NOW - MIN).toISOString()}::timestamptz)`);
+    await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+      channel_account_id, direction, origin, msg_type, content_kind, text, zalo_msg_id, received_at)
+      VALUES (${messageId}, ${w.tenant}, ${new Date(repliedAt).toISOString()}::timestamptz,
+        ${t.conversationId}, ${w.accA}, 'inbound', 'customer', 'webchat', 'text', 'Reply',
+        ${uuidv7()}, ${new Date(repliedAt).toISOString()}::timestamptz)`);
+  });
+  expect(await run(t.recipientId, { now: repliedAt + 1 })).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({ status: 'skipped', reason: 'replied' });
+  expect(
+    await w.rows(sql`SELECT status, stop_reason AS reason FROM campaign_enrollments
+      WHERE id = ${t.enrollmentId}::uuid`),
+  ).toEqual([{ status: 'stopped', reason: 'replied' }]);
+  expect(await messagesOf(t.conversationId)).toEqual([]);
+  expect(gw.commands).toHaveLength(0);
+});
+
 it('skips a completed enrollment as campaign_ended', async () => {
   const gw = gateway();
   const t = await target({ enrollmentStatus: 'completed' });
@@ -625,9 +661,16 @@ it('does not send a birthday first step on the day after its due date', async ()
   expect(gw.commands).toHaveLength(0);
 });
 
-it('lineage matching is per step and source key', async () => {
+it('skips a kept profile step already sent in a merged lineage and sends its later step', async () => {
   const gw = gateway();
-  const first = await target({ stepNo: 1 });
+  const first = await target({
+    stepNo: 1,
+    steps: [
+      { delayDays: 0, template: `Step 1 ${CANARY} {ten_khach}` },
+      { delayDays: 0, template: `Step 2 ${CANARY} {co_so}` },
+      { delayDays: 0, template: `Step 3 ${CANARY} {link_dat_lich}` },
+    ],
+  });
   const child = uuidv7();
   await withTenant(w.tenant, async (tx) => {
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
@@ -645,32 +688,52 @@ it('lineage matching is per step and source key', async () => {
         ${first.conversationId}, 'sent', ${childEnrollment}, 1, now(), now(), ${uuidv7()}, now(), now())`);
   });
   expect(await run(first.recipientId)).toBeNull();
-  expect(await recipient(first.recipientId)).toMatchObject({ status: 'skipped', reason: 'merged' });
+  expect(await recipient(first.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'merged',
+    messageId: null,
+  });
+  // The duplicate step is skipped, but the kept enrollment remains active.
+  expect(
+    await w.rows(sql`SELECT status, stop_reason AS reason FROM campaign_enrollments
+      WHERE id = ${first.enrollmentId}::uuid`),
+  ).toEqual([{ status: 'active', reason: null }]);
   expect(gw.commands).toHaveLength(0);
 
-  const secondRecipientId = uuidv7();
-  const secondExt = uuidv5(
+  expect(
+    await withTenant(w.tenant, (tx) =>
+      advanceEnrollment(tx, {
+        campaignId: first.campaignId,
+        enrollmentId: first.enrollmentId,
+        now: NOW,
+      }),
+    ),
+  ).toBe('created');
+  const next = (
+    await w.rows<{ id: string }>(sql`SELECT id::text AS id FROM campaign_recipients
+      WHERE enrollment_id = ${first.enrollmentId}::uuid AND step_no = 2`)
+  )[0]!.id;
+  const nextExternalMessageId = uuidv5(
     `${first.campaignId.toLowerCase()}/${first.enrollmentId.toLowerCase()}/2`,
     uuidv5.URL,
   ).toLowerCase();
-  ownKeys(w.accA, secondExt);
-  await withTenant(w.tenant, (tx) =>
-    tx.execute(sql`INSERT INTO campaign_recipients
-    (id, tenant_id, campaign_id, channel_account_id, customer_id, conversation_id, status,
-      enrollment_id, step_no, due_at, queued_at)
-    VALUES (${secondRecipientId}, ${w.tenant}, ${first.campaignId}, ${w.accA},
-      ${first.customerId}, ${first.conversationId}, 'queued', ${first.enrollmentId}, 2,
-      ${new Date(NOW - MIN).toISOString()}::timestamptz, now())`),
+  ownKeys(w.accA, nextExternalMessageId);
+  await w.exec(
+    `UPDATE campaign_recipients SET conversation_id = $2, status = 'queued', queued_at = now()
+     WHERE id = $1`,
+    [next, first.conversationId],
   );
-  expect(await run(secondRecipientId)).toBeNull();
+  expect(await run(next)).toBeNull();
+  expect(await recipient(next)).toMatchObject({ status: 'sent' });
   expect(gw.commands).toHaveLength(1);
-  expect(gw.commands[0]!.command.externalMessageId).toBe(secondExt);
+  expect(gw.commands[0]!.command.externalMessageId).toBe(nextExternalMessageId);
 });
 
-it('does not block a birthday enrollment from a different year in merged lineage', async () => {
+it('sends a birthday enrollment after a prior year reached a merged profile outside seven days', async () => {
   const birthday = await target({ stepNo: 1, sourceKey: 'birthday:2026', triggerType: 'birthday' });
   const oldBirthdayCustomer = uuidv7();
   const oldBirthday = uuidv7();
+  const oldSentAt = new Date(NOW - 365 * DAY_MS).toISOString();
   await withTenant(w.tenant, async (tx) => {
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
         merged_into_id, merged_at)
@@ -684,12 +747,63 @@ it('does not block a birthday enrollment from a different year in merged lineage
         channel_account_id, customer_id, conversation_id, status, enrollment_id, step_no, due_at,
         queued_at, message_id, message_sent_at, decided_at)
       VALUES (${uuidv7()}, ${w.tenant}, ${birthday.campaignId}, ${w.accA}, ${oldBirthdayCustomer},
-        ${birthday.conversationId}, 'sent', ${oldBirthday}, 1, now(), now(), ${uuidv7()}, now(), now())`);
+        ${birthday.conversationId}, 'sent', ${oldBirthday}, 1, ${oldSentAt}::timestamptz,
+        ${oldSentAt}::timestamptz, ${uuidv7()}, ${oldSentAt}::timestamptz, ${oldSentAt}::timestamptz)`);
   });
   const birthdayGateway = gateway();
   expect(await run(birthday.recipientId)).toBeNull();
+  expect(await recipient(birthday.recipientId)).toMatchObject({
+    status: 'sent',
+    reason: null,
+    messageId: expect.any(String),
+  });
   expect(birthdayGateway.commands).toHaveLength(1);
+  expect(await messagesOf(birthday.conversationId)).toHaveLength(1);
 });
+
+it.each([
+  ['recent send', NOW - MIN],
+  ['prior-year send', NOW - 365 * DAY_MS],
+] as const)(
+  'sends birthday:2027 after the same customer sent birthday:2026 (%s)',
+  async (_name, sentAt) => {
+    const birthday = await target({
+      stepNo: 1,
+      sourceKey: 'birthday:2027',
+      triggerType: 'birthday',
+    });
+    const oldBirthday = uuidv7();
+    const oldRecipient = uuidv7();
+    const oldSentAt = new Date(sentAt).toISOString();
+    await withTenant(w.tenant, async (tx) => {
+      await tx.execute(sql`INSERT INTO campaign_enrollments (id, tenant_id, campaign_id,
+        customer_id, source_key, trigger_type, anchor_at, status, current_step, ended_at)
+      VALUES (${oldBirthday}, ${w.tenant}, ${birthday.campaignId}, ${birthday.customerId},
+        'birthday:2026', 'birthday', ${oldSentAt}::timestamptz, 'completed', 1,
+        ${oldSentAt}::timestamptz)`);
+      await tx.execute(sql`INSERT INTO campaign_recipients (id, tenant_id, campaign_id,
+        channel_account_id, customer_id, conversation_id, status, enrollment_id, step_no, due_at,
+        queued_at, message_id, message_sent_at, decided_at)
+      VALUES (${oldRecipient}, ${w.tenant}, ${birthday.campaignId}, ${w.accA}, ${birthday.customerId},
+        ${birthday.conversationId}, 'sent', ${oldBirthday}, 1, ${oldSentAt}::timestamptz,
+        ${oldSentAt}::timestamptz, ${uuidv7()}, ${oldSentAt}::timestamptz, ${oldSentAt}::timestamptz)`);
+    });
+
+    const gw = gateway();
+    expect(await run(birthday.recipientId)).toBeNull();
+    expect(await recipient(birthday.recipientId)).toMatchObject({
+      status: 'sent',
+      reason: null,
+      messageId: expect.any(String),
+    });
+    expect(await recipient(oldRecipient)).toMatchObject({ status: 'sent', reason: null });
+    expect(gw.commands).toHaveLength(1);
+    expect(gw.commands[0]!.command.externalMessageId).toBe(birthday.externalMessageId);
+    expect(await messagesOf(birthday.conversationId)).toEqual([
+      expect.objectContaining({ ext: birthday.externalMessageId, status: 'sent' }),
+    ]);
+  },
+);
 
 it('a continuous final result does not complete its campaign', async () => {
   const gw = gateway();
