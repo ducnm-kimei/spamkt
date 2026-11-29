@@ -26,6 +26,8 @@ export async function enqueueCampaignNotify(
   campaignId: string,
   kind: CampaignNotifyKind,
   version: number,
+  /** Retry key for a notice that may be skipped when it runs (ending): a fresh job per tick slot. */
+  salt?: string,
 ) {
   const tenant = (
     await tx.execute<{ id: string }>(sql`SELECT current_setting('app.tenant_id') AS id`)
@@ -39,7 +41,12 @@ export async function enqueueCampaignNotify(
       data: { campaignId, kind, version },
     },
     undefined,
-    { jobId: uuidv5(`${campaignId.toLowerCase()}/notify/${kind}/${version}`, uuidv5.URL) },
+    {
+      jobId: uuidv5(
+        `${campaignId.toLowerCase()}/notify/${kind}/${version}${salt === undefined ? '' : `/${salt}`}`,
+        uuidv5.URL,
+      ),
+    },
   );
 }
 
@@ -55,6 +62,13 @@ type CampaignState = {
 /** S7-12: campaign_ending is sent once per ends_at; its "version" is ends_at in whole epoch seconds,
  * so job id and dedupe key follow ends_at (an extension makes a new mark) and not the row version. */
 export const CAMPAIGN_ENDING_LEAD_MS = 3 * 24 * 60 * 60 * 1000;
+/** True once any recipient got this ends_at's notice: the tick then stops queueing it. */
+export async function endingNoticeSent(tx: Tx, campaignId: string, mark: number) {
+  const { rows } = await tx.execute(sql`SELECT 1 FROM notifications
+    WHERE ref_id = ${campaignId}::uuid AND kind = 'campaign_ending'
+      AND dedupe_key = ${`campaign_ending:${campaignId}:${mark}`} LIMIT 1`);
+  return rows.length > 0;
+}
 export const endingMark = (endsAtMs: number) => Math.floor(endsAtMs / 1000);
 
 async function stillCurrent(tx: Tx, c: CampaignState, kind: CampaignNotifyKind, version: number) {

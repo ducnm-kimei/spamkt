@@ -86,13 +86,13 @@ const rowsOf = (id: string, kind: string) =>
 const notify = createCampaignNotifyHandlers()['campaign.notify']![1] as JobRunner;
 const runNotify = (campaignId: string, kind: string, version: number) =>
   notify.run({ campaignId, kind, version }, ctx(w.tenant));
-async function tick(id: string, at: number) {
+async function tick(id: string, at: number, slot = '2000-01-01T00') {
   const row = (
     await w.rows<{ version: number }>(sql`SELECT version FROM campaigns WHERE id = ${id}::uuid`)
   )[0]!;
   const runner = createCampaignTickHandlers({ now: () => at })['campaign.tick']![1] as JobRunner;
   await runner
-    .run({ campaignId: id, version: row.version, slot: '2000-01-01T00' }, ctx(w.tenant))
+    .run({ campaignId: id, version: row.version, slot }, ctx(w.tenant))
     .catch((error: unknown) => {
       if (!String(error).includes('UNEXPECTED_DELAY')) throw error;
     });
@@ -176,4 +176,29 @@ it('a continuous campaign reaching ends_at completes and queues one campaign_end
   const running = await campaign('drip', now + DAY_MS);
   await runNotify(running, 'campaign_ended', 1);
   expect(await rowsOf(running, 'campaign_ended')).toEqual([]);
+});
+
+it('a skipped ending job is queued again by a later tick until a notice exists', async () => {
+  const now = Date.now();
+  const id = await campaign('drip', now + 2 * DAY_MS);
+  const mark = endingMark(Date.parse(iso(now + 2 * DAY_MS)));
+  await tick(id, now, '2000-01-01T00');
+  // The campaign was paused when the first job ran: it sent nothing.
+  await w.exec(
+    `UPDATE campaigns SET status = 'paused', pause_reason = 'manual', paused_at = now() WHERE id = $1`,
+    [id],
+  );
+  await runNotify(id, 'campaign_ending', mark);
+  expect(await rowsOf(id, 'campaign_ending')).toEqual([]);
+  await w.exec(
+    `UPDATE campaigns SET status = 'running', pause_reason = NULL, paused_at = NULL WHERE id = $1`,
+    [id],
+  );
+  await tick(id, now + 3_600_000, '2000-01-01T01');
+  expect((await notifyJobs(id)).filter((j) => j.kind === 'campaign_ending')).toHaveLength(2);
+  await runNotify(id, 'campaign_ending', mark);
+  expect((await rowsOf(id, 'campaign_ending')).length).toBeGreaterThan(0);
+  // A notice now exists: later ticks queue nothing more.
+  await tick(id, now + 2 * 3_600_000, '2000-01-01T02');
+  expect((await notifyJobs(id)).filter((j) => j.kind === 'campaign_ending')).toHaveLength(2);
 });

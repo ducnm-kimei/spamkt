@@ -302,3 +302,55 @@ it('a foreign tenant campaign id in a job sends nothing', async () => {
   );
   expect(calls).toEqual([]);
 });
+
+// S7-12: continuous-campaign notices. Status and ends_at of the campaign gate the push at send time.
+async function continuous(status: 'running' | 'completed', endsInMs: number) {
+  const id = uuid();
+  const tenant = t.tenantId;
+  await withTenant(tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO campaigns (id,tenant_id,branch_id,channel_account_id,kind,name,
+        status,segment_id,trigger,steps,starts_at,ends_at,created_by,filter_snapshot,filter_version,
+        rules_snapshot,approved_by,approved_at,edited_since_approval,completed_at)
+      VALUES (${id},${tenant},${t.q1},${t.accountQ1},'drip',${NAME},${status},${segment},
+        '{"type":"new_customer","delayMinutes":60}'::jsonb,
+        '[{"delayDays":0,"template":"A"},{"delayDays":1,"template":"B"}]'::jsonb,
+        now()-interval '30 days', now()+make_interval(secs => ${endsInMs / 1000}),
+        ${actors.owner.userId}, '{}'::jsonb, 1, '{}'::jsonb, ${actors.owner.userId}, now()-interval '30 days',
+        false, CASE WHEN ${status} = 'completed' THEN now() END)`);
+  });
+  return id;
+}
+
+it.each([
+  ['campaign_ending', 'running', 2 * 86_400_000, true],
+  ['campaign_ending', 'running', -60_000, false],
+  ['campaign_ending', 'completed', -60_000, false],
+  ['campaign_ended', 'completed', -60_000, true],
+  ['campaign_ended', 'running', 86_400_000, false],
+] as const)(
+  '%s with a %s campaign ending in %i ms: pushed=%s',
+  async (kind, status, ms, pushed) => {
+    const actor = await fresh('manager', 'q1');
+    const id = await continuous(status, ms);
+    await run(await notification(id, actor, kind));
+    expect(endpoints()).toEqual(pushed ? devicesOf(actor) : []);
+    if (pushed) {
+      const body = JSON.parse(calls[0]!.payload);
+      expect(Object.keys(body).sort()).toEqual(['body', 'id', 'kind', 'title', 'v']);
+      expect(calls[0]!.payload).not.toContain(NAME);
+    }
+  },
+);
+
+it('a branch Q.3 manager gets no ending push for a Q.1 campaign, and kindsDisabled mutes it', async () => {
+  const outside = await fresh('manager', 'q3');
+  const id = await continuous('running', 2 * 86_400_000);
+  await run(await notification(id, outside, 'campaign_ending'));
+  expect(calls).toEqual([]);
+  const muted = await fresh('manager', 'q1');
+  await setSettings(muted, sql`kinds_disabled=ARRAY['campaign_ending']`);
+  await run(await notification(id, muted, 'campaign_ending'));
+  expect(calls).toEqual([]);
+  await run(await notification(id, muted, 'campaign_ended'));
+  expect(calls).toEqual([]); // completed-only kind on a running campaign: not due either
+});
