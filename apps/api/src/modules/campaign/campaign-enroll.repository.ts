@@ -26,7 +26,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const serviceIdsOf = (value: unknown): readonly string[] | null => {
   if (value === null || value === undefined) return null;
   return Array.isArray(value) && value.every((item): item is string => typeof item === 'string')
-    ? value
+    ? value.map((id) => id.toLowerCase())
     : [];
 };
 
@@ -167,10 +167,10 @@ export async function enrollAppointment(
   const target = campaign.rows[0];
   if (target === undefined) return 'gone';
   if (
-    !appointmentSourceMatches(source, {
-      branchId: target.branchId,
-      serviceIds: serviceIdsOf(target.serviceIds),
-    }) ||
+    !appointmentSourceMatches(
+      { ...source, serviceId: source.serviceId.toLowerCase() },
+      { branchId: target.branchId, serviceIds: serviceIdsOf(target.serviceIds) },
+    ) ||
     source.completedAt === null
   )
     return 'gone';
@@ -184,35 +184,87 @@ export async function enrollAppointment(
   });
 }
 
-/** Returns a bounded, oldest-completion-first reconciliation window for one running campaign tick. */
+// Keep the timestamp's PostgreSQL microseconds in the cursor: converting it to JS milliseconds can
+// revisit or skip candidates whose completion timestamps fall within the same millisecond.
+export type AppointmentCandidate = { id: string; completedAt: string };
+
+/** One keyset page of the completion-history window. A start date never bounds late completions. */
 export async function appointmentCandidates(
   tx: Tx,
   campaignId: string,
   now: number,
   limit = 200,
-): Promise<string[]> {
-  const campaign = await tx.execute<{ branchId: string; trigger: Trigger }>(sql`SELECT
-      branch_id::text AS "branchId", trigger FROM campaigns WHERE id = ${campaignId}::uuid`);
+  after?: AppointmentCandidate,
+): Promise<AppointmentCandidate[]> {
+  const campaign = await tx.execute<{
+    branchId: string;
+    trigger: Trigger;
+    steps: { delayDays: number }[];
+  }>(sql`SELECT branch_id::text AS "branchId", trigger, steps
+    FROM campaigns WHERE id = ${campaignId}::uuid`);
   const row = campaign.rows[0];
   if (row?.trigger?.type !== 'appointment_completed' || row.trigger.delayMinutes === undefined)
     return [];
-  const windowStart = now - row.trigger.delayMinutes * 60_000 - 86_400_000;
+  const delay = stepDueAt(0, {
+    delayMinutes: row.trigger.delayMinutes,
+    delayDays: row.steps[0]?.delayDays ?? 0,
+  });
+  const windowStart = now - delay - 86_400_000;
   const serviceFilter =
     row.trigger.serviceIds === null || row.trigger.serviceIds === undefined
       ? sql``
       : sql`AND a.service_id = ANY(${sql.param(row.trigger.serviceIds)}::uuid[])`;
-  const { rows } = await tx.execute<{ id: string }>(sql`SELECT a.id::text AS id
+  const cursor =
+    after === undefined
+      ? sql``
+      : sql`AND (history.completed_at, a.id) > (${after.completedAt}::timestamptz, ${after.id}::uuid)`;
+  const { rows } = await tx.execute<AppointmentCandidate>(sql`SELECT a.id::text AS id,
+      to_char(history.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "completedAt"
     FROM appointments a
+    JOIN customers customer ON customer.tenant_id = a.tenant_id AND customer.id = a.customer_id
     JOIN LATERAL (SELECT max(h.created_at) AS completed_at
       FROM appointment_status_history h
       WHERE h.appointment_id = a.id AND h.to_status = 'completed') history ON true
     WHERE a.branch_id = ${row.branchId}::uuid AND a.status = 'completed'
-      AND a.starts_at >= ${iso(windowStart)}::timestamptz - interval '1 day'
       AND history.completed_at >= ${iso(windowStart)}::timestamptz
       AND history.completed_at <= ${iso(now)}::timestamptz
-      ${serviceFilter}
+      ${serviceFilter} ${cursor}
       AND NOT EXISTS (SELECT 1 FROM campaign_enrollments e
         WHERE e.campaign_id = ${campaignId}::uuid AND e.appointment_id = a.id)
+      AND NOT EXISTS (SELECT 1 FROM campaign_enrollments e
+        JOIN customers enrolled ON enrolled.tenant_id = e.tenant_id AND enrolled.id = e.customer_id
+        WHERE e.campaign_id = ${campaignId}::uuid
+          AND coalesce(enrolled.merged_into_id, enrolled.id) = coalesce(customer.merged_into_id, customer.id))
     ORDER BY history.completed_at, a.id LIMIT ${limit}`);
-  return rows.map(({ id }) => id);
+  return rows;
+}
+
+/** Shared feed/send guard, under campaign -> customer -> enrollment locks. Callers check campaign
+ * end and merge first; opt-out and a reply take priority over the source appointment reverting. */
+export async function stopAppointmentEnrollment(
+  tx: Tx,
+  enrollment: { id: string; triggerType: string; appointmentId: string | null; optedOut: boolean },
+): Promise<'opted_out' | 'replied' | 'appointment_reverted' | null> {
+  if (enrollment.triggerType !== 'appointment_completed') return null;
+  let reason: 'opted_out' | 'replied' | 'appointment_reverted' | null = null;
+  if (enrollment.optedOut) reason = 'opted_out';
+  else {
+    const reply = await tx.execute<{ found: boolean }>(sql`SELECT EXISTS (SELECT 1 FROM (
+        SELECT conversation_id, message_sent_at FROM campaign_recipients
+        WHERE enrollment_id = ${enrollment.id}::uuid AND status = 'sent' AND message_sent_at IS NOT NULL
+        ORDER BY step_no DESC LIMIT 1) last_sent
+      JOIN messages m ON m.conversation_id = last_sent.conversation_id
+        AND m.direction = 'inbound' AND m.sent_at >= last_sent.message_sent_at) AS found`);
+    if (reply.rows[0]?.found) reason = 'replied';
+    else {
+      const source = await tx.execute<{ status: string }>(sql`SELECT status FROM appointments
+        WHERE id = ${enrollment.appointmentId}::uuid`);
+      if (source.rows[0]?.status !== 'completed') reason = 'appointment_reverted';
+    }
+  }
+  if (reason !== null)
+    await tx.execute(sql`UPDATE campaign_enrollments SET status = 'stopped', stop_reason = ${reason},
+        ended_at = clock_timestamp(), version = version + 1, updated_at = clock_timestamp()
+      WHERE id = ${enrollment.id}::uuid AND status = 'active'`);
+  return reason;
 }

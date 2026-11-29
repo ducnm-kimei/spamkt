@@ -8,6 +8,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { createCampaignTickHandlers } from '../../src/modules/campaign/campaign-tick.job.js';
 import { appointmentCompletedSubscription } from '../../src/modules/campaign/campaign-trigger.consumer.js';
 import { feedStepOne } from '../../src/modules/campaign/campaign-step-feed.repository.js';
+import { prepareCampaignSend } from '../../src/modules/campaign/campaign-send.repository.js';
 import { withTenant, type Tx } from '../../src/platform/db/index.js';
 import { loadApiConfig, redisOptions } from '../../src/platform/config/config.module.js';
 import { eventChannel } from '../../src/platform/outbox/relay.js';
@@ -99,11 +100,14 @@ async function campaign(
     branch?: string;
     services?: string[] | null;
     endsAt?: number;
+    startedAt?: number;
+    firstDelayDays?: number;
+    drip?: boolean;
     history?: { status: string; at: number }[];
   } = {},
 ) {
   const id = uuidv7();
-  const started = NOW - 2 * DAY;
+  const started = options.startedAt ?? NOW - 2 * DAY;
   const branch = options.branch ?? w.A;
   const services = options.services === undefined ? [uuidv7()] : options.services;
   for (const service of services ?? []) {
@@ -123,7 +127,7 @@ async function campaign(
     `INSERT INTO campaigns (id, tenant_id, branch_id, channel_account_id, kind, name, status,
        template, trigger, steps, starts_at, ends_at, created_by, filter_snapshot, filter_version,
        rules_snapshot, approved_by, approved_at)
-     VALUES ($1, $2, $3, $4, 'event', $5, 'running', NULL, $6::jsonb, $7::jsonb,
+     VALUES ($1, $2, $3, $4, $12, $5, 'running', NULL, $6::jsonb, $7::jsonb,
        $8::timestamptz, $9::timestamptz, $10, '{}'::jsonb, 1, $11::jsonb, $10, $8::timestamptz)`,
     [
       id,
@@ -136,11 +140,15 @@ async function campaign(
         serviceIds: services,
         delayMinutes: 60,
       }),
-      JSON.stringify([{ delayDays: 0, template: 'Appointment follow up' }]),
+      JSON.stringify([
+        { delayDays: options.firstDelayDays ?? 0, template: 'Appointment follow up' },
+        ...(options.drip ? [{ delayDays: 0, template: 'Appointment next step' }] : []),
+      ]),
       iso(started),
       iso(options.endsAt ?? NOW + 10 * DAY),
       w.actors.owner.userId,
       JSON.stringify(RULES),
+      options.drip ? 'drip' : 'event',
     ],
   );
   const history = options.history ?? [{ status: 'running', at: started }];
@@ -163,6 +171,7 @@ async function appointment(
     customer?: string;
     service?: string;
     completedAt?: number;
+    startsAt?: number;
     status?: string;
   } = {},
 ) {
@@ -172,6 +181,7 @@ async function appointment(
   const customer = options.customer ?? uuidv7();
   const id = uuidv7();
   const completedAt = options.completedAt ?? NOW - HOUR;
+  const startsAt = options.startsAt ?? completedAt - HOUR;
   const exec = (text: string, params: unknown[]) =>
     tenant === w.otherTenant
       ? asOwnerTenant(tenant, (client) => client.query(text, params))
@@ -194,8 +204,8 @@ async function appointment(
       branch,
       service,
       tenant === w.otherTenant ? w.actors.foreign.userId : w.actors.sa.userId,
-      iso(completedAt - HOUR),
-      iso(completedAt),
+      iso(startsAt),
+      iso(startsAt + HOUR),
       options.status ?? 'completed',
       tenant === w.otherTenant ? w.actors.foreign.userId : w.actors.owner.userId,
     ],
@@ -241,7 +251,7 @@ const recipients = (campaignId: string) =>
       WHERE campaign_id = ${campaignId}::uuid ORDER BY id`,
   );
 
-async function runTick(campaignId: string, at = NOW, tenantId = w.tenant) {
+async function runTick(campaignId: string, at = NOW, tenantId = w.tenant, lockTimeout = false) {
   const runner = createCampaignTickHandlers({ now: () => at })['campaign.tick']![1] as JobRunner;
   await runner.run(
     { campaignId, version: 1, slot: campaignTickSlot(at) },
@@ -249,7 +259,11 @@ async function runTick(campaignId: string, at = NOW, tenantId = w.tenant) {
       tenantId,
       jobId: uuidv7(),
       addedAt: at,
-      inTenant: <T>(fn: (tx: Tx) => Promise<T>) => withTenant(tenantId, fn),
+      inTenant: <T>(fn: (tx: Tx) => Promise<T>) =>
+        withTenant(tenantId, async (tx) => {
+          if (lockTimeout) await tx.execute(sql`SET LOCAL lock_timeout = '50ms'`);
+          return fn(tx);
+        }),
       delay: async (ms) => {
         throw new Error(`UNEXPECTED_DELAY_${ms}`);
       },
@@ -259,6 +273,302 @@ async function runTick(campaignId: string, at = NOW, tenantId = w.tenant) {
     },
   );
 }
+
+async function completions(customer: string, service: string, completedAt: number, count: number) {
+  const ids = Array.from({ length: count }, () => uuidv7());
+  await w.exec(
+    `INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id,
+       starts_at, ends_at, blocked_until, status, source, created_by)
+     SELECT id, $2, $3, $4, $5, $6, $7::timestamptz - interval '1 hour', $7::timestamptz,
+       $7::timestamptz, 'completed', 'staff', $8 FROM unnest($1::uuid[]) AS a(id)`,
+    [
+      ids,
+      w.tenant,
+      customer,
+      w.A,
+      service,
+      w.actors.sa.userId,
+      iso(completedAt),
+      w.actors.owner.userId,
+    ],
+  );
+  await w.exec(
+    `INSERT INTO appointment_status_history (id, tenant_id, appointment_id, from_status,
+       to_status, actor_kind, created_at)
+     SELECT h.id, $2, h.appointment, 'in_progress', 'completed', 'system', $3::timestamptz
+     FROM unnest($1::uuid[], $4::uuid[]) AS h(id, appointment)`,
+    [ids.map(() => uuidv7()), w.tenant, iso(completedAt), ids],
+  );
+}
+
+async function thread(customer: string) {
+  const id = uuidv7();
+  await w.exec(
+    `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
+       thread_type, thread_id, status, status_at, last_inbound_at, last_message_at)
+     VALUES ($1, $2, $3, $4, $5, 'user', $6, 'done', $7::timestamptz, $7::timestamptz, $7::timestamptz)`,
+    [id, w.tenant, w.A, w.accA, customer, `appointment-${id}`, iso(NOW - 3 * DAY)],
+  );
+  return id;
+}
+
+it.each(['original', 'merged'] as const)(
+  'reconciles a lost event behind 250 returning-customer completions on the %s profile',
+  async (profile) => {
+    const c = await campaign();
+    const service = servicesForCampaign.get(c)!;
+    const original = await appointment({ service, completedAt: NOW - 4 * HOUR });
+    await appointmentCompletedSubscription.handle({
+      eventId: uuidv7(),
+      tenantId: w.tenant,
+      data: eventFor(original),
+    });
+    let customer = original.customer;
+    if (profile === 'merged') {
+      const merged = await appointment({ service, completedAt: NOW - 3 * HOUR });
+      customer = merged.customer;
+      await w.exec('UPDATE customers SET merged_into_id = $2, merged_at = now() WHERE id = $1', [
+        customer,
+        original.customer,
+      ]);
+    }
+    await completions(customer, service, NOW - 2 * HOUR, 250);
+    const missed = await appointment({ service });
+    await runTick(c);
+    expect(await enrollments(c)).toHaveLength(2);
+    expect(await enrollments(c)).toContainEqual(
+      expect.objectContaining({ appointment: missed.id }),
+    );
+  },
+);
+
+it('pages past 250 completions from a paused interval without starving a newer lost event', async () => {
+  const c = await campaign({
+    history: [
+      { status: 'running', at: NOW - 2 * DAY },
+      { status: 'paused', at: NOW - 3 * HOUR },
+      { status: 'running', at: NOW - 90 * 60_000 },
+    ],
+  });
+  const service = servicesForCampaign.get(c)!;
+  const rejected = await appointment({ service, completedAt: NOW - 2 * HOUR });
+  await completions(rejected.customer, service, NOW - 2 * HOUR, 249);
+  const missed = await appointment({ service });
+  await runTick(c);
+  expect(await enrollments(c)).toMatchObject([{ appointment: missed.id }]);
+});
+
+it('includes the first step day delay in the reconciliation lookback', async () => {
+  const c = await campaign({ drip: true, firstDelayDays: 3, startedAt: NOW - 7 * DAY });
+  const source = await appointment({
+    service: servicesForCampaign.get(c),
+    completedAt: NOW - 3 * DAY - HOUR,
+  });
+  await runTick(c);
+  expect(await enrollments(c)).toMatchObject([{ appointment: source.id }]);
+  expect((await recipients(c))[0]!.dueAt).toBeCloseTo(NOW, 2);
+});
+
+it('reconciles a recent completion even when the appointment started weeks earlier', async () => {
+  const c = await campaign();
+  const source = await appointment({
+    service: servicesForCampaign.get(c),
+    startsAt: NOW - 45 * DAY,
+  });
+  await runTick(c);
+  expect(await enrollments(c)).toMatchObject([{ appointment: source.id }]);
+});
+
+it.each(['event', 'tick'] as const)(
+  'matches upper-case service UUIDs through the %s path',
+  async (path) => {
+    const c = await campaign();
+    const service = servicesForCampaign.get(c)!;
+    await w.exec(
+      `UPDATE campaigns SET trigger = jsonb_set(trigger, '{serviceIds}', $2::jsonb) WHERE id = $1`,
+      [c, JSON.stringify([service.toUpperCase()])],
+    );
+    const source = await appointment({ service });
+    if (path === 'event')
+      await appointmentCompletedSubscription.handle({
+        eventId: uuidv7(),
+        tenantId: w.tenant,
+        data: eventFor(source),
+      });
+    else await runTick(c);
+    expect(await enrollments(c)).toMatchObject([{ appointment: source.id }]);
+  },
+);
+
+it('continues reconciliation after one customer lock times out, then retries it on the next tick', async () => {
+  const c = await campaign();
+  const service = servicesForCampaign.get(c)!;
+  const blocked = await appointment({ service, completedAt: NOW - 2 * HOUR });
+  const missed = await appointment({ service });
+  let release!: () => void;
+  let acquired!: () => void;
+  const locked = new Promise<void>((resolve) => {
+    acquired = resolve;
+  });
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const lock = asOwnerTenant(w.tenant, async (client) => {
+    await client.query('SELECT id FROM customers WHERE id = $1 FOR NO KEY UPDATE', [
+      blocked.customer,
+    ]);
+    acquired();
+    await hold;
+  });
+  try {
+    await Promise.race([locked, lock]);
+    await expect(runTick(c, NOW, w.tenant, true)).resolves.toBeUndefined();
+    expect(await enrollments(c)).toMatchObject([{ appointment: missed.id }]);
+  } finally {
+    release();
+    await lock;
+  }
+  await runTick(c);
+  expect(await enrollments(c)).toHaveLength(2);
+});
+
+it.each([true, false])(
+  'stops a reverted source in campaign.send with checkOnly=%s before creating a message',
+  async (checkOnly) => {
+    const at = Date.parse(`${iso(NOW + 7 * HOUR + 2 * DAY).slice(0, 10)}T10:00:00+07:00`);
+    const c = await campaign();
+    const source = await appointment({
+      service: servicesForCampaign.get(c),
+      completedAt: at - HOUR,
+    });
+    await appointmentCompletedSubscription.handle({
+      eventId: uuidv7(),
+      tenantId: w.tenant,
+      data: eventFor(source),
+    });
+    const conversation = await thread(source.customer);
+    const [recipient] = await recipients(c);
+    await w.exec(
+      `UPDATE campaign_recipients SET conversation_id = $2, status = 'queued', queued_at = now()
+       WHERE id = $1`,
+      [recipient!.id, conversation],
+    );
+    const input = { recipientId: recipient!.id, accountId: w.accA, now: at, checkOnly: true };
+    expect(await withTenant(w.tenant, (tx) => prepareCampaignSend(tx, input))).toEqual({
+      kind: 'ready',
+    });
+    await w.exec(`UPDATE appointments SET status = 'cancelled' WHERE id = $1`, [source.id]);
+    expect(
+      await withTenant(w.tenant, (tx) => prepareCampaignSend(tx, { ...input, checkOnly })),
+    ).toEqual({ kind: 'dropped' });
+    expect(
+      await w.rows(sql`SELECT status, stop_reason AS reason FROM campaign_enrollments
+        WHERE campaign_id = ${c}::uuid`),
+    ).toEqual([{ status: 'stopped', reason: 'appointment_reverted' }]);
+    expect(
+      await w.rows(sql`SELECT status, reason_code AS reason, message_id FROM campaign_recipients
+        WHERE id = ${recipient!.id}::uuid`),
+    ).toEqual([{ status: 'skipped', reason: 'appointment_reverted', message_id: null }]);
+    expect(
+      await w.rows(sql`SELECT id FROM messages WHERE conversation_id = ${conversation}::uuid`),
+    ).toEqual([]);
+  },
+);
+
+it.each([
+  ['feed', 'campaign_ended'],
+  ['send', 'campaign_ended'],
+  ['feed', 'merged'],
+  ['send', 'merged'],
+  ['feed', 'opted_out'],
+  ['send', 'opted_out'],
+  ['feed', 'replied'],
+  ['send', 'replied'],
+] as const)('%s keeps %s ahead of appointment_reverted', async (path, reason) => {
+  const c = await campaign({ drip: true });
+  const service = servicesForCampaign.get(c)!;
+  const source = await appointment({ service });
+  await appointmentCompletedSubscription.handle({
+    eventId: uuidv7(),
+    tenantId: w.tenant,
+    data: eventFor(source),
+  });
+  const conversation = await thread(source.customer);
+  let [recipient] = await recipients(c);
+  if (reason === 'campaign_ended')
+    await w.exec('UPDATE campaigns SET ends_at = $2 WHERE id = $1', [c, iso(NOW)]);
+  if (reason === 'merged') {
+    const keeper = await appointment({ service });
+    await w.exec('UPDATE customers SET merged_into_id = $2, merged_at = now() WHERE id = $1', [
+      source.customer,
+      keeper.customer,
+    ]);
+  }
+  if (reason === 'opted_out')
+    await w.exec(
+      `INSERT INTO opt_outs (tenant_id, customer_id, status, source, changed_by, changed_at)
+         VALUES ($1, $2, 'opted_out', 'staff', $3, now())`,
+      [w.tenant, source.customer, w.actors.owner.userId],
+    );
+  if (reason === 'replied') {
+    await w.exec(
+      `UPDATE campaign_recipients SET status = 'sent', conversation_id = $2,
+          queued_at = $3::timestamptz, message_sent_at = $3::timestamptz, message_id = $4,
+          decided_at = $3::timestamptz WHERE id = $1`,
+      [recipient!.id, conversation, iso(NOW + 1_000), uuidv7()],
+    );
+    await w.exec(
+      `INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id,
+          customer_id, enrollment_id, step_no, due_at, status)
+         VALUES ($1, $2, $3, $4, $5, $6, 2, $7::timestamptz, 'pending')`,
+      [uuidv7(), w.tenant, c, w.accA, source.customer, recipient!.enrollment, iso(NOW)],
+    );
+    await w.exec('UPDATE campaign_enrollments SET current_step = 2 WHERE id = $1', [
+      recipient!.enrollment,
+    ]);
+    await w.exec(
+      `INSERT INTO messages (id, tenant_id, sent_at, conversation_id, channel_account_id,
+          direction, origin, msg_type, content_kind, text, zalo_msg_id, received_at)
+         VALUES ($1, $2, $3::timestamptz, $4, $5, 'inbound', 'customer', 'webchat', 'text', 'Reply', $6,
+           $3::timestamptz)`,
+      [uuidv7(), w.tenant, iso(NOW + 2_000), conversation, w.accA, `reply-${uuidv7()}`],
+    );
+    recipient = (await recipients(c)).find((r) => r.step === 2);
+  }
+  await w.exec(`UPDATE appointments SET status = 'cancelled' WHERE id = $1`, [source.id]);
+  if (path === 'feed')
+    await withTenant(w.tenant, (tx) =>
+      feedStepOne(tx, {
+        campaignId: c,
+        recipientId: recipient!.id,
+        rules: RULES,
+        now: NOW + 3_000,
+      }),
+    );
+  else {
+    await w.exec(
+      `UPDATE campaign_recipients SET conversation_id = $2, status = 'queued', queued_at = now()
+         WHERE id = $1`,
+      [recipient!.id, conversation],
+    );
+    await withTenant(w.tenant, (tx) =>
+      prepareCampaignSend(tx, {
+        recipientId: recipient!.id,
+        accountId: w.accA,
+        now: NOW + 3_000,
+        checkOnly: true,
+      }),
+    );
+  }
+  expect(
+    await w.rows(sql`SELECT status, reason_code AS reason FROM campaign_recipients
+        WHERE id = ${recipient!.id}::uuid`),
+  ).toEqual([{ status: 'skipped', reason }]);
+  expect(
+    await w.rows(sql`SELECT stop_reason AS reason FROM campaign_enrollments
+        WHERE campaign_id = ${c}::uuid`),
+  ).not.toContainEqual({ reason: 'appointment_reverted' });
+});
 
 it('enrolls once from appointment.completed and records the appointment anchor and due step', async () => {
   const id = await campaign();

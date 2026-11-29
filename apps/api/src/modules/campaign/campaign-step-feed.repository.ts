@@ -26,6 +26,7 @@ import {
   QUEUED_FRESH,
 } from './campaign-feed.repository.js';
 import { contactFacts } from './segment-preview.repository.js';
+import { stopAppointmentEnrollment } from './campaign-enroll.repository.js';
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -184,21 +185,19 @@ export async function feedStepOne(
   if (e === undefined) return 'gone';
   if (e.status !== 'active')
     return e.stopReason === null ? 'gone' : skipPendingRecipient(tx, recipientId, e.stopReason);
-  if (e.triggerType === 'appointment_completed') {
-    const source = await tx.execute<{ status: string }>(sql`SELECT status FROM appointments
-      WHERE id = ${e.appointmentId}::uuid`);
-    if (source.rows[0]?.status !== 'completed') {
-      await tx.execute(sql`UPDATE campaign_enrollments SET status = 'stopped',
-          stop_reason = 'appointment_reverted', ended_at = clock_timestamp(), version = version + 1,
-          updated_at = clock_timestamp()
-        WHERE id = ${r.enrollment}::uuid AND status = 'active'`);
-      return skipPendingRecipient(tx, recipientId, 'appointment_reverted');
-    }
-  }
   if (c.endsAt !== null && now >= c.endsAt)
     return skipPendingRecipient(tx, recipientId, 'campaign_ended');
   if (await lineageStepReached(tx, campaignId, r.customer, e.sourceKey, r.stepNo))
     return skipPendingRecipient(tx, recipientId, 'merged');
+
+  const optedOut = await isCustomerOptedOut(tx, r.customer);
+  const stopReason = await stopAppointmentEnrollment(tx, {
+    id: r.enrollment,
+    triggerType: e.triggerType,
+    appointmentId: e.appointmentId,
+    optedOut,
+  });
+  if (stopReason !== null) return skipPendingRecipient(tx, recipientId, stopReason);
 
   const waiting = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n
     FROM campaign_recipients WHERE channel_account_id = ${r.account}::uuid
@@ -211,7 +210,6 @@ export async function feedStepOne(
     ORDER BY last_inbound_at DESC NULLS LAST, id LIMIT 1`);
   const [facts] = await contactFacts(tx, [r.customer], r.account);
   const lastContact = facts?.lastContactAt ?? null;
-  const optedOut = await isCustomerOptedOut(tx, r.customer);
   const week = await tx.execute<{ t: number }>(sql`SELECT
       (extract(epoch FROM q.queued_at) * 1000)::float8 AS t
     FROM campaign_recipients q JOIN customers c ON c.tenant_id = q.tenant_id AND c.id = q.customer_id

@@ -1,6 +1,7 @@
 // S7-07c; erd.md decision 51. Each current-version tick atomically ends a campaign or schedules the
 // next hourly tick and this slot's continuous feeder.
 import { campaignTickSlot, campaignTickSlotStart, nextCampaignTickSlot } from '@spamkt/shared';
+import { createLogger, LOG, type AppLogger } from '@spamkt/logger';
 import { sql } from 'drizzle-orm';
 import type { JobHandlers, JobRunner } from '../../platform/queue/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
@@ -16,12 +17,19 @@ import {
 } from './campaign-notify.js';
 import { lockCampaign } from './campaign-outcome.repository.js';
 import { enqueueCampaignDispatch, enqueueCampaignTick } from './campaign-schedule.repository.js';
-import { appointmentCandidates, enrollAppointment } from './campaign-enroll.repository.js';
+import {
+  appointmentCandidates,
+  enrollAppointment,
+  type AppointmentCandidate,
+} from './campaign-enroll.repository.js';
 
 const audit = new AuditWriter();
 
-export function createCampaignTickHandlers(deps: { now?: () => number } = {}): JobHandlers {
+export function createCampaignTickHandlers(
+  deps: { now?: () => number; logger?: AppLogger } = {},
+): JobHandlers {
   const now = deps.now ?? Date.now;
+  const logger = deps.logger ?? createLogger('warn');
   const runner: JobRunner = {
     async run(data, job) {
       const campaignId = String(data.campaignId);
@@ -82,40 +90,64 @@ export function createCampaignTickHandlers(deps: { now?: () => number } = {}): J
       // The durable source scan runs after the tick scheduling transaction commits. Each source is
       // then enrolled in its own tenant transaction, so a single bad appointment cannot roll back
       // the next tick or another customer's enrollment.
-      const candidates = await job.inTenant(async (tx) => {
-        const { rows } = await tx.execute<{ status: string; trigger: { type: string } | null }>(sql`
-          SELECT status, trigger FROM campaigns WHERE id = ${campaignId}::uuid`);
-        const campaign = rows[0];
-        if (campaign?.status !== 'running' || campaign.trigger?.type !== 'appointment_completed')
-          return [];
-        return appointmentCandidates(tx, campaignId, now());
-      });
-      for (const appointmentId of candidates) {
-        const result = await job.inTenant((tx) =>
-          enrollAppointment(tx, campaignId, appointmentId, now()),
-        );
-        if (result === 'cap') break;
-        if (result === 'not_running' || result === 'gone') {
-          const campaignStillRunning = await job.inTenant(async (tx) => {
-            const { rows } = await tx.execute<{
-              status: string;
-              kind: string;
-              trigger: { type: string } | null;
-              version: number;
-            }>(sql`SELECT status, kind, trigger, version FROM campaigns
-              WHERE id = ${campaignId}::uuid`);
-            const current = rows[0];
-            return (
-              current?.status === 'running' &&
-              current.version === version &&
-              ['event', 'drip'].includes(current.kind) &&
-              current.trigger?.type === 'appointment_completed'
+      const scanAt = now();
+      let after: AppointmentCandidate | undefined;
+      // Rejected candidates do not stay at the head of this tick's scan. Bound work to five pages;
+      // the next tick starts a fresh window and retries any transaction that failed here.
+      for (let page = 0; page < 5; page += 1) {
+        const candidates: AppointmentCandidate[] = await job.inTenant(async (tx) => {
+          const { rows } = await tx.execute<{
+            status: string;
+            trigger: { type: string } | null;
+            version: number;
+          }>(sql`SELECT status, trigger, version FROM campaigns WHERE id = ${campaignId}::uuid`);
+          const campaign = rows[0];
+          if (
+            campaign?.status !== 'running' ||
+            campaign.version !== version ||
+            campaign.trigger?.type !== 'appointment_completed'
+          )
+            return [];
+          return appointmentCandidates(tx, campaignId, scanAt, 200, after);
+        });
+        for (const candidate of candidates) {
+          try {
+            const result = await job.inTenant((tx) =>
+              enrollAppointment(tx, campaignId, candidate.id, now()),
             );
-          });
-          if (!campaignStillRunning) break;
-          // `not_running` can also mean the appointment completed during a paused interval; that
-          // candidate is skipped while the still-running campaign continues its scan.
+            if (result === 'cap') return;
+            if (result === 'not_running' || result === 'gone') {
+              const campaignStillRunning = await job.inTenant(async (tx) => {
+                const { rows } = await tx.execute<{
+                  status: string;
+                  kind: string;
+                  trigger: { type: string } | null;
+                  version: number;
+                }>(sql`SELECT status, kind, trigger, version FROM campaigns
+                  WHERE id = ${campaignId}::uuid`);
+                const current = rows[0];
+                return (
+                  current?.status === 'running' &&
+                  current.version === version &&
+                  ['event', 'drip'].includes(current.kind) &&
+                  current.trigger?.type === 'appointment_completed'
+                );
+              });
+              if (!campaignStillRunning) return;
+              // A source completed during a pause is rejected, while the remaining sources proceed.
+            }
+          } catch {
+            // Never log the SQL error, source ids or customer data. The next tick retries this row.
+            logger.warn(LOG.requestFailed, {
+              code: 'CAMPAIGN_ENROLLMENT_FAILED',
+              count: 1,
+              tenantId: job.tenantId,
+              requestId: job.jobId,
+            });
+          }
         }
+        if (candidates.length < 200) return;
+        after = candidates[candidates.length - 1];
       }
     },
   };
