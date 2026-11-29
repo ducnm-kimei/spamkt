@@ -764,6 +764,7 @@
       "noChannelView": "Cần quyền xem Kênh Zalo để chọn tài khoản gửi.",
       "segment": "Segment",
       "segmentPlaceholder": "Chọn segment",
+      "segmentNone": "Không thu hẹp",
       "newSegment": "Tạo segment mới (mở tab mới)",
       "moreSegments": "Tải thêm segment",
       "refresh": "Làm mới",
@@ -777,6 +778,16 @@
       },
       "previewTitle": "Xem trước trên Zalo",
       "previewEmpty": "Nhập nội dung hợp lệ để xem trước.",
+      "sampleName": "Ngọc Anh",
+      "sampleNote": "Khách mẫu là dữ liệu giả.",
+      "eligibility": {
+        "summary": "Đủ điều kiện {total} · Còn lại sau loại trừ an toàn {after}",
+        "eventNote": "Người nhận được xác định khi sự kiện xảy ra.",
+        "needInput": "Nhập đủ thông tin kích hoạt (và chọn segment nếu cần) để xem số khách.",
+        "dynamic": "Số tại lúc gửi có thể khác.",
+        "sample": "Ví dụ khách:",
+        "retry": "Thử lại"
+      },
       "linkLabel": "[link đặt lịch]",
       "noImage": "Campaign hiện chỉ gửi chữ, chưa gửi ảnh.",
       "sequence": {
@@ -812,12 +823,26 @@
         "segment": "Segment",
         "audience": "Số khách xem trước",
         "count": "{count} khách",
-        "start": "Bắt đầu"
+        "start": "Bắt đầu",
+        "trigger": "Kích hoạt",
+        "end": "Kết thúc",
+        "startOnApproval": "Khi được duyệt hoặc lên lịch",
+        "endValue": "{date} · còn {n} ngày",
+        "services": "{count} dịch vụ",
+        "afterDelay": "sau {value} {unit}",
+        "inactive": "sau {days} ngày không quay lại"
       },
       "priorityNote": "Tin chat tay luôn được gửi trước tin campaign. Số khách lúc gửi có thể khác số xem trước.",
       "submit": "Gửi duyệt",
       "schedule": "Xác nhận lên lịch",
       "draftKept": "Bản nháp đã được lưu, bạn có thể mở lại để sửa.",
+      "serverErrors": {
+        "triggerInvalid": "Cấu hình kích hoạt không hợp lệ.",
+        "stepsInvalid": "Chuỗi cần 2–5 bước, cách 0–60 ngày.",
+        "templateInvalid": "Nội dung có biến không hợp lệ hoặc quá dài.",
+        "endDateRequired": "Cần chọn ngày kết thúc.",
+        "endDateInvalid": "Ngày kết thúc sau ngày bắt đầu, tối đa 90 ngày."
+      },
       "errors": {
         "name": "Tên campaign cần 1–120 ký tự.",
         "branch": "Chọn cơ sở.",

@@ -1,5 +1,6 @@
 import {
   campaignContinuousConfigSchema,
+  campaignEligibilityPreviewBodySchema,
   campaignTriggerSchema,
   checkCampaignEndDate,
   localDateTimeToUtcMs,
@@ -21,9 +22,11 @@ import {
   endDateBounds,
   endDateError,
   endsAtIso,
+  eligibilityBody,
   kindSelectable,
   removeStep,
   sameJson,
+  serverFieldError,
   setStep,
   stepDelay,
   triggerBody,
@@ -32,6 +35,7 @@ import {
   triggerSelectable,
   type ContinuousDraft,
 } from '../lib/campaign/continuous';
+import { ApiError } from '../lib/api/client';
 import { uid } from './helpers/api-harness';
 
 const flags = vi.hoisted(() => ({ ui: false, triggers: new Set<string>() }));
@@ -56,6 +60,66 @@ afterEach(() => vi.useRealTimers());
 function draft(patch: Partial<ContinuousDraft> = {}): ContinuousDraft {
   return { ...emptyContinuous('event'), delayValue: '1', delayUnit: 'hour', ...patch };
 }
+
+describe('continuous eligibility and server field errors', () => {
+  const scope = { branchId: uid(2), channelAccountId: uid(10), segmentId: '' };
+  it.each([
+    [undefined, '', null],
+    [draft(), '', null],
+    [draft({ kind: 'drip', triggerType: 'new_customer' }), '', null],
+    [
+      emptyContinuous('reactivation'),
+      '',
+      { kind: 'reactivation', trigger: { type: 'reactivation', inactiveDays: 60 } },
+    ],
+    [
+      emptyContinuous('reactivation'),
+      uid(50),
+      {
+        kind: 'reactivation',
+        trigger: { type: 'reactivation', inactiveDays: 60 },
+        segmentId: uid(50),
+      },
+    ],
+    [draft({ kind: 'reactivation', triggerType: 'reactivation', inactiveDays: '29' }), '', null],
+    [
+      draft({ kind: 'drip', triggerType: 'segment_entry' }),
+      uid(50),
+      { kind: 'drip', trigger: { type: 'segment_entry' }, segmentId: uid(50) },
+    ],
+    [draft({ kind: 'drip', triggerType: 'segment_entry' }), '', null],
+  ] as const)('builds a strict eligibility body for %j / %s', (continuous, segmentId, expected) => {
+    const body = eligibilityBody({ ...scope, segmentId, continuous });
+    expect(body).toEqual(
+      expected === null
+        ? null
+        : { branchId: scope.branchId, channelAccountId: scope.channelAccountId, ...expected },
+    );
+    if (body !== null)
+      expect(campaignEligibilityPreviewBodySchema.safeParse(body).success).toBe(true);
+  });
+  it('requires an account for reactivation eligibility', () => {
+    expect(
+      eligibilityBody({
+        ...scope,
+        channelAccountId: '',
+        continuous: emptyContinuous('reactivation'),
+      }),
+    ).toBeNull();
+  });
+  it.each([
+    ['TRIGGER_INVALID', 'loai', 'triggerInvalid'],
+    ['STEPS_INVALID', 'noi-dung', 'stepsInvalid'],
+    ['TEMPLATE_INVALID', 'noi-dung', 'templateInvalid'],
+    ['END_DATE_REQUIRED', 'lich', 'endDateRequired'],
+    ['END_DATE_INVALID', 'lich', 'endDateInvalid'],
+  ] as const)('routes %s to its field step', (code, step, key) => {
+    expect(serverFieldError(new ApiError(422, null, 'r', code))).toEqual({ step, key });
+  });
+  it.each([new ApiError(403, null, 'r'), new Error('x'), null])('does not route %j', (error) => {
+    expect(serverFieldError(error)).toBeNull();
+  });
+});
 
 describe('continuous campaign rollout and defaults', () => {
   it.each([

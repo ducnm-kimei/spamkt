@@ -4,10 +4,11 @@ import type { SegmentPreviewDto } from '@spamkt/shared';
 import { useId } from 'react';
 import { useTranslations } from 'use-intl';
 import { can, type Me } from '@/lib/auth/use-me';
+import { dayDiagram, daysLeft } from '@/lib/campaign/continuous';
 import { branchNameOf, formatCampaignTime } from '@/lib/campaign/model';
 import { accountOptions } from '@/lib/campaign/preview';
 import { useSegmentList } from '@/lib/campaign/segment-queries';
-import type { WizardDraft } from '@/lib/campaign/wizard';
+import { previewMessage, type WizardDraft } from '@/lib/campaign/wizard';
 import { useChannelHealth } from '@/lib/channel/queries';
 
 export function WizardStepConfirm({
@@ -16,12 +17,18 @@ export function WizardStepConfirm({
   preview,
   startsAt,
   message,
+  audienceCount,
+  branchName,
+  nowMs = Date.now(),
 }: Readonly<{
   me: Me;
   draft: WizardDraft;
   preview: SegmentPreviewDto | null;
   startsAt: string | null;
   message: string | null;
+  audienceCount?: number | null;
+  branchName?: string;
+  nowMs?: number;
 }>) {
   const t = useTranslations('campaign');
   const id = useId();
@@ -29,14 +36,63 @@ export function WizardStepConfirm({
   const segment = segments.data?.pages
     .flatMap((page) => page.items)
     .find((item) => item.id === draft.segmentId);
+  const c = draft.continuous;
+  const branch = branchName ?? branchNameOf(me, draft.branchId) ?? '—';
+  const trigger = c
+    ? [
+        t(`wizard.trigger.${c.triggerType}`),
+        c.triggerType === 'appointment_completed'
+          ? c.serviceMode === 'all'
+            ? t('wizard.trigger.allServices')
+            : t('wizard.summary.services', { count: c.serviceIds.length })
+          : null,
+        c.triggerType === 'appointment_completed' || c.triggerType === 'new_customer'
+          ? t('wizard.summary.afterDelay', {
+              value: c.delayValue,
+              unit: t(
+                c.delayUnit === 'hour' ? 'wizard.trigger.unitHour' : 'wizard.trigger.unitDay',
+              ),
+            })
+          : null,
+        c.triggerType === 'reactivation'
+          ? t('wizard.summary.inactive', { days: c.inactiveDays })
+          : null,
+      ]
+        .filter((part) => part !== null)
+        .join(' · ')
+    : '';
+  const diagram = c ? dayDiagram(c.steps) : null;
   const rows = [
     ['name', draft.name],
-    ['kind', t('kinds.broadcast')],
-    ['branch', branchNameOf(me, draft.branchId) ?? '—'],
+    ['kind', t(`kinds.${c?.kind ?? 'broadcast'}`)],
+    ['branch', c ? branch : (branchNameOf(me, draft.branchId) ?? '—')],
     ['account', can(me, 'channel.view') ? <AccountLabel draft={draft} /> : '—'],
+    ...(c ? [['trigger', trigger] as const] : []),
     ['segment', segment?.name ?? '—'],
-    ['audience', preview ? t('wizard.summary.count', { count: preview.afterExclusions }) : '—'],
-    ['start', formatCampaignTime(startsAt)],
+    [
+      'audience',
+      c
+        ? audienceCount == null
+          ? '—'
+          : t('wizard.summary.count', { count: audienceCount })
+        : preview
+          ? t('wizard.summary.count', { count: preview.afterExclusions })
+          : '—',
+    ],
+    ['start', c ? t('wizard.summary.startOnApproval') : formatCampaignTime(startsAt)],
+    ...(c
+      ? [
+          [
+            'end',
+            c.endDate
+              ? t('wizard.summary.endValue', {
+                  date: c.endDate.split('-').reverse().join('/'),
+                  n: daysLeft(c.endDate, nowMs),
+                })
+              : '—',
+          ] as const,
+        ]
+      : []),
   ] as const;
   return (
     <div className="flex flex-col gap-4">
@@ -48,14 +104,36 @@ export function WizardStepConfirm({
           </div>
         ))}
       </dl>
-      <section aria-labelledby={id} className="flex flex-col gap-2">
-        <h3 id={id} className="text-sm font-medium text-ink">
-          {t('wizard.previewTitle')}
-        </h3>
-        <p className="max-w-sm self-start whitespace-pre-wrap break-words rounded-2xl border border-line bg-surface-raised px-4 py-3 text-sm text-ink">
-          {message ?? t('wizard.previewEmpty')}
-        </p>
-      </section>
+      {c ? (
+        <>
+          {c.steps.map((step, i) => (
+            <section key={i} aria-labelledby={`${id}-${i}`} className="flex flex-col gap-2">
+              <h3 id={`${id}-${i}`} className="text-sm font-medium text-ink">
+                {c.kind === 'drip'
+                  ? t('wizard.sequence.day', { day: diagram?.[i]?.day ?? '—', n: i + 1 })
+                  : t('wizard.previewTitle')}
+              </h3>
+              <p className="max-w-sm self-start whitespace-pre-wrap break-words rounded-2xl border border-line bg-surface-raised px-4 py-3 text-sm text-ink">
+                {previewMessage(step.template, {
+                  customerName: t('wizard.sampleName'),
+                  branchName: branch,
+                  linkLabel: t('wizard.linkLabel'),
+                }) ?? t('wizard.previewEmpty')}
+              </p>
+            </section>
+          ))}
+          <p className="text-sm text-ink-muted">{t('wizard.sampleNote')}</p>
+        </>
+      ) : (
+        <section aria-labelledby={id} className="flex flex-col gap-2">
+          <h3 id={id} className="text-sm font-medium text-ink">
+            {t('wizard.previewTitle')}
+          </h3>
+          <p className="max-w-sm self-start whitespace-pre-wrap break-words rounded-2xl border border-line bg-surface-raised px-4 py-3 text-sm text-ink">
+            {message ?? t('wizard.previewEmpty')}
+          </p>
+        </section>
+      )}
       <p className="text-sm text-ink-muted">{t('wizard.priorityNote')}</p>
     </div>
   );

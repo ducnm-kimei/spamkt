@@ -281,13 +281,17 @@ describe('continuous campaign content, end date and saving', () => {
     await toEnd('drip');
     fill(screen.getByLabelText('Ngày kết thúc'), END);
     await userEvent.click(screen.getByRole('button', { name: 'Lưu nháp' }));
-    const error = await screen.findByText('Chưa thực hiện được. Thử lại sau ít phút.');
+    const error = await screen.findByText('Chuỗi cần 2–5 bước, cách 0–60 ngày.');
     expect(error.closest('[role="alert"]')).toBeTruthy();
-    expect(screen.getByLabelText<HTMLInputElement>('Ngày kết thúc').value).toBe(END);
-    await userEvent.click(screen.getByRole('button', { name: 'Quay lại' }));
+    await heading('Nội dung');
     expect(texts().map((field) => field.value)).toEqual([MESSAGE, 'Tin sau']);
+    await next();
+    await heading('Lịch gửi');
+    expect(screen.getByLabelText<HTMLInputElement>('Ngày kết thúc').value).toBe(END);
     await userEvent.click(screen.getByRole('button', { name: 'Lưu nháp' }));
-    await screen.findByText('Chưa thực hiện được. Thử lại sau ít phút.');
+    await screen.findByText('Chuỗi cần 2–5 bước, cách 0–60 ngày.');
+    await heading('Nội dung');
+    expect(texts().map((field) => field.value)).toEqual([MESSAGE, 'Tin sau']);
     expect(
       calls.filter((c) => c.path === '/campaigns' && c.method === 'POST').map((c) => c.body),
     ).toEqual([expectedBody('drip'), expectedBody('drip')]);

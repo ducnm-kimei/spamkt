@@ -8,6 +8,7 @@ import { useTranslations } from 'use-intl';
 import {
   CAMPAIGN_ERROR_CODES,
   CAMPAIGN_SETTINGS_DEFAULTS,
+  type CampaignEligibilityPreviewDto,
   type SegmentPreviewDto,
 } from '@spamkt/shared';
 import { Button } from '@/components/ui/button';
@@ -16,7 +17,12 @@ import { Notice } from '@/components/ui/notice';
 import { ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, type Me } from '@/lib/auth/use-me';
-import { useCampaignErrorText } from '@/lib/campaign/errors';
+import {
+  eligibilityBody,
+  serverFieldError,
+  type ServerFieldError,
+} from '@/lib/campaign/continuous';
+import { campaignErrorKey, useCampaignErrorText } from '@/lib/campaign/errors';
 import type { Campaign } from '@/lib/campaign/model';
 import {
   CAMPAIGN_PATH,
@@ -52,10 +58,11 @@ import {
   type WizardStep,
 } from '@/lib/campaign/wizard';
 import { WizardStepAudience } from './wizard-step-audience';
-import { WizardStepBasics } from './wizard-step-basics';
+import { FieldError, WizardStepBasics } from './wizard-step-basics';
 import { WizardStepContent } from './wizard-step-content';
 import { WizardStepConfirm } from './wizard-step-confirm';
 import { WizardStepEndDate } from './wizard-step-end-date';
+import { WizardStepEligibility } from './wizard-step-eligibility';
 import { WizardStepGuardrails } from './wizard-step-guardrails';
 import { WizardStepSchedule } from './wizard-step-schedule';
 import { WizardStepSequence } from './wizard-step-sequence';
@@ -76,6 +83,11 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
   );
   const [step, setStep] = useState<WizardStep>('loai');
   const [shown, setShown] = useState<ReadonlySet<WizardStep>>(new Set());
+  const [eligibility, setEligibility] = useState<{
+    key: string;
+    dto: CampaignEligibilityPreviewDto;
+  } | null>(null);
+  const [fieldError, setFieldError] = useState<ServerFieldError | null>(null);
   // A request's callback captures the segment/account IDs that its result belongs to.
   const [previewResult, setPreviewResult] = useState<{
     segmentId: string;
@@ -105,6 +117,7 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
   const dispatch = (action: WizardAction) => {
     edits.current += 1;
     setSaveState(null);
+    setFieldError(null);
     dispatchDraft(action);
   };
   const create = useCreateCampaign();
@@ -153,6 +166,9 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
   // Only a successful, complete lookup proves the saved segment is unavailable.
   const segmentUnavailable = segments.isSuccess && !isFetching && !hasNextPage && !segmentAvailable;
   const checkedDraft = initial && segmentUnavailable ? { ...draft, segmentId: '' } : draft;
+  const eligibilityKey = JSON.stringify(eligibilityBody(checkedDraft));
+  const audienceCount =
+    eligibility?.key === eligibilityKey ? eligibility.dto.afterExclusions : null;
   const headingRef = useRef<HTMLHeadingElement>(null);
   const focusedStep = useRef(step);
 
@@ -179,6 +195,7 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
 
   const saveDraft = async (intent: 'draft' | 'confirm') => {
     if (saving.current || (resubmit && intent === 'draft')) return;
+    setFieldError(null);
     const context = { ...ctx, nowMs: Date.now() };
     if (intent === 'confirm') {
       const invalid = firstInvalidStep(checkedDraft, context, 'xac-nhan');
@@ -216,6 +233,12 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
       } else setSaveState({ ok: true });
     } catch (error: unknown) {
       setSaveState({ ok: false, error });
+      const routed = serverFieldError(error);
+      if (routed !== null) {
+        setFieldError(routed);
+        enteredStepAt.current = Date.now();
+        setStep(routed.step);
+      }
       // Reload conflicts from PATCH or the action, including a just-created draft. Never chain
       // another action: the user must see the fresh content and click again. If they type during
       // the reload, keep their text AND the old version so stale fields cannot overwrite it.
@@ -325,6 +348,17 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
               draft={draft}
               dispatch={dispatch}
               errors={errorsOf('doi-tuong')}
+              optional={
+                draft.continuous !== undefined && draft.continuous.triggerType !== 'segment_entry'
+              }
+              preview={
+                draft.continuous ? (
+                  <WizardStepEligibility
+                    draft={checkedDraft}
+                    onResult={(key, dto) => setEligibility({ key, dto })}
+                  />
+                ) : undefined
+              }
               onPreview={(dto) =>
                 setPreviewResult({
                   segmentId: draft.segmentId,
@@ -382,12 +416,22 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
               me={me}
               draft={draft}
               preview={preview}
+              audienceCount={audienceCount}
+              branchName={branchName}
+              nowMs={ctx.nowMs}
               startsAt={startsAtIso(draft.startDate, draft.startTime)}
               message={previewMessage(draft.template, {
                 customerName: preview?.sample?.[0]?.name ?? null,
                 branchName,
                 linkLabel: t('linkLabel'),
               })}
+            />
+          ) : null}
+          {fieldError?.step === step ? (
+            <FieldError
+              id={`${hintId}-server-error`}
+              show
+              text={t(`serverErrors.${fieldError.key}`)}
             />
           ) : null}
           {saveState?.ok === true && saved !== null ? (
@@ -398,9 +442,15 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
               </Link>
             </Notice>
           ) : null}
-          {saveState?.ok === false ? (
+          {saveState?.ok === false && (fieldError === null || saved !== null) ? (
             <Notice tone="danger" live>
-              {errorText(saveState.error)}
+              {fieldError === null ? errorText(saveState.error) : null}
+              {campaignErrorKey(saveState.error) === 'channelUnavailable' &&
+              can(me, 'channel.view') ? (
+                <Link href="/cai-dat/kenh-zalo" className="ml-2 font-medium underline">
+                  {t('connect')}
+                </Link>
+              ) : null}
               {saved !== null ? (
                 <p className="mt-2">
                   {t('draftKept')}{' '}
