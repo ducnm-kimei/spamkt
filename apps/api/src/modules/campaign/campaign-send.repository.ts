@@ -10,9 +10,9 @@
 // customer's user threads FOR UPDATE (ordered by id) → messages; none on channel_accounts
 // (zalo-channel gotcha #456). The customer lock serializes with a merge (which locks both customers
 // before moving conversations) and with ingest; the thread locks serialize with a staff reply
-// (writeQueued locks its conversation). Every fact (merged, thread owner, same campaign step on the
-// lineage, opt-out, open thread, 24h contact) is read after those locks, so checks and message
-// creation see the same profile and threads.
+// (writeQueued locks its conversation). Every fact (merged, thread owner, broadcast lineage sends,
+// opt-out, open thread, 24h contact) is read after those locks, so checks and message creation see
+// the same profile and threads.
 import {
   type CampaignDeferReason,
   type CampaignSkipReason,
@@ -37,10 +37,9 @@ import {
   CAMPAIGN_QUEUED_MAX_MS,
   feedRules,
   lineageAlreadyReached,
-  lineageStepReached,
 } from './campaign-feed.repository.js';
 import { contactFacts } from './segment-preview.repository.js';
-import { evaluateEnrollmentStop } from './campaign-enrollment-stop.repository.js';
+import { evaluateEnrollmentStop, stopEnrollment } from './campaign-enrollment-stop.repository.js';
 
 /** The campaign message key of one recipient (decision 42): UUID v5 of (campaign, customer). */
 export const campaignExternalMessageId = (campaignId: string, customerId: string) =>
@@ -269,28 +268,18 @@ export async function prepareCampaignSend(
     FROM customers WHERE id = ${customerId}::uuid FOR NO KEY UPDATE`);
   const lockedOwner = owner.rows[0];
   if (lockedOwner === undefined) return { kind: 'gone' };
-  const person = await tx.execute<{
-    fullName: string | null;
-    displayName: string | null;
-  }>(sql`SELECT full_name AS "fullName", display_name AS "displayName"
-    FROM customers WHERE id = ${lockedOwner.resolvedCustomer}::uuid`);
-  const customer = person.rows[0];
-  if (customer === undefined) return { kind: 'gone' };
   const resolvedCustomerId = lockedOwner.resolvedCustomer;
 
-  let sourceKey: string | null = null;
   let enrollmentStatus: string | null = null;
   let enrollmentStopReason: EnrollmentStopReason | null = null;
   if (continuous) {
     const enrollment = await tx.execute<{
       status: string;
       stopReason: EnrollmentStopReason | null;
-      sourceKey: string;
-    }>(sql`SELECT status, stop_reason AS "stopReason", source_key AS "sourceKey"
+    }>(sql`SELECT status, stop_reason AS "stopReason"
       FROM campaign_enrollments WHERE id = ${enrollmentId}::uuid FOR UPDATE`);
     const lockedEnrollment = enrollment.rows[0];
     if (lockedEnrollment === undefined) return { kind: 'gone' };
-    sourceKey = lockedEnrollment.sourceKey;
     enrollmentStatus = lockedEnrollment.status;
     enrollmentStopReason = lockedEnrollment.stopReason;
   }
@@ -317,9 +306,13 @@ export async function prepareCampaignSend(
   if (campaign.status === 'cancelled') return skip('campaign_cancelled');
   if (campaign.status === 'completed')
     return skip(continuous ? 'campaign_ended' : 'campaign_completed');
-  if (r.expired && retryOf === undefined) return skip('send_expired');
   if (continuous && enrollmentStatus !== 'active')
     return enrollmentStopReason === null ? skip('campaign_ended') : skip(enrollmentStopReason);
+  if (continuous && lockedOwner.merged) {
+    await stopEnrollment(tx, enrollmentId!, 'merged', campaignId);
+    return skip('merged');
+  }
+  if (r.expired && retryOf === undefined) return skip('send_expired');
   if (continuous && campaign.endsAtMs !== null && campaign.endsAtMs <= now)
     return skip('campaign_ended');
   // Paused keeps its audience: back to the feed, which picks the recipient up on resume.
@@ -334,6 +327,14 @@ export async function prepareCampaignSend(
   );
   if (account.rows[0]?.lifecycle === 'removed') return skip('channel_removed');
   if (r.conversation === null) return skip('no_thread');
+
+  const person = await tx.execute<{
+    fullName: string | null;
+    displayName: string | null;
+  }>(sql`SELECT full_name AS "fullName", display_name AS "displayName"
+    FROM customers WHERE id = ${resolvedCustomerId}::uuid`);
+  const customer = person.rows[0];
+  if (customer === undefined) return { kind: 'gone' };
 
   // The customer's user threads (contactFacts reads them) and the recipient's thread, locked
   // before any fact is read: a staff reply or an inbound message committed meanwhile is seen.
@@ -359,11 +360,7 @@ export async function prepareCampaignSend(
   if (continuous && stepNo === null) return skip('steps_changed');
   const template = continuous ? campaign.steps?.[stepNo! - 1]?.template : campaign.template;
   if (template === undefined || template === null) return skip('steps_changed');
-  if (
-    continuous
-      ? await lineageStepReached(tx, campaignId, resolvedCustomerId, sourceKey!, stepNo!)
-      : await lineageAlreadyReached(tx, campaignId, resolvedCustomerId)
-  )
+  if (!continuous && (await lineageAlreadyReached(tx, campaignId, resolvedCustomerId)))
     return skip('merged');
 
   const [facts] = await contactFacts(tx, [resolvedCustomerId], accountId);

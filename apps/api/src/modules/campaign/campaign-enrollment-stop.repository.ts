@@ -128,20 +128,18 @@ export async function evaluateEnrollmentStop(
     }
   }
 
+  // Duplicate sources are decided only among enrollments owned by the surviving profile.
+  // A merged-away owner's enrollment is stopped by feed/send before it can participate here.
   const chainResult = await tx.execute<{
     id: string;
     createdAt: number;
     sourceKey: string;
-  }>(sql`
-    WITH RECURSIVE lineage(id) AS (
-      SELECT coalesce(c.merged_into_id, c.id) FROM customers c WHERE c.id = ${input.customerId}::uuid
-      UNION
-      SELECT c.id FROM customers c JOIN lineage l ON c.merged_into_id = l.id
-    )
-    SELECT e.id::text AS id, ${milliseconds('e.created_at')} AS "createdAt",
+  }>(sql`SELECT e.id::text AS id, ${milliseconds('e.created_at')} AS "createdAt",
         e.source_key AS "sourceKey"
-    FROM campaign_enrollments e JOIN lineage l ON l.id = e.customer_id
-    WHERE e.campaign_id = ${input.campaignId}::uuid AND e.status = 'active'
+    FROM campaign_enrollments e
+    WHERE e.campaign_id = ${input.campaignId}::uuid
+      AND e.customer_id = ${input.customerId}::uuid
+      AND e.status IN ('active', 'completed', 'stopped')
     ORDER BY e.created_at, e.id`);
   const chainEnrollments = chainResult.rows.map((row) => ({
     id: row.id,

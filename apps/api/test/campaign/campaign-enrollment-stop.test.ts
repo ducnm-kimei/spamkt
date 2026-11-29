@@ -7,6 +7,7 @@ import { prepareCampaignSend } from '../../src/modules/campaign/campaign-send.re
 import { evaluateEnrollmentStop } from '../../src/modules/campaign/campaign-enrollment-stop.repository.js';
 import { createMessageReceivedReplySubscription } from '../../src/modules/campaign/campaign-reply.consumer.js';
 import { feedStepOne } from '../../src/modules/campaign/campaign-step-feed.repository.js';
+import { queueCampaignMessage } from '../../src/modules/chat/send/outbound.repository.js';
 import { applyMerge } from '../../src/modules/customer/customer-merge.repository.js';
 import { applyOptOutChange } from '../../src/modules/customer/opt-out-write.repository.js';
 import { withTenant } from '../../src/platform/db/index.js';
@@ -596,114 +597,79 @@ it.each([
 });
 
 it.each(['feed', 'send'] as const)(
-  'merge lineage stops only duplicate active enrollments at %s',
+  'stops the merged-away owner and sends only the kept enrollment in either order at %s',
   async (path) => {
-    const c = await campaign();
-    const kept = await customer();
-    const old = await customer();
-    const oldRow = await enrollment(c, old, { createdAt: NOW - 2 * DAY });
-    const newRow = await enrollment(c, kept, { createdAt: NOW - DAY });
-    await merge(kept.id, old.id);
-    await w.exec(
-      `UPDATE conversations SET last_inbound_at = $3::timestamptz
-      WHERE id IN ($1::uuid, $2::uuid)`,
-      [old.conversation, kept.conversation, iso(NOW - 2 * DAY)],
-    );
-    await assertStop(path, newRow, 'merged');
-    expect((await states(oldRow)).enrollment).toEqual({ status: 'active', reason: null });
+    for (const oldFirst of [true, false]) {
+      const c = await campaign();
+      const kept = await customer();
+      const old = await customer();
+      const e1 = await enrollment(c, old, { createdAt: NOW - 2 * DAY });
+      const e2 = await enrollment(c, kept, { createdAt: NOW - DAY });
+      await merge(kept.id, old.id);
+      await w.exec(
+        `UPDATE conversations SET last_inbound_at = $3::timestamptz
+        WHERE id IN ($1::uuid, $2::uuid)`,
+        [old.conversation, kept.conversation, iso(NOW - 2 * DAY)],
+      );
+      await w.exec(
+        `UPDATE campaign_recipients SET queued_at = $3::timestamptz
+        WHERE id IN ($1::uuid, $2::uuid)`,
+        [e1.firstId, e2.firstId, iso(NOW - 8 * DAY)],
+      );
+
+      for (const row of oldFirst ? [e1, e2] : [e2, e1]) await processPath(path, row);
+
+      expect((await states(e1)).enrollment).toEqual({ status: 'stopped', reason: 'merged' });
+      expect((await states(e1)).recipients[1]).toMatchObject({
+        status: 'skipped',
+        reason: 'merged',
+        message: null,
+      });
+      expect((await states(e1)).messages).toEqual([]);
+      expect((await states(e2)).enrollment).toEqual({ status: 'active', reason: null });
+      expect((await states(e2)).recipients[1]).toMatchObject({ status: 'queued' });
+      expect((await states(e2)).recipients[1]?.message).not.toBeNull();
+      expect((await states(e2)).messages).toHaveLength(1);
+    }
   },
 );
 
 it.each(['feed', 'send'] as const)(
-  'keeps the enrollment owned by a merged-away profile active at %s',
+  'stops a younger merged-away enrollment despite the kept profile completing that step at %s',
   async (path) => {
     const c = await campaign();
     const kept = await customer();
     const merged = await customer();
-    const row = await enrollment(c, merged);
+    const older = await enrollment(c, kept, { createdAt: NOW - 2 * DAY });
+    const younger = await enrollment(c, merged, { createdAt: NOW - DAY });
+    await w.exec(
+      `UPDATE campaign_enrollments SET status = 'completed', ended_at = $2::timestamptz
+       WHERE id = $1::uuid`,
+      [older.id, iso(NOW - 1)],
+    );
+    await w.exec(
+      `UPDATE campaign_recipients SET status = 'sent', queued_at = $2::timestamptz,
+         message_id = $3::uuid, message_sent_at = $2::timestamptz, decided_at = $2::timestamptz
+       WHERE id = $1::uuid`,
+      [older.nextId, iso(NOW - 60_000), uuidv7()],
+    );
     await merge(kept.id, merged.id);
-    await w.exec(
-      `UPDATE conversations SET last_inbound_at = $3::timestamptz
-      WHERE id IN ($1::uuid, $2::uuid)`,
-      [kept.conversation, merged.conversation, iso(NOW - 2 * DAY)],
-    );
-    await processPath(path, row);
-    expect((await states(row)).enrollment).toEqual({ status: 'active', reason: null });
-    expect((await states(row)).recipients[1]).toMatchObject({ status: 'queued' });
-    expect((await states(row)).recipients[1]?.message).not.toBeNull();
-    expect((await states(row)).messages).toHaveLength(1);
-  },
-);
 
-it.each(['feed', 'send'] as const)(
-  'keeps only the oldest merged-chain enrollment active when the old row is loaded first at %s',
-  async (path) => {
-    const c = await campaign();
-    const kept = await customer();
-    const old = await customer();
-    const oldRow = await enrollment(c, old, { createdAt: NOW - 2 * DAY });
-    const newRow = await enrollment(c, kept, { createdAt: NOW - DAY });
-    await merge(kept.id, old.id);
-    await w.exec(
-      `UPDATE conversations SET last_inbound_at = $3::timestamptz
-      WHERE id IN ($1::uuid, $2::uuid)`,
-      [old.conversation, kept.conversation, iso(NOW - 2 * DAY)],
-    );
-    await w.exec(
-      `UPDATE campaign_recipients SET queued_at = $3::timestamptz
-      WHERE id IN ($1::uuid, $2::uuid)`,
-      [oldRow.firstId, newRow.firstId, iso(NOW - 8 * DAY)],
-    );
+    await processPath(path, younger);
 
-    await processPath(path, oldRow);
-    await processPath(path, newRow);
-
-    expect((await states(oldRow)).enrollment).toEqual({ status: 'active', reason: null });
-    expect((await states(oldRow)).recipients[1]).toMatchObject({ status: 'queued' });
-    expect((await states(oldRow)).recipients[1]?.message).not.toBeNull();
-    expect((await states(oldRow)).messages).toHaveLength(1);
-    expect((await states(newRow)).enrollment).toEqual({ status: 'stopped', reason: 'merged' });
-    expect((await states(newRow)).recipients[1]).toMatchObject({
+    expect((await states(older)).enrollment).toEqual({ status: 'completed', reason: null });
+    expect((await states(older)).recipients[1]).toMatchObject({ status: 'sent' });
+    expect((await states(younger)).enrollment).toEqual({ status: 'stopped', reason: 'merged' });
+    expect((await states(younger)).recipients[1]).toMatchObject({
       status: 'skipped',
       reason: 'merged',
       message: null,
     });
-  },
-);
-
-it.each(['feed', 'send'] as const)(
-  'keeps only the oldest merged-chain enrollment active when the new row is loaded first at %s',
-  async (path) => {
-    const c = await campaign();
-    const kept = await customer();
-    const old = await customer();
-    const oldRow = await enrollment(c, old, { createdAt: NOW - 2 * DAY });
-    const newRow = await enrollment(c, kept, { createdAt: NOW - DAY });
-    await merge(kept.id, old.id);
-    await w.exec(
-      `UPDATE conversations SET last_inbound_at = $3::timestamptz
-      WHERE id IN ($1::uuid, $2::uuid)`,
-      [old.conversation, kept.conversation, iso(NOW - 2 * DAY)],
-    );
-    await w.exec(
-      `UPDATE campaign_recipients SET queued_at = $3::timestamptz
-      WHERE id IN ($1::uuid, $2::uuid)`,
-      [oldRow.firstId, newRow.firstId, iso(NOW - 8 * DAY)],
-    );
-
-    await processPath(path, newRow);
-    await processPath(path, oldRow);
-
-    expect((await states(oldRow)).enrollment).toEqual({ status: 'active', reason: null });
-    expect((await states(oldRow)).recipients[1]).toMatchObject({ status: 'queued' });
-    expect((await states(oldRow)).recipients[1]?.message).not.toBeNull();
-    expect((await states(oldRow)).messages).toHaveLength(1);
-    expect((await states(newRow)).enrollment).toEqual({ status: 'stopped', reason: 'merged' });
-    expect((await states(newRow)).recipients[1]).toMatchObject({
-      status: 'skipped',
-      reason: 'merged',
-      message: null,
-    });
+    expect(
+      await w.rows<{ count: number }>(sql`SELECT count(*)::int AS count FROM campaign_recipients
+        WHERE campaign_id = ${c}::uuid AND step_no = 2 AND status = 'sent'`),
+    ).toEqual([{ count: 1 }]);
+    expect((await states(younger)).messages).toEqual([]);
   },
 );
 
@@ -826,6 +792,53 @@ it('a queued recipient rechecks a reply before message creation', async () => {
   expect(snapshot.messages).toEqual([]);
 });
 
+it('does not drop a queued retry of an enrollment whose owner was not merged', async () => {
+  const c = await campaign();
+  const person = await customer();
+  const row = await enrollment(c, person, { createdAt: NOW - 2 * DAY });
+  const child = await customer();
+  const childRow = await enrollment(c, child, { createdAt: NOW - DAY });
+  await w.exec(
+    `UPDATE campaign_recipients SET status = 'sent', queued_at = $2::timestamptz,
+       message_id = $3::uuid, message_sent_at = $2::timestamptz, decided_at = $2::timestamptz
+     WHERE id = $1::uuid`,
+    [childRow.nextId, iso(NOW - 60_000), uuidv7()],
+  );
+  await merge(person.id, child.id);
+  const message = await withTenant(w.tenant, async (tx) => {
+    const queued = await queueCampaignMessage(tx, {
+      tenantId: w.tenant,
+      conversationId: person.conversation,
+      accountId: person.account,
+      externalMessageId: uuidv7(),
+      text: 'Existing campaign retry',
+    });
+    await tx.execute(sql`UPDATE campaign_recipients
+      SET status = 'queued', queued_at = ${iso(NOW)}::timestamptz,
+          message_id = ${queued.id}::uuid, message_sent_at = ${queued.sentAt}::timestamptz
+      WHERE id = ${row.nextId}::uuid`);
+    return queued;
+  });
+
+  expect(
+    await withTenant(w.tenant, (tx) =>
+      prepareCampaignSend(tx, {
+        recipientId: row.nextId,
+        accountId: person.account,
+        now: NOW,
+        retryOf: message.id,
+      }),
+    ),
+  ).toEqual({ kind: 'ready' });
+  expect((await states(row)).enrollment).toEqual({ status: 'active', reason: null });
+  expect((await states(row)).recipients[1]).toMatchObject({
+    status: 'queued',
+    reason: null,
+    message: message.id,
+  });
+  expect((await states(row)).messages).toHaveLength(1);
+});
+
 it('serializes feed, send and reply attribution for the same enrollment across 20 races', async () => {
   for (let i = 0; i < 20; i += 1) {
     const c = await campaign();
@@ -900,7 +913,14 @@ it.each(['optout', 'booking', 'merge'] as const)(
       expect((await states(row)).recipients[1]).toMatchObject({ status: 'pending', reason: null });
       if (change === 'merge') {
         await processPath(path, row);
-        expect((await states(row)).enrollment).toEqual({ status: 'active', reason: null });
+        // Owner decision pending: use the safer option until enrollment migration is decided.
+        expect((await states(row)).enrollment).toEqual({ status: 'stopped', reason: 'merged' });
+        expect((await states(row)).recipients[1]).toMatchObject({
+          status: 'skipped',
+          reason: 'merged',
+          message: null,
+        });
+        expect((await states(row)).messages).toEqual([]);
       } else await assertStop(path, row, change === 'optout' ? 'opted_out' : 'booked');
     }
   },

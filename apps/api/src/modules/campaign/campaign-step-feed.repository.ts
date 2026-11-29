@@ -18,7 +18,6 @@ import { accountBelongsToTenant } from '../channel/channel-account.repository.js
 import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
 import {
   COUNTS_AS_SENT,
-  lineageStepReached,
   MAX_WAITING_PER_ACCOUNT,
   msOf,
   skipPendingRecipient,
@@ -26,7 +25,7 @@ import {
   QUEUED_FRESH,
 } from './campaign-feed.repository.js';
 import { contactFacts } from './segment-preview.repository.js';
-import { evaluateEnrollmentStop } from './campaign-enrollment-stop.repository.js';
+import { evaluateEnrollmentStop, stopEnrollment } from './campaign-enrollment-stop.repository.js';
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -157,14 +156,9 @@ export async function feedStepOne(
   const c = campaign.rows[0];
   if (c?.status !== 'running') return 'stopped';
 
-  const account = await tx.execute<{ lifecycle: string }>(
-    sql`SELECT lifecycle FROM channel_accounts WHERE id = ${r.account}::uuid`,
-  );
-  if (account.rows[0]?.lifecycle !== 'active')
-    return skipPendingRecipient(tx, recipientId, 'channel_removed');
-
-  const owner = await tx.execute<{ customer: string }>(sql`SELECT
-      coalesce(merged_into_id, id)::text AS customer FROM customers
+  const owner = await tx.execute<{ customer: string; merged: boolean }>(sql`SELECT
+      coalesce(merged_into_id, id)::text AS customer,
+      merged_into_id IS NOT NULL AS merged FROM customers
     WHERE id = ${r.customer}::uuid FOR NO KEY UPDATE`);
   const customerId = owner.rows[0]?.customer;
   if (customerId === undefined) return 'gone';
@@ -172,17 +166,22 @@ export async function feedStepOne(
   const enrollment = await tx.execute<{
     status: string;
     stopReason: string | null;
-    sourceKey: string;
-    triggerType:
-      'appointment_completed' | 'new_customer' | 'birthday' | 'reactivation' | 'segment_entry';
-  }>(sql`SELECT status, stop_reason AS "stopReason", source_key AS "sourceKey",
-      trigger_type AS "triggerType"
+  }>(sql`SELECT status, stop_reason AS "stopReason"
     FROM campaign_enrollments
     WHERE id = ${r.enrollment}::uuid AND campaign_id = ${campaignId}::uuid FOR UPDATE`);
   const e = enrollment.rows[0];
   if (e === undefined) return 'gone';
   if (e.status !== 'active')
     return e.stopReason === null ? 'gone' : skipPendingRecipient(tx, recipientId, e.stopReason);
+  if (owner.rows[0]?.merged === true) {
+    await stopEnrollment(tx, r.enrollment, 'merged', campaignId);
+    return 'skipped';
+  }
+  const account = await tx.execute<{ lifecycle: string }>(
+    sql`SELECT lifecycle FROM channel_accounts WHERE id = ${r.account}::uuid`,
+  );
+  if (account.rows[0]?.lifecycle !== 'active')
+    return skipPendingRecipient(tx, recipientId, 'channel_removed');
   const stopReason = await evaluateEnrollmentStop(tx, {
     campaignId,
     enrollmentId: r.enrollment,
@@ -193,9 +192,6 @@ export async function feedStepOne(
     const skipped = await skipPendingRecipient(tx, recipientId, stopReason);
     return skipped === 'gone' ? 'skipped' : skipped;
   }
-  if (await lineageStepReached(tx, campaignId, customerId, e.sourceKey, r.stepNo))
-    return skipPendingRecipient(tx, recipientId, 'merged');
-
   const optedOut = await isCustomerOptedOut(tx, customerId);
 
   const waiting = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n

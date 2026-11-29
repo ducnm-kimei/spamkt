@@ -660,7 +660,7 @@ it('does not send a birthday first step on the day after its due date', async ()
   expect(gw.commands).toHaveLength(0);
 });
 
-it('lineage matching is per step and source key', async () => {
+it('an enrollment on a merged-away profile does not stop the kept profile enrollment', async () => {
   const gw = gateway();
   const first = await target({ stepNo: 1 });
   const child = uuidv7();
@@ -680,31 +680,13 @@ it('lineage matching is per step and source key', async () => {
         ${first.conversationId}, 'sent', ${childEnrollment}, 1, now(), now(), ${uuidv7()}, now(), now())`);
   });
   expect(await run(first.recipientId)).toBeNull();
-  expect(await recipient(first.recipientId)).toMatchObject({ status: 'skipped', reason: 'merged' });
-  // The per-step lineage guard skips this recipient while the oldest enrollment stays active.
+  expect(await recipient(first.recipientId)).toMatchObject({ status: 'sent' });
+  // Only enrollments owned by the kept profile participate in duplicate-source evaluation.
   expect(
     await w.rows(sql`SELECT status, stop_reason AS reason FROM campaign_enrollments
       WHERE id = ${first.enrollmentId}::uuid`),
   ).toEqual([{ status: 'active', reason: null }]);
-  expect(gw.commands).toHaveLength(0);
-
-  const secondRecipientId = uuidv7();
-  const secondExt = uuidv5(
-    `${first.campaignId.toLowerCase()}/${first.enrollmentId.toLowerCase()}/2`,
-    uuidv5.URL,
-  ).toLowerCase();
-  ownKeys(w.accA, secondExt);
-  await withTenant(w.tenant, (tx) =>
-    tx.execute(sql`INSERT INTO campaign_recipients
-    (id, tenant_id, campaign_id, channel_account_id, customer_id, conversation_id, status,
-      enrollment_id, step_no, due_at, queued_at)
-    VALUES (${secondRecipientId}, ${w.tenant}, ${first.campaignId}, ${w.accA},
-      ${first.customerId}, ${first.conversationId}, 'queued', ${first.enrollmentId}, 2,
-      ${new Date(NOW - MIN).toISOString()}::timestamptz, now())`),
-  );
-  expect(await run(secondRecipientId)).toBeNull();
   expect(gw.commands).toHaveLength(1);
-  expect(gw.commands[0]!.command.externalMessageId).toBe(secondExt);
 });
 
 it('does not block a birthday enrollment from a different year in merged lineage', async () => {
