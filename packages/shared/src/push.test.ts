@@ -178,18 +178,20 @@ describe('personal notification settings (S3-14c)', () => {
     'campaign_pending_approval',
     'campaign_decided',
     'campaign_auto_paused',
+    'campaign_ending',
+    'campaign_ended',
   ];
-  it('accepts all twelve disableable kinds', () => {
+  it('accepts all fourteen disableable kinds', () => {
     const settings = { ...NOTIFICATION_SETTINGS_DEFAULTS, kindsDisabled: allDisableable };
     expect(notificationSettingsSchema.parse(settings)).toEqual(settings);
   });
-  it('enforces the twelve-entry limit', () => {
+  it('enforces the fourteen-entry limit', () => {
     const parsed = notificationSettingsSchema.safeParse({
       ...NOTIFICATION_SETTINGS_DEFAULTS,
       kindsDisabled: [...allDisableable, 'message'],
     });
     expect(parsed.error?.issues).toContainEqual(
-      expect.objectContaining({ code: 'too_big', maximum: 12, path: ['kindsDisabled'] }),
+      expect.objectContaining({ code: 'too_big', maximum: 14, path: ['kindsDisabled'] }),
     );
   });
   it('defaults to push on and quiet hours off, accepting null times', () => {

@@ -195,7 +195,9 @@
         "appointments_affected": "Có lịch hẹn bị ảnh hưởng bởi ca làm",
         "campaign_pending_approval": "Có chiến dịch chờ duyệt",
         "campaign_decided": "Chiến dịch của bạn đã có kết quả duyệt",
-        "campaign_auto_paused": "Chiến dịch tự tạm dừng do tỉ lệ lỗi cao"
+        "campaign_auto_paused": "Chiến dịch tự tạm dừng do tỉ lệ lỗi cao",
+        "campaign_ending": "Chiến dịch sắp kết thúc",
+        "campaign_ended": "Chiến dịch đã kết thúc"
       }
     },
     "mobileNav": {

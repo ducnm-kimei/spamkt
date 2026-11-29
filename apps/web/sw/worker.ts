@@ -37,6 +37,8 @@ export const PUSH_KINDS: readonly string[] = [
   'campaign_pending_approval',
   'campaign_decided',
   'campaign_auto_paused',
+  'campaign_ending',
+  'campaign_ended',
 ];
 export const APPOINTMENT_KINDS: readonly string[] = [
   'appointment_pending',
@@ -54,6 +56,8 @@ export const CAMPAIGN_KINDS: readonly string[] = [
   'campaign_pending_approval',
   'campaign_decided',
   'campaign_auto_paused',
+  'campaign_ending',
+  'campaign_ended',
 ];
 export const PUSH_TITLE_MAX = 80;
 export const PUSH_BODY_MAX = 160;
@@ -100,6 +104,8 @@ export const CLICK_PATHS = new Map<string, (id: string) => string>([
   ['campaign_pending_approval', () => '/'],
   ['campaign_decided', () => '/'],
   ['campaign_auto_paused', () => '/'],
+  ['campaign_ending', () => '/'],
+  ['campaign_ended', () => '/'],
 ]);
 const FALLBACK_PATH = '/';
 

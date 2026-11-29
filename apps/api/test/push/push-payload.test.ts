@@ -58,6 +58,8 @@ describe('push kinds', () => {
       'campaign_pending_approval',
       'campaign_decided',
       'campaign_auto_paused',
+      'campaign_ending',
+      'campaign_ended',
     ]);
     expect(NOTIFICATION_PUSH_KINDS).toEqual(PUSH_SETTING_KINDS);
   });
@@ -299,6 +301,8 @@ describe('buildCampaignPayload', () => {
     campaign_pending_approval: 'Có campaign chờ duyệt',
     campaign_decided: 'Campaign của bạn đã được xử lý',
     campaign_auto_paused: 'Có campaign tự tạm dừng',
+    campaign_ending: 'Có campaign sắp kết thúc',
+    campaign_ended: 'Có campaign đã kết thúc',
   } as const;
 
   it.each(CAMPAIGN_PUSH_KINDS)('%s: exactly v, kind, id, title, body', (kind) => {

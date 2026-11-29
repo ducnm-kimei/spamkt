@@ -8,6 +8,7 @@ import {
   applyCampaignTransition,
   stopActiveEnrollments,
 } from './campaign-transition.repository.js';
+import { CAMPAIGN_ENDING_LEAD_MS, endingMark, enqueueCampaignNotify } from './campaign-notify.js';
 import { lockCampaign } from './campaign-outcome.repository.js';
 import { enqueueCampaignDispatch, enqueueCampaignTick } from './campaign-schedule.repository.js';
 
@@ -47,6 +48,12 @@ export function createCampaignTickHandlers(deps: { now?: () => number } = {}): J
           await stopActiveEnrollments(tx, campaignId, 'campaign_ended');
           return;
         }
+
+        // S7-12: once per ends_at, from 3 days before it; the mark is ends_at, so an extension
+        // (a new ends_at) opens a new notice. The job re-checks the campaign when it runs.
+        const endsAtMs = Date.parse(row.endsAt);
+        if (endsAtMs - now() <= CAMPAIGN_ENDING_LEAD_MS)
+          await enqueueCampaignNotify(tx, campaignId, 'campaign_ending', endingMark(endsAtMs));
 
         // A late tick (worker or relay outage) jumps to the current slot instead of replaying each
         // missed hour: one feeder per campaign, not one per missed slot.

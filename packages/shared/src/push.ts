@@ -73,6 +73,9 @@ export const CAMPAIGN_PUSH_KINDS = [
   'campaign_pending_approval',
   'campaign_decided',
   'campaign_auto_paused',
+  // S7-12: continuous campaigns: 3 days before ends_at (once per ends_at) and when it ended.
+  'campaign_ending',
+  'campaign_ended',
 ] as const;
 export const PUSH_DISABLEABLE_KINDS = [
   ...PUSH_SETTING_KINDS,

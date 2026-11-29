@@ -6102,7 +6102,9 @@
               "appointments_affected",
               "campaign_pending_approval",
               "campaign_decided",
-              "campaign_auto_paused"
+              "campaign_auto_paused",
+              "campaign_ending",
+              "campaign_ended"
             ],
             "type": "string"
           },
@@ -6161,7 +6163,9 @@
                 "appointments_affected",
                 "campaign_pending_approval",
                 "campaign_decided",
-                "campaign_auto_paused"
+                "campaign_auto_paused",
+                "campaign_ending",
+                "campaign_ended"
               ],
               "type": "string"
             },

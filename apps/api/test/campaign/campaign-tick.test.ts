@@ -245,7 +245,12 @@ it('writes a slot feeder and next tick once across repeated and concurrent deliv
   await Promise.all([runTick(id, 1, slot, at), runTick(id, 1, slot, at)]);
 
   const records = await jobs(id);
-  expect(records.map((job) => job.type).sort()).toEqual(['campaign.dispatch', 'campaign.tick']);
+  // S7-12: ends_at is inside the 3-day lead, so the single campaign_ending notice is queued too.
+  expect(records.map((job) => job.type).sort()).toEqual([
+    'campaign.dispatch',
+    'campaign.notify',
+    'campaign.tick',
+  ]);
   const dispatch = records.find((job) => job.type === 'campaign.dispatch')!;
   const tick = records.find((job) => job.type === 'campaign.tick')!;
   expect(Object.keys(dispatch.data)).toEqual(['campaignId']);
@@ -281,6 +286,7 @@ it('continues one millisecond before ends_at, then completes once at ends_at and
   expect((await campaignState(id))[0]).toMatchObject({ status: 'running', version: 1 });
   expect((await jobs(id)).map((job) => job.type).sort()).toEqual([
     'campaign.dispatch',
+    'campaign.notify',
     'campaign.tick',
   ]);
 
@@ -327,7 +333,10 @@ it('continues one millisecond before ends_at, then completes once at ends_at and
     { id: recipientIds[2], status: 'queued', reason: null, decided: false },
   ].sort((a, b) => a.id.localeCompare(b.id));
   expect(recipientRows).toEqual(expectedRecipients);
-  expect(await jobs(end)).toEqual([]);
+  // Completion queues only the campaign_ended notice: no tick and no feeder.
+  expect((await jobs(end)).map((job) => [job.type, job.data.kind])).toEqual([
+    ['campaign.notify', 'campaign_ended'],
+  ]);
 });
 
 it('a continuous dispatch racing campaign completion cannot queue a recipient', async () => {

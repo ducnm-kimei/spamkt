@@ -49,13 +49,27 @@ type CampaignState = {
   createdBy: string | null;
   status: string;
   version: number;
+  endsAtS: number | null;
 };
+
+/** S7-12: campaign_ending is sent once per ends_at; its "version" is ends_at in whole epoch seconds,
+ * so job id and dedupe key follow ends_at (an extension makes a new mark) and not the row version. */
+export const CAMPAIGN_ENDING_LEAD_MS = 3 * 24 * 60 * 60 * 1000;
+export const endingMark = (endsAtMs: number) => Math.floor(endsAtMs / 1000);
 
 async function stillCurrent(tx: Tx, c: CampaignState, kind: CampaignNotifyKind, version: number) {
   if (kind === 'campaign_pending_approval') {
     return c.status === 'pending_approval' && c.version === version;
   }
   if (kind === 'campaign_auto_paused') return c.status === 'auto_paused';
+  if (kind === 'campaign_ending') {
+    if (c.status !== 'running' || c.endsAtS === null || c.endsAtS !== version) return false;
+    const { rows } = await tx.execute(
+      sql`SELECT 1 WHERE ${c.endsAtS}::float8 > extract(epoch FROM clock_timestamp())`,
+    );
+    return rows.length > 0;
+  }
+  if (kind === 'campaign_ended') return c.status === 'completed';
   if (c.status === 'draft') return false;
   const { rows } = await tx.execute(sql`SELECT 1 FROM campaign_status_history
     WHERE campaign_id = ${c.id}::uuid AND from_status = 'pending_approval'
@@ -109,7 +123,8 @@ async function notifyCampaign(
   const { campaignId, kind, version } = input;
   const { rows } = await tx.execute<CampaignState>(sql`
     SELECT id::text AS id, branch_id::text AS "branchId", created_by::text AS "createdBy",
-      status, version FROM campaigns WHERE id = ${campaignId}::uuid`);
+      status, version, floor(extract(epoch FROM ends_at))::float8 AS "endsAtS"
+    FROM campaigns WHERE id = ${campaignId}::uuid`);
   const campaign = rows[0];
   if (!campaign || !(await stillCurrent(tx, campaign, kind, version))) return;
   const dedupeKey = `${kind}:${campaignId}:${version}`;

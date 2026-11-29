@@ -411,6 +411,8 @@ describe('notification schemas (S3-07c)', () => {
       'campaign_pending_approval',
       'campaign_decided',
       'campaign_auto_paused',
+      'campaign_ending',
+      'campaign_ended',
     ]);
   });
   it('the query: limit 1..50, default 20, an optional cursor, nothing else', () => {

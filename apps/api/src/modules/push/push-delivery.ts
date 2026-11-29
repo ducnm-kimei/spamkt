@@ -166,6 +166,8 @@ const CAMPAIGN_TOPIC_CODE: Readonly<Record<CampaignPushKind, string>> = {
   campaign_pending_approval: 'cp',
   campaign_decided: 'cd',
   campaign_auto_paused: 'ca',
+  campaign_ending: 'ce',
+  campaign_ended: 'cn',
 };
 /** Web Push topic (<= 32 base64url-safe chars). Schedule targets: kind code + 30 hex of the id,
  * so two kinds about one branch do not replace each other at the push service. */
