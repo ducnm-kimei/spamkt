@@ -12,6 +12,14 @@ import {
   validateCampaignTemplate,
 } from '@spamkt/shared';
 import type { Me } from '@/lib/auth/use-me';
+import {
+  emptyContinuous,
+  triggerErrors,
+  triggerFromSaved,
+  type CampaignKind,
+  type ContinuousDraft,
+  type ContinuousError,
+} from './continuous';
 import type { Campaign } from './model';
 
 export const WIZARD_STEPS = [
@@ -35,7 +43,7 @@ export const STEP_LABEL: Record<
   'xac-nhan': 'confirm',
 };
 
-/** Every field is a string; '' = unset. */
+/** Text inputs use strings; '' = unset. Broadcast drafts omit continuous. */
 export interface WizardDraft {
   name: string;
   branchId: string;
@@ -44,6 +52,7 @@ export interface WizardDraft {
   template: string;
   startDate: string;
   startTime: string;
+  continuous?: ContinuousDraft;
 }
 
 export function emptyWizardDraft(branchId: string): WizardDraft {
@@ -61,10 +70,24 @@ export function emptyWizardDraft(branchId: string): WizardDraft {
 export function draftFromCampaign(
   c: Pick<
     Campaign,
-    'name' | 'branchId' | 'channelAccountId' | 'segmentId' | 'template' | 'startsAt'
+    | 'name'
+    | 'branchId'
+    | 'channelAccountId'
+    | 'segmentId'
+    | 'template'
+    | 'startsAt'
+    | 'kind'
+    | 'trigger'
   >,
 ): WizardDraft {
-  return { branchId: c.branchId, channelAccountId: c.channelAccountId, ...savedFields(c) };
+  const draft: WizardDraft = {
+    branchId: c.branchId,
+    channelAccountId: c.channelAccountId,
+    ...savedFields(c),
+  };
+  if (c.kind !== 'broadcast')
+    draft.continuous = { ...emptyContinuous(c.kind), ...triggerFromSaved(c.trigger) };
+  return draft;
 }
 
 export function campaignBranches(me: Pick<Me, 'permissions' | 'branches'>): Me['branches'] {
@@ -76,6 +99,8 @@ export function campaignBranches(me: Pick<Me, 'permissions' | 'branches'>): Me['
 
 export type WizardAction =
   | { type: 'set'; patch: Partial<Omit<WizardDraft, 'branchId'>> }
+  | { type: 'kind'; kind: CampaignKind }
+  | { type: 'continuous'; patch: Partial<ContinuousDraft> }
   | { type: 'branch'; branchId: string }
   | { type: 'reset'; draft: WizardDraft }
   /** Replace the editable fields with the server copy (after a 409); branch and account stay. */
@@ -85,9 +110,27 @@ export function wizardReducer(state: WizardDraft, action: WizardAction): WizardD
   switch (action.type) {
     case 'set':
       return { ...state, ...action.patch };
+    case 'kind': {
+      if (action.kind === (state.continuous?.kind ?? 'broadcast')) return state;
+      if (action.kind !== 'broadcast')
+        return { ...state, continuous: emptyContinuous(action.kind) };
+      const broadcast = { ...state };
+      delete broadcast.continuous;
+      return broadcast;
+    }
+    case 'continuous':
+      return state.continuous
+        ? { ...state, continuous: { ...state.continuous, ...action.patch } }
+        : state;
     case 'branch':
       if (action.branchId === state.branchId) return state;
-      return { ...state, branchId: action.branchId, channelAccountId: '', segmentId: '' };
+      return {
+        ...state,
+        branchId: action.branchId,
+        channelAccountId: '',
+        segmentId: '',
+        ...(state.continuous ? { continuous: { ...state.continuous, serviceIds: [] } } : {}),
+      };
     case 'reset':
       return action.draft;
     case 'load':
@@ -108,6 +151,7 @@ export function sendWindowOf(
 }
 
 export type WizardError =
+  | ContinuousError
   | 'name'
   | 'branch'
   | 'account'
@@ -144,9 +188,11 @@ export function stepErrors(step: WizardStep, d: WizardDraft, ctx: WizardContext)
       if (nameLength < 1 || nameLength > 120) errors.push('name');
       if (d.branchId === '') errors.push('branch');
       if (d.channelAccountId === '') errors.push('account');
+      if (d.continuous) errors.push(...triggerErrors(d.continuous));
       return errors;
     }
     case 'doi-tuong':
+      if (d.continuous && d.continuous.triggerType !== 'segment_entry') return [];
       return d.segmentId === '' ? ['segment'] : [];
     case 'noi-dung': {
       const result = validateCampaignTemplate(d.template);

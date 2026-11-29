@@ -730,6 +730,25 @@
         "drip": "Chuỗi tin theo hành trình",
         "reactivation": "Kết nối lại khách lâu chưa đến"
       },
+      "trigger": {
+        "label": "Kích hoạt",
+        "appointment_completed": "Hoàn thành dịch vụ",
+        "birthday": "Sinh nhật",
+        "new_customer": "Khách mới",
+        "segment_entry": "Vào segment",
+        "reactivation": "Khách lâu chưa quay lại",
+        "soon": "Sắp có",
+        "services": "Dịch vụ",
+        "allServices": "Mọi dịch vụ",
+        "servicesLoadFailed": "Không tải được dịch vụ. Chọn Mọi dịch vụ hoặc thử lại sau.",
+        "delay": "Độ trễ",
+        "unitHour": "giờ",
+        "unitDay": "ngày",
+        "inactiveDays": "Số ngày chưa quay lại",
+        "inactiveHint": "Mặc định 60 ngày.",
+        "birthdayHint": "Gửi vào ngày sinh nhật của khách.",
+        "segmentEntryHint": "Chọn segment ở bước Đối tượng."
+      },
       "branch": "Cơ sở",
       "account": "Tài khoản Zalo gửi",
       "accountPlaceholder": "Chọn tài khoản Zalo",
@@ -793,7 +812,11 @@
         "templateCharacter": "Nội dung có ký tự không hợp lệ.",
         "startMissing": "Chọn ngày và giờ bắt đầu.",
         "startPast": "Giờ bắt đầu phải sau thời điểm hiện tại.",
-        "startOutsideWindow": "Giờ bắt đầu nằm ngoài khung giờ gửi."
+        "startOutsideWindow": "Giờ bắt đầu nằm ngoài khung giờ gửi.",
+        "servicesNone": "Chọn ít nhất một dịch vụ hoặc Mọi dịch vụ.",
+        "delayAppointment": "Độ trễ từ 1 giờ đến 30 ngày.",
+        "delayNewCustomer": "Độ trễ từ 1 giờ đến 7 ngày.",
+        "inactiveInvalid": "Số ngày từ 30 đến 365."
       }
     },
     "errors": {

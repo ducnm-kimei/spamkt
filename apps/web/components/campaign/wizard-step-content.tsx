@@ -61,7 +61,10 @@ export function WizardStepContent({
     branchName,
     linkLabel: t('linkLabel'),
   });
-  const describedBy = [`${id}-count`, ...errors.map((e) => `${id}-${e}`)].join(' ');
+  const contentErrors = errors.filter((e): e is Extract<WizardError, `template${string}`> =>
+    e.startsWith('template'),
+  );
+  const describedBy = [`${id}-count`, ...contentErrors.map((e) => `${id}-${e}`)].join(' ');
 
   return (
     <div className="flex flex-col gap-4">
@@ -74,7 +77,7 @@ export function WizardStepContent({
           id={id}
           rows={6}
           value={draft.template}
-          aria-invalid={errors.length > 0 || undefined}
+          aria-invalid={contentErrors.length > 0 || undefined}
           aria-describedby={describedBy}
           onChange={(e) => dispatch({ type: 'set', patch: { template: e.target.value } })}
           className={cn(
@@ -86,7 +89,7 @@ export function WizardStepContent({
         <p id={`${id}-count`} className="self-end text-sm text-ink-muted">
           {t('count', { n: [...draft.template].length, max: CAMPAIGN_TEMPLATE_MAX })}
         </p>
-        {errors.map((e) => (
+        {contentErrors.map((e) => (
           <FieldError key={e} id={`${id}-${e}`} show text={t(`errors.${e}`)} />
         ))}
       </div>

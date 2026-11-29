@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { emptyContinuous } from '../lib/campaign/continuous';
 import {
   campaignBranches,
   canSaveDraft,
@@ -186,7 +187,14 @@ describe('campaign wizard: draft state', () => {
     [null, '', ''],
     ['x', '', ''],
   ])('prefills a campaign starting at %s in Vietnam time', (startsAt, startDate, startTime) => {
-    const campaign = { ...saved, branchId: uid(2), channelAccountId: uid(5), startsAt };
+    const campaign = {
+      ...saved,
+      branchId: uid(2),
+      channelAccountId: uid(5),
+      startsAt,
+      kind: 'broadcast' as const,
+      trigger: null,
+    };
     expect(draftFromCampaign(campaign)).toEqual({
       name: saved.name,
       branchId: uid(2),
@@ -198,7 +206,13 @@ describe('campaign wizard: draft state', () => {
     });
   });
   it('takes a separate saved snapshot with the current version and editable fields', () => {
-    const campaign = { ...saved, branchId: uid(2), channelAccountId: uid(5) };
+    const campaign = {
+      ...saved,
+      branchId: uid(2),
+      channelAccountId: uid(5),
+      kind: 'broadcast' as const,
+      trigger: null,
+    };
     const snapshot = savedFromCampaign(campaign);
     expect(snapshot).toEqual(saved);
     expect(snapshot).not.toBe(campaign);
@@ -262,6 +276,112 @@ describe('campaign wizard: draft state', () => {
       permissions: (scope ? { 'campaign.create': scope } : {}) as Record<string, typeof NONE>,
     };
     expect(campaignBranches(me).map((b) => b.id)).toEqual(ids);
+  });
+});
+
+describe('campaign wizard: continuous draft', () => {
+  it('selects a continuous kind, preserves the same kind, and drops the key for broadcast', () => {
+    expect(wizardReducer(valid, { type: 'kind', kind: 'broadcast' })).toBe(valid);
+    const event = wizardReducer(valid, { type: 'kind', kind: 'event' });
+    expect(event).toEqual({ ...valid, continuous: emptyContinuous('event') });
+    expect(wizardReducer(event, { type: 'kind', kind: 'event' })).toBe(event);
+    const drip = wizardReducer(event, { type: 'kind', kind: 'drip' });
+    expect(drip.continuous).toEqual(emptyContinuous('drip'));
+    expect(wizardReducer(drip, { type: 'kind', kind: 'broadcast' })).toEqual(valid);
+    expect(wizardReducer(drip, { type: 'kind', kind: 'broadcast' })).not.toHaveProperty(
+      'continuous',
+    );
+    expect(emptyWizardDraft(uid(2))).not.toHaveProperty('continuous');
+  });
+
+  it('patches only an existing continuous draft', () => {
+    const action = { type: 'continuous', patch: { delayValue: '2' } } as const;
+    expect(wizardReducer(valid, action)).toBe(valid);
+    const continuous = emptyContinuous('event');
+    const event = { ...valid, continuous };
+    expect(wizardReducer(event, action)).toEqual({
+      ...event,
+      continuous: { ...continuous, delayValue: '2' },
+    });
+    expect(continuous.delayValue).toBe('1');
+  });
+
+  it('clears selected services with the branch while retaining the other trigger fields', () => {
+    const event = {
+      ...valid,
+      continuous: {
+        ...emptyContinuous('event'),
+        serviceMode: 'some' as const,
+        serviceIds: [uid(40)],
+      },
+    };
+    expect(wizardReducer(event, { type: 'branch', branchId: uid(3) })).toEqual({
+      ...event,
+      branchId: uid(3),
+      channelAccountId: '',
+      segmentId: '',
+      continuous: { ...event.continuous, serviceIds: [] },
+    });
+    expect(wizardReducer(event, { type: 'branch', branchId: valid.branchId })).toBe(event);
+  });
+
+  it('appends trigger errors after the existing basics errors', () => {
+    const continuous = { ...emptyContinuous('event'), serviceMode: 'some' as const };
+    expect(stepErrors('loai', { ...valid, continuous }, ctx)).toEqual(['servicesNone']);
+    expect(
+      stepErrors(
+        'loai',
+        {
+          ...valid,
+          name: '',
+          continuous: { ...continuous, serviceMode: 'all', delayValue: '0' },
+        },
+        ctx,
+      ),
+    ).toEqual(['name', 'delayInvalid']);
+  });
+
+  it('requires a segment only for segment entry in a continuous draft', () => {
+    const drip = { ...emptyContinuous('drip'), triggerType: 'segment_entry' as const };
+    expect(stepErrors('doi-tuong', { ...valid, segmentId: '', continuous: drip }, ctx)).toEqual([
+      'segment',
+    ]);
+    expect(stepErrors('doi-tuong', { ...valid, continuous: drip }, ctx)).toEqual([]);
+    for (const kind of ['event', 'reactivation'] as const) {
+      expect(
+        stepErrors(
+          'doi-tuong',
+          { ...valid, segmentId: '', continuous: emptyContinuous(kind) },
+          ctx,
+        ),
+      ).toEqual([]);
+    }
+  });
+
+  it('restores a drip DTO trigger over its defaults and normalizes nullable broadcast fields', () => {
+    const campaign = {
+      ...saved,
+      branchId: valid.branchId,
+      channelAccountId: valid.channelAccountId,
+      kind: 'drip' as const,
+      trigger: { type: 'new_customer', delayMinutes: 1440 },
+      segmentId: null,
+      template: null,
+    };
+    expect(draftFromCampaign(campaign)).toEqual({
+      ...emptyWizardDraft(valid.branchId),
+      name: saved.name,
+      channelAccountId: valid.channelAccountId,
+      continuous: {
+        ...emptyContinuous('drip'),
+        triggerType: 'new_customer',
+        delayValue: '1',
+        delayUnit: 'day',
+      },
+    });
+    expect(draftFromCampaign({ ...campaign, trigger: { type: 'x' } }).continuous).toEqual(
+      emptyContinuous('drip'),
+    );
   });
 });
 
