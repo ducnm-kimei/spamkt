@@ -30,13 +30,13 @@ import {
   campaignBranches,
   canSaveDraft,
   confirmMode,
-  createBody,
+  createCampaignBody,
   draftFromCampaign,
   draftStartsAt,
   emptyWizardDraft,
   firstInvalidStep,
   nextStep,
-  patchBody,
+  patchCampaignBody,
   prevStep,
   previewMessage,
   savedFromCampaign,
@@ -55,15 +55,19 @@ import { WizardStepAudience } from './wizard-step-audience';
 import { WizardStepBasics } from './wizard-step-basics';
 import { WizardStepContent } from './wizard-step-content';
 import { WizardStepConfirm } from './wizard-step-confirm';
+import { WizardStepEndDate } from './wizard-step-end-date';
 import { WizardStepGuardrails } from './wizard-step-guardrails';
 import { WizardStepSchedule } from './wizard-step-schedule';
+import { WizardStepSequence } from './wizard-step-sequence';
 
 export const ACTIVE_STEPS = WIZARD_STEPS;
 
 /** Errors of a step show once the user typed into it (content, schedule) or after Tiếp tục. */
 const startedTyping = (s: WizardStep, d: WizardDraft) =>
-  (s === 'noi-dung' && d.template !== '') ||
-  (s === 'lich' && (d.startDate !== '' || d.startTime !== ''));
+  (s === 'noi-dung' &&
+    (d.continuous ? d.continuous.steps.some((step) => step.template !== '') : d.template !== '')) ||
+  (s === 'lich' &&
+    (d.continuous ? d.continuous.endDate !== '' : d.startDate !== '' || d.startTime !== ''));
 
 export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Campaign }>) {
   const t = useTranslations('campaign.wizard');
@@ -188,7 +192,7 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
       intent === 'confirm'
         ? startsAtIso(draft.startDate, draft.startTime)
         : draftStartsAt(draft, context);
-    const body = saved === null ? null : patchBody(saved, draft, startsAt);
+    const body = saved === null ? null : patchCampaignBody(saved, draft, startsAt);
     saving.current = intent;
     setBusy(intent);
     const editsAtStart = edits.current;
@@ -200,7 +204,7 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
         const dto =
           saved !== null && body !== null
             ? await patch.mutateAsync({ id: saved.id, body })
-            : await create.mutateAsync(createBody(draft, startsAt));
+            : await create.mutateAsync(createCampaignBody(draft, startsAt));
         persisted = savedFromCampaign(dto);
         setSaved(persisted);
       }
@@ -331,28 +335,46 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
             />
           ) : null}
           {step === 'noi-dung' ? (
-            <WizardStepContent
-              draft={draft}
-              dispatch={dispatch}
-              errors={errorsOf('noi-dung')}
-              branchName={branchName}
-              sampleName={preview?.sample?.[0]?.name ?? null}
-            />
+            draft.continuous ? (
+              <WizardStepSequence
+                continuous={draft.continuous}
+                dispatch={dispatch}
+                errors={errorsOf('noi-dung')}
+              />
+            ) : (
+              <WizardStepContent
+                draft={draft}
+                dispatch={dispatch}
+                errors={errorsOf('noi-dung')}
+                branchName={branchName}
+                sampleName={preview?.sample?.[0]?.name ?? null}
+              />
+            )
           ) : null}
           {step === 'lich' ? (
-            <WizardStepSchedule
-              draft={draft}
-              dispatch={dispatch}
-              errors={errorsOf('lich')}
-              window={sendWindow}
-              defaultWindow={!canReadSettings || settings.isError}
-              nowMs={ctx.nowMs}
-            />
+            draft.continuous ? (
+              <WizardStepEndDate
+                continuous={draft.continuous}
+                dispatch={dispatch}
+                errors={errorsOf('lich')}
+                nowMs={ctx.nowMs}
+              />
+            ) : (
+              <WizardStepSchedule
+                draft={draft}
+                dispatch={dispatch}
+                errors={errorsOf('lich')}
+                window={sendWindow}
+                defaultWindow={!canReadSettings || settings.isError}
+                nowMs={ctx.nowMs}
+              />
+            )
           ) : null}
           {step === 'hang-rao' ? (
             <WizardStepGuardrails
               rules={settings.data ?? CAMPAIGN_SETTINGS_DEFAULTS}
               isDefault={!settings.data || !canReadSettings || settings.isError}
+              continuous={draft.continuous !== undefined}
             />
           ) : null}
           {step === 'xac-nhan' ? (
@@ -434,7 +456,7 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
           </div>
           {saveAllowed || resubmit ? null : (
             <p id={hintId} className="text-sm text-ink-muted">
-              {t('draftHint')}
+              {t(draft.continuous ? 'draftHintContinuous' : 'draftHint')}
             </p>
           )}
         </form>

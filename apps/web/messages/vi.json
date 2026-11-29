@@ -610,7 +610,13 @@
       "optOut": "Loại khách trong danh sách không nhận",
       "unfriended": "Hạn mức thấp hơn cho khách chưa kết bạn",
       "autoPause": "Tự tạm dừng khi lỗi vượt {pct}%",
-      "none": "Chưa chụp quy tắc (campaign chưa gửi duyệt)"
+      "none": "Chưa chụp quy tắc (campaign chưa gửi duyệt)",
+      "continuous": {
+        "oncePerCampaign": "Mỗi khách tối đa một lượt mỗi campaign (sinh nhật: mỗi năm)",
+        "stopChain": "Dừng chuỗi khi khách trả lời, đặt lịch qua link, từ chối nhận, rời segment hoặc hồ sơ được gộp",
+        "lateStep": "Tin quá 24 giờ so với mốc dự kiến bị bỏ, không gửi dồn",
+        "endDate": "Tự kết thúc vào ngày kết thúc; gia hạn cần duyệt lại"
+      }
     },
     "actor": { "system": "Hệ thống", "self": "Bạn", "staff": "Nhân viên" },
     "historyReason": {
@@ -773,6 +779,18 @@
       "previewEmpty": "Nhập nội dung hợp lệ để xem trước.",
       "linkLabel": "[link đặt lịch]",
       "noImage": "Campaign hiện chỉ gửi chữ, chưa gửi ảnh.",
+      "sequence": {
+        "step": "Bước {n}",
+        "after": "Khoảng cách (ngày)",
+        "add": "+ Thêm bước",
+        "remove": "Xóa bước {n}",
+        "maxSteps": "Tối đa 5 bước.",
+        "diagram": "Sơ đồ các bước",
+        "day": "Ngày {day} · Bước {n}"
+      },
+      "endDate": "Ngày kết thúc",
+      "endDaysLeft": "còn {n} ngày",
+      "endNote": "Bắt đầu khi được duyệt hoặc lên lịch. Kết thúc vào cuối ngày này; gia hạn cần duyệt lại.",
       "startDate": "Ngày bắt đầu",
       "startTime": "Giờ bắt đầu (giờ Việt Nam)",
       "timePlaceholder": "Chọn giờ",
@@ -780,6 +798,7 @@
       "windowDefault": "Khung giờ của spa có thể hẹp hơn; giờ ngoài khung sẽ bị từ chối.",
       "saveDraft": "Lưu nháp",
       "draftHint": "Cần tên, cơ sở, Zalo, segment và nội dung để lưu nháp.",
+      "draftHintContinuous": "Cần tên, cơ sở, Zalo, kích hoạt, nội dung và ngày kết thúc để lưu nháp.",
       "draftSaved": "Đã lưu nháp.",
       "viewDraft": "Xem campaign",
       "locked": "Không đổi được cơ sở và tài khoản Zalo sau khi đã lưu.",
@@ -816,7 +835,11 @@
         "servicesNone": "Chọn ít nhất một dịch vụ hoặc Mọi dịch vụ.",
         "delayAppointment": "Độ trễ từ 1 giờ đến 30 ngày.",
         "delayNewCustomer": "Độ trễ từ 1 giờ đến 7 ngày.",
-        "inactiveInvalid": "Số ngày từ 30 đến 365."
+        "inactiveInvalid": "Số ngày từ 30 đến 365.",
+        "stepDelay": "Chuỗi cần 2–5 bước, cách 0–60 ngày.",
+        "endMissing": "Cần chọn ngày kết thúc.",
+        "endTooEarly": "Ngày kết thúc phải sau hôm nay.",
+        "endTooLate": "Ngày kết thúc tối đa 90 ngày."
       }
     },
     "errors": {

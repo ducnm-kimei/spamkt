@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest';
-import { emptyContinuous } from '../lib/campaign/continuous';
+import { campaignContinuousCreateSchema, campaignContinuousPatchSchema } from '@spamkt/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { emptyContinuous, type ContinuousKind } from '../lib/campaign/continuous';
 import {
   campaignBranches,
   canSaveDraft,
   confirmMode,
   createBody,
+  createCampaignBody,
   draftFromCampaign,
   draftStartsAt,
   emptyWizardDraft,
@@ -13,6 +15,7 @@ import {
   localToday,
   nextStep,
   patchBody,
+  patchCampaignBody,
   prevStep,
   previewMessage,
   savedFromCampaign,
@@ -54,6 +57,11 @@ const saved: SavedCampaign = {
   template: 'Chào {ten_khach}',
   startsAt: null,
 };
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW);
+});
+afterEach(() => vi.useRealTimers());
 
 describe('campaign wizard: time', () => {
   it('lists the default send window in 30-minute slots', () => {
@@ -443,6 +451,202 @@ describe('campaign wizard: request bodies', () => {
       template: 'X',
     });
     expect(createBody(valid, undefined).startsAt).toBeNull();
+  });
+});
+
+describe('campaign wizard: continuous content and persistence', () => {
+  function continuousDraft(kind: ContinuousKind = 'event'): WizardDraft {
+    const continuous = emptyContinuous(kind);
+    return {
+      ...valid,
+      segmentId: '',
+      template: '',
+      startDate: '',
+      startTime: '',
+      continuous: {
+        ...continuous,
+        endDate: '2027-02-25',
+        steps: continuous.steps.map((s) => ({ ...s, template: 'Chào {ten_khach}' })),
+      },
+    };
+  }
+  function snapshot(d: WizardDraft): SavedCampaign {
+    const body = createCampaignBody(d, null);
+    if (body.kind === 'broadcast') throw new Error('Expected continuous body');
+    return {
+      ...saved,
+      name: d.name,
+      segmentId: d.segmentId,
+      template: '',
+      config: { trigger: body.trigger, steps: body.steps, endsAt: body.endsAt },
+    };
+  }
+
+  it.each(['event', 'drip', 'reactivation'] as const)('creates a strict %s draft body', (kind) => {
+    const d = continuousDraft(kind);
+    if (kind === 'drip') {
+      d.segmentId = uid(6);
+      d.continuous!.triggerType = 'segment_entry';
+      d.continuous!.steps[1]!.delayDays = '2';
+    }
+    const body = createCampaignBody({ ...d, name: ' Chăm sóc ' }, '2026-12-01T02:00:00Z');
+    expect(campaignContinuousCreateSchema.safeParse(body).success).toBe(true);
+    expect(body).toEqual({
+      name: 'Chăm sóc',
+      branchId: valid.branchId,
+      channelAccountId: valid.channelAccountId,
+      kind,
+      ...(kind === 'drip' ? { segmentId: uid(6) } : {}),
+      trigger:
+        kind === 'drip'
+          ? { type: 'segment_entry' }
+          : kind === 'reactivation'
+            ? { type: 'reactivation', inactiveDays: 60 }
+            : { type: 'appointment_completed', serviceIds: null, delayMinutes: 1440 },
+      steps:
+        kind === 'drip'
+          ? [
+              { delayDays: 0, template: 'Chào {ten_khach}' },
+              { delayDays: 2, template: 'Chào {ten_khach}' },
+            ]
+          : [{ delayDays: 0, template: 'Chào {ten_khach}' }],
+      endsAt: '2027-02-25T16:59:00.000Z',
+    });
+    expect(body).not.toHaveProperty('startsAt');
+    expect(body).not.toHaveProperty('template');
+  });
+
+  it('preserves the broadcast request builders', () => {
+    expect(createCampaignBody(valid, null)).toEqual(createBody(valid, null));
+    expect(patchCampaignBody(saved, valid, null)).toEqual(patchBody(saved, valid, null));
+  });
+
+  it('requires valid content, delays and an end date before saving continuous drafts', () => {
+    const event = continuousDraft();
+    expect(canSaveDraft(event, ctx)).toBe(true);
+    expect(stepErrors('lich', event, ctx)).toEqual([]);
+    expect(stepErrors('noi-dung', { ...event, continuous: emptyContinuous('event') }, ctx)).toEqual(
+      ['templateEmpty'],
+    );
+    const drip = continuousDraft('drip');
+    const c = drip.continuous!;
+    expect(
+      stepErrors(
+        'noi-dung',
+        {
+          ...drip,
+          continuous: { ...c, steps: [c.steps[0]!, { delayDays: '0', template: '{xyz}' }] },
+        },
+        ctx,
+      ),
+    ).toEqual(['templateVariable']);
+    for (const steps of [[c.steps[0]!], [c.steps[0]!, { delayDays: '61', template: '' }]]) {
+      expect(stepErrors('noi-dung', { ...drip, continuous: { ...c, steps } }, ctx)).toEqual([
+        'stepDelay',
+      ]);
+    }
+    const noEnd = { ...event, continuous: { ...event.continuous!, endDate: '' } };
+    expect(stepErrors('lich', noEnd, ctx)).toEqual(['endMissing']);
+    expect(canSaveDraft(noEnd, ctx)).toBe(false);
+    expect(() => createCampaignBody(noEnd, null)).toThrow();
+    expect(canSaveDraft({ ...event, name: '' }, ctx)).toBe(false);
+  });
+
+  it('patches only changed continuous fields using the stored version', () => {
+    const d = continuousDraft();
+    const s = snapshot(d);
+    const c = d.continuous!;
+    expect(patchCampaignBody(s, d, null)).toBeNull();
+    const cases = [
+      [
+        { ...d, name: ' Mới ' },
+        { version: 3, name: 'Mới' },
+      ],
+      [
+        { ...d, continuous: { ...c, delayValue: '2' } },
+        {
+          version: 3,
+          trigger: { type: 'appointment_completed', serviceIds: null, delayMinutes: 2880 },
+        },
+      ],
+      [
+        { ...d, continuous: { ...c, endDate: '2027-02-26' } },
+        { version: 3, endsAt: '2027-02-26T16:59:00.000Z' },
+      ],
+    ] as const;
+    for (const [draft, expected] of cases) {
+      const body = patchCampaignBody(s, draft, undefined);
+      expect(body).toEqual(expected);
+      expect(campaignContinuousPatchSchema.safeParse(body).success).toBe(true);
+    }
+    const reordered = {
+      ...s,
+      config: {
+        ...s.config!,
+        trigger: { delayMinutes: 1440, serviceIds: null, type: 'appointment_completed' },
+        endsAt: '2027-02-25T08:00:00Z',
+      },
+    };
+    expect(patchCampaignBody(reordered, d, '2026-12-02T02:00:00Z')).toBeNull();
+    const clear = patchCampaignBody({ ...s, segmentId: uid(6) }, d, null);
+    expect(clear).toEqual({ version: 3, segmentId: null });
+    expect(campaignContinuousPatchSchema.safeParse(clear).success).toBe(true);
+    expect(() => patchCampaignBody(s, { ...d, continuous: { ...c, endDate: '' } }, null)).toThrow();
+  });
+
+  it('patches changed drip steps without leaking broadcast fields', () => {
+    const d = continuousDraft('drip');
+    const s = snapshot(d);
+    const c = d.continuous!;
+    const changed = {
+      ...d,
+      continuous: { ...c, steps: [c.steps[0]!, { ...c.steps[1]!, delayDays: '2' }] },
+    };
+    const body = patchCampaignBody(s, changed, '2026-12-02T02:00:00Z');
+    expect(body).toEqual({
+      version: 3,
+      steps: [
+        { delayDays: 0, template: 'Chào {ten_khach}' },
+        { delayDays: 2, template: 'Chào {ten_khach}' },
+      ],
+    });
+    expect(campaignContinuousPatchSchema.safeParse(body).success).toBe(true);
+  });
+
+  it.each([
+    ['2027-02-25T16:59:00.000Z', '2027-02-25'],
+    ['2027-02-25T17:00:00.000Z', '2027-02-26'],
+  ])('restores content and the local end date for %s', (endsAt, endDate) => {
+    const d = continuousDraft('drip');
+    const s = snapshot(d);
+    const config = {
+      trigger: { type: 'appointment_completed', serviceIds: null, delayMinutes: 1440 },
+      steps: [
+        { delayDays: 3, template: 'Một' },
+        { delayDays: 7, template: 'Hai' },
+      ],
+      endsAt,
+    };
+    const campaign = {
+      ...s,
+      branchId: d.branchId,
+      channelAccountId: d.channelAccountId,
+      kind: 'drip' as const,
+      ...config,
+    };
+    const restored = draftFromCampaign(campaign);
+    const expected = {
+      ...d.continuous!,
+      endDate,
+      steps: [
+        { delayDays: '3', template: 'Một' },
+        { delayDays: '7', template: 'Hai' },
+      ],
+    };
+    expect(restored.continuous).toEqual(expected);
+    const saved = savedFromCampaign(campaign);
+    expect(saved.config).toEqual(config);
+    expect(wizardReducer(d, { type: 'load', saved }).continuous).toEqual(expected);
   });
 });
 
