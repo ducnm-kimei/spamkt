@@ -729,10 +729,11 @@ it('skips a kept profile step already sent in a merged lineage and sends its lat
   expect(gw.commands[0]!.command.externalMessageId).toBe(nextExternalMessageId);
 });
 
-it('skips a birthday enrollment from a different year when its same step reached a merged profile', async () => {
+it('sends a birthday enrollment after a prior year reached a merged profile outside seven days', async () => {
   const birthday = await target({ stepNo: 1, sourceKey: 'birthday:2026', triggerType: 'birthday' });
   const oldBirthdayCustomer = uuidv7();
   const oldBirthday = uuidv7();
+  const oldSentAt = new Date(NOW - 365 * DAY_MS).toISOString();
   await withTenant(w.tenant, async (tx) => {
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
         merged_into_id, merged_at)
@@ -746,16 +747,63 @@ it('skips a birthday enrollment from a different year when its same step reached
         channel_account_id, customer_id, conversation_id, status, enrollment_id, step_no, due_at,
         queued_at, message_id, message_sent_at, decided_at)
       VALUES (${uuidv7()}, ${w.tenant}, ${birthday.campaignId}, ${w.accA}, ${oldBirthdayCustomer},
-        ${birthday.conversationId}, 'sent', ${oldBirthday}, 1, now(), now(), ${uuidv7()}, now(), now())`);
+        ${birthday.conversationId}, 'sent', ${oldBirthday}, 1, ${oldSentAt}::timestamptz,
+        ${oldSentAt}::timestamptz, ${uuidv7()}, ${oldSentAt}::timestamptz, ${oldSentAt}::timestamptz)`);
   });
   const birthdayGateway = gateway();
   expect(await run(birthday.recipientId)).toBeNull();
   expect(await recipient(birthday.recipientId)).toMatchObject({
-    status: 'skipped',
-    reason: 'merged',
+    status: 'sent',
+    reason: null,
+    messageId: expect.any(String),
   });
-  expect(birthdayGateway.commands).toHaveLength(0);
+  expect(birthdayGateway.commands).toHaveLength(1);
+  expect(await messagesOf(birthday.conversationId)).toHaveLength(1);
 });
+
+it.each([
+  ['recent send', NOW - MIN],
+  ['prior-year send', NOW - 365 * DAY_MS],
+] as const)(
+  'sends birthday:2027 after the same customer sent birthday:2026 (%s)',
+  async (_name, sentAt) => {
+    const birthday = await target({
+      stepNo: 1,
+      sourceKey: 'birthday:2027',
+      triggerType: 'birthday',
+    });
+    const oldBirthday = uuidv7();
+    const oldRecipient = uuidv7();
+    const oldSentAt = new Date(sentAt).toISOString();
+    await withTenant(w.tenant, async (tx) => {
+      await tx.execute(sql`INSERT INTO campaign_enrollments (id, tenant_id, campaign_id,
+        customer_id, source_key, trigger_type, anchor_at, status, current_step, ended_at)
+      VALUES (${oldBirthday}, ${w.tenant}, ${birthday.campaignId}, ${birthday.customerId},
+        'birthday:2026', 'birthday', ${oldSentAt}::timestamptz, 'completed', 1,
+        ${oldSentAt}::timestamptz)`);
+      await tx.execute(sql`INSERT INTO campaign_recipients (id, tenant_id, campaign_id,
+        channel_account_id, customer_id, conversation_id, status, enrollment_id, step_no, due_at,
+        queued_at, message_id, message_sent_at, decided_at)
+      VALUES (${oldRecipient}, ${w.tenant}, ${birthday.campaignId}, ${w.accA}, ${birthday.customerId},
+        ${birthday.conversationId}, 'sent', ${oldBirthday}, 1, ${oldSentAt}::timestamptz,
+        ${oldSentAt}::timestamptz, ${uuidv7()}, ${oldSentAt}::timestamptz, ${oldSentAt}::timestamptz)`);
+    });
+
+    const gw = gateway();
+    expect(await run(birthday.recipientId)).toBeNull();
+    expect(await recipient(birthday.recipientId)).toMatchObject({
+      status: 'sent',
+      reason: null,
+      messageId: expect.any(String),
+    });
+    expect(await recipient(oldRecipient)).toMatchObject({ status: 'sent', reason: null });
+    expect(gw.commands).toHaveLength(1);
+    expect(gw.commands[0]!.command.externalMessageId).toBe(birthday.externalMessageId);
+    expect(await messagesOf(birthday.conversationId)).toEqual([
+      expect.objectContaining({ ext: birthday.externalMessageId, status: 'sent' }),
+    ]);
+  },
+);
 
 it('a continuous final result does not complete its campaign', async () => {
   const gw = gateway();

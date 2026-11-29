@@ -10,6 +10,7 @@ import {
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
+import { COUNTS_AS_SENT } from './campaign-feed.repository.js';
 import { whereFragment } from './segment-preview.repository.js';
 
 const milliseconds = (column: string) => sql.raw(`(extract(epoch FROM ${column}) * 1000)::float8`);
@@ -34,10 +35,16 @@ export async function stopEnrollment(
 }
 
 /** Whether another recipient of this exact campaign step may already have reached Zalo through
- * another profile in the recipient's merged lineage (decision 42). */
+ * another profile in the recipient's merged lineage within the weekly cap window (decision 42). */
 export async function lineageStepAlreadyReached(
   tx: Tx,
-  input: { campaignId: string; customerId: string; stepNo: number; recipientId: string },
+  input: {
+    campaignId: string;
+    customerId: string;
+    stepNo: number;
+    recipientId: string;
+    now: number;
+  },
 ): Promise<boolean> {
   const { rows } = await tx.execute<{ found: boolean }>(sql`WITH RECURSIVE lineage(id) AS (
       SELECT coalesce(c.merged_into_id, c.id) FROM customers c
@@ -50,7 +57,9 @@ export async function lineageStepAlreadyReached(
       WHERE r.campaign_id = ${input.campaignId}::uuid
         AND r.step_no = ${input.stepNo}
         AND r.customer_id IN (SELECT id FROM lineage)
-        AND r.status IN ('queued', 'sent')
+        AND r.customer_id <> ${input.customerId}::uuid
+        AND r.message_id IS NOT NULL AND ${COUNTS_AS_SENT('r.')}
+        AND r.queued_at >= to_timestamp(${input.now} / 1000.0) - interval '7 days'
         AND r.id <> ${input.recipientId}::uuid
     ) AS found`);
   return rows[0]?.found === true;

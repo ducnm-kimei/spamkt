@@ -369,6 +369,7 @@ export async function prepareCampaignSend(
       customerId: resolvedCustomerId,
       stepNo: stepNo!,
       recipientId,
+      now,
     }))
   )
     return skip('merged');

@@ -673,14 +673,47 @@ it.each(['feed', 'send'] as const)(
   },
 );
 
-it.each(['feed', 'send'] as const)(
-  'skips a kept profile step already sent in its merged lineage without stopping the enrollment at %s',
-  async (path) => {
+it.each(
+  (
+    [
+      ['sent', 'sent', null, true, 60_000, true],
+      ['queued with a message', 'queued', null, true, 60_000, true],
+      ['ambiguous failure', 'failed', 'unknown', true, 60_000, true],
+      ['expired with a message', 'skipped', 'send_expired', true, 60_000, true],
+      ['queued without a message', 'queued', null, false, 60_000, false],
+      ['definitely unsent failure', 'failed', 'not_connected', true, 60_000, false],
+      ['expired without a message', 'skipped', 'send_expired', false, 60_000, false],
+      ['sent at the seven-day boundary', 'sent', null, true, 7 * DAY, true],
+      ['queued just outside seven days', 'sent', null, true, 7 * DAY + 1, false],
+    ] as const
+  ).flatMap(([name, status, reason, hasMessage, age, reached]) =>
+    (['feed', 'send'] as const).map(
+      (path) => [name, path, status, reason, hasMessage, age, reached] as const,
+    ),
+  ),
+)(
+  'handles %s on another merged profile at %s without stopping the kept enrollment',
+  async (_name, path, status, reason, hasMessage, age, reached) => {
     const c = await campaign();
     const kept = await customer();
     const merged = await customer();
     const mergedRow = await enrollment(c, merged);
     const keptRow = await enrollment(c, kept);
+    await w.exec(
+      `UPDATE campaign_recipients SET status = $2, reason_code = $3,
+         queued_at = $4::timestamptz, message_id = $5::uuid, message_sent_at = $6::timestamptz,
+         decided_at = CASE WHEN $2 = 'queued' THEN NULL ELSE $7::timestamptz END
+       WHERE id = $1::uuid`,
+      [
+        mergedRow.firstId,
+        status,
+        reason,
+        iso(NOW - age),
+        hasMessage ? mergedRow.sentMessageId : null,
+        hasMessage ? iso(NOW - 60_000) : null,
+        iso(NOW - 60_000),
+      ],
+    );
     await w.exec(`UPDATE campaign_enrollments SET current_step = 1 WHERE id = $1::uuid`, [
       keptRow.id,
     ]);
@@ -692,42 +725,35 @@ it.each(['feed', 'send'] as const)(
       [keptRow.firstId],
     );
     await merge(kept.id, merged.id);
+    await w.exec(
+      `UPDATE conversations SET last_inbound_at = CASE WHEN id = $1::uuid
+         THEN $3::timestamptz ELSE $4::timestamptz END
+       WHERE id IN ($1::uuid, $2::uuid)`,
+      [kept.conversation, merged.conversation, iso(NOW - 2 * DAY), iso(NOW - 3 * DAY)],
+    );
 
-    if (path === 'feed') {
-      expect(
-        await withTenant(w.tenant, (tx) =>
-          feedStepOne(tx, {
-            campaignId: c,
-            recipientId: keptRow.firstId,
-            rules: RULES,
-            now: NOW,
-          }),
-        ),
-      ).toBe('skipped');
-    } else {
-      await w.exec(
-        `UPDATE campaign_recipients SET status = 'queued', queued_at = $2::timestamptz
-         WHERE id = $1::uuid`,
-        [keptRow.firstId, iso(NOW)],
-      );
-      expect(
-        await withTenant(w.tenant, (tx) =>
-          prepareCampaignSend(tx, {
-            recipientId: keptRow.firstId,
-            accountId: kept.account,
-            now: NOW,
-            checkOnly: true,
-          }),
-        ),
-      ).toEqual({ kind: 'dropped' });
-    }
+    const result = await processPath(path, { ...keptRow, nextId: keptRow.firstId });
+    if (reached) expect(result).toEqual(path === 'feed' ? 'skipped' : { kind: 'dropped' });
+    else
+      expect(result).toEqual({
+        kind: 'send',
+        messageId: expect.any(String),
+        sentAt: expect.any(String),
+      });
 
-    expect((await states(keptRow)).enrollment).toEqual({ status: 'active', reason: null });
-    expect((await states(keptRow)).recipients).toEqual([
-      expect.objectContaining({ id: keptRow.firstId, status: 'skipped', reason: 'merged' }),
+    const snapshot = await states(keptRow);
+    expect(snapshot.enrollment).toEqual({ status: 'active', reason: null });
+    expect(snapshot.recipients).toEqual([
+      expect.objectContaining({
+        id: keptRow.firstId,
+        status: reached ? 'skipped' : 'queued',
+        reason: reached ? 'merged' : null,
+        message: reached ? null : expect.any(String),
+      }),
       expect.objectContaining({ id: keptRow.nextId, status: 'pending', reason: null }),
     ]);
-    expect((await states(mergedRow)).recipients[0]).toMatchObject({ status: 'sent' });
+    expect(snapshot.messages).toHaveLength(reached ? 0 : 1);
+    expect((await states(mergedRow)).recipients[0]).toMatchObject({ status, reason });
   },
 );
 

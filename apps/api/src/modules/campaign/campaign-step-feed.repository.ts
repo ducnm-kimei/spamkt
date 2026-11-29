@@ -202,6 +202,7 @@ export async function feedStepOne(
       customerId,
       stepNo: r.stepNo,
       recipientId,
+      now,
     })
   )
     return skipPendingRecipient(tx, recipientId, 'merged');
