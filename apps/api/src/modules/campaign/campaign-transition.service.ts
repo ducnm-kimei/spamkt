@@ -251,13 +251,18 @@ export class CampaignTransitionService {
       if (row.kind !== 'broadcast') {
         if (submit) requireContinuousAvailable(row.kind, row.trigger);
       } else await m.before?.(tx, p, row);
+      const set = setOf(m.to, actor.userId);
+      // campaigns_starts_at requires a start in pending_approval. First activation replaces
+      // this provisional value with its approval time; an approved campaign keeps its start.
+      if (submit && row.kind !== 'broadcast' && row.startsAt === null)
+        set.push(sql`starts_at = clock_timestamp()`);
       const saved = await applyCampaignTransition(tx, this.audit, {
         row,
         to: m.to,
         version: body.data.version,
         actorUserId: actor.userId,
         reasonCode: m.to === 'paused' ? 'manual' : null,
-        set: setOf(m.to, actor.userId),
+        set,
         audit: { action: AUDIT_OF[m.to] },
         context: c,
       });

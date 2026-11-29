@@ -558,16 +558,17 @@ describe('S7-06g continuous read data and privacy', () => {
     const f = await fixture();
     await enrollment(f, await customer(f));
     const before = await snapshot();
+    const enabled = [...shared.ENABLED_CONTINUOUS_TRIGGERS];
     for (const key of ['owner', 'mc', 'ma2', 'sa', 'mb', 'foreign', 'noPlan'] as const) {
       await preview(key, f);
       await list(key, f);
     }
     expect(await snapshot()).toEqual(before);
-    expect(shared.ENABLED_CONTINUOUS_TRIGGERS).toEqual([]);
+    expect(shared.ENABLED_CONTINUOUS_TRIGGERS).toEqual(enabled);
   });
 });
 
-describe('S7-06g strict HTTP inputs and the closed activation gate', () => {
+describe('S7-06g strict HTTP inputs and producer activation gates', () => {
   it.each(SELECTORS)(
     'rejects caller selector %s at the root, trigger and every step',
     async (key) => {
@@ -691,56 +692,63 @@ describe('S7-06g strict HTTP inputs and the closed activation gate', () => {
     expect(codeOf(await list('owner', await fixture(), `?${query}`))).toBe('400 BAD_REQUEST');
   });
 
-  it('keeps valid continuous create/edit/submit/approve/schedule/resume unavailable after successful reads', async () => {
+  it('opens enabled create/edit/submit/approve/schedule/resume after successful reads', async () => {
     const f = await fixture();
     await enrollment(f, await customer(f));
     ok(await preview('owner', f));
     ok(await list('owner', f));
-    let before = await snapshot();
+    const enabled = [...shared.ENABLED_CONTINUOUS_TRIGGERS];
     for (const mode of MODES) {
-      expect(
-        codeOf(
-          await w.call('owner', 'POST', '/campaigns', {
-            ...body(f),
-            name: 'Continuous remains closed',
-            ...mode,
-            steps: Array.from({ length: mode.kind === 'drip' ? 2 : 1 }, (_, delayDays) => ({
-              delayDays,
-              template: 'Hello',
-            })),
-            endsAt: new Date(Date.now() + 30 * DAY).toISOString(),
-          }),
-        ),
-      ).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
+      const before = await snapshot();
+      const reply = await w.call('owner', 'POST', '/campaigns', {
+        ...body(f),
+        name: 'Continuous producer rollout',
+        ...mode,
+        steps: Array.from({ length: mode.kind === 'drip' ? 2 : 1 }, (_, delayDays) => ({
+          delayDays,
+          template: 'Hello',
+        })),
+        endsAt: new Date(Date.now() + 30 * DAY).toISOString(),
+      });
+      if (shared.isCampaignTriggerAvailable(mode.trigger.type)) {
+        expect(codeOf(reply)).toBe('201');
+        expect(json(reply.text)).toMatchObject({
+          kind: mode.kind,
+          trigger: mode.trigger,
+          status: 'draft',
+        });
+      } else {
+        expect(codeOf(reply)).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
+        expect(await snapshot()).toEqual(before);
+      }
     }
-    expect(await snapshot()).toEqual(before);
     for (const [state, action] of [
       ['draft', 'submit'],
       ['pending_approval', 'approve'],
       ['draft', 'schedule'],
       ['paused', 'resume'],
     ]) {
-      await w.force(f.id, state!);
-      before = await snapshot();
-      expect(
-        codeOf(await w.call('owner', 'POST', `/campaigns/${f.id}/${action}`, { version: 1 })),
-      ).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
-      expect(await snapshot()).toEqual(before);
+      const target = await fixture();
+      await w.force(target.id, state!);
+      const reply = await w.call('owner', 'POST', `/campaigns/${target.id}/${action}`, {
+        version: 1,
+      });
+      expect(codeOf(reply)).toBe('200');
+      expect(json(reply.text)).toMatchObject({
+        status: action === 'submit' ? 'pending_approval' : 'running',
+        version: 2,
+      });
     }
     await w.force(f.id, 'running');
-    before = await snapshot();
-    expect(
-      codeOf(
-        await w.call('owner', 'PATCH', `/campaigns/${f.id}`, {
-          version: 1,
-          steps: [
-            { delayDays: 0, template: 'Changed' },
-            { delayDays: 1, template: 'Changed' },
-          ],
-        }),
-      ),
-    ).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
-    expect(await snapshot()).toEqual(before);
-    expect(shared.ENABLED_CONTINUOUS_TRIGGERS).toEqual([]);
+    const edit = await w.call('owner', 'PATCH', `/campaigns/${f.id}`, {
+      version: 1,
+      steps: [
+        { delayDays: 0, template: 'Changed' },
+        { delayDays: 1, template: 'Changed' },
+      ],
+    });
+    expect(codeOf(edit)).toBe('200');
+    expect(json(edit.text)).toMatchObject({ status: 'pending_approval', version: 2 });
+    expect(shared.ENABLED_CONTINUOUS_TRIGGERS).toEqual(enabled);
   }, 30_000);
 });

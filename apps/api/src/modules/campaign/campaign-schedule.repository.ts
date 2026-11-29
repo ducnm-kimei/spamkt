@@ -159,7 +159,8 @@ export async function activateContinuous(
     // Resume is no approval: the approved window stands, but an ended campaign cannot restart.
     if (endsAt === null || !(endsAt > now)) throw fail(422, C.END_DATE_INVALID);
   } else {
-    const startsAt = row.startsAt === null ? now : Date.parse(row.startsAt);
+    const startsAt =
+      row.approvedAt === null || row.startsAt === null ? now : Date.parse(row.startsAt);
     const end = shared.checkCampaignEndDate({ activationAt: now, startsAt, endsAt });
     if (!end.ok) throw fail(422, end.code);
   }
@@ -190,7 +191,8 @@ export async function activateContinuous(
       sql`filter_snapshot = ${filter === null ? null : JSON.stringify(filter.filter)}::jsonb,
         filter_version = ${filter?.filterVersion ?? null}::int,
         rules_snapshot = ${JSON.stringify(rules)}::jsonb, approved_by = ${actorUserId}::uuid,
-        approved_at = ${at}::timestamptz, starts_at = COALESCE(starts_at, ${at}::timestamptz),
+        approved_at = ${at}::timestamptz, starts_at = CASE WHEN approved_at IS NULL
+          THEN ${at}::timestamptz ELSE COALESCE(starts_at, ${at}::timestamptz) END,
         edited_since_approval = false, rejection_reason = NULL`,
     );
     if (input.linkOrigin !== undefined) set.push(sql`link_origin = ${input.linkOrigin}`);

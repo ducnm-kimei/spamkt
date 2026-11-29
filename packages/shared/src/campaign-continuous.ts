@@ -50,8 +50,12 @@ const triggersByKind: Readonly<Record<CampaignContinuousKind, readonly CampaignT
   });
 const continuousKind = z.enum(['event', 'drip', 'reactivation']);
 
-// Code-owned rollout: S7-08/S7-09 enable each trigger only with its merged producer.
-export const ENABLED_CONTINUOUS_TRIGGERS: readonly CampaignTriggerType[] = Object.freeze([]);
+// S7-08d/S7-09c: each trigger enabled with its merged producer.
+export const ENABLED_CONTINUOUS_TRIGGERS: readonly CampaignTriggerType[] = Object.freeze([
+  'birthday',
+  'segment_entry',
+  'reactivation',
+]);
 export function isCampaignTriggerAvailable(type: string): boolean {
   return ENABLED_CONTINUOUS_TRIGGERS.some((enabled) => enabled === type);
 }

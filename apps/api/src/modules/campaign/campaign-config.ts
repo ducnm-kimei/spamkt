@@ -23,7 +23,7 @@ const KINDS: readonly string[] = ['event', 'drip', 'reactivation'];
 const isContinuousKind = (kind: string): kind is shared.CampaignContinuousKind =>
   KINDS.includes(kind);
 
-/** Closed rollout gate (ENABLED_CONTINUOUS_TRIGGERS, code-owned; no request/env override). */
+/** Code-owned rollout gate (ENABLED_CONTINUOUS_TRIGGERS; no request/env override). */
 export function requireContinuousAvailable(kind: string, trigger: unknown): void {
   if (!shared.isCampaignKindAvailable(kind, trigger)) throw fail(422, C.CAMPAIGN_KIND_UNAVAILABLE);
 }
@@ -60,6 +60,15 @@ async function validateContinuous(
   }
   if (!(await repo.channelAccountUsable(tx, input.channelAccountId, input.branchId)))
     throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
+  // A valid trigger paired with another kind is unavailable; malformed triggers keep their
+  // semantic validation code below, independently of whether their producer has merged.
+  const parsedTrigger = shared.campaignTriggerSchema.safeParse(input.trigger);
+  if (
+    parsedTrigger.success &&
+    ((input.kind === 'reactivation') !== (parsedTrigger.data.type === 'reactivation') ||
+      (input.kind === 'event' && parsedTrigger.data.type === 'segment_entry'))
+  )
+    requireContinuousAvailable(input.kind, parsedTrigger.data);
   const now = Date.now();
   const r = shared.validateCampaignContinuousConfig(
     {
