@@ -329,33 +329,3 @@ export async function appointmentCandidates(
     ORDER BY history.completed_at, a.id LIMIT ${limit}`);
   return rows;
 }
-
-/** Shared feed/send guard, under campaign -> customer -> enrollment locks. Callers check campaign
- * end and merge first; opt-out and a reply take priority over the source appointment reverting. */
-export async function stopAppointmentEnrollment(
-  tx: Tx,
-  enrollment: { id: string; triggerType: string; appointmentId: string | null; optedOut: boolean },
-): Promise<'opted_out' | 'replied' | 'appointment_reverted' | null> {
-  if (enrollment.triggerType !== 'appointment_completed') return null;
-  let reason: 'opted_out' | 'replied' | 'appointment_reverted' | null = null;
-  if (enrollment.optedOut) reason = 'opted_out';
-  else {
-    const reply = await tx.execute<{ found: boolean }>(sql`SELECT EXISTS (SELECT 1 FROM (
-        SELECT conversation_id, message_sent_at FROM campaign_recipients
-        WHERE enrollment_id = ${enrollment.id}::uuid AND status = 'sent' AND message_sent_at IS NOT NULL
-        ORDER BY step_no DESC LIMIT 1) last_sent
-      JOIN messages m ON m.conversation_id = last_sent.conversation_id
-        AND m.direction = 'inbound' AND m.sent_at >= last_sent.message_sent_at) AS found`);
-    if (reply.rows[0]?.found) reason = 'replied';
-    else {
-      const source = await tx.execute<{ status: string }>(sql`SELECT status FROM appointments
-        WHERE id = ${enrollment.appointmentId}::uuid`);
-      if (source.rows[0]?.status !== 'completed') reason = 'appointment_reverted';
-    }
-  }
-  if (reason !== null)
-    await tx.execute(sql`UPDATE campaign_enrollments SET status = 'stopped', stop_reason = ${reason},
-        ended_at = clock_timestamp(), version = version + 1, updated_at = clock_timestamp()
-      WHERE id = ${enrollment.id}::uuid AND status = 'active'`);
-  return reason;
-}

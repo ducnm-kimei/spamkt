@@ -16,7 +16,6 @@ import type { Tx } from '../../platform/db/index.js';
 import { enqueue, verifyAccount } from '../../platform/queue/index.js';
 import { accountBelongsToTenant } from '../channel/channel-account.repository.js';
 import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
-import { stopIfRebooked } from './campaign-daily.repository.js';
 import {
   COUNTS_AS_SENT,
   lineageStepReached,
@@ -27,7 +26,7 @@ import {
   QUEUED_FRESH,
 } from './campaign-feed.repository.js';
 import { contactFacts } from './segment-preview.repository.js';
-import { stopAppointmentEnrollment } from './campaign-enroll.repository.js';
+import { evaluateEnrollmentStop, stopEnrollment } from './campaign-enrollment-stop.repository.js';
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -153,9 +152,7 @@ export async function feedStepOne(
   const campaign = await tx.execute<{
     status: string;
     trigger: { type: string } | null;
-    endsAt: number | null;
-  }>(sql`SELECT status, trigger,
-      (extract(epoch FROM ends_at) * 1000)::float8 AS "endsAt"
+  }>(sql`SELECT status, trigger
     FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`);
   const c = campaign.rows[0];
   if (c?.status !== 'running') return 'stopped';
@@ -170,47 +167,41 @@ export async function feedStepOne(
     kept: string;
   }>(sql`SELECT coalesce(merged_into_id, id)::text AS kept
     FROM customers WHERE id = ${r.customer}::uuid FOR NO KEY UPDATE`);
-  if (kept.rows[0]?.kept !== r.customer) return skipPendingRecipient(tx, recipientId, 'merged');
 
   const enrollment = await tx.execute<{
     status: string;
     stopReason: string | null;
     sourceKey: string;
-    triggerType: string;
-    appointmentId: string | null;
-    createdAt: number;
+    triggerType:
+      'appointment_completed' | 'new_customer' | 'birthday' | 'reactivation' | 'segment_entry';
   }>(sql`SELECT status, stop_reason AS "stopReason", source_key AS "sourceKey",
-      trigger_type AS "triggerType", appointment_id::text AS "appointmentId",
-      (extract(epoch FROM created_at) * 1000)::float8 AS "createdAt"
+      trigger_type AS "triggerType"
     FROM campaign_enrollments
     WHERE id = ${r.enrollment}::uuid AND campaign_id = ${campaignId}::uuid FOR UPDATE`);
   const e = enrollment.rows[0];
   if (e === undefined) return 'gone';
   if (e.status !== 'active')
     return e.stopReason === null ? 'gone' : skipPendingRecipient(tx, recipientId, e.stopReason);
-  if (
-    e.triggerType === 'reactivation' &&
-    (await stopIfRebooked(tx, {
-      enrollmentId: r.enrollment,
-      customerId: r.customer,
-      createdAtMs: e.createdAt,
-      recipientId,
-    }))
-  )
-    return skipPendingRecipient(tx, recipientId, 'rebooked');
-  if (c.endsAt !== null && now >= c.endsAt)
-    return skipPendingRecipient(tx, recipientId, 'campaign_ended');
+  if (kept.rows[0]?.kept !== r.customer) {
+    await stopEnrollment(tx, r.enrollment, 'merged');
+    const skipped = await skipPendingRecipient(tx, recipientId, 'merged');
+    return skipped === 'gone' ? 'skipped' : skipped;
+  }
+
+  const stopReason = await evaluateEnrollmentStop(tx, {
+    campaignId,
+    enrollmentId: r.enrollment,
+    customerId: r.customer,
+    now,
+  });
+  if (stopReason !== null) {
+    const skipped = await skipPendingRecipient(tx, recipientId, stopReason);
+    return skipped === 'gone' ? 'skipped' : skipped;
+  }
   if (await lineageStepReached(tx, campaignId, r.customer, e.sourceKey, r.stepNo))
     return skipPendingRecipient(tx, recipientId, 'merged');
 
   const optedOut = await isCustomerOptedOut(tx, r.customer);
-  const stopReason = await stopAppointmentEnrollment(tx, {
-    id: r.enrollment,
-    triggerType: e.triggerType,
-    appointmentId: e.appointmentId,
-    optedOut,
-  });
-  if (stopReason !== null) return skipPendingRecipient(tx, recipientId, stopReason);
 
   const waiting = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n
     FROM campaign_recipients WHERE channel_account_id = ${r.account}::uuid

@@ -286,7 +286,9 @@ async function target(options: FixtureOptions = {}): Promise<Fixture> {
   secrets.push(...templateCanaries);
   const customerName = `Canary ${customerId}`;
   secrets.push(customerName);
-  const filter = { createdFrom: '2011-03-11', createdTo: '2011-03-11' };
+  // This fixture exercises send rules unrelated to segment membership. An empty snapshot matches
+  // every active profile; enrollment-stop tests provide restrictive snapshots for left_segment.
+  const filter = {};
   const tenantSettings = await w.rows<{ campaignRules: unknown }>(sql`SELECT
     settings->'campaign' AS "campaignRules" FROM tenants WHERE id = ${w.tenant}::uuid`);
   const rules = effectiveCampaignSettings(tenantSettings[0]?.campaignRules);
@@ -532,6 +534,39 @@ it('uses an enrollment stop reason instead of sending', async () => {
   expect(gw.commands).toHaveLength(0);
 });
 
+it('a customer reply after queueing stops the enrollment before the fake gateway sees a command', async () => {
+  const gw = gateway();
+  const t = await target({ stepNo: 2 });
+  const messageId = uuidv7();
+  const repliedAt = NOW + 1;
+  await withTenant(w.tenant, async (tx) => {
+    await tx.execute(sql`UPDATE campaign_enrollments SET current_step = 2
+      WHERE id = ${t.enrollmentId}::uuid`);
+    await tx.execute(sql`INSERT INTO campaign_recipients (id, tenant_id, campaign_id,
+      channel_account_id, customer_id, conversation_id, status, enrollment_id, step_no, due_at,
+      queued_at, decided_at, message_id, message_sent_at)
+      VALUES (${uuidv7()}, ${w.tenant}, ${t.campaignId}, ${w.accA}, ${t.customerId},
+        ${t.conversationId}, 'sent', ${t.enrollmentId}, 1,
+        ${new Date(NOW - MIN).toISOString()}::timestamptz,
+        ${new Date(NOW - MIN).toISOString()}::timestamptz,
+        ${new Date(NOW - MIN).toISOString()}::timestamptz, ${uuidv7()},
+        ${new Date(NOW - MIN).toISOString()}::timestamptz)`);
+    await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+      channel_account_id, direction, origin, msg_type, content_kind, text, zalo_msg_id, received_at)
+      VALUES (${messageId}, ${w.tenant}, ${new Date(repliedAt).toISOString()}::timestamptz,
+        ${t.conversationId}, ${w.accA}, 'inbound', 'customer', 'webchat', 'text', 'Reply',
+        ${uuidv7()}, ${new Date(repliedAt).toISOString()}::timestamptz)`);
+  });
+  expect(await run(t.recipientId, { now: repliedAt + 1 })).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({ status: 'skipped', reason: 'replied' });
+  expect(
+    await w.rows(sql`SELECT status, stop_reason AS reason FROM campaign_enrollments
+      WHERE id = ${t.enrollmentId}::uuid`),
+  ).toEqual([{ status: 'stopped', reason: 'replied' }]);
+  expect(await messagesOf(t.conversationId)).toEqual([]);
+  expect(gw.commands).toHaveLength(0);
+});
+
 it('skips a completed enrollment as campaign_ended', async () => {
   const gw = gateway();
   const t = await target({ enrollmentStatus: 'completed' });
@@ -646,6 +681,11 @@ it('lineage matching is per step and source key', async () => {
   });
   expect(await run(first.recipientId)).toBeNull();
   expect(await recipient(first.recipientId)).toMatchObject({ status: 'skipped', reason: 'merged' });
+  // The per-step lineage guard skips this recipient while the oldest enrollment stays active.
+  expect(
+    await w.rows(sql`SELECT status, stop_reason AS reason FROM campaign_enrollments
+      WHERE id = ${first.enrollmentId}::uuid`),
+  ).toEqual([{ status: 'active', reason: null }]);
   expect(gw.commands).toHaveLength(0);
 
   const secondRecipientId = uuidv7();

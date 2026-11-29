@@ -32,7 +32,6 @@ import { createCampaignLink, newCampaignLinkToken } from '../booking/booking-lin
 import { queueCampaignMessage } from '../chat/send/outbound.repository.js';
 import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
 import type { CampaignRow } from './campaign.repository.js';
-import { stopIfRebooked } from './campaign-daily.repository.js';
 import { campaignGate } from './campaign-dispatch.repository.js';
 import {
   CAMPAIGN_QUEUED_MAX_MS,
@@ -41,7 +40,7 @@ import {
   lineageStepReached,
 } from './campaign-feed.repository.js';
 import { contactFacts } from './segment-preview.repository.js';
-import { stopAppointmentEnrollment } from './campaign-enroll.repository.js';
+import { evaluateEnrollmentStop, stopEnrollment } from './campaign-enrollment-stop.repository.js';
 
 /** The campaign message key of one recipient (decision 42): UUID v5 of (campaign, customer). */
 export const campaignExternalMessageId = (campaignId: string, customerId: string) =>
@@ -275,30 +274,18 @@ export async function prepareCampaignSend(
   let sourceKey: string | null = null;
   let enrollmentStatus: string | null = null;
   let enrollmentStopReason: EnrollmentStopReason | null = null;
-  let enrollmentTriggerType: string | null = null;
-  let appointmentId: string | null = null;
-  let reactivationCreatedAt: number | null = null;
   if (continuous) {
     const enrollment = await tx.execute<{
       status: string;
       stopReason: EnrollmentStopReason | null;
       sourceKey: string;
-      triggerType: string;
-      appointmentId: string | null;
-      createdAt: number;
-    }>(sql`SELECT status, stop_reason AS "stopReason", source_key AS "sourceKey",
-        trigger_type AS "triggerType", appointment_id::text AS "appointmentId",
-        (extract(epoch FROM created_at) * 1000)::float8 AS "createdAt"
+    }>(sql`SELECT status, stop_reason AS "stopReason", source_key AS "sourceKey"
       FROM campaign_enrollments WHERE id = ${enrollmentId}::uuid FOR UPDATE`);
     const lockedEnrollment = enrollment.rows[0];
     if (lockedEnrollment === undefined) return { kind: 'gone' };
     sourceKey = lockedEnrollment.sourceKey;
     enrollmentStatus = lockedEnrollment.status;
     enrollmentStopReason = lockedEnrollment.stopReason;
-    enrollmentTriggerType = lockedEnrollment.triggerType;
-    appointmentId = lockedEnrollment.appointmentId;
-    if (lockedEnrollment.status === 'active' && lockedEnrollment.triggerType === 'reactivation')
-      reactivationCreatedAt = lockedEnrollment.createdAt;
   }
 
   const held =
@@ -324,18 +311,6 @@ export async function prepareCampaignSend(
   if (campaign.status === 'completed')
     return skip(continuous ? 'campaign_ended' : 'campaign_completed');
   if (r.expired && retryOf === undefined) return skip('send_expired');
-  if (
-    reactivationCreatedAt !== null &&
-    (await stopIfRebooked(tx, {
-      enrollmentId: enrollmentId!,
-      customerId,
-      createdAtMs: reactivationCreatedAt,
-      recipientId,
-    }))
-  ) {
-    enrollmentStatus = 'stopped';
-    enrollmentStopReason = 'rebooked';
-  }
   if (continuous && enrollmentStatus !== 'active')
     return enrollmentStopReason === null ? skip('campaign_ended') : skip(enrollmentStopReason);
   if (continuous && campaign.endsAtMs !== null && campaign.endsAtMs <= now)
@@ -362,7 +337,19 @@ export async function prepareCampaignSend(
   // customer lock, held here): otherwise it was never checked for the profile it now belongs to.
   const thread = await tx.execute<{ customer: string | null }>(sql`SELECT
       customer_id::text AS customer FROM conversations WHERE id = ${r.conversation}::uuid`);
-  if (thread.rows[0]?.customer !== r.customer || customer.merged) return skip('merged');
+  if (thread.rows[0]?.customer !== r.customer || customer.merged) {
+    if (continuous) await stopEnrollment(tx, enrollmentId!, 'merged');
+    return skip('merged');
+  }
+  if (continuous) {
+    const stopReason = await evaluateEnrollmentStop(tx, {
+      campaignId,
+      enrollmentId: enrollmentId!,
+      customerId,
+      now,
+    });
+    if (stopReason !== null) return skip(stopReason);
+  }
   if (continuous && stepNo === null) return skip('steps_changed');
   const template = continuous ? campaign.steps?.[stepNo! - 1]?.template : campaign.template;
   if (template === undefined || template === null) return skip('steps_changed');
@@ -376,15 +363,6 @@ export async function prepareCampaignSend(
   const [facts] = await contactFacts(tx, [r.customer], accountId);
   const lastContact = facts?.lastContactAt ?? null;
   const optedOut = await isCustomerOptedOut(tx, r.customer);
-  if (enrollmentId !== null && enrollmentTriggerType !== null) {
-    const stopReason = await stopAppointmentEnrollment(tx, {
-      id: enrollmentId,
-      triggerType: enrollmentTriggerType,
-      appointmentId,
-      optedOut,
-    });
-    if (stopReason !== null) return skip(stopReason);
-  }
   const decisionInput = {
     now,
     rules: await feedRules(tx, campaign),

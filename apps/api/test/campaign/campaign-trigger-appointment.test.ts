@@ -567,7 +567,7 @@ it.each([
   expect(
     await w.rows(sql`SELECT stop_reason AS reason FROM campaign_enrollments
         WHERE campaign_id = ${c}::uuid`),
-  ).not.toContainEqual({ reason: 'appointment_reverted' });
+  ).toEqual([{ reason: reason === 'campaign_ended' && path === 'send' ? null : reason }]);
 });
 
 it('enrolls once from appointment.completed and records the appointment anchor and due step', async () => {
