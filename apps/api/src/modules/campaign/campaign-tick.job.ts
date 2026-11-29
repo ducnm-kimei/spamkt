@@ -21,7 +21,10 @@ import { enqueueCampaignDispatch, enqueueCampaignTick } from './campaign-schedul
 import {
   appointmentCandidates,
   enrollAppointment,
+  enrollNewCustomer,
+  newCustomerCandidates,
   type AppointmentCandidate,
+  type NewCustomerCandidate,
 } from './campaign-enroll.repository.js';
 
 const audit = new AuditWriter();
@@ -95,32 +98,42 @@ export function createCampaignTickHandlers(
       });
 
       // The durable source scan runs after the tick scheduling transaction commits. Each source is
-      // then enrolled in its own tenant transaction, so a single bad appointment cannot roll back
+      // then enrolled in its own tenant transaction, so a single bad source cannot roll back
       // the next tick or another customer's enrollment.
       const scanAt = now();
       let after: AppointmentCandidate | undefined;
+      let afterCustomer: NewCustomerCandidate | undefined;
       // Rejected candidates do not stay at the head of this tick's scan. Bound work to five pages;
       // the next tick starts a fresh window and retries any transaction that failed here.
       for (let page = 0; page < 5; page += 1) {
-        const candidates: AppointmentCandidate[] = await job.inTenant(async (tx) => {
+        const scan = await job.inTenant(async (tx) => {
           const { rows } = await tx.execute<{
             status: string;
             trigger: { type: string } | null;
             version: number;
           }>(sql`SELECT status, trigger, version FROM campaigns WHERE id = ${campaignId}::uuid`);
           const campaign = rows[0];
-          if (
-            campaign?.status !== 'running' ||
-            campaign.version !== version ||
-            campaign.trigger?.type !== 'appointment_completed'
-          )
-            return [];
-          return appointmentCandidates(tx, campaignId, scanAt, 200, after);
+          if (campaign?.status !== 'running' || campaign.version !== version) return null;
+          if (campaign.trigger?.type === 'appointment_completed')
+            return {
+              type: 'appointment_completed' as const,
+              candidates: await appointmentCandidates(tx, campaignId, scanAt, 200, after),
+            };
+          if (campaign.trigger?.type === 'new_customer')
+            return {
+              type: 'new_customer' as const,
+              candidates: await newCustomerCandidates(tx, campaignId, scanAt, 200, afterCustomer),
+            };
+          return null;
         });
+        if (scan === null) return;
+        const { candidates } = scan;
         for (const candidate of candidates) {
           try {
             const result = await job.inTenant((tx) =>
-              enrollAppointment(tx, campaignId, candidate.id, now()),
+              scan.type === 'new_customer'
+                ? enrollNewCustomer(tx, campaignId, candidate.id, now())
+                : enrollAppointment(tx, campaignId, candidate.id, now()),
             );
             if (result === 'cap') return;
             if (result === 'not_running' || result === 'gone') {
@@ -137,11 +150,11 @@ export function createCampaignTickHandlers(
                   current?.status === 'running' &&
                   current.version === version &&
                   ['event', 'drip'].includes(current.kind) &&
-                  current.trigger?.type === 'appointment_completed'
+                  current.trigger?.type === scan.type
                 );
               });
               if (!campaignStillRunning) return;
-              // A source completed during a pause is rejected, while the remaining sources proceed.
+              // A source from a paused interval is rejected, while the remaining sources proceed.
             }
           } catch {
             // Never log the SQL error, source ids or customer data. The next tick retries this row.
@@ -154,7 +167,9 @@ export function createCampaignTickHandlers(
           }
         }
         if (candidates.length < 200) return;
-        after = candidates[candidates.length - 1];
+        if (scan.type === 'new_customer')
+          afterCustomer = scan.candidates[scan.candidates.length - 1];
+        else after = scan.candidates[scan.candidates.length - 1];
       }
     },
   };
