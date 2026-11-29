@@ -674,6 +674,64 @@ it.each(['feed', 'send'] as const)(
 );
 
 it.each(['feed', 'send'] as const)(
+  'skips a kept profile step already sent in its merged lineage without stopping the enrollment at %s',
+  async (path) => {
+    const c = await campaign();
+    const kept = await customer();
+    const merged = await customer();
+    const mergedRow = await enrollment(c, merged);
+    const keptRow = await enrollment(c, kept);
+    await w.exec(`UPDATE campaign_enrollments SET current_step = 1 WHERE id = $1::uuid`, [
+      keptRow.id,
+    ]);
+    await w.exec(
+      `UPDATE campaign_recipients
+       SET status = 'pending', queued_at = NULL, message_id = NULL, message_sent_at = NULL,
+           decided_at = NULL
+       WHERE id = $1::uuid`,
+      [keptRow.firstId],
+    );
+    await merge(kept.id, merged.id);
+
+    if (path === 'feed') {
+      expect(
+        await withTenant(w.tenant, (tx) =>
+          feedStepOne(tx, {
+            campaignId: c,
+            recipientId: keptRow.firstId,
+            rules: RULES,
+            now: NOW,
+          }),
+        ),
+      ).toBe('skipped');
+    } else {
+      await w.exec(
+        `UPDATE campaign_recipients SET status = 'queued', queued_at = $2::timestamptz
+         WHERE id = $1::uuid`,
+        [keptRow.firstId, iso(NOW)],
+      );
+      expect(
+        await withTenant(w.tenant, (tx) =>
+          prepareCampaignSend(tx, {
+            recipientId: keptRow.firstId,
+            accountId: kept.account,
+            now: NOW,
+            checkOnly: true,
+          }),
+        ),
+      ).toEqual({ kind: 'dropped' });
+    }
+
+    expect((await states(keptRow)).enrollment).toEqual({ status: 'active', reason: null });
+    expect((await states(keptRow)).recipients).toEqual([
+      expect.objectContaining({ id: keptRow.firstId, status: 'skipped', reason: 'merged' }),
+      expect.objectContaining({ id: keptRow.nextId, status: 'pending', reason: null }),
+    ]);
+    expect((await states(mergedRow)).recipients[0]).toMatchObject({ status: 'sent' });
+  },
+);
+
+it.each(['feed', 'send'] as const)(
   'observes opt-out on another merged profile at %s',
   async (path) => {
     const c = await campaign();
@@ -792,7 +850,7 @@ it('a queued recipient rechecks a reply before message creation', async () => {
   expect(snapshot.messages).toEqual([]);
 });
 
-it('does not drop a queued retry of an enrollment whose owner was not merged', async () => {
+it('drops a queued retry when another merged profile already sent that campaign step', async () => {
   const c = await campaign();
   const person = await customer();
   const row = await enrollment(c, person, { createdAt: NOW - 2 * DAY });
@@ -829,14 +887,50 @@ it('does not drop a queued retry of an enrollment whose owner was not merged', a
         retryOf: message.id,
       }),
     ),
-  ).toEqual({ kind: 'ready' });
+  ).toEqual({ kind: 'dropped' });
   expect((await states(row)).enrollment).toEqual({ status: 'active', reason: null });
+  expect((await states(row)).recipients[1]).toMatchObject({
+    status: 'skipped',
+    reason: 'merged',
+    message: message.id,
+  });
+  expect((await states(row)).messages).toHaveLength(1);
+});
+
+it('does not treat the recipient itself as a merged-lineage duplicate on retry', async () => {
+  const c = await campaign();
+  const person = await customer();
+  const row = await enrollment(c, person);
+  const message = await withTenant(w.tenant, async (tx) => {
+    const queued = await queueCampaignMessage(tx, {
+      tenantId: w.tenant,
+      conversationId: person.conversation,
+      accountId: person.account,
+      externalMessageId: uuidv7(),
+      text: 'Existing campaign retry',
+    });
+    await tx.execute(sql`UPDATE campaign_recipients
+      SET status = 'queued', queued_at = ${iso(NOW)}::timestamptz,
+          message_id = ${queued.id}::uuid, message_sent_at = ${queued.sentAt}::timestamptz
+      WHERE id = ${row.nextId}::uuid`);
+    return queued;
+  });
+
+  expect(
+    await withTenant(w.tenant, (tx) =>
+      prepareCampaignSend(tx, {
+        recipientId: row.nextId,
+        accountId: person.account,
+        now: NOW,
+        retryOf: message.id,
+      }),
+    ),
+  ).toEqual({ kind: 'ready' });
   expect((await states(row)).recipients[1]).toMatchObject({
     status: 'queued',
     reason: null,
     message: message.id,
   });
-  expect((await states(row)).messages).toHaveLength(1);
 });
 
 it('serializes feed, send and reply attribution for the same enrollment across 20 races', async () => {

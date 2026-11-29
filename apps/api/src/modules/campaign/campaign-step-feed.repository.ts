@@ -25,7 +25,11 @@ import {
   QUEUED_FRESH,
 } from './campaign-feed.repository.js';
 import { contactFacts } from './segment-preview.repository.js';
-import { evaluateEnrollmentStop, stopEnrollment } from './campaign-enrollment-stop.repository.js';
+import {
+  evaluateEnrollmentStop,
+  lineageStepAlreadyReached,
+  stopEnrollment,
+} from './campaign-enrollment-stop.repository.js';
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -192,6 +196,15 @@ export async function feedStepOne(
     const skipped = await skipPendingRecipient(tx, recipientId, stopReason);
     return skipped === 'gone' ? 'skipped' : skipped;
   }
+  if (
+    await lineageStepAlreadyReached(tx, {
+      campaignId,
+      customerId,
+      stepNo: r.stepNo,
+      recipientId,
+    })
+  )
+    return skipPendingRecipient(tx, recipientId, 'merged');
   const optedOut = await isCustomerOptedOut(tx, customerId);
 
   const waiting = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n

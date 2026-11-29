@@ -26,6 +26,7 @@ import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { findLinkByDigest } from '../../src/modules/booking/public/public-booking.repository.js';
 import { accountOfTenant } from '../../src/modules/channel/channel-account.repository.js';
 import { evaluateCampaign } from '../../src/modules/campaign/campaign-outcome.repository.js';
+import { advanceEnrollment } from '../../src/modules/campaign/campaign-step-feed.repository.js';
 import {
   queueOutboundMessage,
   type SendAccess,
@@ -660,9 +661,16 @@ it('does not send a birthday first step on the day after its due date', async ()
   expect(gw.commands).toHaveLength(0);
 });
 
-it('an enrollment on a merged-away profile does not stop the kept profile enrollment', async () => {
+it('skips a kept profile step already sent in a merged lineage and sends its later step', async () => {
   const gw = gateway();
-  const first = await target({ stepNo: 1 });
+  const first = await target({
+    stepNo: 1,
+    steps: [
+      { delayDays: 0, template: `Step 1 ${CANARY} {ten_khach}` },
+      { delayDays: 0, template: `Step 2 ${CANARY} {co_so}` },
+      { delayDays: 0, template: `Step 3 ${CANARY} {link_dat_lich}` },
+    ],
+  });
   const child = uuidv7();
   await withTenant(w.tenant, async (tx) => {
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
@@ -680,16 +688,48 @@ it('an enrollment on a merged-away profile does not stop the kept profile enroll
         ${first.conversationId}, 'sent', ${childEnrollment}, 1, now(), now(), ${uuidv7()}, now(), now())`);
   });
   expect(await run(first.recipientId)).toBeNull();
-  expect(await recipient(first.recipientId)).toMatchObject({ status: 'sent' });
-  // Only enrollments owned by the kept profile participate in duplicate-source evaluation.
+  expect(await recipient(first.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'merged',
+    messageId: null,
+  });
+  // The duplicate step is skipped, but the kept enrollment remains active.
   expect(
     await w.rows(sql`SELECT status, stop_reason AS reason FROM campaign_enrollments
       WHERE id = ${first.enrollmentId}::uuid`),
   ).toEqual([{ status: 'active', reason: null }]);
+  expect(gw.commands).toHaveLength(0);
+
+  expect(
+    await withTenant(w.tenant, (tx) =>
+      advanceEnrollment(tx, {
+        campaignId: first.campaignId,
+        enrollmentId: first.enrollmentId,
+        now: NOW,
+      }),
+    ),
+  ).toBe('created');
+  const next = (
+    await w.rows<{ id: string }>(sql`SELECT id::text AS id FROM campaign_recipients
+      WHERE enrollment_id = ${first.enrollmentId}::uuid AND step_no = 2`)
+  )[0]!.id;
+  const nextExternalMessageId = uuidv5(
+    `${first.campaignId.toLowerCase()}/${first.enrollmentId.toLowerCase()}/2`,
+    uuidv5.URL,
+  ).toLowerCase();
+  ownKeys(w.accA, nextExternalMessageId);
+  await w.exec(
+    `UPDATE campaign_recipients SET conversation_id = $2, status = 'queued', queued_at = now()
+     WHERE id = $1`,
+    [next, first.conversationId],
+  );
+  expect(await run(next)).toBeNull();
+  expect(await recipient(next)).toMatchObject({ status: 'sent' });
   expect(gw.commands).toHaveLength(1);
+  expect(gw.commands[0]!.command.externalMessageId).toBe(nextExternalMessageId);
 });
 
-it('does not block a birthday enrollment from a different year in merged lineage', async () => {
+it('skips a birthday enrollment from a different year when its same step reached a merged profile', async () => {
   const birthday = await target({ stepNo: 1, sourceKey: 'birthday:2026', triggerType: 'birthday' });
   const oldBirthdayCustomer = uuidv7();
   const oldBirthday = uuidv7();
@@ -710,7 +750,11 @@ it('does not block a birthday enrollment from a different year in merged lineage
   });
   const birthdayGateway = gateway();
   expect(await run(birthday.recipientId)).toBeNull();
-  expect(birthdayGateway.commands).toHaveLength(1);
+  expect(await recipient(birthday.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'merged',
+  });
+  expect(birthdayGateway.commands).toHaveLength(0);
 });
 
 it('a continuous final result does not complete its campaign', async () => {

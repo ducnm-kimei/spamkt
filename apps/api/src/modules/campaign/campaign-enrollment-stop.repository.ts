@@ -33,6 +33,29 @@ export async function stopEnrollment(
       AND status = 'pending'`);
 }
 
+/** Whether another recipient of this exact campaign step may already have reached Zalo through
+ * another profile in the recipient's merged lineage (decision 42). */
+export async function lineageStepAlreadyReached(
+  tx: Tx,
+  input: { campaignId: string; customerId: string; stepNo: number; recipientId: string },
+): Promise<boolean> {
+  const { rows } = await tx.execute<{ found: boolean }>(sql`WITH RECURSIVE lineage(id) AS (
+      SELECT coalesce(c.merged_into_id, c.id) FROM customers c
+      WHERE c.id = ${input.customerId}::uuid
+      UNION
+      SELECT c.id FROM customers c JOIN lineage l ON c.merged_into_id = l.id
+    )
+    SELECT EXISTS (
+      SELECT 1 FROM campaign_recipients r
+      WHERE r.campaign_id = ${input.campaignId}::uuid
+        AND r.step_no = ${input.stepNo}
+        AND r.customer_id IN (SELECT id FROM lineage)
+        AND r.status IN ('queued', 'sent')
+        AND r.id <> ${input.recipientId}::uuid
+    ) AS found`);
+  return rows[0]?.found === true;
+}
+
 /** Evaluates one locked active enrollment against current facts, then persists any stop. */
 export async function evaluateEnrollmentStop(
   tx: Tx,
@@ -128,25 +151,6 @@ export async function evaluateEnrollmentStop(
     }
   }
 
-  // Duplicate sources are decided only among enrollments owned by the surviving profile.
-  // A merged-away owner's enrollment is stopped by feed/send before it can participate here.
-  const chainResult = await tx.execute<{
-    id: string;
-    createdAt: number;
-    sourceKey: string;
-  }>(sql`SELECT e.id::text AS id, ${milliseconds('e.created_at')} AS "createdAt",
-        e.source_key AS "sourceKey"
-    FROM campaign_enrollments e
-    WHERE e.campaign_id = ${input.campaignId}::uuid
-      AND e.customer_id = ${input.customerId}::uuid
-      AND e.status IN ('active', 'completed', 'stopped')
-    ORDER BY e.created_at, e.id`);
-  const chainEnrollments = chainResult.rows.map((row) => ({
-    id: row.id,
-    createdAt: Number(row.createdAt),
-    sourceKey: row.sourceKey,
-  }));
-
   let sourceAppointmentStatus: string | null = null;
   if (enrollment.triggerType === 'appointment_completed' && enrollment.appointmentId !== null) {
     const result = await tx.execute<{ status: string }>(sql`SELECT status FROM appointments
@@ -180,7 +184,7 @@ export async function evaluateEnrollmentStop(
       sourceKey: enrollment.sourceKey,
       triggerType: enrollment.triggerType,
     },
-    chainEnrollments,
+    chainEnrollments: [],
     optedOut,
     lastSentAt: lastSentAt === null ? null : Number(lastSentAt),
     inboundAts,

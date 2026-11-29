@@ -39,7 +39,11 @@ import {
   lineageAlreadyReached,
 } from './campaign-feed.repository.js';
 import { contactFacts } from './segment-preview.repository.js';
-import { evaluateEnrollmentStop, stopEnrollment } from './campaign-enrollment-stop.repository.js';
+import {
+  evaluateEnrollmentStop,
+  lineageStepAlreadyReached,
+  stopEnrollment,
+} from './campaign-enrollment-stop.repository.js';
 
 /** The campaign message key of one recipient (decision 42): UUID v5 of (campaign, customer). */
 export const campaignExternalMessageId = (campaignId: string, customerId: string) =>
@@ -358,6 +362,16 @@ export async function prepareCampaignSend(
   if (thread.rows[0]?.customer !== resolvedCustomerId || (!continuous && lockedOwner.merged))
     return skip('merged');
   if (continuous && stepNo === null) return skip('steps_changed');
+  if (
+    continuous &&
+    (await lineageStepAlreadyReached(tx, {
+      campaignId,
+      customerId: resolvedCustomerId,
+      stepNo: stepNo!,
+      recipientId,
+    }))
+  )
+    return skip('merged');
   const template = continuous ? campaign.steps?.[stepNo! - 1]?.template : campaign.template;
   if (template === undefined || template === null) return skip('steps_changed');
   if (!continuous && (await lineageAlreadyReached(tx, campaignId, resolvedCustomerId)))
