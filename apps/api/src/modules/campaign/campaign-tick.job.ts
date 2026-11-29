@@ -6,6 +6,7 @@ import { sql } from 'drizzle-orm';
 import type { JobHandlers, JobRunner } from '../../platform/queue/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { scanDailySources } from './campaign-daily.scan.js';
+import { reconcileReplies } from './campaign-reply.repository.js';
 import {
   applyCampaignTransition,
   stopActiveEnrollments,
@@ -90,6 +91,9 @@ export function createCampaignTickHandlers(
         return effective;
       });
       if (effective === null) return;
+      await reconcileReplies((fn) => job.inTenant(fn), 100, logger).catch(() => {
+        logger.warn(LOG.requestFailed, { code: 'CAMPAIGN_REPLY_RECONCILE_FAILED', count: 1 });
+      });
       await scanDailySources(job, {
         campaignId,
         version,
