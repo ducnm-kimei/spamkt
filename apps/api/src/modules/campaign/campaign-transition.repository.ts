@@ -87,7 +87,9 @@ export async function applyCampaignTransition(
         ? 'campaign_decided'
         : to === 'auto_paused'
           ? 'campaign_auto_paused'
-          : undefined;
+          : to === 'completed' && row.kind !== 'broadcast'
+            ? 'campaign_ended' // S7-12: a continuous campaign reached ends_at
+            : undefined;
   if (notifyKind !== undefined) await enqueueCampaignNotify(tx, row.id, notifyKind, saved.version);
   if (audit === null || input.audit === null) return saved;
   const entry = {

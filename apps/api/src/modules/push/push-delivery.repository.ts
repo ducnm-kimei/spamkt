@@ -11,6 +11,7 @@ import {
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
+import type { CampaignPushKind } from './push-payload.js';
 import { unassignedUserThread } from '../chat/conversation-scope.js';
 import { LIVE } from './push-subscriptions.repository.js';
 
@@ -251,7 +252,7 @@ export async function findDeliverableScheduleNotification(
 
 export type DeliverableCampaignNotification = {
   readonly userId: string;
-  readonly kind: 'campaign_pending_approval' | 'campaign_decided' | 'campaign_auto_paused';
+  readonly kind: CampaignPushKind;
   readonly campaignId: string;
   readonly createdAt: Date | string;
   readonly branchId: string;
@@ -272,9 +273,13 @@ export async function findDeliverableCampaignNotification(
     JOIN campaigns c ON c.tenant_id = n.tenant_id AND c.id = n.ref_id
     WHERE n.id = ${notificationId} AND n.created_at >= now() - make_interval(secs => ${maxAgeS})
       AND n.read_at IS NULL AND n.conversation_id IS NULL AND n.ref_id IS NOT NULL
-      AND n.kind IN ('campaign_pending_approval', 'campaign_decided', 'campaign_auto_paused')
+      AND n.kind IN ('campaign_pending_approval', 'campaign_decided', 'campaign_auto_paused',
+        'campaign_ending', 'campaign_ended')
       AND ((n.kind = 'campaign_pending_approval' AND c.status = 'pending_approval')
         OR (n.kind = 'campaign_auto_paused' AND c.status = 'auto_paused')
+        OR (n.kind = 'campaign_ending' AND c.status = 'running' AND c.ends_at IS NOT NULL
+          AND c.ends_at > now())
+        OR (n.kind = 'campaign_ended' AND c.status = 'completed')
         OR (n.kind = 'campaign_decided' AND c.created_by = n.user_id AND EXISTS (
           SELECT 1 FROM campaign_status_history h
           WHERE h.tenant_id = n.tenant_id AND h.campaign_id = c.id

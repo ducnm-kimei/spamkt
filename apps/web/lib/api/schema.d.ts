@@ -5256,7 +5256,9 @@ export interface components {
         | 'appointments_affected'
         | 'campaign_pending_approval'
         | 'campaign_decided'
-        | 'campaign_auto_paused';
+        | 'campaign_auto_paused'
+        | 'campaign_ending'
+        | 'campaign_ended';
       /**
        * Format: uuid
        * @description The note of a mention, only while its conversation is visible.
@@ -5286,6 +5288,8 @@ export interface components {
         | 'campaign_pending_approval'
         | 'campaign_decided'
         | 'campaign_auto_paused'
+        | 'campaign_ending'
+        | 'campaign_ended'
       )[];
       pushEnabled: boolean;
       quietEnabled: boolean;

@@ -266,6 +266,8 @@ const CAMPAIGN_PUSH_BODY: Readonly<Record<CampaignPushKind, string>> = {
   campaign_pending_approval: 'Có campaign chờ duyệt',
   campaign_decided: 'Campaign của bạn đã được xử lý',
   campaign_auto_paused: 'Có campaign tự tạm dừng',
+  campaign_ending: 'Có campaign sắp kết thúc',
+  campaign_ended: 'Có campaign đã kết thúc',
 };
 
 /** Id and fixed copy only: the campaign name is never a parameter, privacy on or off. */
