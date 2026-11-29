@@ -1,4 +1,4 @@
-// S7-09a/b; CLAUDE.md invariants 1, 6, 7; erd.md decisions 42, 50–52. Caller owns the tenant
+// S7-09a/b/c; CLAUDE.md invariants 1, 6, 7; erd.md decisions 42, 50–52. Caller owns the tenant
 // transaction. Lock order: campaign advisory -> campaign FOR SHARE -> survivor FOR NO KEY UPDATE
 // -> enrollment -> recipient. Nothing is logged; birth_date never leaves SQL/planBirthday.
 import {
@@ -29,6 +29,36 @@ export type EnrollDailyResult = 'enrolled' | 'cap' | 'stopped' | 'skip';
 const DAILY_TRIGGERS: readonly DailyTrigger[] = ['birthday', 'reactivation', 'segment_entry'];
 const iso = (ms: number) => new Date(ms).toISOString();
 
+/** Baselines create no recipient and take no customer lock; caller supplies at most 500 ids. */
+export async function writeBaselineChunk(
+  tx: Tx,
+  input: { campaignId: string; version: number; ids: readonly string[] },
+): Promise<'ok' | 'stopped' | 'done'> {
+  const { rows } = await tx.execute<{ status: string; version: number; baseline: boolean }>(sql`
+    SELECT status, version, segment_baseline_at IS NOT NULL AS baseline
+    FROM campaigns WHERE id = ${input.campaignId}::uuid FOR SHARE`);
+  const row = rows[0];
+  if (row?.status !== 'running' || row.version !== input.version) return 'stopped';
+  if (row.baseline) return 'done';
+  await tx.execute(sql`INSERT INTO campaign_enrollments (id, tenant_id, campaign_id, customer_id,
+      source_key, trigger_type, anchor_at, status, stop_reason, ended_at)
+    SELECT u.id, current_setting('app.tenant_id')::uuid, ${input.campaignId}::uuid,
+      u.customer, 'customer', 'segment_entry', clock_timestamp(), 'excluded', 'baseline', clock_timestamp()
+    FROM unnest(${sql.param(input.ids)}::uuid[],
+      ${sql.param(input.ids.map(() => uuidv7()))}::uuid[]) AS u(customer, id)
+    ON CONFLICT (tenant_id, campaign_id, source_key, customer_id) DO NOTHING`);
+  return 'ok';
+}
+
+export async function markBaseline(
+  tx: Tx,
+  input: { campaignId: string; version: number },
+): Promise<void> {
+  await tx.execute(sql`UPDATE campaigns SET segment_baseline_at = clock_timestamp()
+    WHERE id = ${input.campaignId}::uuid AND status = 'running' AND version = ${input.version}
+      AND segment_baseline_at IS NULL`);
+}
+
 export async function enrollDaily(
   tx: Tx,
   input: { campaignId: string; version: number; customerId: string; now: number },
@@ -48,9 +78,11 @@ export async function enrollDaily(
     filterVersion: number | null;
     rulesSnapshot: Record<string, unknown> | null;
     endsAt: number | null;
+    hasBaseline: boolean;
   }>(sql`SELECT status, version, kind, channel_account_id::text AS account, trigger, steps,
       filter_snapshot AS "filterSnapshot", filter_version AS "filterVersion",
-      rules_snapshot AS "rulesSnapshot", (extract(epoch FROM ends_at) * 1000)::float8 AS "endsAt"
+      rules_snapshot AS "rulesSnapshot", (extract(epoch FROM ends_at) * 1000)::float8 AS "endsAt",
+      segment_baseline_at IS NOT NULL AS "hasBaseline"
     FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`);
   const c = campaign.rows[0];
   if (
@@ -60,8 +92,12 @@ export async function enrollDaily(
     !DAILY_TRIGGERS.some((trigger) => trigger === c.trigger?.type)
   )
     return 'stopped';
-  // S7-09c adds the remaining daily source.
-  if (c.trigger?.type !== 'birthday' && c.trigger?.type !== 'reactivation') return 'skip';
+  if (c.trigger === null) return 'skip';
+  if (
+    c.trigger.type === 'segment_entry' &&
+    (c.kind !== 'drip' || c.filterSnapshot === null || !c.hasBaseline)
+  )
+    return 'skip';
   const first = c.steps?.[0];
   if (first === undefined || c.endsAt === null) return 'skip';
 
@@ -107,12 +143,14 @@ export async function enrollDaily(
     if (plan === null) return 'skip';
     anchorAt = plan.anchorAt;
     sourceKey = enrollmentSourceKey({ trigger: 'birthday', year: plan.year });
-  } else {
+  } else if (c.trigger.type === 'reactivation') {
     if (c.trigger.inactiveDays === undefined) return 'skip';
     const appointments = (await reactivationAppointments(tx, [survivor])).get(survivor) ?? [];
     if (!isReactivationEligible({ now, inactiveDays: c.trigger.inactiveDays, appointments }))
       return 'skip';
     sourceKey = enrollmentSourceKey({ trigger: 'reactivation' });
+  } else {
+    sourceKey = enrollmentSourceKey({ trigger: 'segment_entry' });
   }
   const dueAt = stepDueAt(anchorAt, { delayDays: first.delayDays });
   const existing = await tx.execute<{

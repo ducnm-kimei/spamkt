@@ -941,6 +941,7 @@ describe('continuous eligibility: strict body semantics and read-only behavior',
       });
     const before = await snapshot(tenant);
     const beforeForeign = await snapshot(foreignTenant);
+    const enabled = [...shared.ENABLED_CONTINUOUS_TRIGGERS];
     const logStart = logs.length;
     for (const raw of [body(w.segment), entry(w.segment)]) {
       const p = await preview('owner', raw);
@@ -956,7 +957,7 @@ describe('continuous eligibility: strict body semantics and read-only behavior',
     expect(logs.slice(logStart).join('')).not.toMatch(
       /0901234123|84901234123|1991-02-03|Contact fixture/,
     );
-    expect(shared.ENABLED_CONTINUOUS_TRIGGERS).toEqual([]);
+    expect(shared.ENABLED_CONTINUOUS_TRIGGERS).toEqual(enabled);
   });
 });
 

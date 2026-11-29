@@ -476,25 +476,44 @@ describe('strict continuous request bodies', () => {
 });
 
 describe('code-owned rollout gates', () => {
-  it('has an empty frozen continuous trigger allowlist and keeps broadcast available', () => {
+  it('freezes the trigger allowlist, enables daily producers and keeps broadcast available', () => {
     const enabled = contract('ENABLED_CONTINUOUS_TRIGGERS');
-    expect(enabled).toEqual([]);
+    expect(enabled).toEqual(expect.arrayContaining(['birthday', 'segment_entry', 'reactivation']));
     expect(Object.isFrozen(enabled)).toBe(true);
     expect(contract('isCampaignKindAvailable')('broadcast')).toBe(true);
-    for (const kind of ['event', 'drip', 'reactivation', 'unknown']) {
-      expect(contract('isCampaignKindAvailable')(kind)).toBe(false);
+    for (const kind of ['event', 'drip', 'reactivation']) {
+      expect(contract('isCampaignKindAvailable')(kind)).toBe(
+        supported.some((entry) => entry.kind === kind && enabled.includes(entry.trigger.type)),
+      );
     }
+    expect(contract('isCampaignKindAvailable')('unknown')).toBe(false);
     expect(contract('isCampaignTriggerAvailable')('unknown')).toBe(false);
   });
 
+  it.each(shared.ENABLED_CONTINUOUS_TRIGGERS)('makes merged producer %s available', (type) => {
+    expect(contract('isCampaignTriggerAvailable')(type)).toBe(true);
+    for (const { kind, trigger } of supported.filter((entry) => entry.trigger.type === type)) {
+      expect(contract('isCampaignKindAvailable')(kind, trigger)).toBe(true);
+    }
+  });
+
   it.each(supported)(
-    'keeps valid $kind / $trigger.type unavailable until its producer merges',
+    'matches the allowlist for $kind / $trigger.type, including its unavailable complement',
     ({ kind, trigger }) => {
+      const enabled = shared.ENABLED_CONTINUOUS_TRIGGERS.some((type) => type === trigger.type);
       expect(contract('campaignTriggerSchema').safeParse(trigger).success).toBe(true);
-      expect(contract('isCampaignTriggerAvailable')(trigger.type)).toBe(false);
-      expect(contract('isCampaignKindAvailable')(kind, trigger)).toBe(false);
+      expect(contract('isCampaignTriggerAvailable')(trigger.type)).toBe(enabled);
+      expect(contract('isCampaignKindAvailable')(kind, trigger)).toBe(enabled);
     },
   );
+
+  it.each([
+    ['reactivation', { type: 'birthday' }],
+    ['event', { type: 'segment_entry' }],
+    ['drip', { type: 'reactivation' }],
+  ])('keeps incompatible %s / %j unavailable', (kind, trigger) => {
+    expect(contract('isCampaignKindAvailable')(kind as string, trigger)).toBe(false);
+  });
 });
 
 describe('eligibility preview contract', () => {
@@ -519,7 +538,8 @@ describe('eligibility preview contract', () => {
     },
   );
 
-  it('validates read-only previews while activation remains unavailable', () => {
+  it('validates read-only previews without changing producer availability', () => {
+    const enabled = [...shared.ENABLED_CONTINUOUS_TRIGGERS];
     const result = contract('validateCampaignEligibilityPreview')(reactivation);
     expect(result).toEqual({
       ok: true,
@@ -529,7 +549,7 @@ describe('eligibility preview contract', () => {
       ok: true,
       body: entry,
     });
-    expect(contract('ENABLED_CONTINUOUS_TRIGGERS')).toEqual([]);
+    expect(contract('ENABLED_CONTINUOUS_TRIGGERS')).toEqual(enabled);
   });
 
   it.each([
@@ -636,7 +656,7 @@ describe('eligibility preview contract', () => {
   });
 
   it.each([undefined, 30, 60, 365])(
-    'normalizes read-only reactivation preview at inactiveDays %s without opening activation',
+    'normalizes read-only reactivation preview at inactiveDays %s independently of rollout',
     (inactiveDays) => {
       const body = {
         ...reactivation,
@@ -647,8 +667,12 @@ describe('eligibility preview contract', () => {
         ...body,
         trigger: { type: 'reactivation', inactiveDays: inactiveDays ?? 60 },
       });
-      expect(contract('isCampaignKindAvailable')('reactivation', body.trigger)).toBe(false);
-      expect(contract('isCampaignKindAvailable')('drip', entry.trigger)).toBe(false);
+      expect(contract('isCampaignKindAvailable')('reactivation', body.trigger)).toBe(
+        shared.ENABLED_CONTINUOUS_TRIGGERS.includes('reactivation'),
+      );
+      expect(contract('isCampaignKindAvailable')('drip', entry.trigger)).toBe(
+        shared.ENABLED_CONTINUOUS_TRIGGERS.includes('segment_entry'),
+      );
     },
   );
 

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // S6-13e/f/g: campaign wizard, draft persistence and submit/schedule confirmation.
+import { ENABLED_CONTINUOUS_TRIGGERS } from '@spamkt/shared';
 import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -9,6 +10,7 @@ import Page from '../app/(main)/(app)/campaign/moi/page';
 import { CampaignWizard } from '../components/campaign/campaign-wizard';
 import { WizardStepConfirm } from '../components/campaign/wizard-step-confirm';
 import type { Me } from '../lib/auth/use-me';
+import { TRIGGERS_BY_KIND } from '../lib/campaign/continuous';
 import type { Campaign } from '../lib/campaign/model';
 import { CAMPAIGNS_KEY } from '../lib/campaign/queries';
 import { CAMPAIGN_SETTINGS_KEY } from '../lib/campaign/settings';
@@ -185,14 +187,23 @@ describe('campaign wizard', () => {
     expect(screen.getByText('Bước 1/6 · Loại & nơi gửi')).toBeTruthy();
   });
 
-  it('offers broadcast only; the other kinds are coming soon', async () => {
+  it('defaults to broadcast and enables continuous kinds with an available producer', async () => {
     setup();
     const view = renderScreen(<CampaignWizard me={owner} />);
     expect((screen.getByRole('radio', { name: 'Broadcast' }) as HTMLInputElement).checked).toBe(
       true,
     );
-    for (const name of ['Theo sự kiện · Sắp có', 'Drip · Sắp có', 'Tái kích hoạt · Sắp có']) {
-      expect((screen.getByRole('radio', { name }) as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Broadcast' }).disabled).toBe(false);
+    for (const [kind, label] of [
+      ['event', 'Theo sự kiện'],
+      ['drip', 'Drip'],
+      ['reactivation', 'Tái kích hoạt'],
+    ] as const) {
+      const available = TRIGGERS_BY_KIND[kind].some((trigger) =>
+        ENABLED_CONTINUOUS_TRIGGERS.includes(trigger),
+      );
+      const name = available ? label : `${label} · Sắp có`;
+      expect(screen.getByRole<HTMLInputElement>('radio', { name }).disabled).toBe(!available);
     }
     expect(view.container.textContent).not.toMatch(/Đã xem|Phản hồi|Đặt lịch/);
   });

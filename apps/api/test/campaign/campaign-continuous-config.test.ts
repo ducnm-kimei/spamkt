@@ -1,11 +1,10 @@
-// S7-06c: continuous campaign drafts (event, drip, reactivation) over real HTTP and the dormant
-// draft repository helper on real Postgres. The rollout gate stays closed: a complete, valid but
-// unsupported configuration answers 422 CAMPAIGN_KIND_UNAVAILABLE and writes nothing.
+// S7-06c/S7-09c: continuous drafts over real HTTP/Postgres. Merged producers are available;
+// valid configurations whose producer is still gated answer 422 and write nothing.
 import 'reflect-metadata';
 import type { AddressInfo } from 'node:net';
 import type { OpenAPIObject } from '@nestjs/swagger';
 import { createLogger } from '@spamkt/logger';
-import type * as shared from '@spamkt/shared';
+import * as shared from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -174,6 +173,17 @@ async function expectNoWrites(fn: () => Promise<void>) {
   const before = await effects();
   await fn();
   expect(await effects()).toEqual(before);
+}
+async function expectAvailability(
+  type: shared.CampaignTriggerType,
+  success: string,
+  fn: () => Promise<string>,
+) {
+  if (shared.ENABLED_CONTINUOUS_TRIGGERS.includes(type)) expect(await fn()).toBe(success);
+  else
+    await expectNoWrites(async () => {
+      expect(await fn()).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
+    });
 }
 
 async function account(tenantId: string, branch: string, removed = false) {
@@ -384,7 +394,7 @@ describe('continuous create: end date (validation clock = server now)', () => {
     });
   });
 
-  it('refuses a malformed, past or more than 90 days end; 90 days exactly reaches the gate', async () => {
+  it('refuses a malformed, past or more than 90 days end; accepts exactly 90 days', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
     await expectNoWrites(async () => {
       for (const endsAt of [
@@ -395,10 +405,8 @@ describe('continuous create: end date (validation clock = server now)', () => {
         endIn(90 * DAY_MS + 1),
       ])
         expect(await createCode('ma', body({ endsAt })), endsAt).toBe('422 END_DATE_INVALID');
-      expect(await createCode('ma', body({ endsAt: endIn(90 * DAY_MS) }))).toBe(
-        '422 CAMPAIGN_KIND_UNAVAILABLE',
-      );
     });
+    expect(await createCode('ma', body({ endsAt: endIn(90 * DAY_MS) }))).toBe('201');
   });
 
   it('accepts no start time: activation owns it', async () => {
@@ -407,48 +415,45 @@ describe('continuous create: end date (validation clock = server now)', () => {
   });
 });
 
-describe('continuous create: closed rollout gate', () => {
-  it('answers 422 CAMPAIGN_KIND_UNAVAILABLE for every valid kind/trigger, writing nothing', async () => {
-    await expectNoWrites(async () => {
-      for (const [kind, type] of COMBOS)
-        expect(
-          await createCode(
-            'ma',
-            body({
-              kind,
-              trigger: TRIGGERS[type],
-              steps: stepsOf(kind),
-              segmentId: type === 'segment_entry' ? segA : null,
-            }),
-          ),
-          `${kind}/${type}`,
-        ).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
-      // A tenant-wide segment is visible to the owner only (the manager gets 404, see below).
-      expect(
-        await createCode(
-          'owner',
+describe('continuous create: producer rollout gate', () => {
+  it('creates enabled kind/trigger pairs and leaves gated configurations unwritten', async () => {
+    for (const [kind, type] of COMBOS)
+      await expectAvailability(type, '201', () =>
+        createCode(
+          'ma',
           body({
-            kind: 'event',
-            trigger: {
-              type: 'appointment_completed',
-              serviceIds: [svcA, svcA2],
-              delayMinutes: 43200,
-            },
-            steps: [STEP],
-            segmentId: segAll,
+            kind,
+            trigger: TRIGGERS[type],
+            steps: stepsOf(kind),
+            segmentId: type === 'segment_entry' ? segA : null,
           }),
         ),
-      ).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
-      expect(
-        await createCode(
-          'ma',
-          without(
-            body({ kind: 'reactivation', trigger: TRIGGERS.reactivation, steps: [STEP] }),
-            'segmentId',
-          ),
+      );
+    // A tenant-wide segment is visible to the owner only (the manager gets 404, see below).
+    await expectAvailability('appointment_completed', '201', () =>
+      createCode(
+        'owner',
+        body({
+          kind: 'event',
+          trigger: {
+            type: 'appointment_completed',
+            serviceIds: [svcA, svcA2],
+            delayMinutes: 43200,
+          },
+          steps: [STEP],
+          segmentId: segAll,
+        }),
+      ),
+    );
+    expect(
+      await createCode(
+        'ma',
+        without(
+          body({ kind: 'reactivation', trigger: TRIGGERS.reactivation, steps: [STEP] }),
+          'segmentId',
         ),
-      ).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
-    });
+      ),
+    ).toBe('201');
   });
 
   it('answers 422 CAMPAIGN_KIND_UNAVAILABLE for an unknown kind', async () => {
@@ -458,11 +463,7 @@ describe('continuous create: closed rollout gate', () => {
   });
 
   it('applies no one-shot audience cap to a continuous draft of more than 5000 customers', async () => {
-    await expectNoWrites(async () => {
-      expect(await createCode('ma', body({ segmentId: segBig }))).toBe(
-        '422 CAMPAIGN_KIND_UNAVAILABLE',
-      );
-    });
+    expect(await createCode('ma', body({ segmentId: segBig }))).toBe('201');
   });
 
   it('keeps the broadcast create unchanged', async () => {
@@ -493,7 +494,7 @@ describe('continuous create: trigger, steps, template', () => {
   const appointment = (o: Body) =>
     at({ type: 'appointment_completed', serviceIds: null, delayMinutes: 60, ...o });
 
-  it('refuses a trigger out of range or incompatible with the kind (TRIGGER_INVALID)', async () => {
+  it('refuses out-of-range triggers and unavailable kind/trigger pairs', async () => {
     await expectNoWrites(async () => {
       for (const [label, b] of [
         ['delay 59', appointment({ delayMinutes: 59 })],
@@ -503,13 +504,7 @@ describe('continuous create: trigger, steps, template', () => {
         ['51 services', appointment({ serviceIds: Array.from({ length: 51 }, () => uuidv7()) })],
         ['new customer 59', at({ type: 'new_customer', delayMinutes: 59 })],
         ['new customer 10081', at({ type: 'new_customer', delayMinutes: 10081 })],
-        ['event segment entry', at({ type: 'segment_entry' })],
-        ['event reactivation', at({ type: 'reactivation', inactiveDays: 60 })],
         ['unknown trigger', at({ type: 'anniversary' })],
-        [
-          'reactivation birthday',
-          body({ kind: 'reactivation', trigger: TRIGGERS.birthday, steps: [STEP] }),
-        ],
         [
           'inactive 29',
           body({
@@ -531,6 +526,12 @@ describe('continuous create: trigger, steps, template', () => {
         ['no trigger', without(body(), 'trigger')],
       ] as const)
         expect(await createCode('ma', b), label).toBe('422 TRIGGER_INVALID');
+      for (const b of [
+        at({ type: 'segment_entry' }),
+        at({ type: 'reactivation', inactiveDays: 60 }),
+        body({ kind: 'reactivation', trigger: TRIGGERS.birthday, steps: [STEP] }),
+      ])
+        expect(await createCode('ma', b)).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
     });
   });
 
@@ -551,13 +552,13 @@ describe('continuous create: trigger, steps, template', () => {
         );
     });
     // svcA2 and svcDisabled are enabled at B: the same lists pass there (owner, B account).
-    expect(
-      await createCode('owner', {
+    await expectAvailability('appointment_completed', '201', () =>
+      createCode('owner', {
         ...appointment({ serviceIds: [svcA2, svcDisabled, svcB] }),
         branchId: B,
         channelAccountId: accB,
       }),
-    ).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
+    );
   });
 
   it('separates step structure (STEPS_INVALID) from step text (TEMPLATE_INVALID)', async () => {
@@ -623,8 +624,8 @@ describe('continuous create: trigger, steps, template', () => {
 
 describe('continuous create: access, scope, channel and segment', () => {
   it('checks permission, branch scope and tenant before the configuration', async () => {
+    expect(await createCode('creator', body())).toBe('201');
     await expectNoWrites(async () => {
-      expect(await createCode('creator', body())).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
       expect(await createCode('sa', body())).toBe('403 PERMISSION_DENIED');
       expect(await createCode('sa', without(body(), 'endsAt'))).toBe('403 PERMISSION_DENIED');
       expect(await createCode('mb', body())).toBe('404 NOT_FOUND');
@@ -635,7 +636,7 @@ describe('continuous create: access, scope, channel and segment', () => {
   });
 
   it('rechecks the current grant after login', async () => {
-    expect(await createCode('rv', body())).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
+    expect(await createCode('rv', body())).toBe('201');
     await withTenant(tenant, (tx) =>
       tx.execute(sql`DELETE FROM user_branch_roles WHERE user_id = ${actors.rv.userId}::uuid`),
     );
@@ -648,10 +649,8 @@ describe('continuous create: access, scope, channel and segment', () => {
       expect(await createCode('ma', body({ segmentId: segAll }))).toBe('404 NOT_FOUND');
       expect(await createCode('ma', body({ segmentId: foreignSegment }))).toBe('404 NOT_FOUND');
       expect(await createCode('ma', body({ segmentId: uuidv7() }))).toBe('404 NOT_FOUND');
-      expect(await createCode('owner', body({ segmentId: segAll }))).toBe(
-        '422 CAMPAIGN_KIND_UNAVAILABLE',
-      );
     });
+    expect(await createCode('owner', body({ segmentId: segAll }))).toBe('201');
   });
 
   it('refuses an account removed, of another branch or tenant (CAMPAIGN_CHANNEL_UNAVAILABLE)', async () => {
@@ -665,30 +664,23 @@ describe('continuous create: access, scope, channel and segment', () => {
 });
 
 describe('continuous edit (PATCH): merged with the stored row, then validated and gated', () => {
-  it('answers the gate for every valid merged kind/trigger, leaving the row unchanged', async () => {
+  it('edits enabled merged configurations and leaves gated configurations unchanged', async () => {
     for (const [kind, type] of COMBOS) {
       const id = await storedDraft(
         kind,
         kind === 'reactivation' ? TRIGGERS.reactivation : TRIGGERS.birthday,
       );
-      await expectNoWrites(async () => {
-        expect(
-          await patchCode('ma', id, {
-            version: 1,
-            name: `Đổi tên ${type}`,
-            trigger: TRIGGERS[type],
-            ...(type === 'segment_entry' ? { segmentId: segA } : {}),
-          }),
-          `${kind}/${type}`,
-        ).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
-      });
+      await expectAvailability(type, '200', () =>
+        patchCode('ma', id, {
+          version: 1,
+          name: `Đổi tên ${type}`,
+          trigger: TRIGGERS[type],
+          ...(type === 'segment_entry' ? { segmentId: segA } : {}),
+        }),
+      );
     }
     const renamed = await storedDraft('event', TRIGGERS.birthday);
-    await expectNoWrites(async () => {
-      expect(await patchCode('ma', renamed, { version: 1, name: 'Đổi tên' })).toBe(
-        '422 CAMPAIGN_KIND_UNAVAILABLE',
-      );
-    });
+    expect(await patchCode('ma', renamed, { version: 1, name: 'Đổi tên' })).toBe('200');
   });
 
   it('validates the merged configuration: a stored draft without end date needs one', async () => {
@@ -701,10 +693,8 @@ describe('continuous edit (PATCH): merged with the stored row, then validated an
       expect(await patchCode('ma', id, { version: 1, endsAt: endIn(91 * DAY_MS) })).toBe(
         '422 END_DATE_INVALID',
       );
-      expect(await patchCode('ma', id, { version: 1, endsAt: endIn(30 * DAY_MS) })).toBe(
-        '422 CAMPAIGN_KIND_UNAVAILABLE',
-      );
     });
+    expect(await patchCode('ma', id, { version: 1, endsAt: endIn(30 * DAY_MS) })).toBe('200');
   });
 
   it('validates trigger, steps, template and services against the stored kind and branch', async () => {
@@ -712,7 +702,7 @@ describe('continuous edit (PATCH): merged with the stored row, then validated an
     const drip = await storedDraft('drip', TRIGGERS.birthday);
     await expectNoWrites(async () => {
       expect(await patchCode('ma', event, { version: 1, trigger: TRIGGERS.segment_entry })).toBe(
-        '422 TRIGGER_INVALID',
+        '422 CAMPAIGN_KIND_UNAVAILABLE',
       );
       expect(
         await patchCode('ma', event, {
@@ -734,9 +724,6 @@ describe('continuous edit (PATCH): merged with the stored row, then validated an
     const optional = await storedDraft('drip', TRIGGERS.birthday);
     const entry = await storedDraft('drip', TRIGGERS.segment_entry);
     await expectNoWrites(async () => {
-      expect(await patchCode('ma', optional, { version: 1, segmentId: null })).toBe(
-        '422 CAMPAIGN_KIND_UNAVAILABLE',
-      );
       expect(await patchCode('ma', entry, { version: 1, segmentId: null })).toBe(
         '422 TRIGGER_INVALID',
       );
@@ -744,6 +731,7 @@ describe('continuous edit (PATCH): merged with the stored row, then validated an
         '404 NOT_FOUND',
       );
     });
+    expect(await patchCode('ma', optional, { version: 1, segmentId: null })).toBe('200');
   });
 
   it('keeps a no-op unchanged and answers 409 to a stale version', async () => {
@@ -787,9 +775,6 @@ describe('continuous edit (PATCH): merged with the stored row, then validated an
   it('checks permission, scope and tenant on the stored row', async () => {
     const id = await storedDraft('drip', TRIGGERS.segment_entry);
     await expectNoWrites(async () => {
-      expect(await patchCode('creator', id, { version: 1, name: 'x' })).toBe(
-        '422 CAMPAIGN_KIND_UNAVAILABLE',
-      );
       expect(await patchCode('sa', id, { version: 1, name: 'x' })).toBe('403 PERMISSION_DENIED');
       expect(await patchCode('mb', id, { version: 1, name: 'x' })).toBe('404 NOT_FOUND');
       expect(await patchCode('foreign', id, { version: 1, name: 'x' })).toBe('404 NOT_FOUND');
@@ -797,17 +782,24 @@ describe('continuous edit (PATCH): merged with the stored row, then validated an
         '403 CAMPAIGN_DISABLED',
       );
     });
+    expect(await patchCode('creator', id, { version: 1, name: 'x' })).toBe('200');
   });
 
-  it('keeps lifecycle moves of a continuous draft closed', async () => {
-    const id = await storedDraft('drip', TRIGGERS.segment_entry);
-    await expectNoWrites(async () => {
-      for (const action of ['submit', 'approve', 'schedule'])
+  it('opens valid lifecycle moves and still refuses approval directly from draft', async () => {
+    for (const [action, expected] of [
+      ['submit', '200'],
+      ['approve', '409 INVALID_TRANSITION'],
+      ['schedule', '200'],
+    ]) {
+      const id = await storedDraft('drip', TRIGGERS.segment_entry);
+      const invoke = async () => {
         expect(
           codeOf(await call('owner', 'POST', `/campaigns/${id}/${action}`, { version: 1 })),
-          action,
-        ).toBe('422 CAMPAIGN_KIND_UNAVAILABLE');
-    });
+        ).toBe(expected);
+      };
+      if (action === 'approve') await expectNoWrites(invoke);
+      else await invoke();
+    }
   });
 });
 
