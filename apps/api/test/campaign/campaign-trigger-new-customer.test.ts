@@ -3,7 +3,10 @@ import { campaignTickSlot, CUSTOMER_IMPORT_HEADERS, customerDetailSchema } from 
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
-import { enrollNewCustomer } from '../../src/modules/campaign/campaign-enroll.repository.js';
+import {
+  enrollNewCustomer,
+  newCustomerCandidates,
+} from '../../src/modules/campaign/campaign-enroll.repository.js';
 import { createCampaignTickHandlers } from '../../src/modules/campaign/campaign-tick.job.js';
 import {
   createCustomerCreatedSubscription,
@@ -63,6 +66,7 @@ async function campaign(
   options: {
     target?: Target;
     delayMinutes?: number;
+    firstDelayDays?: number;
     endsAt?: number;
     kind?: 'event' | 'drip';
     history?: { status: string; at: number }[];
@@ -87,7 +91,7 @@ async function campaign(
         `New customer ${id}`,
         JSON.stringify({ type: 'new_customer', delayMinutes: options.delayMinutes ?? 60 }),
         JSON.stringify([
-          { delayDays: 0, template: 'Welcome {ten_khach}' },
+          { delayDays: options.firstDelayDays ?? 0, template: 'Welcome {ten_khach}' },
           ...(options.kind === 'drip' ? [{ delayDays: 1, template: 'Welcome follow up' }] : []),
         ]),
         iso(history[0]!.at),
@@ -494,6 +498,89 @@ it('includes the full seven-day delay in the tick reconciliation window', async 
   await runTick(c, w.tenant, NOW);
   expect(await enrollments(c)).toMatchObject([{ customer: id }]);
   expect(await recipients(c)).toMatchObject([{ customer: id, dueAt: NOW }]);
+});
+
+it('reconciles a lost event with the first drip step day delay in the lookback', async () => {
+  const c = await campaign({
+    kind: 'drip',
+    delayMinutes: 60,
+    firstDelayDays: 3,
+    history: [{ status: 'running', at: NOW - 4 * DAY }],
+  });
+  const createdAt = NOW - 30 * HOUR;
+  const id = await customer({ createdAt });
+  await runTick(c, w.tenant, NOW);
+  expect(await enrollments(c)).toMatchObject([{ customer: id }]);
+  expect(await recipients(c)).toMatchObject([
+    { customer: id, step: 1, dueAt: createdAt + 3 * DAY + HOUR },
+  ]);
+});
+
+it.each(['before activation', 'during pause'] as const)(
+  'reconciles a valid customer behind more than 1000 customers created %s in one tick',
+  async (interval) => {
+    const c = await campaign({
+      history:
+        interval === 'before activation'
+          ? [{ status: 'running', at: NOW - 2 * HOUR }]
+          : [
+              { status: 'running', at: NOW - 4 * HOUR },
+              { status: 'paused', at: NOW - 2 * HOUR },
+              { status: 'running', at: NOW - 30 * 60_000 },
+            ],
+    });
+    const rejectedAt = interval === 'before activation' ? NOW - 3 * HOUR : NOW - HOUR;
+    await w.exec(
+      `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, created_at)
+       SELECT id, $2, $3, 'manual', 'Ineligible customer', $4::timestamptz
+       FROM unnest($1::uuid[]) AS c(id)`,
+      [Array.from({ length: 1001 }, () => uuidv7()), w.tenant, w.A, iso(rejectedAt)],
+    );
+    const id = await customer({ createdAt: NOW - 15 * 60_000 });
+    const candidates = await withTenant(w.tenant, (tx) => newCustomerCandidates(tx, c, NOW));
+    expect(candidates.map((candidate) => candidate.id)).toEqual([id]);
+    await runTick(c, w.tenant, NOW);
+    expect(await enrollments(c)).toMatchObject([{ customer: id }]);
+    expect(await recipients(c)).toMatchObject([{ customer: id, step: 1 }]);
+    expect(await withTenant(w.tenant, (tx) => newCustomerCandidates(tx, c, NOW))).toEqual([]);
+  },
+);
+
+it.each([
+  { at: NOW - 2 * HOUR, conflicting: false, eligible: false },
+  { at: NOW - HOUR, conflicting: false, eligible: true },
+  { at: NOW - 30 * 60_000, conflicting: false, eligible: false },
+  { at: NOW - 15 * 60_000, conflicting: true, eligible: false },
+])(
+  'filters running history strictly before $at with conflicting=$conflicting',
+  async ({ at, conflicting, eligible }) => {
+    const c = await campaign({
+      history: [
+        { status: 'running', at: NOW - 2 * HOUR },
+        { status: 'paused', at: NOW - HOUR },
+        { status: 'running', at: NOW - 30 * 60_000 },
+        ...(conflicting ? [{ status: 'paused', at: NOW - 30 * 60_000 }] : []),
+      ],
+    });
+    const id = await customer({ createdAt: at });
+    const candidates = await withTenant(w.tenant, (tx) => newCustomerCandidates(tx, c, NOW));
+    expect(candidates.map((candidate) => candidate.id)).toEqual(eligible ? [id] : []);
+  },
+);
+
+it('excludes a keeper from candidates when its merged profile already enrolled', async () => {
+  const c = await campaign();
+  const merged = await customer();
+  await deliver(merged);
+  const keeper = await customer({ createdAt: NOW - 30 * 60_000 });
+  await w.exec('UPDATE customers SET merged_into_id = $2, merged_at = now() WHERE id = $1', [
+    merged,
+    keeper,
+  ]);
+  expect(await withTenant(w.tenant, (tx) => newCustomerCandidates(tx, c, NOW))).toEqual([]);
+  await runTick(c, w.tenant, NOW);
+  expect(await enrollments(c)).toMatchObject([{ customer: merged }]);
+  expect(await recipients(c)).toHaveLength(1);
 });
 
 it('pages past 200 customers created during a pause to recover a newer missed event', async () => {
