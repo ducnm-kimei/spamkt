@@ -33,7 +33,11 @@ export function WizardStepSchedule({
   const t = useTranslations('campaign.wizard');
   const id = useId();
   const options = timeOptions(sendWindow);
-  const describedBy = errors.length > 0 ? errors.map((e) => `${id}-${e}`).join(' ') : undefined;
+  const scheduleErrors = errors.filter((e): e is Extract<WizardError, `start${string}`> =>
+    e.startsWith('start'),
+  );
+  const describedBy =
+    scheduleErrors.length > 0 ? scheduleErrors.map((e) => `${id}-${e}`).join(' ') : undefined;
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap gap-4">
@@ -46,7 +50,7 @@ export function WizardStepSchedule({
             type="date"
             min={localToday(nowMs)}
             value={draft.startDate}
-            aria-invalid={errors.length > 0 || undefined}
+            aria-invalid={scheduleErrors.length > 0 || undefined}
             aria-describedby={describedBy}
             onChange={(e) => dispatch({ type: 'set', patch: { startDate: e.target.value } })}
           />
@@ -59,7 +63,7 @@ export function WizardStepSchedule({
             id={`${id}-time`}
             className={SEGMENT_SELECT}
             value={options.includes(draft.startTime) ? draft.startTime : ''}
-            aria-invalid={errors.length > 0 || undefined}
+            aria-invalid={scheduleErrors.length > 0 || undefined}
             aria-describedby={describedBy}
             onChange={(e) => dispatch({ type: 'set', patch: { startTime: e.target.value } })}
           >
@@ -72,7 +76,7 @@ export function WizardStepSchedule({
           </select>
         </div>
       </div>
-      {errors.map((e) => (
+      {scheduleErrors.map((e) => (
         <FieldError key={e} id={`${id}-${e}`} show text={t(`errors.${e}`)} />
       ))}
       <p className="text-sm text-ink-muted">

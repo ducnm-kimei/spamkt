@@ -1,5 +1,5 @@
 'use client';
-// S6-13e: wizard step 1. Name, kind (broadcast only for now), branch and the sending Zalo account.
+// Wizard step 1: kind and trigger rollout, name, branch and the sending Zalo account.
 // S6-13f: once saved, branch and account are read-only (the API cannot change them).
 import Link from 'next/link';
 import { useId, type Dispatch } from 'react';
@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
 import { can, type Me } from '@/lib/auth/use-me';
+import { kindSelectable } from '@/lib/campaign/continuous';
 import { useCampaignErrorText } from '@/lib/campaign/errors';
 import { accountOptions } from '@/lib/campaign/preview';
 import {
@@ -19,6 +20,7 @@ import {
 } from '@/lib/campaign/wizard';
 import { useChannelHealth } from '@/lib/channel/queries';
 import { SEGMENT_SELECT } from './segment-filter-fields';
+import { WizardStepTrigger } from './wizard-step-trigger';
 
 const KINDS = ['broadcast', 'event', 'drip', 'reactivation'] as const;
 
@@ -66,7 +68,7 @@ export function WizardStepBasics({
       <fieldset className="flex flex-col gap-2">
         <legend className="mb-1 text-sm font-medium text-ink">{t('kinds.label')}</legend>
         {KINDS.map((kind) => {
-          const soon = kind !== 'broadcast';
+          const soon = !kindSelectable(kind);
           return (
             <div key={kind} className="flex items-start gap-2">
               <input
@@ -74,8 +76,9 @@ export function WizardStepBasics({
                 type="radio"
                 name="kind"
                 value={kind}
-                defaultChecked={!soon}
-                disabled={soon}
+                checked={kind === (draft.continuous?.kind ?? 'broadcast')}
+                onChange={() => dispatch({ type: 'kind', kind })}
+                disabled={soon || locked}
                 aria-describedby={`${id}-kind-${kind}-hint`}
                 className="mt-1 size-4 accent-brand"
               />
@@ -91,6 +94,9 @@ export function WizardStepBasics({
           );
         })}
       </fieldset>
+      {draft.continuous ? (
+        <WizardStepTrigger me={me} draft={draft} dispatch={dispatch} errors={errors} />
+      ) : null}
       {locked ? (
         <LockedPlace me={me} draft={draft} />
       ) : (
