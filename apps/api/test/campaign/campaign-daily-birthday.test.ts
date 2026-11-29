@@ -3,6 +3,10 @@ import { campaignTickSlot, localDateTimeToUtcMs, utcMsToLocal } from '@spamkt/sh
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
+import {
+  DAILY_SCAN_BUDGET_MS,
+  scanDailySources,
+} from '../../src/modules/campaign/campaign-daily.scan.js';
 import { createCampaignDispatchHandlers } from '../../src/modules/campaign/campaign-dispatch.job.js';
 import { createCampaignTickHandlers } from '../../src/modules/campaign/campaign-tick.job.js';
 import { type Tx, withTenant } from '../../src/platform/db/index.js';
@@ -336,6 +340,61 @@ it.each(['paused', 'old_version'] as const)('ignores %s ticks before scanning', 
     await w.rows(sql`SELECT id FROM outbox_events
     WHERE payload->'data'->>'campaignId' = ${id}`),
   ).toEqual([]);
+});
+
+it('stops after the scan budget and the next hourly tick enrolls the rest', async () => {
+  const id = await campaign();
+  const first = await person();
+  const second = await person();
+  let clock = at(6);
+  const base = jobContext(w.tenant);
+  let calls = 0;
+  const job = {
+    ...base,
+    inTenant: async <T>(fn: (tx: Tx) => Promise<T>) => {
+      calls += 1;
+      const result = await base.inTenant(fn);
+      // Calls: 1 loads the campaign, 2 lists candidates, 3 enrolls the first customer.
+      if (calls === 3) clock += DAILY_SCAN_BUDGET_MS + 1;
+      return result;
+    },
+  };
+  await scanDailySources(job, {
+    campaignId: id,
+    version: 1,
+    until: at(7),
+    now: () => clock,
+  });
+  expect((await enrollments(id)).map((row) => row.customer)).toEqual([first]);
+  await runTick(id, at(7));
+  expect((await enrollments(id)).map((row) => row.customer).sort()).toEqual([first, second].sort());
+});
+
+it('skips a customer whose enrollment throws and still enrolls later customers', async () => {
+  const id = await campaign();
+  const first = await person();
+  const second = await person();
+  const base = jobContext(w.tenant);
+  let calls = 0;
+  const job = {
+    ...base,
+    inTenant: async <T>(fn: (tx: Tx) => Promise<T>) => {
+      calls += 1;
+      // Call 3 is the first customer's enrollment (after the campaign load and candidate page).
+      if (calls === 3) throw new Error('TEST_ENROLL_FAILED');
+      return base.inTenant(fn);
+    },
+  };
+  const result = await scanDailySources(job, {
+    campaignId: id,
+    version: 1,
+    until: at(7),
+    now: () => at(6),
+  });
+  expect(result).toEqual({ failed: 1 });
+  expect((await enrollments(id)).map((row) => row.customer)).toEqual([second]);
+  await runTick(id, at(7));
+  expect((await enrollments(id)).map((row) => row.customer).sort()).toEqual([first, second].sort());
 });
 
 it('does not enroll when ends_at is before the window start', async () => {
