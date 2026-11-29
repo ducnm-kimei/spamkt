@@ -247,15 +247,23 @@ export class CampaignTransitionService {
       if (!body.success) throw fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
       if (body.data.version !== row.version) throw fail(409, C.VERSION_CONFLICT);
       this.check(p, actor.userId, row, m.to);
-      // Pause and cancel only reduce activity; a continuous submit meets the closed gate.
+      // Pause and cancel only reduce activity; a continuous submit meets the rollout gate.
       if (row.kind !== 'broadcast') {
         if (submit) requireContinuousAvailable(row.kind, row.trigger);
       } else await m.before?.(tx, p, row);
       const set = setOf(m.to, actor.userId);
       // campaigns_starts_at requires a start in pending_approval. First activation replaces
       // this provisional value with its approval time; an approved campaign keeps its start.
-      if (submit && row.kind !== 'broadcast' && row.startsAt === null)
-        set.push(sql`starts_at = clock_timestamp()`);
+      if (submit && row.kind !== 'broadcast' && row.startsAt === null) {
+        const now = Date.now();
+        const end = shared.checkCampaignEndDate({
+          activationAt: now,
+          startsAt: now,
+          endsAt: row.endsAt === null ? null : Date.parse(row.endsAt),
+        });
+        if (!end.ok) throw fail(422, C.END_DATE_INVALID);
+        set.push(sql`starts_at = ${new Date(now).toISOString()}::timestamptz`);
+      }
       const saved = await applyCampaignTransition(tx, this.audit, {
         row,
         to: m.to,

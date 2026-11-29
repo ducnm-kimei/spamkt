@@ -692,6 +692,19 @@ describe('S7-06g strict HTTP inputs and producer activation gates', () => {
     expect(codeOf(await list('owner', await fixture(), `?${query}`))).toBe('400 BAD_REQUEST');
   });
 
+  it.each(['expired', 'missing'] as const)(
+    'rejects %s end dates at continuous draft submission without writes',
+    async (endDate) => {
+      const f = await fixture();
+      const endsAt = endDate === 'expired' ? new Date(Date.now() - 60_000).toISOString() : null;
+      await w.exec(`UPDATE campaigns SET ends_at = $2::timestamptz WHERE id = $1`, [f.id, endsAt]);
+      const before = await snapshot();
+      const reply = await w.call('owner', 'POST', `/campaigns/${f.id}/submit`, { version: 1 });
+      expect(codeOf(reply), reply.text).toBe('422 END_DATE_INVALID');
+      expect(await snapshot()).toEqual(before);
+    },
+  );
+
   it('opens enabled create/edit/submit/approve/schedule/resume after successful reads', async () => {
     const f = await fixture();
     await enrollment(f, await customer(f));
