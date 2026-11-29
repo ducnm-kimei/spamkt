@@ -40,7 +40,7 @@ import {
   lineageStepReached,
 } from './campaign-feed.repository.js';
 import { contactFacts } from './segment-preview.repository.js';
-import { evaluateEnrollmentStop, stopEnrollment } from './campaign-enrollment-stop.repository.js';
+import { evaluateEnrollmentStop } from './campaign-enrollment-stop.repository.js';
 
 /** The campaign message key of one recipient (decision 42): UUID v5 of (campaign, customer). */
 export const campaignExternalMessageId = (campaignId: string, customerId: string) =>
@@ -259,17 +259,24 @@ export async function prepareCampaignSend(
   const continuous = campaign.kind !== 'broadcast';
   if (continuous !== (enrollmentId !== null)) return { kind: 'gone' };
 
-  // Lock first, then read: a merge committed while this waited is seen (READ COMMITTED re-reads
-  // the locked row), so a merged profile is never sent to.
-  const person = await tx.execute<{
+  // Lock the enrollment owner first. A merge that commits while this waits must be visible before
+  // resolving the kept profile or checking the recipient's conversation.
+  const owner = await tx.execute<{
     merged: boolean;
+    resolvedCustomer: string;
+  }>(sql`SELECT merged_into_id IS NOT NULL AS merged,
+      coalesce(merged_into_id, id)::text AS "resolvedCustomer"
+    FROM customers WHERE id = ${customerId}::uuid FOR NO KEY UPDATE`);
+  const lockedOwner = owner.rows[0];
+  if (lockedOwner === undefined) return { kind: 'gone' };
+  const person = await tx.execute<{
     fullName: string | null;
     displayName: string | null;
-  }>(sql`SELECT merged_into_id IS NOT NULL AS merged, full_name AS "fullName",
-      display_name AS "displayName"
-    FROM customers WHERE id = ${customerId}::uuid FOR NO KEY UPDATE`);
+  }>(sql`SELECT full_name AS "fullName", display_name AS "displayName"
+    FROM customers WHERE id = ${lockedOwner.resolvedCustomer}::uuid`);
   const customer = person.rows[0];
   if (customer === undefined) return { kind: 'gone' };
+  const resolvedCustomerId = lockedOwner.resolvedCustomer;
 
   let sourceKey: string | null = null;
   let enrollmentStatus: string | null = null;
@@ -331,42 +338,41 @@ export async function prepareCampaignSend(
   // The customer's user threads (contactFacts reads them) and the recipient's thread, locked
   // before any fact is read: a staff reply or an inbound message committed meanwhile is seen.
   await tx.execute(sql`SELECT id FROM conversations
-    WHERE (customer_id = ${r.customer}::uuid AND thread_type = 'user') OR id = ${r.conversation}::uuid
+    WHERE (customer_id = ${resolvedCustomerId}::uuid AND thread_type = 'user')
+      OR id = ${r.conversation}::uuid
     ORDER BY id FOR UPDATE`);
   // The thread still belongs to the checked profile (a merge moves it only while holding the
   // customer lock, held here): otherwise it was never checked for the profile it now belongs to.
   const thread = await tx.execute<{ customer: string | null }>(sql`SELECT
       customer_id::text AS customer FROM conversations WHERE id = ${r.conversation}::uuid`);
-  if (thread.rows[0]?.customer !== r.customer || customer.merged) {
-    if (continuous) await stopEnrollment(tx, enrollmentId!, 'merged');
-    return skip('merged');
-  }
   if (continuous) {
     const stopReason = await evaluateEnrollmentStop(tx, {
       campaignId,
       enrollmentId: enrollmentId!,
-      customerId,
+      customerId: resolvedCustomerId,
       now,
     });
     if (stopReason !== null) return skip(stopReason);
   }
+  if (thread.rows[0]?.customer !== resolvedCustomerId || (!continuous && lockedOwner.merged))
+    return skip('merged');
   if (continuous && stepNo === null) return skip('steps_changed');
   const template = continuous ? campaign.steps?.[stepNo! - 1]?.template : campaign.template;
   if (template === undefined || template === null) return skip('steps_changed');
   if (
     continuous
-      ? await lineageStepReached(tx, campaignId, r.customer, sourceKey!, stepNo!)
-      : await lineageAlreadyReached(tx, campaignId, r.customer)
+      ? await lineageStepReached(tx, campaignId, resolvedCustomerId, sourceKey!, stepNo!)
+      : await lineageAlreadyReached(tx, campaignId, resolvedCustomerId)
   )
     return skip('merged');
 
-  const [facts] = await contactFacts(tx, [r.customer], accountId);
+  const [facts] = await contactFacts(tx, [resolvedCustomerId], accountId);
   const lastContact = facts?.lastContactAt ?? null;
-  const optedOut = await isCustomerOptedOut(tx, r.customer);
+  const optedOut = await isCustomerOptedOut(tx, resolvedCustomerId);
   const decisionInput = {
     now,
     rules: await feedRules(tx, campaign),
-    merged: customer.merged,
+    merged: !continuous && lockedOwner.merged,
     hasThread: true,
     optedOut,
     conversationStatuses: facts?.statuses ?? [],
@@ -417,7 +423,7 @@ export async function prepareCampaignSend(
   if (link !== null)
     await createCampaignLink(tx, {
       tenantId: r.tenant,
-      customerId: r.customer,
+      customerId: resolvedCustomerId,
       branchId: campaign.branchId,
       conversationId: r.conversation,
       campaignId,

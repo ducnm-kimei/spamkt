@@ -478,13 +478,13 @@ it.each([true, false])(
 it.each([
   ['feed', 'campaign_ended'],
   ['send', 'campaign_ended'],
-  ['feed', 'merged'],
-  ['send', 'merged'],
+  ['feed', 'appointment_reverted'],
+  ['send', 'appointment_reverted'],
   ['feed', 'opted_out'],
   ['send', 'opted_out'],
   ['feed', 'replied'],
   ['send', 'replied'],
-] as const)('%s keeps %s ahead of appointment_reverted', async (path, reason) => {
+] as const)('%s records %s when the source appointment is reverted', async (path, reason) => {
   const c = await campaign({ drip: true });
   const service = servicesForCampaign.get(c)!;
   const source = await appointment({ service });
@@ -497,7 +497,7 @@ it.each([
   let [recipient] = await recipients(c);
   if (reason === 'campaign_ended')
     await w.exec('UPDATE campaigns SET ends_at = $2 WHERE id = $1', [c, iso(NOW)]);
-  if (reason === 'merged') {
+  if (reason === 'appointment_reverted') {
     const keeper = await appointment({ service });
     await w.exec('UPDATE customers SET merged_into_id = $2, merged_at = now() WHERE id = $1', [
       source.customer,

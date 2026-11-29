@@ -19,16 +19,18 @@ export async function stopEnrollment(
   tx: Tx,
   enrollmentId: string,
   reason: EnrollmentStopReason,
+  campaignId: string,
 ): Promise<void> {
   const { rowCount } = await tx.execute(sql`UPDATE campaign_enrollments
     SET status = 'stopped', stop_reason = ${reason}, ended_at = clock_timestamp(),
         version = version + 1, updated_at = clock_timestamp()
-    WHERE id = ${enrollmentId}::uuid AND status = 'active'`);
+    WHERE id = ${enrollmentId}::uuid AND campaign_id = ${campaignId}::uuid AND status = 'active'`);
   if ((rowCount ?? 0) === 0) return;
   await tx.execute(sql`UPDATE campaign_recipients
     SET status = 'skipped', reason_code = ${reason}, decided_at = clock_timestamp(),
         updated_at = clock_timestamp()
-    WHERE enrollment_id = ${enrollmentId}::uuid AND status = 'pending'`);
+    WHERE campaign_id = ${campaignId}::uuid AND enrollment_id = ${enrollmentId}::uuid
+      AND status = 'pending'`);
 }
 
 /** Evaluates one locked active enrollment against current facts, then persists any stop. */
@@ -65,27 +67,32 @@ export async function evaluateEnrollmentStop(
 
   const recipientResult = await tx.execute<{ dueAt: number | null }>(sql`
     SELECT ${milliseconds('due_at')} AS "dueAt" FROM campaign_recipients
-    WHERE enrollment_id = ${input.enrollmentId}::uuid AND step_no = ${enrollment.currentStep}
+    WHERE campaign_id = ${input.campaignId}::uuid AND enrollment_id = ${input.enrollmentId}::uuid
+      AND step_no = ${enrollment.currentStep}
       AND status IN ('pending', 'queued')`);
   const dueAt = recipientResult.rows[0]?.dueAt ?? null;
   const optedOut = await isCustomerOptedOut(tx, input.customerId);
 
   const lastSentResult = await tx.execute<{ lastSentAt: number | null }>(sql`
     SELECT ${milliseconds('message_sent_at')} AS "lastSentAt" FROM campaign_recipients
-    WHERE enrollment_id = ${input.enrollmentId}::uuid AND status = 'sent'
+    WHERE campaign_id = ${input.campaignId}::uuid AND enrollment_id = ${input.enrollmentId}::uuid
+      AND status = 'sent'
       AND message_sent_at IS NOT NULL
     ORDER BY step_no DESC LIMIT 1`);
   const lastSentAt = lastSentResult.rows[0]?.lastSentAt ?? null;
   const inboundResult = await tx.execute<{ at: number }>(sql`
     SELECT ${milliseconds('m.sent_at')} AS at FROM messages m
-    WHERE m.direction = 'inbound' AND m.recalled_at IS NULL AND m.sent_at >= (
+    WHERE m.direction = 'inbound' AND m.merged_into_id IS NULL AND m.recalled_at IS NULL
+      AND m.sent_at >= (
       SELECT s.message_sent_at FROM campaign_recipients s
-      WHERE s.enrollment_id = ${input.enrollmentId}::uuid AND s.status = 'sent'
+      WHERE s.campaign_id = ${input.campaignId}::uuid
+        AND s.enrollment_id = ${input.enrollmentId}::uuid AND s.status = 'sent'
         AND s.message_sent_at IS NOT NULL
       ORDER BY s.step_no DESC LIMIT 1
     ) AND m.conversation_id = (
       SELECT s.conversation_id FROM campaign_recipients s
-      WHERE s.enrollment_id = ${input.enrollmentId}::uuid AND s.status = 'sent'
+      WHERE s.campaign_id = ${input.campaignId}::uuid
+        AND s.enrollment_id = ${input.enrollmentId}::uuid AND s.status = 'sent'
         AND s.message_sent_at IS NOT NULL
       ORDER BY s.step_no DESC LIMIT 1
     )
@@ -134,7 +141,8 @@ export async function evaluateEnrollmentStop(
     SELECT e.id::text AS id, ${milliseconds('e.created_at')} AS "createdAt",
         e.source_key AS "sourceKey"
     FROM campaign_enrollments e JOIN lineage l ON l.id = e.customer_id
-    WHERE e.campaign_id = ${input.campaignId}::uuid AND e.status <> 'excluded'`);
+    WHERE e.campaign_id = ${input.campaignId}::uuid AND e.status = 'active'
+    ORDER BY e.created_at, e.id`);
   const chainEnrollments = chainResult.rows.map((row) => ({
     id: row.id,
     createdAt: Number(row.createdAt),
@@ -183,6 +191,6 @@ export async function evaluateEnrollmentStop(
     newAppointmentAts,
     matchesFilter,
   });
-  if (reason !== null) await stopEnrollment(tx, input.enrollmentId, reason);
+  if (reason !== null) await stopEnrollment(tx, input.enrollmentId, reason, input.campaignId);
   return reason;
 }

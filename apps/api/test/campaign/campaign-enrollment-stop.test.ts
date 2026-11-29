@@ -324,9 +324,16 @@ async function states(row: Awaited<ReturnType<typeof enrollment>>) {
       await w.rows<{ status: string; reason: string | null }>(sql`
       SELECT status, stop_reason AS reason FROM campaign_enrollments WHERE id = ${row.id}::uuid`)
     )[0],
-    recipients: await w.rows<{ id: string; status: string; reason: string | null }>(sql`
-      SELECT id::text AS id, status, reason_code AS reason FROM campaign_recipients
-      WHERE enrollment_id = ${row.id}::uuid ORDER BY step_no`),
+    recipients: await w.rows<{
+      id: string;
+      status: string;
+      reason: string | null;
+      message: string | null;
+    }>(sql`
+      SELECT id::text AS id, status, reason_code AS reason, message_id::text AS message
+      FROM campaign_recipients
+      WHERE campaign_id = ${row.campaignId}::uuid AND enrollment_id = ${row.id}::uuid
+      ORDER BY step_no`),
     messages: await w.rows<{ id: string }>(sql`SELECT id::text AS id FROM messages
       WHERE conversation_id = ${row.person.conversation}::uuid AND origin = 'campaign'`),
   };
@@ -391,9 +398,50 @@ async function assertStop(
   expect(snapshot.enrollment).toEqual({ status: 'stopped', reason });
   expect(snapshot.recipients).toEqual([
     expect.objectContaining({ id: row.firstId, status: 'sent', reason: null }),
-    { id: row.nextId, status: 'skipped', reason },
+    expect.objectContaining({ id: row.nextId, status: 'skipped', reason, message: null }),
   ]);
   expect(snapshot.messages).toEqual([]);
+}
+
+async function processPath(path: Path, row: Awaited<ReturnType<typeof enrollment>>) {
+  if (path === 'send') {
+    await w.exec(
+      `UPDATE campaign_recipients SET status = 'queued', queued_at = $2::timestamptz
+    WHERE id = $1::uuid`,
+      [row.nextId, iso(NOW)],
+    );
+    return withTenant(w.tenant, (tx) =>
+      prepareCampaignSend(tx, {
+        recipientId: row.nextId,
+        accountId: row.person.account,
+        now: NOW,
+      }),
+    );
+  }
+  const result = await withTenant(w.tenant, (tx) =>
+    feedStepOne(tx, {
+      campaignId: row.campaignId,
+      recipientId: row.nextId,
+      rules: RULES,
+      now: NOW,
+    }),
+  );
+  if (result !== 'queued') {
+    const deferred = typeof result === 'object' && result !== null && 'defer' in result;
+    if (!deferred && result !== 'full') return result;
+    await w.exec(
+      `UPDATE campaign_recipients SET status = 'queued', queued_at = $2::timestamptz
+      WHERE id = $1::uuid`,
+      [row.nextId, iso(NOW)],
+    );
+  }
+  return withTenant(w.tenant, (tx) =>
+    prepareCampaignSend(tx, {
+      recipientId: row.nextId,
+      accountId: row.person.account,
+      now: NOW,
+    }),
+  );
 }
 
 it.each(
@@ -556,20 +604,106 @@ it.each(['feed', 'send'] as const)(
     const oldRow = await enrollment(c, old, { createdAt: NOW - 2 * DAY });
     const newRow = await enrollment(c, kept, { createdAt: NOW - DAY });
     await merge(kept.id, old.id);
+    await w.exec(
+      `UPDATE conversations SET last_inbound_at = $3::timestamptz
+      WHERE id IN ($1::uuid, $2::uuid)`,
+      [old.conversation, kept.conversation, iso(NOW - 2 * DAY)],
+    );
     await assertStop(path, newRow, 'merged');
     expect((await states(oldRow)).enrollment).toEqual({ status: 'active', reason: null });
   },
 );
 
 it.each(['feed', 'send'] as const)(
-  'stops the enrollment owned by a merged-away profile at %s',
+  'keeps the enrollment owned by a merged-away profile active at %s',
   async (path) => {
     const c = await campaign();
     const kept = await customer();
     const merged = await customer();
     const row = await enrollment(c, merged);
     await merge(kept.id, merged.id);
-    await assertStop(path, row, 'merged');
+    await w.exec(
+      `UPDATE conversations SET last_inbound_at = $3::timestamptz
+      WHERE id IN ($1::uuid, $2::uuid)`,
+      [kept.conversation, merged.conversation, iso(NOW - 2 * DAY)],
+    );
+    await processPath(path, row);
+    expect((await states(row)).enrollment).toEqual({ status: 'active', reason: null });
+    expect((await states(row)).recipients[1]).toMatchObject({ status: 'queued' });
+    expect((await states(row)).recipients[1]?.message).not.toBeNull();
+    expect((await states(row)).messages).toHaveLength(1);
+  },
+);
+
+it.each(['feed', 'send'] as const)(
+  'keeps only the oldest merged-chain enrollment active when the old row is loaded first at %s',
+  async (path) => {
+    const c = await campaign();
+    const kept = await customer();
+    const old = await customer();
+    const oldRow = await enrollment(c, old, { createdAt: NOW - 2 * DAY });
+    const newRow = await enrollment(c, kept, { createdAt: NOW - DAY });
+    await merge(kept.id, old.id);
+    await w.exec(
+      `UPDATE conversations SET last_inbound_at = $3::timestamptz
+      WHERE id IN ($1::uuid, $2::uuid)`,
+      [old.conversation, kept.conversation, iso(NOW - 2 * DAY)],
+    );
+    await w.exec(
+      `UPDATE campaign_recipients SET queued_at = $3::timestamptz
+      WHERE id IN ($1::uuid, $2::uuid)`,
+      [oldRow.firstId, newRow.firstId, iso(NOW - 8 * DAY)],
+    );
+
+    await processPath(path, oldRow);
+    await processPath(path, newRow);
+
+    expect((await states(oldRow)).enrollment).toEqual({ status: 'active', reason: null });
+    expect((await states(oldRow)).recipients[1]).toMatchObject({ status: 'queued' });
+    expect((await states(oldRow)).recipients[1]?.message).not.toBeNull();
+    expect((await states(oldRow)).messages).toHaveLength(1);
+    expect((await states(newRow)).enrollment).toEqual({ status: 'stopped', reason: 'merged' });
+    expect((await states(newRow)).recipients[1]).toMatchObject({
+      status: 'skipped',
+      reason: 'merged',
+      message: null,
+    });
+  },
+);
+
+it.each(['feed', 'send'] as const)(
+  'keeps only the oldest merged-chain enrollment active when the new row is loaded first at %s',
+  async (path) => {
+    const c = await campaign();
+    const kept = await customer();
+    const old = await customer();
+    const oldRow = await enrollment(c, old, { createdAt: NOW - 2 * DAY });
+    const newRow = await enrollment(c, kept, { createdAt: NOW - DAY });
+    await merge(kept.id, old.id);
+    await w.exec(
+      `UPDATE conversations SET last_inbound_at = $3::timestamptz
+      WHERE id IN ($1::uuid, $2::uuid)`,
+      [old.conversation, kept.conversation, iso(NOW - 2 * DAY)],
+    );
+    await w.exec(
+      `UPDATE campaign_recipients SET queued_at = $3::timestamptz
+      WHERE id IN ($1::uuid, $2::uuid)`,
+      [oldRow.firstId, newRow.firstId, iso(NOW - 8 * DAY)],
+    );
+
+    await processPath(path, newRow);
+    await processPath(path, oldRow);
+
+    expect((await states(oldRow)).enrollment).toEqual({ status: 'active', reason: null });
+    expect((await states(oldRow)).recipients[1]).toMatchObject({ status: 'queued' });
+    expect((await states(oldRow)).recipients[1]?.message).not.toBeNull();
+    expect((await states(oldRow)).messages).toHaveLength(1);
+    expect((await states(newRow)).enrollment).toEqual({ status: 'stopped', reason: 'merged' });
+    expect((await states(newRow)).recipients[1]).toMatchObject({
+      status: 'skipped',
+      reason: 'merged',
+      message: null,
+    });
   },
 );
 
@@ -586,13 +720,20 @@ it.each(['feed', 'send'] as const)(
   },
 );
 
-it('ignores excluded lineage enrollments and preserves an already-recorded stop reason', async () => {
+it('ignores inactive lineage enrollments and preserves an already-recorded stop reason', async () => {
   const c = await campaign();
   const kept = await customer();
-  const old = await customer();
-  await enrollment(c, old, { createdAt: NOW - 2 * DAY, status: 'excluded' });
+  const merged = await customer();
+  const excluded = await customer();
+  await enrollment(c, merged, {
+    createdAt: NOW - 3 * DAY,
+    status: 'stopped',
+    stopReason: 'merged',
+  });
+  await enrollment(c, excluded, { createdAt: NOW - 2 * DAY, status: 'excluded' });
   const active = await enrollment(c, kept, { createdAt: NOW - DAY });
-  await merge(kept.id, old.id);
+  await merge(kept.id, merged.id);
+  await merge(kept.id, excluded.id);
   await withTenant(w.tenant, async (tx) => {
     await tx.execute(sql`SELECT id FROM customers WHERE id = ${kept.id}::uuid FOR NO KEY UPDATE`);
     await tx.execute(
@@ -757,11 +898,10 @@ it.each(['optout', 'booking', 'merge'] as const)(
       }
       expect((await states(row)).enrollment).toEqual({ status: 'active', reason: null });
       expect((await states(row)).recipients[1]).toMatchObject({ status: 'pending', reason: null });
-      await assertStop(
-        path,
-        row,
-        change === 'optout' ? 'opted_out' : change === 'booking' ? 'booked' : 'merged',
-      );
+      if (change === 'merge') {
+        await processPath(path, row);
+        expect((await states(row)).enrollment).toEqual({ status: 'active', reason: null });
+      } else await assertStop(path, row, change === 'optout' ? 'opted_out' : 'booked');
     }
   },
 );
