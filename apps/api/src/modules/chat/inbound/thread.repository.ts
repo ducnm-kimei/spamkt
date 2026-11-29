@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { ThreadType } from '@spamkt/shared';
 import { CONVERSATION_UPDATED_EVENT, writeChatEvent } from '../chat-events.js';
+import { writeCustomerCreatedEvent } from '../../customer/customer-events.js';
 import type { Tx } from '../../../platform/db/index.js';
 import type { LockedAccount } from '../../channel/inbound/ingest.js';
 import type { ConversationState } from './conversation-state.js';
@@ -44,6 +45,7 @@ export async function findOrCreateCustomer(
       INSERT INTO customers (id, tenant_id, display_name, primary_branch_id, source)
       VALUES (${id}, current_setting('app.tenant_id')::uuid, ${name}, ${account.branchId}, 'zalo')
     `);
+    await writeCustomerCreatedEvent(tx, { customerId: id, source: 'zalo' });
     // The processor's account lock serializes identity creation for this account.
     await tx.execute(sql`
       INSERT INTO customer_identities (id, tenant_id, customer_id, kind, channel_account_id, value, display_name)
