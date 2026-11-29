@@ -16,3 +16,10 @@
 
 ## S7-07b (#1324)
 - Enrollment `completed` còn recipient bước `pending` đến hạn: `feedStepOne` trả `gone` nhưng không bỏ qua dòng đó (có thể kẹt đầu hàng 20 dòng). Gần như không xảy ra với code hiện tại. → đã chọn: không đổi trong PR này, ghi follow-up (phương án: `stopReason ?? 'campaign_ended'`).
+
+## S7-08a (#1329)
+- Id outbox của `customer.created` dùng uuidv5 từ customerId (CLAUDE.md nói UUID v7), giống cách appointment-write ghi outbox. → đã chọn: giữ nguyên (khách luôn mới nên không trùng; consumer đọc lại DB).
+
+## S7-08c (#1347)
+- Khách mới bị gộp vào hồ sơ cũ (tạo trước khi campaign chạy) không có lượt `new_customer`: sự kiện tới sau khi gộp trả `gone`, tick bỏ hồ sơ đã gộp. → đã chọn: giữ (an toàn hơn, không nhắn lại hồ sơ cũ).
+- Chỉ nguồn `manual` và `zalo` phát `customer.created`; khách `booking` vào campaign qua tick (chậm hơn, tối đa một chu kỳ tick). → đã chọn: giữ nguyên, ghi follow-up nếu cần đường phát sự kiện cho `booking`.
