@@ -1,16 +1,31 @@
 import {
   campaignContinuousConfigSchema,
   campaignTriggerSchema,
+  checkCampaignEndDate,
+  localDateTimeToUtcMs,
   type CampaignTrigger,
   type CampaignTriggerType,
 } from '@spamkt/shared';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CONTINUOUS_KINDS,
   TRIGGERS_BY_KIND,
+  addDaysToDate,
+  addStep,
+  continuousConfig,
+  continuousFromConfig,
+  dayDiagram,
+  daysLeft,
   delayMinutes,
   emptyContinuous,
+  endDateBounds,
+  endDateError,
+  endsAtIso,
   kindSelectable,
+  removeStep,
+  sameJson,
+  setStep,
+  stepDelay,
   triggerBody,
   triggerErrors,
   triggerFromSaved,
@@ -33,7 +48,10 @@ vi.mock('@spamkt/shared', async (orig) => ({
 beforeEach(() => {
   flags.ui = false;
   flags.triggers.clear();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-01T01:00:00Z'));
 });
+afterEach(() => vi.useRealTimers());
 
 function draft(patch: Partial<ContinuousDraft> = {}): ContinuousDraft {
   return { ...emptyContinuous('event'), delayValue: '1', delayUnit: 'hour', ...patch };
@@ -218,4 +236,161 @@ describe('saved continuous triggers', () => {
     'rejects invalid or non-strict saved trigger %j',
     (raw) => expect(triggerFromSaved(raw)).toBeNull(),
   );
+});
+
+describe('continuous steps and calendar end dates', () => {
+  const steps = (delays: readonly string[]) =>
+    delays.map((delayDays) => ({ delayDays, template: 'Chào' }));
+  const now = Date.parse('2026-12-01T01:00:00Z');
+
+  it('adds at most five steps, removes down to two and keeps invalid edits unchanged', () => {
+    const two = steps(['0', '2']);
+    const three = addStep(two);
+    expect(three).toEqual([...two, { delayDays: '0', template: '' }]);
+    expect(two).toHaveLength(2);
+    const five = steps(['0', '1', '2', '3', '4']);
+    expect(addStep(five)).toBe(five);
+    expect(removeStep(three, 1)).toEqual([two[0], three[2]]);
+    expect(removeStep(two, 0)).toBe(two);
+    for (const i of [-1, 3, 0.5]) expect(removeStep(three, i)).toBe(three);
+    expect(setStep(two, 1, { template: 'Mới' })).toEqual([two[0], { ...two[1], template: 'Mới' }]);
+    expect(two[1]?.template).toBe('Chào');
+    expect(setStep(two, -1, { template: 'Mới' })).toBe(two);
+  });
+
+  it.each([
+    ['0', 0],
+    ['60', 60],
+    ['61', null],
+    ['', null],
+    ['-1', null],
+    ['1.5', null],
+    [' 2 ', null],
+  ] as const)('parses step delay %j', (input, expected) => {
+    expect(stepDelay(input)).toBe(expected);
+  });
+
+  it.each([
+    [
+      ['0', '2'],
+      [
+        { no: 1, day: 0 },
+        { no: 2, day: 2 },
+      ],
+    ],
+    [
+      ['3', '0', '7'],
+      [
+        { no: 1, day: 3 },
+        { no: 2, day: 3 },
+        { no: 3, day: 10 },
+      ],
+    ],
+    [['0', 'x'], null],
+  ] as const)('sums the delays for %j', (input, expected) => {
+    expect(dayDiagram(steps(input))).toEqual(expected);
+  });
+
+  it.each([
+    ['', 'endMissing'],
+    ['2026-02-30', 'endMissing'],
+    ['2026-12-01', 'endTooEarly'],
+    ['2026-12-02', null],
+    ['2027-02-28', null],
+    ['2027-03-01', 'endTooLate'],
+  ] as const)('checks the local end date %j', (date, expected) => {
+    expect(endDateError(date, now)).toBe(expected);
+  });
+
+  it('uses Vietnam midnight and UTC calendar arithmetic across month and leap-year boundaries', () => {
+    expect(endDateBounds(now)).toEqual({ min: '2026-12-02', max: '2027-02-28' });
+    const afterMidnight = Date.parse('2026-12-01T17:30:00Z');
+    expect(endDateError('2026-12-02', afterMidnight)).toBe('endTooEarly');
+    expect(endDateError('2026-12-03', afterMidnight)).toBeNull();
+    expect(addDaysToDate('2026-12-31', 1)).toBe('2027-01-01');
+    expect(addDaysToDate('2028-02-28', 1)).toBe('2028-02-29');
+    expect(endsAtIso('2027-02-25')).toBe('2027-02-25T16:59:00.000Z');
+    expect(daysLeft('2027-02-25', now)).toBe(86);
+    expect(daysLeft('2026-12-02', afterMidnight)).toBe(0);
+  });
+
+  it.each([0, 23 * 60 + 59])(
+    'keeps the maximum end date valid at activation minute %i',
+    (minute) => {
+      const activationAt = localDateTimeToUtcMs('2026-12-01', minute);
+      expect(
+        checkCampaignEndDate({
+          activationAt,
+          startsAt: activationAt,
+          endsAt: Date.parse(endsAtIso(endDateBounds(now).max)),
+        }),
+      ).toEqual({ ok: true });
+    },
+  );
+
+  it('builds one zero-delay message for event/reactivation and numeric delays for drip', () => {
+    for (const kind of ['event', 'reactivation'] as const) {
+      const c = { ...emptyContinuous(kind), steps: steps(['7', '2']), endDate: '2027-02-25' };
+      expect(continuousConfig(c)).toEqual({
+        trigger: triggerBody(c),
+        steps: [{ delayDays: 0, template: 'Chào' }],
+        endsAt: '2027-02-25T16:59:00.000Z',
+      });
+    }
+    const c = { ...emptyContinuous('drip'), steps: steps(['0', '2']), endDate: '2027-02-25' };
+    expect(continuousConfig(c)?.steps).toEqual([
+      { delayDays: 0, template: 'Chào' },
+      { delayDays: 2, template: 'Chào' },
+    ]);
+    for (const patch of [
+      { steps: steps(['0']) },
+      { steps: steps(['0', '61']) },
+      { endDate: '' },
+      { endDate: '2026-12-01' },
+      { endDate: '2027-03-01' },
+      { delayValue: '0' },
+      { steps: [] },
+      { steps: steps(['0', '0', '0', '0', '0', '0']) },
+    ])
+      expect(continuousConfig({ ...c, ...patch })).toBeNull();
+  });
+
+  it('restores valid saved steps and local end dates, falling back for malformed steps', () => {
+    const saved = {
+      trigger: bodies.new_customer,
+      steps: [{ delayDays: 2, template: 'Chào' }],
+      endsAt: '2027-02-25T16:59:00.000Z',
+    };
+    expect(continuousFromConfig(saved)).toMatchObject({
+      triggerType: 'new_customer',
+      steps: steps(['2']),
+      endDate: '2027-02-25',
+    });
+    expect(continuousFromConfig({ ...saved, endsAt: '2027-02-25T17:00:00.000Z' }).endDate).toBe(
+      '2027-02-26',
+    );
+    for (const invalid of [
+      null,
+      [],
+      [{ delayDays: '2', template: 'Chào' }],
+      [{ delayDays: 2, template: '{xyz}' }],
+    ]) {
+      expect(continuousFromConfig({ ...saved, steps: invalid }).steps).toEqual(
+        emptyContinuous('event').steps,
+      );
+    }
+    expect(continuousFromConfig({ ...saved, endsAt: null }).endDate).toBe('');
+  });
+
+  it('compares nested JSON without relying on object key order and preserves array order', () => {
+    expect(
+      sameJson(
+        { type: 'x', nested: { a: 1, b: [2, null] } },
+        { nested: { b: [2, null], a: 1 }, type: 'x' },
+      ),
+    ).toBe(true);
+    expect(sameJson([1, 2], [2, 1])).toBe(false);
+    expect(sameJson({ a: null }, { b: null })).toBe(false);
+    expect(sameJson(null, {})).toBe(false);
+  });
 });

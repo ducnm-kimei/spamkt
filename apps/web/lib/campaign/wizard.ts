@@ -3,6 +3,7 @@
 import {
   CAMPAIGN_SETTINGS_DEFAULTS,
   type CAMPAIGN_TEMPLATE_VARIABLES,
+  type CampaignContinuousPatchBody,
   campaignCustomerName,
   isInSendWindow,
   localDateTimeToUtcMs,
@@ -13,12 +14,18 @@ import {
 } from '@spamkt/shared';
 import type { Me } from '@/lib/auth/use-me';
 import {
+  continuousConfig,
+  continuousFromConfig,
   emptyContinuous,
+  endDateError,
+  sameJson,
+  stepDelay,
   triggerErrors,
-  triggerFromSaved,
   type CampaignKind,
   type ContinuousDraft,
   type ContinuousError,
+  type EndDateError,
+  type SavedContinuousConfig,
 } from './continuous';
 import type { Campaign } from './model';
 
@@ -78,7 +85,8 @@ export function draftFromCampaign(
     | 'startsAt'
     | 'kind'
     | 'trigger'
-  >,
+    | 'endsAt'
+  > & { steps?: unknown },
 ): WizardDraft {
   const draft: WizardDraft = {
     branchId: c.branchId,
@@ -86,7 +94,13 @@ export function draftFromCampaign(
     ...savedFields(c),
   };
   if (c.kind !== 'broadcast')
-    draft.continuous = { ...emptyContinuous(c.kind), ...triggerFromSaved(c.trigger) };
+    draft.continuous = {
+      ...emptyContinuous(c.kind),
+      ...continuousFromConfig(
+        { trigger: c.trigger, steps: c.steps, endsAt: c.endsAt ?? null },
+        c.kind,
+      ),
+    };
   return draft;
 }
 
@@ -134,7 +148,18 @@ export function wizardReducer(state: WizardDraft, action: WizardAction): WizardD
     case 'reset':
       return action.draft;
     case 'load':
-      return { ...state, ...savedFields(action.saved) };
+      return {
+        ...state,
+        ...savedFields(action.saved),
+        ...(state.continuous && action.saved.config
+          ? {
+              continuous: {
+                ...state.continuous,
+                ...continuousFromConfig(action.saved.config, state.continuous.kind),
+              },
+            }
+          : {}),
+      };
   }
 }
 
@@ -152,6 +177,8 @@ export function sendWindowOf(
 
 export type WizardError =
   | ContinuousError
+  | EndDateError
+  | 'stepDelay'
   | 'name'
   | 'branch'
   | 'account'
@@ -195,10 +222,30 @@ export function stepErrors(step: WizardStep, d: WizardDraft, ctx: WizardContext)
       if (d.continuous && d.continuous.triggerType !== 'segment_entry') return [];
       return d.segmentId === '' ? ['segment'] : [];
     case 'noi-dung': {
-      const result = validateCampaignTemplate(d.template);
-      return result.ok ? [] : [TEMPLATE_ERROR[result.code]];
+      const c = d.continuous;
+      if (
+        c?.kind === 'drip' &&
+        (c.steps.length < 2 ||
+          c.steps.length > 5 ||
+          c.steps.some((s) => stepDelay(s.delayDays) === null))
+      )
+        return ['stepDelay'];
+      const templates = c
+        ? c.kind === 'drip'
+          ? c.steps.map((s) => s.template)
+          : [c.steps[0]?.template ?? '']
+        : [d.template];
+      for (const template of templates) {
+        const result = validateCampaignTemplate(template);
+        if (!result.ok) return [TEMPLATE_ERROR[result.code]];
+      }
+      return [];
     }
     case 'lich': {
+      if (d.continuous) {
+        const error = endDateError(d.continuous.endDate, ctx.nowMs);
+        return error === null ? [] : [error];
+      }
       const iso = d.startDate && d.startTime ? startsAtIso(d.startDate, d.startTime) : null;
       if (iso === null) return ['startMissing'];
       const ms = Date.parse(iso);
@@ -314,9 +361,9 @@ export function draftStartsAt(d: WizardDraft, ctx: WizardContext): string | null
 }
 
 export function canSaveDraft(d: WizardDraft, ctx: WizardContext): boolean {
-  return (['loai', 'doi-tuong', 'noi-dung'] as const).every(
-    (step) => stepErrors(step, d, ctx).length === 0,
-  );
+  const steps: WizardStep[] = ['loai', 'doi-tuong', 'noi-dung'];
+  if (d.continuous) steps.push('lich');
+  return steps.every((step) => stepErrors(step, d, ctx).length === 0);
 }
 
 export interface SavedCampaign {
@@ -326,6 +373,7 @@ export interface SavedCampaign {
   segmentId: string;
   template: string;
   startsAt: string | null;
+  config?: SavedContinuousConfig;
 }
 
 type CampaignFormFields = Pick<SavedCampaign, 'name' | 'startsAt'> & {
@@ -334,7 +382,12 @@ type CampaignFormFields = Pick<SavedCampaign, 'name' | 'startsAt'> & {
 };
 
 export function savedFromCampaign(
-  c: Pick<SavedCampaign, 'id' | 'version'> & CampaignFormFields,
+  c: Pick<SavedCampaign, 'id' | 'version'> &
+    CampaignFormFields & {
+      trigger?: unknown;
+      steps?: unknown;
+      endsAt?: string | null;
+    },
 ): SavedCampaign {
   return {
     id: c.id,
@@ -343,6 +396,9 @@ export function savedFromCampaign(
     segmentId: c.segmentId ?? '',
     template: c.template ?? '',
     startsAt: c.startsAt,
+    ...(c.trigger != null
+      ? { config: { trigger: c.trigger, steps: c.steps, endsAt: c.endsAt ?? null } }
+      : {}),
   };
 }
 
@@ -400,6 +456,41 @@ export function patchBody(
   if (d.segmentId !== saved.segmentId) body.segmentId = d.segmentId;
   if (d.template !== saved.template) body.template = d.template;
   if (startsAt !== undefined && !sameInstant(saved.startsAt, startsAt)) body.startsAt = startsAt;
+  return Object.keys(body).length === 1 ? null : body;
+}
+
+export function createCampaignBody(d: WizardDraft, startsAt: string | null | undefined) {
+  if (!d.continuous) return createBody(d, startsAt);
+  const config = continuousConfig(d.continuous);
+  if (config === null) throw new Error('Invalid continuous campaign draft');
+  return {
+    name: d.name.trim(),
+    branchId: d.branchId,
+    channelAccountId: d.channelAccountId,
+    kind: d.continuous.kind,
+    ...(d.segmentId ? { segmentId: d.segmentId } : {}),
+    ...config,
+  };
+}
+
+export function patchCampaignBody(
+  saved: SavedCampaign,
+  d: WizardDraft,
+  startsAt: string | null | undefined,
+): ReturnType<typeof patchBody> | CampaignContinuousPatchBody {
+  if (!d.continuous) return patchBody(saved, d, startsAt);
+  const config = continuousConfig(d.continuous);
+  if (config === null) throw new Error('Invalid continuous campaign draft');
+  const body: CampaignContinuousPatchBody = { version: saved.version };
+  const name = d.name.trim();
+  if (name !== saved.name.trim()) body.name = name;
+  if (d.segmentId !== saved.segmentId) body.segmentId = d.segmentId || null;
+  if (!sameJson(config.trigger, saved.config?.trigger)) body.trigger = config.trigger;
+  if (!sameJson(config.steps, saved.config?.steps)) body.steps = config.steps;
+  const savedEnd = saved.config?.endsAt;
+  const ms = savedEnd ? Date.parse(savedEnd) : Number.NaN;
+  if (!Number.isFinite(ms) || utcMsToLocal(ms).date !== d.continuous.endDate)
+    body.endsAt = config.endsAt;
   return Object.keys(body).length === 1 ? null : body;
 }
 
