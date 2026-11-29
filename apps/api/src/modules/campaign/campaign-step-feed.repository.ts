@@ -27,6 +27,7 @@ import {
   QUEUED_FRESH,
 } from './campaign-feed.repository.js';
 import { contactFacts } from './segment-preview.repository.js';
+import { stopAppointmentEnrollment } from './campaign-enroll.repository.js';
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -176,9 +177,11 @@ export async function feedStepOne(
     stopReason: string | null;
     sourceKey: string;
     triggerType: string;
+    appointmentId: string | null;
     createdAt: number;
   }>(sql`SELECT status, stop_reason AS "stopReason", source_key AS "sourceKey",
-      trigger_type AS "triggerType", (extract(epoch FROM created_at) * 1000)::float8 AS "createdAt"
+      trigger_type AS "triggerType", appointment_id::text AS "appointmentId",
+      (extract(epoch FROM created_at) * 1000)::float8 AS "createdAt"
     FROM campaign_enrollments
     WHERE id = ${r.enrollment}::uuid AND campaign_id = ${campaignId}::uuid FOR UPDATE`);
   const e = enrollment.rows[0];
@@ -200,6 +203,15 @@ export async function feedStepOne(
   if (await lineageStepReached(tx, campaignId, r.customer, e.sourceKey, r.stepNo))
     return skipPendingRecipient(tx, recipientId, 'merged');
 
+  const optedOut = await isCustomerOptedOut(tx, r.customer);
+  const stopReason = await stopAppointmentEnrollment(tx, {
+    id: r.enrollment,
+    triggerType: e.triggerType,
+    appointmentId: e.appointmentId,
+    optedOut,
+  });
+  if (stopReason !== null) return skipPendingRecipient(tx, recipientId, stopReason);
+
   const waiting = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n
     FROM campaign_recipients WHERE channel_account_id = ${r.account}::uuid
       AND status = 'queued' AND message_id IS NULL AND ${QUEUED_FRESH}`);
@@ -211,7 +223,6 @@ export async function feedStepOne(
     ORDER BY last_inbound_at DESC NULLS LAST, id LIMIT 1`);
   const [facts] = await contactFacts(tx, [r.customer], r.account);
   const lastContact = facts?.lastContactAt ?? null;
-  const optedOut = await isCustomerOptedOut(tx, r.customer);
   const week = await tx.execute<{ t: number }>(sql`SELECT
       (extract(epoch FROM q.queued_at) * 1000)::float8 AS t
     FROM campaign_recipients q JOIN customers c ON c.tenant_id = q.tenant_id AND c.id = q.customer_id
