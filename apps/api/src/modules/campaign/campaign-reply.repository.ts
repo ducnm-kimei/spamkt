@@ -2,6 +2,7 @@
 // Lock exactly one customer, then enrollments by id, then recipients by id. A merge that moved the
 // conversation while the customer lock was pending is retried by reconciliation in a fresh tx.
 import { attributeReply } from '@spamkt/shared';
+import { createLogger, LOG, type AppLogger } from '@spamkt/logger';
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 
@@ -89,33 +90,44 @@ export async function attributeInboundMessage(
 export async function reconcileReplies(
   run: <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>,
   limit = 100,
+  logger: AppLogger = createLogger('warn'),
 ): Promise<{ attributed: number; failed: number }> {
   const candidates = await run(async (tx) => {
-    const { rows } = await tx.execute<InboundMessage>(sql`SELECT inbound.id::text AS "messageId",
-        to_char(inbound.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "sentAt"
+    const { rows } = await tx.execute<{ messages: InboundMessage[] }>(sql`SELECT replies.messages
       FROM campaign_recipients r
       CROSS JOIN LATERAL (
-        SELECT m.id, m.sent_at FROM messages m
-        WHERE m.tenant_id = r.tenant_id AND m.conversation_id = r.conversation_id
-          AND m.direction = 'inbound' AND m.origin = 'customer' AND m.recalled_at IS NULL
-          AND m.sent_at > r.message_sent_at AND m.sent_at <= r.message_sent_at + interval '72 hours'
-        ORDER BY m.sent_at, m.id LIMIT 1
-      ) inbound
+        SELECT json_agg(inbound ORDER BY inbound."sentAt", inbound."messageId") AS messages
+        FROM (
+          SELECT m.id::text AS "messageId",
+            to_char(m.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "sentAt"
+          FROM messages m
+          WHERE m.tenant_id = r.tenant_id AND m.conversation_id = r.conversation_id
+            AND m.direction = 'inbound' AND m.origin = 'customer' AND m.recalled_at IS NULL
+            AND m.sent_at > r.message_sent_at AND m.sent_at <= r.message_sent_at + interval '72 hours'
+          ORDER BY m.sent_at, m.id LIMIT 5
+        ) inbound
+        HAVING count(*) > 0
+      ) replies
       WHERE r.status = 'sent' AND r.replied_at IS NULL
         AND r.message_sent_at >= now() - interval '72 hours' AND r.message_sent_at IS NOT NULL
         AND r.conversation_id IS NOT NULL
-      ORDER BY r.message_sent_at, r.id LIMIT ${limit}`);
+      ORDER BY r.message_sent_at DESC, r.id LIMIT ${limit}`);
     return rows;
   });
   let attributed = 0;
   let failed = 0;
-  for (const candidate of candidates) {
-    try {
-      if ((await run((tx) => attributeInboundMessage(tx, candidate))) === 'attributed')
-        attributed += 1;
-    } catch {
-      // No message content or SQL errors in logs; a later tick retries this candidate.
-      failed += 1;
+  for (const { messages } of candidates) {
+    for (const message of messages) {
+      try {
+        if ((await run((tx) => attributeInboundMessage(tx, message))) === 'attributed') {
+          attributed += 1;
+          break;
+        }
+      } catch {
+        // No message content, ids or SQL errors in logs; retry the next message in a fresh tx.
+        failed += 1;
+        logger.warn(LOG.requestFailed, { code: 'CAMPAIGN_REPLY_RECONCILE_FAILED', count: 1 });
+      }
     }
   }
   return { attributed, failed };

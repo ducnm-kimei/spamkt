@@ -1,5 +1,7 @@
 // S7-10a: real PostgreSQL/RLS and Redis; attribution is independent of the ingest commit.
 import { readdir, readFile } from 'node:fs/promises';
+import { Writable } from 'node:stream';
+import { createLogger, LOG } from '@spamkt/logger';
 import { campaignTickSlot } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
@@ -50,6 +52,35 @@ const target = (): Target => ({
   actor: w.actors.owner.userId,
 });
 const run = <T>(fn: (tx: Tx) => Promise<T>) => withTenant(w.tenant, fn);
+
+function captureWarnings() {
+  const chunks: string[] = [];
+  const destination = new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      chunks.push(chunk.toString());
+      done();
+    },
+  });
+  return {
+    logger: createLogger('warn', destination),
+    entries: () =>
+      chunks
+        .join('')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>),
+  };
+}
+
+function expectReconcileWarning(entry: Record<string, unknown> | undefined) {
+  expect(entry).toMatchObject({
+    level: 'warn',
+    msg: LOG.requestFailed,
+    code: 'CAMPAIGN_REPLY_RECONCILE_FAILED',
+    count: 1,
+  });
+  expect(Object.keys(entry!).sort()).toEqual(['code', 'count', 'level', 'msg', 'service', 'time']);
+}
 
 beforeAll(async () => {
   w = await transitionWorld();
@@ -501,7 +532,68 @@ it('reconciles a lost event once, including the earliest reply and the inclusive
   expect(await reconcileReplies(run)).toEqual({ attributed: 0, failed: 0 });
 });
 
-it('bounds a reconciliation page to 100 of 150 candidates, oldest send first', async () => {
+it.each([1, 4])(
+  'tries past %i STOP messages and stops at the first attributable reply',
+  async (stops) => {
+    const c = await campaign();
+    const p = await person();
+    const r = await recipient(c, p);
+    for (let i = 1; i <= stops; i += 1) await storedMessage(p, NOW + i * 1_000, { text: 'STOP' });
+    await storedMessage(p, NOW + HOUR);
+    await storedMessage(p, NOW + 2 * HOUR);
+    let calls = 0;
+    const observedRun = <T>(fn: (tx: Tx) => Promise<T>) => {
+      calls += 1;
+      return run(fn);
+    };
+    // The page limit counts recipients, not the up-to-five inbound messages for each recipient.
+    expect(await reconcileReplies(observedRun, 1)).toEqual({ attributed: 1, failed: 0 });
+    expect(calls).toBe(stops + 2);
+    expect((await state(r.id)).repliedAt).toBe(NOW + HOUR);
+    expect(await reconcileReplies(run, 1)).toEqual({ attributed: 0, failed: 0 });
+  },
+);
+
+it('bounds attempts to the five earliest inbound messages per recipient', async () => {
+  const c = await campaign();
+  const p = await person();
+  const r = await recipient(c, p);
+  for (let i = 1; i <= 5; i += 1) await storedMessage(p, NOW + i * 1_000, { text: 'STOP' });
+  await storedMessage(p, NOW + HOUR);
+  let calls = 0;
+  const observedRun = <T>(fn: (tx: Tx) => Promise<T>) => {
+    calls += 1;
+    return run(fn);
+  };
+  expect(await reconcileReplies(observedRun, 1)).toEqual({ attributed: 0, failed: 0 });
+  expect(calls).toBe(6);
+  expect((await state(r.id)).repliedAt).toBeNull();
+});
+
+it('reconciles a fresh reply despite 101 older STOP-only recipients', async () => {
+  const c = await campaign();
+  for (let i = 0; i < 101; i += 1) {
+    const p = await person();
+    const at = NOW - HOUR - i * 1_000;
+    await recipient(c, p, { at });
+    await storedMessage(p, at + 1_000, { text: 'STOP' });
+  }
+  const fresh = await person();
+  const r = await recipient(c, fresh, { at: NOW });
+  await storedMessage(fresh, NOW + 1_000, { text: 'STOP' });
+  await storedMessage(fresh, NOW + HOUR);
+  expect(await reconcileReplies(run)).toEqual({ attributed: 1, failed: 0 });
+  expect((await state(r.id)).repliedAt).toBe(NOW + HOUR);
+  const stuck = await w.rows<{
+    total: number;
+    attributed: number;
+  }>(sql`SELECT count(*)::int AS total,
+    count(replied_at)::int AS attributed FROM campaign_recipients
+    WHERE campaign_id = ${c.id}::uuid AND message_sent_at < ${iso(NOW)}::timestamptz`);
+  expect(stuck).toEqual([{ total: 101, attributed: 0 }]);
+}, 60_000);
+
+it('bounds a reconciliation page to 100 of 150 candidates, newest send first', async () => {
   const c = await campaign();
   const ids: string[] = [];
   for (let i = 0; i < 150; i += 1) {
@@ -518,12 +610,13 @@ it('bounds a reconciliation page to 100 of 150 candidates, oldest send first', a
         WHERE campaign_id = ${c.id}::uuid AND replied_at IS NOT NULL ORDER BY message_sent_at`)
       ).rows,
   );
-  expect(attributed.map(({ id }) => id)).toEqual(ids.slice(0, 100));
+  expect(attributed.map(({ id }) => id)).toEqual(ids.slice(-100));
   expect(await reconcileReplies(run)).toEqual({ attributed: 50, failed: 0 });
   expect(await reconcileReplies(run)).toEqual({ attributed: 0, failed: 0 });
 }, 60_000);
 
 it('rolls back one failing candidate and continues in separate tenant transactions', async () => {
+  const warnings = captureWarnings();
   const c = await campaign();
   const ids: string[] = [];
   for (let i = 0; i < 3; i += 1) {
@@ -539,11 +632,40 @@ it('rolls back one failing candidate and continues in separate tenant transactio
       if (calls === 2) await tx.execute(sql`SELECT 1 / 0`);
       return fn(tx);
     });
-  expect(await reconcileReplies(failingRun, 3)).toEqual({ attributed: 2, failed: 1 });
+  expect(await reconcileReplies(failingRun, 3, warnings.logger)).toEqual({
+    attributed: 2,
+    failed: 1,
+  });
   expect(calls).toBe(4);
-  expect((await state(ids[0]!)).repliedAt).toBeNull();
-  for (const id of ids.slice(1)) expect((await state(id)).repliedAt).toBe(NOW + HOUR);
+  expect((await state(ids[2]!)).repliedAt).toBeNull();
+  for (const id of ids.slice(0, 2)) expect((await state(id)).repliedAt).toBe(NOW + HOUR);
+  expect(warnings.entries()).toHaveLength(1);
+  expectReconcileWarning(warnings.entries()[0]);
   expect(await reconcileReplies(run)).toEqual({ attributed: 1, failed: 0 });
+});
+
+it('warns on a failed attempt and tries the next message in a fresh transaction', async () => {
+  const warnings = captureWarnings();
+  const c = await campaign();
+  const p = await person();
+  const r = await recipient(c, p);
+  await storedMessage(p, NOW + 1_000);
+  await storedMessage(p, NOW + HOUR);
+  let calls = 0;
+  const failingRun = <T>(fn: (tx: Tx) => Promise<T>) =>
+    run(async (tx) => {
+      calls += 1;
+      if (calls === 2) await tx.execute(sql`SELECT 1 / 0`);
+      return fn(tx);
+    });
+  expect(await reconcileReplies(failingRun, 1, warnings.logger)).toEqual({
+    attributed: 1,
+    failed: 1,
+  });
+  expect(calls).toBe(3);
+  expect((await state(r.id)).repliedAt).toBe(NOW + HOUR);
+  expect(warnings.entries()).toHaveLength(1);
+  expectReconcileWarning(warnings.entries()[0]);
 });
 
 it('cannot attribute a tenant B message from tenant A, even with a forged event conversation', async () => {
@@ -590,8 +712,11 @@ it('reconciles after the continuous tick scheduling transaction commits', async 
 });
 
 it('keeps the next tick committed when the reply reconciliation scan fails', async () => {
+  const warnings = captureWarnings();
   const c = await campaign();
-  const runner = createCampaignTickHandlers({ now: () => NOW })['campaign.tick']![1] as JobRunner;
+  const runner = createCampaignTickHandlers({ now: () => NOW, logger: warnings.logger })[
+    'campaign.tick'
+  ]![1] as JobRunner;
   let calls = 0;
   await runner.run(
     { campaignId: c.id, version: 1, slot: campaignTickSlot(NOW) },
@@ -608,6 +733,37 @@ it('keeps the next tick committed when the reply reconciliation scan fails', asy
   const jobs = await w.rows<{ type: string }>(sql`SELECT payload->>'type' AS type
     FROM outbox_events WHERE event_type = 'queue.job' AND payload->'data'->>'campaignId' = ${c.id}`);
   expect(jobs.map(({ type }) => type).sort()).toEqual(['campaign.dispatch', 'campaign.tick']);
+  expect(warnings.entries()).toHaveLength(1);
+  expectReconcileWarning(warnings.entries()[0]);
+});
+
+it('warns on a failed idle feeder reconciliation scan and still delays the feeder', async () => {
+  const warnings = captureWarnings();
+  const broadcast = await campaign(target(), true);
+  await recipient(broadcast, await person(), { status: 'queued' });
+  const localDay = iso(NOW + 7 * HOUR + 2 * DAY).slice(0, 10);
+  const at = Date.parse(`${localDay}T10:00:00+07:00`);
+  const runner = createCampaignDispatchHandlers({ now: () => at, logger: warnings.logger })[
+    'campaign.dispatch'
+  ]![1] as JobRunner;
+  let calls = 0;
+  await expect(
+    runner.run(
+      { campaignId: broadcast.id },
+      {
+        ...jobContext(),
+        inTenant: <T>(fn: (tx: Tx) => Promise<T>) =>
+          run(async (tx) => {
+            calls += 1;
+            if (calls === 3) await tx.execute(sql`SELECT 1 / 0`);
+            return fn(tx);
+          }),
+      },
+    ),
+  ).rejects.toMatchObject({ ms: FEED_FULL_RETRY_MS });
+  expect(calls).toBe(3);
+  expect(warnings.entries()).toHaveLength(1);
+  expectReconcileWarning(warnings.entries()[0]);
 });
 
 it('reconciles in an idle broadcast feeder but leaves a busy allocation tick alone', async () => {

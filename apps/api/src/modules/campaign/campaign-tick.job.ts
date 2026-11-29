@@ -91,7 +91,9 @@ export function createCampaignTickHandlers(
         return effective;
       });
       if (effective === null) return;
-      await reconcileReplies((fn) => job.inTenant(fn)).catch(() => undefined);
+      await reconcileReplies((fn) => job.inTenant(fn), 100, logger).catch(() => {
+        logger.warn(LOG.requestFailed, { code: 'CAMPAIGN_REPLY_RECONCILE_FAILED', count: 1 });
+      });
       await scanDailySources(job, {
         campaignId,
         version,

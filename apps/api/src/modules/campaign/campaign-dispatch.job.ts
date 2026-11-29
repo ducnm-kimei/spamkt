@@ -22,7 +22,7 @@
 // the job ends, before any recipient is fed. Never from an old result: a resumed campaign runs again
 // once the account is up. A due scheduled campaign of a suspended tenant still starts (scheduled ->
 // running), so its first tick pauses it before any send.
-// Nothing is logged.
+// Reply reconciliation failures log only a static code and count.
 import {
   HOUR_MS,
   type CampaignRules,
@@ -30,6 +30,7 @@ import {
   nextWindowStart,
   WINDOW_CLOSED_RETRY_MS,
 } from '@spamkt/shared';
+import { createLogger, LOG, type AppLogger } from '@spamkt/logger';
 import type { JobHandlers, JobRunner } from '../../platform/queue/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import {
@@ -86,13 +87,13 @@ type Step =
 type Tick =
   | { next: 'done' }
   | { next: 'complete' }
-  | { next: 'delay'; ms: number }
+  | { next: 'delay'; ms: number; reconcile?: boolean }
   | { next: 'feed'; rules: CampaignRules; ids: string[] };
 
 /** One feed tick of a running campaign; always ends in a delay, unless nothing is left to feed
  * (no pending recipient, none queued without a message, none whose message is unsettled): then the
  * campaign completes and the job ends. */
-async function feed(campaignId: string, job: Job, now: Clock): Promise<void> {
+async function feed(campaignId: string, job: Job, now: Clock, logger: AppLogger): Promise<void> {
   const tick = await job.inTenant(async (tx): Promise<Tick> => {
     const row = await loadForDispatch(tx, campaignId);
     if (row?.status !== 'running') return { next: 'done' };
@@ -125,21 +126,20 @@ async function feed(campaignId: string, job: Job, now: Clock): Promise<void> {
     // whose message has no final result yet keeps the job alive; else the campaign completes.
     if (ids.length === 0) {
       if (await hasUnfinishedRecipients(tx, campaignId))
-        return { next: 'delay', ms: FEED_FULL_RETRY_MS };
+        return { next: 'delay', ms: FEED_FULL_RETRY_MS, reconcile: true };
       if (await hasUnsettledRecipients(tx, campaignId))
-        return { next: 'delay', ms: FEED_FULL_RETRY_MS };
+        return { next: 'delay', ms: FEED_FULL_RETRY_MS, reconcile: true };
       return { next: 'complete' };
     }
     return { next: 'feed', rules, ids };
   });
-  if (tick.next === 'delay') {
-    if (tick.ms === FEED_FULL_RETRY_MS)
-      await reconcileReplies((fn) => job.inTenant(fn)).catch(() => undefined);
-    return job.delay(tick.ms);
-  }
+  if (tick.next === 'complete' || (tick.next === 'delay' && tick.reconcile))
+    await reconcileReplies((fn) => job.inTenant(fn), 100, logger).catch(() => {
+      logger.warn(LOG.requestFailed, { code: 'CAMPAIGN_REPLY_RECONCILE_FAILED', count: 1 });
+    });
+  if (tick.next === 'delay') return job.delay(tick.ms);
   if (tick.next === 'done') return;
   if (tick.next === 'complete') {
-    await reconcileReplies((fn) => job.inTenant(fn)).catch(() => undefined);
     // Its own transaction (campaign row first). 'none': a recipient came back meanwhile (look
     // again) or the campaign is no longer running (the next tick ends the job).
     if ((await job.inTenant((tx) => evaluateCampaign(tx, campaignId))) !== 'none') return;
@@ -229,7 +229,13 @@ async function feedContinuous(campaignId: string, job: Job, now: Clock): Promise
   return job.delay(didWork ? FEED_TICK_MS : CONTINUOUS_MAX_DELAY_MS);
 }
 
-async function dispatch(campaignId: string, job: Job, now: Clock, again: boolean): Promise<void> {
+async function dispatch(
+  campaignId: string,
+  job: Job,
+  now: Clock,
+  logger: AppLogger,
+  again: boolean,
+): Promise<void> {
   const step = await job.inTenant(async (tx): Promise<Step> => {
     const row = await loadForDispatch(tx, campaignId);
     if (row === undefined) return { next: 'done' };
@@ -249,7 +255,7 @@ async function dispatch(campaignId: string, job: Job, now: Clock, again: boolean
   if (step.next === 'delay') return job.delay(step.ms);
   if (step.next === 'done') return;
   if (step.next === 'continuous') return feedContinuous(campaignId, job, now);
-  if (step.next === 'feed') return feed(campaignId, job, now);
+  if (step.next === 'feed') return feed(campaignId, job, now, logger);
   const { row } = step;
   try {
     await job.inTenant(async (tx) => {
@@ -268,19 +274,22 @@ async function dispatch(campaignId: string, job: Job, now: Clock, again: boolean
   } catch (error) {
     // Another runner, a pause or a cancel won: re-read once and follow the committed state.
     if (!again && error instanceof AppException && error.code === 'VERSION_CONFLICT')
-      return dispatch(campaignId, job, now, true);
+      return dispatch(campaignId, job, now, logger, true);
     throw error;
   }
   return row.kind === 'broadcast'
-    ? feed(campaignId, job, now)
+    ? feed(campaignId, job, now, logger)
     : feedContinuous(campaignId, job, now);
 }
 
-export function createCampaignDispatchHandlers(deps: { now?: () => number } = {}): JobHandlers {
+export function createCampaignDispatchHandlers(
+  deps: { now?: () => number; logger?: AppLogger } = {},
+): JobHandlers {
   const now = deps.now ?? Date.now;
+  const logger = deps.logger ?? createLogger('warn');
   const runner: JobRunner = {
     async run(data, job) {
-      await dispatch(String(data.campaignId), job, now, false);
+      await dispatch(String(data.campaignId), job, now, logger, false);
     },
   };
   return { 'campaign.dispatch': { 1: runner } };
