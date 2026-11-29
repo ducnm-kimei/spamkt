@@ -22,12 +22,16 @@ export function WizardStepAudience({
   dispatch,
   errors,
   onPreview,
+  optional = false,
+  preview,
 }: Readonly<{
   me: Me;
   draft: WizardDraft;
   dispatch: Dispatch<WizardAction>;
   errors: readonly WizardError[];
   onPreview: (dto: SegmentPreviewDto) => void;
+  optional?: boolean;
+  preview?: ReactNode;
 }>) {
   const t = useTranslations('campaign');
   const errorText = useCampaignErrorText();
@@ -47,7 +51,7 @@ export function WizardStepAudience({
         {errorText(list.error)}
       </Notice>
     );
-  else if (usable.length === 0 && !list.hasNextPage)
+  else if (!optional && usable.length === 0 && !list.hasNextPage)
     field = <Notice>{t('wizard.noSegment')}</Notice>;
   else
     field = (
@@ -63,8 +67,8 @@ export function WizardStepAudience({
           aria-describedby={invalid ? `${id}-error` : undefined}
           onChange={(e) => dispatch({ type: 'set', patch: { segmentId: e.target.value } })}
         >
-          <option value="" disabled>
-            {t('wizard.segmentPlaceholder')}
+          <option value="" disabled={!optional}>
+            {t(optional ? 'wizard.segmentNone' : 'wizard.segmentPlaceholder')}
           </option>
           {usable.map((s) => (
             <option key={s.id} value={s.id}>
@@ -101,7 +105,9 @@ export function WizardStepAudience({
           </Link>
         </Button>
       </div>
-      {chosen === undefined ? null : (
+      {preview !== undefined ? (
+        preview
+      ) : chosen === undefined ? null : (
         <SegmentPreview
           me={me}
           branchId={draft.branchId}

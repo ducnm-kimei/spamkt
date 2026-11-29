@@ -299,7 +299,7 @@ async function target(options: FixtureOptions = {}): Promise<Fixture> {
        segment_id, template, trigger, steps, starts_at, ends_at, link_origin, created_by,
        filter_snapshot, filter_version, rules_snapshot, approved_by, approved_at,
        edited_since_approval)
-     VALUES ($1, $2, $3, $4, 'drip', $5, $6, $7, NULL, $8::jsonb, $9::jsonb,
+     VALUES ($1, $2, $3, $4, $17, $5, $6, $7, NULL, $8::jsonb, $9::jsonb,
        $10::timestamptz, $11::timestamptz, $12, $13, $14::jsonb, 1, $15::jsonb, $16,
        $10::timestamptz, false)`,
     [
@@ -313,7 +313,9 @@ async function target(options: FixtureOptions = {}): Promise<Fixture> {
       JSON.stringify(
         triggerType === 'birthday'
           ? { type: triggerType }
-          : { type: triggerType, delayMinutes: 60 },
+          : triggerType === 'reactivation'
+            ? { type: triggerType, inactiveDays: 60 }
+            : { type: triggerType, delayMinutes: 60 },
       ),
       JSON.stringify(steps),
       new Date(NOW - 30 * DAY_MS).toISOString(),
@@ -323,6 +325,7 @@ async function target(options: FixtureOptions = {}): Promise<Fixture> {
       JSON.stringify(filter),
       JSON.stringify(rules),
       w.actors.owner.userId,
+      triggerType === 'reactivation' ? 'reactivation' : 'drip',
     ],
   );
   if (options.status !== undefined && options.status !== 'running')
@@ -851,4 +854,56 @@ it('a queued staff message reaches the real worker gateway before three continuo
     await redis.srem(SEND_QUEUES_KEY, sendQueueName(w.accA));
     await redis.del(`${QUEUE_PREFIX}:${sendQueueName(w.accA)}:limiter`);
   }
+});
+
+it('skips a reactivation step rebooked after it was queued', async () => {
+  const gw = gateway();
+  const t = await target({
+    stepNo: 1,
+    triggerType: 'reactivation',
+    steps: [{ delayDays: 0, template: `Step 1 ${CANARY} {ten_khach}` }],
+  });
+  const service = uuidv7();
+  await w.exec(
+    `INSERT INTO services (id, tenant_id, name, duration_minutes)
+      VALUES ($1, $2, 'Tái kích hoạt', 60)`,
+    [service, w.tenant],
+  );
+  await w.exec(
+    `INSERT INTO branch_services (tenant_id, branch_id, service_id) VALUES ($1, $2, $3)`,
+    [w.tenant, w.A, service],
+  );
+  await w.exec(
+    `INSERT INTO branch_performers (tenant_id, branch_id, user_id) VALUES ($1, $2, $3)
+    ON CONFLICT DO NOTHING`,
+    [w.tenant, w.A, w.actors.sa.userId],
+  );
+  await w.exec(
+    `INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
+      performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, 'cancelled', 'staff', $9)`,
+    [
+      uuidv7(),
+      w.tenant,
+      t.customerId,
+      w.A,
+      service,
+      w.actors.sa.userId,
+      new Date(NOW + DAY_MS).toISOString(),
+      new Date(NOW + DAY_MS + 60 * MIN).toISOString(),
+      w.actors.owner.userId,
+    ],
+  );
+  expect(await run(t.recipientId)).toBeNull();
+  expect(await recipient(t.recipientId)).toMatchObject({
+    status: 'skipped',
+    reason: 'rebooked',
+    messageId: null,
+  });
+  expect(
+    await w.rows(sql`SELECT status, stop_reason AS reason FROM campaign_enrollments
+    WHERE id = ${t.enrollmentId}::uuid`),
+  ).toEqual([{ status: 'stopped', reason: 'rebooked' }]);
+  expect(await messagesOf(t.conversationId)).toEqual([]);
+  expect(gw.commands).toHaveLength(0);
 });

@@ -1,10 +1,11 @@
 // S7-07c; erd.md decision 51. Each current-version tick atomically ends a campaign or schedules the
-// next hourly tick and this slot's continuous feeder.
+// next hourly tick and this slot's continuous feeder. S7-09a: daily sources scan after the slot commit.
 import { campaignTickSlot, campaignTickSlotStart, nextCampaignTickSlot } from '@spamkt/shared';
 import { createLogger, LOG, type AppLogger } from '@spamkt/logger';
 import { sql } from 'drizzle-orm';
 import type { JobHandlers, JobRunner } from '../../platform/queue/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
+import { scanDailySources } from './campaign-daily.scan.js';
 import {
   applyCampaignTransition,
   stopActiveEnrollments,
@@ -39,7 +40,7 @@ export function createCampaignTickHandlers(
       const at = now();
       if (at < start) return job.delay(start - at);
 
-      const continued = await job.inTenant(async (tx) => {
+      const effective = await job.inTenant(async (tx): Promise<string | null> => {
         const row = await lockCampaign(tx, campaignId);
         if (
           row === undefined ||
@@ -47,7 +48,7 @@ export function createCampaignTickHandlers(
           row.status !== 'running' ||
           row.version !== version
         )
-          return false;
+          return null;
 
         if (row.endsAt === null || now() >= Date.parse(row.endsAt)) {
           await applyCampaignTransition(tx, audit, {
@@ -60,7 +61,7 @@ export function createCampaignTickHandlers(
             audit: { action: 'campaign.stopped', after: { reason: 'completed' } },
           });
           await stopActiveEnrollments(tx, campaignId, 'campaign_ended');
-          return false;
+          return null;
         }
 
         // S7-12: once per ends_at, from 3 days before it; the mark is ends_at, so an extension
@@ -83,9 +84,15 @@ export function createCampaignTickHandlers(
         await enqueueCampaignDispatch(tx, campaignId, version, effective);
         await tx.execute(sql`UPDATE campaigns SET last_tick_at = clock_timestamp()
           WHERE id = ${campaignId}::uuid`);
-        return true;
+        return effective;
       });
-      if (!continued) return;
+      if (effective === null) return;
+      await scanDailySources(job, {
+        campaignId,
+        version,
+        until: campaignTickSlotStart(nextCampaignTickSlot(effective)),
+        now,
+      });
 
       // The durable source scan runs after the tick scheduling transaction commits. Each source is
       // then enrolled in its own tenant transaction, so a single bad appointment cannot roll back

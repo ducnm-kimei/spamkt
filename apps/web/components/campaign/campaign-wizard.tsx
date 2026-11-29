@@ -8,6 +8,7 @@ import { useTranslations } from 'use-intl';
 import {
   CAMPAIGN_ERROR_CODES,
   CAMPAIGN_SETTINGS_DEFAULTS,
+  type CampaignEligibilityPreviewDto,
   type SegmentPreviewDto,
 } from '@spamkt/shared';
 import { Button } from '@/components/ui/button';
@@ -16,7 +17,12 @@ import { Notice } from '@/components/ui/notice';
 import { ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, type Me } from '@/lib/auth/use-me';
-import { useCampaignErrorText } from '@/lib/campaign/errors';
+import {
+  eligibilityBody,
+  serverFieldError,
+  type ServerFieldError,
+} from '@/lib/campaign/continuous';
+import { campaignErrorKey, useCampaignErrorText } from '@/lib/campaign/errors';
 import type { Campaign } from '@/lib/campaign/model';
 import {
   CAMPAIGN_PATH,
@@ -30,13 +36,13 @@ import {
   campaignBranches,
   canSaveDraft,
   confirmMode,
-  createBody,
+  createCampaignBody,
   draftFromCampaign,
   draftStartsAt,
   emptyWizardDraft,
   firstInvalidStep,
   nextStep,
-  patchBody,
+  patchCampaignBody,
   prevStep,
   previewMessage,
   savedFromCampaign,
@@ -52,18 +58,23 @@ import {
   type WizardStep,
 } from '@/lib/campaign/wizard';
 import { WizardStepAudience } from './wizard-step-audience';
-import { WizardStepBasics } from './wizard-step-basics';
+import { FieldError, WizardStepBasics } from './wizard-step-basics';
 import { WizardStepContent } from './wizard-step-content';
 import { WizardStepConfirm } from './wizard-step-confirm';
+import { WizardStepEndDate } from './wizard-step-end-date';
+import { WizardStepEligibility } from './wizard-step-eligibility';
 import { WizardStepGuardrails } from './wizard-step-guardrails';
 import { WizardStepSchedule } from './wizard-step-schedule';
+import { WizardStepSequence } from './wizard-step-sequence';
 
 export const ACTIVE_STEPS = WIZARD_STEPS;
 
 /** Errors of a step show once the user typed into it (content, schedule) or after Tiếp tục. */
 const startedTyping = (s: WizardStep, d: WizardDraft) =>
-  (s === 'noi-dung' && d.template !== '') ||
-  (s === 'lich' && (d.startDate !== '' || d.startTime !== ''));
+  (s === 'noi-dung' &&
+    (d.continuous ? d.continuous.steps.some((step) => step.template !== '') : d.template !== '')) ||
+  (s === 'lich' &&
+    (d.continuous ? d.continuous.endDate !== '' : d.startDate !== '' || d.startTime !== ''));
 
 export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Campaign }>) {
   const t = useTranslations('campaign.wizard');
@@ -72,6 +83,11 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
   );
   const [step, setStep] = useState<WizardStep>('loai');
   const [shown, setShown] = useState<ReadonlySet<WizardStep>>(new Set());
+  const [eligibility, setEligibility] = useState<{
+    key: string;
+    dto: CampaignEligibilityPreviewDto;
+  } | null>(null);
+  const [fieldError, setFieldError] = useState<ServerFieldError | null>(null);
   // A request's callback captures the segment/account IDs that its result belongs to.
   const [previewResult, setPreviewResult] = useState<{
     segmentId: string;
@@ -101,6 +117,7 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
   const dispatch = (action: WizardAction) => {
     edits.current += 1;
     setSaveState(null);
+    setFieldError(null);
     dispatchDraft(action);
   };
   const create = useCreateCampaign();
@@ -149,6 +166,9 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
   // Only a successful, complete lookup proves the saved segment is unavailable.
   const segmentUnavailable = segments.isSuccess && !isFetching && !hasNextPage && !segmentAvailable;
   const checkedDraft = initial && segmentUnavailable ? { ...draft, segmentId: '' } : draft;
+  const eligibilityKey = JSON.stringify(eligibilityBody(checkedDraft));
+  const audienceCount =
+    eligibility?.key === eligibilityKey ? eligibility.dto.afterExclusions : null;
   const headingRef = useRef<HTMLHeadingElement>(null);
   const focusedStep = useRef(step);
 
@@ -175,6 +195,7 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
 
   const saveDraft = async (intent: 'draft' | 'confirm') => {
     if (saving.current || (resubmit && intent === 'draft')) return;
+    setFieldError(null);
     const context = { ...ctx, nowMs: Date.now() };
     if (intent === 'confirm') {
       const invalid = firstInvalidStep(checkedDraft, context, 'xac-nhan');
@@ -188,7 +209,7 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
       intent === 'confirm'
         ? startsAtIso(draft.startDate, draft.startTime)
         : draftStartsAt(draft, context);
-    const body = saved === null ? null : patchBody(saved, draft, startsAt);
+    const body = saved === null ? null : patchCampaignBody(saved, draft, startsAt);
     saving.current = intent;
     setBusy(intent);
     const editsAtStart = edits.current;
@@ -200,7 +221,7 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
         const dto =
           saved !== null && body !== null
             ? await patch.mutateAsync({ id: saved.id, body })
-            : await create.mutateAsync(createBody(draft, startsAt));
+            : await create.mutateAsync(createCampaignBody(draft, startsAt));
         persisted = savedFromCampaign(dto);
         setSaved(persisted);
       }
@@ -212,6 +233,12 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
       } else setSaveState({ ok: true });
     } catch (error: unknown) {
       setSaveState({ ok: false, error });
+      const routed = serverFieldError(error);
+      if (routed !== null) {
+        setFieldError(routed);
+        enteredStepAt.current = Date.now();
+        setStep(routed.step);
+      }
       // Reload conflicts from PATCH or the action, including a just-created draft. Never chain
       // another action: the user must see the fresh content and click again. If they type during
       // the reload, keep their text AND the old version so stale fields cannot overwrite it.
@@ -321,6 +348,17 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
               draft={draft}
               dispatch={dispatch}
               errors={errorsOf('doi-tuong')}
+              optional={
+                draft.continuous !== undefined && draft.continuous.triggerType !== 'segment_entry'
+              }
+              preview={
+                draft.continuous ? (
+                  <WizardStepEligibility
+                    draft={checkedDraft}
+                    onResult={(key, dto) => setEligibility({ key, dto })}
+                  />
+                ) : undefined
+              }
               onPreview={(dto) =>
                 setPreviewResult({
                   segmentId: draft.segmentId,
@@ -331,28 +369,46 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
             />
           ) : null}
           {step === 'noi-dung' ? (
-            <WizardStepContent
-              draft={draft}
-              dispatch={dispatch}
-              errors={errorsOf('noi-dung')}
-              branchName={branchName}
-              sampleName={preview?.sample?.[0]?.name ?? null}
-            />
+            draft.continuous ? (
+              <WizardStepSequence
+                continuous={draft.continuous}
+                dispatch={dispatch}
+                errors={errorsOf('noi-dung')}
+              />
+            ) : (
+              <WizardStepContent
+                draft={draft}
+                dispatch={dispatch}
+                errors={errorsOf('noi-dung')}
+                branchName={branchName}
+                sampleName={preview?.sample?.[0]?.name ?? null}
+              />
+            )
           ) : null}
           {step === 'lich' ? (
-            <WizardStepSchedule
-              draft={draft}
-              dispatch={dispatch}
-              errors={errorsOf('lich')}
-              window={sendWindow}
-              defaultWindow={!canReadSettings || settings.isError}
-              nowMs={ctx.nowMs}
-            />
+            draft.continuous ? (
+              <WizardStepEndDate
+                continuous={draft.continuous}
+                dispatch={dispatch}
+                errors={errorsOf('lich')}
+                nowMs={ctx.nowMs}
+              />
+            ) : (
+              <WizardStepSchedule
+                draft={draft}
+                dispatch={dispatch}
+                errors={errorsOf('lich')}
+                window={sendWindow}
+                defaultWindow={!canReadSettings || settings.isError}
+                nowMs={ctx.nowMs}
+              />
+            )
           ) : null}
           {step === 'hang-rao' ? (
             <WizardStepGuardrails
               rules={settings.data ?? CAMPAIGN_SETTINGS_DEFAULTS}
               isDefault={!settings.data || !canReadSettings || settings.isError}
+              continuous={draft.continuous !== undefined}
             />
           ) : null}
           {step === 'xac-nhan' ? (
@@ -360,12 +416,22 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
               me={me}
               draft={draft}
               preview={preview}
+              audienceCount={audienceCount}
+              branchName={branchName}
+              nowMs={ctx.nowMs}
               startsAt={startsAtIso(draft.startDate, draft.startTime)}
               message={previewMessage(draft.template, {
                 customerName: preview?.sample?.[0]?.name ?? null,
                 branchName,
                 linkLabel: t('linkLabel'),
               })}
+            />
+          ) : null}
+          {fieldError?.step === step ? (
+            <FieldError
+              id={`${hintId}-server-error`}
+              show
+              text={t(`serverErrors.${fieldError.key}`)}
             />
           ) : null}
           {saveState?.ok === true && saved !== null ? (
@@ -376,9 +442,15 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
               </Link>
             </Notice>
           ) : null}
-          {saveState?.ok === false ? (
+          {saveState?.ok === false && (fieldError === null || saved !== null) ? (
             <Notice tone="danger" live>
-              {errorText(saveState.error)}
+              {fieldError === null ? errorText(saveState.error) : null}
+              {campaignErrorKey(saveState.error) === 'channelUnavailable' &&
+              can(me, 'channel.view') ? (
+                <Link href="/cai-dat/kenh-zalo" className="ml-2 font-medium underline">
+                  {t('connect')}
+                </Link>
+              ) : null}
               {saved !== null ? (
                 <p className="mt-2">
                   {t('draftKept')}{' '}
@@ -434,7 +506,7 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
           </div>
           {saveAllowed || resubmit ? null : (
             <p id={hintId} className="text-sm text-ink-muted">
-              {t('draftHint')}
+              {t(draft.continuous ? 'draftHintContinuous' : 'draftHint')}
             </p>
           )}
         </form>
