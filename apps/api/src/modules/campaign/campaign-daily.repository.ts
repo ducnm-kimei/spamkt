@@ -1,20 +1,26 @@
-// S7-09a; CLAUDE.md invariants 1, 6, 7; erd.md decisions 42, 50, 51. Caller owns the tenant
+// S7-09a/b; CLAUDE.md invariants 1, 6, 7; erd.md decisions 42, 50–52. Caller owns the tenant
 // transaction. Lock order: campaign advisory -> campaign FOR SHARE -> survivor FOR NO KEY UPDATE
 // -> enrollment -> recipient. Nothing is logged; birth_date never leaves SQL/planBirthday.
 import {
   buildSegmentWhere,
   CAMPAIGN_LIMITS,
   enrollmentSourceKey,
+  isReactivationEligible,
   localDateTimeToUtcMs,
   parseSegmentFilter,
   planBirthday,
   planEnrollment,
   stepDueAt,
   utcMsToLocal,
+  type SegmentFilterV1,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
+import {
+  candidateCustomerIds,
+  reactivationAppointments,
+} from './campaign-eligibility.repository.js';
 import { feedRules } from './campaign-feed.repository.js';
 import { whereFragment } from './segment-preview.repository.js';
 
@@ -36,7 +42,7 @@ export async function enrollDaily(
     version: number;
     kind: string;
     account: string;
-    trigger: { type: string } | null;
+    trigger: { type: string; inactiveDays?: number } | null;
     steps: { delayDays: number }[] | null;
     filterSnapshot: unknown;
     filterVersion: number | null;
@@ -54,8 +60,8 @@ export async function enrollDaily(
     !DAILY_TRIGGERS.some((trigger) => trigger === c.trigger?.type)
   )
     return 'stopped';
-  // Later S7-09 phases implement the other daily sources; keep their gate closed here.
-  if (c.trigger?.type !== 'birthday') return 'skip';
+  // S7-09c adds the remaining daily source.
+  if (c.trigger?.type !== 'birthday' && c.trigger?.type !== 'reactivation') return 'skip';
   const first = c.steps?.[0];
   if (first === undefined || c.endsAt === null) return 'skip';
 
@@ -88,16 +94,27 @@ export async function enrollDaily(
         AND ${whereFragment(buildSegmentWhere(parsed.filter))}) AS found`);
     if (matches.rows[0]?.found !== true) return 'skip';
   }
-  const rules = await feedRules(tx, { rulesSnapshot: c.rulesSnapshot });
-  const plan = planBirthday({
-    birthDate: customer.birthDate,
-    now,
-    windowStart: rules.sendWindowStart,
-    windowEnd: rules.sendWindowEnd,
-  });
-  if (plan === null) return 'skip';
-  const sourceKey = enrollmentSourceKey({ trigger: 'birthday', year: plan.year });
-  const dueAt = stepDueAt(plan.anchorAt, { delayDays: first.delayDays });
+  let anchorAt = now;
+  let sourceKey: string;
+  if (c.trigger.type === 'birthday') {
+    const rules = await feedRules(tx, { rulesSnapshot: c.rulesSnapshot });
+    const plan = planBirthday({
+      birthDate: customer.birthDate,
+      now,
+      windowStart: rules.sendWindowStart,
+      windowEnd: rules.sendWindowEnd,
+    });
+    if (plan === null) return 'skip';
+    anchorAt = plan.anchorAt;
+    sourceKey = enrollmentSourceKey({ trigger: 'birthday', year: plan.year });
+  } else {
+    if (c.trigger.inactiveDays === undefined) return 'skip';
+    const appointments = (await reactivationAppointments(tx, [survivor])).get(survivor) ?? [];
+    if (!isReactivationEligible({ now, inactiveDays: c.trigger.inactiveDays, appointments }))
+      return 'skip';
+    sourceKey = enrollmentSourceKey({ trigger: 'reactivation' });
+  }
+  const dueAt = stepDueAt(anchorAt, { delayDays: first.delayDays });
   const existing = await tx.execute<{
     campaignId: string;
     customerId: string;
@@ -128,7 +145,7 @@ export async function enrollDaily(
   const inserted = await tx.execute<{ id: string }>(sql`INSERT INTO campaign_enrollments
       (id, tenant_id, campaign_id, customer_id, source_key, trigger_type, anchor_at, status, current_step)
     VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${campaignId}::uuid,
-      ${survivor}::uuid, ${sourceKey}, 'birthday', ${iso(plan.anchorAt)}::timestamptz, 'active', 1)
+      ${survivor}::uuid, ${sourceKey}, ${c.trigger.type}, ${iso(anchorAt)}::timestamptz, 'active', 1)
     ON CONFLICT (tenant_id, campaign_id, source_key, customer_id) DO NOTHING RETURNING id::text AS id`);
   const enrollmentId = inserted.rows[0]?.id;
   if (enrollmentId === undefined) return 'skip';
@@ -162,4 +179,48 @@ export async function birthdayCandidates(
       AND (${input.after}::uuid IS NULL OR c.id > ${input.after}::uuid)
     ORDER BY id LIMIT ${input.limit}`);
   return rows.map((row) => row.id);
+}
+
+/** Pool reads and each appointment batch run in separate short tenant transactions. */
+export async function reactivationPool(
+  tx: Tx,
+  input: { campaignId: string; accountId: string; filter: SegmentFilterV1 | null },
+): Promise<string[]> {
+  const ids = await candidateCustomerIds(tx, input.filter ?? {}, input.accountId);
+  const { rows } = await tx.execute<{ customer: string }>(sql`SELECT customer_id::text AS customer
+    FROM campaign_enrollments WHERE campaign_id = ${input.campaignId}::uuid`);
+  const enrolled = new Set(rows.map((row) => row.customer));
+  return ids.filter((id) => !enrolled.has(id)).sort();
+}
+
+export async function eligibleReactivation(
+  tx: Tx,
+  chunk: readonly string[],
+  input: { inactiveDays: number; now: number },
+): Promise<string[]> {
+  const appointments = await reactivationAppointments(tx, chunk);
+  return chunk.filter((id) =>
+    isReactivationEligible({ ...input, appointments: appointments.get(id) ?? [] }),
+  );
+}
+
+/** Caller holds the enrollment FOR UPDATE; it skips the recipient in this same transaction. */
+export async function stopIfRebooked(
+  tx: Tx,
+  input: { enrollmentId: string; customerId: string; createdAtMs: number; recipientId: string },
+): Promise<boolean> {
+  const { rows } = await tx.execute<{ found: boolean }>(sql`WITH RECURSIVE lineage(id) AS (
+      SELECT ${input.customerId}::uuid
+      UNION
+      SELECT c.id FROM lineage l JOIN customers c
+        ON c.tenant_id = current_setting('app.tenant_id')::uuid AND c.merged_into_id = l.id
+    ) SELECT EXISTS (SELECT 1 FROM appointments a
+      WHERE a.tenant_id = current_setting('app.tenant_id')::uuid
+        AND a.customer_id IN (SELECT id FROM lineage)
+        AND a.created_at >= to_timestamp(${input.createdAtMs} / 1000.0)) AS found`);
+  if (rows[0]?.found !== true) return false;
+  await tx.execute(sql`UPDATE campaign_enrollments SET status = 'stopped', stop_reason = 'rebooked',
+      ended_at = clock_timestamp(), version = version + 1, updated_at = clock_timestamp()
+    WHERE id = ${input.enrollmentId}::uuid AND status = 'active'`);
+  return true;
 }
