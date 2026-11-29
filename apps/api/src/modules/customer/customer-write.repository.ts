@@ -8,6 +8,7 @@ import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import type { CUSTOMER_UPDATED_FIELDS } from '../audit/audit-entry.js';
+import { writeCustomerCreatedEvent } from './customer-events.js';
 
 type Column = (typeof CUSTOMER_UPDATED_FIELDS)[number];
 type Gender = 'male' | 'female' | 'other' | 'unknown';
@@ -118,6 +119,7 @@ export async function insertManualCustomer(
     VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${row.primaryBranchId}::uuid,
       'manual', ${row.fullName}, ${row.gender ?? 'unknown'}, ${row.birthDate ?? null}::date,
       ${row.address ?? null})`);
+  await writeCustomerCreatedEvent(tx, { customerId: id, source: 'manual' });
   return id;
 }
 
