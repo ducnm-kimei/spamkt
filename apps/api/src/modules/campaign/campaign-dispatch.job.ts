@@ -63,6 +63,7 @@ import {
   syncSettledRecipients,
 } from './campaign-outcome.repository.js';
 import { applyCampaignTransition } from './campaign-transition.repository.js';
+import { reconcileReplies } from './campaign-reply.repository.js';
 
 /** Plan without campaign or tenant suspended: look again in an hour. */
 export const DISPATCH_GATE_RETRY_MS = 3_600_000;
@@ -131,9 +132,14 @@ async function feed(campaignId: string, job: Job, now: Clock): Promise<void> {
     }
     return { next: 'feed', rules, ids };
   });
-  if (tick.next === 'delay') return job.delay(tick.ms);
+  if (tick.next === 'delay') {
+    if (tick.ms === FEED_FULL_RETRY_MS)
+      await reconcileReplies((fn) => job.inTenant(fn)).catch(() => undefined);
+    return job.delay(tick.ms);
+  }
   if (tick.next === 'done') return;
   if (tick.next === 'complete') {
+    await reconcileReplies((fn) => job.inTenant(fn)).catch(() => undefined);
     // Its own transaction (campaign row first). 'none': a recipient came back meanwhile (look
     // again) or the campaign is no longer running (the next tick ends the job).
     if ((await job.inTenant((tx) => evaluateCampaign(tx, campaignId))) !== 'none') return;
