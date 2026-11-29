@@ -16,6 +16,7 @@ import {
 } from './campaign-notify.js';
 import { lockCampaign } from './campaign-outcome.repository.js';
 import { enqueueCampaignDispatch, enqueueCampaignTick } from './campaign-schedule.repository.js';
+import { appointmentCandidates, enrollAppointment } from './campaign-enroll.repository.js';
 
 const audit = new AuditWriter();
 
@@ -30,7 +31,7 @@ export function createCampaignTickHandlers(deps: { now?: () => number } = {}): J
       const at = now();
       if (at < start) return job.delay(start - at);
 
-      await job.inTenant(async (tx) => {
+      const continued = await job.inTenant(async (tx) => {
         const row = await lockCampaign(tx, campaignId);
         if (
           row === undefined ||
@@ -38,7 +39,7 @@ export function createCampaignTickHandlers(deps: { now?: () => number } = {}): J
           row.status !== 'running' ||
           row.version !== version
         )
-          return;
+          return false;
 
         if (row.endsAt === null || now() >= Date.parse(row.endsAt)) {
           await applyCampaignTransition(tx, audit, {
@@ -51,7 +52,7 @@ export function createCampaignTickHandlers(deps: { now?: () => number } = {}): J
             audit: { action: 'campaign.stopped', after: { reason: 'completed' } },
           });
           await stopActiveEnrollments(tx, campaignId, 'campaign_ended');
-          return;
+          return false;
         }
 
         // S7-12: once per ends_at, from 3 days before it; the mark is ends_at, so an extension
@@ -74,7 +75,48 @@ export function createCampaignTickHandlers(deps: { now?: () => number } = {}): J
         await enqueueCampaignDispatch(tx, campaignId, version, effective);
         await tx.execute(sql`UPDATE campaigns SET last_tick_at = clock_timestamp()
           WHERE id = ${campaignId}::uuid`);
+        return true;
       });
+      if (!continued) return;
+
+      // The durable source scan runs after the tick scheduling transaction commits. Each source is
+      // then enrolled in its own tenant transaction, so a single bad appointment cannot roll back
+      // the next tick or another customer's enrollment.
+      const candidates = await job.inTenant(async (tx) => {
+        const { rows } = await tx.execute<{ status: string; trigger: { type: string } | null }>(sql`
+          SELECT status, trigger FROM campaigns WHERE id = ${campaignId}::uuid`);
+        const campaign = rows[0];
+        if (campaign?.status !== 'running' || campaign.trigger?.type !== 'appointment_completed')
+          return [];
+        return appointmentCandidates(tx, campaignId, now());
+      });
+      for (const appointmentId of candidates) {
+        const result = await job.inTenant((tx) =>
+          enrollAppointment(tx, campaignId, appointmentId, now()),
+        );
+        if (result === 'cap') break;
+        if (result === 'not_running' || result === 'gone') {
+          const campaignStillRunning = await job.inTenant(async (tx) => {
+            const { rows } = await tx.execute<{
+              status: string;
+              kind: string;
+              trigger: { type: string } | null;
+              version: number;
+            }>(sql`SELECT status, kind, trigger, version FROM campaigns
+              WHERE id = ${campaignId}::uuid`);
+            const current = rows[0];
+            return (
+              current?.status === 'running' &&
+              current.version === version &&
+              ['event', 'drip'].includes(current.kind) &&
+              current.trigger?.type === 'appointment_completed'
+            );
+          });
+          if (!campaignStillRunning) break;
+          // `not_running` can also mean the appointment completed during a paused interval; that
+          // candidate is skipped while the still-running campaign continues its scan.
+        }
+      }
     },
   };
   return { 'campaign.tick': { 1: runner } };

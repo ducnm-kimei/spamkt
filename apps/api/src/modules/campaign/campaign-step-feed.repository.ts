@@ -174,13 +174,27 @@ export async function feedStepOne(
     status: string;
     stopReason: string | null;
     sourceKey: string;
-  }>(sql`SELECT status, stop_reason AS "stopReason", source_key AS "sourceKey"
+    triggerType: string;
+    appointmentId: string | null;
+  }>(sql`SELECT status, stop_reason AS "stopReason", source_key AS "sourceKey",
+      trigger_type AS "triggerType", appointment_id::text AS "appointmentId"
     FROM campaign_enrollments
     WHERE id = ${r.enrollment}::uuid AND campaign_id = ${campaignId}::uuid FOR UPDATE`);
   const e = enrollment.rows[0];
   if (e === undefined) return 'gone';
   if (e.status !== 'active')
     return e.stopReason === null ? 'gone' : skipPendingRecipient(tx, recipientId, e.stopReason);
+  if (e.triggerType === 'appointment_completed') {
+    const source = await tx.execute<{ status: string }>(sql`SELECT status FROM appointments
+      WHERE id = ${e.appointmentId}::uuid`);
+    if (source.rows[0]?.status !== 'completed') {
+      await tx.execute(sql`UPDATE campaign_enrollments SET status = 'stopped',
+          stop_reason = 'appointment_reverted', ended_at = clock_timestamp(), version = version + 1,
+          updated_at = clock_timestamp()
+        WHERE id = ${r.enrollment}::uuid AND status = 'active'`);
+      return skipPendingRecipient(tx, recipientId, 'appointment_reverted');
+    }
+  }
   if (c.endsAt !== null && now >= c.endsAt)
     return skipPendingRecipient(tx, recipientId, 'campaign_ended');
   if (await lineageStepReached(tx, campaignId, r.customer, e.sourceKey, r.stepNo))
