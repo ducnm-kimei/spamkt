@@ -32,6 +32,7 @@ import { createCampaignLink, newCampaignLinkToken } from '../booking/booking-lin
 import { queueCampaignMessage } from '../chat/send/outbound.repository.js';
 import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
 import type { CampaignRow } from './campaign.repository.js';
+import { stopIfRebooked } from './campaign-daily.repository.js';
 import { campaignGate } from './campaign-dispatch.repository.js';
 import {
   CAMPAIGN_QUEUED_MAX_MS,
@@ -273,18 +274,24 @@ export async function prepareCampaignSend(
   let sourceKey: string | null = null;
   let enrollmentStatus: string | null = null;
   let enrollmentStopReason: EnrollmentStopReason | null = null;
+  let reactivationCreatedAt: number | null = null;
   if (continuous) {
     const enrollment = await tx.execute<{
       status: string;
       stopReason: EnrollmentStopReason | null;
       sourceKey: string;
-    }>(sql`SELECT status, stop_reason AS "stopReason", source_key AS "sourceKey"
+      triggerType: string;
+      createdAt: number;
+    }>(sql`SELECT status, stop_reason AS "stopReason", source_key AS "sourceKey",
+        trigger_type AS "triggerType", (extract(epoch FROM created_at) * 1000)::float8 AS "createdAt"
       FROM campaign_enrollments WHERE id = ${enrollmentId}::uuid FOR UPDATE`);
     const lockedEnrollment = enrollment.rows[0];
     if (lockedEnrollment === undefined) return { kind: 'gone' };
     sourceKey = lockedEnrollment.sourceKey;
     enrollmentStatus = lockedEnrollment.status;
     enrollmentStopReason = lockedEnrollment.stopReason;
+    if (lockedEnrollment.status === 'active' && lockedEnrollment.triggerType === 'reactivation')
+      reactivationCreatedAt = lockedEnrollment.createdAt;
   }
 
   const held =
@@ -310,6 +317,18 @@ export async function prepareCampaignSend(
   if (campaign.status === 'completed')
     return skip(continuous ? 'campaign_ended' : 'campaign_completed');
   if (r.expired && retryOf === undefined) return skip('send_expired');
+  if (
+    reactivationCreatedAt !== null &&
+    (await stopIfRebooked(tx, {
+      enrollmentId: enrollmentId!,
+      customerId,
+      createdAtMs: reactivationCreatedAt,
+      recipientId,
+    }))
+  ) {
+    enrollmentStatus = 'stopped';
+    enrollmentStopReason = 'rebooked';
+  }
   if (continuous && enrollmentStatus !== 'active')
     return enrollmentStopReason === null ? skip('campaign_ended') : skip(enrollmentStopReason);
   if (continuous && campaign.endsAtMs !== null && campaign.endsAtMs <= now)

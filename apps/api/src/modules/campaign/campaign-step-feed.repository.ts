@@ -16,6 +16,7 @@ import type { Tx } from '../../platform/db/index.js';
 import { enqueue, verifyAccount } from '../../platform/queue/index.js';
 import { accountBelongsToTenant } from '../channel/channel-account.repository.js';
 import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
+import { stopIfRebooked } from './campaign-daily.repository.js';
 import {
   COUNTS_AS_SENT,
   lineageStepReached,
@@ -174,13 +175,26 @@ export async function feedStepOne(
     status: string;
     stopReason: string | null;
     sourceKey: string;
-  }>(sql`SELECT status, stop_reason AS "stopReason", source_key AS "sourceKey"
+    triggerType: string;
+    createdAt: number;
+  }>(sql`SELECT status, stop_reason AS "stopReason", source_key AS "sourceKey",
+      trigger_type AS "triggerType", (extract(epoch FROM created_at) * 1000)::float8 AS "createdAt"
     FROM campaign_enrollments
     WHERE id = ${r.enrollment}::uuid AND campaign_id = ${campaignId}::uuid FOR UPDATE`);
   const e = enrollment.rows[0];
   if (e === undefined) return 'gone';
   if (e.status !== 'active')
     return e.stopReason === null ? 'gone' : skipPendingRecipient(tx, recipientId, e.stopReason);
+  if (
+    e.triggerType === 'reactivation' &&
+    (await stopIfRebooked(tx, {
+      enrollmentId: r.enrollment,
+      customerId: r.customer,
+      createdAtMs: e.createdAt,
+      recipientId,
+    }))
+  )
+    return skipPendingRecipient(tx, recipientId, 'rebooked');
   if (c.endsAt !== null && now >= c.endsAt)
     return skipPendingRecipient(tx, recipientId, 'campaign_ended');
   if (await lineageStepReached(tx, campaignId, r.customer, e.sourceKey, r.stepNo))
