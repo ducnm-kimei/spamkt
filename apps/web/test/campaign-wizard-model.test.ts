@@ -319,6 +319,7 @@ describe('campaign wizard: continuous draft', () => {
       ...valid,
       continuous: {
         ...emptyContinuous('event'),
+        triggerType: 'appointment_completed' as const,
         serviceMode: 'some' as const,
         serviceIds: [uid(40)],
       },
@@ -334,7 +335,12 @@ describe('campaign wizard: continuous draft', () => {
   });
 
   it('appends trigger errors after the existing basics errors', () => {
-    const continuous = { ...emptyContinuous('event'), serviceMode: 'some' as const };
+    const continuous = {
+      ...emptyContinuous('event'),
+      triggerType: 'appointment_completed' as const,
+      delayUnit: 'day' as const,
+      serviceMode: 'some' as const,
+    };
     expect(stepErrors('loai', { ...valid, continuous }, ctx)).toEqual(['servicesNone']);
     expect(
       stepErrors(
@@ -484,6 +490,7 @@ describe('campaign wizard: continuous content and persistence', () => {
 
   it.each(['event', 'drip', 'reactivation'] as const)('creates a strict %s draft body', (kind) => {
     const d = continuousDraft(kind);
+    if (kind === 'event') d.continuous!.triggerType = 'birthday';
     if (kind === 'drip') {
       d.segmentId = uid(6);
       d.continuous!.triggerType = 'segment_entry';
@@ -502,7 +509,7 @@ describe('campaign wizard: continuous content and persistence', () => {
           ? { type: 'segment_entry' }
           : kind === 'reactivation'
             ? { type: 'reactivation', inactiveDays: 60 }
-            : { type: 'appointment_completed', serviceIds: null, delayMinutes: 1440 },
+            : { type: 'birthday' },
       steps:
         kind === 'drip'
           ? [
@@ -554,6 +561,11 @@ describe('campaign wizard: continuous content and persistence', () => {
 
   it('patches only changed continuous fields using the stored version', () => {
     const d = continuousDraft();
+    d.continuous = {
+      ...d.continuous!,
+      triggerType: 'appointment_completed',
+      delayUnit: 'day',
+    };
     const s = snapshot(d);
     const c = d.continuous!;
     expect(patchCampaignBody(s, d, null)).toBeNull();
@@ -637,6 +649,11 @@ describe('campaign wizard: continuous content and persistence', () => {
     const restored = draftFromCampaign(campaign);
     const expected = {
       ...d.continuous!,
+      triggerType: 'appointment_completed',
+      serviceMode: 'all',
+      serviceIds: [],
+      delayValue: '1',
+      delayUnit: 'day',
       endDate,
       steps: [
         { delayDays: '3', template: 'Một' },
