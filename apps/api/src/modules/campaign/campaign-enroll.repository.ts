@@ -1,9 +1,10 @@
-// S7-08b; erd.md decisions 42, 50, 51. Appointment event and tick reconciliation share this
+// S7-08b/c; erd.md decisions 42, 50, 51. Source events and tick reconciliation share this
 // transaction-level enrollment path so customer lineage, running history and uniqueness agree.
 import {
   appointmentSourceMatches,
   CAMPAIGN_LIMITS,
   enrollmentSourceKey,
+  isNewCustomerEligible,
   planEnrollment,
   stepDueAt,
   wasRunningAt,
@@ -182,6 +183,75 @@ export async function enrollAppointment(
     anchorAt: source.completedAt!,
     now,
   });
+}
+
+/** Customer facts come from this tenant's DB, never the event's claimed source or branch. */
+export async function enrollNewCustomer(
+  tx: Tx,
+  campaignId: string,
+  customerId: string,
+  now: number,
+): Promise<EnrollmentResult> {
+  // Preserve campaign -> customer lock order and check eligibility under the customer lock so a
+  // concurrent merge cannot make enrollFromSource follow a now-ineligible profile to its keeper.
+  const campaign = await tx.execute<{ branchId: string }>(sql`
+    SELECT branch_id::text AS "branchId" FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`);
+  const target = campaign.rows[0];
+  if (target === undefined) return 'gone';
+  const customer = await tx.execute<{
+    source: string;
+    merged: boolean;
+    primaryBranchId: string | null;
+    created: number;
+  }>(sql`SELECT source, merged_into_id IS NOT NULL AS merged,
+      primary_branch_id::text AS "primaryBranchId",
+      (extract(epoch FROM created_at) * 1000)::float8 AS created
+    FROM customers WHERE id = ${customerId}::uuid FOR NO KEY UPDATE`);
+  const source = customer.rows[0];
+  if (
+    source === undefined ||
+    !isNewCustomerEligible({ ...source, campaignBranchId: target.branchId })
+  )
+    return 'gone';
+  return enrollFromSource(tx, {
+    campaignId,
+    triggerType: 'new_customer',
+    customerId,
+    appointmentId: null,
+    anchorAt: source.created,
+    now,
+  });
+}
+
+export type NewCustomerCandidate = { id: string; createdAt: string };
+
+/** Keyset paging preserves PostgreSQL microseconds when many customers share a creation time. */
+export async function newCustomerCandidates(
+  tx: Tx,
+  campaignId: string,
+  now: number,
+  limit = 200,
+  after?: NewCustomerCandidate,
+): Promise<NewCustomerCandidate[]> {
+  const campaign = await tx.execute<{ branchId: string; trigger: Trigger }>(sql`
+    SELECT branch_id::text AS "branchId", trigger FROM campaigns WHERE id = ${campaignId}::uuid`);
+  const row = campaign.rows[0];
+  if (row?.trigger?.type !== 'new_customer' || row.trigger.delayMinutes === undefined) return [];
+  const windowStart = now - row.trigger.delayMinutes * 60_000 - 86_400_000;
+  const cursor =
+    after === undefined
+      ? sql``
+      : sql`AND (c.created_at, c.id) > (${after.createdAt}::timestamptz, ${after.id}::uuid)`;
+  const { rows } = await tx.execute<NewCustomerCandidate>(sql`SELECT c.id::text AS id,
+      to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt"
+    FROM customers c WHERE c.primary_branch_id = ${row.branchId}::uuid
+      AND c.merged_into_id IS NULL AND c.source IN ('zalo', 'booking', 'manual')
+      AND c.created_at >= ${iso(windowStart)}::timestamptz AND c.created_at <= ${iso(now)}::timestamptz
+      ${cursor}
+      AND NOT EXISTS (SELECT 1 FROM campaign_enrollments e
+        WHERE e.campaign_id = ${campaignId}::uuid AND e.customer_id = c.id)
+    ORDER BY c.created_at, c.id LIMIT ${limit}`);
+  return rows;
 }
 
 // Keep the timestamp's PostgreSQL microseconds in the cursor: converting it to JS milliseconds can

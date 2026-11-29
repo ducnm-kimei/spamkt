@@ -67,7 +67,10 @@ import {
   channelDownSubscription,
   withCampaignTenantStop,
 } from '../../modules/campaign/campaign-stop.consumer.js';
-import { appointmentCompletedSubscription } from '../../modules/campaign/campaign-trigger.consumer.js';
+import {
+  appointmentCompletedSubscription,
+  customerCreatedSubscription,
+} from '../../modules/campaign/campaign-trigger.consumer.js';
 import { TOKEN_CLEANUP_HANDLERS } from '../../modules/auth/token-cleanup.job.js';
 import { HOLD_CLEANUP_HANDLERS } from '../../modules/booking/hold-cleanup.job.js';
 import { closeOutboxRelay, DatabaseLifecycle, openOutboxRelay } from '../db/index.js';
@@ -131,11 +134,12 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
 ];
 
 /** The pub/sub subscriptions of the production worker (S1-16m). S6-10c stops campaigns on tenant
- * suspension or channel down; S7-08b enrolls running appointment-trigger campaigns on completion. */
+ * suspension or channel down; S7-08b/c enroll running campaigns from appointment/customer events. */
 export const WORKER_SUBSCRIPTIONS: readonly EventSubscription[] = [
   withCampaignTenantStop(tenantSuspendedSubscription) as EventSubscription,
   channelDownSubscription as EventSubscription,
   appointmentCompletedSubscription as EventSubscription,
+  customerCreatedSubscription as EventSubscription,
 ];
 
 export interface WorkerOptions {
