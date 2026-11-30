@@ -40,6 +40,11 @@ import {
   platformFixture,
 } from '../../apps/web/tooling/ui-shots-platform-fixtures.mjs';
 
+import {
+  CUSTOMER_FIXTURE_PATTERNS,
+  customersFixture,
+} from '../../apps/web/tooling/ui-shots-customers-fixtures.mjs';
+
 const env = process.env;
 const SETTLE_MS = 300;
 const productOrigin = 'http://demo.spa.localhost';
@@ -85,6 +90,10 @@ const fixtures = {
   campaign: {
     patterns: CAMPAIGN_FIXTURE_PATTERNS,
     handler: (url, method) => campaignFixture(url.pathname + url.search, method),
+  },
+  customers: {
+    patterns: CUSTOMER_FIXTURE_PATTERNS,
+    handler: (url, method) => customersFixture(url.pathname + url.search, method),
   },
   platform: {
     patterns: PLATFORM_FIXTURE_PATTERNS,
