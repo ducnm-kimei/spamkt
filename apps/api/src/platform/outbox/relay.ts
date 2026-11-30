@@ -121,6 +121,7 @@ const RELAY_LOG_SPEC = {
     'worker.stopped',
     'worker.ownership_missing',
     'worker.media_disabled',
+    'worker.customer_export_disabled',
     'relay.event_refused',
     'relay.event_deferred',
     'relay.event_failed',

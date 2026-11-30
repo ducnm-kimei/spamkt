@@ -2,22 +2,31 @@
 // kind `import` on real RLS and MinIO. Before file_expires_at the job waits and the object stays;
 // after it the object is deleted and the row marked: previewed → expired, running → failed
 // (file_expired) with one customer.imported audit, completed keeps its status. A re-run is a
-// no-op; another tenant's envelope finds nothing (the object stays); kind `export` waits (S7-15b).
+// no-op; another tenant's envelope finds nothing (the object stays); exports use the same dispatcher.
 import { sql } from 'drizzle-orm';
+import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createFilePurgeHandlers } from '../../src/modules/customer/file-purge.job.js';
-import { loadApiConfig } from '../../src/platform/config/config.module.js';
+import { createCustomerExportHandlers } from '../../src/modules/customer/customer-export.job.js';
+import { loadApiConfig, redisOptions } from '../../src/platform/config/config.module.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import type { JobRunner } from '../../src/platform/queue/index.js';
+import { ExportStorage } from '../../src/platform/storage/export-storage.js';
 import { ImportStorage } from '../../src/platform/storage/import-storage.js';
 import { signedIn } from '../support/session-http.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
-const storage = new ImportStorage(
-  loadApiConfig({ ...process.env, NODE_ENV: 'test' }, { scrubSecrets: false }),
-);
-const runner = createFilePurgeHandlers(storage)['customer.file_purge']![1] as JobRunner;
+const apiConfig = loadApiConfig({ ...process.env, NODE_ENV: 'test' }, { scrubSecrets: false });
+const storage = new ImportStorage(apiConfig);
+const exportStorage = new ExportStorage(apiConfig);
+const redis = new Redis({ ...redisOptions(apiConfig.redis), maxRetriesPerRequest: 1 });
+const exportPurge = createCustomerExportHandlers({ storage: exportStorage, redis })[
+  'customer.file_purge'
+]![1] as JobRunner;
+const runner = createFilePurgeHandlers(storage, exportPurge)[
+  'customer.file_purge'
+]![1] as JobRunner;
 let ta: string;
 let tb: string;
 let userA: string;
@@ -97,6 +106,8 @@ beforeAll(async () => {
   userA = (await signedIn(ta, 'Importer')).userId;
 }, 60_000);
 afterAll(async () => {
+  redis.disconnect();
+  exportStorage.onModuleDestroy();
   storage.onModuleDestroy();
   await closeDatabase();
 });
@@ -161,7 +172,7 @@ describe('customer.file_purge (import)', () => {
     expect(await stored(key)).toBe(false);
   });
 
-  it('kind export: delayed (S7-15b), never dropped', async () => {
-    expect(await run({ kind: 'export', id: uuidv7() })).toBe(30 * 60_000);
+  it('dispatches kind export to the registered export purge runner', async () => {
+    expect(await run({ kind: 'export', id: uuidv7() })).toBeNull();
   });
 });

@@ -48,12 +48,16 @@ export async function purgeImport(
 }
 
 /** customer.file_purge handlers over `storage` (the worker builds it from its config). */
-export function createFilePurgeHandlers(storage: FilePurgeStorage): JobHandlers {
+export function createFilePurgeHandlers(
+  storage: FilePurgeStorage,
+  exportPurge?: JobRunner,
+): JobHandlers {
   const runner: JobRunner = {
     async run(data, job) {
       const id = String(data.id);
       if (data.kind === 'import') return purgeImport(id, job, storage);
-      // S7-15b adds the export purge: until then the job waits, it is never dropped.
+      if (data.kind === 'export' && exportPurge) return exportPurge.run(data, job);
+      // Keep unknown or unavailable variants durable instead of completing them silently.
       await job.delay(30 * 60_000);
     },
   };

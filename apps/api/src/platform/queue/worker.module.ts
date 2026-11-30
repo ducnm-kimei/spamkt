@@ -30,6 +30,7 @@ import { createSendHandlers, SEND_REDIS_OPTIONS } from '../../modules/chat/send/
 import { mediaDownloadHandlers } from '../../modules/chat/media/media-download.job.js';
 import { createSafeMediaFetch } from '../../modules/chat/media/safe-fetch.js';
 import { MediaStorage } from '../storage/media-storage.js';
+import { ExportStorage } from '../storage/export-storage.js';
 // S3-15d2 (US-PUSH-03,05; brainstorm §3.6; invariants 1,2,4,7): use the d1 runner.
 import { CryptoModule } from '../crypto/crypto.module.js';
 import { CryptoService } from '../crypto/crypto.service.js';
@@ -53,6 +54,7 @@ import { OPT_OUT_DETECT_HANDLERS } from '../../modules/customer/opt-out-detect.j
 import { createFilePurgeHandlers } from '../../modules/customer/file-purge.job.js';
 import { CUSTOMER_IMPORT_HANDLERS } from '../../modules/customer/import/import.job.js';
 import { ImportStorage } from '../storage/import-storage.js';
+import { createCustomerExportHandlers } from '../../modules/customer/customer-export.job.js';
 import { createSlaCheckHandlers } from '../../modules/chat/sla/sla-check.js';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
@@ -135,6 +137,19 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
   },
 ];
 
+/** Adds configured tenant maintenance handlers without replacing existing registrations. */
+export function mergeMaintenanceHandlers(
+  registrations: readonly WorkerRegistration[],
+  handlers: JobHandlers,
+): WorkerRegistration[] {
+  const merged = [...registrations];
+  const index = merged.findIndex((registration) => registration.queue === 'maintenance');
+  if (index < 0) return merged;
+  const current = merged[index]!;
+  merged[index] = { ...current, handlers: { ...current.handlers, ...handlers } };
+  return merged;
+}
+
 /** The pub/sub subscriptions of the production worker (S1-16m). S6-10c stops campaigns on tenant
  * suspension or channel down; S7-08b/c enroll running campaigns from appointment/customer events;
  * S7-10a attributes message.received replies after ingest commits.
@@ -197,6 +212,8 @@ export class WorkerRuntime implements OnModuleDestroy {
   private redis: Redis | undefined;
   private pushRedis: Redis | undefined;
   private pushPermissionRedis: Redis | undefined;
+  private exportLockRedis: Redis | undefined;
+  private exportStorage: ExportStorage | undefined;
   private publisher: OutboxPublisher | undefined;
   private loop: OutboxRelayLoop | undefined;
   private subscriber: EventSubscriber | undefined;
@@ -295,20 +312,29 @@ export class WorkerRuntime implements OnModuleDestroy {
       );
       await this.subscriber.start();
     }
-    // S7-14c/d: file purge and customer import share the configured object store in maintenance.
+    // S7-14c/d: imports and exports share the customer.file_purge dispatcher in maintenance.
     const importStorage = (this.importStorage = new ImportStorage(config));
-    const registrations: WorkerRegistration[] = options.registrations.map((registration) =>
-      registration.queue === 'maintenance'
-        ? {
-            ...registration,
-            handlers: {
-              ...registration.handlers,
-              ...createFilePurgeHandlers(importStorage),
-              ...CUSTOMER_IMPORT_HANDLERS(importStorage, this.crypto),
-            },
-          }
-        : registration,
-    );
+    const exportHandlers: JobHandlers = config.storage
+      ? (() => {
+          const lockRedis = new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 });
+          lockRedis.on('error', (error: unknown) => logger.warn('redis.error', { err: error }));
+          this.exportLockRedis = lockRedis;
+          const exportStorage = new ExportStorage(config);
+          this.exportStorage = exportStorage;
+          return createCustomerExportHandlers({ storage: exportStorage, redis: lockRedis });
+        })()
+      : {};
+    const exportPurge = exportHandlers['customer.file_purge']?.[1];
+    const exportPurgeRunner = exportPurge && 'run' in exportPurge ? exportPurge : undefined;
+    const customerHandlers: JobHandlers = {
+      ...exportHandlers,
+      ...createFilePurgeHandlers(importStorage, exportPurgeRunner),
+      ...CUSTOMER_IMPORT_HANDLERS(importStorage, this.crypto),
+    };
+    const registrations = mergeMaintenanceHandlers(options.registrations, customerHandlers);
+    if (config.storage === undefined) {
+      logger.warn('worker.customer_export_disabled', { code: 'STORAGE_MISSING' });
+    }
     if (options.media) {
       if (config.storage)
         registrations.push({
@@ -427,6 +453,10 @@ export class WorkerRuntime implements OnModuleDestroy {
     const workers = this.workers;
     this.workers = [];
     await Promise.allSettled(workers.map((worker) => worker.close()));
+    this.exportLockRedis?.disconnect();
+    this.exportLockRedis = undefined;
+    this.exportStorage?.onModuleDestroy();
+    this.exportStorage = undefined;
     this.pushRedis?.disconnect();
     this.pushPermissionRedis?.disconnect();
     this.pushRedis = this.pushPermissionRedis = undefined;
