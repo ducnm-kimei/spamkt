@@ -45,6 +45,10 @@ export const exportPurgeJobId = (id: string, expiry: string) =>
   uuidv5(`${id.toLowerCase()}/purge/${expiry}`, NAMESPACE);
 const generationId = (id: string, version: number) =>
   uuidv5(`${id.toLowerCase()}/generation/${version}`, NAMESPACE);
+// One PUT per claimed generation: its cleanup is distinct from expiry/failed purges that may
+// already have completed while that PUT was in flight. The id also identifies its sole target.
+const generationCleanupJobId = (id: string, version: number) =>
+  exportPurgeJobId(id, `failed-upload/${version}`);
 const request = (tenantId: string, id: string) =>
   ({ tenantId, type: 'customer.file_purge', version: 1, data: { kind: 'export', id } }) as const;
 const schedule = (tx: Tx, row: Row, expiry: string) =>
@@ -216,7 +220,20 @@ async function generate(
       }),
     );
   } catch {
-    if (job.finalAttempt) await job.inTenant((tx) => fail(tx, row, 'storage_failed'));
+    if (job.finalAttempt) {
+      const cleanup = await job.inTenant(async (tx) => {
+        const current = await repository.lockCustomerExport(tx, id);
+        if (current?.status === 'ready' && current.fileKey === row.fileKey) return false;
+        await fail(tx, row, 'storage_failed');
+        // Persist before DELETE: a failed delete or worker death must leave durable work,
+        // including when the stale failure CAS lost to expiry or a newer generation.
+        await enqueue(tx, request(job.tenantId, id), undefined, {
+          jobId: generationCleanupJobId(id, row.version),
+        });
+        return true;
+      });
+      if (cleanup) await deps.storage.deleteObject(job.tenantId, row.fileKey);
+    }
     throw retry();
   }
   try {
@@ -264,6 +281,12 @@ async function purge(
   const state = await job.inTenant(async (tx) => {
     const row = await repository.lockCustomerExport(tx, id);
     if (!row || !row.fileKey) return undefined;
+    for (let version = 2; version <= row.version; version++) {
+      if (job.jobId !== generationCleanupJobId(id, version)) continue;
+      const key = deps.storage.exportKey(job.tenantId, generationId(id, version));
+      if (row.status === 'ready' && row.fileKey === key) return undefined;
+      return { kind: 'generation' as const, key };
+    }
     const now = await clock(tx);
     if (row.status !== 'failed' && row.fileExpiresAt! > now) {
       await schedule(tx, row, row.fileExpiresAt!.toISOString());
@@ -278,6 +301,12 @@ async function purge(
     return { kind: 'purge' as const, row };
   });
   if (!state) return;
+  if (state.kind === 'generation') {
+    await ensure();
+    await deps.storage.deleteObject(job.tenantId, state.key);
+    await ensure();
+    return;
+  }
   if (state.kind === 'delay') return job.delay(Math.max(1, state.milliseconds));
   const { row } = state;
   await ensure();

@@ -107,6 +107,20 @@ async function purgeEvent(
   return readEvent(fixture.tenantId, queuedId);
 }
 
+async function exportPurgeEvents(fixture: Awaited<ReturnType<typeof createCustomerExportFixture>>) {
+  const events = await withTenant(fixture.tenantId, (tx) =>
+    tx.select().from(outboxEvents).where(eq(outboxEvents.eventType, 'queue.job')),
+  );
+  return events.filter((event) => {
+    const job = jobEnvelopeSchema.parse(event.payload);
+    return (
+      job.type === 'customer.file_purge' &&
+      job.data.kind === 'export' &&
+      job.data.id === fixture.exportId
+    );
+  });
+}
+
 async function runEvent(event: { payload: unknown }, handlers: JobHandlers, attempts = 1) {
   await jobProcessor(
     'maintenance',
@@ -848,6 +862,224 @@ it('persists final upload failure and purges an object from an ambiguous failed 
     fileDeletedAt: expect.any(Date),
   });
   expect(await objectExists(failed.fileKey!)).toBe(false);
+});
+
+it.each([
+  { cleanup: 'available', deleteFails: false },
+  { cleanup: 'unavailable', deleteFails: true },
+])(
+  'durably cleans a final ambiguous PUT after all earlier purges completed (delete $cleanup)',
+  async ({ deleteFails }) => {
+    const fixture = await createCustomerExportFixture({ rowCount: 0 });
+    const event = await exportEvent(fixture);
+    let startUpload!: () => void;
+    let releaseUpload!: () => void;
+    const uploadStarted = new Promise<void>((resolve) => {
+      startUpload = resolve;
+    });
+    const uploadGate = new Promise<void>((resolve) => {
+      releaseUpload = resolve;
+    });
+    let deleteUnavailable = false;
+    let lateBytes: Uint8Array | undefined;
+    const lateStorage = {
+      exportKey: storage.exportKey.bind(storage),
+      async deleteObject(tenantId: string, key: string) {
+        if (deleteUnavailable) throw new Error('synthetic late cleanup outage');
+        await storage.deleteObject(tenantId, key);
+      },
+      async putObject(
+        tenantId: string,
+        key: string,
+        body: Parameters<ExportStorage['putObject']>[2],
+      ) {
+        objectKeys.push({ tenantId, key });
+        startUpload();
+        await uploadGate;
+        await storage.putObject(tenantId, key, body);
+        const stored = await s3.send(
+          new GetObjectCommand({ Bucket: storageConfig.bucket, Key: key }),
+        );
+        lateBytes = await stored.Body!.transformToByteArray();
+        throw new Error('synthetic object-store timeout after late PUT');
+      },
+    };
+    const queue = await bullMaintenance(
+      createCustomerExportHandlers({ storage: lateStorage, redis }),
+      2,
+    );
+    try {
+      const upload = await queue.add(event.payload, 1);
+      await uploadStarted;
+      const claimed = await storedExport(fixture);
+      expect(claimed).toMatchObject({ status: 'running', fileKey: expect.any(String) });
+      const leaseKey = `customer-export:${fixture.tenantId}:${fixture.exportId}:lease`;
+      expect(await redis.del(leaseKey)).toBe(1);
+      await withTenant(fixture.tenantId, (tx) =>
+        tx
+          .update(customerExports)
+          .set({ fileExpiresAt: sql`now() - interval '1 second'` })
+          .where(eq(customerExports.id, fixture.exportId)),
+      );
+      const expiryPurgeId = exportPurgeJobId(
+        fixture.exportId,
+        claimed.fileExpiresAt!.toISOString(),
+      );
+      expect((await exportPurgeEvents(fixture)).map((purge) => purge.id)).toContain(expiryPurgeId);
+
+      // Consume the real outbox jobs, including cleanup created by the expiry purge.
+      // Completed BullMQ jobs must not count as cleanup for a later storage write.
+      const completedPurgeIds = new Set<string>();
+      for (let pass = 0; pass < 10; pass++) {
+        const pending = (await exportPurgeEvents(fixture)).filter(
+          (purge) => !completedPurgeIds.has(purge.id),
+        );
+        if (pending.length === 0) break;
+        for (const purge of pending) {
+          const job = await queue.queue.add('customer-export-test', purge.payload, {
+            jobId: purge.id,
+            attempts: 1,
+          });
+          await expect.poll(() => job.getState(), { timeout: 10_000 }).toBe('completed');
+          completedPurgeIds.add(purge.id);
+        }
+      }
+      expect([...completedPurgeIds]).toEqual(
+        expect.arrayContaining([expiryPurgeId, exportPurgeJobId(fixture.exportId, 'failed')]),
+      );
+      expect(
+        (await exportPurgeEvents(fixture)).filter((purge) => !completedPurgeIds.has(purge.id)),
+      ).toEqual([]);
+      const purged = await storedExport(fixture);
+      expect(purged).toMatchObject({
+        status: 'failed',
+        failureCode: 'file_expired',
+        fileDeletedAt: expect.any(Date),
+      });
+      expect(purged.version).toBeGreaterThan(claimed.version);
+      expect(await objectExists(claimed.fileKey!)).toBe(false);
+
+      deleteUnavailable = deleteFails;
+      releaseUpload();
+      await expect.poll(() => upload.getState(), { timeout: 10_000 }).toBe('failed');
+      expect((await queue.queue.getJob(upload.id!))?.attemptsMade).toBe(1);
+      expect(lateBytes).toBeDefined();
+      expect(await readXlsx(lateBytes!, { headers: CUSTOMER_EXPORT_HEADERS })).toEqual({
+        rows: [],
+      });
+
+      if (await objectExists(claimed.fileKey!)) {
+        const freshCleanup = (await exportPurgeEvents(fixture)).filter(
+          (purge) => !completedPurgeIds.has(purge.id),
+        );
+        expect(
+          freshCleanup.length,
+          'the late MinIO object needs fresh durable cleanup after every earlier purge completed',
+        ).toBeGreaterThan(0);
+        deleteUnavailable = false;
+        for (const cleanup of freshCleanup) {
+          const job = await queue.queue.add('customer-export-test', cleanup.payload, {
+            jobId: cleanup.id,
+            attempts: 3,
+          });
+          await expect.poll(() => job.getState(), { timeout: 10_000 }).toBe('completed');
+        }
+      }
+      expect(await objectExists(claimed.fileKey!)).toBe(false);
+      expect(await storedExport(fixture)).toMatchObject({
+        status: 'failed',
+        failureCode: 'file_expired',
+        fileKey: claimed.fileKey,
+      });
+    } finally {
+      deleteUnavailable = false;
+      releaseUpload();
+      await queue.close();
+    }
+  },
+);
+
+it('cleans a final ambiguous PUT without deleting a newer ready generation', async () => {
+  const fixture = await createCustomerExportFixture({ rowCount: 0 });
+  const event = await exportEvent(fixture);
+  let startUpload!: () => void;
+  let releaseUpload!: () => void;
+  const uploadStarted = new Promise<void>((resolve) => {
+    startUpload = resolve;
+  });
+  const uploadGate = new Promise<void>((resolve) => {
+    releaseUpload = resolve;
+  });
+  let losingKey: string | undefined;
+  let lateObjectWasStored = false;
+  const racingStorage = {
+    exportKey: storage.exportKey.bind(storage),
+    deleteObject: storage.deleteObject.bind(storage),
+    async putObject(
+      tenantId: string,
+      key: string,
+      body: Parameters<ExportStorage['putObject']>[2],
+    ) {
+      objectKeys.push({ tenantId, key });
+      if (losingKey === undefined) {
+        losingKey = key;
+        startUpload();
+        await uploadGate;
+        await storage.putObject(tenantId, key, body);
+        lateObjectWasStored = await objectExists(key);
+        throw new Error('synthetic object-store timeout after losing PUT');
+      }
+      await storage.putObject(tenantId, key, body);
+    },
+  };
+  const queue = await bullMaintenance(
+    createCustomerExportHandlers({ storage: racingStorage, redis }),
+    2,
+  );
+  try {
+    const losing = await queue.add(event.payload, 1);
+    await uploadStarted;
+    const leaseKey = `customer-export:${fixture.tenantId}:${fixture.exportId}:lease`;
+    expect(await redis.del(leaseKey)).toBe(1);
+    const winning = await queue.add(event.payload, 1);
+    await expect.poll(() => winning.getState(), { timeout: 10_000 }).toBe('completed');
+    const winner = await storedExport(fixture);
+    expect(winner).toMatchObject({ status: 'ready', fileKey: expect.any(String) });
+    expect(winner.fileKey).not.toBe(losingKey);
+    expect(await objectExists(winner.fileKey!)).toBe(true);
+    const earlierPurgeIds = new Set((await exportPurgeEvents(fixture)).map((purge) => purge.id));
+
+    releaseUpload();
+    await expect.poll(() => losing.getState(), { timeout: 10_000 }).toBe('failed');
+    expect((await queue.queue.getJob(losing.id!))?.attemptsMade).toBe(1);
+    expect(lateObjectWasStored).toBe(true);
+    if (await objectExists(losingKey!)) {
+      const freshCleanup = (await exportPurgeEvents(fixture)).filter(
+        (purge) => !earlierPurgeIds.has(purge.id),
+      );
+      expect(
+        freshCleanup.length,
+        'the losing MinIO generation needs fresh cleanup that preserves the ready winner',
+      ).toBeGreaterThan(0);
+      for (const cleanup of freshCleanup) {
+        const job = await queue.queue.add('customer-export-test', cleanup.payload, {
+          jobId: cleanup.id,
+          attempts: 3,
+        });
+        await expect.poll(() => job.getState(), { timeout: 10_000 }).toBe('completed');
+      }
+    }
+    expect(await objectExists(losingKey!)).toBe(false);
+    expect(await storedExport(fixture)).toMatchObject({
+      status: 'ready',
+      fileKey: winner.fileKey,
+      fileExpiresAt: winner.fileExpiresAt,
+    });
+    expect(await objectExists(winner.fileKey!)).toBe(true);
+  } finally {
+    releaseUpload();
+    await queue.close();
+  }
 });
 
 it('retries a failed object deletion and records deletion only after storage succeeds', async () => {
