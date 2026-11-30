@@ -25,6 +25,11 @@ class AffectedCardDto {
 
 const optionalCount = { type: 'integer', minimum: 0 } as const;
 
+class CampaignBookingsCardDto {
+  @ApiProperty({ type: 'integer', minimum: 0 }) bookings!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) completed!: number;
+}
+
 class DashboardCardsDto {
   @ApiPropertyOptional({ type: UnansweredChatsCardDto }) unansweredChats?: UnansweredChatsCardDto;
   @ApiPropertyOptional(optionalCount) appointmentsToday?: number;
@@ -35,6 +40,8 @@ class DashboardCardsDto {
   @ApiPropertyOptional({ type: AffectedCardDto }) affectedAppointments?: AffectedCardDto;
   @ApiPropertyOptional(optionalCount) unacknowledged?: number;
   @ApiPropertyOptional(optionalCount) autoPausedCampaigns?: number;
+  @ApiPropertyOptional({ type: CampaignBookingsCardDto })
+  campaignBookings?: CampaignBookingsCardDto;
 }
 
 export class DashboardDto {

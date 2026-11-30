@@ -4,10 +4,11 @@
 import { type DashboardCardKey, type EffectivePermissions, scopeOf } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { appointmentScopeWhere } from '../booking/appointment-scope.js';
+import { campaignBookingsCardSql } from '../campaign/campaign-report.repository.js';
+import { campaignViewWhere } from '../campaign/campaign-scope.js';
 import { CHANNEL_ACCOUNT_RESOURCE } from '../channel/channel-health.repository.js';
 import { CONVERSATION_VIEW } from '../chat/conversation-scope.js';
 import { customerAccessOf, customerScopeWhere, notMerged } from '../customer/customer-scope.js';
-import { campaignViewWhere } from '../campaign/campaign-scope.js';
 import { scopePredicate } from '../rbac/scope-sql.js';
 
 export interface DashboardWindow {
@@ -48,6 +49,7 @@ const appointmentCard =
   };
 
 export const DASHBOARD_CARD_SQL: Record<Exclude<DashboardCardKey, 'affectedAppointments'>, Card> = {
+  campaignBookings: (effective, userId, w) => campaignBookingsCardSql(effective, userId, w),
   unansweredChats: (effective, userId, w) => {
     const scope = scopeOf(effective, 'chat.view');
     if (!scope) return undefined;

@@ -1505,6 +1505,20 @@
         "required": ["version"],
         "type": "object"
       },
+      "CampaignBookingsCardDto": {
+        "properties": {
+          "bookings": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "completed": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["bookings", "completed"],
+        "type": "object"
+      },
       "CampaignDto": {
         "properties": {
           "approvedAt": {
@@ -2402,6 +2416,60 @@
           }
         },
         "required": ["kind", "id", "at", "campaignName", "status"],
+        "type": "object"
+      },
+      "CampaignTotalsReportDto": {
+        "properties": {
+          "bookings": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bookingsCompleted": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "campaigns": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from": {
+            "format": "date",
+            "type": "string"
+          },
+          "replied": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "repliedRate": {
+            "maximum": 1,
+            "minimum": 0,
+            "nullable": true,
+            "type": "number"
+          },
+          "sent": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "timeZone": {
+            "enum": ["Asia/Ho_Chi_Minh"],
+            "type": "string"
+          },
+          "to": {
+            "format": "date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "timeZone",
+          "campaigns",
+          "sent",
+          "replied",
+          "repliedRate",
+          "bookings",
+          "bookingsCompleted"
+        ],
         "type": "object"
       },
       "CampaignTriggerInputDto": {
@@ -5300,6 +5368,9 @@
           "autoPausedCampaigns": {
             "minimum": 0,
             "type": "integer"
+          },
+          "campaignBookings": {
+            "$ref": "#/components/schemas/CampaignBookingsCardDto"
           },
           "newCustomers7d": {
             "minimum": 0,
@@ -32770,6 +32841,128 @@
         "tags": ["reports"],
         "x-permission": "report.view",
         "x-route-access": "permission"
+      }
+    },
+    "/reports/campaigns": {
+      "get": {
+        "description": "Vietnam calendar days; defaults to the last 7 days through today, at most 92 days. Requires campaign.create or campaign.approve.",
+        "operationId": "getCampaignTotalsReport",
+        "parameters": [
+          {
+            "description": "Comma-separated branch ids (or repeated); only narrows campaign scope.",
+            "in": "query",
+            "name": "branchIds",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignTotalsReportDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid query or date range (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing campaign permission (PERMISSION_DENIED) or plan feature (CAMPAIGN_DISABLED)."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying tenant resolution.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Read campaign totals within the caller campaign scope.",
+        "tags": ["campaign"],
+        "x-route-access": "authenticated"
       }
     },
     "/reports/response-times": {

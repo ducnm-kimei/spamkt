@@ -1,6 +1,8 @@
 // S7-11a; campaign aggregates only, read inside the service's scoped withTenant transaction.
-import { sql } from 'drizzle-orm';
+import { type EffectivePermissions, scopeOf } from '@spamkt/shared';
+import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
+import { campaignViewWhere } from './campaign-scope.js';
 
 export type CampaignReportRange = { start: string; end: string };
 
@@ -31,6 +33,55 @@ export const BOOKING_ATTRIBUTION_SQL = sql`FROM booking_links bl
   ) r ON true
   WHERE a.created_at >= r.message_sent_at
     AND a.created_at < r.message_sent_at + interval '7 days'`;
+
+const visibleCampaignIds = (
+  p: EffectivePermissions,
+  userId: string,
+  branchFilter?: readonly string[],
+) => sql`SELECT id FROM campaigns WHERE ${campaignViewWhere(p, userId)}
+  ${branchFilter === undefined ? sql`` : sql`AND branch_id = ANY(${sql.param([...branchFilter])}::uuid[])`}`;
+
+/** The totals report and dashboard share attribution, scope and appointment creation bounds. */
+const bookingCountsSql = (campaignIds: SQL, range: CampaignReportRange) => sql`
+  SELECT count(*)::int AS bookings,
+    (count(*) FILTER (WHERE a.status = 'completed'))::int AS completed
+  ${BOOKING_ATTRIBUTION_SQL} AND bl.campaign_id IN (${campaignIds})
+    AND a.created_at >= ${range.start}::timestamptz AND a.created_at < ${range.end}::timestamptz`;
+
+export async function campaignTotals(
+  tx: Tx,
+  p: EffectivePermissions,
+  userId: string,
+  branchFilter: readonly string[] | undefined,
+  range: CampaignReportRange,
+) {
+  const { rows } = await tx.execute<{
+    campaigns: number;
+    sent: number;
+    replied: number;
+    bookings: number;
+    bookingsCompleted: number;
+  }>(sql`WITH c AS (${visibleCampaignIds(p, userId, branchFilter)})
+    SELECT (SELECT count(*)::int FROM c) AS campaigns, recipients.sent, recipients.replied,
+      bookings.bookings, bookings.completed AS "bookingsCompleted"
+    FROM (SELECT count(*)::int AS sent, count(replied_at)::int AS replied
+      FROM campaign_recipients WHERE campaign_id IN (SELECT id FROM c) AND status = 'sent'
+        AND message_sent_at >= ${range.start}::timestamptz
+        AND message_sent_at < ${range.end}::timestamptz) recipients
+    CROSS JOIN (${bookingCountsSql(sql`SELECT id FROM c`, range)}) bookings`);
+  return rows[0]!;
+}
+
+export function campaignBookingsCardSql(
+  p: EffectivePermissions,
+  userId: string,
+  w: { weekStart: string; dayEnd: string },
+): SQL | undefined {
+  if (scopeOf(p, 'campaign.create') === undefined && scopeOf(p, 'campaign.approve') === undefined)
+    return undefined;
+  return sql`SELECT json_build_object('bookings', bookings, 'completed', completed)
+    FROM (${bookingCountsSql(visibleCampaignIds(p, userId), { start: w.weekStart, end: w.dayEnd })}) b`;
+}
 
 export async function campaignReportRows(
   tx: Tx,

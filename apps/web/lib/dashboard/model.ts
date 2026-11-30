@@ -4,10 +4,7 @@ import { dashboardCardAnyOf, type DashboardCardKey, type DashboardResponse } fro
 import { can, type Me } from '@/lib/auth/use-me';
 
 // Display order. Cards without `href` have no target screen yet (S5-13/14): plain cards, no link.
-export const DASHBOARD_CARD_VIEWS: readonly {
-  key: DashboardCardKey;
-  href?: (today: string) => string;
-}[] = [
+export const DASHBOARD_CARD_VIEWS = [
   { key: 'unansweredChats', href: () => '/hop-chat' },
   { key: 'appointmentsToday', href: (today) => `/lich-hen?tab=ngay&date=${today}` },
   { key: 'appointmentsPending', href: () => '/lich-hen?tab=cho-duyet' },
@@ -17,10 +14,16 @@ export const DASHBOARD_CARD_VIEWS: readonly {
   { key: 'newCustomers7d', href: () => '/khach-hang' },
   { key: 'zaloAlerts', href: () => '/cai-dat/kenh-zalo' },
   { key: 'autoPausedCampaigns', href: () => '/campaign?trang-thai=auto_paused' },
-];
+] as const satisfies readonly {
+  key: DashboardCardKey;
+  href?: (today: string) => string;
+}[];
+
+// Only configured views have presentation metadata and can become visible cards.
+type DashboardViewKey = (typeof DASHBOARD_CARD_VIEWS)[number]['key'];
 
 export interface VisibleCard {
-  key: DashboardCardKey;
+  key: DashboardViewKey;
   count: number;
   href?: string;
   overdue?: number;
@@ -30,8 +33,9 @@ export interface VisibleCard {
 
 export function visibleCards(response: DashboardResponse, today: string): VisibleCard[] {
   const { cards } = response;
-  return DASHBOARD_CARD_VIEWS.flatMap<VisibleCard>(({ key, href }) => {
-    const link = href ? { href: href(today) } : {};
+  return DASHBOARD_CARD_VIEWS.flatMap<VisibleCard>((view) => {
+    const { key } = view;
+    const link = 'href' in view ? { href: view.href(today) } : {};
     if (key === 'unansweredChats') {
       const card = cards.unansweredChats;
       return card
@@ -59,7 +63,7 @@ export const isEmptyDay = (cards: readonly VisibleCard[]): boolean =>
   cards.length > 0 && cards.every((card) => card.count === 0);
 
 /** Only to size the loading skeleton; never a source of numbers. */
-export const expectedKeys = (me: Pick<Me, 'permissions'>): DashboardCardKey[] =>
+export const expectedKeys = (me: Pick<Me, 'permissions'>): DashboardViewKey[] =>
   DASHBOARD_CARD_VIEWS.map(({ key }) => key).filter((key) =>
     dashboardCardAnyOf(key).some((permission) => can(me, permission)),
   );

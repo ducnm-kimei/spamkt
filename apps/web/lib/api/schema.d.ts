@@ -2623,6 +2623,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/reports/campaigns': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Read campaign totals within the caller campaign scope.
+     * @description Vietnam calendar days; defaults to the last 7 days through today, at most 92 days. Requires campaign.create or campaign.approve.
+     */
+    get: operations['getCampaignTotalsReport'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/reports/response-times': {
     parameters: {
       query?: never;
@@ -3557,6 +3577,10 @@ export interface components {
     CampaignActionBodyDto: {
       version: number;
     };
+    CampaignBookingsCardDto: {
+      bookings: number;
+      completed: number;
+    };
     CampaignDto: {
       /** Format: date-time */
       approvedAt: string | null;
@@ -3869,6 +3893,20 @@ export interface components {
       kind: 'CampaignTimelineItemDto';
       /** @enum {string} */
       status: 'sent' | 'failed';
+    };
+    CampaignTotalsReportDto: {
+      bookings: number;
+      bookingsCompleted: number;
+      campaigns: number;
+      /** Format: date */
+      from: string;
+      replied: number;
+      repliedRate: number | null;
+      sent: number;
+      /** @enum {string} */
+      timeZone: 'Asia/Ho_Chi_Minh';
+      /** Format: date */
+      to: string;
     };
     CampaignTriggerInputDto: {
       /** @description appointment_completed 60-43200, new_customer 60-10080. */
@@ -4938,6 +4976,7 @@ export interface components {
       appointmentsPending?: number;
       appointmentsToday?: number;
       autoPausedCampaigns?: number;
+      campaignBookings?: components['schemas']['CampaignBookingsCardDto'];
       newCustomers7d?: number;
       timeOffPending?: number;
       unacknowledged?: number;
@@ -21750,6 +21789,79 @@ export interface operations {
       503: {
         headers: {
           /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getCampaignTotalsReport: {
+    parameters: {
+      query?: {
+        /** @description Comma-separated branch ids (or repeated); only narrows campaign scope. */
+        branchIds?: string;
+        to?: string;
+        from?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CampaignTotalsReportDto'];
+        };
+      };
+      /** @description Invalid query or date range (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing campaign permission (PERMISSION_DENIED) or plan feature (CAMPAIGN_DISABLED). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
           'Retry-After'?: number;
           [name: string]: unknown;
         };
