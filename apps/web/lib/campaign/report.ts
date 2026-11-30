@@ -40,10 +40,11 @@ export function flowSteps(
       return null;
     day += delay;
     const no = index + 1;
+    const atStep = report?.steps.find((s) => s.stepNo === no);
     result.push({
       no,
       day,
-      customers: report?.steps.find((s) => s.stepNo === no)?.customersAtStep ?? null,
+      customers: atStep ? atStep.customersAtStep : report ? 0 : null,
     });
   }
   return result;
@@ -61,6 +62,17 @@ export function reportCodeKey(group: 'error' | 'skip', code: string): string {
   const known: readonly string[] =
     group === 'error' ? sendErrorCodeSchema.options : CAMPAIGN_SKIP_REASONS;
   return `${group}.${known.includes(code) ? code : 'unknown'}`;
+}
+
+export function labelCounts(group: 'error' | 'skip', items: { code: string; count: number }[]) {
+  const counts = new Map<string, number>();
+  for (const { code, count } of items) {
+    const key = reportCodeKey(group, code);
+    counts.set(key, (counts.get(key) ?? 0) + count);
+  }
+  return [...counts]
+    .map(([key, count]) => ({ key, count }))
+    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
 }
 
 export function rangeState(from: string, to: string): 'ok' | 'incomplete' | 'order' | 'tooLong' {

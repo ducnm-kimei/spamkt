@@ -33,13 +33,18 @@ type MessageKey = Parameters<ReturnType<typeof useTranslations<'campaign'>>>[0];
 const SELECT_CLASS =
   'h-11 rounded-md border border-line bg-surface-raised px-2 text-base text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand pointer-fine:text-sm';
 
-export function CampaignRecipients({ campaignId }: Readonly<{ campaignId: string }>) {
+export function CampaignRecipients({
+  campaignId,
+  stepCount = 1,
+}: Readonly<{ campaignId: string; stepCount?: number }>) {
   const t = useTranslations('campaign');
   const statusId = useId();
   const reasonId = useId();
+  const stepId = useId();
   const [status, setStatus] = useState<CampaignRecipientStatus | null>(null);
   const [reason, setReason] = useState<string | null>(null);
-  const list = useCampaignRecipients(campaignId, { status, reason });
+  const [step, setStep] = useState<number | null>(null);
+  const list = useCampaignRecipients(campaignId, { status, reason, step });
   const items = list.data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
@@ -87,6 +92,26 @@ export function CampaignRecipients({ campaignId }: Readonly<{ campaignId: string
             ))}
           </select>
         </div>
+        {stepCount >= 2 ? (
+          <div className="flex items-center gap-2">
+            <label htmlFor={stepId} className="text-sm text-ink-muted">
+              {t('recipients.stepFilter')}
+            </label>
+            <select
+              id={stepId}
+              value={step ?? ''}
+              className={SELECT_CLASS}
+              onChange={(event) => setStep(event.target.value ? Number(event.target.value) : null)}
+            >
+              <option value="">{t('recipients.all')}</option>
+              {Array.from({ length: stepCount }, (_, index) => index + 1).map((n) => (
+                <option key={n} value={n}>
+                  {t('recipients.stepOption', { n })}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
       </div>
 
       {list.isPending ? (
@@ -115,6 +140,7 @@ export function CampaignRecipients({ campaignId }: Readonly<{ campaignId: string
               <TableRow>
                 <TableHead>{t('recipients.customer')}</TableHead>
                 <TableHead>{t('recipients.phone')}</TableHead>
+                {stepCount >= 2 ? <TableHead>{t('recipients.step')}</TableHead> : null}
                 <TableHead>{t('recipients.status')}</TableHead>
                 <TableHead>{t('recipients.reason')}</TableHead>
                 <TableHead>{t('recipients.time')}</TableHead>
@@ -135,6 +161,9 @@ export function CampaignRecipients({ campaignId }: Readonly<{ campaignId: string
                         : t('recipients.anonymous', { shortId: name.shortId })}
                     </TableCell>
                     <TableCell label={t('recipients.phone')}>{r.phone ?? '—'}</TableCell>
+                    {stepCount >= 2 ? (
+                      <TableCell label={t('recipients.step')}>{r.stepNo ?? '—'}</TableCell>
+                    ) : null}
                     <TableCell label={t('recipients.status')}>
                       <Badge tone={RECIPIENT_STATUS_TONE[r.status]}>
                         {t(`recipientStatus.${r.status}`)}

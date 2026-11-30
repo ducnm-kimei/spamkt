@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CampaignDetailPage } from '../components/campaign/campaign-detail-page';
+import { CampaignRecipients } from '../components/campaign/campaign-recipients';
 import {
   json,
   mockApi,
@@ -94,10 +95,13 @@ const FOUR = [
   rec(4),
 ];
 const isList = (path: string) => path === `/campaigns/${ID}/recipients`;
-function setup(list: (search: string) => Response = () => json({ items: FOUR, nextCursor: null })) {
+function setup(
+  list: (search: string) => Response = () => json({ items: FOUR, nextCursor: null }),
+  over: Record<string, unknown> = {},
+) {
   return mockApi((c) => {
     if (c.path === '/me') return json(me);
-    if (c.path === `/campaigns/${ID}`) return json(detail);
+    if (c.path === `/campaigns/${ID}`) return json({ ...detail, ...over });
     if (c.path === `/campaigns/${ID}/history`) return json({ items: [] });
     if (isList(c.path)) return list(c.search);
     return undefined;
@@ -163,6 +167,65 @@ describe('campaign recipients tab', () => {
         ),
       ).toBe(true),
     );
+  });
+
+  it('filters by step, keeps status and reason, resets pagination, and can select all steps', async () => {
+    const calls = setup((search) =>
+      json({
+        items: search.includes('cursor=') ? [rec(3)] : [rec(1, { stepNo: 2 }), rec(2)],
+        nextCursor: search.includes('cursor=') ? null : 'c1',
+      }),
+    );
+    renderScreen(<CampaignRecipients campaignId={ID} stepCount={3} />);
+    const table = await screen.findByRole('table');
+    expect(within(table).getByRole('columnheader', { name: 'Bước' })).toBeTruthy();
+    const rows = within(table).getAllByRole('row').slice(1);
+    const stepCell = (row: HTMLElement) =>
+      within(row)
+        .getAllByRole('cell')
+        .find((cell) => cell.dataset.label === 'Bước');
+    expect(stepCell(rows[0]!)?.textContent).toBe('2');
+    expect(stepCell(rows[1]!)?.textContent).toBe('—');
+    const select = screen.getByRole('combobox', { name: 'Bước' });
+    expect(
+      within(select)
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual(['Tất cả', 'Bước 1', 'Bước 2', 'Bước 3']);
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByLabelText('Trạng thái'), 'skipped');
+    await user.selectOptions(screen.getByLabelText('Lý do'), 'opted_out');
+    await user.click(await screen.findByRole('button', { name: 'Tải thêm' }));
+    await waitFor(() => expect(calls.some((c) => c.search.includes('cursor=c1'))).toBe(true));
+    await user.selectOptions(select, '2');
+    await waitFor(() => expect(calls.some((c) => c.search.includes('step=2'))).toBe(true));
+    const filtered = calls.find((c) => c.search.includes('step=2'))!;
+    expect(new URLSearchParams(filtered.search).get('status')).toBe('skipped');
+    expect(new URLSearchParams(filtered.search).get('reason')).toBe('opted_out');
+    expect(new URLSearchParams(filtered.search).has('cursor')).toBe(false);
+    await user.selectOptions(select, '');
+    await waitFor(() =>
+      expect(
+        new URLSearchParams(calls.filter((c) => isList(c.path)).at(-1)!.search).has('step'),
+      ).toBe(false),
+    );
+  });
+
+  it('has no step filter or column with the default one step', async () => {
+    const calls = setup();
+    renderScreen(<CampaignRecipients campaignId={ID} />);
+    const table = await screen.findByRole('table');
+    expect(screen.queryByRole('combobox', { name: 'Bước' })).toBeNull();
+    expect(within(table).queryByRole('columnheader', { name: 'Bước' })).toBeNull();
+    const query = new URLSearchParams(calls.find((c) => isList(c.path))!.search);
+    expect(query.has('step')).toBe(false);
+  });
+
+  it('passes the saved step count from the detail page', async () => {
+    setup(undefined, { kind: 'drip', steps: [{ delayDays: 0 }, { delayDays: 2 }] });
+    renderScreen(<CampaignDetailPage id={ID} />);
+    const select = await screen.findByRole('combobox', { name: 'Bước' });
+    expect(within(select).getAllByRole('option')).toHaveLength(3);
   });
 
   it('loads more by cursor without duplicates', async () => {
