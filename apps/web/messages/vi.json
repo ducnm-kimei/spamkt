@@ -2997,6 +2997,46 @@
         "generic": "Chưa lưu được. Hãy thử lại."
       }
     },
+    "import": {
+      "open": "Nhập",
+      "title": "Nhập khách hàng từ Excel",
+      "template": "Tải file mẫu",
+      "templateHint": "Dùng đúng các cột của file mẫu. Tối đa 5 MB và 5.000 dòng.",
+      "fileLabel": "Chọn file .xlsx",
+      "valid": "Hợp lệ",
+      "duplicate": "Trùng",
+      "invalid": "Lỗi",
+      "columns": { "row": "Dòng", "error": "Lỗi", "phone": "SĐT" },
+      "more": "Chỉ hiển thị 500 dòng đầu.",
+      "confirm": "Nhập {count} khách",
+      "back": "Chọn file khác",
+      "close": "Đóng",
+      "background": "Việc nhập vẫn chạy nền, bạn có thể đóng hộp thoại.",
+      "progress": "Đã xử lý {done}/{total} dòng",
+      "result": "Đã tạo {created} khách, bỏ qua {duplicate} trùng, {invalid} lỗi.",
+      "failed": "Lần nhập này không hoàn tất. Hãy thử lại.",
+      "expiredRun": "File đã hết hạn. Hãy chọn file và xem trước lại.",
+      "error": {
+        "fileInvalid": "File không đọc được. Hãy dùng file .xlsx theo mẫu, tối đa 5 MB và 5.000 dòng.",
+        "limit": "Đã đạt giới hạn nhập hôm nay. Hãy thử lại vào ngày mai.",
+        "expired": "File xem trước đã hết hạn. Hãy chọn file lại.",
+        "inProgress": "Spa đang có một lần nhập khác chạy. Hãy chờ xong rồi thử lại.",
+        "forbidden": "Bạn không có quyền nhập khách.",
+        "generic": "Chưa nhập được. Hãy thử lại."
+      },
+      "rowError": {
+        "name_required": "Thiếu họ tên",
+        "name_invalid": "Họ tên không hợp lệ",
+        "phone_invalid": "SĐT không hợp lệ",
+        "phone_exists": "SĐT đã có trong hệ thống",
+        "phone_duplicate_file": "SĐT lặp trong file",
+        "birth_date_invalid": "Ngày sinh không hợp lệ",
+        "gender_invalid": "Giới tính không hợp lệ",
+        "tag_unknown": "Nhãn không tồn tại",
+        "branch_required": "Thiếu cơ sở chính",
+        "branch_invalid": "Cơ sở không hợp lệ hoặc ngoài quyền của bạn"
+      }
+    },
     "duplicates": {
       "notice": "Có {count} cặp hồ sơ có thể trùng (cùng số điện thoại).",
       "open": "Xem và gộp",

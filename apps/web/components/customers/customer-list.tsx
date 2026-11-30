@@ -9,12 +9,13 @@ import {
   CUSTOMER_TIERS,
   type CustomerListItem,
 } from '@spamkt/shared';
-import { Plus, UserRound, UsersRound } from 'lucide-react';
+import { Plus, Upload, UserRound, UsersRound } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { AddCustomerDialog } from '@/components/customers/add-customer-dialog';
 import { DuplicatesNotice } from '@/components/customers/duplicates-notice';
+import { ImportDialog } from '@/components/customers/import-dialog';
 import { toneOf } from '@/components/inbox/customer-tags-editor';
 import { Avatar } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -55,6 +56,7 @@ export function CustomerList({ me }: Readonly<{ me: Me }>) {
   const t = useTranslations('customers');
   const [search, setSearch] = useState('');
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [filters, setFilters] = useState<CustomerListFilters>({});
   const q = useDebounced(search.trim(), SEARCH_DEBOUNCE_MS);
   const query = { ...filters, q };
@@ -76,17 +78,28 @@ export function CustomerList({ me }: Readonly<{ me: Me }>) {
         title={t('list.title')}
         description={t('list.description')}
         actions={
-          can(me, 'customer.edit') ? (
-            <Button onClick={() => setAdding(true)}>
-              <Plus aria-hidden="true" />
-              {t('add.open')}
-            </Button>
-          ) : null
+          <div className="flex flex-wrap gap-2">
+            {can(me, 'customer.edit') ? (
+              <Button onClick={() => setAdding(true)}>
+                <Plus aria-hidden="true" />
+                {t('add.open')}
+              </Button>
+            ) : null}
+            {can(me, 'customer.import') ? (
+              <Button variant="outline" onClick={() => setImporting(true)}>
+                <Upload aria-hidden="true" />
+                {t('import.open')}
+              </Button>
+            ) : null}
+          </div>
         }
       />
       <DuplicatesNotice me={me} />
       {can(me, 'customer.edit') ? (
         <AddCustomerDialog me={me} open={adding} onOpenChange={setAdding} />
+      ) : null}
+      {can(me, 'customer.import') ? (
+        <ImportDialog open={importing} onOpenChange={setImporting} />
       ) : null}
       <Card>
         <CardContent className="flex flex-col gap-4">
