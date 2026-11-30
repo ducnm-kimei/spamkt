@@ -67,6 +67,20 @@ describe('isEmptyDay', () => {
       ),
     ).toBe(false);
   });
+
+  it('ignores the campaign bookings week total', () => {
+    expect(
+      isEmptyDay(
+        visibleCards(
+          {
+            date: DATE,
+            cards: { appointmentsToday: 0, campaignBookings: { bookings: 3, completed: 2 } },
+          },
+          DATE,
+        ),
+      ),
+    ).toBe(true);
+  });
 });
 
 describe('expectedKeys', () => {

@@ -268,6 +268,17 @@ describe('campaign bookings on ReportPage', () => {
     expect(screen.queryByText('Lịch từ campaign')).toBeNull();
   });
 
+  it.each(['from=2026-11-01', 'to=2026-11-07', 'from=2026-11-09&to=2026-11-01'])(
+    'hides the card for the partial or invalid range %s',
+    async (search) => {
+      mocks.search = search;
+      mockReports();
+      renderScreen(<ReportPage me={campaignUser()} />);
+      await screen.findByText('Giờ làm thực tế').catch(() => undefined);
+      expect(screen.queryByText('3 phát sinh · 2 đã hoàn thành')).toBeNull();
+    },
+  );
+
   it.each([403, 404, 500])('silently omits campaign totals after HTTP %s', async (status) => {
     const calls = mockReports(undefined, () => problem(status, 'ERROR'));
     const client = new QueryClient({

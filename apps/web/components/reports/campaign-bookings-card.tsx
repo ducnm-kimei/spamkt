@@ -3,7 +3,11 @@
 import { useTranslations } from 'use-intl';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import type { Me } from '@/lib/auth/use-me';
-import { campaignTotalsAllowed, type ReportFilters } from '@/lib/reports/model';
+import {
+  campaignTotalsAllowed,
+  campaignTotalsParams,
+  type ReportFilters,
+} from '@/lib/reports/model';
 import { useCampaignTotals } from '@/lib/reports/queries';
 
 const formatDay = (day: string): string => day.split('-').reverse().join('/');
@@ -16,8 +20,12 @@ export function CampaignBookingsCard({
   const allowed = campaignTotalsAllowed(me);
   const q = useCampaignTotals(filters, allowed);
   const data = q.data;
+  // A partial or invalid date range makes the appointment report differ from the server's default
+  // window, so the card stays hidden rather than showing numbers for another period.
+  const wantsRange = Boolean(filters.from || filters.to);
   if (
     !allowed ||
+    (wantsRange && !campaignTotalsParams(filters).from) ||
     q.isError ||
     !data ||
     typeof data.bookings !== 'number' ||

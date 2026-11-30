@@ -65,8 +65,11 @@ export function visibleCards(response: DashboardResponse, today: string): Visibl
   });
 }
 
-export const isEmptyDay = (cards: readonly VisibleCard[]): boolean =>
-  cards.length > 0 && cards.every((card) => card.count === 0);
+export const isEmptyDay = (cards: readonly VisibleCard[]): boolean => {
+  // The campaign bookings card is a week total, not a to-do for today.
+  const todo = cards.filter((card) => card.key !== 'campaignBookings');
+  return todo.length > 0 && todo.every((card) => card.count === 0);
+};
 
 /** Only to size the loading skeleton; never a source of numbers. */
 export const expectedKeys = (me: Pick<Me, 'permissions'>): DashboardViewKey[] =>
