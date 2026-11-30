@@ -4,6 +4,7 @@
 import { attributeReply } from '@spamkt/shared';
 import { createLogger, LOG, type AppLogger } from '@spamkt/logger';
 import { sql } from 'drizzle-orm';
+import { v5 as uuidv5 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 
 type InboundMessage = { messageId: string; sentAt: string };
@@ -79,11 +80,20 @@ export async function attributeInboundMessage(
     recipients: recipients.rows,
   });
   if (recipientId === null) return 'none';
-  const result =
-    await tx.execute(sql`UPDATE campaign_recipients SET replied_at = ${m.sentAt}::timestamptz
+  const updated = await tx.execute<{
+    campaign: string;
+  }>(sql`UPDATE campaign_recipients SET replied_at = ${m.sentAt}::timestamptz
     WHERE id = ${recipientId}::uuid AND status = 'sent'
-      AND (replied_at IS NULL OR replied_at > ${m.sentAt}::timestamptz)`);
-  return (result.rowCount ?? 0) === 1 ? 'attributed' : 'none';
+      AND (replied_at IS NULL OR replied_at > ${m.sentAt}::timestamptz)
+    RETURNING campaign_id::text AS campaign`);
+  if (updated.rows.length !== 1) return 'none';
+  const campaignId = updated.rows[0]!.campaign;
+  await tx.execute(sql`INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
+    VALUES (${uuidv5(`${recipientId.toLowerCase()}/campaign-progress-reply`, uuidv5.URL)}::uuid,
+      current_setting('app.tenant_id')::uuid, 'campaign.progress', 1,
+      ${JSON.stringify({ campaignId })}::jsonb)
+    ON CONFLICT DO NOTHING`);
+  return 'attributed';
 }
 
 /** Pub/sub has no replay: scan without locks, commit, then isolate each retry's locks and errors. */
