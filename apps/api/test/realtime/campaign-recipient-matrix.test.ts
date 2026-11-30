@@ -5,6 +5,8 @@ import { sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import { v7 as uuid } from 'uuid';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { attributeInboundMessage } from '../../src/modules/campaign/campaign-reply.repository.js';
+import { createCampaignBookingProgressSubscriptions } from '../../src/modules/campaign/campaign-report-progress.consumer.js';
 import { PermissionCache } from '../../src/modules/rbac/permission-cache.js';
 import { lockRbacRevision } from '../../src/modules/rbac/revision-lock.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
@@ -20,7 +22,7 @@ import {
 } from '../support/campaign-recipients.js';
 import { send } from '../support/http.js';
 import { addRoleHolder, addRoleWithGrants, addStaff } from '../support/permission-world.js';
-import { pushTenant, type PushTenant } from '../support/push-world.js';
+import { addThread, pushTenant, type PushTenant } from '../support/push-world.js';
 import {
   bindRealtimeHost,
   connectSocket,
@@ -43,6 +45,12 @@ type CampaignEvent = {
   version: number;
   data: Record<string, unknown>;
 };
+const MATRIX_ACTORS: readonly CampaignActor[] = [
+  ...CAMPAIGN_ACTORS,
+  { key: 'reportOnly', branches: ['q1'], grants: {} },
+];
+const REPORT_SOURCES = ['reply', 'appointment.pending', 'appointment.completed'] as const;
+type ReportSource = (typeof REPORT_SOURCES)[number];
 
 const redis = new Redis(redisOptions(config.redis));
 redis.on('error', () => undefined);
@@ -71,7 +79,7 @@ const ofCampaign = (key: string, id: string) =>
 async function eventually(check: () => boolean) {
   await vi.waitFor(() => expect(check()).toBe(true), { timeout: 10_000, interval: 10 });
 }
-const expected = (approvalRequired: boolean, current = CAMPAIGN_ACTORS) =>
+const expected = (approvalRequired: boolean, current = MATRIX_ACTORS) =>
   current
     .filter((actor) =>
       campaignRecipientMatches(realtimeRule, actor, {
@@ -113,7 +121,7 @@ beforeAll(async () => {
     await withTenant(world.tenantId, (tx) => seedSystemRoles(tx, world.tenantId));
     bindRealtimeHost(world.host, world.tenantId);
   }
-  for (const actor of CAMPAIGN_ACTORS) {
+  for (const actor of MATRIX_ACTORS) {
     const world = actor.tenant === 'foreign' ? foreign : main;
     const loc = actor.branches[0] === 'q3' ? 'q3' : actor.branches.length ? 'q1' : 'chain';
     const systemRole = actor.key === 'ktv' ? 'technician' : actor.key;
@@ -123,10 +131,13 @@ beforeAll(async () => {
       roleId = world.roleIds[systemRole];
       userId = await addStaff(world, [{ role: systemRole, loc }]);
     } else {
-      const grants = (['campaign.create', 'campaign.approve'] as const).flatMap((permission) => {
-        const scope = actor.grants[permission];
-        return scope === undefined ? [] : [{ permission, scope }];
-      });
+      const grants: Parameters<typeof addRoleWithGrants>[1] =
+        actor.key === 'reportOnly'
+          ? [{ permission: 'report.view', scope: 'all' }]
+          : (['campaign.create', 'campaign.approve'] as const).flatMap((permission) => {
+              const scope = actor.grants[permission];
+              return scope === undefined ? [] : [{ permission, scope }];
+            });
       roleId = await addRoleWithGrants(world, grants);
       userId = await addRoleHolder(world, roleId, loc);
     }
@@ -199,6 +210,86 @@ async function pause(id: string) {
   await publish(events[0]!);
   return publishedAt;
 }
+/** Produce real outbox rows through each new source, then use the existing relay envelope below. */
+async function reportProgress(source: ReportSource, campaignId: string): Promise<CampaignEvent> {
+  const p = await addThread(main);
+  if (source === 'reply') {
+    const sentId = uuid();
+    const messageId = uuid();
+    const sentAt = new Date(Date.now() - 3_600_000).toISOString();
+    const replyAt = new Date().toISOString();
+    await withTenant(main.tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+          channel_account_id, direction, origin, msg_type, content_kind, text,
+          external_message_id, send_status, received_at)
+        VALUES (${sentId}, ${main.tenantId}, ${sentAt}::timestamptz, ${p.conversationId},
+          ${main.accountQ1}, 'outbound', 'campaign', 'webchat', 'text', 'PRIVATE-REPORT',
+          ${uuid()}, 'sent', ${sentAt}::timestamptz)`);
+      await tx.execute(sql`INSERT INTO campaign_recipients (id, tenant_id, campaign_id,
+          channel_account_id, customer_id, conversation_id, status, step_no, queued_at,
+          decided_at, message_id, message_sent_at)
+        VALUES (${uuid()}, ${main.tenantId}, ${campaignId}, ${main.accountQ1}, ${p.customerId},
+          ${p.conversationId}, 'sent', 1, ${sentAt}::timestamptz, ${sentAt}::timestamptz,
+          ${sentId}, ${sentAt}::timestamptz)`);
+      await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+          channel_account_id, direction, origin, msg_type, content_kind, text, zalo_msg_id, received_at)
+        VALUES (${messageId}, ${main.tenantId}, ${replyAt}::timestamptz, ${p.conversationId},
+          ${main.accountQ1}, 'inbound', 'customer', 'webchat', 'text', 'PRIVATE-REPLY',
+          ${uuid()}, ${replyAt}::timestamptz)`);
+    });
+    await withTenant(main.tenantId, (tx) =>
+      attributeInboundMessage(tx, { messageId, sentAt: replyAt }),
+    );
+  } else {
+    const serviceId = uuid();
+    const link = uuid();
+    const appointmentId = uuid();
+    await withTenant(main.tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes)
+        VALUES (${serviceId}, ${main.tenantId}, ${`Report progress service ${serviceId}`}, 60)`);
+      await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
+        VALUES (${main.tenantId}, ${main.q1}, ${serviceId})`);
+      await tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
+        VALUES (${main.tenantId}, ${main.q1}, ${actorOf('owner').userId}) ON CONFLICT DO NOTHING`);
+      await tx.execute(sql`INSERT INTO booking_links (id, tenant_id, customer_id, branch_id,
+          conversation_id, purpose, token_digest, expires_at, created_by, campaign_id)
+        VALUES (${link}, ${main.tenantId}, ${p.customerId}, ${main.q1}, ${p.conversationId},
+          'booking', sha256(convert_to(${link}, 'UTF8')), now() + interval '7 days',
+          ${actorOf('owner').userId}, ${campaignId})`);
+      await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id,
+          service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source,
+          booking_link_id, consent_text_version, consented_at)
+        VALUES (${appointmentId}, ${main.tenantId}, ${p.customerId}, ${main.q1}, ${serviceId},
+          ${actorOf('owner').userId}, now() - interval '2 hours', now() - interval '1 hour',
+          now() - interval '1 hour', ${source === 'appointment.completed' ? 'completed' : 'pending'},
+          'booking_link', ${link}, 'v1', now())`);
+    });
+    const subscription = createCampaignBookingProgressSubscriptions().find(
+      (s) => s.type === source,
+    )!;
+    await subscription.handle({
+      tenantId: main.tenantId,
+      eventId: uuid(),
+      data: subscription.schema.parse(
+        source === 'appointment.pending'
+          ? { appointmentId }
+          : { appointmentId, customerId: p.customerId, serviceId, branchId: main.q1 },
+      ),
+    });
+  }
+  const rows = await withTenant(
+    main.tenantId,
+    async (tx) =>
+      (
+        await tx.execute<CampaignEvent>(sql`SELECT id::text AS "eventId", event_type AS type,
+      payload_version AS version, payload AS data FROM outbox_events
+      WHERE event_type = 'campaign.progress' AND payload->>'campaignId' = ${campaignId}`)
+      ).rows,
+  );
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.data).toEqual({ campaignId });
+  return rows[0]!;
+}
 async function settle() {
   const sentinel = await newCampaign();
   await progress(sentinel);
@@ -218,7 +309,7 @@ async function settle() {
     );
   }
 }
-async function assertRecipients(id: string, approvalRequired: boolean, current = CAMPAIGN_ACTORS) {
+async function assertRecipients(id: string, approvalRequired: boolean, current = MATRIX_ACTORS) {
   const want = expected(approvalRequired, current);
   await eventually(() => want.every((key) => ofCampaign(key, id).length > 0));
   await settle();
@@ -242,12 +333,13 @@ describe.each([true, false])('campaign realtime: approvalRequired=%s', (approval
     );
   });
 
-  it.each(['campaign.status_changed', 'campaign.progress'] as const)(
+  it.each(['campaign.status_changed', 'campaign.progress', ...REPORT_SOURCES] as const)(
     '%s reaches exactly the shared realtime audience with only campaignId',
     async (type) => {
       const id = await newCampaign();
       if (type === 'campaign.status_changed') await pause(id);
-      else await progress(id);
+      else if (type === 'campaign.progress') await progress(id);
+      else await publish(await reportProgress(type, id));
       const want = await assertRecipients(id, approvalRequired);
       for (const key of want) {
         const entries = ofCampaign(key, id);
@@ -258,34 +350,39 @@ describe.each([true, false])('campaign realtime: approvalRequired=%s', (approval
     },
   );
 
-  it('rechecks a connected actor downgraded immediately before emit', async () => {
-    const actor = actorOf('createQ1');
-    const id = await newCampaign();
-    // Warm the old permission state on the same live connection before revoking it.
-    const warmup = await newCampaign();
-    await progress(warmup);
-    await assertRecipients(warmup, approvalRequired);
-    await withTenant(main.tenantId, async (tx) => {
-      await lockRbacRevision(tx);
-      await tx.execute(sql`DELETE FROM role_permissions WHERE role_id = ${actor.roleId}`);
-    });
-    try {
-      expect(await cache.invalidate(main.tenantId, [actor.userId])).toBe(true);
-      await progress(id);
-      const current = CAMPAIGN_ACTORS.map((who) =>
-        who.key === actor.key ? { ...who, grants: {} } : who,
-      );
-      await assertRecipients(id, approvalRequired, current);
-      expect(ofCampaign(actor.key, id)).toEqual([]);
-    } finally {
+  it.each(['campaign.progress', ...REPORT_SOURCES] as const)(
+    'rechecks a connected actor downgraded before emitting %s',
+    async (source) => {
+      const actor = actorOf('createQ1');
+      const id = await newCampaign();
+      // Warm the old permission state on the same live connection before revoking it.
+      const warmup = await newCampaign();
+      await progress(warmup);
+      await assertRecipients(warmup, approvalRequired);
+      const event = source === 'campaign.progress' ? undefined : await reportProgress(source, id);
       await withTenant(main.tenantId, async (tx) => {
         await lockRbacRevision(tx);
-        await tx.execute(sql`INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
-          VALUES (${main.tenantId}, ${actor.roleId}, 'campaign.create', 'branch')`);
+        await tx.execute(sql`DELETE FROM role_permissions WHERE role_id = ${actor.roleId}`);
       });
-      await cache.invalidate(main.tenantId, [actor.userId]);
-    }
-  });
+      try {
+        expect(await cache.invalidate(main.tenantId, [actor.userId])).toBe(true);
+        if (event === undefined) await progress(id);
+        else await publish(event);
+        const current = MATRIX_ACTORS.map((who) =>
+          who.key === actor.key ? { ...who, grants: {} } : who,
+        );
+        await assertRecipients(id, approvalRequired, current);
+        expect(ofCampaign(actor.key, id)).toEqual([]);
+      } finally {
+        await withTenant(main.tenantId, async (tx) => {
+          await lockRbacRevision(tx);
+          await tx.execute(sql`INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+          VALUES (${main.tenantId}, ${actor.roleId}, 'campaign.create', 'branch')`);
+        });
+        await cache.invalidate(main.tenantId, [actor.userId]);
+      }
+    },
+  );
 
   it('coalesces two events inside two seconds to at most a leading and trailing emit per actor', async () => {
     const id = await newCampaign();

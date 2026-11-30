@@ -72,6 +72,7 @@ import {
   customerCreatedSubscription,
 } from '../../modules/campaign/campaign-trigger.consumer.js';
 import { messageReceivedReplySubscription } from '../../modules/campaign/campaign-reply.consumer.js';
+import { campaignBookingProgressSubscriptions } from '../../modules/campaign/campaign-report-progress.consumer.js';
 import { TOKEN_CLEANUP_HANDLERS } from '../../modules/auth/token-cleanup.job.js';
 import { HOLD_CLEANUP_HANDLERS } from '../../modules/booking/hold-cleanup.job.js';
 import { closeOutboxRelay, DatabaseLifecycle, openOutboxRelay } from '../db/index.js';
@@ -136,13 +137,30 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
 
 /** The pub/sub subscriptions of the production worker (S1-16m). S6-10c stops campaigns on tenant
  * suspension or channel down; S7-08b/c enroll running campaigns from appointment/customer events;
- * S7-10a attributes message.received replies after ingest commits. */
+ * S7-10a attributes message.received replies after ingest commits.
+ * S7-11c emits campaign.progress for replies and campaign bookings. */
 export const WORKER_SUBSCRIPTIONS: readonly EventSubscription[] = [
   withCampaignTenantStop(tenantSuspendedSubscription) as EventSubscription,
   channelDownSubscription as EventSubscription,
-  appointmentCompletedSubscription as EventSubscription,
   customerCreatedSubscription as EventSubscription,
   messageReceivedReplySubscription as EventSubscription,
+  ...campaignBookingProgressSubscriptions.map((s) => {
+    if (s.type !== appointmentCompletedSubscription.type) return s as EventSubscription;
+    // EventSubscriber keeps one handler per type. Preserve enrollment and isolate both failures.
+    return {
+      ...s,
+      handle: async (event) => {
+        const results = await Promise.allSettled([
+          s.handle(event),
+          appointmentCompletedSubscription.handle({
+            ...event,
+            data: appointmentCompletedSubscription.schema.parse(event.data),
+          }),
+        ]);
+        for (const result of results) if (result.status === 'rejected') throw result.reason;
+      },
+    } as EventSubscription;
+  }),
 ];
 
 export interface WorkerOptions {

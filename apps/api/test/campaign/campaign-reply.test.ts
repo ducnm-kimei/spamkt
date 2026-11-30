@@ -357,16 +357,29 @@ it('rejects non-customer or non-inbound events before opening a tenant transacti
   expect((await state(r.id)).repliedAt).toBeNull();
 });
 
-it('deduplicates deliveries and keeps the earliest reply without touching updated_at or outbox', async () => {
+it('deduplicates deliveries and keeps the earliest reply with one progress event and unchanged updated_at', async () => {
   const c = await campaign();
   const p = await person();
   const r = await recipient(c, p);
   const later = await storedMessage(p, NOW + 2 * HOUR);
   const earlier = await storedMessage(p, NOW + HOUR);
   const before = await state(r.id);
+  const outboxCount = () =>
+    run(
+      async (tx) =>
+        (await tx.execute<{ count: number }>(sql`SELECT count(*)::int AS count FROM outbox_events`))
+          .rows[0]!.count,
+    );
+  const count = await outboxCount();
   const outbox = () =>
-    run(async (tx) => (await tx.execute(sql`SELECT count(*) FROM outbox_events`)).rows);
-  const count = await outbox();
+    run(
+      async (tx) =>
+        (
+          await tx.execute(sql`SELECT payload FROM outbox_events
+        WHERE event_type = 'campaign.progress' AND payload->>'campaignId' = ${c.id}`)
+        ).rows,
+    );
+  expect(await outbox()).toEqual([]);
   const eventId = uuidv7();
   await deliver(later, w.tenant, eventId);
   const first = await state(r.id);
@@ -376,7 +389,8 @@ it('deduplicates deliveries and keeps the earliest reply without touching update
   expect(await state(r.id)).toMatchObject({ repliedAt: NOW + HOUR, updatedAt: before.updatedAt });
   await deliver(later);
   expect((await state(r.id)).repliedAt).toBe(NOW + HOUR);
-  expect(await outbox()).toEqual(count);
+  expect(await outbox()).toEqual([{ payload: { campaignId: c.id } }]);
+  expect(await outboxCount()).toBe(count + 1);
 });
 
 it.each([false, true])(
