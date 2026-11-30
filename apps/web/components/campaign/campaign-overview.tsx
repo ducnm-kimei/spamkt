@@ -18,6 +18,8 @@ import {
 } from '@/lib/campaign/model';
 import { useCampaignHistory } from '@/lib/campaign/queries';
 import { CampaignStats } from './campaign-card';
+import { CampaignFlow } from './campaign-flow';
+import { CampaignReport } from './campaign-report';
 
 export function CampaignOverview({ campaign, me }: Readonly<{ campaign: Campaign; me: Me }>) {
   const t = useTranslations('campaign');
@@ -26,7 +28,7 @@ export function CampaignOverview({ campaign, me }: Readonly<{ campaign: Campaign
   const counts = countsOf(campaign);
   const guardrails = guardrailItems(campaign.rulesSnapshot);
   const pause = pauseNotice(campaign);
-  return (
+  const cards = (
     <div className="grid grid-cols-2 gap-4 phone:grid-cols-1">
       <div className="flex flex-col gap-4">
         <Card>
@@ -109,6 +111,13 @@ export function CampaignOverview({ campaign, me }: Readonly<{ campaign: Campaign
           </CardContent>
         </Card>
       </div>
+    </div>
+  );
+  return (
+    <div className="flex flex-col gap-4">
+      <CampaignFlow campaign={campaign} me={me} />
+      <CampaignReport campaign={campaign} me={me} />
+      {cards}
     </div>
   );
 }

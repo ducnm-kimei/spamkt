@@ -94,12 +94,12 @@ export function useCampaignReport(
 
 export function useCampaignRecipients(
   id: string,
-  filter: { status: CampaignRecipientStatus | null; reason: string | null },
+  filter: { status: CampaignRecipientStatus | null; reason: string | null; step: number | null },
   enabled = true,
 ) {
   const session = useAuthSession();
   return useInfiniteQuery({
-    queryKey: [...CAMPAIGNS_KEY, 'recipients', id, filter.status, filter.reason],
+    queryKey: [...CAMPAIGNS_KEY, 'recipients', id, filter.status, filter.reason, filter.step],
     enabled,
     retry: false,
     initialPageParam: undefined as string | undefined,
@@ -112,6 +112,7 @@ export function useCampaignRecipients(
               limit: 30,
               ...(filter.status ? { status: filter.status } : {}),
               ...(filter.reason ? { reason: filter.reason } : {}),
+              ...(filter.step !== null ? { step: filter.step } : {}),
               ...(pageParam ? { cursor: pageParam } : {}),
             },
           },

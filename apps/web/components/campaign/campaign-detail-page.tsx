@@ -14,6 +14,7 @@ import { ApiError } from '@/lib/api/client';
 import { can, useMe } from '@/lib/auth/use-me';
 import { parseDetailTab, STATUS_TONE } from '@/lib/campaign/model';
 import { useCampaign, useCampaignRealtime } from '@/lib/campaign/queries';
+import { flowSteps } from '@/lib/campaign/report';
 import { CampaignActions } from './campaign-actions';
 import { CampaignOverview } from './campaign-overview';
 import { CampaignRecipients } from './campaign-recipients';
@@ -89,7 +90,7 @@ export function CampaignDetailPage({ id }: Readonly<{ id: string }>) {
       </div>
       <div role="tabpanel" id="campaign-tabpanel" aria-labelledby={`campaign-tab-${tab}`}>
         {tab === 'nguoi-nhan' ? (
-          <CampaignRecipients campaignId={id} />
+          <CampaignRecipients campaignId={id} stepCount={flowSteps(data.steps)?.length ?? 1} />
         ) : (
           <CampaignOverview campaign={data} me={me.data} />
         )}

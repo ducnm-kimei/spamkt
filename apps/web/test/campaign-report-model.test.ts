@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   endView,
   flowSteps,
+  labelCounts,
   rangeState,
   reportable,
   reportCodeKey,
@@ -18,10 +19,13 @@ describe('campaign report views', () => {
       { no: 3, day: 7, customers: null },
     ]);
     expect(flowSteps(steps, { steps: [{ stepNo: 2, customersAtStep: 3 }] })).toEqual([
-      { no: 1, day: 0, customers: null },
+      { no: 1, day: 0, customers: 0 },
       { no: 2, day: 2, customers: 3 },
-      { no: 3, day: 7, customers: null },
+      { no: 3, day: 7, customers: 0 },
     ]);
+    expect(
+      flowSteps([{ delayDays: 0 }], { steps: [{ stepNo: 1, customersAtStep: null }] }),
+    ).toEqual([{ no: 1, day: 0, customers: null }]);
   });
   it.each([
     { raw: null },
@@ -54,6 +58,39 @@ describe('campaign report views', () => {
     ['skip', 'x', 'skip.unknown'],
   ] as const)('maps %s %s to a safe translation key', (group, code, expected) => {
     expect(reportCodeKey(group, code)).toBe(expected);
+  });
+  it.each([
+    {
+      group: 'error' as const,
+      items: [
+        { code: 'not_connected', count: 1 },
+        { code: 'weird_code', count: 2 },
+        { code: 'other_code', count: 1 },
+        { code: 'not_connected', count: 1 },
+      ],
+      expected: [
+        { key: 'error.unknown', count: 3 },
+        { key: 'error.not_connected', count: 2 },
+      ],
+    },
+    {
+      group: 'skip' as const,
+      items: [
+        { code: 'z', count: 1 },
+        { code: 'x', count: 1 },
+        { code: 'opted_out', count: 2 },
+        { code: 'frequency_cap', count: 2 },
+      ],
+      expected: [
+        { key: 'skip.frequency_cap', count: 2 },
+        { key: 'skip.opted_out', count: 2 },
+        { key: 'skip.unknown', count: 2 },
+      ],
+    },
+    { group: 'error' as const, items: [], expected: [] },
+    { group: 'skip' as const, items: [], expected: [] },
+  ])('aggregates and sorts safe $group labels', ({ group, items, expected }) => {
+    expect(labelCounts(group, items)).toEqual(expected);
   });
   it.each([
     ['', '', 'ok'],
