@@ -654,6 +654,13 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'callRoute fills a literal :id that is no campaign (404). Four cases: test/campaign/campaign-recipients-http.test.ts.',
   },
+  'GET /campaigns/:id/report': {
+    kind: 'none',
+    anyOf: ['campaign.create', 'campaign.approve'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Report for an absent campaign; success, missing grant, out-of-branch and other-tenant cases: test/campaign/campaign-report-http.test.ts.',
+  },
   'GET /campaigns/:id/enrollments': {
     kind: 'none',
     anyOf: ['campaign.create', 'campaign.approve'],

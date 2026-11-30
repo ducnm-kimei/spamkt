@@ -968,6 +968,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/campaigns/{id}/report': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Read aggregate delivery and booking metrics for one campaign. */
+    get: operations['getCampaignReport'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/campaigns/{id}/resume': {
     parameters: {
       query?: never;
@@ -3766,6 +3783,56 @@ export interface components {
     CampaignRecipientListDto: {
       items: components['schemas']['CampaignRecipientDto'][];
       nextCursor: string | null;
+    };
+    CampaignReportCodeCountDto: {
+      code: string;
+      count: number;
+    };
+    CampaignReportDto: {
+      /** Format: uuid */
+      campaignId: string;
+      /** Format: date */
+      from: string | null;
+      /** @enum {string} */
+      kind: 'broadcast' | 'event' | 'drip' | 'reactivation';
+      steps: components['schemas']['CampaignReportStepDto'][];
+      /** @enum {string} */
+      timeZone: 'Asia/Ho_Chi_Minh';
+      /** Format: date */
+      to: string | null;
+      totals: components['schemas']['CampaignReportMetricsDto'];
+    };
+    CampaignReportFailuresDto: {
+      byCode: components['schemas']['CampaignReportCodeCountDto'][];
+      total: number;
+    };
+    CampaignReportMetricsDto: {
+      bookings: number;
+      bookingsCompleted: number;
+      expected: number;
+      failed: components['schemas']['CampaignReportFailuresDto'];
+      replied: number;
+      repliedRate: number | null;
+      sent: number;
+      skipped: components['schemas']['CampaignReportSkippedDto'];
+      waiting: number;
+    };
+    CampaignReportSkippedDto: {
+      byReason: components['schemas']['CampaignReportCodeCountDto'][];
+      total: number;
+    };
+    CampaignReportStepDto: {
+      bookings: number;
+      bookingsCompleted: number;
+      customersAtStep: number | null;
+      expected: number;
+      failed: components['schemas']['CampaignReportFailuresDto'];
+      replied: number;
+      repliedRate: number | null;
+      sent: number;
+      skipped: components['schemas']['CampaignReportSkippedDto'];
+      stepNo: number;
+      waiting: number;
     };
     CampaignSettingsDto: {
       approvalRequired: boolean;
@@ -12678,6 +12745,79 @@ export interface operations {
       503: {
         headers: {
           /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getCampaignReport: {
+    parameters: {
+      query?: {
+        to?: string;
+        from?: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CampaignReportDto'];
+        };
+      };
+      /** @description Malformed or incomplete date range (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing campaign access or campaign feature (PERMISSION_DENIED). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Campaign outside the caller scope (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
           'Retry-After'?: number;
           [name: string]: unknown;
         };

@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { AuditModule } from '../audit/audit.module.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { CampaignRecipientsService } from './campaign-recipients.service.js';
+import { CampaignReportController } from './campaign-report.controller.js';
+import { CampaignReportService } from './campaign-report.service.js';
 import { CampaignEligibilityService } from './campaign-eligibility.service.js';
 import { CampaignSettingsController } from './campaign-settings.controller.js';
 import { CampaignSettingsService } from './campaign-settings.service.js';
@@ -14,11 +16,17 @@ import { SegmentService } from './segment.service.js';
 
 @Module({
   imports: [AuditModule, RbacModule],
-  controllers: [CampaignController, CampaignSettingsController, SegmentController],
+  controllers: [
+    CampaignController,
+    CampaignSettingsController,
+    SegmentController,
+    CampaignReportController,
+  ],
   providers: [
     CampaignService,
     CampaignTransitionService,
     CampaignRecipientsService,
+    CampaignReportService,
     CampaignEligibilityService,
     CampaignSettingsService,
     SegmentService,
