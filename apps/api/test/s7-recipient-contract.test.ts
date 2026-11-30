@@ -101,7 +101,7 @@ function assertNoRecipientInputs(doc: OpenAPIObject, guarded: boolean) {
         ...inputNames(doc, op.requestBody as Input | undefined),
       ];
       for (const name of new Set(names))
-        if (forbidden.has(name.toLowerCase()))
+        if (forbidden.has(name.toLowerCase().replace(/[_-]/g, '')))
           offending.push(`${method.toUpperCase()} ${path}: ${name}`);
     }
   }
@@ -272,12 +272,28 @@ function sendPathViolations(text: string): string[] {
   for (const [, spec] of text.matchAll(/\b(?:from|import|require)\s*\(?\s*['"]([^'"]+)['"]/g)) {
     if (
       spec &&
-      ['chat/send/', 'gateway-client', 'modules/channel/', 'chat/outbound'].some((part) =>
-        spec.includes(part),
-      )
+      [
+        'chat/send/',
+        'gateway-client',
+        'modules/channel/',
+        'chat/outbound',
+        'campaign-step-feed',
+        'campaign-schedule',
+        'campaign-dispatch',
+      ].some((part) => spec.includes(part))
     )
       errors.push(`send import: ${spec}`);
   }
+  // campaign-feed enqueues `campaign.send`: only its COUNTS_AS_SENT constant may be imported.
+  for (const [, names] of text.matchAll(
+    /import\s*\{([^}]*)\}\s*from\s*['"][^'"]*campaign-feed[^'"]*['"]/g,
+  )) {
+    if (names?.split(',').some((name) => name.trim() !== '' && name.trim() !== 'COUNTS_AS_SENT'))
+      errors.push(`campaign-feed import: ${names.trim()}`);
+  }
+  if (/import\s+\*\s+as\s+\w+\s+from\s*['"][^'"]*campaign-feed/.test(text))
+    errors.push('campaign-feed namespace import');
+  if (/['"]campaign\.dispatch['"]/.test(text)) errors.push('dispatch job');
   if (/\bsendJob\s*\(/.test(text)) errors.push('sendJob');
   if (/queueOutboundMessage/.test(text)) errors.push('queueOutboundMessage');
   if (/type\s*:\s*['"](message|campaign)\.send['"]/.test(text)) errors.push('send job');
