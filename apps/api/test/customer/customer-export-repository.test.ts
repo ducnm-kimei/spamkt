@@ -481,4 +481,106 @@ describe('loadCustomerExport authorization', () => {
       expect(result[0]?.id).not.toBe(lateCustomerId);
     });
   });
+
+  it('counts and lists customers before and equal to the PostgreSQL cutoff at microsecond precision', async () => {
+    const fixture = await createCustomerExportFixture();
+    const exportId = uuidv7();
+    const beforeId = uuidv7();
+    const equalId = uuidv7();
+    const afterId = uuidv7();
+
+    await withTenant(fixture.tenantId, async (tx) => {
+      await tx.insert(customerExports).values({
+        id: exportId,
+        tenantId: fixture.tenantId,
+        createdBy: fixture.creatorId,
+        format: 'xlsx',
+        filter: {},
+        branchIds: fixture.branchIds,
+        rowCount: 2,
+        createdAt: sql`timestamptz '2026-11-27 21:38:33.337020+00'`,
+      });
+      await tx.insert(customers).values([
+        {
+          id: beforeId,
+          tenantId: fixture.tenantId,
+          primaryBranchId: fixture.branchIds[0]!,
+          source: 'manual',
+          displayName: 'One microsecond before cutoff',
+          createdAt: sql`timestamptz '2026-11-27 21:38:33.337019+00'`,
+        },
+        {
+          id: equalId,
+          tenantId: fixture.tenantId,
+          primaryBranchId: fixture.branchIds[0]!,
+          source: 'manual',
+          displayName: 'Exactly at cutoff',
+          createdAt: sql`timestamptz '2026-11-27 21:38:33.337020+00'`,
+        },
+        {
+          id: afterId,
+          tenantId: fixture.tenantId,
+          primaryBranchId: fixture.branchIds[0]!,
+          source: 'manual',
+          displayName: 'One microsecond after cutoff',
+          createdAt: sql`timestamptz '2026-11-27 21:38:33.337021+00'`,
+        },
+      ]);
+      const row = await loadCustomerExport(tx, exportId, fixture.creatorId);
+      const loaded = await loadEffectivePermissions(tx, fixture.creatorId);
+      const scopes = {
+        userId: fixture.creatorId,
+        view: scopeOf(loaded!.effective, 'customer.view')!,
+        export: scopeOf(loaded!.effective, 'customer.export')!,
+      };
+
+      const count = await countCustomerExportRows(tx, row, scopes);
+      const result = await listCustomerExportRows(tx, row, scopes, row.rowCount + 1);
+
+      expect({ count, ids: result.map(({ id }) => id) }).toEqual({
+        count: 2,
+        ids: [beforeId, equalId],
+      });
+    });
+  });
+
+  it('returns a runtime Date with a usable ISO value for customer createdAt', async () => {
+    const fixture = await createCustomerExportFixture();
+    const exportId = uuidv7();
+    const customerId = uuidv7();
+
+    await withTenant(fixture.tenantId, async (tx) => {
+      await tx.insert(customerExports).values({
+        id: exportId,
+        tenantId: fixture.tenantId,
+        createdBy: fixture.creatorId,
+        format: 'xlsx',
+        filter: {},
+        branchIds: fixture.branchIds,
+        rowCount: 1,
+        createdAt: sql`timestamptz '2026-11-27 21:38:33.337020+00'`,
+      });
+      await tx.insert(customers).values({
+        id: customerId,
+        tenantId: fixture.tenantId,
+        primaryBranchId: fixture.branchIds[0]!,
+        source: 'manual',
+        displayName: 'Customer from before the cutoff day',
+        createdAt: sql`timestamptz '2026-11-26 21:38:33.123456+00'`,
+      });
+      const row = await loadCustomerExport(tx, exportId, fixture.creatorId);
+      const loaded = await loadEffectivePermissions(tx, fixture.creatorId);
+      const scopes = {
+        userId: fixture.creatorId,
+        view: scopeOf(loaded!.effective, 'customer.view')!,
+        export: scopeOf(loaded!.effective, 'customer.export')!,
+      };
+
+      const result = await listCustomerExportRows(tx, row, scopes, row.rowCount + 1);
+
+      expect(result.map(({ id }) => id)).toEqual([customerId]);
+      expect(result[0]!.createdAt).toBeInstanceOf(Date);
+      expect(result[0]!.createdAt.toISOString()).toBe('2026-11-26T21:38:33.123Z');
+    });
+  });
 });

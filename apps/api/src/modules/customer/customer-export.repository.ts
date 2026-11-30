@@ -38,6 +38,8 @@ export interface CustomerExportRow {
   readonly assignees: string[];
 }
 
+type CustomerExportRawRow = Omit<CustomerExportRow, 'createdAt'> & { readonly createdAt: string };
+
 const denied = () => new AppException(403, 'PERMISSION_DENIED');
 const coversBranches = (scope: Scope | undefined, ids: readonly string[]) =>
   scope !== undefined && (scope.all || ids.every((id) => scope.branchIds.includes(id)));
@@ -124,7 +126,10 @@ function exportWhere(row: CustomerExportRecord, scopes: CustomerExportScopes) {
     filter.branchIds === undefined
       ? undefined
       : inArray(customers.primaryBranchId, filter.branchIds),
-    sql`${customers.createdAt} <= ${row.createdAt}`,
+    sql`${customers.createdAt} <= (SELECT ${customerExports.createdAt}
+      FROM ${customerExports}
+      WHERE ${customerExports.tenantId} = ${row.tenantId}::uuid
+        AND ${customerExports.id} = ${row.id}::uuid)`,
     filter.source === undefined ? undefined : eq(customers.source, filter.source),
     filter.tier === undefined ? undefined : eq(customers.tier, filter.tier),
     filter.stage === undefined ? undefined : eq(customers.stage, filter.stage),
@@ -163,7 +168,7 @@ export async function listCustomerExportRows(
 ): Promise<CustomerExportRow[]> {
   if (!Number.isInteger(limit) || limit < 1 || limit > row.rowCount + 1)
     throw new RangeError('Customer export row limit is invalid');
-  const { rows } = await tx.execute<CustomerExportRow & Record<string, unknown>>(sql`
+  const { rows } = await tx.execute<CustomerExportRawRow>(sql`
     SELECT customers.id, coalesce(customers.full_name, customers.display_name) AS name,
       (SELECT i.value FROM customer_identities i
         WHERE i.tenant_id = customers.tenant_id AND i.customer_id = customers.id
@@ -182,7 +187,7 @@ export async function listCustomerExportRows(
       ON b.tenant_id = customers.tenant_id AND b.id = customers.primary_branch_id
     WHERE ${exportWhere(row, scopes)}
     ORDER BY customers.created_at, customers.id LIMIT ${limit}`);
-  return rows;
+  return rows.map((result) => ({ ...result, createdAt: new Date(result.createdAt) }));
 }
 
 export async function claimCustomerExport(
