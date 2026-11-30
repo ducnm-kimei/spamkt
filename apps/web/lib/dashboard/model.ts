@@ -14,6 +14,7 @@ export const DASHBOARD_CARD_VIEWS = [
   { key: 'newCustomers7d', href: () => '/khach-hang' },
   { key: 'zaloAlerts', href: () => '/cai-dat/kenh-zalo' },
   { key: 'autoPausedCampaigns', href: () => '/campaign?trang-thai=auto_paused' },
+  { key: 'campaignBookings', href: () => '/campaign' },
 ] as const satisfies readonly {
   key: DashboardCardKey;
   href?: (today: string) => string;
@@ -25,6 +26,7 @@ type DashboardViewKey = (typeof DASHBOARD_CARD_VIEWS)[number]['key'];
 export interface VisibleCard {
   key: DashboardViewKey;
   count: number;
+  completed?: number;
   href?: string;
   overdue?: number;
   slaMinutes?: number | null;
@@ -53,6 +55,10 @@ export function visibleCards(response: DashboardResponse, today: string): Visibl
     if (key === 'affectedAppointments') {
       const card = cards.affectedAppointments;
       return card ? [{ key, count: card.count, capped: card.capped, ...link }] : [];
+    }
+    if (key === 'campaignBookings') {
+      const card = cards.campaignBookings;
+      return card ? [{ key, count: card.bookings, completed: card.completed, ...link }] : [];
     }
     const count = cards[key];
     return count === undefined ? [] : [{ key, count, ...link }];

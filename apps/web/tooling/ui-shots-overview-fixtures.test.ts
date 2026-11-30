@@ -2,26 +2,41 @@
 import { describe, expect, it } from 'vitest';
 import {
   appointmentReportSchema,
+  campaignTotalsReportSchema,
   dashboardResponseSchema,
   responseTimeReportSchema,
 } from '@spamkt/shared';
-import { OVERVIEW_FIXTURE_PATTERNS, overviewFixture } from './ui-shots-overview-fixtures.mjs';
+import {
+  OVERVIEW_FIXTURE_PATTERNS,
+  overviewFixture,
+  REPORT_FIXTURE_FROM,
+  REPORT_FIXTURE_TO,
+} from './ui-shots-overview-fixtures.mjs';
 
-const paths = ['/api/dashboard', '/api/reports/appointments', '/api/reports/response-times'];
+const paths = [
+  '/api/dashboard',
+  '/api/reports/appointments',
+  '/api/reports/response-times',
+  '/api/reports/campaigns',
+];
 
 describe('overview fixtures', () => {
-  it('lists exactly the three patterns', () => {
+  it('lists exactly the four patterns', () => {
     expect(OVERVIEW_FIXTURE_PATTERNS).toEqual([
       '**/api/dashboard',
       '**/api/reports/appointments**',
       '**/api/reports/response-times**',
+      '**/api/reports/campaigns**',
     ]);
   });
 
   it('serves a valid dashboard', () => {
     const res = overviewFixture('/api/dashboard', 'GET');
     expect(res.status).toBe(200);
-    expect(dashboardResponseSchema.safeParse(res.body).success).toBe(true);
+    expect(dashboardResponseSchema.parse(res.body).cards.campaignBookings).toEqual({
+      bookings: 3,
+      completed: 2,
+    });
   });
 
   it('echoes the requested range of the appointments report', () => {
@@ -59,6 +74,17 @@ describe('overview fixtures', () => {
     expect(body.byResponder).toContainEqual(
       expect.objectContaining({ origin: 'other_device', userId: null }),
     );
+  });
+
+  it('serves a valid campaign totals report for the fixture range', () => {
+    const res = overviewFixture('/api/reports/campaigns', 'GET');
+    expect(res.status).toBe(200);
+    expect(campaignTotalsReportSchema.parse(res.body)).toMatchObject({
+      from: REPORT_FIXTURE_FROM,
+      to: REPORT_FIXTURE_TO,
+      bookings: 3,
+      bookingsCompleted: 2,
+    });
   });
 
   it.each(paths.flatMap((p) => ['POST', 'PUT', 'DELETE'].map((m) => [p, m] as const)))(

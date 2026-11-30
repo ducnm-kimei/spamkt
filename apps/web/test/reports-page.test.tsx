@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { QueryClient } from '@tanstack/react-query';
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { STATUS_ORDER } from '../lib/reports/model';
@@ -74,6 +75,8 @@ afterEach(() => {
 
 const reportCalls = (calls: { path: string; search: string }[]) =>
   calls.filter((c) => c.path === '/reports/appointments');
+const campaignCalls = (calls: { method: string; path: string; search: string }[]) =>
+  calls.filter((call) => call.path === '/reports/campaigns');
 
 describe('ReportPage', () => {
   it('shows the forbidden page and sends no request without report.view', () => {
@@ -88,6 +91,7 @@ describe('ReportPage', () => {
     renderScreen(<ReportPage me={meOf({ 'report.view': scope({ all: true }) })} />);
     await screen.findByText('Không có dữ liệu trong khoảng ngày này.');
     expect(reportCalls(calls)[0]?.search).toBe('');
+    expect(campaignCalls(calls)).toHaveLength(0);
   });
 
   it('sends branch and performer from the URL', async () => {
@@ -196,5 +200,132 @@ describe('ReportPage', () => {
     mockApi(() => problem(403, 'FORBIDDEN'));
     renderScreen(<ReportPage me={meOf({ 'report.view': scope({ all: true }) })} />);
     await waitFor(() => expect(screen.getByText('Bạn chưa có quyền truy cập')).toBeTruthy());
+  });
+});
+
+const campaignTotals = () => ({
+  from: '2026-11-01',
+  to: '2026-11-07',
+  timeZone: 'Asia/Ho_Chi_Minh',
+  campaigns: 4,
+  sent: 300,
+  replied: 30,
+  repliedRate: 0.1,
+  bookings: 3,
+  bookingsCompleted: 2,
+});
+
+const mockReports = (appointments = () => json(full()), campaigns = () => json(campaignTotals())) =>
+  mockApi(({ path }) => {
+    if (path === '/reports/appointments') return appointments();
+    if (path === '/reports/campaigns') return campaigns();
+    return problem(404, 'NOT_FOUND');
+  });
+
+const campaignUser = (permission: 'campaign.create' | 'campaign.approve' = 'campaign.create') =>
+  meOf({
+    'report.view': scope({ all: true }),
+    [permission]: scope({ branchIds: [B1] }),
+  });
+
+describe('campaign bookings on ReportPage', () => {
+  it.each(['campaign.create', 'campaign.approve'] as const)(
+    'shows the totals for %s with one unfiltered GET',
+    async (permission) => {
+      const calls = mockReports();
+      renderScreen(<ReportPage me={campaignUser(permission)} />);
+      await screen.findByText('3 phát sinh · 2 đã hoàn thành');
+      expect(screen.getAllByRole('heading', { name: 'Lịch từ campaign', level: 2 })).toHaveLength(
+        1,
+      );
+      expect(screen.getByText('01/11/2026 – 07/11/2026 · Giờ Việt Nam')).toBeTruthy();
+      expect(campaignCalls(calls)).toHaveLength(1);
+      expect(campaignCalls(calls)[0]).toMatchObject({ method: 'GET', search: '' });
+      expect(screen.queryByText('300')).toBeNull();
+      expect(screen.queryByText('30')).toBeNull();
+      expect(screen.queryByText('10%')).toBeNull();
+    },
+  );
+
+  it('sends a complete valid URL range and the branch, without the performer', async () => {
+    mocks.search = `from=2026-11-01&to=2026-11-07&branch=${B1}&performer=${uid(9)}`;
+    const calls = mockReports();
+    renderScreen(<ReportPage me={campaignUser()} />);
+    await screen.findByText('3 phát sinh · 2 đã hoàn thành');
+    expect(campaignCalls(calls)).toHaveLength(1);
+    expect(Object.fromEntries(new URLSearchParams(campaignCalls(calls)[0]?.search))).toEqual({
+      from: '2026-11-01',
+      to: '2026-11-07',
+      branchIds: B1,
+    });
+  });
+
+  it('makes no campaign request for report.view alone', async () => {
+    const calls = mockReports();
+    renderScreen(<ReportPage me={meOf({ 'report.view': scope({ all: true }) })} />);
+    await screen.findByText('Giờ làm thực tế');
+    expect(campaignCalls(calls)).toHaveLength(0);
+    expect(screen.queryByText('Lịch từ campaign')).toBeNull();
+  });
+
+  it.each([403, 404, 500])('silently omits campaign totals after HTTP %s', async (status) => {
+    const calls = mockReports(undefined, () => problem(status, 'ERROR'));
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: 2, retryDelay: 0 } },
+    });
+    renderScreen(<ReportPage me={campaignUser()} />, client);
+    await screen.findByText('Giờ làm thực tế');
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(campaignCalls(calls)).toHaveLength(1);
+    expect(screen.queryByText('Lịch từ campaign')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('86')).toBeTruthy();
+  });
+
+  it('shows campaign totals alongside an empty appointment report', async () => {
+    mockReports(() => json(report()));
+    renderScreen(<ReportPage me={campaignUser()} />);
+    await screen.findByText('Không có dữ liệu trong khoảng ngày này.');
+    expect(await screen.findByText('3 phát sinh · 2 đã hoàn thành')).toBeTruthy();
+  });
+
+  it('shows campaign totals alongside a failed appointment report', async () => {
+    mockReports(() => problem(500, 'INTERNAL'));
+    renderScreen(<ReportPage me={campaignUser()} />);
+    await screen.findByText(/Không tải được dữ liệu\./);
+    expect(await screen.findByText('3 phát sinh · 2 đã hoàn thành')).toBeTruthy();
+  });
+
+  it('removes cached campaign totals when a refetch fails', async () => {
+    let failed = false;
+    const calls = mockReports(undefined, () =>
+      failed ? problem(403, 'FORBIDDEN') : json(campaignTotals()),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderScreen(<ReportPage me={campaignUser()} />, client);
+    await screen.findByText('3 phát sinh · 2 đã hoàn thành');
+    failed = true;
+    await client.invalidateQueries({ queryKey: ['reports', 'campaigns'] });
+    await waitFor(() => expect(screen.queryByText('Lịch từ campaign')).toBeNull());
+    expect(campaignCalls(calls)).toHaveLength(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Giờ làm thực tế')).toBeTruthy();
+  });
+
+  it.each([
+    ['missing numbers', { from: '2026-11-01', to: '2026-11-07' }],
+    ['missing completions', { ...campaignTotals(), bookingsCompleted: undefined }],
+    ['a string count', { ...campaignTotals(), bookings: '3' }],
+    ['a string completion count', { ...campaignTotals(), bookingsCompleted: '2' }],
+    ['missing dates', { bookings: 3, bookingsCompleted: 2 }],
+    ['null', null],
+  ])('ignores a malformed body with %s', async (_label, body) => {
+    mockReports(undefined, () => json(body));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderScreen(<ReportPage me={campaignUser()} />, client);
+    await screen.findByText('Giờ làm thực tế');
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.queryByText('Lịch từ campaign')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

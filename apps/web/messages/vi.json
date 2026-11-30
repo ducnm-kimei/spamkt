@@ -166,7 +166,12 @@
       "timeOffPending": { "label": "Nghỉ chờ duyệt", "action": "Xem đơn nghỉ" },
       "newCustomers7d": { "label": "Khách mới 7 ngày", "action": "Mở danh sách khách" },
       "zaloAlerts": { "label": "Zalo cần xem", "action": "Mở kênh Zalo" },
-      "autoPausedCampaigns": { "label": "Chiến dịch tự tạm dừng", "action": "Xem chiến dịch" }
+      "autoPausedCampaigns": { "label": "Chiến dịch tự tạm dừng", "action": "Xem chiến dịch" },
+      "campaignBookings": {
+        "label": "Lịch từ campaign",
+        "action": "Xem campaign",
+        "completed": "{count} đã hoàn thành"
+      }
     }
   },
   "shell": {
@@ -932,6 +937,11 @@
   "reports": {
     "title": "Báo cáo",
     "description": "Số liệu lịch hẹn và giờ làm trong phạm vi bạn được xem",
+    "campaignBookings": {
+      "title": "Lịch từ campaign",
+      "value": "{bookings} phát sinh · {completed} đã hoàn thành",
+      "range": "{from} – {to} · Giờ Việt Nam"
+    },
     "filters": {
       "label": "Bộ lọc báo cáo",
       "from": "Từ ngày",

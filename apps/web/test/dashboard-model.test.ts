@@ -89,3 +89,35 @@ describe('autoPausedCampaigns link', () => {
     ]);
   });
 });
+
+describe('campaignBookings', () => {
+  it.each([
+    { bookings: 3, completed: 2 },
+    { bookings: 0, completed: 0 },
+  ])('maps the server counts $bookings / $completed', (card) => {
+    expect(visibleCards({ date: DATE, cards: { campaignBookings: card } }, DATE)).toEqual([
+      {
+        key: 'campaignBookings',
+        count: card.bookings,
+        completed: card.completed,
+        href: '/campaign',
+      },
+    ]);
+  });
+
+  it('omits the card when the server omitted its key', () => {
+    expect(visibleCards({ date: DATE, cards: {} }, DATE)).toEqual([]);
+  });
+
+  it('expects the card for a branch approver', () => {
+    expect(
+      expectedKeys({ permissions: { 'campaign.approve': { ...NONE, branchIds: ['b'] } } }),
+    ).toContain('campaignBookings');
+  });
+
+  it('does not expect the card for report.view alone', () => {
+    expect(expectedKeys({ permissions: { 'report.view': { ...NONE, all: true } } })).not.toContain(
+      'campaignBookings',
+    );
+  });
+});
