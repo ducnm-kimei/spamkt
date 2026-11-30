@@ -9,13 +9,14 @@ import {
   CUSTOMER_TIERS,
   type CustomerListItem,
 } from '@spamkt/shared';
-import { Plus, Upload, UserRound, UsersRound } from 'lucide-react';
+import { Download, Plus, Upload, UserRound, UsersRound } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { AddCustomerDialog } from '@/components/customers/add-customer-dialog';
 import { DuplicatesNotice } from '@/components/customers/duplicates-notice';
 import { ImportDialog } from '@/components/customers/import-dialog';
+import { ExportDialog } from '@/components/customers/export-dialog';
 import { toneOf } from '@/components/inbox/customer-tags-editor';
 import { Avatar } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -57,6 +58,7 @@ export function CustomerList({ me }: Readonly<{ me: Me }>) {
   const [search, setSearch] = useState('');
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [filters, setFilters] = useState<CustomerListFilters>({});
   const q = useDebounced(search.trim(), SEARCH_DEBOUNCE_MS);
   const query = { ...filters, q };
@@ -91,6 +93,12 @@ export function CustomerList({ me }: Readonly<{ me: Me }>) {
                 {t('import.open')}
               </Button>
             ) : null}
+            {can(me, 'customer.export') && can(me, 'customer.view') ? (
+              <Button variant="outline" onClick={() => setExporting(true)}>
+                <Download aria-hidden="true" />
+                {t('export.open')}
+              </Button>
+            ) : null}
           </div>
         }
       />
@@ -100,6 +108,15 @@ export function CustomerList({ me }: Readonly<{ me: Me }>) {
       ) : null}
       {can(me, 'customer.import') ? (
         <ImportDialog open={importing} onOpenChange={setImporting} />
+      ) : null}
+      {can(me, 'customer.export') && can(me, 'customer.view') ? (
+        <ExportDialog
+          open={exporting}
+          onOpenChange={setExporting}
+          filters={filters}
+          searching={q !== ''}
+          me={me}
+        />
       ) : null}
       <Card>
         <CardContent className="flex flex-col gap-4">
