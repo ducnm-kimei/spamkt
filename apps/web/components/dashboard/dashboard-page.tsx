@@ -24,6 +24,11 @@ function CardBody({ card }: Readonly<{ card: VisibleCard }>) {
         {card.count}
         {card.capped ? '+' : ''}
       </p>
+      {card.key === 'campaignBookings' && card.completed !== undefined ? (
+        <p className="text-sm text-ink-muted">
+          {t('cards.campaignBookings.completed', { count: card.completed })}
+        </p>
+      ) : null}
       {card.href ? (
         <p className="text-sm font-medium text-brand">{t(`cards.${card.key}.action`)}</p>
       ) : null}

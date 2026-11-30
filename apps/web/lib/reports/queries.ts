@@ -3,7 +3,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
-import { validateRange, type ReportFilters } from './model';
+import { campaignTotalsParams, validateRange, type ReportFilters } from './model';
 
 export function useAppointmentReport(filters: ReportFilters, enabled = true) {
   const session = useAuthSession();
@@ -25,5 +25,17 @@ export function useAppointmentReport(filters: ReportFilters, enabled = true) {
           },
         }),
       ),
+  });
+}
+
+export function useCampaignTotals(filters: ReportFilters, enabled: boolean) {
+  const session = useAuthSession();
+  const params = campaignTotalsParams(filters);
+  return useQuery({
+    queryKey: ['reports', 'campaigns', params],
+    enabled,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: () => unwrap(session.api().GET('/reports/campaigns', { params: { query: params } })),
   });
 }

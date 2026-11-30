@@ -9,6 +9,7 @@ export const OVERVIEW_FIXTURE_PATTERNS = [
   '**/api/dashboard',
   '**/api/reports/appointments**',
   '**/api/reports/response-times**',
+  '**/api/reports/campaigns**',
 ];
 
 const STATUSES = [
@@ -86,7 +87,20 @@ const dashboard = {
     zaloAlerts: 1,
     affectedAppointments: { count: 2, capped: false },
     unacknowledged: 4,
+    campaignBookings: { bookings: 3, completed: 2 },
   },
+};
+
+const campaignTotalsReport = {
+  from: REPORT_FIXTURE_FROM,
+  to: REPORT_FIXTURE_TO,
+  timeZone: 'Asia/Ho_Chi_Minh',
+  campaigns: 4,
+  sent: 300,
+  replied: 30,
+  repliedRate: 0.1,
+  bookings: 3,
+  bookingsCompleted: 2,
 };
 
 /** @param {URL} url */
@@ -172,6 +186,9 @@ export function overviewFixture(path, method) {
   }
   if (url.pathname === '/api/reports/response-times') {
     return { status: 200, body: responseReport(url) };
+  }
+  if (url.pathname === '/api/reports/campaigns') {
+    return { status: 200, body: campaignTotalsReport };
   }
   return { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };
 }

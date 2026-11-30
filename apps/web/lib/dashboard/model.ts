@@ -14,6 +14,7 @@ export const DASHBOARD_CARD_VIEWS = [
   { key: 'newCustomers7d', href: () => '/khach-hang' },
   { key: 'zaloAlerts', href: () => '/cai-dat/kenh-zalo' },
   { key: 'autoPausedCampaigns', href: () => '/campaign?trang-thai=auto_paused' },
+  { key: 'campaignBookings', href: () => '/campaign' },
 ] as const satisfies readonly {
   key: DashboardCardKey;
   href?: (today: string) => string;
@@ -25,6 +26,7 @@ type DashboardViewKey = (typeof DASHBOARD_CARD_VIEWS)[number]['key'];
 export interface VisibleCard {
   key: DashboardViewKey;
   count: number;
+  completed?: number;
   href?: string;
   overdue?: number;
   slaMinutes?: number | null;
@@ -54,13 +56,20 @@ export function visibleCards(response: DashboardResponse, today: string): Visibl
       const card = cards.affectedAppointments;
       return card ? [{ key, count: card.count, capped: card.capped, ...link }] : [];
     }
+    if (key === 'campaignBookings') {
+      const card = cards.campaignBookings;
+      return card ? [{ key, count: card.bookings, completed: card.completed, ...link }] : [];
+    }
     const count = cards[key];
     return count === undefined ? [] : [{ key, count, ...link }];
   });
 }
 
-export const isEmptyDay = (cards: readonly VisibleCard[]): boolean =>
-  cards.length > 0 && cards.every((card) => card.count === 0);
+export const isEmptyDay = (cards: readonly VisibleCard[]): boolean => {
+  // The campaign bookings card is a week total, not a to-do for today.
+  const todo = cards.filter((card) => card.key !== 'campaignBookings');
+  return todo.length > 0 && todo.every((card) => card.count === 0);
+};
 
 /** Only to size the loading skeleton; never a source of numbers. */
 export const expectedKeys = (me: Pick<Me, 'permissions'>): DashboardViewKey[] =>

@@ -4,6 +4,7 @@ import {
   APPOINTMENT_STATUSES,
   type AppointmentReport,
 } from '@spamkt/shared';
+import { can, type Me } from '@/lib/auth/use-me';
 
 export type ReportFilters = { from?: string; to?: string; branch?: string; performer?: string };
 
@@ -39,6 +40,21 @@ export function validateRange(from?: string, to?: string): 'ok' | 'order' | 'too
   if (start > end) return 'order';
   return Math.round((end - start) / DAY_MS) + 1 > APPOINTMENT_REPORT_MAX_DAYS ? 'tooLong' : 'ok';
 }
+
+export function campaignTotalsParams(filters: ReportFilters): {
+  from?: string;
+  to?: string;
+  branchIds?: string;
+} {
+  const { from, to, branch } = filters;
+  return {
+    ...(from && to && validateRange(from, to) === 'ok' ? { from, to } : {}),
+    ...(branch ? { branchIds: branch } : {}),
+  };
+}
+
+export const campaignTotalsAllowed = (me: Pick<Me, 'permissions'>): boolean =>
+  can(me, 'campaign.create') || can(me, 'campaign.approve');
 
 export const formatHours = (minutes: number): string =>
   new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 1 }).format(

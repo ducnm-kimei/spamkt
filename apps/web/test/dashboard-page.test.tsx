@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { IntlProvider } from 'use-intl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DashboardPage } from '../components/dashboard/dashboard-page';
@@ -57,6 +57,30 @@ it('makes one request to /api/dashboard only', async () => {
   const calls = mockApi(() => dash({ appointmentsToday: 1 }));
   renderPage(me({ 'appointment.view': ALL }));
   await screen.findByText('Lịch hôm nay');
+  expect(calls.map((call) => call.path)).toEqual(['/dashboard']);
+});
+
+it('shows campaign bookings and completions with no extra request', async () => {
+  const calls = mockApi(({ path }) =>
+    path === '/dashboard'
+      ? dash({ campaignBookings: { bookings: 3, completed: 2 } })
+      : problem(404, 'NOT_FOUND'),
+  );
+  renderPage(me({ 'campaign.approve': ALL }));
+  const link = await screen.findByRole('link', { name: /Lịch từ campaign/ });
+  expect(link.getAttribute('href')).toBe('/campaign');
+  expect(within(link).getByText('3')).toBeTruthy();
+  expect(within(link).getByText('2 đã hoàn thành')).toBeTruthy();
+  expect(calls.map((call) => call.path)).toEqual(['/dashboard']);
+});
+
+it('omits campaign bookings when the server omitted the key', async () => {
+  const calls = mockApi(({ path }) =>
+    path === '/dashboard' ? dash({ appointmentsToday: 1 }) : problem(404, 'NOT_FOUND'),
+  );
+  renderPage(me({ 'appointment.view': ALL, 'campaign.create': ALL }));
+  await screen.findByText('Lịch hôm nay');
+  expect(screen.queryByText('Lịch từ campaign')).toBeNull();
   expect(calls.map((call) => call.path)).toEqual(['/dashboard']);
 });
 
