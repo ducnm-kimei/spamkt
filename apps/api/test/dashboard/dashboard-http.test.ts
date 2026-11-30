@@ -1,12 +1,14 @@
 // S5-11b; invariants 1, 2, 7: real HTTP, each dashboard card only with its permission, counted in
 // that permission's scope; no private data; a fixed number of statements.
-import { sql } from 'drizzle-orm';
+import { type SQL, sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { dashboardResponseSchema, type DashboardResponse } from '@spamkt/shared';
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { countStatements } from '../support/count-statements.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 import {
@@ -184,6 +186,7 @@ const CARD_KEYS = [
   'appointmentsPending',
   'appointmentsToday',
   'autoPausedCampaigns',
+  'campaignBookings',
   'newCustomers7d',
   'timeOffPending',
   'unacknowledged',
@@ -208,6 +211,7 @@ describe('dashboard HTTP', () => {
       zaloAlerts: 2,
       unacknowledged: 0,
       affectedAppointments: { capped: false },
+      campaignBookings: { bookings: 0, completed: 0 },
     });
     expect(cards.unansweredChats).toMatchObject({ awaiting: 4, overdueSla: 2 });
   });
@@ -351,6 +355,84 @@ describe('dashboard HTTP', () => {
     expect((await f.parsed(chatOnly.token)).cards).not.toHaveProperty('autoPausedCampaigns');
   });
 
+  it('campaignBookings: scopes campaigns to branch A and seven Vietnam days; absent without campaign access', async () => {
+    const f = await fixture();
+    const other = await fixture();
+    const seed = (t: typeof f, branch: string, days: string[]) =>
+      asOwnerTenant(t.tenantId, async (client) => {
+        // Historical booking-link columns are only writable by the fixture owner.
+        const dialect = new PgDialect();
+        const execute = <T extends Record<string, unknown>>(statement: SQL) => {
+          const query = dialect.sqlToQuery(statement);
+          return client.query<T>(query.sql, query.params);
+        };
+        const { rows } = await execute<{
+          account: string;
+          service: string;
+          performer: string;
+        }>(sql`
+          SELECT c.channel_account_id AS account, bs.service_id AS service, bp.user_id AS performer
+          FROM conversations c JOIN branch_services bs ON bs.branch_id = c.branch_id
+          JOIN branch_performers bp ON bp.branch_id = c.branch_id WHERE c.branch_id = ${branch} LIMIT 1`);
+        const { account, service, performer } = rows[0]!;
+        const [segment, campaign] = [uuidv7(), uuidv7()];
+        await execute(sql`INSERT INTO segments(id,tenant_id,branch_id,name,filter,filter_version,created_by)
+          VALUES (${segment},${t.tenantId},${branch},'S','{}'::jsonb,1,${t.owner.userId})`);
+        await execute(sql`INSERT INTO campaigns(id,tenant_id,branch_id,channel_account_id,name,segment_id,template,created_by)
+          VALUES (${campaign},${t.tenantId},${branch},${account},'C',${segment},'Hello',${t.owner.userId})`);
+        for (const [i, day] of days.entries()) {
+          const [customer, conversation, link] = [uuidv7(), uuidv7(), uuidv7()];
+          const created = vn(day);
+          const sent = sql`${created} - interval '1 minute'`;
+          const expires = sql`(${sent}) + interval '7 days'`;
+          await execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source)
+            VALUES (${customer},${t.tenantId},${branch},'manual')`);
+          await execute(sql`INSERT INTO conversations(id,tenant_id,branch_id,channel_account_id,customer_id,
+            thread_type,thread_id,status_at,last_message_at)
+            VALUES (${conversation},${t.tenantId},${branch},${account},${customer},'user',${conversation},now(),now())`);
+          await execute(sql`INSERT INTO campaign_recipients(id,tenant_id,campaign_id,channel_account_id,
+            customer_id,conversation_id,status,queued_at,decided_at,message_id,message_sent_at)
+            VALUES (${uuidv7()},${t.tenantId},${campaign},${account},${customer},${conversation},
+              'sent',${sent},${sent},${uuidv7()},${sent})`);
+          await execute(sql`INSERT INTO booking_links(id,tenant_id,customer_id,branch_id,conversation_id,
+            purpose,token_digest,expires_at,created_by,campaign_id,created_at)
+            VALUES (${link},${t.tenantId},${customer},${branch},${conversation},'booking',
+              sha256(convert_to(random()::text,'UTF8')),${expires},${t.owner.userId},${campaign},${sent})`);
+          await execute(sql`INSERT INTO appointments(id,tenant_id,customer_id,branch_id,service_id,
+            performer_user_id,starts_at,ends_at,blocked_until,status,source,booking_link_id,
+            consent_text_version,consented_at,created_at)
+            VALUES (${uuidv7()},${t.tenantId},${customer},${branch},${service},${performer},
+              now()+interval '1 day',now()+interval '1 day 1 hour',now()+interval '1 day 1 hour',
+              ${i === 0 ? 'completed' : 'cancelled'},'booking_link',${link},'v1',now(),${created})`);
+        }
+      });
+    await seed(f, f.branchA, ['-6 days', '0 days', '-7 days', '1 day']);
+    await seed(f, f.branchB, ['0 days', '0 days', '0 days']);
+    await seed(other, other.branchA, ['0 days']);
+    expect((await f.parsed()).cards.campaignBookings).toEqual({ bookings: 5, completed: 2 });
+    for (const [name, permission, branch] of [
+      ['Creator', 'campaign.create', f.branchA],
+      ['Approver', 'campaign.approve', f.branchA],
+      ['ChatOnly', 'chat.view', null],
+      ['ReportOnly', 'report.view', null],
+    ] as const) {
+      const actor = await signedIn(f.tenantId, name);
+      await withTenant(f.tenantId, async (tx) => {
+        const role = uuidv7();
+        await tx.execute(
+          sql`INSERT INTO roles(id,tenant_id,name) VALUES (${role},${f.tenantId},${name})`,
+        );
+        await tx.execute(sql`INSERT INTO role_permissions(tenant_id,role_id,permission_key,scope)
+          VALUES (${f.tenantId},${role},${permission},${branch === null ? 'all' : 'branch'})`);
+        await tx.execute(sql`INSERT INTO user_branch_roles(id,tenant_id,user_id,role_id,branch_id)
+          VALUES (${uuidv7()},${f.tenantId},${actor.userId},${role},${branch})`);
+      });
+      const { cards } = await f.parsed(actor.token);
+      if (branch) expect(cards.campaignBookings).toEqual({ bookings: 2, completed: 1 });
+      else expect(cards).not.toHaveProperty('campaignBookings');
+    }
+  });
+
   it('a user with none of the permissions gets 200 and no cards; no token gets 401', async () => {
     const f = await fixture();
     const reply = await f.get(f.denied.token);
@@ -404,6 +486,7 @@ describe('dashboard HTTP', () => {
       zaloAlerts: 0,
       unacknowledged: 0,
       autoPausedCampaigns: 0,
+      campaignBookings: { bookings: 0, completed: 0 },
       affectedAppointments: { count: 0, capped: false },
     });
     expect(cards.unansweredChats).toMatchObject({ awaiting: 0, overdueSla: 0 });

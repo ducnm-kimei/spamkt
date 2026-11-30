@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 export const CAMPAIGN_REPORT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 export const CAMPAIGN_REPORT_MAX_DAYS = 92;
+export const CAMPAIGN_TOTALS_DEFAULT_DAYS = 7;
 export const CAMPAIGN_KINDS = ['broadcast', 'event', 'drip', 'reactivation'] as const;
 
 const isoDate = z.iso.date();
@@ -14,7 +15,25 @@ export const campaignReportQuerySchema = z.strictObject({
 });
 export type CampaignReportQuery = z.infer<typeof campaignReportQuerySchema>;
 
+export const campaignTotalsQuerySchema = z.strictObject({
+  from: requestDate.optional(),
+  to: requestDate.optional(),
+});
+
 const count = z.int().min(0);
+export const campaignTotalsReportSchema = z.strictObject({
+  from: isoDate,
+  to: isoDate,
+  timeZone: z.literal(CAMPAIGN_REPORT_TIME_ZONE),
+  campaigns: count,
+  sent: count,
+  replied: count,
+  repliedRate: z.number().min(0).max(1).nullable(),
+  bookings: count,
+  bookingsCompleted: count,
+});
+export type CampaignTotalsReport = z.infer<typeof campaignTotalsReportSchema>;
+
 const code = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/);
 const codeCountsSchema = z.strictObject({ code, count });
 

@@ -61,10 +61,54 @@ export class CampaignReportDto implements shared.CampaignReport {
   @ApiProperty({ type: [CampaignReportStepDto] }) steps!: CampaignReportStepDto[];
 }
 
+export class CampaignTotalsReportDto implements shared.CampaignTotalsReport {
+  @ApiProperty({ type: String, format: 'date' }) from!: string;
+  @ApiProperty({ type: String, format: 'date' }) to!: string;
+  @ApiProperty({ type: String, enum: [shared.CAMPAIGN_REPORT_TIME_ZONE] })
+  timeZone!: typeof shared.CAMPAIGN_REPORT_TIME_ZONE;
+  @ApiProperty({ type: 'integer', minimum: 0 }) campaigns!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) sent!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) replied!: number;
+  @ApiProperty({ type: Number, minimum: 0, maximum: 1, nullable: true }) repliedRate!:
+    number | null;
+  @ApiProperty({ type: 'integer', minimum: 0 }) bookings!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) bookingsCompleted!: number;
+}
+
 @ApiTags('campaign')
 @Controller()
 export class CampaignReportController {
   constructor(@Inject(CampaignReportService) private readonly service: CampaignReportService) {}
+
+  @Get('reports/campaigns')
+  @Authenticated()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'getCampaignTotalsReport',
+    summary: 'Read campaign totals within the caller campaign scope.',
+    description: `Vietnam calendar days; defaults to the last ${shared.CAMPAIGN_TOTALS_DEFAULT_DAYS} days through today, at most ${shared.CAMPAIGN_REPORT_MAX_DAYS} days. Requires campaign.create or campaign.approve.`,
+  })
+  @ApiQuery({ name: 'from', required: false, schema: { type: 'string', format: 'date' } })
+  @ApiQuery({ name: 'to', required: false, schema: { type: 'string', format: 'date' } })
+  @ApiQuery({
+    name: 'branchIds',
+    required: false,
+    schema: { type: 'string' },
+    description: 'Comma-separated branch ids (or repeated); only narrows campaign scope.',
+  })
+  @ApiOkResponse({ type: CampaignTotalsReportDto })
+  @ApiProblemResponse(
+    400,
+    'Invalid query or date range (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER).',
+  )
+  @ApiProblemResponse(401, 'Not signed in (AUTH_UNAUTHENTICATED).')
+  @ApiProblemResponse(
+    403,
+    'Missing campaign permission (PERMISSION_DENIED) or plan feature (CAMPAIGN_DISABLED).',
+  )
+  async getTotals(@Req() req: Request): Promise<shared.CampaignTotalsReport> {
+    return guarded(this.service.totals(actorOf(req), req.query));
+  }
 
   @Get('campaigns/:id/report')
   @Authenticated()

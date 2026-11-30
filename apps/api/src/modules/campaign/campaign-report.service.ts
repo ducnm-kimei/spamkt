@@ -1,11 +1,12 @@
 // S7-11a; CLAUDE.md invariants 1, 2, 7: report reads are tenant-bound and campaign-scoped.
 import { Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
 import { withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { effectiveOf } from '../booking/booking-access.js';
-import { scopedNotFound } from '../rbac/scope-sql.js';
-import { campaignReportRows } from './campaign-report.repository.js';
+import { parseBranchFilter, scopedNotFound } from '../rbac/scope-sql.js';
+import { campaignReportRows, campaignTotals } from './campaign-report.repository.js';
 import {
   campaignViewWhere,
   requireCampaignEnabled,
@@ -44,6 +45,45 @@ function aggregateCodes(
 
 @Injectable()
 export class CampaignReportService {
+  async totals(actor: Actor, query: Record<string, unknown>): Promise<shared.CampaignTotalsReport> {
+    const branchFilter = parseBranchFilter(query);
+    const { branchIds: _ignored, ...rest } = query;
+    void _ignored;
+    const parsed = shared.campaignTotalsQuerySchema.safeParse(rest);
+    if (!parsed.success) throw badRequest();
+    return withTenant(actor.tenantId, async (tx) => {
+      const p = await effectiveOf(tx, actor.userId);
+      requireCampaignView(p);
+      await requireCampaignEnabled(tx);
+      const { rows } = await tx.execute<{ today: string }>(sql`SELECT
+        (clock_timestamp() AT TIME ZONE ${shared.CAMPAIGN_REPORT_TIME_ZONE})::date::text AS today`);
+      const to = parsed.data.to ?? rows[0]!.today;
+      const from =
+        parsed.data.from ??
+        new Date((dayNumber(to) - shared.CAMPAIGN_TOTALS_DEFAULT_DAYS + 1) * DAY_MS)
+          .toISOString()
+          .slice(0, 10);
+      const span = dayNumber(to) - dayNumber(from);
+      if (span < 0 || span + 1 > shared.CAMPAIGN_REPORT_MAX_DAYS) throw badRequest();
+      const range = {
+        start: new Date(
+          shared.localDayUtcRange(from, shared.CAMPAIGN_REPORT_TIME_ZONE)[0],
+        ).toISOString(),
+        end: new Date(
+          shared.localDayUtcRange(to, shared.CAMPAIGN_REPORT_TIME_ZONE)[1],
+        ).toISOString(),
+      };
+      const data = await campaignTotals(tx, p, actor.userId, branchFilter, range);
+      return shared.campaignTotalsReportSchema.parse({
+        from,
+        to,
+        timeZone: shared.CAMPAIGN_REPORT_TIME_ZONE,
+        ...data,
+        repliedRate: shared.repliedRate(data.sent, data.replied),
+      });
+    });
+  }
+
   async report(actor: Actor, id: string, raw: unknown): Promise<shared.CampaignReport> {
     return withTenant(actor.tenantId, async (tx) => {
       const p = await effectiveOf(tx, actor.userId);
