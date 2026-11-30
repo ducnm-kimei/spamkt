@@ -31,6 +31,7 @@ describe('ui-shots customers fixture', () => {
       'campaign',
       'campaign',
     ]);
+    for (const item of pageOf(timeline).items) campaignItemSchema.parse(item);
     expect(
       pageOf(
         customersFixture(`/api/customers/${CUSTOMER_FIXTURE_ID}/timeline?kinds=consent`, 'GET'),
