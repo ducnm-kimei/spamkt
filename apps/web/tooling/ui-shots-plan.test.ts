@@ -21,7 +21,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(320); // 288 existing shots + 32 campaign shots (S6-16a).
+    expect(shots).toHaveLength(336); // 320 existing shots + 16 campaign shots (S7-21a).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -248,6 +248,9 @@ describe('ui-shots planner', () => {
           'campaign',
           'campaign-chi-tiet',
           'campaign-tao',
+          'campaign-su-kien',
+          'campaign-drip',
+          'campaign-bao-cao',
           'campaign-segment',
           'cai-dat-campaign',
           'quan-tri-kenh-zalo',
@@ -354,6 +357,27 @@ describe('ui-shots planner', () => {
       '#/campaigns',
       [{ side: 'demo', role: 'button', name: '^Xem chi tiết' }],
       'dữ liệu giả; sản phẩm là trang, demo là hộp thoại',
+    ],
+    [
+      'campaign-su-kien',
+      '/campaign?loai=su-kien',
+      '#/campaigns',
+      [],
+      'dữ liệu giả; tab Sự kiện; demo chỉ có danh sách chung',
+    ],
+    [
+      'campaign-drip',
+      '/campaign/0199f000-0000-7000-8000-00000000c107',
+      null,
+      [],
+      'không có trong demo; dữ liệu giả; chuỗi drip, sơ đồ bước',
+    ],
+    [
+      'campaign-bao-cao',
+      '/campaign/0199f000-0000-7000-8000-00000000c105',
+      null,
+      [],
+      'không có trong demo; dữ liệu giả; báo cáo của campaign đã xong',
     ],
     [
       'campaign-tao',
