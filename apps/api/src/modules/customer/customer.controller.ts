@@ -27,6 +27,7 @@ import {
   ApiParam,
   ApiProperty,
   ApiPropertyOptional,
+  ApiAcceptedResponse,
   getSchemaPath,
   ApiQuery,
   ApiTags,
@@ -35,6 +36,7 @@ import {
 import * as shared from '@spamkt/shared';
 import type { Request } from 'express';
 import { guarded } from '../../platform/http/request.js';
+import { AppException } from '../../platform/errors/problem.filter.js';
 import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { RequirePermission } from '../../platform/security/route-access.js';
 import { actorOf, auditContextOf } from '../auth/me-sessions.controller.js';
@@ -48,6 +50,7 @@ import { CustomerWriteService } from './customer-write.service.js';
 import { TIMELINE_ITEM_DTOS } from './timeline/sources.js';
 import { TimelineActorDto } from './timeline/timeline-source.js';
 import { CustomerTimelineService } from './timeline/timeline.service.js';
+import { z } from 'zod';
 
 class CustomerBranchDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
@@ -289,6 +292,33 @@ export class CustomerTimelinePageDto implements shared.CustomerTimelinePage {
   @ApiProperty({ type: String, nullable: true, maxLength: 300, description: 'null: last page.' })
   nextCursor!: string | null;
 }
+export class CustomerExportRequestDto implements shared.CustomerExportRequest {
+  @ApiPropertyOptional({ enum: [...shared.CUSTOMER_SOURCES] })
+  source?: shared.CustomerExportRequest['source'];
+  @ApiPropertyOptional({ enum: [...shared.CUSTOMER_TIERS] })
+  tier?: shared.CustomerExportRequest['tier'];
+  @ApiPropertyOptional({ enum: [...shared.CUSTOMER_STAGES] })
+  stage?: shared.CustomerExportRequest['stage'];
+  @ApiPropertyOptional({ type: [String], format: 'uuid', maxItems: 10 }) tagId?: string[];
+  @ApiPropertyOptional({ format: 'uuid' }) assigneeUserId?: string;
+  @ApiPropertyOptional({ type: [String], format: 'uuid', minItems: 1, maxItems: 200 })
+  branchIds?: string[];
+}
+export class CustomerExportStatusDto implements shared.CustomerExportStatus {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ enum: ['pending', 'running', 'ready', 'failed', 'expired'] })
+  status!: shared.CustomerExportStatus['status'];
+  @ApiProperty({ enum: ['xlsx'] }) format!: 'xlsx';
+  @ApiProperty({ minimum: 0, maximum: 20000 }) rowCount!: number;
+  @ApiProperty({ format: 'date-time' }) createdAt!: string;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true }) completedAt!: string | null;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true }) fileExpiresAt!: string | null;
+  @ApiProperty({ type: String, nullable: true }) failureCode!: string | null;
+}
+export class CustomerExportDownloadDto implements shared.CustomerExportDownload {
+  @ApiProperty({ format: 'uri' }) url!: string;
+  @ApiProperty({ format: 'date-time' }) expiresAt!: string;
+}
 export const CUSTOMER_MODELS = {
   CustomerDuplicateSideDto,
   CustomerDuplicateDto,
@@ -314,6 +344,9 @@ export const CUSTOMER_MODELS = {
   UpdateCustomerBodyDto,
   CreateCustomerBodyDto,
   CustomerTimelinePageDto,
+  CustomerExportRequestDto,
+  CustomerExportStatusDto,
+  CustomerExportDownloadDto,
   TimelineActorDto,
   ...Object.fromEntries(TIMELINE_ITEM_DTOS.map((m) => [m.name, m])),
 };
@@ -328,6 +361,12 @@ const IDENTITY_PARAM = { name: 'identityId', schema: { type: 'string', format: '
 const NO_EDIT = 'Missing customer.edit or customer.view (PERMISSION_DENIED).';
 const PAGE = shared.TIMELINE_PAGE_MAX;
 const KINDS = `Comma-separated, no repeats; absent: every kind. Of: ${shared.TIMELINE_KINDS.join(', ')}.`;
+const exportIdParam = (id: string) =>
+  z.uuid().safeParse(id).success
+    ? id.toLowerCase()
+    : (() => {
+        throw new AppException(404, shared.API_ERROR_CODES.NOT_FOUND);
+      })();
 @ApiTags('customers')
 @Controller('customers')
 export class CustomerController {
@@ -339,6 +378,70 @@ export class CustomerController {
     @Inject(OptOutService) private readonly optOuts: OptOutService,
     @Inject(CustomerTimelineService) private readonly timeline: CustomerTimelineService,
   ) {}
+  @Post('exports')
+  @HttpCode(202)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.export')
+  @ApiOperation({
+    operationId: 'createCustomerExport',
+    description: 'Captures a scoped customer list and queues an XLSX export with masked phones.',
+  })
+  @ApiBody({ type: CustomerExportRequestDto })
+  @ApiAcceptedResponse({ type: CustomerExportStatusDto })
+  @ApiProblemResponse(400, BAD)
+  @ApiProblemResponse(403, 'Missing customer.export or customer.view (PERMISSION_DENIED).')
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(409, 'EXPORT_LIMIT: the daily request or row limit was reached.')
+  async createExport(@Req() req: Request): Promise<shared.CustomerExportStatus> {
+    if (Object.keys(req.query).some((key) => key !== 'branchIds'))
+      throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
+    const branchFilter = parseBranchFilter(req.query);
+    return guarded(
+      this.customers.createExport(
+        actorOf(req),
+        branchFilter,
+        req.body as unknown,
+        auditContextOf(req),
+      ),
+    );
+  }
+
+  @Get('exports/:id/download')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.export')
+  @ApiOperation({
+    operationId: 'downloadCustomerExport',
+    description: 'Issues a creator-authorized, short-lived bearer URL.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiOkResponse({ type: CustomerExportDownloadDto })
+  @ApiProblemResponse(403, 'Missing customer.export or customer.view (PERMISSION_DENIED).')
+  @ApiProblemResponse(404, NOT_FOUND)
+  async downloadExport(
+    @Req() req: Request,
+    @Param('id') id: string,
+  ): Promise<shared.CustomerExportDownload> {
+    return guarded(this.customers.downloadExport(actorOf(req), exportIdParam(id)));
+  }
+
+  @Get('exports/:id')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.export')
+  @ApiOperation({
+    operationId: 'getCustomerExport',
+    description: 'Returns only the creator’s export status.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiOkResponse({ type: CustomerExportStatusDto })
+  @ApiProblemResponse(403, 'Missing customer.export or customer.view (PERMISSION_DENIED).')
+  @ApiProblemResponse(404, NOT_FOUND)
+  async exportStatus(
+    @Req() req: Request,
+    @Param('id') id: string,
+  ): Promise<shared.CustomerExportStatus> {
+    return guarded(this.customers.exportStatus(actorOf(req), exportIdParam(id)));
+  }
+
   @Get()
   @Header('Cache-Control', 'no-store')
   @RequirePermission('customer.view')

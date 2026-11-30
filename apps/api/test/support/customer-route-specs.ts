@@ -100,13 +100,14 @@ interface RouteLike {
 const verbOf = (r: RouteLike) => r.verb ?? r.route.split(' ', 1)[0]!;
 
 /** A mounted customer read route: permission customer.* or a path under /customer*, GET or one of
- * the read-only POSTs (a route there with another permission still needs an entry), the import
- * routes aside (CUSTOMER_IMPORT_ROUTES below). */
+ * the read-only POSTs (a route there with another permission still needs an entry), import and
+ * export routes aside (CUSTOMER_IMPORT_ROUTES / CUSTOMER_EXPORT_ROUTES below). */
 export const isCustomerReadRoute = (r: RouteLike): boolean =>
   (r.permission?.startsWith('customer.') === true ||
     (r.route.split(' ')[1] ?? '').startsWith('/customer')) &&
   (verbOf(r) === 'GET' || CUSTOMER_READ_POSTS.has(r.route)) &&
-  !CUSTOMER_IMPORT_ROUTES.has(r.route);
+  !CUSTOMER_IMPORT_ROUTES.has(r.route) &&
+  !CUSTOMER_EXPORT_ROUTES.has(r.route);
 
 /** Mounted customer read routes without an entry in `specs` (a new route turns the matrix red). */
 export const missingCustomerSpecs = (
@@ -153,13 +154,21 @@ export const CUSTOMER_IMPORT_ROUTES: ReadonlySet<string> = new Set([
   'POST /customers/imports/:id/confirm',
 ]);
 
+/** S7-15c: export jobs have their own HTTP contract tests, not customer-profile matrix cells. */
+export const CUSTOMER_EXPORT_ROUTES: ReadonlySet<string> = new Set([
+  'POST /customers/exports',
+  'GET /customers/exports/:id',
+  'GET /customers/exports/:id/download',
+]);
+
 /** A mounted customer route (read or write): permission customer.* or a path under /customer*,
- * the settings and import routes aside. */
+ * the settings, import and export routes aside. */
 export const isCustomerRoute = (r: RouteLike): boolean =>
   (r.permission?.startsWith('customer.') === true ||
     (r.route.split(' ')[1] ?? '').startsWith('/customer')) &&
   !CUSTOMER_SETTINGS_ROUTES.has(r.route) &&
-  !CUSTOMER_IMPORT_ROUTES.has(r.route);
+  !CUSTOMER_IMPORT_ROUTES.has(r.route) &&
+  !CUSTOMER_EXPORT_ROUTES.has(r.route);
 
 /** Mounted customer routes without an entry in `specs` (a new route turns the matrix red). */
 export const missingCustomerRoutes = (

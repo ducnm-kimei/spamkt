@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { CryptoModule } from '../../platform/crypto/crypto.module.js';
 import { ClinicalStorage } from '../../platform/storage/clinical-storage.js';
 import { ImportStorage } from '../../platform/storage/import-storage.js';
+import { ExportStorage } from '../../platform/storage/export-storage.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { ClinicalController } from './clinical/clinical.controller.js';
@@ -43,6 +44,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     { provide: TIMELINE_SOURCES_TOKEN, useValue: TIMELINE_SOURCES },
     ImportService, // S7-14c: upload and preview, injects CryptoService and ImportStorage
     ImportStorage,
+    ExportStorage,
   ],
 })
 export class CustomerModule {}
