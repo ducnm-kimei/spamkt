@@ -11,10 +11,11 @@ import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
 import { REPORT_FIXTURE_FROM, REPORT_FIXTURE_TO } from './ui-shots-overview-fixtures.mjs';
 import { PLATFORM_FIXTURE_TENANT_ID } from './ui-shots-platform-fixtures.mjs';
 import { CAMPAIGN_FIXTURE_ID, SEGMENT_FIXTURE_ID } from './ui-shots-campaign-fixtures.mjs';
+import { CUSTOMER_FIXTURE_ID } from './ui-shots-customers-fixtures.mjs';
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers', steps?: ShotStep[]}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -328,6 +329,33 @@ export const routes = Object.freeze(
       fixture: 'campaign',
       steps: [],
       note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'khach-nhap',
+      productPath: '/khach-hang',
+      demoHash: '#/customers',
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [{ side: 'product', role: 'button', name: '^Nhập' }],
+      note: 'dữ liệu giả; hộp thoại nhập; demo là danh sách, chưa có nhập',
+    },
+    {
+      id: 'khach-xuat',
+      productPath: '/khach-hang',
+      demoHash: '#/customers',
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [{ side: 'product', role: 'button', name: '^Xuất' }],
+      note: 'dữ liệu giả; hộp thoại xuất; demo là danh sách, chưa có xuất',
+    },
+    {
+      id: 'ho-so-campaign',
+      productPath: `/khach-hang/${CUSTOMER_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [{ side: 'product', selector: '[role=tab]:has-text("Lịch sử")' }],
+      note: 'không có trong demo; dữ liệu giả; tab Lịch sử với mục Campaign',
     },
     {
       id: 'customers',

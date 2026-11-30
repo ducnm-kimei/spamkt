@@ -21,7 +21,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(336); // 320 existing shots + 16 campaign shots (S7-21a).
+    expect(shots).toHaveLength(356); // 336 existing shots + 20 customer-flow shots (S7-21a).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -253,6 +253,9 @@ describe('ui-shots planner', () => {
           'campaign-bao-cao',
           'campaign-segment',
           'cai-dat-campaign',
+          'khach-nhap',
+          'khach-xuat',
+          'ho-so-campaign',
           'quan-tri-kenh-zalo',
           'quan-tri-kenh-zalo-tenant',
         ].includes(route.id)
@@ -413,6 +416,28 @@ describe('ui-shots planner', () => {
     );
     expect(routes.findIndex((route) => route.id === id)).toBeLessThan(
       routes.findIndex((route) => route.id === 'customers'),
+    );
+  });
+
+  it.each([
+    ['khach-nhap', '/khach-hang', '#/customers', '^Nhập', 'product'],
+    ['khach-xuat', '/khach-hang', '#/customers', '^Xuất', 'product'],
+    ['ho-so-campaign', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
+  ] as const)('plans the customer route (%s)', (id, productPath, demoHash, _name, side) => {
+    const route = routes.find((item) => item.id === id);
+    expect(route).toMatchObject({
+      id,
+      productPath,
+      demoHash,
+      auth: 'tenant',
+      fixture: 'customers',
+    });
+    expect(route?.steps?.every((step) => step.side === side)).toBe(true);
+    const shots = planShots(parseArgs(['--routes', id], credentials));
+    expect(shots).toHaveLength(demoHash ? 8 : 4);
+    expect(shots.every((shot) => !shot.skipped)).toBe(true);
+    expect(routes.findIndex((item) => item.id === id)).toBeLessThan(
+      routes.findIndex((item) => item.id === 'customers'),
     );
   });
 
