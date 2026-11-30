@@ -541,7 +541,17 @@
     },
     "card": {
       "kind": "Broadcast",
-      "expected": "{count} dự kiến"
+      "expected": "{count} dự kiến",
+      "replied": "Đã trả lời {count}",
+      "bookings": "Lịch phát sinh {count}"
+    },
+    "flow": {
+      "endsIn": "Kết thúc {date} · còn {n} ngày",
+      "endsToday": "Kết thúc {date} · hôm nay",
+      "ended": "Đã kết thúc {date}",
+      "diagram": "Sơ đồ các bước",
+      "step": "Ngày {day} · Bước {n}",
+      "customers": "{count} khách"
     },
     "stats": {
       "sent": "Đã gửi",

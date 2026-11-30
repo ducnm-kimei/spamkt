@@ -141,7 +141,96 @@ const campaigns = [
     completedAt: AS_OF,
     recipientCounts: { pending: 0, queued: 0, sent: 90, failed: 2, skipped: 8 },
   },
+  {
+    ...campaign('c106', 'running', 'Chăm sóc sau dịch vụ mẫu'),
+    kind: 'event',
+    template: null,
+    trigger: { type: 'appointment_completed', serviceIds: null, delayMinutes: 1440 },
+    steps: [{ delayDays: 0, template: 'Spa mong bạn hài lòng sau buổi chăm sóc vừa qua.' }],
+    endsAt: '2027-02-25T16:59:00.000Z',
+    segmentBaselineAt: null,
+    lastTickAt: AS_OF,
+  },
+  {
+    ...campaign('c107', 'running', 'Chuỗi chào mừng khách mẫu'),
+    kind: 'drip',
+    template: null,
+    trigger: { type: 'new_customer', delayMinutes: 60 },
+    steps: [
+      { delayDays: 0, template: 'Spa chào mừng bạn đến với hành trình chăm sóc.' },
+      { delayDays: 2, template: 'Spa luôn sẵn sàng tư vấn khi bạn cần.' },
+    ],
+    endsAt: '2027-02-25T16:59:00.000Z',
+    segmentBaselineAt: null,
+    lastTickAt: AS_OF,
+    recipientCounts: { pending: 12, queued: 3, sent: 80, failed: 1, skipped: 4 },
+  },
+  {
+    ...campaign('c108', 'running', 'Mời khách mẫu quay lại'),
+    kind: 'reactivation',
+    template: null,
+    trigger: { type: 'reactivation', inactiveDays: 60 },
+    steps: [{ delayDays: 0, template: 'Spa gửi lời hỏi thăm và mong sớm gặp lại bạn.' }],
+    endsAt: '2027-02-25T16:59:00.000Z',
+    segmentBaselineAt: null,
+    lastTickAt: AS_OF,
+  },
 ];
+
+/** @param {{ pending: number; queued: number; sent: number; failed: number; skipped: number }} counts
+ * @param {number} [replied] @param {number} [bookings] @param {number} [bookingsCompleted] */
+function reportMetrics(counts, replied = 0, bookings = 0, bookingsCompleted = 0) {
+  const { pending, queued, sent, failed, skipped } = counts;
+  return {
+    expected: pending + queued + sent + failed + skipped,
+    sent,
+    waiting: pending + queued,
+    replied,
+    repliedRate: sent === 0 ? null : replied / sent,
+    failed: { total: failed, byCode: failed ? [{ code: 'not_connected', count: failed }] : [] },
+    skipped: {
+      total: skipped,
+      byReason: skipped ? [{ code: 'frequency_cap', count: skipped }] : [],
+    },
+    bookings,
+    bookingsCompleted,
+  };
+}
+
+/** @param {typeof campaigns[number]} item */
+function campaignReport(item) {
+  const totals = reportMetrics(item.recipientCounts);
+  let steps = [{ ...totals, stepNo: 1, customersAtStep: item.kind === 'broadcast' ? null : 0 }];
+  if (item.kind === 'drip') {
+    Object.assign(totals, reportMetrics(item.recipientCounts, 8, 3, 2));
+    totals.skipped.byReason = [
+      { code: 'frequency_cap', count: 3 },
+      { code: 'no_thread', count: 1 },
+    ];
+    steps = [
+      {
+        ...reportMetrics({ pending: 12, queued: 0, sent: 60, failed: 0, skipped: 3 }, 6, 2, 1),
+        stepNo: 1,
+        customersAtStep: 12,
+      },
+      {
+        ...reportMetrics({ pending: 0, queued: 3, sent: 20, failed: 1, skipped: 1 }, 2, 1, 1),
+        stepNo: 2,
+        customersAtStep: 3,
+        skipped: { total: 1, byReason: [{ code: 'no_thread', count: 1 }] },
+      },
+    ];
+  }
+  return {
+    campaignId: item.id,
+    kind: item.kind,
+    timeZone: 'Asia/Ho_Chi_Minh',
+    from: null,
+    to: null,
+    totals,
+    steps,
+  };
+}
 
 const preview = {
   total: 128,
@@ -205,6 +294,11 @@ export function campaignFixture(path, method) {
   }
   if (pathname === `/api/campaigns/${CAMPAIGN_FIXTURE_ID}/history`) {
     return { status: 200, body: { items: history } };
+  }
+  const reportMatch = /^\/api\/campaigns\/([^/]+)\/report$/.exec(pathname);
+  if (reportMatch) {
+    const item = campaigns.find((item) => item.id === reportMatch[1]);
+    return item ? { status: 200, body: campaignReport(item) } : notFound;
   }
   const campaignMatch = /^\/api\/campaigns\/([^/]+)$/.exec(pathname);
   if (campaignMatch) {

@@ -1,11 +1,13 @@
 // @vitest-environment node
 import { readFile } from 'node:fs/promises';
 import {
+  campaignReportSchema,
   campaignSettingsSchema,
   parseSegmentFilter,
   SEGMENT_PREVIEW_REASONS,
   type CampaignDto,
   type CampaignHistoryDto,
+  type CampaignReport,
   type SegmentDto,
   type SegmentPreviewDto,
 } from '@spamkt/shared';
@@ -35,6 +37,7 @@ const unknownPaths = [
   `${campaignsPath}/${id('c102')}/history`,
   `${campaignPath}/recipients`,
   `${campaignPath}/other`,
+  `${campaignsPath}/${id('ffff')}/report`,
   '/api/unknown',
   `${segmentsPath}/preview`,
 ];
@@ -64,7 +67,7 @@ describe('ui-shots campaign fixture', () => {
     ]);
   });
 
-  it('returns five campaigns with every CampaignDto field and recipient count', () => {
+  it('returns eight campaigns with every CampaignDto field and recipient count', () => {
     const body = read<{ items: CampaignDto[]; nextCursor: null }>(campaignsPath);
     expect(body.nextCursor).toBeNull();
     expect(body.items.map((item) => item.status)).toEqual([
@@ -73,10 +76,23 @@ describe('ui-shots campaign fixture', () => {
       'pending_approval',
       'draft',
       'completed',
+      'running',
+      'running',
+      'running',
     ]);
     expect(body.items.map((item) => item.id)).toEqual(
-      ['c101', 'c102', 'c103', 'c104', 'c105'].map(id),
+      ['c101', 'c102', 'c103', 'c104', 'c105', 'c106', 'c107', 'c108'].map(id),
     );
+    expect(body.items.map((item) => item.kind)).toEqual([
+      'broadcast',
+      'broadcast',
+      'broadcast',
+      'broadcast',
+      'broadcast',
+      'event',
+      'drip',
+      'reactivation',
+    ]);
     for (const item of body.items) {
       expect(Object.keys(item).sort()).toEqual(
         [
@@ -106,16 +122,22 @@ describe('ui-shots campaign fixture', () => {
           'createdAt',
           'updatedAt',
           'recipientCounts',
+          ...(item.kind === 'broadcast'
+            ? []
+            : ['trigger', 'steps', 'endsAt', 'lastTickAt', 'segmentBaselineAt']),
         ].sort(),
       );
       expect(Object.keys(item.recipientCounts).sort()).toEqual(
         ['pending', 'queued', 'sent', 'failed', 'skipped'].sort(),
       );
       expect([id('d101'), id('d102')]).toContain(item.branchId);
-      expect(item.kind).toBe('broadcast');
       expect(item.createdBy).toBe(id('c601'));
       expect(item.name).toContain('mẫu');
-      expect(item.template).not.toMatch(/[{}]/);
+      if (item.kind === 'broadcast') expect(item.template).not.toMatch(/[{}]/);
+      else {
+        expect(item.template).toBeNull();
+        for (const step of item.steps) expect(step.template).not.toMatch(/[{}]/);
+      }
       expect(Number.isNaN(Date.parse(item.createdAt))).toBe(false);
       expect(Number.isNaN(Date.parse(item.updatedAt))).toBe(false);
       if (['draft', 'pending_approval'].includes(item.status)) {
@@ -177,13 +199,93 @@ describe('ui-shots campaign fixture', () => {
   });
 
   it.each([
-    ['?status=running', ['running']],
+    ['?status=running', ['running', 'running', 'running', 'running']],
     ['?status=cancelled', []],
-    ['?limit=30', ['auto_paused', 'running', 'pending_approval', 'draft', 'completed']],
+    [
+      '?limit=30',
+      [
+        'auto_paused',
+        'running',
+        'pending_approval',
+        'draft',
+        'completed',
+        'running',
+        'running',
+        'running',
+      ],
+    ],
   ])('filters campaign lists for %s', (query, statuses) => {
     const body = read<{ items: CampaignDto[]; nextCursor: null }>(campaignsPath + query);
     expect(body.items.map((item) => item.status)).toEqual(statuses);
     expect(body.nextCursor).toBeNull();
+  });
+
+  it.each([
+    ['c106', 'event', { type: 'appointment_completed', serviceIds: null, delayMinutes: 1440 }, [0]],
+    ['c107', 'drip', { type: 'new_customer', delayMinutes: 60 }, [0, 2]],
+    ['c108', 'reactivation', { type: 'reactivation', inactiveDays: 60 }, [0]],
+  ] as const)('provides saved continuous configuration for %s', (suffix, kind, trigger, days) => {
+    const item = read<CampaignDto>(`${campaignsPath}/${id(suffix)}`);
+    expect(item).toMatchObject({
+      kind,
+      status: 'running',
+      trigger,
+      endsAt: '2027-02-25T16:59:00.000Z',
+    });
+    expect(item.steps?.map((step) => step.delayDays)).toEqual(days);
+  });
+
+  it('serves schema-valid reports for every known campaign', () => {
+    for (const item of read<{ items: CampaignDto[] }>(campaignsPath).items) {
+      const report = read<CampaignReport>(`${campaignsPath}/${item.id}/report`);
+      expect(campaignReportSchema.safeParse(report).success).toBe(true);
+      expect(report).toMatchObject({ campaignId: item.id, kind: item.kind });
+      expect(report.totals.sent).toBe(item.recipientCounts.sent);
+      expect(report.totals.failed.total).toBe(item.recipientCounts.failed);
+      expect(report.totals.skipped.total).toBe(item.recipientCounts.skipped);
+      expect(report.steps).toHaveLength(item.kind === 'drip' ? 2 : 1);
+    }
+  });
+
+  it('provides the drip report counts reused by report screenshots', () => {
+    const report = read<CampaignReport>(`${campaignsPath}/${id('c107')}/report`);
+    expect(
+      report.steps.map(({ stepNo, customersAtStep }) => ({ stepNo, customersAtStep })),
+    ).toEqual([
+      { stepNo: 1, customersAtStep: 12 },
+      { stepNo: 2, customersAtStep: 3 },
+    ]);
+    expect(report.totals).toMatchObject({
+      replied: 8,
+      repliedRate: 0.1,
+      bookings: 3,
+      bookingsCompleted: 2,
+      failed: { total: 1, byCode: [{ code: 'not_connected', count: 1 }] },
+      skipped: {
+        total: 4,
+        byReason: [
+          { code: 'frequency_cap', count: 3 },
+          { code: 'no_thread', count: 1 },
+        ],
+      },
+    });
+    for (const field of [
+      'expected',
+      'sent',
+      'waiting',
+      'replied',
+      'bookings',
+      'bookingsCompleted',
+    ] as const)
+      expect(report.steps.reduce((sum, step) => sum + step[field], 0)).toBe(report.totals[field]);
+    for (const metrics of [report.totals, ...report.steps]) {
+      expect(metrics.failed.byCode.reduce((sum, entry) => sum + entry.count, 0)).toBe(
+        metrics.failed.total,
+      );
+      expect(metrics.skipped.byReason.reduce((sum, entry) => sum + entry.count, 0)).toBe(
+        metrics.skipped.total,
+      );
+    }
   });
 
   it('returns each campaign detail and an auto-pause history consistent with the error rate', () => {
@@ -384,7 +486,10 @@ describe('ui-shots campaign fixture', () => {
       `${campaignsPath}?status=running`,
       `${campaignsPath}?status=cancelled`,
       `${campaignsPath}?limit=30`,
-      ...['c101', 'c102', 'c103', 'c104', 'c105'].map((suffix) => `${campaignsPath}/${id(suffix)}`),
+      ...['c101', 'c102', 'c103', 'c104', 'c105', 'c106', 'c107', 'c108'].flatMap((suffix) => [
+        `${campaignsPath}/${id(suffix)}`,
+        `${campaignsPath}/${id(suffix)}/report`,
+      ]),
       `${campaignPath}/history`,
       segmentsPath,
       `${segmentsPath}?status=active`,

@@ -12,9 +12,12 @@ import {
   branchNameOf,
   countsOf,
   pauseNotice,
+  reportAllowed,
   STATUS_TONE,
   type Campaign,
 } from '@/lib/campaign/model';
+import { useCampaignReport } from '@/lib/campaign/queries';
+import { endView, flowSteps, reportable, triggerView } from '@/lib/campaign/report';
 import { CampaignActions } from './campaign-actions';
 
 export function CampaignCard({ campaign, me }: Readonly<{ campaign: Campaign; me: Me }>) {
@@ -22,6 +25,8 @@ export function CampaignCard({ campaign, me }: Readonly<{ campaign: Campaign; me
   const counts = countsOf(campaign);
   const branch = branchNameOf(me, campaign.branchId);
   const pause = pauseNotice(campaign);
+  const allowed = reportAllowed(me, campaign.branchId) && reportable(campaign.status);
+  const report = useCampaignReport(campaign.id, { from: '', to: '' }, allowed);
   return (
     <Card>
       <CardContent className="flex flex-col gap-3">
@@ -33,11 +38,25 @@ export function CampaignCard({ campaign, me }: Readonly<{ campaign: Campaign; me
         </div>
         <h2 className="text-lg font-semibold text-ink">{campaign.name}</h2>
         <p className="text-sm text-ink-muted">
-          {t('card.kind')}
+          {t(`kinds.${campaign.kind}`)}
           {branch ? ` · ${branch}` : ''}
         </p>
+        {campaign.kind !== 'broadcast' ? (
+          <>
+            <TriggerLine trigger={campaign.trigger} />
+            <EndLine endsAt={campaign.endsAt} />
+          </>
+        ) : null}
+        {campaign.kind === 'drip' ? <FlowDiagram steps={campaign.steps} /> : null}
         <p className="font-semibold text-ink">{t('card.expected', { count: counts.expected })}</p>
         <CampaignStats counts={counts} />
+        {allowed && report.data ? (
+          <p className="text-sm text-ink-muted">
+            {t('card.replied', { count: report.data.totals.replied })}
+            {' · '}
+            {t('card.bookings', { count: report.data.totals.bookings })}
+          </p>
+        ) : null}
         {pause ? (
           <Notice tone="warning">
             {pause.key === 'error_rate'
@@ -53,6 +72,75 @@ export function CampaignCard({ campaign, me }: Readonly<{ campaign: Campaign; me
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+export function TriggerLine({ trigger }: Readonly<{ trigger: unknown }>) {
+  const t = useTranslations('campaign');
+  const view = triggerView(trigger);
+  if (!view) return null;
+  const parts = [t(`wizard.trigger.${view.type}`)];
+  if (view.type === 'appointment_completed')
+    parts.push(
+      view.allServices
+        ? t('wizard.trigger.allServices')
+        : t('wizard.summary.services', { count: view.serviceCount }),
+    );
+  if (view.type === 'appointment_completed' || view.type === 'new_customer')
+    parts.push(
+      t('wizard.summary.afterDelay', {
+        value: view.delayValue,
+        unit: t(view.delayUnit === 'hour' ? 'wizard.trigger.unitHour' : 'wizard.trigger.unitDay'),
+      }),
+    );
+  if (view.type === 'reactivation')
+    parts.push(t('wizard.summary.inactive', { days: view.inactiveDays }));
+  return <p className="text-sm text-ink-muted">{parts.join(' · ')}</p>;
+}
+
+export function EndLine({
+  endsAt,
+  nowMs = Date.now(),
+}: Readonly<{ endsAt: string | null | undefined; nowMs?: number }>) {
+  const t = useTranslations('campaign');
+  const view = endView(endsAt, nowMs);
+  if (!view) return null;
+  return (
+    <p className="text-sm text-ink-muted">
+      {t(view.left > 0 ? 'flow.endsIn' : view.left === 0 ? 'flow.endsToday' : 'flow.ended', {
+        date: view.date,
+        n: view.left,
+      })}
+    </p>
+  );
+}
+
+export function FlowDiagram({
+  steps,
+  report,
+  customers = false,
+}: Readonly<{
+  steps: unknown;
+  report?: Parameters<typeof flowSteps>[1];
+  customers?: boolean;
+}>) {
+  const t = useTranslations('campaign');
+  const diagram = flowSteps(steps, report);
+  if (!diagram) return null;
+  return (
+    <ol aria-label={t('flow.diagram')} className="flex flex-wrap gap-2 text-sm text-ink-muted">
+      {diagram.map((step, index) => (
+        <li key={step.no} className="flex items-center gap-2">
+          {index > 0 ? <span aria-hidden="true">→</span> : null}
+          <span className="flex flex-col gap-1">
+            <span>{t('flow.step', { day: step.day, n: step.no })}</span>
+            {customers && step.customers !== null ? (
+              <span>{t('flow.customers', { count: step.customers })}</span>
+            ) : null}
+          </span>
+        </li>
+      ))}
+    </ol>
   );
 }
 

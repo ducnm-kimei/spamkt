@@ -2,6 +2,7 @@
 
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { CampaignRecipientStatus, CampaignStatus } from '@spamkt/shared';
+import { useEffect, useRef } from 'react';
 import { unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
@@ -9,9 +10,11 @@ import { useRealtimeSync } from '@/lib/realtime/realtime-provider';
 import type { EligibilityBody } from './continuous';
 
 export const CAMPAIGNS_KEY = ['campaigns'] as const;
+export const CAMPAIGN_REPORT_KEY = ['campaign-report'] as const;
 export const CAMPAIGNS_PATH = '/campaigns';
 export const CAMPAIGN_PATH = '/campaigns/{id}';
 export const CAMPAIGN_HISTORY_PATH = '/campaigns/{id}/history';
+export const CAMPAIGN_REPORT_PATH = '/campaigns/{id}/report';
 export const CAMPAIGN_RECIPIENTS_PATH = '/campaigns/{id}/recipients';
 export const CAMPAIGN_CANCEL_PATH = '/campaigns/{id}/cancel';
 export const CAMPAIGN_PAUSE_PATH = '/campaigns/{id}/pause';
@@ -67,6 +70,28 @@ export function useCampaignHistory(id: string, enabled = true) {
   });
 }
 
+export function useCampaignReport(
+  id: string,
+  range: { from: string; to: string },
+  enabled: boolean,
+) {
+  const session = useAuthSession();
+  const { from, to } = range;
+  return useQuery({
+    queryKey: [...CAMPAIGN_REPORT_KEY, id, from, to],
+    enabled,
+    staleTime: 60_000,
+    retry: false,
+    queryFn: ({ signal }) =>
+      unwrap(
+        session.api().GET(CAMPAIGN_REPORT_PATH, {
+          params: { path: { id }, query: from && to ? { from, to } : {} },
+          signal,
+        }),
+      ),
+  });
+}
+
 export function useCampaignRecipients(
   id: string,
   filter: { status: CampaignRecipientStatus | null; reason: string | null },
@@ -100,8 +125,21 @@ export function useCampaignRecipients(
 // Always reload: the payload is never patched into the cache.
 export function useCampaignRealtime() {
   const client = useQueryClient();
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(
+    () => () => {
+      if (timer.current !== undefined) clearTimeout(timer.current);
+      timer.current = undefined;
+    },
+    [],
+  );
   useRealtimeSync(['campaign.changed'], () => {
     void client.invalidateQueries({ queryKey: CAMPAIGNS_KEY });
+    if (timer.current !== undefined) return;
+    timer.current = setTimeout(() => {
+      timer.current = undefined;
+      void client.invalidateQueries({ queryKey: CAMPAIGN_REPORT_KEY });
+    }, 2000);
   });
 }
 
