@@ -12,17 +12,27 @@ import {
 import { ApiError } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { can, type Me } from '@/lib/auth/use-me';
+import { kindSelectable } from './continuous';
 import { confirmMode } from './wizard';
 
 export type Campaign = components['schemas']['CampaignDto'];
 
 export const KIND_TABS = ['tat-ca', 'broadcast', 'su-kien', 'drip', 'tai-kich-hoat'] as const;
 export type KindTab = (typeof KIND_TABS)[number];
-export const ENABLED_KINDS: readonly KindTab[] = ['tat-ca', 'broadcast'];
+export const TAB_KIND = {
+  broadcast: 'broadcast',
+  'su-kien': 'event',
+  drip: 'drip',
+  'tai-kich-hoat': 'reactivation',
+} as const;
+
+export function kindTabEnabled(tab: KindTab): boolean {
+  return tab === 'tat-ca' || kindSelectable(TAB_KIND[tab]);
+}
 
 export function parseKind(raw: string | null): KindTab {
   const found = KIND_TABS.find((kind) => kind === raw);
-  return found !== undefined && ENABLED_KINDS.includes(found) ? found : 'tat-ca';
+  return found !== undefined && kindTabEnabled(found) ? found : 'tat-ca';
 }
 
 export function parseStatus(raw: string | null): CampaignStatus | null {
@@ -88,6 +98,13 @@ export function campaignCovers(
 ): boolean {
   const scope = me.permissions[key];
   return scope?.all === true || (scope?.branchIds.includes(branchId) ?? false);
+}
+
+export function reportAllowed(me: Pick<Me, 'permissions'>, branchId: string): boolean {
+  return (
+    campaignCovers(me, 'campaign.create', branchId) ||
+    campaignCovers(me, 'campaign.approve', branchId)
+  );
 }
 
 export function canEdit(

@@ -26,6 +26,7 @@ import {
   RECIPIENT_STATUS_TONE,
   recipientName,
   recipientReasonKey,
+  reportAllowed,
   STATUS_TONE,
   type Campaign,
 } from '../lib/campaign/model';
@@ -48,11 +49,12 @@ describe('campaign model', () => {
     }
   });
   it('parses kind and status from the URL', () => {
-    expect(['drip', 'bogus', null, 'broadcast'].map(parseKind)).toEqual([
-      'tat-ca',
+    expect(['drip', 'bogus', null, 'broadcast', 'su-kien'].map(parseKind)).toEqual([
+      'drip',
       'tat-ca',
       'tat-ca',
       'broadcast',
+      'su-kien',
     ]);
     expect(['running', 'bogus', null].map(parseStatus)).toEqual(['running', null, null]);
   });
@@ -203,6 +205,18 @@ describe('campaign review rules', () => {
     branchId = 'branch-a',
     createdBy = 'creator',
   ): Pick<Campaign, 'status' | 'branchId' | 'createdBy'> => ({ status, branchId, createdBy });
+
+  it.each<[Me['permissions'], string, boolean]>([
+    [{ 'campaign.create': ALL, 'campaign.approve': ALL }, 'branch-a', true],
+    [{ 'campaign.create': ALL, 'campaign.approve': ALL }, 'branch-b', true],
+    [{ 'campaign.create': BRANCH }, 'branch-a', true],
+    [{ 'campaign.create': BRANCH }, 'branch-b', false],
+    [{ 'campaign.approve': { ...BRANCH, branchIds: ['branch-b'] } }, 'branch-b', true],
+    [{ 'campaign.approve': { ...BRANCH, branchIds: ['branch-b'] } }, 'branch-a', false],
+    [{}, 'branch-a', false],
+  ])('reportAllowed %#', (permissions, branchId, expected) => {
+    expect(reportAllowed(actor(permissions), branchId)).toBe(expected);
+  });
 
   it.each([
     ['draft', true],

@@ -8,6 +8,7 @@ import {
   CAMPAIGN_PAUSE_PATH,
   CAMPAIGN_RECIPIENTS_PATH,
   CAMPAIGN_REJECT_PATH,
+  CAMPAIGN_REPORT_PATH,
   CAMPAIGN_RESUME_PATH,
   CAMPAIGN_SCHEDULE_PATH,
   CAMPAIGN_SUBMIT_PATH,
@@ -16,6 +17,10 @@ import {
 import { SEGMENT_PATH, SEGMENT_PREVIEW_PATH, SEGMENTS_PATH } from '../lib/campaign/segment-queries';
 
 const schema = readFileSync(new URL('../lib/api/schema.d.ts', import.meta.url), 'utf8');
+it('has the report path in the generated schema', () => {
+  expect(CAMPAIGN_REPORT_PATH).toBe('/campaigns/{id}/report');
+  expect(schema).toContain(`'${CAMPAIGN_REPORT_PATH}':`);
+});
 it('uses paths present in the generated schema', () => {
   expect(CAMPAIGNS_PATH).toBe('/campaigns');
   expect(schema).toContain("'/campaigns':");

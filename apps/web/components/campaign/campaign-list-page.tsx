@@ -3,7 +3,7 @@
 import { Megaphone } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useId } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { useTranslations } from 'use-intl';
 import { CAMPAIGN_ERROR_CODES, CAMPAIGN_STATUSES } from '@spamkt/shared';
 import { Button } from '@/components/ui/button';
@@ -15,10 +15,11 @@ import { tabClassName } from '@/components/ui/tabs';
 import { ApiError } from '@/lib/api/client';
 import { can, type Me } from '@/lib/auth/use-me';
 import {
-  ENABLED_KINDS,
   KIND_TABS,
+  kindTabEnabled,
   parseKind,
   parseStatus,
+  TAB_KIND,
   type KindTab,
 } from '@/lib/campaign/model';
 import { useCampaignList, useCampaignRealtime } from '@/lib/campaign/queries';
@@ -53,8 +54,22 @@ export function CampaignListPage({ me }: Readonly<{ me: Me }>) {
   };
 
   const items = (list.data?.pages.flatMap((page) => page.items) ?? []).filter(
-    (campaign) => kind === 'tat-ca' || campaign.kind === kind,
+    (campaign) => kind === 'tat-ca' || campaign.kind === TAB_KIND[kind],
   );
+  const { fetchNextPage, hasNextPage, isFetchingNextPage } = list;
+  const autoFetchedPage = useRef<string | null>(null);
+  const pageKey = JSON.stringify([kind, status, list.data?.pages.at(-1)?.nextCursor]);
+  useEffect(() => {
+    if (
+      items.length !== 0 ||
+      !hasNextPage ||
+      isFetchingNextPage ||
+      autoFetchedPage.current === pageKey
+    )
+      return;
+    autoFetchedPage.current = pageKey;
+    void fetchNextPage();
+  }, [items.length, hasNextPage, isFetchingNextPage, pageKey, fetchNextPage]);
   const disabled =
     list.error instanceof ApiError && list.error.code === CAMPAIGN_ERROR_CODES.CAMPAIGN_DISABLED;
 
@@ -85,7 +100,7 @@ export function CampaignListPage({ me }: Readonly<{ me: Me }>) {
           className="flex flex-wrap gap-1 border-b border-line"
         >
           {KIND_TABS.map((tab) => {
-            const enabled = ENABLED_KINDS.includes(tab);
+            const enabled = kindTabEnabled(tab);
             const label = t(`kinds.${KIND_LABEL[tab]}`);
             return enabled ? (
               <button
