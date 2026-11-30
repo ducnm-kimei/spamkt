@@ -449,6 +449,7 @@ describe('GET /api/campaigns/:id/report (S7-11a)', () => {
       'from=2026-11-30',
       'to=2026-11-30',
       'from=1999-12-31&to=2000-01-01',
+      'from=9999-12-31&to=9999-12-31',
       'from=2026-02-30&to=2026-03-01',
       'from=2026-12-01&to=2026-11-30',
       'from=2026-01-01&to=2026-04-03',
@@ -513,5 +514,19 @@ describe('GET /api/campaigns/:id/report (S7-11a)', () => {
       (SELECT count(*)::int FROM audit_logs) AS audits`)
       )[0],
     ).toEqual(before);
+  });
+
+  it('filters recipients by decision time, not by when a drip step row was created', async () => {
+    const all = (await report('owner', campaignA)).totals.sent;
+    expect(all).toBeGreaterThan(0);
+    await w.exec(
+      `UPDATE campaign_recipients SET created_at = '2020-01-01T00:00:00Z' WHERE campaign_id = $1`,
+      [campaignA],
+    );
+    const today = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
+    const decidedToday = await report('owner', campaignA, `from=${today}&to=${today}`);
+    expect(decidedToday.totals.sent).toBe(all);
+    const old = await report('owner', campaignA, 'from=2020-01-01&to=2020-01-01');
+    expect(old.totals.sent).toBe(0);
   });
 });

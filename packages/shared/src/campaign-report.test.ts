@@ -5,6 +5,7 @@ describe('campaign report contracts (S7-11a)', () => {
   it.each([
     { from: '2026-01-01', to: '2026-01-02', extra: 'no' },
     { from: '1999-12-31', to: '2000-01-01' },
+    { from: '2100-12-31', to: '9999-12-31' },
     { from: '2026-02-30', to: '2026-03-01' },
   ])('rejects invalid query %#', (query) => {
     expect(campaignReportQuerySchema.safeParse(query).success).toBe(false);

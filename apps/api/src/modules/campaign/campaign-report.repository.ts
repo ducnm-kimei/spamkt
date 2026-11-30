@@ -24,7 +24,8 @@ export const BOOKING_ATTRIBUTION_SQL = sql`FROM booking_links bl
     -- recipients once per link (0.7 s). Only campaign_recipients_sent_conversation_idx remains usable.
     WHERE r.tenant_id = bl.tenant_id AND r.campaign_id IS NOT DISTINCT FROM bl.campaign_id
       AND r.conversation_id = bl.conversation_id AND r.status = 'sent'
-      AND r.message_sent_at >= bl.created_at
+      -- 5 minutes of tolerance: message_sent_at is stamped by the API host, bl.created_at by the DB.
+      AND r.message_sent_at >= bl.created_at - interval '5 minutes'
     ORDER BY r.message_sent_at
     LIMIT 1
   ) r ON true
@@ -37,8 +38,10 @@ export async function campaignReportRows(
   range: CampaignReportRange | undefined,
 ) {
   const recipientRange = range
-    ? sql`AND campaign_recipients.created_at >= ${range.start}::timestamptz
-        AND campaign_recipients.created_at < ${range.end}::timestamptz`
+    ? sql`AND coalesce(campaign_recipients.decided_at, campaign_recipients.due_at,
+          campaign_recipients.created_at) >= ${range.start}::timestamptz
+        AND coalesce(campaign_recipients.decided_at, campaign_recipients.due_at,
+          campaign_recipients.created_at) < ${range.end}::timestamptz`
     : sql``;
   const { rows: recipients } = await tx.execute<{
     stepNo: number;

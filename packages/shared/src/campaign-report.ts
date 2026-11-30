@@ -7,7 +7,7 @@ export const CAMPAIGN_REPORT_MAX_DAYS = 92;
 export const CAMPAIGN_KINDS = ['broadcast', 'event', 'drip', 'reactivation'] as const;
 
 const isoDate = z.iso.date();
-const requestDate = isoDate.refine((day) => day >= '2000-01-01');
+const requestDate = isoDate.refine((day) => day >= '2000-01-01' && day <= '2100-12-31');
 export const campaignReportQuerySchema = z.strictObject({
   from: requestDate.optional(),
   to: requestDate.optional(),
