@@ -429,6 +429,31 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'Creator-only confirmation; dedicated cases: test/customer-import/import-confirm-http.test.ts',
   },
+  // S7-15c: both customer.view and customer.export are required before the scoped lookup.
+  // Unknown branches/exports exercise the gates without consuming the creator's daily quota.
+  'POST /customers/exports': {
+    kind: 'none',
+    allOf: ['customer.view'],
+    body: () => ({ branchIds: [uuidv7()] }),
+    foreignBody: ({ foreign }) => ({ branchIds: [foreign.q1] }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'The requested branch is absent; success, scope, quota and tenant cases: test/customer/customer-export-http.test.ts.',
+  },
+  'GET /customers/exports/:id': {
+    kind: 'none',
+    allOf: ['customer.view'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Creator-only status for an absent export; dedicated cases: test/customer/customer-export-http.test.ts.',
+  },
+  'GET /customers/exports/:id/download': {
+    kind: 'none',
+    allOf: ['customer.view'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Creator-only download for an absent export; dedicated cases: test/customer/customer-export-http.test.ts.',
+  },
   'POST /customers/:id/phones': {
     kind: 'customer',
     body: () => ({ phone: `091${randomInt(1000000, 10000000)}` }),

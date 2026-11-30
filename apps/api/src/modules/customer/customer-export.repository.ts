@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import {
   customerExportRequestSchema,
   effectivePermissionsOf,
@@ -14,6 +14,10 @@ import { scopePredicate, scopedNotFound } from '../rbac/scope-sql.js';
 import { CUSTOMER_RESOURCE } from './customer-scope.js';
 
 export type CustomerExportRecord = typeof customerExports.$inferSelect;
+type CustomerExportSnapshot = Pick<
+  CustomerExportRecord,
+  'id' | 'tenantId' | 'filter' | 'branchIds'
+>;
 export interface CustomerExportAccess {
   readonly userId: string;
   readonly active: boolean;
@@ -118,18 +122,21 @@ export async function resolveCustomerExportBranches(
     .orderBy(asc(branches.name), asc(branches.id));
 }
 
-function exportWhere(row: CustomerExportRecord, scopes: CustomerExportScopes) {
+function exportWhere(row: CustomerExportSnapshot, scopes: CustomerExportScopes, cutoff?: SQL) {
   const filter = customerExportRequestSchema.parse(row.filter);
+  const createdAt =
+    cutoff ??
+    sql`(SELECT ${customerExports.createdAt}
+    FROM ${customerExports}
+    WHERE ${customerExports.tenantId} = ${row.tenantId}::uuid
+      AND ${customerExports.id} = ${row.id}::uuid)`;
   return and(
     isNull(customers.mergedIntoId),
     inArray(customers.primaryBranchId, row.branchIds),
     filter.branchIds === undefined
       ? undefined
       : inArray(customers.primaryBranchId, filter.branchIds),
-    sql`${customers.createdAt} <= (SELECT ${customerExports.createdAt}
-      FROM ${customerExports}
-      WHERE ${customerExports.tenantId} = ${row.tenantId}::uuid
-        AND ${customerExports.id} = ${row.id}::uuid)`,
+    sql`${customers.createdAt} <= ${createdAt}`,
     filter.source === undefined ? undefined : eq(customers.source, filter.source),
     filter.tier === undefined ? undefined : eq(customers.tier, filter.tier),
     filter.stage === undefined ? undefined : eq(customers.stage, filter.stage),
@@ -152,11 +159,15 @@ function exportWhere(row: CustomerExportRecord, scopes: CustomerExportScopes) {
 
 export async function countCustomerExportRows(
   tx: Tx,
-  row: CustomerExportRecord,
+  row: CustomerExportSnapshot,
   scopes: CustomerExportScopes,
+  cutoff?: SQL,
 ): Promise<number> {
   const { rows } = await tx.execute<{ count: number }>(sql`
-    SELECT count(*)::int AS count FROM customers WHERE ${exportWhere(row, scopes)}`);
+    SELECT count(*)::int AS count FROM (
+      SELECT 1 FROM customers WHERE ${exportWhere(row, scopes, cutoff)}
+      ${cutoff === undefined ? sql`` : sql`LIMIT 20001`}
+    ) AS export_rows`);
   return rows[0]!.count;
 }
 

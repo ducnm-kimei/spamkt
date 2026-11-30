@@ -1007,9 +1007,9 @@ describe('customer route coverage: every customer route, reads and writes (S3-20
     ).toEqual([]);
   });
 
-  it('the entries are exactly the customer.* routes discover() finds, the import routes aside (28 when this was written)', () => {
+  it('the entries are exactly the customer.* routes discover() finds, import and export routes aside (28 when this was written)', () => {
     const declared = tenantRows.filter(
-      (r) => r.permission?.startsWith('customer.') === true && !CUSTOMER_IMPORT_ROUTES.has(r.route),
+      (r) => r.permission?.startsWith('customer.') === true && isCustomerRoute(r),
     );
     expect(declared.length).toBeGreaterThanOrEqual(28);
     expect(Object.keys(all).length).toBe(declared.length);

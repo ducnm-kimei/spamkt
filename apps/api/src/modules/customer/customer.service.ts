@@ -3,10 +3,15 @@
 // S3-10d: detailIn/maskedDetail shared with the profile writes (customer-write.service.ts).
 import { Inject, Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { branches, customerExports, users } from '../../db/schema/index.js';
 import { CryptoService } from '../../platform/crypto/crypto.service.js';
 import { Sensitive } from '../../platform/crypto/sensitive.js';
 import { type Tx, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
+import { enqueue } from '../../platform/queue/index.js';
+import { ExportStorage } from '../../platform/storage/export-storage.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { nameOf } from '../chat/content-mask.js';
@@ -14,7 +19,13 @@ import type { ConversationAccess } from '../chat/conversation-scope.js';
 import { decodeInboxCursor, encodeInboxCursor } from '../chat/inbox-cursor.js';
 import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
 import { loadEffectivePermissions } from '../rbac/permissions.repository.js';
-import { verifiedScope } from '../rbac/scope-sql.js';
+import { scopedNotFound, scopePredicate, verifiedScope } from '../rbac/scope-sql.js';
+import {
+  countCustomerExportRows,
+  currentCustomerExportAccess,
+  loadCustomerExport,
+  type CustomerExportRecord,
+} from './customer-export.repository.js';
 import { customerAccessOf } from './customer-scope.js';
 import {
   findCustomerDetail,
@@ -24,6 +35,25 @@ import {
 } from './customer-read.repository.js';
 
 type Actor = { tenantId: string; userId: string };
+const exportLimit = () => new AppException(409, shared.API_ERROR_CODES.EXPORT_LIMIT);
+const exportStatus = (row: CustomerExportRecord): shared.CustomerExportStatus =>
+  shared.customerExportStatusSchema.parse({
+    id: row.id,
+    status: row.status,
+    format: row.format,
+    rowCount: row.rowCount,
+    createdAt: row.createdAt.toISOString(),
+    completedAt: row.completedAt?.toISOString() ?? null,
+    fileExpiresAt: row.fileExpiresAt?.toISOString() ?? null,
+    failureCode: row.failureCode,
+  });
+
+async function exportAccess(tx: Tx, actor: Actor) {
+  const access = await currentCustomerExportAccess(tx, { createdBy: actor.userId });
+  if (!access.active || access.view === undefined || access.export === undefined)
+    throw new AppException(403, PERMISSION_DENIED);
+  return { userId: actor.userId, view: access.view, export: access.export };
+}
 export const scopeIn = (effective: shared.EffectivePermissions, key: shared.Permission) => {
   const found = shared.scopeOf(effective, key);
   return found === undefined ? undefined : verifiedScope(found);
@@ -91,7 +121,138 @@ export class CustomerService {
   constructor(
     @Inject(CryptoService) private readonly crypto: CryptoService,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
+    @Inject(ExportStorage) private readonly exportStorage: ExportStorage,
   ) {}
+
+  async createExport(
+    actor: Actor,
+    branchFilter: readonly string[] | undefined,
+    rawBody: unknown,
+    context?: AuditContext,
+  ): Promise<shared.CustomerExportStatus> {
+    const parsed = shared.customerExportRequestSchema.safeParse(rawBody);
+    if (!parsed.success) throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
+    return withTenant(actor.tenantId, async (tx) => {
+      // Only the creator row is locked: users precedes export rows; no RBAC writes/locks here.
+      // NO KEY UPDATE serializes quotas without blocking foreign-key KEY SHARE readers.
+      await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, actor.userId))
+        .for('no key update');
+      const scopes = await exportAccess(tx, actor);
+      if (!this.exportStorage.available)
+        throw new AppException(503, 'STORAGE_UNAVAILABLE', undefined, { quiet: true });
+      const domain = await tx
+        .select({ id: branches.id })
+        .from(branches)
+        .where(
+          and(
+            eq(branches.status, 'active'),
+            scopePredicate(
+              { branchId: branches.id },
+              { userId: actor.userId, scope: scopes.view, branchFilter },
+            ),
+            scopePredicate(
+              { branchId: branches.id },
+              { userId: actor.userId, scope: scopes.export, branchFilter },
+            ),
+            parsed.data.branchIds === undefined
+              ? undefined
+              : inArray(branches.id, parsed.data.branchIds),
+          ),
+        )
+        .orderBy(asc(branches.id))
+        .limit(201);
+      if (domain.length === 0) throw scopedNotFound();
+      if (domain.length > 200) throw exportLimit();
+      const branchIds = domain.map(({ id }) => id);
+      const { rows: quota } = await tx.execute<{ count: number }>(sql`
+        SELECT count(*)::int AS count FROM customer_exports
+        WHERE created_by=${actor.userId}::uuid
+          AND (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+            = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`);
+      if (quota[0]!.count >= 5) throw exportLimit();
+      // Keep PostgreSQL microseconds intact for both the count cutoff and immutable snapshot.
+      const { rows: requestTime } = await tx.execute<{ createdAt: string }>(
+        sql`SELECT now()::text AS "createdAt"`,
+      );
+      const createdAt = sql`${requestTime[0]!.createdAt}::timestamptz`;
+      const snapshot = { id: uuidv7(), tenantId: actor.tenantId, filter: parsed.data, branchIds };
+      const rowCount = await countCustomerExportRows(tx, snapshot, scopes, createdAt);
+      if (rowCount > 20_000) throw exportLimit();
+      const [row] = await tx
+        .insert(customerExports)
+        .values({
+          ...snapshot,
+          createdBy: actor.userId,
+          status: 'pending',
+          format: 'xlsx',
+          fullPhone: false,
+          rowCount,
+          createdAt,
+        })
+        .returning();
+      await this.audit.record(tx, {
+        action: 'customer.exported',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: row!.id,
+        after: {
+          format: 'xlsx',
+          rowCount,
+          branchIds,
+          fields: [...shared.CUSTOMER_EXPORT_FIELDS],
+          fullPhone: false,
+        },
+        ...(context === undefined ? {} : { context }),
+      });
+      await enqueue(
+        tx,
+        {
+          tenantId: actor.tenantId,
+          type: 'customer.export',
+          version: 1,
+          data: { exportId: row!.id },
+        },
+        undefined,
+        { jobId: row!.id },
+      );
+      return exportStatus(row!);
+    });
+  }
+
+  async exportStatus(actor: Actor, id: string): Promise<shared.CustomerExportStatus> {
+    return withTenant(actor.tenantId, async (tx) => {
+      await exportAccess(tx, actor);
+      return exportStatus(await loadCustomerExport(tx, id.toLowerCase(), actor.userId));
+    });
+  }
+
+  async downloadExport(actor: Actor, id: string): Promise<shared.CustomerExportDownload> {
+    return withTenant(actor.tenantId, async (tx) => {
+      await exportAccess(tx, actor);
+      const row = await loadCustomerExport(tx, id.toLowerCase(), actor.userId);
+      const { rows } = await tx.execute<{ now: string }>(sql`SELECT clock_timestamp() AS now`);
+      const now = new Date(rows[0]!.now);
+      const seconds = Math.min(
+        300,
+        Math.floor(((row.fileExpiresAt?.getTime() ?? 0) - now.getTime()) / 1000),
+      );
+      if (
+        row.status !== 'ready' ||
+        row.fileDeletedAt !== null ||
+        row.fileKey === null ||
+        seconds < 1
+      )
+        throw scopedNotFound();
+      const url = await this.exportStorage.createReadUrl(actor.tenantId, row.fileKey, seconds);
+      return shared.customerExportDownloadSchema.parse({
+        url,
+        expiresAt: new Date(now.getTime() + seconds * 1000).toISOString(),
+      });
+    });
+  }
+
   async list(
     actor: Actor,
     branchFilter: readonly string[] | undefined,

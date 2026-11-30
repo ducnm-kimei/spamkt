@@ -25,6 +25,7 @@ export async function createCustomerExportFixture(
     readonly filter?:
       Record<string, unknown> | ((context: FixtureContext) => Record<string, unknown>);
     readonly rowCount?: number;
+    readonly createExport?: boolean;
     readonly beforeExport?: (tx: Tx, context: FixtureContext) => Promise<void>;
   } = {},
 ) {
@@ -67,20 +68,21 @@ export async function createCustomerExportFixture(
       })),
     );
     await options.beforeExport?.(tx, { tenantId, creatorId, branchIds });
-    await tx.insert(customerExports).values({
-      id: exportId,
-      tenantId,
-      createdBy: creatorId,
-      status: 'pending',
-      format: 'xlsx',
-      filter:
-        typeof options.filter === 'function'
-          ? options.filter({ tenantId, creatorId, branchIds })
-          : (options.filter ?? {}),
-      branchIds: exportBranchIndexes.map((index) => branchIds[index]!),
-      fullPhone: false,
-      rowCount: options.rowCount ?? 0,
-    });
+    if (options.createExport !== false)
+      await tx.insert(customerExports).values({
+        id: exportId,
+        tenantId,
+        createdBy: creatorId,
+        status: 'pending',
+        format: 'xlsx',
+        filter:
+          typeof options.filter === 'function'
+            ? options.filter({ tenantId, creatorId, branchIds })
+            : (options.filter ?? {}),
+        branchIds: exportBranchIndexes.map((index) => branchIds[index]!),
+        fullPhone: false,
+        rowCount: options.rowCount ?? 0,
+      });
   });
 
   return { tenantId, creatorId, branchIds, exportId };
