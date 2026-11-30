@@ -37,6 +37,7 @@ const settings: CampaignRouteRow = {
 export const CAMPAIGN_ROUTE_TABLE: Record<string, CampaignRouteRow> = {
   'GET /campaigns': campaignRead,
   'GET /campaigns/:id': campaignRead,
+  'GET /campaigns/:id/report': campaignRead,
   'GET /campaigns/:id/recipients': campaignRead,
   'GET /campaigns/:id/enrollments': campaignRead,
   'GET /campaigns/:id/history': campaignRead,

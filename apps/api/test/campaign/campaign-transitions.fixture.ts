@@ -16,7 +16,7 @@ import { send } from '../support/http.js';
 import { config, json, type Server, type SignedIn, signedIn } from '../support/session-http.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
-export type Key = 'owner' | 'o2' | 'ma' | 'ma2' | 'mb' | 'mc' | 'sa' | 'foreign' | 'noPlan';
+export type Key = 'owner' | 'o2' | 'ma' | 'ma2' | 'mb' | 'mc' | 'sa' | 'rv' | 'foreign' | 'noPlan';
 export type Campaign = Record<string, unknown> & { id: string; status: string; version: number };
 const DAY = '2011-03-11';
 
@@ -41,11 +41,22 @@ export async function transitionWorld() {
   const tenantOf = (key: Key) =>
     key === 'foreign' ? otherTenant : key === 'noPlan' ? planless : tenant;
   const actors = {} as Record<Key, SignedIn>;
-  for (const key of ['owner', 'o2', 'ma', 'ma2', 'mb', 'mc', 'sa', 'foreign', 'noPlan'] as const)
+  for (const key of [
+    'owner',
+    'o2',
+    'ma',
+    'ma2',
+    'mb',
+    'mc',
+    'sa',
+    'rv',
+    'foreign',
+    'noPlan',
+  ] as const)
     actors[key] = await signedIn(tenantOf(key), `Staff ${key}`);
   const [A, B, F, N] = [uuidv7(), uuidv7(), uuidv7(), uuidv7()];
   for (const [t, keys, list] of [
-    [tenant, ['owner', 'o2', 'ma', 'ma2', 'mb', 'mc', 'sa'], [A, B]],
+    [tenant, ['owner', 'o2', 'ma', 'ma2', 'mb', 'mc', 'sa', 'rv'], [A, B]],
     [otherTenant, ['foreign'], [F]],
     [planless, ['noPlan'], [N]],
   ] as const)
@@ -54,12 +65,20 @@ export async function transitionWorld() {
       const ids = await seedSystemRoles(tx, t);
       // mc: a custom role with campaign.create on branch A and no campaign.approve.
       const creatorOnly = uuidv7();
+      const reportOnly = uuidv7();
       await tx.insert(roles).values({ id: creatorOnly, tenantId: t, name: `Tạo ${creatorOnly}` });
+      await tx.insert(roles).values({ id: reportOnly, tenantId: t, name: `Report ${reportOnly}` });
       await tx.insert(rolePermissions).values({
         tenantId: t,
         roleId: creatorOnly,
         permissionKey: 'campaign.create',
         scope: 'branch',
+      });
+      await tx.insert(rolePermissions).values({
+        tenantId: t,
+        roleId: reportOnly,
+        permissionKey: 'report.view',
+        scope: 'all',
       });
       const roleOf = {
         owner: ids.owner,
@@ -69,8 +88,9 @@ export async function transitionWorld() {
         mb: ids.manager,
         mc: creatorOnly,
         sa: ids.sale,
+        rv: reportOnly,
       };
-      const branchOf = { ma: A, ma2: A, mb: B, mc: A, sa: A };
+      const branchOf = { ma: A, ma2: A, mb: B, mc: A, sa: A, rv: A };
       for (const key of keys)
         await tx.insert(userBranchRoles).values({
           tenantId: t,
