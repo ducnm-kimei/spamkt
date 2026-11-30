@@ -21,7 +21,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(356); // 336 existing shots + 20 customer-flow shots (S7-21a).
+    expect(shots).toHaveLength(356); // 336 existing shots + 20 customer-flow shots (S7-21b).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',

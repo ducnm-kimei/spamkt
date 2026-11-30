@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { campaignItemSchema } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import {
   CUSTOMER_FIXTURE_ID,
@@ -26,9 +27,9 @@ describe('ui-shots customers fixture', () => {
       'GET',
     );
     expect(pageOf(timeline).items.map((item) => item.kind)).toEqual([
-      'CampaignTimelineItemDto',
-      'CampaignTimelineItemDto',
-      'CampaignTimelineItemDto',
+      'campaign',
+      'campaign',
+      'campaign',
     ]);
     expect(
       pageOf(

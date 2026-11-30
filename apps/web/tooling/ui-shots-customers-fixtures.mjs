@@ -44,7 +44,7 @@ const detail = (/** @type {typeof customers[number]} */ item) => ({
   canRevealPhone: false,
   conversations: [],
   customFields: {},
-  identities: [{ id: id('e701'), kind: 'CustomerPhoneIdentityDto', phone: item.phone }],
+  identities: [{ id: id('e701'), kind: 'phone', phone: item.phone }],
   mergedFromId: null,
   optOutSource: null,
   optedOut: false,
@@ -62,7 +62,7 @@ const detail = (/** @type {typeof customers[number]} */ item) => ({
 
 /** @param {string} suffix @param {string} name @param {'sent' | 'failed'} status @param {string} at */
 const campaignItem = (suffix, name, status, at) => ({
-  kind: 'CampaignTimelineItemDto',
+  kind: 'campaign',
   id: id(suffix),
   campaignName: name,
   status,
