@@ -45,8 +45,8 @@ beforeEach(() => {
   vi.stubGlobal(
     'URL',
     class extends NativeURL {
-      static createObjectURL = createObjectURL;
-      static revokeObjectURL = revokeObjectURL;
+      static override createObjectURL = createObjectURL;
+      static override revokeObjectURL = revokeObjectURL;
     },
   );
   createObjectURL.mockClear();

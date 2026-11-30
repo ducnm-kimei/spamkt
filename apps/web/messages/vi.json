@@ -3037,6 +3037,38 @@
         "branch_invalid": "Cơ sở không hợp lệ hoặc ngoài quyền của bạn"
       }
     },
+    "export": {
+      "open": "Xuất",
+      "title": "Xuất danh sách khách",
+      "confirmTitle": "Xuất danh sách khách theo bộ lọc hiện tại",
+      "filters": "Bộ lọc hiện tại",
+      "all": "Tất cả khách trong phạm vi của bạn",
+      "filterTag": "Nhãn: {value}",
+      "filterSource": "Nguồn: {value}",
+      "filterTier": "Hạng: {value}",
+      "filterStage": "Giai đoạn: {value}",
+      "filterAssignee": "Phụ trách: {value}",
+      "searchIgnored": "Ô tìm kiếm không áp dụng cho file xuất.",
+      "limits": "Tối đa 20.000 dòng mỗi lần và 5 lần mỗi ngày. File được xóa sau 24 giờ.",
+      "masked": "Số điện thoại trong file luôn được che (09xx xxx 123).",
+      "start": "Xuất file",
+      "cancel": "Hủy",
+      "close": "Đóng",
+      "running": "Đang tạo file…",
+      "ready": "File đã sẵn sàng ({count} khách).",
+      "expiry": "File được xóa sau 24 giờ.",
+      "download": "Tải file",
+      "again": "Xuất lại",
+      "failed": "Không tạo được file. Hãy thử lại.",
+      "expired": "File đã hết hạn. Hãy xuất lại.",
+      "error": {
+        "limit": "Đã đạt giới hạn xuất: tối đa 5 lần mỗi ngày và 20.000 dòng mỗi lần. Hãy thu hẹp bộ lọc hoặc thử lại vào ngày mai.",
+        "unavailable": "Chưa xuất được lúc này. Hãy thử lại sau.",
+        "forbidden": "Bạn không có quyền xuất danh sách khách.",
+        "generic": "Chưa xuất được. Hãy thử lại.",
+        "download": "Chưa tải được file. Hãy thử lại."
+      }
+    },
     "duplicates": {
       "notice": "Có {count} cặp hồ sơ có thể trùng (cùng số điện thoại).",
       "open": "Xem và gộp",
