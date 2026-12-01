@@ -343,6 +343,9 @@ it(
     });
     await fh.drain();
     expect(fh.commands.length).toBeGreaterThan(0);
+    expect(
+      await foreign.rows(sql`SELECT status FROM campaigns WHERE id = ${foreignCampaign.id}::uuid`),
+    ).toEqual([{ status: 'running' }]);
   },
   LONG * 2,
 );

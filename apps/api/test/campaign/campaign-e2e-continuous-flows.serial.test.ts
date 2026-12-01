@@ -55,6 +55,15 @@ const canary = (label: string) =>
   `S7SWEEP-${alphabeticDigits(label)}-${alphabeticDigits(uuidv7())}`;
 const iso = (ms: number) => new Date(ms).toISOString();
 const dateAt = (date: string, hm: string) => Date.parse(`${date}T${hm}:00+07:00`);
+// Birthday years follow the wall clock: the scripted clock may only move forward.
+const isLeapYear = (y: number) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+const nextYear = (from: number, leap: boolean) => {
+  let y = from;
+  while (isLeapYear(y) !== leap) y += 1;
+  return y;
+};
+const NON_LEAP_YEAR = nextYear(new Date().getUTCFullYear() + 1, false);
+const LEAP_YEAR = nextYear(NON_LEAP_YEAR + 1, true);
 
 let w: CampaignE2eWorld;
 let h: CampaignE2eHarness | undefined;
@@ -273,34 +282,36 @@ it(
     const nonLeapCampaign = await fixtureCampaign({
       trigger: { type: 'birthday' },
       steps: [{ delayDays: 0, template: canary('birthday-2027') }],
-      endsAt: dateAt('2027-03-30', '10:00'),
+      endsAt: dateAt(`${NON_LEAP_YEAR}-03-30`, '10:00'),
     });
     const leapCampaign = await fixtureCampaign({
       trigger: { type: 'birthday' },
       steps: [{ delayDays: 0, template: canary('birthday-2028') }],
-      endsAt: dateAt('2028-03-30', '10:00'),
+      endsAt: dateAt(`${LEAP_YEAR}-03-30`, '10:00'),
     });
     await seedTick(w, nonLeapCampaign);
     await seedTick(w, leapCampaign);
     h = await startHarness(w);
     registerHarness(w, h);
 
-    const nonLeap = await runSlot(w, nonLeapCampaign, dateAt('2027-02-28', '10:00'));
+    const nonLeap = await runSlot(w, nonLeapCampaign, dateAt(`${NON_LEAP_YEAR}-02-28`, '10:00'));
     expect(nonLeap).toHaveLength(1);
     expect((await recipient(nonLeapCampaign)).filter((r) => r.status === 'sent')).toHaveLength(1);
     expect((await recipient(nonLeapCampaign)).find((r) => r.customer === leap)).toMatchObject({
       status: 'sent',
     });
     expect((await recipient(nonLeapCampaign)).find((r) => r.customer === march)).toBeUndefined();
-    expect(await runSlot(w, nonLeapCampaign, dateAt('2027-03-01', '10:00'))).toEqual([]);
+    expect(await runSlot(w, nonLeapCampaign, dateAt(`${NON_LEAP_YEAR}-03-01`, '10:00'))).toEqual(
+      [],
+    );
 
-    const leapDay = await runSlot(w, leapCampaign, dateAt('2028-02-29', '10:00'));
+    const leapDay = await runSlot(w, leapCampaign, dateAt(`${LEAP_YEAR}-02-29`, '10:00'));
     expect(leapDay).toHaveLength(1);
     expect((await recipient(leapCampaign)).find((r) => r.customer === leap)).toMatchObject({
       status: 'sent',
     });
     expect((await recipient(leapCampaign)).find((r) => r.customer === march)).toBeUndefined();
-    expect(await runSlot(w, leapCampaign, dateAt('2028-03-01', '10:00'))).toEqual([]);
+    expect(await runSlot(w, leapCampaign, dateAt(`${LEAP_YEAR}-03-01`, '10:00'))).toEqual([]);
   },
   LONG * 3,
 );
@@ -348,6 +359,15 @@ it(
             '{"sendWindowStart":"08:00","sendWindowEnd":"20:00","maxPerCustomer7d":2,"autoPauseErrorPct":10}'::jsonb,
             ${imported.actors.owner.userId}, now())`),
       );
+      // Without a running history row the scan never selects anyone, which would hide a bug.
+      await asOwnerTenant(imported.ta, (client) =>
+        client.query(
+          `INSERT INTO campaign_status_history
+             (id, tenant_id, campaign_id, from_status, to_status, created_at)
+           VALUES ($1, $2, $3, 'scheduled', 'running', now() - interval '1 hour')`,
+          [uuidv7(), imported.ta, importedCampaign],
+        ),
+      );
       const importId = uuidv7();
       const importedName = canary('imported-customer');
       const inline = (text: string) => `<c t="inlineStr"><is><t>${text}</t></is></c>`;
@@ -390,39 +410,48 @@ it(
       const tick = createCampaignTickHandlers({ now: () => Date.now() })[
         'campaign.tick'
       ]![1] as JobRunner;
-      for (let i = 0; i < 3; i += 1)
-        await tick.run(
-          { campaignId: importedCampaign, version: 1, slot: campaignTickSlot(Date.now()) },
-          {
-            tenantId: imported.ta,
-            jobId: uuidv7(),
-            inTenant: <T>(fn: (tx: Tx) => Promise<T>) => withTenant(imported.ta, fn),
-            delay: async () => {
-              throw new Error('UNEXPECTED_TICK_DELAY');
+      const runImportedTicks = async () => {
+        for (let i = 0; i < 3; i += 1)
+          await tick.run(
+            { campaignId: importedCampaign, version: 1, slot: campaignTickSlot(Date.now()) },
+            {
+              tenantId: imported.ta,
+              jobId: uuidv7(),
+              inTenant: <T>(fn: (tx: Tx) => Promise<T>) => withTenant(imported.ta, fn),
+              delay: async () => {
+                throw new Error('UNEXPECTED_TICK_DELAY');
+              },
+              rateLimit: async () => {
+                throw new Error('UNEXPECTED_TICK_RATE_LIMIT');
+              },
             },
-            rateLimit: async () => {
-              throw new Error('UNEXPECTED_TICK_RATE_LIMIT');
-            },
-          },
-        );
-      const before = await withTenant(imported.ta, (tx) =>
-        tx.execute(sql`SELECT count(*)::int AS n
-        FROM campaign_enrollments WHERE campaign_id = ${importedCampaign}::uuid`),
-      );
-      expect(before.rows).toEqual([{ n: 0 }]);
-      const sendJobs = await withTenant(imported.ta, (tx) =>
-        tx.execute(sql`SELECT count(*)::int AS n
-        FROM outbox_events WHERE event_type = 'queue.job' AND payload->>'type' = 'campaign.send'
-          AND payload->'data'->>'campaignId' = ${importedCampaign}`),
-      );
-      expect(sendJobs.rows).toEqual([{ n: 0 }]);
+          );
+      };
+      await runImportedTicks();
       const importedCustomer = await withTenant(imported.ta, (tx) =>
         tx.execute<{ id: string }>(sql`
         SELECT id::text AS id FROM customers WHERE full_name = ${importedName}`),
       );
       expect(importedCustomer.rows).toHaveLength(1);
-      const beforeTick = importedCustomer.rows[0]!.id;
-      expect(beforeTick).toEqual(expect.any(String));
+      const importedId = importedCustomer.rows[0]!.id;
+      const enrolledIds = async () =>
+        (
+          await withTenant(imported.ta, (tx) =>
+            tx.execute<{ id: string }>(sql`SELECT customer_id::text AS id FROM campaign_enrollments
+              WHERE campaign_id = ${importedCampaign}::uuid`),
+          )
+        ).rows.map((row) => row.id);
+      expect(await enrolledIds()).not.toContain(importedId);
+      // Positive control: a manually created customer in the same branch is enrolled by the same scan.
+      const manualId = uuidv7();
+      await withTenant(imported.ta, (tx) =>
+        tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
+          VALUES (${manualId}, ${imported.ta}, ${imported.B}, 'manual', ${canary('manual-customer')})`),
+      );
+      await runImportedTicks();
+      const enrolled = await enrolledIds();
+      expect(enrolled).toContain(manualId);
+      expect(enrolled).not.toContain(importedId);
     } finally {
       await imported.server.app.close();
       // Closing the temporary Nest app closes the process-wide pool used by the main world.

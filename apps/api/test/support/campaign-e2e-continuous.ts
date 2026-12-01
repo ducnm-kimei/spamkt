@@ -1,5 +1,7 @@
 // S7-20b: the continuous campaign sweep drives durable tick/dispatch jobs directly while the
-// real send queue still ends at FakeChannel. The only clock translation is shiftSource below.
+// real send queue still ends at FakeChannel. Two clock translations: shiftSource below, and queued_at of a freshly queued recipient
+// (stamped with wall time by the job) moved onto the scripted clock so the cap and stuck-queue
+// checks, which compare queued_at with the scripted now, see a consistent timeline.
 import type { CampaignContinuousKind, CampaignStep, CampaignTrigger } from '@spamkt/shared';
 import { campaignTickSlot } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
