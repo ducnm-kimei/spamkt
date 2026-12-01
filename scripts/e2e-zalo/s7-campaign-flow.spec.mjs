@@ -64,7 +64,8 @@ const step = async (name, fn, timeout = STEP_MS) => {
           : 'assertion-or-action';
     console.log(`e2e-zalo: detail ${name} ${category}`);
     console.log(`e2e-zalo: FAILED at ${name}`);
-    throw new Error(`e2e-zalo: step ${name} failed`, { cause: error });
+    // eslint-disable-next-line preserve-caught-error -- attaching cause exposes private Playwright details.
+    throw new Error(`e2e-zalo: step ${name} failed`);
   }
   console.log(`e2e-zalo: ok ${name}`);
 };

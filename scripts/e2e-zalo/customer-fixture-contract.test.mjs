@@ -28,3 +28,23 @@ test('S7 imported customer names cannot trip the export phone-leak checks', () =
     }
   }
 });
+
+test('customer export sweep suffix stays unique and cannot resemble a phone', () => {
+  const source = readFileSync(new URL('../../apps/api/test/customer/customer-export-leak-scan.test.ts', import.meta.url), 'utf8');
+  const suffix = source.match(/const R\s*=\s*[^;]+;/)?.[0];
+  assert.ok(suffix, 'the customer export sweep suffix declaration must exist');
+  const values = [];
+  for (const hex of ['000000000000', '123456789012', '999999999999', 'ABCDEF012345']) {
+    const value = vm.runInNewContext(`${suffix}\nR;`, {
+      randomBytes: (size) => {
+        assert.equal(size, 6);
+        return Buffer.from(hex, 'hex');
+      },
+    });
+    const name = `S7SWEEP-CUST-${value}`;
+    assert.match(name, /^S7SWEEP-CUST-[A-P]{12}$/);
+    assert.equal(/\d{9,}/.test(name), false, 'synthetic names must not resemble unmasked phones');
+    values.push(value);
+  }
+  assert.equal(new Set(values).size, values.length, 'distinct random hex values must remain distinct');
+});

@@ -51,6 +51,7 @@
 # sessions stay in the database; `make zalo-spike` brings it back).
 set -u
 COMPOSE=${COMPOSE:-docker compose}
+BASE_COMPOSE=$COMPOSE
 MAKE=${MAKE:-make}
 TOOLS_BUILD=${TOOLS_BUILD---build}
 SCRIPTED_DIR=/data/scripted-zca
@@ -131,7 +132,12 @@ cleanup() {
       printf 'smoke-zalo: could not start the dev worker again (make up)\n' >&2
   fi
   $COMPOSE --profile zalo rm -sf zalo-gateway >/dev/null 2>&1 || true
-  [ -z "$E2E_COMPOSE_OVERRIDE" ] || rm -f "$E2E_COMPOSE_OVERRIDE"
+  if [ -n "$E2E_COMPOSE_OVERRIDE" ]; then
+    rm -f "$E2E_COMPOSE_OVERRIDE"
+    E2E_COMPOSE_OVERRIDE=
+    $BASE_COMPOSE up -d --no-deps --wait --force-recreate api >/dev/null 2>&1 ||
+      printf 'smoke-zalo: could not restore API with base Compose configuration\n' >&2
+  fi
   exit "$status"
 }
 trap cleanup EXIT

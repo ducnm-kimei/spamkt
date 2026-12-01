@@ -32,7 +32,10 @@ import { send } from '../support/http.js';
 import { config, openSession } from '../support/session-http.js';
 import { createCustomerExportFixture } from './customer-export.fixture.js';
 
-const R = randomBytes(6).toString('hex').toUpperCase();
+const R = randomBytes(6)
+  .toString('hex')
+  .toUpperCase()
+  .replace(/[0-9A-F]/g, (char) => String.fromCharCode(65 + Number.parseInt(char, 16)));
 const NAME = `S7SWEEP-CUST-${R}`,
   TAG = `S7SWEEP-TAG-${R}`;
 const markers = [NAME, TAG, 'S7SWEEP-', '1987-06-15', '912345678'];

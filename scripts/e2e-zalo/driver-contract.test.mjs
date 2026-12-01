@@ -9,6 +9,7 @@ import ts from 'typescript';
 import './inbound-contract.test.mjs';
 import './customer-fixture-contract.test.mjs';
 import './s7-campaign-contract.test.mjs';
+import './smoke-compose-contract.test.mjs';
 
 const source = readFileSync(new URL('../smoke-zalo.sh', import.meta.url), 'utf8');
 const bookingSpec = readFileSync(new URL('./s4-booking-flow.spec.mjs', import.meta.url), 'utf8');

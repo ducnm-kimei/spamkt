@@ -46,7 +46,7 @@ test('S7 failure diagnostics identify the inner check without private error deta
     await assert.rejects(step('s7-campaign', async () => {
       throw new Error(message);
     }), (error) => error.message === 'e2e-zalo: step s7-campaign failed' &&
-      error.cause instanceof Error && error.cause.message === message);
+      error.cause === undefined);
     assert.deepEqual(logs, [
       `e2e-zalo: detail s7-campaign ${category}`,
       'e2e-zalo: FAILED at s7-campaign',
