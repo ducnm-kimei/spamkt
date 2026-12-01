@@ -12,6 +12,7 @@ import './s7-campaign-contract.test.mjs';
 import './smoke-compose-contract.test.mjs';
 
 const source = readFileSync(new URL('../smoke-zalo.sh', import.meta.url), 'utf8');
+const inboxSpec = readFileSync(new URL('./s3-inbox-flow.spec.mjs', import.meta.url), 'utf8');
 const bookingSpec = readFileSync(new URL('./s4-booking-flow.spec.mjs', import.meta.url), 'utf8');
 const scheduleSpec = readFileSync(new URL('./s5-schedule-flow.spec.mjs', import.meta.url), 'utf8');
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -29,6 +30,35 @@ function readHandoff(data) {
     readFileSync: () => JSON.stringify(data), rmSync: () => undefined,
   });
 }
+
+test('S3 transfer asserts only assignee rows after the dialog closes', () => {
+  const transfer = inboxSpec.slice(inboxSpec.indexOf("await step('s3-transfer'"), inboxSpec.indexOf("await step('s3-mention'"));
+  const closed = 'await expect(dialog).toBeHidden(wait);';
+  const closedAt = transfer.indexOf(closed);
+  assert.notEqual(closedAt, -1, 'the transfer must wait for the dialog to close');
+  const after = transfer.slice(closedAt + closed.length);
+  assert.match(after, /const rows = panel\.getByRole\('listitem'\);/);
+  assert.match(after, /await expect\(rows\.filter\(\{ hasText: h\.saleB\.name \}\)\)\.toHaveCount\(1, wait\);/);
+  assert.match(after, /await expect\(rows\.filter\(\{ hasText: h\.saleB\.name \}\)\)\.toBeVisible\(wait\);/);
+  assert.match(after, /await expect\(rows\.filter\(\{ hasText: h\.saleA\.name \}\)\)\.toHaveCount\(0, wait\);/);
+  assert.doesNotMatch(after, /panel\.getByText\(h\.sale[AB]\.name\)/);
+});
+
+test('S4 customer booking filters initial and reloaded slots with a five-minute margin', () => {
+  const declaration = bookingSpec.split('\n').find((line) => line.startsWith('const ahead ='));
+  assert.ok(declaration, 'the booking spec must define the slot margin helper');
+  const now = Date.parse('2026-12-01T08:00:00+07:00');
+  const ahead = vm.runInNewContext(`${declaration}\nahead;`, { Date: { parse: Date.parse, now: () => now } });
+  const slots = [60 * 60_000, 4 * 60_000 + 59_000, -60_000, 5 * 60_000]
+    .map((offset) => ({ startsAt: new Date(now + offset).toISOString() }));
+  assert.deepEqual(Array.from(ahead(slots)), [slots[0], slots[3]]);
+  for (const [step, next] of [['s4-hold', 's4-pending'], ['s4-propose', 's4-confirm']]) {
+    const body = bookingSpec.slice(bookingSpec.indexOf(`await step('${step}'`), bookingSpec.indexOf(`await step('${next}'`));
+    assert.match(body, /let slots = ahead\(await detail\('initial-slots', \(\) => openSlots\(customer, bookingUrl, h\.serviceName\)\)\);/, step);
+    assert.match(body, /^\s*slots = ahead\(await detail\('next-slots-body', async \(\) => \(await res\.json\(\)\)\.slots\)\);/m, step);
+    assert.doesNotMatch(body, /\bslots\s*=\s*await detail\(/, step);
+  }
+});
 
 test('booking URL extraction survives phone masking in the generated tenant hostname', () => {
   const shared = new URL('../../packages/shared/src/', import.meta.url);
