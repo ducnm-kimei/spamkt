@@ -1,16 +1,16 @@
-# INV — Kho (Phase 1: dữ liệu, quyền, điểm nối, API khung)
+# INV — Kho (S8: kho đầy đủ trừ bán hàng)
 
-Brief: §11 (thực thể và điểm nối kho), §1 (Phase 1 "chỉ thiết kế dữ liệu + API skeleton"), §4 (kho gắn `branch_id`), §5 (quyền kho), §12, §13 · Phase: 1 · Sprint: S8 (US-INV-01…09) · Trạng thái: nháp · Cập nhật: 2026-12-01
+Brief: §11 (thực thể và điểm nối kho), §4 (kho gắn `branch_id`), §5 (quyền kho), §12, §13 · Quyết định phạm vi: `open-questions.md` Q-74 (chủ dự án 01/12/2026, thay brief §1/§11 ở điểm "Phase 1 chưa làm giao diện") · Sprint: S8 (US-INV-01…14) · Demo: `docs/design/demo/src/pages/Inventory.tsx` · Trạng thái: nháp · Cập nhật: 2026-12-01 (phạm vi đầy đủ theo Q-74)
 
 Quy ước chung:
-- Phase 1 **không có giao diện kho**, không bán hàng, không thu tiền (brief §11, §1). Trang demo `Inventory.tsx` không làm.
+- S8 làm kho đầy đủ **trừ bán hàng** (Q-74 (b)): có giao diện "Sản phẩm & kho" theo demo `Inventory.tsx`, quy trình đơn đặt hàng, tự trừ vật tư khi lịch hoàn thành, cảnh báo + push. **Không** bán sản phẩm tại quầy, thu tiền, giá bán/giá vốn (Q-77 (a)), FIFO, gói liệu trình: phần "Bán sản phẩm" của demo không làm.
 - **Tồn kho = tổng các phiếu nhập/xuất** (bất biến 9). Sổ kho `stock_movement` chỉ ghi thêm; bảng tồn `stock_balance` chỉ đổi theo sổ; không có API nhập thẳng số tồn.
 - Tên bảng trong story theo brief §11 (số ít); tên bảng và cột thật chốt ở S8-01 (`erd.md`).
-- Quyền: `inventory.view`, `inventory.consume` đã có trong danh mục; `inventory.manage` cho thao tác ghi theo đề xuất (a) của **Q-71**. Phạm vi API ghi theo đề xuất (a) của **Q-72**; tồn không âm theo đề xuất (a) của **Q-73**. Ba câu đang **Mở**, mặc định chưa được chủ dự án xác nhận.
+- Quyền: `inventory.view`, `inventory.consume` đã có trong danh mục; `inventory.manage` cho thao tác ghi theo đề xuất (a) của **Q-71**. Phạm vi API theo **Q-72 (b)** (đã chốt); tồn không âm theo đề xuất (a) của **Q-73**; tự trừ theo đề xuất của **Q-75**; cảnh báo theo đề xuất của **Q-76**. Q-71, Q-73, Q-75…Q-77 đang **Mở**, mặc định chưa được chủ dự án xác nhận.
 - Mọi bảng có `tenant_id`, `ENABLE` + `FORCE ROW LEVEL SECURITY` cùng migration (bất biến 1).
 - Kiểm ở server: thiếu quyền → 403; bản ghi ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi. Kho tổng (`branch_id` rỗng) chỉ người có phạm vi `all` thấy.
 - Mỗi thao tác ghi có audit cùng transaction (bất biến 8). Audit và log chỉ chứa id, mã, số dòng; không tên khách, SĐT, liên hệ nhà cung cấp hay ghi chú tự do.
-- Không realtime, không push, không gửi tin Zalo. Test không gọi dịch vụ thật.
+- Push chỉ cho cảnh báo kho (US-INV-10), chỉ tới user có quyền phủ kho đó (bất biến 2), không hiện tên sản phẩm trên màn hình khóa khi tenant bật chế độ riêng tư. Không gửi tin Zalo. Test không gọi dịch vụ thật.
 
 ## US-INV-01: Bật kho theo gói và quyền
 
@@ -24,7 +24,7 @@ Quy ước chung:
 - [ ] Người tạo/sửa role không cấp được quyền kho hay phạm vi lớn hơn của mình (bất biến 3).
 - [ ] Thiếu quyền chức năng → 403 trước khi xét gói.
 
-**Ghi chú:** `inventory.*` vẫn mang cờ `phase: 2` nên màn sửa role chưa cho tích (không làm giao diện ở Phase 1). Super Admin bật kho bằng đổi gói qua hàm đã có; không thêm hàm hay ngoại lệ RLS.
+**Ghi chú:** bỏ cờ `phase: 2` của `inventory.*` để màn sửa role cho tích khi gói có kho (vẫn chống leo thang). Super Admin bật kho bằng đổi gói qua hàm đã có; không thêm hàm hay ngoại lệ RLS.
 **Ưu tiên:** Must · **Ước lượng:** M
 
 ## US-INV-02: Danh mục sản phẩm / vật tư và quy đổi đơn vị
@@ -40,7 +40,7 @@ Quy ước chung:
 - [ ] Sửa dùng khóa lạc quan `version` (409 `VERSION_CONFLICT`). Danh sách phân trang cursor, p95 < 300 ms với 2.000 sản phẩm.
 - [ ] Tenant B không thấy, không sửa sản phẩm của tenant A (404).
 
-**Ghi chú:** không có giá bán, giá vốn, FIFO (Phase 2).
+**Ghi chú:** không có giá bán, giá vốn, FIFO (Q-77 (a); Phase 2).
 **Ưu tiên:** Must · **Ước lượng:** M
 
 ## US-INV-03: Kho và nhà cung cấp
@@ -88,7 +88,7 @@ Quy ước chung:
 - [ ] Phản hồi không chứa tên khách, SĐT hay dữ liệu lịch hẹn ngoài id.
 - [ ] Tenant khác → không thấy.
 
-**Ghi chú:** cảnh báo tồn thấp, sắp hết hạn và push cho quản lý là Phase 2.
+**Ghi chú:** cảnh báo tồn thấp, sắp hết hạn và push ở US-INV-10.
 **Ưu tiên:** Must · **Ước lượng:** S
 
 ## US-INV-06: Định mức vật tư theo dịch vụ
@@ -112,46 +112,115 @@ Quy ước chung:
 **Tiêu chí nghiệm thu**
 - [ ] Cần `inventory.consume`. Phạm vi `assigned` (KTV): bắt buộc mã lịch hẹn, chỉ lịch mà user là người làm, trạng thái Đã check-in, Đang làm hoặc Hoàn thành, và kho thuộc đúng cơ sở của lịch; sai → 404 (lịch/kho ngoài phạm vi) hoặc 409 (trạng thái).
 - [ ] KTV đọc được đúng định mức của dịch vụ trong lịch đó, danh sách kho của cơ sở và các lô còn hàng (số lô, hạn dùng, không có số lượng) của sản phẩm trong định mức; không đọc được tồn, sổ kho hay danh mục đầy đủ.
-- [ ] Phạm vi `assigned` chỉ xuất được sản phẩm có trong định mức đó (ngoài định mức → 422). Phiếu ghi rõ lô; không tự chọn lô theo hạn (FEFO để Phase 2).
+- [ ] Phạm vi `assigned` chỉ xuất được sản phẩm có trong định mức đó (ngoài định mức → 422). Phiếu ghi rõ lô; không tự chọn lô theo hạn khi xuất tay (FEFO chỉ dùng cho tự trừ, US-INV-09).
 - [ ] Phạm vi `branch`/`all` xuất tiêu hao được cho kho trong phạm vi, mã lịch hẹn không bắt buộc.
 - [ ] Phiếu là loại xuất tiêu hao trong cùng sổ, cùng luật tồn không âm, idempotency, audit của US-INV-04.
 - [ ] Lịch hẹn không đổi trạng thái hay phiên bản vì phiếu kho.
 
-**Ghi chú:** đây là xuất **bằng tay**. Tự tạo phiếu khi lịch hoàn thành là Phase 2 (US-INV-09).
+**Ghi chú:** đây là xuất **bằng tay**, cho phần dùng thêm so với định mức (KTV) hoặc vật tư ngoài định mức (Quản lý, phạm vi `branch`/`all`) (Q-75 (4a)). Tự trừ theo định mức khi lịch hoàn thành ở US-INV-09.
 **Ưu tiên:** Should · **Ước lượng:** M
 
-## US-INV-08: Dữ liệu đơn đặt hàng
+## US-INV-08: Đơn đặt hàng nhà cung cấp
 
-**Là** Chủ sở hữu, **tôi muốn** dữ liệu đơn đặt hàng được chuẩn bị sẵn, **để** Phase 2 làm quy trình mua hàng mà không sửa sổ kho.
+**Là** Chủ sở hữu hoặc Quản lý, **tôi muốn** đặt hàng nhà cung cấp và nhận hàng theo đơn, **để** biết đã đặt gì, đã về bao nhiêu và nhập kho đúng (Q-72 (b)).
 
 **Tiêu chí nghiệm thu**
-- [ ] Có đơn đặt hàng (nhà cung cấp, kho nhận, trạng thái nháp → đã duyệt → nhận một phần → hoàn tất) và dòng (sản phẩm, số lượng đặt > 0 theo đơn vị gốc).
-- [ ] Dòng sổ loại nhập trỏ được tới một dòng đơn hàng cùng tenant, cùng sản phẩm và kho; ràng buộc ở DB.
-- [ ] Phase 1 **không có route** đơn đặt hàng (Q-72 (a)).
-- [ ] RLS và quyền DB như mọi bảng kho; test cách ly tenant.
+- [ ] Đơn có nhà cung cấp, kho nhận, ghi chú, trạng thái: nháp → đã duyệt → nhận một phần → hoàn tất; nháp/đã duyệt hủy được (lý do bắt buộc). Dòng: sản phẩm (không lưu trữ), số lượng đặt > 0 theo đơn vị nhập (quy về đơn vị gốc), tối đa 100 dòng.
+- [ ] Tạo/sửa nháp cần `inventory.manage` phủ kho nhận; duyệt cần `inventory.manage` phủ kho nhận và người duyệt khác người tạo khi tenant bật "bắt buộc người khác duyệt" (mặc định tắt). Chuyển trạng thái sai thứ tự → 409.
+- [ ] Nhận hàng: một lần nhận ghi một phiếu nhập (US-INV-04) có lô, hạn dùng, mỗi dòng sổ trỏ tới dòng đơn; tổng đã nhận vượt số đặt → 422; nhận đủ mọi dòng thì đơn tự sang hoàn tất, chưa đủ thì nhận một phần. Đóng đơn khi còn thiếu: chuyển hoàn tất kèm lý do.
+- [ ] Đơn đã duyệt không sửa dòng; sửa dùng khóa lạc quan `version`.
+- [ ] Danh sách lọc theo trạng thái, nhà cung cấp, kho; cursor; phạm vi `branch` chỉ thấy đơn của kho trong phạm vi, kho tổng cần `all`.
+- [ ] Audit cùng transaction mỗi lần chuyển trạng thái và mỗi lần nhận; không ghi liên hệ nhà cung cấp.
+- [ ] RLS, tenant khác → 404.
+
+**Ghi chú:** không có giá, tiền hàng, công nợ nhà cung cấp.
+**Ưu tiên:** Must · **Ước lượng:** L
+
+## US-INV-09: Tự trừ vật tư khi lịch hẹn hoàn thành
+
+**Là** Chủ sở hữu, **tôi muốn** kho tự trừ vật tư theo định mức khi lịch hẹn hoàn thành, **để** tồn đúng mà KTV không phải ghi tay mỗi buổi.
+
+**Tiêu chí nghiệm thu**
+- [ ] Bật/tắt trong Cài đặt kho, mặc định **tắt** (Q-75 (3a)); cần `inventory.manage` phạm vi `all` để đổi; audit.
+- [ ] Khi bật: sự kiện `appointment.completed` (hợp đồng phiên bản 1: `appointmentId`, `customerId`, `serviceId`, `branchId`, có test hợp đồng) tạo phiếu xuất tiêu hao theo định mức của dịch vụ vào kho của cơ sở lịch hẹn (kho mặc định của cơ sở), chọn lô theo Q-75 (1a), trừ đủ định mức; phiếu xuất tay gắn lịch là phần dùng thêm, không bị trừ ngược (Q-75 (4a)).
+- [ ] Idempotent: chạy lại cùng sự kiện không trừ hai lần (ràng buộc DB theo lịch, sản phẩm, lô); phiếu xuất tay của US-INV-07 không bị ràng buộc này chặn.
+- [ ] Thiếu hàng: lịch **vẫn hoàn thành** (kho không chặn đặt lịch); trừ phần đủ, phần thiếu thành "phiếu cần xử lý" hiện cho Quản lý, xử lý bằng nhập/chuyển rồi bấm "Trừ lại", hoặc bỏ qua kèm lý do (Q-73 (a), Q-75 (2a)).
+- [ ] Không mất sự kiện: pub/sub không giữ sự kiện khi worker tắt nên có đối soát định kỳ (lịch hoàn thành trong 48 giờ chưa có phiếu tự trừ hoặc phiếu cần xử lý thì xử lý lại); handler ghép với handler campaign hiện có của `appointment.completed`, không thay nó (test campaign giữ nguyên kỳ vọng).
+- [ ] Lịch hẹn không đổi trạng thái hay `version` vì kho. Tắt tính năng hoặc gói không có kho: không tạo dòng sổ nào (có test).
+- [ ] Audit với actor hệ thống, chỉ id.
+
+**Ưu tiên:** Must · **Ước lượng:** L
+
+## US-INV-10: Cảnh báo tồn thấp và sắp hết hạn
+
+**Là** Quản lý, **tôi muốn** được báo khi sản phẩm xuống dưới mức tối thiểu hoặc lô sắp hết hạn, **để** đặt hàng và dùng hàng kịp.
+
+**Tiêu chí nghiệm thu**
+- [ ] Mức tồn tối thiểu theo sản phẩm × kho (Q-76 (1a)), ≥ 0, sửa cần `inventory.manage` phủ kho; ngưỡng sắp hết hạn mặc định 30 ngày, tenant đổi 7–180 (Q-76 (2a)).
+- [ ] Danh sách cảnh báo (tồn dưới mức, lô còn tồn sắp hết hạn hoặc đã hết hạn) đọc theo phạm vi `inventory.view`/`inventory.manage`.
+- [ ] Mỗi ngày 08:00 giờ Việt Nam: một push tổng hợp cho từng user có `inventory.manage` phủ kho có cảnh báo (bất biến 2); không gửi khi không có cảnh báo mới; chế độ riêng tư thì không hiện tên sản phẩm; job idempotent theo ngày.
+- [ ] Tổng quan: mục "Lưu ý hôm nay" thêm "N sản phẩm dưới tồn tối thiểu", "N lô sắp hết hạn" theo phạm vi người xem (demo `Dashboard.tsx`).
+- [ ] Phiếu cần xử lý của US-INV-09 cũng hiện ở danh sách cảnh báo.
+
+**Ưu tiên:** Should · **Ước lượng:** M
+
+## US-INV-11: Giao diện danh mục: Sản phẩm, Nhà cung cấp, Kho
+
+**Là** Chủ sở hữu hoặc Quản lý, **tôi muốn** quản lý danh mục kho trên web và điện thoại, **để** không cần gọi API.
+
+**Tiêu chí nghiệm thu**
+- [ ] Mục "Sản phẩm & kho" trên menu chỉ hiện khi gói có kho và user có ít nhất một quyền kho; tab theo demo: Sản phẩm, Dịch vụ & định mức, Tồn kho, Phiếu kho, Nhà cung cấp, thêm Đơn đặt hàng và Cài đặt kho (kho, ngưỡng, tự trừ).
+- [ ] Sản phẩm: tìm theo tên/mã, lọc loại, tạo/sửa (đơn vị gốc, quy đổi), lưu trữ/mở lại, huy hiệu "Sắp hết hàng" theo mức tối thiểu; không có ô giá (Q-77 (a)).
+- [ ] Nhà cung cấp và kho: tạo, sửa, lưu trữ; kho tổng chỉ hiện với phạm vi `all`.
+- [ ] Nút ghi ẩn khi thiếu quyền; server vẫn là nơi kiểm (403/404 hiện thông báo tiếng Việt).
+- [ ] 1280 px và 390 px, sáng/tối, theo demo (`definition-of-done.md` §7); i18n `vi.json`.
+
+**Ưu tiên:** Must · **Ước lượng:** M
+
+## US-INV-12: Giao diện tồn kho và phiếu kho
+
+**Là** Quản lý, **tôi muốn** xem tồn và lập phiếu trên giao diện, **để** nhập, chuyển, kiểm kê, hủy hằng ngày.
+
+**Tiêu chí nghiệm thu**
+- [ ] Tồn kho theo kho × sản phẩm × lô, hạn dùng, trạng thái (đủ, sắp hết, hết hạn); lọc kho/sản phẩm; cursor.
+- [ ] Phiếu kho: lập phiếu nhập, xuất tiêu hao, chuyển kho, kiểm kê, hủy, nhiều dòng một phiếu, nhập theo đơn vị bất kỳ của sản phẩm (hiện số quy đổi); gửi kèm khóa idempotency, bấm hai lần không ghi hai phiếu; lỗi `INSUFFICIENT_STOCK` hiện rõ dòng nào thiếu.
+- [ ] Lịch sử phiếu, chi tiết phiếu, nút "Đảo phiếu" (một lần, có xác nhận).
+- [ ] Không có nút "Bán sản phẩm".
+
+**Ưu tiên:** Must · **Ước lượng:** L
+
+## US-INV-13: Giao diện định mức dịch vụ và đơn đặt hàng
+
+**Tiêu chí nghiệm thu**
+- [ ] Tab Dịch vụ & định mức: mỗi dịch vụ một bảng định mức, sửa cả bộ (theo demo "Định mức tiêu hao").
+- [ ] Đơn đặt hàng: danh sách theo trạng thái, tạo/sửa nháp, duyệt, hủy, nhận hàng (nhập lô, hạn, số nhận từng dòng, hiện còn thiếu), đóng đơn thiếu kèm lý do.
+- [ ] Cảnh báo (US-INV-10) có nút "Tạo đơn đặt hàng" điền sẵn sản phẩm dưới mức của kho đó.
+
+**Ưu tiên:** Should · **Ước lượng:** M
+
+## US-INV-14: KTV ghi vật tư từ lịch hẹn
+
+**Là** KTV, **tôi muốn** ghi vật tư ngay ở lịch hẹn của mình, **để** không phải mở trang kho.
+
+**Tiêu chí nghiệm thu**
+- [ ] Ở chi tiết lịch hẹn và "Lịch của tôi", lịch Đã check-in/Đang làm/Hoàn thành có nút "Xuất vật tư" khi user có `inventory.consume` và gói có kho; chọn sản phẩm trong định mức, lô (không hiện số tồn), số lượng (US-INV-07).
+- [ ] Hiện trạng thái tự trừ của lịch đó (đã trừ, cần xử lý) khi US-INV-09 bật.
+- [ ] KTV không thấy tab tồn, phiếu, danh mục đầy đủ.
 
 **Ưu tiên:** Should · **Ước lượng:** S
 
-## US-INV-09: Điểm nối cho kho Phase 2
+## Ngoài phạm vi S8
 
-**Là** Chủ sở hữu, **tôi muốn** lịch hẹn hoàn thành có thể nối vào kho sau này, **để** bật tự trừ vật tư mà không sửa phần đặt lịch.
-
-**Tiêu chí nghiệm thu**
-- [ ] Sự kiện `appointment.completed` (đã có, ghi cùng transaction khi lịch chuyển Hoàn thành) giữ hợp đồng phiên bản 1: `appointmentId`, `customerId`, `serviceId`, `branchId`; có test hợp đồng.
-- [ ] Sổ kho lưu được nguồn là lịch hẹn và có ràng buộc để Phase 2 không tự ghi hai lần cho cùng một lịch, sản phẩm và lô; phiếu xuất tay của US-INV-07 không bị ràng buộc này chặn.
-- [ ] Phase 1: hoàn thành lịch **không** tạo dòng sổ nào, kể cả khi gói có kho (có test).
-- [ ] `erd.md` ghi cho Phase 2: pub/sub không giữ sự kiện khi worker tắt nên cần đối soát; bộ đăng ký sự kiện chỉ giữ một handler mỗi loại nên phải ghép với handler campaign hiện có; thiếu vật tư không được chặn việc hoàn thành lịch (Q-73).
-
-**Ưu tiên:** Must · **Ước lượng:** S
-
-## Ngoài phạm vi Phase 1
-
-Giao diện kho; bán sản phẩm tại quầy, thu tiền; giá vốn FIFO và mọi cột giá; gói liệu trình (Q-35); tự tạo phiếu xuất khi lịch hoàn thành; cảnh báo và push tồn thấp / sắp hết hạn; API quy trình đơn đặt hàng; nhập/xuất Excel kho.
+Bán sản phẩm tại quầy, thu tiền; giá bán, giá vốn FIFO và mọi cột giá (Q-77); tiền hàng, công nợ nhà cung cấp; gói liệu trình (Q-35); nhập/xuất Excel kho; FEFO khi xuất tay (KTV chọn lô); push tức thời theo từng phiếu.
 
 ## Câu hỏi mở
 
 Chi tiết và đề xuất ở `docs/plan/open-questions.md`.
 
 - **Q-71:** quyền cho thao tác ghi kho.
-- **Q-72:** API khung gồm những thao tác nào.
+- **Q-72:** đã chốt (b), có API quy trình đơn đặt hàng.
 - **Q-73:** tồn kho có được âm không.
+- **Q-74:** đã chốt, kho đầy đủ trừ bán hàng làm ở S8.
+- **Q-75:** tự trừ vật tư (chọn lô, thiếu hàng, bật/tắt, xuất tay cùng lịch).
+- **Q-76:** cảnh báo kho (mức tối thiểu, ngưỡng hạn dùng, cách gửi).
+- **Q-77:** giá trên sản phẩm.

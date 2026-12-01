@@ -197,7 +197,7 @@ Chữ của demo dùng làm chuẩn **khi cùng nghĩa**; khác nghĩa thì gi�
 | `demo/pages/Appointments.tsx` `Shifts` | lịch làm việc 7 ngày, nghỉ, khả dụng | S5 | |
 | `demo/pages/Campaigns.tsx` | 4 loại campaign, số liệu, drip, trình tạo 6 bước, hàng rào an toàn | S6, S7 | hàng rào hiện chỉ đọc (server áp, không có công tắc; C-13) |
 | `demo/pages/Dashboard.tsx` `Reports` | Báo cáo | Q-30 | chỉ phần không cần doanh thu |
-| `demo/pages/Inventory.tsx` | — | Phase 2 (C-2) | Phase 1 chỉ schema + API skeleton (S8) |
+| `demo/pages/Inventory.tsx` | — | S8 (Q-74, 01/12/2026) | Giao diện kho làm ở S8-14…S8-17; "Bán sản phẩm" và giá vẫn Phase 2 |
 
 ## 9. Không áp dụng (C)
 
