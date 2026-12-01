@@ -195,7 +195,7 @@ Quy ước chung:
 **Tiêu chí nghiệm thu**
 - [ ] Chỉ các cạnh của bảng brief §8 (Q-37 (a)); cạnh không hợp lệ → 409 `INVALID_TRANSITION` kèm trạng thái hiện tại; quyền theo Q-40 (2a) (quy ước chung): Sale có `appointment.create` `assigned` check-in/hủy/vắng mặt được lịch của khách mình phụ trách; KTV chỉ đang làm/hoàn thành lịch mình được gán.
 - [ ] Hoàn thành: KTV/bác sỹ được gán ghi chú buổi làm qua luồng ghi chú chuyên môn đã có (`customer_clinical_notes.kind = session_note`, gắn `appointment_id`; cần `customer.clinical.note` và đồng ý hiệu lực như S3-12, thiếu thì vẫn hoàn thành được nhưng không ghi chú).
-- [ ] `completed` phát outbox `appointment.completed` (id lịch, khách, dịch vụ, cơ sở) cho campaign theo sự kiện (S7) và kho (Phase 2); S4 chưa có consumer.
+- [ ] `completed` phát outbox `appointment.completed` (id lịch, khách, dịch vụ, cơ sở) cho campaign theo sự kiện (S7) và kho (S8-12, tự trừ vật tư); S4 chưa có consumer.
 - [ ] Hủy (`cancelled`) cần lý do; `no_show` chỉ sau giờ bắt đầu.
 - [ ] Mọi chuyển ghi lịch sử (người, lúc, từ → tới, lý do), audit `appointment.status_changed`.
 
