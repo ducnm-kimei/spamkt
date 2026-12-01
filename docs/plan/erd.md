@@ -1,6 +1,6 @@
 # ERD
 
-Brief: §4, §5, §6, §7, §12, §13 · Trạng thái: nháp (phần S0, S1 đã có trong code; phần S2 chờ duyệt) · Cập nhật: 2026-12-01 (S8-01a: mục 17 Kho danh mục + sổ/tồn, §2.4, quyết định 54–60), 2026-11-20 (S5-01a: mục 15 Ca làm, nghỉ, nhắc lịch, mục 2.2, quyết định 40-41, truy vết US-SHF/US-BKG), 2026-11-14 (S4-01a: mục 14 Dịch vụ & lịch, mục 2.2, quyết định 34-39, truy vết US-BKG), 2026-11-08 (S3-01 bổ sung chat S3 + push; S3-01b khách, nhãn, gộp, đồng ý, da/sức khỏe), 2026-11-09 S3-04: migration 0046, 0047
+Brief: §4, §5, §6, §7, §12, §13 · Trạng thái: nháp (phần S0, S1 đã có trong code; phần S2 chờ duyệt) · Cập nhật: 2026-12-01 (S8-01b: đơn đặt hàng, kind `inventory_alert`, quyết định 61–66, truy vết US-INV), 2026-12-01 (S8-01a: mục 17 Kho danh mục + sổ/tồn, §2.4, quyết định 54–60), 2026-11-20 (S5-01a: mục 15 Ca làm, nghỉ, nhắc lịch, mục 2.2, quyết định 40-41, truy vết US-SHF/US-BKG), 2026-11-14 (S4-01a: mục 14 Dịch vụ & lịch, mục 2.2, quyết định 34-39, truy vết US-BKG), 2026-11-08 (S3-01 bổ sung chat S3 + push; S3-01b khách, nhãn, gộp, đồng ý, da/sức khỏe), 2026-11-09 S3-04: migration 0046, 0047
 
 File này viết dần theo sprint. Hiện có: **Hạ tầng** (S0, đã chạy), **Tổ chức**, **Người dùng & quyền**, **Nền tảng** (S1), **Kênh Zalo** (mục 8), **Khách hàng tối thiểu** (mục 9), **Chat** (mục 10) (S2-01, chưa có migration: S2-03…S2-05, S2-18). Để giữ số mục mà tài liệu khác đang dẫn (`erd.md` §2, §4, mục 7), nhóm S2 nằm sau mục 7. **Dịch vụ & lịch** đã viết ở mục 14 (S4-01a, chưa có migration: S4-02, S4-03). Các nhóm Khách hàng đầy đủ, Ca làm, Campaign, Thông báo, Kho (brief §12) viết khi lập kế hoạch S3–S8. **Kho** (danh mục, sổ/tồn) viết ở mục 17 (S8-01a).
 
@@ -292,16 +292,19 @@ Không ngoại lệ RLS mới, không role mới. Mọi đọc/ghi (kể cả jo
 | `inventory_settings` | tenant, một dòng | SELECT, INSERT; UPDATE chỉ cột `=` | không | không | PK `tenant_id` |
 | `stock_min_levels` | tenant | SELECT, INSERT, DELETE; UPDATE chỉ cột `=` | không | không | PK `(tenant_id, warehouse_id, product_id)` |
 | `stock_documents` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | `refuse_update_delete()` + `refuse_truncate()` |
-| `stock_movements` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | như trên + trigger `stock_movements_prepare/apply`, `stock_transfer_pair_check`; quyết định 54, 55 |
+| `stock_movements` (bổ sung S8-05) | tenant, append-only | SELECT, INSERT theo cột (không `created_at`, thêm `purchase_order_line_id`); REVOKE UPDATE, DELETE | không | không | như trên + trigger `stock_movements_prepare/apply`, `stock_transfer_pair_check`; quyết định 54, 55; cột liên kết đơn hàng nullable, chỉ `receipt` |
 | `stock_lots` | tenant | **chỉ SELECT** | không | không | chỉ hai hàm definer `stock_movements_prepare()` (kiểm kê) và `stock_movements_apply()` ghi |
 | `stock_balances` | tenant | **chỉ SELECT** (không INSERT/UPDATE/DELETE) | không | không | chỉ hai hàm definer `stock_movements_prepare()` (dòng 0 khi kiểm kê) và `stock_movements_apply()` ghi; quyết định 54 |
 | `stock_pending_issues` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | `refuse_update_delete()` + `refuse_truncate()` |
 | `stock_pending_issue_resolutions` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | `refuse_update_delete()` + `refuse_truncate()` |
 | `appointment_status_history` (bổ sung) | tenant | không đổi | không | không | thêm index `appointment_status_history_completed_idx` (S8-04a) |
+| `purchase_orders` (S8-05) | tenant | SELECT, INSERT; UPDATE chỉ cột `=`; **không DELETE** (bỏ nháp = hủy) | không | không | `supplier_id`, `warehouse_id` (kho nhận), `created_by` bất biến; quyết định 61 |
+| `purchase_order_lines` (S8-05) | tenant | SELECT, INSERT, DELETE (chỉ khi đơn `draft`, API kiểm dưới khóa đơn); UPDATE chỉ cột `=` | không | không | FK `(tenant_id, purchase_order_id, warehouse_id)` → đơn |
+| `notifications`, `user_notification_settings` (bổ sung S8-05) | tenant | không đổi quyền | không | không | DROP + ADD CHECK `notifications_kind`, `user_notification_settings_kinds_disabled` thêm `inventory_alert` |
 | Hàm `stock_movements_prepare()`, `stock_movements_apply()` | `SECURITY DEFINER` | **không EXECUTE** (chỉ qua trigger) | không | không | chủ `spa_migrator`, `SET search_path = pg_catalog, pg_temp` (tên bảng viết `public.`), `REVOKE ALL … FROM PUBLIC`; test catalog S8-04b: chủ, `prosecdef`, `proconfig`, ACL rỗng |
 | Hàm `stock_transfer_pair_check()`, `products_base_unit_guard()` | `SECURITY INVOKER` | chỉ qua trigger | không | không | `search_path` cố định |
 
-`purchase_orders`, `purchase_order_lines` và kind mới của `notifications` sẽ được S8-01b bổ sung vào §2.4.
+Đơn đặt hàng, liên kết sổ → dòng đơn và kind `inventory_alert` chi tiết ở mục 17; quyết định 61–66.
 
 ## 3. Tổ chức
 
@@ -584,6 +587,12 @@ Quyết định S7 (S7-01a):
 58. **Mã phiếu, idempotency, đảo, chuyển kho.** Header `Idempotency-Key` (1–100) + `request_hash`; cùng khóa cùng hash → trả phiếu cũ (200), khác hash → 409 `IDEMPOTENCY_KEY_REUSED` (mã sẵn có ở `booking/appointment-write.service.ts`, `chat/send/outbound.controller.ts`). Đảo: phiếu `reversal` một dòng ngược dấu cho mỗi dòng gốc (`reverses_movement_id`), một lần (unique `reverses_document_id`, `reverses_movement_id`), không đảo phiếu `reversal`, không đảo phiếu có dòng liên kết đơn hàng (409 `REVERSAL_NOT_ALLOWED`, quyết định 61). Chuyển kho: mỗi `line_no` một cặp `transfer_out` (kho nguồn) + `transfer_in` (kho đích), kiểm hoãn ở commit (`stock_transfer_pair_check()`).
 59. **Không phân vùng sổ** (`stock_movements`, `stock_documents`): ước 100k dòng/tenant, và unique một phần (tự trừ, trừ lại, đảo) cùng FK toàn bảng cần bảng không phân vùng; xét lại khi > 50 triệu dòng.
 60. **Kho tổng và phạm vi.** `warehouses.branch_id IS NULL` = kho tổng, chỉ phạm vi `all` thấy/ghi; kho cơ sở: "phủ kho" = `all`, hoặc `branch` có `branch_id` trong cơ sở được gán của quyền đó. `branch_id` bất biến. Phiếu/đơn/cảnh báo/tồn lọc theo kho (phiếu chuyển thấy khi phủ một trong hai kho, ghi/đảo cần phủ cả hai). Cờ gói `inventory` kiểm sau quyền chức năng (403 `INVENTORY_DISABLED`), trước phạm vi.
+61. **Nhận hàng.** Một lần nhận = một `stock_documents` `receipt`, `source = 'purchase_receipt'` qua service ghi sổ (quyết định 55: bước 1 khóa `purchase_orders FOR UPDATE`, rồi khóa các dòng đơn theo id tăng). Mỗi dòng sổ trỏ `purchase_order_line_id`, có lô/hạn; cộng `purchase_order_lines.received_quantity` cùng transaction; vượt số đặt → 422 `RECEIVE_EXCEEDS_ORDERED`, không ghi gì. Sau khi cộng, hệ thống tự chuyển đơn: mọi dòng đủ → `completed`, còn thiếu → `partially_received`. Nhận song song xếp hàng sau khóa đơn. Đảo phiếu có dòng liên kết đơn → 409 `REVERSAL_NOT_ALLOWED` ở S8 (sửa bằng phiếu hủy/kiểm kê); S8-11c thêm kiểm này vào đường đảo của S8-08.
+62. **Tự trừ** (Q-75 mặc định (1a)(2a)(3a)(4a), **chưa xác nhận bởi chủ dự án**). Handler `appointment.completed` v1 (`z.strictObject {appointmentId, customerId, serviceId, branchId}`, **không thêm field**) thêm vào **`Promise.allSettled` hiện có** của `WORKER_SUBSCRIPTIONS` (`apps/api/src/platform/queue/worker.module.ts`). Trong `withTenant`: gói có `inventory`, `auto_deduct_enabled`, và mốc hoàn thành (dòng `appointment_status_history` `to_status = 'completed'`) ≥ `auto_deduct_enabled_at`; thiếu một điều kiện thì bỏ, không ghi gì. INSERT phiếu `auto_deduct` (unique theo lịch) `ON CONFLICT DO NOTHING`; không chèn được = đã xử lý. Kho = kho `is_default` của `branchId`; không có → mỗi sản phẩm định mức một phiếu cần xử lý `no_default_warehouse`. FEFO: lô có tồn > 0, bỏ lô `expiry_date < hôm nay VN`, sắp `expiry_date ASC NULLS LAST, lot_code`; trừ đủ định mức; phần thiếu → `stock_pending_issues` `insufficient_stock`. Đua với phiếu khác làm âm → thử lại cả transaction ≤ 3 lần. Actor `system`; audit `inventory.auto_deducted`. Lịch hẹn không bị khóa, không đổi `version`. Xuất tay gắn lịch (US-INV-07) không bị ràng buộc tự trừ chặn.
+63. **Đối soát 48 giờ và "Trừ lại".** Job `inventory.reconcile` v1 `{slot}` (`slot` = giờ VN `YYYY-MM-DDTHH`), jobId `uuidv5("<tenantId>/inventory-reconcile/<slot>")`, chuỗi tự hẹn mỗi giờ **theo tenant** (mẫu `campaign-tick.job.ts`), khởi động khi bật tự trừ, không hẹn tiếp khi tắt. Xét lịch hoàn thành trong 48 giờ, sau mốc bật, chưa có phiếu `auto_deduct` → chạy cùng hàm quyết định 62. Không có truy vấn liệt kê tenant chéo. "Trừ lại": INSERT `stock_pending_issue_resolutions` `retried` **trước** (unique chặn song song), rồi phiếu `auto_retry` với `pending_issue_id`; kho = kho của phiếu cần xử lý, hoặc kho mặc định hiện tại khi phiếu không có kho. Phải trừ đủ số thiếu (FEFO); không đủ → 409 `INSUFFICIENT_STOCK`, không ghi gì. Bỏ qua: `dismissed` + lý do. Đã giải quyết → 409 `PENDING_ISSUE_RESOLVED`.
+64. **Cảnh báo** (Q-76 mặc định (1a)(2a)(3a), **chưa xác nhận bởi chủ dự án**). Dưới mức: `SUM(stock_balances.quantity)` theo (kho, sản phẩm) < `stock_min_levels.min_quantity`; sắp hết hạn: lô tồn > 0 có `expiry_date <= hôm nay VN + expiry_alert_days`; đã hết hạn: `expiry_date < hôm nay VN`; cộng phiếu cần xử lý đang mở. Job `inventory.alert` v1 `{day}` (`YYYY-MM-DD` VN), jobId `uuidv5("<tenantId>/inventory-alert/<day>")`, chạy 08:00 `Asia/Ho_Chi_Minh` (01:00 UTC), hẹn ngày kế; khởi động idempotent khi lưu mức tối thiểu/ngưỡng hoặc ghi phiếu nhập có hạn dùng. Người nhận: user `active` có `inventory.manage` phủ kho có cảnh báo (tính lại lúc gửi); một `notifications` kind `inventory_alert` mỗi user mỗi ngày (dedupe `inventory_alert:<ngày>`) + push qua module push; nội dung **chỉ số đếm** ("N sản phẩm dưới mức, M lô sắp/đã hết hạn"), không tên sản phẩm (thỏa chế độ riêng tư); 0 cảnh báo → không gửi.
+65. **Cài đặt kho** (`inventory_settings`). Đọc: `inventory.view` hoặc `inventory.manage` ở bất kỳ phạm vi; đổi: `inventory.manage` `all`, audit `inventory.settings_changed`. Bật tự trừ đặt `auto_deduct_enabled_at = now()`; không trừ bù lịch hoàn thành trước mốc.
+66. **Không giá, không bán** (Q-77 (a) mặc định, **chưa xác nhận bởi chủ dự án**; Q-74 (b)). Không cột giá/giá vốn; `sale_issue` chỉ có trong CHECK; không route xuất bán; không sự kiện outbox kho mới, không realtime kho.
 
 Mã audit mới S3 (chỉ id và mã, không nội dung; S3-02/S3-05 thêm vào `apps/api/src/modules/audit/audit-entry.ts`, hiện chưa có): `customer.assignee_added`, `customer.assignee_removed` (đối tượng `customer`; trường `user_id`, `kind`, `mode` = `auto` \| `manual`, `conversation_id`; S3-06a), `quick_reply.changed` (đối tượng `quick_reply`; trường `action`, `branch_id`; S3-08b), `push.subscription_changed` (id, action; không endpoint), `notification_settings.changed` (user_id, khóa đã đổi), `internal_note.deleted` (đối tượng `internal_note`; trường `conversation_id`; S3-07a), `message.recalled_viewed` (đối tượng `message`; trường `conversation_id`; S3-09b). Đổi `inbox.slaMinutes`, `push.privacyMode`, `clinical.consentTextVersion` dùng mã đã có `tenant.settings_changed`.
 
@@ -1053,6 +1062,27 @@ Endpoint/job dự kiến S7; số trong ngoặc là mục của file này. `POST
 | US-CUS-12 nhập khách | `customer_imports`, `customers.source`, `customer_identities` (9), outbox/audit (6) | `GET /api/customers/imports/template`, `POST /api/customers/imports`, `GET /api/customers/imports/:id`, `POST /api/customers/imports/:id/confirm`; job `customer.import`, `customer.file_purge` | `customer-profile.md` S7: Hộp thoại nhập khách từ Excel |
 | US-CUS-13 xuất khách | `customer_exports`, `customers`, `customer_identities`, `customer_tags`, `customer_assignees` (9), outbox/audit (6) | `POST /api/customers/exports`, `GET /api/customers/exports/:id`, `GET /api/customers/exports/:id/download`; job `customer.export`, `customer.file_purge` | `customer-profile.md` S7: Hộp thoại xuất danh sách khách |
 | US-CUS-14 timeline campaign | `campaign_recipients`, `campaigns` (16), `messages` (10), chuỗi gộp `customers` (9) | `GET /api/customers/:id/timeline` (nguồn mục Campaign) | `customer-profile.md` thẻ Lịch sử, bộ lọc Campaign |
+
+### Truy vết story S8 (US-INV-01…14)
+
+Endpoint/job S8; route viết tắt bỏ tiền tố `/api/inventory`; số trong ngoặc là mục của file này. Phạm vi, audit, mã lỗi theo `permissions.md` §7.10/§7.11. Wireframe là mục của `wireframes/inventory.md`.
+
+| Story | Bảng (mục) | Endpoint / job | Wireframe |
+| --- | --- | --- | --- |
+| US-INV-01 bật kho theo gói, quyền | `plans.features` giá trị `inventory` (17, 3), `role_permissions` (4); quyết định 60 | 403 `INVENTORY_DISABLED` trên mọi route kho; quyền `inventory.manage` ở `permissions.md` §2/§3.7 (S8-02) | `inventory.md`: Tổng quan, Cài đặt kho |
+| US-INV-02 sản phẩm, quy đổi | `products`, `product_units` (17); quyết định 56 | `GET`, `POST /products`; `GET`, `PATCH /products/:id`; `POST /products/:id/archive`, `/restore` | `inventory.md`: Sản phẩm |
+| US-INV-03 kho, nhà cung cấp | `warehouses`, `suppliers` (17), `branches` (3); quyết định 60 | `GET`, `POST /warehouses`; `PATCH /warehouses/:id`; `POST /warehouses/:id/archive`, `/restore`; `GET`, `POST /suppliers`; `GET`, `PATCH /suppliers/:id`; `POST /suppliers/:id/archive`, `/restore` | `inventory.md`: Kho, Nhà cung cấp |
+| US-INV-04 ghi sổ kho | `stock_documents`, `stock_movements`, `stock_lots`, `stock_balances` (17); quyết định 54–58 | `POST /documents` (kind `receipt`, `stocktake`, `disposal`, `transfer`; `Idempotency-Key`); `POST /documents/:id/reversal` | `inventory.md`: Phiếu kho |
+| US-INV-05 xem tồn, sổ | `stock_balances`, `stock_lots`, `stock_movements`, `stock_documents` (17); quyết định 60 | `GET /balances`, `/movements`, `/documents`, `/documents/:id` | `inventory.md`: Tồn kho, Phiếu kho |
+| US-INV-06 định mức dịch vụ | `service_material_norm_sets`, `service_material_norms` (17), `services` (14) | `GET`, `PUT /services/:serviceId/norms` | `inventory.md`: Dịch vụ & định mức |
+| US-INV-07 xuất vật tư buổi làm | `stock_documents` kind `consumption`, `stock_movements` (17), `appointments` (14) | `POST /documents` kind `consumption` (`appointmentId` tùy chọn) | `inventory.md`: Phiếu kho, Xuất vật tư từ lịch hẹn |
+| US-INV-08 đơn đặt hàng | `purchase_orders`, `purchase_order_lines`, `stock_movements.purchase_order_line_id` (17); quyết định 61 | `GET`, `POST /purchase-orders`; `GET`, `PATCH /purchase-orders/:id`; `POST /purchase-orders/:id/approve`, `/cancel`, `/close`, `/receipts` | `inventory.md`: Đơn đặt hàng |
+| US-INV-09 tự trừ khi hoàn thành | `inventory_settings`, `stock_documents` `auto_deduct`/`auto_retry`, `stock_pending_issues`, `stock_pending_issue_resolutions` (17), `appointment_status_history` (14); quyết định 62, 63 | consumer outbox `appointment.completed` v1; job `inventory.reconcile`; `GET /pending-issues`; `POST /pending-issues/:id/retry`, `/dismiss`; `GET /appointments/:appointmentId/deduction` | `inventory.md`: Cảnh báo, Xuất vật tư từ lịch hẹn |
+| US-INV-10 cảnh báo tồn, hạn | `stock_min_levels`, `stock_balances`, `stock_lots`, `inventory_settings.expiry_alert_days` (17), `notifications` kind `inventory_alert`, `push_subscriptions` (12); quyết định 64 | `GET`, `PUT /min-levels`; `GET /alerts`; job `inventory.alert`; `inventory.lowStock`, `inventory.expiring` ở `GET /api/dashboard` | `inventory.md`: Cảnh báo, Tổng quan |
+| US-INV-11 giao diện danh mục | `products`, `product_units`, `suppliers`, `warehouses` (17) | route của US-INV-02, US-INV-03 | `inventory.md`: Sản phẩm, Nhà cung cấp, Kho |
+| US-INV-12 giao diện tồn, phiếu | `stock_balances`, `stock_lots`, `stock_documents`, `stock_movements` (17) | route của US-INV-04, US-INV-05 | `inventory.md`: Tồn kho, Phiếu kho |
+| US-INV-13 giao diện định mức, đơn | `service_material_norms`, `purchase_orders`, `purchase_order_lines`, `inventory_settings` (17) | route của US-INV-06, US-INV-08; `GET`, `PUT /settings` | `inventory.md`: Dịch vụ & định mức, Đơn đặt hàng, Cài đặt kho |
+| US-INV-14 KTV ghi vật tư từ lịch | `stock_documents`, `stock_movements`, `service_material_norms` (17), `appointments` (14) | `GET /appointments/:appointmentId/consumption-options`; `POST /appointments/:appointmentId/consumption`; `GET /appointments/:appointmentId/deduction` | `inventory.md`: Xuất vật tư từ lịch hẹn |
 
 ## 12. Chat S3 + push (S3-01; chat: migration 0042 (S3-02a), 0043 (S3-02b); push: migration 0048 (S3-05a))
 
@@ -1739,8 +1769,11 @@ erDiagram
   stock_pending_issues ||--o| stock_pending_issue_resolutions : "xử lý"
   stock_pending_issue_resolutions |o--o| stock_documents : "trừ lại"
   users ||--o{ stock_documents : "người ghi"
-  suppliers ||--o{ purchase_orders : "S8-01b"
-  purchase_orders ||--o{ purchase_order_lines : "S8-01b"
+  suppliers ||--o{ purchase_orders : "đơn đặt hàng"
+  warehouses ||--o{ purchase_orders : "kho nhận"
+  purchase_orders ||--|{ purchase_order_lines : "dòng"
+  products ||--o{ purchase_order_lines : "đặt"
+  purchase_order_lines |o--o{ stock_movements : "nhận hàng"
   products {
     uuid id PK
     text code
@@ -1777,6 +1810,18 @@ erDiagram
     uuid product_id PK
     text lot_code PK
     numeric_14_3 quantity
+  }
+  purchase_orders {
+    uuid id PK
+    text code
+    uuid warehouse_id FK
+    text status
+  }
+  purchase_order_lines {
+    uuid id PK
+    uuid purchase_order_id FK
+    numeric_14_3 ordered_quantity
+    numeric_14_3 received_quantity
   }
 ```
 
@@ -1966,3 +2011,60 @@ Phiếu cần xử lý `open` khi chưa có dòng ở bảng này. GRANT `spa_ap
 ### `appointment_status_history` (bổ sung S8-04a)
 
 Thêm index `appointment_status_history_completed_idx (tenant_id, created_at) WHERE to_status = 'completed'` cho đối soát tự trừ 48 giờ. Không đổi cột, không đổi quyền.
+
+### `purchase_orders` (S8-05)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `code` | text not null | | 1–30; unique `(tenant_id, code)`; app sinh `DH-<yyMMdd giờ VN>-<4 ký tự base32>`, trùng thì sinh lại ≤ 3 lần |
+| `supplier_id` | uuid not null | | FK → `suppliers` |
+| `warehouse_id` | uuid not null | | FK → `warehouses`; kho nhận, **bất biến** |
+| `status` | text not null default 'draft' | = | CHECK `IN ('draft','approved','partially_received','completed','cancelled')`; máy trạng thái dưới |
+| `note` | text null | = | ≤ 1000 |
+| `created_by` | uuid not null | | FK → `users` |
+| `approved_by`, `approved_at` | uuid, timestamptz null | = | FK `approved_by` → `users`; CHECK cặp cùng null/không null; CHECK `status IN ('draft','cancelled') OR approved_at IS NOT NULL` |
+| `cancelled_by`, `cancelled_at`, `cancel_reason` | uuid, timestamptz, text null | = | `cancel_reason` ≤ 500; CHECK `(status = 'cancelled') = (cancelled_at IS NOT NULL)`; CHECK `cancelled_at IS NULL OR (cancelled_by IS NOT NULL AND cancel_reason IS NOT NULL)` (lý do bắt buộc khi hủy) |
+| `closed_short` | boolean not null default false | = | CHECK `NOT closed_short OR (status = 'completed' AND close_reason IS NOT NULL)` ("đóng đơn thiếu") |
+| `close_reason` | text null | = | ≤ 500 |
+| `completed_at` | timestamptz null | = | CHECK `(status = 'completed') = (completed_at IS NOT NULL)` |
+| `version` | int not null default 1 | = | khóa lạc quan; lệch → 409 `VERSION_CONFLICT` |
+
+Unique `(tenant_id, id, warehouse_id)` (đích FK của dòng đơn). Index `(tenant_id, status, created_at DESC, id DESC)`, `(tenant_id, warehouse_id, created_at DESC)`, `(tenant_id, supplier_id)`. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ cột `=`; **không DELETE** (bỏ nháp = hủy). Trigger `refuse_truncate()`.
+
+### `purchase_order_lines` (S8-05)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `purchase_order_id`, `warehouse_id` | uuid not null | | FK `(tenant_id, purchase_order_id, warehouse_id)` → `purchase_orders (tenant_id, id, warehouse_id)`: dòng luôn cùng kho nhận của đơn |
+| `line_no` | smallint not null | | CHECK `BETWEEN 1 AND 100`; unique `(tenant_id, purchase_order_id, line_no)` |
+| `product_id` | uuid not null | | FK → `products`; unique `(tenant_id, purchase_order_id, product_id)` |
+| `ordered_unit` | text not null | = | 1–20; đơn vị nhập lúc đặt |
+| `ordered_unit_factor` | numeric(14,6) not null | = | CHECK `> 0` |
+| `ordered_entered_quantity` | numeric(14,3) not null | = | CHECK `> 0` |
+| `ordered_quantity` | numeric(14,3) not null | = | CHECK `> 0`; theo đơn vị gốc = nhập × hệ số (quyết định 56) |
+| `received_quantity` | numeric(14,3) not null default 0 | = | CHECK `received_quantity >= 0 AND received_quantity <= ordered_quantity`; chỉ đường nhận hàng cộng (quyết định 61) |
+
+Unique `(tenant_id, id, product_id, warehouse_id)` (đích FK của sổ). GRANT `spa_app`: SELECT, INSERT, DELETE (chỉ khi đơn `draft`, API kiểm dưới khóa đơn `FOR UPDATE`); UPDATE chỉ cột `=` (cột đặt chỉ sửa khi `draft`). Trigger `refuse_truncate()`.
+
+### `stock_movements.purchase_order_line_id` (S8-05; bổ sung)
+
+`ALTER TABLE stock_movements ADD COLUMN purchase_order_line_id uuid` null; không sửa dòng cũ (bảng append-only). FK `(tenant_id, purchase_order_line_id, product_id, warehouse_id)` → `purchase_order_lines (tenant_id, id, product_id, warehouse_id)`: dòng sổ khác sản phẩm/kho của dòng đơn không liên kết được. CHECK `purchase_order_line_id IS NULL OR kind = 'receipt'`. Index `(tenant_id, purchase_order_line_id) WHERE purchase_order_line_id IS NOT NULL`. Thêm cột vào GRANT INSERT theo cột của `spa_app`; vẫn REVOKE UPDATE, DELETE.
+
+### `notifications` kind `inventory_alert` (S8-05; bổ sung mục 12)
+
+DROP + ADD CHECK `notifications_kind` (18 giá trị: 17 kind của migration 0076 + `inventory_alert`) và `user_notification_settings_kinds_disabled` (15 giá trị: 14 hiện có + `inventory_alert`), chép danh sách mới nhất trên `origin/dev` khi viết migration (mẫu `0076_s7_campaign_recipient_steps.sql`). `conversation_id` null, `ref_id` null, `dedupe_key = inventory_alert:<YYYY-MM-DD giờ VN>`. Không đổi quyền. Người nhận, nội dung: quyết định 64.
+
+### `plans.features` giá trị `inventory` (S8-02b)
+
+Giá trị mới `inventory` trong `plans.features` (text[] sẵn có); không đổi schema. Gói mặc định và "Dùng thử" không có; seed dev có. Kiểm sau quyền chức năng (quyết định 60).
+
+### Máy trạng thái `purchase_orders.status`
+
+| Từ | Sang | Ai / điều kiện |
+| --- | --- | --- |
+| `draft` | `approved` | `inventory.manage` phủ kho nhận; đơn ≥ 1 dòng; khi `inventory_settings.require_second_approver` bật thì người duyệt ≠ `created_by` (409 `SECOND_APPROVER_REQUIRED`) |
+| `draft`, `approved` | `cancelled` | `inventory.manage` phủ kho nhận; lý do bắt buộc |
+| `approved`, `partially_received` | `partially_received`, `completed` | hệ thống khi nhận hàng (quyết định 61): mọi dòng đủ → `completed`, còn thiếu → `partially_received` |
+| `approved`, `partially_received` | `completed` (`closed_short`) | `inventory.manage` phủ kho nhận; lý do bắt buộc ("đóng đơn thiếu") |
+
+Trạng thái cuối: `completed`, `cancelled`. Chuyển sai → 409 `INVALID_TRANSITION`. Chỉ `draft` sửa được dòng/ghi chú (khác → 409 `PURCHASE_ORDER_NOT_EDITABLE`); sửa dùng `version` (409 `VERSION_CONFLICT`). Kho tổng chỉ phạm vi `all` (quyết định 60).
