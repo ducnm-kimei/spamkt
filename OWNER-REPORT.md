@@ -23,3 +23,9 @@
 ## S7-08c (#1347)
 - Khách mới bị gộp vào hồ sơ cũ (tạo trước khi campaign chạy) không có lượt `new_customer`: sự kiện tới sau khi gộp trả `gone`, tick bỏ hồ sơ đã gộp. → đã chọn: giữ (an toàn hơn, không nhắn lại hồ sơ cũ).
 - Chỉ nguồn `manual` và `zalo` phát `customer.created`; khách `booking` vào campaign qua tick (chậm hơn, tối đa một chu kỳ tick). → đã chọn: giữ nguyên, ghi follow-up nếu cần đường phát sự kiện cho `booking`.
+
+## S7-21c (soát ảnh cuối sprint)
+- Đã chụp ảnh sản phẩm có đăng nhập (6 route mới + `inbox`, `account`; 1280/390 px, sáng/tối: 48 ảnh, 0 lỗi) trên stack dev của worktree; ảnh nằm ở `.ui-shots/s7-21c/`, không vào git. Super Admin và chủ demo dev tạo trong stack riêng của worktree (không đụng project `spamkt`) theo cho phép của chủ dự án 01/12/2026.
+- Đối chiếu bằng mắt hai mẫu (`campaign-su-kien` 1280 sáng, `khach-nhap` 390 tối): bố cục, nhãn và dữ liệu giả đúng; chưa thấy lệch cần sửa. Chưa đối chiếu từng cặp với ảnh demo (`--only demo` chưa chạy), nên **chưa kết luận** hết lệch: chủ dự án xem `.ui-shots/s7-21c/index.html` nếu muốn chắc.
+- Huy hiệu "Insight" nổi ở góc dưới trái ảnh là công cụ dev của Next, không phải giao diện sản phẩm.
+- `.env` của worktree trỏ đường dẫn VAPID kiểu macOS nên stack không lên trên máy Linux này; đã sửa cục bộ (không vào git) sang khóa `vapid-cook2-s3`.
