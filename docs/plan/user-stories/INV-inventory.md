@@ -143,9 +143,10 @@ Quy ước chung:
 **Tiêu chí nghiệm thu**
 - [ ] Bật/tắt trong Cài đặt kho, mặc định **tắt** (Q-75 (3a)); cần `inventory.manage` phạm vi `all` để đổi; audit.
 - [ ] Khi bật: sự kiện `appointment.completed` (hợp đồng phiên bản 1: `appointmentId`, `customerId`, `serviceId`, `branchId`, có test hợp đồng) tạo phiếu xuất tiêu hao theo định mức của dịch vụ vào kho của cơ sở lịch hẹn (kho mặc định của cơ sở), chọn lô theo Q-75 (1a), trừ đủ định mức; phiếu xuất tay gắn lịch là phần dùng thêm, không bị trừ ngược (Q-75 (4a)).
-- [ ] Idempotent: chạy lại cùng sự kiện không trừ hai lần (ràng buộc DB theo lịch, sản phẩm, lô); phiếu xuất tay của US-INV-07 không bị ràng buộc này chặn.
+- [ ] Idempotent: chạy lại cùng sự kiện không trừ hai lần (ràng buộc DB theo lịch, sản phẩm, lô cho dòng tự trừ lần đầu; "Trừ lại" ràng buộc theo phiếu cần xử lý nên nhập lại cùng số lô vẫn trừ lại được); phiếu xuất tay của US-INV-07 không bị ràng buộc này chặn.
 - [ ] Thiếu hàng: lịch **vẫn hoàn thành** (kho không chặn đặt lịch); trừ phần đủ, phần thiếu thành "phiếu cần xử lý" hiện cho Quản lý, xử lý bằng nhập/chuyển rồi bấm "Trừ lại", hoặc bỏ qua kèm lý do (Q-73 (a), Q-75 (2a)).
-- [ ] Không mất sự kiện: pub/sub không giữ sự kiện khi worker tắt nên có đối soát định kỳ (lịch hoàn thành trong 48 giờ chưa có phiếu tự trừ hoặc phiếu cần xử lý thì xử lý lại); handler ghép với handler campaign hiện có của `appointment.completed`, không thay nó (test campaign giữ nguyên kỳ vọng).
+- [ ] Chỉ lịch hoàn thành **sau mốc bật** tự trừ được xét; bật muộn không trừ bù lịch cũ.
+- [ ] Không mất sự kiện: pub/sub không giữ sự kiện khi worker tắt nên có đối soát (lịch hoàn thành trong 48 giờ, sau mốc bật, chưa có phiếu tự trừ hoặc phiếu cần xử lý thì xử lý lại), chạy bằng job theo từng tenant, không liệt kê tenant chéo; handler ghép với handler campaign hiện có của `appointment.completed`, không thay nó (test campaign giữ nguyên kỳ vọng).
 - [ ] Lịch hẹn không đổi trạng thái hay `version` vì kho. Tắt tính năng hoặc gói không có kho: không tạo dòng sổ nào (có test).
 - [ ] Audit với actor hệ thống, chỉ id.
 
@@ -161,6 +162,7 @@ Quy ước chung:
 - [ ] Mỗi ngày 08:00 giờ Việt Nam: một push tổng hợp cho từng user có `inventory.manage` phủ kho có cảnh báo (bất biến 2); không gửi khi không có cảnh báo mới; chế độ riêng tư thì không hiện tên sản phẩm; job idempotent theo ngày.
 - [ ] Tổng quan: mục "Lưu ý hôm nay" thêm "N sản phẩm dưới tồn tối thiểu", "N lô sắp hết hạn" theo phạm vi người xem (demo `Dashboard.tsx`).
 - [ ] Phiếu cần xử lý của US-INV-09 cũng hiện ở danh sách cảnh báo.
+- [ ] Job hằng ngày chạy theo từng tenant (job tự hẹn trong `withTenant`), không có đường liệt kê tenant chéo.
 
 **Ưu tiên:** Should · **Ước lượng:** M
 
@@ -172,6 +174,7 @@ Quy ước chung:
 - [ ] Mục "Sản phẩm & kho" trên menu chỉ hiện khi gói có kho và user có ít nhất một quyền kho; tab theo demo: Sản phẩm, Dịch vụ & định mức, Tồn kho, Phiếu kho, Nhà cung cấp, thêm Đơn đặt hàng và Cài đặt kho (kho, ngưỡng, tự trừ).
 - [ ] Sản phẩm: tìm theo tên/mã, lọc loại, tạo/sửa (đơn vị gốc, quy đổi), lưu trữ/mở lại, huy hiệu "Sắp hết hàng" theo mức tối thiểu; không có ô giá (Q-77 (a)).
 - [ ] Nhà cung cấp và kho: tạo, sửa, lưu trữ; kho tổng chỉ hiện với phạm vi `all`.
+- [ ] Cài đặt kho (bật tự trừ, kho mặc định từng cơ sở, ngưỡng hạn dùng, bắt buộc người khác duyệt) và mức tồn tối thiểu sửa được trên giao diện, đúng quyền.
 - [ ] Nút ghi ẩn khi thiếu quyền; server vẫn là nơi kiểm (403/404 hiện thông báo tiếng Việt).
 - [ ] 1280 px và 390 px, sáng/tối, theo demo (`definition-of-done.md` §7); i18n `vi.json`.
 

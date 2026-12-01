@@ -25,5 +25,5 @@ Nguồn: brief §12 (mô hình dữ liệu chính), cộng §4 (tenant/branch), 
 - `campaign_recipients` lưu trạng thái + lý do bỏ qua; `opt_outs` unique theo khách.
 - `push_subscriptions` theo user, nhiều thiết bị; xóa khi 404/410.
 - Append-only: `audit_logs` (phân vùng tháng), `stock_movements`, `appointment_status_history` — không `updated_at`.
-- Kho (§11): `products`, `warehouses`, `suppliers`, `purchase_orders` + dòng, `stock_movements` (lô, hạn dùng), `stock_balances` (chỉ cập nhật từ movement), `service_boms` — ghi Phase 1 = schema + API skeleton.
+- Kho (§11): `products`, `warehouses`, `suppliers`, `purchase_orders` + dòng, `stock_movements` (lô, hạn dùng), `stock_balances` (chỉ cập nhật từ movement), `service_boms` — làm đầy đủ ở S8 trừ bán hàng/giá (Q-74, 01/12/2026); thêm cài đặt kho, mức tồn tối thiểu, phiếu cần xử lý.
 - Hạ tầng: `tenant_domains`, `tenant_encryption_keys`, `outbox_events`, `refresh_tokens`.

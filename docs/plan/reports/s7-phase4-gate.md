@@ -2,7 +2,7 @@
 
 Mẫu ghi nhận cho Q-68 (a), Q-70 (a) và US-CMP-28 (S7-19). Khi đóng S7, chép mục **Cổng giai đoạn 4** cùng các mục con bên dưới vào `.cook2/S7/OWNER-REPORT.md` (ngoài git), để chủ dự án tiếp tục ghi và xác nhận.
 
-Đây không phải điều kiện đóng task hoặc sprint. Cook không đánh dấu ô kiểm, không kết luận cổng và không tự xác nhận thay chủ dự án. Khi cổng chưa được xác nhận, S8 go-live chờ xác nhận của chủ dự án.
+Đây không phải điều kiện đóng task hoặc sprint. Cook không đánh dấu ô kiểm, không kết luận cổng và không tự xác nhận thay chủ dự án. Khi cổng chưa được xác nhận, S9 go-live (trước 01/12/2026 đánh số S8) chờ xác nhận của chủ dự án.
 
 Không ghi tên khách, SĐT, nội dung tin, tên Zalo hoặc Zalo ID vào mẫu, sổ theo dõi hay ảnh chụp dùng làm bằng chứng. Chỉ dùng slug tenant và 4 ký tự cuối của mã tài khoản kênh.
 

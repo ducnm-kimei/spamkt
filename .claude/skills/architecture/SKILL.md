@@ -18,5 +18,5 @@ Bảng "Quyết định" trong `docs/plan/architecture.md` §8 (TypeScript monor
 - Mọi tin gửi qua hàng đợi theo tài khoản có rate limit và ưu tiên.
 - RLS + `withTenant` cho mọi đường truy cập, kể cả job và gateway.
 - Audit log và sự kiện miền qua outbox cùng transaction.
-- Phase 2 (mobile, FCM/APNs, kho đầy đủ, Zalo OA) gắn vào không phải sửa lõi.
+- Phase 2 (mobile, FCM/APNs, bán hàng tại quầy + giá vốn, Zalo OA) gắn vào không phải sửa lõi; kho đầy đủ trừ bán hàng làm ở S8 (Q-74).
 - Dữ liệu và server ở Việt Nam.
