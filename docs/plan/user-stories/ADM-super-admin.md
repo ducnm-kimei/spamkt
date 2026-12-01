@@ -50,7 +50,7 @@ Super Admin là nhân sự của nhà cung cấp phần mềm, không thuộc te
 - [ ] Thêm/gỡ hostname (chuẩn hóa chữ thường, kiểm định dạng như ràng buộc `tenant_domains_hostname_canonical`); trùng với tenant khác → `DOMAIN_TAKEN`.
 - [ ] Không gỡ được subdomain mặc định `<slug>.<domain gốc>`.
 - [ ] Sau khi gán/gỡ, cache phân giải tenant theo host được xóa ở mọi instance (pub/sub), host bị gỡ trả 404 ngay.
-- [ ] Cấp chứng chỉ TLS cho tên miền riêng (Caddy on-demand TLS) **ngoài phạm vi S1** (S8, cần Q-03/Q-04).
+- [ ] Cấp chứng chỉ TLS cho tên miền riêng (Caddy on-demand TLS) **ngoài phạm vi S1** (S9, cần Q-03/Q-04).
 
 **Ưu tiên:** Should · **Ước lượng:** S
 

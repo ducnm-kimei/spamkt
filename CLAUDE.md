@@ -55,7 +55,7 @@ Mọi lệnh chạy trong Docker (macOS dùng OrbStack). Máy host chỉ cần D
 6. **Mọi tin gửi đi qua hàng đợi theo tài khoản Zalo** (§6, §10). Tuần tự, rate limit theo tin/giờ và tin/ngày, độ trễ ngẫu nhiên; tin chat tay ưu tiên hơn tin campaign. Không có đường gửi nào bỏ qua hàng đợi. Campaign kiểm ở server: khung giờ cho phép, tần suất tối đa mỗi khách, danh sách không nhận (`opt_outs`), bỏ qua khách đang có hội thoại mở hoặc vừa được nhắn tay trong 24h, hạn mức thấp hơn cho khách chưa kết bạn, tự tạm dừng khi tỉ lệ lỗi vượt ngưỡng. Chỉ gửi cho khách có trong CRM; không có tính năng nhập danh sách số lạ để nhắn.
 7. **Dữ liệu nhạy cảm** (§7, §13). Cookie/phiên Zalo mã hóa AES-256-GCM (khóa từ secret/KMS qua `KeyProvider`), cột có hậu tố `_enc`. Dữ liệu da/sức khỏe (tình trạng da, dị ứng, chống chỉ định, ghi chú bác sỹ, ảnh trước/sau) có quyền riêng, **ghi log mỗi lần xem**, cần đồng ý của khách (`consents`). SĐT hiển thị dạng che (`09xx xxx 123`) nếu không có quyền xem đầy đủ. Không log cookie, token, mật khẩu, SĐT đầy đủ hay dữ liệu da/sức khỏe. Push trên màn hình khóa không hiện nội dung khi tenant bật chế độ riêng tư.
 8. **Audit log append-only, cùng transaction** (§5, §13). Ghi qua outbox trong cùng transaction với thao tác gốc; `REVOKE UPDATE, DELETE` khỏi `spa_app` + trigger chặn sửa; phân vùng theo tháng. Bắt buộc log: đổi quyền/role, kết nối/gỡ Zalo, xem dữ liệu da/sức khỏe, xuất danh sách khách, xóa hội thoại, đăng nhập, đổi cấu hình campaign.
-9. **Tồn kho = tổng phiếu nhập/xuất** (§11). `stock_movement` là sổ cái append-only; `stock_balance` chỉ được cập nhật từ movement, không có API sửa tay số tồn. Phase 1 chỉ có schema + API skeleton.
+9. **Tồn kho = tổng phiếu nhập/xuất** (§11). `stock_movement` là sổ cái append-only; `stock_balance` chỉ được cập nhật từ movement, không có API sửa tay số tồn. Kho đầy đủ trừ bán hàng làm ở S8 (chủ dự án chốt 01/12/2026, `open-questions.md` Q-74).
 10. **Dữ liệu ở Việt Nam, test không gọi dịch vụ thật** (§13). Server, DB, object storage đặt tại Việt Nam. Test và agent không gọi Zalo thật (dùng `FakeChannel`); spike Zalo chỉ dùng tài khoản thử nghiệm. Lưu UTC, hiển thị `Asia/Ho_Chi_Minh`.
 
 ## Nguyên tắc thiết kế
@@ -63,17 +63,17 @@ Mọi lệnh chạy trong Docker (macOS dùng OrbStack). Máy host chỉ cần D
 - **Multi-tenant 2 cấp** (§4): Tenant = thương hiệu spa, Branch = cơ sở. Khách thuộc tenant, có "cơ sở chính" và lịch sử ở cơ sở khác. Một user có role khác nhau ở từng cơ sở (`user_branch_roles`). Mỗi cơ sở kết nối đúng 1 tài khoản Zalo, nhưng schema giữ quan hệ 1–n và giới hạn bằng cấu hình.
 - **Khách hàng**: một hồ sơ duy nhất trong tenant, `customers` 1–n `customer_identities` (SĐT, Zalo ID); gộp trùng theo SĐT / Zalo ID (§7). Custom field lưu JSONB.
 - **Lịch hẹn**: máy trạng thái §8 (Chờ duyệt → Đề xuất giờ khác / Đã xác nhận / Từ chối → Đã check-in → Đang làm → Hoàn thành / Đã hủy / Vắng mặt), lưu `appointment_status_history`. Giữ chỗ tạm 15 phút khi khách chọn giờ. Khả dụng = ca làm − lịch đã nhận − nghỉ − thời gian dọn phòng. Sửa lịch dùng khóa lạc quan theo `version`. Tự duyệt thiết kế sẵn nhưng mặc định tắt.
-- **Sự kiện miền** (`appointment.completed`, `message.received`, …) phát qua outbox để campaign theo sự kiện và kho (Phase 2) gắn vào mà không sửa lõi.
+- **Sự kiện miền** (`appointment.completed`, `message.received`, …) phát qua outbox để campaign theo sự kiện và kho (S8: tự trừ vật tư) gắn vào mà không sửa lõi.
 - **Hiệu năng** (§2, §13): phân trang cursor, virtual list 30–50 tin/lần, optimistic UI khi gửi; tin khách gửi hiện trên dashboard < 2 giây p95, push < 5 giây; API p95 < 300 ms; mở PWA < 2 giây trên 4G.
 - Khóa chính UUID v7. Mọi bảng nghiệp vụ có `tenant_id`, `created_at`, `updated_at`; bảng thuộc cơ sở có `branch_id`. Bảng `messages` partition theo tháng.
 
 ## Phạm vi theo phase (§1)
 
-- **Phase 1 (Web + PWA):** đăng nhập, multi-tenant, RBAC + custom role; chat Zalo (zca) + Web Push; CRM khách hàng; đặt lịch qua link + duyệt; lịch làm việc KTV/bác sỹ; campaign cơ bản (broadcast, theo sự kiện, drip, tái kích hoạt); kho chỉ có schema + API skeleton; Super Admin (tenant, gói cước theo số cơ sở, sức khỏe phiên Zalo).
+- **Phase 1 (Web + PWA):** đăng nhập, multi-tenant, RBAC + custom role; chat Zalo (zca) + Web Push; CRM khách hàng; đặt lịch qua link + duyệt; lịch làm việc KTV/bác sỹ; campaign cơ bản (broadcast, theo sự kiện, drip, tái kích hoạt); kho (S8, Q-74: sản phẩm, kho, nhà cung cấp, đơn đặt hàng, phiếu kho, tồn, định mức + tự trừ, cảnh báo, giao diện; không bán hàng/thu tiền); Super Admin (tenant, gói cước theo số cơ sở, sức khỏe phiên Zalo).
 - **Ngoài phạm vi Phase 1:** thanh toán online, POS, hoa hồng, kế toán.
-- **Phase 2:** app React Native (nhân viên + khách hàng), push FCM/APNs, kho đầy đủ, Zalo OA/ZNS, A/B test campaign, check-in ca, tích điểm, thanh toán.
+- **Phase 2:** app React Native (nhân viên + khách hàng), push FCM/APNs, bán sản phẩm tại quầy + giá vốn FIFO, Zalo OA/ZNS, A/B test campaign, check-in ca, tích điểm, thanh toán.
 
-Không triển khai sớm tính năng Phase 2. Tuy vậy, lõi phải gắn được chúng vào sau mà không sửa lại (ví dụ: `MessagingChannel` chừa `zalo_oa`; quyền `inventory.*` có sẵn trong danh mục).
+Không triển khai sớm tính năng Phase 2. Tuy vậy, lõi phải gắn được chúng vào sau mà không sửa lại (ví dụ: `MessagingChannel` chừa `zalo_oa`; sổ kho chừa loại xuất bán).
 
 ## Câu hỏi còn mở
 

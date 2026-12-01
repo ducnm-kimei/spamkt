@@ -197,14 +197,14 @@ Chữ của demo dùng làm chuẩn **khi cùng nghĩa**; khác nghĩa thì gi�
 | `demo/pages/Appointments.tsx` `Shifts` | lịch làm việc 7 ngày, nghỉ, khả dụng | S5 | |
 | `demo/pages/Campaigns.tsx` | 4 loại campaign, số liệu, drip, trình tạo 6 bước, hàng rào an toàn | S6, S7 | hàng rào hiện chỉ đọc (server áp, không có công tắc; C-13) |
 | `demo/pages/Dashboard.tsx` `Reports` | Báo cáo | Q-30 | chỉ phần không cần doanh thu |
-| `demo/pages/Inventory.tsx` | — | Phase 2 (C-2) | Phase 1 chỉ schema + API skeleton (S8) |
+| `demo/pages/Inventory.tsx` | — | S8 (Q-74, 01/12/2026) | Giao diện kho làm ở S8-14…S8-17; "Bán sản phẩm" và giá vẫn Phase 2 |
 
 ## 9. Không áp dụng (C)
 
 | # | Trong demo | Lý do | Nguồn |
 | --- | --- | --- | --- |
 | C-1 | "Bán sản phẩm", "Ghi nhận thanh toán & trừ kho", tổng tiền | POS và thanh toán ngoài phạm vi Phase 1 | brief §1, CLAUDE.md "Phạm vi theo phase" |
-| C-2 | Màn "Sản phẩm & kho" (sản phẩm, dịch vụ/gói, tồn/lô/hạn dùng, phiếu nhập/xuất/chuyển/kiểm kê, nhà cung cấp), mục "Sản phẩm" ở thanh dưới mobile, cảnh báo "3 sản phẩm dưới mức tối thiểu" | Phase 1 kho chỉ có schema + API skeleton, chưa làm giao diện | brief §11, bất biến 9 |
+| C-2 | Màn "Sản phẩm & kho" (sản phẩm, dịch vụ/gói, tồn/lô/hạn dùng, phiếu nhập/xuất/chuyển/kiểm kê, nhà cung cấp), mục "Sản phẩm" ở thanh dưới mobile, cảnh báo "3 sản phẩm dưới mức tối thiểu" | Đã chuyển sang làm ở S8 (Q-74, 01/12/2026): S8-14…S8-17; "Bán sản phẩm" và giá vẫn không làm | `open-questions.md` Q-74, bất biến 9 |
 | C-3 | "Tổng chi tiêu" của khách, "Doanh thu dự kiến", báo cáo doanh thu theo dịch vụ/cơ sở/chuyên viên, "Mua <sản phẩm>" trong lịch sử | cần dữ liệu thanh toán/POS; xem Q-29, Q-30 nếu muốn số ước tính | brief §1 |
 | C-4 | Chọn "vai trò demo" ở đăng nhập/topbar, mật khẩu điền sẵn, nhãn "BẢN DEMO", "Giả lập tin khách mới", "Đặt lại dữ liệu demo", nút "?" kịch bản demo, chân "Dữ liệu mô phỏng", mã QR giả, ảnh giả | chỉ để trình diễn | `docs/design/README.md` |
 | C-5 | Kiểm quyền/phạm vi ở trình duyệt (`canSee`, `canManage`, `phone()` theo vai trò; thông báo "Bạn không có quyền…" sau khi bấm) | quyền và phạm vi kiểm ở server; giao diện chỉ ẩn nút theo `/api/me`, lỗi 403/404 từ API | bất biến 1, 2 |

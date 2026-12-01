@@ -20,7 +20,7 @@ Tài liệu gốc: `docs/brief/brief-spa-marketing-2026-10-17.md`. Đọc mục 
 | BKG | Đặt lịch qua link, duyệt, trạng thái, nhắc lịch, tại spa | §8 |
 | SHF | Ca làm, khả dụng, kỹ năng, tài nguyên, lưới lịch | §9 |
 | CMP | Campaign: broadcast, sự kiện, drip, tái kích hoạt, báo cáo | §10 |
-| INV | Kho (Phase 1 chỉ schema + API skeleton) | §11 |
+| INV | Kho (S8: đầy đủ trừ bán hàng, Q-74) | §11 |
 | AUD | Audit log | §5, §13 |
 
 ## File đầu ra

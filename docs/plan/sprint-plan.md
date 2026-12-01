@@ -1,10 +1,10 @@
 # Kế hoạch sprint Phase 1
 
-Brief: §1, §14 · Trạng thái: nháp · Cập nhật: 2026-11-08 (chuẩn hình ảnh theo demo), 2026-11-14 (S4), 2026-11-24 (S6), 2026-11-26 (S7), 2026-11-27 (đóng S6)
+Brief: §1, §14 · Trạng thái: nháp · Cập nhật: 2026-11-08 (chuẩn hình ảnh theo demo), 2026-11-14 (S4), 2026-11-24 (S6), 2026-11-26 (S7), 2026-11-27 (đóng S6), 2026-12-01 (thêm S8 kho; sprint Hoàn thiện đổi số thành S9)
 
 Code do Claude + Codex thực hiện tự động theo `docs/plan/workflow/agent-workflow.md`; chủ dự án duyệt PR và điều khiển từ app Claude. **Sprint là nhóm task theo thứ tự**, chạy bằng `make cook T=<sprint>`; task chi tiết của từng sprint ở `docs/plan/tasks/<sprint>.md` (S0 đã có). Mốc thời gian thật phụ thuộc tốc độ duyệt PR nhạy cảm và PoC với spa thật.
 
-Story ID cấp theo skill `user-story` (S1…S7 đã có; S8 cấp khi viết story); bảng dưới dùng mã module.
+Story ID cấp theo skill `user-story` (S1…S8 đã có; S9 cấp khi viết story); bảng dưới dùng mã module.
 
 | Sprint | Giai đoạn brief §14 | Mục tiêu demo được | Module | Phụ thuộc |
 | --- | --- | --- | --- | --- |
@@ -16,17 +16,18 @@ Story ID cấp theo skill `user-story` (S1…S7 đã có; S8 cấp khi viết st
 | S5 | 3. Đặt lịch + ca làm | Mẫu ca, xếp ca, nghỉ/đổi ca (đổi ca của chính mình, Q-45), kỹ năng trên lưới (dữ liệu kỹ năng có từ S4), lưới lịch kéo-thả, khả dụng trừ ca/nghỉ (cờ `use_shifts` theo cơ sở), nhắc lịch 24h/2h, "Đã nhận", "lịch của tôi hôm nay", Tổng quan rút gọn (Q-29 (a)), Báo cáo (Q-30 (a)). Story: US-SHF-01…12, US-BKG-19…21; task: `tasks/S5.md` (17 task) | SHF, BKG | S4; Q-45…Q-48 chọn theo đề xuất 20/11; tự nhận lịch chưa gán (Q-46) hoãn |
 | S6 | 4. Campaign | Segment động, broadcast (một cơ sở + một Zalo, duyệt tuỳ chọn), quy tắc bảo vệ kiểm ở server hai lần (khung giờ, tần suất, opt-out "dừng", bỏ hội thoại mở / liên hệ 24h, chỉ khách có hội thoại trên Zalo gửi, hạn mức chưa kết bạn), mọi tin qua `send-<id>` ưu tiên thấp nhất, tự tạm dừng (lỗi vượt ngưỡng, kênh rớt, tenant tạm ngưng); campaign bật theo gói, tắt cho spa thật tới khi có số đo Q-01. Story: US-CMP-01…16; task: `tasks/S6.md` (16 task). **Đã đóng 27/11/2026**: 16 task `done` + sửa cổng S6-17 (#1254), cổng sprint xanh trên `3f7dcf7`; việc để sau là issue GitHub; campaign vẫn chưa bật cho spa thật (Q-01) | CMP | S3, S5; Q-01 (số đo) chặn bật cho spa thật, không chặn code; Q-49…Q-57 mở, mặc định theo đề xuất |
 | S7 | 4. Campaign | Campaign theo sự kiện (lịch hoàn thành, sinh nhật, khách mới) + drip + tái kích hoạt trên cùng máy trạng thái, quy tắc bảo vệ và hàng đợi của S6 (lượt người nhận idempotent, bộ lập lịch hằng ngày theo campaign, ngày kết thúc), báo cáo (gửi, lỗi, trả lời, lịch phát sinh qua `booking_links.campaign_id`), import/export Excel khách (`customer.import` mới, SĐT che trong file), campaign trên timeline khách, số liệu pilot cho cổng giai đoạn 4. Story: US-CMP-17…28, US-CUS-12…14; task: `tasks/S7.md` (21 task; US-CMP-26 ảnh và US-CMP-27 kết bạn/`findUser` ở mục Hoãn, chờ PoC). Kế hoạch 26/11 chờ chủ dự án merge, chưa mở luồng code | CMP, CUS | S6 (S7-03 cần S6-15 `done` + cổng sprint S6 xanh; web cần S6-13, S6-16); Q-58…Q-70 chốt theo đề xuất (26/11); code chạy `cook2-xc` model `gpt-6.1-sol`, Claude lập kế hoạch và review; Q-49, Q-50, Q-56 chờ PoC; Q-01 chặn bật cho spa thật, không chặn code; Q-68 cổng giai đoạn 4 do chủ dự án xác nhận |
-| S8 | 5. Hoàn thiện | Schema + API skeleton kho, kiểm thử tải chat, bảo mật, onboarding cài PWA, tài liệu vận hành, go-live 3–5 spa | INV, tất cả | S7 |
+| S8 | 5. Hoàn thiện (kho làm sớm, Q-74) | Kho đầy đủ trừ bán hàng (chủ dự án chốt 01/12/2026, Q-74 (b)): sản phẩm + quy đổi đơn vị, kho theo cơ sở + kho tổng, nhà cung cấp, đơn đặt hàng (nháp → đã duyệt → nhận một phần → hoàn tất), sổ kho append-only (nhập, xuất tiêu hao, chuyển, kiểm kê, hủy, đảo), lô + hạn dùng, tồn = tổng sổ, định mức vật tư theo dịch vụ + tự trừ khi lịch hoàn thành, cảnh báo tồn thấp/sắp hết hạn + push theo quyền, giao diện "Sản phẩm & kho" theo demo `Inventory.tsx`; kho bật theo gói. Không bán tại quầy, thu tiền, giá vốn FIFO. Story: US-INV-01…14; task: `tasks/S8.md` (18 task). Chạy **song song** trong khi chờ S7 (rủi ro và cách giảm ở đầu file task) | INV | S4 (dịch vụ, `appointment.completed`), S5 (Tổng quan, Lịch của tôi), nền tảng S1/S3 (push); không phụ thuộc task S7 chưa xong; Q-71, Q-73, Q-75…Q-77 mở, mặc định theo đề xuất |
+| S9 | 5. Hoàn thiện | Kiểm thử tải chat, bảo mật, onboarding cài PWA, tài liệu vận hành, go-live 3–5 spa (trước 01/12/2026 đánh số S8) | tất cả | S7, S8 |
 
 **Cổng qua giai đoạn (§14):** S0 — spike chạy ổn 7 ngày với 1 spa thật, không mất tin; S1 — kiểm thử phân quyền đạt (task S1-22 xanh + chủ dự án xác nhận báo cáo); S3 — spa pilot dùng chat hằng ngày; S5 — không trùng lịch trong pilot; S7 — không tài khoản pilot nào bị hạn chế.
 
 **Rủi ro chung:** zca-js bị chặn/đổi giao thức (§3); push iOS phụ thuộc nhân viên cài PWA đúng; Chrome có thể đánh dấu thông báo là rác mà server không biết (`web-push-wsm/REPORT.md` §2.4); danh mục quyền phình to nếu không chốt sớm; hạn mức gửi cho khách chưa kết bạn chưa đo.
 
-**Backlog Phase 2:** app React Native (nhân viên + khách hàng), FCM/APNs, kho đầy đủ, Zalo OA/ZNS, A/B test, check-in ca, tích điểm, thanh toán.
+**Backlog Phase 2:** app React Native (nhân viên + khách hàng), FCM/APNs, bán sản phẩm tại quầy + giá vốn FIFO (phần còn lại của kho đã làm ở S8, Q-74), Zalo OA/ZNS, A/B test, check-in ca, tích điểm, thanh toán.
 
 ## Chuẩn hình ảnh: demo đã duyệt
 
-**Quy tắc (chủ dự án, 08/11/2026):** mọi task có giao diện từ S3 tới S7 (và S8) dùng `docs/design/demo/` làm chuẩn hình ảnh: task ghi trang demo tương ứng trong **Tham chiếu**, wireframe vẽ trong khung `wireframes/app-shell.md`, PR đính ảnh 1280 px và 390 px cạnh demo (`workflow/definition-of-done.md` §7). Demo chỉ quyết định cách trình bày; quyền, phạm vi, trạng thái và dữ liệu theo bất biến `CLAUDE.md` và user story. Mục (C) của `reports/ui-demo-gap.md` không làm. Khi viết story/task cho S4+ (skill `sprint-plan`, `user-story`, `wireframe`), đối chiếu trang demo trước và ghi chỗ khác vào `open-questions.md` thay vì tự chọn.
+**Quy tắc (chủ dự án, 08/11/2026):** mọi task có giao diện từ S3 tới S9 dùng `docs/design/demo/` làm chuẩn hình ảnh: task ghi trang demo tương ứng trong **Tham chiếu**, wireframe vẽ trong khung `wireframes/app-shell.md`, PR đính ảnh 1280 px và 390 px cạnh demo (`workflow/definition-of-done.md` §7). Demo chỉ quyết định cách trình bày; quyền, phạm vi, trạng thái và dữ liệu theo bất biến `CLAUDE.md` và user story. Mục (C) của `reports/ui-demo-gap.md` không làm. Khi viết story/task cho S4+ (skill `sprint-plan`, `user-story`, `wireframe`), đối chiếu trang demo trước và ghi chỗ khác vào `open-questions.md` thay vì tự chọn.
 
 | Trang demo (`docs/design/demo/src/`; màn ở `pages/`) | Màn sản phẩm | Sprint |
 | --- | --- | --- |
@@ -41,4 +42,4 @@ Story ID cấp theo skill `user-story` (S1…S7 đã có; S8 cấp khi viết st
 | `Campaigns.tsx` | campaign: broadcast, theo sự kiện, drip, tái kích hoạt, trình tạo, hàng rào (chỉ đọc) | S6 (danh sách, chi tiết, trình tạo broadcast, segment: S6-12, S6-13), S7 (sự kiện, drip, tái kích hoạt, số liệu phản hồi/đặt lịch) |
 | `Dashboard.tsx` (`Dashboard`) | Tổng quan | S5 (S5-15, bản rút gọn, Q-29) |
 | `Dashboard.tsx` (`Reports`) | Báo cáo | S5 (S5-15, bản rút gọn, Q-30), báo cáo phản hồi (S3-16), campaign (S7) |
-| `Inventory.tsx` | sản phẩm & kho, bán hàng | không làm giao diện Phase 1: S8 chỉ schema + API skeleton (brief §11); bán hàng/thu tiền Phase 2 |
+| `Inventory.tsx` | sản phẩm & kho (Sản phẩm, Dịch vụ & định mức, Tồn kho, Phiếu kho, Nhà cung cấp) + đơn đặt hàng | S8 (S8-14…S8-17, Q-74); nút/phiếu "Bán sản phẩm", giá bán/giá vốn không làm (Phase 2, Q-77) |

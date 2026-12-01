@@ -63,7 +63,7 @@ Mục đích: nhà cung cấp tạo và quản lý tenant, gói cước, tên mi
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ Tên miền                                                                   [+ Thêm tên miền] │
 │   hoamai.<gốc>        Mặc định                                                               │
-│   [7] hoamai.vn       Thêm 15/10   TLS: cấu hình ở S8                        [Gỡ]            │
+│   [7] hoamai.vn       Thêm 15/10   TLS: cấu hình ở S9                        [Gỡ]            │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ Chủ sở hữu                                                                                   │
 │   [8] 1 chủ sở hữu đang hoạt động · 0 chờ kích hoạt       [Tạo lại link kích hoạt]           │

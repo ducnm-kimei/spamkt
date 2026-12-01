@@ -321,7 +321,7 @@ gh api -X POST repos/ducnm-kimei/spamkt/rulesets --input docs/plan/workflow/gith
 
 Luật áp cho `main` và `dev`: cấm xóa nhánh, cấm force push, bắt buộc đi qua PR, (CI GitHub đã tắt 23/10/2026; repo private gói Free không có ruleset, nên các luật này giữ bằng quy trình và `cook-merge-check.sh`.) Số người duyệt tối thiểu là 0, vì điều phối viên merge bằng chính tài khoản của chủ dự án; PR nhạy cảm được chặn bằng nhãn `needs-owner` theo quy trình, không bằng luật GitHub.
 
-**b. Nhãn PR:** `needs-owner`, `sprint:S0`…`sprint:S8`, `blocked`, `stacked`, `follow-up`, `owner-spot-check`, `process`, `cook-status` (issue tiến độ), `risk:R0`…`risk:R3`, `too-large`.
+**b. Nhãn PR:** `needs-owner`, `sprint:S0`…`sprint:S9`, `blocked`, `stacked`, `follow-up`, `owner-spot-check`, `process`, `cook-status` (issue tiến độ), `risk:R0`…`risk:R3`, `too-large`.
 
 **c. Thông báo về điện thoại**
 1. Cài app **Claude** trên điện thoại (iOS/Android), đăng nhập **cùng tài khoản** với Claude Code, cho phép thông báo.
