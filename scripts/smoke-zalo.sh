@@ -41,6 +41,8 @@
 #   S6-15f: then SMOKE_MODE=e2e-setup-s6 (campaign plan, staff and an assigned customer thread):
 #   60 the S6 driver setup; S6-15g campaign browser flow: 61 s6-login, 62 s6-segment,
 #   63 s6-campaign, 64 s6-approve, 65 s6-send, 66 s6-reply, 67 s6-stop, 68 s6-label.
+#   S7-20c: 70 S7 setup; 71 s7-login, 72 s7-campaign, 73 s7-approve, 74 s7-complete,
+#   75 s7-send, 76 s7-reply, 77 s7-import, 78 s7-export; 79 advance watcher, 80 XLSX verify.
 #   Always afterwards: handoffs and the push record removed, the e2e worker removed and the dev
 #   worker started again (also after a failure, with the e2e worker's last log lines printed: codes,
 #   no secrets).
@@ -56,7 +58,7 @@ SCRIPTED_DIR=/data/scripted-zca
 SEAMS='^(apps/zalo-gateway/|apps/api/src/modules/(campaign|channel|chat)/|apps/api/src/platform/queue/worker\.module\.ts$|packages/shared/src/(messaging|zalo-streams|channel-accounts)\.ts$)'
 if [ "${1:-}" = --seams ]; then printf '%s\n' "$SEAMS"; exit 0; fi
 # The UI of the Zalo flow and the e2e itself (one source of truth for cook2 verify.sh).
-E2E_PATHS='^(apps/web/(components/(channel|inbox|appointments|public-booking|settings/booking|settings/shifts|shifts|my-day|campaign)/|lib/(channel|inbox|appointments|public-booking|booking|shift|shifts|my-day|campaign)/|app/(\(main\)/\(app\)/(hop-chat|lich-hen|lich-lam-viec|lich-cua-toi|campaign|cai-dat/(kenh-zalo|dat-lich|ca-lam|campaign))|dat-lich)/|messages/vi\.json$)|scripts/e2e-zalo/|deploy/docker/e2e-zalo\.Dockerfile$)'
+E2E_PATHS='^(apps/web/(components/(channel|inbox|appointments|public-booking|settings/booking|settings/shifts|shifts|my-day|campaign|customers)/|lib/(channel|inbox|appointments|public-booking|booking|shift|shifts|my-day|campaign|customers)/|app/(\(main\)/\(app\)/(hop-chat|lich-hen|lich-lam-viec|lich-cua-toi|campaign|khach-hang|cai-dat/(kenh-zalo|dat-lich|ca-lam|campaign))|dat-lich)/|messages/vi\.json$)|scripts/e2e-zalo/|deploy/docker/e2e-zalo\.Dockerfile$)'
 if [ "${1:-}" = --e2e-paths ]; then printf '%s\n' "$E2E_PATHS"; exit 0; fi
 E2E=
 case "${1:-}" in
@@ -83,17 +85,26 @@ if [ -n "$running" ] && [ "${SMOKE_REPLACE_GATEWAY:-}" != 1 ]; then
 fi
 
 E2E_OUT=
+E2E_COMPOSE_OVERRIDE=
 HANDOFF=
 S3_HANDOFF=
 S4_HANDOFF=
 S5_HANDOFF=
 S5B_HANDOFF=
 S6_HANDOFF=
+S7_HANDOFF=
+S7_WATCHER_PID=
+S7_ADVANCE_CONTAINER="${project}-s7-advance"
 RECORD=
 E2E_WORKER="${project}-e2e-worker"
 WORKER_SWAPPED=
 cleanup() {
   status=$?
+  if [ -n "$S7_WATCHER_PID" ]; then
+    kill "$S7_WATCHER_PID" >/dev/null 2>&1 || true
+    wait "$S7_WATCHER_PID" 2>/dev/null || true
+    docker rm -f "$S7_ADVANCE_CONTAINER" >/dev/null 2>&1 || true
+  fi
   [ -z "$E2E_OUT" ] || rm -f "$E2E_OUT"
   if [ "$status" -ne 0 ]; then
     printf 'smoke-zalo: last gateway / worker log lines:\n' >&2
@@ -110,18 +121,36 @@ cleanup() {
     $COMPOSE run --rm --no-deps -v "${project}_zalodata:/zalodata" --entrypoint rm worker \
       -f "$HANDOFF" "$HANDOFF.tmp" "$S3_HANDOFF" "$S3_HANDOFF.tmp" \
       "$S4_HANDOFF" "$S4_HANDOFF.tmp" "$S5_HANDOFF" "$S5_HANDOFF.tmp" "$S5B_HANDOFF" "$S5B_HANDOFF.tmp" \
-      "$S6_HANDOFF" "$S6_HANDOFF.tmp" "$RECORD" "$RECORD.ready" >/dev/null 2>&1 || true
+      "$S6_HANDOFF" "$S6_HANDOFF.tmp" "$S7_HANDOFF" "$S7_HANDOFF.tmp" \
+      "${S7_HANDOFF%.json}-import.xlsx" "${S7_HANDOFF%.json}-import.xlsx.tmp" \
+      "${S7_HANDOFF%.json}-export.xlsx" "${S7_HANDOFF%.json}-export.xlsx.tmp" \
+      "${S7_HANDOFF%.json}-advance.req" "${S7_HANDOFF%.json}-advance.req.tmp" \
+      "${S7_HANDOFF%.json}-advance.done" "${S7_HANDOFF%.json}-advance.done.tmp" \
+      "$RECORD" "$RECORD.ready" >/dev/null 2>&1 || true
     $COMPOSE up -d worker >/dev/null 2>&1 ||
       printf 'smoke-zalo: could not start the dev worker again (make up)\n' >&2
   fi
   $COMPOSE --profile zalo rm -sf zalo-gateway >/dev/null 2>&1 || true
+  [ -z "$E2E_COMPOSE_OVERRIDE" ] || rm -f "$E2E_COMPOSE_OVERRIDE"
   exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
+if [ -n "$E2E" ]; then
+  E2E_COMPOSE_OVERRIDE=$(mktemp "${TMPDIR:-/tmp}/e2e-zalo-compose.XXXXXX") || fail 1 "cannot create a temporary Compose override"
+  # Signed download URLs must use the endpoint reachable from the browser container.
+  printf '%s\n' 'services:' '  api:' '    environment:' '      STORAGE_PUBLIC_ENDPOINT: http://minio:9000' >"$E2E_COMPOSE_OVERRIDE" ||
+    fail 1 "cannot write the temporary Compose override"
+  COMPOSE="$COMPOSE -f compose.yaml -f $E2E_COMPOSE_OVERRIDE"
+  export COMPOSE
+fi
+
 log "project $project: starting the dev stack"
 $COMPOSE up -d --build --wait --renew-anon-volumes || fail 3 "make up failed"
+if [ -n "$E2E" ]; then
+  $COMPOSE up -d --no-deps --wait --force-recreate api || fail 3 "e2e API recreation failed"
+fi
 $MAKE --no-print-directory migrate TOOLS_BUILD="$TOOLS_BUILD" >/dev/null || fail 3 "make migrate failed"
 
 log "gateway in DB mode with the fake SDK ($SCRIPTED_DIR)"
@@ -151,6 +180,7 @@ S4_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s4.json
 S5_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s5.json
 S5B_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s5b.json
 S6_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s6.json
+S7_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s7.json
 RECORD=/zalodata/scripted-zca/e2e/push-$RUN_ID.jsonl
 
 # S3-20h (D8, D9): the recording e2e worker replaces the dev worker before any device exists.
@@ -229,19 +259,40 @@ if [ "$rc" -ne 0 ]; then
   fail 60 "e2e step s6-setup"
 fi
 
+log "e2e setup S7: a fresh tenant with continuous campaign and customer import fixtures"
+driver -e SMOKE_MODE=e2e-setup-s7 -e SMOKE_HANDOFF="$S7_HANDOFF"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  $COMPOSE run --rm --build --no-deps -e E2E_S3_CLEANUP_ONLY=1 \
+    -e E2E_S3_HANDOFF="$S3_HANDOFF" \
+    -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" \
+    e2e-zalo s3-inbox-flow.spec.mjs || log "S3 cleanup failed after S7 setup failure"
+  fail 70 "e2e step s7-setup"
+fi
+driver --name "$S7_ADVANCE_CONTAINER" -e SMOKE_MODE=e2e-advance-s7 -e SMOKE_HANDOFF="$S7_HANDOFF" \
+  -e E2E_STEP_TIMEOUT_S="${E2E_STEP_TIMEOUT_S:-${SMOKE_STEP_TIMEOUT_S:-60}}" &
+S7_WATCHER_PID=$!
+
 log "e2e: the browser through Caddy (scripts/e2e-zalo/)"
 E2E_OUT=$(mktemp "${TMPDIR:-/tmp}/e2e-zalo.XXXXXX") || fail 1 "cannot create a temporary file"
 $COMPOSE run --rm --build --no-deps -e E2E_HANDOFF="$HANDOFF" \
   -e E2E_S3_HANDOFF="$S3_HANDOFF" -e E2E_S4_HANDOFF="$S4_HANDOFF" -e E2E_S5_HANDOFF="$S5_HANDOFF" -e E2E_S5B_HANDOFF="$S5B_HANDOFF" \
   -e E2E_S6_HANDOFF="$S6_HANDOFF" \
+  -e E2E_S7_HANDOFF="$S7_HANDOFF" \
   -e E2E_PUSH_RECORD="$RECORD" \
   -e E2E_STEP_TIMEOUT_S="${E2E_STEP_TIMEOUT_S:-${SMOKE_STEP_TIMEOUT_S:-60}}" \
   -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" e2e-zalo \
   zalo-connect-reply.spec.mjs s3-inbox-flow.spec.mjs s4-booking-flow.spec.mjs \
-  s5-schedule-flow.spec.mjs s5-leave-flow.spec.mjs s6-campaign-flow.spec.mjs >"$E2E_OUT" 2>&1
+  s5-schedule-flow.spec.mjs s5-leave-flow.spec.mjs s6-campaign-flow.spec.mjs \
+  s7-campaign-flow.spec.mjs s7-customer-flow.spec.mjs >"$E2E_OUT" 2>&1
 rc=$?
 cat "$E2E_OUT"
-if [ "$rc" -eq 0 ]; then log "e2e PASSED"; exit 0; fi
+if [ "$rc" -eq 0 ]; then
+  wait "$S7_WATCHER_PID" || fail 79 "e2e step s7-advance"
+  driver -e SMOKE_MODE=e2e-verify-s7 -e SMOKE_HANDOFF="$S7_HANDOFF" || fail 80 "e2e step s7-verify"
+  log "e2e PASSED"
+  exit 0
+fi
 step=$(sed -n 's/^e2e-zalo: FAILED at \([a-z][a-z0-9-]*\)[[:space:]]*$/\1/p' "$E2E_OUT" | sed -n '1p')
 case "$step" in
   login) code=11 ;;
@@ -293,6 +344,17 @@ case "$step" in
   s6-reply) code=66 ;;
   s6-stop) code=67 ;;
   s6-label) code=68 ;;
+  s7-setup) code=70 ;;
+  s7-login) code=71 ;;
+  s7-campaign) code=72 ;;
+  s7-approve) code=73 ;;
+  s7-complete) code=74 ;;
+  s7-send) code=75 ;;
+  s7-reply) code=76 ;;
+  s7-import) code=77 ;;
+  s7-export) code=78 ;;
+  s7-advance) code=79 ;;
+  s7-verify) code=80 ;;
   *) code=1 step="${step:-unknown}" ;;
 esac
 fail "$code" "e2e step $step"

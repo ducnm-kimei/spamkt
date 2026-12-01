@@ -253,6 +253,8 @@ test('S3 inbox: queue, push, auto-assign, transfer, mention, clinical gate', asy
       await expect(radio).toBeChecked(wait);
       await dialog.getByRole('button', { name: 'Xác nhận', exact: true }).click();
       await expect(dialog).toBeHidden(wait);
+      // Wait for the post-transfer re-render to settle on one assignee.
+      await expect(panel.getByText(h.saleB.name)).toHaveCount(1, wait);
       await expect(panel.getByText(h.saleB.name)).toBeVisible(wait);
       await expect(panel.getByText(h.saleA.name)).toHaveCount(0, wait);
       await saleB.goto(at(`/hop-chat/${conversationId}`));

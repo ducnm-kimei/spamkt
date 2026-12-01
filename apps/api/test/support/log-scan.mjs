@@ -44,6 +44,8 @@ const BOOKING_NOTE = /private-note-booking-sweep/;
 const SHIFT_NOTE = /private-note-shift-sweep/;
 const SHIFT_NAME = /SHIFTSWEEP-NAME-[A-Z0-9]/;
 const CAMPAIGN_CANARY = /CAMPAIGNSWEEP-[A-Z]+-[A-Z0-9]|private-note-campaign-sweep/;
+const S7_CANARY = /S7SWEEP-[A-Z]+-[A-Z0-9]/;
+const BIRTH_DATE = /["']?birth_?[Dd]ate["']?\s*[:=]\s*["']?\d{4}-\d{2}-\d{2}/;
 
 /** The rules one line breaks, each once, in a fixed order. */
 export function scanLine(line) {
@@ -57,6 +59,8 @@ export function scanLine(line) {
   if (SHIFT_NOTE.test(line)) rules.push('shift-note');
   if (SHIFT_NAME.test(line)) rules.push('shift-name');
   if (CAMPAIGN_CANARY.test(line)) rules.push('campaign-canary');
+  if (S7_CANARY.test(line)) rules.push('s7-canary');
+  if (BIRTH_DATE.test(line)) rules.push('birth-date');
   return rules;
 }
 

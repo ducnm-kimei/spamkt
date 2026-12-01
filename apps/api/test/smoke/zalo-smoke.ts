@@ -53,14 +53,18 @@
 // (tenantId, host, accountId, conversationId, customerId, customerUid, owner, manager, saleA) is left
 // for the S6 campaign spec, which removes the account. Any setup failure exits 60.
 import { createECDH, createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { PLAN_FEATURE_CAMPAIGN } from '@spamkt/shared';
+import { CUSTOMER_IMPORT_HEADERS, PLAN_FEATURE_CAMPAIGN } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
+import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { createProvisionedTenant, createTestPlan } from '../support/provisioned-tenant-fixture.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { CUSTOMER_EXPORT_HEADERS } from '../../src/modules/customer/customer-export.job.js';
+import { readXlsx } from '../../src/platform/xlsx/read.js';
+import { writeXlsx } from '../../src/platform/xlsx/write.js';
 import {
   isSmokeMode,
   S3_SETUP_EXIT,
@@ -68,6 +72,9 @@ import {
   S5_SETUP_EXIT,
   S5B_SETUP_EXIT,
   S6_SETUP_EXIT,
+  S7_SETUP_EXIT,
+  S7_ADVANCE_EXIT,
+  S7_VERIFY_EXIT,
   setupFailureExitCode,
   type SmokeMode,
 } from './smoke-mode.js';
@@ -84,7 +91,16 @@ export const SMOKE_EXIT = Object.freeze({
   sent: 17,
 });
 type Step =
-  keyof typeof SMOKE_EXIT | 'staff' | 'device' | 's4-setup' | 's5-setup' | 's5b-setup' | 's6-setup';
+  | keyof typeof SMOKE_EXIT
+  | 'staff'
+  | 'device'
+  | 's4-setup'
+  | 's5-setup'
+  | 's5b-setup'
+  | 's6-setup'
+  | 's7-setup'
+  | 's7-advance'
+  | 's7-verify';
 
 class StepError extends Error {
   constructor(
@@ -115,11 +131,7 @@ let HANDOFF = '';
 function readSettings(): void {
   // The mode first: setup-mode failures are reported with their setup exit code from here on.
   const mode = env('SMOKE_MODE', '');
-  if (!isSmokeMode(mode))
-    throw new StepError(
-      'setup',
-      'SMOKE_MODE must be empty, e2e-setup, e2e-setup-s3, e2e-setup-s4, e2e-setup-s5, e2e-setup-s5b or e2e-setup-s6',
-    );
+  if (!isSmokeMode(mode)) throw new StepError('setup', 'SMOKE_MODE is invalid');
   MODE = mode;
   API_HOST = env('SMOKE_API_HOST', 'caddy');
   API_PORT = intEnv('SMOKE_API_PORT', '80', 1, 65_535);
@@ -872,6 +884,7 @@ async function setupS6(
     accountId: string;
     owner: { login: string; password: string };
   },
+  emit = true,
 ) {
   const S = 's6-setup';
   const roles = await expectStatus(S, call(host, 'GET', '/roles', undefined, token), 200);
@@ -942,7 +955,7 @@ async function setupS6(
     'e2e setup S6',
     `conversation ${conversationId}, manager ${manager.userId}, sale ${saleA.userId}`,
   );
-  writeHandoff(S, {
+  const handoff = {
     tenantId: ctx.tenantId,
     host,
     accountId: ctx.accountId,
@@ -952,13 +965,191 @@ async function setupS6(
     owner: ctx.owner,
     manager,
     saleA,
+  };
+  if (emit) writeHandoff(S, handoff);
+  return handoff;
+}
+
+function s7Files() {
+  const root = `${resolve(CONTROL_DIR)}/e2e/`;
+  if (resolve(HANDOFF) !== HANDOFF || !HANDOFF.startsWith(root) || !HANDOFF.endsWith('-s7.json'))
+    throw new StepError('s7-setup', 'invalid handoff path');
+  const stem = HANDOFF.slice(0, -5);
+  return {
+    importPath: `${stem}-import.xlsx`,
+    exportPath: `${stem}-export.xlsx`,
+    requestPath: `${stem}-advance.req`,
+    donePath: `${stem}-advance.done`,
+  };
+}
+
+function readS7Handoff() {
+  const paths = s7Files();
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const h = JSON.parse(readFileSync(HANDOFF, 'utf8')) as {
+    tenantId: string;
+    accountId: string;
+    importedNames: string[];
+    importPath: string;
+    exportPath: string;
+  };
+  if (
+    !uuid.test(h.tenantId) ||
+    !uuid.test(h.accountId) ||
+    h.importPath !== paths.importPath ||
+    h.exportPath !== paths.exportPath ||
+    !Array.isArray(h.importedNames) ||
+    h.importedNames.length !== 2 ||
+    h.importedNames.some(
+      (name) => typeof name !== 'string' || !/^S7SWEEP-IMP-[A-Z0-9]+-[AB]$/.test(name),
+    )
+  )
+    throw new StepError('s7-setup', 'invalid handoff');
+  return h;
+}
+
+async function setupS7(host: string, token: string, ctx: Parameters<typeof setupS6>[2]) {
+  const S = 's7-setup';
+  const base = await setupS6(host, token, ctx, false);
+  const serviceId = uuidv7(),
+    appointmentId = uuidv7();
+  // Keep random fixture names from resembling full phone numbers in the export leak checks.
+  const suffix = randomBytes(6)
+    .toString('hex')
+    .toUpperCase()
+    .replace(/(.{4})/g, '$1X');
+  const serviceName = `E2E S7 service ${suffix}`;
+  const starts = Date.now() - 2 * 3_600_000;
+  const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).format(
+    new Date(starts),
+  );
+  const branch = await withTenant(ctx.tenantId, async (tx) => {
+    const { rows } = await tx.execute<{ name: string }>(
+      sql`SELECT name FROM branches WHERE id = ${ctx.branchId}::uuid`,
+    );
+    await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes)
+      VALUES (${serviceId}, ${ctx.tenantId}, ${serviceName}, 60)`);
+    await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
+      VALUES (${ctx.tenantId}, ${ctx.branchId}, ${serviceId})`);
+    const { rows: owners } = await tx.execute<{ id: string }>(
+      sql`SELECT id::text AS id FROM users WHERE email = ${ctx.owner.login}`,
+    );
+    const owner = owners[0]?.id;
+    if (!owner || !rows[0]) throw new StepError(S, 'missing branch or owner');
+    await tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
+      VALUES (${ctx.tenantId}, ${ctx.branchId}, ${owner}) ON CONFLICT DO NOTHING`);
+    await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
+      performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by)
+      VALUES (${appointmentId}, ${ctx.tenantId}, ${base.customerId}, ${ctx.branchId}, ${serviceId}, ${owner},
+        ${new Date(starts).toISOString()}::timestamptz, ${new Date(starts + 3_600_000).toISOString()}::timestamptz,
+        ${new Date(starts + 3_600_000).toISOString()}::timestamptz, 'in_progress', 'staff', ${owner})`);
+    return rows[0].name;
   });
+  const paths = s7Files();
+  const importedNames = [`S7SWEEP-IMP-${suffix}-A`, `S7SWEEP-IMP-${suffix}-B`];
+  const phoneSeed = randomBytes(3).readUIntBE(0, 3) % 1_000_000;
+  const chunks: Buffer[] = [];
+  for await (const chunk of writeXlsx({
+    sheetName: 'Customers',
+    headers: CUSTOMER_IMPORT_HEADERS,
+    rows: importedNames.map((name, index) => [
+      name,
+      `0912${String((phoneSeed + index) % 1_000_000).padStart(6, '0')}`,
+      index === 0 ? '1987-06-15' : '',
+      '',
+      '',
+      branch,
+    ]),
+  }))
+    chunks.push(Buffer.from(chunk as Uint8Array));
+  writeFileSync(`${paths.importPath}.tmp`, Buffer.concat(chunks), { mode: 0o600 });
+  renameSync(`${paths.importPath}.tmp`, paths.importPath);
+  writeHandoff(S, {
+    ...base,
+    branchId: ctx.branchId,
+    appointmentId,
+    serviceName,
+    date,
+    importPath: paths.importPath,
+    exportPath: paths.exportPath,
+    importedNames,
+  });
+  say('e2e setup S7');
+}
+
+async function advanceS7() {
+  const h = readS7Handoff(),
+    paths = s7Files();
+  const deadline = Date.now() + intEnv('E2E_STEP_TIMEOUT_S', '60', 1, 600) * 8_000;
+  while (Date.now() < deadline) {
+    if (existsSync(paths.requestPath)) {
+      const request = JSON.parse(readFileSync(paths.requestPath, 'utf8')) as {
+        campaignId?: unknown;
+      };
+      if (
+        Object.keys(request).join(',') !== 'campaignId' ||
+        typeof request.campaignId !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.campaignId)
+      )
+        throw new StepError('s7-advance', 'invalid campaign id');
+      const campaignId = request.campaignId;
+      // due_at is immutable to spa_app. Translate this test clock with the tenant-scoped
+      // schema-owner fixture, as the continuous campaign harness does.
+      const updated = await asOwnerTenant(h.tenantId, (client) =>
+        client.query<{ id: string }>(
+          `UPDATE campaign_recipients r SET due_at = now() - interval '1 minute'
+          FROM campaigns c WHERE c.id = $1::uuid AND c.channel_account_id = $2::uuid
+            AND c.tenant_id = $3::uuid AND c.tenant_id = r.tenant_id
+            AND r.campaign_id = c.id AND r.status = 'pending'
+            AND r.enrollment_id IS NOT NULL RETURNING r.id::text AS id`,
+          [campaignId, h.accountId, h.tenantId],
+        ),
+      );
+      // Completion's outbox consumer may not have enrolled the customer yet. Keep polling.
+      if (updated.rows.length > 0) {
+        writeFileSync(`${paths.donePath}.tmp`, JSON.stringify({ campaignId }), { mode: 0o600 });
+        renameSync(`${paths.donePath}.tmp`, paths.donePath);
+        return;
+      }
+    }
+    await new Promise<void>((done) => setTimeout(done, 100));
+  }
+  throw new StepError('s7-advance', 'timeout');
+}
+
+async function verifyS7() {
+  const h = readS7Handoff();
+  const workbook = await readXlsx(new Uint8Array(readFileSync(s7Files().exportPath)), {
+    headers: CUSTOMER_EXPORT_HEADERS,
+  });
+  if (
+    workbook.rows.length !== h.importedNames.length ||
+    workbook.rows.some(
+      (row) =>
+        !/^0[35789]xx xxx \d{3}$/.test(row.cells[1]?.text ?? '') ||
+        row.cells.some((cell) => /\d{9,}/.test(cell.text)),
+    ) ||
+    h.importedNames.some(
+      (name) => workbook.rows.filter((row) => row.cells[0]?.text === name).length !== 1,
+    )
+  )
+    throw new StepError('s7-verify', 'invalid export workbook');
 }
 
 /** Resolves `true` after all eight steps, `false` after an e2e setup alone. */
 async function run(): Promise<boolean> {
   readSettings();
-  const { tenant, email, host } = await setupTenant({ campaign: MODE === 'e2e-setup-s6' });
+  if (MODE === 'e2e-advance-s7') {
+    await advanceS7();
+    return false;
+  }
+  if (MODE === 'e2e-verify-s7') {
+    await verifyS7();
+    return false;
+  }
+  const { tenant, email, host } = await setupTenant({
+    campaign: MODE === 'e2e-setup-s6' || MODE === 'e2e-setup-s7',
+  });
   if (MODE === 'e2e-setup') {
     writeHandoff('setup', {
       tenantId: tenant.tenantId,
@@ -1021,6 +1212,17 @@ async function run(): Promise<boolean> {
       });
       keep = true;
       return false; // the S6 campaign spec removes the connected account (S6-15g)
+    }
+
+    if (MODE === 'e2e-setup-s7') {
+      await setupS7(host, token, {
+        tenantId: tenant.tenantId,
+        branchId,
+        accountId,
+        owner: { login: email, password },
+      });
+      keep = true;
+      return false;
     }
 
     if (MODE === 'e2e-setup-s4') {
@@ -1106,7 +1308,22 @@ try {
   process.exitCode = 0;
 } catch (err) {
   const setupExitCode = setupFailureExitCode(MODE);
-  if (setupExitCode === S6_SETUP_EXIT) {
+  if (
+    setupExitCode === S7_SETUP_EXIT ||
+    setupExitCode === S7_ADVANCE_EXIT ||
+    setupExitCode === S7_VERIFY_EXIT
+  ) {
+    const step =
+      setupExitCode === S7_SETUP_EXIT
+        ? 's7-setup'
+        : setupExitCode === S7_ADVANCE_EXIT
+          ? 's7-advance'
+          : 's7-verify';
+    process.stderr.write(
+      `smoke-zalo: FAILED at ${step}: ${err instanceof StepError ? err.reason : 'driver error'}\n`,
+    );
+    process.exitCode = setupExitCode;
+  } else if (setupExitCode === S6_SETUP_EXIT) {
     process.stderr.write(
       err instanceof StepError
         ? `smoke-zalo: FAILED at s6-setup ${err.step}: ${err.reason}\n`
