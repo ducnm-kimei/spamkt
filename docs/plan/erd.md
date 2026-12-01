@@ -1,8 +1,8 @@
 # ERD
 
-Brief: §4, §5, §6, §7, §12, §13 · Trạng thái: nháp (phần S0, S1 đã có trong code; phần S2 chờ duyệt) · Cập nhật: 2026-11-20 (S5-01a: mục 15 Ca làm, nghỉ, nhắc lịch, mục 2.2, quyết định 40-41, truy vết US-SHF/US-BKG), 2026-11-14 (S4-01a: mục 14 Dịch vụ & lịch, mục 2.2, quyết định 34-39, truy vết US-BKG), 2026-11-08 (S3-01 bổ sung chat S3 + push; S3-01b khách, nhãn, gộp, đồng ý, da/sức khỏe), 2026-11-09 S3-04: migration 0046, 0047
+Brief: §4, §5, §6, §7, §12, §13 · Trạng thái: nháp (phần S0, S1 đã có trong code; phần S2 chờ duyệt) · Cập nhật: 2026-12-01 (S8-01a: mục 17 Kho danh mục + sổ/tồn, §2.4, quyết định 54–60), 2026-11-20 (S5-01a: mục 15 Ca làm, nghỉ, nhắc lịch, mục 2.2, quyết định 40-41, truy vết US-SHF/US-BKG), 2026-11-14 (S4-01a: mục 14 Dịch vụ & lịch, mục 2.2, quyết định 34-39, truy vết US-BKG), 2026-11-08 (S3-01 bổ sung chat S3 + push; S3-01b khách, nhãn, gộp, đồng ý, da/sức khỏe), 2026-11-09 S3-04: migration 0046, 0047
 
-File này viết dần theo sprint. Hiện có: **Hạ tầng** (S0, đã chạy), **Tổ chức**, **Người dùng & quyền**, **Nền tảng** (S1), **Kênh Zalo** (mục 8), **Khách hàng tối thiểu** (mục 9), **Chat** (mục 10) (S2-01, chưa có migration: S2-03…S2-05, S2-18). Để giữ số mục mà tài liệu khác đang dẫn (`erd.md` §2, §4, mục 7), nhóm S2 nằm sau mục 7. **Dịch vụ & lịch** đã viết ở mục 14 (S4-01a, chưa có migration: S4-02, S4-03). Các nhóm Khách hàng đầy đủ, Ca làm, Campaign, Thông báo, Kho (brief §12) viết khi lập kế hoạch S3–S8.
+File này viết dần theo sprint. Hiện có: **Hạ tầng** (S0, đã chạy), **Tổ chức**, **Người dùng & quyền**, **Nền tảng** (S1), **Kênh Zalo** (mục 8), **Khách hàng tối thiểu** (mục 9), **Chat** (mục 10) (S2-01, chưa có migration: S2-03…S2-05, S2-18). Để giữ số mục mà tài liệu khác đang dẫn (`erd.md` §2, §4, mục 7), nhóm S2 nằm sau mục 7. **Dịch vụ & lịch** đã viết ở mục 14 (S4-01a, chưa có migration: S4-02, S4-03). Các nhóm Khách hàng đầy đủ, Ca làm, Campaign, Thông báo, Kho (brief §12) viết khi lập kế hoạch S3–S8. **Kho** (danh mục, sổ/tồn) viết ở mục 17 (S8-01a).
 
 Quy ước chung (skill `tenant-data`, `erd`): khóa chính `id uuid` (UUID v7, sinh ở app); bảng nghiệp vụ có `tenant_id uuid not null`, `created_at`, `updated_at timestamptz`; `ENABLE` + `FORCE ROW LEVEL SECURITY` + policy `tenant_isolation` (USING + WITH CHECK theo `current_setting('app.tenant_id')`) + `GRANT` tường minh trong cùng migration; unique và FK tổng hợp bắt đầu bằng `tenant_id`, bảng con tham chiếu `(tenant_id, id)` của bảng cha; không cấp `TRUNCATE`, `REFERENCES`, `TRIGGER`.
 
@@ -277,6 +277,32 @@ Migration `0075_s7_campaign_enrollments` (S7-03a) bổ sung cấu hình campaign
 | `customer_exports` | tenant | SELECT, INSERT; UPDATE chỉ cột `=` (9); không DELETE | không | không | quyết định 53; kiểm lại quyền người tạo khi tải |
 | `booking_links` (bổ sung) | tenant | thêm `campaign_id` vào GRANT INSERT; **không** UPDATE cột này | không | không | quyết định 47; mục 16 |
 
+### 2.4 Bảng S8: Kho (S8-01; migration S8-03…S8-05, kiểm số trên origin/dev)
+
+Không ngoại lệ RLS mới, không role mới. Mọi đọc/ghi (kể cả job tự trừ, đối soát, cảnh báo) chạy `spa_app` trong `withTenant`. Hai hàm `SECURITY DEFINER` `stock_movements_prepare()`, `stock_movements_apply()` là **hàm đã duyệt duy nhất** của nhóm này: không role nào có `EXECUTE`, chỉ chạy qua trigger trên `stock_movements`, vẫn chịu `tenant_isolation` (FORCE RLS áp cả chủ bảng `spa_migrator`). `spa_platform`, `spa_gateway`, `spa_relay` **không có quyền nào** trên mọi bảng dưới đây (test catalog âm từng bảng); `spa_app` không có `TRUNCATE` (`refuse_truncate()` trên mọi bảng). Chi tiết cột ở mục 17; quyết định 54–60.
+
+| Bảng | Loại | `spa_app` | `spa_gateway` | `spa_platform` | Ghi chú |
+| --- | --- | --- | --- | --- | --- |
+| `products` | tenant | SELECT, INSERT; UPDATE chỉ cột `=`; không DELETE | không | không | `kind`, `created_by` bất biến; `products_base_unit_guard` (S8-04b) |
+| `product_units` | tenant | SELECT, INSERT, DELETE; **không UPDATE** | không | không | thay cả bộ khi sửa sản phẩm |
+| `suppliers` | tenant | SELECT, INSERT; UPDATE chỉ cột `=`; không DELETE | không | không | liên hệ không vào log/audit/outbox |
+| `warehouses` | tenant | SELECT, INSERT; UPDATE chỉ cột `=`; không DELETE | không | không | `branch_id` null = kho tổng, **bất biến**; quyết định 60 |
+| `service_material_norm_sets` | tenant | SELECT, INSERT; UPDATE chỉ cột `=` | không | không | PK `(tenant_id, service_id)`; khóa lạc quan bộ định mức |
+| `service_material_norms` | tenant | SELECT, INSERT, DELETE; không UPDATE | không | không | thay bộ = DELETE + INSERT |
+| `inventory_settings` | tenant, một dòng | SELECT, INSERT; UPDATE chỉ cột `=` | không | không | PK `tenant_id` |
+| `stock_min_levels` | tenant | SELECT, INSERT, DELETE; UPDATE chỉ cột `=` | không | không | PK `(tenant_id, warehouse_id, product_id)` |
+| `stock_documents` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | `refuse_update_delete()` + `refuse_truncate()` |
+| `stock_movements` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | như trên + trigger `stock_movements_prepare/apply`, `stock_transfer_pair_check`; quyết định 54, 55 |
+| `stock_lots` | tenant | **chỉ SELECT** | không | không | chỉ hai hàm definer `stock_movements_prepare()` (kiểm kê) và `stock_movements_apply()` ghi |
+| `stock_balances` | tenant | **chỉ SELECT** (không INSERT/UPDATE/DELETE) | không | không | chỉ hai hàm definer `stock_movements_prepare()` (dòng 0 khi kiểm kê) và `stock_movements_apply()` ghi; quyết định 54 |
+| `stock_pending_issues` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | `refuse_update_delete()` + `refuse_truncate()` |
+| `stock_pending_issue_resolutions` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | `refuse_update_delete()` + `refuse_truncate()` |
+| `appointment_status_history` (bổ sung) | tenant | không đổi | không | không | thêm index `appointment_status_history_completed_idx` (S8-04a) |
+| Hàm `stock_movements_prepare()`, `stock_movements_apply()` | `SECURITY DEFINER` | **không EXECUTE** (chỉ qua trigger) | không | không | chủ `spa_migrator`, `SET search_path = pg_catalog, pg_temp` (tên bảng viết `public.`), `REVOKE ALL … FROM PUBLIC`; test catalog S8-04b: chủ, `prosecdef`, `proconfig`, ACL rỗng |
+| Hàm `stock_transfer_pair_check()`, `products_base_unit_guard()` | `SECURITY INVOKER` | chỉ qua trigger | không | không | `search_path` cố định |
+
+`purchase_orders`, `purchase_order_lines` và kind mới của `notifications` sẽ được S8-01b bổ sung vào §2.4.
+
 ## 3. Tổ chức
 
 ### `tenants` (S0, S1 bổ sung)
@@ -542,6 +568,22 @@ Quyết định S7 (S7-01a):
     - Job xuất commit `file_key`, `file_expires_at = now() + interval '24 hours'` và `status = 'running'`, lên lịch purge rồi mới tải lên; lỗi lên lịch thì không tải file. Khi `ready`, đặt `file_expires_at = completed_at + interval '24 hours'` và lên lịch purge theo mốc mới. Job purge xuất có jobId `uuidv5("<id>/purge/<file_expires_at ISO>")`; purge ngay cho `failed` có file dùng `uuidv5("<id>/purge/failed")`. Job purge nhập giữ jobId `uuidv5("<id>/purge")`. Handler không xóa trước hạn trừ trạng thái `failed`; nếu tải xong mà CAS `status = 'running'` + `version` thất bại, job tự xóa object. Lỗi purge không làm lộ key.
     - Khi hết hạn: nhập `previewed` → `expired`; `running` → `failed/file_expired` rồi xóa object; `completed`/`failed` chỉ ghi `file_deleted_at`. Xuất `ready` → `expired` cùng transaction ghi `file_deleted_at`; `running` quá hạn → `failed/file_expired` rồi xóa; `failed` giữ nguyên trạng thái. Từ chối xác nhận nhập sau `file_expires_at`. URL ký chỉ được cấp cho người tạo sau khi kiểm người tạo và quyền hiện tại; URL không ràng buộc người dùng, ai giữ URL đều tải được trong hạn tối đa **300 giây** và không quá `file_expires_at`; không lưu, không log, không đưa URL vào payload/audit.
     - Job v1 trong envelope chuẩn có `tenantId`: `customer.import` `{importId}`, `customer.export` `{exportId}`, `customer.file_purge` `{kind, id}` (`kind = 'import' | 'export'`). Chạy lại không gây lỗi nếu file đã xóa. Worker dùng `withTenant`, payload/log chỉ id + mã.
+54. **Sổ → tồn bằng trigger definer** (S8-04b):
+    - BEFORE INSERT `stock_movements_prepare()`: so `NEW.tenant_id` với `current_setting('app.tenant_id')::uuid` (thiếu `app.tenant_id` → lỗi; khác → lỗi). Với `stocktake`, theo đúng thứ tự cho mỗi dòng:
+      1. nếu `lot_code <> ''`: `INSERT INTO public.stock_lots … ON CONFLICT DO NOTHING` rồi so hạn như ở `stock_movements_apply()` (lệch → `stock_lots_expiry_match`), để mọi đường ghi đều lấy khóa lô rồi mới tới khóa tồn (kiểm kê không deadlock với phiếu nhập cùng lô mới);
+      2. `INSERT INTO public.stock_balances (…, quantity) VALUES (…, 0) ON CONFLICT DO NOTHING` (số 0 thỏa `stock_balances_quantity_nonneg`, `last_movement_id` null). **Lý do:** khi chưa có dòng `(warehouse, product, lot)`, `FOR UPDATE` không có gì để khóa; hai kiểm kê song song cùng khóa mới đều tính chênh = đếm − 0 và upsert AFTER cộng cả hai → tồn cuối = 2 × số đếm, sai với mọi thứ tự tuần tự. Chèn dòng 0 trước buộc câu chèn thứ hai **đợi** câu chèn chưa commit của transaction kia (xung đột khóa duy nhất), nên luôn có dòng để khóa;
+      3. `SELECT quantity FROM public.stock_balances … FOR UPDATE` (dòng giờ luôn có), đặt `NEW.quantity := NEW.counted_quantity − quantity`; chênh bằng 0 → `RETURN NULL` (không ghi dòng sổ; dòng tồn 0 và dòng lô vẫn giữ).
+
+      Trigger AFTER ROW chạy ở cuối câu INSERT duy nhất (quyết định 55), còn BEFORE chạy theo từng dòng theo thứ tự dòng đã sắp, nên các khóa BEFORE này cũng theo cùng thứ tự toàn cục `(warehouse_id, product_id, lot_code, kind)`.
+    - AFTER INSERT `stock_movements_apply()`: nếu `lot_code <> ''`: `INSERT INTO public.stock_lots … ON CONFLICT DO NOTHING`, rồi so hạn; khác (`IS DISTINCT FROM`) → `RAISE … USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_lots_expiry_match'`. Dòng xuất với lô chưa có → xử lý như thiếu hàng.
+    - Tồn: `quantity > 0` → `INSERT … ON CONFLICT (pk) DO UPDATE SET quantity = stock_balances.quantity + EXCLUDED.quantity`; `quantity < 0` → `UPDATE … SET quantity = quantity + NEW.quantity`, không có dòng tồn → `RAISE … USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_balances_quantity_nonneg'`. **Không upsert số âm, chỉ upsert số dương**: Postgres kiểm CHECK trên dòng đề xuất trước khi xét xung đột, nên upsert số âm luôn vỡ `stock_balances_quantity_nonneg` dù tồn đủ.
+    - API ánh xạ 23514 theo tên constraint: `stock_balances_quantity_nonneg` → 409 `INSUFFICIENT_STOCK` (kèm `lineNo`), `stock_lots_expiry_match` → 409 `LOT_EXPIRY_MISMATCH`, `products_base_unit_locked` → 409 `BASE_UNIT_LOCKED`. Một dòng lỗi → cả phiếu (cả transaction) rollback.
+55. **Thứ tự khóa khi ghi sổ** (một service ghi sổ duy nhất ở S8-08, mọi đường gọi nó): (1) dòng chặn đặc thù: `purchase_orders FOR UPDATE` (nhận hàng) hoặc INSERT `stock_pending_issue_resolutions` (trừ lại); (2) `warehouses FOR SHARE` theo id tăng; (3) `products FOR SHARE` theo id tăng (chặn đổi đơn vị gốc/lưu trữ song song; đổi đơn vị gốc dùng `FOR UPDATE` + kiểm `EXISTS` sổ); (4) INSERT `stock_documents`; (5) **một câu INSERT** `stock_movements` cho mọi dòng, sắp `(warehouse_id, product_id, lot_code, kind)` → trigger BEFORE (dòng kiểm kê, quyết định 54) và AFTER khóa `stock_lots` rồi `stock_balances` theo cùng thứ tự dòng đã sắp, tức cùng thứ tự toàn cục, nên hai phiếu chuyển kho ngược chiều không deadlock; (6) audit. Không gộp hai dòng cùng `(warehouse, product, lot)` trong một phiếu (trừ cặp chuyển kho ở hai kho).
+56. **Số lượng và đơn vị.** `numeric(14,3)` theo đơn vị gốc; hệ số `numeric(14,6)`; số quy về gốc = nhập × hệ số, vượt 3 chữ số thập phân hoặc ngoài khoảng → 422 `QUANTITY_INVALID` (S8-06 làm phép tính thập phân chính xác, không float). Dòng sổ chụp `entered_unit`, `entered_quantity`, `unit_factor`.
+57. **Lô và hạn.** `lot_code = ''` là không lô; hạn cần lô; một hạn mỗi `(product, lot)` toàn tenant (`stock_lots`, chuyển kho giữ hạn); dòng xuất/hủy/chuyển mang hạn đọc từ `stock_lots`.
+58. **Mã phiếu, idempotency, đảo, chuyển kho.** Header `Idempotency-Key` (1–100) + `request_hash`; cùng khóa cùng hash → trả phiếu cũ (200), khác hash → 409 `IDEMPOTENCY_KEY_REUSED` (mã sẵn có ở `booking/appointment-write.service.ts`, `chat/send/outbound.controller.ts`). Đảo: phiếu `reversal` một dòng ngược dấu cho mỗi dòng gốc (`reverses_movement_id`), một lần (unique `reverses_document_id`, `reverses_movement_id`), không đảo phiếu `reversal`, không đảo phiếu có dòng liên kết đơn hàng (409 `REVERSAL_NOT_ALLOWED`, quyết định 61). Chuyển kho: mỗi `line_no` một cặp `transfer_out` (kho nguồn) + `transfer_in` (kho đích), kiểm hoãn ở commit (`stock_transfer_pair_check()`).
+59. **Không phân vùng sổ** (`stock_movements`, `stock_documents`): ước 100k dòng/tenant, và unique một phần (tự trừ, trừ lại, đảo) cùng FK toàn bảng cần bảng không phân vùng; xét lại khi > 50 triệu dòng.
+60. **Kho tổng và phạm vi.** `warehouses.branch_id IS NULL` = kho tổng, chỉ phạm vi `all` thấy/ghi; kho cơ sở: "phủ kho" = `all`, hoặc `branch` có `branch_id` trong cơ sở được gán của quyền đó. `branch_id` bất biến. Phiếu/đơn/cảnh báo/tồn lọc theo kho (phiếu chuyển thấy khi phủ một trong hai kho, ghi/đảo cần phủ cả hai). Cờ gói `inventory` kiểm sau quyền chức năng (403 `INVENTORY_DISABLED`), trước phạm vi.
 
 Mã audit mới S3 (chỉ id và mã, không nội dung; S3-02/S3-05 thêm vào `apps/api/src/modules/audit/audit-entry.ts`, hiện chưa có): `customer.assignee_added`, `customer.assignee_removed` (đối tượng `customer`; trường `user_id`, `kind`, `mode` = `auto` \| `manual`, `conversation_id`; S3-06a), `quick_reply.changed` (đối tượng `quick_reply`; trường `action`, `branch_id`; S3-08b), `push.subscription_changed` (id, action; không endpoint), `notification_settings.changed` (user_id, khóa đã đổi), `internal_note.deleted` (đối tượng `internal_note`; trường `conversation_id`; S3-07a), `message.recalled_viewed` (đối tượng `message`; trường `conversation_id`; S3-09b). Đổi `inbox.slaMinutes`, `push.privacyMode`, `clinical.consentTextVersion` dùng mã đã có `tenant.settings_changed`.
 
@@ -1658,3 +1700,269 @@ Giá trị mới `campaign` trong `plans.features` (text[] sẵn có); không đ
 Ghi chú: campaign `scheduled` không bị tự tạm dừng khi kênh rớt hay tenant bị tạm ngưng (chưa gửi gì). Tới `starts_at`, job điều phối kiểm lại; nếu kênh rớt hoặc tenant bị tạm ngưng thì chuyển `scheduled` → `running` → `auto_paused` với `pause_reason` `channel_down`/`tenant_suspended` trước khi gửi bất kỳ tin nào.
 
 Trạng thái cuối: `completed`, `cancelled`. Chuyển sai → 409 `INVALID_TRANSITION`; mỗi chuyển ghi `campaign_status_history` + audit cùng transaction.
+
+## 17. Kho (S8-01; migration S8-03a, S8-03b, S8-04a, S8-04b, S8-05)
+
+Brief §11, §4, §5; US-INV-01…14; quyết định 54–66; câu hỏi Q-71, Q-73, Q-75, Q-76, Q-77 theo đề xuất (a), **mặc định, chưa xác nhận bởi chủ dự án**; Q-72 (b), Q-74 (b) đã chốt.
+
+Quy ước mục này (ngoài quy ước chung đầu file): `id uuid` PK UUID v7 (trừ bảng có PK ghép nêu riêng), `tenant_id uuid not null`, `UNIQUE (tenant_id, id)`, `created_at`, `updated_at timestamptz not null default now()` UTC; bảng append-only chỉ có `created_at default clock_timestamp()`. Mọi FK là FK tổng hợp bắt đầu bằng `tenant_id`, `ON DELETE RESTRICT`. ENABLE + FORCE RLS + policy `tenant_isolation` (TO public, USING + WITH CHECK `current_setting('app.tenant_id')::uuid`) cùng migration; `spa_platform`, `spa_gateway`, `spa_relay` không quyền; `refuse_truncate()` trên mọi bảng. Số lượng `numeric(14,3)` theo **đơn vị gốc** của sản phẩm (quyết định 56). Text có CHECK độ dài (`1–n` = `char_length BETWEEN 1 AND n`, `≤ n` = `char_length <= n`). **Không có cột giá nào** (Q-77 (a)). Cột `=` = `spa_app` được UPDATE. Migration: S8-03a (`products`, `product_units`, `suppliers`), S8-03b (`warehouses`, `service_material_norm_sets`, `service_material_norms`, `inventory_settings`, `stock_min_levels`), S8-04a (`stock_documents`, `stock_movements`, `stock_pending_issues`, `stock_pending_issue_resolutions`, index lịch sử lịch hẹn), S8-04b (`stock_lots`, `stock_balances`, hàm trigger, `products_base_unit_guard`), S8-05 (đơn đặt hàng, S8-01b).
+
+| Brief §11 | Bảng |
+| --- | --- |
+| `product` | `products` (+ `product_units` quy đổi đơn vị) |
+| `warehouse` | `warehouses` |
+| `supplier` | `suppliers` |
+| `purchase_order` + dòng | `purchase_orders`, `purchase_order_lines` (S8-01b) |
+| `stock_movement` | `stock_movements` (+ đầu phiếu `stock_documents`) |
+| `stock_balance` | `stock_balances` (+ `stock_lots` một hạn mỗi lô) |
+| `service_bom` (định mức dịch vụ) | `service_material_norms` (+ `service_material_norm_sets`) |
+
+```mermaid
+erDiagram
+  products ||--o{ product_units : "quy đổi"
+  branches |o--o{ warehouses : "kho cơ sở (null = kho tổng)"
+  services ||--o| service_material_norm_sets : "bộ định mức"
+  service_material_norm_sets ||--o{ service_material_norms : "dòng"
+  products ||--o{ service_material_norms : "vật tư"
+  warehouses ||--o{ stock_min_levels : "mức tối thiểu"
+  products ||--o{ stock_min_levels : "mức tối thiểu"
+  warehouses ||--o{ stock_documents : "phiếu"
+  stock_documents ||--o{ stock_movements : "dòng sổ"
+  stock_documents |o--o| stock_documents : "reverses"
+  warehouses ||--o{ stock_movements : "sổ"
+  products ||--o{ stock_movements : "sổ"
+  products ||--o{ stock_lots : "lô"
+  stock_lots ||--o{ stock_balances : "tồn theo lô"
+  warehouses ||--o{ stock_balances : "tồn"
+  appointments |o--o{ stock_documents : "tự trừ"
+  appointments ||--o{ stock_pending_issues : "thiếu hàng"
+  stock_pending_issues ||--o| stock_pending_issue_resolutions : "xử lý"
+  stock_pending_issue_resolutions |o--o| stock_documents : "trừ lại"
+  users ||--o{ stock_documents : "người ghi"
+  suppliers ||--o{ purchase_orders : "S8-01b"
+  purchase_orders ||--o{ purchase_order_lines : "S8-01b"
+  products {
+    uuid id PK
+    text code
+    text kind
+    text base_unit
+    text status
+  }
+  warehouses {
+    uuid id PK
+    uuid branch_id
+    boolean is_default
+  }
+  stock_documents {
+    uuid id PK
+    text code
+    text kind
+    text source
+    uuid reverses_document_id
+  }
+  stock_movements {
+    uuid id PK
+    uuid document_id FK
+    text kind
+    numeric_14_3 quantity
+    text lot_code
+  }
+  stock_lots {
+    uuid product_id PK
+    text lot_code PK
+    date expiry_date
+  }
+  stock_balances {
+    uuid warehouse_id PK
+    uuid product_id PK
+    text lot_code PK
+    numeric_14_3 quantity
+  }
+```
+
+### `products` (S8-03a)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `code` | text not null | = | 1–40; unique `(tenant_id, lower(code))` (→ 409 `PRODUCT_CODE_TAKEN`) |
+| `name` | text not null | = | 1–200 |
+| `category` | text null | = | ≤ 60; nhóm tự do, gợi ý từ giá trị đã có; không bảng nhóm |
+| `kind` | text not null | | CHECK `IN ('retail','consumable')`; **bất biến** |
+| `base_unit` | text not null | = | 1–20; trigger `products_base_unit_guard` (S8-04b): đổi khi đã có dòng `stock_movements` → raise `check_violation` constraint `products_base_unit_locked` |
+| `status`, `archived_at` | text not null, timestamptz null | = | CHECK `status IN ('active','archived')`; CHECK `(status = 'archived') = (archived_at IS NOT NULL)` |
+| `version` | int not null default 1 | = | khóa lạc quan |
+| `created_by` | uuid not null | | FK → `users` |
+
+Index `(tenant_id, status, lower(name))`. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ cột `=`; không DELETE.
+
+### `product_units` (S8-03a)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `product_id` | uuid not null | | FK → `products` |
+| `name` | text not null | | 1–20; unique `(tenant_id, product_id, lower(name))` (→ 422 `UNIT_NAME_DUPLICATE`; trùng `base_unit` cũng 422, kiểm ở API) |
+| `factor` | numeric(14,6) not null | | CHECK `> 0`; số đơn vị gốc trong 1 đơn vị này |
+
+Thay cả bộ khi sửa sản phẩm. GRANT `spa_app`: SELECT, INSERT, DELETE; **không UPDATE**. Dòng sổ chụp hệ số nên xóa/đổi đơn vị không đổi phiếu cũ.
+
+### `suppliers` (S8-03a)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `name` | text not null | = | 1–200 |
+| `contact_name` | text null | = | ≤ 100 |
+| `phone_e164` | text null | = | CHECK `^\+[1-9][0-9]{6,14}$` |
+| `email` | text null | = | ≤ 200 |
+| `note` | text null | = | ≤ 1000 |
+| `status`, `archived_at`, `version` | như `products` | = | |
+
+Liên hệ không vào log/audit/outbox. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ cột `=`; không DELETE.
+
+### `warehouses` (S8-03b)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `branch_id` | uuid null | | **null = kho tổng** (chỉ phạm vi `all`, quyết định 60); FK `(tenant_id, branch_id)` → `branches`; **bất biến** (không trong GRANT UPDATE) |
+| `name` | text not null | = | 1–100 |
+| `is_default` | boolean not null default false | = | CHECK `NOT is_default OR (branch_id IS NOT NULL AND status = 'active')` |
+| `status`, `archived_at`, `version` | như `products` | = | |
+
+Unique một phần `(tenant_id, branch_id) WHERE is_default` (một kho mặc định mỗi cơ sở; đổi mặc định: bỏ cũ rồi đặt mới, cùng transaction); unique `(tenant_id, COALESCE(branch_id, '00000000-0000-0000-0000-000000000000'), lower(name))`. Cơ sở `archived` không nhận kho mới (API 422 `BRANCH_ARCHIVED`). Lưu trữ kho còn tồn ≠ 0 → 409 `WAREHOUSE_NOT_EMPTY` (API khóa kho `FOR UPDATE` rồi `SUM(stock_balances.quantity)`). GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ cột `=`; không DELETE.
+
+### `service_material_norm_sets` (S8-03b)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `tenant_id`, `service_id` | uuid not null | | **PK `(tenant_id, service_id)`**; FK → `services` |
+| `version` | int not null default 1 | = | khóa lạc quan cho "thay cả bộ", không chạm `services.version` (booking) |
+| `updated_by` | uuid not null | = | FK → `users` |
+| `updated_at` | timestamptz not null | = | |
+
+GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ cột `=`.
+
+### `service_material_norms` (S8-03b)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `service_id` | uuid not null | | FK `(tenant_id, service_id)` → `service_material_norm_sets` |
+| `product_id` | uuid not null | | FK → `products`; phải `consumable` + `active` lúc ghi (API 422 `NORM_INVALID`) |
+| `quantity` | numeric(14,3) not null | | CHECK `> 0` |
+
+Unique `(tenant_id, service_id, product_id)`; tối đa 50 dòng mỗi dịch vụ (API). Thay bộ = khóa set `FOR UPDATE`, kiểm `version`, DELETE + INSERT. GRANT `spa_app`: SELECT, INSERT, DELETE; không UPDATE.
+
+### `inventory_settings` (S8-03b)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `tenant_id` | uuid not null | | **PK**; một dòng, chưa có dòng = mặc định |
+| `auto_deduct_enabled` | boolean not null default false | = | |
+| `auto_deduct_enabled_at` | timestamptz null | = | mốc bật; mỗi lần tắt→bật đặt mốc mới; CHECK `NOT auto_deduct_enabled OR auto_deduct_enabled_at IS NOT NULL` |
+| `expiry_alert_days` | int not null default 30 | = | CHECK `BETWEEN 7 AND 180` |
+| `require_second_approver` | boolean not null default false | = | |
+| `version`, `updated_by`, `updated_at` | int, uuid, timestamptz | = | |
+
+Ghi bằng `INSERT … ON CONFLICT (tenant_id) DO UPDATE` có điều kiện `version`. GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ cột `=`.
+
+### `stock_min_levels` (S8-03b)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `tenant_id`, `warehouse_id`, `product_id` | uuid not null | | **PK `(tenant_id, warehouse_id, product_id)`**; FK → `warehouses`, `products` |
+| `min_quantity` | numeric(14,3) not null | = | CHECK `>= 0` |
+| `updated_by`, `version` | uuid, int | = | |
+
+GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ cột `=`; DELETE (bỏ mức).
+
+### `stock_documents` (S8-04a, append-only)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `code` | text not null | | 1–30; unique `(tenant_id, code)`; app sinh `<PN\|XT\|CK\|KK\|HU\|DP\|XB>-<yyMMdd giờ VN>-<4 ký tự base32>`, trùng thì sinh lại ≤ 3 lần |
+| `kind` | text not null | | CHECK `IN ('receipt','sale_issue','consumption','transfer','stocktake','disposal','reversal')`; `sale_issue` chỉ chừa cho Phase 2, không route |
+| `source` | text not null | | CHECK `IN ('manual','auto_deduct','auto_retry','purchase_receipt')`; CHECK `source NOT IN ('auto_deduct','auto_retry') OR (kind = 'consumption' AND appointment_id IS NOT NULL)` |
+| `warehouse_id` | uuid not null | | FK → `warehouses` |
+| `dest_warehouse_id` | uuid null | | FK → `warehouses`; CHECK `(kind = 'transfer') = (dest_warehouse_id IS NOT NULL)`, CHECK `dest_warehouse_id <> warehouse_id` |
+| `appointment_id` | uuid null | | FK → `appointments`; CHECK `appointment_id IS NULL OR kind = 'consumption'` |
+| `reverses_document_id` | uuid null | | FK → `stock_documents`; CHECK `(kind = 'reversal') = (reverses_document_id IS NOT NULL)` |
+| `idempotency_key`, `request_hash` | text null | | 1–100; `request_hash` = sha256 thân yêu cầu; CHECK cặp cùng null/không null |
+| `actor_kind` | text not null | | CHECK `IN ('user','system')`; CHECK `(actor_kind = 'user') = (created_by IS NOT NULL)` |
+| `created_by` | uuid null | | FK → `users` |
+| `reason_code` | text null | | ≤ 40 |
+| `note` | text null | | ≤ 500 |
+| `created_at` | timestamptz not null default clock_timestamp() | | không `updated_at` |
+
+Unique: **`(tenant_id, reverses_document_id) WHERE reverses_document_id IS NOT NULL`** (đảo một lần); **`(tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL`**; **`(tenant_id, appointment_id) WHERE source = 'auto_deduct'`** (dấu đã xử lý tự trừ, kể cả phiếu 0 dòng). Index `(tenant_id, created_at DESC, id DESC)`, `(tenant_id, warehouse_id, created_at DESC, id DESC)`, `(tenant_id, dest_warehouse_id) WHERE dest_warehouse_id IS NOT NULL`, `(tenant_id, appointment_id) WHERE appointment_id IS NOT NULL`. GRANT `spa_app`: SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE. Trigger `refuse_update_delete()` + `refuse_truncate()`.
+
+### `stock_movements` (S8-04a, append-only)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `document_id` | uuid not null | | FK → `stock_documents` |
+| `line_no` | smallint not null | | CHECK `BETWEEN 1 AND 200` |
+| `warehouse_id`, `product_id` | uuid not null | | FK → `warehouses`, `products` |
+| `kind` | text not null | | CHECK `IN ('receipt','sale_issue','consumption','transfer_out','transfer_in','stocktake','disposal','reversal')` |
+| `source` | text not null | | chép từ đầu phiếu (cho unique một phần) |
+| `quantity` | numeric(14,3) not null | | CHECK `<> 0` + dấu: `receipt`, `transfer_in` > 0; `sale_issue`, `consumption`, `transfer_out`, `disposal` < 0; `stocktake`, `reversal` bất kỳ (kiểm kê: trigger tính, quyết định 54) |
+| `counted_quantity` | numeric(14,3) null | | CHECK `(kind = 'stocktake') = (counted_quantity IS NOT NULL)`, CHECK `>= 0` |
+| `lot_code` | text not null default '' | | ≤ 40; `''` = không lô |
+| `expiry_date` | date null | | CHECK `expiry_date IS NULL OR lot_code <> ''` |
+| `entered_unit`, `entered_quantity`, `unit_factor` | text, numeric(14,3), numeric(14,6) not null | | chụp lúc ghi; `entered_unit` 1–20; `unit_factor > 0` |
+| `appointment_id` | uuid null | | tự trừ |
+| `pending_issue_id` | uuid null | | FK → `stock_pending_issues` (trừ lại) |
+| `reverses_movement_id` | uuid null | | FK → `stock_movements`; CHECK `(kind = 'reversal') = (reverses_movement_id IS NOT NULL)` |
+| `created_by` | uuid null | | FK → `users` |
+| `created_at` | timestamptz not null default clock_timestamp() | | |
+
+Unique `(tenant_id, document_id, line_no, kind)`; **`(tenant_id, appointment_id, product_id, lot_code) WHERE source = 'auto_deduct'`**; **`(tenant_id, pending_issue_id, lot_code) WHERE pending_issue_id IS NOT NULL`**; **`(tenant_id, reverses_movement_id) WHERE reverses_movement_id IS NOT NULL`**. Index `(tenant_id, warehouse_id, created_at DESC, id DESC)`, `(tenant_id, product_id, created_at DESC, id DESC)`, `(tenant_id, kind, created_at DESC)`. GRANT như `stock_documents`. Trigger: `append_only` (`refuse_update_delete()`), `no_truncate` (`refuse_truncate()`), BEFORE INSERT `stock_movements_prepare()`, AFTER INSERT `stock_movements_apply()` (cả hai definer, quyết định 54), constraint trigger AFTER INSERT DEFERRABLE INITIALLY DEFERRED `stock_transfer_pair_check()` (SECURITY INVOKER; với `transfer_out|transfer_in`: mỗi `(document_id, line_no)` đúng 2 dòng, tổng 0, cùng sản phẩm/lô/hạn).
+
+### `stock_lots` (S8-04b)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `tenant_id`, `product_id`, `lot_code` | uuid, uuid, text not null | | **PK `(tenant_id, product_id, lot_code)`**; CHECK `lot_code <> ''`; FK → `products` |
+| `expiry_date` | date null | | một hạn mỗi lô toàn tenant; lệch → `stock_lots_expiry_match` (quyết định 54, 57) |
+| `created_at` | timestamptz not null default clock_timestamp() | | |
+
+Chỉ hai hàm definer ghi: `stock_movements_prepare()` (dòng kiểm kê có lô) và `stock_movements_apply()` (quyết định 54). Index `(tenant_id, expiry_date) WHERE expiry_date IS NOT NULL`. GRANT `spa_app`: **chỉ SELECT**.
+
+### `stock_balances` (S8-04b)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `tenant_id`, `warehouse_id`, `product_id`, `lot_code` | uuid, uuid, uuid, text not null | | **PK `(tenant_id, warehouse_id, product_id, lot_code)`**; FK → `warehouses`, `products` |
+| `quantity` | numeric(14,3) not null | | CONSTRAINT `stock_balances_quantity_nonneg` CHECK `>= 0` |
+| `last_movement_id` | uuid | | dòng sổ gần nhất đã áp; **nullable**: dòng 0 do `stock_movements_prepare()` chèn khi kiểm kê chưa có dòng sổ nào |
+| `updated_at` | timestamptz not null | | |
+
+Dòng về 0 giữ nguyên, không xóa. **Không FK** `(tenant_id, product_id, lot_code)` → `stock_lots` (`lot_code = ''` không có dòng lô); `stock_movements_prepare()` (kiểm kê) và `stock_movements_apply()` đều bảo đảm lô tồn tại trước khi ghi tồn. Index `(tenant_id, product_id)`. GRANT `spa_app`: **chỉ SELECT** (không INSERT/UPDATE/DELETE); chỉ hai hàm definer ghi: `stock_movements_prepare()` (dòng 0 khi kiểm kê, quyết định 54) và `stock_movements_apply()`.
+
+### `stock_pending_issues` (S8-04a, append-only)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `appointment_id` | uuid not null | | FK → `appointments` |
+| `product_id` | uuid not null | | FK → `products` |
+| `warehouse_id` | uuid null | | FK → `warehouses`; null khi cơ sở không có kho mặc định |
+| `shortage_quantity` | numeric(14,3) not null | | CHECK `> 0` |
+| `reason_code` | text not null | | CHECK `IN ('insufficient_stock','no_default_warehouse')` |
+| `source_document_id` | uuid not null | | FK → `stock_documents` (phiếu `auto_deduct`) |
+| `created_at` | timestamptz not null default clock_timestamp() | | |
+
+**Unique `(tenant_id, appointment_id, product_id)`**. Index `(tenant_id, created_at DESC)`. GRANT `spa_app`: SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE. Trigger `refuse_update_delete()` + `refuse_truncate()`.
+
+### `stock_pending_issue_resolutions` (S8-04a, append-only)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `pending_issue_id` | uuid not null | | FK → `stock_pending_issues`; **unique `(tenant_id, pending_issue_id)`** |
+| `outcome` | text not null | | CHECK `IN ('retried','dismissed')` |
+| `document_id` | uuid null | | FK → `stock_documents`; CHECK `(outcome = 'retried') = (document_id IS NOT NULL)` |
+| `reason` | text null | | ≤ 500; CHECK `outcome <> 'dismissed' OR reason IS NOT NULL` |
+| `actor_user_id` | uuid not null | | FK → `users` |
+| `created_at` | timestamptz not null default clock_timestamp() | | |
+
+Phiếu cần xử lý `open` khi chưa có dòng ở bảng này. GRANT `spa_app`: SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE. Trigger `refuse_update_delete()` + `refuse_truncate()`.
+
+### `appointment_status_history` (bổ sung S8-04a)
+
+Thêm index `appointment_status_history_completed_idx (tenant_id, created_at) WHERE to_status = 'completed'` cho đối soát tự trừ 48 giờ. Không đổi cột, không đổi quyền.
