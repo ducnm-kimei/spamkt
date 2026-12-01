@@ -305,6 +305,7 @@ export async function buildCampaignE2eWorld() {
     accountQ3,
     owner,
     creator,
+    call,
     rows,
     addCustomers,
     approvedCampaign,
