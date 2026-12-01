@@ -124,11 +124,12 @@ describe('customer export action', () => {
     );
   });
 
-  it('closes the confirmation when Hủy is clicked', async () => {
+  it('closes the confirmation with the single Đóng button', async () => {
     setup();
     renderScreen(<Page />);
     const dialog = await openDialog();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+    const closers = within(dialog).getAllByRole('button', { name: 'Đóng' });
+    await userEvent.click(closers[closers.length - 1] as HTMLElement);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 

@@ -3052,7 +3052,6 @@
       "limits": "Tối đa 20.000 dòng mỗi lần và 5 lần mỗi ngày. File được xóa sau 24 giờ.",
       "masked": "Số điện thoại trong file luôn được che (09xx xxx 123).",
       "start": "Xuất file",
-      "cancel": "Hủy",
       "close": "Đóng",
       "running": "Đang tạo file…",
       "ready": "File đã sẵn sàng ({count} khách).",
