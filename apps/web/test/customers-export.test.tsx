@@ -128,7 +128,10 @@ describe('customer export action', () => {
     setup();
     renderScreen(<Page />);
     const dialog = await openDialog();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+    // The confirmation's own Hủy was merged into the footer Đóng (S7-21c): one close action, no duplicate.
+    expect(within(dialog).queryByRole('button', { name: 'Hủy' })).toBeNull();
+    const closers = within(dialog).getAllByRole('button', { name: 'Đóng' });
+    await userEvent.click(closers[closers.length - 1] as HTMLElement);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 

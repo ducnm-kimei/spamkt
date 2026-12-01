@@ -43,9 +43,7 @@ export function ExportDialog({
         </Button>
       }
     >
-      {open ? (
-        <ExportBody filters={filters} searching={searching} me={me} onOpenChange={onOpenChange} />
-      ) : null}
+      {open ? <ExportBody filters={filters} searching={searching} me={me} /> : null}
     </Dialog>
   );
 }
@@ -54,12 +52,10 @@ function ExportBody({
   filters,
   searching,
   me,
-  onOpenChange,
 }: Readonly<{
   filters: CustomerListFilters;
   searching: boolean;
   me: Me;
-  onOpenChange: (open: boolean) => void;
 }>) {
   const t = useTranslations('customers.export');
   const customersT = useTranslations('customers');
@@ -137,9 +133,6 @@ function ExportBody({
           <p className="text-sm text-ink-muted">{t('limits')}</p>
           <p className="text-sm text-ink-muted">{t('masked')}</p>
           <div className="flex flex-wrap justify-end gap-2">
-            <Button variant="outline" onClick={() => onOpenChange(false)}>
-              {t('cancel')}
-            </Button>
             <Button aria-disabled={create.isPending} onClick={startExport}>
               {t('start')}
             </Button>
