@@ -103,6 +103,7 @@ describe('audit action catalogue', () => {
       'customer_field_def.changed',
       'customer_tag_def.changed',
       'internal_note.deleted',
+      'inventory.product_changed',
       'message.recalled_viewed',
       'notification_settings.changed',
       'push.subscription_changed',
@@ -158,6 +159,23 @@ describe('audit action catalogue', () => {
 });
 
 describe('sanitizeAuditEntry', () => {
+  it('records product actions with distinct column codes only', () => {
+    const entry = {
+      action: 'inventory.product_changed',
+      actor: user(),
+      objectId: uuidv7(),
+      after: {
+        action: 'create',
+        fields: ['code', 'name', 'category', 'kind', 'base_unit', 'units', 'status'],
+      },
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'product', after: entry.after });
+    for (const fields of [[], ['name', 'name'], ['unknown'], [SENTINELS.message]])
+      rejection({ ...entry, after: { action: 'update', fields } });
+    rejection({ ...entry, after: { ...entry.after, name: SENTINELS.message } });
+    rejection({ ...entry, actor: { kind: 'system' } });
+  });
+
   it.each(['appointment_reminder.queued', 'appointment_reminder.skipped'] as const)(
     'accepts only system actors and allowlisted fields for %s',
     (action) => {
