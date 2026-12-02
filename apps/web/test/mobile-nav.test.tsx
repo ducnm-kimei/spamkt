@@ -15,6 +15,9 @@ import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
 
 let pathname = '/hop-chat';
 vi.mock('next/navigation', () => ({ usePathname: () => pathname }));
+vi.mock('../lib/inventory/availability', () => ({
+  useInventoryFeatures: () => new Set<string>(),
+}));
 
 const NONE = { all: false, branchIds: [], assigned: false, own: false };
 const fromRole = (role: SystemRoleKey): Me['permissions'] =>

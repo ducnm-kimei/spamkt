@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import type { BranchChoice } from '@/lib/auth/branch-selection';
 import type { Me } from '@/lib/auth/use-me';
+import { useInventoryFeatures } from '@/lib/inventory/availability';
 import { BranchSelector } from './branch-selector';
 import { visibleNavItems } from './nav';
 import { NavList } from './sidebar';
@@ -29,6 +30,7 @@ export function MoreSheet({
 }>) {
   const t = useTranslations('shell');
   const pathname = usePathname();
+  const inventoryFeatures = useInventoryFeatures(me);
   useEffect(() => {
     onOpenChange(false);
   }, [pathname, onOpenChange]);
@@ -46,7 +48,7 @@ export function MoreSheet({
       }
     >
       <div className="[&_ul]:grid [&_ul]:grid-cols-2 [&_ul]:gap-2 [&_ul]:space-y-0">
-        <NavList items={visibleNavItems(me)} onNavigate={close} />
+        <NavList items={visibleNavItems(me, undefined, inventoryFeatures)} onNavigate={close} />
       </div>
       <BranchSelector branches={me.branches} value={branch} onChange={onChoose} />
       <Link

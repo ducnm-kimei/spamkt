@@ -1,0 +1,56 @@
+'use client';
+
+import { INVENTORY_ERROR_CODES } from '@spamkt/shared';
+import { useTranslations } from 'use-intl';
+import { ApiError } from '@/lib/api/client';
+
+export type InventoryErrorKey =
+  | 'productCodeTaken'
+  | 'unitNameDuplicate'
+  | 'versionConflict'
+  | 'baseUnitLocked'
+  | 'productArchived'
+  | 'branchArchived'
+  | 'warehouseNameTaken'
+  | 'purchaseOrderOpen'
+  | 'warehouseNotEmpty'
+  | 'disabled'
+  | 'invalid'
+  | 'forbidden'
+  | 'notFound'
+  | 'conflict'
+  | 'generic';
+
+const BY_CODE: Readonly<Record<string, InventoryErrorKey>> = {
+  INVENTORY_DISABLED: 'disabled',
+  [INVENTORY_ERROR_CODES.PRODUCT_CODE_TAKEN]: 'productCodeTaken',
+  [INVENTORY_ERROR_CODES.UNIT_NAME_DUPLICATE]: 'unitNameDuplicate',
+  [INVENTORY_ERROR_CODES.VERSION_CONFLICT]: 'versionConflict',
+  [INVENTORY_ERROR_CODES.BASE_UNIT_LOCKED]: 'baseUnitLocked',
+  [INVENTORY_ERROR_CODES.PRODUCT_ARCHIVED]: 'productArchived',
+  [INVENTORY_ERROR_CODES.BRANCH_ARCHIVED]: 'branchArchived',
+  [INVENTORY_ERROR_CODES.WAREHOUSE_NAME_TAKEN]: 'warehouseNameTaken',
+  PURCHASE_ORDER_OPEN: 'purchaseOrderOpen',
+  WAREHOUSE_NOT_EMPTY: 'warehouseNotEmpty',
+};
+
+const BY_STATUS: Readonly<Record<number, InventoryErrorKey>> = {
+  400: 'invalid',
+  403: 'forbidden',
+  404: 'notFound',
+  409: 'conflict',
+};
+
+export function inventoryErrorKey(error: unknown): InventoryErrorKey {
+  if (!(error instanceof ApiError)) return 'generic';
+  return (
+    (Object.hasOwn(BY_CODE, error.code) ? BY_CODE[error.code] : undefined) ??
+    BY_STATUS[error.status] ??
+    'generic'
+  );
+}
+
+export function useInventoryErrorText(): (error: unknown) => string {
+  const t = useTranslations('inventory.errors');
+  return (error) => t(inventoryErrorKey(error));
+}

@@ -7,6 +7,7 @@ import {
   CalendarCheck,
   CalendarClock,
   CalendarDays,
+  Boxes,
   ChartColumn,
   Megaphone,
   MessageCircle,
@@ -28,6 +29,7 @@ import { ProfileMenu } from './profile-menu';
 import { Badge } from '@/components/ui/badge';
 import { can } from '@/lib/auth/use-me';
 import { usePendingAppointmentCount } from '@/lib/appointments/queries';
+import { useInventoryFeatures } from '@/lib/inventory/availability';
 
 const icons = {
   overview: LayoutDashboard,
@@ -37,6 +39,7 @@ const icons = {
   schedule: CalendarClock,
   shiftRequests: CalendarDays,
   campaign: Megaphone,
+  inventory: Boxes,
   myDay: CalendarCheck,
   reports: ChartColumn,
   staff: UsersRound,
@@ -100,7 +103,8 @@ export function Sidebar({
 }>) {
   const t = useTranslations('shell');
   const pending = usePendingAppointmentCount(can(me, 'appointment.approve'));
-  const navItems = visibleNavItems(me).map((item) =>
+  const inventoryFeatures = useInventoryFeatures(me);
+  const navItems = visibleNavItems(me, undefined, inventoryFeatures).map((item) =>
     item.key === 'appointments' && pending.data?.count
       ? { ...item, badge: <Badge tone="warning">{pending.data.count}</Badge> }
       : item,
