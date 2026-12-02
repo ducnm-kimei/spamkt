@@ -393,4 +393,23 @@ export const normSetPutSchema = z
       .max(NORM_LINES_MAX),
   })
   .strict()
-  .refine((b) => checkNormSet(b.lines).ok, { message: 'duplicate product', path: ['lines'] });
+  .refine(
+    (b) => new Set(b.lines.map((line) => line.productId.toLowerCase())).size === b.lines.length,
+    { message: 'duplicate product', path: ['lines'] },
+  );
+
+export const normSetSchema = z.object({
+  serviceId: z.uuid(),
+  version: z.number().int().min(0),
+  lines: z.array(
+    z.object({
+      productId: z.uuid(),
+      productCode: text(1, 40),
+      productName: text(1, 200),
+      baseUnit: text(1, 20),
+      productStatus: z.enum(['active', 'archived']),
+      quantity: positiveQuantity,
+    }),
+  ),
+});
+export type NormSet = z.infer<typeof normSetSchema>;

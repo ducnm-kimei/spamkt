@@ -103,6 +103,7 @@ describe('audit action catalogue', () => {
       'customer_field_def.changed',
       'customer_tag_def.changed',
       'internal_note.deleted',
+      'inventory.norms_replaced',
       'inventory.product_changed',
       'inventory.supplier_changed',
       'inventory.warehouse_changed',
@@ -161,6 +162,23 @@ describe('audit action catalogue', () => {
 });
 
 describe('sanitizeAuditEntry', () => {
+  it('records a service material norm replacement by service id and line count only', () => {
+    const serviceId = uuidv7();
+    const entry = {
+      action: 'inventory.norms_replaced',
+      actor: user(),
+      objectId: serviceId,
+      after: { serviceId, lineCount: 0 },
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({
+      objectType: 'service_material_norm_set',
+      objectId: serviceId,
+      after: entry.after,
+    });
+    rejection({ ...entry, after: { ...entry.after, lineCount: -1 } });
+    rejection({ ...entry, after: { ...entry.after, products: ['private'] } });
+  });
+
   it.each(['create', 'update', 'archive', 'restore'])(
     'records warehouse %s with branch ids only',
     (action) => {
