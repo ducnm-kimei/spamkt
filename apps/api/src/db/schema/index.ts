@@ -5465,3 +5465,128 @@ export const stockPendingIssueResolutions = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// S8-04b, migration 0082: append-only ledger lines. Transfer pairing and product base-unit locking
+// are SQL-only triggers, so their functions/constraint trigger are maintained in the migration.
+export const STOCK_MOVEMENT_KINDS = [
+  'receipt',
+  'sale_issue',
+  'consumption',
+  'transfer_out',
+  'transfer_in',
+  'stocktake',
+  'disposal',
+  'reversal',
+] as const;
+export const STOCK_MOVEMENT_SOURCES = [
+  'manual',
+  'auto_deduct',
+  'auto_retry',
+  'purchase_receipt',
+] as const;
+
+export const stockMovements = pgTable(
+  'stock_movements',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    documentId: uuid('document_id').notNull(),
+    lineNo: smallint('line_no').notNull(),
+    warehouseId: uuid('warehouse_id').notNull(),
+    productId: uuid('product_id').notNull(),
+    kind: text('kind', { enum: STOCK_MOVEMENT_KINDS }).notNull(),
+    source: text('source', { enum: STOCK_MOVEMENT_SOURCES }).notNull(),
+    quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+    countedQuantity: numeric('counted_quantity', { precision: 14, scale: 3 }),
+    lotCode: text('lot_code').notNull().default(''),
+    expiryDate: date('expiry_date'),
+    enteredUnit: text('entered_unit').notNull(),
+    enteredQuantity: numeric('entered_quantity', { precision: 14, scale: 3 }).notNull(),
+    unitFactor: numeric('unit_factor', { precision: 14, scale: 6 }).notNull(),
+    appointmentId: uuid('appointment_id'),
+    pendingIssueId: uuid('pending_issue_id'),
+    reversesMovementId: uuid('reverses_movement_id'),
+    createdBy: uuid('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    unique('stock_movements_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('stock_movements_document_line_key').on(t.tenantId, t.documentId, t.lineNo, t.kind),
+    foreignKey({
+      name: 'stock_movements_document_fk',
+      columns: [t.tenantId, t.documentId],
+      foreignColumns: [stockDocuments.tenantId, stockDocuments.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_movements_warehouse_fk',
+      columns: [t.tenantId, t.warehouseId],
+      foreignColumns: [warehouses.tenantId, warehouses.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_movements_product_fk',
+      columns: [t.tenantId, t.productId],
+      foreignColumns: [products.tenantId, products.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_movements_pending_issue_fk',
+      columns: [t.tenantId, t.pendingIssueId],
+      foreignColumns: [stockPendingIssues.tenantId, stockPendingIssues.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_movements_reverses_fk',
+      columns: [t.tenantId, t.reversesMovementId],
+      foreignColumns: [t.tenantId, t.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_movements_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check('stock_movements_line_no_range', sql`${t.lineNo} BETWEEN 1 AND 200`),
+    check('stock_movements_kind', sql`${t.kind} IN (${inList(STOCK_MOVEMENT_KINDS)})`),
+    check('stock_movements_source', sql`${t.source} IN (${inList(STOCK_MOVEMENT_SOURCES)})`),
+    check(
+      'stock_movements_quantity_sign',
+      sql`${t.quantity} <> 0 AND CASE WHEN ${t.kind} IN ('receipt', 'transfer_in') THEN ${t.quantity} > 0 WHEN ${t.kind} IN ('sale_issue', 'consumption', 'transfer_out', 'disposal') THEN ${t.quantity} < 0 ELSE true END`,
+    ),
+    check(
+      'stock_movements_counted_rule',
+      sql`(${t.kind} = 'stocktake') = (${t.countedQuantity} IS NOT NULL)`,
+    ),
+    check('stock_movements_counted_nonneg', sql`${t.countedQuantity} >= 0`),
+    check('stock_movements_lot_code_length', sql`char_length(${t.lotCode}) <= 40`),
+    check('stock_movements_expiry_needs_lot', sql`${t.expiryDate} IS NULL OR ${t.lotCode} <> ''`),
+    check(
+      'stock_movements_entered_unit_length',
+      sql`char_length(${t.enteredUnit}) BETWEEN 1 AND 20`,
+    ),
+    check('stock_movements_unit_factor_positive', sql`${t.unitFactor} > 0`),
+    check(
+      'stock_movements_reversal_rule',
+      sql`(${t.kind} = 'reversal') = (${t.reversesMovementId} IS NOT NULL)`,
+    ),
+    check(
+      'stock_movements_auto_source',
+      sql`${t.source} NOT IN ('auto_deduct', 'auto_retry') OR (${t.kind} = 'consumption' AND ${t.appointmentId} IS NOT NULL)`,
+    ),
+    check(
+      'stock_movements_pending_issue_source',
+      sql`${t.pendingIssueId} IS NULL OR ${t.source} = 'auto_retry'`,
+    ),
+    uniqueIndex('auto_deduct_key')
+      .on(t.tenantId, t.appointmentId, t.productId, t.lotCode)
+      .where(sql`${t.source} = 'auto_deduct'`),
+    uniqueIndex('retry_key')
+      .on(t.tenantId, t.pendingIssueId, t.lotCode)
+      .where(sql`${t.pendingIssueId} IS NOT NULL`),
+    uniqueIndex('reverses_key')
+      .on(t.tenantId, t.reversesMovementId)
+      .where(sql`${t.reversesMovementId} IS NOT NULL`),
+    index('warehouse_idx').on(t.tenantId, t.warehouseId, t.createdAt.desc(), t.id.desc()),
+    index('product_idx').on(t.tenantId, t.productId, t.createdAt.desc(), t.id.desc()),
+    index('kind_idx').on(t.tenantId, t.kind, t.createdAt.desc()),
+    tenantIsolation(),
+  ],
+).enableRLS();

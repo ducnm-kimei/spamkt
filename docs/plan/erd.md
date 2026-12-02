@@ -1844,7 +1844,7 @@ erDiagram
 | `name` | text not null | = | 1–200 |
 | `category` | text null | = | ≤ 60; nhóm tự do, gợi ý từ giá trị đã có; không bảng nhóm |
 | `kind` | text not null | | CHECK `IN ('retail','consumable')`; **bất biến** |
-| `base_unit` | text not null | = | 1–20; trigger `products_base_unit_guard` (S8-04b): đổi khi đã có dòng `stock_movements` → raise `check_violation` constraint `products_base_unit_locked` |
+| `base_unit` | text not null | = | 1–20; trigger `base_unit_guard` (`products_base_unit_guard()`, S8-04b): đổi khi đã có dòng `stock_movements` → raise `check_violation` constraint `products_base_unit_locked` |
 | `status`, `archived_at` | text not null, timestamptz null | = | CHECK `status IN ('active','archived')`; CHECK `(status = 'archived') = (archived_at IS NOT NULL)` |
 | `version` | int not null default 1 | = | khóa lạc quan |
 | `created_by` | uuid not null | | FK → `users` |
@@ -1969,7 +1969,9 @@ Unique: **`(tenant_id, reverses_document_id) WHERE reverses_document_id IS NOT N
 | `created_by` | uuid null | | FK → `users` |
 | `created_at` | timestamptz not null default clock_timestamp() | | |
 
-Unique `(tenant_id, document_id, line_no, kind)`; **`(tenant_id, appointment_id, product_id, lot_code) WHERE source = 'auto_deduct'`**; **`(tenant_id, pending_issue_id, lot_code) WHERE pending_issue_id IS NOT NULL`**; **`(tenant_id, reverses_movement_id) WHERE reverses_movement_id IS NOT NULL`**. Index `(tenant_id, warehouse_id, created_at DESC, id DESC)`, `(tenant_id, product_id, created_at DESC, id DESC)`, `(tenant_id, kind, created_at DESC)`. GRANT như `stock_documents`. Trigger: `append_only` (`refuse_update_delete()`), `no_truncate` (`refuse_truncate()`), BEFORE INSERT `stock_movements_prepare()`, AFTER INSERT `stock_movements_apply()` (cả hai definer, quyết định 54), constraint trigger AFTER INSERT DEFERRABLE INITIALLY DEFERRED `stock_transfer_pair_check()` (SECURITY INVOKER; với `transfer_out|transfer_in`: mỗi `(document_id, line_no)` đúng 2 dòng, tổng 0, cùng sản phẩm/lô/hạn).
+CHECK `stock_movements_auto_source`: `auto_deduct|auto_retry` chỉ cho `consumption` có `appointment_id`; CHECK `stock_movements_pending_issue_source`: có `pending_issue_id` thì `source = 'auto_retry'`.
+
+Unique `(tenant_id, document_id, line_no, kind)`; **`(tenant_id, appointment_id, product_id, lot_code) WHERE source = 'auto_deduct'`**; **`(tenant_id, pending_issue_id, lot_code) WHERE pending_issue_id IS NOT NULL`**; **`(tenant_id, reverses_movement_id) WHERE reverses_movement_id IS NOT NULL`**. Index `(tenant_id, warehouse_id, created_at DESC, id DESC)`, `(tenant_id, product_id, created_at DESC, id DESC)`, `(tenant_id, kind, created_at DESC)`. GRANT như `stock_documents`. Trigger: `append_only` (`refuse_update_delete()`), `no_truncate` (`refuse_truncate()`), constraint trigger `transfer_pair` AFTER INSERT DEFERRABLE INITIALLY DEFERRED (`stock_transfer_pair_check()`, SECURITY INVOKER; raises `stock_movements_transfer_pair` unless each `(document_id, line_no)` transfer has exactly one `transfer_out` and one `transfer_in`, sum 0, same product/lot/expiry). The `base_unit_guard` BEFORE UPDATE OF `products.base_unit` trigger (`products_base_unit_guard()`, SECURITY INVOKER) raises `products_base_unit_locked` after the first movement. S8-04b does not yet calculate balances; prepare/apply triggers follow in S8-04c.
 
 ### `stock_lots` (S8-04c)
 

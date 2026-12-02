@@ -719,6 +719,33 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S8-04b, migration 0082: append-only ledger lines; created_at is server-stamped.
+    'public.stock_movements': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'appointment_id',
+          'counted_quantity',
+          'created_by',
+          'document_id',
+          'entered_quantity',
+          'entered_unit',
+          'expiry_date',
+          'id',
+          'kind',
+          'line_no',
+          'lot_code',
+          'pending_issue_id',
+          'product_id',
+          'quantity',
+          'reverses_movement_id',
+          'source',
+          'tenant_id',
+          'unit_factor',
+          'warehouse_id',
+        ],
+      },
+    },
     // S7-03a, migration 0075: mutable enrollment state; identity/source columns are final.
     'public.campaign_enrollments': {
       table: ['SELECT', 'INSERT'],
