@@ -66,6 +66,7 @@ export * from './booking-availability.ts';
 export * from './shift-availability.ts';
 export * from './shift-plan.ts';
 export * from './booking-config.ts';
+export * from './inventory.ts';
 export * from './shift-config.ts';
 export * from './shift-requests.ts';
 export * from './booking-templates.ts';
