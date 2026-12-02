@@ -27,7 +27,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (the sprint tier of local CI) runs at once. Phase tests (make test-paths) and the PR/task tiers do not take it (16/11/2026). Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cpuset-guard cpuset-guard-stop workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull workflow-stable-fallback ntfy-listen ntfy-listen-bg ntfy-listen-stop cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull workflow-stable-fallback ntfy-listen ntfy-listen-bg ntfy-listen-stop cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -150,9 +150,9 @@ test-suite: test-db
 	$(RUN_TEST_SQL)
 	$(MAKE) --no-print-directory test-migrate-gate
 
-sprint-gate: ## Heavy level: make sprint-gate S=S3 (whole make test, build-images, E2E smoke on origin/dev)
-	@test -n "$(S)" || { echo "usage: make sprint-gate S=S3"; exit 2; }
-	bash scripts/workflow-stable/sprint-gate.sh $(S)
+sprint-gate: ## Heavy level: make sprint-gate S=S3 [MODE=normal|parallel] (whole make test, build-images, E2E smoke on origin/dev). parallel (the automated flow's default) pauses this repo's other cook2 runners, runs the tests as two lanes on their own CPU sets (scripts/cpuset-guard.sh, pinned during the gate only), then resumes the runners
+	@test -n "$(S)" || { echo "usage: make sprint-gate S=S3 [MODE=normal|parallel]"; exit 2; }
+	bash scripts/workflow-stable/sprint-gate-run.sh $(S) $(or $(MODE),normal)
 
 # Phase check (cook2 verify.sh): only the given test paths, no test-sql, no test-migrate-gate. The whole
 # suite (make test) runs once per task at the task gate. Usage: make test-paths P="apps/api/test/push/ apps/api/test/rbac/"
@@ -437,14 +437,8 @@ ntfy-listen-bg: ## ntfy-listen detached (pid .cook2/ntfy-listen.pid, log .cook2/
 ntfy-listen-stop: ## Stop the detached ntfy-listen
 	@if [ -f .cook2/ntfy-listen.pid ] && kill -TERM $$(cat .cook2/ntfy-listen.pid) 2>/dev/null; then echo stopped; else echo "not running"; fi; rm -f .cook2/ntfy-listen.pid
 
-cpuset-guard: ## Install/restart the CPU pinning user service spa-cpuset-guard: CI of gates (spa-localci-*) on CPUs 0-4,6-9, cook2 lanes (spamkt-cook2-*) on 5,10,11 (physical-core aware, as workshopman-crm); the script is copied to ~/.local/bin so a removed worktree does not stop it
-	@command -v systemd-run >/dev/null || { echo "cpuset-guard: needs systemd (systemd-run --user)" >&2; exit 1; }
-	@mkdir -p "$(HOME)/.local/bin" && install -m 755 scripts/cpuset-guard.sh "$(HOME)/.local/bin/spa-cpuset-guard.sh"
-	@systemctl --user stop spa-cpuset-guard >/dev/null 2>&1; systemctl --user reset-failed spa-cpuset-guard >/dev/null 2>&1; \
-	systemd-run --user --unit=spa-cpuset-guard --property=Restart=always --property=RestartSec=5 "$(HOME)/.local/bin/spa-cpuset-guard.sh"
-
-cpuset-guard-stop: ## Stop the CPU pinning user service (containers keep the set they already got)
-	@systemctl --user stop spa-cpuset-guard
+cpuset-free: ## Give every CPU back to the containers the sprint gate pinned (the gate does it itself when it ends; for a gate killed with SIGKILL)
+	@bash scripts/cpuset-guard.sh free
 
 workflow-stable-fallback: ## Owner switch: on|off = when Claude hits its usage limit the run continues on full OpenCode (unsandboxed third-party orchestrator) instead of waiting for the reset. Default off. Usage: make workflow-stable-fallback V=on
 	@case "$(V)" in on|off) mkdir -p .cook2 && printf '%s\n' "$(V)" > .cook2/limit-fallback && echo "limit fallback: $(V) (.cook2/limit-fallback; takes effect at the next Claude limit, running runners read it then)" ;; *) echo "usage: make workflow-stable-fallback V=on|off (now: $$(cat .cook2/limit-fallback 2>/dev/null || echo off))"; exit 1 ;; esac
