@@ -20,7 +20,7 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createLogger } from '@spamkt/logger';
-import { PLAN_FEATURE_CAMPAIGN } from '@spamkt/shared';
+import { PLAN_FEATURE_CAMPAIGN, PLAN_FEATURE_INVENTORY } from '@spamkt/shared';
 import { type Env, processEnv } from './platform/config/config.module.js';
 
 /** The only database and host the seed writes to (compose.yaml `seed` service). */
@@ -54,8 +54,8 @@ export const TRIAL_PLAN: SeedPlan = Object.freeze({
 });
 
 /**
- * Dev plan of the demo tenant with the campaign feature (S6-03c). An already seeded dev DB keeps
- * its subscription on 'trial' (existing plans and subscriptions are not changed).
+ * Dev plan of the demo tenant with the campaign and inventory features (S8-02b). An already seeded
+ * dev DB keeps its subscription on 'trial' (existing plans and subscriptions are not changed).
  */
 export const DEV_FULL_PLAN: SeedPlan = Object.freeze({
   id: '0199f000-0000-7000-8000-00000000a002',
@@ -63,7 +63,7 @@ export const DEV_FULL_PLAN: SeedPlan = Object.freeze({
   name: 'Dev đầy đủ',
   maxBranches: 2,
   maxUsers: 10,
-  features: Object.freeze([PLAN_FEATURE_CAMPAIGN]),
+  features: Object.freeze([PLAN_FEATURE_CAMPAIGN, PLAN_FEATURE_INVENTORY]),
 });
 
 /** A seed fixture: fixed ids, so every run targets the same rows. */

@@ -87,6 +87,7 @@ curl -i -H 'Host: demo.spa.localhost' http://127.0.0.1/readyz   # hoặc mở ht
 - Khóa master: service `seed` thấy cùng đường dẫn với `api` (`apps/api` là thư mục chạy của cả hai; `/app/apps/api/…`, `/app/packages/…` cũng được mount), nên `CRYPTO_MASTER_KEY_FILE` / `CRYPTO_MASTER_KEYRING_FILE` trong `.env` dùng chung được.
 - API cache Host → tenant tối đa 5 phút mỗi tiến trình: đổi/xóa domain thì chờ 5 phút hoặc `make restart`.
 - Chưa có user, role hay chủ sở hữu: S1 thêm khi có schema phân quyền.
+- Gói của tenant demo là `dev_full` (tính năng `campaign`, `inventory`). Seed không sửa gói đã có: DB dev đã seed trước đây giữ gói cũ; muốn có `inventory` thì `make clean` rồi seed lại.
 - Gỡ dữ liệu demo: `make clean` (xóa cả volume DB dev).
 
 ## Khóa phiên Zalo dev
