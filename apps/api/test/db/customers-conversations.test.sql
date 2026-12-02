@@ -260,11 +260,11 @@ BEGIN
  EXCEPTION WHEN unique_violation THEN NULL; END;
  -- 3. Include referencing tables so PostgreSQL reaches the guard before FK refusal.
  BEGIN
-  TRUNCATE customers, opt_outs, opt_out_events, consents, customer_clinical_notes, customer_clinical_profiles, customer_clinical_photos, customer_tags, customer_notes, customer_merges, customer_phone_claims, customer_identities, customer_assignees, conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications, appointments, appointment_reminders, appointment_status_history, booking_links, appointment_holds, campaign_recipients, campaign_enrollments;
+   TRUNCATE customers, opt_outs, opt_out_events, consents, customer_clinical_notes, customer_clinical_profiles, customer_clinical_photos, customer_tags, customer_notes, customer_merges, customer_phone_claims, customer_identities, customer_assignees, conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications, appointments, appointment_reminders, appointment_status_history, booking_links, appointment_holds, campaign_recipients, campaign_enrollments, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions;
   RAISE EXCEPTION 'expected insufficient_privilege';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN
-  TRUNCATE conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, campaign_recipients, campaign_enrollments;
+   TRUNCATE conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, campaign_recipients, campaign_enrollments, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions;
   RAISE EXCEPTION 'expected insufficient_privilege';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN

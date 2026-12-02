@@ -4120,6 +4120,9 @@ export const appointmentStatusHistory = pgTable(
     index('appointment_status_history_actor_idx')
       .on(t.tenantId, t.actorUserId)
       .where(sql`${t.actorUserId} IS NOT NULL`),
+    index('appointment_status_history_completed_idx')
+      .on(t.tenantId, t.createdAt)
+      .where(sql`${t.toStatus} = 'completed'`),
     tenantIsolation(),
   ],
 ).enableRLS();
@@ -5199,6 +5202,266 @@ export const stockMinLevels = pgTable(
       foreignColumns: [users.tenantId, users.id],
     }).onDelete('restrict'),
     check('stock_min_levels_min_quantity_nonnegative', sql`${t.minQuantity} >= 0`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S8-04a, migration 0081: tenant-scoped append-only stock documents and processing records.
+export const stockDocuments = pgTable(
+  'stock_documents',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    code: text('code').notNull(),
+    kind: text('kind').notNull(),
+    source: text('source').notNull(),
+    warehouseId: uuid('warehouse_id').notNull(),
+    destWarehouseId: uuid('dest_warehouse_id'),
+    appointmentId: uuid('appointment_id'),
+    reversesDocumentId: uuid('reverses_document_id'),
+    idempotencyKey: text('idempotency_key'),
+    requestHash: text('request_hash'),
+    actorKind: text('actor_kind').notNull(),
+    createdBy: uuid('created_by'),
+    reasonCode: text('reason_code'),
+    note: text('note'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    unique('stock_documents_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('stock_documents_code_key').on(t.tenantId, t.code),
+    foreignKey({
+      name: 'stock_documents_warehouse_fk',
+      columns: [t.tenantId, t.warehouseId],
+      foreignColumns: [warehouses.tenantId, warehouses.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_documents_dest_warehouse_fk',
+      columns: [t.tenantId, t.destWarehouseId],
+      foreignColumns: [warehouses.tenantId, warehouses.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_documents_appointment_fk',
+      columns: [t.tenantId, t.appointmentId],
+      foreignColumns: [appointments.tenantId, appointments.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_documents_reverses_fk',
+      columns: [t.tenantId, t.reversesDocumentId],
+      foreignColumns: [t.tenantId, t.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_documents_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check('stock_documents_code_length', sql`char_length(${t.code}) BETWEEN 1 AND 30`),
+    check(
+      'stock_documents_kind',
+      sql`${t.kind} IN ('receipt', 'sale_issue', 'consumption', 'transfer', 'stocktake', 'disposal', 'reversal')`,
+    ),
+    check(
+      'stock_documents_source',
+      sql`${t.source} IN ('manual', 'auto_deduct', 'auto_retry', 'purchase_receipt')`,
+    ),
+    check(
+      'stock_documents_auto_source',
+      sql`${t.source} NOT IN ('auto_deduct', 'auto_retry') OR (${t.kind} = 'consumption' AND ${t.appointmentId} IS NOT NULL)`,
+    ),
+    check(
+      'stock_documents_purchase_source',
+      sql`${t.source} <> 'purchase_receipt' OR ${t.kind} = 'receipt'`,
+    ),
+    check(
+      'stock_documents_dest_rule',
+      sql`(${t.kind} = 'transfer') = (${t.destWarehouseId} IS NOT NULL)`,
+    ),
+    check(
+      'stock_documents_dest_distinct',
+      sql`${t.destWarehouseId} IS NULL OR ${t.destWarehouseId} <> ${t.warehouseId}`,
+    ),
+    check(
+      'stock_documents_appointment_rule',
+      sql`${t.appointmentId} IS NULL OR ${t.kind} = 'consumption'`,
+    ),
+    check(
+      'stock_documents_reversal_rule',
+      sql`(${t.kind} = 'reversal') = (${t.reversesDocumentId} IS NOT NULL)`,
+    ),
+    check(
+      'stock_documents_idempotency_key_length',
+      sql`${t.idempotencyKey} IS NULL OR char_length(${t.idempotencyKey}) BETWEEN 1 AND 100`,
+    ),
+    check(
+      'stock_documents_request_hash_length',
+      sql`${t.requestHash} IS NULL OR char_length(${t.requestHash}) BETWEEN 1 AND 100`,
+    ),
+    check(
+      'stock_documents_idempotency_pair',
+      sql`(${t.idempotencyKey} IS NULL) = (${t.requestHash} IS NULL)`,
+    ),
+    check('stock_documents_actor_kind', sql`${t.actorKind} IN ('user', 'system')`),
+    check(
+      'stock_documents_actor_pair',
+      sql`(${t.actorKind} = 'user') = (${t.createdBy} IS NOT NULL)`,
+    ),
+    check(
+      'stock_documents_reason_code_length',
+      sql`${t.reasonCode} IS NULL OR char_length(${t.reasonCode}) <= 40`,
+    ),
+    check('stock_documents_note_length', sql`${t.note} IS NULL OR char_length(${t.note}) <= 500`),
+    uniqueIndex('stock_documents_reverses_key')
+      .on(t.tenantId, t.reversesDocumentId)
+      .where(sql`${t.reversesDocumentId} IS NOT NULL`),
+    uniqueIndex('stock_documents_idempotency_key')
+      .on(t.tenantId, t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} IS NOT NULL`),
+    uniqueIndex('stock_documents_auto_deduct_key')
+      .on(t.tenantId, t.appointmentId)
+      .where(sql`${t.source} = 'auto_deduct'`),
+    index('stock_documents_created_idx').on(t.tenantId, t.createdAt.desc(), t.id.desc()),
+    index('stock_documents_warehouse_idx').on(
+      t.tenantId,
+      t.warehouseId,
+      t.createdAt.desc(),
+      t.id.desc(),
+    ),
+    index('stock_documents_dest_idx')
+      .on(t.tenantId, t.destWarehouseId)
+      .where(sql`${t.destWarehouseId} IS NOT NULL`),
+    index('stock_documents_appointment_idx')
+      .on(t.tenantId, t.appointmentId)
+      .where(sql`${t.appointmentId} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const stockAutoDeductionClaims = pgTable(
+  'stock_auto_deduction_claims',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    appointmentId: uuid('appointment_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    primaryKey({
+      name: 'stock_auto_deduction_claims_pkey',
+      columns: [t.tenantId, t.appointmentId],
+    }),
+    foreignKey({
+      name: 'stock_auto_deduction_claims_appointment_fk',
+      columns: [t.tenantId, t.appointmentId],
+      foreignColumns: [appointments.tenantId, appointments.id],
+    }).onDelete('restrict'),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const stockPendingIssues = pgTable(
+  'stock_pending_issues',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    appointmentId: uuid('appointment_id').notNull(),
+    productId: uuid('product_id').notNull(),
+    warehouseId: uuid('warehouse_id'),
+    shortageQuantity: numeric('shortage_quantity', { precision: 14, scale: 3 }).notNull(),
+    reasonCode: text('reason_code').notNull(),
+    sourceDocumentId: uuid('source_document_id'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    unique('stock_pending_issues_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('stock_pending_issues_appointment_product_key').on(
+      t.tenantId,
+      t.appointmentId,
+      t.productId,
+    ),
+    foreignKey({
+      name: 'stock_pending_issues_appointment_fk',
+      columns: [t.tenantId, t.appointmentId],
+      foreignColumns: [appointments.tenantId, appointments.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_pending_issues_product_fk',
+      columns: [t.tenantId, t.productId],
+      foreignColumns: [products.tenantId, products.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_pending_issues_warehouse_fk',
+      columns: [t.tenantId, t.warehouseId],
+      foreignColumns: [warehouses.tenantId, warehouses.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_pending_issues_source_document_fk',
+      columns: [t.tenantId, t.sourceDocumentId],
+      foreignColumns: [stockDocuments.tenantId, stockDocuments.id],
+    }).onDelete('restrict'),
+    check('stock_pending_issues_shortage_positive', sql`${t.shortageQuantity} > 0`),
+    check(
+      'stock_pending_issues_reason_code',
+      sql`${t.reasonCode} IN ('insufficient_stock', 'no_default_warehouse')`,
+    ),
+    check(
+      'stock_pending_issues_reason_shape',
+      sql`(${t.reasonCode} = 'no_default_warehouse' AND ${t.warehouseId} IS NULL AND ${t.sourceDocumentId} IS NULL) OR (${t.reasonCode} = 'insufficient_stock' AND ${t.warehouseId} IS NOT NULL AND ${t.sourceDocumentId} IS NOT NULL)`,
+    ),
+    index('stock_pending_issues_created_idx').on(t.tenantId, t.createdAt.desc()),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const stockPendingIssueResolutions = pgTable(
+  'stock_pending_issue_resolutions',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    pendingIssueId: uuid('pending_issue_id').notNull(),
+    outcome: text('outcome').notNull(),
+    documentId: uuid('document_id'),
+    reason: text('reason'),
+    actorUserId: uuid('actor_user_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    unique('stock_pending_issue_resolutions_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('stock_pending_issue_resolutions_pending_issue_key').on(t.tenantId, t.pendingIssueId),
+    foreignKey({
+      name: 'stock_pending_issue_resolutions_pending_issue_fk',
+      columns: [t.tenantId, t.pendingIssueId],
+      foreignColumns: [stockPendingIssues.tenantId, stockPendingIssues.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_pending_issue_resolutions_document_fk',
+      columns: [t.tenantId, t.documentId],
+      foreignColumns: [stockDocuments.tenantId, stockDocuments.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_pending_issue_resolutions_actor_fk',
+      columns: [t.tenantId, t.actorUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check('stock_pending_issue_resolutions_outcome', sql`${t.outcome} IN ('retried', 'dismissed')`),
+    check(
+      'stock_pending_issue_resolutions_document_rule',
+      sql`(${t.outcome} = 'retried') = (${t.documentId} IS NOT NULL)`,
+    ),
+    check(
+      'stock_pending_issue_resolutions_reason_length',
+      sql`${t.reason} IS NULL OR char_length(${t.reason}) <= 500`,
+    ),
+    check(
+      'stock_pending_issue_resolutions_reason_required',
+      sql`${t.outcome} <> 'dismissed' OR ${t.reason} IS NOT NULL`,
+    ),
     tenantIsolation(),
   ],
 ).enableRLS();
