@@ -568,6 +568,13 @@
       "when": 1794240000001,
       "tag": "0080_s8_inventory_catalog_warehouses",
       "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1794240000002,
+      "tag": "0081_s8_stock_documents_pending",
+      "breakpoints": true
     }
   ]
 }

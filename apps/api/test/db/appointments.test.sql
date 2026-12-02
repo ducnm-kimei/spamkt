@@ -35,7 +35,7 @@ BEGIN
    'actor_kind:spa_app:INSERT,actor_user_id:spa_app:INSERT,appointment_id:spa_app:INSERT,from_status:spa_app:INSERT,id:spa_app:INSERT,reason:spa_app:INSERT,reason_code:spa_app:INSERT,tenant_id:spa_app:INSERT,to_status:spa_app:INSERT',
    'append_only:refuse_update_delete(),no_truncate:refuse_truncate()',
    'appointment_status_history_actor_fk,appointment_status_history_actor_kind,appointment_status_history_actor_pair,appointment_status_history_appointment_fk,appointment_status_history_from_status,appointment_status_history_pkey,appointment_status_history_reason_code_format,appointment_status_history_reason_length,appointment_status_history_tenant_id_id_key,appointment_status_history_to_status',
-   4, ARRAY['UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'])
+    5, ARRAY['UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'])
  ) AS v(tbl, acl, cols, colacl, trg, cons, idx, app_denied) LOOP
   SELECT count(*) INTO n FROM pg_class
    WHERE oid = r.tbl AND relrowsecurity AND relforcerowsecurity
@@ -119,7 +119,8 @@ BEGIN
   ('appointments_created_by_idx', 'CREATE INDEX % USING btree (tenant_id, created_by) WHERE (created_by IS NOT NULL)'),
   ('appointments_performer_ack_by_idx', 'CREATE INDEX % USING btree (tenant_id, performer_ack_by) WHERE (performer_ack_by IS NOT NULL)'),
   ('appointment_status_history_appointment_idx', 'CREATE INDEX % USING btree (tenant_id, appointment_id, created_at, id)'),
-  ('appointment_status_history_actor_idx', 'CREATE INDEX % USING btree (tenant_id, actor_user_id) WHERE (actor_user_id IS NOT NULL)')
+   ('appointment_status_history_actor_idx', 'CREATE INDEX % USING btree (tenant_id, actor_user_id) WHERE (actor_user_id IS NOT NULL)'),
+   ('appointment_status_history_completed_idx', 'CREATE INDEX % USING btree (tenant_id, created_at) WHERE (to_status = ''completed''::text)')
  ) AS v(name, def) LOOP
   got := pg_get_indexdef(('public.' || r.name)::regclass);
   IF got NOT LIKE r.def THEN RAISE EXCEPTION '%: index is %', r.name, got; END IF;
@@ -297,7 +298,7 @@ BEGIN
   ('UPDATE appointment_status_history SET reason = ''x'' WHERE appointment_id = $1', '42501'),
   ('DELETE FROM appointment_status_history WHERE appointment_id = $1', '42501'),
   -- Include both campaign FK descendants so PostgreSQL reaches the no_truncate guard.
-  ('TRUNCATE appointments, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, appointment_reminders, campaign_enrollments, campaign_recipients', '42501'),
+   ('TRUNCATE appointments, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, appointment_reminders, campaign_enrollments, campaign_recipients, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions', '42501'),
   ('TRUNCATE appointments CASCADE', '42501'),
   ('TRUNCATE appointment_status_history', '42501')
  ) AS v(s, c) LOOP

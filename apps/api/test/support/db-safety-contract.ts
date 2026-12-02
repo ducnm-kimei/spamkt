@@ -663,6 +663,62 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT', 'INSERT', 'DELETE'],
       columns: { UPDATE: ['min_quantity', 'updated_at', 'updated_by', 'version'] },
     },
+    // S8-04a, migration 0081: append-only stock records; created_at is server-stamped.
+    'public.stock_documents': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'actor_kind',
+          'appointment_id',
+          'code',
+          'created_by',
+          'dest_warehouse_id',
+          'id',
+          'idempotency_key',
+          'kind',
+          'note',
+          'reason_code',
+          'request_hash',
+          'reverses_document_id',
+          'source',
+          'tenant_id',
+          'warehouse_id',
+        ],
+      },
+    },
+    'public.stock_auto_deduction_claims': {
+      table: ['SELECT'],
+      columns: { INSERT: ['appointment_id', 'tenant_id'] },
+    },
+    'public.stock_pending_issues': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'appointment_id',
+          'id',
+          'product_id',
+          'reason_code',
+          'shortage_quantity',
+          'source_document_id',
+          'tenant_id',
+          'warehouse_id',
+        ],
+      },
+    },
+    'public.stock_pending_issue_resolutions': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'actor_user_id',
+          'document_id',
+          'id',
+          'outcome',
+          'pending_issue_id',
+          'reason',
+          'tenant_id',
+        ],
+      },
+    },
     // S7-03a, migration 0075: mutable enrollment state; identity/source columns are final.
     'public.campaign_enrollments': {
       table: ['SELECT', 'INSERT'],
