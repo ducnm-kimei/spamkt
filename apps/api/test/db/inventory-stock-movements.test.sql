@@ -60,7 +60,7 @@ BEGIN
  END IF;
  SELECT string_agg(tgname, ',' ORDER BY tgname COLLATE "C") INTO got FROM pg_trigger
   WHERE tgrelid = 'public.stock_movements'::regclass AND NOT tgisinternal AND tgenabled = 'O';
- IF got IS DISTINCT FROM 'append_only,no_truncate,product_lock,reversal_guard,transfer_pair' THEN RAISE EXCEPTION 'stock_movements triggers are %', got; END IF;
+  IF got IS DISTINCT FROM 'append_only,apply,no_truncate,prepare,product_lock,reversal_guard,transfer_pair' THEN RAISE EXCEPTION 'stock_movements triggers are %', got; END IF;
  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.products'::regclass AND tgname = 'base_unit_guard' AND tgenabled = 'O') THEN
   RAISE EXCEPTION 'products base_unit_guard trigger missing';
  END IF;
@@ -145,7 +145,14 @@ BEGIN
 
  -- Sign rules: positive receipts and consumption/disposal negatives are legal; the five listed cases fail.
  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,entered_unit,entered_quantity,unit_factor,created_by)
-  VALUES (gen_random_uuid(),a,doc,1,wa,pa,'receipt','manual',0.001,'hop',0.001,1,ua);
+   VALUES (gen_random_uuid(),a,doc,1,wa,pa,'receipt','manual',0.001,'hop',0.001,1,ua);
+ -- Seed the no-lot stocktake key, outgoing auto-deduct lots and transfer source lot.
+ INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
+  VALUES (gen_random_uuid(),a,doc,4,wa,pa,'receipt','manual',100,'',NULL,'hop',100,1,ua),
+   (gen_random_uuid(),a,doc,5,wa,pa,'receipt','manual',5,'LOT','2032-01-01','hop',5,1,ua),
+   (gen_random_uuid(),a,doc,6,wa,pa,'receipt','manual',10,'X',NULL,'hop',10,1,ua),
+   (gen_random_uuid(),a,doc,7,wa,pa,'receipt','manual',10,'Y',NULL,'hop',10,1,ua),
+   (gen_random_uuid(),a,doc,8,wa,pa,'receipt','manual',10,'Z',NULL,'hop',10,1,ua);
  FOR patch, cname IN SELECT * FROM (VALUES
   (jsonb_build_object('quantity',-0.001),'stock_movements_quantity_sign'),
   (jsonb_build_object('kind','transfer_in','quantity',-1),'stock_movements_quantity_sign'),
@@ -262,12 +269,17 @@ BEGIN
    RAISE EXCEPTION 'expected duplicate reversal key';
   EXCEPTION WHEN unique_violation THEN GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME; IF got <> 'stock_movements_reverses_key' THEN RAISE EXCEPTION 'expected stock_movements_reverses_key, got %',got; END IF; END;
 
- -- Deferred transfer pair validity; SET CONSTRAINTS forces the deferred trigger inside each savepoint.
- INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
-  VALUES (gen_random_uuid(),a,transfer_doc,1,wa,pa,'transfer_out','manual',-5,'LOT','2032-01-01','hop',5,1,ua),
-   (gen_random_uuid(),a,transfer_doc,1,wa2,pa,'transfer_in','manual',5,'LOT','2032-01-01','hop',5,1,ua);
- SET CONSTRAINTS transfer_pair IMMEDIATE;
- SET CONSTRAINTS transfer_pair DEFERRED;
+  -- Deferred transfer pair validity; SET CONSTRAINTS forces the deferred trigger inside each savepoint.
+  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
+   SELECT gen_random_uuid(),a,transfer_doc,1,v.warehouse_id,pa,v.kind,'manual',v.quantity,'LOT','2032-01-01','hop',5,1,ua
+    FROM (VALUES (wa,'transfer_out'::text,-5::numeric),(wa2,'transfer_in',5)) v(warehouse_id,kind,quantity)
+    ORDER BY v.warehouse_id,v.kind;
+  SET CONSTRAINTS transfer_pair IMMEDIATE;
+  SET CONSTRAINTS transfer_pair DEFERRED;
+  -- Restore source stock and seed the no-lot key for the deliberate invalid-pair probes.
+  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
+   VALUES (gen_random_uuid(),a,doc,10,wa,pa,'receipt','manual',5,'',NULL,'hop',5,1,ua),
+    (gen_random_uuid(),a,doc,9,wa,pa,'receipt','manual',5,'LOT','2032-01-01','hop',5,1,ua);
   FOR r IN SELECT * FROM (VALUES ('only_out'),('unequal'),('different_lot'),('different_product'),
    ('different_expiry'),('same_warehouse'),('receipt_document')) AS cases(kind) LOOP
   BEGIN
@@ -275,22 +287,27 @@ BEGIN
     INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,entered_unit,entered_quantity,unit_factor,created_by)
      VALUES (gen_random_uuid(),a,transfer_doc,2,wa,pa,'transfer_out','manual',-5,'hop',5,1,ua);
    ELSE
-    INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
-     VALUES (gen_random_uuid(),a,CASE WHEN r.kind = 'receipt_document' THEN doc ELSE transfer_doc END,
+     INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
+      SELECT gen_random_uuid(),a,CASE WHEN r.kind='receipt_document' THEN doc ELSE transfer_doc END,
        CASE r.kind WHEN 'unequal' THEN 3 WHEN 'different_lot' THEN 4 WHEN 'different_product' THEN 5 WHEN 'different_expiry' THEN 6 WHEN 'same_warehouse' THEN 7 ELSE 8 END,
-       wa,pa,'transfer_out','manual',-5,'LOT',CASE WHEN r.kind = 'different_expiry' THEN '2032-01-01'::date ELSE NULL END,'hop',5,1,ua),
-      (gen_random_uuid(),a,CASE WHEN r.kind = 'receipt_document' THEN doc ELSE transfer_doc END,
-       CASE r.kind WHEN 'unequal' THEN 3 WHEN 'different_lot' THEN 4 WHEN 'different_product' THEN 5 WHEN 'different_expiry' THEN 6 WHEN 'same_warehouse' THEN 7 ELSE 8 END,
-       CASE WHEN r.kind = 'same_warehouse' THEN wa ELSE wa2 END,
-       CASE WHEN r.kind = 'different_product' THEN pa2 ELSE pa END,'transfer_in','manual',CASE WHEN r.kind = 'unequal' THEN 4 ELSE 5 END,
-       CASE WHEN r.kind = 'different_lot' THEN 'OTHER' ELSE 'LOT' END,
-       CASE WHEN r.kind = 'different_expiry' THEN '2033-01-01'::date ELSE NULL END,'hop',5,1,ua);
+       v.warehouse_id,v.product_id,v.kind,'manual',v.quantity,v.lot_code,v.expiry_date,'hop',5,1,ua
+      FROM (VALUES
+       (wa,pa,'transfer_out'::text,-5::numeric,'LOT'::text,'2032-01-01'::date),
+       (CASE WHEN r.kind='same_warehouse' THEN wa ELSE wa2 END,
+        CASE WHEN r.kind='different_product' THEN pa2 ELSE pa END,'transfer_in',
+        CASE WHEN r.kind='unequal' THEN 4::numeric ELSE 5::numeric END,
+        CASE WHEN r.kind='different_lot' THEN 'OTHER' ELSE 'LOT' END,
+        CASE WHEN r.kind='different_expiry' THEN '2033-01-01'::date ELSE '2032-01-01'::date END)
+      ) v(warehouse_id,product_id,kind,quantity,lot_code,expiry_date)
+      ORDER BY v.warehouse_id,v.product_id,v.lot_code,v.kind;
    END IF;
    SET CONSTRAINTS transfer_pair IMMEDIATE;
    RAISE EXCEPTION 'expected invalid transfer pair %',r.kind;
   EXCEPTION WHEN check_violation THEN
    GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME;
-   IF got <> 'stock_movements_transfer_pair' THEN RAISE EXCEPTION 'expected stock_movements_transfer_pair, got %',got; END IF;
+    IF got <> CASE WHEN r.kind='different_expiry' THEN 'stock_lots_expiry_match' ELSE 'stock_movements_transfer_pair' END THEN
+     RAISE EXCEPTION 'unexpected invalid transfer constraint for %: %',r.kind,got;
+    END IF;
   END;
   SET CONSTRAINTS transfer_pair DEFERRED;
  END LOOP;
