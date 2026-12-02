@@ -1,0 +1,281 @@
+// S8-06; US-INV-02, -04, -06; erd.md §17 (migrations S8-03…S8-05); CLAUDE.md invariant 9.
+// Pure inventory rules shared by API and web: document/movement kinds and signs, exact decimal
+// unit conversion (BigInt, never float), stocktake difference, norm-set checks and request
+// schemas. Every bound mirrors a DB CHECK (never tighter than it, apart from the API caps the ERD
+// names). Quantities travel as decimal strings so JSON never turns them into floats.
+import { z } from 'zod';
+import { isWellFormedText } from './auth.ts';
+
+export const STOCK_DOCUMENT_KINDS = [
+  'receipt',
+  'sale_issue',
+  'consumption',
+  'transfer',
+  'stocktake',
+  'disposal',
+  'reversal',
+] as const;
+export type StockDocumentKind = (typeof STOCK_DOCUMENT_KINDS)[number];
+export const STOCK_MOVEMENT_KINDS = [
+  'receipt',
+  'sale_issue',
+  'consumption',
+  'transfer_out',
+  'transfer_in',
+  'stocktake',
+  'disposal',
+  'reversal',
+] as const;
+export type StockMovementKind = (typeof STOCK_MOVEMENT_KINDS)[number];
+export const PRODUCT_KIND_CODES = ['retail', 'consumable'] as const;
+
+/** Code prefix of a document kind (`<prefix>-<yyMMdd>-<4 base32>`). */
+export const STOCK_DOCUMENT_CODE_PREFIX: Record<StockDocumentKind, string> = {
+  receipt: 'PN',
+  consumption: 'XT',
+  transfer: 'CK',
+  stocktake: 'KK',
+  disposal: 'HU',
+  reversal: 'DP',
+  sale_issue: 'XB',
+};
+
+export const STOCK_LINES_MAX = 200; // stock_movements.line_no BETWEEN 1 AND 200
+export const NORM_LINES_MAX = 50;
+export const PRODUCT_UNITS_MAX = 20; // API cap, the DB has none
+export const QUANTITY_SCALE = 3; // numeric(14,3)
+export const FACTOR_SCALE = 6; // numeric(14,6)
+const QUANTITY_MAX_SCALED = 10n ** 14n - 1n; // 99999999999.999
+const FACTOR_MAX_SCALED = 10n ** 14n - 1n; // 99999999.999999
+
+/** Business error codes of the inventory module (errors.ts: modules own their codes). */
+export const INVENTORY_ERROR_CODES = {
+  PRODUCT_CODE_TAKEN: 'PRODUCT_CODE_TAKEN',
+  UNIT_NAME_DUPLICATE: 'UNIT_NAME_DUPLICATE',
+  INSUFFICIENT_STOCK: 'INSUFFICIENT_STOCK',
+  NORM_INVALID: 'NORM_INVALID',
+  NORM_DUPLICATE_PRODUCT: 'NORM_DUPLICATE_PRODUCT',
+  NORM_TOO_MANY_LINES: 'NORM_TOO_MANY_LINES',
+  QUANTITY_INVALID: 'QUANTITY_INVALID',
+} as const;
+
+export function movementKindsOf(kind: StockDocumentKind): readonly StockMovementKind[] {
+  return kind === 'transfer' ? ['transfer_out', 'transfer_in'] : [kind];
+}
+
+type Parsed = { ok: true; scaled: bigint } | { ok: false; error: 'MALFORMED' | 'TOO_MANY_DIGITS' };
+
+/** Parse an unsigned or signed plain decimal ("12", "-0.5") into an integer scaled by 10^scale. */
+function parseScaled(text: string, scale: number, signed: boolean): Parsed {
+  const m = (signed ? /^(-?)(\d+)(?:\.(\d+))?$/ : /^()(\d+)(?:\.(\d+))?$/).exec(text);
+  if (!m) return { ok: false, error: 'MALFORMED' };
+  const frac = m[3] ?? '';
+  if (frac.length > scale) return { ok: false, error: 'TOO_MANY_DIGITS' };
+  const v = BigInt(m[2]! + frac.padEnd(scale, '0'));
+  return { ok: true, scaled: m[1] === '-' ? -v : v };
+}
+
+function format(scaled: bigint, scale: number): string {
+  const neg = scaled < 0n;
+  const s = (neg ? -scaled : scaled).toString().padStart(scale + 1, '0');
+  return `${neg ? '-' : ''}${s.slice(0, -scale)}.${s.slice(-scale)}`;
+}
+
+/** Whether a signed quantity (decimal string) fits the sign CHECK of the movement kind. */
+export function isMovementSignValid(kind: StockMovementKind, quantity: string): boolean {
+  const p = parseScaled(quantity, QUANTITY_SCALE, true);
+  if (!p.ok || p.scaled === 0n || p.scaled > QUANTITY_MAX_SCALED || p.scaled < -QUANTITY_MAX_SCALED)
+    return false;
+  if (kind === 'receipt' || kind === 'transfer_in') return p.scaled > 0n;
+  if (kind === 'stocktake' || kind === 'reversal') return true;
+  return p.scaled < 0n;
+}
+
+export type ConvertResult =
+  | { ok: true; quantity: string }
+  | {
+      ok: false;
+      error: 'MALFORMED' | 'NOT_POSITIVE' | 'TOO_MANY_DIGITS' | 'INEXACT' | 'OUT_OF_RANGE';
+    };
+
+/**
+ * Entered quantity x unit factor (base units per entered unit) as a base-unit quantity with three
+ * fraction digits. Rounding is never applied: more digits than numeric(14,3)/(14,6) allow, or a
+ * product that needs more than three fraction digits, is refused.
+ */
+export function convertToBaseQuantity(entered: string, factor: string): ConvertResult {
+  const q = parseScaled(entered, QUANTITY_SCALE, false);
+  if (!q.ok) return q;
+  const f = parseScaled(factor, FACTOR_SCALE, false);
+  if (!f.ok) return f;
+  if (q.scaled === 0n || f.scaled === 0n) return { ok: false, error: 'NOT_POSITIVE' };
+  if (q.scaled > QUANTITY_MAX_SCALED || f.scaled > FACTOR_MAX_SCALED)
+    return { ok: false, error: 'OUT_OF_RANGE' };
+  const product = q.scaled * f.scaled; // scale 3 + 6
+  const unit = 10n ** BigInt(FACTOR_SCALE);
+  if (product % unit !== 0n) return { ok: false, error: 'INEXACT' };
+  const base = product / unit;
+  if (base > QUANTITY_MAX_SCALED) return { ok: false, error: 'OUT_OF_RANGE' };
+  return { ok: true, quantity: format(base, QUANTITY_SCALE) };
+}
+
+/** Signed counted - current (decimal strings), or null when equal (a zero line is never written). */
+export function stocktakeDifference(counted: string, current: string): string | null {
+  const c = parseScaled(counted, QUANTITY_SCALE, false);
+  const cur = parseScaled(current, QUANTITY_SCALE, false);
+  if (!c.ok || !cur.ok) throw new Error('invalid quantity');
+  const d = c.scaled - cur.scaled;
+  return d === 0n ? null : format(d, QUANTITY_SCALE);
+}
+
+export type NormSetCheck =
+  | { ok: true }
+  | { ok: false; error: 'NORM_INVALID' | 'NORM_DUPLICATE_PRODUCT' | 'NORM_TOO_MANY_LINES' };
+
+/** Shape check of a norm set: at most 50 lines, positive quantity, one line per product. */
+export function checkNormSet(
+  lines: readonly { productId: string; quantity: string }[],
+): NormSetCheck {
+  if (lines.length > NORM_LINES_MAX) return { ok: false, error: 'NORM_TOO_MANY_LINES' };
+  const seen = new Set<string>();
+  for (const l of lines) {
+    const p = parseScaled(l.quantity, QUANTITY_SCALE, false);
+    if (!p.ok || p.scaled === 0n || p.scaled > QUANTITY_MAX_SCALED)
+      return { ok: false, error: 'NORM_INVALID' };
+    const id = l.productId.toLowerCase();
+    if (seen.has(id)) return { ok: false, error: 'NORM_DUPLICATE_PRODUCT' };
+    seen.add(id);
+  }
+  return { ok: true };
+}
+
+// ---- schemas -------------------------------------------------------------------------------
+
+const text = (min: number, max: number) =>
+  z
+    .string()
+    .refine(
+      (s) => isWellFormedText(s) && [...s].length >= min && [...s].length <= max,
+      'invalid text',
+    );
+const quantityString = (signed: boolean, allowZero: boolean) =>
+  z.string().refine((s) => {
+    const p = parseScaled(s, QUANTITY_SCALE, signed);
+    return p.ok && (allowZero || p.scaled !== 0n) && p.scaled <= QUANTITY_MAX_SCALED;
+  }, 'invalid quantity');
+const positiveQuantity = quantityString(false, false);
+const factorString = z.string().refine((s) => {
+  const p = parseScaled(s, FACTOR_SCALE, false);
+  return p.ok && p.scaled > 0n && p.scaled <= FACTOR_MAX_SCALED;
+}, 'invalid factor');
+const isoDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((s) => {
+    const d = new Date(`${s}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(s);
+  }, 'invalid date');
+const lotFields = {
+  lotCode: text(1, 40).optional(),
+  expiryDate: isoDate.optional(),
+};
+const needsLotForExpiry = (l: { lotCode?: string | undefined; expiryDate?: string | undefined }) =>
+  l.expiryDate === undefined || l.lotCode !== undefined;
+
+const docCommon = {
+  warehouseId: z.uuid(),
+  reasonCode: text(1, 40).optional(),
+  note: text(0, 500).optional(),
+};
+
+export const stockLineSchema = z
+  .object({
+    productId: z.uuid(),
+    enteredUnit: text(1, 20),
+    enteredQuantity: positiveQuantity,
+    ...lotFields,
+  })
+  .strict()
+  .refine(needsLotForExpiry, { message: 'expiry needs a lot', path: ['expiryDate'] });
+export type StockLine = z.infer<typeof stockLineSchema>;
+
+/** Receipt, consumption and disposal share one body (the route fixes the kind). */
+export const stockDocumentBodySchema = z
+  .object({
+    ...docCommon,
+    appointmentId: z.uuid().optional(),
+    lines: z.array(stockLineSchema).min(1).max(STOCK_LINES_MAX),
+  })
+  .strict();
+
+export const stockTransferBodySchema = z
+  .object({
+    ...docCommon,
+    destWarehouseId: z.uuid(),
+    lines: z.array(stockLineSchema).min(1).max(STOCK_LINES_MAX),
+  })
+  .strict()
+  .refine((b) => b.warehouseId.toLowerCase() !== b.destWarehouseId.toLowerCase(), {
+    message: 'same warehouse',
+    path: ['destWarehouseId'],
+  });
+
+export const stockStocktakeBodySchema = z
+  .object({
+    ...docCommon,
+    lines: z
+      .array(
+        z
+          .object({
+            productId: z.uuid(),
+            countedQuantity: quantityString(false, true),
+            lotCode: lotFields.lotCode,
+            expiryDate: lotFields.expiryDate,
+          })
+          .strict()
+          .refine(needsLotForExpiry, { message: 'expiry needs a lot', path: ['expiryDate'] }),
+      )
+      .min(1)
+      .max(STOCK_LINES_MAX),
+  })
+  .strict();
+
+const unitsSchema = z
+  .array(z.object({ name: text(1, 20), factor: factorString }).strict())
+  .max(PRODUCT_UNITS_MAX);
+const unitNamesDistinct = (b: { baseUnit: string; units?: { name: string }[] | undefined }) => {
+  const names = [b.baseUnit, ...(b.units ?? []).map((u) => u.name)].map((n) => n.toLowerCase());
+  return new Set(names).size === names.length;
+};
+
+export const productCreateSchema = z
+  .object({
+    code: text(1, 40),
+    name: text(1, 200),
+    category: text(1, 60).optional(),
+    kind: z.enum(PRODUCT_KIND_CODES),
+    baseUnit: text(1, 20),
+    units: unitsSchema.default([]),
+  })
+  .strict()
+  .refine(unitNamesDistinct, { message: 'unit name duplicate', path: ['units'] });
+
+export const productUpdateSchema = z
+  .object({
+    expectedVersion: z.number().int().min(1),
+    name: text(1, 200).optional(),
+    category: text(1, 60).nullable().optional(),
+    baseUnit: text(1, 20).optional(),
+    units: unitsSchema.optional(),
+  })
+  .strict();
+
+export const normSetPutSchema = z
+  .object({
+    expectedVersion: z.number().int().min(0), // 0 = the first write (no set yet)
+    lines: z
+      .array(z.object({ productId: z.uuid(), quantity: positiveQuantity }).strict())
+      .max(NORM_LINES_MAX),
+  })
+  .strict()
+  .refine((b) => checkNormSet(b.lines).ok, { message: 'duplicate product', path: ['lines'] });

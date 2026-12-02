@@ -1,0 +1,295 @@
+// S8-06: pure inventory rules (US-INV-02, -04, -06; erd.md §17). Table tests written first.
+import { describe, expect, it } from 'vitest';
+import {
+  INVENTORY_ERROR_CODES,
+  STOCK_DOCUMENT_CODE_PREFIX,
+  STOCK_DOCUMENT_KINDS,
+  STOCK_LINES_MAX,
+  STOCK_MOVEMENT_KINDS,
+  checkNormSet,
+  convertToBaseQuantity,
+  isMovementSignValid,
+  movementKindsOf,
+  normSetPutSchema,
+  productCreateSchema,
+  stocktakeDifference,
+  stockDocumentBodySchema,
+  stockTransferBodySchema,
+  stockStocktakeBodySchema,
+} from './inventory.ts';
+
+const P1 = '0190a3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6b';
+const P2 = '0190a3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6c';
+const W1 = '0190a3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6d';
+const W2 = '0190a3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6e';
+
+describe('document kinds and movement signs', () => {
+  it('codes and prefixes', () => {
+    expect([...STOCK_DOCUMENT_KINDS]).toEqual([
+      'receipt',
+      'sale_issue',
+      'consumption',
+      'transfer',
+      'stocktake',
+      'disposal',
+      'reversal',
+    ]);
+    expect(STOCK_DOCUMENT_CODE_PREFIX).toEqual({
+      receipt: 'PN',
+      consumption: 'XT',
+      transfer: 'CK',
+      stocktake: 'KK',
+      disposal: 'HU',
+      reversal: 'DP',
+      sale_issue: 'XB',
+    });
+    expect([...STOCK_MOVEMENT_KINDS]).toEqual([
+      'receipt',
+      'sale_issue',
+      'consumption',
+      'transfer_out',
+      'transfer_in',
+      'stocktake',
+      'disposal',
+      'reversal',
+    ]);
+    expect(movementKindsOf('transfer')).toEqual(['transfer_out', 'transfer_in']);
+    expect(movementKindsOf('receipt')).toEqual(['receipt']);
+  });
+  it.each([
+    ['receipt', '5', true],
+    ['receipt', '-5', false],
+    ['receipt', '0', false],
+    ['transfer_in', '1.5', true],
+    ['transfer_in', '-1', false],
+    ['consumption', '-1', true],
+    ['consumption', '1', false],
+    ['disposal', '-0.001', true],
+    ['disposal', '0.001', false],
+    ['transfer_out', '-2', true],
+    ['transfer_out', '2', false],
+    ['sale_issue', '-2', true],
+    ['sale_issue', '2', false],
+    ['stocktake', '-3', true],
+    ['stocktake', '3', true],
+    ['stocktake', '0', false],
+    ['reversal', '-3', true],
+    ['reversal', '3', true],
+    ['reversal', '0.000', false],
+    ['reversal', 'abc', false],
+    ['receipt', '', false],
+  ] as const)('%s %s -> %s', (kind, qty, expected) => {
+    expect(isMovementSignValid(kind, qty)).toBe(expected);
+  });
+});
+
+describe('convertToBaseQuantity (exact decimals, no float)', () => {
+  it.each([
+    ['1', '1', '1.000'],
+    ['2', '50', '100.000'], // 2 hop, 1 hop = 10 ong * 5 ml
+    ['3', '10', '30.000'], // 3 ong -> ... factor ong = 10 ml? (ong->ml)
+    ['0.1', '3', '0.300'], // float would give 0.30000000000000004
+    ['0.001', '1', '0.001'],
+    ['1.5', '0.5', '0.750'],
+    ['7', '0.142857', '0.999'], // 0.999999 -> not exact at 3 digits => see rejection below
+  ] as const)('%s x %s', (q, f, expected) => {
+    if (expected === '0.999') {
+      expect(convertToBaseQuantity(q, f)).toEqual({ ok: false, error: 'INEXACT' });
+    } else {
+      expect(convertToBaseQuantity(q, f)).toEqual({ ok: true, quantity: expected });
+    }
+  });
+  it('multi-level box -> tube -> ml by chaining factors', () => {
+    const tube = convertToBaseQuantity('1', '5'); // 1 tube = 5 ml
+    const box = convertToBaseQuantity('10', '5'); // 1 box = 10 tubes = 50 ml
+    expect(tube).toEqual({ ok: true, quantity: '5.000' });
+    expect(box).toEqual({ ok: true, quantity: '50.000' });
+    expect(convertToBaseQuantity('3', '50')).toEqual({ ok: true, quantity: '150.000' });
+  });
+  it('rejects rounding: more than 3 fraction digits entered or result', () => {
+    expect(convertToBaseQuantity('0.0001', '1')).toEqual({ ok: false, error: 'TOO_MANY_DIGITS' });
+    expect(convertToBaseQuantity('1', '0.0005')).toEqual({ ok: false, error: 'INEXACT' });
+    expect(convertToBaseQuantity('1', '1.0000001')).toEqual({
+      ok: false,
+      error: 'TOO_MANY_DIGITS',
+    });
+  });
+  it('rejects zero, negative, malformed, too large', () => {
+    for (const q of ['0', '0.000', '-1', '', ' 1', '1e3', '1,5', 'abc', '.5', '1.']) {
+      expect(convertToBaseQuantity(q, '1')).toMatchObject({ ok: false });
+    }
+    expect(convertToBaseQuantity('1', '0')).toMatchObject({ ok: false });
+    expect(convertToBaseQuantity('1', '-2')).toMatchObject({ ok: false });
+    expect(convertToBaseQuantity('99999999999.999', '1')).toEqual({
+      ok: true,
+      quantity: '99999999999.999',
+    });
+    expect(convertToBaseQuantity('100000000000', '1')).toEqual({
+      ok: false,
+      error: 'OUT_OF_RANGE',
+    });
+    expect(convertToBaseQuantity('99999999999', '2')).toEqual({ ok: false, error: 'OUT_OF_RANGE' });
+  });
+});
+
+describe('stocktakeDifference', () => {
+  it.each([
+    ['10', '7', '3.000'],
+    ['7', '10', '-3.000'],
+    ['5.5', '5.5', null],
+    ['0', '2.25', '-2.250'],
+    ['0.1', '0', '0.100'],
+  ] as const)('counted %s current %s', (counted, current, expected) => {
+    expect(stocktakeDifference(counted, current)).toBe(expected);
+  });
+  it('throws on malformed or negative counted', () => {
+    expect(() => stocktakeDifference('-1', '0')).toThrow();
+    expect(() => stocktakeDifference('x', '0')).toThrow();
+  });
+});
+
+describe('checkNormSet', () => {
+  const line = (productId: string, quantity: string) => ({ productId, quantity });
+  it('accepts distinct products with positive quantity', () => {
+    expect(checkNormSet([line(P1, '5'), line(P2, '1')])).toEqual({ ok: true });
+    expect(checkNormSet([])).toEqual({ ok: true });
+  });
+  it('rejects duplicate product (case-insensitive id), zero, over 50 lines', () => {
+    expect(checkNormSet([line(P1, '5'), line(P1.toUpperCase(), '1')])).toEqual({
+      ok: false,
+      error: 'NORM_DUPLICATE_PRODUCT',
+    });
+    expect(checkNormSet([line(P1, '0')])).toEqual({ ok: false, error: 'NORM_INVALID' });
+    expect(
+      checkNormSet(
+        Array.from({ length: 51 }, (_, i) =>
+          line(`0190a3c4-5b6d-7e8f-9a0b-${String(i).padStart(12, '0')}`, '1'),
+        ),
+      ),
+    ).toEqual({ ok: false, error: 'NORM_TOO_MANY_LINES' });
+  });
+});
+
+describe('schemas', () => {
+  const ok = (s: { safeParse: (v: unknown) => { success: boolean } }, v: unknown) =>
+    s.safeParse(v).success;
+  const line = { productId: P1, enteredUnit: 'ống', enteredQuantity: '2' };
+  it('receipt/consumption/disposal body', () => {
+    expect(ok(stockDocumentBodySchema, { warehouseId: W1, lines: [line] })).toBe(true);
+    expect(ok(stockDocumentBodySchema, { warehouseId: W1, lines: [] })).toBe(false);
+    expect(
+      ok(stockDocumentBodySchema, {
+        warehouseId: W1,
+        lines: Array.from({ length: STOCK_LINES_MAX }, () => line),
+      }),
+    ).toBe(true);
+    expect(
+      ok(stockDocumentBodySchema, {
+        warehouseId: W1,
+        lines: Array.from({ length: STOCK_LINES_MAX + 1 }, () => line),
+      }),
+    ).toBe(false);
+    expect(
+      ok(stockDocumentBodySchema, { warehouseId: W1, lines: [{ ...line, enteredQuantity: 2 }] }),
+    ).toBe(false); // numbers (float) refused
+    expect(
+      ok(stockDocumentBodySchema, {
+        warehouseId: W1,
+        lines: [{ ...line, lotCode: 'x'.repeat(41) }],
+      }),
+    ).toBe(false);
+    expect(
+      ok(stockDocumentBodySchema, {
+        warehouseId: W1,
+        lines: [{ ...line, expiryDate: '2027-02-30' }],
+      }),
+    ).toBe(false);
+    expect(
+      ok(stockDocumentBodySchema, {
+        warehouseId: W1,
+        lines: [{ ...line, expiryDate: '2027-02-28' }],
+      }),
+    ).toBe(false); // expiry needs a lot
+    expect(
+      ok(stockDocumentBodySchema, {
+        warehouseId: W1,
+        lines: [{ ...line, lotCode: 'L1', expiryDate: '2027-02-28' }],
+      }),
+    ).toBe(true);
+    expect(
+      ok(stockDocumentBodySchema, { warehouseId: W1, note: 'x'.repeat(501), lines: [line] }),
+    ).toBe(false);
+  });
+  it('transfer needs two different warehouses', () => {
+    expect(
+      ok(stockTransferBodySchema, { warehouseId: W1, destWarehouseId: W2, lines: [line] }),
+    ).toBe(true);
+    expect(
+      ok(stockTransferBodySchema, { warehouseId: W1, destWarehouseId: W1, lines: [line] }),
+    ).toBe(false);
+  });
+  it('stocktake takes counted quantity, zero allowed', () => {
+    const l = { productId: P1, countedQuantity: '0' };
+    expect(ok(stockStocktakeBodySchema, { warehouseId: W1, lines: [l] })).toBe(true);
+    expect(
+      ok(stockStocktakeBodySchema, { warehouseId: W1, lines: [{ ...l, countedQuantity: '-1' }] }),
+    ).toBe(false);
+    expect(
+      ok(stockStocktakeBodySchema, {
+        warehouseId: W1,
+        lines: [{ ...l, countedQuantity: '1.0001' }],
+      }),
+    ).toBe(false);
+  });
+  it('product create with units', () => {
+    const base = {
+      code: 'SR-01',
+      name: 'Serum',
+      kind: 'consumable',
+      baseUnit: 'ml',
+      units: [
+        { name: 'ống', factor: '5' },
+        { name: 'hộp', factor: '50' },
+      ],
+    };
+    expect(ok(productCreateSchema, base)).toBe(true);
+    expect(ok(productCreateSchema, { ...base, kind: 'other' })).toBe(false);
+    expect(ok(productCreateSchema, { ...base, code: '' })).toBe(false);
+    expect(ok(productCreateSchema, { ...base, code: 'x'.repeat(41) })).toBe(false);
+    expect(ok(productCreateSchema, { ...base, units: [{ name: 'ống', factor: '0' }] })).toBe(false);
+    expect(
+      ok(productCreateSchema, {
+        ...base,
+        units: [
+          { name: 'Ống', factor: '5' },
+          { name: 'ống', factor: '6' },
+        ],
+      }),
+    ).toBe(false); // duplicate name
+    expect(ok(productCreateSchema, { ...base, units: [{ name: 'ML', factor: '5' }] })).toBe(false); // equals base unit
+    expect(
+      ok(productCreateSchema, { ...base, units: [{ name: 'ống', factor: '1.1234567' }] }),
+    ).toBe(false);
+  });
+  it('norm set put', () => {
+    expect(
+      ok(normSetPutSchema, { expectedVersion: 1, lines: [{ productId: P1, quantity: '5' }] }),
+    ).toBe(true);
+    expect(ok(normSetPutSchema, { expectedVersion: 0, lines: [] })).toBe(true); // first write
+    expect(
+      ok(normSetPutSchema, {
+        expectedVersion: 1,
+        lines: [
+          { productId: P1, quantity: '5' },
+          { productId: P1, quantity: '1' },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      ok(normSetPutSchema, { expectedVersion: 1, lines: [{ productId: P1, quantity: '0' }] }),
+    ).toBe(false);
+  });
+  it('error codes', () => {
+    expect(INVENTORY_ERROR_CODES.NORM_INVALID).toBe('NORM_INVALID');
+  });
+});
