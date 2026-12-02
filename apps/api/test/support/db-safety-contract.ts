@@ -633,6 +633,36 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S8-03b, migration 0080: warehouse and settings metadata edits; branch assignment and norm rows stay fixed.
+    'public.warehouses': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: ['archived_at', 'is_default', 'name', 'status', 'updated_at', 'version'],
+      },
+    },
+    'public.service_material_norm_sets': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: ['updated_at', 'updated_by', 'version'] },
+    },
+    'public.service_material_norms': { table: ['SELECT', 'INSERT', 'DELETE'] },
+    'public.inventory_settings': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'auto_deduct_enabled',
+          'auto_deduct_enabled_at',
+          'expiry_alert_days',
+          'require_second_approver',
+          'updated_at',
+          'updated_by',
+          'version',
+        ],
+      },
+    },
+    'public.stock_min_levels': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['min_quantity', 'updated_at', 'updated_by', 'version'] },
+    },
     // S7-03a, migration 0075: mutable enrollment state; identity/source columns are final.
     'public.campaign_enrollments': {
       table: ['SELECT', 'INSERT'],
