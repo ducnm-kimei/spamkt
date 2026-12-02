@@ -436,7 +436,8 @@ describe('supplier contracts', () => {
     expect(supplierUpdateSchema.safeParse({ expectedVersion: 1, status: 'archived' }).success).toBe(
       false,
     );
-    for (const field of ['name', 'contactName', 'phoneE164', 'email', 'note'])
+    expect(supplierUpdateSchema.safeParse({ expectedVersion: 1, name: null }).success).toBe(false);
+    for (const field of ['contactName', 'phoneE164', 'email', 'note'])
       expect(supplierUpdateSchema.safeParse({ expectedVersion: 1, [field]: null }).success).toBe(
         true,
       );

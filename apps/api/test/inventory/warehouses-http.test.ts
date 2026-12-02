@@ -379,7 +379,7 @@ describe('inventory warehouses', () => {
       }),
     );
     expect(codeOf(await call('owner', 'POST', ROOT, body({ branchId: id })))).toBe(
-      '409 BRANCH_ARCHIVED',
+      '422 BRANCH_ARCHIVED',
     );
     const warehouseId = uuidv7();
     await withTenant(ta, (tx) =>
@@ -388,7 +388,7 @@ describe('inventory warehouses', () => {
     );
     const before = await stored(warehouseId);
     expect(codeOf(await call('owner', 'POST', `${ROOT}/${warehouseId}/restore`))).toBe(
-      '409 BRANCH_ARCHIVED',
+      '422 BRANCH_ARCHIVED',
     );
     expect(await stored(warehouseId)).toEqual(before);
     expect(await audits(warehouseId)).toEqual([]);

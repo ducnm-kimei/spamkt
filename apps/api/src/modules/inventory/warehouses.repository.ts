@@ -39,7 +39,10 @@ export async function findWarehouse(tx: Tx, id: string, cov: Coverage, lock = fa
 }
 export async function branchStatus(tx: Tx, id: string) {
   return (
-    await rowsOf<{ status: string }>(tx, sql`SELECT status FROM branches WHERE id = ${id}::uuid`)
+    await rowsOf<{ status: string }>(
+      tx,
+      sql`SELECT status FROM branches WHERE id = ${id}::uuid FOR SHARE`,
+    )
   )[0]?.status;
 }
 export async function insertWarehouse(

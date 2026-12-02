@@ -325,7 +325,7 @@ export const supplierCreateSchema = z
 export const supplierUpdateSchema = z
   .object({
     expectedVersion: z.number().int().min(1),
-    name: supplierFields.name.nullable().optional(),
+    name: supplierFields.name.optional(),
     contactName: supplierFields.contactName.nullable().optional(),
     phoneE164: supplierFields.phoneE164.nullable().optional(),
     email: supplierFields.email.nullable().optional(),

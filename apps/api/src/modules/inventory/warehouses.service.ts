@@ -32,7 +32,7 @@ async function requireActiveBranch(tx: Tx, branchId: string | null) {
   if (branchId === null) return;
   const status = await repo.branchStatus(tx, branchId);
   if (status === undefined) throw scopedNotFound();
-  if (status === 'archived') throw new AppException(409, C.BRANCH_ARCHIVED);
+  if (status === 'archived') throw new AppException(422, C.BRANCH_ARCHIVED);
 }
 @Injectable()
 export class WarehousesService {

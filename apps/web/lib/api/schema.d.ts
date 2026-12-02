@@ -20098,7 +20098,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description BRANCH_ARCHIVED or WAREHOUSE_NAME_TAKEN. */
+      /** @description WAREHOUSE_NAME_TAKEN. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -20109,6 +20109,15 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BRANCH_ARCHIVED. */
+      422: {
         headers: {
           [name: string]: unknown;
         };
@@ -20348,7 +20357,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description VERSION_CONFLICT or BRANCH_ARCHIVED. */
+      /** @description VERSION_CONFLICT. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -20359,6 +20368,15 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BRANCH_ARCHIVED. */
+      422: {
         headers: {
           [name: string]: unknown;
         };

@@ -96,7 +96,8 @@ export class WarehousesController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, DENIED)
   @ApiProblemResponse(404, 'NOT_FOUND: missing, foreign or uncovered branch; central requires all.')
-  @ApiProblemResponse(409, 'BRANCH_ARCHIVED or WAREHOUSE_NAME_TAKEN.')
+  @ApiProblemResponse(409, 'WAREHOUSE_NAME_TAKEN.')
+  @ApiProblemResponse(422, 'BRANCH_ARCHIVED.')
   create(@Req() req: Request) {
     scopeAccessOf(req, 'inventory.manage');
     return guarded(this.svc.create(actorOf(req), req.body as unknown, auditContextOf(req)));
@@ -142,7 +143,8 @@ export class WarehousesController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, DENIED)
   @ApiProblemResponse(404, 'NOT_FOUND: malformed, missing, foreign or uncovered warehouse.')
-  @ApiProblemResponse(409, 'VERSION_CONFLICT or BRANCH_ARCHIVED.')
+  @ApiProblemResponse(409, 'VERSION_CONFLICT.')
+  @ApiProblemResponse(422, 'BRANCH_ARCHIVED.')
   restore(@Req() req: Request, @Param('id') id: string) {
     scopeAccessOf(req, 'inventory.manage');
     return guarded(this.svc.setArchived(actorOf(req), id, false, auditContextOf(req)));
