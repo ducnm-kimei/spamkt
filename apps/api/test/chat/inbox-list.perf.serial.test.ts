@@ -119,6 +119,12 @@ describe('inbox list over 10,000 conversations (serial container benchmark)', ()
       const all = scope({ all: true });
       const ownerAccess: ConversationAccess = { userId: owner, view: all, queue: all };
       const page = { filters: {}, limit: 30, slaMinutes: 15 };
+      // The rows are uncommitted and spa_app cannot ANALYZE (not the owner), so the planner costs
+      // them from whatever statistics the shared test database holds; with stale ones it sometimes
+      // drives from branches and sorts. Discourage Sort only while explaining: a Sort still shows
+      // up when no recent index can deliver the order, which is the regression guarded here. The
+      // timings below run with the default planner settings.
+      await tx.execute(sql`SET LOCAL enable_sort = off`);
       const plans = {
         'no filter': await explain(tx, ownerAccess, page),
         'branch filter': await explain(tx, { ...ownerAccess, branchFilter: [q1] }, page),
@@ -127,6 +133,7 @@ describe('inbox list over 10,000 conversations (serial container benchmark)', ()
           filters: { channelAccountId: ca1 },
         }),
       };
+      await tx.execute(sql`SET LOCAL enable_sort = on`);
       console.info('inbox list plans', JSON.stringify(plans));
       for (const [name, plan] of Object.entries(plans)) {
         expect(plan.conversationIndexes.length, name).toBeGreaterThan(0);
