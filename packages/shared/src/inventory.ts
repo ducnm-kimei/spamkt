@@ -268,7 +268,16 @@ export const productUpdateSchema = z
     baseUnit: text(1, 20).optional(),
     units: unitsSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (b) =>
+      b.units === undefined ||
+      new Set(b.units.map((u) => u.name.toLowerCase())).size === b.units.length,
+    {
+      message: 'unit name duplicate',
+      path: ['units'],
+    },
+  );
 
 export const normSetPutSchema = z
   .object({

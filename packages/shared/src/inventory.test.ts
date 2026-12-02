@@ -12,6 +12,7 @@ import {
   movementKindsOf,
   normSetPutSchema,
   productCreateSchema,
+  productUpdateSchema,
   stocktakeDifference,
   stockDocumentBodySchema,
   stockTransferBodySchema,
@@ -86,12 +87,12 @@ describe('document kinds and movement signs', () => {
 describe('convertToBaseQuantity (exact decimals, no float)', () => {
   it.each([
     ['1', '1', '1.000'],
-    ['2', '50', '100.000'], // 2 hop, 1 hop = 10 ong * 5 ml
-    ['3', '10', '30.000'], // 3 ong -> ... factor ong = 10 ml? (ong->ml)
+    ['2', '50', '100.000'],
+    ['3', '10', '30.000'],
     ['0.1', '3', '0.300'], // float would give 0.30000000000000004
     ['0.001', '1', '0.001'],
     ['1.5', '0.5', '0.750'],
-    ['7', '0.142857', '0.999'], // 0.999999 -> not exact at 3 digits => see rejection below
+    ['7', '0.142857', '0.999'], // 0.999999: inexact at 3 digits, rejected
   ] as const)('%s x %s', (q, f, expected) => {
     if (expected === '0.999') {
       expect(convertToBaseQuantity(q, f)).toEqual({ ok: false, error: 'INEXACT' });
@@ -270,6 +271,21 @@ describe('schemas', () => {
     expect(
       ok(productCreateSchema, { ...base, units: [{ name: 'ống', factor: '1.1234567' }] }),
     ).toBe(false);
+  });
+  it('product update rejects duplicate unit names', () => {
+    expect(
+      ok(productUpdateSchema, {
+        expectedVersion: 1,
+        units: [
+          { name: 'Ống', factor: '5' },
+          { name: 'ống', factor: '6' },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      ok(productUpdateSchema, { expectedVersion: 1, units: [{ name: 'ống', factor: '5' }] }),
+    ).toBe(true);
+    expect(ok(productUpdateSchema, { expectedVersion: 1 })).toBe(true);
   });
   it('norm set put', () => {
     expect(
