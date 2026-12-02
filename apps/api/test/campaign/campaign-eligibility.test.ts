@@ -986,6 +986,8 @@ async function observe(raw: unknown) {
 }
 async function bulk(w: World, n: number) {
   await withTenant(tenant, async (tx) => {
+    // Test seeding only: the app's 15s statement_timeout would cancel the 20000-row generate_series inserts.
+    await tx.execute(sql`SET LOCAL statement_timeout = 0`);
     await tx.execute(sql`WITH inserted AS (INSERT INTO customers
       (id, tenant_id, primary_branch_id, source, created_at, full_name)
       SELECT gen_random_uuid(), ${tenant}::uuid, ${A}::uuid, 'manual', ${w.at}::timestamptz, 'Bulk customer'
@@ -1010,6 +1012,12 @@ async function bulk(w: World, n: number) {
       [w.at, iso(NOW - 90 * DAY)],
     ),
   );
+  // Fresh bulk rows have no planner statistics yet (autovacuum has not run): refresh them, as production tables have.
+  await asOwnerTenant(tenant, async (client) => {
+    await client.query(
+      'ANALYZE customers, conversations, appointments, appointment_status_history',
+    );
+  });
 }
 type PlanNode = { 'Node Type': string; 'Actual Loops': number; Plans?: PlanNode[] };
 type Plan = { Plan: PlanNode; 'Execution Time': number };
