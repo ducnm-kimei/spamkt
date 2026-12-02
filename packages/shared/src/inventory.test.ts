@@ -10,6 +10,7 @@ import {
   convertToBaseQuantity,
   isMovementSignValid,
   movementKindsOf,
+  normSetSchema,
   normSetPutSchema,
   productCreateSchema,
   productPageSchema,
@@ -314,6 +315,15 @@ describe('schemas', () => {
     expect(
       ok(normSetPutSchema, { expectedVersion: 1, lines: [{ productId: P1, quantity: '0' }] }),
     ).toBe(false);
+    const invalidDecimal = normSetPutSchema.safeParse({
+      expectedVersion: 1,
+      lines: [{ productId: P1, quantity: '1.2345' }],
+    });
+    expect(invalidDecimal.success).toBe(false);
+    if (!invalidDecimal.success)
+      expect(invalidDecimal.error.issues.some((i) => i.message === 'duplicate product')).toBe(
+        false,
+      );
   });
   it('error codes', () => {
     expect(INVENTORY_ERROR_CODES.NORM_INVALID).toBe('NORM_INVALID');
@@ -325,6 +335,43 @@ describe('schemas', () => {
       'WAREHOUSE_NAME_TAKEN',
     ] as const)
       expect(INVENTORY_ERROR_CODES[code]).toBe(code);
+  });
+});
+
+describe('service material norm set response', () => {
+  const normSet = {
+    serviceId: P1,
+    version: 0,
+    lines: [
+      {
+        productId: P2,
+        productCode: 'CONS-1',
+        productName: 'Serum',
+        baseUnit: 'ml',
+        productStatus: 'active',
+        quantity: '5.000',
+      },
+    ],
+  };
+  it('accepts a database decimal and an empty first-write response', () => {
+    expect(normSetSchema.parse(normSet)).toEqual(normSet);
+    expect(normSetSchema.parse({ serviceId: P1, version: 0, lines: [] })).toEqual({
+      serviceId: P1,
+      version: 0,
+      lines: [],
+    });
+  });
+  it.each([
+    { serviceId: 'bad' },
+    { version: -1 },
+    { version: 1.5 },
+    { lines: [{ ...normSet.lines[0], productId: 'bad' }] },
+    { lines: [{ ...normSet.lines[0], productCode: '' }] },
+    { lines: [{ ...normSet.lines[0], baseUnit: '' }] },
+    { lines: [{ ...normSet.lines[0], productStatus: 'deleted' }] },
+    { lines: [{ ...normSet.lines[0], quantity: 5 }] },
+  ])('rejects an invalid norm response %j', (patch) => {
+    expect(normSetSchema.safeParse({ ...normSet, ...patch }).success).toBe(false);
   });
 });
 

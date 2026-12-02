@@ -752,6 +752,21 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
   },
+  'GET /inventory/services/:serviceId/norms': {
+    kind: 'none',
+    anyOf: ['inventory.view', 'inventory.manage'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'literal :serviceId is malformed (404 after the permission gate); four cases: test/inventory/norms-http.test.ts',
+  },
+  'PUT /inventory/services/:serviceId/norms': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ expectedVersion: 0, lines: [] }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'literal :serviceId is malformed (404 after the permission and `all` gates); four cases: test/inventory/norms-http.test.ts',
+  },
   'POST /inventory/products': {
     kind: 'none',
     scopeAll: true,
