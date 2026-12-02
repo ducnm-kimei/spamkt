@@ -554,6 +554,13 @@
       "when": 1794230000000,
       "tag": "0078_s8_inventory_manage_grant",
       "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1794240000000,
+      "tag": "0079_s8_inventory_catalog_products",
+      "breakpoints": true
     }
   ]
 }

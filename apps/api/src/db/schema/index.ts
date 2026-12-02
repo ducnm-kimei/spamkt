@@ -37,6 +37,7 @@ import {
   inet,
   integer,
   jsonb,
+  numeric,
   pgPolicy,
   pgTable,
   primaryKey,
@@ -4936,6 +4937,108 @@ export const campaignRecipients = pgTable(
     index('campaign_recipients_sent_conversation_idx')
       .on(t.tenantId, t.conversationId, t.messageSentAt)
       .where(sql`${t.status} = 'sent'`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S8-03a, migration 0079: tenant inventory catalog. No inventory movement, balance or order
+// tables are introduced here; product kind and creator are immutable at the database grant layer.
+export const PRODUCT_KINDS = ['retail', 'consumable'] as const;
+
+export const products = pgTable(
+  'products',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    code: text('code').notNull(),
+    name: text('name').notNull(),
+    category: text('category'),
+    kind: text('kind', { enum: PRODUCT_KINDS }).notNull(),
+    baseUnit: text('base_unit').notNull(),
+    status: text('status', { enum: BOOKING_CONFIG_STATUSES }).notNull().default('active'),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    version: integer('version').notNull().default(1),
+    createdBy: uuid('created_by').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('products_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'products_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check('products_code_length', sql`char_length(${t.code}) BETWEEN 1 AND 40`),
+    check('products_name_length', sql`char_length(${t.name}) BETWEEN 1 AND 200`),
+    check('products_category_length', sql`char_length(${t.category}) <= 60`),
+    check('products_kind', sql`${t.kind} IN (${inList(PRODUCT_KINDS)})`),
+    check('products_base_unit_length', sql`char_length(${t.baseUnit}) BETWEEN 1 AND 20`),
+    check('products_status', sql`${t.status} IN (${inList(BOOKING_CONFIG_STATUSES)})`),
+    check(
+      'products_archived_at_matches_status',
+      sql`(${t.status} = 'archived') = (${t.archivedAt} IS NOT NULL)`,
+    ),
+    uniqueIndex('products_tenant_code_key').on(t.tenantId, sql`lower(${t.code})`),
+    index('products_status_name_idx').on(t.tenantId, t.status, sql`lower(${t.name})`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const productUnits = pgTable(
+  'product_units',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    productId: uuid('product_id').notNull(),
+    name: text('name').notNull(),
+    factor: numeric('factor', { precision: 14, scale: 6 }).notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('product_units_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'product_units_product_fk',
+      columns: [t.tenantId, t.productId],
+      foreignColumns: [products.tenantId, products.id],
+    }).onDelete('restrict'),
+    check('product_units_name_length', sql`char_length(${t.name}) BETWEEN 1 AND 20`),
+    check('product_units_factor_positive', sql`${t.factor} > 0`),
+    uniqueIndex('product_units_product_name_key').on(
+      t.tenantId,
+      t.productId,
+      sql`lower(${t.name})`,
+    ),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const suppliers = pgTable(
+  'suppliers',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    name: text('name').notNull(),
+    contactName: text('contact_name'),
+    phoneE164: text('phone_e164'),
+    email: text('email'),
+    note: text('note'),
+    status: text('status', { enum: BOOKING_CONFIG_STATUSES }).notNull().default('active'),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('suppliers_tenant_id_id_key').on(t.tenantId, t.id),
+    check('suppliers_name_length', sql`char_length(${t.name}) BETWEEN 1 AND 200`),
+    check('suppliers_contact_name_length', sql`char_length(${t.contactName}) <= 100`),
+    check('suppliers_phone_format', sql`${t.phoneE164} ~ '^\\+[1-9][0-9]{6,14}$'`),
+    check('suppliers_email_length', sql`char_length(${t.email}) <= 200`),
+    check('suppliers_note_length', sql`char_length(${t.note}) <= 1000`),
+    check('suppliers_status', sql`${t.status} IN (${inList(BOOKING_CONFIG_STATUSES)})`),
+    check(
+      'suppliers_archived_at_matches_status',
+      sql`(${t.status} = 'archived') = (${t.archivedAt} IS NOT NULL)`,
+    ),
     tenantIsolation(),
   ],
 ).enableRLS();

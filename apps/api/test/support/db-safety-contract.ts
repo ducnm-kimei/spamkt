@@ -600,6 +600,39 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S8-03a, migration 0079: catalog edits only; product kind/creator and unit rows are immutable.
+    'public.products': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'archived_at',
+          'base_unit',
+          'category',
+          'code',
+          'name',
+          'status',
+          'updated_at',
+          'version',
+        ],
+      },
+    },
+    'public.product_units': { table: ['SELECT', 'INSERT', 'DELETE'] },
+    'public.suppliers': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'archived_at',
+          'contact_name',
+          'email',
+          'name',
+          'note',
+          'phone_e164',
+          'status',
+          'updated_at',
+          'version',
+        ],
+      },
+    },
     // S7-03a, migration 0075: mutable enrollment state; identity/source columns are final.
     'public.campaign_enrollments': {
       table: ['SELECT', 'INSERT'],
