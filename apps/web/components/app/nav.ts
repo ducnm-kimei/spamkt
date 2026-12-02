@@ -31,6 +31,8 @@ export const STAFF_TABS: readonly NavTab[] = [
   { key: 'roles', href: '/vai-tro', permission: 'role.manage' },
 ];
 
+export const INVENTORY_TABS: readonly NavTab[] = [{ key: 'products', href: '/kho/san-pham' }];
+
 export const visibleTabs = (tabs: readonly NavTab[], me: Pick<Me, 'permissions'>) =>
   tabs.filter((tab) => tab.permission === undefined || can(me, tab.permission));
 
@@ -41,6 +43,7 @@ interface NavItemBase {
   readonly key: keyof AppMessages['shell']['nav'];
   readonly href: string;
   readonly group: 'workspace' | 'manage';
+  readonly feature?: 'inventory';
   readonly tabs?: readonly NavTab[];
 }
 
@@ -103,6 +106,13 @@ export const NAV_ITEMS: readonly NavItem[] = [
     anyOf: ['campaign.create', 'campaign.approve'],
     group: 'workspace',
   },
+  {
+    key: 'inventory',
+    href: '/kho',
+    anyOf: ['inventory.view', 'inventory.manage'],
+    feature: 'inventory',
+    group: 'workspace',
+  },
   { key: 'reports', href: '/bao-cao', permission: 'report.view', group: 'workspace' },
   { key: 'staff', href: '/nhan-vien', group: 'manage', tabs: STAFF_TABS },
   // Display only: the API decides who may read the trail (audit.view at scope all, the owner).
@@ -113,8 +123,10 @@ export const NAV_ITEMS: readonly NavItem[] = [
 export const visibleNavItems = (
   me: Pick<Me, 'permissions'>,
   items: readonly NavItem[] = NAV_ITEMS,
+  features: ReadonlySet<string> = new Set(),
 ) =>
   items.flatMap<NavItem>((item) => {
+    if (item.feature !== undefined && !features.has(item.feature)) return [];
     if (item.tabs !== undefined) {
       const first = visibleTabs(item.tabs, me)[0];
       return first ? [{ ...item, href: first.href }] : [];

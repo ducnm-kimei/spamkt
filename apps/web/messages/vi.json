@@ -235,6 +235,7 @@
       "schedule": "Lịch làm việc",
       "shiftRequests": "Nghỉ & đổi ca",
       "campaign": "Campaign chăm sóc",
+      "inventory": "Sản phẩm & kho",
       "reports": "Báo cáo",
       "account": "Tài khoản của tôi",
       "staff": "Nhân viên & quyền",
@@ -2887,6 +2888,42 @@
           "close": "Đóng"
         }
       }
+    }
+  },
+  "inventory": {
+    "frame": {
+      "eyebrow": "CHẤT LƯỢNG TỪ NHỮNG ĐIỀU NHỎ",
+      "title": "Sản phẩm & kho",
+      "description": "Kiểm soát từng sản phẩm, an tâm trong từng liệu trình.",
+      "tabsLabel": "Điều hướng Sản phẩm & kho"
+    },
+    "tabs": {
+      "products": "Sản phẩm"
+    },
+    "gate": {
+      "loading": "Đang kiểm tra quyền truy cập kho",
+      "disabled": "Gói hiện tại chưa có tính năng Sản phẩm & kho.",
+      "unavailable": "Chưa kiểm tra được quyền truy cập kho. Tải lại trang rồi thử lại."
+    },
+    "errors": {
+      "productCodeTaken": "Mã sản phẩm đã được sử dụng.",
+      "unitNameDuplicate": "Tên đơn vị quy đổi đã tồn tại.",
+      "versionConflict": "Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.",
+      "baseUnitLocked": "Sản phẩm đã có sổ kho, không đổi được đơn vị gốc.",
+      "productArchived": "Sản phẩm đã lưu trữ.",
+      "branchArchived": "Cơ sở đã ngừng hoạt động.",
+      "warehouseNameTaken": "Tên kho đã được sử dụng ở cơ sở này.",
+      "purchaseOrderOpen": "Còn đơn đặt hàng đang mở tham chiếu sản phẩm hoặc kho này.",
+      "warehouseNotEmpty": "Kho còn hàng, chưa lưu trữ được.",
+      "disabled": "Gói hiện tại chưa có tính năng Sản phẩm & kho.",
+      "invalid": "Thông tin chưa hợp lệ. Vui lòng kiểm tra lại.",
+      "forbidden": "Bạn không có quyền thực hiện thao tác này.",
+      "notFound": "Không tìm thấy dữ liệu.",
+      "conflict": "Dữ liệu vừa thay đổi. Tải lại rồi thử lại.",
+      "generic": "Đã xảy ra lỗi. Vui lòng thử lại."
+    },
+    "products": {
+      "pending": "Đang xây dựng"
     }
   },
   "customers": {
