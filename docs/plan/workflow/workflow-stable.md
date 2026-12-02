@@ -22,7 +22,7 @@ Cổng sprint mất hàng chục phút; trong lúc đó sprint kế được chu
 5. Khi sprint N xong (cổng xanh, mọi dòng `done`), `leader-tick` của N+1 gỡ dấu và phát `OPEN` một lần; leader N+1 làm như bình thường, task `planned` được `spawn` lại và khôi phục kế hoạch. Gỡ tay: `cook2-lanes.sh unprep S<N+1>`.
 6. Chỉ chuẩn bị trước **một** sprint. Dấu mồ côi chặn sprint khác: kiểm `ls .cook2/prep`.
 
-Khác bản workshopman-crm: spamkt không có chế độ `parallel` tạm dừng lane khi chạy cổng sprint, nên không cần bỏ qua runner chuẩn bị ở bước đó.
+Cổng sprint của luồng tự động chạy chế độ `parallel` như workshopman-crm (`scripts/workflow-stable/sprint-gate-run.sh <sprint> parallel <sprint>`, `agent-workflow.md` mục tầng sprint): tạm dừng các runner khác của repo trong lúc cổng chạy rồi tự resume; leader sprint kế và các lane chuẩn bị (dấu `.cook2/prep/<sprint>`) **không** bị dừng.
 
 ## 3. Sửa lỗi leader (W1–W6 của workshopman-crm)
 

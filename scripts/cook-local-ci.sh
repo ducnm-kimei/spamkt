@@ -32,6 +32,15 @@
 #             `make test` included (Vitest, test-sql, test-migrate-gate), and web-build
 # A full result also satisfies a fast request; a fast result never satisfies a full one (cover table in ok_file).
 # COOK_CI_PLAN=1 prints the decision (mode, steps) and exits without running anything.
+# COOK_CI_PARALLEL=1 (sprint tier only; set by scripts/workflow-stable/sprint-gate-run.sh parallel, owner request
+# 02/12/2026, the CPU split of workshopman-crm): the test step runs as two lanes at once, each with its own Compose
+# project (database, Redis, object storage) and CPU set (scripts/cpuset-guard.sh pins them):
+#   lane 1 = project <PROJECT>-l1, CPUs 0,1,6,7: the API Vitest projects (@spamkt/api, @spamkt/api:serial: the
+#            isolation and RBAC suites included) and the log scan of their teed logs;
+#   lane 2 = project <PROJECT>, CPUs 2,3,4,8,9: every other Vitest project, test-sql, test-migrate-gate, then web-check,
+#            web-build, build-images and smoke-zalo while lane 1 is still testing (each keeps its "make <step>: <rc>").
+# Both lanes bind-mount the same clone: lane 1 reuses lane 2's node_modules volume and tools image (compose.l1.yaml),
+# so it never runs its own `npm ci`, which would empty the clone's nested node_modules under lane 2's tests.
 #
 # Load (owner decisions 02/11/2026 and 11/11/2026): one CI run at a time per repository (.cook/ci.lock.d), and the
 # steps of the task, sprint and full tiers also hold the machine-wide heavy lock shared with workshopman-crm
@@ -271,11 +280,15 @@ OVERRIDE="$OUT/compose.ci.yaml"
 # recreated, while the volume's install stamp would claim a complete install (seen: openapi-typescript missing).
 DATA_VOLUMES="node_modules pgdata redisdata miniodata caddydata zalodata"
 reset_stack() {
-  [ -d "$WT" ] && (cd "$WT" && COMPOSE_PROJECT_NAME=$PROJECT docker compose -p "$PROJECT" --profile tools down --remove-orphans >/dev/null 2>&1)
-  # A run killed before its trap (or whose clone is gone) leaves containers that would pin the volumes.
-  docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" | xargs -r docker rm -f >/dev/null 2>&1
-  local v
-  for v in $DATA_VOLUMES; do docker volume rm -f "${PROJECT}_$v" >/dev/null 2>&1; done
+  local p v
+  # Lane 1 of the parallel sprint test step first (COOK_CI_PARALLEL=1; nothing there otherwise): its containers mount
+  # the main project's node_modules volume, which must be free before the main project's volumes go.
+  for p in "$PROJECT-l1" "$PROJECT"; do
+    [ -d "$WT" ] && (cd "$WT" && COMPOSE_PROJECT_NAME=$p docker compose -p "$p" --profile tools down --remove-orphans >/dev/null 2>&1)
+    # A run killed before its trap (or whose clone is gone) leaves containers that would pin the volumes.
+    docker ps -aq --filter "label=com.docker.compose.project=$p" | xargs -r docker rm -f >/dev/null 2>&1
+    for v in $DATA_VOLUMES; do docker volume rm -f "${p}_$v" >/dev/null 2>&1; done
+  done
   return 0
 }
 # Containers run as root and leave root-owned files (caches, generated code) in the clone. On the APFS volume of
@@ -295,17 +308,29 @@ remove_clone() {
 }
 # build-images tags runtime images per project (sprint tier): drop them, the tools image stays.
 drop_runtime_images() { local i; for i in api web zalo-gateway; do docker rmi -f "$PROJECT-$i:runtime" >/dev/null 2>&1; done; return 0; }
-cleanup() { reset_stack; drop_runtime_images; remove_clone; release_lock; }
+# CPU split of the sprint gate (scripts/cpuset-guard.sh, owner decision 02/12/2026): started below once this run holds
+# the CI lock, stopped here on any exit, then every container it pinned (the cook2 lanes) gets every CPU back.
+CPUSET_PID=""; CPUSET_SH="$OUT/cpuset-guard.sh"
+cpuset_stop() {
+  [ -n "$CPUSET_PID" ] || return 0
+  kill -TERM -- "-$CPUSET_PID" 2>/dev/null || kill -TERM "$CPUSET_PID" 2>/dev/null
+  wait "$CPUSET_PID" 2>/dev/null; CPUSET_PID=""
+  bash "$CPUSET_SH" free >> "$OUT/cpuset.log" 2>&1
+  echo "== cpuset: sprint gate over, CPUs freed" >> "$OUT/cpuset.log"
+  return 0
+}
+cleanup() { cpuset_stop; reset_stack; drop_runtime_images; remove_clone; [ -n "${PRE:-}" ] && rm -rf "$PRE"; release_lock; }
 trap cleanup EXIT
 reset_stack; remove_clone || exit 2
 # A local clone hardlinks the whole object store, so a fetched PR head and the merge base are there without a ref.
 git clone -q --no-checkout "$ROOT" "$WT" && git -C "$WT" checkout -q --detach "$SHA" || { echo "FAIL: clone"; exit 2; }
 cd "$WT" || exit 2
 free_ports() { python3 -c 'import socket
-ss=[socket.socket() for _ in range(5)]
+ss=[socket.socket() for _ in range(10)]
 [s.bind(("127.0.0.1",0)) for s in ss]
 print(" ".join(str(s.getsockname()[1]) for s in ss))'; }
-read -r P1 P2 P3 P4 P5 < <(free_ports)
+# Q1-Q5: lane 1 of the parallel sprint test step (its own project publishes its own ports).
+read -r P1 P2 P3 P4 P5 Q1 Q2 Q3 Q4 Q5 < <(free_ports)
 cp .env.example .env
 # Outside the clone: gen-check fails on any untracked file the clone gains. The commit's own postgres command plus
 # the no-durability flags (a flag the PR adds to compose.yaml stays in force).
@@ -333,6 +358,21 @@ else
   echo "== cook-heavy.sh not found: heavy steps run without the machine-wide lock"
   cook_heavy() { shift; "$@"; }
 fi
+# Sprint tier only: pin the gate's containers (and the cook2 lanes meanwhile) to their CPU sets for this run. The helper
+# comes from origin/dev like cook-heavy.sh, else from the commit under test. setsid: its own process group, so
+# cpuset_stop ends its `docker events` pipeline too.
+if [ "${COOK_CI_TIER:-}" = sprint ]; then
+  if git -C "$ROOT" show "origin/$BASE_BRANCH:scripts/cpuset-guard.sh" > "$CPUSET_SH" 2>/dev/null || cp scripts/cpuset-guard.sh "$CPUSET_SH" 2>/dev/null; then
+    echo "== cpuset: sprint gate $SHORT starts, CPUs split $(date '+%F %T')" >> "$OUT/cpuset.log"
+    cpuset_mode=normal; [ -n "${COOK_CI_PARALLEL:-}" ] && cpuset_mode=parallel
+    # $$: watch ends itself (and frees) if this run dies without its cleanup (SIGKILL).
+    if command -v setsid >/dev/null 2>&1; then setsid bash "$CPUSET_SH" watch "$cpuset_mode" $$ >> "$OUT/cpuset.log" 2>&1 &
+    else bash "$CPUSET_SH" watch "$cpuset_mode" $$ >> "$OUT/cpuset.log" 2>&1 & fi
+    CPUSET_PID=$!
+  else
+    echo "== cpuset-guard.sh not found: the sprint gate runs without the CPU split"
+  fi
+fi
 if [[ "$REF" =~ ^[0-9]+$ ]]; then HEAVY_LABEL=${COOK_HEAVY_LABEL:-PR#$REF}; else HEAVY_LABEL=${COOK_HEAVY_LABEL:-ci-$SHORT}; fi
 # The task, sprint and full tiers take the machine-wide lock; only the PR tier runs unlocked. The task gate went back under
 # the lock on 19/11/2026: run beside workshopman-crm's suites it hit 5 s Vitest timeouts on S4-12, went red and froze dev.
@@ -350,7 +390,60 @@ test_fast() {
 # that predates the Makefile target still runs it (the later rule wins; same recipe once merged).
 WEBTEST_MK="$OUT/web-test.mk"
 printf 'web-test:\n\t$(TOOLS_NODEPS) npm test -w apps/web\n' > "$WEBTEST_MK"
+# Parallel sprint test step (COOK_CI_PARALLEL=1, see the header). A later step lane 2 already ran leaves PRE/rc.<step> and
+# PRE/<step>.log; the step loop below reports their result instead of running them again. Per run ($$): a
+# COOK_CI_NOLOCK run beside this one never removes it.
+PRE="$OUT/par-$$"; rm -rf "$PRE"
+PAR_STEPS="web-check web-build build-images smoke-zalo"
+L1_OVERRIDE="$OUT/compose.l1.yaml"
+lane1() { # own project, database, Redis, object storage and ports; lane 2's tools image and node_modules volume
+  printf '# Written by scripts/cook-local-ci.sh: lane 1 of the parallel sprint test step reuses the main CI project'"'"'s\n# tools image and installed node_modules (one npm ci for the shared clone).\nservices:\n  tools:\n    image: %s-tools\n  migrate:\n    image: %s-tools\nvolumes:\n  node_modules:\n    name: %s_node_modules\n    external: true\n' \
+    "$PROJECT" "$PROJECT" "$PROJECT" > "$L1_OVERRIDE"
+  export COMPOSE_PROJECT_NAME="$PROJECT-l1" COMPOSE_FILE="$COMPOSE_FILE:$L1_OVERRIDE" TOOLS_BUILD=
+  export POSTGRES_HOST_PORT=$Q1 REDIS_HOST_PORT=$Q2 S3_HOST_PORT=$Q3 HTTP_HOST_PORT=$Q4 ZALO_HOST_PORT=$Q5
+  make test-db || return 1
+  # Logs outside .test-tmp: lane 2's test-sql removes the whole .test-tmp while lane 1 is still writing.
+  docker compose run --rm tools sh -c 'rm -rf .test-logs-l1 && TEST_LOG_DIR=/repo/.test-logs-l1 npx vitest run --project @spamkt/api --project @spamkt/api:serial && node apps/api/test/support/log-scan.mjs .test-logs-l1'
+}
+lane2() { # the main project: every other Vitest project, test-sql, test-migrate-gate, then the later sprint steps
+  local s rc
+  make test-db || return 1
+  docker compose run --rm --build tools npx vitest run --project '!@spamkt/api' --project '!@spamkt/api:serial' || return 1
+  make test-sql || return 1
+  make test-migrate-gate || return 1
+  echo "== lane 2 tests green: running the later steps beside lane 1"
+  for s in $PAR_STEPS; do
+    case " $STEPS " in *" $s "*) ;; *) continue ;; esac
+    step_once "$s" > "$PRE/$s.log" 2>&1; rc=$?; echo "$rc" > "$PRE/rc.$s"
+    echo "== lane 2: make $s: $rc"
+    [ "$rc" -eq 0 ] || break
+  done
+  return 0
+}
+test_par() {
+  mkdir -p "$PRE"
+  local p1 p2 rc1 rc2 n rc what
+  ( lane1 ) > "$PRE/lane1.log" 2>&1 & p1=$!
+  ( lane2 ) > "$PRE/lane2.log" 2>&1 & p2=$!
+  wait "$p1"; rc1=$?; wait "$p2"; rc2=$?
+  for n in 1 2; do
+    if [ "$n" = 1 ]; then rc=$rc1; what="API Vitest, project $PROJECT-l1"; else rc=$rc2; what="other Vitest, test-sql, test-migrate-gate, project $PROJECT"; fi
+    echo "=== test lane $n ($what) exit $rc ==="
+    cat "$PRE/lane$n.log"
+    # sprint-gate.sh reads a red test step without a Vitest summary as infrastructure. The other lane's summary is in
+    # the same log, so a lane that stopped before its own summary says so (sprint-gate.sh looks for this line).
+    if [ "$rc" -ne 0 ] && ! grep -q 'Test Files ' "$PRE/lane$n.log"; then echo "== test lane $n stopped before Vitest finished"; fi
+  done
+  [ "$rc1" -eq 0 ] && [ "$rc2" -eq 0 ]
+}
 step() {
+  case "$1" in
+    test) if [ -n "${COOK_CI_PARALLEL:-}" ] && [ "${COOK_CI_TIER:-}" = sprint ]; then heavy test_par
+          else heavy make -f Makefile -f "$WEBTEST_MK" test; fi ;;
+    *) step_once "$1" ;;
+  esac
+}
+step_once() {
   case "$1" in
     test) heavy make -f Makefile -f "$WEBTEST_MK" test ;;
     test-fast|test-task) heavy test_fast ;;
@@ -366,7 +459,13 @@ ok=true
 echo "== mode $MODE ($SHORT): $STEPS" >> "$LOG"
 for s in $STEPS; do
   echo "== make $s ($SHORT, $MODE) $(date -u +%T)" >> "$LOG"
-  step "$s" >> "$LOG" 2>&1; rc=$?
+  # Already run in lane 2 of the parallel test step: its result stands, like a run here (the network retry below
+  # still applies to it).
+  if [ -f "$PRE/rc.$s" ]; then
+    echo "== (ran in test lane 2, beside lane 1)" >> "$LOG"; cat "$PRE/$s.log" >> "$LOG"; rc=$(cat "$PRE/rc.$s")
+  else
+    step "$s" >> "$LOG" 2>&1; rc=$?
+  fi
   # A network blip while npm/docker downloads is not a code failure: retry that step (twice, after a pause).
   # Test steps are never retried: a red test is a result, not a blip.
   for wait in 30 120; do

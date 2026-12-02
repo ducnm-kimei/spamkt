@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Run the sprint gate, optionally with the machine's gate cores to itself (owner request 02/12/2026, ported from
+# workshopman-crm scripts/cook2-helpers/sprint-gate-run.sh and its CPU split, #2901/#2904/#2905).
+#   scripts/workflow-stable/sprint-gate-run.sh <sprint> <parallel|normal> [self-target]
+#
+# normal   : exactly `scripts/workflow-stable/sprint-gate.sh <sprint>` (the default of `make sprint-gate` by hand).
+# parallel : (the default of the automated flow) pause this repo's OTHER cook2 runners (every lane and leader except
+#            <self-target> and the caller's worktree), keeping all their work: the runner's TERM trap sets no-close, so no
+#            lane is torn down and its worktree, claim, open PRs and .cook2/<target>/state.json stay. Then run the gate
+#            with COOK_CI_PARALLEL=1: its test step runs two lanes on their own Compose projects and CPU sets
+#            (scripts/cook-local-ci.sh, scripts/cpuset-guard.sh: lane 1 the API Vitest on CPUs 0,1,6,7, lane 2 the rest
+#            and the later sprint steps on 2,3,4,8,9), and AUTO-RESUME every paused runner (lanes via cook2-lanes.sh
+#            spawn, leaders via make workflow-stable-bg). Resume runs from an EXIT/INT/TERM trap, so a gate crash or a
+#            Ctrl-C still brings the paused runners back; it skips a runner already running again and a task or sprint
+#            that finished meanwhile (finished.sh). The next sprint's leader and its plan-only lanes (marker
+#            <main>/.cook2/prep/<sprint>) keep running: they only read code and plan. Only this repo is touched.
+#            The two test lanes take effect once scripts/cook-local-ci.sh on origin/dev has COOK_CI_PARALLEL (the gate
+#            reads it from there); before that "parallel" only pauses the other runners.
+# Exit code: the one of sprint-gate.sh (0 green, 1 red + freeze, 2 infra, 3 green but the freeze stays).
+set -uo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=scripts/cook2-lib.sh
+. "$HERE/../cook2-lib.sh"
+
+SPRINT=${1:?usage: sprint-gate-run.sh <sprint> <parallel|normal> [self-target]}
+MODE=${2:?mode: parallel | normal}
+SELF=$(cook_upper "${3:-${COOK2_SELF:-}}")
+[[ "$SPRINT" =~ ^S[0-9]+$ ]] || { echo "sprint-gate-run: sprint must look like S6, got '$SPRINT'" >&2; exit 2; }
+case "$MODE" in normal|parallel) ;; *) echo "sprint-gate-run: mode must be parallel|normal" >&2; exit 2 ;; esac
+[ "$MODE" = normal ] && exec bash "$HERE/sprint-gate.sh" "$SPRINT"
+
+MAIN=$(cook_main); [ -n "$MAIN" ] || exit 2
+SELFT=$(cook2_target_of "$(git rev-parse --show-toplevel 2>/dev/null || true)")
+RESUME=$(mktemp)
+
+claude_sessions() { # $1 config dir, $2 worktree: ids of sessions still working there
+  CLAUDE_CONFIG_DIR=$1 claude agents --json --all 2>/dev/null | python3 -c '
+import json, sys
+try: data = json.load(sys.stdin)
+except Exception: data = []
+for s in data:
+    cwd = s.get("cwd") or ""
+    if (cwd == sys.argv[1] or cwd.startswith(sys.argv[1] + "/")) and s.get("state") not in ("done", "stopped") and s.get("id"):
+        print(s["id"])' "$2"
+}
+
+# This repo's live runners except SELF and the caller's worktree, one row each: pid  target  merge  lane_of ("-": a leader).
+# "-" for an empty field: `read` with IFS=tab merges consecutive tabs and would shift the columns.
+capture() {
+  local pid t args lane
+  while IFS=$'\t' read -r pid t; do
+    [ -n "$t" ] || continue
+    [ "$t" = "$SELF" ] && continue
+    [ -n "$SELFT" ] && [ "$t" = "$SELFT" ] && continue
+    [ -e "$MAIN/.cook2/prep/${t%%-*}" ] && continue   # the next sprint being prepared keeps running
+    args=$(ps -o command= -p "$pid" 2>/dev/null)
+    lane=$(cook_proc_env "$pid" COOK2_LANE_OF)
+    printf '%s\t%s\t%s\t%s\n' "$pid" "$t" "$(case "$args" in *" owner"*) echo owner ;; *) echo auto ;; esac)" "${lane:--}"
+  done < <(cook2_runners)
+}
+
+pause_one() { # $1 pid  $2 target
+  local pid=$1 t=$2 w pgid d id
+  w=$(cook2_wt "$t")
+  mkdir -p "$w/.cook2/$t/runner" && touch "$w/.cook2/$t/runner/no-close"
+  pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
+  echo "sprint-gate-run: pausing $t (pid $pid)"
+  # The whole process group when the runner leads one (setsid: its OpenCode/phase children go too), never our own group.
+  if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then kill -TERM -- "-$pgid" 2>/dev/null; else kill -TERM "$pid" 2>/dev/null; fi
+  for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+  kill -0 "$pid" 2>/dev/null && { echo "  runner $t ignored TERM, killing it"; kill -KILL "$pid" 2>/dev/null; }
+  # Its Claude sessions on EVERY account: a leftover live session would be adopted by the resumed runner.
+  for d in $(cook_account_dirs); do
+    for id in $(claude_sessions "$d" "$w"); do CLAUDE_CONFIG_DIR=$d claude stop "$id" >/dev/null 2>&1 && echo "  stopped session $id"; done
+  done
+}
+
+resume_one() { # $1 target  $2 merge  $3 lane_of ("-": a leader)
+  local t=$1 m=$2 lane=$3 w k=task
+  w=$(cook2_wt "$t")
+  # Never relaunch what no longer needs it: a runner already brought back by hand, or a task/sprint that finished meanwhile.
+  if [ -n "$(cook2_runner_pid "$t")" ]; then echo "sprint-gate-run: $t already running; not relaunching"; return 0; fi
+  cook2_is_sprint "$t" && k=sprint
+  if bash "$HERE/finished.sh" "$k" "$t" >/dev/null 2>&1; then echo "sprint-gate-run: $t already finished; not relaunching"; return 0; fi
+  if [ "$lane" != - ]; then
+    # No free slot (the next sprint's prep lanes kept running and may hold them): keep the claim and no-close, so the
+    # lane is neither lost nor closed by reap; the leader or the owner spawns it later.
+    local live max free
+    read -r live max free <<<"$("$HERE/../cook2-lanes.sh" slots 2>/dev/null)"
+    if [ "${free:-0}" -le 0 ]; then
+      echo "sprint-gate-run: WARNING $t not resumed: no free lane slot (${live:-?}/${max:-?}); claim and no-close kept, run: scripts/cook2-lanes.sh release $t && scripts/cook2-lanes.sh spawn $t $lane $m"
+      return 0
+    fi
+    rm -f "$w/.cook2/$t/runner/no-close"
+    "$HERE/../cook2-lanes.sh" release "$t" >/dev/null 2>&1
+    "$HERE/../cook2-lanes.sh" spawn "$t" "$lane" "$m" 2>&1 | tail -1
+  else
+    rm -f "$w/.cook2/$t/runner/no-close"
+    mkdir -p "$MAIN/.cook2/lanes"
+    ( cd "$MAIN" && make --no-print-directory workflow-stable-bg T="$t" MERGE="$([ "$m" = owner ] && echo owner)" </dev/null \
+        >>"$MAIN/.cook2/lanes/$t-leader.log" 2>&1 )
+    echo "sprint-gate-run: resumed leader $t"
+  fi
+}
+
+resume_all() { # lanes first (their leader adopts the claims), then leaders; idempotent: the trap and the normal path
+  [ -s "$RESUME" ] || return 0
+  local _ t m lane
+  while IFS=$'\t' read -r _ t m lane; do [ "$lane" != - ] && resume_one "$t" "$m" "$lane"; done < "$RESUME"
+  while IFS=$'\t' read -r _ t m lane; do [ "$lane" = - ] && resume_one "$t" "$m" "$lane"; done < "$RESUME"
+  : > "$RESUME"
+}
+
+capture > "$RESUME"
+GATE_PID=""
+trap 'resume_all; rm -f "$RESUME"' EXIT
+# A stop (TERM/INT) ends the gate too (its own process group: sprint-gate.sh, cook-local-ci.sh, whose EXIT cleanup frees
+# the CPUs and removes the stacks), then the EXIT trap resumes the paused runners. Without this, a TERM would wait for
+# the whole gate before the trap ran.
+stop_gate() { [ -n "$GATE_PID" ] && { kill -TERM -- "-$GATE_PID" 2>/dev/null || kill -TERM "$GATE_PID" 2>/dev/null; wait "$GATE_PID" 2>/dev/null; }; exit "$1"; }
+trap 'stop_gate 143' TERM
+trap 'stop_gate 130' INT
+n=$(grep -c . "$RESUME" 2>/dev/null || true); n=${n:-0}
+echo "sprint-gate-run: parallel mode, pausing $n other cook2 runner(s) of this repo, then sprint gate $SPRINT (COOK_CI_PARALLEL=1)"
+while IFS=$'\t' read -r pid t _ _; do pause_one "$pid" "$t"; done < "$RESUME"
+
+# In the background and waited for: a trapped signal interrupts `wait` at once (not a foreground command).
+if command -v setsid >/dev/null 2>&1; then COOK_CI_PARALLEL=1 setsid bash "$HERE/sprint-gate.sh" "$SPRINT" &
+else COOK_CI_PARALLEL=1 bash "$HERE/sprint-gate.sh" "$SPRINT" & fi
+GATE_PID=$!
+wait "$GATE_PID"; rc=$?
+GATE_PID=""
+
+resume_all
+trap - EXIT INT TERM
+rm -f "$RESUME"
+echo "sprint-gate-run: sprint gate $SPRINT exit $rc; $n paused runner(s) resumed."
+exit $rc

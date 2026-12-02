@@ -68,9 +68,19 @@ fi
 # A failing make target exits 2, so the step line is "make test: <non-zero>". grep on the file itself, not a pipe:
 # under pipefail grep -q closing early could SIGPIPE the writer and invert the test. The summary line is
 # " Test Files  ..." with colour codes around it but not inside the two words.
+# Parallel test step (sprint-gate-run.sh parallel, COOK_CI_PARALLEL=1): the log holds two lanes, each closed by
+# "=== test lane <n> (...) exit <rc> ===", and a red lane without its own summary adds "== test lane <n> stopped before
+# Vitest finished". Infra only when EVERY red lane stopped that way: a lane with real failures beside a stopped one is a result.
 ci_log="$main/.cook/local-ci/$sha.log"
-if grep -qE '^make test: [1-9][0-9]*$' "$W/sprint-gate.log" && ! grep -q 'Test Files ' "$ci_log" 2>/dev/null; then
-  tail -15 "$W/sprint-gate.log"; echo "sprint gate $T: make test stopped before Vitest finished (infra): no freeze, run it again"; exit 2
+if grep -qE '^make test: [1-9][0-9]*$' "$W/sprint-gate.log"; then
+  red_lanes=$(grep -cE '^=== test lane [0-9]+ .* exit [1-9][0-9]* ===$' "$ci_log" 2>/dev/null); red_lanes=${red_lanes:-0}
+  stopped=$(grep -cE '^== test lane [0-9]+ stopped before Vitest finished$' "$ci_log" 2>/dev/null); stopped=${stopped:-0}
+  if [ "$red_lanes" -gt 0 ] && [ "$stopped" -eq "$red_lanes" ]; then
+    tail -15 "$W/sprint-gate.log"; echo "sprint gate $T: $stopped test lane(s) stopped before Vitest finished (infra): no freeze, run it again"; exit 2
+  fi
+  if [ "$red_lanes" -eq 0 ] && ! grep -q 'Test Files ' "$ci_log" 2>/dev/null; then
+    tail -15 "$W/sprint-gate.log"; echo "sprint gate $T: make test stopped before Vitest finished (infra): no freeze, run it again"; exit 2
+  fi
 fi
 # build-images (docker pulls/builds) and smoke-zalo (stack start-up) fail on Docker, port or network trouble as
 # often as on code: a red there does not freeze dev; run the gate again, and treat a repeat as a real failure.
