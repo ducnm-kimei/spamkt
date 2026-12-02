@@ -781,6 +781,62 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
   },
+  'GET /inventory/suppliers': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
+  'GET /inventory/suppliers/:id': {
+    kind: 'none',
+    anyOf: ['inventory.view', 'inventory.manage'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /inventory/suppliers': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ name: `Supplier ${uuidv7().slice(-8)}` }),
+  },
+  'PATCH /inventory/suppliers/:id': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ expectedVersion: 1, name: 'X' }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /inventory/suppliers/:id/archive': {
+    kind: 'none',
+    scopeAll: true,
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /inventory/suppliers/:id/restore': {
+    kind: 'none',
+    scopeAll: true,
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'GET /inventory/warehouses': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
+  'POST /inventory/warehouses': {
+    kind: 'none',
+    body: ({ tenant, actor }) => ({
+      name: `Kho ${uuidv7().slice(-8)}`,
+      branchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+    }),
+    foreignBody: ({ foreign }) => ({ name: 'Kho x', branchId: foreign.q1 }),
+  },
+  'PATCH /inventory/warehouses/:id': {
+    kind: 'none',
+    body: () => ({ expectedVersion: 1, name: 'X' }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /inventory/warehouses/:id/archive': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /inventory/warehouses/:id/restore': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
   'POST /services': {
     kind: 'none',
     scopeAll: true,

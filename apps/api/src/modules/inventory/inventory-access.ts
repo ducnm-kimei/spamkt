@@ -31,6 +31,23 @@ export function requireManageAll(p: shared.EffectivePermissions) {
   if (shared.scopeOf(p, 'inventory.manage')?.all !== true)
     throw new AppException(403, PERMISSION_DENIED);
 }
+export type Coverage = { all: boolean; branchIds: string[] };
+export function coverageOf(
+  p: shared.EffectivePermissions,
+  keys: readonly shared.Permission[],
+): Coverage {
+  const branchIds = new Set<string>();
+  let all = false;
+  for (const key of keys) {
+    const scope = shared.scopeOf(p, key);
+    all ||= scope?.all === true;
+    for (const id of scope?.branchIds ?? []) branchIds.add(id.toLowerCase());
+  }
+  return { all, branchIds: [...branchIds].sort() };
+}
+export const covers = (cov: Coverage, branchId: string | null) =>
+  cov.all ||
+  (branchId !== null && cov.branchIds.some((id) => id.toLowerCase() === branchId.toLowerCase()));
 export const rowsOf = async <T extends Record<string, unknown>>(tx: Tx, query: SQL) =>
   (await tx.execute<T>(query)).rows;
 export function hasPgError(

@@ -15,6 +15,14 @@ import {
   productPageSchema,
   productSchema,
   productUpdateSchema,
+  supplierCreateSchema,
+  supplierPageSchema,
+  supplierSchema,
+  supplierUpdateSchema,
+  warehouseCreateSchema,
+  warehousePageSchema,
+  warehouseSchema,
+  warehouseUpdateSchema,
   stocktakeDifference,
   stockDocumentBodySchema,
   stockTransferBodySchema,
@@ -364,5 +372,152 @@ describe('product responses', () => {
   it('requires a nullable next cursor', () => {
     expect(productPageSchema.safeParse({ items: [] }).success).toBe(false);
     expect(productPageSchema.safeParse({ items: [], nextCursor: 1 }).success).toBe(false);
+  });
+});
+
+describe('supplier contracts', () => {
+  const supplier = {
+    id: P1,
+    name: 'Supplier',
+    contactName: null,
+    phoneE164: null,
+    email: null,
+    note: null,
+    status: 'active',
+    archivedAt: null,
+    version: 1,
+    createdAt: '2026-12-03T01:02:03.000Z',
+    updatedAt: '2026-12-03T01:02:03.000Z',
+  };
+  it.each([
+    ['+84901234567', true],
+    ['0901234567', false],
+    ['+01234567', false],
+    ['+123456', false],
+    ['+1234567890123456', false],
+    ['+1234567', true],
+    ['+123456789012345', true],
+  ])('validates supplier phone %s -> %s', (phoneE164, accepted) => {
+    expect(supplierCreateSchema.safeParse({ name: 'Supplier', phoneE164 }).success).toBe(accepted);
+    expect(supplierUpdateSchema.safeParse({ expectedVersion: 1, phoneE164 }).success).toBe(
+      accepted,
+    );
+  });
+  it.each(['name', 'contactName', 'note'])(
+    'rejects NUL in supplier %s before database storage',
+    (field) => {
+      const patch = { [field]: 'bad\u0000' };
+      expect(supplierCreateSchema.safeParse({ name: 'Supplier', ...patch }).success).toBe(false);
+      expect(supplierUpdateSchema.safeParse({ expectedVersion: 1, ...patch }).success).toBe(false);
+      expect(supplierSchema.safeParse({ ...supplier, ...patch }).success).toBe(false);
+    },
+  );
+  it('bounds text and email, rejects unknown keys and requires an update field', () => {
+    expect(supplierCreateSchema.safeParse({ name: 'Supplier' }).success).toBe(true);
+    for (const patch of [
+      { name: '' },
+      { name: 'x'.repeat(201) },
+      { name: 'bad\u0000' },
+      { contactName: '' },
+      { contactName: 'x'.repeat(101) },
+      { note: '' },
+      { note: 'x'.repeat(1001) },
+      { email: 'bad' },
+      { email: `${'x'.repeat(64)}@${'a'.repeat(63)}.${'b'.repeat(63)}.example.com` },
+      { status: 'archived' },
+      { note: null },
+    ])
+      expect(
+        supplierCreateSchema.safeParse({ name: 'Supplier', ...patch }).success,
+        JSON.stringify(patch),
+      ).toBe(false);
+    expect(supplierUpdateSchema.safeParse({ expectedVersion: 1 }).success).toBe(false);
+    expect(supplierUpdateSchema.safeParse({ expectedVersion: 0, name: 'X' }).success).toBe(false);
+    expect(supplierUpdateSchema.safeParse({ expectedVersion: 1, status: 'archived' }).success).toBe(
+      false,
+    );
+    expect(supplierUpdateSchema.safeParse({ expectedVersion: 1, name: null }).success).toBe(false);
+    for (const field of ['contactName', 'phoneE164', 'email', 'note'])
+      expect(supplierUpdateSchema.safeParse({ expectedVersion: 1, [field]: null }).success).toBe(
+        true,
+      );
+  });
+  it('returns full business contacts with nullable fields and UTC timestamps', () => {
+    expect(supplierSchema.parse(supplier)).toEqual(supplier);
+    const full = {
+      ...supplier,
+      contactName: 'Contact',
+      phoneE164: '+84901234567',
+      email: 'contact@example.com',
+      note: 'Note',
+    };
+    expect(supplierPageSchema.parse({ items: [full], nextCursor: null }).items).toEqual([full]);
+    for (const patch of [
+      { name: null },
+      { version: 0 },
+      { status: 'deleted' },
+      { createdAt: '2026-12-03' },
+    ])
+      expect(supplierSchema.safeParse({ ...supplier, ...patch }).success).toBe(false);
+    expect(supplierPageSchema.safeParse({ items: [] }).success).toBe(false);
+  });
+});
+
+describe('warehouse contracts', () => {
+  it('requires branchId explicitly, including null for a central warehouse', () => {
+    for (const branchId of [null, P1])
+      expect(warehouseCreateSchema.safeParse({ name: 'Warehouse', branchId }).success).toBe(true);
+    for (const body of [
+      { name: 'Warehouse' },
+      { name: 'Warehouse', branchId: 'bad' },
+      { name: '', branchId: null },
+      { name: 'x'.repeat(101), branchId: null },
+      { name: 'Warehouse', branchId: null, isDefault: true },
+    ])
+      expect(warehouseCreateSchema.safeParse(body).success).toBe(false);
+  });
+  it('permits only a name and positive integer expectedVersion on update', () => {
+    expect(warehouseUpdateSchema.parse({ name: 'Warehouse', expectedVersion: 1 })).toEqual({
+      name: 'Warehouse',
+      expectedVersion: 1,
+    });
+    for (const body of [
+      { expectedVersion: 1 },
+      { expectedVersion: 0, name: 'X' },
+      { expectedVersion: 1.5, name: 'X' },
+      { expectedVersion: 1, name: null },
+      { expectedVersion: 1, name: 'X', branchId: null },
+      { expectedVersion: 1, name: 'X', isDefault: true },
+    ])
+      expect(warehouseUpdateSchema.safeParse(body).success).toBe(false);
+  });
+  it('returns central and branch warehouses in cursor pages', () => {
+    const warehouse = {
+      id: W1,
+      branchId: null,
+      name: 'Warehouse',
+      isDefault: false,
+      status: 'active',
+      archivedAt: null,
+      version: 1,
+      createdAt: '2026-12-03T01:02:03.000Z',
+      updatedAt: '2026-12-03T01:02:03.000Z',
+    };
+    expect(warehouseSchema.parse(warehouse)).toEqual(warehouse);
+    expect(
+      warehousePageSchema.parse({
+        items: [warehouse, { ...warehouse, id: W2, branchId: P1 }],
+        nextCursor: 'cursor',
+      }).items,
+    ).toHaveLength(2);
+    for (const patch of [
+      { branchId: 'bad' },
+      { isDefault: 'true' },
+      { version: 0 },
+      { status: 'deleted' },
+      { archivedAt: 'yesterday' },
+    ])
+      expect(warehouseSchema.safeParse({ ...warehouse, ...patch }).success).toBe(false);
+    expect(warehousePageSchema.safeParse({ items: [] }).success).toBe(false);
   });
 });

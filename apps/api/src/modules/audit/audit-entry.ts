@@ -130,6 +130,14 @@ export const PRODUCT_CHANGED_FIELDS = [
   'units',
   'status',
 ] as const;
+export const SUPPLIER_CHANGED_FIELDS = [
+  'name',
+  'contact_name',
+  'phone_e164',
+  'email',
+  'note',
+  'status',
+] as const;
 // S4-05d: resource columns (resource.changed).
 export const RESOURCE_CHANGED_FIELDS = ['name', 'kind', 'capacity', 'status'] as const;
 // S4-05d2: groups of branch booking settings (branch.booking_settings_changed).
@@ -379,6 +387,18 @@ export const AUDIT_ACTIONS = Object.freeze({
   'inventory.product_changed': define('product', BY_USER, REQUIRED, {
     action: z.enum(['create', 'update', 'archive', 'restore']),
     fields: z.array(z.enum(PRODUCT_CHANGED_FIELDS)).min(1).max(7).refine(distinct),
+  }),
+  'inventory.supplier_changed': define('supplier', BY_USER, REQUIRED, {
+    action: z.enum(['create', 'update', 'archive', 'restore']),
+    fields: z
+      .array(z.enum(SUPPLIER_CHANGED_FIELDS))
+      .min(1)
+      .max(SUPPLIER_CHANGED_FIELDS.length)
+      .refine(distinct),
+  }),
+  'inventory.warehouse_changed': define('warehouse', BY_USER, REQUIRED, {
+    action: z.enum(['create', 'update', 'archive', 'restore']),
+    branchId: uuid.nullable(),
   }),
   // S4-05d: objectId the resource; ids and column codes only, never a name, a closure reason or
   // a date.
