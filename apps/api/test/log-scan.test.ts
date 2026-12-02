@@ -30,7 +30,9 @@ type Rule =
   | 'booking-note'
   | 'shift-note'
   | 'shift-name'
-  | 'campaign-canary';
+  | 'campaign-canary'
+  | 's7-canary'
+  | 'birth-date';
 const BOOKING_TOKEN = `BOOKINGSWEEP-${'a'.repeat(29)}A`;
 const BOOKING_NOTE = 'private-note-booking-sweep';
 const SHIFT_NOTE = 'private-note-shift-sweep';
@@ -158,8 +160,23 @@ describe('scanLine', () => {
   });
 
   it('reports each rule once per line, in a fixed order', () => {
-    const text = line({ skinCondition: 'LEAK-SKIN-1 0912345678 0987654321' });
-    expect(scanner.scanLine(text)).toEqual(['phone', 'clinical-marker', 'clinical-key']);
+    const text = line({
+      skinCondition: `LEAK-SKIN-1 0912345678 0987654321 ${BOOKING_TOKEN} ${BOOKING_NOTE} ${SHIFT_NOTE} ${SHIFT_NAME} ${CAMPAIGN_CANARY} S7SWEEP-NAME-A1 S7SWEEP-TPL-B2`,
+      birthDate: '1987-06-15',
+      birth_date: '1987-06-15',
+    });
+    expect(scanner.scanLine(text)).toEqual([
+      'phone',
+      'clinical-marker',
+      'clinical-key',
+      'booking-token',
+      'booking-note',
+      'shift-note',
+      'shift-name',
+      'campaign-canary',
+      's7-canary',
+      'birth-date',
+    ]);
   });
 
   it.each([
@@ -216,6 +233,17 @@ describe('scanLine', () => {
       ['shift-name', 'campaign-canary'],
     ],
   ])('scans campaign markers: %s', (_name, text, rules) => {
+    expect(scanner.scanLine(text)).toEqual(rules);
+  });
+
+  it.each([
+    ['S7SWEEP-NAME-A1', ['s7-canary']],
+    ['S7SWEEP', []],
+    ['{"birthDate":"1987-06-15"}', ['birth-date']],
+    ['birth_date=1987-06-15', ['birth-date']],
+    ['{"createdAt":"2026-12-01"}', []],
+    ['born 1987-06-15', []],
+  ])('scans S7 markers: %s', (text, rules) => {
     expect(scanner.scanLine(text)).toEqual(rules);
   });
 });

@@ -127,6 +127,9 @@ async function openSlots(page, url, serviceName, date) {
   return (await response.json()).slots;
 }
 
+// A slot about to start can be refused (startsAt < now) before the click lands: keep a margin.
+const ahead = (list) => list.filter((slot) => Date.parse(slot.startsAt) - Date.now() >= 5 * 60_000);
+
 test('S4 booking: customer message to completed appointment', async ({ browser }) => {
   test.setTimeout(9 * STEP_MS + 60_000);
   const contexts = [];
@@ -191,7 +194,7 @@ test('S4 booking: customer message to completed appointment', async ({ browser }
         if (/\/public\/booking\/[^/]+\/hold$/.test(path)) holds++;
         if (/\/public\/booking\/[^/]+\/requests$/.test(path)) requests++;
       });
-      let slots = await detail('initial-slots', () => openSlots(customer, bookingUrl, h.serviceName));
+      let slots = ahead(await detail('initial-slots', () => openSlots(customer, bookingUrl, h.serviceName)));
       const input = customer.getByLabel('Ngày đặt lịch', { exact: true });
       date = await detail('initial-date', () => input.inputValue());
       const max = await detail('last-bookable-date', () => input.getAttribute('max'));
@@ -201,7 +204,7 @@ test('S4 booking: customer message to completed appointment', async ({ browser }
         await detail('next-slot-date', () => input.fill(date));
         const res = await detail('next-slots-response', () => loaded);
         await detail('next-slots-status', () => expect(res.status()).toBe(200));
-        slots = await detail('next-slots-body', async () => (await res.json()).slots);
+        slots = ahead(await detail('next-slots-body', async () => (await res.json()).slots));
       }
       await detail('available-slot-count', () => expect(slots.length).toBeGreaterThan(0));
       // Two tabs on the same link can replace its hold, but only one request may consume it.
@@ -374,7 +377,7 @@ test('S4 proposal: customer confirms another time', async ({ browser }) => {
       await detail('fresh-booking-url-present', () => expect(Boolean(bookingHref)).toBe(true));
       bookingUrl = new URL(bookingHref, at('/')).href;
 
-      let slots = await detail('initial-slots', () => openSlots(customer, bookingUrl, h.serviceName));
+      let slots = ahead(await detail('initial-slots', () => openSlots(customer, bookingUrl, h.serviceName)));
       const input = customer.getByLabel('Ngày đặt lịch', { exact: true });
       date = await detail('initial-date', () => input.inputValue());
       const max = await detail('last-bookable-date', () => input.getAttribute('max'));
@@ -385,7 +388,7 @@ test('S4 proposal: customer confirms another time', async ({ browser }) => {
         await detail('next-slot-date', () => input.fill(date));
         const res = await detail('next-slots-response', () => loaded);
         await detail('next-slots-status', () => expect(res.status()).toBe(200));
-        slots = await detail('next-slots-body', async () => (await res.json()).slots);
+        slots = ahead(await detail('next-slots-body', async () => (await res.json()).slots));
       }
       await detail('available-slot-count', () => expect(slots.length).toBeGreaterThan(1));
       const slotName = new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' })

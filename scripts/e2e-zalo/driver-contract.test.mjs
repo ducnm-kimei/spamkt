@@ -6,8 +6,13 @@ import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import './inbound-contract.test.mjs';
+import './customer-fixture-contract.test.mjs';
+import './s7-campaign-contract.test.mjs';
+import './smoke-compose-contract.test.mjs';
 
 const source = readFileSync(new URL('../smoke-zalo.sh', import.meta.url), 'utf8');
+const inboxSpec = readFileSync(new URL('./s3-inbox-flow.spec.mjs', import.meta.url), 'utf8');
 const bookingSpec = readFileSync(new URL('./s4-booking-flow.spec.mjs', import.meta.url), 'utf8');
 const scheduleSpec = readFileSync(new URL('./s5-schedule-flow.spec.mjs', import.meta.url), 'utf8');
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -25,6 +30,35 @@ function readHandoff(data) {
     readFileSync: () => JSON.stringify(data), rmSync: () => undefined,
   });
 }
+
+test('S3 transfer asserts only assignee rows after the dialog closes', () => {
+  const transfer = inboxSpec.slice(inboxSpec.indexOf("await step('s3-transfer'"), inboxSpec.indexOf("await step('s3-mention'"));
+  const closed = 'await expect(dialog).toBeHidden(wait);';
+  const closedAt = transfer.indexOf(closed);
+  assert.notEqual(closedAt, -1, 'the transfer must wait for the dialog to close');
+  const after = transfer.slice(closedAt + closed.length);
+  assert.match(after, /const rows = panel\.getByRole\('listitem'\);/);
+  assert.match(after, /await expect\(rows\.filter\(\{ hasText: h\.saleB\.name \}\)\)\.toHaveCount\(1, wait\);/);
+  assert.match(after, /await expect\(rows\.filter\(\{ hasText: h\.saleB\.name \}\)\)\.toBeVisible\(wait\);/);
+  assert.match(after, /await expect\(rows\.filter\(\{ hasText: h\.saleA\.name \}\)\)\.toHaveCount\(0, wait\);/);
+  assert.doesNotMatch(after, /panel\.getByText\(h\.sale[AB]\.name\)/);
+});
+
+test('S4 customer booking filters initial and reloaded slots with a five-minute margin', () => {
+  const declaration = bookingSpec.split('\n').find((line) => line.startsWith('const ahead ='));
+  assert.ok(declaration, 'the booking spec must define the slot margin helper');
+  const now = Date.parse('2026-12-01T08:00:00+07:00');
+  const ahead = vm.runInNewContext(`${declaration}\nahead;`, { Date: { parse: Date.parse, now: () => now } });
+  const slots = [60 * 60_000, 4 * 60_000 + 59_000, -60_000, 5 * 60_000]
+    .map((offset) => ({ startsAt: new Date(now + offset).toISOString() }));
+  assert.deepEqual(Array.from(ahead(slots)), [slots[0], slots[3]]);
+  for (const [step, next] of [['s4-hold', 's4-pending'], ['s4-propose', 's4-confirm']]) {
+    const body = bookingSpec.slice(bookingSpec.indexOf(`await step('${step}'`), bookingSpec.indexOf(`await step('${next}'`));
+    assert.match(body, /let slots = ahead\(await detail\('initial-slots', \(\) => openSlots\(customer, bookingUrl, h\.serviceName\)\)\);/, step);
+    assert.match(body, /^\s*slots = ahead\(await detail\('next-slots-body', async \(\) => \(await res\.json\(\)\)\.slots\)\);/m, step);
+    assert.doesNotMatch(body, /\bslots\s*=\s*await detail\(/, step);
+  }
+});
 
 test('booking URL extraction survives phone masking in the generated tenant hostname', () => {
   const shared = new URL('../../packages/shared/src/', import.meta.url);
@@ -447,7 +481,8 @@ test('setup modes map driver failures to their reserved exit codes', () => {
   const driver = driverSource();
   const handler = driver.slice(driver.lastIndexOf('} catch (err) {') + 2, driver.lastIndexOf('} finally {') + 1);
   for (const [mode, code] of [['e2e-setup-s3', 20], ['e2e-setup-s4', 30], ['e2e-setup-s5', 40],
-    ['e2e-setup-s5b', 50], ['e2e-setup-s6', 60]]) {
+    ['e2e-setup-s5b', 50], ['e2e-setup-s6', 60], ['e2e-setup-s7', 70],
+    ['e2e-advance-s7', 79], ['e2e-verify-s7', 80]]) {
     for (const failure of [new Error('private failure details'), { step: 'login', reason: 'HTTP 500' }]) {
       const process = { exitCode: undefined, stderr: { write: () => undefined } };
       const context = vm.createContext({ process, Error, failure,
@@ -510,9 +545,9 @@ for (const [step, code] of [
   });
 }
 
-test('the S6 campaign spec runs last in the browser command', () => {
+test('the S6 campaign spec precedes S7 in the browser command', () => {
   const browser = source.slice(source.indexOf('log "e2e: the browser'), source.indexOf('case "$step" in'));
-  assert.match(browser, /s5-leave-flow\.spec\.mjs\s+s6-campaign-flow\.spec\.mjs\s+>"\$E2E_OUT"/);
+  assert.match(browser, /s5-leave-flow\.spec\.mjs\s+s6-campaign-flow\.spec\.mjs\s+\\?\s*s7-campaign-flow\.spec\.mjs\s+s7-customer-flow\.spec\.mjs\s+>"\$E2E_OUT"/);
 });
 
 const campaignSpec = () => readFileSync(new URL('./s6-campaign-flow.spec.mjs', import.meta.url), 'utf8');
@@ -670,4 +705,134 @@ test('S6 step failures print exactly one safe marker without private error detai
   await assert.rejects(step('s6-segment', async () => { throw new Error('private message content'); }),
     (err) => err.message === 'e2e-zalo: step s6-segment failed' && err.cause === undefined);
   assert.deepEqual(logs, ['e2e-zalo: FAILED at s6-segment']);
+});
+
+const s7Fixture = () => ({ tenantId: id(1), accountId: id(2), branchId: id(10),
+  conversationId: id(8), customerId: id(9), appointmentId: id(11), date: '2026-12-01',
+  customerUid: '9000000000000000001', host: 'e2e.spa.localhost', serviceName: 'S7 service',
+  owner: person(3), manager: person(4), saleA: person(5),
+  importPath: '/zalodata/scripted-zca/e2e/test-s7-import.xlsx',
+  exportPath: '/zalodata/scripted-zca/e2e/test-s7-export.xlsx',
+  importedNames: ['S7SWEEP-IMP-ABC-A', 'S7SWEEP-IMP-ABC-B'] });
+
+function s7Driver(bindings = {}) {
+  const driver = driverSource();
+  const code = driver.slice(driver.indexOf('function s7Files('), driver.indexOf('/** Resolves `true`'));
+  return vm.runInNewContext(`${transpile(code)}\n({ s7Files, readS7Handoff, advanceS7, verifyS7, setupS7 });`, {
+    CONTROL_DIR: '/zalodata/scripted-zca', HANDOFF: '/zalodata/scripted-zca/e2e/test-s7.json',
+    resolve: (...paths) => join(...paths), dirname: (file) => file.slice(0, file.lastIndexOf('/')), join,
+    StepError: class extends Error { constructor(step, reason) { super(reason); this.step = step; this.reason = reason; } },
+    readFileSync: () => JSON.stringify(s7Fixture()), writeFileSync: () => undefined, renameSync: () => undefined,
+    Date, setTimeout, intEnv: () => 1, ...bindings,
+  });
+}
+
+test('S7 handoff paths cannot escape the run, and both specs validate the complete shape', () => {
+  const files = s7Driver().s7Files();
+  assert.equal(files.importPath, s7Fixture().importPath);
+  assert.equal(files.exportPath, s7Fixture().exportPath);
+  assert.throws(() => s7Driver({ HANDOFF: '/zalodata/scripted-zca/e2e/../other-s7.json' }).s7Files());
+  for (const filename of ['s7-campaign-flow.spec.mjs', 's7-customer-flow.spec.mjs']) {
+    const spec = readFileSync(new URL(filename, import.meta.url), 'utf8');
+    const code = spec.slice(spec.indexOf('const isPerson ='), spec.indexOf('const step = async'));
+    const consume = (data) => vm.runInNewContext(`${code}\ntakeHandoff();`, {
+      UUID: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      HANDOFF_DIR: '/zalodata/scripted-zca/e2e/', ROOT_DOMAIN: 'spa.localhost',
+      resolve: (file) => file, readFileSync: () => JSON.stringify(data),
+      process: { env: { E2E_S7_HANDOFF: '/zalodata/scripted-zca/e2e/test-s7.json' } },
+    });
+    assert.equal(consume(s7Fixture()).appointmentId, id(11));
+    for (const change of [
+      (h) => { delete h.appointmentId; }, (h) => { h.saleA.userId = h.manager.userId; },
+      (h) => { h.importPath = '/tmp/private.xlsx'; }, (h) => { h.owner.password = ''; },
+    ]) {
+      const h = s7Fixture(); change(h);
+      assert.throws(() => consume(h), /S7 handoff file is missing or invalid/);
+    }
+  }
+});
+
+test('S7 watcher validates UUID before tenant access and acknowledges only enrolled recipients', async () => {
+  let accesses = 0;
+  for (const campaignId of ['../other', "x' OR true", id(20)]) {
+    const writes = [], renames = [];
+    const driver = s7Driver({
+      existsSync: () => true,
+      readFileSync: (file) => JSON.stringify(file.endsWith('.json') ? s7Fixture() : { campaignId }),
+      withTenant: async () => { throw new Error('due_at fixture updates require the schema owner'); },
+      asOwnerTenant: async (tenant, fn) => { accesses++; assert.equal(tenant, id(1)); return fn({ query: async (query, values) => {
+        assert.deepEqual(Array.from(values), [campaignId, id(2), id(1)]);
+        assert.match(query, /c\.tenant_id = \$3::uuid/);
+        assert.match(query, /r\.status = 'pending'/);
+        assert.match(query, /r\.enrollment_id IS NOT NULL/);
+        return { rows: [{ id: id(30) }] };
+      } }); },
+      writeFileSync: (file, text) => writes.push({ file, text }), renameSync: (from, to) => renames.push({ from, to }),
+    });
+    if (campaignId !== id(20)) await assert.rejects(driver.advanceS7(), (err) => err.step === 's7-advance');
+    else {
+      await driver.advanceS7();
+      assert.equal(JSON.parse(writes[0].text).campaignId, campaignId);
+      assert.equal(renames[0].to, '/zalodata/scripted-zca/e2e/test-s7-advance.done');
+    }
+  }
+  assert.equal(accesses, 1);
+});
+
+test('S7 import and export close the footer button when the dialog also has a close icon', async () => {
+  const spec = readFileSync(new URL('./s7-customer-flow.spec.mjs', import.meta.url), 'utf8');
+  const closes = [...spec.matchAll(/await dialog[^\n]*name: 'Đóng'[^\n]*\.click\(\);/g)];
+  assert.equal(closes.length, 2);
+  let clicked = 0;
+  const dialog = {
+    getByRole: () => { throw new Error('strict mode violation: two Đóng buttons'); },
+    locator: (selector) => {
+      assert.equal(selector, 'footer');
+      return { getByRole: (role, options) => {
+        assert.equal(role, 'button');
+        assert.equal(options.name, 'Đóng');
+        assert.equal(options.exact, true);
+        return { click: async () => { clicked++; } };
+      } };
+    },
+  };
+  for (const [close] of closes) await vm.runInNewContext(`(async () => { ${close} })();`, { dialog });
+  assert.equal(clicked, 2);
+});
+
+test('S7 watcher timeout uses the eight-step budget and maps to exit 79', async () => {
+  let now = 0;
+  const driver = s7Driver({ existsSync: () => false, Date: { now: () => (now += 1_000) },
+    setTimeout: (fn) => { fn(); return 0; } });
+  await assert.rejects(driver.advanceS7(), (err) => err.step === 's7-advance' && err.reason === 'timeout');
+  assert.equal(now, 9_000);
+});
+
+test('S7 verifies row identity, count and phone masks without printing workbook cells', async () => {
+  for (const [phones, names, ok] of [
+    [['09xx xxx 123', '09xx xxx 456'], s7Fixture().importedNames, true],
+    [['0912345678', '09xx xxx 456'], s7Fixture().importedNames, false],
+    [['09xx xxx 123'], s7Fixture().importedNames.slice(0, 1), false],
+    [['09xx xxx 123', '09xx xxx 456'], ['Other', 'Other'], false],
+  ]) {
+    const driver = s7Driver({ CUSTOMER_EXPORT_HEADERS: ['Họ tên', 'Số điện thoại'],
+      readFileSync: (file) => file.endsWith('.json') ? JSON.stringify(s7Fixture()) : new Uint8Array(),
+      readXlsx: async () => ({ rows: phones.map((phone, i) => ({ cells: [{ text: names[i] }, { text: phone }] })) }),
+    });
+    if (ok) await driver.verifyS7();
+    else await assert.rejects(driver.verifyS7(), (err) => err.step === 's7-verify' && !/0912345678|Other/.test(err.message));
+  }
+});
+
+test('S7 browser steps map to 71-78 and driver exits remain reserved', () => {
+  const mapping = source.slice(source.indexOf('case "$step" in'));
+  const steps = ['login', 'campaign', 'approve', 'complete', 'send', 'reply', 'import', 'export'];
+  for (const [index, suffix] of steps.entries()) {
+    const result = spawnSync('sh', ['-c', `fail() { exit "$1"; }\n${mapping}`], {
+      env: { ...process.env, step: `s7-${suffix}` }, encoding: 'utf8',
+    });
+    assert.equal(result.status, 71 + index);
+  }
+  for (const part of ['SMOKE_MODE=e2e-setup-s7', 'SMOKE_MODE=e2e-advance-s7', 'SMOKE_MODE=e2e-verify-s7',
+    '-e E2E_S7_HANDOFF="$S7_HANDOFF"', 'kill "$S7_WATCHER_PID"', 'fail 70', 'fail 80']) assert.ok(source.includes(part), part);
 });
