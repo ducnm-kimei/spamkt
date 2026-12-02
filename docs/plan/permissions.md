@@ -495,7 +495,7 @@ Nguồn: brief §11, §4, §5; `INV-inventory.md` (US-INV-01…14); `erd.md` m�
 | `PUT /services/:serviceId/norms` | `inventory.manage` | `all`; lỗi `NORM_INVALID`, `PRODUCT_ARCHIVED`, `VERSION_CONFLICT` |
 | `PUT /settings` | `inventory.manage` | `all` (quyết định 65); lỗi `EXPIRY_DAYS_INVALID`, `VERSION_CONFLICT` |
 | `GET /warehouses` | view/manage | Lọc theo phủ kho |
-| `POST /warehouses`, `PATCH /warehouses/:id`, `POST /warehouses/:id/archive`, `/restore` | `inventory.manage` | Phủ cơ sở của kho; kho tổng cần `all`; ngoài phạm vi 404. Không archive kho nhận còn đơn `draft`, `approved`, `partially_received` tham chiếu; xử lý bằng hủy đơn nháp/đã duyệt hoặc đóng thiếu đơn đã duyệt/nhận một phần; lỗi `PURCHASE_ORDER_OPEN`. Tồn khác 0 vẫn là `WAREHOUSE_NOT_EMPTY`. Lỗi khác `BRANCH_ARCHIVED` |
+| `POST /warehouses`, `PATCH /warehouses/:id`, `POST /warehouses/:id/archive`, `/restore` | `inventory.manage` | Phủ cơ sở của kho; kho tổng cần `all`; ngoài phạm vi 404. Không archive kho nhận còn đơn `draft`, `approved`, `partially_received` tham chiếu; xử lý bằng hủy đơn nháp/đã duyệt hoặc đóng thiếu đơn đã duyệt/nhận một phần; lỗi `PURCHASE_ORDER_OPEN`. Tồn khác 0 vẫn là `WAREHOUSE_NOT_EMPTY`. Lỗi khác `BRANCH_ARCHIVED`, `WAREHOUSE_NAME_TAKEN` (409) |
 | `GET /min-levels?warehouseId=` | view/manage | Phủ kho |
 | `PUT /min-levels` | `inventory.manage` | Phủ kho |
 | `GET /balances`, `/movements`, `/documents`, `/documents/:id` | view/manage | Phủ kho; phiếu chuyển thấy khi phủ một trong hai kho |

@@ -157,12 +157,14 @@ export function checkNormSet(
 // ---- schemas -------------------------------------------------------------------------------
 
 const text = (min: number, max: number) =>
-  z
-    .string()
-    .refine(
-      (s) => isWellFormedText(s) && [...s].length >= min && [...s].length <= max,
-      'invalid text',
-    );
+  z.string().refine(
+    (s) =>
+      isWellFormedText(s) &&
+      !s.includes('\u0000') && // PostgreSQL text cannot store NUL.
+      [...s].length >= min &&
+      [...s].length <= max,
+    'invalid text',
+  );
 const quantityString = (signed: boolean, allowZero: boolean) =>
   z.string().refine((s) => {
     const p = parseScaled(s, QUANTITY_SCALE, signed);
@@ -303,6 +305,85 @@ export const productUpdateSchema = z
       path: ['units'],
     },
   );
+
+const supplierFields = {
+  name: text(1, 200),
+  contactName: text(1, 100),
+  phoneE164: z.string().regex(/^\+[1-9][0-9]{6,14}$/),
+  email: z.email().max(200),
+  note: text(1, 1000),
+};
+export const supplierCreateSchema = z
+  .object({
+    name: supplierFields.name,
+    contactName: supplierFields.contactName.optional(),
+    phoneE164: supplierFields.phoneE164.optional(),
+    email: supplierFields.email.optional(),
+    note: supplierFields.note.optional(),
+  })
+  .strict();
+export const supplierUpdateSchema = z
+  .object({
+    expectedVersion: z.number().int().min(1),
+    name: supplierFields.name.nullable().optional(),
+    contactName: supplierFields.contactName.nullable().optional(),
+    phoneE164: supplierFields.phoneE164.nullable().optional(),
+    email: supplierFields.email.nullable().optional(),
+    note: supplierFields.note.nullable().optional(),
+  })
+  .strict()
+  .refine(
+    (b) =>
+      Object.entries(b).some(([key, value]) => key !== 'expectedVersion' && value !== undefined),
+    'missing update field',
+  );
+export const supplierSchema = z.object({
+  id: z.uuid(),
+  name: supplierFields.name,
+  contactName: supplierFields.contactName.nullable(),
+  phoneE164: supplierFields.phoneE164.nullable(),
+  email: supplierFields.email.nullable(),
+  note: supplierFields.note.nullable(),
+  status: z.enum(['active', 'archived']),
+  archivedAt: z.iso.datetime().nullable(),
+  version: z.number().int().min(1),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+export type Supplier = z.infer<typeof supplierSchema>;
+export const supplierPageSchema = z.object({
+  items: z.array(supplierSchema),
+  nextCursor: z.string().nullable(),
+});
+
+export const warehouseCreateSchema = z
+  .object({
+    name: text(1, 100),
+    branchId: z.uuid().nullable(),
+  })
+  .strict();
+export const warehouseUpdateSchema = z
+  .object({
+    expectedVersion: z.number().int().min(1),
+    name: text(1, 100),
+  })
+  .strict();
+export const warehouseSchema = z.object({
+  id: z.uuid(),
+  branchId: z.uuid().nullable(),
+  name: text(1, 100),
+  isDefault: z.boolean(),
+  status: z.enum(['active', 'archived']),
+  archivedAt: z.iso.datetime().nullable(),
+  version: z.number().int().min(1),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+export type Warehouse = z.infer<typeof warehouseSchema>;
+export const warehousePageSchema = z.object({
+  items: z.array(warehouseSchema),
+  nextCursor: z.string().nullable(),
+});
 
 export const normSetPutSchema = z
   .object({

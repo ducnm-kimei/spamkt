@@ -104,6 +104,8 @@ describe('audit action catalogue', () => {
       'customer_tag_def.changed',
       'internal_note.deleted',
       'inventory.product_changed',
+      'inventory.supplier_changed',
+      'inventory.warehouse_changed',
       'message.recalled_viewed',
       'notification_settings.changed',
       'push.subscription_changed',
@@ -159,6 +161,51 @@ describe('audit action catalogue', () => {
 });
 
 describe('sanitizeAuditEntry', () => {
+  it.each(['create', 'update', 'archive', 'restore'])(
+    'records warehouse %s with branch ids only',
+    (action) => {
+      for (const branchId of [null, uuidv7()]) {
+        const entry = {
+          action: 'inventory.warehouse_changed',
+          actor: user(),
+          objectId: uuidv7(),
+          after: { action, branchId },
+        };
+        expect(sanitizeAuditEntry(entry)).toMatchObject({
+          objectType: 'warehouse',
+          after: entry.after,
+        });
+        rejection({ ...entry, after: { ...entry.after, name: SENTINELS.message } });
+        rejection({ ...entry, after: { ...entry.after, branchId: 'bad' } });
+        rejection({ ...entry, actor: { kind: 'system' } });
+      }
+    },
+  );
+
+  it.each(['create', 'update', 'archive', 'restore'])(
+    'records supplier %s with column codes only',
+    (action) => {
+      const entry = {
+        action: 'inventory.supplier_changed',
+        actor: user(),
+        objectId: uuidv7(),
+        after: {
+          action,
+          fields: ['name', 'contact_name', 'phone_e164', 'email', 'note', 'status'],
+        },
+      };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({
+        objectType: 'supplier',
+        after: entry.after,
+      });
+      for (const fields of [[], ['name', 'name'], ['contactName'], [SENTINELS.phone]])
+        rejection({ ...entry, after: { action, fields } });
+      for (const field of ['name', 'contactName', 'phoneE164', 'email', 'note'])
+        rejection({ ...entry, after: { ...entry.after, [field]: SENTINELS.phone } });
+      rejection({ ...entry, actor: { kind: 'system' } });
+    },
+  );
+
   it('records product actions with distinct column codes only', () => {
     const entry = {
       action: 'inventory.product_changed',
