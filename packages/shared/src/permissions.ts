@@ -27,7 +27,7 @@ export interface PermissionDefinition {
    * brief's default role grants it (KTV holds customer.clinical.* `assigned`, owner decision #87).
    */
   readonly sensitive: boolean;
-  /** Phase in which the module ships (inventory is Phase 2, enabled per plan). */
+  /** Phase in which the permission ships (the current catalogue has no Phase 2 permissions). */
   readonly phase: 1 | 2;
 }
 
@@ -101,9 +101,10 @@ export const PERMISSION_CATALOGUE = Object.freeze({
   'campaign.create': p('campaign', BRANCH),
   'campaign.approve': p('campaign', BRANCH),
   'report.view': p('report', OWN_BRANCH),
-  // `inventory.*` is a reserved namespace, never a grant: only the actions permissions.md names.
-  'inventory.view': p('inventory', BRANCH, { phase: 2 }),
-  'inventory.consume': p('inventory', ASSIGNED, { phase: 2 }),
+  // `inventory.*` is a reserved namespace: each permission is an explicitly named action.
+  'inventory.view': p('inventory', BRANCH),
+  'inventory.consume': p('inventory', ASSIGNED),
+  'inventory.manage': p('inventory', BRANCH),
   'tenant.settings': p('tenant', ALL),
   'subscription.manage': p('subscription', ALL),
   /**

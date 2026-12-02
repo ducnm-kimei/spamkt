@@ -17,7 +17,7 @@ import {
   permissionScopeSchema,
 } from './index.ts';
 
-// Every permission named in docs/plan/permissions.md §2 (inventory.* as its two named actions),
+// Every permission named in docs/plan/permissions.md §2 (inventory.* as its three named actions),
 // plus shift.view (brief §5: Sale "Xem" shifts, Bác sỹ/KTV "Xem / đăng ký").
 const DOCUMENTED = [
   'chat.view',
@@ -49,6 +49,7 @@ const DOCUMENTED = [
   'report.view',
   'inventory.view',
   'inventory.consume',
+  'inventory.manage',
   'tenant.settings',
   'subscription.manage',
   'audit.view',
@@ -74,6 +75,7 @@ const VALID_SCOPES: Record<string, string[]> = {
   'campaign.create': ['branch', 'all'],
   'campaign.approve': ['branch', 'all'],
   'inventory.view': ['branch', 'all'],
+  'inventory.manage': ['branch', 'all'],
   'audit.view': ['branch', 'all'],
   'chat.view': ['assigned', 'branch', 'all'],
   'chat.send': ['assigned', 'branch', 'all'],
@@ -228,12 +230,16 @@ describe('permission catalogue', () => {
     );
   });
 
-  it('reserves the inventory namespace for Phase 2 with only its named actions', () => {
+  it('keeps the inventory namespace reserved to its three named actions', () => {
     expect(RESERVED_PERMISSION_NAMESPACES).toEqual(['inventory']);
     const inventory = entries.filter(([, definition]) => definition.module === 'inventory');
-    expect(inventory.map(([name]) => name)).toEqual(['inventory.view', 'inventory.consume']);
+    expect(inventory.map(([name]) => name)).toEqual([
+      'inventory.view',
+      'inventory.consume',
+      'inventory.manage',
+    ]);
     for (const [name, definition] of entries) {
-      expect(definition.phase, name).toBe(definition.module === 'inventory' ? 2 : 1);
+      expect(definition.phase, name).toBe(1);
     }
   });
 

@@ -44,6 +44,7 @@ campaign.approve        all branch -      -        -
 report.view             all branch own    own      own
 inventory.view          all branch all    -        -
 inventory.consume       all branch -      -        assigned
+inventory.manage       all branch -      -        -
 tenant.settings         all -      -      -        -
 subscription.manage     all -      -      -        -
 audit.view              all -      -      -        -

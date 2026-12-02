@@ -83,13 +83,23 @@ describe('role editor', { timeout: 30_000 }, () => {
     expect((await radio('Gửi tin: Không')).disabled).toBe(false);
   });
 
-  it('offers no choice for the owner-only channel permission and the Phase 2 inventory', async () => {
+  it('shows inventory permissions to the owner and keeps channel.connect owner-only', async () => {
     setup(ownerMe);
     renderScreen(<RoleDetail id={ID} />);
-    await radio('Xem hội thoại: Không');
+    await radio('Xem kho: Cơ sở');
+    await radio('Xuất kho: Được chỉ định');
+    await radio('Quản lý kho: Cơ sở');
+    expect((await radio('Quản lý kho: Toàn chuỗi')).disabled).toBe(false);
+    expect(screen.queryByText(/Phase 2/)).toBeNull();
     expect(screen.queryByRole('radio', { name: /Kết nối Zalo/ })).toBeNull();
-    expect(screen.queryByRole('radio', { name: /Xem kho/ })).toBeNull();
     expect(screen.getByText('Chỉ Chủ sở hữu — không cấp được cho vai trò khác')).toBeTruthy();
+  });
+
+  it('does not let a manager choose an inventory.manage scope they do not hold', async () => {
+    setup(managerRoleMe);
+    renderScreen(<RoleDetail id={ID} />);
+    expect((await radio('Quản lý kho: Cơ sở')).disabled).toBe(true);
+    expect((await radio('Quản lý kho: Không')).disabled).toBe(false);
   });
 
   it('needs a second confirmation before a sensitive permission is granted', async () => {

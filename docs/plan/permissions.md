@@ -41,8 +41,9 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `shift.register` | — | own | own | — | own |
 | `campaign.create`, `campaign.approve` | all | branch | — | — | — |
 | `report.view` | all | branch | own | own | own |
-| `inventory.view` (Phase 2, bật theo gói) | all | branch | all | — | — |
-| `inventory.consume` (Phase 2, bật theo gói) | all | branch | — | — | assigned (vật tư buổi làm) |
+| `inventory.view` (bật theo gói kho) | all | branch | all | — | — |
+| `inventory.consume` (bật theo gói kho) | all | branch | — | — | assigned (vật tư buổi làm) |
+| `inventory.manage` (bật theo gói kho) | all | branch | — | — | — |
 | `tenant.settings`, `subscription.manage` | all | — | — | — | — |
 | `audit.view` (xem nhật ký thao tác) | all | — (mặc định tắt, bật được với `branch`) | — | — | — |
 
@@ -61,7 +62,7 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
    | Phạm vi hợp lệ | Quyền |
    | --- | --- |
    | `all` | `channel.connect`, `tenant.settings`, `subscription.manage` |
-   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `audit.view` |
+   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `audit.view` |
    | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `appointment.create`, `inventory.consume` |
    | `own`, `branch`, `all` | `shift.view`, `report.view` |
    | `own`, `assigned`, `branch`, `all` | `appointment.view` |
