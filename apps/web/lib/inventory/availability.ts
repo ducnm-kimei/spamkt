@@ -10,7 +10,7 @@ import { INVENTORY_AVAILABILITY_QUERY_KEY } from './queries';
 const INVENTORY_FEATURES: ReadonlySet<string> = new Set(['inventory']);
 const NO_FEATURES: ReadonlySet<string> = new Set();
 
-export type InventoryAvailability = 'pending' | 'enabled' | 'disabled' | 'denied';
+export type InventoryAvailability = 'pending' | 'enabled' | 'disabled' | 'denied' | 'error';
 
 export function useInventoryAvailability(me: Me | undefined): InventoryAvailability {
   const session = useAuthSession();
@@ -39,7 +39,8 @@ export function useInventoryAvailability(me: Me | undefined): InventoryAvailabil
   ) {
     return 'disabled';
   }
-  return 'denied';
+  if (query.error instanceof ApiError && query.error.status === 403) return 'denied';
+  return 'error';
 }
 
 export function useInventoryFeatures(me: Me): ReadonlySet<string> {

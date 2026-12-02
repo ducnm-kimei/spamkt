@@ -74,6 +74,20 @@ describe('inventory gate', () => {
     expect(screen.queryByText('Danh mục sản phẩm')).toBeNull();
   });
 
+  it('shows a retry notice, not the 403 page, for a transient probe failure', async () => {
+    mockApi((call) => {
+      if (call.path === '/me') return json(inventoryMe);
+      if (call.path === '/inventory/warehouses') return problem(500, 'INTERNAL_ERROR');
+      return undefined;
+    });
+
+    renderScreen(<InventoryGate>{frame(inventoryMe)}</InventoryGate>);
+
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Bạn chưa có quyền truy cập' })).toBeNull();
+    expect(screen.queryByText('Danh mục sản phẩm')).toBeNull();
+  });
+
   it('denies users without inventory view or manage without probing the API or showing tabs', async () => {
     const calls = mockApi((call) => (call.path === '/me' ? json(noInventoryMe) : undefined));
 

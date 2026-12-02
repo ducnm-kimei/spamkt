@@ -22,6 +22,13 @@ export function InventoryGate({ children }: Readonly<{ children: ReactNode }>) {
     );
   }
   if (!me.data || !canViewInventory(me.data) || availability === 'denied') return <ForbiddenPage />;
+  if (availability === 'error') {
+    return (
+      <div role="alert" className="rounded-card border border-line bg-surface p-5 text-ink">
+        {t('unavailable')}
+      </div>
+    );
+  }
   if (availability === 'disabled') {
     return (
       <div role="status" className="rounded-card border border-line bg-surface p-5 text-ink">

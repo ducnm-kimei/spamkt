@@ -2902,7 +2902,8 @@
     },
     "gate": {
       "loading": "Đang kiểm tra quyền truy cập kho",
-      "disabled": "Gói hiện tại chưa có tính năng Sản phẩm & kho."
+      "disabled": "Gói hiện tại chưa có tính năng Sản phẩm & kho.",
+      "unavailable": "Chưa kiểm tra được quyền truy cập kho. Tải lại trang rồi thử lại."
     },
     "errors": {
       "productCodeTaken": "Mã sản phẩm đã được sử dụng.",
