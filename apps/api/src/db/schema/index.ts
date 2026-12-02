@@ -5042,3 +5042,163 @@ export const suppliers = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// S8-03b, migration 0080 (erd.md §§2.4 and 17): inventory catalog metadata only. No stock,
+// movement, order or price tables/columns are introduced; warehouse branch assignment is immutable.
+export const warehouses = pgTable(
+  'warehouses',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id'),
+    name: text('name').notNull(),
+    isDefault: boolean('is_default').notNull().default(false),
+    status: text('status', { enum: BOOKING_CONFIG_STATUSES }).notNull().default('active'),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('warehouses_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'warehouses_branch_fk',
+      columns: [t.tenantId, t.branchId],
+      foreignColumns: [branches.tenantId, branches.id],
+    }).onDelete('restrict'),
+    check('warehouses_name_length', sql`char_length(${t.name}) BETWEEN 1 AND 100`),
+    check('warehouses_status', sql`${t.status} IN (${inList(BOOKING_CONFIG_STATUSES)})`),
+    check('warehouses_archived_at_matches_status', archivedMatchesStatus(t)),
+    check(
+      'warehouses_default_rule',
+      sql`NOT ${t.isDefault} OR (${t.branchId} IS NOT NULL AND ${t.status} = 'active')`,
+    ),
+    uniqueIndex('warehouses_default_key')
+      .on(t.tenantId, t.branchId)
+      .where(sql`${t.isDefault}`),
+    uniqueIndex('warehouses_name_key').on(
+      t.tenantId,
+      sql`coalesce(${t.branchId}, '00000000-0000-0000-0000-000000000000'::uuid)`,
+      sql`lower(${t.name})`,
+    ),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const serviceMaterialNormSets = pgTable(
+  'service_material_norm_sets',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    serviceId: uuid('service_id').notNull(),
+    version: integer('version').notNull().default(1),
+    updatedBy: uuid('updated_by').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'service_material_norm_sets_pkey',
+      columns: [t.tenantId, t.serviceId],
+    }),
+    foreignKey({
+      name: 'service_material_norm_sets_service_fk',
+      columns: [t.tenantId, t.serviceId],
+      foreignColumns: [services.tenantId, services.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'service_material_norm_sets_updated_by_fk',
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const serviceMaterialNorms = pgTable(
+  'service_material_norms',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    serviceId: uuid('service_id').notNull(),
+    productId: uuid('product_id').notNull(),
+    quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('service_material_norms_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'service_material_norms_service_fk',
+      columns: [t.tenantId, t.serviceId],
+      foreignColumns: [serviceMaterialNormSets.tenantId, serviceMaterialNormSets.serviceId],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'service_material_norms_product_fk',
+      columns: [t.tenantId, t.productId],
+      foreignColumns: [products.tenantId, products.id],
+    }).onDelete('restrict'),
+    check('service_material_norms_quantity_positive', sql`${t.quantity} > 0`),
+    unique('service_material_norms_service_product_key').on(t.tenantId, t.serviceId, t.productId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const inventorySettings = pgTable(
+  'inventory_settings',
+  {
+    tenantId: uuid('tenant_id').primaryKey(),
+    autoDeductEnabled: boolean('auto_deduct_enabled').notNull().default(false),
+    autoDeductEnabledAt: timestamp('auto_deduct_enabled_at', { withTimezone: true }),
+    expiryAlertDays: integer('expiry_alert_days').notNull().default(30),
+    requireSecondApprover: boolean('require_second_approver').notNull().default(false),
+    version: integer('version').notNull().default(1),
+    updatedBy: uuid('updated_by').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'inventory_settings_updated_by_fk',
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check(
+      'inventory_settings_auto_deduct_enabled_at',
+      sql`NOT ${t.autoDeductEnabled} OR ${t.autoDeductEnabledAt} IS NOT NULL`,
+    ),
+    check('inventory_settings_expiry_alert_days', sql`${t.expiryAlertDays} BETWEEN 7 AND 180`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const stockMinLevels = pgTable(
+  'stock_min_levels',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    warehouseId: uuid('warehouse_id').notNull(),
+    productId: uuid('product_id').notNull(),
+    minQuantity: numeric('min_quantity', { precision: 14, scale: 3 }).notNull(),
+    updatedBy: uuid('updated_by').notNull(),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'stock_min_levels_pkey',
+      columns: [t.tenantId, t.warehouseId, t.productId],
+    }),
+    foreignKey({
+      name: 'stock_min_levels_warehouse_fk',
+      columns: [t.tenantId, t.warehouseId],
+      foreignColumns: [warehouses.tenantId, warehouses.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_min_levels_product_fk',
+      columns: [t.tenantId, t.productId],
+      foreignColumns: [products.tenantId, products.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_min_levels_updated_by_fk',
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check('stock_min_levels_min_quantity_nonnegative', sql`${t.minQuantity} >= 0`),
+    tenantIsolation(),
+  ],
+).enableRLS();
