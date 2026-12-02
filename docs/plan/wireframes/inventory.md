@@ -254,14 +254,19 @@ Sản phẩm có cấu hình nhưng chưa có dòng tồn vẫn hiện một dò
 | Kho của cơ sở [Q.1 - Kho vật tư v]                                 |
 | Vật tư định mức | Số lượng | Đơn vị gốc | Lô + Hạn dùng             |
 | Tinh chất       | [2]      | Ống       | [L01 · 15/12/2026 v]       |
+| [Thêm vật tư ngoài định mức] (chỉ cơ sở/toàn spa)                   |
+| Tìm vật tư tiêu hao [Tên/mã v]                                     |
+| Bông            | [5]      | Miếng     | [L02 · 01/11/2027 v]       |
 | Không hiển thị số tồn trong lựa chọn kho/lô/sản phẩm.               |
 |                                            [Hủy] [Xác nhận xuất]  |
 +--------------------------------------------------------------------+
 ```
 
-[20] Nút tại chi tiết lịch hẹn và “Lịch của tôi” khi gói có `inventory`, có `inventory.consume`, lịch Đã check-in/Đang làm/Hoàn thành (`checked_in`/`in_progress`/`completed`). `assigned` chỉ đúng `performer_user_id`; `branch` phủ cơ sở lịch; `all`; không mở rộng sang lịch người khác. Hộp chỉ sản phẩm trong định mức, kho thuộc cơ sở lịch, lô còn hàng chỉ số lô + hạn, **không số tồn**, không dữ liệu khách. Lượng > 0 theo đơn vị gốc; gửi idempotent như [8]. Thiếu hàng báo đúng dòng, không tiết lộ lượng tồn.
+[20] Nút tại chi tiết lịch hẹn và “Lịch của tôi” khi gói có `inventory`, có `inventory.consume`, lịch Đã check-in/Đang làm/Hoàn thành (`checked_in`/`in_progress`/`completed`). Với `assigned` (KTV), chỉ đúng `performer_user_id` và chỉ sản phẩm trong định mức của lịch đó; không xuất cho lịch người khác. `branch` phải phủ cơ sở lịch; `all` theo phạm vi được cấp. Mọi luồng dùng kho thuộc cơ sở lịch và được quyền tiêu hao phủ, lô còn hàng chỉ số lô + hạn, **không số tồn**, không dữ liệu khách. Lượng > 0 theo đơn vị gốc; gửi idempotent như [8]. Thiếu hàng báo đúng dòng, không tiết lộ lượng tồn.
 
-[21] Trạng thái tự trừ: `deducted` → “Đã trừ theo định mức”; `pending` → “Cần xử lý”; `none` → “Chưa ghi nhận tự trừ”; `off` không hiện dòng. Hiện trạng thái trước khi xuất bổ sung để tránh hiểu nhầm là thay thế tự trừ. `APPOINTMENT_NOT_IN_SERVICE` → “Lịch hẹn chưa check-in hoặc đã đóng.”; `PRODUCT_NOT_IN_NORM` → “Sản phẩm không có trong định mức dịch vụ.”; lịch/kho ngoài phạm vi → 404.
+**Thêm vật tư ngoài định mức (US-INV-07):** nút cùng tên và ô tra cứu chỉ hiện với `inventory.consume` `branch` phủ cơ sở lịch hoặc `all`, kể cả khi định mức rỗng. Bấm để tìm tên/mã trong danh mục sản phẩm Tiêu hao đang dùng (`consumable`, `active`) ngoài định mức, chọn vật tư, nhập số lượng và chọn lô/hạn như dòng thường. Luồng tạo phiếu tiêu hao `POST /api/inventory/documents` (`kind=consumption`) giữ `appointmentId` điền sẵn từ lịch đang mở và liên kết lịch đó trong phiếu; kho vẫn thuộc cơ sở lịch, không đổi sang cơ sở khác. Server kiểm lại quyền/phạm vi lịch, cơ sở và kho khi gửi; việc hiện nút không thay thế kiểm quyền. Người chỉ có `assigned` không thấy nút/ô tra cứu và không được nạp danh mục ngoài định mức; không suy quyền này từ `inventory.manage`. Tra cứu/lựa chọn chỉ có dữ liệu vật tư, đơn vị và lô/hạn, không số tồn hay dữ liệu khách; gửi một lần/khóa nút/thử lại cùng khóa theo [8].
+
+[21] Trạng thái tự trừ: `deducted` → “Đã trừ theo định mức”; `pending` → “Cần xử lý”; `none` → “Chưa ghi nhận tự trừ”; `off` không hiện dòng. Hiện trạng thái trước khi xuất bổ sung để tránh hiểu nhầm là thay thế tự trừ. `APPOINTMENT_NOT_IN_SERVICE` → “Lịch hẹn chưa check-in hoặc đã đóng.”; `PRODUCT_NOT_IN_NORM` → “Sản phẩm không có trong định mức dịch vụ.” cho `assigned` chọn ngoài định mức; lịch/kho ngoài phạm vi → 404.
 
 ## Tổng quan
 
@@ -307,12 +312,16 @@ Sản phẩm có cấu hình nhưng chưa có dòng tồn vẫn hiện một dò
 | Đã trừ theo định mức                 |
 | Tinh chất · Lượng [2] ống            |
 | Lô [L01 · 15/12/2026 v]              |
+| [Thêm vật tư ngoài định mức]         |
+| Vật tư [Tìm tên/mã tiêu hao v]       |
+| Bông · Lượng [5] miếng               |
+| Lô [L02 · 01/11/2027 v]              |
 | Không hiện số tồn                    |
 | [Hủy]               [Xác nhận xuất]  |
 +--------------------------------------+
 ```
 
-[24] Mobile: Xuất vật tư là bottom sheet theo `app-shell.md` (cao tối đa 92 dvh, kéo/✕/Esc đóng, bẫy focus, trả focus); từ Lịch của tôi không cần vào `/kho`. Trạng thái mẫu “Đã trừ theo định mức” vẫn cho biết đây là lần xuất bổ sung. Khi đang gửi khóa nút; lỗi hiện cạnh vật tư và được đọc bởi trình đọc màn hình.
+[24] Mobile: Xuất vật tư là bottom sheet theo `app-shell.md` (cao tối đa 92 dvh, kéo/✕/Esc đóng, bẫy focus, trả focus); từ Lịch của tôi không cần vào `/kho`. Nút “Thêm vật tư ngoài định mức” cùng ô tra cứu/dòng bổ sung chỉ hiện cho `inventory.consume` `branch/all` theo [20]; `assigned` chỉ có các dòng định mức. Trạng thái mẫu “Đã trừ theo định mức” vẫn cho biết đây là lần xuất bổ sung. Khi đang gửi khóa nút; lỗi hiện cạnh vật tư và được đọc bởi trình đọc màn hình.
 
 ## Trạng thái rỗng, lỗi, quyền
 
