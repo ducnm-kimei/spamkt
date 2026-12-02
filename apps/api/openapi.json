@@ -6730,7 +6730,7 @@
             "items": {
               "$ref": "#/components/schemas/PermissionCatalogueEntryDto"
             },
-            "maxItems": 32,
+            "maxItems": 33,
             "type": "array"
           }
         },
@@ -6788,6 +6788,7 @@
               "report.view",
               "inventory.view",
               "inventory.consume",
+              "inventory.manage",
               "tenant.settings",
               "subscription.manage",
               "audit.view"
@@ -8435,7 +8436,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 32,
+            "maxItems": 33,
             "type": "array"
           },
           "name": {
@@ -8463,7 +8464,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 32,
+            "maxItems": 33,
             "type": "array"
           },
           "id": {
@@ -8540,6 +8541,7 @@
               "report.view",
               "inventory.view",
               "inventory.consume",
+              "inventory.manage",
               "tenant.settings",
               "subscription.manage",
               "audit.view"
@@ -8631,7 +8633,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 32,
+            "maxItems": 33,
             "type": "array"
           },
           "name": {

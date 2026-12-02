@@ -194,6 +194,7 @@ describe('permission catalogue response', () => {
       expect(e.moduleLabelKey).toBe(`permission.module.${def.module}`);
     }
     expect(res.items.find((e) => e.permission === 'channel.connect')?.ownerOnly).toBe(true);
-    expect(res.items.some((e) => e.phase === 2)).toBe(true);
+    // S8-02a: every inventory.* permission left phase 2 behind; no phase-2 entry remains in the catalogue.
+    expect(res.items.some((e) => e.phase === 2)).toBe(false);
   });
 });

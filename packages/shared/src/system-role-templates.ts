@@ -54,6 +54,7 @@ export const SYSTEM_ROLE_TEMPLATES = Object.freeze({
     'report.view': 'all',
     'inventory.view': 'all',
     'inventory.consume': 'all',
+    'inventory.manage': 'all',
     'tenant.settings': 'all',
     'subscription.manage': 'all',
     'audit.view': 'all',
@@ -84,6 +85,7 @@ export const SYSTEM_ROLE_TEMPLATES = Object.freeze({
     'report.view': 'branch',
     'inventory.view': 'branch',
     'inventory.consume': 'branch',
+    'inventory.manage': 'branch',
   }),
   doctor: template('doctor', 'Bác sỹ', {
     'chat.view': 'all',

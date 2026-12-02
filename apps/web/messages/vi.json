@@ -1972,7 +1972,8 @@
     },
     "inventory": {
       "view": "Xem kho",
-      "consume": "Xuất kho"
+      "consume": "Xuất kho",
+      "manage": "Quản lý kho"
     },
     "tenant": {
       "settings": "Cài đặt spa"

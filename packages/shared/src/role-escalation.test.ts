@@ -846,6 +846,101 @@ describe('booking.settings: delegated by ordinary escalation rules (Q-40 (1a), S
   });
 });
 
+describe('inventory.manage: delegated by ordinary escalation rules (Q-71 (a), S8-02a)', () => {
+  const managerB = user([B, system('manager')]);
+  const inventory = (scope: string) => custom([['inventory.manage', scope]]);
+  const manage: Grant[] = [
+    ['user.manage', 'all'],
+    ['role.manage', 'all'],
+    ['appointment.approve', 'all'],
+  ];
+  const noInventory = user([B, custom(manage)]);
+  const inventoryRole = custom([...manage, ['inventory.manage', 'branch']]);
+  const revoked = user([
+    B,
+    {
+      ...inventoryRole,
+      grants: inventoryRole.grants.filter((grant) => grant.permission !== 'inventory.manage'),
+    },
+  ]);
+  /** A Sale clone that may manage users and roles at B. */
+  const saleManager = user([
+    B,
+    custom([...saleGrants, ['user.manage', 'branch'], ['role.manage', 'branch']]),
+  ]);
+
+  it.each<[string, EffectivePermissions, readonly Grant[], EscalationVerdict]>([
+    ['Quản lý creates inventory.manage branch', managerB, [['inventory.manage', 'branch']], ok],
+    [
+      'Quản lý cannot create inventory.manage all',
+      managerB,
+      [['inventory.manage', 'all']],
+      refused('ROLE_ESCALATION'),
+    ],
+    ['the owner creates inventory.manage all', owner, [['inventory.manage', 'all']], ok],
+    [
+      'nobody creates inventory.manage own',
+      owner,
+      [['inventory.manage', 'own']],
+      refused('INVALID_GRANT'),
+    ],
+    [
+      'nobody creates inventory.manage assigned',
+      owner,
+      [['inventory.manage', 'assigned']],
+      refused('INVALID_GRANT'),
+    ],
+    [
+      'a role manager without inventory.manage cannot grant it',
+      noInventory,
+      [['inventory.manage', 'branch']],
+      refused('ROLE_ESCALATION'),
+    ],
+    [
+      'Sale cannot grant it',
+      saleManager,
+      [['inventory.manage', 'branch']],
+      refused('ROLE_ESCALATION'),
+    ],
+    [
+      'a user whose custom role just lost inventory.manage cannot grant it',
+      revoked,
+      [['inventory.manage', 'branch']],
+      refused('ROLE_ESCALATION'),
+    ],
+  ])('canGrantRole: %s', (_, actor, grants, expected) => {
+    expect(
+      canGrantRole(actor, {
+        current: null,
+        next: grants.map(([permission, scope]) => ({ permission, scope })),
+        locations: [],
+      }),
+    ).toEqual(expected);
+  });
+
+  it.each<[string, EffectivePermissions, RoleGrants, string | null, EscalationVerdict]>([
+    ['Quản lý assigns it at its own branch', managerB, inventory('branch'), B, ok],
+    [
+      'Quản lý cannot assign it at another branch',
+      managerB,
+      inventory('branch'),
+      C,
+      refused('OUTSIDE_SCOPE'),
+    ],
+    ['Quản lý cannot assign all', managerB, inventory('all'), null, refused('OUTSIDE_SCOPE')],
+    ['the owner assigns it anywhere', owner, inventory('all'), null, ok],
+    [
+      'a role manager without inventory.manage cannot assign it',
+      noInventory,
+      inventory('branch'),
+      B,
+      refused('ROLE_ESCALATION'),
+    ],
+  ])('canAssign: %s', (_, actor, role, location, expected) => {
+    expect(canAssign(actor, { role, location, target: { isOwner: false } })).toEqual(expected);
+  });
+});
+
 describe('customer.import: sensitive and delegated only within held scope (Q-66 (4a), S7-02c)', () => {
   const managerB = user([B, system('manager')]);
   const importer = (scope: string) => custom([['customer.import', scope]]);
