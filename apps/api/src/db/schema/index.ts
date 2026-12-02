@@ -5466,8 +5466,8 @@ export const stockPendingIssueResolutions = pgTable(
   ],
 ).enableRLS();
 
-// S8-04b, migration 0082: append-only ledger lines. Transfer pairing and product base-unit locking
-// are SQL-only triggers, so their functions/constraint trigger are maintained in the migration.
+// S8-04b, migration 0082: append-only ledger lines. The product lock, reversal validation,
+// transfer pairing and base-unit guard are SQL-only triggers, maintained in the migration.
 export const STOCK_MOVEMENT_KINDS = [
   'receipt',
   'sale_issue',
@@ -5573,20 +5573,30 @@ export const stockMovements = pgTable(
     ),
     check(
       'stock_movements_pending_issue_source',
-      sql`${t.pendingIssueId} IS NULL OR ${t.source} = 'auto_retry'`,
+      sql`(${t.pendingIssueId} IS NOT NULL) = (${t.source} = 'auto_retry')`,
     ),
-    uniqueIndex('auto_deduct_key')
+    uniqueIndex('stock_movements_auto_deduct_key')
       .on(t.tenantId, t.appointmentId, t.productId, t.lotCode)
       .where(sql`${t.source} = 'auto_deduct'`),
-    uniqueIndex('retry_key')
+    uniqueIndex('stock_movements_retry_key')
       .on(t.tenantId, t.pendingIssueId, t.lotCode)
       .where(sql`${t.pendingIssueId} IS NOT NULL`),
-    uniqueIndex('reverses_key')
+    uniqueIndex('stock_movements_reverses_key')
       .on(t.tenantId, t.reversesMovementId)
       .where(sql`${t.reversesMovementId} IS NOT NULL`),
-    index('warehouse_idx').on(t.tenantId, t.warehouseId, t.createdAt.desc(), t.id.desc()),
-    index('product_idx').on(t.tenantId, t.productId, t.createdAt.desc(), t.id.desc()),
-    index('kind_idx').on(t.tenantId, t.kind, t.createdAt.desc()),
+    index('stock_movements_warehouse_idx').on(
+      t.tenantId,
+      t.warehouseId,
+      t.createdAt.desc(),
+      t.id.desc(),
+    ),
+    index('stock_movements_product_idx').on(
+      t.tenantId,
+      t.productId,
+      t.createdAt.desc(),
+      t.id.desc(),
+    ),
+    index('stock_movements_kind_idx').on(t.tenantId, t.kind, t.createdAt.desc()),
     tenantIsolation(),
   ],
 ).enableRLS();

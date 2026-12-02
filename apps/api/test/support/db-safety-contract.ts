@@ -719,7 +719,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
-    // S8-04b, migration 0082: append-only ledger lines; created_at is server-stamped.
+    // S8-04b, migration 0082: append-only ledger lines; created_at is server-stamped. A CHECK
+    // couples pending_issue_id to source=auto_retry so retries cannot bypass retry_key.
     'public.stock_movements': {
       table: ['SELECT'],
       columns: {

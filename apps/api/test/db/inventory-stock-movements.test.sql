@@ -52,9 +52,15 @@ BEGIN
  END IF;
  SELECT count(*) INTO n FROM pg_index WHERE indrelid = 'public.stock_movements'::regclass;
  IF n <> 9 THEN RAISE EXCEPTION 'stock_movements has % indexes, expected 9', n; END IF;
+ SELECT string_agg(i.relname, ',' ORDER BY i.relname COLLATE "C") INTO got
+  FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid
+  WHERE x.indrelid = 'public.stock_movements'::regclass;
+ IF got IS DISTINCT FROM 'stock_movements_auto_deduct_key,stock_movements_document_line_key,stock_movements_kind_idx,stock_movements_pkey,stock_movements_product_idx,stock_movements_retry_key,stock_movements_reverses_key,stock_movements_tenant_id_id_key,stock_movements_warehouse_idx' THEN
+  RAISE EXCEPTION 'stock_movements indexes are %',got;
+ END IF;
  SELECT string_agg(tgname, ',' ORDER BY tgname COLLATE "C") INTO got FROM pg_trigger
   WHERE tgrelid = 'public.stock_movements'::regclass AND NOT tgisinternal AND tgenabled = 'O';
- IF got IS DISTINCT FROM 'append_only,no_truncate,transfer_pair' THEN RAISE EXCEPTION 'stock_movements triggers are %', got; END IF;
+ IF got IS DISTINCT FROM 'append_only,no_truncate,product_lock,reversal_guard,transfer_pair' THEN RAISE EXCEPTION 'stock_movements triggers are %', got; END IF;
  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.products'::regclass AND tgname = 'base_unit_guard' AND tgenabled = 'O') THEN
   RAISE EXCEPTION 'products base_unit_guard trigger missing';
  END IF;
@@ -62,8 +68,15 @@ BEGIN
    AND tgfoid = 'public.products_base_unit_guard()'::regprocedure) THEN
   RAISE EXCEPTION 'products base_unit_guard function differs';
  END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.stock_movements'::regclass AND tgname = 'product_lock'
+   AND tgfoid = 'public.stock_movements_product_lock()'::regprocedure) OR
+    NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.stock_movements'::regclass AND tgname = 'reversal_guard'
+   AND tgfoid = 'public.stock_movements_reversal_guard()'::regprocedure) THEN
+  RAISE EXCEPTION 'stock movement BEFORE INSERT trigger functions differ';
+ END IF;
  FOR r IN SELECT p.proname, p.prosecdef, p.proconfig FROM pg_proc p
-  WHERE p.oid IN ('public.stock_transfer_pair_check()'::regprocedure, 'public.products_base_unit_guard()'::regprocedure)
+  WHERE p.oid IN ('public.stock_transfer_pair_check()'::regprocedure, 'public.products_base_unit_guard()'::regprocedure,
+   'public.stock_movements_reversal_guard()'::regprocedure, 'public.stock_movements_product_lock()'::regprocedure)
  LOOP
   IF r.prosecdef OR r.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']::text[] THEN
    RAISE EXCEPTION '% function security/config differs: %, %', r.proname, r.prosecdef, r.proconfig;
@@ -71,7 +84,9 @@ BEGIN
  END LOOP;
  FOREACH role_name IN ARRAY ARRAY['spa_app','spa_gateway','spa_platform','spa_relay'] LOOP
   IF has_function_privilege(role_name,'public.stock_transfer_pair_check()','EXECUTE') OR
-     has_function_privilege(role_name,'public.products_base_unit_guard()','EXECUTE') THEN
+     has_function_privilege(role_name,'public.products_base_unit_guard()','EXECUTE') OR
+     has_function_privilege(role_name,'public.stock_movements_reversal_guard()','EXECUTE') OR
+     has_function_privilege(role_name,'public.stock_movements_product_lock()','EXECUTE') THEN
    RAISE EXCEPTION 'trigger functions have runtime EXECUTE for %',role_name;
   END IF;
  END LOOP;
@@ -167,7 +182,8 @@ BEGIN
   (jsonb_build_object('kind','bogus'),'23514','stock_movements_kind'),
   (jsonb_build_object('source','bogus'),'23514','stock_movements_source'),
   (jsonb_build_object('source','auto_deduct','kind','receipt','appointment_id',appt),'23514','stock_movements_auto_source'),
-  (jsonb_build_object('pending_issue_id',issue),'23514','stock_movements_pending_issue_source')
+  (jsonb_build_object('pending_issue_id',issue),'23514','stock_movements_pending_issue_source'),
+  (jsonb_build_object('source','auto_retry','kind','consumption','appointment_id',appt),'23514','stock_movements_pending_issue_source')
  ) AS cases(p,c,k) LOOP
   base := jsonb_build_object('id',gen_random_uuid(),'tenant_id',a,'document_id',doc,'line_no',100,
    'warehouse_id',wa,'product_id',pa,'kind','receipt','source','manual','quantity',1,
@@ -196,7 +212,7 @@ BEGIN
   INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,entered_unit,entered_quantity,unit_factor,appointment_id,created_by)
    VALUES (gen_random_uuid(),a,doc,11,wa,pa,'consumption','auto_deduct',-1,'X','hop',1,1,appt,ua);
   RAISE EXCEPTION 'expected duplicate auto_deduct key';
- EXCEPTION WHEN unique_violation THEN GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME; IF got <> 'auto_deduct_key' THEN RAISE EXCEPTION 'expected auto_deduct_key, got %',got; END IF; END;
+  EXCEPTION WHEN unique_violation THEN GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME; IF got <> 'stock_movements_auto_deduct_key' THEN RAISE EXCEPTION 'expected stock_movements_auto_deduct_key, got %',got; END IF; END;
  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,entered_unit,entered_quantity,unit_factor,appointment_id,created_by)
   VALUES (gen_random_uuid(),a,doc,12,wa,pa,'consumption','auto_deduct',-1,'Y','hop',1,1,appt,ua);
  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,entered_unit,entered_quantity,unit_factor,appointment_id,pending_issue_id,created_by)
@@ -205,7 +221,7 @@ BEGIN
   INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,entered_unit,entered_quantity,unit_factor,appointment_id,pending_issue_id,created_by)
    VALUES (gen_random_uuid(),a,doc,14,wa,pa,'consumption','auto_retry',-1,'X','hop',1,1,appt,issue,ua);
   RAISE EXCEPTION 'expected duplicate retry key';
- EXCEPTION WHEN unique_violation THEN GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME; IF got <> 'retry_key' THEN RAISE EXCEPTION 'expected retry_key, got %',got; END IF; END;
+  EXCEPTION WHEN unique_violation THEN GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME; IF got <> 'stock_movements_retry_key' THEN RAISE EXCEPTION 'expected stock_movements_retry_key, got %',got; END IF; END;
  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,entered_unit,entered_quantity,unit_factor,appointment_id,pending_issue_id,created_by)
   VALUES (gen_random_uuid(),a,doc,15,wa,pa,'consumption','auto_retry',-1,'Y','hop',1,1,appt,issue,ua);
  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,entered_unit,entered_quantity,unit_factor,appointment_id,created_by)
@@ -213,16 +229,38 @@ BEGIN
  -- Retry and auto_deduct with the same appointment/product/lot are independent keys.
  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,entered_unit,entered_quantity,unit_factor,appointment_id,pending_issue_id,created_by)
   VALUES (gen_random_uuid(),a,doc,17,wa,pa,'consumption','auto_retry',-1,'Z','hop',1,1,appt,issue,ua);
- movement := gen_random_uuid();
- INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,entered_unit,entered_quantity,unit_factor,created_by)
-  VALUES (movement,a,doc,20,wa,pa,'receipt','manual',1,'hop',1,1,ua);
- INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,entered_unit,entered_quantity,unit_factor,reverses_movement_id,created_by)
-  VALUES (gen_random_uuid(),a,doc,21,wa,pa,'reversal','manual',-1,'hop',1,1,1,movement,ua);
- BEGIN
-  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,entered_unit,entered_quantity,unit_factor,reverses_movement_id,created_by)
-   VALUES (gen_random_uuid(),a,doc,22,wa,pa,'reversal','manual',-1,'hop',1,1,1,movement,ua);
-  RAISE EXCEPTION 'expected duplicate reversal key';
- EXCEPTION WHEN unique_violation THEN GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME; IF got <> 'reverses_key' THEN RAISE EXCEPTION 'expected reverses_key, got %',got; END IF; END;
+  movement := gen_random_uuid();
+  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
+   VALUES (movement,a,doc,20,wa,pa,'receipt','manual',1,'ORIG','2030-01-01','hop',1,1,ua);
+  reversal_target := gen_random_uuid();
+  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,reverses_movement_id,created_by)
+   VALUES (reversal_target,a,doc,21,wa,pa,'reversal','manual',-1,'ORIG','2030-01-01','hop',1,1,movement,ua);
+  FOR patch IN SELECT p FROM (VALUES
+   (jsonb_build_object('product_id',pa2)),
+   (jsonb_build_object('warehouse_id',wa2)),
+   (jsonb_build_object('lot_code','OTHER')),
+   (jsonb_build_object('expiry_date','2032-01-01')),
+   (jsonb_build_object('quantity',-2)),
+   (jsonb_build_object('quantity',1,'reverses_movement_id',reversal_target))
+  ) AS cases(p) LOOP
+   base := jsonb_build_object('id',gen_random_uuid(),'tenant_id',a,'document_id',doc,'line_no',30,
+    'warehouse_id',wa,'product_id',pa,'kind','reversal','source','manual','quantity',-1,
+    'counted_quantity',NULL,'lot_code','ORIG','expiry_date','2030-01-01','entered_unit','hop',
+    'entered_quantity',1,'unit_factor',1,'appointment_id',NULL,'pending_issue_id',NULL,
+    'reverses_movement_id',movement,'created_by',ua,'created_at',clock_timestamp());
+   BEGIN
+    INSERT INTO stock_movements SELECT (jsonb_populate_record(NULL::stock_movements,base || patch)).*;
+    RAISE EXCEPTION 'expected stock_movements_reversal_match for %',patch;
+   EXCEPTION WHEN check_violation THEN
+    GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME;
+    IF got IS DISTINCT FROM 'stock_movements_reversal_match' THEN RAISE EXCEPTION 'expected stock_movements_reversal_match, got %',got; END IF;
+   END;
+  END LOOP;
+  BEGIN
+   INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,reverses_movement_id,created_by)
+    VALUES (gen_random_uuid(),a,doc,22,wa,pa,'reversal','manual',-1,'ORIG','2030-01-01','hop',1,1,movement,ua);
+   RAISE EXCEPTION 'expected duplicate reversal key';
+  EXCEPTION WHEN unique_violation THEN GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME; IF got <> 'stock_movements_reverses_key' THEN RAISE EXCEPTION 'expected stock_movements_reverses_key, got %',got; END IF; END;
 
  -- Deferred transfer pair validity; SET CONSTRAINTS forces the deferred trigger inside each savepoint.
  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
@@ -230,15 +268,20 @@ BEGIN
    (gen_random_uuid(),a,transfer_doc,1,wa2,pa,'transfer_in','manual',5,'LOT','2032-01-01','hop',5,1,ua);
  SET CONSTRAINTS transfer_pair IMMEDIATE;
  SET CONSTRAINTS transfer_pair DEFERRED;
- FOR r IN SELECT * FROM (VALUES ('only_out'),('unequal'),('different_lot'),('different_product'),('different_expiry')) AS cases(kind) LOOP
+  FOR r IN SELECT * FROM (VALUES ('only_out'),('unequal'),('different_lot'),('different_product'),
+   ('different_expiry'),('same_warehouse'),('receipt_document')) AS cases(kind) LOOP
   BEGIN
    IF r.kind = 'only_out' THEN
     INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,entered_unit,entered_quantity,unit_factor,created_by)
      VALUES (gen_random_uuid(),a,transfer_doc,2,wa,pa,'transfer_out','manual',-5,'hop',5,1,ua);
    ELSE
     INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
-     VALUES (gen_random_uuid(),a,transfer_doc,CASE r.kind WHEN 'unequal' THEN 3 WHEN 'different_lot' THEN 4 WHEN 'different_product' THEN 5 ELSE 6 END,wa,pa,'transfer_out','manual',-5,'LOT',CASE WHEN r.kind = 'different_expiry' THEN '2032-01-01'::date ELSE NULL END,'hop',5,1,ua),
-      (gen_random_uuid(),a,transfer_doc,CASE r.kind WHEN 'unequal' THEN 3 WHEN 'different_lot' THEN 4 WHEN 'different_product' THEN 5 ELSE 6 END,wa2,
+     VALUES (gen_random_uuid(),a,CASE WHEN r.kind = 'receipt_document' THEN doc ELSE transfer_doc END,
+       CASE r.kind WHEN 'unequal' THEN 3 WHEN 'different_lot' THEN 4 WHEN 'different_product' THEN 5 WHEN 'different_expiry' THEN 6 WHEN 'same_warehouse' THEN 7 ELSE 8 END,
+       wa,pa,'transfer_out','manual',-5,'LOT',CASE WHEN r.kind = 'different_expiry' THEN '2032-01-01'::date ELSE NULL END,'hop',5,1,ua),
+      (gen_random_uuid(),a,CASE WHEN r.kind = 'receipt_document' THEN doc ELSE transfer_doc END,
+       CASE r.kind WHEN 'unequal' THEN 3 WHEN 'different_lot' THEN 4 WHEN 'different_product' THEN 5 WHEN 'different_expiry' THEN 6 WHEN 'same_warehouse' THEN 7 ELSE 8 END,
+       CASE WHEN r.kind = 'same_warehouse' THEN wa ELSE wa2 END,
        CASE WHEN r.kind = 'different_product' THEN pa2 ELSE pa END,'transfer_in','manual',CASE WHEN r.kind = 'unequal' THEN 4 ELSE 5 END,
        CASE WHEN r.kind = 'different_lot' THEN 'OTHER' ELSE 'LOT' END,
        CASE WHEN r.kind = 'different_expiry' THEN '2033-01-01'::date ELSE NULL END,'hop',5,1,ua);
@@ -257,7 +300,7 @@ BEGIN
   (jsonb_build_object('document_id',docb),'stock_movements_document_fk'),
   (jsonb_build_object('warehouse_id',wb),'stock_movements_warehouse_fk'),
   (jsonb_build_object('product_id',pb),'stock_movements_product_fk'),
-  (jsonb_build_object('pending_issue_id',issueb,'source','auto_retry','kind','consumption','appointment_id',appt),'stock_movements_pending_issue_fk')
+  (jsonb_build_object('pending_issue_id',issueb,'source','auto_retry','kind','consumption','appointment_id',appt,'quantity',-1),'stock_movements_pending_issue_fk')
  ) AS cases(p,c) LOOP
   base := jsonb_build_object('id',gen_random_uuid(),'tenant_id',a,'document_id',doc,'line_no',100,
    'warehouse_id',wa,'product_id',pa,'kind','receipt','source','manual','quantity',1,

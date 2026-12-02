@@ -1,8 +1,11 @@
 -- S8-04b; CLAUDE.md invariants 1, 8 and 9; erd.md §§2.4 and 17, decisions 54-58.
--- Adds tenant-scoped append-only stock ledger lines, deferred transfer pairing and the base-unit guard.
+-- Adds tenant-scoped append-only stock ledger lines, deferred transfer pairing and base-unit guards.
+-- The insert-side product FOR SHARE lock serializes the first movement with base_unit changes.
 -- Safe in the migrator's single transaction: new empty table, ordinary indexes and invoker triggers.
 -- Rollback before dependent migrations: BEGIN; DROP TRIGGER base_unit_guard ON products;
--- DROP FUNCTION products_base_unit_guard(); DROP TABLE stock_movements;
+-- DROP TRIGGER product_lock ON stock_movements; DROP TRIGGER reversal_guard ON stock_movements;
+-- DROP FUNCTION products_base_unit_guard(); DROP FUNCTION stock_movements_product_lock();
+-- DROP FUNCTION stock_movements_reversal_guard(); DROP TABLE stock_movements;
 -- DROP FUNCTION stock_transfer_pair_check(); COMMIT.
 CREATE TABLE "stock_movements" (
 	"id" uuid PRIMARY KEY NOT NULL,
@@ -45,20 +48,20 @@ CREATE TABLE "stock_movements" (
 	CONSTRAINT "stock_movements_unit_factor_positive" CHECK ("unit_factor" > 0),
 	CONSTRAINT "stock_movements_reversal_rule" CHECK (("kind" = 'reversal') = ("reverses_movement_id" IS NOT NULL)),
 	CONSTRAINT "stock_movements_auto_source" CHECK ("source" NOT IN ('auto_deduct', 'auto_retry') OR ("kind" = 'consumption' AND "appointment_id" IS NOT NULL)),
-	CONSTRAINT "stock_movements_pending_issue_source" CHECK ("pending_issue_id" IS NULL OR "source" = 'auto_retry')
+	CONSTRAINT "stock_movements_pending_issue_source" CHECK (("pending_issue_id" IS NOT NULL) = ("source" = 'auto_retry'))
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX "auto_deduct_key" ON "stock_movements" USING btree ("tenant_id", "appointment_id", "product_id", "lot_code") WHERE "source" = 'auto_deduct';
+CREATE UNIQUE INDEX "stock_movements_auto_deduct_key" ON "stock_movements" USING btree ("tenant_id", "appointment_id", "product_id", "lot_code") WHERE "source" = 'auto_deduct';
 --> statement-breakpoint
-CREATE UNIQUE INDEX "retry_key" ON "stock_movements" USING btree ("tenant_id", "pending_issue_id", "lot_code") WHERE "pending_issue_id" IS NOT NULL;
+CREATE UNIQUE INDEX "stock_movements_retry_key" ON "stock_movements" USING btree ("tenant_id", "pending_issue_id", "lot_code") WHERE "pending_issue_id" IS NOT NULL;
 --> statement-breakpoint
-CREATE UNIQUE INDEX "reverses_key" ON "stock_movements" USING btree ("tenant_id", "reverses_movement_id") WHERE "reverses_movement_id" IS NOT NULL;
+CREATE UNIQUE INDEX "stock_movements_reverses_key" ON "stock_movements" USING btree ("tenant_id", "reverses_movement_id") WHERE "reverses_movement_id" IS NOT NULL;
 --> statement-breakpoint
-CREATE INDEX "warehouse_idx" ON "stock_movements" USING btree ("tenant_id", "warehouse_id", "created_at" DESC, "id" DESC);
+CREATE INDEX "stock_movements_warehouse_idx" ON "stock_movements" USING btree ("tenant_id", "warehouse_id", "created_at" DESC, "id" DESC);
 --> statement-breakpoint
-CREATE INDEX "product_idx" ON "stock_movements" USING btree ("tenant_id", "product_id", "created_at" DESC, "id" DESC);
+CREATE INDEX "stock_movements_product_idx" ON "stock_movements" USING btree ("tenant_id", "product_id", "created_at" DESC, "id" DESC);
 --> statement-breakpoint
-CREATE INDEX "kind_idx" ON "stock_movements" USING btree ("tenant_id", "kind", "created_at" DESC);
+CREATE INDEX "stock_movements_kind_idx" ON "stock_movements" USING btree ("tenant_id", "kind", "created_at" DESC);
 --> statement-breakpoint
 ALTER TABLE "stock_movements" ENABLE ROW LEVEL SECURITY;
 --> statement-breakpoint
@@ -78,9 +81,54 @@ CREATE TRIGGER "append_only" BEFORE UPDATE OR DELETE ON "public"."stock_movement
 --> statement-breakpoint
 CREATE TRIGGER "no_truncate" BEFORE TRUNCATE ON "public"."stock_movements" FOR EACH STATEMENT EXECUTE FUNCTION "public"."refuse_truncate"();
 --> statement-breakpoint
+CREATE FUNCTION "public"."stock_movements_product_lock"() RETURNS trigger
+	LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+	PERFORM 1 FROM "public"."products"
+	 WHERE "tenant_id" = NEW."tenant_id" AND "id" = NEW."product_id" FOR SHARE;
+	RETURN NEW;
+END $$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION "public"."stock_movements_product_lock"() FROM PUBLIC;
+--> statement-breakpoint
+CREATE TRIGGER "product_lock" BEFORE INSERT ON "public"."stock_movements" FOR EACH ROW EXECUTE FUNCTION "public"."stock_movements_product_lock"();
+--> statement-breakpoint
+CREATE FUNCTION "public"."stock_movements_reversal_guard"() RETURNS trigger
+	LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+	original_kind text;
+	original_product_id uuid;
+	original_warehouse_id uuid;
+	original_lot_code text;
+	original_expiry_date date;
+	original_quantity numeric(14,3);
+BEGIN
+	SELECT "kind", "product_id", "warehouse_id", "lot_code", "expiry_date", "quantity"
+	  INTO original_kind, original_product_id, original_warehouse_id, original_lot_code,
+	       original_expiry_date, original_quantity
+	  FROM "public"."stock_movements"
+	 WHERE "tenant_id" = NEW."tenant_id" AND "id" = NEW."reverses_movement_id";
+	IF NOT FOUND OR original_kind = 'reversal' OR
+	   original_product_id IS DISTINCT FROM NEW."product_id" OR
+	   original_warehouse_id IS DISTINCT FROM NEW."warehouse_id" OR
+	   original_lot_code IS DISTINCT FROM NEW."lot_code" OR
+	   original_expiry_date IS DISTINCT FROM NEW."expiry_date" OR
+	   NEW."quantity" IS DISTINCT FROM -original_quantity THEN
+		RAISE EXCEPTION 'reversal movement invalid' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_movements_reversal_match';
+	END IF;
+	RETURN NEW;
+END $$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION "public"."stock_movements_reversal_guard"() FROM PUBLIC;
+--> statement-breakpoint
+CREATE TRIGGER "reversal_guard" BEFORE INSERT ON "public"."stock_movements" FOR EACH ROW WHEN (NEW."kind" = 'reversal' AND NEW."reverses_movement_id" IS NOT NULL) EXECUTE FUNCTION "public"."stock_movements_reversal_guard"();
+--> statement-breakpoint
 CREATE FUNCTION "public"."stock_transfer_pair_check"() RETURNS trigger
 	LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
+	document_kind text;
+	document_warehouse_id uuid;
+	document_dest_warehouse_id uuid;
 	line_count integer;
 	out_count integer;
 	in_count integer;
@@ -88,17 +136,33 @@ DECLARE
 	product_count integer;
 	lot_count integer;
 	expiry_count integer;
+	out_source_count integer;
+	in_dest_count integer;
+	warehouse_count integer;
 BEGIN
-	SELECT count(*), count(*) FILTER (WHERE "kind" = 'transfer_out'),
-	       count(*) FILTER (WHERE "kind" = 'transfer_in'), coalesce(sum("quantity"), 0),
-	       count(DISTINCT "product_id"), count(DISTINCT "lot_code"),
-	       count(DISTINCT coalesce("expiry_date", 'infinity'::date))
-	  INTO line_count, out_count, in_count, line_quantity, product_count, lot_count, expiry_count
-	  FROM "public"."stock_movements"
-	 WHERE "tenant_id" = NEW."tenant_id" AND "document_id" = NEW."document_id"
-	   AND "line_no" = NEW."line_no" AND "kind" IN ('transfer_out', 'transfer_in');
-	IF line_count <> 2 OR out_count <> 1 OR in_count <> 1 OR line_quantity <> 0 OR
-	   product_count <> 1 OR lot_count <> 1 OR expiry_count <> 1 THEN
+	SELECT d."kind", d."warehouse_id", d."dest_warehouse_id",
+	       count(*), count(*) FILTER (WHERE m."kind" = 'transfer_out'),
+	       count(*) FILTER (WHERE m."kind" = 'transfer_in'), coalesce(sum(m."quantity"), 0),
+	       count(DISTINCT m."product_id"), count(DISTINCT m."lot_code"),
+	       count(DISTINCT coalesce(m."expiry_date", 'infinity'::date)),
+	       count(*) FILTER (WHERE m."kind" = 'transfer_out' AND m."warehouse_id" = d."warehouse_id"),
+	       count(*) FILTER (WHERE m."kind" = 'transfer_in' AND m."warehouse_id" = d."dest_warehouse_id"),
+	       count(DISTINCT m."warehouse_id")
+	  INTO document_kind, document_warehouse_id, document_dest_warehouse_id,
+	       line_count, out_count, in_count, line_quantity, product_count, lot_count,
+	       expiry_count, out_source_count, in_dest_count, warehouse_count
+	  FROM "public"."stock_movements" m
+	  JOIN "public"."stock_documents" d ON d."tenant_id" = m."tenant_id" AND d."id" = m."document_id"
+	 WHERE m."tenant_id" = NEW."tenant_id" AND m."document_id" = NEW."document_id"
+	   AND m."line_no" = NEW."line_no" AND m."kind" IN ('transfer_out', 'transfer_in')
+	 GROUP BY d."kind", d."warehouse_id", d."dest_warehouse_id";
+	IF document_kind IS DISTINCT FROM 'transfer' OR
+	   document_warehouse_id IS NULL OR document_dest_warehouse_id IS NULL OR
+	   line_count IS DISTINCT FROM 2 OR out_count IS DISTINCT FROM 1 OR in_count IS DISTINCT FROM 1 OR
+	   line_quantity IS DISTINCT FROM 0::numeric OR product_count IS DISTINCT FROM 1 OR
+	   lot_count IS DISTINCT FROM 1 OR expiry_count IS DISTINCT FROM 1 OR
+	   out_source_count IS DISTINCT FROM 1 OR in_dest_count IS DISTINCT FROM 1 OR
+	   warehouse_count IS DISTINCT FROM 2 THEN
 		RAISE EXCEPTION 'transfer pair invalid' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_movements_transfer_pair';
 	END IF;
 	RETURN NULL;
