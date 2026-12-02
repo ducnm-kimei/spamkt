@@ -52,6 +52,11 @@ const FACTOR_MAX_SCALED = 10n ** 14n - 1n; // 99999999.999999
 export const INVENTORY_ERROR_CODES = {
   PRODUCT_CODE_TAKEN: 'PRODUCT_CODE_TAKEN',
   UNIT_NAME_DUPLICATE: 'UNIT_NAME_DUPLICATE',
+  VERSION_CONFLICT: 'VERSION_CONFLICT',
+  PRODUCT_ARCHIVED: 'PRODUCT_ARCHIVED',
+  BASE_UNIT_LOCKED: 'BASE_UNIT_LOCKED',
+  BRANCH_ARCHIVED: 'BRANCH_ARCHIVED',
+  WAREHOUSE_NAME_TAKEN: 'WAREHOUSE_NAME_TAKEN',
   INSUFFICIENT_STOCK: 'INSUFFICIENT_STOCK',
   NORM_INVALID: 'NORM_INVALID',
   NORM_DUPLICATE_PRODUCT: 'NORM_DUPLICATE_PRODUCT',
@@ -247,6 +252,26 @@ const unitNamesDistinct = (b: { baseUnit: string; units?: { name: string }[] | u
   const names = [b.baseUnit, ...(b.units ?? []).map((u) => u.name)].map((n) => n.toLowerCase());
   return new Set(names).size === names.length;
 };
+
+export const productSchema = z.object({
+  id: z.uuid(),
+  code: text(1, 40),
+  name: text(1, 200),
+  category: text(1, 60).nullable(),
+  kind: z.enum(PRODUCT_KIND_CODES),
+  baseUnit: text(1, 20),
+  units: z.array(z.object({ id: z.uuid(), name: text(1, 20), factor: factorString })),
+  status: z.enum(['active', 'archived']),
+  archivedAt: z.iso.datetime().nullable(),
+  version: z.number().int().min(1),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+export type Product = z.infer<typeof productSchema>;
+export const productPageSchema = z.object({
+  items: z.array(productSchema),
+  nextCursor: z.string().nullable(),
+});
 
 export const productCreateSchema = z
   .object({

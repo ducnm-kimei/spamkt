@@ -121,6 +121,15 @@ export const SERVICE_CHANGED_FIELDS = [
   'branch_cleanup_minutes',
 ] as const;
 const serviceColumn = z.enum(SERVICE_CHANGED_FIELDS);
+export const PRODUCT_CHANGED_FIELDS = [
+  'code',
+  'name',
+  'category',
+  'kind',
+  'base_unit',
+  'units',
+  'status',
+] as const;
 // S4-05d: resource columns (resource.changed).
 export const RESOURCE_CHANGED_FIELDS = ['name', 'kind', 'capacity', 'status'] as const;
 // S4-05d2: groups of branch booking settings (branch.booking_settings_changed).
@@ -366,6 +375,10 @@ export const AUDIT_ACTIONS = Object.freeze({
     action: defChange,
     fieldCodes: z.array(serviceColumn).min(1).max(SERVICE_CHANGED_FIELDS.length).refine(distinct),
     branchId: uuid,
+  }),
+  'inventory.product_changed': define('product', BY_USER, REQUIRED, {
+    action: z.enum(['create', 'update', 'archive', 'restore']),
+    fields: z.array(z.enum(PRODUCT_CHANGED_FIELDS)).min(1).max(7).refine(distinct),
   }),
   // S4-05d: objectId the resource; ids and column codes only, never a name, a closure reason or
   // a date.

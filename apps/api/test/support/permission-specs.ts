@@ -745,6 +745,42 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     kind: 'none',
     anyOf: ['booking.settings', 'appointment.view', 'appointment.create'],
   },
+  'GET /inventory/products': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
+  'GET /inventory/products/:id': {
+    kind: 'none',
+    anyOf: ['inventory.view', 'inventory.manage'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /inventory/products': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({
+      code: `P-${uuidv7().slice(-8)}`,
+      name: 'Serum',
+      kind: 'consumable',
+      baseUnit: 'ml',
+    }),
+  },
+  'PATCH /inventory/products/:id': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ expectedVersion: 1, name: 'X' }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /inventory/products/:id/archive': {
+    kind: 'none',
+    scopeAll: true,
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /inventory/products/:id/restore': {
+    kind: 'none',
+    scopeAll: true,
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
   'POST /services': {
     kind: 'none',
     scopeAll: true,

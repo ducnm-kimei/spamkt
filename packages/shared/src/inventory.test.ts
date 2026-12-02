@@ -12,6 +12,8 @@ import {
   movementKindsOf,
   normSetPutSchema,
   productCreateSchema,
+  productPageSchema,
+  productSchema,
   productUpdateSchema,
   stocktakeDifference,
   stockDocumentBodySchema,
@@ -307,5 +309,60 @@ describe('schemas', () => {
   });
   it('error codes', () => {
     expect(INVENTORY_ERROR_CODES.NORM_INVALID).toBe('NORM_INVALID');
+    for (const code of [
+      'VERSION_CONFLICT',
+      'PRODUCT_ARCHIVED',
+      'BASE_UNIT_LOCKED',
+      'BRANCH_ARCHIVED',
+      'WAREHOUSE_NAME_TAKEN',
+    ] as const)
+      expect(INVENTORY_ERROR_CODES[code]).toBe(code);
+  });
+});
+
+describe('product responses', () => {
+  const product = {
+    id: P1,
+    code: 'SR-01',
+    name: 'Serum',
+    category: null,
+    kind: 'consumable',
+    baseUnit: 'ml',
+    units: [{ id: P2, name: 'ống', factor: '5.000000' }],
+    status: 'active',
+    archivedAt: null,
+    version: 1,
+    createdAt: '2026-12-03T01:02:03.000Z',
+    updatedAt: '2026-12-03T01:02:03.000Z',
+  };
+  it('accepts database decimal strings, nullable fields and cursor pages', () => {
+    expect(productSchema.parse(product)).toEqual(product);
+    expect(
+      productSchema.safeParse({ ...product, status: 'archived', archivedAt: product.updatedAt })
+        .success,
+    ).toBe(true);
+    expect(productPageSchema.parse({ items: [product], nextCursor: null }).items).toEqual([
+      product,
+    ]);
+    expect(productPageSchema.safeParse({ items: [], nextCursor: 'cursor' }).success).toBe(true);
+  });
+  it.each([
+    { id: 'bad' },
+    { kind: 'other' },
+    { status: 'deleted' },
+    { version: 1.5 },
+    { version: 0 },
+    { archivedAt: 'yesterday' },
+    { createdAt: '2026-12-03' },
+    { updatedAt: null },
+    { units: [{ id: P2, name: 'ống', factor: 5 }] },
+    { units: [{ id: 'bad', name: 'ống', factor: '5.000000' }] },
+    { units: [{ id: P2, name: 'ống', factor: '0' }] },
+  ])('rejects an invalid response %j', (patch) => {
+    expect(productSchema.safeParse({ ...product, ...patch }).success).toBe(false);
+  });
+  it('requires a nullable next cursor', () => {
+    expect(productPageSchema.safeParse({ items: [] }).success).toBe(false);
+    expect(productPageSchema.safeParse({ items: [], nextCursor: 1 }).success).toBe(false);
   });
 });
