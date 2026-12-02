@@ -142,7 +142,7 @@ BEGIN
  -- Warehouse defaults, null-branch name uniqueness and immutable branch assignment.
  INSERT INTO warehouses (id,tenant_id,name) VALUES (wa,a,'Central');
  INSERT INTO warehouses (id,tenant_id,branch_id,name) VALUES (wa_branch,a,ba,'Kho');
- INSERT INTO warehouses (id,tenant_id,branch_id,name,is_default) VALUES (wa_default,a,ba,true);
+	INSERT INTO warehouses (id,tenant_id,branch_id,name,is_default) VALUES (wa_default,a,ba,'Kho mac dinh',true);
  INSERT INTO warehouses (id,tenant_id,branch_id,name,is_default) VALUES (gen_random_uuid(),a,ba2,'Kho',true);
  IF (SELECT version FROM warehouses WHERE id = wa) <> 1 OR
     (SELECT status FROM warehouses WHERE id = wa) <> 'active' OR
