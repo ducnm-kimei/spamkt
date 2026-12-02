@@ -8,7 +8,11 @@ import { INVENTORY_TABS, visibleTabs } from '@/components/app/nav';
 import type { Me } from '@/lib/auth/use-me';
 import { canViewInventory } from '@/lib/inventory/access';
 
-export function InventoryFrame({ me, children }: Readonly<{ me: Me; children: ReactNode }>) {
+export function InventoryFrame({
+  me,
+  actions,
+  children,
+}: Readonly<{ me: Me; actions?: ReactNode; children: ReactNode }>) {
   const t = useTranslations('inventory');
   const pathname = usePathname();
   const tabs = (canViewInventory(me) ? visibleTabs(INVENTORY_TABS, me) : []).map((tab) => ({
@@ -21,6 +25,7 @@ export function InventoryFrame({ me, children }: Readonly<{ me: Me; children: Re
       eyebrow={t('frame.eyebrow')}
       title={t('frame.title')}
       description={t('frame.description')}
+      actions={actions}
       tabsLabel={t('frame.tabsLabel')}
       tabs={tabs}
       current={pathname}

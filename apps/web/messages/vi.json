@@ -2923,7 +2923,92 @@
       "generic": "Đã xảy ra lỗi. Vui lòng thử lại."
     },
     "products": {
-      "pending": "Đang xây dựng"
+      "caption": "Danh sách sản phẩm",
+      "loading": "Đang tải sản phẩm…",
+      "loadError": "Không tải được dữ liệu.",
+      "lowStock": "Sắp hết hàng",
+      "noCategory": "—",
+      "columns": {
+        "code": "Mã",
+        "name": "Tên",
+        "category": "Nhóm",
+        "kind": "Loại",
+        "baseUnit": "Đơn vị gốc và quy đổi",
+        "status": "Trạng thái",
+        "actions": "Thao tác"
+      },
+      "kind": { "retail": "Bán lẻ", "consumable": "Tiêu hao" },
+      "status": { "active": "Đang dùng", "archived": "Đã lưu trữ" },
+      "filters": {
+        "search": "Tên hoặc mã",
+        "allKinds": "Tất cả loại",
+        "allStatuses": "Tất cả trạng thái",
+        "apply": "Áp dụng",
+        "clear": "Xóa bộ lọc"
+      },
+      "actions": {
+        "create": "Thêm sản phẩm",
+        "edit": "Sửa",
+        "archive": "Lưu trữ",
+        "restore": "Mở lại",
+        "editNamed": "Sửa {name}",
+        "archiveNamed": "Lưu trữ {name}",
+        "restoreNamed": "Mở lại {name}",
+        "cancel": "Hủy",
+        "save": "Lưu",
+        "saving": "Đang lưu…",
+        "reload": "Tải lại",
+        "retry": "Thử lại",
+        "loadMore": "Xem thêm"
+      },
+      "form": {
+        "createTitle": "Thêm sản phẩm",
+        "editTitle": "Sửa sản phẩm",
+        "description": "Thông tin danh mục và đơn vị quy đổi của sản phẩm.",
+        "code": "Mã sản phẩm",
+        "name": "Tên sản phẩm",
+        "category": "Nhóm",
+        "kind": "Loại",
+        "baseUnit": "Đơn vị gốc",
+        "units": "Đơn vị quy đổi",
+        "unitName": "Tên đơn vị {number}",
+        "factor": "Hệ số {number}",
+        "addUnit": "Thêm đơn vị",
+        "removeUnit": "Xóa dòng",
+        "removeUnitNamed": "Xóa dòng quy đổi {number}",
+        "conversionHint": "Nhập tên đơn vị và hệ số để xem quy đổi.",
+        "unitsHint": "Tối đa {max} đơn vị. Khi lưu, toàn bộ quy đổi được thay thế; phiếu cũ không thay đổi.",
+        "immutableHint": "Mã và loại sản phẩm không đổi sau khi tạo.",
+        "baseUnitLockedHint": "Đơn vị gốc được giữ nguyên vì sản phẩm đã có sổ kho. Bạn vẫn có thể sửa thông tin khác."
+      },
+      "validation": {
+        "code": "Mã sản phẩm phải có từ 1 đến 40 ký tự.",
+        "name": "Tên sản phẩm phải có từ 1 đến 200 ký tự.",
+        "category": "Nhóm không quá 60 ký tự.",
+        "kind": "Vui lòng chọn loại sản phẩm.",
+        "baseUnit": "Đơn vị gốc phải có từ 1 đến 20 ký tự.",
+        "unitName": "Tên đơn vị phải có từ 1 đến 20 ký tự.",
+        "unitFactor": "Hệ số phải là số thập phân lớn hơn 0, tối đa 6 chữ số thập phân và không quá 99999999.999999.",
+        "unitDuplicate": "Tên đơn vị quy đổi không được trùng nhau hoặc trùng đơn vị gốc.",
+        "unitsMax": "Chỉ được thêm tối đa 20 đơn vị quy đổi."
+      },
+      "archive": {
+        "title": "Lưu trữ sản phẩm?",
+        "description": "Lưu trữ {name}? Lịch sử kho vẫn được giữ lại. Bạn có thể mở lại sản phẩm sau.",
+        "confirm": "Xác nhận lưu trữ"
+      },
+      "empty": {
+        "title": "Chưa có sản phẩm",
+        "body": "Danh mục sản phẩm của spa sẽ xuất hiện tại đây.",
+        "filtered": "Không có kết quả phù hợp.",
+        "filteredBody": "Thử thay đổi hoặc xóa bộ lọc để xem sản phẩm."
+      },
+      "success": {
+        "created": "Đã thêm sản phẩm.",
+        "updated": "Đã lưu sản phẩm.",
+        "archived": "Đã lưu trữ sản phẩm.",
+        "restored": "Đã mở lại sản phẩm."
+      }
     }
   },
   "customers": {
