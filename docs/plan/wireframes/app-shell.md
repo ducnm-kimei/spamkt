@@ -57,7 +57,7 @@ Mục đích: khung chung của mọi màn sau đăng nhập trên host của sp
 ```
 
 9. Topbar 65 px, chừa `env(safe-area-inset-top)`; tìm kiếm thu thành icon (theo Q-34).
-10. Thanh điều hướng dưới cố định, chừa `env(safe-area-inset-bottom)`, vùng bấm ≥ 44 px: "Chat" (chấm khi có tin chưa đọc), "Khách" (từ S3-18), "Lịch" (từ S4; mở "Lịch của tôi" tại `/lich-cua-toi`, S5), "Thêm". Demo có "Sản phẩm": **không** dùng (kho không có giao diện Phase 1, `ui-demo-gap.md` C-2).
+10. Thanh điều hướng dưới cố định, chừa `env(safe-area-inset-bottom)`, vùng bấm ≥ 44 px: "Chat" (chấm khi có tin chưa đọc), "Khách" (từ S3-18), "Lịch" (từ S4; mở "Lịch của tôi" tại `/lich-cua-toi`, S5), "Thêm". S8: "Sản phẩm & kho" nằm trong "Thêm" theo quyền, không thêm nút dưới; xem `inventory.md`.
 
 ## "Thêm" và hộp thoại trên mobile: bottom sheet
 
@@ -90,6 +90,7 @@ Mọi hộp thoại (`Dialog`) dưới 760 px thành sheet: bo trên 20 px, than
 | Lịch hẹn | `/lich-hen` | `appointment.view` | S4 |
 | Lịch làm việc | `/lich-lam-viec` | `shift.view` | S5 |
 | Campaign chăm sóc | `/campaign` | `campaign.create` hoặc `campaign.approve`, và gói có `campaign` | S6 |
+| Sản phẩm & kho | `/kho` | Gói có `inventory` và ít nhất một trong `inventory.view`, `inventory.manage`, `inventory.consume`; chỉ `consume` (KTV) thì ẩn menu, chỉ nút "Xuất vật tư" ở lịch hẹn | S8 |
 | Nhân viên & quyền | `/nhan-vien` (tab), `/vai-tro` (tab) | `user.manage` hoặc `role.manage` | S1 |
 | Báo cáo | `/bao-cao` | `report.view` | S5 |
 | Nhật ký hoạt động | `/cai-dat/nhat-ky` | `audit.view` | S1 |
@@ -98,7 +99,7 @@ Mọi hộp thoại (`Dialog`) dưới 760 px thành sheet: bo trên 20 px, than
 Mục Campaign (S6) ẩn khỏi menu khi gói của tenant không có `campaign`; gọi thẳng `/campaign` hoặc API thì server trả 403 `CAMPAIGN_DISABLED` (màn hình báo "Gói hiện tại chưa có Campaign").
 
 
-Tên mục theo Q-31 (đề xuất chữ của demo). Tổng quan rút gọn theo Q-29 (a); Báo cáo theo Q-30 (a). Thẻ và menu chỉ hiện khi có quyền, server lọc theo phạm vi. Số “Cần xử lý” trên mục Lịch hẹn chỉ dành cho `appointment.approve` và được tính trong phạm vi lịch xem được (US-BKG-21). Trên mobile, mục dưới “Lịch” mở “Lịch của tôi”; “Lịch hẹn” và “Lịch làm việc” vẫn có trong “Thêm” theo quyền. Không có mục "Sản phẩm & kho" ở Phase 1.
+Tên mục theo Q-31 (đề xuất chữ của demo). Tổng quan rút gọn theo Q-29 (a); Báo cáo theo Q-30 (a). Thẻ và menu chỉ hiện khi có quyền, server lọc theo phạm vi. Số “Cần xử lý” trên mục Lịch hẹn chỉ dành cho `appointment.approve` và được tính trong phạm vi lịch xem được (US-BKG-21). Trên mobile, mục dưới “Lịch” mở “Lịch của tôi”; “Lịch hẹn” và “Lịch làm việc” vẫn có trong “Thêm” theo quyền. Từ S8, "Sản phẩm & kho" nằm ngay dưới "Campaign chăm sóc" trong nhóm quản lý theo bảng menu.
 
 ## Trạng thái
 

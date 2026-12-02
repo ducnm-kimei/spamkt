@@ -111,6 +111,9 @@ deploy/
 
 Ranh giới module: module chỉ gọi nhau qua service được export; sự kiện xuyên module đi qua outbox. Lint chặn import `zca-js` ngoài `apps/zalo-gateway`.
 
+- Module `inventory` (S8): danh mục, kho, tồn theo lô, phiếu, đơn đặt hàng, định mức và tự trừ qua `appointment.completed`.
+- Job BullMQ `inventory.reconcile` và `inventory.alert`: đối soát tự trừ và cảnh báo kho; envelope có `tenantId`, worker qua `withTenant` (`permissions.md` §7.11, `erd.md` quyết định 63–64).
+
 ## 4. Multi-tenant và phân quyền
 
 - **Phân giải tenant:** theo `Host` (subdomain `<slug>.<domain gốc>` hoặc tên miền riêng trong `tenant_domains`), cache trong tiến trình có TTL. Chế độ `DEPLOYMENT_MODE=single_tenant` cho bản cài riêng.
