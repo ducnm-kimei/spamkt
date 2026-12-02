@@ -293,7 +293,7 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  END LOOP;
  BEGIN
-  TRUNCATE stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions;
+  TRUNCATE stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements;
   RAISE EXCEPTION 'expected no_truncate rejection';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 

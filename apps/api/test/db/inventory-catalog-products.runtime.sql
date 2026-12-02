@@ -179,7 +179,7 @@ BEGIN
 
   -- Include the child relation so PostgreSQL's FK truncate check does not mask the trigger.
   BEGIN
-   TRUNCATE products, product_units, suppliers;
+    TRUNCATE products, product_units, suppliers, service_material_norms, stock_min_levels, stock_pending_issues, stock_movements;
    RAISE EXCEPTION 'expected no_truncate rejection';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 

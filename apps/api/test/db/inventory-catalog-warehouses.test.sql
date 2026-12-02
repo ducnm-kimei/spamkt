@@ -299,7 +299,7 @@ BEGIN
 
  -- TRUNCATE is blocked by the explicit trigger, even for the table owner.
  BEGIN
-  TRUNCATE warehouses, service_material_norm_sets, service_material_norms, inventory_settings, stock_min_levels, stock_documents, stock_pending_issues, stock_pending_issue_resolutions;
+  TRUNCATE warehouses, service_material_norm_sets, service_material_norms, inventory_settings, stock_min_levels, stock_documents, stock_pending_issues, stock_pending_issue_resolutions, stock_movements;
   RAISE EXCEPTION 'expected no_truncate rejection';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 

@@ -861,6 +861,28 @@ describe('migrations 0000-0003: tenant tables', () => {
           'reason',
           'tenant_id',
         ]),
+        // S8-04b, migration 0082: append-only stock movements, no server-stamped created_at.
+        ...insert('stock_movements', [
+          'appointment_id',
+          'counted_quantity',
+          'created_by',
+          'document_id',
+          'entered_quantity',
+          'entered_unit',
+          'expiry_date',
+          'id',
+          'kind',
+          'line_no',
+          'lot_code',
+          'pending_issue_id',
+          'product_id',
+          'quantity',
+          'reverses_movement_id',
+          'source',
+          'tenant_id',
+          'unit_factor',
+          'warehouse_id',
+        ]),
         // S6-02a, migration 0066: append-only opt-out history, no created_at.
         ...insert('opt_out_events', [
           'action',
