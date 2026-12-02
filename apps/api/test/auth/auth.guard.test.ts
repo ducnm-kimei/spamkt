@@ -611,6 +611,8 @@ describe('route access metadata', () => {
           'GET /campaigns/:id/history': 'authenticated',
           'GET /campaigns/:id/recipients': 'authenticated',
           'GET /campaigns/:id/enrollments': 'authenticated',
+          'GET /campaigns/:id/report': 'authenticated', // S7-11a
+          'GET /reports/campaigns': 'authenticated',
           'POST /campaigns/:id/cancel': 'authenticated',
           'POST /campaigns/:id/pause': 'authenticated',
           'POST /campaigns/:id/resume': 'authenticated',
@@ -710,6 +712,9 @@ describe('route access metadata', () => {
           'POST /customers/imports': 'permission:customer.import',
           'GET /customers/imports/:id': 'permission:customer.import',
           'POST /customers/imports/:id/confirm': 'permission:customer.import',
+          'POST /customers/exports': 'permission:customer.export', // S7-15c
+          'GET /customers/exports/:id': 'permission:customer.export',
+          'GET /customers/exports/:id/download': 'permission:customer.export',
           'GET /customers/:id': 'permission:customer.view', // S3-10b
           'GET /customers/duplicates': 'permission:customer.view', // S3-11f
           'GET /customers/:id/timeline': 'permission:customer.view', // S3-13a

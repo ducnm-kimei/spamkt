@@ -292,6 +292,7 @@ describe('OpenAPI generation', () => {
       '/campaigns/{id}/pause',
       '/campaigns/{id}/recipients',
       '/campaigns/{id}/reject',
+      '/campaigns/{id}/report', // S7-11a
       '/campaigns/{id}/resume',
       '/campaigns/{id}/schedule',
       '/campaigns/{id}/submit',
@@ -323,6 +324,9 @@ describe('OpenAPI generation', () => {
       '/customer-tags/{id}',
       '/customers', // S3-10a
       '/customers/duplicates', // S3-11f
+      '/customers/exports', // S7-15c
+      '/customers/exports/{id}',
+      '/customers/exports/{id}/download',
       '/customers/imports', // S7-14c/d
       '/customers/imports/template',
       '/customers/imports/{id}',
@@ -386,6 +390,7 @@ describe('OpenAPI generation', () => {
       '/quick-replies/{id}',
       '/readyz',
       '/reports/appointments', // S5-11a
+      '/reports/campaigns', // S7-11a
       '/reports/response-times', // S3-16e
       '/roles', // S1-14b
       '/roles/{id}',
@@ -920,6 +925,7 @@ describe('pagination schemas', () => {
         'UnansweredChatsCardDto',
         // S6 campaign, segment
         'CampaignActionBodyDto',
+        'CampaignBookingsCardDto', // S7-11a/b
         'CampaignDto',
         'CampaignEligibilityExclusionDto',
         'CampaignEligibilityPreviewBodyDto',
@@ -933,9 +939,16 @@ describe('pagination schemas', () => {
         'CampaignRecipientCountsDto',
         'CampaignRecipientDto',
         'CampaignRecipientListDto',
+        'CampaignReportCodeCountDto',
+        'CampaignReportDto',
+        'CampaignReportFailuresDto',
+        'CampaignReportMetricsDto',
+        'CampaignReportSkippedDto',
+        'CampaignReportStepDto',
         'CampaignSettingsDto',
         'CampaignSettingsPatchDto',
         'CampaignStepInputDto',
+        'CampaignTotalsReportDto',
         'CampaignTriggerInputDto',
         'CreateCampaignBodyDto',
         'CreateSegmentBodyDto',
@@ -1212,7 +1225,7 @@ describe('pagination schemas', () => {
       ),
     ).toEqual([]);
     expect(
-      Object.keys(doc.paths).filter((path) => /^\/campaigns.*\/(export|report)(\/|$)/.test(path)),
+      Object.keys(doc.paths).filter((path) => /^\/campaigns.*\/export(\/|$)/.test(path)),
     ).toEqual([]);
     // S7-06f's existing recipient metadata remains part of the mounted read contract.
     const recipient = schema('CampaignRecipientDto');
