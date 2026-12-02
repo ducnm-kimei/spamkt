@@ -319,7 +319,7 @@ cpuset_stop() {
   echo "== cpuset: sprint gate over, CPUs freed" >> "$OUT/cpuset.log"
   return 0
 }
-cleanup() { cpuset_stop; reset_stack; drop_runtime_images; remove_clone; release_lock; }
+cleanup() { cpuset_stop; reset_stack; drop_runtime_images; remove_clone; [ -n "${PRE:-}" ] && rm -rf "$PRE"; release_lock; }
 trap cleanup EXIT
 reset_stack; remove_clone || exit 2
 # A local clone hardlinks the whole object store, so a fetched PR head and the merge base are there without a ref.
@@ -364,7 +364,10 @@ fi
 if [ "${COOK_CI_TIER:-}" = sprint ]; then
   if git -C "$ROOT" show "origin/$BASE_BRANCH:scripts/cpuset-guard.sh" > "$CPUSET_SH" 2>/dev/null || cp scripts/cpuset-guard.sh "$CPUSET_SH" 2>/dev/null; then
     echo "== cpuset: sprint gate $SHORT starts, CPUs split $(date '+%F %T')" >> "$OUT/cpuset.log"
-    if command -v setsid >/dev/null 2>&1; then setsid bash "$CPUSET_SH" watch >> "$OUT/cpuset.log" 2>&1 & else bash "$CPUSET_SH" watch >> "$OUT/cpuset.log" 2>&1 & fi
+    cpuset_mode=normal; [ -n "${COOK_CI_PARALLEL:-}" ] && cpuset_mode=parallel
+    # $$: watch ends itself (and frees) if this run dies without its cleanup (SIGKILL).
+    if command -v setsid >/dev/null 2>&1; then setsid bash "$CPUSET_SH" watch "$cpuset_mode" $$ >> "$OUT/cpuset.log" 2>&1 &
+    else bash "$CPUSET_SH" watch "$cpuset_mode" $$ >> "$OUT/cpuset.log" 2>&1 & fi
     CPUSET_PID=$!
   else
     echo "== cpuset-guard.sh not found: the sprint gate runs without the CPU split"
@@ -388,8 +391,9 @@ test_fast() {
 WEBTEST_MK="$OUT/web-test.mk"
 printf 'web-test:\n\t$(TOOLS_NODEPS) npm test -w apps/web\n' > "$WEBTEST_MK"
 # Parallel sprint test step (COOK_CI_PARALLEL=1, see the header). A later step lane 2 already ran leaves PRE/rc.<step> and
-# PRE/<step>.log; the step loop below reports a green one instead of running it again.
-PRE="$OUT/par"; rm -rf "$PRE"
+# PRE/<step>.log; the step loop below reports their result instead of running them again. Per run ($$): a
+# COOK_CI_NOLOCK run beside this one never removes it.
+PRE="$OUT/par-$$"; rm -rf "$PRE"
 PAR_STEPS="web-check web-build build-images smoke-zalo"
 L1_OVERRIDE="$OUT/compose.l1.yaml"
 lane1() { # own project, database, Redis, object storage and ports; lane 2's tools image and node_modules volume
@@ -398,7 +402,8 @@ lane1() { # own project, database, Redis, object storage and ports; lane 2's too
   export COMPOSE_PROJECT_NAME="$PROJECT-l1" COMPOSE_FILE="$COMPOSE_FILE:$L1_OVERRIDE" TOOLS_BUILD=
   export POSTGRES_HOST_PORT=$Q1 REDIS_HOST_PORT=$Q2 S3_HOST_PORT=$Q3 HTTP_HOST_PORT=$Q4 ZALO_HOST_PORT=$Q5
   make test-db || return 1
-  docker compose run --rm tools sh -c 'rm -rf .test-tmp/test-logs-l1 && TEST_LOG_DIR=/repo/.test-tmp/test-logs-l1 npx vitest run --project @spamkt/api --project @spamkt/api:serial && node apps/api/test/support/log-scan.mjs .test-tmp/test-logs-l1'
+  # Logs outside .test-tmp: lane 2's test-sql removes the whole .test-tmp while lane 1 is still writing.
+  docker compose run --rm tools sh -c 'rm -rf .test-logs-l1 && TEST_LOG_DIR=/repo/.test-logs-l1 npx vitest run --project @spamkt/api --project @spamkt/api:serial && node apps/api/test/support/log-scan.mjs .test-logs-l1'
 }
 lane2() { # the main project: every other Vitest project, test-sql, test-migrate-gate, then the later sprint steps
   local s rc

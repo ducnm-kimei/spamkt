@@ -252,6 +252,7 @@ hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the
 	bash scripts/workflow-stable/oc-backend.test.sh
 	bash scripts/workflow-stable/leader-tick.test.sh
 	bash scripts/workflow-stable/opencode.test.sh
+	bash scripts/cpuset-guard.test.sh
 
 fmt: ## Prettier on maintained code and config
 	$(TOOLS) npm run fmt
