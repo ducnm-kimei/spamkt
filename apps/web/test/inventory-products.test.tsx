@@ -1,0 +1,457 @@
+// @vitest-environment jsdom
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import Page from '../app/(main)/(app)/kho/san-pham/page';
+import { LowStockBadge } from '../components/inventory/low-stock-badge';
+import { ProductsTab } from '../components/inventory/products-tab';
+import type { Me } from '../lib/auth/use-me';
+import type { Product } from '../lib/inventory/products';
+import {
+  json,
+  mockApi,
+  ownerMe,
+  polyfillDialog,
+  problem,
+  renderScreen,
+  uid,
+  type Call,
+} from './helpers/api-harness';
+
+vi.mock('next/navigation', () => ({ usePathname: () => '/kho/san-pham' }));
+
+const ALL = { all: true, branchIds: [], own: false, assigned: false };
+const owner: Me = {
+  ...ownerMe,
+  memberships: [{ branch: null, role: { ...ownerMe.memberships[0]!.role, systemKey: 'owner' } }],
+  permissions: { 'inventory.view': ALL, 'inventory.manage': ALL },
+};
+const product: Product = {
+  id: uid(40),
+  code: 'VT01',
+  name: 'Tinh chất',
+  category: 'Da',
+  kind: 'consumable',
+  baseUnit: 'ống',
+  units: [{ id: uid(41), name: 'hộp', factor: '10' }],
+  status: 'active',
+  version: 7,
+  archivedAt: null,
+  createdAt: '2026-12-01T00:00:00Z',
+  updatedAt: '2026-12-01T00:00:00Z',
+};
+const archived: Product = {
+  ...product,
+  id: uid(42),
+  code: 'BL01',
+  name: 'Kem dưỡng',
+  kind: 'retail',
+  status: 'archived',
+  baseUnit: 'chai',
+  units: [],
+};
+const page = (items: Product[] = [product, archived], nextCursor: string | null = null) =>
+  json({ items, nextCursor });
+
+function setup(
+  options: {
+    me?: Me;
+    list?: (call: Call) => Response;
+    write?: (call: Call) => Response | Promise<Response>;
+    detail?: () => Response;
+  } = {},
+) {
+  return mockApi((call) => {
+    if (call.path === '/me') return json(options.me ?? owner);
+    if (call.path === '/inventory/warehouses') return json({ items: [], nextCursor: null });
+    if (call.path === '/inventory/products' && call.method === 'GET')
+      return options.list?.(call) ?? page();
+    if (call.path === `/inventory/products/${product.id}` && call.method === 'GET')
+      return options.detail?.() ?? json(product);
+    if (call.path.startsWith('/inventory/products') && call.method !== 'GET')
+      return options.write?.(call) ?? json(product);
+    return undefined;
+  });
+}
+const writes = (calls: Call[]) => calls.filter((call) => call.method !== 'GET');
+const lists = (calls: Call[]) =>
+  calls.filter((call) => call.path === '/inventory/products' && call.method === 'GET');
+const table = () => within(screen.getByRole('table', { name: 'Danh sách sản phẩm' }));
+async function loaded() {
+  await screen.findByRole('table', { name: 'Danh sách sản phẩm' });
+}
+async function openCreate(user: ReturnType<typeof userEvent.setup>) {
+  await loaded();
+  await user.click(screen.getAllByRole('button', { name: 'Thêm sản phẩm' })[0]!);
+  const dialog = within(screen.getByRole('dialog', { name: 'Thêm sản phẩm' }));
+  await user.type(dialog.getByLabelText('Mã sản phẩm'), 'VT02');
+  await user.type(dialog.getByLabelText('Tên sản phẩm'), 'Bông');
+  await user.type(dialog.getByLabelText('Đơn vị gốc'), 'miếng');
+  return dialog;
+}
+async function openEdit(user: ReturnType<typeof userEvent.setup>) {
+  await loaded();
+  await user.click(table().getByRole('button', { name: 'Sửa Tinh chất' }));
+  return within(screen.getByRole('dialog', { name: 'Sửa sản phẩm' }));
+}
+
+beforeEach(polyfillDialog);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('inventory products', () => {
+  it('renders the gated products route with header action, table caption, units and mobile cards', async () => {
+    setup();
+    renderScreen(<Page />);
+    await loaded();
+    expect(screen.getByRole('heading', { level: 1, name: 'Sản phẩm & kho' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Thêm sản phẩm' }).closest('main')).toBeTruthy();
+    expect(table().getByText('1 hộp = 10 ống')).toBeTruthy();
+    expect(table().getByText('Đang dùng')).toBeTruthy();
+    expect(table().getByText('Đã lưu trữ')).toBeTruthy();
+    expect(
+      within(screen.getByRole('list', { name: 'Danh sách sản phẩm' })).getByRole('heading', {
+        name: 'Tinh chất',
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByText('Sắp hết hàng')).toBeNull();
+  });
+
+  it('submits q/kind/status, limits pages to 50, and keeps filters with the next cursor', async () => {
+    const user = userEvent.setup();
+    const calls = setup({
+      list: (call) =>
+        new URLSearchParams(call.search).has('cursor') ? page([archived]) : page([product], 'c1'),
+    });
+    renderScreen(<ProductsTab me={owner} />);
+    await loaded();
+    expect(new URLSearchParams(lists(calls)[0]!.search).get('status')).toBe('active');
+    await user.type(screen.getByRole('searchbox', { name: 'Tên hoặc mã' }), ' tinh ');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Loại' }), 'consumable');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Trạng thái' }), 'all');
+    expect(lists(calls)).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: 'Áp dụng' }));
+    await waitFor(() => expect(lists(calls)).toHaveLength(2));
+    await user.click(await screen.findByRole('button', { name: 'Xem thêm' }));
+    await waitFor(() => expect(lists(calls)).toHaveLength(3));
+    expect(Object.fromEntries(new URLSearchParams(lists(calls)[2]!.search))).toEqual({
+      limit: '50',
+      status: 'all',
+      q: 'tinh',
+      kind: 'consumable',
+      cursor: 'c1',
+    });
+    expect(table().getByText('Tinh chất')).toBeTruthy();
+    expect(table().getByText('Kem dưỡng')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Xóa bộ lọc' }));
+    await waitFor(() => expect(screen.getByRole('searchbox').getAttribute('value')).toBe(''));
+  });
+
+  it.each(['view', 'branch', 'all'] as const)(
+    'only exposes writes to manage-all, including custom roles (%s)',
+    async (scope) => {
+      const me: Me = {
+        ...owner,
+        isOwner: false,
+        permissions:
+          scope === 'view'
+            ? { 'inventory.view': ALL }
+            : {
+                'inventory.manage': {
+                  ...ALL,
+                  all: scope === 'all',
+                  branchIds: scope === 'branch' ? [uid(2)] : [],
+                },
+              },
+      };
+      const calls = setup({ me });
+      renderScreen(<ProductsTab me={me} />);
+      await loaded();
+      for (const name of [
+        'Thêm sản phẩm',
+        'Sửa Tinh chất',
+        'Lưu trữ Tinh chất',
+        'Mở lại Kem dưỡng',
+      ]) {
+        expect(screen.queryAllByRole('button', { name }).length > 0).toBe(scope === 'all');
+      }
+      expect(writes(calls)).toHaveLength(0);
+    },
+  );
+
+  it('creates with the complete unit set and suggests categories from loaded products', async () => {
+    const user = userEvent.setup();
+    const calls = setup();
+    renderScreen(<ProductsTab me={owner} />);
+    const dialog = await openCreate(user);
+    expect(dialog.getByLabelText('Nhóm').getAttribute('list')).toBeTruthy();
+    expect(
+      (dialog.getByLabelText('Nhóm') as HTMLInputElement).list?.querySelector('option')?.value,
+    ).toBe('Da');
+    await user.type(dialog.getByLabelText('Nhóm'), 'Vật tư');
+    await user.click(dialog.getByRole('button', { name: 'Thêm đơn vị' }));
+    await user.type(dialog.getByLabelText('Tên đơn vị 1'), 'túi');
+    await user.type(dialog.getByLabelText('Hệ số 1'), '50.000001');
+    expect(dialog.getByText('1 túi = 50.000001 miếng')).toBeTruthy();
+    await user.click(dialog.getByRole('button', { name: 'Lưu' }));
+    await screen.findByText('Đã thêm sản phẩm.');
+    expect(writes(calls)[0]).toMatchObject({
+      method: 'POST',
+      path: '/inventory/products',
+      body: {
+        code: 'VT02',
+        name: 'Bông',
+        category: 'Vật tư',
+        kind: 'consumable',
+        baseUnit: 'miếng',
+        units: [{ name: 'túi', factor: '50.000001' }],
+      },
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(lists(calls).length).toBeGreaterThan(1);
+  });
+
+  it('edits with expectedVersion and replaces removed conversion units with an empty set', async () => {
+    const user = userEvent.setup();
+    const calls = setup();
+    renderScreen(<ProductsTab me={owner} />);
+    const dialog = await openEdit(user);
+    expect((dialog.getByLabelText('Mã sản phẩm') as HTMLInputElement).disabled).toBe(true);
+    expect((dialog.getByLabelText('Loại') as HTMLSelectElement).disabled).toBe(true);
+    await user.clear(dialog.getByLabelText('Tên sản phẩm'));
+    await user.type(dialog.getByLabelText('Tên sản phẩm'), 'Tinh chất mới');
+    await user.clear(dialog.getByLabelText('Nhóm'));
+    await user.click(dialog.getByRole('button', { name: 'Xóa dòng quy đổi 1' }));
+    await user.click(dialog.getByRole('button', { name: 'Lưu' }));
+    await screen.findByText('Đã lưu sản phẩm.');
+    expect(writes(calls)[0]).toMatchObject({
+      method: 'PATCH',
+      path: `/inventory/products/${product.id}`,
+      body: {
+        expectedVersion: 7,
+        name: 'Tinh chất mới',
+        category: null,
+        baseUnit: 'ống',
+        units: [],
+      },
+    });
+    expect(writes(calls)[0]!.body).not.toHaveProperty('code');
+    expect(writes(calls)[0]!.body).not.toHaveProperty('kind');
+  });
+
+  it('requires confirmation to archive and restores archived products', async () => {
+    const user = userEvent.setup();
+    const calls = setup();
+    renderScreen(<ProductsTab me={owner} />);
+    await loaded();
+    await user.click(table().getByRole('button', { name: 'Lưu trữ Tinh chất' }));
+    expect(writes(calls)).toHaveLength(0);
+    const confirmation = within(screen.getByRole('dialog', { name: 'Lưu trữ sản phẩm?' }));
+    await user.click(confirmation.getByRole('button', { name: 'Hủy' }));
+    expect(writes(calls)).toHaveLength(0);
+    await user.click(table().getByRole('button', { name: 'Lưu trữ Tinh chất' }));
+    await user.click(screen.getByRole('button', { name: 'Xác nhận lưu trữ' }));
+    await screen.findByText('Đã lưu trữ sản phẩm.');
+    await user.click(table().getByRole('button', { name: 'Mở lại Kem dưỡng' }));
+    await screen.findByText('Đã mở lại sản phẩm.');
+    expect(writes(calls).map(({ method, path }) => ({ method, path }))).toEqual([
+      { method: 'POST', path: `/inventory/products/${product.id}/archive` },
+      { method: 'POST', path: `/inventory/products/${archived.id}/restore` },
+    ]);
+  });
+
+  it('keeps the archive confirmation open with PURCHASE_ORDER_OPEN', async () => {
+    const user = userEvent.setup();
+    setup({ write: () => problem(409, 'PURCHASE_ORDER_OPEN') });
+    renderScreen(<ProductsTab me={owner} />);
+    await loaded();
+    await user.click(table().getByRole('button', { name: 'Lưu trữ Tinh chất' }));
+    await user.click(screen.getByRole('button', { name: 'Xác nhận lưu trữ' }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect((await dialog.findByRole('alert')).textContent).toBe(
+      'Còn đơn đặt hàng đang mở tham chiếu sản phẩm hoặc kho này.',
+    );
+  });
+
+  it.each([
+    [409, 'PRODUCT_CODE_TAKEN', 'Mã sản phẩm đã được sử dụng.', 'Mã sản phẩm'],
+    [409, 'UNIT_NAME_DUPLICATE', 'Tên đơn vị quy đổi đã tồn tại.', 'Tên đơn vị 1'],
+    [403, 'PERMISSION_DENIED', 'Bạn không có quyền thực hiện thao tác này.', null],
+    [404, 'NOT_FOUND', 'Không tìm thấy dữ liệu.', null],
+  ] as const)(
+    'renders %s %s in Vietnamese without losing the draft',
+    async (status, code, message, field) => {
+      const user = userEvent.setup();
+      setup({ write: () => problem(status, code) });
+      renderScreen(<ProductsTab me={owner} />);
+      const dialog = await openCreate(user);
+      await user.click(dialog.getByRole('button', { name: 'Thêm đơn vị' }));
+      await user.type(dialog.getByLabelText('Tên đơn vị 1'), 'túi');
+      await user.type(dialog.getByLabelText('Hệ số 1'), '50');
+      await user.click(dialog.getByRole('button', { name: 'Lưu' }));
+      expect((await dialog.findByRole('alert')).textContent).toContain(message);
+      expect((dialog.getByLabelText('Tên sản phẩm') as HTMLInputElement).value).toBe('Bông');
+      if (field)
+        await waitFor(() => expect(document.activeElement).toBe(dialog.getByLabelText(field)));
+    },
+  );
+
+  it('preserves a conflicting draft until explicit reload and then uses the new version', async () => {
+    const user = userEvent.setup();
+    let conflict = true;
+    const calls = setup({
+      write: () => (conflict ? problem(409, 'VERSION_CONFLICT') : json(product)),
+      detail: () => json({ ...product, name: 'Bản mới từ máy chủ', version: 8 }),
+    });
+    renderScreen(<ProductsTab me={owner} />);
+    const dialog = await openEdit(user);
+    await user.type(dialog.getByLabelText('Tên sản phẩm'), ' đang nhập');
+    await user.click(dialog.getByRole('button', { name: 'Lưu' }));
+    expect((await dialog.findByRole('alert')).textContent).toContain(
+      'Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.',
+    );
+    expect((dialog.getByLabelText('Tên sản phẩm') as HTMLInputElement).value).toBe(
+      'Tinh chất đang nhập',
+    );
+    await user.type(dialog.getByLabelText('Tên sản phẩm'), ' tiếp');
+    expect(dialog.getByRole('button', { name: 'Tải lại' })).toBeTruthy();
+    expect(
+      calls.filter(
+        (call) => call.path === `/inventory/products/${product.id}` && call.method === 'GET',
+      ),
+    ).toHaveLength(0);
+    await user.click(dialog.getByRole('button', { name: 'Tải lại' }));
+    await waitFor(() =>
+      expect((dialog.getByLabelText('Tên sản phẩm') as HTMLInputElement).value).toBe(
+        'Bản mới từ máy chủ',
+      ),
+    );
+    conflict = false;
+    await user.click(dialog.getByRole('button', { name: 'Lưu' }));
+    await screen.findByText('Đã lưu sản phẩm.');
+    expect(writes(calls).map((call) => call.body.expectedVersion)).toEqual([7, 8]);
+  });
+
+  it('locks the base unit after BASE_UNIT_LOCKED while keeping other edits', async () => {
+    const user = userEvent.setup();
+    const calls = setup({ write: () => problem(409, 'BASE_UNIT_LOCKED') });
+    renderScreen(<ProductsTab me={owner} />);
+    const dialog = await openEdit(user);
+    await user.type(dialog.getByLabelText('Tên sản phẩm'), ' mới');
+    await user.clear(dialog.getByLabelText('Đơn vị gốc'));
+    await user.type(dialog.getByLabelText('Đơn vị gốc'), 'ml');
+    await user.click(dialog.getByRole('button', { name: 'Lưu' }));
+    expect((await dialog.findByRole('alert')).textContent).toBe(
+      'Sản phẩm đã có sổ kho, không đổi được đơn vị gốc.',
+    );
+    const base = dialog.getByLabelText('Đơn vị gốc') as HTMLInputElement;
+    expect(base.disabled).toBe(true);
+    expect(base.value).toBe('ống');
+    expect((dialog.getByLabelText('Tên sản phẩm') as HTMLInputElement).value).toBe('Tinh chất mới');
+    await user.click(dialog.getByRole('button', { name: 'Lưu' }));
+    await waitFor(() => expect(writes(calls)).toHaveLength(2));
+    expect(writes(calls)[1]!.body.baseUnit).toBe('ống');
+  });
+
+  it('focuses the first invalid input and does not send an invalid form', async () => {
+    const user = userEvent.setup();
+    const calls = setup();
+    renderScreen(<ProductsTab me={owner} />);
+    await loaded();
+    await user.click(screen.getByRole('button', { name: 'Thêm sản phẩm' }));
+    const dialog = within(screen.getByRole('dialog'));
+    await user.click(dialog.getByRole('button', { name: 'Lưu' }));
+    await waitFor(() => expect(document.activeElement).toBe(dialog.getByLabelText('Mã sản phẩm')));
+    expect(dialog.getByText('Mã sản phẩm phải có từ 1 đến 40 ký tự.')).toBeTruthy();
+    expect(writes(calls)).toHaveLength(0);
+  });
+
+  it.each([true, false])(
+    'shows the empty state with create only for manage-all (%s)',
+    async (manage) => {
+      const me: Me = {
+        ...owner,
+        permissions: manage ? owner.permissions : { 'inventory.view': ALL },
+      };
+      setup({ list: () => page([]), me });
+      renderScreen(<ProductsTab me={me} />);
+      await screen.findByText('Chưa có sản phẩm');
+      expect(screen.queryAllByRole('button', { name: 'Thêm sản phẩm' }).length > 0).toBe(manage);
+    },
+  );
+
+  it('shows a distinct filtered empty state and clears back to the default list', async () => {
+    const user = userEvent.setup();
+    const calls = setup({
+      list: (call) => (new URLSearchParams(call.search).get('q') ? page([]) : page()),
+    });
+    renderScreen(<ProductsTab me={owner} />);
+    await loaded();
+    await user.type(screen.getByRole('searchbox'), 'không có');
+    await user.click(screen.getByRole('button', { name: 'Áp dụng' }));
+    await screen.findByText('Không có kết quả phù hợp.');
+    expect(screen.queryByText('Chưa có sản phẩm')).toBeNull();
+    await user.click(screen.getAllByRole('button', { name: 'Xóa bộ lọc' }).at(-1)!);
+    await loaded();
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('');
+    await waitFor(() =>
+      expect(new URLSearchParams(lists(calls).at(-1)!.search).get('q')).toBeNull(),
+    );
+  });
+
+  it('shows skeletons and disables create until products load', async () => {
+    let finish: ((response: Response) => void) | undefined;
+    mockApi((call) =>
+      call.path === '/inventory/products'
+        ? new Promise<Response>((resolve) => {
+            finish = resolve;
+          })
+        : undefined,
+    );
+    renderScreen(<ProductsTab me={owner} />);
+    expect(screen.getByRole('status', { name: 'Đang tải sản phẩm…' })).toBeTruthy();
+    expect(
+      (screen.getByRole('button', { name: 'Thêm sản phẩm' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
+    finish!(page());
+    await loaded();
+  });
+
+  it('keeps filters and retries after a list failure', async () => {
+    const user = userEvent.setup();
+    let fail = false;
+    const calls = setup({ list: () => (fail ? problem(500, 'INTERNAL') : page()) });
+    renderScreen(<ProductsTab me={owner} />);
+    await loaded();
+    fail = true;
+    await user.type(screen.getByRole('searchbox'), 'Tinh');
+    await user.click(screen.getByRole('button', { name: 'Áp dụng' }));
+    await screen.findByText('Không tải được dữ liệu.');
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('Tinh');
+    fail = false;
+    await user.click(screen.getByRole('button', { name: 'Thử lại' }));
+    await loaded();
+    expect(new URLSearchParams(lists(calls).at(-1)!.search).get('q')).toBe('Tinh');
+  });
+
+  it.each([
+    [403, 'PERMISSION_DENIED', 'Bạn không có quyền thực hiện thao tác này.'],
+    [404, 'NOT_FOUND', 'Không tìm thấy dữ liệu.'],
+  ] as const)('renders a list %s in Vietnamese', async (status, code, message) => {
+    setup({ list: () => problem(status, code) });
+    renderScreen(<ProductsTab me={owner} />);
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+  });
+});
+
+describe('LowStockBadge', () => {
+  it.each([undefined, false, true])('only renders an explicit true value (%s)', (lowStock) => {
+    renderScreen(<LowStockBadge lowStock={lowStock} />);
+    expect(screen.queryByText('Sắp hết hàng') !== null).toBe(lowStock === true);
+    if (lowStock) expect(screen.getByText('Sắp hết hàng').className).toContain('bg-warning-soft');
+  });
+});
