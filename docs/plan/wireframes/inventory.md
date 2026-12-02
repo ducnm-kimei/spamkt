@@ -83,16 +83,24 @@ Route `/kho` mở tab đầu tiên được phép (mặc định Sản phẩm). 
 ```text
 +------------------------------------------------------------------------+
 | [5] Kho [Q.1 - Kho vật tư v]     Sản phẩm [Tên/mã…           ]           |
+| [Cấu hình mức tối thiểu]                                               |
 | Kho  | Sản phẩm | Lô   | Hạn        | Tồn | Tối thiểu | Trạng thái      |
 | Q.1  | VT01     | L01  | 15/12/2026 | 12  | [20] [Lưu] | Sắp hết      |
 | Q.1  | VT01     | L02  | 01/11/2027 |  5  | 20         | Sắp hết      |
+| Q.1  | VT02     | —    | —          |  0  | 10         | Sắp hết      |
 | L01 còn có huy hiệu: Sắp hết hạn.                                      |
 | Tồn kho = tổng phiếu nhập/xuất; không sửa trực tiếp số tồn.             |
 | [Sổ cái]                                                [Xem thêm]    |
+| Cấu hình mức tối thiểu · Kho Q.1                                       |
+| Sản phẩm [Tên/mã v]   Mức [10]               [Lưu] [Bỏ mức]             |
 +------------------------------------------------------------------------+
 ```
 
-[5] Mỗi hàng một kho × sản phẩm × lô, lượng theo đơn vị gốc; không lô/không hạn hiện “—”. Mức tối thiểu là của **kho × sản phẩm**, lặp để tham chiếu, sửa tại một hàng cập nhật mọi lô của cặp đó; đánh giá Sắp hết theo tổng các lô, không so riêng từng lô. Nhãn Đủ/Sắp hết/Sắp hết hạn/Hết hạn có chữ, có thể đồng thời thiếu và gần hết hạn. Mốc hạn theo ngày Việt Nam, ngưỡng từ cài đặt. Chỉ `inventory.manage` phủ kho sửa mức tối thiểu tại chỗ; `branch` không có kho tổng. “Sổ cái” mở lịch sử đã lọc kho/sản phẩm, không có ô ghi đè tồn.
+[5] Các hàng tồn theo kho × sản phẩm × lô, lượng theo đơn vị gốc; không lô/không hạn hiện “—”. Mức tối thiểu là của **kho × sản phẩm**, lặp để tham chiếu, sửa tại một hàng cập nhật mọi lô của cặp đó; đánh giá Sắp hết theo tổng các lô, không so riêng từng lô. Nhãn Đủ/Sắp hết/Sắp hết hạn/Hết hạn có chữ, có thể đồng thời thiếu và gần hết hạn. Mốc hạn theo ngày Việt Nam, ngưỡng từ cài đặt. Chỉ `inventory.manage` phủ kho sửa mức tối thiểu tại chỗ; `branch` không có kho tổng. “Sổ cái” mở lịch sử đã lọc kho/sản phẩm, không có ô ghi đè tồn.
+
+**Thiết lập ban đầu:** nút “Cấu hình mức tối thiểu” hiện khi có `inventory.manage` phủ kho đã chọn, kể cả kho chưa có dòng tồn/lô nào. Nút mở hộp chọn sản phẩm từ toàn bộ danh mục hợp lệ của spa, tìm tên/mã, không giới hạn vào sản phẩm đã có tồn/lô tại kho; nhập `min_quantity >= 0` theo đơn vị gốc. “Lưu” tạo/cập nhật cấu hình, “Bỏ mức” xóa riêng cấu hình đã có; cả hai kiểm quyền phủ kho. Chỉ lưu/xóa bản ghi `stock_min_levels` theo `(tenant_id, warehouse_id, product_id)`, không tạo dòng `stock_balances`, phiếu/dòng sổ hay lô để thiết lập mức.
+
+Sản phẩm có cấu hình nhưng chưa có dòng tồn vẫn hiện một dòng tổng hợp **chỉ trên UI** như VT02: tồn 0, mức đã cấu hình, lô/hạn “—”; đây không phải dòng tồn/lô được tạo trong DB. Cảnh báo dưới mức bắt đầu từ `stock_min_levels`, `LEFT JOIN stock_balances`, tính tổng tồn bằng `COALESCE(SUM(quantity), 0)` rồi so `< min_quantity` theo ERD quyết định 64: bao gồm sản phẩm chưa có dòng tồn (tồn 0), không đợi nhập kho lần đầu. Bỏ mức không thay đổi tồn hay lịch sử phiếu.
 
 ## Phiếu kho
 
@@ -241,7 +249,7 @@ Route `/kho` mở tab đầu tiên được phép (mặc định Sản phẩm). 
 ```text
 +--------------------------------------------------------------------+
 | [20] Chi tiết lịch hẹn LH0123 / Lịch của tôi                         |
-| Đang làm · Tự trừ: Cần xử lý                      [Xuất vật tư]     |
+| Hoàn thành · Tự trừ: Cần xử lý                    [Xuất vật tư]     |
 | Xuất vật tư LH0123                                             [X] |
 | Kho của cơ sở [Q.1 - Kho vật tư v]                                 |
 | Vật tư định mức | Số lượng | Đơn vị gốc | Lô + Hạn dùng             |
