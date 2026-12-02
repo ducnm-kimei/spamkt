@@ -51,11 +51,11 @@ BEGIN
   RAISE EXCEPTION 'stock_movements constraints are %', got;
  END IF;
  SELECT count(*) INTO n FROM pg_index WHERE indrelid = 'public.stock_movements'::regclass;
- IF n <> 9 THEN RAISE EXCEPTION 'stock_movements has % indexes, expected 9', n; END IF;
+ IF n <> 10 THEN RAISE EXCEPTION 'stock_movements has % indexes, expected 10', n; END IF;
  SELECT string_agg(i.relname, ',' ORDER BY i.relname COLLATE "C") INTO got
   FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid
   WHERE x.indrelid = 'public.stock_movements'::regclass;
- IF got IS DISTINCT FROM 'stock_movements_auto_deduct_key,stock_movements_document_line_key,stock_movements_kind_idx,stock_movements_pkey,stock_movements_product_idx,stock_movements_retry_key,stock_movements_reverses_key,stock_movements_tenant_id_id_key,stock_movements_warehouse_idx' THEN
+ IF got IS DISTINCT FROM 'stock_movements_auto_deduct_key,stock_movements_document_line_key,stock_movements_kind_idx,stock_movements_pkey,stock_movements_product_idx,stock_movements_retry_key,stock_movements_reverses_key,stock_movements_stocktake_key,stock_movements_tenant_id_id_key,stock_movements_warehouse_idx' THEN
   RAISE EXCEPTION 'stock_movements indexes are %',got;
  END IF;
  SELECT string_agg(tgname, ',' ORDER BY tgname COLLATE "C") INTO got FROM pg_trigger

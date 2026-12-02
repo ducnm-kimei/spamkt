@@ -6,7 +6,8 @@ DECLARE
  a uuid := gen_random_uuid(); b uuid := gen_random_uuid(); ua uuid := gen_random_uuid(); ub uuid := gen_random_uuid();
  pa uuid := gen_random_uuid(); pb uuid := gen_random_uuid(); wa uuid := gen_random_uuid(); wa2 uuid := gen_random_uuid(); wb uuid := gen_random_uuid();
  receipt uuid := gen_random_uuid(); issue uuid := gen_random_uuid(); transfer uuid := gen_random_uuid(); reversal uuid := gen_random_uuid(); disposal uuid := gen_random_uuid();
- take1 uuid := gen_random_uuid(); take2 uuid := gen_random_uuid(); take3 uuid := gen_random_uuid(); unknown_doc uuid := gen_random_uuid();
+ take1 uuid := gen_random_uuid(); take2 uuid := gen_random_uuid(); take_zero uuid := gen_random_uuid(); take3 uuid := gen_random_uuid();
+ take_empty_lot uuid := gen_random_uuid(); take_duplicate uuid := gen_random_uuid(); lot_receipt uuid := gen_random_uuid(); unknown_doc uuid := gen_random_uuid();
  issue_movement uuid := gen_random_uuid(); row_count int; got text; detail text; state text; constraint_name text; role_name text;
  expected_policy constant text := 'tenant_isolation:*:true:{-}:(tenant_id = (current_setting(''app.tenant_id''::text))::uuid):(tenant_id = (current_setting(''app.tenant_id''::text))::uuid)';
 BEGIN
@@ -68,6 +69,11 @@ BEGIN
    AND tgname='apply' AND tgfoid='public.stock_movements_apply()'::regprocedure) THEN
   RAISE EXCEPTION 'stock movement balance triggers differ';
  END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid='public.stock_movements_stocktake_key'::regclass
+   AND indisunique AND pg_get_expr(indpred,indrelid) LIKE '%kind = ''stocktake''::text%'
+   AND pg_get_indexdef(indexrelid) LIKE '%(tenant_id, document_id, warehouse_id, product_id, lot_code)%') THEN
+  RAISE EXCEPTION 'stocktake key index differs';
+ END IF;
  FOR role_name IN SELECT unnest(ARRAY['public.stock_movements_prepare()','public.stock_movements_apply()']) LOOP
   SELECT count(*) INTO row_count FROM pg_proc p WHERE p.oid=role_name::regprocedure AND p.prosecdef
     AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']::text[] AND pg_get_userbyid(p.proowner)='spa_migrator';
@@ -94,12 +100,16 @@ BEGIN
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'Stock User A','stock-a-'||a||'@example.test');
  INSERT INTO products (id,tenant_id,code,name,kind,base_unit,created_by) VALUES (pa,a,'SA','Stock A','consumable','ea',ua);
  INSERT INTO warehouses (id,tenant_id,name) VALUES (wa,a,'Stock A1'),(wa2,a,'Stock A2');
-  INSERT INTO stock_documents (id,tenant_id,code,kind,source,warehouse_id,dest_warehouse_id,actor_kind,created_by) VALUES
+ INSERT INTO stock_documents (id,tenant_id,code,kind,source,warehouse_id,dest_warehouse_id,actor_kind,created_by) VALUES
   (receipt,a,'SA-1','receipt','manual',wa,NULL,'user',ua), (issue,a,'SA-2','consumption','manual',wa,NULL,'user',ua),
   (transfer,a,'SA-3','transfer','manual',wa,wa2,'user',ua), (reversal,a,'SA-4','reversal','manual',wa,NULL,'user',ua),
   (disposal,a,'SA-5','disposal','manual',wa,NULL,'user',ua), (take1,a,'SA-6','stocktake','manual',wa,NULL,'user',ua),
   (take2,a,'SA-7','stocktake','manual',wa,NULL,'user',ua), (take3,a,'SA-8','stocktake','manual',wa,NULL,'user',ua),
-   (unknown_doc,a,'SA-9','consumption','manual',wa,NULL,'user',ua);
+   (unknown_doc,a,'SA-9','consumption','manual',wa,NULL,'user',ua),
+   (take_zero,a,'SA-10','stocktake','manual',wa,NULL,'user',ua),
+   (take_empty_lot,a,'SA-11','stocktake','manual',wa,NULL,'user',ua),
+   (take_duplicate,a,'SA-12','stocktake','manual',wa,NULL,'user',ua),
+   (lot_receipt,a,'SA-13','receipt','manual',wa,NULL,'user',ua);
 
   BEGIN
    INSERT INTO stock_lots (tenant_id,product_id,lot_code) VALUES (a,pa,'');
@@ -145,13 +155,43 @@ BEGIN
   VALUES (gen_random_uuid(),a,take2,1,wa,pa,'stocktake','manual',99,6,'L','2031-06-01','ea',6,1,ua);
  IF (SELECT quantity FROM stock_movements WHERE document_id=take2)<>4 THEN RAISE EXCEPTION 'stocktake positive delta not calculated'; END IF;
  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,counted_quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
-  VALUES (gen_random_uuid(),a,take2,2,wa,pa,'stocktake','manual',99,6,'L','2031-06-01','ea',6,1,ua);
- IF (SELECT count(*) FROM stock_movements WHERE document_id=take2)<>1 OR
+  VALUES (gen_random_uuid(),a,take_zero,1,wa,pa,'stocktake','manual',99,6,'L','2031-06-01','ea',6,1,ua);
+ IF EXISTS (SELECT 1 FROM stock_movements WHERE document_id=take_zero) OR
     (SELECT quantity FROM stock_balances WHERE tenant_id=a AND warehouse_id=wa AND product_id=pa AND lot_code='L')<>6 THEN RAISE EXCEPTION 'zero stocktake delta was stored'; END IF;
  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,counted_quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
   VALUES (gen_random_uuid(),a,take3,1,wa,pa,'stocktake','manual',99,5,'NEW','2032-01-01','ea',5,1,ua);
  IF (SELECT quantity FROM stock_balances WHERE tenant_id=a AND warehouse_id=wa AND product_id=pa AND lot_code='NEW')<>5 OR
     NOT EXISTS (SELECT 1 FROM stock_lots WHERE tenant_id=a AND product_id=pa AND lot_code='NEW') THEN RAISE EXCEPTION 'new stocktake key was not initialized'; END IF;
+
+  -- A zero-count new lot creates neither a ledger row nor lot metadata; a later receipt owns its expiry.
+  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,counted_quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
+   VALUES (gen_random_uuid(),a,take_empty_lot,1,wa,pa,'stocktake','manual',99,0,'EMPTY','2099-12-31','ea',0,1,ua);
+  IF EXISTS (SELECT 1 FROM stock_movements WHERE document_id=take_empty_lot) OR
+     EXISTS (SELECT 1 FROM stock_lots WHERE tenant_id=a AND product_id=pa AND lot_code='EMPTY') THEN
+   RAISE EXCEPTION 'zero-count stocktake persisted a ledger row or lot';
+  END IF;
+  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
+   VALUES (gen_random_uuid(),a,lot_receipt,1,wa,pa,'receipt','manual',1,'EMPTY','2035-01-01','ea',1,1,ua);
+  IF (SELECT expiry_date FROM stock_lots WHERE tenant_id=a AND product_id=pa AND lot_code='EMPTY')<>'2035-01-01'::date OR
+     (SELECT quantity FROM stock_balances WHERE tenant_id=a AND warehouse_id=wa AND product_id=pa AND lot_code='EMPTY')<>1 THEN
+   RAISE EXCEPTION 'receipt after zero-count stocktake did not establish lot expiry';
+  END IF;
+
+  -- Two lines for the same stocktake key in one statement must not apply two stale deltas.
+  SELECT count(*) INTO row_count FROM stock_movements;
+  BEGIN
+   INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,counted_quantity,lot_code,entered_unit,entered_quantity,unit_factor,created_by)
+    VALUES (gen_random_uuid(),a,take_duplicate,1,wa,pa,'stocktake','manual',99,6,'DUP','ea',6,1,ua),
+           (gen_random_uuid(),a,take_duplicate,2,wa,pa,'stocktake','manual',99,6,'DUP','ea',6,1,ua);
+   RAISE EXCEPTION 'expected duplicate stocktake key rejection';
+  EXCEPTION WHEN unique_violation THEN
+   GET STACKED DIAGNOSTICS constraint_name=CONSTRAINT_NAME;
+   IF constraint_name<>'stock_movements_stocktake_key' THEN RAISE EXCEPTION 'duplicate stocktake constraint is %',constraint_name; END IF;
+  END;
+  IF (SELECT count(*) FROM stock_movements)<>row_count OR
+     EXISTS (SELECT 1 FROM stock_balances WHERE tenant_id=a AND warehouse_id=wa AND product_id=pa AND lot_code='DUP') THEN
+   RAISE EXCEPTION 'duplicate stocktake statement left partial changes';
+  END IF;
 
  -- Full depletion retains its row; shortages are atomic and carry the movement line number.
  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)

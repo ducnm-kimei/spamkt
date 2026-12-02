@@ -5644,6 +5644,9 @@ export const stockMovements = pgTable(
     uniqueIndex('stock_movements_reverses_key')
       .on(t.tenantId, t.reversesMovementId)
       .where(sql`${t.reversesMovementId} IS NOT NULL`),
+    uniqueIndex('stock_movements_stocktake_key')
+      .on(t.tenantId, t.documentId, t.warehouseId, t.productId, t.lotCode)
+      .where(sql`${t.kind} = 'stocktake'`),
     index('stock_movements_warehouse_idx').on(
       t.tenantId,
       t.warehouseId,

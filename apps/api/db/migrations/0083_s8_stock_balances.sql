@@ -1,9 +1,10 @@
 -- S8-04c; CLAUDE.md invariants 1 and 9; erd.md §2.4, decision 54.
 -- Stock balances are a ledger projection maintained atomically by movement-only SECURITY DEFINER triggers.
--- FORCE RLS still applies to the migrator; both functions require the matching app.tenant_id context.
--- New tenant tables and ordinary indexes only; no table scan, concurrent index or enum change in the migrator's single transaction.
+-- stock_movements_prepare validates app.tenant_id; apply runs only after prepare and remains under FORCE RLS.
+-- New tenant tables and ordinary indexes; no concurrent index or enum change in the migrator's single transaction.
 -- Rollback before dependent migrations: DROP TRIGGER apply ON stock_movements; DROP TRIGGER prepare ON stock_movements;
--- DROP FUNCTION stock_movements_apply(); DROP FUNCTION stock_movements_prepare(); DROP TABLE stock_balances; DROP TABLE stock_lots.
+-- DROP INDEX stock_movements_stocktake_key; DROP FUNCTION stock_movements_apply(); DROP FUNCTION stock_movements_prepare();
+-- DROP TABLE stock_balances; DROP TABLE stock_lots.
 CREATE TABLE "stock_lots" (
 	"tenant_id" uuid NOT NULL,
 	"product_id" uuid NOT NULL,
@@ -57,6 +58,10 @@ GRANT SELECT ON TABLE "stock_balances" TO spa_app;
 --> statement-breakpoint
 CREATE TRIGGER "no_truncate" BEFORE TRUNCATE ON "public"."stock_balances" FOR EACH STATEMENT EXECUTE FUNCTION "public"."refuse_truncate"();
 --> statement-breakpoint
+CREATE UNIQUE INDEX "stock_movements_stocktake_key" ON "public"."stock_movements"
+	USING btree ("tenant_id", "document_id", "warehouse_id", "product_id", "lot_code")
+	WHERE "kind" = 'stocktake';
+--> statement-breakpoint
 CREATE FUNCTION "public"."stock_movements_prepare"() RETURNS trigger
 	LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -74,16 +79,6 @@ BEGIN
 	-- Trigger names fire alphabetically, so lock the product before preparing any stocktake keys.
 	PERFORM 1 FROM public.products
 	 WHERE tenant_id = NEW."tenant_id" AND id = NEW."product_id" FOR SHARE;
-	IF NEW."lot_code" <> '' THEN
-		INSERT INTO public.stock_lots (tenant_id, product_id, lot_code, expiry_date)
-		VALUES (NEW."tenant_id", NEW."product_id", NEW."lot_code", NEW."expiry_date")
-		ON CONFLICT DO NOTHING;
-		SELECT expiry_date INTO lot_expiry FROM public.stock_lots
-		 WHERE tenant_id = NEW."tenant_id" AND product_id = NEW."product_id" AND lot_code = NEW."lot_code";
-		IF lot_expiry IS DISTINCT FROM NEW."expiry_date" THEN
-			RAISE EXCEPTION 'lot expiry mismatch' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_lots_expiry_match';
-		END IF;
-	END IF;
 	INSERT INTO public.stock_balances (tenant_id, warehouse_id, product_id, lot_code, quantity)
 	VALUES (NEW."tenant_id", NEW."warehouse_id", NEW."product_id", NEW."lot_code", 0)
 	ON CONFLICT (tenant_id, warehouse_id, product_id, lot_code) DO NOTHING;
@@ -93,6 +88,16 @@ BEGIN
 	NEW."quantity" := NEW."counted_quantity" - cur;
 	IF NEW."quantity" = 0 THEN
 		RETURN NULL;
+	END IF;
+	IF NEW."lot_code" <> '' THEN
+		INSERT INTO public.stock_lots (tenant_id, product_id, lot_code, expiry_date)
+		VALUES (NEW."tenant_id", NEW."product_id", NEW."lot_code", NEW."expiry_date")
+		ON CONFLICT DO NOTHING;
+		SELECT expiry_date INTO lot_expiry FROM public.stock_lots
+		 WHERE tenant_id = NEW."tenant_id" AND product_id = NEW."product_id" AND lot_code = NEW."lot_code";
+		IF lot_expiry IS DISTINCT FROM NEW."expiry_date" THEN
+			RAISE EXCEPTION 'lot expiry mismatch' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_lots_expiry_match';
+		END IF;
 	END IF;
 	RETURN NEW;
 END $$;
