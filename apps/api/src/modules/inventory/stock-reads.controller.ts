@@ -69,6 +69,19 @@ const dated = (kinds: readonly string[]) =>
 @Controller('inventory')
 export class StockReadsController {
   constructor(@Inject(StockReadsService) private readonly svc: StockReadsService) {}
+  @Get('alerts')
+  @read()
+  @page()
+  @ApiQuery({
+    name: 'kind',
+    required: false,
+    schema: { type: 'string', enum: [...shared.ALERT_LIST_KINDS], default: 'low_stock' },
+  })
+  @ApiOperation({ operationId: 'listInventoryAlerts' })
+  @response(shared.alertPageSchema)
+  alerts(@Req() req: Request, @Query() query: unknown) {
+    return guarded(this.svc.alerts(actorOf(req), query));
+  }
   @Get('balances')
   @read()
   @page()

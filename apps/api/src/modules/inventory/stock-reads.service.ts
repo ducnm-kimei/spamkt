@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { Tx } from '../../platform/db/index.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import * as access from './inventory-access.js';
+import * as alerts from './inventory-alerts.repository.js';
 import { requireInventoryEnabled } from './inventory-scope.js';
 import { readDocument } from './stock-ledger.repository.js';
 import * as repo from './stock-reads.repository.js';
@@ -34,19 +35,19 @@ const documentsQuery = warehouse
   .extend({ kind: z.enum(shared.STOCK_DOCUMENT_KINDS).optional(), ...dated })
   .refine(ordered);
 const balanceCursor = z.tuple([z.uuid(), z.uuid(), lotCode]);
+const alertQuery = warehouse.extend({ kind: z.enum(shared.ALERT_LIST_KINDS).default('low_stock') });
+const lowStockCursor = z.tuple([z.uuid(), z.uuid()]);
+const lotCursor = z.tuple([z.iso.date(), z.uuid(), z.uuid(), lotCode]);
 function parsed<T extends z.ZodType>(schema: T, raw: unknown): z.output<T> {
   const result = schema.safeParse(raw);
   if (!result.success) throw access.badRequest();
   return result.data;
 }
-function afterOf(cursor: unknown) {
+function afterOf<T extends z.ZodType>(cursor: unknown, schema: T): z.output<T> | undefined {
   if (cursor === undefined) return undefined;
   if (typeof cursor !== 'string') throw access.badRequest();
   try {
-    const after = parsed(
-      balanceCursor,
-      JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')),
-    );
+    const after = parsed(schema, JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')));
     if (Buffer.from(JSON.stringify(after)).toString('base64url') !== cursor)
       throw access.badRequest();
     return after;
@@ -71,7 +72,7 @@ export class StockReadsService {
       const query = parsed(balancesQuery, raw);
       const input = raw as Record<string, unknown>;
       const { limit } = access.parsePage({ limit: input.limit });
-      const after = afterOf(input.cursor);
+      const after = afterOf(input.cursor, balanceCursor);
       await requireWarehouse(tx, cov, query.warehouseId);
       const rows = await repo.listBalances(tx, cov, {
         ...query,
@@ -86,6 +87,40 @@ export class StockReadsService {
           rows.length > limit && last
             ? Buffer.from(
                 JSON.stringify([last.warehouseId, last.productId, last.lotCode ?? '']),
+              ).toString('base64url')
+            : null,
+      });
+    });
+  }
+  alerts(actor: access.Actor, raw: unknown) {
+    return this.run(actor, async (tx, cov) => {
+      const query = parsed(alertQuery, raw);
+      const input = raw as Record<string, unknown>;
+      const { limit } = access.parsePage({ limit: input.limit });
+      const paging = { ...query, limit, days: await alerts.expiryDays(tx) };
+      const after =
+        query.kind === 'low_stock'
+          ? { low: afterOf(input.cursor, lowStockCursor) }
+          : { lot: afterOf(input.cursor, lotCursor) };
+      await requireWarehouse(tx, cov, query.warehouseId);
+      const counts = await alerts.countAlerts(tx, cov, paging.days, query.warehouseId);
+      const rows =
+        query.kind === 'low_stock'
+          ? await alerts.listLowStock(tx, cov, { ...paging, after: after.low })
+          : await alerts.listLots(tx, cov, { ...paging, after: after.lot }, query.kind);
+      const items = rows.slice(0, limit);
+      const last = items.at(-1);
+      return shared.alertPageSchema.parse({
+        counts,
+        items,
+        nextCursor:
+          rows.length > limit && last
+            ? Buffer.from(
+                JSON.stringify(
+                  last.kind === 'low_stock'
+                    ? [last.warehouseId, last.productId]
+                    : [last.expiryDate, last.warehouseId, last.productId, last.lotCode],
+                ),
               ).toString('base64url')
             : null,
       });

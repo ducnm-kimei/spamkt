@@ -2031,6 +2031,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/inventory/alerts': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['listInventoryAlerts'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/inventory/appointments/{appointmentId}/consumption': {
     parameters: {
       query?: never;
@@ -5600,6 +5616,7 @@ export interface components {
       appointmentsToday?: number;
       autoPausedCampaigns?: number;
       campaignBookings?: components['schemas']['CampaignBookingsCardDto'];
+      inventory?: components['schemas']['InventoryCardDto'];
       newCustomers7d?: number;
       timeOffPending?: number;
       unacknowledged?: number;
@@ -5747,6 +5764,10 @@ export interface components {
        * @enum {string}
        */
       kind: 'InternalNoteTimelineItemDto';
+    };
+    InventoryCardDto: {
+      expiring: number;
+      lowStock: number;
     };
     LoginOtpRequiredResponseDto: {
       /**
@@ -19447,6 +19468,118 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['ProbeStatusDto'];
+        };
+      };
+    };
+  };
+  listInventoryAlerts: {
+    parameters: {
+      query?: {
+        kind?: 'low_stock' | 'expiring' | 'expired';
+        warehouseId?: string;
+        cursor?: string;
+        limit?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            counts: {
+              expired: number;
+              expiring: number;
+              lowStock: number;
+              pendingIssues: number;
+            };
+            items: (
+              | {
+                  baseUnit: string;
+                  /** @enum {string} */
+                  kind: 'low_stock';
+                  minQuantity: string;
+                  productCode: string;
+                  /** Format: uuid */
+                  productId: string;
+                  productName: string;
+                  quantity: string;
+                  /** Format: uuid */
+                  warehouseId: string;
+                }
+              | {
+                  baseUnit: string;
+                  daysLeft: number;
+                  /** Format: date */
+                  expiryDate: string;
+                  /** @enum {string} */
+                  kind: 'expiring' | 'expired';
+                  lotCode: string;
+                  productCode: string;
+                  /** Format: uuid */
+                  productId: string;
+                  productName: string;
+                  quantity: string;
+                  /** Format: uuid */
+                  warehouseId: string;
+                }
+            )[];
+            nextCursor: string | null;
+          };
+        };
+      };
+      /** @description BAD_REQUEST: invalid filters, limit or cursor. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or INVENTORY_DISABLED. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND: missing, foreign or uncovered warehouse or document. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
     };

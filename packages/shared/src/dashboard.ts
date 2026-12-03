@@ -15,6 +15,7 @@ export const DASHBOARD_CARDS = {
   // S6-11c: any-of; the card exists for whoever holds at least one of them.
   autoPausedCampaigns: ['campaign.create', 'campaign.approve'],
   campaignBookings: ['campaign.create', 'campaign.approve'],
+  inventory: ['inventory.view', 'inventory.manage'],
 } as const satisfies Record<string, Permission | readonly Permission[]>;
 
 export type DashboardCardKey = keyof typeof DASHBOARD_CARDS;
@@ -46,6 +47,7 @@ export const dashboardResponseSchema = z.strictObject({
     unacknowledged: count.optional(),
     autoPausedCampaigns: count.optional(),
     campaignBookings: z.strictObject({ bookings: count, completed: count }).optional(),
+    inventory: z.strictObject({ lowStock: count, expiring: count }).optional(),
   }),
 });
 

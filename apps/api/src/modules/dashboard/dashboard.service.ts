@@ -10,6 +10,7 @@ import {
   dashboardResponseSchema,
   effectiveSlaMinutes,
   localDayUtcRange,
+  planHasInventory,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { withTenant } from '../../platform/db/index.js';
@@ -29,9 +30,11 @@ export class DashboardService {
       const { userId } = actor;
       const effective = await effectiveOf(tx, userId);
       const head = (
-        await tx.execute<{ today: string; settings: unknown }>(sql`
+        await tx.execute<{ today: string; settings: unknown; features: string[] | null }>(sql`
           SELECT (clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS "today",
-            (SELECT settings FROM tenants WHERE id = ${actor.tenantId}::uuid) AS "settings"`)
+            (SELECT settings FROM tenants WHERE id = ${actor.tenantId}::uuid) AS "settings",
+            (SELECT p.features FROM subscriptions s JOIN plans p ON p.id = s.plan_id
+              WHERE s.tenant_id = ${actor.tenantId}::uuid) AS "features"`)
       ).rows[0]!;
       const today = head.today;
       const [dayStart, dayEnd] = localDayUtcRange(today);
@@ -41,6 +44,7 @@ export class DashboardService {
         dayEnd: iso(dayEnd),
         weekStart: iso(localDayUtcRange(addDays(today, -6))[0]),
         slaMinutes,
+        inventoryEnabled: head.features != null && planHasInventory(head.features),
       };
       const parts: SQL[] = [];
       for (const [key, build] of Object.entries(DASHBOARD_CARD_SQL)) {

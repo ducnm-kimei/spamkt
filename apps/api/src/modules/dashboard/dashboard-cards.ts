@@ -9,6 +9,8 @@ import { campaignViewWhere } from '../campaign/campaign-scope.js';
 import { CHANNEL_ACCOUNT_RESOURCE } from '../channel/channel-health.repository.js';
 import { CONVERSATION_VIEW } from '../chat/conversation-scope.js';
 import { customerAccessOf, customerScopeWhere, notMerged } from '../customer/customer-scope.js';
+import { coverageOf } from '../inventory/inventory-access.js';
+import { expiringCountSql, lowStockCountSql } from '../inventory/inventory-alerts.repository.js';
 import { scopePredicate } from '../rbac/scope-sql.js';
 
 export interface DashboardWindow {
@@ -17,6 +19,7 @@ export interface DashboardWindow {
   readonly dayEnd: string;
   readonly weekStart: string;
   readonly slaMinutes: number | null;
+  readonly inventoryEnabled: boolean;
 }
 
 type Card = (
@@ -49,6 +52,16 @@ const appointmentCard =
   };
 
 export const DASHBOARD_CARD_SQL: Record<Exclude<DashboardCardKey, 'affectedAppointments'>, Card> = {
+  inventory: (effective, _userId, window) => {
+    if (
+      (!scopeOf(effective, 'inventory.view') && !scopeOf(effective, 'inventory.manage')) ||
+      !window.inventoryEnabled
+    )
+      return undefined;
+    const cov = coverageOf(effective, ['inventory.view', 'inventory.manage']);
+    return sql`SELECT json_build_object('lowStock', (${lowStockCountSql(cov)}),
+      'expiring', (${expiringCountSql(cov, sql`COALESCE((SELECT expiry_alert_days FROM inventory_settings), 30)`)}))`;
+  },
   campaignBookings: (effective, userId, w) => campaignBookingsCardSql(effective, userId, w),
   unansweredChats: (effective, userId, w) => {
     const scope = scopeOf(effective, 'chat.view');

@@ -10,7 +10,7 @@ import { PERMISSIONS } from './permissions.ts';
 
 describe('dashboard contract', () => {
   it('maps every card to a permission of the catalogue', () => {
-    expect(Object.keys(DASHBOARD_CARDS)).toHaveLength(10);
+    expect(Object.keys(DASHBOARD_CARDS)).toHaveLength(11);
     for (const key of Object.keys(DASHBOARD_CARDS) as DashboardCardKey[]) {
       for (const permission of dashboardCardAnyOf(key)) expect(PERMISSIONS).toContain(permission);
     }
@@ -22,6 +22,7 @@ describe('dashboard contract', () => {
       'campaign.approve',
     ]);
     expect(dashboardCardAnyOf('campaignBookings')).toEqual(['campaign.create', 'campaign.approve']);
+    expect(dashboardCardAnyOf('inventory')).toEqual(['inventory.view', 'inventory.manage']);
   });
   it('accepts absent cards', () => {
     expect(dashboardResponseSchema.parse({ date: '2026-11-22', cards: {} }).cards).toEqual({});
@@ -38,12 +39,19 @@ describe('dashboard contract', () => {
       unacknowledged: 1,
       autoPausedCampaigns: 2,
       campaignBookings: { bookings: 2, completed: 1 },
+      inventory: { lowStock: 2, expiring: 1 },
     };
     expect(dashboardResponseSchema.parse({ date: '2026-11-22', cards }).cards).toEqual(cards);
   });
   it.each([
     { date: '2026-11-22', cards: { autoPausedCampaigns: -1 } },
     { date: '2026-11-22', cards: { autoPausedCampaigns: 1.5 } },
+    ...[
+      { lowStock: -1, expiring: 0 },
+      { lowStock: 1, expiring: 0.5 },
+      { lowStock: 0 },
+      { lowStock: 0, expiring: 0, extra: 1 },
+    ].map((inventory) => ({ date: '2026-11-22', cards: { inventory } })),
     ...[
       { bookings: -1, completed: 0 },
       { bookings: 1.5, completed: 0 },
