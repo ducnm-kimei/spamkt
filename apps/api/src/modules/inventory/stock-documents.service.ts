@@ -120,7 +120,7 @@ export class StockDocumentsService {
             kind,
             source: 'manual',
             lineCount: b.lines.length,
-            warehouseIds: [b.warehouseId],
+            warehouseIds: [b.warehouseId.toLowerCase()],
           },
           ...(context === undefined ? {} : { context }),
         });

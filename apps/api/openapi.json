@@ -31166,7 +31166,7 @@
                 }
               }
             },
-            "description": "VERSION_CONFLICT."
+            "description": "VERSION_CONFLICT or WAREHOUSE_NOT_EMPTY."
           },
           "415": {
             "content": {

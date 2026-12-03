@@ -20689,7 +20689,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description VERSION_CONFLICT. */
+      /** @description VERSION_CONFLICT or WAREHOUSE_NOT_EMPTY. */
       409: {
         headers: {
           [name: string]: unknown;

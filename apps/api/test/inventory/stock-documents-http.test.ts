@@ -347,7 +347,82 @@ describe('stock document HTTP posting', () => {
     expect(balance.rows).toEqual([{ quantity: '1.000' }]);
   });
 
-  it('blocks archiving stock, enforces archive scope, and allows archive after stock reaches zero', async () => {
+  it('reuses an existing lot expiry on receipts and rejects a conflicting expiry', async () => {
+    const lotProduct = await addProduct();
+    await posted(
+      body('receipt', [
+        {
+          productId: lotProduct,
+          enteredUnit: 'ea',
+          enteredQuantity: '2',
+          lotCode: 'L-Y',
+          expiryDate: '2027-01-31',
+        },
+      ]),
+    );
+    const secondReceipt = await call(
+      'owner',
+      body('receipt', [
+        { productId: lotProduct, enteredUnit: 'ea', enteredQuantity: '3', lotCode: 'L-Y' },
+      ]),
+      uuidv7(),
+    );
+    expect(secondReceipt.status, secondReceipt.text).toBe(201);
+    const document = stockDocumentSchema.parse(json(secondReceipt.text));
+    expect(document.lines[0]).toMatchObject({
+      quantity: '3.000',
+      lotCode: 'L-Y',
+      expiryDate: '2027-01-31',
+    });
+    const balance = await withTenant(ta, (tx) =>
+      tx.execute<{ quantity: string }>(sql`
+      SELECT quantity::text AS quantity FROM stock_balances
+      WHERE warehouse_id=${warehouseA}::uuid AND product_id=${lotProduct}::uuid AND lot_code='L-Y'`),
+    );
+    expect(balance.rows).toEqual([{ quantity: '5.000' }]);
+    expect(
+      codeOf(
+        await call(
+          'owner',
+          body('receipt', [
+            {
+              productId: lotProduct,
+              enteredUnit: 'ea',
+              enteredQuantity: '1',
+              lotCode: 'L-Y',
+              expiryDate: '2027-02-01',
+            },
+          ]),
+          uuidv7(),
+        ),
+      ),
+    ).toBe('409 LOT_EXPIRY_MISMATCH');
+  });
+
+  it('allows disposal of archived products and brings their stock to zero', async () => {
+    const archived = await addProduct();
+    await posted(
+      body('receipt', [{ productId: archived, enteredUnit: 'ea', enteredQuantity: '4' }]),
+    );
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`UPDATE products SET status='archived', archived_at=now()
+        WHERE id=${archived}::uuid`),
+    );
+    const disposal = await call(
+      'owner',
+      body('disposal', [{ productId: archived, enteredUnit: 'ea', enteredQuantity: '4' }]),
+      uuidv7(),
+    );
+    expect(disposal.status, disposal.text).toBe(201);
+    const balance = await withTenant(ta, (tx) =>
+      tx.execute<{ quantity: string }>(sql`
+      SELECT COALESCE(sum(quantity), 0)::numeric(14,3)::text AS quantity FROM stock_balances
+      WHERE warehouse_id=${warehouseA}::uuid AND product_id=${archived}::uuid`),
+    );
+    expect(balance.rows).toEqual([{ quantity: '0.000' }]);
+  });
+
+  it('blocks archiving stock and allows it after disposal to zero', async () => {
     const stockWarehouse = uuidv7();
     await withTenant(ta, (tx) =>
       tx.execute(sql`INSERT INTO warehouses (id, tenant_id, branch_id, name)

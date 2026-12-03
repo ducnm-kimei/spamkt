@@ -68,7 +68,16 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
     WHERE id = ANY(${sql.param(productIds)}::uuid[]) ORDER BY id FOR SHARE`,
   );
   if (products.length !== productIds.length) throw scopedNotFound();
-  if (products.some((row) => row.status === 'archived'))
+  const archivedProductIds = new Set(
+    products.filter((row) => row.status === 'archived').map((row) => row.id.toLowerCase()),
+  );
+  if (
+    input.lines.some(
+      (line) =>
+        archivedProductIds.has(line.productId.toLowerCase()) &&
+        (line.kind === 'receipt' || line.kind === 'transfer_in'),
+    )
+  )
     throw fail(422, INVENTORY_ERROR_CODES.PRODUCT_ARCHIVED);
   const units = await rowsOf<{ productId: string; name: string; factor: string }>(
     tx,
@@ -107,23 +116,43 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
     if (seen.has(key)) throw badRequest();
     seen.add(key);
   }
+  const lotPairsByKey = new Map<string, { productId: string; lotCode: string }>();
   for (const line of prepared) {
-    if (line.kind === 'receipt' || line.kind === 'transfer_in' || line.lotCode === '') continue;
-    const lot = (
-      await rowsOf<{ expiryDate: string | null }>(
-        tx,
-        sql`SELECT expiry_date::text AS "expiryDate" FROM stock_lots
-          WHERE product_id = ${line.productId}::uuid AND lot_code = ${line.lotCode}`,
-      )
-    )[0];
-    if (
-      lot &&
-      line.expiryDate !== null &&
-      line.expiryDate !== undefined &&
-      line.expiryDate !== lot.expiryDate
-    )
+    if (line.lotCode !== '') {
+      lotPairsByKey.set(JSON.stringify([line.productId, line.lotCode]), {
+        productId: line.productId,
+        lotCode: line.lotCode,
+      });
+    }
+  }
+  const lotPairs = [...lotPairsByKey.values()];
+  const lotsByKey = new Map<string, { expiryDate: string | null }>();
+  if (lotPairs.length > 0) {
+    const pairs = lotPairs.map(
+      ({ productId, lotCode }) => sql`(product_id = ${productId}::uuid AND lot_code = ${lotCode})`,
+    );
+    const lots = await rowsOf<{
+      productId: string;
+      lotCode: string;
+      expiryDate: string | null;
+    }>(
+      tx,
+      sql`SELECT product_id::text AS "productId", lot_code AS "lotCode",
+        expiry_date::text AS "expiryDate" FROM stock_lots
+        WHERE ${sql.join(pairs, sql` OR `)}`,
+    );
+    for (const lot of lots) {
+      lotsByKey.set(JSON.stringify([lot.productId.toLowerCase(), lot.lotCode]), lot);
+    }
+  }
+  for (const line of prepared) {
+    if (line.lotCode === '') continue;
+    const lot = lotsByKey.get(JSON.stringify([line.productId, line.lotCode]));
+    if (!lot) continue;
+    const requestedExpiry = line.expiryDate ?? null;
+    if (requestedExpiry !== null && requestedExpiry !== lot.expiryDate)
       throw fail(409, INVENTORY_ERROR_CODES.LOT_EXPIRY_MISMATCH);
-    if (lot) line.expiryDate = lot.expiryDate;
+    line.expiryDate = lot.expiryDate;
   }
 
   let documentId: string | undefined;
