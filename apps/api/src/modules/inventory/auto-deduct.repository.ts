@@ -1,10 +1,11 @@
 // S8-12b; erd.md decisions 55, 62. Claim, ledger, shortages and audit commit together.
-import { allocateFefo } from '@spamkt/shared';
+import { allocateFefo, campaignTickSlot, nextCampaignTickSlot } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { hasPgError, rowsOf } from './inventory-access.js';
+import { enqueueInventoryReconcile } from './inventory-reconcile.schedule.js';
 import { inventoryEnabled } from './inventory-scope.js';
 import { postDocument, type LedgerLine } from './stock-ledger.repository.js';
 
@@ -145,6 +146,7 @@ export async function autoDeduct(tx: Tx, appointmentId: string): Promise<AutoDed
         pendingCount,
       },
     });
+    await enqueueInventoryReconcile(tx, nextCampaignTickSlot(campaignTickSlot(Date.now())));
   };
   if (norms.length === 0) {
     await record(null, null, 0, 0);

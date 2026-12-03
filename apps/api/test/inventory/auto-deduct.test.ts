@@ -221,7 +221,7 @@ describe('inventory auto-deduction', () => {
     const worker = WORKER_SUBSCRIPTIONS.find(({ type }) => type === 'appointment.completed')!;
     await worker.handle(event(w.apptA1));
     expect(await counts()).toEqual({ claims: 1, documents: 1, movements: 3, issues: 0, audits: 1 });
-    expect(await w.snapshot(w.apptA1)).toEqual({ ...before, outbox: before.outbox + 1 });
+    expect(await w.snapshot(w.apptA1)).toEqual({ ...before, outbox: before.outbox + 2 });
     expect(await run(w.apptA2)).toBe('done');
     const [second] = await documents(w.apptA2);
     expect(await movements(w.apptA2)).toEqual([
@@ -468,7 +468,7 @@ describe('inventory auto-deduction', () => {
     );
     expect(reply.status, reply.text).toBe(201);
     expect(await counts()).toEqual({ claims: 1, documents: 1, movements: 3, issues: 0, audits: 1 });
-    expect(await w.snapshot(w.apptA1)).toEqual({ ...before, outbox: before.outbox + 2 });
+    expect(await w.snapshot(w.apptA1)).toEqual({ ...before, outbox: before.outbox + 3 });
   });
 
   it('cannot claim or see an appointment of another tenant', async () => {

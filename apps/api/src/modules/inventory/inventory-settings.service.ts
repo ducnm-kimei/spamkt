@@ -6,6 +6,7 @@ import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import * as access from './inventory-access.js';
+import { armInventoryReconcile } from './inventory-reconcile.schedule.js';
 import { requireInventoryEnabled } from './inventory-scope.js';
 
 const COLUMNS = sql`auto_deduct_enabled AS "autoDeductEnabled",
@@ -77,6 +78,8 @@ export class InventorySettingsService {
           WHERE version = ${b.expectedVersion} RETURNING ${COLUMNS}`,
       );
       if (saved === undefined) throw conflict();
+      if (b.autoDeductEnabled && !current.autoDeductEnabled)
+        await armInventoryReconcile(tx, Date.now());
       await this.audit.record(tx, {
         action: 'inventory.settings_changed',
         actor: { kind: 'user', id: actor.userId },
