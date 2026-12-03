@@ -2923,7 +2923,7 @@
       "idempotencyKeyReused": "Phiếu có thể đã được ghi với nội dung trước. Kiểm tra lịch sử phiếu trước khi lập lại.",
       "transferSameWarehouse": "Kho nhận phải khác kho xuất.",
       "warehouseArchived": "Kho đã lưu trữ.",
-      "quantityInvalid": "Số lượng không hợp lệ.",
+      "quantityInvalid": "Số lượng không hợp lệ. Dùng dấu phẩy cho phần thập phân, không dùng dấu chấm ngăn cách hàng nghìn.",
       "reversalNotAllowed": "Phiếu này không đảo được.",
       "alreadyReversed": "Phiếu đã được đảo.",
       "disabled": "Gói hiện tại chưa có tính năng Sản phẩm & kho.",
@@ -3094,7 +3094,7 @@
           "noLines": "Thêm ít nhất một dòng.",
           "tooManyLines": "Tối đa {max} dòng.",
           "product": "Chọn sản phẩm.",
-          "quantity": "Số lượng không hợp lệ.",
+          "quantity": "Số lượng không hợp lệ. Dùng dấu phẩy cho phần thập phân, không dùng dấu chấm ngăn cách hàng nghìn.",
           "expiryNeedsLot": "Nhập số lô trước khi nhập hạn dùng.",
           "duplicateLot": "Sản phẩm và lô này đã có ở dòng khác."
         }

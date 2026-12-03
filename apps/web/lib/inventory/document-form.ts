@@ -30,6 +30,15 @@ export const newLine = (key: string): LineDraft => ({
   expiryDate: '',
 });
 export const normalizeQuantity = (value: string) => value.trim().replace(',', '.');
+const GROUPED_THOUSANDS = /^\d{1,3}(?:\.\d{3})+$/;
+
+function isGroupedThousands(value: string): boolean {
+  const trimmed = value.trim();
+  if (!GROUPED_THOUSANDS.test(trimmed)) return false;
+  const groups = trimmed.split('.');
+  // A single 0.xxx group remains a decimal quantity (for example, 0.500).
+  return groups.length !== 2 || groups[0] !== '0';
+}
 
 export function unitOptions(product: Product | null): { name: string; factor: string }[] {
   if (!product) return [];
@@ -48,6 +57,7 @@ function factorOf(line: LineDraft): string {
 
 export function linePreview(line: LineDraft): { ok: true; base: string } | { ok: false } | null {
   if (!line.product || !line.quantity.trim()) return null;
+  if (isGroupedThousands(line.quantity)) return { ok: false };
   const converted = convertToBaseQuantity(normalizeQuantity(line.quantity), factorOf(line));
   return converted.ok ? { ok: true, base: converted.quantity } : { ok: false };
 }
@@ -94,7 +104,8 @@ export function buildDocumentBody(input: {
     const lotCode = line.lotCode.trim();
     if (input.kind === 'stocktake') {
       const counted = normalizeQuantity(line.quantity);
-      if (!COUNTED_QUANTITY.test(counted)) lineErrors[line.key] = 'quantity';
+      if (isGroupedThousands(line.quantity) || !COUNTED_QUANTITY.test(counted))
+        lineErrors[line.key] = 'quantity';
       if (lineErrors[line.key]) return;
       const lotKey = `${line.product.id.toLowerCase()}\u0000${lotCode}`;
       if (seenLots.has(lotKey)) lineErrors[line.key] = 'duplicateLot';

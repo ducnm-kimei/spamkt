@@ -145,6 +145,54 @@ describe('inventory document form helpers', () => {
     expect(linePreview(newLine('empty'))).toBeNull();
   });
 
+  it('rejects grouped thousands without rejecting decimal-comma quantities', () => {
+    expect(linePreview(line('grouped', { quantity: ' 1.000 ' }))).toEqual({ ok: false });
+    expect(linePreview(line('grouped-many', { quantity: '12.345.678' }))).toEqual({ ok: false });
+    expect(linePreview(line('zero-decimal', { quantity: '0.500' }))).toMatchObject({ ok: true });
+    expect(linePreview(line('decimal', { quantity: '1.5' }))).toMatchObject({ ok: true });
+    expect(linePreview(line('comma-decimal', { quantity: '1,000' }))).toMatchObject({ ok: true });
+
+    const stocktake = (quantity: string) =>
+      buildDocumentBody({
+        kind: 'stocktake',
+        warehouseId: q1,
+        destWarehouseId: '',
+        note: '',
+        lines: [line('count', { quantity })],
+      });
+    expect(stocktake('1.000')).toMatchObject({ ok: false, lineErrors: { count: 'quantity' } });
+    expect(stocktake('1000')).toMatchObject({
+      ok: true,
+      body: { lines: [{ countedQuantity: '1000' }] },
+    });
+    expect(stocktake('0,500')).toMatchObject({
+      ok: true,
+      body: { lines: [{ countedQuantity: '0.500' }] },
+    });
+    expect(stocktake('0.500')).toMatchObject({
+      ok: true,
+      body: { lines: [{ countedQuantity: '0.500' }] },
+    });
+    expect(stocktake('1,000')).toMatchObject({
+      ok: true,
+      body: { lines: [{ countedQuantity: '1.000' }] },
+    });
+
+    const receipt = (quantity: string) =>
+      buildDocumentBody({
+        kind: 'receipt',
+        warehouseId: q1,
+        destWarehouseId: '',
+        note: '',
+        lines: [line('receipt', { quantity })],
+      });
+    expect(receipt('1.000')).toMatchObject({ ok: false, lineErrors: { receipt: 'quantity' } });
+    expect(receipt('1000')).toMatchObject({ ok: true });
+    expect(receipt('0,500')).toMatchObject({ ok: true });
+    expect(receipt('0.500')).toMatchObject({ ok: true });
+    expect(receipt('1,000')).toMatchObject({ ok: true });
+  });
+
   it('builds a receipt body using entered units and limits expiry to receipt lots', () => {
     const result = buildDocumentBody({
       kind: 'receipt',
@@ -313,6 +361,26 @@ afterEach(() => {
 });
 
 describe('stock document form', () => {
+  it('rejects grouped thousands in a stocktake line without posting', async () => {
+    const calls = setupPage();
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'stocktake' } });
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: q1 } });
+    await dialog.findByRole('option', { name: 'VT01 · Tinh chất' });
+    fireEvent.change(dialog.getByLabelText('Sản phẩm'), { target: { value: product.id } });
+    fireEvent.change(dialog.getByLabelText('Số đếm (ống)'), { target: { value: '1.000' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Ghi phiếu' }));
+    expect(
+      await dialog.findByText(
+        'Số lượng không hợp lệ. Dùng dấu phẩy cho phần thập phân, không dùng dấu chấm ngăn cách hàng nghìn.',
+      ),
+    ).toBeTruthy();
+    expect(
+      calls.filter(({ path, method }) => path === '/inventory/documents' && method === 'POST'),
+    ).toHaveLength(0);
+  });
+
   it('shows the action only for managers with a writable active warehouse', async () => {
     setupPage({ me: viewOnly });
     renderScreen(<Page />);
