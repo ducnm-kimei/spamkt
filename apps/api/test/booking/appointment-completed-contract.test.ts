@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
 import { appointmentCompletedSubscription } from '../../src/modules/campaign/campaign-trigger.consumer.js';
 import { campaignBookingProgressSubscriptions } from '../../src/modules/campaign/campaign-report-progress.consumer.js';
+import { inventoryAutoDeductSubscription } from '../../src/modules/inventory/auto-deduct.consumer.js';
 import { WORKER_SUBSCRIPTIONS } from '../../src/platform/queue/worker.module.js';
 import { fixture, json, sql, withTenant } from './appointments-write.fixture.js';
 
@@ -20,6 +21,7 @@ const workerSubscriptions = WORKER_SUBSCRIPTIONS.filter(
 const subscriptions = [
   { name: 'campaign trigger', subscription: appointmentCompletedSubscription },
   { name: 'campaign booking progress', subscription: progressSubscription },
+  { name: 'inventory auto-deduct', subscription: inventoryAutoDeductSubscription },
   { name: 'worker', subscription: workerSubscriptions[0]! },
 ];
 

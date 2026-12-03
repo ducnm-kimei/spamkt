@@ -496,6 +496,7 @@ Nguồn: brief §11, §4, §5; `INV-inventory.md` (US-INV-01…14); `erd.md` m�
 | `PUT /settings` | `inventory.manage` | `all` (quyết định 65); lỗi `EXPIRY_DAYS_INVALID`, `VERSION_CONFLICT` |
 | `GET /warehouses` | view/manage | Lọc theo phủ kho |
 | `POST /warehouses`, `PATCH /warehouses/:id`, `POST /warehouses/:id/archive`, `/restore` | `inventory.manage` | Phủ cơ sở của kho; kho tổng cần `all`; ngoài phạm vi 404. Không archive kho nhận còn đơn `draft`, `approved`, `partially_received` tham chiếu; xử lý bằng hủy đơn nháp/đã duyệt hoặc đóng thiếu đơn đã duyệt/nhận một phần; lỗi `PURCHASE_ORDER_OPEN`. Tồn khác 0 vẫn là `WAREHOUSE_NOT_EMPTY`. Lỗi khác `BRANCH_ARCHIVED`, `WAREHOUSE_NAME_TAKEN` (409) |
+| `POST /warehouses/:id/default` | `inventory.manage` | Phủ cơ sở của kho; ngoài phạm vi 404; kho tổng → 400; kho đã lưu trữ → 422 `WAREHOUSE_ARCHIVED` |
 | `GET /min-levels?warehouseId=` | view/manage | Phủ kho |
 | `PUT /min-levels` | `inventory.manage` | Phủ kho |
 | `GET /balances`, `/movements`, `/documents`, `/documents/:id` | view/manage | Phủ kho; phiếu chuyển thấy khi phủ một trong hai kho |
@@ -522,7 +523,7 @@ Nguồn: brief §11, §4, §5; `INV-inventory.md` (US-INV-01…14); `erd.md` m�
 | --- | --- | --- |
 | `inventory.product_changed` | Tạo, sửa, lưu trữ, khôi phục sản phẩm | `action` (`create`, `update`, `archive`, `restore`), `fields` (mã cột) |
 | `inventory.supplier_changed` | Như trên với nhà cung cấp | `action`, `fields` (không giá trị) |
-| `inventory.warehouse_changed` | Như trên với kho | `action`, `branchId` |
+| `inventory.warehouse_changed` | Như trên với kho, hoặc đổi kho mặc định | `action` (`create`, `update`, `archive`, `restore`, `set_default`), `branchId` |
 | `inventory.norms_replaced` | Thay bộ định mức dịch vụ | `serviceId`, `lineCount` |
 | `inventory.settings_changed` | Đổi cài đặt kho | `fields` |
 | `inventory.min_levels_changed` | Lưu mức tối thiểu | `warehouseId`, `count` |

@@ -421,6 +421,14 @@ export const AUDIT_ACTIONS = Object.freeze({
     documentId: uuid,
     reversalId: uuid,
   }),
+  'inventory.auto_deducted': define('appointment', [systemActor], REQUIRED, {
+    appointmentId: uuid,
+    documentId: uuid.nullable(),
+    reasonCode: z.enum(['no_default_warehouse']).nullable(),
+    lineCount: count,
+    deductedCount: count,
+    pendingCount: count,
+  }),
   'inventory.purchase_order_changed': define('purchase_order', BY_USER, REQUIRED, {
     action: z.enum(['create', 'update', 'approve', 'cancel', 'close']),
   }),

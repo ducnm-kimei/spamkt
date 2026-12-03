@@ -455,6 +455,24 @@ describe('AuditWriter.record (S0-07b)', () => {
             out.push({ action, id });
             continue;
           }
+          if (action === 'inventory.auto_deducted') {
+            const objectId = realV7();
+            const { id } = await writer.record(tx, {
+              action,
+              actor: { kind: 'system' },
+              objectId,
+              after: {
+                appointmentId: objectId,
+                documentId: null,
+                reasonCode: null,
+                lineCount: 0,
+                deductedCount: 0,
+                pendingCount: 0,
+              },
+            });
+            out.push({ action, id });
+            continue;
+          }
           const after =
             action === 'auth.session_revoked'
               ? { reason: 'self' }

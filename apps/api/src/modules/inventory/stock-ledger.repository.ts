@@ -30,11 +30,13 @@ export type LedgerLine = {
 };
 export type PostDocumentInput = {
   kind: StockDocumentKind;
-  source: 'manual' | 'purchase_receipt';
+  source: 'manual' | 'purchase_receipt' | 'auto_deduct' | 'auto_retry';
   warehouseId: string;
   destWarehouseId: string | null;
   appointmentId?: string | null;
-  actorUserId: string;
+  actorUserId: string | null;
+  pendingIssueId?: string | null;
+  documentId?: string;
   idempotencyKey: string | null;
   requestHash: string | null;
   reasonCode: string | null;
@@ -47,6 +49,33 @@ type PreparedLine = Omit<LedgerLine, 'enteredUnit'> & {
   unitFactor: string;
 };
 const fail = (status: number, code: string) => new AppException(status, code);
+
+export async function insertDocumentHeader(
+  tx: Tx,
+  input: Omit<PostDocumentInput, 'lines'>,
+): Promise<string> {
+  let documentId: string | undefined;
+  for (let attempt = 0; attempt < 3 && !documentId; attempt++) {
+    const id = uuidv7();
+    const code = stockDocumentCode(input.kind, new Date(), randomBytes(3));
+    documentId = (
+      await rowsOf<{ id: string }>(
+        tx,
+        sql`
+      INSERT INTO stock_documents (id, tenant_id, code, kind, source, warehouse_id,
+        dest_warehouse_id, appointment_id, idempotency_key, request_hash, actor_kind, created_by, reason_code, note)
+      VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${code}, ${input.kind},
+        ${input.source}, ${input.warehouseId}::uuid, ${input.destWarehouseId}::uuid,
+        ${input.appointmentId ?? null}::uuid,
+        ${input.idempotencyKey}, ${input.requestHash}, ${input.actorUserId === null ? 'system' : 'user'}, ${input.actorUserId}::uuid,
+        ${input.reasonCode}, ${input.note})
+      ON CONFLICT ON CONSTRAINT stock_documents_code_key DO NOTHING RETURNING id::text AS id`,
+      )
+    )[0]?.id;
+  }
+  if (!documentId) throw new Error('stock document code allocation failed');
+  return documentId;
+}
 
 export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<string> {
   const warehouseIds = [
@@ -199,26 +228,7 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
     line.expiryDate = lot.expiryDate;
   }
 
-  let documentId: string | undefined;
-  for (let attempt = 0; attempt < 3 && !documentId; attempt++) {
-    const id = uuidv7();
-    const code = stockDocumentCode(input.kind, new Date(), randomBytes(3));
-    documentId = (
-      await rowsOf<{ id: string }>(
-        tx,
-        sql`
-      INSERT INTO stock_documents (id, tenant_id, code, kind, source, warehouse_id,
-        dest_warehouse_id, appointment_id, idempotency_key, request_hash, actor_kind, created_by, reason_code, note)
-      VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${code}, ${input.kind},
-        ${input.source}, ${input.warehouseId}::uuid, ${input.destWarehouseId}::uuid,
-        ${input.appointmentId ?? null}::uuid,
-        ${input.idempotencyKey}, ${input.requestHash}, 'user', ${input.actorUserId}::uuid,
-        ${input.reasonCode}, ${input.note})
-      ON CONFLICT ON CONSTRAINT stock_documents_code_key DO NOTHING RETURNING id::text AS id`,
-      )
-    )[0]?.id;
-  }
-  if (!documentId) throw new Error('stock document code allocation failed');
+  const documentId = input.documentId ?? (await insertDocumentHeader(tx, input));
 
   const ordered = [...prepared].sort((a, b) =>
     a.warehouseId < b.warehouseId
@@ -239,9 +249,11 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
                     ? 1
                     : 0,
   );
+  if (ordered.length === 0) return documentId;
   await tx.execute(sql`INSERT INTO stock_movements (id, tenant_id, document_id, line_no,
     warehouse_id, product_id, kind, source, quantity, counted_quantity, lot_code, expiry_date,
-    entered_unit, entered_quantity, unit_factor, created_by, purchase_order_line_id)
+    entered_unit, entered_quantity, unit_factor, appointment_id, pending_issue_id, created_by,
+    purchase_order_line_id)
     VALUES ${sql.join(
       ordered.map(
         (line) => sql`(${uuidv7()}::uuid,
@@ -249,7 +261,10 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
       ${line.warehouseId}::uuid, ${line.productId}::uuid, ${line.kind}, ${input.source},
       ${line.quantity}::numeric, ${line.countedQuantity ?? null}::numeric, ${line.lotCode},
       ${line.expiryDate}::date, ${line.enteredUnit}, ${line.enteredQuantity}::numeric,
-      ${line.unitFactor}::numeric, ${input.actorUserId}::uuid, ${line.purchaseOrderLineId ?? null}::uuid)`,
+      ${line.unitFactor}::numeric,
+      ${input.source === 'manual' ? null : (input.appointmentId ?? null)}::uuid,
+      ${input.pendingIssueId ?? null}::uuid, ${input.actorUserId}::uuid,
+      ${line.purchaseOrderLineId ?? null}::uuid)`,
       ),
       sql`, `,
     )}`);
