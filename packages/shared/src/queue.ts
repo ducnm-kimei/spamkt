@@ -59,6 +59,15 @@ export const JOB_CATALOGUE = {
       }),
     },
   },
+  // S8-12c: one tenant-scoped hourly reconciliation for missed inventory auto-deductions.
+  'inventory.reconcile': {
+    queue: 'maintenance',
+    data: {
+      1: z.strictObject({
+        slot: z.string().regex(/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3])$/),
+      }),
+    },
+  },
   // S5-08b: v1 had no producer/handler or in-flight jobs before adding startsAt.
   'reminder.appointment': {
     queue: 'reminder',

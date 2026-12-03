@@ -76,6 +76,7 @@ import {
 import { messageReceivedReplySubscription } from '../../modules/campaign/campaign-reply.consumer.js';
 import { campaignBookingProgressSubscriptions } from '../../modules/campaign/campaign-report-progress.consumer.js';
 import { inventoryAutoDeductSubscription } from '../../modules/inventory/auto-deduct.consumer.js';
+import { INVENTORY_RECONCILE_HANDLERS } from '../../modules/inventory/inventory-reconcile.job.js';
 import { TOKEN_CLEANUP_HANDLERS } from '../../modules/auth/token-cleanup.job.js';
 import { HOLD_CLEANUP_HANDLERS } from '../../modules/booking/hold-cleanup.job.js';
 import { closeOutboxRelay, DatabaseLifecycle, openOutboxRelay } from '../db/index.js';
@@ -112,7 +113,11 @@ export interface WorkerRegistration {
 export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
   {
     queue: 'maintenance',
-    handlers: { ...TOKEN_CLEANUP_HANDLERS, ...HOLD_CLEANUP_HANDLERS },
+    handlers: {
+      ...TOKEN_CLEANUP_HANDLERS,
+      ...HOLD_CLEANUP_HANDLERS,
+      ...INVENTORY_RECONCILE_HANDLERS,
+    },
     concurrency: 1,
   },
   // S3-16c (US-INB-14; brainstorm §3.4): sla.check alerts of overdue waits.

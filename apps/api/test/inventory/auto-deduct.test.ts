@@ -116,7 +116,7 @@ describe('inventory auto-deduction', () => {
     expect(await counts()).toEqual(empty);
   });
 
-  it('skips a tenant whose plan has no inventory, even with settings and a completed appointment', async () => {
+  it('claims a completed appointment without deductions when the plan has no inventory', async () => {
     const id = uuidv7();
     const service = uuidv7();
     const customer = uuidv7();
@@ -156,7 +156,7 @@ describe('inventory auto-deduction', () => {
     await settings(w.tc);
     await complete(id, completedAt, w.tc);
     expect(await run(id, w.tc)).toBe('skipped');
-    expect(await counts(w.tc)).toEqual(empty);
+    expect(await counts(w.tc)).toEqual({ ...empty, claims: 1 });
   });
 
   it.each(['off', 'before', 'no_history', 'not_completed'] as const)(
@@ -221,7 +221,7 @@ describe('inventory auto-deduction', () => {
     const worker = WORKER_SUBSCRIPTIONS.find(({ type }) => type === 'appointment.completed')!;
     await worker.handle(event(w.apptA1));
     expect(await counts()).toEqual({ claims: 1, documents: 1, movements: 3, issues: 0, audits: 1 });
-    expect(await w.snapshot(w.apptA1)).toEqual({ ...before, outbox: before.outbox + 1 });
+    expect(await w.snapshot(w.apptA1)).toEqual({ ...before, outbox: before.outbox + 2 });
     expect(await run(w.apptA2)).toBe('done');
     const [second] = await documents(w.apptA2);
     expect(await movements(w.apptA2)).toEqual([
@@ -468,7 +468,7 @@ describe('inventory auto-deduction', () => {
     );
     expect(reply.status, reply.text).toBe(201);
     expect(await counts()).toEqual({ claims: 1, documents: 1, movements: 3, issues: 0, audits: 1 });
-    expect(await w.snapshot(w.apptA1)).toEqual({ ...before, outbox: before.outbox + 2 });
+    expect(await w.snapshot(w.apptA1)).toEqual({ ...before, outbox: before.outbox + 3 });
   });
 
   it('cannot claim or see an appointment of another tenant', async () => {
