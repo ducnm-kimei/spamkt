@@ -753,6 +753,18 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     note: 'literal :appointmentId is malformed (404 after the permission and plan gates); four cases: test/inventory/consumption-options-http.test.ts',
   },
   'GET /inventory/products': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
+  'GET /inventory/pending-issues': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
+  'POST /inventory/pending-issues/:id/retry': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /inventory/pending-issues/:id/dismiss': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ reason: 'x' }),
+  },
   'GET /inventory/settings': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
   'PUT /inventory/settings': {
     kind: 'none',

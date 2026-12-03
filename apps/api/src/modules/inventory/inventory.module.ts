@@ -8,6 +8,8 @@ import { InventorySettingsController } from './inventory-settings.controller.js'
 import { InventorySettingsService } from './inventory-settings.service.js';
 import { NormsController } from './norms.controller.js';
 import { NormsService } from './norms.service.js';
+import { PendingIssuesController } from './pending-issues.controller.js';
+import { PendingIssuesService } from './pending-issues.service.js';
 import { ProductsController } from './products.controller.js';
 import { ProductsService } from './products.service.js';
 import { PurchaseOrdersController } from './purchase-orders.controller.js';
@@ -34,6 +36,7 @@ import { WarehousesService } from './warehouses.service.js';
     PurchaseOrdersController,
     ConsumptionController,
     InventorySettingsController,
+    PendingIssuesController,
   ],
   providers: [
     ProductsService,
@@ -46,6 +49,7 @@ import { WarehousesService } from './warehouses.service.js';
     PurchaseOrderReceiptsService,
     ConsumptionService,
     InventorySettingsService,
+    PendingIssuesService,
   ],
 })
 export class InventoryModule {}
