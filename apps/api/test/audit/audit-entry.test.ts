@@ -104,6 +104,7 @@ describe('audit action catalogue', () => {
       'customer_tag_def.changed',
       'internal_note.deleted',
       'inventory.document_posted',
+      'inventory.document_reversed',
       'inventory.norms_replaced',
       'inventory.product_changed',
       'inventory.supplier_changed',
@@ -163,6 +164,24 @@ describe('audit action catalogue', () => {
 });
 
 describe('sanitizeAuditEntry', () => {
+  it('records stock document reversal with the original and new document ids only', () => {
+    const documentId = uuidv7();
+    const reversalId = uuidv7();
+    const entry = {
+      action: 'inventory.document_reversed',
+      actor: user(),
+      objectId: documentId,
+      after: { documentId, reversalId },
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({
+      objectType: 'stock_document',
+      objectId: documentId,
+      after: entry.after,
+    });
+    rejection({ ...entry, after: { ...entry.after, note: SENTINELS.message } });
+    rejection({ ...entry, after: { documentId, reversalId: 'bad' } });
+  });
+
   it('records a posted stock document using ids and counts only', () => {
     const documentId = uuidv7();
     const warehouseId = uuidv7();

@@ -413,6 +413,10 @@ export const AUDIT_ACTIONS = Object.freeze({
     warehouseIds: z.array(uuid).min(1).max(2),
     appointmentId: uuid.optional(),
   }),
+  'inventory.document_reversed': define('stock_document', BY_USER, REQUIRED, {
+    documentId: uuid,
+    reversalId: uuid,
+  }),
   // S4-05d: objectId the resource; ids and column codes only, never a name, a closure reason or
   // a date.
   'resource.changed': define('resource', BY_USER, REQUIRED, {

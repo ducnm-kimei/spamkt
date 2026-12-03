@@ -9874,11 +9874,17 @@
       },
       "StockDocumentBodyDto": {
         "properties": {
+          "destWarehouseId": {
+            "description": "Required for transfer.",
+            "format": "uuid",
+            "type": "string"
+          },
           "kind": {
-            "enum": ["receipt", "disposal"],
+            "enum": ["receipt", "disposal", "stocktake", "transfer"],
             "type": "string"
           },
           "lines": {
+            "description": "Transfer documents are limited to 100 input lines.",
             "items": {
               "$ref": "#/components/schemas/StockDocumentLineBodyDto"
             },
@@ -9987,10 +9993,16 @@
       },
       "StockDocumentLineBodyDto": {
         "properties": {
+          "countedQuantity": {
+            "description": "Required for stocktake lines.",
+            "type": "string"
+          },
           "enteredQuantity": {
+            "description": "Receipt, disposal and transfer lines.",
             "type": "string"
           },
           "enteredUnit": {
+            "description": "Receipt, disposal and transfer lines.",
             "type": "string"
           },
           "expiryDate": {
@@ -10005,7 +10017,7 @@
             "type": "string"
           }
         },
-        "required": ["productId", "enteredUnit", "enteredQuantity"],
+        "required": ["productId"],
         "type": "object"
       },
       "StockMovementDto": {
@@ -10084,6 +10096,20 @@
           "unitFactor",
           "reversesMovementId"
         ],
+        "type": "object"
+      },
+      "StockReversalBodyDto": {
+        "properties": {
+          "note": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "reasonCode": {
+            "maxLength": 40,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "SubscriptionPlanDto": {
@@ -29004,7 +29030,151 @@
                 }
               }
             },
-            "description": "WAREHOUSE_ARCHIVED, PRODUCT_ARCHIVED or QUANTITY_INVALID."
+            "description": "WAREHOUSE_ARCHIVED, PRODUCT_ARCHIVED, QUANTITY_INVALID or TRANSFER_SAME_WAREHOUSE."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["inventory"],
+        "x-permission": "inventory.manage",
+        "x-route-access": "permission"
+      }
+    },
+    "/inventory/documents/{id}/reversal": {
+      "post": {
+        "operationId": "reverseStockDocument",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StockReversalBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockDocumentDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "BAD_REQUEST: invalid reversal body."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "PERMISSION_DENIED or INVENTORY_DISABLED. Not a same-origin request (FORBIDDEN). The user lacks the functional permission inventory.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "NOT_FOUND: malformed, missing, foreign or uncovered document. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "ALREADY_REVERSED, INSUFFICIENT_STOCK, LOT_EXPIRY_MISMATCH or REVERSAL_NOT_ALLOWED."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED."
           },
           "503": {
             "content": {

@@ -835,6 +835,14 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     body: () => ({ kind: 'receipt', warehouseId: uuidv7(), lines: [] }),
     note: 'The matrix driver does not send Idempotency-Key; the route rejects the request (400) after the permission gate. Any scope may post; warehouses are filtered by coverage. Cases: test/inventory/stock-documents-http.test.ts.',
   },
+  'POST /inventory/documents/:id/reversal': {
+    kind: 'none',
+    anyOf: ['inventory.manage'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({}),
+    note: 'The matrix driver supplies a random document id (404 after the permission gate); success, scope and tenant isolation cases: test/inventory/stock-documents-http.test.ts.',
+  },
   'GET /inventory/warehouses': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
   'POST /inventory/warehouses': {
     kind: 'none',

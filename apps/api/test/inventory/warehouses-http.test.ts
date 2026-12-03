@@ -62,6 +62,23 @@ const call = (key: Key, method: string, path = ROOT, payload?: unknown) =>
       ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
     },
   );
+const stockDocument = (
+  warehouseId: string,
+  productId: string,
+  kind: 'receipt' | 'disposal',
+  quantity: string,
+) =>
+  send(server.port, 'POST', `${HOST.a}:${server.port}`, '/inventory/documents', {
+    lines: [
+      ['authorization', `Bearer ${actors.owner.token}`],
+      ['Idempotency-Key', uuidv7()],
+    ],
+    body: JSON.stringify({
+      kind,
+      warehouseId,
+      lines: [{ productId, enteredUnit: 'ea', enteredQuantity: quantity }],
+    }),
+  });
 async function created(extra: Record<string, unknown> = {}, key: Key = 'owner') {
   const reply = await call(key, 'POST', ROOT, body(extra));
   expect(reply.status, reply.text).toBe(201);
@@ -441,6 +458,27 @@ describe('inventory warehouses', () => {
       { action: 'restore', branchId: null },
     ]);
     expect(codeOf(await call('owner', 'DELETE', `${ROOT}/${w.id}`))).toBe('404 NOT_FOUND');
+  });
+
+  it('refuses to archive a warehouse with stock and permits it after the balance reaches zero', async () => {
+    const w = await created();
+    const productId = uuidv7();
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by)
+        VALUES (${productId}::uuid, current_setting('app.tenant_id')::uuid, ${`P-${suffix()}`}, 'Warehouse stock test', 'consumable', 'ea', ${actors.owner.userId}::uuid)`),
+    );
+    const receipt = await stockDocument(w.id, productId, 'receipt', '3');
+    expect(receipt.status, receipt.text).toBe(201);
+    expect(codeOf(await call('owner', 'POST', `${ROOT}/${w.id}/archive`))).toBe(
+      '409 WAREHOUSE_NOT_EMPTY',
+    );
+    expect((await stored(w.id)).status).toBe('active');
+    const disposal = await stockDocument(w.id, productId, 'disposal', '3');
+    expect(disposal.status, disposal.text).toBe(201);
+    expect((await call('owner', 'POST', `${ROOT}/${w.id}/archive`)).status).toBe(200);
+    expect(codeOf(await stockDocument(w.id, productId, 'receipt', '1'))).toBe(
+      '422 WAREHOUSE_ARCHIVED',
+    );
   });
 
   it('rolls back warehouse creation, names, versions and status on audit failure', async () => {
