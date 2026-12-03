@@ -904,6 +904,14 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     body: () => ({ reason: 'x' }),
     note: 'Transition permission, coverage and tenant cases: test/inventory/purchase-orders-transitions-http.test.ts.',
   },
+  'POST /inventory/purchase-orders/:id/receipts': {
+    kind: 'none',
+    anyOf: ['inventory.manage'],
+    ok: 400,
+    okCode: 'BAD_REQUEST',
+    body: () => ({ lines: [{ lineId: uuidv7(), enteredUnit: 'ea', enteredQuantity: '1' }] }),
+    note: 'The matrix driver does not send Idempotency-Key; the route rejects the request (400) after the permission gate. Any scope may post; warehouses are filtered by coverage. Cases: test/inventory/purchase-orders-receipts-http.test.ts.',
+  },
   'GET /inventory/movements': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
   'GET /inventory/documents': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
   'GET /inventory/documents/:id': {

@@ -69,6 +69,54 @@ export async function readOrder(tx: Tx, row: PurchaseOrderSummary) {
   return { ...row, lines: await readLines(tx, row.id) };
 }
 
+// Writers of received_quantity must hold the order lock and its line locks in id order.
+export function lockLines(tx: Tx, orderId: string) {
+  return rowsOf<{
+    id: string;
+    productId: string;
+    orderedQuantity: string;
+    receivedQuantity: string;
+  }>(
+    tx,
+    sql`SELECT id::text AS id, product_id::text AS "productId",
+      ordered_quantity::text AS "orderedQuantity", received_quantity::text AS "receivedQuantity"
+      FROM purchase_order_lines WHERE purchase_order_id = ${orderId}::uuid ORDER BY id FOR UPDATE`,
+  );
+}
+export function movementTotals(tx: Tx, documentId: string) {
+  return rowsOf<{ lineId: string; quantity: string }>(
+    tx,
+    sql`SELECT purchase_order_line_id::text AS "lineId", sum(quantity)::text AS quantity
+      FROM stock_movements WHERE document_id = ${documentId}::uuid
+      GROUP BY purchase_order_line_id ORDER BY purchase_order_line_id`,
+  );
+}
+export async function addReceived(tx: Tx, lineId: string, quantity: string) {
+  return (
+    await rowsOf<{ id: string }>(
+      tx,
+      sql`UPDATE purchase_order_lines
+    SET received_quantity = received_quantity + ${quantity}::numeric, updated_at = now()
+    WHERE id = ${lineId}::uuid AND received_quantity + ${quantity}::numeric <= ordered_quantity
+    RETURNING id`,
+    )
+  )[0];
+}
+export async function finishReceipt(tx: Tx, orderId: string) {
+  return (
+    await rowsOf<{ status: 'completed' | 'partially_received' }>(
+      tx,
+      sql`UPDATE purchase_orders
+    SET status = CASE WHEN totals.complete THEN 'completed' ELSE 'partially_received' END,
+      completed_at = CASE WHEN totals.complete THEN now() ELSE NULL END,
+      version = version + 1, updated_at = now()
+    FROM (SELECT bool_and(received_quantity = ordered_quantity) AS complete
+      FROM purchase_order_lines WHERE purchase_order_id = ${orderId}::uuid) totals
+    WHERE id = ${orderId}::uuid RETURNING status`,
+    )
+  )[0]!;
+}
+
 export async function lockWarehouse(tx: Tx, id: string) {
   return (
     await rowsOf<{ status: string }>(

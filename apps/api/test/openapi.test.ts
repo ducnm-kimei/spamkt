@@ -369,6 +369,7 @@ describe('OpenAPI generation', () => {
       '/inventory/purchase-orders/{id}/approve',
       '/inventory/purchase-orders/{id}/cancel',
       '/inventory/purchase-orders/{id}/close',
+      '/inventory/purchase-orders/{id}/receipts',
       '/inventory/services/{serviceId}/norms',
       '/inventory/settings',
       '/inventory/suppliers',
