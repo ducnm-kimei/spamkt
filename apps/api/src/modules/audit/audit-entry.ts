@@ -421,6 +421,10 @@ export const AUDIT_ACTIONS = Object.freeze({
     documentId: uuid,
     reversalId: uuid,
   }),
+  'inventory.pending_issue_resolved': define('stock_pending_issue', BY_USER, REQUIRED, {
+    pendingIssueId: uuid,
+    outcome: z.enum(['retried', 'dismissed']),
+  }),
   'inventory.auto_deducted': define('appointment', [systemActor], REQUIRED, {
     appointmentId: uuid,
     documentId: uuid.nullable(),

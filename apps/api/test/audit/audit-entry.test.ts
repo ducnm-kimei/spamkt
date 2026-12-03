@@ -107,6 +107,7 @@ describe('audit action catalogue', () => {
       'inventory.document_posted',
       'inventory.document_reversed',
       'inventory.norms_replaced',
+      'inventory.pending_issue_resolved',
       'inventory.product_changed',
       'inventory.purchase_order_changed',
       'inventory.purchase_order_received',
@@ -168,6 +169,25 @@ describe('audit action catalogue', () => {
 });
 
 describe('sanitizeAuditEntry', () => {
+  it('records pending issue resolutions with a user, issue id and outcome only', () => {
+    for (const outcome of ['retried', 'dismissed']) {
+      const pendingIssueId = uuidv7();
+      const entry = {
+        action: 'inventory.pending_issue_resolved',
+        actor: user(),
+        objectId: pendingIssueId,
+        after: { pendingIssueId, outcome },
+      };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({
+        objectType: 'stock_pending_issue',
+        after: entry.after,
+      });
+      rejection({ ...entry, actor: { kind: 'system' } });
+      rejection({ ...entry, after: { ...entry.after, outcome: 'open' } });
+      rejection({ ...entry, after: { ...entry.after, reason: SENTINELS.message } });
+    }
+  });
+
   it('records auto-deduction ids and counts only, with a system actor', () => {
     const appointmentId = uuidv7();
     const entry = {

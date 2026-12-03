@@ -81,6 +81,8 @@ export const INVENTORY_ERROR_CODES = {
   WAREHOUSE_NAME_TAKEN: 'WAREHOUSE_NAME_TAKEN',
   WAREHOUSE_ARCHIVED: 'WAREHOUSE_ARCHIVED',
   INSUFFICIENT_STOCK: 'INSUFFICIENT_STOCK',
+  DEFAULT_WAREHOUSE_REQUIRED: 'DEFAULT_WAREHOUSE_REQUIRED',
+  PENDING_ISSUE_RESOLVED: 'PENDING_ISSUE_RESOLVED',
   LOT_EXPIRY_MISMATCH: 'LOT_EXPIRY_MISMATCH',
   IDEMPOTENCY_KEY_REUSED: 'IDEMPOTENCY_KEY_REUSED',
   TRANSFER_SAME_WAREHOUSE: 'TRANSFER_SAME_WAREHOUSE',
@@ -353,6 +355,36 @@ const text = (min: number, max: number) =>
       [...s].length <= max,
     'invalid text',
   );
+export const pendingIssueSchema = z.strictObject({
+  id: z.uuid(),
+  appointmentId: z.uuid(),
+  branchId: z.uuid(),
+  productId: z.uuid(),
+  productCode: z.string(),
+  productName: z.string(),
+  baseUnit: z.string(),
+  warehouseId: z.uuid().nullable(),
+  shortageQuantity: z.string(),
+  reasonCode: z.enum(['insufficient_stock', 'no_default_warehouse']),
+  sourceDocumentId: z.uuid().nullable(),
+  createdAt: z.string(),
+  resolution: z
+    .strictObject({
+      outcome: z.enum(['retried', 'dismissed']),
+      documentId: z.uuid().nullable(),
+      reason: z.string().nullable(),
+      actorUserId: z.uuid(),
+      createdAt: z.string(),
+    })
+    .nullable(),
+});
+export type PendingIssue = z.infer<typeof pendingIssueSchema>;
+export const pendingIssuePageSchema = z.strictObject({
+  items: z.array(pendingIssueSchema),
+  nextCursor: z.string().nullable(),
+});
+export const pendingIssueDismissBodySchema = z.strictObject({ reason: text(1, 500) });
+
 const quantityString = (signed: boolean, allowZero: boolean) =>
   z.string().refine((s) => {
     const p = parseScaled(s, QUANTITY_SCALE, signed);
