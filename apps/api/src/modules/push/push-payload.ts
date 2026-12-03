@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import {
   APPOINTMENT_PUSH_KINDS,
   CAMPAIGN_PUSH_KINDS,
+  INVENTORY_PUSH_KINDS,
   maskPhone,
   SHIFT_PUSH_KINDS,
 } from '@spamkt/shared';
@@ -21,6 +22,7 @@ export const PUSH_KINDS = [
   ...APPOINTMENT_PUSH_KINDS,
   ...SHIFT_PUSH_KINDS,
   ...CAMPAIGN_PUSH_KINDS,
+  ...INVENTORY_PUSH_KINDS,
 ] as const;
 export type PushKind = (typeof PUSH_KINDS)[number];
 /** Business kinds (S3-15c): the same list as the shared PUSH_SETTING_KINDS (a test compares). */
@@ -29,8 +31,9 @@ export type NotificationPushKind = (typeof NOTIFICATION_PUSH_KINDS)[number];
 export type AppointmentPushKind = (typeof APPOINTMENT_PUSH_KINDS)[number];
 export type ShiftPushKind = (typeof SHIFT_PUSH_KINDS)[number];
 export type CampaignPushKind = (typeof CAMPAIGN_PUSH_KINDS)[number];
+export type InventoryPushKind = (typeof INVENTORY_PUSH_KINDS)[number];
 export type BusinessPushKind =
-  NotificationPushKind | AppointmentPushKind | ShiftPushKind | CampaignPushKind;
+  NotificationPushKind | AppointmentPushKind | ShiftPushKind | CampaignPushKind | InventoryPushKind;
 
 /** Payload shape version; the worker ignores versions it does not know. */
 export const PUSH_PAYLOAD_VERSION = 1;
@@ -284,5 +287,37 @@ export function buildCampaignPayload(input: CampaignPayloadInput): string {
     id: input.id.toLowerCase(),
     title: GENERIC_PUSH_TITLE,
     body: input.privacy ? GENERIC_PUSH_BODY : CAMPAIGN_PUSH_BODY[input.kind],
+  });
+}
+
+const inventoryCount = z.int().min(0).max(99999);
+const inventoryCounts = z.strictObject({
+  lowStock: inventoryCount,
+  expiring: inventoryCount,
+  expired: inventoryCount,
+  pendingIssues: inventoryCount,
+});
+export interface InventoryPayloadInput {
+  readonly kind: InventoryPushKind;
+  readonly id: string;
+  readonly counts: z.infer<typeof inventoryCounts>;
+  readonly privacy: boolean;
+}
+
+/** Counts only: no parameter carries a product name, code or lot. Validate even in privacy mode. */
+export function buildInventoryPayload(input: InventoryPayloadInput): string {
+  const parsed = inventoryCounts.safeParse(input.counts);
+  if (input.kind !== 'inventory_alert' || !uuid.safeParse(input.id).success || !parsed.success) {
+    throw new TypeError('invalid push payload input');
+  }
+  const { lowStock, expiring, expired, pendingIssues } = parsed.data;
+  return JSON.stringify({
+    v: PUSH_PAYLOAD_VERSION,
+    kind: input.kind,
+    id: input.id.toLowerCase(),
+    title: GENERIC_PUSH_TITLE,
+    body: input.privacy
+      ? GENERIC_PUSH_BODY
+      : `${lowStock} dưới mức, ${expiring} sắp hết hạn, ${expired} đã hết hạn${pendingIssues > 0 ? `, ${pendingIssues} cần xử lý` : ''}`,
   });
 }

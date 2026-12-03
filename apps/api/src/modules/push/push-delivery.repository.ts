@@ -13,6 +13,7 @@ import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import type { CampaignPushKind } from './push-payload.js';
 import { unassignedUserThread } from '../chat/conversation-scope.js';
+import { alertCountsForUser, type AlertCounts } from '../inventory/inventory-alerts.repository.js';
 import { LIVE } from './push-subscriptions.repository.js';
 
 const CANDIDATES_MAX = 5_000;
@@ -285,4 +286,33 @@ export async function findDeliverableCampaignNotification(
           WHERE h.tenant_id = n.tenant_id AND h.campaign_id = c.id
             AND h.from_status = 'pending_approval' AND h.to_status IN ('scheduled', 'rejected', 'running'))))`);
   return rows[0];
+}
+
+export type DeliverableInventoryNotification = {
+  readonly id: string;
+  readonly userId: string;
+  readonly kind: 'inventory_alert';
+  readonly createdAt: Date | string;
+  readonly counts: AlertCounts;
+};
+
+/** Unread, recent inventory rows for active users with current manage scope and alerts. No names. */
+export async function findDeliverableInventoryNotification(
+  tx: Tx,
+  notificationId: string,
+  maxAgeS: number,
+): Promise<DeliverableInventoryNotification | undefined> {
+  const { rows } = await tx.execute<{ userId: string; createdAt: Date | string }>(sql`SELECT
+      n.user_id AS "userId", n.created_at AS "createdAt"
+    FROM notifications n
+    JOIN users u ON u.tenant_id = n.tenant_id AND u.id = n.user_id AND u.status = 'active'
+    WHERE n.id = ${notificationId}::uuid AND n.kind = 'inventory_alert' AND n.read_at IS NULL
+      AND n.conversation_id IS NULL AND n.ref_id IS NULL
+      AND n.created_at >= now() - make_interval(secs => ${maxAgeS})`);
+  const row = rows[0];
+  if (row === undefined) return undefined;
+  const counts = await alertCountsForUser(tx, row.userId);
+  return counts === undefined
+    ? undefined
+    : { id: notificationId, ...row, kind: 'inventory_alert', counts };
 }

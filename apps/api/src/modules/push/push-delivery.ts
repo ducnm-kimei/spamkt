@@ -13,6 +13,7 @@ import {
   CAMPAIGN_PUSH_KINDS,
   effectiveCampaignSettings,
   inQuietHours,
+  INVENTORY_PUSH_KINDS,
   scopeOf,
   SHIFT_PUSH_KINDS,
   type EffectivePermissions,
@@ -31,15 +32,18 @@ import { claimPush, type PushMetric, pushGroupOf, recordPushMetric } from './pus
 import {
   buildAppointmentPayload,
   buildCampaignPayload,
+  buildInventoryPayload,
   buildNotificationPayload,
   buildSchedulePayload,
   type AppointmentPushKind,
   type CampaignPushKind,
+  type InventoryPushKind,
   type NotificationPushKind,
   type ShiftPushKind,
 } from './push-payload.js';
 import { campaignApproverMay, campaignViewWhere } from '../campaign/campaign-scope.js';
 import { tenantCampaignSettings } from '../campaign/segment-preview.repository.js';
+import { alertCountsForUser, type AlertCounts } from '../inventory/inventory-alerts.repository.js';
 import { shiftBranchCovered, timeOffAccess } from '../shift/shift-scope.js';
 import { appointmentScopeWhere } from '../booking/appointment-scope.js';
 import { customerScopeWhere } from '../customer/customer-scope.js';
@@ -119,6 +123,9 @@ const campaignVisible =
     return true;
   };
 
+const inventoryVisible = async (tx: Tx, userId: string): Promise<boolean> =>
+  (await alertCountsForUser(tx, userId)) !== undefined;
+
 /** Audience of a shift or time-off push, re-checked at send time (invariant 2). */
 const scheduleVisible =
   (kind: ShiftPushKind, refId: string) =>
@@ -153,6 +160,9 @@ const isScheduleTarget = (
 const isCampaignTarget = (
   target: PushTarget,
 ): target is Extract<PushTarget, { campaignId: string }> => 'campaignId' in target;
+const isInventoryTarget = (
+  target: PushTarget,
+): target is Extract<PushTarget, { inventoryId: string }> => 'inventoryId' in target;
 const isAppointmentTarget = (
   target: PushTarget,
 ): target is Extract<PushTarget, { appointmentId: string }> => 'appointmentId' in target;
@@ -177,16 +187,20 @@ export const topicOf = (target: PushTarget): string => {
     ? `${SCHEDULE_TOPIC_CODE[target.kind]}${id.slice(0, 30)}`
     : isCampaignTarget(target)
       ? `${CAMPAIGN_TOPIC_CODE[target.kind]}${id.slice(0, 30)}`
-      : id;
+      : isInventoryTarget(target)
+        ? `iv${id.slice(0, 30)}`
+        : id;
 };
 const destinationOf = (target: PushTarget): string =>
   isScheduleTarget(target)
     ? target.scheduleId
     : isCampaignTarget(target)
       ? target.campaignId
-      : isAppointmentTarget(target)
-        ? target.appointmentId
-        : target.conversationId;
+      : isInventoryTarget(target)
+        ? target.inventoryId
+        : isAppointmentTarget(target)
+          ? target.appointmentId
+          : target.conversationId;
 
 /** One push of one conversation to its recipients (push.notify of S3-15e1 reuses it). */
 export type PushTarget =
@@ -210,6 +224,14 @@ export type PushTarget =
   | {
       readonly kind: CampaignPushKind;
       readonly campaignId: string;
+      readonly sentAtMs: number;
+      readonly privacy: boolean;
+      readonly recipients: ReadonlyMap<string, ReadonlySet<string>>;
+    }
+  | {
+      readonly kind: InventoryPushKind;
+      readonly inventoryId: string;
+      readonly counts: AlertCounts;
       readonly sentAtMs: number;
       readonly privacy: boolean;
       readonly recipients: ReadonlyMap<string, ReadonlySet<string>>;
@@ -276,17 +298,22 @@ export function createPushDeliveryHandlers(deps: PushDeliveryDeps): JobHandlers 
         );
         const scheduleKind = SHIFT_PUSH_KINDS.some((kind) => kind === kindResult.rows[0]?.kind);
         const campaignKind = CAMPAIGN_PUSH_KINDS.some((kind) => kind === kindResult.rows[0]?.kind);
-        const deliveryRow = campaignKind
-          ? await repo.findDeliverableCampaignNotification(tx, notificationId, PUSH_MAX_AGE_S)
-          : scheduleKind
-            ? await repo.findDeliverableScheduleNotification(tx, notificationId, PUSH_MAX_AGE_S)
-            : appointmentKind
-              ? await repo.findDeliverableAppointmentNotification(
-                  tx,
-                  notificationId,
-                  PUSH_MAX_AGE_S,
-                )
-              : await repo.findDeliverableNotification(tx, notificationId, PUSH_MAX_AGE_S);
+        const inventoryKind = INVENTORY_PUSH_KINDS.some(
+          (kind) => kind === kindResult.rows[0]?.kind,
+        );
+        const deliveryRow = inventoryKind
+          ? await repo.findDeliverableInventoryNotification(tx, notificationId, PUSH_MAX_AGE_S)
+          : campaignKind
+            ? await repo.findDeliverableCampaignNotification(tx, notificationId, PUSH_MAX_AGE_S)
+            : scheduleKind
+              ? await repo.findDeliverableScheduleNotification(tx, notificationId, PUSH_MAX_AGE_S)
+              : appointmentKind
+                ? await repo.findDeliverableAppointmentNotification(
+                    tx,
+                    notificationId,
+                    PUSH_MAX_AGE_S,
+                  )
+                : await repo.findDeliverableNotification(tx, notificationId, PUSH_MAX_AGE_S);
         if (deliveryRow === undefined) return undefined;
         const privacy = await repo.tenantPushPrivacy(tx);
         const approvalRequired =
@@ -302,6 +329,20 @@ export function createPushDeliveryHandlers(deps: PushDeliveryDeps): JobHandlers 
       });
       if (found === undefined || found.candidates.size === 0) return;
       const { row, privacy, candidates, approvalRequired } = found;
+      if ('counts' in row) {
+        const { recipients } = await liveRecipients(deps, job.tenantId, candidates, async () => [
+          { visible: inventoryVisible },
+        ]);
+        await deliverToRecipients(deps, job, {
+          kind: row.kind,
+          inventoryId: row.id,
+          counts: row.counts,
+          sentAtMs: new Date(row.createdAt).getTime(),
+          privacy,
+          recipients: recipients[0] ?? new Map(),
+        });
+        return;
+      }
       if ('campaignId' in row) {
         const { recipients } = await liveRecipients(deps, job.tenantId, candidates, async () => [
           { visible: campaignVisible(row, approvalRequired) },
@@ -408,7 +449,10 @@ export async function deliverToRecipients(
   if (wanted.length === 0) return;
   const destinationId = destinationOf(target);
   const open =
-    isAppointmentTarget(target) || isScheduleTarget(target) || isCampaignTarget(target)
+    isAppointmentTarget(target) ||
+    isScheduleTarget(target) ||
+    isCampaignTarget(target) ||
+    isInventoryTarget(target)
       ? new Map<string, Set<string>>()
       : await openConversations(deps.redis, job.tenantId, wanted, at.getTime());
   const away = wanted.filter((userId) => !open.get(userId)?.has(destinationId));
@@ -478,20 +522,27 @@ async function sendClaimed(
             id: target.campaignId,
             privacy: target.privacy,
           })
-        : isAppointmentTarget(target)
-          ? buildAppointmentPayload({
+        : isInventoryTarget(target)
+          ? buildInventoryPayload({
               kind: target.kind,
-              appointmentId: target.appointmentId,
+              id: target.inventoryId,
+              counts: target.counts,
               privacy: target.privacy,
-              customerName,
             })
-          : buildNotificationPayload({
-              kind: target.kind,
-              conversationId: target.conversationId,
-              ...(target.ref === undefined ? {} : { ref: target.ref }),
-              privacy: target.privacy,
-              customerName,
-            });
+          : isAppointmentTarget(target)
+            ? buildAppointmentPayload({
+                kind: target.kind,
+                appointmentId: target.appointmentId,
+                privacy: target.privacy,
+                customerName,
+              })
+            : buildNotificationPayload({
+                kind: target.kind,
+                conversationId: target.conversationId,
+                ...(target.ref === undefined ? {} : { ref: target.ref }),
+                privacy: target.privacy,
+                customerName,
+              });
   const named = payloadWithName('name' in target ? target.name : null);
   // Fail closed: an appointment push without the customer-visibility audience never names anyone.
   const nameRecipients = isAppointmentTarget(target) ? target.nameRecipients : undefined;

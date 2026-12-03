@@ -6653,7 +6653,8 @@
               "campaign_decided",
               "campaign_auto_paused",
               "campaign_ending",
-              "campaign_ended"
+              "campaign_ended",
+              "inventory_alert"
             ],
             "type": "string"
           },
@@ -6714,7 +6715,8 @@
                 "campaign_decided",
                 "campaign_auto_paused",
                 "campaign_ending",
-                "campaign_ended"
+                "campaign_ended",
+                "inventory_alert"
               ],
               "type": "string"
             },
