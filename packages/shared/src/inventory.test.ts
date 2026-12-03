@@ -2,6 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   INVENTORY_ERROR_CODES,
+  PURCHASE_ORDER_LINES_MAX,
+  PURCHASE_ORDER_STATUSES,
   STOCK_DOCUMENT_CODE_PREFIX,
   STOCK_DOCUMENT_KINDS,
   STOCK_LINES_MAX,
@@ -18,6 +20,11 @@ import {
   productPageSchema,
   productSchema,
   productUpdateSchema,
+  purchaseOrderCode,
+  purchaseOrderCreateSchema,
+  purchaseOrderPageSchema,
+  purchaseOrderSchema,
+  purchaseOrderUpdateSchema,
   supplierCreateSchema,
   supplierPageSchema,
   supplierSchema,
@@ -398,6 +405,8 @@ describe('schemas', () => {
       'WAREHOUSE_NOT_EMPTY',
       'REVERSAL_NOT_ALLOWED',
       'ALREADY_REVERSED',
+      'PURCHASE_ORDER_NOT_EDITABLE',
+      'SUPPLIER_ARCHIVED',
       'APPOINTMENT_NOT_IN_SERVICE',
       'PRODUCT_NOT_IN_NORM',
     ] as const)
@@ -666,5 +675,141 @@ describe('warehouse contracts', () => {
     ])
       expect(warehouseSchema.safeParse({ ...warehouse, ...patch }).success).toBe(false);
     expect(warehousePageSchema.safeParse({ items: [] }).success).toBe(false);
+  });
+});
+
+describe('purchase order draft contracts', () => {
+  const line = { productId: P1, enteredUnit: 'box', enteredQuantity: '2' };
+  const body = { supplierId: P2, warehouseId: W1, lines: [line] };
+  it('exposes the five purchase-order states and the 100-line cap', () => {
+    expect(PURCHASE_ORDER_STATUSES).toEqual([
+      'draft',
+      'approved',
+      'partially_received',
+      'completed',
+      'cancelled',
+    ]);
+    expect(PURCHASE_ORDER_LINES_MAX).toBe(100);
+  });
+  it('generates DH codes using the Vietnam calendar date', () => {
+    expect(purchaseOrderCode(new Date('2026-12-02T17:30:00Z'), Uint8Array.of(0, 0, 0))).toBe(
+      'DH-261203-AAAA',
+    );
+  });
+  it.each([1, 100])('accepts %i distinct lines', (length) => {
+    const lines = Array.from({ length }, (_, i) => ({
+      ...line,
+      productId: `0190a3c4-5b6d-7e8f-9a0b-${String(i).padStart(12, '0')}`,
+    }));
+    expect(purchaseOrderCreateSchema.safeParse({ ...body, lines }).success).toBe(true);
+  });
+  it.each([0, 101])('rejects %i lines', (length) => {
+    const lines = Array.from({ length }, (_, i) => ({
+      ...line,
+      productId: `0190a3c4-5b6d-7e8f-9a0b-${String(i).padStart(12, '0')}`,
+    }));
+    expect(purchaseOrderCreateSchema.safeParse({ ...body, lines }).success).toBe(false);
+  });
+  it.each(['0', '-1', '1.0005'])('rejects quantity %s', (enteredQuantity) => {
+    expect(
+      purchaseOrderCreateSchema.safeParse({ ...body, lines: [{ ...line, enteredQuantity }] })
+        .success,
+    ).toBe(false);
+  });
+  it('bounds notes and decimal quantities and rejects duplicate products and unknown keys', () => {
+    expect(
+      purchaseOrderCreateSchema.safeParse({
+        ...body,
+        note: 'x'.repeat(1000),
+        lines: [{ ...line, enteredQuantity: '99999999999.999' }],
+      }).success,
+    ).toBe(true);
+    for (const patch of [
+      { note: '' },
+      { note: 'x'.repeat(1001) },
+      { note: 'bad\u0000' },
+      { extra: true },
+      { lines: [{ ...line, extra: true }] },
+      { lines: [line, { ...line, productId: P1.toUpperCase() }] },
+    ])
+      expect(purchaseOrderCreateSchema.safeParse({ ...body, ...patch }).success).toBe(false);
+  });
+  it('requires an editable field and keeps supplier and warehouse immutable', () => {
+    expect(purchaseOrderUpdateSchema.parse({ expectedVersion: 1, note: null })).toEqual({
+      expectedVersion: 1,
+      note: null,
+    });
+    expect(purchaseOrderUpdateSchema.safeParse({ expectedVersion: 1, lines: [line] }).success).toBe(
+      true,
+    );
+    for (const patch of [
+      {},
+      { note: undefined },
+      { warehouseId: W2, note: 'x' },
+      { supplierId: P2, note: 'x' },
+      { expectedVersion: 0, note: 'x' },
+      { lines: [] },
+      { lines: [line, { ...line, productId: P1.toUpperCase() }] },
+    ])
+      expect(purchaseOrderUpdateSchema.safeParse({ expectedVersion: 1, ...patch }).success).toBe(
+        false,
+      );
+  });
+});
+
+describe('purchase order response contracts', () => {
+  const order = {
+    id: P1,
+    tenantId: P2,
+    code: 'DH-261203-AAAA',
+    supplierId: P2,
+    warehouseId: W1,
+    status: 'draft',
+    note: null,
+    createdBy: P1,
+    approvedBy: null,
+    approvedAt: null,
+    cancelledBy: null,
+    cancelledAt: null,
+    cancelReason: null,
+    closedShort: false,
+    closeReason: null,
+    completedAt: null,
+    version: 1,
+    createdAt: '2026-12-03T01:02:03.000Z',
+    updatedAt: '2026-12-03T01:02:03.000Z',
+    lineCount: 1,
+    lines: [
+      {
+        id: P2,
+        lineNo: 1,
+        productId: P1,
+        orderedUnit: 'box',
+        orderedUnitFactor: '10.000000',
+        orderedEnteredQuantity: '2.000',
+        orderedQuantity: '20.000',
+        receivedQuantity: '0.000',
+      },
+    ],
+  };
+  it('preserves decimal strings and nullable metadata and omits lines from summaries', () => {
+    expect(purchaseOrderSchema.parse(order)).toEqual(order);
+    const page = purchaseOrderPageSchema.parse({ items: [order], nextCursor: null });
+    expect(page.items[0]).not.toHaveProperty('lines');
+    expect(page.items[0]).toMatchObject({ status: 'draft', lineCount: 1, completedAt: null });
+    expect(purchaseOrderPageSchema.safeParse({ items: [] }).success).toBe(false);
+  });
+  it.each([
+    { supplierId: 'bad' },
+    { tenantId: 'bad' },
+    { status: 'other' },
+    { version: 0 },
+    { approvedAt: '2026-12-03' },
+    { cancelledAt: 'yesterday' },
+    { completedAt: 'yesterday' },
+    { lines: [{ ...order.lines[0], orderedQuantity: 20 }] },
+    { lines: [{ ...order.lines[0], lineNo: 0 }] },
+  ])('rejects malformed purchase-order responses %j', (patch) => {
+    expect(purchaseOrderSchema.safeParse({ ...order, ...patch }).success).toBe(false);
   });
 });

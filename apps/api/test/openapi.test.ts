@@ -364,6 +364,8 @@ describe('OpenAPI generation', () => {
       '/inventory/products/{id}',
       '/inventory/products/{id}/archive',
       '/inventory/products/{id}/restore',
+      '/inventory/purchase-orders',
+      '/inventory/purchase-orders/{id}',
       '/inventory/services/{serviceId}/norms',
       '/inventory/settings',
       '/inventory/suppliers',

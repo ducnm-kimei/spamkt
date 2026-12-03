@@ -28,6 +28,14 @@ export const STOCK_MOVEMENT_KINDS = [
 ] as const;
 export type StockMovementKind = (typeof STOCK_MOVEMENT_KINDS)[number];
 export const PRODUCT_KIND_CODES = ['retail', 'consumable'] as const;
+export const PURCHASE_ORDER_STATUSES = [
+  'draft',
+  'approved',
+  'partially_received',
+  'completed',
+  'cancelled',
+] as const;
+export const PURCHASE_ORDER_LINES_MAX = 100;
 
 /** Code prefix of a document kind (`<prefix>-<yyMMdd>-<4 base32>`). */
 export const STOCK_DOCUMENT_CODE_PREFIX: Record<StockDocumentKind, string> = {
@@ -72,6 +80,8 @@ export const INVENTORY_ERROR_CODES = {
   NORM_DUPLICATE_PRODUCT: 'NORM_DUPLICATE_PRODUCT',
   NORM_TOO_MANY_LINES: 'NORM_TOO_MANY_LINES',
   QUANTITY_INVALID: 'QUANTITY_INVALID',
+  PURCHASE_ORDER_NOT_EDITABLE: 'PURCHASE_ORDER_NOT_EDITABLE',
+  SUPPLIER_ARCHIVED: 'SUPPLIER_ARCHIVED',
   EXPIRY_DAYS_INVALID: 'EXPIRY_DAYS_INVALID',
 } as const;
 
@@ -98,6 +108,12 @@ export type InventorySettingsBody = z.infer<typeof inventorySettingsBodySchema>;
 
 /** A kind-specific document code with its calendar date in the application's display timezone. */
 export function stockDocumentCode(kind: StockDocumentKind, at: Date, random: Uint8Array): string {
+  return datedCode(STOCK_DOCUMENT_CODE_PREFIX[kind], at, random);
+}
+export function purchaseOrderCode(at: Date, random: Uint8Array): string {
+  return datedCode('DH', at, random);
+}
+function datedCode(prefix: string, at: Date, random: Uint8Array): string {
   if (random.length < 3) throw new Error('three random bytes are required');
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Ho_Chi_Minh',
@@ -109,7 +125,7 @@ export function stockDocumentCode(kind: StockDocumentKind, at: Date, random: Uin
   const bits = (random[0]! << 16) | (random[1]! << 8) | random[2]!;
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
   const suffix = [19, 14, 9, 4].map((shift) => alphabet[(bits >>> shift) & 31]).join('');
-  return `${STOCK_DOCUMENT_CODE_PREFIX[kind]}-${date}-${suffix}`;
+  return `${prefix}-${date}-${suffix}`;
 }
 
 export const stockMovementSchema = z.object({
@@ -291,6 +307,75 @@ const quantityString = (signed: boolean, allowZero: boolean) =>
     return p.ok && (allowZero || p.scaled !== 0n) && p.scaled <= QUANTITY_MAX_SCALED;
   }, 'invalid quantity');
 const positiveQuantity = quantityString(false, false);
+const purchaseOrderLines = z
+  .array(
+    z
+      .object({ productId: z.uuid(), enteredUnit: text(1, 20), enteredQuantity: positiveQuantity })
+      .strict(),
+  )
+  .min(1)
+  .max(PURCHASE_ORDER_LINES_MAX)
+  .refine(
+    (lines) => new Set(lines.map((l) => l.productId.toLowerCase())).size === lines.length,
+    'duplicate product',
+  );
+export const purchaseOrderCreateSchema = z
+  .object({
+    supplierId: z.uuid(),
+    warehouseId: z.uuid(),
+    note: text(1, 1000).optional(),
+    lines: purchaseOrderLines,
+  })
+  .strict();
+export const purchaseOrderUpdateSchema = z
+  .object({
+    expectedVersion: z.number().int().min(1),
+    note: text(1, 1000).nullable().optional(),
+    lines: purchaseOrderLines.optional(),
+  })
+  .strict()
+  .refine((b) => b.note !== undefined || b.lines !== undefined, 'missing update field');
+export const purchaseOrderLineSchema = z.object({
+  id: z.uuid(),
+  lineNo: z.number().int().min(1).max(PURCHASE_ORDER_LINES_MAX),
+  productId: z.uuid(),
+  orderedUnit: z.string(),
+  orderedUnitFactor: z.string(),
+  orderedEnteredQuantity: z.string(),
+  orderedQuantity: z.string(),
+  receivedQuantity: z.string(),
+});
+export const purchaseOrderSummarySchema = z.object({
+  id: z.uuid(),
+  tenantId: z.uuid(),
+  code: z.string(),
+  supplierId: z.uuid(),
+  warehouseId: z.uuid(),
+  status: z.enum(PURCHASE_ORDER_STATUSES),
+  note: z.string().nullable(),
+  createdBy: z.uuid(),
+  approvedBy: z.uuid().nullable(),
+  approvedAt: z.iso.datetime().nullable(),
+  cancelledBy: z.uuid().nullable(),
+  cancelledAt: z.iso.datetime().nullable(),
+  cancelReason: z.string().nullable(),
+  closedShort: z.boolean(),
+  closeReason: z.string().nullable(),
+  completedAt: z.iso.datetime().nullable(),
+  version: z.number().int().min(1),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+  lineCount: z.number().int().min(1).max(PURCHASE_ORDER_LINES_MAX),
+});
+export const purchaseOrderSchema = purchaseOrderSummarySchema.extend({
+  lines: z.array(purchaseOrderLineSchema),
+});
+export const purchaseOrderPageSchema = z.object({
+  items: z.array(purchaseOrderSummarySchema),
+  nextCursor: z.string().nullable(),
+});
+export type PurchaseOrderSummary = z.infer<typeof purchaseOrderSummarySchema>;
+export type PurchaseOrder = z.infer<typeof purchaseOrderSchema>;
 const factorString = z.string().refine((s) => {
   const p = parseScaled(s, FACTOR_SCALE, false);
   return p.ok && p.scaled > 0n && p.scaled <= FACTOR_MAX_SCALED;
