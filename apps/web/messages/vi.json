@@ -2899,6 +2899,7 @@
     },
     "tabs": {
       "products": "Sản phẩm",
+      "stock": "Tồn kho",
       "suppliers": "Nhà cung cấp",
       "warehouses": "Cài đặt kho"
     },
@@ -3010,6 +3011,37 @@
         "updated": "Đã lưu sản phẩm.",
         "archived": "Đã lưu trữ sản phẩm.",
         "restored": "Đã mở lại sản phẩm."
+      }
+    },
+    "stock": {
+      "caption": "Danh sách tồn kho",
+      "loading": "Đang tải tồn kho…",
+      "loadError": "Không tải được dữ liệu.",
+      "notice": "Tồn kho = tổng phiếu nhập/xuất; không sửa trực tiếp số tồn.",
+      "none": "—",
+      "productSearch": "Tìm sản phẩm",
+      "allProducts": "Tất cả sản phẩm",
+      "allWarehouses": "Tất cả kho trong phạm vi",
+      "filters": { "warehouse": "Kho", "product": "Sản phẩm" },
+      "columns": {
+        "warehouse": "Kho",
+        "product": "Sản phẩm",
+        "lot": "Lô",
+        "expiry": "Hạn dùng",
+        "quantity": "Tồn",
+        "status": "Trạng thái"
+      },
+      "status": { "ok": "Đủ hàng", "expiring": "Sắp hết hạn", "expired": "Hết hạn" },
+      "actions": {
+        "apply": "Áp dụng",
+        "clear": "Xóa bộ lọc",
+        "retry": "Thử lại",
+        "loadMore": "Xem thêm"
+      },
+      "empty": {
+        "title": "Chưa có tồn kho",
+        "body": "Tồn kho xuất hiện sau khi có phiếu nhập.",
+        "filtered": "Không có kết quả phù hợp."
       }
     },
     "suppliers": {
