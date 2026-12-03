@@ -39,6 +39,7 @@ export const PUSH_KINDS: readonly string[] = [
   'campaign_auto_paused',
   'campaign_ending',
   'campaign_ended',
+  'inventory_alert',
 ];
 export const APPOINTMENT_KINDS: readonly string[] = [
   'appointment_pending',
@@ -59,6 +60,7 @@ export const CAMPAIGN_KINDS: readonly string[] = [
   'campaign_ending',
   'campaign_ended',
 ];
+export const INVENTORY_KINDS: readonly string[] = ['inventory_alert'];
 export const PUSH_TITLE_MAX = 80;
 export const PUSH_BODY_MAX = 160;
 export const GENERIC_PUSH_TITLE = 'spamkt';
@@ -80,6 +82,7 @@ export const BUSINESS_KINDS: readonly string[] = [
   ...APPOINTMENT_KINDS,
   ...SCHEDULE_KINDS,
   ...CAMPAIGN_KINDS,
+  ...INVENTORY_KINDS,
 ];
 /** Query marker the signed-in shell reports and strips (lib/push/opened.ts). */
 const MARKER = 'push';
@@ -106,6 +109,8 @@ export const CLICK_PATHS = new Map<string, (id: string) => string>([
   ['campaign_auto_paused', () => '/'],
   ['campaign_ending', () => '/'],
   ['campaign_ended', () => '/'],
+  // No inventory alerts page until S8-16: open the home page for now.
+  ['inventory_alert', () => '/'],
 ]);
 const FALLBACK_PATH = '/';
 
@@ -213,9 +218,11 @@ export function notificationFor(payload: unknown): { title: string; options: Opt
       ? 'schedule'
       : CAMPAIGN_KINDS.includes(known.kind)
         ? 'campaign'
-        : BUSINESS_KINDS.includes(known.kind)
-          ? 'conversation'
-          : 'diagnostic';
+        : INVENTORY_KINDS.includes(known.kind)
+          ? 'inventory'
+          : BUSINESS_KINDS.includes(known.kind)
+            ? 'conversation'
+            : 'diagnostic';
   const tag =
     group === 'schedule' || group === 'campaign'
       ? `${group}:${known.kind}:${known.id}`
@@ -234,7 +241,8 @@ export function clickTarget(data: unknown, origin: string): string {
     known !== undefined &&
     (APPOINTMENT_KINDS.includes(known.kind) ||
       SCHEDULE_KINDS.includes(known.kind) ||
-      CAMPAIGN_KINDS.includes(known.kind));
+      CAMPAIGN_KINDS.includes(known.kind) ||
+      INVENTORY_KINDS.includes(known.kind));
   const url = new URL(path ?? FALLBACK_PATH, origin);
   if (known && BUSINESS_KINDS.includes(known.kind) && path) {
     if (!markerless) url.searchParams.set(MARKER, known.kind);

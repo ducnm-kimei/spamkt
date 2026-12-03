@@ -77,10 +77,12 @@ export const CAMPAIGN_PUSH_KINDS = [
   'campaign_ending',
   'campaign_ended',
 ] as const;
+export const INVENTORY_PUSH_KINDS = ['inventory_alert'] as const;
 export const PUSH_DISABLEABLE_KINDS = [
   ...PUSH_SETTING_KINDS,
   ...SHIFT_PUSH_KINDS,
   ...CAMPAIGN_PUSH_KINDS,
+  ...INVENTORY_PUSH_KINDS,
 ] as const;
 export const APPOINTMENT_PUSH_KINDS = [
   'appointment_pending',

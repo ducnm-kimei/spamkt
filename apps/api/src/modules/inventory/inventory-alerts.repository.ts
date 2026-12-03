@@ -2,7 +2,9 @@
 import type { LotAlert, LowStockAlert } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
-import { badRequest, type Coverage, rowsOf } from './inventory-access.js';
+import { loadEffectivePermissions } from '../rbac/permissions.repository.js';
+import { badRequest, type Coverage, coverageOf, rowsOf } from './inventory-access.js';
+import { inventoryEnabled } from './inventory-scope.js';
 
 export type AlertCounts = {
   lowStock: number;
@@ -54,6 +56,17 @@ export async function countAlerts(tx: Tx, cov: Coverage, days: number, warehouse
     )
   )[0]!;
 }
+
+/** The single inventory push audience rule, evaluated from current permissions and stock. */
+export async function alertCountsForUser(tx: Tx, userId: string): Promise<AlertCounts | undefined> {
+  const loaded = await loadEffectivePermissions(tx, userId);
+  if (loaded === undefined || !(await inventoryEnabled(tx))) return undefined;
+  const cov = coverageOf(loaded.effective, ['inventory.manage']);
+  if (!cov.all && cov.branchIds.length === 0) return undefined;
+  const counts = await countAlerts(tx, cov, await expiryDays(tx));
+  return Object.values(counts).every((count) => count === 0) ? undefined : counts;
+}
+
 async function checkAfter(tx: Tx, cov: Coverage, warehouseId?: string) {
   if (
     warehouseId &&

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import {
   APPOINTMENT_PUSH_KINDS,
   CAMPAIGN_PUSH_KINDS,
+  INVENTORY_PUSH_KINDS,
   PUSH_SETTING_KINDS,
   SHIFT_PUSH_KINDS,
 } from '@spamkt/shared';
@@ -525,12 +526,18 @@ describe('safeText (same rules and limits as the API)', () => {
       ),
     ).toEqual([...SHIFT_PUSH_KINDS]);
     expect(worker.SCHEDULE_KINDS).toEqual([...SHIFT_PUSH_KINDS]);
+    expect(
+      worker.BUSINESS_KINDS.filter((kind) =>
+        (INVENTORY_PUSH_KINDS as readonly string[]).includes(kind),
+      ),
+    ).toEqual([...INVENTORY_PUSH_KINDS]);
   });
 
   it('mirrors the API constants', () => {
     expect(worker.PUSH_PAYLOAD_VERSION).toBe(api.PUSH_PAYLOAD_VERSION);
     expect(worker.PUSH_KINDS).toEqual(api.PUSH_KINDS);
     expect(worker.CAMPAIGN_KINDS).toEqual(CAMPAIGN_PUSH_KINDS);
+    expect(worker.INVENTORY_KINDS).toEqual(INVENTORY_PUSH_KINDS);
     expect(worker.APPOINTMENT_KINDS).toEqual(APPOINTMENT_PUSH_KINDS);
     expect(worker.PUSH_TITLE_MAX).toBe(api.PUSH_TITLE_MAX);
     expect(worker.PUSH_BODY_MAX).toBe(api.PUSH_BODY_MAX);
@@ -692,6 +699,20 @@ describe('notificationclick', () => {
     const tag = (kind: string) =>
       worker.notificationFor({ v: 1, kind, id: ID, title: 'spamkt', body: 'x' }).options.tag;
     expect(tag('shift_changed')).not.toBe(tag('appointments_affected'));
+  });
+
+  it('inventory alerts open home until S8-16 without a chat marker, preserving only kind and id', () => {
+    expect(worker.CLICK_PATHS.get('inventory_alert')?.('x')).toBe('/');
+    expect(worker.clickTarget({ kind: 'inventory_alert', id: ID }, ORIGIN)).toBe(fallback);
+    const shown = worker.notificationFor({
+      v: 1,
+      kind: 'inventory_alert',
+      id: ID,
+      title: 'spamkt',
+      body: '1 dưới mức',
+    });
+    expect(shown.options.tag).toBe(`inventory:${ID}`);
+    expect(shown.options.data).toEqual({ kind: 'inventory_alert', id: ID });
   });
 
   it('appointment payloads build a same-origin appointment route and ignore hostile URL fields', async () => {

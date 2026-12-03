@@ -413,6 +413,7 @@ describe('notification schemas (S3-07c)', () => {
       'campaign_auto_paused',
       'campaign_ending',
       'campaign_ended',
+      'inventory_alert',
     ]);
   });
   it('the query: limit 1..50, default 20, an optional cursor, nothing else', () => {
@@ -430,6 +431,11 @@ describe('notification schemas (S3-07c)', () => {
     expect(notificationItemSchema.parse(entry)).toEqual(entry);
     const hidden = { ...entry, kind: 'assigned', conversation: null, noteId: null, campaign: null };
     expect(notificationItemSchema.parse(hidden)).toEqual(hidden);
+    const inventory = { ...hidden, kind: 'inventory_alert' };
+    expect(notificationItemSchema.parse(inventory)).toEqual(inventory);
+    expect(
+      notificationItemSchema.safeParse({ ...inventory, counts: { lowStock: 1 } }).success,
+    ).toBe(false);
     for (const kind of [
       'time_off_requested',
       'time_off_decided',

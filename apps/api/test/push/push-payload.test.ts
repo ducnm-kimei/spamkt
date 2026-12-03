@@ -8,12 +8,15 @@ import {
   buildNotificationPayload,
   buildAppointmentPayload,
   buildCampaignPayload,
+  buildInventoryPayload,
   buildSchedulePayload,
   buildPushPayload,
   NOTIFICATION_PUSH_KINDS,
   type NotificationPushKind,
   PUSH_KINDS,
+  PUSH_BODY_MAX,
   PUSH_TITLE_MAX,
+  GENERIC_PUSH_BODY,
 } from '../../src/modules/push/push-payload.js';
 
 const C = '01900000-0000-7000-8000-00000000000c';
@@ -60,6 +63,7 @@ describe('push kinds', () => {
       'campaign_auto_paused',
       'campaign_ending',
       'campaign_ended',
+      'inventory_alert',
     ]);
     expect(NOTIFICATION_PUSH_KINDS).toEqual(PUSH_SETTING_KINDS);
   });
@@ -334,5 +338,83 @@ describe('buildCampaignPayload', () => {
     expect(() =>
       buildCampaignPayload({ kind: 'campaign_decided', id: 'x', privacy: false }),
     ).toThrow('invalid push payload input');
+  });
+});
+
+describe('buildInventoryPayload', () => {
+  const counts = { lowStock: 2, expiring: 3, expired: 4, pendingIssues: 0 };
+  const input = { kind: 'inventory_alert' as const, id: N.toUpperCase(), counts, privacy: false };
+
+  it('carries only the notification id and counts copy, with pending issues only when positive', () => {
+    expect(JSON.parse(buildInventoryPayload(input))).toEqual({
+      v: 1,
+      kind: 'inventory_alert',
+      id: N,
+      title: 'spamkt',
+      body: '2 dưới mức, 3 sắp hết hạn, 4 đã hết hạn',
+    });
+    expect(
+      JSON.parse(buildInventoryPayload({ ...input, counts: { ...counts, pendingIssues: 5 } })).body,
+    ).toBe('2 dưới mức, 3 sắp hết hạn, 4 đã hết hạn, 5 cần xử lý');
+  });
+
+  it.each([0, 99999])('accepts count boundary %i and keeps the body bounded', (n) => {
+    const payload = JSON.parse(
+      buildInventoryPayload({
+        ...input,
+        counts: { lowStock: n, expiring: n, expired: n, pendingIssues: n },
+      }),
+    );
+    expect(payload.body).toBe(
+      `${n} dưới mức, ${n} sắp hết hạn, ${n} đã hết hạn${n > 0 ? `, ${n} cần xử lý` : ''}`,
+    );
+    expect(graphemes(payload.body)).toBeLessThanOrEqual(PUSH_BODY_MAX);
+  });
+
+  it.each([100000, -1, 1.5, NaN, Infinity])('rejects invalid count %s in every field', (n) => {
+    for (const key of ['lowStock', 'expiring', 'expired', 'pendingIssues'] as const)
+      for (const privacy of [true, false]) {
+        const build = () =>
+          buildInventoryPayload({ ...input, privacy, counts: { ...counts, [key]: n } });
+        expect(build).toThrow(TypeError);
+        expect(build).toThrow('invalid push payload input');
+      }
+  });
+
+  it('uses generic copy without digits in privacy mode', () => {
+    const payload = JSON.parse(buildInventoryPayload({ ...input, privacy: true }));
+    expect(payload).toEqual({
+      v: 1,
+      kind: 'inventory_alert',
+      id: N,
+      title: 'spamkt',
+      body: GENERIC_PUSH_BODY,
+    });
+    expect(payload.body).not.toMatch(/\d/);
+  });
+
+  it('ignores product names, codes and lots even if extra fields reach the builder', () => {
+    const canary = 'PRIVATE-INVENTORY-PRODUCT';
+    for (const privacy of [true, false]) {
+      const extra = {
+        ...input,
+        privacy,
+        productName: canary,
+        productCode: canary,
+        lotCode: canary,
+      };
+      expect(buildInventoryPayload(extra)).not.toContain(canary);
+    }
+  });
+
+  it('rejects other kinds and malformed UUIDs', () => {
+    for (const privacy of [true, false]) {
+      expect(() => buildInventoryPayload({ ...input, privacy, id: 'x' })).toThrow(
+        'invalid push payload input',
+      );
+      expect(() => buildInventoryPayload({ ...input, privacy, kind: 'message' as never })).toThrow(
+        TypeError,
+      );
+    }
   });
 });

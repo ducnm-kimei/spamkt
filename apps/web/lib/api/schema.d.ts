@@ -6031,7 +6031,8 @@ export interface components {
         | 'campaign_decided'
         | 'campaign_auto_paused'
         | 'campaign_ending'
-        | 'campaign_ended';
+        | 'campaign_ended'
+        | 'inventory_alert';
       /**
        * Format: uuid
        * @description The note of a mention, only while its conversation is visible.
@@ -6063,6 +6064,7 @@ export interface components {
         | 'campaign_auto_paused'
         | 'campaign_ending'
         | 'campaign_ended'
+        | 'inventory_alert'
       )[];
       pushEnabled: boolean;
       quietEnabled: boolean;

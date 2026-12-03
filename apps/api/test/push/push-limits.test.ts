@@ -70,6 +70,7 @@ describe('pushGroupOf', () => {
       'campaign_auto_paused',
       'campaign_ending',
       'campaign_ended',
+      'inventory_alert',
     ]);
     expect(
       ['message', 'queue', 'mention', 'assigned', 'sla'].map((k) => pushGroupOf(k as never)),
@@ -94,6 +95,7 @@ describe('pushGroupOf', () => {
         ] as const
       ).map((kind) => pushGroupOf(kind)),
     ).toEqual(['time_off_requested', 'time_off_decided', 'shift_changed', 'appointments_affected']);
+    expect(pushGroupOf('inventory_alert')).toBe('inventory_alert');
   });
 });
 

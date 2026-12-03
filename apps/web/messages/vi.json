@@ -202,7 +202,8 @@
         "campaign_decided": "Chiến dịch của bạn đã có kết quả duyệt",
         "campaign_auto_paused": "Chiến dịch tự tạm dừng do tỉ lệ lỗi cao",
         "campaign_ending": "Chiến dịch sắp kết thúc",
-        "campaign_ended": "Chiến dịch đã kết thúc"
+        "campaign_ended": "Chiến dịch đã kết thúc",
+        "inventory_alert": "Cảnh báo tồn kho"
       }
     },
     "mobileNav": {

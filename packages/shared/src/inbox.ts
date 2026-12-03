@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { PHONE_IN_TEXT } from './phone-in-text.ts';
 import { cursorSchema } from './api-contracts.ts';
 import { maskPhone } from './me.ts';
-import { CAMPAIGN_PUSH_KINDS, SHIFT_PUSH_KINDS } from './push.ts';
+import { CAMPAIGN_PUSH_KINDS, INVENTORY_PUSH_KINDS, SHIFT_PUSH_KINDS } from './push.ts';
 import { messageOriginSchema, sendContentSchema, threadTypeSchema } from './messaging.ts';
 
 export const INBOX_PAGE_DEFAULT_LIMIT = 30;
@@ -262,11 +262,14 @@ export const APPOINTMENT_NOTIFICATION_KINDS = [
 export const SHIFT_NOTIFICATION_KINDS = SHIFT_PUSH_KINDS;
 // S6-11a: ref_id = the campaign id.
 export const CAMPAIGN_NOTIFICATION_KINDS = CAMPAIGN_PUSH_KINDS;
+// S8-13c: conversation_id and ref_id are null; the bell exposes no inventory counts.
+export const INVENTORY_NOTIFICATION_KINDS = INVENTORY_PUSH_KINDS;
 export const NOTIFICATION_KINDS = [
   ...CHAT_NOTIFICATION_KINDS,
   ...APPOINTMENT_NOTIFICATION_KINDS,
   ...SHIFT_NOTIFICATION_KINDS,
   ...CAMPAIGN_NOTIFICATION_KINDS,
+  ...INVENTORY_NOTIFICATION_KINDS,
 ] as const;
 export const NOTIFICATION_PAGE_DEFAULT_LIMIT = 20;
 export const NOTIFICATION_READ_MAX = 100;
