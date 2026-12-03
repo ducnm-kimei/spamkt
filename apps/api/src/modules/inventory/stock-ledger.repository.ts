@@ -14,7 +14,7 @@ import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
-import { badRequest, rowsOf } from './inventory-access.js';
+import { badRequest, type Coverage, rowsOf } from './inventory-access.js';
 
 export type LedgerLine = {
   lineNo: number;
@@ -373,7 +373,11 @@ export async function findByIdempotencyKey(tx: Tx, key: string) {
   )[0];
 }
 
-export async function readDocument(tx: Tx, id: string): Promise<StockDocument | undefined> {
+export async function readDocument(
+  tx: Tx,
+  id: string,
+  lineCoverage?: Coverage,
+): Promise<StockDocument | undefined> {
   const row = (
     await rowsOf<Record<string, unknown>>(
       tx,
@@ -396,7 +400,18 @@ export async function readDocument(tx: Tx, id: string): Promise<StockDocument | 
       expiry_date::text AS "expiryDate", entered_unit AS "enteredUnit",
       entered_quantity::text AS "enteredQuantity", unit_factor::text AS "unitFactor",
       reverses_movement_id::text AS "reversesMovementId"
-    FROM stock_movements WHERE document_id = ${id}::uuid ORDER BY line_no, kind`,
+    FROM stock_movements m
+    WHERE m.document_id = ${id}::uuid
+      ${
+        lineCoverage
+          ? sql`AND m.warehouse_id IN (SELECT w.id FROM warehouses w WHERE ${
+              lineCoverage.all
+                ? sql`true`
+                : sql`w.branch_id = ANY(${sql.param(lineCoverage.branchIds)}::uuid[])`
+            })`
+          : sql``
+      }
+    ORDER BY line_no, kind`,
   );
   return stockDocumentSchema.parse({ ...row, lines }) as StockDocument;
 }

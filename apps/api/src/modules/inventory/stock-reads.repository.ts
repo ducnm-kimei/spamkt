@@ -32,9 +32,8 @@ export async function listBalances(
     !(
       await rowsOf(
         tx,
-        sql`SELECT 1 FROM stock_balances b
-    WHERE (b.warehouse_id, b.product_id, b.lot_code) = ${balanceKey(q.after)}
-      AND b.quantity > 0 AND b.warehouse_id IN (${warehouseIds(cov)})`,
+        sql`SELECT 1 FROM warehouses w
+    WHERE w.id = ${q.after[0]}::uuid AND w.id IN (${warehouseIds(cov)})`,
       )
     ).length
   )
@@ -121,7 +120,7 @@ export async function listDocuments(tx: Tx, cov: Coverage, q: Page) {
     d.appointment_id::text AS "appointmentId", d.reverses_document_id::text AS "reversesDocumentId",
     d.reason_code AS "reasonCode", d.note, d.created_by::text AS "createdBy",
     to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",
-    (SELECT count(*)::int FROM stock_movements m WHERE m.document_id = d.id AND m.tenant_id = d.tenant_id) AS "lineCount"
+    (SELECT count(DISTINCT m.line_no)::int FROM stock_movements m WHERE m.document_id = d.id AND m.tenant_id = d.tenant_id) AS "lineCount"
     FROM stock_documents d ${documentJoin} WHERE ${visible(cov)}
       ${q.warehouseId ? sql`AND (d.warehouse_id = ${q.warehouseId}::uuid OR d.dest_warehouse_id = ${q.warehouseId}::uuid OR (d.kind = 'reversal' AND o.dest_warehouse_id = ${q.warehouseId}::uuid))` : sql``}
       ${q.kind ? sql`AND d.kind = ${q.kind}` : sql``}

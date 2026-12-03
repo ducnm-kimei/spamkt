@@ -114,7 +114,7 @@ export class StockReadsService {
   document(actor: access.Actor, id: string) {
     return this.run(actor, async (tx, cov) => {
       if (!access.isUuid(id) || !(await repo.documentVisible(tx, cov, id))) throw scopedNotFound();
-      const document = await readDocument(tx, id);
+      const document = await readDocument(tx, id, cov);
       if (!document) throw scopedNotFound();
       return document;
     });

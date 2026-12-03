@@ -241,19 +241,26 @@ describe('scoped stock reads', () => {
       await page('documents', 'mgrA', `?warehouseId=${wa}`),
     );
     expect(docs.items.map((row) => row.id)).toContain(incomingReversal);
-    expect(docs.items.find((row) => row.id === transfer)?.lineCount).toBe(2);
+    expect(docs.items.find((row) => row.id === transfer)?.lineCount).toBe(1);
     expect(docs.items.every((row) => !('lines' in row))).toBe(true);
   });
 
-  it('returns full transfer and reversal lines to either covered side without customer data', async () => {
+  it('returns only covered lines to a branch manager and all lines to an owner', async () => {
     for (const id of [transfer, reversal, incomingReversal]) {
       const reply = await call('mgrA', `documents/${id}`);
       expect(reply.status, reply.text).toBe(200);
       expect(reply.headers['cache-control']).toBe('no-store');
       const document = stockDocumentSchema.parse(json(reply.text));
+      expect(document.lines).toHaveLength(1);
+      expect(new Set(document.lines.map((row) => row.warehouseId))).toEqual(new Set([wa]));
+      safeKeys(json(reply.text));
+    }
+    for (const id of [transfer, reversal, incomingReversal]) {
+      const reply = await call('owner', `documents/${id}`);
+      expect(reply.status, reply.text).toBe(200);
+      const document = stockDocumentSchema.parse(json(reply.text));
       expect(document.lines).toHaveLength(2);
       expect(new Set(document.lines.map((row) => row.warehouseId))).toEqual(new Set([wa, wb]));
-      safeKeys(json(reply.text));
     }
     for (const id of [bReceipt, hiddenTransfer, 'bad', uuidv7()])
       expect(codeOf(await call('mgrA', `documents/${id}`))).toBe('404 NOT_FOUND');
@@ -292,6 +299,40 @@ describe('scoped stock reads', () => {
       expect(cursor).toBeNull();
       expect(new Set(keys).size).toBe(7);
     }
+  });
+
+  it('continues a balance cursor after its last returned lot is emptied', async () => {
+    const warehouseId = (await create('warehouses', { name: 'Cursor balance', branchId: branchA }))
+      .id;
+    for (let i = 0; i < 3; i++) await receipt(warehouseId, productId, { lotCode: `CURSOR-${i}` });
+    const first = stockBalancePageSchema.parse(
+      await page('balances', 'owner', `?warehouseId=${warehouseId}&limit=2`),
+    );
+    expect(first.items).toHaveLength(2);
+    expect(first.nextCursor).toBeTypeOf('string');
+    const emptied = first.items.at(-1)!;
+    expect(emptied.lotCode).toBe('CURSOR-1');
+    await create('documents', {
+      kind: 'disposal',
+      warehouseId,
+      lines: [
+        {
+          productId,
+          enteredUnit: 'ea',
+          enteredQuantity: '100',
+          lotCode: emptied.lotCode,
+        },
+      ],
+    });
+    const second = stockBalancePageSchema.parse(
+      await page(
+        'balances',
+        'owner',
+        `?warehouseId=${warehouseId}&limit=2&cursor=${first.nextCursor}`,
+      ),
+    );
+    expect(second.items.map((row) => row.lotCode)).toEqual(['CURSOR-2']);
+    expect(second.nextCursor).toBeNull();
   });
 
   it('paginates filtered movements across warehouses without gaps or duplicates', async () => {
