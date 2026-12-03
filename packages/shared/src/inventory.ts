@@ -66,6 +66,8 @@ export const INVENTORY_ERROR_CODES = {
   WAREHOUSE_NOT_EMPTY: 'WAREHOUSE_NOT_EMPTY',
   REVERSAL_NOT_ALLOWED: 'REVERSAL_NOT_ALLOWED',
   ALREADY_REVERSED: 'ALREADY_REVERSED',
+  APPOINTMENT_NOT_IN_SERVICE: 'APPOINTMENT_NOT_IN_SERVICE',
+  PRODUCT_NOT_IN_NORM: 'PRODUCT_NOT_IN_NORM',
   NORM_INVALID: 'NORM_INVALID',
   NORM_DUPLICATE_PRODUCT: 'NORM_DUPLICATE_PRODUCT',
   NORM_TOO_MANY_LINES: 'NORM_TOO_MANY_LINES',
@@ -516,3 +518,32 @@ export const normSetSchema = z.object({
   ),
 });
 export type NormSet = z.infer<typeof normSetSchema>;
+
+export const consumptionOptionsSchema = z.object({
+  appointmentId: z.uuid(),
+  branchId: z.uuid(),
+  serviceId: z.uuid(),
+  status: z.enum(['checked_in', 'in_progress', 'completed']),
+  restrictedToNorm: z.boolean(),
+  norm: z.array(
+    z.object({
+      productId: z.uuid(),
+      productCode: z.string(),
+      productName: z.string(),
+      baseUnit: z.string(),
+      productStatus: z.enum(['active', 'archived']),
+      quantity: z.string(),
+      units: z.array(z.string()),
+    }),
+  ),
+  warehouses: z.array(z.object({ id: z.uuid(), name: z.string(), isDefault: z.boolean() })),
+  lots: z.array(
+    z.object({
+      warehouseId: z.uuid(),
+      productId: z.uuid(),
+      lotCode: z.string(),
+      expiryDate: z.string().nullable(),
+    }),
+  ),
+});
+export type ConsumptionOptions = z.infer<typeof consumptionOptionsSchema>;

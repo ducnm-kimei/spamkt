@@ -8,6 +8,7 @@ import {
   STOCK_TRANSFER_LINES_MAX,
   STOCK_MOVEMENT_KINDS,
   checkNormSet,
+  consumptionOptionsSchema,
   convertToBaseQuantity,
   isMovementSignValid,
   movementKindsOf,
@@ -377,6 +378,8 @@ describe('schemas', () => {
       'WAREHOUSE_NOT_EMPTY',
       'REVERSAL_NOT_ALLOWED',
       'ALREADY_REVERSED',
+      'APPOINTMENT_NOT_IN_SERVICE',
+      'PRODUCT_NOT_IN_NORM',
     ] as const)
       expect(INVENTORY_ERROR_CODES[code]).toBe(code);
   });
@@ -416,6 +419,39 @@ describe('service material norm set response', () => {
     { lines: [{ ...normSet.lines[0], quantity: 5 }] },
   ])('rejects an invalid norm response %j', (patch) => {
     expect(normSetSchema.safeParse({ ...normSet, ...patch }).success).toBe(false);
+  });
+});
+
+describe('appointment consumption options response', () => {
+  it('strips surplus keys, including stock quantities in lots', () => {
+    const lot = { warehouseId: W1, productId: P1, lotCode: 'L1', expiryDate: null };
+    const options = {
+      appointmentId: P1,
+      branchId: W2,
+      serviceId: P2,
+      status: 'checked_in',
+      restrictedToNorm: true,
+      norm: [
+        {
+          productId: P1,
+          productCode: 'P1',
+          productName: 'Serum',
+          baseUnit: 'ml',
+          productStatus: 'active',
+          quantity: '10.000',
+          units: ['ml', 'box'],
+        },
+      ],
+      warehouses: [{ id: W1, name: 'Branch stock', isDefault: true }],
+      lots: [lot],
+    };
+    expect(
+      consumptionOptionsSchema.parse({
+        ...options,
+        customerId: P2,
+        lots: [{ ...lot, quantity: '99.000' }],
+      }),
+    ).toEqual(options);
   });
 });
 

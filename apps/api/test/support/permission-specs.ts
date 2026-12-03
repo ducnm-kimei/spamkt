@@ -745,6 +745,13 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     kind: 'none',
     anyOf: ['booking.settings', 'appointment.view', 'appointment.create'],
   },
+  'GET /inventory/appointments/:appointmentId/consumption-options': {
+    kind: 'none',
+    anyOf: ['inventory.consume'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'literal :appointmentId is malformed (404 after the permission and plan gates); four cases: test/inventory/consumption-options-http.test.ts',
+  },
   'GET /inventory/products': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
   'GET /inventory/products/:id': {
     kind: 'none',
