@@ -34,3 +34,8 @@
 - Giữ claim khi gói không có kho (erd.md quyết định 62 nói chỉ claim sau khi xác nhận gói): chọn an toàn hơn là không bù nhầm; cần cập nhật erd.md + audit `plan_disabled` (follow-up).
 - Hàng đợi `maintenance` (concurrency 1) dùng chung với dọn giữ chỗ 15 phút: có thể chậm; tách hàng đợi riêng là follow-up.
 - Chưa có khôi phục chuỗi lúc boot (INVENTORY_RECOVERY_TENANTS_FILE, quyết định 63): ngoài phạm vi phase c.
+
+## S8-12d (PR #1474)
+- Trừ lại dùng đơn vị gốc hiện tại của sản phẩm, không phải đơn vị lúc phiếu thiếu được tạo: nếu chủ đổi đơn vị gốc khi sản phẩm chưa có phiếu kho nào rồi bấm Trừ lại, số trừ lệch đơn vị. → đã chọn: giữ nguyên (hiếm, chỉ chủ đổi được), follow-up lưu đơn vị vào phiếu thiếu (cần migration).
+- Phiếu thiếu ở kho đã lưu trữ: Trừ lại trả 422, chỉ còn Bỏ qua. → đã chọn: giữ hành vi an toàn (không tự chuyển sang kho khác), chủ dự án quyết có cho chuyển sang kho mặc định hiện tại không.
+- Nhỏ: Trừ lại chưa giới hạn 200 dòng và chưa thử lại khi đua ghi (có thể 409/500 sai, thử tay lại thì qua).
