@@ -33,6 +33,7 @@ export const STAFF_TABS: readonly NavTab[] = [
 
 export const INVENTORY_TABS: readonly NavTab[] = [
   { key: 'products', href: '/kho/san-pham' },
+  { key: 'stock', href: '/kho/ton' },
   { key: 'suppliers', href: '/kho/nha-cung-cap' },
   { key: 'warehouses', href: '/kho/cai-dat' },
 ];
