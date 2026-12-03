@@ -421,6 +421,14 @@ export const AUDIT_ACTIONS = Object.freeze({
     documentId: uuid,
     reversalId: uuid,
   }),
+  'inventory.auto_deducted': define('appointment', [systemActor], REQUIRED, {
+    appointmentId: uuid,
+    documentId: uuid.nullable(),
+    reasonCode: z.enum(['no_default_warehouse']).nullable(),
+    lineCount: count,
+    deductedCount: count,
+    pendingCount: count,
+  }),
   // S4-05d: objectId the resource; ids and column codes only, never a name, a closure reason or
   // a date.
   'resource.changed': define('resource', BY_USER, REQUIRED, {

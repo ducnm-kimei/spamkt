@@ -206,6 +206,42 @@ function format(scaled: bigint, scale: number): string {
   return `${neg ? '-' : ''}${s.slice(0, -scale)}.${s.slice(-scale)}`;
 }
 
+/** Allocate exact base-unit quantities by expiry, then ordinal lot code; never mutate the lots. */
+export function allocateFefo(
+  need: string,
+  lots: readonly { lotCode: string; expiryDate: string | null; quantity: string }[],
+  today: string,
+): { lines: { lotCode: string; quantity: string }[]; shortage: string | null } {
+  isoDate.parse(today);
+  const parsed = parseScaled(need, QUANTITY_SCALE, false);
+  if (!parsed.ok) throw new Error('invalid quantity');
+  const available = lots
+    .map((lot) => {
+      const qty = parseScaled(lot.quantity, QUANTITY_SCALE, true);
+      if (!qty.ok) throw new Error('invalid quantity');
+      if (lot.expiryDate !== null) isoDate.parse(lot.expiryDate);
+      return { ...lot, scaled: qty.scaled };
+    })
+    .filter((lot) => lot.scaled > 0n && (lot.expiryDate === null || lot.expiryDate >= today))
+    .sort((a, b) => {
+      if (a.expiryDate !== b.expiryDate) {
+        if (a.expiryDate === null) return 1;
+        if (b.expiryDate === null) return -1;
+        return a.expiryDate < b.expiryDate ? -1 : 1;
+      }
+      return a.lotCode < b.lotCode ? -1 : a.lotCode > b.lotCode ? 1 : 0;
+    });
+  let remaining = parsed.scaled;
+  const lines: { lotCode: string; quantity: string }[] = [];
+  for (const lot of available) {
+    if (remaining === 0n) break;
+    const take = remaining < lot.scaled ? remaining : lot.scaled;
+    lines.push({ lotCode: lot.lotCode, quantity: format(take, QUANTITY_SCALE) });
+    remaining -= take;
+  }
+  return { lines, shortage: remaining === 0n ? null : format(remaining, QUANTITY_SCALE) };
+}
+
 /** Whether a signed quantity (decimal string) fits the sign CHECK of the movement kind. */
 export function isMovementSignValid(kind: StockMovementKind, quantity: string): boolean {
   const p = parseScaled(quantity, QUANTITY_SCALE, true);

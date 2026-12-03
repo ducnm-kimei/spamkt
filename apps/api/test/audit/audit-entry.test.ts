@@ -103,6 +103,7 @@ describe('audit action catalogue', () => {
       'customer_field_def.changed',
       'customer_tag_def.changed',
       'internal_note.deleted',
+      'inventory.auto_deducted',
       'inventory.document_posted',
       'inventory.document_reversed',
       'inventory.norms_replaced',
@@ -165,6 +166,32 @@ describe('audit action catalogue', () => {
 });
 
 describe('sanitizeAuditEntry', () => {
+  it('records auto-deduction ids and counts only, with a system actor', () => {
+    const appointmentId = uuidv7();
+    const entry = {
+      action: 'inventory.auto_deducted',
+      actor: { kind: 'system' },
+      objectId: appointmentId,
+      after: {
+        appointmentId,
+        documentId: null,
+        reasonCode: 'no_default_warehouse',
+        lineCount: 2,
+        deductedCount: 0,
+        pendingCount: 2,
+      },
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({
+      actor: { kind: 'system', id: null },
+      objectType: 'appointment',
+      after: entry.after,
+    });
+    rejection({ ...entry, actor: user() });
+    rejection({ ...entry, after: { ...entry.after, reasonCode: 'other' } });
+    rejection({ ...entry, after: { ...entry.after, lineCount: -1 } });
+    rejection({ ...entry, after: { ...entry.after, note: SENTINELS.clinical } });
+  });
+
   it('records stock document reversal with the original and new document ids only', () => {
     const documentId = uuidv7();
     const reversalId = uuidv7();
@@ -651,7 +678,9 @@ describe('sanitizeAuditEntry', () => {
     const optional = ['auth.login_failed'];
     for (const action of AUDIT_ACTION_NAMES.filter((a) => !optional.includes(a))) {
       const actor =
-        action === 'campaign.stopped' || action.startsWith('appointment_reminder.')
+        action === 'campaign.stopped' ||
+        action === 'inventory.auto_deducted' ||
+        action.startsWith('appointment_reminder.')
           ? { kind: 'system' }
           : action === 'user.password_set'
             ? { kind: 'anonymous' }
@@ -664,7 +693,18 @@ describe('sanitizeAuditEntry', () => {
             ? { after: { branchId: null } } // the location key is required
             : action === 'customer.identity_changed'
               ? { after: { action: 'added', kind: 'phone', identityId: uuidv7() } }
-              : {};
+              : action === 'inventory.auto_deducted'
+                ? {
+                    after: {
+                      appointmentId: uuidv7(),
+                      documentId: null,
+                      reasonCode: null,
+                      lineCount: 0,
+                      deductedCount: 0,
+                      pendingCount: 0,
+                    },
+                  }
+                : {};
       rejection({ action, actor, ...extra });
       expect(sanitizeAuditEntry({ action, actor, objectId: uuidv7(), ...extra }).action).toBe(
         action,
