@@ -250,6 +250,7 @@ export async function consumptionWorld() {
     c1,
     customerCanary,
     ...appointmentIds,
+    call,
     get,
     post,
     snapshot,

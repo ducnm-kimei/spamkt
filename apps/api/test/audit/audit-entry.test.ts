@@ -107,6 +107,7 @@ describe('audit action catalogue', () => {
       'inventory.document_reversed',
       'inventory.norms_replaced',
       'inventory.product_changed',
+      'inventory.settings_changed',
       'inventory.supplier_changed',
       'inventory.warehouse_changed',
       'message.recalled_viewed',
@@ -235,7 +236,30 @@ describe('sanitizeAuditEntry', () => {
     rejection({ ...entry, after: { ...entry.after, products: ['private'] } });
   });
 
-  it.each(['create', 'update', 'archive', 'restore'])(
+  it('records inventory settings changes as distinct field codes only', () => {
+    const entry = {
+      action: 'inventory.settings_changed',
+      actor: user(),
+      objectId: uuidv7(),
+      after: { fields: ['autoDeductEnabled', 'expiryAlertDays', 'requireSecondApprover'] },
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({
+      objectType: 'inventory_settings',
+      after: entry.after,
+    });
+    for (const fields of [
+      [],
+      ['autoDeductEnabled', 'autoDeductEnabled'],
+      ['autoDeductEnabledAt'],
+      [SENTINELS.phone],
+    ])
+      rejection({ ...entry, after: { fields } });
+    rejection({ ...entry, after: { ...entry.after, expiryAlertDays: 30 } });
+    rejection({ ...entry, actor: { kind: 'system' } });
+    rejection({ ...entry, objectId: undefined });
+  });
+
+  it.each(['create', 'update', 'archive', 'restore', 'set_default'])(
     'records warehouse %s with branch ids only',
     (action) => {
       for (const branchId of [null, uuidv7()]) {
