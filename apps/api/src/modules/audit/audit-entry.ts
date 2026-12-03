@@ -21,6 +21,7 @@ import {
   CUSTOMER_FIELD_TYPES,
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
+  INVENTORY_SETTINGS_FIELDS,
   REMINDER_KINDS,
   SEGMENT_FILTER_FIELDS,
   SLA_MINUTES_MAX,
@@ -398,12 +399,15 @@ export const AUDIT_ACTIONS = Object.freeze({
       .refine(distinct),
   }),
   'inventory.warehouse_changed': define('warehouse', BY_USER, REQUIRED, {
-    action: z.enum(['create', 'update', 'archive', 'restore']),
+    action: z.enum(['create', 'update', 'archive', 'restore', 'set_default']),
     branchId: uuid.nullable(),
   }),
   'inventory.norms_replaced': define('service_material_norm_set', BY_USER, REQUIRED, {
     serviceId: uuid,
     lineCount: count,
+  }),
+  'inventory.settings_changed': define('inventory_settings', BY_USER, REQUIRED, {
+    fields: z.array(z.enum(INVENTORY_SETTINGS_FIELDS)).min(1).max(3).refine(distinct),
   }),
   'inventory.document_posted': define('stock_document', BY_USER, REQUIRED, {
     documentId: uuid,

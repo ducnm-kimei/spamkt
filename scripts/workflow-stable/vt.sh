@@ -12,5 +12,8 @@ LINES=${1:-40}
 mkdir -p .cook2
 make web-test > .cook2/vt-last.log 2>&1
 rc=$?
-sed -E $'s/\x1b\\[[0-9;]*m//g' .cook2/vt-last.log | grep -E 'FAIL|Test Files|Tests |Error|failed|expected' | head -n "$LINES"
+CLEAN=$(sed -E $'s/\x1b\\[[0-9;]*m//g' .cook2/vt-last.log)
+# Detail lines are capped, but the totals (Test Files / Tests) are always printed last, even past the cap.
+printf '%s\n' "$CLEAN" | grep -E 'FAIL|Error|failed|expected' | grep -vE '^ *(Test Files|Tests) ' | head -n "$LINES"
+printf '%s\n' "$CLEAN" | grep -E '^ *(Test Files|Tests) '
 exit "$rc"

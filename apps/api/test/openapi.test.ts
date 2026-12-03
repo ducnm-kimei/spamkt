@@ -353,6 +353,8 @@ describe('OpenAPI generation', () => {
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',
+      '/inventory/appointments/{appointmentId}/consumption',
+      '/inventory/appointments/{appointmentId}/consumption-options',
       '/inventory/balances',
       '/inventory/documents',
       '/inventory/documents/{id}',
@@ -365,6 +367,7 @@ describe('OpenAPI generation', () => {
       '/inventory/purchase-orders',
       '/inventory/purchase-orders/{id}',
       '/inventory/services/{serviceId}/norms',
+      '/inventory/settings',
       '/inventory/suppliers',
       '/inventory/suppliers/{id}',
       '/inventory/suppliers/{id}/archive',
@@ -372,6 +375,7 @@ describe('OpenAPI generation', () => {
       '/inventory/warehouses',
       '/inventory/warehouses/{id}',
       '/inventory/warehouses/{id}/archive',
+      '/inventory/warehouses/{id}/default',
       '/inventory/warehouses/{id}/restore',
       '/me', // S1-08i
       '/me/password', // S1-09h

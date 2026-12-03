@@ -2899,6 +2899,8 @@
     },
     "tabs": {
       "products": "Sản phẩm",
+      "stock": "Tồn kho",
+      "documents": "Phiếu kho",
       "suppliers": "Nhà cung cấp",
       "warehouses": "Cài đặt kho"
     },
@@ -2917,6 +2919,14 @@
       "warehouseNameTaken": "Tên kho đã được sử dụng ở cơ sở này.",
       "purchaseOrderOpen": "Còn đơn đặt hàng đang mở tham chiếu sản phẩm hoặc kho này.",
       "warehouseNotEmpty": "Kho còn hàng, chưa lưu trữ được.",
+      "insufficientStock": "Không đủ tồn kho.",
+      "lotExpiryMismatch": "Hạn dùng khác hạn đã ghi của lô này.",
+      "idempotencyKeyReused": "Phiếu có thể đã được ghi với nội dung trước. Kiểm tra lịch sử phiếu trước khi lập lại.",
+      "transferSameWarehouse": "Kho nhận phải khác kho xuất.",
+      "warehouseArchived": "Kho đã lưu trữ.",
+      "quantityInvalid": "Số lượng không hợp lệ. Dùng dấu phẩy cho phần thập phân, không dùng dấu chấm ngăn cách hàng nghìn.",
+      "reversalNotAllowed": "Phiếu này không đảo được.",
+      "alreadyReversed": "Phiếu đã được đảo.",
       "disabled": "Gói hiện tại chưa có tính năng Sản phẩm & kho.",
       "invalid": "Thông tin chưa hợp lệ. Vui lòng kiểm tra lại.",
       "forbidden": "Bạn không có quyền thực hiện thao tác này.",
@@ -3010,6 +3020,144 @@
         "updated": "Đã lưu sản phẩm.",
         "archived": "Đã lưu trữ sản phẩm.",
         "restored": "Đã mở lại sản phẩm."
+      }
+    },
+    "stock": {
+      "caption": "Danh sách tồn kho",
+      "loading": "Đang tải tồn kho…",
+      "loadError": "Không tải được dữ liệu.",
+      "notice": "Tồn kho = tổng phiếu nhập/xuất; không sửa trực tiếp số tồn.",
+      "none": "—",
+      "productSearch": "Tìm sản phẩm",
+      "allProducts": "Tất cả sản phẩm",
+      "allWarehouses": "Tất cả kho trong phạm vi",
+      "filters": { "warehouse": "Kho", "product": "Sản phẩm" },
+      "columns": {
+        "warehouse": "Kho",
+        "product": "Sản phẩm",
+        "lot": "Lô",
+        "expiry": "Hạn dùng",
+        "quantity": "Tồn",
+        "status": "Trạng thái"
+      },
+      "status": { "ok": "Đủ hàng", "expiring": "Sắp hết hạn", "expired": "Hết hạn" },
+      "actions": {
+        "apply": "Áp dụng",
+        "clear": "Xóa bộ lọc",
+        "retry": "Thử lại",
+        "loadMore": "Xem thêm",
+        "createDocument": "Lập phiếu"
+      },
+      "empty": {
+        "title": "Chưa có tồn kho",
+        "body": "Tồn kho xuất hiện sau khi có phiếu nhập.",
+        "filtered": "Không có kết quả phù hợp."
+      }
+    },
+    "documents": {
+      "sources": {
+        "manual": "Tay",
+        "auto_deduct": "Tự trừ",
+        "auto_retry": "Trừ lại",
+        "purchase_receipt": "Nhận hàng"
+      },
+      "movementKinds": { "transfer_out": "Xuất chuyển", "transfer_in": "Nhận chuyển" },
+      "creator": { "system": "Hệ thống", "me": "Bạn", "other": "Nhân viên khác" },
+      "list": {
+        "caption": "Lịch sử phiếu kho",
+        "warehouse": "Kho",
+        "kind": "Loại phiếu",
+        "allWarehouses": "Tất cả kho trong phạm vi",
+        "allKinds": "Tất cả loại",
+        "apply": "Áp dụng",
+        "clear": "Xóa bộ lọc",
+        "create": "Lập phiếu",
+        "retry": "Thử lại",
+        "loadMore": "Xem thêm",
+        "loading": "Đang tải phiếu kho…",
+        "lines": "{count} dòng",
+        "view": "Xem chi tiết",
+        "viewNamed": "Xem chi tiết {code}",
+        "empty": "Chưa có phiếu kho",
+        "filteredEmpty": "Không có kết quả phù hợp.",
+        "emptyBody": "Lịch sử phiếu kho sẽ xuất hiện tại đây."
+      },
+      "detail": {
+        "title": "Chi tiết phiếu kho",
+        "loading": "Đang tải chi tiết phiếu…",
+        "none": "—",
+        "code": "Mã",
+        "kind": "Loại",
+        "source": "Nguồn",
+        "warehouse": "Kho",
+        "creator": "Người tạo",
+        "time": "Thời điểm",
+        "note": "Ghi chú",
+        "original": "Xem phiếu gốc",
+        "caption": "Dòng phiếu",
+        "factor": "Hệ số: {factor}",
+        "columns": {
+          "line": "Dòng",
+          "product": "Sản phẩm",
+          "movementKind": "Loại dòng",
+          "entered": "Đã nhập",
+          "quantity": "Lượng gốc",
+          "lot": "Lô",
+          "expiry": "Hạn"
+        }
+      },
+      "reversal": {
+        "action": "Đảo phiếu",
+        "title": "Đảo phiếu?",
+        "body": "Đảo toàn bộ phiếu này bằng một phiếu đối ứng?",
+        "confirm": "Xác nhận đảo",
+        "cancel": "Quay lại",
+        "success": "Đã đảo phiếu {code}"
+      },
+      "kinds": {
+        "receipt": "Nhập kho",
+        "transfer": "Chuyển kho",
+        "stocktake": "Kiểm kê",
+        "disposal": "Hủy hàng",
+        "consumption": "Xuất tiêu hao",
+        "reversal": "Phiếu đảo",
+        "sale_issue": "Phiếu khác"
+      },
+      "form": {
+        "title": "Lập phiếu kho",
+        "description": "Ghi nhận một phiếu kho với nhiều dòng sản phẩm.",
+        "kind": "Loại phiếu",
+        "warehouse": "Kho",
+        "chooseWarehouse": "Chọn kho",
+        "destination": "Kho nhận",
+        "chooseDestination": "Chọn kho nhận",
+        "note": "Ghi chú",
+        "product": "Sản phẩm",
+        "unit": "Đơn vị",
+        "quantity": "Số lượng",
+        "countedQuantity": "Số đếm ({unit})",
+        "lotCode": "Số lô",
+        "expiryDate": "Hạn dùng",
+        "line": "Dòng {number}",
+        "addLine": "+ Thêm dòng",
+        "removeLine": "Xóa dòng {number}",
+        "basePreview": "= {quantity} {unit}",
+        "bookStock": "Tồn sổ: {quantity} {unit}",
+        "cancel": "Hủy",
+        "submit": "Ghi phiếu",
+        "submitting": "Đang ghi…",
+        "success": "Đã ghi phiếu {code}",
+        "validation": {
+          "warehouse": "Chọn kho.",
+          "destination": "Chọn kho nhận.",
+          "sameWarehouse": "Kho nhận phải khác kho xuất.",
+          "noLines": "Thêm ít nhất một dòng.",
+          "tooManyLines": "Tối đa {max} dòng.",
+          "product": "Chọn sản phẩm.",
+          "quantity": "Số lượng không hợp lệ. Dùng dấu phẩy cho phần thập phân, không dùng dấu chấm ngăn cách hàng nghìn.",
+          "expiryNeedsLot": "Nhập số lô trước khi nhập hạn dùng.",
+          "duplicateLot": "Sản phẩm và lô này đã có ở dòng khác."
+        }
       }
     },
     "suppliers": {

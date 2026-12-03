@@ -74,13 +74,37 @@ export const INVENTORY_ERROR_CODES = {
   WAREHOUSE_NOT_EMPTY: 'WAREHOUSE_NOT_EMPTY',
   REVERSAL_NOT_ALLOWED: 'REVERSAL_NOT_ALLOWED',
   ALREADY_REVERSED: 'ALREADY_REVERSED',
+  APPOINTMENT_NOT_IN_SERVICE: 'APPOINTMENT_NOT_IN_SERVICE',
+  PRODUCT_NOT_IN_NORM: 'PRODUCT_NOT_IN_NORM',
   NORM_INVALID: 'NORM_INVALID',
   NORM_DUPLICATE_PRODUCT: 'NORM_DUPLICATE_PRODUCT',
   NORM_TOO_MANY_LINES: 'NORM_TOO_MANY_LINES',
   QUANTITY_INVALID: 'QUANTITY_INVALID',
   PURCHASE_ORDER_NOT_EDITABLE: 'PURCHASE_ORDER_NOT_EDITABLE',
   SUPPLIER_ARCHIVED: 'SUPPLIER_ARCHIVED',
+  EXPIRY_DAYS_INVALID: 'EXPIRY_DAYS_INVALID',
 } as const;
+
+export const INVENTORY_SETTINGS_FIELDS = [
+  'autoDeductEnabled',
+  'expiryAlertDays',
+  'requireSecondApprover',
+] as const;
+export const inventorySettingsSchema = z.strictObject({
+  autoDeductEnabled: z.boolean(),
+  autoDeductEnabledAt: z.string().nullable(),
+  expiryAlertDays: z.number().int(),
+  requireSecondApprover: z.boolean(),
+  version: z.number().int().min(0),
+});
+export type InventorySettings = z.infer<typeof inventorySettingsSchema>;
+export const inventorySettingsBodySchema = z.strictObject({
+  autoDeductEnabled: z.boolean(),
+  expiryAlertDays: z.number().int(),
+  requireSecondApprover: z.boolean(),
+  expectedVersion: z.number().int().min(0),
+});
+export type InventorySettingsBody = z.infer<typeof inventorySettingsBodySchema>;
 
 /** A kind-specific document code with its calendar date in the application's display timezone. */
 export function stockDocumentCode(kind: StockDocumentKind, at: Date, random: Uint8Array): string {
@@ -396,6 +420,13 @@ export const stockDocumentBodySchema = z
   })
   .strict();
 
+export const stockConsumptionBodySchema = z
+  .object({
+    ...docCommon,
+    lines: z.array(stockLineSchema).min(1).max(STOCK_LINES_MAX),
+  })
+  .strict();
+
 export const stockTransferBodySchema = z
   .object({
     ...docCommon,
@@ -601,3 +632,32 @@ export const normSetSchema = z.object({
   ),
 });
 export type NormSet = z.infer<typeof normSetSchema>;
+
+export const consumptionOptionsSchema = z.object({
+  appointmentId: z.uuid(),
+  branchId: z.uuid(),
+  serviceId: z.uuid(),
+  status: z.enum(['checked_in', 'in_progress', 'completed']),
+  restrictedToNorm: z.boolean(),
+  norm: z.array(
+    z.object({
+      productId: z.uuid(),
+      productCode: z.string(),
+      productName: z.string(),
+      baseUnit: z.string(),
+      productStatus: z.enum(['active', 'archived']),
+      quantity: z.string(),
+      units: z.array(z.string()),
+    }),
+  ),
+  warehouses: z.array(z.object({ id: z.uuid(), name: z.string(), isDefault: z.boolean() })),
+  lots: z.array(
+    z.object({
+      warehouseId: z.uuid(),
+      productId: z.uuid(),
+      lotCode: z.string(),
+      expiryDate: z.string().nullable(),
+    }),
+  ),
+});
+export type ConsumptionOptions = z.infer<typeof consumptionOptionsSchema>;

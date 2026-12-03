@@ -10,6 +10,7 @@ import {
   STOCK_TRANSFER_LINES_MAX,
   STOCK_MOVEMENT_KINDS,
   checkNormSet,
+  consumptionOptionsSchema,
   convertToBaseQuantity,
   isMovementSignValid,
   movementKindsOf,
@@ -34,6 +35,7 @@ import {
   warehouseUpdateSchema,
   stocktakeDifference,
   stockDocumentBodySchema,
+  stockConsumptionBodySchema,
   stockDocumentCode,
   stockTransferBodySchema,
   stockStocktakeBodySchema,
@@ -254,6 +256,25 @@ describe('schemas', () => {
       ok(stockDocumentBodySchema, { warehouseId: W1, note: 'x'.repeat(501), lines: [line] }),
     ).toBe(false);
   });
+  it('consumption accepts only a route-bound body with one to STOCK_LINES_MAX lines', () => {
+    const body = { warehouseId: W1, reasonCode: 'manual', note: 'Consumption', lines: [line] };
+    expect(stockConsumptionBodySchema.parse(body)).toEqual(body);
+    for (const extra of [{ appointmentId: P2 }, { kind: 'consumption' }])
+      expect(ok(stockConsumptionBodySchema, { ...body, ...extra })).toBe(false);
+    expect(ok(stockConsumptionBodySchema, { ...body, lines: [] })).toBe(false);
+    expect(
+      ok(stockConsumptionBodySchema, {
+        ...body,
+        lines: Array.from({ length: STOCK_LINES_MAX }, () => line),
+      }),
+    ).toBe(true);
+    expect(
+      ok(stockConsumptionBodySchema, {
+        ...body,
+        lines: Array.from({ length: STOCK_LINES_MAX + 1 }, () => line),
+      }),
+    ).toBe(false);
+  });
   it('transfer needs two different warehouses', () => {
     expect(
       ok(stockTransferBodySchema, { warehouseId: W1, destWarehouseId: W2, lines: [line] }),
@@ -386,6 +407,8 @@ describe('schemas', () => {
       'ALREADY_REVERSED',
       'PURCHASE_ORDER_NOT_EDITABLE',
       'SUPPLIER_ARCHIVED',
+      'APPOINTMENT_NOT_IN_SERVICE',
+      'PRODUCT_NOT_IN_NORM',
     ] as const)
       expect(INVENTORY_ERROR_CODES[code]).toBe(code);
   });
@@ -425,6 +448,39 @@ describe('service material norm set response', () => {
     { lines: [{ ...normSet.lines[0], quantity: 5 }] },
   ])('rejects an invalid norm response %j', (patch) => {
     expect(normSetSchema.safeParse({ ...normSet, ...patch }).success).toBe(false);
+  });
+});
+
+describe('appointment consumption options response', () => {
+  it('strips surplus keys, including stock quantities in lots', () => {
+    const lot = { warehouseId: W1, productId: P1, lotCode: 'L1', expiryDate: null };
+    const options = {
+      appointmentId: P1,
+      branchId: W2,
+      serviceId: P2,
+      status: 'checked_in',
+      restrictedToNorm: true,
+      norm: [
+        {
+          productId: P1,
+          productCode: 'P1',
+          productName: 'Serum',
+          baseUnit: 'ml',
+          productStatus: 'active',
+          quantity: '10.000',
+          units: ['ml', 'box'],
+        },
+      ],
+      warehouses: [{ id: W1, name: 'Branch stock', isDefault: true }],
+      lots: [lot],
+    };
+    expect(
+      consumptionOptionsSchema.parse({
+        ...options,
+        customerId: P2,
+        lots: [{ ...lot, quantity: '99.000' }],
+      }),
+    ).toEqual(options);
   });
 });
 

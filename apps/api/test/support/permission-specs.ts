@@ -745,7 +745,27 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     kind: 'none',
     anyOf: ['booking.settings', 'appointment.view', 'appointment.create'],
   },
+  'GET /inventory/appointments/:appointmentId/consumption-options': {
+    kind: 'none',
+    anyOf: ['inventory.consume'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'literal :appointmentId is malformed (404 after the permission and plan gates); four cases: test/inventory/consumption-options-http.test.ts',
+  },
   'GET /inventory/products': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
+  'GET /inventory/settings': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
+  'PUT /inventory/settings': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({
+      autoDeductEnabled: false,
+      expiryAlertDays: 30,
+      requireSecondApprover: false,
+      expectedVersion: 99,
+    }),
+    ok: 409,
+    okCode: 'VERSION_CONFLICT',
+  },
   'GET /inventory/products/:id': {
     kind: 'none',
     anyOf: ['inventory.view', 'inventory.manage'],
@@ -849,6 +869,14 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'The matrix supplies a random document id; success, warehouse scope and tenant isolation cases: test/inventory/stock-reads-http.test.ts.',
   },
+  'POST /inventory/appointments/:appointmentId/consumption': {
+    kind: 'none',
+    anyOf: ['inventory.consume'],
+    ok: 400,
+    okCode: 'BAD_REQUEST',
+    body: () => ({ warehouseId: uuidv7(), lines: [] }),
+    note: 'The matrix driver does not send Idempotency-Key; validation returns 400 after the permission gate. Appointment performer, branch, norm and tenant isolation cases: test/inventory/consumption-post-http.test.ts.',
+  },
   'POST /inventory/documents': {
     kind: 'none',
     anyOf: ['inventory.manage'],
@@ -882,6 +910,12 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   },
   'POST /inventory/warehouses/:id/archive': {
     kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /inventory/warehouses/:id/default': {
+    kind: 'none',
+    body: () => ({ expectedVersion: 1 }),
     ok: 404,
     okCode: 'NOT_FOUND',
   },

@@ -20,9 +20,11 @@ import {
   ApiQuery,
   ApiTags,
   PickType,
+  type SchemaObject,
 } from '@nestjs/swagger';
-import type { Warehouse } from '@spamkt/shared';
+import { type Warehouse, warehouseUpdateSchema } from '@spamkt/shared';
 import type { Request } from 'express';
+import { z } from 'zod';
 import { guarded } from '../../platform/http/request.js';
 import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { Authenticated, RequirePermission } from '../../platform/security/route-access.js';
@@ -117,6 +119,28 @@ export class WarehousesController {
   update(@Req() req: Request, @Param('id') id: string) {
     scopeAccessOf(req, 'inventory.manage');
     return guarded(this.svc.update(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+  @Post(':id/default')
+  @HttpCode(200)
+  @RequirePermission('inventory.manage')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'setDefaultWarehouse' })
+  @ApiParam(ID)
+  @ApiBody({
+    schema: z.toJSONSchema(warehouseUpdateSchema.pick({ expectedVersion: true }), {
+      target: 'openapi-3.0',
+    }) as SchemaObject,
+  })
+  @ApiOkResponse({ type: WarehouseDto })
+  @ApiProblemResponse(400, 'BAD_REQUEST: invalid body or central warehouse.')
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, DENIED)
+  @ApiProblemResponse(404, 'NOT_FOUND: malformed, missing, foreign or uncovered warehouse.')
+  @ApiProblemResponse(409, 'VERSION_CONFLICT.')
+  @ApiProblemResponse(422, 'WAREHOUSE_ARCHIVED or BRANCH_ARCHIVED.')
+  setDefault(@Req() req: Request, @Param('id') id: string) {
+    scopeAccessOf(req, 'inventory.manage');
+    return guarded(this.svc.setDefault(actorOf(req), id, req.body as unknown, auditContextOf(req)));
   }
   @Post(':id/archive')
   @HttpCode(200)

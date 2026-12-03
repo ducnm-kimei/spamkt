@@ -36,6 +36,7 @@ import { AppointmentsService } from './appointments.service.js';
 import { MeTodayController } from './me-today.controller.js';
 import { MeTodayService } from './me-today.service.js';
 import { CustomerAppointmentsController } from './customer-appointments.controller.js';
+import { AppointmentLookupService } from './appointment-lookup.service.js';
 
 const BOOKING_PUBLIC_REDIS = Symbol('BOOKING_PUBLIC_REDIS');
 
@@ -55,7 +56,7 @@ const BOOKING_PUBLIC_REDIS = Symbol('BOOKING_PUBLIC_REDIS');
     AppointmentTransitionController,
     AppointmentAckController,
   ],
-  exports: [AvailabilityService, HoldService],
+  exports: [AvailabilityService, HoldService, AppointmentLookupService],
   providers: [
     {
       provide: BOOKING_PUBLIC_REDIS,
@@ -93,6 +94,7 @@ const BOOKING_PUBLIC_REDIS = Symbol('BOOKING_PUBLIC_REDIS');
     AppointmentTransitionService,
     AppointmentAckService,
     AppointmentSpaTransitionService,
+    AppointmentLookupService,
   ],
 })
 export class BookingModule implements OnApplicationShutdown {

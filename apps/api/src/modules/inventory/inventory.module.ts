@@ -1,6 +1,11 @@
 import { Module } from '@nestjs/common';
 import { AuditModule } from '../audit/audit.module.js';
+import { BookingModule } from '../booking/booking.module.js';
 import { RbacModule } from '../rbac/rbac.module.js';
+import { ConsumptionController } from './consumption.controller.js';
+import { ConsumptionService } from './consumption.service.js';
+import { InventorySettingsController } from './inventory-settings.controller.js';
+import { InventorySettingsService } from './inventory-settings.service.js';
 import { NormsController } from './norms.controller.js';
 import { NormsService } from './norms.service.js';
 import { ProductsController } from './products.controller.js';
@@ -17,7 +22,7 @@ import { WarehousesController } from './warehouses.controller.js';
 import { WarehousesService } from './warehouses.service.js';
 
 @Module({
-  imports: [AuditModule, RbacModule],
+  imports: [AuditModule, RbacModule, BookingModule],
   controllers: [
     ProductsController,
     SuppliersController,
@@ -26,6 +31,8 @@ import { WarehousesService } from './warehouses.service.js';
     StockDocumentsController,
     StockReadsController,
     PurchaseOrdersController,
+    ConsumptionController,
+    InventorySettingsController,
   ],
   providers: [
     ProductsService,
@@ -35,6 +42,8 @@ import { WarehousesService } from './warehouses.service.js';
     StockDocumentsService,
     StockReadsService,
     PurchaseOrdersService,
+    ConsumptionService,
+    InventorySettingsService,
   ],
 })
 export class InventoryModule {}

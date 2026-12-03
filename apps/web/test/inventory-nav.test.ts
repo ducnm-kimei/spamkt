@@ -49,11 +49,15 @@ describe('inventory navigation', () => {
     const me = { 'inventory.view': scope(true) };
     expect(INVENTORY_TABS.map(({ key, href }) => [key, href])).toEqual([
       ['products', '/kho/san-pham'],
+      ['stock', '/kho/ton'],
+      ['documents', '/kho/phieu'],
       ['suppliers', '/kho/nha-cung-cap'],
       ['warehouses', '/kho/cai-dat'],
     ]);
     expect(visibleTabs(INVENTORY_TABS, { permissions: me }).map((tab) => tab.key)).toEqual([
       'products',
+      'stock',
+      'documents',
       'suppliers',
       'warehouses',
     ]);
