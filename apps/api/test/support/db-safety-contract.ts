@@ -747,6 +747,9 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S8-04c, migration 0083: balance projection and lot metadata are readable only; movement triggers own all writes.
+    'public.stock_lots': { table: ['SELECT'] },
+    'public.stock_balances': { table: ['SELECT'] },
     // S7-03a, migration 0075: mutable enrollment state; identity/source columns are final.
     'public.campaign_enrollments': {
       table: ['SELECT', 'INSERT'],
@@ -1309,6 +1312,13 @@ export const DEFINER_FUNCTIONS: Names = {
   // test/isolation/platform-channel-health.test.ts.
   'public.channel_health_sync(uuid)':
     'Platform session-health copy: syncs one account of the current tenant, read under its normal RLS policy; the caller passes no value',
+
+  // S8-04c, migration 0083, erd.md decision 54: no role has EXECUTE; these run only from stock_movements
+  // triggers and remain under FORCE RLS. Asserted in test/db/inventory-stock-balances.test.sql.
+  'public.stock_movements_prepare()':
+    'Calculates stocktake deltas and initializes a zero balance row inside the movement insert',
+  'public.stock_movements_apply()':
+    'Applies each accepted ledger delta to its tenant-scoped balance atomically',
 
   // S0-09a (migration 0007): owner spa_migrator, search_path pg_catalog, static exact equality on
   // the canonical hostname, returns only the tenant UUID or NULL; hardening asserted in

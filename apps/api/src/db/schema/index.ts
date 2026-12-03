@@ -5466,8 +5466,68 @@ export const stockPendingIssueResolutions = pgTable(
   ],
 ).enableRLS();
 
+// S8-04c, migration 0083: one immutable expiry date per tenant/product/lot; written only by ledger triggers.
+export const stockLots = pgTable(
+  'stock_lots',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    productId: uuid('product_id').notNull(),
+    lotCode: text('lot_code').notNull(),
+    expiryDate: date('expiry_date'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    primaryKey({ name: 'stock_lots_pkey', columns: [t.tenantId, t.productId, t.lotCode] }),
+    foreignKey({
+      name: 'stock_lots_product_fk',
+      columns: [t.tenantId, t.productId],
+      foreignColumns: [products.tenantId, products.id],
+    }).onDelete('restrict'),
+    check('stock_lots_lot_code_nonempty', sql`${t.lotCode} <> ''`),
+    index('stock_lots_expiry_idx')
+      .on(t.tenantId, t.expiryDate)
+      .where(sql`${t.expiryDate} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S8-04c, migration 0083: projection of stock_movements; no direct runtime writes, and no FK to the latest movement.
+export const stockBalances = pgTable(
+  'stock_balances',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    warehouseId: uuid('warehouse_id').notNull(),
+    productId: uuid('product_id').notNull(),
+    lotCode: text('lot_code').notNull(),
+    quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+    lastMovementId: uuid('last_movement_id'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'stock_balances_pkey',
+      columns: [t.tenantId, t.warehouseId, t.productId, t.lotCode],
+    }),
+    foreignKey({
+      name: 'stock_balances_warehouse_fk',
+      columns: [t.tenantId, t.warehouseId],
+      foreignColumns: [warehouses.tenantId, warehouses.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_balances_product_fk',
+      columns: [t.tenantId, t.productId],
+      foreignColumns: [products.tenantId, products.id],
+    }).onDelete('restrict'),
+    check('stock_balances_quantity_nonneg', sql`${t.quantity} >= 0`),
+    index('stock_balances_product_idx').on(t.tenantId, t.productId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 // S8-04b, migration 0082: append-only ledger lines. The product lock, reversal validation,
-// transfer pairing and base-unit guard are SQL-only triggers, maintained in the migration.
+// transfer pairing, base-unit guard, and S8-04c balance functions/triggers are SQL-only and maintained in migrations.
 export const STOCK_MOVEMENT_KINDS = [
   'receipt',
   'sale_issue',
@@ -5584,6 +5644,9 @@ export const stockMovements = pgTable(
     uniqueIndex('stock_movements_reverses_key')
       .on(t.tenantId, t.reversesMovementId)
       .where(sql`${t.reversesMovementId} IS NOT NULL`),
+    uniqueIndex('stock_movements_stocktake_key')
+      .on(t.tenantId, t.documentId, t.warehouseId, t.productId, t.lotCode)
+      .where(sql`${t.kind} = 'stocktake'`),
     index('stock_movements_warehouse_idx').on(
       t.tenantId,
       t.warehouseId,
