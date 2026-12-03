@@ -31,7 +31,7 @@ BEGIN
  IF got IS DISTINCT FROM expected_policy THEN RAISE EXCEPTION 'stock_movements policies are %', got; END IF;
  SELECT string_agg(attname, ',' ORDER BY attnum) INTO got FROM pg_attribute
   WHERE attrelid = 'public.stock_movements'::regclass AND attnum > 0 AND NOT attisdropped;
- IF got IS DISTINCT FROM 'id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,counted_quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,appointment_id,pending_issue_id,reverses_movement_id,created_by,created_at' THEN
+ IF got IS DISTINCT FROM 'id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,counted_quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,appointment_id,pending_issue_id,reverses_movement_id,created_by,created_at,purchase_order_line_id' THEN
   RAISE EXCEPTION 'stock_movements columns are %', got;
  END IF;
  SELECT string_agg(pg_get_userbyid(x.grantee) || ':' || x.privilege_type, ',' ORDER BY pg_get_userbyid(x.grantee) || ':' || x.privilege_type)
@@ -42,20 +42,20 @@ BEGIN
    ORDER BY col.attname || ':' || pg_get_userbyid(x.grantee) || ':' || x.privilege_type)
   INTO got FROM pg_attribute col, aclexplode(col.attacl) x
   WHERE col.attrelid = 'public.stock_movements'::regclass;
- IF got IS DISTINCT FROM 'appointment_id:spa_app:INSERT,counted_quantity:spa_app:INSERT,created_by:spa_app:INSERT,document_id:spa_app:INSERT,entered_quantity:spa_app:INSERT,entered_unit:spa_app:INSERT,expiry_date:spa_app:INSERT,id:spa_app:INSERT,kind:spa_app:INSERT,line_no:spa_app:INSERT,lot_code:spa_app:INSERT,pending_issue_id:spa_app:INSERT,product_id:spa_app:INSERT,quantity:spa_app:INSERT,reverses_movement_id:spa_app:INSERT,source:spa_app:INSERT,tenant_id:spa_app:INSERT,unit_factor:spa_app:INSERT,warehouse_id:spa_app:INSERT' THEN
+ IF got IS DISTINCT FROM 'appointment_id:spa_app:INSERT,counted_quantity:spa_app:INSERT,created_by:spa_app:INSERT,document_id:spa_app:INSERT,entered_quantity:spa_app:INSERT,entered_unit:spa_app:INSERT,expiry_date:spa_app:INSERT,id:spa_app:INSERT,kind:spa_app:INSERT,line_no:spa_app:INSERT,lot_code:spa_app:INSERT,pending_issue_id:spa_app:INSERT,product_id:spa_app:INSERT,purchase_order_line_id:spa_app:INSERT,quantity:spa_app:INSERT,reverses_movement_id:spa_app:INSERT,source:spa_app:INSERT,tenant_id:spa_app:INSERT,unit_factor:spa_app:INSERT,warehouse_id:spa_app:INSERT' THEN
   RAISE EXCEPTION 'stock_movements column ACL is %', got;
  END IF;
  SELECT string_agg(conname, ',' ORDER BY conname COLLATE "C") INTO got
   FROM pg_constraint WHERE conrelid = 'public.stock_movements'::regclass;
- IF got IS DISTINCT FROM 'stock_movements_auto_source,stock_movements_counted_nonneg,stock_movements_counted_rule,stock_movements_created_by_fk,stock_movements_document_fk,stock_movements_document_line_key,stock_movements_entered_unit_length,stock_movements_expiry_needs_lot,stock_movements_kind,stock_movements_line_no_range,stock_movements_lot_code_length,stock_movements_pending_issue_fk,stock_movements_pending_issue_source,stock_movements_pkey,stock_movements_product_fk,stock_movements_quantity_sign,stock_movements_reversal_rule,stock_movements_reverses_fk,stock_movements_source,stock_movements_tenant_id_id_key,stock_movements_unit_factor_positive,stock_movements_warehouse_fk,transfer_pair' THEN
+ IF got IS DISTINCT FROM 'stock_movements_auto_source,stock_movements_counted_nonneg,stock_movements_counted_rule,stock_movements_created_by_fk,stock_movements_document_fk,stock_movements_document_line_key,stock_movements_entered_unit_length,stock_movements_expiry_needs_lot,stock_movements_kind,stock_movements_line_no_range,stock_movements_lot_code_length,stock_movements_pending_issue_fk,stock_movements_pending_issue_source,stock_movements_pkey,stock_movements_product_fk,stock_movements_purchase_link_source,stock_movements_purchase_order_line_fk,stock_movements_purchase_receipt_link,stock_movements_quantity_sign,stock_movements_reversal_rule,stock_movements_reverses_fk,stock_movements_source,stock_movements_tenant_id_id_key,stock_movements_unit_factor_positive,stock_movements_warehouse_fk,transfer_pair' THEN
   RAISE EXCEPTION 'stock_movements constraints are %', got;
  END IF;
  SELECT count(*) INTO n FROM pg_index WHERE indrelid = 'public.stock_movements'::regclass;
- IF n <> 10 THEN RAISE EXCEPTION 'stock_movements has % indexes, expected 10', n; END IF;
+ IF n <> 11 THEN RAISE EXCEPTION 'stock_movements has % indexes, expected 11', n; END IF;
  SELECT string_agg(i.relname, ',' ORDER BY i.relname COLLATE "C") INTO got
   FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid
   WHERE x.indrelid = 'public.stock_movements'::regclass;
- IF got IS DISTINCT FROM 'stock_movements_auto_deduct_key,stock_movements_document_line_key,stock_movements_kind_idx,stock_movements_pkey,stock_movements_product_idx,stock_movements_retry_key,stock_movements_reverses_key,stock_movements_stocktake_key,stock_movements_tenant_id_id_key,stock_movements_warehouse_idx' THEN
+ IF got IS DISTINCT FROM 'stock_movements_auto_deduct_key,stock_movements_document_line_key,stock_movements_kind_idx,stock_movements_pkey,stock_movements_product_idx,stock_movements_purchase_order_line_idx,stock_movements_retry_key,stock_movements_reverses_key,stock_movements_stocktake_key,stock_movements_tenant_id_id_key,stock_movements_warehouse_idx' THEN
   RAISE EXCEPTION 'stock_movements indexes are %',got;
  END IF;
  SELECT string_agg(tgname, ',' ORDER BY tgname COLLATE "C") INTO got FROM pg_trigger

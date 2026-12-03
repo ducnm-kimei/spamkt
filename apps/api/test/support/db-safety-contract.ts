@@ -738,6 +738,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'lot_code',
           'pending_issue_id',
           'product_id',
+          'purchase_order_line_id',
           'quantity',
           'reverses_movement_id',
           'source',
@@ -750,6 +751,39 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     // S8-04c, migration 0083: balance projection and lot metadata are readable only; movement triggers own all writes.
     'public.stock_lots': { table: ['SELECT'] },
     'public.stock_balances': { table: ['SELECT'] },
+    // S8-05, migration 0084: order identity and scope are immutable; line keys stay fixed after insert.
+    'public.purchase_orders': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'approved_at',
+          'approved_by',
+          'cancel_reason',
+          'cancelled_at',
+          'cancelled_by',
+          'close_reason',
+          'closed_short',
+          'completed_at',
+          'note',
+          'status',
+          'updated_at',
+          'version',
+        ],
+      },
+    },
+    'public.purchase_order_lines': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: {
+        UPDATE: [
+          'ordered_entered_quantity',
+          'ordered_quantity',
+          'ordered_unit',
+          'ordered_unit_factor',
+          'received_quantity',
+          'updated_at',
+        ],
+      },
+    },
     // S7-03a, migration 0075: mutable enrollment state; identity/source columns are final.
     'public.campaign_enrollments': {
       table: ['SELECT', 'INSERT'],

@@ -589,6 +589,13 @@
       "when": 1794240000004,
       "tag": "0083_s8_stock_balances",
       "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1794240000005,
+      "tag": "0084_s8_purchase_orders",
+      "breakpoints": true
     }
   ]
 }
