@@ -167,6 +167,7 @@ describe('sanitizeAuditEntry', () => {
     const documentId = uuidv7();
     const warehouseId = uuidv7();
     const after = {
+      documentId,
       kind: 'receipt',
       source: 'manual',
       lineCount: 2,

@@ -59,6 +59,14 @@ const call = (key: Key, payload: unknown, idempotencyKey?: string) =>
       body: JSON.stringify(payload),
     },
   );
+const archiveWarehouse = (key: Key, warehouseId: string) =>
+  send(
+    server.port,
+    'POST',
+    `${key === 'ownerB' ? HOST.b : key.endsWith('C') ? HOST.c : HOST.a}:${server.port}`,
+    `/inventory/warehouses/${warehouseId}/archive`,
+    { lines: [['authorization', `Bearer ${actors[key].token}`]] },
+  );
 const body = (
   kind: string = 'receipt',
   lines: Record<string, unknown>[] = [
@@ -304,6 +312,81 @@ describe('stock document HTTP posting', () => {
     ).toBe('409 LOT_EXPIRY_MISMATCH');
   });
 
+  it('copies the stored expiry to an outflow that omits it and reduces stock', async () => {
+    const lotProduct = await addProduct();
+    await posted(
+      body('receipt', [
+        {
+          productId: lotProduct,
+          enteredUnit: 'ea',
+          enteredQuantity: '2',
+          lotCode: 'L-X',
+          expiryDate: '2027-01-31',
+        },
+      ]),
+    );
+    const reply = await call(
+      'owner',
+      body('disposal', [
+        { productId: lotProduct, enteredUnit: 'ea', enteredQuantity: '1', lotCode: 'L-X' },
+      ]),
+      uuidv7(),
+    );
+    expect(reply.status, reply.text).toBe(201);
+    const document = stockDocumentSchema.parse(json(reply.text));
+    expect(document.lines[0]).toMatchObject({
+      quantity: '-1.000',
+      lotCode: 'L-X',
+      expiryDate: '2027-01-31',
+    });
+    const balance = await withTenant(ta, (tx) =>
+      tx.execute<{ quantity: string }>(sql`
+      SELECT quantity::text AS quantity FROM stock_balances
+      WHERE warehouse_id=${warehouseA}::uuid AND product_id=${lotProduct}::uuid AND lot_code='L-X'`),
+    );
+    expect(balance.rows).toEqual([{ quantity: '1.000' }]);
+  });
+
+  it('blocks archiving stock, enforces archive scope, and allows archive after stock reaches zero', async () => {
+    const stockWarehouse = uuidv7();
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`INSERT INTO warehouses (id, tenant_id, branch_id, name)
+        VALUES (
+          ${stockWarehouse}::uuid,
+          current_setting('app.tenant_id')::uuid,
+          ${branchA}::uuid,
+          'Stock archive test'
+        )`),
+    );
+    const stockProduct = await addProduct();
+    await posted(
+      body('receipt', [{ productId: stockProduct, enteredUnit: 'ea', enteredQuantity: '5' }], {
+        warehouseId: stockWarehouse,
+      }),
+    );
+
+    expect(codeOf(await archiveWarehouse('owner', stockWarehouse))).toBe('409 WAREHOUSE_NOT_EMPTY');
+    expect(codeOf(await archiveWarehouse('mgrA', stockWarehouse))).toBe('409 WAREHOUSE_NOT_EMPTY');
+    expect(codeOf(await archiveWarehouse('doctor', stockWarehouse))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await archiveWarehouse('mgrA', warehouseB))).toBe('404 NOT_FOUND');
+    expect(codeOf(await archiveWarehouse('ownerB', stockWarehouse))).toBe('404 NOT_FOUND');
+    const active = await withTenant(ta, (tx) =>
+      tx.execute<{ status: string }>(
+        sql`SELECT status FROM warehouses WHERE id=${stockWarehouse}::uuid`,
+      ),
+    );
+    expect(active.rows).toEqual([{ status: 'active' }]);
+
+    await posted(
+      body('disposal', [{ productId: stockProduct, enteredUnit: 'ea', enteredQuantity: '5' }], {
+        warehouseId: stockWarehouse,
+      }),
+    );
+    const archived = await archiveWarehouse('owner', stockWarehouse);
+    expect(archived.status, archived.text).toBe(200);
+    expect(json(archived.text)).toMatchObject({ status: 'archived' });
+  });
+
   it('maps archived products, unknown units, and unrepresentable entered quantities', async () => {
     const archived = await addProduct(ta, { archived: true });
     expect(
@@ -373,6 +456,7 @@ describe('stock document HTTP posting', () => {
     );
     expect(audit.rows).toHaveLength(1);
     expect(audit.rows[0]!.after).toEqual({
+      documentId: doc.id,
       kind: 'receipt',
       source: 'manual',
       lineCount: 1,

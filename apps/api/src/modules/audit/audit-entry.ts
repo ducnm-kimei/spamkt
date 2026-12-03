@@ -406,6 +406,7 @@ export const AUDIT_ACTIONS = Object.freeze({
     lineCount: count,
   }),
   'inventory.document_posted': define('stock_document', BY_USER, REQUIRED, {
+    documentId: uuid,
     kind: z.enum(STOCK_DOCUMENT_KINDS),
     source: z.enum(['manual', 'auto_retry', 'purchase_receipt']),
     lineCount: count,

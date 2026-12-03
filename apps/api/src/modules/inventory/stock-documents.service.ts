@@ -116,6 +116,7 @@ export class StockDocumentsService {
           actor: { kind: 'user', id: actor.userId },
           objectId: document.id,
           after: {
+            documentId: document.id,
             kind,
             source: 'manual',
             lineCount: b.lines.length,

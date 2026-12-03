@@ -116,7 +116,12 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
           WHERE product_id = ${line.productId}::uuid AND lot_code = ${line.lotCode}`,
       )
     )[0];
-    if (lot && line.expiryDate !== lot.expiryDate)
+    if (
+      lot &&
+      line.expiryDate !== null &&
+      line.expiryDate !== undefined &&
+      line.expiryDate !== lot.expiryDate
+    )
       throw fail(409, INVENTORY_ERROR_CODES.LOT_EXPIRY_MISMATCH);
     if (lot) line.expiryDate = lot.expiryDate;
   }
