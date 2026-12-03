@@ -15,7 +15,7 @@ DECLARE
  doc uuid := gen_random_uuid(); transfer_doc uuid := gen_random_uuid(); docb uuid := gen_random_uuid();
  issue uuid := gen_random_uuid(); issueb uuid := gen_random_uuid();
  movement uuid := gen_random_uuid(); reversal_target uuid := gen_random_uuid();
- base jsonb; patch jsonb; r record; got text; n int; code text; cname text; stmt text; role_name text; privilege_name text;
+ base jsonb; patch jsonb; r record; got text; n int; code text; cname text; stmt text; role_name text; privilege_name text; expected_constraint text;
  expected_policy constant text := 'tenant_isolation:*:true:{-}:(tenant_id = (current_setting(''app.tenant_id''::text))::uuid):(tenant_id = (current_setting(''app.tenant_id''::text))::uuid)';
 BEGIN
  IF current_user <> 'spa_migrator' THEN RAISE EXCEPTION 'suite must run as spa_migrator'; END IF;
@@ -303,9 +303,10 @@ BEGIN
    END IF;
    SET CONSTRAINTS transfer_pair IMMEDIATE;
    RAISE EXCEPTION 'expected invalid transfer pair %',r.kind;
-  EXCEPTION WHEN check_violation THEN
-   GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME;
-    IF got <> CASE WHEN r.kind='different_expiry' THEN 'stock_lots_expiry_match' ELSE 'stock_movements_transfer_pair' END THEN
+   EXCEPTION WHEN check_violation THEN
+    GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME;
+    expected_constraint := CASE WHEN r.kind='different_expiry' THEN 'stock_lots_expiry_match' ELSE 'stock_movements_transfer_pair' END;
+    IF got IS DISTINCT FROM expected_constraint THEN
      RAISE EXCEPTION 'unexpected invalid transfer constraint for %: %',r.kind,got;
     END IF;
   END;

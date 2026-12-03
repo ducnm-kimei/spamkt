@@ -76,6 +76,10 @@ BEGIN
 	IF NEW."kind" <> 'stocktake' THEN
 		RETURN NEW;
 	END IF;
+	-- Let the ledger CHECK report a NULL counted_quantity before arithmetic can assign NULL to quantity.
+	IF NEW."counted_quantity" IS NULL THEN
+		RETURN NEW;
+	END IF;
 	-- Trigger names fire alphabetically, so lock the product before preparing any stocktake keys.
 	PERFORM 1 FROM public.products
 	 WHERE tenant_id = NEW."tenant_id" AND id = NEW."product_id" FOR SHARE;
@@ -109,21 +113,6 @@ CREATE FUNCTION "public"."stock_movements_apply"() RETURNS trigger
 DECLARE
 	lot_expiry date;
 BEGIN
-	IF NEW."lot_code" <> '' THEN
-		IF NEW."quantity" > 0 THEN
-			INSERT INTO public.stock_lots (tenant_id, product_id, lot_code, expiry_date)
-			VALUES (NEW."tenant_id", NEW."product_id", NEW."lot_code", NEW."expiry_date")
-			ON CONFLICT DO NOTHING;
-		END IF;
-		SELECT expiry_date INTO lot_expiry FROM public.stock_lots
-		 WHERE tenant_id = NEW."tenant_id" AND product_id = NEW."product_id" AND lot_code = NEW."lot_code";
-		IF NOT FOUND THEN
-			RAISE EXCEPTION 'insufficient stock' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_balances_quantity_nonneg', DETAIL = 'line_no=' || NEW."line_no";
-		END IF;
-		IF lot_expiry IS DISTINCT FROM NEW."expiry_date" THEN
-			RAISE EXCEPTION 'lot expiry mismatch' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_lots_expiry_match';
-		END IF;
-	END IF;
 	IF NEW."quantity" > 0 THEN
 		INSERT INTO public.stock_balances (tenant_id, warehouse_id, product_id, lot_code, quantity, last_movement_id, updated_at)
 		VALUES (NEW."tenant_id", NEW."warehouse_id", NEW."product_id", NEW."lot_code", NEW."quantity", NEW."id", now())
@@ -138,6 +127,21 @@ BEGIN
 		   AND quantity + NEW."quantity" >= 0;
 		IF NOT FOUND THEN
 			RAISE EXCEPTION 'insufficient stock' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_balances_quantity_nonneg', DETAIL = 'line_no=' || NEW."line_no";
+		END IF;
+	END IF;
+	IF NEW."lot_code" <> '' THEN
+		IF NEW."quantity" > 0 THEN
+			INSERT INTO public.stock_lots (tenant_id, product_id, lot_code, expiry_date)
+			VALUES (NEW."tenant_id", NEW."product_id", NEW."lot_code", NEW."expiry_date")
+			ON CONFLICT DO NOTHING;
+		END IF;
+		SELECT expiry_date INTO lot_expiry FROM public.stock_lots
+		 WHERE tenant_id = NEW."tenant_id" AND product_id = NEW."product_id" AND lot_code = NEW."lot_code";
+		IF NOT FOUND THEN
+			RAISE EXCEPTION 'insufficient stock' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_balances_quantity_nonneg', DETAIL = 'line_no=' || NEW."line_no";
+		END IF;
+		IF lot_expiry IS DISTINCT FROM NEW."expiry_date" THEN
+			RAISE EXCEPTION 'lot expiry mismatch' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_lots_expiry_match';
 		END IF;
 	END IF;
 	RETURN NULL;

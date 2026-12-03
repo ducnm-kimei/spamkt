@@ -8,6 +8,7 @@ DECLARE
  receipt uuid := gen_random_uuid(); issue uuid := gen_random_uuid(); transfer uuid := gen_random_uuid(); reversal uuid := gen_random_uuid(); disposal uuid := gen_random_uuid();
  take1 uuid := gen_random_uuid(); take2 uuid := gen_random_uuid(); take_zero uuid := gen_random_uuid(); take3 uuid := gen_random_uuid();
  take_empty_lot uuid := gen_random_uuid(); take_duplicate uuid := gen_random_uuid(); lot_receipt uuid := gen_random_uuid(); unknown_doc uuid := gen_random_uuid();
+ unknown_doc_b uuid := gen_random_uuid();
  issue_movement uuid := gen_random_uuid(); row_count int; got text; detail text; state text; constraint_name text; role_name text;
  expected_policy constant text := 'tenant_isolation:*:true:{-}:(tenant_id = (current_setting(''app.tenant_id''::text))::uuid):(tenant_id = (current_setting(''app.tenant_id''::text))::uuid)';
 BEGIN
@@ -93,23 +94,24 @@ BEGIN
  INSERT INTO products (id,tenant_id,code,name,kind,base_unit,created_by) VALUES (pb,b,'SB','Stock B','consumable','ea',ub);
  INSERT INTO warehouses (id,tenant_id,name) VALUES (wb,b,'Stock B');
  INSERT INTO stock_documents (id,tenant_id,code,kind,source,warehouse_id,actor_kind,created_by)
-  VALUES (unknown_doc,b,'SB-1','receipt','manual',wb,'user',ub);
+  VALUES (unknown_doc_b,b,'SB-1','receipt','manual',wb,'user',ub);
 
  PERFORM set_config('app.tenant_id',a::text,true);
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (a,a,'Stock A','s-'||replace(a::text,'-',''));
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'Stock User A','stock-a-'||a||'@example.test');
  INSERT INTO products (id,tenant_id,code,name,kind,base_unit,created_by) VALUES (pa,a,'SA','Stock A','consumable','ea',ua);
  INSERT INTO warehouses (id,tenant_id,name) VALUES (wa,a,'Stock A1'),(wa2,a,'Stock A2');
- INSERT INTO stock_documents (id,tenant_id,code,kind,source,warehouse_id,dest_warehouse_id,actor_kind,created_by) VALUES
-  (receipt,a,'SA-1','receipt','manual',wa,NULL,'user',ua), (issue,a,'SA-2','consumption','manual',wa,NULL,'user',ua),
-  (transfer,a,'SA-3','transfer','manual',wa,wa2,'user',ua), (reversal,a,'SA-4','reversal','manual',wa,NULL,'user',ua),
-  (disposal,a,'SA-5','disposal','manual',wa,NULL,'user',ua), (take1,a,'SA-6','stocktake','manual',wa,NULL,'user',ua),
-  (take2,a,'SA-7','stocktake','manual',wa,NULL,'user',ua), (take3,a,'SA-8','stocktake','manual',wa,NULL,'user',ua),
-   (unknown_doc,a,'SA-9','consumption','manual',wa,NULL,'user',ua),
-   (take_zero,a,'SA-10','stocktake','manual',wa,NULL,'user',ua),
-   (take_empty_lot,a,'SA-11','stocktake','manual',wa,NULL,'user',ua),
-   (take_duplicate,a,'SA-12','stocktake','manual',wa,NULL,'user',ua),
-   (lot_receipt,a,'SA-13','receipt','manual',wa,NULL,'user',ua);
+ INSERT INTO stock_documents (id,tenant_id,code,kind,source,warehouse_id,dest_warehouse_id,reverses_document_id,actor_kind,created_by) VALUES
+  (receipt,a,'SA-1','receipt','manual',wa,NULL,NULL,'user',ua), (issue,a,'SA-2','consumption','manual',wa,NULL,NULL,'user',ua),
+  (transfer,a,'SA-3','transfer','manual',wa,wa2,NULL,'user',ua),
+  (reversal,a,'SA-4','reversal','manual',wa,NULL,issue,'user',ua),
+  (disposal,a,'SA-5','disposal','manual',wa,NULL,NULL,'user',ua), (take1,a,'SA-6','stocktake','manual',wa,NULL,NULL,'user',ua),
+  (take2,a,'SA-7','stocktake','manual',wa,NULL,NULL,'user',ua), (take3,a,'SA-8','stocktake','manual',wa,NULL,NULL,'user',ua),
+  (unknown_doc,a,'SA-9','consumption','manual',wa,NULL,NULL,'user',ua),
+  (take_zero,a,'SA-10','stocktake','manual',wa,NULL,NULL,'user',ua),
+  (take_empty_lot,a,'SA-11','stocktake','manual',wa,NULL,NULL,'user',ua),
+  (take_duplicate,a,'SA-12','stocktake','manual',wa,NULL,NULL,'user',ua),
+  (lot_receipt,a,'SA-13','receipt','manual',wa,NULL,NULL,'user',ua);
 
   BEGIN
    INSERT INTO stock_lots (tenant_id,product_id,lot_code) VALUES (a,pa,'');
@@ -238,7 +240,7 @@ BEGIN
  PERFORM set_config('app.tenant_id',a::text,true);
  BEGIN
   INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,entered_unit,entered_quantity,unit_factor)
-   VALUES (gen_random_uuid(),b,unknown_doc,1,wb,pb,'receipt','manual',1,'ea',1,1);
+   VALUES (gen_random_uuid(),b,unknown_doc_b,1,wb,pb,'receipt','manual',1,'ea',1,1);
   RAISE EXCEPTION 'expected tenant-context rejection';
  EXCEPTION WHEN insufficient_privilege THEN GET STACKED DIAGNOSTICS state=RETURNED_SQLSTATE; IF state<>'42501' THEN RAISE; END IF; END;
   PERFORM set_config('app.tenant_id',b::text,true);
