@@ -827,6 +827,16 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
   },
+  'GET /inventory/balances': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
+  'GET /inventory/movements': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
+  'GET /inventory/documents': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
+  'GET /inventory/documents/:id': {
+    kind: 'none',
+    anyOf: ['inventory.view', 'inventory.manage'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'The matrix supplies a random document id; success, warehouse scope and tenant isolation cases: test/inventory/stock-reads-http.test.ts.',
+  },
   'POST /inventory/documents': {
     kind: 'none',
     anyOf: ['inventory.manage'],
