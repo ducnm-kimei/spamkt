@@ -119,7 +119,7 @@ export class StockDocumentsController {
   @ApiProblemResponse(404, 'Warehouse, product or tenant scope not found.')
   @ApiProblemResponse(
     409,
-    'IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK (lineNo identifies the failing line), LOT_EXPIRY_MISMATCH or ALREADY_REVERSED.',
+    'IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK (lineNo identifies the failing line) or LOT_EXPIRY_MISMATCH.',
   )
   @ApiProblemResponse(
     422,
@@ -152,8 +152,11 @@ export class StockDocumentsController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, 'PERMISSION_DENIED or INVENTORY_DISABLED.')
   @ApiProblemResponse(404, 'NOT_FOUND: malformed, missing, foreign or uncovered document.')
-  @ApiProblemResponse(409, 'ALREADY_REVERSED, INSUFFICIENT_STOCK or REVERSAL_NOT_ALLOWED.')
-  @ApiProblemResponse(422, 'WAREHOUSE_ARCHIVED or LOT_EXPIRY_MISMATCH.')
+  @ApiProblemResponse(
+    409,
+    'ALREADY_REVERSED, INSUFFICIENT_STOCK, LOT_EXPIRY_MISMATCH or REVERSAL_NOT_ALLOWED.',
+  )
+  @ApiProblemResponse(422, 'WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED.')
   reverse(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
     scopeAccessOf(req, 'inventory.manage');
     return guarded(this.service.reverse(actorOf(req), id, body, auditContextOf(req)));

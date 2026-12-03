@@ -803,6 +803,120 @@ describe('stock document HTTP posting', () => {
     expect(balance.rows).toEqual([{ quantity: '0.000' }]);
   });
 
+  it.each(['disposal', 'stocktake', 'transfer'] as const)(
+    'rejects reversal of an archived product %s that would increase stock',
+    async (kind) => {
+      const productId = await addProduct();
+      const line = {
+        productId,
+        enteredUnit: 'ea',
+        enteredQuantity: '3',
+        lotCode: 'ARCHIVED',
+      };
+      await posted(body('receipt', [{ ...line, enteredQuantity: '10' }]));
+      const original = await posted(
+        body(
+          kind,
+          kind === 'stocktake'
+            ? [{ productId, countedQuantity: '7', lotCode: line.lotCode }]
+            : [line],
+          kind === 'transfer' ? { destWarehouseId: warehouseB } : {},
+        ),
+      );
+      await withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE products SET status='archived', archived_at=now()
+          WHERE id=${productId}::uuid`),
+      );
+      const balances = () =>
+        withTenant(
+          ta,
+          async (tx) =>
+            (
+              await tx.execute<{ warehouseId: string; quantity: string }>(sql`
+              SELECT warehouse_id::text AS "warehouseId", quantity::text AS quantity
+              FROM stock_balances WHERE product_id=${productId}::uuid
+              ORDER BY warehouse_id, lot_code`)
+            ).rows,
+        );
+      const before = await balances();
+      const counts = await snapshot();
+      expect(codeOf(await reverseCall('owner', original.id))).toBe('422 PRODUCT_ARCHIVED');
+      expect(await balances()).toEqual(before);
+      expect(await snapshot()).toEqual(counts);
+    },
+  );
+
+  it('allows reversing an archived product receipt to reduce its stock to zero', async () => {
+    const productId = await addProduct();
+    const receipt = await posted(
+      body('receipt', [{ productId, enteredUnit: 'ea', enteredQuantity: '4' }]),
+    );
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`UPDATE products SET status='archived', archived_at=now()
+        WHERE id=${productId}::uuid`),
+    );
+    const reply = await reverseCall('owner', receipt.id);
+    expect(reply.status, reply.text).toBe(201);
+    const reversal = stockDocumentSchema.parse(json(reply.text));
+    expect(reversal.lines).toHaveLength(1);
+    expect(reversal.lines[0]).toMatchObject({
+      quantity: '-4.000',
+      reversesMovementId: receipt.lines[0]!.id,
+    });
+    const balance = await withTenant(ta, (tx) =>
+      tx.execute<{ quantity: string }>(sql`
+        SELECT quantity::text AS quantity FROM stock_balances
+        WHERE warehouse_id=${warehouseA}::uuid AND product_id=${productId}::uuid AND lot_code=''`),
+    );
+    expect(balance.rows).toEqual([{ quantity: '0.000' }]);
+  });
+
+  it.each(['', 'ARCHIVED'])(
+    'permits only equal or lower stocktake counts for an archived product in lot %j',
+    async (lotCode) => {
+      const productId = await addProduct();
+      const lot = lotCode === '' ? {} : { lotCode };
+      await posted(
+        body('receipt', [{ productId, enteredUnit: 'ea', enteredQuantity: '10.250', ...lot }]),
+      );
+      await withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE products SET status='archived', archived_at=now()
+          WHERE id=${productId}::uuid`),
+      );
+      const count = (countedQuantity: string) =>
+        body('stocktake', [{ productId, countedQuantity, ...lot }]);
+      const before = await snapshot();
+      expect(codeOf(await call('owner', count('10.251'), uuidv7()))).toBe('422 PRODUCT_ARCHIVED');
+      expect(await snapshot()).toEqual(before);
+      const balance = () =>
+        withTenant(
+          ta,
+          async (tx) =>
+            (
+              await tx.execute<{ quantity: string }>(sql`
+              SELECT quantity::text AS quantity FROM stock_balances
+              WHERE warehouse_id=${warehouseA}::uuid AND product_id=${productId}::uuid
+                AND lot_code=${lotCode}`)
+            ).rows,
+        );
+      expect(await balance()).toEqual([{ quantity: '10.250' }]);
+      expect((await posted(count('10.250'))).lines).toEqual([]);
+      const reduced = await posted(count('9.125'));
+      expect(reduced.lines).toHaveLength(1);
+      expect(reduced.lines[0]).toMatchObject({ quantity: '-1.125', countedQuantity: '9.125' });
+      expect(await balance()).toEqual([{ quantity: '9.125' }]);
+    },
+  );
+
+  it('treats a missing archived product balance as zero for stocktakes', async () => {
+    const productId = await addProduct(ta, { archived: true });
+    const count = (countedQuantity: string) => body('stocktake', [{ productId, countedQuantity }]);
+    const before = await snapshot();
+    expect(codeOf(await call('owner', count('0.001'), uuidv7()))).toBe('422 PRODUCT_ARCHIVED');
+    expect(await snapshot()).toEqual(before);
+    expect((await posted(count('0'))).lines).toEqual([]);
+  });
+
   it('blocks archiving stock and allows it after disposal to zero', async () => {
     const stockWarehouse = uuidv7();
     await withTenant(ta, (tx) =>

@@ -19249,7 +19249,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK (lineNo identifies the failing line), LOT_EXPIRY_MISMATCH or ALREADY_REVERSED. */
+      /** @description IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK (lineNo identifies the failing line) or LOT_EXPIRY_MISMATCH. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -19350,7 +19350,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description ALREADY_REVERSED, INSUFFICIENT_STOCK or REVERSAL_NOT_ALLOWED. */
+      /** @description ALREADY_REVERSED, INSUFFICIENT_STOCK, LOT_EXPIRY_MISMATCH or REVERSAL_NOT_ALLOWED. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -19368,7 +19368,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description WAREHOUSE_ARCHIVED or LOT_EXPIRY_MISMATCH. */
+      /** @description WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED. */
       422: {
         headers: {
           [name: string]: unknown;

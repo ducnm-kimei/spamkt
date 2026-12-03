@@ -65,11 +65,13 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
     throw fail(422, INVENTORY_ERROR_CODES.WAREHOUSE_ARCHIVED);
 
   const productIds = [...new Set(input.lines.map((line) => line.productId.toLowerCase()))];
+  // Stocktakes exclude concurrent ledger writers so the archived-product balance check stays valid.
   const products = await rowsOf<{ id: string; status: string; baseUnit: string }>(
     tx,
     sql`
     SELECT id::text AS id, status, base_unit AS "baseUnit" FROM products
-    WHERE id = ANY(${sql.param(productIds)}::uuid[]) ORDER BY id FOR SHARE`,
+    WHERE id = ANY(${sql.param(productIds)}::uuid[]) ORDER BY id
+    ${input.kind === 'stocktake' ? sql`FOR NO KEY UPDATE` : sql`FOR SHARE`}`,
   );
   if (products.length !== productIds.length) throw scopedNotFound();
   const archivedProductIds = new Set(
@@ -135,6 +137,26 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
     const key = `${line.warehouseId}:${line.productId}:${line.lotCode}`;
     if (seen.has(key)) throw badRequest();
     seen.add(key);
+  }
+  // Archived products may only keep or reduce stock, including stocktake and reversal adjustments.
+  const archivedCounts = prepared.filter(
+    (line) => line.kind === 'stocktake' && archivedProductIds.has(line.productId),
+  );
+  if (archivedCounts.length > 0) {
+    const counts = archivedCounts.map(
+      (line) => sql`(${line.warehouseId}::uuid, ${line.productId}::uuid,
+        ${line.lotCode}::text, ${line.countedQuantity}::numeric)`,
+    );
+    const [check] = await rowsOf<{ increases: boolean }>(
+      tx,
+      sql`SELECT EXISTS (
+        SELECT 1 FROM (VALUES ${sql.join(counts, sql`, `)})
+          AS counted(warehouse_id, product_id, lot_code, quantity)
+        LEFT JOIN stock_balances b USING (warehouse_id, product_id, lot_code)
+        WHERE counted.quantity > coalesce(b.quantity, 0)
+      ) AS increases`,
+    );
+    if (check?.increases) throw fail(422, INVENTORY_ERROR_CODES.PRODUCT_ARCHIVED);
   }
   const lotPairsByKey = new Map<string, { productId: string; lotCode: string }>();
   for (const line of prepared) {
@@ -255,12 +277,23 @@ export async function postReversal(tx: Tx, input: PostReversalInput): Promise<st
   const productIds = [
     ...new Set(input.original.lines.map((line) => line.productId.toLowerCase())),
   ].sort();
-  const products = await rowsOf<{ id: string }>(
+  const products = await rowsOf<{ id: string; status: string }>(
     tx,
-    sql`SELECT id::text AS id FROM products
+    sql`SELECT id::text AS id, status FROM products
       WHERE id = ANY(${sql.param(productIds)}::uuid[]) ORDER BY id FOR SHARE`,
   );
   if (products.length !== productIds.length) throw scopedNotFound();
+  const archivedProductIds = new Set(
+    products.filter((row) => row.status === 'archived').map((row) => row.id.toLowerCase()),
+  );
+  // An archived product reversal may reduce stock but must never restore an original outflow.
+  if (
+    input.original.lines.some(
+      (line) =>
+        archivedProductIds.has(line.productId.toLowerCase()) && line.quantity.startsWith('-'),
+    )
+  )
+    throw fail(422, INVENTORY_ERROR_CODES.PRODUCT_ARCHIVED);
 
   let documentId: string | undefined;
   for (let attempt = 0; attempt < 3 && !documentId; attempt++) {
