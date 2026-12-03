@@ -1,5 +1,10 @@
 // S8-11a; migration 0084. Warehouse coverage supplements forced tenant RLS.
-import { purchaseOrderCode, type PurchaseOrder, type PurchaseOrderSummary } from '@spamkt/shared';
+import {
+  purchaseOrderCode,
+  type PurchaseOrder,
+  type PurchaseOrderAction,
+  type PurchaseOrderSummary,
+} from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import { v7 as uuidv7 } from 'uuid';
@@ -144,6 +149,45 @@ export async function updateDraft(
       SET note = CASE WHEN ${notePatch.set} THEN ${notePatch.value}::text ELSE note END,
         version = version + 1, updated_at = now()
       WHERE id = ${id}::uuid AND version = ${version} AND status = 'draft' RETURNING id`,
+    )
+  )[0];
+}
+
+export async function requiresSecondApprover(tx: Tx) {
+  const [row] = await rowsOf<{ requireSecondApprover: boolean }>(
+    tx,
+    sql`SELECT require_second_approver AS "requireSecondApprover" FROM inventory_settings`,
+  );
+  return row?.requireSecondApprover ?? false;
+}
+
+export async function countLines(tx: Tx, orderId: string) {
+  const [row] = await rowsOf<{ count: number }>(
+    tx,
+    sql`SELECT count(*)::int AS count FROM purchase_order_lines WHERE purchase_order_id = ${orderId}::uuid`,
+  );
+  return row?.count ?? 0;
+}
+
+export async function applyTransition(
+  tx: Tx,
+  id: string,
+  version: number,
+  action: PurchaseOrderAction,
+  userId: string,
+  reason?: string,
+) {
+  const set =
+    action === 'approve'
+      ? sql`status = 'approved', approved_by = ${userId}::uuid, approved_at = now()`
+      : action === 'cancel'
+        ? sql`status = 'cancelled', cancelled_by = ${userId}::uuid, cancelled_at = now(), cancel_reason = ${reason}`
+        : sql`status = 'completed', closed_short = true, close_reason = ${reason}, completed_at = now()`;
+  return (
+    await rowsOf<{ id: string }>(
+      tx,
+      sql`UPDATE purchase_orders SET ${set}, version = version + 1, updated_at = now()
+        WHERE id = ${id}::uuid AND version = ${version} RETURNING id::text AS id`,
     )
   )[0];
 }

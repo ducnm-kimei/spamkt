@@ -112,4 +112,55 @@ export class PurchaseOrdersController {
     scopeAccessOf(req, 'inventory.manage');
     return guarded(this.svc.update(actorOf(req), id, req.body as unknown, auditContextOf(req)));
   }
+  @Post(':id/approve')
+  @HttpCode(200)
+  @RequirePermission('inventory.manage')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'approvePurchaseOrder' })
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiBody({ required: true, schema: jsonSchema(shared.purchaseOrderApproveSchema) })
+  @response(shared.purchaseOrderSchema)
+  @ApiProblemResponse(400, 'BAD_REQUEST: invalid body.')
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'PERMISSION_DENIED, INVENTORY_DISABLED or SECOND_APPROVER_REQUIRED.')
+  @ApiProblemResponse(404, 'NOT_FOUND: malformed, missing, foreign or uncovered order.')
+  @ApiProblemResponse(409, 'VERSION_CONFLICT or INVALID_TRANSITION.')
+  approve(@Req() req: Request, @Param('id') id: string) {
+    scopeAccessOf(req, 'inventory.manage');
+    return guarded(this.svc.approve(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+  @Post(':id/cancel')
+  @HttpCode(200)
+  @RequirePermission('inventory.manage')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'cancelPurchaseOrder' })
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiBody({ required: true, schema: jsonSchema(shared.purchaseOrderReasonSchema) })
+  @response(shared.purchaseOrderSchema)
+  @ApiProblemResponse(400, 'BAD_REQUEST: invalid body.')
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'PERMISSION_DENIED or INVENTORY_DISABLED.')
+  @ApiProblemResponse(404, 'NOT_FOUND: malformed, missing, foreign or uncovered order.')
+  @ApiProblemResponse(409, 'VERSION_CONFLICT or INVALID_TRANSITION.')
+  cancel(@Req() req: Request, @Param('id') id: string) {
+    scopeAccessOf(req, 'inventory.manage');
+    return guarded(this.svc.cancel(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+  @Post(':id/close')
+  @HttpCode(200)
+  @RequirePermission('inventory.manage')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'closePurchaseOrder' })
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiBody({ required: true, schema: jsonSchema(shared.purchaseOrderReasonSchema) })
+  @response(shared.purchaseOrderSchema)
+  @ApiProblemResponse(400, 'BAD_REQUEST: invalid body.')
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'PERMISSION_DENIED or INVENTORY_DISABLED.')
+  @ApiProblemResponse(404, 'NOT_FOUND: malformed, missing, foreign or uncovered order.')
+  @ApiProblemResponse(409, 'VERSION_CONFLICT or INVALID_TRANSITION.')
+  close(@Req() req: Request, @Param('id') id: string) {
+    scopeAccessOf(req, 'inventory.manage');
+    return guarded(this.svc.close(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
 }

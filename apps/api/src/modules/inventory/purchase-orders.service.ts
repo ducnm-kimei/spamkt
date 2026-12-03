@@ -96,6 +96,69 @@ export class PurchaseOrdersService {
       return this.changed(tx, actor, row.id, cov, 'update', context);
     });
   }
+  approve(actor: access.Actor, id: string, raw: unknown, context?: AuditContext) {
+    return this.transition(actor, id, 'approve', raw, context);
+  }
+  cancel(actor: access.Actor, id: string, raw: unknown, context?: AuditContext) {
+    return this.transition(actor, id, 'cancel', raw, context);
+  }
+  close(actor: access.Actor, id: string, raw: unknown, context?: AuditContext) {
+    return this.transition(actor, id, 'close', raw, context);
+  }
+  private transition(
+    actor: access.Actor,
+    id: string,
+    action: shared.PurchaseOrderAction,
+    raw: unknown,
+    context?: AuditContext,
+  ) {
+    return access.inventoryTx(actor, async (tx, p) => {
+      if (shared.scopeOf(p, 'inventory.manage') === undefined)
+        throw new AppException(403, PERMISSION_DENIED);
+      await requireInventoryEnabled(tx);
+      const b =
+        action === 'approve'
+          ? parsed(shared.purchaseOrderApproveSchema, raw)
+          : parsed(shared.purchaseOrderReasonSchema, raw);
+      const cov = access.coverageOf(p, ['inventory.manage']);
+      const row = await repo.findOrder(tx, id, cov, true);
+      if (!row) throw scopedNotFound();
+      if (b.expectedVersion !== undefined && row.version !== b.expectedVersion)
+        throw new AppException(409, C.VERSION_CONFLICT);
+      if (shared.purchaseOrderTransition(row.status, action) === undefined)
+        throw new AppException(409, C.INVALID_TRANSITION);
+      if (action === 'approve') {
+        if ((await repo.countLines(tx, row.id)) === 0)
+          throw new AppException(409, C.INVALID_TRANSITION);
+        if (
+          (await repo.requiresSecondApprover(tx)) &&
+          actor.userId.toLowerCase() === row.createdBy.toLowerCase()
+        )
+          throw new AppException(403, C.SECOND_APPROVER_REQUIRED);
+      }
+      if (
+        !(await repo.applyTransition(
+          tx,
+          row.id,
+          row.version,
+          action,
+          actor.userId,
+          'reason' in b ? b.reason : undefined,
+        ))
+      )
+        throw new AppException(409, C.VERSION_CONFLICT);
+      await this.audit.record(tx, {
+        action: 'inventory.purchase_order_changed',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: row.id,
+        after: { action },
+        ...(context ? { context } : {}),
+      });
+      return shared.purchaseOrderSchema.parse(
+        await repo.readOrder(tx, (await repo.findOrder(tx, row.id, cov))!),
+      );
+    });
+  }
   private write<T>(actor: access.Actor, fn: (tx: Tx, cov: access.Coverage) => Promise<T>) {
     return access.inventoryTx(actor, async (tx, p) => {
       if (shared.scopeOf(p, 'inventory.manage') === undefined)

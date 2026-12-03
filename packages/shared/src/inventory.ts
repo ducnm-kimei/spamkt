@@ -35,6 +35,18 @@ export const PURCHASE_ORDER_STATUSES = [
   'completed',
   'cancelled',
 ] as const;
+export type PurchaseOrderStatus = (typeof PURCHASE_ORDER_STATUSES)[number];
+export type PurchaseOrderAction = 'approve' | 'cancel' | 'close';
+export function purchaseOrderTransition(
+  from: PurchaseOrderStatus,
+  action: PurchaseOrderAction,
+): PurchaseOrderStatus | undefined {
+  if (action === 'approve' && from === 'draft') return 'approved';
+  if (action === 'cancel' && (from === 'draft' || from === 'approved')) return 'cancelled';
+  if (action === 'close' && (from === 'approved' || from === 'partially_received'))
+    return 'completed';
+  return undefined;
+}
 export const PURCHASE_ORDER_LINES_MAX = 100;
 
 /** Code prefix of a document kind (`<prefix>-<yyMMdd>-<4 base32>`). */
@@ -81,6 +93,8 @@ export const INVENTORY_ERROR_CODES = {
   NORM_TOO_MANY_LINES: 'NORM_TOO_MANY_LINES',
   QUANTITY_INVALID: 'QUANTITY_INVALID',
   PURCHASE_ORDER_NOT_EDITABLE: 'PURCHASE_ORDER_NOT_EDITABLE',
+  INVALID_TRANSITION: 'INVALID_TRANSITION',
+  SECOND_APPROVER_REQUIRED: 'SECOND_APPROVER_REQUIRED',
   SUPPLIER_ARCHIVED: 'SUPPLIER_ARCHIVED',
   EXPIRY_DAYS_INVALID: 'EXPIRY_DAYS_INVALID',
 } as const;
@@ -335,6 +349,13 @@ export const purchaseOrderUpdateSchema = z
   })
   .strict()
   .refine((b) => b.note !== undefined || b.lines !== undefined, 'missing update field');
+export const purchaseOrderApproveSchema = z.strictObject({
+  expectedVersion: z.number().int().min(1),
+});
+export const purchaseOrderReasonSchema = z.strictObject({
+  reason: text(1, 500),
+  expectedVersion: z.number().int().min(1).optional(),
+});
 export const purchaseOrderLineSchema = z.object({
   id: z.uuid(),
   lineNo: z.number().int().min(1).max(PURCHASE_ORDER_LINES_MAX),
