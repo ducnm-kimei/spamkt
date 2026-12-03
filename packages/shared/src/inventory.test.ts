@@ -5,6 +5,7 @@ import {
   STOCK_DOCUMENT_CODE_PREFIX,
   STOCK_DOCUMENT_KINDS,
   STOCK_LINES_MAX,
+  STOCK_TRANSFER_LINES_MAX,
   STOCK_MOVEMENT_KINDS,
   checkNormSet,
   convertToBaseQuantity,
@@ -29,6 +30,7 @@ import {
   stockDocumentCode,
   stockTransferBodySchema,
   stockStocktakeBodySchema,
+  stockReversalBodySchema,
 } from './inventory.ts';
 
 const P1 = '0190a3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6b';
@@ -252,6 +254,28 @@ describe('schemas', () => {
     expect(
       ok(stockTransferBodySchema, { warehouseId: W1, destWarehouseId: W1, lines: [line] }),
     ).toBe(false);
+    expect(
+      ok(stockTransferBodySchema, {
+        warehouseId: W1,
+        destWarehouseId: W2,
+        lines: Array.from({ length: STOCK_TRANSFER_LINES_MAX }, () => line),
+      }),
+    ).toBe(true);
+    expect(
+      ok(stockTransferBodySchema, {
+        warehouseId: W1,
+        destWarehouseId: W2,
+        lines: Array.from({ length: STOCK_TRANSFER_LINES_MAX + 1 }, () => line),
+      }),
+    ).toBe(false);
+  });
+  it('accepts only the optional reversal reason and note', () => {
+    expect(stockReversalBodySchema.safeParse({}).success).toBe(true);
+    expect(
+      stockReversalBodySchema.safeParse({ reasonCode: 'count_error', note: 'Correction' }).success,
+    ).toBe(true);
+    expect(stockReversalBodySchema.safeParse({ reasonCode: '', extra: true }).success).toBe(false);
+    expect(stockReversalBodySchema.safeParse({ note: 'x'.repeat(501) }).success).toBe(false);
   });
   it('stocktake takes counted quantity, zero allowed', () => {
     const l = { productId: P1, countedQuantity: '0' };

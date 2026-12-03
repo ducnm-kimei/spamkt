@@ -93,7 +93,7 @@ export class WarehousesService {
       if (!cur) throw scopedNotFound();
       const status = archived ? 'archived' : 'active';
       if (cur.status === status) return shared.warehouseSchema.parse(cur);
-      if (archived && (await repo.hasNonzeroStock(tx, cur.id)))
+      if (archived && (await repo.hasStock(tx, cur.id)))
         throw new AppException(409, C.WAREHOUSE_NOT_EMPTY);
       if (!archived) await requireActiveBranch(tx, cur.branchId);
       if (!(await repo.updateWarehouse(tx, cur.id, cur.version, cov, { status }))) throw conflict();

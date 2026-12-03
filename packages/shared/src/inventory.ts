@@ -41,6 +41,7 @@ export const STOCK_DOCUMENT_CODE_PREFIX: Record<StockDocumentKind, string> = {
 };
 
 export const STOCK_LINES_MAX = 200; // stock_movements.line_no BETWEEN 1 AND 200
+export const STOCK_TRANSFER_LINES_MAX = 100; // Each transfer input line writes two ledger rows.
 export const NORM_LINES_MAX = 50;
 export const PRODUCT_UNITS_MAX = 20; // API cap, the DB has none
 export const QUANTITY_SCALE = 3; // numeric(14,3)
@@ -276,7 +277,7 @@ export const stockTransferBodySchema = z
   .object({
     ...docCommon,
     destWarehouseId: z.uuid(),
-    lines: z.array(stockLineSchema).min(1).max(STOCK_LINES_MAX),
+    lines: z.array(stockLineSchema).min(1).max(STOCK_TRANSFER_LINES_MAX),
   })
   .strict()
   .refine((b) => b.warehouseId.toLowerCase() !== b.destWarehouseId.toLowerCase(), {
@@ -301,6 +302,13 @@ export const stockStocktakeBodySchema = z
       )
       .min(1)
       .max(STOCK_LINES_MAX),
+  })
+  .strict();
+
+export const stockReversalBodySchema = z
+  .object({
+    reasonCode: text(1, 40).optional(),
+    note: text(0, 500).optional(),
   })
   .strict();
 

@@ -77,12 +77,12 @@ export async function updateWarehouse(
   );
 }
 
-export async function hasNonzeroStock(tx: Tx, warehouseId: string): Promise<boolean> {
+export async function hasStock(tx: Tx, id: string): Promise<boolean> {
   const rows = await rowsOf<{ hasStock: boolean }>(
     tx,
     sql`SELECT EXISTS (
       SELECT 1 FROM stock_balances
-      WHERE warehouse_id = ${warehouseId.toLowerCase()}::uuid AND quantity <> 0
+      WHERE warehouse_id = ${id.toLowerCase()}::uuid AND quantity <> 0
     ) AS "hasStock"`,
   );
   return rows[0]?.hasStock ?? false;

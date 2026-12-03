@@ -21,7 +21,7 @@ export type LedgerLine = {
   kind: StockMovementKind;
   warehouseId: string;
   productId: string;
-  enteredUnit: string;
+  enteredUnit?: string;
   enteredQuantity: string;
   lotCode: string;
   expiryDate: string | null;
@@ -39,7 +39,11 @@ export type PostDocumentInput = {
   note: string | null;
   lines: LedgerLine[];
 };
-type PreparedLine = LedgerLine & { quantity: string; unitFactor: string };
+type PreparedLine = Omit<LedgerLine, 'enteredUnit'> & {
+  enteredUnit: string;
+  quantity: string;
+  unitFactor: string;
+};
 const fail = (status: number, code: string) => new AppException(status, code);
 
 export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<string> {
@@ -91,10 +95,25 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
   );
   const prepared: PreparedLine[] = input.lines.map((line) => {
     const productId = line.productId.toLowerCase();
+    if (line.kind === 'stocktake') {
+      const baseUnit = baseUnits.get(productId);
+      const countedQuantity = line.countedQuantity;
+      if (baseUnit === undefined || countedQuantity == null)
+        throw fail(422, INVENTORY_ERROR_CODES.QUANTITY_INVALID);
+      return {
+        ...line,
+        warehouseId: line.warehouseId.toLowerCase(),
+        productId,
+        enteredUnit: baseUnit,
+        enteredQuantity: countedQuantity,
+        quantity: '1',
+        unitFactor: '1',
+      };
+    }
+    const enteredUnit = line.enteredUnit;
+    if (enteredUnit === undefined) throw fail(422, INVENTORY_ERROR_CODES.QUANTITY_INVALID);
     const factor =
-      line.enteredUnit === baseUnits.get(productId)
-        ? '1'
-        : factors.get(`${productId}:${line.enteredUnit}`);
+      enteredUnit === baseUnits.get(productId) ? '1' : factors.get(`${productId}:${enteredUnit}`);
     if (factor === undefined) throw fail(422, INVENTORY_ERROR_CODES.QUANTITY_INVALID);
     const converted = convertToBaseQuantity(line.enteredQuantity, factor);
     if (!converted.ok) throw fail(422, INVENTORY_ERROR_CODES.QUANTITY_INVALID);
@@ -102,6 +121,7 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
       ...line,
       warehouseId: line.warehouseId.toLowerCase(),
       productId,
+      enteredUnit,
       quantity:
         line.kind === 'receipt' || line.kind === 'transfer_in'
           ? converted.quantity
@@ -205,6 +225,104 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
       ${line.quantity}::numeric, ${line.countedQuantity ?? null}::numeric, ${line.lotCode},
       ${line.expiryDate}::date, ${line.enteredUnit}, ${line.enteredQuantity}::numeric,
       ${line.unitFactor}::numeric, ${input.actorUserId}::uuid)`,
+      ),
+      sql`, `,
+    )}`);
+  return documentId;
+}
+
+export type PostReversalInput = {
+  original: StockDocument;
+  actorUserId: string;
+  reasonCode: string | null;
+  note: string | null;
+};
+
+export async function postReversal(tx: Tx, input: PostReversalInput): Promise<string> {
+  const warehouseIds = [
+    ...new Set(input.original.lines.map((line) => line.warehouseId.toLowerCase())),
+  ].sort();
+  if (warehouseIds.length === 0) throw fail(409, INVENTORY_ERROR_CODES.REVERSAL_NOT_ALLOWED);
+  const warehouses = await rowsOf<{ id: string; status: string }>(
+    tx,
+    sql`SELECT id::text AS id, status FROM warehouses
+      WHERE id = ANY(${sql.param(warehouseIds)}::uuid[]) ORDER BY id FOR SHARE`,
+  );
+  if (warehouses.length !== warehouseIds.length) throw scopedNotFound();
+  if (warehouses.some((warehouse) => warehouse.status === 'archived'))
+    throw fail(422, INVENTORY_ERROR_CODES.WAREHOUSE_ARCHIVED);
+
+  const productIds = [
+    ...new Set(input.original.lines.map((line) => line.productId.toLowerCase())),
+  ].sort();
+  const products = await rowsOf<{ id: string }>(
+    tx,
+    sql`SELECT id::text AS id FROM products
+      WHERE id = ANY(${sql.param(productIds)}::uuid[]) ORDER BY id FOR SHARE`,
+  );
+  if (products.length !== productIds.length) throw scopedNotFound();
+
+  let documentId: string | undefined;
+  for (let attempt = 0; attempt < 3 && !documentId; attempt++) {
+    const id = uuidv7();
+    const code = stockDocumentCode('reversal', new Date(), randomBytes(3));
+    documentId = (
+      await rowsOf<{ id: string }>(
+        tx,
+        sql`INSERT INTO stock_documents (id, tenant_id, code, kind, source, warehouse_id,
+          dest_warehouse_id, reverses_document_id, actor_kind, created_by, reason_code, note)
+        VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${code}, 'reversal', 'manual',
+          ${input.original.warehouseId}::uuid, NULL, ${input.original.id}::uuid, 'user',
+          ${input.actorUserId}::uuid, ${input.reasonCode}, ${input.note})
+        ON CONFLICT ON CONSTRAINT stock_documents_code_key DO NOTHING RETURNING id::text AS id`,
+      )
+    )[0]?.id;
+  }
+  if (!documentId) throw new Error('stock reversal code allocation failed');
+
+  const reversalLines = input.original.lines.map((line, index) => ({
+    lineNo: index + 1,
+    warehouseId: line.warehouseId.toLowerCase(),
+    productId: line.productId.toLowerCase(),
+    lotCode: line.lotCode ?? '',
+    expiryDate: line.expiryDate,
+    enteredUnit: line.enteredUnit,
+    enteredQuantity: line.enteredQuantity,
+    unitFactor: line.unitFactor,
+    kind: 'reversal' as const,
+    quantity: line.quantity.startsWith('-') ? line.quantity.slice(1) : `-${line.quantity}`,
+    reversesMovementId: line.id,
+  }));
+  const ordered = [...reversalLines].sort((a, b) =>
+    a.warehouseId < b.warehouseId
+      ? -1
+      : a.warehouseId > b.warehouseId
+        ? 1
+        : a.productId < b.productId
+          ? -1
+          : a.productId > b.productId
+            ? 1
+            : a.lotCode < b.lotCode
+              ? -1
+              : a.lotCode > b.lotCode
+                ? 1
+                : a.kind < b.kind
+                  ? -1
+                  : a.kind > b.kind
+                    ? 1
+                    : 0,
+  );
+  await tx.execute(sql`INSERT INTO stock_movements (id, tenant_id, document_id, line_no,
+    warehouse_id, product_id, kind, source, quantity, counted_quantity, lot_code, expiry_date,
+    entered_unit, entered_quantity, unit_factor, reverses_movement_id, created_by)
+    VALUES ${sql.join(
+      ordered.map(
+        (line) => sql`(${uuidv7()}::uuid, current_setting('app.tenant_id')::uuid,
+          ${documentId}::uuid, ${line.lineNo}, ${line.warehouseId}::uuid,
+          ${line.productId}::uuid, 'reversal', 'manual', ${line.quantity}::numeric, NULL,
+          ${line.lotCode}, ${line.expiryDate}::date, ${line.enteredUnit},
+          ${line.enteredQuantity}::numeric, ${line.unitFactor}::numeric,
+          ${line.reversesMovementId}::uuid, ${input.actorUserId}::uuid)`,
       ),
       sql`, `,
     )}`);
