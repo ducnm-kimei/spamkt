@@ -31,7 +31,11 @@ export const STAFF_TABS: readonly NavTab[] = [
   { key: 'roles', href: '/vai-tro', permission: 'role.manage' },
 ];
 
-export const INVENTORY_TABS: readonly NavTab[] = [{ key: 'products', href: '/kho/san-pham' }];
+export const INVENTORY_TABS: readonly NavTab[] = [
+  { key: 'products', href: '/kho/san-pham' },
+  { key: 'suppliers', href: '/kho/nha-cung-cap' },
+  { key: 'warehouses', href: '/kho/cai-dat' },
+];
 
 export const visibleTabs = (tabs: readonly NavTab[], me: Pick<Me, 'permissions'>) =>
   tabs.filter((tab) => tab.permission === undefined || can(me, tab.permission));

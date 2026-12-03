@@ -2898,7 +2898,9 @@
       "tabsLabel": "Điều hướng Sản phẩm & kho"
     },
     "tabs": {
-      "products": "Sản phẩm"
+      "products": "Sản phẩm",
+      "suppliers": "Nhà cung cấp",
+      "warehouses": "Cài đặt kho"
     },
     "gate": {
       "loading": "Đang kiểm tra quyền truy cập kho",
@@ -3008,6 +3010,147 @@
         "updated": "Đã lưu sản phẩm.",
         "archived": "Đã lưu trữ sản phẩm.",
         "restored": "Đã mở lại sản phẩm."
+      }
+    },
+    "suppliers": {
+      "caption": "Danh sách nhà cung cấp",
+      "loading": "Đang tải nhà cung cấp…",
+      "loadError": "Không tải được dữ liệu.",
+      "columns": {
+        "name": "Tên nhà cung cấp",
+        "contactName": "Người liên hệ",
+        "phone": "SĐT",
+        "email": "Email",
+        "status": "Trạng thái",
+        "actions": "Thao tác"
+      },
+      "status": {
+        "active": "Đang dùng",
+        "archived": "Đã lưu trữ"
+      },
+      "filters": {
+        "search": "Tên hoặc thông tin liên hệ",
+        "allStatuses": "Tất cả trạng thái",
+        "apply": "Áp dụng",
+        "clear": "Xóa bộ lọc"
+      },
+      "actions": {
+        "create": "Thêm nhà cung cấp",
+        "edit": "Sửa",
+        "archive": "Lưu trữ",
+        "restore": "Mở lại",
+        "editNamed": "Sửa {name}",
+        "archiveNamed": "Lưu trữ {name}",
+        "restoreNamed": "Mở lại {name}",
+        "cancel": "Hủy",
+        "save": "Lưu",
+        "saving": "Đang lưu…",
+        "retry": "Thử lại",
+        "loadMore": "Xem thêm"
+      },
+      "form": {
+        "createTitle": "Thêm nhà cung cấp",
+        "editTitle": "Sửa nhà cung cấp",
+        "description": "Thông tin liên hệ và ghi chú của nhà cung cấp.",
+        "name": "Tên nhà cung cấp",
+        "contactName": "Người liên hệ",
+        "phoneE164": "Số điện thoại E.164",
+        "phoneHint": "Nhập số quốc tế, bắt đầu bằng dấu +.",
+        "phoneMaskedHint": "Số điện thoại được che vì bạn không có quyền xem đầy đủ.",
+        "email": "Email",
+        "note": "Ghi chú"
+      },
+      "validation": {
+        "name": "Tên nhà cung cấp phải có từ 1 đến 200 ký tự.",
+        "contactName": "Tên người liên hệ không quá 100 ký tự.",
+        "phoneE164": "Số điện thoại phải đúng định dạng E.164.",
+        "email": "Email không hợp lệ hoặc vượt quá 200 ký tự.",
+        "note": "Ghi chú không quá 1000 ký tự."
+      },
+      "archive": {
+        "title": "Lưu trữ nhà cung cấp?",
+        "description": "Lưu trữ {name}? Lịch sử đơn đặt hàng được giữ lại.",
+        "confirm": "Xác nhận lưu trữ"
+      },
+      "empty": {
+        "title": "Chưa có nhà cung cấp",
+        "body": "Danh sách nhà cung cấp của spa sẽ xuất hiện tại đây.",
+        "filtered": "Không có kết quả phù hợp.",
+        "filteredBody": "Thử thay đổi hoặc xóa bộ lọc để xem nhà cung cấp."
+      },
+      "success": {
+        "created": "Đã thêm nhà cung cấp.",
+        "updated": "Đã lưu nhà cung cấp.",
+        "archived": "Đã lưu trữ nhà cung cấp.",
+        "restored": "Đã mở lại nhà cung cấp."
+      }
+    },
+    "warehouses": {
+      "caption": "Danh sách kho",
+      "loading": "Đang tải kho…",
+      "loadError": "Không tải được dữ liệu.",
+      "central": "Kho tổng",
+      "unknownBranch": "Cơ sở",
+      "defaultBadge": "Mặc định",
+      "warehouseCount": "{count, plural, =1 {# kho} other {# kho}}",
+      "columns": {
+        "name": "Tên kho",
+        "branch": "Cơ sở",
+        "status": "Trạng thái"
+      },
+      "status": {
+        "active": "Đang dùng",
+        "archived": "Đã lưu trữ"
+      },
+      "filters": {
+        "allBranches": "Tất cả cơ sở",
+        "allStatuses": "Tất cả trạng thái",
+        "apply": "Áp dụng",
+        "clear": "Xóa bộ lọc"
+      },
+      "actions": {
+        "create": "Tạo kho",
+        "rename": "Đổi tên",
+        "renameNamed": "Đổi tên {name}",
+        "archive": "Lưu trữ",
+        "restore": "Mở lại",
+        "archiveNamed": "Lưu trữ {name}",
+        "restoreNamed": "Mở lại {name}",
+        "cancel": "Hủy",
+        "save": "Lưu",
+        "saving": "Đang lưu…",
+        "retry": "Thử lại",
+        "loadMore": "Xem thêm"
+      },
+      "form": {
+        "createTitle": "Tạo kho",
+        "editTitle": "Đổi tên kho",
+        "description": "Tạo kho tại cơ sở được quản lý hoặc đổi tên kho hiện có.",
+        "name": "Tên kho",
+        "branch": "Cơ sở",
+        "chooseBranch": "Chọn cơ sở",
+        "branchLockedHint": "Cơ sở của kho không đổi sau khi tạo."
+      },
+      "validation": {
+        "name": "Tên kho phải có từ 1 đến 100 ký tự.",
+        "branch": "Vui lòng chọn cơ sở hoặc Kho tổng."
+      },
+      "archive": {
+        "title": "Lưu trữ kho?",
+        "description": "Lưu trữ {name}? Kho không còn nhận phiếu mới.",
+        "confirm": "Xác nhận lưu trữ"
+      },
+      "empty": {
+        "title": "Chưa có kho",
+        "body": "Danh sách kho sẽ xuất hiện tại đây.",
+        "filtered": "Không có kết quả phù hợp.",
+        "filteredBody": "Thử thay đổi hoặc xóa bộ lọc để xem kho."
+      },
+      "success": {
+        "created": "Đã tạo kho.",
+        "updated": "Đã lưu tên kho.",
+        "archived": "Đã lưu trữ kho.",
+        "restored": "Đã mở lại kho."
       }
     }
   },
