@@ -122,6 +122,44 @@ export const stockDocumentSchema = z.object({
 });
 export type StockDocument = z.infer<typeof stockDocumentSchema>;
 
+export const stockBalanceSchema = z.object({
+  warehouseId: z.uuid(),
+  productId: z.uuid(),
+  productCode: z.string(),
+  productName: z.string(),
+  baseUnit: z.string(),
+  lotCode: z.string().nullable(),
+  expiryDate: z.iso.date().nullable(),
+  quantity: z.string(),
+  updatedAt: z.iso.datetime(),
+});
+export type StockBalance = z.infer<typeof stockBalanceSchema>;
+export const stockBalancePageSchema = z.object({
+  items: z.array(stockBalanceSchema),
+  nextCursor: z.string().nullable(),
+});
+export const stockMovementRowSchema = stockMovementSchema.extend({
+  documentId: z.uuid(),
+  documentCode: z.string(),
+  source: stockDocumentSchema.shape.source,
+  appointmentId: z.uuid().nullable(),
+  createdBy: z.uuid().nullable(),
+  createdAt: z.iso.datetime(),
+});
+export type StockMovementRow = z.infer<typeof stockMovementRowSchema>;
+export const stockMovementPageSchema = z.object({
+  items: z.array(stockMovementRowSchema),
+  nextCursor: z.string().nullable(),
+});
+export const stockDocumentSummarySchema = stockDocumentSchema.omit({ lines: true }).extend({
+  lineCount: z.number().int().min(0),
+});
+export type StockDocumentSummary = z.infer<typeof stockDocumentSummarySchema>;
+export const stockDocumentPageSchema = z.object({
+  items: z.array(stockDocumentSummarySchema),
+  nextCursor: z.string().nullable(),
+});
+
 export function movementKindsOf(kind: StockDocumentKind): readonly StockMovementKind[] {
   return kind === 'transfer' ? ['transfer_out', 'transfer_in'] : [kind];
 }
