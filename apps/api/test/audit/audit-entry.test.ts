@@ -107,6 +107,8 @@ describe('audit action catalogue', () => {
       'inventory.document_reversed',
       'inventory.norms_replaced',
       'inventory.product_changed',
+      'inventory.purchase_order_changed',
+      'inventory.purchase_order_received',
       'inventory.supplier_changed',
       'inventory.warehouse_changed',
       'message.recalled_viewed',
@@ -164,6 +166,39 @@ describe('audit action catalogue', () => {
 });
 
 describe('sanitizeAuditEntry', () => {
+  it('records purchase order changes with an action only', () => {
+    for (const action of ['create', 'update', 'approve', 'cancel', 'close']) {
+      const entry = {
+        action: 'inventory.purchase_order_changed',
+        actor: user(),
+        objectId: uuidv7(),
+        after: { action },
+      };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({
+        objectType: 'purchase_order',
+        after: { action },
+      });
+      rejection({ ...entry, after: { action, note: SENTINELS.message } });
+      rejection({ ...entry, after: { action, supplierId: uuidv7() } });
+      rejection({ ...entry, actor: { kind: 'system' } });
+    }
+  });
+  it('records purchase receipts with ids, a count and a receiving status only', () => {
+    for (const status of ['partially_received', 'completed']) {
+      const after = { purchaseOrderId: uuidv7(), documentId: uuidv7(), lineCount: 2, status };
+      const entry = {
+        action: 'inventory.purchase_order_received',
+        actor: user(),
+        objectId: after.purchaseOrderId,
+        after,
+      };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'purchase_order', after });
+      rejection({ ...entry, after: { ...after, status: 'draft' } });
+      rejection({ ...entry, after: { ...after, lineCount: -1 } });
+      rejection({ ...entry, after: { ...after, documentId: 'bad' } });
+      rejection({ ...entry, after: { ...after, note: SENTINELS.message } });
+    }
+  });
   it('records stock document reversal with the original and new document ids only', () => {
     const documentId = uuidv7();
     const reversalId = uuidv7();

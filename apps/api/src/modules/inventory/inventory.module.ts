@@ -5,6 +5,8 @@ import { NormsController } from './norms.controller.js';
 import { NormsService } from './norms.service.js';
 import { ProductsController } from './products.controller.js';
 import { ProductsService } from './products.service.js';
+import { PurchaseOrdersController } from './purchase-orders.controller.js';
+import { PurchaseOrdersService } from './purchase-orders.service.js';
 import { SuppliersController } from './suppliers.controller.js';
 import { SuppliersService } from './suppliers.service.js';
 import { StockDocumentsController } from './stock-documents.controller.js';
@@ -23,6 +25,7 @@ import { WarehousesService } from './warehouses.service.js';
     NormsController,
     StockDocumentsController,
     StockReadsController,
+    PurchaseOrdersController,
   ],
   providers: [
     ProductsService,
@@ -31,6 +34,7 @@ import { WarehousesService } from './warehouses.service.js';
     NormsService,
     StockDocumentsService,
     StockReadsService,
+    PurchaseOrdersService,
   ],
 })
 export class InventoryModule {}

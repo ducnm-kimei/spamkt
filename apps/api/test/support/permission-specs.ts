@@ -828,6 +828,18 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
   },
   'GET /inventory/balances': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
+  'GET /inventory/purchase-orders': {
+    kind: 'none',
+    anyOf: ['inventory.view', 'inventory.manage'],
+    note: 'Warehouse coverage and tenant isolation: test/inventory/purchase-orders-http.test.ts.',
+  },
+  'GET /inventory/purchase-orders/:id': {
+    kind: 'none',
+    anyOf: ['inventory.view', 'inventory.manage'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'The matrix supplies a missing order id; coverage: test/inventory/purchase-orders-http.test.ts.',
+  },
   'GET /inventory/movements': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
   'GET /inventory/documents': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
   'GET /inventory/documents/:id': {
