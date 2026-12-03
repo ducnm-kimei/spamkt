@@ -359,6 +359,7 @@ describe('OpenAPI generation', () => {
       '/inventory/documents',
       '/inventory/documents/{id}',
       '/inventory/documents/{id}/reversal',
+      '/inventory/min-levels',
       '/inventory/movements',
       '/inventory/pending-issues',
       '/inventory/pending-issues/{id}/dismiss',

@@ -6,6 +6,8 @@ import { ConsumptionController } from './consumption.controller.js';
 import { ConsumptionService } from './consumption.service.js';
 import { InventorySettingsController } from './inventory-settings.controller.js';
 import { InventorySettingsService } from './inventory-settings.service.js';
+import { MinLevelsController } from './min-levels.controller.js';
+import { MinLevelsService } from './min-levels.service.js';
 import { NormsController } from './norms.controller.js';
 import { NormsService } from './norms.service.js';
 import { PendingIssuesController } from './pending-issues.controller.js';
@@ -36,6 +38,7 @@ import { WarehousesService } from './warehouses.service.js';
     PurchaseOrdersController,
     ConsumptionController,
     InventorySettingsController,
+    MinLevelsController,
     PendingIssuesController,
   ],
   providers: [
@@ -49,6 +52,7 @@ import { WarehousesService } from './warehouses.service.js';
     PurchaseOrderReceiptsService,
     ConsumptionService,
     InventorySettingsService,
+    MinLevelsService,
     PendingIssuesService,
   ],
 })

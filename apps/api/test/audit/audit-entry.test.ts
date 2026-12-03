@@ -106,6 +106,7 @@ describe('audit action catalogue', () => {
       'inventory.auto_deducted',
       'inventory.document_posted',
       'inventory.document_reversed',
+      'inventory.min_levels_changed',
       'inventory.norms_replaced',
       'inventory.pending_issue_resolved',
       'inventory.product_changed',
@@ -316,6 +317,25 @@ describe('sanitizeAuditEntry', () => {
     });
     rejection({ ...entry, after: { ...entry.after, lineCount: -1 } });
     rejection({ ...entry, after: { ...entry.after, products: ['private'] } });
+  });
+
+  it('records minimum level changes with warehouse id and count only', () => {
+    const warehouseId = uuidv7();
+    const entry = {
+      action: 'inventory.min_levels_changed',
+      actor: user(),
+      objectId: warehouseId,
+      after: { warehouseId, count: 2 },
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({
+      objectType: 'warehouse',
+      objectId: warehouseId,
+      after: entry.after,
+    });
+    rejection({ ...entry, after: { ...entry.after, name: SENTINELS.message } });
+    rejection({ ...entry, after: { ...entry.after, count: -1 } });
+    rejection({ ...entry, after: { ...entry.after, warehouseId: 'bad' } });
+    rejection({ ...entry, actor: { kind: 'system' } });
   });
 
   it('records inventory settings changes as distinct field codes only', () => {
