@@ -29,3 +29,12 @@
 - Đối chiếu bằng mắt hai mẫu (`campaign-su-kien` 1280 sáng, `khach-nhap` 390 tối): bố cục, nhãn và dữ liệu giả đúng; chưa thấy lệch cần sửa. Chưa đối chiếu từng cặp với ảnh demo (`--only demo` chưa chạy), nên **chưa kết luận** hết lệch: chủ dự án xem `.ui-shots/s7-21c/index.html` nếu muốn chắc.
 - Huy hiệu "Insight" nổi ở góc dưới trái ảnh là công cụ dev của Next, không phải giao diện sản phẩm.
 - `.env` của worktree trỏ đường dẫn VAPID kiểu macOS nên stack không lên trên máy Linux này; đã sửa cục bộ (không vào git) sang khóa `vapid-cook2-s3`.
+
+## S8-04b (PR #1419, sổ dòng kho stock_movements, migration 0082)
+- Review tenant-reviewer vòng 2 còn 2 điểm "cần quyết", đã chọn phương án an toàn hơn (ít thay đổi): (1) dòng đảo `reversal` chưa buộc cùng phiếu gốc/không đảo riêng một chân chuyển kho → để dịch vụ S8-04c tạo phiếu đảo chặt chẽ (không nới quyền); (2) phiếu chuyển trên 100 dòng cần hai số dòng mỗi dòng đảo → đảo qua phiếu mới, không chặn ở DB. Cả hai ghi vào issue follow-up; security-review sạch.
+- Ghi chú vận hành: sửa migration 0082 tại chỗ sau khi đã áp lên DB worktree thì drizzle không áp lại; phải dựng lại DB worktree (`docker compose down -v` của project worktree) rồi `make migrate`. verify.sh của phase không chạy `make test-sql`, nên lỗi file `.test.sql` chỉ lộ khi chạy tay.
+
+## S8-04c (PR #1426, migration 0083) - đã merge (03/12/2026)
+- Đã đặt lại bộ đếm vòng sửa theo quy tắc không chờ chủ dự án; sửa thêm 2 vòng: khóa balances trước lots (hết khóa ngược), test-sql xanh, dòng kiểm kê chênh 0 nay kiểm đủ ràng buộc và không để dòng tồn rác. Security review sạch ở b906722, tenant review sạch; PR gắn `owner-spot-check`.
+- Điểm cần quyết còn lại, đã chọn phương án an toàn (service S8-08 chặn, issue #1432): trùng khóa/`line_no` ở dòng kiểm kê chênh 0; receipt + stocktake cùng khóa trong một câu lệnh.
+- Lưu ý vận hành: biến `COOK2_BASE=dev-external` trong môi trường phiên làm `make hooks-test` (phase.test.sh) đỏ giả; chạy verify với `env -u COOK2_BASE`.
