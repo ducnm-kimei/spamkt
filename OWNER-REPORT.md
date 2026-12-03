@@ -29,3 +29,8 @@
 - Đối chiếu bằng mắt hai mẫu (`campaign-su-kien` 1280 sáng, `khach-nhap` 390 tối): bố cục, nhãn và dữ liệu giả đúng; chưa thấy lệch cần sửa. Chưa đối chiếu từng cặp với ảnh demo (`--only demo` chưa chạy), nên **chưa kết luận** hết lệch: chủ dự án xem `.ui-shots/s7-21c/index.html` nếu muốn chắc.
 - Huy hiệu "Insight" nổi ở góc dưới trái ảnh là công cụ dev của Next, không phải giao diện sản phẩm.
 - `.env` của worktree trỏ đường dẫn VAPID kiểu macOS nên stack không lên trên máy Linux này; đã sửa cục bộ (không vào git) sang khóa `vapid-cook2-s3`.
+
+## S8-12c (PR #1471)
+- Giữ claim khi gói không có kho (erd.md quyết định 62 nói chỉ claim sau khi xác nhận gói): chọn an toàn hơn là không bù nhầm; cần cập nhật erd.md + audit `plan_disabled` (follow-up).
+- Hàng đợi `maintenance` (concurrency 1) dùng chung với dọn giữ chỗ 15 phút: có thể chậm; tách hàng đợi riêng là follow-up.
+- Chưa có khôi phục chuỗi lúc boot (INVENTORY_RECOVERY_TENANTS_FILE, quyết định 63): ngoài phạm vi phase c.
