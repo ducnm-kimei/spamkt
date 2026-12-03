@@ -754,6 +754,18 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   },
   'GET /inventory/products': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
   'GET /inventory/pending-issues': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
+  'GET /inventory/min-levels': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
+  'PUT /inventory/min-levels': {
+    kind: 'none',
+    anyOf: ['inventory.manage'],
+    body: () => ({
+      warehouseId: uuidv7(),
+      levels: [{ productId: uuidv7(), minQuantity: '1', expectedVersion: 0 }],
+    }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'The matrix supplies a missing warehouse; coverage, versions and tenant cases: test/inventory/min-levels-http.test.ts.',
+  },
   'POST /inventory/pending-issues/:id/retry': {
     kind: 'none',
     ok: 404,

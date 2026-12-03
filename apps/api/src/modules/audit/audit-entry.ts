@@ -409,6 +409,10 @@ export const AUDIT_ACTIONS = Object.freeze({
   'inventory.settings_changed': define('inventory_settings', BY_USER, REQUIRED, {
     fields: z.array(z.enum(INVENTORY_SETTINGS_FIELDS)).min(1).max(3).refine(distinct),
   }),
+  'inventory.min_levels_changed': define('warehouse', BY_USER, REQUIRED, {
+    warehouseId: uuid,
+    count,
+  }),
   'inventory.document_posted': define('stock_document', BY_USER, REQUIRED, {
     documentId: uuid,
     kind: z.enum(STOCK_DOCUMENT_KINDS),
