@@ -32,7 +32,7 @@ type ParsedPostBody = {
 };
 const C = shared.INVENTORY_ERROR_CODES;
 const badRequest = () => new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
-const parse = <T extends z.ZodType>(schema: T, raw: unknown): z.output<T> => {
+export const parse = <T extends z.ZodType>(schema: T, raw: unknown): z.output<T> => {
   const result = schema.safeParse(raw);
   if (result.success) return result.data;
   const quantityOnly = result.error.issues.every(
@@ -44,7 +44,7 @@ const parse = <T extends z.ZodType>(schema: T, raw: unknown): z.output<T> => {
   );
   throw quantityOnly ? new AppException(422, C.QUANTITY_INVALID) : badRequest();
 };
-const mapped = (error: unknown): never => {
+export const mapped = (error: unknown): never => {
   let lineNo: number | undefined;
   if (
     access.hasPgError(error, '23514', (e) => {

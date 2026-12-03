@@ -844,6 +844,14 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'The matrix supplies a random document id; success, warehouse scope and tenant isolation cases: test/inventory/stock-reads-http.test.ts.',
   },
+  'POST /inventory/appointments/:appointmentId/consumption': {
+    kind: 'none',
+    anyOf: ['inventory.consume'],
+    ok: 400,
+    okCode: 'BAD_REQUEST',
+    body: () => ({ warehouseId: uuidv7(), lines: [] }),
+    note: 'The matrix driver does not send Idempotency-Key; validation returns 400 after the permission gate. Appointment performer, branch, norm and tenant isolation cases: test/inventory/consumption-post-http.test.ts.',
+  },
   'POST /inventory/documents': {
     kind: 'none',
     anyOf: ['inventory.manage'],

@@ -32,6 +32,7 @@ export type PostDocumentInput = {
   source: 'manual';
   warehouseId: string;
   destWarehouseId: string | null;
+  appointmentId?: string | null;
   actorUserId: string;
   idempotencyKey: string | null;
   requestHash: string | null;
@@ -206,9 +207,10 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
         tx,
         sql`
       INSERT INTO stock_documents (id, tenant_id, code, kind, source, warehouse_id,
-        dest_warehouse_id, idempotency_key, request_hash, actor_kind, created_by, reason_code, note)
+        dest_warehouse_id, appointment_id, idempotency_key, request_hash, actor_kind, created_by, reason_code, note)
       VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${code}, ${input.kind},
         ${input.source}, ${input.warehouseId}::uuid, ${input.destWarehouseId}::uuid,
+        ${input.appointmentId ?? null}::uuid,
         ${input.idempotencyKey}, ${input.requestHash}, 'user', ${input.actorUserId}::uuid,
         ${input.reasonCode}, ${input.note})
       ON CONFLICT ON CONSTRAINT stock_documents_code_key DO NOTHING RETURNING id::text AS id`,
