@@ -1,4 +1,4 @@
-// S8-11a cut: purchase-order reads, warehouse coverage and tenant isolation.
+// S8-11a/11a2: purchase-order reads, draft writes, warehouse coverage and tenant isolation.
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
 import {
@@ -8,9 +8,10 @@ import {
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.module.js';
 import { branches, userBranchRoles } from '../../src/db/schema/index.js';
+import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { insertSubscription } from '../support/bare-tenant-fixture.js';
@@ -38,6 +39,8 @@ let warehouseB: string;
 let central: string;
 let supplier: string;
 let foreignSupplier: string;
+let foreignWarehouse: string;
+let foreignProduct: string;
 let product: string;
 let secondProduct: string;
 const actors = {} as Record<Key, SignedIn>;
@@ -48,19 +51,29 @@ const HOST = {
   c: `po-c-${uuidv7()}.spa.localhost`,
 };
 const ROOT = '/inventory/purchase-orders';
-const call = (key: Key, path = '') =>
+const call = (key: Key, path = '', method = 'GET', body?: unknown) =>
   send(
     server.port,
-    'GET',
+    method,
     `${key === 'ownerB' ? HOST.b : key === 'ownerC' ? HOST.c : HOST.a}:${server.port}`,
     `${ROOT}${path}`,
-    { lines: [['authorization', `Bearer ${actors[key].token}`]] },
+    {
+      lines: [['authorization', `Bearer ${actors[key].token}`]],
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    },
   );
-async function addProduct() {
+const write = (key: Key, body: unknown, id?: string) =>
+  call(key, id === undefined ? '' : `/${id}`, id === undefined ? 'POST' : 'PATCH', body);
+const draft = () => ({
+  warehouseId: warehouseA,
+  supplierId: supplier,
+  lines: [{ productId: product, enteredUnit: 'box', enteredQuantity: '2' }],
+});
+async function addProduct(tenantId = ta) {
   const id = uuidv7();
-  await withTenant(ta, async (tx) => {
+  await withTenant(tenantId, async (tx) => {
     await tx.execute(sql`INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by, status, archived_at)
-      VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${`P-${id.slice(-8)}`}, 'PO product', 'consumable', 'ea', ${actors.owner.userId}::uuid, 'active', NULL)`);
+      VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${`P-${id.slice(-8)}`}, 'PO product', 'consumable', 'ea', ${actors[tenantId === tb ? 'ownerB' : 'owner'].userId}::uuid, 'active', NULL)`);
     await tx.execute(sql`INSERT INTO product_units (id, tenant_id, product_id, name, factor)
       VALUES (${uuidv7()}::uuid, current_setting('app.tenant_id')::uuid, ${id}::uuid, 'box', 10)`);
   });
@@ -109,8 +122,10 @@ const snapshot = () =>
     async (tx) =>
       (
         await tx.execute(sql`SELECT
-      (SELECT count(*)::int FROM audit_logs) AS audits,
-      (SELECT count(*)::int FROM outbox_events) AS outbox`)
+       (SELECT count(*)::int FROM audit_logs) AS audits,
+       (SELECT count(*)::int FROM outbox_events) AS outbox,
+       (SELECT count(*)::int FROM purchase_orders) AS orders,
+       (SELECT count(*)::int FROM purchase_order_lines) AS lines`)
       ).rows,
   );
 
@@ -175,12 +190,16 @@ beforeAll(async () => {
       sql`INSERT INTO suppliers (id, tenant_id, name) VALUES (${supplier}::uuid, current_setting('app.tenant_id')::uuid, 'PO supplier')`,
     );
   });
-  await withTenant(tb, (tx) =>
-    tx.execute(sql`INSERT INTO suppliers (id, tenant_id, name) VALUES
-      (${foreignSupplier}::uuid, current_setting('app.tenant_id')::uuid, 'Foreign supplier')`),
-  );
+  foreignWarehouse = uuidv7();
+  await withTenant(tb, async (tx) => {
+    await tx.execute(sql`INSERT INTO suppliers (id, tenant_id, name) VALUES
+      (${foreignSupplier}::uuid, current_setting('app.tenant_id')::uuid, 'Foreign supplier')`);
+    await tx.execute(sql`INSERT INTO warehouses (id, tenant_id, branch_id, name) VALUES
+      (${foreignWarehouse}::uuid, current_setting('app.tenant_id')::uuid, NULL, 'Foreign warehouse')`);
+  });
   product = await addProduct();
   secondProduct = await addProduct();
+  foreignProduct = await addProduct(tb);
   const app = await createApp(config, createLogger('warn', { write: () => undefined }), [], {
     tenantResolver: {
       resolve: async (req) => hosts[(req.headers.host ?? '').split(':')[0]!] ?? ta,
@@ -195,6 +214,24 @@ afterAll(async () => {
 });
 
 describe('purchase order HTTP reads (S8-11a cut line)', () => {
+  it('lists and gets an order with lineCount 0 after SQL deletes its lines', async () => {
+    const id = await seedOrder();
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`DELETE FROM purchase_order_lines WHERE purchase_order_id = ${id}::uuid`),
+    );
+    const detail = await call('owner', `/${id}`);
+    expect(detail.status, detail.text).toBe(200);
+    expect(purchaseOrderSchema.parse(json(detail.text))).toMatchObject({
+      id,
+      lineCount: 0,
+      lines: [],
+    });
+    const reply = await call('owner', `?warehouseId=${warehouseA}`);
+    expect(reply.status, reply.text).toBe(200);
+    expect(
+      purchaseOrderPageSchema.parse(json(reply.text)).items.find((o) => o.id === id),
+    ).toMatchObject({ lineCount: 0 });
+  });
   it('returns every order field, nullable metadata, exact unit snapshots and lines in order', async () => {
     const id = await seedOrder({ note: 'Private note' });
     const before = await snapshot();
@@ -356,5 +393,310 @@ describe('purchase order HTTP reads (S8-11a cut line)', () => {
     expect(codeOf(await call('ownerB', `?cursor=${Buffer.from(id).toString('base64url')}`))).toBe(
       '400 BAD_REQUEST',
     );
+  });
+});
+
+describe('purchase order draft HTTP writes (S8-11a2)', () => {
+  it('creates a version 1 draft with a DH code, ordered unit snapshots and sequential lines', async () => {
+    const reply = await write('owner', {
+      ...draft(),
+      lines: [
+        ...draft().lines,
+        { productId: secondProduct, enteredUnit: 'ea', enteredQuantity: '3' },
+      ],
+    });
+    expect(reply.status, reply.text).toBe(201);
+    expect(reply.headers['cache-control']).toBe('no-store');
+    const order = purchaseOrderSchema.parse(json(reply.text));
+    expect(order).toMatchObject({
+      status: 'draft',
+      version: 1,
+      lineCount: 2,
+      createdBy: actors.owner.userId,
+    });
+    expect(order.code).toMatch(/^DH-\d{6}-[A-Z2-7]{4}$/);
+    expect(order.lines.map((l) => [l.lineNo, l.orderedQuantity, l.receivedQuantity])).toEqual([
+      [1, '20.000', '0.000'],
+      [2, '3.000', '0.000'],
+    ]);
+    expect(order.lines[0]).toMatchObject({
+      orderedUnit: 'box',
+      orderedUnitFactor: '10.000000',
+      orderedEnteredQuantity: '2.000',
+    });
+    expect(order.lines[1]).toMatchObject({ orderedUnitFactor: '1.000000' });
+  });
+
+  it('restricts branch-manager writes to warehouse A and permits owners on central warehouses', async () => {
+    const reply = await write('mgrA', draft());
+    expect(reply.status, reply.text).toBe(201);
+    const order = purchaseOrderSchema.parse(json(reply.text));
+    expect(
+      (await write('mgrA', { expectedVersion: 1, note: 'Branch draft' }, order.id)).status,
+    ).toBe(200);
+    for (const warehouseId of [warehouseB, central]) {
+      expect(codeOf(await write('mgrA', { ...draft(), warehouseId }))).toBe('404 NOT_FOUND');
+      const id = await seedOrder({ warehouseId });
+      expect(codeOf(await write('mgrA', { expectedVersion: 1, note: 'x' }, id))).toBe(
+        '404 NOT_FOUND',
+      );
+    }
+    const centre = await write('owner', { ...draft(), warehouseId: central });
+    expect(centre.status, centre.text).toBe(201);
+    const centralId = purchaseOrderSchema.parse(json(centre.text)).id;
+    expect((await write('owner', { expectedVersion: 1, note: null }, centralId)).status).toBe(200);
+  });
+
+  it.each(['sale', 'doctor', 'tech'] as const)(
+    'denies create and patch to %s before parsing',
+    async (key) => {
+      expect(codeOf(await write(key, {}))).toBe('403 PERMISSION_DENIED');
+      expect(codeOf(await write(key, {}, 'bad'))).toBe('403 PERMISSION_DENIED');
+    },
+  );
+
+  it('isolates order, warehouse, supplier and product references and checks plans before parsing', async () => {
+    const id = await seedOrder();
+    expect(codeOf(await write('ownerB', { expectedVersion: 1, note: 'x' }, id))).toBe(
+      '404 NOT_FOUND',
+    );
+    expect(codeOf(await write('ownerB', draft()))).toBe('404 NOT_FOUND');
+    expect(codeOf(await write('ownerB', { ...draft(), warehouseId: foreignWarehouse }))).toBe(
+      '404 NOT_FOUND',
+    );
+    expect(
+      codeOf(
+        await write('ownerB', {
+          ...draft(),
+          warehouseId: foreignWarehouse,
+          supplierId: foreignSupplier,
+        }),
+      ),
+    ).toBe('404 NOT_FOUND');
+    for (const patch of [
+      { warehouseId: foreignWarehouse },
+      { supplierId: foreignSupplier },
+      { lines: [{ productId: foreignProduct, enteredUnit: 'ea', enteredQuantity: '1' }] },
+      { supplierId: uuidv7() },
+      { lines: [{ productId: uuidv7(), enteredUnit: 'ea', enteredQuantity: '1' }] },
+    ])
+      expect(codeOf(await write('owner', { ...draft(), ...patch }))).toBe('404 NOT_FOUND');
+    expect(codeOf(await write('ownerC', {}))).toBe('403 INVENTORY_DISABLED');
+    expect(codeOf(await write('ownerC', {}, 'bad'))).toBe('403 INVENTORY_DISABLED');
+    for (const missing of ['bad', uuidv7()])
+      expect(codeOf(await write('owner', { expectedVersion: 1, note: 'x' }, missing))).toBe(
+        '404 NOT_FOUND',
+      );
+  });
+
+  it('rejects malformed bodies and attempts to change immutable fields', async () => {
+    const id = await seedOrder();
+    for (const patch of [
+      { lines: [] },
+      { note: '' },
+      { supplierId: 'bad' },
+      { lines: [draft().lines[0], draft().lines[0]] },
+      { extra: true },
+    ])
+      expect(codeOf(await write('owner', { ...draft(), ...patch }))).toBe('400 BAD_REQUEST');
+    for (const body of [
+      { expectedVersion: 1 },
+      { expectedVersion: 0, note: 'x' },
+      { expectedVersion: 1, warehouseId: warehouseB, note: 'x' },
+      { expectedVersion: 1, supplierId: supplier, note: 'x' },
+    ])
+      expect(codeOf(await write('owner', body, id))).toBe('400 BAD_REQUEST');
+  });
+
+  it('rejects archived references, unknown units, inexact conversion and excess quantity precision', async () => {
+    const archivedSupplier = uuidv7();
+    const archivedWarehouse = uuidv7();
+    const archivedProduct = await addProduct();
+    await withTenant(ta, async (tx) => {
+      await tx.execute(sql`INSERT INTO suppliers (id, tenant_id, name, status, archived_at) VALUES
+        (${archivedSupplier}::uuid, current_setting('app.tenant_id')::uuid, 'Archived', 'archived', now())`);
+      await tx.execute(sql`INSERT INTO warehouses (id, tenant_id, branch_id, name, status, archived_at) VALUES
+        (${archivedWarehouse}::uuid, current_setting('app.tenant_id')::uuid, ${branchA}::uuid, 'Archived', 'archived', now())`);
+      await tx.execute(
+        sql`UPDATE products SET status = 'archived', archived_at = now() WHERE id = ${archivedProduct}::uuid`,
+      );
+      await tx.execute(sql`INSERT INTO product_units (id, tenant_id, product_id, name, factor) VALUES
+        (${uuidv7()}::uuid, current_setting('app.tenant_id')::uuid, ${product}::uuid, 'tiny', 0.0005)`);
+    });
+    for (const [patch, code] of [
+      [{ supplierId: archivedSupplier }, 'SUPPLIER_ARCHIVED'],
+      [{ warehouseId: archivedWarehouse }, 'WAREHOUSE_ARCHIVED'],
+      [
+        { lines: [{ productId: archivedProduct, enteredUnit: 'ea', enteredQuantity: '1' }] },
+        'PRODUCT_ARCHIVED',
+      ],
+      [
+        { lines: [{ productId: product, enteredUnit: 'unknown', enteredQuantity: '1' }] },
+        'QUANTITY_INVALID',
+      ],
+      [
+        { lines: [{ productId: product, enteredUnit: 'tiny', enteredQuantity: '1' }] },
+        'QUANTITY_INVALID',
+      ],
+      [
+        { lines: [{ productId: product, enteredUnit: 'ea', enteredQuantity: '0.0005' }] },
+        'QUANTITY_INVALID',
+      ],
+    ] as const)
+      expect(codeOf(await write('owner', { ...draft(), ...patch }))).toBe(`422 ${code}`);
+    const id = await seedOrder();
+    for (const [productId, enteredQuantity, code] of [
+      [archivedProduct, '1', 'PRODUCT_ARCHIVED'],
+      [product, '0.0005', 'QUANTITY_INVALID'],
+    ])
+      expect(
+        codeOf(
+          await write(
+            'owner',
+            {
+              expectedVersion: 1,
+              lines: [{ productId, enteredUnit: 'ea', enteredQuantity }],
+            },
+            id,
+          ),
+        ),
+      ).toBe(`422 ${code}`);
+  });
+
+  it('replaces lines, restarts numbering, preserves omitted notes and always increments the version', async () => {
+    const id = await seedOrder({ note: 'Original note' });
+    const original = purchaseOrderSchema.parse(json((await call('owner', `/${id}`)).text));
+    const reply = await write(
+      'owner',
+      {
+        expectedVersion: 1,
+        note: 'Updated note',
+        lines: [
+          { productId: secondProduct.toUpperCase(), enteredUnit: 'box', enteredQuantity: '4' },
+        ],
+      },
+      id,
+    );
+    expect(reply.status, reply.text).toBe(200);
+    expect(reply.headers['cache-control']).toBe('no-store');
+    const updated = purchaseOrderSchema.parse(json(reply.text));
+    expect(updated).toMatchObject({ id, version: 2, note: 'Updated note', lineCount: 1 });
+    expect(updated.lines).toHaveLength(1);
+    expect(updated.lines[0]).toMatchObject({
+      lineNo: 1,
+      productId: secondProduct,
+      orderedQuantity: '40.000',
+      receivedQuantity: '0.000',
+    });
+    expect(original.lines.map((l) => l.id)).not.toContain(updated.lines[0]!.id);
+    const stale = { expectedVersion: 1, note: 'Stale' };
+    expect(codeOf(await write('owner', stale, id))).toBe('409 VERSION_CONFLICT');
+    const linesOnly = await write('owner', { expectedVersion: 2, lines: draft().lines }, id);
+    expect(linesOnly.status, linesOnly.text).toBe(200);
+    expect(purchaseOrderSchema.parse(json(linesOnly.text))).toMatchObject({
+      version: 3,
+      note: 'Updated note',
+    });
+    const sameNote = await write('owner', { expectedVersion: 3, note: 'Updated note' }, id);
+    expect(sameNote.status, sameNote.text).toBe(200);
+    expect(purchaseOrderSchema.parse(json(sameNote.text))).toMatchObject({ version: 4 });
+    const cleared = await write('owner', { expectedVersion: 4, note: null }, id);
+    expect(cleared.status, cleared.text).toBe(200);
+    expect(purchaseOrderSchema.parse(json(cleared.text))).toMatchObject({ version: 5, note: null });
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`UPDATE purchase_orders
+        SET status = 'approved', approved_by = ${actors.owner.userId}::uuid, approved_at = now()
+        WHERE id = ${id}::uuid`),
+    );
+    expect(codeOf(await write('owner', stale, id))).toBe('409 VERSION_CONFLICT');
+    expect(
+      codeOf(await write('owner', { expectedVersion: 5, lines: draft().lines, note: 'x' }, id)),
+    ).toBe('409 PURCHASE_ORDER_NOT_EDITABLE');
+  });
+
+  it('serializes simultaneous updates so one stale writer cannot overwrite the other', async () => {
+    const id = await seedOrder();
+    const replies = await Promise.all(
+      ['First', 'Second'].map((note) => write('owner', { expectedVersion: 1, note }, id)),
+    );
+    expect(replies.map((reply) => reply.status).sort()).toEqual([200, 409]);
+    expect(codeOf(replies.find((reply) => reply.status === 409)!)).toBe('409 VERSION_CONFLICT');
+    const winner = purchaseOrderSchema.parse(
+      json(replies.find((reply) => reply.status === 200)!.text),
+    );
+    const final = await call('owner', `/${id}`);
+    expect(final.status, final.text).toBe(200);
+    expect(purchaseOrderSchema.parse(json(final.text))).toMatchObject({
+      version: 2,
+      note: winner.note,
+    });
+  });
+
+  it('audits each write once with action only, excluding note and supplier data from audit and outbox', async () => {
+    const note = `private-${uuidv7()}`;
+    const reply = await write('owner', { ...draft(), note });
+    expect(reply.status, reply.text).toBe(201);
+    const order = purchaseOrderSchema.parse(json(reply.text));
+    expect(
+      (await write('owner', { expectedVersion: 1, note: `${note}-updated` }, order.id)).status,
+    ).toBe(200);
+    const rows = await withTenant(
+      ta,
+      async (tx) =>
+        (
+          await tx.execute<{
+            after: Record<string, unknown>;
+            actor_kind: string;
+            actor_id: string;
+            payload: Record<string, unknown>;
+          }>(sql`SELECT a.after, a.actor_kind, a.actor_id, o.payload FROM audit_logs a
+        JOIN outbox_events o ON o.tenant_id = a.tenant_id AND o.id = a.outbox_event_id
+        WHERE a.action = 'inventory.purchase_order_changed' AND a.object_id = ${order.id}::uuid`)
+        ).rows,
+    );
+    expect(rows).toHaveLength(2);
+    expect(
+      rows.map((row) => row.after).sort((a, b) => String(a.action).localeCompare(String(b.action))),
+    ).toEqual([{ action: 'create' }, { action: 'update' }]);
+    for (const row of rows) {
+      expect(row).toMatchObject({ actor_kind: 'user', actor_id: actors.owner.userId });
+      expect(row.payload.after).toEqual(row.after);
+    }
+    const stored = JSON.stringify(rows);
+    for (const value of [note, supplier, 'PO supplier']) expect(stored).not.toContain(value);
+  });
+
+  it('rolls back orders, line replacements, versions and audits when the audit writer fails', async () => {
+    const id = await seedOrder({ note: 'Retained' });
+    const original = json((await call('owner', `/${id}`)).text);
+    const before = await snapshot();
+    const spy = vi.spyOn(server.app.get(AuditWriter), 'record');
+    try {
+      spy.mockRejectedValueOnce(new Error('INJECTED'));
+      expect((await write('owner', { ...draft(), note: 'Private failed create' })).status).toBe(
+        500,
+      );
+      expect(await snapshot()).toEqual(before);
+      spy.mockRejectedValueOnce(new Error('INJECTED'));
+      expect(
+        (
+          await write(
+            'owner',
+            {
+              expectedVersion: 1,
+              lines: draft().lines,
+              note: 'Private failed update',
+            },
+            id,
+          )
+        ).status,
+      ).toBe(500);
+      expect(await snapshot()).toEqual(before);
+      const reply = await call('owner', `/${id}`);
+      expect(reply.status, reply.text).toBe(200);
+      expect(json(reply.text)).toEqual(original);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
