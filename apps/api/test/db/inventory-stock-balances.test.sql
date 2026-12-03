@@ -7,7 +7,7 @@ DECLARE
  pa uuid := gen_random_uuid(); pb uuid := gen_random_uuid(); wa uuid := gen_random_uuid(); wa2 uuid := gen_random_uuid(); wb uuid := gen_random_uuid();
  receipt uuid := gen_random_uuid(); issue uuid := gen_random_uuid(); transfer uuid := gen_random_uuid(); reversal uuid := gen_random_uuid(); disposal uuid := gen_random_uuid();
  take1 uuid := gen_random_uuid(); take2 uuid := gen_random_uuid(); take_zero uuid := gen_random_uuid(); take3 uuid := gen_random_uuid();
- take_empty_lot uuid := gen_random_uuid(); take_duplicate uuid := gen_random_uuid(); lot_receipt uuid := gen_random_uuid(); unknown_doc uuid := gen_random_uuid();
+ take_empty_lot uuid := gen_random_uuid(); take_duplicate uuid := gen_random_uuid(); lot_receipt uuid := gen_random_uuid(); unknown_doc uuid := gen_random_uuid(); bad_document uuid := gen_random_uuid();
  unknown_doc_b uuid := gen_random_uuid();
  issue_movement uuid := gen_random_uuid(); row_count int; got text; detail text; state text; constraint_name text; role_name text;
  expected_policy constant text := 'tenant_isolation:*:true:{-}:(tenant_id = (current_setting(''app.tenant_id''::text))::uuid):(tenant_id = (current_setting(''app.tenant_id''::text))::uuid)';
@@ -101,7 +101,7 @@ BEGIN
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'Stock User A','stock-a-'||a||'@example.test');
  INSERT INTO products (id,tenant_id,code,name,kind,base_unit,created_by) VALUES (pa,a,'SA','Stock A','consumable','ea',ua);
  INSERT INTO warehouses (id,tenant_id,name) VALUES (wa,a,'Stock A1'),(wa2,a,'Stock A2');
- INSERT INTO stock_documents (id,tenant_id,code,kind,source,warehouse_id,dest_warehouse_id,reverses_document_id,actor_kind,created_by) VALUES
+  INSERT INTO stock_documents (id,tenant_id,code,kind,source,warehouse_id,dest_warehouse_id,reverses_document_id,actor_kind,created_by) VALUES
   (receipt,a,'SA-1','receipt','manual',wa,NULL,NULL,'user',ua), (issue,a,'SA-2','consumption','manual',wa,NULL,NULL,'user',ua),
   (transfer,a,'SA-3','transfer','manual',wa,wa2,NULL,'user',ua),
   (reversal,a,'SA-4','reversal','manual',wa,NULL,issue,'user',ua),
@@ -110,8 +110,43 @@ BEGIN
   (unknown_doc,a,'SA-9','consumption','manual',wa,NULL,NULL,'user',ua),
   (take_zero,a,'SA-10','stocktake','manual',wa,NULL,NULL,'user',ua),
   (take_empty_lot,a,'SA-11','stocktake','manual',wa,NULL,NULL,'user',ua),
-  (take_duplicate,a,'SA-12','stocktake','manual',wa,NULL,NULL,'user',ua),
-  (lot_receipt,a,'SA-13','receipt','manual',wa,NULL,NULL,'user',ua);
+   (take_duplicate,a,'SA-12','stocktake','manual',wa,NULL,NULL,'user',ua),
+   (lot_receipt,a,'SA-13','receipt','manual',wa,NULL,NULL,'user',ua);
+
+  -- Zero-delta stocktakes must still satisfy the movement checks and document FK before balance preparation.
+  BEGIN
+   INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,counted_quantity,lot_code,entered_unit,entered_quantity,unit_factor,created_by)
+    VALUES (gen_random_uuid(),a,take_empty_lot,1,wa,pa,'stocktake','manual',99,0,repeat('L',41),'ea',0,1,ua);
+   RAISE EXCEPTION 'expected stocktake lot length check';
+  EXCEPTION WHEN check_violation THEN
+   GET STACKED DIAGNOSTICS constraint_name=CONSTRAINT_NAME;
+   IF constraint_name<>'stock_movements_lot_code_length' THEN RAISE EXCEPTION 'long zero-delta lot constraint is %',constraint_name; END IF;
+  END;
+  IF EXISTS (SELECT 1 FROM stock_balances WHERE tenant_id=a AND warehouse_id=wa AND product_id=pa AND lot_code=repeat('L',41)) THEN
+   RAISE EXCEPTION 'long zero-delta lot left a balance row';
+  END IF;
+  BEGIN
+   INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,counted_quantity,lot_code,entered_unit,entered_quantity,unit_factor,created_by)
+    VALUES (gen_random_uuid(),a,take_empty_lot,0,wa,pa,'stocktake','manual',99,0,'BAD-LINE','ea',0,1,ua);
+   RAISE EXCEPTION 'expected stocktake line number check';
+  EXCEPTION WHEN check_violation THEN
+   GET STACKED DIAGNOSTICS constraint_name=CONSTRAINT_NAME;
+   IF constraint_name<>'stock_movements_line_no_range' THEN RAISE EXCEPTION 'zero-delta line number constraint is %',constraint_name; END IF;
+  END;
+  IF EXISTS (SELECT 1 FROM stock_balances WHERE tenant_id=a AND warehouse_id=wa AND product_id=pa AND lot_code='BAD-LINE') THEN
+   RAISE EXCEPTION 'invalid zero-delta line left a balance row';
+  END IF;
+  BEGIN
+   INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,counted_quantity,lot_code,entered_unit,entered_quantity,unit_factor,created_by)
+    VALUES (gen_random_uuid(),a,bad_document,1,wa,pa,'stocktake','manual',99,0,'BAD-DOC','ea',0,1,ua);
+   RAISE EXCEPTION 'expected stocktake document foreign key';
+  EXCEPTION WHEN foreign_key_violation THEN
+   GET STACKED DIAGNOSTICS constraint_name=CONSTRAINT_NAME;
+   IF constraint_name<>'stock_movements_document_fk' THEN RAISE EXCEPTION 'zero-delta document FK is %',constraint_name; END IF;
+  END;
+  IF EXISTS (SELECT 1 FROM stock_balances WHERE tenant_id=a AND warehouse_id=wa AND product_id=pa AND lot_code='BAD-DOC') THEN
+   RAISE EXCEPTION 'invalid zero-delta document left a balance row';
+  END IF;
 
   BEGIN
    INSERT INTO stock_lots (tenant_id,product_id,lot_code) VALUES (a,pa,'');
@@ -169,8 +204,9 @@ BEGIN
   INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,counted_quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
    VALUES (gen_random_uuid(),a,take_empty_lot,1,wa,pa,'stocktake','manual',99,0,'EMPTY','2099-12-31','ea',0,1,ua);
   IF EXISTS (SELECT 1 FROM stock_movements WHERE document_id=take_empty_lot) OR
-     EXISTS (SELECT 1 FROM stock_lots WHERE tenant_id=a AND product_id=pa AND lot_code='EMPTY') THEN
-   RAISE EXCEPTION 'zero-count stocktake persisted a ledger row or lot';
+     EXISTS (SELECT 1 FROM stock_lots WHERE tenant_id=a AND product_id=pa AND lot_code='EMPTY') OR
+     EXISTS (SELECT 1 FROM stock_balances WHERE tenant_id=a AND warehouse_id=wa AND product_id=pa AND lot_code='EMPTY') THEN
+   RAISE EXCEPTION 'zero-count stocktake persisted a ledger row, lot, or balance';
   END IF;
   INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
    VALUES (gen_random_uuid(),a,lot_receipt,1,wa,pa,'receipt','manual',1,'EMPTY','2035-01-01','ea',1,1,ua);

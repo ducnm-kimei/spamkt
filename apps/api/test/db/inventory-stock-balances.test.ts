@@ -149,15 +149,48 @@ it('serializes concurrent issues, receipts, transfers and reversals without lost
     await tx.execute(sql`INSERT INTO stock_movements
       (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,entered_unit,entered_quantity,unit_factor,created_by)
       VALUES (${uuid()},${t},${doc},1,${rows[0]!.warehouse},${f.productId},${rows[0]!.kind},'manual',${rows[0]!.quantity},'ea',1,1,${f.userId}),
-             (${uuid()},${t},${doc},1,${rows[1]!.warehouse},${f.productId},${rows[1]!.kind},'manual',${rows[1]!.quantity},'ea',1,1,${f.userId})`);
+              (${uuid()},${t},${doc},1,${rows[1]!.warehouse},${f.productId},${rows[1]!.kind},'manual',${rows[1]!.quantity},'ea',1,1,${f.userId})`);
+  };
+  const transferRow = async (
+    tx: Tx,
+    warehouse: string,
+    kind: string,
+    quantity: number,
+    doc: string,
+  ) => {
+    await tx.execute(sql`INSERT INTO stock_movements
+      (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,quantity,entered_unit,entered_quantity,unit_factor,created_by)
+      VALUES (${uuid()},${t},${doc},1,${warehouse},${f.productId},${kind},'manual',${quantity},'ea',1,1,${f.userId})`);
   };
   const transferDoc = async (from: string, to: string) =>
     withTenant(t, (tx) => document(tx, t, f.userId, from, 'transfer', to));
   const firstDoc = await transferDoc(w1, w2);
+  const orderedFirstTransferRows = [
+    { warehouse: w1, kind: 'transfer_out', quantity: -1 },
+    { warehouse: w2, kind: 'transfer_in', quantity: 1 },
+  ].sort((a, b) => (a.warehouse < b.warehouse ? -1 : a.warehouse > b.warehouse ? 1 : 0));
   const first = withTenant(t, async (tx) => {
-    await transferRows(tx, w1, w2, firstDoc);
-    ready((await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid);
+    const pid = (await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!
+      .pid;
+    try {
+      await transferRow(
+        tx,
+        orderedFirstTransferRows[0]!.warehouse,
+        orderedFirstTransferRows[0]!.kind,
+        orderedFirstTransferRows[0]!.quantity,
+        firstDoc,
+      );
+    } finally {
+      ready(pid);
+    }
     await released;
+    await transferRow(
+      tx,
+      orderedFirstTransferRows[1]!.warehouse,
+      orderedFirstTransferRows[1]!.kind,
+      orderedFirstTransferRows[1]!.quantity,
+      firstDoc,
+    );
   });
   const firstPid = await held;
   let waitingPid!: (pid: number) => void;

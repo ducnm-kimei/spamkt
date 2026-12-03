@@ -67,18 +67,86 @@ CREATE FUNCTION "public"."stock_movements_prepare"() RETURNS trigger
 DECLARE
 	ctx uuid;
 	cur numeric(14,3);
+	inserted_rows integer;
 	lot_expiry date;
 BEGIN
 	ctx := nullif(current_setting('app.tenant_id', true), '')::uuid;
 	IF ctx IS NULL OR NEW."tenant_id" IS DISTINCT FROM ctx THEN
 		RAISE EXCEPTION 'stock movement outside tenant context' USING ERRCODE = '42501';
 	END IF;
-	IF NEW."kind" <> 'stocktake' THEN
+	IF NEW."kind" IS DISTINCT FROM 'stocktake' THEN
 		RETURN NEW;
 	END IF;
 	-- Let the ledger CHECK report a NULL counted_quantity before arithmetic can assign NULL to quantity.
 	IF NEW."counted_quantity" IS NULL THEN
 		RETURN NEW;
+	END IF;
+	-- Let the relation's NOT NULL constraints handle missing required inputs without preparing state.
+	IF NEW."id" IS NULL OR NEW."document_id" IS NULL OR NEW."line_no" IS NULL OR
+	   NEW."warehouse_id" IS NULL OR NEW."product_id" IS NULL OR NEW."source" IS NULL OR
+	   NEW."lot_code" IS NULL OR NEW."entered_unit" IS NULL OR NEW."entered_quantity" IS NULL OR
+	   NEW."unit_factor" IS NULL THEN
+		RETURN NEW;
+	END IF;
+	-- A zero-delta row is suppressed by this trigger, so reproduce its stock_movements checks here.
+	IF NEW."line_no" NOT BETWEEN 1 AND 200 THEN
+		RAISE EXCEPTION 'stock movement line number invalid' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_movements_line_no_range';
+	END IF;
+	IF NEW."source" NOT IN ('manual', 'auto_deduct', 'auto_retry', 'purchase_receipt') THEN
+		RAISE EXCEPTION 'stock movement source invalid' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_movements_source';
+	END IF;
+	IF NEW."counted_quantity" < 0 THEN
+		RAISE EXCEPTION 'stocktake count must be nonnegative' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_movements_counted_nonneg';
+	END IF;
+	IF char_length(NEW."lot_code") > 40 THEN
+		RAISE EXCEPTION 'stock movement lot code too long' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_movements_lot_code_length';
+	END IF;
+	IF NEW."expiry_date" IS NOT NULL AND NEW."lot_code" = '' THEN
+		RAISE EXCEPTION 'stock movement expiry requires a lot' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_movements_expiry_needs_lot';
+	END IF;
+	IF char_length(NEW."entered_unit") NOT BETWEEN 1 AND 20 THEN
+		RAISE EXCEPTION 'stock movement entered unit invalid' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_movements_entered_unit_length';
+	END IF;
+	IF NEW."unit_factor" <= 0 THEN
+		RAISE EXCEPTION 'stock movement unit factor invalid' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_movements_unit_factor_positive';
+	END IF;
+	IF NEW."reverses_movement_id" IS NOT NULL THEN
+		RAISE EXCEPTION 'stocktake cannot reverse a movement' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_movements_reversal_rule';
+	END IF;
+	IF NEW."source" IN ('auto_deduct', 'auto_retry') THEN
+		RAISE EXCEPTION 'automatic movement must be consumption' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_movements_auto_source';
+	END IF;
+	IF (NEW."pending_issue_id" IS NOT NULL) IS DISTINCT FROM (NEW."source" = 'auto_retry') THEN
+		RAISE EXCEPTION 'pending issue requires auto retry' USING ERRCODE = 'check_violation', CONSTRAINT = 'stock_movements_pending_issue_source';
+	END IF;
+	PERFORM 1 FROM public.stock_documents
+	 WHERE tenant_id = NEW."tenant_id" AND id = NEW."document_id";
+	IF NOT FOUND THEN
+		RAISE EXCEPTION 'stock document does not exist' USING ERRCODE = 'foreign_key_violation', CONSTRAINT = 'stock_movements_document_fk';
+	END IF;
+	PERFORM 1 FROM public.warehouses
+	 WHERE tenant_id = NEW."tenant_id" AND id = NEW."warehouse_id";
+	IF NOT FOUND THEN
+		RAISE EXCEPTION 'stock warehouse does not exist' USING ERRCODE = 'foreign_key_violation', CONSTRAINT = 'stock_movements_warehouse_fk';
+	END IF;
+	PERFORM 1 FROM public.products
+	 WHERE tenant_id = NEW."tenant_id" AND id = NEW."product_id";
+	IF NOT FOUND THEN
+		RAISE EXCEPTION 'stock product does not exist' USING ERRCODE = 'foreign_key_violation', CONSTRAINT = 'stock_movements_product_fk';
+	END IF;
+	IF NEW."pending_issue_id" IS NOT NULL THEN
+		PERFORM 1 FROM public.stock_pending_issues
+		 WHERE tenant_id = NEW."tenant_id" AND id = NEW."pending_issue_id";
+		IF NOT FOUND THEN
+			RAISE EXCEPTION 'pending stock issue does not exist' USING ERRCODE = 'foreign_key_violation', CONSTRAINT = 'stock_movements_pending_issue_fk';
+		END IF;
+	END IF;
+	IF NEW."created_by" IS NOT NULL THEN
+		PERFORM 1 FROM public.users
+		 WHERE tenant_id = NEW."tenant_id" AND id = NEW."created_by";
+		IF NOT FOUND THEN
+			RAISE EXCEPTION 'stock movement creator does not exist' USING ERRCODE = 'foreign_key_violation', CONSTRAINT = 'stock_movements_created_by_fk';
+		END IF;
 	END IF;
 	-- Trigger names fire alphabetically, so lock the product before preparing any stocktake keys.
 	PERFORM 1 FROM public.products
@@ -86,11 +154,18 @@ BEGIN
 	INSERT INTO public.stock_balances (tenant_id, warehouse_id, product_id, lot_code, quantity)
 	VALUES (NEW."tenant_id", NEW."warehouse_id", NEW."product_id", NEW."lot_code", 0)
 	ON CONFLICT (tenant_id, warehouse_id, product_id, lot_code) DO NOTHING;
+	GET DIAGNOSTICS inserted_rows = ROW_COUNT;
 	SELECT quantity INTO cur FROM public.stock_balances
 	 WHERE tenant_id = NEW."tenant_id" AND warehouse_id = NEW."warehouse_id"
 	   AND product_id = NEW."product_id" AND lot_code = NEW."lot_code" FOR UPDATE;
 	NEW."quantity" := NEW."counted_quantity" - cur;
 	IF NEW."quantity" = 0 THEN
+		IF inserted_rows = 1 THEN
+			DELETE FROM public.stock_balances
+			 WHERE tenant_id = NEW."tenant_id" AND warehouse_id = NEW."warehouse_id"
+			   AND product_id = NEW."product_id" AND lot_code = NEW."lot_code"
+			   AND quantity = 0 AND last_movement_id IS NULL;
+		END IF;
 		RETURN NULL;
 	END IF;
 	IF NEW."lot_code" <> '' THEN
