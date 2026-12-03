@@ -19,15 +19,21 @@ export function createInventoryReconcileHandlers(
       const at = now();
       if (at < start) return job.delay(start - at);
 
-      const candidates = await job.inTenant(async (tx) => {
-        if (!(await inventoryEnabled(tx))) return null;
+      const armed = await job.inTenant(async (tx) => {
         const enabled = await tx.execute(
           sql`SELECT 1 FROM inventory_settings WHERE auto_deduct_enabled`,
         );
-        if (enabled.rows.length === 0) return null;
+        if (enabled.rows.length === 0) return false;
         const current = campaignTickSlot(now());
         const effective = current > slot ? current : slot;
         await enqueueInventoryReconcile(tx, nextCampaignTickSlot(effective));
+        return true;
+      });
+      if (!armed) return;
+
+      // The re-arm is committed before the plan lookup or candidate query can fail.
+      const candidates = await job.inTenant(async (tx) => {
+        if (!(await inventoryEnabled(tx))) return null;
         const { rows } = await tx.execute<{ appointment_id: string }>(sql`
           SELECT h.appointment_id::text FROM appointment_status_history h
           JOIN inventory_settings s ON s.auto_deduct_enabled
@@ -42,7 +48,7 @@ export function createInventoryReconcileHandlers(
       for (const candidate of candidates) {
         try {
           // The claim prefilter only bounds the scan; the core claims again in its own transaction.
-          await autoDeductWithRetry((fn) => job.inTenant(fn), candidate.appointment_id);
+          await autoDeductWithRetry((fn) => job.inTenant(fn), candidate.appointment_id, now);
         } catch {
           logger.warn(LOG.requestFailed, {
             code: 'INVENTORY_RECONCILE_FAILED',

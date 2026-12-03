@@ -90,8 +90,11 @@ async function insertPendingIssues(
     )}`);
 }
 
-export async function autoDeduct(tx: Tx, appointmentId: string): Promise<AutoDeductResult> {
-  if (!(await inventoryEnabled(tx))) return 'skipped';
+export async function autoDeduct(
+  tx: Tx,
+  appointmentId: string,
+  now: () => number = Date.now,
+): Promise<AutoDeductResult> {
   const [appointment] = await rowsOf<{ branchId: string; serviceId: string }>(
     tx,
     sql`
@@ -103,6 +106,7 @@ export async function autoDeduct(tx: Tx, appointmentId: string): Promise<AutoDed
         AND h.created_at >= s.auto_deduct_enabled_at)`,
   );
   if (!appointment) return 'skipped';
+  const planEnabled = await inventoryEnabled(tx);
   const claim = await rowsOf<{ appointment_id: string }>(
     tx,
     sql`
@@ -110,6 +114,8 @@ export async function autoDeduct(tx: Tx, appointmentId: string): Promise<AutoDed
     VALUES (current_setting('app.tenant_id')::uuid, ${appointmentId}::uuid)
     ON CONFLICT DO NOTHING RETURNING appointment_id`,
   );
+  // Eligible completions during a plan lapse stay claimed so reconciliation cannot backfill them.
+  if (!planEnabled) return 'skipped';
   if (claim.length === 0) return 'claimed_elsewhere';
   const [existing] = await rowsOf<{ processed: boolean }>(
     tx,
@@ -146,7 +152,7 @@ export async function autoDeduct(tx: Tx, appointmentId: string): Promise<AutoDed
         pendingCount,
       },
     });
-    await enqueueInventoryReconcile(tx, nextCampaignTickSlot(campaignTickSlot(Date.now())));
+    await enqueueInventoryReconcile(tx, nextCampaignTickSlot(campaignTickSlot(now())));
   };
   if (norms.length === 0) {
     await record(null, null, 0, 0);
@@ -216,10 +222,11 @@ export async function autoDeduct(tx: Tx, appointmentId: string): Promise<AutoDed
 export async function autoDeductWithRetry(
   inTenant: <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>,
   appointmentId: string,
+  now: () => number = Date.now,
 ): Promise<AutoDeductResult> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await inTenant((tx) => autoDeduct(tx, appointmentId));
+      return await inTenant((tx) => autoDeduct(tx, appointmentId, now));
     } catch (error) {
       if (attempt >= 2 || !isRetryableAutoDeductError(error)) throw error;
     }

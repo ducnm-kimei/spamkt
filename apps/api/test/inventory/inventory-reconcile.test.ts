@@ -59,6 +59,30 @@ const counts = (tenantId = w.ta) =>
       (SELECT count(*)::int FROM stock_documents WHERE source = 'auto_deduct') AS documents`);
     return rows[0];
   });
+const ledgerCounts = (tenantId = w.ta) =>
+  withTenant(tenantId, async (tx) => {
+    const { rows } = await tx.execute(sql`SELECT
+      (SELECT count(*)::int FROM stock_movements WHERE source = 'auto_deduct') AS movements,
+      (SELECT count(*)::int FROM stock_pending_issues) AS pending`);
+    return rows[0];
+  });
+const autoDeductAudits = (tenantId = w.ta) =>
+  withTenant(tenantId, async (tx) => {
+    const { rows } = await tx.execute<{ count: number }>(sql`
+      SELECT count(*)::int AS count FROM audit_logs WHERE action = 'inventory.auto_deducted'`);
+    return rows[0]!.count;
+  });
+const setInventoryPlan = async (tenantId: string, enabled: boolean) => {
+  const { rows } = await withTenant(enabled ? w.tb : w.tc, (tx) =>
+    tx.execute<{ planId: string }>(sql`SELECT plan_id::text AS "planId" FROM subscriptions`),
+  );
+  await asOwnerTenant(tenantId, (client) =>
+    client.query('UPDATE subscriptions SET plan_id = $1 WHERE tenant_id = $2', [
+      rows[0]!.planId,
+      tenantId,
+    ]),
+  );
+};
 class Delayed extends Error {
   constructor(readonly ms: number) {
     super('TEST_DELAYED');
@@ -150,6 +174,55 @@ describe('per-tenant inventory reconciliation', () => {
     expect(await counts(w.tb)).toEqual({ claims: 0, documents: 0 });
   });
 
+  it('does not backfill a completion claimed while the inventory plan was lapsed', async () => {
+    await settings(true, at - 2 * HOUR);
+    await setInventoryPlan(w.ta, false);
+    await complete(w.apptA1, at - HOUR);
+    await consume();
+    await consume();
+    expect(await counts()).toEqual({ claims: 1, documents: 0 });
+    expect(await ledgerCounts()).toEqual({ movements: 0, pending: 0 });
+    expect(await autoDeductAudits()).toBe(0);
+    await setInventoryPlan(w.ta, true);
+
+    await run();
+
+    expect(await counts()).toEqual({ claims: 1, documents: 0 });
+    expect(await ledgerCounts()).toEqual({ movements: 0, pending: 0 });
+    expect(await autoDeductAudits()).toBe(0);
+  });
+
+  it('re-arms the chain without scanning while the inventory plan is lapsed', async () => {
+    await settings(true, at - 2 * HOUR);
+    await setInventoryPlan(w.ta, false);
+    await complete(w.apptA1, at - HOUR);
+
+    await run();
+
+    expect(await jobs()).toContainEqual({
+      slot: next(),
+      id: inventoryReconcileJobId(w.ta, next()),
+    });
+    // A scan would send this eligible completion to autoDeduct, which would claim it while
+    // inventory is unavailable. The plan gate must prevent that scan and leave it untouched.
+    expect(await counts()).toEqual({ claims: 0, documents: 0 });
+  });
+
+  it.each(['missing', 'disabled', 'before_mark'] as const)(
+    'does not claim a %s completion while the inventory plan is lapsed',
+    async (state) => {
+      if (state !== 'missing') await settings(state !== 'disabled');
+      await setInventoryPlan(w.ta, false);
+      await complete(w.apptA1, state === 'before_mark' ? at - 3 * HOUR : at - HOUR);
+
+      await consume();
+
+      expect(await counts()).toEqual({ claims: 0, documents: 0 });
+      expect(await ledgerCounts()).toEqual({ movements: 0, pending: 0 });
+      expect(await autoDeductAudits()).toBe(0);
+    },
+  );
+
   it.each([
     ['before enable mark', 3, 2, 0],
     ['49 hours old', 49, 72, 0],
@@ -166,17 +239,13 @@ describe('per-tenant inventory reconciliation', () => {
     },
   );
 
-  it.each(['missing', 'disabled', 'no_inventory'] as const)(
-    'ends the chain when %s',
-    async (state) => {
-      const tenantId = state === 'no_inventory' ? w.tc : w.ta;
-      if (state !== 'missing') await settings(state !== 'disabled', at - 2 * HOUR, tenantId);
-      await complete();
-      await run(campaignTickSlot(at), tenantId);
-      expect(await counts(tenantId)).toEqual({ claims: 0, documents: 0 });
-      expect(await jobs(tenantId)).toEqual([]);
-    },
-  );
+  it.each(['missing', 'disabled'] as const)('ends the chain when %s', async (state) => {
+    if (state === 'disabled') await settings(false);
+    await complete();
+    await run();
+    expect(await counts()).toEqual({ claims: 0, documents: 0 });
+    expect(await jobs()).toEqual([]);
+  });
 
   it('delays a future slot until its start', async () => {
     const result = run(next());
@@ -190,6 +259,34 @@ describe('per-tenant inventory reconciliation', () => {
     const late = campaignTickSlot(at - 3 * HOUR);
     await run(late);
     expect(await jobs()).toEqual([{ slot: next(), id: inventoryReconcileJobId(w.ta, next()) }]);
+  });
+
+  it('uses the runner clock when completed deductions re-arm the chain', async () => {
+    await settings();
+    await complete();
+    at += 3 * HOUR;
+
+    await run();
+
+    expect(await counts()).toEqual({ claims: 1, documents: 1 });
+    expect(await jobs()).toEqual([{ slot: next(), id: inventoryReconcileJobId(w.ta, next()) }]);
+  });
+
+  it('keeps the re-arm committed when the candidate scan fails', async () => {
+    await settings();
+    await complete(w.apptA1, at - HOUR);
+    let calls = 0;
+    const runner = createInventoryReconcileHandlers({
+      now: () => (++calls <= 2 ? at : Number.NaN),
+    })['inventory.reconcile']![1] as JobRunner;
+
+    await expect(runner.run({ slot: campaignTickSlot(at) }, jobContext(w.ta))).rejects.toThrow();
+
+    expect(await jobs()).toContainEqual({
+      slot: next(),
+      id: inventoryReconcileJobId(w.ta, next()),
+    });
+    expect(await counts()).toEqual({ claims: 0, documents: 0 });
   });
 
   it.each(['with_norms', 'no_norms', 'no_default'] as const)(

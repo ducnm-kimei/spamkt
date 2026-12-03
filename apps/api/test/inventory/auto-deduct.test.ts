@@ -116,7 +116,7 @@ describe('inventory auto-deduction', () => {
     expect(await counts()).toEqual(empty);
   });
 
-  it('skips a tenant whose plan has no inventory, even with settings and a completed appointment', async () => {
+  it('claims a completed appointment without deductions when the plan has no inventory', async () => {
     const id = uuidv7();
     const service = uuidv7();
     const customer = uuidv7();
@@ -156,7 +156,7 @@ describe('inventory auto-deduction', () => {
     await settings(w.tc);
     await complete(id, completedAt, w.tc);
     expect(await run(id, w.tc)).toBe('skipped');
-    expect(await counts(w.tc)).toEqual(empty);
+    expect(await counts(w.tc)).toEqual({ ...empty, claims: 1 });
   });
 
   it.each(['off', 'before', 'no_history', 'not_completed'] as const)(
