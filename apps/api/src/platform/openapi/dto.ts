@@ -57,6 +57,14 @@ export class ProblemDto implements Problem {
   detail?: string;
 
   @ApiPropertyOptional({
+    type: 'integer',
+    minimum: 1,
+    maximum: 200,
+    description: 'One-based stock-document line that caused INSUFFICIENT_STOCK.',
+  })
+  lineNo?: number;
+
+  @ApiPropertyOptional({
     type: 'object',
     properties: { dates: { type: 'array', items: { type: 'string' }, maxItems: 84 } },
     required: ['dates'],

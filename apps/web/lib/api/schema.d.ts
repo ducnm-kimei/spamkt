@@ -6110,6 +6110,8 @@ export interface components {
       };
       /** @description Route pattern of the request (never raw ids), or /:unmatched. */
       instance: string;
+      /** @description One-based stock-document line that caused INSUFFICIENT_STOCK. */
+      lineNo?: number;
       /** @description Correlates with the server log; empty if the request-id middleware did not run. */
       requestId: string;
       status: number;
@@ -19217,7 +19219,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK or LOT_EXPIRY_MISMATCH. */
+      /** @description IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK (lineNo identifies the failing line) or LOT_EXPIRY_MISMATCH. */
       409: {
         headers: {
           [name: string]: unknown;

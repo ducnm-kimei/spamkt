@@ -89,7 +89,10 @@ export class StockDocumentsController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, 'PERMISSION_DENIED or INVENTORY_DISABLED.')
   @ApiProblemResponse(404, 'Warehouse, product or tenant scope not found.')
-  @ApiProblemResponse(409, 'IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK or LOT_EXPIRY_MISMATCH.')
+  @ApiProblemResponse(
+    409,
+    'IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK (lineNo identifies the failing line) or LOT_EXPIRY_MISMATCH.',
+  )
   @ApiProblemResponse(422, 'WAREHOUSE_ARCHIVED, PRODUCT_ARCHIVED or QUANTITY_INVALID.')
   post(
     @Req() req: Request,

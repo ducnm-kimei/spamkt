@@ -30,8 +30,23 @@ const parse = <T extends z.ZodType>(schema: T, raw: unknown): z.output<T> => {
   throw quantityOnly ? new AppException(422, C.QUANTITY_INVALID) : badRequest();
 };
 const mapped = (error: unknown): never => {
-  if (access.hasPgError(error, '23514', (e) => e.constraint === 'stock_balances_quantity_nonneg'))
-    throw new AppException(409, C.INSUFFICIENT_STOCK);
+  let lineNo: number | undefined;
+  if (
+    access.hasPgError(error, '23514', (e) => {
+      if (e.constraint !== 'stock_balances_quantity_nonneg') return false;
+      const match = typeof e.detail === 'string' ? /^line_no=(\d+)$/.exec(e.detail) : null;
+      const parsed = match ? Number(match[1]) : undefined;
+      if (
+        parsed !== undefined &&
+        Number.isSafeInteger(parsed) &&
+        parsed >= 1 &&
+        parsed <= shared.STOCK_LINES_MAX
+      )
+        lineNo = parsed;
+      return true;
+    })
+  )
+    throw new AppException(409, C.INSUFFICIENT_STOCK, undefined, {}, undefined, lineNo);
   if (access.hasPgError(error, '23514', (e) => e.constraint === 'stock_lots_expiry_match'))
     throw new AppException(409, C.LOT_EXPIRY_MISMATCH);
   if (access.hasPgError(error, '23505', (e) => e.constraint === 'stock_documents_idempotency_key'))

@@ -276,6 +276,14 @@ describe('stock document HTTP posting', () => {
       uuidv7(),
     );
     expect(codeOf(reply)).toBe('409 INSUFFICIENT_STOCK');
+    expect(json(reply.text).lineNo).toBe(2);
+    const firstLineFailure = await call(
+      'owner',
+      body('disposal', [{ productId: empty, enteredUnit: 'ea', enteredQuantity: '1' }]),
+      uuidv7(),
+    );
+    expect(codeOf(firstLineFailure)).toBe('409 INSUFFICIENT_STOCK');
+    expect(json(firstLineFailure.text).lineNo).toBe(1);
     expect(await snapshot()).toEqual(before);
   });
 
