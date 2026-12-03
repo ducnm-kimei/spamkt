@@ -93,7 +93,7 @@ describe('inventory suppliers', () => {
       within(nav)
         .getAllByRole('link')
         .map((link) => link.getAttribute('href')),
-    ).toEqual(['/kho/san-pham', '/kho/ton', '/kho/nha-cung-cap', '/kho/cai-dat']);
+    ).toEqual(['/kho/san-pham', '/kho/ton', '/kho/phieu', '/kho/nha-cung-cap', '/kho/cai-dat']);
     expect(within(nav).getByRole('link', { name: 'Nhà cung cấp' })).toBeTruthy();
     expect(within(nav).getByRole('link', { name: 'Cài đặt kho' })).toBeTruthy();
     expect(screen.queryByText(supplier.phoneE164!)).toBeNull();

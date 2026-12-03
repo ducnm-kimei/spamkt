@@ -2900,6 +2900,7 @@
     "tabs": {
       "products": "Sản phẩm",
       "stock": "Tồn kho",
+      "documents": "Phiếu kho",
       "suppliers": "Nhà cung cấp",
       "warehouses": "Cài đặt kho"
     },
@@ -3054,6 +3055,65 @@
       }
     },
     "documents": {
+      "sources": {
+        "manual": "Tay",
+        "auto_deduct": "Tự trừ",
+        "auto_retry": "Trừ lại",
+        "purchase_receipt": "Nhận hàng"
+      },
+      "movementKinds": { "transfer_out": "Xuất chuyển", "transfer_in": "Nhận chuyển" },
+      "creator": { "system": "Hệ thống", "me": "Bạn", "other": "Nhân viên khác" },
+      "list": {
+        "caption": "Lịch sử phiếu kho",
+        "warehouse": "Kho",
+        "kind": "Loại phiếu",
+        "allWarehouses": "Tất cả kho trong phạm vi",
+        "allKinds": "Tất cả loại",
+        "apply": "Áp dụng",
+        "clear": "Xóa bộ lọc",
+        "create": "Lập phiếu",
+        "retry": "Thử lại",
+        "loadMore": "Xem thêm",
+        "loading": "Đang tải phiếu kho…",
+        "lines": "{count} dòng",
+        "view": "Xem chi tiết",
+        "viewNamed": "Xem chi tiết {code}",
+        "empty": "Chưa có phiếu kho",
+        "filteredEmpty": "Không có kết quả phù hợp.",
+        "emptyBody": "Lịch sử phiếu kho sẽ xuất hiện tại đây."
+      },
+      "detail": {
+        "title": "Chi tiết phiếu kho",
+        "loading": "Đang tải chi tiết phiếu…",
+        "none": "—",
+        "code": "Mã",
+        "kind": "Loại",
+        "source": "Nguồn",
+        "warehouse": "Kho",
+        "creator": "Người tạo",
+        "time": "Thời điểm",
+        "note": "Ghi chú",
+        "original": "Xem phiếu gốc",
+        "caption": "Dòng phiếu",
+        "factor": "Hệ số: {factor}",
+        "columns": {
+          "line": "Dòng",
+          "product": "Sản phẩm",
+          "movementKind": "Loại dòng",
+          "entered": "Đã nhập",
+          "quantity": "Lượng gốc",
+          "lot": "Lô",
+          "expiry": "Hạn"
+        }
+      },
+      "reversal": {
+        "action": "Đảo phiếu",
+        "title": "Đảo phiếu?",
+        "body": "Đảo toàn bộ phiếu này bằng một phiếu đối ứng?",
+        "confirm": "Xác nhận đảo",
+        "cancel": "Quay lại",
+        "success": "Đã đảo phiếu {code}"
+      },
       "kinds": {
         "receipt": "Nhập kho",
         "transfer": "Chuyển kho",
