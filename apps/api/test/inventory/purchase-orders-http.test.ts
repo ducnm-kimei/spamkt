@@ -508,6 +508,54 @@ describe('purchase order draft HTTP writes (S8-11a2)', () => {
       expect(codeOf(await write('owner', body, id))).toBe('400 BAD_REQUEST');
   });
 
+  it.each(['supplier', 'warehouse'] as const)(
+    'edits a draft after its %s is archived while still rejecting archived replacement products',
+    async (reference) => {
+      const supplierId = uuidv7();
+      const warehouseId = uuidv7();
+      await withTenant(ta, async (tx) => {
+        await tx.execute(sql`INSERT INTO suppliers (id, tenant_id, name) VALUES
+          (${supplierId}::uuid, current_setting('app.tenant_id')::uuid, 'Editable draft supplier')`);
+        await tx.execute(sql`INSERT INTO warehouses (id, tenant_id, branch_id, name) VALUES
+          (${warehouseId}::uuid, current_setting('app.tenant_id')::uuid, ${branchA}::uuid, ${`Editable draft warehouse ${warehouseId}`})`);
+      });
+      const created = await write('owner', { ...draft(), supplierId, warehouseId });
+      expect(created.status, created.text).toBe(201);
+      const order = purchaseOrderSchema.parse(json(created.text));
+      const archivedProduct = await addProduct();
+      await withTenant(ta, async (tx) => {
+        const table = reference === 'supplier' ? 'suppliers' : 'warehouses';
+        const referenceId = reference === 'supplier' ? supplierId : warehouseId;
+        await tx.execute(sql`UPDATE ${sql.identifier(table)}
+          SET status = 'archived', archived_at = now() WHERE id = ${referenceId}::uuid`);
+        await tx.execute(sql`UPDATE products SET status = 'archived', archived_at = now()
+          WHERE id = ${archivedProduct}::uuid`);
+      });
+      const reply = await write('owner', { expectedVersion: 1, note: 'x' }, order.id);
+      expect(reply.status, reply.text).toBe(200);
+      expect(purchaseOrderSchema.parse(json(reply.text))).toMatchObject({
+        id: order.id,
+        version: 2,
+        note: 'x',
+        supplierId,
+        warehouseId,
+        lines: order.lines,
+      });
+      expect(
+        codeOf(
+          await write(
+            'owner',
+            {
+              expectedVersion: 2,
+              lines: [{ productId: archivedProduct, enteredUnit: 'ea', enteredQuantity: '1' }],
+            },
+            order.id,
+          ),
+        ),
+      ).toBe('422 PRODUCT_ARCHIVED');
+    },
+  );
+
   it('rejects archived references, unknown units, inexact conversion and excess quantity precision', async () => {
     const archivedSupplier = uuidv7();
     const archivedWarehouse = uuidv7();

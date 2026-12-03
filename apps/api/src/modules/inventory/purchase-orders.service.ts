@@ -80,7 +80,7 @@ export class PurchaseOrdersService {
       if (!row) throw scopedNotFound();
       if (row.version !== b.expectedVersion) throw new AppException(409, C.VERSION_CONFLICT);
       if (row.status !== 'draft') throw new AppException(409, C.PURCHASE_ORDER_NOT_EDITABLE);
-      await this.references(tx, cov, row.warehouseId, row.supplierId);
+      // Immutable references may be archived after creation; findOrder already checked coverage.
       if (b.lines !== undefined) {
         const lines = await this.lines(tx, b.lines);
         await repo.deleteLines(tx, row.id);
