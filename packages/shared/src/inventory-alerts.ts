@@ -37,3 +37,32 @@ export const minLevelsPutResultSchema = z.strictObject({
   removedProductIds: z.array(z.uuid()),
 });
 export type MinLevelsPutResult = z.infer<typeof minLevelsPutResultSchema>;
+
+export const ALERT_LIST_KINDS = ['low_stock', 'expiring', 'expired'] as const;
+export const alertCountsSchema = z.strictObject({
+  lowStock: z.number().int().min(0),
+  expiring: z.number().int().min(0),
+  expired: z.number().int().min(0),
+  pendingIssues: z.number().int().min(0),
+});
+const alertProduct = minLevelSchema.omit({ minQuantity: true, version: true });
+export const lowStockAlertSchema = alertProduct.extend({
+  kind: z.literal('low_stock'),
+  quantity: z.string(),
+  minQuantity: minQuantitySchema,
+});
+export const lotAlertSchema = alertProduct.extend({
+  kind: z.enum(['expiring', 'expired']),
+  lotCode: z.string(),
+  expiryDate: z.iso.date(),
+  quantity: z.string(),
+  daysLeft: z.number().int(),
+});
+export type LowStockAlert = z.infer<typeof lowStockAlertSchema>;
+export type LotAlert = z.infer<typeof lotAlertSchema>;
+export const alertPageSchema = z.strictObject({
+  counts: alertCountsSchema,
+  items: z.array(z.union([lowStockAlertSchema, lotAlertSchema])),
+  nextCursor: z.string().nullable(),
+});
+export type AlertPage = z.infer<typeof alertPageSchema>;

@@ -30,6 +30,11 @@ class CampaignBookingsCardDto {
   @ApiProperty({ type: 'integer', minimum: 0 }) completed!: number;
 }
 
+class InventoryCardDto {
+  @ApiProperty({ type: 'integer', minimum: 0 }) lowStock!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) expiring!: number;
+}
+
 class DashboardCardsDto {
   @ApiPropertyOptional({ type: UnansweredChatsCardDto }) unansweredChats?: UnansweredChatsCardDto;
   @ApiPropertyOptional(optionalCount) appointmentsToday?: number;
@@ -42,6 +47,7 @@ class DashboardCardsDto {
   @ApiPropertyOptional(optionalCount) autoPausedCampaigns?: number;
   @ApiPropertyOptional({ type: CampaignBookingsCardDto })
   campaignBookings?: CampaignBookingsCardDto;
+  @ApiPropertyOptional({ type: InventoryCardDto }) inventory?: InventoryCardDto;
 }
 
 export class DashboardDto {

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ALERT_LIST_KINDS,
+  alertPageSchema,
   MIN_LEVELS_MAX_LINES,
   minLevelPageSchema,
   minLevelSchema,
@@ -95,5 +97,48 @@ describe('stock min level contracts', () => {
     expect(
       minLevelsPutResultSchema.safeParse({ ...result, removedProductIds: ['bad'] }).success,
     ).toBe(false);
+  });
+});
+
+describe('inventory alert contracts', () => {
+  const counts = { lowStock: 1, expiring: 1, expired: 1, pendingIssues: 0 };
+  const product = {
+    warehouseId,
+    productId,
+    productCode: 'P1',
+    productName: 'Product 1',
+    baseUnit: 'ml',
+  };
+  const low = { ...product, kind: 'low_stock', quantity: '0', minQuantity: '1.000' };
+  const lot = {
+    ...product,
+    kind: 'expired',
+    lotCode: 'L1',
+    expiryDate: '2026-12-01',
+    quantity: '1.000',
+    daysLeft: -1,
+  };
+  it('accepts each kind, decimal strings, and signed days left', () => {
+    expect(ALERT_LIST_KINDS).toEqual(['low_stock', 'expiring', 'expired']);
+    const page = {
+      counts,
+      items: [low, lot, { ...lot, kind: 'expiring', daysLeft: 0 }],
+      nextCursor: null,
+    };
+    expect(alertPageSchema.parse(page)).toEqual(page);
+  });
+  it.each([
+    { counts: { ...counts, lowStock: -1 }, items: [] },
+    { counts: { ...counts, expired: 0.5 }, items: [] },
+    { counts: { ...counts, extra: 1 }, items: [] },
+    { counts, items: [{ ...low, customerId: productId }] },
+    { counts, items: [{ ...lot, phone: 'private' }] },
+    { counts, items: [{ ...lot, expiryDate: '2026-02-30' }] },
+    { counts, items: [{ ...lot, daysLeft: 0.5 }] },
+    { counts, items: [{ ...lot, warehouseId: 'bad' }] },
+    { counts, items: [{ ...low, quantity: 1 }] },
+    { counts, items: [], extra: true },
+  ])('rejects malformed or private fields: %j', (page) => {
+    expect(alertPageSchema.safeParse({ nextCursor: null, ...page }).success).toBe(false);
   });
 });

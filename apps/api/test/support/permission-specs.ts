@@ -753,6 +753,7 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     note: 'literal :appointmentId is malformed (404 after the permission and plan gates); four cases: test/inventory/consumption-options-http.test.ts',
   },
   'GET /inventory/products': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
+  'GET /inventory/alerts': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
   'GET /inventory/pending-issues': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
   'GET /inventory/min-levels': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
   'PUT /inventory/min-levels': {

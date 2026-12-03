@@ -4,13 +4,20 @@ import { type SQL, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { dashboardResponseSchema, type DashboardResponse } from '@spamkt/shared';
+import {
+  alertPageSchema,
+  dashboardResponseSchema,
+  type DashboardResponse,
+  PLAN_FEATURE_INVENTORY,
+} from '@spamkt/shared';
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
-import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
+import { asOwnerTenant, insertSubscription } from '../support/bare-tenant-fixture.js';
 import { countStatements } from '../support/count-statements.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
+import { send } from '../support/http.js';
+import { createTestPlan } from '../support/provisioned-tenant-fixture.js';
 import {
   bindHost,
   call,
@@ -195,6 +202,115 @@ const CARD_KEYS = [
 ];
 
 describe('dashboard HTTP', () => {
+  it('inventory: shares live list counts and respects manage-only branch and view-only all scopes', async () => {
+    const f = await fixture();
+    const planId = await createTestPlan(3, 10, { features: [PLAN_FEATURE_INVENTORY] });
+    await insertSubscription(f.tenantId, { planId, branchQuota: 3, userQuota: 10 });
+    const [scoped, reader, sale] = await Promise.all(
+      ['Stock manager', 'Stock reader', 'Sale'].map((name) => signedIn(f.tenantId, name)),
+    );
+    const productId = uuidv7();
+    const warehouses = [uuidv7(), uuidv7(), uuidv7()];
+    const today = await withTenant(f.tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO products (id,tenant_id,code,name,kind,base_unit,created_by)
+        VALUES (${productId},${f.tenantId},'P','Alert product','consumable','ea',${f.owner.userId})`);
+      for (const [index, branch] of [f.branchA, f.branchB, null].entries())
+        await tx.execute(sql`INSERT INTO warehouses (id,tenant_id,branch_id,name)
+          VALUES (${warehouses[index]},${f.tenantId},${branch},${`W${index}`})`);
+      for (const [actor, permission, branch] of [
+        [scoped!, 'inventory.manage', f.branchA],
+        [reader!, 'inventory.view', null],
+      ] as const) {
+        const role = uuidv7();
+        await tx.execute(
+          sql`INSERT INTO roles (id,tenant_id,name) VALUES (${role},${f.tenantId},${permission})`,
+        );
+        await tx.execute(sql`INSERT INTO role_permissions (tenant_id,role_id,permission_key,scope)
+          VALUES (${f.tenantId},${role},${permission},${branch ? 'branch' : 'all'})`);
+        await tx.execute(sql`INSERT INTO user_branch_roles (id,tenant_id,user_id,role_id,branch_id)
+          VALUES (${uuidv7()},${f.tenantId},${actor.userId},${role},${branch})`);
+      }
+      await tx.execute(sql`INSERT INTO user_branch_roles (id,tenant_id,user_id,role_id,branch_id)
+        SELECT ${uuidv7()},${f.tenantId},${sale!.userId},id,${f.branchA} FROM roles WHERE system_key = 'sale'`);
+      return (
+        await tx.execute<{ day: string }>(sql`SELECT
+        (clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS day`)
+      ).rows[0]!.day;
+    });
+    await asOwnerTenant(f.tenantId, async (c) => {
+      for (const warehouse of warehouses)
+        await c.query(
+          `INSERT INTO stock_min_levels (tenant_id,warehouse_id,product_id,min_quantity,updated_by)
+          VALUES ($1,$2,$3,2,$4)`,
+          [f.tenantId, warehouse, productId, f.owner.userId],
+        );
+    });
+    for (const warehouseId of warehouses) {
+      const reply = await send(
+        server.port,
+        'POST',
+        `${f.host}:${server.port}`,
+        '/inventory/documents',
+        {
+          lines: [
+            ['authorization', `Bearer ${f.owner.token}`],
+            ['Idempotency-Key', uuidv7()],
+          ],
+          body: JSON.stringify({
+            kind: 'receipt',
+            warehouseId,
+            lines: [
+              {
+                productId,
+                enteredUnit: 'ea',
+                enteredQuantity: '1',
+                lotCode: 'ALERT',
+                expiryDate: today,
+              },
+            ],
+          }),
+        },
+      );
+      expect(reply.status, reply.text).toBe(201);
+    }
+    for (const [actor, expected] of [
+      [f.owner, 3],
+      [reader!, 3],
+      [scoped!, 1],
+    ] as const) {
+      const alerts = await call(server, 'GET', f.host, '/inventory/alerts', actor.token);
+      expect(alerts.status, alerts.text).toBe(200);
+      const { counts } = alertPageSchema.parse(JSON.parse(alerts.text));
+      expect((await f.parsed(actor.token)).cards.inventory).toEqual({
+        lowStock: counts.lowStock,
+        expiring: counts.expiring,
+      });
+      expect(counts.lowStock).toBe(expected);
+      expect(counts.expiring).toBe(expected);
+    }
+    await withTenant(f.tenantId, async (tx) => {
+      const role = uuidv7();
+      await tx.execute(
+        sql`INSERT INTO roles (id,tenant_id,name) VALUES (${role},${f.tenantId},'Inventory view B')`,
+      );
+      await tx.execute(sql`INSERT INTO role_permissions (tenant_id,role_id,permission_key,scope)
+        VALUES (${f.tenantId},${role},'inventory.view','branch')`);
+      await tx.execute(sql`INSERT INTO user_branch_roles (id,tenant_id,user_id,role_id,branch_id)
+        VALUES (${uuidv7()},${f.tenantId},${scoped!.userId},${role},${f.branchB})`);
+    });
+    expect((await f.parsed(scoped!.token)).cards.inventory).toEqual({ lowStock: 2, expiring: 2 });
+    for (const actor of [sale!, f.tech])
+      expect((await f.parsed(actor.token)).cards).not.toHaveProperty('inventory');
+  });
+
+  it('inventory: is absent when the tenant has no inventory plan', async () => {
+    const f = await fixture();
+    expect((await f.parsed()).cards).not.toHaveProperty('inventory');
+    const planId = await createTestPlan(3, 10, { features: [] });
+    await insertSubscription(f.tenantId, { planId, branchQuota: 3, userQuota: 10 });
+    expect((await f.parsed()).cards).not.toHaveProperty('inventory');
+  });
+
   it('owner: all cards, numbers match the fixture, no private data, other tenants do not count', async () => {
     const f = await fixture();
     await fixture(); // Another tenant with identical data must not change the numbers.
