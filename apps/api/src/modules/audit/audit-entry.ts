@@ -429,6 +429,15 @@ export const AUDIT_ACTIONS = Object.freeze({
     deductedCount: count,
     pendingCount: count,
   }),
+  'inventory.purchase_order_changed': define('purchase_order', BY_USER, REQUIRED, {
+    action: z.enum(['create', 'update', 'approve', 'cancel', 'close']),
+  }),
+  'inventory.purchase_order_received': define('purchase_order', BY_USER, REQUIRED, {
+    purchaseOrderId: uuid,
+    documentId: uuid,
+    lineCount: count,
+    status: z.enum(['partially_received', 'completed']),
+  }),
   // S4-05d: objectId the resource; ids and column codes only, never a name, a closure reason or
   // a date.
   'resource.changed': define('resource', BY_USER, REQUIRED, {

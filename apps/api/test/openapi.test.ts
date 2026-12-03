@@ -364,6 +364,8 @@ describe('OpenAPI generation', () => {
       '/inventory/products/{id}',
       '/inventory/products/{id}/archive',
       '/inventory/products/{id}/restore',
+      '/inventory/purchase-orders',
+      '/inventory/purchase-orders/{id}',
       '/inventory/services/{serviceId}/norms',
       '/inventory/settings',
       '/inventory/suppliers',
@@ -1731,6 +1733,44 @@ it('documents customer appointments and the minimal appointment timeline item (S
   expect(Object.keys(schemaOf(doc, 'AppointmentTimelineItemDto')?.properties ?? {}).sort()).toEqual(
     ['at', 'id', 'kind', 'serviceName', 'status'],
   );
+});
+
+it('documents purchase-order draft write bodies, permissions and problem responses (S8-11a2)', async () => {
+  const doc = await createOpenApiDocument();
+  for (const [path, method, operationId, status, required] of [
+    [
+      '/inventory/purchase-orders',
+      'post',
+      'createPurchaseOrder',
+      201,
+      ['supplierId', 'warehouseId', 'lines'],
+    ],
+    ['/inventory/purchase-orders/{id}', 'patch', 'updatePurchaseOrder', 200, ['expectedVersion']],
+  ] as const) {
+    const op = doc.paths[path]?.[method];
+    expect(op?.operationId).toBe(operationId);
+    expect(op?.security).toEqual([{ [BEARER_SCHEME]: [] }]);
+    expect(op?.requestBody).toMatchObject({
+      required: true,
+      content: {
+        'application/json': {
+          schema: { type: 'object', additionalProperties: false, required },
+        },
+      },
+    });
+    expect(op?.responses[status]).toMatchObject({
+      content: {
+        'application/json': {
+          schema: { properties: { lineCount: { minimum: 0 }, lines: { type: 'array' } } },
+        },
+      },
+    });
+    for (const code of [400, 401, 403, 404, 409, 422])
+      expect(op?.responses[code]).toMatchObject({
+        content: { 'application/problem+json': expect.any(Object) },
+      });
+  }
+  expect(doc.paths['/inventory/purchase-orders/{id}']?.delete).toBeUndefined();
 });
 
 describe('per-user push OpenAPI (S3-14a)', () => {

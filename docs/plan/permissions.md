@@ -553,6 +553,7 @@ Refresh lỗi thì giữ snapshot hợp lệ cuối để tiếp tục thử ten
 | `UNIT_NAME_DUPLICATE` | 422 | “Tên đơn vị bị trùng.” |
 | `BASE_UNIT_LOCKED` | 409 | “Sản phẩm đã có sổ kho, không đổi được đơn vị gốc.” |
 | `PRODUCT_ARCHIVED` | 422 | “Sản phẩm đã lưu trữ.” |
+| `SUPPLIER_ARCHIVED` | 422 | “Nhà cung cấp đã lưu trữ.” |
 | `NORM_INVALID` | 422 | “Định mức không hợp lệ.” |
 | `BRANCH_ARCHIVED` | 422 | “Cơ sở đã ngừng hoạt động.” |
 | `WAREHOUSE_ARCHIVED` | 422 | “Kho đã lưu trữ.” |
