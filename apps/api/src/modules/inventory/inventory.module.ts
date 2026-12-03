@@ -7,12 +7,26 @@ import { ProductsController } from './products.controller.js';
 import { ProductsService } from './products.service.js';
 import { SuppliersController } from './suppliers.controller.js';
 import { SuppliersService } from './suppliers.service.js';
+import { StockDocumentsController } from './stock-documents.controller.js';
+import { StockDocumentsService } from './stock-documents.service.js';
 import { WarehousesController } from './warehouses.controller.js';
 import { WarehousesService } from './warehouses.service.js';
 
 @Module({
   imports: [AuditModule, RbacModule],
-  controllers: [ProductsController, SuppliersController, WarehousesController, NormsController],
-  providers: [ProductsService, SuppliersService, WarehousesService, NormsService],
+  controllers: [
+    ProductsController,
+    SuppliersController,
+    WarehousesController,
+    NormsController,
+    StockDocumentsController,
+  ],
+  providers: [
+    ProductsService,
+    SuppliersService,
+    WarehousesService,
+    NormsService,
+    StockDocumentsService,
+  ],
 })
 export class InventoryModule {}

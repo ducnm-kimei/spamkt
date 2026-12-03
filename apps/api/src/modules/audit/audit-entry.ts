@@ -25,6 +25,7 @@ import {
   SEGMENT_FILTER_FIELDS,
   SLA_MINUTES_MAX,
   SLA_MINUTES_MIN,
+  STOCK_DOCUMENT_KINDS,
   auditPermissionGrantSchema,
 } from '@spamkt/shared';
 import { z } from 'zod';
@@ -403,6 +404,13 @@ export const AUDIT_ACTIONS = Object.freeze({
   'inventory.norms_replaced': define('service_material_norm_set', BY_USER, REQUIRED, {
     serviceId: uuid,
     lineCount: count,
+  }),
+  'inventory.document_posted': define('stock_document', BY_USER, REQUIRED, {
+    kind: z.enum(STOCK_DOCUMENT_KINDS),
+    source: z.enum(['manual', 'auto_retry', 'purchase_receipt']),
+    lineCount: count,
+    warehouseIds: z.array(uuid).min(1).max(2),
+    appointmentId: uuid.optional(),
   }),
   // S4-05d: objectId the resource; ids and column codes only, never a name, a closure reason or
   // a date.
