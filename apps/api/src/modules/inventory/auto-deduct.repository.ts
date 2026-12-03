@@ -9,6 +9,41 @@ import { inventoryEnabled } from './inventory-scope.js';
 import { postDocument, type LedgerLine } from './stock-ledger.repository.js';
 
 const audit = new AuditWriter();
+// stock_movements.line_no is CHECKed to 1..200; a norm can split over several lots.
+const LEDGER_LINES_MAX = 200;
+const toScaled = (value: string) => {
+  const [whole = '0', fraction = ''] = value.split('.');
+  return BigInt(whole + fraction.padEnd(3, '0').slice(0, 3));
+};
+const fromScaled = (value: bigint) =>
+  `${value / 1000n}.${(value % 1000n).toString().padStart(3, '0')}`;
+
+type Allocation = {
+  productId: string;
+  lines: { lotCode: string; quantity: string }[];
+  shortage: string | null;
+};
+/** Keeps at most `max` ledger lines; the quantity of dropped lines becomes pending shortage. */
+export function capAllocations<T extends Allocation>(allocations: T[], max: number): T[] {
+  let left = max;
+  return allocations.map((allocation) => {
+    const kept = allocation.lines.slice(0, Math.max(left, 0));
+    left -= kept.length;
+    const dropped = allocation.lines.slice(kept.length);
+    if (dropped.length === 0) return allocation;
+    const extra = dropped.reduce((sum, line) => sum + toScaled(line.quantity), 0n);
+    const shortage = fromScaled(extra + (allocation.shortage ? toScaled(allocation.shortage) : 0n));
+    return { ...allocation, lines: kept, shortage };
+  });
+}
+
+export function isRetryableAutoDeductError(error: unknown) {
+  return (
+    hasPgError(error, '40P01', () => true) ||
+    hasPgError(error, '40001', () => true) ||
+    hasPgError(error, '23514', (e) => e.constraint === 'stock_balances_quantity_nonneg')
+  );
+}
 type AutoDeductResult = 'skipped' | 'claimed_elsewhere' | 'done';
 
 export async function readFefoLots(tx: Tx, warehouseId: string, productIds: string[]) {
@@ -130,14 +165,17 @@ export async function autoDeduct(tx: Tx, appointmentId: string): Promise<AutoDed
     warehouse.id,
     norms.map((norm) => norm.productId),
   );
-  const allocations = norms.map((norm) => ({
-    ...norm,
-    ...allocateFefo(
-      norm.quantity,
-      lots.filter((lot) => lot.productId === norm.productId),
-      today,
-    ),
-  }));
+  const allocations = capAllocations(
+    norms.map((norm) => ({
+      ...norm,
+      ...allocateFefo(
+        norm.quantity,
+        lots.filter((lot) => lot.productId === norm.productId),
+        today,
+      ),
+    })),
+    LEDGER_LINES_MAX,
+  );
   const lines: LedgerLine[] = allocations
     .flatMap((norm) =>
       norm.lines.map((line) => ({
@@ -181,11 +219,7 @@ export async function autoDeductWithRetry(
     try {
       return await inTenant((tx) => autoDeduct(tx, appointmentId));
     } catch (error) {
-      if (
-        attempt >= 2 ||
-        !hasPgError(error, '23514', (e) => e.constraint === 'stock_balances_quantity_nonneg')
-      )
-        throw error;
+      if (attempt >= 2 || !isRetryableAutoDeductError(error)) throw error;
     }
   }
 }
