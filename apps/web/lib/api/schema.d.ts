@@ -2031,6 +2031,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/inventory/documents': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['postStockDocument'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/inventory/products': {
     parameters: {
       query?: never;
@@ -6094,6 +6110,8 @@ export interface components {
       };
       /** @description Route pattern of the request (never raw ids), or /:unmatched. */
       instance: string;
+      /** @description One-based stock-document line that caused INSUFFICIENT_STOCK. */
+      lineNo?: number;
       /** @description Correlates with the server log; empty if the request-id middleware did not run. */
       requestId: string;
       status: number;
@@ -6859,6 +6877,84 @@ export interface components {
       fullName?: string;
       /** @description null clears; normalized to E.164. */
       phone?: string | null;
+    };
+    StockDocumentBodyDto: {
+      /** @enum {string} */
+      kind: 'receipt' | 'disposal';
+      lines: components['schemas']['StockDocumentLineBodyDto'][];
+      note?: string;
+      reasonCode?: string;
+      /** Format: uuid */
+      warehouseId: string;
+    };
+    StockDocumentDto: {
+      /** Format: uuid */
+      appointmentId: string | null;
+      code: string;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      createdBy: string | null;
+      /** Format: uuid */
+      destWarehouseId: string | null;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      kind:
+        | 'receipt'
+        | 'sale_issue'
+        | 'consumption'
+        | 'transfer'
+        | 'stocktake'
+        | 'disposal'
+        | 'reversal';
+      lines: components['schemas']['StockMovementDto'][];
+      note: string | null;
+      reasonCode: string | null;
+      /** Format: uuid */
+      reversesDocumentId: string | null;
+      /** @enum {string} */
+      source: 'manual' | 'auto_deduct' | 'auto_retry' | 'purchase_receipt';
+      /** Format: uuid */
+      warehouseId: string;
+    };
+    StockDocumentLineBodyDto: {
+      enteredQuantity: string;
+      enteredUnit: string;
+      /** Format: date */
+      expiryDate?: string;
+      lotCode?: string;
+      /** Format: uuid */
+      productId: string;
+    };
+    StockMovementDto: {
+      countedQuantity: string | null;
+      enteredQuantity: string;
+      enteredUnit: string;
+      /** Format: date */
+      expiryDate: string | null;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      kind:
+        | 'receipt'
+        | 'sale_issue'
+        | 'consumption'
+        | 'transfer_out'
+        | 'transfer_in'
+        | 'stocktake'
+        | 'disposal'
+        | 'reversal';
+      lineNo: number;
+      lotCode: string | null;
+      /** Format: uuid */
+      productId: string;
+      quantity: string;
+      /** Format: uuid */
+      reversesMovementId: string | null;
+      unitFactor: string;
+      /** Format: uuid */
+      warehouseId: string;
     };
     SubscriptionPlanDto: {
       /** @description false: retired for new subscriptions; this one stays valid. */
@@ -19053,6 +19149,116 @@ export interface operations {
       };
     };
   };
+  postStockDocument: {
+    parameters: {
+      query?: never;
+      header: {
+        'Idempotency-Key': string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['StockDocumentBodyDto'];
+      };
+    };
+    responses: {
+      /** @description Idempotent replay. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['StockDocumentDto'];
+        };
+      };
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['StockDocumentDto'];
+        };
+      };
+      /** @description BAD_REQUEST: invalid kind, key or body. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or INVENTORY_DISABLED. Not a same-origin request (FORBIDDEN). The user lacks the functional permission inventory.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Warehouse, product or tenant scope not found. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK (lineNo identifies the failing line) or LOT_EXPIRY_MISMATCH. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description WAREHOUSE_ARCHIVED, PRODUCT_ARCHIVED or QUANTITY_INVALID. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   listProducts: {
     parameters: {
       query?: {
@@ -20485,7 +20691,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description VERSION_CONFLICT. */
+      /** @description VERSION_CONFLICT or WAREHOUSE_NOT_EMPTY. */
       409: {
         headers: {
           [name: string]: unknown;

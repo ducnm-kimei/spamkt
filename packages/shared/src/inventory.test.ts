@@ -26,6 +26,7 @@ import {
   warehouseUpdateSchema,
   stocktakeDifference,
   stockDocumentBodySchema,
+  stockDocumentCode,
   stockTransferBodySchema,
   stockStocktakeBodySchema,
 } from './inventory.ts';
@@ -67,6 +68,18 @@ describe('document kinds and movement signs', () => {
     ]);
     expect(movementKindsOf('transfer')).toEqual(['transfer_out', 'transfer_in']);
     expect(movementKindsOf('receipt')).toEqual(['receipt']);
+  });
+  it('generates kind-prefixed codes using Ho Chi Minh dates and the first 20 random bits', () => {
+    expect(
+      stockDocumentCode('receipt', new Date('2026-12-02T17:30:00Z'), Uint8Array.of(0, 0, 0)),
+    ).toBe('PN-261203-AAAA');
+    expect(
+      stockDocumentCode('disposal', new Date('2026-12-02T16:59:59Z'), Uint8Array.of(255, 255, 255)),
+    ).toBe('HU-261202-7777');
+    expect(
+      stockDocumentCode('receipt', new Date('2026-12-02T17:30:00Z'), Uint8Array.of(1, 35, 69)),
+    ).toBe('PN-261203-AERU');
+    expect(() => stockDocumentCode('receipt', new Date(), Uint8Array.of(1, 2))).toThrow();
   });
   it.each([
     ['receipt', '5', true],
@@ -333,6 +346,13 @@ describe('schemas', () => {
       'BASE_UNIT_LOCKED',
       'BRANCH_ARCHIVED',
       'WAREHOUSE_NAME_TAKEN',
+      'WAREHOUSE_ARCHIVED',
+      'LOT_EXPIRY_MISMATCH',
+      'IDEMPOTENCY_KEY_REUSED',
+      'TRANSFER_SAME_WAREHOUSE',
+      'WAREHOUSE_NOT_EMPTY',
+      'REVERSAL_NOT_ALLOWED',
+      'ALREADY_REVERSED',
     ] as const)
       expect(INVENTORY_ERROR_CODES[code]).toBe(code);
   });

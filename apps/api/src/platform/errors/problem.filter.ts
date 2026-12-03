@@ -25,6 +25,7 @@ import {
   errorCodeForStatus,
   PROBLEM_CONTENT_TYPE,
   PROBLEM_DETAIL_MAX,
+  STOCK_LINES_MAX,
   type Problem,
   shiftOverlapDetailsSchema,
 } from '@spamkt/shared';
@@ -38,6 +39,7 @@ export type Classified = {
   /** An expected, already-reported 5xx: no `request failed` line, a warn access line. */
   quiet?: boolean;
   details?: { dates: string[] };
+  lineNo?: number;
 };
 
 /** Retry-After (seconds) of a 503 for a failed tenant directory lookup. */
@@ -59,6 +61,7 @@ export class AppException extends HttpException {
     /** A 503's Retry-After, and quiet: expected and reported (rate-limited) by the thrower. */
     readonly retry: Pick<Classified, 'retryAfter' | 'quiet'> = {},
     readonly details?: { dates: string[] },
+    readonly lineNo?: number,
   ) {
     super({ code }, status);
   }
@@ -88,6 +91,14 @@ function classify(error: unknown): Classified {
       status === 409 && code === 'SHIFT_OVERLAP'
         ? shiftOverlapDetailsSchema.safeParse(error.details)
         : undefined;
+    const lineNo =
+      status === 409 &&
+      code === 'INSUFFICIENT_STOCK' &&
+      Number.isSafeInteger(error.lineNo) &&
+      (error.lineNo ?? 0) >= 1 &&
+      (error.lineNo ?? 0) <= STOCK_LINES_MAX
+        ? error.lineNo
+        : undefined;
     // toProblem turns a status outside 400–599 into a 500: a detail only on a real 4xx.
     return {
       status,
@@ -95,6 +106,7 @@ function classify(error: unknown): Classified {
       detail: status >= 400 && status < 500 ? safe : undefined,
       ...error.retry,
       ...(overlap?.success ? { details: overlap.data } : {}),
+      ...(lineNo === undefined ? {} : { lineNo }),
     };
   }
   // Any other HttpException (Nest's, a library's, or Express' SyntaxError/URIError that Nest 12's
@@ -136,6 +148,7 @@ export function toProblem(
   };
   if (classified.detail !== undefined) problem.detail = classified.detail;
   if (classified.details !== undefined) Object.assign(problem, { details: classified.details });
+  if (classified.lineNo !== undefined) Object.assign(problem, { lineNo: classified.lineNo });
   return problem;
 }
 

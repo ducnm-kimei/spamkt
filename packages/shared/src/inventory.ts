@@ -57,12 +57,69 @@ export const INVENTORY_ERROR_CODES = {
   BASE_UNIT_LOCKED: 'BASE_UNIT_LOCKED',
   BRANCH_ARCHIVED: 'BRANCH_ARCHIVED',
   WAREHOUSE_NAME_TAKEN: 'WAREHOUSE_NAME_TAKEN',
+  WAREHOUSE_ARCHIVED: 'WAREHOUSE_ARCHIVED',
   INSUFFICIENT_STOCK: 'INSUFFICIENT_STOCK',
+  LOT_EXPIRY_MISMATCH: 'LOT_EXPIRY_MISMATCH',
+  IDEMPOTENCY_KEY_REUSED: 'IDEMPOTENCY_KEY_REUSED',
+  TRANSFER_SAME_WAREHOUSE: 'TRANSFER_SAME_WAREHOUSE',
+  WAREHOUSE_NOT_EMPTY: 'WAREHOUSE_NOT_EMPTY',
+  REVERSAL_NOT_ALLOWED: 'REVERSAL_NOT_ALLOWED',
+  ALREADY_REVERSED: 'ALREADY_REVERSED',
   NORM_INVALID: 'NORM_INVALID',
   NORM_DUPLICATE_PRODUCT: 'NORM_DUPLICATE_PRODUCT',
   NORM_TOO_MANY_LINES: 'NORM_TOO_MANY_LINES',
   QUANTITY_INVALID: 'QUANTITY_INVALID',
 } as const;
+
+/** A kind-specific document code with its calendar date in the application's display timezone. */
+export function stockDocumentCode(kind: StockDocumentKind, at: Date, random: Uint8Array): string {
+  if (random.length < 3) throw new Error('three random bytes are required');
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: '2-digit',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(at);
+  const date = `${parts.find((p) => p.type === 'year')!.value}${parts.find((p) => p.type === 'month')!.value}${parts.find((p) => p.type === 'day')!.value}`;
+  const bits = (random[0]! << 16) | (random[1]! << 8) | random[2]!;
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const suffix = [19, 14, 9, 4].map((shift) => alphabet[(bits >>> shift) & 31]).join('');
+  return `${STOCK_DOCUMENT_CODE_PREFIX[kind]}-${date}-${suffix}`;
+}
+
+export const stockMovementSchema = z.object({
+  id: z.uuid(),
+  lineNo: z.number().int().min(1).max(STOCK_LINES_MAX),
+  kind: z.enum(STOCK_MOVEMENT_KINDS),
+  warehouseId: z.uuid(),
+  productId: z.uuid(),
+  quantity: z.string(),
+  countedQuantity: z.string().nullable(),
+  lotCode: z.string().nullable(),
+  expiryDate: z.iso.date().nullable(),
+  enteredUnit: z.string(),
+  enteredQuantity: z.string(),
+  unitFactor: z.string(),
+  reversesMovementId: z.uuid().nullable(),
+});
+export type StockMovement = z.infer<typeof stockMovementSchema>;
+
+export const stockDocumentSchema = z.object({
+  id: z.uuid(),
+  code: z.string(),
+  kind: z.enum(STOCK_DOCUMENT_KINDS),
+  source: z.enum(['manual', 'auto_deduct', 'auto_retry', 'purchase_receipt']),
+  warehouseId: z.uuid(),
+  destWarehouseId: z.uuid().nullable(),
+  appointmentId: z.uuid().nullable(),
+  reversesDocumentId: z.uuid().nullable(),
+  reasonCode: z.string().nullable(),
+  note: z.string().nullable(),
+  createdBy: z.uuid().nullable(),
+  createdAt: z.iso.datetime(),
+  lines: z.array(stockMovementSchema),
+});
+export type StockDocument = z.infer<typeof stockDocumentSchema>;
 
 export function movementKindsOf(kind: StockDocumentKind): readonly StockMovementKind[] {
   return kind === 'transfer' ? ['transfer_out', 'transfer_in'] : [kind];

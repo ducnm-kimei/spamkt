@@ -103,6 +103,7 @@ describe('audit action catalogue', () => {
       'customer_field_def.changed',
       'customer_tag_def.changed',
       'internal_note.deleted',
+      'inventory.document_posted',
       'inventory.norms_replaced',
       'inventory.product_changed',
       'inventory.supplier_changed',
@@ -162,6 +163,42 @@ describe('audit action catalogue', () => {
 });
 
 describe('sanitizeAuditEntry', () => {
+  it('records a posted stock document using ids and counts only', () => {
+    const documentId = uuidv7();
+    const warehouseId = uuidv7();
+    const after = {
+      documentId,
+      kind: 'receipt',
+      source: 'manual',
+      lineCount: 2,
+      warehouseIds: [warehouseId],
+    };
+    expect(
+      sanitizeAuditEntry({
+        action: 'inventory.document_posted',
+        actor: user(),
+        objectId: documentId,
+        after,
+      }),
+    ).toMatchObject({
+      objectType: 'stock_document',
+      objectId: documentId,
+      after,
+    });
+    rejection({
+      action: 'inventory.document_posted',
+      actor: user(),
+      objectId: documentId,
+      after: { ...after, note: SENTINELS.message },
+    });
+    rejection({
+      action: 'inventory.document_posted',
+      actor: user(),
+      objectId: documentId,
+      after: { ...after, source: 'auto_deduct' },
+    });
+  });
+
   it('records a service material norm replacement by service id and line count only', () => {
     const serviceId = uuidv7();
     const entry = {

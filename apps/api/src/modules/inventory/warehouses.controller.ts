@@ -128,7 +128,7 @@ export class WarehousesController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, DENIED)
   @ApiProblemResponse(404, 'NOT_FOUND: malformed, missing, foreign or uncovered warehouse.')
-  @ApiProblemResponse(409, 'VERSION_CONFLICT.')
+  @ApiProblemResponse(409, 'VERSION_CONFLICT or WAREHOUSE_NOT_EMPTY.')
   archive(@Req() req: Request, @Param('id') id: string) {
     scopeAccessOf(req, 'inventory.manage');
     return guarded(this.svc.setArchived(actorOf(req), id, true, auditContextOf(req)));
