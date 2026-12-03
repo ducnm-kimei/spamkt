@@ -14,6 +14,14 @@ export type InventoryErrorKey =
   | 'warehouseNameTaken'
   | 'purchaseOrderOpen'
   | 'warehouseNotEmpty'
+  | 'insufficientStock'
+  | 'lotExpiryMismatch'
+  | 'idempotencyKeyReused'
+  | 'transferSameWarehouse'
+  | 'warehouseArchived'
+  | 'quantityInvalid'
+  | 'reversalNotAllowed'
+  | 'alreadyReversed'
   | 'disabled'
   | 'invalid'
   | 'forbidden'
@@ -30,6 +38,14 @@ const BY_CODE: Readonly<Record<string, InventoryErrorKey>> = {
   [INVENTORY_ERROR_CODES.PRODUCT_ARCHIVED]: 'productArchived',
   [INVENTORY_ERROR_CODES.BRANCH_ARCHIVED]: 'branchArchived',
   [INVENTORY_ERROR_CODES.WAREHOUSE_NAME_TAKEN]: 'warehouseNameTaken',
+  [INVENTORY_ERROR_CODES.INSUFFICIENT_STOCK]: 'insufficientStock',
+  [INVENTORY_ERROR_CODES.LOT_EXPIRY_MISMATCH]: 'lotExpiryMismatch',
+  [INVENTORY_ERROR_CODES.IDEMPOTENCY_KEY_REUSED]: 'idempotencyKeyReused',
+  [INVENTORY_ERROR_CODES.TRANSFER_SAME_WAREHOUSE]: 'transferSameWarehouse',
+  [INVENTORY_ERROR_CODES.WAREHOUSE_ARCHIVED]: 'warehouseArchived',
+  [INVENTORY_ERROR_CODES.QUANTITY_INVALID]: 'quantityInvalid',
+  [INVENTORY_ERROR_CODES.REVERSAL_NOT_ALLOWED]: 'reversalNotAllowed',
+  [INVENTORY_ERROR_CODES.ALREADY_REVERSED]: 'alreadyReversed',
   PURCHASE_ORDER_OPEN: 'purchaseOrderOpen',
   WAREHOUSE_NOT_EMPTY: 'warehouseNotEmpty',
 };
@@ -48,6 +64,10 @@ export function inventoryErrorKey(error: unknown): InventoryErrorKey {
     BY_STATUS[error.status] ??
     'generic'
   );
+}
+
+export function errorLineNo(error: unknown): number | undefined {
+  return error instanceof ApiError ? error.problem?.lineNo : undefined;
 }
 
 export function useInventoryErrorText(): (error: unknown) => string {

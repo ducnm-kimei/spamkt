@@ -1,6 +1,6 @@
 'use client';
 
-import { Package } from 'lucide-react';
+import { Package, Plus } from 'lucide-react';
 import { Fragment, useId, useState } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
 import { InventoryFrame } from '@/components/inventory/inventory-frame';
@@ -12,8 +12,10 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
 import { localDate } from '@/lib/appointments/model';
-import { useMe, type Me } from '@/lib/auth/use-me';
+import { can, useMe, type Me } from '@/lib/auth/use-me';
+import { DocumentFormDialog } from '@/components/inventory/document-form-dialog';
 import { useInventoryErrorText } from '@/lib/inventory/errors';
+import { writableWarehouses } from '@/lib/inventory/document-form';
 import type { Product } from '@/lib/inventory/products';
 import {
   displayQuantity,
@@ -32,7 +34,11 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
   const [filters, setFilters] = useState<StockFilters>({});
   const [warehouseId, setWarehouseId] = useState('');
   const [product, setProduct] = useState<Product | null>(null);
+  const [documentOpen, setDocumentOpen] = useState(false);
+  const [documentKey, setDocumentKey] = useState(0);
   const { warehouses } = useAllWarehouses();
+  const writable = writableWarehouses(me, warehouses);
+  const canCreateDocument = can(me, 'inventory.manage') && writable.length > 0;
   const warehouseNames = new Map(warehouses.map((warehouse) => [warehouse.id, warehouse.name]));
   const list = useStockBalances(filters);
   const balances = list.data?.pages.flatMap((page) => page.items) ?? [];
@@ -47,6 +53,17 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
       {t('actions.clear')}
     </Button>
   );
+  const documentAction = canCreateDocument ? (
+    <Button
+      onClick={() => {
+        setDocumentKey((key) => key + 1);
+        setDocumentOpen(true);
+      }}
+    >
+      <Plus aria-hidden="true" />
+      {t('actions.createDocument')}
+    </Button>
+  ) : undefined;
   const today = localDate(new Date().toISOString());
   const columns = ['warehouse', 'product', 'lot', 'expiry', 'quantity', 'status'] as const;
   const tones = { ok: 'success', expiring: 'warning', expired: 'danger' } as const;
@@ -115,7 +132,16 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
     </>
   );
   return (
-    <InventoryFrame me={me}>
+    <InventoryFrame me={me} actions={documentAction}>
+      {canCreateDocument ? (
+        <DocumentFormDialog
+          key={documentKey}
+          me={me}
+          warehouses={writable}
+          open={documentOpen}
+          onOpenChange={setDocumentOpen}
+        />
+      ) : null}
       <Notice>{t('notice')}</Notice>
       <form
         className="flex flex-wrap items-end gap-3 rounded-card border border-line bg-surface-raised p-4"
