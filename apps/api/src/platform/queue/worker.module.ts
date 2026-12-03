@@ -75,6 +75,7 @@ import {
 } from '../../modules/campaign/campaign-trigger.consumer.js';
 import { messageReceivedReplySubscription } from '../../modules/campaign/campaign-reply.consumer.js';
 import { campaignBookingProgressSubscriptions } from '../../modules/campaign/campaign-report-progress.consumer.js';
+import { inventoryAutoDeductSubscription } from '../../modules/inventory/auto-deduct.consumer.js';
 import { TOKEN_CLEANUP_HANDLERS } from '../../modules/auth/token-cleanup.job.js';
 import { HOLD_CLEANUP_HANDLERS } from '../../modules/booking/hold-cleanup.job.js';
 import { closeOutboxRelay, DatabaseLifecycle, openOutboxRelay } from '../db/index.js';
@@ -171,6 +172,12 @@ export const WORKER_SUBSCRIPTIONS: readonly EventSubscription[] = [
             ...event,
             data: appointmentCompletedSubscription.schema.parse(event.data),
           }),
+          Promise.resolve().then(() =>
+            inventoryAutoDeductSubscription.handle({
+              ...event,
+              data: inventoryAutoDeductSubscription.schema.parse(event.data),
+            }),
+          ),
         ]);
         for (const result of results) if (result.status === 'rejected') throw result.reason;
       },
