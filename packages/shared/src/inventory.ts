@@ -72,7 +72,29 @@ export const INVENTORY_ERROR_CODES = {
   NORM_DUPLICATE_PRODUCT: 'NORM_DUPLICATE_PRODUCT',
   NORM_TOO_MANY_LINES: 'NORM_TOO_MANY_LINES',
   QUANTITY_INVALID: 'QUANTITY_INVALID',
+  EXPIRY_DAYS_INVALID: 'EXPIRY_DAYS_INVALID',
 } as const;
+
+export const INVENTORY_SETTINGS_FIELDS = [
+  'autoDeductEnabled',
+  'expiryAlertDays',
+  'requireSecondApprover',
+] as const;
+export const inventorySettingsSchema = z.strictObject({
+  autoDeductEnabled: z.boolean(),
+  autoDeductEnabledAt: z.string().nullable(),
+  expiryAlertDays: z.number().int(),
+  requireSecondApprover: z.boolean(),
+  version: z.number().int().min(0),
+});
+export type InventorySettings = z.infer<typeof inventorySettingsSchema>;
+export const inventorySettingsBodySchema = z.strictObject({
+  autoDeductEnabled: z.boolean(),
+  expiryAlertDays: z.number().int(),
+  requireSecondApprover: z.boolean(),
+  expectedVersion: z.number().int().min(0),
+});
+export type InventorySettingsBody = z.infer<typeof inventorySettingsBodySchema>;
 
 /** A kind-specific document code with its calendar date in the application's display timezone. */
 export function stockDocumentCode(kind: StockDocumentKind, at: Date, random: Uint8Array): string {

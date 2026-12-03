@@ -101,11 +101,28 @@ export class WarehousesService {
       return shared.warehouseSchema.parse(await repo.findWarehouse(tx, cur.id, cov));
     }).catch(mapped);
   }
+  setDefault(actor: access.Actor, id: string, raw: unknown, context?: AuditContext) {
+    return this.run(actor, true, async (tx, p) => {
+      const b = parsed(shared.warehouseUpdateSchema.pick({ expectedVersion: true }), raw);
+      const cov = access.coverageOf(p, ['inventory.manage']);
+      const cur = await repo.findWarehouse(tx, id, cov);
+      if (!cur) throw scopedNotFound();
+      if (cur.branchId === null) throw access.badRequest();
+      if (cur.status === 'archived') throw new AppException(422, C.WAREHOUSE_ARCHIVED);
+      await requireActiveBranch(tx, cur.branchId);
+      if (cur.version !== b.expectedVersion) throw conflict();
+      if (cur.isDefault) return shared.warehouseSchema.parse(cur);
+      if (!(await repo.setBranchDefault(tx, cur.id, cur.branchId, b.expectedVersion)))
+        throw conflict();
+      await this.record(tx, actor, cur, 'set_default', context);
+      return shared.warehouseSchema.parse(await repo.findWarehouse(tx, cur.id, cov));
+    });
+  }
   private record(
     tx: Tx,
     actor: access.Actor,
     row: shared.Warehouse,
-    action: 'create' | 'update' | 'archive' | 'restore',
+    action: 'create' | 'update' | 'archive' | 'restore' | 'set_default',
     context?: AuditContext,
   ) {
     return this.audit.record(tx, {

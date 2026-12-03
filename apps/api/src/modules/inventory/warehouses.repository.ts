@@ -87,3 +87,21 @@ export async function hasStock(tx: Tx, id: string): Promise<boolean> {
   );
   return rows[0]?.hasStock ?? false;
 }
+
+export async function setBranchDefault(tx: Tx, id: string, branchId: string, version: number) {
+  // Acquire the branch lock before locking any warehouse, including the previous default.
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(
+    current_setting('app.tenant_id')::uuid::text || ':wh-default:' || ${branchId.toLowerCase()}, 0))`);
+  await tx.execute(sql`UPDATE warehouses SET is_default = false, version = version + 1, updated_at = now()
+    WHERE branch_id = ${branchId}::uuid AND is_default AND id <> ${id}::uuid`);
+  return (
+    (
+      await rowsOf<{ id: string }>(
+        tx,
+        sql`UPDATE warehouses
+    SET is_default = true, version = version + 1, updated_at = now()
+    WHERE id = ${id}::uuid AND version = ${version} RETURNING id`,
+      )
+    ).length > 0
+  );
+}

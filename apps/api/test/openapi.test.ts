@@ -365,6 +365,7 @@ describe('OpenAPI generation', () => {
       '/inventory/products/{id}/archive',
       '/inventory/products/{id}/restore',
       '/inventory/services/{serviceId}/norms',
+      '/inventory/settings',
       '/inventory/suppliers',
       '/inventory/suppliers/{id}',
       '/inventory/suppliers/{id}/archive',
@@ -372,6 +373,7 @@ describe('OpenAPI generation', () => {
       '/inventory/warehouses',
       '/inventory/warehouses/{id}',
       '/inventory/warehouses/{id}/archive',
+      '/inventory/warehouses/{id}/default',
       '/inventory/warehouses/{id}/restore',
       '/me', // S1-08i
       '/me/password', // S1-09h
