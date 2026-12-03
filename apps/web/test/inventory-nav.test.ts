@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { isNavCurrent, NAV_ITEMS, visibleNavItems } from '../components/app/nav';
+import {
+  INVENTORY_TABS,
+  isNavCurrent,
+  NAV_ITEMS,
+  visibleNavItems,
+  visibleTabs,
+} from '../components/app/nav';
 import type { Me } from '../lib/auth/use-me';
 
 const scope = (all = false) => ({ all, branchIds: [], assigned: false, own: false });
@@ -37,5 +43,19 @@ describe('inventory navigation', () => {
     expect(keys.indexOf('inventory')).toBe(keys.indexOf('campaign') + 1);
     expect(inventoryItem.href).toBe('/kho');
     expect(isNavCurrent(inventoryItem, '/kho/san-pham')).toBe(true);
+  });
+
+  it('offers products, suppliers and warehouse settings to inventory readers in that order', () => {
+    const me = { 'inventory.view': scope(true) };
+    expect(INVENTORY_TABS.map(({ key, href }) => [key, href])).toEqual([
+      ['products', '/kho/san-pham'],
+      ['suppliers', '/kho/nha-cung-cap'],
+      ['warehouses', '/kho/cai-dat'],
+    ]);
+    expect(visibleTabs(INVENTORY_TABS, { permissions: me }).map((tab) => tab.key)).toEqual([
+      'products',
+      'suppliers',
+      'warehouses',
+    ]);
   });
 });

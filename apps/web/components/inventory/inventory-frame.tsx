@@ -6,6 +6,7 @@ import { useTranslations } from 'use-intl';
 import { TabbedFrame } from '@/components/app/tabbed-frame';
 import { INVENTORY_TABS, visibleTabs } from '@/components/app/nav';
 import type { Me } from '@/lib/auth/use-me';
+import type { AppMessages } from '@/lib/i18n';
 import { canViewInventory } from '@/lib/inventory/access';
 
 export function InventoryFrame({
@@ -17,7 +18,7 @@ export function InventoryFrame({
   const pathname = usePathname();
   const tabs = (canViewInventory(me) ? visibleTabs(INVENTORY_TABS, me) : []).map((tab) => ({
     href: tab.href,
-    label: t(`tabs.${tab.key}` as 'tabs.products'),
+    label: t(`tabs.${tab.key}` as `tabs.${keyof AppMessages['inventory']['tabs']}`),
   }));
 
   return (
