@@ -262,7 +262,11 @@ export class StockDocumentsService {
           !(await warehouses.findWarehouse(tx, original.destWarehouseId, coverage))
         )
           throw scopedNotFound();
-        if (original.kind === 'reversal' || original.lines.length === 0)
+        if (
+          original.kind === 'reversal' ||
+          original.source === 'purchase_receipt' ||
+          original.lines.length === 0
+        )
           throw new AppException(409, C.REVERSAL_NOT_ALLOWED);
 
         await tx.execute(

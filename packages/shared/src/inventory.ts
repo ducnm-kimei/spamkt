@@ -36,6 +36,7 @@ export const PURCHASE_ORDER_STATUSES = [
   'cancelled',
 ] as const;
 export type PurchaseOrderStatus = (typeof PURCHASE_ORDER_STATUSES)[number];
+export const PURCHASE_ORDER_RECEIVABLE = ['approved', 'partially_received'] as const;
 export type PurchaseOrderAction = 'approve' | 'cancel' | 'close';
 export function purchaseOrderTransition(
   from: PurchaseOrderStatus,
@@ -93,6 +94,7 @@ export const INVENTORY_ERROR_CODES = {
   NORM_TOO_MANY_LINES: 'NORM_TOO_MANY_LINES',
   QUANTITY_INVALID: 'QUANTITY_INVALID',
   PURCHASE_ORDER_NOT_EDITABLE: 'PURCHASE_ORDER_NOT_EDITABLE',
+  RECEIVE_EXCEEDS_ORDERED: 'RECEIVE_EXCEEDS_ORDERED',
   INVALID_TRANSITION: 'INVALID_TRANSITION',
   SECOND_APPROVER_REQUIRED: 'SECOND_APPROVER_REQUIRED',
   SUPPLIER_ARCHIVED: 'SUPPLIER_ARCHIVED',
@@ -450,6 +452,27 @@ const lotFields = {
 };
 const needsLotForExpiry = (l: { lotCode?: string | undefined; expiryDate?: string | undefined }) =>
   l.expiryDate === undefined || l.lotCode !== undefined;
+
+export const purchaseOrderReceiptBodySchema = z.strictObject({
+  note: text(1, 500).optional(),
+  lines: z
+    .array(
+      z
+        .strictObject({
+          lineId: z.uuid(),
+          enteredUnit: text(1, 20),
+          enteredQuantity: positiveQuantity,
+          ...lotFields,
+        })
+        .refine(needsLotForExpiry, { message: 'expiry needs a lot', path: ['expiryDate'] }),
+    )
+    .min(1)
+    .max(STOCK_LINES_MAX),
+});
+export const purchaseOrderReceiptSchema = z.object({
+  document: stockDocumentSchema,
+  order: purchaseOrderSchema,
+});
 
 const docCommon = {
   warehouseId: z.uuid(),

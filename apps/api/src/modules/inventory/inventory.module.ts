@@ -12,6 +12,7 @@ import { ProductsController } from './products.controller.js';
 import { ProductsService } from './products.service.js';
 import { PurchaseOrdersController } from './purchase-orders.controller.js';
 import { PurchaseOrdersService } from './purchase-orders.service.js';
+import { PurchaseOrderReceiptsService } from './purchase-order-receipts.service.js';
 import { SuppliersController } from './suppliers.controller.js';
 import { SuppliersService } from './suppliers.service.js';
 import { StockDocumentsController } from './stock-documents.controller.js';
@@ -42,6 +43,7 @@ import { WarehousesService } from './warehouses.service.js';
     StockDocumentsService,
     StockReadsService,
     PurchaseOrdersService,
+    PurchaseOrderReceiptsService,
     ConsumptionService,
     InventorySettingsService,
   ],

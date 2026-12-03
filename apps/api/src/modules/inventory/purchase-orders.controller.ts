@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Header,
+  Headers,
   HttpCode,
   Inject,
   Param,
@@ -10,10 +11,12 @@ import {
   Post,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import {
   ApiBody,
   ApiCreatedResponse,
+  ApiHeader,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
@@ -22,7 +25,7 @@ import {
   type SchemaObject,
 } from '@nestjs/swagger';
 import * as shared from '@spamkt/shared';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { guarded } from '../../platform/http/request.js';
 import { ApiProblemResponse } from '../../platform/openapi/dto.js';
@@ -30,6 +33,7 @@ import { Authenticated, RequirePermission } from '../../platform/security/route-
 import { actorOf, auditContextOf } from '../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../rbac/permission.guard.js';
 import { PurchaseOrdersService } from './purchase-orders.service.js';
+import { PurchaseOrderReceiptsService } from './purchase-order-receipts.service.js';
 
 const jsonSchema = (schema: z.ZodType) =>
   z.toJSONSchema(schema, { target: 'openapi-3.0' }) as SchemaObject;
@@ -63,7 +67,10 @@ const write = () =>
 @ApiTags('inventory')
 @Controller('inventory/purchase-orders')
 export class PurchaseOrdersController {
-  constructor(@Inject(PurchaseOrdersService) private readonly svc: PurchaseOrdersService) {}
+  constructor(
+    @Inject(PurchaseOrdersService) private readonly svc: PurchaseOrdersService,
+    @Inject(PurchaseOrderReceiptsService) private readonly receipts: PurchaseOrderReceiptsService,
+  ) {}
   @Get()
   @read()
   @ApiOperation({ operationId: 'listPurchaseOrders' })
@@ -162,5 +169,44 @@ export class PurchaseOrdersController {
   close(@Req() req: Request, @Param('id') id: string) {
     scopeAccessOf(req, 'inventory.manage');
     return guarded(this.svc.close(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+  @Post(':id/receipts')
+  @RequirePermission('inventory.manage')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'receivePurchaseOrder' })
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: true,
+    schema: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[\\x21-\\x7e]{1,100}$' },
+  })
+  @ApiBody({ required: true, schema: jsonSchema(shared.purchaseOrderReceiptBodySchema) })
+  @ApiCreatedResponse({ schema: jsonSchema(shared.purchaseOrderReceiptSchema) })
+  @ApiOkResponse({
+    schema: jsonSchema(shared.purchaseOrderReceiptSchema),
+    description: 'Idempotent replay.',
+  })
+  @ApiProblemResponse(400, 'BAD_REQUEST: invalid key or body.')
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'PERMISSION_DENIED or INVENTORY_DISABLED.')
+  @ApiProblemResponse(404, 'NOT_FOUND: missing, foreign or uncovered order or line.')
+  @ApiProblemResponse(409, 'INVALID_TRANSITION, IDEMPOTENCY_KEY_REUSED or LOT_EXPIRY_MISMATCH.')
+  @ApiProblemResponse(
+    422,
+    'RECEIVE_EXCEEDS_ORDERED, QUANTITY_INVALID, PRODUCT_ARCHIVED or WAREHOUSE_ARCHIVED.',
+  )
+  receive(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Headers('idempotency-key') key: unknown,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    scopeAccessOf(req, 'inventory.manage');
+    return guarded(
+      this.receipts.receive(actorOf(req), id, req.body as unknown, key, auditContextOf(req)),
+    ).then((result) => {
+      response.status(result.replayed ? 200 : 201);
+      return { document: result.document, order: result.order };
+    });
   }
 }

@@ -26,10 +26,11 @@ export type LedgerLine = {
   lotCode: string;
   expiryDate: string | null;
   countedQuantity?: string | null;
+  purchaseOrderLineId?: string;
 };
 export type PostDocumentInput = {
   kind: StockDocumentKind;
-  source: 'manual' | 'auto_deduct' | 'auto_retry';
+  source: 'manual' | 'purchase_receipt' | 'auto_deduct' | 'auto_retry';
   warehouseId: string;
   destWarehouseId: string | null;
   appointmentId?: string | null;
@@ -251,7 +252,8 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
   if (ordered.length === 0) return documentId;
   await tx.execute(sql`INSERT INTO stock_movements (id, tenant_id, document_id, line_no,
     warehouse_id, product_id, kind, source, quantity, counted_quantity, lot_code, expiry_date,
-    entered_unit, entered_quantity, unit_factor, appointment_id, pending_issue_id, created_by)
+    entered_unit, entered_quantity, unit_factor, appointment_id, pending_issue_id, created_by,
+    purchase_order_line_id)
     VALUES ${sql.join(
       ordered.map(
         (line) => sql`(${uuidv7()}::uuid,
@@ -261,7 +263,8 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
       ${line.expiryDate}::date, ${line.enteredUnit}, ${line.enteredQuantity}::numeric,
       ${line.unitFactor}::numeric,
       ${input.source === 'manual' ? null : (input.appointmentId ?? null)}::uuid,
-      ${input.pendingIssueId ?? null}::uuid, ${input.actorUserId}::uuid)`,
+      ${input.pendingIssueId ?? null}::uuid, ${input.actorUserId}::uuid,
+      ${line.purchaseOrderLineId ?? null}::uuid)`,
       ),
       sql`, `,
     )}`);
