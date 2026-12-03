@@ -860,6 +860,26 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'The matrix supplies a missing order id; coverage: test/inventory/purchase-orders-http.test.ts.',
   },
+  'POST /inventory/purchase-orders': {
+    kind: 'none',
+    anyOf: ['inventory.manage'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({
+      supplierId: uuidv7(),
+      warehouseId: uuidv7(),
+      lines: [{ productId: uuidv7(), enteredUnit: 'ea', enteredQuantity: '1' }],
+    }),
+    note: 'Missing warehouse returns 404 after permission and plan checks; successful writes and coverage: test/inventory/purchase-orders-http.test.ts.',
+  },
+  'PATCH /inventory/purchase-orders/:id': {
+    kind: 'none',
+    anyOf: ['inventory.manage'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ expectedVersion: 1, note: 'x' }),
+    note: 'The matrix supplies a missing order id; draft, version, coverage and tenant cases: test/inventory/purchase-orders-http.test.ts.',
+  },
   'GET /inventory/movements': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
   'GET /inventory/documents': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
   'GET /inventory/documents/:id': {

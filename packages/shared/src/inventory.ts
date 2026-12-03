@@ -365,7 +365,7 @@ export const purchaseOrderSummarySchema = z.object({
   version: z.number().int().min(1),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
-  lineCount: z.number().int().min(1).max(PURCHASE_ORDER_LINES_MAX),
+  lineCount: z.number().int().min(0).max(PURCHASE_ORDER_LINES_MAX),
 });
 export const purchaseOrderSchema = purchaseOrderSummarySchema.extend({
   lines: z.array(purchaseOrderLineSchema),

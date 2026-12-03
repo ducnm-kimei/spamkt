@@ -799,6 +799,14 @@ describe('purchase order response contracts', () => {
     expect(page.items[0]).toMatchObject({ status: 'draft', lineCount: 1, completedAt: null });
     expect(purchaseOrderPageSchema.safeParse({ items: [] }).success).toBe(false);
   });
+  it('accepts an order and summary with zero lines after SQL deletion', () => {
+    const empty = { ...order, lineCount: 0, lines: [] };
+    expect(purchaseOrderSchema.parse(empty)).toEqual(empty);
+    expect(
+      purchaseOrderPageSchema.parse({ items: [empty], nextCursor: null }).items[0],
+    ).toMatchObject({ id: order.id, lineCount: 0 });
+    expect(purchaseOrderSchema.safeParse({ ...empty, lineCount: -1 }).success).toBe(false);
+  });
   it.each([
     { supplierId: 'bad' },
     { tenantId: 'bad' },

@@ -1,6 +1,8 @@
 // S8-11a; migration 0084. Warehouse coverage supplements forced tenant RLS.
-import type { PurchaseOrder, PurchaseOrderSummary } from '@spamkt/shared';
+import { purchaseOrderCode, type PurchaseOrder, type PurchaseOrderSummary } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
+import { randomBytes } from 'node:crypto';
+import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { badRequest, type Coverage, isUuid, rowsOf } from './inventory-access.js';
 
@@ -60,4 +62,88 @@ export function readLines(tx: Tx, id: string) {
 }
 export async function readOrder(tx: Tx, row: PurchaseOrderSummary) {
   return { ...row, lines: await readLines(tx, row.id) };
+}
+
+export async function lockWarehouse(tx: Tx, id: string) {
+  return (
+    await rowsOf<{ status: string }>(
+      tx,
+      sql`SELECT status FROM warehouses WHERE id = ${id}::uuid ORDER BY id FOR SHARE`,
+    )
+  )[0];
+}
+export async function lockSupplier(tx: Tx, id: string) {
+  return (
+    await rowsOf<{ status: string }>(
+      tx,
+      sql`SELECT status FROM suppliers WHERE id = ${id}::uuid ORDER BY id FOR SHARE`,
+    )
+  )[0];
+}
+export async function lockProducts(tx: Tx, ids: string[]) {
+  const products = await rowsOf<{ id: string; status: string; baseUnit: string }>(
+    tx,
+    sql`SELECT id::text AS id, status, base_unit AS "baseUnit" FROM products
+      WHERE id = ANY(${sql.param(ids)}::uuid[]) ORDER BY id FOR SHARE`,
+  );
+  // Unit edits hold the parent product FOR UPDATE, so these factors stay stable under its lock.
+  const units = await rowsOf<{ productId: string; name: string; factor: string }>(
+    tx,
+    sql`SELECT product_id::text AS "productId", name, factor::text AS factor FROM product_units
+      WHERE product_id = ANY(${sql.param(ids)}::uuid[]) ORDER BY id`,
+  );
+  return { products, units };
+}
+export async function insertOrder(
+  tx: Tx,
+  input: { supplierId: string; warehouseId: string; userId: string; note: string | null },
+) {
+  const id = uuidv7();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const code = purchaseOrderCode(new Date(), randomBytes(3));
+    const [row] = await rowsOf<{ id: string }>(
+      tx,
+      sql`INSERT INTO purchase_orders (id, tenant_id, code, supplier_id, warehouse_id, created_by, note)
+        VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${code},
+          ${input.supplierId}::uuid, ${input.warehouseId}::uuid, ${input.userId}::uuid, ${input.note})
+        ON CONFLICT ON CONSTRAINT purchase_orders_code_key DO NOTHING RETURNING id`,
+    );
+    if (row) return row.id;
+  }
+  throw new Error('purchase order code generation exhausted');
+}
+export type DraftLine = Pick<
+  PurchaseOrder['lines'][number],
+  'productId' | 'orderedUnit' | 'orderedUnitFactor' | 'orderedEnteredQuantity' | 'orderedQuantity'
+>;
+export async function insertLines(tx: Tx, id: string, warehouseId: string, lines: DraftLine[]) {
+  const values = lines.map(
+    (line, index) => sql`(${uuidv7()}::uuid,
+    current_setting('app.tenant_id')::uuid, ${id}::uuid, ${warehouseId}::uuid, ${index + 1},
+    ${line.productId}::uuid, ${line.orderedUnit}, ${line.orderedUnitFactor}::numeric,
+    ${line.orderedEnteredQuantity}::numeric, ${line.orderedQuantity}::numeric)`,
+  );
+  await tx.execute(sql`INSERT INTO purchase_order_lines
+    (id, tenant_id, purchase_order_id, warehouse_id, line_no, product_id, ordered_unit,
+      ordered_unit_factor, ordered_entered_quantity, ordered_quantity)
+    VALUES ${sql.join(values, sql`, `)}`);
+}
+export async function deleteLines(tx: Tx, id: string) {
+  await tx.execute(sql`DELETE FROM purchase_order_lines WHERE purchase_order_id = ${id}::uuid`);
+}
+export async function updateDraft(
+  tx: Tx,
+  id: string,
+  version: number,
+  notePatch: { set: boolean; value: string | null },
+) {
+  return (
+    await rowsOf<{ id: string }>(
+      tx,
+      sql`UPDATE purchase_orders
+      SET note = CASE WHEN ${notePatch.set} THEN ${notePatch.value}::text ELSE note END,
+        version = version + 1, updated_at = now()
+      WHERE id = ${id}::uuid AND version = ${version} AND status = 'draft' RETURNING id`,
+    )
+  )[0];
 }
