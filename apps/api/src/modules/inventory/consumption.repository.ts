@@ -4,6 +4,25 @@ import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { rowsOf } from './inventory-access.js';
 
+export async function findBranchWarehouse(tx: Tx, id: string, branchId: string) {
+  return (
+    await rowsOf<{ id: string }>(
+      tx,
+      sql`SELECT id::text AS id FROM warehouses
+        WHERE id = ${id}::uuid AND branch_id = ${branchId}::uuid`,
+    )
+  )[0];
+}
+
+export async function normProductIds(tx: Tx, serviceId: string) {
+  const rows = await rowsOf<{ productId: string }>(
+    tx,
+    sql`SELECT product_id::text AS "productId" FROM service_material_norms
+      WHERE service_id = ${serviceId}::uuid`,
+  );
+  return rows.map((row) => row.productId);
+}
+
 export async function listBranchWarehouses(tx: Tx, branchId: string) {
   return rowsOf<ConsumptionOptions['warehouses'][number]>(
     tx,

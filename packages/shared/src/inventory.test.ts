@@ -28,6 +28,7 @@ import {
   warehouseUpdateSchema,
   stocktakeDifference,
   stockDocumentBodySchema,
+  stockConsumptionBodySchema,
   stockDocumentCode,
   stockTransferBodySchema,
   stockStocktakeBodySchema,
@@ -246,6 +247,25 @@ describe('schemas', () => {
     ).toBe(true);
     expect(
       ok(stockDocumentBodySchema, { warehouseId: W1, note: 'x'.repeat(501), lines: [line] }),
+    ).toBe(false);
+  });
+  it('consumption accepts only a route-bound body with one to STOCK_LINES_MAX lines', () => {
+    const body = { warehouseId: W1, reasonCode: 'manual', note: 'Consumption', lines: [line] };
+    expect(stockConsumptionBodySchema.parse(body)).toEqual(body);
+    for (const extra of [{ appointmentId: P2 }, { kind: 'consumption' }])
+      expect(ok(stockConsumptionBodySchema, { ...body, ...extra })).toBe(false);
+    expect(ok(stockConsumptionBodySchema, { ...body, lines: [] })).toBe(false);
+    expect(
+      ok(stockConsumptionBodySchema, {
+        ...body,
+        lines: Array.from({ length: STOCK_LINES_MAX }, () => line),
+      }),
+    ).toBe(true);
+    expect(
+      ok(stockConsumptionBodySchema, {
+        ...body,
+        lines: Array.from({ length: STOCK_LINES_MAX + 1 }, () => line),
+      }),
     ).toBe(false);
   });
   it('transfer needs two different warehouses', () => {

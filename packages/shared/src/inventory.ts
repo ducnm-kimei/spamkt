@@ -313,6 +313,13 @@ export const stockDocumentBodySchema = z
   })
   .strict();
 
+export const stockConsumptionBodySchema = z
+  .object({
+    ...docCommon,
+    lines: z.array(stockLineSchema).min(1).max(STOCK_LINES_MAX),
+  })
+  .strict();
+
 export const stockTransferBodySchema = z
   .object({
     ...docCommon,
