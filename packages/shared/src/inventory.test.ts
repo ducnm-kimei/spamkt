@@ -20,10 +20,13 @@ import {
   productPageSchema,
   productSchema,
   productUpdateSchema,
+  purchaseOrderApproveSchema,
   purchaseOrderCode,
   purchaseOrderCreateSchema,
   purchaseOrderPageSchema,
+  purchaseOrderReasonSchema,
   purchaseOrderSchema,
+  purchaseOrderTransition,
   purchaseOrderUpdateSchema,
   supplierCreateSchema,
   supplierPageSchema,
@@ -406,6 +409,8 @@ describe('schemas', () => {
       'REVERSAL_NOT_ALLOWED',
       'ALREADY_REVERSED',
       'PURCHASE_ORDER_NOT_EDITABLE',
+      'INVALID_TRANSITION',
+      'SECOND_APPROVER_REQUIRED',
       'SUPPLIER_ARCHIVED',
       'APPOINTMENT_NOT_IN_SERVICE',
       'PRODUCT_NOT_IN_NORM',
@@ -754,6 +759,46 @@ describe('purchase order draft contracts', () => {
       expect(purchaseOrderUpdateSchema.safeParse({ expectedVersion: 1, ...patch }).success).toBe(
         false,
       );
+  });
+});
+
+describe('purchase order transitions', () => {
+  const cases = [
+    ['draft', 'approve', 'approved'],
+    ['draft', 'cancel', 'cancelled'],
+    ['draft', 'close', undefined],
+    ['approved', 'approve', undefined],
+    ['approved', 'cancel', 'cancelled'],
+    ['approved', 'close', 'completed'],
+    ['partially_received', 'approve', undefined],
+    ['partially_received', 'cancel', undefined],
+    ['partially_received', 'close', 'completed'],
+    ['completed', 'approve', undefined],
+    ['completed', 'cancel', undefined],
+    ['completed', 'close', undefined],
+    ['cancelled', 'approve', undefined],
+    ['cancelled', 'cancel', undefined],
+    ['cancelled', 'close', undefined],
+  ] as const;
+  it.each(cases)('%s + %s -> %s', (from, action, expected) => {
+    expect(purchaseOrderTransition(from, action)).toBe(expected);
+  });
+  it('requires an expected version to approve', () => {
+    for (const body of [{}, { expectedVersion: 0 }, { expectedVersion: 1.5 }])
+      expect(purchaseOrderApproveSchema.safeParse(body).success).toBe(false);
+    expect(purchaseOrderApproveSchema.safeParse({ expectedVersion: 1 }).success).toBe(true);
+  });
+  it('validates a required reason and optional expected version for cancel and close', () => {
+    expect(purchaseOrderReasonSchema.safeParse({ reason: '' }).success).toBe(false);
+    expect(purchaseOrderReasonSchema.safeParse({ reason: 'x'.repeat(500) }).success).toBe(true);
+    expect(purchaseOrderReasonSchema.safeParse({ reason: 'x'.repeat(501) }).success).toBe(false);
+    expect(purchaseOrderReasonSchema.safeParse({ reason: 'valid', extra: true }).success).toBe(
+      false,
+    );
+    expect(purchaseOrderReasonSchema.safeParse({ reason: 'valid' }).success).toBe(true);
+    expect(
+      purchaseOrderReasonSchema.safeParse({ reason: 'valid', expectedVersion: 1 }).success,
+    ).toBe(true);
   });
 });
 
