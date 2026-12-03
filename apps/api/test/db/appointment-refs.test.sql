@@ -29,16 +29,16 @@ BEGIN
  IF got IS DISTINCT FROM 'CREATE INDEX customer_clinical_notes_appointment_idx ON public.customer_clinical_notes USING btree (tenant_id, appointment_id) WHERE (appointment_id IS NOT NULL)' THEN
   RAISE EXCEPTION 'customer_clinical_notes_appointment_idx is %', got;
  END IF;
- -- S7-03b (0076) extends both kind checks while preserving appointment and shift kinds.
+ -- S7-03b (0076) and S8-05 (0084) extend both kind checks while preserving prior kinds.
  SELECT pg_get_constraintdef(oid) INTO got FROM pg_constraint
    WHERE conrelid = 'public.notifications'::regclass AND conname = 'notifications_kind';
-  IF got IS DISTINCT FROM 'CHECK ((kind = ANY (ARRAY[''mention''::text, ''assigned''::text, ''queue''::text, ''sla''::text, ''appointment_pending''::text, ''appointment_pending_overdue''::text, ''appointment_assigned''::text, ''appointment_proposal_failed''::text, ''time_off_requested''::text, ''time_off_decided''::text, ''shift_changed''::text, ''appointments_affected''::text, ''campaign_pending_approval''::text, ''campaign_decided''::text, ''campaign_auto_paused''::text, ''campaign_ending''::text, ''campaign_ended''::text])))' THEN
+ IF got IS DISTINCT FROM 'CHECK ((kind = ANY (ARRAY[''mention''::text, ''assigned''::text, ''queue''::text, ''sla''::text, ''appointment_pending''::text, ''appointment_pending_overdue''::text, ''appointment_assigned''::text, ''appointment_proposal_failed''::text, ''time_off_requested''::text, ''time_off_decided''::text, ''shift_changed''::text, ''appointments_affected''::text, ''campaign_pending_approval''::text, ''campaign_decided''::text, ''campaign_auto_paused''::text, ''campaign_ending''::text, ''campaign_ended''::text, ''inventory_alert''::text])))' THEN
   RAISE EXCEPTION 'notifications_kind is %', got;
  END IF;
  SELECT pg_get_constraintdef(oid) INTO got FROM pg_constraint
   WHERE conrelid = 'public.user_notification_settings'::regclass
     AND conname = 'user_notification_settings_kinds_disabled';
- IF got IS DISTINCT FROM 'CHECK ((kinds_disabled <@ ARRAY[''message''::text, ''queue''::text, ''mention''::text, ''assigned''::text, ''sla''::text, ''time_off_requested''::text, ''time_off_decided''::text, ''shift_changed''::text, ''appointments_affected''::text, ''campaign_pending_approval''::text, ''campaign_decided''::text, ''campaign_auto_paused''::text, ''campaign_ending''::text, ''campaign_ended''::text]))' THEN
+ IF got IS DISTINCT FROM 'CHECK ((kinds_disabled <@ ARRAY[''message''::text, ''queue''::text, ''mention''::text, ''assigned''::text, ''sla''::text, ''time_off_requested''::text, ''time_off_decided''::text, ''shift_changed''::text, ''appointments_affected''::text, ''campaign_pending_approval''::text, ''campaign_decided''::text, ''campaign_auto_paused''::text, ''campaign_ending''::text, ''campaign_ended''::text, ''inventory_alert''::text]))' THEN
   RAISE EXCEPTION 'user_notification_settings_kinds_disabled changed: %', got;
  END IF;
 

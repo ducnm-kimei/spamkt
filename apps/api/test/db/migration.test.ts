@@ -783,6 +783,25 @@ describe('migrations 0000-0003: tenant tables', () => {
           'stock_min_levels.updated_at',
           'stock_min_levels.updated_by',
           'stock_min_levels.version',
+          // S8-05, migration 0084: purchase-order state and receipt quantity only.
+          'purchase_order_lines.ordered_entered_quantity',
+          'purchase_order_lines.ordered_quantity',
+          'purchase_order_lines.ordered_unit',
+          'purchase_order_lines.ordered_unit_factor',
+          'purchase_order_lines.received_quantity',
+          'purchase_order_lines.updated_at',
+          'purchase_orders.approved_at',
+          'purchase_orders.approved_by',
+          'purchase_orders.cancel_reason',
+          'purchase_orders.cancelled_at',
+          'purchase_orders.cancelled_by',
+          'purchase_orders.close_reason',
+          'purchase_orders.closed_short',
+          'purchase_orders.completed_at',
+          'purchase_orders.note',
+          'purchase_orders.status',
+          'purchase_orders.updated_at',
+          'purchase_orders.version',
         ].map((col) => ({ col, privileges: 'UPDATE' })),
         // S4-03a, migration 0055: append-only, no created_at.
         ...insert('appointment_status_history', [
@@ -876,6 +895,8 @@ describe('migrations 0000-0003: tenant tables', () => {
           'lot_code',
           'pending_issue_id',
           'product_id',
+          // S8-05, migration 0084: receipt-line link is insert-only.
+          'purchase_order_line_id',
           'quantity',
           'reverses_movement_id',
           'source',
@@ -3090,6 +3111,9 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // S7-03b: nullable enrollment FK on existing recipients; owner SELECT must be revoked/restored
   // around validation, as in 0070. The exact entry also detects a missing FK or migration.
   '0076_s7_campaign_recipient_steps.sql': ['campaign_recipients_enrollment_fk'],
+  // S8-05: the new nullable ledger link is NULL on all pre-migration movements; MATCH SIMPLE skips
+  // those rows while validating the FK to the newly created table, with owner SELECT revoked/restored.
+  '0084_s8_purchase_orders.sql': ['stock_movements_purchase_order_line_fk'],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.

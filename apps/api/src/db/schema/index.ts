@@ -2671,11 +2671,13 @@ export const CAMPAIGN_NOTIFICATION_KINDS = [
   'campaign_ending',
   'campaign_ended',
 ] as const;
+const INVENTORY_NOTIFICATION_KINDS = ['inventory_alert'] as const;
 const ALL_NOTIFICATION_KINDS = [
   ...NOTIFICATION_KINDS,
   ...APPOINTMENT_NOTIFICATION_KINDS,
   ...SHIFT_NOTIFICATION_KINDS,
   ...CAMPAIGN_NOTIFICATION_KINDS,
+  ...INVENTORY_NOTIFICATION_KINDS,
 ] as const;
 // spa_app: SELECT, INSERT, DELETE; UPDATE read_at/updated_at only. No copied customer content.
 export const notifications = pgTable(
@@ -2792,6 +2794,7 @@ const PUSH_SETTING_COLUMN_KINDS = [
   ...PUSH_NOTIFICATION_KINDS,
   ...SHIFT_NOTIFICATION_KINDS,
   ...CAMPAIGN_NOTIFICATION_KINDS,
+  ...INVENTORY_NOTIFICATION_KINDS,
 ] as const;
 export const QUIET_MODES = ['custom', 'shift'] as const;
 export const userNotificationSettings = pgTable(
@@ -5526,6 +5529,163 @@ export const stockBalances = pgTable(
   ],
 ).enableRLS();
 
+// S8-05, migration 0084: purchase orders and lines; immutable identity/scope columns stay outside
+// the spa_app UPDATE grants. Receipt movements link to a line with matching product and warehouse.
+export const PURCHASE_ORDER_STATUSES = [
+  'draft',
+  'approved',
+  'partially_received',
+  'completed',
+  'cancelled',
+] as const;
+export const purchaseOrders = pgTable(
+  'purchase_orders',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    code: text('code').notNull(),
+    supplierId: uuid('supplier_id').notNull(),
+    warehouseId: uuid('warehouse_id').notNull(),
+    status: text('status', { enum: PURCHASE_ORDER_STATUSES }).notNull().default('draft'),
+    note: text('note'),
+    createdBy: uuid('created_by').notNull(),
+    approvedBy: uuid('approved_by'),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    cancelledBy: uuid('cancelled_by'),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    cancelReason: text('cancel_reason'),
+    closedShort: boolean('closed_short').notNull().default(false),
+    closeReason: text('close_reason'),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('purchase_orders_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('purchase_orders_id_warehouse_key').on(t.tenantId, t.id, t.warehouseId),
+    unique('purchase_orders_code_key').on(t.tenantId, t.code),
+    foreignKey({
+      name: 'purchase_orders_supplier_fk',
+      columns: [t.tenantId, t.supplierId],
+      foreignColumns: [suppliers.tenantId, suppliers.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'purchase_orders_warehouse_fk',
+      columns: [t.tenantId, t.warehouseId],
+      foreignColumns: [warehouses.tenantId, warehouses.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'purchase_orders_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'purchase_orders_approved_by_fk',
+      columns: [t.tenantId, t.approvedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'purchase_orders_cancelled_by_fk',
+      columns: [t.tenantId, t.cancelledBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check('purchase_orders_code_length', sql`char_length(${t.code}) BETWEEN 1 AND 30`),
+    check('purchase_orders_status', sql`${t.status} IN (${inList(PURCHASE_ORDER_STATUSES)})`),
+    check('purchase_orders_note_length', sql`char_length(${t.note}) <= 1000`),
+    check(
+      'purchase_orders_approved_pair',
+      sql`(${t.approvedBy} IS NULL) = (${t.approvedAt} IS NULL)`,
+    ),
+    check(
+      'purchase_orders_approved_status',
+      sql`${t.status} IN ('draft', 'cancelled') OR ${t.approvedAt} IS NOT NULL`,
+    ),
+    check('purchase_orders_cancel_reason_length', sql`char_length(${t.cancelReason}) <= 500`),
+    check(
+      'purchase_orders_cancelled_at_matches_status',
+      sql`(${t.status} = 'cancelled') = (${t.cancelledAt} IS NOT NULL)`,
+    ),
+    check(
+      'purchase_orders_cancelled_fields',
+      sql`${t.cancelledAt} IS NULL OR (${t.cancelledBy} IS NOT NULL AND ${t.cancelReason} IS NOT NULL)`,
+    ),
+    check(
+      'purchase_orders_closed_short_rule',
+      sql`NOT ${t.closedShort} OR (${t.status} = 'completed' AND ${t.closeReason} IS NOT NULL)`,
+    ),
+    check('purchase_orders_close_reason_length', sql`char_length(${t.closeReason}) <= 500`),
+    check(
+      'purchase_orders_completed_at_matches_status',
+      sql`(${t.status} = 'completed') = (${t.completedAt} IS NOT NULL)`,
+    ),
+    index('purchase_orders_status_idx').on(t.tenantId, t.status, t.createdAt.desc(), t.id.desc()),
+    index('purchase_orders_warehouse_idx').on(t.tenantId, t.warehouseId, t.createdAt.desc()),
+    index('purchase_orders_supplier_idx').on(t.tenantId, t.supplierId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const purchaseOrderLines = pgTable(
+  'purchase_order_lines',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    purchaseOrderId: uuid('purchase_order_id').notNull(),
+    warehouseId: uuid('warehouse_id').notNull(),
+    lineNo: smallint('line_no').notNull(),
+    productId: uuid('product_id').notNull(),
+    orderedUnit: text('ordered_unit').notNull(),
+    orderedUnitFactor: numeric('ordered_unit_factor', { precision: 14, scale: 6 }).notNull(),
+    orderedEnteredQuantity: numeric('ordered_entered_quantity', {
+      precision: 14,
+      scale: 3,
+    }).notNull(),
+    orderedQuantity: numeric('ordered_quantity', { precision: 14, scale: 3 }).notNull(),
+    receivedQuantity: numeric('received_quantity', { precision: 14, scale: 3 })
+      .notNull()
+      .default('0'),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('purchase_order_lines_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('purchase_order_lines_id_product_warehouse_key').on(
+      t.tenantId,
+      t.id,
+      t.productId,
+      t.warehouseId,
+    ),
+    unique('purchase_order_lines_line_no_key').on(t.tenantId, t.purchaseOrderId, t.lineNo),
+    unique('purchase_order_lines_product_key').on(t.tenantId, t.purchaseOrderId, t.productId),
+    foreignKey({
+      name: 'purchase_order_lines_order_fk',
+      columns: [t.tenantId, t.purchaseOrderId, t.warehouseId],
+      foreignColumns: [purchaseOrders.tenantId, purchaseOrders.id, purchaseOrders.warehouseId],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'purchase_order_lines_product_fk',
+      columns: [t.tenantId, t.productId],
+      foreignColumns: [products.tenantId, products.id],
+    }).onDelete('restrict'),
+    check('purchase_order_lines_line_no_range', sql`${t.lineNo} BETWEEN 1 AND 100`),
+    check(
+      'purchase_order_lines_ordered_unit_length',
+      sql`char_length(${t.orderedUnit}) BETWEEN 1 AND 20`,
+    ),
+    check('purchase_order_lines_ordered_unit_factor_positive', sql`${t.orderedUnitFactor} > 0`),
+    check(
+      'purchase_order_lines_ordered_entered_quantity_positive',
+      sql`${t.orderedEnteredQuantity} > 0`,
+    ),
+    check('purchase_order_lines_ordered_quantity_positive', sql`${t.orderedQuantity} > 0`),
+    check(
+      'purchase_order_lines_received_quantity_range',
+      sql`${t.receivedQuantity} >= 0 AND ${t.receivedQuantity} <= ${t.orderedQuantity}`,
+    ),
+    index('purchase_order_lines_product_idx').on(t.tenantId, t.productId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 // S8-04b, migration 0082: append-only ledger lines. The product lock, reversal validation,
 // transfer pairing, base-unit guard, and S8-04c balance functions/triggers are SQL-only and maintained in migrations.
 export const STOCK_MOVEMENT_KINDS = [
@@ -5570,6 +5730,7 @@ export const stockMovements = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .default(sql`clock_timestamp()`),
+    purchaseOrderLineId: uuid('purchase_order_line_id'),
   },
   (t) => [
     unique('stock_movements_tenant_id_id_key').on(t.tenantId, t.id),
@@ -5604,6 +5765,16 @@ export const stockMovements = pgTable(
       columns: [t.tenantId, t.createdBy],
       foreignColumns: [users.tenantId, users.id],
     }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_movements_purchase_order_line_fk',
+      columns: [t.tenantId, t.purchaseOrderLineId, t.productId, t.warehouseId],
+      foreignColumns: [
+        purchaseOrderLines.tenantId,
+        purchaseOrderLines.id,
+        purchaseOrderLines.productId,
+        purchaseOrderLines.warehouseId,
+      ],
+    }).onDelete('restrict'),
     check('stock_movements_line_no_range', sql`${t.lineNo} BETWEEN 1 AND 200`),
     check('stock_movements_kind', sql`${t.kind} IN (${inList(STOCK_MOVEMENT_KINDS)})`),
     check('stock_movements_source', sql`${t.source} IN (${inList(STOCK_MOVEMENT_SOURCES)})`),
@@ -5635,6 +5806,14 @@ export const stockMovements = pgTable(
       'stock_movements_pending_issue_source',
       sql`(${t.pendingIssueId} IS NOT NULL) = (${t.source} = 'auto_retry')`,
     ),
+    check(
+      'stock_movements_purchase_receipt_link',
+      sql`${t.source} <> 'purchase_receipt' OR (${t.kind} = 'receipt' AND ${t.purchaseOrderLineId} IS NOT NULL)`,
+    ),
+    check(
+      'stock_movements_purchase_link_source',
+      sql`${t.purchaseOrderLineId} IS NULL OR (${t.source} = 'purchase_receipt' AND ${t.kind} = 'receipt')`,
+    ),
     uniqueIndex('stock_movements_auto_deduct_key')
       .on(t.tenantId, t.appointmentId, t.productId, t.lotCode)
       .where(sql`${t.source} = 'auto_deduct'`),
@@ -5660,6 +5839,9 @@ export const stockMovements = pgTable(
       t.id.desc(),
     ),
     index('stock_movements_kind_idx').on(t.tenantId, t.kind, t.createdAt.desc()),
+    index('stock_movements_purchase_order_line_idx')
+      .on(t.tenantId, t.purchaseOrderLineId)
+      .where(sql`${t.purchaseOrderLineId} IS NOT NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();
