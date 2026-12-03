@@ -353,6 +353,7 @@ describe('OpenAPI generation', () => {
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',
+      '/inventory/appointments/{appointmentId}/consumption-options',
       '/inventory/balances',
       '/inventory/documents',
       '/inventory/documents/{id}',
