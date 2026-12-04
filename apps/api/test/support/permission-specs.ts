@@ -809,6 +809,7 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
   },
+  'GET /inventory/services': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
   'GET /inventory/services/:serviceId/norms': {
     kind: 'none',
     anyOf: ['inventory.view', 'inventory.manage'],
