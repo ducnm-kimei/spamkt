@@ -60,11 +60,16 @@ check "handoff.sh --budget marks the handoff [budget]" '(cd "$T/hw" && COOK2_SPR
 # stopping a runner's OpenCode sessions from outside (restart-runner, sprint-gate-run pause, cook2-account pause)
 # shellcheck source=scripts/cook2-lib.sh
 . "$SRC/scripts/cook2-lib.sh"
-mkdir -p "$T/ow/.cook2/S9/runner/oc"
-FAKE_SLEEP=60 oc_start "long"; s3=$SHORT; sleep 1; cp "$DIR/oc/$s3.pid" "$T/ow/.cook2/S9/runner/oc/$s3.pid"; echo 999999 > "$T/ow/.cook2/S9/runner/oc/oc-dead.pid"
-check "cook2_oc_live lists the live OpenCode session, not a dead pid" '[ "$(cook2_oc_live "$T/ow" S9)" = "$(cat "$DIR/oc/$s3.pid")" ]'
-cook2_oc_stop "$T/ow" S9 >/dev/null
-check "cook2_oc_stop ends it (whole process group) and nothing is left live" '[ -z "$(cook2_oc_live "$T/ow" S9)" ] && [ "$(oc_field "$s3" status)" = idle ]'
+P="$T/.cook2/S9/runner/oc"; mkdir -p "$P"                      # the worktree is $T (oc_start runs with --dir $PWD)
+FAKE_SLEEP=60 oc_start "long"; s3=$SHORT; sleep 1.1   # session names are oc-<epoch>: one second apart
+FAKE_SLEEP=60 TARGET=S8 oc_start "other"; s4=$SHORT            # another target's session, same directory
+sleep 120 & stray=$!                                          # a reused pid: not an OpenCode session
+sleep 1; cp "$DIR/oc/$s3.pid" "$DIR/oc/$s4.pid" "$P/"; echo 999999 > "$P/oc-dead.pid"; echo "$stray" > "$P/oc-reused.pid"
+check "cook2_oc_live lists only this target's live session (not another target's, a dead pid or a reused pid)" '[ "$(cook2_oc_live "$T" S9)" = "$(cat "$DIR/oc/$s3.pid")" ] && [ -z "$(cook2_oc_live "$T/elsewhere" S9)" ]'
+child=$(pgrep -P "$(cat "$DIR/oc/$s3.pid")" | head -1)
+cook2_oc_stop "$T" S9 >/dev/null; sleep 1
+check "cook2_oc_stop ends that session's whole group and leaves the others alone" '[ "$(oc_field "$s3" status)" = idle ] && { [ -z "$child" ] || ! kill -0 "$child" 2>/dev/null; } && [ "$(oc_field "$s4" status)" = busy ] && kill -0 "$stray"'
+oc_close "$s4"; kill "$stray" 2>/dev/null
 
 # fallback expiry
 echo opencode > .cook2/S9/orchestrator; echo opencode > .cook2/S9/implementer; echo "$(( $(date +%s) + 3600 )) claude" > .cook2/S9/fallback

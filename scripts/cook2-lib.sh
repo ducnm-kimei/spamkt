@@ -30,7 +30,11 @@ cook2_oc_live() { # $1 worktree, $2 target -> pids of its OpenCode sessions stil
   for f in "$1/.cook2/$2/runner/oc/"*.pid; do
     [ -f "$f" ] || continue
     p=$(head -1 "$f" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] || continue
-    kill -0 "$p" 2>/dev/null && ps -o command= -p "$p" 2>/dev/null | grep -q opencode && echo "$p"
+    kill -0 "$p" 2>/dev/null || continue
+    # Pid files are never removed and pids are reused: only this target's own session (oc_start runs it as
+    # `opencode run ... --dir <worktree> --title cook2-<target> <prompt>`) that still leads its process group.
+    [ "$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')" = "$p" ] || continue
+    ps -ww -o command= -p "$p" 2>/dev/null | grep -qF -- "--dir $1 --title cook2-$2 " && echo "$p"
   done
 }
 cook2_oc_stop() { # $1 worktree, $2 target: stop those sessions (whole group, then KILL after 10 s); prints one line each
