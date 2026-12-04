@@ -18,6 +18,10 @@ describe('inventoryErrorKey', () => {
     [409, INVENTORY_ERROR_CODES.WAREHOUSE_NAME_TAKEN, 'warehouseNameTaken'],
     [409, 'PURCHASE_ORDER_OPEN', 'purchaseOrderOpen'],
     [409, 'WAREHOUSE_NOT_EMPTY', 'warehouseNotEmpty'],
+    [422, INVENTORY_ERROR_CODES.NORM_INVALID, 'normInvalid'],
+    [422, INVENTORY_ERROR_CODES.NORM_DUPLICATE_PRODUCT, 'normDuplicateProduct'],
+    [422, INVENTORY_ERROR_CODES.NORM_TOO_MANY_LINES, 'normTooManyLines'],
+    [422, INVENTORY_ERROR_CODES.PRODUCT_ARCHIVED, 'productArchived'],
   ])('maps %s %s to %s', (status, code, key) => {
     expect(inventoryErrorKey(apiError(status, code))).toBe(key);
   });
@@ -27,6 +31,7 @@ describe('inventoryErrorKey', () => {
     [403, 'PERMISSION_DENIED', 'forbidden'],
     [404, 'NOT_FOUND', 'notFound'],
     [409, 'OTHER_CONFLICT', 'conflict'],
+    [422, 'UNKNOWN_NORM_ERROR', 'generic'],
     [500, 'INTERNAL', 'generic'],
   ])('uses the status fallback for %s %s', (status, code, key) => {
     expect(inventoryErrorKey(apiError(status, code))).toBe(key);

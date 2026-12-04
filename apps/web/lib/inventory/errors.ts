@@ -22,6 +22,9 @@ export type InventoryErrorKey =
   | 'quantityInvalid'
   | 'reversalNotAllowed'
   | 'alreadyReversed'
+  | 'normInvalid'
+  | 'normDuplicateProduct'
+  | 'normTooManyLines'
   | 'disabled'
   | 'invalid'
   | 'forbidden'
@@ -46,6 +49,9 @@ const BY_CODE: Readonly<Record<string, InventoryErrorKey>> = {
   [INVENTORY_ERROR_CODES.QUANTITY_INVALID]: 'quantityInvalid',
   [INVENTORY_ERROR_CODES.REVERSAL_NOT_ALLOWED]: 'reversalNotAllowed',
   [INVENTORY_ERROR_CODES.ALREADY_REVERSED]: 'alreadyReversed',
+  [INVENTORY_ERROR_CODES.NORM_INVALID]: 'normInvalid',
+  [INVENTORY_ERROR_CODES.NORM_DUPLICATE_PRODUCT]: 'normDuplicateProduct',
+  [INVENTORY_ERROR_CODES.NORM_TOO_MANY_LINES]: 'normTooManyLines',
   PURCHASE_ORDER_OPEN: 'purchaseOrderOpen',
   WAREHOUSE_NOT_EMPTY: 'warehouseNotEmpty',
 };
