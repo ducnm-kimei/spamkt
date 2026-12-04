@@ -375,6 +375,15 @@ export const routes = Object.freeze(
     },
     { id: 'settings', productPath: '/cai-dat', demoHash: '#/settings', auth: 'tenant', note: '' },
     {
+      id: 'kho-dinh-muc',
+      productPath: '/kho/dinh-muc',
+      demoHash: '#/inventory',
+      auth: 'tenant',
+      fixture: 'settings',
+      steps: [{ side: 'demo', role: 'button', name: '^Dịch vụ' }],
+      note: 'dữ liệu giả; định mức dịch vụ',
+    },
+    {
       id: 'cai-dat-dat-lich',
       productPath: '/cai-dat/dat-lich',
       demoHash: null,

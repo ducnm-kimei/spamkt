@@ -5,8 +5,15 @@ import { PLAN_FEATURE_INVENTORY, normSetSchema, productSchema } from '@spamkt/sh
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { createApp } from '../../src/app.module.js';
-import { branches, services, userBranchRoles } from '../../src/db/schema/index.js';
+import {
+  branches,
+  rolePermissions,
+  roles,
+  services,
+  userBranchRoles,
+} from '../../src/db/schema/index.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
@@ -23,7 +30,19 @@ import {
 } from '../support/session-http.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
-type Key = 'owner' | 'mgrA' | 'doctor' | 'sale' | 'tech' | 'ownerB' | 'ownerC' | 'saleC';
+type Key =
+  | 'owner'
+  | 'mgrA'
+  | 'doctor'
+  | 'sale'
+  | 'tech'
+  | 'ownerB'
+  | 'ownerC'
+  | 'saleC'
+  | 'inventoryReader'
+  | 'branchReader'
+  | 'revokedReader'
+  | 'inventoryReaderC';
 let server: Server;
 let ta: string;
 let tb: string;
@@ -36,6 +55,7 @@ let consA2: string;
 let retailA: string;
 let archA: string;
 let consB: string;
+let revocableRoleId: string;
 const actors = {} as Record<Key, SignedIn>;
 const logs: string[] = [];
 const hosts: Record<string, string> = {};
@@ -45,6 +65,12 @@ const HOST = {
   c: `norm-c-${uuidv7()}.spa.localhost`,
 };
 const ROOT = '/inventory/services';
+const inventoryServicesSchema = z.strictObject({
+  items: z.array(
+    z.strictObject({ id: z.uuid(), name: z.string(), status: z.enum(['active', 'archived']) }),
+  ),
+  nextCursor: z.uuid().nullable(),
+});
 const suffix = () => uuidv7().slice(-12);
 const productBody = (extra: Record<string, unknown> = {}) => ({
   code: `N-${suffix()}`,
@@ -92,6 +118,12 @@ async function getNorms(id: string, key: Key = 'owner') {
   expect(reply.status, reply.text).toBe(200);
   expect(reply.headers['cache-control']).toBe('no-store');
   return normSetSchema.parse(json(reply.text));
+}
+async function listServices(key: Key = 'inventoryReader', query = '') {
+  const reply = await call(key, 'GET', `${ROOT}${query}`);
+  expect(reply.status, reply.text).toBe(200);
+  expect(reply.headers['cache-control']).toBe('no-store');
+  return inventoryServicesSchema.parse(json(reply.text));
 }
 async function audits(id: string) {
   return withTenant(
@@ -159,6 +191,37 @@ beforeAll(async () => {
         }),
       );
     }
+    const readers =
+      tenantId === ta
+        ? ([
+            ['inventoryReader', 'all'],
+            ['branchReader', 'branch'],
+            ['revokedReader', 'all'],
+          ] as const)
+        : tenantId === tc
+          ? ([['inventoryReaderC', 'all']] as const)
+          : [];
+    for (const [key, scope] of readers) {
+      actors[key] = await signedIn(tenantId, `Inventory staff ${key}`);
+      const roleId = uuidv7();
+      await withTenant(tenantId, async (tx) => {
+        await tx.execute(sql`SELECT public.rbac_revision_lock_current()`);
+        await tx.insert(roles).values({ id: roleId, tenantId, name: `Inventory only ${key}` });
+        await tx.insert(rolePermissions).values({
+          tenantId,
+          roleId,
+          permissionKey: 'inventory.view',
+          scope,
+        });
+        await tx.insert(userBranchRoles).values({
+          tenantId,
+          roleId,
+          userId: actors[key].userId,
+          branchId: scope === 'branch' ? branchId : null,
+        });
+      });
+      if (key === 'revokedReader') revocableRoleId = roleId;
+    }
   }
   const app = await createApp(
     config,
@@ -186,6 +249,146 @@ beforeAll(async () => {
 afterAll(async () => {
   await server?.app.close();
   await closeDatabase();
+});
+
+describe('inventory service selector', () => {
+  it('allows inventory.view alone while retaining the booking catalog authority and norm URLs', async () => {
+    const page = await listServices();
+    expect(page.items).toEqual(
+      expect.arrayContaining([
+        { id: svcA, name: `Norm service ${svcA.slice(-8)}`, status: 'active' },
+        { id: svcA2, name: `Norm service ${svcA2.slice(-8)}`, status: 'active' },
+      ]),
+    );
+    expect(codeOf(await call('inventoryReader', 'GET', '/services'))).toBe('403 PERMISSION_DENIED');
+    expect(await getNorms(svcA, 'inventoryReader')).toEqual({
+      serviceId: svcA,
+      version: 0,
+      lines: [],
+    });
+    expect(codeOf(await call('inventoryReader', 'PUT', pathOf(svcA), body(0, [])))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+  });
+
+  it('intentionally exposes the global tenant catalog to a branch inventory reader without branch offers', async () => {
+    const page = await listServices('branchReader');
+    expect(page).toEqual(await listServices('owner'));
+    expect(page.items.map((item) => item.id)).toEqual(expect.arrayContaining([svcA, svcA2]));
+    expect(await getNorms(svcA, 'branchReader')).toEqual(await getNorms(svcA));
+  });
+
+  it.each(['sale', 'tech', 'saleC'] as const)(
+    'denies %s without inventory permission before package and query validation',
+    async (key) => {
+      expect(codeOf(await call(key, 'GET', `${ROOT}?limit=0`))).toBe('403 PERMISSION_DENIED');
+    },
+  );
+
+  it.each(['ownerC', 'inventoryReaderC'] as const)(
+    'denies %s without the inventory package before query validation',
+    async (key) => {
+      expect(codeOf(await call(key, 'GET', `${ROOT}?limit=0`))).toBe('403 INVENTORY_DISABLED');
+    },
+  );
+
+  it('rechecks a revoked inventory grant for an already authenticated reader', async () => {
+    await listServices('revokedReader');
+    await withTenant(ta, async (tx) => {
+      await tx.execute(sql`SELECT public.rbac_revision_lock_current()`);
+      await tx.execute(sql`DELETE FROM role_permissions
+        WHERE role_id = ${revocableRoleId}::uuid AND permission_key = 'inventory.view'`);
+    });
+    expect(codeOf(await call('revokedReader', 'GET', ROOT))).toBe('403 PERMISSION_DENIED');
+  });
+
+  it('isolates tenant catalogs and returns 404 for a foreign service at the existing norm URL', async () => {
+    const page = await listServices('ownerB');
+    expect(page).toEqual({
+      items: [{ id: svcB, name: `Norm service ${svcB.slice(-8)}`, status: 'active' }],
+      nextCursor: null,
+    });
+    expect((await listServices()).items.map((item) => item.id)).not.toContain(svcB);
+    expect(codeOf(await call('inventoryReader', 'GET', pathOf(svcB)))).toBe('404 NOT_FOUND');
+    expect(codeOf(await call('ownerB', 'GET', pathOf(svcA)))).toBe('404 NOT_FOUND');
+  });
+
+  it('searches trimmed case-insensitive substrings including archived services without booking fields', async () => {
+    const marker = `Selector-${suffix()}`;
+    const activeId = uuidv7();
+    const archivedId = uuidv7();
+    const items = [
+      { id: activeId, name: `Before ${marker} after`, status: 'active' as const },
+      {
+        id: archivedId,
+        name: `Before ${marker.toUpperCase()} archived`,
+        status: 'archived' as const,
+      },
+    ].sort((a, b) => a.id.localeCompare(b.id));
+    await withTenant(ta, (tx) =>
+      tx.insert(services).values(
+        items.map((item) => ({
+          ...item,
+          tenantId: ta,
+          durationMinutes: 60,
+          priceVnd: 123456,
+          description: 'Booking-only detail',
+          archivedAt: item.status === 'archived' ? new Date() : null,
+        })),
+      ),
+    );
+    const query = encodeURIComponent(` ${marker.toLowerCase()} `);
+    expect(await listServices('inventoryReader', `?q=${query}`)).toEqual({
+      items,
+      nextCursor: null,
+    });
+  });
+
+  it('returns an empty page for no matches and accepts a 120-character query after trimming', async () => {
+    const query = encodeURIComponent(` ${'x'.repeat(120)} `);
+    expect(await listServices('inventoryReader', `?q=${query}`)).toEqual({
+      items: [],
+      nextCursor: null,
+    });
+  });
+
+  it.each([
+    ['q too long', `q=${'x'.repeat(121)}`],
+    ['malformed cursor', 'cursor=not-a-uuid'],
+    ['zero limit', 'limit=0'],
+    ['limit over 50', 'limit=51'],
+    ['fractional limit', 'limit=1.5'],
+  ])('rejects %s with 400', async (_, query) => {
+    expect(codeOf(await call('inventoryReader', 'GET', `${ROOT}?${query}`))).toBe(
+      '400 BAD_REQUEST',
+    );
+  });
+
+  it('defaults to at most 50 services and paginates stably by UUID with the last returned id as cursor', async () => {
+    const marker = `Selector-page-${suffix()}`;
+    const ids = Array.from({ length: 51 }, () => uuidv7()).sort();
+    await withTenant(ta, (tx) =>
+      tx.insert(services).values(
+        [...ids].reverse().map((id, index) => ({
+          id,
+          tenantId: ta,
+          name: `${marker} ${index}`,
+          durationMinutes: 60,
+        })),
+      ),
+    );
+    const query = `?q=${marker}`;
+    const first = await listServices('inventoryReader', query);
+    expect(first.items.map((item) => item.id)).toEqual(ids.slice(0, 50));
+    expect(first.nextCursor).toBe(ids[49]);
+    const second = await listServices('inventoryReader', `${query}&cursor=${first.nextCursor}`);
+    expect(second.items.map((item) => item.id)).toEqual(ids.slice(50));
+    expect(second.nextCursor).toBeNull();
+    expect(await listServices('inventoryReader', `${query}&limit=50`)).toEqual(first);
+    const single = await listServices('inventoryReader', `${query}&limit=1`);
+    expect(single.items.map((item) => item.id)).toEqual(ids.slice(0, 1));
+    expect(single.nextCursor).toBe(ids[0]);
+  });
 });
 
 describe('service material norms', () => {

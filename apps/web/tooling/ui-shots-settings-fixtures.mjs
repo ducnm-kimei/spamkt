@@ -8,6 +8,7 @@ export const SETTINGS_FIXTURE_PATTERNS = [
   '**/api/services**',
   '**/api/branches/*/services',
   '**/api/branches/*/resources',
+  '**/api/inventory/**',
 ];
 
 /** @param {string} suffix */
@@ -139,6 +140,44 @@ export function settingsFixture(path, method) {
 
   if (branchMatch?.[2] === 'services' || branchMatch?.[2] === 'resources') {
     return appointmentsFixture(path, method);
+  }
+  if (method === 'GET') {
+    if (url.pathname === '/api/inventory/warehouses') {
+      return { status: 200, body: { items: [], nextCursor: null } };
+    }
+    if (url.pathname === '/api/inventory/services') {
+      const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+      const cursor = url.searchParams.get('cursor') ?? '';
+      const limit = Math.min(50, Number(url.searchParams.get('limit') ?? 50));
+      const found = services.filter(
+        (service) => service.name.toLowerCase().includes(q) && service.id > cursor,
+      );
+      const items = found.slice(0, limit).map(({ id, name, status }) => ({ id, name, status }));
+      return {
+        status: 200,
+        body: { items, nextCursor: found.length > limit ? (items.at(-1)?.id ?? null) : null },
+      };
+    }
+    const norms = /^\/api\/inventory\/services\/([^/]+)\/norms$/.exec(url.pathname);
+    if (norms && services.some((service) => service.id === norms[1])) {
+      return {
+        status: 200,
+        body: {
+          serviceId: norms[1],
+          version: 1,
+          lines: [
+            {
+              productId: id('c541'),
+              productCode: 'VT-001',
+              productName: 'Serum phục hồi',
+              productStatus: 'active',
+              baseUnit: 'ml',
+              quantity: '5.000',
+            },
+          ],
+        },
+      };
+    }
   }
   if (method !== 'GET') return { status: 409, body: { code: 'UI_SHOTS_READ_ONLY' } };
 

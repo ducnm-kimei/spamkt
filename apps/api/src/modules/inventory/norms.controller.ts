@@ -1,10 +1,11 @@
-import { Controller, Get, Header, Inject, Param, Put, Req } from '@nestjs/common';
+import { Controller, Get, Header, Inject, Param, Put, Query, Req } from '@nestjs/common';
 import {
   ApiBody,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
   ApiProperty,
+  ApiQuery,
   ApiTags,
 } from '@nestjs/swagger';
 import * as shared from '@spamkt/shared';
@@ -17,6 +18,16 @@ import { scopeAccessOf } from '../rbac/permission.guard.js';
 import { NormsService } from './norms.service.js';
 
 type NormLine = shared.NormSet['lines'][number];
+
+class InventoryServiceDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ maxLength: 120 }) name!: string;
+  @ApiProperty({ enum: ['active', 'archived'] }) status!: 'active' | 'archived';
+}
+class InventoryServicesDto {
+  @ApiProperty({ type: [InventoryServiceDto] }) items!: InventoryServiceDto[];
+  @ApiProperty({ type: String, format: 'uuid', nullable: true }) nextCursor!: string | null;
+}
 
 class NormLineDto implements NormLine {
   @ApiProperty({ format: 'uuid' }) productId!: string;
@@ -61,13 +72,29 @@ class PutNormSetBodyDto {
 
 const SERVICE_ID = { name: 'serviceId', schema: { type: 'string', format: 'uuid' } } as const;
 const DENIED = 'PERMISSION_DENIED or INVENTORY_DISABLED; writes require inventory.manage all.';
+const LIMIT = { type: 'integer', minimum: 1, maximum: 50, default: 50 } as const;
 
 @ApiTags('inventory')
-@Controller('inventory/services/:serviceId/norms')
+@Controller('inventory/services')
 export class NormsController {
   constructor(@Inject(NormsService) private readonly svc: NormsService) {}
 
   @Get()
+  @Authenticated()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'listInventoryServices' })
+  @ApiQuery({ name: 'q', required: false, schema: { type: 'string', maxLength: 120 } })
+  @ApiQuery({ name: 'cursor', required: false, schema: { type: 'string', format: 'uuid' } })
+  @ApiQuery({ name: 'limit', required: false, schema: LIMIT })
+  @ApiOkResponse({ type: InventoryServicesDto })
+  @ApiProblemResponse(400, 'BAD_REQUEST: invalid query.')
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, DENIED)
+  list(@Req() req: Request, @Query() query: unknown) {
+    return guarded(this.svc.list(actorOf(req), query));
+  }
+
+  @Get(':serviceId/norms')
   @Authenticated()
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ operationId: 'getServiceNorms' })
@@ -80,7 +107,7 @@ export class NormsController {
     return guarded(this.svc.get(actorOf(req), serviceId));
   }
 
-  @Put()
+  @Put(':serviceId/norms')
   @RequirePermission('inventory.manage')
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ operationId: 'putServiceNorms', summary: 'Replace the service norm set.' })

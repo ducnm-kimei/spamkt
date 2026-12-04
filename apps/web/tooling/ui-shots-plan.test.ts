@@ -21,7 +21,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(356); // 336 existing shots + 20 customer-flow shots (S7-21b).
+    expect(shots).toHaveLength(364); // 356 existing shots + 8 inventory recipe shots (S8-16a).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -46,6 +46,29 @@ describe('ui-shots planner', () => {
     });
     expect(route?.productPath).toBe(`/dat-lich/${BOOKING_FIXTURE_TOKEN}`);
     expect(route?.productPath).toMatch(/\/dat-lich\/[A-Za-z0-9_-]{43}$/);
+  });
+
+  it('plans inventory recipes with settings fixtures in all four product and demo variants', () => {
+    expect(routes.find((route) => route.id === 'kho-dinh-muc')).toMatchObject({
+      productPath: '/kho/dinh-muc',
+      demoHash: '#/inventory',
+      auth: 'tenant',
+      fixture: 'settings',
+      steps: [{ side: 'demo', role: 'button', name: '^Dịch vụ' }],
+    });
+    const shots = planShots(parseArgs(['--routes', 'kho-dinh-muc', '--require-auth'], credentials));
+    expect(shots).toHaveLength(8);
+    for (const side of ['product', 'demo']) {
+      expect(
+        shots.filter((shot) => shot.side === side).map((shot) => [shot.width, shot.mode]),
+      ).toEqual([
+        [1280, 'light'],
+        [1280, 'dark'],
+        [390, 'light'],
+        [390, 'dark'],
+      ]);
+    }
+    expect(shots.every((shot) => !shot.skipped)).toBe(true);
   });
 
   it('plans shared booking steps through time, information and thank-you', () => {
@@ -228,6 +251,7 @@ describe('ui-shots planner', () => {
           'inbox-panel',
           'inbox-appointments',
           'cai-dat-dat-lich',
+          'kho-dinh-muc',
           'dat-lich',
           'dat-lich-gio',
           'dat-lich-thong-tin',
