@@ -10,6 +10,7 @@ fails=0; check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails
 cd "$T" || exit 1; mkdir -p .cook2/S9 runner
 cat > fake-opencode <<'F'
 #!/usr/bin/env bash
+if [ "${1:-}" = session ]; then echo "$*" >> "$FAKE_DEL"; exit 0; fi
 echo "$*" > "$FAKE_ARGS"; echo "key=${THIRDPARTY_API_KEY:-} model=${COOK2_OC_MODEL:-} full=${COOK2_FULL_OC:-} impl=${COOK2_IMPLEMENTER:-}" >> "$FAKE_ARGS"
 printf '%s\n' "${OPENCODE_CONFIG_CONTENT:-}" > "$FAKE_CFG"
 echo '{"type":"text","sessionID":"ses_testsession1","part":{"text":"working"}}'
@@ -17,7 +18,7 @@ sleep "${FAKE_SLEEP:-0}"
 echo '{"type":"text","sessionID":"ses_testsession1","part":{"text":"all good\nCOOK_RESULT: stopped"}}'
 F
 chmod +x fake-opencode; echo "THIRDPARTY_API_KEY=k-test" > oc.env
-export COOK2_OC_BIN="$T/fake-opencode" COOK2_OC_ENV="$T/oc.env" FAKE_ARGS="$T/args" FAKE_CFG="$T/cfg"
+export COOK2_OC_BIN="$T/fake-opencode" COOK2_OC_ENV="$T/oc.env" FAKE_ARGS="$T/args" FAKE_CFG="$T/cfg" FAKE_DEL="$T/deleted"
 TARGET=S9 DIR="$T/runner" SRC="$SRC"; ORCH=opencode IMPL=opencode
 IMPL_FILE=.cook2/S9/implementer OC_MODEL_FILE=.cook2/S9/oc-model ORCH_FILE=.cook2/S9/orchestrator FALLBACK_FILE=.cook2/S9/fallback
 log() { :; }; notify() { :; }
@@ -70,6 +71,23 @@ child=$(pgrep -P "$(cat "$DIR/oc/$s3.pid")" | head -1)
 cook2_oc_stop "$T" S9 >/dev/null; sleep 1
 check "cook2_oc_stop ends that session's whole group and leaves the others alone" '[ "$(oc_field "$s3" status)" = idle ] && { [ -z "$child" ] || ! kill -0 "$child" 2>/dev/null; } && [ "$(oc_field "$s4" status)" = busy ] && kill -0 "$stray"'
 oc_close "$s4"; kill "$stray" 2>/dev/null
+
+# finished sessions leave OpenCode's store (owner 05/12/2026)
+: > "$T/deleted"
+FAKE_SLEEP=30 oc_start "busy"; sbusy=$SHORT; sleep 1
+mkdir -p "$DIR/oc"; echo '{"type":"text","sessionID":"ses_ended1","part":{"text":"x"}}' > "$DIR/oc/oc-100.jsonl"; echo 999999 > "$DIR/oc/oc-100.pid"
+echo '{"phase":"S9-01b"}' > .cook2/S9/state.json
+echo ses_oldphase > .cook2/S9/opencode-S9-01a.session; echo ses_curphase > .cook2/S9/opencode-S9-01b.session
+echo ses_cursub > .cook2/S9/opencode-S9-01b-s2.session; echo ses_stale1 > .cook2/S9/opencode-S9-01b.session.stale-ses_st
+oc_sweep
+check "oc_sweep deletes an ended orchestrator session, an older phase and a stale implementer session" 'grep -qx "session delete ses_ended1" "$T/deleted" && grep -qx "session delete ses_oldphase" "$T/deleted" && grep -qx "session delete ses_stale1" "$T/deleted"'
+check "oc_sweep keeps a running session and the current phase and its sub-steps" '! grep -q "ses_curphase\|ses_cursub" "$T/deleted" && [ ! -e "$DIR/oc/$sbusy.deleted" ] && [ "$(oc_field "$sbusy" status)" = busy ]'
+n=$(wc -l < "$T/deleted"); oc_sweep
+check "oc_sweep deletes each session once" '[ "$(wc -l < "$T/deleted")" = "$n" ]'
+: > "$T/deleted"; echo '{"type":"text","sessionID":"ses_kept","part":{"text":"x"}}' > "$DIR/oc/oc-101.jsonl"
+COOK2_OC_KEEP_SESSIONS=1 oc_sweep
+check "COOK2_OC_KEEP_SESSIONS=1 keeps every session" '[ ! -s "$T/deleted" ]'
+oc_close "$sbusy"; rm -f .cook2/S9/state.json
 
 # fallback expiry
 echo opencode > .cook2/S9/orchestrator; echo opencode > .cook2/S9/implementer; echo "$(( $(date +%s) + 3600 )) claude" > .cook2/S9/fallback

@@ -557,7 +557,11 @@ LANE_CLOSED="" NO_LANE_CLOSE=""
 close_lane() { # $1 done|stopped
   [ -n "${COOK2_LANE_OF:-}" ] || return 0
   LANE_CLOSED=1
-  case "$SHORT" in oc-*) oc_close "$SHORT" ;; esac   # an OpenCode orchestrator is no Claude session: lane-close cannot stop it by cwd
+  case "$SHORT" in oc-*)   # an OpenCode orchestrator is no Claude session: lane-close cannot stop it by cwd
+    oc_close "$SHORT"
+    for _i in 1 2 3 4 5 6 7 8 9 10; do oc_alive "$SHORT" || break; sleep 1; done
+    oc_sweep ;;             # the lane's sessions leave OpenCode's store with the lane (owner 05/12/2026)
+  esac
   wake_stop
   record_usage "lane $1"
   cleanup_leftovers
@@ -573,6 +577,7 @@ on_exit() {
   if [ -n "${COOK2_LANE_OF:-}" ] && [ -z "$LANE_CLOSED$NO_LANE_CLOSE" ]; then close_lane stopped; return; fi
   [ -n "$LANE_CLOSED" ] && return
   close_session "runner exit"
+  case "$SHORT" in oc-*) for _i in 1 2 3 4 5 6 7 8 9 10; do oc_alive "$SHORT" || break; sleep 1; done; oc_sweep ;; esac
   cleanup_leftovers
   stack_stop
   rm -rf "$LOCK"
