@@ -3023,6 +3023,24 @@
         "restored": "Đã mở lại sản phẩm."
       }
     },
+    "norms": {
+      "title": "Định mức dịch vụ",
+      "description": "Vật tư tiêu hao cho một lần thực hiện dịch vụ.",
+      "services": "Dịch vụ",
+      "search": "Tìm dịch vụ",
+      "catalog": "Danh sách dịch vụ",
+      "materials": "Vật tư theo định mức",
+      "quantity": "Định lượng",
+      "archived": "Đã lưu trữ",
+      "loading": "Đang tải…",
+      "retry": "Thử lại",
+      "more": "Xem thêm",
+      "settings": "Cài đặt dịch vụ",
+      "empty": "Chưa có dịch vụ",
+      "noMatches": "Không có dịch vụ phù hợp.",
+      "choose": "Chọn dịch vụ để xem định mức.",
+      "noNorms": "Chưa có định mức cho dịch vụ này."
+    },
     "stock": {
       "caption": "Danh sách tồn kho",
       "loading": "Đang tải tồn kho…",
