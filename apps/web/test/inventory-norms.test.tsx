@@ -253,7 +253,7 @@ describe('inventory recipe reading', () => {
     ['active', 'archived'],
     ['archived', 'active'],
   ] as const)(
-    '#1497 updates the selected service name and badge on matching refetch (%s to %s)',
+    'issue 1497 updates the selected service name and badge on matching refetch (%s to %s)',
     async (initialStatus, freshStatus) => {
       let selectedService = { ...b, status: initialStatus };
       const calls = api((call) => {
