@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
+import { normSetSchema } from '@spamkt/shared';
 import type { components } from '../lib/api/schema';
 import { appointmentsFixture } from './ui-shots-appointments-fixtures.mjs';
 import { SETTINGS_FIXTURE_PATTERNS, settingsFixture } from './ui-shots-settings-fixtures.mjs';
@@ -87,6 +88,9 @@ describe('ui-shots settings fixture', () => {
     ['/api/tenant/booking', 'PATCH'],
     [branchPath(firstId, 'booking-settings'), 'PUT'],
     ['/api/services', 'POST'],
+    ['/api/inventory/services', 'POST'],
+    ['/api/inventory/services/0199f000-0000-7000-8000-00000000c511/norms', 'PUT'],
+    ['/api/inventory/warehouses', 'DELETE'],
   ])('rejects non-GET requests with a fixed read-only response: %s %s', (path, method) => {
     expect(settingsFixture(path, method)).toEqual({
       status: 409,
@@ -106,7 +110,63 @@ describe('ui-shots settings fixture', () => {
       '**/api/services**',
       '**/api/branches/*/services',
       '**/api/branches/*/resources',
+      '**/api/inventory/**',
     ]);
+  });
+
+  it('returns only inventory service fields with search, archived status and UUID pagination', () => {
+    const first = settingsFixture('/api/inventory/services?limit=1', 'GET');
+    assert(first, 'Expected inventory services fixture');
+    expect(first.status).toBe(200);
+    const body = first.body as Dto['InventoryServicesDto'];
+    expect(body).toEqual({
+      items: [
+        {
+          id: '0199f000-0000-7000-8000-00000000c511',
+          name: 'Chăm sóc da cơ bản',
+          status: 'active',
+        },
+      ],
+      nextCursor: '0199f000-0000-7000-8000-00000000c511',
+    });
+    const rest = settingsFixture(`/api/inventory/services?cursor=${body.nextCursor}`, 'GET');
+    assert(rest, 'Expected next inventory services page');
+    const remaining = rest.body as Dto['InventoryServicesDto'];
+    expect(remaining.items).toHaveLength(3);
+    expect(remaining.items.at(-1)?.status).toBe('archived');
+    expect(remaining.nextCursor).toBeNull();
+    const searched = settingsFixture(
+      `/api/inventory/services?q=${encodeURIComponent(' DA NÂNG CAO ')}`,
+      'GET',
+    );
+    assert(searched, 'Expected filtered inventory services fixture');
+    expect((searched.body as Dto['InventoryServicesDto']).items).toEqual([
+      {
+        id: '0199f000-0000-7000-8000-00000000c514',
+        name: 'Chăm sóc da nâng cao',
+        status: 'archived',
+      },
+    ]);
+  });
+
+  it('provides deterministic API-shaped recipes and the inventory availability probe', () => {
+    const path = '/api/inventory/services/0199f000-0000-7000-8000-00000000c511/norms';
+    const recipe = settingsFixture(path, 'GET');
+    assert(recipe, 'Expected inventory recipe fixture');
+    expect(recipe.status).toBe(200);
+    expect(normSetSchema.parse(recipe.body)).toMatchObject({
+      serviceId: '0199f000-0000-7000-8000-00000000c511',
+      version: 1,
+      lines: [expect.objectContaining({ productName: 'Serum phục hồi', quantity: '5.000' })],
+    });
+    expect(settingsFixture(path, 'GET')).toEqual(recipe);
+    expect(settingsFixture('/api/inventory/warehouses?limit=1', 'GET')).toEqual({
+      status: 200,
+      body: { items: [], nextCursor: null },
+    });
+    const missing = settingsFixture('/api/inventory/services/missing/norms', 'GET');
+    assert(missing, 'Expected missing inventory recipe response');
+    expect(missing.status).toBe(404);
   });
 
   it('contains no unmasked phone numbers in fixture responses', () => {
