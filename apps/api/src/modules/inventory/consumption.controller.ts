@@ -21,6 +21,8 @@ import {
   type SchemaObject,
 } from '@nestjs/swagger';
 import {
+  consumptionAvailabilitySchema,
+  consumptionDeductionSchema,
   consumptionOptionsSchema,
   stockConsumptionBodySchema,
   stockDocumentSchema,
@@ -29,7 +31,7 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { guarded } from '../../platform/http/request.js';
 import { ApiProblemResponse } from '../../platform/openapi/dto.js';
-import { RequirePermission } from '../../platform/security/route-access.js';
+import { Authenticated, RequirePermission } from '../../platform/security/route-access.js';
 import { actorOf, auditContextOf } from '../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../rbac/permission.guard.js';
 import { ConsumptionService } from './consumption.service.js';
@@ -38,6 +40,40 @@ import { ConsumptionService } from './consumption.service.js';
 @Controller('inventory/appointments')
 export class ConsumptionController {
   constructor(@Inject(ConsumptionService) private readonly service: ConsumptionService) {}
+
+  @Get('availability')
+  @RequirePermission('inventory.consume')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'getConsumptionAvailability' })
+  @ApiOkResponse({
+    schema: z.toJSONSchema(consumptionAvailabilitySchema, {
+      target: 'openapi-3.0',
+    }) as unknown as SchemaObject,
+  })
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'PERMISSION_DENIED or INVENTORY_DISABLED.')
+  availability(@Req() req: Request) {
+    scopeAccessOf(req, 'inventory.consume');
+    return guarded(this.service.availability(actorOf(req)));
+  }
+
+  @Get(':appointmentId/deduction')
+  @Authenticated()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'getAppointmentDeduction' })
+  @ApiParam({ name: 'appointmentId', schema: { type: 'string', format: 'uuid' } })
+  @ApiOkResponse({
+    schema: z.toJSONSchema(consumptionDeductionSchema, {
+      target: 'openapi-3.0',
+    }) as unknown as SchemaObject,
+  })
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'PERMISSION_DENIED or INVENTORY_DISABLED.')
+  @ApiProblemResponse(404, 'NOT_FOUND: malformed, missing, foreign or uncovered appointment.')
+  @ApiProblemResponse(409, 'APPOINTMENT_NOT_IN_SERVICE: consume-only access outside service.')
+  deduction(@Req() req: Request, @Param('appointmentId') id: string) {
+    return guarded(this.service.deduction(actorOf(req), id));
+  }
 
   @Post(':appointmentId/consumption')
   @RequirePermission('inventory.consume')
