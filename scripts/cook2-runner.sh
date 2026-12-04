@@ -261,9 +261,13 @@ wait_for_network() {
 # contain the literal string, and the session may print them.
 cook_result() { # $1 file with stripped output → prints done|stopped or nothing
   # Last 15 non-empty lines; the marker may carry markup/prefix (⏺, *, `) but nothing meaningful after it,
-  # which rejects the skill's own text ("`COOK_RESULT: done`: hết task…").
+  # which rejects the skill's own text ("`COOK_RESULT: done`: hết task…"). One exception: a note after a spaced dash
+  # ("COOK_RESULT: stopped — luồng đang chạy: S8-17", the habit of full OpenCode sessions, 04/12/2026), which the
+  # runner counted as an abnormal end until the third one stopped the leader: only for a marker that opens its line
+  # (⏺ or ** bold allowed; no backtick, no list marker - or *) and a note without backticks, so a line explaining the rule is not taken.
   grep -v '^[[:space:]]*$' "$1" | tail -n 15 \
-    | sed -nE 's/^[^[:alnum:]]*COOK_RESULT: (done|stopped)[`*_.[:space:]]*$/\1/p' | tail -1
+    | sed -nE -e 's/^[^[:alnum:]]*COOK_RESULT: (done|stopped)[`*_.[:space:]]*$/\1/p' \
+        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? (—|–|-) [^`]*$/\3/p' | tail -1
 }
 
 # Every session starts fresh: state lives in .cook2/<target>/state.json, so a new session costs about 35k
