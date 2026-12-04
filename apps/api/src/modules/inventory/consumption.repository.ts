@@ -1,8 +1,32 @@
 // S8-09: options stay within the located appointment's branch and service, under tenant RLS.
-import type { ConsumptionOptions } from '@spamkt/shared';
+import type { ConsumptionDeduction, ConsumptionOptions } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { rowsOf } from './inventory-access.js';
+
+/** Called only after a scoped appointment lookup, in the same tenant transaction. */
+export async function readDeductionStatus(tx: Tx, appointmentId: string) {
+  const [row] = await rowsOf<{ status: ConsumptionDeduction['status'] }>(
+    tx,
+    sql`SELECT CASE
+      WHEN NOT coalesce((SELECT auto_deduct_enabled FROM inventory_settings
+        WHERE tenant_id = current_setting('app.tenant_id')::uuid), false) THEN 'off'
+      WHEN EXISTS (
+        SELECT 1 FROM stock_pending_issues i
+        WHERE i.appointment_id = ${appointmentId}::uuid
+          AND NOT EXISTS (SELECT 1 FROM stock_pending_issue_resolutions r
+            WHERE r.tenant_id = i.tenant_id AND r.pending_issue_id = i.id)
+      ) THEN 'pending'
+      WHEN EXISTS (
+        SELECT 1 FROM stock_documents d
+        JOIN stock_movements m ON m.tenant_id = d.tenant_id AND m.document_id = d.id
+        WHERE d.appointment_id = ${appointmentId}::uuid
+          AND d.source IN ('auto_deduct', 'auto_retry')
+      ) THEN 'deducted'
+      ELSE 'none' END AS status`,
+  );
+  return row!.status;
+}
 
 export async function findBranchWarehouse(tx: Tx, id: string, branchId: string) {
   return (

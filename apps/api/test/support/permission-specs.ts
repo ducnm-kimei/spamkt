@@ -745,6 +745,18 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     kind: 'none',
     anyOf: ['booking.settings', 'appointment.view', 'appointment.create'],
   },
+  'GET /inventory/appointments/availability': {
+    kind: 'none',
+    anyOf: ['inventory.consume'],
+    note: 'Capability only, with a fresh service permission and plan gate; consume-only and revocation cases: test/inventory/consumption-availability-http.test.ts.',
+  },
+  'GET /inventory/appointments/:appointmentId/deduction': {
+    kind: 'none',
+    anyOf: ['inventory.consume', 'inventory.view', 'inventory.manage'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Authenticated route with a service-level any-of gate; literal :appointmentId is malformed. Separate reader coverage, performer scope, in-service status, revocation and tenant cases: test/inventory/consumption-deduction-http.test.ts.',
+  },
   'GET /inventory/appointments/:appointmentId/consumption-options': {
     kind: 'none',
     anyOf: ['inventory.consume'],
