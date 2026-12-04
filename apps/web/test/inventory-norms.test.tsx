@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { useState, useSyncExternalStore } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useState, useSyncExternalStore, type ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Page from '../app/(main)/(app)/kho/dinh-muc/page';
+import { NormFormDialog } from '../components/inventory/norm-form-dialog';
 import { useAuthSession } from '../lib/auth/auth-provider';
 import type { AuthSession } from '../lib/auth/session';
 import type { Me } from '../lib/auth/use-me';
@@ -13,6 +14,8 @@ import {
   useCurrentInventoryContext,
   useNormProducts,
   usePutServiceNorms,
+  type InventoryService,
+  type NormSet,
   type CurrentContextGuard,
   type PutNormSetBody,
   type ServiceNormMutationCallbacks,
@@ -23,6 +26,7 @@ import {
   mockApi,
   ownerMe,
   problem,
+  polyfillDialog,
   renderScreen,
   uid,
   type Call,
@@ -91,6 +95,22 @@ const serum = {
 const mask = { ...serum, id: uid(52), code: 'VT-002', name: 'Mặt nạ dưỡng ẩm' };
 const emptyProducts = { items: [], nextCursor: null };
 const mutationCallbacks = () => ({ onSuccess: vi.fn(), onError: vi.fn(), onSettled: vi.fn() });
+const service: InventoryService = { id: a.id, name: a.name, status: 'active' };
+const emptyNormSet = (version = 0): NormSet => ({ serviceId: a.id, version, lines: [] });
+const oneLineNormSet = (product = serum, version = 0, quantity = '5.000'): NormSet => ({
+  serviceId: a.id,
+  version,
+  lines: [
+    {
+      productId: product.id,
+      productCode: product.code,
+      productName: product.name,
+      productStatus: product.status as 'active' | 'archived',
+      baseUnit: product.baseUnit,
+      quantity,
+    },
+  ],
+});
 const delayedContexts = [
   ['identity', 'success'],
   ['identity', 'error'],
@@ -783,4 +803,423 @@ describe('inventory norm product hooks', () => {
       expect(calls.filter((call) => call.path === '/inventory/products')).toHaveLength(2);
     },
   );
+});
+
+describe('standalone inventory norm editor', () => {
+  type DialogHarnessProps = {
+    initialNorms?: NormSet;
+    onOpenChange?: (open: boolean) => void;
+    onSaved?: (saved: NormSet) => void;
+    onAccessError?: (error: unknown) => void;
+    authorizeWrite?: () => Promise<boolean>;
+    serviceMetadata?: InventoryService;
+  };
+
+  function DialogHarness({
+    initialNorms = emptyNormSet(),
+    onOpenChange = vi.fn(),
+    onSaved = vi.fn(),
+    onAccessError = vi.fn(),
+    authorizeWrite = vi.fn(async () => true),
+    serviceMetadata = service,
+  }: DialogHarnessProps) {
+    const session = useAuthSession();
+    const generation = useSyncExternalStore(session.subscribe, () => session.identityGeneration());
+    const guard = useCurrentInventoryContext(generation, serviceMetadata.id);
+    return (
+      <NormFormDialog
+        open
+        service={serviceMetadata}
+        initialNorms={initialNorms}
+        guard={guard}
+        onOpenChange={onOpenChange}
+        onSaved={onSaved}
+        onAccessError={onAccessError}
+        authorizeWrite={authorizeWrite}
+      />
+    );
+  }
+
+  const renderEditor = (ui: ReactNode, queryClient = client()) => renderScreen(ui, queryClient);
+
+  function renderDialog(initialProps: DialogHarnessProps = {}, queryClient = client()) {
+    let setDialogProps!: (props: DialogHarnessProps) => void;
+    function StatefulDialogHarness() {
+      const [props, setProps] = useState(initialProps);
+      setDialogProps = setProps;
+      return <DialogHarness {...props} />;
+    }
+
+    const view = renderEditor(<StatefulDialogHarness />, queryClient);
+    return {
+      ...view,
+      update: (props: DialogHarnessProps) => act(() => setDialogProps(props)),
+    };
+  }
+
+  beforeEach(() => polyfillDialog());
+
+  it('saves the complete version-zero set and normalizes comma quantities without float arithmetic', async () => {
+    const existingMask = { ...mask };
+    const initial = {
+      ...oneLineNormSet(serum, 0, '5.000'),
+      lines: [
+        ...oneLineNormSet(serum, 0, '5.000').lines,
+        {
+          productId: existingMask.id,
+          productCode: existingMask.code,
+          productName: existingMask.name,
+          productStatus: 'active' as const,
+          baseUnit: existingMask.baseUnit,
+          quantity: '1.250',
+        },
+      ],
+    };
+    const saved = { ...initial, version: 1 };
+    const calls = api((call) => {
+      if (call.path === '/inventory/products') return json(emptyProducts);
+      if (call.path === normPath(a.id) && call.method === 'GET') return json(initial);
+      if (call.path === normPath(a.id) && call.method === 'PUT') return json(saved);
+      return undefined;
+    });
+    const onSaved = vi.fn();
+    renderEditor(<DialogHarness initialNorms={initial} onSaved={onSaved} />);
+
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Số lượng vật tư 1' }), {
+      target: { value: '12,34' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu định mức' }));
+
+    await waitFor(() => expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1));
+    expect(calls.find((call) => call.method === 'PUT')?.body).toEqual({
+      expectedVersion: 0,
+      lines: [
+        { productId: serum.id, quantity: '12.340' },
+        { productId: mask.id, quantity: '1.250' },
+      ],
+    });
+    expect(onSaved).toHaveBeenCalledWith(saved);
+  });
+
+  it('adds and removes rows, searches products, and selects a product from page two', async () => {
+    const cursor = 'products/page-2';
+    const calls = api((call) => {
+      if (call.path === '/inventory/products') {
+        const query = new URLSearchParams(call.search);
+        return json(
+          query.has('cursor')
+            ? { items: [mask], nextCursor: null }
+            : {
+                items: [serum],
+                nextCursor: cursor,
+              },
+        );
+      }
+      if (call.path === normPath(a.id)) return json(oneLineNormSet());
+      return undefined;
+    });
+    renderEditor(<DialogHarness initialNorms={oneLineNormSet()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Thêm vật tư' }));
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Tìm vật tư' }), {
+      target: { value: 'mặt nạ' },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Xem thêm vật tư' }));
+    fireEvent.click(await screen.findByRole('option', { name: /Mặt nạ dưỡng ẩm/ }));
+
+    expect(screen.getByRole('button', { name: 'Vật tư dòng 2: Mặt nạ dưỡng ẩm' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Vật tư dòng 2: Mặt nạ dưỡng ẩm' }));
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Tìm vật tư' }), {
+      target: { value: 'không có kết quả' },
+    });
+    expect(screen.getByRole('button', { name: 'Vật tư dòng 2: Mặt nạ dưỡng ẩm' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Vật tư dòng 2: Mặt nạ dưỡng ẩm' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Xóa dòng vật tư 1' }));
+    expect(screen.getByRole('button', { name: 'Vật tư dòng 1: Mặt nạ dưỡng ẩm' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Xóa dòng vật tư 2' })).toBeNull();
+    expect(calls.some((call) => new URLSearchParams(call.search).get('cursor') === cursor)).toBe(
+      true,
+    );
+  });
+
+  it('keeps archived historical rows visible until explicit removal', async () => {
+    const archived = { ...serum, status: 'archived' as const };
+    const calls = api((call) =>
+      call.path === '/inventory/products'
+        ? json(emptyProducts)
+        : call.path === normPath(a.id)
+          ? json(oneLineNormSet(archived))
+          : undefined,
+    );
+    renderEditor(<DialogHarness initialNorms={oneLineNormSet(archived)} />);
+
+    expect(
+      await screen.findByText('Vật tư đã lưu trữ; hãy thay thế hoặc xóa dòng này.'),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole('button', { name: 'Vật tư dòng 1: Serum phục hồi' })
+        .textContent?.includes('Serum phục hồi · ml'),
+    ).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Xóa dòng vật tư 1' }));
+    expect(screen.queryByRole('button', { name: 'Vật tư dòng 1: Serum phục hồi' })).toBeNull();
+    expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(0);
+  });
+
+  it('requires an explicit confirmation before saving an empty whole-set clear', async () => {
+    const calls = api((call) => {
+      if (call.path === '/inventory/products') return json(emptyProducts);
+      if (call.path === normPath(a.id) && call.method === 'GET') return json(emptyNormSet());
+      if (call.path === normPath(a.id) && call.method === 'PUT') return json(emptyNormSet(1));
+      return undefined;
+    });
+    renderEditor(<DialogHarness />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Lưu định mức' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Xác nhận xóa toàn bộ định mức',
+    );
+    expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận xóa toàn bộ' }));
+    await waitFor(() => expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1));
+    expect(calls.find((call) => call.method === 'PUT')?.body).toEqual({
+      expectedVersion: 0,
+      lines: [],
+    });
+  });
+
+  it('focuses an invalid quantity and never sends a PUT', async () => {
+    const calls = api((call) =>
+      call.path === '/inventory/products'
+        ? json(emptyProducts)
+        : call.path === normPath(a.id)
+          ? json(oneLineNormSet())
+          : undefined,
+    );
+    renderEditor(<DialogHarness initialNorms={oneLineNormSet()} />);
+    const quantity = await screen.findByRole('textbox', { name: 'Số lượng vật tư 1' });
+    fireEvent.change(quantity, { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu định mức' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Số lượng phải lớn hơn 0');
+    expect(document.activeElement).toBe(quantity);
+    expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(0);
+  });
+
+  it('locks rapid duplicate submissions to one PUT', async () => {
+    const pending = deferredResponse();
+    const calls = api((call) => {
+      if (call.path === '/inventory/products') return json(emptyProducts);
+      if (call.path === normPath(a.id) && call.method === 'GET') return json(oneLineNormSet());
+      if (call.path === normPath(a.id) && call.method === 'PUT') return pending.promise;
+      return undefined;
+    });
+    renderEditor(<DialogHarness initialNorms={oneLineNormSet()} />);
+    const save = await screen.findByRole('button', { name: 'Lưu định mức' });
+    fireEvent.click(save);
+    fireEvent.click(save);
+    await waitFor(() => expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1));
+    await act(async () => pending.resolve(json(oneLineNormSet(serum, 1))));
+    expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1);
+  });
+
+  it('rechecks write authorization before PUT and closes through the parent when it is denied', async () => {
+    const calls = api((call) =>
+      call.path === '/inventory/products'
+        ? json(emptyProducts)
+        : call.path === normPath(a.id)
+          ? json(oneLineNormSet())
+          : undefined,
+    );
+    const onOpenChange = vi.fn();
+    const authorizeWrite = vi.fn(async () => false);
+    renderEditor(
+      <DialogHarness
+        initialNorms={oneLineNormSet()}
+        onOpenChange={onOpenChange}
+        authorizeWrite={authorizeWrite}
+      />,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Lưu định mức' }));
+
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(authorizeWrite).toHaveBeenCalledTimes(1);
+    expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(0);
+  });
+
+  it('routes a current 403 through access handling without a generic form error', async () => {
+    const calls = api((call) => {
+      if (call.path === '/inventory/products') return json(emptyProducts);
+      if (call.path === normPath(a.id) && call.method === 'GET') return json(oneLineNormSet());
+      if (call.path === normPath(a.id) && call.method === 'PUT')
+        return problem(403, 'PERMISSION_DENIED');
+      return undefined;
+    });
+    const onOpenChange = vi.fn();
+    const onAccessError = vi.fn();
+    renderEditor(
+      <DialogHarness
+        initialNorms={oneLineNormSet()}
+        onOpenChange={onOpenChange}
+        onAccessError={onAccessError}
+      />,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Lưu định mức' }));
+
+    await waitFor(() => expect(onAccessError).toHaveBeenCalledTimes(1));
+    expect(onAccessError.mock.calls[0]?.[0]).toMatchObject({ status: 403 });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1);
+  });
+
+  it('puts keep-editing first in the dirty close confirmation', async () => {
+    api((call) =>
+      call.path === '/inventory/products'
+        ? json(emptyProducts)
+        : call.path === normPath(a.id)
+          ? json(oneLineNormSet())
+          : undefined,
+    );
+    const onOpenChange = vi.fn();
+    renderEditor(<DialogHarness initialNorms={oneLineNormSet()} onOpenChange={onOpenChange} />);
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Số lượng vật tư 1' }), {
+      target: { value: '6.000' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Hủy' }));
+
+    const keepEditing = await screen.findByRole('button', { name: 'Tiếp tục chỉnh sửa' });
+    const discard = screen.getByRole('button', { name: 'Bỏ thay đổi' });
+    expect(
+      keepEditing.compareDocumentPosition(discard) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(document.activeElement).toBe(keepEditing);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    fireEvent.click(keepEditing);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Hủy' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Bỏ thay đổi' }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('silences a delayed save error after the selected service context changes', async () => {
+    const pending = deferredResponse();
+    const calls = api((call) => {
+      if (call.path === '/inventory/products') return json(emptyProducts);
+      if (call.method === 'GET' && call.path === normPath(a.id)) return json(oneLineNormSet());
+      if (call.method === 'PUT' && call.path === normPath(a.id)) return pending.promise;
+      return undefined;
+    });
+    const onOpenChange = vi.fn();
+    const onSaved = vi.fn();
+    const onAccessError = vi.fn();
+    const queryClient = client();
+    const view = renderDialog(
+      {
+        initialNorms: oneLineNormSet(),
+        onOpenChange,
+        onSaved,
+        onAccessError,
+      },
+      queryClient,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Lưu định mức' }));
+    await waitFor(() => expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1));
+    view.update({
+      initialNorms: emptyNormSet(),
+      serviceMetadata: { id: b.id, name: b.name, status: 'active' },
+      onOpenChange,
+      onSaved,
+      onAccessError,
+    });
+
+    await act(async () => {
+      pending.resolve(problem(403, 'PERMISSION_DENIED'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onAccessError).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('retains the draft and original version after 409, then compares and explicitly replaces from current data', async () => {
+    const latest = oneLineNormSet(mask, 4, '9.000');
+    let normReads = 0;
+    const calls = api((call) => {
+      if (call.path === '/inventory/products')
+        return json({ items: [serum, mask], nextCursor: null });
+      if (call.path === normPath(a.id) && call.method === 'GET') {
+        normReads += 1;
+        return json(normReads === 1 ? oneLineNormSet() : latest);
+      }
+      if (call.path === normPath(a.id) && call.method === 'PUT')
+        return problem(409, 'VERSION_CONFLICT');
+      return undefined;
+    });
+    renderEditor(<DialogHarness initialNorms={oneLineNormSet()} />);
+    const quantity = await screen.findByRole('textbox', { name: 'Số lượng vật tư 1' });
+    fireEvent.change(quantity, { target: { value: '7,25' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu định mức' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Dữ liệu vừa thay đổi ở nơi khác',
+    );
+    expect((quantity as HTMLInputElement).value).toBe('7,25');
+    expect(calls.find((call) => call.method === 'PUT')?.body).toEqual({
+      expectedVersion: 0,
+      lines: [{ productId: serum.id, quantity: '7.250' }],
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Tải định mức mới để so sánh' }));
+    expect(await screen.findByText('Phiên bản 4')).toBeTruthy();
+    expect(screen.getByText('Mặt nạ dưỡng ẩm · 9.000 ml')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Thay bằng bản hiện tại' }));
+    expect(await screen.findByRole('button', { name: 'Giữ bản đang sửa' })).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Giữ bản đang sửa' }).classList.contains('bg-brand'),
+    ).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Giữ bản đang sửa' }));
+    expect(
+      (screen.getByRole('textbox', { name: 'Số lượng vật tư 1' }) as HTMLInputElement).value,
+    ).toBe('7,25');
+    fireEvent.click(screen.getByRole('button', { name: 'Thay bằng bản hiện tại' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Xác nhận thay định mức hiện tại' }));
+    expect(
+      (screen.getByRole('textbox', { name: 'Số lượng vật tư 1' }) as HTMLInputElement).value,
+    ).toBe('9,000');
+    expect(screen.getByRole('button', { name: 'Vật tư dòng 1: Mặt nạ dưỡng ẩm' })).toBeTruthy();
+    expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1);
+  });
+
+  it('keeps a typed draft when service metadata changes', async () => {
+    const calls = api((call) => {
+      if (call.path === '/inventory/products') return json(emptyProducts);
+      if (call.path === normPath(a.id) && call.method === 'GET') return json(oneLineNormSet());
+      if (call.path === normPath(a.id) && call.method === 'PUT')
+        return json(oneLineNormSet(serum, 1, '3.750'));
+      return undefined;
+    });
+    const queryClient = client();
+    const view = renderDialog({ initialNorms: oneLineNormSet() }, queryClient);
+    const quantity = await screen.findByRole('textbox', { name: 'Số lượng vật tư 1' });
+    fireEvent.change(quantity, { target: { value: '3,75' } });
+    view.update({
+      initialNorms: oneLineNormSet(mask, 19),
+      serviceMetadata: { ...service, name: 'Dịch vụ đổi tên', status: 'archived' },
+    });
+
+    expect(
+      await screen.findByText('Vật tư cần dùng cho mỗi lần thực hiện Dịch vụ đổi tên.'),
+    ).toBeTruthy();
+    expect(screen.getByText('Đã lưu trữ')).toBeTruthy();
+    expect(
+      (screen.getByRole('textbox', { name: 'Số lượng vật tư 1' }) as HTMLInputElement).value,
+    ).toBe('3,75');
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu định mức' }));
+    await waitFor(() => expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1));
+    expect(calls.find((call) => call.method === 'PUT')?.body).toEqual({
+      expectedVersion: 0,
+      lines: [{ productId: serum.id, quantity: '3.750' }],
+    });
+  });
 });
