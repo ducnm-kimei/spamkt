@@ -28,5 +28,7 @@ expect "backticked marker + note rejected"  ""      '`COOK_RESULT: done` — h�
 expect "list dash before marker rejected"   ""      '- COOK_RESULT: done - in this when finished'
 expect "note with a backtick is rejected"   ""      'COOK_RESULT: done — xem `make test`'
 expect "dash with nothing after rejected"   ""      'COOK_RESULT: done —'
+expect "star list item is rejected"         ""      '* COOK_RESULT: done - in this when finished'
+expect "⏺ prefix with a note"               stopped '⏺ COOK_RESULT: stopped — S8-17 đang chạy'
 expect "last marker wins"                   done    'COOK_RESULT: stopped\nmore\nCOOK_RESULT: done — xong'
 [ "$fails" -eq 0 ] && echo "cook2-result.test: all passed" || { echo "cook2-result.test: $fails failed"; exit 1; }
