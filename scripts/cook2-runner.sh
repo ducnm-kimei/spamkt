@@ -273,7 +273,7 @@ cook_result() { # $1 file with stripped output → prints done|stopped or nothin
 oc_budget_rotates() { # $1 cook_result, $2 state step, $3 claim status -> 0: a spent OpenCode session is rotated in place
   [ "$1" = done ] && return 1
   case "$2" in needs_owner|blocked) return 1 ;; esac
-  case "$3" in needs_owner|blocked|done) return 1 ;; esac
+  case "$3" in needs_owner|blocked|done|stopped|planned) return 1 ;; esac   # stopped/planned: a lane's own end (waits for a dependency, PREP plan done)
   return 0
 }
 
@@ -631,7 +631,7 @@ while :; do
       [ "$TICK_REWAKES" -eq 2 ] && { notify "Leader $TARGET đã được đánh thức 2 lần mà chưa xác nhận (--ack) sự kiện; dừng đánh thức tự động. Xem: scripts/workflow-stable/leader-tick.sh $TARGET --show"; TICK_REWAKES=3; }
     elif [ "$_trc" -eq 10 ] && [ "$(session_field "$SHORT" status)" != busy ] && ! other_busy; then
       log "leader-tick: có việc cần phán đoán ($(tr '\n' ';' < "$MAIN/.cook2/boards/$TARGET.events.md" 2>/dev/null | cut -c1-200)); mở phiên leader"
-      TICK_REWAKES=$((TICK_REWAKES + 1)); TICK_WOKE=$(date +%s)
+      TICK_REWAKES=$((TICK_REWAKES + 1)); TICK_WOKE=$(date +%s); budget_count=0   # a park in between: no longer "in a row"
       close_session "leader-tick"; unpark; rm -f "$HANDOFF"; handled="" hoff_wait=0
       WAKE_HINT="Phiên mở vì leader-tick có việc cần phán đoán: chạy scripts/workflow-stable/leader-tick.sh $TARGET --show, xử lý từng dòng (RESULT/DONE/RED/LANE/SLOT/GATE, và với /workflow-stable: PREP/PLAN/OPEN), rồi scripts/workflow-stable/leader-tick.sh $TARGET --ack và kết thúc bằng COOK_RESULT: stopped. Không chạy scripts/cook2-lanes.sh wait, không lặp vòng chờ."
       start_session || { notify "Không mở được phiên leader $TARGET"; exit 1; }
@@ -664,15 +664,16 @@ while :; do
       dump_output > "$DIR/last-$SHORT.txt"
       if oc_budget_rotates "$(cook_result "$DIR/last-$SHORT.txt")" "$(state_field step)" "$(cat "$MAIN/.cook2/claims/$TARGET/status" 2>/dev/null)"; then
         log "phiên $SHORT hết ngân sách ($_calls/$OC_MAX_CALLS lượt gọi model) mà chưa bàn giao: mở phiên mới tại chỗ"
-        printf 'hết ngân sách %s lượt gọi OpenCode\n' "$_calls" > "$HANDOFF"
+        printf '[budget] hết ngân sách %s lượt gọi model OpenCode\n' "$_calls" > "$HANDOFF"
       fi
     fi ;;
   esac
   # The session said its phase is over: new phase, new session.
   if [ -f "$HANDOFF" ]; then
     if [ "$status" = busy ] && [ "$hoff_wait" -lt 10 ]; then hoff_wait=$((hoff_wait + 1)); continue; fi
-    # Out of calls: keep the helpers it left running (a phase writer, a verify run): the notes tell the next session about them.
-    case "$(cat "$HANDOFF")" in *"ngân sách"*|*"lượt gọi"*) BUDGET_ROTATION=1; rotate "$(cat "$HANDOFF")" keep; continue ;; esac
+    # Out of calls (handoff.sh --budget, or detected above): its own guard, see rotate. oc_close stops the session's whole process
+    # group anyway, so a helper it left in the background dies with it: the prompt asks it to hand off with none running.
+    case "$(head -1 "$HANDOFF")" in "[budget]"*) BUDGET_ROTATION=1 ;; esac
     rotate "$(cat "$HANDOFF")"; continue
   fi
   notify_owner

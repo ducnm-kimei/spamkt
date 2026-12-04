@@ -14,7 +14,7 @@
 #   - a call budget: OpenCode allows COOK2_OC_MAX_CALLS (100) model calls ("steps") per session; one step may run several tools
 #     (S8-17b on 04/12/2026 ended at step 101 after 192 tool calls). The runner writes the count to $DIR/oc-calls
 #     every poll; the session hands off by itself near COOK2_OC_HANDOFF_CALLS (80) with a summary in .cook2/<target>/handoff-notes.md
-#     (opencode-orchestrator.md), and a session that ran out without doing so is rotated in place (oc_spent), never closed.
+#     (opencode-orchestrator.md, handoff.sh --budget), and a session that ran out without doing so is rotated in place (oc_spent), never closed.
 # Functions: orch_refresh, oc_start <prompt>, oc_field <short> <status|state|sessionId>, oc_dump <short>, oc_close <short>, oc_check,
 #            oc_calls <short>, oc_spent <short>, oc_budget_note.
 

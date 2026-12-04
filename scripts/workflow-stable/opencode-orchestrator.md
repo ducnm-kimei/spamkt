@@ -7,10 +7,10 @@ BẠN ĐANG CHẠY TRONG OPENCODE, KHÔNG PHẢI CLAUDE CODE (chế độ "full 
 - Dòng kết thúc `COOK_RESULT: done|stopped|phase` vẫn bắt buộc, đúng một dòng riêng ở cuối (trừ khi vừa bàn giao bằng `handoff.sh`, xem dưới).
 - **Ngân sách lượt gọi:** OpenCode cho tối đa 100 lượt gọi model (bước) mỗi phiên; hết lượt là phiên tắt giữa chừng. Một lượt gọi được nhiều công cụ cùng lúc, nên mỗi lượt hãy gọi song song mọi công cụ độc lập với nhau. Runner ghi số lượt đã dùng vào `.cook2/<target>/runner/oc-calls` (dạng `n/100`; con số chính xác ở cuối thông điệp).
   - Tiết kiệm lượt: gọi song song các công cụ độc lập trong cùng một lượt, gộp việc vào một lệnh bash (đọc nhiều file, kiểm nhiều thứ một lần), không đọc lại file đã đọc, đọc đúng đoạn cần (`sed -n`, `grep -n`), chỉ nạp phần `ref/` của bước đang làm.
-  - Xem `oc-calls` mỗi khoảng 20 lượt. Từ khoảng 80 lượt, hoặc khi sắp vào một bước dài (phase.sh, verify, review, finish.sh) mà còn dưới 20 lượt: dừng ở điểm an toàn (không bỏ dở một lệnh ghi), rồi:
-    1. ghi `.cook2/<target>/handoff-notes.md` (ghi đè, tối đa 60 dòng): task/phase và mục tiêu; việc đã xong kèm bằng chứng (SHA, PR, lệnh và kết quả); việc đang dở (nhánh, file sửa chưa commit, tiến trình nền đang chạy và file log của nó); **bước kế tiếp cụ thể** (lệnh, file); điều đã thử mà không được; cảnh báo;
+  - Xem `oc-calls` mỗi khoảng 20 lượt. Từ khoảng 80 lượt, hoặc khi sắp vào một bước dài (phase.sh, verify, review, finish.sh) mà còn dưới 20 lượt: dừng ở điểm an toàn: không bỏ dở một lệnh ghi, và không để tiến trình nền nào chạy (phase.sh, verify, test): chờ nó xong và đọc kết quả, vì khi bàn giao mọi tiến trình của phiên bị dừng. Rồi:
+    1. ghi `.cook2/<target>/handoff-notes.md` (ghi đè, tối đa 60 dòng): task/phase và mục tiêu; việc đã xong kèm bằng chứng (SHA, PR, lệnh và kết quả); việc đang dở (nhánh, file sửa chưa commit, bước nào cần chạy lại); **bước kế tiếp cụ thể** (lệnh, file); điều đã thử mà không được; cảnh báo;
     2. lưu `state.json` đúng bước hiện tại;
-    3. `scripts/workflow-stable/handoff.sh "hết ngân sách lượt gọi"` rồi kết thúc lượt ngay, không cần dòng `COOK_RESULT`. Runner mở phiên mới tại chỗ (cùng luồng, không đóng luồng phụ); phiên đó đọc `handoff-notes.md` trước.
+    3. `scripts/workflow-stable/handoff.sh --budget "<một dòng: đang ở đâu>"` rồi kết thúc lượt ngay, không cần dòng `COOK_RESULT`. Runner mở phiên mới tại chỗ (cùng luồng, không đóng luồng phụ); phiên đó đọc `handoff-notes.md` trước.
   - Phiên mở bằng thông điệp "Phiên trước bàn giao": đọc `handoff-notes.md` trước tiên, làm tiếp từ bước kế, không làm lại và không đọc lại những gì bản tóm tắt đã nêu.
   - Không dùng `COOK_RESULT: stopped` để báo hết lượt: `stopped` của luồng phụ là đóng luồng.
 
