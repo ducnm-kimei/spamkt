@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { useState, useSyncExternalStore, type ReactNode } from 'react';
+import { StrictMode, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Page from '../app/(main)/(app)/kho/dinh-muc/page';
 import { NormFormDialog } from '../components/inventory/norm-form-dialog';
@@ -166,6 +166,39 @@ afterEach(() => {
 });
 
 describe('inventory recipe reading', () => {
+  it('keeps the first service selected in StrictMode after an asynchronous catalog load', async () => {
+    const catalog = deferredResponse();
+    const calls = api((call) => {
+      if (call.path === '/inventory/services') {
+        return catalog.promise.then((response) => response.clone());
+      }
+      if (call.path === normPath(a.id)) return json(norms());
+      return undefined;
+    });
+    renderScreen(
+      <StrictMode>
+        <Page />
+      </StrictMode>,
+    );
+
+    await waitFor(() =>
+      expect(calls.some((call) => call.path === '/inventory/services')).toBe(true),
+    );
+    await act(async () => catalog.resolve(page([a])));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: a.name }).getAttribute('aria-pressed')).toBe(
+        'true',
+      );
+      const materials = screen.getByRole('region', { name: 'Vật tư theo định mức' });
+      expect(within(materials).getByRole('heading', { name: a.name })).toBeTruthy();
+      expect(within(materials).getByText('Serum phục hồi')).toBeTruthy();
+      expect(calls.some((call) => call.method === 'GET' && call.path === normPath(a.id))).toBe(
+        true,
+      );
+    });
+  });
+
   it('selects the first service for an inventory reader, labels archived records and exposes no price or editor', async () => {
     const calls = api((call) => {
       if (call.path === '/inventory/services') return page();
@@ -565,6 +598,32 @@ describe('guarded recipe page editing', () => {
     );
     expect(screen.getByText('Đã lưu định mức dịch vụ.')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Cài đặt dịch vụ' })).toBeNull();
+  });
+
+  it('opens the loaded first service editor in StrictMode after a fresh Me check', async () => {
+    const calls = editorApi();
+    renderScreen(
+      <StrictMode>
+        <Page />
+      </StrictMode>,
+    );
+
+    expect(await screen.findByText('Serum phục hồi')).toBeTruthy();
+    expect(screen.getByRole('button', { name: a.name }).getAttribute('aria-pressed')).toBe('true');
+    const edit = await screen.findByRole('button', { name: 'Sửa định mức' });
+    expect(edit.classList.contains('min-h-11')).toBe(true);
+    fireEvent.click(edit);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Sửa định mức dịch vụ' });
+    expect(
+      within(dialog).getByRole('button', { name: 'Vật tư dòng 1: Serum phục hồi' }),
+    ).toBeTruthy();
+    expect(
+      (within(dialog).getByRole('textbox', { name: 'Số lượng vật tư 1' }) as HTMLInputElement)
+        .value,
+    ).toBe('5,000');
+    expect(calls.filter((call) => call.path === '/me').length).toBeGreaterThan(1);
+    expect(calls.some((call) => call.method === 'PUT')).toBe(false);
   });
 
   it.each([

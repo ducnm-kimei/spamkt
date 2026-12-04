@@ -151,14 +151,13 @@ function Recipes({ me, generation }: { me: Me; generation: number }) {
     const first = list.data?.pages[0]?.items[0];
     if (list.isError) return;
     const services = list.data?.pages.flatMap((page) => page.items) ?? [];
+    if (!initialized.current && first) {
+      initialized.current = true;
+      setSelected(first);
+      return;
+    }
     setSelected((current) => {
-      if (!current) {
-        if (!initialized.current && first) {
-          initialized.current = true;
-          return first;
-        }
-        return current;
-      }
+      if (!current) return current;
       return (
         services.find((service) => service.id.toLowerCase() === current.id.toLowerCase()) ?? current
       );
