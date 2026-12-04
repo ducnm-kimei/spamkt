@@ -73,6 +73,7 @@ pause_one() { # $1 pid  $2 target
   for d in $(cook_account_dirs); do
     for id in $(claude_sessions "$d" "$w"); do CLAUDE_CONFIG_DIR=$d claude stop "$id" >/dev/null 2>&1 && echo "  stopped session $id"; done
   done
+  cook2_oc_stop "$w" "$t"   # full OpenCode: its own process group, not reached by the runner's group
 }
 
 resume_one() { # $1 target  $2 merge  $3 lane_of ("-": a leader)

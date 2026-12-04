@@ -91,6 +91,7 @@ json.dump(prev, open(path, "w"), indent=1)' "$PAUSED" "$(date '+%F %T')" "$prev"
       for d in $(cook_account_dirs); do
         for id in $(claude_sessions "$d" "$w"); do CLAUDE_CONFIG_DIR=$d claude stop "$id" 2>&1 | tail -1; done
       done
+      cook2_oc_stop "$w" "$t"
     done <<<"$rows"
     echo "paused. Continue on another account: scripts/cook2-account.sh switch <account>"
     ;;

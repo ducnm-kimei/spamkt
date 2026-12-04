@@ -5,6 +5,7 @@
 # sprint, same merge mode), a leader through make workflow-stable-bg.
 #   scripts/workflow-stable/restart-runner.sh <target> [--when-idle]
 #   --when-idle: first wait (poll 30 s, up to 3 h) until the runner's session is idle or done, so a busy phase is never cut.
+# Full OpenCode sessions are stopped too (cook2_oc_stop): the runner killed in its poll sleep never stops them itself.
 set -uo pipefail
 T=${1:?usage: restart-runner.sh <S6|S6-03> [--when-idle]}; WHEN=${2:-}
 [[ "$T" =~ ^S[0-9]+(-[0-9]+[a-z]?)?$ ]] || { echo "target must look like S6 or S6-03" >&2; exit 2; }
@@ -26,7 +27,7 @@ for s in d:
 }
 if [ "$WHEN" = "--when-idle" ]; then
   end=$(( $(date +%s) + 3*3600 ))
-  while [ "$(sessions | awk -F'\t' '$3=="working"' | wc -l)" -gt 0 ]; do
+  while [ "$(sessions | awk -F'\t' '$3=="working"' | wc -l)" -gt 0 ] || [ -n "$(cook2_oc_live "$W" "$T")" ]; do
     [ "$(date +%s)" -ge "$end" ] && { echo "restart-runner: $T still busy after 3 h; not restarted" >&2; exit 1; }
     sleep 30
   done
@@ -47,6 +48,7 @@ fi
 while IFS=$'\t' read -r cfg id st; do
   [ -n "$id" ] && CLAUDE_CONFIG_DIR=$cfg claude stop "$id" >/dev/null 2>&1 && echo "  stopped session $id ($st)"
 done < <(sessions)
+cook2_oc_stop "$W" "$T"
 rm -f "$W/.cook2/$T/runner/no-close"
 if [ -n "$lane" ]; then
   "$HERE/../cook2-lanes.sh" release "$T" >/dev/null 2>&1

@@ -23,6 +23,29 @@ cook2_wt() { # $1 target (S6, S6-03) -> its control worktree path
   local m; m=$(cook_main) || return 1
   printf '%s/%s-cook2-%s\n' "$(dirname "$m")" "$(basename "$m")" "$(cook_lower "$1")"
 }
+# Full OpenCode sessions of a runner (.cook2/<target>/runner/oc/<short>.pid, each `opencode run` leads its own process group):
+# not Claude sessions, so `claude stop` never reaches them, and a runner killed in its poll sleep never runs its own cleanup.
+cook2_oc_live() { # $1 worktree, $2 target -> pids of its OpenCode sessions still running
+  local f p
+  for f in "$1/.cook2/$2/runner/oc/"*.pid; do
+    [ -f "$f" ] || continue
+    p=$(head -1 "$f" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] || continue
+    kill -0 "$p" 2>/dev/null || continue
+    # Pid files are never removed and pids are reused: only this target's own session (oc_start runs it as
+    # `opencode run ... --dir <worktree> --title cook2-<target> <prompt>`) that still leads its process group.
+    [ "$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')" = "$p" ] || continue
+    ps -ww -o command= -p "$p" 2>/dev/null | grep -qF -- "--dir $1 --title cook2-$2 " && echo "$p"
+  done
+}
+cook2_oc_stop() { # $1 worktree, $2 target: stop those sessions (whole group, then KILL after 10 s); prints one line each
+  local p _
+  for p in $(cook2_oc_live "$1" "$2"); do
+    kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null
+    for _ in $(seq 1 10); do kill -0 "$p" 2>/dev/null || break; sleep 1; done
+    kill -0 "$p" 2>/dev/null && { kill -KILL -- "-$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null; }
+    echo "  stopped OpenCode session (pid $p)"
+  done
+}
 cook2_wt_prefix() { # "<parent>/<main name>-cook2-": every control worktree path starts with it
   local m; m=$(cook_main) || return 1
   printf '%s/%s-cook2-\n' "$(dirname "$m")" "$(basename "$m")"
