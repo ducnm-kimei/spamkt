@@ -1,12 +1,14 @@
-// S8-09: shared HTTP/RLS world for appointment consumption options and posting.
+// S8-09: shared HTTP/RLS world for appointment consumption options, posting and deduction reads.
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
-import { PLAN_FEATURE_INVENTORY } from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
+import { PLAN_FEATURE_INVENTORY, type Permission, type PermissionScope } from '@spamkt/shared';
+import { and, eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { expect } from 'vitest';
 import { createApp } from '../../src/app.module.js';
-import { branches, userBranchRoles } from '../../src/db/schema/index.js';
+import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
+import { PermissionCache } from '../../src/modules/rbac/permission-cache.js';
+import { lockRbacRevision } from '../../src/modules/rbac/revision-lock.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { insertSubscription } from '../support/bare-tenant-fixture.js';
@@ -17,6 +19,9 @@ import { createTestTenant } from '../support/tenant-fixture.js';
 
 export type ConsumptionActor =
   'owner' | 'mgrA' | 'mgrB' | 'tech' | 'tech2' | 'doctor' | 'sale' | 'ownerB' | 'ownerC';
+type EditableConsumptionActor = Exclude<ConsumptionActor, 'owner' | 'ownerB' | 'ownerC'>;
+type ConsumptionGrant = { permission: Permission; scope: PermissionScope };
+type CacheOption = { invalidateCache?: boolean };
 
 export async function consumptionWorld() {
   const [ta, tb, tc] = await Promise.all([
@@ -173,6 +178,86 @@ export async function consumptionWorld() {
   const get = (key: ConsumptionActor, path: string) => call(key, 'GET', path);
   const post = (key: ConsumptionActor, path: string, payload?: unknown, idempotencyKey?: string) =>
     call(key, 'POST', path, payload, idempotencyKey);
+  const setPermissions = async (
+    key: EditableConsumptionActor,
+    grants: readonly ConsumptionGrant[],
+    branchIds: readonly string[],
+    { retainExisting = false }: { retainExisting?: boolean } = {},
+  ) => {
+    const roleId = uuidv7();
+    const actor = actors[key];
+    const assignBranches = async (
+      nextBranchIds: readonly string[],
+      { invalidateCache = true }: CacheOption = {},
+    ) => {
+      await withTenant(ta, async (tx) => {
+        await lockRbacRevision(tx);
+        await tx
+          .delete(userBranchRoles)
+          .where(and(eq(userBranchRoles.userId, actor.userId), eq(userBranchRoles.roleId, roleId)));
+        if (nextBranchIds.length)
+          await tx.insert(userBranchRoles).values(
+            nextBranchIds.map((branchId) => ({
+              tenantId: ta,
+              userId: actor.userId,
+              branchId,
+              roleId,
+              createdBy: actors.owner.userId,
+            })),
+          );
+      });
+      if (invalidateCache) await app.get(PermissionCache).invalidate(ta, [actor.userId]);
+    };
+    await withTenant(ta, async (tx) => {
+      await lockRbacRevision(tx);
+      await tx.insert(roles).values({
+        id: roleId,
+        tenantId: ta,
+        name: `Consumption fixture ${roleId}`,
+        createdBy: actors.owner.userId,
+      });
+      if (grants.length)
+        await tx.insert(rolePermissions).values(
+          grants.map(({ permission, scope }) => ({
+            tenantId: ta,
+            roleId,
+            permissionKey: permission,
+            scope,
+          })),
+        );
+      if (!retainExisting)
+        await tx.delete(userBranchRoles).where(eq(userBranchRoles.userId, actor.userId));
+      if (branchIds.length)
+        await tx.insert(userBranchRoles).values(
+          branchIds.map((branchId) => ({
+            tenantId: ta,
+            userId: actor.userId,
+            branchId,
+            roleId,
+            createdBy: actors.owner.userId,
+          })),
+        );
+    });
+    await app.get(PermissionCache).invalidate(ta, [actor.userId]);
+    return {
+      roleId,
+      setBranches: assignBranches,
+      revoke: async (permission: Permission, { invalidateCache = true }: CacheOption = {}) => {
+        await withTenant(ta, async (tx) => {
+          await lockRbacRevision(tx);
+          await tx
+            .delete(rolePermissions)
+            .where(
+              and(
+                eq(rolePermissions.roleId, roleId),
+                eq(rolePermissions.permissionKey, permission),
+              ),
+            );
+        });
+        if (invalidateCache) await app.get(PermissionCache).invalidate(ta, [actor.userId]);
+      },
+    };
+  };
   const norms = await call('owner', 'PUT', `/inventory/services/${service}/norms`, {
     expectedVersion: 0,
     lines: [
@@ -253,6 +338,7 @@ export async function consumptionWorld() {
     call,
     get,
     post,
+    setPermissions,
     snapshot,
     close: async () => {
       await app.close();

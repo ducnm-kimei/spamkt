@@ -745,6 +745,14 @@ export const normSetSchema = z.object({
 });
 export type NormSet = z.infer<typeof normSetSchema>;
 
+export const consumptionAvailabilitySchema = z.strictObject({ enabled: z.literal(true) });
+export type ConsumptionAvailability = z.infer<typeof consumptionAvailabilitySchema>;
+export const consumptionDeductionSchema = z.strictObject({
+  appointmentId: z.uuid(),
+  status: z.enum(['off', 'none', 'deducted', 'pending']),
+});
+export type ConsumptionDeduction = z.infer<typeof consumptionDeductionSchema>;
+
 export const consumptionOptionsSchema = z.object({
   appointmentId: z.uuid(),
   branchId: z.uuid(),

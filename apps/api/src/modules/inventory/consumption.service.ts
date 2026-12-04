@@ -52,6 +52,47 @@ export class ConsumptionService {
     return { appointment, restricted };
   }
 
+  availability(actor: access.Actor) {
+    return access.inventoryTx(actor, async (tx, permissions) => {
+      await this.gate(tx, permissions);
+      return shared.consumptionAvailabilitySchema.parse({ enabled: true });
+    });
+  }
+
+  deduction(actor: access.Actor, appointmentId: string) {
+    return access.inventoryTx(actor, async (tx, permissions) => {
+      const consumeScope = shared.scopeOf(permissions, 'inventory.consume');
+      if (consumeScope === undefined) access.requireReader(permissions);
+      await requireInventoryEnabled(tx);
+      // Only reader branch/all coverage can bypass the consumption status gate.
+      // Never combine it with assigned consume scope before locating the appointment.
+      const readerCoverage = access.coverageOf(permissions, ['inventory.view', 'inventory.manage']);
+      const readerAppointment =
+        readerCoverage.all || readerCoverage.branchIds.length > 0
+          ? await this.lookup.findInScope(tx, {
+              id: appointmentId,
+              userId: actor.userId,
+              scope: { ...readerCoverage, assigned: false, own: false },
+            })
+          : undefined;
+      const appointment =
+        readerAppointment ??
+        (consumeScope === undefined
+          ? undefined
+          : await this.lookup.findInScope(tx, {
+              id: appointmentId,
+              userId: actor.userId,
+              scope: consumeScope,
+            }));
+      if (appointment === undefined) throw scopedNotFound();
+      if (readerAppointment === undefined) assertInService(appointment.status);
+      return shared.consumptionDeductionSchema.parse({
+        appointmentId: appointment.id,
+        status: await repository.readDeductionStatus(tx, appointment.id),
+      });
+    });
+  }
+
   post(
     actor: access.Actor,
     appointmentId: string,
