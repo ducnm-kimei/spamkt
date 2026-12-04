@@ -457,6 +457,17 @@ describe('service material norm set response', () => {
 });
 
 describe('appointment consumption options response', () => {
+  const baseOptions = {
+    appointmentId: P1,
+    branchId: W1,
+    serviceId: P2,
+    status: 'checked_in',
+    restrictedToNorm: true,
+    norm: [],
+    warehouses: [],
+    lots: [],
+  };
+
   it('strips surplus keys, including stock quantities in lots', () => {
     const lot = { warehouseId: W1, productId: P1, lotCode: 'L1', expiryDate: null };
     const options = {
@@ -486,6 +497,30 @@ describe('appointment consumption options response', () => {
         lots: [{ ...lot, quantity: '99.000' }],
       }),
     ).toEqual(options);
+  });
+
+  it('preserves an optional extra material page', () => {
+    const options = {
+      ...baseOptions,
+      extraMaterials: {
+        items: [{ productId: P2, code: 'MAT-1', name: 'Extra material', baseUnit: 'ml' }],
+        nextCursor: 'opaque-cursor',
+      },
+    };
+
+    expect(consumptionOptionsSchema.parse(options)).toEqual(options);
+  });
+
+  it('rejects malformed extra material page payloads', () => {
+    expect(
+      consumptionOptionsSchema.safeParse({
+        ...baseOptions,
+        extraMaterials: {
+          items: [{ productId: 'bad', code: '', name: 'Extra material', baseUnit: 'ml' }],
+          nextCursor: 42,
+        },
+      }).success,
+    ).toBe(false);
   });
 });
 

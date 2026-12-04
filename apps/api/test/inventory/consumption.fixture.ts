@@ -11,7 +11,7 @@ import { PermissionCache } from '../../src/modules/rbac/permission-cache.js';
 import { lockRbacRevision } from '../../src/modules/rbac/revision-lock.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
-import { insertSubscription } from '../support/bare-tenant-fixture.js';
+import { asOwnerTenant, insertSubscription } from '../support/bare-tenant-fixture.js';
 import { send } from '../support/http.js';
 import { createTestPlan } from '../support/provisioned-tenant-fixture.js';
 import { config, type SignedIn, signedIn } from '../support/session-http.js';
@@ -258,6 +258,13 @@ export async function consumptionWorld() {
       },
     };
   };
+  const setInventoryEnabled = async (enabled: boolean) =>
+    asOwnerTenant(ta, (client) =>
+      client.query(
+        'UPDATE subscriptions SET plan_id = $2, updated_at = now() WHERE tenant_id = $1',
+        [ta, enabled ? inventoryPlan : emptyPlan],
+      ),
+    );
   const norms = await call('owner', 'PUT', `/inventory/services/${service}/norms`, {
     expectedVersion: 0,
     lines: [
@@ -339,6 +346,7 @@ export async function consumptionWorld() {
     get,
     post,
     setPermissions,
+    setInventoryEnabled,
     snapshot,
     close: async () => {
       await app.close();
