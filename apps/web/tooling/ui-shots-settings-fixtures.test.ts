@@ -169,6 +169,171 @@ describe('ui-shots settings fixture', () => {
     expect(missing.status).toBe(404);
   });
 
+  it('returns a complete product DTO for the existing recipe line and its catalog lookup', () => {
+    const catalog = settingsFixture('/api/inventory/products', 'GET');
+    assert(catalog, 'Expected product catalog fixture');
+    expect(catalog.status).toBe(200);
+    const body = catalog.body as Dto['ProductPageDto'];
+    const product: Dto['ProductDto'] = {
+      id: '0199f000-0000-7000-8000-00000000c541',
+      code: 'VT-001',
+      name: 'Serum phục hồi',
+      kind: 'consumable',
+      status: 'active',
+      baseUnit: 'ml',
+      category: 'Chăm sóc da',
+      units: [
+        {
+          id: '0199f000-0000-7000-8000-00000000c641',
+          name: 'chai',
+          factor: '100.000000',
+        },
+      ],
+      archivedAt: null,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-01T00:00:00.000Z',
+      version: 1,
+    };
+    expect(body.items.find(({ id }) => id === product.id)).toEqual(product);
+    expect(settingsFixture(`/api/inventory/products/${product.id}`, 'GET')).toEqual({
+      status: 200,
+      body: product,
+    });
+    const recipeResponse = settingsFixture(
+      '/api/inventory/services/0199f000-0000-7000-8000-00000000c511/norms',
+      'GET',
+    );
+    assert(recipeResponse, 'Expected inventory recipe response');
+    const recipe = normSetSchema.parse(recipeResponse.body);
+    expect(recipe.lines[0]).toMatchObject({
+      productId: product.id,
+      productCode: product.code,
+      productName: product.name,
+      productStatus: product.status,
+      baseUnit: product.baseUnit,
+    });
+    expect(settingsFixture('/api/inventory/products', 'GET')).toEqual(catalog);
+  });
+
+  it.each([
+    ['q', '  vT-001  ', ['VT-001']],
+    ['q', '  sErUm PHỤC HỒI  ', ['VT-001']],
+    ['q', '  SERUM  ', ['VT-001', 'SP-001', 'VT-OLD']],
+    ['q', '  không tồn tại  ', []],
+    ['code', '  vT-001  ', ['VT-001']],
+    ['name', '  PHỤC HỒI  ', ['VT-001']],
+  ] as const)(
+    'filters catalog %s using trimmed code and name searches: %s',
+    (key, query, codes) => {
+      const result = settingsFixture(
+        `/api/inventory/products?${new URLSearchParams({ [key]: query })}`,
+        'GET',
+      );
+      assert(result, 'Expected filtered product catalog fixture');
+      expect(result.status).toBe(200);
+      const body = result.body as Dto['ProductPageDto'];
+      expect(body.items.map(({ code }) => code)).toEqual(codes);
+      expect(body.nextCursor).toBeNull();
+    },
+  );
+
+  it('caps active consumable pages at 50 and excludes retail and archived products on page two', () => {
+    const path = '/api/inventory/products?kind=consumable&status=active';
+    const result = settingsFixture(`${path}&limit=999`, 'GET');
+    assert(result, 'Expected first active consumables page');
+    expect(result.status).toBe(200);
+    const first = result.body as Dto['ProductPageDto'];
+    expect(first.items).toHaveLength(50);
+    expect(first.nextCursor).toBe(first.items.at(-1)?.id);
+    expect(settingsFixture(path, 'GET')).toEqual(result);
+    expect(settingsFixture(`${path}&q=%20%20`, 'GET')).toEqual(result);
+
+    const next = settingsFixture(`${path}&cursor=${first.nextCursor}&limit=999`, 'GET');
+    assert(next, 'Expected second active consumables page');
+    expect(next.status).toBe(200);
+    const second = next.body as Dto['ProductPageDto'];
+    expect(second.items).toHaveLength(1);
+    expect(second.items[0]?.id).toBe('0199f000-0000-7000-8000-00000000c573');
+    expect(second.nextCursor).toBeNull();
+    const items = [...first.items, ...second.items];
+    expect(items.every(({ kind, status }) => kind === 'consumable' && status === 'active')).toBe(
+      true,
+    );
+    expect(new Set(items.map(({ id }) => id)).size).toBe(51);
+    expect(items.map(({ code }) => code)).not.toContain('SP-001');
+    expect(items.map(({ code }) => code)).not.toContain('VT-OLD');
+    expect(settingsFixture(`${path}&cursor=${second.items[0]?.id}`, 'GET')).toEqual({
+      status: 200,
+      body: { items: [], nextCursor: null },
+    });
+  });
+
+  it('keeps search filters on the second UUID cursor page', () => {
+    const path = '/api/inventory/products?kind=consumable&status=active&q=%20vT-%20&limit=2';
+    const firstResponse = settingsFixture(path, 'GET');
+    assert(firstResponse, 'Expected first filtered product page');
+    const first = firstResponse.body as Dto['ProductPageDto'];
+    expect(first.items.map(({ code }) => code)).toEqual(['VT-001', 'VT-002']);
+    expect(first.nextCursor).toBe('0199f000-0000-7000-8000-00000000c542');
+    const secondResponse = settingsFixture(`${path}&cursor=${first.nextCursor}`, 'GET');
+    assert(secondResponse, 'Expected second filtered product page');
+    const second = secondResponse.body as Dto['ProductPageDto'];
+    expect(second.items.map(({ code }) => code)).toEqual(['VT-003', 'VT-004']);
+    expect(second.nextCursor).toBe('0199f000-0000-7000-8000-00000000c544');
+  });
+
+  it.each([
+    ['retail', 'active', 'SP-001'],
+    ['consumable', 'archived', 'VT-OLD'],
+  ])('keeps a complete %s / %s catalog entry available', (kind, status, code) => {
+    const result = settingsFixture(`/api/inventory/products?kind=${kind}&status=${status}`, 'GET');
+    assert(result, 'Expected filtered product catalog fixture');
+    expect(result.status).toBe(200);
+    const body = result.body as Dto['ProductPageDto'];
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0]).toEqual({
+      id: expect.any(String),
+      code,
+      name: expect.any(String),
+      kind,
+      status,
+      baseUnit: expect.any(String),
+      category: expect.any(String),
+      units: expect.any(Array),
+      archivedAt: status === 'archived' ? '2026-11-02T00:00:00.000Z' : null,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: expect.any(String),
+      version: 1,
+    });
+    expect(body.nextCursor).toBeNull();
+  });
+
+  it.each(['missing', '0199f000-0000-7000-8000-00000000ffff'])(
+    'returns 404 for missing product GETs: %s',
+    (productId) => {
+      expect(settingsFixture(`/api/inventory/products/${productId}`, 'GET')).toEqual({
+        status: 404,
+        body: { code: 'UI_SHOTS_NOT_FOUND' },
+      });
+    },
+  );
+
+  it.each(['POST', 'PUT', 'PATCH', 'DELETE'])(
+    'rejects every product write method: %s',
+    (method) => {
+      for (const path of [
+        '/api/inventory/products',
+        '/api/inventory/products/0199f000-0000-7000-8000-00000000c541',
+        '/api/inventory/products/missing',
+      ]) {
+        expect(settingsFixture(path, method)).toEqual({
+          status: 409,
+          body: { code: 'UI_SHOTS_READ_ONLY' },
+        });
+      }
+    },
+  );
+
   it('contains no unmasked phone numbers in fixture responses', () => {
     const bodies = [
       '/api/tenant/booking',

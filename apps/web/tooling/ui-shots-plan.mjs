@@ -384,6 +384,19 @@ export const routes = Object.freeze(
       note: 'dữ liệu giả; định mức dịch vụ',
     },
     {
+      id: 'kho-dinh-muc-sua',
+      productPath: '/kho/dinh-muc',
+      demoHash: '#/inventory',
+      auth: 'tenant',
+      fixture: 'settings',
+      steps: [
+        { side: 'product', role: 'button', name: '^Sửa định mức' },
+        { side: 'demo', role: 'button', name: '^Dịch vụ' },
+        { side: 'demo', role: 'button', name: '^Định mức tiêu hao' },
+      ],
+      note: 'dữ liệu giả; chỉ mở trình sửa định mức, không lưu',
+    },
+    {
       id: 'cai-dat-dat-lich',
       productPath: '/cai-dat/dat-lich',
       demoHash: null,

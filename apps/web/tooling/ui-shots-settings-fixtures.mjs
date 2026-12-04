@@ -105,6 +105,58 @@ const services = [
   },
 ];
 
+// More than one editor page, even at the maximum 50-item limit.
+/** @type {import('../lib/api/schema').components['schemas']['ProductDto'][]} */
+const products = [
+  ...Array.from(
+    { length: 51 },
+    /** @returns {import('../lib/api/schema').components['schemas']['ProductDto']} */
+    (_, index) => ({
+      id: id((0xc541 + index).toString(16)),
+      code: `VT-${String(index + 1).padStart(3, '0')}`,
+      name:
+        ['Serum phục hồi', 'Bông tẩy trang', 'Mặt nạ dưỡng ẩm'][index] ?? `Vật tư mẫu ${index + 1}`,
+      kind: 'consumable',
+      status: 'active',
+      baseUnit: ['ml', 'miếng', 'g'][index] ?? 'ml',
+      category: 'Chăm sóc da',
+      units: index === 0 ? [{ id: id('c641'), name: 'chai', factor: '100.000000' }] : [],
+      archivedAt: null,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-01T00:00:00.000Z',
+      version: 1,
+    }),
+  ),
+  {
+    id: id('c581'),
+    code: 'SP-001',
+    name: 'Serum bán lẻ',
+    kind: 'retail',
+    status: 'active',
+    baseUnit: 'chai',
+    category: 'Bán lẻ',
+    units: [],
+    archivedAt: null,
+    createdAt: '2026-11-01T00:00:00.000Z',
+    updatedAt: '2026-11-01T00:00:00.000Z',
+    version: 1,
+  },
+  {
+    id: id('c582'),
+    code: 'VT-OLD',
+    name: 'Serum cũ',
+    kind: 'consumable',
+    status: 'archived',
+    baseUnit: 'ml',
+    category: 'Chăm sóc da',
+    units: [],
+    archivedAt: '2026-11-02T00:00:00.000Z',
+    createdAt: '2026-11-01T00:00:00.000Z',
+    updatedAt: '2026-11-02T00:00:00.000Z',
+    version: 1,
+  },
+];
+
 // The skills panel looks up these IDs in the delegated branch services list.
 const staffSkills = [
   {
@@ -145,6 +197,35 @@ export function settingsFixture(path, method) {
     if (url.pathname === '/api/inventory/warehouses') {
       return { status: 200, body: { items: [], nextCursor: null } };
     }
+    if (url.pathname === '/api/inventory/products') {
+      const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+      const code = (url.searchParams.get('code') ?? '').trim().toLowerCase();
+      const name = (url.searchParams.get('name') ?? '').trim().toLowerCase();
+      const kind = (url.searchParams.get('kind') ?? '').trim();
+      const status = (url.searchParams.get('status') ?? '').trim();
+      const cursor = (url.searchParams.get('cursor') ?? '').trim();
+      const requestedLimit = Number(url.searchParams.get('limit') ?? 50);
+      const limit = Number.isFinite(requestedLimit)
+        ? Math.max(1, Math.min(50, Math.trunc(requestedLimit)))
+        : 50;
+      const found = products.filter(
+        (product) =>
+          (product.code.toLowerCase().includes(q) || product.name.toLowerCase().includes(q)) &&
+          product.code.toLowerCase().includes(code) &&
+          product.name.toLowerCase().includes(name) &&
+          (!kind || product.kind === kind) &&
+          (!status || product.status === status) &&
+          product.id > cursor,
+      );
+      const items = found.slice(0, limit);
+      return {
+        status: 200,
+        body: { items, nextCursor: found.length > limit ? (items.at(-1)?.id ?? null) : null },
+      };
+    }
+    const productMatch = /^\/api\/inventory\/products\/([^/]+)$/.exec(url.pathname);
+    const product = productMatch && products.find(({ id }) => id === productMatch[1]);
+    if (product) return { status: 200, body: product };
     if (url.pathname === '/api/inventory/services') {
       const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
       const cursor = url.searchParams.get('cursor') ?? '';
