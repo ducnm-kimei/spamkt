@@ -270,6 +270,13 @@ cook_result() { # $1 file with stripped output → prints done|stopped or nothin
         -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? (—|–|-) [^`]*$/\3/p' | tail -1
 }
 
+oc_budget_rotates() { # $1 cook_result, $2 state step, $3 claim status -> 0: a spent OpenCode session is rotated in place
+  [ "$1" = done ] && return 1
+  case "$2" in needs_owner|blocked) return 1 ;; esac
+  case "$3" in needs_owner|blocked|done) return 1 ;; esac
+  return 0
+}
+
 # Every session starts fresh: state lives in .cook2/<target>/state.json, so a new session costs about 35k
 # tokens of context, while continuing an old one re-reads everything it has accumulated on every turn.
 start_session() { # no args
@@ -289,10 +296,16 @@ start_session() { # no args
   else
     prompt="$FLOW $TARGET $MERGE_MODE$LANE_ARG"
   fi
+  # The previous session handed off with a summary (OpenCode call budget, or any handoff that wrote one): read it first.
+  if [ -n "$NOTES_HINT" ] && [ -s ".cook2/$TARGET/handoff-notes.md" ]; then
+    prompt="$prompt Phiên trước bàn giao ($NOTES_HINT): đọc .cook2/$TARGET/handoff-notes.md TRƯỚC TIÊN và làm tiếp đúng bước kế ghi ở đó; chỉ đọc thêm phần skill/ref và file cần cho bước đó, không đọc lại những gì bản tóm tắt đã nêu."
+  fi
+  NOTES_HINT=""
   prompt="$prompt$FILL_HINT$(prep_hint)${WAKE_HINT:+ $WAKE_HINT}"; WAKE_HINT=""
   orch_refresh
   if [ "$ORCH" = opencode ]; then
-    oc_start "$(cat "$SRC/scripts/workflow-stable/opencode-orchestrator.md") ${prompt#"$FLOW "}" || { log "không khởi động được phiên OpenCode"; return 1; }
+    oc_start "$(cat "$SRC/scripts/workflow-stable/opencode-orchestrator.md") ${prompt#"$FLOW "}$(oc_budget_note)" || { log "không khởi động được phiên OpenCode"; return 1; }
+    printf '0/%s\n' "$OC_MAX_CALLS" > "$DIR/oc-calls"
     log "phiên OpenCode $SHORT: $prompt"; STARTED=$(date +%s); return 0
   fi
   out=$(claude --bg --model "$COOK_MODEL" --remote-control "cook2-$TARGET" --permission-mode "$MODE" "$prompt" </dev/null 2>&1)
@@ -431,6 +444,7 @@ HANDOFF="$DIR/handoff"
 PROJDIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(pwd | sed 's#[^a-zA-Z0-9]#-#g')"   # the pinned account's transcripts
 RUNNING=".cook2/$TARGET/running"
 SESSION="" SHORT="" STARTED=0 fails=0 net_fails=0 empty=0 parked="" parked_at=0 handled="" hoff_wait=0 same_sig="" same_count=0
+NOTES_HINT="" BUDGET_ROTATION="" budget_count=0 OC_MAX_ROTATIONS=${COOK2_OC_MAX_ROTATIONS:-12}
 
 state_field() { python3 - "$1" ".cook2/$TARGET/state.json" <<'PY' 2>/dev/null
 import json, sys
@@ -501,7 +515,20 @@ close_session() { # $1 why
 rotate() { # $1 why, $2 "keep" to leave helpers running (limit, network)
   local sig
   sig="$(state_field task)|$(state_field phase)|$(state_field step)"
-  if [ "$sig" = "$same_sig" ]; then same_count=$((same_count + 1)); else same_sig=$sig same_count=1; fi
+  # A summary written during the session that just ended: the next one starts from it.
+  [ -s ".cook2/$TARGET/handoff-notes.md" ] && [ "$(python3 -c 'import os,sys; print(int(os.path.getmtime(sys.argv[1])))' ".cook2/$TARGET/handoff-notes.md" 2>/dev/null || echo 0)" -ge "$STARTED" ] && NOTES_HINT=$1
+  if [ -n "$BUDGET_ROTATION" ]; then
+    # One long phase may need several 100-call sessions in a row: those do not count toward the "same step" guard, but
+    # sessions that keep running out (OC_MAX_ROTATIONS in a row) still stop the runner.
+    BUDGET_ROTATION=""; budget_count=$((budget_count + 1))
+    if [ "$budget_count" -gt "$OC_MAX_ROTATIONS" ]; then
+      close_session "$1"; SHORT="" SESSION=""
+      notify "cook2 $TARGET cần bạn: $budget_count phiên OpenCode liền hết lượt gọi model (ở $sig). Runner dừng, xem .cook2/$TARGET/runner/runner.log"; exit 1
+    fi
+  else
+    budget_count=0
+    if [ "$sig" = "$same_sig" ]; then same_count=$((same_count + 1)); else same_sig=$sig same_count=1; fi
+  fi
   close_session "$1"
   [ "${2:-}" = keep ] || cleanup_leftovers
   rm -f "$HANDOFF"; unpark; handled="" hoff_wait=0
@@ -628,9 +655,24 @@ while :; do
   if [ -z "$parked" ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then notify "Dừng: quá ${MAX_HOURS} giờ"; exit 1; fi
 
   status=$(session_field "$SHORT" status); state=$(session_field "$SHORT" state)
+  case "$SHORT" in oc-*)
+    _calls=$(oc_calls "$SHORT"); printf '%s/%s\n' "$_calls" "$OC_MAX_CALLS" > "$DIR/oc-calls"
+    # OpenCode ended the session at its call limit without handing off: a new session in place (same lane, same step), not a
+    # result, even if it printed COOK_RESULT: stopped. Not when it finished (COOK_RESULT: done) or waits for the owner
+    # (needs_owner/blocked in state.json or in the lane's claim).
+    if [ "$status" = idle ] && [ ! -f "$HANDOFF" ] && [ -z "$parked" ] && [ "$_calls" -ge "$OC_SPENT_CALLS" ]; then
+      dump_output > "$DIR/last-$SHORT.txt"
+      if oc_budget_rotates "$(cook_result "$DIR/last-$SHORT.txt")" "$(state_field step)" "$(cat "$MAIN/.cook2/claims/$TARGET/status" 2>/dev/null)"; then
+        log "phiên $SHORT hết ngân sách ($_calls/$OC_MAX_CALLS lượt gọi model) mà chưa bàn giao: mở phiên mới tại chỗ"
+        printf 'hết ngân sách %s lượt gọi OpenCode\n' "$_calls" > "$HANDOFF"
+      fi
+    fi ;;
+  esac
   # The session said its phase is over: new phase, new session.
   if [ -f "$HANDOFF" ]; then
     if [ "$status" = busy ] && [ "$hoff_wait" -lt 10 ]; then hoff_wait=$((hoff_wait + 1)); continue; fi
+    # Out of calls: keep the helpers it left running (a phase writer, a verify run): the notes tell the next session about them.
+    case "$(cat "$HANDOFF")" in *"ngân sách"*|*"lượt gọi"*) BUDGET_ROTATION=1; rotate "$(cat "$HANDOFF")" keep; continue ;; esac
     rotate "$(cat "$HANDOFF")"; continue
   fi
   notify_owner
