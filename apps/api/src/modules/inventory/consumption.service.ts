@@ -24,6 +24,12 @@ export function assertInService(
     throw new AppException(409, shared.INVENTORY_ERROR_CODES.APPOINTMENT_NOT_IN_SERVICE);
 }
 
+function parseOptionsQuery(raw: unknown): shared.ConsumptionOptionsQuery {
+  const result = shared.consumptionOptionsQuerySchema.safeParse(raw ?? {});
+  if (!result.success) throw access.badRequest();
+  return result.data;
+}
+
 @Injectable()
 export class ConsumptionService {
   constructor(
@@ -192,15 +198,36 @@ export class ConsumptionService {
       .catch(mapped);
   }
 
-  options(actor: access.Actor, appointmentId: string) {
+  options(actor: access.Actor, appointmentId: string, rawQuery: unknown = {}) {
     return access.inventoryTx(actor, async (tx, permissions) => {
       const scope = await this.gate(tx, permissions);
+      const query = parseOptionsQuery(rawQuery);
+      const includeExtra = query.includeExtra === 'true';
       const { appointment, restricted } = await this.locate(tx, actor, scope, appointmentId);
       assertInService(appointment.status);
+      let extraMaterials: shared.ConsumptionExtraMaterials | undefined;
+      if (includeExtra) {
+        const branchCovered = scope.branchIds.some(
+          (id) => id.toLowerCase() === appointment.branchId.toLowerCase(),
+        );
+        if (!scope.all && !branchCovered) throw new AppException(403, PERMISSION_DENIED);
+        const paging = access.parsePage({ limit: query.limit ?? '20', cursor: query.cursor });
+        extraMaterials = await repository.listExtraMaterials(tx, {
+          q: query.q,
+          ...paging,
+        });
+      }
       const norm = await readNormSet(tx, appointment.serviceId);
       const warehouses = await repository.listBranchWarehouses(tx, appointment.branchId);
-      const productIds = norm.lines.map((line) => line.productId);
-      const units = await repository.listUnitNames(tx, productIds);
+      const normProductIds = norm.lines.map((line) => line.productId);
+      const productIds = [
+        ...new Set(
+          [...normProductIds, ...(extraMaterials?.items.map((item) => item.productId) ?? [])].map(
+            (id) => id.toLowerCase(),
+          ),
+        ),
+      ];
+      const units = await repository.listUnitNames(tx, normProductIds);
       const lots = await repository.listLots(
         tx,
         warehouses.map((warehouse) => warehouse.id),
@@ -221,6 +248,7 @@ export class ConsumptionService {
         })),
         warehouses,
         lots,
+        ...(extraMaterials === undefined ? {} : { extraMaterials }),
       });
     });
   }

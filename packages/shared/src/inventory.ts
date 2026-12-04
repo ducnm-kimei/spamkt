@@ -753,6 +753,35 @@ export const consumptionDeductionSchema = z.strictObject({
 });
 export type ConsumptionDeduction = z.infer<typeof consumptionDeductionSchema>;
 
+export const consumptionExtraMaterialsSchema = z.strictObject({
+  items: z
+    .array(
+      z.strictObject({
+        productId: z.uuid(),
+        code: text(1, 40),
+        name: text(1, 200),
+        baseUnit: text(1, 20),
+      }),
+    )
+    .max(50),
+  nextCursor: z.string().max(100).nullable(),
+});
+export type ConsumptionExtraMaterials = z.infer<typeof consumptionExtraMaterialsSchema>;
+
+export const consumptionOptionsQuerySchema = z
+  .strictObject({
+    includeExtra: z.enum(['true', 'false']).optional(),
+    q: text(0, 200).optional(),
+    cursor: z.string().max(100).optional(),
+    limit: z.string().max(3).optional(),
+  })
+  .refine(
+    ({ includeExtra, q, cursor, limit }) =>
+      includeExtra === 'true' || (q === undefined && cursor === undefined && limit === undefined),
+    { message: 'search fields require includeExtra=true', path: ['includeExtra'] },
+  );
+export type ConsumptionOptionsQuery = z.infer<typeof consumptionOptionsQuerySchema>;
+
 export const consumptionOptionsSchema = z.object({
   appointmentId: z.uuid(),
   branchId: z.uuid(),
@@ -779,5 +808,6 @@ export const consumptionOptionsSchema = z.object({
       expiryDate: z.string().nullable(),
     }),
   ),
+  extraMaterials: consumptionExtraMaterialsSchema.optional(),
 });
 export type ConsumptionOptions = z.infer<typeof consumptionOptionsSchema>;

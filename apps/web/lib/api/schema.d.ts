@@ -19951,7 +19951,12 @@ export interface operations {
   };
   getConsumptionOptions: {
     parameters: {
-      query?: never;
+      query?: {
+        limit?: number;
+        cursor?: string;
+        q?: string;
+        includeExtra?: boolean;
+      };
       header?: never;
       path: {
         appointmentId: string;
@@ -19970,6 +19975,16 @@ export interface operations {
             appointmentId: string;
             /** Format: uuid */
             branchId: string;
+            extraMaterials?: {
+              items: {
+                baseUnit: string;
+                code: string;
+                name: string;
+                /** Format: uuid */
+                productId: string;
+              }[];
+              nextCursor: string | null;
+            };
             lots: {
               expiryDate: string | null;
               lotCode: string;
@@ -20001,6 +20016,15 @@ export interface operations {
               name: string;
             }[];
           };
+        };
+      };
+      /** @description BAD_REQUEST: invalid search query or fields without includeExtra=true. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
       /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
