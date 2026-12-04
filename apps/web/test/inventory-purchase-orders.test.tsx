@@ -1,0 +1,527 @@
+// @vitest-environment jsdom
+import { QueryClient } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import Page from '../app/(main)/(app)/kho/don-dat-hang/page';
+import type { components, operations } from '../lib/api/schema';
+import { useAuthSession } from '../lib/auth/auth-provider';
+import type { Me } from '../lib/auth/use-me';
+import { PURCHASE_ORDERS_KEY } from '../lib/inventory/purchase-orders';
+import {
+  json,
+  mockApi,
+  ownerMe,
+  problem,
+  renderScreen,
+  uid,
+  type Call,
+} from './helpers/api-harness';
+
+const navigation = vi.hoisted(() => ({ search: '', router: { replace: vi.fn() } }));
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/kho/don-dat-hang',
+  useSearchParams: () => new URLSearchParams(navigation.search),
+  useRouter: () => navigation.router,
+}));
+
+type OrderPage = operations['listPurchaseOrders']['responses'][200]['content']['application/json'];
+type Order = OrderPage['items'][number];
+const ALL = { all: true, branchIds: [], assigned: false, own: false };
+const owner: Me = {
+  ...ownerMe,
+  memberships: [{ branch: null, role: { ...ownerMe.memberships[0]!.role, systemKey: 'owner' } }],
+  permissions: { 'inventory.view': ALL, 'inventory.manage': ALL },
+};
+const viewer: Me = {
+  ...owner,
+  isOwner: false,
+  memberships: [{ branch: null, role: { id: uid(31), name: 'Xem kho', systemKey: null } }],
+  permissions: { 'inventory.view': ALL },
+};
+const createdAt = '2026-12-01T01:00:00Z';
+const supplier: components['schemas']['SupplierDto'] = {
+  id: uid(10),
+  name: 'Vật tư An Tâm',
+  status: 'active',
+  contactName: null,
+  email: null,
+  phoneE164: null,
+  note: null,
+  archivedAt: null,
+  version: 1,
+  createdAt,
+  updatedAt: createdAt,
+};
+const warehouse: components['schemas']['WarehouseDto'] = {
+  id: uid(20),
+  branchId: uid(2),
+  name: 'Kho Q1',
+  status: 'active',
+  isDefault: false,
+  archivedAt: null,
+  version: 1,
+  createdAt,
+  updatedAt: createdAt,
+};
+const draft: Order = {
+  id: uid(40),
+  tenantId: uid(9),
+  code: 'DH-261201-AAAA',
+  supplierId: supplier.id,
+  warehouseId: warehouse.id,
+  status: 'draft',
+  lineCount: 3,
+  note: null,
+  closedShort: false,
+  closeReason: null,
+  cancelReason: null,
+  approvedAt: null,
+  approvedBy: null,
+  cancelledAt: null,
+  cancelledBy: null,
+  completedAt: null,
+  createdBy: owner.user.id,
+  createdAt,
+  updatedAt: createdAt,
+  version: 1,
+};
+const approved: Order = {
+  ...draft,
+  id: uid(41),
+  code: 'DH-261201-BBBB',
+  status: 'approved',
+  approvedAt: createdAt,
+  approvedBy: owner.user.id,
+  version: 2,
+};
+const orders: Order[] = [
+  draft,
+  approved,
+  { ...approved, id: uid(42), code: 'DH-261201-CCCC', status: 'partially_received' },
+  {
+    ...approved,
+    id: uid(43),
+    code: 'DH-261201-DDDD',
+    status: 'completed',
+    completedAt: createdAt,
+    closedShort: true,
+    closeReason: 'Nhà cung cấp hết hàng',
+  },
+  {
+    ...draft,
+    id: uid(44),
+    code: 'DH-261201-EEEE',
+    status: 'cancelled',
+    cancelledAt: createdAt,
+    cancelledBy: owner.user.id,
+    cancelReason: 'Không còn nhu cầu',
+    version: 2,
+  },
+];
+
+function setup(
+  options: {
+    me?: Me;
+    list?: (call: Call) => Response | Promise<Response>;
+    suppliers?: (call: Call) => Response;
+    warehouses?: (call: Call) => Response;
+  } = {},
+) {
+  return mockApi((call) => {
+    if (call.path === '/me') return json(options.me ?? owner);
+    if (call.path === '/inventory/warehouses') {
+      if (new URLSearchParams(call.search).get('limit') === '1')
+        return json({ items: [warehouse], nextCursor: null });
+      return options.warehouses?.(call) ?? json({ items: [warehouse], nextCursor: null });
+    }
+    if (call.path === '/inventory/suppliers')
+      return options.suppliers?.(call) ?? json({ items: [supplier], nextCursor: null });
+    if (call.path === '/inventory/purchase-orders')
+      return options.list?.(call) ?? json({ items: orders, nextCursor: null } satisfies OrderPage);
+    return problem(404, 'NOT_FOUND');
+  });
+}
+const listCalls = (calls: Call[]) =>
+  calls.filter((call) => call.path === '/inventory/purchase-orders');
+const orderList = () => screen.getByRole('list', { name: 'Danh sách đơn đặt hàng' });
+
+beforeEach(() => {
+  navigation.search = '';
+  navigation.router.replace.mockClear();
+  navigation.router.replace.mockImplementation((href: string) => {
+    navigation.search = href.split('?')[1] ?? '';
+  });
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('purchase-order list', () => {
+  it.each([
+    ['view-only user', viewer],
+    ['owner', owner],
+  ] as const)(
+    '%s sees all statuses and order identities without write controls',
+    async (_name, me) => {
+      const calls = setup({ me });
+      renderScreen(<Page />);
+      const list = within(await screen.findByRole('list', { name: 'Danh sách đơn đặt hàng' }));
+      for (const order of orders) expect(list.getByText(order.code)).toBeTruthy();
+      for (const status of [
+        'Nháp',
+        'Đã duyệt',
+        'Nhận một phần',
+        'Hoàn tất',
+        'Đã hủy',
+        'Đóng thiếu',
+      ])
+        expect(list.getByText(status)).toBeTruthy();
+      expect(list.getAllByText('3 dòng sản phẩm')).toHaveLength(5);
+      expect(list.getAllByText(supplier.name)).toHaveLength(5);
+      expect(list.getAllByText(warehouse.name)).toHaveLength(5);
+      expect(screen.getByRole('table', { name: 'Danh sách đơn đặt hàng' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /Tạo|Sửa|Duyệt|Hủy|Đóng|Nhận hàng/ })).toBeNull();
+      expect(calls.every((call) => call.method === 'GET')).toBe(true);
+      expect(calls.some((call) => call.path.startsWith('/inventory/purchase-orders/'))).toBe(false);
+    },
+  );
+
+  it('requests the generated list with server limit 50 and no implicit status filter', async () => {
+    const calls = setup();
+    renderScreen(<Page />);
+    await screen.findByRole('list', { name: 'Danh sách đơn đặt hàng' });
+    expect(Object.fromEntries(new URLSearchParams(listCalls(calls)[0]!.search))).toEqual({
+      limit: '50',
+    });
+  });
+
+  it('applies status, supplier and warehouse filters and resets the cursor when filters change', async () => {
+    const user = userEvent.setup();
+    const calls = setup({
+      list: (call) =>
+        json({
+          items: [draft],
+          nextCursor: new URLSearchParams(call.search).has('cursor') ? null : 'next',
+        }),
+    });
+    renderScreen(<Page />);
+    await screen.findByRole('list', { name: 'Danh sách đơn đặt hàng' });
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Trạng thái' }), 'approved');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Nhà cung cấp' }), supplier.id);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Kho' }), warehouse.id);
+    await user.click(screen.getByRole('button', { name: 'Áp dụng' }));
+    await waitFor(() => expect(listCalls(calls)).toHaveLength(2));
+    await user.click(await screen.findByRole('button', { name: 'Xem thêm' }));
+    await waitFor(() => expect(listCalls(calls)).toHaveLength(3));
+    expect(Object.fromEntries(new URLSearchParams(listCalls(calls)[2]!.search))).toEqual({
+      limit: '50',
+      status: 'approved',
+      supplierId: supplier.id,
+      warehouseId: warehouse.id,
+      cursor: 'next',
+    });
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Trạng thái' }), 'completed');
+    await user.click(screen.getByRole('button', { name: 'Áp dụng' }));
+    await waitFor(() => expect(listCalls(calls)).toHaveLength(4));
+    expect(new URLSearchParams(listCalls(calls)[3]!.search).has('cursor')).toBe(false);
+    expect(new URLSearchParams(listCalls(calls)[3]!.search).get('status')).toBe('completed');
+  });
+
+  it('loads the next cursor once while pending and deduplicates overlapping orders in both layouts', async () => {
+    const user = userEvent.setup();
+    let release!: (response: Response) => void;
+    const calls = setup({
+      list: (call) =>
+        new URLSearchParams(call.search).has('cursor')
+          ? new Promise<Response>((resolve) => {
+              release = resolve;
+            })
+          : json({ items: [draft], nextCursor: 'next' }),
+    });
+    renderScreen(<Page />);
+    const more = await screen.findByRole('button', { name: 'Xem thêm' });
+    await user.click(more);
+    await screen.findByRole('button', { name: 'Đang tải thêm đơn đặt hàng…' });
+    fireEvent.click(more);
+    await waitFor(() => expect(listCalls(calls)).toHaveLength(2));
+    expect(more.getAttribute('aria-disabled')).toBe('true');
+    release(json({ items: [draft, approved], nextCursor: null } satisfies OrderPage));
+    await within(orderList()).findByText(approved.code);
+    expect(within(orderList()).getAllByRole('listitem')).toHaveLength(2);
+    const table = within(screen.getByRole('table', { name: 'Danh sách đơn đặt hàng' }));
+    expect(table.getAllByRole('row')).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: 'Xem thêm' })).toBeNull();
+  });
+
+  it('loads every lookup page, retains archived choices and falls back to referenced IDs', async () => {
+    const archivedSupplier = {
+      ...supplier,
+      id: uid(11),
+      name: 'Nhà cung cấp cũ',
+      status: 'archived',
+      archivedAt: createdAt,
+    } satisfies typeof supplier;
+    const archivedWarehouse = {
+      ...warehouse,
+      id: uid(21),
+      name: 'Kho cũ',
+      status: 'archived',
+      archivedAt: createdAt,
+    } satisfies typeof warehouse;
+    const calls = setup({
+      suppliers: (call) =>
+        json(
+          new URLSearchParams(call.search).has('cursor')
+            ? { items: [archivedSupplier], nextCursor: null }
+            : { items: [supplier], nextCursor: 'suppliers-2' },
+        ),
+      warehouses: (call) =>
+        json(
+          new URLSearchParams(call.search).has('cursor')
+            ? { items: [archivedWarehouse], nextCursor: null }
+            : { items: [warehouse], nextCursor: 'warehouses-2' },
+        ),
+      list: () =>
+        json({
+          items: [
+            { ...draft, supplierId: archivedSupplier.id, warehouseId: archivedWarehouse.id },
+            { ...approved, supplierId: uid(98), warehouseId: uid(99) },
+          ],
+          nextCursor: null,
+        }),
+    });
+    renderScreen(<Page />);
+    await screen.findByRole('option', { name: 'Nhà cung cấp cũ (đã lưu trữ)' });
+    await screen.findByRole('option', { name: 'Kho cũ (đã lưu trữ)' });
+    expect(within(orderList()).getByText(archivedSupplier.name)).toBeTruthy();
+    expect(within(orderList()).getByText(archivedWarehouse.name)).toBeTruthy();
+    expect(within(orderList()).getByText(`Nhà cung cấp · ${uid(98)}`)).toBeTruthy();
+    expect(within(orderList()).getByText(`Kho · ${uid(99)}`)).toBeTruthy();
+    for (const call of calls.filter(
+      (call) =>
+        ['/inventory/suppliers', '/inventory/warehouses'].includes(call.path) &&
+        new URLSearchParams(call.search).get('limit') === '50',
+    ))
+      expect(new URLSearchParams(call.search).get('status')).toBe('all');
+  });
+
+  it('links to the documented id context and marks the deep-linked order selected', async () => {
+    navigation.search = `id=${approved.id}`;
+    setup();
+    renderScreen(<Page />);
+    const list = within(await screen.findByRole('list', { name: 'Danh sách đơn đặt hàng' }));
+    const selected = list.getByRole('link', { name: `Chọn đơn ${approved.code}` });
+    expect(selected.getAttribute('href')).toBe(`/kho/don-dat-hang?id=${approved.id}`);
+    expect(selected.getAttribute('aria-current')).toBe('true');
+    expect(
+      list.getByRole('link', { name: `Chọn đơn ${draft.code}` }).getAttribute('aria-current'),
+    ).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('retries a failed next page with the same cursor while retaining loaded orders', async () => {
+    const user = userEvent.setup();
+    let failNext = true;
+    const calls = setup({
+      list: (call) => {
+        if (!new URLSearchParams(call.search).has('cursor'))
+          return json({ items: [draft], nextCursor: 'next' } satisfies OrderPage);
+        return failNext
+          ? problem(503, 'SERVICE_UNAVAILABLE')
+          : json({ items: [approved], nextCursor: null } satisfies OrderPage);
+      },
+    });
+    renderScreen(<Page />);
+    await user.click(await screen.findByRole('button', { name: 'Xem thêm' }));
+    const alert = await screen.findByRole('alert');
+    expect(within(orderList()).getByText(draft.code)).toBeTruthy();
+    failNext = false;
+    await user.click(within(alert).getByRole('button', { name: 'Thử lại' }));
+    await within(orderList()).findByText(approved.code);
+    expect(listCalls(calls)).toHaveLength(3);
+    expect(new URLSearchParams(listCalls(calls)[2]!.search).get('cursor')).toBe('next');
+    expect(within(orderList()).getAllByRole('listitem')).toHaveLength(2);
+  });
+
+  it('cancels obsolete filter requests and ignores their late response', async () => {
+    const user = userEvent.setup();
+    let release!: (response: Response) => void;
+    const calls = setup({
+      list: (call) =>
+        new URLSearchParams(call.search).get('status') === 'approved'
+          ? new Promise<Response>((resolve) => {
+              release = resolve;
+            })
+          : json({ items: [draft], nextCursor: null } satisfies OrderPage),
+    });
+    const fetch = globalThis.fetch;
+    const requests: Request[] = [];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      requests.push(request);
+      return fetch(request);
+    });
+    renderScreen(<Page />);
+    await screen.findByRole('list', { name: 'Danh sách đơn đặt hàng' });
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Trạng thái' }), 'approved');
+    await user.click(screen.getByRole('button', { name: 'Áp dụng' }));
+    await waitFor(() => expect(listCalls(calls)).toHaveLength(2));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Trạng thái' }), 'draft');
+    await user.click(screen.getByRole('button', { name: 'Áp dụng' }));
+    await screen.findByRole('list', { name: 'Danh sách đơn đặt hàng' });
+    expect(
+      requests.find((request) => new URL(request.url).searchParams.get('status') === 'approved')
+        ?.signal.aborted,
+    ).toBe(true);
+    await act(async () => {
+      release(json({ items: [approved], nextCursor: null } satisfies OrderPage));
+    });
+    await waitFor(() => expect(within(orderList()).queryByText(approved.code)).toBeNull());
+    expect(within(orderList()).getByText(draft.code)).toBeTruthy();
+  });
+
+  it('resets filters, cursor and URL selection on identity change and ignores the old response', async () => {
+    const user = userEvent.setup();
+    let changedIdentity = false;
+    let release!: (response: Response) => void;
+    function SwitchIdentity() {
+      const session = useAuthSession();
+      return <button onClick={() => session.establish('next-test-session')}>Đổi phiên</button>;
+    }
+    navigation.search = `id=${draft.id}`;
+    const calls = setup({
+      list: (call) => {
+        if (changedIdentity)
+          return json({ items: [approved], nextCursor: null } satisfies OrderPage);
+        if (new URLSearchParams(call.search).has('status'))
+          return new Promise<Response>((resolve) => {
+            release = resolve;
+          });
+        return json({ items: [draft], nextCursor: null } satisfies OrderPage);
+      },
+    });
+    renderScreen(
+      <>
+        <SwitchIdentity />
+        <Page />
+      </>,
+    );
+    await screen.findByRole('list', { name: 'Danh sách đơn đặt hàng' });
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Trạng thái' }), 'approved');
+    await user.click(screen.getByRole('button', { name: 'Áp dụng' }));
+    await waitFor(() => expect(listCalls(calls)).toHaveLength(2));
+    changedIdentity = true;
+    await user.click(screen.getByRole('button', { name: 'Đổi phiên' }));
+    await screen.findByRole('list', { name: 'Danh sách đơn đặt hàng' });
+    expect(navigation.router.replace).toHaveBeenCalledWith('/kho/don-dat-hang', { scroll: false });
+    expect(Object.fromEntries(new URLSearchParams(listCalls(calls).at(-1)!.search))).toEqual({
+      limit: '50',
+    });
+    expect((screen.getByRole('combobox', { name: 'Trạng thái' }) as HTMLSelectElement).value).toBe(
+      '',
+    );
+    await act(async () => {
+      release(json({ items: [draft], nextCursor: null } satisfies OrderPage));
+    });
+    await waitFor(() => expect(within(orderList()).queryByText(draft.code)).toBeNull());
+    expect(within(orderList()).getByText(approved.code)).toBeTruthy();
+  });
+
+  it('announces loading before rendering the list', async () => {
+    let release!: (response: Response) => void;
+    const calls = setup({
+      list: () =>
+        new Promise<Response>((resolve) => {
+          release = resolve;
+        }),
+    });
+    renderScreen(<Page />);
+    await waitFor(() => expect(listCalls(calls)).toHaveLength(1));
+    expect(screen.getByRole('status', { name: 'Đang tải đơn đặt hàng…' })).toBeTruthy();
+    expect(screen.queryByText('Chưa có đơn đặt hàng')).toBeNull();
+    release(json({ items: [draft], nextCursor: null } satisfies OrderPage));
+    await screen.findByRole('list', { name: 'Danh sách đơn đặt hàng' });
+  });
+
+  it('renders empty and filtered empty states and clears applied filters', async () => {
+    const user = userEvent.setup();
+    const calls = setup({ list: () => json({ items: [], nextCursor: null } satisfies OrderPage) });
+    renderScreen(<Page />);
+    await screen.findByRole('heading', { name: 'Chưa có đơn đặt hàng' });
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Trạng thái' }), 'cancelled');
+    await user.click(screen.getByRole('button', { name: 'Áp dụng' }));
+    await screen.findByRole('heading', { name: 'Không có đơn phù hợp' });
+    await user.click(screen.getByRole('button', { name: 'Xóa bộ lọc' }));
+    await screen.findByRole('heading', { name: 'Chưa có đơn đặt hàng' });
+    expect((screen.getByRole('combobox', { name: 'Trạng thái' }) as HTMLSelectElement).value).toBe(
+      '',
+    );
+    await waitFor(() =>
+      expect(new URLSearchParams(listCalls(calls).at(-1)!.search).has('status')).toBe(false),
+    );
+  });
+
+  it.each(['server', 'network'] as const)(
+    'renders a %s request error and retries explicitly',
+    async (kind) => {
+      const user = userEvent.setup();
+      let failed = true;
+      const calls = setup({
+        list: () => {
+          if (!failed) return json({ items: [draft], nextCursor: null } satisfies OrderPage);
+          if (kind === 'network') throw new TypeError('Failed to fetch');
+          return problem(503, 'SERVICE_UNAVAILABLE');
+        },
+      });
+      renderScreen(<Page />);
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain('Chưa tải được đơn đặt hàng.');
+      expect(alert.textContent).toContain('Đã xảy ra lỗi. Vui lòng thử lại.');
+      expect(listCalls(calls)).toHaveLength(1);
+      failed = false;
+      await user.click(within(alert).getByRole('button', { name: 'Thử lại' }));
+      await screen.findByRole('list', { name: 'Danh sách đơn đặt hàng' });
+      expect(listCalls(calls)).toHaveLength(2);
+    },
+  );
+
+  it.each([403, 404])(
+    'hides previously visible rows after a %s and refreshes access on 403',
+    async (status) => {
+      let denied = false;
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const calls = setup({
+        list: () =>
+          denied
+            ? problem(status, status === 403 ? 'PERMISSION_DENIED' : 'NOT_FOUND')
+            : json({ items: [draft], nextCursor: null } satisfies OrderPage),
+      });
+      renderScreen(<Page />, client);
+      await screen.findByRole('list', { name: 'Danh sách đơn đặt hàng' });
+      const meCalls = calls.filter((call) => call.path === '/me').length;
+      const gateCalls = calls.filter(
+        (call) =>
+          call.path === '/inventory/warehouses' &&
+          new URLSearchParams(call.search).get('limit') === '1',
+      ).length;
+      denied = true;
+      await client.invalidateQueries({ queryKey: PURCHASE_ORDERS_KEY });
+      await screen.findByRole('alert');
+      expect(screen.queryByText(draft.code)).toBeNull();
+      if (status === 403) {
+        await waitFor(() =>
+          expect(calls.filter((call) => call.path === '/me').length).toBeGreaterThan(meCalls),
+        );
+        expect(
+          calls.filter(
+            (call) =>
+              call.path === '/inventory/warehouses' &&
+              new URLSearchParams(call.search).get('limit') === '1',
+          ).length,
+        ).toBeGreaterThan(gateCalls);
+      }
+    },
+  );
+});
