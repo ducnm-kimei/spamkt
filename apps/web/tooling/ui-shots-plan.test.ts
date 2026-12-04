@@ -21,7 +21,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(364); // 356 existing shots + 8 inventory recipe shots (S8-16a).
+    expect(shots).toHaveLength(372); // 364 existing shots + 8 recipe editor shots (S8-16b).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -69,6 +69,57 @@ describe('ui-shots planner', () => {
       ]);
     }
     expect(shots.every((shot) => !shot.skipped)).toBe(true);
+  });
+
+  it('opens the recipe editors using only the exact safe button sequence', () => {
+    const route = routes.find((item) => item.id === 'kho-dinh-muc-sua');
+    expect(route).toMatchObject({
+      productPath: '/kho/dinh-muc',
+      demoHash: '#/inventory',
+      auth: 'tenant',
+      fixture: 'settings',
+    });
+    expect(route?.steps).toEqual([
+      { side: 'product', role: 'button', name: '^Sửa định mức' },
+      { side: 'demo', role: 'button', name: '^Dịch vụ' },
+      { side: 'demo', role: 'button', name: '^Định mức tiêu hao' },
+    ]);
+    const shots = planShots(
+      parseArgs(['--routes', 'kho-dinh-muc-sua', '--require-auth'], credentials),
+    );
+    expect(shots.map((shot) => shot.file)).toEqual([
+      'kho-dinh-muc-sua/product-1280-light.png',
+      'kho-dinh-muc-sua/product-1280-dark.png',
+      'kho-dinh-muc-sua/product-390-light.png',
+      'kho-dinh-muc-sua/product-390-dark.png',
+      'kho-dinh-muc-sua/demo-1280-light.png',
+      'kho-dinh-muc-sua/demo-1280-dark.png',
+      'kho-dinh-muc-sua/demo-390-light.png',
+      'kho-dinh-muc-sua/demo-390-dark.png',
+    ]);
+    expect(shots.every((shot) => !shot.skipped)).toBe(true);
+  });
+
+  it.each(['product', 'demo'])('filters recipe snapshot names for the %s side', (side) => {
+    const shots = planShots(
+      parseArgs(
+        [
+          '--routes',
+          'kho-dinh-muc,kho-dinh-muc-sua',
+          '--widths',
+          '390',
+          '--modes',
+          'dark',
+          '--only',
+          side,
+        ],
+        credentials,
+      ),
+    );
+    expect(shots.map((shot) => shot.file)).toEqual([
+      `kho-dinh-muc/${side}-390-dark.png`,
+      `kho-dinh-muc-sua/${side}-390-dark.png`,
+    ]);
   });
 
   it('plans shared booking steps through time, information and thank-you', () => {
@@ -252,6 +303,7 @@ describe('ui-shots planner', () => {
           'inbox-appointments',
           'cai-dat-dat-lich',
           'kho-dinh-muc',
+          'kho-dinh-muc-sua',
           'dat-lich',
           'dat-lich-gio',
           'dat-lich-thong-tin',
