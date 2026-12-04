@@ -5,6 +5,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 eval "$(sed -n '/^cook_result() {/,/^}/p' "$HERE/cook2-runner.sh")"
+declare -F cook_result >/dev/null || { echo "cook2-result.test: cook_result not found in cook2-runner.sh"; exit 1; }
 fails=0
 expect() { # $1 name, $2 expected result (empty: none), $3 output text
   printf '%b\n' "$3" > "$T/out"
@@ -21,5 +22,11 @@ expect "skill text with colon is rejected"  ""      '`COOK_RESULT: done`: hết 
 expect "word glued after is rejected"       ""      'COOK_RESULT: stoppedx'
 expect "hyphen without spaces is rejected"  ""      'COOK_RESULT: done-ish'
 expect "unknown value is rejected"          ""      'COOK_RESULT: failed — x'
+expect "bold marker with a note"            stopped '**COOK_RESULT: stopped** — S8-17 đang chạy'
+expect "list item explaining is rejected"   ""      '- `COOK_RESULT: done` - hết task'
+expect "backticked marker + note rejected"  ""      '`COOK_RESULT: done` — hết task'
+expect "list dash before marker rejected"   ""      '- COOK_RESULT: done - in this when finished'
+expect "note with a backtick is rejected"   ""      'COOK_RESULT: done — xem `make test`'
+expect "dash with nothing after rejected"   ""      'COOK_RESULT: done —'
 expect "last marker wins"                   done    'COOK_RESULT: stopped\nmore\nCOOK_RESULT: done — xong'
 [ "$fails" -eq 0 ] && echo "cook2-result.test: all passed" || { echo "cook2-result.test: $fails failed"; exit 1; }
