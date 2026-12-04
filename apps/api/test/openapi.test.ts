@@ -376,6 +376,7 @@ describe('OpenAPI generation', () => {
       '/inventory/purchase-orders/{id}/approve',
       '/inventory/purchase-orders/{id}/cancel',
       '/inventory/purchase-orders/{id}/close',
+      '/inventory/purchase-orders/{id}/receipt-lot',
       '/inventory/purchase-orders/{id}/receipts',
       '/inventory/services',
       '/inventory/services/{serviceId}/norms',
@@ -1027,6 +1028,7 @@ describe('pagination schemas', () => {
         'ProductPageDto',
         'ProductUnitBodyDto',
         'ProductUnitDto',
+        'PurchaseOrderReceiptLotDto',
         'PutNormSetBodyDto',
         'StockDocumentBodyDto',
         'StockDocumentDto',
@@ -1786,6 +1788,61 @@ it('documents purchase-order draft write bodies, permissions and problem respons
       });
   }
   expect(doc.paths['/inventory/purchase-orders/{id}']?.delete).toBeUndefined();
+});
+
+it('documents the purchase-order receipt-lot query and exact result (S8-16c)', async () => {
+  const doc = await createOpenApiDocument();
+  const path = doc.paths['/inventory/purchase-orders/{id}/receipt-lot'];
+  expect(Object.keys(path ?? {})).toEqual(['get']);
+  const op = path?.get;
+  expect(op?.operationId).toBe('getPurchaseOrderReceiptLot');
+  expect(op?.security).toEqual([{ [BEARER_SCHEME]: [] }]);
+  expect(op).toHaveProperty('x-permission', 'inventory.manage');
+  expect(op?.requestBody).toBeUndefined();
+  const parameters = op?.parameters ?? [];
+  expect(parameters).toHaveLength(3);
+  expect(parameters).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        name: 'id',
+        in: 'path',
+        required: true,
+        schema: expect.objectContaining({ type: 'string', format: 'uuid' }),
+      }),
+      expect.objectContaining({
+        name: 'productId',
+        in: 'query',
+        required: true,
+        schema: expect.objectContaining({ type: 'string', format: 'uuid' }),
+      }),
+      expect.objectContaining({
+        name: 'lotCode',
+        in: 'query',
+        required: true,
+        schema: expect.objectContaining({ type: 'string', minLength: 1, maxLength: 40 }),
+      }),
+    ]),
+  );
+  expect(op?.responses[200]).toMatchObject({
+    content: {
+      'application/json': { schema: { $ref: '#/components/schemas/PurchaseOrderReceiptLotDto' } },
+    },
+  });
+  const result = schemaOf(doc, 'PurchaseOrderReceiptLotDto');
+  expect(Object.keys(result?.properties ?? {}).sort()).toEqual(['exists', 'expiryDate']);
+  expect([...(result?.required ?? [])].sort()).toEqual(['exists', 'expiryDate']);
+  expect(result?.properties?.exists).toMatchObject({ type: 'boolean' });
+  expect(result?.properties?.expiryDate).toMatchObject({
+    type: 'string',
+    format: 'date',
+    nullable: true,
+  });
+  for (const status of [400, 401, 403, 404, 409, 422, 503])
+    expect(op?.responses[status]).toMatchObject({
+      content: {
+        [PROBLEM_CONTENT_TYPE]: { schema: { $ref: '#/components/schemas/ProblemDto' } },
+      },
+    });
 });
 
 describe('per-user push OpenAPI (S3-14a)', () => {
