@@ -45,6 +45,8 @@ Cổng sprint của luồng tự động chạy chế độ `parallel` như work
 
 Mỗi phiên OpenCode chỉ được 100 lượt gọi model (chủ dự án 04/12/2026). Từ khoảng 80 lượt, phiên tóm tắt vào `.cook2/<T>/handoff-notes.md` rồi bàn giao. Runner mở phiên mới tại chỗ, phiên đó đọc bản tóm tắt trước. Một phiên tắt vì hết lượt mà chưa bàn giao cũng được nối tiếp như vậy, không đóng luồng phụ (chi tiết: skill `workflow-stable`, mục full OpenCode).
 
+Phiên OpenCode xong việc thì bị xóa khỏi kho phiên của OpenCode (chủ dự án 05/12/2026): runner chạy `oc_sweep` khi mở phiên mới, khi đóng luồng phụ và khi thoát; phiên đang chạy và phiên viết code của phase hiện tại được giữ.
+
 ## 6. Cách chạy
 
 ```bash

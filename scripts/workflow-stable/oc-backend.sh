@@ -16,7 +16,10 @@
 #     every poll; the session hands off by itself near COOK2_OC_HANDOFF_CALLS (80) with a summary in .cook2/<target>/handoff-notes.md
 #     (opencode-orchestrator.md, handoff.sh --budget), and a session that ran out without doing so is rotated in place (oc_spent), never closed.
 # Functions: orch_refresh, oc_start <prompt>, oc_field <short> <status|state|sessionId>, oc_dump <short>, oc_close <short>, oc_check,
-#            oc_calls <short>, oc_spent <short>, oc_budget_note.
+#            oc_calls <short>, oc_spent <short>, oc_budget_note, oc_sweep.
+#   - finished sessions are deleted from OpenCode's store (oc_sweep, owner 05/12/2026): an orchestrator session once its
+#     process has ended, an implementer (phase.sh) session once the target has moved to another phase. Their state lives in
+#     .cook2/<target>/, never in the OpenCode session. COOK2_OC_KEEP_SESSIONS=1 keeps them.
 
 OC_PROVIDER=${COOK2_OC_PROVIDER:-xingchi}
 OC_MAX_CALLS=${COOK2_OC_MAX_CALLS:-100}        # OpenCode's model-call (step) limit per session (owner 04/12/2026)
@@ -52,6 +55,7 @@ oc_start() { # $1 prompt -> SHORT=oc-<epoch>, SESSION=""; returns 1 when it coul
   model=${COOK2_OC_MODEL:-$(head -n 1 ".cook2/$TARGET/oc-model" 2>/dev/null)}; model=${model:-gpt-6.1-sol}
   rmodel=${COOK2_OC_REVIEW_MODEL:-gpt-6.1-sol}
   d="$DIR/oc"; mkdir -p "$d"
+  oc_sweep                                            # the sessions that ended before this one are deleted from OpenCode
   SHORT="oc-$(date +%s)"
   cfg=$(python3 -I - "$SRC/scripts/workflow-stable/opencode-orchestrator.json" "$OC_PROVIDER/$rmodel" <<'PY'
 import json, sys
@@ -125,6 +129,39 @@ PY
 oc_close() { # $1 short id
   local p; p=$(cat "$DIR/oc/$1.pid" 2>/dev/null)
   [ -n "$p" ] && { kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null; }   # group first; the pid itself if setpgrp has not run yet
+  return 0
+}
+
+oc_session_delete() { # $1 OpenCode session id; best effort, never blocks the runner for long
+  case "$1" in ses_*) ;; *) return 0 ;; esac
+  timeout 30 "${COOK2_OC_BIN:-opencode}" session delete "$1" </dev/null >/dev/null 2>&1 || true
+}
+
+oc_sweep() { # delete the finished OpenCode sessions of this target (see the header); a .deleted marker makes it run once each
+  [ "${COOK2_OC_KEEP_SESSIONS:-0}" = 1 ] && return 0
+  local f short sid code cur
+  for f in "$DIR"/oc/oc-*.jsonl; do
+    [ -e "$f" ] || continue
+    short=$(basename "$f" .jsonl)
+    [ -e "$DIR/oc/$short.deleted" ] && continue
+    oc_alive "$short" && continue                      # still running: the next sweep
+    sid=$(oc_field "$short" sessionId)
+    oc_session_delete "$sid"; : > "$DIR/oc/$short.deleted"
+  done
+  # implementer sessions: phase.sh keeps one per phase or sub-step (.cook2/<target>/opencode-<code>.session) to resume it in
+  # a correction round; once the target is on another phase nothing resumes it. A .stale-* copy is never resumed.
+  cur=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("phase") or "")' ".cook2/$TARGET/state.json" 2>/dev/null)
+  for f in ".cook2/$TARGET"/opencode-*.session ".cook2/$TARGET"/opencode-*.session.stale-*; do
+    [ -e "$f" ] && [ ! -e "$f.deleted" ] || continue
+    case "$f" in
+      *.stale-*) ;;
+      *) code=${f##*/opencode-}; code=${code%.session}
+         [ -n "$cur" ] || continue                       # no phase known: keep everything
+         case "$code" in "$cur"|"$cur"-*) continue ;; esac ;;   # this phase or one of its sub-steps may still resume
+    esac
+    sid=$(grep -o -m1 'ses_[A-Za-z0-9]*' "$f" 2>/dev/null)
+    oc_session_delete "$sid"; : > "$f.deleted"
+  done
   return 0
 }
 
