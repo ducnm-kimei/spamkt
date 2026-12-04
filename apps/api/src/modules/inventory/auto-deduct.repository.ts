@@ -5,6 +5,7 @@ import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { hasPgError, rowsOf } from './inventory-access.js';
+import { armInventoryAlert } from './inventory-alert.schedule.js';
 import { enqueueInventoryReconcile } from './inventory-reconcile.schedule.js';
 import { inventoryEnabled } from './inventory-scope.js';
 import { postDocument, type LedgerLine } from './stock-ledger.repository.js';
@@ -88,6 +89,7 @@ async function insertPendingIssues(
       ),
       sql`, `,
     )}`);
+  await armInventoryAlert(tx, Date.now());
 }
 
 export async function autoDeduct(

@@ -8,6 +8,7 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import * as access from './inventory-access.js';
+import { armInventoryAlert } from './inventory-alert.schedule.js';
 import { requireInventoryEnabled } from './inventory-scope.js';
 import * as repo from './min-levels.repository.js';
 import { findWarehouse } from './warehouses.repository.js';
@@ -173,6 +174,7 @@ export class MinLevelsService {
         after: { warehouseId: body.warehouseId, count: body.levels.length },
         ...(context === undefined ? {} : { context }),
       });
+      await armInventoryAlert(tx, Date.now());
       return shared.minLevelsPutResultSchema.parse({ items: saved, removedProductIds });
     });
   }

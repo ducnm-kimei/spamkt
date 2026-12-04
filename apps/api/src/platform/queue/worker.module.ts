@@ -76,6 +76,7 @@ import {
 import { messageReceivedReplySubscription } from '../../modules/campaign/campaign-reply.consumer.js';
 import { campaignBookingProgressSubscriptions } from '../../modules/campaign/campaign-report-progress.consumer.js';
 import { inventoryAutoDeductSubscription } from '../../modules/inventory/auto-deduct.consumer.js';
+import { INVENTORY_ALERT_HANDLERS } from '../../modules/inventory/inventory-alert.job.js';
 import { INVENTORY_RECONCILE_HANDLERS } from '../../modules/inventory/inventory-reconcile.job.js';
 import { TOKEN_CLEANUP_HANDLERS } from '../../modules/auth/token-cleanup.job.js';
 import { HOLD_CLEANUP_HANDLERS } from '../../modules/booking/hold-cleanup.job.js';
@@ -117,6 +118,7 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
       ...TOKEN_CLEANUP_HANDLERS,
       ...HOLD_CLEANUP_HANDLERS,
       ...INVENTORY_RECONCILE_HANDLERS,
+      ...INVENTORY_ALERT_HANDLERS,
     },
     concurrency: 1,
   },
