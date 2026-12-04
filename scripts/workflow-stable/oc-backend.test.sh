@@ -57,6 +57,15 @@ check "handoff.sh --budget refuses without handoff-notes.md" '! (cd "$T/hw" && C
 echo notes > "$T/hw/.cook2/S9/handoff-notes.md"
 check "handoff.sh --budget marks the handoff [budget]" '(cd "$T/hw" && COOK2_SPRINT=S9 bash scripts/workflow-stable/handoff.sh --budget "phase b verify" >/dev/null 2>&1) && [ "$(cat "$T/hw/.cook2/S9/runner/handoff")" = "[budget] phase b verify" ]'
 
+# stopping a runner's OpenCode sessions from outside (restart-runner, sprint-gate-run pause, cook2-account pause)
+# shellcheck source=scripts/cook2-lib.sh
+. "$SRC/scripts/cook2-lib.sh"
+mkdir -p "$T/ow/.cook2/S9/runner/oc"
+FAKE_SLEEP=60 oc_start "long"; s3=$SHORT; sleep 1; cp "$DIR/oc/$s3.pid" "$T/ow/.cook2/S9/runner/oc/$s3.pid"; echo 999999 > "$T/ow/.cook2/S9/runner/oc/oc-dead.pid"
+check "cook2_oc_live lists the live OpenCode session, not a dead pid" '[ "$(cook2_oc_live "$T/ow" S9)" = "$(cat "$DIR/oc/$s3.pid")" ]'
+cook2_oc_stop "$T/ow" S9 >/dev/null
+check "cook2_oc_stop ends it (whole process group) and nothing is left live" '[ -z "$(cook2_oc_live "$T/ow" S9)" ] && [ "$(oc_field "$s3" status)" = idle ]'
+
 # fallback expiry
 echo opencode > .cook2/S9/orchestrator; echo opencode > .cook2/S9/implementer; echo "$(( $(date +%s) + 3600 )) claude" > .cook2/S9/fallback
 orch_refresh; check "before the Claude reset the fallback stays" '[ "$ORCH" = opencode ] && [ -f .cook2/S9/fallback ]'
