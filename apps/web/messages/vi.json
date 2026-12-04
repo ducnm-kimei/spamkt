@@ -3043,6 +3043,7 @@
       "noMatches": "Không có dịch vụ phù hợp.",
       "choose": "Chọn dịch vụ để xem định mức.",
       "noNorms": "Chưa có định mức cho dịch vụ này.",
+      "edit": "Sửa định mức",
       "editor": {
         "eyebrow": "ĐỊNH MỨC TIÊU HAO",
         "title": "Sửa định mức dịch vụ",

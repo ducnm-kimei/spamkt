@@ -7,7 +7,7 @@ import Page from '../app/(main)/(app)/kho/dinh-muc/page';
 import { NormFormDialog } from '../components/inventory/norm-form-dialog';
 import { useAuthSession } from '../lib/auth/auth-provider';
 import type { AuthSession } from '../lib/auth/session';
-import type { Me } from '../lib/auth/use-me';
+import { ME_QUERY_KEY, type Me } from '../lib/auth/use-me';
 import {
   normProductsKey,
   serviceNormsKey,
@@ -20,7 +20,7 @@ import {
   type PutNormSetBody,
   type ServiceNormMutationCallbacks,
 } from '../lib/inventory/norms';
-import { INVENTORY_QUERY_KEY } from '../lib/inventory/queries';
+import { INVENTORY_AVAILABILITY_QUERY_KEY, INVENTORY_QUERY_KEY } from '../lib/inventory/queries';
 import {
   json,
   mockApi,
@@ -470,6 +470,503 @@ describe('inventory recipe reading', () => {
       );
     } else expect(await screen.findByText('Không tìm thấy dữ liệu.')).toBeTruthy();
     expect(screen.queryByText('Serum phục hồi')).toBeNull();
+  });
+});
+
+describe('guarded recipe page editing', () => {
+  // A custom role can manage recipes; the reader fixture above remains read-only despite its label.
+  const managingMe: Me = {
+    ...me,
+    isOwner: false,
+    memberships: [
+      { branch: null, role: { ...me.memberships[0]!.role, systemKey: null, name: 'Quản lý kho' } },
+    ],
+    permissions: { 'inventory.manage': ALL },
+  };
+
+  function editorApi(
+    routes: (call: Call) => Response | Promise<Response> | undefined = () => undefined,
+  ) {
+    return mockApi((call) => {
+      const scripted = routes(call);
+      if (scripted !== undefined) return scripted;
+      if (call.path === '/me') return json(managingMe);
+      if (call.path === '/inventory/warehouses') return page([]);
+      if (call.path === '/inventory/services') return page();
+      if (call.path === '/inventory/products') return json(emptyProducts);
+      if (call.method === 'GET' && call.path === normPath(a.id))
+        return json(oneLineNormSet(serum, 1));
+      if (call.method === 'GET' && call.path === normPath(b.id))
+        return json(norms(b.id, 'Vật tư dịch vụ B'));
+      if (call.method === 'GET' && call.path === normPath(c.id))
+        return json(norms(c.id, 'Vật tư người mới'));
+      return undefined;
+    });
+  }
+
+  function renderRecipePage(queryClient = client()) {
+    let session!: AuthSession;
+    function Capture() {
+      session = useAuthSession();
+      return null;
+    }
+    renderScreen(
+      <>
+        <Capture />
+        <Page />
+      </>,
+      queryClient,
+    );
+    return {
+      queryClient,
+      get session() {
+        return session;
+      },
+    };
+  }
+
+  async function openEditor() {
+    const edit = await screen.findByRole('button', { name: 'Sửa định mức' });
+    expect(edit.classList.contains('min-h-11')).toBe(true);
+    fireEvent.click(edit);
+    return screen.findByRole('dialog', { name: 'Sửa định mức dịch vụ' });
+  }
+
+  beforeEach(() => polyfillDialog());
+
+  it('opens and saves for fresh manage-all using the actual form and exact whole-set PUT body', async () => {
+    let snapshot = oneLineNormSet(serum, 1);
+    const calls = editorApi((call) => {
+      if (call.path === normPath(a.id)) {
+        if (call.method === 'PUT') snapshot = oneLineNormSet(serum, 2, '12.340');
+        return json(snapshot);
+      }
+      return undefined;
+    });
+    renderRecipePage();
+    const dialog = await openEditor();
+    expect(calls.filter((call) => call.path === '/me')).toHaveLength(2);
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Số lượng vật tư 1' }), {
+      target: { value: '12,34' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu định mức' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls.filter((call) => call.method === 'PUT')).toEqual([
+      {
+        method: 'PUT',
+        path: normPath(a.id),
+        search: '',
+        body: { expectedVersion: 1, lines: [{ productId: serum.id, quantity: '12.340' }] },
+      },
+    ]);
+    expect(calls.filter((call) => call.path === '/me')).toHaveLength(3);
+    expect(screen.getByRole('list', { name: 'Vật tư theo định mức' }).textContent).toContain(
+      '12,34',
+    );
+    expect(screen.getByText('Đã lưu định mức dịch vụ.')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Cài đặt dịch vụ' })).toBeNull();
+  });
+
+  it.each([
+    ['inventory.view with an owner label', me],
+    [
+      'branch-only manage',
+      {
+        ...managingMe,
+        permissions: {
+          'inventory.manage': { ...ALL, all: false, branchIds: [uid(2)] },
+        },
+      },
+    ],
+  ] as const)('keeps %s read-only', async (_label, identity) => {
+    const calls = editorApi((call) => (call.path === '/me' ? json(identity) : undefined));
+    renderRecipePage();
+    await screen.findByText('Serum phục hồi');
+    expect(screen.queryByRole('button', { name: 'Sửa định mức' })).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(calls.some((call) => call.method === 'PUT')).toBe(false);
+  });
+
+  it.each(['consume-only', 'no grant', 'no package'] as const)(
+    'keeps %s behind InventoryGate',
+    async (access) => {
+      const calls = editorApi((call) => {
+        if (call.path === '/me')
+          return json(
+            access === 'no package'
+              ? managingMe
+              : {
+                  ...managingMe,
+                  permissions: access === 'consume-only' ? { 'inventory.consume': ALL } : {},
+                },
+          );
+        if (access === 'no package' && call.path === '/inventory/warehouses')
+          return problem(403, 'INVENTORY_DISABLED');
+        return undefined;
+      });
+      renderRecipePage();
+      if (access === 'no package')
+        await screen.findByText(/Gói hiện tại chưa có tính năng Sản phẩm & kho/);
+      else await screen.findByRole('heading', { name: 'Bạn chưa có quyền truy cập' });
+      expect(screen.queryByRole('button', { name: 'Sửa định mức' })).toBeNull();
+      expect(calls.some((call) => call.path === '/inventory/services')).toBe(false);
+      if (access !== 'no package')
+        expect(calls.some((call) => call.path.startsWith('/inventory/'))).toBe(false);
+    },
+  );
+
+  it('requires successfully loaded norms matching the selected service, including an empty set', async () => {
+    const pending = deferredResponse();
+    let response: () => Response | Promise<Response> = () => pending.promise;
+    editorApi((call) => (call.path === normPath(a.id) ? response() : undefined));
+    const view = renderRecipePage();
+    await screen.findByRole('button', { name: a.name });
+    expect(screen.queryByRole('button', { name: 'Sửa định mức' })).toBeNull();
+    await act(async () => pending.resolve(problem(500, 'INTERNAL_ERROR')));
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('button', { name: 'Sửa định mức' })).toBeNull();
+    response = () => json(norms(b.id));
+    await act(() =>
+      view.queryClient.invalidateQueries({ queryKey: [...INVENTORY_QUERY_KEY, 1, 'norms'] }),
+    );
+    expect(screen.queryByRole('button', { name: 'Sửa định mức' })).toBeNull();
+    response = () => json(emptyNormSet());
+    await act(() =>
+      view.queryClient.invalidateQueries({ queryKey: [...INVENTORY_QUERY_KEY, 1, 'norms'] }),
+    );
+    expect(await screen.findByText('Chưa có định mức cho dịch vụ này.')).toBeTruthy();
+    expect(await openEditor()).toBeTruthy();
+  });
+
+  it.each(['open', 'submit'] as const)(
+    'rejects a fresh Me revocation at %s without PUT or cached authorization',
+    async (stage) => {
+      let identity = managingMe;
+      const calls = editorApi((call) => (call.path === '/me' ? json(identity) : undefined));
+      const view = renderRecipePage();
+      await screen.findByText('Serum phục hồi');
+      if (stage === 'submit') await openEditor();
+      identity = me;
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: stage === 'open' ? 'Sửa định mức' : 'Lưu định mức',
+        }),
+      );
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: 'Sửa định mức' })).toBeNull(),
+      );
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(view.queryClient.getQueryData(ME_QUERY_KEY)).toEqual(me);
+      expect(calls.filter((call) => call.path === '/me')).toHaveLength(stage === 'open' ? 2 : 3);
+      expect(calls.some((call) => call.method === 'PUT')).toBe(false);
+    },
+  );
+
+  it.each(['open', 'submit'] as const)(
+    'keeps a failed Me request at %s actionable and never falls back to cached manage-all',
+    async (stage) => {
+      let fail = false;
+      const calls = editorApi((call) => {
+        if (call.path === '/me' && fail) return problem(500, 'INTERNAL_ERROR');
+        if (call.method === 'PUT') return json(oneLineNormSet(serum, 2));
+        return undefined;
+      });
+      renderRecipePage();
+      await screen.findByText('Serum phục hồi');
+      if (stage === 'submit') await openEditor();
+      fail = true;
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: stage === 'open' ? 'Sửa định mức' : 'Lưu định mức',
+        }),
+      );
+      await screen.findByRole('alert');
+      expect(calls.some((call) => call.method === 'PUT')).toBe(false);
+      expect(Boolean(screen.queryByRole('dialog'))).toBe(stage === 'submit');
+      fail = false;
+      if (stage === 'open') {
+        fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+        await screen.findByRole('dialog');
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Lưu định mức' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(calls.filter((call) => call.method === 'PUT').map((call) => call.body)).toEqual([
+        { expectedVersion: 1, lines: [{ productId: serum.id, quantity: '5.000' }] },
+      ]);
+    },
+  );
+
+  it('unmounts an editor immediately when the current Me refetch loses manage-all', async () => {
+    let identity = managingMe;
+    const calls = editorApi((call) => (call.path === '/me' ? json(identity) : undefined));
+    const view = renderRecipePage();
+    await openEditor();
+    identity = me;
+    await act(() => view.queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Sửa định mức' })).toBeNull();
+    expect(calls.some((call) => call.method === 'PUT')).toBe(false);
+  });
+
+  it.each([
+    ['save', 403],
+    ['save', 404],
+    ['load', 403],
+    ['load', 404],
+  ] as const)(
+    'clears an inaccessible editor on current %s %s before Me catches up',
+    async (stage, status) => {
+      let inaccessible = false;
+      const calls = editorApi((call) => {
+        if (call.path === normPath(a.id) && (call.method === 'PUT' || inaccessible))
+          return problem(status, status === 403 ? 'PERMISSION_DENIED' : 'NOT_FOUND');
+        return undefined;
+      });
+      const view = renderRecipePage();
+      await openEditor();
+      await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+      const invalidate = vi.spyOn(view.queryClient, 'invalidateQueries');
+      if (stage === 'save') fireEvent.click(screen.getByRole('button', { name: 'Lưu định mức' }));
+      else {
+        inaccessible = true;
+        await act(() =>
+          view.queryClient.invalidateQueries({ queryKey: [...INVENTORY_QUERY_KEY, 1, 'norms'] }),
+        );
+      }
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(screen.queryByRole('button', { name: 'Sửa định mức' })).toBeNull();
+      expect(screen.queryByText('Serum phục hồi')).toBeNull();
+      expect(await screen.findByRole('alert')).toBeTruthy();
+      if (status === 403) {
+        await waitFor(() =>
+          expect(
+            calls.filter((call) => call.path === '/inventory/warehouses').length,
+          ).toBeGreaterThan(1),
+        );
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ME_QUERY_KEY });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: INVENTORY_AVAILABILITY_QUERY_KEY });
+      } else {
+        expect(invalidate.mock.calls.some(([filters]) => filters?.queryKey === ME_QUERY_KEY)).toBe(
+          false,
+        );
+        expect(
+          invalidate.mock.calls.some(
+            ([filters]) => filters?.queryKey === INVENTORY_AVAILABILITY_QUERY_KEY,
+          ),
+        ).toBe(false);
+      }
+      expect(view.queryClient.getQueryData(ME_QUERY_KEY)).toEqual(managingMe);
+    },
+  );
+
+  it.each(delayedContexts)(
+    'silences an A-open response after %s replacement / %s, including rapid open clicks',
+    async (replacement, outcome) => {
+      const pending = deferredResponse();
+      let meReads = 0;
+      let replaced = false;
+      const calls = editorApi((call) => {
+        if (call.path === '/me') return ++meReads === 2 ? pending.promise : json(managingMe);
+        if (call.path === '/inventory/services' && replaced) return page([c]);
+        return undefined;
+      });
+      const view = renderRecipePage();
+      const edit = await screen.findByRole('button', { name: 'Sửa định mức' });
+      fireEvent.click(edit);
+      fireEvent.click(edit);
+      await waitFor(() => expect(meReads).toBe(2));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      if (replacement === 'identity') {
+        replaced = true;
+        act(() => view.session.establish('replacement-open-identity'));
+        await screen.findByText('Vật tư người mới');
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: `${b.name} Đã lưu trữ` }));
+        await screen.findByText('Vật tư dịch vụ B');
+      }
+      const currentDialog = await openEditor();
+      await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+      const currentMe = view.queryClient.getQueryData(ME_QUERY_KEY);
+      const write = vi.spyOn(view.queryClient, 'setQueryData');
+      const invalidate = vi.spyOn(view.queryClient, 'invalidateQueries');
+      await act(async () => {
+        pending.resolve(outcome === 'success' ? json(me) : problem(403, 'PERMISSION_DENIED'));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(screen.getByRole('dialog')).toBe(currentDialog);
+      expect(
+        screen.getByRole('heading', { name: replacement === 'identity' ? c.name : b.name }),
+      ).toBeTruthy();
+      expect(view.queryClient.getQueryData(ME_QUERY_KEY)).toBe(currentMe);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(write).not.toHaveBeenCalled();
+      expect(invalidate).not.toHaveBeenCalled();
+      expect(calls.some((call) => call.method === 'PUT')).toBe(false);
+    },
+  );
+
+  it.each(['success', 'error'] as const)(
+    'silences a late save %s after identity replacement without disturbing a new draft',
+    async (outcome) => {
+      const pending = deferredResponse();
+      let replaced = false;
+      const calls = editorApi((call) => {
+        if (call.method === 'PUT') return pending.promise;
+        if (call.path === '/inventory/services' && replaced) return page([c]);
+        return undefined;
+      });
+      const view = renderRecipePage();
+      await openEditor();
+      fireEvent.click(screen.getByRole('button', { name: 'Lưu định mức' }));
+      await waitFor(() => expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1));
+      replaced = true;
+      act(() => view.session.establish('replacement-saving-identity'));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await screen.findByText('Vật tư người mới');
+      const currentDialog = await openEditor();
+      const quantity = within(currentDialog).getByRole('textbox', {
+        name: 'Số lượng vật tư 1',
+      }) as HTMLInputElement;
+      fireEvent.change(quantity, { target: { value: '8,5' } });
+      await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+      const currentKey = serviceNormsKey({ identityGeneration: 2, serviceId: c.id });
+      const snapshot = view.queryClient.getQueryData(currentKey);
+      const write = vi.spyOn(view.queryClient, 'setQueryData');
+      const invalidate = vi.spyOn(view.queryClient, 'invalidateQueries');
+      await act(async () => {
+        pending.resolve(
+          outcome === 'success'
+            ? json(oneLineNormSet(serum, 2))
+            : problem(403, 'PERMISSION_DENIED'),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(screen.getByRole('dialog')).toBe(currentDialog);
+      expect(quantity.value).toBe('8,5');
+      expect(screen.getByRole('heading', { name: c.name })).toBeTruthy();
+      expect(screen.queryByText('Đã lưu định mức dịch vụ.')).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(view.queryClient.getQueryData(currentKey)).toBe(snapshot);
+      expect(
+        view.queryClient.getQueryData(serviceNormsKey({ identityGeneration: 1, serviceId: a.id })),
+      ).toBeUndefined();
+      expect(write).not.toHaveBeenCalled();
+      expect(invalidate).not.toHaveBeenCalled();
+      expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1);
+    },
+  );
+
+  it('retains the mounted draft and original version across metadata/norm refetch and search exclusion', async () => {
+    let renamed = false;
+    const calls = editorApi((call) => {
+      if (call.path === '/inventory/services') {
+        if (new URLSearchParams(call.search).get('q')) return page([c]);
+        return page([renamed ? { ...a, name: 'Dịch vụ đổi tên', status: 'archived' } : a, b]);
+      }
+      if (renamed && call.method === 'GET' && call.path === normPath(a.id))
+        return json(oneLineNormSet(mask, 19));
+      if (call.method === 'PUT') return json(oneLineNormSet(serum, 2, '3.750'));
+      return undefined;
+    });
+    const view = renderRecipePage();
+    const dialog = await openEditor();
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Số lượng vật tư 1' }), {
+      target: { value: '3,75' },
+    });
+    renamed = true;
+    await act(() => view.queryClient.invalidateQueries({ queryKey: [...INVENTORY_QUERY_KEY, 1] }));
+    expect(
+      await within(dialog).findByText('Vật tư cần dùng cho mỗi lần thực hiện Dịch vụ đổi tên.'),
+    ).toBeTruthy();
+    expect(within(dialog).getByText('Đã lưu trữ')).toBeTruthy();
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Tìm dịch vụ' }), {
+      target: { value: 'không khớp' },
+    });
+    await screen.findByRole('button', { name: c.name });
+    expect(screen.queryByRole('button', { name: /Dịch vụ đổi tên/ })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Dịch vụ đổi tên' })).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(
+      (within(dialog).getByRole('textbox', { name: 'Số lượng vật tư 1' }) as HTMLInputElement)
+        .value,
+    ).toBe('3,75');
+    expect(
+      within(dialog).getByRole('button', { name: 'Vật tư dòng 1: Serum phục hồi' }),
+    ).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu định mức' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls.filter((call) => call.method === 'PUT').map((call) => call.body)).toEqual([
+      { expectedVersion: 1, lines: [{ productId: serum.id, quantity: '3.750' }] },
+    ]);
+  });
+
+  it('keeps selection and draft on dirty switch cancellation, forgets that choice, and switches only after discard consent', async () => {
+    const calls = editorApi();
+    renderRecipePage();
+    const dialog = await openEditor();
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Số lượng vật tư 1' }), {
+      target: { value: '6' },
+    });
+    const selectB = screen.getByRole('button', { name: `${b.name} Đã lưu trữ` });
+    fireEvent.click(selectB);
+    const keep = await within(dialog).findByRole('button', { name: 'Tiếp tục chỉnh sửa' });
+    const discard = within(dialog).getByRole('button', { name: 'Bỏ thay đổi' });
+    expect(keep.compareDocumentPosition(discard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.activeElement).toBe(keep);
+    expect(screen.getByRole('button', { name: a.name }).getAttribute('aria-pressed')).toBe('true');
+    expect(selectB.getAttribute('aria-pressed')).toBe('false');
+    expect(calls.some((call) => call.path === normPath(b.id))).toBe(false);
+    fireEvent.click(keep);
+    expect(
+      (within(dialog).getByRole('textbox', { name: 'Số lượng vật tư 1' }) as HTMLInputElement)
+        .value,
+    ).toBe('6');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Bỏ thay đổi' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('button', { name: a.name }).getAttribute('aria-pressed')).toBe('true');
+    const reopened = await openEditor();
+    expect(
+      (within(reopened).getByRole('textbox', { name: 'Số lượng vật tư 1' }) as HTMLInputElement)
+        .value,
+    ).toBe('5,000');
+    fireEvent.change(within(reopened).getByRole('textbox', { name: 'Số lượng vật tư 1' }), {
+      target: { value: '7' },
+    });
+    fireEvent.click(selectB);
+    fireEvent.click(await within(reopened).findByRole('button', { name: 'Bỏ thay đổi' }));
+    await screen.findByText('Vật tư dịch vụ B');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(selectB.getAttribute('aria-pressed')).toBe('true');
+    expect(calls.some((call) => call.method === 'PUT')).toBe(false);
+    const nextDialog = await openEditor();
+    expect(
+      within(nextDialog).getByText(`Vật tư cần dùng cho mỗi lần thực hiện ${b.name}.`),
+    ).toBeTruthy();
+  });
+
+  it('blocks service switching and Esc throughout a pending save', async () => {
+    const pending = deferredResponse();
+    const calls = editorApi((call) => (call.method === 'PUT' ? pending.promise : undefined));
+    renderRecipePage();
+    const dialog = await openEditor();
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Số lượng vật tư 1' }), {
+      target: { value: '6' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu định mức' }));
+    await waitFor(() => expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: `${b.name} Đã lưu trữ` }));
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(screen.queryByRole('button', { name: 'Bỏ thay đổi' })).toBeNull();
+    expect(screen.getByRole('button', { name: a.name }).getAttribute('aria-pressed')).toBe('true');
+    expect(calls.some((call) => call.path === normPath(b.id))).toBe(false);
+    await act(async () => pending.resolve(json(oneLineNormSet(serum, 2, '6.000'))));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByRole('button', { name: a.name }).getAttribute('aria-pressed')).toBe('true');
+    expect(calls.filter((call) => call.method === 'PUT').map((call) => call.body)).toEqual([
+      { expectedVersion: 1, lines: [{ productId: serum.id, quantity: '6.000' }] },
+    ]);
   });
 });
 

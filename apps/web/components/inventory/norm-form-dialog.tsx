@@ -1,7 +1,15 @@
 'use client';
 
 import { NORM_LINES_MAX } from '@spamkt/shared';
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import {
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type FormEvent,
+  type Ref,
+} from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -32,6 +40,10 @@ import {
 type LineError = Extract<NormFormResult, { ok: false }>['lineErrors'][string];
 type FormError = Extract<NormFormResult, { ok: false }>['formError'];
 
+export interface NormFormCloseHandle {
+  requestClose: (nextService: InventoryService) => void;
+}
+
 export interface NormFormDialogProps {
   open: boolean;
   service: InventoryService;
@@ -42,6 +54,8 @@ export interface NormFormDialogProps {
   onAccessError: (error: unknown) => void;
   /** A fresh server-side `Me` manage-all check; the parent owns its authorization contract. */
   authorizeWrite: () => Promise<boolean>;
+  closeRequestRef?: Ref<NormFormCloseHandle>;
+  onServiceChange?: (nextService: InventoryService) => void;
 }
 
 function rowsFromSnapshot(snapshot: NormSet): NormLineDraft[] {
@@ -81,6 +95,8 @@ export function NormFormDialog({
   onSaved,
   onAccessError,
   authorizeWrite,
+  closeRequestRef,
+  onServiceChange,
 }: Readonly<NormFormDialogProps>) {
   const t = useTranslations('inventory.norms.editor');
   const productsT = useTranslations('inventory.products');
@@ -98,6 +114,7 @@ export function NormFormDialog({
   const alertRef = useRef<HTMLDivElement>(null);
   const submitLock = useRef(false);
   const closingFromProp = useRef(false);
+  const pendingService = useRef<InventoryService | null>(null);
   const [mountedSnapshot] = useState(() => ({
     rows: rowsFromSnapshot(initialNorms),
     version: initialNorms.version,
@@ -145,14 +162,32 @@ export function NormFormDialog({
     (first ?? alertRef.current)?.focus();
   }, [lineErrors, formError, serverError]);
 
+  const finishClose = () => {
+    if (submitLock.current || !originGuard.isCurrent()) return;
+    originGuard.runIfCurrent(() => {
+      const nextService = pendingService.current;
+      pendingService.current = null;
+      if (nextService) onServiceChange?.(nextService);
+      onOpenChange(false);
+    });
+  };
+
   const requestClose = () => {
     if (submitLock.current || !originGuard.isCurrent()) return;
     if (dirty) {
       setDiscardPrompt(true);
       return;
     }
-    originGuard.runIfCurrent(() => onOpenChange(false));
+    finishClose();
   };
+
+  useImperativeHandle(closeRequestRef, () => ({
+    requestClose: (nextService: InventoryService) => {
+      if (submitLock.current || !originGuard.isCurrent()) return;
+      pendingService.current = nextService;
+      requestClose();
+    },
+  }));
 
   const handleNativeClose = () => {
     if (closingFromProp.current) {
@@ -408,13 +443,16 @@ export function NormFormDialog({
             >
               <p>{t('discardPrompt')}</p>
               <div className="mt-3 flex flex-wrap gap-2">
-                <Button autoFocus onClick={() => setDiscardPrompt(false)}>
+                <Button
+                  autoFocus
+                  onClick={() => {
+                    pendingService.current = null;
+                    setDiscardPrompt(false);
+                  }}
+                >
                   {t('keepEditing')}
                 </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => originGuard.runIfCurrent(() => onOpenChange(false))}
-                >
+                <Button variant="outline" onClick={finishClose}>
                   {t('discardChanges')}
                 </Button>
               </div>
