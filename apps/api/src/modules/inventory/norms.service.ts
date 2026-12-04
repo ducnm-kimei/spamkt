@@ -17,6 +17,16 @@ const conflict = () => new AppException(409, C.VERSION_CONFLICT);
 const fail = (
   code: 'NORM_INVALID' | 'NORM_DUPLICATE_PRODUCT' | 'NORM_TOO_MANY_LINES' | 'PRODUCT_ARCHIVED',
 ) => new AppException(422, C[code]);
+const serviceQuery = z.object({
+  q: z.string().trim().max(120).optional(),
+  cursor: z.uuid().optional(),
+  limit: z
+    .string()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(50))
+    .default(50),
+});
 
 function parsedPut(raw: unknown): z.output<typeof shared.normSetPutSchema> {
   if (
@@ -44,6 +54,14 @@ export class NormsService {
       else access.requireReader(permissions);
       await requireInventoryEnabled(tx);
       return fn(tx);
+    });
+  }
+
+  list(actor: Actor, raw: unknown) {
+    return this.run(actor, false, async (tx) => {
+      const query = serviceQuery.safeParse(raw);
+      if (!query.success) throw access.badRequest();
+      return repo.listServices(tx, query.data);
     });
   }
 

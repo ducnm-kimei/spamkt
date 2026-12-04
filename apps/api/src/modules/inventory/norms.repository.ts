@@ -10,6 +10,21 @@ type ProductRow = { id: string; kind: 'retail' | 'consumable'; status: 'active' 
 type NormLine = NormSet['lines'][number];
 type StoredLine = Pick<NormLine, 'productId' | 'quantity'>;
 
+export async function listServices(
+  tx: Tx,
+  query: { q?: string | undefined; cursor?: string | undefined; limit: number },
+) {
+  const rows = await rowsOf<{ id: string; name: string; status: 'active' | 'archived' }>(
+    tx,
+    sql`SELECT id::text AS id, name, status FROM services
+      WHERE (${query.q ?? ''} = '' OR strpos(lower(name), lower(${query.q ?? ''})) > 0)
+        AND (${query.cursor ?? null}::uuid IS NULL OR id > ${query.cursor ?? null}::uuid)
+      ORDER BY id LIMIT ${query.limit + 1}`,
+  );
+  const items = rows.slice(0, query.limit);
+  return { items, nextCursor: rows.length > query.limit ? items.at(-1)!.id : null };
+}
+
 /** undefined: malformed, missing or another tenant's service (RLS). */
 export async function findService(tx: Tx, id: string): Promise<string | undefined> {
   if (!isUuid(id)) return undefined;
