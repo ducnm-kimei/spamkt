@@ -25,12 +25,11 @@ export function createInventoryAlertHandlers(deps: { now?: () => number } = {}):
       const at = now();
       if (at < start) return job.delay(start - at);
 
-      const armed = await job.inTenant(async (tx) => {
-        if (!(await inventoryEnabled(tx))) return false;
+      const enabled = await job.inTenant(async (tx) => {
         await enqueueInventoryAlert(tx, nextInventoryAlertDay(at));
-        return true;
+        return inventoryEnabled(tx);
       });
-      if (!armed) return;
+      if (!enabled) return;
 
       await job.inTenant(async (tx) => {
         const notified: string[] = [];

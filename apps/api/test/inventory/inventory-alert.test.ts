@@ -166,10 +166,14 @@ describe('per-tenant daily inventory alert', () => {
     });
   });
 
-  it('stops when the tenant plan does not include inventory', async () => {
+  it('keeps the chain alive without notifying when the tenant plan does not include inventory', async () => {
+    await run(DAY, w.tc);
     await run(DAY, w.tc);
     expect(await notifications(w.tc)).toEqual([]);
-    expect(await alertJobs(w.tc)).toEqual([]);
+    expect(await pushNotifications(w.tc)).toEqual([]);
+    expect(await alertJobs(w.tc)).toEqual([
+      { day: '2027-06-11', id: inventoryAlertJobId(w.tc, '2027-06-11') },
+    ]);
   });
 
   it('jumps past missed days without replaying them', async () => {

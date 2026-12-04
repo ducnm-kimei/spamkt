@@ -14,7 +14,7 @@ import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
-import { armInventoryAlertIfRelevant } from './inventory-alert.schedule.js';
+import { armInventoryAlert, armInventoryAlertIfRelevant } from './inventory-alert.schedule.js';
 import { badRequest, type Coverage, rowsOf } from './inventory-access.js';
 
 export type LedgerLine = {
@@ -383,6 +383,7 @@ export async function postReversal(tx: Tx, input: PostReversalInput): Promise<st
       ),
       sql`, `,
     )}`);
+  await armInventoryAlert(tx, Date.now());
   return documentId;
 }
 

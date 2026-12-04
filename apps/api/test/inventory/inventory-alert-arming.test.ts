@@ -51,6 +51,7 @@ const postDocument = async (kind: string, line: Record<string, unknown>, warehou
     uuidv7(),
   );
   expect(reply.status, reply.text).toBe(201);
+  return JSON.parse(reply.text) as { id: string };
 };
 const insertLevel = (productId: string) =>
   withTenant(w.ta, (tx) =>
@@ -189,6 +190,22 @@ describe('inventory alert arming', () => {
     expect(await alertRows(w.ta, minLevelDay)).toEqual([
       { day: minLevelDay, id: inventoryAlertJobId(w.ta, minLevelDay) },
     ]);
+    expect(await alertRows(w.tb)).toEqual([]);
+  });
+
+  it('arms when reversing a posted receipt lowers stock below its minimum', async () => {
+    const day = nextInventoryAlertDay(Date.now());
+    const receipt = await postDocument('receipt', {
+      productId: w.p3,
+      enteredUnit: 'ea',
+      enteredQuantity: '1000',
+    });
+    await insertLevel(w.p3);
+    expect(await alertRows()).toEqual([]);
+
+    const reply = await w.post('owner', `/inventory/documents/${receipt.id}/reversal`, {});
+    expect(reply.status, reply.text).toBe(201);
+    expect(await alertRows(w.ta, day)).toEqual([{ day, id: inventoryAlertJobId(w.ta, day) }]);
     expect(await alertRows(w.tb)).toEqual([]);
   });
 
