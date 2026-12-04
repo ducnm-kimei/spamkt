@@ -6,6 +6,7 @@ import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import * as access from './inventory-access.js';
+import { armInventoryAlert } from './inventory-alert.schedule.js';
 import { armInventoryReconcile } from './inventory-reconcile.schedule.js';
 import { requireInventoryEnabled } from './inventory-scope.js';
 
@@ -78,6 +79,8 @@ export class InventorySettingsService {
           WHERE version = ${b.expectedVersion} RETURNING ${COLUMNS}`,
       );
       if (saved === undefined) throw conflict();
+      if (row === undefined || fields.includes('expiryAlertDays'))
+        await armInventoryAlert(tx, Date.now());
       if (b.autoDeductEnabled && !current.autoDeductEnabled)
         await armInventoryReconcile(tx, Date.now());
       await this.audit.record(tx, {

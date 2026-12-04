@@ -68,6 +68,11 @@ export const JOB_CATALOGUE = {
       }),
     },
   },
+  // S8-13d: one tenant-scoped daily inventory alert.
+  'inventory.alert': {
+    queue: 'maintenance',
+    data: { 1: z.strictObject({ day: z.iso.date() }) },
+  },
   // S5-08b: v1 had no producer/handler or in-flight jobs before adding startsAt.
   'reminder.appointment': {
     queue: 'reminder',
