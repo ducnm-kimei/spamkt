@@ -353,6 +353,7 @@ describe('OpenAPI generation', () => {
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',
+      '/inventory/alerts',
       '/inventory/appointments/{appointmentId}/consumption',
       '/inventory/appointments/{appointmentId}/consumption-options',
       '/inventory/balances',
@@ -1013,6 +1014,7 @@ describe('pagination schemas', () => {
         'CreateProductBodyDto',
         'CreateSupplierBodyDto',
         'CreateWarehouseBodyDto',
+        'InventoryCardDto',
         'NormLineDto',
         'NormPutLineBodyDto',
         'NormSetDto',
