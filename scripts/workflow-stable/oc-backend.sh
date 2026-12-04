@@ -11,9 +11,37 @@
 #   - no guard.py hook: the rules that matter are re-stated as OpenCode permissions in opencode-orchestrator.json (merge, force push,
 #     push to dev/main, down -v, zalo-reset, --owner merges, gate/hook files, docs/brief); merges still go through finish.sh;
 #   - not sandboxed (the orchestrator needs git, gh and docker); the phase code writer (opencode.sh) still is.
-# Functions: orch_refresh, oc_start <prompt>, oc_field <short> <status|state|sessionId>, oc_dump <short>, oc_close <short>, oc_check.
+#   - a call budget: OpenCode allows COOK2_OC_MAX_CALLS (100) model calls ("steps") per session; one step may run several tools
+#     (S8-17b on 04/12/2026 ended at step 101 after 192 tool calls). The runner writes the count to $DIR/oc-calls
+#     every poll; the session hands off by itself near COOK2_OC_HANDOFF_CALLS (80) with a summary in .cook2/<target>/handoff-notes.md
+#     (opencode-orchestrator.md, handoff.sh --budget), and a session that ran out without doing so is rotated in place (oc_spent), never closed.
+# Functions: orch_refresh, oc_start <prompt>, oc_field <short> <status|state|sessionId>, oc_dump <short>, oc_close <short>, oc_check,
+#            oc_calls <short>, oc_spent <short>, oc_budget_note.
 
 OC_PROVIDER=${COOK2_OC_PROVIDER:-xingchi}
+OC_MAX_CALLS=${COOK2_OC_MAX_CALLS:-100}        # OpenCode's model-call (step) limit per session (owner 04/12/2026)
+OC_HANDOFF_CALLS=${COOK2_OC_HANDOFF_CALLS:-80} # the session summarises and hands off from here
+OC_SPENT_CALLS=${COOK2_OC_SPENT_CALLS:-$((OC_MAX_CALLS - 5))}   # ended at or past this: it ran out of calls
+
+oc_calls() { # $1 short id -> model calls made so far in that session (step_start events)
+  python3 -I -c '
+import json, sys
+n = 0
+try:
+    for line in open(sys.argv[1], errors="replace"):
+        try: o = json.loads(line)
+        except ValueError: continue
+        if isinstance(o, dict) and o.get("type") == "step_start": n += 1
+except OSError: pass
+print(n)' "$DIR/oc/$1.jsonl"
+}
+
+oc_spent() { [ "$(oc_calls "$1")" -ge "$OC_SPENT_CALLS" ]; }   # $1 short id: the session used (almost) all its calls
+
+oc_budget_note() { # appended to every OpenCode prompt: the numbers the session works with
+  printf ' NGÂN SÁCH PHIÊN: tối đa %s lượt gọi model (mỗi lượt gọi được nhiều công cụ cùng lúc); số lượt đã dùng ở %s/oc-calls (dạng n/%s). Từ khoảng %s lượt: bàn giao theo mục "Ngân sách lượt gọi" ở trên.' \
+    "$OC_MAX_CALLS" "$DIR" "$OC_MAX_CALLS" "$OC_HANDOFF_CALLS"
+}
 
 oc_check() { bash "$SRC/scripts/workflow-stable/opencode.sh" --check >/dev/null 2>&1; }
 

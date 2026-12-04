@@ -43,6 +43,8 @@ Cổng sprint của luồng tự động chạy chế độ `parallel` như work
 
 `make workflow-stable-ocfull T=S6` chạy cả luồng bằng OpenCode (`gpt-6.1-sol`, reviewer cũng `gpt-6.1-sol`: tài khoản API hiện chỉ có model này, nên reviewer độc lập kém hơn Claude). Đây cũng là chỗ runner tự chuyển sang khi Claude chạm usage limit (thay vì ngủ tới giờ reset), rồi tự quay lại Claude sau mốc reset; chỉ khi chủ dự án bật công tắc `make workflow-stable-fallback V=on` (mặc định tắt). **Rủi ro chủ dự án chấp nhận khi bật:** phiên điều phối OpenCode không sandbox, có token gh/docker, danh sách chặn lách được (biến `COOK2_FULL_OC`, `git -C . push`, `curl` API GitHub, ghi script rồi chạy), và dev không có branch protection ở phía GitHub. Giảm nhẹ: cùng cổng merge như mọi luồng (R2/R3 cần nhận xét security-review và `--reviewed <sha>`), `opencode run --pure`, denies trong `opencode-orchestrator.json`, review bằng `ws-reviewer`, PR gắn `owner-spot-check`. Khác biệt và giới hạn (không Remote Control, không `guard.py`, quyền thay bằng cấu hình OpenCode) ở mục "Luồng full OpenCode" của skill.
 
+Mỗi phiên OpenCode chỉ được 100 lượt gọi model (chủ dự án 04/12/2026). Từ khoảng 80 lượt, phiên tóm tắt vào `.cook2/<T>/handoff-notes.md` rồi bàn giao. Runner mở phiên mới tại chỗ, phiên đó đọc bản tóm tắt trước. Một phiên tắt vì hết lượt mà chưa bàn giao cũng được nối tiếp như vậy, không đóng luồng phụ (chi tiết: skill `workflow-stable`, mục full OpenCode).
+
 ## 6. Cách chạy
 
 ```bash

@@ -39,6 +39,24 @@ check "oc_dump masks the API key" '! oc_dump "$SHORT" | grep -q "k-test" && oc_d
 FAKE_SLEEP=30 oc_start "x"; s2=$SHORT; sleep 1; oc_close "$s2"; sleep 1
 check "oc_close stops the run" '[ "$(oc_field "$s2" status)" = idle ]'
 
+# call budget (owner 04/12/2026: OpenCode allows 100 model calls, steps, per session; a step may run several tools)
+mk_calls() { local f="$DIR/oc/$1.jsonl" i; mkdir -p "$DIR/oc"; : > "$f"; for i in $(seq 1 "$2"); do echo '{"type":"step_start","sessionID":"ses_b"}' >> "$f"; echo '{"type":"tool_use","part":{"tool":"bash"}}' >> "$f"; echo '{"type":"tool_use","part":{"tool":"read"}}' >> "$f"; echo '{"type":"step_finish","sessionID":"ses_b"}' >> "$f"; done; }
+mk_calls oc-b1 12; mk_calls oc-b2 95; mk_calls oc-b3 94
+check "oc_calls counts the model calls (step_start), not the tool calls" '[ "$(oc_calls oc-b1)" = 12 ] && [ "$(oc_calls oc-missing)" = 0 ]'
+check "oc_spent: at 95 of 100 calls the session ran out, at 94 not" 'oc_spent oc-b2 && ! oc_spent oc-b3'
+check "the budget note names the limit, the counter file and the handoff point" 'n=$(oc_budget_note); [[ "$n" == *"tối đa 100 lượt"* ]] && [[ "$n" == *"$DIR/oc-calls"* ]] && [[ "$n" == *"khoảng 80 lượt"* ]]'
+check "the limits follow COOK2_OC_MAX_CALLS / COOK2_OC_HANDOFF_CALLS" '( COOK2_OC_MAX_CALLS=50 COOK2_OC_HANDOFF_CALLS=40; . "$SRC/scripts/workflow-stable/oc-backend.sh"; [ "$OC_SPENT_CALLS" = 45 ] && [[ "$(oc_budget_note)" == *"tối đa 50"* ]] )'
+check "the orchestrator prompt tells how to hand off before the limit" 'grep -q "handoff-notes.md" "$SRC/scripts/workflow-stable/opencode-orchestrator.md" && grep -q "handoff.sh --budget" "$SRC/scripts/workflow-stable/opencode-orchestrator.md"'
+eval "$(sed -n '/^oc_budget_rotates() {/,/^}/p' "$SRC/scripts/cook2-runner.sh")"
+check "a spent session that printed stopped mid-phase is rotated in place" 'oc_budget_rotates stopped verifying "" && oc_budget_rotates "" codex_running working'
+check "a spent session that finished or waits for the owner is not rotated" '! oc_budget_rotates done verifying "" && ! oc_budget_rotates stopped needs_owner "" && ! oc_budget_rotates stopped verifying blocked && ! oc_budget_rotates "" merged done'
+check "a lane that ended on purpose (claim stopped: waits for a dependency, planned: PREP) is not rotated" '! oc_budget_rotates stopped planned stopped && ! oc_budget_rotates stopped brainstormed planned'
+check "a leader (step planned, no claim) that ran out is rotated" 'oc_budget_rotates "" planned ""'
+mkdir -p "$T/hw/.cook2/S9/runner" "$T/hw/scripts/workflow-stable"; cp "$SRC/scripts/workflow-stable/handoff.sh" "$SRC/scripts/workflow-stable/common.sh" "$T/hw/scripts/workflow-stable/"; echo "{}" > "$T/hw/.cook2/S9/state.json"; git -C "$T/hw" init -q
+check "handoff.sh --budget refuses without handoff-notes.md" '! (cd "$T/hw" && COOK2_SPRINT=S9 bash scripts/workflow-stable/handoff.sh --budget "x" >/dev/null 2>&1)'
+echo notes > "$T/hw/.cook2/S9/handoff-notes.md"
+check "handoff.sh --budget marks the handoff [budget]" '(cd "$T/hw" && COOK2_SPRINT=S9 bash scripts/workflow-stable/handoff.sh --budget "phase b verify" >/dev/null 2>&1) && [ "$(cat "$T/hw/.cook2/S9/runner/handoff")" = "[budget] phase b verify" ]'
+
 # fallback expiry
 echo opencode > .cook2/S9/orchestrator; echo opencode > .cook2/S9/implementer; echo "$(( $(date +%s) + 3600 )) claude" > .cook2/S9/fallback
 orch_refresh; check "before the Claude reset the fallback stays" '[ "$ORCH" = opencode ] && [ -f .cook2/S9/fallback ]'
