@@ -253,6 +253,7 @@ hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the
 	bash scripts/workflow-stable/leader-tick.test.sh
 	bash scripts/workflow-stable/opencode.test.sh
 	bash scripts/cpuset-guard.test.sh
+	bash scripts/cook2-result.test.sh
 
 fmt: ## Prettier on maintained code and config
 	$(TOOLS) npm run fmt
