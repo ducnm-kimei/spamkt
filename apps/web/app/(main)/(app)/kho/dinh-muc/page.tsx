@@ -1,6 +1,6 @@
 'use client';
 
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
@@ -9,62 +9,48 @@ import { InventoryGate } from '@/components/inventory/inventory-gate';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { ApiError, unwrap } from '@/lib/api/client';
-import type { components } from '@/lib/api/schema';
+import { ApiError } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, ME_QUERY_KEY, useMe, type Me } from '@/lib/auth/use-me';
 import { useInventoryErrorText } from '@/lib/inventory/errors';
+import { INVENTORY_AVAILABILITY_QUERY_KEY } from '@/lib/inventory/queries';
 import {
-  INVENTORY_AVAILABILITY_QUERY_KEY,
-  INVENTORY_QUERY_KEY,
-  runInventoryRequest,
-} from '@/lib/inventory/queries';
+  useCurrentInventoryContext,
+  useInventoryServices,
+  useServiceNorms,
+  type InventoryService,
+} from '@/lib/inventory/norms';
 
-type Service = components['schemas']['InventoryServiceDto'];
+type Service = InventoryService;
 
 function Recipes({ me, generation }: { me: Me; generation: number }) {
   const t = useTranslations('inventory.norms');
   const formatter = useFormatter();
   const errorText = useInventoryErrorText();
-  const session = useAuthSession();
   const client = useQueryClient();
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Service | null>(null);
   const initialized = useRef(false);
   const q = search.trim();
-  const list = useInfiniteQuery({
-    queryKey: [...INVENTORY_QUERY_KEY, generation, 'services', q],
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam, signal }) =>
-      runInventoryRequest(session, () =>
-        unwrap(
-          session.api().GET('/inventory/services', {
-            params: { query: { q, limit: 50, ...(pageParam ? { cursor: pageParam } : {}) } },
-            signal,
-          }),
-        ),
-      ),
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
-  });
-  const recipe = useQuery({
-    queryKey: [...INVENTORY_QUERY_KEY, generation, 'norms', selected?.id],
-    enabled: selected !== null,
-    queryFn: ({ signal }) =>
-      runInventoryRequest(session, () =>
-        unwrap(
-          session.api().GET('/inventory/services/{serviceId}/norms', {
-            params: { path: { serviceId: selected!.id } },
-            signal,
-          }),
-        ),
-      ),
-  });
+  const list = useInventoryServices(generation, q);
+  const context = useCurrentInventoryContext(generation, selected?.id ?? null);
+  const recipe = useServiceNorms(context);
   useEffect(() => {
     const first = list.data?.pages[0]?.items[0];
-    if (!initialized.current && first && !list.isError) {
-      initialized.current = true;
-      setSelected(first);
-    }
+    if (list.isError) return;
+    const services = list.data?.pages.flatMap((page) => page.items) ?? [];
+    setSelected((current) => {
+      if (!current) {
+        if (!initialized.current && first) {
+          initialized.current = true;
+          return first;
+        }
+        return current;
+      }
+      return (
+        services.find((service) => service.id.toLowerCase() === current.id.toLowerCase()) ?? current
+      );
+    });
   }, [list.data, list.isError]);
   const denied = [list.error, recipe.error].find(
     (error) => error instanceof ApiError && error.status === 403,
