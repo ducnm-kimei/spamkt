@@ -2968,6 +2968,14 @@
       "emptyBody": "Các đơn đặt hàng sẽ xuất hiện tại đây khi được tạo.",
       "filteredEmpty": "Không có đơn phù hợp",
       "filteredEmptyBody": "Thử đổi hoặc xóa bộ lọc để xem các đơn khác.",
+      "approval": {
+        "submit": "Duyệt đơn",
+        "pending": "Đang duyệt đơn…",
+        "settingsLoading": "Đang tải cài đặt duyệt đơn…",
+        "settingsError": "Chưa tải được cài đặt duyệt đơn.",
+        "creatorBlocked": "Người tạo đơn không được tự duyệt.",
+        "error": "Chưa duyệt được đơn đặt hàng."
+      },
       "detail": {
         "region": "Chi tiết đơn đặt hàng",
         "loading": "Đang tải chi tiết đơn đặt hàng…",

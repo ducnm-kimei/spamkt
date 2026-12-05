@@ -4,26 +4,33 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ClipboardList } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
+import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { ME_QUERY_KEY, type Me } from '@/lib/auth/use-me';
+import { manageCoversBranch, manageCoversCentral } from '@/lib/inventory/access';
 import { useInventoryErrorText } from '@/lib/inventory/errors';
 import {
+  PURCHASE_ORDERS_KEY,
+  purchaseOrderDetailKey,
+  useApprovePurchaseOrder,
+  usePurchaseOrderApprovalSettings,
   usePurchaseOrderDetail,
   usePurchaseOrders,
   type PurchaseOrder,
+  type PurchaseOrderDetail,
   type PurchaseOrderFilters,
   type PurchaseOrderStatus,
 } from '@/lib/inventory/purchase-orders';
 import { INVENTORY_AVAILABILITY_QUERY_KEY } from '@/lib/inventory/queries';
 import { useSuppliers } from '@/lib/inventory/suppliers';
-import { useWarehouses } from '@/lib/inventory/warehouses';
+import { useWarehouses, type Warehouse } from '@/lib/inventory/warehouses';
 import { InventoryFrame } from './inventory-frame';
 
 const statuses: PurchaseOrderStatus[] = [
@@ -402,10 +409,159 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
                   </li>
                 ))}
               </ul>
+              {selectedDetail.status === 'draft' ? (
+                <PurchaseOrderApproval
+                  key={selectedDetail.id.toLowerCase()}
+                  me={me}
+                  generation={generation}
+                  order={selectedDetail}
+                  refreshing={detail.isFetching}
+                  warehouse={
+                    !warehouses.isPending && !warehouses.isError && !warehouses.isFetching
+                      ? warehouseItems.find(
+                          (item) =>
+                            item.id.toLowerCase() === selectedDetail.warehouseId.toLowerCase(),
+                        )
+                      : undefined
+                  }
+                />
+              ) : null}
             </>
           ) : null}
         </section>
       ) : null}
     </InventoryFrame>
+  );
+}
+
+function PurchaseOrderApproval({
+  me,
+  generation,
+  order,
+  warehouse,
+  refreshing,
+}: Readonly<{
+  me: Me;
+  generation: number;
+  order: PurchaseOrderDetail;
+  warehouse: Warehouse | undefined;
+  refreshing: boolean;
+}>) {
+  const t = useTranslations('inventory.purchaseOrders.approval');
+  const common = useTranslations('inventory.purchaseOrders');
+  const errorText = useInventoryErrorText();
+  const session = useAuthSession();
+  const client = useQueryClient();
+  const active = useRef(false);
+  const sending = useRef(false);
+  const [error, setError] = useState<unknown>(null);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  const current = () => active.current && session.identityGeneration() === generation;
+  const coversWarehouse = (user: Me) =>
+    warehouse !== undefined &&
+    warehouse.id.toLowerCase() === order.warehouseId.toLowerCase() &&
+    (warehouse.branchId === null
+      ? manageCoversCentral(user)
+      : manageCoversBranch(user, warehouse.branchId));
+  const canManageDraft = order.status === 'draft' && coversWarehouse(me);
+  const settings = usePurchaseOrderApprovalSettings(generation, canManageDraft);
+  const approval = useApprovePurchaseOrder(generation);
+  const settingsReady = settings.isSuccess && !settings.isFetching;
+  const creatorBlocked =
+    settingsReady &&
+    settings.data.requireSecondApprover &&
+    me.user.id.toLowerCase() === order.createdBy.toLowerCase();
+  const accessError = [settings.error, error].find(isAccessError);
+  useEffect(() => {
+    if (accessError?.status === 403 && session.identityGeneration() === generation) {
+      void client.invalidateQueries({ queryKey: ME_QUERY_KEY });
+      void client.invalidateQueries({ queryKey: INVENTORY_AVAILABILITY_QUERY_KEY });
+    }
+  }, [accessError, client, generation, session]);
+
+  async function approve() {
+    const latestMe = client.getQueryData<Me>(ME_QUERY_KEY);
+    const latestOrder = client.getQueryData<PurchaseOrderDetail>(
+      purchaseOrderDetailKey(generation, order.id.toLowerCase()),
+    );
+    if (
+      !current() ||
+      sending.current ||
+      approval.isPending ||
+      approval.isSuccess ||
+      refreshing ||
+      !canManageDraft ||
+      !settingsReady ||
+      !latestMe ||
+      !coversWarehouse(latestMe) ||
+      latestOrder?.status !== 'draft' ||
+      latestOrder.version !== order.version ||
+      (settings.data.requireSecondApprover &&
+        latestMe.user.id.toLowerCase() === order.createdBy.toLowerCase())
+    )
+      return;
+    sending.current = true;
+    try {
+      await approval.mutateAsync({ id: order.id, expectedVersion: order.version });
+      if (!current()) return;
+      setError(null);
+      void client.invalidateQueries({ queryKey: [...PURCHASE_ORDERS_KEY, generation] });
+    } catch (cause) {
+      if (current()) setError(cause);
+    } finally {
+      sending.current = false;
+    }
+  }
+
+  return (
+    <div className="flex flex-col items-start gap-3">
+      {canManageDraft && !settingsReady && !settings.isError ? (
+        <p role="status" aria-label={t('settingsLoading')} className="text-sm text-ink-muted">
+          {t('settingsLoading')}
+        </p>
+      ) : null}
+      {canManageDraft && settings.isError ? (
+        <div role="alert" aria-label={t('settingsError')}>
+          <Notice tone="danger">
+            <p className="font-medium">{t('settingsError')}</p>
+            <p>{errorText(settings.error)}</p>
+            <Button
+              variant="outline"
+              aria-disabled={settings.isFetching}
+              onClick={() => void settings.refetch({ cancelRefetch: false })}
+            >
+              {common('retry')}
+            </Button>
+          </Notice>
+        </div>
+      ) : null}
+      {canManageDraft && creatorBlocked ? <Notice live>{t('creatorBlocked')}</Notice> : null}
+      {error ? (
+        <div role="alert" aria-label={t('error')}>
+          <Notice tone="danger">
+            <p className="font-medium">{t('error')}</p>
+            <p>
+              {error instanceof ApiError && error.code === 'SECOND_APPROVER_REQUIRED'
+                ? t('creatorBlocked')
+                : errorText(error)}
+            </p>
+          </Notice>
+        </div>
+      ) : null}
+      {canManageDraft && settingsReady && !creatorBlocked ? (
+        <Button
+          aria-disabled={approval.isPending || approval.isSuccess || refreshing}
+          aria-busy={approval.isPending}
+          onClick={() => void approve()}
+        >
+          {t(approval.isPending ? 'pending' : 'submit')}
+        </Button>
+      ) : null}
+    </div>
   );
 }

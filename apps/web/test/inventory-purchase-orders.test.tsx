@@ -28,7 +28,12 @@ vi.mock('next/navigation', () => ({
 type OrderPage = operations['listPurchaseOrders']['responses'][200]['content']['application/json'];
 type Order = OrderPage['items'][number];
 type OrderDetail = operations['getPurchaseOrder']['responses'][200]['content']['application/json'];
+type InventorySettings =
+  operations['getInventorySettings']['responses'][200]['content']['application/json'];
+type PurchaseOrderApproval =
+  operations['approvePurchaseOrder']['requestBody']['content']['application/json'];
 const ALL = { all: true, branchIds: [], assigned: false, own: false };
+const BRANCH = { all: false, branchIds: [uid(2)], assigned: false, own: false };
 const owner: Me = {
   ...ownerMe,
   memberships: [{ branch: null, role: { ...ownerMe.memberships[0]!.role, systemKey: 'owner' } }],
@@ -39,6 +44,22 @@ const viewer: Me = {
   isOwner: false,
   memberships: [{ branch: null, role: { id: uid(31), name: 'Xem kho', systemKey: null } }],
   permissions: { 'inventory.view': ALL },
+};
+const manager: Me = {
+  ...owner,
+  user: { ...owner.user, id: uid(50), fullName: 'Quản lý' },
+  isOwner: false,
+  memberships: [
+    {
+      branch: { id: uid(2), name: 'Cơ sở Q1' },
+      role: { ...owner.memberships[0]!.role, id: uid(51), name: 'Quản lý', systemKey: 'manager' },
+    },
+  ],
+  permissions: { 'inventory.view': BRANCH, 'inventory.manage': BRANCH },
+};
+const creator: Me = {
+  ...manager,
+  user: { ...manager.user, id: uid(52), fullName: 'Người tạo' },
 };
 const createdAt = '2026-12-01T01:00:00Z';
 const supplier: components['schemas']['SupplierDto'] = {
@@ -137,12 +158,40 @@ const selectedOrderDetail: OrderDetail = {
     },
   ],
 };
+const draftDetail: OrderDetail = {
+  ...draft,
+  createdBy: creator.user.id,
+  version: 7,
+  lineCount: 1,
+  note: 'Giao vào buổi sáng',
+  lines: [
+    {
+      id: uid(45),
+      lineNo: 1,
+      orderedEnteredQuantity: '7.125',
+      orderedQuantity: '28.500',
+      orderedUnit: 'thùng',
+      orderedUnitFactor: '4.000',
+      productId: uid(46),
+      receivedQuantity: '0.000',
+    },
+  ],
+};
+const inventorySettings: InventorySettings = {
+  autoDeductEnabled: false,
+  autoDeductEnabledAt: null,
+  expiryAlertDays: 30,
+  requireSecondApprover: false,
+  version: 1,
+};
 
 function setup(
   options: {
     me?: Me;
     list?: (call: Call) => Response | Promise<Response>;
     order?: (call: Call) => Response | Promise<Response>;
+    settings?: (call: Call) => Response | Promise<Response>;
+    approve?: (call: Call) => Response | Promise<Response>;
     suppliers?: (call: Call) => Response;
     warehouses?: (call: Call) => Response;
   } = {},
@@ -156,8 +205,12 @@ function setup(
     }
     if (call.path === '/inventory/suppliers')
       return options.suppliers?.(call) ?? json({ items: [supplier], nextCursor: null });
+    if (call.method === 'GET' && call.path === '/inventory/settings')
+      return options.settings?.(call) ?? json(inventorySettings);
     if (call.path === '/inventory/purchase-orders')
       return options.list?.(call) ?? json({ items: orders, nextCursor: null } satisfies OrderPage);
+    if (call.method === 'POST' && /^\/inventory\/purchase-orders\/[^/]+\/approve$/.test(call.path))
+      return options.approve?.(call) ?? problem(404, 'NOT_FOUND');
     if (call.path.startsWith('/inventory/purchase-orders/'))
       return options.order?.(call) ?? problem(404, 'NOT_FOUND');
     return problem(404, 'NOT_FOUND');
@@ -167,6 +220,12 @@ const listCalls = (calls: Call[]) =>
   calls.filter((call) => call.path === '/inventory/purchase-orders');
 const orderCalls = (calls: Call[]) =>
   calls.filter((call) => call.path.startsWith('/inventory/purchase-orders/'));
+const detailCalls = (calls: Call[], id: string) =>
+  calls.filter((call) => call.method === 'GET' && call.path === `/inventory/purchase-orders/${id}`);
+const approvalCalls = (calls: Call[], id: string) =>
+  calls.filter(
+    (call) => call.method === 'POST' && call.path === `/inventory/purchase-orders/${id}/approve`,
+  );
 const orderList = () => screen.getByRole('list', { name: 'Danh sách đơn đặt hàng' });
 
 beforeEach(() => {
@@ -575,5 +634,115 @@ describe('purchase-order list', () => {
 
     expect(calls.every((call) => call.method === 'GET')).toBe(true);
     expect(screen.queryByRole('button', { name: /Tạo|Sửa|Duyệt|Hủy|Đóng|Nhận hàng/ })).toBeNull();
+  });
+});
+
+describe('purchase-order draft approval', () => {
+  beforeEach(() => {
+    navigation.search = `id=${draftDetail.id}`;
+  });
+
+  it('lets a different manager explicitly approve once with only the current version and refreshes the detail', async () => {
+    const updated: OrderDetail = {
+      ...draftDetail,
+      status: 'approved',
+      approvedAt: createdAt,
+      approvedBy: manager.user.id,
+      version: draftDetail.version + 1,
+    };
+    let currentDetail = draftDetail;
+    const calls = setup({
+      me: manager,
+      settings: () => json({ ...inventorySettings, requireSecondApprover: true }),
+      order: () => json(currentDetail),
+      approve: () => {
+        currentDetail = updated;
+        return json(updated);
+      },
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+
+    const detail = within(await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+    await detail.findByRole('heading', { name: draftDetail.code });
+    expect(detailCalls(calls, draftDetail.id)).toHaveLength(1);
+    expect(approvalCalls(calls, draftDetail.id)).toHaveLength(0);
+
+    await user.click(await detail.findByRole('button', { name: /duyệt/i }));
+    await waitFor(() => expect(approvalCalls(calls, draftDetail.id)).toHaveLength(1));
+    expect(approvalCalls(calls, draftDetail.id)[0]!.body).toEqual({
+      expectedVersion: draftDetail.version,
+    } satisfies PurchaseOrderApproval);
+    await waitFor(() => expect(detailCalls(calls, draftDetail.id)).toHaveLength(2));
+    expect(detailCalls(calls, draftDetail.id)[1]!.method).toBe('GET');
+    expect(detail.getByText('Đã duyệt')).toBeTruthy();
+  });
+
+  it('explains why the creator cannot approve when a second approver is required', async () => {
+    const calls = setup({
+      me: creator,
+      settings: () => json({ ...inventorySettings, requireSecondApprover: true }),
+      order: () => json(draftDetail),
+    });
+    renderScreen(<Page />);
+
+    const detail = within(await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+    expect(await detail.findByText(/Người tạo đơn không được tự duyệt\./i)).toBeTruthy();
+    const approve = detail.queryByRole('button', { name: /duyệt/i });
+    expect(
+      approve === null ||
+        (approve as HTMLButtonElement).disabled ||
+        approve.getAttribute('aria-disabled') === 'true',
+    ).toBe(true);
+    expect(approvalCalls(calls, draftDetail.id)).toHaveLength(0);
+  });
+
+  it('fails closed while settings load or fail and retries settings only after an explicit action', async () => {
+    let releaseSettings!: (response: Response) => void;
+    let settingsAttempts = 0;
+    const calls = setup({
+      me: manager,
+      order: () => json(draftDetail),
+      settings: () => {
+        settingsAttempts += 1;
+        return settingsAttempts === 1
+          ? new Promise<Response>((resolve) => {
+              releaseSettings = resolve;
+            })
+          : json(inventorySettings);
+      },
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+
+    const detail = within(await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+    await waitFor(() =>
+      expect(
+        calls.filter((call) => call.method === 'GET' && call.path === '/inventory/settings'),
+      ).toHaveLength(1),
+    );
+    const loadingApproval = detail.queryByRole('button', { name: /duyệt/i });
+    expect(
+      loadingApproval === null ||
+        (loadingApproval as HTMLButtonElement).disabled ||
+        loadingApproval.getAttribute('aria-disabled') === 'true',
+    ).toBe(true);
+    releaseSettings(problem(503, 'SERVICE_UNAVAILABLE'));
+
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+    const failedApproval = detail.queryByRole('button', { name: /duyệt/i });
+    expect(
+      failedApproval === null ||
+        (failedApproval as HTMLButtonElement).disabled ||
+        failedApproval.getAttribute('aria-disabled') === 'true',
+    ).toBe(true);
+    expect(approvalCalls(calls, draftDetail.id)).toHaveLength(0);
+
+    await user.click(within(alert).getByRole('button', { name: 'Thử lại' }));
+    await detail.findByRole('button', { name: /duyệt/i });
+    expect(
+      calls.filter((call) => call.method === 'GET' && call.path === '/inventory/settings'),
+    ).toHaveLength(2);
   });
 });
