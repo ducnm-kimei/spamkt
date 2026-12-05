@@ -187,6 +187,7 @@ const warehouses = [
     version: 1,
   },
 ];
+/** @type {import('../lib/api/schema').operations['getInventorySettings']['responses'][200]['content']['application/json']} */
 const inventorySettings = {
   autoDeductEnabled: false,
   autoDeductEnabledAt: null,
@@ -194,6 +195,118 @@ const inventorySettings = {
   requireSecondApprover: false,
   version: 1,
 };
+
+/** @type {import('../lib/api/schema').operations['getInventorySettings']['responses'][200]['content']['application/json']} */
+const enabledInventorySettings = {
+  autoDeductEnabled: true,
+  autoDeductEnabledAt: '2026-12-02T02:00:00.000Z',
+  expiryAlertDays: 45,
+  requireSecondApprover: true,
+  version: 2,
+};
+
+// Project only inventory metadata, never sales or supplier contact fields.
+const inventoryMetadata = [0, 1, 2, 50].map((index) => {
+  const product = products[index];
+  if (!product) throw new Error('Missing screenshot inventory product');
+  return {
+    warehouseId: id('c721'),
+    productId: product.id,
+    productCode: product.code,
+    productName: product.name,
+    baseUnit: product.baseUnit,
+  };
+});
+
+/** @type {import('../lib/api/schema').operations['listMinLevels']['responses'][200]['content']['application/json']['items']} */
+const minLevels = inventoryMetadata.map((metadata, index) => ({
+  ...metadata,
+  minQuantity: ['200.000', '10.000', '0.000', '5.000'][index] ?? '0.000',
+  version: 1,
+}));
+
+/** @type {import('../lib/api/schema').operations['listPendingIssues']['responses'][200]['content']['application/json']['items']} */
+const pendingIssues = [0, 1, 2].map((index) => {
+  const metadata = inventoryMetadata[index === 1 ? 3 : 0];
+  if (!metadata) throw new Error('Missing screenshot pending product');
+  return {
+    ...metadata,
+    id: id(`c75${index + 1}`),
+    appointmentId: id(`c76${index + 1}`),
+    branchId: id('c501'),
+    warehouseId: index === 1 ? null : metadata.warehouseId,
+    shortageQuantity: index === 1 ? '5.000' : '75.000',
+    reasonCode: index === 1 ? 'no_default_warehouse' : 'insufficient_stock',
+    sourceDocumentId: null,
+    createdAt: `2026-12-0${5 - index}T02:00:00.000Z`,
+    resolution:
+      index === 2
+        ? {
+            outcome: 'dismissed',
+            documentId: null,
+            reason: 'Đã kiểm tra vật tư mẫu',
+            actorUserId: id('c731'),
+            createdAt: '2026-12-04T03:00:00.000Z',
+          }
+        : null,
+  };
+});
+
+/** @returns {import('../lib/api/schema').operations['listStockBalances']['responses'][200]['content']['application/json']['items']} */
+function stockBalances() {
+  // Shift the current instant to Vietnam's calendar day on every request.
+  const today = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const midnight = Date.parse(`${today}T00:00:00.000Z`);
+  const serum = inventoryMetadata[0];
+  const cotton = inventoryMetadata[1];
+  if (!serum || !cotton) throw new Error('Missing screenshot stock products');
+  return [
+    ...[-2, -1, 10, 40].map((days, index) => ({
+      ...serum,
+      lotCode: ['LOT-EXPIRED-A', 'LOT-EXPIRED-B', 'LOT-EXPIRING-A', 'LOT-EXPIRING-B'][index] ?? '',
+      expiryDate: new Date(midnight + days * 86400000).toISOString().slice(0, 10),
+      quantity: ['10.000', '15.000', '40.000', '60.000'][index] ?? '0.000',
+      updatedAt: '2026-12-02T02:00:00.000Z',
+    })),
+    {
+      ...cotton,
+      lotCode: null,
+      expiryDate: null,
+      quantity: '10.000',
+      updatedAt: '2026-12-02T02:00:00.000Z',
+    },
+  ];
+}
+
+/** @template T @param {T[]} records @param {URLSearchParams} query @param {(record: T) => string} anchor @param {boolean} [descending] @param {(record: T) => string} [orderKey] */
+function inventoryPage(records, query, anchor, descending = false, orderKey = anchor) {
+  const requestedLimit = Number(query.get('limit') ?? 50);
+  const limit = Number.isFinite(requestedLimit)
+    ? Math.max(1, Math.min(50, Math.trunc(requestedLimit)))
+    : 50;
+  const cursor = query.get('cursor');
+  const decoded = cursor ? Buffer.from(cursor, 'base64url').toString('utf8') : null;
+  const sorted = [...records].sort((a, b) => {
+    const left = orderKey(a);
+    const right = orderKey(b);
+    return (left < right ? -1 : left > right ? 1 : 0) * (descending ? -1 : 1);
+  });
+  const found = sorted.filter((record) => {
+    if (decoded === null) return true;
+    if (descending) {
+      const previous = records.find((item) => anchor(item) === decoded);
+      return previous !== undefined && orderKey(record) < orderKey(previous);
+    }
+    return anchor(record) > decoded;
+  });
+  const items = found.slice(0, limit);
+  const last = items.at(-1);
+  return {
+    items,
+    nextCursor:
+      found.length > limit && last ? Buffer.from(anchor(last), 'utf8').toString('base64url') : null,
+  };
+}
 /** @type {import('@spamkt/shared').PurchaseOrder[]} */
 const purchaseOrders = ['draft', 'partially_received', 'approved', 'completed', 'cancelled'].map(
   (status, index) => ({
@@ -281,12 +394,12 @@ const staffSkills = [
   },
 ];
 
-/** @param {string} path @param {string} method */
-export function settingsFixture(path, method) {
+/** @param {string} path @param {string} method @param {{settingsEnabled?: boolean}} [scenario] */
+export function settingsFixture(path, method, scenario = {}) {
   const url = new URL(path, 'http://ui-shots.local');
   if (
     method !== 'GET' ||
-    /^\/api\/inventory\/(?:purchase-orders\/[^/]+\/(?:approve|cancel|close|receipts)|(?:suppliers|warehouses)\/[^/]+\/(?:archive|restore|default))$/.test(
+    /^\/api\/inventory\/(?:purchase-orders\/[^/]+\/(?:approve|cancel|close|receipts)|pending-issues\/[^/]+\/(?:retry|dismiss)|(?:suppliers|warehouses)\/[^/]+\/(?:archive|restore|default))$/.test(
       url.pathname,
     )
   ) {
@@ -302,20 +415,154 @@ export function settingsFixture(path, method) {
   }
   if (method === 'GET') {
     if (url.pathname === '/api/inventory/settings') {
-      return { status: 200, body: inventorySettings };
+      return {
+        status: 200,
+        body: scenario.settingsEnabled === false ? inventorySettings : enabledInventorySettings,
+      };
+    }
+    if (url.pathname === '/api/inventory/balances') {
+      const query = url.searchParams;
+      const records = stockBalances().filter(
+        (row) =>
+          (!query.get('warehouseId') || row.warehouseId === query.get('warehouseId')) &&
+          (!query.get('productId') || row.productId === query.get('productId')) &&
+          (!query.has('lotCode') || (row.lotCode ?? '') === query.get('lotCode')),
+      );
+      return {
+        status: 200,
+        body: inventoryPage(records, query, (row) =>
+          JSON.stringify([row.warehouseId, row.productId, row.lotCode ?? '']),
+        ),
+      };
+    }
+    if (url.pathname === '/api/inventory/min-levels') {
+      const query = url.searchParams;
+      return {
+        status: 200,
+        body: inventoryPage(
+          minLevels.filter(
+            (row) => !query.get('warehouseId') || row.warehouseId === query.get('warehouseId'),
+          ),
+          query,
+          (row) => JSON.stringify([row.warehouseId, row.productId]),
+        ),
+      };
+    }
+    if (url.pathname === '/api/inventory/pending-issues') {
+      const query = url.searchParams;
+      const status = query.get('status') ?? 'open';
+      const records = pendingIssues.filter(
+        (row) =>
+          (!query.get('warehouseId') || row.warehouseId === query.get('warehouseId')) &&
+          (status === 'all' ||
+            (status === 'resolved' ? row.resolution !== null : row.resolution === null)),
+      );
+      return {
+        status: 200,
+        body: inventoryPage(
+          records,
+          query,
+          (row) => row.id,
+          true,
+          (row) => `${row.createdAt}/${row.id}`,
+        ),
+      };
+    }
+    if (url.pathname === '/api/inventory/alerts') {
+      const query = url.searchParams;
+      const warehouseId = query.get('warehouseId');
+      const stock = stockBalances().filter(
+        (row) => !warehouseId || row.warehouseId === warehouseId,
+      );
+      /** @type {import('../lib/api/schema').operations['listInventoryAlerts']['responses'][200]['content']['application/json']['items']} */
+      const low = minLevels
+        .filter((row) => !warehouseId || row.warehouseId === warehouseId)
+        .flatMap((minimum) => {
+          const { warehouseId, productId, productCode, productName, baseUnit, minQuantity } =
+            minimum;
+          const quantity = stock
+            .filter((row) => row.productId === productId && row.warehouseId === warehouseId)
+            .reduce((total, row) => total + Number(row.quantity), 0);
+          return quantity < Number(minQuantity)
+            ? [
+                {
+                  warehouseId,
+                  productId,
+                  productCode,
+                  productName,
+                  baseUnit,
+                  kind: 'low_stock',
+                  quantity: quantity.toFixed(3),
+                  minQuantity,
+                },
+              ]
+            : [];
+        });
+      const today = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const settings =
+        scenario.settingsEnabled === false ? inventorySettings : enabledInventorySettings;
+      /** @type {import('../lib/api/schema').operations['listInventoryAlerts']['responses'][200]['content']['application/json']['items']} */
+      const lots = stock.flatMap((row) => {
+        if (row.expiryDate === null || row.lotCode === null) return [];
+        const daysLeft = (Date.parse(row.expiryDate) - Date.parse(today)) / 86400000;
+        if (daysLeft > settings.expiryAlertDays) return [];
+        return [
+          {
+            warehouseId: row.warehouseId,
+            productId: row.productId,
+            productCode: row.productCode,
+            productName: row.productName,
+            baseUnit: row.baseUnit,
+            lotCode: row.lotCode,
+            expiryDate: row.expiryDate,
+            quantity: row.quantity,
+            kind: daysLeft < 0 ? 'expired' : 'expiring',
+            daysLeft,
+          },
+        ];
+      });
+      const kind = query.get('kind') ?? 'low_stock';
+      const records = kind === 'low_stock' ? low : lots.filter((row) => row.kind === kind);
+      return {
+        status: 200,
+        body: {
+          counts: {
+            lowStock: low.length,
+            expiring: lots.filter((row) => row.kind === 'expiring').length,
+            expired: lots.filter((row) => row.kind === 'expired').length,
+            pendingIssues: pendingIssues.filter(
+              (row) => row.resolution === null && (!warehouseId || row.warehouseId === warehouseId),
+            ).length,
+          },
+          ...inventoryPage(records, query, (row) =>
+            JSON.stringify(
+              row.kind === 'low_stock'
+                ? [row.warehouseId, row.productId]
+                : [row.expiryDate, row.warehouseId, row.productId, row.lotCode],
+            ),
+          ),
+        },
+      };
     }
     if (
       url.pathname === '/api/inventory/warehouses' ||
       url.pathname === '/api/inventory/suppliers'
     ) {
       const status = url.searchParams.get('status');
+      const branchId = url.searchParams.get('branchId');
       const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
       /** @type {{id: string, name: string, status: string}[]} */
       const records = url.pathname.endsWith('/warehouses') ? warehouses : suppliers;
       return cursorPage(
         records.filter(
           (record) =>
-            (!status || record.status === status) && record.name.toLowerCase().includes(q),
+            (!status || status === 'all' || record.status === status) &&
+            record.name.toLowerCase().includes(q) &&
+            (!branchId ||
+              !url.pathname.endsWith('/warehouses') ||
+              warehouses.some(
+                (warehouse) => warehouse.id === record.id && warehouse.branchId === branchId,
+              )),
         ),
         url.searchParams,
       );

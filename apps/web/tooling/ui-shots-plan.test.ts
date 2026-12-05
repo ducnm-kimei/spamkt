@@ -42,11 +42,155 @@ const purchaseOrderRoutes = [
 ] as const;
 const purchaseOrderRouteIds = purchaseOrderRoutes.map(([id]) => id).join(',');
 
+// Handoff: .cook2/S8-16/capture-tests-handoff.md:32-37,87-98.
+// Real registry: ui-shots-plan.mjs:377-433; parser/planner:510-605.
+const warehouseId = '0199f000-0000-7000-8000-00000000c721';
+const emptyWarehouseId = '0199f000-0000-7000-8000-00000000c722';
+const inventoryRoutes = [
+  [
+    'kho-dinh-muc',
+    '/kho/dinh-muc',
+    [{ side: 'demo', role: 'button', name: '^Dịch vụ' }],
+    '#/inventory',
+  ],
+  [
+    'kho-dinh-muc-sua',
+    '/kho/dinh-muc',
+    [
+      { side: 'product', role: 'button', name: '^Sửa định mức' },
+      { side: 'demo', role: 'button', name: '^Dịch vụ' },
+      { side: 'demo', role: 'button', name: '^Định mức tiêu hao' },
+    ],
+    '#/inventory',
+  ],
+  ...purchaseOrderRoutes.map(([id, path, steps]) => [id, path, steps, null] as const),
+  ['kho-don-dat-hang-loi', '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000ffff', [], null],
+  ['kho-canh-bao', '/kho/canh-bao', [], null],
+  ['kho-canh-bao-sap-het-han', '/kho/canh-bao?kind=expiring', [], null],
+  ['kho-canh-bao-het-han', '/kho/canh-bao?kind=expired', [], null],
+  ['kho-canh-bao-can-xu-ly', '/kho/canh-bao?kind=pending', [], null],
+  [
+    'kho-canh-bao-bo-qua',
+    '/kho/canh-bao?kind=pending',
+    [{ side: 'product', role: 'button', name: '^Bỏ qua' }],
+    null,
+  ],
+  ['kho-canh-bao-rong', `/kho/canh-bao?kind=expired&warehouseId=${emptyWarehouseId}`, [], null],
+  ['kho-cai-dat', '/kho/cai-dat', [], null],
+  [
+    'kho-cai-dat-muc-toi-thieu',
+    '/kho/cai-dat',
+    [{ side: 'product', role: 'button', name: '^Cấu hình mức tối thiểu' }],
+    null,
+  ],
+  [
+    'kho-ton-muc-toi-thieu',
+    `/kho/ton?warehouseId=${warehouseId}`,
+    [
+      { side: 'product', role: 'button', name: '^Cấu hình mức tối thiểu' },
+      { side: 'demo', role: 'button', name: '^Tồn kho' },
+    ],
+    '#/inventory',
+  ],
+  [
+    'kho-canh-bao-dat-hang',
+    `/kho/don-dat-hang?from=low_stock&warehouseId=${warehouseId}`,
+    [],
+    null,
+  ],
+] as const;
+const inventoryRouteIds = inventoryRoutes.map(([id]) => id).join(',');
+
 describe('ui-shots planner', () => {
+  it.each(inventoryRoutes)(
+    'registers Group V %s with exact path, query and opening sequence',
+    (id, productPath, steps, demoHash) => {
+      const route = routes.find((item) => item.id === id);
+      assert(route, `Expected Group V route ${id}`);
+      expect(route).toMatchObject({
+        id,
+        productPath,
+        demoHash,
+        auth: 'tenant',
+        fixture: 'settings',
+      });
+      expect(route.host).toBeUndefined();
+      expect(route.steps).toEqual(steps);
+      if (demoHash === null) expect(route.note).toContain('không có trong demo');
+      for (const step of route.steps ?? []) {
+        expect(step.fill).toBeUndefined();
+        expect(step.selector).toBeUndefined();
+        expect(step.name).not.toMatch(/Lưu|Xác nhận|Gửi|submit|confirm/i);
+        expect(() => validateShotStep(step)).not.toThrow();
+      }
+    },
+  );
+
+  it('plans all 19 Group V routes as 76 product and 12 demo shots with stable per-ID variants', () => {
+    expect(inventoryRoutes).toHaveLength(19);
+    const options = parseArgs(['--routes', inventoryRouteIds, '--require-auth'], credentials);
+    const shots = planShots(options);
+    expect(shots).toHaveLength(88);
+    expect(shots.filter(({ side }) => side === 'product')).toHaveLength(76);
+    expect(shots.filter(({ side }) => side === 'demo')).toHaveLength(12);
+    expect(shots.every((shot) => !shot.skipped)).toBe(true);
+    expect(new Set(shots.map(({ file }) => file)).size).toBe(88);
+    expect(planShots(options)).toEqual(shots);
+    for (const [id, , , demoHash] of inventoryRoutes) {
+      const expected = [
+        `${id}/product-1280-light.png`,
+        `${id}/product-1280-dark.png`,
+        `${id}/product-390-light.png`,
+        `${id}/product-390-dark.png`,
+      ];
+      if (demoHash)
+        expected.push(
+          `${id}/demo-1280-light.png`,
+          `${id}/demo-1280-dark.png`,
+          `${id}/demo-390-light.png`,
+          `${id}/demo-390-dark.png`,
+        );
+      expect(shots.filter((shot) => shot.id === id).map(({ file }) => file)).toEqual(expected);
+    }
+  });
+
+  it.each(['product', 'demo'])('filters the Group V %s side to 390 dark', (side) => {
+    const shots = planShots(
+      parseArgs(
+        ['--routes', inventoryRouteIds, '--only', side, '--widths', '390', '--modes', 'dark'],
+        credentials,
+      ),
+    );
+    expect(shots.map(({ file }) => file).sort()).toEqual(
+      inventoryRoutes
+        .filter(([, , , hash]) => side === 'product' || hash !== null)
+        .map(([id]) => `${id}/${side}-390-dark.png`)
+        .sort(),
+    );
+  });
+
+  it.each([
+    {},
+    { UI_SHOTS_EMAIL: credentials.UI_SHOTS_EMAIL },
+    { UI_SHOTS_PASSWORD: credentials.UI_SHOTS_PASSWORD },
+  ])('skips precisely 76 Group V product shots without complete credentials: %j', (env) => {
+    const args = ['--routes', inventoryRouteIds];
+    const shots = planShots(parseArgs(args, env));
+    expect(shots).toHaveLength(88);
+    expect(shots.filter((shot) => shot.skipped === 'missing credentials')).toHaveLength(76);
+    expect(shots.filter(({ side }) => side === 'demo').every((shot) => !shot.skipped)).toBe(true);
+    expect(() => planShots(parseArgs([...args, '--require-auth'], env))).toThrow(
+      'missing credentials',
+    );
+    const demo = planShots(parseArgs([...args, '--only', 'demo', '--require-auth'], env));
+    expect(demo).toHaveLength(12);
+    expect(demo.every((shot) => !shot.skipped)).toBe(true);
+  });
+
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(396); // 372 existing shots + 24 purchase-order shots (S8-16c).
+    expect(shots).toHaveLength(444); // Group V adds 48 shots to the retained 396-shot matrix.
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -169,7 +313,7 @@ describe('ui-shots planner', () => {
   );
 
   it('plans exactly 24 unique product purchase-order shots across both widths and modes', () => {
-    expect(routes.filter(({ id }) => id.startsWith('kho-don-dat-hang'))).toHaveLength(6);
+    expect(routes.filter(({ id }) => id.startsWith('kho-don-dat-hang'))).toHaveLength(7);
     const args = ['--routes', purchaseOrderRouteIds, '--require-auth'];
     const shots = planShots(parseArgs(args, credentials));
     expect(shots).toHaveLength(24);
@@ -412,6 +556,7 @@ describe('ui-shots planner', () => {
           'kho-don-dat-hang-huy',
           'kho-don-dat-hang-dong-thieu',
           'kho-don-dat-hang-nhan',
+          ...inventoryRoutes.map(([id]) => id),
           'dat-lich',
           'dat-lich-gio',
           'dat-lich-thong-tin',
