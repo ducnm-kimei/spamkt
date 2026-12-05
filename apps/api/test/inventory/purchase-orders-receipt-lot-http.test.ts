@@ -3,6 +3,7 @@ import {
   PLAN_FEATURE_INVENTORY,
   productSchema,
   purchaseOrderSchema,
+  stockDocumentSchema,
   supplierSchema,
   warehouseSchema,
   type PurchaseOrder,
@@ -146,6 +147,84 @@ const snapshot = (orderId: string) =>
         (SELECT coalesce(jsonb_agg(to_jsonb(e) ORDER BY e.id), '[]'::jsonb) FROM outbox_events e) AS outbox`)
       ).rows,
   );
+
+async function freshLotTarget() {
+  const productId = productSchema.parse(
+    await created('/inventory/products', {
+      code: `LOT-${uuidv7().slice(-12)}`,
+      name: 'Receipt boundary product',
+      kind: 'consumable',
+      baseUnit: 'ea',
+    }),
+  ).id;
+  return { productId, lotCode: uuidv7(), order: await createOrder('owner', productId) };
+}
+
+async function postLotDocument(
+  kind: 'receipt' | 'disposal',
+  warehouseId: string,
+  productId: string,
+  lotCode: string,
+  expiryDate: string | undefined,
+) {
+  const reply = await call(
+    '/inventory/documents',
+    'owner',
+    'POST',
+    {
+      kind,
+      warehouseId,
+      lines: [
+        {
+          productId,
+          enteredUnit: 'ea',
+          enteredQuantity: '1',
+          lotCode,
+          ...(kind === 'receipt' && expiryDate !== undefined ? { expiryDate } : {}),
+        },
+      ],
+    },
+    uuidv7(),
+  );
+  expect(reply.status, reply.text).toBe(201);
+  const document = stockDocumentSchema.parse(json(reply.text));
+  expect(document.lines).toMatchObject([
+    {
+      warehouseId,
+      productId,
+      lotCode,
+      expiryDate: expiryDate ?? null,
+      quantity: kind === 'receipt' ? '1.000' : '-1.000',
+    },
+  ]);
+  return document;
+}
+
+async function expectBranchLotStock(productId: string, lotCode: string, quantity: string) {
+  await withTenant(tenantA, async (tx) => {
+    const lot = sql`warehouse_id = ${branchWarehouse}::uuid AND product_id = ${productId}::uuid AND lot_code = ${lotCode}`;
+    for (const table of ['stock_balances', 'stock_movements']) {
+      const result =
+        await tx.execute(sql`SELECT COALESCE(SUM(quantity), 0)::numeric(14,3)::text AS quantity
+        FROM ${sql.identifier(table)} WHERE ${lot}`);
+      expect(result.rows, table).toEqual([{ quantity }]);
+    }
+  });
+}
+
+async function expectReadOnlyManagerLookup(
+  order: PurchaseOrder,
+  productId: string,
+  lotCode: string,
+  expiryDate: string | undefined,
+) {
+  const before = await snapshot(order.id);
+  const reply = await call(lookupPath(order, productId, lotCode), 'manager');
+  expect(reply.status, reply.text).toBe(200);
+  expect(json(reply.text)).toEqual({ exists: true, expiryDate: expiryDate ?? null });
+  expect(reply.headers['cache-control']).toBe('no-store');
+  expect(await snapshot(order.id)).toEqual(before);
+}
 
 beforeAll(async () => {
   const [tenant, tenantB, tenantC] = await Promise.all([
@@ -387,6 +466,63 @@ describe('purchase order receipt-lot HTTP', () => {
     expect(json(reply.text)).toEqual({ exists: true, expiryDate: '2027-06-30' });
     expect(await snapshot(order.id)).toEqual(before);
   });
+
+  const expiries = [
+    { label: 'dated', expiryDate: '2027-06-30' },
+    { label: 'null expiry', expiryDate: undefined },
+  ];
+
+  it.each(expiries)(
+    'returns lot metadata after the last unit is issued ($label)',
+    async ({ expiryDate }) => {
+      const { productId, lotCode, order } = await freshLotTarget();
+      await receiveLot(order, lotCode, expiryDate);
+      await expectBranchLotStock(productId, lotCode, '1.000');
+      await postLotDocument('disposal', branchWarehouse, productId, lotCode, expiryDate);
+      await expectBranchLotStock(productId, lotCode, '0.000');
+
+      const target = await call(`${ROOT}/${order.id}`, 'manager');
+      expect(target.status, target.text).toBe(200);
+      expect(purchaseOrderSchema.parse(json(target.text))).toMatchObject({
+        id: order.id,
+        warehouseId: branchWarehouse,
+        status: 'partially_received',
+        lines: [{ productId, receivedQuantity: '1.000', orderedQuantity: '10.000' }],
+      });
+      await expectReadOnlyManagerLookup(order, productId, lotCode, expiryDate);
+    },
+  );
+
+  it.each(expiries)(
+    'returns lot metadata held only in an inaccessible central source for a covered target order ($label)',
+    async ({ expiryDate }) => {
+      const { productId, lotCode, order } = await freshLotTarget();
+      const sourceId = centralOrder.warehouseId;
+      const document = await postLotDocument('receipt', sourceId, productId, lotCode, expiryDate);
+      await withTenant(tenantA, async (tx) => {
+        const balances = await tx.execute(sql`SELECT warehouse_id, quantity::text AS quantity
+          FROM stock_balances WHERE product_id = ${productId}::uuid AND lot_code = ${lotCode}`);
+        expect(balances.rows).toEqual([{ warehouse_id: sourceId, quantity: '1.000' }]);
+        for (const table of ['stock_balances', 'stock_movements']) {
+          const branchRows = await tx.execute(sql`SELECT 1 FROM ${sql.identifier(table)}
+            WHERE warehouse_id = ${branchWarehouse}::uuid AND product_id = ${productId}::uuid`);
+          expect(branchRows.rows, table).toEqual([]);
+        }
+      });
+
+      const source = await call(`/inventory/documents/${document.id}`, 'manager');
+      expect(codeOf(source)).toBe('404 NOT_FOUND');
+      const target = await call(`${ROOT}/${order.id}`, 'manager');
+      expect(target.status, target.text).toBe(200);
+      expect(purchaseOrderSchema.parse(json(target.text))).toMatchObject({
+        id: order.id,
+        warehouseId: branchWarehouse,
+        status: 'approved',
+        lines: [{ productId, receivedQuantity: '0.000', orderedQuantity: '10.000' }],
+      });
+      await expectReadOnlyManagerLookup(order, productId, lotCode, expiryDate);
+    },
+  );
 
   const badQueries: [string, (id: string) => string][] = [
     ['missing query', () => ''],
