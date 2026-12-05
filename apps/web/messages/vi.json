@@ -2968,6 +2968,20 @@
       "emptyBody": "Các đơn đặt hàng sẽ xuất hiện tại đây khi được tạo.",
       "filteredEmpty": "Không có đơn phù hợp",
       "filteredEmptyBody": "Thử đổi hoặc xóa bộ lọc để xem các đơn khác.",
+      "detail": {
+        "region": "Chi tiết đơn đặt hàng",
+        "loading": "Đang tải chi tiết đơn đặt hàng…",
+        "loadError": "Chưa tải được chi tiết đơn đặt hàng.",
+        "note": "Ghi chú",
+        "noNote": "Không có ghi chú.",
+        "lines": "Các dòng sản phẩm",
+        "line": "Dòng {number}",
+        "product": "Mã sản phẩm",
+        "orderedQuantity": "Số lượng đặt",
+        "baseQuantity": "Số lượng quy đổi",
+        "unitFactor": "Hệ số quy đổi",
+        "receivedQuantity": "Số lượng đã nhận"
+      },
       "form": {
         "createTitle": "Tạo nháp đơn đặt hàng",
         "editTitle": "Sửa nháp đơn đặt hàng",

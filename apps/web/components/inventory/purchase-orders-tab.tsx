@@ -15,6 +15,7 @@ import { useAuthSession } from '@/lib/auth/auth-provider';
 import { ME_QUERY_KEY, type Me } from '@/lib/auth/use-me';
 import { useInventoryErrorText } from '@/lib/inventory/errors';
 import {
+  usePurchaseOrderDetail,
   usePurchaseOrders,
   type PurchaseOrder,
   type PurchaseOrderFilters,
@@ -54,6 +55,7 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
   const [filters, setFilters] = useState<PurchaseOrderFilters>({});
   const [draftFilters, setDraftFilters] = useState({ status: '', supplierId: '', warehouseId: '' });
   const list = usePurchaseOrders(generation, filters);
+  const detail = usePurchaseOrderDetail(generation, selectedId ?? null);
   const suppliers = useSuppliers({ status: 'all' });
   const warehouses = useWarehouses({ status: 'all' });
   const {
@@ -77,7 +79,10 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
       void nextWarehouses({ cancelRefetch: false });
   }, [moreWarehouses, fetchingWarehouses, warehouseError, nextWarehouses]);
 
-  const accessError = [list.error, suppliers.error, warehouses.error].find(isAccessError);
+  const accessError = [list.error, detail.error, suppliers.error, warehouses.error].find(
+    isAccessError,
+  );
+  const pageAccessError = [list.error, suppliers.error, warehouses.error].find(isAccessError);
   useEffect(() => {
     if (accessError?.status === 403 && session.identityGeneration() === generation) {
       void client.invalidateQueries({ queryKey: ME_QUERY_KEY });
@@ -103,11 +108,12 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
     if (suppliers.isError) void suppliers.refetch();
     if (warehouses.isError) void warehouses.refetch();
   };
-  if (accessError) {
+  if (pageAccessError) {
     return (
       <InventoryFrame me={me}>
-        {failure(accessError, t('loadError'), () => {
+        {failure(pageAccessError, t('loadError'), () => {
           if (list.isError) void list.refetch();
+          if (detail.isError) void detail.refetch();
           retryCatalogs();
         })}
       </InventoryFrame>
@@ -123,6 +129,8 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
   const warehouseName = (order: PurchaseOrder) =>
     warehouseNames.get(order.warehouseId.toLowerCase()) ??
     `${t('warehouse')} · ${order.warehouseId}`;
+  const selectedDetail =
+    !detail.isError && detail.data?.id.toLowerCase() === selectedId ? detail.data : undefined;
   const orders = [
     ...new Map(
       (list.data?.pages.flatMap((page) => page.items) ?? []).map((order) => [
@@ -341,6 +349,63 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
           ) : null}
         </>
       )}
+      {selectedId ? (
+        <section
+          aria-label={t('detail.region')}
+          className="flex min-w-0 flex-col gap-4 rounded-card border border-line bg-surface-raised p-4 sm:p-5"
+        >
+          {detail.isPending ? (
+            <div role="status" aria-busy="true" className="flex flex-col gap-3">
+              <span className="sr-only">{t('detail.loading')}</span>
+              <Skeleton className="h-7 w-2/3" />
+              <Skeleton className="h-20" />
+              <Skeleton className="h-24" />
+            </div>
+          ) : null}
+          {detail.isError
+            ? failure(detail.error, t('detail.loadError'), () => detail.refetch())
+            : null}
+          {selectedDetail ? (
+            <>
+              <header className="flex min-w-0 flex-col gap-2">
+                <h3 className="break-all text-lg font-semibold">{selectedDetail.code}</h3>
+                {statusBadges(selectedDetail)}
+              </header>
+              <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
+                <dt className="text-ink-muted">{t('supplier')}</dt>
+                <dd className="break-words">{supplierName(selectedDetail)}</dd>
+                <dt className="text-ink-muted">{t('warehouse')}</dt>
+                <dd className="break-words">{warehouseName(selectedDetail)}</dd>
+                <dt className="text-ink-muted">{t('detail.note')}</dt>
+                <dd className="break-words">{selectedDetail.note ?? t('detail.noNote')}</dd>
+              </dl>
+              <ul aria-label={t('detail.lines')} className="grid min-w-0 gap-3 sm:grid-cols-2">
+                {selectedDetail.lines.map((line) => (
+                  <li key={line.id} className="min-w-0 rounded-control border border-line p-3">
+                    <h4 className="mb-3 font-medium">
+                      {t('detail.line', { number: line.lineNo })}
+                    </h4>
+                    <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
+                      <dt className="text-ink-muted">{t('detail.product')}</dt>
+                      <dd className="break-all">{line.productId}</dd>
+                      <dt className="text-ink-muted">{t('detail.orderedQuantity')}</dt>
+                      <dd className="break-words">
+                        {line.orderedEnteredQuantity} {line.orderedUnit}
+                      </dd>
+                      <dt className="text-ink-muted">{t('detail.baseQuantity')}</dt>
+                      <dd>{line.orderedQuantity}</dd>
+                      <dt className="text-ink-muted">{t('detail.unitFactor')}</dt>
+                      <dd>{line.orderedUnitFactor}</dd>
+                      <dt className="text-ink-muted">{t('detail.receivedQuantity')}</dt>
+                      <dd>{line.receivedQuantity}</dd>
+                    </dl>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+        </section>
+      ) : null}
     </InventoryFrame>
   );
 }

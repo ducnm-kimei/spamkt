@@ -27,6 +27,7 @@ vi.mock('next/navigation', () => ({
 
 type OrderPage = operations['listPurchaseOrders']['responses'][200]['content']['application/json'];
 type Order = OrderPage['items'][number];
+type OrderDetail = operations['getPurchaseOrder']['responses'][200]['content']['application/json'];
 const ALL = { all: true, branchIds: [], assigned: false, own: false };
 const owner: Me = {
   ...ownerMe,
@@ -119,11 +120,29 @@ const orders: Order[] = [
     version: 2,
   },
 ];
+const selectedOrderDetail: OrderDetail = {
+  ...approved,
+  lineCount: 1,
+  note: 'Giao vào buổi sáng',
+  lines: [
+    {
+      id: uid(45),
+      lineNo: 1,
+      orderedEnteredQuantity: '7.125',
+      orderedQuantity: '28.500',
+      orderedUnit: 'thùng',
+      orderedUnitFactor: '4.000',
+      productId: uid(46),
+      receivedQuantity: '3.250',
+    },
+  ],
+};
 
 function setup(
   options: {
     me?: Me;
     list?: (call: Call) => Response | Promise<Response>;
+    order?: (call: Call) => Response | Promise<Response>;
     suppliers?: (call: Call) => Response;
     warehouses?: (call: Call) => Response;
   } = {},
@@ -139,11 +158,15 @@ function setup(
       return options.suppliers?.(call) ?? json({ items: [supplier], nextCursor: null });
     if (call.path === '/inventory/purchase-orders')
       return options.list?.(call) ?? json({ items: orders, nextCursor: null } satisfies OrderPage);
+    if (call.path.startsWith('/inventory/purchase-orders/'))
+      return options.order?.(call) ?? problem(404, 'NOT_FOUND');
     return problem(404, 'NOT_FOUND');
   });
 }
 const listCalls = (calls: Call[]) =>
   calls.filter((call) => call.path === '/inventory/purchase-orders');
+const orderCalls = (calls: Call[]) =>
+  calls.filter((call) => call.path.startsWith('/inventory/purchase-orders/'));
 const orderList = () => screen.getByRole('list', { name: 'Danh sách đơn đặt hàng' });
 
 beforeEach(() => {
@@ -524,4 +547,33 @@ describe('purchase-order list', () => {
       }
     },
   );
+
+  it('opens the selected order detail for a view-only user without making writes', async () => {
+    navigation.search = `id=${selectedOrderDetail.id}`;
+    const calls = setup({ me: viewer, order: () => json(selectedOrderDetail) });
+    renderScreen(<Page />);
+
+    const list = within(await screen.findByRole('list', { name: 'Danh sách đơn đặt hàng' }));
+    expect(
+      list
+        .getByRole('link', { name: `Chọn đơn ${selectedOrderDetail.code}` })
+        .getAttribute('aria-current'),
+    ).toBe('true');
+
+    await waitFor(() => expect(orderCalls(calls)).toHaveLength(1));
+    expect(orderCalls(calls)[0]).toMatchObject({
+      method: 'GET',
+      path: `/inventory/purchase-orders/${selectedOrderDetail.id}`,
+    });
+    const detail = within(await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+    expect(detail.getByRole('heading', { name: selectedOrderDetail.code })).toBeTruthy();
+    expect(detail.getByText('Đã duyệt')).toBeTruthy();
+    expect(detail.getByText(selectedOrderDetail.note!)).toBeTruthy();
+    expect(detail.getByText(/7(?:[.,]125)?\s*thùng/)).toBeTruthy();
+    expect(detail.getByText(/28(?:[.,]500)?/)).toBeTruthy();
+    expect(detail.getByText(/3(?:[.,]250)?/)).toBeTruthy();
+
+    expect(calls.every((call) => call.method === 'GET')).toBe(true);
+    expect(screen.queryByRole('button', { name: /Tạo|Sửa|Duyệt|Hủy|Đóng|Nhận hàng/ })).toBeNull();
+  });
 });
