@@ -1,13 +1,58 @@
 // @vitest-environment node
 import { assert, describe, expect, it } from 'vitest';
-import { normSetSchema } from '@spamkt/shared';
+import {
+  inventorySettingsSchema,
+  normSetSchema,
+  purchaseOrderPageSchema,
+  purchaseOrderReceiptLotSchema,
+  purchaseOrderSchema,
+  supplierPageSchema,
+  warehousePageSchema,
+} from '@spamkt/shared';
 import type { components } from '../lib/api/schema';
 import { appointmentsFixture } from './ui-shots-appointments-fixtures.mjs';
 import { SETTINGS_FIXTURE_PATTERNS, settingsFixture } from './ui-shots-settings-fixtures.mjs';
 
 type Dto = components['schemas'];
+type SupplierChoicePage = Pick<Dto['SupplierPageDto'], 'nextCursor'> & {
+  items: Pick<Dto['SupplierDto'], 'id' | 'name' | 'status'>[];
+};
+// Screenshot choices expose only the supplier fields needed by the order form.
+const supplierChoicesSchema = supplierPageSchema
+  .extend({
+    items: supplierPageSchema.shape.items.element
+      .pick({ id: true, name: true, status: true })
+      .strict()
+      .array(),
+  })
+  .strict();
 const firstId = '0199f000-0000-7000-8000-00000000c501';
 const branchPath = (branchId: string, resource: string) => `/api/branches/${branchId}/${resource}`;
+const productId = '0199f000-0000-7000-8000-00000000c541';
+const purchaseOrdersPath = '/api/inventory/purchase-orders';
+const orderIds = {
+  draft: '0199f000-0000-7000-8000-00000000c701',
+  partially_received: '0199f000-0000-7000-8000-00000000c702',
+  approved: '0199f000-0000-7000-8000-00000000c703',
+  completed: '0199f000-0000-7000-8000-00000000c704',
+  cancelled: '0199f000-0000-7000-8000-00000000c705',
+} as const;
+const centralWarehouse: Dto['WarehouseDto'] = {
+  id: '0199f000-0000-7000-8000-00000000c721',
+  branchId: null,
+  name: 'Kho tổng mẫu',
+  isDefault: true,
+  status: 'active',
+  archivedAt: null,
+  createdAt: '2026-11-01T00:00:00.000Z',
+  updatedAt: '2026-11-01T00:00:00.000Z',
+  version: 1,
+};
+const receiptLotPath = (orderId: string, selectedProductId: string, lotCode: string) =>
+  `${purchaseOrdersPath}/${orderId}/receipt-lot?${new URLSearchParams({
+    productId: selectedProductId,
+    lotCode,
+  })}`;
 
 describe('ui-shots settings fixture', () => {
   it('returns tenant booking settings with four templates', () => {
@@ -162,7 +207,7 @@ describe('ui-shots settings fixture', () => {
     expect(settingsFixture(path, 'GET')).toEqual(recipe);
     expect(settingsFixture('/api/inventory/warehouses?limit=1', 'GET')).toEqual({
       status: 200,
-      body: { items: [], nextCursor: null },
+      body: { items: [centralWarehouse], nextCursor: centralWarehouse.id },
     });
     const missing = settingsFixture('/api/inventory/services/missing/norms', 'GET');
     assert(missing, 'Expected missing inventory recipe response');
@@ -282,6 +327,42 @@ describe('ui-shots settings fixture', () => {
     expect(second.nextCursor).toBe('0199f000-0000-7000-8000-00000000c544');
   });
 
+  it('treats status=all as omitted on the first and cursor product pages', () => {
+    const firstPath = '/api/inventory/products?limit=50';
+    const allFirstPath = '/api/inventory/products?status=all&limit=50';
+    const first = settingsFixture(firstPath, 'GET');
+    const allFirst = settingsFixture(allFirstPath, 'GET');
+    assert(first, 'Expected first unfiltered product page');
+    assert(allFirst, 'Expected first status=all product page');
+    expect(first.status).toBe(200);
+    expect(allFirst.status).toBe(200);
+    expect(allFirst.body).toEqual(first.body);
+
+    const firstBody = first.body as Dto['ProductPageDto'];
+    const currentProduct = firstBody.items.find(
+      ({ id }) => id === '0199f000-0000-7000-8000-00000000c541',
+    );
+    assert(currentProduct, 'Expected the existing chai product on the first page');
+    expect(currentProduct.units).toContainEqual({
+      id: '0199f000-0000-7000-8000-00000000c641',
+      name: 'chai',
+      factor: '100.000000',
+    });
+    assert(firstBody.nextCursor, 'Expected a cursor after the first product page');
+
+    const cursorQuery = new URLSearchParams({ cursor: firstBody.nextCursor, limit: '50' });
+    const second = settingsFixture(`/api/inventory/products?${cursorQuery}`, 'GET');
+    const allSecond = settingsFixture(`/api/inventory/products?status=all&${cursorQuery}`, 'GET');
+    assert(second, 'Expected the next unfiltered product page');
+    assert(allSecond, 'Expected the next status=all product page');
+    expect(second.status).toBe(200);
+    expect(allSecond.status).toBe(200);
+    expect(allSecond.body).toEqual(second.body);
+    expect((second.body as Dto['ProductPageDto']).items).toContainEqual(
+      expect.objectContaining({ code: 'VT-OLD', status: 'archived' }),
+    );
+  });
+
   it.each([
     ['retail', 'active', 'SP-001'],
     ['consumable', 'archived', 'VT-OLD'],
@@ -334,10 +415,309 @@ describe('ui-shots settings fixture', () => {
     },
   );
 
+  it('returns deterministic supplier choices without contact or phone fields', () => {
+    const path = '/api/inventory/suppliers?status=active&limit=50';
+    const response = settingsFixture(path, 'GET');
+    assert(response, 'Expected supplier catalog fixture');
+    expect(response.status).toBe(200);
+    const body: SupplierChoicePage = supplierChoicesSchema.parse(response.body);
+    expect(body.items.length).toBeGreaterThan(1);
+    expect(body.nextCursor).toBeNull();
+    expect(new Set(body.items.map(({ id }) => id)).size).toBe(body.items.length);
+    for (const supplier of body.items) {
+      expect(supplier.status).toBe('active');
+      expect(Object.keys(supplier).sort()).toEqual(['id', 'name', 'status']);
+    }
+    expect(settingsFixture(path, 'GET')).toEqual(response);
+  });
+
+  it('returns active central warehouses for the screenshot owner with all scope', () => {
+    const path = '/api/inventory/warehouses?status=active&limit=50';
+    const response = settingsFixture(path, 'GET');
+    assert(response, 'Expected warehouse catalog fixture');
+    expect(response.status).toBe(200);
+    const body: Dto['WarehousePageDto'] = warehousePageSchema.parse(response.body);
+    expect(body.items.length).toBeGreaterThan(1);
+    expect(body.items[0]).toEqual(centralWarehouse);
+    expect(body.nextCursor).toBeNull();
+    expect(new Set(body.items.map(({ id }) => id)).size).toBe(body.items.length);
+    expect(
+      body.items.every(
+        ({ branchId, status, archivedAt }) =>
+          branchId === null && status === 'active' && archivedAt === null,
+      ),
+    ).toBe(true);
+    expect(settingsFixture(path, 'GET')).toEqual(response);
+  });
+
+  it('returns deterministic inventory settings validated by the shared schema', () => {
+    const path = '/api/inventory/settings';
+    const response = settingsFixture(path, 'GET');
+    assert(response, 'Expected inventory settings fixture');
+    expect(response.status).toBe(200);
+    expect(inventorySettingsSchema.parse(response.body)).toEqual({
+      autoDeductEnabled: false,
+      autoDeductEnabledAt: null,
+      expiryAlertDays: 30,
+      requireSecondApprover: false,
+      version: 1,
+    });
+    expect(settingsFixture(path, 'GET')).toEqual(response);
+  });
+
+  it('returns a deterministic five-state purchase-order page with valid catalog references', () => {
+    const response = settingsFixture(purchaseOrdersPath, 'GET');
+    const suppliers = settingsFixture('/api/inventory/suppliers', 'GET');
+    const warehouses = settingsFixture('/api/inventory/warehouses', 'GET');
+    assert(response, 'Expected purchase-order page fixture');
+    assert(suppliers, 'Expected supplier catalog fixture');
+    assert(warehouses, 'Expected warehouse catalog fixture');
+    expect(response.status).toBe(200);
+    expect(suppliers.status).toBe(200);
+    expect(warehouses.status).toBe(200);
+    const body = purchaseOrderPageSchema.parse(response.body);
+    const supplierIds = new Set(
+      supplierChoicesSchema.parse(suppliers.body).items.map(({ id }) => id),
+    );
+    const warehouseIds = new Set(
+      warehousePageSchema.parse(warehouses.body).items.map(({ id }) => id),
+    );
+    expect(body.items.map(({ id, status }) => ({ id, status }))).toEqual(
+      Object.entries(orderIds).map(([status, id]) => ({ id, status })),
+    );
+    expect(body.nextCursor).toBeNull();
+    for (const order of body.items) {
+      expect(supplierIds.has(order.supplierId)).toBe(true);
+      expect(warehouseIds.has(order.warehouseId)).toBe(true);
+      expect(order.lineCount).toBeGreaterThan(0);
+    }
+    expect(settingsFixture(purchaseOrdersPath, 'GET')).toEqual(response);
+  });
+
+  it('filters orders by status, valid supplier and warehouse records, including combined filters', () => {
+    const response = settingsFixture(purchaseOrdersPath, 'GET');
+    const suppliers = settingsFixture('/api/inventory/suppliers', 'GET');
+    const warehouses = settingsFixture('/api/inventory/warehouses', 'GET');
+    assert(response, 'Expected purchase-order page fixture');
+    assert(suppliers, 'Expected supplier catalog fixture');
+    assert(warehouses, 'Expected warehouse catalog fixture');
+    const all = purchaseOrderPageSchema.parse(response.body).items;
+    const supplierIds = supplierChoicesSchema.parse(suppliers.body).items.map(({ id }) => id);
+    const warehouseIds = warehousePageSchema.parse(warehouses.body).items.map(({ id }) => id);
+    const filters: Record<string, string>[] = [
+      ...Object.keys(orderIds).map((status) => ({ status })),
+      ...supplierIds.map((supplierId) => ({ supplierId })),
+      ...warehouseIds.map((warehouseId) => ({ warehouseId })),
+      ...all.map(({ status, supplierId, warehouseId }) => ({ status, supplierId, warehouseId })),
+    ];
+    for (const filter of filters) {
+      const path = `${purchaseOrdersPath}?${new URLSearchParams(filter)}`;
+      const filtered = settingsFixture(path, 'GET');
+      assert(filtered, `Expected filtered purchase orders for ${path}`);
+      expect(filtered.status).toBe(200);
+      const expected = all.filter((order) =>
+        Object.entries(filter).every(([key, value]) => order[key as keyof typeof order] === value),
+      );
+      expect(purchaseOrderPageSchema.parse(filtered.body)).toEqual({
+        items: expected,
+        nextCursor: null,
+      });
+      expect(settingsFixture(path, 'GET')).toEqual(filtered);
+    }
+  });
+
+  it('paginates orders with UUID cursors and preserves filters on subsequent pages', () => {
+    const response = settingsFixture(purchaseOrdersPath, 'GET');
+    assert(response, 'Expected purchase-order page fixture');
+    const all = purchaseOrderPageSchema.parse(response.body).items;
+    const firstOrder = all[0];
+    assert(firstOrder, 'Expected an order for filtered pagination');
+    const filters: Record<string, string>[] = [
+      {},
+      { supplierId: firstOrder.supplierId },
+      { warehouseId: firstOrder.warehouseId },
+      { status: 'partially_received' },
+    ];
+    for (const filter of filters) {
+      const expected = all.filter((order) =>
+        Object.entries(filter).every(([key, value]) => order[key as keyof typeof order] === value),
+      );
+      const collected: typeof all = [];
+      let cursor: string | null = null;
+      for (let index = 0; index < expected.length; index += 1) {
+        const query = new URLSearchParams({ ...filter, limit: '1', ...(cursor ? { cursor } : {}) });
+        const pageResponse = settingsFixture(`${purchaseOrdersPath}?${query}`, 'GET');
+        assert(pageResponse, 'Expected purchase-order cursor page');
+        expect(pageResponse.status).toBe(200);
+        const page = purchaseOrderPageSchema.parse(pageResponse.body);
+        expect(page.items).toEqual([expected[index]]);
+        expect(page.nextCursor).toBe(index < expected.length - 1 ? expected[index]?.id : null);
+        collected.push(...page.items);
+        cursor = page.nextCursor;
+      }
+      expect(collected).toEqual(expected);
+      const lastOrder = expected.at(-1);
+      assert(lastOrder, 'Expected a final order on the filtered page');
+      const query = new URLSearchParams({ ...filter, cursor: lastOrder.id, limit: '1' });
+      expect(settingsFixture(`${purchaseOrdersPath}?${query}`, 'GET')).toEqual({
+        status: 200,
+        body: { items: [], nextCursor: null },
+      });
+    }
+  });
+
+  it.each(['draft', 'partially_received'] as const)(
+    'returns the selected %s order with decimal-string line snapshots',
+    (status) => {
+      const path = `${purchaseOrdersPath}/${orderIds[status]}`;
+      const response = settingsFixture(path, 'GET');
+      const list = settingsFixture(purchaseOrdersPath, 'GET');
+      const productResponse = settingsFixture(`/api/inventory/products/${productId}`, 'GET');
+      assert(response, 'Expected selected purchase-order detail fixture');
+      assert(list, 'Expected purchase-order page fixture');
+      assert(productResponse, 'Expected existing product fixture');
+      expect(response.status).toBe(200);
+      expect(productResponse.status).toBe(200);
+      const { lines, ...summary } = purchaseOrderSchema.parse(response.body);
+      expect(summary).toEqual(
+        purchaseOrderPageSchema.parse(list.body).items.find(({ id }) => id === orderIds[status]),
+      );
+      expect(summary.status).toBe(status);
+      expect(lines).toHaveLength(summary.lineCount);
+      const line = lines.find((item) => item.productId === productId);
+      assert(line, 'Expected the existing serum product in the order');
+      const product = productResponse.body as Dto['ProductDto'];
+      expect(product).toMatchObject({ id: productId, baseUnit: 'ml' });
+      expect(product.units).toContainEqual({
+        id: '0199f000-0000-7000-8000-00000000c641',
+        name: 'chai',
+        factor: '100.000000',
+      });
+      expect(line.orderedUnit).toBe('chai');
+      for (const item of lines) {
+        expect(item.orderedUnitFactor).toMatch(/^\d+\.\d{6}$/);
+        for (const quantity of [
+          item.orderedEnteredQuantity,
+          item.orderedQuantity,
+          item.receivedQuantity,
+        ]) {
+          expect(quantity).toMatch(/^\d+\.\d{3}$/);
+        }
+        expect(Number(item.orderedEnteredQuantity)).toBeGreaterThan(0);
+        expect(Number(item.orderedUnitFactor)).toBeGreaterThan(0);
+        expect(Number(item.orderedQuantity)).toBe(
+          Number(item.orderedEnteredQuantity) * Number(item.orderedUnitFactor),
+        );
+        if (status === 'draft') expect(item.receivedQuantity).toBe('0.000');
+      }
+      if (status === 'partially_received') {
+        expect(Number(line.receivedQuantity)).toBeGreaterThan(0);
+        expect(Number(line.orderedQuantity) - Number(line.receivedQuantity)).toBeGreaterThan(0);
+      }
+      expect(settingsFixture(path, 'GET')).toEqual(response);
+    },
+  );
+
+  it.each([
+    ['LOT-2026-01', { exists: true, expiryDate: '2027-06-30' }],
+    ['LOT-NO-EXPIRY', { exists: true, expiryDate: null }],
+    ['LOT-NEW', { exists: false, expiryDate: null }],
+    ['lot-2026-01', { exists: false, expiryDate: null }],
+    [' LOT-2026-01', { exists: false, expiryDate: null }],
+    ['LOT-2026-01 ', { exists: false, expiryDate: null }],
+    ['LOT-2026', { exists: false, expiryDate: null }],
+  ] as const)('returns exact receipt-lot metadata for lot code %j', (lotCode, expected) => {
+    const path = receiptLotPath(orderIds.partially_received, productId, lotCode);
+    const response = settingsFixture(path, 'GET');
+    assert(response, 'Expected purchase-order receipt-lot fixture');
+    expect(response.status).toBe(200);
+    const body: Dto['PurchaseOrderReceiptLotDto'] = purchaseOrderReceiptLotSchema.parse(
+      response.body,
+    );
+    expect(body).toEqual(expected);
+    expect(settingsFixture(path, 'GET')).toEqual(response);
+  });
+
+  it.each(['missing', '0199f000-0000-7000-8000-00000000ffff'])(
+    'returns 404 for unknown order and receipt-lot order or product ids: %s',
+    (missingId) => {
+      for (const path of [
+        `${purchaseOrdersPath}/${missingId}`,
+        receiptLotPath(missingId, productId, 'LOT-2026-01'),
+        receiptLotPath(orderIds.partially_received, missingId, 'LOT-2026-01'),
+      ]) {
+        expect(settingsFixture(path, 'GET')).toEqual({
+          status: 404,
+          body: { code: 'UI_SHOTS_NOT_FOUND' },
+        });
+      }
+    },
+  );
+
+  it.each(['POST', 'PUT', 'PATCH', 'DELETE'])(
+    'keeps purchase orders and their supporting catalogs read-only after every %s request',
+    (method) => {
+      const readPaths = [
+        '/api/inventory/suppliers',
+        '/api/inventory/warehouses',
+        '/api/inventory/settings',
+        `/api/inventory/products/${productId}`,
+        purchaseOrdersPath,
+        ...[orderIds.draft, orderIds.partially_received].map((id) => `${purchaseOrdersPath}/${id}`),
+        ...['LOT-2026-01', 'LOT-NO-EXPIRY', 'LOT-NEW'].map((lotCode) =>
+          receiptLotPath(orderIds.partially_received, productId, lotCode),
+        ),
+      ];
+      const before = structuredClone(
+        readPaths.map((path) => {
+          const response = settingsFixture(path, 'GET');
+          assert(response, `Expected deterministic read fixture for ${path}`);
+          expect(response.status).toBe(200);
+          return response;
+        }),
+      );
+      const suppliers = settingsFixture('/api/inventory/suppliers', 'GET');
+      assert(suppliers, 'Expected supplier catalog fixture');
+      const supplier = supplierChoicesSchema.parse(suppliers.body).items[0];
+      assert(supplier, 'Expected a valid supplier record for blocked writes');
+      for (const path of [
+        purchaseOrdersPath,
+        `${purchaseOrdersPath}/${orderIds.draft}`,
+        `${purchaseOrdersPath}/${orderIds.partially_received}`,
+        `${purchaseOrdersPath}/${orderIds.draft}/approve`,
+        `${purchaseOrdersPath}/${orderIds.draft}/cancel`,
+        `${purchaseOrdersPath}/${orderIds.partially_received}/close`,
+        `${purchaseOrdersPath}/${orderIds.partially_received}/receipts`,
+        receiptLotPath(orderIds.partially_received, productId, 'LOT-2026-01'),
+        '/api/inventory/settings',
+        '/api/inventory/suppliers',
+        `/api/inventory/suppliers/${supplier.id}`,
+        `/api/inventory/suppliers/${supplier.id}/archive`,
+        `/api/inventory/suppliers/${supplier.id}/restore`,
+        '/api/inventory/warehouses',
+        `/api/inventory/warehouses/${centralWarehouse.id}`,
+        `/api/inventory/warehouses/${centralWarehouse.id}/archive`,
+        `/api/inventory/warehouses/${centralWarehouse.id}/default`,
+        `/api/inventory/warehouses/${centralWarehouse.id}/restore`,
+      ]) {
+        expect(settingsFixture(path, method)).toEqual({
+          status: 409,
+          body: { code: 'UI_SHOTS_READ_ONLY' },
+        });
+        expect(readPaths.map((readPath) => settingsFixture(readPath, 'GET'))).toEqual(before);
+      }
+    },
+  );
+
   it('contains no unmasked phone numbers in fixture responses', () => {
     const bodies = [
       '/api/tenant/booking',
       '/api/services?includeArchived=true',
+      '/api/inventory/suppliers',
+      '/api/inventory/warehouses',
+      '/api/inventory/settings',
+      purchaseOrdersPath,
+      ...[orderIds.draft, orderIds.partially_received].map((id) => `${purchaseOrdersPath}/${id}`),
       ...['booking-settings', 'staff-skills', 'services', 'resources'].map((resource) =>
         branchPath(firstId, resource),
       ),

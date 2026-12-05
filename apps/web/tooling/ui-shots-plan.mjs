@@ -396,6 +396,41 @@ export const routes = Object.freeze(
       ],
       note: 'dữ liệu giả; chỉ mở trình sửa định mức, không lưu',
     },
+    ...[
+      { id: 'kho-don-dat-hang', productPath: '/kho/don-dat-hang', steps: [] },
+      {
+        id: 'kho-don-dat-hang-chi-tiet',
+        productPath: '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c702',
+        steps: [],
+      },
+      {
+        id: 'kho-don-dat-hang-nhap',
+        productPath: '/kho/don-dat-hang',
+        steps: [{ side: 'product', role: 'button', name: '^Tạo nháp' }],
+      },
+      {
+        id: 'kho-don-dat-hang-huy',
+        productPath: '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c701',
+        steps: [{ side: 'product', role: 'button', name: '^Hủy đơn' }],
+      },
+      {
+        id: 'kho-don-dat-hang-dong-thieu',
+        productPath: '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c702',
+        steps: [{ side: 'product', role: 'button', name: '^Đóng thiếu' }],
+      },
+      {
+        id: 'kho-don-dat-hang-nhan',
+        productPath: '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c702',
+        steps: [{ side: 'product', role: 'button', name: '^Nhận hàng' }],
+      },
+    ].map((route) => ({
+      ...route,
+      steps: /** @type {ShotStep[]} */ (route.steps),
+      demoHash: null,
+      auth: 'tenant',
+      fixture: /** @type {const} */ ('settings'),
+      note: 'không có trong demo; dữ liệu giả; chỉ mở hộp thoại, không gửi',
+    })),
     {
       id: 'cai-dat-dat-lich',
       productPath: '/cai-dat/dat-lich',

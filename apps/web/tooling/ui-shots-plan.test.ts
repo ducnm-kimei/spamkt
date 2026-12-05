@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it, vi } from 'vitest';
+import { assert, describe, expect, it, vi } from 'vitest';
 import { ONBOARDING_STORAGE_KEY } from '../lib/push/onboarding';
 import {
   BOOKING_FIXTURE_TOKEN,
@@ -16,12 +16,37 @@ import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
 import { parseArgs, planShots, routes, validateShotStep } from './ui-shots-plan.mjs';
 
 const credentials = { UI_SHOTS_EMAIL: 'owner@example.test', UI_SHOTS_PASSWORD: 'fake-secret-42' };
+const purchaseOrderRoutes = [
+  ['kho-don-dat-hang', '/kho/don-dat-hang', []],
+  ['kho-don-dat-hang-chi-tiet', '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c702', []],
+  [
+    'kho-don-dat-hang-nhap',
+    '/kho/don-dat-hang',
+    [{ side: 'product', role: 'button', name: '^Tạo nháp' }],
+  ],
+  [
+    'kho-don-dat-hang-huy',
+    '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c701',
+    [{ side: 'product', role: 'button', name: '^Hủy đơn' }],
+  ],
+  [
+    'kho-don-dat-hang-dong-thieu',
+    '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c702',
+    [{ side: 'product', role: 'button', name: '^Đóng thiếu' }],
+  ],
+  [
+    'kho-don-dat-hang-nhan',
+    '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c702',
+    [{ side: 'product', role: 'button', name: '^Nhận hàng' }],
+  ],
+] as const;
+const purchaseOrderRouteIds = purchaseOrderRoutes.map(([id]) => id).join(',');
 
 describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(372); // 364 existing shots + 8 recipe editor shots (S8-16b).
+    expect(shots).toHaveLength(396); // 372 existing shots + 24 purchase-order shots (S8-16c).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -120,6 +145,83 @@ describe('ui-shots planner', () => {
       `kho-dinh-muc/${side}-390-dark.png`,
       `kho-dinh-muc-sua/${side}-390-dark.png`,
     ]);
+  });
+
+  it.each(purchaseOrderRoutes)(
+    'plans the purchase-order route %s with only safe opening clicks',
+    (id, productPath, steps) => {
+      const route = routes.find((item) => item.id === id);
+      assert(route, `Expected purchase-order route ${id}`);
+      expect(route).toMatchObject({
+        id,
+        productPath,
+        demoHash: null,
+        auth: 'tenant',
+        fixture: 'settings',
+      });
+      expect(route.steps).toEqual(steps);
+      expect(route.note).toContain('không có trong demo');
+      expect(new URL(route.productPath, 'http://product.test').pathname).toBe('/kho/don-dat-hang');
+      for (const step of route.steps ?? []) {
+        expect(() => validateShotStep(step)).not.toThrow();
+      }
+    },
+  );
+
+  it('plans exactly 24 unique product purchase-order shots across both widths and modes', () => {
+    expect(routes.filter(({ id }) => id.startsWith('kho-don-dat-hang'))).toHaveLength(6);
+    const args = ['--routes', purchaseOrderRouteIds, '--require-auth'];
+    const shots = planShots(parseArgs(args, credentials));
+    expect(shots).toHaveLength(24);
+    expect(shots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
+    expect(new Set(shots.map(({ file }) => file)).size).toBe(24);
+    for (const [id] of purchaseOrderRoutes) {
+      expect(shots.filter((shot) => shot.id === id).map(({ file }) => file)).toEqual([
+        `${id}/product-1280-light.png`,
+        `${id}/product-1280-dark.png`,
+        `${id}/product-390-light.png`,
+        `${id}/product-390-dark.png`,
+      ]);
+    }
+    expect(planShots(parseArgs(args, credentials))).toEqual(shots);
+    expect(planShots(parseArgs([...args, '--only', 'product'], credentials))).toEqual(shots);
+    expect(planShots(parseArgs([...args, '--only', 'demo'], {}))).toEqual([]);
+  });
+
+  it.each([
+    {},
+    { UI_SHOTS_EMAIL: credentials.UI_SHOTS_EMAIL },
+    { UI_SHOTS_PASSWORD: credentials.UI_SHOTS_PASSWORD },
+  ])('requires complete tenant credentials for purchase-order captures: %j', (env) => {
+    const args = ['--routes', purchaseOrderRouteIds];
+    const shots = planShots(parseArgs(args, env));
+    expect(shots).toHaveLength(24);
+    expect(shots.every((shot) => shot.skipped === 'missing credentials')).toBe(true);
+    expect(() => planShots(parseArgs([...args, '--require-auth'], env))).toThrow(
+      'missing credentials',
+    );
+  });
+
+  it('filters purchase-order captures to the requested product width and mode', () => {
+    const shots = planShots(
+      parseArgs(
+        [
+          '--routes',
+          purchaseOrderRouteIds,
+          '--only',
+          'product',
+          '--widths',
+          '390',
+          '--modes',
+          'dark',
+          '--require-auth',
+        ],
+        credentials,
+      ),
+    );
+    expect(shots.map(({ file }) => file).sort()).toEqual(
+      purchaseOrderRoutes.map(([id]) => `${id}/product-390-dark.png`).sort(),
+    );
   });
 
   it('plans shared booking steps through time, information and thank-you', () => {
@@ -304,6 +406,12 @@ describe('ui-shots planner', () => {
           'cai-dat-dat-lich',
           'kho-dinh-muc',
           'kho-dinh-muc-sua',
+          'kho-don-dat-hang',
+          'kho-don-dat-hang-chi-tiet',
+          'kho-don-dat-hang-nhap',
+          'kho-don-dat-hang-huy',
+          'kho-don-dat-hang-dong-thieu',
+          'kho-don-dat-hang-nhan',
           'dat-lich',
           'dat-lich-gio',
           'dat-lich-thong-tin',
