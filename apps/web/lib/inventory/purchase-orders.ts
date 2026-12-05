@@ -15,6 +15,10 @@ type InventorySettings =
   operations['getInventorySettings']['responses'][200]['content']['application/json'];
 type PurchaseOrderApprovalBody =
   operations['approvePurchaseOrder']['requestBody']['content']['application/json'];
+type PurchaseOrderCancellationBody =
+  operations['cancelPurchaseOrder']['requestBody']['content']['application/json'];
+type PurchaseOrderCloseBody =
+  operations['closePurchaseOrder']['requestBody']['content']['application/json'];
 export type PurchaseOrderStatus = PurchaseOrder['status'];
 export type PurchaseOrderFilters = Pick<
   NonNullable<operations['listPurchaseOrders']['parameters']['query']>,
@@ -56,6 +60,48 @@ export function useApprovePurchaseOrder(generation: number) {
           session.api().POST('/inventory/purchase-orders/{id}/approve', {
             params: { path: { id: id.toLowerCase() } },
             body: { expectedVersion },
+          }),
+        ),
+      );
+    },
+  });
+}
+
+export function useCancelPurchaseOrder(generation: number) {
+  const session = useAuthSession();
+  return useMutation({
+    retry: false,
+    mutationFn: ({
+      id,
+      reason,
+      expectedVersion,
+    }: { id: string } & PurchaseOrderCancellationBody) => {
+      if (session.identityGeneration() !== generation)
+        throw new DOMException('Identity changed', 'AbortError');
+      return runInventoryRequest(session, () =>
+        unwrap(
+          session.api().POST('/inventory/purchase-orders/{id}/cancel', {
+            params: { path: { id: id.toLowerCase() } },
+            body: { reason, expectedVersion },
+          }),
+        ),
+      );
+    },
+  });
+}
+
+export function useClosePurchaseOrder(generation: number) {
+  const session = useAuthSession();
+  return useMutation({
+    retry: false,
+    mutationFn: ({ id, reason, expectedVersion }: { id: string } & PurchaseOrderCloseBody) => {
+      if (session.identityGeneration() !== generation)
+        throw new DOMException('Identity changed', 'AbortError');
+      return runInventoryRequest(session, () =>
+        unwrap(
+          session.api().POST('/inventory/purchase-orders/{id}/close', {
+            params: { path: { id: id.toLowerCase() } },
+            body: { reason, expectedVersion },
           }),
         ),
       );

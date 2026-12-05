@@ -8,6 +8,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Dialog } from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -20,6 +21,8 @@ import {
   PURCHASE_ORDERS_KEY,
   purchaseOrderDetailKey,
   useApprovePurchaseOrder,
+  useCancelPurchaseOrder,
+  useClosePurchaseOrder,
   usePurchaseOrderApprovalSettings,
   usePurchaseOrderDetail,
   usePurchaseOrders,
@@ -138,6 +141,12 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
     `${t('warehouse')} · ${order.warehouseId}`;
   const selectedDetail =
     !detail.isError && detail.data?.id.toLowerCase() === selectedId ? detail.data : undefined;
+  const selectedWarehouse =
+    selectedDetail && !warehouses.isPending && !warehouses.isError && !warehouses.isFetching
+      ? warehouseItems.find(
+          (item) => item.id.toLowerCase() === selectedDetail.warehouseId.toLowerCase(),
+        )
+      : undefined;
   const orders = [
     ...new Map(
       (list.data?.pages.flatMap((page) => page.items) ?? []).map((order) => [
@@ -416,21 +425,262 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
                   generation={generation}
                   order={selectedDetail}
                   refreshing={detail.isFetching}
-                  warehouse={
-                    !warehouses.isPending && !warehouses.isError && !warehouses.isFetching
-                      ? warehouseItems.find(
-                          (item) =>
-                            item.id.toLowerCase() === selectedDetail.warehouseId.toLowerCase(),
-                        )
-                      : undefined
-                  }
+                  warehouse={selectedWarehouse}
                 />
               ) : null}
+              <PurchaseOrderReasonActions
+                key={`actions-${selectedDetail.id.toLowerCase()}`}
+                me={me}
+                generation={generation}
+                order={selectedDetail}
+                refreshing={detail.isFetching}
+                warehouse={selectedWarehouse}
+              />
             </>
           ) : null}
         </section>
       ) : null}
     </InventoryFrame>
+  );
+}
+
+function PurchaseOrderReasonActions({
+  me,
+  generation,
+  order,
+  warehouse,
+  refreshing,
+}: Readonly<{
+  me: Me;
+  generation: number;
+  order: PurchaseOrderDetail;
+  warehouse: Warehouse | undefined;
+  refreshing: boolean;
+}>) {
+  const t = useTranslations('inventory.purchaseOrders.actions');
+  const errorText = useInventoryErrorText();
+  const session = useAuthSession();
+  const client = useQueryClient();
+  const id = useId();
+  const active = useRef(false);
+  const sending = useRef(false);
+  const form = useRef<HTMLFormElement>(null);
+  const reasonInput = useRef<HTMLTextAreaElement>(null);
+  const alert = useRef<HTMLDivElement>(null);
+  const [confirmation, setConfirmation] = useState<{
+    action: 'cancel' | 'close';
+    version: number;
+    status: PurchaseOrderStatus;
+  } | null>(null);
+  const [reason, setReason] = useState('');
+  const [invalidReason, setInvalidReason] = useState(false);
+  const [stale, setStale] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const cancellation = useCancelPurchaseOrder(generation);
+  const closing = useClosePurchaseOrder(generation);
+  const pending = cancellation.isPending || closing.isPending;
+  const succeeded = cancellation.isSuccess || closing.isSuccess;
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  const current = () => active.current && session.identityGeneration() === generation;
+  const coversWarehouse = (user: Me) =>
+    warehouse !== undefined &&
+    warehouse.id.toLowerCase() === order.warehouseId.toLowerCase() &&
+    (warehouse.branchId === null
+      ? manageCoversCentral(user)
+      : manageCoversBranch(user, warehouse.branchId));
+  const canManage = coversWarehouse(me) && Number.isInteger(order.version) && order.version >= 1;
+  const canCancel = canManage && (order.status === 'draft' || order.status === 'approved');
+  const canClose =
+    canManage && (order.status === 'approved' || order.status === 'partially_received');
+  const available = canCancel || canClose;
+  const changed =
+    stale ||
+    (confirmation !== null &&
+      (confirmation.version !== order.version || confirmation.status !== order.status));
+  const blocked = pending || succeeded || refreshing || changed;
+
+  useEffect(() => {
+    const dialog = form.current?.closest('dialog');
+    const preventDismissal = (event: Event) => {
+      if (sending.current || pending) event.preventDefault();
+    };
+    dialog?.addEventListener('cancel', preventDismissal);
+    return () => dialog?.removeEventListener('cancel', preventDismissal);
+  }, [confirmation, pending, available]);
+  useEffect(() => {
+    if (invalidReason) reasonInput.current?.focus();
+    else if (error || changed) alert.current?.focus();
+  }, [invalidReason, error, changed]);
+  useEffect(() => {
+    if (
+      error instanceof ApiError &&
+      error.status === 403 &&
+      active.current &&
+      session.identityGeneration() === generation
+    ) {
+      void client.invalidateQueries({ queryKey: ME_QUERY_KEY });
+      void client.invalidateQueries({ queryKey: INVENTORY_AVAILABILITY_QUERY_KEY });
+    }
+  }, [error, client, generation, session]);
+
+  const dismiss = () => {
+    if (!sending.current && !pending) setConfirmation(null);
+  };
+  const open = (action: 'cancel' | 'close') => {
+    if (!current() || sending.current || pending || succeeded || refreshing) return;
+    if (action === 'cancel' ? !canCancel : !canClose) return;
+    setConfirmation({ action, version: order.version, status: order.status });
+    setReason('');
+    setInvalidReason(false);
+    setStale(false);
+    setError(null);
+  };
+
+  async function submit() {
+    if (!current() || !confirmation || sending.current || blocked) return;
+    if (!reason.trim() || reason.length > 500) {
+      setInvalidReason(true);
+      return;
+    }
+    const latestMe = client.getQueryData<Me>(ME_QUERY_KEY);
+    const latestOrder = client.getQueryData<PurchaseOrderDetail>(
+      purchaseOrderDetailKey(generation, order.id.toLowerCase()),
+    );
+    if (
+      !latestMe ||
+      latestMe.user.id.toLowerCase() !== me.user.id.toLowerCase() ||
+      !coversWarehouse(latestMe) ||
+      (confirmation.action === 'cancel' ? !canCancel : !canClose)
+    )
+      return;
+    if (
+      latestOrder?.id.toLowerCase() !== order.id.toLowerCase() ||
+      latestOrder.warehouseId.toLowerCase() !== order.warehouseId.toLowerCase() ||
+      latestOrder.status !== confirmation.status ||
+      latestOrder.version !== confirmation.version
+    ) {
+      setStale(true);
+      return;
+    }
+    sending.current = true;
+    setError(null);
+    try {
+      const mutation = confirmation.action === 'cancel' ? cancellation : closing;
+      await mutation.mutateAsync({
+        id: order.id,
+        reason,
+        expectedVersion: confirmation.version,
+      });
+      if (!current()) return;
+      setConfirmation(null);
+      void client.invalidateQueries({ queryKey: [...PURCHASE_ORDERS_KEY, generation] });
+    } catch (cause) {
+      if (current()) setError(cause);
+    } finally {
+      sending.current = false;
+    }
+  }
+
+  if (!available) return null;
+  return (
+    <div className="flex flex-wrap gap-3">
+      {canCancel ? (
+        <Button
+          variant="outline"
+          aria-disabled={pending || succeeded || refreshing}
+          onClick={() => open('cancel')}
+        >
+          {t('cancel.title')}
+        </Button>
+      ) : null}
+      {canClose ? (
+        <Button
+          variant="outline"
+          aria-disabled={pending || succeeded || refreshing}
+          onClick={() => open('close')}
+        >
+          {t('close.title')}
+        </Button>
+      ) : null}
+      {confirmation ? (
+        <Dialog
+          open
+          title={t(`${confirmation.action}.title`)}
+          description={t(`${confirmation.action}.description`)}
+          onOpenChange={(next) => {
+            if (!next) dismiss();
+          }}
+          dismissOnBackdrop={false}
+          footer={
+            <>
+              <Button variant="outline" aria-disabled={pending} onClick={dismiss}>
+                {t('dismiss')}
+              </Button>
+              <Button type="submit" form={`${id}-form`} aria-disabled={blocked} aria-busy={pending}>
+                {t(`${confirmation.action}.${pending ? 'pending' : 'confirm'}`)}
+              </Button>
+            </>
+          }
+        >
+          <form
+            ref={form}
+            id={`${id}-form`}
+            noValidate
+            aria-busy={pending}
+            className="flex min-w-0 flex-col gap-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submit();
+            }}
+          >
+            <div className="flex min-w-0 flex-col gap-1.5" data-invalid={invalidReason}>
+              <label htmlFor={`${id}-reason`} className="text-sm font-medium">
+                {t('reason')}
+              </label>
+              <textarea
+                ref={reasonInput}
+                id={`${id}-reason`}
+                name="reason"
+                required
+                maxLength={500}
+                rows={4}
+                value={reason}
+                disabled={pending}
+                aria-invalid={invalidReason}
+                aria-describedby={`${id}-reason-help${invalidReason ? ` ${id}-reason-error` : ''}`}
+                className="min-h-28 w-full min-w-0 resize-y rounded-control border border-line bg-surface-raised px-3 py-2 text-base focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-danger pointer-fine:text-sm"
+                onChange={(event) => {
+                  if (sending.current || pending) return;
+                  setReason(event.target.value);
+                  setInvalidReason(false);
+                }}
+              />
+              <p id={`${id}-reason-help`} className="text-sm text-ink-muted">
+                {t('reasonHelp')}
+              </p>
+              {invalidReason ? (
+                <p id={`${id}-reason-error`} role="alert" className="text-sm text-danger">
+                  {t('invalidReason')}
+                </p>
+              ) : null}
+            </div>
+            {error || changed ? (
+              <div ref={alert} role="alert" tabIndex={-1}>
+                <Notice tone="danger">
+                  {error ? <p>{errorText(error)}</p> : null}
+                  {changed ? <p>{t('changed')}</p> : null}
+                </Notice>
+              </div>
+            ) : null}
+          </form>
+        </Dialog>
+      ) : null}
+    </div>
   );
 }
 

@@ -13,6 +13,7 @@ import {
   json,
   mockApi,
   ownerMe,
+  polyfillDialog,
   problem,
   renderScreen,
   uid,
@@ -33,6 +34,10 @@ type InventorySettings =
   operations['getInventorySettings']['responses'][200]['content']['application/json'];
 type PurchaseOrderApproval =
   operations['approvePurchaseOrder']['requestBody']['content']['application/json'];
+type PurchaseOrderCancellation =
+  operations['cancelPurchaseOrder']['requestBody']['content']['application/json'];
+type PurchaseOrderClose =
+  operations['closePurchaseOrder']['requestBody']['content']['application/json'];
 const ALL = { all: true, branchIds: [], assigned: false, own: false };
 const BRANCH = { all: false, branchIds: [uid(2)], assigned: false, own: false };
 const owner: Me = {
@@ -178,6 +183,18 @@ const draftDetail: OrderDetail = {
     },
   ],
 };
+const approvedDetail: OrderDetail = {
+  ...selectedOrderDetail,
+  version: 9,
+  lines: selectedOrderDetail.lines.map((line) => ({ ...line, receivedQuantity: '0.000' })),
+};
+const partiallyReceivedDetail: OrderDetail = {
+  ...selectedOrderDetail,
+  id: orders[2]!.id,
+  code: orders[2]!.code,
+  status: 'partially_received',
+  version: 11,
+};
 const inventorySettings: InventorySettings = {
   autoDeductEnabled: false,
   autoDeductEnabledAt: null,
@@ -193,6 +210,8 @@ function setup(
     order?: (call: Call) => Response | Promise<Response>;
     settings?: (call: Call) => Response | Promise<Response>;
     approve?: (call: Call) => Response | Promise<Response>;
+    cancel?: (call: Call) => Response | Promise<Response>;
+    close?: (call: Call) => Response | Promise<Response>;
     suppliers?: (call: Call) => Response;
     warehouses?: (call: Call) => Response;
   } = {},
@@ -212,6 +231,10 @@ function setup(
       return options.list?.(call) ?? json({ items: orders, nextCursor: null } satisfies OrderPage);
     if (call.method === 'POST' && /^\/inventory\/purchase-orders\/[^/]+\/approve$/.test(call.path))
       return options.approve?.(call) ?? problem(404, 'NOT_FOUND');
+    if (call.method === 'POST' && /^\/inventory\/purchase-orders\/[^/]+\/cancel$/.test(call.path))
+      return options.cancel?.(call) ?? problem(404, 'NOT_FOUND');
+    if (call.method === 'POST' && /^\/inventory\/purchase-orders\/[^/]+\/close$/.test(call.path))
+      return options.close?.(call) ?? problem(404, 'NOT_FOUND');
     if (call.path.startsWith('/inventory/purchase-orders/'))
       return options.order?.(call) ?? problem(404, 'NOT_FOUND');
     return problem(404, 'NOT_FOUND');
@@ -227,6 +250,7 @@ const approvalCalls = (calls: Call[], id: string) =>
   calls.filter(
     (call) => call.method === 'POST' && call.path === `/inventory/purchase-orders/${id}/approve`,
   );
+const writeCalls = (calls: Call[]) => calls.filter((call) => call.method !== 'GET');
 const orderList = () => screen.getByRole('list', { name: 'Danh sách đơn đặt hàng' });
 
 function ReopenablePurchaseOrderPage() {
@@ -801,5 +825,330 @@ describe('purchase-order draft approval', () => {
     expect(
       calls.filter((call) => call.method === 'GET' && call.path === '/inventory/settings'),
     ).toHaveLength(2);
+  });
+});
+
+describe('purchase-order cancellation and closing short', () => {
+  const actions = [
+    {
+      action: 'cancel',
+      label: /hủy đơn/i,
+      confirmation: /xác nhận hủy/i,
+      order: draftDetail,
+    },
+    {
+      action: 'close',
+      label: /đóng thiếu/i,
+      confirmation: /xác nhận đóng/i,
+      order: partiallyReceivedDetail,
+    },
+  ] as const;
+
+  beforeEach(polyfillDialog);
+
+  async function openConfirmation(user: ReturnType<typeof userEvent.setup>, label: RegExp) {
+    const detail = within(await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+    await user.click(await detail.findByRole('button', { name: label }));
+    return within(await screen.findByRole('dialog', { name: label }));
+  }
+
+  it.each([draftDetail, approvedDetail])(
+    'cancels a selected $status once after explicit confirmation with its current version and refetches detail and list',
+    async (order) => {
+      navigation.search = `id=${order.id}`;
+      const reason = 'Không còn nhu cầu:  đổi kế hoạch mua hàng.';
+      const cancelled: OrderDetail = {
+        ...order,
+        status: 'cancelled',
+        cancelReason: reason,
+        cancelledAt: createdAt,
+        cancelledBy: manager.user.id,
+        version: order.version + 1,
+      };
+      let currentDetail = order;
+      let currentListOrder = orders.find((item) => item.id === order.id)!;
+      let release!: (response: Response) => void;
+      const calls = setup({
+        me: manager,
+        list: () => json({ items: [currentListOrder], nextCursor: null } satisfies OrderPage),
+        order: () => json(currentDetail),
+        cancel: () =>
+          new Promise<Response>((resolve) => {
+            release = resolve;
+          }),
+      });
+      const user = userEvent.setup();
+      renderScreen(<Page />);
+
+      const dialog = await openConfirmation(user, /hủy đơn/i);
+      if (order.status === 'draft') {
+        const detail = within(screen.getByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+        expect(detail.queryByRole('button', { name: /đóng thiếu/i })).toBeNull();
+      }
+      expect(writeCalls(calls)).toHaveLength(0);
+      await user.type(dialog.getByRole('textbox', { name: /lý do/i }), reason);
+      expect(writeCalls(calls)).toHaveLength(0);
+      const confirm = dialog.getByRole('button', { name: /xác nhận hủy/i });
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      await waitFor(() => expect(writeCalls(calls)).toHaveLength(1));
+      expect(writeCalls(calls)).toEqual([
+        {
+          method: 'POST',
+          path: `/inventory/purchase-orders/${order.id}/cancel`,
+          search: '',
+          body: { reason, expectedVersion: order.version } satisfies PurchaseOrderCancellation,
+        },
+      ]);
+      expect(detailCalls(calls, order.id)).toHaveLength(1);
+      expect(listCalls(calls)).toHaveLength(1);
+
+      currentDetail = cancelled;
+      currentListOrder = cancelled;
+      await act(async () => release(json(cancelled)));
+      await waitFor(() => {
+        expect(detailCalls(calls, order.id)).toHaveLength(2);
+        expect(listCalls(calls)).toHaveLength(2);
+      });
+      const detail = within(screen.getByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+      expect(await detail.findByText('Đã hủy')).toBeTruthy();
+      expect(await within(orderList()).findByText('Đã hủy')).toBeTruthy();
+      expect(detail.queryByRole('button', { name: /hủy đơn|đóng thiếu/i })).toBeNull();
+      expect(writeCalls(calls)).toHaveLength(1);
+    },
+  );
+
+  it.each([approvedDetail, partiallyReceivedDetail])(
+    'closes a selected $status short once after warning about the remainder and refetches detail and list',
+    async (order) => {
+      navigation.search = `id=${order.id}`;
+      const reason = 'Nhà cung cấp hết hàng; giữ số lượng đã nhận.';
+      const closed: OrderDetail = {
+        ...order,
+        status: 'completed',
+        closedShort: true,
+        closeReason: reason,
+        completedAt: createdAt,
+        version: order.version + 1,
+      };
+      let currentDetail = order;
+      let currentListOrder = orders.find((item) => item.id === order.id)!;
+      let release!: (response: Response) => void;
+      const calls = setup({
+        me: manager,
+        list: () => json({ items: [currentListOrder], nextCursor: null } satisfies OrderPage),
+        order: () => json(currentDetail),
+        close: () =>
+          new Promise<Response>((resolve) => {
+            release = resolve;
+          }),
+      });
+      const user = userEvent.setup();
+      renderScreen(<Page />);
+
+      const dialog = await openConfirmation(user, /đóng thiếu/i);
+      if (order.status === 'partially_received') {
+        const detail = within(screen.getByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+        expect(detail.queryByRole('button', { name: /hủy đơn/i })).toBeNull();
+      }
+      expect(dialog.getByText(/còn lại.*không.*nhận/i)).toBeTruthy();
+      expect(writeCalls(calls)).toHaveLength(0);
+      await user.type(dialog.getByRole('textbox', { name: /lý do/i }), reason);
+      expect(writeCalls(calls)).toHaveLength(0);
+      const confirm = dialog.getByRole('button', { name: /xác nhận đóng/i });
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      await waitFor(() => expect(writeCalls(calls)).toHaveLength(1));
+      expect(writeCalls(calls)).toEqual([
+        {
+          method: 'POST',
+          path: `/inventory/purchase-orders/${order.id}/close`,
+          search: '',
+          body: { reason, expectedVersion: order.version } satisfies PurchaseOrderClose,
+        },
+      ]);
+      expect(detailCalls(calls, order.id)).toHaveLength(1);
+      expect(listCalls(calls)).toHaveLength(1);
+
+      currentDetail = closed;
+      currentListOrder = closed;
+      await act(async () => release(json(closed)));
+      await waitFor(() => {
+        expect(detailCalls(calls, order.id)).toHaveLength(2);
+        expect(listCalls(calls)).toHaveLength(2);
+      });
+      const detail = within(screen.getByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+      expect(await detail.findByText('Hoàn tất')).toBeTruthy();
+      expect(detail.getByText('Đóng thiếu')).toBeTruthy();
+      expect(await within(orderList()).findByText('Hoàn tất')).toBeTruthy();
+      expect(within(orderList()).getByText('Đóng thiếu')).toBeTruthy();
+      expect(detail.queryByRole('button', { name: /hủy đơn|đóng thiếu/i })).toBeNull();
+      expect(writeCalls(calls)).toHaveLength(1);
+    },
+  );
+
+  it.each(actions)(
+    '$action requires a labelled native reason, rejects blank and 501 characters, and accepts 500 characters',
+    async ({ action, label, confirmation, order }) => {
+      navigation.search = `id=${order.id}`;
+      const calls = setup({
+        me: manager,
+        order: () => json(order),
+        cancel: () => problem(409, 'VERSION_CONFLICT'),
+        close: () => problem(409, 'VERSION_CONFLICT'),
+      });
+      const user = userEvent.setup();
+      renderScreen(<Page />);
+      const dialog = await openConfirmation(user, label);
+      const reasonInput = dialog.getByRole('textbox', { name: /lý do/i }) as
+        HTMLInputElement | HTMLTextAreaElement;
+      expect(['INPUT', 'TEXTAREA']).toContain(reasonInput.tagName);
+
+      for (const reason of ['', '   ', 'x'.repeat(501)]) {
+        fireEvent.change(reasonInput, { target: { value: reason } });
+        await user.click(dialog.getByRole('button', { name: confirmation }));
+        expect(writeCalls(calls), `invalid reason length ${reason.length}`).toHaveLength(0);
+      }
+
+      const reason = 'x'.repeat(500);
+      fireEvent.change(reasonInput, { target: { value: reason } });
+      await user.click(dialog.getByRole('button', { name: confirmation }));
+      await waitFor(() => expect(writeCalls(calls)).toHaveLength(1));
+      expect(writeCalls(calls)[0]).toEqual({
+        method: 'POST',
+        path: `/inventory/purchase-orders/${order.id}/${action}`,
+        search: '',
+        body: { reason, expectedVersion: order.version } satisfies PurchaseOrderCancellation &
+          PurchaseOrderClose,
+      });
+    },
+  );
+
+  it.each(actions)(
+    'dismisses $action confirmation without sending a request even when a reason is filled',
+    async ({ label, order }) => {
+      navigation.search = `id=${order.id}`;
+      const calls = setup({ me: manager, order: () => json(order) });
+      const user = userEvent.setup();
+      renderScreen(<Page />);
+      const dialog = await openConfirmation(user, label);
+      await user.type(dialog.getByRole('textbox', { name: /lý do/i }), 'Chưa quyết định.');
+      await user.click(dialog.getByRole('button', { name: /^(quay lại|hủy|bỏ qua)$/i }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: label })).toBeNull());
+      expect(writeCalls(calls)).toHaveLength(0);
+      expect(detailCalls(calls, order.id)).toHaveLength(1);
+      expect(listCalls(calls)).toHaveLength(1);
+    },
+  );
+
+  describe.each(actions)('$action failure', ({ action, label, confirmation, order }) => {
+    it.each([
+      [503, 'SERVICE_UNAVAILABLE', 'Đã xảy ra lỗi. Vui lòng thử lại.'],
+      [409, 'VERSION_CONFLICT', 'Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.'],
+    ] as const)(
+      'keeps a %s error and the reason visible without replaying the write on a query refresh',
+      async (status, code, message) => {
+        navigation.search = `id=${order.id}`;
+        const client = new QueryClient({
+          defaultOptions: {
+            queries: { retry: false },
+            mutations: { retry: 3, retryDelay: 0 },
+          },
+        });
+        const calls = setup({
+          me: manager,
+          order: () => json(order),
+          cancel: () => problem(status, code),
+          close: () => problem(status, code),
+        });
+        const user = userEvent.setup();
+        renderScreen(<Page />, client);
+        const dialog = await openConfirmation(user, label);
+        const reason = 'Giữ nguyên lý do đã nhập sau lỗi.';
+        await user.type(dialog.getByRole('textbox', { name: /lý do/i }), reason);
+        await user.click(dialog.getByRole('button', { name: confirmation }));
+        expect((await dialog.findByRole('alert')).textContent).toContain(message);
+        expect(writeCalls(calls)).toEqual([
+          {
+            method: 'POST',
+            path: `/inventory/purchase-orders/${order.id}/${action}`,
+            search: '',
+            body: { reason, expectedVersion: order.version },
+          },
+        ]);
+
+        const previousReads = detailCalls(calls, order.id).length;
+        await act(async () => {
+          await client.invalidateQueries({ queryKey: PURCHASE_ORDERS_KEY });
+        });
+        await waitFor(() =>
+          expect(detailCalls(calls, order.id).length).toBeGreaterThan(previousReads),
+        );
+        expect(dialog.getByRole('alert').textContent).toContain(message);
+        expect((dialog.getByRole('textbox', { name: /lý do/i }) as HTMLTextAreaElement).value).toBe(
+          reason,
+        );
+        expect(writeCalls(calls)).toHaveLength(1);
+      },
+    );
+  });
+
+  it.each([orders[3]!, orders[4]!])(
+    'keeps a selected $status order read-only for an in-scope manager',
+    async (order) => {
+      navigation.search = `id=${order.id}`;
+      const terminalDetail: OrderDetail = { ...selectedOrderDetail, ...order, lineCount: 1 };
+      const calls = setup({ me: manager, order: () => json(terminalDetail) });
+      renderScreen(<Page />);
+      const detail = within(await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+      await detail.findByRole('heading', { name: order.code });
+      await screen.findByRole('option', { name: warehouse.name });
+      expect(
+        detail.queryByRole('button', { name: /Sửa|Duyệt|Hủy đơn|Đóng thiếu|Nhận hàng/i }),
+      ).toBeNull();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(writeCalls(calls)).toHaveLength(0);
+    },
+  );
+
+  describe.each([
+    { name: 'view-only user', me: viewer, receivingWarehouse: warehouse },
+    {
+      name: 'manager of another branch',
+      me: {
+        ...manager,
+        permissions: {
+          'inventory.view': ALL,
+          'inventory.manage': { ...BRANCH, branchIds: [uid(3)] },
+        },
+      } satisfies Me,
+      receivingWarehouse: warehouse,
+    },
+    {
+      name: 'branch manager viewing a central warehouse',
+      me: manager,
+      receivingWarehouse: { ...warehouse, branchId: null, name: 'Kho tổng' },
+    },
+  ])('$name', ({ me, receivingWarehouse }) => {
+    it.each([draftDetail, approvedDetail, partiallyReceivedDetail])(
+      'has no write controls or writes for the selected $status order',
+      async (order) => {
+        navigation.search = `id=${order.id}`;
+        const calls = setup({
+          me,
+          order: () => json(order),
+          warehouses: () => json({ items: [receivingWarehouse], nextCursor: null }),
+        });
+        renderScreen(<Page />);
+        const detail = within(await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+        await detail.findByRole('heading', { name: order.code });
+        await screen.findByRole('option', { name: receivingWarehouse.name });
+        expect(
+          detail.queryByRole('button', { name: /Sửa|Duyệt|Hủy đơn|Đóng thiếu|Nhận hàng/i }),
+        ).toBeNull();
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(writeCalls(calls)).toHaveLength(0);
+      },
+    );
   });
 });

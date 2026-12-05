@@ -2976,6 +2976,25 @@
         "creatorBlocked": "Người tạo đơn không được tự duyệt.",
         "error": "Chưa duyệt được đơn đặt hàng."
       },
+      "actions": {
+        "reason": "Lý do",
+        "reasonHelp": "Bắt buộc nhập lý do, tối đa 500 ký tự.",
+        "invalidReason": "Nhập lý do không chỉ có khoảng trắng và không quá 500 ký tự.",
+        "dismiss": "Quay lại",
+        "changed": "Đơn đặt hàng vừa thay đổi. Quay lại và kiểm tra bản mới trước khi xác nhận.",
+        "cancel": {
+          "title": "Hủy đơn",
+          "description": "Xác nhận hủy đơn đặt hàng này và ghi rõ lý do hủy.",
+          "confirm": "Xác nhận hủy đơn",
+          "pending": "Đang hủy đơn…"
+        },
+        "close": {
+          "title": "Đóng thiếu",
+          "description": "Số lượng còn lại sẽ không được nhận. Xác nhận đóng thiếu đơn và giữ nguyên số lượng đã nhận.",
+          "confirm": "Xác nhận đóng thiếu",
+          "pending": "Đang đóng thiếu…"
+        }
+      },
       "detail": {
         "region": "Chi tiết đơn đặt hàng",
         "loading": "Đang tải chi tiết đơn đặt hàng…",
