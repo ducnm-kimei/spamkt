@@ -1,6 +1,6 @@
 'use client';
 
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ClipboardList } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
@@ -12,10 +12,16 @@ import { Dialog } from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ApiError } from '@/lib/api/client';
+import { ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { ME_QUERY_KEY, type Me } from '@/lib/auth/use-me';
 import { manageCoversBranch, manageCoversCentral } from '@/lib/inventory/access';
+import { inventoryPages, managesWarehouse, validInventoryId } from '@/lib/inventory/alerts';
+import { buildPurchasePrefill } from '@/lib/inventory/purchase-prefill';
+import type {
+  PurchaseOrderCatalogs,
+  PurchaseOrderDraft,
+} from '@/lib/inventory/purchase-order-form';
 import { useInventoryErrorText } from '@/lib/inventory/errors';
 import {
   PURCHASE_ORDERS_KEY,
@@ -31,11 +37,12 @@ import {
   type PurchaseOrderFilters,
   type PurchaseOrderStatus,
 } from '@/lib/inventory/purchase-orders';
-import { INVENTORY_AVAILABILITY_QUERY_KEY } from '@/lib/inventory/queries';
+import { INVENTORY_AVAILABILITY_QUERY_KEY, runInventoryRequest } from '@/lib/inventory/queries';
 import { useSuppliers } from '@/lib/inventory/suppliers';
 import { useWarehouses, type Warehouse } from '@/lib/inventory/warehouses';
 import { InventoryFrame } from './inventory-frame';
 import { PurchaseOrderReceiptDialog } from './purchase-order-receipt-dialog';
+import { PurchaseOrderFormDialog } from './purchase-order-form-dialog';
 
 const statuses: PurchaseOrderStatus[] = [
   'draft',
@@ -224,6 +231,7 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
 
   return (
     <InventoryFrame me={me}>
+      <LowStockPurchaseDraft me={me} generation={generation} order={selectedDetail} />
       <div>
         <h2 className="text-lg font-semibold">{t('title')}</h2>
         <p className="text-sm text-ink-muted">{t('description')}</p>
@@ -450,6 +458,234 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
         </section>
       ) : null}
     </InventoryFrame>
+  );
+}
+
+function LowStockPurchaseDraft({
+  me,
+  generation,
+  order,
+}: Readonly<{ me: Me; generation: number; order?: PurchaseOrderDetail }>) {
+  const params = useSearchParams();
+  const source = params.get('from');
+  const warehouseId = params.get('warehouseId')?.toLowerCase() ?? '';
+  const orderId = params.get('id');
+  const session = useAuthSession();
+  const client = useQueryClient();
+  const t = useTranslations('inventory.purchaseOrders.form');
+  const errorText = useInventoryErrorText();
+  const active = useRef(false);
+  const consumed = useRef(new Set<string>());
+  const [suggestion, setSuggestion] = useState<{
+    draft: PurchaseOrderDraft;
+    excluded: number;
+  } | null>(null);
+  const [open, setOpen] = useState(false);
+  const context = `${source}-${warehouseId}-${orderId ?? ''}`;
+  const latestContext = useRef(context);
+  latestContext.current = context;
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  const manage = me.permissions['inventory.manage'];
+  const enabled =
+    source === 'low_stock' &&
+    !orderId &&
+    validInventoryId(warehouseId) &&
+    !!manage &&
+    (manage.all || manage.branchIds.length > 0);
+  const query = useQuery({
+    queryKey: [
+      ...PURCHASE_ORDERS_KEY,
+      'low-stock-prefill',
+      generation,
+      me.user.id,
+      manage,
+      context,
+    ],
+    enabled,
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    queryFn: ({ signal }) =>
+      runInventoryRequest(session, async () => {
+        const read = async () => {
+          const warehouses = await inventoryPages((cursor) =>
+            unwrap(
+              session.api().GET('/inventory/warehouses', {
+                params: { query: { limit: 50, status: 'all', ...(cursor ? { cursor } : {}) } },
+                signal,
+              }),
+            ),
+          );
+          const warehouse = warehouses.find((w) => w.id.toLowerCase() === warehouseId);
+          const latestMe = client.getQueryData<Me>(ME_QUERY_KEY);
+          if (
+            signal.aborted ||
+            latestContext.current !== context ||
+            session.identityGeneration() !== generation
+          )
+            throw new DOMException('Context changed', 'AbortError');
+          if (
+            !latestMe ||
+            latestMe.user.id.toLowerCase() !== me.user.id.toLowerCase() ||
+            !warehouse ||
+            warehouse.status !== 'active' ||
+            !managesWarehouse(latestMe, warehouse)
+          )
+            return null;
+          const [alerts, products, suppliers] = await Promise.all([
+            inventoryPages((cursor) =>
+              unwrap(
+                session.api().GET('/inventory/alerts', {
+                  params: {
+                    query: {
+                      limit: 50,
+                      kind: 'low_stock',
+                      warehouseId,
+                      ...(cursor ? { cursor } : {}),
+                    },
+                  },
+                  signal,
+                }),
+              ),
+            ),
+            inventoryPages((cursor) =>
+              unwrap(
+                session.api().GET('/inventory/products', {
+                  params: { query: { limit: 50, status: 'all', ...(cursor ? { cursor } : {}) } },
+                  signal,
+                }),
+              ),
+            ),
+            inventoryPages((cursor) =>
+              unwrap(
+                session.api().GET('/inventory/suppliers', {
+                  params: { query: { limit: 50, status: 'all', ...(cursor ? { cursor } : {}) } },
+                  signal,
+                }),
+              ),
+            ),
+          ]);
+          const catalogs: PurchaseOrderCatalogs = { warehouses, suppliers, products };
+          return { result: buildPurchasePrefill({ warehouseId, alerts, products }), catalogs };
+        };
+        let value = await read();
+        if (value?.result.conflictingProductIds.length) value = await read();
+        if (
+          signal.aborted ||
+          latestContext.current !== context ||
+          session.identityGeneration() !== generation
+        )
+          throw new DOMException('Context changed', 'AbortError');
+        return value;
+      }),
+  });
+  useEffect(() => {
+    if (
+      !active.current ||
+      session.identityGeneration() !== generation ||
+      !enabled ||
+      !query.isSuccess ||
+      query.isFetching ||
+      !query.data ||
+      consumed.current.has(context)
+    )
+      return;
+    const latestMe = client.getQueryData<Me>(ME_QUERY_KEY);
+    const warehouse = query.data.catalogs.warehouses.find(
+      (w) => w.id.toLowerCase() === warehouseId,
+    );
+    if (
+      !latestMe ||
+      latestMe.user.id.toLowerCase() !== me.user.id.toLowerCase() ||
+      !warehouse ||
+      warehouse.status !== 'active' ||
+      !managesWarehouse(latestMe, warehouse)
+    )
+      return;
+    consumed.current.add(context);
+    const { result } = query.data;
+    if (!result.lines.length) return;
+    setSuggestion({
+      draft: { supplierId: '', warehouseId, note: '', lines: result.lines },
+      excluded: new Set([...result.excludedProductIds, ...result.conflictingProductIds]).size,
+    });
+    setOpen(true);
+  }, [
+    query.data,
+    query.isSuccess,
+    query.isFetching,
+    context,
+    enabled,
+    client,
+    generation,
+    me.user.id,
+    session,
+    warehouseId,
+  ]);
+  useEffect(() => {
+    if (
+      query.error instanceof ApiError &&
+      query.error.status === 403 &&
+      active.current &&
+      session.identityGeneration() === generation
+    ) {
+      void client.invalidateQueries({ queryKey: ME_QUERY_KEY });
+      void client.invalidateQueries({ queryKey: INVENTORY_AVAILABILITY_QUERY_KEY });
+    }
+  }, [query.error, client, generation, session]);
+  return (
+    <>
+      {query.isError && enabled ? (
+        <div role="alert">
+          <p>{errorText(query.error)}</p>
+          <Button variant="outline" onClick={() => void query.refetch()}>
+            {t('retry')}
+          </Button>
+        </div>
+      ) : null}
+      {enabled &&
+      query.isSuccess &&
+      !query.isFetching &&
+      query.data &&
+      !query.data.result.lines.length ? (
+        <Notice live tone="warning">
+          <p>{t('prefillEmpty')}</p>
+          <p>
+            {t('prefillExcluded', {
+              count: new Set([
+                ...query.data.result.excludedProductIds,
+                ...query.data.result.conflictingProductIds,
+              ]).size,
+            })}
+          </p>
+        </Notice>
+      ) : null}
+      {suggestion ? (
+        <PurchaseOrderFormDialog
+          open={open}
+          onOpenChange={setOpen}
+          order={order}
+          contextKey={context}
+          contextReady={
+            orderId
+              ? order?.id.toLowerCase() === orderId.toLowerCase()
+              : enabled &&
+                query.isSuccess &&
+                !query.isFetching &&
+                suggestion.draft.warehouseId === warehouseId
+          }
+          prefill={suggestion.draft}
+          prefillExcludedCount={suggestion.excluded}
+          warehouseId={suggestion.draft.warehouseId}
+        />
+      ) : null}
+    </>
   );
 }
 

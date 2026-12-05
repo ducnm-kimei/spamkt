@@ -12,6 +12,12 @@ import { Notice } from '@/components/ui/notice';
 import { useToast } from '@/components/ui/toast';
 import { ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
+import { ME_QUERY_KEY, useMe, type Me } from '@/lib/auth/use-me';
+import {
+  inventoryReaderContext,
+  managesWarehouse,
+  protectedInventoryError,
+} from '@/lib/inventory/alerts';
 import { errorLineNo, useInventoryErrorText } from '@/lib/inventory/errors';
 import {
   buildPurchaseOrderCreate,
@@ -26,7 +32,7 @@ import {
   type PurchaseOrderUpdateBody,
 } from '@/lib/inventory/purchase-order-form';
 import { PURCHASE_ORDERS_KEY } from '@/lib/inventory/purchase-orders';
-import { runInventoryRequest } from '@/lib/inventory/queries';
+import { INVENTORY_AVAILABILITY_QUERY_KEY, runInventoryRequest } from '@/lib/inventory/queries';
 
 type Props = Readonly<{
   open: boolean;
@@ -34,6 +40,10 @@ type Props = Readonly<{
   order?: PurchaseOrderDetail;
   supplierId?: string;
   warehouseId?: string;
+  prefill?: PurchaseOrderDraft;
+  prefillExcludedCount?: number;
+  contextKey?: string;
+  contextReady?: boolean;
   onSaved?: (order: PurchaseOrderDetail) => void;
 }>;
 type Write =
@@ -79,12 +89,17 @@ function DraftEditor({
   order,
   supplierId = '',
   warehouseId = '',
+  prefill,
+  prefillExcludedCount = 0,
+  contextKey,
+  contextReady = true,
   onSaved,
   generation,
 }: Props & { generation: number }) {
   const t = useTranslations('inventory.purchaseOrders.form');
   const errorText = useInventoryErrorText();
   const session = useAuthSession();
+  const me = useMe();
   const client = useQueryClient();
   const { toast } = useToast();
   const id = useId();
@@ -94,22 +109,25 @@ function DraftEditor({
   const active = useRef(true);
   const sending = useRef(false);
   const [snapshot, setSnapshot] = useState(order);
-  const requestedId = order?.id.toLowerCase() ?? 'create';
+  const requestedId =
+    contextKey ??
+    order?.id.toLowerCase() ??
+    `create-${(prefill?.warehouseId ?? warehouseId).toLowerCase()}`;
   const [contextId, setContextId] = useState(requestedId);
   const latestContext = useRef(requestedId);
-  useEffect(() => {
-    latestContext.current = requestedId;
-  }, [requestedId]);
+  latestContext.current = requestedId;
   const contextChanged = contextId !== requestedId;
   const [input, setInput] = useState<PurchaseOrderDraft>(() =>
     order
       ? purchaseOrderDraft(order)
-      : {
-          supplierId,
-          warehouseId,
-          note: '',
-          lines: [newPurchaseOrderLine(crypto.randomUUID())],
-        },
+      : prefill
+        ? { ...prefill, lines: prefill.lines.map((line) => ({ ...line })) }
+        : {
+            supplierId,
+            warehouseId,
+            note: '',
+            lines: [newPurchaseOrderLine(crypto.randomUUID())],
+          },
   );
   const [errors, setErrors] = useState<PurchaseOrderFormErrors>({});
   const [serverError, setServerError] = useState<unknown>(null);
@@ -132,9 +150,15 @@ function DraftEditor({
     focusField.current = null;
   }, [input]);
 
-  const catalogKey = [...PURCHASE_ORDERS_KEY, 'form-catalogs', generation] as const;
+  const catalogKey = [
+    ...PURCHASE_ORDERS_KEY,
+    'form-catalogs',
+    generation,
+    me.data ? inventoryReaderContext(me.data) : null,
+  ] as const;
   const catalogs = useQuery({
     queryKey: catalogKey,
+    enabled: !!me.data,
     retry: false,
     refetchOnWindowFocus: false,
     queryFn: ({ signal }): Promise<PurchaseOrderCatalogs> =>
@@ -168,8 +192,21 @@ function DraftEditor({
         return { suppliers, warehouses, products };
       }),
   });
+  useEffect(() => {
+    if (
+      catalogs.error instanceof ApiError &&
+      catalogs.error.status === 403 &&
+      active.current &&
+      session.identityGeneration() === generation &&
+      latestContext.current === contextId
+    ) {
+      void client.invalidateQueries({ queryKey: ME_QUERY_KEY });
+      void client.invalidateQueries({ queryKey: INVENTORY_AVAILABILITY_QUERY_KEY });
+    }
+  }, [catalogs.error, client, contextId, generation, session]);
   const mutation = useMutation({
     retry: false,
+    networkMode: 'always',
     mutationFn: (write: Write) =>
       runInventoryRequest(session, () =>
         write.kind === 'create'
@@ -186,7 +223,14 @@ function DraftEditor({
   const busy = mutation.isPending || reloading;
   const disabled = busy || readOnly;
   const submitBlocked =
-    disabled || conflict || uncertain || contextChanged || !catalogs.data || catalogs.isError;
+    disabled ||
+    conflict ||
+    uncertain ||
+    contextChanged ||
+    !contextReady ||
+    !catalogs.data ||
+    catalogs.isError ||
+    catalogs.isFetching;
   const close = (next: boolean) => {
     if (!sending.current && !busy) onOpenChange(next);
   };
@@ -211,7 +255,7 @@ function DraftEditor({
   };
 
   async function submit() {
-    if (sending.current || submitBlocked || !catalogs.data) return;
+    if (sending.current || submitBlocked || !catalogs.data || !current()) return;
     setErrors({});
     setServerError(null);
     let write: Write;
@@ -230,6 +274,18 @@ function DraftEditor({
       }
       write = { kind: 'create', body: result.body };
     }
+    const latestMe = client.getQueryData<Me>(ME_QUERY_KEY);
+    const selectedWarehouse = catalogs.data.warehouses.find(
+      (w) => w.id.toLowerCase() === input.warehouseId.toLowerCase(),
+    );
+    if (
+      !latestMe ||
+      latestMe.user.id.toLowerCase() !== me.data?.user.id.toLowerCase() ||
+      !selectedWarehouse ||
+      !managesWarehouse(latestMe, selectedWarehouse) ||
+      client.getQueryState(INVENTORY_AVAILABILITY_QUERY_KEY)?.status === 'error'
+    )
+      return;
     sending.current = true;
     try {
       const saved = await mutation.mutateAsync(write);
@@ -241,6 +297,10 @@ function DraftEditor({
     } catch (error) {
       if (!current()) return;
       setServerError(error);
+      if (error instanceof ApiError && error.status === 403) {
+        void client.invalidateQueries({ queryKey: ME_QUERY_KEY });
+        void client.invalidateQueries({ queryKey: INVENTORY_AVAILABILITY_QUERY_KEY });
+      }
       if (error instanceof ApiError) {
         const failedLine =
           input.lines[(errorLineNo(error) ?? (input.lines.length === 1 ? 1 : 0)) - 1];
@@ -324,7 +384,7 @@ function DraftEditor({
     }
   }
 
-  const catalog = catalogs.data;
+  const catalog = protectedInventoryError(catalogs.error) ? undefined : catalogs.data;
   const errorProps = (field: string) => ({
     'aria-invalid': !!errors[field],
     'aria-describedby': errors[field] ? `${id}-${field}-error` : undefined,
@@ -401,25 +461,34 @@ function DraftEditor({
         {snapshot ? (
           <p className="text-sm font-semibold">{t('orderCode', { code: snapshot.code })}</p>
         ) : null}
+        {!snapshot && prefill ? (
+          <p role="status">{t('prefillCount', { count: input.lines.length })}</p>
+        ) : null}
+        {!snapshot && prefillExcludedCount > 0 ? (
+          <Notice tone="warning">{t('prefillExcluded', { count: prefillExcludedCount })}</Notice>
+        ) : null}
         {contextChanged ? (
           <Notice tone="warning">
             <p>{t('contextChanged')}</p>
             <Button
               variant="outline"
-              aria-disabled={busy}
+              aria-disabled={busy || !contextReady}
               onClick={() => {
+                if (sending.current || busy || !contextReady) return;
                 setSnapshot(order);
                 setContextId(requestedId);
                 focusField.current = `${id}-note`;
                 setInput(
                   order
                     ? purchaseOrderDraft(order)
-                    : {
-                        supplierId,
-                        warehouseId,
-                        note: '',
-                        lines: [newPurchaseOrderLine(crypto.randomUUID())],
-                      },
+                    : prefill
+                      ? { ...prefill, lines: prefill.lines.map((line) => ({ ...line })) }
+                      : {
+                          supplierId,
+                          warehouseId,
+                          note: '',
+                          lines: [newPurchaseOrderLine(crypto.randomUUID())],
+                        },
                 );
                 setErrors({});
                 setServerError(null);

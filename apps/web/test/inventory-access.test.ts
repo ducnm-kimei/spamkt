@@ -112,3 +112,99 @@ describe('inventory configuration grant matrix', () => {
     ).toEqual([]);
   });
 });
+
+describe('alert and pending-issue affordances from current grants', () => {
+  // Display rules composed only from the shared access helpers; the server stays authoritative.
+  const lowStockLink = (me: Pick<Me, 'permissions'>, branchId: string | null) =>
+    branchId === null ? manageCoversCentral(me) : manageCoversBranch(me, branchId);
+  const pendingAction = (
+    me: Pick<Me, 'permissions'>,
+    warehouse: { branchId: string | null } | null,
+  ) =>
+    warehouse === null
+      ? canManageAll(me)
+      : warehouse.branchId === null
+        ? manageCoversCentral(me)
+        : manageCoversBranch(me, warehouse.branchId);
+  const nullWarehouseRead = (me: Pick<Me, 'permissions'>) =>
+    me.permissions['inventory.view']?.all === true || canManageAll(me);
+
+  it.each([
+    // label, grants, [branchA, branchB, central, null] action, null read, can view
+    ['all', { 'inventory.manage': scope({ all: true }) }, [true, true, true, true], true, true],
+    [
+      'branch A',
+      { 'inventory.manage': scope({ branchIds: ['branch-a'] }) },
+      [true, false, false, false],
+      false,
+      true,
+    ],
+    [
+      'branch B',
+      { 'inventory.manage': scope({ branchIds: ['branch-b'] }) },
+      [false, true, false, false],
+      false,
+      true,
+    ],
+    [
+      'view all',
+      { 'inventory.view': scope({ all: true }) },
+      [false, false, false, false],
+      true,
+      true,
+    ],
+    [
+      'view branch',
+      { 'inventory.view': scope({ branchIds: ['branch-a'] }) },
+      [false, false, false, false],
+      false,
+      true,
+    ],
+    [
+      'mixed view all + manage branch',
+      {
+        'inventory.view': scope({ all: true }),
+        'inventory.manage': scope({ branchIds: ['branch-a'] }),
+      },
+      [true, false, false, false],
+      true,
+      true,
+    ],
+    [
+      'consume',
+      { 'inventory.consume': scope({ all: true }) },
+      [false, false, false, false],
+      false,
+      false,
+    ],
+    ['none', {}, [false, false, false, false], false, false],
+    [
+      'revoked manage',
+      { 'inventory.view': scope({ branchIds: ['branch-a'] }), 'inventory.manage': scope({}) },
+      [false, false, false, false],
+      false,
+      true,
+    ],
+    [
+      'case-insensitive custom grant',
+      { 'inventory.manage': scope({ branchIds: ['BRANCH-A'] }) },
+      [true, false, false, false],
+      false,
+      true,
+    ],
+  ] as const)(
+    'derives create-order links and pending actions for %s',
+    (_label, grants, [branchA, branchB, central, none], nullRead, view) => {
+      const me = permissions(grants);
+      expect(canViewInventory(me)).toBe(view);
+      expect(lowStockLink(me, 'branch-a')).toBe(branchA);
+      expect(lowStockLink(me, 'branch-b')).toBe(branchB);
+      expect(lowStockLink(me, null)).toBe(central);
+      expect(pendingAction(me, { branchId: 'branch-a' })).toBe(branchA);
+      expect(pendingAction(me, { branchId: 'branch-b' })).toBe(branchB);
+      expect(pendingAction(me, { branchId: null })).toBe(central);
+      expect(pendingAction(me, null)).toBe(none);
+      expect(nullWarehouseRead(me)).toBe(nullRead);
+    },
+  );
+});

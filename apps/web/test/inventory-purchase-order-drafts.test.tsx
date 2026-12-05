@@ -2,11 +2,14 @@
 import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState } from 'react';
+import { useState, type ComponentProps, type ComponentType } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PurchaseOrderFormDialog } from '../components/inventory/purchase-order-form-dialog';
 import type { components, operations } from '../lib/api/schema';
 import { useAuthSession } from '../lib/auth/auth-provider';
+import type { Me } from '../lib/auth/use-me';
+import type { PurchaseOrderDraft } from '../lib/inventory/purchase-order-form';
+import { buildPurchasePrefill } from '../lib/inventory/purchase-prefill';
 import {
   json,
   mockApi,
@@ -98,11 +101,25 @@ type Options = {
   reload?: () => Response | Promise<Response>;
   catalogs?: (call: Call) => Response | undefined;
 };
+// Explicit inventory grants: the dialog never relies on an owner role name.
+const ALL = { all: true, branchIds: [], assigned: false, own: false };
+const inventoryOwner: Me = {
+  ...ownerMe,
+  // The harness owner holds only the owner role; restate its key as the Me enum literal.
+  memberships: ownerMe.memberships.map((m) => ({
+    ...m,
+    role: { ...m.role, systemKey: 'owner' as const },
+  })),
+  permissions: { ...ownerMe.permissions, 'inventory.view': ALL, 'inventory.manage': ALL },
+};
 function setup(options: Options = {}) {
   return mockApi((call) => {
-    if (call.path === '/me') return json(ownerMe);
-    if (call.method !== 'GET')
-      return options.write?.(call) ?? json(draft, call.method === 'POST' ? 201 : 200);
+    if (call.path === '/me') return json(inventoryOwner);
+    const create = call.method === 'POST' && call.path === '/inventory/purchase-orders';
+    const update =
+      call.method === 'PATCH' && call.path === `/inventory/purchase-orders/${draft.id}`;
+    if (create || update) return options.write?.(call) ?? json(draft, create ? 201 : 200);
+    if (call.method !== 'GET') return problem(404, 'NOT_FOUND');
     if (call.path === `/inventory/purchase-orders/${draft.id}`)
       return options.reload?.() ?? json(draft);
     const catalog = options.catalogs?.(call);
@@ -746,5 +763,131 @@ describe('standalone purchase-order draft dialog', () => {
     });
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByText(/Đã lưu đơn/)).toBeNull();
+  });
+  it('seeds an editable low-stock draft without selecting a supplier', async () => {
+    // Planned optional prop of the real dialog; the adapter only widens the props type.
+    type PrefillProps = ComponentProps<typeof PurchaseOrderFormDialog> & {
+      prefill?: PurchaseOrderDraft;
+    };
+    const PrefillDialog: ComponentType<PrefillProps> = PurchaseOrderFormDialog;
+    const suggestion = buildPurchasePrefill({
+      warehouseId: warehouse.id,
+      alerts: [
+        {
+          kind: 'low_stock',
+          warehouseId: warehouse.id,
+          productId: product.id,
+          productCode: product.code,
+          productName: product.name,
+          baseUnit: 'ml',
+          quantity: '12.500',
+          minQuantity: '12.501',
+        },
+      ],
+      products: [product, replacement],
+    });
+    expect(suggestion.lines).toEqual([
+      { key: product.id, productId: product.id, unit: 'ml', factor: '1', quantity: '0,001' },
+    ]);
+    const prefill: PurchaseOrderDraft = {
+      supplierId: '',
+      warehouseId: warehouse.id,
+      note: '',
+      lines: suggestion.lines,
+    };
+    const calls = setup();
+    renderScreen(
+      <PrefillDialog
+        open
+        onOpenChange={() => undefined}
+        warehouseId={warehouse.id}
+        prefill={prefill}
+      />,
+    );
+    await screen.findByRole('option', { name: supplier.name });
+    expect(screen.getByRole('dialog', { name: 'Tạo nháp đơn đặt hàng' })).toBeTruthy();
+    expect(
+      (screen.getByRole('combobox', { name: 'Nhà cung cấp' }) as HTMLSelectElement).value,
+    ).toBe('');
+    expect((screen.getByRole('combobox', { name: 'Kho nhận' }) as HTMLSelectElement).value).toBe(
+      warehouse.id,
+    );
+    expect((screen.getByRole('combobox', { name: 'Sản phẩm' }) as HTMLSelectElement).value).toBe(
+      product.id,
+    );
+    const unit = screen.getByRole('combobox', { name: 'Đơn vị đặt' }) as HTMLSelectElement;
+    expect(unit.value).toBe('ml');
+    expect(unit.disabled).toBe(false);
+    expect(quantityInput().value).toBe('0,001');
+    expect(quantityInput().disabled).toBe(false);
+    expect(screen.getByText('Quy đổi: 0,001 ml')).toBeTruthy();
+    expect(screen.getAllByRole('group')).toHaveLength(1);
+    expect(writes(calls)).toHaveLength(0);
+    // The suggestion stays editable; only an explicit, valid save creates the order.
+    const user = userEvent.setup();
+    await user.clear(quantityInput());
+    await user.type(quantityInput(), '2');
+    await user.click(screen.getByRole('button', { name: 'Tạo nháp' }));
+    const field = screen.getByRole('combobox', { name: 'Nhà cung cấp' });
+    expect(field.getAttribute('aria-invalid')).toBe('true');
+    expect(document.activeElement).toBe(field);
+    expect(writes(calls)).toHaveLength(0);
+    await user.selectOptions(field, supplier.id);
+    await user.click(screen.getByRole('button', { name: 'Tạo nháp' }));
+    await waitFor(() => expect(writes(calls)).toHaveLength(1));
+    expect(writes(calls)[0]).toMatchObject({
+      method: 'POST',
+      path: '/inventory/purchase-orders',
+      body: {
+        supplierId: supplier.id,
+        warehouseId: warehouse.id,
+        lines: [{ productId: product.id, enteredUnit: 'ml', enteredQuantity: '2' }],
+      },
+    });
+  });
+
+  it('keeps an edited prefill when the parent passes a new suggestion or catalogs refetch', async () => {
+    type PrefillProps = ComponentProps<typeof PurchaseOrderFormDialog> & {
+      prefill?: PurchaseOrderDraft;
+    };
+    const PrefillDialog: ComponentType<PrefillProps> = PurchaseOrderFormDialog;
+    const first: PurchaseOrderDraft = {
+      supplierId: '',
+      warehouseId: warehouse.id,
+      note: '',
+      lines: [{ key: product.id, productId: product.id, unit: 'ml', factor: '1', quantity: '3' }],
+    };
+    const later: PurchaseOrderDraft = {
+      ...first,
+      lines: [{ ...first.lines[0]!, quantity: '9' }],
+    };
+    const calls = setup();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    function LateHost() {
+      const [prefill, setPrefill] = useState(first);
+      return (
+        <>
+          <button onClick={() => setPrefill(later)}>Dữ liệu đến muộn</button>
+          <PrefillDialog
+            open
+            onOpenChange={() => undefined}
+            warehouseId={warehouse.id}
+            prefill={prefill}
+          />
+        </>
+      );
+    }
+    renderScreen(<LateHost />, client);
+    await screen.findByRole('option', { name: supplier.name });
+    await waitFor(() => expect(quantityInput().value).toBe('3'));
+    await userEvent.clear(quantityInput());
+    await userEvent.type(quantityInput(), '4,5');
+    fireEvent.click(screen.getByRole('button', { name: 'Dữ liệu đến muộn', hidden: true }));
+    await client.invalidateQueries({ queryKey: ['inventory'] });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(quantityInput().value).toBe('4,5');
+    expect(writes(calls)).toHaveLength(0);
   });
 });
