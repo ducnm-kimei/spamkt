@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import type { StockBalance } from '@spamkt/shared';
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient } from '@tanstack/react-query';
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Page from '../app/(main)/(app)/kho/ton/page';
+import type { operations } from '../lib/api/schema';
 import { localDate } from '../lib/appointments/model';
 import type { Me } from '../lib/auth/use-me';
 import type { Product } from '../lib/inventory/products';
@@ -15,6 +17,7 @@ import {
   managerMe,
   mockApi,
   ownerMe,
+  polyfillDialog,
   problem,
   renderScreen,
   uid,
@@ -109,16 +112,49 @@ function rows(): StockBalance[] {
 }
 const page = (items: StockBalance[] = rows(), nextCursor: string | null = null) =>
   json({ items, nextCursor });
+type Settings = operations['getInventorySettings']['responses'][200]['content']['application/json'];
+type MinPage = operations['listMinLevels']['responses'][200]['content']['application/json'];
+type AlertPage = operations['listInventoryAlerts']['responses'][200]['content']['application/json'];
+const stockSettings: Settings = {
+  autoDeductEnabled: false,
+  autoDeductEnabledAt: null,
+  expiryAlertDays: 30,
+  requireSecondApprover: false,
+  version: 0,
+};
+const minimum: MinPage['items'][number] = {
+  warehouseId: warehouse.id,
+  productId: product.id,
+  productCode: product.code,
+  productName: product.name,
+  baseUnit: product.baseUnit,
+  minQuantity: '10.000',
+  version: 3,
+};
+const emptyAlerts: AlertPage = {
+  items: [],
+  nextCursor: null,
+  counts: { lowStock: 0, expiring: 0, expired: 0, pendingIssues: 0 },
+};
 function setup(
   options: {
     me?: Me;
     list?: (call: Call) => Response | Promise<Response>;
     warehouses?: (call: Call) => Response;
     products?: (call: Call) => Response;
+    settings?: (call: Call) => Response | Promise<Response>;
+    levels?: (call: Call) => Response | Promise<Response>;
+    alerts?: (call: Call) => Response | Promise<Response>;
+    write?: (call: Call) => Response | Promise<Response>;
   } = {},
 ) {
   return mockApi((call) => {
     if (call.path === '/me') return json(options.me ?? owner);
+    if (call.method !== 'GET') return options.write?.(call);
+    if (call.path === '/inventory/settings') return options.settings?.(call) ?? json(stockSettings);
+    if (call.path === '/inventory/min-levels')
+      return options.levels?.(call) ?? json({ items: [], nextCursor: null } satisfies MinPage);
+    if (call.path === '/inventory/alerts') return options.alerts?.(call) ?? json(emptyAlerts);
     if (call.path === '/inventory/warehouses') {
       if (new URLSearchParams(call.search).get('limit') === '1')
         return json({ items: [warehouse], nextCursor: null });
@@ -140,7 +176,261 @@ async function loaded() {
 }
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe('configured stock expiry on the real page', () => {
+  it.each([
+    [7, '2026-12-14', 'Đủ hàng'],
+    [180, '2027-02-02', 'Sắp hết hạn'],
+  ] as const)(
+    'uses the configured expiry threshold instead of the 30-day default (%s)',
+    async (expiryAlertDays, expiryDate, expected) => {
+      // Freeze Date only: network, React Query and Testing Library keep real timers.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-12-03T17:30:00Z'));
+      const calls = setup({
+        settings: () => json({ ...stockSettings, expiryAlertDays } satisfies Settings),
+        list: () => page([{ ...balance, lotCode: 'CONFIGURED', expiryDate }]),
+      });
+      renderScreen(<Page />);
+      await loaded();
+      const desktop = table();
+      const mobile = within(screen.getByRole('list', { name: 'Danh sách tồn kho' }));
+      // These badge assertions are the intended RED, before request/count assertions.
+      expect(await desktop.findByText(expected)).toBeTruthy();
+      expect(mobile.getByText(expected)).toBeTruthy();
+      expect(desktop.queryByText(expected === 'Đủ hàng' ? 'Sắp hết hạn' : 'Đủ hàng')).toBeNull();
+      expect(mobile.queryByText(expected === 'Đủ hàng' ? 'Sắp hết hạn' : 'Đủ hàng')).toBeNull();
+      expect(calls.filter((call) => call.path === '/inventory/settings').length).toBeGreaterThan(0);
+      expect(calls.every((call) => call.method === 'GET')).toBe(true);
+    },
+  );
+
+  it.each(['pending', 'error'] as const)(
+    'retains balances and announces %s settings without silently using 30 days',
+    async (state) => {
+      let release!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      setup({
+        settings: async () => {
+          if (state === 'pending') await ready;
+          return problem(503, 'SERVICE_UNAVAILABLE');
+        },
+        list: () => page([{ ...balance, lotCode: 'RETAINED', expiryDate: '2026-12-14' }]),
+      });
+      renderScreen(<Page />);
+      await loaded();
+      expect(table().getByText('RETAINED')).toBeTruthy();
+      expect(table().queryByText('Sắp hết hạn')).toBeNull();
+      expect(await screen.findByText(/(?:đang tải|chưa tải|không tải).*cấu hình/i)).toBeTruthy();
+      await act(async () => release());
+    },
+  );
+
+  it('retains the document-creation action and opens its real dialog', async () => {
+    polyfillDialog();
+    const calls = setup();
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    await loaded();
+    await user.click(screen.getByRole('button', { name: 'Lập phiếu' }));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+});
+
+describe('stock and configured minimum integration', () => {
+  it('repeats a pair minimum across lots, uses server aggregate low stock, and keeps expiry independent', async () => {
+    const calls = setup({
+      list: () =>
+        page([
+          { ...balance, quantity: '2.000', lotCode: 'EXPIRED', expiryDate: '2000-01-01' },
+          { ...balance, quantity: '3.000', lotCode: 'FUTURE', expiryDate: '2999-01-01' },
+        ]),
+      levels: () => json({ items: [minimum], nextCursor: null } satisfies MinPage),
+      alerts: () =>
+        json({
+          ...emptyAlerts,
+          items: [{ ...minimum, kind: 'low_stock', quantity: '5.000' }],
+          counts: { ...emptyAlerts.counts, lowStock: 1 },
+        } satisfies AlertPage),
+    });
+    renderScreen(<Page />);
+    await loaded();
+    for (const layout of [
+      screen.getByRole('table', { name: 'Danh sách tồn kho' }),
+      screen.getByRole('list', { name: 'Danh sách tồn kho' }),
+    ]) {
+      const view = within(layout);
+      expect(await view.findAllByText(/Dưới mức tối thiểu/i)).toHaveLength(2);
+      expect(view.getAllByText('10 ml')).toHaveLength(2);
+      expect(view.getByText('Hết hạn')).toBeTruthy();
+      expect(view.getByText('Đủ hàng')).toBeTruthy();
+    }
+    expect(calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
+  it.each(['10.000', '0.000'])(
+    'does not infer low stock from a single lot when the server reports no alert (minimum %s)',
+    async (minQuantity) => {
+      setup({
+        list: () =>
+          page([
+            { ...balance, quantity: '1.000', lotCode: 'ONE' },
+            { ...balance, quantity: '9.000', lotCode: 'NINE' },
+          ]),
+        levels: () =>
+          json({ items: [{ ...minimum, minQuantity }], nextCursor: null } satisfies MinPage),
+      });
+      renderScreen(<Page />);
+      await loaded();
+      expect(await table().findByRole('columnheader', { name: /tối thiểu/i })).toBeTruthy();
+      expect(table().queryByText(/Dưới mức tối thiểu/i)).toBeNull();
+    },
+  );
+
+  it('consumes every minimum and low-stock cursor before showing an unstocked zero', async () => {
+    const calls = setup({
+      list: () => page([]),
+      levels: (call) =>
+        json({
+          items: new URLSearchParams(call.search).has('cursor') ? [minimum] : [],
+          nextCursor: new URLSearchParams(call.search).has('cursor') ? null : 'min-2',
+        } satisfies MinPage),
+      alerts: (call) =>
+        json({
+          ...emptyAlerts,
+          nextCursor: new URLSearchParams(call.search).has('cursor') ? null : 'alert-2',
+        } satisfies AlertPage),
+    });
+    renderScreen(<Page />);
+    await screen.findByRole('table', { name: 'Danh sách tồn kho' });
+    expect(await table().findByText('0 ml')).toBeTruthy();
+    expect(table().getByText(product.name)).toBeTruthy();
+    expect(table().getByText('10 ml')).toBeTruthy();
+    for (const [path, cursor] of [
+      ['/inventory/min-levels', 'min-2'],
+      ['/inventory/alerts', 'alert-2'],
+    ]) {
+      expect(
+        calls.some(
+          (call) => call.path === path && new URLSearchParams(call.search).get('cursor') === cursor,
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it.each(['balance cursor', 'minimum cursor', 'minimum error', 'low-stock pending'] as const)(
+    'withholds false zero balances while %s is incomplete',
+    async (incomplete) => {
+      let release!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      setup({
+        list: (call) =>
+          incomplete === 'balance cursor' && new URLSearchParams(call.search).has('cursor')
+            ? ready.then(() => page([balance]))
+            : page([balance], incomplete === 'balance cursor' ? 'b2' : null),
+        levels: async (call) => {
+          if (incomplete === 'minimum error') return problem(503, 'SERVICE_UNAVAILABLE');
+          if (incomplete === 'minimum cursor' && new URLSearchParams(call.search).has('cursor'))
+            await ready;
+          return json({
+            items: [{ ...minimum, productId: uid(61), productName: 'Chưa nhập' }],
+            nextCursor:
+              incomplete === 'minimum cursor' && !new URLSearchParams(call.search).has('cursor')
+                ? 'm2'
+                : null,
+          } satisfies MinPage);
+        },
+        alerts: async () => {
+          if (incomplete === 'low-stock pending') await ready;
+          return json(emptyAlerts);
+        },
+      });
+      renderScreen(<Page />);
+      await loaded();
+      expect(table().queryByText('0 ml')).toBeNull();
+      expect(table().getByText('LOT-OLD')).toBeTruthy();
+      await act(async () => release());
+    },
+  );
+
+  it('edits a pair minimum inline once and refreshes every lot of that pair without stock writes', async () => {
+    polyfillDialog();
+    let stored: MinPage['items'] = [minimum];
+    const calls = setup({
+      list: () =>
+        page([
+          { ...balance, quantity: '2.000', lotCode: 'PAIR-A', expiryDate: null },
+          { ...balance, quantity: '3.000', lotCode: 'PAIR-B', expiryDate: null },
+        ]),
+      levels: () => json({ items: stored, nextCursor: null } satisfies MinPage),
+      write: () => {
+        stored = [{ ...minimum, minQuantity: '12.000', version: 4 }];
+        return json({ items: stored, removedProductIds: [] });
+      },
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    await loaded();
+    expect(await table().findAllByText('10 ml')).toHaveLength(2);
+    const edits = table().getAllByRole('button', {
+      name: new RegExp(`Sửa mức tối thiểu.*${product.name}`, 'i'),
+    });
+    await user.click(edits[0]!);
+    const editor = within(await screen.findByRole('dialog', { name: /mức tối thiểu/i }));
+    const input = editor.getByLabelText(/(?:số lượng|mức) tối thiểu/i);
+    await user.clear(input);
+    await user.type(input, '12');
+    await user.click(editor.getByRole('button', { name: /^Lưu(?: mức tối thiểu)?$/i }));
+    await waitFor(() => expect(calls.filter((call) => call.method !== 'GET')).toHaveLength(1));
+    expect(calls.filter((call) => call.method !== 'GET')).toEqual([
+      {
+        method: 'PUT',
+        path: '/inventory/min-levels',
+        search: '',
+        body: {
+          warehouseId: warehouse.id,
+          levels: [{ productId: product.id, minQuantity: '12.000', expectedVersion: 3 }],
+        },
+      },
+    ]);
+    expect(await table().findAllByText('12 ml')).toHaveLength(2);
+    expect(table().queryByText('10 ml')).toBeNull();
+  });
+
+  it('deduplicates overlapping late real lots and preserves unsubmitted filter inputs on refresh', async () => {
+    const user = userEvent.setup();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    setup({
+      list: (call) =>
+        new URLSearchParams(call.search).has('cursor')
+          ? page([balance, { ...balance, lotCode: 'NEXT' }])
+          : page([balance], 'b2'),
+      levels: () => json({ items: [minimum], nextCursor: null } satisfies MinPage),
+    });
+    renderScreen(<Page />, client);
+    await loaded();
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Kho' }), warehouse.id);
+    await user.click(screen.getByRole('button', { name: 'Xem thêm' }));
+    expect(await table().findByText('NEXT')).toBeTruthy();
+    expect(table().getAllByText('LOT-OLD')).toHaveLength(1);
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['inventory'] });
+    });
+    expect((screen.getByRole('combobox', { name: 'Kho' }) as HTMLSelectElement).value).toBe(
+      warehouse.id,
+    );
+    expect(table().getAllByText('LOT-OLD')).toHaveLength(1);
+    expect(table().queryByText('0 ml')).toBeNull();
+  });
 });
 
 describe('inventory stock', () => {

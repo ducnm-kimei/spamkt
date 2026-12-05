@@ -1,7 +1,8 @@
 'use client';
 
 import { Warehouse as WarehouseIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -9,12 +10,16 @@ import { Dialog } from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
-import type { Me } from '@/lib/auth/use-me';
+import { ApiError } from '@/lib/api/client';
+import { ME_QUERY_KEY, type Me } from '@/lib/auth/use-me';
 import { canManageAll, manageCoversBranch, manageCoversCentral } from '@/lib/inventory/access';
 import { useInventoryErrorText } from '@/lib/inventory/errors';
+import { INVENTORY_AVAILABILITY_QUERY_KEY } from '@/lib/inventory/queries';
+import { isAbort, useIdentityGeneration } from '@/lib/inventory/settings';
 import {
   useArchiveWarehouse,
   useRestoreWarehouse,
+  useSetDefaultWarehouse,
   useWarehouses,
   type Warehouse,
   type WarehouseFilters as Filters,
@@ -34,7 +39,10 @@ function WarehouseStatus({ warehouse }: Readonly<{ warehouse: Warehouse }>) {
   );
 }
 
-export function WarehousesPanel({ me }: Readonly<{ me: Me }>) {
+export function WarehousesPanel({
+  me,
+  embedded = false,
+}: Readonly<{ me: Me; embedded?: boolean }>) {
   const t = useTranslations('inventory.warehouses');
   const errorText = useInventoryErrorText();
   const { toast } = useToast();
@@ -43,6 +51,18 @@ export function WarehousesPanel({ me }: Readonly<{ me: Me }>) {
   const list = useWarehouses(filters);
   const archive = useArchiveWarehouse();
   const restore = useRestoreWarehouse();
+  const generation = useIdentityGeneration();
+  const client = useQueryClient();
+  const setDefault = useSetDefaultWarehouse(generation);
+  const settingDefault = useRef(false);
+  const titleId = useId();
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [editor, setEditor] = useState<{ warehouse: Warehouse | null; key: number }>({
     warehouse: null,
     key: 0,
@@ -52,7 +72,7 @@ export function WarehousesPanel({ me }: Readonly<{ me: Me }>) {
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [actionError, setActionError] = useState<unknown>(null);
   const fullScope = canManageAll(me);
-  const busy = archive.isPending || restore.isPending;
+  const busy = archive.isPending || restore.isPending || setDefault.isPending;
   const warehouses = list.data?.pages.flatMap((page) => page.items) ?? [];
   const filtered = Boolean(filters.branchId) || filters.status !== 'active';
   const visibleBranches = fullScope
@@ -67,6 +87,36 @@ export function WarehousesPanel({ me }: Readonly<{ me: Me }>) {
     warehouse.branchId === null
       ? manageCoversCentral(me)
       : manageCoversBranch(me, warehouse.branchId);
+  // A branch default only: the central warehouse never is one (US-KHO-06).
+  const canSetDefault = (warehouse: Warehouse) =>
+    warehouse.status === 'active' &&
+    !warehouse.isDefault &&
+    warehouse.branchId !== null &&
+    manageCoversBranch(me, warehouse.branchId);
+  const makeDefault = (warehouse: Warehouse) => {
+    if (settingDefault.current || setDefault.isPending || !canSetDefault(warehouse)) return;
+    settingDefault.current = true;
+    setActionError(null);
+    setDefault.mutate(
+      { id: warehouse.id, expectedVersion: warehouse.version },
+      {
+        onSuccess: () => {
+          if (mounted.current) toast({ title: t('success.defaultSet', { name: warehouse.name }) });
+        },
+        onError: (error) => {
+          if (isAbort(error) || !mounted.current) return;
+          setActionError(error);
+          if (error instanceof ApiError && error.status === 403) {
+            void client.invalidateQueries({ queryKey: ME_QUERY_KEY });
+            void client.invalidateQueries({ queryKey: INVENTORY_AVAILABILITY_QUERY_KEY });
+          }
+        },
+        onSettled: () => {
+          settingDefault.current = false;
+        },
+      },
+    );
+  };
   const createButton = (
     <Button disabled={list.isPending || list.isError} onClick={() => openForm(null)}>
       {t('actions.create')}
@@ -91,8 +141,8 @@ export function WarehousesPanel({ me }: Readonly<{ me: Me }>) {
     })(),
   ];
 
-  return (
-    <InventoryFrame me={me} actions={canCreate ? createButton : undefined}>
+  const body: ReactNode = (
+    <>
       <form
         className="flex flex-wrap items-end gap-3 rounded-card border border-line bg-surface-raised p-4"
         onSubmit={(event) => {
@@ -211,6 +261,17 @@ export function WarehousesPanel({ me }: Readonly<{ me: Me }>) {
                         </div>
                         {allowedToManage(warehouse) ? (
                           <div className="mt-3 flex flex-wrap gap-1 border-t border-line pt-2">
+                            {canSetDefault(warehouse) ? (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                aria-disabled={busy}
+                                aria-label={t('actions.setDefaultNamed', { name: warehouse.name })}
+                                onClick={() => makeDefault(warehouse)}
+                              >
+                                {t('actions.setDefault')}
+                              </Button>
+                            ) : null}
                             <Button
                               variant="ghost"
                               size="sm"
@@ -347,6 +408,28 @@ export function WarehousesPanel({ me }: Readonly<{ me: Me }>) {
           ) : null}
         </Dialog>
       ) : null}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <section aria-labelledby={titleId} className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 id={titleId} className="text-lg font-semibold">
+              {t('settingsTitle')}
+            </h2>
+            <p className="text-sm text-ink-muted">{t('settingsDescription')}</p>
+          </div>
+          {canCreate ? createButton : null}
+        </div>
+        {body}
+      </section>
+    );
+  }
+  return (
+    <InventoryFrame me={me} actions={canCreate ? createButton : undefined}>
+      {body}
     </InventoryFrame>
   );
 }

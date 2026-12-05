@@ -5,10 +5,15 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Page from '../app/(main)/(app)/kho/don-dat-hang/page';
+import SettingsPage from '../app/(main)/(app)/kho/cai-dat/page';
+import { PurchaseOrderFormDialog } from '../components/inventory/purchase-order-form-dialog';
 import type { components, operations } from '../lib/api/schema';
 import { useAuthSession } from '../lib/auth/auth-provider';
 import type { Me } from '../lib/auth/use-me';
-import { PURCHASE_ORDERS_KEY } from '../lib/inventory/purchase-orders';
+import {
+  PURCHASE_ORDERS_KEY,
+  usePurchaseOrderApprovalSettings,
+} from '../lib/inventory/purchase-orders';
 import {
   json,
   mockApi,
@@ -242,6 +247,7 @@ function setup(
     list?: (call: Call) => Response | Promise<Response>;
     order?: (call: Call) => Response | Promise<Response>;
     settings?: (call: Call) => Response | Promise<Response>;
+    settingsWrite?: (call: Call) => Response | Promise<Response>;
     approve?: (call: Call) => Response | Promise<Response>;
     cancel?: (call: Call) => Response | Promise<Response>;
     close?: (call: Call) => Response | Promise<Response>;
@@ -263,6 +269,16 @@ function setup(
     if (call.method === 'GET' && call.path === '/inventory/products') return json(receiptProducts);
     if (call.method === 'GET' && call.path === '/inventory/settings')
       return options.settings?.(call) ?? json(inventorySettings);
+    if (call.method === 'PUT' && call.path === '/inventory/settings')
+      return options.settingsWrite?.(call) ?? problem(404, 'NOT_FOUND');
+    if (call.method === 'GET' && call.path === '/inventory/min-levels')
+      return json({ items: [], nextCursor: null });
+    if (call.method === 'GET' && call.path === '/inventory/alerts')
+      return json({
+        items: [],
+        nextCursor: null,
+        counts: { lowStock: 0, expiring: 0, expired: 0, pendingIssues: 0 },
+      });
     if (call.path === '/inventory/purchase-orders')
       return options.list?.(call) ?? json({ items: orders, nextCursor: null } satisfies OrderPage);
     if (call.method === 'POST' && /^\/inventory\/purchase-orders\/[^/]+\/approve$/.test(call.path))
@@ -870,6 +886,215 @@ describe('purchase-order draft approval', () => {
     expect(
       calls.filter((call) => call.method === 'GET' && call.path === '/inventory/settings'),
     ).toHaveLength(2);
+  });
+});
+
+function LegacyApprovalConsumer({ enabled = true }: { enabled?: boolean }) {
+  const session = useAuthSession();
+  const generation = session.identityGeneration();
+  const settings = usePurchaseOrderApprovalSettings(generation, enabled);
+  return (
+    <>
+      <output aria-label="Legacy approval setting" data-generation={generation}>
+        {settings.isError
+          ? 'unavailable'
+          : settings.data
+            ? settings.data.requireSecondApprover
+              ? 'second approver required'
+              : 'self approval allowed'
+            : 'loading'}
+      </output>
+      <button onClick={() => void settings.refetch()}>Retry legacy approval settings</button>
+    </>
+  );
+}
+
+function SettingsAndPurchaseDraft() {
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  return (
+    <>
+      <LegacyApprovalConsumer />
+      <button onClick={() => setSettingsOpen(true)}>Open inventory settings</button>
+      <button onClick={() => setSettingsOpen(false)}>Return to purchase draft</button>
+      {settingsOpen ? <SettingsPage /> : <Page />}
+    </>
+  );
+}
+
+describe('configuration save and existing purchase-order consumers', () => {
+  beforeEach(() => {
+    polyfillDialog();
+    navigation.search = `id=${draftDetail.id}`;
+  });
+
+  it('updates the warm legacy consumer and forbids creator approval after a real settings save in the same session and QueryClient', async () => {
+    const me: Me = { ...creator, permissions: { 'inventory.view': ALL, 'inventory.manage': ALL } };
+    let stored = inventorySettings;
+    let failSettings = false;
+    const calls = setup({
+      me,
+      order: () => json(draftDetail),
+      settings: () => (failSettings ? problem(503, 'SERVICE_UNAVAILABLE') : json(stored)),
+      settingsWrite: () => {
+        stored = { ...inventorySettings, requireSecondApprover: true, version: 2 };
+        return json(stored);
+      },
+    });
+    const user = userEvent.setup();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderScreen(<SettingsAndPurchaseDraft />, client);
+    const detail = within(await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+    expect(await detail.findByRole('button', { name: /duyệt/i })).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByLabelText('Legacy approval setting').textContent).toBe(
+        'self approval allowed',
+      ),
+    );
+    const generation = Number(
+      screen.getByLabelText('Legacy approval setting').getAttribute('data-generation'),
+    );
+    expect(
+      client.getQueryData<InventorySettings>(['inventory', 'approval-settings', generation])
+        ?.requireSecondApprover,
+    ).toBe(false);
+    await user.click(screen.getByRole('button', { name: 'Open inventory settings' }));
+    const toggle = await screen.findByRole('checkbox', {
+      name: /(?:người duyệt thứ hai|người thứ hai|hai người duyệt)/i,
+    });
+    await user.click(toggle);
+    await user.click(screen.getByRole('button', { name: /^Lưu (?:cấu hình|cài đặt)$/i }));
+    await waitFor(() => expect(writeCalls(calls)).toHaveLength(1));
+    expect(writeCalls(calls)[0]).toEqual({
+      method: 'PUT',
+      path: '/inventory/settings',
+      search: '',
+      body: {
+        autoDeductEnabled: false,
+        expiryAlertDays: 30,
+        requireSecondApprover: true,
+        expectedVersion: 1,
+      },
+    });
+    await waitFor(() =>
+      expect(screen.getByLabelText('Legacy approval setting').textContent).toBe(
+        'second approver required',
+      ),
+    );
+    expect(
+      client.getQueryData<InventorySettings>(['inventory', 'approval-settings', generation])
+        ?.requireSecondApprover,
+    ).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Return to purchase draft' }));
+    const reopened = within(await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+    expect(await reopened.findByText('Người tạo đơn không được tự duyệt.')).toBeTruthy();
+    expect(reopened.queryByRole('button', { name: /duyệt/i })).toBeNull();
+    expect(approvalCalls(calls, draftDetail.id)).toHaveLength(0);
+    failSettings = true;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['inventory', 'approval-settings', generation] });
+    });
+    await waitFor(() =>
+      expect(screen.getByLabelText('Legacy approval setting').textContent).toBe('unavailable'),
+    );
+    const approval = reopened.queryByRole('button', { name: /duyệt/i });
+    expect(
+      approval === null ||
+        (approval as HTMLButtonElement).disabled ||
+        approval.getAttribute('aria-disabled') === 'true',
+    ).toBe(true);
+    expect(approvalCalls(calls, draftDetail.id)).toHaveLength(0);
+    expect(writeCalls(calls)).toHaveLength(1);
+  });
+
+  it('retains enabled/generation signature, terminal errors and explicit retry on the legacy key', async () => {
+    let failed = false;
+    const calls = setup({
+      settings: () => (failed ? problem(503, 'SERVICE_UNAVAILABLE') : json(inventorySettings)),
+    });
+    function ToggleConsumer() {
+      const [enabled, setEnabled] = useState(false);
+      return (
+        <>
+          <button onClick={() => setEnabled((value) => !value)}>Toggle approval consumer</button>
+          <LegacyApprovalConsumer enabled={enabled} />
+        </>
+      );
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: 3, retryDelay: 0 } } });
+    const user = userEvent.setup();
+    renderScreen(<ToggleConsumer />, client);
+    const reads = () =>
+      calls.filter((call) => call.method === 'GET' && call.path === '/inventory/settings');
+    expect(reads()).toEqual([]);
+    await user.click(screen.getByRole('button', { name: 'Toggle approval consumer' }));
+    await waitFor(() =>
+      expect(screen.getByLabelText('Legacy approval setting').textContent).toBe(
+        'self approval allowed',
+      ),
+    );
+    const generation = Number(
+      screen.getByLabelText('Legacy approval setting').getAttribute('data-generation'),
+    );
+    expect(client.getQueryData(['inventory', 'approval-settings', generation])).toEqual(
+      inventorySettings,
+    );
+    failed = true;
+    await user.click(screen.getByRole('button', { name: 'Retry legacy approval settings' }));
+    await waitFor(() =>
+      expect(screen.getByLabelText('Legacy approval setting').textContent).toBe('unavailable'),
+    );
+    expect(reads()).toHaveLength(2);
+    await user.click(screen.getByRole('button', { name: 'Toggle approval consumer' }));
+    await user.click(screen.getByRole('button', { name: 'Toggle approval consumer' }));
+    expect(reads()).toHaveLength(2);
+    failed = false;
+    await user.click(screen.getByRole('button', { name: 'Retry legacy approval settings' }));
+    await waitFor(() =>
+      expect(screen.getByLabelText('Legacy approval setting').textContent).toBe(
+        'self approval allowed',
+      ),
+    );
+    expect(reads()).toHaveLength(3);
+    expect(writeCalls(calls)).toEqual([]);
+  });
+
+  it('preserves an edited purchase draft when approval settings and order data refetch', async () => {
+    let requireSecondApprover = false;
+    const calls = setup({
+      me: creator,
+      order: () => json(draftDetail),
+      settings: () => json({ ...inventorySettings, requireSecondApprover }),
+    });
+    function DraftHost() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <LegacyApprovalConsumer />
+          <PurchaseOrderFormDialog open={open} onOpenChange={setOpen} order={draftDetail} />
+        </>
+      );
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderScreen(<DraftHost />, client);
+    const form = within(await screen.findByRole('dialog'));
+    const note = form.getByRole('textbox', { name: /ghi chú/i }) as HTMLTextAreaElement;
+    fireEvent.change(note, { target: { value: 'Nội dung mua hàng đang sửa' } });
+    const generation = Number(
+      screen.getByLabelText('Legacy approval setting').getAttribute('data-generation'),
+    );
+    requireSecondApprover = true;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['inventory', 'approval-settings', generation] });
+      await client.invalidateQueries({ queryKey: PURCHASE_ORDERS_KEY });
+    });
+    await waitFor(() =>
+      expect(screen.getByLabelText('Legacy approval setting').textContent).toBe(
+        'second approver required',
+      ),
+    );
+    expect(note.value).toBe('Nội dung mua hàng đang sửa');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(writeCalls(calls)).toEqual([]);
   });
 });
 

@@ -5,14 +5,13 @@ import { unwrap } from '@/lib/api/client';
 import type { operations } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { INVENTORY_QUERY_KEY, runInventoryRequest } from './queries';
+import { APPROVAL_SETTINGS_KEY, fetchInventorySettings, type InventorySettings } from './settings';
 
 export type PurchaseOrderPage =
   operations['listPurchaseOrders']['responses'][200]['content']['application/json'];
 export type PurchaseOrder = PurchaseOrderPage['items'][number];
 export type PurchaseOrderDetail =
   operations['getPurchaseOrder']['responses'][200]['content']['application/json'];
-type InventorySettings =
-  operations['getInventorySettings']['responses'][200]['content']['application/json'];
 type PurchaseOrderApprovalBody =
   operations['approvePurchaseOrder']['requestBody']['content']['application/json'];
 type PurchaseOrderCancellationBody =
@@ -31,20 +30,15 @@ export const purchaseOrderDetailKey = (generation: number, orderId: string | nul
 export function usePurchaseOrderApprovalSettings(generation: number, enabled: boolean) {
   const session = useAuthSession();
   return useQuery<InventorySettings>({
-    queryKey: [...INVENTORY_QUERY_KEY, 'approval-settings', generation],
+    queryKey: [...APPROVAL_SETTINGS_KEY, generation],
     enabled: (query) => enabled && query.state.status !== 'error',
     retry: false,
     retryOnMount: false,
     refetchOnMount: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    queryFn: ({ signal }): Promise<InventorySettings> => {
-      if (session.identityGeneration() !== generation)
-        throw new DOMException('Identity changed', 'AbortError');
-      return runInventoryRequest(session, () =>
-        unwrap(session.api().GET('/inventory/settings', { signal })),
-      );
-    },
+    queryFn: ({ signal }): Promise<InventorySettings> =>
+      fetchInventorySettings(session, generation, signal),
   });
 }
 
