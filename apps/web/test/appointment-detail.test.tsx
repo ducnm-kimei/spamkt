@@ -4,7 +4,16 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AppointmentSheet } from '../components/appointments/appointment-sheet';
 import { AppointmentDecisionDialog } from '../components/appointments/decision-dialogs';
 import type { AppointmentDetail } from '../lib/appointments/detail';
-import { json, mockApi, polyfillDialog, problem, renderScreen, uid } from './helpers/api-harness';
+import {
+  json,
+  mockApi as mockAnyApi,
+  ownerMe,
+  polyfillDialog,
+  problem,
+  renderScreen,
+  uid,
+  type Call,
+} from './helpers/api-harness';
 
 const navigation = vi.hoisted(() => ({
   notFound: vi.fn(() => {
@@ -12,6 +21,16 @@ const navigation = vi.hoisted(() => ({
   }),
 }));
 vi.mock('next/navigation', () => ({ notFound: navigation.notFound }));
+
+// The sheet reads /me for the inventory section (S8-17b2). These users hold no inventory grant, so
+// /me is answered on its own path and any inventory request fails the test.
+function mockApi(route: (call: Call) => Response | Promise<Response> | undefined) {
+  return mockAnyApi((call) => {
+    if (call.path === '/me') return json(ownerMe);
+    if (call.path.startsWith('/inventory/')) throw new Error(`unexpected ${call.path}`);
+    return route(call);
+  });
+}
 
 const appointment: AppointmentDetail = {
   id: uid(10),
@@ -72,6 +91,7 @@ describe('appointment detail', () => {
     expect(dialog.querySelector('a[href^="/khach-hang/"]')).toBeNull();
     expect(within(dialog).getByText(/09xx xxx 123/)).toBeTruthy();
     expect(within(dialog).queryByText('Lịch sử')).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: 'Ghi vật tư đã dùng' })).toBeNull();
   });
 
   it('shows edit only with its callback and renders customer link, notes and history safely', async () => {
@@ -120,7 +140,13 @@ describe('appointment detail', () => {
           ? 'Lịch vừa được người khác cập nhật'
           : 'Lịch vừa thay đổi trạng thái. Đang tải lại…',
       );
-      await waitFor(() => expect(calls.filter((call) => call.method === 'GET')).toHaveLength(2));
+      await waitFor(() =>
+        expect(
+          calls.filter(
+            (call) => call.method === 'GET' && call.path === `/appointments/${appointment.id}`,
+          ),
+        ).toHaveLength(2),
+      );
     },
   );
 

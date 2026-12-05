@@ -23,6 +23,20 @@ describe('inventory navigation', () => {
     ).not.toContain(inventoryItem);
   });
 
+  it.each([
+    {
+      all: false,
+      branchIds: ['0190b2c0-0000-7000-8000-000000000002'],
+      assigned: false,
+      own: false,
+    },
+    { all: false, branchIds: [], assigned: true, own: false },
+  ])('keeps the inventory menu hidden for scoped consume-only users (S8-17b2)', (consume) => {
+    expect(
+      visibleNavItems(me({ 'inventory.consume': consume }), NAV_ITEMS, new Set(['inventory'])),
+    ).not.toContain(inventoryItem);
+  });
+
   it('hides inventory while the plan feature is unavailable', () => {
     expect(visibleNavItems(me({ 'inventory.view': scope(true) }), NAV_ITEMS)).not.toContain(
       inventoryItem,
