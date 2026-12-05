@@ -572,10 +572,10 @@ function ReceiptEditor({
     return body;
   }
 
-  async function send(write: FrozenWrite) {
+  async function send(write: FrozenWrite, reconciliation = false) {
     sending.current = true;
     setFrozen(write);
-    setUncertain(false);
+    if (!reconciliation) setUncertain(false);
     setServerError(null);
     try {
       const result = await mutation.mutateAsync(write);
@@ -587,7 +587,9 @@ function ReceiptEditor({
     } catch (error) {
       if (!current()) return;
       setServerError(error);
-      if (
+      if (reconciliation) {
+        setUncertain(true);
+      } else if (
         !(error instanceof ApiError) ||
         error.status === 408 ||
         error.status >= 500 ||
@@ -684,7 +686,7 @@ function ReceiptEditor({
                   setStale(true);
                   return;
                 }
-                void send(frozen);
+                void send(frozen, true);
               }}
             >
               {t('retryReceipt')}
