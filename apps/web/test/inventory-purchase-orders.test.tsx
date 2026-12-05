@@ -2,6 +2,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Page from '../app/(main)/(app)/kho/don-dat-hang/page';
 import type { components, operations } from '../lib/api/schema';
@@ -227,6 +228,18 @@ const approvalCalls = (calls: Call[], id: string) =>
     (call) => call.method === 'POST' && call.path === `/inventory/purchase-orders/${id}/approve`,
   );
 const orderList = () => screen.getByRole('list', { name: 'Danh sách đơn đặt hàng' });
+
+function ReopenablePurchaseOrderPage() {
+  const [open, setOpen] = useState(true);
+  return open ? (
+    <>
+      <button onClick={() => setOpen(false)}>Close selected purchase order</button>
+      <Page />
+    </>
+  ) : (
+    <button onClick={() => setOpen(true)}>Reopen selected purchase order</button>
+  );
+}
 
 beforeEach(() => {
   navigation.search = '';
@@ -694,6 +707,50 @@ describe('purchase-order draft approval', () => {
         (approve as HTMLButtonElement).disabled ||
         approve.getAttribute('aria-disabled') === 'true',
     ).toBe(true);
+    expect(approvalCalls(calls, draftDetail.id)).toHaveLength(0);
+  });
+
+  it('refreshes approval settings when the creator reopens the selected draft', async () => {
+    let settingsRequests = 0;
+    const calls = setup({
+      me: creator,
+      settings: () => {
+        settingsRequests += 1;
+        return json({
+          ...inventorySettings,
+          requireSecondApprover: settingsRequests > 1,
+        });
+      },
+      order: () => json(draftDetail),
+    });
+    const user = userEvent.setup();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderScreen(<ReopenablePurchaseOrderPage />, client);
+
+    const firstDetail = within(
+      await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }),
+    );
+    expect(await firstDetail.findByRole('button', { name: /duyệt/i })).toBeTruthy();
+    expect(firstDetail.queryByText('Người tạo đơn không được tự duyệt.')).toBeNull();
+    expect(
+      calls.filter((call) => call.method === 'GET' && call.path === '/inventory/settings'),
+    ).toHaveLength(1);
+
+    await user.click(screen.getByRole('button', { name: 'Close selected purchase order' }));
+    await user.click(await screen.findByRole('button', { name: 'Reopen selected purchase order' }));
+    const reopenedDetail = within(
+      await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }),
+    );
+    await waitFor(() =>
+      expect(
+        calls.filter((call) => call.method === 'GET' && call.path === '/inventory/settings'),
+      ).toHaveLength(2),
+    );
+    expect(await reopenedDetail.findByText('Người tạo đơn không được tự duyệt.')).toBeTruthy();
+    expect(reopenedDetail.queryByRole('button', { name: /duyệt/i })).toBeNull();
+    expect(
+      calls.filter((call) => call.method === 'GET' && call.path === '/inventory/settings'),
+    ).toHaveLength(2);
     expect(approvalCalls(calls, draftDetail.id)).toHaveLength(0);
   });
 
