@@ -38,6 +38,14 @@ type PurchaseOrderCancellation =
   operations['cancelPurchaseOrder']['requestBody']['content']['application/json'];
 type PurchaseOrderClose =
   operations['closePurchaseOrder']['requestBody']['content']['application/json'];
+type ReceiptLotQuery = operations['getPurchaseOrderReceiptLot']['parameters']['query'];
+type ReceiptLot =
+  operations['getPurchaseOrderReceiptLot']['responses'][200]['content']['application/json'];
+type PurchaseOrderReceipt =
+  operations['receivePurchaseOrder']['requestBody']['content']['application/json'];
+type PurchaseOrderReceiptResult =
+  operations['receivePurchaseOrder']['responses'][200]['content']['application/json'];
+type ProductPage = operations['listProducts']['responses'][200]['content']['application/json'];
 const ALL = { all: true, branchIds: [], assigned: false, own: false };
 const BRANCH = { all: false, branchIds: [uid(2)], assigned: false, own: false };
 const owner: Me = {
@@ -195,6 +203,31 @@ const partiallyReceivedDetail: OrderDetail = {
   status: 'partially_received',
   version: 11,
 };
+const receiptProduct: ProductPage['items'][number] = {
+  id: approvedDetail.lines[0]!.productId,
+  code: 'VT-NHAN-01',
+  name: 'Dung dịch nhận hàng',
+  kind: 'consumable',
+  category: null,
+  baseUnit: 'chai',
+  status: 'active',
+  archivedAt: null,
+  units: [
+    { id: uid(60), name: 'thùng', factor: '3.000000' },
+    { id: uid(61), name: 'hộp', factor: '0.100000' },
+    { id: uid(62), name: 'kiện', factor: '100.000000' },
+  ],
+  version: 2,
+  createdAt,
+  updatedAt: createdAt,
+};
+const receiptProducts: ProductPage = {
+  items: [
+    { ...receiptProduct, id: uid(47), code: 'VT-KHAC', name: 'Sản phẩm ngoài đơn' },
+    receiptProduct,
+  ],
+  nextCursor: null,
+};
 const inventorySettings: InventorySettings = {
   autoDeductEnabled: false,
   autoDeductEnabledAt: null,
@@ -212,6 +245,8 @@ function setup(
     approve?: (call: Call) => Response | Promise<Response>;
     cancel?: (call: Call) => Response | Promise<Response>;
     close?: (call: Call) => Response | Promise<Response>;
+    receiptLot?: (call: Call) => Response | Promise<Response>;
+    receipt?: (call: Call) => Response | Promise<Response>;
     suppliers?: (call: Call) => Response;
     warehouses?: (call: Call) => Response;
   } = {},
@@ -225,6 +260,7 @@ function setup(
     }
     if (call.path === '/inventory/suppliers')
       return options.suppliers?.(call) ?? json({ items: [supplier], nextCursor: null });
+    if (call.method === 'GET' && call.path === '/inventory/products') return json(receiptProducts);
     if (call.method === 'GET' && call.path === '/inventory/settings')
       return options.settings?.(call) ?? json(inventorySettings);
     if (call.path === '/inventory/purchase-orders')
@@ -235,6 +271,15 @@ function setup(
       return options.cancel?.(call) ?? problem(404, 'NOT_FOUND');
     if (call.method === 'POST' && /^\/inventory\/purchase-orders\/[^/]+\/close$/.test(call.path))
       return options.close?.(call) ?? problem(404, 'NOT_FOUND');
+    if (
+      call.method === 'GET' &&
+      /^\/inventory\/purchase-orders\/[^/]+\/receipt-lot$/.test(call.path)
+    )
+      return (
+        options.receiptLot?.(call) ?? json({ exists: false, expiryDate: null } satisfies ReceiptLot)
+      );
+    if (call.method === 'POST' && /^\/inventory\/purchase-orders\/[^/]+\/receipts$/.test(call.path))
+      return options.receipt?.(call) ?? problem(404, 'NOT_FOUND');
     if (call.path.startsWith('/inventory/purchase-orders/'))
       return options.order?.(call) ?? problem(404, 'NOT_FOUND');
     return problem(404, 'NOT_FOUND');
@@ -1151,4 +1196,765 @@ describe('purchase-order cancellation and closing short', () => {
       },
     );
   });
+});
+
+describe('purchase-order receiving', () => {
+  beforeEach(polyfillDialog);
+
+  const lotCalls = (calls: Call[]) =>
+    calls.filter(
+      (call) =>
+        call.method === 'GET' &&
+        /^\/inventory\/purchase-orders\/[^/]+\/receipt-lot$/.test(call.path),
+    );
+  const receiptCalls = (calls: Call[]) =>
+    calls.filter(
+      (call) =>
+        call.method === 'POST' && /^\/inventory\/purchase-orders\/[^/]+\/receipts$/.test(call.path),
+    );
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+  async function openReceipt(user: ReturnType<typeof userEvent.setup>) {
+    const detail = within(await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+    await user.click(await detail.findByRole('button', { name: /^nhận hàng$/i }));
+    const dialog = within(await screen.findByRole('dialog', { name: /nhận hàng/i }));
+    const unit = await dialog.findByRole('combobox', { name: /^đơn vị/i });
+    await within(unit).findByRole('option', { name: /chai/ });
+    return dialog;
+  }
+
+  function receiptFields(dialog: ReturnType<typeof within>, index = 0) {
+    return {
+      quantity: dialog.getAllByLabelText(/^số lượng/i)[index] as HTMLInputElement,
+      unit: dialog.getAllByRole('combobox', { name: /^đơn vị/i })[index] as HTMLSelectElement,
+      lot: dialog.getAllByRole('textbox', { name: /^số lô/i })[index] as HTMLInputElement,
+      expiry: dialog.getAllByLabelText(/^hạn dùng/i)[index] as HTMLInputElement,
+    };
+  }
+
+  const submitReceipt = (dialog: ReturnType<typeof within>) =>
+    dialog.getByRole('button', { name: /^(xác nhận nhận hàng|nhận hàng|ghi phiếu)$/i });
+  const locked = (input: HTMLInputElement | HTMLTextAreaElement) =>
+    input.disabled || input.readOnly;
+
+  function captureReceiptRequests() {
+    const fetch = globalThis.fetch;
+    const requests: Request[] = [];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (
+        request.method === 'POST' &&
+        /^\/api\/inventory\/purchase-orders\/[^/]+\/receipts$/.test(new URL(request.url).pathname)
+      )
+        requests.push(request.clone());
+      return fetch(request);
+    });
+    return requests;
+  }
+
+  function receiptResult(
+    order: OrderDetail,
+    lines?: PurchaseOrderReceiptResult['document']['lines'],
+  ): PurchaseOrderReceiptResult {
+    const documentLines = lines ?? [
+      {
+        id: uid(81),
+        lineNo: 1,
+        kind: 'receipt' as const,
+        warehouseId: order.warehouseId,
+        productId: receiptProduct.id,
+        enteredQuantity: '0.100',
+        enteredUnit: 'thùng',
+        unitFactor: '3.000000',
+        quantity: '0.300',
+        countedQuantity: null,
+        lotCode: null,
+        expiryDate: null,
+        reversesMovementId: null,
+      },
+    ];
+    return {
+      order,
+      document: {
+        id: uid(80),
+        code: 'PN-261205-NHAN',
+        kind: 'receipt',
+        source: 'purchase_receipt',
+        warehouseId: order.warehouseId,
+        destWarehouseId: null,
+        appointmentId: null,
+        reversesDocumentId: null,
+        reasonCode: null,
+        note: null,
+        createdAt,
+        createdBy: manager.user.id,
+        lines: documentLines,
+      },
+    };
+  }
+
+  it.each([
+    { me: manager, order: approvedDetail, receivingWarehouse: warehouse, remainder: '28.500' },
+    {
+      me: manager,
+      order: partiallyReceivedDetail,
+      receivingWarehouse: warehouse,
+      remainder: '25.250',
+    },
+    {
+      me: owner,
+      order: approvedDetail,
+      receivingWarehouse: { ...warehouse, branchId: null, name: 'Kho tổng' },
+      remainder: '28.500',
+    },
+  ])(
+    'opens $order.status receiving in scope with current units and an exact $remainder base remainder',
+    async ({ me, order, receivingWarehouse, remainder }) => {
+      navigation.search = `id=${order.id}`;
+      const calls = setup({
+        me,
+        order: () => json(order),
+        warehouses: () => json({ items: [receivingWarehouse], nextCursor: null }),
+      });
+      const user = userEvent.setup();
+      renderScreen(<Page />);
+      const dialog = await openReceipt(user);
+      const fields = receiptFields(dialog);
+      await within(fields.unit).findByRole('option', { name: /thùng/ });
+      expect(within(fields.unit).getByRole('option', { name: /chai/ })).toBeTruthy();
+      expect(within(fields.unit).getByRole('option', { name: /hộp/ })).toBeTruthy();
+      expect(
+        dialog.getByText(new RegExp(`${remainder.replace('.', '[.,]')}\\s*chai`)),
+      ).toBeTruthy();
+      await user.selectOptions(fields.unit, 'thùng');
+      fireEvent.change(fields.quantity, { target: { value: '0,100' } });
+      expect(await dialog.findByText(/=\s*0[.,]300\s*chai/)).toBeTruthy();
+      const detail = within(screen.getByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+      expect(detail.getByText('4.000')).toBeTruthy();
+      expect(lotCalls(calls)).toHaveLength(0);
+      expect(writeCalls(calls)).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    { name: 'draft', me: manager, order: draftDetail, receivingWarehouse: warehouse },
+    {
+      name: 'completed',
+      me: manager,
+      order: { ...approvedDetail, ...orders[3]!, lines: approvedDetail.lines },
+      receivingWarehouse: warehouse,
+    },
+    {
+      name: 'cancelled',
+      me: manager,
+      order: { ...approvedDetail, ...orders[4]!, lines: approvedDetail.lines },
+      receivingWarehouse: warehouse,
+    },
+    { name: 'view-only', me: viewer, order: approvedDetail, receivingWarehouse: warehouse },
+    {
+      name: 'other-branch manager',
+      me: {
+        ...manager,
+        permissions: {
+          'inventory.view': ALL,
+          'inventory.manage': { ...BRANCH, branchIds: [uid(3)] },
+        },
+      } satisfies Me,
+      order: partiallyReceivedDetail,
+      receivingWarehouse: warehouse,
+    },
+    {
+      name: 'branch manager at a central receiving warehouse',
+      me: manager,
+      order: approvedDetail,
+      receivingWarehouse: { ...warehouse, branchId: null, name: 'Kho tổng' },
+    },
+  ])(
+    'has no receive control, lookup or write for $name',
+    async ({ me, order, receivingWarehouse }) => {
+      navigation.search = `id=${order.id}`;
+      const calls = setup({
+        me,
+        order: () => json(order),
+        warehouses: () => json({ items: [receivingWarehouse], nextCursor: null }),
+      });
+      renderScreen(<Page />);
+      const detail = within(await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+      await detail.findByRole('heading', { name: order.code });
+      await screen.findByRole('option', { name: receivingWarehouse.name });
+      expect(detail.queryByRole('button', { name: /nhận hàng/i })).toBeNull();
+      expect(screen.queryByRole('dialog', { name: /nhận hàng/i })).toBeNull();
+      expect(lotCalls(calls)).toHaveLength(0);
+      expect(writeCalls(calls)).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    {
+      name: 'existing dated lot',
+      result: { exists: true, expiryDate: '2027-06-30' },
+      isLocked: true,
+    },
+    {
+      name: 'existing lot without expiry',
+      result: { exists: true, expiryDate: null },
+      isLocked: true,
+    },
+    { name: 'absent lot', result: { exists: false, expiryDate: null }, isLocked: false },
+  ] satisfies { name: string; result: ReceiptLot; isLocked: boolean }[])(
+    'looks up the exact selected order/product/code and handles an $name',
+    async ({ result, isLocked }) => {
+      const order = partiallyReceivedDetail;
+      const lotCode = '  Lo-AbC /+  ';
+      navigation.search = `id=${order.id}`;
+      const calls = setup({
+        me: manager,
+        order: () => json(order),
+        receiptLot: () => json(result),
+      });
+      const user = userEvent.setup();
+      renderScreen(<Page />);
+      const dialog = await openReceipt(user);
+      const fields = receiptFields(dialog);
+      await within(fields.unit).findByRole('option', { name: /chai/ });
+      fireEvent.change(fields.lot, { target: { value: '   ' } });
+      fireEvent.blur(fields.lot);
+      fireEvent.change(fields.lot, { target: { value: '' } });
+      fireEvent.blur(fields.lot);
+      expect(lotCalls(calls)).toHaveLength(0);
+      fireEvent.change(fields.lot, { target: { value: lotCode } });
+      fireEvent.blur(fields.lot);
+      await waitFor(() => expect(lotCalls(calls)).toHaveLength(1));
+      expect(lotCalls(calls)[0]).toMatchObject({
+        method: 'GET',
+        path: `/inventory/purchase-orders/${order.id}/receipt-lot`,
+        body: {},
+      });
+      expect(Object.fromEntries(new URLSearchParams(lotCalls(calls)[0]!.search))).toEqual({
+        productId: order.lines[0]!.productId,
+        lotCode,
+      } satisfies ReceiptLotQuery);
+      await waitFor(() => {
+        expect(fields.expiry.value).toBe(result.expiryDate ?? '');
+        expect(locked(fields.expiry)).toBe(isLocked);
+      });
+      expect(fields.lot.value).toBe(lotCode);
+      if (!isLocked) {
+        fireEvent.change(fields.expiry, { target: { value: '2028-02-29' } });
+        expect(fields.expiry.value).toBe('2028-02-29');
+      }
+      expect(calls.some((call) => call.path.startsWith('/inventory/stock'))).toBe(false);
+      expect(writeCalls(calls)).toHaveLength(0);
+    },
+  );
+
+  it('ignores a late lookup after the row code changes and retains the new editable expiry', async () => {
+    navigation.search = `id=${approvedDetail.id}`;
+    let release!: (response: Response) => void;
+    const calls = setup({
+      me: manager,
+      order: () => json(approvedDetail),
+      receiptLot: (call) =>
+        new URLSearchParams(call.search).get('lotCode') === 'OLD'
+          ? new Promise<Response>((resolve) => {
+              release = resolve;
+            })
+          : json({ exists: false, expiryDate: null } satisfies ReceiptLot),
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    const dialog = await openReceipt(user);
+    const fields = receiptFields(dialog);
+    await user.selectOptions(fields.unit, 'thùng');
+    fireEvent.change(fields.quantity, { target: { value: '0,100' } });
+    fireEvent.change(fields.lot, { target: { value: 'OLD' } });
+    fireEvent.blur(fields.lot);
+    await waitFor(() => expect(lotCalls(calls)).toHaveLength(1));
+    await user.click(submitReceipt(dialog));
+    expect(writeCalls(calls)).toHaveLength(0);
+    fireEvent.change(fields.lot, { target: { value: 'new' } });
+    fireEvent.blur(fields.lot);
+    await waitFor(() => expect(lotCalls(calls)).toHaveLength(2));
+    await waitFor(() => expect(locked(fields.expiry)).toBe(false));
+    fireEvent.change(fields.expiry, { target: { value: '2028-02-29' } });
+    await act(async () =>
+      release(json({ exists: true, expiryDate: '2027-01-01' } satisfies ReceiptLot)),
+    );
+    expect(fields.lot.value).toBe('new');
+    expect(fields.expiry.value).toBe('2028-02-29');
+    expect(locked(fields.expiry)).toBe(false);
+    expect(writeCalls(calls)).toHaveLength(0);
+  });
+
+  it('ignores a late lookup for another order even when product and exact code match', async () => {
+    navigation.search = `id=${approvedDetail.id}`;
+    let release!: (response: Response) => void;
+    const calls = setup({
+      me: manager,
+      order: (call) =>
+        json(call.path.endsWith(approvedDetail.id) ? approvedDetail : partiallyReceivedDetail),
+      receiptLot: (call) =>
+        call.path === `/inventory/purchase-orders/${approvedDetail.id}/receipt-lot`
+          ? new Promise<Response>((resolve) => {
+              release = resolve;
+            })
+          : json({ exists: false, expiryDate: null } satisfies ReceiptLot),
+    });
+    const user = userEvent.setup();
+    renderScreen(<ReopenablePurchaseOrderPage />);
+    const firstDialog = await openReceipt(user);
+    fireEvent.change(receiptFields(firstDialog).lot, { target: { value: 'SAME' } });
+    fireEvent.blur(receiptFields(firstDialog).lot);
+    await waitFor(() => expect(lotCalls(calls)).toHaveLength(1));
+    await user.click(screen.getByRole('button', { name: 'Close selected purchase order' }));
+    navigation.search = `id=${partiallyReceivedDetail.id}`;
+    await user.click(await screen.findByRole('button', { name: 'Reopen selected purchase order' }));
+    const nextDialog = await openReceipt(user);
+    const fields = receiptFields(nextDialog);
+    fireEvent.change(fields.lot, { target: { value: 'SAME' } });
+    fireEvent.blur(fields.lot);
+    await waitFor(() => expect(lotCalls(calls)).toHaveLength(2));
+    expect(lotCalls(calls)[1]!.path).toBe(
+      `/inventory/purchase-orders/${partiallyReceivedDetail.id}/receipt-lot`,
+    );
+    await waitFor(() => expect(locked(fields.expiry)).toBe(false));
+    fireEvent.change(fields.expiry, { target: { value: '2028-02-29' } });
+    await act(async () =>
+      release(json({ exists: true, expiryDate: '2027-01-01' } satisfies ReceiptLot)),
+    );
+    expect(fields.expiry.value).toBe('2028-02-29');
+    expect(locked(fields.expiry)).toBe(false);
+    expect(writeCalls(calls)).toHaveLength(0);
+  });
+
+  it('posts split lots for one order line with decimal strings, a valid key, and refreshes detail and list', async () => {
+    const order = partiallyReceivedDetail;
+    navigation.search = `id=${order.id}`;
+    const firstLot = '  Lo-AbC /+  ';
+    const secondLot = '  lo-abc /+  ';
+    const note = 'Nhận hai lô:  giữ nguyên mã và đơn vị.';
+    const received: OrderDetail = {
+      ...order,
+      version: order.version + 1,
+      lines: order.lines.map((line) => ({ ...line, receivedQuantity: '4.150' })),
+    };
+    let currentDetail = order;
+    let release!: (response: Response) => void;
+    const calls = setup({
+      me: manager,
+      list: () => json({ items: [currentDetail], nextCursor: null } satisfies OrderPage),
+      order: () => json(currentDetail),
+      receiptLot: (call) =>
+        json({
+          exists: new URLSearchParams(call.search).get('lotCode') === firstLot,
+          expiryDate:
+            new URLSearchParams(call.search).get('lotCode') === firstLot ? '2027-06-30' : null,
+        } satisfies ReceiptLot),
+      receipt: () =>
+        new Promise<Response>((resolve) => {
+          release = resolve;
+        }),
+    });
+    const requests = captureReceiptRequests();
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    const dialog = await openReceipt(user);
+    const first = receiptFields(dialog);
+    await user.selectOptions(first.unit, 'thùng');
+    fireEvent.change(first.quantity, { target: { value: '0,100' } });
+    fireEvent.change(first.lot, { target: { value: firstLot } });
+    fireEvent.blur(first.lot);
+    await waitFor(() => expect(first.expiry.value).toBe('2027-06-30'));
+    await user.click(dialog.getByRole('button', { name: /thêm (dòng|lô)/i }));
+    const second = receiptFields(dialog, 1);
+    await user.selectOptions(second.unit, 'thùng');
+    fireEvent.change(second.quantity, { target: { value: '0,200' } });
+    fireEvent.change(second.lot, { target: { value: secondLot } });
+    fireEvent.blur(second.lot);
+    await waitFor(() => expect(lotCalls(calls)).toHaveLength(2));
+    await waitFor(() => expect(locked(second.expiry)).toBe(false));
+    fireEvent.change(second.expiry, { target: { value: '2028-02-29' } });
+    await user.type(dialog.getByRole('textbox', { name: /ghi chú/i }), note);
+    expect(dialog.getByText(/=\s*0[.,]300\s*chai/)).toBeTruthy();
+    expect(dialog.getByText(/=\s*0[.,]600\s*chai/)).toBeTruthy();
+    const body: PurchaseOrderReceipt = {
+      lines: [
+        {
+          lineId: order.lines[0]!.id,
+          enteredUnit: 'thùng',
+          enteredQuantity: '0.100',
+          lotCode: firstLot,
+          expiryDate: '2027-06-30',
+        },
+        {
+          lineId: order.lines[0]!.id,
+          enteredUnit: 'thùng',
+          enteredQuantity: '0.200',
+          lotCode: secondLot,
+          expiryDate: '2028-02-29',
+        },
+      ],
+      note,
+    };
+    const confirm = submitReceipt(dialog);
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(receiptCalls(calls)).toHaveLength(1));
+    expect(writeCalls(calls)).toEqual([
+      { method: 'POST', path: `/inventory/purchase-orders/${order.id}/receipts`, search: '', body },
+    ]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.headers.get('Idempotency-Key')).toMatch(uuid);
+    expect(await requests[0]!.json()).toEqual(body);
+    expect(detailCalls(calls, order.id)).toHaveLength(1);
+    expect(listCalls(calls)).toHaveLength(1);
+
+    currentDetail = received;
+    const movements = body.lines.map((line, index) => ({
+      id: uid(81 + index),
+      lineNo: index + 1,
+      kind: 'receipt' as const,
+      warehouseId: order.warehouseId,
+      productId: order.lines[0]!.productId,
+      enteredQuantity: line.enteredQuantity,
+      enteredUnit: line.enteredUnit,
+      unitFactor: '3.000000',
+      quantity: index === 0 ? '0.300' : '0.600',
+      countedQuantity: null,
+      lotCode: line.lotCode!,
+      expiryDate: line.expiryDate!,
+      reversesMovementId: null,
+    }));
+    const result = receiptResult(received, movements);
+    result.document.note = note;
+    await act(async () => release(json(result, 201)));
+    await waitFor(() => {
+      expect(detailCalls(calls, order.id)).toHaveLength(2);
+      expect(listCalls(calls)).toHaveLength(2);
+    });
+    const detail = within(screen.getByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+    expect(await detail.findByText('4.150')).toBeTruthy();
+    expect(detail.getByText('Nhận một phần')).toBeTruthy();
+    expect(within(orderList()).getByText('Nhận một phần')).toBeTruthy();
+    expect((await screen.findAllByText(/PN-261205-NHAN/)).length).toBeGreaterThan(0);
+    expect(writeCalls(calls)).toHaveLength(1);
+  });
+
+  it.each([
+    { name: 'zero', quantity: '0', unit: 'thùng' },
+    { name: 'four decimal places', quantity: '0,1001', unit: 'thùng' },
+    { name: 'inexact base precision', quantity: '0,011', unit: 'hộp' },
+    { name: 'over-receipt by 0.001 base units', quantity: '8,417', unit: 'thùng' },
+  ])(
+    'rejects $name locally and allows a corrected decimal quantity',
+    async ({ quantity, unit }) => {
+      navigation.search = `id=${partiallyReceivedDetail.id}`;
+      const calls = setup({
+        me: manager,
+        order: () => json(partiallyReceivedDetail),
+        receipt: () => problem(409, 'RECEIVE_EXCEEDS_ORDERED'),
+      });
+      const user = userEvent.setup();
+      renderScreen(<Page />);
+      const dialog = await openReceipt(user);
+      const fields = receiptFields(dialog);
+      await user.selectOptions(fields.unit, unit);
+      fireEvent.change(fields.quantity, { target: { value: quantity } });
+      await user.click(submitReceipt(dialog));
+      expect((await dialog.findAllByRole('alert')).length).toBeGreaterThan(0);
+      expect(writeCalls(calls)).toHaveLength(0);
+      await user.selectOptions(fields.unit, 'thùng');
+      fireEvent.change(fields.quantity, { target: { value: '6,500' } });
+      await user.click(submitReceipt(dialog));
+      await waitFor(() => expect(receiptCalls(calls)).toHaveLength(1));
+      expect(receiptCalls(calls)[0]!.body).toEqual({
+        lines: [
+          {
+            lineId: partiallyReceivedDetail.lines[0]!.id,
+            enteredUnit: 'thùng',
+            enteredQuantity: '6.500',
+          },
+        ],
+      } satisfies PurchaseOrderReceipt);
+    },
+  );
+
+  it('rejects combined split-lot overage by 0.001 even when each row fits the remainder', async () => {
+    const order = partiallyReceivedDetail;
+    navigation.search = `id=${order.id}`;
+    const calls = setup({
+      me: manager,
+      order: () => json(order),
+      receiptLot: () => json({ exists: true, expiryDate: null } satisfies ReceiptLot),
+      receipt: () => problem(409, 'RECEIVE_EXCEEDS_ORDERED'),
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    const dialog = await openReceipt(user);
+    const first = receiptFields(dialog);
+    await user.selectOptions(first.unit, 'thùng');
+    fireEvent.change(first.quantity, { target: { value: '8,000' } });
+    fireEvent.change(first.lot, { target: { value: 'SPLIT-A' } });
+    fireEvent.blur(first.lot);
+    await waitFor(() => expect(locked(first.expiry)).toBe(true));
+    await user.click(dialog.getByRole('button', { name: /thêm (dòng|lô)/i }));
+    const second = receiptFields(dialog, 1);
+    await user.selectOptions(second.unit, 'thùng');
+    fireEvent.change(second.quantity, { target: { value: '0,417' } });
+    fireEvent.change(second.lot, { target: { value: 'SPLIT-B' } });
+    fireEvent.blur(second.lot);
+    await waitFor(() => expect(locked(second.expiry)).toBe(true));
+    await user.click(submitReceipt(dialog));
+    expect((await dialog.findAllByRole('alert')).length).toBeGreaterThan(0);
+    expect(writeCalls(calls)).toHaveLength(0);
+    fireEvent.change(second.quantity, { target: { value: '0,416' } });
+    await user.click(submitReceipt(dialog));
+    await waitFor(() => expect(receiptCalls(calls)).toHaveLength(1));
+    expect(receiptCalls(calls)[0]!.body).toEqual({
+      lines: [
+        {
+          lineId: order.lines[0]!.id,
+          enteredUnit: 'thùng',
+          enteredQuantity: '8.000',
+          lotCode: 'SPLIT-A',
+        },
+        {
+          lineId: order.lines[0]!.id,
+          enteredUnit: 'thùng',
+          enteredQuantity: '0.416',
+          lotCode: 'SPLIT-B',
+        },
+      ],
+    } satisfies PurchaseOrderReceipt);
+  });
+
+  it('rejects duplicate product/lot pairs but accepts case-sensitive distinct lot codes on one line', async () => {
+    const order = approvedDetail;
+    navigation.search = `id=${order.id}`;
+    const calls = setup({
+      me: manager,
+      order: () => json(order),
+      receiptLot: () => json({ exists: true, expiryDate: null } satisfies ReceiptLot),
+      receipt: () => problem(409, 'LOT_EXPIRY_MISMATCH'),
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    const dialog = await openReceipt(user);
+    const first = receiptFields(dialog);
+    await user.selectOptions(first.unit, 'thùng');
+    fireEvent.change(first.quantity, { target: { value: '0,100' } });
+    fireEvent.change(first.lot, { target: { value: 'LOT-A' } });
+    fireEvent.blur(first.lot);
+    await waitFor(() => expect(locked(first.expiry)).toBe(true));
+    await user.click(dialog.getByRole('button', { name: /thêm (dòng|lô)/i }));
+    const second = receiptFields(dialog, 1);
+    await user.selectOptions(second.unit, 'thùng');
+    fireEvent.change(second.quantity, { target: { value: '0,200' } });
+    fireEvent.change(second.lot, { target: { value: 'LOT-A' } });
+    fireEvent.blur(second.lot);
+    await waitFor(() => expect(locked(second.expiry)).toBe(true));
+    await user.click(submitReceipt(dialog));
+    expect((await dialog.findAllByRole('alert')).length).toBeGreaterThan(0);
+    expect(writeCalls(calls)).toHaveLength(0);
+    fireEvent.change(second.lot, { target: { value: 'lot-a' } });
+    fireEvent.blur(second.lot);
+    await waitFor(() =>
+      expect(
+        lotCalls(calls).some((call) => new URLSearchParams(call.search).get('lotCode') === 'lot-a'),
+      ).toBe(true),
+    );
+    await waitFor(() => expect(locked(second.expiry)).toBe(true));
+    await user.click(submitReceipt(dialog));
+    await waitFor(() => expect(receiptCalls(calls)).toHaveLength(1));
+    expect(receiptCalls(calls)[0]!.body).toEqual({
+      lines: [
+        {
+          lineId: order.lines[0]!.id,
+          enteredUnit: 'thùng',
+          enteredQuantity: '0.100',
+          lotCode: 'LOT-A',
+        },
+        {
+          lineId: order.lines[0]!.id,
+          enteredUnit: 'thùng',
+          enteredQuantity: '0.200',
+          lotCode: 'lot-a',
+        },
+      ],
+    } satisfies PurchaseOrderReceipt);
+    expect(first.quantity.value).toBe('0,100');
+    expect(second.quantity.value).toBe('0,200');
+    expect(second.lot.value).toBe('lot-a');
+  });
+
+  it('rejects expiry without a lot and sends it only after an exact absent-lot lookup', async () => {
+    const order = approvedDetail;
+    navigation.search = `id=${order.id}`;
+    const calls = setup({
+      me: manager,
+      order: () => json(order),
+      receipt: () => problem(409, 'LOT_EXPIRY_MISMATCH'),
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    const dialog = await openReceipt(user);
+    const fields = receiptFields(dialog);
+    await user.selectOptions(fields.unit, 'thùng');
+    fireEvent.change(fields.quantity, { target: { value: '0,100' } });
+    fireEvent.change(fields.expiry, { target: { value: '2028-02-29' } });
+    await user.click(submitReceipt(dialog));
+    expect((await dialog.findAllByRole('alert')).length).toBeGreaterThan(0);
+    expect(lotCalls(calls)).toHaveLength(0);
+    expect(writeCalls(calls)).toHaveLength(0);
+    fireEvent.change(fields.lot, { target: { value: 'NEW-LOT' } });
+    fireEvent.blur(fields.lot);
+    await waitFor(() => expect(lotCalls(calls)).toHaveLength(1));
+    await waitFor(() => expect(locked(fields.expiry)).toBe(false));
+    fireEvent.change(fields.expiry, { target: { value: '2028-02-29' } });
+    await user.click(submitReceipt(dialog));
+    await waitFor(() => expect(receiptCalls(calls)).toHaveLength(1));
+    expect(receiptCalls(calls)[0]!.body).toEqual({
+      lines: [
+        {
+          lineId: order.lines[0]!.id,
+          enteredUnit: 'thùng',
+          enteredQuantity: '0.100',
+          lotCode: 'NEW-LOT',
+          expiryDate: '2028-02-29',
+        },
+      ],
+    } satisfies PurchaseOrderReceipt);
+  });
+
+  it('converts 0.290 of a current factor-100 unit exactly and permits receiving the full 29.000 remainder', async () => {
+    const order: OrderDetail = {
+      ...approvedDetail,
+      lines: approvedDetail.lines.map((line) => ({
+        ...line,
+        orderedEnteredQuantity: '7.250',
+        orderedQuantity: '29.000',
+      })),
+    };
+    navigation.search = `id=${order.id}`;
+    const calls = setup({
+      me: manager,
+      order: () => json(order),
+      receipt: () => problem(409, 'RECEIVE_EXCEEDS_ORDERED'),
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    const dialog = await openReceipt(user);
+    const fields = receiptFields(dialog);
+    await user.selectOptions(fields.unit, 'kiện');
+    fireEvent.change(fields.quantity, { target: { value: '0,290' } });
+    expect(await dialog.findByText(/=\s*29[.,]000\s*chai/)).toBeTruthy();
+    await user.click(submitReceipt(dialog));
+    await waitFor(() => expect(receiptCalls(calls)).toHaveLength(1));
+    expect(receiptCalls(calls)[0]!.body).toEqual({
+      lines: [{ lineId: order.lines[0]!.id, enteredUnit: 'kiện', enteredQuantity: '0.290' }],
+    } satisfies PurchaseOrderReceipt);
+  });
+
+  it.each(['network', '503'] as const)(
+    'freezes an uncertain %s body/key and edits, never auto-replays, and explicitly retries the same pair',
+    async (failure) => {
+      const order = approvedDetail;
+      navigation.search = `id=${order.id}`;
+      const received: OrderDetail = {
+        ...order,
+        status: 'partially_received',
+        version: order.version + 1,
+        lines: order.lines.map((line) => ({ ...line, receivedQuantity: '0.300' })),
+      };
+      let currentDetail = order;
+      let attempts = 0;
+      let release!: (response: Response) => void;
+      const calls = setup({
+        me: manager,
+        order: () => json(currentDetail),
+        receipt: () => {
+          attempts += 1;
+          if (attempts === 1) {
+            if (failure === 'network') throw new TypeError('Failed to fetch');
+            return problem(503, 'SERVICE_UNAVAILABLE');
+          }
+          return new Promise<Response>((resolve) => {
+            release = resolve;
+          });
+        },
+      });
+      const requests = captureReceiptRequests();
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: 3, retryDelay: 0 } },
+      });
+      const user = userEvent.setup();
+      renderScreen(<Page />, client);
+      const dialog = await openReceipt(user);
+      const fields = receiptFields(dialog);
+      await user.selectOptions(fields.unit, 'thùng');
+      fireEvent.change(fields.quantity, { target: { value: '0,100' } });
+      const note = dialog.getByRole('textbox', { name: /ghi chú/i }) as HTMLTextAreaElement;
+      await user.type(note, 'Giữ nguyên phiếu khi chưa rõ kết quả.');
+      await user.click(submitReceipt(dialog));
+      await dialog.findByRole('alert');
+      expect(receiptCalls(calls)).toHaveLength(1);
+      expect(requests).toHaveLength(1);
+      const originalBody = await requests[0]!.text();
+      const originalKey = requests[0]!.headers.get('Idempotency-Key');
+      expect(originalKey).toMatch(uuid);
+      expect(JSON.parse(originalBody)).toEqual({
+        lines: [{ lineId: order.lines[0]!.id, enteredUnit: 'thùng', enteredQuantity: '0.100' }],
+        note: 'Giữ nguyên phiếu khi chưa rõ kết quả.',
+      } satisfies PurchaseOrderReceipt);
+      expect(locked(fields.quantity)).toBe(true);
+      expect(fields.unit.disabled).toBe(true);
+      expect(locked(fields.lot)).toBe(true);
+      expect(locked(fields.expiry)).toBe(true);
+      expect(locked(note)).toBe(true);
+      const add = dialog.getByRole('button', { name: /thêm (dòng|lô)/i });
+      expect(
+        (add as HTMLButtonElement).disabled || add.getAttribute('aria-disabled') === 'true',
+      ).toBe(true);
+      await user.type(fields.quantity, '999');
+      await user.type(note, ' thay đổi');
+      expect(fields.quantity.value).toBe('0,100');
+      expect(note.value).toBe('Giữ nguyên phiếu khi chưa rõ kết quả.');
+      await user.click(add);
+      for (const remove of dialog.queryAllByRole('button', { name: /^xóa (dòng|lô)/i })) {
+        expect(
+          (remove as HTMLButtonElement).disabled || remove.getAttribute('aria-disabled') === 'true',
+        ).toBe(true);
+        await user.click(remove);
+      }
+      expect(dialog.getAllByRole('textbox', { name: /^số lượng/i })).toHaveLength(1);
+
+      const previousReads = detailCalls(calls, order.id).length;
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: PURCHASE_ORDERS_KEY });
+        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event('online'));
+      });
+      await waitFor(() =>
+        expect(detailCalls(calls, order.id).length).toBeGreaterThan(previousReads),
+      );
+      expect(receiptCalls(calls)).toHaveLength(1);
+      expect(locked(fields.quantity)).toBe(true);
+      expect(note.value).toBe('Giữ nguyên phiếu khi chưa rõ kết quả.');
+      const retry = dialog.getByRole('button', { name: /thử lại/i });
+      fireEvent.click(retry);
+      fireEvent.click(retry);
+      await waitFor(() => expect(receiptCalls(calls)).toHaveLength(2));
+      expect(requests).toHaveLength(2);
+      expect(requests[1]!.headers.get('Idempotency-Key')).toBe(originalKey);
+      expect(await requests[1]!.text()).toBe(originalBody);
+      expect(receiptCalls(calls)[1]).toEqual(receiptCalls(calls)[0]);
+      currentDetail = received;
+      const result = receiptResult(received);
+      result.document.note = 'Giữ nguyên phiếu khi chưa rõ kết quả.';
+      await act(async () => release(json(result)));
+      const detail = within(screen.getByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+      expect(await detail.findByText('0.300')).toBeTruthy();
+      expect(writeCalls(calls)).toHaveLength(2);
+    },
+  );
 });

@@ -35,6 +35,7 @@ import { INVENTORY_AVAILABILITY_QUERY_KEY } from '@/lib/inventory/queries';
 import { useSuppliers } from '@/lib/inventory/suppliers';
 import { useWarehouses, type Warehouse } from '@/lib/inventory/warehouses';
 import { InventoryFrame } from './inventory-frame';
+import { PurchaseOrderReceiptDialog } from './purchase-order-receipt-dialog';
 
 const statuses: PurchaseOrderStatus[] = [
   'draft',
@@ -430,6 +431,14 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
               ) : null}
               <PurchaseOrderReasonActions
                 key={`actions-${selectedDetail.id.toLowerCase()}`}
+                me={me}
+                generation={generation}
+                order={selectedDetail}
+                refreshing={detail.isFetching}
+                warehouse={selectedWarehouse}
+              />
+              <PurchaseOrderReceiptDialog
+                key={`receipt-${generation}-${selectedDetail.id.toLowerCase()}`}
                 me={me}
                 generation={generation}
                 order={selectedDetail}
