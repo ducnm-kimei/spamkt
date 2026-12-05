@@ -33,11 +33,24 @@ export const STAFF_TABS: readonly NavTab[] = [
 
 export const INVENTORY_TABS: readonly NavTab[] = [
   { key: 'products', href: '/kho/san-pham' },
+  { key: 'norms', href: '/kho/dinh-muc' },
   { key: 'stock', href: '/kho/ton' },
   { key: 'documents', href: '/kho/phieu' },
+  { key: 'purchaseOrders', href: '/kho/don-dat-hang' },
   { key: 'suppliers', href: '/kho/nha-cung-cap' },
+  { key: 'alerts', href: '/kho/canh-bao' },
   { key: 'warehouses', href: '/kho/cai-dat' },
 ];
+
+const inventoryReaderKeys = new Set(['products', 'stock', 'documents', 'alerts']);
+
+export function visibleInventoryTabs(me: Pick<Me, 'permissions'>): readonly NavTab[] {
+  const manage = me.permissions['inventory.manage'];
+  if (manage && (manage.all || manage.branchIds.length > 0)) return INVENTORY_TABS;
+  const view = me.permissions['inventory.view'];
+  if (!view || !(view.all || view.branchIds.length > 0 || view.own || view.assigned)) return [];
+  return INVENTORY_TABS.filter((tab) => inventoryReaderKeys.has(tab.key));
+}
 
 export const visibleTabs = (tabs: readonly NavTab[], me: Pick<Me, 'permissions'>) =>
   tabs.filter((tab) => tab.permission === undefined || can(me, tab.permission));
