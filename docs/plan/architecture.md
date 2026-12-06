@@ -163,3 +163,15 @@ Mỗi dòng là một quyết định. Khi cần đổi, thêm file `adr/NNNN-<t
 | 10 | OpenAPI sinh từ code (`@nestjs/swagger`), client TS bằng `openapi-typescript` + `openapi-fetch` | Một nguồn sự thật, CI kiểm lệch | Spec viết tay trước |
 | 11 | Vitest cho mọi package; test tích hợp dùng Postgres/Redis của Compose | Nhanh, cùng cấu hình ESM | Jest, testcontainers |
 | 12 | Mọi lệnh chạy trong Docker qua `make` | Máy host không cần toolchain; agent chạy trong worktree với cổng riêng | Cài Node trên host |
+| 13 | App khách hàng là PWA riêng `apps/customer-web` ở `/khach/` trên subdomain tenant, phiên khách tách khỏi nhân viên, kênh `app` trong `MessagingChannel` — chi tiết [ADR 0002](adr/0002-customer-app.md) | Chủ dự án chốt làm app khách ở Phase 1 (D1–D12, `decisions/2026-12-05-customer-app.md`); tách bundle, SW, phiên của hai đối tượng | Gộp vào `apps/web`; subdomain riêng cho khách; OTP SMS |
+
+## 9. App khách hàng (S10)
+
+Quyết định phạm vi: [`decisions/2026-12-05-customer-app.md`](decisions/2026-12-05-customer-app.md) (D1–D12, chủ dự án 05/12/2026). Kiến trúc: [ADR 0002](adr/0002-customer-app.md). Tóm tắt:
+
+- **Thành phần mới:** `apps/customer-web` (Next.js, `basePath: '/khach'`, service Compose `customer-web`), Caddy chuyển `/khach*` tới đó; `apps/api` thêm module `portal` (API công khai `/api/portal/public/*`, API khách `/api/portal/me/*`, đăng nhập `/api/portal/auth/*`) và cài đặt `MessagingChannel` loại `app` trong `modules/channel/app` (không qua `apps/zalo-gateway`).
+- **Tenant theo Host** như mọi request; không nhận spa ID từ client. Mọi truy vấn của khách chạy trong `withTenant` **và** lọc theo `customer_id` của phiên khách.
+- **Luồng đăng nhập:** khách nhập SĐT → (nếu khớp khách có hội thoại Zalo) tin hệ thống chứa link một lần vào hàng đợi `send-<tài khoản Zalo>` ưu tiên thấp hơn chat tay → khách bấm link → phiên 90 ngày (cookie `spa_portal`, `Path=/api/portal`). Phản hồi không lộ SĐT có trong CRM.
+- **Tin app:** khách gửi → ghi `messages` + outbox `message.received` cùng transaction → hộp chat nhân viên như Zalo; nhân viên trả lời → hàng đợi `send-<tài khoản app>` → `AppChannel` → push khách.
+- **Sự kiện:** `appointment.completed` thêm handler trừ buổi gói liệu trình (ghép cùng handler campaign và kho); thông báo lịch cho khách qua Web Push khách (bảng đăng ký riêng).
+- **Hai service worker cùng nguồn gốc:** nhân viên phạm vi `/` bỏ qua `/khach*`; khách phạm vi `/khach/`, không cache API/dữ liệu da.

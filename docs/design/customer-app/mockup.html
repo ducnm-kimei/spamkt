@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head><!-- frame-runtime --><!-- /frame-runtime -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>spamkt — App Khách Hàng</title>
+<meta name="theme-color" content="#963b67">
+<style>
+  :root{
+    --brand:#b6457f;
+    --brand-deep:#7e2d57;
+    --brand-soft:#fbeef5;
+    --brand-softer:#f6e3ee;
+    --ink:#2a1a24;
+    --ink-muted:#8a7681;
+    --line:#efe2ea;
+    --surface:#ffffff;
+    --bg:#f7eef3;
+    --success:#1f9d6b;
+    --success-soft:#e5f6ee;
+    --warning:#d08700;
+    --warning-soft:#fdf3dd;
+    --gold:#c79a3b;
+    --shadow:0 10px 30px rgba(126,45,87,.10);
+    --radius:18px;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    background:linear-gradient(160deg,#e8c9dc,#d7b3cb 40%,#c99ebb);
+    color:var(--ink);
+    display:flex;align-items:center;justify-content:center;
+    min-height:100%;
+  }
+  /* Phone frame on desktop; full-bleed on mobile */
+  .phone{
+    position:relative;width:420px;max-width:100vw;height:900px;max-height:100vh;
+    background:var(--bg);overflow:hidden;display:flex;flex-direction:column;
+    box-shadow:0 30px 80px rgba(60,20,45,.35);
+    border-radius:38px;border:10px solid #1b1016;
+  }
+  @media (max-width:440px){
+    body{background:var(--bg)}
+    .phone{width:100vw;height:100vh;max-height:none;border:0;border-radius:0}
+  }
+
+  /* Status bar */
+  .statusbar{display:flex;justify-content:space-between;align-items:center;
+    padding:10px 22px 4px;font-size:13px;font-weight:600;color:var(--ink);
+    background:var(--brand-soft)}
+  .statusbar .dots{display:flex;gap:4px;align-items:center}
+  .statusbar .bars{display:flex;gap:2px;align-items:flex-end;height:11px}
+  .statusbar .bars i{width:3px;background:var(--ink);border-radius:1px}
+  .batt{width:22px;height:11px;border:1.5px solid var(--ink);border-radius:3px;position:relative;padding:1.5px}
+  .batt::after{content:"";position:absolute;right:-3px;top:3px;width:2px;height:5px;background:var(--ink);border-radius:0 1px 1px 0}
+  .batt i{display:block;height:100%;width:72%;background:var(--ink);border-radius:1px}
+
+  .scroll{flex:1;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch}
+  .scroll::-webkit-scrollbar{width:0}
+
+  /* App header */
+  .appbar{position:sticky;top:0;z-index:20;background:var(--brand-soft);
+    padding:6px 18px 14px;display:flex;align-items:center;gap:12px;
+    border-bottom:1px solid var(--line)}
+  .appbar h1{font-size:19px;margin:0;font-weight:700;letter-spacing:-.2px}
+  .appbar .back{width:34px;height:34px;border-radius:50%;border:none;background:#fff;
+    display:grid;place-items:center;cursor:pointer;box-shadow:var(--shadow);color:var(--brand-deep);font-size:18px;flex:none}
+  .appbar .sub{font-size:12px;color:var(--ink-muted);margin-top:2px}
+
+  .pad{padding:16px 18px 24px}
+  .card{background:var(--surface);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px;margin-bottom:14px}
+
+  /* HOME */
+  .hero{background:linear-gradient(135deg,var(--brand),var(--brand-deep));
+    color:#fff;border-radius:24px;padding:18px;box-shadow:var(--shadow);position:relative;overflow:hidden}
+  .hero::after{content:"";position:absolute;right:-40px;top:-40px;width:160px;height:160px;
+    background:rgba(255,255,255,.12);border-radius:50%}
+  .hero .row{display:flex;align-items:center;gap:12px;position:relative}
+  .avatar{width:52px;height:52px;border-radius:50%;background:#fff;color:var(--brand-deep);
+    display:grid;place-items:center;font-weight:700;font-size:20px;flex:none;box-shadow:0 4px 10px rgba(0,0,0,.15)}
+  .hero .name{font-size:18px;font-weight:700}
+  .tier{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;
+    background:rgba(255,255,255,.22);padding:3px 9px;border-radius:999px;margin-top:3px;backdrop-filter:blur(4px)}
+  .points{display:flex;justify-content:space-between;margin-top:16px;position:relative}
+  .points .pv{font-size:24px;font-weight:800;line-height:1}
+  .points .pl{font-size:11px;opacity:.85;margin-top:3px}
+  .points>div{text-align:center;flex:1}
+  .points .divider{flex:none;width:1px;background:rgba(255,255,255,.25)}
+
+  .section-title{font-size:15px;font-weight:700;margin:20px 2px 10px;display:flex;justify-content:space-between;align-items:center}
+  .section-title a{font-size:12px;color:var(--brand);font-weight:600;text-decoration:none;cursor:pointer}
+
+  .quick{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+  .quick button{background:var(--surface);border:none;border-radius:16px;padding:12px 6px;
+    display:flex;flex-direction:column;align-items:center;gap:7px;cursor:pointer;box-shadow:var(--shadow);font:inherit}
+  .quick .ic{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;font-size:19px;background:var(--brand-soft)}
+  .quick span{font-size:11px;color:var(--ink);font-weight:600;line-height:1.2;text-align:center}
+
+  .appt{display:flex;gap:14px;align-items:center}
+  .appt .date{background:var(--brand-soft);border-radius:14px;padding:8px 12px;text-align:center;flex:none}
+  .appt .date .d{font-size:22px;font-weight:800;color:var(--brand-deep);line-height:1}
+  .appt .date .m{font-size:10px;color:var(--ink-muted);font-weight:600;text-transform:uppercase;margin-top:2px}
+  .appt .info{flex:1;min-width:0}
+  .appt .info b{font-size:14px}
+  .appt .meta{font-size:12px;color:var(--ink-muted);margin-top:3px;display:flex;align-items:center;gap:5px}
+  .pill{display:inline-block;font-size:10px;font-weight:700;padding:3px 8px;border-radius:999px}
+  .pill.ok{background:var(--success-soft);color:var(--success)}
+  .pill.soon{background:var(--warning-soft);color:var(--warning)}
+  .pill.done{background:var(--brand-soft);color:var(--brand-deep)}
+
+  /* Treatment list */
+  .course{cursor:pointer}
+  .course .top{display:flex;gap:12px;align-items:center}
+  .course .thumb{width:54px;height:54px;border-radius:14px;flex:none;display:grid;place-items:center;font-size:24px;color:#fff}
+  .course h3{margin:0;font-size:15px}
+  .course .cat{font-size:12px;color:var(--ink-muted);margin-top:2px}
+  .progress{margin-top:12px}
+  .progress .bar{height:8px;background:var(--brand-softer);border-radius:999px;overflow:hidden}
+  .progress .bar i{display:block;height:100%;background:linear-gradient(90deg,var(--brand),var(--brand-deep));border-radius:999px}
+  .progress .lbl{display:flex;justify-content:space-between;font-size:11px;margin-top:6px;color:var(--ink-muted)}
+  .progress .lbl b{color:var(--ink)}
+
+  /* Session timeline */
+  .timeline{position:relative;padding-left:4px}
+  .ses{display:flex;gap:12px;margin-bottom:4px}
+  .ses .rail{display:flex;flex-direction:column;align-items:center;flex:none}
+  .ses .node{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:700;flex:none;z-index:2}
+  .ses .node.done{background:var(--brand);color:#fff}
+  .ses .node.next{background:#fff;border:2px dashed var(--brand);color:var(--brand)}
+  .ses .node.todo{background:var(--brand-softer);color:var(--ink-muted)}
+  .ses .line{width:2px;flex:1;background:var(--brand-softer);margin:2px 0}
+  .ses:last-child .line{display:none}
+  .ses .body{flex:1;padding-bottom:18px;min-width:0}
+  .ses .shead{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+  .ses .shead b{font-size:14px}
+  .ses .shead .dt{font-size:11px;color:var(--ink-muted);flex:none}
+  .ses .desc{font-size:12.5px;color:var(--ink-muted);margin:5px 0 0;line-height:1.5}
+  .ses .note{font-size:12px;background:var(--brand-soft);border-radius:10px;padding:8px 10px;margin-top:8px;color:var(--brand-deep)}
+  .photoRow{display:flex;gap:8px;margin-top:10px;overflow-x:auto;padding-bottom:4px;scroll-snap-type:x mandatory}
+  .photoRow::-webkit-scrollbar{height:0}
+  .photo{flex:none;width:92px;scroll-snap-align:start;cursor:pointer}
+  .photo img{width:92px;height:116px;object-fit:cover;border-radius:12px;display:block;box-shadow:var(--shadow)}
+  .photo span{display:block;font-size:10px;color:var(--ink-muted);text-align:center;margin-top:4px;font-weight:600}
+  .metrics{display:flex;gap:8px;margin-top:10px}
+  .metric{flex:1;background:var(--brand-soft);border-radius:12px;padding:8px 10px;text-align:center}
+  .metric b{display:block;font-size:17px;color:var(--brand-deep)}
+  .metric span{font-size:10px;color:var(--ink-muted)}
+
+  /* Orders */
+  .tabs{display:flex;gap:8px;margin:0 0 14px}
+  .tabs button{flex:1;border:none;background:var(--surface);border-radius:12px;padding:9px;font:inherit;
+    font-weight:600;font-size:13px;color:var(--ink-muted);cursor:pointer;box-shadow:var(--shadow)}
+  .tabs button.active{background:var(--brand);color:#fff}
+  .order{display:flex;gap:12px;align-items:center}
+  .order .oic{width:48px;height:48px;border-radius:12px;flex:none;display:grid;place-items:center;font-size:22px;background:var(--brand-soft)}
+  .order .oinfo{flex:1;min-width:0}
+  .order .oinfo b{font-size:14px;display:block}
+  .order .oinfo .om{font-size:11.5px;color:var(--ink-muted);margin-top:2px}
+  .order .price{text-align:right;flex:none}
+  .order .price b{color:var(--brand-deep);font-size:14px;white-space:nowrap}
+  .order .price .q{font-size:11px;color:var(--ink-muted)}
+  .divline{height:1px;background:var(--line);margin:12px 0}
+  .summary{background:var(--brand-deep);color:#fff;border-radius:16px;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;margin-top:4px}
+  .summary .sl{font-size:12px;opacity:.85}
+  .summary .sv{font-size:20px;font-weight:800}
+
+  /* Chat */
+  .chatwrap{display:flex;flex-direction:column;height:100%}
+  .chatscroll{flex:1;overflow-y:auto;padding:16px 16px 8px;background:
+    radial-gradient(circle at 20% 10%,rgba(182,69,127,.06),transparent 40%),var(--bg)}
+  .msg{max-width:80%;margin-bottom:10px;font-size:13.5px;line-height:1.45;clear:both}
+  .msg .b{padding:10px 13px;border-radius:16px}
+  .msg.ai{float:left}
+  .msg.ai .b{background:var(--surface);border-bottom-left-radius:5px;box-shadow:var(--shadow);color:var(--ink)}
+  .msg.me{float:right}
+  .msg.me .b{background:var(--brand);color:#fff;border-bottom-right-radius:5px}
+  .msg .t{font-size:10px;color:var(--ink-muted);margin-top:3px;padding:0 4px}
+  .msg.me .t{text-align:right}
+  .aihdr{display:flex;align-items:center;gap:6px;margin-bottom:4px}
+  .aihdr .aidot{width:18px;height:18px;border-radius:50%;background:linear-gradient(135deg,var(--brand),var(--brand-deep));
+    display:grid;place-items:center;font-size:10px;color:#fff}
+  .aihdr b{font-size:11px;color:var(--brand-deep)}
+  .aihdr .tag{font-size:9px;background:var(--brand-soft);color:var(--brand-deep);padding:1px 6px;border-radius:999px;font-weight:700}
+  .typing .b{display:inline-flex;gap:4px;padding:13px}
+  .typing i{width:7px;height:7px;background:var(--ink-muted);border-radius:50%;animation:bl 1.2s infinite}
+  .typing i:nth-child(2){animation-delay:.2s}.typing i:nth-child(3){animation-delay:.4s}
+  @keyframes bl{0%,60%,100%{opacity:.3;transform:translateY(0)}30%{opacity:1;transform:translateY(-4px)}}
+  .chips{display:flex;gap:8px;overflow-x:auto;padding:6px 16px 10px;background:var(--bg)}
+  .chips::-webkit-scrollbar{height:0}
+  .chips button{flex:none;border:1px solid var(--brand);background:var(--surface);color:var(--brand-deep);
+    border-radius:999px;padding:7px 13px;font:inherit;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
+  .composer{display:flex;gap:8px;padding:10px 14px;background:var(--surface);border-top:1px solid var(--line);align-items:center}
+  .composer input{flex:1;border:1px solid var(--line);background:var(--bg);border-radius:999px;padding:11px 16px;font:inherit;font-size:14px;outline:none}
+  .composer input:focus{border-color:var(--brand)}
+  .composer .send{width:42px;height:42px;border-radius:50%;border:none;background:var(--brand);color:#fff;font-size:18px;cursor:pointer;flex:none;display:grid;place-items:center}
+  .composer .send:disabled{opacity:.4}
+
+  /* Bottom nav */
+  .nav{display:flex;background:var(--surface);border-top:1px solid var(--line);
+    padding:8px 6px calc(8px + env(safe-area-inset-bottom,0px));flex:none}
+  .nav button{flex:1;border:none;background:none;display:flex;flex-direction:column;align-items:center;gap:3px;
+    cursor:pointer;color:var(--ink-muted);font:inherit;padding:4px 0;position:relative}
+  .nav button.active{color:var(--brand)}
+  .nav .ni{font-size:21px;line-height:1}
+  .nav .nl{font-size:10px;font-weight:600}
+  .nav .badge{position:absolute;top:0;right:28%;background:var(--brand);color:#fff;font-size:9px;font-weight:700;
+    min-width:16px;height:16px;border-radius:999px;display:grid;place-items:center;padding:0 4px}
+
+  /* Image viewer */
+  .viewer{position:fixed;inset:0;background:rgba(15,8,12,.92);z-index:100;display:none;
+    flex-direction:column;align-items:center;justify-content:center;padding:24px}
+  .viewer.open{display:flex}
+  .viewer img{max-width:100%;max-height:70vh;border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,.6)}
+  .viewer .cap{color:#fff;margin-top:16px;text-align:center}
+  .viewer .cap b{font-size:16px}.viewer .cap p{font-size:13px;opacity:.75;margin:4px 0 0}
+  .viewer .x{position:absolute;top:18px;right:18px;width:40px;height:40px;border-radius:50%;
+    background:rgba(255,255,255,.15);border:none;color:#fff;font-size:22px;cursor:pointer}
+  .empty{text-align:center;color:var(--ink-muted);padding:40px 20px;font-size:13px}
+
+  .fade{animation:fade .35s ease}
+  @keyframes fade{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+</style>
+</head>
+<body>
+<div class="phone">
+  <div class="statusbar">
+    <span id="clock">9:41</span>
+    <span class="dots">
+      <span class="bars"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:11px"></i></span>
+      <span style="font-size:11px">5G</span>
+      <span class="batt"><i></i></span>
+    </span>
+  </div>
+
+  <div class="scroll" id="screen"></div>
+
+  <nav class="nav" id="nav">
+    <button data-tab="home" class="active"><span class="ni">✦</span><span class="nl">Trang chủ</span></button>
+    <button data-tab="treatments"><span class="ni">❀</span><span class="nl">Liệu trình</span></button>
+    <button data-tab="orders"><span class="ni">🧾</span><span class="nl">Đơn hàng</span></button>
+    <button data-tab="chat"><span class="ni">💬</span><span class="nl">Tin nhắn</span><span class="badge" id="chatBadge">1</span></button>
+  </nav>
+</div>
+
+<div class="viewer" id="viewer">
+  <button class="x" id="viewerX">✕</button>
+  <img id="viewerImg" alt="">
+  <div class="cap" id="viewerCap"></div>
+</div>
+
+<script>
+/* ---------- Data ---------- */
+var CUST = { name:"Nguyễn Thu Hà", initials:"TH", tier:"Hạng Vàng", points:2450, visits:27, saved:"1.8tr" };
+
+function money(n){ return n.toLocaleString("vi-VN")+"₫"; }
+
+/* Generate a soft "treatment photo" placeholder as inline SVG data-uri.
+   We can't load remote images in artifacts, so we draw a stylized skin/face swatch. */
+function photo(seed, label, tone){
+  var tones = {
+    nam:["#e9c7a8","#d9a97f","#c98f66"],   // pigmentation / melasma
+    clear:["#f4ddc9","#ecc8a8","#e3b893"],  // clearer skin
+    glow:["#f6e3d3","#f0d2b8","#ead0b6"]
+  };
+  var c = tones[tone]||tones.glow;
+  // pseudo-random spots based on seed
+  var spots="";
+  var r=seed*9301+49297;
+  var n = tone==="nam"?14: tone==="clear"?4:2;
+  for(var i=0;i<n;i++){
+    r=(r*9301+49297)%233280; var x=20+(r/233280)*110;
+    r=(r*9301+49297)%233280; var y=40+(r/233280)*150;
+    r=(r*9301+49297)%233280; var rad=4+(r/233280)*8;
+    var op = tone==="nam"?0.30: 0.12;
+    spots+='<circle cx="'+x.toFixed(0)+'" cy="'+y.toFixed(0)+'" r="'+rad.toFixed(0)+'" fill="#8a5a3a" opacity="'+op+'"/>';
+  }
+  var svg =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="260" viewBox="0 0 150 195">'+
+  '<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">'+
+  '<stop offset="0" stop-color="'+c[0]+'"/><stop offset="0.6" stop-color="'+c[1]+'"/><stop offset="1" stop-color="'+c[2]+'"/>'+
+  '</linearGradient></defs>'+
+  '<rect width="150" height="195" fill="url(#g)"/>'+
+  // cheek / face suggestion
+  '<ellipse cx="75" cy="78" rx="52" ry="60" fill="#ffffff" opacity="0.10"/>'+
+  spots+
+  // soft highlight
+  '<ellipse cx="55" cy="55" rx="26" ry="34" fill="#ffffff" opacity="0.12"/>'+
+  '<rect x="0" y="160" width="150" height="35" fill="#2a1a24" opacity="0.55"/>'+
+  '<text x="75" y="182" font-family="sans-serif" font-size="12" fill="#fff" text-anchor="middle" font-weight="700">'+label+'</text>'+
+  '</svg>';
+  return "data:image/svg+xml;utf8,"+encodeURIComponent(svg);
+}
+
+var TREATMENTS = [
+  {
+    id:"melasma", icon:"🌿", name:"Trị nám chuyên sâu Melasma", cat:"Điều trị sắc tố",
+    color:"linear-gradient(135deg,#b6457f,#7e2d57)",
+    total:10, done:6, nextDate:"12/12",
+    sessions:[
+      {n:1, date:"02/09/2026", status:"done", title:"Soi da & Peel nông",
+        desc:"Soi da công nghệ, làm sạch sâu, peel AHA nồng độ nhẹ khởi động liệu trình.",
+        note:"KTV: Da nhiều sắc tố vùng gò má, lỗ chân lông to. Bắt đầu phác đồ.",
+        score:42, photoTone:"nam"},
+      {n:2, date:"16/09/2026", status:"done", title:"Điện di Vitamin C",
+        desc:"Điện di tinh chất Vitamin C + Tranexamic acid làm sáng, ức chế melanin.",
+        note:"KTV: Da đáp ứng tốt, không kích ứng.", score:48, photoTone:"nam"},
+      {n:3, date:"30/09/2026", status:"done", title:"Laser Pico lần 1",
+        desc:"Bắn laser Pico năng lượng thấp phá vỡ sắc tố nám chân sâu.",
+        note:"KTV: Dặn chống nắng kỹ, kiêng nắng 3 ngày.", score:55, photoTone:"nam"},
+      {n:4, date:"14/10/2026", status:"done", title:"Phục hồi & Mask tế bào gốc",
+        desc:"Mặt nạ tế bào gốc, phục hồi hàng rào bảo vệ da sau laser.",
+        note:"KTV: Da bong nhẹ, sắc tố mờ dần.", score:63, photoTone:"clear"},
+      {n:5, date:"28/10/2026", status:"done", title:"Laser Pico lần 2",
+        desc:"Bắn laser Pico lần 2, tập trung vùng nám mảng còn lại.",
+        note:"KTV: Nám sáng rõ ~40% so với ban đầu.", score:70, photoTone:"clear"},
+      {n:6, date:"18/11/2026", status:"done", title:"Điện di & Dưỡng sáng",
+        desc:"Điện di dưỡng chất, mask dưỡng sáng đều màu da.",
+        note:"KTV: Tông da đều hơn, khách hài lòng.", score:76, photoTone:"glow"},
+      {n:7, date:"12/12/2026", status:"next", title:"Laser Pico lần 3 (sắp tới)",
+        desc:"Buổi tiếp theo đã đặt lịch — 14:30, cơ sở Quận 1.",
+        note:"Nhắc: đến sớm 10 phút, không trang điểm.", score:null, photoTone:null},
+      {n:8, status:"todo", title:"Phục hồi chuyên sâu"},
+      {n:9, status:"todo", title:"Laser Pico lần 4"},
+      {n:10, status:"todo", title:"Tổng kết & Dưỡng duy trì"},
+    ]
+  },
+  {
+    id:"hifu", icon:"✨", name:"Trẻ hóa da HIFU Ultraformer", cat:"Nâng cơ, trẻ hóa",
+    color:"linear-gradient(135deg,#c79a3b,#9c7420)",
+    total:5, done:3, nextDate:"20/12",
+    sessions:[
+      {n:1, date:"10/10/2026", status:"done", title:"HIFU vùng mặt & cằm",
+        desc:"Nâng cơ chảy xệ vùng cằm, viền hàm bằng sóng HIFU hội tụ.",
+        note:"KTV: Khách hơi đau nhẹ, đã giảm mức năng lượng phù hợp.", score:50, photoTone:"glow"},
+      {n:2, date:"07/11/2026", status:"done", title:"HIFU vùng má & rãnh cười",
+        desc:"Tác động lớp SMAS làm đầy, mờ rãnh cười.",
+        note:"KTV: Da săn hơn thấy rõ.", score:62, photoTone:"glow"},
+      {n:3, date:"28/11/2026", status:"done", title:"HIFU vùng trán & đuôi mắt",
+        desc:"Nâng cung mày, giảm nếp nhăn đuôi mắt.",
+        note:"KTV: Hiệu quả rõ sau 2 tuần.", score:71, photoTone:"glow"},
+      {n:4, date:"20/12/2026", status:"next", title:"HIFU toàn mặt (sắp tới)",
+        desc:"Buổi tiếp theo — 10:00, cơ sở Quận 1.", note:"Nhắc: uống đủ nước trước buổi.", score:null},
+      {n:5, status:"todo", title:"Tổng kết & duy trì"},
+    ]
+  },
+  {
+    id:"basic", icon:"💧", name:"Chăm sóc da cơ bản Hydra", cat:"Cấp ẩm, làm sạch",
+    color:"linear-gradient(135deg,#1f9d6b,#157a51)",
+    total:8, done:8, nextDate:null,
+    sessions:[
+      {n:1, date:"05/06/2026", status:"done", title:"Hydrafacial làm sạch", desc:"Hút dầu thừa, tẩy tế bào chết, cấp ẩm.", note:"KTV: Hoàn thành.", score:60, photoTone:"glow"},
+      {n:2, date:"19/06/2026", status:"done", title:"Cấp ẩm chuyên sâu", desc:"Mask cấp ẩm Hyaluronic.", note:"", score:64, photoTone:"glow"},
+      {n:3, date:"03/07/2026", status:"done", title:"Massage thư giãn", desc:"Massage mặt dẫn lưu bạch huyết.", note:"", score:66, photoTone:"glow"},
+      {n:4, date:"17/07/2026", status:"done", title:"Hydrafacial", desc:"Làm sạch sâu định kỳ.", note:"", score:68, photoTone:"glow"},
+      {n:5, date:"31/07/2026", status:"done", title:"Cấp ẩm", desc:"Cấp ẩm & dưỡng sáng.", note:"", score:70, photoTone:"glow"},
+      {n:6, date:"14/08/2026", status:"done", title:"Massage & Mask", desc:"Thư giãn, phục hồi.", note:"", score:72, photoTone:"glow"},
+      {n:7, date:"28/08/2026", status:"done", title:"Hydrafacial", desc:"Làm sạch sâu.", note:"", score:73, photoTone:"glow"},
+      {n:8, date:"11/09/2026", status:"done", title:"Tổng kết liệu trình", desc:"Đánh giá, tư vấn duy trì.", note:"KTV: Hoàn thành trọn gói, khách hài lòng.", score:75, photoTone:"glow"},
+    ]
+  }
+];
+
+var ORDERS = {
+  packages:[
+    {name:"Gói Trị nám chuyên sâu Melasma", icon:"🌿", date:"28/08/2026", code:"#DH-2908", sessions:"10 buổi", price:18500000, status:"Đang dùng (6/10)", statusType:"ok"},
+    {name:"Gói Trẻ hóa HIFU Ultraformer", icon:"✨", date:"05/10/2026", code:"#DH-0510", sessions:"5 buổi", price:12000000, status:"Đang dùng (3/5)", statusType:"ok"},
+    {name:"Gói Chăm sóc da cơ bản Hydra", icon:"💧", date:"01/06/2026", code:"#DH-0106", sessions:"8 buổi", price:5600000, status:"Hoàn thành", statusType:"done"},
+  ],
+  products:[
+    {name:"Serum Vitamin C 15% Obagi", icon:"🧴", date:"18/11/2026", code:"#SP-1811", qty:1, price:1250000, status:"Đã giao", statusType:"done"},
+    {name:"Kem chống nắng La Roche-Posay SPF50", icon:"☀️", date:"18/11/2026", code:"#SP-1811", qty:2, price:980000, status:"Đã giao", statusType:"done"},
+    {name:"Mặt nạ phục hồi tế bào gốc (hộp 5)", icon:"🎭", date:"28/10/2026", code:"#SP-2810", qty:1, price:650000, status:"Đã giao", statusType:"done"},
+    {name:"Tinh chất Tranexamic làm sáng", icon:"💎", date:"30/09/2026", code:"#SP-3009", qty:1, price:890000, status:"Đã giao", statusType:"done"},
+    {name:"Sữa rửa mặt dịu nhẹ Cerave", icon:"🫧", date:"05/06/2026", code:"#SP-0506", qty:1, price:320000, status:"Đã giao", statusType:"done"},
+  ]
+};
+
+/* ---------- Chat AI ---------- */
+var CHAT = [
+  {who:"ai", text:"Xin chào chị Hà 💕 Em là <b>Trợ lý AI</b> của spamkt Spa. Em có thể hỗ trợ chị 24/7 về lịch hẹn, liệu trình, sản phẩm và cách chăm sóc da. Chị cần em giúp gì ạ?", t:"9:40"}
+];
+var QUICK_REPLIES = [
+  "Buổi tiếp theo của tôi là khi nào?",
+  "Chăm sóc da sau laser thế nào?",
+  "Tôi muốn đặt thêm lịch",
+  "Spa mở cửa mấy giờ?",
+  "Giá gói trẻ hóa HIFU?"
+];
+function aiReply(msg){
+  var m = msg.toLowerCase();
+  if(/buổi.*(tiếp|sau|tới)|lịch.*(của|sắp)|khi nào|hẹn.*tới/.test(m))
+    return "Dạ buổi tiếp theo của chị là <b>Laser Pico lần 3</b> — liệu trình Trị nám Melasma (buổi 7/10), vào <b>14:30 ngày 12/12/2026</b> tại cơ sở Quận 1 ạ. 📌 Chị nhớ đến sớm 10 phút và không trang điểm nhé. Chị có muốn em nhắc lịch trước 1 ngày không ạ?";
+  if(/sau laser|sau khi laser|chăm sóc.*laser|kiêng/.test(m))
+    return "Sau buổi laser, chị lưu ý giúp em ạ 🌿:<br>• Chống nắng kỹ, tránh nắng trực tiếp 3–5 ngày<br>• Không tự ý bóc vảy/da bong<br>• Dưỡng ẩm + phục hồi 2 lần/ngày<br>• Kiêng mỹ phẩm có cồn, retinol 5 ngày<br>Chị đang có sẵn Serum Vitamin C và Kem chống nắng đã mua rồi đó ạ 💕";
+  if(/đặt|booking|hẹn thêm|đăng ký/.test(m))
+    return "Dạ em hỗ trợ đặt lịch ngay ạ 🗓️ Chị muốn đặt cho liệu trình nào và khung giờ nào thuận tiện? Spa còn trống các khung: <b>9:00, 11:00, 14:30, 16:00</b> trong tuần này. Em sẽ giữ chỗ và gửi xác nhận cho chị ngay ạ.";
+  if(/mấy giờ|mở cửa|giờ.*làm|đóng cửa|thời gian/.test(m))
+    return "Spa mở cửa tất cả các ngày trong tuần ạ 🕘:<br>• Thứ 2 – Thứ 7: <b>9:00 – 20:00</b><br>• Chủ nhật: <b>9:00 – 18:00</b><br>Cơ sở Quận 1: 123 Nguyễn Huệ. Chị ghé bất cứ lúc nào nhé 💕";
+  if(/hifu|trẻ hóa|nâng cơ/.test(m))
+    return "Gói <b>Trẻ hóa HIFU Ultraformer</b> gồm 5 buổi, giá <b>12.000.000₫</b> (đang có ưu đãi tặng 1 buổi chăm sóc da). Chị đang dùng gói này ở buổi 3/5 rồi ạ ✨ Chị cần em tư vấn thêm về hiệu quả không?";
+  if(/nám|melasma|sắc tố/.test(m))
+    return "Liệu trình <b>Trị nám Melasma</b> của chị đang tiến triển rất tốt ạ 🌿 Chỉ số da cải thiện từ 42 → 76 điểm sau 6 buổi, nám đã mờ ~40%. Chị kiên trì hết liệu trình sẽ thấy rõ rệt hơn nữa nhé!";
+  if(/điểm|tích điểm|thành viên|ưu đãi|khuyến mãi/.test(m))
+    return "Chị đang là <b>thành viên Hạng Vàng</b> với <b>2.450 điểm</b> ✨ Chị được giảm 10% dịch vụ và tích 1 điểm cho mỗi 1.000₫ chi tiêu. Dùng 2.000 điểm đổi 1 buổi chăm sóc da miễn phí nhé ạ!";
+  if(/sản phẩm|mua|serum|kem/.test(m))
+    return "Chị đã mua các sản phẩm gần đây: Serum Vitamin C, Kem chống nắng SPF50, Mặt nạ phục hồi... 🧴 Chị xem lại chi tiết ở mục <b>Đơn hàng</b> nhé. Chị cần em tư vấn mua thêm gì không ạ?";
+  if(/cảm ơn|thank|ok|oke|tốt/.test(m))
+    return "Dạ không có gì ạ 💕 Chúc chị một ngày rạng rỡ! Chị cần gì cứ nhắn em bất cứ lúc nào nhé 🌸";
+  if(/giá|bao nhiêu|phí|chi phí/.test(m))
+    return "Dạ em gửi chị bảng giá tham khảo ạ 💰:<br>• Trị nám Melasma (10 buổi): 18.500.000₫<br>• Trẻ hóa HIFU (5 buổi): 12.000.000₫<br>• Chăm sóc da Hydra (8 buổi): 5.600.000₫<br>Thành viên Hạng Vàng của chị được giảm thêm 10% ạ!";
+  return "Dạ em đã ghi nhận yêu cầu của chị 💕 Để được tư vấn chi tiết nhất, em sẽ kết nối chị với chuyên viên tư vấn nhé. Trong lúc chờ, chị có thể hỏi em về: lịch hẹn, liệu trình, giá dịch vụ hoặc cách chăm sóc da sau điều trị ạ 🌸";
+}
+
+/* ---------- Render ---------- */
+var state = { tab:"home", course:null };
+
+function nowTime(){ var d=new Date(); return d.getHours()+":"+String(d.getMinutes()).padStart(2,"0"); }
+
+function render(){
+  var s = document.getElementById("screen");
+  if(state.tab==="home") s.innerHTML = viewHome();
+  else if(state.tab==="treatments") s.innerHTML = state.course? viewCourse() : viewTreatments();
+  else if(state.tab==="orders") s.innerHTML = viewOrders();
+  else if(state.tab==="chat") { s.innerHTML = viewChat(); bindChat(); scrollChat(); }
+  if(state.tab!=="chat") s.scrollTop = 0;
+  // nav active
+  document.querySelectorAll("#nav button").forEach(function(b){
+    b.classList.toggle("active", b.dataset.tab===state.tab);
+  });
+  wire();
+}
+
+function appbar(title, sub, back){
+  return '<div class="appbar">'+
+    (back?'<button class="back" data-back="1">‹</button>':'')+
+    '<div><h1>'+title+'</h1>'+(sub?'<div class="sub">'+sub+'</div>':'')+'</div></div>';
+}
+
+function viewHome(){
+  var next = TREATMENTS[0].sessions.find(function(x){return x.status==="next"});
+  return appbar("spamkt Spa","Thành viên thân thiết")+
+  '<div class="pad fade">'+
+    '<div class="hero"><div class="row">'+
+      '<div class="avatar">'+CUST.initials+'</div>'+
+      '<div><div class="name">'+CUST.name+'</div>'+
+      '<span class="tier">👑 '+CUST.tier+'</span></div></div>'+
+      '<div class="points">'+
+        '<div><div class="pv">'+CUST.points.toLocaleString("vi-VN")+'</div><div class="pl">Điểm thưởng</div></div>'+
+        '<div class="divider"></div>'+
+        '<div><div class="pv">'+CUST.visits+'</div><div class="pl">Lượt đến spa</div></div>'+
+        '<div class="divider"></div>'+
+        '<div><div class="pv">'+CUST.saved+'</div><div class="pl">Đã tiết kiệm</div></div>'+
+      '</div>'+
+    '</div>'+
+
+    '<div class="quick">'+
+      '<button data-go="treatments"><span class="ic">❀</span><span>Liệu trình</span></button>'+
+      '<button data-go="orders"><span class="ic">🧾</span><span>Đơn hàng</span></button>'+
+      '<button data-go="chat"><span class="ic">💬</span><span>Tư vấn AI</span></button>'+
+      '<button data-go="chat"><span class="ic">🗓️</span><span>Đặt lịch</span></button>'+
+    '</div>'+
+
+    '<div class="section-title">Lịch hẹn sắp tới</div>'+
+    '<div class="card"><div class="appt">'+
+      '<div class="date"><div class="d">12</div><div class="m">TH 12</div></div>'+
+      '<div class="info"><b>Laser Pico lần 3</b>'+
+        '<div class="meta">🕐 14:30 · Cơ sở Quận 1</div>'+
+        '<div class="meta">🌿 Trị nám Melasma · Buổi 7/10</div></div>'+
+      '<span class="pill soon">Sắp tới</span>'+
+    '</div></div>'+
+
+    '<div class="section-title">Liệu trình của tôi <a data-go="treatments">Xem tất cả ›</a></div>'+
+    TREATMENTS.slice(0,2).map(function(c){ return courseCard(c); }).join("")+
+
+    '<div class="section-title">Ưu đãi dành riêng cho bạn</div>'+
+    '<div class="card" style="background:linear-gradient(135deg,#fbeef5,#f6e3ee);border:1px dashed var(--brand)">'+
+      '<b style="color:var(--brand-deep)">🎁 Đổi 2.000 điểm → 1 buổi chăm sóc da miễn phí</b>'+
+      '<div style="font-size:12px;color:var(--ink-muted);margin-top:6px">Bạn còn '+CUST.points.toLocaleString("vi-VN")+' điểm. Hạn dùng 31/12/2026.</div></div>'+
+  '</div>';
+}
+
+function courseCard(c){
+  var pct = Math.round(c.done/c.total*100);
+  return '<div class="card course" data-course="'+c.id+'"><div class="top">'+
+    '<div class="thumb" style="background:'+c.color+'">'+c.icon+'</div>'+
+    '<div style="flex:1;min-width:0"><h3>'+c.name+'</h3><div class="cat">'+c.cat+'</div></div>'+
+    (c.done===c.total?'<span class="pill done">Xong</span>':'<span class="pill ok">Đang dùng</span>')+
+    '</div>'+
+    '<div class="progress"><div class="bar"><i style="width:'+pct+'%"></i></div>'+
+    '<div class="lbl"><span>Tiến độ: <b>'+c.done+'/'+c.total+' buổi</b></span>'+
+    (c.nextDate?'<span>Buổi tới: <b>'+c.nextDate+'</b></span>':'<span>Đã hoàn thành</span>')+'</div></div>'+
+  '</div>';
+}
+
+function viewTreatments(){
+  return appbar("Liệu trình của tôi","Tiến độ & lịch sử điều trị")+
+  '<div class="pad fade">'+
+    '<div class="card" style="display:flex;gap:10px;text-align:center">'+
+      '<div style="flex:1"><div style="font-size:22px;font-weight:800;color:var(--brand-deep)">3</div><div style="font-size:11px;color:var(--ink-muted)">Gói đang có</div></div>'+
+      '<div style="width:1px;background:var(--line)"></div>'+
+      '<div style="flex:1"><div style="font-size:22px;font-weight:800;color:var(--brand-deep)">17</div><div style="font-size:11px;color:var(--ink-muted)">Buổi đã làm</div></div>'+
+      '<div style="width:1px;background:var(--line)"></div>'+
+      '<div style="flex:1"><div style="font-size:22px;font-weight:800;color:var(--brand-deep)">6</div><div style="font-size:11px;color:var(--ink-muted)">Buổi còn lại</div></div>'+
+    '</div>'+
+    TREATMENTS.map(function(c){return courseCard(c);}).join("")+
+  '</div>';
+}
+
+function viewCourse(){
+  var c = TREATMENTS.find(function(x){return x.id===state.course;});
+  var pct = Math.round(c.done/c.total*100);
+  return appbar(c.name, c.cat, true)+
+  '<div class="pad fade">'+
+    '<div class="card" style="background:'+c.color+';color:#fff">'+
+      '<div style="display:flex;justify-content:space-between;align-items:center">'+
+        '<div><div style="font-size:13px;opacity:.85">Tiến độ liệu trình</div>'+
+        '<div style="font-size:26px;font-weight:800">'+c.done+'/'+c.total+' buổi</div></div>'+
+        '<div style="font-size:40px">'+c.icon+'</div></div>'+
+      '<div style="height:8px;background:rgba(255,255,255,.3);border-radius:999px;margin-top:10px;overflow:hidden">'+
+        '<div style="height:100%;width:'+pct+'%;background:#fff;border-radius:999px"></div></div>'+
+      (c.nextDate?'<div style="font-size:12px;margin-top:10px;opacity:.9">📅 Buổi tiếp theo: <b>'+c.nextDate+'/2026</b></div>':'<div style="font-size:12px;margin-top:10px;opacity:.9">✅ Đã hoàn thành trọn gói</div>')+
+    '</div>'+
+
+    '<div class="section-title">Lịch sử các buổi</div>'+
+    '<div class="timeline">'+
+      c.sessions.map(function(se){ return sessionRow(se, c); }).join("")+
+    '</div>'+
+  '</div>';
+}
+
+function sessionRow(se, c){
+  var nodeCls = se.status==="done"?"done":se.status==="next"?"next":"todo";
+  var nodeTxt = se.status==="done"?"✓":se.n;
+  var html = '<div class="ses"><div class="rail"><div class="node '+nodeCls+'">'+nodeTxt+'</div><div class="line"></div></div>'+
+    '<div class="body"><div class="shead"><b>Buổi '+se.n+(se.title?': '+se.title:'')+'</b>'+
+      (se.date?'<span class="dt">'+se.date+'</span>':'<span class="dt">Chưa diễn ra</span>')+'</div>';
+  if(se.desc) html += '<p class="desc">'+se.desc+'</p>';
+  if(se.status==="done"){
+    if(se.photoTone){
+      html += '<div class="photoRow">'+
+        '<div class="photo" data-ph="'+c.id+'|'+se.n+'|before"><img src="'+photo(se.n*3, "Trước", se.photoTone)+'" alt=""><span>Trước buổi</span></div>'+
+        '<div class="photo" data-ph="'+c.id+'|'+se.n+'|after"><img src="'+photo(se.n*7+1, "Sau", se.photoTone==="nam"?"clear":"glow")+'" alt=""><span>Sau buổi</span></div>'+
+        '</div>';
+    }
+    if(se.score!=null){
+      html += '<div class="metrics">'+
+        '<div class="metric"><b>'+se.score+'</b><span>Điểm sức khỏe da</span></div>'+
+        '<div class="metric"><b>'+(se.photoTone==="nam"?"Cao":"TB")+'</b><span>Mức sắc tố</span></div>'+
+        '<div class="metric"><b>✓</b><span>Đã hoàn tất</span></div>'+
+      '</div>';
+    }
+    if(se.note) html += '<div class="note">📝 '+se.note+'</div>';
+  } else if(se.status==="next"){
+    html += '<div class="note" style="background:var(--warning-soft);color:var(--warning)">⏰ '+(se.note||'Đã đặt lịch')+'</div>';
+  }
+  html += '</div></div>';
+  return html;
+}
+
+var ordersTab = "packages";
+function viewOrders(){
+  var list = ordersTab==="packages"?ORDERS.packages:ORDERS.products;
+  var total = ORDERS.packages.reduce(function(a,b){return a+b.price;},0)+
+              ORDERS.products.reduce(function(a,b){return a+b.price*b.qty;},0);
+  return appbar("Đơn hàng của tôi","Lịch sử mua sắm & dịch vụ")+
+  '<div class="pad fade">'+
+    '<div class="summary"><div><div class="sl">Tổng chi tiêu tại spa</div><div class="sv">'+money(total)+'</div></div>'+
+      '<div style="font-size:30px">🏆</div></div>'+
+    '<div class="tabs">'+
+      '<button class="'+(ordersTab==="packages"?"active":"")+'" data-otab="packages">Gói dịch vụ ('+ORDERS.packages.length+')</button>'+
+      '<button class="'+(ordersTab==="products"?"active":"")+'" data-otab="products">Sản phẩm ('+ORDERS.products.length+')</button>'+
+    '</div>'+
+    list.map(function(o,i){
+      return '<div class="card"><div class="order">'+
+        '<div class="oic">'+o.icon+'</div>'+
+        '<div class="oinfo"><b>'+o.name+'</b>'+
+          '<div class="om">'+o.code+' · '+o.date+(o.sessions?' · '+o.sessions:'')+'</div>'+
+          '<div style="margin-top:6px"><span class="pill '+o.statusType+'">'+o.status+'</span></div></div>'+
+        '<div class="price"><b>'+money(o.price*(o.qty||1))+'</b>'+(o.qty>1?'<div class="q">SL: '+o.qty+'</div>':'')+'</div>'+
+      '</div></div>';
+    }).join("")+
+  '</div>';
+}
+
+function viewChat(){
+  return '<div class="chatwrap">'+
+    appbar("Trợ lý AI","🟢 Luôn phản hồi · spamkt Spa")+
+    '<div class="chatscroll" id="chatscroll">'+CHAT.map(bubble).join("")+'</div>'+
+    '<div class="chips" id="chips">'+QUICK_REPLIES.map(function(q){return '<button data-q="'+q.replace(/"/g,'&quot;')+'">'+q+'</button>';}).join("")+'</div>'+
+    '<div class="composer"><input id="chatInput" placeholder="Nhắn tin cho spa..." autocomplete="off">'+
+      '<button class="send" id="chatSend">➤</button></div>'+
+  '</div>';
+}
+function bubble(m){
+  if(m.who==="ai")
+    return '<div class="msg ai"><div class="aihdr"><span class="aidot">AI</span><b>Trợ lý spamkt</b><span class="tag">Tự động</span></div>'+
+      '<div class="b">'+m.text+'</div><div class="t">'+(m.t||"")+'</div></div>';
+  return '<div class="msg me"><div class="b">'+m.text+'</div><div class="t">'+(m.t||"")+' ✓✓</div></div>';
+}
+function scrollChat(){ var el=document.getElementById("chatscroll"); if(el) el.scrollTop=el.scrollHeight; }
+
+function sendMsg(text){
+  text = text.trim(); if(!text) return;
+  CHAT.push({who:"me", text:text, t:nowTime()});
+  var scroll = document.getElementById("chatscroll");
+  scroll.insertAdjacentHTML("beforeend", bubble(CHAT[CHAT.length-1]));
+  scrollChat();
+  document.getElementById("chatInput").value="";
+  // typing indicator
+  scroll.insertAdjacentHTML("beforeend",
+    '<div class="msg ai typing" id="typing"><div class="b"><i></i><i></i><i></i></div></div>');
+  scrollChat();
+  setTimeout(function(){
+    var t=document.getElementById("typing"); if(t) t.remove();
+    var reply = aiReply(text);
+    CHAT.push({who:"ai", text:reply, t:nowTime()});
+    scroll.insertAdjacentHTML("beforeend", bubble(CHAT[CHAT.length-1]));
+    scrollChat();
+  }, 900+Math.random()*700);
+}
+
+function bindChat(){
+  var input=document.getElementById("chatInput"), send=document.getElementById("chatSend");
+  if(send) send.onclick=function(){ sendMsg(input.value); };
+  if(input) input.addEventListener("keydown",function(e){ if(e.key==="Enter") sendMsg(input.value); });
+  document.getElementById("chips").querySelectorAll("button").forEach(function(b){
+    b.onclick=function(){ sendMsg(b.dataset.q); };
+  });
+}
+
+/* ---------- Image viewer ---------- */
+function openViewer(courseId, n, phase){
+  var c = TREATMENTS.find(function(x){return x.id===courseId;});
+  var se = c.sessions.find(function(x){return x.n==n;});
+  var before = phase==="before";
+  var tone = before? se.photoTone : (se.photoTone==="nam"?"clear":"glow");
+  document.getElementById("viewerImg").src = photo(n*(before?3:7)+(before?0:1), before?"Trước":"Sau", tone);
+  document.getElementById("viewerCap").innerHTML =
+    '<b>'+c.name+' — Buổi '+n+'</b><p>'+(before?"Ảnh chụp trước khi bắt đầu buổi":"Ảnh sau buổi")+' · '+(se.date||"")+'</p>';
+  document.getElementById("viewer").classList.add("open");
+}
+
+/* ---------- Wire events ---------- */
+function wire(){
+  document.querySelectorAll("[data-go]").forEach(function(b){
+    b.onclick=function(){ state.tab=b.dataset.go; state.course=null; render(); };
+  });
+  document.querySelectorAll("[data-course]").forEach(function(b){
+    b.onclick=function(){ state.tab="treatments"; state.course=b.dataset.course; render(); };
+  });
+  document.querySelectorAll("[data-back]").forEach(function(b){
+    b.onclick=function(){ state.course=null; render(); };
+  });
+  document.querySelectorAll("[data-otab]").forEach(function(b){
+    b.onclick=function(){ ordersTab=b.dataset.otab; render(); };
+  });
+  document.querySelectorAll("[data-ph]").forEach(function(b){
+    b.onclick=function(){ var p=b.dataset.ph.split("|"); openViewer(p[0],p[1],p[2]); };
+  });
+}
+
+document.getElementById("nav").querySelectorAll("button").forEach(function(b){
+  b.onclick=function(){
+    state.tab=b.dataset.tab; state.course=null;
+    if(b.dataset.tab==="chat"){ var bd=document.getElementById("chatBadge"); if(bd) bd.style.display="none"; }
+    render();
+  };
+});
+document.getElementById("viewerX").onclick=function(){ document.getElementById("viewer").classList.remove("open"); };
+document.getElementById("viewer").onclick=function(e){ if(e.target.id==="viewer") this.classList.remove("open"); };
+
+document.getElementById("clock").textContent = nowTime();
+render();
+</script>
+</body>
+</html>
