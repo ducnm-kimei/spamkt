@@ -84,7 +84,7 @@ afterEach(() => {
 });
 
 describe('inventory suppliers', () => {
-  it('renders all three inventory tabs to a view-only user without write actions', async () => {
+  it('shows a view-only reader exactly the four reader tabs and no write actions', async () => {
     setup({ me: viewOnly });
     renderScreen(<SuppliersTab me={viewOnly} />);
     await loaded();
@@ -93,9 +93,12 @@ describe('inventory suppliers', () => {
       within(nav)
         .getAllByRole('link')
         .map((link) => link.getAttribute('href')),
-    ).toEqual(['/kho/san-pham', '/kho/ton', '/kho/phieu', '/kho/nha-cung-cap', '/kho/cai-dat']);
-    expect(within(nav).getByRole('link', { name: 'Nhà cung cấp' })).toBeTruthy();
-    expect(within(nav).getByRole('link', { name: 'Cài đặt kho' })).toBeTruthy();
+    ).toEqual(['/kho/san-pham', '/kho/ton', '/kho/phieu', '/kho/canh-bao']);
+    expect(within(nav).getByRole('link', { name: 'Cảnh báo' }).getAttribute('href')).toBe(
+      '/kho/canh-bao',
+    );
+    expect(within(nav).queryByRole('link', { name: 'Nhà cung cấp' })).toBeNull();
+    expect(within(nav).queryByRole('link', { name: 'Cài đặt kho' })).toBeNull();
     expect(screen.queryByText(supplier.phoneE164!)).toBeNull();
     expect(screen.getAllByText('+84••••••567').length).toBeGreaterThan(0);
     for (const name of [
