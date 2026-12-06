@@ -35,6 +35,10 @@ vi.mock('next/navigation', () => ({
 type OrderPage = operations['listPurchaseOrders']['responses'][200]['content']['application/json'];
 type Order = OrderPage['items'][number];
 type OrderDetail = operations['getPurchaseOrder']['responses'][200]['content']['application/json'];
+type PurchaseOrderCreate =
+  operations['createPurchaseOrder']['requestBody']['content']['application/json'];
+type PurchaseOrderUpdate =
+  operations['updatePurchaseOrder']['requestBody']['content']['application/json'];
 type InventorySettings =
   operations['getInventorySettings']['responses'][200]['content']['application/json'];
 type PurchaseOrderApproval =
@@ -79,6 +83,15 @@ const manager: Me = {
 const creator: Me = {
   ...manager,
   user: { ...manager.user, id: uid(52), fullName: 'Người tạo' },
+};
+const customManager: Me = {
+  ...manager,
+  memberships: [
+    {
+      branch: { id: uid(2), name: 'Cơ sở Q1' },
+      role: { id: uid(53), name: 'Phụ trách mua hàng', systemKey: null },
+    },
+  ],
 };
 const createdAt = '2026-12-01T01:00:00Z';
 const supplier: components['schemas']['SupplierDto'] = {
@@ -243,9 +256,11 @@ const inventorySettings: InventorySettings = {
 
 function setup(
   options: {
-    me?: Me;
+    me?: Me | (() => Me);
     list?: (call: Call) => Response | Promise<Response>;
     order?: (call: Call) => Response | Promise<Response>;
+    create?: (call: Call) => Response | Promise<Response>;
+    update?: (call: Call) => Response | Promise<Response>;
     settings?: (call: Call) => Response | Promise<Response>;
     settingsWrite?: (call: Call) => Response | Promise<Response>;
     approve?: (call: Call) => Response | Promise<Response>;
@@ -258,7 +273,8 @@ function setup(
   } = {},
 ) {
   return mockApi((call) => {
-    if (call.path === '/me') return json(options.me ?? owner);
+    if (call.path === '/me')
+      return json(typeof options.me === 'function' ? options.me() : (options.me ?? owner));
     if (call.path === '/inventory/warehouses') {
       if (new URLSearchParams(call.search).get('limit') === '1')
         return json({ items: [warehouse], nextCursor: null });
@@ -279,7 +295,9 @@ function setup(
         nextCursor: null,
         counts: { lowStock: 0, expiring: 0, expired: 0, pendingIssues: 0 },
       });
-    if (call.path === '/inventory/purchase-orders')
+    if (call.method === 'POST' && call.path === '/inventory/purchase-orders')
+      return options.create?.(call) ?? problem(404, 'NOT_FOUND');
+    if (call.method === 'GET' && call.path === '/inventory/purchase-orders')
       return options.list?.(call) ?? json({ items: orders, nextCursor: null } satisfies OrderPage);
     if (call.method === 'POST' && /^\/inventory\/purchase-orders\/[^/]+\/approve$/.test(call.path))
       return options.approve?.(call) ?? problem(404, 'NOT_FOUND');
@@ -296,6 +314,8 @@ function setup(
       );
     if (call.method === 'POST' && /^\/inventory\/purchase-orders\/[^/]+\/receipts$/.test(call.path))
       return options.receipt?.(call) ?? problem(404, 'NOT_FOUND');
+    if (call.method === 'PATCH' && /^\/inventory\/purchase-orders\/[^/]+$/.test(call.path))
+      return options.update?.(call) ?? problem(404, 'NOT_FOUND');
     if (call.path.startsWith('/inventory/purchase-orders/'))
       return options.order?.(call) ?? problem(404, 'NOT_FOUND');
     return problem(404, 'NOT_FOUND');
@@ -343,7 +363,7 @@ describe('purchase-order list', () => {
     ['view-only user', viewer],
     ['owner', owner],
   ] as const)(
-    '%s sees all statuses and order identities without write controls',
+    '%s sees all statuses and order identities with permission-appropriate draft entry',
     async (_name, me) => {
       const calls = setup({ me });
       renderScreen(<Page />);
@@ -362,7 +382,14 @@ describe('purchase-order list', () => {
       expect(list.getAllByText(supplier.name)).toHaveLength(5);
       expect(list.getAllByText(warehouse.name)).toHaveLength(5);
       expect(screen.getByRole('table', { name: 'Danh sách đơn đặt hàng' })).toBeTruthy();
-      expect(screen.queryByRole('button', { name: /Tạo|Sửa|Duyệt|Hủy|Đóng|Nhận hàng/ })).toBeNull();
+      if (me.permissions['inventory.manage']) {
+        expect(screen.getByRole('button', { name: /^Tạo nháp/ })).toBeTruthy();
+        expect(screen.queryByRole('button', { name: /Sửa|Duyệt|Hủy|Đóng|Nhận hàng/ })).toBeNull();
+      } else {
+        expect(
+          screen.queryByRole('button', { name: /Tạo|Sửa|Duyệt|Hủy|Đóng|Nhận hàng/ }),
+        ).toBeNull();
+      }
       expect(calls.every((call) => call.method === 'GET')).toBe(true);
       expect(calls.some((call) => call.path.startsWith('/inventory/purchase-orders/'))).toBe(false);
     },
@@ -732,6 +759,446 @@ describe('purchase-order list', () => {
 
     expect(calls.every((call) => call.method === 'GET')).toBe(true);
     expect(screen.queryByRole('button', { name: /Tạo|Sửa|Duyệt|Hủy|Đóng|Nhận hàng/ })).toBeNull();
+  });
+});
+
+describe('ordinary purchase-order draft entry', () => {
+  beforeEach(polyfillDialog);
+
+  const listReads = (calls: Call[]) =>
+    calls.filter((call) => call.method === 'GET' && call.path === '/inventory/purchase-orders');
+  const blocked = (button: HTMLElement) =>
+    (button as HTMLButtonElement).disabled || button.getAttribute('aria-disabled') === 'true';
+
+  async function openCreate(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: /^Tạo nháp/ }));
+    return within(await screen.findByRole('dialog', { name: 'Tạo nháp đơn đặt hàng' }));
+  }
+
+  async function fillCreate(
+    user: ReturnType<typeof userEvent.setup>,
+    form: ReturnType<typeof within>,
+  ) {
+    const supplierSelect = form.getByRole('combobox', { name: 'Nhà cung cấp' });
+    await within(supplierSelect).findByRole('option', { name: supplier.name });
+    await user.selectOptions(supplierSelect, supplier.id);
+    await user.selectOptions(form.getByRole('combobox', { name: 'Kho nhận' }), warehouse.id);
+    await user.selectOptions(form.getByRole('combobox', { name: 'Sản phẩm' }), receiptProduct.id);
+    await user.selectOptions(form.getByRole('combobox', { name: 'Đơn vị đặt' }), 'thùng');
+    fireEvent.change(form.getByRole('textbox', { name: 'Số lượng đặt' }), {
+      target: { value: '2,500' },
+    });
+    fireEvent.change(form.getByRole('textbox', { name: 'Ghi chú' }), {
+      target: { value: 'Đặt vật tư cho cơ sở Q1' },
+    });
+    await waitFor(() =>
+      expect(blocked(form.getByRole('button', { name: 'Tạo nháp' }))).toBe(false),
+    );
+  }
+
+  async function openEdit(user: ReturnType<typeof userEvent.setup>) {
+    const detail = within(await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+    await user.click(await detail.findByRole('button', { name: /^Sửa/i }));
+    const form = within(await screen.findByRole('dialog', { name: 'Sửa nháp đơn đặt hàng' }));
+    await within(form.getByRole('combobox', { name: 'Sản phẩm' })).findByRole('option', {
+      name: `${receiptProduct.code} · ${receiptProduct.name}`,
+    });
+    await waitFor(() =>
+      expect(blocked(form.getByRole('button', { name: 'Lưu nháp' }))).toBe(false),
+    );
+    return form;
+  }
+
+  it.each([
+    ['owner', owner],
+    ['custom branch manager', customManager],
+  ] as const)(
+    '%s explicitly creates once from the ordinary URL and refreshes the list',
+    async (_name, me) => {
+      const saved: OrderDetail = {
+        ...draftDetail,
+        id: uid(70),
+        code: 'DH-261201-MOI',
+        createdBy: me.user.id,
+        note: 'Đặt vật tư cho cơ sở Q1',
+        version: 1,
+        lines: draftDetail.lines.map((line) => ({
+          ...line,
+          id: uid(71),
+          orderedEnteredQuantity: '2.500',
+          orderedQuantity: '7.500',
+          orderedUnitFactor: '3.000000',
+        })),
+      };
+      let created = false;
+      let release!: (response: Response) => void;
+      const calls = setup({
+        me,
+        list: () =>
+          json({
+            items: created ? [...orders, saved] : orders,
+            nextCursor: null,
+          } satisfies OrderPage),
+        order: () => json(saved),
+        create: () =>
+          new Promise<Response>((resolve) => {
+            release = resolve;
+          }),
+      });
+      const user = userEvent.setup();
+      renderScreen(<Page />);
+      await screen.findByRole('list', { name: 'Danh sách đơn đặt hàng' });
+      expect(navigation.search).toBe('');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(writeCalls(calls)).toEqual([]);
+
+      const form = await openCreate(user);
+      await fillCreate(user, form);
+      expect(writeCalls(calls)).toEqual([]);
+      const readsBeforeSave = listReads(calls).length;
+      const submit = form.getByRole('button', { name: 'Tạo nháp' });
+      fireEvent.click(submit);
+      fireEvent.click(submit);
+      await waitFor(() => expect(writeCalls(calls)).toHaveLength(1));
+      expect(writeCalls(calls)).toEqual([
+        {
+          method: 'POST',
+          path: '/inventory/purchase-orders',
+          search: '',
+          body: {
+            supplierId: supplier.id,
+            warehouseId: warehouse.id,
+            note: saved.note!,
+            lines: [
+              { productId: receiptProduct.id, enteredUnit: 'thùng', enteredQuantity: '2.500' },
+            ],
+          } satisfies PurchaseOrderCreate,
+        },
+      ]);
+      created = true;
+      await act(async () => release(json(saved, 201)));
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Tạo nháp đơn đặt hàng' })).toBeNull(),
+      );
+      expect(await within(orderList()).findByText(saved.code)).toBeTruthy();
+      expect(listReads(calls).length).toBeGreaterThan(readsBeforeSave);
+      expect(writeCalls(calls)).toHaveLength(1);
+    },
+  );
+
+  it('keeps an ordinary uncertain create visible without retrying on a list refresh or reconnect', async () => {
+    const calls = setup({ me: customManager, create: () => problem(503, 'SERVICE_UNAVAILABLE') });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: 3, retryDelay: 0 } },
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />, client);
+    const form = await openCreate(user);
+    await fillCreate(user, form);
+    expect(writeCalls(calls)).toEqual([]);
+    await user.click(form.getByRole('button', { name: 'Tạo nháp' }));
+    expect((await form.findByRole('alert')).textContent).toContain(
+      'Chưa xác định được đơn đã được tạo hay chưa.',
+    );
+    expect(writeCalls(calls)).toHaveLength(1);
+    const reads = listReads(calls).length;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: PURCHASE_ORDERS_KEY });
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('online'));
+    });
+    await waitFor(() => expect(listReads(calls).length).toBeGreaterThan(reads));
+    expect(screen.getByRole('dialog', { name: 'Tạo nháp đơn đặt hàng' })).toBeTruthy();
+    expect((form.getByRole('textbox', { name: 'Ghi chú' }) as HTMLInputElement).value).toBe(
+      'Đặt vật tư cho cơ sở Q1',
+    );
+    expect(blocked(form.getByRole('button', { name: 'Tạo nháp' }))).toBe(true);
+    expect(writeCalls(calls)).toHaveLength(1);
+  });
+
+  it('opens the fetched selected draft with immutable references and patches only the edited note and current version', async () => {
+    navigation.search = `id=${draftDetail.id}`;
+    const note = 'Giao vật tư sau 9 giờ';
+    const saved: OrderDetail = { ...draftDetail, note, version: draftDetail.version + 1 };
+    let currentDetail = draftDetail;
+    const calls = setup({
+      me: customManager,
+      list: () => json({ items: [currentDetail], nextCursor: null } satisfies OrderPage),
+      order: () => json(currentDetail),
+      update: () => {
+        currentDetail = saved;
+        return json(saved);
+      },
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    const detail = within(await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+    await detail.findByRole('heading', { name: draftDetail.code });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(writeCalls(calls)).toEqual([]);
+    const form = await openEdit(user);
+    const supplierSelect = form.getByRole('combobox', {
+      name: 'Nhà cung cấp',
+    }) as HTMLSelectElement;
+    const warehouseSelect = form.getByRole('combobox', { name: 'Kho nhận' }) as HTMLSelectElement;
+    expect(supplierSelect.value).toBe(draftDetail.supplierId);
+    expect(warehouseSelect.value).toBe(draftDetail.warehouseId);
+    expect(supplierSelect.disabled).toBe(true);
+    expect(warehouseSelect.disabled).toBe(true);
+    expect((form.getByRole('combobox', { name: 'Sản phẩm' }) as HTMLSelectElement).value).toBe(
+      draftDetail.lines[0]!.productId,
+    );
+    expect(
+      (form.getByRole('combobox', { name: 'Đơn vị đặt' }) as HTMLSelectElement).selectedOptions[0]!
+        .textContent,
+    ).toContain(draftDetail.lines[0]!.orderedUnit);
+    expect((form.getByRole('textbox', { name: 'Số lượng đặt' }) as HTMLInputElement).value).toBe(
+      '7,125',
+    );
+    const noteInput = form.getByRole('textbox', { name: 'Ghi chú' }) as HTMLInputElement;
+    expect(noteInput.value).toBe(draftDetail.note);
+    expect(writeCalls(calls)).toEqual([]);
+    const readsBeforeSave = detailCalls(calls, draftDetail.id).length;
+    const listsBeforeSave = listReads(calls).length;
+    fireEvent.change(noteInput, { target: { value: note } });
+    expect(writeCalls(calls)).toEqual([]);
+    await user.click(form.getByRole('button', { name: 'Lưu nháp' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Sửa nháp đơn đặt hàng' })).toBeNull(),
+    );
+    expect(writeCalls(calls)).toEqual([
+      {
+        method: 'PATCH',
+        path: `/inventory/purchase-orders/${draftDetail.id}`,
+        search: '',
+        body: { note, expectedVersion: draftDetail.version } satisfies PurchaseOrderUpdate,
+      },
+    ]);
+    await waitFor(() => {
+      expect(detailCalls(calls, draftDetail.id).length).toBeGreaterThan(readsBeforeSave);
+      expect(listReads(calls).length).toBeGreaterThan(listsBeforeSave);
+    });
+    expect(await detail.findByText(note)).toBeTruthy();
+  });
+
+  it('gives a viewer no ordinary create or edit entry even for a successfully loaded draft', async () => {
+    navigation.search = `id=${draftDetail.id}`;
+    const calls = setup({ me: viewer, order: () => json(draftDetail) });
+    renderScreen(<Page />);
+    const detail = within(await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+    await detail.findByRole('heading', { name: draftDetail.code });
+    await screen.findByRole('option', { name: warehouse.name });
+    expect(detail.getByText(draftDetail.note!)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Tạo nháp|Sửa/i })).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(detailCalls(calls, draftDetail.id)).toHaveLength(1);
+    expect(calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
+  it.each([
+    {
+      name: 'central warehouse',
+      receivingWarehouse: { ...warehouse, id: uid(21), branchId: null },
+      order: draftDetail,
+    },
+    {
+      name: 'another branch warehouse',
+      receivingWarehouse: { ...warehouse, id: uid(22), branchId: uid(3) },
+      order: draftDetail,
+    },
+    {
+      name: 'archived warehouse',
+      receivingWarehouse: { ...warehouse, status: 'archived' as const, archivedAt: createdAt },
+      order: draftDetail,
+    },
+    { name: 'approved order', receivingWarehouse: warehouse, order: approvedDetail },
+    {
+      name: 'partially received order',
+      receivingWarehouse: warehouse,
+      order: partiallyReceivedDetail,
+    },
+    {
+      name: 'completed order',
+      receivingWarehouse: warehouse,
+      order: {
+        ...draftDetail,
+        ...orders[3]!,
+        lineCount: 1,
+        closedShort: false,
+        closeReason: null,
+        lines: draftDetail.lines.map((line) => ({
+          ...line,
+          receivedQuantity: line.orderedQuantity,
+        })),
+      },
+    },
+    {
+      name: 'cancelled order',
+      receivingWarehouse: warehouse,
+      order: { ...draftDetail, ...orders[4]!, lineCount: 1 },
+    },
+  ])(
+    'does not offer a branch manager edit entry for a valid $name detail',
+    async ({ receivingWarehouse, order }) => {
+      const selected: OrderDetail = {
+        ...order,
+        warehouseId: receivingWarehouse.id,
+        note: draftDetail.note,
+      };
+      navigation.search = `id=${selected.id}`;
+      const calls = setup({
+        me: {
+          ...customManager,
+          permissions: { 'inventory.view': ALL, 'inventory.manage': BRANCH },
+        },
+        list: () => json({ items: [selected], nextCursor: null } satisfies OrderPage),
+        order: () => json(selected),
+        warehouses: () => json({ items: [receivingWarehouse], nextCursor: null }),
+      });
+      renderScreen(<Page />);
+      const detail = within(await screen.findByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+      await detail.findByRole('heading', { name: selected.code });
+      await screen.findByRole('option', { name: new RegExp(`^${receivingWarehouse.name}`) });
+      expect(detail.getByText(selected.note!)).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(detail.queryByRole('button', { name: /^Sửa/i })).toBeNull();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(detailCalls(calls, selected.id)).toHaveLength(1);
+      expect(writeCalls(calls)).toEqual([]);
+    },
+  );
+
+  it('keeps unsaved input but blocks the old editor when selection changes and old detail arrives late', async () => {
+    navigation.search = `id=${draftDetail.id}`;
+    let oldReads = 0;
+    let releaseOld!: (response: Response) => void;
+    let releaseSelected!: (response: Response) => void;
+    const calls = setup({
+      me: customManager,
+      order: (call) => {
+        if (call.path === `/inventory/purchase-orders/${approvedDetail.id}`)
+          return new Promise<Response>((resolve) => {
+            releaseSelected = resolve;
+          });
+        oldReads += 1;
+        return oldReads === 1
+          ? json(draftDetail)
+          : new Promise<Response>((resolve) => {
+              releaseOld = resolve;
+            });
+      },
+    });
+    function SelectAnotherOrder() {
+      const [, setSelection] = useState(0);
+      return (
+        <>
+          <button
+            onClick={() => {
+              navigation.search = `id=${approvedDetail.id}`;
+              setSelection((value) => value + 1);
+            }}
+          >
+            Chọn đơn tiếp theo
+          </button>
+          <Page />
+        </>
+      );
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const user = userEvent.setup();
+    renderScreen(<SelectAnotherOrder />, client);
+    const form = await openEdit(user);
+    const note = form.getByRole('textbox', { name: 'Ghi chú' }) as HTMLInputElement;
+    fireEvent.change(note, { target: { value: 'Nội dung chưa lưu của đơn cũ' } });
+    await act(async () => {
+      void client.invalidateQueries({ queryKey: PURCHASE_ORDERS_KEY });
+    });
+    await waitFor(() => expect(detailCalls(calls, draftDetail.id)).toHaveLength(2));
+    expect(note.value).toBe('Nội dung chưa lưu của đơn cũ');
+    await user.click(screen.getByRole('button', { name: 'Chọn đơn tiếp theo' }));
+    await waitFor(() => expect(detailCalls(calls, approvedDetail.id)).toHaveLength(1));
+    await form.findByText(/Bạn đã chọn đơn khác\./);
+    const submit = form.getByRole('button', { name: 'Lưu nháp' });
+    expect(blocked(submit)).toBe(true);
+    fireEvent.submit(note.closest('form')!);
+    expect(writeCalls(calls)).toEqual([]);
+    await act(async () => releaseOld(json(draftDetail)));
+    const detail = within(screen.getByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+    expect(detail.queryByRole('heading', { name: draftDetail.code })).toBeNull();
+    expect(detail.queryByRole('button', { name: /^Sửa/i })).toBeNull();
+    expect(note.value).toBe('Nội dung chưa lưu của đơn cũ');
+    expect(blocked(submit)).toBe(true);
+    await act(async () => releaseSelected(json(approvedDetail)));
+    await detail.findByRole('heading', { name: approvedDetail.code });
+    expect(detail.queryByRole('button', { name: /^Sửa/i })).toBeNull();
+    expect(note.value).toBe('Nội dung chưa lưu của đơn cũ');
+    expect(blocked(submit)).toBe(true);
+    fireEvent.submit(note.closest('form')!);
+    expect(writeCalls(calls)).toEqual([]);
+  });
+
+  it('invalidates an ordinary open editor on identity change and ignores late old detail', async () => {
+    navigation.search = `id=${draftDetail.id}`;
+    let me = customManager;
+    let reads = 0;
+    let release!: (response: Response) => void;
+    const calls = setup({
+      me: () => me,
+      order: () => {
+        reads += 1;
+        return reads === 2
+          ? new Promise<Response>((resolve) => {
+              release = resolve;
+            })
+          : json(draftDetail);
+      },
+    });
+    function SwitchIdentity() {
+      const session = useAuthSession();
+      return (
+        <button
+          onClick={() => {
+            me = viewer;
+            session.establish('ordinary-next-session');
+          }}
+        >
+          Đổi phiên mua hàng
+        </button>
+      );
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const user = userEvent.setup();
+    renderScreen(
+      <>
+        <SwitchIdentity />
+        <Page />
+      </>,
+      client,
+    );
+    const form = await openEdit(user);
+    const note = form.getByRole('textbox', { name: 'Ghi chú' });
+    fireEvent.change(note, { target: { value: 'Nháp của phiên cũ' } });
+    const oldForm = note.closest('form')!;
+    await act(async () => {
+      void client.invalidateQueries({ queryKey: PURCHASE_ORDERS_KEY });
+    });
+    await waitFor(() => expect(detailCalls(calls, draftDetail.id)).toHaveLength(2));
+    const meReads = calls.filter((call) => call.path === '/me').length;
+    await user.click(screen.getByRole('button', { name: 'Đổi phiên mua hàng' }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.path === '/me').length).toBeGreaterThan(meReads),
+    );
+    await screen.findByRole('list', { name: 'Danh sách đơn đặt hàng' });
+    expect(navigation.router.replace).toHaveBeenCalledWith('/kho/don-dat-hang', { scroll: false });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Tạo nháp|Sửa/i })).toBeNull();
+    fireEvent.submit(oldForm);
+    await act(async () => release(json(draftDetail)));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Chi tiết đơn đặt hàng' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Tạo nháp|Sửa/i })).toBeNull();
+    expect(writeCalls(calls)).toEqual([]);
   });
 });
 

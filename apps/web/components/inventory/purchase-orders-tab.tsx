@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ClipboardList } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -60,6 +60,10 @@ const tones = {
 } as const;
 const isAccessError = (error: unknown): error is ApiError =>
   error instanceof ApiError && (error.status === 403 || error.status === 404);
+const hasDraftManageScope = (me: Me | undefined) => {
+  const manage = me?.permissions['inventory.manage'];
+  return !!manage && (manage.all || manage.branchIds.length > 0);
+};
 
 export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generation: number }>) {
   const t = useTranslations('inventory.purchaseOrders');
@@ -70,6 +74,16 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
   const id = useId();
   const searchParams = useSearchParams();
   const selectedId = searchParams.get('id')?.toLowerCase();
+  const lowStockContext = searchParams.get('from') === 'low_stock';
+  const draftIdentity = `${generation}:${me.user.id.toLowerCase()}`;
+  // The dialog owns its input snapshot; detail refreshes must not remount the editor.
+  const [draftEditor, setDraftEditor] = useState<{
+    mode: 'create' | 'edit';
+    identity: string;
+  } | null>(null);
+  const changeDraftOpen = useCallback((open: boolean) => {
+    if (!open) setDraftEditor(null);
+  }, []);
   const [filters, setFilters] = useState<PurchaseOrderFilters>({});
   const [draftFilters, setDraftFilters] = useState({ status: '', supplierId: '', warehouseId: '' });
   const list = usePurchaseOrders(generation, filters);
@@ -107,6 +121,23 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
       void client.invalidateQueries({ queryKey: INVENTORY_AVAILABILITY_QUERY_KEY });
     }
   }, [accessError, client, generation, session]);
+
+  const currentMe = () => {
+    const user = client.getQueryData<Me>(ME_QUERY_KEY);
+    return session.identityGeneration() === generation &&
+      user?.user.id.toLowerCase() === me.user.id.toLowerCase() &&
+      client.getQueryState(ME_QUERY_KEY)?.status === 'success' &&
+      client.getQueryState(INVENTORY_AVAILABILITY_QUERY_KEY)?.status !== 'error'
+      ? user
+      : undefined;
+  };
+  const latestMe = currentMe();
+  const canCreateDraft = !lowStockContext && !accessError && hasDraftManageScope(latestMe);
+  const editorIdentity = draftEditor?.identity;
+  useEffect(() => {
+    if (!canCreateDraft || (editorIdentity !== undefined && editorIdentity !== draftIdentity))
+      setDraftEditor(null);
+  }, [canCreateDraft, draftIdentity, editorIdentity]);
 
   const failure = (error: unknown, title: string, retry: () => unknown) => (
     <div
@@ -155,6 +186,25 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
           (item) => item.id.toLowerCase() === selectedDetail.warehouseId.toLowerCase(),
         )
       : undefined;
+  const canEditDraft =
+    canCreateDraft &&
+    latestMe !== undefined &&
+    selectedDetail?.status === 'draft' &&
+    Number.isInteger(selectedDetail.version) &&
+    selectedDetail.version >= 1 &&
+    !detail.isFetching &&
+    selectedWarehouse?.status === 'active' &&
+    managesWarehouse(latestMe, selectedWarehouse);
+  const openDraft = (mode: 'create' | 'edit') => {
+    const user = currentMe();
+    if (!canCreateDraft || !hasDraftManageScope(user) || draftEditor) return;
+    if (
+      mode === 'edit' &&
+      (!canEditDraft || !user || !selectedWarehouse || !managesWarehouse(user, selectedWarehouse))
+    )
+      return;
+    setDraftEditor({ mode, identity: draftIdentity });
+  };
   const orders = [
     ...new Map(
       (list.data?.pages.flatMap((page) => page.items) ?? []).map((order) => [
@@ -232,9 +282,29 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
   return (
     <InventoryFrame me={me}>
       <LowStockPurchaseDraft me={me} generation={generation} order={selectedDetail} />
-      <div>
-        <h2 className="text-lg font-semibold">{t('title')}</h2>
-        <p className="text-sm text-ink-muted">{t('description')}</p>
+      {draftEditor && canCreateDraft && draftEditor.identity === draftIdentity ? (
+        <PurchaseOrderFormDialog
+          open
+          onOpenChange={changeDraftOpen}
+          order={draftEditor.mode === 'edit' ? selectedDetail : undefined}
+          contextKey={`${draftIdentity}:${draftEditor.mode}:${selectedId ?? ''}`}
+          contextReady={draftEditor.mode === 'create' ? canCreateDraft : canEditDraft}
+        />
+      ) : null}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h2 className="text-lg font-semibold">{t('title')}</h2>
+          <p className="text-sm text-ink-muted">{t('description')}</p>
+        </div>
+        {canCreateDraft ? (
+          <Button
+            className="self-start"
+            aria-disabled={draftEditor !== null}
+            onClick={() => openDraft('create')}
+          >
+            {t('form.create')}
+          </Button>
+        ) : null}
       </div>
       <form
         aria-label={t('filtersLabel')}
@@ -395,6 +465,16 @@ export function PurchaseOrdersTab({ me, generation }: Readonly<{ me: Me; generat
               <header className="flex min-w-0 flex-col gap-2">
                 <h3 className="break-all text-lg font-semibold">{selectedDetail.code}</h3>
                 {statusBadges(selectedDetail)}
+                {canEditDraft ? (
+                  <Button
+                    variant="outline"
+                    className="self-start"
+                    aria-disabled={draftEditor !== null}
+                    onClick={() => openDraft('edit')}
+                  >
+                    {t('form.editTitle')}
+                  </Button>
+                ) : null}
               </header>
               <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
                 <dt className="text-ink-muted">{t('supplier')}</dt>
