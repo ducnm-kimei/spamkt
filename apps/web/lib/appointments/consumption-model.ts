@@ -205,6 +205,21 @@ export function mergeExtraMaterials(
 
 type Material = { productId: string; baseUnit: string; active: boolean };
 
+/** Retains server lot spelling/expiry while deduplicating overlapping options/search pages. */
+export function mergeConsumptionLots(
+  ...groups: readonly (readonly ConsumptionOptions['lots'][number][])[]
+): ConsumptionOptions['lots'] {
+  const seen = new Set<string>();
+  return groups.flatMap((lots) =>
+    lots.filter((lot) => {
+      const key = JSON.stringify([norm(lot.warehouseId), norm(lot.productId), norm(lot.lotCode)]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }),
+  );
+}
+
 function findMaterial(
   options: ConsumptionOptions,
   extras: readonly ExtraMaterial[],
@@ -340,7 +355,8 @@ function freezeBody(body: ConsumptionRequestBody): Readonly<ConsumptionRequestBo
 
 /**
  * Freezes the body + Idempotency-Key for the next attempt. An unchanged retry of an unfinished
- * attempt reuses both; a changed body or a completed intent gets a fresh key; after
+ * attempt reuses both; an edited pending/uncertain attempt retains its key so the server can
+ * detect a body mismatch. A completed intent gets a fresh key; after
  * IDEMPOTENCY_KEY_REUSED a new key needs an explicit acknowledgement.
  */
 export function prepareIntent(
@@ -352,12 +368,16 @@ export function prepareIntent(
   if (previous?.outcome === 'keyReused' && opts.acknowledgeKeyReuse !== true)
     return { ok: false, reason: 'keyReused' };
   const fingerprint = canonical(body);
-  if (
-    previous &&
-    (previous.outcome === 'pending' || previous.outcome === 'uncertain') &&
-    previous.fingerprint === fingerprint
-  )
-    return { ok: true, intent: { ...previous, outcome: 'pending' } };
+  if (previous && (previous.outcome === 'pending' || previous.outcome === 'uncertain'))
+    return {
+      ok: true,
+      intent: {
+        key: previous.key,
+        body: previous.fingerprint === fingerprint ? previous.body : freezeBody(body),
+        fingerprint,
+        outcome: 'pending',
+      },
+    };
   return {
     ok: true,
     intent: { key: makeKey(), body: freezeBody(body), fingerprint, outcome: 'pending' },

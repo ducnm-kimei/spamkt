@@ -17,6 +17,7 @@ import {
   buildConsumptionRequest,
   initialConsumptionForm,
   lineKeyForServerLineNo,
+  mergeConsumptionLots,
   sameId,
   type ConsumptionAppointmentRef,
   type ConsumptionDraftLine,
@@ -93,12 +94,15 @@ export function ConsumptionDialog({
   viewer,
   appointment,
   onClose,
+  record,
 }: Readonly<{
   viewer: ConsumptionViewer;
   appointment: ConsumptionAppointmentRef;
   onClose: () => void;
+  record?: ReturnType<typeof useRecordConsumption>;
 }>) {
   const t = useTranslations('appointmentConsumption');
+  const localRecord = useRecordConsumption(viewer, appointment);
   const options = useConsumptionOptions(viewer, appointment, { available: true, open: true });
   if (options.status === 'ready' && options.data)
     return (
@@ -107,6 +111,7 @@ export function ConsumptionDialog({
         viewer={viewer}
         appointment={appointment}
         options={options.data}
+        record={record ?? localRecord}
         onClose={onClose}
       />
     );
@@ -142,22 +147,27 @@ function ConsumptionFormDialog({
   appointment,
   options,
   onClose,
+  record,
 }: Readonly<{
   viewer: ConsumptionViewer;
   appointment: ConsumptionAppointmentRef;
   options: ConsumptionOptions;
   onClose: () => void;
+  record: ReturnType<typeof useRecordConsumption>;
 }>) {
   const t = useTranslations('appointmentConsumption');
   const { toast } = useToast();
   const formId = useId();
   const [form, setForm] = useState<ConsumptionForm>(() => initialConsumptionForm(options));
   const [extras, setExtras] = useState<ExtraMaterial[]>([]);
+  const [extraLots, setExtraLots] = useState<ConsumptionOptions['lots']>([]);
   const [errors, setErrors] = useState<DisplayError[]>([]);
-  const [notice, setNotice] = useState<ConsumptionNotice | null>(null);
+  const [notice, setNotice] = useState<ConsumptionNotice | null>(() =>
+    record.outcome === 'uncertain' || record.outcome === 'keyReused' ? record.outcome : null,
+  );
   const [focusRequest, setFocusRequest] = useState<{ id: string } | null>(null);
   const counter = useRef(0);
-  const record = useRecordConsumption(viewer, appointment);
+  const availableLots = mergeConsumptionLots(options.lots, extraLots);
 
   useEffect(() => {
     if (!focusRequest) return;
@@ -183,7 +193,7 @@ function ConsumptionFormDialog({
       : { name: t('material'), code: '', baseUnit: '', archived: false };
   };
   const lotsOf = (line: ConsumptionDraftLine) =>
-    options.lots.filter(
+    availableLots.filter(
       (lot) => sameId(lot.warehouseId, form.warehouseId) && sameId(lot.productId, line.productId),
     );
   const message = (code: MessageCode) => t(`errors.${code}`);
@@ -204,7 +214,8 @@ function ConsumptionFormDialog({
     setForm((f) => ({ ...f, lines: f.lines.map((l) => (l.key === next.key ? next : l)) }));
   const removeLine = (key: string) =>
     setForm((f) => ({ ...f, lines: f.lines.filter((l) => l.key !== key) }));
-  const pick = (material: ExtraMaterial) => {
+  const pick = (material: ExtraMaterial, lots: ConsumptionOptions['lots']) => {
+    setExtraLots((known) => mergeConsumptionLots(known, lots));
     counter.current += 1;
     const key = `extra-${counter.current}-${material.productId.toLowerCase()}`;
     setExtras((list) =>
@@ -229,7 +240,7 @@ function ConsumptionFormDialog({
 
   const send = async (acknowledgeKeyReuse = false) => {
     if (record.pending) return;
-    const built = buildConsumptionRequest(options, form, extras);
+    const built = buildConsumptionRequest({ ...options, lots: availableLots }, form, extras);
     if (!built.ok) {
       setErrors(built.errors);
       setNotice(null);

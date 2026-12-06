@@ -92,6 +92,8 @@ const OPTIONS = {
 interface Call {
   method: string;
   path: string;
+  key: string | null;
+  body: unknown;
 }
 
 type Routes = {
@@ -100,6 +102,7 @@ type Routes = {
   availability?: () => Response;
   deduction?: () => Response;
   options?: () => Response;
+  post?: () => Response | Promise<Response>;
 };
 
 function stub(routes: Routes) {
@@ -109,7 +112,15 @@ function stub(routes: Routes) {
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
       const path = new URL(request.url).pathname.replace('/api', '');
-      calls.push({ method: request.method, path });
+      const text = await request.text();
+      calls.push({
+        method: request.method,
+        path,
+        key: request.headers.get('Idempotency-Key'),
+        body: text ? JSON.parse(text) : null,
+      });
+      if (request.method === 'POST' && path === `/inventory/appointments/${APPT}/consumption`)
+        return routes.post!();
       if (path === '/me') return json(routes.me());
       if (path === `/appointments/${APPT}`) return json(routes.appointment ?? detail());
       if (path === '/inventory/appointments/availability')
@@ -265,6 +276,79 @@ describe('appointment consumption access', () => {
 });
 
 describe('appointment consumption dialog in the detail', () => {
+  it('reuses the uncertain intent after Cancel and reopening the dialog', async () => {
+    let attempt = 0;
+    const calls = stub({
+      me: () => meWith({ 'inventory.consume': assigned }),
+      post: () =>
+        ++attempt === 1 ? problem(503, 'SERVICE_UNAVAILABLE') : json({ id: uid(50) }, 201),
+    });
+    const { sheet } = await renderSheet();
+    const action = await within(sheet).findByRole('button', { name: 'Ghi vật tư đã dùng' });
+    const fill = async () => {
+      const quantity = await screen.findByLabelText('Số lượng (ml)');
+      fireEvent.change(quantity, { target: { value: '1.25' } });
+      fireEvent.change(screen.getByRole('combobox', { name: 'Lô' }), {
+        target: { value: '__none__' },
+      });
+    };
+    fireEvent.click(action);
+    await fill();
+    fireEvent.click(screen.getByRole('button', { name: 'Ghi xuất vật tư' }));
+    await screen.findByText(/Chưa rõ đã ghi được hay chưa/);
+    fireEvent.click(screen.getByRole('button', { name: 'Hủy' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Vật tư dùng cho lịch hẹn' })).toBeNull(),
+    );
+    fireEvent.click(action);
+    await fill();
+    fireEvent.click(screen.getByRole('button', { name: 'Gửi lại' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Vật tư dùng cho lịch hẹn' })).toBeNull(),
+    );
+    const posts = calls.filter((c) => c.method === 'POST');
+    expect(posts).toHaveLength(2);
+    expect(posts[0]!.key).toBeTruthy();
+    expect(posts[1]!.key).toBe(posts[0]!.key);
+    expect(posts[1]!.body).toEqual(posts[0]!.body);
+  });
+
+  it.each(['options', 'availability'] as const)(
+    'keeps typed lines and the dialog after a failed background %s refetch',
+    async (read) => {
+      let fail = false;
+      stub({
+        me: () => meWith({ 'inventory.consume': assigned }),
+        // No deduction status to keep the section mounted if availability is incorrectly hidden.
+        deduction: () => problem(503, 'SERVICE_UNAVAILABLE'),
+        availability: () => (fail ? problem(503, 'SERVICE_UNAVAILABLE') : json({ enabled: true })),
+        options: () => (fail ? problem(503, 'SERVICE_UNAVAILABLE') : json(OPTIONS)),
+      });
+      const { sheet, client } = await renderSheet();
+      fireEvent.click(await within(sheet).findByRole('button', { name: 'Ghi vật tư đã dùng' }));
+      const quantity = (await screen.findByLabelText('Số lượng (ml)')) as HTMLInputElement;
+      fireEvent.change(quantity, { target: { value: '1.25' } });
+      fireEvent.change(screen.getByRole('combobox', { name: 'Lô' }), {
+        target: { value: '__none__' },
+      });
+      fail = true;
+      const query = {
+        queryKey: ['appointment-consumption'],
+        predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey[3] === read,
+      };
+      await act(() => client.invalidateQueries(query));
+      await waitFor(() =>
+        expect(client.getQueryCache().findAll(query)[0]?.state.status).toBe('error'),
+      );
+      expect(screen.getByRole('dialog', { name: 'Vật tư dùng cho lịch hẹn' })).toBeTruthy();
+      expect(screen.getByLabelText('Số lượng (ml)')).toBe(quantity);
+      expect(quantity.value).toBe('1.25');
+      expect((screen.getByRole('combobox', { name: 'Lô' }) as HTMLSelectElement).value).toBe(
+        '__none__',
+      );
+    },
+  );
+
   it('returns focus to the action and keeps the sheet open after Cancel and Escape', async () => {
     stub({ me: () => meWith({ 'inventory.consume': assigned }) });
     const { sheet, close } = await renderSheet();

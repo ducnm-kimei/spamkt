@@ -590,23 +590,31 @@ describe('consumption model: retries and idempotency', () => {
     expect(retry.ok && retry.intent.body).toBe(uncertain.body);
   });
 
-  it('gives a fresh key to a changed body or after completion', () => {
+  it.each(['pending', 'uncertain'] as const)(
+    'keeps the key for a changed body while %s',
+    (outcome) => {
+      const make = keys();
+      const first = prepareIntent(null, body, make);
+      if (!first.ok) throw new Error('expected intent');
+      const changed = prepareIntent(
+        { ...first.intent, outcome },
+        { ...body, lines: [{ ...body.lines[0]!, enteredQuantity: '3' }] },
+        make,
+      );
+      expect(changed.ok && changed.intent.key).toBe('key-1');
+      expect(changed.ok && changed.intent.body.lines[0]?.enteredQuantity).toBe('3');
+      expect(changed.ok && Object.isFrozen(changed.intent.body)).toBe(true);
+    },
+  );
+
+  it('gives a fresh key after completion', () => {
     const make = keys();
     const first = prepareIntent(null, body, make);
     if (!first.ok) throw new Error('expected intent');
-    const uncertain = settleIntent(first.intent, new ApiError(503, null, ''));
-    const changed = prepareIntent(
-      uncertain,
-      { ...body, lines: [{ ...body.lines[0]!, enteredQuantity: '3' }] },
-      make,
-    );
-    expect(changed.ok && changed.intent.key).toBe('key-2');
-    expect(changed.ok && changed.intent.body.lines[0]?.enteredQuantity).toBe('3');
-
     const done = settleIntent(first.intent, null);
     expect(done.outcome).toBe('completed');
     const again = prepareIntent(done, body, make);
-    expect(again.ok && again.intent.key).toBe('key-3');
+    expect(again.ok && again.intent.key).toBe('key-2');
   });
 
   it('never rotates the key silently after IDEMPOTENCY_KEY_REUSED', () => {

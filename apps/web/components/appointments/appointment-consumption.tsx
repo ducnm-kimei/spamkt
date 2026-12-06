@@ -14,6 +14,7 @@ import {
   useAppointmentDeduction,
   useConsumptionAccess,
   useConsumptionAvailability,
+  useRecordConsumption,
 } from '@/lib/appointments/consumption';
 import type { ConsumptionAppointmentRef } from '@/lib/appointments/consumption-model';
 import { ConsumptionDialog } from './consumption-dialog';
@@ -26,6 +27,14 @@ const DEDUCTION_TONE = {
 } as const;
 
 export function AppointmentConsumption({
+  appointment,
+}: Readonly<{ appointment: ConsumptionAppointmentRef }>) {
+  return (
+    <AppointmentConsumptionSection key={appointment.id.toLowerCase()} appointment={appointment} />
+  );
+}
+
+function AppointmentConsumptionSection({
   appointment: input,
 }: Readonly<{ appointment: ConsumptionAppointmentRef }>) {
   const t = useTranslations('appointmentConsumption');
@@ -36,6 +45,8 @@ export function AppointmentConsumption({
     [id, branchId, appointmentStatus, performerUserId],
   );
   const access = useConsumptionAccess(appointment);
+  // The retry identity outlives closing/reopening the form, and is isolated per appointment.
+  const record = useRecordConsumption(access.viewer, appointment);
   const availability = useConsumptionAvailability(
     access.viewer,
     access.hasConsumeGrant && access.canConsume,
@@ -81,6 +92,7 @@ export function AppointmentConsumption({
         <ConsumptionDialog
           viewer={access.viewer}
           appointment={appointment}
+          record={record}
           onClose={() => setOpen(false)}
         />
       ) : null}

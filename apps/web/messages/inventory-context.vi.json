@@ -56,7 +56,7 @@
       "notInService": "Lịch hẹn không còn ở trạng thái đang phục vụ.",
       "keyReused": "Yêu cầu trước đã được ghi với nội dung khác. Kiểm tra lại rồi xác nhận gửi lần mới.",
       "keyReusedConfirm": "Gửi như yêu cầu mới",
-      "uncertain": "Chưa rõ đã ghi được hay chưa. Bấm \"Gửi lại\" để thử lại an toàn.",
+      "uncertain": "Chưa rõ đã ghi được hay chưa. Giữ nguyên nội dung và bấm \"Gửi lại\". Nội dung đã sửa sẽ được kiểm tra bằng mã yêu cầu cũ.",
       "forbidden": "Bạn không còn quyền ghi vật tư cho lịch hẹn này.",
       "generic": "Không ghi được vật tư. Thử lại sau."
     }

@@ -29,7 +29,7 @@ export function ConsumptionMaterialPicker({
   appointment: ConsumptionAppointmentRef;
   options: Pick<ConsumptionOptions, 'norm'>;
   disabled: boolean;
-  onPick: (material: ExtraMaterial) => void;
+  onPick: (material: ExtraMaterial, lots: ConsumptionOptions['lots']) => void;
 }>) {
   const t = useTranslations('appointmentConsumption');
   const panelId = useId();
@@ -96,7 +96,7 @@ export function ConsumptionMaterialPicker({
                     className="h-auto min-h-11 w-full justify-start text-left whitespace-normal"
                     disabled={disabled}
                     onClick={() => {
-                      onPick(item);
+                      onPick(item, search.lots);
                       setOpen(false);
                     }}
                   >

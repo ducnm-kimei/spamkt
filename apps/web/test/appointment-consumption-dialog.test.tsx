@@ -239,7 +239,7 @@ describe('consumption dialog form', () => {
     expect(posts(calls)).toHaveLength(1);
   });
 
-  it('retries an uncertain attempt with the same key and body, and a changed form with a new key', async () => {
+  it('retries an uncertain attempt with the same key even when the form changes', async () => {
     let attempt = 0;
     const calls = stubApi(
       routeWith(() => (++attempt < 3 ? problem(503, 'SERVICE_UNAVAILABLE') : json(DOCUMENT, 201))),
@@ -247,7 +247,7 @@ describe('consumption dialog form', () => {
     const close = open();
     await fillValid();
     fireEvent.click(submit());
-    await screen.findByText('Chưa rõ đã ghi được hay chưa. Bấm "Gửi lại" để thử lại an toàn.');
+    await screen.findByText(/Chưa rõ đã ghi được hay chưa/);
     // The form is kept as typed.
     expect(quantities()[0]!.value).toBe('1.25');
     fireEvent.click(screen.getByRole('button', { name: 'Gửi lại' }));
@@ -260,8 +260,38 @@ describe('consumption dialog form', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Gửi lại' }));
     await waitFor(() => expect(close).toHaveBeenCalledOnce());
     const third = posts(calls)[2];
-    expect(third?.key).not.toBe(first?.key);
+    expect(third?.key).toBe(first?.key);
     expect((third?.body as typeof EXPECTED_BODY).lines[0]?.enteredQuantity).toBe('1.5');
+  });
+
+  it('requires acknowledgement after an edited uncertain retry returns IDEMPOTENCY_KEY_REUSED', async () => {
+    let attempt = 0;
+    const calls = stubApi(
+      routeWith(() => {
+        attempt += 1;
+        if (attempt === 1) return problem(503, 'SERVICE_UNAVAILABLE');
+        if (attempt === 2) return problem(409, 'IDEMPOTENCY_KEY_REUSED');
+        return json(DOCUMENT, 201);
+      }),
+    );
+    const close = open();
+    await fillValid();
+    fireEvent.click(submit());
+    await screen.findByText(/Chưa rõ đã ghi được hay chưa/);
+    fireEvent.change(quantities()[0]!, { target: { value: '1.5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Gửi lại' }));
+    await screen.findByText(/Yêu cầu trước đã được ghi với nội dung khác/);
+    const [first, changed] = posts(calls);
+    expect(changed?.key).toBe(first?.key);
+    expect((changed?.body as typeof EXPECTED_BODY).lines[0]?.enteredQuantity).toBe('1.5');
+    fireEvent.click(submit());
+    await screen.findByText(/Yêu cầu trước đã được ghi với nội dung khác/);
+    expect(posts(calls)).toHaveLength(2);
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Gửi như yêu cầu mới' }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(posts(calls)[2]?.key).not.toBe(first?.key);
+    expect(posts(calls)[2]?.body).toEqual(changed?.body);
   });
 
   it('never rotates the key silently after IDEMPOTENCY_KEY_REUSED', async () => {
@@ -335,6 +365,45 @@ describe('consumption dialog form', () => {
 });
 
 describe('consumption dialog recipes and extra materials', () => {
+  it('submits the lot and expiry returned only with an extra material', async () => {
+    const options = { ...OPTIONS, restrictedToNorm: false, norm: [], lots: [] };
+    const calls = stubApi(
+      routeWith(
+        () => json(DOCUMENT, 201),
+        options,
+        () =>
+          json({
+            ...options,
+            lots: [{ warehouseId: WH, productId: P4, lotCode: 'LO-01', expiryDate: '2027-01-31' }],
+            extraMaterials: {
+              items: [{ productId: P4, code: 'D01', name: 'Dầu D', baseUnit: 'ml' }],
+              nextCursor: null,
+            },
+          }),
+      ),
+    );
+    const close = open(broadViewer);
+    fireEvent.click(await screen.findByRole('button', { name: 'Thêm vật tư' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Dầu D/ }));
+    fireEvent.change(await screen.findByLabelText('Số lượng (ml)'), { target: { value: '3' } });
+    expect(within(lots()[0]!).getByRole('option', { name: 'LO-01 (HSD 31/01/2027)' })).toBeTruthy();
+    fireEvent.change(lots()[0]!, { target: { value: 'LO-01' } });
+    fireEvent.click(submit());
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(posts(calls)[0]?.body).toEqual({
+      warehouseId: WH,
+      lines: [
+        {
+          productId: P4,
+          enteredUnit: 'ml',
+          enteredQuantity: '3',
+          lotCode: 'LO-01',
+          expiryDate: '2027-01-31',
+        },
+      ],
+    });
+  });
+
   it('blocks assigned additions on an empty recipe', async () => {
     const calls = stubApi(routeWith(() => json(DOCUMENT, 201), { ...OPTIONS, norm: [] }));
     open();

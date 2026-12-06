@@ -192,6 +192,43 @@ describe('consumption query keys', () => {
 });
 
 describe('consumption reads', () => {
+  it('retains and deduplicates lots from all extra-material pages', async () => {
+    const lot = { warehouseId: WH, productId: P1, lotCode: 'LO-01', expiryDate: '2027-01-31' };
+    stubApi((c) => {
+      const next = new URLSearchParams(c.search).has('cursor');
+      return json({
+        ...OPTIONS,
+        lots: next
+          ? [
+              {
+                ...lot,
+                warehouseId: WH.toUpperCase(),
+                productId: P1.toUpperCase(),
+                lotCode: 'lo-01',
+              },
+              { ...lot, lotCode: 'LO-02' },
+              { ...lot, warehouseId: OTHER },
+              { ...lot, productId: OTHER },
+            ]
+          : [lot],
+        extraMaterials: { items: [], nextCursor: next ? null : 'page-2' },
+      });
+    });
+    const viewer: ConsumptionViewer = { userId: USER, permissions: { 'inventory.consume': all } };
+    const { result } = renderHookInScreen(() =>
+      useConsumptionExtras(viewer, appt(), { q: '', enabled: true }),
+    );
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    act(() => result.current.loadMore());
+    await waitFor(() => expect(result.current.hasMore).toBe(false));
+    expect(result.current.lots).toEqual([
+      lot,
+      { ...lot, lotCode: 'LO-02' },
+      { ...lot, warehouseId: OTHER },
+      { ...lot, productId: OTHER },
+    ]);
+  });
+
   it('consume-only performer: availability, deduction, options on open; no reader lists', async () => {
     const calls = stubApi((c) => {
       if (c.path === '/me') return json(meWith({ 'inventory.consume': assigned }));

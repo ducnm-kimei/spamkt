@@ -19,6 +19,7 @@ import { can, ME_QUERY_KEY, useMe, type Me } from '@/lib/auth/use-me';
 import {
   canConsumeAppointment,
   canReadDeduction,
+  mergeConsumptionLots,
   prepareIntent,
   settleIntent,
   type AttemptOutcome,
@@ -173,10 +174,9 @@ function gate<T>(
   const refetch = () => void query.refetch();
   if (!allowed) return { data: undefined, status: 'idle', error: null, refetch };
   if (isDenied(query.data)) return { data: undefined, status: 'denied', error: null, refetch };
+  if (query.data !== undefined) return { data: query.data, status: 'ready', error: null, refetch };
   if (query.isError) return { data: undefined, status: 'error', error: query.error, refetch };
-  if (query.isPending || query.data === undefined)
-    return { data: undefined, status: 'loading', error: null, refetch };
-  return { data: query.data, status: 'ready', error: null, refetch };
+  return { data: undefined, status: 'loading', error: null, refetch };
 }
 
 /**
@@ -298,6 +298,7 @@ export function useConsumptionOptions(
 
 export type ExtraSearch = {
   items: ExtraMaterial[];
+  lots: ConsumptionOptions['lots'];
   status: GatedQuery<unknown>['status'];
   hasMore: boolean;
   loadMore: () => void;
@@ -361,6 +362,7 @@ export function useConsumptionExtras(
     items: gated.data
       ? gated.data.flatMap((p) => (isDenied(p) ? [] : (p.extraMaterials?.items ?? [])))
       : [],
+    lots: mergeConsumptionLots(...(gated.data?.map((p) => (isDenied(p) ? [] : p.lots)) ?? [])),
     status: gated.status,
     hasMore: gated.status === 'ready' && query.hasNextPage,
     loadMore: () => {
