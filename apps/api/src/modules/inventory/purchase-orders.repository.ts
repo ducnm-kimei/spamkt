@@ -3,6 +3,8 @@ import {
   purchaseOrderCode,
   type PurchaseOrder,
   type PurchaseOrderAction,
+  type PurchaseOrderReceiptLot,
+  type PurchaseOrderReceiptLotQuery,
   type PurchaseOrderSummary,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
@@ -52,6 +54,30 @@ export async function findOrder(tx: Tx, id: string, cov: Coverage, lock = false)
       sql`SELECT ${COLUMNS}
     FROM purchase_orders po JOIN warehouses w ON w.tenant_id = po.tenant_id AND w.id = po.warehouse_id
     WHERE po.id = ${id}::uuid AND ${covered(cov)} ${lock ? sql`FOR UPDATE OF po` : sql``}`,
+    )
+  )[0];
+}
+export async function readReceiptLot(
+  tx: Tx,
+  orderId: string,
+  cov: Coverage,
+  query: PurchaseOrderReceiptLotQuery,
+) {
+  // Lot metadata is tenant/product-wide; warehouse access is bound through the order.
+  return (
+    await rowsOf<PurchaseOrderReceiptLot & { warehouseStatus: string; productStatus: string }>(
+      tx,
+      sql`SELECT w.status AS "warehouseStatus", p.status AS "productStatus",
+        (lot.product_id IS NOT NULL) AS "exists", lot.expiry_date::text AS "expiryDate"
+      FROM purchase_orders po
+      JOIN warehouses w ON w.tenant_id = po.tenant_id AND w.id = po.warehouse_id
+      JOIN purchase_order_lines line ON line.tenant_id = po.tenant_id
+        AND line.purchase_order_id = po.id AND line.warehouse_id = w.id
+      JOIN products p ON p.tenant_id = line.tenant_id AND p.id = line.product_id
+      LEFT JOIN stock_lots lot ON lot.tenant_id = p.tenant_id AND lot.product_id = p.id
+        AND lot.lot_code = ${query.lotCode}
+      WHERE po.id = ${orderId}::uuid AND p.id = ${query.productId}::uuid AND ${covered(cov)}
+      LIMIT 1`,
     )
   )[0];
 }

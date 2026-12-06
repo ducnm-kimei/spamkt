@@ -1,5 +1,6 @@
 // S8-06: pure inventory rules (US-INV-02, -04, -06; erd.md §17). Table tests written first.
 import { describe, expect, it } from 'vitest';
+import * as inventory from './inventory.ts';
 import {
   INVENTORY_ERROR_CODES,
   PURCHASE_ORDER_LINES_MAX,
@@ -899,5 +900,101 @@ describe('purchase order response contracts', () => {
     { lines: [{ ...order.lines[0], lineNo: 0 }] },
   ])('rejects malformed purchase-order responses %j', (patch) => {
     expect(purchaseOrderSchema.safeParse({ ...order, ...patch }).success).toBe(false);
+  });
+});
+
+describe('purchase order receipt-lot contracts', () => {
+  // Runtime lookup keeps the absent export an assertion failure in this tests-first slice.
+  const schema = (name: 'purchaseOrderReceiptLotQuerySchema' | 'purchaseOrderReceiptLotSchema') => {
+    const value: unknown = Reflect.get(inventory, name);
+    expect(value, `${name} must be exported`).toBeDefined();
+    expect(value).toMatchObject({ parse: expect.any(Function), safeParse: expect.any(Function) });
+    return value as {
+      parse: (input: unknown) => unknown;
+      safeParse: (input: unknown) => { success: boolean };
+    };
+  };
+
+  it.each([
+    ['one character', 'L'],
+    ['40 characters', 'L'.repeat(40)],
+    ['40 Unicode code points', '😀'.repeat(40)],
+    ['mixed case', 'Lot-aB'],
+    ['different case', 'lot-Ab'],
+    ['surrounding spaces', ' Lot-aB '],
+    ['one space', ' '],
+  ])('preserves exact lot text: %s', (_name, lotCode) => {
+    const query = { productId: P1, lotCode };
+    expect(schema('purchaseOrderReceiptLotQuerySchema').parse(query)).toEqual(query);
+  });
+
+  it.each([P1, P1.toUpperCase()])('accepts a product UUID %s', (productId) => {
+    expect(
+      schema('purchaseOrderReceiptLotQuerySchema').safeParse({ productId, lotCode: 'L' }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    ['missing query', undefined],
+    ['null query', null],
+    ['array query', [{ productId: P1, lotCode: 'L' }]],
+    ['missing fields', {}],
+    ['missing productId', { lotCode: 'L' }],
+    ['missing lotCode', { productId: P1 }],
+    ['malformed UUID', { productId: 'not-a-uuid', lotCode: 'L' }],
+    ['null productId', { productId: null, lotCode: 'L' }],
+    ['numeric productId', { productId: 1, lotCode: 'L' }],
+    ['array productId', { productId: [P1], lotCode: 'L' }],
+    ['empty lotCode', { productId: P1, lotCode: '' }],
+    ['41 characters', { productId: P1, lotCode: 'L'.repeat(41) }],
+    ['41 Unicode code points', { productId: P1, lotCode: '😀'.repeat(41) }],
+    ['null lotCode', { productId: P1, lotCode: null }],
+    ['numeric lotCode', { productId: P1, lotCode: 1 }],
+    ['array lotCode', { productId: P1, lotCode: ['L'] }],
+    ['NUL text', { productId: P1, lotCode: 'bad\u0000lot' }],
+    ['unpaired high surrogate', { productId: P1, lotCode: '\ud800' }],
+    ['unpaired low surrogate', { productId: P1, lotCode: '\udc00' }],
+    ['warehouse input', { productId: P1, lotCode: 'L', warehouseId: W1 }],
+    ['cursor input', { productId: P1, lotCode: 'L', cursor: 'next' }],
+    ['prefix input', { productId: P1, lotCode: 'L', prefix: 'L' }],
+    ['unknown key', { productId: P1, lotCode: 'L', extra: true }],
+  ])('rejects an invalid receipt-lot query: %s', (_name, query) => {
+    expect(schema('purchaseOrderReceiptLotQuerySchema').safeParse(query).success).toBe(false);
+  });
+
+  it.each([
+    ['absent', { exists: false, expiryDate: null }],
+    ['existing without expiry', { exists: true, expiryDate: null }],
+    ['existing with expiry', { exists: true, expiryDate: '2027-02-28' }],
+    ['existing with leap-day expiry', { exists: true, expiryDate: '2028-02-29' }],
+  ])('accepts exactly the %s result', (_name, result) => {
+    expect(schema('purchaseOrderReceiptLotSchema').parse(result)).toEqual(result);
+  });
+
+  it.each([
+    ['missing result', undefined],
+    ['null result', null],
+    ['array result', [{ exists: false, expiryDate: null }]],
+    ['missing fields', {}],
+    ['missing exists', { expiryDate: null }],
+    ['missing expiryDate', { exists: false }],
+    ['existing without expiryDate field', { exists: true }],
+    ['string exists', { exists: 'false', expiryDate: null }],
+    ['numeric exists', { exists: 1, expiryDate: null }],
+    ['null exists', { exists: null, expiryDate: null }],
+    ['absent with expiry', { exists: false, expiryDate: '2027-02-28' }],
+    ['empty expiry', { exists: true, expiryDate: '' }],
+    ['impossible date', { exists: true, expiryDate: '2027-02-30' }],
+    ['non-leap-day date', { exists: true, expiryDate: '2027-02-29' }],
+    ['non-ISO date', { exists: true, expiryDate: '2027-2-8' }],
+    ['timestamp expiry', { exists: true, expiryDate: '2027-02-28T00:00:00Z' }],
+    ['numeric expiry', { exists: true, expiryDate: 20270228 }],
+    ['array expiry', { exists: true, expiryDate: ['2027-02-28'] }],
+    ['surplus quantity', { exists: true, expiryDate: null, quantity: '1.000' }],
+    ['surplus product', { exists: true, expiryDate: null, productId: P1 }],
+    ['surplus lot code', { exists: true, expiryDate: null, lotCode: 'L' }],
+    ['unknown key', { exists: false, expiryDate: null, extra: true }],
+  ])('rejects an invalid receipt-lot result: %s', (_name, result) => {
+    expect(schema('purchaseOrderReceiptLotSchema').safeParse(result).success).toBe(false);
   });
 });
