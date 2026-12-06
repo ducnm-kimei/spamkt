@@ -25,6 +25,14 @@ export type InventoryErrorKey =
   | 'normInvalid'
   | 'normDuplicateProduct'
   | 'normTooManyLines'
+  | 'defaultWarehouseRequired'
+  | 'pendingIssueResolved'
+  | 'expiryDaysInvalid'
+  | 'purchaseOrderNotEditable'
+  | 'invalidTransition'
+  | 'secondApproverRequired'
+  | 'supplierArchived'
+  | 'receiveExceedsOrdered'
   | 'disabled'
   | 'invalid'
   | 'forbidden'
@@ -52,6 +60,14 @@ const BY_CODE: Readonly<Record<string, InventoryErrorKey>> = {
   [INVENTORY_ERROR_CODES.NORM_INVALID]: 'normInvalid',
   [INVENTORY_ERROR_CODES.NORM_DUPLICATE_PRODUCT]: 'normDuplicateProduct',
   [INVENTORY_ERROR_CODES.NORM_TOO_MANY_LINES]: 'normTooManyLines',
+  [INVENTORY_ERROR_CODES.DEFAULT_WAREHOUSE_REQUIRED]: 'defaultWarehouseRequired',
+  [INVENTORY_ERROR_CODES.PENDING_ISSUE_RESOLVED]: 'pendingIssueResolved',
+  [INVENTORY_ERROR_CODES.EXPIRY_DAYS_INVALID]: 'expiryDaysInvalid',
+  [INVENTORY_ERROR_CODES.PURCHASE_ORDER_NOT_EDITABLE]: 'purchaseOrderNotEditable',
+  [INVENTORY_ERROR_CODES.INVALID_TRANSITION]: 'invalidTransition',
+  [INVENTORY_ERROR_CODES.SECOND_APPROVER_REQUIRED]: 'secondApproverRequired',
+  [INVENTORY_ERROR_CODES.SUPPLIER_ARCHIVED]: 'supplierArchived',
+  [INVENTORY_ERROR_CODES.RECEIVE_EXCEEDS_ORDERED]: 'receiveExceedsOrdered',
   PURCHASE_ORDER_OPEN: 'purchaseOrderOpen',
   WAREHOUSE_NOT_EMPTY: 'warehouseNotEmpty',
 };

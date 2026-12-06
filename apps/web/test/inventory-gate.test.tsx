@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, screen } from '@testing-library/react';
+import { QueryClient } from '@tanstack/react-query';
+import { act, cleanup, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InventoryFrame } from '../components/inventory/inventory-frame';
 import { InventoryGate } from '../components/inventory/inventory-gate';
-import type { Me } from '../lib/auth/use-me';
+import { ME_QUERY_KEY, type Me } from '../lib/auth/use-me';
 import { json, mockApi, ownerMe, problem, renderScreen } from './helpers/api-harness';
 
 vi.mock('next/navigation', () => ({ usePathname: () => '/kho/san-pham' }));
@@ -29,6 +30,76 @@ const frame = (me: Me) => (
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe('inventory configuration gate integration', () => {
+  it.each([
+    ['consume only', { 'inventory.consume': ALL }],
+    ['no grants', {}],
+    ['revoked manage', { 'inventory.manage': { ...ALL, all: false } }],
+  ] satisfies [string, Me['permissions']][])(
+    'does not probe or show configuration for %s',
+    async (_name, permissions) => {
+      const me: Me = { ...inventoryMe, isOwner: false, permissions };
+      const calls = mockApi((call) => (call.path === '/me' ? json(me) : undefined));
+      renderScreen(<InventoryGate>{frame(me)}</InventoryGate>);
+      await screen.findByRole('heading', { name: 'Bạn chưa có quyền truy cập' });
+      expect(
+        screen
+          .queryAllByRole('link')
+          .filter((link) => link.getAttribute('href')?.startsWith('/kho')),
+      ).toEqual([]);
+      expect(calls.filter((call) => call.path.startsWith('/inventory/'))).toEqual([]);
+    },
+  );
+
+  it('withdraws an open configuration frame after current Me loses inventory access', async () => {
+    let me = inventoryMe;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const calls = mockApi((call) =>
+      call.path === '/me'
+        ? json(me)
+        : call.path === '/inventory/warehouses'
+          ? json({ items: [], nextCursor: null })
+          : undefined,
+    );
+    renderScreen(<InventoryGate>{frame(inventoryMe)}</InventoryGate>, client);
+    await screen.findByText('Danh mục sản phẩm');
+    me = noInventoryMe;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ME_QUERY_KEY });
+    });
+    await screen.findByRole('heading', { name: 'Bạn chưa có quyền truy cập' });
+    expect(screen.queryByText('Danh mục sản phẩm')).toBeNull();
+    expect(
+      screen.queryAllByRole('link').filter((link) => link.getAttribute('href')?.startsWith('/kho')),
+    ).toEqual([]);
+    expect(calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
+  it('keeps package denial separate from permission denial and clears it on an explicit retry', async () => {
+    let enabled = false;
+    const calls = mockApi((call) =>
+      call.path === '/me'
+        ? json(inventoryMe)
+        : call.path === '/inventory/warehouses'
+          ? enabled
+            ? json({ items: [], nextCursor: null })
+            : problem(403, 'INVENTORY_DISABLED')
+          : undefined,
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderScreen(<InventoryGate>{frame(inventoryMe)}</InventoryGate>, client);
+    await screen.findByText(/Gói hiện tại chưa có tính năng/);
+    expect(screen.queryByRole('heading', { name: 'Bạn chưa có quyền truy cập' })).toBeNull();
+    enabled = true;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['inventory', 'availability'] });
+    });
+    await waitFor(() => expect(screen.getByText('Danh mục sản phẩm')).toBeTruthy());
+    expect(calls.filter((call) => call.path === '/inventory/warehouses').length).toBeGreaterThan(1);
+    expect(calls.every((call) => call.method === 'GET')).toBe(true);
+  });
 });
 
 describe('inventory gate', () => {

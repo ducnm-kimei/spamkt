@@ -22,6 +22,14 @@ describe('inventoryErrorKey', () => {
     [422, INVENTORY_ERROR_CODES.NORM_DUPLICATE_PRODUCT, 'normDuplicateProduct'],
     [422, INVENTORY_ERROR_CODES.NORM_TOO_MANY_LINES, 'normTooManyLines'],
     [422, INVENTORY_ERROR_CODES.PRODUCT_ARCHIVED, 'productArchived'],
+    [422, 'DEFAULT_WAREHOUSE_REQUIRED', 'defaultWarehouseRequired'],
+    [409, 'PENDING_ISSUE_RESOLVED', 'pendingIssueResolved'],
+    [422, 'EXPIRY_DAYS_INVALID', 'expiryDaysInvalid'],
+    [409, 'PURCHASE_ORDER_NOT_EDITABLE', 'purchaseOrderNotEditable'],
+    [409, 'INVALID_TRANSITION', 'invalidTransition'],
+    [409, 'SECOND_APPROVER_REQUIRED', 'secondApproverRequired'],
+    [409, 'SUPPLIER_ARCHIVED', 'supplierArchived'],
+    [422, 'RECEIVE_EXCEEDS_ORDERED', 'receiveExceedsOrdered'],
   ])('maps %s %s to %s', (status, code, key) => {
     expect(inventoryErrorKey(apiError(status, code))).toBe(key);
   });
@@ -60,5 +68,14 @@ describe('inventoryErrorKey', () => {
     expect(messages.inventory.errors.purchaseOrderOpen).toBe(
       'Còn đơn đặt hàng đang mở tham chiếu sản phẩm hoặc kho này.',
     );
+  });
+
+  it.each([
+    ['defaultWarehouseRequired', 'Cần cấu hình kho mặc định cho cơ sở trước khi trừ lại.'],
+    ['pendingIssueResolved', 'Mục này đã được xử lý.'],
+    ['expiryDaysInvalid', 'Ngưỡng hạn dùng từ 7 đến 180 ngày.'],
+  ])('explains %s in Vietnamese', (key, text) => {
+    const errors: Record<string, string> = messages.inventory.errors;
+    expect(errors[key]).toBe(text);
   });
 });
