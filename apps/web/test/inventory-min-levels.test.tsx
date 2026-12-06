@@ -115,6 +115,31 @@ const noAlerts: Alerts = {
   nextCursor: null,
   counts: { lowStock: 0, expiring: 0, expired: 0, pendingIssues: 0 },
 };
+const canonicalMinimumCases: {
+  name: string;
+  minQuantity: string;
+  input: string | null;
+  expected: string;
+}[] = [
+  {
+    name: 'canonical 10.500 without retyping',
+    minQuantity: '10.500',
+    input: null,
+    expected: '10.500',
+  },
+  {
+    name: 'canonical 10.000 without retyping',
+    minQuantity: '10.000',
+    input: null,
+    expected: '10.000',
+  },
+  {
+    name: 'localized 20,500 after loading 10.500',
+    minQuantity: '10.500',
+    input: '20,500',
+    expected: '20.500',
+  },
+];
 function setup(
   options: {
     me?: () => Me;
@@ -171,6 +196,19 @@ async function openExisting(name = product.name) {
   );
   await waitFor(() => expect(quantity().value).not.toBe(''));
   return user;
+}
+async function expectLoadedMinimum(minQuantity: string, productId = product.id) {
+  await waitFor(() => {
+    expect(Number(quantity().value.replace(',', '.'))).toBe(Number(minQuantity));
+    expect((dialog().getByRole('combobox', { name: /^Kho$/i }) as HTMLSelectElement).value).toBe(
+      warehouse.id,
+    );
+    expect(
+      (dialog().getByRole('combobox', { name: /^Sản phẩm$/i }) as HTMLSelectElement).value,
+    ).toBe(productId);
+    expect(dialog().getByRole('button', { name: /xóa mức tối thiểu/i })).toBeTruthy();
+    expect(submit().getAttribute('aria-disabled')).not.toBe('true');
+  });
 }
 function barrier() {
   let release!: () => void;
@@ -259,7 +297,7 @@ describe('minimum request bodies consume the R helper', () => {
       errors: { levels: count ? 'tooManyLevels' : 'noLevels' },
     });
   });
-  it.each(['', ' ', '-1', '1.2345', '1e3', '1.000'])(
+  it.each(['', ' ', '-1', '1.2345', '1e3', '1.000', '10.500', '10.000', '20.500'])(
     'rejects invalid or ambiguous decimal %j',
     (minQuantity) => {
       expect(
@@ -309,6 +347,155 @@ describe('minimum configuration in real settings and stock pages', () => {
       expect(dialog().getByRole('combobox', { name: /^Kho$/i })).toBeTruthy();
       expect(dialog().getByRole('combobox', { name: /^Sản phẩm$/i })).toBeTruthy();
       expect(writes(calls)).toEqual([]);
+    },
+  );
+
+  const seededMinimumPages: [string, ComponentType, string][] = [
+    ['settings list', SettingsPage, '/kho/cai-dat'],
+    ['stock row', StockPage, '/kho/ton'],
+  ];
+  describe.each(seededMinimumPages)('%s seeded minimum editor', (_name, Page, path) => {
+    it.each(canonicalMinimumCases)('saves $name with the seeded version', async (testCase) => {
+      const { minQuantity, input, expected } = testCase;
+      const expectedVersion = 7;
+      let stored = { ...level, minQuantity, version: expectedVersion };
+      const calls = setup({
+        levels: () => json({ items: [stored], nextCursor: null } satisfies MinPage),
+        write: () => {
+          stored = { ...stored, minQuantity: expected, version: expectedVersion + 1 };
+          return json({ items: [stored], removedProductIds: [] } satisfies MinResult);
+        },
+      });
+      navigation.path = path;
+      renderScreen(<Page />);
+      const user = userEvent.setup();
+      const controls =
+        path === '/kho/ton'
+          ? within(await screen.findByRole('table', { name: /danh sách tồn kho/i }))
+          : screen;
+      await user.click(
+        await controls.findByRole('button', {
+          name: new RegExp(`Sửa mức tối thiểu.*${product.name}`, 'i'),
+        }),
+      );
+      await expectLoadedMinimum(minQuantity);
+      expect(writes(calls)).toEqual([]);
+      if (input !== null) fireEvent.change(quantity(), { target: { value: input } });
+      await user.click(submit());
+      await waitFor(() => expect(writes(calls)).toHaveLength(1));
+      expect(writes(calls)[0]).toEqual({
+        method: 'PUT',
+        path: '/inventory/min-levels',
+        search: '',
+        body: {
+          warehouseId: warehouse.id,
+          levels: [{ productId: product.id, minQuantity: expected, expectedVersion }],
+        } satisfies MinBody,
+      });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    });
+  });
+
+  it.each(canonicalMinimumCases)(
+    'saves $name with the fetched version after switching products',
+    async ({ minQuantity, input, expected }) => {
+      const expectedVersion = 6;
+      const selectedLevel = {
+        ...level,
+        productId: retail.id,
+        productCode: retail.code,
+        productName: retail.name,
+        minQuantity,
+        version: expectedVersion,
+      };
+      let stored = [{ ...level, minQuantity: '2.750', version: 2 }, selectedLevel];
+      const calls = setup({
+        levels: () => json({ items: stored, nextCursor: null } satisfies MinPage),
+        write: () => {
+          const updated = {
+            ...selectedLevel,
+            minQuantity: expected,
+            version: expectedVersion + 1,
+          };
+          stored = [stored[0]!, updated];
+          return json({ items: [updated], removedProductIds: [] } satisfies MinResult);
+        },
+      });
+      await renderPanel();
+      const user = await openCreate();
+      await expectLoadedMinimum('2.750');
+      await user.selectOptions(dialog().getByRole('combobox', { name: /^Sản phẩm$/i }), retail.id);
+      await expectLoadedMinimum(minQuantity, retail.id);
+      expect(writes(calls)).toEqual([]);
+      if (input !== null) fireEvent.change(quantity(), { target: { value: input } });
+      await user.click(submit());
+      await waitFor(() => expect(writes(calls)).toHaveLength(1));
+      expect(writes(calls)[0]).toEqual({
+        method: 'PUT',
+        path: '/inventory/min-levels',
+        search: '',
+        body: {
+          warehouseId: warehouse.id,
+          levels: [{ productId: retail.id, minQuantity: expected, expectedVersion }],
+        } satisfies MinBody,
+      });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    },
+  );
+
+  it.each(canonicalMinimumCases)(
+    'saves $name with the current version after explicitly reloading a conflict',
+    async ({ minQuantity, input, expected }) => {
+      const expectedVersion = 9;
+      let stored = { ...level, minQuantity: '4.250' };
+      let conflict = true;
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const calls = setup({
+        levels: () => json({ items: [stored], nextCursor: null } satisfies MinPage),
+        write: () => {
+          if (conflict) return problem(409, 'VERSION_CONFLICT');
+          stored = { ...stored, minQuantity: expected, version: expectedVersion + 1 };
+          return json({ items: [stored], removedProductIds: [] } satisfies MinResult);
+        },
+      });
+      await renderPanel(owner, client);
+      const user = await openExisting();
+      await expectLoadedMinimum('4.250');
+      fireEvent.change(quantity(), { target: { value: '12,5' } });
+      await user.click(submit());
+      expect((await dialog().findByRole('alert')).textContent).toContain(
+        'Dữ liệu vừa thay đổi ở nơi khác.',
+      );
+      expect(writes(calls)).toHaveLength(1);
+      expect(writes(calls)[0]!.body).toEqual({
+        warehouseId: warehouse.id,
+        levels: [{ productId: product.id, minQuantity: '12.500', expectedVersion: 4 }],
+      });
+      stored = { ...level, minQuantity, version: expectedVersion };
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: ['inventory'] });
+      });
+      await screen.findByText(
+        minQuantity === '10.500' ? /^10[,.]50{0,2}\s*ml$/ : /^10(?:[,.]0{1,3})?\s*ml$/,
+      );
+      expect(quantity().value).toBe('12,5');
+      expect(writes(calls)).toHaveLength(1);
+      await user.click(dialog().getByRole('button', { name: /tải lại/i }));
+      await expectLoadedMinimum(minQuantity);
+      conflict = false;
+      if (input !== null) fireEvent.change(quantity(), { target: { value: input } });
+      await user.click(submit());
+      await waitFor(() => expect(writes(calls)).toHaveLength(2));
+      expect(writes(calls)[1]).toEqual({
+        method: 'PUT',
+        path: '/inventory/min-levels',
+        search: '',
+        body: {
+          warehouseId: warehouse.id,
+          levels: [{ productId: product.id, minQuantity: expected, expectedVersion }],
+        } satisfies MinBody,
+      });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     },
   );
 
@@ -418,7 +605,7 @@ describe('minimum configuration in real settings and stock pages', () => {
     expect(writes(calls)).toEqual([]);
   });
 
-  it.each([
+  const deniedMinimumCases: [string, Me, string][] = [
     ['reader', reader, warehouse.id],
     [
       'other branch',
@@ -438,7 +625,8 @@ describe('minimum configuration in real settings and stock pages', () => {
       },
       central.id,
     ],
-  ] satisfies [string, Me, string][])('prevents writes for %s', async (_name, me, warehouseId) => {
+  ];
+  it.each(deniedMinimumCases)('prevents writes for %s', async (_name, me, warehouseId) => {
     const calls = setup({ me: () => me });
     await renderPanel(me);
     await waitFor(() =>

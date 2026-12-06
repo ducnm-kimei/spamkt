@@ -12,7 +12,7 @@ import { ApiError } from '@/lib/api/client';
 import { ME_QUERY_KEY, type Me, useMe } from '@/lib/auth/use-me';
 import { manageCoversBranch, manageCoversCentral } from '@/lib/inventory/access';
 import { useInventoryErrorText } from '@/lib/inventory/errors';
-import { buildMinLevelsBody } from '@/lib/inventory/min-level-form';
+import { buildMinLevelsBody, minimumInput } from '@/lib/inventory/min-level-form';
 import {
   useMinimumProducts,
   useMinLevels,
@@ -219,8 +219,9 @@ export function MinLevelEditor({
   const id = useId();
   const [warehouseId, setWarehouseId] = useState(seed?.warehouseId ?? '');
   const [productId, setProductId] = useState(seed?.productId ?? '');
-  const [quantity, setQuantity] = useState(seed?.minQuantity ?? '');
-  const [baseline, setBaseline] = useState(seed?.minQuantity ?? '');
+  const seeded = seed ? minimumInput(seed.minQuantity) : '';
+  const [quantity, setQuantity] = useState(seeded);
+  const [baseline, setBaseline] = useState(seeded);
   const [version, setVersion] = useState<number | null>(seed?.version ?? null);
   const [adoptedFor, setAdoptedFor] = useState<string | null>(
     seed ? pairKey(seed.warehouseId, seed.productId) : null,
@@ -251,7 +252,7 @@ export function MinLevelEditor({
   const key = pairKey(warehouseId, productId);
   const adopt = (items: readonly MinLevelItem[], force: boolean) => {
     const level = items.find((item) => item.productId.toLowerCase() === productId.toLowerCase());
-    const value = level?.minQuantity ?? '';
+    const value = level ? minimumInput(level.minQuantity) : '';
     // Typed input survives a late first load; only an explicit reload replaces it.
     if (force || quantity === baseline) setQuantity(value);
     setBaseline(value);

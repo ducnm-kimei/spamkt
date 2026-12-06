@@ -15,6 +15,9 @@ export type MinLevelFormError =
   | 'quantity'
   | 'version';
 
+/** API minimum ("10.500") as editor text ("10,500"): the dot form reads as digit grouping and is refused. */
+export const minimumInput = (canonical: string) => canonical.replace('.', ',');
+
 function minimum(value: string): string | null {
   const text = value.trim();
   if (/^\d{1,3}\.\d{3}$/.test(text) && !text.startsWith('0.')) return null;
