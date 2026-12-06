@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import * as nav from '../components/app/nav';
 import {
   INVENTORY_TABS,
   isNavCurrent,
   NAV_ITEMS,
+  visibleInventoryTabs,
   visibleNavItems,
   visibleTabs,
 } from '../components/app/nav';
@@ -59,21 +61,61 @@ describe('inventory navigation', () => {
     expect(isNavCurrent(inventoryItem, '/kho/san-pham')).toBe(true);
   });
 
-  it('offers products, suppliers and warehouse settings to inventory readers in that order', () => {
-    const me = { 'inventory.view': scope(true) };
+  it('registers all inventory tabs in workflow order', () => {
     expect(INVENTORY_TABS.map(({ key, href }) => [key, href])).toEqual([
       ['products', '/kho/san-pham'],
+      ['norms', '/kho/dinh-muc'],
       ['stock', '/kho/ton'],
       ['documents', '/kho/phieu'],
+      ['purchaseOrders', '/kho/don-dat-hang'],
       ['suppliers', '/kho/nha-cung-cap'],
+      ['alerts', '/kho/canh-bao'],
       ['warehouses', '/kho/cai-dat'],
     ]);
-    expect(visibleTabs(INVENTORY_TABS, { permissions: me }).map((tab) => tab.key)).toEqual([
-      'products',
-      'stock',
-      'documents',
-      'suppliers',
-      'warehouses',
+  });
+
+  const reader = ['products', 'stock', 'documents', 'alerts'];
+  const manager = [
+    'products',
+    'norms',
+    'stock',
+    'documents',
+    'purchaseOrders',
+    'suppliers',
+    'alerts',
+    'warehouses',
+  ];
+  const branch = { ...scope(), branchIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'] };
+  const cases: [string, Me['permissions'], string[]][] = [
+    ['none', {}, []],
+    ['consume only', { 'inventory.consume': scope(true) }, []],
+    ['reader', { 'inventory.view': scope(true) }, reader],
+    ['manage all', { 'inventory.manage': scope(true) }, manager],
+    ['branch manager', { 'inventory.manage': branch }, manager],
+    ['own only', { 'inventory.manage': { ...scope(), own: true } }, []],
+    ['assigned only', { 'inventory.manage': { ...scope(), assigned: true } }, []],
+    [
+      'mixed reader',
+      { 'inventory.view': branch, 'inventory.manage': { ...scope(), assigned: true } },
+      reader,
+    ],
+    [
+      'mixed manager',
+      { 'inventory.consume': scope(true), 'inventory.view': branch, 'inventory.manage': branch },
+      manager,
+    ],
+    ['revoked', { 'inventory.manage': scope(), 'inventory.view': scope() }, []],
+  ];
+  it.each(cases)('shows tabs from the current grants: %s', (_, permissions, expected) => {
+    const snapshot = { permissions, roleName: 'Custom' };
+    const keys = visibleInventoryTabs(snapshot).map((tab) => tab.key);
+    expect(keys).toEqual(expected);
+  });
+
+  it('retains the generic permission filter for settings tabs', () => {
+    expect(visibleTabs(nav.SETTINGS_TABS, me({})).map((tab) => tab.key)).toEqual([
+      'notifications',
+      'appearance',
     ]);
   });
 });

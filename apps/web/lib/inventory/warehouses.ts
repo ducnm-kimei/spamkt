@@ -4,7 +4,7 @@ import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-q
 import { unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
-import { INVENTORY_QUERY_KEY } from './queries';
+import { INVENTORY_QUERY_KEY, runInventoryRequest } from './queries';
 
 export type Warehouse = components['schemas']['WarehouseDto'];
 export interface WarehouseFilters {
@@ -89,4 +89,32 @@ export function useArchiveWarehouse() {
 
 export function useRestoreWarehouse() {
   return useWarehouseStatusAction('restore');
+}
+
+/**
+ * Moves the branch default to one warehouse. The badge moves only after every loaded list page is
+ * refetched from the server (no optimistic badge); a result for an old identity is dropped.
+ */
+export function useSetDefaultWarehouse(generation: number) {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    retry: false,
+    mutationFn: ({ id, expectedVersion }: { id: string; expectedVersion: number }) => {
+      if (session.identityGeneration() !== generation)
+        throw new DOMException('Identity changed', 'AbortError');
+      return runInventoryRequest(session, () =>
+        unwrap(
+          session.api().POST('/inventory/warehouses/{id}/default', {
+            params: { path: { id: id.toLowerCase() } },
+            body: { expectedVersion },
+          }),
+        ),
+      );
+    },
+    onSuccess: async () => {
+      if (session.identityGeneration() !== generation) return;
+      await client.refetchQueries({ queryKey: WAREHOUSES_KEY });
+    },
+  });
 }

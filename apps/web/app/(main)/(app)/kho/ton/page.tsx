@@ -5,6 +5,13 @@ import { Fragment, useId, useState } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
 import { InventoryFrame } from '@/components/inventory/inventory-frame';
 import { InventoryGate } from '@/components/inventory/inventory-gate';
+import {
+  canWriteMinimums,
+  coversMinimumWarehouse,
+  MinLevelEditor,
+  useMinimumEditor,
+  type MinimumSeed,
+} from '@/components/inventory/min-levels-panel';
 import { ProductSelect, WarehouseSelect } from '@/components/inventory/stock-pickers';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -16,7 +23,10 @@ import { can, useMe, type Me } from '@/lib/auth/use-me';
 import { DocumentFormDialog } from '@/components/inventory/document-form-dialog';
 import { useInventoryErrorText } from '@/lib/inventory/errors';
 import { writableWarehouses } from '@/lib/inventory/document-form';
+import { useLowStockAlerts, useMinimumProducts, useMinLevels } from '@/lib/inventory/min-levels';
 import type { Product } from '@/lib/inventory/products';
+import { useIdentityGeneration, useInventorySettings } from '@/lib/inventory/settings';
+import { projectStockMinimumRows } from '@/lib/inventory/stock-minimum-view';
 import {
   displayQuantity,
   expiryStatus,
@@ -31,17 +41,37 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
   const formatter = useFormatter();
   const errorText = useInventoryErrorText();
   const id = useId();
+  const generation = useIdentityGeneration();
+  // Settings first: the expiry badges wait for the configured threshold, never a silent default.
+  const settings = useInventorySettings(generation);
   const [filters, setFilters] = useState<StockFilters>({});
   const [warehouseId, setWarehouseId] = useState('');
   const [product, setProduct] = useState<Product | null>(null);
   const [documentOpen, setDocumentOpen] = useState(false);
   const [documentKey, setDocumentKey] = useState(0);
-  const { warehouses } = useAllWarehouses();
+  const { warehouses, isPending: warehousesPending } = useAllWarehouses();
   const writable = writableWarehouses(me, warehouses);
   const canCreateDocument = can(me, 'inventory.manage') && writable.length > 0;
-  const warehouseNames = new Map(warehouses.map((warehouse) => [warehouse.id, warehouse.name]));
   const list = useStockBalances(filters);
+  const minimums = useMinLevels(generation, undefined);
+  const lowStock = useLowStockAlerts(generation);
+  const writableMinimums = canWriteMinimums(me);
+  useMinimumProducts(generation, writableMinimums);
+  const editor = useMinimumEditor();
   const balances = list.data?.pages.flatMap((page) => page.items) ?? [];
+  const projected = projectStockMinimumRows({
+    balances,
+    levels: minimums.data ?? [],
+    lowStockAlerts: lowStock.data ?? [],
+    balancesComplete: list.isSuccess && !list.hasNextPage,
+    // A synthetic zero row waits for every minimum and low-stock page.
+    levelsComplete: minimums.isSuccess && lowStock.isSuccess,
+    lowStockComplete: lowStock.isSuccess,
+    filters,
+  });
+  const warehouseById = new Map(
+    warehouses.map((warehouse) => [warehouse.id.toLowerCase(), warehouse]),
+  );
   const filtered = !!filters.warehouseId || !!filters.productId;
   const clear = () => {
     setWarehouseId('');
@@ -63,30 +93,97 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
       <Plus aria-hidden="true" />
       {t('actions.createDocument')}
     </Button>
-  ) : undefined;
+  ) : null;
+  const minimumAction =
+    writableMinimums && !warehousesPending ? (
+      <Button variant="outline" onClick={() => editor.openEditor(null)}>
+        {t('actions.configureMinimum')}
+      </Button>
+    ) : null;
+  const actions =
+    documentAction || minimumAction ? (
+      <>
+        {minimumAction}
+        {documentAction}
+      </>
+    ) : undefined;
   const today = localDate(new Date().toISOString());
-  const columns = ['warehouse', 'product', 'lot', 'expiry', 'quantity', 'status'] as const;
+  const warnDays = settings.data?.expiryAlertDays;
+  const columns = [
+    'warehouse',
+    'product',
+    'lot',
+    'expiry',
+    'quantity',
+    'minimum',
+    'status',
+  ] as const;
   const tones = { ok: 'success', expiring: 'warning', expired: 'danger' } as const;
-  const rows = balances.map((balance) => {
-    const status = expiryStatus(balance.expiryDate, today);
+  const rows = projected.map((row) => {
+    const warehouse = warehouseById.get(row.warehouseId);
+    const warehouseName = warehouse?.name ?? tw('unknownBranch');
+    // Without the configured threshold only "expired" is certain; nothing else is guessed.
+    const status = row.synthetic
+      ? null
+      : warnDays !== undefined
+        ? expiryStatus(row.expiryDate, today, warnDays)
+        : row.expiryDate !== null && row.expiryDate < today
+          ? 'expired'
+          : null;
+    const seed: MinimumSeed =
+      row.minQuantity !== null && row.minimumVersion !== null
+        ? {
+            warehouseId: row.warehouseId,
+            productId: row.productId,
+            productLabel: `${row.productCode} · ${row.productName}`,
+            minQuantity: row.minQuantity,
+            version: row.minimumVersion,
+          }
+        : null;
+    const editable =
+      writableMinimums &&
+      seed !== null &&
+      warehouse !== undefined &&
+      coversMinimumWarehouse(me, warehouse);
     return {
-      key: JSON.stringify([balance.warehouseId, balance.productId, balance.lotCode]),
+      key: row.key,
       cells: [
-        warehouseNames.get(balance.warehouseId) ?? tw('unknownBranch'),
+        warehouseName,
         <div key="product">
-          {balance.productName}
-          <p className="font-mono text-xs text-ink-muted">{balance.productCode}</p>
+          {row.productName}
+          <p className="font-mono text-xs text-ink-muted">{row.productCode}</p>
         </div>,
-        balance.lotCode ?? t('none'),
-        balance.expiryDate
-          ? formatter.dateTime(new Date(`${balance.expiryDate}T00:00:00+07:00`), {
+        row.lotCode ?? t('none'),
+        row.expiryDate
+          ? formatter.dateTime(new Date(`${row.expiryDate}T00:00:00+07:00`), {
               dateStyle: 'short',
             })
           : t('none'),
-        `${displayQuantity(balance.quantity)} ${balance.baseUnit}`,
-        <Badge key="status" tone={tones[status]}>
-          {t(`status.${status}`)}
-        </Badge>,
+        `${displayQuantity(row.quantity)} ${row.baseUnit}`,
+        <div key="minimum" className="flex flex-wrap items-center gap-1">
+          <span>
+            {row.minQuantity !== null
+              ? `${displayQuantity(row.minQuantity)} ${row.baseUnit}`
+              : t('minimumNone')}
+          </span>
+          {editable ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={t('actions.editMinimumNamed', {
+                product: row.productName,
+                warehouse: warehouseName,
+              })}
+              onClick={() => editor.openEditor(seed)}
+            >
+              {t('actions.editMinimum')}
+            </Button>
+          ) : null}
+        </div>,
+        <div key="status" className="flex flex-wrap gap-1">
+          {status ? <Badge tone={tones[status]}>{t(`status.${status}`)}</Badge> : null}
+          {row.lowStock === true ? <Badge tone="warning">{t('lowStock')}</Badge> : null}
+        </div>,
       ],
     };
   });
@@ -132,7 +229,18 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
     </>
   );
   return (
-    <InventoryFrame me={me} actions={documentAction}>
+    <InventoryFrame me={me} actions={actions}>
+      {writableMinimums && editor.open ? (
+        <MinLevelEditor
+          key={editor.key}
+          me={me}
+          generation={generation}
+          warehouses={warehouses}
+          warehousesReady={!warehousesPending}
+          seed={editor.seed}
+          onClose={editor.closeEditor}
+        />
+      ) : null}
       {canCreateDocument ? (
         <DocumentFormDialog
           key={documentKey}
@@ -143,6 +251,31 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
         />
       ) : null}
       <Notice>{t('notice')}</Notice>
+      {settings.isPending ? (
+        <Notice live>{t('settingsPending')}</Notice>
+      ) : settings.isError ? (
+        <Notice live tone="warning">
+          {t('settingsError')}{' '}
+          <Button variant="outline" size="sm" onClick={() => void settings.refetch()}>
+            {t('actions.retrySettings')}
+          </Button>
+        </Notice>
+      ) : null}
+      {minimums.isError || lowStock.isError ? (
+        <Notice live tone="warning">
+          {t('minimumsError')}{' '}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              if (minimums.isError) void minimums.refetch();
+              if (lowStock.isError) void lowStock.refetch();
+            }}
+          >
+            {t('actions.retryMinimums')}
+          </Button>
+        </Notice>
+      ) : null}
       <form
         className="flex flex-wrap items-end gap-3 rounded-card border border-line bg-surface-raised p-4"
         onSubmit={(event) => {
@@ -193,7 +326,7 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
               </Button>
             </div>
           ) : null}
-          {balances.length ? (
+          {rows.length ? (
             stockList
           ) : !list.isError ? (
             <EmptyState
