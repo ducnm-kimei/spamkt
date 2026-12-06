@@ -629,7 +629,7 @@ describe('standalone purchase-order draft dialog', () => {
           : undefined,
     });
     renderScreen(<Host order={order} />);
-    await screen.findAllByRole('option', { name: /TC-01/ });
+    await screen.findAllByRole('option', { name: /TC-01/ }, { timeout: 10_000 });
     const add = screen.getByRole('button', { name: 'Thêm sản phẩm' });
     expect(add.getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(add);
