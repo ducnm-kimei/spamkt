@@ -20,6 +20,7 @@ import {
   ApiOkResponse,
   ApiOperation,
   ApiParam,
+  ApiProperty,
   ApiQuery,
   ApiTags,
   type SchemaObject,
@@ -64,6 +65,10 @@ const write = () =>
       'WAREHOUSE_ARCHIVED, SUPPLIER_ARCHIVED, PRODUCT_ARCHIVED or QUANTITY_INVALID.',
     ),
   );
+class PurchaseOrderReceiptLotDto implements shared.PurchaseOrderReceiptLot {
+  @ApiProperty({ type: Boolean }) exists!: boolean;
+  @ApiProperty({ type: String, format: 'date', nullable: true }) expiryDate!: string | null;
+}
 @ApiTags('inventory')
 @Controller('inventory/purchase-orders')
 export class PurchaseOrdersController {
@@ -90,6 +95,29 @@ export class PurchaseOrdersController {
   @response(shared.purchaseOrderPageSchema)
   list(@Req() req: Request, @Query() query: unknown) {
     return guarded(this.svc.list(actorOf(req), query));
+  }
+  @Get(':id/receipt-lot')
+  @RequirePermission('inventory.manage')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'getPurchaseOrderReceiptLot' })
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' } })
+  @ApiQuery({ name: 'productId', required: true, schema: { type: 'string', format: 'uuid' } })
+  @ApiQuery({
+    name: 'lotCode',
+    required: true,
+    description: 'Exact, case-sensitive lot code; whitespace is preserved.',
+    schema: { type: 'string', minLength: 1, maxLength: 40 },
+  })
+  @ApiOkResponse({ type: PurchaseOrderReceiptLotDto })
+  @ApiProblemResponse(400, 'BAD_REQUEST: invalid query.')
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'PERMISSION_DENIED or INVENTORY_DISABLED.')
+  @ApiProblemResponse(404, 'NOT_FOUND: malformed, missing, foreign or uncovered order or product.')
+  @ApiProblemResponse(409, 'INVALID_TRANSITION: order is not receivable.')
+  @ApiProblemResponse(422, 'WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED.')
+  lookupLot(@Req() req: Request, @Param('id') id: string, @Query() query: unknown) {
+    scopeAccessOf(req, 'inventory.manage');
+    return guarded(this.receipts.lookupLot(actorOf(req), id, query));
   }
   @Get(':id')
   @read()

@@ -478,6 +478,21 @@ const isoDate = z
     const d = new Date(`${s}T00:00:00Z`);
     return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(s);
   }, 'invalid date');
+export const purchaseOrderReceiptLotQuerySchema = z.strictObject({
+  productId: z.uuid(),
+  lotCode: text(1, 40),
+});
+export type PurchaseOrderReceiptLotQuery = z.infer<typeof purchaseOrderReceiptLotQuerySchema>;
+export const purchaseOrderReceiptLotSchema = z
+  .strictObject({
+    exists: z.boolean(),
+    expiryDate: isoDate.nullable(),
+  })
+  .refine((result) => result.exists || result.expiryDate === null, {
+    message: 'absent lot cannot have an expiry date',
+    path: ['expiryDate'],
+  });
+export type PurchaseOrderReceiptLot = z.infer<typeof purchaseOrderReceiptLotSchema>;
 const lotFields = {
   lotCode: text(1, 40).optional(),
   expiryDate: isoDate.optional(),

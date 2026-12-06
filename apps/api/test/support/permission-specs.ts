@@ -942,6 +942,13 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     body: () => ({ reason: 'x' }),
     note: 'Transition permission, coverage and tenant cases: test/inventory/purchase-orders-transitions-http.test.ts.',
   },
+  'GET /inventory/purchase-orders/:id/receipt-lot': {
+    kind: 'none',
+    anyOf: ['inventory.manage'],
+    ok: 400,
+    okCode: 'BAD_REQUEST',
+    note: 'The matrix driver omits the required query; validation returns 400 after the inventory.manage gate. Success, denied, coverage and tenant cases: test/inventory/purchase-orders-receipt-lot-http.test.ts.',
+  },
   'POST /inventory/purchase-orders/:id/receipts': {
     kind: 'none',
     anyOf: ['inventory.manage'],
