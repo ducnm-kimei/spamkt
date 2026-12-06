@@ -188,10 +188,25 @@ describe('ui-shots planner', () => {
     expect(demo.every((shot) => !shot.skipped)).toBe(true);
   });
 
+  it('preserves detail coverage and plans the real My Schedule consumption dialog product-only', () => {
+    expect(routes.find((route) => route.id === 'lich-hen-xuat-vat-tu')?.fixture).toBe(
+      'appointmentConsumption',
+    );
+    expect(routes.find((route) => route.id === 'lich-cua-toi-xuat-vat-tu')).toMatchObject({
+      productPath: '/lich-cua-toi',
+      demoHash: null,
+      fixture: 'myDayConsumption',
+      steps: [{ side: 'product', role: 'button', name: '^Ghi vật tư đã dùng' }],
+    });
+    const shots = planShots(parseArgs(['--routes', 'lich-cua-toi-xuat-vat-tu'], credentials));
+    expect(shots).toHaveLength(4);
+    expect(shots.every((shot) => shot.side === 'product')).toBe(true);
+  });
+
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(448); // Group V's 444 shots + 4 product-only appointment materials shots (S8-17b2).
+    expect(shots).toHaveLength(452); // Group V's 444 shots + 4 appointment materials shots (S8-17b2) + 4 My Schedule materials shots.
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -569,6 +584,7 @@ describe('ui-shots planner', () => {
           'lich-hen-chi-tiet',
           'lich-hen-form',
           'lich-hen-xuat-vat-tu',
+          'lich-cua-toi-xuat-vat-tu',
           'lich-lam-viec-ngay',
           'lich-lam-viec-tuan',
           'lich-lam-viec-nguoi',

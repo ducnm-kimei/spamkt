@@ -71,6 +71,24 @@ export const isEmptyDay = (cards: readonly VisibleCard[]): boolean => {
   return todo.length > 0 && todo.every((card) => card.count === 0);
 };
 
+export type InventoryNotice = { key: 'lowStock' | 'expiring'; count: number };
+
+/** Server counts are authoritative; current reader access also gates cached responses. */
+export function inventoryNotices(
+  response: DashboardResponse,
+  me: Pick<Me, 'permissions'>,
+): InventoryNotice[] {
+  const reader = ['inventory.view', 'inventory.manage'].some((permission) => {
+    const scope = me.permissions[permission];
+    return scope !== undefined && (scope.all || scope.branchIds.length > 0);
+  });
+  if (!reader || !response.cards.inventory) return [];
+  const inventory = response.cards.inventory;
+  return (['lowStock', 'expiring'] as const).flatMap((key) =>
+    inventory[key] > 0 ? [{ key, count: inventory[key] }] : [],
+  );
+}
+
 /** Only to size the loading skeleton; never a source of numbers. */
 export const expectedKeys = (me: Pick<Me, 'permissions'>): DashboardViewKey[] =>
   DASHBOARD_CARD_VIEWS.map(({ key }) => key).filter((key) =>

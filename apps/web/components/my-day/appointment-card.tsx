@@ -1,6 +1,7 @@
 'use client';
 
 import { useTranslations } from 'use-intl';
+import { AppointmentConsumption } from '@/components/appointments/appointment-consumption';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -16,13 +17,18 @@ export const formatClock = (value: string) => clock.format(new Date(value));
 
 export function AppointmentCard({
   appointment,
+  scheduleUserId,
   focused,
+  detailOpen = false,
   acking,
   onAck,
   onOpen,
 }: Readonly<{
   appointment: MyDayAppointment;
+  scheduleUserId: string | undefined;
   focused: boolean;
+  /** The detail sheet already mounts the consumption control (own idempotency intent); never mount a second one. */
+  detailOpen?: boolean;
   acking: boolean;
   onAck: () => void;
   onOpen: () => void;
@@ -61,6 +67,18 @@ export function AppointmentCard({
               {t('details')}
             </Button>
           </div>
+          {scheduleUserId && !detailOpen ? (
+            <AppointmentConsumption
+              appointment={{
+                id: appointment.id,
+                branchId: appointment.branchId,
+                status: appointment.status,
+                // /me/today is server-scoped to this actor's performer appointments.
+                // Its DTO intentionally omits performerUserId; never infer ownership from detail.
+                performerUserId: scheduleUserId,
+              }}
+            />
+          ) : null}
         </CardContent>
       </Card>
     </li>

@@ -16,7 +16,7 @@ import { CUSTOMER_FIXTURE_ID } from './ui-shots-customers-fixtures.mjs';
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers', steps?: ShotStep[]}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -258,6 +258,15 @@ export const routes = Object.freeze(
       fixture: 'shifts',
       steps: [],
       note: 'không có trong demo; dữ liệu giả; ngày cố định',
+    },
+    {
+      id: 'lich-cua-toi-xuat-vat-tu',
+      productPath: '/lich-cua-toi',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'myDayConsumption',
+      steps: [{ side: 'product', role: 'button', name: '^Ghi vật tư đã dùng' }],
+      note: 'không có trong demo; dữ liệu giả; KTV ghi vật tư từ lịch của mình, không lưu',
     },
     {
       id: 'cai-dat-ca-lam',
