@@ -36,7 +36,7 @@
 #     API key variable): every other variable is unset in a subshell before exec, so GH_TOKEN and the like never reach
 #     a command the model runs, and the key is NOT in any command line (ps would show it).
 # The openai provider's login (the owner's OpenAI OAuth, auth.json in that data directory) is readable by the run, like the
-# xingchi key in its environment: accepted by the owner (06/12/2026), log out of OpenCode there to revoke it.
+# xingchi key in its environment: a known risk reported to the owner (06/12/2026); log out of OpenCode there to revoke it.
 # Without bubblewrap, or when it cannot start, the script refuses (78); COOK2_OC_NOSANDBOX=1 is the owner's explicit
 # opt-out. The network stays open (the provider is reached over it).
 #
