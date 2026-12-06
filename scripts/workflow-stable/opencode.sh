@@ -13,9 +13,10 @@
 #
 # PROVIDERS (owner 06/12/2026): COOK2_OC_PROVIDERS, default "openai xingchi": the run goes to openai first (the owner's
 # OpenAI login, auth.json in the sandbox's data dir); when it fails because that provider is out of usage or quota (429,
-# usage/rate limit, insufficient quota), the provider is held for COOK2_OC_HOLD_MIN minutes (300) in
-# $COOK2_OC_HOLD_DIR (~/.cache/workflow-stable/oc-hold, outside the sandbox) and the same run is retried at once on the
-# next provider, resuming the session the failed attempt opened. While held, a provider is skipped; once every provider is
+# usage/rate limit, insufficient quota), the provider is held in $COOK2_OC_HOLD_DIR (~/.cache/workflow-stable/oc-hold,
+# outside the sandbox) for COOK2_OC_HOLD_MIN minutes (300) when out of usage/quota, COOK2_OC_RATE_HOLD_MIN (10) when only
+# rate limited, and the same run is retried at once on the next provider, resuming the session the failed attempt
+# opened; the log then has an "opencode fallback:" line instead of the attempt's error lines, and the tokens add up. While held, a provider is skipped; once every provider is
 # held, all are tried in order anyway. Any other failure is reported as before, with no retry. COOK2_OC_PROVIDER pins
 # one provider (no fallback).
 #
@@ -34,6 +35,8 @@
 #   - the environment is cut down to an allow-list (PATH, HOME, LANG, TERM, USER, TMPDIR, proxy and CA variables, the
 #     API key variable): every other variable is unset in a subshell before exec, so GH_TOKEN and the like never reach
 #     a command the model runs, and the key is NOT in any command line (ps would show it).
+# The openai provider's login (the owner's OpenAI OAuth, auth.json in that data directory) is readable by the run, like the
+# xingchi key in its environment: accepted by the owner (06/12/2026), log out of OpenCode there to revoke it.
 # Without bubblewrap, or when it cannot start, the script refuses (78); COOK2_OC_NOSANDBOX=1 is the owner's explicit
 # opt-out. The network stays open (the provider is reached over it).
 #
@@ -157,7 +160,7 @@ trap 'rm -f "$out" "$err"' EXIT
 child=""
 
 summarize() { # $1: exit status of the OpenCode run (or of the signal)
-  OC_KEY="${!key_env}" python3 -I - "$out" "$err" "$provider" "$model" "$1" <<'PY'
+  OC_KEY="${!key_env}" OC_PREV_TOKENS="${prev_tokens:-0}" python3 -I - "$out" "$err" "$provider" "$model" "$1" <<'PY'
 import json, os, sys
 out, err, provider, model, oc_rc = sys.argv[1:6]
 key = os.environ.get("OC_KEY", "")
@@ -167,7 +170,8 @@ def red(s):
 def say(s, cut=None):
     s = red(s)                      # mask the key on the whole text first, cut afterwards
     print(s[:cut] if cut else s)
-sid = ""; tokens = 0; steps = 0; errors = []
+sid = ""; steps = 0; errors = []
+tokens = int(os.environ.get("OC_PREV_TOKENS") or 0)   # earlier attempts of this run (provider fallback)
 for line in open(out, errors="replace"):
     line = line.strip()
     if not line:
@@ -236,14 +240,21 @@ stop_child() { # TERM, a few seconds of grace, then KILL: the time limit must ho
 # hand stop: same, but not reported as a time limit.
 on_signal() { trap '' ALRM TERM INT; stop_child; summarize "$2"; exit "$1"; }
 
-# Out of usage or quota (the provider's own words, or HTTP 429), read from the error events and stderr only (never from
-# the model's text or ids): only this moves the run to the next provider.
-exhausted() {
-  { grep -E '"type" *: *"error"' "$out"; cat "$err"; } 2>/dev/null |
-    grep -qiE 'usage[ _-]?limit|quota|rate[ _-]?limit|too many requests|(^|[^0-9])429([^0-9]|$)|limit (reached|exceeded)|exceeded your|insufficient[ _-]?(balance|credit)'
+# Why the provider failed, read from the error events and the end of stderr only (never from the model's text or ids):
+# "quota" = out of usage or quota (held COOK2_OC_HOLD_MIN), "rate" = rate limited / HTTP 429 (held COOK2_OC_RATE_HOLD_MIN,
+# 10), anything else = no fallback.
+failure_kind() {
+  local e; e=$({ grep -E '"type" *: *"error"' "$out"; tail -n 40 "$err"; } 2>/dev/null)
+  if grep -qiE 'usage[ _-]?limit|quota|insufficient[ _-]?(balance|credit|funds)|exceeded your|limit (reached|exceeded)|billing' <<<"$e"; then echo quota
+  elif grep -qiE 'rate[ _-]?limit|too many requests|(^|[^0-9])429([^0-9]|$)' <<<"$e"; then echo rate
+  fi
 }
-rc=1
+# Between two attempts a signal is remembered, not dropped: phase.sh's time limit (perl alarm) fires only once.
+pend=""
+rc=1; prev_tokens=0
 for ((i = 0; i < ${#order[@]}; i++)); do
+  # a signal during the switch: report the failed attempt as it was and stop, like a signal during a run
+  if [ -n "$pend" ]; then trap '' ALRM TERM INT; summarize "${pend#* }"; exit "${pend% *}"; fi
   provider=${order[$i]}
   : > "$out"; : > "$err"
   run=(run --format json --auto -m "$provider/$model" --dir "$workdir")
@@ -257,14 +268,25 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   wait "$child"
   oc_rc=$?
   child=""
-  trap '' ALRM TERM INT   # the run is over: a late signal must not print the summary twice
-  summarize "$oc_rc"; rc=$?
-  [ "$rc" = 0 ] && break
-  [ $((i + 1)) -lt "${#order[@]}" ] && exhausted || break
-  mkdir -p "$hold_dir" && echo $(($(date +%s) + hold_min * 60)) > "$hold_dir/$provider"
+  trap 'pend="124 142"' ALRM; trap 'pend="143 143"' TERM; trap 'pend="130 130"' INT
+  kind=""
+  [ "$oc_rc" != 0 ] && [ $((i + 1)) -lt "${#order[@]}" ] && kind=$(failure_kind)
+  if [ -z "$kind" ]; then
+    trap '' ALRM TERM INT   # the run is over: a late signal must not print the summary twice
+    summarize "$oc_rc"; rc=$?
+    break
+  fi
+  # Falling back: keep the attempt's text and tool lines, but not its error lines (the orchestrator greps the log for
+  # "opencode error"/429 to classify an API failure; the run as a whole has not failed). Its tokens carry over.
+  summary=$(summarize "$oc_rc")
+  grep -vE '^opencode (error|stderr):|^provider: |^model: |^session id: |^tokens used$' <<<"$summary" | sed '$d'
+  prev_tokens=$(grep -A1 '^tokens used$' <<<"$summary" | tail -1 | tr -dc '0-9'); prev_tokens=${prev_tokens:-0}
+  [ "$kind" = quota ] && mins=$hold_min || mins=${COOK2_OC_RATE_HOLD_MIN:-10}
+  [[ "$mins" =~ ^[0-9]+$ ]] || mins=10
+  mkdir -p "$hold_dir" && echo $(($(date +%s) + mins * 60)) > "$hold_dir/$provider"
   # keep the work of the failed attempt: the next provider continues the session it opened
   sid=$(grep -oE '"sessionID":"ses_[A-Za-z0-9]{8,}"' "$out" | tail -1 | cut -d'"' -f4)
   [ -n "$sid" ] && { session=$sid; last=0; }
-  echo "opencode.sh: provider $provider is out of usage/quota: held ${hold_min} min, retrying on ${order[$((i + 1))]}${sid:+ (session $sid)}"
+  echo "opencode fallback: provider $provider unavailable ($kind), held ${mins} min; retrying on ${order[$((i + 1))]}${sid:+ in session $sid}"
 done
 exit "$rc"
