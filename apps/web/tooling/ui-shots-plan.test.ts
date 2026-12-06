@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it, vi } from 'vitest';
+import { assert, describe, expect, it, vi } from 'vitest';
 import { ONBOARDING_STORAGE_KEY } from '../lib/push/onboarding';
 import {
   BOOKING_FIXTURE_TOKEN,
@@ -17,8 +17,177 @@ import { CONSUMPTION_FIXTURE_APPOINTMENT_ID } from './ui-shots-appointment-consu
 import { parseArgs, planShots, routes, validateShotStep } from './ui-shots-plan.mjs';
 
 const credentials = { UI_SHOTS_EMAIL: 'owner@example.test', UI_SHOTS_PASSWORD: 'fake-secret-42' };
+const purchaseOrderRoutes = [
+  ['kho-don-dat-hang', '/kho/don-dat-hang', []],
+  ['kho-don-dat-hang-chi-tiet', '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c702', []],
+  [
+    'kho-don-dat-hang-nhap',
+    '/kho/don-dat-hang',
+    [{ side: 'product', role: 'button', name: '^Tạo nháp' }],
+  ],
+  [
+    'kho-don-dat-hang-huy',
+    '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c701',
+    [{ side: 'product', role: 'button', name: '^Hủy đơn' }],
+  ],
+  [
+    'kho-don-dat-hang-dong-thieu',
+    '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c702',
+    [{ side: 'product', role: 'button', name: '^Đóng thiếu' }],
+  ],
+  [
+    'kho-don-dat-hang-nhan',
+    '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c702',
+    [{ side: 'product', role: 'button', name: '^Nhận hàng' }],
+  ],
+] as const;
+const purchaseOrderRouteIds = purchaseOrderRoutes.map(([id]) => id).join(',');
+
+// Handoff: .cook2/S8-16/capture-tests-handoff.md:32-37,87-98.
+// Real registry: ui-shots-plan.mjs:377-433; parser/planner:510-605.
+const warehouseId = '0199f000-0000-7000-8000-00000000c721';
+const emptyWarehouseId = '0199f000-0000-7000-8000-00000000c722';
+const inventoryRoutes = [
+  [
+    'kho-dinh-muc',
+    '/kho/dinh-muc',
+    [{ side: 'demo', role: 'button', name: '^Dịch vụ' }],
+    '#/inventory',
+  ],
+  [
+    'kho-dinh-muc-sua',
+    '/kho/dinh-muc',
+    [
+      { side: 'product', role: 'button', name: '^Sửa định mức' },
+      { side: 'demo', role: 'button', name: '^Dịch vụ' },
+      { side: 'demo', role: 'button', name: '^Định mức tiêu hao' },
+    ],
+    '#/inventory',
+  ],
+  ...purchaseOrderRoutes.map(([id, path, steps]) => [id, path, steps, null] as const),
+  ['kho-don-dat-hang-loi', '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000ffff', [], null],
+  ['kho-canh-bao', '/kho/canh-bao', [], null],
+  ['kho-canh-bao-sap-het-han', '/kho/canh-bao?kind=expiring', [], null],
+  ['kho-canh-bao-het-han', '/kho/canh-bao?kind=expired', [], null],
+  ['kho-canh-bao-can-xu-ly', '/kho/canh-bao?kind=pending', [], null],
+  [
+    'kho-canh-bao-bo-qua',
+    '/kho/canh-bao?kind=pending',
+    [{ side: 'product', role: 'button', name: '^Bỏ qua' }],
+    null,
+  ],
+  ['kho-canh-bao-rong', `/kho/canh-bao?kind=expired&warehouseId=${emptyWarehouseId}`, [], null],
+  ['kho-cai-dat', '/kho/cai-dat', [], null],
+  [
+    'kho-cai-dat-muc-toi-thieu',
+    '/kho/cai-dat',
+    [{ side: 'product', role: 'button', name: '^Cấu hình mức tối thiểu' }],
+    null,
+  ],
+  [
+    'kho-ton-muc-toi-thieu',
+    `/kho/ton?warehouseId=${warehouseId}`,
+    [
+      { side: 'product', role: 'button', name: '^Cấu hình mức tối thiểu' },
+      { side: 'demo', role: 'button', name: '^Tồn kho' },
+    ],
+    '#/inventory',
+  ],
+  [
+    'kho-canh-bao-dat-hang',
+    `/kho/don-dat-hang?from=low_stock&warehouseId=${warehouseId}`,
+    [],
+    null,
+  ],
+] as const;
+const inventoryRouteIds = inventoryRoutes.map(([id]) => id).join(',');
 
 describe('ui-shots planner', () => {
+  it.each(inventoryRoutes)(
+    'registers Group V %s with exact path, query and opening sequence',
+    (id, productPath, steps, demoHash) => {
+      const route = routes.find((item) => item.id === id);
+      assert(route, `Expected Group V route ${id}`);
+      expect(route).toMatchObject({
+        id,
+        productPath,
+        demoHash,
+        auth: 'tenant',
+        fixture: 'settings',
+      });
+      expect(route.host).toBeUndefined();
+      expect(route.steps).toEqual(steps);
+      if (demoHash === null) expect(route.note).toContain('không có trong demo');
+      for (const step of route.steps ?? []) {
+        expect(step.fill).toBeUndefined();
+        expect(step.selector).toBeUndefined();
+        expect(step.name).not.toMatch(/Lưu|Xác nhận|Gửi|submit|confirm/i);
+        expect(() => validateShotStep(step)).not.toThrow();
+      }
+    },
+  );
+
+  it('plans all 19 Group V routes as 76 product and 12 demo shots with stable per-ID variants', () => {
+    expect(inventoryRoutes).toHaveLength(19);
+    const options = parseArgs(['--routes', inventoryRouteIds, '--require-auth'], credentials);
+    const shots = planShots(options);
+    expect(shots).toHaveLength(88);
+    expect(shots.filter(({ side }) => side === 'product')).toHaveLength(76);
+    expect(shots.filter(({ side }) => side === 'demo')).toHaveLength(12);
+    expect(shots.every((shot) => !shot.skipped)).toBe(true);
+    expect(new Set(shots.map(({ file }) => file)).size).toBe(88);
+    expect(planShots(options)).toEqual(shots);
+    for (const [id, , , demoHash] of inventoryRoutes) {
+      const expected = [
+        `${id}/product-1280-light.png`,
+        `${id}/product-1280-dark.png`,
+        `${id}/product-390-light.png`,
+        `${id}/product-390-dark.png`,
+      ];
+      if (demoHash)
+        expected.push(
+          `${id}/demo-1280-light.png`,
+          `${id}/demo-1280-dark.png`,
+          `${id}/demo-390-light.png`,
+          `${id}/demo-390-dark.png`,
+        );
+      expect(shots.filter((shot) => shot.id === id).map(({ file }) => file)).toEqual(expected);
+    }
+  });
+
+  it.each(['product', 'demo'])('filters the Group V %s side to 390 dark', (side) => {
+    const shots = planShots(
+      parseArgs(
+        ['--routes', inventoryRouteIds, '--only', side, '--widths', '390', '--modes', 'dark'],
+        credentials,
+      ),
+    );
+    expect(shots.map(({ file }) => file).sort()).toEqual(
+      inventoryRoutes
+        .filter(([, , , hash]) => side === 'product' || hash !== null)
+        .map(([id]) => `${id}/${side}-390-dark.png`)
+        .sort(),
+    );
+  });
+
+  it.each([
+    {},
+    { UI_SHOTS_EMAIL: credentials.UI_SHOTS_EMAIL },
+    { UI_SHOTS_PASSWORD: credentials.UI_SHOTS_PASSWORD },
+  ])('skips precisely 76 Group V product shots without complete credentials: %j', (env) => {
+    const args = ['--routes', inventoryRouteIds];
+    const shots = planShots(parseArgs(args, env));
+    expect(shots).toHaveLength(88);
+    expect(shots.filter((shot) => shot.skipped === 'missing credentials')).toHaveLength(76);
+    expect(shots.filter(({ side }) => side === 'demo').every((shot) => !shot.skipped)).toBe(true);
+    expect(() => planShots(parseArgs([...args, '--require-auth'], env))).toThrow(
+      'missing credentials',
+    );
+    const demo = planShots(parseArgs([...args, '--only', 'demo', '--require-auth'], env));
+    expect(demo).toHaveLength(12);
+    expect(demo.every((shot) => !shot.skipped)).toBe(true);
+  });
+
   it('preserves detail coverage and plans the real My Schedule consumption dialog product-only', () => {
     expect(routes.find((route) => route.id === 'lich-hen-xuat-vat-tu')?.fixture).toBe(
       'appointmentConsumption',
@@ -33,10 +202,11 @@ describe('ui-shots planner', () => {
     expect(shots).toHaveLength(4);
     expect(shots.every((shot) => shot.side === 'product')).toBe(true);
   });
+
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(380); // Includes four product-only My Schedule materials shots.
+    expect(shots).toHaveLength(452); // Group V's 444 shots + 4 appointment materials shots (S8-17b2) + 4 My Schedule materials shots.
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -135,6 +305,83 @@ describe('ui-shots planner', () => {
       `kho-dinh-muc/${side}-390-dark.png`,
       `kho-dinh-muc-sua/${side}-390-dark.png`,
     ]);
+  });
+
+  it.each(purchaseOrderRoutes)(
+    'plans the purchase-order route %s with only safe opening clicks',
+    (id, productPath, steps) => {
+      const route = routes.find((item) => item.id === id);
+      assert(route, `Expected purchase-order route ${id}`);
+      expect(route).toMatchObject({
+        id,
+        productPath,
+        demoHash: null,
+        auth: 'tenant',
+        fixture: 'settings',
+      });
+      expect(route.steps).toEqual(steps);
+      expect(route.note).toContain('không có trong demo');
+      expect(new URL(route.productPath, 'http://product.test').pathname).toBe('/kho/don-dat-hang');
+      for (const step of route.steps ?? []) {
+        expect(() => validateShotStep(step)).not.toThrow();
+      }
+    },
+  );
+
+  it('plans exactly 24 unique product purchase-order shots across both widths and modes', () => {
+    expect(routes.filter(({ id }) => id.startsWith('kho-don-dat-hang'))).toHaveLength(7);
+    const args = ['--routes', purchaseOrderRouteIds, '--require-auth'];
+    const shots = planShots(parseArgs(args, credentials));
+    expect(shots).toHaveLength(24);
+    expect(shots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
+    expect(new Set(shots.map(({ file }) => file)).size).toBe(24);
+    for (const [id] of purchaseOrderRoutes) {
+      expect(shots.filter((shot) => shot.id === id).map(({ file }) => file)).toEqual([
+        `${id}/product-1280-light.png`,
+        `${id}/product-1280-dark.png`,
+        `${id}/product-390-light.png`,
+        `${id}/product-390-dark.png`,
+      ]);
+    }
+    expect(planShots(parseArgs(args, credentials))).toEqual(shots);
+    expect(planShots(parseArgs([...args, '--only', 'product'], credentials))).toEqual(shots);
+    expect(planShots(parseArgs([...args, '--only', 'demo'], {}))).toEqual([]);
+  });
+
+  it.each([
+    {},
+    { UI_SHOTS_EMAIL: credentials.UI_SHOTS_EMAIL },
+    { UI_SHOTS_PASSWORD: credentials.UI_SHOTS_PASSWORD },
+  ])('requires complete tenant credentials for purchase-order captures: %j', (env) => {
+    const args = ['--routes', purchaseOrderRouteIds];
+    const shots = planShots(parseArgs(args, env));
+    expect(shots).toHaveLength(24);
+    expect(shots.every((shot) => shot.skipped === 'missing credentials')).toBe(true);
+    expect(() => planShots(parseArgs([...args, '--require-auth'], env))).toThrow(
+      'missing credentials',
+    );
+  });
+
+  it('filters purchase-order captures to the requested product width and mode', () => {
+    const shots = planShots(
+      parseArgs(
+        [
+          '--routes',
+          purchaseOrderRouteIds,
+          '--only',
+          'product',
+          '--widths',
+          '390',
+          '--modes',
+          'dark',
+          '--require-auth',
+        ],
+        credentials,
+      ),
+    );
+    expect(shots.map(({ file }) => file).sort()).toEqual(
+      purchaseOrderRoutes.map(([id]) => `${id}/product-390-dark.png`).sort(),
+    );
   });
 
   it('plans shared booking steps through time, information and thank-you', () => {
@@ -319,6 +566,13 @@ describe('ui-shots planner', () => {
           'cai-dat-dat-lich',
           'kho-dinh-muc',
           'kho-dinh-muc-sua',
+          'kho-don-dat-hang',
+          'kho-don-dat-hang-chi-tiet',
+          'kho-don-dat-hang-nhap',
+          'kho-don-dat-hang-huy',
+          'kho-don-dat-hang-dong-thieu',
+          'kho-don-dat-hang-nhan',
+          ...inventoryRoutes.map(([id]) => id),
           'dat-lich',
           'dat-lich-gio',
           'dat-lich-thong-tin',
