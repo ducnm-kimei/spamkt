@@ -1,6 +1,6 @@
 # Wireframe: app khách hàng — màn phía nhân viên
 
-Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09, -10, -11, -14, -17 · Vai trò: Chủ sở hữu, Quản lý, Sale, KTV/Bác sỹ (theo quyền) · Quyết định: `decisions/2026-12-05-customer-app.md` D4, D5, D6, D7, D10 · Cập nhật: 2026-12-05
+Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09…11, -14, -18 · Vai trò: Chủ sở hữu, Quản lý, Sale, KTV/Bác sỹ (theo quyền) · Chuẩn: `decisions/2026-12-07-customer-app-unified.md` U1–U16 > ADR 0002 §3–8/11; ERD §18, permissions §7.12 · Cập nhật: 2026-12-07
 
 **Chuẩn hình ảnh:** demo nhân viên `docs/design/demo/` (`Management.tsx` `Settings` cho Cài đặt; `Customers.tsx` `CustomerDetail` cho hồ sơ khách; `Chat.tsx` cho hộp chat). Khung app: `app-shell.md`. Màn phía nhân viên **không** dùng mẫu app khách (trừ khối "Xem trước" ở §1). Mọi nút ẩn khi thiếu quyền nhưng server vẫn kiểm; lỗi 403/404/409 hiện tiếng Việt.
 
@@ -19,7 +19,7 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09, -10, -11, -14, -17 · Va
 │ │ Màu chủ đạo    [#b6457f] ■ [3]           │ │ │ [Đặt lịch][Gọi][Zalo]     │    │ │
 │ │ Giới thiệu     [                       ] │ │ └───────────────────────────┘    │ │
 │ │ [ ] Hiện giá tham khảo                   │ └──────────────────────────────────┘ │
-│ │ Khách tự hủy trước  [24] giờ             │                                      │
+│ │ Sender Zalo [Chọn account sẵn có ▾] [6] │                                      │
 │ │ Lời nhắc trước buổi [Đến sớm 10 phút…  ] │                                      │
 │ └──────────────────────────────────────────┘                                      │
 │ ┌ [4] Cơ sở công khai ─────────────────────────────────────────────────────────┐ │
@@ -36,37 +36,38 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09, -10, -11, -14, -17 · Va
 └────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-1. Tab chỉ hiện khi gói có `customer_app` và người dùng có `portal.settings`. Công tắc bật app, link khách, nút sao chép/QR cần `all`. Bật khi chưa công bố cơ sở nào → cảnh báo "Khách chỉ thấy trang trống" (vẫn cho bật).
+1. Tab cần gói có `customer_app`; cài đặt chung chỉ Owner/Manager có `portal.settings`; toàn tenant cần `all`, cơ sở cần scope phủ cơ sở. Scope/grant Q-82 là đề xuất chưa xác nhận. Link/QR `/khach/` công khai không phải proof đăng nhập. Bật khi catalog trống → cảnh báo trang trống, vẫn cho bật; không cấu hình khách tự hủy.
 2. Xem trước dùng token của app khách với màu đang chọn (khung 390 px, không gọi API khách).
 3. Màu không đạt AA → hiện màu đã làm tối + chú thích.
 4. Quản lý `branch` chỉ thấy/sửa dòng cơ sở trong phạm vi; khối Thương hiệu và Dịch vụ chỉ đọc (`all` mới sửa).
 5. Bật công bố lần đầu điền sẵn mô tả công khai từ mô tả dịch vụ, mở hộp sửa để nhân viên xem lại trước khi lưu. Dịch vụ lưu trữ không có trong bảng.
+6. Chỉ Owner `portal.settings` all chọn account `zalo_personal` sẵn có cùng tenant, active/connected, dùng chung mã và thông báo lịch; không tạo account mới. Manager/custom role không sửa được (403); server kiểm lại khi lưu/gửi. Chưa có account hợp lệ → "Chưa cấu hình sender", hướng dẫn Owner tới Kết nối Zalo.
 - Mobile 390 px: khối xếp dọc, bảng thành danh sách thẻ; xem trước ẩn sau nút "Xem trước".
 - Lưu: một PUT mỗi khối có `version`; 409 → "Cài đặt vừa được người khác đổi, tải lại".
 
-## 2. Hồ sơ khách › "App khách hàng" (nút + hộp thoại, D4)
+## 2. Hồ sơ khách › "App khách hàng" (mã/QR tại quầy, U8)
 
 ```
-┌─ Nguyễn Thu Hà ─── 09xx xxx 123 ──────────────── [Tạo lịch hẹn] [Gửi link app ▾] [1] ┐
+┌─ Nguyễn Thu Hà ─── 09xx xxx 123 ──────────────── [Tạo lịch hẹn] [Cấp mã/QR] [1]      ┐
 │ App khách: Đã dùng · đăng nhập gần nhất 03/12/2026 [2]          [Đăng xuất app khách]│
 └──────────────────────────────────────────────────────────────────────────────────────┘
 
- Hộp thoại "Gửi link app" [3]
+ Hộp thoại "Mã xác minh tại quầy" [3]
 ┌──────────────────────────────────────────┐
-│ Gửi link đăng nhập app cho khách         │
-│ (•) Gửi qua Zalo (Cơ sở Quận 1)          │
-│ ( ) Sao chép link                        │
-│ ( ) Hiện mã QR (khách quét tại quầy)     │
-│ Link dùng một lần, hết hạn sau 15 phút.  │
-│                     [Hủy]  [Tạo link]    │
+│ Mục đích: [Đăng ký / Đặt lại MK ▾]      │
+│ SĐT đã kiểm: 09xx xxx 123               │
+│ [Tạo mã/QR] → hiện bí mật một lần       │
+│ Một lần, hạn 15 phút; đóng là ẩn.       │
+│ Liên kết vẫn cần tên + ngày sinh đủ.    │
+│                                [Đóng]  │
 └──────────────────────────────────────────┘
 ```
 
 1. Hiện khi gói có `customer_app`, app bật, người dùng có `customer.portal_invite` phủ khách.
-2. "Chưa dùng app" / "Đã dùng · đăng nhập gần nhất <ngày>"; không thiết bị, không IP.
-3. "Gửi qua Zalo" mờ kèm lý do khi khách không có hội thoại Zalo phù hợp. Sao chép/QR: link hiện **một lần** trong hộp thoại, đóng là mất; tạo link mới vô hiệu link cũ chưa dùng. "Đăng xuất app khách" có hộp xác nhận.
+2. "Chưa dùng app" / "Đã dùng · đăng nhập gần nhất <ngày>"; GET status cần `customer.view` phủ khách, không thiết bị/IP. Thu hồi phiên cùng quyền `customer.portal_invite` như cấp mã, có xác nhận; phiên cũ → 401 vĩnh viễn, ngừng push.
+3. Proof bound tenant/SĐT/purpose/hồ sơ/issuer đã kiểm scope, cấp lại vô hiệu proof cũ; không bypass liên kết tên + full DOB, không mở clinical chỉ từ SĐT. Audit cấp mã/thu hồi chỉ id/trạng thái, không mã/QR/ticket/secret trong log/history/audit/echo/outbox. V1 không nút gỡ liên kết; sai liên kết cần hỗ trợ kỹ thuật.
 
-## 3. Hồ sơ khách › thẻ "Liệu trình" (gói, D7)
+## 3. Hồ sơ khách › thẻ "Liệu trình" (gói, U11)
 
 ```
 ┌─ Thẻ: Tổng quan | Lịch sử | Hội thoại | Lịch hẹn | [Liệu trình] | Da & sức khỏe ─────┐
@@ -93,10 +94,10 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09, -10, -11, -14, -17 · Va
 ```
 
 1. Nút cần `customer.package` phủ khách; xem thẻ cần `customer.view`.
-2. Nhãn "Sắp hết" khi còn ≤ 1 buổi hoặc ≤ 14 ngày tới hạn (Q-83); "Hết hạn" khi quá `expires_on`.
+2. "Sắp hết": ≤ 1 buổi/≤ 14 ngày chỉ là đề xuất Q-83 chưa xác nhận; "Hết hạn" khi quá `expires_on`. Lượt append-only, completion tự trừ idempotent, không thu tiền.
 3. Lịch sử lượt: ngày, loại (Tự động/Trừ tay/Hoàn), lịch hẹn liên kết, người, lý do. "Trừ 1 buổi"/"Hoàn 1 buổi" bắt buộc lý do. "Sửa" không đổi dịch vụ/số buổi khi đã có lượt. Thẻ Tổng quan của hồ sơ (demo "Liệu trình đang sử dụng · Gói 10 buổi · đã dùng 7/10") lấy từ đây.
 
-## 4. Hồ sơ khách › "Da & sức khỏe": chỉ số buổi và "Chỉ nội bộ" (D6)
+## 4. Hồ sơ khách › "Da & sức khỏe": chỉ số buổi và "Chỉ nội bộ" (U10)
 
 ```
 ┌─ Buổi 18/11/2026 · Điện di & Dưỡng sáng (lịch #…) ────────────────────────────────┐
@@ -109,20 +110,21 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09, -10, -11, -14, -17 · Va
 ```
 
 1. Cần `customer.clinical.note` phủ khách; chỉ cho lịch hẹn của khách này; số 0–100, mức `low|medium|high`.
-2. Công tắc theo từng ghi chú/ảnh; mặc định theo Q-78 (ghi chú buổi, ảnh mới: khách xem được; ghi chú bác sỹ: nội bộ; dữ liệu trước S10: nội bộ). Ảnh mới có ô chọn "Buổi (lịch hẹn)".
-3. Trạng thái đồng ý xem trong app (chỉ đọc; khách tự đồng ý/rút trong app).
+2. Công tắc từng ghi chú/ảnh; mặc định cũ/mới Q-78 chưa xác nhận, chưa xác định thì đóng quyền xem, `internal` không trả khách. Ảnh mới chọn "Buổi (lịch hẹn)".
+3. Consent app chỉ đọc, khách tự đồng ý/rút; linked ownership + cả `clinical_data`/`portal_clinical_view` mới xem được, audit mỗi view/ảnh ký ≤ 300s, no-store. Nhân viên ghi cần consent lưu và scope clinical hiện có.
 
-## 5. Hộp chat: kênh App (D5)
+## 5. Lịch hẹn: giao nhận và liên hệ lại (U13)
 
 ```
-┌ Danh sách hội thoại ─────────────┐ ┌ Nguyễn Thu Hà · [App] Cơ sở Quận 1 ───────────┐
-│ [1] (App) Nguyễn Thu Hà  2'      │ │ [2] Khách nhắn qua app khách hàng              │
-│     Tôi muốn đổi giờ hẹn…        │ │ ... tin ...                                    │
-│ (Zalo) Trần Mai          5'      │ │ [3] [Trả lời nhanh ▾] [Soạn tin…]   [Gửi]       │
-│ Lọc kênh: (Tất cả)(Zalo)(App)    │ └────────────────────────────────────────────────┘
-└──────────────────────────────────┘
+┌ Lịch hẹn · Nguyễn Thu Hà · Cơ sở Quận 1 ──────────────────────────────┐
+│ [1] Đã xác nhận · 12/12 14:30 · Zalo: Chưa báo khách                 │
+│ [2] Sender: account đã chọn · Rớt phiên / hết quota / gửi lỗi        │
+│ [3] [Gọi khách] [Mở hội thoại Zalo hiện có]                          │
+└─────────────────────────────────────────────────────────────────────┘
 ```
 
-1. Huy hiệu kênh "App"/"Zalo" trên mỗi hội thoại; bộ lọc kênh. Quy tắc chia khách, hàng chờ, chỉ định, SLA, push như Zalo.
-2. Băng thông tin: không có trạng thái kết nối Zalo; không có nút "Gửi link đặt lịch qua Zalo" trong hội thoại app (khách đặt trong app).
-3. Ô soạn, trả lời nhanh mẫu như hiện có; không đính kèm ảnh/tệp cho kênh App ở Phase 1 (nút ẩn). Trạng thái tin: Đang gửi → Đã gửi (không "Đã xem").
+1. Xem theo quyền/scope lịch hiện có; app khách vẫn thấy trạng thái lịch. Queued không phải đã báo; push thành công không xóa "Chưa báo khách" của Zalo.
+2. Sender Owner chọn dùng chung mã/lịch; lookup ≤ 10/giờ/account, mọi gửi queue per-account dưới chat tay. Mã/ticket không vào lịch sử/preview/echo/outbox. Không hộp chat/kênh App.
+3. Phục hồi qua liên hệ thật, không báo thành công giả; nút/SĐT che theo quyền hiện có, mở hội thoại cần quyền chat phủ khách. Push chỉ đúng chủ lịch, kiểm phiên/ownership lúc gửi/mở, audience riêng staff, riêng tư màn khóa, không campaign.
+
+**Trạng thái:** tải → skeleton; catalog/account trống → empty + hướng dẫn Owner, không sender giả; offline/lỗi lưu → Thử lại, không queue ghi; unavailable → app chưa mở; thiếu quyền → 403, ngoài khách/cơ sở/tenant → 404, phiên staff hết hạn → đăng nhập. Ma trận test tương lai ở KH-customer-app.md; S14-03 tích hợp, S14-04 device UAT, chưa yêu cầu runtime test/ảnh chụp cho Markdown này.
