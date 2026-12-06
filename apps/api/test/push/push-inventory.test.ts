@@ -1,5 +1,6 @@
 // S8-13c: real inventory, tenant RLS, permissions, sessions and Redis; only push transport is fake.
 import { createECDH, randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { createLogger } from '@spamkt/logger';
 import { notificationListSchema } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
@@ -26,6 +27,9 @@ import { consumptionWorld, type ConsumptionActor } from '../inventory/consumptio
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { pushCrypto } from '../support/push-world.js';
 import { config } from '../support/session-http.js';
+
+const scannerPath = fileURLToPath(new URL('../support/log-scan.mjs', import.meta.url));
+const { scanLine } = (await import(scannerPath)) as { scanLine(line: string): string[] };
 
 const redis = new Redis(redisOptions(config.redis));
 redis.on('error', () => undefined);
@@ -147,6 +151,7 @@ afterAll(() => redis.disconnect());
 
 it('an owner gets one push with the notification id and counts, never product names, codes or lots', async () => {
   const canaries = ['PRIVATE-INVENTORY-NAME', 'PRIVATE-INVENTORY-CODE', 'PRIVATE-INVENTORY-LOT'];
+  const noteCanary = `PRIVATE-INVENTORY-NOTE-${uuid()}`;
   await asOwnerTenant(w.ta, async (c) => {
     await c.query('UPDATE products SET name=$1,code=$2 WHERE id=$3', [
       canaries[0],
@@ -160,6 +165,7 @@ it('an owner gets one push with the notification id and counts, never product na
     {
       kind: 'receipt',
       warehouseId: w.whA,
+      note: noteCanary,
       lines: [{ productId: w.p2, enteredUnit: 'ea', enteredQuantity: '1', lotCode: canaries[2] }],
     },
     uuid(),
@@ -176,8 +182,16 @@ it('an owner gets one push with the notification id and counts, never product na
     title: 'spamkt',
     body: '1 dưới mức, 0 sắp hết hạn, 0 đã hết hạn',
   });
-  for (const canary of canaries)
-    for (const text of [calls[0]!.payload, ...logs]) expect(text).not.toContain(canary);
+  // Only the notification envelope's body key is exempt; scan its actual text separately.
+  const { body, ...envelope } = JSON.parse(calls[0]!.payload) as {
+    body: string;
+    [key: string]: unknown;
+  };
+  for (const text of [JSON.stringify(envelope), body, ...logs]) expect(scanLine(text)).toEqual([]);
+  for (const text of [calls[0]!.payload, ...logs]) {
+    for (const canary of [...canaries, noteCanary, w.customerCanary, '+84901234567'])
+      expect(text.includes(canary), 'push/log contains a prohibited inventory canary').toBe(false);
+  }
   const topic = topicOf({
     kind: 'inventory_alert',
     inventoryId: id,
