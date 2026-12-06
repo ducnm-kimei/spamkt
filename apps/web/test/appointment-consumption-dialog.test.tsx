@@ -2,7 +2,7 @@
 // S8-17b2: the consumption dialog. The API is a scripted fetch (no real service): reference-only
 // recipe quantities, explicit lot/no-lot, linked errors with first-invalid focus, the exact POST
 // body with its Idempotency-Key, safe retries, double submit, lineNo mapping, empty recipes,
-// bounded extra search without recipe duplicates (#1495) and access loss.
+// bounded extra search without recipe duplicates (issue 1495) and access loss.
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ConsumptionDialog } from '../components/appointments/consumption-dialog';
@@ -384,7 +384,7 @@ describe('consumption dialog recipes and extra materials', () => {
     expect(search.get('limit')).toBe('20');
   });
 
-  it('lists extras already in the recipe or repeated across pages only once (#1495)', async () => {
+  it('lists extras already in the recipe or repeated across pages only once (issue 1495)', async () => {
     const calls = stubApi(
       routeWith(
         () => json(DOCUMENT, 201),

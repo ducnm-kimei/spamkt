@@ -1,7 +1,7 @@
 'use client';
 // Bounded search of extra materials for broad consume scopes (S8-17b2). Pages are merged with
 // mergeExtraMaterials so a material already in the recipe, or returned twice, is listed once
-// (#1495). Only names, codes and base units are shown: no stock amounts or costs.
+// (issue 1495). Only names, codes and base units are shown: no stock amounts or costs.
 import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
