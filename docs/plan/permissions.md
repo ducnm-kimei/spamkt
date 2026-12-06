@@ -584,37 +584,59 @@ Refresh lỗi thì giữ snapshot hợp lệ cuối để tiếp tục thử ten
 
 Dùng lại các mã chung `VERSION_CONFLICT`, `INVALID_TRANSITION` và `IDEMPOTENCY_KEY_REUSED` (`erd.md` quyết định 58).
 
-### 7.12 App khách hàng (S10, thiết kế; bảng §2 và §3 do S10-02 sửa cùng code)
+### 7.12 App khách hàng (thiết kế, đồng bộ 07/12/2026)
 
-Nguồn: `decisions/2026-12-05-customer-app.md` D1–D12; ADR 0002; `KH-customer-app.md` (US-KH-01…20); `erd.md` mục 18, quyết định 67–80. Mặc định quyền theo Q-82, **mặc định, chưa xác nhận bởi chủ dự án**.
+Nguồn: `decisions/2026-12-07-customer-app-unified.md` U1–U16 > ADR 0002 cập nhật; mặc định kỹ thuật báo cáo cuối `reports/customer-app-final-plan-2026-12-07.md` §2; dữ liệu/khóa/GRANT theo `erd.md` §18. Nguồn này thay các tóm tắt cũ về link/chat/tự hủy; chi tiết quyền Q-82, visibility Q-78, ngưỡng gia hạn Q-83 **vẫn là đề xuất chưa xác nhận**. S10-27 sở hữu task definitions; phụ thuộc S11-02 schema, S11-03…06 auth/liên kết/mã quầy, S12 booking/push, S13 clinical. Không phải quyền/route đã triển khai; bảng §2/§3 đồng bộ khi có code.
 
-**1. Quyền mới cho nhân viên.**
+**1. Quyền mới cho nhân viên.** U14 chốt chỉ Owner/Manager được cài đặt chung; scope/grant chi tiết dưới là đề xuất Q-82, không coi đã duyệt. Riêng chọn sender chỉ Owner, không cấp Manager/custom role.
 
 | Quyền | Phạm vi | Chủ sở hữu | Quản lý | Bác sỹ | Sale | KTV | Ghi chú |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `portal.settings` | `branch`, `all` | `all` | `branch` | — | — | — | bật app, thương hiệu, giá, công bố dịch vụ cần `all`; công bố/SĐT/Zalo công khai của cơ sở cần phủ cơ sở |
-| `customer.portal_invite` | `assigned`, `branch`, `all` | `all` | `branch` | — | `assigned` | — | "Gửi link app", "Đăng xuất app khách"; phủ khách như `customer.view` |
+| `portal.settings` | `branch`, `all` | `all` | `branch` | — | — | — | toàn tenant cần `all`; công bố/liên hệ cơ sở cần phủ cơ sở; sender thêm kiểm Owner |
+| `customer.portal_invite` | `assigned`, `branch`, `all` | `all` | `branch` | — | `assigned` | — | cấp mã/QR tại quầy, thu hồi phiên; phủ khách như `customer.view`; không link đăng nhập |
 | `customer.package` | `assigned`, `branch`, `all` | `all` | `branch` | — | `assigned` | — | tạo/sửa/hủy/chỉnh tay gói; xem gói theo `customer.view` |
 
-Chỉ số buổi, đánh dấu "Chỉ nội bộ": `customer.clinical.note` (có sẵn). Tenant cũ được cấp cho role hệ thống bằng migration (mẫu `0078_s8_inventory_manage_grant.sql`), tenant mới qua `provision_tenant`; custom role không tự đổi; chống leo thang và xóa cache quyền như §6.
+Chỉ số buổi, đánh dấu "Chỉ nội bộ": `customer.clinical.note` (có sẵn). Khi triển khai grant được chốt: tenant cũ qua migration (mẫu `0078_s8_inventory_manage_grant.sql`), tenant mới qua `provision_tenant`; custom role không tự đổi; chống leo thang/xóa cache như §6. Không nới quyền platform/gateway.
 
 **2. Thứ tự kiểm (route nhân viên).** Thiếu quyền chức năng → 403; gói không có `customer_app` → 403 `PORTAL_DISABLED`; ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi.
 
 | Route (nhân viên) | Quyền | Phạm vi / ghi chú |
 | --- | --- | --- |
 | `GET /api/portal-settings` | `portal.settings` | mọi phạm vi; dòng cơ sở lọc theo phủ cơ sở |
-| `PUT /api/portal-settings` (thương hiệu, bật app, giá, hủy, nhắc), `PUT /api/portal-settings/services/:id`, `POST /api/portal-settings/assets` | `portal.settings` | `all` |
+| `PUT /api/portal-settings` (thương hiệu, bật app, giá, nhắc), `PUT /api/portal-settings/services/:id`, `POST /api/portal-settings/assets` | `portal.settings` | `all`; cài đặt chung chỉ Owner/Manager (U14) |
+| `PUT /api/portal-settings` chứa `sender_channel_account_id` | `portal.settings` | `all` **và Owner**; FK cùng tenant, chỉ account `zalo_personal` sẵn có, active/connected; không tạo account mới |
 | `PUT /api/portal-settings/branches/:id` | `portal.settings` | phủ cơ sở; ngoài → 404 |
-| `POST /api/customers/:id/portal/link`, `POST /api/customers/:id/portal/revoke`, `GET /api/customers/:id/portal` | `customer.portal_invite` (GET: `customer.view`) | phủ khách |
+| `POST /api/customers/:id/portal/code`, `POST /api/customers/:id/portal/revoke`, `GET /api/customers/:id/portal` | `customer.portal_invite` (GET: `customer.view`) | phủ khách; code/QR một lần 15 phút, bound tenant/SĐT/purpose/hồ sơ/issuer; không bỏ qua quy tắc liên kết |
 | `GET /api/customers/:id/packages` | `customer.view` | phủ khách |
 | `POST /api/customers/:id/packages`, `PATCH …/packages/:pid`, `POST …/packages/:pid/cancel`, `POST …/packages/:pid/usages` | `customer.package` | phủ khách; gói gắn cơ sở cần phủ cơ sở đó |
 | `PUT /api/customers/:id/clinical/sessions/:appointmentId/metrics`, `PUT /api/customers/:id/clinical/visibility` | `customer.clinical.note` | phủ khách; cần đồng ý `clinical_data` |
 
-**3. Route của khách** (`/api/portal`). Không quyền `module.action`; điều kiện: app chạy được (gói + bật + tenant không tạm ngưng, khác → 404 `PORTAL_UNAVAILABLE`), rồi phiên khách hợp lệ cho route `me/*` (khác → 401 `PORTAL_SESSION_INVALID`). Mọi bản ghi lọc theo `customer_id` của phiên; bản ghi của khách khác hoặc tenant khác → 404. JWT nhân viên không được nhận ở route `me/*`; cookie khách không được nhận ở route nhân viên. Dữ liệu da thêm điều kiện đồng ý (→ 403 `CONSENT_REQUIRED`).
+**3. Route của khách** (`/api/portal`). Tenant chỉ theo Host đã kiểm, không theo `tenantId`/`spaId` client. Không quyền nhân viên `module.action`; app cần gói + bật + tenant không tạm ngưng, khác → 404 `PORTAL_UNAVAILABLE` thống nhất. Mọi ghi vẫn qua SameOriginGuard; account guard không nhận staff JWT, cookie khách không xác thực route staff. Cookie `spa_portal` HttpOnly/Secure/SameSite=Lax/Path `/api/portal`, tách cookie/phiên nhân viên.
 
-**4. Push và realtime.** Tin kênh App tới nhân viên theo đúng §5 và quy tắc xem hội thoại như Zalo. Push khách chỉ tới phiên của đúng khách; không campaign/quảng cáo.
+| Route khách (prefix `/api/portal`) | Chủ thể / hợp đồng |
+| --- | --- |
+| `GET public/home`, `public/branches`, `public/branches/:id`, `public/services`, `public/services/:id`, `public/slots`, `public/manifest` | công khai chỉ allowlist mục đã công bố; không giữ chỗ; chưa công bố → 404 |
+| `POST auth/start` | `{phone, purpose: register\|reset}`; mọi số đúng cú pháp cùng 202/body/thời gian trung tính, kể cả hết quota/không account/CRM/Zalo; nền rate limit HMAC theo SĐT/IP/tenant trước lookup/gửi |
+| `POST auth/verify` | mã đúng → ticket ngắn hạn một lần; bound tenant/SĐT/purpose + source/issuer/sender/account/customer của mã; lỗi proof thống nhất; remote 6 số, 5 phút, 5 sai, resend 60 giây; quầy 15 phút |
+| `POST auth/register` | ticket `register` + tên/DOB đầy đủ/mật khẩu/đồng ý điều khoản; SĐT từ proof, không từ body làm bằng chứng; tiêu ticket nguyên tử cùng tạo account/credentials và customer/identity hoặc liên kết hợp lệ |
+| `POST auth/login` | SĐT + mật khẩu Argon2id; lỗi thống nhất, rate limit/lockout tăng dần; cấp session account hạn tuyệt đối 90 ngày |
+| `POST auth/reset` | ticket `reset`, account/SĐT đích từ server; tiêu ticket, đổi hash/timestamp trigger, thu hồi mọi phiên cũ cùng transaction; không hồi sinh khi bật app/quyền |
+| `POST auth/logout` | account guard + session hợp lệ; thu hồi đúng phiên vĩnh viễn |
+| `GET me` | account guard, 401 `PORTAL_SESSION_INVALID` nếu phiên hết hạn/thu hồi/cutoff; account chưa liên kết chỉ trả trạng thái account tối thiểu, không mở CRM |
+| `GET me/home`, `me/packages`, `me/packages/:id`, `me/appointments` | account guard + customer ownership đã liên kết ở server; lọc mọi truy vấn theo customer đó, khác khách/tenant → 404 |
+| `GET me/packages/:id/clinical`, `POST me/consents` | guard + linked customer; clinical cần cả `clinical_data` và `portal_clinical_view` granted; thiếu → 403 `CONSENT_REQUIRED`; consent app chỉ tác động `portal_clinical_view` của chính khách |
+| `POST me/holds`, `me/appointments`, `me/appointments/:id/accept-proposal` | guard + ownership customer hợp lệ ở server trước hold 15 phút; kiểm lại công bố/khả dụng, idempotency; nguồn `customer_app`; không tự hủy |
+| `POST me/push-subscriptions`, `DELETE me/push-subscriptions` | account guard, bind account + session server-side, không nhận customerId để chọn audience |
 
-**5. Mã lỗi mới.** `PORTAL_DISABLED` (403), `PORTAL_UNAVAILABLE` (404), `PORTAL_SESSION_INVALID` (401), `LOGIN_LINK_INVALID` (400), `CONSENT_REQUIRED` (403), `PACKAGE_IN_USE` (409), `PACKAGE_EXHAUSTED` (409), `TOO_MANY_PENDING` (409), `CANCEL_TOO_LATE` (409), `SLOT_TAKEN` (409, có sẵn nếu trùng tên thì dùng lại). Mã audit: `portal.settings_changed`, `portal.link_issued`, `portal.login`, `portal.logout`, `portal.sessions_revoked`, `customer.package_created|updated|cancelled|adjusted`, `customer.package_auto_used`, `customer.clinical_viewed` (actor `customer`), `customer.consent_granted|withdrawn` (kind `portal_clinical_view`), `customer.clinical_metrics_saved`, `customer.clinical_visibility_changed`, `appointment.requested|cancelled` (actor `customer`, có sẵn thì dùng lại). Chỉ id + mã, không SĐT, token, nội dung.
+Liên kết CRM cần SĐT đã xác minh + tên chuẩn hóa + **ngày sinh CRM đầy đủ khớp**; thiếu DOB không bao giờ liên kết. SĐT chưa có CRM → tạo mới nguồn `customer_app`; SĐT trống/trùng nhiều CRM không chọn sai record/ghi đè account. Sai thông tin → account chưa liên kết, trợ giúp chung không lộ trường sai; tối đa 5 đoán/ngày/account, khóa liên kết 24 giờ. Chưa liên kết không đọc CRM/clinical; booking/lễ tân cần xác lập ownership trước hold, không dùng SĐT hay `customerId` client để mở CRM cũ. V1 không route gỡ liên kết. Các API riêng tư dùng `withTenant` + predicate linked customer server-side, RLS một mình không đủ.
+
+Proof lưu HMAC keyed (code) / digest secret ngẫu nhiên mạnh (ticket); mã/ticket consumed/invalidated/hết hạn không replay, bindings/purpose bất biến, tiêu thụ nguyên tử. Không lưu bản rõ trong message bền/outbox/log/audit/history/preview/echo (kể cả echo sớm); queue dùng đường secret tạm thời bảo vệ riêng. Reset/revoke/logout/gộp cắt phiên vĩnh viễn; app tắt chặn truy cập, không phục hồi phiên đã thu hồi.
+
+**4. Push và giao nhận.** Sender đã chọn dùng chung mã và thông báo lịch; UID gắn account, cache tenant/account/SĐT, lookup ≤ 10/giờ/account; mọi gửi queue per-account dưới chat tay. Không sẵn sàng/hết quota → phản hồi trung tính/mã quầy, trạng thái giao nhận thực tế và nhãn "Chưa báo khách"; queued không đồng nghĩa đã báo. Push khách chỉ lịch hẹn, bind account/session riêng nhân viên; kiểm lại phiên và linked customer sở hữu lịch lúc gửi/mở, riêng tư màn khóa; không campaign/quảng cáo/tin chat. Không route conversation/message/channel app; chỉ gọi/mở Zalo cơ sở đã công bố.
+
+**5. Lỗi/audit và clinical.** Giữ `PORTAL_DISABLED` (403 staff), `PORTAL_UNAVAILABLE` (404), `PORTAL_SESSION_INVALID` (401), `CONSENT_REQUIRED` (403), `PACKAGE_IN_USE`, `PACKAGE_EXHAUSTED`, `TOO_MANY_PENDING`, `SLOT_TAKEN` (409); lỗi auth/proof thống nhất, tên mã chi tiết chốt khi triển khai, không tiết lộ CRM. Audit cùng transaction qua outbox, append-only: `portal.settings_changed`, `portal.code_issued` (actor user tại quầy), `portal.login|logout|sessions_revoked`, đăng ký/reset và tiêu/vô hiệu proof chỉ id/trạng thái; `customer.package_created|updated|cancelled|adjusted`, `customer.package_auto_used`, `customer.clinical_viewed`, `customer.consent_granted|withdrawn`, `customer.clinical_metrics_saved|visibility_changed`, `appointment.requested` actor customer. Actor auth chưa liên kết dùng account id với loại đối tượng rõ; clinical actor customer id đã liên kết. Không SĐT/hash/mã/QR/token/nội dung nhạy cảm. Clinical internal không trả; chưa chốt visibility thì đóng quyền xem; mỗi lần xem audit, ảnh ký 300 giây, no-store/SW không cache. Liên kết không thay thế hai consent.
+
+**6. Ca nghiệm thu tài liệu (yêu cầu tương lai, không phải test đã chạy).** Đúng quyền/scope → OK; thiếu quyền staff → 403; khác cơ sở/khách → 404; khác tenant bị ẩn; session/proof thu hồi hoặc đã dùng bị từ chối; account chưa liên kết không clinical; SĐT trống/trùng không liên kết sai; thiếu DOB không liên kết. Chưa có executable portal tests; S11–S13 phải kiểm các ca này cùng audience push, dual consent/audit và secret lifecycle.
 
 ## 8. Bốn ca test bắt buộc
 
