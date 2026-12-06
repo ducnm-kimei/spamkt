@@ -10,6 +10,7 @@ import {
   CONSUMPTION_FIXTURE_APPOINTMENT_ID,
   CONSUMPTION_FIXTURE_PATTERNS,
   appointmentConsumptionFixture,
+  myDayConsumptionFixture,
 } from './ui-shots-appointment-consumption-fixtures.mjs';
 import {
   APPOINTMENTS_FIXTURE_PATTERNS,
@@ -20,6 +21,22 @@ const base = `/api/inventory/appointments/${CONSUMPTION_FIXTURE_APPOINTMENT_ID}`
 const get = (path: string) => appointmentConsumptionFixture(path, 'GET');
 
 describe('ui-shots appointment consumption fixture', () => {
+  it('serves a private consume-only own schedule with no reader navigation or sensitive amounts', () => {
+    const me = myDayConsumptionFixture('/api/me', 'GET');
+    expect(me?.body).toMatchObject({ permissions: { 'inventory.consume': { assigned: true } } });
+    expect(JSON.stringify(me)).not.toMatch(/inventory.view|inventory.manage/);
+    const day = myDayConsumptionFixture('/api/me/today', 'GET');
+    expect(day?.body).toMatchObject({
+      appointments: [{ id: CONSUMPTION_FIXTURE_APPOINTMENT_ID, status: 'in_progress' }],
+    });
+    expect(JSON.stringify(day)).not.toMatch(/balance|onHand|cost|price|\+84|"0\d{9}"/i);
+    for (const path of ['/api/me', '/api/me/today', `${base}/consumption`]) {
+      expect(myDayConsumptionFixture(path, 'POST')).toEqual({
+        status: 409,
+        body: { code: 'UI_SHOTS_READ_ONLY' },
+      });
+    }
+  });
   it('serves the in-progress appointment of the appointments day with its performer', () => {
     const result = get(`/api/appointments/${CONSUMPTION_FIXTURE_APPOINTMENT_ID}`);
     expect(result?.status).toBe(200);

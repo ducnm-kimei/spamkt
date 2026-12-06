@@ -8,10 +8,12 @@ import { useRealtimeSync } from '@/lib/realtime/realtime-provider';
 
 export const DASHBOARD_KEY = ['dashboard'] as const;
 
-export function useDashboard() {
+export function useDashboard(permissionsKey?: string) {
   const session = useAuthSession();
   return useQuery({
-    queryKey: DASHBOARD_KEY,
+    // A narrowed/revoked grant must not render numbers cached under the old scope.
+    // The prefix stays stable for realtime and explicit invalidation.
+    queryKey: permissionsKey === undefined ? DASHBOARD_KEY : [...DASHBOARD_KEY, permissionsKey],
     staleTime: 30_000,
     refetchOnWindowFocus: true,
     queryFn: () => unwrap(session.api().GET('/dashboard')),
