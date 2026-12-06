@@ -406,6 +406,105 @@ export const routes = Object.freeze(
       ],
       note: 'dữ liệu giả; chỉ mở trình sửa định mức, không lưu',
     },
+    ...[
+      { id: 'kho-don-dat-hang', productPath: '/kho/don-dat-hang', steps: [] },
+      {
+        id: 'kho-don-dat-hang-chi-tiet',
+        productPath: '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c702',
+        steps: [],
+      },
+      {
+        id: 'kho-don-dat-hang-nhap',
+        productPath: '/kho/don-dat-hang',
+        steps: [{ side: 'product', role: 'button', name: '^Tạo nháp' }],
+      },
+      {
+        id: 'kho-don-dat-hang-huy',
+        productPath: '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c701',
+        steps: [{ side: 'product', role: 'button', name: '^Hủy đơn' }],
+      },
+      {
+        id: 'kho-don-dat-hang-dong-thieu',
+        productPath: '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c702',
+        steps: [{ side: 'product', role: 'button', name: '^Đóng thiếu' }],
+      },
+      {
+        id: 'kho-don-dat-hang-nhan',
+        productPath: '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000c702',
+        steps: [{ side: 'product', role: 'button', name: '^Nhận hàng' }],
+      },
+    ].map((route) => ({
+      ...route,
+      steps: /** @type {ShotStep[]} */ (route.steps),
+      demoHash: null,
+      auth: 'tenant',
+      fixture: /** @type {const} */ ('settings'),
+      note: 'không có trong demo; dữ liệu giả; chỉ mở hộp thoại, không gửi',
+    })),
+    ...[
+      {
+        id: 'kho-don-dat-hang-loi',
+        productPath: '/kho/don-dat-hang?id=0199f000-0000-7000-8000-00000000ffff',
+        steps: [],
+      },
+      { id: 'kho-canh-bao', productPath: '/kho/canh-bao', steps: [] },
+      {
+        id: 'kho-canh-bao-sap-het-han',
+        productPath: '/kho/canh-bao?kind=expiring',
+        steps: [],
+      },
+      {
+        id: 'kho-canh-bao-het-han',
+        productPath: '/kho/canh-bao?kind=expired',
+        steps: [],
+      },
+      {
+        id: 'kho-canh-bao-can-xu-ly',
+        productPath: '/kho/canh-bao?kind=pending',
+        steps: [],
+      },
+      {
+        id: 'kho-canh-bao-bo-qua',
+        productPath: '/kho/canh-bao?kind=pending',
+        steps: [{ side: 'product', role: 'button', name: '^Bỏ qua' }],
+      },
+      {
+        id: 'kho-canh-bao-rong',
+        productPath: '/kho/canh-bao?kind=expired&warehouseId=0199f000-0000-7000-8000-00000000c722',
+        steps: [],
+      },
+      { id: 'kho-cai-dat', productPath: '/kho/cai-dat', steps: [] },
+      {
+        id: 'kho-cai-dat-muc-toi-thieu',
+        productPath: '/kho/cai-dat',
+        steps: [{ side: 'product', role: 'button', name: '^Cấu hình mức tối thiểu' }],
+      },
+      {
+        id: 'kho-canh-bao-dat-hang',
+        productPath:
+          '/kho/don-dat-hang?from=low_stock&warehouseId=0199f000-0000-7000-8000-00000000c721',
+        steps: [],
+      },
+    ].map((route) => ({
+      ...route,
+      steps: /** @type {ShotStep[]} */ (route.steps),
+      demoHash: null,
+      auth: 'tenant',
+      fixture: /** @type {const} */ ('settings'),
+      note: 'không có trong demo; dữ liệu giả',
+    })),
+    {
+      id: 'kho-ton-muc-toi-thieu',
+      productPath: '/kho/ton?warehouseId=0199f000-0000-7000-8000-00000000c721',
+      demoHash: '#/inventory',
+      auth: 'tenant',
+      fixture: 'settings',
+      steps: [
+        { side: 'product', role: 'button', name: '^Cấu hình mức tối thiểu' },
+        { side: 'demo', role: 'button', name: '^Tồn kho' },
+      ],
+      note: 'dữ liệu giả; mở cấu hình mức tối thiểu từ tồn kho',
+    },
     {
       id: 'cai-dat-dat-lich',
       productPath: '/cai-dat/dat-lich',
