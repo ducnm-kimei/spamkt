@@ -17,6 +17,33 @@ const C = shared.INVENTORY_ERROR_CODES;
 @Injectable()
 export class PurchaseOrderReceiptsService {
   constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
+  lookupLot(
+    actor: access.Actor,
+    id: string,
+    raw: unknown,
+  ): Promise<shared.PurchaseOrderReceiptLot> {
+    return access
+      .inventoryTx(actor, async (tx, p) => {
+        if (shared.scopeOf(p, 'inventory.manage') === undefined)
+          throw new AppException(403, PERMISSION_DENIED);
+        await requireInventoryEnabled(tx);
+        const query = parse(shared.purchaseOrderReceiptLotQuerySchema, raw);
+        const cov = access.coverageOf(p, ['inventory.manage']);
+        const order = await orders.findOrder(tx, id, cov);
+        if (!order) throw scopedNotFound();
+        const lot = await orders.readReceiptLot(tx, order.id, cov, query);
+        if (!lot) throw scopedNotFound();
+        if (!shared.PURCHASE_ORDER_RECEIVABLE.some((status) => status === order.status))
+          throw new AppException(409, C.INVALID_TRANSITION);
+        if (lot.warehouseStatus === 'archived') throw new AppException(422, C.WAREHOUSE_ARCHIVED);
+        if (lot.productStatus === 'archived') throw new AppException(422, C.PRODUCT_ARCHIVED);
+        return shared.purchaseOrderReceiptLotSchema.parse({
+          exists: lot.exists,
+          expiryDate: lot.expiryDate,
+        });
+      })
+      .catch(mapped);
+  }
   receive(actor: access.Actor, id: string, raw: unknown, rawKey: unknown, context?: AuditContext) {
     return access
       .inventoryTx(actor, async (tx, p) => {
