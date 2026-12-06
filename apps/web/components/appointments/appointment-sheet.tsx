@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Notice } from '@/components/ui/notice';
 import { useToast } from '@/components/ui/toast';
+import { AppointmentConsumption } from './appointment-consumption';
 import { AppointmentDecisionDialog } from './decision-dialogs';
 import { ApiError } from '@/lib/api/client';
 import {
@@ -180,6 +181,14 @@ export function AppointmentSheet({
             </div>
           ) : null}
         </dl>
+        <AppointmentConsumption
+          appointment={{
+            id: appointment.id,
+            branchId: appointment.branchId,
+            status,
+            performerUserId: appointment.performerUserId,
+          }}
+        />
         {appointment.history.length > 0 ? (
           <section>
             <h3 className="mb-2 font-semibold">{t('history')}</h3>
