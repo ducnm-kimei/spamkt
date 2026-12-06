@@ -48,8 +48,8 @@ if [ "${m%%/*}" = openai ]; then
   echo '{"type":"step_finish","sessionID":"ses_quota12345","part":{"tokens":{"total":5}}}'
   case "${FAKE_MODE:-}" in
     other) echo '{"type":"error","error":{"data":{"message":"bad request: tool schema"}}}' ;;
-    rate) echo '{"type":"error","error":{"data":{"message":"429 Too Many Requests"}}}' ;;
-    *) echo '{"type":"error","error":{"data":{"message":"You have hit your usage limit"}}}' ;;
+    rate) echo '{"type":"error","error":{"data":{"message":"Rate limit reached for gpt on tokens per min. Please try again"}}}' ;;
+    *) echo '{"type":"error","error":{"data":{"message":"You have hit your usage limit"}}}'; printf 'stderr-first\nHTTP 429 usage limit\nstderr-last\n' >&2 ;;
   esac
   exit 1
 fi
@@ -67,7 +67,7 @@ rm -f "$T/hold"/*; : > "$T/fb.log"; fbout=$(fb); fbrc=$?
 check "openai out of usage: held ~300 min, retried on xingchi in the same session, run succeeds" \
   '[ "$fbrc" = 0 ] && [ "$(cat "$T/fb.log")" = "$(printf "openai/m session=none\nxingchi/m session=ses_quota12345")" ] && [ "$(left openai)" -ge 298 ]'
 check "fallback output: a fallback line, no error lines, last session id and summed tokens for phase.sh" \
-  'grep -q "^opencode fallback: provider openai unavailable (quota)" <<<"$fbout" && ! grep -qE "opencode error|usage limit" <<<"$fbout" && [ "$(grep -c "^provider: " <<<"$fbout")" = 1 ] && grep -q "^provider: xingchi" <<<"$fbout" && [ "$(grep -oE "^session id: .*" <<<"$fbout" | tail -1)" = "session id: ses_quota12345" ] && [ "$(grep -A1 "^tokens used$" <<<"$fbout" | tail -1)" = 12 ]'
+  'grep -q "^opencode fallback: provider openai unavailable (quota)" <<<"$fbout" && ! grep -qE "opencode error|usage limit|429|stderr-first|stderr-last|OC_TOKENS" <<<"$fbout" && [ "$(grep -c "^provider: " <<<"$fbout")" = 1 ] && grep -q "^provider: xingchi" <<<"$fbout" && [ "$(grep -oE "^session id: .*" <<<"$fbout" | tail -1)" = "session id: ses_quota12345" ] && [ "$(grep -A1 "^tokens used$" <<<"$fbout" | tail -1)" = 12 ]'
 : > "$T/fb.log"; fb >/dev/null
 check "a held provider is skipped on the next run" '[ "$(cat "$T/fb.log")" = "xingchi/m session=none" ]'
 rm -f "$T/hold"/*; : > "$T/fb.log"; fbout=$(FAKE_MODE=rate fb); fbrc=$?

@@ -57,7 +57,7 @@ if [ "${1:-}" = --check ]; then
   command -v bwrap >/dev/null 2>&1 && echo "ok      bubblewrap" || { [ "${COOK2_OC_NOSANDBOX:-}" = 1 ] && echo "skip    bubblewrap (COOK2_OC_NOSANDBOX=1)" || { echo "MISSING bubblewrap (bwrap)"; ok=0; }; }
   if [ -r "$envf" ] && grep -qE '^(export )?THIRDPARTY_API_KEY=.+' "$envf"; then echo "ok      API key in $envf"; else echo "MISSING THIRDPARTY_API_KEY in $envf"; ok=0; fi
   for f in "${COOK2_OC_HOLD_DIR:-$HOME/.cache/workflow-stable/oc-hold}"/*; do
-    [ -f "$f" ] && [ "$(tr -dc '0-9' < "$f")" -gt "$(date +%s)" ] 2>/dev/null && echo "held    provider ${f##*/} (out of usage) until $(date -d "@$(tr -dc '0-9' < "$f")" '+%F %T')"
+    [ -f "$f" ] && [ "$(tr -dc '0-9' < "$f")" -gt "$(date +%s)" ] 2>/dev/null && echo "held    provider ${f##*/} (usage or rate limit) until $(date -d "@$(tr -dc '0-9' < "$f")" '+%F %T')"
   done
   [ "$ok" = 1 ]; exit $?
 fi
@@ -160,7 +160,7 @@ trap 'rm -f "$out" "$err"' EXIT
 child=""
 
 summarize() { # $1: exit status of the OpenCode run (or of the signal)
-  OC_KEY="${!key_env}" OC_PREV_TOKENS="${prev_tokens:-0}" python3 -I - "$out" "$err" "$provider" "$model" "$1" <<'PY'
+  OC_FALLBACK="${OC_FALLBACK:-}" OC_KEY="${!key_env}" OC_PREV_TOKENS="${prev_tokens:-0}" python3 -I - "$out" "$err" "$provider" "$model" "$1" <<'PY'
 import json, os, sys
 out, err, provider, model, oc_rc = sys.argv[1:6]
 key = os.environ.get("OC_KEY", "")
@@ -207,6 +207,11 @@ for line in open(out, errors="replace"):
         d = e.get("data") if isinstance(e.get("data"), dict) else {}
         errors.append(red(d.get("message") or e.get("message") or e.get("name") or line))
 etxt = open(err, errors="replace").read().strip()
+if os.environ.get("OC_FALLBACK") == "1":
+    # an attempt that falls back to the next provider: its text and tool lines only, then its token count for the
+    # caller; no trailer and no error lines (the orchestrator would read them as an API failure of the whole run)
+    print("OC_TOKENS %d" % tokens)
+    sys.exit(0)
 say("provider: %s" % provider)
 say("model: %s" % model)
 if sid:
@@ -245,16 +250,18 @@ on_signal() { trap '' ALRM TERM INT; stop_child; summarize "$2"; exit "$1"; }
 # 10), anything else = no fallback.
 failure_kind() {
   local e; e=$({ grep -E '"type" *: *"error"' "$out"; tail -n 40 "$err"; } 2>/dev/null)
-  if grep -qiE 'usage[ _-]?limit|quota|insufficient[ _-]?(balance|credit|funds)|exceeded your|limit (reached|exceeded)|billing' <<<"$e"; then echo quota
-  elif grep -qiE 'rate[ _-]?limit|too many requests|(^|[^0-9])429([^0-9]|$)' <<<"$e"; then echo rate
+  # rate limits first: "Rate limit reached for ... per min" is a short wait, not an empty quota
+  if grep -qiE 'rate[ _-]?limit|too many requests' <<<"$e"; then echo rate
+  elif grep -qiE 'usage[ _-]?limit|quota|insufficient[ _-]?(balance|credit|funds)|exceeded your|billing' <<<"$e"; then echo quota
+  elif grep -qiE '(^|[^0-9])429([^0-9]|$)' <<<"$e"; then echo rate
   fi
 }
 # Between two attempts a signal is remembered, not dropped: phase.sh's time limit (perl alarm) fires only once.
 pend=""
-rc=1; prev_tokens=0
+rc=1; prev_tokens=0; before_tokens=0
 for ((i = 0; i < ${#order[@]}; i++)); do
   # a signal during the switch: report the failed attempt as it was and stop, like a signal during a run
-  if [ -n "$pend" ]; then trap '' ALRM TERM INT; summarize "${pend#* }"; exit "${pend% *}"; fi
+  if [ -n "$pend" ]; then trap '' ALRM TERM INT; prev_tokens=$before_tokens; summarize "${pend#* }"; exit "${pend% *}"; fi
   provider=${order[$i]}
   : > "$out"; : > "$err"
   run=(run --format json --auto -m "$provider/$model" --dir "$workdir")
@@ -263,6 +270,8 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   trap 'on_signal 124 142' ALRM
   trap 'on_signal 143 143' TERM
   trap 'on_signal 130 130' INT
+  # a signal remembered between the check above and these traps
+  if [ -n "$pend" ]; then trap '' ALRM TERM INT; : > "$out"; : > "$err"; summarize "${pend#* }"; exit "${pend% *}"; fi
   ( clean_env; exec "${cmd[@]}" ) < /dev/null > "$out" 2> "$err" &
   child=$!
   wait "$child"
@@ -278,9 +287,10 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   fi
   # Falling back: keep the attempt's text and tool lines, but not its error lines (the orchestrator greps the log for
   # "opencode error"/429 to classify an API failure; the run as a whole has not failed). Its tokens carry over.
-  summary=$(summarize "$oc_rc")
-  grep -vE '^opencode (error|stderr):|^provider: |^model: |^session id: |^tokens used$' <<<"$summary" | sed '$d'
-  prev_tokens=$(grep -A1 '^tokens used$' <<<"$summary" | tail -1 | tr -dc '0-9'); prev_tokens=${prev_tokens:-0}
+  summary=$(OC_FALLBACK=1 summarize "$oc_rc")
+  printf '%s\n' "$summary" | sed '$d'
+  before_tokens=$prev_tokens
+  prev_tokens=$(tail -n 1 <<<"$summary" | tr -dc '0-9'); prev_tokens=${prev_tokens:-0}
   [ "$kind" = quota ] && mins=$hold_min || mins=${COOK2_OC_RATE_HOLD_MIN:-10}
   [[ "$mins" =~ ^[0-9]+$ ]] || mins=10
   mkdir -p "$hold_dir" && echo $(($(date +%s) + mins * 60)) > "$hold_dir/$provider"
