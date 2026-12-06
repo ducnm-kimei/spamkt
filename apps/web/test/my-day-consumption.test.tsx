@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { MyDayPage } from '../components/my-day/my-day-page';
 import { AppointmentCard } from '../components/my-day/appointment-card';
@@ -177,6 +178,31 @@ it.each(['performer', 'branch'] as const)(
     expect(calls.some((c) => c.path.startsWith('/inventory/'))).toBe(false);
   },
 );
+
+it('mounts a single consumption control per appointment while the detail sheet is open', async () => {
+  script();
+  const appointment = today().appointments[0] as MyDayAppointment;
+  function Harness() {
+    const [detailOpen, setDetailOpen] = useState(false);
+    return (
+      <AppointmentCard
+        appointment={appointment}
+        scheduleUserId={USER}
+        focused={false}
+        detailOpen={detailOpen}
+        acking={false}
+        onAck={() => undefined}
+        onOpen={() => setDetailOpen(true)}
+      />
+    );
+  }
+  renderScreen(<Harness />);
+  expect(await screen.findByRole('button', { name: 'Ghi vật tư đã dùng' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Chi tiết' }));
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Ghi vật tư đã dùng' })).toBeNull(),
+  );
+});
 
 it('cannot submit or see materials when a foreign-tenant or uncovered appointment returns 404', async () => {
   const calls = script({ denied: 404 });

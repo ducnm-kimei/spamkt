@@ -127,6 +127,7 @@ export function MyDayPage() {
               appointment={item}
               scheduleUserId={scheduleUserId}
               focused={target === item.id}
+              detailOpen={open === item.id}
               acking={ack.isPending && ack.variables === item.id}
               onAck={() => onAck(item.id)}
               onOpen={() => setOpen(item.id)}

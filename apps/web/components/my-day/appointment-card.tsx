@@ -19,6 +19,7 @@ export function AppointmentCard({
   appointment,
   scheduleUserId,
   focused,
+  detailOpen = false,
   acking,
   onAck,
   onOpen,
@@ -26,6 +27,8 @@ export function AppointmentCard({
   appointment: MyDayAppointment;
   scheduleUserId: string | undefined;
   focused: boolean;
+  /** The detail sheet already mounts the consumption control (own idempotency intent); never mount a second one. */
+  detailOpen?: boolean;
   acking: boolean;
   onAck: () => void;
   onOpen: () => void;
@@ -64,7 +67,7 @@ export function AppointmentCard({
               {t('details')}
             </Button>
           </div>
-          {scheduleUserId ? (
+          {scheduleUserId && !detailOpen ? (
             <AppointmentConsumption
               appointment={{
                 id: appointment.id,
