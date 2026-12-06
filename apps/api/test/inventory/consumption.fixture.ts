@@ -1,6 +1,6 @@
 // S8-09: shared HTTP/RLS world for appointment consumption options, posting and deduction reads.
 import type { AddressInfo } from 'node:net';
-import { createLogger } from '@spamkt/logger';
+import { createLogger, type DestinationStream, type LogLevel } from '@spamkt/logger';
 import { PLAN_FEATURE_INVENTORY, type Permission, type PermissionScope } from '@spamkt/shared';
 import { and, eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -23,7 +23,9 @@ type EditableConsumptionActor = Exclude<ConsumptionActor, 'owner' | 'ownerB' | '
 type ConsumptionGrant = { permission: Permission; scope: PermissionScope };
 type CacheOption = { invalidateCache?: boolean };
 
-export async function consumptionWorld() {
+export async function consumptionWorld(
+  logging: { level?: LogLevel; destination?: DestinationStream } = {},
+) {
   const [ta, tb, tc] = await Promise.all([
     createTestTenant(),
     createTestTenant(),
@@ -148,11 +150,16 @@ export async function consumptionWorld() {
     }
   });
 
-  const app = await createApp(config, createLogger('warn', { write: () => undefined }), [], {
-    tenantResolver: {
-      resolve: async (req) => tenantByHost[(req.headers.host ?? '').split(':')[0]!] ?? ta,
+  const app = await createApp(
+    config,
+    createLogger(logging.level ?? 'warn', logging.destination ?? { write: () => undefined }),
+    [],
+    {
+      tenantResolver: {
+        resolve: async (req) => tenantByHost[(req.headers.host ?? '').split(':')[0]!] ?? ta,
+      },
     },
-  });
+  );
   await app.listen(0, '127.0.0.1');
   const port = (app.getHttpServer().address() as AddressInfo).port;
   const call = (
