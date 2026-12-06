@@ -6,6 +6,7 @@ export const S6_SETUP_EXIT = 60;
 export const S7_SETUP_EXIT = 70;
 export const S7_ADVANCE_EXIT = 79;
 export const S7_VERIFY_EXIT = 80;
+export const S8_SETUP_EXIT = 90;
 
 const SETUP_FAILURE_EXIT_CODES = {
   'e2e-setup-s3': S3_SETUP_EXIT,
@@ -16,6 +17,7 @@ const SETUP_FAILURE_EXIT_CODES = {
   'e2e-setup-s7': S7_SETUP_EXIT,
   'e2e-advance-s7': S7_ADVANCE_EXIT,
   'e2e-verify-s7': S7_VERIFY_EXIT,
+  'e2e-setup-s8': S8_SETUP_EXIT,
 } as const;
 
 export type SmokeMode = '' | 'e2e-setup' | keyof typeof SETUP_FAILURE_EXIT_CODES;

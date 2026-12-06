@@ -56,7 +56,11 @@ import { createECDH, createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { CUSTOMER_IMPORT_HEADERS, PLAN_FEATURE_CAMPAIGN } from '@spamkt/shared';
+import {
+  CUSTOMER_IMPORT_HEADERS,
+  PLAN_FEATURE_CAMPAIGN,
+  PLAN_FEATURE_INVENTORY,
+} from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
@@ -65,6 +69,7 @@ import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { CUSTOMER_EXPORT_HEADERS } from '../../src/modules/customer/customer-export.job.js';
 import { readXlsx } from '../../src/platform/xlsx/read.js';
 import { writeXlsx } from '../../src/platform/xlsx/write.js';
+import { inventoryE2eFixture } from './inventory-e2e.fixture.js';
 import {
   isSmokeMode,
   S3_SETUP_EXIT,
@@ -75,6 +80,7 @@ import {
   S7_SETUP_EXIT,
   S7_ADVANCE_EXIT,
   S7_VERIFY_EXIT,
+  S8_SETUP_EXIT,
   setupFailureExitCode,
   type SmokeMode,
 } from './smoke-mode.js';
@@ -100,7 +106,8 @@ type Step =
   | 's6-setup'
   | 's7-setup'
   | 's7-advance'
-  | 's7-verify';
+  | 's7-verify'
+  | 's8-setup';
 
 class StepError extends Error {
   constructor(
@@ -252,7 +259,7 @@ function writeHandoff(step: Step, data: object) {
 const newPassword = () => `Smoke-${randomBytes(12).toString('base64url')}!`;
 
 /** 1 setup: a tenant of its own every run (no branch limit, no leftover account in the way). */
-async function setupTenant(options: { campaign?: boolean } = {}) {
+async function setupTenant(options: { campaign?: boolean; inventory?: boolean } = {}) {
   const email = `smoke-${uuidv7()}@example.vn`;
   let tenant: Awaited<ReturnType<typeof createProvisionedTenant>>;
   try {
@@ -260,8 +267,12 @@ async function setupTenant(options: { campaign?: boolean } = {}) {
       name: 'Spa smoke',
       ownerEmail: email,
       rootDomain: ROOT_DOMAIN,
-      ...(options.campaign
-        ? { planId: await createTestPlan(3, 10, { features: [PLAN_FEATURE_CAMPAIGN] }) }
+      ...(options.campaign || options.inventory
+        ? {
+            planId: await createTestPlan(3, 10, {
+              features: [options.inventory ? PLAN_FEATURE_INVENTORY : PLAN_FEATURE_CAMPAIGN],
+            }),
+          }
         : {}),
     });
   } catch (err) {
@@ -1136,6 +1147,20 @@ async function verifyS7() {
     throw new StepError('s7-verify', 'invalid export workbook');
 }
 
+async function setupS8(
+  host: string,
+  token: string,
+  ctx: { tenantId: string; owner: { login: string; password: string } },
+) {
+  const data = await inventoryE2eFixture(
+    { ...ctx, host },
+    (method, path, body, status = 200) =>
+      expectStatus('s8-setup', call(host, method, path, body, token), status),
+    (assignment, name) => createStaff(host, token, assignment, name, 's8-setup'),
+  );
+  writeHandoff('s8-setup', data);
+}
+
 /** Resolves `true` after all eight steps, `false` after an e2e setup alone. */
 async function run(): Promise<boolean> {
   readSettings();
@@ -1149,6 +1174,7 @@ async function run(): Promise<boolean> {
   }
   const { tenant, email, host } = await setupTenant({
     campaign: MODE === 'e2e-setup-s6' || MODE === 'e2e-setup-s7',
+    inventory: MODE === 'e2e-setup-s8',
   });
   if (MODE === 'e2e-setup') {
     writeHandoff('setup', {
@@ -1164,6 +1190,10 @@ async function run(): Promise<boolean> {
 
   const { token, password } = await loginOwner(host, tenant.activation.token, email);
   say('login');
+  if (MODE === 'e2e-setup-s8') {
+    await setupS8(host, token, { tenantId: tenant.tenantId, owner: { login: email, password } });
+    return false;
+  }
   if (MODE === 'e2e-setup-s5') {
     await setupS5(host, token, {
       tenantId: tenant.tenantId,
@@ -1308,7 +1338,10 @@ try {
   process.exitCode = 0;
 } catch (err) {
   const setupExitCode = setupFailureExitCode(MODE);
-  if (
+  if (setupExitCode === S8_SETUP_EXIT) {
+    process.stderr.write('smoke-zalo: FAILED at s8-setup: driver error\n');
+    process.exitCode = setupExitCode;
+  } else if (
     setupExitCode === S7_SETUP_EXIT ||
     setupExitCode === S7_ADVANCE_EXIT ||
     setupExitCode === S7_VERIFY_EXIT
