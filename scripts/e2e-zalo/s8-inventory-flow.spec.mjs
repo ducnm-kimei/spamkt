@@ -97,6 +97,51 @@ async function write(page, path, method, status, action) {
   return response.json();
 }
 
+// Runs in the page. The returned handle keeps bodies private and outlives only one submission.
+function observeInventorySubmission(path) {
+  const target = new URL(`/api${path}`, location.href);
+  if (!/^\/api\/inventory\/(?:purchase-orders\/[^/]+\/receipts|appointments\/[^/]+\/consumption)$/.test(target.pathname))
+    throw new Error('S8 request capture path is invalid');
+  const nativeFetch = window.fetch;
+  let captures = [], active = true;
+  const observed = async function (...args) {
+    const [input, init] = args;
+    const isRequest = input instanceof Request;
+    const url = new URL(isRequest ? input.url : input, location.href);
+    const method = init?.method ?? (isRequest ? input.method : 'GET');
+    if (active && url.origin === target.origin && url.pathname === target.pathname &&
+      url.search === '' && method.toUpperCase() === 'POST') {
+      const headers = new Headers(init?.headers ?? (isRequest ? input.headers : undefined));
+      const key = headers.get('Idempotency-Key');
+      if (key) {
+        try {
+          // Construct from a CLONE: new Request(input) would transfer the original stream.
+          const copy = isRequest ? new Request(input.clone(), init) : new Request(url, init);
+          const body = await copy.json();
+          if (active) captures.push({ key, body });
+        } catch { /* Missing capture fails safely after the unmodified native request. */ }
+      }
+    }
+    return Reflect.apply(nativeFetch, this, args);
+  };
+  window.fetch = observed;
+  return {
+    take(key) {
+      const matches = captures.filter((entry) => entry.key === key);
+      captures = [];
+      if (!active || matches.length !== 1 || matches[0].body === null ||
+        typeof matches[0].body !== 'object' || Array.isArray(matches[0].body))
+        throw new Error('S8 request capture is missing or invalid');
+      return matches[0].body;
+    },
+    dispose() {
+      active = false;
+      captures = [];
+      if (window.fetch === observed) window.fetch = nativeFetch;
+    },
+  };
+}
+
 test('S8 inventory: partial PO receipt, extra consumption, normal completion and low-stock notice', async ({ browser }) => {
   test.setTimeout(9 * STEP_MS + 60_000);
   const contexts = [];
@@ -117,6 +162,7 @@ test('S8 inventory: partial PO receipt, extra consumption, normal completion and
   // First submission is always UI. Replaying its exact key exercises the real idempotency contract.
   const doubleSubmit = async (page, path, name, expectedStatus, token) => {
     const posts = [];
+    const capture = await page.evaluateHandle(observeInventorySubmission, path);
     const watch = (req) => { if (req.method() === 'POST' && new URL(req.url()).pathname === `/api${path}`) posts.push(req); };
     page.on('request', watch);
     try {
@@ -132,12 +178,15 @@ test('S8 inventory: partial PO receipt, extra consumption, normal completion and
       const request = response.request();
       const key = request.headers()['idempotency-key'];
       expect(Boolean(key)).toBe(true);
-      const replay = await api(h.host, 'POST', path, request.postDataJSON(), token, key);
+      const body = await capture.evaluate((observer, key) => observer.take(key), key);
+      const replay = await api(h.host, 'POST', path, body, token, key);
       expect(replay.status).toBe(200);
       expect(replay.body.document?.id ?? replay.body.id).toBe(result.document?.id ?? result.id);
       return result;
     } finally {
       page.off('request', watch);
+      await capture.evaluate((observer) => observer.dispose()).catch(() => undefined);
+      await capture.dispose();
     }
   };
   try {
@@ -317,7 +366,7 @@ test('S8 inventory: partial PO receipt, extra consumption, normal completion and
       await expect(row).toContainText('Dưới mức tối thiểu', wait);
     });
     await step('s8-dashboard', async () => {
-      await expect.poll(async () => (await read('/dashboard')).inventory?.lowStock,
+      await expect.poll(async () => (await read('/dashboard')).cards.inventory?.lowStock,
         { ...wait, intervals: [250, 500, 1000] }).toBe(1);
       await owner.goto(at('/'));
       await expect(owner.getByText('1 sản phẩm dưới mức tồn tối thiểu', { exact: true })).toBeVisible(wait);
@@ -346,7 +395,7 @@ test('S8 inventory: partial PO receipt, extra consumption, normal completion and
       }
       for (const token of [saleToken, ktvToken]) {
         const dashboard = await read('/dashboard', token);
-        expect(dashboard).not.toHaveProperty('inventory');
+        expect(dashboard.cards).not.toHaveProperty('inventory');
         for (const path of ['products', 'balances', 'documents'])
           expect((await api(h.host, 'GET', `/inventory/${path}`, undefined, token)).status).toBe(403);
       }

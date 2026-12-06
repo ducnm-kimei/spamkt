@@ -1031,3 +1031,86 @@ test('S8 browser failures emit one fixed marker without private error details', 
   assert.deepEqual(logs.filter((line) => line.startsWith('e2e-zalo: FAILED at ')), ['e2e-zalo: FAILED at s8-login']);
   assert.ok(logs.every((line) => !line.includes('private password')));
 });
+
+test('S8 fetch capture preserves streamed Requests and correlates the exact UI POST key', async () => {
+  const spec = inventorySpec();
+  const begin = spec.indexOf('function observeInventorySubmission(');
+  const end = spec.indexOf("test('S8 inventory:", begin);
+  assert.ok(begin >= 0 && end > begin, 'S8 must capture the upload before native fetch consumes it');
+  for (const path of [`/inventory/purchase-orders/${id(1)}/receipts`, `/inventory/appointments/${id(2)}/consumption`]) {
+    const url = `http://e2e.spa.localhost/api${path}`;
+    const calls = [], bodies = [];
+    let nativeFails = false;
+    const response = new Response('native response', { status: 201 });
+    const native = async function (...args) {
+      calls.push({ receiver: this, args });
+      if (nativeFails) throw new Error('native failure');
+      const [input, init] = args;
+      if (input instanceof Request) {
+        assert.equal(input.bodyUsed, false, 'capture must not consume the original upload');
+        bodies.push(await input.json());
+      } else bodies.push(JSON.parse(init.body));
+      return response;
+    };
+    const window = { fetch: native };
+    const install = vm.runInNewContext(`${spec.slice(begin, end)}\nobserveInventorySubmission;`, {
+      window, location: new URL('http://e2e.spa.localhost/lich-hen'), Request, Headers, URL,
+    });
+    const capture = install(path);
+    const streamed = (target, key) => new Request(target, {
+      method: 'POST', headers: { 'Idempotency-Key': key, 'Content-Type': 'application/json' },
+      body: new ReadableStream({ start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"lines":[{"enteredQuantity":"5"}],"note":"fixture"}'));
+        controller.close();
+      } }), duplex: 'half',
+    });
+    const input = streamed(url, 'ui-key');
+    const init = { credentials: 'include', signal: new AbortController().signal };
+    try {
+      assert.equal(await window.fetch(input, init), response);
+      assert.equal(calls[0].receiver, window);
+      assert.equal(calls[0].args[0], input);
+      assert.equal(calls[0].args[1], init);
+      assert.deepEqual(JSON.parse(JSON.stringify(capture.take('ui-key'))), bodies[0]);
+      assert.throws(() => capture.take('ui-key'), /S8 request capture is missing or invalid/);
+
+      // No Request conversion or cloning for unrelated Next/RSC/auth or another inventory path.
+      for (const target of ['/api/auth/refresh', '/kho?_rsc=fixture',
+        `/api${path}/other`, `http://other.spa.localhost/api${path}`]) {
+        const unrelated = streamed(new URL(target, url), 'unrelated-key');
+        unrelated.clone = () => assert.fail('unrelated requests must pass through without cloning');
+        assert.equal(await window.fetch(unrelated), response);
+        assert.equal(calls.at(-1).args.length, 1);
+        assert.equal(calls.at(-1).args[0], unrelated);
+        assert.throws(() => capture.take('unrelated-key'), /S8 request capture is missing or invalid/);
+      }
+
+      // Relative string and URL inputs retain their original identity and options, too.
+      for (const target of [`/api${path}`, new URL(url)]) {
+        const options = { method: 'POST', headers: { 'Idempotency-Key': 'relative-key' }, body: '{"lines":[]}' };
+        assert.equal(await window.fetch(target, options), response);
+        assert.equal(calls.at(-1).args[0], target);
+        assert.equal(calls.at(-1).args[1], options);
+        assert.deepEqual(JSON.parse(JSON.stringify(capture.take('relative-key'))), { lines: [] });
+      }
+      await window.fetch(streamed(url, 'actual-key'));
+      assert.throws(() => capture.take('wrong-key'), /S8 request capture is missing or invalid/);
+      await window.fetch(streamed(url, 'cleanup-key'));
+    } finally {
+      capture.dispose();
+    }
+    assert.equal(window.fetch, native, 'cleanup must restore native fetch');
+    assert.throws(() => capture.take('cleanup-key'), /S8 request capture is missing or invalid/);
+    capture.dispose();
+    assert.equal(window.fetch, native, 'cleanup must be idempotent');
+    const failedCapture = install(path);
+    nativeFails = true;
+    try {
+      await assert.rejects(window.fetch(streamed(url, 'failed-key')), /native failure/);
+    } finally {
+      failedCapture.dispose();
+    }
+    assert.equal(window.fetch, native, 'native rejection must still allow cleanup');
+    assert.throws(() => failedCapture.take('failed-key'), /S8 request capture is missing or invalid/);
+  }
+});
