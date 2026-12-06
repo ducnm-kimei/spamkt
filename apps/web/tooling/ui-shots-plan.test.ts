@@ -13,6 +13,7 @@ import {
   APPOINTMENTS_FIXTURE_DATE,
 } from './ui-shots-appointments-fixtures.mjs';
 import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
+import { CONSUMPTION_FIXTURE_APPOINTMENT_ID } from './ui-shots-appointment-consumption-fixtures.mjs';
 import { parseArgs, planShots, routes, validateShotStep } from './ui-shots-plan.mjs';
 
 const credentials = { UI_SHOTS_EMAIL: 'owner@example.test', UI_SHOTS_PASSWORD: 'fake-secret-42' };
@@ -21,7 +22,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(372); // 364 existing shots + 8 recipe editor shots (S8-16b).
+    expect(shots).toHaveLength(376); // 372 + 4 product-only appointment materials shots (S8-17b2).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -314,6 +315,7 @@ describe('ui-shots planner', () => {
           'lich-hen-cho-duyet',
           'lich-hen-chi-tiet',
           'lich-hen-form',
+          'lich-hen-xuat-vat-tu',
           'lich-lam-viec-ngay',
           'lich-lam-viec-tuan',
           'lich-lam-viec-nguoi',
@@ -379,7 +381,27 @@ describe('ui-shots planner', () => {
       });
       expect(new URL(productPath, 'http://product.test').pathname).toBe('/lich-hen');
     }
-    expect(routes.filter((route) => route.id.startsWith('lich-hen-'))).toHaveLength(5);
+    expect(routes.filter((route) => route.id.startsWith('lich-hen-'))).toHaveLength(6);
+  });
+
+  it('plans the appointment materials detail product-only with its read-only fixture', () => {
+    expect(routes.find((route) => route.id === 'lich-hen-xuat-vat-tu')).toMatchObject({
+      productPath: `/lich-hen?tab=ngay&date=${APPOINTMENTS_FIXTURE_DATE}&id=${CONSUMPTION_FIXTURE_APPOINTMENT_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'appointmentConsumption',
+      steps: [],
+    });
+    const shots = planShots(parseArgs(['--routes', 'lich-hen-xuat-vat-tu'], credentials));
+    expect(shots.map((shot) => shot.file)).toEqual([
+      'lich-hen-xuat-vat-tu/product-1280-light.png',
+      'lich-hen-xuat-vat-tu/product-1280-dark.png',
+      'lich-hen-xuat-vat-tu/product-390-light.png',
+      'lich-hen-xuat-vat-tu/product-390-dark.png',
+    ]);
+    expect(() =>
+      planShots(parseArgs(['--routes', 'lich-hen-xuat-vat-tu', '--require-auth'], {})),
+    ).toThrow('missing credentials');
   });
 
   it.each(['ngay', 'tuan', 'nguoi'] as const)('plans the work schedule route (%s)', (tab) => {

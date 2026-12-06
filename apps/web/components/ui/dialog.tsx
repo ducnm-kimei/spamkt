@@ -9,7 +9,14 @@
 // Destructive confirmations: put the safe action first in `footer` and do not close on backdrop
 // click (`dismissOnBackdrop={false}`).
 import { useTranslations } from 'use-intl';
-import { useEffect, useId, useRef, type MouseEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  type MouseEvent,
+  type ReactNode,
+  type SyntheticEvent,
+} from 'react';
 import { cn } from '@/lib/utils';
 import { Button } from './button';
 
@@ -48,8 +55,13 @@ export function Dialog({
   }, [open]);
 
   // The element closes itself on Escape: report it. A close we caused (open=false) reports the
-  // same value the parent already holds.
-  const handleClose = () => onOpenChange(false);
+  // same value the parent already holds. The native close event does not bubble, but React
+  // propagates it through the component tree: stop it here so closing a dialog nested inside
+  // another (e.g. the materials dialog inside the appointment sheet) never closes the outer one.
+  const handleClose = (event: SyntheticEvent<HTMLDialogElement>) => {
+    event.stopPropagation();
+    onOpenChange(false);
+  };
   const handleBackdrop = (event: MouseEvent<HTMLDialogElement>) => {
     // The panel's padding is inside the element too; only a click on the ::backdrop targets the
     // dialog itself (the content is wrapped in a div that fills it).

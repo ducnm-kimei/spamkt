@@ -8,6 +8,7 @@ import {
   APPOINTMENTS_FIXTURE_DATE,
 } from './ui-shots-appointments-fixtures.mjs';
 import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
+import { CONSUMPTION_FIXTURE_APPOINTMENT_ID } from './ui-shots-appointment-consumption-fixtures.mjs';
 import { REPORT_FIXTURE_FROM, REPORT_FIXTURE_TO } from './ui-shots-overview-fixtures.mjs';
 import { PLATFORM_FIXTURE_TENANT_ID } from './ui-shots-platform-fixtures.mjs';
 import { CAMPAIGN_FIXTURE_ID, SEGMENT_FIXTURE_ID } from './ui-shots-campaign-fixtures.mjs';
@@ -15,7 +16,7 @@ import { CUSTOMER_FIXTURE_ID } from './ui-shots-customers-fixtures.mjs';
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers', steps?: ShotStep[]}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -194,6 +195,15 @@ export const routes = Object.freeze(
       fixture: 'appointments',
       steps: [{ side: 'both', role: 'button', name: '^Tạo lịch hẹn' }],
       note: 'dữ liệu giả; ngày cố định; form tạo lịch, trống',
+    },
+    {
+      id: 'lich-hen-xuat-vat-tu',
+      productPath: `/lich-hen?tab=ngay&date=${APPOINTMENTS_FIXTURE_DATE}&id=${CONSUMPTION_FIXTURE_APPOINTMENT_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'appointmentConsumption',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả; sheet chi tiết lịch đang làm với mục vật tư',
     },
     {
       id: 'lich-lam-viec-ngay',
