@@ -38,4 +38,33 @@ check "git add and commit fail (phase.sh and ship.sh commit outside)" 'grep -q A
 check "the object store is not writable (no forged blobs, no removed packs)" 'grep -q OBJECTS_DENIED <<<"$out" && grep -q "PACK_KEPT" <<<"$out"'
 check "refs, config and hooks are not writable" 'grep -q REF_DENIED <<<"$out" && grep -q CONFIG_DENIED <<<"$out" && grep -q HOOK_DENIED <<<"$out"'
 check "commondir cannot be repointed" 'grep -q COMMONDIR_DENIED <<<"$out" && [ "$(cat "$(git -C "$T/wt" rev-parse --absolute-git-dir)/commondir")" = "../.." ]'
+# Provider fallback (owner 06/12/2026): openai out of usage -> held, same run retried on xingchi in the session it opened.
+mkdir "$T/bin2"; cat > "$T/bin2/opencode" <<'F'
+#!/usr/bin/env bash
+m=""; s=""; while [ $# -gt 1 ]; do case "$1" in -m) m=$2; shift ;; --session) s=$2; shift ;; esac; shift; done
+echo "$m session=${s:-none}" >> "$FAKE_LOG"
+if [ "${m%%/*}" = openai ]; then
+  echo '{"type":"step_start","sessionID":"ses_quota12345"}'
+  if [ "${FAKE_MODE:-}" = other ]; then echo '{"type":"error","error":{"data":{"message":"bad request: tool schema"}}}'
+  else echo '{"type":"error","error":{"data":{"message":"429 You have hit your usage limit"}}}'; fi
+  exit 1
+fi
+echo '{"type":"text","sessionID":"ses_quota12345","part":{"text":"done"}}'
+echo '{"type":"step_finish","sessionID":"ses_quota12345","part":{"tokens":{"total":7}}}'
+F
+chmod +x "$T/bin2/opencode"
+fb() { PATH="$T/bin2:$PATH" FAKE_LOG="$T/fb.log" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" COOK2_OC_MODEL=m \
+  COOK2_OC_KEY_ENV=OC_TEST_KEY OC_TEST_KEY=k COOK2_OC_ENV_PASS="OC_TEST_KEY FAKE_LOG FAKE_MODE" bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1; }
+: > "$T/fb.log"; fbout=$(fb); fbrc=$?
+check "openai out of usage: held, retried on xingchi in the same session, run succeeds" \
+  '[ "$fbrc" = 0 ] && [ "$(cat "$T/fb.log")" = "$(printf "openai/m session=none\nxingchi/m session=ses_quota12345")" ] && [ "$(cat "$T/hold/openai")" -gt "$(date +%s)" ] && grep -q "provider: xingchi" <<<"$fbout"'
+: > "$T/fb.log"; fb >/dev/null
+check "a held provider is skipped on the next run" '[ "$(cat "$T/fb.log")" = "xingchi/m session=none" ]'
+rm -rf "$T/hold"; : > "$T/fb.log"; fbout=$(FAKE_MODE=other fb); fbrc=$?
+check "another error does not fall back and holds nothing" '[ "$fbrc" = 1 ] && [ "$(cat "$T/fb.log")" = "openai/m session=none" ] && [ ! -e "$T/hold/openai" ]'
+: > "$T/fb.log"; fbout=$(COOK2_OC_PROVIDER=openai fb); fbrc=$?
+check "COOK2_OC_PROVIDER pins one provider (no fallback)" '[ "$fbrc" = 1 ] && [ "$(wc -l < "$T/fb.log")" = 1 ]'
+echo "$(( $(date +%s) + 600 ))" > "$T/hold/openai" 2>/dev/null || { mkdir -p "$T/hold"; echo "$(( $(date +%s) + 600 ))" > "$T/hold/openai"; }
+echo "$(( $(date +%s) + 600 ))" > "$T/hold/xingchi"; : > "$T/fb.log"; fb >/dev/null
+check "every provider held: all are tried in order anyway" '[ "$(cut -d" " -f1 "$T/fb.log" | tr "\n" " ")" = "openai/m xingchi/m " ]'
 [ "$fails" = 0 ] && echo "opencode.test.sh: all ok" || { echo "opencode.test.sh: $fails failed"; echo "$out" | tail -15; exit 1; }

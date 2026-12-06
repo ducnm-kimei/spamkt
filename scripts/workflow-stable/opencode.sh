@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
 # workflow-stable with OpenCode as the implementer (make workflow-stable-oc): Claude still orchestrates, brainstorms, plans,
-# verifies and reviews; only the code of each phase is written by `opencode run` on a third-party API key (default model
-# gpt-6.1-sol on provider xingchi). Called by phase.sh (never by hand) with the small command line it needs:
+# verifies and reviews; only the code of each phase is written by `opencode run` (default model gpt-6.1-sol, provider openai
+# then xingchi, see PROVIDERS below). Called by phase.sh (never by hand) with the small command line it needs:
 #
 #   opencode.sh exec --sandbox workspace-write "<prompt>"      first run of a phase
 #   opencode.sh exec resume <session-id> "<text>"              follow-up in the same OpenCode session
 #   opencode.sh exec resume --last "<text>"                    follow-up in the most recent session of this directory
 #
-# Inputs from phase.sh (the key variable is loaded there from the owner's env file, outside the repo): COOK2_OC_PROVIDER (provider id in the OpenCode config, default
-# xingchi), COOK2_OC_MODEL (model) and COOK2_OC_KEY_ENV (name of the API key variable; the key itself stays in that
-# variable, OpenCode reads it through {env:...} in ~/.config/opencode/opencode.json).
+# Inputs from phase.sh (the key variable is loaded there from the owner's env file, outside the repo): COOK2_OC_MODEL
+# (model), COOK2_OC_KEY_ENV (name of the API key variable of the xingchi provider; the key itself stays in that variable,
+# OpenCode reads it through {env:...} in ~/.config/opencode/opencode.json) and the providers below.
+#
+# PROVIDERS (owner 06/12/2026): COOK2_OC_PROVIDERS, default "openai xingchi": the run goes to openai first (the owner's
+# OpenAI login, auth.json in the sandbox's data dir); when it fails because that provider is out of usage or quota (429,
+# usage/rate limit, insufficient quota), the provider is held for COOK2_OC_HOLD_MIN minutes (300) in
+# $COOK2_OC_HOLD_DIR (~/.cache/workflow-stable/oc-hold, outside the sandbox) and the same run is retried at once on the
+# next provider, resuming the session the failed attempt opened. While held, a provider is skipped; once every provider is
+# held, all are tried in order anyway. Any other failure is reported as before, with no retry. COOK2_OC_PROVIDER pins
+# one provider (no fallback).
 #
 # SANDBOX (OpenCode has none of its own, and runs with --auto): the run goes through bubblewrap, like Codex's
 # `workspace-write`:
@@ -45,12 +53,27 @@ if [ "${1:-}" = --check ]; then
   command -v opencode >/dev/null 2>&1 && echo "ok      opencode" || { echo "MISSING opencode (npm install -g opencode-ai)"; ok=0; }
   command -v bwrap >/dev/null 2>&1 && echo "ok      bubblewrap" || { [ "${COOK2_OC_NOSANDBOX:-}" = 1 ] && echo "skip    bubblewrap (COOK2_OC_NOSANDBOX=1)" || { echo "MISSING bubblewrap (bwrap)"; ok=0; }; }
   if [ -r "$envf" ] && grep -qE '^(export )?THIRDPARTY_API_KEY=.+' "$envf"; then echo "ok      API key in $envf"; else echo "MISSING THIRDPARTY_API_KEY in $envf"; ok=0; fi
+  for f in "${COOK2_OC_HOLD_DIR:-$HOME/.cache/workflow-stable/oc-hold}"/*; do
+    [ -f "$f" ] && [ "$(tr -dc '0-9' < "$f")" -gt "$(date +%s)" ] 2>/dev/null && echo "held    provider ${f##*/} (out of usage) until $(date -d "@$(tr -dc '0-9' < "$f")" '+%F %T')"
+  done
   [ "$ok" = 1 ]; exit $?
 fi
 
 command -v opencode >/dev/null 2>&1 || refuse "opencode is not on PATH (npm install -g opencode-ai)"
 command -v python3 >/dev/null 2>&1 || refuse "python3 is required"
-provider=${COOK2_OC_PROVIDER:-xingchi}
+providers=${COOK2_OC_PROVIDER:-${COOK2_OC_PROVIDERS:-openai xingchi}}
+hold_dir=${COOK2_OC_HOLD_DIR:-$HOME/.cache/workflow-stable/oc-hold}
+hold_min=${COOK2_OC_HOLD_MIN:-300}
+[[ "$hold_min" =~ ^[0-9]+$ ]] || refuse "COOK2_OC_HOLD_MIN '$hold_min' is not a number of minutes"
+order=(); held=(); now=$(date +%s)
+for p in $providers; do
+  [[ "$p" =~ ^[A-Za-z0-9_-]+$ ]] || refuse "provider '$p' is not a provider id"
+  until_s=$(cat "$hold_dir/$p" 2>/dev/null | tr -dc '0-9')
+  if [ -n "$until_s" ] && [ "$until_s" -gt "$now" ]; then held+=("$p"); else order+=("$p"); fi
+done
+[ "${#order[@]}" -gt 0 ] || order=("${held[@]}")   # every provider held: try them all anyway
+[ "${#order[@]}" -gt 0 ] || refuse "no provider (COOK2_OC_PROVIDERS is empty)"
+provider=${order[0]}
 model=${COOK2_OC_MODEL:-}
 key_env=${COOK2_OC_KEY_ENV:-THIRDPARTY_API_KEY}
 [ -n "$model" ] || refuse "COOK2_OC_MODEL is empty (phase.sh sets it)"
@@ -80,8 +103,6 @@ fi
 [ -n "$prompt" ] || refuse "empty prompt"
 
 workdir=$PWD
-args=(run --format json --auto -m "$provider/$model" --dir "$workdir")
-if [ -n "$session" ]; then args+=(--session "$session"); elif [ "$last" = 1 ]; then args+=(--continue); fi
 
 # Variables kept for the run; the caller's COOK2_OC_ENV_PASS adds names (runner, tests; never the model).
 keep=" PATH HOME LANG TERM USER TMPDIR HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy NODE_EXTRA_CA_CERTS SSL_CERT_FILE $key_env "
@@ -102,7 +123,7 @@ clean_env() {
   [ -n "$sandboxed" ] && export TMPDIR=/tmp
   return 0
 }
-cmd=(opencode "${args[@]}" "$prompt")
+pre=()   # the sandbox command in front of opencode, empty without it
 sandboxed=""
 
 if [ "${COOK2_OC_NOSANDBOX:-}" != 1 ]; then
@@ -128,7 +149,7 @@ if [ "${COOK2_OC_NOSANDBOX:-}" != 1 ]; then
   ( clean_env; exec "${bw[@]}" sh -c 'echo x > /etc/.ws-sandbox-probe' ) >/dev/null 2>&1 \
     && refuse "sandbox check failed: / is writable inside bubblewrap"
   ( clean_env; exec "${bw[@]}" true ) >/dev/null 2>&1 || refuse "bubblewrap cannot start here (user namespaces?); COOK2_OC_NOSANDBOX=1 to run without, owner only"
-  cmd=("${bw[@]}" "${cmd[@]}")
+  pre=("${bw[@]}")
 fi
 
 out=$(mktemp "${TMPDIR:-/tmp}/oc-out.XXXXXX") && err=$(mktemp "${TMPDIR:-/tmp}/oc-err.XXXXXX") || refuse "cannot create temporary files in ${TMPDIR:-/tmp}"
@@ -214,14 +235,36 @@ stop_child() { # TERM, a few seconds of grace, then KILL: the time limit must ho
 # ALRM is phase.sh's time limit (perl alarm): keep what the run printed so far, then exit 124. INT and TERM are a
 # hand stop: same, but not reported as a time limit.
 on_signal() { trap '' ALRM TERM INT; stop_child; summarize "$2"; exit "$1"; }
-trap 'on_signal 124 142' ALRM
-trap 'on_signal 143 143' TERM
-trap 'on_signal 130 130' INT
 
-( clean_env; exec "${cmd[@]}" ) < /dev/null > "$out" 2> "$err" &
-child=$!
-wait "$child"
-oc_rc=$?
-child=""
-trap '' ALRM TERM INT   # the run is over: a late signal must not print the summary twice
-summarize "$oc_rc"
+# Out of usage or quota (the provider's own words, or HTTP 429), read from the error events and stderr only (never from
+# the model's text or ids): only this moves the run to the next provider.
+exhausted() {
+  { grep -E '"type" *: *"error"' "$out"; cat "$err"; } 2>/dev/null |
+    grep -qiE 'usage[ _-]?limit|quota|rate[ _-]?limit|too many requests|(^|[^0-9])429([^0-9]|$)|limit (reached|exceeded)|exceeded your|insufficient[ _-]?(balance|credit)'
+}
+rc=1
+for ((i = 0; i < ${#order[@]}; i++)); do
+  provider=${order[$i]}
+  : > "$out"; : > "$err"
+  run=(run --format json --auto -m "$provider/$model" --dir "$workdir")
+  if [ -n "$session" ]; then run+=(--session "$session"); elif [ "$last" = 1 ]; then run+=(--continue); fi
+  cmd=("${pre[@]}" opencode "${run[@]}" "$prompt")
+  trap 'on_signal 124 142' ALRM
+  trap 'on_signal 143 143' TERM
+  trap 'on_signal 130 130' INT
+  ( clean_env; exec "${cmd[@]}" ) < /dev/null > "$out" 2> "$err" &
+  child=$!
+  wait "$child"
+  oc_rc=$?
+  child=""
+  trap '' ALRM TERM INT   # the run is over: a late signal must not print the summary twice
+  summarize "$oc_rc"; rc=$?
+  [ "$rc" = 0 ] && break
+  [ $((i + 1)) -lt "${#order[@]}" ] && exhausted || break
+  mkdir -p "$hold_dir" && echo $(($(date +%s) + hold_min * 60)) > "$hold_dir/$provider"
+  # keep the work of the failed attempt: the next provider continues the session it opened
+  sid=$(grep -oE '"sessionID":"ses_[A-Za-z0-9]{8,}"' "$out" | tail -1 | cut -d'"' -f4)
+  [ -n "$sid" ] && { session=$sid; last=0; }
+  echo "opencode.sh: provider $provider is out of usage/quota: held ${hold_min} min, retrying on ${order[$((i + 1))]}${sid:+ (session $sid)}"
+done
+exit "$rc"
