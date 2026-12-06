@@ -1,4 +1,9 @@
 {
+  "dashboardInventory": {
+    "title": "Cảnh báo kho",
+    "lowStock": "{count} sản phẩm dưới mức tồn tối thiểu",
+    "expiring": "{count} lô sắp hết hạn"
+  },
   "appointmentConsumption": {
     "action": "Ghi vật tư đã dùng",
     "title": "Vật tư dùng cho lịch hẹn",

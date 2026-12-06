@@ -1,10 +1,45 @@
 import type { DashboardResponse } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import type { Me } from '../lib/auth/use-me';
-import { expectedKeys, isEmptyDay, visibleCards } from '../lib/dashboard/model';
+import { expectedKeys, inventoryNotices, isEmptyDay, visibleCards } from '../lib/dashboard/model';
 
 const DATE = '2026-11-23';
 const NONE = { all: false, branchIds: [], assigned: false, own: false };
+
+describe('inventory notices', () => {
+  const reader = { permissions: { 'inventory.view': { ...NONE, branchIds: ['b'] } } };
+  it.each([
+    {
+      lowStock: 3,
+      expiring: 2,
+      expected: [
+        { key: 'lowStock', count: 3 },
+        { key: 'expiring', count: 2 },
+      ],
+    },
+    { lowStock: 0, expiring: 2, expected: [{ key: 'expiring', count: 2 }] },
+    { lowStock: 0, expiring: 0, expected: [] },
+  ])(
+    'shows only positive authorized counts: $lowStock / $expiring',
+    ({ lowStock, expiring, expected }) => {
+      expect(
+        inventoryNotices({ date: DATE, cards: { inventory: { lowStock, expiring } } }, reader),
+      ).toEqual(expected);
+    },
+  );
+  it('keeps missing keys absent and discards cached counts after revocation', () => {
+    expect(inventoryNotices({ date: DATE, cards: {} }, reader)).toEqual([]);
+    const response = { date: DATE, cards: { inventory: { lowStock: 2, expiring: 1 } } };
+    const revoked: Me['permissions'][] = [
+      {},
+      { 'inventory.consume': { ...NONE, all: true } },
+      { 'inventory.view': { ...NONE, assigned: true } },
+    ];
+    for (const permissions of revoked) {
+      expect(inventoryNotices(response, { permissions })).toEqual([]);
+    }
+  });
+});
 const FULL: DashboardResponse = {
   date: DATE,
   cards: {

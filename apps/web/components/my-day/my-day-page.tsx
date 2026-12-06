@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError } from '@/lib/api/client';
+import { useMe } from '@/lib/auth/use-me';
 import {
   emptyState,
   focusTarget,
@@ -31,6 +32,7 @@ export function MyDayPage() {
   const router = useRouter();
   const params = useSearchParams();
   const query = useMyToday();
+  const scheduleUserId = useMe().data?.user.id;
   const ack = useAckAppointment();
   const [open, setOpen] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -123,7 +125,9 @@ export function MyDayPage() {
             <AppointmentCard
               key={item.id}
               appointment={item}
+              scheduleUserId={scheduleUserId}
               focused={target === item.id}
+              detailOpen={open === item.id}
               acking={ack.isPending && ack.variables === item.id}
               onAck={() => onAck(item.id)}
               onOpen={() => setOpen(item.id)}

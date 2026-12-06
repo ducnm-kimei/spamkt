@@ -9,7 +9,7 @@ import type { Me } from '../lib/auth/use-me';
 import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
 import { json, mockApi, problem } from './helpers/api-harness';
 
-const NONE = { all: false, branchIds: [], assigned: false, own: false };
+const NONE = { all: false, branchIds: [] as string[], assigned: false, own: false };
 const ALL = { ...NONE, all: true };
 const me = (permissions: Record<string, typeof ALL>) => ({ permissions }) as unknown as Me;
 
@@ -19,18 +19,19 @@ function SignedIn({ children }: { children: React.ReactNode }) {
 }
 function renderPage(user: Me) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
+  const page = (current: Me) => (
     <IntlProvider locale={DEFAULT_LOCALE} messages={messages} timeZone={TIME_ZONE}>
       <QueryClientProvider client={client}>
         <AuthProvider>
           <SignedIn>
-            <DashboardPage me={user} />
+            <DashboardPage me={current} />
           </SignedIn>
         </AuthProvider>
       </QueryClientProvider>
-    </IntlProvider>,
+    </IntlProvider>
   );
-  return { ...view, client };
+  const view = render(page(user));
+  return { ...view, client, rerenderUser: (current: Me) => view.rerender(page(current)) };
 }
 const dash = (cards: Record<string, unknown>) => json({ date: '2026-11-23', cards });
 afterEach(() => {
@@ -58,6 +59,50 @@ it('makes one request to /api/dashboard only', async () => {
   renderPage(me({ 'appointment.view': ALL }));
   await screen.findByText('Lịch hôm nay');
   expect(calls.map((call) => call.path)).toEqual(['/dashboard']);
+});
+
+it('shows inventory-only notices without an empty or all-done state or reader requests', async () => {
+  const calls = mockApi(() => dash({ inventory: { lowStock: 3, expiring: 2 } }));
+  renderPage(me({ 'inventory.view': ALL }));
+  await screen.findByText('3 sản phẩm dưới mức tồn tối thiểu');
+  expect(screen.getByText('2 lô sắp hết hạn')).toBeTruthy();
+  expect(screen.queryByText(messages.dashboard.emptyScope)).toBeNull();
+  expect(screen.queryByText(messages.dashboard.allDone)).toBeNull();
+  expect(calls.map((call) => call.path)).toEqual(['/dashboard']);
+});
+
+it.each([{}, { inventory: { lowStock: 0, expiring: 0 } }])(
+  'omits missing or zero inventory notices',
+  async (cards) => {
+    mockApi(() => dash(cards));
+    renderPage(me({ 'inventory.view': ALL }));
+    await screen.findByText(messages.dashboard.emptyScope);
+    expect(screen.queryByRole('region', { name: 'Cảnh báo kho' })).toBeNull();
+  },
+);
+
+it('hides cached inventory notices immediately when the reader grant is revoked', async () => {
+  const calls = mockApi(() => dash({ inventory: { lowStock: 3, expiring: 2 } }));
+  const { rerenderUser } = renderPage(me({ 'inventory.view': ALL }));
+  await screen.findByText('3 sản phẩm dưới mức tồn tối thiểu');
+  // Re-render the same query cache with the current /me permissions, before any dashboard refetch.
+  rerenderUser(me({ 'inventory.consume': ALL }));
+  expect(screen.queryByRole('region', { name: 'Cảnh báo kho' })).toBeNull();
+  expect(calls.every((call) => call.path === '/dashboard')).toBe(true);
+});
+
+it('hides counts from the old scope while a narrowed reader scope is being refreshed', async () => {
+  let first = true;
+  const calls = mockApi(() => {
+    if (!first) return new Promise<Response>(() => undefined);
+    first = false;
+    return dash({ inventory: { lowStock: 3, expiring: 2 } });
+  });
+  const { rerenderUser } = renderPage(me({ 'inventory.view': ALL }));
+  await screen.findByText('3 sản phẩm dưới mức tồn tối thiểu');
+  rerenderUser(me({ 'inventory.view': { ...NONE, branchIds: ['branch-b'] } }));
+  expect(screen.queryByRole('region', { name: 'Cảnh báo kho' })).toBeNull();
+  expect(calls.every((call) => call.path === '/dashboard')).toBe(true);
 });
 
 it('shows campaign bookings and completions with no extra request', async () => {

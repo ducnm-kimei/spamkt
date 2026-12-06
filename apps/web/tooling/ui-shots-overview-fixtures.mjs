@@ -88,6 +88,7 @@ const dashboard = {
     affectedAppointments: { count: 2, capped: false },
     unacknowledged: 4,
     campaignBookings: { bookings: 3, completed: 2 },
+    inventory: { lowStock: 3, expiring: 2 },
   },
 };
 
