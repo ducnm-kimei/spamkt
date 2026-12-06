@@ -38,4 +38,50 @@ check "git add and commit fail (phase.sh and ship.sh commit outside)" 'grep -q A
 check "the object store is not writable (no forged blobs, no removed packs)" 'grep -q OBJECTS_DENIED <<<"$out" && grep -q "PACK_KEPT" <<<"$out"'
 check "refs, config and hooks are not writable" 'grep -q REF_DENIED <<<"$out" && grep -q CONFIG_DENIED <<<"$out" && grep -q HOOK_DENIED <<<"$out"'
 check "commondir cannot be repointed" 'grep -q COMMONDIR_DENIED <<<"$out" && [ "$(cat "$(git -C "$T/wt" rev-parse --absolute-git-dir)/commondir")" = "../.." ]'
+# Provider fallback (owner 06/12/2026): openai out of usage -> held, same run retried on xingchi in the session it opened.
+mkdir "$T/bin2" "$T/bin3"; cat > "$T/bin2/opencode" <<'F'
+#!/usr/bin/env bash
+m=""; s=""; while [ $# -gt 1 ]; do case "$1" in -m) m=$2; shift ;; --session) s=$2; shift ;; esac; shift; done
+echo "$m session=${s:-none}" >> "$FAKE_LOG"
+if [ "${m%%/*}" = openai ]; then
+  echo '{"type":"step_start","sessionID":"ses_quota12345"}'
+  echo '{"type":"step_finish","sessionID":"ses_quota12345","part":{"tokens":{"total":5}}}'
+  case "${FAKE_MODE:-}" in
+    other) echo '{"type":"error","error":{"data":{"message":"bad request: tool schema"}}}' ;;
+    rate) echo '{"type":"error","error":{"data":{"message":"Rate limit reached for gpt on tokens per min. Please try again"}}}' ;;
+    *) echo '{"type":"error","error":{"data":{"message":"You have hit your usage limit"}}}'; printf 'stderr-first\nHTTP 429 usage limit\nstderr-last\n' >&2 ;;
+  esac
+  exit 1
+fi
+sleep "${FAKE_SLEEP:-0}"
+echo '{"type":"text","sessionID":"ses_quota12345","part":{"text":"done"}}'
+echo '{"type":"step_finish","sessionID":"ses_quota12345","part":{"tokens":{"total":7}}}'
+F
+# a slow python3 widens the gap between two attempts (summary, hold file) so a signal lands in it
+printf '#!/usr/bin/env bash\nsleep 2; exec %s "$@"\n' "$(command -v python3)" > "$T/bin3/python3"
+chmod +x "$T/bin2/opencode" "$T/bin3/python3"; mkdir -p "$T/hold"
+fb() { PATH="$T/bin2:$PATH" FAKE_LOG="$T/fb.log" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" COOK2_OC_MODEL=m \
+  COOK2_OC_KEY_ENV=OC_TEST_KEY OC_TEST_KEY=k-fallback-test-key COOK2_OC_ENV_PASS="OC_TEST_KEY FAKE_LOG FAKE_MODE FAKE_SLEEP" bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1; }
+left() { echo $(( ($(cat "$T/hold/$1") - $(date +%s)) / 60 )); }   # minutes a provider is still held
+rm -f "$T/hold"/*; : > "$T/fb.log"; fbout=$(fb); fbrc=$?
+check "openai out of usage: held ~300 min, retried on xingchi in the same session, run succeeds" \
+  '[ "$fbrc" = 0 ] && [ "$(cat "$T/fb.log")" = "$(printf "openai/m session=none\nxingchi/m session=ses_quota12345")" ] && [ "$(left openai)" -ge 298 ]'
+check "fallback output: a fallback line, no error lines, last session id and summed tokens for phase.sh" \
+  'grep -q "^opencode fallback: provider openai unavailable (quota)" <<<"$fbout" && ! grep -qE "opencode error|usage limit|429|stderr-first|stderr-last|OC_TOKENS" <<<"$fbout" && [ "$(grep -c "^provider: " <<<"$fbout")" = 1 ] && grep -q "^provider: xingchi" <<<"$fbout" && [ "$(grep -oE "^session id: .*" <<<"$fbout" | tail -1)" = "session id: ses_quota12345" ] && [ "$(grep -A1 "^tokens used$" <<<"$fbout" | tail -1)" = 12 ]'
+: > "$T/fb.log"; fb >/dev/null
+check "a held provider is skipped on the next run" '[ "$(cat "$T/fb.log")" = "xingchi/m session=none" ]'
+rm -f "$T/hold"/*; : > "$T/fb.log"; fbout=$(FAKE_MODE=rate fb); fbrc=$?
+check "rate limited only (429): falls back, held ~10 min" '[ "$fbrc" = 0 ] && grep -q "unavailable (rate)" <<<"$fbout" && [ "$(left openai)" -le 10 ] && [ "$(left openai)" -ge 8 ]'
+rm -f "$T/hold"/*; : > "$T/fb.log"; fbout=$(FAKE_MODE=other fb); fbrc=$?
+check "another error does not fall back and holds nothing" '[ "$fbrc" = 1 ] && [ "$(cat "$T/fb.log")" = "openai/m session=none" ] && [ ! -e "$T/hold/openai" ] && grep -q "opencode error: bad request" <<<"$fbout"'
+: > "$T/fb.log"; fbout=$(COOK2_OC_PROVIDER=openai fb); fbrc=$?
+check "COOK2_OC_PROVIDER pins one provider (no fallback)" '[ "$fbrc" = 1 ] && [ "$(wc -l < "$T/fb.log")" = 1 ] && [ ! -e "$T/hold/openai" ]'
+echo "$(( $(date +%s) + 600 ))" > "$T/hold/openai"; echo "$(( $(date +%s) + 600 ))" > "$T/hold/xingchi"; : > "$T/fb.log"; fb >/dev/null
+check "every provider held: all are tried in order anyway" '[ "$(cut -d" " -f1 "$T/fb.log" | tr "\n" " ")" = "openai/m xingchi/m " ]'
+rm -f "$T/hold"/*; : > "$T/fb.log"; t0=$(date +%s)
+fbout=$(PATH="$T/bin3:$T/bin2:$PATH" FAKE_LOG="$T/fb.log" FAKE_SLEEP=8 COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" COOK2_OC_MODEL=m \
+  COOK2_OC_KEY_ENV=OC_TEST_KEY OC_TEST_KEY=k-fallback-test-key COOK2_OC_ENV_PASS="OC_TEST_KEY FAKE_LOG FAKE_SLEEP" \
+  perl -e 'alarm 1; exec @ARGV' bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); fbrc=$?
+check "a time limit that fires during the switch is kept: exit 124, the next provider never starts" \
+  '[ "$fbrc" = 124 ] && [ $(( $(date +%s) - t0 )) -lt 8 ] && [ "$(cat "$T/fb.log")" = "openai/m session=none" ]'
 [ "$fails" = 0 ] && echo "opencode.test.sh: all ok" || { echo "opencode.test.sh: $fails failed"; echo "$out" | tail -15; exit 1; }
