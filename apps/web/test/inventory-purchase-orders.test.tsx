@@ -9,7 +9,7 @@ import SettingsPage from '../app/(main)/(app)/kho/cai-dat/page';
 import { PurchaseOrderFormDialog } from '../components/inventory/purchase-order-form-dialog';
 import type { components, operations } from '../lib/api/schema';
 import { useAuthSession } from '../lib/auth/auth-provider';
-import type { Me } from '../lib/auth/use-me';
+import { ME_QUERY_KEY, type Me } from '../lib/auth/use-me';
 import {
   PURCHASE_ORDERS_KEY,
   usePurchaseOrderApprovalSettings,
@@ -2818,4 +2818,502 @@ describe('purchase-order receiving', () => {
     expect((await screen.findAllByText(/PN-261205-NHAN/)).length).toBeGreaterThan(0);
     expect(writeCalls(calls)).toHaveLength(3);
   });
+
+  it.each([
+    {
+      status: 'partially_received',
+      label: 'Nhận một phần',
+      entered: '0,100',
+      enteredQuantity: '0.100',
+      receivedQuantity: '0.300',
+    },
+    {
+      status: 'completed',
+      label: 'Hoàn tất',
+      entered: '9,500',
+      enteredQuantity: '9.500',
+      receivedQuantity: '28.500',
+    },
+  ] as const)(
+    'explicitly replays the frozen receipt after GET returns $status at version+1 before retry',
+    async ({ status, label, entered, enteredQuantity, receivedQuantity }) => {
+      const order = approvedDetail;
+      navigation.search = `id=${order.id}`;
+      const lotCode = '  Lo-AbC /+  ';
+      const noteText = 'Phiếu đã ghi nhưng phản hồi bị mất.';
+      const body: PurchaseOrderReceipt = {
+        lines: [
+          {
+            lineId: order.lines[0]!.id,
+            enteredUnit: 'thùng',
+            enteredQuantity,
+            lotCode,
+            expiryDate: '2028-02-29',
+          },
+        ],
+        note: noteText,
+      };
+      const received: OrderDetail = {
+        ...order,
+        status,
+        version: order.version + 1,
+        completedAt: status === 'completed' ? createdAt : null,
+        lines: order.lines.map((line) => ({ ...line, receivedQuantity })),
+      };
+      const result = receiptResult(received, [
+        {
+          ...receiptResult(received).document.lines[0]!,
+          enteredQuantity,
+          quantity: receivedQuantity,
+          lotCode,
+          expiryDate: '2028-02-29',
+        },
+      ]);
+      result.document.note = noteText;
+      let committed = false;
+      let deferDetail = true;
+      let attempts = 0;
+      let releaseDetail!: (response: Response) => void;
+      let releaseReplay!: (response: Response) => void;
+      const calls = setup({
+        me: manager,
+        list: () =>
+          json({ items: [committed ? received : order], nextCursor: null } satisfies OrderPage),
+        order: () => {
+          if (committed && deferDetail) {
+            deferDetail = false;
+            return new Promise<Response>((resolve) => {
+              releaseDetail = resolve;
+            });
+          }
+          return json(committed ? received : order);
+        },
+        receipt: () => {
+          attempts += 1;
+          if (attempts === 1) {
+            committed = true;
+            throw new TypeError('Failed to fetch');
+          }
+          return new Promise<Response>((resolve) => {
+            releaseReplay = resolve;
+          });
+        },
+      });
+      const requests = captureReceiptRequests();
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: 3, retryDelay: 0 } },
+      });
+      const user = userEvent.setup();
+      renderScreen(<Page />, client);
+      const dialog = await openReceipt(user);
+      const fields = receiptFields(dialog);
+      expect(dialog.getByText(/28[.,]500\s*chai/)).toBeTruthy();
+      await user.selectOptions(fields.unit, 'thùng');
+      fireEvent.change(fields.quantity, { target: { value: entered } });
+      fireEvent.change(fields.lot, { target: { value: lotCode } });
+      fireEvent.blur(fields.lot);
+      await dialog.findByText('Lô mới. Có thể nhập hạn dùng nếu cần.');
+      fireEvent.change(fields.expiry, { target: { value: '2028-02-29' } });
+      await user.type(dialog.getByRole('textbox', { name: /ghi chú/i }), noteText);
+      await user.click(submitReceipt(dialog));
+      expect((await dialog.findByRole('alert')).textContent).toContain(
+        'Chưa xác định được phiếu đã ghi hay chưa.',
+      );
+      expect(receiptCalls(calls)).toHaveLength(1);
+      expect(requests).toHaveLength(1);
+      const originalKey = requests[0]!.headers.get('Idempotency-Key');
+      const originalBody = await requests[0]!.text();
+      expect(originalKey).toMatch(uuid);
+      expect(JSON.parse(originalBody)).toEqual(body);
+      expect(receiptCalls(calls)[0]!.body).toEqual(body);
+      expect(screen.queryByText(/PN-261205-NHAN/)).toBeNull();
+
+      const readsBeforeRefresh = detailCalls(calls, order.id).length;
+      await act(async () => {
+        void client.invalidateQueries({ queryKey: PURCHASE_ORDERS_KEY });
+      });
+      await waitFor(() =>
+        expect(detailCalls(calls, order.id).length).toBeGreaterThan(readsBeforeRefresh),
+      );
+      expect(receiptCalls(calls)).toHaveLength(1);
+      await act(async () => releaseDetail(json(received)));
+      await waitFor(() => expect(client.isFetching({ queryKey: PURCHASE_ORDERS_KEY })).toBe(0));
+      expect(
+        client
+          .getQueriesData<OrderDetail>({
+            queryKey: PURCHASE_ORDERS_KEY,
+            predicate: (query) => query.queryKey.includes('detail'),
+          })
+          .map(([, data]) => data),
+      ).toEqual([received]);
+      const detail = within(screen.getByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+      expect(await detail.findByText(label)).toBeTruthy();
+      expect(detail.getByText('Số lượng đã nhận').nextElementSibling?.textContent).toBe(
+        receivedQuantity,
+      );
+      expect(await within(orderList()).findByText(label)).toBeTruthy();
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event('online'));
+      });
+      await waitFor(() => expect(client.isFetching({ queryKey: PURCHASE_ORDERS_KEY })).toBe(0));
+      expect(receiptCalls(calls)).toHaveLength(1);
+      expect(requests).toHaveLength(1);
+      expect(receiptFields(dialog).quantity).toBe(fields.quantity);
+      expect(fields.quantity.value).toBe(entered);
+      expect(fields.lot.value).toBe(lotCode);
+      expect(fields.expiry.value).toBe('2028-02-29');
+      expect(locked(fields.quantity)).toBe(true);
+      expect(fields.unit.disabled).toBe(true);
+      expect(locked(fields.lot)).toBe(true);
+      expect(locked(fields.expiry)).toBe(true);
+      const note = dialog.getByRole('textbox', { name: /ghi chú/i }) as HTMLInputElement;
+      expect(locked(note)).toBe(true);
+      expect(note.value).toBe(noteText);
+      const dismiss = dialog.getByRole('button', { name: 'Quay lại' });
+      expect((dismiss as HTMLButtonElement).disabled).toBe(true);
+      await user.click(dismiss);
+      expect(screen.getByRole('dialog', { name: /nhận hàng/i })).toBeTruthy();
+      const retry = dialog.getByRole('button', { name: 'Thử lại phiếu đã gửi' });
+      await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(retry);
+      fireEvent.click(retry);
+      await waitFor(() => expect(receiptCalls(calls)).toHaveLength(2));
+      expect(requests).toHaveLength(2);
+      expect(requests[1]!.headers.get('Idempotency-Key')).toBe(originalKey);
+      expect(await requests[1]!.text()).toBe(originalBody);
+      expect(receiptCalls(calls)[1]).toEqual(receiptCalls(calls)[0]);
+      expect(screen.queryByText(/PN-261205-NHAN/)).toBeNull();
+      expect(locked(fields.quantity)).toBe(true);
+      await act(async () => releaseReplay(json(result)));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: /nhận hàng/i })).toBeNull());
+      const confirmation = await screen.findByText(
+        `Đã ghi phiếu ${result.document.code} cho đơn ${order.code}.`,
+      );
+      expect(confirmation.closest('[role="status"]')).not.toBeNull();
+      await user.click(
+        within(confirmation.closest<HTMLElement>('[role="status"]')!).getByRole('button', {
+          name: 'Đóng thông báo',
+        }),
+      );
+      expect(screen.queryByText(/PN-261205-NHAN/)).toBeNull();
+      expect(writeCalls(calls)).toHaveLength(2);
+    },
+  );
+
+  it.each<{ name: string; permissions: Me['permissions'] }>([
+    { name: 'revoked management', permissions: { 'inventory.view': BRANCH } },
+    {
+      name: 'management moved to another branch',
+      permissions: {
+        'inventory.view': ALL,
+        'inventory.manage': { ...BRANCH, branchIds: [uid(3)] },
+      },
+    },
+  ])(
+    'blocks replay after a committed detail refresh with $name and retains the pair through recovery and a failed replay',
+    async ({ permissions }) => {
+      const order = approvedDetail;
+      navigation.search = `id=${order.id}`;
+      const received: OrderDetail = {
+        ...order,
+        status: 'partially_received',
+        version: order.version + 1,
+        lines: order.lines.map((line) => ({ ...line, receivedQuantity: '0.300' })),
+      };
+      const noteText = 'Giữ phiếu trong khi kiểm tra lại quyền.';
+      let me = manager;
+      let currentDetail = order;
+      let attempts = 0;
+      const calls = setup({
+        me: () => me,
+        list: () => json({ items: [currentDetail], nextCursor: null } satisfies OrderPage),
+        order: () => json(currentDetail),
+        receipt: () => {
+          attempts += 1;
+          if (attempts === 1) {
+            currentDetail = received;
+            throw new TypeError('Failed to fetch');
+          }
+          if (attempts === 2) return problem(403, 'PERMISSION_DENIED');
+          const result = receiptResult(received);
+          result.document.note = noteText;
+          return json(result);
+        },
+      });
+      const requests = captureReceiptRequests();
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: 3, retryDelay: 0 } },
+      });
+      const user = userEvent.setup();
+      renderScreen(<Page />, client);
+      const dialog = await openReceipt(user);
+      const fields = receiptFields(dialog);
+      await user.selectOptions(fields.unit, 'thùng');
+      fireEvent.change(fields.quantity, { target: { value: '0,100' } });
+      const note = dialog.getByRole('textbox', { name: /ghi chú/i }) as HTMLInputElement;
+      await user.type(note, noteText);
+      await user.click(submitReceipt(dialog));
+      expect((await dialog.findByRole('alert')).textContent).toContain(
+        'Chưa xác định được phiếu đã ghi hay chưa.',
+      );
+      expect(requests).toHaveLength(1);
+      const originalKey = requests[0]!.headers.get('Idempotency-Key');
+      const originalBody = await requests[0]!.text();
+      expect(originalKey).toMatch(uuid);
+      expect(JSON.parse(originalBody)).toEqual({
+        lines: [{ lineId: order.lines[0]!.id, enteredUnit: 'thùng', enteredQuantity: '0.100' }],
+        note: noteText,
+      } satisfies PurchaseOrderReceipt);
+      me = { ...manager, permissions };
+      await act(async () => {
+        await Promise.all([
+          client.invalidateQueries({ queryKey: PURCHASE_ORDERS_KEY }),
+          client.invalidateQueries({ queryKey: ME_QUERY_KEY }),
+        ]);
+      });
+      expect(client.getQueryData<Me>(ME_QUERY_KEY)).toEqual(me);
+      expect(
+        client
+          .getQueriesData<OrderDetail>({
+            queryKey: PURCHASE_ORDERS_KEY,
+            predicate: (query) => query.queryKey.includes('detail'),
+          })
+          .map(([, data]) => data),
+      ).toEqual([received]);
+      const detail = within(screen.getByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+      expect(await detail.findByText('Nhận một phần')).toBeTruthy();
+      expect(detail.getByText('0.300')).toBeTruthy();
+      const retry = dialog.getByRole('button', { name: 'Thử lại phiếu đã gửi' });
+      expect((retry as HTMLButtonElement).disabled).toBe(true);
+      await user.click(retry);
+      fireEvent.submit(fields.quantity.closest('form')!);
+      expect(locked(fields.quantity)).toBe(true);
+      expect(locked(note)).toBe(true);
+      expect(note.value).toBe(noteText);
+      expect(receiptCalls(calls)).toHaveLength(1);
+
+      me = manager;
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: ME_QUERY_KEY });
+      });
+      await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+      const meReads = calls.filter((call) => call.path === '/me').length;
+      await user.click(retry);
+      await waitFor(() => expect(receiptCalls(calls)).toHaveLength(2));
+      await waitFor(() =>
+        expect(calls.filter((call) => call.path === '/me').length).toBeGreaterThan(meReads),
+      );
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(requests[1]!.headers.get('Idempotency-Key')).toBe(originalKey);
+      expect(await requests[1]!.text()).toBe(originalBody);
+      expect(dialog.getByRole('alert').textContent).toContain(
+        'Chưa xác định được phiếu đã ghi hay chưa.',
+      );
+      expect(receiptFields(dialog).quantity).toBe(fields.quantity);
+      expect(locked(fields.quantity)).toBe(true);
+      expect(locked(note)).toBe(true);
+      expect(fields.quantity.value).toBe('0,100');
+      expect(note.value).toBe(noteText);
+      expect(dialog.queryByRole('button', { name: 'Xác nhận nhận hàng' })).toBeNull();
+      expect((dialog.getByRole('button', { name: 'Quay lại' }) as HTMLButtonElement).disabled).toBe(
+        true,
+      );
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: PURCHASE_ORDERS_KEY });
+        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event('online'));
+      });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(receiptCalls(calls)).toHaveLength(2);
+      const retryAgain = dialog.getByRole('button', { name: 'Thử lại phiếu đã gửi' });
+      expect((retryAgain as HTMLButtonElement).disabled).toBe(false);
+      await user.click(retryAgain);
+      await waitFor(() => expect(receiptCalls(calls)).toHaveLength(3));
+      expect(requests).toHaveLength(3);
+      expect(requests[2]!.headers.get('Idempotency-Key')).toBe(originalKey);
+      expect(await requests[2]!.text()).toBe(originalBody);
+      expect(receiptCalls(calls)[2]).toEqual(receiptCalls(calls)[0]);
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: /nhận hàng/i })).toBeNull());
+      expect(
+        await screen.findByText(`Đã ghi phiếu PN-261205-NHAN cho đơn ${order.code}.`),
+      ).toBeTruthy();
+      expect(writeCalls(calls)).toHaveLength(3);
+    },
+  );
+
+  it('does not give another authorized identity the old frozen replay after a committed detail refresh', async () => {
+    const order = approvedDetail;
+    navigation.search = `id=${order.id}`;
+    const received: OrderDetail = {
+      ...order,
+      status: 'partially_received',
+      version: order.version + 1,
+      lines: order.lines.map((line) => ({ ...line, receivedQuantity: '0.300' })),
+    };
+    let me = manager;
+    let currentDetail = order;
+    const calls = setup({
+      me: () => me,
+      list: () => json({ items: [currentDetail], nextCursor: null } satisfies OrderPage),
+      order: () => json(currentDetail),
+      receipt: () => {
+        currentDetail = received;
+        throw new TypeError('Failed to fetch');
+      },
+    });
+    function SwitchIdentity() {
+      const session = useAuthSession();
+      return (
+        <button
+          onClick={() => {
+            me = creator;
+            session.establish('receipt-next-session');
+          }}
+        >
+          Đổi phiên nhận hàng
+        </button>
+      );
+    }
+    const requests = captureReceiptRequests();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const user = userEvent.setup();
+    renderScreen(
+      <>
+        <SwitchIdentity />
+        <Page />
+      </>,
+      client,
+    );
+    const dialog = await openReceipt(user);
+    const fields = receiptFields(dialog);
+    await user.selectOptions(fields.unit, 'thùng');
+    fireEvent.change(fields.quantity, { target: { value: '0,100' } });
+    await user.click(submitReceipt(dialog));
+    expect((await dialog.findByRole('alert')).textContent).toContain(
+      'Chưa xác định được phiếu đã ghi hay chưa.',
+    );
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: PURCHASE_ORDERS_KEY });
+    });
+    const detail = within(screen.getByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+    expect(await detail.findByText('Nhận một phần')).toBeTruthy();
+    expect(detail.getByText('0.300')).toBeTruthy();
+    const oldRetry = dialog.getByRole('button', { name: 'Thử lại phiếu đã gửi' });
+    const oldForm = fields.quantity.closest('form')!;
+    expect(locked(fields.quantity)).toBe(true);
+    expect(receiptCalls(calls)).toHaveLength(1);
+    const meReads = calls.filter((call) => call.path === '/me').length;
+    await user.click(screen.getByRole('button', { name: 'Đổi phiên nhận hàng' }));
+    await waitFor(() => expect(client.getQueryData<Me>(ME_QUERY_KEY)).toEqual(creator));
+    expect(calls.filter((call) => call.path === '/me').length).toBeGreaterThan(meReads);
+    expect(navigation.router.replace).toHaveBeenCalledWith('/kho/don-dat-hang', { scroll: false });
+    expect(screen.queryByRole('dialog', { name: /nhận hàng/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Thử lại phiếu đã gửi' })).toBeNull();
+    fireEvent.click(oldRetry);
+    fireEvent.submit(oldForm);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('online'));
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(requests).toHaveLength(1);
+    expect(receiptCalls(calls)).toHaveLength(1);
+    expect(writeCalls(calls)).toHaveLength(1);
+    expect(screen.queryByText(/PN-261205-NHAN/)).toBeNull();
+  });
+
+  it.each([
+    { name: 'foreign tenant', patch: { tenantId: uid(98) } },
+    { name: 'different receiving warehouse', patch: { warehouseId: uid(21) } },
+    {
+      name: 'different purchase-order line',
+      patch: {
+        lines: approvedDetail.lines.map((line) => ({
+          ...line,
+          id: uid(49),
+          receivedQuantity: '0.300',
+        })),
+      },
+    },
+  ] satisfies { name: string; patch: Partial<OrderDetail> }[])(
+    'keeps the uncertain receipt locked without replay when refreshed detail has a $name',
+    async ({ patch }) => {
+      const order = approvedDetail;
+      navigation.search = `id=${order.id}`;
+      const changed: OrderDetail = {
+        ...order,
+        status: 'partially_received',
+        version: order.version + 1,
+        lines: order.lines.map((line) => ({ ...line, receivedQuantity: '0.300' })),
+        ...patch,
+      };
+      let currentDetail = order;
+      const calls = setup({
+        me: manager,
+        list: () => json({ items: [currentDetail], nextCursor: null } satisfies OrderPage),
+        order: () => json(currentDetail),
+        warehouses: () =>
+          json({
+            items: [warehouse, { ...warehouse, id: uid(21), name: 'Kho Q1 khác' }],
+            nextCursor: null,
+          }),
+        receipt: () => {
+          currentDetail = changed;
+          throw new TypeError('Failed to fetch');
+        },
+      });
+      const requests = captureReceiptRequests();
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const user = userEvent.setup();
+      renderScreen(<Page />, client);
+      const dialog = await openReceipt(user);
+      const fields = receiptFields(dialog);
+      await user.selectOptions(fields.unit, 'thùng');
+      fireEvent.change(fields.quantity, { target: { value: '0,100' } });
+      await user.click(submitReceipt(dialog));
+      expect((await dialog.findByRole('alert')).textContent).toContain(
+        'Chưa xác định được phiếu đã ghi hay chưa.',
+      );
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: PURCHASE_ORDERS_KEY });
+      });
+      expect(
+        client
+          .getQueriesData<OrderDetail>({
+            queryKey: PURCHASE_ORDERS_KEY,
+            predicate: (query) => query.queryKey.includes('detail'),
+          })
+          .map(([, data]) => data),
+      ).toEqual([changed]);
+      const detail = within(screen.getByRole('region', { name: 'Chi tiết đơn đặt hàng' }));
+      expect(await detail.findByText('Nhận một phần')).toBeTruthy();
+      expect(detail.getByText('0.300')).toBeTruthy();
+      expect(client.getQueryData<Me>(ME_QUERY_KEY)).toEqual(manager);
+      const retry = dialog.getByRole('button', { name: 'Thử lại phiếu đã gửi' });
+      expect((retry as HTMLButtonElement).disabled).toBe(true);
+      await user.click(retry);
+      fireEvent.submit(fields.quantity.closest('form')!);
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event('online'));
+      });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(dialog.getByRole('alert').textContent).toContain(
+        'Chưa xác định được phiếu đã ghi hay chưa.',
+      );
+      expect(receiptFields(dialog).quantity).toBe(fields.quantity);
+      expect(locked(fields.quantity)).toBe(true);
+      expect(fields.unit.disabled).toBe(true);
+      expect(fields.quantity.value).toBe('0,100');
+      expect((dialog.getByRole('button', { name: 'Quay lại' }) as HTMLButtonElement).disabled).toBe(
+        true,
+      );
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.headers.get('Idempotency-Key')).toMatch(uuid);
+      expect(receiptCalls(calls)).toHaveLength(1);
+      expect(writeCalls(calls)).toHaveLength(1);
+      expect(screen.queryByText(/PN-261205-NHAN/)).toBeNull();
+    },
+  );
 });

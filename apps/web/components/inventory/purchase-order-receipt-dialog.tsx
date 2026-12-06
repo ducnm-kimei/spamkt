@@ -121,14 +121,19 @@ const newRow = (lineId: string): Row => ({
 function sameOrder(
   snapshot: PurchaseOrderDetail,
   latest: PurchaseOrderDetail | undefined,
+  reconciliation = false,
 ): boolean {
   return (
     latest !== undefined &&
     sameId(snapshot.id, latest.id) &&
     sameId(snapshot.tenantId, latest.tenantId) &&
     sameId(snapshot.warehouseId, latest.warehouseId) &&
-    snapshot.status === latest.status &&
-    snapshot.version === latest.version &&
+    (snapshot.status === latest.status ||
+      (reconciliation &&
+        (latest.status === 'partially_received' || latest.status === 'completed'))) &&
+    (reconciliation
+      ? Number.isInteger(latest.version) && latest.version >= snapshot.version
+      : snapshot.version === latest.version) &&
     snapshot.lines.length === latest.lines.length &&
     snapshot.lines.every((line) =>
       latest.lines.some(
@@ -137,7 +142,7 @@ function sameOrder(
           sameId(line.productId, other.productId) &&
           line.lineNo === other.lineNo &&
           line.orderedQuantity === other.orderedQuantity &&
-          line.receivedQuantity === other.receivedQuantity &&
+          (reconciliation || line.receivedQuantity === other.receivedQuantity) &&
           line.orderedUnit === other.orderedUnit &&
           line.orderedUnitFactor === other.orderedUnitFactor &&
           line.orderedEnteredQuantity === other.orderedEnteredQuantity,
@@ -211,6 +216,7 @@ function ReceiptEditor({
   const focusField = useRef<string | null>(null);
   const active = useRef(true);
   const sending = useRef(false);
+  const [actorId] = useState(me.user.id);
   const [snapshot] = useState(() => ({
     ...order,
     lines: order.lines.map((line) => ({ ...line })),
@@ -286,7 +292,7 @@ function ReceiptEditor({
   });
 
   // Read the caches again at the write boundary; props alone can lag a permission or order update.
-  function contextIsCurrent(): boolean {
+  function contextIsCurrent(reconciliation = false): boolean {
     const latestMe = client.getQueryData<Me>(ME_QUERY_KEY);
     const latestOrder = client.getQueryData<PurchaseOrderDetail>(
       purchaseOrderDetailKey(generation, snapshot.id.toLowerCase()),
@@ -302,14 +308,15 @@ function ReceiptEditor({
     const products = client.getQueryData<Product[]>(catalogKey);
     return (
       current() &&
-      sameId(order.id, snapshot.id) &&
+      sameOrder(snapshot, order, reconciliation) &&
       receivable(snapshot) &&
       latestMe !== undefined &&
-      sameId(latestMe.user.id, me.user.id) &&
+      sameId(me.user.id, actorId) &&
+      sameId(latestMe.user.id, actorId) &&
       client.getQueryState(ME_QUERY_KEY)?.status === 'success' &&
       client.getQueryState(purchaseOrderDetailKey(generation, snapshot.id.toLowerCase()))
         ?.status === 'success' &&
-      sameOrder(snapshot, latestOrder) &&
+      sameOrder(snapshot, latestOrder, reconciliation) &&
       coversWarehouse(latestMe, snapshot, latestWarehouse) &&
       receivingWarehouse !== undefined &&
       latestWarehouse?.branchId?.toLowerCase() === receivingWarehouse.branchId?.toLowerCase() &&
@@ -323,9 +330,13 @@ function ReceiptEditor({
   }
   const mutation = useMutation({
     retry: false,
-    mutationFn: (write: FrozenWrite) =>
+    mutationFn: ({ write, reconciliation }: { write: FrozenWrite; reconciliation: boolean }) =>
       runInventoryRequest(session, async () => {
-        if (!contextIsCurrent() || !sameId(write.id, snapshot.id))
+        if (
+          !contextIsCurrent(reconciliation) ||
+          !sameId(write.id, snapshot.id) ||
+          (reconciliation && (!uncertain || write !== frozen))
+        )
           throw new ApiError(409, null, '', 'VERSION_CONFLICT');
         const result = await unwrap(
           session.api().POST('/inventory/purchase-orders/{id}/receipts', {
@@ -350,6 +361,13 @@ function ReceiptEditor({
   const locked = frozen !== null || mutation.isPending;
   const changed = stale || !sameOrder(snapshot, order);
   const allowed = receivable(order) && coversWarehouse(me, order, warehouse);
+  // A committed receipt can change progress before its lost response is explicitly reconciled.
+  const canReconcile =
+    uncertain &&
+    frozen !== null &&
+    !catalogs.isError &&
+    !catalogs.isFetching &&
+    contextIsCurrent(true);
   const submitBlocked =
     locked ||
     refreshing ||
@@ -578,7 +596,7 @@ function ReceiptEditor({
     if (!reconciliation) setUncertain(false);
     setServerError(null);
     try {
-      const result = await mutation.mutateAsync(write);
+      const result = await mutation.mutateAsync({ write, reconciliation });
       if (!current()) return;
       toast({ title: t('success', { code: result.document.code, order: result.order.code }) });
       onClose();
@@ -678,11 +696,11 @@ function ReceiptEditor({
           </Button>
           {uncertain ? (
             <Button
-              disabled={mutation.isPending || refreshing || changed || !allowed}
+              disabled={mutation.isPending || refreshing || !canReconcile}
               aria-busy={mutation.isPending}
               onClick={() => {
                 if (!frozen || sending.current || mutation.isPending || !current()) return;
-                if (!contextIsCurrent()) {
+                if (!contextIsCurrent(true)) {
                   setStale(true);
                   return;
                 }
