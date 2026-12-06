@@ -43,6 +43,8 @@ import {
 import {
   CONSUMPTION_FIXTURE_PATTERNS,
   appointmentConsumptionFixture,
+  MY_DAY_CONSUMPTION_FIXTURE_PATTERNS,
+  myDayConsumptionFixture,
 } from '../../apps/web/tooling/ui-shots-appointment-consumption-fixtures.mjs';
 import {
   CUSTOMER_FIXTURE_PATTERNS,
@@ -78,6 +80,10 @@ const fixtures = {
   appointmentConsumption: {
     patterns: CONSUMPTION_FIXTURE_PATTERNS,
     handler: (url, method) => appointmentConsumptionFixture(url.pathname + url.search, method),
+  },
+  myDayConsumption: {
+    patterns: MY_DAY_CONSUMPTION_FIXTURE_PATTERNS,
+    handler: (url, method) => myDayConsumptionFixture(url.pathname + url.search, method),
   },
   schedule: {
     patterns: SCHEDULE_FIXTURE_PATTERNS,

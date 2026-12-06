@@ -9,8 +9,15 @@ import { Notice } from '@/components/ui/notice';
 import { PageHeading } from '@/components/ui/page-heading';
 import { Skeleton, SkeletonGroup } from '@/components/ui/skeleton';
 import type { Me } from '@/lib/auth/use-me';
-import { expectedKeys, isEmptyDay, visibleCards, type VisibleCard } from '@/lib/dashboard/model';
+import {
+  expectedKeys,
+  inventoryNotices,
+  isEmptyDay,
+  visibleCards,
+  type VisibleCard,
+} from '@/lib/dashboard/model';
 import { useDashboard, useDashboardRealtime } from '@/lib/dashboard/queries';
+import { InventoryNotices } from './inventory-notices';
 
 const GRID = 'grid grid-cols-3 gap-5 phone:grid-cols-1';
 const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand';
@@ -66,10 +73,11 @@ export function DashboardPage({ me }: Readonly<{ me: Me }>) {
   const t = useTranslations('dashboard');
   const shell = useTranslations('shell');
   const format = useFormatter();
-  const dashboard = useDashboard();
+  const dashboard = useDashboard(JSON.stringify(me.permissions));
   useDashboardRealtime();
   const data = dashboard.data;
   const cards = data ? visibleCards(data, data.date) : [];
+  const notices = data && !dashboard.isError ? inventoryNotices(data, me) : [];
   const dateLine = data
     ? format.dateTime(new Date(`${data.date}T12:00:00Z`), {
         dateStyle: 'full',
@@ -101,7 +109,8 @@ export function DashboardPage({ me }: Readonly<{ me: Me }>) {
           </Button>
         </Notice>
       ) : null}
-      {data && cards.length === 0 ? (
+      <InventoryNotices notices={notices} />
+      {data && cards.length === 0 && notices.length === 0 ? (
         <EmptyState title={t('title')} description={t('emptyScope')} />
       ) : null}
       {cards.length > 0 ? (
@@ -111,7 +120,9 @@ export function DashboardPage({ me }: Readonly<{ me: Me }>) {
               <StatCard key={card.key} card={card} />
             ))}
           </div>
-          {isEmptyDay(cards) ? <p className="text-sm text-ink-muted">{t('allDone')}</p> : null}
+          {isEmptyDay(cards) && notices.length === 0 ? (
+            <p className="text-sm text-ink-muted">{t('allDone')}</p>
+          ) : null}
         </>
       ) : null}
     </div>
