@@ -53,6 +53,102 @@ function visit(root: unknown, check: (node: ObjectNode) => void, seen = new Set<
   }
 }
 
+// Independent HTTP contract oracle: [success status, JSON request body required].
+const contracts: Record<string, readonly [number, boolean]> = {
+  'GET /inventory/products': [200, false],
+  'GET /inventory/products/{id}': [200, false],
+  'POST /inventory/products': [201, true],
+  'PATCH /inventory/products/{id}': [200, true],
+  'POST /inventory/products/{id}/archive': [200, false],
+  'POST /inventory/products/{id}/restore': [200, false],
+  'GET /inventory/suppliers': [200, false],
+  'GET /inventory/suppliers/{id}': [200, false],
+  'POST /inventory/suppliers': [201, true],
+  'PATCH /inventory/suppliers/{id}': [200, true],
+  'POST /inventory/suppliers/{id}/archive': [200, false],
+  'POST /inventory/suppliers/{id}/restore': [200, false],
+  'GET /inventory/warehouses': [200, false],
+  'POST /inventory/warehouses': [201, true],
+  'PATCH /inventory/warehouses/{id}': [200, true],
+  'POST /inventory/warehouses/{id}/archive': [200, false],
+  'POST /inventory/warehouses/{id}/restore': [200, false],
+  'POST /inventory/warehouses/{id}/default': [200, true],
+  'GET /inventory/services': [200, false],
+  'GET /inventory/services/{id}/norms': [200, false],
+  'PUT /inventory/services/{id}/norms': [200, true],
+  'GET /inventory/settings': [200, false],
+  'PUT /inventory/settings': [200, true],
+  'GET /inventory/min-levels': [200, false],
+  'PUT /inventory/min-levels': [200, true],
+  'GET /inventory/alerts': [200, false],
+  'GET /inventory/balances': [200, false],
+  'GET /inventory/movements': [200, false],
+  'GET /inventory/documents': [200, false],
+  'GET /inventory/documents/{id}': [200, false],
+  'POST /inventory/documents': [201, true],
+  'POST /inventory/documents/{id}/reversal': [201, true],
+  'GET /inventory/purchase-orders': [200, false],
+  'GET /inventory/purchase-orders/{id}': [200, false],
+  'POST /inventory/purchase-orders': [201, true],
+  'PATCH /inventory/purchase-orders/{id}': [200, true],
+  'POST /inventory/purchase-orders/{id}/approve': [200, true],
+  'POST /inventory/purchase-orders/{id}/cancel': [200, true],
+  'POST /inventory/purchase-orders/{id}/close': [200, true],
+  'POST /inventory/purchase-orders/{id}/receipts': [201, true],
+  'GET /inventory/purchase-orders/{id}/receipt-lot': [200, false],
+  'GET /inventory/appointments/availability': [200, false],
+  'GET /inventory/appointments/{id}/consumption-options': [200, false],
+  'POST /inventory/appointments/{id}/consumption': [201, true],
+  'GET /inventory/appointments/{id}/deduction': [200, false],
+  'GET /inventory/pending-issues': [200, false],
+  'POST /inventory/pending-issues/{id}/retry': [200, false],
+  'POST /inventory/pending-issues/{id}/dismiss': [200, true],
+};
+
+function jsonSchema(contract: unknown): ObjectNode {
+  const seen = new Set<unknown>();
+  let node = object(contract);
+  while (node && typeof node.$ref === 'string' && !seen.has(node)) {
+    seen.add(node);
+    node = object(resolve(node.$ref));
+  }
+  const schema = object(object(object(node?.content)?.['application/json'])?.schema);
+  expect(schema, 'required contract must declare a JSON schema').toBeDefined();
+  return schema!;
+}
+
+function assertRouteContract(route: { method: string; path: string }, op: ObjectNode) {
+  const contract = contracts[`${route.method} ${normalize(route.path)}`];
+  expect(contract, 'operation must have an independent contract expectation').toBeDefined();
+  const [status, needsBody] = contract!;
+  const success = object(op.responses)?.[String(status)];
+  expect(success, `required success response ${status}`).toBeDefined();
+  const roots = [jsonSchema(success)];
+  if (needsBody) roots.push(jsonSchema(op.requestBody));
+  for (const root of roots) {
+    let meaningfulSchemas = 0;
+    visit(root, (node) => {
+      if (Object.keys(object(node.properties) ?? {}).length > 0) meaningfulSchemas++;
+    });
+    expect(
+      meaningfulSchemas,
+      'required contract must resolve to a meaningful schema',
+    ).toBeGreaterThan(0);
+  }
+  // Continue checking every reachable contract for forbidden fields, including error responses.
+  const allRoots = [op.requestBody, op.responses, op.parameters];
+  for (const root of allRoots)
+    visit(root, (node) => {
+      const properties = object(node.properties);
+      if (!properties) return;
+      for (const name of Object.keys(properties)) {
+        expect(name, `${route.method} ${route.path} property ${name}`).not.toMatch(
+          /price|cost|revenue|payment|currency/i,
+        );
+      }
+    });
+}
+
 describe('committed inventory OpenAPI acceptance contracts', () => {
   it('has exactly the independently specified 48 method/path operations', () => {
     const expected = inventoryRoutes.map((r) => `${r.method} ${normalize(r.path)}`).sort();
@@ -60,6 +156,7 @@ describe('committed inventory OpenAPI acceptance contracts', () => {
     expect(expected).toHaveLength(48);
     expect(new Set(expected).size).toBe(48);
     expect(actual).toEqual(expected);
+    expect(Object.keys(contracts).sort()).toEqual(expected);
   });
 
   it('has no stock-balance/movement overwrite or sales operation', () => {
@@ -78,24 +175,40 @@ describe('committed inventory OpenAPI acceptance contracts', () => {
         (op) => op.method === route.method && normalize(op.path) === normalize(route.path),
       );
       expect(entry).toBeDefined();
-      const op = entry!.operation;
-      expect(object(op.responses)).toBeDefined();
-      const roots = [op.requestBody, op.responses, op.parameters];
-      let schemaObjects = 0;
-      for (const root of roots)
-        visit(root, (node) => {
-          const properties = object(node.properties);
-          if (!properties) return;
-          schemaObjects++;
-          for (const name of Object.keys(properties)) {
-            expect(name, `${route.method} ${route.path} property ${name}`).not.toMatch(
-              /price|cost|revenue|payment|currency/i,
-            );
-          }
-        });
-      expect(schemaObjects, 'must inspect real reachable schemas, including refs').toBeGreaterThan(
-        0,
-      );
+      assertRouteContract(route, entry!.operation);
+    },
+  );
+
+  it('rejects a suppliers PATCH contract missing its requestBody', () => {
+    const entry = operations.find(
+      (op) => op.method === 'PATCH' && normalize(op.path) === '/inventory/suppliers/{id}',
+    )!;
+    const operation = structuredClone(entry.operation);
+    delete operation.requestBody;
+    expect(() => assertRouteContract(entry, operation)).toThrow();
+  });
+
+  it('rejects a suppliers PATCH contract missing its 200 success response', () => {
+    const entry = operations.find(
+      (op) => op.method === 'PATCH' && normalize(op.path) === '/inventory/suppliers/{id}',
+    )!;
+    const operation = structuredClone(entry.operation);
+    delete object(operation.responses)!['200'];
+    expect(() => assertRouteContract(entry, operation)).toThrow();
+  });
+
+  it.each(['missing', 'empty'] as const)(
+    'rejects a suppliers PATCH contract with a %s success schema',
+    (mutation) => {
+      const entry = operations.find(
+        (op) => op.method === 'PATCH' && normalize(op.path) === '/inventory/suppliers/{id}',
+      )!;
+      const operation = structuredClone(entry.operation);
+      const success = object(object(operation.responses)!['200'])!;
+      const media = object(object(success.content)!['application/json'])!;
+      if (mutation === 'missing') delete media.schema;
+      else media.schema = {};
+      expect(() => assertRouteContract(entry, operation)).toThrow();
     },
   );
 

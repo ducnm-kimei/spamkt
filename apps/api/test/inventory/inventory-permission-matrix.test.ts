@@ -38,11 +38,16 @@ const snapshot = (tenant = w.ta) =>
     tenant,
     sql`SELECT
   (SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY id),'[]') FROM products p) AS products,
+  (SELECT coalesce(jsonb_agg(to_jsonb(u) ORDER BY id),'[]') FROM product_units u) AS units,
   (SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY id),'[]') FROM suppliers s) AS suppliers,
   (SELECT coalesce(jsonb_agg(to_jsonb(w) ORDER BY id),'[]') FROM warehouses w) AS warehouses,
   (SELECT coalesce(jsonb_agg(to_jsonb(d) ORDER BY id),'[]') FROM stock_documents d) AS documents,
   (SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY id),'[]') FROM stock_movements m) AS movements,
   (SELECT coalesce(jsonb_agg(to_jsonb(b) ORDER BY warehouse_id,product_id,lot_code),'[]') FROM stock_balances b) AS balances,
+  (SELECT coalesce(jsonb_agg(to_jsonb(l) ORDER BY product_id,lot_code),'[]') FROM stock_lots l) AS lots,
+  (SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY id),'[]') FROM stock_pending_issues p) AS pendingIssues,
+  (SELECT coalesce(jsonb_agg(to_jsonb(c) ORDER BY appointment_id),'[]') FROM stock_auto_deduction_claims c) AS autoDeductionClaims,
+  (SELECT coalesce(jsonb_agg(to_jsonb(a) ORDER BY id),'[]') FROM appointments a) AS appointments,
   (SELECT coalesce(jsonb_agg(to_jsonb(o) ORDER BY id),'[]') FROM purchase_orders o) AS orders,
   (SELECT coalesce(jsonb_agg(to_jsonb(l) ORDER BY id),'[]') FROM purchase_order_lines l) AS lines,
   (SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY pending_issue_id),'[]') FROM stock_pending_issue_resolutions r) AS resolutions,
@@ -271,7 +276,15 @@ describe.each(inventoryRoutes)('$method $path five seeded roles', (route) => {
     const target = await prepare(route);
     const expected = policies[route.policy][inventoryRoles.indexOf(role)];
     if (expected === 403) await deny(actorByRole[role], route, target, '403 PERMISSION_DENIED');
-    else result(await invoke(actorByRole[role], route, target), target.success);
+    else {
+      const before = route.method === 'GET' ? await snapshot() : undefined;
+      const foreignBefore = route.method === 'GET' ? await snapshot(w.tb) : undefined;
+      result(await invoke(actorByRole[role], route, target), target.success);
+      if (route.method === 'GET') {
+        expect(await snapshot()).toEqual(before);
+        expect(await snapshot(w.tb)).toEqual(foreignBefore);
+      }
+    }
   });
 });
 
@@ -545,6 +558,43 @@ describe('resource boundaries and current access', () => {
     },
   );
 
+  it.each(['products', 'suppliers', 'services'] as const)(
+    '%s lists only its own matching canary when both tenants match the same query',
+    async (collection) => {
+      const token = `canary-${uuid()}`;
+      const canaries: { actor: 'owner' | 'ownerB'; id: string }[] = [];
+      for (const [actor, tenant] of [
+        ['owner', w.ta],
+        ['ownerB', w.tb],
+      ] as const) {
+        const name = `${token} ${actor}`;
+        let id: string;
+        if (collection === 'services') {
+          id = uuid();
+          await withTenant(tenant, (tx) =>
+            tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
+              VALUES (${id}::uuid, ${tenant}::uuid, ${name}, 30, 0)`),
+          );
+        } else {
+          const body = collection === 'products' ? { ...productBody(uuid()), name } : { name };
+          id = result(await w.post(actor, `${root}/${collection}`, body), 201).id as string;
+        }
+        canaries.push({ actor, id });
+      }
+      expect(canaries[0]!.id).not.toBe(canaries[1]!.id);
+      for (const own of canaries) {
+        const foreign = canaries.find((entry) => entry.actor !== own.actor)!;
+        const page = result(
+          await w.get(own.actor, `${root}/${collection}?q=${encodeURIComponent(token)}&limit=50`),
+        );
+        const ids = (page.items as { id: string }[]).map((item) => item.id);
+        expect(ids).toContain(own.id);
+        expect(ids).not.toContain(foreign.id);
+        expect(page.nextCursor).toBeNull();
+      }
+    },
+  );
+
   it.each([
     'products',
     'suppliers',
@@ -557,10 +607,9 @@ describe('resource boundaries and current access', () => {
     'documents',
     'purchase-orders',
     'pending-issues',
-  ])('%s returns a valid empty foreign-tenant page without phantom records', async (collection) => {
-    // Tenant B has active catalogue canaries from the nested-reference cases above.
+  ])('%s returns a valid empty page without phantom records', async (collection) => {
     const query = ['products', 'suppliers', 'services'].includes(collection)
-      ? '?q=NO-MATRIX-MATCH'
+      ? `?q=${uuid()}`
       : collection === 'warehouses'
         ? '?status=archived'
         : '';
