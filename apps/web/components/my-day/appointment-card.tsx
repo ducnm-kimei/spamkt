@@ -1,6 +1,7 @@
 'use client';
 
 import { useTranslations } from 'use-intl';
+import { AppointmentConsumption } from '@/components/appointments/appointment-consumption';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -16,12 +17,14 @@ export const formatClock = (value: string) => clock.format(new Date(value));
 
 export function AppointmentCard({
   appointment,
+  scheduleUserId,
   focused,
   acking,
   onAck,
   onOpen,
 }: Readonly<{
   appointment: MyDayAppointment;
+  scheduleUserId: string | undefined;
   focused: boolean;
   acking: boolean;
   onAck: () => void;
@@ -61,6 +64,18 @@ export function AppointmentCard({
               {t('details')}
             </Button>
           </div>
+          {scheduleUserId ? (
+            <AppointmentConsumption
+              appointment={{
+                id: appointment.id,
+                branchId: appointment.branchId,
+                status: appointment.status,
+                // /me/today is server-scoped to this actor's performer appointments.
+                // Its DTO intentionally omits performerUserId; never infer ownership from detail.
+                performerUserId: scheduleUserId,
+              }}
+            />
+          ) : null}
         </CardContent>
       </Card>
     </li>

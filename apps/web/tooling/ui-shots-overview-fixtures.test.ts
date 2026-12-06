@@ -33,6 +33,10 @@ describe('overview fixtures', () => {
   it('serves a valid dashboard', () => {
     const res = overviewFixture('/api/dashboard', 'GET');
     expect(res.status).toBe(200);
+    expect(dashboardResponseSchema.parse(res.body).cards.inventory).toEqual({
+      lowStock: 3,
+      expiring: 2,
+    });
     expect(dashboardResponseSchema.parse(res.body).cards.campaignBookings).toEqual({
       bookings: 3,
       completed: 2,

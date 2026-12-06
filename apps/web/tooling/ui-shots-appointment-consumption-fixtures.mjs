@@ -14,6 +14,82 @@ export const CONSUMPTION_FIXTURE_PATTERNS = [
   ...APPOINTMENTS_FIXTURE_PATTERNS,
   '**/api/inventory/appointments/**',
 ];
+export const MY_DAY_CONSUMPTION_FIXTURE_PATTERNS = [
+  ...CONSUMPTION_FIXTURE_PATTERNS,
+  '**/api/me',
+  '**/api/me/today',
+];
+
+/** Dedicated consume-only actor and own-schedule provenance; never used by the detail fixture.
+ * @param {string} path @param {string} method
+ */
+export function myDayConsumptionFixture(path, method) {
+  if (method !== 'GET') return { status: 409, body: { code: 'UI_SHOTS_READ_ONLY' } };
+  const url = new URL(path, 'http://ui-shots.local');
+  const appointment = dayAppointment();
+  if (url.pathname === '/api/me') {
+    const assigned = { all: false, branchIds: [], assigned: true, own: false };
+    return {
+      status: 200,
+      body: {
+        user: {
+          id: appointment.performerUserId,
+          fullName: 'KTV mẫu',
+          email: null,
+          phoneMasked: null,
+        },
+        isOwner: false,
+        memberships: [],
+        branches: [{ id: appointment.branchId, name: 'Cơ sở mẫu' }],
+        permissions: {
+          'appointment.view': assigned,
+          'shift.view': assigned,
+          'inventory.consume': assigned,
+        },
+      },
+    };
+  }
+  if (url.pathname === '/api/me/today')
+    return {
+      status: 200,
+      body: {
+        date: APPOINTMENTS_FIXTURE_DATE,
+        offToday: null,
+        timeOff: [],
+        shifts: [
+          {
+            branchId: appointment.branchId,
+            workDate: APPOINTMENTS_FIXTURE_DATE,
+            startsAt: appointment.startsAt,
+            endsAt: appointment.endsAt,
+          },
+        ],
+        appointments: [
+          {
+            id: appointment.id,
+            branchId: appointment.branchId,
+            startsAt: appointment.startsAt,
+            endsAt: appointment.endsAt,
+            status: appointment.status,
+            version: appointment.version,
+            serviceName: appointment.serviceName,
+            resourceId: appointment.resourceId,
+            resourceName: appointment.resourceName ?? null,
+            customer: { id: null, name: 'Khách mẫu' },
+            contactPhoneE164: null,
+            performerAckAt: null,
+          },
+        ],
+      },
+    };
+  if (
+    url.pathname ===
+    `/api/inventory/appointments/${CONSUMPTION_FIXTURE_APPOINTMENT_ID}/consumption-options`
+  ) {
+    return { status: 200, body: { ...options(appointment), restrictedToNorm: true } };
+  }
+  return appointmentConsumptionFixture(path, method);
+}
 
 /** @param {string} suffix */
 const id = (suffix) => `0199f000-0000-7000-8000-00000000${suffix}`;
