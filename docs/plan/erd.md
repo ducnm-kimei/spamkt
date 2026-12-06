@@ -598,6 +598,23 @@ Quyết định S7 (S7-01a):
 65. **Cài đặt kho** (`inventory_settings`). Đọc: `inventory.view` hoặc `inventory.manage` ở bất kỳ phạm vi; đổi: `inventory.manage` `all`, audit `inventory.settings_changed`. Bật tự trừ đặt `auto_deduct_enabled_at = now()`; không trừ bù lịch hoàn thành trước mốc.
 66. **Không giá, không bán** (Q-77 (a) mặc định, **chưa xác nhận bởi chủ dự án**; Q-74 (b)). Không cột giá/giá vốn; `sale_issue` chỉ có trong CHECK; không route xuất bán; không sự kiện outbox kho mới, không realtime kho.
 
+Quyết định S10 (kế hoạch S10, 05/12/2026; phạm vi do chủ dự án chốt ở `decisions/2026-12-05-customer-app.md` D1–D12, chi tiết kỹ thuật do kế hoạch chọn, chủ dự án có thể đổi; ADR 0002; mục 18):
+
+67. **Khách là chủ thể riêng, không phải `users`.** Phiên khách ở `customer_sessions`, không dùng `user_sessions`/`refresh_tokens`, không có quyền `module.action`. Mọi truy vấn của app khách chạy trong `withTenant(tenant của Host)` **và** lọc `customer_id = <phiên>`; RLS không cách ly khách với khách nên lọc này là bắt buộc ở repository (test hai khách cùng tenant cho mọi route). Không thêm ngoại lệ RLS, không role DB mới.
+68. **Token chỉ lưu digest.** `customer_login_links.token_digest`, `customer_sessions.token_digest` = SHA-256 của 32 byte ngẫu nhiên (như `booking_links.token_digest`), unique `(tenant_id, token_digest)`; giá trị rõ chỉ có trong tin Zalo/màn sao chép và cookie. Link dùng một lần (`used_at` đặt rồi giữ nguyên, trigger), hạn 15 phút; phiên hạn tuyệt đối 90 ngày, thu hồi vĩnh viễn (trigger như `user_sessions`).
+69. **Audit actor `customer`.** `audit_logs.actor_kind` thêm `customer` (DROP + ADD CHECK trên bảng cha phân vùng, cùng migration), `actor_id = customer_id` bắt buộc khi `actor_kind = 'customer'` (CHECK `audit_logs_customer_has_actor_id`). Không cột mới. `appointment_status_history.actor_kind` đã có `customer`.
+70. **Công bố tường minh bằng bảng riêng** (`portal_branches`, `portal_services`), không thêm cột vào `branches`/`services`: không chạm GRANT bảng lõi, không có dòng = không công bố (đóng khi thiếu). Mô tả công khai là cột riêng (không đọc `services.description`); SĐT công khai là cột riêng (không đọc `branches.phone_e164`).
+71. **Hiển thị dữ liệu da cho khách bằng bảng `customer_clinical_visibility`** (khóa `(tenant_id, item_kind, item_id)`), vì `customer_clinical_notes` append-only và `customer_clinical_photos` không có UPDATE. **Không có dòng = nội bộ** (đóng khi thiếu): dữ liệu có trước S10 tự ẩn với khách (Q-78 mặc định); ghi chú/ảnh mới chèn dòng theo mặc định Q-78 trong cùng transaction với bản ghi gốc.
+72. **Chỉ số buổi là dữ liệu da, mã hóa.** `customer_clinical_session_metrics.metrics_enc` (JSON `{skinScore 0–100, pigmentLevel low|medium|high}` mã hóa phong bì như `body_enc`), một dòng mỗi lịch hẹn, cùng trigger `clinical_consent_guard()` như ghi chú. Zod kiểm miền giá trị trước khi mã hóa.
+73. **Đồng ý xem trong app** là `consents.kind = 'portal_clinical_view'`, `method = 'customer_app'`, `recorded_by` null khi khách tự bấm (CHECK: `method = 'customer_app'` ⇔ `recorded_by IS NULL`). Khách xem được khi **cả** `clinical_data` và `portal_clinical_view` đang `granted` (bản ghi mới nhất theo loại).
+74. **Gói liệu trình: số buổi đã dùng = tổng sổ lượt.** `customer_package_usages` append-only (lượt `auto` gắn lịch, `manual_use`, `manual_reversal` trỏ lượt bị đảo, unique mỗi lượt chỉ đảo một lần); không cột đếm ghi tay trên `customer_packages`. Trạng thái `completed` do service đặt trong cùng transaction với lượt cuối, đọc lại khi đảo. Unique `(tenant_id, appointment_id) WHERE kind = 'auto'` làm tự trừ idempotent.
+75. **Giữ chỗ và lịch từ app.** `appointment_holds.kind` thêm `portal`, cột mới `customer_id` (FK tổng hợp); CHECK: `kind = 'portal'` ⇔ `customer_id IS NOT NULL AND booking_link_id IS NULL`. `appointments.source` thêm `customer_app`. Không đổi máy trạng thái (Q-37 (a)).
+76. **Kênh `app` là một `channel_accounts` mỗi cơ sở.** `CHANNEL_KINDS` thêm `app`; tài khoản `app` không có `session_enc`, `self_uid`, phiên; CHECK `kind = 'app'` ⇒ `session_enc IS NULL`. Hội thoại app: `thread_type = 'user'`, `thread_id = customer_id::text`, `customer_id` bắt buộc (CHECK theo kind qua trigger vì `conversations` không có `kind`). `channel_health_sync` bỏ qua tài khoản `app` (không có dòng trong `platform_channel_health`); `gateway_list_channel_accounts()` vẫn chỉ trả `zalo_personal`.
+77. **Push khách là bảng riêng** `customer_push_subscriptions` (gắn `customer_session_id`), không nới `push_subscriptions` (FK tới `users`, `user_sessions`): bộ chọn người nhận nhân viên và khách không thể lẫn.
+78. **Cờ tính năng qua `plans.features`** (`customer_app`, `customer_app_phase2`), giống `inventory`; không bảng cờ mới. Bật/tắt trong tenant ở `portal_settings.enabled`.
+79. **Ảnh thương hiệu** ở `tenants/<tenant_id>/portal/<uuid>.<ext>`; `portal_settings` chỉ lưu key; DTO công khai trả URL ký 1 giờ. Xóa ảnh cũ best effort sau COMMIT (như ảnh da).
+80. **Giới hạn tốc độ ở Redis**, không bảng đếm (như quyết định 2): khóa HMAC mang `tenant_id`, không SĐT rõ.
+
 Mã audit mới S3 (chỉ id và mã, không nội dung; S3-02/S3-05 thêm vào `apps/api/src/modules/audit/audit-entry.ts`, hiện chưa có): `customer.assignee_added`, `customer.assignee_removed` (đối tượng `customer`; trường `user_id`, `kind`, `mode` = `auto` \| `manual`, `conversation_id`; S3-06a), `quick_reply.changed` (đối tượng `quick_reply`; trường `action`, `branch_id`; S3-08b), `push.subscription_changed` (id, action; không endpoint), `notification_settings.changed` (user_id, khóa đã đổi), `internal_note.deleted` (đối tượng `internal_note`; trường `conversation_id`; S3-07a), `message.recalled_viewed` (đối tượng `message`; trường `conversation_id`; S3-09b). Đổi `inbox.slaMinutes`, `push.privacyMode`, `clinical.consentTextVersion` dùng mã đã có `tenant.settings_changed`.
 
 Mã audit khách/da/sức khỏe (S3-01b; kiểm `audit-entry.ts` 08/11/2026): **đã có** `customer.clinical_viewed` (`sections`), `customer.phone_viewed`, `customer.exported`; **S3-10c thêm** `customer_tag_def.changed` (action), `customer_field_def.changed` (action, key, type), `customer.tag_added` / `customer.tag_removed` (tagId), chỉ id và mã, không tên nhãn, nhãn trường, lựa chọn hay giá trị; **S3-10d thêm** `customer.created` (source `manual`, primaryBranchId, withPhone) và `customer.updated` (fields: mã cột đổi theo thứ tự cố định, customFieldKeys: khóa đổi, tier/stage trước/sau khi đổi), không tên, địa chỉ, ngày sinh, SĐT hay giá trị trường; **S3-11b thêm** `customer.identity_changed` (action = added | changed | removed, kind = phone, identityId, previousIdentityId chỉ khi changed), chỉ id và mã, không SĐT; **S3-11/S3-12 thêm** `customer.clinical_changed` (customer_id, mục, action; ảnh: id), `customer.consent_changed` (customer_id, kind, status, method, text_version); **S3-11e thêm** `customer.merged` (objectId = hồ sơ giữ lại; `after`: `mergedCustomerId`, `mergeId` = id dòng `customer_merges`), chỉ id, không tên, SĐT hay Zalo ID; cùng transaction có sự kiện outbox `customer.merged` (`keptCustomerId`, `mergedCustomerId`). Đọc hồ sơ da, ghi chú chuyên môn hay cấp URL ảnh ghi `customer.clinical_viewed` (mục + id) cùng transaction; lỗi ghi audit thì không trả dữ liệu.
@@ -2097,3 +2114,170 @@ Giá trị mới `inventory` trong `plans.features` (text[] sẵn có); không �
 | `approved`, `partially_received` | `completed` (`closed_short`) | `inventory.manage` phủ kho nhận; lý do bắt buộc ("đóng đơn thiếu") |
 
 Trạng thái cuối: `completed`, `cancelled`. Chuyển sai → 409 `INVALID_TRANSITION`. Chỉ `draft` sửa được dòng/ghi chú (khác → 409 `PURCHASE_ORDER_NOT_EDITABLE`); sửa dùng `version` (409 `VERSION_CONFLICT`). Kho tổng chỉ phạm vi `all` (quyết định 60).
+
+
+## 18. App khách hàng (kế hoạch S10, 05/12/2026; migration: S10-02, S10-03a, S10-03b, S10-03c — số thật kiểm trên `origin/dev` khi viết, lúc lập kế hoạch cao nhất là `0084`)
+
+Phạm vi: `decisions/2026-12-05-customer-app.md` D1–D12 (chủ dự án, chuẩn); ADR 0002; US-KH-01…20; quyết định 67–80; câu hỏi Q-78…Q-83 theo đề xuất, **mặc định, chưa xác nhận bởi chủ dự án**; Q-35 đã chốt theo D7. **Chỉ là thiết kế**: S10-02/S10-03 viết migration và có thể chỉnh tên cột, phải cập nhật mục này trong cùng PR.
+
+Quy ước như mục 17: `id uuid` PK UUID v7, `tenant_id uuid not null`, `UNIQUE (tenant_id, id)`, `created_at`/`updated_at timestamptz not null default now()` (bảng append-only chỉ `created_at default clock_timestamp()`), FK tổng hợp bắt đầu bằng `tenant_id` (`ON DELETE RESTRICT` trừ chỗ ghi khác), ENABLE + FORCE RLS + policy `tenant_isolation` **trong cùng migration**, GRANT tường minh cho `spa_app`; `spa_platform`, `spa_gateway`, `spa_relay` **không** quyền trên bảng mới; `refuse_truncate()` trên mọi bảng mới; bảng append-only thêm `refuse_update_delete()`.
+
+```mermaid
+erDiagram
+  tenants ||--o| portal_settings : "1 dòng"
+  branches ||--o| portal_branches : "công bố"
+  services ||--o| portal_services : "công bố"
+  customers ||--o{ customer_login_links : "link một lần"
+  customers ||--o{ customer_sessions : "phiên 90 ngày"
+  customer_sessions ||--o{ customer_push_subscriptions : "push khách"
+  customers ||--o{ customer_packages : "gói liệu trình"
+  services ||--o{ customer_packages : "dịch vụ"
+  customer_packages ||--o{ customer_package_usages : "lượt (append-only)"
+  appointments |o--o| customer_package_usages : "tự trừ"
+  appointments ||--o| customer_clinical_session_metrics : "chỉ số buổi"
+  customer_clinical_notes ||--o| customer_clinical_visibility : "hiện cho khách"
+  customer_clinical_photos ||--o| customer_clinical_visibility : "hiện cho khách"
+  customers ||--o{ appointment_holds : "giữ chỗ portal"
+  branches ||--o{ channel_accounts : "kênh app (1/cơ sở)"
+```
+
+| Bảng / thay đổi | Loại | `spa_app` | Ghi chú |
+| --- | --- | --- | --- |
+| `portal_settings` | tenant | SELECT, INSERT; UPDATE cột `=`; không DELETE | một dòng mỗi tenant |
+| `portal_branches`, `portal_services` | tenant | SELECT, INSERT, UPDATE cột `=`; không DELETE (gỡ công bố = `published = false`) | |
+| `customer_login_links` | tenant | SELECT, INSERT, UPDATE chỉ `used_at`, `invalidated_at`, `updated_at`; DELETE dòng hết hạn quá 30 ngày | trigger: `used_at`, `invalidated_at` đặt rồi giữ |
+| `customer_sessions` | tenant | SELECT, INSERT; UPDATE chỉ `last_seen_at`, `revoked_at`, `revoke_reason`, `updated_at`; DELETE dòng đã thu hồi/hết hạn quá 30 ngày | trigger: thu hồi vĩnh viễn |
+| `customer_push_subscriptions` | tenant | SELECT, INSERT, DELETE; UPDATE cột như `push_subscriptions` (trừ `customer_session_id`) | |
+| `customer_packages` | tenant | SELECT, INSERT; UPDATE cột `=`; không DELETE | |
+| `customer_package_usages` | tenant, append-only | SELECT, INSERT | `refuse_update_delete()` |
+| `customer_clinical_session_metrics` | tenant, nhạy cảm | SELECT, INSERT; UPDATE chỉ `metrics_enc`, `key_version`, `version`, `updated_by`, `updated_at` | trigger `consent_guard` như `customer_clinical_profiles` |
+| `customer_clinical_visibility` | tenant, nhạy cảm | SELECT, INSERT; UPDATE chỉ `visibility`, `updated_by`, `updated_at` | |
+| `customer_clinical_photos` + `appointment_id` | bổ sung | INSERT thêm cột `appointment_id` | null cho ảnh cũ |
+| `consents` | bổ sung CHECK | không đổi GRANT | `kind` thêm `portal_clinical_view`; `method` thêm `customer_app` |
+| `audit_logs` | bổ sung CHECK | không đổi GRANT | `actor_kind` thêm `customer` (quyết định 69) |
+| `appointment_holds` + `customer_id` | bổ sung | INSERT thêm cột `customer_id` | `kind` thêm `portal` (quyết định 75) |
+| `appointments.source` | bổ sung CHECK | — | thêm `customer_app` |
+| `channel_accounts.kind` | bổ sung CHECK | — | thêm `app` (quyết định 76) |
+| `plans.features` | giá trị mới | — | `customer_app`, `customer_app_phase2` |
+
+### `portal_settings` (S10-03a)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `tenant_id` | uuid PK | | một dòng; tạo lần đầu khi lưu cài đặt (không có dòng = app tắt) |
+| `enabled` | bool not null default false | = | D10; app chạy khi cả gói có `customer_app` |
+| `display_name` | text not null | = | 1–80 |
+| `intro` | text null | = | ≤ 1.000 |
+| `primary_color` | text not null default `'#b6457f'` | = | CHECK `~ '^#[0-9a-f]{6}$'`; API làm tối nếu không đạt AA |
+| `logo_key`, `cover_key` | text null | = | key S3 dưới `tenants/<tenant_id>/portal/` (CHECK tiền tố) |
+| `show_prices` | bool not null default false | = | giá tham khảo |
+| `cancel_min_hours` | smallint not null default 24 | = | CHECK 0–168 (Q-81) |
+| `visit_reminder_text` | text null | = | ≤ 300; lời nhắc chung trước buổi |
+| `consent_text_version` | text null | = | phiên bản văn bản đồng ý xem dữ liệu da trong app |
+| `version` | int not null default 1 | = | khóa lạc quan |
+| `updated_by` | uuid not null | = | FK → `users` |
+
+### `portal_branches` (S10-03a)
+
+PK `(tenant_id, branch_id)`, FK → `branches`. Cột: `published bool not null default false` =, `public_phone_e164 text null` = (CHECK E.164), `zalo_url text null` = (CHECK `^https://zalo\.me/`), `sort_order int not null default 0` =, `version`, `updated_by`. Cơ sở lưu trữ không hiện dù `published` (lọc ở truy vấn).
+
+### `portal_services` (S10-03a)
+
+PK `(tenant_id, service_id)`, FK → `services`. Cột: `published bool not null default false` =, `public_description text null` = (≤ 1.000), `sort_order int not null default 0` =, `version`, `updated_by`. Dịch vụ `archived` không hiện; dịch vụ ở cơ sở theo `branch_services.enabled`.
+
+### `customer_login_links` (S10-03a)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `customer_id` | uuid not null | FK → `customers` |
+| `token_digest` | bytea not null | 32 byte; unique `(tenant_id, token_digest)` |
+| `source` | text not null | CHECK `IN ('zalo','staff_copy','staff_qr')` |
+| `conversation_id` | uuid null | hội thoại Zalo đã gửi link (khi `source = 'zalo'`) |
+| `issued_by` | uuid null | FK → `users`; null khi khách tự yêu cầu |
+| `expires_at` | timestamptz not null | `created_at + 15 phút` (CHECK ≤ 15 phút) |
+| `used_at`, `invalidated_at` | timestamptz null | đặt rồi giữ (trigger); tạo link mới đặt `invalidated_at` cho link chưa dùng của cùng khách |
+
+Index `(tenant_id, customer_id, created_at desc)`.
+
+### `customer_sessions` (S10-03a)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `customer_id` | uuid not null | FK → `customers` |
+| `token_digest` | bytea not null | unique `(tenant_id, token_digest)` |
+| `login_link_id` | uuid not null | FK → `customer_login_links` |
+| `expires_at` | timestamptz not null | `created_at + 90 ngày` (CHECK) |
+| `last_seen_at` | timestamptz null | cập nhật tối đa 1 lần/giờ |
+| `revoked_at`, `revoke_reason` | timestamptz null, text null | CHECK lý do `IN ('logout','staff','merged','tenant_cutoff')`; thu hồi vĩnh viễn |
+
+Phiên hợp lệ khi chưa thu hồi, chưa hết hạn, `created_at` sau mốc cắt phiên của tenant (Q-19 (a)), khách chưa gộp. Index `(tenant_id, customer_id) WHERE revoked_at IS NULL`.
+
+### `customer_push_subscriptions` (S10-03a)
+
+Như `push_subscriptions` (mục 12) nhưng `customer_id` + `customer_session_id` (FK `(tenant_id, customer_session_id, customer_id)` → `customer_sessions`, `ON DELETE CASCADE`) thay cho `user_id` + `session_id`. `endpoint_enc`, `p256dh_enc`, `auth_enc` mã hóa; `endpoint_bidx` unique `(tenant_id, endpoint_bidx)`.
+
+### `customer_packages` (S10-03b)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `customer_id` | uuid not null | | FK → `customers` |
+| `service_id` | uuid not null | | FK → `services`; không đổi khi đã có lượt (API 409 `PACKAGE_IN_USE`) |
+| `branch_id` | uuid null | | FK → `branches`; null = mọi cơ sở |
+| `total_sessions` | smallint not null | | CHECK 1–100 |
+| `expires_on` | date null | = | ngày VN |
+| `reference_price_vnd` | bigint null | = | CHECK ≥ 0; chỉ hiển thị (D7), không tính tiền |
+| `internal_note` | text null | = | ≤ 500; không trả cho app khách |
+| `status` | text not null default `'active'` | = | CHECK `IN ('active','completed','cancelled')`; "Hết hạn" là trạng thái suy ra từ `expires_on` |
+| `cancel_reason` | text null | = | bắt buộc khi `cancelled` (CHECK) |
+| `version` | int not null default 1 | = | |
+| `created_by` | uuid not null | | FK → `users` |
+
+Index `(tenant_id, customer_id, status)`, `(tenant_id, customer_id, service_id) WHERE status = 'active'`.
+
+### `customer_package_usages` (S10-03b, append-only)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `package_id` | uuid not null | FK → `customer_packages` |
+| `kind` | text not null | CHECK `IN ('auto','manual_use','manual_reversal')` |
+| `appointment_id` | uuid null | FK → `appointments`; bắt buộc khi `auto`; unique `(tenant_id, appointment_id) WHERE kind = 'auto'` (quyết định 74) |
+| `reverses_usage_id` | uuid null | bắt buộc khi `manual_reversal`; unique `(tenant_id, reverses_usage_id)` |
+| `reason` | text null | bắt buộc khi `manual_*` (≤ 300) |
+| `actor_user_id` | uuid null | null khi `auto` |
+
+Đã dùng = số lượt `auto` + `manual_use` − số lượt `manual_reversal`; service kiểm 0 ≤ đã dùng ≤ `total_sessions` sau khi khóa dòng gói (`SELECT … FOR UPDATE`).
+
+### `customer_clinical_session_metrics` (S10-03b)
+
+`customer_id`, `appointment_id` (unique `(tenant_id, appointment_id)`, FK tổng hợp kiểm lịch thuộc khách), `metrics_enc bytea not null`, `key_version`, `version`, `recorded_by`, `updated_by`. Trigger `consent_guard` dùng `clinical_consent_guard()` hiện có. Quyết định 72.
+
+### `customer_clinical_visibility` (S10-03b)
+
+PK `(tenant_id, item_kind, item_id)`; `item_kind` CHECK `IN ('note','photo')`; `customer_id` (kiểm khớp bản ghi gốc bằng trigger INVOKER); `visibility` CHECK `IN ('customer','internal')`; `updated_by`. Không dòng = `internal` (quyết định 71).
+
+### Bổ sung bảng có sẵn (S10-02, S10-03b, S10-03c)
+
+- `customer_clinical_photos.appointment_id uuid null` (FK tổng hợp → `appointments`, cùng khách: trigger kiểm), chỉ INSERT.
+- `consents.kind` thêm `portal_clinical_view`; `consents.method` thêm `customer_app`; CHECK `(method = 'customer_app') = (recorded_by IS NULL)` (migration kiểm dữ liệu cũ đều có `recorded_by` trước khi thêm).
+- `audit_logs.actor_kind` thêm `customer` + CHECK `audit_logs_customer_has_actor_id` (S10-02).
+- `appointment_holds.kind` thêm `portal`, cột `customer_id uuid null` (FK → `customers`) và CHECK quyết định 75; trigger `delete_guard` giữ nguyên (S10-03c).
+- `appointments.source` thêm `customer_app` (S10-03c).
+- `channel_accounts.kind` thêm `app` + CHECK `kind <> 'app' OR session_enc IS NULL`; `messages`/`conversations` không đổi cột (S10-03c).
+- Không thêm `notifications.kind` cho nhân viên (tin app dùng `message.received` sẵn có).
+
+### Truy vết US-KH → bảng / route / màn
+
+| Story | Bảng | Route (`/api/portal` trừ khi ghi khác) | Màn |
+| --- | --- | --- | --- |
+| US-KH-01, -02 | `portal_settings`, `portal_branches`, `portal_services`, `plans.features` | `/api/portal-settings*` (nhân viên) | Cài đặt › App khách hàng |
+| US-KH-03, -04 | như trên, `branch_opening_hours`, `branch_services` | `GET public/home`, `public/branches`, `public/services`, `public/slots`, `public/manifest` | Trang chủ công khai, cơ sở, dịch vụ |
+| US-KH-05…07 | `customer_login_links`, `customer_sessions` | `POST auth/link`, `POST auth/exchange`, `POST auth/logout`; `/api/customers/:id/portal/*` (nhân viên) | Đăng nhập, Hồ sơ khách › Gửi link app |
+| US-KH-08 | đọc `appointments`, `customer_packages` | `GET me/home` | Trang chủ |
+| US-KH-09…11 | `customer_packages`, `customer_package_usages` | `/api/customers/:id/packages*` (nhân viên) | Hồ sơ khách › Liệu trình |
+| US-KH-12, -13 | + `customer_clinical_*`, `consents` | `GET me/packages`, `GET me/packages/:id`, `GET me/packages/:id/clinical`, `POST me/consents` | Liệu trình, chi tiết, đồng ý |
+| US-KH-14 | `customer_clinical_session_metrics`, `customer_clinical_visibility` | `/api/customers/:id/clinical/*` (nhân viên, mở rộng) | Hồ sơ khách › Da/sức khỏe |
+| US-KH-15, -16 | `appointments`, `appointment_holds` | `GET me/appointments`, `POST me/holds`, `POST me/appointments`, `POST me/appointments/:id/cancel`, `POST me/appointments/:id/accept-proposal` | Lịch hẹn, đặt lịch |
+| US-KH-17 | `channel_accounts` (app), `conversations`, `messages` | `GET me/messages`, `POST me/messages` | Tin nhắn; hộp chat nhân viên |
+| US-KH-18 | `customer_push_subscriptions` | `POST me/push-subscriptions`, `DELETE me/push-subscriptions` | Tài khoản |
+| US-KH-19 | `plans.features` | `GET me/home` (cờ) | Đơn hàng, hero |
+| US-KH-20 | `customers`, `customer_identities` | `GET me` | Tài khoản |

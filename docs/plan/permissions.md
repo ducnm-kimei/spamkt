@@ -584,6 +584,38 @@ Refresh lỗi thì giữ snapshot hợp lệ cuối để tiếp tục thử ten
 
 Dùng lại các mã chung `VERSION_CONFLICT`, `INVALID_TRANSITION` và `IDEMPOTENCY_KEY_REUSED` (`erd.md` quyết định 58).
 
+### 7.12 App khách hàng (S10, thiết kế; bảng §2 và §3 do S10-02 sửa cùng code)
+
+Nguồn: `decisions/2026-12-05-customer-app.md` D1–D12; ADR 0002; `KH-customer-app.md` (US-KH-01…20); `erd.md` mục 18, quyết định 67–80. Mặc định quyền theo Q-82, **mặc định, chưa xác nhận bởi chủ dự án**.
+
+**1. Quyền mới cho nhân viên.**
+
+| Quyền | Phạm vi | Chủ sở hữu | Quản lý | Bác sỹ | Sale | KTV | Ghi chú |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `portal.settings` | `branch`, `all` | `all` | `branch` | — | — | — | bật app, thương hiệu, giá, công bố dịch vụ cần `all`; công bố/SĐT/Zalo công khai của cơ sở cần phủ cơ sở |
+| `customer.portal_invite` | `assigned`, `branch`, `all` | `all` | `branch` | — | `assigned` | — | "Gửi link app", "Đăng xuất app khách"; phủ khách như `customer.view` |
+| `customer.package` | `assigned`, `branch`, `all` | `all` | `branch` | — | `assigned` | — | tạo/sửa/hủy/chỉnh tay gói; xem gói theo `customer.view` |
+
+Chỉ số buổi, đánh dấu "Chỉ nội bộ": `customer.clinical.note` (có sẵn). Tenant cũ được cấp cho role hệ thống bằng migration (mẫu `0078_s8_inventory_manage_grant.sql`), tenant mới qua `provision_tenant`; custom role không tự đổi; chống leo thang và xóa cache quyền như §6.
+
+**2. Thứ tự kiểm (route nhân viên).** Thiếu quyền chức năng → 403; gói không có `customer_app` → 403 `PORTAL_DISABLED`; ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi.
+
+| Route (nhân viên) | Quyền | Phạm vi / ghi chú |
+| --- | --- | --- |
+| `GET /api/portal-settings` | `portal.settings` | mọi phạm vi; dòng cơ sở lọc theo phủ cơ sở |
+| `PUT /api/portal-settings` (thương hiệu, bật app, giá, hủy, nhắc), `PUT /api/portal-settings/services/:id`, `POST /api/portal-settings/assets` | `portal.settings` | `all` |
+| `PUT /api/portal-settings/branches/:id` | `portal.settings` | phủ cơ sở; ngoài → 404 |
+| `POST /api/customers/:id/portal/link`, `POST /api/customers/:id/portal/revoke`, `GET /api/customers/:id/portal` | `customer.portal_invite` (GET: `customer.view`) | phủ khách |
+| `GET /api/customers/:id/packages` | `customer.view` | phủ khách |
+| `POST /api/customers/:id/packages`, `PATCH …/packages/:pid`, `POST …/packages/:pid/cancel`, `POST …/packages/:pid/usages` | `customer.package` | phủ khách; gói gắn cơ sở cần phủ cơ sở đó |
+| `PUT /api/customers/:id/clinical/sessions/:appointmentId/metrics`, `PUT /api/customers/:id/clinical/visibility` | `customer.clinical.note` | phủ khách; cần đồng ý `clinical_data` |
+
+**3. Route của khách** (`/api/portal`). Không quyền `module.action`; điều kiện: app chạy được (gói + bật + tenant không tạm ngưng, khác → 404 `PORTAL_UNAVAILABLE`), rồi phiên khách hợp lệ cho route `me/*` (khác → 401 `PORTAL_SESSION_INVALID`). Mọi bản ghi lọc theo `customer_id` của phiên; bản ghi của khách khác hoặc tenant khác → 404. JWT nhân viên không được nhận ở route `me/*`; cookie khách không được nhận ở route nhân viên. Dữ liệu da thêm điều kiện đồng ý (→ 403 `CONSENT_REQUIRED`).
+
+**4. Push và realtime.** Tin kênh App tới nhân viên theo đúng §5 và quy tắc xem hội thoại như Zalo. Push khách chỉ tới phiên của đúng khách; không campaign/quảng cáo.
+
+**5. Mã lỗi mới.** `PORTAL_DISABLED` (403), `PORTAL_UNAVAILABLE` (404), `PORTAL_SESSION_INVALID` (401), `LOGIN_LINK_INVALID` (400), `CONSENT_REQUIRED` (403), `PACKAGE_IN_USE` (409), `PACKAGE_EXHAUSTED` (409), `TOO_MANY_PENDING` (409), `CANCEL_TOO_LATE` (409), `SLOT_TAKEN` (409, có sẵn nếu trùng tên thì dùng lại). Mã audit: `portal.settings_changed`, `portal.link_issued`, `portal.login`, `portal.logout`, `portal.sessions_revoked`, `customer.package_created|updated|cancelled|adjusted`, `customer.package_auto_used`, `customer.clinical_viewed` (actor `customer`), `customer.consent_granted|withdrawn` (kind `portal_clinical_view`), `customer.clinical_metrics_saved`, `customer.clinical_visibility_changed`, `appointment.requested|cancelled` (actor `customer`, có sẵn thì dùng lại). Chỉ id + mã, không SĐT, token, nội dung.
+
 ## 8. Bốn ca test bắt buộc
 
 Mỗi repository/endpoint mới có test:
