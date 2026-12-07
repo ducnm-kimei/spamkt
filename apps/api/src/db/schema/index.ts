@@ -626,7 +626,7 @@ export const auditLogs = pgTable(
     check('audit_logs_id_is_outbox_event', sql`${t.id} = ${t.outboxEventId}`),
     check(
       'audit_logs_actor_kind',
-      sql`${t.actorKind} IN ('user', 'system', 'gateway', 'anonymous', 'platform')`,
+      sql`${t.actorKind} IN ('user', 'system', 'gateway', 'anonymous', 'platform', 'customer')`,
     ),
     check(
       'audit_logs_user_has_actor_id',
@@ -636,6 +636,11 @@ export const auditLogs = pgTable(
     check(
       'audit_logs_platform_has_actor_id',
       sql`${t.actorKind} <> 'platform' OR ${t.actorId} IS NOT NULL`,
+    ),
+    // S10-02c: a customer actor is the linked customer (erd.md §18 decision 69).
+    check(
+      'audit_logs_customer_has_actor_id',
+      sql`${t.actorKind} <> 'customer' OR ${t.actorId} IS NOT NULL`,
     ),
     check('audit_logs_action_format', sql`${t.action} ~ ${sql.raw(`'${DOTTED_NAME}'`)}`),
     check('audit_logs_object_type_format', sql`${t.objectType} ~ '^[a-z][a-z0-9_]*$'`),

@@ -31,7 +31,7 @@ export type RevocationRequest = {
   readonly userId: string;
   readonly reason: SessionRevokeReason;
   /** user for self / manager / user_disabled, system for password_changed (audit-entry rules). */
-  readonly actor: Exclude<AuditActor, { kind: 'anonymous' }>;
+  readonly actor: Extract<AuditActor, { kind: 'user' | 'system' }>;
   readonly context?: AuditContext;
 } & (
   | { readonly mode: 'all' }

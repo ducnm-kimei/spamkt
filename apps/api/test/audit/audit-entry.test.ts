@@ -170,6 +170,36 @@ describe('audit action catalogue', () => {
 });
 
 describe('sanitizeAuditEntry', () => {
+  it.each(['customer', 'user'] as const)(
+    'accepts clinical views by %s and preserves the actor',
+    (kind) => {
+      const actor = { kind, id: uuidv7() };
+      const objectId = kind === 'customer' ? actor.id : uuidv7();
+      expect(
+        sanitizeAuditEntry({ action: 'customer.clinical_viewed', actor, objectId }),
+      ).toMatchObject({ actor, objectId, objectType: 'customer' });
+    },
+  );
+
+  it.each([
+    ['another customer', { kind: 'customer', id: uuidv7() }],
+    ['missing id', { kind: 'customer' }],
+    ['empty id', { kind: 'customer', id: '' }],
+    ['non-uuid id', { kind: 'customer', id: 'customer-1' }],
+  ])('rejects a customer clinical view with %s', (_name, actor) => {
+    rejection({ action: 'customer.clinical_viewed', actor, objectId: uuidv7() });
+  });
+
+  it.each([
+    'customer.phone_viewed',
+    'role.updated',
+    'auth.login_succeeded',
+    'customer.consent_changed',
+  ])('rejects a customer actor on %s even when the object id matches', (action) => {
+    const id = uuidv7();
+    rejection({ action, actor: { kind: 'customer', id }, objectId: id });
+  });
+
   it('records pending issue resolutions with a user, issue id and outcome only', () => {
     for (const outcome of ['retried', 'dismissed']) {
       const pendingIssueId = uuidv7();

@@ -115,6 +115,72 @@ describe('AuditWriter.record (S0-07b)', () => {
   });
 
   describe('atomicity with the business transaction', () => {
+    it('commits a customer self-view in both audit storage and the outbox', async () => {
+      const id = realV7();
+      const actor = { kind: 'customer' as const, id };
+      const event = await withTenant(tenantA, (tx) =>
+        writer.record(tx, { action: 'customer.clinical_viewed', actor, objectId: id }),
+      );
+      const { events, audits } = await stored(tenantA, event.id);
+      expect(audits).toHaveLength(1);
+      expect(audits[0]).toMatchObject({
+        actorKind: 'customer',
+        actorId: id,
+        action: 'customer.clinical_viewed',
+        objectId: id,
+      });
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        eventType: 'audit.customer.clinical_viewed',
+        payload: { actor },
+      });
+    });
+
+    it('rolls back a customer self-view and its outbox event after a business failure', async () => {
+      const id = realV7();
+      let eventId = '';
+      const boom = new Error('business step failed');
+      const error = await failureOf(() =>
+        withTenant(tenantA, async (tx) => {
+          eventId = (
+            await writer.record(tx, {
+              action: 'customer.clinical_viewed',
+              actor: { kind: 'customer', id },
+              objectId: id,
+            })
+          ).id;
+          throw boom;
+        }),
+      );
+      expect(error).toBe(boom);
+      expect(eventId).not.toBe('');
+      expect(await stored(tenantA, eventId)).toEqual({ events: [], audits: [], branches: [] });
+    });
+
+    it('a customer viewing another record aborts the transaction even if the error is caught', async () => {
+      const tenant = await createProvisionedTenantId();
+      let branchId = '';
+      let caught: unknown;
+      const error = await failureOf(() =>
+        withTenant(tenant, async (tx) => {
+          branchId = (await addBranch(tx, tenant))[0]!.id;
+          caught = await failureOf(() =>
+            writer.record(tx, {
+              action: 'customer.clinical_viewed',
+              actor: { kind: 'customer', id: realV7() },
+              objectId: realV7(),
+            }),
+          );
+        }),
+      );
+      expect(caught).toBeInstanceOf(AuditError);
+      expect(caught).toMatchObject({ code: 'AUDIT_ENTRY_INVALID' });
+      expect(error).toBeInstanceOf(DbAccessError);
+      expect(error).toMatchObject({ code: 'TX_ABORTED' });
+      expect(await dump(tenant)).toBe(JSON.stringify([{ events: '[]', audits: '[]' }]));
+      expect((await stored(tenant, realV7(), branchId)).branches).toEqual([]);
+    });
+
     it('commits the business change, the outbox event and its audit row together', async () => {
       const entry = roleUpdated();
       const { branchId, event } = await withTenant(tenantA, async (tx) => {
