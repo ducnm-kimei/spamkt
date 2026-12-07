@@ -2193,7 +2193,7 @@ erDiagram
 | `version` | int not null default 1 | = | khóa lạc quan |
 | `updated_by` | uuid not null | = | FK → `users` |
 
-Sender chỉ dùng cho mã xác minh (thông báo lịch theo A15), chọn từ account sẵn có, không tạo account mới. Server kiểm lại trạng thái khi lưu và khi gửi; sender rớt/hết quota dùng phản hồi trung tính, mã quầy, trạng thái "Chưa báo khách". Lookup cache theo tenant/account/SĐT, UID kèm account, ≤ 10 lookup/giờ/account; gửi qua queue per-account dưới chat tay. Không thêm loại kênh, hội thoại hay route tin nhắn app; `CHANNEL_KINDS` và `channel-account.repository.test.ts:134` giữ nguyên.
+Sender chỉ dùng cho mã xác minh (thông báo lịch theo A15), chọn từ account sẵn có, không tạo account mới. Server kiểm lại trạng thái khi lưu và khi gửi; sender rớt/hết quota dùng phản hồi trung tính, mã quầy, trạng thái "Chưa báo khách". Lookup cache theo tenant/account/SĐT, UID kèm account, ≤ 30 lookup/giờ/account; gửi qua queue per-account dưới chat tay. Không thêm loại kênh, hội thoại hay route tin nhắn app; `CHANNEL_KINDS` và `channel-account.repository.test.ts:134` giữ nguyên.
 
 ### `portal_branches` (S10-03)
 

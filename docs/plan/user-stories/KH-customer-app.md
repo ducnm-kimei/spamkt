@@ -76,7 +76,7 @@ Quy ước chung:
 
 **Tiêu chí nghiệm thu**
 - [ ] Given SĐT đúng cú pháp When `auth/start` với purpose `register|reset` Then cùng 202/body, thời gian trung tính dù có/không CRM/account/Zalo hoặc hết quota; việc nền bất đồng bộ, sai cú pháp → 422.
-- [ ] Rate limit HMAC theo SĐT/IP/tenant trước lookup/gửi; lookup ≤ 10/giờ/account, cache tenant/account/SĐT, UID kèm account. Sender Owner chọn ở US02 gửi qua queue per-account dưới chat tay; FakeChannel xác nhận không cần hội thoại có sẵn.
+- [ ] Rate limit HMAC theo SĐT/IP/tenant trước lookup/gửi; lookup ≤ 30/giờ/account, cache tenant/account/SĐT, UID kèm account. Sender Owner chọn ở US02 gửi qua queue per-account dưới chat tay; FakeChannel xác nhận không cần hội thoại có sẵn.
 - [ ] Mã từ xa 6 số mặc định 5 phút/5 lần sai/resend 60 giây; đúng mới tiêu mã nguyên tử, cấp ticket ngắn hạn một lần bound tenant/SĐT/purpose. Mã lưu HMAC, ticket lưu digest; sai/hết hạn/đã dùng/khác purpose bị từ chối thống nhất.
 - [ ] Ticket `register` mới mở form họ tên, mật khẩu Argon2id, đồng ý điều khoản; lưu thời điểm + phiên bản điều khoản.
 - [ ] Mã đúng là đủ: tự liên kết hồ sơ theo SĐT, rồi theo Zalo ID trên tài khoản gửi, không có thì tạo mới (cùng transaction); không hỏi ngày sinh, không ghi đè tên hồ sơ có sẵn.

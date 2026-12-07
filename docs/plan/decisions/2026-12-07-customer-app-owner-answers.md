@@ -22,13 +22,16 @@ Chủ dự án trả lời trong hội thoại ngày 07/12 sau khi rà plan. Khi
 | A14 | Ai nhắn khách | Sale và KTV của cơ sở không được dùng Zalo đó thì không nhắn được; trong cơ sở được dùng, theo quyền hiện có (`assigned`, hàng chờ). Chủ sở hữu, Quản lý, Bác sỹ theo brief §5. Thay câu "chỉ nhân viên được giao nhắn được" của Q-27 (4) ở phần Chủ sở hữu/Quản lý/Bác sỹ. |
 | A15 | Cơ sở dùng Zalo nào | Chủ sở hữu cài cho từng cơ sở **danh sách Zalo được dùng** (n–n). Nhân viên thấy hội thoại của Zalo mà cơ sở mình được dùng, trong phạm vi quyền; trả lời đi đúng Zalo của hội thoại. Tin tự động (xác nhận, nhắc lịch) đi qua Zalo khách chat gần nhất trong danh sách của cơ sở có lịch; chưa chat thì Zalo mặc định của cơ sở. Mã xác thực app vẫn qua tài khoản ở A2. |
 
+| A16 | Hạn mức Zalo mỗi tài khoản | Tra SĐT **30 lượt/giờ** (chủ dự án cho biết Zalo chặn cứng ở 40). Gửi tin chỉ giãn cách: **tối thiểu 2 giây + ngẫu nhiên tới 1 giây**; **bỏ trần theo giờ và theo ngày** cho mọi loại tin, kể cả campaign. Chat tay vẫn ưu tiên. Giữ khung giờ, tần suất mỗi khách, opt-out, bỏ khách đang chat, tự tạm dừng khi lỗi, hạn mức khách chưa kết bạn (3/giờ, 25/ngày). Đổi bất biến 6 khi code (S15-13). |
+| A17 | Gộp khách theo `globalId` | Trong cùng một spa, cùng `globalId` là cùng một hồ sơ, kể cả khi chưa biết SĐT. `uid` vẫn lưu theo từng tài khoản để gửi. Không lấy được `globalId` thì không đoán. Cơ sở: phép thử 07/12 (`docs/research/zca-spike/REPORT.md` mục 7). Đổi bất biến 5 khi code (S15-14). |
+
 ## Phạm vi S15 (đầu vào cho task thiết kế)
 
 - Bảng nối tài khoản Zalo – cơ sở (n–n, A15), Zalo mặc định mỗi cơ sở, màn cài đặt chỉ Chủ sở hữu. Một Zalo một phiên, một hàng đợi gửi (Q-27 phương án (a)). Hội thoại Zalo chung không thuộc cơ sở nào; Chủ sở hữu/Quản lý xem tất cả; Sale của mọi cơ sở dùng chung thấy hàng chờ (**diễn giải** theo A8, chủ dự án không phản đối).
 - `channel.connect` thêm cho role hệ thống Quản lý (Q-27 (3)); gỡ Zalo đang dùng chung chỉ Chủ sở hữu (**diễn giải**, chủ dự án không phản đối). Sửa bất biến 3 trong `CLAUDE.md`, skill `zalo-channel`, `permissions.md` cùng PR code.
 - Quyền Quản lý theo A12, campaign theo A13.
 - Bỏ `customers.primary_branch_id`; định nghĩa lại phạm vi `customer.view`/`customer.edit`/tạo lịch, campaign, nhập/xuất, báo cáo đang dựa vào cột này.
-- Mỗi cơ sở một Zalo: đọc SĐT Zalo trả cho bạn bè/người trong danh bạ để nối vào hồ sơ có sẵn thay vì tạo mới. Người lạ: kiểm chứng `globalId` bằng **hai tài khoản Zalo thử nghiệm** (Q-07). Chưa đạt thì không gộp theo Zalo ID giữa hai tài khoản (bất biến 5), gộp theo SĐT.
+- Mỗi cơ sở một Zalo: nối hồ sơ theo SĐT Zalo trả (S15-09) và theo `globalId` (A17, S15-14).
 - Giới hạn cơ sở: Q-27 ghi mỗi gói một cơ sở cho tới khi làm xong, nhưng migration `0013` đặt gói dùng thử 2 cơ sở; task thiết kế phải đối chiếu.
 
 ## Diễn giải kỹ thuật (chủ dự án chưa chốt thành quyết định riêng)
@@ -42,8 +45,9 @@ Chủ dự án trả lời trong hội thoại ngày 07/12 sau khi rà plan. Khi
 - Nhân viên sửa SĐT vì trước đó nhập nhầm số của người khác, và người đó đã đăng ký: họ vẫn đăng nhập và xem được hồ sơ (A11, V1 không có gỡ liên kết). "Đăng xuất app khách" không chặn đăng nhập lại.
 - Số đổi chủ, dùng chung, hoặc nhân viên nhập sai SĐT: người xác minh được số đó thấy hồ sơ cũ, kể cả dữ liệu da nếu hồ sơ đã đồng ý lưu (người đó tự bấm đồng ý xem). V1 không có gỡ liên kết.
 - Người cầm điện thoại của Zalo gửi mã đọc được mã, nên có thể đặt lại mật khẩu khách.
-- Người lạ chưa biết SĐT vẫn có thể có hai hồ sơ nếu nhắn hai Zalo khác nhau, tới khi Q-07 đạt.
+- Gộp theo `globalId` mới thử một người trên hai tài khoản; gộp nhầm sẽ trộn dữ liệu hai khách. Phải thử thêm người trước khi bật.
+- Không còn trần gửi theo giờ/ngày (A16): campaign lớn có thể làm Zalo bị khóa; tốc độ an toàn chưa đo (Q-01).
 
 ## Việc trước S11
 
-Chủ dự án chuẩn bị tài khoản Zalo thử nghiệm và số chưa kết bạn để thử gửi mã; tài khoản thứ hai cho Q-07.
+Thử gửi mã tới số chưa kết bạn đã chạy một lần ngày 07/12 (tin tới và người nhận trả lời); chưa thử người chặn tin lạ.
