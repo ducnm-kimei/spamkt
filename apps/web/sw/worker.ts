@@ -1,4 +1,4 @@
-// Staff worker leaves every /khach* request to the customer app (ADR 0002 §2).
+// Staff worker leaves /khach and /khach/* to the customer app; /khach-hang stays with staff.
 // Service worker (S0-11e), bundled with local Workbox by tooling/build-sw.mjs; served at /sw.js.
 // Ports web-push-wsm/ref/sw.js. Precaches the public shell only (install never waits on app chunks);
 // /_next/static is cached on use (production); never HTML, RSC or API. A page navigation (GET)
@@ -67,7 +67,7 @@ export const PUSH_BODY_MAX = 160;
 export const GENERIC_PUSH_TITLE = 'spamkt';
 export const GENERIC_PUSH_BODY = 'Bạn có thông báo mới';
 export const OFFLINE_URL = '/offline.html';
-export const CUSTOMER_APP = /^\/khach/;
+export const CUSTOMER_APP = /^\/khach(?:\/|$)/;
 /** GET navigations outside the app shell, including public booking: network only, no offline page. */
 export const NON_PAGE =
   /^\/(?:api(?:\/|$)|dat-lich(?:\/|$)|healthz$|readyz$|sw\.js$|dist\/|_next\/)/;
@@ -127,6 +127,7 @@ export interface NotificationClickLike extends Extendable {
   readonly notification: { readonly data: unknown; close(): void };
 }
 export interface WindowClientLike {
+  readonly url: string;
   readonly focused: boolean;
   readonly visibilityState: string;
   focus(): Promise<WindowClientLike>;
@@ -253,11 +254,12 @@ export function clickTarget(data: unknown, origin: string): string {
   return url.href;
 }
 
-// navigate() needs a window this worker controls: take one (focused, else visible, else any), focus
+// navigate() needs a staff window this worker controls: take one (focused, else visible, else any), focus
 // it while the click allows, then navigate. No controlled window (none, or only uncontrolled ones
 // such as after Shift+Reload) or a failed step: open the target in a new window.
 async function openTarget(scope: WorkerScope, url: string): Promise<void> {
-  const windows = await scope.clients.matchAll({ type: 'window', includeUncontrolled: false });
+  const controlled = await scope.clients.matchAll({ type: 'window', includeUncontrolled: false });
+  const windows = controlled.filter((client) => !CUSTOMER_APP.test(new URL(client.url).pathname));
   const client =
     windows.find((c) => c.focused) ??
     windows.find((c) => c.visibilityState === 'visible') ??
@@ -301,8 +303,7 @@ export function installWorker(scope: WorkerScope, manifest: Manifest, cacheStati
   // Content-hashed or build-id URLs: a cached copy is always right. Off in dev (same URL, new code).
   if (cacheStatic) {
     registerRoute(
-      ({ url, sameOrigin }) =>
-        sameOrigin && url.pathname.startsWith('/_next/static/') && !CUSTOMER_APP.test(url.pathname),
+      ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/_next/static/'),
       new CacheFirst({
         cacheName: STATIC_CACHE,
         plugins: [new ExpirationPlugin(STATIC_EXPIRATION)],

@@ -126,10 +126,11 @@ type FakeWindow = WindowClientLike & {
 /** A window of this origin (matchAll never returns others); `id` names it in the tests. */
 function windowClient(
   id: string,
-  state: Partial<Pick<WindowClientLike, 'focused' | 'visibilityState'>> = {},
+  state: Partial<Pick<WindowClientLike, 'focused' | 'visibilityState'>> & { url?: string } = {},
 ) {
   const client: FakeWindow = {
     id,
+    url: `${ORIGIN}/`,
     focused: false,
     visibilityState: 'hidden',
     ...state,
@@ -178,8 +179,15 @@ describe('caching and lifecycle', () => {
       expect(at('navigate', path)).toBe(true);
     }
     expect(at('navigate', '/chat/1', 'POST')).toBe(false); // a form submission is never replayed
-    for (const path of ['/khach', '/khach/', '/khach/lich-hen', '/khachxyz']) {
+    for (const path of ['/khach', '/khach/', '/khach/lich-hen']) {
       expect(at('navigate', path)).toBe(false);
+    }
+    for (const path of [
+      '/khach-hang',
+      '/khach-hang/0190a0b0-0000-7000-8000-000000000001',
+      '/khachxyz',
+    ]) {
+      expect(at('navigate', path)).toBe(true);
     }
     for (const [mode, path] of [
       ['cors', '/api/customers'],
@@ -658,6 +666,38 @@ describe('notificationclick', () => {
       expect(scope.clients.openWindow).not.toHaveBeenCalled();
     },
   );
+
+  it.each(['/khach', '/khach/', '/khach/lich-hen'])(
+    'leaves a customer-only window at %s untouched and opens a staff window',
+    async (path) => {
+      const customer = windowClient('customer', {
+        url: `${ORIGIN}${path}`,
+        focused: true,
+        visibilityState: 'visible',
+      });
+      scope.clients.matchAll.mockResolvedValue([customer]);
+      await click({ kind: 'diagnostic', id: ID });
+      expect(customer.focus).not.toHaveBeenCalled();
+      expect(customer.navigate).not.toHaveBeenCalled();
+      expect(scope.clients.openWindow.mock.calls).toEqual([[diagnostic]]);
+    },
+  );
+
+  it('selects a staff Customers window even beside a focused customer window', async () => {
+    const customer = windowClient('customer', {
+      url: `${ORIGIN}/khach/`,
+      focused: true,
+      visibilityState: 'visible',
+    });
+    const staff = windowClient('staff', { url: `${ORIGIN}/khach-hang` });
+    scope.clients.matchAll.mockResolvedValue([customer, staff]);
+    await click({ kind: 'diagnostic', id: ID });
+    expect(customer.focus).not.toHaveBeenCalled();
+    expect(customer.navigate).not.toHaveBeenCalled();
+    expect(staff.focus).toHaveBeenCalledOnce();
+    expect(staff.navigate.mock.calls).toEqual([[diagnostic]]);
+    expect(scope.clients.openWindow).not.toHaveBeenCalled();
+  });
 
   it('every whitelisted kind has its own click path; a kind without one opens /', async () => {
     expect([...worker.CLICK_PATHS.keys()]).toEqual([...worker.PUSH_KINDS]);
