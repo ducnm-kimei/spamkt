@@ -5850,3 +5850,134 @@ export const stockMovements = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// S10-03a, migration 0087: publication is separate from the internal branch/service catalogs.
+export const portalSettings = pgTable(
+  'portal_settings',
+  {
+    tenantId: uuid('tenant_id').primaryKey(),
+    enabled: boolean('enabled').notNull().default(false),
+    displayName: text('display_name').notNull(),
+    intro: text('intro'),
+    primaryColor: text('primary_color').notNull().default('#b6457f'),
+    logoKey: text('logo_key'),
+    coverKey: text('cover_key'),
+    showPrices: boolean('show_prices').notNull().default(false),
+    senderChannelAccountId: uuid('sender_channel_account_id'),
+    visitReminderText: text('visit_reminder_text'),
+    consentTextVersion: text('consent_text_version'),
+    termsVersion: text('terms_version'),
+    clinicalDefaultPhotosVisible: boolean('clinical_default_photos_visible')
+      .notNull()
+      .default(true),
+    clinicalDefaultNotesVisible: boolean('clinical_default_notes_visible').notNull().default(false),
+    version: integer('version').notNull().default(1),
+    updatedBy: uuid('updated_by').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'portal_settings_sender_fk',
+      columns: [t.tenantId, t.senderChannelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'portal_settings_updated_by_fk',
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check(
+      'portal_settings_display_name_length',
+      sql`char_length(${t.displayName}) BETWEEN 1 AND 80`,
+    ),
+    check('portal_settings_intro_length', sql`char_length(${t.intro}) <= 1000`),
+    check('portal_settings_primary_color_format', sql`${t.primaryColor} ~ '^#[0-9a-f]{6}$'`),
+    check(
+      'portal_settings_logo_key_prefix',
+      sql`${t.logoKey} ~ ('^tenants/' || ${t.tenantId}::text || ${sql.raw(String.raw`'/portal/[0-9a-f-]{36}\.(png|jpg|webp)$'`)})`,
+    ),
+    check(
+      'portal_settings_cover_key_prefix',
+      sql`${t.coverKey} ~ ('^tenants/' || ${t.tenantId}::text || ${sql.raw(String.raw`'/portal/[0-9a-f-]{36}\.(png|jpg|webp)$'`)})`,
+    ),
+    check('portal_settings_visit_reminder_length', sql`char_length(${t.visitReminderText}) <= 300`),
+    check(
+      'portal_settings_consent_text_version_length',
+      sql`char_length(${t.consentTextVersion}) BETWEEN 1 AND 50`,
+    ),
+    check(
+      'portal_settings_terms_version_length',
+      sql`char_length(${t.termsVersion}) BETWEEN 1 AND 50`,
+    ),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const portalBranches = pgTable(
+  'portal_branches',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    published: boolean('published').notNull().default(false),
+    publicPhoneE164: text('public_phone_e164'),
+    zaloUrl: text('zalo_url'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    version: integer('version').notNull().default(1),
+    updatedBy: uuid('updated_by').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ name: 'portal_branches_pkey', columns: [t.tenantId, t.branchId] }),
+    foreignKey({
+      name: 'portal_branches_branch_fk',
+      columns: [t.tenantId, t.branchId],
+      foreignColumns: [branches.tenantId, branches.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'portal_branches_updated_by_fk',
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check(
+      'portal_branches_phone_e164_format',
+      sql`${t.publicPhoneE164} ~ ${sql.raw(`'${E164_PHONE}'`)}`,
+    ),
+    check(
+      'portal_branches_zalo_url_format',
+      sql`${t.zaloUrl} ~ ${sql.raw(String.raw`'^https://zalo\.me/[^[:space:]]+$'`)} AND char_length(${t.zaloUrl}) <= 200`,
+    ),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const portalServices = pgTable(
+  'portal_services',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    serviceId: uuid('service_id').notNull(),
+    published: boolean('published').notNull().default(false),
+    publicDescription: text('public_description'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    version: integer('version').notNull().default(1),
+    updatedBy: uuid('updated_by').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ name: 'portal_services_pkey', columns: [t.tenantId, t.serviceId] }),
+    foreignKey({
+      name: 'portal_services_service_fk',
+      columns: [t.tenantId, t.serviceId],
+      foreignColumns: [services.tenantId, services.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'portal_services_updated_by_fk',
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check(
+      'portal_services_public_description_length',
+      sql`char_length(${t.publicDescription}) <= 1000`,
+    ),
+    tenantIsolation(),
+  ],
+).enableRLS();
