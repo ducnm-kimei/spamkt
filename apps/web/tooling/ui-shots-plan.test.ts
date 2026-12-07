@@ -103,6 +103,31 @@ const inventoryRoutes = [
 const inventoryRouteIds = inventoryRoutes.map(([id]) => id).join(',');
 
 describe('ui-shots planner', () => {
+  it.each([
+    ['kho-san-pham', '/kho/san-pham', []],
+    ['kho-ton', '/kho/ton', [{ side: 'demo', role: 'button', name: '^Tồn kho' }]],
+    ['kho-phieu', '/kho/phieu', [{ side: 'demo', role: 'button', name: '^Phiếu kho' }]],
+  ] as const)('registers the inventory list route %s', (id, productPath, steps) => {
+    const route = routes.find((item) => item.id === id);
+    expect(route).toMatchObject({
+      productPath,
+      demoHash: '#/inventory',
+      auth: 'tenant',
+      fixture: 'settings',
+    });
+    expect(route?.steps).toEqual(steps);
+  });
+
+  it('plans 12 product and 12 demo inventory list shots without skips', () => {
+    const shots = planShots(
+      parseArgs(['--routes', 'kho-san-pham,kho-ton,kho-phieu', '--require-auth'], credentials),
+    );
+    expect(shots).toHaveLength(24);
+    expect(shots.filter(({ side }) => side === 'product')).toHaveLength(12);
+    expect(shots.filter(({ side }) => side === 'demo')).toHaveLength(12);
+    expect(shots.every((shot) => !shot.skipped)).toBe(true);
+  });
+
   it.each(inventoryRoutes)(
     'registers Group V %s with exact path, query and opening sequence',
     (id, productPath, steps, demoHash) => {
@@ -206,7 +231,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(452); // Group V's 444 shots + 4 appointment materials shots (S8-17b2) + 4 My Schedule materials shots.
+    expect(shots).toHaveLength(476); // Group V's 444 shots + 4 appointment materials shots (S8-17b2) + 4 My Schedule materials shots; S8-18a: +24.
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -564,6 +589,9 @@ describe('ui-shots planner', () => {
           'inbox-panel',
           'inbox-appointments',
           'cai-dat-dat-lich',
+          'kho-san-pham',
+          'kho-ton',
+          'kho-phieu',
           'kho-dinh-muc',
           'kho-dinh-muc-sua',
           'kho-don-dat-hang',
