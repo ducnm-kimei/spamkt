@@ -103,6 +103,46 @@ const inventoryRoutes = [
 const inventoryRouteIds = inventoryRoutes.map(([id]) => id).join(',');
 
 describe('ui-shots planner', () => {
+  const customerAppRoutes = [
+    ['khach-trang-chu', '/khach/'],
+    ['khach-lieu-trinh', '/khach/lieu-trinh'],
+    ['khach-lich-hen', '/khach/lich-hen'],
+    ['khach-tai-khoan', '/khach/tai-khoan'],
+  ] as const;
+
+  it.each(customerAppRoutes)('registers the public customer app route %s', (id, productPath) => {
+    const route = routes.find((item) => item.id === id);
+    expect(route).toMatchObject({
+      productPath,
+      demoHash: null,
+      auth: 'none',
+      note: 'app khách, đối chiếu mockup.html bằng mắt',
+    });
+    expect(route?.productPath.startsWith('/khach/')).toBe(true);
+  });
+
+  it('plans 16 customer app product shots without credentials or demo shots', () => {
+    const options = parseArgs(
+      [
+        '--routes',
+        customerAppRoutes.map(([id]) => id).join(','),
+        '--widths',
+        '390,1280',
+        '--modes',
+        'light,dark',
+        '--only',
+        'product',
+        '--require-auth',
+      ],
+      {},
+    );
+    const shots = planShots(options);
+    expect(shots).toHaveLength(16);
+    expect(shots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
+    expect(new Set(shots.map(({ file }) => file)).size).toBe(16);
+    expect(planShots({ ...options, only: 'demo' })).toEqual([]);
+  });
+
   it.each([
     ['kho-san-pham', '/kho/san-pham', []],
     ['kho-ton', '/kho/ton', [{ side: 'demo', role: 'button', name: '^Tồn kho' }]],
@@ -231,7 +271,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(476); // Group V's 444 shots + 4 appointment materials shots (S8-17b2) + 4 My Schedule materials shots; S8-18a: +24.
+    expect(shots).toHaveLength(492); // Previous 476 shots + 16 public customer app shots (S10-01c).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',

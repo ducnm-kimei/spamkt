@@ -18,6 +18,7 @@
   },
   "notFound": {
     "title": "Không tìm thấy trang",
+    "body": "Trang bạn mở không có hoặc đã đổi.",
     "back": "Về Trang chủ"
   }
 }
