@@ -2212,7 +2212,7 @@ PK `(tenant_id, service_id)`, FK → `services`. Cột: `published bool not null
 | `customer_id` | uuid not null | FK `(tenant_id, customer_id)` → `customers(tenant_id, id)` |
 | `terms_accepted_at`, `terms_version` | timestamptz not null, text not null | đồng ý điều khoản (A6), bất biến |
 
-Index `(tenant_id, customer_id)`. Liên kết theo A1: hồ sơ giữ SĐT đã xác minh → hồ sơ có `zalo_uid` lookup trả về trên tài khoản gửi → tạo customer nguồn `customer_app` + identity; cùng transaction với account, xử lý đồng thời dưới khóa/unique. SĐT không hợp lệ bị từ chối; không ghi đè account đã có. V1 không có nhân viên gỡ liên kết.
+Index `(tenant_id, customer_id)`. Liên kết theo A1/A17: hồ sơ giữ SĐT đã xác minh → hồ sơ có `zalo_uid` lookup trả trên tài khoản gửi → hồ sơ cùng `globalId` đã xác minh trong tenant (hợp đồng S15-14) → tạo customer nguồn `customer_app` + identities; thêm định danh thiếu, account và tiêu ticket cùng transaction, xử lý đồng thời bằng cùng cơ chế khóa/unique với tin vào. Các định danh đã có phải trỏ cùng hồ sơ giữ lại (`merged_into_id`); xung đột không tự gộp/ghi đè/cấp phiên. SĐT không hợp lệ bị từ chối; không ghi đè account đã có. V1 không có nhân viên gỡ liên kết.
 
 
 ### `customer_credentials` (S11-02)
@@ -2226,13 +2226,14 @@ PK `(tenant_id, customer_account_id)`, FK → `customer_accounts(tenant_id, id)`
 | `phone_enc`, `phone_bidx`, `key_version` | bytea, bytea, int not null | SĐT đích mã hóa + tenant blind index; reset lấy SĐT account tại server |
 | `purpose`, `source` | text not null | CHECK `register\|reset`, `remote\|counter`; bất biến |
 | `issued_by`, `sender_channel_account_id` | uuid null | FK tenant-leading → `users`, `channel_accounts`; remote cần sender, issuer null; counter cần issuer đã kiểm quyền, sender null (CHECK) |
+| `lookup_uid`, `lookup_global_id` | text null | kết quả server nhận từ lookup remote đã kiểm, UID bound sender; globalId có thể thiếu, không lấy từ client; counter null; bindings bất biến, không trả qua DTO/log |
 | `customer_account_id`, `customer_id` | uuid null | FK tenant-leading → account/CRM; reset bắt buộc account; counter bắt buộc customer; service kiểm SĐT/ngữ cảnh khớp, không bỏ qua liên kết |
 | `code_digest`, `digest_key_version` | bytea, int not null | HMAC keyed của mã + tenant/id/SĐT/purpose/source/bindings; không hash trần mã 6 số |
 | `expires_at`, `resend_after` | timestamptz not null | remote mặc định 5 phút/60 giây; counter 15 phút; CHECK hạn theo source |
 | `failed_count` | int not null default 0 | CHECK 0–5; 5 sai → invalidated; quota theo IP/SĐT/tenant trước lookup |
 | `consumed_at`, `invalidated_at` | timestamptz null | trigger giữ trạng thái kết thúc không đảo, không gia hạn/đặt lại failures; cấp lại vô hiệu mã/proof cũ cùng bindings |
 
-Index mã `(tenant_id, phone_bidx, purpose, created_at desc)`; unique `(tenant_id, id, purpose, phone_bidx)`. Ticket có `verification_code_id`, `purpose`, `phone_bidx` not null, FK `(tenant_id, verification_code_id, purpose, phone_bidx)` → mã; kế thừa source/issuer/sender/account/customer bindings bất biến từ mã. `token_digest bytea not null` unique `(tenant_id, token_digest)` (secret ngẫu nhiên ≥ 32 byte), `expires_at` ngắn hạn, `consumed_at`, `invalidated_at` giữ vĩnh viễn khi đã đặt. Verify tiêu mã và tạo tối đa một ticket (`UNIQUE (tenant_id, verification_code_id)`) cùng transaction; register/reset tiêu ticket đúng purpose nguyên tử cùng thay đổi account/credentials/phiên. Code/ticket hết hạn, dùng rồi, vô hiệu hoặc account bị thu hồi ngữ cảnh không được replay.
+Index mã `(tenant_id, phone_bidx, purpose, created_at desc)`; unique `(tenant_id, id, purpose, phone_bidx)`. Ticket có `verification_code_id`, `purpose`, `phone_bidx` not null, FK `(tenant_id, verification_code_id, purpose, phone_bidx)` → mã; kế thừa source/issuer/sender/account/customer và tuple lookup UID/globalId bất biến từ mã (đọc qua mã tại server, không tạo kho định danh riêng). HMAC mã bao gồm các bindings này. `token_digest bytea not null` unique `(tenant_id, token_digest)` (secret ngẫu nhiên ≥ 32 byte), `expires_at` ngắn hạn, `consumed_at`, `invalidated_at` giữ vĩnh viễn khi đã đặt. Verify tiêu mã và tạo tối đa một ticket (`UNIQUE (tenant_id, verification_code_id)`) cùng transaction; register/reset tiêu ticket đúng purpose nguyên tử cùng thay đổi account/credentials/phiên. Code/ticket hết hạn, dùng rồi, vô hiệu hoặc account bị thu hồi ngữ cảnh không được replay.
 
 **Không lưu mã/ticket bản rõ** trong DB, message bền, outbox, log, audit, history, preview hoặc echo (kể cả echo đến trước kết quả gửi). Queue dùng đường chuyển secret tạm thời được bảo vệ riêng, không persistence tin hội thoại thường; audit/outbox chỉ id + enum. Proof sai/trùng/hết hạn trả lỗi thống nhất, không lộ CRM; `/auth/start` luôn 202 cùng body cho số đúng cú pháp, kể cả hết quota/không có account/Zalo.
 

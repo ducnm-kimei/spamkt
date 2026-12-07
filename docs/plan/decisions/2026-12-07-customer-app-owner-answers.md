@@ -21,7 +21,6 @@ Chủ dự án trả lời trong hội thoại ngày 07/12 sau khi rà plan. Khi
 | A13 | Campaign | Quản lý gửi được cho **toàn bộ khách trong spa**. Quy tắc bảo vệ và hạn mức theo tài khoản giữ nguyên; mỗi Zalo chỉ gửi cho khách đã có hội thoại với nó. **Diễn giải:** Quản lý chọn được mọi Zalo; mỗi khách nhận tối đa một lần mỗi campaign, qua Zalo khách chat gần nhất. |
 | A14 | Ai nhắn khách | Sale và KTV của cơ sở không được dùng Zalo đó thì không nhắn được; trong cơ sở được dùng, theo quyền hiện có (`assigned`, hàng chờ). Chủ sở hữu, Quản lý, Bác sỹ theo brief §5. Thay câu "chỉ nhân viên được giao nhắn được" của Q-27 (4) ở phần Chủ sở hữu/Quản lý/Bác sỹ. |
 | A15 | Cơ sở dùng Zalo nào | Chủ sở hữu cài cho từng cơ sở **danh sách Zalo được dùng** (n–n). Nhân viên thấy hội thoại của Zalo mà cơ sở mình được dùng, trong phạm vi quyền; trả lời đi đúng Zalo của hội thoại. Tin tự động (xác nhận, nhắc lịch) đi qua Zalo khách chat gần nhất trong danh sách của cơ sở có lịch; chưa chat thì Zalo mặc định của cơ sở. Mã xác thực app vẫn qua tài khoản ở A2. |
-
 | A16 | Hạn mức Zalo mỗi tài khoản | Tra SĐT **30 lượt/giờ** (chủ dự án cho biết Zalo chặn cứng ở 40). Gửi tin chỉ giãn cách: **tối thiểu 2 giây + ngẫu nhiên tới 1 giây**; **bỏ trần theo giờ và theo ngày** cho mọi loại tin, kể cả campaign. Chat tay vẫn ưu tiên. Giữ khung giờ, tần suất mỗi khách, opt-out, bỏ khách đang chat, tự tạm dừng khi lỗi, hạn mức khách chưa kết bạn (3/giờ, 25/ngày). Đổi bất biến 6 khi code (S15-13). |
 | A17 | Gộp khách theo `globalId` | Trong cùng một spa, cùng `globalId` là cùng một hồ sơ, kể cả khi chưa biết SĐT. `uid` vẫn lưu theo từng tài khoản để gửi. Không lấy được `globalId` thì không đoán. Cơ sở: phép thử 07/12 (`docs/research/zca-spike/REPORT.md` mục 7). Đổi bất biến 5 khi code (S15-14). |
 
@@ -36,7 +35,8 @@ Chủ dự án trả lời trong hội thoại ngày 07/12 sau khi rà plan. Khi
 
 ## Diễn giải kỹ thuật (chủ dự án chưa chốt thành quyết định riêng)
 
-- **Liên kết bằng Zalo ID khi hồ sơ chưa có SĐT** (bổ sung A1): hồ sơ tạo từ chat thường không có SĐT, nên sau khi không thấy theo SĐT thì dò `zalo_uid` mà lookup trả về **trên đúng tài khoản gửi**. Đã nêu trong hội thoại, không có phản đối.
+- **Liên kết khi hồ sơ chưa có SĐT** (bổ sung A1/A17): sau SĐT, dò `zalo_uid` trên đúng tài khoản gửi, rồi `globalId` từ kết quả lookup đã xác minh trong cùng tenant trước khi tạo mới. Proof giữ tuple tenant/account/UID/globalId ở server; không nhận định danh do client khai. Các định danh trỏ tới hồ sơ khác nhau thì không tự gộp/ghi đè; trả lỗi trung tính ở app để nhân viên/hỗ trợ xử lý.
+- **Tra hồ sơ lỗi hoặc thiếu `globalId`**: vẫn lưu và xử lý tin theo UID/tài khoản; lưu việc tra lại bền, có backoff/hạn mức. Tra lại thành công bổ sung định danh còn thiếu; nếu đã phát sinh hai hồ sơ thì giữ riêng và báo xung đột cho nhân viên có quyền, không âm thầm chuyển hội thoại/dữ liệu. Luồng gộp hiện tại cần bằng chứng cùng SĐT; cặp chỉ trùng globalId chưa có SĐT cần hỗ trợ kỹ thuật, không coi đã có màn gộp cho trường hợp này. Đây là giới hạn an toàn của V1; không thêm công cụ dọn dữ liệu cũ (A10).
 - **Che mã ở gateway**: gateway thay 6 chữ số của tin mã tự gửi **trước** khi ghi hàng đợi bền. Đây là sửa nội dung sự kiện thô có chủ đích; sự kiện vẫn được ghi (bất biến 4). S11-04 cần `zalo-reviewer`.
 - Sender ở A2 chỉ gửi mã; thông báo lịch theo A15 (thay U7/U13 ở điểm dùng chung một tài khoản).
 
@@ -46,7 +46,7 @@ Chủ dự án trả lời trong hội thoại ngày 07/12 sau khi rà plan. Khi
 - Số đổi chủ, dùng chung, hoặc nhân viên nhập sai SĐT: người xác minh được số đó thấy hồ sơ cũ, kể cả dữ liệu da nếu hồ sơ đã đồng ý lưu (người đó tự bấm đồng ý xem). V1 không có gỡ liên kết.
 - Người cầm điện thoại của Zalo gửi mã đọc được mã, nên có thể đặt lại mật khẩu khách.
 - Gộp theo `globalId` mới thử ba người trên một cặp tài khoản trong một ngày; Zalo đổi cách cấp mã thì gộp nhầm sẽ trộn dữ liệu hai khách.
-- Không còn trần gửi theo giờ/ngày (A16): campaign lớn có thể làm Zalo bị khóa; tốc độ an toàn chưa đo (Q-01).
+- Sau khi S15-13 triển khai A16, không còn trần gửi chung theo giờ/ngày; campaign lớn có thể làm Zalo bị khóa, tốc độ an toàn chưa đo (Q-01). Hạn mức khách chưa kết bạn vẫn giữ; Q-49 (b) hiện coi mọi khách campaign là chưa rõ quan hệ.
 
 ## Việc trước S11
 

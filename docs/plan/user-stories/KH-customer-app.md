@@ -76,10 +76,10 @@ Quy ước chung:
 
 **Tiêu chí nghiệm thu**
 - [ ] Given SĐT đúng cú pháp When `auth/start` với purpose `register|reset` Then cùng 202/body, thời gian trung tính dù có/không CRM/account/Zalo hoặc hết quota; việc nền bất đồng bộ, sai cú pháp → 422.
-- [ ] Rate limit HMAC theo SĐT/IP/tenant trước lookup/gửi; lookup ≤ 30/giờ/account, cache tenant/account/SĐT, UID kèm account. Sender Owner chọn ở US02 gửi qua queue per-account dưới chat tay; FakeChannel xác nhận không cần hội thoại có sẵn.
+- [ ] Rate limit HMAC theo SĐT/IP/tenant trước lookup/gửi; lookup ≤ 30/giờ/account (A16), cache tenant/account/SĐT, proof server giữ UID kèm account và globalId khi có. Sender Owner chọn ở US02 gửi qua queue per-account dưới chat tay; FakeChannel xác nhận không cần hội thoại có sẵn.
 - [ ] Mã từ xa 6 số mặc định 5 phút/5 lần sai/resend 60 giây; đúng mới tiêu mã nguyên tử, cấp ticket ngắn hạn một lần bound tenant/SĐT/purpose. Mã lưu HMAC, ticket lưu digest; sai/hết hạn/đã dùng/khác purpose bị từ chối thống nhất.
 - [ ] Ticket `register` mới mở form họ tên, mật khẩu Argon2id, đồng ý điều khoản; lưu thời điểm + phiên bản điều khoản.
-- [ ] Mã đúng là đủ: tự liên kết hồ sơ theo SĐT, rồi theo Zalo ID trên tài khoản gửi, không có thì tạo mới (cùng transaction); không hỏi ngày sinh, không ghi đè tên hồ sơ có sẵn.
+- [ ] Mã đúng là đủ: tự liên kết theo SĐT → Zalo UID trên tài khoản gửi → globalId cùng tenant từ proof → tạo mới; cùng transaction với account/tiêu proof. Đã chat account khác và globalId khớp không tạo trùng; thiếu globalId giữ nhánh SĐT/UID. Định danh xung đột không ghi đè/gộp/cấp phiên, lỗi trung tính; không hỏi ngày sinh, không ghi đè tên hồ sơ có sẵn.
 - [ ] Liên kết không thay thế hai đồng ý xem dữ liệu da; `customerId` từ client không mở hồ sơ nào. Gateway che mã trong echo trước khi ghi hàng đợi bền.
 - [ ] Login thường ngày dùng SĐT + mật khẩu, lỗi thống nhất/khóa tăng dần; cookie `spa_portal` HttpOnly/Secure/SameSite=Lax/Path `/api/portal`, hạn tuyệt đối 90 ngày; reset chỉ nhận ticket `reset`, đích account/SĐT từ server (US07).
 - [ ] Sender rớt/quota/không tìm thấy → hướng dẫn chung "Thử lại sau hoặc nhờ spa cấp mã tại quầy", không báo gửi thành công; không secret trong log/history/audit/echo/outbox (quy ước chung).

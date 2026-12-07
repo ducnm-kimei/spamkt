@@ -49,5 +49,5 @@ Chọn **3**.
 - Bộ nhớ: mỗi tiến trình con tốn RAM riêng (cần đo; ước tính vài chục MB/tài khoản) → giới hạn số tài khoản mỗi instance gateway theo đo đạc ở S2.
 - Thời gian phản hồi của tin trả lời từ điện thoại chỉ đo được theo tài khoản; báo cáo theo nhân viên tính tin gửi trong hệ thống.
 - Lịch sử chat chỉ có từ lúc kết nối; người lạ không có SĐT cho tới khi khách cung cấp.
-- Zalo ID luôn lưu kèm `channel_account_id`; chỉ gộp khách theo Zalo ID trong cùng tài khoản cho tới khi kiểm chứng `uid` giữa các tài khoản (Q-07). Nếu kiểm chứng `uid` dùng chung được thì cập nhật `CLAUDE.md` và skill `zalo-channel` trước khi dùng làm khóa gộp xuyên cơ sở.
+- `uid` luôn lưu kèm `channel_account_id`, không dùng để khớp xuyên tài khoản. **Kết quả Q-07 ngày 07/12/2026:** ba người trên hai tài khoản cho `uid` khác nhưng `globalId` giống theo từng người (spike mục 7); chủ dự án chốt [A17](../decisions/2026-12-07-customer-app-owner-answers.md). S15-14 mới triển khai định danh `globalId` trong cùng tenant và đổi bất biến 5/skill cùng code; trước đó giữ hành vi hiện tại. Thiếu ID không đoán; tra lỗi không chặn tin; các định danh trỏ khác hồ sơ thì không tự gộp/ghi đè.
 - Zalo OA/ZNS (Phase 2) là một adapter `MessagingChannel` khác, không cần tiến trình con.
