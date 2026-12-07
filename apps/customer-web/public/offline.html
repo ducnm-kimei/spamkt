@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="robots" content="noindex" />
+    <title>Mất kết nối · App khách hàng</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { margin: 0; font-family: system-ui, sans-serif; line-height: 1.5; }
+      main {
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 1rem;
+        max-width: 32rem;
+        min-height: 100dvh;
+        margin: 0 auto;
+        padding: max(3rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+          max(3rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+      }
+      h1 { margin: 0; font-size: 1.75rem; }
+      p { margin: 0; }
+      a {
+        align-self: flex-start;
+        padding: 0.75rem 1.25rem;
+        border: 1px solid;
+        border-radius: 0.5rem;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      a:focus-visible { outline: 3px solid; outline-offset: 2px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Bạn đang ngoại tuyến</h1>
+      <p>Lịch hẹn, liệu trình và đặt lịch cần có mạng. Kiểm tra kết nối rồi thử lại.</p>
+      <a href="">Thử lại</a>
+    </main>
+  </body>
+</html>
