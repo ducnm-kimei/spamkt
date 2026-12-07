@@ -256,7 +256,7 @@ const pendingIssues = [0, 1, 2].map((index) => {
 const stockDocuments = [
   {
     id: id('c781'),
-    code: 'PN-20261201-MAUA',
+    code: 'PN-261201-MAUA',
     kind: 'receipt',
     source: 'purchase_receipt',
     warehouseId: id('c721'),
@@ -271,7 +271,7 @@ const stockDocuments = [
   },
   {
     id: id('c782'),
-    code: 'XD-20261202-MAUB',
+    code: 'XT-261202-MAUB',
     kind: 'consumption',
     source: 'auto_deduct',
     warehouseId: id('c721'),
@@ -286,7 +286,7 @@ const stockDocuments = [
   },
   {
     id: id('c783'),
-    code: 'CK-20261203-MAUC',
+    code: 'CK-261203-MAUC',
     kind: 'transfer',
     source: 'manual',
     warehouseId: id('c721'),
@@ -301,7 +301,7 @@ const stockDocuments = [
   },
   {
     id: id('c784'),
-    code: 'KK-20261204-MAUD',
+    code: 'KK-261204-MAUD',
     kind: 'stocktake',
     source: 'manual',
     warehouseId: id('c721'),
@@ -316,7 +316,7 @@ const stockDocuments = [
   },
   {
     id: id('c785'),
-    code: 'HUY-20261205-MAUE',
+    code: 'HU-261205-MAUE',
     kind: 'disposal',
     source: 'manual',
     warehouseId: id('c721'),

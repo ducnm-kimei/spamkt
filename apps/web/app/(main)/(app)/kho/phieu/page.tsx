@@ -80,7 +80,7 @@ function DocumentsTab({ me }: Readonly<{ me: Me }>) {
         onOpen={setSelected}
       />
       <form
-        className="flex flex-wrap items-end gap-3 rounded-card border border-line bg-surface-raised p-4"
+        className="grid gap-3 lg:flex lg:flex-wrap lg:items-end rounded-card border border-line bg-surface-raised p-4"
         onSubmit={(event) => {
           event.preventDefault();
           setFilters({ ...(warehouseId ? { warehouseId } : {}), ...(kind ? { kind } : {}) });

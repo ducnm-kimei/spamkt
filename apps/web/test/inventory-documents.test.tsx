@@ -201,6 +201,18 @@ afterEach(() => {
 });
 
 describe('stock document history', () => {
+  it('stacks owner filters below the desktop breakpoint', async () => {
+    setup({ me: owner });
+    renderScreen(<Page />);
+    await screen.findByRole('list', { name: 'Lịch sử phiếu kho' });
+    const form = screen.getByRole('button', { name: 'Áp dụng' }).closest('form');
+    expect(form).not.toBeNull();
+    for (const className of ['grid', 'lg:flex', 'lg:flex-wrap', 'lg:items-end']) {
+      expect(form!.classList.contains(className)).toBe(true);
+    }
+    expect(form!.classList.contains('flex')).toBe(false);
+  });
+
   it('renders kinds, creators, transfer warehouses and sources without sale wording', async () => {
     setup({
       docs: [
