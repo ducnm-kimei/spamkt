@@ -124,7 +124,7 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09…11, -14, -18 · Vai tr�
 ```
 
 1. Xem theo quyền/scope lịch hiện có; app khách vẫn thấy trạng thái lịch. Queued không phải đã báo; push thành công không xóa "Chưa báo khách" của Zalo.
-2. Sender Owner chọn chỉ gửi mã (thông báo lịch theo A15); lookup ≤ 10/giờ/account, mọi gửi queue per-account dưới chat tay. Mã/ticket không vào lịch sử/preview/echo/outbox. Không hộp chat/kênh App.
+2. Sender Owner chọn chỉ gửi mã (thông báo lịch theo A15); lookup ≤ 30/giờ/account, mọi gửi queue per-account dưới chat tay. Mã/ticket không vào lịch sử/preview/echo/outbox. Không hộp chat/kênh App.
 3. Phục hồi qua liên hệ thật, không báo thành công giả; nút/SĐT che theo quyền hiện có, mở hội thoại cần quyền chat phủ khách. Push chỉ đúng chủ lịch, kiểm phiên/ownership lúc gửi/mở, audience riêng staff, riêng tư màn khóa, không campaign.
 
 **Trạng thái:** tải → skeleton; catalog/account trống → empty + hướng dẫn Owner, không sender giả; offline/lỗi lưu → Thử lại, không queue ghi; unavailable → app chưa mở; thiếu quyền → 403, ngoài khách/cơ sở/tenant → 404, phiên staff hết hạn → đăng nhập. Ma trận test tương lai ở KH-customer-app.md; S14-03 tích hợp, S14-04 device UAT, chưa yêu cầu runtime test/ảnh chụp cho Markdown này.

@@ -47,3 +47,11 @@
 - Lệch còn lại, chưa sửa: Sản phẩm dùng bảng/thẻ chữ thay lưới thẻ của demo; thanh điều hướng dưới ở 390 px không có mục "Sản phẩm" như demo; Tổng quan khác bố cục demo (không biểu đồ 7 ngày, cảnh báo kho là hai dải trên đầu thay vì thẻ "Lưu ý hôm nay"); ở 1280 px ô "Tìm sản phẩm" của tab Tồn kho cao hơn các ô cạnh nó; Cảnh báo "Phiếu cần xử lý" hiện mã lịch hẹn dạng UUID thô, và khi chưa có kho mặc định thì dòng "Chưa có kho mặc định" lặp hai lần.
 - Huy hiệu "Insight" ở góc ảnh là công cụ dev của Next, không phải giao diện sản phẩm.
 - Super Admin và chủ demo dev tạo trong stack riêng của worktree, không đụng project `spamkt`.
+
+## Plan app khách hàng (PR #1538, tiếp nhận 07/12/2026)
+
+- Đã kiểm lại A16/A17 theo code: S15-13 bỏ trần gửi chung, vẫn giữ quota chưa kết bạn 3/giờ, 25/ngày; Q-49 (b) hiện áp quota này cho mọi khách campaign. Không tự đổi Q-49/Q-50.
+- Chọn an toàn cho định danh xung đột: giữ tin và chủ UID/hội thoại, không tự gộp/ghi đè/cấp phiên app vào hồ sơ tranh chấp. Tra lại bền khi lỗi; hai hồ sơ đã phát sinh chỉ trùng globalId cần hỗ trợ kỹ thuật vì màn gộp hiện cần bằng chứng cùng SĐT (`customer-merge.service.ts:77`). Giới hạn V1 đã ghi vào quyết định/ADR/task, không hứa hết trùng khi Zalo thiếu định danh.
+- Luồng đăng ký dùng SĐT → UID đúng tài khoản gửi → globalId đã xác minh trong tenant → tạo mới; dùng chung cơ chế nguyên tử với tin vào, proof server giữ bindings, không tin định danh client khai.
+- Phép thử globalId chỉ có ba người trên một cặp tài khoản trong một ngày; chưa chứng minh ổn định lâu dài. Hạn mức getUserInfo chưa đo, S15-14 phải chọn mặc định thận trọng và ghi báo cáo khi lập phase; Q-01 vẫn thiếu số đo tốc độ gửi an toàn.
+- PR này chỉ hoàn thiện tài liệu và tiêu chí kiểm chứng. Runtime/bất biến 5, 6 đổi cùng code ở S15-13/14; không coi phép thử hay review tài liệu là bằng chứng app khách đã hoạt động.
