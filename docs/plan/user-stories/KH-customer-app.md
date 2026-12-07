@@ -10,7 +10,7 @@ Quy ước chung:
 - Audit/outbox cùng transaction, append-only; actor auth trước khi có phiên dùng account id với loại đối tượng rõ, clinical dùng customer id đã liên kết. Không mã/QR/ticket/token/mật khẩu/SĐT đầy đủ/nội dung nhạy cảm trong log/audit/outbox/history/preview/echo, kể cả echo đến sớm; queue dùng đường secret tạm thời bảo vệ riêng.
 - Không có: thanh toán, OTP SMS, AI, chat/polling/unread/kênh App, tự hủy lịch, app native, campaign qua push. Có đăng ký khách mới sau xác minh (U9).
 - Test không gọi Zalo thật (`FakeChannel`/SDK giả, bất biến 10).
-- Theo [A1–A10](../decisions/2026-12-07-customer-app-owner-answers.md) (thắng khi mâu thuẫn): quyền A4, hiển thị dữ liệu da A3, nhắc gia hạn A5. V1 không có nhân viên gỡ liên kết hồ sơ.
+- Theo [A1–A15](../decisions/2026-12-07-customer-app-owner-answers.md) (thắng khi mâu thuẫn): quyền A4, hiển thị dữ liệu da A3, nhắc gia hạn A5. V1 không có nhân viên gỡ liên kết hồ sơ.
 
 ## US-KH-01: Bật app khách theo gói và trong Cài đặt
 
