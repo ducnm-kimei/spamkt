@@ -30,12 +30,9 @@ done
 head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || { echo "merge-pr: cannot read PR #$PR" >&2; exit 1; }
 # No local CI per PR (owner decision 10/11/2026): the full suite runs once per task on dev
 # (scripts/workflow-stable/task-gate.sh). COOK_CI_PER_PR=1 restores it.
-main_co=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
-fixing_freeze=""
-[ -f "$main_co/.cook/ci-freeze" ] && [ -n "${COOK_CI_FIX_FREEZE:-}" ] && fixing_freeze=1 # the fix needs full CI
-if [ -n "${COOK_CI_PER_PR:-}" ] || [ -n "$fixing_freeze" ]; then
+if [ -n "${COOK_CI_PER_PR:-}" ]; then
   ci_full=""
-  { [ "$1 ${2:-}" = "--auto R3" ] || [ -n "$fixing_freeze" ]; } && ci_full=1
+  [ "$1 ${2:-}" = "--auto R3" ] && ci_full=1
   COOK_CI_FULL=$ci_full bash "$tmp/cook-local-ci.sh" "$PR" || { echo "merge-pr: local CI failed, not merging" >&2; exit 1; }
 fi
 check=$(bash "$tmp/cook-merge-check.sh" "$PR" "$@" 2>&1)

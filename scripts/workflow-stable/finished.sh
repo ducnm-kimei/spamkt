@@ -5,7 +5,7 @@
 # The done mark is written by a green TASK gate (mark-done.sh); the table on origin is the source of truth, the mark only a
 # fast path that also covers the window before the docs PR merges (ported from workshopman-crm, 24/11/2026).
 set -uo pipefail
-KIND=${1:-}; ID=${2:-}; BASE=${COOK2_BASE:-dev}
+KIND=${1:-}; ID=${2:-}; BASE=dev # spamkt has only dev; an inherited COOK2_BASE is ignored
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=scripts/cook2-lib.sh
 . "$HERE/../cook2-lib.sh"

@@ -94,12 +94,9 @@ done
 head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || cook2_die "cannot read PR head"
 # No local CI per PR (owner decision 10/11/2026): the phase was verified in the worktree (verify.sh) and the full
 # suite runs once per task at task-gate.sh. COOK_CI_PER_PR=1 restores it (the gate then checks the result too).
-main_co=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
-fixing_freeze=""
-[ -f "$main_co/.cook/ci-freeze" ] && [ -n "${COOK_CI_FIX_FREEZE:-}" ] && fixing_freeze=1 # the fix needs full CI
-if [ -n "${COOK_CI_PER_PR:-}" ] || [ -n "$fixing_freeze" ]; then
+if [ -n "${COOK_CI_PER_PR:-}" ]; then
   ci_full=""
-  { [ "$GATE" = "--auto R3" ] || [ -n "$fixing_freeze" ]; } && ci_full=1
+  [ "$GATE" = "--auto R3" ] && ci_full=1
   echo "local CI on ${head:0:7} (COOK_CI_PER_PR)…"
   COOK_CI_FULL=$ci_full bash "$GATE_DIR/cook-local-ci.sh" "$PR" > "$W/local-ci-$CODE.log" 2>&1 \
     || { tail -15 "$W/local-ci-$CODE.log"; cook2_die "local CI failed, refusing to merge"; }

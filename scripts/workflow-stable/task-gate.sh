@@ -10,7 +10,7 @@
 # Soft freeze: a red gate does NOT stop merges. It marks the task red (<main checkout>/.cook/ci-red/<task>, first line =
 # the failing sha), so the task cannot be marked done and no task depending on it may start. The agent opens a FIX PR
 # (skill systematic-debugging, at most 2 fix rounds) through the normal PR gate, then runs the gate again. Only the
-# sprint gate still freezes dev (.cook/ci-freeze).
+# sprint gate works the same way since 07/12/2026 (.cook/sprint-red: the sprint stays open, dev is not frozen).
 # Green: clears this task's red mark when the green head contains its failing sha, records <task dir>/task-gate.json and marks the
 #        task done (mark-done.sh: done mark + auto-merged docs PR for the table row), exit 0.
 # Red (CI exit 1, a real failure): marks the task red, exit 1.

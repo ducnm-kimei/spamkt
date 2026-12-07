@@ -25,7 +25,7 @@ S=${1:?usage: leader-tick.sh <S6> [--show|--ack|--record]}; MODE=${2:-}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=scripts/cook2-lib.sh
 . "$HERE/../cook2-lib.sh"
-MAIN=$(cook_main); BASE=${COOK2_BASE:-dev}
+MAIN=$(cook_main); BASE=dev # spamkt has only dev; an inherited COOK2_BASE is ignored
 B="$MAIN/.cook2/boards"; mkdir -p "$B"
 EV="$B/$S.events.md"; PEND="$B/$S.events.digest"; ACK="$B/$S.events.acked"
 case "$MODE" in

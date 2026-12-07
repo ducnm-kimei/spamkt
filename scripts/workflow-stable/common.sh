@@ -5,7 +5,7 @@
 #   COOK2_HELPERS   this directory
 #   COOK2_SPRINT    the cook2 target (S2 or S2-03): env, else the control worktree name (spamkt-cook2-s2),
 #                   else the most recently updated .cook2/<target>/state.json
-#   COOK2_BASE      integration branch (dev)
+#   COOK2_BASE      integration branch: always dev (an inherited value is ignored)
 #   COMPOSE_PROJECT_NAME  env, else .env, else the worktree directory name in lower case. Every make /
 #                   docker compose call of cook2 runs under it, so the owner's main stack is never touched.
 # Helpers:
@@ -22,7 +22,9 @@ COOK2_ROOT=$(git -C "$COOK2_HELPERS" rev-parse --show-toplevel 2>/dev/null) || {
   exit 1
 }
 cd "$COOK2_ROOT" || exit 1
-COOK2_BASE=${COOK2_BASE:-dev}
+# spamkt has one integration branch, dev (owner 07/12/2026): an inherited COOK2_BASE (workshopman-crm runners export
+# dev-external into the machine's shared Claude processes) is ignored, never trusted.
+COOK2_BASE=dev
 
 if [ -z "${COOK2_SPRINT:-}" ]; then
   wt=$(basename "$COOK2_ROOT")

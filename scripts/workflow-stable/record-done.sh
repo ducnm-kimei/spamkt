@@ -14,7 +14,7 @@ S=${1:?usage: record-done.sh <S6> [--dry-run]}; DRY=0; [ "${2:-}" = "--dry-run" 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=scripts/cook2-lib.sh
 . "$HERE/../cook2-lib.sh"
-MAIN=$(cook_main); BASE=${COOK2_BASE:-dev}
+MAIN=$(cook_main); BASE=dev # spamkt has only dev; an inherited COOK2_BASE is ignored
 timeout 20 git -C "$MAIN" fetch -q origin "$BASE" 2>/dev/null || exit 0
 git -C "$MAIN" worktree prune 2>/dev/null
 TBL="docs/plan/tasks/$S.md"
