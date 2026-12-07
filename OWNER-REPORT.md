@@ -39,3 +39,11 @@
 - Trừ lại dùng đơn vị gốc hiện tại của sản phẩm, không phải đơn vị lúc phiếu thiếu được tạo: nếu chủ đổi đơn vị gốc khi sản phẩm chưa có phiếu kho nào rồi bấm Trừ lại, số trừ lệch đơn vị. → đã chọn: giữ nguyên (hiếm, chỉ chủ đổi được), follow-up lưu đơn vị vào phiếu thiếu (cần migration).
 - Phiếu thiếu ở kho đã lưu trữ: Trừ lại trả 422, chỉ còn Bỏ qua. → đã chọn: giữ hành vi an toàn (không tự chuyển sang kho khác), chủ dự án quyết có cho chuyển sang kho mặc định hiện tại không.
 - Nhỏ: Trừ lại chưa giới hạn 200 dòng và chưa thử lại khi đua ghi (có thể 409/500 sai, thử tay lại thì qua).
+
+## S8-18 (soát ảnh cuối sprint S8)
+- Đã chụp ảnh sản phẩm có đăng nhập, dữ liệu giả của công cụ: `kho-san-pham`, `kho-ton`, `kho-phieu`, `kho-dinh-muc`, `kho-don-dat-hang`, `kho-canh-bao`, `lich-hen-xuat-vat-tu`, `lich-cua-toi-xuat-vat-tu`, `tong-quan` (1280/390 px, sáng/tối); ảnh ở `.ui-shots/` của worktree, không vào git.
+- Đã sửa: bộ lọc tab Tồn kho và Phiếu kho bị bóp méo ở 390 px.
+- Khác demo có chủ đích: không "Bán sản phẩm", không giá bán/giá vốn, không ảnh sản phẩm (Q-74, Q-77). Đơn đặt hàng, Cảnh báo, Xuất vật tư không có màn demo để đối chiếu.
+- Lệch còn lại, chưa sửa: Sản phẩm dùng bảng/thẻ chữ thay lưới thẻ của demo; thanh điều hướng dưới ở 390 px không có mục "Sản phẩm" như demo; Tổng quan khác bố cục demo (không biểu đồ 7 ngày, cảnh báo kho là hai dải trên đầu thay vì thẻ "Lưu ý hôm nay"); ở 1280 px ô "Tìm sản phẩm" của tab Tồn kho cao hơn các ô cạnh nó; Cảnh báo "Phiếu cần xử lý" hiện mã lịch hẹn dạng UUID thô, và khi chưa có kho mặc định thì dòng "Chưa có kho mặc định" lặp hai lần.
+- Huy hiệu "Insight" ở góc ảnh là công cụ dev của Next, không phải giao diện sản phẩm.
+- Super Admin và chủ demo dev tạo trong stack riêng của worktree, không đụng project `spamkt`.
