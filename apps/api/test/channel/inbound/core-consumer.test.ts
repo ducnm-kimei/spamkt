@@ -9,6 +9,7 @@ import {
   zaloEventsStreamKey,
   zaloPinnedKey,
 } from '@spamkt/shared';
+import { eventually } from '@spamkt/shared/testing/eventually';
 import {
   CoreStreamConsumer,
   createIngestLogger,
@@ -150,30 +151,37 @@ describe('CoreStreamConsumer (Compose Redis)', () => {
   });
 
   it.each([
-    'DB_08006',
-    'DB_57P01',
-    'DB_40001',
-    'DB_40P01',
-    'DB_53300',
-    'DB_POOL',
-    'DB_UNAVAILABLE',
-  ])('does not spend attempts during %s, then processes the same pending entry', async (code) => {
-    const streams = fixture();
-    const s = scope();
-    await streams.register(s.channelAccountId);
-    const ref = await streams.appendRaw(s, envelope());
-    let available = false;
-    const process = vi.fn(async (): Promise<IngestOutcome> =>
-      available ? { kind: 'ack' } : { kind: 'retry', code },
-    );
-    consumer(streams, process, { maxAttempts: 2, claimIdleMs: 5 }).start();
-    await vi.waitFor(() => expect(process.mock.calls.length).toBeGreaterThan(5));
-    expect(await redis.hget(zaloCoreAttemptsKey(s.channelAccountId), ref.id)).toBeNull();
-    expect(await redis.xlen(streams.deadLetterKey)).toBe(0);
-    expect(await pending(s.channelAccountId)).toBe(1);
-    available = true;
-    await vi.waitFor(() => acked(s.channelAccountId));
-  });
+    ...[
+      'DB_08006',
+      'DB_57P01',
+      'DB_40001',
+      'DB_40P01',
+      'DB_53300',
+      'DB_POOL',
+      'DB_UNAVAILABLE',
+    ].map((code) => ({ code, blockMs: 20 })),
+    // Repeated processing across real blocking reads can exceed vi.waitFor's one-second default.
+    { code: 'DB_40001', blockMs: 250 },
+  ])(
+    'does not spend attempts during $code (blockMs=$blockMs), then processes the same pending entry',
+    async ({ code, blockMs }) => {
+      const streams = fixture();
+      const s = scope();
+      await streams.register(s.channelAccountId);
+      const ref = await streams.appendRaw(s, envelope());
+      let available = false;
+      const process = vi.fn(async (): Promise<IngestOutcome> =>
+        available ? { kind: 'ack' } : { kind: 'retry', code },
+      );
+      consumer(streams, process, { maxAttempts: 2, claimIdleMs: 5, blockMs }).start();
+      await eventually(() => expect(process.mock.calls.length).toBeGreaterThan(5));
+      expect(await redis.hget(zaloCoreAttemptsKey(s.channelAccountId), ref.id)).toBeNull();
+      expect(await redis.xlen(streams.deadLetterKey)).toBe(0);
+      expect(await pending(s.channelAccountId)).toBe(1);
+      available = true;
+      await eventually(() => acked(s.channelAccountId));
+    },
+  );
   it('does not exhaust an old counter while infrastructure is unavailable', async () => {
     const streams = fixture();
     const s = scope();
@@ -185,11 +193,11 @@ describe('CoreStreamConsumer (Compose Redis)', () => {
       available ? { kind: 'ack' } : { kind: 'retry', code: 'DB_POOL' },
     );
     consumer(streams, process, { maxAttempts: 2, claimIdleMs: 5 }).start();
-    await vi.waitFor(() => expect(process.mock.calls.length).toBeGreaterThan(5));
+    await eventually(() => expect(process.mock.calls.length).toBeGreaterThan(5));
     expect(await redis.hget(zaloCoreAttemptsKey(s.channelAccountId), ref.id)).toBe('100');
     expect(await redis.xlen(streams.deadLetterKey)).toBe(0);
     available = true;
-    await vi.waitFor(() => acked(s.channelAccountId));
+    await eventually(() => acked(s.channelAccountId));
   });
   it('keeps retrying thrown Redis connection failures without exhausting attempts', async () => {
     const streams = fixture();
@@ -200,7 +208,7 @@ describe('CoreStreamConsumer (Compose Redis)', () => {
       throw Object.assign(new Error('connection closed'), { code: 'ECONNRESET' });
     });
     consumer(streams, process, { maxAttempts: 1, claimIdleMs: 5 }).start();
-    await vi.waitFor(() => expect(process.mock.calls.length).toBeGreaterThan(5));
+    await eventually(() => expect(process.mock.calls.length).toBeGreaterThan(5));
     expect(await redis.hget(zaloCoreAttemptsKey(s.channelAccountId), ref.id)).toBeNull();
     expect(await redis.xlen(streams.deadLetterKey)).toBe(0);
   });
