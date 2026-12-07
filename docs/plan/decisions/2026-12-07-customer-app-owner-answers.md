@@ -45,7 +45,7 @@ Chủ dự án trả lời trong hội thoại ngày 07/12 sau khi rà plan. Khi
 - Nhân viên sửa SĐT vì trước đó nhập nhầm số của người khác, và người đó đã đăng ký: họ vẫn đăng nhập và xem được hồ sơ (A11, V1 không có gỡ liên kết). "Đăng xuất app khách" không chặn đăng nhập lại.
 - Số đổi chủ, dùng chung, hoặc nhân viên nhập sai SĐT: người xác minh được số đó thấy hồ sơ cũ, kể cả dữ liệu da nếu hồ sơ đã đồng ý lưu (người đó tự bấm đồng ý xem). V1 không có gỡ liên kết.
 - Người cầm điện thoại của Zalo gửi mã đọc được mã, nên có thể đặt lại mật khẩu khách.
-- Gộp theo `globalId` mới thử hai người trên một cặp tài khoản; gộp nhầm sẽ trộn dữ liệu hai khách. Phải thử thêm người trước khi bật.
+- Gộp theo `globalId` mới thử ba người trên một cặp tài khoản trong một ngày; Zalo đổi cách cấp mã thì gộp nhầm sẽ trộn dữ liệu hai khách.
 - Không còn trần gửi theo giờ/ngày (A16): campaign lớn có thể làm Zalo bị khóa; tốc độ an toàn chưa đo (Q-01).
 
 ## Việc trước S11
