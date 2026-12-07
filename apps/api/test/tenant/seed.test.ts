@@ -14,7 +14,12 @@
 //     behind, hidden by RLS (test/support/tenant-fixture.ts).
 //   - Host resolution of demo.spa.localhost through the real ConfiguredTenantResolver over a stub
 //     directory answering what lookup_tenant answers once step 2 ran (proven in the SQL suite).
-import { planHasCampaign, planHasInventory } from '@spamkt/shared';
+import {
+  planHasCampaign,
+  planHasCustomerApp,
+  planHasCustomerAppPhase2,
+  planHasInventory,
+} from '@spamkt/shared';
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -251,11 +256,15 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     expect(text).toContain(`VALUES ('${id}', '${code}', '${name}', ${maxBranches}, ${maxUsers})`);
   });
 
-  it('DEV_FULL_PLAN has the campaign and inventory features, TRIAL_PLAN none', () => {
+  it('DEV_FULL_PLAN has the campaign, inventory and customer app features, TRIAL_PLAN none', () => {
     expect(planHasCampaign(DEV_FULL_PLAN.features ?? [])).toBe(true);
     expect(planHasInventory(DEV_FULL_PLAN.features ?? [])).toBe(true);
+    expect(planHasCustomerApp(DEV_FULL_PLAN.features ?? [])).toBe(true);
+    expect(planHasCustomerAppPhase2(DEV_FULL_PLAN.features ?? [])).toBe(true);
     expect(planHasCampaign(TRIAL_PLAN.features ?? [])).toBe(false);
     expect(planHasInventory(TRIAL_PLAN.features ?? [])).toBe(false);
+    expect(planHasCustomerApp(TRIAL_PLAN.features ?? [])).toBe(false);
+    expect(planHasCustomerAppPhase2(TRIAL_PLAN.features ?? [])).toBe(false);
     expect(DEMO_FIXTURE.plan).toBe(DEV_FULL_PLAN);
   });
 

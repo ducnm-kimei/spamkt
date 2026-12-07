@@ -2153,7 +2153,8 @@
       "system": "Hệ thống",
       "gateway": "Kênh Zalo",
       "anonymous": "Chưa đăng nhập",
-      "platform": "Nhà cung cấp phần mềm"
+      "platform": "Nhà cung cấp phần mềm",
+      "customer": "Khách hàng (app)"
     },
     "actions": {
       "auth_login_succeeded": "Đăng nhập",

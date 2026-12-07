@@ -69,6 +69,18 @@ afterEach(() => {
 });
 
 describe('audit log page', () => {
+  it('labels customer actors without the removed-staff fallback', async () => {
+    mockApi(() =>
+      json({
+        items: [row(2, { actor: { kind: 'customer', id: ID(9), name: null } })],
+        nextCursor: null,
+      }),
+    );
+    renderPage();
+    expect(await screen.findByText('Khách hàng (app)')).toBeTruthy();
+    expect(screen.queryByText('Nhân viên đã xóa')).toBeNull();
+  });
+
   it('shows rows in Asia/Ho_Chi_Minh with readable values and "đã thay đổi" for the marker', async () => {
     mockApi(() =>
       json({

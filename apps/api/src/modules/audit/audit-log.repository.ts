@@ -6,6 +6,7 @@
 // `publicValues` as a second line of defence: audit rows are written under a closed contract
 // (audit-entry.ts), and anything that is not an id, a number, a flag or a closed code is replaced by
 // the marker. No cookie, token, phone or health value can leave through this route.
+// A customer actor (S10-02c) carries a customer id, never a name.
 import {
   type AuditLogEntry,
   type AuditLogListQuery,
@@ -67,7 +68,7 @@ const objectOrNull = (v: unknown): Record<string, unknown> | null =>
     ? null
     : (publicValues(v) as Record<string, unknown>);
 
-const ACTOR_KINDS = ['user', 'system', 'gateway', 'anonymous', 'platform'] as const;
+const ACTOR_KINDS = ['user', 'system', 'gateway', 'anonymous', 'platform', 'customer'] as const;
 const DOTTED = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 /** Actors whose network context is internal or the vendor's: never shown to a tenant admin. */
 const HIDDEN_CONTEXT = new Set(['platform', 'system', 'gateway']);
@@ -84,7 +85,7 @@ export function toEntry(r: z.infer<typeof auditRow>): AuditLogEntry {
       kind: known ? (r.actorKind as AuditLogEntry['actor']['kind']) : 'system',
       // A vendor or internal actor's id is not the tenant's to see (like its ip and device).
       id: hidden ? null : id(r.actorId),
-      name: r.actorName === null ? null : r.actorName.slice(0, 200),
+      name: r.actorKind === 'user' && r.actorName !== null ? r.actorName.slice(0, 200) : null,
     },
     action: DOTTED.test(r.action) && r.action.length <= 80 ? r.action : AUDIT_CHANGED,
     objectType: CODE.test(r.objectType) ? r.objectType : AUDIT_CHANGED,
