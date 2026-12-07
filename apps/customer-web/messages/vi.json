@@ -1,0 +1,23 @@
+{
+  "meta": {
+    "title": "App khách hàng",
+    "description": "Đặt lịch và theo dõi liệu trình tại spa"
+  },
+  "unavailable": {
+    "title": "App của spa chưa mở.",
+    "body": "Vui lòng liên hệ trực tiếp spa."
+  },
+  "tabs": {
+    "home": "Trang chủ",
+    "treatments": "Liệu trình",
+    "appointments": "Lịch hẹn",
+    "account": "Tài khoản"
+  },
+  "nav": {
+    "label": "Điều hướng chính"
+  },
+  "notFound": {
+    "title": "Không tìm thấy trang",
+    "back": "Về Trang chủ"
+  }
+}
