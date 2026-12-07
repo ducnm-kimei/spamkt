@@ -36,7 +36,7 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09…11, -14, -18 · Vai tr�
 └────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-1. Tab cần gói có `customer_app`; cài đặt chung chỉ Owner/Manager có `portal.settings`; toàn tenant cần `all`, cơ sở cần scope phủ cơ sở. Scope/grant Q-82 là đề xuất chưa xác nhận. Link/QR `/khach/` công khai không phải proof đăng nhập. Bật khi catalog trống → cảnh báo trang trống, vẫn cho bật; không cấu hình khách tự hủy.
+1. Tab cần gói có `customer_app`; cài đặt chung chỉ Owner/Manager có `portal.settings`; toàn tenant cần `all`, cơ sở cần scope phủ cơ sở. Scope/grant đã chốt (A4). Link/QR `/khach/` công khai không phải proof đăng nhập. Bật khi catalog trống → cảnh báo trang trống, vẫn cho bật; không cấu hình khách tự hủy.
 2. Xem trước dùng token của app khách với màu đang chọn (khung 390 px, không gọi API khách).
 3. Màu không đạt AA → hiện màu đã làm tối + chú thích.
 4. Quản lý `branch` chỉ thấy/sửa dòng cơ sở trong phạm vi; khối Thương hiệu và Dịch vụ chỉ đọc (`all` mới sửa).
@@ -58,14 +58,14 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09…11, -14, -18 · Vai tr�
 │ SĐT đã kiểm: 09xx xxx 123               │
 │ [Tạo mã/QR] → hiện bí mật một lần       │
 │ Một lần, hạn 15 phút; đóng là ẩn.       │
-│ Liên kết vẫn cần tên + ngày sinh đủ.    │
+│ Mã này liên kết đúng hồ sơ đang mở.     │
 │                                [Đóng]  │
 └──────────────────────────────────────────┘
 ```
 
 1. Hiện khi gói có `customer_app`, app bật, người dùng có `customer.portal_invite` phủ khách.
 2. "Chưa dùng app" / "Đã dùng · đăng nhập gần nhất <ngày>"; GET status cần `customer.view` phủ khách, không thiết bị/IP. Thu hồi phiên cùng quyền `customer.portal_invite` như cấp mã, có xác nhận; phiên cũ → 401 vĩnh viễn, ngừng push.
-3. Proof bound tenant/SĐT/purpose/hồ sơ/issuer đã kiểm scope, cấp lại vô hiệu proof cũ; không bypass liên kết tên + full DOB, không mở clinical chỉ từ SĐT. Audit cấp mã/thu hồi chỉ id/trạng thái, không mã/QR/ticket/secret trong log/history/audit/echo/outbox. V1 không nút gỡ liên kết; sai liên kết cần hỗ trợ kỹ thuật.
+3. Proof bound tenant/SĐT/purpose/hồ sơ/issuer đã kiểm scope, cấp lại vô hiệu proof cũ; đăng ký liên kết đúng hồ sơ cấp mã (A1), dữ liệu da vẫn cần đồng ý. Audit cấp mã/thu hồi chỉ id/trạng thái, không mã/QR/ticket/secret trong log/history/audit/echo/outbox. V1 không nút gỡ liên kết; sai liên kết cần hỗ trợ kỹ thuật.
 
 ## 3. Hồ sơ khách › thẻ "Liệu trình" (gói, U11)
 
@@ -94,7 +94,7 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09…11, -14, -18 · Vai tr�
 ```
 
 1. Nút cần `customer.package` phủ khách; xem thẻ cần `customer.view`.
-2. "Sắp hết": ≤ 1 buổi/≤ 14 ngày chỉ là đề xuất Q-83 chưa xác nhận; "Hết hạn" khi quá `expires_on`. Lượt append-only, completion tự trừ idempotent, không thu tiền.
+2. "Sắp hết": chỉ khi còn ≤ 1 buổi (A5); "Hết hạn" khi quá `expires_on`. Lượt append-only, completion tự trừ idempotent, không thu tiền.
 3. Lịch sử lượt: ngày, loại (Tự động/Trừ tay/Hoàn), lịch hẹn liên kết, người, lý do. "Trừ 1 buổi"/"Hoàn 1 buổi" bắt buộc lý do. "Sửa" không đổi dịch vụ/số buổi khi đã có lượt. Thẻ Tổng quan của hồ sơ (demo "Liệu trình đang sử dụng · Gói 10 buổi · đã dùng 7/10") lấy từ đây.
 
 ## 4. Hồ sơ khách › "Da & sức khỏe": chỉ số buổi và "Chỉ nội bộ" (U10)
@@ -110,7 +110,7 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09…11, -14, -18 · Vai tr�
 ```
 
 1. Cần `customer.clinical.note` phủ khách; chỉ cho lịch hẹn của khách này; số 0–100, mức `low|medium|high`.
-2. Công tắc từng ghi chú/ảnh; mặc định cũ/mới Q-78 chưa xác nhận, chưa xác định thì đóng quyền xem, `internal` không trả khách. Ảnh mới chọn "Buổi (lịch hẹn)".
+2. Công tắc từng ghi chú/ảnh; mặc định mục mới theo cài đặt toàn spa của Chủ sở hữu (Cài đặt › App khách hàng, A3), dữ liệu có trước ẩn, `internal` không trả khách. Ảnh mới chọn "Buổi (lịch hẹn)".
 3. Consent app chỉ đọc, khách tự đồng ý/rút; linked ownership + cả `clinical_data`/`portal_clinical_view` mới xem được, audit mỗi view/ảnh ký ≤ 300s, no-store. Nhân viên ghi cần consent lưu và scope clinical hiện có.
 
 ## 5. Lịch hẹn: giao nhận và liên hệ lại (U13)

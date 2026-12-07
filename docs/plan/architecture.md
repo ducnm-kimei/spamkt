@@ -163,7 +163,7 @@ Mỗi dòng là một quyết định. Khi cần đổi, thêm file `adr/NNNN-<t
 | 10 | OpenAPI sinh từ code (`@nestjs/swagger`), client TS bằng `openapi-typescript` + `openapi-fetch` | Một nguồn sự thật, CI kiểm lệch | Spec viết tay trước |
 | 11 | Vitest cho mọi package; test tích hợp dùng Postgres/Redis của Compose | Nhanh, cùng cấu hình ESM | Jest, testcontainers |
 | 12 | Mọi lệnh chạy trong Docker qua `make` | Máy host không cần toolchain; agent chạy trong worktree với cổng riêng | Cài Node trên host |
-| 13 | App khách hàng là PWA riêng `apps/customer-web` ở `/khach/` trên subdomain tenant, phiên khách tách khỏi nhân viên, kênh `app` trong `MessagingChannel` — chi tiết [ADR 0002](adr/0002-customer-app.md) | Chủ dự án chốt làm app khách ở Phase 1 (D1–D12, `decisions/2026-12-05-customer-app.md`); tách bundle, SW, phiên của hai đối tượng | Gộp vào `apps/web`; subdomain riêng cho khách; OTP SMS |
+| 13 | App khách hàng là PWA riêng `apps/customer-web` ở `/khach/` trên subdomain tenant, phiên khách tách khỏi nhân viên — chi tiết [ADR 0002](adr/0002-customer-app.md) | Chủ dự án chốt làm app khách ở Phase 1 (D1–D12, U1–U16, `decisions/2026-12-07-customer-app-owner-answers.md`); tách bundle, SW, phiên của hai đối tượng | Gộp vào `apps/web`; subdomain riêng cho khách; OTP SMS |
 
 ## 9. App khách hàng (S10)
 

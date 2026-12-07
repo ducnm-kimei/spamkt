@@ -601,7 +601,7 @@ Quyết định S7 (S7-01a):
 Quyết định S10 (kế hoạch S10, 05/12/2026; phạm vi do chủ dự án chốt ở `decisions/2026-12-05-customer-app.md` D1–D12, chi tiết kỹ thuật do kế hoạch chọn, chủ dự án có thể đổi; ADR 0002; mục 18):
 
 67. **Khách là chủ thể riêng, không phải `users`.** Phiên khách ở `customer_sessions`, không dùng `user_sessions`/`refresh_tokens`, không có quyền `module.action`. Mọi truy vấn của app khách chạy trong `withTenant(tenant của Host)` **và** lọc `customer_id = <phiên>`; RLS không cách ly khách với khách nên lọc này là bắt buộc ở repository (test hai khách cùng tenant cho mọi route). Không thêm ngoại lệ RLS, không role DB mới.
-68. **Token chỉ lưu digest.** `customer_login_links.token_digest`, `customer_sessions.token_digest` = SHA-256 của 32 byte ngẫu nhiên (như `booking_links.token_digest`), unique `(tenant_id, token_digest)`; giá trị rõ chỉ có trong tin Zalo/màn sao chép và cookie. Link dùng một lần (`used_at` đặt rồi giữ nguyên, trigger), hạn 15 phút; phiên hạn tuyệt đối 90 ngày, thu hồi vĩnh viễn (trigger như `user_sessions`).
+68. **(Đã thay bởi mục 18.)** Không có link đăng nhập; proof và phiên khách chỉ lưu digest như mục 18.
 69. **Audit actor `customer`.** `audit_logs.actor_kind` thêm `customer` (DROP + ADD CHECK trên bảng cha phân vùng, cùng migration), `actor_id = customer_id` bắt buộc khi `actor_kind = 'customer'` (CHECK `audit_logs_customer_has_actor_id`). Không cột mới. `appointment_status_history.actor_kind` đã có `customer`.
 70. **Công bố tường minh bằng bảng riêng** (`portal_branches`, `portal_services`), không thêm cột vào `branches`/`services`: không chạm GRANT bảng lõi, không có dòng = không công bố (đóng khi thiếu). Mô tả công khai là cột riêng (không đọc `services.description`); SĐT công khai là cột riêng (không đọc `branches.phone_e164`).
 71. **Hiển thị dữ liệu da cho khách bằng bảng `customer_clinical_visibility`** (khóa `(tenant_id, item_kind, item_id)`), vì `customer_clinical_notes` append-only và `customer_clinical_photos` không có UPDATE. **Không có dòng = nội bộ** (đóng khi thiếu): dữ liệu có trước S10 tự ẩn với khách (Q-78 mặc định); ghi chú/ảnh mới chèn dòng theo mặc định Q-78 trong cùng transaction với bản ghi gốc.
@@ -609,7 +609,7 @@ Quyết định S10 (kế hoạch S10, 05/12/2026; phạm vi do chủ dự án c
 73. **Đồng ý xem trong app** là `consents.kind = 'portal_clinical_view'`, `method = 'customer_app'`, `recorded_by` null khi khách tự bấm (CHECK: `method = 'customer_app'` ⇔ `recorded_by IS NULL`). Khách xem được khi **cả** `clinical_data` và `portal_clinical_view` đang `granted` (bản ghi mới nhất theo loại).
 74. **Gói liệu trình: số buổi đã dùng = tổng sổ lượt.** `customer_package_usages` append-only (lượt `auto` gắn lịch, `manual_use`, `manual_reversal` trỏ lượt bị đảo, unique mỗi lượt chỉ đảo một lần); không cột đếm ghi tay trên `customer_packages`. Trạng thái `completed` do service đặt trong cùng transaction với lượt cuối, đọc lại khi đảo. Unique `(tenant_id, appointment_id) WHERE kind = 'auto'` làm tự trừ idempotent.
 75. **Giữ chỗ và lịch từ app.** `appointment_holds.kind` thêm `portal`, cột mới `customer_id` (FK tổng hợp); CHECK: `kind = 'portal'` ⇔ `customer_id IS NOT NULL AND booking_link_id IS NULL`. `appointments.source` thêm `customer_app`. Không đổi máy trạng thái (Q-37 (a)).
-76. **Kênh `app` là một `channel_accounts` mỗi cơ sở.** `CHANNEL_KINDS` thêm `app`; tài khoản `app` không có `session_enc`, `self_uid`, phiên; CHECK `kind = 'app'` ⇒ `session_enc IS NULL`. Hội thoại app: `thread_type = 'user'`, `thread_id = customer_id::text`, `customer_id` bắt buộc (CHECK theo kind qua trigger vì `conversations` không có `kind`). `channel_health_sync` bỏ qua tài khoản `app` (không có dòng trong `platform_channel_health`); `gateway_list_channel_accounts()` vẫn chỉ trả `zalo_personal`.
+76. **(Đã bỏ, U4.)** Không có kênh `app`.
 77. **Push khách là bảng riêng** `customer_push_subscriptions` (gắn `customer_session_id`), không nới `push_subscriptions` (FK tới `users`, `user_sessions`): bộ chọn người nhận nhân viên và khách không thể lẫn.
 78. **Cờ tính năng qua `plans.features`** (`customer_app`, `customer_app_phase2`), giống `inventory`; không bảng cờ mới. Bật/tắt trong tenant ở `portal_settings.enabled`.
 79. **Ảnh thương hiệu** ở `tenants/<tenant_id>/portal/<uuid>.<ext>`; `portal_settings` chỉ lưu key; DTO công khai trả URL ký 1 giờ. Xóa ảnh cũ best effort sau COMMIT (như ảnh da).
@@ -2118,7 +2118,7 @@ Trạng thái cuối: `completed`, `cancelled`. Chuyển sai → 409 `INVALID_TR
 
 ## 18. App khách hàng (thiết kế, đồng bộ 07/12/2026)
 
-Nguồn ưu tiên cục bộ: `decisions/2026-12-07-customer-app-unified.md` U1–U16 > ADR 0002 đã cập nhật; mặc định kỹ thuật từ `reports/customer-app-final-plan-2026-12-07.md` §2, thiếu ngày sinh theo ADR §3. Mục này **thay mọi tóm tắt/quyết định 67–80 ngoài §18 đã lỗi thời** về link đăng nhập, chat app, tự hủy và liên kết CRM. Không suy diễn các mặc định quyền/visibility/gia hạn Q-78/Q-82/Q-83 là đã duyệt. Chỉ là thiết kế; S10-27 sở hữu định nghĩa task: phụ thuộc S11-02 schema auth, S11-03…06 auth/liên kết/mã quầy, S12 booking/push, S13 clinical; số migration kiểm khi triển khai.
+**Thắng hết: `decisions/2026-12-07-customer-app-owner-answers.md` A1–A10.** Thứ tự tạo bảng theo sprint: S10-03a chỉ `portal_*`; tài khoản/proof/phiên S11-02; push S12-03; gói S13-01; chỉ số và visibility S13-03. Nguồn ưu tiên cục bộ: `decisions/2026-12-07-customer-app-unified.md` U1–U16 > ADR 0002 đã cập nhật; mặc định kỹ thuật từ `reports/customer-app-final-plan-2026-12-07.md` §2, thiếu ngày sinh theo ADR §3. Mục này **thay mọi tóm tắt/quyết định 67–80 ngoài §18 đã lỗi thời** về link đăng nhập, chat app, tự hủy và liên kết CRM. Không suy diễn các mặc định quyền/visibility/gia hạn Q-78/Q-82/Q-83 là đã duyệt. Chỉ là thiết kế; S10-27 sở hữu định nghĩa task: phụ thuộc S11-02 schema auth, S11-03…06 auth/liên kết/mã quầy, S12 booking/push, S13 clinical; số migration kiểm khi triển khai.
 
 Quy ước như mục 17: `id uuid` PK UUID v7, `tenant_id uuid not null`, `UNIQUE (tenant_id, id)`, `created_at`/`updated_at timestamptz not null default now()` (bảng append-only chỉ `created_at default clock_timestamp()`), FK tổng hợp bắt đầu bằng `tenant_id` (`ON DELETE RESTRICT` trừ chỗ ghi khác), ENABLE + FORCE RLS + policy `tenant_isolation` **trong cùng migration**, GRANT tường minh cho `spa_app`; `spa_platform`, `spa_gateway`, `spa_relay` **không** quyền trên bảng mới; `refuse_truncate()` trên mọi bảng mới; bảng append-only thêm `refuse_update_delete()`.
 
@@ -2130,7 +2130,7 @@ erDiagram
   branches ||--o| portal_branches : "công bố"
   services ||--o| portal_services : "công bố"
   channel_accounts |o--o| portal_settings : "sender Zalo sẵn có"
-  customers |o--o{ customer_accounts : "có thể chưa liên kết"
+  customers ||--o{ customer_accounts : "liên kết theo SĐT"
   customer_accounts ||--|| customer_credentials : "Argon2id riêng"
   customer_accounts |o--o{ customer_verification_codes : "account khi đã có"
   customers |o--o{ customer_verification_codes : "hồ sơ tại quầy"
@@ -2154,7 +2154,7 @@ erDiagram
 | --- | --- | --- | --- |
 | `portal_settings` | tenant | SELECT, INSERT; UPDATE cột `=`; không DELETE | một dòng mỗi tenant |
 | `portal_branches`, `portal_services` | tenant | SELECT, INSERT, UPDATE cột `=`; không DELETE (gỡ công bố = `published = false`) | |
-| `customer_accounts` | tenant | SELECT, INSERT; UPDATE chỉ `customer_id`, `link_failed_count`, `link_window_started_at`, `link_locked_until`, `updated_at`; không DELETE | liên kết chỉ qua service đã kiểm ownership; không đổi SĐT/tenant |
+| `customer_accounts` | tenant | SELECT, INSERT; UPDATE chỉ `customer_id` (chỉ khi gộp hồ sơ), `updated_at`; không DELETE | liên kết chỉ qua service đã kiểm ownership; không đổi SĐT/tenant |
 | `customer_credentials` | tenant | SELECT, INSERT; UPDATE chỉ `password_hash`, `failed_count`, `locked_until`, `lockout_level`, `updated_at`; không DELETE | timestamp mật khẩu do trigger sở hữu |
 | `customer_verification_codes` | tenant | SELECT, INSERT; UPDATE chỉ `failed_count`, `consumed_at`, `invalidated_at`, `updated_at`; DELETE dòng kết thúc quá 30 ngày | bindings bất biến, tiêu thụ nguyên tử |
 | `customer_verification_tickets` | tenant | SELECT, INSERT; UPDATE chỉ `consumed_at`, `invalidated_at`, `updated_at`; DELETE dòng kết thúc quá 30 ngày | digest ngẫu nhiên mạnh, một lần |
@@ -2186,6 +2186,8 @@ erDiagram
 | `sender_channel_account_id` | uuid null | = | FK `(tenant_id, sender_channel_account_id)` → `channel_accounts(tenant_id, id)`; chỉ Owner có `portal.settings` scope `all` được chọn tài khoản `zalo_personal`, `active`, đã connected; null = chưa cấu hình |
 | `visit_reminder_text` | text null | = | ≤ 300; lời nhắc chung trước buổi |
 | `consent_text_version` | text null | = | phiên bản văn bản đồng ý xem dữ liệu da trong app |
+| `terms_version` | text null | = | phiên bản điều khoản đang áp dụng (A6) |
+| `clinical_default_photos_visible`, `clinical_default_notes_visible` | bool not null, default true, false | = | chỉ Chủ sở hữu đổi (A3) |
 | `version` | int not null default 1 | = | khóa lạc quan |
 | `updated_by` | uuid not null | = | FK → `users` |
 
@@ -2205,13 +2207,11 @@ PK `(tenant_id, service_id)`, FK → `services`. Cột: `published bool not null
 | --- | --- | --- |
 | `phone_enc`, `phone_bidx`, `key_version` | bytea, bytea, int not null | SĐT chuẩn hóa đã xác minh, mã hóa; blind index keyed theo tenant; unique `(tenant_id, phone_bidx)` |
 | `phone_verified_at` | timestamptz not null | chỉ tạo sau proof đúng |
-| `customer_id` | uuid null | FK `(tenant_id, customer_id)` → `customers(tenant_id, id)`; null = chưa liên kết |
-| `link_failed_count` | int not null default 0 | CHECK ≥ 0; tối đa 5 lần đoán/ngày/account |
-| `link_window_started_at`, `link_locked_until` | timestamptz null | cửa sổ ngày và khóa liên kết 24 giờ khi chạm hạn mức |
+| `customer_id` | uuid not null | FK `(tenant_id, customer_id)` → `customers(tenant_id, id)` |
+| `terms_accepted_at`, `terms_version` | timestamptz not null, text not null | đồng ý điều khoản (A6), bất biến |
 
-Index `(tenant_id, customer_id)`. Không có CRM ứng với SĐT đã xác minh → tạo customer nguồn `customer_app` + identity + account cùng transaction. Có CRM → chỉ liên kết khi họ tên chuẩn hóa dấu/hoa thường/khoảng trắng **và ngày sinh đầy đủ** đều khớp; `customers.birth_date` hiện nullable (`schema/index.ts:1518`), thiếu ngày sinh **không liên kết**. SĐT trống/không hợp lệ bị từ chối; SĐT trùng nhiều CRM không chọn tùy tiện, không ghi đè account đã có; xử lý đồng thời dưới khóa/unique và trợ giúp trung tính.
+Index `(tenant_id, customer_id)`. Liên kết theo A1: hồ sơ giữ SĐT đã xác minh → hồ sơ có `zalo_uid` lookup trả về trên tài khoản gửi → tạo customer nguồn `customer_app` + identity; cùng transaction với account, xử lý đồng thời dưới khóa/unique. SĐT không hợp lệ bị từ chối; không ghi đè account đã có. V1 không có nhân viên gỡ liên kết.
 
-Account chưa liên kết không đọc CRM/clinical cũ; tiếp tục công khai/liên hệ, booking phải xác lập customer ownership hợp lệ ở server **trước hold**, không nhận `customerId` client làm bằng chứng. Không dùng SĐT đơn thuần để mở hồ sơ cũ; V1 không có nhân viên gỡ liên kết.
 
 ### `customer_credentials` (S11-02)
 
@@ -2234,7 +2234,7 @@ Index mã `(tenant_id, phone_bidx, purpose, created_at desc)`; unique `(tenant_i
 
 **Không lưu mã/ticket bản rõ** trong DB, message bền, outbox, log, audit, history, preview hoặc echo (kể cả echo đến trước kết quả gửi). Queue dùng đường chuyển secret tạm thời được bảo vệ riêng, không persistence tin hội thoại thường; audit/outbox chỉ id + enum. Proof sai/trùng/hết hạn trả lỗi thống nhất, không lộ CRM; `/auth/start` luôn 202 cùng body cho số đúng cú pháp, kể cả hết quota/không có account/Zalo.
 
-### `customer_sessions` (S10-03a)
+### `customer_sessions` (S11-02)
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
@@ -2246,11 +2246,11 @@ Index mã `(tenant_id, phone_bidx, purpose, created_at desc)`; unique `(tenant_i
 
 Secret 32 byte ngẫu nhiên, hạn tuyệt đối 90 ngày. Phiên hợp lệ khi chưa thu hồi/hết hạn, sau mốc cắt tenant, account hợp lệ và customer liên kết (nếu có) còn hợp lệ; kiểm ownership mỗi request riêng tư. Reset mật khẩu thu hồi mọi phiên cũ cùng transaction; logout/staff revoke/gộp cũng cắt vĩnh viễn, bật lại app/quyền không hồi sinh. Index `(tenant_id, customer_account_id) WHERE revoked_at IS NULL`; unique `(tenant_id, id, customer_account_id)`. Cookie `spa_portal` HttpOnly/Secure/SameSite=Lax/Path `/api/portal`; account guard không nhận staff JWT, staff guard không nhận cookie khách; SameOriginGuard giữ nguyên.
 
-### `customer_push_subscriptions` (S10-03a)
+### `customer_push_subscriptions` (S12-03)
 
 Như `push_subscriptions` (mục 12) nhưng `customer_account_id` + `customer_session_id` not null, FK `(tenant_id, customer_session_id, customer_account_id)` → `customer_sessions(tenant_id, id, customer_account_id)` ON DELETE CASCADE và FK `(tenant_id, customer_account_id)` → account. `endpoint_enc`, `p256dh_enc`, `auth_enc` mã hóa; `endpoint_bidx` unique `(tenant_id, endpoint_bidx)`. Chỉ lịch hẹn; kiểm lại session/account và customer sở hữu lịch lúc gửi, không audience nhân viên/campaign/tin nhắn.
 
-### `customer_packages` (S10-03b)
+### `customer_packages` (S13-01)
 
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
@@ -2268,7 +2268,7 @@ Như `push_subscriptions` (mục 12) nhưng `customer_account_id` + `customer_se
 
 Index `(tenant_id, customer_id, status)`, `(tenant_id, customer_id, service_id) WHERE status = 'active'`.
 
-### `customer_package_usages` (S10-03b, append-only)
+### `customer_package_usages` (S13-01, append-only)
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
@@ -2281,13 +2281,13 @@ Index `(tenant_id, customer_id, status)`, `(tenant_id, customer_id, service_id) 
 
 Đã dùng = số lượt `auto` + `manual_use` − số lượt `manual_reversal`; service kiểm 0 ≤ đã dùng ≤ `total_sessions` sau khi khóa dòng gói (`SELECT … FOR UPDATE`).
 
-### `customer_clinical_session_metrics` (S10-03b)
+### `customer_clinical_session_metrics` (S13-03)
 
 `customer_id`, `appointment_id` (unique `(tenant_id, appointment_id)`, FK tổng hợp kiểm lịch thuộc khách), `metrics_enc bytea not null`, `key_version`, `version`, `recorded_by`, `updated_by`. Trigger `consent_guard` dùng `clinical_consent_guard()` hiện có. Quyết định 72.
 
-### `customer_clinical_visibility` (S10-03b)
+### `customer_clinical_visibility` (S13-03)
 
-PK `(tenant_id, item_kind, item_id)`; `item_kind` CHECK `IN ('note','photo')`; `customer_id` (kiểm khớp bản ghi gốc bằng trigger INVOKER dưới RLS tenant); `visibility` CHECK `IN ('customer','internal')`; `updated_by` FK tenant-leading → users. Mặc định visibility cũ/mới Q-78 chưa xác nhận; chưa xác định thì đóng quyền xem. Chỉ customer liên kết sở hữu dữ liệu, cả `clinical_data` và `portal_clinical_view` granted; audit mỗi lần xem cùng transaction, ảnh ký 300 giây, no-store/SW không cache.
+PK `(tenant_id, item_kind, item_id)`; `item_kind` CHECK `IN ('note','photo')`; `customer_id` (kiểm khớp bản ghi gốc bằng trigger INVOKER dưới RLS tenant); `visibility` CHECK `IN ('customer','internal')`; `updated_by` FK tenant-leading → users. Mặc định cho mục mới theo `portal_settings.clinical_default_*` (A3); dữ liệu có trước ẩn. Chỉ customer liên kết sở hữu dữ liệu, cả `clinical_data` và `portal_clinical_view` granted; audit mỗi lần xem cùng transaction, ảnh ký 300 giây, no-store/SW không cache.
 
 ### Bổ sung bảng có sẵn (S10-02, S10-03b, S10-03c)
 
@@ -2315,4 +2315,4 @@ PK `(tenant_id, item_kind, item_id)`; `item_kind` CHECK `IN ('note','photo')`; `
 | US-KH-19 | `plans.features` | `GET me/home` (cờ) | Đơn hàng, hero |
 | US-KH-20 | `customer_accounts`; `customers`, `customer_identities` chỉ khi đã liên kết | `GET me` | Tài khoản |
 
-Ca nghiệm thu DB/API tương lai: đủ quyền/scope → OK; thiếu quyền staff → 403; khác cơ sở/khách → 404; tenant khác bị ẩn; session/proof thu hồi không dùng lại; account chưa liên kết không clinical; SĐT trống/trùng không liên kết sai; thiếu DOB không liên kết. Đây là yêu cầu S11–S13, **không phải bằng chứng test hiện tại**; chưa có executable portal test.
+Ca nghiệm thu DB/API tương lai: đủ quyền/scope → OK; thiếu quyền staff → 403; khác cơ sở/khách → 404; tenant khác bị ẩn; session/proof thu hồi không dùng lại; SĐT đã có hồ sơ thì tự liên kết, thiếu đồng ý thì không clinical; SĐT trống/trùng không liên kết sai; thiếu DOB không liên kết. Đây là yêu cầu S11–S13, **không phải bằng chứng test hiện tại**; chưa có executable portal test.
