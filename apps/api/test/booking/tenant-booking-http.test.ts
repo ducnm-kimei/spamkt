@@ -108,7 +108,10 @@ it('templates audit keys only, reject phones without writes, reset, repeated pat
   const bad = await call('owner', 'PATCH', { messageTemplates: { received: '090 123 4567' } });
   expect(codeOf(bad)).toBe('400 TEMPLATE_CONTAINS_PHONE');
   expect(bad.text).toContain('received');
-  expect(bad.text).not.toContain('090');
+  // The random requestId (hex) can contain "090" by chance: check the body without it, plus the number's tail.
+  const shown = { ...(json(bad.text) as Record<string, unknown>), requestId: undefined };
+  expect(JSON.stringify(shown)).not.toContain('090');
+  expect(bad.text).not.toContain('123 4567');
   expect(await audits()).toEqual(before);
   expect(json((await call('owner', 'GET')).text).messageTemplates).toMatchObject({
     received: { text, isDefault: false },
