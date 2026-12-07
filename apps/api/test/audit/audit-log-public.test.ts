@@ -104,10 +104,10 @@ describe('decodeCursor', () => {
 });
 
 describe('toEntry', () => {
-  it('keeps the customer actor and network context but never a staff name', () => {
+  it('keeps the customer actor id but hides the name and network context', () => {
     const entry = toEntry({ ...base, actorKind: 'customer', actorId: ID, actorName: 'Chu' });
     expect(entry.actor).toEqual({ kind: 'customer', id: ID, name: null });
-    expect(entry).toMatchObject({ ip: base.ip, device: base.device });
+    expect(entry).toMatchObject({ ip: null, device: null });
     expect(auditLogEntrySchema.safeParse(entry).success).toBe(true);
   });
 

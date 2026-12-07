@@ -70,13 +70,15 @@ const objectOrNull = (v: unknown): Record<string, unknown> | null =>
 
 const ACTOR_KINDS = ['user', 'system', 'gateway', 'anonymous', 'platform', 'customer'] as const;
 const DOTTED = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
-/** Actors whose network context is internal or the vendor's: never shown to a tenant admin. */
+/** Internal/vendor actors: both their ids and network context are hidden from tenant admins. */
 const HIDDEN_CONTEXT = new Set(['platform', 'system', 'gateway']);
 
 /** One stored row as the API shows it: a strange value is normalized or masked, never thrown on. */
 export function toEntry(r: z.infer<typeof auditRow>): AuditLogEntry {
   const known = (ACTOR_KINDS as readonly string[]).includes(r.actorKind);
   const hidden = HIDDEN_CONTEXT.has(r.actorKind) || !known;
+  // Customers keep their id, but their IP/device are private and their name is always null.
+  const hiddenNetworkContext = hidden || r.actorKind === 'customer';
   const id = (v: string | null) => (v !== null && UUID.test(v) ? v : null);
   return {
     id: r.id,
@@ -92,8 +94,8 @@ export function toEntry(r: z.infer<typeof auditRow>): AuditLogEntry {
     objectId: id(r.objectId),
     before: objectOrNull(r.before),
     after: objectOrNull(r.after),
-    ip: hidden ? null : r.ip,
-    device: hidden ? null : r.device,
+    ip: hiddenNetworkContext ? null : r.ip,
+    device: hiddenNetworkContext ? null : r.device,
     requestId: id(r.requestId),
   };
 }
