@@ -16,7 +16,7 @@
 #            <main>/.cook2/prep/<sprint>) keep running: they only read code and plan. Only this repo is touched.
 #            The two test lanes take effect once scripts/cook-local-ci.sh on origin/dev has COOK_CI_PARALLEL (the gate
 #            reads it from there); before that "parallel" only pauses the other runners.
-# Exit code: the one of sprint-gate.sh (0 green, 1 red + freeze, 2 infra, 3 green but the freeze stays).
+# Exit code: the one of sprint-gate.sh (0 green, 1 red: the sprint stays open, 2 infra, 3 green but the red mark stays).
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=scripts/cook2-lib.sh
