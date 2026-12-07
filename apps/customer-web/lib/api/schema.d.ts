@@ -309,7 +309,7 @@ export interface components {
       /** Format: uuid */
       id: string | null;
       /** @enum {string} */
-      kind: 'user' | 'system' | 'gateway' | 'anonymous' | 'platform';
+      kind: 'user' | 'system' | 'gateway' | 'anonymous' | 'platform' | 'customer';
       /** @description Current name of a staff actor. */
       name: string | null;
     };

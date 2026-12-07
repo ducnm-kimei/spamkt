@@ -58,9 +58,9 @@ export const auditLogEntrySchema = z.strictObject({
   id: looseUuid,
   createdAt: z.iso.datetime(),
   actor: z.strictObject({
-    kind: z.enum(['user', 'system', 'gateway', 'anonymous', 'platform']),
+    kind: z.enum(['user', 'system', 'gateway', 'anonymous', 'platform', 'customer']),
     id: looseUuid.nullable(),
-    /** Current display name of a staff actor; null for other kinds or a removed user. */
+    /** Current display name of a staff actor; null for every other kind (a customer actor never carries a name). */
     name: z.string().nullable(),
   }),
   action: z.string(),

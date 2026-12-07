@@ -6,6 +6,7 @@
 // `publicValues` as a second line of defence: audit rows are written under a closed contract
 // (audit-entry.ts), and anything that is not an id, a number, a flag or a closed code is replaced by
 // the marker. No cookie, token, phone or health value can leave through this route.
+// A customer actor (S10-02c) carries a customer id, never a name.
 import {
   type AuditLogEntry,
   type AuditLogListQuery,
@@ -67,15 +68,17 @@ const objectOrNull = (v: unknown): Record<string, unknown> | null =>
     ? null
     : (publicValues(v) as Record<string, unknown>);
 
-const ACTOR_KINDS = ['user', 'system', 'gateway', 'anonymous', 'platform'] as const;
+const ACTOR_KINDS = ['user', 'system', 'gateway', 'anonymous', 'platform', 'customer'] as const;
 const DOTTED = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
-/** Actors whose network context is internal or the vendor's: never shown to a tenant admin. */
+/** Internal/vendor actors: both their ids and network context are hidden from tenant admins. */
 const HIDDEN_CONTEXT = new Set(['platform', 'system', 'gateway']);
 
 /** One stored row as the API shows it: a strange value is normalized or masked, never thrown on. */
 export function toEntry(r: z.infer<typeof auditRow>): AuditLogEntry {
   const known = (ACTOR_KINDS as readonly string[]).includes(r.actorKind);
   const hidden = HIDDEN_CONTEXT.has(r.actorKind) || !known;
+  // Customers keep their id, but their IP/device are private and their name is always null.
+  const hiddenNetworkContext = hidden || r.actorKind === 'customer';
   const id = (v: string | null) => (v !== null && UUID.test(v) ? v : null);
   return {
     id: r.id,
@@ -84,15 +87,15 @@ export function toEntry(r: z.infer<typeof auditRow>): AuditLogEntry {
       kind: known ? (r.actorKind as AuditLogEntry['actor']['kind']) : 'system',
       // A vendor or internal actor's id is not the tenant's to see (like its ip and device).
       id: hidden ? null : id(r.actorId),
-      name: r.actorName === null ? null : r.actorName.slice(0, 200),
+      name: r.actorKind === 'user' && r.actorName !== null ? r.actorName.slice(0, 200) : null,
     },
     action: DOTTED.test(r.action) && r.action.length <= 80 ? r.action : AUDIT_CHANGED,
     objectType: CODE.test(r.objectType) ? r.objectType : AUDIT_CHANGED,
     objectId: id(r.objectId),
     before: objectOrNull(r.before),
     after: objectOrNull(r.after),
-    ip: hidden ? null : r.ip,
-    device: hidden ? null : r.device,
+    ip: hiddenNetworkContext ? null : r.ip,
+    device: hiddenNetworkContext ? null : r.device,
     requestId: id(r.requestId),
   };
 }

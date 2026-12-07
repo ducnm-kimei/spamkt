@@ -104,6 +104,17 @@ describe('decodeCursor', () => {
 });
 
 describe('toEntry', () => {
+  it('keeps the customer actor id but hides the name and network context', () => {
+    const entry = toEntry({ ...base, actorKind: 'customer', actorId: ID, actorName: 'Chu' });
+    expect(entry.actor).toEqual({ kind: 'customer', id: ID, name: null });
+    expect(entry).toMatchObject({ ip: null, device: null });
+    expect(auditLogEntrySchema.safeParse(entry).success).toBe(true);
+  });
+
+  it('truncates a staff actor name to 200 characters', () => {
+    expect(toEntry({ ...base, actorName: 'n'.repeat(1000) }).actor.name).toHaveLength(200);
+  });
+
   it('hides ip and device of platform, system and gateway actors', () => {
     for (const actorKind of ['platform', 'system', 'gateway']) {
       const e = toEntry({ ...base, actorKind, actorName: null });
@@ -135,6 +146,6 @@ describe('toEntry', () => {
       ip: null,
       requestId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
     });
-    expect(odd.actor.name).toHaveLength(200);
+    expect(odd.actor.name).toBeNull();
   });
 });

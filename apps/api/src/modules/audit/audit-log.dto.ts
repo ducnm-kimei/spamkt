@@ -9,7 +9,7 @@ import {
 } from '@spamkt/shared';
 
 class AuditLogActorDto {
-  @ApiProperty({ enum: ['user', 'system', 'gateway', 'anonymous', 'platform'] })
+  @ApiProperty({ enum: ['user', 'system', 'gateway', 'anonymous', 'platform', 'customer'] })
   kind!: AuditLogEntry['actor']['kind'];
 
   @ApiProperty({ format: 'uuid', nullable: true, type: String })

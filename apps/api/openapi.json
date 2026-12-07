@@ -902,7 +902,7 @@
             "type": "string"
           },
           "kind": {
-            "enum": ["user", "system", "gateway", "anonymous", "platform"],
+            "enum": ["user", "system", "gateway", "anonymous", "platform", "customer"],
             "type": "string"
           },
           "name": {
