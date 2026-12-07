@@ -55,3 +55,9 @@
 - Luồng đăng ký dùng SĐT → UID đúng tài khoản gửi → globalId đã xác minh trong tenant → tạo mới; dùng chung cơ chế nguyên tử với tin vào, proof server giữ bindings, không tin định danh client khai.
 - Phép thử globalId chỉ có ba người trên một cặp tài khoản trong một ngày; chưa chứng minh ổn định lâu dài. Hạn mức getUserInfo chưa đo, S15-14 phải chọn mặc định thận trọng và ghi báo cáo khi lập phase; Q-01 vẫn thiếu số đo tốc độ gửi an toàn.
 - PR này chỉ hoàn thiện tài liệu và tiêu chí kiểm chứng. Runtime/bất biến 5, 6 đổi cùng code ở S15-13/14; không coi phép thử hay review tài liệu là bằng chứng app khách đã hoạt động.
+
+## S10-01 (khung app khách `apps/customer-web`, 07/12/2026)
+
+- Task làm bằng 4 PR (a–d) thay vì tối đa 3 như file task ghi, để mỗi PR đủ nhỏ.
+- `verify.sh` và local CI (`scripts/cook-local-ci.sh`, file bảo vệ nên luồng tự động không sửa) chưa ánh xạ `apps/customer-web` tới test của nó; mỗi phase chạy tay `make test-paths` (follow-up #1549).
+- Phase b chạm `deploy/` (Dockerfile, Caddy dev): tự merge theo luật `--auto R3`, cần bạn đọc lại (`owner-spot-check`). Caddy production chưa đổi (S14-01); khi làm phải giữ tiền tố `/khach` và chặn host Super Admin.

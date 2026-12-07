@@ -8,7 +8,9 @@
     "dev": "next dev",
     "build": "next build",
     "typecheck": "next typegen && tsc -p tsconfig.json",
-    "test": "vitest run --config ../../vitest.config.ts --project @spamkt/customer-web"
+    "test": "vitest run --config ../../vitest.config.ts --project @spamkt/customer-web",
+    "gen": "node lib/api/generate.mjs && prettier --write lib/api/schema.d.ts",
+    "check:tokens": "node ../web/tooling/check-tokens.mjs ."
   },
   "dependencies": {
     "@spamkt/shared": "*",
