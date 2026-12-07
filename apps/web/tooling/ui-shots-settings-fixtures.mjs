@@ -252,6 +252,85 @@ const pendingIssues = [0, 1, 2].map((index) => {
   };
 });
 
+/** @type {import('@spamkt/shared').StockDocumentSummary[]} */
+const stockDocuments = [
+  {
+    id: id('c781'),
+    code: 'PN-261201-MAUA',
+    kind: 'receipt',
+    source: 'purchase_receipt',
+    warehouseId: id('c721'),
+    destWarehouseId: null,
+    appointmentId: null,
+    reversesDocumentId: null,
+    reasonCode: null,
+    note: 'Phiếu nhập mẫu',
+    createdBy: id('c731'),
+    createdAt: '2026-12-01T02:00:00.000Z',
+    lineCount: 3,
+  },
+  {
+    id: id('c782'),
+    code: 'XT-261202-MAUB',
+    kind: 'consumption',
+    source: 'auto_deduct',
+    warehouseId: id('c721'),
+    destWarehouseId: null,
+    appointmentId: id('c761'),
+    reversesDocumentId: null,
+    reasonCode: null,
+    note: null,
+    createdBy: null,
+    createdAt: '2026-12-02T02:00:00.000Z',
+    lineCount: 2,
+  },
+  {
+    id: id('c783'),
+    code: 'CK-261203-MAUC',
+    kind: 'transfer',
+    source: 'manual',
+    warehouseId: id('c721'),
+    destWarehouseId: id('c722'),
+    appointmentId: null,
+    reversesDocumentId: null,
+    reasonCode: null,
+    note: 'Chuyển kho mẫu',
+    createdBy: id('c731'),
+    createdAt: '2026-12-03T02:00:00.000Z',
+    lineCount: 1,
+  },
+  {
+    id: id('c784'),
+    code: 'KK-261204-MAUD',
+    kind: 'stocktake',
+    source: 'manual',
+    warehouseId: id('c721'),
+    destWarehouseId: null,
+    appointmentId: null,
+    reversesDocumentId: null,
+    reasonCode: null,
+    note: 'Kiểm kê mẫu',
+    createdBy: id('c731'),
+    createdAt: '2026-12-04T02:00:00.000Z',
+    lineCount: 4,
+  },
+  {
+    id: id('c785'),
+    code: 'HU-261205-MAUE',
+    kind: 'disposal',
+    source: 'manual',
+    warehouseId: id('c721'),
+    destWarehouseId: null,
+    appointmentId: null,
+    reversesDocumentId: null,
+    reasonCode: null,
+    note: 'Hủy vật tư mẫu',
+    createdBy: id('c731'),
+    createdAt: '2026-12-05T02:00:00.000Z',
+    lineCount: 1,
+  },
+];
+
 /** @returns {import('../lib/api/schema').operations['listStockBalances']['responses'][200]['content']['application/json']['items']} */
 function stockBalances() {
   // Shift the current instant to Vietnam's calendar day on every request.
@@ -445,6 +524,26 @@ export function settingsFixture(path, method, scenario = {}) {
           ),
           query,
           (row) => JSON.stringify([row.warehouseId, row.productId]),
+        ),
+      };
+    }
+    if (url.pathname === '/api/inventory/documents') {
+      const query = url.searchParams;
+      const records = stockDocuments.filter(
+        (row) =>
+          (!query.get('kind') || row.kind === query.get('kind')) &&
+          (!query.get('warehouseId') ||
+            row.warehouseId === query.get('warehouseId') ||
+            row.destWarehouseId === query.get('warehouseId')),
+      );
+      return {
+        status: 200,
+        body: inventoryPage(
+          records,
+          query,
+          (row) => row.id,
+          true,
+          (row) => `${row.createdAt}/${row.id}`,
         ),
       };
     }

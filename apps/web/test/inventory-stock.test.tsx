@@ -434,6 +434,18 @@ describe('stock and configured minimum integration', () => {
 });
 
 describe('inventory stock', () => {
+  it('stacks owner filters below the desktop breakpoint', async () => {
+    setup({ me: owner });
+    renderScreen(<Page />);
+    await loaded();
+    const form = screen.getByRole('button', { name: 'Áp dụng' }).closest('form');
+    expect(form).not.toBeNull();
+    for (const className of ['grid', 'lg:flex', 'lg:flex-wrap', 'lg:items-end']) {
+      expect(form!.classList.contains(className)).toBe(true);
+    }
+    expect(form!.classList.contains('flex')).toBe(false);
+  });
+
   it('renders lot expiry, exact quantities and the stock navigation link', async () => {
     const calls = setup();
     renderScreen(<Page />);

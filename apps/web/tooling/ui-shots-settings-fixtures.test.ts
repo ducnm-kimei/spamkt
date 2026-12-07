@@ -3,6 +3,7 @@ import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   inventorySettingsSchema,
   stockBalancePageSchema,
+  stockDocumentPageSchema,
   minLevelPageSchema,
   alertPageSchema,
   pendingIssuePageSchema,
@@ -129,6 +130,61 @@ const decodeAnchor = (cursor: string) =>
   JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as unknown;
 
 describe('ui-shots settings fixture', () => {
+  describe('stock document list', () => {
+    const documents = (query: Record<string, string> = {}) =>
+      stockDocumentPageSchema.parse(readBody(inventoryPath('documents', query)));
+
+    it('returns five schema-valid summaries newest first', () => {
+      const page = documents();
+      expect(page.items.map(({ id }) => id.slice(-4))).toEqual([
+        'c785',
+        'c784',
+        'c783',
+        'c782',
+        'c781',
+      ]);
+      expect(page.nextCursor).toBeNull();
+    });
+
+    it('follows two cursors through descending pages of two', () => {
+      const first = documents({ limit: '2' });
+      expect(first.items.map(({ id }) => id.slice(-4))).toEqual(['c785', 'c784']);
+      assert(first.nextCursor);
+      const second = documents({ limit: '2', cursor: first.nextCursor });
+      expect(second.items.map(({ id }) => id.slice(-4))).toEqual(['c783', 'c782']);
+      assert(second.nextCursor);
+      const third = documents({ limit: '2', cursor: second.nextCursor });
+      expect(third.items.map(({ id }) => id.slice(-4))).toEqual(['c781']);
+      expect(third.nextCursor).toBeNull();
+    });
+
+    it.each([{ kind: 'transfer' }, { warehouseId: E }] as Record<string, string>[])(
+      'filters summaries by kind or destination warehouse: %j',
+      (query) => {
+        const page = documents(query);
+        expect(page.items.map(({ id }) => id.slice(-4))).toEqual(['c783']);
+        expect(page.nextCursor).toBeNull();
+      },
+    );
+
+    it('returns an empty page for reversal documents', () => {
+      expect(documents({ kind: 'reversal' })).toEqual({ items: [], nextCursor: null });
+    });
+
+    it('rejects document writes', () => {
+      expect(settingsFixture('/api/inventory/documents', 'POST')).toEqual({
+        status: 409,
+        body: { code: 'UI_SHOTS_READ_ONLY' },
+      });
+    });
+
+    it('keeps document detail GETs unavailable', () => {
+      expect(
+        settingsFixture('/api/inventory/documents/0199f000-0000-7000-8000-00000000c781', 'GET'),
+      ).toEqual({ status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } });
+    });
+  });
+
   // Accepted vectors/cursors: .cook2/S8-16/capture-tests-handoff.md:63-85.
   // Existing dispatch/settings: ui-shots-settings-fixtures.mjs:284-321;
   // catalog and legacy UUID cursor contracts:108-196,244-257,361-385.
