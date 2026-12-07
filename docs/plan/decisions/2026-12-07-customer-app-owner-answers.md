@@ -31,6 +31,12 @@ Chủ dự án trả lời trong hội thoại ngày 07/12 sau khi rà plan. Khi
 - Mỗi cơ sở một Zalo: đọc SĐT Zalo trả cho bạn bè/người trong danh bạ để nối vào hồ sơ có sẵn thay vì tạo mới. Người lạ: kiểm chứng `globalId` bằng **hai tài khoản Zalo thử nghiệm** (Q-07). Chưa đạt thì không gộp theo Zalo ID giữa hai tài khoản (bất biến 5), gộp theo SĐT.
 - Giới hạn cơ sở: Q-27 ghi mỗi gói một cơ sở cho tới khi làm xong, nhưng migration `0013` đặt gói dùng thử 2 cơ sở; task thiết kế phải đối chiếu.
 
+## Diễn giải kỹ thuật (chủ dự án chưa chốt thành quyết định riêng)
+
+- **Liên kết bằng Zalo ID khi hồ sơ chưa có SĐT** (bổ sung A1): hồ sơ tạo từ chat thường không có SĐT, nên sau khi không thấy theo SĐT thì dò `zalo_uid` mà lookup trả về **trên đúng tài khoản gửi**. Đã nêu trong hội thoại, không có phản đối.
+- **Che mã ở gateway**: gateway thay 6 chữ số của tin mã tự gửi **trước** khi ghi hàng đợi bền. Đây là sửa nội dung sự kiện thô có chủ đích; sự kiện vẫn được ghi (bất biến 4). S11-04 cần `zalo-reviewer`.
+- Sender ở A2 chỉ gửi mã; thông báo lịch theo A15 (thay U7/U13 ở điểm dùng chung một tài khoản).
+
 ## Rủi ro đã biết
 
 - Nhân viên sửa SĐT vì trước đó nhập nhầm số của người khác, và người đó đã đăng ký: họ vẫn đăng nhập và xem được hồ sơ (A11, V1 không có gỡ liên kết). "Đăng xuất app khách" không chặn đăng nhập lại.

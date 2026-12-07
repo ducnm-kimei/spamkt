@@ -41,7 +41,7 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09…11, -14, -18 · Vai tr�
 3. Màu không đạt AA → hiện màu đã làm tối + chú thích.
 4. Quản lý `branch` chỉ thấy/sửa dòng cơ sở trong phạm vi; khối Thương hiệu và Dịch vụ chỉ đọc (`all` mới sửa).
 5. Bật công bố lần đầu điền sẵn mô tả công khai từ mô tả dịch vụ, mở hộp sửa để nhân viên xem lại trước khi lưu. Dịch vụ lưu trữ không có trong bảng.
-6. Chỉ Owner `portal.settings` all chọn account `zalo_personal` sẵn có cùng tenant, active/connected, dùng chung mã và thông báo lịch; không tạo account mới. Manager/custom role không sửa được (403); server kiểm lại khi lưu/gửi. Chưa có account hợp lệ → "Chưa cấu hình sender", hướng dẫn Owner tới Kết nối Zalo.
+6. Chỉ Owner `portal.settings` all chọn account `zalo_personal` sẵn có cùng tenant, active/connected, chỉ để gửi mã (thông báo lịch theo A15); không tạo account mới. Manager/custom role không sửa được (403); server kiểm lại khi lưu/gửi. Chưa có account hợp lệ → "Chưa cấu hình sender", hướng dẫn Owner tới Kết nối Zalo.
 - Mobile 390 px: khối xếp dọc, bảng thành danh sách thẻ; xem trước ẩn sau nút "Xem trước".
 - Lưu: một PUT mỗi khối có `version`; 409 → "Cài đặt vừa được người khác đổi, tải lại".
 
@@ -124,7 +124,7 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09…11, -14, -18 · Vai tr�
 ```
 
 1. Xem theo quyền/scope lịch hiện có; app khách vẫn thấy trạng thái lịch. Queued không phải đã báo; push thành công không xóa "Chưa báo khách" của Zalo.
-2. Sender Owner chọn dùng chung mã/lịch; lookup ≤ 10/giờ/account, mọi gửi queue per-account dưới chat tay. Mã/ticket không vào lịch sử/preview/echo/outbox. Không hộp chat/kênh App.
+2. Sender Owner chọn chỉ gửi mã (thông báo lịch theo A15); lookup ≤ 10/giờ/account, mọi gửi queue per-account dưới chat tay. Mã/ticket không vào lịch sử/preview/echo/outbox. Không hộp chat/kênh App.
 3. Phục hồi qua liên hệ thật, không báo thành công giả; nút/SĐT che theo quyền hiện có, mở hội thoại cần quyền chat phủ khách. Push chỉ đúng chủ lịch, kiểm phiên/ownership lúc gửi/mở, audience riêng staff, riêng tư màn khóa, không campaign.
 
 **Trạng thái:** tải → skeleton; catalog/account trống → empty + hướng dẫn Owner, không sender giả; offline/lỗi lưu → Thử lại, không queue ghi; unavailable → app chưa mở; thiếu quyền → 403, ngoài khách/cơ sở/tenant → 404, phiên staff hết hạn → đăng nhập. Ma trận test tương lai ở KH-customer-app.md; S14-03 tích hợp, S14-04 device UAT, chưa yêu cầu runtime test/ảnh chụp cho Markdown này.

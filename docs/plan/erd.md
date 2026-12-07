@@ -2118,7 +2118,7 @@ Trạng thái cuối: `completed`, `cancelled`. Chuyển sai → 409 `INVALID_TR
 
 ## 18. App khách hàng (thiết kế, đồng bộ 07/12/2026)
 
-**Thắng hết: `decisions/2026-12-07-customer-app-owner-answers.md` A1–A15.** Thứ tự tạo bảng theo sprint: S10-03a chỉ `portal_*`; tài khoản/proof/phiên S11-02; push S12-03; gói S13-01; chỉ số và visibility S13-03. Nguồn ưu tiên cục bộ: `decisions/2026-12-07-customer-app-unified.md` U1–U16 > ADR 0002 đã cập nhật; mặc định kỹ thuật từ `reports/customer-app-final-plan-2026-12-07.md` §2, thiếu ngày sinh theo ADR §3. Mục này **thay mọi tóm tắt/quyết định 67–80 ngoài §18 đã lỗi thời** về link đăng nhập, chat app, tự hủy và liên kết CRM. Không suy diễn các mặc định quyền/visibility/gia hạn Q-78/Q-82/Q-83 là đã duyệt. Chỉ là thiết kế; S10-27 sở hữu định nghĩa task: phụ thuộc S11-02 schema auth, S11-03…06 auth/liên kết/mã quầy, S12 booking/push, S13 clinical; số migration kiểm khi triển khai.
+**Thắng hết: `decisions/2026-12-07-customer-app-owner-answers.md` A1–A15.** Thứ tự tạo bảng theo sprint: S10-03 chỉ `portal_*`; tài khoản/proof/phiên S11-02; push S12-03; gói S13-01; chỉ số và visibility S13-03. Nguồn ưu tiên cục bộ: `decisions/2026-12-07-customer-app-unified.md` U1–U16 > ADR 0002 đã cập nhật; mặc định kỹ thuật từ `reports/customer-app-final-plan-2026-12-07.md` §2. Mục này **thay mọi tóm tắt/quyết định 67–80 ngoài §18 đã lỗi thời** về link đăng nhập, chat app, tự hủy và liên kết CRM. Q-78/Q-82/Q-83 đã chốt (A3–A5, A12). Chỉ là thiết kế; task ở `tasks/S10.md`…`S15.md`; số migration kiểm khi triển khai.
 
 Quy ước như mục 17: `id uuid` PK UUID v7, `tenant_id uuid not null`, `UNIQUE (tenant_id, id)`, `created_at`/`updated_at timestamptz not null default now()` (bảng append-only chỉ `created_at default clock_timestamp()`), FK tổng hợp bắt đầu bằng `tenant_id` (`ON DELETE RESTRICT` trừ chỗ ghi khác), ENABLE + FORCE RLS + policy `tenant_isolation` **trong cùng migration**, GRANT tường minh cho `spa_app`; `spa_platform`, `spa_gateway`, `spa_relay` **không** quyền trên bảng mới; `refuse_truncate()` trên mọi bảng mới; bảng append-only thêm `refuse_update_delete()`.
 
@@ -2172,7 +2172,7 @@ erDiagram
 | `customers.source` | bổ sung CHECK | không nới GRANT | thêm `customer_app` |
 | `plans.features` | giá trị mới | — | `customer_app`, `customer_app_phase2` |
 
-### `portal_settings` (S10-03a)
+### `portal_settings` (S10-03)
 
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
@@ -2191,13 +2191,13 @@ erDiagram
 | `version` | int not null default 1 | = | khóa lạc quan |
 | `updated_by` | uuid not null | = | FK → `users` |
 
-Sender dùng chung cho mã xác minh/thông báo lịch, chọn từ account sẵn có, không tạo account mới. Server kiểm lại trạng thái khi lưu và khi gửi; sender rớt/hết quota dùng phản hồi trung tính, mã quầy, trạng thái "Chưa báo khách". Lookup cache theo tenant/account/SĐT, UID kèm account, ≤ 10 lookup/giờ/account; gửi qua queue per-account dưới chat tay. Không thêm loại kênh, hội thoại hay route tin nhắn app; `CHANNEL_KINDS` và `channel-account.repository.test.ts:134` giữ nguyên.
+Sender chỉ dùng cho mã xác minh (thông báo lịch theo A15), chọn từ account sẵn có, không tạo account mới. Server kiểm lại trạng thái khi lưu và khi gửi; sender rớt/hết quota dùng phản hồi trung tính, mã quầy, trạng thái "Chưa báo khách". Lookup cache theo tenant/account/SĐT, UID kèm account, ≤ 10 lookup/giờ/account; gửi qua queue per-account dưới chat tay. Không thêm loại kênh, hội thoại hay route tin nhắn app; `CHANNEL_KINDS` và `channel-account.repository.test.ts:134` giữ nguyên.
 
-### `portal_branches` (S10-03a)
+### `portal_branches` (S10-03)
 
 PK `(tenant_id, branch_id)`, FK → `branches`. Cột: `published bool not null default false` =, `public_phone_e164 text null` = (CHECK E.164), `zalo_url text null` = (CHECK `^https://zalo\.me/`), `sort_order int not null default 0` =, `version`, `updated_by`. Cơ sở lưu trữ không hiện dù `published` (lọc ở truy vấn).
 
-### `portal_services` (S10-03a)
+### `portal_services` (S10-03)
 
 PK `(tenant_id, service_id)`, FK → `services`. Cột: `published bool not null default false` =, `public_description text null` = (≤ 1.000), `sort_order int not null default 0` =, `version`, `updated_by`. Dịch vụ `archived` không hiện; dịch vụ ở cơ sở theo `branch_services.enabled`.
 
@@ -2238,13 +2238,13 @@ Index mã `(tenant_id, phone_bidx, purpose, created_at desc)`; unique `(tenant_i
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
-| `customer_account_id` | uuid not null | FK `(tenant_id, customer_account_id)` → `customer_accounts(tenant_id, id)`; không bắt buộc CRM liên kết |
+| `customer_account_id` | uuid not null | FK `(tenant_id, customer_account_id)` → `customer_accounts(tenant_id, id)` |
 | `token_digest` | bytea not null | unique `(tenant_id, token_digest)` |
 | `expires_at` | timestamptz not null | `created_at + 90 ngày` (CHECK) |
 | `last_seen_at` | timestamptz null | cập nhật tối đa 1 lần/giờ |
 | `revoked_at`, `revoke_reason` | timestamptz null, text null | CHECK lý do `IN ('logout','staff','password_reset','merged','tenant_cutoff')`; thu hồi vĩnh viễn |
 
-Secret 32 byte ngẫu nhiên, hạn tuyệt đối 90 ngày. Phiên hợp lệ khi chưa thu hồi/hết hạn, sau mốc cắt tenant, account hợp lệ và customer liên kết (nếu có) còn hợp lệ; kiểm ownership mỗi request riêng tư. Reset mật khẩu thu hồi mọi phiên cũ cùng transaction; logout/staff revoke/gộp cũng cắt vĩnh viễn, bật lại app/quyền không hồi sinh. Index `(tenant_id, customer_account_id) WHERE revoked_at IS NULL`; unique `(tenant_id, id, customer_account_id)`. Cookie `spa_portal` HttpOnly/Secure/SameSite=Lax/Path `/api/portal`; account guard không nhận staff JWT, staff guard không nhận cookie khách; SameOriginGuard giữ nguyên.
+Secret 32 byte ngẫu nhiên, hạn tuyệt đối 90 ngày. Phiên hợp lệ khi chưa thu hồi/hết hạn, sau mốc cắt tenant, account hợp lệ và customer liên kết còn hợp lệ; kiểm ownership mỗi request riêng tư. Reset mật khẩu thu hồi mọi phiên cũ cùng transaction; logout/staff revoke/gộp cũng cắt vĩnh viễn, bật lại app/quyền không hồi sinh. Index `(tenant_id, customer_account_id) WHERE revoked_at IS NULL`; unique `(tenant_id, id, customer_account_id)`. Cookie `spa_portal` HttpOnly/Secure/SameSite=Lax/Path `/api/portal`; account guard không nhận staff JWT, staff guard không nhận cookie khách; SameOriginGuard giữ nguyên.
 
 ### `customer_push_subscriptions` (S12-03)
 
@@ -2289,14 +2289,14 @@ Index `(tenant_id, customer_id, status)`, `(tenant_id, customer_id, service_id) 
 
 PK `(tenant_id, item_kind, item_id)`; `item_kind` CHECK `IN ('note','photo')`; `customer_id` (kiểm khớp bản ghi gốc bằng trigger INVOKER dưới RLS tenant); `visibility` CHECK `IN ('customer','internal')`; `updated_by` FK tenant-leading → users. Mặc định cho mục mới theo `portal_settings.clinical_default_*` (A3); dữ liệu có trước ẩn. Chỉ customer liên kết sở hữu dữ liệu, cả `clinical_data` và `portal_clinical_view` granted; audit mỗi lần xem cùng transaction, ảnh ký 300 giây, no-store/SW không cache.
 
-### Bổ sung bảng có sẵn (S10-02, S10-03b, S10-03c)
+### Bổ sung bảng có sẵn (S10-02, S11-02, S12-01, S13-03)
 
-- `customer_clinical_photos.appointment_id uuid null` (FK tổng hợp → `appointments`, cùng khách: trigger kiểm), chỉ INSERT.
-- `consents.kind` thêm `portal_clinical_view`; `consents.method` thêm `customer_app`; CHECK `(method = 'customer_app') = (recorded_by IS NULL)` (migration kiểm dữ liệu cũ đều có `recorded_by` trước khi thêm).
+- `customer_clinical_photos.appointment_id uuid null` (FK tổng hợp → `appointments`, cùng khách: trigger kiểm), chỉ INSERT. (S13-03)
+- `consents.kind` thêm `portal_clinical_view`; `consents.method` thêm `customer_app`; CHECK `(method = 'customer_app') = (recorded_by IS NULL)` (migration kiểm dữ liệu cũ đều có `recorded_by` trước khi thêm). (S13-03)
 - `audit_logs.actor_kind` thêm `customer` + CHECK `audit_logs_customer_has_actor_id` (S10-02).
-- `appointment_holds.kind` thêm `portal`, cột `customer_id uuid null` FK `(tenant_id, customer_id)` → customers; CHECK portal cần customer và không booking link, loại cũ giữ bindings cũ; trigger `delete_guard` giữ nguyên. Ownership hợp lệ tại server trước hold 15 phút.
-- `appointments.source` thêm `customer_app` (S10-03c).
-- `customers.source` thêm `customer_app`; không đổi channel kind/messages/conversations, không thông báo chat app. Khách không tự hủy, liên hệ spa để hủy/đổi; giữ booking token cũ.
+- `appointment_holds.kind` thêm `portal`, cột `customer_id uuid null` FK `(tenant_id, customer_id)` → customers; CHECK portal cần customer và không booking link, loại cũ giữ bindings cũ; trigger `delete_guard` giữ nguyên. Ownership hợp lệ tại server trước hold 15 phút. (S12-01)
+- `appointments.source` thêm `customer_app` (S12-01).
+- `customers.source` thêm `customer_app`; không đổi channel kind/messages/conversations, không thông báo chat app. Khách không tự hủy, liên hệ spa để hủy/đổi; giữ booking token cũ. (S11-02)
 
 ### Truy vết US-KH → bảng / route / màn
 
@@ -2313,6 +2313,6 @@ PK `(tenant_id, item_kind, item_id)`; `item_kind` CHECK `IN ('note','photo')`; `
 | US-KH-17 (U4 thay thế) | liên hệ cơ sở đã công bố | không route chat | Gọi/mở Zalo ngoài app |
 | US-KH-18 | `customer_push_subscriptions` | `POST me/push-subscriptions`, `DELETE me/push-subscriptions` | Tài khoản |
 | US-KH-19 | `plans.features` | `GET me/home` (cờ) | Đơn hàng, hero |
-| US-KH-20 | `customer_accounts`; `customers`, `customer_identities` chỉ khi đã liên kết | `GET me` | Tài khoản |
+| US-KH-20 | `customer_accounts`; `customers`, `customer_identities` của hồ sơ liên kết | `GET me` | Tài khoản |
 
-Ca nghiệm thu DB/API tương lai: đủ quyền/scope → OK; thiếu quyền staff → 403; khác cơ sở/khách → 404; tenant khác bị ẩn; session/proof thu hồi không dùng lại; SĐT đã có hồ sơ thì tự liên kết, thiếu đồng ý thì không clinical; SĐT trống/trùng không liên kết sai; thiếu DOB không liên kết. Đây là yêu cầu S11–S13, **không phải bằng chứng test hiện tại**; chưa có executable portal test.
+Ca nghiệm thu DB/API tương lai: đủ quyền/scope → OK; thiếu quyền staff → 403; khác cơ sở/khách → 404; tenant khác bị ẩn; session/proof thu hồi không dùng lại; SĐT đã có hồ sơ thì tự liên kết, thiếu đồng ý thì không clinical; SĐT không hợp lệ bị từ chối. Đây là yêu cầu S11–S13, **không phải bằng chứng test hiện tại**; chưa có executable portal test.
