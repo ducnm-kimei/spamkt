@@ -94,6 +94,7 @@ S5_HANDOFF=
 S5B_HANDOFF=
 S6_HANDOFF=
 S7_HANDOFF=
+S8_HANDOFF=
 S7_WATCHER_PID=
 S7_ADVANCE_CONTAINER="${project}-s7-advance"
 RECORD=
@@ -123,6 +124,7 @@ cleanup() {
       -f "$HANDOFF" "$HANDOFF.tmp" "$S3_HANDOFF" "$S3_HANDOFF.tmp" \
       "$S4_HANDOFF" "$S4_HANDOFF.tmp" "$S5_HANDOFF" "$S5_HANDOFF.tmp" "$S5B_HANDOFF" "$S5B_HANDOFF.tmp" \
       "$S6_HANDOFF" "$S6_HANDOFF.tmp" "$S7_HANDOFF" "$S7_HANDOFF.tmp" \
+      "$S8_HANDOFF" "$S8_HANDOFF.tmp" \
       "${S7_HANDOFF%.json}-import.xlsx" "${S7_HANDOFF%.json}-import.xlsx.tmp" \
       "${S7_HANDOFF%.json}-export.xlsx" "${S7_HANDOFF%.json}-export.xlsx.tmp" \
       "${S7_HANDOFF%.json}-advance.req" "${S7_HANDOFF%.json}-advance.req.tmp" \
@@ -187,6 +189,7 @@ S5_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s5.json
 S5B_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s5b.json
 S6_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s6.json
 S7_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s7.json
+S8_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s8.json
 RECORD=/zalodata/scripted-zca/e2e/push-$RUN_ID.jsonl
 
 # S3-20h (D8, D9): the recording e2e worker replaces the dev worker before any device exists.
@@ -279,18 +282,30 @@ driver --name "$S7_ADVANCE_CONTAINER" -e SMOKE_MODE=e2e-advance-s7 -e SMOKE_HAND
   -e E2E_STEP_TIMEOUT_S="${E2E_STEP_TIMEOUT_S:-${SMOKE_STEP_TIMEOUT_S:-60}}" &
 S7_WATCHER_PID=$!
 
+log "e2e setup S8: a fresh inventory tenant and assigned in-progress appointment"
+driver -e SMOKE_MODE=e2e-setup-s8 -e SMOKE_HANDOFF="$S8_HANDOFF"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  $COMPOSE run --rm --build --no-deps -e E2E_S3_CLEANUP_ONLY=1 \
+    -e E2E_S3_HANDOFF="$S3_HANDOFF" \
+    -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" \
+    e2e-zalo s3-inbox-flow.spec.mjs || log "S3 cleanup failed after S8 setup failure"
+  fail 90 "e2e step s8-setup"
+fi
+
 log "e2e: the browser through Caddy (scripts/e2e-zalo/)"
 E2E_OUT=$(mktemp "${TMPDIR:-/tmp}/e2e-zalo.XXXXXX") || fail 1 "cannot create a temporary file"
 $COMPOSE run --rm --build --no-deps -e E2E_HANDOFF="$HANDOFF" \
   -e E2E_S3_HANDOFF="$S3_HANDOFF" -e E2E_S4_HANDOFF="$S4_HANDOFF" -e E2E_S5_HANDOFF="$S5_HANDOFF" -e E2E_S5B_HANDOFF="$S5B_HANDOFF" \
   -e E2E_S6_HANDOFF="$S6_HANDOFF" \
   -e E2E_S7_HANDOFF="$S7_HANDOFF" \
+  -e E2E_S8_HANDOFF="$S8_HANDOFF" \
   -e E2E_PUSH_RECORD="$RECORD" \
   -e E2E_STEP_TIMEOUT_S="${E2E_STEP_TIMEOUT_S:-${SMOKE_STEP_TIMEOUT_S:-60}}" \
   -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" e2e-zalo \
   zalo-connect-reply.spec.mjs s3-inbox-flow.spec.mjs s4-booking-flow.spec.mjs \
   s5-schedule-flow.spec.mjs s5-leave-flow.spec.mjs s6-campaign-flow.spec.mjs \
-  s7-campaign-flow.spec.mjs s7-customer-flow.spec.mjs >"$E2E_OUT" 2>&1
+  s7-campaign-flow.spec.mjs s7-customer-flow.spec.mjs s8-inventory-flow.spec.mjs >"$E2E_OUT" 2>&1
 rc=$?
 cat "$E2E_OUT"
 if [ "$rc" -eq 0 ]; then
@@ -361,6 +376,16 @@ case "$step" in
   s7-export) code=78 ;;
   s7-advance) code=79 ;;
   s7-verify) code=80 ;;
+  s8-setup) code=90 ;;
+  s8-login) code=91 ;;
+  s8-product) code=92 ;;
+  s8-norm) code=93 ;;
+  s8-order) code=94 ;;
+  s8-receive) code=95 ;;
+  s8-extra) code=96 ;;
+  s8-complete) code=97 ;;
+  s8-dashboard) code=98 ;;
+  s8-navigation) code=99 ;;
   *) code=1 step="${step:-unknown}" ;;
 esac
 fail "$code" "e2e step $step"

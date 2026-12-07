@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -482,7 +482,7 @@ test('setup modes map driver failures to their reserved exit codes', () => {
   const handler = driver.slice(driver.lastIndexOf('} catch (err) {') + 2, driver.lastIndexOf('} finally {') + 1);
   for (const [mode, code] of [['e2e-setup-s3', 20], ['e2e-setup-s4', 30], ['e2e-setup-s5', 40],
     ['e2e-setup-s5b', 50], ['e2e-setup-s6', 60], ['e2e-setup-s7', 70],
-    ['e2e-advance-s7', 79], ['e2e-verify-s7', 80]]) {
+    ['e2e-advance-s7', 79], ['e2e-verify-s7', 80], ['e2e-setup-s8', 90]]) {
     for (const failure of [new Error('private failure details'), { step: 'login', reason: 'HTTP 500' }]) {
       const process = { exitCode: undefined, stderr: { write: () => undefined } };
       const context = vm.createContext({ process, Error, failure,
@@ -547,7 +547,7 @@ for (const [step, code] of [
 
 test('the S6 campaign spec precedes S7 in the browser command', () => {
   const browser = source.slice(source.indexOf('log "e2e: the browser'), source.indexOf('case "$step" in'));
-  assert.match(browser, /s5-leave-flow\.spec\.mjs\s+s6-campaign-flow\.spec\.mjs\s+\\?\s*s7-campaign-flow\.spec\.mjs\s+s7-customer-flow\.spec\.mjs\s+>"\$E2E_OUT"/);
+  assert.match(browser, /s5-leave-flow\.spec\.mjs\s+s6-campaign-flow\.spec\.mjs\s+\\?\s*s7-campaign-flow\.spec\.mjs\s+s7-customer-flow\.spec\.mjs\s+\\?\s*s8-inventory-flow\.spec\.mjs\s+>"\$E2E_OUT"/);
 });
 
 const campaignSpec = () => readFileSync(new URL('./s6-campaign-flow.spec.mjs', import.meta.url), 'utf8');
@@ -835,4 +835,282 @@ test('S7 browser steps map to 71-78 and driver exits remain reserved', () => {
   }
   for (const part of ['SMOKE_MODE=e2e-setup-s7', 'SMOKE_MODE=e2e-advance-s7', 'SMOKE_MODE=e2e-verify-s7',
     '-e E2E_S7_HANDOFF="$S7_HANDOFF"', 'kill "$S7_WATCHER_PID"', 'fail 70', 'fail 80']) assert.ok(source.includes(part), part);
+});
+
+// Tests-only S8 stage: missing wiring must fail assertions, never module loading.
+function inventorySpec() {
+  const file = new URL('./s8-inventory-flow.spec.mjs', import.meta.url);
+  assert.ok(existsSync(file), 'S8 browser handoff consumer is not wired');
+  return readFileSync(file, 'utf8');
+}
+
+const s8Fixture = () => ({ tenantId: id(1), branchId: id(2), host: 'e2e.spa.localhost',
+  owner: person(3), ktv: person(4), otherKtv: person(5), sale: person(6),
+  serviceId: id(7), serviceName: 'S8 service', customerId: id(8), customerName: 'S8 customer',
+  appointmentId: id(9), date: '2026-12-01' });
+
+test('S8 setup runs after owner authentication and returns before connecting a gateway', async () => {
+  const driver = driverSource();
+  const begin = driver.indexOf('async function run()');
+  const end = driver.indexOf('\ntry {', begin);
+  assert.ok(begin >= 0 && end > begin);
+  const calls = [];
+  const h = s8Fixture();
+  const run = vm.runInNewContext(`${transpile(driver.slice(begin, end))}\nrun;`, {
+    MODE: 'e2e-setup-s8', readSettings: () => undefined, say: () => undefined,
+    setupTenant: async (options) => {
+      calls.push('tenant');
+      assert.equal(options.inventory, true, 'only S8 must request the inventory plan');
+      return { tenant: { tenantId: h.tenantId, activation: { token: 'private-activation' } },
+        email: h.owner.login, host: h.host };
+    },
+    loginOwner: async () => { calls.push('login'); return { token: 'private-token', password: h.owner.password }; },
+    setupS8: async (host, token, context) => {
+      calls.push('inventory');
+      assert.equal(host, h.host);
+      assert.equal(token, 'private-token');
+      assert.equal(context.tenantId, h.tenantId);
+      assert.equal(context.owner.login, h.owner.login);
+      assert.equal(context.owner.password, h.owner.password);
+    },
+    connectAccount: () => assert.fail('S8 setup must not connect a gateway'),
+  });
+  assert.equal(await run(), false);
+  assert.deepEqual(calls, ['tenant', 'login', 'inventory']);
+});
+
+test('S8 handoff writer publishes credentials privately and atomically with safe failures', () => {
+  const driver = driverSource();
+  const code = driver.slice(driver.indexOf('function writeHandoff('), driver.indexOf('const newPassword ='));
+  for (const failing of [false, true]) {
+    const writes = [], renames = [];
+    const write = vm.runInNewContext(`${transpile(code)}\nwriteHandoff;`, {
+      HANDOFF: '/zalodata/scripted-zca/e2e/test-s8.json', dirname: () => '/zalodata/scripted-zca/e2e',
+      mkdirSync: () => undefined,
+      writeFileSync: (file, text, options) => {
+        writes.push({ file, text, options });
+        if (failing) throw new Error('private password');
+      },
+      renameSync: (from, to) => renames.push([from, to]),
+      StepError: class extends Error { constructor(step, reason) { super(reason); this.step = step; } },
+    });
+    if (failing) {
+      assert.throws(() => write('s8-setup', s8Fixture()),
+        (err) => err.step === 's8-setup' && err.message === 'cannot write the e2e handoff file');
+      assert.equal(renames.length, 0);
+    } else {
+      write('s8-setup', s8Fixture());
+      assert.deepEqual(JSON.parse(writes[0].text), s8Fixture());
+      assert.equal(writes[0].file, '/zalodata/scripted-zca/e2e/test-s8.json.tmp');
+      assert.equal(writes[0].options.mode, 0o600);
+      assert.equal(writes[0].options.flag, 'wx');
+      assert.deepEqual(renames, [[writes[0].file, '/zalodata/scripted-zca/e2e/test-s8.json']]);
+    }
+  }
+});
+
+test('S8 handoff consumes private files on success, missing files and invalid actors', () => {
+  const spec = inventorySpec();
+  const begin = spec.indexOf('const isPerson ='), end = spec.indexOf('const step = async');
+  assert.ok(begin >= 0 && end > begin, 'S8 must expose the guarded handoff reader before step handling');
+  const removed = [];
+  const file = '/zalodata/scripted-zca/e2e/test-s8.json';
+  const consume = (data, path = file) => vm.runInNewContext(`${spec.slice(begin, end)}\ntakeHandoff();`, {
+    UUID: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    HANDOFF_DIR: '/zalodata/scripted-zca/e2e/', ROOT_DOMAIN: 'spa.localhost', resolve: (path) => join(path),
+    process: { env: { E2E_S8_HANDOFF: path } },
+    readFileSync: () => { if (data === undefined) throw new Error('private missing file'); return data; },
+    rmSync: (path, options) => { assert.equal(options.force, true); removed.push(path); },
+  });
+  assert.equal(consume(JSON.stringify(s8Fixture())).appointmentId, id(9));
+  let attempts = 1;
+  for (const key of ['owner', 'ktv', 'otherKtv', 'sale']) {
+    for (const change of [
+      (h) => { delete h[key]; },
+      (h) => { h[key].password = ''; },
+      (h) => { h[key].userId = 'not-a-uuid'; },
+      (h) => { const other = key === 'owner' ? 'ktv' : 'owner'; h[key].userId = h[other].userId.toUpperCase(); },
+      (h) => { const other = key === 'owner' ? 'ktv' : 'owner'; h[key].login = h[other].login.toUpperCase(); },
+    ]) {
+      const h = s8Fixture(); change(h);
+      assert.throws(() => consume(JSON.stringify(h)), /S8 handoff file is missing or invalid/);
+      attempts++;
+    }
+  }
+  for (const data of [undefined, '{', JSON.stringify({ ...s8Fixture(), appointmentId: '../other' })]) {
+    assert.throws(() => consume(data), /S8 handoff file is missing or invalid/);
+    attempts++;
+  }
+  assert.deepEqual(removed, Array(attempts).fill(file));
+  for (const path of ['/tmp/private.json', '/zalodata/scripted-zca/e2e/../private.json', ''])
+    assert.throws(() => consume(JSON.stringify(s8Fixture()), path), /E2E_S8_HANDOFF must be under the e2e handoff directory/);
+  assert.equal(removed.length, attempts, 'never remove an untrusted path');
+});
+
+test('S8 shell setup follows S7 and forwards its handoff to the appended browser journey', () => {
+  assert.ok(source.includes('\nS8_HANDOFF=\n'), 'S8 cleanup variable must be initialized before traps');
+  assert.ok(source.includes('S8_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s8.json'));
+  const invocation = 'driver -e SMOKE_MODE=e2e-setup-s8 -e SMOKE_HANDOFF="$S8_HANDOFF"';
+  const setupAt = source.indexOf(invocation), browserAt = source.indexOf('log "e2e: the browser');
+  assert.ok(setupAt > source.indexOf('SMOKE_MODE=e2e-setup-s7') && setupAt < browserAt,
+    'S8 setup must follow S7 and precede the browser');
+  const browser = source.slice(browserAt, source.indexOf('case "$step" in'));
+  assert.ok(browser.includes('-e E2E_S8_HANDOFF="$S8_HANDOFF"'));
+  assert.match(browser, /zalo-connect-reply\.spec\.mjs s3-inbox-flow\.spec\.mjs s4-booking-flow\.spec\.mjs/);
+  assert.match(browser, /s7-customer-flow\.spec\.mjs\s+\\?\s*s8-inventory-flow\.spec\.mjs\s+>"\$E2E_OUT"/);
+});
+
+test('failed S8 setup cleans S3 before mapped exit 90', () => {
+  const begin = source.indexOf('log "e2e setup S8:');
+  assert.notEqual(begin, -1, 'S8 shell setup is not wired');
+  const block = source.slice(begin, source.indexOf('log "e2e: the browser'));
+  const result = spawnSync('sh', ['-c', `
+    log() { :; }
+    driver() { return 1; }
+    cleanup_s3() { printf '%s\\n' "$*"; }
+    fail() { exit "$1"; }
+    COMPOSE=cleanup_s3
+    S3_HANDOFF=/zalodata/scripted-zca/e2e/s3.json
+    S8_HANDOFF=/zalodata/scripted-zca/e2e/s8.json
+    ${block}
+  `], { encoding: 'utf8' });
+  assert.equal(result.status, 90);
+  assert.match(result.stdout, /E2E_S3_CLEANUP_ONLY=1/);
+  assert.match(result.stdout, /E2E_S3_HANDOFF=\/zalodata\/scripted-zca\/e2e\/s3.json/);
+  assert.match(result.stdout, /e2e-zalo s3-inbox-flow\.spec\.mjs/);
+});
+
+test('common cleanup removes S8 final and temporary handoffs on success and failure', () => {
+  const cleanup = source.slice(source.indexOf('cleanup() {'), source.indexOf('trap cleanup EXIT'));
+  assert.ok(cleanup.includes('"$S8_HANDOFF" "$S8_HANDOFF.tmp"'), 'S8 private files must join common cleanup');
+  const dir = mkdtempSync(join(tmpdir(), 'e2e-cleanup-'));
+  const commandLog = join(dir, 'commands');
+  try {
+    for (const status of [0, 1]) {
+      writeFileSync(commandLog, '', { mode: 0o600 });
+      const result = spawnSync('sh', ['-c', `
+      docker() { :; }
+      compose() { printf '%s\\n' "$*" >>"$CLEANUP_COMMAND_LOG"; }
+      COMPOSE=compose
+      WORKER_SWAPPED=1
+      S8_HANDOFF=/zalodata/scripted-zca/e2e/test-s8.json
+      ${cleanup}
+      (exit ${status})
+      cleanup
+    `], { encoding: 'utf8', env: { ...process.env, CLEANUP_COMMAND_LOG: commandLog } });
+      assert.equal(result.status, status);
+      const commands = readFileSync(commandLog, 'utf8');
+      assert.match(commands, /-f .*\/test-s8\.json \/zalodata\/scripted-zca\/e2e\/test-s8\.json\.tmp/);
+      assert.match(commands, /up -d worker/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('S8 setup and browser failure markers map precisely to 90-99', () => {
+  const mapping = source.slice(source.indexOf('case "$step" in'));
+  for (const [index, suffix] of ['setup', 'login', 'product', 'norm', 'order', 'receive', 'extra', 'complete', 'dashboard', 'navigation'].entries()) {
+    const result = spawnSync('sh', ['-c', `fail() { exit "$1"; }\n${mapping}`], {
+      env: { ...process.env, step: `s8-${suffix}` }, encoding: 'utf8',
+    });
+    assert.equal(result.status, 90 + index, `s8-${suffix}`);
+  }
+});
+
+test('S8 browser failures emit one fixed marker without private error details', async () => {
+  const spec = inventorySpec();
+  const begin = spec.indexOf('const step = async'), end = spec.indexOf('async function personPage(');
+  assert.ok(begin >= 0 && end > begin);
+  const logs = [];
+  const step = vm.runInNewContext(`${spec.slice(begin, end)}\nstep;`, {
+    STEP_MS: 1_000, test: { step: async (name, fn) => fn() }, console: { log: (line) => logs.push(line) },
+  });
+  await assert.rejects(step('s8-login', async () => { throw new Error('private password'); }),
+    (err) => err.message === 'e2e-zalo: step s8-login failed' && err.cause === undefined);
+  assert.deepEqual(logs.filter((line) => line.startsWith('e2e-zalo: FAILED at ')), ['e2e-zalo: FAILED at s8-login']);
+  assert.ok(logs.every((line) => !line.includes('private password')));
+});
+
+test('S8 fetch capture preserves streamed Requests and correlates the exact UI POST key', async () => {
+  const spec = inventorySpec();
+  const begin = spec.indexOf('function observeInventorySubmission(');
+  const end = spec.indexOf("test('S8 inventory:", begin);
+  assert.ok(begin >= 0 && end > begin, 'S8 must capture the upload before native fetch consumes it');
+  for (const path of [`/inventory/purchase-orders/${id(1)}/receipts`, `/inventory/appointments/${id(2)}/consumption`]) {
+    const url = `http://e2e.spa.localhost/api${path}`;
+    const calls = [], bodies = [];
+    let nativeFails = false;
+    const response = new Response('native response', { status: 201 });
+    const native = async function (...args) {
+      calls.push({ receiver: this, args });
+      if (nativeFails) throw new Error('native failure');
+      const [input, init] = args;
+      if (input instanceof Request) {
+        assert.equal(input.bodyUsed, false, 'capture must not consume the original upload');
+        bodies.push(await input.json());
+      } else bodies.push(JSON.parse(init.body));
+      return response;
+    };
+    const window = { fetch: native };
+    const install = vm.runInNewContext(`${spec.slice(begin, end)}\nobserveInventorySubmission;`, {
+      window, location: new URL('http://e2e.spa.localhost/lich-hen'), Request, Headers, URL,
+    });
+    const capture = install(path);
+    const streamed = (target, key) => new Request(target, {
+      method: 'POST', headers: { 'Idempotency-Key': key, 'Content-Type': 'application/json' },
+      body: new ReadableStream({ start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"lines":[{"enteredQuantity":"5"}],"note":"fixture"}'));
+        controller.close();
+      } }), duplex: 'half',
+    });
+    const input = streamed(url, 'ui-key');
+    const init = { credentials: 'include', signal: new AbortController().signal };
+    try {
+      assert.equal(await window.fetch(input, init), response);
+      assert.equal(calls[0].receiver, window);
+      assert.equal(calls[0].args[0], input);
+      assert.equal(calls[0].args[1], init);
+      assert.deepEqual(JSON.parse(JSON.stringify(capture.take('ui-key'))), bodies[0]);
+      assert.throws(() => capture.take('ui-key'), /S8 request capture is missing or invalid/);
+
+      // No Request conversion or cloning for unrelated Next/RSC/auth or another inventory path.
+      for (const target of ['/api/auth/refresh', '/kho?_rsc=fixture',
+        `/api${path}/other`, `http://other.spa.localhost/api${path}`]) {
+        const unrelated = streamed(new URL(target, url), 'unrelated-key');
+        unrelated.clone = () => assert.fail('unrelated requests must pass through without cloning');
+        assert.equal(await window.fetch(unrelated), response);
+        assert.equal(calls.at(-1).args.length, 1);
+        assert.equal(calls.at(-1).args[0], unrelated);
+        assert.throws(() => capture.take('unrelated-key'), /S8 request capture is missing or invalid/);
+      }
+
+      // Relative string and URL inputs retain their original identity and options, too.
+      for (const target of [`/api${path}`, new URL(url)]) {
+        const options = { method: 'POST', headers: { 'Idempotency-Key': 'relative-key' }, body: '{"lines":[]}' };
+        assert.equal(await window.fetch(target, options), response);
+        assert.equal(calls.at(-1).args[0], target);
+        assert.equal(calls.at(-1).args[1], options);
+        assert.deepEqual(JSON.parse(JSON.stringify(capture.take('relative-key'))), { lines: [] });
+      }
+      await window.fetch(streamed(url, 'actual-key'));
+      assert.throws(() => capture.take('wrong-key'), /S8 request capture is missing or invalid/);
+      await window.fetch(streamed(url, 'cleanup-key'));
+    } finally {
+      capture.dispose();
+    }
+    assert.equal(window.fetch, native, 'cleanup must restore native fetch');
+    assert.throws(() => capture.take('cleanup-key'), /S8 request capture is missing or invalid/);
+    capture.dispose();
+    assert.equal(window.fetch, native, 'cleanup must be idempotent');
+    const failedCapture = install(path);
+    nativeFails = true;
+    try {
+      await assert.rejects(window.fetch(streamed(url, 'failed-key')), /native failure/);
+    } finally {
+      failedCapture.dispose();
+    }
+    assert.equal(window.fetch, native, 'native rejection must still allow cleanup');
+    assert.throws(() => failedCapture.take('failed-key'), /S8 request capture is missing or invalid/);
+  }
 });
