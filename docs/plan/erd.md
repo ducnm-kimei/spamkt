@@ -2154,8 +2154,8 @@ erDiagram
 
 | Bảng / thay đổi | Loại | `spa_app` | Ghi chú |
 | --- | --- | --- | --- |
-| `portal_settings` | tenant | SELECT, INSERT; UPDATE cột `=`; không DELETE | một dòng mỗi tenant |
-| `portal_branches`, `portal_services` | tenant | SELECT, INSERT, UPDATE cột `=`; không DELETE (gỡ công bố = `published = false`) | |
+| `portal_settings` | tenant | SELECT/INSERT cấp theo cột trên mọi cột; UPDATE theo cột `=` và `updated_at`; không quyền toàn bảng, không DELETE | một dòng mỗi tenant; migration 0087 |
+| `portal_branches`, `portal_services` | tenant | SELECT/INSERT cấp theo cột trên mọi cột; UPDATE theo cột trừ `tenant_id`, `branch_id`/`service_id`, `created_at`; không quyền toàn bảng, không DELETE (gỡ công bố = `published = false`) | migration 0087 |
 | `customer_accounts` | tenant | SELECT, INSERT; UPDATE chỉ `customer_id` (chỉ khi gộp hồ sơ), `updated_at`; không DELETE | liên kết chỉ qua service đã kiểm ownership; không đổi SĐT/tenant |
 | `customer_credentials` | tenant | SELECT, INSERT; UPDATE chỉ `password_hash`, `failed_count`, `locked_until`, `lockout_level`, `updated_at`; không DELETE | timestamp mật khẩu do trigger sở hữu |
 | `customer_verification_codes` | tenant | SELECT, INSERT; UPDATE chỉ `failed_count`, `consumed_at`, `invalidated_at`, `updated_at`; DELETE dòng kết thúc quá 30 ngày | bindings bất biến, tiêu thụ nguyên tử |
@@ -2176,6 +2176,8 @@ erDiagram
 
 ### `portal_settings` (S10-03)
 
+Đã triển khai migration **0087**: ENABLE + FORCE RLS, policy `tenant_isolation` không `missing_ok`, trigger `no_truncate`; chỉ `spa_app` có quyền cột ở bảng trên. FK tenant-leading `(tenant_id, sender_channel_account_id)` → `channel_accounts(tenant_id, id)` và `(tenant_id, updated_by)` → `users(tenant_id, id)`, đều `ON DELETE RESTRICT`. Không index ngoài PK.
+
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
 | `tenant_id` | uuid PK | | một dòng; tạo lần đầu khi lưu cài đặt (không có dòng = app tắt) |
@@ -2192,16 +2194,19 @@ erDiagram
 | `clinical_default_photos_visible`, `clinical_default_notes_visible` | bool not null, default true, false | = | chỉ Chủ sở hữu đổi (A3) |
 | `version` | int not null default 1 | = | khóa lạc quan |
 | `updated_by` | uuid not null | = | FK → `users` |
+| `created_at`, `updated_at` | timestamptz not null default now() | chỉ `updated_at` | thời điểm UTC |
+
+CHECK (NULL được chấp nhận): `char_length(display_name) BETWEEN 1 AND 80`, `char_length(intro) <= 1000`, `primary_color ~ '^#[0-9a-f]{6}$'`; cả `logo_key` và `cover_key` khớp `'^tenants/' || tenant_id::text || '/portal/[0-9a-f-]{36}\.(png|jpg|webp)$'`; `char_length(visit_reminder_text) <= 300`; `char_length(consent_text_version)` và `char_length(terms_version)` đều `BETWEEN 1 AND 50`.
 
 Sender chỉ dùng cho mã xác minh (thông báo lịch theo A15), chọn từ account sẵn có, không tạo account mới. Server kiểm lại trạng thái khi lưu và khi gửi; sender rớt/hết quota dùng phản hồi trung tính, mã quầy, trạng thái "Chưa báo khách". Lookup cache theo tenant/account/SĐT, UID kèm account, ≤ 30 lookup/giờ/account; gửi qua queue per-account dưới chat tay. Không thêm loại kênh, hội thoại hay route tin nhắn app; `CHANNEL_KINDS` và `channel-account.repository.test.ts:134` giữ nguyên.
 
 ### `portal_branches` (S10-03)
 
-PK `(tenant_id, branch_id)`, FK → `branches`. Cột: `published bool not null default false` =, `public_phone_e164 text null` = (CHECK E.164), `zalo_url text null` = (CHECK `^https://zalo\.me/`), `sort_order int not null default 0` =, `version`, `updated_by`. Cơ sở lưu trữ không hiện dù `published` (lọc ở truy vấn).
+Đã triển khai migration **0087**. PK `portal_branches_pkey (tenant_id, branch_id)`; FK `(tenant_id, branch_id)` → `branches(tenant_id, id)` và `(tenant_id, updated_by)` → `users(tenant_id, id)`, đều `ON DELETE RESTRICT`. Cột: `published bool not null default false` =, `public_phone_e164 text null` = (CHECK `~ '^\+[1-9][0-9]{6,14}$'`), `zalo_url text null` = (CHECK `~ '^https://zalo\.me/[^[:space:]]+$' AND char_length(zalo_url) <= 200`), `sort_order int not null default 0` =, `version int not null default 1` =, `updated_by uuid not null` =, `created_at`, `updated_at` (timestamptz not null default now(); chỉ `updated_at` sửa được). CHECK chấp nhận NULL. ENABLE + FORCE RLS, policy `tenant_isolation`, `no_truncate`, không index ngoài PK; quyền cột như bảng trên. Cơ sở lưu trữ không hiện dù `published` (lọc ở truy vấn).
 
 ### `portal_services` (S10-03)
 
-PK `(tenant_id, service_id)`, FK → `services`. Cột: `published bool not null default false` =, `public_description text null` = (≤ 1.000), `sort_order int not null default 0` =, `version`, `updated_by`. Dịch vụ `archived` không hiện; dịch vụ ở cơ sở theo `branch_services.enabled`.
+Đã triển khai migration **0087**. PK `portal_services_pkey (tenant_id, service_id)`; FK `(tenant_id, service_id)` → `services(tenant_id, id)` và `(tenant_id, updated_by)` → `users(tenant_id, id)`, đều `ON DELETE RESTRICT`. Cột: `published bool not null default false` =, `public_description text null` = (CHECK `char_length(public_description) <= 1000`, chấp nhận NULL), `sort_order int not null default 0` =, `version int not null default 1` =, `updated_by uuid not null` =, `created_at`, `updated_at` (timestamptz not null default now(); chỉ `updated_at` sửa được). ENABLE + FORCE RLS, policy `tenant_isolation`, `no_truncate`, không index ngoài PK; quyền cột như bảng trên. Dịch vụ `archived` không hiện; dịch vụ ở cơ sở theo `branch_services.enabled`.
 
 ### `customer_accounts` (S11-02)
 

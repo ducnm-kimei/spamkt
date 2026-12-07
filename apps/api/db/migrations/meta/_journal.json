@@ -610,6 +610,13 @@
       "when": 1794240000007,
       "tag": "0086_s10_audit_customer_actor",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1794240000008,
+      "tag": "0087_s10_portal_publication",
+      "breakpoints": true
     }
   ]
 }
