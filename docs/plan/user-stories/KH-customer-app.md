@@ -7,10 +7,10 @@ Quy ước chung:
 - App chạy khi gói có tính năng `customer_app` **và** tenant bật trong Cài đặt › App khách hàng. Gói của spa thật mặc định không có (U14). Không chạy được thì mọi API `/api/portal/*` trả 404 `PORTAL_UNAVAILABLE`, `/khach/` hiện "App chưa mở".
 - **Khách chỉ thấy dữ liệu của chính mình.** RLS cách ly tenant; mọi API riêng tư lọc thêm theo `customer_id` của phiên, không nhận `customerId` từ client. Khách B gọi id của khách A cùng tenant → 404; id của tenant khác → 404 (cùng thân lỗi).
 - Phiên khách tách hoàn toàn khỏi phiên nhân viên (cookie, guard, bảng). JWT nhân viên gọi API portal riêng tư → 401; cookie khách gọi API nhân viên → 401.
-- Audit/outbox cùng transaction, append-only; actor khách chưa liên kết dùng account id với loại đối tượng rõ, clinical dùng customer id đã liên kết. Không mã/QR/ticket/token/mật khẩu/SĐT đầy đủ/nội dung nhạy cảm trong log/audit/outbox/history/preview/echo, kể cả echo đến sớm; queue dùng đường secret tạm thời bảo vệ riêng.
+- Audit/outbox cùng transaction, append-only; actor auth trước khi có phiên dùng account id với loại đối tượng rõ, clinical dùng customer id đã liên kết. Không mã/QR/ticket/token/mật khẩu/SĐT đầy đủ/nội dung nhạy cảm trong log/audit/outbox/history/preview/echo, kể cả echo đến sớm; queue dùng đường secret tạm thời bảo vệ riêng.
 - Không có: thanh toán, OTP SMS, AI, chat/polling/unread/kênh App, tự hủy lịch, app native, campaign qua push. Có đăng ký khách mới sau xác minh (U9).
 - Test không gọi Zalo thật (`FakeChannel`/SDK giả, bất biến 10).
-- Scope/grant Q-82, visibility Q-78 và ngưỡng gia hạn Q-83 vẫn là đề xuất chưa xác nhận; chưa xác định visibility thì đóng quyền xem. U không duyệt các mặc định này; S10-27 sở hữu định nghĩa task. V1 không có nhân viên gỡ liên kết hồ sơ.
+- Theo [A1–A15](../decisions/2026-12-07-customer-app-owner-answers.md) (thắng khi mâu thuẫn): quyền A4, hiển thị dữ liệu da A3, nhắc gia hạn A5. V1 không có nhân viên gỡ liên kết hồ sơ.
 
 ## US-KH-01: Bật app khách theo gói và trong Cài đặt
 
@@ -19,7 +19,7 @@ Quy ước chung:
 **Tiêu chí nghiệm thu**
 - [ ] Given gói không có `customer_app` When mở Cài đặt › App khách hàng Then mục không hiện; gọi API cài đặt → 403 `PORTAL_DISABLED`; gọi `/api/portal/*` → 404 `PORTAL_UNAVAILABLE`.
 - [ ] Given gói có `customer_app`, tenant chưa bật When khách mở `/khach/` Then trang "App chưa mở" (không tên khách, không danh sách); bật xong thì mở được ngay (không cache trạng thái tắt quá 60 giây).
-- [ ] Tắt app: phiên khách còn hạn không dùng được (404) nhưng không bị xóa; bật lại chỉ phiên chưa thu hồi mới dùng tiếp. Sender dùng chung mã xác minh và thông báo lịch theo US-KH-02.
+- [ ] Tắt app: phiên khách còn hạn không dùng được (404) nhưng không bị xóa; bật lại chỉ phiên chưa thu hồi mới dùng tiếp. Sender mã xác minh theo US-KH-02; thông báo lịch chọn Zalo theo A15.
 - [ ] Tenant tạm ngưng (Q-19 (a)) → như app tắt; kích hoạt lại không làm sống phiên khách tạo trước mốc cắt.
 - [ ] Bật/tắt cần `portal.settings` phạm vi `all`; Quản lý `branch` → 403. Audit `portal.settings_changed` (chỉ tên trường đổi).
 - [ ] Gói mặc định và "Dùng thử" không có `customer_app`; seed dev có `customer_app` và `customer_app_phase2`.
@@ -78,9 +78,9 @@ Quy ước chung:
 - [ ] Given SĐT đúng cú pháp When `auth/start` với purpose `register|reset` Then cùng 202/body, thời gian trung tính dù có/không CRM/account/Zalo hoặc hết quota; việc nền bất đồng bộ, sai cú pháp → 422.
 - [ ] Rate limit HMAC theo SĐT/IP/tenant trước lookup/gửi; lookup ≤ 10/giờ/account, cache tenant/account/SĐT, UID kèm account. Sender Owner chọn ở US02 gửi qua queue per-account dưới chat tay; FakeChannel xác nhận không cần hội thoại có sẵn.
 - [ ] Mã từ xa 6 số mặc định 5 phút/5 lần sai/resend 60 giây; đúng mới tiêu mã nguyên tử, cấp ticket ngắn hạn một lần bound tenant/SĐT/purpose. Mã lưu HMAC, ticket lưu digest; sai/hết hạn/đã dùng/khác purpose bị từ chối thống nhất.
-- [ ] Ticket `register` mới mở form họ tên, DOB đầy đủ, mật khẩu Argon2id, đồng ý điều khoản. SĐT chưa có CRM (kể cả CRM trống) → customer nguồn `customer_app` + identity + account cùng transaction; không ghi đè account đã có.
-- [ ] Có CRM: chỉ liên kết khi tên chuẩn hóa dấu/hoa thường/khoảng trắng **và DOB CRM đầy đủ** khớp; thiếu DOB, không khớp hoặc nhiều CRM cùng số → chưa liên kết, không lộ trường sai, không đọc CRM/clinical cũ; tối đa 5 đoán/ngày/account rồi khóa liên kết 24 giờ.
-- [ ] Chưa liên kết vẫn dùng công khai/liên hệ; phải xác lập ownership hợp lệ tại server trước hold/đặt lịch. Liên kết không thay thế dual consent clinical; SĐT hoặc customerId từ client không mở hồ sơ cũ.
+- [ ] Ticket `register` mới mở form họ tên, mật khẩu Argon2id, đồng ý điều khoản; lưu thời điểm + phiên bản điều khoản.
+- [ ] Mã đúng là đủ: tự liên kết hồ sơ theo SĐT, rồi theo Zalo ID trên tài khoản gửi, không có thì tạo mới (cùng transaction); không hỏi ngày sinh, không ghi đè tên hồ sơ có sẵn.
+- [ ] Liên kết không thay thế hai đồng ý xem dữ liệu da; `customerId` từ client không mở hồ sơ nào. Gateway che mã trong echo trước khi ghi hàng đợi bền.
 - [ ] Login thường ngày dùng SĐT + mật khẩu, lỗi thống nhất/khóa tăng dần; cookie `spa_portal` HttpOnly/Secure/SameSite=Lax/Path `/api/portal`, hạn tuyệt đối 90 ngày; reset chỉ nhận ticket `reset`, đích account/SĐT từ server (US07).
 - [ ] Sender rớt/quota/không tìm thấy → hướng dẫn chung "Thử lại sau hoặc nhờ spa cấp mã tại quầy", không báo gửi thành công; không secret trong log/history/audit/echo/outbox (quy ước chung).
 
@@ -92,7 +92,7 @@ Quy ước chung:
 
 **Tiêu chí nghiệm thu**
 - [ ] Nút trong hồ sơ khách khi gói có `customer_app`, tenant bật, người dùng có `customer.portal_invite` phủ khách. Thiếu quyền → nút ẩn, API 403; khách ngoài phạm vi → 404.
-- [ ] Mã/QR một lần, hạn 15 phút, bound tenant/SĐT/purpose/hồ sơ/issuer đã kiểm scope; hiện secret một lần, cấp lại vô hiệu proof cũ; không bỏ qua tên + DOB/liên kết US05, không tạo phiên trực tiếp.
+- [ ] Mã/QR một lần, hạn 15 phút, bound tenant/SĐT/purpose/hồ sơ/issuer đã kiểm scope; hiện secret một lần, cấp lại vô hiệu proof cũ; đăng ký bằng mã quầy liên kết đúng hồ sơ cấp mã, không tạo phiên trực tiếp.
 - [ ] Trạng thái app/lần đăng nhập cần `customer.view` phủ khách; cấp mã và thu hồi cùng cần `customer.portal_invite` phủ khách; thiếu quyền → 403, ngoài khách/cơ sở/tenant → 404.
 - [ ] "Đăng xuất app khách": thu hồi mọi phiên của khách; phiên bị thu hồi gọi API → 401 ngay.
 - [ ] Hồ sơ hiện "Đã dùng app" + lần đăng nhập gần nhất (không thiết bị/IP).
@@ -163,7 +163,7 @@ Quy ước chung:
 **Là** Sale có quyền, **tôi muốn** thấy khách sắp hết buổi hoặc sắp hết hạn gói, **để** tư vấn gia hạn (U11).
 
 **Tiêu chí nghiệm thu**
-- [ ] Given ngưỡng gia hạn được xác nhận When gói `active` chạm ngưỡng Then hiện "Sắp hết" trong hồ sơ/danh sách/app; ≤ 1 buổi hoặc ≤ 14 ngày chỉ là đề xuất Q-83 chưa xác nhận, kiểm biên ngưỡng khi triển khai.
+- [ ] Given gói `active` còn ≤ 1 buổi Then hiện "Sắp hết" trong hồ sơ/danh sách/app (A5); còn 2 buổi thì không, kể cả sắp tới hạn ngày.
 - [ ] Không tự gửi tin Zalo hay push quảng cáo (U13).
 - [ ] Hết hạn còn buổi → trạng thái hiển thị "Hết hạn" (tính theo ngày giờ VN), không trừ tiếp.
 
@@ -203,7 +203,7 @@ Quy ước chung:
 
 **Tiêu chí nghiệm thu**
 - [ ] Chỉ số buổi gắn lịch hẹn của khách: điểm 0–100 (số nguyên), mức sắc tố `low|medium|high`; lưu mã hóa; cần `customer.clinical.note` phủ khách; audit.
-- [ ] Ghi chú buổi và ảnh có công tắc "Chỉ nội bộ"; mặc định cũ/mới Q-78 chưa xác nhận, chưa xác định thì không trả cho khách; cả hai consent hợp lệ mới mở clinical đã cho phép.
+- [ ] Ghi chú buổi và ảnh có công tắc "Chỉ nội bộ"; mặc định cho mục mới do Chủ sở hữu cài toàn spa (A3; chưa cài: ảnh hiện, ghi chú ẩn), dữ liệu có trước ẩn; cả hai consent hợp lệ mới mở.
 - [ ] Ảnh mới chọn được lịch hẹn (buổi) để gắn vào dòng thời gian của khách.
 - [ ] Đổi hiển thị ghi audit (`customer.clinical_visibility_changed`); thiếu quyền → 403; ngoài phạm vi → 404.
 
@@ -278,7 +278,7 @@ Quy ước chung:
 **Là** khách, **tôi muốn** xem thông tin của mình và quản lý thông báo, đồng ý, đăng xuất, **để** tự kiểm soát.
 
 **Tiêu chí nghiệm thu**
-- [ ] Tab thứ tư luôn là Tài khoản: Trang chủ / Liệu trình / Lịch hẹn (hoặc Đơn hàng theo cờ) / Tài khoản; tên, SĐT **dạng che** (`09xx xxx 123`), cơ sở chính chỉ khi đã liên kết; chưa liên kết hiện trợ giúp trung tính, không CRM cũ.
+- [ ] Tab thứ tư luôn là Tài khoản: Trang chủ / Liệu trình / Lịch hẹn (hoặc Đơn hàng theo cờ) / Tài khoản; tên, SĐT **dạng che** (`09xx xxx 123`), lấy từ hồ sơ đã liên kết.
 - [ ] Đổi mật khẩu cần xác thực mật khẩu hiện tại; quên mật khẩu qua start/verify/ticket `reset` US05/07. Bật/tắt push của phiên; rút `portal_clinical_view` → lần xem sau 403; logout → phiên 401 và ngừng push; Gọi/Mở Zalo spa.
 - [ ] Không có nút xóa tài khoản (yêu cầu xóa qua spa, ghi rõ).
 
@@ -298,7 +298,7 @@ S10-27 sở hữu định nghĩa task; không giả định tên file test đã 
 | US-KH-02 | S10: settings scope/version/upload/publication; Owner chọn sender hợp lệ, Manager bị từ chối |
 | US-KH-03 | S10: public allowlist, id chưa công bố/khác tenant → 404, catalog trống |
 | US-KH-04 | S10: hai thứ tự cài SW, scope/cache riêng, dismiss 7 ngày, offline không PII |
-| US-KH-05 | S11: start trung tính, lookup FakeChannel/quota, code/ticket/purpose/replay; tên + full DOB/CRM mới |
+| US-KH-05 | S11: start trung tính, lookup FakeChannel/quota, code/ticket/purpose/replay; tự liên kết SĐT/Zalo ID/tạo mới |
 | US-KH-06 | S11: counter proof 15 phút một lần, cấp lại/revoke/status và 4 ca scope |
 | US-KH-07 | S11: phiên 90 ngày, logout/reset/gộp/cutoff, 401 và tách guard nhân viên |
 | US-KH-08 | S13: home chỉ đúng khách, contact shortcut, lịch/gói trống không dữ liệu giả |
@@ -319,7 +319,7 @@ S10-27 sở hữu định nghĩa task; không giả định tên file test đã 
 | --- | --- |
 | Khác tenant/khách/cơ sở | 404 hoặc từ chối scope hiện có; thiếu quyền chức năng staff → 403 |
 | Phiên thu hồi | 401, không push, bật lại app/quyền không phục hồi |
-| Thiếu DOB/không khớp | Không liên kết/không CRM-clinical cũ; trợ giúp chung |
+| SĐT đã có hồ sơ | Tự liên kết, không hỏi thêm |
 | Proof trùng/hết hạn/sai purpose | Từ chối, không tạo thêm ticket/phiên hay đảo trạng thái kết thúc |
 | SĐT lạ/CRM trống | Sau xác minh tạo customer + identity + account cùng transaction |
 | Catalog trống/sender không sẵn sàng/quota | Empty/fallback thật, mã quầy/liên hệ; không báo thành công giả |

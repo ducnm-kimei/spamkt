@@ -1,6 +1,6 @@
 # ADR 0002: App khách hàng (PWA `/khach/`), tài khoản khách và liên kết CRM
 
-Trạng thái: Thiết kế theo phạm vi chủ dự án đã chốt · Cập nhật: 2026-12-07 · Nguồn chuẩn: [U1–U16](../decisions/2026-12-07-customer-app-unified.md), thay D1–D12 và mọi diễn đạt mâu thuẫn trong [báo cáo cuối §1–5](../reports/customer-app-final-plan-2026-12-07.md); mặc định kỹ thuật lấy từ §2, thiếu ngày sinh theo §4 S11-05 · Mẫu: [`docs/design/customer-app/`](../../design/customer-app/README.md) · Story: [`KH-customer-app.md`](../user-stories/KH-customer-app.md) · ERD: `erd.md` mục 18, quyết định 67–80 · Task: [`tasks/S10.md`](../tasks/S10.md) (ERD/quyền/story/wireframe đồng bộ ở các phase tiếp; S10-27 tách task)
+Trạng thái: Thiết kế theo phạm vi chủ dự án đã chốt · Cập nhật: 2026-12-07 · **Thắng hết: [A1–A15](../decisions/2026-12-07-customer-app-owner-answers.md)** · Nguồn chuẩn: [U1–U16](../decisions/2026-12-07-customer-app-unified.md), thay D1–D12 và mọi diễn đạt mâu thuẫn trong [báo cáo cuối §1–5](../reports/customer-app-final-plan-2026-12-07.md); mặc định kỹ thuật lấy từ §2 · Mẫu: [`docs/design/customer-app/`](../../design/customer-app/README.md) · Story: [`KH-customer-app.md`](../user-stories/KH-customer-app.md) · ERD: `erd.md` mục 18, quyết định 67–80 · Task: [`tasks/S10.md`](../tasks/S10.md) (ERD/quyền/story/wireframe đồng bộ ở các phase tiếp; S10-27 tách task)
 
 ## Bối cảnh
 
@@ -36,15 +36,16 @@ Trạng thái: Thiết kế theo phạm vi chủ dự án đã chốt · Cập n
 
 ### 3. Tài khoản, xác minh và phiên khách, tách khỏi nhân viên (U6–U9)
 
-- Thiết kế mới: `customer_accounts` (SĐT đã xác minh, `customer_id` có thể chưa liên kết), `customer_credentials` tách hoàn toàn credentials nhân viên, mật khẩu **Argon2id**; `customer_verification_codes`, `customer_sessions`. Mã ít entropy lưu **keyed digest (HMAC)**, ticket/secret phiên ngẫu nhiên mạnh lưu digest, không lưu bản rõ. Mọi truy cập qua `withTenant(hostTenant)` dưới RLS.
+- Thiết kế mới: `customer_accounts` (SĐT đã xác minh, luôn liên kết một `customer_id`), `customer_credentials` tách hoàn toàn credentials nhân viên, mật khẩu **Argon2id**; `customer_verification_codes`, `customer_sessions`. Mã ít entropy lưu **keyed digest (HMAC)**, ticket/secret phiên ngẫu nhiên mạnh lưu digest, không lưu bản rõ. Mọi truy cập qua `withTenant(hostTenant)` dưới RLS.
 - Cookie `spa_portal` `HttpOnly`, `Secure` (theo `AUTH_COOKIE_SECURE`), `SameSite=Lax`, `Path=/api/portal`. Khác tên, khác path với cookie nhân viên `spa_refresh` (`Path=/api/auth`). Guard nhân viên (`AuthGuard`) **không** nhận cookie khách; guard khách (`CustomerSessionGuard`, module `portal`) **không** nhận JWT nhân viên. Route portal mang `@Public()` đối với guard nhân viên và `@CustomerSession()` cho route riêng tư; `SameOriginGuard` vẫn áp cho mọi request ghi.
 - **Bắt đầu đăng ký/quên mật khẩu:** `POST /api/portal/auth/start`, `{phone, purpose: register|reset}`; mọi số đúng cú pháp nhận **cùng 202 và cùng body**, công việc thực hiện bất đồng bộ bất kể có CRM/tài khoản/Zalo hay không. Không lộ tồn tại qua phản hồi/thời gian; rate limit SĐT/IP/tenant bằng khóa HMAC trước lookup/gửi, hết quota vẫn phản hồi trung tính. Với reset, đích gửi ràng buộc SĐT tài khoản ở server.
-- **Sender duy nhất:** Owner chọn `portal_settings.sender_channel_account_id` từ tài khoản `zalo_personal` đã kết nối, `active`, cùng tenant; dùng chung gửi mã và thông báo lịch, **không tạo account thứ hai**. Cache lookup theo **tenant/account/SĐT**; UID luôn kèm `channel_account_id`, không chép giữa account. Lookup qua làn riêng **≤ 10/giờ/account**, mọi gửi qua hàng đợi per-account, ưu tiên dưới chat tay; không quét SĐT hàng loạt. Sender rớt/hết quota/không tìm thấy: trạng thái giao nhận trung tính, thử lại sau hoặc mã tại quầy.
-- **Mã → ticket:** mã từ xa 6 số, hết hạn 5 phút, tối đa 5 lần sai/mã, gửi lại sau 60 giây (mặc định kỹ thuật báo cáo §2). `POST /api/portal/auth/verify` đúng mới cấp `verification_ticket` ngắn hạn, **một lần**, ràng buộc tenant/SĐT/mục đích; mã tiêu thụ nguyên tử, hết hạn/đã dùng là trạng thái kết thúc không đảo lại. Mã không bao giờ vào log/audit/lịch sử hội thoại/preview/echo persistence/outbox, kể cả echo đến trước kết quả gửi; hàng đợi chuyển bí mật tạm thời qua đường bảo vệ riêng, không dùng lưu tin hội thoại thông thường.
-- **Đăng ký:** ticket `register` mới mở form họ tên, ngày tháng năm sinh đầy đủ, mật khẩu, đồng ý điều khoản. SĐT đã xác minh **chưa có CRM** → tạo `customers` nguồn `customer_app` + `customer_identities` + account trong cùng transaction. **Có CRM** → chỉ tự liên kết khi họ tên chuẩn hóa (dấu/hoa thường/khoảng trắng) **và ngày sinh CRM đầy đủ** đều khớp. Thiếu ngày sinh CRM **không bao giờ liên kết** (báo cáo §4 S11-05 thay diễn đạt chỉ so tên ở §1); sai/thiếu → account chưa liên kết, trợ giúp chung, không tiết lộ trường sai, không truy cập hồ sơ CRM/clinical hiện có. Tối đa 5 lần đoán liên kết/ngày/account rồi khóa liên kết 24 giờ.
-- Account chưa liên kết tiếp tục phần công khai/liên hệ; tiếp tục booking/lễ tân phải xác lập **quyền sở hữu customer hợp lệ ở server** trước giữ chỗ/gửi lịch, không nhận `customerId` từ client làm bằng chứng, không dùng SĐT đơn thuần để mở hồ sơ cũ.
+- **Sender duy nhất (A2):** Owner chọn `portal_settings.sender_channel_account_id` từ tài khoản `zalo_personal` đã kết nối, `active`, cùng tenant; chỉ dùng gửi **mã xác thực** (thông báo lịch theo §5), **không tạo account thứ hai**. Cache lookup theo **tenant/account/SĐT**; UID luôn kèm `channel_account_id`, không chép giữa account. Lookup qua làn riêng **≤ 10/giờ/account**, mọi gửi qua hàng đợi per-account, ưu tiên dưới chat tay; không quét SĐT hàng loạt. Sender rớt/hết quota/không tìm thấy: trạng thái giao nhận trung tính, thử lại sau hoặc mã tại quầy.
+- **Mã → ticket:** mã từ xa 6 số, hết hạn 5 phút, tối đa 5 lần sai/mã, gửi lại sau 60 giây (mặc định kỹ thuật báo cáo §2). `POST /api/portal/auth/verify` đúng mới cấp `verification_ticket` ngắn hạn, **một lần**, ràng buộc tenant/SĐT/mục đích; mã tiêu thụ nguyên tử, hết hạn/đã dùng là trạng thái kết thúc không đảo lại. Mã không bao giờ vào log/audit/lịch sử hội thoại/preview/echo persistence/outbox, kể cả echo đến trước kết quả gửi; hàng đợi chuyển bí mật tạm thời qua đường bảo vệ riêng, không dùng lưu tin hội thoại thông thường. **Che mã ở gateway (diễn giải kỹ thuật):** tin mã mang một mẫu câu cố định; gateway che 6 chữ số của mọi sự kiện tự gửi khớp mẫu **trước** khi ghi hàng đợi bền, nên không phụ thuộc thứ tự echo/`msgId` và vẫn giữ bất biến 4.
+- **Đăng ký (A1, A6):** ticket `register` mới mở form họ tên, mật khẩu, đồng ý điều khoản (lưu thời điểm + phiên bản). Mã đúng là đủ để **tự liên kết hồ sơ**: (1) hồ sơ giữ SĐT đã xác minh (theo `merged_into_id` nếu đã gộp); (2) không có thì hồ sơ có `zalo_uid` mà lookup trả về **trên đúng tài khoản gửi**, thêm SĐT vào hồ sơ đó; (3) không có thì tạo `customers` nguồn `customer_app` + `customer_identities`. Cùng transaction với account; không đối chiếu tên/ngày sinh, họ tên nhập vào không ghi đè hồ sơ có sẵn. Cache/proof phải giữ UID cùng `channel_account_id` cho bước (2).
+- Mọi account đều có `customer_id` do server xác lập từ proof; không nhận `customerId` từ client.
+- **Đổi SĐT (A11):** tài khoản gắn `customer_id`, không đổi theo SĐT trong CRM; nhân viên sửa số không khóa hay chuyển tài khoản.
 - **Đăng nhập hằng ngày:** `POST /api/portal/auth/login` bằng SĐT + mật khẩu, lỗi thống nhất, giới hạn thử/khóa tăng dần. **Reset:** ticket `reset` mới mở form mật khẩu mới; tiêu ticket một lần, đổi credentials và thu hồi mọi phiên cũ vĩnh viễn. Không SMS, không gửi link đăng nhập mỗi lần.
-- **Dự phòng tại quầy:** nhân viên có `customer.portal_invite` cấp mã/QR từ hồ sơ khách, một lần, hạn 15 phút, thay bước Zalo; proof ràng buộc tenant/SĐT/mục đích và ngữ cảnh hồ sơ đã kiểm quyền, không bỏ qua quy tắc liên kết. Audit cấp mã actor user chỉ ghi id/trạng thái, không ghi mã/QR/secret.
+- **Dự phòng tại quầy:** nhân viên có `customer.portal_invite` cấp mã/QR từ hồ sơ khách, một lần, hạn 15 phút, thay bước Zalo; proof ràng buộc tenant/SĐT/mục đích và ngữ cảnh hồ sơ đã kiểm quyền, đăng ký bằng mã quầy liên kết đúng hồ sơ đã cấp mã. Audit cấp mã actor user chỉ ghi id/trạng thái, không ghi mã/QR/secret.
 - **Phiên:** secret 32 byte ngẫu nhiên, lưu digest, **hạn tuyệt đối 90 ngày**, `revoked_at` + lý do; audit `portal.login` actor khách. Khách logout, nhân viên thu hồi, reset, gộp khách đều cắt phiên liên quan; gỡ định danh không tự mở quyền mới. Tenant tạm ngưng chặn phiên theo mốc cắt Q-19 (a); app tắt chặn, không xóa phiên. Thu hồi **vĩnh viễn**, bật app/quyền trở lại không phục hồi phiên đã thu hồi; kiểm account/phiên/quyền sở hữu tại server mỗi lần truy cập.
 
 ### 4. Phần công khai: công bố tường minh (U2, U14)
@@ -59,7 +60,7 @@ Trạng thái: Thiết kế theo phạm vi chủ dự án đã chốt · Cập n
 - Khách chưa đăng nhập chọn cơ sở, dịch vụ, ngày, giờ (bản nháp trong `sessionStorage`); bấm "Đặt lịch" thì đăng nhập rồi quay lại bản nháp; server **kiểm lại** dịch vụ/cơ sở công bố và khả dụng, tạo giữ chỗ 15 phút (`appointment_holds` thêm loại `portal` gắn `customer_id`, không link) rồi yêu cầu → lịch `pending` vào luồng duyệt hiện có. `appointments.source` thêm `customer_app`. Idempotency-Key như route hiện có.
 - Tối đa 3 lịch `pending` đang mở mỗi khách tạo từ app (như 3 link sống).
 - Khách **không tự hủy** ở mọi trạng thái, không cấu hình ngưỡng hủy; được xem/chấp nhận đề xuất giờ, liên hệ spa để hủy/đổi qua gọi hoặc mở Zalo. Máy trạng thái giữ Q-37 (a), không thêm cạnh; Q-81 chốt theo U5.
-- Thông báo lịch qua **sender đã chọn tại §3**, kể cả chưa có hội thoại trước: duyệt/đổi/từ chối/hủy/đề xuất giờ/nhắc lịch; chống trùng, qua hàng đợi dưới chat tay. Trong app luôn có trạng thái lịch/giao nhận, manager thấy **"Chưa báo khách"** khi không gửi được (`customer_not_notified`); push mục 7 bổ sung, không coi queued là đã báo. Link token cũ (`/dat-lich/<token>`) giữ nguyên; link chung không xác minh (Q-38) **vẫn đóng**.
+- Thông báo lịch (không dùng sender của mã): tin tự động về lịch đi qua Zalo khách chat gần nhất trong danh sách của cơ sở có lịch, chưa chat thì Zalo mặc định của cơ sở (A15), kể cả chưa có hội thoại trước: duyệt/đổi/từ chối/hủy/đề xuất giờ/nhắc lịch; chống trùng, qua hàng đợi dưới chat tay. Trong app luôn có trạng thái lịch/giao nhận, manager thấy **"Chưa báo khách"** khi không gửi được (`customer_not_notified`); push mục 7 bổ sung, không coi queued là đã báo. Link token cũ (`/dat-lich/<token>`) giữ nguyên; link chung không xác minh (Q-38) **vẫn đóng**.
 
 ### 6. Liên hệ ngoài app và điều hướng (U4, U12, U15)
 
@@ -73,15 +74,15 @@ Trạng thái: Thiết kế theo phạm vi chủ dự án đã chốt · Cập n
 
 ### 8. Dữ liệu da cho chính khách (U10, bất biến 7)
 
-- Khách xem dữ liệu da của **chính mình**: ảnh trước/sau, chỉ số buổi (điểm sức khỏe da, mức sắc tố), ghi chú buổi, hồ sơ da (tình trạng da, dị ứng, chống chỉ định). Ghi chú/ảnh có `visibility = 'internal'` không bao giờ trả cho app. Mặc định visibility cũ/mới ở Q-78 là **đề xuất triển khai chưa xác nhận**, U10 không duyệt các mặc định đó; khi chưa xác định, đóng quyền xem.
+- Khách xem dữ liệu da của **chính mình**: ảnh trước/sau, chỉ số buổi (điểm sức khỏe da, mức sắc tố), ghi chú buổi, hồ sơ da (tình trạng da, dị ứng, chống chỉ định). Ghi chú/ảnh có `visibility = 'internal'` không bao giờ trả cho app. **A3:** Chủ sở hữu cài mặc định cho toàn spa; chưa cài thì ảnh và buổi mới hiện, ghi chú bác sỹ ẩn, dữ liệu có trước ẩn; công tắc từng mục giữ nguyên.
 - Điều kiện: đồng ý loại mới `portal_clinical_view` (ghi `consents`, `method = 'customer_app'`, khách tự bấm trong app trước lần xem đầu, rút lại được) **và** đồng ý lưu dữ liệu `clinical_data` hiện có đang `granted`. Thiếu một → 403 `CONSENT_REQUIRED`, app hiện màn đồng ý.
-- Mỗi lần xem dữ liệu da ghi audit `customer.clinical_viewed` actor `customer` (`audit_logs.actor_kind` thêm `customer`, `actor_id = customer_id`) cùng transaction; URL ảnh ký 300 giây; SW không cache; không log nội dung. Quyền sở hữu luôn từ **customer đã liên kết với account của phiên**, không từ `customerId` client; account chưa liên kết không truy cập clinical dù đã xác minh SĐT. Liên kết không thay thế hai consent trên.
+- Mỗi lần xem dữ liệu da ghi audit `customer.clinical_viewed` actor `customer` (`audit_logs.actor_kind` thêm `customer`, `actor_id = customer_id`) cùng transaction; URL ảnh ký 300 giây; SW không cache; không log nội dung. Quyền sở hữu luôn từ **customer đã liên kết với account của phiên**, không từ `customerId` client. Liên kết không thay thế hai consent trên.
 
 ### 9. Gói liệu trình (U11, trả lời Q-35)
 
 - `customer_packages` (khách, dịch vụ, cơ sở hoặc mọi cơ sở, số buổi, hạn dùng, giá tham khảo chỉ hiển thị, trạng thái) và `customer_package_usages` (append-only: lượt tự trừ theo lịch hoàn thành, lượt chỉnh tay, lượt đảo). Số buổi đã dùng = tổng lượt; không có cột số buổi ghi tay.
 - Tự trừ 1 buổi: handler outbox `appointment.completed` **ghép vào chỗ ghép handler hiện có** (`apps/api/src/platform/queue/worker.module.ts:170-191`, `Promise.allSettled`, không đổi payload sự kiện), chạy trong `withTenant`; chọn gói còn buổi, còn hạn, cùng khách + dịch vụ (+ cơ sở nếu gói gắn cơ sở), hạn gần nhất trước; unique `(tenant_id, appointment_id)` trên lượt tự trừ làm idempotent. Không gói phù hợp: không làm gì. Đối soát 48 giờ theo tenant như kho (S8-12).
-- Nhân viên tạo gói ghi tay, không thu tiền/thanh toán/công nợ (Phase 2). Nhắc gia hạn đề xuất: nhãn hồ sơ khách và thẻ app khi còn ≤ 1 buổi hoặc ≤ 14 ngày tới hạn (Q-83, **ngưỡng chưa xác nhận**, U11 chỉ duyệt gói); không tự nhắn Zalo/push.
+- Nhân viên tạo gói ghi tay, không thu tiền/thanh toán/công nợ (Phase 2). Nhắc gia hạn (A5): nhãn hồ sơ khách và thẻ app **chỉ khi còn ≤ 1 buổi**; không nhắc theo hạn ngày; không tự nhắn Zalo/push.
 
 ### 10. Cờ tính năng (U12, U14)
 
@@ -90,13 +91,13 @@ Trạng thái: Thiết kế theo phạm vi chủ dự án đã chốt · Cập n
 
 ### 11. Quyền mới (permissions.md §7.12)
 
-| Quyền | Phạm vi đề xuất | Mặc định triển khai đề xuất, chưa xác nhận (Q-82) | Dùng cho |
+| Quyền | Phạm vi đề xuất | Mặc định (đã chốt A4, Q-82) | Dùng cho |
 | --- | --- | --- | --- |
 | `portal.settings` | `branch`, `all` | Chủ sở hữu `all`, Quản lý `branch`, khác tắt | U14 chỉ Chủ sở hữu/Quản lý được cài đặt; phần toàn tenant cần `all`, công bố/liên hệ cơ sở cần scope phủ cơ sở (đề xuất); **chọn sender chỉ Owner**, không cấp cho Manager/custom role |
 | `customer.portal_invite` | `assigned`, `branch`, `all` | Chủ sở hữu `all`, Quản lý `branch`, Sale `assigned`, KTV/Bác sỹ tắt | Cấp mã/QR tại quầy và thu hồi phiên khách; không cấp link đăng nhập |
 | `customer.package` | `assigned`, `branch`, `all` | Chủ sở hữu `all`, Quản lý `branch`, Sale `assigned`, KTV/Bác sỹ tắt | tạo/sửa/hủy gói, chỉnh tay số buổi; **xem** gói theo `customer.view` |
 
-Chỉ số buổi và đánh dấu nội bộ dùng quyền `customer.clinical.note` (danh mục `docs/plan/permissions.md`). U14 duyệt nhóm Owner/Manager, không duyệt các scope `branch`/`all` hay Sale `assigned` ở bảng; đây là mặc định đề xuất Q-82. Chống leo thang và xóa cache quyền như bất biến 3. Phiên khách không có quyền nhân viên `module.action`; mọi route riêng tư lọc theo account/customer liên kết của phiên.
+Chỉ số buổi và đánh dấu nội bộ dùng quyền `customer.clinical.note` (danh mục `docs/plan/permissions.md`). Phạm vi ở bảng đã chốt (A4); sau S15 "phủ khách" theo định nghĩa mới của `customer.view` (A7). Chống leo thang và xóa cache quyền như bất biến 3. Phiên khách không có quyền nhân viên `module.action`; mọi route riêng tư lọc theo account/customer liên kết của phiên.
 
 ## Hệ quả
 
@@ -104,7 +105,7 @@ Chỉ số buổi và đánh dấu nội bộ dùng quyền `customer.clinical.n
 - Một chủ thể mới (`customer`) trong audit và trong guard: mọi PR chạm `modules/portal` là vùng nhạy cảm (tối thiểu R2; migration có GRANT, auth, dữ liệu da là R3).
 - `MessagingChannel` giữ hai loại kênh hiện tại; lookup thật/auth khách phải triển khai ở S11, test chỉ qua `FakeChannel`, không gọi Zalo thật. Không bổ sung kênh nhắn tin trong app.
 - Hai SW cùng nguồn gốc cần kiểm cả hai thứ tự cài và E2E công khai ở S10; ma trận tích hợp toàn app ở S14. Roadmap S10…S14 tại `sprint-plan.md`; S10-27 chịu trách nhiệm viết lại task/file sprint, các ID mới trong báo cáo chỉ là kế hoạch.
-- **Rủi ro biết trước:** số dùng chung/đổi chủ hoặc người giữ điện thoại Zalo có thể chiếm bước xác minh; tên + ngày sinh có thể bị biết, không phải bằng chứng tuyệt đối. Thiếu ngày sinh chặn liên kết; giới hạn đoán, consent riêng/audit giảm rủi ro nhưng không xóa hết. **V1 không có nhân viên gỡ liên kết**; liên kết sai chỉ sửa qua hỗ trợ/can thiệp kỹ thuật, không mở đường đổi `customer_id` từ client.
+- **Rủi ro biết trước (A1):** số dùng chung/đổi chủ hoặc nhân viên nhập sai SĐT làm người xác minh được số thấy hồ sơ cũ, kể cả dữ liệu da sau khi tự bấm đồng ý xem; người cầm điện thoại Zalo gửi mã đọc được mã. Audit và giới hạn gửi mã không xóa hết rủi ro. **V1 không có nhân viên gỡ liên kết**; liên kết sai chỉ sửa qua can thiệp kỹ thuật.
 - Lookup ≤ 10/giờ có thể nghẽn đăng ký/reset; cache, hạn mức IP/SĐT/tenant trước gateway, không tra hàng loạt, dừng khi lỗi tăng, mã quầy và trạng thái giao nhận là dự phòng; phải đo trước pilot. Audit/outbox cùng transaction chỉ mang id/enum, không secret/nội dung nhạy cảm.
 - Phase 2 (app native, điểm thưởng, bán hàng) gắn vào sau: phiên khách và API `/api/portal` dùng lại được cho app native (đổi cookie sang header token là việc của Phase 2).
 
@@ -112,8 +113,8 @@ Chỉ số buổi và đánh dấu nội bộ dùng quyền `customer.clinical.n
 
 | Tình huống | Kỳ vọng cho DB/API tương lai (S11–S14) |
 | --- | --- |
-| CRM có đủ thông tin, khớp hoàn toàn | SĐT đã xác minh + họ tên chuẩn hóa + ngày sinh đầy đủ mới liên kết |
-| Thiếu ngày sinh hoặc không khớp | Không liên kết/không clinical hay hồ sơ CRM cũ; trợ giúp trung tính |
+| Mã đúng, SĐT đã có hồ sơ | Tự liên kết, không hỏi thêm |
+| SĐT không có hồ sơ nhưng Zalo ID trên tài khoản gửi đã có | Liên kết hồ sơ đó và thêm SĐT |
 | SĐT lạ hoặc CRM trống | Sau xác minh tạo customer + identity + account |
 | Khác cơ sở/tenant | Giữ scope server, 403 khi thiếu quyền, 404 ngoài phạm vi; RLS không đổi |
 | Quyền/phiên đã thu hồi | Không phục hồi truy cập; audience khách/nhân viên tách biệt |

@@ -122,19 +122,16 @@ Cùng một thẻ cho Liệu trình, Lịch hẹn, Tài khoản (đổi icon/ti�
   5c Sau mã đúng (ticket đúng mục đích)
 ┌──────────────────────────────────────┐
 │ [3] Họ tên [                     ] │
-│ Ngày sinh đầy đủ [dd/mm/yyyy]       │
 │ Mật khẩu [            ] [Xác nhận] │
 │ [ ] Đồng ý điều khoản  [Đăng ký]    │
 │ Đặt lại: chỉ mật khẩu mới [Lưu]    │
-│ [4] Chưa liên kết hồ sơ?           │
-│ Nhờ spa hỗ trợ. [Gọi] [Mở Zalo]    │
 └──────────────────────────────────────┘
 ```
 
 1. Login SĐT + mật khẩu; lỗi thống nhất, khóa tăng dần; sai cú pháp SĐT → 422 dưới ô. Không tự điền PII vào URL/storage.
 2. Start `register|reset` luôn cùng 202/body cho số đúng cú pháp, không lộ CRM/giao nhận; remote 6 số/5 phút/5 sai, resend 60s; quầy mã/QR một lần 15 phút. Sender rớt/quota → thử lại/mã quầy, không báo đã gửi thành công.
-3. Mã đúng mới cấp ticket ngắn hạn một lần bound tenant/SĐT/purpose; register mở tên + full DOB + mật khẩu, reset chỉ mở mật khẩu mới và cắt mọi phiên cũ. Proof đã dùng/hết hạn/sai purpose → lỗi chung, xin mã mới; không secret trong log/history/audit/echo/outbox.
-4. CRM tồn tại: tên chuẩn hóa + DOB CRM đầy đủ phải khớp; thiếu/sai → account chưa liên kết, không lộ trường sai/CRM/clinical cũ; 5 đoán/ngày rồi khóa 24h. SĐT chưa có CRM → tạo customer mới sau xác minh. Xong quay về nháp đặt lịch không PII; chưa có ownership hợp lệ thì không hold/gửi, vẫn dùng công khai/liên hệ.
+3. Mã đúng mới cấp ticket ngắn hạn một lần bound tenant/SĐT/purpose; register mở họ tên + mật khẩu + điều khoản, reset chỉ mở mật khẩu mới và cắt mọi phiên cũ. Proof đã dùng/hết hạn/sai purpose → lỗi chung, xin mã mới; không secret trong log/history/audit/echo/outbox.
+4. Đăng ký xong là đã liên kết hồ sơ (A1), không có màn đối chiếu hay trạng thái chưa liên kết; quay về nháp đặt lịch không PII.
 
 ## 6. Đặt lịch (`/khach/dat-lich`)
 
@@ -158,7 +155,7 @@ Cùng một thẻ cho Liệu trình, Lịch hẹn, Tài khoản (đổi icon/ti�
 
 1. Một cơ sở: không có ô chọn. Mở từ dịch vụ/cơ sở thì điền sẵn.
 2. Giờ trống từ `public/slots` (không giữ chỗ). Không còn giờ: "Hết chỗ trong ngày", gợi ý ngày kế.
-3. Chưa đăng nhập: "Đăng nhập để đặt" → §5 → quay lại bản nháp. Server kiểm phiên + ownership hợp lệ + công bố/khả dụng trước hold 15 phút ở bước 3; chưa liên kết hiện trợ giúp §5-4, không hold/gửi.
+3. Chưa đăng nhập: "Đăng nhập để đặt" → §5 → quay lại bản nháp. Server kiểm phiên + ownership hợp lệ + công bố/khả dụng trước hold 15 phút ở bước 3.
 4. Đồng hồ giữ chỗ; hết giờ hoặc 409 `SLOT_TAKEN` → quay về bước 2 với thông báo. Xong: màn "Đã gửi yêu cầu · Chờ spa xác nhận" + [Bật thông báo] (§9) + [Xem lịch hẹn].
 
 ## 7. Lịch hẹn (tab 3 khi cờ Phase 2 tắt, U5/U12)
@@ -228,7 +225,7 @@ Cùng một thẻ cho Liệu trình, Lịch hẹn, Tài khoản (đổi icon/ti�
 ```
 
 1. Xin push riêng sau cài hoặc khi chủ động bật, không xin lúc mở. iPhone chưa cài → hướng dẫn cài; bị từ chối/không hỗ trợ → chỉ dẫn cài đặt, lịch trong app/Zalo vẫn dùng. Subscription account/session/audience riêng nhân viên; kiểm đúng chủ lịch/phiên lúc gửi/mở; riêng tư tenant → nội dung chung không giờ hẹn, không quảng cáo/chat.
-2. Đổi mật khẩu cần mật khẩu hiện tại; quên → §5 reset. Rút consent → lần xem sau 403; logout thu hồi phiên và bỏ push, về đăng nhập giữ nháp không PII. Chưa liên kết: chỉ account tối thiểu + hướng dẫn, không CRM cũ. Không sửa/xóa hồ sơ ở Phase 1; yêu cầu qua spa.
+2. Đổi mật khẩu cần mật khẩu hiện tại; quên → §5 reset. Rút consent → lần xem sau 403; logout thu hồi phiên và bỏ push, về đăng nhập giữ nháp không PII. Không sửa/xóa hồ sơ ở Phase 1; yêu cầu qua spa.
 
 ## 10. Liên hệ spa bên ngoài app (U4)
 
