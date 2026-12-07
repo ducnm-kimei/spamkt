@@ -603,6 +603,13 @@
       "when": 1794240000006,
       "tag": "0085_s10_customer_app_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1794240000007,
+      "tag": "0086_s10_audit_customer_actor",
+      "breakpoints": true
     }
   ]
 }

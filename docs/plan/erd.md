@@ -452,7 +452,7 @@ Trigger mức câu lệnh (AFTER … FOR EACH STATEMENT, transition table, migra
 
 - `tenant_encryption_keys`, `tenant_index_keys` (S0-06): DEK theo tenant bọc bằng master key; khóa blind index.
 - `outbox_events` (S0-07/08): relay bằng `spa_relay`.
-- `audit_logs` (S0-07): phân vùng tháng, append-only. S1: thêm `'platform'` vào `CHECK actor_kind` và các hành động mới (`AUD-audit-log.md`).
+- `audit_logs` (S0-07): phân vùng tháng, append-only. S1: thêm `'platform'` vào `CHECK actor_kind` và các hành động mới (`AUD-audit-log.md`). S10-02c (migration 0086): `customer` vào CHECK `actor_kind`, CHECK `audit_logs_customer_has_actor_id`.
 - `tenant_domains` (S0-09): ở mục 3.
 
 ## 7. Quyết định thiết kế
@@ -602,7 +602,7 @@ Quyết định S10 (kế hoạch S10, 05/12/2026; phạm vi do chủ dự án c
 
 67. **Khách là chủ thể riêng, không phải `users`.** Phiên khách ở `customer_sessions`, không dùng `user_sessions`/`refresh_tokens`, không có quyền `module.action`. Mọi truy vấn của app khách chạy trong `withTenant(tenant của Host)` **và** lọc `customer_id = <phiên>`; RLS không cách ly khách với khách nên lọc này là bắt buộc ở repository (test hai khách cùng tenant cho mọi route). Không thêm ngoại lệ RLS, không role DB mới.
 68. **(Đã thay bởi mục 18.)** Không có link đăng nhập; proof và phiên khách chỉ lưu digest như mục 18.
-69. **Audit actor `customer`.** `audit_logs.actor_kind` thêm `customer` (DROP + ADD CHECK trên bảng cha phân vùng, cùng migration), `actor_id = customer_id` bắt buộc khi `actor_kind = 'customer'` (CHECK `audit_logs_customer_has_actor_id`). Không cột mới. `appointment_status_history.actor_kind` đã có `customer`.
+69. **Audit actor `customer`.** Đã làm, migration 0086 (S10-02c): `audit_logs.actor_kind` thêm `customer` (DROP + ADD CHECK trên bảng cha phân vùng, cùng migration), `actor_id = customer_id` bắt buộc khi `actor_kind = 'customer'` (CHECK `audit_logs_customer_has_actor_id`). Hợp đồng ghi chỉ cho phép khách ghi `customer.clinical_viewed` với `objectId = actor.id` (hồ sơ của chính mình); các action nhân viên vẫn từ chối actor khách. Không cột mới. `appointment_status_history.actor_kind` đã có `customer`.
 70. **Công bố tường minh bằng bảng riêng** (`portal_branches`, `portal_services`), không thêm cột vào `branches`/`services`: không chạm GRANT bảng lõi, không có dòng = không công bố (đóng khi thiếu). Mô tả công khai là cột riêng (không đọc `services.description`); SĐT công khai là cột riêng (không đọc `branches.phone_e164`).
 71. **Hiển thị dữ liệu da cho khách bằng bảng `customer_clinical_visibility`** (khóa `(tenant_id, item_kind, item_id)`), vì `customer_clinical_notes` append-only và `customer_clinical_photos` không có UPDATE. **Không có dòng = nội bộ** (đóng khi thiếu): dữ liệu có trước S10 tự ẩn với khách (Q-78 mặc định); ghi chú/ảnh mới chèn dòng theo mặc định Q-78 trong cùng transaction với bản ghi gốc.
 72. **Chỉ số buổi là dữ liệu da, mã hóa.** `customer_clinical_session_metrics.metrics_enc` (JSON `{skinScore 0–100, pigmentLevel low|medium|high}` mã hóa phong bì như `body_enc`), một dòng mỗi lịch hẹn, cùng trigger `clinical_consent_guard()` như ghi chú. Zod kiểm miền giá trị trước khi mã hóa.
@@ -2168,7 +2168,7 @@ erDiagram
 | `customer_clinical_visibility` | tenant, nhạy cảm | SELECT, INSERT; UPDATE chỉ `visibility`, `updated_by`, `updated_at` | |
 | `customer_clinical_photos` + `appointment_id` | bổ sung | INSERT thêm cột `appointment_id` | null cho ảnh cũ |
 | `consents` | bổ sung CHECK | không đổi GRANT | `kind` thêm `portal_clinical_view`; `method` thêm `customer_app` |
-| `audit_logs` | bổ sung CHECK | không đổi GRANT | `actor_kind` thêm `customer` (quyết định 69) |
+| `audit_logs` | bổ sung CHECK | không đổi GRANT | `actor_kind` thêm `customer` (quyết định 69); đã làm, migration 0086 (S10-02c) |
 | `appointment_holds` + `customer_id` | bổ sung | INSERT thêm cột `customer_id` | `kind` thêm `portal`, ownership trước hold |
 | `appointments.source` | bổ sung CHECK | — | thêm `customer_app` |
 | `customers.source` | bổ sung CHECK | không nới GRANT | thêm `customer_app` |

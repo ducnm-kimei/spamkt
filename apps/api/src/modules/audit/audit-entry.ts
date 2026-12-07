@@ -64,7 +64,10 @@ const dateStr = z.iso.date();
 const userActor = z.strictObject({ kind: z.literal('user'), id: uuid });
 const systemActor = z.strictObject({ kind: z.literal('system'), id: uuid.optional() });
 const anonymousActor = z.strictObject({ kind: z.literal('anonymous') });
-type ActorSchema = typeof userActor | typeof systemActor | typeof anonymousActor;
+// The linked customer acting in the customer app; never a staff user, never on a BY_USER action.
+const customerActor = z.strictObject({ kind: z.literal('customer'), id: uuid });
+type ActorSchema =
+  typeof userActor | typeof systemActor | typeof anonymousActor | typeof customerActor;
 export type AuditActor = z.input<ActorSchema>;
 const BY_USER = [userActor] as const;
 const REQUIRED = uuid; // object id when the action targets an object
@@ -298,8 +301,9 @@ export const AUDIT_ACTIONS = Object.freeze({
   'channel.rescanned': define('channel_account', BY_USER, REQUIRED, channelFields),
   'channel.removed': define('channel_account', BY_USER, REQUIRED, channelFields),
   /** One event per view of skin/health data; `sections` names what was shown, never its content.
-   * S3-12c: `itemIds` the note/photo ids the read returned (ids only). */
-  'customer.clinical_viewed': define('customer', BY_USER, REQUIRED, {
+   * S3-12c: `itemIds` the note/photo ids the read returned (ids only).
+   * S10-02c: a customer may view only their own record. */
+  'customer.clinical_viewed': define('customer', [userActor, customerActor], REQUIRED, {
     sections: z.array(code).max(MAX_LIST),
     itemIds: uuids,
   }),
@@ -760,7 +764,7 @@ const ANONYMOUS_REASONS = new Set<unknown>(ANONYMOUS_LOGIN_FAILURES);
 /** Cross-field rules a per-field schema cannot state. */
 function contradicts(d: {
   action: string;
-  actor: { kind: string };
+  actor: { kind: string; id?: string };
   objectId?: string;
   after?: {
     reason?: unknown;
@@ -773,6 +777,8 @@ function contradicts(d: {
     to?: unknown;
   };
 }): boolean {
+  if (d.actor.kind === 'customer')
+    return d.action !== 'customer.clinical_viewed' || d.objectId !== d.actor.id;
   if (d.action === 'appointment.status_changed' && d.actor.kind === 'anonymous')
     return d.after?.to !== 'confirmed';
   if (d.action === 'appointment.created' && d.actor.kind === 'anonymous')

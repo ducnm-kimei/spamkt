@@ -31,6 +31,7 @@ let tenantC = '';
 let ownerC: Who;
 let owner: Who, manager: Who, viewer: Who, branchViewer: Who, ownerB: Who;
 const objectA = uuidv7();
+const customerObjectA = uuidv7();
 const PHONE = '+84901234567';
 
 const get = (path: string, token?: string, host = HOST_A) =>
@@ -47,6 +48,7 @@ async function seedRow(
   v: {
     action?: string;
     actorId?: string;
+    actorKind?: 'user' | 'customer';
     objectId?: string;
     before?: unknown;
     after?: unknown;
@@ -62,7 +64,7 @@ async function seedRow(
   await tx.execute(sql`
     INSERT INTO audit_logs (id, tenant_id, outbox_event_id, actor_kind, actor_id, action,
                             object_type, object_id, before, after, ip, device, request_id)
-    VALUES (${id}::uuid, ${tenantId}::uuid, ${id}::uuid, 'user', ${v.actorId ?? uuidv7()}::uuid,
+    VALUES (${id}::uuid, ${tenantId}::uuid, ${id}::uuid, ${v.actorKind ?? 'user'}, ${v.actorId ?? uuidv7()}::uuid,
             ${action}, 'role', ${v.objectId ?? uuidv7()}::uuid,
             ${JSON.stringify(v.before ?? { name: 'changed' })}::jsonb,
             ${JSON.stringify(v.after ?? { nameChanged: true })}::jsonb,
@@ -119,6 +121,13 @@ beforeAll(async () => {
       actorId: owner.userId,
       objectId: objectA,
     });
+    // A customer UUID may coincide with a staff UUID; it must never pick up the staff name.
+    await seedRow(tx, tenantA, {
+      action: 'customer.clinical_viewed',
+      actorKind: 'customer',
+      actorId: owner.userId,
+      objectId: customerObjectA,
+    });
     for (let i = 0; i < 5; i += 1) await seedRow(tx, tenantA);
     // Rows that must never leak a value, whatever an older writer stored.
     await seedRow(tx, tenantA, {
@@ -165,7 +174,7 @@ describe('GET /api/audit-logs', () => {
 
   it('orders newest first and pages by cursor without gaps or repeats', async () => {
     const all = await page('/audit-logs?limit=100');
-    expect(all.items).toHaveLength(7);
+    expect(all.items).toHaveLength(8);
     const times = all.items.map((i) => i.createdAt);
     expect([...times].sort().reverse()).toEqual(times);
     const seen: string[] = [];
@@ -183,17 +192,27 @@ describe('GET /api/audit-logs', () => {
 
   it('filters by actor, action, object and window; shows the actor name', async () => {
     const byActor = await page(`/audit-logs?actorId=${owner.userId}`);
-    expect(byActor.items).toHaveLength(1);
-    expect(byActor.items[0]).toMatchObject({
+    expect(byActor.items).toHaveLength(2);
+    expect(byActor.items.find((i) => i.actor.kind === 'user')).toMatchObject({
       action: 'user.updated',
       objectId: objectA,
       actor: { kind: 'user', id: owner.userId, name: 'Chu Audit' },
     });
+    expect(byActor.items.find((i) => i.actor.kind === 'customer')).toMatchObject({
+      action: 'customer.clinical_viewed',
+      objectId: customerObjectA,
+      actor: { kind: 'customer', id: owner.userId, name: null },
+      ip: null,
+      device: null,
+    });
+    const foreign = await get(`/audit-logs?objectId=${customerObjectA}`, ownerB.token, HOST_B);
+    expect(foreign.status).toBe(200);
+    expect(auditLogListResponseSchema.parse(json(foreign.text)).items).toEqual([]);
     expect((await page('/audit-logs?action=role.updated')).items).toHaveLength(5);
     expect((await page(`/audit-logs?objectType=role&objectId=${objectA}`)).items).toHaveLength(1);
     const now = Date.now();
     const inside = `from=${new Date(now - 3_600_000).toISOString()}&to=${new Date(now + 60_000).toISOString()}`;
-    expect((await page(`/audit-logs?${inside}`)).items).toHaveLength(7);
+    expect((await page(`/audit-logs?${inside}`)).items).toHaveLength(8);
     const later = `from=${new Date(now + 3_600_000).toISOString()}&to=${new Date(now + 7_200_000).toISOString()}`;
     expect((await page(`/audit-logs?${later}`)).items).toEqual([]);
   });
