@@ -117,6 +117,7 @@ describe('audit action catalogue', () => {
       'inventory.warehouse_changed',
       'message.recalled_viewed',
       'notification_settings.changed',
+      'portal.settings_changed',
       'push.subscription_changed',
       'quick_reply.changed',
       'resource.changed', // S4-05d
@@ -170,6 +171,28 @@ describe('audit action catalogue', () => {
 });
 
 describe('sanitizeAuditEntry', () => {
+  it('records portal target ids and distinct field codes without business content', () => {
+    const entry = {
+      action: 'portal.settings_changed',
+      actor: user(),
+      objectId: uuidv7(),
+      after: { target: 'tenant', targetId: uuidv7(), fields: ['enabled'] },
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({
+      objectType: 'portal_settings',
+      after: entry.after,
+    });
+    for (const fields of [
+      [],
+      ['enabled', 'enabled'],
+      ['displayName'],
+      Array.from({ length: 21 }, (_, i) => `field_${i}`),
+    ]) {
+      rejection({ ...entry, after: { ...entry.after, fields } });
+    }
+    rejection({ ...entry, after: { ...entry.after, target: 'customer' } });
+    rejection({ ...entry, actor: { kind: 'system' } });
+  });
   it.each(['customer', 'user'] as const)(
     'accepts clinical views by %s and preserves the actor',
     (kind) => {
