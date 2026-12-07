@@ -19,7 +19,7 @@ Quy ước chung:
 **Tiêu chí nghiệm thu**
 - [ ] Given gói không có `customer_app` When mở Cài đặt › App khách hàng Then mục không hiện; gọi API cài đặt → 403 `PORTAL_DISABLED`; gọi `/api/portal/*` → 404 `PORTAL_UNAVAILABLE`.
 - [ ] Given gói có `customer_app`, tenant chưa bật When khách mở `/khach/` Then trang "App chưa mở" (không tên khách, không danh sách); bật xong thì mở được ngay (không cache trạng thái tắt quá 60 giây).
-- [ ] Tắt app: phiên khách còn hạn không dùng được (404) nhưng không bị xóa; bật lại chỉ phiên chưa thu hồi mới dùng tiếp. Sender dùng chung mã xác minh và thông báo lịch theo US-KH-02.
+- [ ] Tắt app: phiên khách còn hạn không dùng được (404) nhưng không bị xóa; bật lại chỉ phiên chưa thu hồi mới dùng tiếp. Sender mã xác minh theo US-KH-02; thông báo lịch chọn Zalo theo A15.
 - [ ] Tenant tạm ngưng (Q-19 (a)) → như app tắt; kích hoạt lại không làm sống phiên khách tạo trước mốc cắt.
 - [ ] Bật/tắt cần `portal.settings` phạm vi `all`; Quản lý `branch` → 403. Audit `portal.settings_changed` (chỉ tên trường đổi).
 - [ ] Gói mặc định và "Dùng thử" không có `customer_app`; seed dev có `customer_app` và `customer_app_phase2`.
