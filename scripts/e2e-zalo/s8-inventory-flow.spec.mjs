@@ -1,5 +1,6 @@
 // DEV/TEST ONLY: real UI/HTTP/outbox worker. No inventory mocks or seeded stock/completions.
 // Handoff credentials stay private; no screenshots, traces, video or raw error reporting.
+/* global window: readonly, location: readonly */
 import { lookup } from 'node:dns/promises';
 import { readFileSync, rmSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
