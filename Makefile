@@ -29,6 +29,8 @@ HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@
 
 .PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull workflow-stable-fallback ntfy-listen ntfy-listen-bg ntfy-listen-stop cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
+.PHONY: customer-web-test
+
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
 
@@ -258,17 +260,17 @@ hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the
 fmt: ## Prettier on maintained code and config
 	$(TOOLS) npm run fmt
 
-# Generated API files: the OpenAPI spec, then the web client generated from the spec the api step
-# has just written (never from an older one).
-GENERATED_API := apps/api/openapi.json apps/web/lib/api/schema.d.ts
+# Generated API files: the OpenAPI spec, then the web and customer web clients generated from the
+# spec the api step has just written (never from an older one). Customer web includes only /portal paths.
+GENERATED_API := apps/api/openapi.json apps/web/lib/api/schema.d.ts apps/customer-web/lib/api/schema.d.ts
 # Every workspace gen script, one at a time. npm orders workspaces by the package.json patterns
-# (packages/*, apps/*), then by path within a pattern, so apps/api runs before apps/web. A failing
+# (packages/*, apps/*), then by path within a pattern, so apps/api runs before both web clients. A failing
 # step does not stop npm from running the later ones, but npm then exits non-zero and make fails.
 GEN_CMD := npm run gen --workspaces --if-present
 
 # --no-deps: generation needs no Redis, database or running API; the spec is built offline from the
 # Nest application.
-gen: ## Every workspace gen script: OpenAPI spec (apps/api), then the web TS client from it (S0-05)
+gen: ## Every workspace gen script: OpenAPI spec (apps/api), then web + customer web TS clients (customer: only /portal)
 	$(TOOLS_NODEPS) sh -ec '$(GEN_CMD)'
 
 # CI drift gate, in the same tools container as gen (the image has git; /repo is a safe.directory).
@@ -339,16 +341,18 @@ ui-shots: ## Capture product/demo comparisons locally (ARGS="--routes login"); r
 	@mkdir -p .ui-shots
 	$(COMPOSE) run --rm --no-deps --build ui-shots $(ARGS)
 
-web-check: ## Web: no raw colours, tokens up to date
-	$(TOOLS) npm run check:tokens -w apps/web
+web-check: ## Web + customer web: no raw colours, tokens up to date
+	$(TOOLS) sh -ec 'npm run check:tokens -w apps/web; npm run check:tokens -w apps/customer-web'
 web-test: ## Web workspace tests only (Vitest project @spamkt/web), no database: used by local CI in web-only mode
 	$(TOOLS_NODEPS) npm test -w apps/web
-web-build: ## Web: production Next build in the tools container (same as CI)
-	$(COMPOSE) run --rm $(TOOLS_BUILD) -e NEXT_TELEMETRY_DISABLED=1 tools npm run build -w apps/web
+customer-web-test: ## Customer web workspace tests only (Vitest project @spamkt/customer-web), no database
+	$(TOOLS_NODEPS) npm test -w apps/customer-web
+web-build: ## Web + customer web: production Next builds in the tools container (same as CI)
+	$(COMPOSE) run --rm $(TOOLS_BUILD) -e NEXT_TELEMETRY_DISABLED=1 tools sh -ec 'npm run build -w apps/web; npm run build -w apps/customer-web'
 
-build-images: ## Build the production (runtime) images of api, web and zalo-gateway
+build-images: ## Build the production (runtime) images of api, web, customer-web and zalo-gateway
 	$(NEED_PROJECT)
-	@for app in api web zalo-gateway; do \
+	@for app in api web customer-web zalo-gateway; do \
 	  docker build -f deploy/docker/$$app.Dockerfile --target runtime -t $(PROJECT)-$$app:runtime . || exit 1; \
 	done
 

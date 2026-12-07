@@ -27,6 +27,17 @@ export const BASE_PATH = '/khach';
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   basePath: BASE_PATH,
+  skipTrailingSlashRedirect: true,
+  redirects: async () => [
+    {
+      // Next may append an optional slash to custom-route regexes. The lookahead and end
+      // anchor match only the bare root, so /khach/ cannot redirect back to itself.
+      source: '/khach((?!/)$)',
+      destination: '/khach/',
+      basePath: false,
+      permanent: true,
+    },
+  ],
   output: 'standalone',
   outputFileTracingRoot: repoRoot,
   turbopack: { root: repoRoot, resolveAlias: workspaceSourceAliases() },

@@ -1,4 +1,4 @@
-# Dev stack: postgres, redis (Valkey), minio, api, worker, web, caddy; tools is opt-in (profile
+# Dev stack: postgres, redis (Valkey), minio, api, worker, web, customer-web, caddy; tools is opt-in (profile
 # `tools`). zalo-gateway arrives with its task (S0-10).
 # Worktrees set COMPOSE_PROJECT_NAME and the *_HOST_PORT values in their .env so containers,
 # volumes, image tags and host ports do not collide. Defaults below match .env.example.
@@ -239,6 +239,26 @@ services:
       start_period: 90s
       retries: 10
 
+  customer-web:
+    <<: *app
+    build: { context: ., dockerfile: deploy/docker/customer-web.Dockerfile, target: dev }
+    volumes:
+      - ./apps/customer-web:/app/apps/customer-web
+      - ./packages:/app/packages
+      - ./tsconfig.base.json:/app/tsconfig.base.json:ro
+      - /app/apps/customer-web/node_modules
+      - /app/apps/customer-web/.next
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/khach/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 30s
+      start_period: 90s
+      retries: 10
+
   caddy:
     image: caddy:2.10-alpine
     restart: unless-stopped
@@ -254,6 +274,7 @@ services:
     depends_on:
       api: { condition: service_healthy }
       web: { condition: service_healthy }
+      customer-web: { condition: service_healthy }
 
   # Screenshots use only the seeded fake tenant; image fonts are for visual comparison.
   ui-shots:

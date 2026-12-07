@@ -39,8 +39,9 @@ Máy chỉ cần Docker (macOS dùng OrbStack) và `make`; không cài Node/Post
 make up            # build + chạy stack, chờ đến khi mọi service healthy
 make ps            # trạng thái · make logs s=api: xem log · make restart · make down (giữ dữ liệu)
 make lint          # ESLint + Prettier + typecheck   · make fmt: định dạng code
-make test          # Vitest                          · make web-check: chặn mã màu hex thô
-make web-build     # build Next production như CI    · make build-images: image runtime api/web/zalo-gateway
+make test          # Vitest                          · make web-check: chặn mã màu hex thô (web + app khách)
+make customer-web-test # Vitest riêng apps/customer-web, không DB
+make web-build     # build Next production web + app khách như CI · make build-images: image runtime api/web/customer-web/zalo-gateway
 make shell         # bash trong container Node (tools)
 make migrate       # tạo/cập nhật role DB (idempotent, giữ dữ liệu)
 make psql          # psql bằng role spa_app (RLS có hiệu lực)
@@ -55,7 +56,7 @@ make clean         # XÓA volume của project Compose hiện tại (kể cả D
 | Valkey (Redis) | `127.0.0.1:56389` | `REDIS_HOST_PORT` |
 | MinIO (S3) | `127.0.0.1:58343` | `S3_HOST_PORT` |
 
-Định tuyến (Caddy, `deploy/docker/Caddyfile`): `/healthz`, `/readyz` → API giữ nguyên đường dẫn; `/api` và `/api/*` → API sau khi **bỏ tiền tố `/api`** (`/api/healthz` tới API là `/healthz`); còn lại → web. Header `Host` giữ nguyên để sau này nhận diện tenant theo subdomain.
+Định tuyến (Caddy, `deploy/docker/Caddyfile`): `/healthz`, `/readyz` → API giữ nguyên đường dẫn; `/api` và `/api/*` → API sau khi **bỏ tiền tố `/api`** (`/api/healthz` tới API là `/healthz`); `/khach` và `/khach/*` → app khách ở `http://<tenant>.spa.localhost/khach/`, **giữ tiền tố `/khach`**, host Super Admin `admin.spa.localhost` trả 404; còn lại → web. Header `Host` giữ nguyên để sau này nhận diện tenant theo subdomain.
 
 - **Worktree:** đặt trong `.env` của worktree `COMPOSE_PROJECT_NAME=spa-<task>` và bốn cổng `*_HOST_PORT` riêng; container, volume và tag image tách theo tên project.
 - **Phụ thuộc npm:** api/web cài sẵn trong image dev từ `package-lock.json` (mount source để hot reload); đổi lockfile thì `make up` tự build lại. Container `tools` dùng volume `node_modules` riêng, tự `npm ci` khi lockfile đổi.

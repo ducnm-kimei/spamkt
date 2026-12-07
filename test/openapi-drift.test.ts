@@ -136,7 +136,7 @@ describe('drift gate wiring', () => {
     expect(makefile).toMatch(/^GEN_CMD := npm run gen --workspaces --if-present$/m);
     expect(makefile).toMatch(/^gen: .*\n\t\$\(TOOLS_NODEPS\) sh -ec '\$\(GEN_CMD\)'$/m);
     expect(makefile).toMatch(
-      /^GENERATED_API := apps\/api\/openapi\.json apps\/web\/lib\/api\/schema\.d\.ts$/m,
+      /^GENERATED_API := apps\/api\/openapi\.json apps\/web\/lib\/api\/schema\.d\.ts apps\/customer-web\/lib\/api\/schema\.d\.ts$/m,
     );
   });
 
@@ -151,6 +151,7 @@ describe('drift gate wiring', () => {
     const { workspaces } = JSON.parse(read('package.json')) as { workspaces: string[] };
     expect(workspaces).toEqual(['packages/*', 'apps/*']);
     expect('apps/api'.localeCompare('apps/web', 'en')).toBeLessThan(0);
+    expect('apps/api'.localeCompare('apps/customer-web', 'en')).toBeLessThan(0);
   });
 
   it('CI runs the drift gate in the backend job before lint and tests', () => {
