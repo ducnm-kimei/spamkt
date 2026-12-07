@@ -63,6 +63,17 @@ const inboxPanelSteps = [
 export const routes = Object.freeze(
   /** @type {ShotRoute[]} */ ([
     { id: 'login', productPath: '/dang-nhap', demoHash: '#/login', auth: 'none', note: '' },
+    ...[
+      { id: 'khach-trang-chu', productPath: '/khach/' },
+      { id: 'khach-lieu-trinh', productPath: '/khach/lieu-trinh' },
+      { id: 'khach-lich-hen', productPath: '/khach/lich-hen' },
+      { id: 'khach-tai-khoan', productPath: '/khach/tai-khoan' },
+    ].map((route) => ({
+      ...route,
+      demoHash: null,
+      auth: 'none',
+      note: 'app khách, đối chiếu mockup.html bằng mắt',
+    })),
     {
       id: 'activation',
       productPath: '/kich-hoat',
