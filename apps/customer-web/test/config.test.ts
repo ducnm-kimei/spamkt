@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 import { buildCustomRoute } from 'next/dist/lib/build-custom-route.js';
-import nextConfig, { BASE_PATH } from '../next.config.mjs';
+import config, { BASE_PATH } from '../next.config.mjs';
+
+const nextConfig = await config('phase-test');
 
 it('serves a standalone customer app under /khach without forcing trailing slashes', () => {
   expect(BASE_PATH).toBe('/khach');

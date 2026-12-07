@@ -178,6 +178,9 @@ describe('caching and lifecycle', () => {
       expect(at('navigate', path)).toBe(true);
     }
     expect(at('navigate', '/chat/1', 'POST')).toBe(false); // a form submission is never replayed
+    for (const path of ['/khach', '/khach/', '/khach/lich-hen', '/khachxyz']) {
+      expect(at('navigate', path)).toBe(false);
+    }
     for (const [mode, path] of [
       ['cors', '/api/customers'],
       ['same-origin', '/api/dev/push/subscribe'],
@@ -202,6 +205,7 @@ describe('caching and lifecycle', () => {
     const at = (path: string, sameOrigin = true) => ({ url: new URL(path, ORIGIN), sameOrigin });
     expect(match(at('/_next/static/chunks/0a1b.js'))).toBe(true);
     expect(match(at('/_next/static/media/f.woff2'))).toBe(true);
+    expect(match(at('/khach/_next/static/a.js'))).toBe(false);
     for (const path of ['/api/customers', '/_next/image?url=x', '/_next/webpack-hmr', '/chat/1']) {
       expect(match(at(path))).toBe(false);
     }

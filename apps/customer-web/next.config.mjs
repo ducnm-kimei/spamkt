@@ -1,6 +1,8 @@
 import { globSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PHASE_DEVELOPMENT_SERVER, PHASE_PRODUCTION_BUILD } from 'next/constants.js';
+import { SW_PUBLIC_PATH, SW_URL, buildServiceWorker } from './tooling/build-sw.mjs';
 
 // Standalone server: .next/standalone/apps/customer-web/server.js.
 const appDir = fileURLToPath(new URL('.', import.meta.url));
@@ -25,7 +27,7 @@ function workspaceSourceAliases() {
 export const BASE_PATH = '/khach';
 
 /** @type {import('next').NextConfig} */
-const nextConfig = {
+export const nextConfig = {
   basePath: BASE_PATH,
   skipTrailingSlashRedirect: true,
   redirects: async () => [
@@ -42,6 +44,24 @@ const nextConfig = {
   outputFileTracingRoot: repoRoot,
   turbopack: { root: repoRoot, resolveAlias: workspaceSourceAliases() },
   poweredByHeader: false,
+  rewrites: async () => ({
+    beforeFiles: [{ source: SW_URL, destination: SW_PUBLIC_PATH }],
+  }),
+  headers: async () => [
+    {
+      source: SW_URL,
+      headers: [
+        { key: 'Cache-Control', value: 'no-cache, max-age=0, must-revalidate' },
+        { key: 'Content-Type', value: 'text/javascript; charset=utf-8' },
+        { key: 'Content-Security-Policy', value: "default-src 'self'" },
+      ],
+    },
+  ],
 };
 
-export default nextConfig;
+/** @param {string} phase */
+export default async function config(phase) {
+  if (phase === PHASE_DEVELOPMENT_SERVER) await buildServiceWorker({ mode: 'development' });
+  if (phase === PHASE_PRODUCTION_BUILD) await buildServiceWorker({ mode: 'production' });
+  return nextConfig;
+}

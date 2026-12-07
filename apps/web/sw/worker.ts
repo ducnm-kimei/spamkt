@@ -1,3 +1,4 @@
+// Staff worker leaves every /khach* request to the customer app (ADR 0002 §2).
 // Service worker (S0-11e), bundled with local Workbox by tooling/build-sw.mjs; served at /sw.js.
 // Ports web-push-wsm/ref/sw.js. Precaches the public shell only (install never waits on app chunks);
 // /_next/static is cached on use (production); never HTML, RSC or API. A page navigation (GET)
@@ -66,6 +67,7 @@ export const PUSH_BODY_MAX = 160;
 export const GENERIC_PUSH_TITLE = 'spamkt';
 export const GENERIC_PUSH_BODY = 'Bạn có thông báo mới';
 export const OFFLINE_URL = '/offline.html';
+export const CUSTOMER_APP = /^\/khach/;
 /** GET navigations outside the app shell, including public booking: network only, no offline page. */
 export const NON_PAGE =
   /^\/(?:api(?:\/|$)|dat-lich(?:\/|$)|healthz$|readyz$|sw\.js$|dist\/|_next\/)/;
@@ -292,13 +294,15 @@ export function installWorker(scope: WorkerScope, manifest: Manifest, cacheStati
   clientsClaim(); // first install only in practice: an update activates once old windows are gone
   enableNavigationPreload();
   registerRoute(
-    ({ request }) => request.mode === 'navigate' && request.method === 'GET',
+    ({ request, url }) =>
+      request.mode === 'navigate' && request.method === 'GET' && !CUSTOMER_APP.test(url.pathname),
     ({ request, event, url }) => navigate(request, event, !NON_PAGE.test(url.pathname)),
   );
   // Content-hashed or build-id URLs: a cached copy is always right. Off in dev (same URL, new code).
   if (cacheStatic) {
     registerRoute(
-      ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/_next/static/'),
+      ({ url, sameOrigin }) =>
+        sameOrigin && url.pathname.startsWith('/_next/static/') && !CUSTOMER_APP.test(url.pathname),
       new CacheFirst({
         cacheName: STATIC_CACHE,
         plugins: [new ExpirationPlugin(STATIC_EXPIRATION)],
