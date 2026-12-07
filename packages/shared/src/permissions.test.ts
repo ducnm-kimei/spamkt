@@ -36,11 +36,14 @@ const DOCUMENTED = [
   'customer.phone.full',
   'customer.import',
   'customer.export',
+  'customer.portal_invite',
+  'customer.package',
   'conversation.delete',
   'appointment.approve',
   'appointment.create',
   'appointment.view',
   'booking.settings',
+  'portal.settings',
   'shift.manage',
   'shift.view',
   'shift.register',
@@ -71,6 +74,7 @@ const VALID_SCOPES: Record<string, string[]> = {
   'conversation.delete': ['branch', 'all'],
   'appointment.approve': ['branch', 'all'],
   'booking.settings': ['branch', 'all'],
+  'portal.settings': ['branch', 'all'],
   'shift.manage': ['branch', 'all'],
   'campaign.create': ['branch', 'all'],
   'campaign.approve': ['branch', 'all'],
@@ -81,6 +85,8 @@ const VALID_SCOPES: Record<string, string[]> = {
   'chat.send': ['assigned', 'branch', 'all'],
   'customer.view': ['assigned', 'branch', 'all'],
   'customer.edit': ['assigned', 'branch', 'all'],
+  'customer.portal_invite': ['assigned', 'branch', 'all'],
+  'customer.package': ['assigned', 'branch', 'all'],
   'customer.clinical.view': ['assigned', 'branch', 'all'],
   'customer.clinical.note': ['assigned', 'branch', 'all'],
   'customer.phone.full': ['assigned', 'branch', 'all'],
@@ -122,7 +128,7 @@ describe('permission catalogue', () => {
   });
 
   it.each(PERMISSIONS)('%s is module.action[.sub] under its module', (name) => {
-    expect(name).toMatch(/^[a-z]+(\.[a-z]+){1,2}$/);
+    expect(name).toMatch(/^[a-z]+(\.[a-z][a-z_]*){1,2}$/);
     expect(name.split('.')[0]).toBe(PERMISSION_CATALOGUE[name].module);
   });
 
@@ -193,6 +199,26 @@ describe('permission catalogue', () => {
       expect(customRoleGrantSchema.safeParse({ permission, scope }).success).toBe(false);
     }
   });
+
+  it.each(['portal.settings', 'customer.portal_invite', 'customer.package'] as const)(
+    'customer-app permissions (A4): %s is delegable, non-sensitive and Phase 1',
+    (permission) => {
+      const scopes = VALID_SCOPES[permission];
+      expect(PERMISSION_CATALOGUE[permission]).toEqual({
+        module: permission.split('.')[0],
+        scopes,
+        ownerOnly: false,
+        sensitive: false,
+        phase: 1,
+      });
+      for (const scope of PERMISSION_SCOPES) {
+        const valid = scopes?.includes(scope) ?? false;
+        expect(isValidPermissionScope(permission, scope)).toBe(valid);
+        expect(permissionGrantSchema.safeParse({ permission, scope }).success).toBe(valid);
+        expect(customRoleGrantSchema.safeParse({ permission, scope }).success).toBe(valid);
+      }
+    },
+  );
 
   it('has customer.import as sensitive and delegable at branch/all, immediately before customer.export (Q-66 (4a), S7-02c)', () => {
     const permission = 'customer.import';
@@ -308,7 +334,7 @@ describe('permission catalogue', () => {
     const parsed: Record<string, string[]> = {};
     for (const row of section.split('\n').filter((line) => /^\s+\| `/.test(line))) {
       const [scopes = '', names = ''] = row.split('|').slice(1, -1);
-      const ticked = (cell: string) => [...cell.matchAll(/`([a-z.]+)`/g)].map((m) => m[1] ?? '');
+      const ticked = (cell: string) => [...cell.matchAll(/`([a-z._]+)`/g)].map((m) => m[1] ?? '');
       for (const name of ticked(names)) {
         expect(parsed[name], `${name} listed twice`).toBeUndefined();
         parsed[name] = ticked(scopes);

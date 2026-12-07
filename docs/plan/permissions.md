@@ -31,11 +31,14 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `customer.phone.full` | all | branch | — | — (mặc định tắt) | — (mặc định tắt) |
 | `customer.import` (nhập khách từ Excel; Q-66) | all | — (mặc định tắt) | — | — | — |
 | `customer.export` | all | — (mặc định tắt) | — | — | — |
+| `customer.portal_invite` (cấp mã/QR app khách tại quầy, A4) | all | branch | — | assigned | — |
+| `customer.package` (gói liệu trình, A4) | all | branch | — | assigned | — |
 | `conversation.delete` | all | — | — | — | — |
 | `appointment.approve` | all | branch | — | — | — |
 | `appointment.create` | all | branch | — | assigned (nháp) | — |
 | `appointment.view` | all | branch | own | assigned | own |
 | `booking.settings` (cấu hình đặt lịch: dịch vụ, phòng/giường, giờ mở cửa, kỹ năng, cờ trang công khai, mẫu tin; Q-40) | all | branch | — | — | — |
+| `portal.settings` (cài đặt App khách hàng, A4) | all | branch | — | — | — |
 | `shift.manage` | all | branch | — | — | — |
 | `shift.view` | all | branch | branch | branch | branch |
 | `shift.register` | — | own | own | — | own |
@@ -62,8 +65,8 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
    | Phạm vi hợp lệ | Quyền |
    | --- | --- |
    | `all` | `channel.connect`, `tenant.settings`, `subscription.manage` |
-   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `audit.view` |
-   | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `appointment.create`, `inventory.consume` |
+   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `portal.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `audit.view` |
+   | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package`, `appointment.create`, `inventory.consume` |
    | `own`, `branch`, `all` | `shift.view`, `report.view` |
    | `own`, `assigned`, `branch`, `all` | `appointment.view` |
    | `own` | `shift.register` |
@@ -75,6 +78,8 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
    **`audit.view` ở `branch`:** `audit_logs` chưa có `branch_id`. Cho tới khi S1-23 thêm gắn cơ sở cho bản ghi audit và bộ lọc theo cơ sở, API phải coi `audit.view` ở phạm vi `branch` là **không cấp được** (chỉ Chủ sở hữu `all` xem được).
 
 Mục 2 và 3 đã cập nhật theo quyết định của chủ dự án ngày 21/10/2026 (#83, #87): KTV `customer.clinical.*` `assigned`; Bác sỹ `inventory.view`; phạm vi hợp lệ theo từng quyền; `channel.connect` là một quyền, audit ghi rõ kết nối/quét lại/gỡ; thêm `shift.view`. Ngày 1/11/2026 (S1-14h): Quản lý được cấp `shift.register` ở `own` (phương án (a) của chủ dự án); nếu không, Quản lý gán KTV bị 403 ROLE_ESCALATION vì không được cấp quyền mình không có, và `own` là mức tối thiểu không leo thang. Ngày 24/10/2026 (S1-05d): thêm `audit.view` theo P-02 (a) (quyết định của chủ dự án). Các điểm sau do cook quyết theo ủy quyền của chủ dự án (24/10), chủ dự án có thể đổi: tách `inventory.*` thành hai quyền có phạm vi rõ (Chủ sở hữu/Quản lý cả hai quyền ở `all`/`branch`, Bác sỹ `inventory.view` `all`, KTV `inventory.consume` `assigned`); bảng phạm vi hợp lệ ở quy tắc 7. Ngày 02/11/2026 (S2-02): thêm `chat.queue` (P-03 (a)): Chủ sở hữu `all`, Quản lý `branch` (để gán được Sale, như `shift.register`), Sale `branch`, Bác sỹ/KTV tắt; thêm `channel.view` (Q-24 (a)): Chủ sở hữu `all`, Quản lý `branch`, role khác tắt, cấp được cho custom role (khác `channel.connect`). Tenant đã có nhận grant qua migration 0031. Ngày 09/11/2026 (S3-09a, Q-10): thêm `chat.recalled.view` (quyền nhạy cảm, phạm vi `branch`/`all`): Chủ sở hữu `all`, Quản lý `branch`, role khác tắt; cấp được cho custom role theo chống leo thang thường (`chat.view` không bao hàm quyền này, §6); custom role nhân bản trước đó không tự nhận. Tenant đã có nhận grant qua migration 0049. Ngày 15/11/2026 (S4-05a, Q-40 (1a)): thêm `booking.settings` (phạm vi `branch`/`all`): Chủ sở hữu `all`, Quản lý `branch`, role khác tắt; cấp được cho custom role theo chống leo thang thường; custom role nhân bản trước đó không tự nhận. Tenant đã có nhận grant qua migration 0058.
+
+Ngày 07/12/2026 (S10-02a, A4): thêm `portal.settings` (Chủ sở hữu `all`, Quản lý `branch`), `customer.portal_invite` và `customer.package` (Chủ sở hữu `all`, Quản lý `branch`, Sale `assigned`); tenant đã có nhận grant qua migration 0085; custom role không tự nhận; S15-06 đổi Quản lý sang `all` (A12).
 
 ## 4. Quyền hiệu lực (S1, `US-TEN-10`…`US-TEN-18`)
 
@@ -586,7 +591,7 @@ Dùng lại các mã chung `VERSION_CONFLICT`, `INVALID_TRANSITION` và `IDEMPOT
 
 ### 7.12 App khách hàng (thiết kế, đồng bộ 07/12/2026)
 
-Nguồn: `decisions/2026-12-07-customer-app-unified.md` U1–U16 > ADR 0002 cập nhật; mặc định kỹ thuật báo cáo cuối `reports/customer-app-final-plan-2026-12-07.md` §2; dữ liệu/khóa/GRANT theo `erd.md` §18. Nguồn này thay các tóm tắt cũ về link/chat/tự hủy; quyền Q-82, hiển thị Q-78, nhắc gia hạn Q-83 **đã chốt** ở `decisions/2026-12-07-customer-app-owner-answers.md` (A3–A5, thắng khi mâu thuẫn). S10-27 sở hữu task definitions; phụ thuộc S11-02 schema, S11-03…06 auth/liên kết/mã quầy, S12 booking/push, S13 clinical. Không phải quyền/route đã triển khai; bảng §2/§3 đồng bộ khi có code.
+Nguồn: `decisions/2026-12-07-customer-app-unified.md` U1–U16 > ADR 0002 cập nhật; mặc định kỹ thuật báo cáo cuối `reports/customer-app-final-plan-2026-12-07.md` §2; dữ liệu/khóa/GRANT theo `erd.md` §18. Nguồn này thay các tóm tắt cũ về link/chat/tự hủy; quyền Q-82, hiển thị Q-78, nhắc gia hạn Q-83 **đã chốt** ở `decisions/2026-12-07-customer-app-owner-answers.md` (A3–A5, thắng khi mâu thuẫn). S10-27 sở hữu task definitions; phụ thuộc S11-02 schema, S11-03…06 auth/liên kết/mã quầy, S12 booking/push, S13 clinical. Ba quyền mục 1 đã có trong danh mục và template (S10-02a); route chưa triển khai.
 
 **1. Quyền mới cho nhân viên.** U14 chốt chỉ Owner/Manager được cài đặt chung; scope/grant dưới đã chốt (A4). Riêng chọn sender chỉ Owner, không cấp Manager/custom role.
 

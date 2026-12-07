@@ -267,6 +267,34 @@ describe('canGrantRole: creating or changing a custom role', () => {
     locations,
   });
   it.each<[string, EffectivePermissions, Input, readonly Grant[], EscalationVerdict]>([
+    ['owner creates customer.package all', owner, create, [['customer.package', 'all']], ok],
+    [
+      'manager cannot create customer.package all',
+      managerA,
+      create,
+      [['customer.package', 'all']],
+      refused('ROLE_ESCALATION'),
+    ],
+    [
+      'Sale assigned cannot create customer.package branch even with role.manage',
+      user([A, custom([...saleGrants, ['role.manage', 'branch']])]),
+      create,
+      [['customer.package', 'branch']],
+      refused('ROLE_ESCALATION'),
+    ],
+    [
+      'doctor without customer.package cannot grant it even with role.manage',
+      user([
+        A,
+        custom([
+          ...system('doctor').grants.map((g) => [g.permission, g.scope] as const),
+          ['role.manage', 'branch'],
+        ]),
+      ]),
+      create,
+      [['customer.package', 'assigned']],
+      refused('ROLE_ESCALATION'),
+    ],
     ['owner creates any non-owner-only role', owner, create, [['customer.export', 'all']], ok],
     ['manager creates a branch role', managerA, create, [['chat.view', 'branch']], ok],
     ['manager creates chat.queue branch', managerA, create, [['chat.queue', 'branch']], ok],

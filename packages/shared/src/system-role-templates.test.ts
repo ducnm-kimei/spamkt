@@ -31,11 +31,14 @@ customer.clinical.note  all branch all    -        assigned
 customer.phone.full     all branch -      -        -
 customer.import         all -      -      -        -
 customer.export         all -      -      -        -
+customer.portal_invite  all branch -      assigned -
+customer.package        all branch -      assigned -
 conversation.delete     all -      -      -        -
 appointment.approve     all branch -      -        -
 appointment.create      all branch -      assigned -
 appointment.view        all branch own    assigned own
 booking.settings        all branch -      -        -
+portal.settings         all branch -      -        -
 shift.manage            all branch -      -        -
 shift.view              all branch branch branch   branch
 shift.register          -   own    own    -        own
@@ -72,7 +75,7 @@ function parseDocMatrix(markdown: string): Matrix {
       const word = cell.trim().split(/\s+/)[0];
       return word === '—' ? undefined : word;
     });
-    for (const [, name] of first.matchAll(/`([a-z.]+)`/g)) {
+    for (const [, name] of first.matchAll(/`([a-z._]+)`/g)) {
       if (name && !name.endsWith('.')) matrix[name] = scopes;
     }
   }

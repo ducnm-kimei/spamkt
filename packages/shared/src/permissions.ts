@@ -84,6 +84,10 @@ export const PERMISSION_CATALOGUE = Object.freeze({
   /** Import CRM customers from Excel (Q-66 (4a)); grants no messaging or campaign sending rights. */
   'customer.import': p('customer', BRANCH, SENSITIVE),
   'customer.export': p('customer', BRANCH, SENSITIVE),
+  /** Issue customer-app codes/QRs at the counter (A4, permissions.md §7.12). */
+  'customer.portal_invite': p('customer', ASSIGNED),
+  /** Manage customer treatment packages (A4, permissions.md §7.12). */
+  'customer.package': p('customer', ASSIGNED),
   'conversation.delete': p('conversation', BRANCH, SENSITIVE),
   'appointment.approve': p('appointment', BRANCH),
   'appointment.create': p('appointment', ASSIGNED),
@@ -94,6 +98,8 @@ export const PERMISSION_CATALOGUE = Object.freeze({
    * public page flag) need `all`; a branch's own configuration needs a scope covering that branch.
    */
   'booking.settings': p('booking', BRANCH),
+  /** Configure the customer app (A4, permissions.md §7.12). */
+  'portal.settings': p('portal', BRANCH),
   'shift.manage': p('shift', BRANCH),
   /** See the shift schedule (brief §5: Sale "Xem", Bác sỹ/KTV "Xem / đăng ký"). */
   'shift.view': p('shift', OWN_BRANCH),

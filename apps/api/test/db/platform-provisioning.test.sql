@@ -6,7 +6,7 @@
 --      tenant context, and takes the RBAC revision lock after the subscription and before the
 --      branch, roles, grants, user and assignment (lock order of 0021 / 0022).
 --   2. Success at the top level of the transaction (no EXCEPTION block above it: the owner grants
---      xmin rule of 0015 needs the top-level xid): exact row counts per table, five roles with 85
+--      xmin rule of 0015 needs the top-level xid): exact row counts per table, five roles with 95
 --      grants, invited owner, chain-wide assignment, digest-only token, counters 1/1.
 --   3. Abuse: shadow tables and always-true operators / functions first in the caller's search_path
 --      change nothing (rows land in the real tables, validation still refuses).
@@ -139,7 +139,7 @@ BEGIN
 		'0199f000-0000-7000-8000-0000000000b1', 'Cơ sở chính', '0199f000-0000-7000-8000-0000000000c1',
 		'Chủ spa', 'chu@example.vn', '+84901234567', tok, adm, '203.0.113.7', gen_random_uuid());
 	IF current_setting('app.tenant_id') <> t1::text THEN RAISE EXCEPTION 'caller tenant context changed'; END IF;
-	IF provtest.snap(t1) <> '1,1,1,1,1,5,87,1,0,1,1,0,1,1,1,1,1' THEN
+	IF provtest.snap(t1) <> '1,1,1,1,1,5,95,1,0,1,1,0,1,1,1,1,1' THEN
 		RAISE EXCEPTION 'success: unexpected row counts %', provtest.snap(t1);
 	END IF;
 	SELECT count(*) INTO n FROM tenants WHERE id = t1 AND name = 'Spa Một' AND slug = 'spa-one' AND status = 'active';
@@ -160,7 +160,17 @@ BEGIN
 	-- Grants per role: see the expected string below (the TS parity is in the vitest suite).
 	SELECT string_agg(r.system_key || '=' || g.c, ',' ORDER BY r.system_key) INTO got
 	  FROM roles r JOIN LATERAL (SELECT count(*) AS c FROM role_permissions p WHERE p.role_id = r.id) g ON true;
-	IF got <> 'doctor=10,manager=26,owner=32,sale=9,technician=10' THEN RAISE EXCEPTION 'success: grants per role %', got; END IF;
+	IF got <> 'doctor=10,manager=29,owner=35,sale=11,technician=10' THEN RAISE EXCEPTION 'success: grants per role %', got; END IF;
+	-- S10-02a (A4): app settings for owner/manager, customer actions also for Sale.
+	FOREACH who IN ARRAY ARRAY['portal.settings', 'customer.portal_invite', 'customer.package'] LOOP
+		SELECT string_agg(r.system_key || '=' || p.scope, ',' ORDER BY r.system_key) INTO got
+		  FROM roles r JOIN role_permissions p ON p.tenant_id = r.tenant_id AND p.role_id = r.id
+		  WHERE p.permission_key = who;
+		IF got IS DISTINCT FROM (CASE who WHEN 'portal.settings' THEN 'manager=branch,owner=all'
+			ELSE 'manager=branch,owner=all,sale=assigned' END) THEN
+			RAISE EXCEPTION 'success: % grants %', who, got;
+		END IF;
+	END LOOP;
 	-- S7-02c (Q-66 (4a)): customer.import defaults to the owner at all, nobody else.
 	SELECT string_agg(r.system_key || '=' || p.scope, ',' ORDER BY r.system_key) INTO got
 	  FROM roles r JOIN role_permissions p ON p.role_id = r.id WHERE p.permission_key = 'customer.import';
@@ -229,7 +239,7 @@ BEGIN
 		RAISE EXCEPTION 'shadow tables received rows';
 	END IF;
 	DROP SCHEMA shadow CASCADE;
-	IF provtest.snap(t2) <> '1,1,1,1,1,5,87,1,0,1,1,0,1,1,1,1,1' THEN
+	IF provtest.snap(t2) <> '1,1,1,1,1,5,95,1,0,1,1,0,1,1,1,1,1' THEN
 		RAISE EXCEPTION 'shadow success: unexpected row counts %', provtest.snap(t2);
 	END IF;
 

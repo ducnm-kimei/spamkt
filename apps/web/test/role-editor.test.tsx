@@ -70,6 +70,9 @@ describe('role editor', { timeout: 30_000 }, () => {
     expect((await radio('Xem hội thoại: Được chỉ định')).checked).toBe(true);
     expect((await radio('Xem hội thoại: Toàn chuỗi')).disabled).toBe(false);
     expect((await radio('Gửi tin: Không')).checked).toBe(true);
+    expect((await radio('Cài đặt App khách hàng: Cơ sở')).disabled).toBe(false);
+    expect((await radio('Quản lý gói liệu trình: Được chỉ định')).disabled).toBe(false);
+    expect((await radio('Cấp mã app khách tại quầy: Được chỉ định')).disabled).toBe(false);
   });
 
   it('disables "Toàn chuỗi" and permissions the manager lacks, but keeps what they can grant', async () => {
@@ -79,6 +82,7 @@ describe('role editor', { timeout: 30_000 }, () => {
     expect((await radio('Xem hội thoại: Cơ sở')).disabled).toBe(false);
     expect((await radio('Xem khách: Toàn chuỗi')).disabled).toBe(true);
     expect((await radio('Gửi tin: Cơ sở')).disabled).toBe(true);
+    expect((await radio('Quản lý gói liệu trình: Cơ sở')).disabled).toBe(true);
     // "Không" is always a choice.
     expect((await radio('Gửi tin: Không')).disabled).toBe(false);
   });

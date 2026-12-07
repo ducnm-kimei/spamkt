@@ -1947,7 +1947,9 @@
         "full": "Xem SĐT đầy đủ"
       },
       "import": "Nhập khách hàng",
-      "export": "Xuất danh sách khách"
+      "export": "Xuất danh sách khách",
+      "portal_invite": "Cấp mã app khách tại quầy",
+      "package": "Quản lý gói liệu trình"
     },
     "conversation": {
       "delete": "Xóa hội thoại"
@@ -1959,6 +1961,9 @@
     },
     "booking": {
       "settings": "Cấu hình đặt lịch"
+    },
+    "portal": {
+      "settings": "Cài đặt App khách hàng"
     },
     "shift": {
       "manage": "Quản lý ca làm",
@@ -1988,6 +1993,7 @@
     }
   },
   "permModule": {
+    "portal": "App khách hàng",
     "booking": "Đặt lịch",
     "chat": "Hộp chat",
     "user": "Nhân viên",

@@ -6944,7 +6944,7 @@
             "items": {
               "$ref": "#/components/schemas/PermissionCatalogueEntryDto"
             },
-            "maxItems": 33,
+            "maxItems": 36,
             "type": "array"
           }
         },
@@ -6989,11 +6989,14 @@
               "customer.phone.full",
               "customer.import",
               "customer.export",
+              "customer.portal_invite",
+              "customer.package",
               "conversation.delete",
               "appointment.approve",
               "appointment.create",
               "appointment.view",
               "booking.settings",
+              "portal.settings",
               "shift.manage",
               "shift.view",
               "shift.register",
@@ -8814,7 +8817,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 33,
+            "maxItems": 36,
             "type": "array"
           },
           "name": {
@@ -8842,7 +8845,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 33,
+            "maxItems": 36,
             "type": "array"
           },
           "id": {
@@ -8906,11 +8909,14 @@
               "customer.phone.full",
               "customer.import",
               "customer.export",
+              "customer.portal_invite",
+              "customer.package",
               "conversation.delete",
               "appointment.approve",
               "appointment.create",
               "appointment.view",
               "booking.settings",
+              "portal.settings",
               "shift.manage",
               "shift.view",
               "shift.register",
@@ -9011,7 +9017,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 33,
+            "maxItems": 36,
             "type": "array"
           },
           "name": {
