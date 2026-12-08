@@ -365,8 +365,11 @@ beforeAll(async () => {
         await tx.execute(
           sql`INSERT INTO resources(id,tenant_id,branch_id,name,kind) VALUES (${resource},${t.tenantId},${t[loc]},'Matrix room','room')`,
         );
-        await tx.execute(sql`INSERT INTO branch_booking_settings(tenant_id,branch_id,min_lead_minutes,max_advance_days)
-          VALUES (${t.tenantId},${t[loc]},0,90)`);
+        // q1 is the provisioned first branch: it already has the default frame (S16-02a, 0088).
+        await tx.execute(sql`INSERT INTO branch_booking_settings(tenant_id,branch_id,min_lead_minutes,max_advance_days,slot_step_minutes)
+          VALUES (${t.tenantId},${t[loc]},0,90,15) ON CONFLICT (tenant_id,branch_id)
+          DO UPDATE SET min_lead_minutes = 0, max_advance_days = 90, slot_step_minutes = 15`);
+        await tx.execute(sql`DELETE FROM branch_opening_hours WHERE branch_id = ${t[loc]}`);
         for (let weekday = 1; weekday <= 7; weekday++) {
           await tx.execute(sql`INSERT INTO branch_opening_hours(tenant_id,branch_id,weekday,opens_at,closes_at)
             VALUES (${t.tenantId},${t[loc]},${weekday},'00:00','23:00')`);

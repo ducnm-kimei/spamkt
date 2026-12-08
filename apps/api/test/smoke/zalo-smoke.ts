@@ -557,6 +557,12 @@ async function setupS4(
     ),
     201,
   );
+  // The first branch already has the default frame (S16-02a): send the version it holds.
+  const s4Settings = await expectStatus(
+    's4-setup',
+    call(host, 'GET', `/branches/${ctx.branchId}/booking-settings`, undefined, token),
+    200,
+  );
   await expectStatus(
     's4-setup',
     call(
@@ -564,7 +570,7 @@ async function setupS4(
       'PUT',
       `/branches/${ctx.branchId}/booking-settings`,
       {
-        version: 0,
+        version: s4Settings.version,
         minLeadMinutes: 0,
         maxAdvanceDays: 14,
         slotStepMinutes: 15,
@@ -709,6 +715,12 @@ async function setupS5(
     call(host, 'PUT', `/branches/${branchId}/services/${serviceId}`, { enabled: true }, token),
     200,
   );
+  // The first branch already has the default frame (S16-02a): send the version it holds.
+  const s5Settings = await expectStatus(
+    S,
+    call(host, 'GET', `/branches/${branchId}/booking-settings`, undefined, token),
+    200,
+  );
   await expectStatus(
     S,
     call(
@@ -716,7 +728,7 @@ async function setupS5(
       'PUT',
       `/branches/${branchId}/booking-settings`,
       {
-        version: 0,
+        version: s5Settings.version,
         minLeadMinutes: 0,
         maxAdvanceDays: 14,
         slotStepMinutes: 15,
