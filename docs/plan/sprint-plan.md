@@ -1,6 +1,6 @@
 # Kế hoạch sprint Phase 1
 
-Brief: §1, §14 · Trạng thái: nháp · Cập nhật: 2026-11-08 (chuẩn hình ảnh theo demo), 2026-11-14 (S4), 2026-11-24 (S6), 2026-11-26 (S7), 2026-11-27 (đóng S6), 2026-12-01 (thêm S8 kho; sprint Hoàn thiện đổi số thành S9), 2026-12-07 (app khách S10…S14 theo U1–U16 và báo cáo cuối)
+Brief: §1, §14 · Trạng thái: nháp · Cập nhật: 2026-11-08 (chuẩn hình ảnh theo demo), 2026-11-14 (S4), 2026-11-24 (S6), 2026-11-26 (S7), 2026-11-27 (đóng S6), 2026-12-01 (thêm S8 kho; sprint Hoàn thiện đổi số thành S9), 2026-12-07 (app khách S10…S14 theo U1–U16 và báo cáo cuối), 2026-12-09 (đóng S16)
 
 Code do Claude + Codex thực hiện tự động theo `docs/plan/workflow/agent-workflow.md`; chủ dự án duyệt PR và điều khiển từ app Claude. **Sprint là nhóm task theo thứ tự**, chạy bằng `make cook T=<sprint>`; task chi tiết của từng sprint ở `docs/plan/tasks/<sprint>.md` (S0 đã có). Mốc thời gian thật phụ thuộc tốc độ duyệt PR nhạy cảm và PoC với spa thật.
 
@@ -25,6 +25,8 @@ Story ID cấp theo skill `user-story` (S1…S8 đã có; S9 cấp khi viết st
 | S14 | 5. Hoàn thiện — App khách: tích hợp/UAT/pilot | Ghép deployment production, soát ảnh khách/nhân viên, isolation/RBAC/integration/E2E toàn app; UAT Android/iPhone standalone/link Zalo, bàn giao và cổng pilot. Cờ spa thật vẫn tắt, chỉ chủ dự án quyết bật sau cổng | KH, CUS, BKG, PUSH | S10…S13; tích hợp production **chờ cấu hình TLS/secret/VAPID/deployment S9 merge**; task đã viết trong `tasks/` |
 | S15 | 5. Hoàn thiện — Nhiều cơ sở (**chạy trước S11**, A9) | Một Zalo dùng chung nhiều cơ sở (một phiên, chat chung); mỗi cơ sở một Zalo thì chat riêng; Chủ sở hữu cài Zalo cho từng cơ sở (n–n); khách chung toàn spa, bỏ cơ sở chính; Quản lý thấy toàn bộ khách và gửi campaign toàn spa; nối SĐT (S15-09), globalId (S15-14, Q-07 đã thử 07/12); hạn mức A16 (S15-13). Phạm vi: [A1–A17](decisions/2026-12-07-customer-app-owner-answers.md) | CH, INB, CUS, TEN | S8 đã đóng; song song S10; riêng S15-13 độc lập, chạy trước được; [task](tasks/S15.md) |
 | S16 | 5. Hoàn thiện — Thiết lập đặt lịch cho cơ sở mới (08/12/2026, [B1–B5](decisions/2026-12-08-branch-defaults.md)) | Lý do không có giờ trống; chép khung mặc định vào cơ sở mới; checklist thiết lập | BKG, TEN | S4, S5 |
+
+**Đóng S16 (09/12/2026):** 3/3 task `done`; cổng sprint xanh trên `dev` `d8c2ce8` (`make test`, web-check, web-build, build-images, smoke-zalo).
 
 **Bổ sung 07/12 (file task S10–S15 đã viết, thay các câu "S10-27 sẽ viết" bên dưới):** [trả lời bổ sung A1–A17](decisions/2026-12-07-customer-app-owner-answers.md) thắng U1–U16; thứ tự app khách: S10 (song song S15) → S11 → S12 → S13 → S14. Hạn mức và liên kết mới chỉ có hiệu lực runtime sau S15-13/14; Q-01 vẫn thiếu số đo an toàn, Q-49 (b) vẫn áp quota chưa kết bạn cho mọi khách campaign.
 
