@@ -4,16 +4,32 @@ import { useTranslations } from 'use-intl';
 import { SETTINGS_TABS, visibleTabs } from '@/components/app/nav';
 import { TabbedFrame } from '@/components/app/tabbed-frame';
 import type { Me } from '@/lib/auth/use-me';
+import { usePortalAvailability } from '@/lib/portal/settings';
 import { useTenantProfile } from '@/lib/tenant/queries';
 
-export function SettingsFrame({
-  me,
-  current,
-  children,
-}: Readonly<{ me: Me; current: string; children: ReactNode }>) {
-  const t = useTranslations('settings');
+type FrameProps = Readonly<{ me: Me; current: string; children: ReactNode }>;
+
+export function SettingsFrame(props: FrameProps) {
+  // The customer app screen needs no extra tenant API probe for its decorative eyebrow.
+  return props.current === '/cai-dat/app-khach-hang' ? (
+    <Frame {...props} />
+  ) : (
+    <TenantFrame {...props} />
+  );
+}
+
+function TenantFrame(props: FrameProps) {
   const tenant = useTenantProfile();
-  const tabs = visibleTabs(SETTINGS_TABS, me).map((tab) => ({
+  return <Frame {...props} tenantName={tenant.data?.name} />;
+}
+
+function Frame({ me, current, children, tenantName }: FrameProps & { tenantName?: string }) {
+  const t = useTranslations('settings');
+  const portal = usePortalAvailability(me);
+  const available = visibleTabs(SETTINGS_TABS, me).filter(
+    (tab) => tab.key !== 'customerApp' || portal === 'enabled',
+  );
+  const tabs = available.map((tab) => ({
     href: tab.href,
     label: t(
       `tabs.${tab.key}` as
@@ -25,13 +41,14 @@ export function SettingsFrame({
         | 'tabs.quickReplies'
         | 'tabs.customerData'
         | 'tabs.campaign'
+        | 'tabs.customerApp'
         | 'tabs.notifications'
         | 'tabs.appearance',
     ),
   }));
   return (
     <TabbedFrame
-      eyebrow={tenant.data?.name ? t('frame.eyebrow', { name: tenant.data.name }) : undefined}
+      eyebrow={tenantName ? t('frame.eyebrow', { name: tenantName }) : undefined}
       title={t('title')}
       description={t('frame.description')}
       tabsLabel={t('frame.tabs')}
