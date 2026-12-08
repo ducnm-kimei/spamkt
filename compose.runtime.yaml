@@ -1,0 +1,40 @@
+# Built-image stack for the E2E smoke and the sprint gate (owner decision 08/12/2026): api, worker, web
+# and customer-web run their production `runtime` images (compiled code, `next start`, no file watching, no source
+# mounts) instead of the dev images with --watch / `next dev`. Lighter on the machine and closer to
+# production; each run pays the image build (shared BuildKit cache and tags with `make build-images`).
+#   docker compose -f compose.yaml -f compose.runtime.yaml up -d --build --wait
+# Used by scripts/smoke-zalo.sh (make smoke-zalo / e2e-zalo) unless SMOKE_STACK=dev.
+# DEV/TEST ONLY: api and worker keep NODE_ENV=development, so the public dev keys and inline dev
+# credentials of compose.yaml are still accepted (production refuses them). This is not a production
+# configuration. zalo-gateway stays on its dev image: the fake zca SDK (ZALO_SCRIPTED_SDK_DIR) is not
+# in the runtime image by design. `worker-src` is the dev-image worker the e2e smoke runs its
+# test-only recording worker with (test/ is not in the runtime image); never started by `up`.
+services:
+  api:
+    build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: runtime }
+    image: ${COMPOSE_PROJECT_NAME:-spamkt}-api:runtime
+    environment:
+      NODE_ENV: development
+    volumes: !reset []
+
+  worker:
+    build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: runtime }
+    image: ${COMPOSE_PROJECT_NAME:-spamkt}-api:runtime
+    environment:
+      NODE_ENV: development
+    volumes: !reset []
+
+  web:
+    build: { context: ., dockerfile: deploy/docker/web.Dockerfile, target: runtime }
+    image: ${COMPOSE_PROJECT_NAME:-spamkt}-web:runtime
+    volumes: !reset []
+
+  customer-web:
+    build: { context: ., dockerfile: deploy/docker/customer-web.Dockerfile, target: runtime }
+    image: ${COMPOSE_PROJECT_NAME:-spamkt}-customer-web:runtime
+    volumes: !reset []
+
+  worker-src:
+    extends: { file: compose.yaml, service: worker }
+    profiles: [e2e]
+    restart: 'no'
