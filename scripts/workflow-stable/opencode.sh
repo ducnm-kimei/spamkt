@@ -281,6 +281,12 @@ failure_kind() {
   elif grep -qiE 'provider\.no-route|model unavailable' <<<"$e"; then echo no-route   # not logged in / not offered here
   fi
 }
+# OpenCode 1.x and 2.x run differently (#1601 assumed 2.x; this machine has 1.19.6, 09/12/2026). 1.x: `run --dir <worktree>`
+# runs in this process (inside the sandbox) and has no --standalone. 2.x: no --dir (the cwd is the project), and --standalone keeps
+# the work in this process tree instead of the owner's shared background service. Never --attach: that runs the tools in the
+# owner's server, outside the sandbox. The version is read once, outside the sandbox; anything not 1.x is treated as 2.x.
+oc_major=$(opencode --version 2>/dev/null | grep -oE '^[0-9]+' | head -1)
+if [ "${oc_major:-2}" = 1 ]; then run_where=(--dir "$workdir"); else run_where=(--standalone); fi
 # Between two attempts a signal is remembered, not dropped: phase.sh's time limit (perl alarm) fires only once.
 pend=""
 rc=1; prev_tokens=0; before_tokens=0
@@ -289,9 +295,8 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   if [ -n "$pend" ]; then trap '' ALRM TERM INT; prev_tokens=$before_tokens; summarize "${pend#* }"; exit "${pend% *}"; fi
   provider=${order[$i]}
   : > "$out"; : > "$err"
-  # OpenCode 2.x: no --dir (the cwd is the project); --standalone keeps the work in this process tree, inside the
-  # sandbox, instead of the owner's shared background service.
-  run=(run --standalone --format json --auto -m "$provider/$model")
+  # where the run happens: --dir <worktree> on 1.x, --standalone on 2.x (see run_where above)
+  run=(run "${run_where[@]}" --format json --auto -m "$provider/$model")
   if [ -n "$session" ]; then run+=(--session "$session"); elif [ "$last" = 1 ]; then run+=(--continue); fi
   cmd=("${pre[@]}" opencode "${run[@]}" "$prompt")
   trap 'on_signal 124 142' ALRM

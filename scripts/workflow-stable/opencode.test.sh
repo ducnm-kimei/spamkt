@@ -14,6 +14,7 @@ echo a > a.txt; mkdir .cook2; git add -A; git commit -qm init; git push -q origi
 git gc -q 2>/dev/null; git worktree add -q -b cook2/S9-01a "$T/wt" HEAD
 mkdir "$T/bin"; cat > "$T/bin/opencode" <<'F'
 #!/usr/bin/env bash
+[ "${1:-}" = --version ] && exit 0   # opencode.sh reads the version once (1.x vs 2.x); empty = 2.x
 {
   git status -sb >/dev/null 2>&1 && git log --oneline -1 >/dev/null 2>&1 && git diff --stat HEAD >/dev/null 2>&1 && echo "READ_OK" || echo "READ_FAIL"
   echo "x" > new.txt
@@ -41,6 +42,7 @@ check "commondir cannot be repointed" 'grep -q COMMONDIR_DENIED <<<"$out" && [ "
 # Provider fallback (owner 06/12/2026): openai out of usage -> held, same run retried on xingchi in the session it opened.
 mkdir "$T/bin2" "$T/bin3"; cat > "$T/bin2/opencode" <<'F'
 #!/usr/bin/env bash
+[ "${1:-}" = --version ] && exit 0   # opencode.sh reads the version once (1.x vs 2.x); empty = 2.x
 m=""; s=""; while [ $# -gt 1 ]; do case "$1" in -m) m=$2; shift ;; --session) s=$2; shift ;; esac; shift; done
 echo "$m session=${s:-none}" >> "$FAKE_LOG"
 if [ "${m%%/*}" = openai ]; then
@@ -88,6 +90,7 @@ check "a time limit that fires during the switch is kept: exit 124, the next pro
 # the sandbox), and step_finish reports token parts without a total.
 mkdir "$T/bin4"; cat > "$T/bin4/opencode" <<'F'
 #!/usr/bin/env bash
+[ "${1:-}" = --version ] && exit 0   # opencode.sh reads the version once (1.x vs 2.x); empty = 2.x
 case " $* " in *" --dir "*) echo "Unrecognized flag: --dir" >&2; exit 1 ;; esac
 case " $* " in *" --standalone "*) ;; *) echo "would use the background service" >&2; exit 1 ;; esac
 echo '{"type":"step_finish","sessionID":"ses_two12345678","part":{"tokens":{"input":100,"output":20,"reasoning":3,"cache":{"read":4,"write":1}}}}'
@@ -97,9 +100,22 @@ v2=$(PATH="$T/bin4:$PATH" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" COOK2
   bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); v2rc=$?
 check "OpenCode 2.x: private server, no --dir" '[ "$v2rc" = 0 ]'
 check "OpenCode 2.x: tokens are summed from their parts" '[ "$(grep -A1 "^tokens used$" <<<"$v2" | tail -1)" = 128 ]'
+# OpenCode 1.x (the machine's 1.19.6): no --standalone (it prints its usage and fails), runs with --dir <worktree>, never --attach.
+mkdir "$T/bin6"; cat > "$T/bin6/opencode" <<'F'
+#!/usr/bin/env bash
+[ "${1:-}" = --version ] && { echo 1.19.6; exit 0; }
+case " $* " in *" --standalone "*|*" --attach "*) echo "usage: opencode run [message..]" >&2; exit 1 ;; esac
+case " $* " in *" --dir $PWD "*) ;; *) echo "no --dir" >&2; exit 1 ;; esac
+echo '{"type":"step_finish","sessionID":"ses_one12345678","part":{"tokens":{"total":7}}}'
+F
+chmod +x "$T/bin6/opencode"
+v1=$(PATH="$T/bin6:$PATH" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" COOK2_OC_MODEL=m COOK2_OC_PROVIDER=p COOK2_OC_KEY_ENV=OC_TEST_KEY OC_TEST_KEY=k-v1-test-key \
+  bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); v1rc=$?
+check "OpenCode 1.x: runs with --dir <worktree>, no --standalone, no --attach" '[ "$v1rc" = 0 ] && [ "$(grep -A1 "^tokens used$" <<<"$v1" | tail -1)" = 7 ]'
 # A provider with no login on this machine ("Model unavailable") falls back too; xingchi gets its key from the key variable.
 mkdir "$T/bin5"; cat > "$T/bin5/opencode" <<'F'
 #!/usr/bin/env bash
+[ "${1:-}" = --version ] && exit 0   # opencode.sh reads the version once (1.x vs 2.x); empty = 2.x
 case " $* " in *" openai/"*) echo '{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable: openai/m"}}'; exit 1 ;; esac
 echo "config=$OPENCODE_CONFIG_CONTENT"
 echo '{"type":"step_finish","sessionID":"ses_nrt12345678","part":{"tokens":{"total":1}}}'
