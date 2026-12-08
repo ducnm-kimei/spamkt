@@ -1,5 +1,29 @@
 import { z } from 'zod';
 import { consentTextVersionSchema } from './customer-clinical.ts';
+import { LOGO_CONTENT_TYPES } from './api-contracts.ts';
+
+export const PORTAL_ASSET_KINDS = ['logo', 'cover'] as const;
+export type PortalAssetKind = (typeof PORTAL_ASSET_KINDS)[number];
+export const PORTAL_ASSET_MAX_BYTES = { logo: 2 * 1024 * 1024, cover: 3 * 1024 * 1024 } as const;
+export const portalAssetUploadRequestSchema = z.strictObject({
+  kind: z.enum(PORTAL_ASSET_KINDS),
+  contentType: z.enum(LOGO_CONTENT_TYPES),
+});
+export const portalAssetUploadSchema = z.object({
+  url: z.url(),
+  fields: z.record(z.string(), z.string()),
+  uploadKey: z.string(),
+  expiresAt: z.iso.datetime(),
+});
+export const portalAssetAssociateSchema = z.strictObject({
+  kind: z.enum(PORTAL_ASSET_KINDS),
+  uploadKey: z.string().max(200),
+  version: z.int().min(1),
+});
+export const portalAssetRemoveSchema = z.strictObject({
+  kind: z.enum(PORTAL_ASSET_KINDS),
+  version: z.int().min(1),
+});
 
 export const PORTAL_ERROR_CODES = {
   PORTAL_DISABLED: 'PORTAL_DISABLED',

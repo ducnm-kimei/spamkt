@@ -587,6 +587,9 @@ describe('route access metadata', () => {
             : {};
         expect(access).toEqual({
           'GET /portal-settings': 'permission:portal.settings',
+          'POST /portal-settings/asset-uploads': 'permission:portal.settings',
+          'POST /portal-settings/assets': 'permission:portal.settings',
+          'POST /portal-settings/assets/remove': 'permission:portal.settings',
           'PUT /portal-settings': 'permission:portal.settings',
           'PUT /portal-settings/branches/:branchId': 'permission:portal.settings',
           'PUT /portal-settings/services/:serviceId': 'permission:portal.settings',

@@ -3,6 +3,7 @@ import type {
   PortalBranchPublication,
   PortalServicePublication,
   PortalSettingsBody,
+  PortalAssetKind,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { branches, channelAccounts } from '../../db/schema/index.js';
@@ -42,6 +43,31 @@ export async function findSettings(tx: Tx, lock: boolean) {
       sql`SELECT ${SETTINGS} FROM portal_settings ${lock ? sql`FOR UPDATE` : sql``}`,
     )
   )[0];
+}
+export async function setAssetKey(
+  tx: Tx,
+  kind: PortalAssetKind,
+  key: string | null,
+  expectedVersion: number,
+  userId: string,
+) {
+  const current = await findSettings(tx, true);
+  if (!current || current.version !== expectedVersion) return undefined;
+  const column = kind === 'logo' ? sql`logo_key` : sql`cover_key`;
+  const saved = (
+    await rowsOf<{ version: number }>(
+      tx,
+      sql`UPDATE portal_settings SET
+    ${column} = ${key}, version = version + 1, updated_by = ${userId}::uuid, updated_at = now()
+    WHERE version = ${expectedVersion} RETURNING version`,
+    )
+  )[0];
+  return (
+    saved && {
+      version: saved.version,
+      previousKey: kind === 'logo' ? current.logoKey : current.coverKey,
+    }
+  );
 }
 export async function insertSettings(tx: Tx, v: SettingsValues, userId: string) {
   return (
