@@ -5,6 +5,7 @@ import {
   portalBranchBodySchema,
   portalServiceBodySchema,
   portalSettingsBodySchema,
+  portalSettingsSchema,
   portalSettingsViewSchema,
 } from './portal.ts';
 
@@ -45,6 +46,28 @@ describe('portal brand contrast', () => {
 });
 
 describe('portal contracts', () => {
+  it.each(['consentTextVersion', 'termsVersion'] as const)(
+    'validates %s with the shared consent version contract',
+    (field) => {
+      for (const value of ['v1', '2026-12.1', null]) {
+        expect(portalSettingsBodySchema.safeParse({ ...body, [field]: value }).success).toBe(true);
+      }
+      for (const value of [' ', 'v2 Tet', '-x', 'x'.repeat(41)]) {
+        expect(portalSettingsBodySchema.safeParse({ ...body, [field]: value }).success).toBe(false);
+      }
+    },
+  );
+  it('keeps existing version labels readable in settings responses', () => {
+    expect(
+      portalSettingsSchema.safeParse({
+        ...body,
+        consentTextVersion: 'v2 Tet',
+        termsVersion: 'x'.repeat(50),
+        logoUrl: null,
+        coverUrl: null,
+      }).success,
+    ).toBe(true);
+  });
   it.each(['', 'x'.repeat(81)])('rejects invalid display name %s', (displayName) => {
     expect(portalSettingsBodySchema.safeParse({ ...body, displayName }).success).toBe(false);
   });

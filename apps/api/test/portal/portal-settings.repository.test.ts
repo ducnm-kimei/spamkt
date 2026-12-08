@@ -63,6 +63,45 @@ async function fixture() {
 }
 
 describe('portal settings repository', () => {
+  it('allows foreign-key key-share locks while serializing publication writers', async () => {
+    const f = await fixture();
+    let releaseLock!: () => void;
+    const released = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    let lockReady!: () => void;
+    let lockFailed!: (error: unknown) => void;
+    const locked = new Promise<void>((resolve, reject) => {
+      lockReady = resolve;
+      lockFailed = reject;
+    });
+    const holder = withTenant(f.tenantId, async (tx) => {
+      expect(await repo.findBranch(tx, f.access(), f.branchId, true)).toBeDefined();
+      lockReady();
+      await released;
+    });
+    void holder.catch(lockFailed);
+    try {
+      await locked;
+      const shared = await withTenant(f.tenantId, (other) =>
+        other.execute<{ id: string }>(sql`SELECT id FROM branches
+          WHERE id = ${f.branchId}::uuid FOR KEY SHARE NOWAIT`),
+      );
+      expect(shared.rows).toEqual([{ id: f.branchId }]);
+      let error: unknown = await withTenant(f.tenantId, (other) =>
+        other.execute(sql`SELECT id FROM branches
+          WHERE id = ${f.branchId}::uuid FOR NO KEY UPDATE NOWAIT`),
+      ).then(
+        () => undefined,
+        (rejection: unknown) => rejection,
+      );
+      while (error instanceof Error && error.cause !== undefined) error = error.cause;
+      expect(error).toMatchObject({ code: '55P03' });
+    } finally {
+      releaseLock();
+      await holder;
+    }
+  });
   it('inserts once and rejects stale updates without changing the row', async () => {
     const f = await fixture();
     await withTenant(f.tenantId, async (tx) => {

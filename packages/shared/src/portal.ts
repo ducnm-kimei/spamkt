@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { consentTextVersionSchema } from './customer-clinical.ts';
 
 export const PORTAL_ERROR_CODES = {
   PORTAL_DISABLED: 'PORTAL_DISABLED',
@@ -116,12 +117,15 @@ export const portalSettingsBodySchema = z.strictObject({
   showPrices: z.boolean(),
   senderChannelAccountId: uuid.nullable(),
   visitReminderText: z.string().max(300).nullable(),
-  consentTextVersion: z.string().min(1).max(50).nullable(),
-  termsVersion: z.string().min(1).max(50).nullable(),
+  consentTextVersion: consentTextVersionSchema.nullable(),
+  termsVersion: consentTextVersionSchema.nullable(),
   clinicalDefaultPhotosVisible: z.boolean(),
   clinicalDefaultNotesVisible: z.boolean(),
 });
 export const portalSettingsSchema = portalSettingsBodySchema.extend({
+  // Stored labels from earlier settings remain readable; new writes use the shared contract.
+  consentTextVersion: z.string().min(1).max(50).nullable(),
+  termsVersion: z.string().min(1).max(50).nullable(),
   logoUrl: z.url().nullable(),
   coverUrl: z.url().nullable(),
 });

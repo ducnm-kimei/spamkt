@@ -97,12 +97,13 @@ export function listBranches(tx: Tx, access: ScopeAccess) {
 export async function findBranch(tx: Tx, access: ScopeAccess, branchId: string, lock: boolean) {
   if (!isUuid(branchId)) return undefined;
   // Lock the non-null parent: works even on a first publication, unlike locking the outer join.
+  // NO KEY UPDATE serializes publication writers without blocking foreign-key KEY SHARE locks.
   return (
     await rowsOf<PortalBranchPublication>(
       tx,
       sql`SELECT ${BRANCH} ${BRANCH_FROM}
     WHERE ${scopedWhere(PORTAL_BRANCH_RESOURCE, access, sql`branches.status = 'active'`, sql`branches.id = ${branchId}::uuid`)}
-    ${lock ? sql`FOR UPDATE OF branches` : sql``}`,
+    ${lock ? sql`FOR NO KEY UPDATE OF branches` : sql``}`,
     )
   )[0];
 }
