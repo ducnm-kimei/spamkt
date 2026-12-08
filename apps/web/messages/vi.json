@@ -1353,6 +1353,37 @@
         "readOnly": "Bạn chỉ có quyền xem thương hiệu. Cần quyền toàn spa để thay đổi.",
         "darkened": "Màu đã được làm tối thành {color} để chữ dễ đọc."
       },
+      "assets": {
+        "logo": "Logo",
+        "cover": "Ảnh bìa",
+        "hintLogo": "PNG, JPEG hoặc WebP, vuông, tối thiểu 512 px, tối đa 2 MB",
+        "hintCover": "PNG, JPEG hoặc WebP, tỉ lệ 16:9, tối đa 3 MB",
+        "choose": "Tải lên",
+        "replace": "Thay",
+        "remove": "Gỡ",
+        "removeTitle": "Gỡ ảnh?",
+        "removeBody": "Ảnh này sẽ không còn hiển thị trong app khách hàng.",
+        "uploading": "Đang tải ảnh…",
+        "saved": "Đã lưu ảnh",
+        "removed": "Đã gỡ ảnh",
+        "saveFirst": "Lưu cài đặt trước khi tải ảnh",
+        "readOnly": "Bạn chỉ có quyền xem ảnh.",
+        "errors": {
+          "type": "Chọn ảnh PNG, JPEG hoặc WebP.",
+          "size": "Ảnh rỗng hoặc vượt quá dung lượng cho phép.",
+          "upload": "Không tải được ảnh. Vui lòng thử lại.",
+          "assetInvalid": "Ảnh không hợp lệ. Vui lòng chọn ảnh khác.",
+          "notSaved": "Lưu cài đặt trước khi tải ảnh",
+          "generic": "Không lưu được ảnh. Vui lòng thử lại."
+        }
+      },
+      "preview": {
+        "label": "Xem trước app khách",
+        "toggle": "Xem trước",
+        "book": "Đặt lịch",
+        "call": "Gọi spa",
+        "zalo": "Zalo spa"
+      },
       "sender": {
         "label": "Tài khoản gửi mã",
         "unselected": "Chưa chọn",
@@ -1364,6 +1395,9 @@
       "errors": {
         "disabled": "Gói của spa chưa có App khách hàng.",
         "conflict": "Cài đặt vừa được người khác đổi, tải lại",
+        "assetInvalid": "Ảnh không hợp lệ. Vui lòng chọn ảnh khác.",
+        "notUploaded": "Không tải được ảnh. Vui lòng thử lại.",
+        "notSaved": "Lưu cài đặt trước khi tải ảnh",
         "sender": "Tài khoản gửi mã không hợp lệ hoặc đã mất kết nối.",
         "forbidden": "Bạn không có quyền thay đổi cài đặt này.",
         "invalid": "Cài đặt không hợp lệ. Vui lòng kiểm tra lại.",

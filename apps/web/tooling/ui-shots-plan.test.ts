@@ -271,7 +271,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(492); // Previous 476 shots + 16 public customer app shots (S10-01c).
+    expect(shots).toHaveLength(500); // Previous 492 shots + 8 portal settings shots (S10-05b).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -284,6 +284,18 @@ describe('ui-shots planner', () => {
     expect(shots.filter((shot) => shot.id === 'account')).toHaveLength(4);
     expect(shots.some((shot) => shot.id === 'account' && shot.side === 'demo')).toBe(false);
     expect(routes.find((route) => route.id === 'account')?.note).toBe('không có trong demo');
+    const portalShots = shots.filter((shot) => shot.id === 'cai-dat-app-khach');
+    expect(portalShots).toHaveLength(8);
+    for (const side of ['product', 'demo']) {
+      expect(
+        portalShots.filter((shot) => shot.side === side).map(({ width, mode }) => [width, mode]),
+      ).toEqual([
+        [1280, 'light'],
+        [1280, 'dark'],
+        [390, 'light'],
+        [390, 'dark'],
+      ]);
+    }
   });
 
   it('plans the public booking fixture route with a stable token', () => {
