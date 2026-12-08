@@ -1326,8 +1326,54 @@
       "quickReplies": "Tin mẫu",
       "customerData": "Dữ liệu khách",
       "campaign": "Campaign",
+      "customerApp": "App khách hàng",
       "notifications": "Thông báo",
       "appearance": "Giao diện"
+    },
+    "portal": {
+      "title": "App khách hàng",
+      "description": "Bật app và thiết lập thương hiệu dành cho khách của spa.",
+      "toggle": { "on": "Đang bật", "off": "Đang tắt" },
+      "link": "Link cho khách",
+      "copy": "Sao chép",
+      "copied": "Đã sao chép liên kết",
+      "copyFailed": "Không sao chép được liên kết. Vui lòng thử lại.",
+      "open": "Mở app",
+      "brand": {
+        "title": "Thương hiệu",
+        "name": "Tên hiển thị",
+        "nameInvalid": "Nhập tên hiển thị từ 1 đến 80 ký tự.",
+        "intro": "Giới thiệu",
+        "count": "{count}/1000 ký tự",
+        "color": "Màu chủ đạo",
+        "colorCode": "Mã màu",
+        "colorInvalid": "Nhập mã màu gồm # và 6 ký tự thập lục phân.",
+        "showPrices": "Hiện giá tham khảo",
+        "reminder": "Lời nhắc trước buổi",
+        "readOnly": "Bạn chỉ có quyền xem thương hiệu. Cần quyền toàn spa để thay đổi.",
+        "darkened": "Màu đã được làm tối thành {color} để chữ dễ đọc."
+      },
+      "sender": {
+        "label": "Tài khoản gửi mã",
+        "unselected": "Chưa chọn",
+        "disconnected": "Tài khoản hiện tại (mất kết nối)",
+        "none": "Chưa có tài khoản Zalo cá nhân đang kết nối để gửi mã.",
+        "connect": "Kết nối Zalo",
+        "ownerOnly": "Chỉ Chủ sở hữu chọn tài khoản gửi mã"
+      },
+      "errors": {
+        "disabled": "Gói của spa chưa có App khách hàng.",
+        "conflict": "Cài đặt vừa được người khác đổi, tải lại",
+        "sender": "Tài khoản gửi mã không hợp lệ hoặc đã mất kết nối.",
+        "forbidden": "Bạn không có quyền thay đổi cài đặt này.",
+        "invalid": "Cài đặt không hợp lệ. Vui lòng kiểm tra lại.",
+        "generic": "Không tải hoặc lưu được cài đặt. Vui lòng thử lại."
+      },
+      "save": "Lưu thay đổi",
+      "cancel": "Hủy",
+      "saved": "Đã lưu cài đặt",
+      "retry": "Thử lại",
+      "loading": "Đang tải cài đặt App khách hàng"
     },
     "notifications": {
       "title": "Thông báo đẩy",
