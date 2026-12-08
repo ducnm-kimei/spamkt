@@ -132,9 +132,10 @@ export function AppointmentForm({
   );
   const grid = performerUserId ? filtered : availability;
   const performers = new Map(
-    availability.data?.slots.flatMap(({ performers }) =>
-      performers.map((person) => [person.userId, person] as const),
-    ),
+    [
+      ...(availability.data?.performers ?? []),
+      ...(availability.data?.slots.flatMap((slot) => slot.performers) ?? []),
+    ].map((person) => [person.userId, person] as const),
   );
   const slots = grid.data?.slots ?? [];
   const selectedSlot = slots.find((slot) => Date.parse(slot.startsAt) === Date.parse(startsAt));
@@ -466,7 +467,7 @@ export function AppointmentForm({
                     : null}
                   {!grid.isFetching && grid.isSuccess && !slots.some(({ free }) => free) ? (
                     <p role="status" className="text-sm text-ink-muted">
-                      {detail('noSlot')}
+                      {grid.data.reason ? t(`noSlotReason.${grid.data.reason}`) : detail('noSlot')}
                     </p>
                   ) : null}
                   <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
