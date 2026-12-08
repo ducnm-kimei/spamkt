@@ -4315,8 +4315,7 @@ export interface operations {
         };
         content: {
           'application/json': {
-            /** @enum {string} */
-            background_color: '#ffffff';
+            background_color: string;
             /** @enum {string} */
             display: 'standalone';
             icons: {

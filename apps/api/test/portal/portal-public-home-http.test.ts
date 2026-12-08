@@ -112,6 +112,7 @@ it('only exposes non-null prices when enabled and returns a tenant-free manifest
     id: '/khach/',
     start_url: '/khach/',
     scope: '/khach/',
+    background_color: '#ffffff',
     theme_color: value.spa.primaryColor,
     short_name: '😀'.repeat(12),
     icons: [],

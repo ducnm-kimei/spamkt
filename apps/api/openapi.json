@@ -44394,7 +44394,7 @@
                   "additionalProperties": false,
                   "properties": {
                     "background_color": {
-                      "enum": ["#ffffff"],
+                      "pattern": "^#[0-9a-fA-F]{6}$",
                       "type": "string"
                     },
                     "display": {

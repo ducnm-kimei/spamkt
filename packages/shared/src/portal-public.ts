@@ -34,7 +34,7 @@ export const portalPublicManifestSchema = z.strictObject({
   name: z.string(),
   short_name: z.string(),
   display: z.literal('standalone'),
-  background_color: z.literal('#ffffff'),
+  background_color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
   theme_color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
   icons: z.array(
     z.strictObject({
