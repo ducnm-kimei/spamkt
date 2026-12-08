@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # workflow-stable with OpenCode as the implementer (make workflow-stable-oc): Claude still orchestrates, brainstorms, plans,
-# verifies and reviews; only the code of each phase is written by `opencode run` (default model gpt-6.1-sol, provider openai
-# then xingchi, see PROVIDERS below). Called by phase.sh (never by hand) with the small command line it needs:
+# verifies and reviews; only the code of each phase is written by `opencode run` (model and provider from phase.sh: models.json
+# "opencode", owner 09/12/2026; without COOK2_OC_PROVIDER, provider openai then xingchi, see PROVIDERS below). Called by phase.sh (never by hand) with the small command line it needs:
 #
 #   opencode.sh exec --sandbox workspace-write "<prompt>"      first run of a phase
 #   opencode.sh exec resume <session-id> "<text>"              follow-up in the same OpenCode session
@@ -37,6 +37,7 @@
 #     a command the model runs, and the key is NOT in any command line (ps would show it).
 # The openai provider's login (the owner's OpenAI OAuth, auth.json in that data directory) is readable by the run, like the
 # xingchi key in its environment: a known risk reported to the owner (06/12/2026); log out of OpenCode there to revoke it.
+# The same holds for the OpenCode Go key (09/12/2026): it reaches the run in OC_PROVIDER_KEY in place of the xingchi key.
 # Without bubblewrap, or when it cannot start, the script refuses (78); COOK2_OC_NOSANDBOX=1 is the owner's explicit
 # opt-out. The network stays open (the provider is reached over it).
 #
@@ -55,7 +56,17 @@ if [ "${1:-}" = --check ]; then
   ok=1; envf=${COOK2_OC_ENV:-$HOME/.codex-acc2/env}
   command -v opencode >/dev/null 2>&1 && echo "ok      opencode" || { echo "MISSING opencode (npm install -g opencode-ai)"; ok=0; }
   command -v bwrap >/dev/null 2>&1 && echo "ok      bubblewrap" || { [ "${COOK2_OC_NOSANDBOX:-}" = 1 ] && echo "skip    bubblewrap (COOK2_OC_NOSANDBOX=1)" || { echo "MISSING bubblewrap (bwrap)"; ok=0; }; }
-  if [ -r "$envf" ] && grep -qE '^(export )?THIRDPARTY_API_KEY=.+' "$envf"; then echo "ok      API key in $envf"; else echo "MISSING THIRDPARTY_API_KEY in $envf"; ok=0; fi
+  # the key of the provider the flows use: COOK2_OC_PROVIDER when pinned, else models.json "opencode" (owner 09/12/2026).
+  # openai/xingchi use the xingchi key of the env file; any other provider the owner's OpenCode login of that provider.
+  auth=${COOK2_OC_AUTH:-$HOME/.local/share/opencode/auth.json}
+  cp=${COOK2_OC_PROVIDER:-$(python3 "$(dirname "${BASH_SOURCE[0]}")/model.py" oc sonnet 2>/dev/null | awk '{print $1}')}
+  case "${cp:-xingchi}" in
+    openai|xingchi)
+      if [ -r "$envf" ] && grep -qE '^(export )?THIRDPARTY_API_KEY=.+' "$envf"; then echo "ok      API key in $envf"; else echo "MISSING THIRDPARTY_API_KEY in $envf"; ok=0; fi ;;
+    *)
+      if python3 -I -c 'import json,sys; e=json.load(open(sys.argv[1])).get(sys.argv[2]) or {}; sys.exit(0 if e.get("type")=="api" and e.get("key") else 1)' "$auth" "$cp" 2>/dev/null; then echo "ok      $cp login in $auth"
+      else echo "MISSING $cp login in $auth (opencode auth login)"; ok=0; fi ;;
+  esac
   for f in "${COOK2_OC_HOLD_DIR:-$HOME/.cache/workflow-stable/oc-hold}"/*; do
     [ -f "$f" ] && [ "$(tr -dc '0-9' < "$f")" -gt "$(date +%s)" ] 2>/dev/null && echo "held    provider ${f##*/} (usage or rate limit) until $(date -d "@$(tr -dc '0-9' < "$f")" '+%F %T')"
   done
@@ -82,6 +93,11 @@ key_env=${COOK2_OC_KEY_ENV:-THIRDPARTY_API_KEY}
 [ -n "$model" ] || refuse "COOK2_OC_MODEL is empty (phase.sh sets it)"
 [[ "$key_env" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || refuse "COOK2_OC_KEY_ENV '$key_env' is not a variable name"
 [ -n "${!key_env:-}" ] || refuse "$key_env is empty"
+# The xingchi key (THIRDPARTY_API_KEY) is never handed to another provider: a provider other than openai/xingchi needs its own key
+# variable (phase.sh fills OC_PROVIDER_KEY from the owner's OpenCode login of that provider).
+for p in "${order[@]}"; do
+  case "$p" in openai|xingchi) ;; *) [ "$key_env" != THIRDPARTY_API_KEY ] || refuse "provider $p has no key of its own (opencode auth login for $p); the xingchi key is never sent to it" ;; esac
+done
 
 [ "${1:-}" = exec ] || refuse "only 'exec' is supported, got '${1:-}'"
 shift
@@ -124,8 +140,10 @@ clean_env() {
   for __oc_v in $(declare -Fx 2>/dev/null | awk '{print $3}'); do unset -f "$__oc_v" 2>/dev/null; done   # exported functions
   export LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}"
   [ -n "$sandboxed" ] && export TMPDIR=/tmp
-  # The sandbox has its own data dir, so a key the owner stored in OpenCode itself is not there: point xingchi at the key variable.
-  export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"xingchi\":{\"options\":{\"apiKey\":\"{env:$key_env}\"}}}}"
+  # The sandbox has its own data dir, so a key the owner stored in OpenCode itself is not there: point the provider of this
+  # attempt at the key variable (phase.sh fills it from the owner's login). openai is an OAuth login, never a key: xingchi then.
+  local __oc_p=$provider; [ "$__oc_p" = openai ] && __oc_p=xingchi
+  export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"$__oc_p\":{\"options\":{\"apiKey\":\"{env:$key_env}\"}}}}"
   return 0
 }
 pre=()   # the sandbox command in front of opencode, empty without it

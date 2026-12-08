@@ -146,9 +146,9 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     rm -f "$MAIN/.cook2/lanes/$t.reap-kept"
     log="$MAIN/.cook2/lanes/$t.log"
     # a lane writes its code with the leader's implementer (claude or opencode) and, for opencode, its model
-    lw=$(cook2_wt "$sp"); impl=$(cat "$lw/.cook2/$sp/implementer" 2>/dev/null); ocm=$(head -n 1 "$lw/.cook2/$sp/oc-model" 2>/dev/null)
+    lw=$(cook2_wt "$sp"); impl=$(cat "$lw/.cook2/$sp/implementer" 2>/dev/null); ocm=$(sed -n 1p "$lw/.cook2/$sp/oc-model" 2>/dev/null); ocp=$(sed -n 2p "$lw/.cook2/$sp/oc-model" 2>/dev/null)
     orch=$(cat "$lw/.cook2/$sp/orchestrator" 2>/dev/null); fbu="" fbp=""; [ -f "$lw/.cook2/$sp/fallback" ] && read -r fbu fbp < "$lw/.cook2/$sp/fallback"
-    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" ${impl:+COOK2_IMPLEMENTER="$impl"} ${ocm:+COOK2_OC_MODEL="$ocm"} ${orch:+COOK2_ORCH="$orch"} ${fbu:+COOK2_FALLBACK_UNTIL="$fbu"} ${fbp:+COOK2_FALLBACK_PREV="$fbp"} make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
+    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" ${impl:+COOK2_IMPLEMENTER="$impl"} ${ocm:+COOK2_OC_MODEL="$ocm"} ${ocp:+COOK2_OC_PROVIDER="$ocp"} ${orch:+COOK2_ORCH="$orch"} ${fbu:+COOK2_FALLBACK_UNTIL="$fbu"} ${fbp:+COOK2_FALLBACK_PREV="$fbp"} make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
     for _ in 1 2 3 4 5 6; do sleep 5; runner_alive "$t" && break; done
     if runner_alive "$t" || pgrep -f "cook2-runner\.sh $t( |\$)" >/dev/null 2>&1; then
       echo "spawned lane $t (log: $log, Remote Control: cook2-$t)"

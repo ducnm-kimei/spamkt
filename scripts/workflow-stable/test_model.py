@@ -76,5 +76,23 @@ class RolePolicy(unittest.TestCase):
         self.assertEqual({v for k, v in cfg["pinned_agents"].items() if not k.startswith("_")}, {"opus"})
 
 
+
+class OpenCodePolicy(unittest.TestCase):
+    """models.json "opencode" (owner 09/12/2026): sonnet/haiku tier -> DeepSeek Flash, opus tier -> GLM 5.3."""
+
+    def oc(self, tier):
+        r = subprocess.run([sys.executable, SCRIPT, "oc", tier], capture_output=True, text=True)
+        return r.returncode, r.stdout.strip()
+
+    def test_tiers_map_to_opencode_go_models(self):
+        self.assertEqual(self.oc("sonnet"), (0, "opencode-go deepseek-v4.1-flash"))
+        self.assertEqual(self.oc("haiku"), (0, "opencode-go deepseek-v4.1-flash"))
+        self.assertEqual(self.oc("opus"), (0, "opencode-go glm-5.3"))
+        self.assertEqual(self.oc("orchestrator"), (0, "opencode-go deepseek-v4.1-flash"))
+        self.assertEqual(self.oc("planner"), (0, "opencode-go glm-5.3"))
+
+    def test_unknown_tier_is_refused(self):
+        self.assertEqual(self.oc("fable")[0], 2)
+
 if __name__ == "__main__":
     unittest.main()

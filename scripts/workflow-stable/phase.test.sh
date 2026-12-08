@@ -70,17 +70,41 @@ out=$(bash scripts/workflow-stable/phase.sh S9-01 S9-01b cook2/S9-01b-y 2>&1)
 git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null; git switch -q dev 2>/dev/null || git switch -q -c dev origin/dev
 cat > "$T/bin/oc.sh" <<'O'
 #!/usr/bin/env bash
-echo "oc $* model=$COOK2_OC_MODEL key=${THIRDPARTY_API_KEY:+set}" >> "$FAKE_LOG"; echo "change" >> impl.txt
+echo "oc $* model=$COOK2_OC_MODEL provider=${COOK2_OC_PROVIDER:-} key=${THIRDPARTY_API_KEY:+set} keyenv=${COOK2_OC_KEY_ENV:-} pkey=${OC_PROVIDER_KEY:-}" >> "$FAKE_LOG"; echo "change" >> impl.txt
 echo "session id: ses_abcdefgh12"; echo "tokens used"; echo 4321
 O
 chmod +x "$T/bin/oc.sh"; echo "THIRDPARTY_API_KEY=k-test" > "$T/oc.env"
 export COOK2_OC_SCRIPT="$T/bin/oc.sh" COOK2_OC_ENV="$T/oc.env"
-echo opencode > .cook2/S9/implementer; echo gpt-6.1-sol > .cook2/S9/oc-model
+echo opencode > .cook2/S9/implementer; printf 'gpt-6.1-sol\nxingchi\n' > .cook2/S9/oc-model
+printf '{"opencode-go":{"type":"api","key":"go-key-1"},"openai":{"type":"oauth","access":"x"}}' > "$T/auth.json"; export COOK2_OC_AUTH="$T/auth.json"
 rm -f "$W/verify-count" "$W/fix-rounds-S9-01a" "$T"/calls/*; : > "$FAKE_LOG"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01c.md
 out=$(bash scripts/workflow-stable/phase.sh S9-01 S9-01c cook2/S9-01c-z 2>&1); rc=$?
-check "the implementer file selects OpenCode; sol model and key reach it; Claude is not called" \
-  '[ "$rc" = 0 ] && grep -q "implementer: opencode" <<<"$out" && grep -q "^oc exec --sandbox workspace-write" "$FAKE_LOG" && grep -q "model=gpt-6.1-sol key=set" "$FAKE_LOG" && ! grep -q "^claude" "$FAKE_LOG"'
+check "the implementer file selects OpenCode; an owner-pinned model (oc-model: model, provider) and the env key reach it; Claude is not called" \
+  '[ "$rc" = 0 ] && grep -q "implementer: opencode" <<<"$out" && grep -q "^oc exec --sandbox workspace-write" "$FAKE_LOG" && grep -q "model=gpt-6.1-sol provider=xingchi key=set" "$FAKE_LOG" && ! grep -q "^claude" "$FAKE_LOG"'
 check "automatic round resumes the OpenCode session" 'grep -q "^oc exec resume ses_abcdefgh12" "$FAKE_LOG" && [ "$(cat "$W/opencode-S9-01c.session")" = ses_abcdefgh12 ] && grep -q "opencode exec" "$W/metrics.md"'
+# No pinned model: the phase's Claude tier picks the OpenCode model of models.json, with the provider key from the owner's login.
+rm -f .cook2/S9/oc-model
+for cx in medium high; do
+  git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null
+  rm -f "$W/verify-count" "$W/fix-rounds-S9-01d" "$W/opencode-S9-01d.session"; : > "$FAKE_LOG"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01d.md
+  COOK3_COMPLEXITY=$cx bash scripts/workflow-stable/phase.sh S9-01 S9-01d cook2/S9-01d-$cx >/dev/null 2>&1
+  cp "$FAKE_LOG" "$T/oc-$cx.log"
+done
+check "a medium phase (sonnet tier) runs DeepSeek Flash on opencode-go with the login key in a variable" \
+  'grep -q "model=deepseek-v4.1-flash provider=opencode-go key=set keyenv=OC_PROVIDER_KEY pkey=go-key-1" "$T/oc-medium.log"'
+check "a high phase (opus tier) runs GLM 5.3 on opencode-go" 'grep -q "model=glm-5.3 provider=opencode-go" "$T/oc-high.log"'
+check "the provider key never appears on the command line" '! grep -q "^oc .*go-key-1.* model=" "$T/oc-medium.log"'
+# A one-line oc-model of before 09/12/2026 (no provider) keeps the old provider order: no provider is pinned.
+git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null
+echo gpt-6.1-sol > .cook2/S9/oc-model; rm -f "$W/verify-count" "$W/fix-rounds-S9-01e"; : > "$FAKE_LOG"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01e.md
+bash scripts/workflow-stable/phase.sh S9-01 S9-01e cook2/S9-01e-x >/dev/null 2>&1
+check "a legacy one-line oc-model pins the model but no provider (openai, then xingchi as before)" 'grep -q "model=gpt-6.1-sol provider= key=set keyenv= " "$FAKE_LOG"'
+# opencode-go without a login: refused before OpenCode starts, the xingchi key is never handed to it.
+git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null
+rm -f .cook2/S9/oc-model "$W/verify-count" "$W/fix-rounds-S9-01f"; : > "$FAKE_LOG"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01f.md
+echo '{"openai":{"type":"oauth"}}' > "$T/auth-none.json"
+nl=$(COOK2_OC_AUTH="$T/auth-none.json" bash scripts/workflow-stable/phase.sh S9-01 S9-01f cook2/S9-01f-x 2>&1); nlrc=$?
+check "no opencode-go login: refused (78), OpenCode is not called" '[ "$nlrc" = 78 ] && grep -q "no opencode-go login" <<<"$nl$(cat "$W/opencode-S9-01f.log" 2>/dev/null)" && ! grep -q "^oc " "$FAKE_LOG"'
 check "a bad implementer is refused" '! COOK2_IMPLEMENTER=codex bash scripts/workflow-stable/phase.sh S9-01 S9-01c cook2/S9-01c-z >/dev/null 2>&1'
 
 [ "$fails" = 0 ] && echo "phase.test.sh: all ok" || { echo "phase.test.sh: $fails failed"; exit 1; }

@@ -64,11 +64,75 @@
   "agent": {
     "ws-reviewer": {
       "mode": "subagent",
-      "description": "Independent reviewer of one PR or diff (fresh context, never the author). Give it the reviewer brief from .claude/agents/<name>.md and the PR number and SHA.",
-      "model": "xingchi/gpt-6.1-sol",
+      "description": "Independent reviewer, opus tier (models.json opencode): review R3 and the pinned reviewers (tenant, zalo, security). Fresh context, never the author. Give it the reviewer brief from .claude/agents/<name>.md and the PR number and SHA.",
+      "model": "opencode-go/glm-5.3",
       "permission": {
         "edit": {
           "*": "deny"
+        }
+      }
+    },
+    "ws-reviewer-fast": {
+      "mode": "subagent",
+      "description": "Independent reviewer, sonnet tier (models.json opencode): review R0-R2, risk assessment, spec check. Fresh context, never the author. Give it the reviewer brief from .claude/agents/<name>.md and the PR number and SHA.",
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "permission": {
+        "edit": {
+          "*": "deny"
+        }
+      }
+    },
+    "ws-planner": {
+      "mode": "subagent",
+      "description": "Brainstorm and planning of workflow-stable, planner tier (models.json opencode: GLM 5.3): writes the brainstorm, plan.md and phase prompts the skill asks for, from the task file and the code. Give it the task id, the skill step and the files to write. Never writes application code, never commits, pushes or merges.",
+      "model": "opencode-go/glm-5.3",
+      "permission": {
+        "bash": {
+          "*": "allow",
+          "gh pr merge*": "deny",
+          "git push --force*": "deny",
+          "git push -f *": "deny",
+          "git push * --force*": "deny",
+          "git push origin main*": "deny",
+          "git push origin dev*": "deny",
+          "git push origin HEAD:main*": "deny",
+          "git push origin HEAD:dev*": "deny",
+          "* down -v*": "deny",
+          "*zalo-reset*": "deny",
+          "*merge-pr.sh*--owner*": "deny",
+          "*finish.sh*--owner*": "deny",
+          "*gh pr merge*": "deny",
+          "*gh api*merge*": "deny",
+          "*gh api*pulls*-X PUT*": "deny",
+          "git push*:dev*": "deny",
+          "git push*:main*": "deny",
+          "git push*refs/heads/dev*": "deny",
+          "git push*refs/heads/main*": "deny",
+          "git push* +*": "deny",
+          "*--volumes*": "deny",
+          "*volume rm*": "deny",
+          "*volume prune*": "deny",
+          "*-p spamkt *": "deny",
+          "*git branch -f*": "deny",
+          "*COOK2_FULL_OC*": "deny",
+          "git -C* push*": "deny",
+          "git --git-dir* push*": "deny",
+          "*curl*pulls*merge*": "deny",
+          "*api.github.com*merge*": "deny",
+          "*unset *COOK2*": "deny",
+          "git commit*": "deny",
+          "git push*": "deny",
+          "gh pr*": "deny",
+          "*git commit*": "deny",
+          "*git push*": "deny",
+          "*gh pr *": "deny"
+        },
+        "edit": {
+          "*": "deny",
+          ".cook2/*": "allow",
+          "*/.cook2/*": "allow",
+          "docs/plan/*": "allow",
+          "*/docs/plan/*": "allow"
         }
       }
     }

@@ -149,8 +149,9 @@ prep_hint() {
 }
 WAKE_HINT=""
 FLOW="/workflow-stable"
-# Implementer of the phases: claude (default) or opencode (OpenCode on a third-party API key, model COOK2_OC_MODEL, default
-# gpt-6.1-sol; make workflow-stable-oc). Recorded per target in .cook2/<target>/implementer (+ oc-model) once the lock is held;
+# Implementer of the phases: claude (default) or opencode (OpenCode, models by role from models.json "opencode"; COOK2_OC_MODEL
+# overrides them; make workflow-stable-oc). Recorded per target in .cook2/<target>/implementer (+ oc-model, only for an
+# override) once the lock is held;
 # phase.sh reads it (the Claude background session does not inherit this environment), lanes inherit it from the leader, and a
 # restart without COOK2_IMPLEMENTER keeps what was recorded.
 IMPL_FILE=".cook2/$TARGET/implementer"; OC_MODEL_FILE=".cook2/$TARGET/oc-model"; IMPL_WRITE=""
@@ -161,7 +162,7 @@ else
   IMPL=$(cat "$IMPL_FILE" 2>/dev/null || true)
   # a target started by the retired cook4 flow (.cook2/<T>/flow = 4: Codex on the sol API profile) continues on OpenCode, same model
   if [ -z "$IMPL" ] && [ "$(cat ".cook2/$TARGET/flow" 2>/dev/null)" = 4 ]; then
-    IMPL=opencode; IMPL_WRITE=1; echo "cook2-runner: $TARGET ran cook4 (flow 4): continuing with the OpenCode implementer (gpt-6.1-sol)" >&2
+    IMPL=opencode; IMPL_WRITE=1; echo "cook2-runner: $TARGET ran cook4 (flow 4): continuing with the OpenCode implementer" >&2
   fi
   IMPL=${IMPL:-claude}
 fi
@@ -429,7 +430,9 @@ mkdir -p .cook
 if [ -n "${COOK_NTFY_URL:-}" ]; then printf 'COOK_NTFY_URL=%s\n' "$COOK_NTFY_URL" > .cook/notify.env; else rm -f .cook/notify.env; fi
 
 if [ -n "$IMPL_WRITE" ]; then
-  if [ "$IMPL" = opencode ]; then printf '%s\n' opencode > "$IMPL_FILE"; printf '%s\n' "${COOK2_OC_MODEL:-gpt-6.1-sol}" > "$OC_MODEL_FILE"
+  # oc-model only records an owner override (COOK2_OC_MODEL); without one the models come from models.json by role
+  if [ "$IMPL" = opencode ]; then printf '%s\n' opencode > "$IMPL_FILE"
+    if [ -n "${COOK2_OC_MODEL:-}" ]; then printf '%s\n%s\n' "$COOK2_OC_MODEL" "${COOK2_OC_PROVIDER:-}" > "$OC_MODEL_FILE"; else rm -f "$OC_MODEL_FILE"; fi
   else rm -f "$IMPL_FILE" "$OC_MODEL_FILE"; fi
 fi
 if [ -n "$ORCH_WRITE" ]; then
@@ -745,10 +748,9 @@ while :; do
     [ "$wait" -lt 0 ] && wait=$FALLBACK_WAIT
     printf '%s %s\n' "$(( $(date +%s) + wait + BUFFER ))" "$IMPL" > "$FALLBACK_FILE"
     printf '%s\n' opencode > "$ORCH_FILE"; printf '%s\n' opencode > "$IMPL_FILE"
-    [ -f "$OC_MODEL_FILE" ] || printf '%s\n' "${COOK2_OC_MODEL:-gpt-6.1-sol}" > "$OC_MODEL_FILE"
     ORCH=opencode; IMPL=opencode
     resume_at=$(python3 -c 'import sys,datetime as d; print((d.datetime.now()+d.timedelta(seconds=int(sys.argv[1]))).strftime("%H:%M %d/%m"))' "$((wait + BUFFER))")
-    notify "Hết limit Claude: $TARGET chạy full OpenCode (sol) tới khi limit reset lúc $resume_at, rồi quay lại Claude."
+    notify "Hết limit Claude: $TARGET chạy full OpenCode (DeepSeek Flash/GLM 5.3) tới khi limit reset lúc $resume_at, rồi quay lại Claude."
     fails=0 net_fails=0
     rotate "hết limit Claude, chuyển full OpenCode" keep; continue
   fi

@@ -1,8 +1,11 @@
 # Session backend for "full OpenCode" (sourced by scripts/cook2-runner.sh; never run on its own).
 # Used when the orchestrator is OpenCode instead of Claude: make workflow-stable-ocfull, or the automatic fallback when the Claude
 # usage limit is hit (COOK2_LIMIT_FALLBACK, default on when `opencode.sh --check` passes). OpenCode then plays EVERY role
-# (orchestrate, brainstorm, plan, write code, review) on the third-party API key: model COOK2_OC_MODEL (default gpt-6.1-sol),
-# reviewers on COOK2_OC_REVIEW_MODEL (default gpt-6.1-sol, agent `ws-reviewer` in opencode-orchestrator.json).
+# (orchestrate, brainstorm, plan, write code, review). Models from models.json "opencode" (owner 09/12/2026, the owner's
+# OpenCode Go login): the orchestrator on the "orchestrator" tier (sonnet -> DeepSeek Flash: it dispatches tasks already written),
+# brainstorm and planning in the agent `ws-planner` ("planner" tier, opus -> GLM 5.3), reviewer agents `ws-reviewer` (opus tier:
+# review R3, pinned reviewers) and `ws-reviewer-fast` (sonnet tier -> DeepSeek Flash: review R0-R2, risk, spec) in
+# opencode-orchestrator.json. COOK2_OC_MODEL (+ COOK2_OC_PROVIDER) overrides every role, COOK2_OC_REVIEW_MODEL the reviewers (owner only).
 #
 # A "session" is one background `opencode run --format json` process per runner turn: SHORT is `oc-<epoch>`, its files are
 # $DIR/oc/<SHORT>.{jsonl,err,pid,prompt}. busy = process alive, idle = it ended; the session id (ses_…) is read from the events.
@@ -21,7 +24,6 @@
 #     process has ended, an implementer (phase.sh) session once the target has moved to another phase. Their state lives in
 #     .cook2/<target>/, never in the OpenCode session. COOK2_OC_KEEP_SESSIONS=1 keeps them.
 
-OC_PROVIDER=${COOK2_OC_PROVIDER:-xingchi}
 OC_MAX_CALLS=${COOK2_OC_MAX_CALLS:-100}        # OpenCode's model-call (step) limit per session (owner 04/12/2026)
 OC_HANDOFF_CALLS=${COOK2_OC_HANDOFF_CALLS:-80} # the session summarises and hands off from here
 OC_SPENT_CALLS=${COOK2_OC_SPENT_CALLS:-$((OC_MAX_CALLS - 5))}   # ended at or past this: it ran out of calls
@@ -49,27 +51,39 @@ oc_budget_note() { # appended to every OpenCode prompt: the numbers the session 
 oc_check() { bash "$SRC/scripts/workflow-stable/opencode.sh" --check >/dev/null 2>&1; }
 
 oc_start() { # $1 prompt -> SHORT=oc-<epoch>, SESSION=""; returns 1 when it could not start
-  local prompt=$1 envf model rmodel cfg d
+  local prompt=$1 envf prov model rprov rmodel fprov fmodel pprov pmodel cfg d mp="$SRC/scripts/workflow-stable/model.py"
   envf=${COOK2_OC_ENV:-$HOME/.codex-acc2/env}
-  [ -r "$envf" ] || { log "opencode: $envf missing"; return 1; }
-  model=${COOK2_OC_MODEL:-$(head -n 1 ".cook2/$TARGET/oc-model" 2>/dev/null)}; model=${model:-gpt-6.1-sol}
-  rmodel=${COOK2_OC_REVIEW_MODEL:-gpt-6.1-sol}
+  # an owner override: the environment, else the one the runner recorded (.cook2/<T>/oc-model: model, provider)
+  local om=${COOK2_OC_MODEL:-$(sed -n 1p ".cook2/$TARGET/oc-model" 2>/dev/null)} op=${COOK2_OC_PROVIDER:-$(sed -n 2p ".cook2/$TARGET/oc-model" 2>/dev/null)}
+  if [ -n "$om" ]; then
+    prov=${op:-xingchi}; model=$om;   # a pin without a provider (one-line oc-model of before 09/12/2026): xingchi, as before
+    rprov=$prov; rmodel=$model; fprov=$prov; fmodel=$model; pprov=$prov; pmodel=$model
+  else
+    read -r prov model < <(python3 "$mp" oc orchestrator) && read -r rprov rmodel < <(python3 "$mp" oc opus) \
+      && read -r fprov fmodel < <(python3 "$mp" oc sonnet) && read -r pprov pmodel < <(python3 "$mp" oc planner) \
+      && [ -n "$model" ] && [ -n "$rmodel" ] && [ -n "$fmodel" ] && [ -n "$pmodel" ] \
+      || { log "opencode: models.json has no OpenCode models"; return 1; }
+  fi
+  if [ -n "${COOK2_OC_REVIEW_MODEL:-}" ]; then rmodel=$COOK2_OC_REVIEW_MODEL; fmodel=$COOK2_OC_REVIEW_MODEL; fprov=$rprov; fi
   d="$DIR/oc"; mkdir -p "$d"
   oc_sweep                                            # the sessions that ended before this one are deleted from OpenCode
   SHORT="oc-$(date +%s)"
-  cfg=$(python3 -I - "$SRC/scripts/workflow-stable/opencode-orchestrator.json" "$OC_PROVIDER/$rmodel" <<'PY'
+  cfg=$(python3 -I - "$SRC/scripts/workflow-stable/opencode-orchestrator.json" "$rprov/$rmodel" "$fprov/$fmodel" "$pprov/$pmodel" <<'PY'
 import json, sys
 c = json.load(open(sys.argv[1]))
 c["agent"]["ws-reviewer"]["model"] = sys.argv[2]
+c["agent"]["ws-reviewer-fast"]["model"] = sys.argv[3]
+c["agent"]["ws-planner"]["model"] = sys.argv[4]
 print(json.dumps(c))
 PY
   ) || { log "opencode: cannot build the orchestrator config"; return 1; }
   printf '%s' "$prompt" > "$d/$SHORT.prompt"
   (
-    set -a; . "$envf"; set +a
+    if [ -r "$envf" ]; then set -a; . "$envf"; set +a; fi
     # COOK2_FULL_OC marks the merge gate (cook-merge-check.sh); the implementer/orchestrator choice is read from .cook2/<T>/ files, not the environment
-    export OPENCODE_CONFIG_CONTENT="$cfg" COOK2_FULL_OC=1 COOK2_OC_MODEL="$model" COOK2_SPRINT="${COOK2_SPRINT:-}"
-    exec perl -e 'setpgrp(0, 0); exec @ARGV' "${COOK2_OC_BIN:-opencode}" run --pure --format json --auto -m "$OC_PROVIDER/$model" \
+    # COOK2_OC_MODEL is passed on only as the owner's override: phase.sh picks the implementer model by role otherwise
+    export OPENCODE_CONFIG_CONTENT="$cfg" COOK2_FULL_OC=1 COOK2_SPRINT="${COOK2_SPRINT:-}"
+    exec perl -e 'setpgrp(0, 0); exec @ARGV' "${COOK2_OC_BIN:-opencode}" run --pure --format json --auto -m "$prov/$model" \
       --dir "$PWD" --title "cook2-$TARGET" "$prompt" </dev/null >"$d/$SHORT.jsonl" 2>"$d/$SHORT.err"
   ) &
   echo $! > "$d/$SHORT.pid"
@@ -101,7 +115,7 @@ PY
 oc_dump() { # last assistant text of the turn, plus error events and stderr (so limit/network detection sees them); the API key is masked
   local envf=${COOK2_OC_ENV:-$HOME/.codex-acc2/env} key=""
   [ -r "$envf" ] && key=$(sed -n -E 's/^(export )?THIRDPARTY_API_KEY=//p' "$envf" | head -1 | tr -d "\"'")
-  OC_KEY="$key" python3 -I - "$DIR/oc/$1.jsonl" "$DIR/oc/$1.err" <<'PY'
+  OC_KEY="$key" OC_AUTH="${COOK2_OC_AUTH:-$HOME/.local/share/opencode/auth.json}" python3 -I - "$DIR/oc/$1.jsonl" "$DIR/oc/$1.err" <<'PY'
 import json, os, sys
 last, errs = "", []
 try:
@@ -118,8 +132,15 @@ try:
 except OSError: pass
 try: err = open(sys.argv[2], errors="replace").read().strip()
 except OSError: err = ""
-key = os.environ.get("OC_KEY", "")
-red = (lambda t: t.replace(key, "***")) if key else (lambda t: t)
+keys = [k for k in [os.environ.get("OC_KEY", "")] if k]
+try:   # the API keys of the owner's OpenCode logins (opencode-go, 09/12/2026) are masked too
+    keys += [e["key"] for e in json.load(open(os.environ.get("OC_AUTH", ""))).values() if isinstance(e, dict) and e.get("type") == "api" and e.get("key")]
+except (OSError, ValueError, TypeError):
+    pass
+def red(t):
+    for k in keys:
+        t = t.replace(k, "***")
+    return t
 print(red(last))
 for e in errs[-3:]: print("opencode error:", red(e))
 if err: print("opencode stderr:", red(err[-600:]))
