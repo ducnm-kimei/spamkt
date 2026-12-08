@@ -18,6 +18,13 @@ const env = { ...process.env, NODE_ENV: 'test' };
 const config = loadApiConfig(env);
 const secret = createSecretKey(randomBytes(32));
 describe('portal public configuration', () => {
+  it('uses default limits when the environment variable is empty', () => {
+    expect(loadApiConfig({ ...env, PORTAL_PUBLIC_RATE_LIMITS: '' }).portalPublicRateLimits).toEqual(
+      {
+        ip: { max: 120, windowSeconds: 60 },
+      },
+    );
+  });
   it('defaults to 120 requests per minute and accepts a strict override', () => {
     expect(config.portalPublicRateLimits).toEqual({ ip: { max: 120, windowSeconds: 60 } });
     expect(

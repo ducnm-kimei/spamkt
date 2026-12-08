@@ -543,7 +543,7 @@ function parseApiConfig(env: Env): ApiConfig {
   const storage = storageConfig.value;
   return Object.freeze({
     bookingPublicRateLimits: parseBookingLimits(effective.BOOKING_PUBLIC_RATE_LIMITS),
-    portalPublicRateLimits: parsePortalLimits(env.PORTAL_PUBLIC_RATE_LIMITS),
+    portalPublicRateLimits: parsePortalLimits(effective.PORTAL_PUBLIC_RATE_LIMITS),
     nodeEnv,
     channel,
     pushDelivery,
