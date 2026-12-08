@@ -178,6 +178,12 @@ const campaignFields = {
 
 /** Every auditable action. Names are dotted lowercase codes (audit_logs_action_format). */
 export const AUDIT_ACTIONS = Object.freeze({
+  // objectId is the tenant id; targetId identifies the changed tenant, branch or service.
+  'portal.settings_changed': define('portal_settings', BY_USER, REQUIRED, {
+    target: z.enum(['tenant', 'branch', 'service']),
+    targetId: uuid,
+    fields: z.array(code).min(1).max(20).refine(distinct),
+  }),
   'shift.changed': define('branch', BY_USER, REQUIRED, {
     mode: z.enum(SHIFT_CHANGE_MODES),
     createdCount: count,
