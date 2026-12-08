@@ -84,4 +84,29 @@ fbout=$(PATH="$T/bin3:$T/bin2:$PATH" FAKE_LOG="$T/fb.log" FAKE_SLEEP=8 COOK2_OC_
   perl -e 'alarm 1; exec @ARGV' bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); fbrc=$?
 check "a time limit that fires during the switch is kept: exit 124, the next provider never starts" \
   '[ "$fbrc" = 124 ] && [ $(( $(date +%s) - t0 )) -lt 8 ] && [ "$(cat "$T/fb.log")" = "openai/m session=none" ]'
+# OpenCode 2.x: `run` has no --dir (the working directory is the cwd), must not use the shared background service (it runs outside
+# the sandbox), and step_finish reports token parts without a total.
+mkdir "$T/bin4"; cat > "$T/bin4/opencode" <<'F'
+#!/usr/bin/env bash
+case " $* " in *" --dir "*) echo "Unrecognized flag: --dir" >&2; exit 1 ;; esac
+case " $* " in *" --standalone "*) ;; *) echo "would use the background service" >&2; exit 1 ;; esac
+echo '{"type":"step_finish","sessionID":"ses_two12345678","part":{"tokens":{"input":100,"output":20,"reasoning":3,"cache":{"read":4,"write":1}}}}'
+F
+chmod +x "$T/bin4/opencode"
+v2=$(PATH="$T/bin4:$PATH" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" COOK2_OC_MODEL=m COOK2_OC_PROVIDER=p COOK2_OC_KEY_ENV=OC_TEST_KEY OC_TEST_KEY=k-v2-test-key \
+  bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); v2rc=$?
+check "OpenCode 2.x: private server, no --dir" '[ "$v2rc" = 0 ]'
+check "OpenCode 2.x: tokens are summed from their parts" '[ "$(grep -A1 "^tokens used$" <<<"$v2" | tail -1)" = 128 ]'
+# A provider with no login on this machine ("Model unavailable") falls back too; xingchi gets its key from the key variable.
+mkdir "$T/bin5"; cat > "$T/bin5/opencode" <<'F'
+#!/usr/bin/env bash
+case " $* " in *" openai/"*) echo '{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable: openai/m"}}'; exit 1 ;; esac
+echo "config=$OPENCODE_CONFIG_CONTENT"
+echo '{"type":"step_finish","sessionID":"ses_nrt12345678","part":{"tokens":{"total":1}}}'
+F
+chmod +x "$T/bin5/opencode"; rm -f "$T/hold"/*
+nr=$(PATH="$T/bin5:$PATH" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" COOK2_OC_MODEL=m COOK2_OC_KEY_ENV=OC_TEST_KEY OC_TEST_KEY=k-noroute-test-key \
+  bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); nrrc=$?
+check "model unavailable on openai: falls back to xingchi" '[ "$nrrc" = 0 ] && grep -q "unavailable (no-route)" <<<"$nr" && grep -q "^provider: xingchi" <<<"$nr"'
+check "xingchi reads its API key from the key variable, never as a value" 'grep -qF "\"apiKey\":\"{env:OC_TEST_KEY}\"" <<<"$nr" && ! grep -q k-noroute-test-key <<<"$nr"'
 [ "$fails" = 0 ] && echo "opencode.test.sh: all ok" || { echo "opencode.test.sh: $fails failed"; echo "$out" | tail -15; exit 1; }

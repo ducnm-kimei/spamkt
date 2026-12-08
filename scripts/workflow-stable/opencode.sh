@@ -13,7 +13,7 @@
 #
 # PROVIDERS (owner 06/12/2026): COOK2_OC_PROVIDERS, default "openai xingchi": the run goes to openai first (the owner's
 # OpenAI login, auth.json in the sandbox's data dir); when it fails because that provider is out of usage or quota (429,
-# usage/rate limit, insufficient quota), the provider is held in $COOK2_OC_HOLD_DIR (~/.cache/workflow-stable/oc-hold,
+# usage/rate limit, insufficient quota) or does not offer the model here (not logged in), the provider is held in $COOK2_OC_HOLD_DIR (~/.cache/workflow-stable/oc-hold,
 # outside the sandbox) for COOK2_OC_HOLD_MIN minutes (300) when out of usage/quota, COOK2_OC_RATE_HOLD_MIN (10) when only
 # rate limited, and the same run is retried at once on the next provider, resuming the session the failed attempt
 # opened; the log then has an "opencode fallback:" line instead of the attempt's error lines, and the tokens add up. While held, a provider is skipped; once every provider is
@@ -124,6 +124,8 @@ clean_env() {
   for __oc_v in $(declare -Fx 2>/dev/null | awk '{print $3}'); do unset -f "$__oc_v" 2>/dev/null; done   # exported functions
   export LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}"
   [ -n "$sandboxed" ] && export TMPDIR=/tmp
+  # The sandbox has its own data dir, so a key the owner stored in OpenCode itself is not there: point xingchi at the key variable.
+  export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"xingchi\":{\"options\":{\"apiKey\":\"{env:$key_env}\"}}}}"
   return 0
 }
 pre=()   # the sandbox command in front of opencode, empty without it
@@ -199,7 +201,11 @@ for line in open(out, errors="replace"):
         steps += 1
         tk = p.get("tokens") if isinstance(p.get("tokens"), dict) else {}
         try:
-            tokens += int(tk.get("total") or 0)
+            total = tk.get("total")
+            if total is None:   # OpenCode 2.x reports the parts only
+                c = tk.get("cache") if isinstance(tk.get("cache"), dict) else {}
+                total = sum(int(v or 0) for v in (tk.get("input"), tk.get("output"), tk.get("reasoning"), c.get("read"), c.get("write")))
+            tokens += int(total)
         except (TypeError, ValueError):
             pass
     elif t == "error":
@@ -247,13 +253,14 @@ on_signal() { trap '' ALRM TERM INT; stop_child; summarize "$2"; exit "$1"; }
 
 # Why the provider failed, read from the error events and the end of stderr only (never from the model's text or ids):
 # "quota" = out of usage or quota (held COOK2_OC_HOLD_MIN), "rate" = rate limited / HTTP 429 (held COOK2_OC_RATE_HOLD_MIN,
-# 10), anything else = no fallback.
+# 10), "no-route" = the provider does not offer the model here, e.g. no login (held like "rate"), anything else = no fallback.
 failure_kind() {
   local e; e=$({ grep -E '"type" *: *"error"' "$out"; tail -n 40 "$err"; } 2>/dev/null)
   # rate limits first: "Rate limit reached for ... per min" is a short wait, not an empty quota
   if grep -qiE 'rate[ _-]?limit|too many requests' <<<"$e"; then echo rate
   elif grep -qiE 'usage[ _-]?limit|quota|insufficient[ _-]?(balance|credit|funds)|exceeded your|billing' <<<"$e"; then echo quota
   elif grep -qiE '(^|[^0-9])429([^0-9]|$)' <<<"$e"; then echo rate
+  elif grep -qiE 'provider\.no-route|model unavailable' <<<"$e"; then echo no-route   # not logged in / not offered here
   fi
 }
 # Between two attempts a signal is remembered, not dropped: phase.sh's time limit (perl alarm) fires only once.
@@ -264,7 +271,9 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   if [ -n "$pend" ]; then trap '' ALRM TERM INT; prev_tokens=$before_tokens; summarize "${pend#* }"; exit "${pend% *}"; fi
   provider=${order[$i]}
   : > "$out"; : > "$err"
-  run=(run --format json --auto -m "$provider/$model" --dir "$workdir")
+  # OpenCode 2.x: no --dir (the cwd is the project); --standalone keeps the work in this process tree, inside the
+  # sandbox, instead of the owner's shared background service.
+  run=(run --standalone --format json --auto -m "$provider/$model")
   if [ -n "$session" ]; then run+=(--session "$session"); elif [ "$last" = 1 ]; then run+=(--continue); fi
   cmd=("${pre[@]}" opencode "${run[@]}" "$prompt")
   trap 'on_signal 124 142' ALRM
