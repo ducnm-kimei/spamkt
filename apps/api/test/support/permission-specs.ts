@@ -80,6 +80,8 @@ const saleAt = (t: TenantWorld, loc: Loc) => [
 ];
 
 export const PUBLIC_SPECS: Record<string, PublicSpec> = {
+  'GET /portal/public/home': { status: 404 },
+  'GET /portal/public/manifest': { status: 404 },
   'GET /healthz': { status: 200 },
   'GET /readyz': { status: 200 },
   'POST /auth/login': { status: 400, body: {} },

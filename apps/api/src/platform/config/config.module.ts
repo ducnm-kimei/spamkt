@@ -178,7 +178,22 @@ function parseBookingLimits(raw: string | undefined): BookingPublicRateLimits {
   }
 }
 
+const portalLimits = z.strictObject({ ip: bookingWindow });
+export type PortalPublicRateLimits = z.infer<typeof portalLimits>;
+function parsePortalLimits(raw: string | undefined): PortalPublicRateLimits {
+  try {
+    return Object.freeze(
+      portalLimits.parse(
+        raw === undefined ? { ip: { max: 120, windowSeconds: 60 } } : JSON.parse(raw),
+      ),
+    );
+  } catch {
+    throw new ConfigError([], ['PORTAL_PUBLIC_RATE_LIMITS']);
+  }
+}
+
 export interface ApiConfig {
+  readonly portalPublicRateLimits?: PortalPublicRateLimits;
   readonly bookingPublicRateLimits?: BookingPublicRateLimits;
   readonly channel: ApiChannelConfig;
   readonly nodeEnv: NodeEnv;
@@ -528,6 +543,7 @@ function parseApiConfig(env: Env): ApiConfig {
   const storage = storageConfig.value;
   return Object.freeze({
     bookingPublicRateLimits: parseBookingLimits(effective.BOOKING_PUBLIC_RATE_LIMITS),
+    portalPublicRateLimits: parsePortalLimits(effective.PORTAL_PUBLIC_RATE_LIMITS),
     nodeEnv,
     channel,
     pushDelivery,

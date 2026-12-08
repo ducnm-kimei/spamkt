@@ -1,0 +1,220 @@
+import type { AddressInfo } from 'node:net';
+import type { Request, Response, NextFunction } from 'express';
+import { createLogger } from '@spamkt/logger';
+import {
+  portalPublicHomeSchema,
+  portalPublicManifestSchema,
+  portalSettingsBodySchema,
+  portalSettingsViewSchema,
+} from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import { v7 as uuid } from 'uuid';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { createApp } from '../../src/app.module.js';
+import { withTenant } from '../../src/platform/db/index.js';
+import { asOwnerTenant, setTenantStatus } from '../support/bare-tenant-fixture.js';
+import { createTestPlan } from '../support/provisioned-tenant-fixture.js';
+import { config } from '../support/session-http.js';
+import { send, type Reply } from '../support/http.js';
+import { portalWorld } from './portal.fixture.js';
+
+let f: Awaited<ReturnType<typeof portalWorld>>;
+let limited: Awaited<ReturnType<typeof createApp>> | undefined;
+const noPrice = uuid();
+const read = (
+  route = 'home',
+  actor: 'owner' | 'ownerB' | 'ownerC' = 'owner',
+  headers: Record<string, string> = {},
+) => f.call(actor, 'GET', `/portal/public/${route}`, undefined, { authorization: '', ...headers });
+const home = (r: Reply) => {
+  expect(r.status, r.text).toBe(200);
+  expect(r.headers['cache-control']).toBe('no-store');
+  expect(r.headers['referrer-policy']).toBe('no-referrer');
+  return portalPublicHomeSchema.parse(JSON.parse(r.text));
+};
+const update = async (patch: Record<string, unknown>) => {
+  const view = portalSettingsViewSchema.parse(JSON.parse((await f.call('owner', 'GET')).text));
+  const reply = await f.call('owner', 'PUT', '/portal-settings', {
+    ...portalSettingsBodySchema.strip().parse(view.settings),
+    ...patch,
+  });
+  expect(reply.status, reply.text).toBe(200);
+};
+beforeAll(async () => {
+  f = await portalWorld();
+  await update({ enabled: true, displayName: 'Public Spa', intro: 'Call +84901234567' });
+  for (const [path, body] of [
+    [
+      `branches/${f.branchA}`,
+      { version: 0, published: true, publicPhone: null, zaloUrl: null, sortOrder: 0 },
+    ],
+    [`services/${f.svc}`, { version: 0, published: true, sortOrder: 0 }],
+  ] as const)
+    expect((await f.call('owner', 'PUT', `/portal-settings/${path}`, body)).status).toBe(200);
+  await withTenant(f.ta, async (tx) => {
+    await tx.execute(sql`UPDATE services SET price_vnd=150000, category='Care' WHERE id=${f.svc}`);
+    await tx.execute(
+      sql`INSERT INTO services(id,tenant_id,name,duration_minutes) VALUES (${noPrice},${f.ta},'No price',45)`,
+    );
+    await tx.execute(
+      sql`INSERT INTO branch_services(tenant_id,branch_id,service_id) VALUES (${f.ta},${f.branchA},${f.svc}),(${f.ta},${f.branchA},${noPrice})`,
+    );
+  });
+  expect(
+    (
+      await f.call('owner', 'PUT', `/portal-settings/services/${noPrice}`, {
+        version: 0,
+        published: true,
+        sortOrder: 1,
+      })
+    ).status,
+  ).toBe(200);
+});
+afterAll(async () => {
+  await limited?.close();
+  await f?.close();
+});
+
+it('serves an anonymous strict allowlist, masks text and ignores tenant hints', async () => {
+  const value = home(await read());
+  expect(value.spa).toMatchObject({
+    displayName: 'Public Spa',
+    showPrices: false,
+    logoUrl: null,
+    coverUrl: null,
+  });
+  expect(value.spa.intro).not.toContain('+84901234567');
+  expect(value.branches.map((b) => b.id)).toEqual([f.branchA]);
+  expect(value.serviceGroups.map((g) => g.category)).toEqual(['Care', null]);
+  expect(value.serviceGroups[0]!.services[0]).toMatchObject({ id: f.svc, name: 'Portal service' });
+  for (const group of value.serviceGroups)
+    for (const service of group.services) expect(service).not.toHaveProperty('referencePriceVnd');
+  const hinted = home(
+    await read(`home?spaId=${f.tb}&tenantId=${f.tb}`, 'owner', {
+      'x-tenant-id': f.tb,
+      'x-spa-id': f.tb,
+    }),
+  );
+  expect(hinted).toEqual(value);
+  expect((await read('home', 'ownerB')).status).toBe(404);
+  expect((await read(`home?spaId=${f.ta}`, 'ownerC')).status).toBe(404);
+});
+
+it('only exposes non-null prices when enabled and returns a tenant-free manifest', async () => {
+  await update({ showPrices: true, displayName: '😀😀😀😀😀😀😀😀😀😀😀😀More' });
+  const value = home(await read());
+  expect(value.serviceGroups[0]!.services[0]!.referencePriceVnd).toBe(150000);
+  expect(value.serviceGroups[1]!.services[0]).not.toHaveProperty('referencePriceVnd');
+  const reply = await read('manifest');
+  expect(reply.status).toBe(200);
+  const manifest = portalPublicManifestSchema.parse(JSON.parse(reply.text));
+  expect(manifest).toMatchObject({
+    id: '/khach/',
+    start_url: '/khach/',
+    scope: '/khach/',
+    theme_color: value.spa.primaryColor,
+    short_name: '😀'.repeat(12),
+    icons: [],
+  });
+  expect(reply.text).not.toContain(f.ta);
+});
+
+it('removes unpublished branches and their services on the next request', async () => {
+  await withTenant(f.ta, (tx) =>
+    tx.execute(sql`UPDATE branch_services SET enabled=false WHERE service_id=${f.svc}`),
+  );
+  expect(home(await read()).serviceGroups.flatMap((g) => g.services.map((s) => s.id))).toEqual([
+    noPrice,
+  ]);
+  await withTenant(f.ta, (tx) =>
+    tx.execute(sql`UPDATE branch_services SET enabled=true WHERE service_id=${f.svc}`),
+  );
+  expect(
+    (
+      await f.call('owner', 'PUT', `/portal-settings/branches/${f.branchA}`, {
+        version: 1,
+        published: false,
+        publicPhone: null,
+        zaloUrl: null,
+        sortOrder: 0,
+      })
+    ).status,
+  ).toBe(200);
+  expect(home(await read())).toMatchObject({ branches: [], serviceGroups: [] });
+});
+
+it('conceals all unavailable states with the same bytes across routes and immediately observes recovery', async () => {
+  const bodies: string[] = [];
+  const unavailable = async (actor: 'owner' | 'ownerC' = 'owner') => {
+    for (const route of ['home', 'manifest']) {
+      const reply = await read(route, actor);
+      expect(reply.status, reply.text).toBe(404);
+      expect(JSON.parse(reply.text).code).toBe('PORTAL_UNAVAILABLE');
+      bodies.push(reply.text);
+    }
+  };
+  await update({ enabled: false });
+  await unavailable();
+  await update({ enabled: true });
+  home(await read());
+  const empty = await createTestPlan(3, 10, { features: [] });
+  const previous = await asOwnerTenant(f.ta, async (c) => {
+    const result = await c.query<{ plan_id: string }>(
+      'SELECT plan_id FROM subscriptions WHERE tenant_id=$1',
+      [f.ta],
+    );
+    await c.query('UPDATE subscriptions SET plan_id=$1 WHERE tenant_id=$2', [empty, f.ta]);
+    return result.rows[0]!.plan_id;
+  });
+  await unavailable();
+  await asOwnerTenant(f.ta, (c) =>
+    c.query('UPDATE subscriptions SET plan_id=$1 WHERE tenant_id=$2', [previous, f.ta]),
+  );
+  home(await read());
+  await setTenantStatus(f.ta, 'suspended');
+  await unavailable();
+  await setTenantStatus(f.ta, 'active');
+  home(await read());
+  await asOwnerTenant(f.tc, (c) =>
+    c.query('UPDATE subscriptions SET plan_id=$1 WHERE tenant_id=$2', [previous, f.tc]),
+  );
+  await unavailable('ownerC');
+  expect(new Set(bodies).size).toBe(1);
+});
+
+it('uses trusted proxy IPs and keeps the platform host unavailable', async () => {
+  limited = await createApp(
+    {
+      ...config,
+      trustProxy: ['loopback'],
+      portalPublicRateLimits: { ip: { max: 2, windowSeconds: 60 } },
+    },
+    createLogger('silent'),
+    [],
+    { tenantResolver: { resolve: async () => f.ta } },
+  );
+  limited.use((req: Request, _res: Response, next: NextFunction) => {
+    if (req.headers['x-test-no-ip']) Object.defineProperty(req, 'ip', { value: undefined });
+    next();
+  });
+  await limited.listen(0, '127.0.0.1');
+  const port = (limited.getHttpServer().address() as AddressInfo).port;
+  const request = (ip: string, host = 'portal-limit.spa.localhost') =>
+    send(port, 'GET', host, '/portal/public/home', { headers: { 'x-forwarded-for': ip } });
+  home(await request('203.0.113.1'));
+  home(await request('203.0.113.1'));
+  const refused = await request('203.0.113.1');
+  expect(refused.status).toBe(429);
+  expect(JSON.parse(refused.text).code).toBe('RATE_LIMITED');
+  expect(Number(refused.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+  expect(Number(refused.headers['retry-after'])).toBeLessThanOrEqual(60);
+  home(await request('203.0.113.2'));
+  const noIp = await send(port, 'GET', 'portal-limit.spa.localhost', '/portal/public/home', {
+    headers: { 'x-test-no-ip': '1' },
+  });
+  expect(noIp.status).toBe(503);
+  expect(JSON.parse(noIp.text).code).toBe('RATE_LIMIT_UNAVAILABLE');
+  const platform = await request('203.0.113.3', config.platformHost!);
+  expect(platform.status).toBe(404);
+  expect(JSON.parse(platform.text).code).toBe('NOT_FOUND');
+});
