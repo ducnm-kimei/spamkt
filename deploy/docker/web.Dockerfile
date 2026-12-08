@@ -36,7 +36,10 @@ FROM deps AS build
 COPY tsconfig.base.json ./
 COPY packages packages
 COPY apps/web apps/web
-RUN for dir in packages/*/; do npm run build --workspace "$dir" || exit 1; done \
+# Next's build cache survives between image builds (machine-wide BuildKit cache, one writer at a time):
+# only what changed is compiled again. It is a mount, so it is never part of an image layer.
+RUN --mount=type=cache,id=spamkt-web-next,sharing=locked,target=/app/apps/web/.next/cache \
+    for dir in packages/*/; do npm run build --workspace "$dir" || exit 1; done \
   && npm run build --workspace @spamkt/web
 
 # No npm ci: the standalone output already holds the traced production node_modules.
