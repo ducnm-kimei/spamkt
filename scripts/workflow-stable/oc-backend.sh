@@ -2,7 +2,8 @@
 # Used when the orchestrator is OpenCode instead of Claude: make workflow-stable-ocfull, or the automatic fallback when the Claude
 # usage limit is hit (COOK2_LIMIT_FALLBACK, default on when `opencode.sh --check` passes). OpenCode then plays EVERY role
 # (orchestrate, brainstorm, plan, write code, review). Models from models.json "opencode" (owner 09/12/2026, the owner's
-# OpenCode Go login): the orchestrator on the "orchestrator" tier (opus -> GLM 5.3), reviewer agents `ws-reviewer` (opus tier:
+# OpenCode Go login): the orchestrator on the "orchestrator" tier (sonnet -> DeepSeek Flash: it dispatches tasks already written),
+# brainstorm and planning in the agent `ws-planner` ("planner" tier, opus -> GLM 5.3), reviewer agents `ws-reviewer` (opus tier:
 # review R3, pinned reviewers) and `ws-reviewer-fast` (sonnet tier -> DeepSeek Flash: review R0-R2, risk, spec) in
 # opencode-orchestrator.json. COOK2_OC_MODEL (+ COOK2_OC_PROVIDER) overrides every role, COOK2_OC_REVIEW_MODEL the reviewers (owner only).
 #
@@ -50,26 +51,28 @@ oc_budget_note() { # appended to every OpenCode prompt: the numbers the session 
 oc_check() { bash "$SRC/scripts/workflow-stable/opencode.sh" --check >/dev/null 2>&1; }
 
 oc_start() { # $1 prompt -> SHORT=oc-<epoch>, SESSION=""; returns 1 when it could not start
-  local prompt=$1 envf prov model rprov rmodel fprov fmodel cfg d mp="$SRC/scripts/workflow-stable/model.py"
+  local prompt=$1 envf prov model rprov rmodel fprov fmodel pprov pmodel cfg d mp="$SRC/scripts/workflow-stable/model.py"
   envf=${COOK2_OC_ENV:-$HOME/.codex-acc2/env}
   # an owner override: the environment, else the one the runner recorded (.cook2/<T>/oc-model: model, provider)
   local om=${COOK2_OC_MODEL:-$(sed -n 1p ".cook2/$TARGET/oc-model" 2>/dev/null)} op=${COOK2_OC_PROVIDER:-$(sed -n 2p ".cook2/$TARGET/oc-model" 2>/dev/null)}
   if [ -n "$om" ]; then
-    prov=${op:-opencode-go}; model=$om; rprov=$prov; rmodel=$model; fprov=$prov; fmodel=$model
+    prov=${op:-opencode-go}; model=$om; rprov=$prov; rmodel=$model; fprov=$prov; fmodel=$model; pprov=$prov; pmodel=$model
   else
     read -r prov model < <(python3 "$mp" oc orchestrator) && read -r rprov rmodel < <(python3 "$mp" oc opus) \
-      && read -r fprov fmodel < <(python3 "$mp" oc sonnet) && [ -n "$model" ] && [ -n "$rmodel" ] && [ -n "$fmodel" ] \
+      && read -r fprov fmodel < <(python3 "$mp" oc sonnet) && read -r pprov pmodel < <(python3 "$mp" oc planner) \
+      && [ -n "$model" ] && [ -n "$rmodel" ] && [ -n "$fmodel" ] && [ -n "$pmodel" ] \
       || { log "opencode: models.json has no OpenCode models"; return 1; }
   fi
   if [ -n "${COOK2_OC_REVIEW_MODEL:-}" ]; then rmodel=$COOK2_OC_REVIEW_MODEL; fmodel=$COOK2_OC_REVIEW_MODEL; fprov=$rprov; fi
   d="$DIR/oc"; mkdir -p "$d"
   oc_sweep                                            # the sessions that ended before this one are deleted from OpenCode
   SHORT="oc-$(date +%s)"
-  cfg=$(python3 -I - "$SRC/scripts/workflow-stable/opencode-orchestrator.json" "$rprov/$rmodel" "$fprov/$fmodel" <<'PY'
+  cfg=$(python3 -I - "$SRC/scripts/workflow-stable/opencode-orchestrator.json" "$rprov/$rmodel" "$fprov/$fmodel" "$pprov/$pmodel" <<'PY'
 import json, sys
 c = json.load(open(sys.argv[1]))
 c["agent"]["ws-reviewer"]["model"] = sys.argv[2]
 c["agent"]["ws-reviewer-fast"]["model"] = sys.argv[3]
+c["agent"]["ws-planner"]["model"] = sys.argv[4]
 print(json.dumps(c))
 PY
   ) || { log "opencode: cannot build the orchestrator config"; return 1; }

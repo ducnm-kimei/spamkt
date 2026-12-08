@@ -81,6 +81,11 @@
           "*": "deny"
         }
       }
+    },
+    "ws-planner": {
+      "mode": "subagent",
+      "description": "Brainstorm and planning of workflow-stable, planner tier (models.json opencode: GLM 5.3): writes the brainstorm, plan.md and phase prompts the skill asks for, from the task file and the code. Give it the task id, the skill step and the files to write. Never writes application code, never commits, pushes or merges.",
+      "model": "opencode-go/glm-5.3"
     }
   }
 }
