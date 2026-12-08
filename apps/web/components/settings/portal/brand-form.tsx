@@ -1,6 +1,6 @@
 'use client';
 
-import type { PortalSettings } from '@spamkt/shared';
+import { PORTAL_ASSET_KINDS, type PortalSettings } from '@spamkt/shared';
 import { useId, useState, type ChangeEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
@@ -10,6 +10,8 @@ import { useToast } from '@/components/ui/toast';
 import { can, type Me } from '@/lib/auth/use-me';
 import { useChannelAccounts } from '@/lib/channel/queries';
 import { hasChanges, usePortalSettingsQuery, useUpdatePortalSettings } from '@/lib/portal/settings';
+import { AssetField } from './asset-field';
+import { PortalPreview } from './portal-preview';
 
 const draftOf = (settings: PortalSettings) => ({
   displayName: settings.displayName,
@@ -40,6 +42,21 @@ export function BrandForm({
     (account) => account.kind === 'zalo_personal' && account.sessionState === 'connected',
   );
   const [draft, setDraft] = useState(() => draftOf(settings));
+  const [previous, setPrevious] = useState(settings);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  if (previous !== settings) {
+    const before = draftOf(previous);
+    const next = draftOf(settings);
+    setPrevious(settings);
+    // Media changes increment the version without changing the server's brand fields.
+    setDraft((current) => {
+      let updated = current;
+      for (const key of Object.keys(next) as (keyof typeof next)[]) {
+        if (before[key] !== next[key]) updated = { ...updated, [key]: next[key] };
+      }
+      return updated;
+    });
+  }
   const isAll = me.permissions['portal.settings']?.all === true;
   const locked = !isAll || save.isPending;
   const patch = {
@@ -91,10 +108,10 @@ export function BrandForm({
       </div>
     );
   };
-  return (
+  const form = (
     <form
       noValidate
-      className="flex flex-col gap-4 rounded-card border border-line bg-surface-raised p-4"
+      className="flex min-w-0 flex-col gap-4 rounded-card border border-line bg-surface-raised p-4"
       onSubmit={(event) => {
         event.preventDefault();
         if (locked || !valid || !changed) return;
@@ -102,7 +119,8 @@ export function BrandForm({
         save.mutate(
           { settings, patch },
           {
-            onSuccess: () => {
+            onSuccess: (data) => {
+              setDraft(draftOf(data.settings));
               onError(null);
               toast({ title: t('saved') });
             },
@@ -117,6 +135,20 @@ export function BrandForm({
         <Notice live>{t('brand.darkened', { color: view.data.settings.primaryColor })}</Notice>
       ) : null}
       {textField('displayName', t('brand.name'), 80)}
+      {PORTAL_ASSET_KINDS.map((kind) => (
+        <AssetField
+          key={kind}
+          kind={kind}
+          url={kind === 'logo' ? settings.logoUrl : settings.coverUrl}
+          version={settings.version}
+          disabled={locked || settings.version === 0}
+          readOnly={!isAll}
+          onError={onError}
+        />
+      ))}
+      {settings.version === 0 && isAll ? (
+        <p className="text-sm text-ink-muted">{t('assets.saveFirst')}</p>
+      ) : null}
       {textField('intro', t('brand.intro'), 1000)}
       <div className="flex flex-col gap-1.5">
         <label htmlFor={`${id}-color`}>{t('brand.color')}</label>
@@ -215,5 +247,30 @@ export function BrandForm({
         </Button>
       </div>
     </form>
+  );
+  return (
+    <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
+      {form}
+      <div className="min-w-0 space-y-3">
+        <Button
+          className="sm:hidden"
+          variant="outline"
+          aria-expanded={previewOpen}
+          aria-controls={`${id}-preview`}
+          onClick={() => setPreviewOpen(!previewOpen)}
+        >
+          {t('preview.toggle')}
+        </Button>
+        <div id={`${id}-preview`} className={previewOpen ? 'block' : 'hidden sm:block'}>
+          <PortalPreview
+            displayName={draft.displayName}
+            intro={draft.intro}
+            primaryColor={colorValid ? draft.primaryColor : settings.primaryColor}
+            logoUrl={settings.logoUrl}
+            coverUrl={settings.coverUrl}
+          />
+        </div>
+      </div>
+    </div>
   );
 }

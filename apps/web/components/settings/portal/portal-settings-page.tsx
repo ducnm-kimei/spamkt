@@ -38,6 +38,7 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
   const { toast } = useToast();
   const [link, setLink] = useState('');
   const [error, setError] = useState<unknown>(null);
+  const [formReset, setFormReset] = useState(0);
   useEffect(() => {
     setLink(`${window.location.origin}/khach/`);
   }, []);
@@ -45,10 +46,12 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
   const key = query.isError ? portalErrorKey(query.error) : null;
   const isAll = me.permissions['portal.settings']?.all === true;
   const handleError = (failure: unknown) => {
-    // Keep errors visible across form remounts when a conflict reloads the version.
+    // Reset drafts only after a conflict has reloaded the current server values.
     setError(failure);
     if (portalErrorKey(failure) === 'conflict')
-      void client.invalidateQueries({ queryKey: PORTAL_KEYS.view });
+      void client
+        .invalidateQueries({ queryKey: PORTAL_KEYS.view })
+        .then(() => setFormReset((value) => value + 1));
   };
   const copy = async () => {
     try {
@@ -119,7 +122,7 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
               ) : null}
             </CardHeader>
           </Card>
-          <BrandForm key={settings.version} settings={settings} me={me} onError={handleError} />
+          <BrandForm key={formReset} settings={settings} me={me} onError={handleError} />
         </>
       ) : null}
     </div>

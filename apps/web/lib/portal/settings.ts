@@ -1,10 +1,12 @@
 'use client';
 
 import {
+  LOGO_CONTENT_TYPES,
   PORTAL_ERROR_CODES,
   PORTAL_SETTINGS_FIELDS,
   type PortalSettings,
   type PortalSettingsBody,
+  type PortalAssetKind,
 } from '@spamkt/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, unwrap } from '@/lib/api/client';
@@ -16,6 +18,7 @@ export const PORTAL_KEYS = {
   view: ['settings', 'portal', 'view'] as const,
 };
 export type SettingsPatch = Partial<Omit<PortalSettingsBody, 'version'>>;
+export class AssetStorageError extends Error {}
 
 export function usePortalSettingsQuery(enabled: boolean) {
   const session = useAuthSession();
@@ -74,11 +77,79 @@ export function useUpdatePortalSettings() {
   });
 }
 
+export function useUploadPortalAsset() {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      kind,
+      file,
+      version,
+    }: {
+      kind: PortalAssetKind;
+      file: File;
+      version: number;
+    }) => {
+      const api = session.api();
+      const slot = await unwrap(
+        api.POST('/portal-settings/asset-uploads', {
+          body: { kind, contentType: file.type as (typeof LOGO_CONTENT_TYPES)[number] },
+        }),
+      );
+      const form = new FormData();
+      for (const [key, value] of Object.entries(slot.fields)) form.append(key, value);
+      form.append('file', file);
+      const stored = await fetch(slot.url, { method: 'POST', body: form }).catch(() => null);
+      if (!stored?.ok) throw new AssetStorageError();
+      return unwrap(
+        api.POST('/portal-settings/assets', { body: { kind, uploadKey: slot.uploadKey, version } }),
+      );
+    },
+    onSuccess: (data) => client.setQueryData(PORTAL_KEYS.view, data),
+    onError: (error) => {
+      if (portalErrorKey(error) === 'conflict')
+        void client.invalidateQueries({ queryKey: PORTAL_KEYS.view });
+    },
+  });
+}
+
+export function useRemovePortalAsset() {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { kind: PortalAssetKind; version: number }) =>
+      unwrap(session.api().POST('/portal-settings/assets/remove', { body })),
+    onSuccess: (data) => client.setQueryData(PORTAL_KEYS.view, data),
+    onError: (error) => {
+      if (portalErrorKey(error) === 'conflict')
+        void client.invalidateQueries({ queryKey: PORTAL_KEYS.view });
+    },
+  });
+}
+
 export function portalErrorKey(
   error: unknown,
-): 'conflict' | 'sender' | 'disabled' | 'forbidden' | 'invalid' | 'generic' {
+):
+  | 'conflict'
+  | 'sender'
+  | 'disabled'
+  | 'forbidden'
+  | 'invalid'
+  | 'assetInvalid'
+  | 'notUploaded'
+  | 'notSaved'
+  | 'generic' {
   if (!(error instanceof ApiError)) return 'generic';
   if (error.code === PORTAL_ERROR_CODES.VERSION_CONFLICT) return 'conflict';
+  if (
+    (error.status === 400 || error.status === 422) &&
+    error.code === PORTAL_ERROR_CODES.PORTAL_ASSET_INVALID
+  )
+    return 'assetInvalid';
+  if (error.status === 409 && error.code === PORTAL_ERROR_CODES.PORTAL_ASSET_NOT_UPLOADED)
+    return 'notUploaded';
+  if (error.status === 409 && error.code === PORTAL_ERROR_CODES.PORTAL_SETTINGS_NOT_SAVED)
+    return 'notSaved';
   if (error.code === PORTAL_ERROR_CODES.PORTAL_SENDER_INVALID || error.status === 404)
     return 'sender';
   if (error.code === PORTAL_ERROR_CODES.PORTAL_DISABLED) return 'disabled';

@@ -405,6 +405,13 @@ export const routes = Object.freeze(
     },
     { id: 'settings', productPath: '/cai-dat', demoHash: '#/settings', auth: 'tenant', note: '' },
     {
+      id: 'cai-dat-app-khach',
+      productPath: '/cai-dat/app-khach-hang',
+      demoHash: '#/settings',
+      auth: 'tenant',
+      note: 'tab mới; demo Settings không có tab App khách hàng: so khung và token',
+    },
+    {
       id: 'kho-san-pham',
       productPath: '/kho/san-pham',
       demoHash: '#/inventory',
