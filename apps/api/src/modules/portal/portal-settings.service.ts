@@ -191,11 +191,7 @@ export class PortalSettingsService {
         published: body.published,
         sortOrder: body.sortOrder,
         publicDescription:
-          body.publicDescription === undefined
-            ? current.version === 0 && body.published
-              ? current.description
-              : current.publicDescription
-            : body.publicDescription,
+          body.publicDescription === undefined ? current.publicDescription : body.publicDescription,
       };
       const fields = (['published', 'publicDescription', 'sortOrder'] as const).filter(
         (key) => current[key] !== values[key],

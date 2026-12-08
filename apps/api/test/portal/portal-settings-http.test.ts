@@ -211,7 +211,7 @@ it('publishes only covered active branches, normalizes phones and checks version
   });
 });
 
-it('publishes tenant services with the internal description copied only on first publish', async () => {
+it('publishes only explicitly supplied service descriptions, preserves omitted text and clears explicit null', async () => {
   for (const target of [f.svcArchived, f.foreignService, 'malformed'])
     problem(
       await f.call('owner', 'PUT', `/portal-settings/services/${target}`, {}),
@@ -220,20 +220,55 @@ it('publishes tenant services with the internal description copied only on first
     );
   const path = `/portal-settings/services/${f.svc}`;
   problem(await f.call('owner', 'PUT', path, {}), 400, 'BAD_REQUEST');
-  const result = view(await f.call('owner', 'PUT', path, serviceBody));
-  expect(result.services.find((s) => s.serviceId === f.svc)).toMatchObject({
-    version: 1,
-    published: true,
-    publicDescription: f.description,
-  });
+  const assertDescription = async (
+    reply: Reply,
+    version: number,
+    publicDescription: string | null,
+  ) => {
+    const result = view(reply);
+    expect(reply.text).not.toContain(f.description);
+    expect(result.services.find((s) => s.serviceId === f.svc)).toMatchObject({
+      version,
+      published: true,
+      publicDescription,
+    });
+    const { services } = await f.snapshot();
+    expect(JSON.stringify(services)).not.toContain(f.description);
+    expect(services.find((s) => s.service_id === f.svc)).toMatchObject({
+      version,
+      public_description: publicDescription,
+    });
+  };
+  await assertDescription(await f.call('owner', 'PUT', path, serviceBody), 1, null);
   const before = await f.snapshot();
   view(await f.call('owner', 'PUT', path, { ...serviceBody, version: 1 }));
   expect(await f.snapshot()).toEqual(before);
   problem(await f.call('owner', 'PUT', path, serviceBody), 409, 'VERSION_CONFLICT');
   expect(await f.snapshot()).toEqual(before);
   expect(before.audit).toContainEqual({
-    after: { target: 'service', targetId: f.svc, fields: ['public_description', 'published'] },
+    after: { target: 'service', targetId: f.svc, fields: ['published'] },
   });
+  const publicDescription = 'Reviewed public service description';
+  await assertDescription(
+    await f.call('owner', 'PUT', path, { ...serviceBody, version: 1, publicDescription }),
+    2,
+    publicDescription,
+  );
+  await assertDescription(
+    await f.call('owner', 'PUT', path, { ...serviceBody, version: 2, sortOrder: 1 }),
+    3,
+    publicDescription,
+  );
+  await assertDescription(
+    await f.call('owner', 'PUT', path, {
+      ...serviceBody,
+      version: 3,
+      sortOrder: 1,
+      publicDescription: null,
+    }),
+    4,
+    null,
+  );
 });
 
 it('invalidates revoked permissions and ignores client tenant hints on host A', async () => {
