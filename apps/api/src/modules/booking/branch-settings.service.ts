@@ -10,6 +10,7 @@ import type { AuditContext, BRANCH_BOOKING_SETTING_FIELDS } from '../audit/audit
 import { AuditWriter } from '../audit/audit-writer.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import * as access from './booking-access.js';
+import * as setupRepo from './branch-setup.repository.js';
 import * as repo from './branch-settings.repository.js';
 
 type Actor = { tenantId: string; userId: string };
@@ -64,6 +65,15 @@ export class BranchSettingsService {
   coverage(actor: Actor, branchId: string) {
     return this.inBranch(actor, branchId, async (tx) =>
       shared.shiftCoverageSchema.parse(await repo.shiftCoverage(tx, branchId)),
+    );
+  }
+
+  checklist(actor: Actor, branchId: string) {
+    return this.inBranch(actor, branchId, async (tx) =>
+      shared.bookingSetupChecklistSchema.parse({
+        branchId: branchId.toLowerCase(),
+        items: shared.findBookingSetupGaps(await setupRepo.loadSetupInput(tx, branchId)),
+      }),
     );
   }
 

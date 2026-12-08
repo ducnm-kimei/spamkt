@@ -1126,6 +1126,12 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
   },
   'GET /branches/:branchId/booking-settings': { kind: 'none', ok: 404, okCode: 'NOT_FOUND' },
+  'GET /branches/:branchId/booking-settings/checklist': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Literal branch id is malformed; real four cases: test/booking/branch-setup-http.test.ts.',
+  },
   // S5-06a: time-off routes reload shift permissions in the service. The literal branch path is
   // malformed in this generic matrix, so authorized callers reach a scoped 404 after the gate.
   'POST /branches/:branchId/time-off': {

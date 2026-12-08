@@ -662,6 +662,7 @@ describe('route access metadata', () => {
           'POST /public/booking/:token/proposal/confirm': 'public',
           'GET /customers/:id/appointments': 'permission:customer.view',
           'GET /branches/:branchId/booking-settings': 'permission:booking.settings',
+          'GET /branches/:branchId/booking-settings/checklist': 'permission:booking.settings',
           'GET /branches/:branchId/booking-settings/shift-coverage': 'permission:booking.settings',
           'GET /branches/:branchId/resources': 'permission:booking.settings',
           'GET /branches/:branchId/services': 'authenticated',

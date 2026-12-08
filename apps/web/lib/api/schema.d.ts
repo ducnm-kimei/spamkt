@@ -379,6 +379,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/branches/{branchId}/booking-settings/checklist': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Missing branch setup required to offer available booking slots. */
+    get: operations['getBranchSetupChecklist'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/branches/{branchId}/booking-settings/shift-coverage': {
     parameters: {
       query?: never;
@@ -4443,6 +4460,29 @@ export interface components {
     };
     BranchServiceListDto: {
       items: components['schemas']['BranchServiceItemDto'][];
+    };
+    BranchSetupChecklistDto: {
+      /** Format: uuid */
+      branchId: string;
+      items: components['schemas']['BranchSetupItemDto'][];
+    };
+    BranchSetupItemDto: {
+      /** @enum {string} */
+      code:
+        | 'no_opening_hours'
+        | 'no_service'
+        | 'no_resource'
+        | 'no_doctor'
+        | 'no_performer'
+        | 'no_shift';
+      /** @enum {string|null} */
+      resourceKind: 'room' | 'bed' | 'machine' | null;
+      services: components['schemas']['BranchSetupServiceDto'][];
+    };
+    BranchSetupServiceDto: {
+      /** Format: uuid */
+      id: string;
+      name: string;
     };
     BranchUpdateDto: {
       address?: string | null;
@@ -10132,6 +10172,67 @@ export interface operations {
       };
       /** @description Overlapping opening hours (OPENING_HOURS_OVERLAP). */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getBranchSetupChecklist: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        branchId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BranchSetupChecklistDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing booking.settings (PERMISSION_DENIED). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch archived or not covered, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };
