@@ -79,6 +79,24 @@ class ShiftCoverageDto {
   uncoveredDays!: UncoveredDayDto[];
 }
 
+export class BranchSetupServiceDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ type: String }) name!: string;
+}
+
+export class BranchSetupItemDto {
+  @ApiProperty({ enum: [...shared.BOOKING_SETUP_GAP_CODES] })
+  code!: shared.BookingSetupGap['code'];
+  @ApiProperty({ enum: [...shared.BOOKING_RESOURCE_KIND_CODES], nullable: true })
+  resourceKind!: (typeof shared.BOOKING_RESOURCE_KIND_CODES)[number] | null;
+  @ApiProperty({ type: [BranchSetupServiceDto] }) services!: BranchSetupServiceDto[];
+}
+
+export class BranchSetupChecklistDto {
+  @ApiProperty({ format: 'uuid' }) branchId!: string;
+  @ApiProperty({ type: [BranchSetupItemDto] }) items!: BranchSetupItemDto[];
+}
+
 const branchParam = { name: 'branchId', schema: { type: 'string', format: 'uuid' } } as const;
 const NO_SETTINGS = 'Missing booking.settings (PERMISSION_DENIED).';
 const MISSING = `Branch archived or not covered, another tenant's or malformed (${shared.API_ERROR_CODES.NOT_FOUND}, same body).`;
@@ -120,6 +138,23 @@ export class BranchSettingsController {
   async coverage(@Req() req: Request, @Param('branchId') branchId: string) {
     scopeAccessOf(req, 'booking.settings');
     return guarded(this.svc.coverage(actorOf(req), branchId));
+  }
+
+  @Get('checklist')
+  @RequirePermission('booking.settings')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'getBranchSetupChecklist',
+    summary: 'Missing branch setup required to offer available booking slots.',
+  })
+  @ApiParam(branchParam)
+  @ApiOkResponse({ type: BranchSetupChecklistDto })
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_SETTINGS)
+  @ApiProblemResponse(404, MISSING)
+  async checklist(@Req() req: Request, @Param('branchId') branchId: string) {
+    scopeAccessOf(req, 'booking.settings');
+    return guarded(this.svc.checklist(actorOf(req), branchId));
   }
 
   @Put()

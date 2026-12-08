@@ -257,6 +257,7 @@ describe('OpenAPI generation', () => {
       '/auth/refresh',
       '/branches', // S1-12c
       '/branches/{branchId}/booking-settings', // S4-05d2
+      '/branches/{branchId}/booking-settings/checklist', // S16-03a
       '/branches/{branchId}/booking-settings/shift-coverage', // S5-05c
       '/branches/{branchId}/resources', // S4-05d
       '/branches/{branchId}/resources/{resourceId}',
@@ -413,6 +414,19 @@ describe('OpenAPI generation', () => {
       '/platform/tenants/{id}/reactivate',
       '/platform/tenants/{id}/subscription',
       '/platform/tenants/{id}/suspend',
+      '/portal-settings', // S10
+      '/portal-settings/asset-uploads',
+      '/portal-settings/assets',
+      '/portal-settings/assets/remove',
+      '/portal-settings/branches/{branchId}',
+      '/portal-settings/services/{serviceId}',
+      '/portal/public/branches',
+      '/portal/public/branches/{id}',
+      '/portal/public/home',
+      '/portal/public/manifest',
+      '/portal/public/services',
+      '/portal/public/services/{id}',
+      '/portal/public/slots',
       '/public/booking/{token}',
       '/public/booking/{token}/hold',
       '/public/booking/{token}/proposal/confirm',
@@ -905,6 +919,9 @@ describe('pagination schemas', () => {
         'BookingTemplateDto',
         'BookingTemplatesDto',
         'BranchBookingSettingsDto',
+        'BranchSetupChecklistDto',
+        'BranchSetupItemDto',
+        'BranchSetupServiceDto',
         'ClosureDto',
         'CreateBookingResourceBodyDto',
         'OpeningIntervalDto',

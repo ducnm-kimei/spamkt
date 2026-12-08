@@ -163,6 +163,10 @@ export const APPOINTMENT_ROUTE_TABLE: Record<string, AppointmentRouteRow> = {
     permission: ['booking.settings'],
     kind: 'settings',
   },
+  'GET /branches/:branchId/booking-settings/checklist': {
+    permission: ['booking.settings'],
+    kind: 'settings',
+  },
   'PUT /branches/:branchId/booking-settings': {
     permission: ['booking.settings'],
     kind: 'settings',

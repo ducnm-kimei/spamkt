@@ -620,6 +620,29 @@ export interface components {
     BranchServiceListDto: {
       items: components['schemas']['BranchServiceItemDto'][];
     };
+    BranchSetupChecklistDto: {
+      /** Format: uuid */
+      branchId: string;
+      items: components['schemas']['BranchSetupItemDto'][];
+    };
+    BranchSetupItemDto: {
+      /** @enum {string} */
+      code:
+        | 'no_opening_hours'
+        | 'no_service'
+        | 'no_resource'
+        | 'no_doctor'
+        | 'no_performer'
+        | 'no_shift';
+      /** @enum {string|null} */
+      resourceKind: 'room' | 'bed' | 'machine' | null;
+      services: components['schemas']['BranchSetupServiceDto'][];
+    };
+    BranchSetupServiceDto: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+    };
     BranchUpdateDto: {
       address?: string | null;
       /** @description Unique among active branches, case-insensitive. */
