@@ -5,7 +5,7 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { branchSchema } from '@spamkt/shared';
-import { branches, plans, userBranchRoles } from '../../src/db/schema/index.js';
+import { branches, plans, services, userBranchRoles } from '../../src/db/schema/index.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { BranchService } from '../../src/modules/branch/branch.service.js';
 import type { PermissionCache } from '../../src/modules/rbac/permission-cache.js';
@@ -101,6 +101,41 @@ const audits = (tid: string, action: string) =>
     );
     return r.rows;
   });
+
+/** The booking frame of one branch (S16-02) plus the tenant's service count, read under RLS. */
+const booking = (tid: string, branchId: string) =>
+  withTenant(tid, async (tx) => {
+    const q = async (s: string) => (await tx.execute(sql.raw(s))).rows;
+    return {
+      settings: await q(
+        `SELECT min_lead_minutes, max_advance_days, slot_step_minutes, use_shifts, version FROM branch_booking_settings WHERE branch_id = '${branchId}'`,
+      ),
+      hours: await q(
+        `SELECT weekday, opens_at::text AS o, closes_at::text AS c FROM branch_opening_hours WHERE branch_id = '${branchId}' ORDER BY weekday`,
+      ),
+      beds: await q(
+        `SELECT name, kind, capacity, status FROM resources WHERE branch_id = '${branchId}' ORDER BY name`,
+      ),
+      enabled: await q(
+        `SELECT s.sample_key, b.enabled FROM branch_services b JOIN services s ON s.id = b.service_id WHERE b.branch_id = '${branchId}' ORDER BY s.sample_key`,
+      ),
+      services: Number((await q(`SELECT count(*)::int AS n FROM services`))[0]!.n),
+    };
+  });
+const EMPTY_FRAME = { settings: [], hours: [], beds: [], enabled: [], services: 0 };
+/** Row counts of the five booking tables across the whole tenant (RLS). */
+const bookingTotals = (tid: string) =>
+  withTenant(tid, async (tx) => {
+    const r = await tx.execute<Record<string, number>>(
+      sql`SELECT (SELECT count(*)::int FROM branch_booking_settings) AS settings,
+                 (SELECT count(*)::int FROM branch_opening_hours) AS hours,
+                 (SELECT count(*)::int FROM resources) AS resources,
+                 (SELECT count(*)::int FROM branch_services) AS branch_services,
+                 (SELECT count(*)::int FROM services) AS services`,
+    );
+    return r.rows[0]!;
+  });
+const NO_BOOKING = { settings: 0, hours: 0, resources: 0, branch_services: 0, services: 0 };
 
 beforeAll(async () => {
   server = await startServer();
@@ -324,5 +359,101 @@ describe('atomicity', () => {
     await expect(svc.create(actor, { name: 'Rolled back' })).rejects.toThrow('audit down');
     await expect(svc.archive(actor, access, fx.ids[1]!)).rejects.toThrow('audit down');
     expect(await counts(fx.tid)).toEqual({ used: 2, live: 2 });
+    expect(await bookingTotals(fx.tid)).toEqual(NO_BOOKING); // the booking frame rolled back too
+  });
+});
+
+describe('booking defaults (S16-02)', () => {
+  const madeId = (reply: { status: number; text: string }) => {
+    expect(reply.status).toBe(201);
+    return branchSchema.parse(json(reply.text)).id;
+  };
+
+  it('a new branch gets the B2 frame; no sample service is created; old branches and other tenants untouched', async () => {
+    const fx = await tenantWith(1, 5);
+    const b = await tenantWith(1, 5);
+    const id = madeId(await create(fx, 'Khung mac dinh'));
+    expect(await booking(fx.tid, id)).toEqual({
+      settings: [
+        {
+          min_lead_minutes: 60,
+          max_advance_days: 30,
+          slot_step_minutes: 30,
+          use_shifts: false,
+          version: 1,
+        },
+      ],
+      hours: [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, o: '08:00:00', c: '20:00:00' })),
+      beds: ['Giường 1', 'Giường 2'].map((name) => ({
+        name,
+        kind: 'bed',
+        capacity: 1,
+        status: 'active',
+      })),
+      enabled: [],
+      services: 0,
+    });
+    expect(await booking(fx.tid, fx.ids[0]!)).toEqual(EMPTY_FRAME); // no backfill of old branches
+    expect(await booking(b.tid, id)).toEqual(EMPTY_FRAME);
+    expect(await bookingTotals(b.tid)).toEqual(NO_BOOKING);
+  });
+
+  it('enables only the active sample services and creates none', async () => {
+    const fx = await tenantWith(1, 5);
+    await withTenant(fx.tid, (tx) =>
+      tx.insert(services).values([
+        {
+          tenantId: fx.tid,
+          name: 'Mau da',
+          durationMinutes: 60,
+          sampleKey: 'facial_basic',
+        },
+        {
+          tenantId: fx.tid,
+          name: 'Mau goi',
+          durationMinutes: 60,
+          sampleKey: 'head_spa',
+          status: 'archived',
+          archivedAt: new Date(),
+        },
+        { tenantId: fx.tid, name: 'Dich vu rieng', durationMinutes: 60 },
+      ]),
+    );
+    const id = madeId(await create(fx, 'Co mau'));
+    const frame = await booking(fx.tid, id);
+    expect(frame.enabled).toEqual([{ sample_key: 'facial_basic', enabled: true }]);
+    expect(frame.services).toBe(3);
+  });
+
+  it('409 quota and 409 name taken add no booking rows', async () => {
+    const full = await tenantWith(2, 2);
+    const before = await bookingTotals(full.tid);
+    expect(codeOf(await create(full, 'Extra'))).toBe('409 BRANCH_QUOTA_EXCEEDED');
+    expect(await bookingTotals(full.tid)).toEqual(before);
+
+    const fx = await tenantWith(1, 5);
+    madeId(await create(fx, 'Trung ten'));
+    const after = await bookingTotals(fx.tid);
+    expect(codeOf(await create(fx, 'trung TEN'))).toBe('409 BRANCH_NAME_TAKEN');
+    expect(await bookingTotals(fx.tid)).toEqual(after);
+  });
+
+  it('two branches created in turn each get exactly one frame', async () => {
+    const fx = await tenantWith(1, 5);
+    const first = madeId(await create(fx, 'Thu nhat'));
+    const second = madeId(await create(fx, 'Thu hai'));
+    for (const id of [first, second]) {
+      const frame = await booking(fx.tid, id);
+      expect(frame.settings).toHaveLength(1);
+      expect(frame.hours).toHaveLength(7);
+      expect(frame.beds).toHaveLength(2);
+    }
+    expect(await bookingTotals(fx.tid)).toEqual({
+      settings: 2,
+      hours: 14,
+      resources: 4,
+      branch_services: 0,
+      services: 0,
+    });
   });
 });

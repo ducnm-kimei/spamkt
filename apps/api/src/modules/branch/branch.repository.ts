@@ -128,3 +128,9 @@ export async function syncUsedBranches(tx: Tx): Promise<void> {
     sql`UPDATE subscriptions SET used_branches = (SELECT count(*)::int FROM branches WHERE status = 'active')`,
   );
 }
+
+/** Copies the platform booking frame (B2) into a just-inserted branch and enables the tenant's
+ *  active sample services (B3); never creates a service (migration 0088, S16-02). */
+export async function applyBookingDefaults(tx: Tx, branchId: string): Promise<void> {
+  await tx.execute(sql`SELECT public.branch_booking_defaults_apply(${branchId}::uuid, false)`);
+}
