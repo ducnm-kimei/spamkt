@@ -11,6 +11,7 @@ import { HoursPanel } from './hours-panel';
 import { PublicToggleCard } from './public-toggle-card';
 import { ResourcesPanel } from './resources-panel';
 import { ServicesPanel } from './services-panel';
+import { SetupChecklist } from './setup-checklist';
 import { SkillsPanel } from './skills-panel';
 import { TemplatesCard } from './templates-card';
 
@@ -61,16 +62,28 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
           ))}
         </select>
       </div>
-      <section aria-labelledby={titleId} className="flex flex-col gap-2">
+      <SetupChecklist key={`setup-${branchId}`} branchId={branchId} me={me} />
+      <section
+        id="booking-setup-services"
+        tabIndex={-1}
+        aria-labelledby={titleId}
+        className="flex flex-col gap-2"
+      >
         <h2 id={titleId} className="text-lg font-semibold text-ink">
           {t('title')}
         </h2>
         <p className="text-sm text-ink-muted">{t('description')}</p>
         <BranchServicesPanel key={branchId} branchId={branchId} />
       </section>
-      <ResourcesPanel key={branchId} branchId={branchId} />
-      <HoursPanel key={`hours-${branchId}`} branchId={branchId} />
-      <SkillsPanel key={`skills-${branchId}`} branchId={branchId} />
+      <div id="booking-setup-resources" tabIndex={-1}>
+        <ResourcesPanel key={branchId} branchId={branchId} />
+      </div>
+      <div id="booking-setup-hours" tabIndex={-1}>
+        <HoursPanel key={`hours-${branchId}`} branchId={branchId} />
+      </div>
+      <div id="booking-setup-skills" tabIndex={-1}>
+        <SkillsPanel key={`skills-${branchId}`} branchId={branchId} />
+      </div>
       {isAll ? <TemplatesCard /> : null}
     </div>
   );

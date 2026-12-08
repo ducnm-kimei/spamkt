@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  bookingSetupChecklistSchema,
   inventorySettingsSchema,
   stockBalancePageSchema,
   stockDocumentPageSchema,
@@ -844,6 +845,28 @@ describe('ui-shots settings fixture', () => {
     });
   });
 
+  it('returns a schema-valid checklist for each requested branch', () => {
+    const basic = {
+      id: '0199f000-0000-7000-8000-00000000c511',
+      name: 'Chăm sóc da cơ bản',
+    };
+    const consultation = {
+      id: '0199f000-0000-7000-8000-00000000c512',
+      name: 'Tư vấn da chuyên sâu',
+    };
+    for (const branchId of [firstId, '0199f000-0000-7000-8000-00000000c502']) {
+      const result = settingsFixture(branchPath(branchId, 'booking-settings/checklist'), 'GET');
+      expect(result?.status).toBe(200);
+      const checklist = bookingSetupChecklistSchema.parse(result?.body);
+      expect(checklist.branchId).toBe(branchId);
+      expect(checklist.items).toEqual([
+        { code: 'no_resource', resourceKind: 'bed', services: [basic] },
+        { code: 'no_performer', resourceKind: null, services: [basic] },
+        { code: 'no_shift', resourceKind: null, services: [consultation] },
+      ]);
+    }
+  });
+
   it('returns services with archived and doctor-required cases and three active staff entries', () => {
     const services = settingsFixture('/api/services?includeArchived=true', 'GET');
     const skills = settingsFixture(branchPath(firstId, 'staff-skills'), 'GET');
@@ -881,6 +904,7 @@ describe('ui-shots settings fixture', () => {
   it.each([
     ['/api/tenant/booking', 'PATCH'],
     [branchPath(firstId, 'booking-settings'), 'PUT'],
+    [branchPath(firstId, 'booking-settings/checklist'), 'POST'],
     ['/api/services', 'POST'],
     ['/api/inventory/services', 'POST'],
     ['/api/inventory/services/0199f000-0000-7000-8000-00000000c511/norms', 'PUT'],
@@ -900,6 +924,7 @@ describe('ui-shots settings fixture', () => {
     expect(SETTINGS_FIXTURE_PATTERNS).toEqual([
       '**/api/tenant/booking',
       '**/api/branches/*/booking-settings',
+      '**/api/branches/*/booking-settings/checklist',
       '**/api/branches/*/staff-skills',
       '**/api/services**',
       '**/api/branches/*/services',

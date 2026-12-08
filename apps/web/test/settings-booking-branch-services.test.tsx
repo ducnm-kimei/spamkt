@@ -267,12 +267,14 @@ describe('branch booking services', () => {
     expect(
       calls.filter(({ path }) => !['/me', '/tenant'].includes(path)).map(({ path }) => path),
     ).toEqual([
+      `/branches/${uid(2)}/booking-settings/checklist`,
       branch2,
       `/branches/${uid(2)}/resources`,
       `/branches/${uid(2)}/booking-settings`,
       `/branches/${uid(2)}/staff-skills`,
       putPath,
       branch2,
+      `/branches/${uid(2)}/booking-settings/checklist`,
     ]);
   });
 
