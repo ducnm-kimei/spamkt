@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { type Tx, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
+import { BrandingStorage } from '../../platform/storage/branding-storage.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { effectiveOf, requireAllScope, requireAny } from '../booking/booking-access.js';
@@ -25,15 +26,19 @@ const accessOf = (
   actor: Actor,
   p: shared.EffectivePermissions,
   access?: ScopeAccess,
-): ScopeAccess => ({
+): ScopeAccess & { tenantId: string } => ({
   ...access,
+  tenantId: actor.tenantId,
   userId: actor.userId,
   scope: shared.scopeOf(p, 'portal.settings'),
 });
 
 @Injectable()
 export class PortalSettingsService {
-  constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
+  constructor(
+    @Inject(AuditWriter) private readonly audit: AuditWriter,
+    @Inject(BrandingStorage) private readonly storage: BrandingStorage,
+  ) {}
 
   private async defaults(tx: Tx): Promise<repo.SettingsRow> {
     const { rows } = await tx.execute<{ name: string }>(sql`SELECT name FROM tenants
@@ -58,13 +63,23 @@ export class PortalSettingsService {
 
   private async view(
     tx: Tx,
-    access: ScopeAccess,
+    access: ScopeAccess & { tenantId: string },
     warnings: shared.PortalSettingsView['warnings'] = [],
   ) {
     const row = (await repo.findSettings(tx, false)) ?? (await this.defaults(tx));
-    const settings = shared.portalSettingsSchema
-      .strip()
-      .parse({ ...row, logoUrl: null, coverUrl: null });
+    const readUrl = async (key: string | null) => {
+      if (!key || !this.storage.available) return null;
+      try {
+        return await this.storage.createPortalReadUrl(access.tenantId, key);
+      } catch {
+        return null;
+      }
+    };
+    const settings = shared.portalSettingsSchema.strip().parse({
+      ...row,
+      logoUrl: await readUrl(row.logoKey),
+      coverUrl: await readUrl(row.coverKey),
+    });
     const services = (await repo.listServices(tx)).map((service) =>
       shared.portalServicePublicationSchema.strip().parse(service),
     );

@@ -100,6 +100,25 @@ const pwOf = new Map<string, string>();
 
 export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /portal-settings': { kind: 'none' },
+  'POST /portal-settings/asset-uploads': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ kind: 'logo', contentType: 'image/png' }),
+  },
+  'POST /portal-settings/assets': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ kind: 'logo', uploadKey: 'x', version: 1 }),
+    ok: 400,
+    okCode: 'PORTAL_ASSET_INVALID',
+  },
+  'POST /portal-settings/assets/remove': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ kind: 'logo', version: 1 }),
+    ok: 409,
+    okCode: 'PORTAL_SETTINGS_NOT_SAVED',
+  },
   'PUT /portal-settings': {
     kind: 'none',
     scopeAll: true,

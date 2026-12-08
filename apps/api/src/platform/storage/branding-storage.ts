@@ -16,13 +16,14 @@ import {
   HeadBucketCommand,
   HeadObjectCommand,
   GetObjectCommand,
+  PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
 import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { type AppLogger, LOG } from '@spamkt/logger';
-import { LOGO_CONTENT_TYPES } from '@spamkt/shared';
+import { LOGO_CONTENT_TYPES, PORTAL_ASSET_MAX_BYTES, type PortalAssetKind } from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
 import { API_CONFIG, type ApiConfig, type ApiStorageConfig } from '../config/config.module.js';
 import { AppException } from '../errors/problem.filter.js';
@@ -66,6 +67,11 @@ function brandingPrefix(tenantId: string): string {
   if (!UUID.test(id)) throw new BrandingKeyError();
   return `tenants/${id}/branding/`;
 }
+const portalPrefix = (tenantId: string) => {
+  if (tenantId.length !== 36) throw new BrandingKeyError();
+  return brandingPrefix(tenantId).replace(/branding\/$/, 'portal/');
+};
+const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' } as const;
 
 /** Detects png/jpeg/webp from the first bytes (16 are enough); undefined for anything else. */
 export function detectLogoContentType(prefix: Uint8Array): LogoContentType | undefined {
@@ -101,6 +107,142 @@ export class BrandingStorage {
   /** True when STORAGE_* is configured. */
   get available(): boolean {
     return this.config !== undefined;
+  }
+
+  assertPortalUploadKey(tenantId: string, key: string): void {
+    const prefix = `${portalPrefix(tenantId)}uploads/`;
+    const suffix = key.slice(prefix.length);
+    if (!key.startsWith(prefix) || suffix.length !== 36 || !UUID.test(suffix))
+      throw new BrandingKeyError();
+  }
+
+  assertPortalAssetKey(tenantId: string, key: string): void {
+    const prefix = portalPrefix(tenantId);
+    const match = /^([0-9a-f-]{36})\.(png|jpg|webp)$/.exec(key.slice(prefix.length));
+    if (
+      !key.startsWith(prefix) ||
+      !match ||
+      match[0] !== key.slice(prefix.length) ||
+      !UUID.test(match[1]!)
+    )
+      throw new BrandingKeyError();
+  }
+
+  async createPortalUpload(tenantId: string, kind: PortalAssetKind, contentType: LogoContentType) {
+    const key = `${portalPrefix(tenantId)}uploads/${uuidv7()}`;
+    const config = this.require();
+    if (!LOGO_CONTENT_TYPES.includes(contentType)) throw new BrandingContentTypeError();
+    await this.ensureDevBucket();
+    try {
+      const post = await createPresignedPost(this.signingClient(config), {
+        Bucket: config.bucket,
+        Key: key,
+        Expires: UPLOAD_EXPIRY_SECONDS,
+        Fields: { 'Content-Type': contentType },
+        Conditions: [['content-length-range', 1, PORTAL_ASSET_MAX_BYTES[kind]]],
+      });
+      return {
+        ...post,
+        uploadKey: key,
+        expiresAt: new Date(Date.now() + UPLOAD_EXPIRY_SECONDS * 1000).toISOString(),
+      };
+    } catch (error) {
+      throw this.fail(error);
+    }
+  }
+
+  async readPortalUpload(
+    tenantId: string,
+    key: string,
+    maxBytes: number,
+  ): Promise<Uint8Array | 'too_large' | undefined> {
+    this.assertPortalUploadKey(tenantId, key);
+    const config = this.require();
+    await this.ensureDevBucket();
+    try {
+      const input = { Bucket: config.bucket, Key: key };
+      const head = await this.internalClient(config).send(new HeadObjectCommand(input));
+      if (!head.ContentLength || head.ContentLength > maxBytes) return 'too_large';
+      const got = await this.internalClient(config).send(new GetObjectCommand(input));
+      // The slot remains client-writable; HEAD is only an early check, not a guarantee about GET.
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      for await (const chunk of got.Body as AsyncIterable<Uint8Array>) {
+        size += chunk.byteLength;
+        if (size > maxBytes) {
+          (got.Body as { destroy?: () => void }).destroy?.();
+          return 'too_large';
+        }
+        chunks.push(chunk);
+      }
+      return size === 0 ? 'too_large' : Buffer.concat(chunks);
+    } catch (error) {
+      if (statusOf(error) === 404 || nameOf(error) === 'NoSuchKey') return undefined;
+      throw this.fail(error);
+    }
+  }
+
+  async putPortalAsset(
+    tenantId: string,
+    bytes: Uint8Array,
+    type: LogoContentType,
+  ): Promise<string> {
+    const key = `${portalPrefix(tenantId)}${uuidv7()}.${extension[type]}`;
+    const config = this.require();
+    await this.ensureDevBucket();
+    try {
+      await this.internalClient(config).send(
+        new PutObjectCommand({
+          Bucket: config.bucket,
+          Key: key,
+          Body: bytes,
+          ContentType: type,
+        }),
+      );
+      return key;
+    } catch (error) {
+      throw this.fail(error);
+    }
+  }
+
+  async createPortalReadUrl(tenantId: string, key: string): Promise<string> {
+    this.assertPortalAssetKey(tenantId, key);
+    const config = this.require();
+    const type = key.endsWith('.png')
+      ? 'image/png'
+      : key.endsWith('.jpg')
+        ? 'image/jpeg'
+        : 'image/webp';
+    try {
+      return await getSignedUrl(
+        this.signingClient(config),
+        new GetObjectCommand({
+          Bucket: config.bucket,
+          Key: key,
+          ResponseContentType: type,
+          ResponseContentDisposition: 'attachment; filename="brand"',
+        }),
+        { expiresIn: 3600 },
+      );
+    } catch (error) {
+      throw this.fail(error);
+    }
+  }
+
+  async deletePortalObject(tenantId: string, key: string): Promise<void> {
+    try {
+      try {
+        this.assertPortalAssetKey(tenantId, key);
+      } catch {
+        this.assertPortalUploadKey(tenantId, key);
+      }
+      const config = this.require();
+      await this.internalClient(config).send(
+        new DeleteObjectCommand({ Bucket: config.bucket, Key: key }),
+      );
+    } catch (error) {
+      if (!(error instanceof BrandingKeyError)) this.fail(error);
+    }
   }
 
   /** A fresh server-chosen key for a verified logo (never client-writable). */
