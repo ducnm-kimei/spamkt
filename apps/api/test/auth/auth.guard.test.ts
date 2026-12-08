@@ -586,6 +586,10 @@ describe('route access metadata', () => {
             ? { 'POST /dev/push/subscribe': 'public', 'POST /dev/push/test': 'public' }
             : {};
         expect(access).toEqual({
+          'GET /portal-settings': 'permission:portal.settings',
+          'PUT /portal-settings': 'permission:portal.settings',
+          'PUT /portal-settings/branches/:branchId': 'permission:portal.settings',
+          'PUT /portal-settings/services/:serviceId': 'permission:portal.settings',
           'GET /healthz': 'public',
           'GET /readyz': 'public',
           'GET /permissions': 'permission:role.manage', // S1-14b

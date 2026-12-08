@@ -12,6 +12,7 @@ import {
   type Permission,
   PLAN_FEATURE_CAMPAIGN,
   PLAN_FEATURE_INVENTORY,
+  PLAN_FEATURE_CUSTOMER_APP,
   type RoleGrants,
   type SystemRoleKey,
 } from '@spamkt/shared';
@@ -139,7 +140,7 @@ export const branchOf = (t: TenantWorld, loc: Loc): string | null =>
 
 async function tenantWorld(label: string, bindHost: (host: string, tenantId: string) => void) {
   const planId = await createTestPlan(50, 500, {
-    features: [PLAN_FEATURE_CAMPAIGN, PLAN_FEATURE_INVENTORY],
+    features: [PLAN_FEATURE_CAMPAIGN, PLAN_FEATURE_INVENTORY, PLAN_FEATURE_CUSTOMER_APP],
   });
   const provisioned = await createProvisionedTenant({ planId, name: `Spa ${label}` });
   const tenantId = provisioned.tenantId;
