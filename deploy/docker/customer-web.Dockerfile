@@ -38,10 +38,7 @@ COPY packages packages
 COPY apps/customer-web apps/customer-web
 # The generator imports isDirectRun; Next's checkJs typecheck resolves it during the build.
 COPY apps/web/tooling/check-tokens.mjs apps/web/tooling/check-tokens.mjs
-# Next's build cache survives between image builds (machine-wide BuildKit cache, one writer at a time):
-# only what changed is compiled again. It is a mount, so it is never part of an image layer.
-RUN --mount=type=cache,id=spamkt-customer-web-next,sharing=locked,target=/app/apps/customer-web/.next/cache \
-    for dir in packages/*/; do npm run build --workspace "$dir" || exit 1; done \
+RUN for dir in packages/*/; do npm run build --workspace "$dir" || exit 1; done \
   && npm run build --workspace @spamkt/customer-web \
   && mkdir -p apps/customer-web/public
 

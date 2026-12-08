@@ -306,8 +306,10 @@ remove_clone() {
   done
   echo "FAIL: cannot remove $WT"; return 1
 }
-# build-images tags runtime images per project (sprint tier): drop them, the tools image stays.
-drop_runtime_images() { local i; for i in api web zalo-gateway; do docker rmi -f "$PROJECT-$i:runtime" >/dev/null 2>&1; done; return 0; }
+# build-images and smoke-zalo (compose.e2e-runtime.yaml) tag runtime images per project, smoke-zalo --e2e also the
+# dev-image worker-src (sprint tier): drop them, the tools image stays.
+drop_runtime_images() { local i; for i in api web customer-web zalo-gateway; do docker rmi -f "$PROJECT-$i:runtime" >/dev/null 2>&1; done
+  docker rmi -f "$PROJECT-worker-src" >/dev/null 2>&1; return 0; }
 # CPU split of the sprint gate (scripts/cpuset-guard.sh, owner decision 02/12/2026): started below once this run holds
 # the CI lock, stopped here on any exit, then every container it pinned (the cook2 lanes) gets every CPU back.
 CPUSET_PID=""; CPUSET_SH="$OUT/cpuset-guard.sh"

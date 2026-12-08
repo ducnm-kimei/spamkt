@@ -356,7 +356,8 @@ build-images: ## Build the production (runtime) images of api, web, customer-web
 	  docker build -f deploy/docker/$$app.Dockerfile --target runtime -t $(PROJECT)-$$app:runtime . || exit 1; \
 	done
 
-# Full-stack Zalo smoke (S2-21d), DEV ONLY, never real Zalo (invariant 10): the dev stack + the
+# Full-stack Zalo smoke (S2-21d), DEV ONLY, never real Zalo (invariant 10): the stack on the built runtime
+# images (compose.e2e-runtime.yaml; SMOKE_STACK=dev for the dev images) + the
 # gateway in DB mode with the file-driven fake SDK, then a fresh tenant through the real HTTP API
 # (connect -> QR -> connected -> inbound -> reply -> sent). Refused on project `spamkt`; exit codes in
 # scripts/smoke-zalo.sh. Removes the fake-mode gateway afterwards; leaves the stack up (make down).
