@@ -1,9 +1,58 @@
 import sharp from 'sharp';
 import { expect, it } from 'vitest';
+import { PORTAL_ASSET_MAX_BYTES } from '@spamkt/shared';
 import { checkPortalImage } from '../../src/modules/portal/portal-image.js';
 
 const image = (width: number, height: number) =>
   sharp({ create: { width, height, channels: 3, background: '#b6457f' } });
+
+const noise = (width: number, height: number, palette = false) => {
+  let seed = 123456789;
+  const randomByte = () => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return seed & 255;
+  };
+  const colors = Buffer.from(Array.from({ length: 256 * 3 }, randomByte));
+  const pixels = Buffer.alloc(width * height * 3);
+  for (let i = 0; i < pixels.length; i += 3) {
+    const color = randomByte() * 3;
+    for (let channel = 0; channel < 3; channel += 1)
+      pixels[i + channel] = palette ? colors[color + channel]! : randomByte();
+  }
+  return sharp(pixels, { raw: { width, height, channels: 3 } });
+};
+
+it('keeps a palette PNG cover that grows past the cap on truecolor encoding', async () => {
+  const width = 2048;
+  const height = 1024;
+  const cap = PORTAL_ASSET_MAX_BYTES.cover;
+  const input = await noise(width, height, true).png({ palette: true }).toBuffer();
+  expect(input.byteLength).toBeLessThanOrEqual(cap);
+  expect((await sharp(input).rotate().png().toBuffer()).byteLength).toBeGreaterThan(cap);
+  const checked = await checkPortalImage('cover', input);
+  expect(checked).not.toBeNull();
+  expect(checked!.type).toBe('image/png');
+  expect(checked!.bytes.byteLength).toBeLessThanOrEqual(cap);
+  expect(await sharp(checked!.bytes).metadata()).toMatchObject({ width, height });
+}, 30_000);
+
+it('keeps a low-quality JPEG cover that grows past the cap at quality 90', async () => {
+  const width = 4096;
+  const height = 3072;
+  const cap = PORTAL_ASSET_MAX_BYTES.cover;
+  const input = await noise(width, height).jpeg({ quality: 20 }).toBuffer();
+  expect(input.byteLength).toBeLessThanOrEqual(cap);
+  expect((await sharp(input).rotate().jpeg({ quality: 90 }).toBuffer()).byteLength).toBeGreaterThan(
+    cap,
+  );
+  const checked = await checkPortalImage('cover', input);
+  expect(checked).not.toBeNull();
+  expect(checked!.type).toBe('image/jpeg');
+  expect(checked!.bytes.byteLength).toBeLessThanOrEqual(cap);
+  expect(await sharp(checked!.bytes).metadata()).toMatchObject({ width, height });
+}, 30_000);
 
 it.each([
   ['png', 512],
