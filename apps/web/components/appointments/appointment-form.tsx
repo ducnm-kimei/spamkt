@@ -467,7 +467,14 @@ export function AppointmentForm({
                     : null}
                   {!grid.isFetching && grid.isSuccess && !slots.some(({ free }) => free) ? (
                     <p role="status" className="text-sm text-ink-muted">
-                      {grid.data.reason ? t(`noSlotReason.${grid.data.reason}`) : detail('noSlot')}
+                      {!grid.data.reason
+                        ? detail('noSlot')
+                        : performerUserId &&
+                            (grid.data.reason === 'no_performer' ||
+                              grid.data.reason === 'no_shift' ||
+                              grid.data.reason === 'fully_booked')
+                          ? t(`noSlotReasonPerformer.${grid.data.reason}`)
+                          : t(`noSlotReason.${grid.data.reason}`)}
                     </p>
                   ) : null}
                   <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">

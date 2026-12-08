@@ -356,6 +356,11 @@
         "no_performer": "Chưa có người làm được gán kỹ năng cho dịch vụ này tại cơ sở.",
         "no_shift": "Chưa xếp ca phù hợp cho người làm trong ngày này (cơ sở đang đặt lịch theo ca).",
         "fully_booked": "Đã kín lịch trong ngày này. Hãy chọn ngày khác."
+      },
+      "noSlotReasonPerformer": {
+        "no_performer": "Người làm đã chọn không làm được dịch vụ này. Hãy chọn người khác.",
+        "no_shift": "Người làm đã chọn chưa có ca phù hợp trong ngày này. Hãy chọn người khác hoặc ngày khác.",
+        "fully_booked": "Người làm đã chọn đã kín lịch trong ngày này. Hãy chọn người khác hoặc ngày khác."
       }
     },
     "detail": {

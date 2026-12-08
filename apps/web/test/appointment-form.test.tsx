@@ -420,17 +420,23 @@ it('accepts a response without reason or performers and lists performers from th
   expect(screen.queryByText(genericNoSlot)).toBeNull();
 });
 
-it('explains the reason of the query filtered by the chosen performer', async () => {
+it.each([
+  ['no_performer', 'Người làm đã chọn không làm được dịch vụ này. Hãy chọn người khác.'],
+  [
+    'no_shift',
+    'Người làm đã chọn chưa có ca phù hợp trong ngày này. Hãy chọn người khác hoặc ngày khác.',
+  ],
+  [
+    'fully_booked',
+    'Người làm đã chọn đã kín lịch trong ngày này. Hãy chọn người khác hoặc ngày khác.',
+  ],
+])('explains %s as being about the chosen performer', async (reason, message) => {
   await showAvailability((call) =>
     new URLSearchParams(call.search).has('performerUserId')
-      ? { slots: [], reason: 'no_shift', performers: [lan] }
+      ? { slots: [], reason, performers: [lan] }
       : { slots: [slot], reason: null, performers: [lan] },
   );
   await screen.findByRole('option', { name: 'Lan' });
   change('Người làm', performerId);
-  expect(
-    await screen.findByText(
-      'Chưa xếp ca phù hợp cho người làm trong ngày này (cơ sở đang đặt lịch theo ca).',
-    ),
-  ).toBeTruthy();
+  expect(await screen.findByText(message)).toBeTruthy();
 });
