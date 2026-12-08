@@ -3,6 +3,7 @@ import { PORTAL_SETTINGS_FIELDS, type PortalSettings } from '@spamkt/shared';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PortalSettingsPage } from '../components/settings/portal/portal-settings-page';
+import { brandColors } from '../lib/generated/brand-colors';
 import { buildSettingsBody, hasChanges } from '../lib/portal/settings';
 import {
   json,
@@ -21,7 +22,7 @@ const settings: PortalSettings = {
   enabled: false,
   displayName: 'Spa Hoa Mai',
   intro: null,
-  primaryColor: '#126b57',
+  primaryColor: brandColors.light.brand,
   showPrices: false,
   visitReminderText: null,
   senderChannelAccountId: uid(40),
@@ -79,14 +80,16 @@ describe('brand form', () => {
     fireEvent.change(await screen.findByLabelText('Tên hiển thị'), {
       target: { value: 'Spa Mới' },
     });
-    fireEvent.change(screen.getByLabelText('Mã màu'), { target: { value: '#AABBCC' } });
+    fireEvent.change(screen.getByLabelText('Mã màu'), {
+      target: { value: brandColors.dark.brand.toUpperCase() },
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Lưu thay đổi' }));
     await waitFor(() =>
       expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({
         ...Object.fromEntries(PORTAL_SETTINGS_FIELDS.map((key) => [key, settings[key]])),
         version: 3,
         displayName: 'Spa Mới',
-        primaryColor: '#aabbcc',
+        primaryColor: brandColors.dark.brand,
       }),
     );
   });
@@ -126,13 +129,19 @@ describe('brand form', () => {
     setup(() =>
       json({
         ...view,
-        settings: { ...settings, primaryColor: '#665500', version: 4 },
+        settings: { ...settings, primaryColor: brandColors.light.brand, version: 4 },
         warnings: ['PRIMARY_COLOR_DARKENED'],
       }),
     );
-    fireEvent.change(await screen.findByLabelText('Mã màu'), { target: { value: '#ffff00' } });
+    fireEvent.change(await screen.findByLabelText('Mã màu'), {
+      target: { value: brandColors.light.surface },
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Lưu thay đổi' }));
-    expect(await screen.findByText(/Màu đã được làm tối.*#665500/)).toBeTruthy();
+    expect(
+      await screen.findByText(
+        `Màu đã được làm tối thành ${brandColors.light.brand} để chữ dễ đọc.`,
+      ),
+    ).toBeTruthy();
   });
 
   it.each([

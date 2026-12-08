@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PortalSettingsPage } from '../components/settings/portal/portal-settings-page';
 import { SettingsFrame } from '../components/settings/settings-frame';
 import { ME_QUERY_KEY, type Me } from '../lib/auth/use-me';
+import { brandColors } from '../lib/generated/brand-colors';
 import { json, managerMe, mockApi, ownerMe, problem, renderScreen } from './helpers/api-harness';
 
 const ALL = { all: true, branchIds: [], assigned: false, own: false };
@@ -22,7 +23,7 @@ const view = {
     enabled: false,
     displayName: 'Spa Hoa Mai',
     intro: null,
-    primaryColor: '#126b57',
+    primaryColor: brandColors.light.brand,
     showPrices: false,
     visitReminderText: null,
     senderChannelAccountId: null,
