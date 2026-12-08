@@ -133,6 +133,27 @@
       },
       "AppointmentAvailabilityDto": {
         "properties": {
+          "performers": {
+            "items": {
+              "$ref": "#/components/schemas/AppointmentAvailabilityStaffDto"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "enum": [
+              "date_out_of_range",
+              "no_opening_hours",
+              "branch_closed",
+              "service_exceeds_hours",
+              "no_resource",
+              "no_doctor",
+              "no_performer",
+              "no_shift",
+              "fully_booked"
+            ],
+            "nullable": true,
+            "type": "string"
+          },
           "slots": {
             "items": {
               "$ref": "#/components/schemas/AppointmentAvailabilitySlotDto"
@@ -140,7 +161,7 @@
             "type": "array"
           }
         },
-        "required": ["slots"],
+        "required": ["slots", "reason", "performers"],
         "type": "object"
       },
       "AppointmentAvailabilityPerformerDto": {
@@ -180,6 +201,19 @@
           }
         },
         "required": ["startsAt", "endsAt", "free", "performers"],
+        "type": "object"
+      },
+      "AppointmentAvailabilityStaffDto": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["userId", "name"],
         "type": "object"
       },
       "AppointmentDetailDto": {

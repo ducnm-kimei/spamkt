@@ -1,10 +1,20 @@
 // Internal service: callers must resolve branch scope/token authorization before calling.
 import { Injectable } from '@nestjs/common';
-import { computeAvailableSlots, evaluateSlot, maskPhonesInText, type Slot } from '@spamkt/shared';
+import {
+  computeAvailableSlots,
+  evaluateSlot,
+  explainNoSlots,
+  maskPhonesInText,
+  type Slot,
+} from '@spamkt/shared';
 import { inArray } from 'drizzle-orm';
 import { users } from '../../db/schema/index.js';
 import { type Tx, withTenant } from '../../platform/db/index.js';
-import { loadAvailabilityInput, type AvailabilityParams } from './availability.repository.js';
+import {
+  loadAvailabilityInput,
+  loadEligiblePerformers,
+  type AvailabilityParams,
+} from './availability.repository.js';
 
 export { loadAvailabilityInput } from './availability.repository.js';
 
@@ -30,9 +40,19 @@ export class AvailabilityService {
     });
     const freeStarts = new Set(slots.map(({ startsAt }) => startsAt));
     const preferredPerformerId = input.preferredPerformerId;
+    // The loader skips performers when the required resource is missing; staff still see them.
+    const eligible =
+      input.service.resourceKind !== null && input.resources.length === 0
+        ? await loadEligiblePerformers(
+            tx,
+            params.branchId,
+            params.serviceId,
+            input.service.requiresDoctor,
+          )
+        : input.performers;
     const performers = preferredPerformerId
-      ? input.performers.filter(({ userId }) => userId === preferredPerformerId)
-      : input.performers;
+      ? eligible.filter(({ userId }) => userId === preferredPerformerId)
+      : eligible;
     const performerIds = performers.map(({ userId }) => userId);
     const names = performerIds.length
       ? await tx
@@ -41,7 +61,7 @@ export class AvailabilityService {
           .where(inArray(users.id, performerIds))
       : [];
     const nameById = new Map(names.map(({ userId, name }) => [userId, maskPhonesInText(name)]));
-    return candidates.map((slot) => ({
+    const staffSlots = candidates.map((slot) => ({
       startsAt: new Date(slot.startsAt).toISOString(),
       endsAt: new Date(slot.endsAt).toISOString(),
       free: freeStarts.has(slot.startsAt),
@@ -62,5 +82,12 @@ export class AvailabilityService {
           ) !== null,
       })),
     }));
+    return {
+      slots: staffSlots,
+      reason: staffSlots.some(({ free }) => free)
+        ? null
+        : explainNoSlots({ ...input, minLeadMinutes: 0 }),
+      performers: performers.map(({ userId }) => ({ userId, name: nameById.get(userId) ?? '' })),
+    };
   }
 }

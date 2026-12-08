@@ -178,6 +178,19 @@ export interface components {
       performerAckAt: string;
     };
     AppointmentAvailabilityDto: {
+      performers: components['schemas']['AppointmentAvailabilityStaffDto'][];
+      /** @enum {string|null} */
+      reason:
+        | 'date_out_of_range'
+        | 'no_opening_hours'
+        | 'branch_closed'
+        | 'service_exceeds_hours'
+        | 'no_resource'
+        | 'no_doctor'
+        | 'no_performer'
+        | 'no_shift'
+        | 'fully_booked'
+        | null;
       slots: components['schemas']['AppointmentAvailabilitySlotDto'][];
     };
     AppointmentAvailabilityPerformerDto: {
@@ -193,6 +206,11 @@ export interface components {
       performers: components['schemas']['AppointmentAvailabilityPerformerDto'][];
       /** Format: date-time */
       startsAt: string;
+    };
+    AppointmentAvailabilityStaffDto: {
+      name: string;
+      /** Format: uuid */
+      userId: string;
     };
     AppointmentDetailDto: {
       /** @description Actions allowed for the current caller. */

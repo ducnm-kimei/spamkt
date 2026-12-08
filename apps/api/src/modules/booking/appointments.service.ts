@@ -317,9 +317,7 @@ export class AppointmentsService {
           : { excludeAppointmentId: parsed.data.excludeAppointmentId }),
       };
       const slots = await this.availabilityService.getAvailableSlots(tx, params);
-      return {
-        slots: await this.availabilityService.getStaffAvailability(tx, params, slots),
-      };
+      return this.availabilityService.getStaffAvailability(tx, params, slots);
     });
   }
 

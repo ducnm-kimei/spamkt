@@ -25,6 +25,28 @@ const rowsOf = async <T>(tx: Tx, query: SQL) =>
   (await tx.execute<T & Record<string, unknown>>(query)).rows;
 const TIME_ZONE = 'Asia/Ho_Chi_Minh';
 
+/** Active performers of the branch who may do the service; the caller has validated both ids. */
+export function loadEligiblePerformers(
+  tx: Tx,
+  branchId: string,
+  serviceId: string,
+  requiresDoctor: boolean,
+) {
+  return rowsOf<AvailabilityInput['performers'][number]>(
+    tx,
+    sql`SELECT
+    p.user_id::text AS "userId", p.is_doctor AS "isDoctor"
+    FROM branch_performers p JOIN users u ON u.id = p.user_id
+    WHERE p.branch_id = ${branchId}::uuid AND p.status = 'active' AND u.status = 'active'
+      AND (NOT ${requiresDoctor}::boolean OR p.is_doctor)
+      AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.user_id = p.user_id
+        AND (r.branch_id = p.branch_id OR r.branch_id IS NULL))
+      AND EXISTS (SELECT 1 FROM staff_skills k WHERE k.branch_id = p.branch_id
+        AND k.user_id = p.user_id AND k.service_id = ${serviceId}::uuid)
+    ORDER BY p.user_id`,
+  );
+}
+
 /** Six queries, eight when the branch uses shifts; independent of candidate count. DB clock sampled once per load, never Node time. */
 // After lockFrame, shifts/leave share branch_performers locks with shift.repository.ts:lockPerformers; no new lock needed.
 export async function loadAvailabilityInput(
@@ -117,19 +139,7 @@ export async function loadAvailabilityInput(
     holds: [],
   });
   if (service.resourceKind !== null && resources.length === 0) return empty([]);
-  const performers = await rowsOf<AvailabilityInput['performers'][number]>(
-    tx,
-    sql`SELECT
-    p.user_id::text AS "userId", p.is_doctor AS "isDoctor"
-    FROM branch_performers p JOIN users u ON u.id = p.user_id
-    WHERE p.branch_id = ${branchId}::uuid AND p.status = 'active' AND u.status = 'active'
-      AND (NOT ${service.requiresDoctor}::boolean OR p.is_doctor)
-      AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.user_id = p.user_id
-        AND (r.branch_id = p.branch_id OR r.branch_id IS NULL))
-      AND EXISTS (SELECT 1 FROM staff_skills k WHERE k.branch_id = p.branch_id
-        AND k.user_id = p.user_id AND k.service_id = ${serviceId}::uuid)
-    ORDER BY p.user_id`,
-  );
+  const performers = await loadEligiblePerformers(tx, branchId, serviceId, service.requiresDoctor);
   if (performers.length === 0) return empty(performers);
   const performerIds = sql.param(performers.map((p) => p.userId));
   const resourceIds = sql.param(resources.map((r) => r.id));
