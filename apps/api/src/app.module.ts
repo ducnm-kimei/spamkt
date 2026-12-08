@@ -18,6 +18,7 @@ import { BranchModule } from './modules/branch/branch.module.js';
 import { ChannelModule } from './modules/channel/channel.module.js';
 import { ChatModule } from './modules/chat/chat.module.js';
 import { BookingModule } from './modules/booking/booking.module.js';
+import { PortalModule } from './modules/portal/portal.module.js';
 import { InventoryModule } from './modules/inventory/inventory.module.js';
 import { ShiftModule } from './modules/shift/shift.module.js';
 import { CampaignModule } from './modules/campaign/campaign.module.js';
@@ -116,6 +117,7 @@ export async function createApp(
     ChatModule,
     CustomerModule,
     BookingModule, // S4-05c: service catalogue and per-branch services (booking.settings).
+    PortalModule,
     InventoryModule,
     ShiftModule,
     CampaignModule,

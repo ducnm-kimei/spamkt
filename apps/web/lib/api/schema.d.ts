@@ -3023,6 +3023,54 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/portal-settings': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['getPortalSettings'];
+    put: operations['putPortalSettings'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal-settings/branches/{branchId}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations['putPortalBranch'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal-settings/services/{serviceId}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations['putPortalService'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/public/booking/{token}': {
     parameters: {
       query?: never;
@@ -26622,6 +26670,546 @@ export interface operations {
       503: {
         headers: {
           /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getPortalSettings: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            branches: {
+              /** Format: uuid */
+              branchId: string;
+              name: string;
+              publicPhoneE164: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+              zaloUrl: string | null;
+            }[];
+            services: {
+              category: string | null;
+              name: string;
+              publicDescription: string | null;
+              published: boolean;
+              /** Format: uuid */
+              serviceId: string;
+              sortOrder: number;
+              version: number;
+            }[];
+            settings: {
+              clinicalDefaultNotesVisible: boolean;
+              clinicalDefaultPhotosVisible: boolean;
+              consentTextVersion: string | null;
+              /** Format: uri */
+              coverUrl: string | null;
+              displayName: string;
+              enabled: boolean;
+              intro: string | null;
+              /** Format: uri */
+              logoUrl: string | null;
+              primaryColor: string;
+              /** Format: uuid */
+              senderChannelAccountId: string | null;
+              showPrices: boolean;
+              termsVersion: string | null;
+              version: number;
+              visitReminderText: string | null;
+            };
+            warnings: 'PRIMARY_COLOR_DARKENED'[];
+          };
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or PORTAL_DISABLED. The user lacks the functional permission portal.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  putPortalSettings: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          clinicalDefaultNotesVisible: boolean;
+          clinicalDefaultPhotosVisible: boolean;
+          consentTextVersion: string | null;
+          displayName: string;
+          enabled: boolean;
+          intro: string | null;
+          primaryColor: string;
+          /** Format: uuid */
+          senderChannelAccountId: string | null;
+          showPrices: boolean;
+          termsVersion: string | null;
+          version: number;
+          visitReminderText: string | null;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            branches: {
+              /** Format: uuid */
+              branchId: string;
+              name: string;
+              publicPhoneE164: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+              zaloUrl: string | null;
+            }[];
+            services: {
+              category: string | null;
+              name: string;
+              publicDescription: string | null;
+              published: boolean;
+              /** Format: uuid */
+              serviceId: string;
+              sortOrder: number;
+              version: number;
+            }[];
+            settings: {
+              clinicalDefaultNotesVisible: boolean;
+              clinicalDefaultPhotosVisible: boolean;
+              consentTextVersion: string | null;
+              /** Format: uri */
+              coverUrl: string | null;
+              displayName: string;
+              enabled: boolean;
+              intro: string | null;
+              /** Format: uri */
+              logoUrl: string | null;
+              primaryColor: string;
+              /** Format: uuid */
+              senderChannelAccountId: string | null;
+              showPrices: boolean;
+              termsVersion: string | null;
+              version: number;
+              visitReminderText: string | null;
+            };
+            warnings: 'PRIMARY_COLOR_DARKENED'[];
+          };
+        };
+      };
+      /** @description BAD_REQUEST. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or PORTAL_DISABLED; all scope, owner-only fields. Not a same-origin request (FORBIDDEN). The user lacks the functional permission portal.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND: sender does not exist in this tenant. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description VERSION_CONFLICT. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_SENDER_INVALID. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  putPortalBranch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        branchId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          publicPhone: string | null;
+          published: boolean;
+          sortOrder: number;
+          version: number;
+          zaloUrl: string | null;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            branches: {
+              /** Format: uuid */
+              branchId: string;
+              name: string;
+              publicPhoneE164: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+              zaloUrl: string | null;
+            }[];
+            services: {
+              category: string | null;
+              name: string;
+              publicDescription: string | null;
+              published: boolean;
+              /** Format: uuid */
+              serviceId: string;
+              sortOrder: number;
+              version: number;
+            }[];
+            settings: {
+              clinicalDefaultNotesVisible: boolean;
+              clinicalDefaultPhotosVisible: boolean;
+              consentTextVersion: string | null;
+              /** Format: uri */
+              coverUrl: string | null;
+              displayName: string;
+              enabled: boolean;
+              intro: string | null;
+              /** Format: uri */
+              logoUrl: string | null;
+              primaryColor: string;
+              /** Format: uuid */
+              senderChannelAccountId: string | null;
+              showPrices: boolean;
+              termsVersion: string | null;
+              version: number;
+              visitReminderText: string | null;
+            };
+            warnings: 'PRIMARY_COLOR_DARKENED'[];
+          };
+        };
+      };
+      /** @description BAD_REQUEST. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or PORTAL_DISABLED. Not a same-origin request (FORBIDDEN). The user lacks the functional permission portal.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND: missing, archived or out-of-scope branch. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description VERSION_CONFLICT. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description INVALID_PHONE. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  putPortalService: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        serviceId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          publicDescription?: string | null;
+          published: boolean;
+          sortOrder: number;
+          version: number;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            branches: {
+              /** Format: uuid */
+              branchId: string;
+              name: string;
+              publicPhoneE164: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+              zaloUrl: string | null;
+            }[];
+            services: {
+              category: string | null;
+              name: string;
+              publicDescription: string | null;
+              published: boolean;
+              /** Format: uuid */
+              serviceId: string;
+              sortOrder: number;
+              version: number;
+            }[];
+            settings: {
+              clinicalDefaultNotesVisible: boolean;
+              clinicalDefaultPhotosVisible: boolean;
+              consentTextVersion: string | null;
+              /** Format: uri */
+              coverUrl: string | null;
+              displayName: string;
+              enabled: boolean;
+              intro: string | null;
+              /** Format: uri */
+              logoUrl: string | null;
+              primaryColor: string;
+              /** Format: uuid */
+              senderChannelAccountId: string | null;
+              showPrices: boolean;
+              termsVersion: string | null;
+              version: number;
+              visitReminderText: string | null;
+            };
+            warnings: 'PRIMARY_COLOR_DARKENED'[];
+          };
+        };
+      };
+      /** @description BAD_REQUEST. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or PORTAL_DISABLED; all scope required. Not a same-origin request (FORBIDDEN). The user lacks the functional permission portal.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND: missing or archived service in this tenant. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description VERSION_CONFLICT. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
           'Retry-After'?: number;
           [name: string]: unknown;
         };

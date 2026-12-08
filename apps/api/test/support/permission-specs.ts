@@ -99,6 +99,42 @@ export const PUBLIC_SPECS: Record<string, PublicSpec> = {
 const pwOf = new Map<string, string>();
 
 export const ROUTE_SPECS: Record<string, RouteSpec> = {
+  'GET /portal-settings': { kind: 'none' },
+  'PUT /portal-settings': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({
+      version: 99,
+      enabled: false,
+      displayName: 'Portal',
+      intro: null,
+      primaryColor: '#b6457f',
+      showPrices: false,
+      senderChannelAccountId: null,
+      visitReminderText: null,
+      consentTextVersion: null,
+      termsVersion: null,
+      clinicalDefaultPhotosVisible: true,
+      clinicalDefaultNotesVisible: false,
+    }),
+    ok: 409,
+    okCode: 'VERSION_CONFLICT',
+  },
+  'PUT /portal-settings/branches/:branchId': {
+    kind: 'none',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 0, published: false, publicPhone: null, zaloUrl: null, sortOrder: 0 }),
+    note: 'literal id malformed; four cases: test/portal/portal-settings-http.test.ts',
+  },
+  'PUT /portal-settings/services/:serviceId': {
+    kind: 'none',
+    scopeAll: true,
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 0, published: false, sortOrder: 0 }),
+    note: 'literal id malformed; four cases: test/portal/portal-settings-http.test.ts',
+  },
   'GET /me/today': { kind: 'none', allOf: ['appointment.view', 'shift.view'] },
   'GET /dashboard': { kind: 'none' }, // S5-11b: any signed-in user; cards need their own permission
   'GET /tenant/booking': { kind: 'none' },
