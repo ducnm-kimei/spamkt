@@ -617,6 +617,13 @@
       "when": 1794240000008,
       "tag": "0087_s10_portal_publication",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1794240000009,
+      "tag": "0088_s16_branch_booking_defaults",
+      "breakpoints": true
     }
   ]
 }

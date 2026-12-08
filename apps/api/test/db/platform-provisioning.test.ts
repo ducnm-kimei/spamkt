@@ -130,6 +130,12 @@ const TENANT_TABLES = [
   'rbac_revisions',
   'audit_logs',
   'outbox_events',
+  // Default booking frame of the first branch (S16-02a, migration 0088).
+  'services',
+  'branch_services',
+  'resources',
+  'branch_booking_settings',
+  'branch_opening_hours',
 ] as const;
 
 /** Row count of every table the function touches (and the sessions it must not), for one tenant. */
@@ -245,12 +251,97 @@ describe('provision_tenant: a new tenant', () => {
           `SELECT id, outbox_event_id, actor_kind, actor_id, action, object_type, object_id, before, after FROM audit_logs`,
         ),
         outbox: await q(`SELECT id, event_type, payload FROM outbox_events`),
+        settings: await q(
+          `SELECT branch_id, min_lead_minutes, max_advance_days, slot_step_minutes, use_shifts,
+                  auto_approve, version FROM branch_booking_settings`,
+        ),
+        hours: await q(
+          `SELECT branch_id, weekday, opens_at::text AS opens_at, closes_at::text AS closes_at
+             FROM branch_opening_hours ORDER BY weekday`,
+        ),
+        beds: await q(
+          `SELECT branch_id, name, kind, capacity, status FROM resources ORDER BY name`,
+        ),
+        services: await q(
+          `SELECT sample_key, name, category, description, duration_minutes, cleanup_minutes,
+                  price_vnd, requires_doctor, resource_kind, sort_order, status
+             FROM services ORDER BY sample_key`,
+        ),
+        branchServices: await q(
+          `SELECT s.sample_key, bs.enabled, bs.duration_minutes, bs.cleanup_minutes
+             FROM branch_services bs JOIN services s ON s.id = bs.service_id
+            WHERE bs.branch_id = '${a.branch}' ORDER BY s.sample_key`,
+        ),
+        portal: await q(`SELECT 1 FROM portal_services`),
       };
     });
     expect(state.tenant).toEqual([
       { id: a.tenant, tenant_id: a.tenant, name: a.name, slug: a.slug, status: 'active' },
     ]);
     expect(state.branches).toEqual([{ id: a.branch, name: a.branchName, status: 'active' }]);
+    // The default booking frame of the first branch (B2, B3): never published to the customer app.
+    expect(state.settings).toEqual([
+      {
+        branch_id: a.branch,
+        min_lead_minutes: 60,
+        max_advance_days: 30,
+        slot_step_minutes: 30,
+        use_shifts: false,
+        auto_approve: false,
+        version: 1,
+      },
+    ]);
+    expect(state.hours).toEqual(
+      [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({
+        branch_id: a.branch,
+        weekday,
+        opens_at: '08:00:00',
+        closes_at: '20:00:00',
+      })),
+    );
+    expect(state.beds).toEqual(
+      ['Giường 1', 'Giường 2'].map((name) => ({
+        branch_id: a.branch,
+        name,
+        kind: 'bed',
+        capacity: 1,
+        status: 'active',
+      })),
+    );
+    const sample = {
+      category: 'Mẫu',
+      description: 'Dịch vụ mẫu: sửa hoặc lưu trữ khi không dùng.',
+      cleanup_minutes: 0,
+      price_vnd: null,
+      requires_doctor: false,
+      resource_kind: 'bed',
+      status: 'active',
+    };
+    expect(state.services).toEqual([
+      {
+        ...sample,
+        sample_key: 'facial_basic',
+        name: 'Mẫu - Chăm sóc da cơ bản',
+        duration_minutes: 60,
+        sort_order: 1,
+      },
+      {
+        ...sample,
+        sample_key: 'head_spa',
+        name: 'Mẫu - Gội đầu dưỡng sinh',
+        duration_minutes: 45,
+        sort_order: 2,
+      },
+    ]);
+    expect(state.branchServices).toEqual(
+      ['facial_basic', 'head_spa'].map((sample_key) => ({
+        sample_key,
+        enabled: true,
+        duration_minutes: null,
+        cleanup_minutes: null,
+      })),
+    );
+    expect(state.portal).toEqual([]);
     expect(state.subscription).toEqual([
       { plan_id: planId, branch_quota: 3, user_quota: 10, used_branches: 1, used_users: 1 },
     ]);

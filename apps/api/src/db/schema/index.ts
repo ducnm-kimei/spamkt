@@ -3234,6 +3234,8 @@ export const services = pgTable(
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     // Optimistic lock (S4-05b, migration 0059): UPDATE ... WHERE version = :v (0 rows -> 409).
     version: integer('version').notNull().default(1),
+    // Sample service of the default booking frame (S16-02a, migration 0088); NULL for spa-made services.
+    sampleKey: text('sample_key'),
     ...timestamps(),
   },
   (t) => [
@@ -3248,9 +3250,13 @@ export const services = pgTable(
     check('services_status', sql`${t.status} IN (${inList(BOOKING_CONFIG_STATUSES)})`),
     check('services_archived_at_matches_status', archivedMatchesStatus(t)),
     check('services_version_positive', sql`${t.version} >= 1`),
+    check('services_sample_key_format', sql`${t.sampleKey} ~ '^[a-z][a-z0-9_]{0,39}$'`),
     uniqueIndex('services_name_key')
       .on(t.tenantId, sql`lower(${t.name})`)
       .where(sql`${t.status} = 'active'`),
+    uniqueIndex('services_sample_key')
+      .on(t.tenantId, t.sampleKey)
+      .where(sql`${t.sampleKey} IS NOT NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();
