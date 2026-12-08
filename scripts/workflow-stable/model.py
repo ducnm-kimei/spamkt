@@ -4,6 +4,7 @@
 usage: model.py implement        -> prints: <model> <effort> <max_budget_usd> <timeout_s>
        model.py role <role>        -> prints the model an Agent of that role must use
        model.py tag "<description>" [subagent_type] -> prints the model an Agent call must use, or exits 2 with why
+       model.py oc <haiku|sonnet|opus|orchestrator> -> prints "<provider> <model>" of the OpenCode flows (models.json "opencode")
 Inputs (env): COOK3_COMPLEXITY (low|medium|high, default medium), COOK3_RISK (R0..R3, default R1),
 COOK3_FIX_ROUND (default 0); overrides COOK3_MODEL, COOK3_EFFORT, COOK3_BUDGET_USD (implement only);
 COOK3_MODELS_FILE (tests). Exit 2 on a bad value: never silently picks fable or an unknown model.
@@ -129,6 +130,21 @@ def expected_agent_model(cfg, subagent_type, description, state_complexity=None)
         return None, str(e)
 
 
+def oc_model(cfg, tier):
+    """(provider, model) of the OpenCode flows for a Claude tier (or "orchestrator"). ValueError when unknown."""
+    c = cfg.get("opencode") or {}
+    if tier == "orchestrator":
+        tier = c.get("orchestrator") or "opus"
+    m = (c.get("by_tier") or {}).get(tier)
+    p = c.get("provider")
+    if not m or not p:
+        raise ValueError("models.json opencode: no model for tier %r" % tier)
+    for v in (p, m):
+        if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", v):
+            raise ValueError("models.json opencode: %r is not a provider/model id" % v)
+    return p, m
+
+
 def main():
     args = sys.argv[1:]
     cfg = load()
@@ -145,8 +161,13 @@ def main():
         if err:
             die(err)
         print(m)
+    elif len(args) == 2 and args[0] == "oc":
+        try:
+            print(*oc_model(cfg, args[1]))
+        except ValueError as e:
+            die(str(e))
     else:
-        die("usage: model.py implement | role <role> | tag \"<description>\" [subagent_type]")
+        die("usage: model.py implement | role <role> | tag \"<description>\" [subagent_type] | oc <tier>")
 
 
 if __name__ == "__main__":

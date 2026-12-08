@@ -30,11 +30,17 @@ check "oc_start starts a background run and names the session oc-<epoch>" '[ "$r
 sleep 3
 check "a finished run is idle/done and its session id is read from the events" '[ "$(oc_field "$SHORT" status)" = idle ] && [ "$(oc_field "$SHORT" state)" = done ] && [ "$(oc_field "$SHORT" sessionId)" = ses_testsession1 ]'
 check "the last assistant text ends with the COOK_RESULT line" 'oc_dump "$SHORT" | grep -q "^COOK_RESULT: stopped$"'
-check "model, key and the full-OpenCode marker reach the run (no implementer env, --pure); the prompt is the last argument" 'grep -q -- "-m xingchi/gpt-6.1-sol" "$T/args" && grep -q "PROMPT-TEXT" "$T/args" && grep -q "key=k-test model=gpt-6.1-sol full=1 impl=\$" "$T/args" && grep -q -- "--pure" "$T/args"'
-check "the orchestrator config denies merge and force push and has the reviewer agent on the review model" \
+check "the orchestrator model of models.json, the key and the full-OpenCode marker reach the run (no model or implementer env, --pure); the prompt is the last argument" 'grep -q -- "-m opencode-go/glm-5.3" "$T/args" && grep -q "PROMPT-TEXT" "$T/args" && grep -q "key=k-test model= full=1 impl=\$" "$T/args" && grep -q -- "--pure" "$T/args"'
+check "the orchestrator config denies merge and force push; ws-reviewer is on the opus tier, ws-reviewer-fast on the sonnet tier" \
   'python3 -c "
-import json,sys; c=json.load(open(sys.argv[1])); b=c[\"permission\"][\"bash\"]
-assert b[\"gh pr merge*\"]==\"deny\" and b[\"git push --force*\"]==\"deny\"; assert c[\"agent\"][\"ws-reviewer\"][\"model\"]==\"xingchi/gpt-6.1-sol\"" "$T/cfg"'
+import json,sys; c=json.load(open(sys.argv[1])); b=c[\"permission\"][\"bash\"]; a=c[\"agent\"]
+assert b[\"gh pr merge*\"]==\"deny\" and b[\"git push --force*\"]==\"deny\"
+assert a[\"ws-reviewer\"][\"model\"]==\"opencode-go/glm-5.3\" and a[\"ws-reviewer-fast\"][\"model\"]==\"opencode-go/deepseek-v4.1-flash\"
+assert a[\"ws-reviewer-fast\"][\"permission\"][\"edit\"][\"*\"]==\"deny\"" "$T/cfg"'
+COOK2_OC_MODEL=pinned-x COOK2_OC_PROVIDER=prov-y oc_start "P2"; sleep 1
+check "an owner override pins every role to one model of its provider" \
+  'grep -q -- "-m prov-y/pinned-x" "$T/args" && python3 -c "
+import json,sys; a=json.load(open(sys.argv[1]))[\"agent\"]; assert a[\"ws-reviewer\"][\"model\"]==a[\"ws-reviewer-fast\"][\"model\"]==\"prov-y/pinned-x\"" "$T/cfg"'
 echo '{"type":"error","error":{"data":{"message":"boom k-test leaked"}}}' >> "$DIR/oc/$SHORT.jsonl"
 check "oc_dump masks the API key" '! oc_dump "$SHORT" | grep -q "k-test" && oc_dump "$SHORT" | grep -q "boom \*\*\* leaked"'
 FAKE_SLEEP=30 oc_start "x"; s2=$SHORT; sleep 1; oc_close "$s2"; sleep 1

@@ -425,13 +425,13 @@ workflow-stable-bg: ## make workflow-stable detached from this terminal or tool 
 	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
 	@echo "workflow-stable $(T) started; make cook2-status T=$(T), stop with make cook2-stop T=$(T)"
 
-workflow-stable-oc: ## workflow-stable-bg with OpenCode as the code writer on a third-party API key (sol): Claude brainstorms, plans, verifies, reviews; T=S6 or S6-11, MERGE=owner, OC_MODEL=gpt-6.1-sol
-	@test -n "$(T)" || (echo "usage: make workflow-stable-oc T=S6|S6-11 [MERGE=owner] [OC_MODEL=gpt-6.1-sol]" && exit 1)
-	@COOK2_IMPLEMENTER=opencode COOK2_OC_MODEL="$(or $(OC_MODEL),gpt-6.1-sol)" $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+workflow-stable-oc: ## workflow-stable-bg with OpenCode as the code writer (models by role, models.json "opencode": DeepSeek Flash for sonnet-tier phases, GLM 5.3 for opus-tier): Claude brainstorms, plans, verifies, reviews; T=S6 or S6-11, MERGE=owner, OC_MODEL=<model> + OC_PROVIDER=<provider> to pin one model (owner only)
+	@test -n "$(T)" || (echo "usage: make workflow-stable-oc T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)
+	@COOK2_IMPLEMENTER=opencode $(if $(OC_MODEL),COOK2_OC_MODEL="$(OC_MODEL)" COOK2_OC_PROVIDER="$(or $(OC_PROVIDER),opencode-go)") $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
-workflow-stable-ocfull: ## workflow-stable-bg with OpenCode (sol) in EVERY role (orchestrate, brainstorm, plan, code, review); also what a run falls back to when Claude hits its usage limit if the owner switched make workflow-stable-fallback V=on
-	@test -n "$(T)" || (echo "usage: make workflow-stable-ocfull T=S6|S6-11 [MERGE=owner] [OC_MODEL=gpt-6.1-sol]" && exit 1)
-	@COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode COOK2_OC_MODEL="$(or $(OC_MODEL),gpt-6.1-sol)" $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+workflow-stable-ocfull: ## workflow-stable-bg with OpenCode in EVERY role (models by role, models.json "opencode": GLM 5.3 orchestrates and reviews R3, DeepSeek Flash for sonnet-tier work) (orchestrate, brainstorm, plan, code, review); also what a run falls back to when Claude hits its usage limit if the owner switched make workflow-stable-fallback V=on
+	@test -n "$(T)" || (echo "usage: make workflow-stable-ocfull T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)
+	@COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(OC_MODEL),COOK2_OC_MODEL="$(OC_MODEL)" COOK2_OC_PROVIDER="$(or $(OC_PROVIDER),opencode-go)") $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
 ntfy-listen: ## Phone command channel (ntfy): status, prs, merge/stop/restart/start/pause with a PIN. Needs COOK_NTFY_CMD_URL, COOK_NTFY_URL, COOK_NTFY_PIN in .cook/notify.env
 	@python3 -I scripts/workflow-stable/ntfy-listen.py

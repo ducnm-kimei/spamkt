@@ -118,10 +118,19 @@ run_claude() {
   [ "$rc" -eq 124 ] && echo "claude: TIME LIMIT ${t}s reached"
   cook2_metric "$TASK" "- $CODE claude ${2:-exec}: $started → $(cook2_now), exit $rc, model $m/$e, budget \$$b, $usage"
 }
-# One OpenCode run (third-party API key, model gpt-6.1-sol by default). $1 follow-up text (empty = first attempt), $2 label.
-# The key is loaded from the owner's env file (outside the repo) into this process only; opencode.sh sandboxes the run.
+# One OpenCode run. $1 follow-up text (empty = first attempt), $2 label. The model follows the Claude tier model.py picks for
+# this phase (complexity, risk, fix round), mapped by models.json "opencode" (owner 09/12/2026: sonnet -> DeepSeek Flash,
+# opus -> GLM 5.3 on the owner's OpenCode Go login); COOK2_OC_MODEL (+ COOK2_OC_PROVIDER) overrides it (owner only).
+# The provider's key is read from the owner's OpenCode login (auth.json, outside the repo) or env file into this process
+# only and handed to the sandboxed run (opencode.sh) in a variable, never on a command line.
+oc_auth_key() { # $1 provider -> its API key from the owner's OpenCode login (type "api" only; an OAuth login is not a key)
+  python3 -I -c 'import json,sys
+try: e = json.load(open(sys.argv[1])).get(sys.argv[2]) or {}
+except (OSError, ValueError): e = {}
+print(e.get("key") or "" if e.get("type") == "api" else "")' "${COOK2_OC_AUTH:-$HOME/.local/share/opencode/auth.json}" "$1"
+}
 run_opencode() {
-  local started text m e b t cx fix model sid ocs envf out tokens
+  local started text m e b t cx fix model provider sid ocs envf out tokens
   started=$(cook2_now)
   cx=${COOK3_COMPLEXITY:-$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("complexity") or "")' ".cook2/$COOK2_SPRINT/state.json" 2>/dev/null)}
   cx=${cx:-medium}
@@ -130,16 +139,27 @@ run_opencode() {
     echo "opencode: model.py refused the inputs (see above)"; rc=2; return
   fi
   t=${COOK3_TIMEOUT:-$t}
-  model=${COOK2_OC_MODEL:-$(head -n 1 ".cook2/$COOK2_SPRINT/oc-model" 2>/dev/null)}; model=${model:-gpt-6.1-sol}
+  # an owner override: the environment, else the one the runner recorded (.cook2/<sprint>/oc-model: model, provider)
+  model=${COOK2_OC_MODEL:-$(sed -n 1p ".cook2/$COOK2_SPRINT/oc-model" 2>/dev/null)}
+  provider=${COOK2_OC_PROVIDER:-$(sed -n 2p ".cook2/$COOK2_SPRINT/oc-model" 2>/dev/null)}
+  if [ -n "$model" ]; then
+    provider=${provider:-opencode-go}
+  elif ! read -r provider model < <(python3 "$COOK2_HELPERS/model.py" oc "$m") || [ -z "${model:-}" ]; then
+    echo "opencode: models.json has no OpenCode model for tier $m (see above)"; rc=2; return
+  fi
   envf=${COOK2_OC_ENV:-$HOME/.codex-acc2/env}
-  [ -r "$envf" ] || { echo "opencode: $envf missing (THIRDPARTY_API_KEY=...), not started (see $CLOG)"; rc=78; return; }
   ocs=${COOK2_OC_SCRIPT:-$COOK2_HELPERS/opencode.sh}
   text=$(impl_text "$1")
   sid=$(cat "$W/opencode-$CODE.session" 2>/dev/null)
-  echo "== opencode ${2:-exec} ($started): model $model, timeout ${t}s, complexity $cx, risk ${COOK3_RISK:-R1}, fix round $fix" >> "$CLOG"
+  echo "== opencode ${2:-exec} ($started): model ${provider:+$provider/}$model (tier $m), timeout ${t}s, complexity $cx, risk ${COOK3_RISK:-R1}, fix round $fix" >> "$CLOG"
   out=$(
-    set -a; . "$envf"; set +a
+    if [ -r "$envf" ]; then set -a; . "$envf"; set +a; fi
     export COOK2_OC_MODEL="$model"
+    if [ -n "$provider" ]; then
+      export COOK2_OC_PROVIDER="$provider"
+      OC_PROVIDER_KEY=$(oc_auth_key "$provider")
+      if [ -n "$OC_PROVIDER_KEY" ]; then export OC_PROVIDER_KEY COOK2_OC_KEY_ENV=OC_PROVIDER_KEY; fi
+    fi
     if [ -n "$1" ] && [ -n "$sid" ]; then
       perl -e "alarm $t; exec @ARGV" "$ocs" exec resume "$sid" "$text" < /dev/null 2>&1
     elif [ -n "$1" ]; then
@@ -156,9 +176,9 @@ run_opencode() {
   sid=$(grep -oE '^session id: ses_[A-Za-z0-9]{8,}$' "$CLOG" | tail -1 | awk '{print $3}')
   [ -n "$sid" ] && printf '%s\n' "$sid" > "$W/opencode-$CODE.session"
   tokens=$(grep -iA1 'tokens used' "$CLOG" | tail -1 | tr -dc '0-9')
-  echo "opencode: exit $rc, model $model, tokens ${tokens:-n/a}, session ${sid:-n/a}"
+  echo "opencode: exit $rc, model ${provider:+$provider/}$model, tokens ${tokens:-n/a}, session ${sid:-n/a}"
   [ "$rc" -eq 124 ] && echo "opencode: TIME LIMIT ${t}s reached"
-  cook2_metric "$TASK" "- $CODE opencode ${2:-exec}: $started → $(cook2_now), exit $rc, model $model, tokens ${tokens:-n/a}"
+  cook2_metric "$TASK" "- $CODE opencode ${2:-exec}: $started → $(cook2_now), exit $rc, model ${provider:+$provider/}$model, tokens ${tokens:-n/a}"
 }
 run_impl() { if [ "$IMPL" = opencode ]; then run_opencode "$@"; else run_claude "$@"; fi; }
 tree_sig() { { git status --porcelain; git diff; git ls-files -o --exclude-standard -z | xargs -0 cksum 2>/dev/null; } | cksum; }

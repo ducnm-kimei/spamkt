@@ -64,8 +64,18 @@
   "agent": {
     "ws-reviewer": {
       "mode": "subagent",
-      "description": "Independent reviewer of one PR or diff (fresh context, never the author). Give it the reviewer brief from .claude/agents/<name>.md and the PR number and SHA.",
-      "model": "xingchi/gpt-6.1-sol",
+      "description": "Independent reviewer, opus tier (models.json opencode): review R3 and the pinned reviewers (tenant, zalo, security). Fresh context, never the author. Give it the reviewer brief from .claude/agents/<name>.md and the PR number and SHA.",
+      "model": "opencode-go/glm-5.3",
+      "permission": {
+        "edit": {
+          "*": "deny"
+        }
+      }
+    },
+    "ws-reviewer-fast": {
+      "mode": "subagent",
+      "description": "Independent reviewer, sonnet tier (models.json opencode): review R0-R2, risk assessment, spec check. Fresh context, never the author. Give it the reviewer brief from .claude/agents/<name>.md and the PR number and SHA.",
+      "model": "opencode-go/deepseek-v4.1-flash",
       "permission": {
         "edit": {
           "*": "deny"

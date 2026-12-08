@@ -43,6 +43,16 @@
     "spec": "sonnet",
     "chore": "haiku"
   },
+  "opencode": {
+    "_doc": "OpenCode flows (make workflow-stable-oc / -ocfull), owner decision 09/12/2026: the Claude tier a role resolves to above (implement, roles, pinned_agents) is mapped to an OpenCode model of `provider` (the owner's OpenCode Go login, ~/.local/share/opencode/auth.json): sonnet (and haiku) -> by_tier.sonnet, opus -> by_tier.opus. The orchestrator of full OpenCode uses `orchestrator`; reviewer agents: ws-reviewer-fast = sonnet tier (review R0-R2, risk, spec), ws-reviewer = opus tier (review R3 and the pinned reviewers). COOK2_OC_MODEL (+ COOK2_OC_PROVIDER) overrides every role (owner only).",
+    "provider": "opencode-go",
+    "by_tier": {
+      "haiku": "deepseek-v4.1-flash",
+      "sonnet": "deepseek-v4.1-flash",
+      "opus": "glm-5.3"
+    },
+    "orchestrator": "opus"
+  },
   "pinned_agents": {
     "_doc": "reviewers that guard tenant isolation, scoped permissions, Zalo sessions and security: always opus, never cut (owner 14/11/2026).",
     "tenant-reviewer": "opus",
