@@ -366,3 +366,77 @@ it('shows empty search and appends cursor pages with server-masked phones', asyn
       .map(({ search }) => new URLSearchParams(search).get('cursor')),
   ).toEqual([null, null, 'page-2']);
 });
+
+const lan = { userId: performerId, name: 'Lan' };
+async function showAvailability(respond: (call: Call) => object) {
+  mockApi((call) => (call.path.endsWith('/availability') ? json(respond(call)) : read(call)));
+  show();
+  change('Cơ sở', branchId);
+  await screen.findByRole('option', { name: 'Peel da' });
+  change('Dịch vụ', serviceId);
+}
+
+it.each([
+  ['date_out_of_range', 'Ngày hoặc giờ này đã qua hoặc vượt quá số ngày được đặt trước của cơ sở.'],
+  ['no_opening_hours', 'Cơ sở chưa thiết lập giờ mở cửa.'],
+  ['branch_closed', 'Cơ sở nghỉ ngày này. Hãy chọn ngày khác.'],
+  ['service_exceeds_hours', 'Giờ mở cửa ngày này không đủ cho thời lượng dịch vụ và dọn phòng.'],
+  ['no_resource', 'Cơ sở chưa có phòng, giường hoặc máy đúng loại mà dịch vụ này cần.'],
+  ['no_doctor', 'Chưa có bác sỹ đủ điều kiện làm dịch vụ này tại cơ sở.'],
+  ['no_performer', 'Chưa có người làm được gán kỹ năng cho dịch vụ này tại cơ sở.'],
+  ['no_shift', 'Chưa xếp ca phù hợp cho người làm trong ngày này (cơ sở đang đặt lịch theo ca).'],
+  ['fully_booked', 'Đã kín lịch trong ngày này. Hãy chọn ngày khác.'],
+])('explains why there is no slot for %s', async (reason, message) => {
+  await showAvailability(() => ({ slots: [], reason, performers: [] }));
+  expect(await screen.findByText(message)).toBeTruthy();
+});
+
+it('lists qualified performers even when there is no slot', async () => {
+  await showAvailability(() => ({ slots: [], reason: 'no_shift', performers: [lan] }));
+  expect(await screen.findByRole('option', { name: 'Lan' })).toBeTruthy();
+});
+
+it('explains a fully booked day and keeps the taken times disabled', async () => {
+  await showAvailability(() => ({
+    slots: [{ ...slot, free: false }],
+    reason: 'fully_booked',
+    performers: [lan],
+  }));
+  expect(await screen.findByText('Đã kín lịch trong ngày này. Hãy chọn ngày khác.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: '14:30, đã kín' }).hasAttribute('disabled')).toBe(true);
+});
+
+const genericNoSlot = 'Không có khung giờ phù hợp. Hãy chọn ngày hoặc giờ khác.';
+
+it('falls back to the generic message without a reason', async () => {
+  await showAvailability(() => ({ slots: [], reason: null, performers: [] }));
+  expect(await screen.findByText(genericNoSlot)).toBeTruthy();
+});
+
+it('accepts a response without reason or performers and lists performers from the slots', async () => {
+  await showAvailability(() => ({ slots: [slot] }));
+  await screen.findByRole('button', { name: '14:30' });
+  expect(screen.getByRole('option', { name: 'Lan' })).toBeTruthy();
+  expect(screen.queryByText(genericNoSlot)).toBeNull();
+});
+
+it.each([
+  ['no_performer', 'Người làm đã chọn không làm được dịch vụ này. Hãy chọn người khác.'],
+  [
+    'no_shift',
+    'Người làm đã chọn chưa có ca phù hợp trong ngày này. Hãy chọn người khác hoặc ngày khác.',
+  ],
+  [
+    'fully_booked',
+    'Người làm đã chọn đã kín lịch trong ngày này. Hãy chọn người khác hoặc ngày khác.',
+  ],
+])('explains %s as being about the chosen performer', async (reason, message) => {
+  await showAvailability((call) =>
+    new URLSearchParams(call.search).has('performerUserId')
+      ? { slots: [], reason, performers: [lan] }
+      : { slots: [slot], reason: null, performers: [lan] },
+  );
+  await screen.findByRole('option', { name: 'Lan' });
+  change('Người làm', performerId);
+  expect(await screen.findByText(message)).toBeTruthy();
+});

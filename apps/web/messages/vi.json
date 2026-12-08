@@ -345,7 +345,23 @@
       "pendingNoteOnly": "Với lịch chờ duyệt, bạn có thể sửa ghi chú nội bộ.",
       "reapply": "Áp lại thay đổi?",
       "loadError": "Không tải được dữ liệu.",
-      "retry": "Thử lại"
+      "retry": "Thử lại",
+      "noSlotReason": {
+        "date_out_of_range": "Ngày hoặc giờ này đã qua hoặc vượt quá số ngày được đặt trước của cơ sở.",
+        "no_opening_hours": "Cơ sở chưa thiết lập giờ mở cửa.",
+        "branch_closed": "Cơ sở nghỉ ngày này. Hãy chọn ngày khác.",
+        "service_exceeds_hours": "Giờ mở cửa ngày này không đủ cho thời lượng dịch vụ và dọn phòng.",
+        "no_resource": "Cơ sở chưa có phòng, giường hoặc máy đúng loại mà dịch vụ này cần.",
+        "no_doctor": "Chưa có bác sỹ đủ điều kiện làm dịch vụ này tại cơ sở.",
+        "no_performer": "Chưa có người làm được gán kỹ năng cho dịch vụ này tại cơ sở.",
+        "no_shift": "Chưa xếp ca phù hợp cho người làm trong ngày này (cơ sở đang đặt lịch theo ca).",
+        "fully_booked": "Đã kín lịch trong ngày này. Hãy chọn ngày khác."
+      },
+      "noSlotReasonPerformer": {
+        "no_performer": "Người làm đã chọn không làm được dịch vụ này. Hãy chọn người khác.",
+        "no_shift": "Người làm đã chọn chưa có ca phù hợp trong ngày này. Hãy chọn người khác hoặc ngày khác.",
+        "fully_booked": "Người làm đã chọn đã kín lịch trong ngày này. Hãy chọn người khác hoặc ngày khác."
+      }
     },
     "detail": {
       "actions": {
