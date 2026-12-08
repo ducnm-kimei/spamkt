@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   computeAvailableSlots,
   evaluateSlot,
+  explainNoSlots,
   isHoldActive,
   isPerformerOnShift,
+  NO_SLOT_REASONS,
   type AvailabilityInput,
+  type NoSlotReason,
 } from './booking-availability.ts';
 import { localDateTimeToUtcMs, localDayUtcRange, utcMsToLocal } from './booking-time.ts';
 import type { ShiftSegment, TimeOffWindow } from './shift-availability.ts';
@@ -574,5 +577,89 @@ describe('shift-aware availability', () => {
     ],
   ] as const)('%s', (_name, input, from, until, expected, userId) => {
     expect(isPerformerOnShift(input, userId, from, until)).toBe(expected);
+  });
+});
+
+describe('explainNoSlots', () => {
+  const ca = (userId: string, from: number, to: number, branchId = 'b1'): ShiftSegment => ({
+    userId,
+    branchId,
+    startMs: from,
+    endMs: to,
+  });
+  const shifted = (over: Partial<AvailabilityInput> = {}): Partial<AvailabilityInput> => ({
+    useShifts: true,
+    branchId: 'b1',
+    shifts: [],
+    timeOff: [],
+    ...over,
+  });
+  const service = base().service;
+  const bed = { ...service, resourceKind: 'bed' };
+  const doctor = { ...service, requiresDoctor: true };
+  const [dayStart, dayEnd] = localDayUtcRange(DATE);
+
+  const cases: [string, Partial<AvailabilityInput>, NoSlotReason | null][] = [
+    ['default has slots', {}, null],
+    ['past day', { now: at(0, 0, '2026-11-20') }, 'date_out_of_range'],
+    ['beyond max advance', { maxAdvanceDays: 3 }, 'date_out_of_range'],
+    ['today after the last bookable start', { now: at(17, 30) }, 'date_out_of_range'],
+    [
+      'past day wins over missing opening hours',
+      { now: at(0, 0, '2026-11-20'), openingHours: [] },
+      'date_out_of_range',
+    ],
+    ['no opening hours at all', { openingHours: [] }, 'no_opening_hours'],
+    ['closure date', { closureDates: [DATE] }, 'branch_closed'],
+    [
+      'weekday not open',
+      { openingHours: [{ weekday: (WD % 7) + 1, opensAt: '08:00', closesAt: '18:00' }] },
+      'branch_closed',
+    ],
+    [
+      'service longer than opening hours',
+      { openingHours: [{ weekday: WD, opensAt: '08:00', closesAt: '09:00' }] },
+      'service_exceeds_hours',
+    ],
+    ['no resource at all', { service: bed, resources: [] }, 'no_resource'],
+    [
+      'only a resource of another kind',
+      { service: bed, resources: [{ id: 'r1', kind: 'room', capacity: 1 }] },
+      'no_resource',
+    ],
+    ['doctor required, none is a doctor', { service: doctor }, 'no_doctor'],
+    ['doctor required, no performers', { service: doctor, performers: [] }, 'no_doctor'],
+    ['no performers', { performers: [] }, 'no_performer'],
+    ['preferred performer unknown', { preferredPerformerId: 'other' }, 'no_performer'],
+    ['no shifts', shifted(), 'no_shift'],
+    ['shift too short', shifted({ shifts: [ca('p1', at(8), at(8, 30))] }), 'no_shift'],
+    ['shift at another branch', shifted({ shifts: [ca('p1', at(8), at(18), 'b2')] }), 'no_shift'],
+    [
+      'approved leave all day',
+      shifted({
+        shifts: [ca('p1', at(8), at(18))],
+        timeOff: [{ userId: 'p1', startMs: dayStart, endMs: dayEnd, status: 'approved' }],
+      }),
+      'no_shift',
+    ],
+    ['booked all day', { appointments: [appt(at(8), at(18))] }, 'fully_booked'],
+    [
+      'bed held all day by another performer',
+      {
+        service: bed,
+        resources: [{ id: 'r1', kind: 'bed', capacity: 1 }],
+        appointments: [appt(at(8), at(18), { performerUserId: 'other', resourceId: 'r1' })],
+      },
+      'fully_booked',
+    ],
+  ];
+
+  it.each(cases)('%s', (_name, over, expected) => {
+    expect(explainNoSlots(base(over))).toBe(expected);
+  });
+
+  it('the table covers every reason code', () => {
+    const covered = new Set(cases.map(([, , reason]) => reason));
+    expect(NO_SLOT_REASONS.filter((reason) => !covered.has(reason))).toEqual([]);
   });
 });

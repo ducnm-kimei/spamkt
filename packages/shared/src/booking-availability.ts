@@ -1,7 +1,7 @@
 // S4-04b; brief §9, US-BKG-04, erd §14 "Mô hình chiếm chỗ": pure slot availability. Every instant
 // is epoch ms UTC and every input is a parameter (no clock), so API and web share one source.
 import { isOccupyingStatus } from './appointment-status.ts';
-import { localDateTimeToUtcMs, parseHm, utcMsToLocal } from './booking-time.ts';
+import { localDateTimeToUtcMs, localDayUtcRange, parseHm, utcMsToLocal } from './booking-time.ts';
 import { buildShiftPresence, intersectIntervals } from './shift-availability.ts';
 import type { ShiftSegment, TimeOffWindow } from './shift-availability.ts';
 
@@ -246,4 +246,66 @@ export function evaluateSlot(input: AvailabilityInput, startsAt: number): Slot |
     effectivePresence(input),
     startsAt,
   );
+}
+
+export const NO_SLOT_REASONS = [
+  'date_out_of_range',
+  'no_opening_hours',
+  'branch_closed',
+  'service_exceeds_hours',
+  'no_resource',
+  'no_doctor',
+  'no_performer',
+  'no_shift',
+  'fully_booked',
+] as const;
+export type NoSlotReason = (typeof NO_SLOT_REASONS)[number];
+
+/** Staff screens only: the public API must never return this code (B5). `null` when slots exist. */
+export function explainNoSlots(input: AvailabilityInput): NoSlotReason | null {
+  if (computeAvailableSlots(input).length > 0) return null;
+  const zone = input.timeZone ?? 'Asia/Ho_Chi_Minh';
+  const earliest = input.now + input.minLeadMinutes * MINUTE_MS;
+  const latest = input.now + input.maxAdvanceDays * DAY_MS;
+  const [dayStart, dayEnd] = localDayUtcRange(input.date, zone);
+  if (dayEnd <= earliest || dayStart > latest) return 'date_out_of_range';
+  if (input.openingHours.length === 0) return 'no_opening_hours';
+  const opening = openingIntervals(input, zone);
+  if (opening.length === 0) return 'branch_closed';
+
+  const { service } = input;
+  const frame = (service.durationMinutes + service.cleanupMinutes) * MINUTE_MS;
+  const fitting: number[] = [];
+  for (let m = 0; m < 1440; m += input.slotStepMinutes) {
+    const startsAt = localDateTimeToUtcMs(input.date, m, zone);
+    if (within(opening, startsAt, startsAt + frame)) fitting.push(startsAt);
+  }
+  if (fitting.length === 0) return 'service_exceeds_hours';
+  const inWindow = fitting.filter((s) => s >= earliest && s <= latest);
+  if (inWindow.length === 0) return 'date_out_of_range';
+
+  if (
+    service.resourceKind !== null &&
+    !input.resources.some((r) => r.kind === service.resourceKind)
+  ) {
+    return 'no_resource';
+  }
+  const preferred = input.preferredPerformerId ?? null;
+  const eligible = input.performers.filter(
+    (p) =>
+      (!service.requiresDoctor || p.isDoctor) && (preferred === null || p.userId === preferred),
+  );
+  if (eligible.length === 0) {
+    return service.requiresDoctor && !input.performers.some((p) => p.isDoctor)
+      ? 'no_doctor'
+      : 'no_performer';
+  }
+  if (input.useShifts === true) {
+    const presence = effectivePresence(input);
+    const onShift = eligible.some((p) =>
+      inWindow.some((s) => within(presence?.[p.userId] ?? [], s, s + frame)),
+    );
+    if (!onShift) return 'no_shift';
+  }
+  return 'fully_booked';
 }
