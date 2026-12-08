@@ -24,7 +24,7 @@ export function SetupChecklist({ branchId, me }: Readonly<{ branchId: string; me
   const shift = me.permissions['shift.view'];
   const canViewShifts = shift && (shift.all || shift.branchIds.includes(branchId));
   if (query.isPending) return null;
-  if (query.isError) {
+  if (query.isError && !query.data) {
     return (
       <Card>
         <CardContent>
@@ -44,7 +44,7 @@ export function SetupChecklist({ branchId, me }: Readonly<{ branchId: string; me
       </Card>
     );
   }
-  if (query.data.items.length === 0) return null;
+  if (!query.data || query.data.items.length === 0) return null;
   return (
     <Card className="min-w-0">
       <CardHeader>

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { BookingSetupChecklist } from '@spamkt/shared';
 import { QueryClient, useMutation } from '@tanstack/react-query';
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BookingSettingsPage } from '../components/settings/booking/booking-settings-page';
 import { SetupChecklist } from '../components/settings/booking/setup-checklist';
@@ -157,5 +157,74 @@ describe('booking setup checklist', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Complete setup' }));
     await waitFor(() => expect(screen.queryByRole('heading', { name: title })).toBeNull());
     expect(calls.filter((call) => call.path === path() && call.method === 'GET')).toHaveLength(2);
+  });
+
+  it('keeps known gaps visible when a refetch fails', async () => {
+    let requests = 0;
+    function MutationControl() {
+      const mutation = useMutation({ mutationFn: async () => undefined });
+      return <button onClick={() => mutation.mutate()}>Refresh checklist</button>;
+    }
+    const calls = mockApi(() => {
+      requests += 1;
+      return requests === 1 ? json({ branchId: uid(2), items: [items[0]] }) : json({}, 500);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderScreen(
+      <>
+        <SetupChecklist branchId={uid(2)} me={owner} />
+        <MutationControl />
+      </>,
+      client,
+    );
+    expect(await screen.findByText(messages[0]!)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh checklist' }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.path === path() && call.method === 'GET')).toHaveLength(2),
+    );
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.getByText(messages[0]!)).toBeTruthy();
+    expect(screen.queryByText('Không tải được danh sách còn thiếu.')).toBeNull();
+  });
+
+  it('starts a fresh GET when a mutation succeeds during the initial GET', async () => {
+    let finishInitial!: (response: Response) => void;
+    let initialFinished!: () => void;
+    const initialResponse = new Promise<void>((resolve) => {
+      initialFinished = resolve;
+    });
+    let requests = 0;
+    function MutationControl() {
+      const mutation = useMutation({ mutationFn: async () => undefined });
+      return <button onClick={() => mutation.mutate()}>Complete setup</button>;
+    }
+    const calls = mockApi(() => {
+      requests += 1;
+      if (requests === 1) {
+        return new Promise<Response>((resolve) => {
+          finishInitial = (response) => {
+            resolve(response);
+            initialFinished();
+          };
+        });
+      }
+      return json({ branchId: uid(2), items: [items[1]] });
+    });
+    renderScreen(
+      <>
+        <SetupChecklist branchId={uid(2)} me={owner} />
+        <MutationControl />
+      </>,
+    );
+    await waitFor(() => expect(calls.filter((call) => call.path === path())).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Complete setup' }));
+    await waitFor(() => expect(calls.filter((call) => call.path === path())).toHaveLength(2));
+    expect(await screen.findByText(messages[1]!)).toBeTruthy();
+    await act(async () => {
+      finishInitial(json({ branchId: uid(2), items: [items[0]] }));
+      await initialResponse;
+    });
+    await waitFor(() => expect(screen.getByText(messages[1]!)).toBeTruthy());
+    expect(screen.queryByText(messages[0]!)).toBeNull();
   });
 });

@@ -67,7 +67,7 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
         id="booking-setup-services"
         tabIndex={-1}
         aria-labelledby={titleId}
-        className="flex flex-col gap-2"
+        className="flex flex-col gap-2 scroll-mt-24 phone:scroll-mt-[calc(80px+env(safe-area-inset-top))]"
       >
         <h2 id={titleId} className="text-lg font-semibold text-ink">
           {t('title')}
@@ -75,13 +75,25 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
         <p className="text-sm text-ink-muted">{t('description')}</p>
         <BranchServicesPanel key={branchId} branchId={branchId} />
       </section>
-      <div id="booking-setup-resources" tabIndex={-1}>
+      <div
+        id="booking-setup-resources"
+        tabIndex={-1}
+        className="scroll-mt-24 phone:scroll-mt-[calc(80px+env(safe-area-inset-top))]"
+      >
         <ResourcesPanel key={branchId} branchId={branchId} />
       </div>
-      <div id="booking-setup-hours" tabIndex={-1}>
+      <div
+        id="booking-setup-hours"
+        tabIndex={-1}
+        className="scroll-mt-24 phone:scroll-mt-[calc(80px+env(safe-area-inset-top))]"
+      >
         <HoursPanel key={`hours-${branchId}`} branchId={branchId} />
       </div>
-      <div id="booking-setup-skills" tabIndex={-1}>
+      <div
+        id="booking-setup-skills"
+        tabIndex={-1}
+        className="scroll-mt-24 phone:scroll-mt-[calc(80px+env(safe-area-inset-top))]"
+      >
         <SkillsPanel key={`skills-${branchId}`} branchId={branchId} />
       </div>
       {isAll ? <TemplatesCard /> : null}

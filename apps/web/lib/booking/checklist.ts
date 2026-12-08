@@ -14,7 +14,10 @@ export function useSetupChecklist(branchId: string) {
     () =>
       client.getMutationCache().subscribe((event) => {
         if (event.type === 'updated' && event.action.type === 'success') {
-          void client.invalidateQueries({ queryKey: setupChecklistKey(branchId) });
+          const queryKey = setupChecklistKey(branchId);
+          void client
+            .cancelQueries({ queryKey })
+            .then(() => client.invalidateQueries({ queryKey }));
         }
       }),
     [client, branchId],
