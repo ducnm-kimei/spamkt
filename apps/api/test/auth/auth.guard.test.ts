@@ -649,6 +649,8 @@ describe('route access metadata', () => {
           'POST /appointments/:id/no-show': 'authenticated', // service rechecks the appointment permission
           'POST /conversations/:id/booking-link': 'permission:appointment.create',
           'GET /public/booking/:token': 'public',
+          'GET /portal/public/home': 'public',
+          'GET /portal/public/manifest': 'public',
           'GET /public/booking/:token/slots': 'public',
           'POST /public/booking/:token/hold': 'public',
           'POST /public/booking/:token/requests': 'public',
