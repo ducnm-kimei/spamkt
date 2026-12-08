@@ -1596,6 +1596,31 @@
       "retry": "Thử lại",
       "saved": "Đã lưu",
       "reload": "Tải lại",
+      "checklist": {
+        "title": "Còn thiếu để nhận lịch",
+        "description": "Hoàn tất các mục sau để cơ sở có giờ trống.",
+        "item": {
+          "no_opening_hours": "Chưa có giờ mở cửa.",
+          "no_service": "Cơ sở chưa bật dịch vụ nào.",
+          "no_resource": "Chưa có {kind} đang dùng.",
+          "no_doctor": "Chưa có bác sỹ đủ kỹ năng.",
+          "no_performer": "Chưa có người đủ kỹ năng.",
+          "no_shift": "Chưa xếp ca cho người làm được dịch vụ trong thời gian khách được đặt."
+        },
+        "kind": { "room": "phòng", "bed": "giường", "machine": "máy" },
+        "link": {
+          "no_opening_hours": "Đặt giờ mở cửa",
+          "no_service": "Bật dịch vụ",
+          "no_resource": "Thêm phòng/giường/máy",
+          "no_doctor": "Gán bác sỹ và kỹ năng",
+          "no_performer": "Gán kỹ năng",
+          "no_shift": "Xếp ca"
+        },
+        "noShiftAccess": "Nhờ người quản lý lịch làm việc xếp ca.",
+        "affected": "Dịch vụ bị ảnh hưởng: {names}",
+        "loadError": "Không tải được danh sách còn thiếu.",
+        "retryLabel": "Thử lại tải mục còn thiếu"
+      },
       "templates": {
         "title": "Mẫu tin tự động",
         "pick": "Chọn mẫu",

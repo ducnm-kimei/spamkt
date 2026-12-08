@@ -4,6 +4,7 @@ import { appointmentsFixture } from './ui-shots-appointments-fixtures.mjs';
 export const SETTINGS_FIXTURE_PATTERNS = [
   '**/api/tenant/booking',
   '**/api/branches/*/booking-settings',
+  '**/api/branches/*/booking-settings/checklist',
   '**/api/branches/*/staff-skills',
   '**/api/services**',
   '**/api/branches/*/services',
@@ -483,6 +484,24 @@ export function settingsFixture(path, method, scenario = {}) {
     )
   ) {
     return { status: 409, body: { code: 'UI_SHOTS_READ_ONLY' } };
+  }
+  const checklistMatch = /^\/api\/branches\/([^/]+)\/booking-settings\/checklist$/.exec(
+    url.pathname,
+  );
+  if (checklistMatch) {
+    const basic = { id: id('c511'), name: 'Chăm sóc da cơ bản' };
+    const consultation = { id: id('c512'), name: 'Tư vấn da chuyên sâu' };
+    return {
+      status: 200,
+      body: {
+        branchId: checklistMatch[1],
+        items: [
+          { code: 'no_resource', resourceKind: 'bed', services: [basic] },
+          { code: 'no_performer', resourceKind: null, services: [basic] },
+          { code: 'no_shift', resourceKind: null, services: [consultation] },
+        ],
+      },
+    };
   }
   const branchMatch =
     /^\/api\/branches\/([^/]+)\/(booking-settings|staff-skills|services|resources)$/.exec(
