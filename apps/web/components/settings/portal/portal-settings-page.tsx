@@ -8,6 +8,7 @@ import { SettingsFrame } from '@/components/settings/settings-frame';
 import { Button } from '@/components/ui/button';
 import { Card, CardHeader, CardTitle } from '@/components/ui/card';
 import { Notice } from '@/components/ui/notice';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
 import { can, useMe, type Me } from '@/lib/auth/use-me';
@@ -18,6 +19,8 @@ import {
   useUpdatePortalSettings,
 } from '@/lib/portal/settings';
 import { BrandForm } from './brand-form';
+import { BranchesPanel } from './branches-panel';
+import { ServicesPanel } from './services-panel';
 
 export function PortalSettingsPage() {
   const me = useMe();
@@ -39,10 +42,12 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
   const [link, setLink] = useState('');
   const [error, setError] = useState<unknown>(null);
   const [formReset, setFormReset] = useState(0);
+  const [confirmEnable, setConfirmEnable] = useState(false);
   useEffect(() => {
     setLink(`${window.location.origin}/khach/`);
   }, []);
-  const settings = query.data?.settings;
+  const view = query.data;
+  const settings = view?.settings;
   const key = query.isError ? portalErrorKey(query.error) : null;
   const isAll = me.permissions['portal.settings']?.all === true;
   const handleError = (failure: unknown) => {
@@ -61,6 +66,20 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
       toast({ title: t('copyFailed'), kind: 'error' });
     }
   };
+  const toggle = () => {
+    if (!settings || !isAll || save.isPending) return;
+    setError(null);
+    save.mutate(
+      { settings, patch: { enabled: !settings.enabled } },
+      {
+        onSuccess: () => {
+          setConfirmEnable(false);
+          toast({ title: t('saved') });
+        },
+        onError: handleError,
+      },
+    );
+  };
   return (
     <div className="flex min-w-0 flex-col gap-6">
       {query.isPending ? (
@@ -75,7 +94,7 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
           </Button>
         </Notice>
       ) : null}
-      {settings && !query.isError ? (
+      {settings && view && !query.isError ? (
         <>
           <Card>
             <CardHeader>
@@ -89,14 +108,12 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
                   aria-busy={save.isPending || undefined}
                   onClick={() => {
                     if (!isAll || save.isPending) return;
-                    setError(null);
-                    save.mutate(
-                      { settings, patch: { enabled: !settings.enabled } },
-                      {
-                        onSuccess: () => toast({ title: t('saved') }),
-                        onError: handleError,
-                      },
-                    );
+                    if (
+                      !settings.enabled &&
+                      ![...view.branches, ...view.services].some((row) => row.published)
+                    )
+                      setConfirmEnable(true);
+                    else toggle();
                   }}
                 >
                   {t(settings.enabled ? 'toggle.on' : 'toggle.off')}
@@ -115,7 +132,7 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
                   </a>
                 </Button>
               </div>
-              {error ? (
+              {error && !confirmEnable ? (
                 <Notice tone="danger" live>
                   {t(`errors.${portalErrorKey(error)}`)}
                 </Notice>
@@ -123,6 +140,18 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
             </CardHeader>
           </Card>
           <BrandForm key={formReset} settings={settings} me={me} onError={handleError} />
+          <BranchesPanel rows={view.branches} />
+          <ServicesPanel rows={view.services} editable={isAll} />
+          <ConfirmDialog
+            open={confirmEnable}
+            title={t('publication.emptyTitle')}
+            body={t('publication.emptyBody')}
+            confirmLabel={t('publication.enableAnyway')}
+            pending={save.isPending}
+            error={confirmEnable && error ? t(`errors.${portalErrorKey(error)}`) : null}
+            onConfirm={toggle}
+            onClose={() => setConfirmEnable(false)}
+          />
         </>
       ) : null}
     </div>
