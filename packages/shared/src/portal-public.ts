@@ -47,3 +47,48 @@ export const portalPublicManifestSchema = z.strictObject({
 });
 export type PortalPublicHome = z.infer<typeof portalPublicHomeSchema>;
 export type PortalPublicManifest = z.infer<typeof portalPublicManifestSchema>;
+
+export const portalPublicBranchSchema = z.strictObject({
+  id: z.uuid(),
+  name: z.string(),
+  address: z.string().nullable(),
+  publicPhoneE164: z.string().nullable(),
+  zaloUrl: z.url().nullable(),
+});
+export const portalPublicBranchListSchema = z.strictObject({
+  branches: z.array(portalPublicBranchSchema),
+});
+export const portalPublicServiceSummarySchema = z.strictObject({
+  id: z.uuid(),
+  name: z.string(),
+  category: z.string().nullable(),
+  durationMinutes: z.int().positive(),
+  referencePriceVnd: z.int().nonnegative().optional(),
+});
+export const portalPublicBranchDetailSchema = portalPublicBranchSchema.extend({
+  openingHours: z.array(
+    z.strictObject({
+      weekday: z.int().min(1).max(7),
+      opensAt: z.string().regex(/^\d{2}:\d{2}$/),
+      closesAt: z.string().regex(/^\d{2}:\d{2}$/),
+    }),
+  ),
+  closures: z.array(z.strictObject({ date: z.iso.date() })),
+  services: z.array(portalPublicServiceSummarySchema),
+});
+export const portalPublicServiceListSchema = z.strictObject({
+  services: z.array(portalPublicServiceSummarySchema),
+});
+export const portalPublicServiceDetailSchema = portalPublicServiceSummarySchema.extend({
+  publicDescription: z.string().nullable(),
+  branches: z.array(z.strictObject({ id: z.uuid(), name: z.string() })),
+});
+// Tenant and performer hints are ignored. IDs are resolved as concealed 404s after the gate.
+export const portalPublicSlotsQuerySchema = z.object({
+  branch: z.string(),
+  service: z.string(),
+  date: z.iso.date(),
+});
+export const portalPublicSlotsSchema = z.strictObject({
+  slots: z.array(z.strictObject({ startsAt: z.iso.datetime(), endsAt: z.iso.datetime() })),
+});

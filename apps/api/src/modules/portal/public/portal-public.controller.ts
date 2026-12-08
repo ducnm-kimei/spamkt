@@ -1,8 +1,13 @@
-import { Controller, Get, Header, Inject, Req, Res } from '@nestjs/common';
-import { ApiOkResponse, ApiOperation, ApiTags, type SchemaObject } from '@nestjs/swagger';
+import { Controller, Get, Header, Inject, Param, Query, Req, Res } from '@nestjs/common';
+import { ApiOkResponse, ApiOperation, ApiQuery, ApiTags, type SchemaObject } from '@nestjs/swagger';
 import {
   portalPublicHomeSchema,
   portalPublicManifestSchema,
+  portalPublicBranchListSchema,
+  portalPublicBranchDetailSchema,
+  portalPublicServiceListSchema,
+  portalPublicServiceDetailSchema,
+  portalPublicSlotsSchema,
   PROBLEM_CONTENT_TYPE,
 } from '@spamkt/shared';
 import type { Request, Response } from 'express';
@@ -54,6 +59,87 @@ export class PortalPublicController {
   @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
   manifest(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     return this.respond(req, res, (tenantId) => this.service.manifest(tenantId));
+  }
+  @Get('branches')
+  @Public()
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({ operationId: 'portalPublicBranches', summary: 'List published branches.' })
+  @ApiOkResponse({ schema: schema(portalPublicBranchListSchema) })
+  @ApiProblemResponse(404, 'PORTAL_UNAVAILABLE')
+  @ApiProblemResponse(429, 'RATE_LIMITED', {
+    headers: RETRY_AFTER_HEADER('Seconds until admission.'),
+  })
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
+  branches(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return this.respond(req, res, (tenantId) => this.service.branches(tenantId));
+  }
+  @Get('branches/:id')
+  @Public()
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({ operationId: 'portalPublicBranch', summary: 'View a published branch.' })
+  @ApiOkResponse({ schema: schema(portalPublicBranchDetailSchema) })
+  @ApiProblemResponse(404, 'PORTAL_UNAVAILABLE, NOT_FOUND')
+  @ApiProblemResponse(429, 'RATE_LIMITED', {
+    headers: RETRY_AFTER_HEADER('Seconds until admission.'),
+  })
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
+  branch(@Param('id') id: string, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return this.respond(req, res, (tenantId) => this.service.branch(tenantId, id));
+  }
+  @Get('services')
+  @Public()
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({ operationId: 'portalPublicServices', summary: 'List published services.' })
+  @ApiOkResponse({ schema: schema(portalPublicServiceListSchema) })
+  @ApiProblemResponse(404, 'PORTAL_UNAVAILABLE')
+  @ApiProblemResponse(429, 'RATE_LIMITED', {
+    headers: RETRY_AFTER_HEADER('Seconds until admission.'),
+  })
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
+  services(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return this.respond(req, res, (tenantId) => this.service.services(tenantId));
+  }
+  @Get('services/:id')
+  @Public()
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({ operationId: 'portalPublicService', summary: 'View a published service.' })
+  @ApiOkResponse({ schema: schema(portalPublicServiceDetailSchema) })
+  @ApiProblemResponse(404, 'PORTAL_UNAVAILABLE, NOT_FOUND')
+  @ApiProblemResponse(429, 'RATE_LIMITED', {
+    headers: RETRY_AFTER_HEADER('Seconds until admission.'),
+  })
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
+  serviceDetail(
+    @Param('id') id: string,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.respond(req, res, (tenantId) => this.service.service(tenantId, id));
+  }
+  @Get('slots')
+  @Public()
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({
+    operationId: 'portalPublicSlots',
+    summary: 'List free slots without holding them.',
+  })
+  @ApiQuery({ name: 'branch', type: String, required: true })
+  @ApiQuery({ name: 'service', type: String, required: true })
+  @ApiQuery({ name: 'date', schema: { type: 'string', format: 'date' }, required: true })
+  @ApiOkResponse({ schema: schema(portalPublicSlotsSchema) })
+  @ApiProblemResponse(400, 'BAD_REQUEST')
+  @ApiProblemResponse(404, 'PORTAL_UNAVAILABLE, NOT_FOUND')
+  @ApiProblemResponse(429, 'RATE_LIMITED', {
+    headers: RETRY_AFTER_HEADER('Seconds until admission.'),
+  })
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
+  slots(@Query() query: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return this.respond(req, res, (tenantId) => this.service.slots(tenantId, query));
   }
   private async respond<T>(req: Request, res: Response, work: (tenantId: string) => Promise<T>) {
     res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });

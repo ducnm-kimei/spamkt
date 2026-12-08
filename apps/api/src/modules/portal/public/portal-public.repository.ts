@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
+import { isUuid } from '../../booking/booking-access.js';
 
 export async function publicSettings(tx: Tx) {
   const { rows } = await tx.execute<{
@@ -14,22 +15,32 @@ export async function publicSettings(tx: Tx) {
   );
   return rows[0];
 }
-export async function publishedBranches(tx: Tx) {
-  const { rows } = await tx.execute<{ id: string; name: string; address: string | null }>(sql`
-    SELECT b.id, b.name, b.address FROM portal_branches pb
+export async function publishedBranches(tx: Tx, id?: string) {
+  if (id !== undefined && !isUuid(id)) return [];
+  const { rows } = await tx.execute<{
+    id: string;
+    name: string;
+    address: string | null;
+    public_phone_e164: string | null;
+    zalo_url: string | null;
+  }>(sql`
+    SELECT b.id, b.name, b.address, pb.public_phone_e164, pb.zalo_url FROM portal_branches pb
     JOIN branches b ON b.tenant_id = pb.tenant_id AND b.id = pb.branch_id
     WHERE pb.published AND b.status = 'active'
+      ${id === undefined ? sql`` : sql`AND b.id = ${id.toLowerCase()}::uuid`}
     ORDER BY pb.sort_order, lower(b.name), b.id`);
   return rows;
 }
-export async function publishedServices(tx: Tx) {
+export async function publishedServices(tx: Tx, id?: string) {
+  if (id !== undefined && !isUuid(id)) return [];
   const { rows } = await tx.execute<{
     id: string;
     name: string;
     category: string | null;
     duration_minutes: number;
     price_vnd: number | null;
-  }>(sql`SELECT s.id, s.name, s.category, s.duration_minutes, s.price_vnd FROM portal_services ps
+    public_description: string | null;
+  }>(sql`SELECT s.id, s.name, s.category, s.duration_minutes, s.price_vnd, ps.public_description FROM portal_services ps
     JOIN services s ON s.tenant_id = ps.tenant_id AND s.id = ps.service_id
     WHERE ps.published AND s.status = 'active' AND EXISTS (
       SELECT 1 FROM branch_services bs
@@ -37,6 +48,59 @@ export async function publishedServices(tx: Tx) {
       JOIN branches b ON b.tenant_id = pb.tenant_id AND b.id = pb.branch_id
       WHERE bs.tenant_id = s.tenant_id AND bs.service_id = s.id AND bs.enabled
         AND pb.published AND b.status = 'active')
+    ${id === undefined ? sql`` : sql`AND s.id = ${id.toLowerCase()}::uuid`}
     ORDER BY ps.sort_order, s.sort_order, lower(s.name), s.id`);
   return rows;
+}
+
+export async function publishedBranch(tx: Tx, id: string) {
+  if (!isUuid(id)) return undefined;
+  return (await publishedBranches(tx, id.toLowerCase()))[0];
+}
+export async function publishedService(tx: Tx, id: string) {
+  if (!isUuid(id)) return undefined;
+  return (await publishedServices(tx, id.toLowerCase()))[0];
+}
+export async function branchServices(tx: Tx, branchId: string) {
+  if (!isUuid(branchId)) return [];
+  const { rows } = await tx.execute<{
+    id: string;
+    name: string;
+    category: string | null;
+    duration_minutes: number;
+    price_vnd: number | null;
+  }>(sql`SELECT s.id, s.name, s.category,
+    coalesce(bs.duration_minutes, s.duration_minutes) AS duration_minutes, s.price_vnd
+    FROM branch_services bs
+    JOIN services s ON s.tenant_id = bs.tenant_id AND s.id = bs.service_id
+    JOIN portal_services ps ON ps.tenant_id = s.tenant_id AND ps.service_id = s.id
+    WHERE bs.branch_id = ${branchId.toLowerCase()}::uuid AND bs.enabled
+      AND ps.published AND s.status = 'active'
+    ORDER BY ps.sort_order, s.sort_order, lower(s.name), s.id`);
+  return rows;
+}
+export async function serviceBranches(tx: Tx, id: string) {
+  if (!isUuid(id)) return [];
+  const { rows } = await tx.execute<{ id: string; name: string }>(sql`
+    SELECT b.id, b.name FROM branch_services bs
+    JOIN portal_branches pb ON pb.tenant_id = bs.tenant_id AND pb.branch_id = bs.branch_id
+    JOIN branches b ON b.tenant_id = pb.tenant_id AND b.id = pb.branch_id
+    WHERE bs.service_id = ${id.toLowerCase()}::uuid AND bs.enabled AND pb.published AND b.status = 'active'
+    ORDER BY pb.sort_order, lower(b.name), b.id`);
+  return rows;
+}
+export async function upcomingClosures(tx: Tx, branchId: string) {
+  if (!isUuid(branchId)) return [];
+  const { rows } = await tx.execute<{ date: string }>(sql`
+    SELECT to_char(closed_on, 'YYYY-MM-DD') AS date FROM branch_closures
+    WHERE branch_id = ${branchId.toLowerCase()}::uuid
+      AND closed_on BETWEEN (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+        AND (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 30
+    ORDER BY closed_on`);
+  return rows;
+}
+export async function clock(tx: Tx) {
+  const { rows } = await tx.execute<{ now: number }>(sql`
+    SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now`);
+  return rows[0]!.now;
 }
