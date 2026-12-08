@@ -3,6 +3,8 @@
 // then the RBAC revision lock (PermissionChanges, lock order rule 1); their response is read back by
 // id inside that transaction, not through the caller's membership coverage. update() takes only the
 // revision lock (when the name may change, migration 0022) and must never read subscriptions.
+// create() also copies the default booking frame into the new branch in the same transaction
+// (S16-02; lock order: subscription -> RBAC revision -> branch -> booking tables).
 import { Inject, Injectable } from '@nestjs/common';
 import { v7 as uuidv7 } from 'uuid';
 import {
@@ -24,6 +26,7 @@ import { PermissionChanges } from '../rbac/permission-change.js';
 import { lockRbacRevision } from '../rbac/revision-lock.js';
 import { type ScopeAccess, scopedNotFound } from '../rbac/scope-sql.js';
 import {
+  applyBookingDefaults,
   archiveBranchRow,
   countActiveBranches,
   findBranch,
@@ -58,6 +61,8 @@ export class BranchService {
    * FOR UPDATE, then lockRbacRevision, before this mutation reads or writes anything. The quota is
    * checked against the LIVE active count (under that lock), never the stored counter; the counter
    * is then synced to the live count. The result is read back by id in the same transaction.
+   * The new branch gets the default booking frame (B2) and the active sample services (B3) right
+   * after its insert, in the same transaction, so a refused create leaves no booking rows.
    */
   async create(
     actor: { tenantId: string; userId: string },
@@ -89,6 +94,7 @@ export class BranchService {
             ...(input.address == null ? {} : { address: input.address }),
             ...(input.phone == null ? {} : { phoneE164: input.phone }),
           });
+          await applyBookingDefaults(tx, id);
           await syncUsedBranches(tx);
           return {
             result: branchSchema.parse(await findBranchById(tx, id)),
