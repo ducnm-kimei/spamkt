@@ -377,6 +377,67 @@ describe('appointments HTTP', () => {
       codeOf(await call('owner', query(branchA, serviceA, '2026-02-30'))).startsWith('422'),
     ).toBe(true);
   });
+  it('explains an empty day and lists eligible performers to staff only', async () => {
+    const day = (offset: number) =>
+      new Date(Date.now() + offset * 86400_000).toISOString().slice(0, 10);
+    const query = (branchId = branchA, date = day(2)) =>
+      `/appointments/availability?branchId=${branchId}&serviceId=${serviceA}&date=${date}`;
+    const read = async (path: string) => {
+      const reply = await call('manager', path);
+      expect(reply.status, reply.text).toBe(200);
+      expect(reply.text).not.toContain('+84912345678');
+      return json(reply.text);
+    };
+    const eligible = [{ userId: actors.staff.userId, name: expect.any(String) }];
+
+    const normal = await read(query());
+    expect(normal.reason).toBeNull();
+    expect(normal.performers).toEqual(eligible);
+
+    const setShifts = (value: boolean) =>
+      withTenant(ta, (tx) =>
+        tx.execute(
+          sql`UPDATE branch_booking_settings SET use_shifts=${value} WHERE branch_id=${branchA}`,
+        ),
+      );
+    try {
+      await setShifts(true);
+      expect(await read(query())).toEqual({ slots: [], reason: 'no_shift', performers: eligible });
+    } finally {
+      await setShifts(false);
+    }
+
+    const setResourceKind = (kind: string | null) =>
+      withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE services SET resource_kind=${kind} WHERE id=${serviceA}`),
+      );
+    try {
+      await setResourceKind('bed');
+      expect(await read(query())).toEqual({
+        slots: [],
+        reason: 'no_resource',
+        performers: eligible,
+      });
+    } finally {
+      await setResourceKind(null);
+    }
+
+    expect((await read(query(branchA, day(-2)))).reason).toBe('date_out_of_range');
+    expect(await read(`${query()}&performerUserId=${actors.owner.userId}`)).toMatchObject({
+      reason: 'no_performer',
+      performers: [],
+    });
+
+    for (const [actor, branchId, status] of [
+      ['manager', branchB, '404'],
+      ['tenantB', branchA, '404'],
+      ['viewOnly', branchA, '403'],
+    ] as const) {
+      const denied = await call(actor, query(branchId));
+      expect(codeOf(denied).startsWith(status), denied.text).toBe(true);
+      expect(denied.text).not.toContain('"reason"');
+    }
+  });
   it('returns pending count and hides customer identifiers and phone-bearing text', async () => {
     const count = await call('manager', '/appointments/pending-count');
     expect(count.status, count.text).toBe(200);

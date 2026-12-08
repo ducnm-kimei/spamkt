@@ -1,6 +1,12 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { z } from 'zod';
-import { APPOINTMENT_STATUSES, maskPhone, REMINDER_KINDS } from '@spamkt/shared';
+import {
+  APPOINTMENT_STATUSES,
+  maskPhone,
+  NO_SLOT_REASONS,
+  type NoSlotReason,
+  REMINDER_KINDS,
+} from '@spamkt/shared';
 import { cutOf, nameOf } from '../chat/content-mask.js';
 import { APPOINTMENT_ACTIONS } from './appointment-actions.js';
 
@@ -68,8 +74,16 @@ export class AppointmentAvailabilitySlotDto {
   @ApiProperty({ type: [AppointmentAvailabilityPerformerDto] })
   performers!: AppointmentAvailabilityPerformerDto[];
 }
+export class AppointmentAvailabilityStaffDto {
+  @ApiProperty({ format: 'uuid' }) userId!: string;
+  @ApiProperty() name!: string;
+}
 export class AppointmentAvailabilityDto {
   @ApiProperty({ type: [AppointmentAvailabilitySlotDto] }) slots!: AppointmentAvailabilitySlotDto[];
+  @ApiProperty({ type: String, enum: NO_SLOT_REASONS, nullable: true })
+  reason!: NoSlotReason | null;
+  @ApiProperty({ type: [AppointmentAvailabilityStaffDto] })
+  performers!: AppointmentAvailabilityStaffDto[];
 }
 export const appointmentAvailabilityQuerySchema = z.strictObject({
   branchId: z.uuid(),

@@ -204,6 +204,7 @@ it('computes only slot times, ignores tenant and performer hints, and creates no
   expect(body(await read(slotsPath(f.branchA.toUpperCase(), f.svc.toUpperCase())))).toEqual(slots);
   expect(await holds()).toBe(before);
   expect(body(await read(slotsPath(f.branchA, f.svc, closure)))).toEqual({ slots: [] });
+  expect(body(await read(slotsPath(f.branchA, f.svc, closure)))).not.toHaveProperty('reason');
 });
 
 it('checks publication before date bounds and distinguishes bad dates from unavailable IDs', async () => {

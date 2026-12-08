@@ -38,6 +38,7 @@ import {
   AppointmentAvailabilityDto,
   AppointmentAvailabilityPerformerDto,
   AppointmentAvailabilitySlotDto,
+  AppointmentAvailabilityStaffDto,
   AppointmentHistoryDto,
   AppointmentListDto,
 } from './appointment-dto.js';
@@ -187,6 +188,7 @@ export const APPOINTMENT_MODELS = {
   AppointmentAvailabilityDto,
   AppointmentAvailabilityPerformerDto,
   AppointmentAvailabilitySlotDto,
+  AppointmentAvailabilityStaffDto,
   AppointmentHistoryDto,
   AppointmentListDto,
   AppointmentDetailDto,

@@ -302,6 +302,8 @@ it('publishes only slot times with shifts enabled and conceals out-of-shift perf
     expect(outside.status, outside.text).toBe(200);
     expect(json(outside.text)).toEqual({ slots: [] });
     expect(outside.text).toBe(busy.text);
+    expect(json(outside.text)).not.toHaveProperty('reason');
+    expect(json(outside.text)).not.toHaveProperty('performers');
   } finally {
     await withTenant(f.tenant, async (tx) => {
       await tx.execute(sql`DELETE FROM shifts WHERE id=${shiftId}`);
