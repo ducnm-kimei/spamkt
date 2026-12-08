@@ -109,4 +109,11 @@ nr=$(PATH="$T/bin5:$PATH" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" COOK2
   bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); nrrc=$?
 check "model unavailable on openai: falls back to xingchi" '[ "$nrrc" = 0 ] && grep -q "unavailable (no-route)" <<<"$nr" && grep -q "^provider: xingchi" <<<"$nr"'
 check "xingchi reads its API key from the key variable, never as a value" 'grep -qF "\"apiKey\":\"{env:OC_TEST_KEY}\"" <<<"$nr" && ! grep -q k-noroute-test-key <<<"$nr"'
+# The xingchi key is never sent to another provider (review of PR #1602): opencode-go without a key of its own is refused.
+xk=$(PATH="$T/bin5:$PATH" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" COOK2_OC_MODEL=m COOK2_OC_PROVIDER=opencode-go THIRDPARTY_API_KEY=k-xingchi-key \
+  bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); xkrc=$?
+check "opencode-go with only the xingchi key is refused (78), opencode never starts" '[ "$xkrc" = 78 ] && grep -q "never sent to it" <<<"$xk" && ! grep -q "config=" <<<"$xk"'
+gk=$(PATH="$T/bin5:$PATH" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" COOK2_OC_MODEL=m COOK2_OC_PROVIDER=opencode-go COOK2_OC_KEY_ENV=OC_PROVIDER_KEY OC_PROVIDER_KEY=k-go-key \
+  bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); gkrc=$?
+check "opencode-go with its own key variable: the key is configured for opencode-go, never printed" '[ "$gkrc" = 0 ] && grep -qF "\"opencode-go\":{\"options\":{\"apiKey\":\"{env:OC_PROVIDER_KEY}\"" <<<"$gk" && ! grep -q k-go-key <<<"$gk"'
 [ "$fails" = 0 ] && echo "opencode.test.sh: all ok" || { echo "opencode.test.sh: $fails failed"; echo "$out" | tail -15; exit 1; }

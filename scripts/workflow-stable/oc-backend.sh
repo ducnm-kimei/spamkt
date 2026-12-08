@@ -56,7 +56,8 @@ oc_start() { # $1 prompt -> SHORT=oc-<epoch>, SESSION=""; returns 1 when it coul
   # an owner override: the environment, else the one the runner recorded (.cook2/<T>/oc-model: model, provider)
   local om=${COOK2_OC_MODEL:-$(sed -n 1p ".cook2/$TARGET/oc-model" 2>/dev/null)} op=${COOK2_OC_PROVIDER:-$(sed -n 2p ".cook2/$TARGET/oc-model" 2>/dev/null)}
   if [ -n "$om" ]; then
-    prov=${op:-opencode-go}; model=$om; rprov=$prov; rmodel=$model; fprov=$prov; fmodel=$model; pprov=$prov; pmodel=$model
+    prov=${op:-xingchi}; model=$om;   # a pin without a provider (one-line oc-model of before 09/12/2026): xingchi, as before
+    rprov=$prov; rmodel=$model; fprov=$prov; fmodel=$model; pprov=$prov; pmodel=$model
   else
     read -r prov model < <(python3 "$mp" oc orchestrator) && read -r rprov rmodel < <(python3 "$mp" oc opus) \
       && read -r fprov fmodel < <(python3 "$mp" oc sonnet) && read -r pprov pmodel < <(python3 "$mp" oc planner) \
@@ -114,7 +115,7 @@ PY
 oc_dump() { # last assistant text of the turn, plus error events and stderr (so limit/network detection sees them); the API key is masked
   local envf=${COOK2_OC_ENV:-$HOME/.codex-acc2/env} key=""
   [ -r "$envf" ] && key=$(sed -n -E 's/^(export )?THIRDPARTY_API_KEY=//p' "$envf" | head -1 | tr -d "\"'")
-  OC_KEY="$key" python3 -I - "$DIR/oc/$1.jsonl" "$DIR/oc/$1.err" <<'PY'
+  OC_KEY="$key" OC_AUTH="${COOK2_OC_AUTH:-$HOME/.local/share/opencode/auth.json}" python3 -I - "$DIR/oc/$1.jsonl" "$DIR/oc/$1.err" <<'PY'
 import json, os, sys
 last, errs = "", []
 try:
@@ -131,8 +132,15 @@ try:
 except OSError: pass
 try: err = open(sys.argv[2], errors="replace").read().strip()
 except OSError: err = ""
-key = os.environ.get("OC_KEY", "")
-red = (lambda t: t.replace(key, "***")) if key else (lambda t: t)
+keys = [k for k in [os.environ.get("OC_KEY", "")] if k]
+try:   # the API keys of the owner's OpenCode logins (opencode-go, 09/12/2026) are masked too
+    keys += [e["key"] for e in json.load(open(os.environ.get("OC_AUTH", ""))).values() if isinstance(e, dict) and e.get("type") == "api" and e.get("key")]
+except (OSError, ValueError, TypeError):
+    pass
+def red(t):
+    for k in keys:
+        t = t.replace(k, "***")
+    return t
 print(red(last))
 for e in errs[-3:]: print("opencode error:", red(e))
 if err: print("opencode stderr:", red(err[-600:]))

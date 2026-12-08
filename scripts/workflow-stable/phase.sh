@@ -142,8 +142,9 @@ run_opencode() {
   # an owner override: the environment, else the one the runner recorded (.cook2/<sprint>/oc-model: model, provider)
   model=${COOK2_OC_MODEL:-$(sed -n 1p ".cook2/$COOK2_SPRINT/oc-model" 2>/dev/null)}
   provider=${COOK2_OC_PROVIDER:-$(sed -n 2p ".cook2/$COOK2_SPRINT/oc-model" 2>/dev/null)}
+  # a pin without a provider (a one-line oc-model of before 09/12/2026) keeps the old order: openai, then xingchi
   if [ -n "$model" ]; then
-    provider=${provider:-opencode-go}
+    :
   elif ! read -r provider model < <(python3 "$COOK2_HELPERS/model.py" oc "$m") || [ -z "${model:-}" ]; then
     echo "opencode: models.json has no OpenCode model for tier $m (see above)"; rc=2; return
   fi
@@ -160,6 +161,10 @@ run_opencode() {
       OC_PROVIDER_KEY=$(oc_auth_key "$provider")
       if [ -n "$OC_PROVIDER_KEY" ]; then export OC_PROVIDER_KEY COOK2_OC_KEY_ENV=OC_PROVIDER_KEY; fi
     fi
+    case "${provider:-xingchi}" in
+      openai|xingchi) ;;
+      *) [ -n "${OC_PROVIDER_KEY:-}" ] || { echo "opencode.sh: no $provider login in ${COOK2_OC_AUTH:-$HOME/.local/share/opencode/auth.json} (opencode auth login)"; exit 78; } ;;
+    esac
     if [ -n "$1" ] && [ -n "$sid" ]; then
       perl -e "alarm $t; exec @ARGV" "$ocs" exec resume "$sid" "$text" < /dev/null 2>&1
     elif [ -n "$1" ]; then

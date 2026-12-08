@@ -432,7 +432,7 @@ if [ -n "${COOK_NTFY_URL:-}" ]; then printf 'COOK_NTFY_URL=%s\n' "$COOK_NTFY_URL
 if [ -n "$IMPL_WRITE" ]; then
   # oc-model only records an owner override (COOK2_OC_MODEL); without one the models come from models.json by role
   if [ "$IMPL" = opencode ]; then printf '%s\n' opencode > "$IMPL_FILE"
-    if [ -n "${COOK2_OC_MODEL:-}" ]; then printf '%s\n%s\n' "$COOK2_OC_MODEL" "${COOK2_OC_PROVIDER:-opencode-go}" > "$OC_MODEL_FILE"; else rm -f "$OC_MODEL_FILE"; fi
+    if [ -n "${COOK2_OC_MODEL:-}" ]; then printf '%s\n%s\n' "$COOK2_OC_MODEL" "${COOK2_OC_PROVIDER:-}" > "$OC_MODEL_FILE"; else rm -f "$OC_MODEL_FILE"; fi
   else rm -f "$IMPL_FILE" "$OC_MODEL_FILE"; fi
 fi
 if [ -n "$ORCH_WRITE" ]; then

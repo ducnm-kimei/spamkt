@@ -38,6 +38,12 @@ assert b[\"gh pr merge*\"]==\"deny\" and b[\"git push --force*\"]==\"deny\"
 assert a[\"ws-reviewer\"][\"model\"]==\"opencode-go/glm-5.3\" and a[\"ws-reviewer-fast\"][\"model\"]==\"opencode-go/deepseek-v4.1-flash\"
 assert a[\"ws-planner\"][\"model\"]==\"opencode-go/glm-5.3\"
 assert a[\"ws-reviewer-fast\"][\"permission\"][\"edit\"][\"*\"]==\"deny\"" "$T/cfg"'
+printf '{"opencode-go":{"type":"api","key":"go-secret-9"}}' > "$T/auth.json"; export COOK2_OC_AUTH="$T/auth.json"
+echo '{"type":"error","error":{"data":{"message":"leak go-secret-9 here"}}}' >> "$DIR/oc/$SHORT.jsonl"
+check "oc_dump masks the OpenCode Go key of the owner's login too" '! oc_dump "$SHORT" | grep -q go-secret-9 && oc_dump "$SHORT" | grep -q "leak \*\*\* here"'
+echo gpt-6.1-sol > .cook2/S9/oc-model; oc_start "P1"; sleep 1
+check "a legacy one-line oc-model runs on xingchi, as before" 'grep -q -- "-m xingchi/gpt-6.1-sol" "$T/args"'
+rm -f .cook2/S9/oc-model
 COOK2_OC_MODEL=pinned-x COOK2_OC_PROVIDER=prov-y oc_start "P2"; sleep 1
 check "an owner override pins every role to one model of its provider" \
   'grep -q -- "-m prov-y/pinned-x" "$T/args" && python3 -c "

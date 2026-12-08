@@ -94,6 +94,17 @@ check "a medium phase (sonnet tier) runs DeepSeek Flash on opencode-go with the 
   'grep -q "model=deepseek-v4.1-flash provider=opencode-go key=set keyenv=OC_PROVIDER_KEY pkey=go-key-1" "$T/oc-medium.log"'
 check "a high phase (opus tier) runs GLM 5.3 on opencode-go" 'grep -q "model=glm-5.3 provider=opencode-go" "$T/oc-high.log"'
 check "the provider key never appears on the command line" '! grep -q "^oc .*go-key-1.* model=" "$T/oc-medium.log"'
+# A one-line oc-model of before 09/12/2026 (no provider) keeps the old provider order: no provider is pinned.
+git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null
+echo gpt-6.1-sol > .cook2/S9/oc-model; rm -f "$W/verify-count" "$W/fix-rounds-S9-01e"; : > "$FAKE_LOG"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01e.md
+bash scripts/workflow-stable/phase.sh S9-01 S9-01e cook2/S9-01e-x >/dev/null 2>&1
+check "a legacy one-line oc-model pins the model but no provider (openai, then xingchi as before)" 'grep -q "model=gpt-6.1-sol provider= key=set keyenv= " "$FAKE_LOG"'
+# opencode-go without a login: refused before OpenCode starts, the xingchi key is never handed to it.
+git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null
+rm -f .cook2/S9/oc-model "$W/verify-count" "$W/fix-rounds-S9-01f"; : > "$FAKE_LOG"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01f.md
+echo '{"openai":{"type":"oauth"}}' > "$T/auth-none.json"
+nl=$(COOK2_OC_AUTH="$T/auth-none.json" bash scripts/workflow-stable/phase.sh S9-01 S9-01f cook2/S9-01f-x 2>&1); nlrc=$?
+check "no opencode-go login: refused (78), OpenCode is not called" '[ "$nlrc" = 78 ] && grep -q "no opencode-go login" <<<"$nl$(cat "$W/opencode-S9-01f.log" 2>/dev/null)" && ! grep -q "^oc " "$FAKE_LOG"'
 check "a bad implementer is refused" '! COOK2_IMPLEMENTER=codex bash scripts/workflow-stable/phase.sh S9-01 S9-01c cook2/S9-01c-z >/dev/null 2>&1'
 
 [ "$fails" = 0 ] && echo "phase.test.sh: all ok" || { echo "phase.test.sh: $fails failed"; exit 1; }
