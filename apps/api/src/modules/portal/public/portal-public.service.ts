@@ -3,15 +3,47 @@ import {
   maskPhonesInText,
   portalPublicHomeSchema,
   portalPublicManifestSchema,
+  portalPublicBranchListSchema,
+  portalPublicBranchDetailSchema,
+  portalPublicServiceListSchema,
+  portalPublicServiceDetailSchema,
+  portalPublicSlotsQuerySchema,
+  portalPublicSlotsSchema,
+  computeAvailableSlots,
+  utcMsToLocal,
   type PortalPublicHome,
 } from '@spamkt/shared';
 import { withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { BrandingStorage } from '../../../platform/storage/branding-storage.js';
+import { loadAvailabilityInput } from '../../booking/availability.repository.js';
+import {
+  DEFAULT_SCALARS,
+  findSettings,
+  listHours,
+} from '../../booking/branch-settings.repository.js';
 import { requirePortalAvailable } from '../portal-gate.js';
 import * as repo from './portal-public.repository.js';
 
 const text = (value: string | null) => (value === null ? null : maskPhonesInText(value));
+const notFound = () => new AppException(404, 'NOT_FOUND');
+const branchDto = (b: Awaited<ReturnType<typeof repo.publishedBranches>>[number]) => ({
+  id: b.id,
+  name: maskPhonesInText(b.name),
+  address: text(b.address),
+  publicPhoneE164: b.public_phone_e164,
+  zaloUrl: b.zalo_url,
+});
+const serviceDto = (
+  s: Awaited<ReturnType<typeof repo.branchServices>>[number],
+  showPrices: boolean,
+) => ({
+  id: s.id,
+  name: maskPhonesInText(s.name),
+  category: text(s.category),
+  durationMinutes: s.duration_minutes,
+  ...(showPrices && s.price_vnd !== null ? { referencePriceVnd: s.price_vnd } : {}),
+});
 @Injectable()
 export class PortalPublicService {
   constructor(@Inject(BrandingStorage) private readonly storage: BrandingStorage) {}
@@ -93,6 +125,91 @@ export class PortalPublicService {
         background_color: '#ffffff',
         theme_color: settings.primary_color,
         icons: logo === null ? [] : [{ src: logo, sizes: '512x512', type, purpose: 'any' }],
+      });
+    });
+  }
+  branches(tenantId: string) {
+    return withTenant(tenantId, async (tx) => {
+      await requirePortalAvailable(tx);
+      return portalPublicBranchListSchema.parse({
+        branches: (await repo.publishedBranches(tx)).map(branchDto),
+      });
+    });
+  }
+  branch(tenantId: string, id: string) {
+    return withTenant(tenantId, async (tx) => {
+      await requirePortalAvailable(tx);
+      const branch = await repo.publishedBranch(tx, id);
+      if (!branch) throw notFound();
+      const settings = await repo.publicSettings(tx);
+      return portalPublicBranchDetailSchema.parse({
+        ...branchDto(branch),
+        openingHours: await listHours(tx, branch.id),
+        closures: await repo.upcomingClosures(tx, branch.id),
+        services: (await repo.branchServices(tx, branch.id)).map((s) =>
+          serviceDto(s, settings!.show_prices),
+        ),
+      });
+    });
+  }
+  services(tenantId: string) {
+    return withTenant(tenantId, async (tx) => {
+      await requirePortalAvailable(tx);
+      const settings = await repo.publicSettings(tx);
+      return portalPublicServiceListSchema.parse({
+        services: (await repo.publishedServices(tx)).map((s) =>
+          serviceDto(s, settings!.show_prices),
+        ),
+      });
+    });
+  }
+  service(tenantId: string, id: string) {
+    return withTenant(tenantId, async (tx) => {
+      await requirePortalAvailable(tx);
+      const service = await repo.publishedService(tx, id);
+      if (!service) throw notFound();
+      const settings = await repo.publicSettings(tx);
+      return portalPublicServiceDetailSchema.parse({
+        ...serviceDto(service, settings!.show_prices),
+        publicDescription: text(service.public_description),
+        branches: (await repo.serviceBranches(tx, service.id)).map((b) => ({
+          id: b.id,
+          name: maskPhonesInText(b.name),
+        })),
+      });
+    });
+  }
+  slots(tenantId: string, query: unknown) {
+    return withTenant(tenantId, async (tx) => {
+      await requirePortalAvailable(tx);
+      const parsed = portalPublicSlotsQuerySchema.safeParse(query);
+      if (!parsed.success) {
+        if (parsed.error.issues.some((issue) => issue.path[0] === 'date'))
+          throw new AppException(400, 'BAD_REQUEST');
+        throw notFound();
+      }
+      const { branch: branchId, service: serviceId, date } = parsed.data;
+      const branch = await repo.publishedBranch(tx, branchId);
+      if (!branch) throw notFound();
+      const service = (await repo.branchServices(tx, branch.id)).find(
+        (s) => s.id === serviceId.toLowerCase(),
+      );
+      if (!service) throw notFound();
+      const settings = (await findSettings(tx, branch.id, false)) ?? DEFAULT_SCALARS;
+      const now = await repo.clock(tx);
+      const today = utcMsToLocal(now).date;
+      const minDate = utcMsToLocal(now + settings.minLeadMinutes * 60000).date;
+      const maxDate = new Date(Date.parse(today) + settings.maxAdvanceDays * 86400000)
+        .toISOString()
+        .slice(0, 10);
+      if (date < minDate || date > maxDate) return portalPublicSlotsSchema.parse({ slots: [] });
+      return portalPublicSlotsSchema.parse({
+        slots: computeAvailableSlots(
+          await loadAvailabilityInput(tx, { branchId: branch.id, serviceId: service.id, date }),
+        ).map((s) => ({
+          startsAt: new Date(s.startsAt).toISOString(),
+          endsAt: new Date(s.endsAt).toISOString(),
+        })),
       });
     });
   }

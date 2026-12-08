@@ -19,6 +19,7 @@ import { portalWorld } from './portal.fixture.js';
 let f: Awaited<ReturnType<typeof portalWorld>>;
 let app: Awaited<ReturnType<typeof createApp>> | undefined;
 let port: number;
+let slotDate: string;
 const endpoint = 'https://storage.example.test';
 const canaries = [
   'INTERNAL-description',
@@ -51,6 +52,10 @@ beforeAll(async () => {
   ] as const)
     expect((await f.call('owner', 'PUT', `/portal-settings/${path}`, body)).status).toBe(200);
   await withTenant(f.ta, async (tx) => {
+    slotDate = (
+      await tx.execute<{ date: string }>(sql`SELECT
+      to_char((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 2, 'YYYY-MM-DD') AS date`)
+    ).rows[0]!.date;
     const unpublished = uuid();
     await tx.execute(
       sql`UPDATE services SET description=${canaries[0]}, name='Service +84901234567' WHERE id=${f.svc}`,
@@ -76,7 +81,7 @@ beforeAll(async () => {
       sql`INSERT INTO portal_services(tenant_id,service_id,published,updated_by) VALUES (${f.ta},${f.svcArchived},true,${f.actors.owner.userId})`,
     );
     await tx.execute(
-      sql`INSERT INTO branch_closures(id,tenant_id,branch_id,closed_on,reason) VALUES (${uuid()},${f.ta},${f.branchA},'2030-01-01',${canaries[1]})`,
+      sql`INSERT INTO branch_closures(id,tenant_id,branch_id,closed_on,reason) VALUES (${uuid()},${f.ta},${f.branchA},${slotDate}::date,${canaries[1]})`,
     );
     await tx.execute(
       sql`UPDATE users SET full_name=${canaries[2]} WHERE id=${f.actors.tech.userId}`,
@@ -139,15 +144,17 @@ it('scans every registered public portal response for private data and only perm
     }
     expect(value, path).not.toContain('tenants/');
     for (const tenant of [f.ta, f.tb, f.tc]) expect(value, path).not.toContain(tenant);
-    if (!path.endsWith('public_phone_e164')) expect(value, path).not.toMatch(/\+\d{9,15}/);
+    if (!path.endsWith('publicPhoneE164')) expect(value, path).not.toMatch(/\+\d{9,15}/);
   };
   for (const route of routes) {
     const [method, path] = route.split(' ');
-    const target = path!
+    let target = path!
       .replace(/:branchId\b/g, f.branchA)
       .replace(/:serviceId\b/g, f.svc)
-      .replace(/:id\b/g, f.branchA)
+      .replace(/:id\b/g, path!.includes('/services/') ? f.svc : f.branchA)
       .replace(/:[\w]+/g, uuid());
+    if (path === '/portal/public/slots')
+      target += `?branch=${f.branchA}&service=${f.svc}&date=${slotDate}`;
     const reply = await send(port, method!, 'portal-leak.spa.localhost', target, {});
     expect(reply.status, `${route}: ${reply.text}`).toBe(200);
     for (const canary of [...canaries, f.description, f.actors.owner.token])
