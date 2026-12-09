@@ -35,7 +35,7 @@ const manager = {
   },
 };
 const title = 'Cho khách đặt lịch trực tuyến';
-const stepTitle = '5 Bật nhận lịch';
+const stepTitle = 'Bật nhận lịch';
 const consentLabel = 'Phiên bản văn bản đồng ý';
 const consentRequired = 'Cần nhập phiên bản văn bản đồng ý trước khi bật.';
 const versionInvalid = 'Chỉ chữ, số, . _ - và tối đa 40 ký tự.';
@@ -103,7 +103,11 @@ function setup({
   return calls;
 }
 const patches = (calls: Call[]) => calls.filter((c) => c.method === 'PATCH');
-const toggle = () => screen.findByRole('switch', { name: title });
+const toggle = async () => {
+  const control = await screen.findByRole<HTMLButtonElement>('switch', { name: title });
+  await waitFor(() => expect(control.disabled).toBe(false));
+  return control;
+};
 const changeVersion = (value: string) =>
   fireEvent.change(screen.getByLabelText(consentLabel), { target: { value } });
 const saveVersion = () => fireEvent.click(screen.getByRole('button', { name: 'Lưu phiên bản' }));
@@ -277,7 +281,7 @@ describe('public booking toggle', () => {
 
   it('does not mount the card or call the tenant endpoint for a branch manager', async () => {
     const calls = setup({ me: manager });
-    await screen.findByRole('heading', { name: '1 Giờ mở cửa' });
+    await screen.findByRole('heading', { name: 'Giờ mở cửa' });
     expect(screen.queryByRole('heading', { name: stepTitle })).toBeNull();
     expect(screen.queryByRole('switch', { name: title })).toBeNull();
     expect(calls.filter((c) => c.path === '/tenant/booking')).toHaveLength(0);

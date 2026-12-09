@@ -19,11 +19,15 @@ export function PublicToggleCard({
   blocked = false,
   missing,
   checking = false,
+  checkError = false,
+  onCheckRetry,
   showTitle = true,
 }: Readonly<{
   blocked?: boolean;
   missing?: ReactNode;
   checking?: boolean;
+  checkError?: boolean;
+  onCheckRetry?: () => void;
   showTitle?: boolean;
 }>) {
   const t = useTranslations('settings.booking.public');
@@ -41,10 +45,12 @@ export function PublicToggleCard({
     switch: useId(),
     missing: useId(),
     checking: useId(),
+    checkError: useId(),
     branch: useId(),
   };
   const data = query.data;
   const isBlocked = blocked && !data?.publicEnabled;
+  const showMissing = isBlocked && !!missing;
   const value = draft ?? data?.consentTextVersion ?? '';
   const errorKey = update.isError ? bookingErrorKey(update.error) : null;
   const fieldError =
@@ -130,8 +136,9 @@ export function PublicToggleCard({
                 aria-checked={data.publicEnabled}
                 aria-describedby={[
                   ids.branch,
-                  ...(isBlocked ? [ids.missing] : []),
+                  ...(showMissing ? [ids.missing] : []),
                   ...(checking ? [ids.checking] : []),
+                  ...(checkError ? [ids.checkError] : []),
                 ].join(' ')}
                 variant={data.publicEnabled ? 'default' : 'outline'}
                 disabled={update.isPending || isBlocked}
@@ -143,13 +150,22 @@ export function PublicToggleCard({
             <p id={ids.branch} className="text-sm text-ink-muted">
               {t('branchHint')}
             </p>
-            {isBlocked ? (
+            {showMissing ? (
               <div id={ids.missing} className="flex min-w-0 flex-col gap-3" aria-live="polite">
                 <p className="text-sm font-medium">{t('blocked')}</p>
                 {missing}
               </div>
             ) : null}
-            {checking ? (
+            {checkError ? (
+              <div id={ids.checkError}>
+                <Notice tone="danger" live>
+                  <p>{t('checkFailed')}</p>
+                  <Button variant="outline" size="sm" disabled={checking} onClick={onCheckRetry}>
+                    {booking('retry')}
+                  </Button>
+                </Notice>
+              </div>
+            ) : checking ? (
               <p id={ids.checking} role="status" className="text-sm text-ink-muted">
                 {t('checking')}
               </p>

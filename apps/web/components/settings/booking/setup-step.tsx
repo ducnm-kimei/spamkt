@@ -25,7 +25,10 @@ export function SetupStep({
           id={`${id}-title`}
           className="flex min-w-0 items-center gap-3 text-lg font-semibold text-ink"
         >
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-brand text-sm text-brand-ink">
+          <span
+            aria-hidden="true"
+            className="flex size-8 shrink-0 items-center justify-center rounded-full bg-brand text-sm text-brand-ink"
+          >
             {number}
           </span>{' '}
           <span className="min-w-0 break-words">{title}</span>

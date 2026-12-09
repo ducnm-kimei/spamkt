@@ -55,6 +55,13 @@ const checklistPath = (branchId = uid(2)) => `/branches/${branchId}/booking-sett
 const toggleLabel = 'Cho khách đặt lịch trực tuyến';
 const blockedMessage = 'Chưa thể bật nhận lịch, còn thiếu:';
 const stepTitles = [
+  'Giờ mở cửa',
+  'Dịch vụ',
+  'Chỗ làm việc',
+  'Ai làm được dịch vụ nào',
+  'Bật nhận lịch',
+] as const;
+const visualStepTitles = [
   '1 Giờ mở cửa',
   '2 Dịch vụ',
   '3 Chỗ làm việc',
@@ -137,9 +144,16 @@ describe('ordered booking setup steps', () => {
     const steps = screen
       .getAllByRole('region')
       .filter((region) => region.id.startsWith('booking-setup-'));
-    expect(
-      steps.map((step) => within(step).getByRole('heading', { level: 2 }).textContent),
-    ).toEqual(stepTitles);
+    const headings = steps.map((step) => within(step).getByRole('heading', { level: 2 }));
+    expect(headings.map((heading) => heading.textContent)).toEqual(visualStepTitles);
+    headings.forEach((heading, index) =>
+      expect(heading).toBe(
+        within(steps[index]!).getByRole('heading', { name: stepTitles[index]! }),
+      ),
+    );
+    steps.forEach((step, index) =>
+      expect(screen.getByRole('region', { name: stepTitles[index]! })).toBe(step),
+    );
     expect(steps.map((step) => step.id)).toEqual([
       'booking-setup-hours',
       'booking-setup-services',
@@ -262,9 +276,9 @@ describe('ordered booking setup steps', () => {
     expect(calls.some((call) => call.path === '/tenant/booking')).toBe(false);
   });
 
-  it('shows checking without blocking while pending, then blocks the loaded gaps', async () => {
+  it('blocks enabling while the checklist is pending, then enables an empty result', async () => {
     let finish!: (response: Response) => void;
-    setup({
+    const { calls } = setup({
       onChecklist: () =>
         new Promise<Response>((resolve) => {
           finish = resolve;
@@ -272,24 +286,125 @@ describe('ordered booking setup steps', () => {
     });
     const toggle = await screen.findByRole<HTMLButtonElement>('switch', { name: toggleLabel });
     expect(within(enableStep()).getByText('Đang kiểm tra điều kiện…')).toBeTruthy();
-    expect(toggle.disabled).toBe(false);
-    await act(async () => finish(json({ branchId: uid(2), items: gaps })));
-    await waitFor(() => expect(toggle.disabled).toBe(true));
+    expect(toggle.disabled).toBe(true);
+    expect(within(enableStep()).queryByText(blockedMessage)).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(patches(calls)).toHaveLength(0);
+    await act(async () => finish(json({ branchId: uid(2), items: [] })));
+    await waitFor(() => expect(toggle.disabled).toBe(false));
     expect(within(enableStep()).queryByText('Đang kiểm tra điều kiện…')).toBeNull();
   });
 
-  it('leaves enabling to the server when the checklist cannot be loaded', async () => {
-    const { calls, client } = setup({ onChecklist: () => json({}, 500) });
+  it('blocks enabling after a checklist error and retries to unlock it', async () => {
+    let failed = true;
+    let finishRetry!: (response: Response) => void;
+    const { calls, client } = setup({
+      onChecklist: () =>
+        failed
+          ? json({}, 500)
+          : new Promise<Response>((resolve) => {
+              finishRetry = resolve;
+            }),
+    });
     const toggle = await screen.findByRole<HTMLButtonElement>('switch', { name: toggleLabel });
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(within(enableStep()).getByText('Đang kiểm tra điều kiện…')).toBeTruthy();
-    expect(toggle.disabled).toBe(false);
+    const step = within(enableStep());
+    expect(step.getByText('Không kiểm tra được điều kiện nhận lịch.')).toBeTruthy();
+    expect(step.queryByText('Đang kiểm tra điều kiện…')).toBeNull();
+    expect(step.queryByText(blockedMessage)).toBeNull();
+    expect(toggle.disabled).toBe(true);
     fireEvent.click(toggle);
-    const dialog = await screen.findByRole('dialog', { name: 'Bật đặt lịch trực tuyến?' });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Bật' }));
-    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
-    expect(patches(calls)[0]?.body).toEqual({ publicEnabled: true });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    failed = false;
+    fireEvent.click(step.getByRole('button', { name: 'Thử lại' }));
+    await step.findByText('Đang kiểm tra điều kiện…');
+    await waitFor(() =>
+      expect(calls.filter((call) => call.path === checklistPath())).toHaveLength(2),
+    );
+    expect(toggle.disabled).toBe(true);
+    expect(step.queryByText('Không kiểm tra được điều kiện nhận lịch.')).toBeNull();
+    await act(async () => finishRetry(json({ branchId: uid(2), items: [] })));
+    await waitFor(() => expect(toggle.disabled).toBe(false));
+    expect(step.queryByText('Không kiểm tra được điều kiện nhận lịch.')).toBeNull();
+    expect(patches(calls)).toHaveLength(0);
   });
+
+  it('blocks enabling until the selected branch checklist has loaded', async () => {
+    let release!: (response: Response) => void;
+    let branchThreeRequests = 0;
+    const { client } = setup({
+      onChecklist: (call) => {
+        if (call.path !== checklistPath(uid(3))) return undefined;
+        branchThreeRequests += 1;
+        return new Promise<Response>((resolve) => {
+          release = resolve;
+        });
+      },
+    });
+    const toggle = await screen.findByRole<HTMLButtonElement>('switch', { name: toggleLabel });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(toggle.disabled).toBe(false);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Cơ sở đang cấu hình' }), {
+      target: { value: uid(3) },
+    });
+    expect(toggle.disabled).toBe(true);
+    await waitFor(() => expect(branchThreeRequests).toBe(1));
+    expect(toggle.disabled).toBe(true);
+    await act(async () => release(json({ branchId: uid(3), items: [] })));
+    await waitFor(() => expect(toggle.disabled).toBe(false));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Cơ sở đang cấu hình' }), {
+      target: { value: uid(2) },
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(toggle.disabled).toBe(false);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Cơ sở đang cấu hình' }), {
+      target: { value: uid(3) },
+    });
+    expect(toggle.disabled).toBe(true);
+    await waitFor(() => expect(branchThreeRequests).toBe(2));
+    expect(toggle.disabled).toBe(true);
+    await act(async () => release(json({ branchId: uid(3), items: [] })));
+    await waitFor(() => expect(toggle.disabled).toBe(false));
+  });
+
+  it.each(['pending', 'error'] as const)(
+    'allows turning booking off while the checklist is %s',
+    async (status) => {
+      const pending: Array<(response: Response) => void> = [];
+      const { calls, client } = setup({
+        publicEnabled: true,
+        onChecklist: () =>
+          status === 'pending'
+            ? new Promise<Response>((resolve) => {
+                pending.push(resolve);
+              })
+            : json({}, 500),
+      });
+      const toggle = await screen.findByRole<HTMLButtonElement>('switch', { name: toggleLabel });
+      await within(enableStep()).findByText(
+        status === 'pending'
+          ? 'Đang kiểm tra điều kiện…'
+          : 'Không kiểm tra được điều kiện nhận lịch.',
+      );
+      expect(toggle.disabled).toBe(false);
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+      expect(patches(calls).map(({ path, body }) => ({ path, body }))).toEqual([
+        { path: '/tenant/booking', body: { publicEnabled: false } },
+      ]);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await waitFor(() =>
+        expect(calls.filter((call) => call.path === checklistPath())).toHaveLength(2),
+      );
+      if (status === 'pending') {
+        await act(async () => {
+          pending.forEach((resolve) => resolve(json({ branchId: uid(2), items: [] })));
+        });
+      }
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+    },
+  );
 
   it('uses the checklist of the selected branch for enabling', async () => {
     const { client } = setup({

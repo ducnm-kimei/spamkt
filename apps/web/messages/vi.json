@@ -1724,6 +1724,7 @@
         "switch": "Cho khách đặt lịch trực tuyến",
         "blocked": "Chưa thể bật nhận lịch, còn thiếu:",
         "checking": "Đang kiểm tra điều kiện…",
+        "checkFailed": "Không kiểm tra được điều kiện nhận lịch.",
         "branchHint": "Điều kiện nhận lịch được tính cho cơ sở đang chọn.",
         "on": "Đang bật",
         "off": "Đang tắt",

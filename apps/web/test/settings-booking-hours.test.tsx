@@ -34,7 +34,7 @@ const owner = {
   permissions: { ...ownerMe.permissions, 'booking.settings': { ...scope, all: true } },
 };
 const manager = { ...managerMe, permissions: { 'booking.settings': scope } };
-const title = '1 Giờ mở cửa';
+const title = 'Giờ mở cửa';
 const path = (branchId = uid(2)) => `/branches/${branchId}/booking-settings`;
 type Hours = components['schemas']['BranchBookingSettingsDto'];
 const defaults: Hours = {
@@ -84,6 +84,8 @@ function setup({
           reminder_2h: { text: 'Tin mặc định', isDefault: true },
         },
       } satisfies components['schemas']['BookingSettingsDto']);
+    if (call.path.endsWith('/booking-settings/checklist'))
+      return json({ branchId: call.path.split('/')[2], items: [] });
     const response = onRequest?.(call);
     if (response) return response;
     if (call.method === 'GET' && /^\/branches\/[^/]+\/staff-skills$/.test(call.path))

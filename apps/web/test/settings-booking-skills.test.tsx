@@ -136,7 +136,7 @@ describe('booking staff skills', () => {
   it('loads the owner selected branch and displays three staff cards', async () => {
     const calls = setup();
     await row();
-    const panel = screen.getByRole('region', { name: '4 Ai làm được dịch vụ nào' });
+    const panel = screen.getByRole('region', { name: 'Ai làm được dịch vụ nào' });
     expect(within(panel).getAllByRole('listitem')).toHaveLength(3);
     for (const suffix of ['staff-skills', 'services'])
       expect(calls).toContainEqual(
@@ -278,7 +278,7 @@ describe('booking staff skills', () => {
         return problem(403, 'FORBIDDEN');
       },
     });
-    const panel = await screen.findByRole('region', { name: '4 Ai làm được dịch vụ nào' });
+    const panel = await screen.findByRole('region', { name: 'Ai làm được dịch vụ nào' });
     fireEvent.click(await within(panel).findByRole('button', { name: 'Thử lại' }));
     await row();
     expect(

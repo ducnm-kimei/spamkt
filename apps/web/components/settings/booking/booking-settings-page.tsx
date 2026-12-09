@@ -120,9 +120,15 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
         >
           <PublicToggleCard
             showTitle={false}
-            blocked={missing.length > 0}
-            checking={!checklist.isSuccess}
-            missing={<SetupChecklistItems branchId={branchId} me={me} items={missing} />}
+            blocked={!checklist.isSuccess || checklist.isFetching || missing.length > 0}
+            checking={checklist.isPending || checklist.isFetching}
+            checkError={checklist.isError && !checklist.isFetching}
+            onCheckRetry={() => void checklist.refetch()}
+            missing={
+              missing.length > 0 ? (
+                <SetupChecklistItems branchId={branchId} me={me} items={missing} />
+              ) : null
+            }
           />
         </SetupStep>
       ) : null}

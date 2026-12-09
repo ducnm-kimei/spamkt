@@ -129,7 +129,7 @@ describe('booking resource counts', () => {
       ],
     });
     await loaded();
-    expect(screen.getByRole('heading', { name: '3 Chỗ làm việc', level: 2 })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Chỗ làm việc', level: 2 })).toBeTruthy();
     expect(field('Phòng').value).toBe('2');
     expect(field('Giường').value).toBe('1');
     expect(field('Máy').value).toBe('1');

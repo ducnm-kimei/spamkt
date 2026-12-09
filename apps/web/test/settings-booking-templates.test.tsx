@@ -97,6 +97,8 @@ async function setup({
       }
       return json(current);
     }
+    if (call.path.endsWith('/booking-settings/checklist'))
+      return json({ branchId: call.path.split('/')[2], items: [] });
     if (/\/booking-settings$/.test(call.path))
       return json({
         branchId: uid(2),
@@ -258,7 +260,7 @@ describe('booking message templates', () => {
 
   it('does not fetch tenant booking settings for a branch manager', async () => {
     const calls = await setup({ me: manager });
-    await screen.findByRole('heading', { name: '1 Giờ mở cửa' });
+    await screen.findByRole('heading', { name: 'Giờ mở cửa' });
     expect(screen.queryByRole('heading', { name: 'Mẫu tin tự động' })).toBeNull();
     expect(calls.some((call) => call.path === '/tenant/booking')).toBe(false);
   });

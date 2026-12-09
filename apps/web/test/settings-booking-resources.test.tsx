@@ -88,6 +88,8 @@ async function setup({
           reminder_2h: { text: 'Tin mặc định', isDefault: true },
         },
       } satisfies components['schemas']['BookingSettingsDto']);
+    if (call.path.endsWith('/booking-settings/checklist'))
+      return json({ branchId: call.path.split('/')[2], items: [] });
     if (call.path === '/services' && call.method === 'GET') return json({ items: [] });
     if (call.path.endsWith('/services') && call.method === 'GET') return json({ items: [] });
     if (call.method === 'GET' && /^\/branches\/[^/]+\/staff-skills$/.test(call.path))
