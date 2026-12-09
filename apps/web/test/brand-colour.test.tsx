@@ -61,6 +61,25 @@ describe('tenant brand colour', () => {
     expect(themeColourTags().dark.content).toBe(brandColors.dark.brand);
   });
 
+  it('keeps the tenant shade on the manual theme-color tag, before and after a manual choice', () => {
+    document.head.insertAdjacentHTML(
+      'afterbegin',
+      `<meta id="theme-color-manual" name="theme-color" content="${brandColors.light.brand}">`,
+    );
+    document.documentElement.dataset.theme = 'light';
+    const manual = () => document.getElementById('theme-color-manual') as HTMLMetaElement;
+    const { rerender, unmount } = renderHook(({ brand }) => useBrandColour(brand), {
+      initialProps: { brand: 'teal' as BrandColor | null },
+    });
+    expect(manual().content).toBe(brandShadeByColour.teal.light);
+    document.documentElement.dataset.theme = 'dark';
+    rerender({ brand: 'blue' });
+    expect(manual().content).toBe(brandShadeByColour.blue.dark);
+    unmount();
+    expect(manual().content).toBe(brandColors.dark.brand);
+    delete document.documentElement.dataset.theme;
+  });
+
   it('generates a shade for every non-pink tenant colour, and no other', () => {
     expect([...BRAND_CHOICES].sort()).toEqual(BRAND_COLORS.filter((c) => c !== 'pink').sort());
     expect(Object.keys(brandShadeByColour).sort()).toEqual([...BRAND_CHOICES].sort());

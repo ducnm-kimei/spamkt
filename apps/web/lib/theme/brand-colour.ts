@@ -2,6 +2,7 @@
 import type { BrandColor } from '@spamkt/shared';
 import { useEffect } from 'react';
 import { brandColors, brandShadeByColour } from '../generated/brand-colors';
+import { brandThemeColour } from './theme';
 
 // Marks <html> with the tenant's brand colour so app/globals.css swaps the brand tokens, and sets
 // the browser chrome colour (<meta name="theme-color">, one tag per scheme) to the same shade.
@@ -26,6 +27,16 @@ function restoreDefaults(): void {
   setThemeColour('dark', brandColors.dark.brand);
 }
 
+// A manual Light/Dark choice writes one untagged theme-color meta (lib/theme/theme.ts). The browser
+// prefers it over the media-tagged pair above, so it must follow the tenant shade too.
+function syncManualThemeColour(): void {
+  const mode = document.documentElement.dataset.theme;
+  if (mode !== 'light' && mode !== 'dark') return;
+  document
+    .getElementById('theme-color-manual')
+    ?.setAttribute('content', brandThemeColour(mode, brandColors[mode].brand));
+}
+
 export function useBrandColour(brand: BrandColor | null | undefined): void {
   useEffect(() => {
     const root = document.documentElement;
@@ -35,9 +46,11 @@ export function useBrandColour(brand: BrandColor | null | undefined): void {
       setThemeColour('light', shade.light);
       setThemeColour('dark', shade.dark);
     }
+    syncManualThemeColour();
     return () => {
       delete root.dataset.brand;
       restoreDefaults();
+      syncManualThemeColour();
     };
   }, [brand]);
 }

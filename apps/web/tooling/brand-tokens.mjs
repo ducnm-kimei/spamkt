@@ -102,7 +102,7 @@ function rgbHex(rgb) {
 /**
  * Brand shade (`--color-brand`) of one tenant colour choice as sRGB hex, read from its own
  * `:root[data-brand='<brand>']` block (light) and `:root[data-theme='dark'][data-brand='<brand>']`
- * block (dark). Used at runtime for <meta name="theme-color"> by app/brand-colour.ts, so the values
+ * block (dark). Used at runtime for <meta name="theme-color"> by lib/theme/brand-colour.ts, so the values
  * are generated here and never parsed in the browser.
  * @param {string} css
  * @param {string} brand a data-brand value from BRAND_COLORS other than the default pink
