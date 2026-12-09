@@ -1475,7 +1475,7 @@ Hàm `public.staff_weekly_schedule_apply(p_branch_id uuid, p_user_id uuid) RETUR
 | --- | --- | --- |
 | `use_shifts` | boolean not null default false | thêm vào GRANT UPDATE cột của `spa_app`; cơ sở chưa có dòng cũng coi là false |
 
-Quyền ghi `booking.settings` phủ cơ sở; dùng `version` hiện có, audit `branch.booking_settings_changed`. `false` không truyền tập ca/nghỉ vào `computeAvailableSlots`, kết quả khả dụng **y hệt S4**; `true` mới tính lịch tuần, ngoại lệ `shifts` và trừ nghỉ đã duyệt (quyết định 41). Bật/tắt chỉ cảnh báo, không đổi lịch cũ; xem quyết định 41.
+Quyền ghi `booking.settings` phủ cơ sở; dùng `version` hiện có, audit `branch.booking_settings_changed`. `false` không truyền tập ca/nghỉ vào `computeAvailableSlots`, kết quả khả dụng **y hệt S4**; `true` mới tính lịch tuần, ngoại lệ `shifts` và trừ nghỉ đã duyệt (quyết định 41). Bật/tắt chỉ cảnh báo, không đổi lịch cũ; xem quyết định 41. Cảnh báo thiếu ca (`shift-coverage`, mục checklist `no_shift`, `offToday = 'no_shift'`) coi người có lịch làm khi ngày đó có ca tại cơ sở hoặc không có ca ở đâu và lịch tuần khác NULL; `uncoveredDays` chỉ tính ngày cơ sở mở cửa (S16-05c).
 
 ### Khung mặc định của cơ sở mới (S16-02 / S16-04a, migrations 0088 / 0089)
 
