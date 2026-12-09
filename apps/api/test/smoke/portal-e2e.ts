@@ -2,7 +2,10 @@
 // `tools` service against the RUNNING stack of this project through Caddy. It makes TWO fresh tenants
 // A and B (real provision_tenant with a plan holding `customer_app`, then the real HTTP API as each
 // owner): a service, its branch link, a published branch + service and the portal switched on; A also
-// gets one service that is NOT published. The handoff (PORTAL_HANDOFF, absolute file under
+// gets one service that is NOT published. S10-26b adds three tenants set up exactly like A and B, seen
+// open (`home` 200), then closed: `off` (the owner switches the app off), `noplan` (the platform moves
+// it to a plan without `customer_app`) and `suspended` (the platform suspends it), both through
+// PlatformTenantsService as the console does. The handoff (PORTAL_HANDOFF, absolute file under
 // /zalodata/e2e-khach/, mode 0600, written then renamed) holds ids, host and display names only:
 // never a password, token or email. Printed on failure: the step and an HTTP status/problem code.
 // Exit codes: 0 ok, 10 any failure.
@@ -12,8 +15,14 @@ import { request } from 'node:http';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { PLAN_FEATURE_CUSTOMER_APP } from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
+import { PlatformTenantsService } from '../../src/modules/platform/tenants/tenants.service.js';
 import { closeDatabase } from '../../src/platform/db/index.js';
-import { createProvisionedTenant, createTestPlan } from '../support/provisioned-tenant-fixture.js';
+import {
+  createProvisionedTenant,
+  createTestPlan,
+  createTestPlatformAdmin,
+  testProvisionService,
+} from '../support/provisioned-tenant-fixture.js';
 
 class StepError extends Error {
   constructor(
@@ -100,7 +109,7 @@ const versionOf = (list: unknown, key: string, id: string) => {
   return typeof row?.version === 'number' ? row.version : 0;
 };
 
-async function setupTenant(label: 'a' | 'b', planId: string, withHidden: boolean) {
+async function setupTenant(label: string, planId: string, withHidden: boolean) {
   const sfx = randomBytes(4).toString('hex');
   const spaName = `Spa ${label.toUpperCase()}${sfx}`;
   const serviceName = `Dich vu ${label.toUpperCase()}${sfx}`;
@@ -195,39 +204,57 @@ async function setupTenant(label: 'a' | 'b', planId: string, withHidden: boolean
     200,
   );
   const current = published.settings as Obj;
-  await expectStatus(
+  const portalBody = (version: unknown, enabled: boolean) => ({
+    version,
+    enabled,
+    displayName: spaName,
+    intro: null,
+    primaryColor: settings.primaryColor,
+    showPrices: settings.showPrices,
+    senderChannelAccountId: null,
+    visitReminderText: null,
+    consentTextVersion: null,
+    termsVersion: null,
+    clinicalDefaultPhotosVisible: settings.clinicalDefaultPhotosVisible,
+    clinicalDefaultNotesVisible: settings.clinicalDefaultNotesVisible,
+  });
+  const opened = await expectStatus(
     step,
     call(
       host,
       'PUT',
       '/portal-settings',
-      {
-        version: current.version ?? settings.version,
-        enabled: true,
-        displayName: spaName,
-        intro: null,
-        primaryColor: settings.primaryColor,
-        showPrices: settings.showPrices,
-        senderChannelAccountId: null,
-        visitReminderText: null,
-        consentTextVersion: null,
-        termsVersion: null,
-        clinicalDefaultPhotosVisible: settings.clinicalDefaultPhotosVisible,
-        clinicalDefaultNotesVisible: settings.clinicalDefaultNotesVisible,
-      },
+      portalBody(current.version ?? settings.version, true),
       token,
     ),
     200,
   );
   await expectStatus(`${label}-home`, call(host, 'GET', '/portal/public/home'), 200);
+  /** The owner switches the app off through the same settings API (the token never leaves here). */
+  const switchOff = async () => {
+    await expectStatus(
+      `${label}-close`,
+      call(
+        host,
+        'PUT',
+        '/portal-settings',
+        portalBody((opened.settings as Obj | undefined)?.version, false),
+        token,
+      ),
+      200,
+    );
+  };
   return {
-    tenantId: tenant.tenantId,
-    host,
-    spaName,
-    branchId,
-    serviceId,
-    serviceName,
-    hiddenServiceId,
+    view: {
+      tenantId: tenant.tenantId,
+      host,
+      spaName,
+      branchId,
+      serviceId,
+      serviceName,
+      hiddenServiceId,
+    },
+    switchOff,
   };
 }
 
@@ -246,10 +273,46 @@ function writeHandoff(data: object) {
 
 try {
   const planId = await createTestPlan(3, 10, { features: [PLAN_FEATURE_CUSTOMER_APP] });
-  const a = await setupTenant('a', planId, true);
-  const b = await setupTenant('b', planId, false);
-  writeHandoff({ a, b });
-  process.stdout.write('e2e-khach: ok setup (two tenants)\n');
+  const a = (await setupTenant('a', planId, true)).view;
+  const b = (await setupTenant('b', planId, false)).view;
+
+  // Three more tenants, each open first (setupTenant checked `home` 200), then closed one way each.
+  const off = await setupTenant('off', planId, false);
+  const noplan = await setupTenant('noplan', planId, false);
+  const suspended = await setupTenant('suspended', planId, false);
+  const { config, service: provisioning } = testProvisionService({
+    TENANT_ROOT_DOMAIN: ROOT_DOMAIN,
+  });
+  const platform = new PlatformTenantsService(provisioning, {
+    ...config,
+    tenantRootDomain: ROOT_DOMAIN,
+  });
+  const admin = { adminId: await createTestPlatformAdmin(), ip: null, requestId: uuidv7() };
+  await off.switchOff();
+  const barePlanId = await createTestPlan(3, 10, { features: [] });
+  await platform
+    .changeSubscription(noplan.view.tenantId, { planId: barePlanId }, admin)
+    .catch((err: { code?: string }) => {
+      throw new StepError('noplan-close', err.code ?? 'error');
+    });
+  await platform
+    .suspend(suspended.view.tenantId, { ...admin, requestId: uuidv7() })
+    .catch((err: { code?: string }) => {
+      throw new StepError('suspended-close', err.code ?? 'error');
+    });
+  const closedView = ({ view: t }: { view: typeof a }) => ({
+    host: t.host,
+    spaName: t.spaName,
+    serviceName: t.serviceName,
+    serviceId: t.serviceId,
+    branchId: t.branchId,
+  });
+  writeHandoff({
+    a,
+    b,
+    closed: { off: closedView(off), noplan: closedView(noplan), suspended: closedView(suspended) },
+  });
+  process.stdout.write('e2e-khach: ok setup (two open tenants, three closed)\n');
 } catch (err) {
   process.stderr.write(
     err instanceof StepError

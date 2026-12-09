@@ -1,10 +1,10 @@
 // DEV/TEST ONLY (S10-26a): the browser e2e of `make e2e-khach` (scripts/e2e-khach.sh). Runs in the
 // Compose `e2e-zalo` image against THIS project's stack through Caddy; no login anywhere. The tools
-// driver (apps/api/test/smoke/portal-e2e.ts) made tenants A and B and left a one-time handoff file
-// (ids, host, display names; no secret). Each group prints `e2e-khach: ok <step>` or
+// driver (apps/api/test/smoke/portal-e2e.ts) made tenants A and B and left a handoff file (ids, host,
+// display names; no secret) shared with sw.spec.mjs and closed.spec.mjs: only the runner removes it. Each group prints `e2e-khach: ok <step>` or
 // `e2e-khach: FAILED at <step>` (never raw Playwright errors, page text or cookies).
 import { lookup } from 'node:dns/promises';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test as base, expect } from '@playwright/test';
 
@@ -35,7 +35,7 @@ test.use({
   navigationTimeout: STEP_MS,
 });
 
-/** Reads the driver's handoff once and removes it at once. */
+/** Reads the driver's handoff (the runner's EXIT trap removes it after every spec ran). */
 function takeHandoff() {
   const file = process.env.PORTAL_HANDOFF?.trim() ?? '';
   if (!file || resolve(file) !== file || !file.startsWith(HANDOFF_DIR))
@@ -57,8 +57,6 @@ function takeHandoff() {
     return data;
   } catch {
     throw new Error('e2e-khach: unreadable or invalid handoff');
-  } finally {
-    rmSync(file, { force: true });
   }
 }
 
