@@ -15,8 +15,8 @@ BEGIN
  IF current_user <> 'spa_migrator' THEN RAISE EXCEPTION 'suite must run as spa_migrator'; END IF;
 
  FOR r IN SELECT * FROM (VALUES
-  ('public.time_off_requests'::regclass, 'time_off_requests_branch_fk,time_off_requests_decided_by_fk,time_off_requests_decision_fields_pair,time_off_requests_decision_reason_length,time_off_requests_decision_reason_rejected,time_off_requests_decision_status_pair,time_off_requests_performer_fk,time_off_requests_pkey,time_off_requests_range,time_off_requests_reason_length,time_off_requests_requested_by_fk,time_off_requests_status,time_off_requests_tenant_id_id_key,time_off_requests_version_positive'),
-  ('public.shift_swap_requests'::regclass, 'shift_swap_requests_branch_fk,shift_swap_requests_decided_by_fk,shift_swap_requests_decision_fields_pair,shift_swap_requests_decision_reason_length,shift_swap_requests_decision_reason_rejected,shift_swap_requests_decision_status_pair,shift_swap_requests_performer_fk,shift_swap_requests_pkey,shift_swap_requests_reason_length,shift_swap_requests_status,shift_swap_requests_target_template_fk,shift_swap_requests_tenant_id_id_key,shift_swap_requests_version_positive'),
+  ('public.time_off_requests'::regclass, 'time_off_requests_branch_fk,time_off_requests_decided_by_fk,time_off_requests_decision_fields_pair,time_off_requests_decision_reason_length,time_off_requests_decision_reason_rejected,time_off_requests_decision_status_pair,time_off_requests_pkey,time_off_requests_range,time_off_requests_reason_length,time_off_requests_requested_by_fk,time_off_requests_status,time_off_requests_tenant_id_id_key,time_off_requests_user_fk,time_off_requests_version_positive'),
+  ('public.shift_swap_requests'::regclass, 'shift_swap_requests_branch_fk,shift_swap_requests_decided_by_fk,shift_swap_requests_decision_fields_pair,shift_swap_requests_decision_reason_length,shift_swap_requests_decision_reason_rejected,shift_swap_requests_decision_status_pair,shift_swap_requests_pkey,shift_swap_requests_reason_length,shift_swap_requests_status,shift_swap_requests_target_template_fk,shift_swap_requests_tenant_id_id_key,shift_swap_requests_user_fk,shift_swap_requests_version_positive'),
   ('public.time_off_request_history'::regclass, 'time_off_request_history_actor_fk,time_off_request_history_from_status,time_off_request_history_pkey,time_off_request_history_request_fk,time_off_request_history_tenant_id_id_key,time_off_request_history_to_status'),
   ('public.shift_swap_request_history'::regclass, 'shift_swap_request_history_actor_fk,shift_swap_request_history_from_status,shift_swap_request_history_pkey,shift_swap_request_history_request_fk,shift_swap_request_history_tenant_id_id_key,shift_swap_request_history_to_status')
  ) AS v(table_oid, constraints) LOOP
@@ -42,6 +42,18 @@ BEGIN
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '%: table ACL is %', tbl, got; END IF;
  END LOOP;
 
+ -- Check the user FK columns and target independently of the validation marker.
+ FOR r IN SELECT * FROM (VALUES
+  ('public.time_off_requests'::regclass, 'time_off_requests_user_fk'),
+  ('public.shift_swap_requests'::regclass, 'shift_swap_requests_user_fk')
+ ) AS v(table_oid, name) LOOP
+  SELECT regexp_replace(pg_get_constraintdef(oid), ' NOT VALID$', '') INTO got
+   FROM pg_constraint WHERE conrelid = r.table_oid AND conname = r.name;
+  IF got IS DISTINCT FROM 'FOREIGN KEY (tenant_id, user_id) REFERENCES users(tenant_id, id)' THEN
+   RAISE EXCEPTION '%: definition is %', r.name, got;
+  END IF;
+ END LOOP;
+
  FOR r IN SELECT * FROM (VALUES
   ('public.time_off_requests'::regclass, 'decided_at:spa_app:UPDATE,decided_by:spa_app:UPDATE,decision_reason:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE'),
   ('public.shift_swap_requests'::regclass, 'decided_at:spa_app:UPDATE,decided_by:spa_app:UPDATE,decision_reason:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE'),
@@ -56,8 +68,8 @@ BEGIN
  END LOOP;
 
  FOR r IN SELECT * FROM (VALUES
-  ('public.time_off_requests'::regclass, 7, 'time_off_requests_active_user_starts_idx,time_off_requests_branch_status_starts_idx,time_off_requests_decided_by_idx,time_off_requests_performer_idx,time_off_requests_requested_by_idx'),
-  ('public.shift_swap_requests'::regclass, 6, 'shift_swap_requests_decided_by_idx,shift_swap_requests_source_idx,shift_swap_requests_target_status_idx,shift_swap_requests_target_template_idx'),
+  ('public.time_off_requests'::regclass, 8, 'time_off_requests_active_user_starts_idx,time_off_requests_branch_status_starts_idx,time_off_requests_decided_by_idx,time_off_requests_performer_idx,time_off_requests_requested_by_idx,time_off_requests_user_idx'),
+  ('public.shift_swap_requests'::regclass, 7, 'shift_swap_requests_decided_by_idx,shift_swap_requests_source_idx,shift_swap_requests_target_status_idx,shift_swap_requests_target_template_idx,shift_swap_requests_user_idx'),
   ('public.time_off_request_history'::regclass, 4, 'time_off_request_history_actor_idx,time_off_request_history_request_idx'),
   ('public.shift_swap_request_history'::regclass, 4, 'shift_swap_request_history_actor_idx,shift_swap_request_history_request_idx')
  ) AS v(table_oid, index_count, index_names) LOOP
@@ -240,17 +252,17 @@ BEGIN
   RAISE EXCEPTION 'expected pending decision pair rejection'; EXCEPTION WHEN SQLSTATE '23514' THEN NULL; END;
 
  BEGIN INSERT INTO time_off_requests (id,tenant_id,branch_id,user_id,starts_at,ends_at,requested_by)
-   VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000103','2026-11-22 01:00Z','2026-11-22 02:00Z','00000000-0000-0000-0000-000000000101');
-  RAISE EXCEPTION 'expected non-performer rejection'; EXCEPTION WHEN SQLSTATE '23503' THEN NULL; END;
+   VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000201','2026-11-22 01:00Z','2026-11-22 02:00Z','00000000-0000-0000-0000-000000000101');
+  RAISE EXCEPTION 'expected cross-tenant user rejection'; EXCEPTION WHEN SQLSTATE '23503' THEN NULL; END;
  BEGIN INSERT INTO time_off_requests (id,tenant_id,branch_id,user_id,starts_at,ends_at,requested_by)
-   VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000102','2026-11-22 01:00Z','2026-11-22 02:00Z','00000000-0000-0000-0000-000000000101');
-  RAISE EXCEPTION 'expected other-branch performer rejection'; EXCEPTION WHEN SQLSTATE '23503' THEN NULL; END;
+   VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011',gen_random_uuid(),'2026-11-22 01:00Z','2026-11-22 02:00Z','00000000-0000-0000-0000-000000000101');
+  RAISE EXCEPTION 'expected missing user rejection'; EXCEPTION WHEN SQLSTATE '23503' THEN NULL; END;
  BEGIN INSERT INTO time_off_requests (id,tenant_id,branch_id,user_id,starts_at,ends_at,requested_by)
    VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000101','2026-11-22 01:00Z','2026-11-22 02:00Z','00000000-0000-0000-0000-000000000201');
   RAISE EXCEPTION 'expected cross-tenant requester rejection'; EXCEPTION WHEN SQLSTATE '23503' THEN NULL; END;
  BEGIN INSERT INTO shift_swap_requests (id,tenant_id,branch_id,user_id,source_work_date,target_work_date,target_template_id)
-   VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000103','2026-11-22','2026-11-23','00000000-0000-0000-0000-000000000111');
-  RAISE EXCEPTION 'expected swap non-performer rejection'; EXCEPTION WHEN SQLSTATE '23503' THEN NULL; END;
+   VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000201','2026-11-22','2026-11-23','00000000-0000-0000-0000-000000000111');
+  RAISE EXCEPTION 'expected swap cross-tenant user rejection'; EXCEPTION WHEN SQLSTATE '23503' THEN NULL; END;
   BEGIN INSERT INTO shift_swap_requests (id,tenant_id,branch_id,user_id,source_work_date,target_work_date,target_template_id)
     VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000101','2026-11-22','2026-11-23','00000000-0000-0000-0000-000000000112');
    RAISE EXCEPTION 'expected other-branch target template rejection'; EXCEPTION WHEN SQLSTATE '23503' THEN NULL; END;
@@ -283,6 +295,17 @@ BEGIN
     VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000402',NULL,'bad');
    RAISE EXCEPTION 'expected invalid history to_status rejection'; EXCEPTION WHEN SQLSTATE '23514' THEN NULL; END;
 
+ -- C5: non-performer staff can request time off and a shift swap at the database boundary.
+ INSERT INTO time_off_requests (id,tenant_id,branch_id,user_id,starts_at,ends_at,requested_by)
+  VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000103','2026-11-22 01:00Z','2026-11-22 02:00Z','00000000-0000-0000-0000-000000000103');
+ INSERT INTO shift_swap_requests (id,tenant_id,branch_id,user_id,source_work_date,target_work_date,target_template_id)
+  VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000103','2026-11-22','2026-11-23','00000000-0000-0000-0000-000000000111');
+ PERFORM set_config('app.tenant_id', '00000000-0000-0000-0000-000000000002', true);
+ IF EXISTS (SELECT 1 FROM time_off_requests WHERE user_id = '00000000-0000-0000-0000-000000000103')
+  OR EXISTS (SELECT 1 FROM shift_swap_requests WHERE user_id = '00000000-0000-0000-0000-000000000103') THEN
+  RAISE EXCEPTION 'tenant B sees tenant A non-performer requests';
+ END IF;
+ PERFORM set_config('app.tenant_id', '00000000-0000-0000-0000-000000000001', true);
 END
 $request_behavior$;
 ROLLBACK;

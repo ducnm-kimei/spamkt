@@ -3575,13 +3575,9 @@ export const shifts = pgTable(
     unique('shifts_tenant_id_id_key').on(t.tenantId, t.id),
     branchFk('shifts_branch_fk', t),
     foreignKey({
-      name: 'shifts_performer_fk',
-      columns: [t.tenantId, t.branchId, t.userId],
-      foreignColumns: [
-        branchPerformers.tenantId,
-        branchPerformers.branchId,
-        branchPerformers.userId,
-      ],
+      name: 'shifts_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
     }),
     foreignKey({
       name: 'shifts_template_fk',
@@ -3681,13 +3677,9 @@ export const timeOffRequests = pgTable(
     unique('time_off_requests_tenant_id_id_key').on(t.tenantId, t.id),
     branchFk('time_off_requests_branch_fk', t),
     foreignKey({
-      name: 'time_off_requests_performer_fk',
-      columns: [t.tenantId, t.branchId, t.userId],
-      foreignColumns: [
-        branchPerformers.tenantId,
-        branchPerformers.branchId,
-        branchPerformers.userId,
-      ],
+      name: 'time_off_requests_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
     }),
     foreignKey({
       name: 'time_off_requests_requested_by_fk',
@@ -3726,6 +3718,7 @@ export const timeOffRequests = pgTable(
       t.startsAt,
     ),
     index('time_off_requests_performer_idx').on(t.tenantId, t.branchId, t.userId),
+    index('time_off_requests_user_idx').on(t.tenantId, t.userId),
     index('time_off_requests_requested_by_idx').on(t.tenantId, t.requestedBy),
     index('time_off_requests_decided_by_idx')
       .on(t.tenantId, t.decidedBy)
@@ -3756,13 +3749,9 @@ export const shiftSwapRequests = pgTable(
     unique('shift_swap_requests_tenant_id_id_key').on(t.tenantId, t.id),
     branchFk('shift_swap_requests_branch_fk', t),
     foreignKey({
-      name: 'shift_swap_requests_performer_fk',
-      columns: [t.tenantId, t.branchId, t.userId],
-      foreignColumns: [
-        branchPerformers.tenantId,
-        branchPerformers.branchId,
-        branchPerformers.userId,
-      ],
+      name: 'shift_swap_requests_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
     }),
     foreignKey({
       name: 'shift_swap_requests_target_template_fk',
@@ -3794,6 +3783,7 @@ export const shiftSwapRequests = pgTable(
       sql`(${t.status} IN ('approved','rejected')) = (${t.decidedBy} IS NOT NULL)`,
     ),
     index('shift_swap_requests_source_idx').on(t.tenantId, t.branchId, t.userId, t.sourceWorkDate),
+    index('shift_swap_requests_user_idx').on(t.tenantId, t.userId),
     index('shift_swap_requests_target_template_idx').on(t.tenantId, t.targetTemplateId, t.branchId),
     index('shift_swap_requests_target_status_idx').on(
       t.tenantId,

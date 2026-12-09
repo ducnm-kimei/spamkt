@@ -37,18 +37,21 @@ BEGIN
   RAISE EXCEPTION 'shifts: column ACL is %', got;
  END IF;
  SELECT string_agg(conname, ',' ORDER BY conname COLLATE "C") INTO got FROM pg_constraint WHERE conrelid = tbl;
- IF got IS DISTINCT FROM 'shifts_branch_fk,shifts_created_by_fk,shifts_ends_step,shifts_performer_fk,shifts_pkey,shifts_range,shifts_starts_step,shifts_template_fk,shifts_tenant_id_id_key,shifts_version_positive,shifts_work_date_end,shifts_work_date_start' THEN
+ IF got IS DISTINCT FROM 'shifts_branch_fk,shifts_created_by_fk,shifts_ends_step,shifts_pkey,shifts_range,shifts_starts_step,shifts_template_fk,shifts_tenant_id_id_key,shifts_user_fk,shifts_version_positive,shifts_work_date_end,shifts_work_date_start' THEN
   RAISE EXCEPTION 'shifts: constraints are %', got;
  END IF;
  FOR r IN SELECT * FROM (VALUES
   ('shifts_pkey', 'PRIMARY KEY (id)'),
   ('shifts_tenant_id_id_key', 'UNIQUE (tenant_id, id)'),
   ('shifts_branch_fk', 'FOREIGN KEY (tenant_id, branch_id) REFERENCES branches(tenant_id, id)'),
-  ('shifts_performer_fk', 'FOREIGN KEY (tenant_id, branch_id, user_id) REFERENCES branch_performers(tenant_id, branch_id, user_id)'),
+  ('shifts_user_fk', 'FOREIGN KEY (tenant_id, user_id) REFERENCES users(tenant_id, id)'),
   ('shifts_template_fk', 'FOREIGN KEY (tenant_id, template_id, branch_id) REFERENCES shift_templates(tenant_id, id, branch_id)'),
   ('shifts_created_by_fk', 'FOREIGN KEY (tenant_id, created_by) REFERENCES users(tenant_id, id)')
  ) AS v(name, def) LOOP
-  SELECT pg_get_constraintdef(oid) INTO got FROM pg_constraint WHERE conrelid = tbl AND conname = r.name;
+  SELECT CASE WHEN conname = 'shifts_user_fk'
+   THEN regexp_replace(pg_get_constraintdef(oid), ' NOT VALID$', '')
+   ELSE pg_get_constraintdef(oid) END INTO got
+   FROM pg_constraint WHERE conrelid = tbl AND conname = r.name;
   IF got IS DISTINCT FROM r.def THEN RAISE EXCEPTION '%: definition is %', r.name, got; END IF;
  END LOOP;
  SELECT count(*) INTO n FROM pg_index WHERE indrelid = tbl;
@@ -109,8 +112,8 @@ BEGIN
   ('wrong work date', a, ba, ua, ta, day + 1, morning, noon, ua, 1, '23514', NULL),
   ('starts on previous day', a, ba, ua, ta, day, morning - interval '9 h', noon, ua, 1, '23514', 'shifts_work_date_start'),
   ('zero version', a, ba, ua, ta, day, morning, noon, ua, 0, '23514', 'shifts_version_positive'),
-  ('not a performer', a, ba, unassigned, ta, day, morning, noon, ua, 1, '23503', 'shifts_performer_fk'),
-  ('performer of another branch', a, ba, ua2, ta, day, morning, noon, ua, 1, '23503', 'shifts_performer_fk'),
+  ('user of another tenant', a, ba, ub, ta, day, morning, noon, ua, 1, '23503', 'shifts_user_fk'),
+  ('missing user', a, ba, gen_random_uuid(), ta, day, morning, noon, ua, 1, '23503', 'shifts_user_fk'),
   ('template of another branch', a, ba, ua, ta2, day, morning, noon, ua, 1, '23503', 'shifts_template_fk'),
   ('creator of another tenant', a, ba, ua, ta, day, morning, noon, ub, 1, '23503', 'shifts_created_by_fk'),
   ('missing creator', a, ba, ua, ta, day, morning, noon, gen_random_uuid(), 1, '23503', 'shifts_created_by_fk'),
@@ -137,6 +140,17 @@ BEGIN
    AND (NOT att.atthasmissing OR att.attmissingval::text = '{f}')) THEN
   RAISE EXCEPTION 'use_shifts: expected boolean NOT NULL DEFAULT false and no different missing value';
  END IF;
+
+ -- C5: scheduling rows belong to users, including staff without a performer at this branch.
+ INSERT INTO shifts (id,tenant_id,branch_id,user_id,template_id,work_date,starts_at,ends_at,created_by) VALUES
+  (gen_random_uuid(),a,ba,unassigned,ta,day,morning,noon,ua),
+  (gen_random_uuid(),a,ba,ua2,ta,day,morning,noon,ua);
+ SELECT count(*) INTO n FROM shifts WHERE user_id IN (unassigned, ua2);
+ IF n <> 2 THEN RAISE EXCEPTION 'shifts: non-performer users could not be scheduled'; END IF;
+ PERFORM set_config('app.tenant_id', b::text, true);
+ SELECT count(*) INTO n FROM shifts WHERE user_id IN (unassigned, ua2);
+ IF n <> 0 THEN RAISE EXCEPTION 'shifts: tenant B sees tenant A non-performer shifts'; END IF;
+ PERFORM set_config('app.tenant_id', a::text, true);
 END
 $suite$;
 ROLLBACK;

@@ -631,6 +631,13 @@
       "when": 1794240000010,
       "tag": "0089_s16_staff_weekly_schedules",
       "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1794240000011,
+      "tag": "0090_s16_staff_schedule_keys",
+      "breakpoints": true
     }
   ]
 }
