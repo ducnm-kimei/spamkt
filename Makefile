@@ -39,7 +39,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (the sprint tier of local CI) runs at once. Phase tests (make test-paths) and the PR/task tiers do not take it (16/11/2026). Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull workflow-stable-fallback ntfy-listen ntfy-listen-bg ntfy-listen-stop cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull workflow-stable-fallback ntfy-listen ntfy-listen-bg ntfy-listen-stop cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 .PHONY: customer-web-test
 
@@ -421,6 +421,13 @@ smoke-zalo: ## Full-stack Zalo smoke with the fake zca SDK on this project's sta
 # no Zalo account connected), S5b codes 50-59 (leave, shifts and booking link), 4 gateway/worker.
 e2e-zalo: ## Browser e2e with the fake zca SDK and a recording push transport (S2 connect/reply, S3 queue/push/assign/mention; never real Zalo)
 	COMPOSE="$(COMPOSE)" MAKE="$(MAKE)" TOOLS_BUILD="$(TOOLS_BUILD)" sh scripts/smoke-zalo.sh --e2e
+
+# S10-26a: the PUBLIC customer app (/khach/) in a browser, no login: published branch and service, deep
+# links, tenant B sees nothing of A, spaId / tenantId from the client never switch tenant. Two fresh
+# tenants through the real API (scripts/e2e-khach.sh; refuses the project `spamkt`). Exit codes: 2 refused,
+# 3 stack or migrations, 10 driver setup, 11 browser spec.
+e2e-khach: ## Browser e2e of the public customer app (/khach/): deep links, tenant isolation, spoofed spaId (S10-26a)
+	COMPOSE="$(COMPOSE)" MAKE="$(MAKE)" TOOLS_BUILD="$(TOOLS_BUILD)" sh scripts/e2e-khach.sh
 
 # DEV ONLY, TEST Zalo accounts only (CLAUDE.md invariant 10): the gateway under the Compose profile
 # `zalo`, never started by `make up` or `make test`. Accounts come from ZALO_ACCOUNTS in .env.
