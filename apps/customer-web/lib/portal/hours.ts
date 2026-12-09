@@ -56,7 +56,8 @@ export function openState(
   closures: readonly { date: string }[] = [],
 ): { weekday: number; open: boolean } {
   const { date, isoWeekday, minutes } = utcMsToLocal(nowMs, DISPLAY_TIME_ZONE);
-  if (closures.some((closure) => closure.date === date)) return { weekday: isoWeekday, open: false };
+  if (closures.some((closure) => closure.date === date))
+    return { weekday: isoWeekday, open: false };
   const open = rows.some(
     (row) =>
       row.weekday === isoWeekday &&

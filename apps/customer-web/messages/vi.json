@@ -34,6 +34,27 @@
     "call": "Gọi",
     "zalo": "Nhắn Zalo"
   },
+  "service": {
+    "loading": "Đang tải thông tin dịch vụ",
+    "back": "Quay lại",
+    "priceRef": "Giá tham khảo từ {price}",
+    "availableAt": "Có tại",
+    "notFound": "Không tìm thấy dịch vụ này"
+  },
+  "guest": {
+    "loading": "Đang tải",
+    "body": "Đăng nhập để xem liệu trình, lịch hẹn và tài khoản của bạn.",
+    "soon": "Spa sẽ hướng dẫn bạn đăng nhập khi tính năng mở.",
+    "lieu-trinh": {
+      "title": "Liệu trình của tôi"
+    },
+    "lich-hen": {
+      "title": "Lịch hẹn của tôi"
+    },
+    "tai-khoan": {
+      "title": "Tài khoản"
+    }
+  },
   "hours": {
     "weekday": {
       "1": "T2",

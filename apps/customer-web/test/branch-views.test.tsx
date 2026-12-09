@@ -140,7 +140,9 @@ it('shows hours, closures, contact and services, today in bold', async () => {
   expect(zalo.getAttribute('rel')).toBe('noopener noreferrer');
 
   expect(screen.getByRole('heading', { name: 'Dịch vụ tại cơ sở' })).toBeTruthy();
-  expect(screen.getByText('Trị nám Melasma')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Trị nám Melasma' }).getAttribute('href')).toBe(
+    `/dich-vu/${uid(5)}`,
+  );
   expect(screen.getByRole('link', { name: 'Quay lại danh sách cơ sở' }).getAttribute('href')).toBe(
     '/co-so',
   );
