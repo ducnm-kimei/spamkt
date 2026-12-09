@@ -184,7 +184,7 @@ describe('assign shift', () => {
     await openDialog();
     const dayOff = screen.getByRole('checkbox', { name: 'Nghỉ (xóa ca)' }) as HTMLInputElement;
     fireEvent.click(dayOff);
-    fireEvent.click(screen.getByRole('button', { name: 'Cả ngày' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Chọn đủ ngày' }));
     const morningChoice = screen.getByRole('checkbox', { name: /Ca sáng/ }) as HTMLInputElement;
     const afternoonChoice = screen.getByRole('checkbox', { name: /Ca chiều/ }) as HTMLInputElement;
     expect(morningChoice.checked).toBe(true);
@@ -196,7 +196,7 @@ describe('assign shift', () => {
     fireEvent.click(afternoonChoice);
     expect(afternoonChoice.checked).toBe(false);
     expect(morningChoice.checked).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Cả ngày' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Chọn đủ ngày' }));
     fireEvent.click(screen.getByRole('button', { name: 'Lưu ca' }));
     await waitFor(() => expect(writes(calls)).toHaveLength(1));
     expect(writes(calls)[0]?.body).toEqual({
@@ -303,31 +303,22 @@ describe('assign shift', () => {
     expect(writes(calls)[0]?.body).toEqual({ version: 4, templateIds: [split.id, afternoon.id] });
   });
 
-  it('warns about overlapping choices before save and keeps the server overlap notice', async () => {
-    const calls = setup({
-      templates: [morning, overlapping, afternoon],
-      onRequest: (c) =>
-        c.method === 'PUT' ? problemBody(409, 'SHIFT_OVERLAP', { dates: [MON] }) : undefined,
-    });
+  it('warns about overlapping choices and blocks save until one is unchecked', async () => {
+    const calls = setup({ templates: [morning, overlapping, afternoon] });
     await openDialog();
     fireEvent.click(screen.getByRole('checkbox', { name: /Ca sáng/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Ca giữa ngày/ }));
     const warning = screen.getByText('Các ca đã chọn bị trùng giờ. Vui lòng bỏ chọn ca trùng.');
     expect(warning.closest('[role="status"]')).not.toBeNull();
-    expect(writes(calls)).toHaveLength(0);
     const save = screen.getByRole('button', { name: 'Lưu ca' }) as HTMLButtonElement;
-    expect(save.disabled).toBe(false);
+    expect(save.disabled).toBe(true);
     fireEvent.click(save);
-    const serverNotice = await screen.findByText('Trùng ca ở cơ sở khác vào các ngày: 23/11');
-    expect(serverNotice.closest('[role="alert"]')).not.toBeNull();
-    expect(writes(calls)[0]?.body).toEqual({
-      version: 0,
-      templateIds: [morning.id, overlapping.id],
-    });
+    expect(writes(calls)).toHaveLength(0);
     fireEvent.click(screen.getByRole('checkbox', { name: /Ca giữa ngày/ }));
     expect(
       screen.queryByText('Các ca đã chọn bị trùng giờ. Vui lòng bỏ chọn ca trùng.'),
     ).toBeNull();
+    expect(save.disabled).toBe(false);
   });
 
   it('SHIFT_OVERLAP keeps the dialog open and lists the dates', async () => {

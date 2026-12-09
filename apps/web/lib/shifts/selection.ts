@@ -23,12 +23,20 @@ const firstStart = (template: TemplateHours): string =>
     '24:00',
   );
 
-/** Greedy by earliest start; adjacent hours and gaps between segments can be shared. */
+const lastEnd = (template: TemplateHours): string =>
+  template.segments.reduce(
+    (last, segment) => (segment.endsLocal > last ? segment.endsLocal : last),
+    '00:00',
+  );
+
+/** Greedy by earliest start (a tie goes to the template that ends later, so a full-day template wins over its morning half); adjacent hours and gaps between segments can be shared. */
 export function selectAllDayTemplateIds(templates: readonly TemplateChoice[]): string[] {
   const selected: TemplateChoice[] = [];
   const active = templates
     .filter((template) => template.status === 'active')
-    .toSorted((a, b) => firstStart(a).localeCompare(firstStart(b)));
+    .toSorted(
+      (a, b) => firstStart(a).localeCompare(firstStart(b)) || lastEnd(b).localeCompare(lastEnd(a)),
+    );
   for (const template of active) {
     if (selected.length === SHIFT_DAY_TEMPLATES_MAX) break;
     if (!selected.some((other) => templatesOverlap(template, other))) selected.push(template);

@@ -22,6 +22,12 @@ const split = template('split', [
 const gap = template('gap', [['10:00', '14:00']]);
 
 describe('selectAllDayTemplateIds', () => {
+  it('prefers the template that ends later when two start together', () => {
+    const half = template('half', [['08:00', '14:00']]);
+    const full = template('full', [['08:00', '20:00']]);
+    expect(selectAllDayTemplateIds([half, full])).toEqual(['full']);
+  });
+
   it.each([
     { name: 'returns no ids for no templates', templates: [], expected: [] },
     {

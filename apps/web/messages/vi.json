@@ -4582,7 +4582,7 @@
       "date": "Ngày",
       "choose": "Chọn ca",
       "selectionHint": "Chọn tối đa {count} ca hoặc chọn Nghỉ để xóa ca trong ngày.",
-      "allDay": "Cả ngày",
+      "allDay": "Chọn đủ ngày",
       "dayOff": "Nghỉ (xóa ca)",
       "templatesLoading": "Đang tải mẫu ca…",
       "noTemplates": "Cơ sở chưa có mẫu ca đang dùng.",

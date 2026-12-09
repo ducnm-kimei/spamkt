@@ -86,7 +86,7 @@ export function AssignShiftDialog({
   };
 
   const submit = () => {
-    if (!cell || !hasChoice || save.isPending) return;
+    if (!cell || !hasChoice || overlap || save.isPending) return;
     save.mutate(
       {
         userId: cell.userId,
@@ -131,8 +131,8 @@ export function AssignShiftDialog({
           </Button>
           <Button
             onClick={submit}
-            disabled={!hasChoice || save.isPending}
-            aria-disabled={!hasChoice || save.isPending}
+            disabled={!hasChoice || overlap || save.isPending}
+            aria-disabled={!hasChoice || overlap || save.isPending}
           >
             {t('save')}
           </Button>
@@ -172,7 +172,6 @@ export function AssignShiftDialog({
               <label key={item.id} className="flex min-h-11 items-start gap-2 py-2 text-sm">
                 <input
                   type="checkbox"
-                  name="shift-choice"
                   className="mt-1"
                   checked={templateIds.includes(item.id)}
                   disabled={
@@ -195,7 +194,6 @@ export function AssignShiftDialog({
             <label className="flex min-h-11 items-start gap-2 py-2 text-sm">
               <input
                 type="checkbox"
-                name="shift-choice"
                 className="mt-1"
                 checked={dayOff}
                 onChange={(event) => setChoice(event.target.checked ? [DAY_OFF] : [])}
