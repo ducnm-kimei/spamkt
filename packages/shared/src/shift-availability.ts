@@ -1,8 +1,19 @@
 import type { TimeInterval } from './booking-availability.ts';
+import { localDateTimeToUtcMs, localDayUtcRange, parseHm, utcMsToLocal } from './booking-time.ts';
 
 export interface ShiftSegment extends TimeInterval {
   userId: string;
   branchId: string;
+}
+
+export interface WeeklyScheduleSegment {
+  userId: string;
+  branchId: string;
+  /** ISO weekday, 1 = Monday ... 7 = Sunday. */
+  weekday: number;
+  /** Wall-clock 'HH:MM' in the branch zone; startsLocal < endsLocal, same day. */
+  startsLocal: string;
+  endsLocal: string;
 }
 
 export interface TimeOffWindow extends TimeInterval {
@@ -87,10 +98,33 @@ export function intersectIntervals(
   return mergeIntervals(result);
 }
 
+/** Local calendar dates (YYYY-MM-DD) touched by [fromMs, toMs), ascending, no duplicates. */
+export function localDatesCovering(
+  fromMs: number,
+  toMs: number,
+  timeZone = 'Asia/Ho_Chi_Minh',
+): string[] {
+  if (fromMs >= toMs) return [];
+  const last = utcMsToLocal(toMs - 1, timeZone).date;
+  const dates: string[] = [];
+  let date = utcMsToLocal(fromMs, timeZone).date;
+  for (;;) {
+    dates.push(date);
+    if (date >= last) break;
+    if (dates.length > 400) throw new RangeError('range covers more than 400 days');
+    const [, endMs] = localDayUtcRange(date, timeZone);
+    date = utcMsToLocal(endMs, timeZone).date;
+  }
+  return dates;
+}
+
 export function buildShiftPresence(input: {
   branchId: string;
   shifts: readonly ShiftSegment[];
   timeOff: readonly TimeOffWindow[];
+  weekly?: readonly WeeklyScheduleSegment[];
+  dates?: readonly string[];
+  timeZone?: string;
 }): Record<string, TimeInterval[]> {
   const shiftsByUser = new Map<string, TimeInterval[]>();
   for (const shift of input.shifts) {
@@ -98,6 +132,29 @@ export function buildShiftPresence(input: {
     const intervals = shiftsByUser.get(shift.userId) ?? [];
     intervals.push({ startMs: shift.startMs, endMs: shift.endMs });
     shiftsByUser.set(shift.userId, intervals);
+  }
+
+  const weekly = input.weekly ?? [];
+  if (weekly.length > 0) {
+    if (input.dates === undefined) throw new RangeError('dates required with weekly');
+    const zone = input.timeZone ?? 'Asia/Ho_Chi_Minh';
+    const planned = new Set<string>();
+    for (const shift of input.shifts) {
+      planned.add(`${shift.userId}|${utcMsToLocal(shift.startMs, zone).date}`);
+    }
+    for (const date of input.dates) {
+      const isoWeekday = utcMsToLocal(localDateTimeToUtcMs(date, 0, zone), zone).isoWeekday;
+      for (const seg of weekly) {
+        if (seg.branchId !== input.branchId || seg.weekday !== isoWeekday) continue;
+        if (planned.has(`${seg.userId}|${date}`)) continue;
+        const intervals = shiftsByUser.get(seg.userId) ?? [];
+        intervals.push({
+          startMs: localDateTimeToUtcMs(date, parseHm(seg.startsLocal), zone),
+          endMs: localDateTimeToUtcMs(date, parseHm(seg.endsLocal), zone),
+        });
+        shiftsByUser.set(seg.userId, intervals);
+      }
+    }
   }
 
   const leaveByUser = new Map<string, TimeInterval[]>();
@@ -120,6 +177,9 @@ export function findAffectedAppointments(input: {
   branchId: string;
   shifts: readonly ShiftSegment[];
   timeOff: readonly TimeOffWindow[];
+  weekly?: readonly WeeklyScheduleSegment[];
+  dates?: readonly string[];
+  timeZone?: string;
   appointments: readonly AffectedAppointmentInput[];
 }): { appointmentId: string; reason: 'off_shift' | 'time_off' }[] {
   if (!input.useShifts) return [];

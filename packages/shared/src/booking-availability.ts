@@ -3,7 +3,7 @@
 import { isOccupyingStatus } from './appointment-status.ts';
 import { localDateTimeToUtcMs, localDayUtcRange, parseHm, utcMsToLocal } from './booking-time.ts';
 import { buildShiftPresence, intersectIntervals } from './shift-availability.ts';
-import type { ShiftSegment, TimeOffWindow } from './shift-availability.ts';
+import type { ShiftSegment, TimeOffWindow, WeeklyScheduleSegment } from './shift-availability.ts';
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
@@ -57,6 +57,7 @@ export interface AvailabilityInput {
   branchId?: string;
   shifts?: readonly ShiftSegment[];
   timeOff?: readonly TimeOffWindow[];
+  weeklySchedule?: readonly WeeklyScheduleSegment[];
   appointments: readonly AvailabilityAppointment[];
   holds: readonly AvailabilityHold[];
   excludeAppointmentId?: string;
@@ -135,6 +136,9 @@ function effectivePresence(
     branchId: input.branchId,
     shifts: input.shifts ?? [],
     timeOff: input.timeOff ?? [],
+    weekly: input.weeklySchedule ?? [],
+    dates: [input.date],
+    timeZone: input.timeZone ?? 'Asia/Ho_Chi_Minh',
   });
   const presence: Record<string, TimeInterval[]> = {};
   for (const performer of input.performers) {
