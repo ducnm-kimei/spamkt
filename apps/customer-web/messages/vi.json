@@ -106,5 +106,15 @@
     "update": "Đã có phiên bản mới của app.",
     "updateAction": "Cập nhật",
     "updating": "Đang cập nhật…"
+  },
+  "install": {
+    "title": "Thêm app vào màn hình chính",
+    "install": "Cài app",
+    "later": "Để sau",
+    "ios": "Bấm Chia sẻ rồi chọn ''Thêm vào MH chính''.",
+    "inApp": "Mở bằng trình duyệt (Safari hoặc Chrome) để thêm app.",
+    "copy": "Sao chép link",
+    "copied": "Đã sao chép",
+    "copyFailed": "Không sao chép được. Hãy ghi lại: {link}"
   }
 }
