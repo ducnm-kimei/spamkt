@@ -4367,16 +4367,28 @@ export interface operations {
             background_color: string;
             /** @enum {string} */
             display: 'standalone';
-            icons: {
-              /** @enum {string} */
-              purpose: 'any';
-              /** @enum {string} */
-              sizes: '512x512';
-              /** Format: uri */
-              src: string;
-              /** @enum {string} */
-              type: 'image/png' | 'image/jpeg' | 'image/webp';
-            }[];
+            icons: (
+              | {
+                  /** @enum {string} */
+                  purpose: 'any';
+                  /** @enum {string} */
+                  sizes: '512x512';
+                  /** Format: uri */
+                  src: string;
+                  /** @enum {string} */
+                  type: 'image/png' | 'image/jpeg' | 'image/webp';
+                }
+              | {
+                  /** @enum {string} */
+                  purpose: 'any' | 'maskable';
+                  /** @enum {string} */
+                  sizes: '192x192' | '512x512';
+                  /** @enum {string} */
+                  src: '/khach/icons/icon-192.png' | '/khach/icons/icon-512.png';
+                  /** @enum {string} */
+                  type: 'image/png';
+                }
+            )[];
             /** @enum {string} */
             id: '/khach/';
             name: string;

@@ -1,8 +1,9 @@
 'use client';
 // Applies the spa's published brand colour at run time (S10-05h). The palette comes from
-// brandPalette (shared with the API manifest), passed as --tenant-* variables that globals.css maps
-// onto the --color-brand* tokens for light and dark. Until the home loads, while the portal is
-// unavailable, or for a malformed colour, the default tokens stay as they are. Nothing is stored.
+// brandPalette (shared package code; the API manifest uses the raw primary colour), passed as
+// --tenant-* variables that globals.css maps onto the --color-brand* tokens for light and dark.
+// Until the home loads, while the portal is unavailable, or for a malformed colour, the default
+// tokens stay as they are. Nothing is stored.
 import { brandPalette, type BrandPalette } from '@spamkt/shared';
 import { useEffect, useMemo, type CSSProperties, type ReactNode } from 'react';
 import { usePublicHome } from '../lib/portal/public';
