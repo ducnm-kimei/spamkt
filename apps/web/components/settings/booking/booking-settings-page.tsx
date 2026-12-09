@@ -6,13 +6,15 @@ import { SettingsFrame } from '@/components/settings/settings-frame';
 import { Notice } from '@/components/ui/notice';
 import { can, useMe, type Me } from '@/lib/auth/use-me';
 import { bookingBranches, bookingScope, isBookingAll } from '@/lib/booking/access';
+import { useSetupChecklist } from '@/lib/booking/checklist';
 import { BranchServicesPanel } from './branch-services-panel';
 import { HoursPanel } from './hours-panel';
 import { PublicToggleCard } from './public-toggle-card';
 import { ResourceCountsCard } from './resource-counts-card';
 import { ResourcesPanel } from './resources-panel';
 import { ServicesPanel } from './services-panel';
-import { SetupChecklist } from './setup-checklist';
+import { SetupChecklist, SetupChecklistItems } from './setup-checklist';
+import { SetupStep } from './setup-step';
 import { SkillsPanel } from './skills-panel';
 import { TemplatesCard } from './templates-card';
 
@@ -40,12 +42,18 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
     : (branches[0]?.id ?? '');
   const selectId = useId();
   const titleId = useId();
+  const checklist = useSetupChecklist(branchId);
+  const missing = checklist.isSuccess ? checklist.data.items : [];
 
   if (branches.length === 0) return <Notice>{t('noBranch')}</Notice>;
   return (
-    <div className="flex min-w-0 flex-col gap-6">
-      {isAll ? <PublicToggleCard /> : null}
-      {isAll ? <ServicesPanel /> : null}
+    <section aria-labelledby={titleId} className="flex min-w-0 flex-col gap-6">
+      <header className="flex min-w-0 flex-col gap-2">
+        <h2 id={titleId} className="text-lg font-semibold text-ink">
+          {t('title')}
+        </h2>
+        <p className="text-sm text-ink-muted">{t('description')}</p>
+      </header>
       <div className="flex min-w-0 flex-col gap-2 sm:max-w-sm">
         <label htmlFor={selectId} className="text-sm font-medium">
           {t('branch')}
@@ -63,47 +71,69 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
           ))}
         </select>
       </div>
-      <SetupChecklist key={`setup-${branchId}`} branchId={branchId} me={me} />
-      <section
+      <SetupChecklist key={`setup-${branchId}`} branchId={branchId} me={me} query={checklist} />
+      <SetupStep
+        number={1}
+        title={t('steps.hours.title')}
+        description={t('steps.hours.description')}
+        id="booking-setup-hours"
+      >
+        <HoursPanel key={`hours-${branchId}`} branchId={branchId} showTitle={false} />
+      </SetupStep>
+      <SetupStep
+        number={2}
+        title={t('steps.services.title')}
+        description={t('steps.services.description')}
         id="booking-setup-services"
-        tabIndex={-1}
-        aria-labelledby={titleId}
-        className="flex flex-col gap-2 scroll-mt-24 phone:scroll-mt-[calc(80px+env(safe-area-inset-top))]"
       >
-        <h2 id={titleId} className="text-lg font-semibold text-ink">
-          {t('title')}
-        </h2>
-        <p className="text-sm text-ink-muted">{t('description')}</p>
+        {isAll ? <ServicesPanel /> : null}
         <BranchServicesPanel key={branchId} branchId={branchId} />
-      </section>
-      <div
+      </SetupStep>
+      <SetupStep
+        number={3}
+        title={t('steps.resources.title')}
+        description={t('steps.resources.description')}
         id="booking-setup-resources"
-        tabIndex={-1}
-        className="scroll-mt-24 phone:scroll-mt-[calc(80px+env(safe-area-inset-top))]"
       >
-        <ResourceCountsCard key={`counts-${branchId}`} branchId={branchId} />
-        <details key={`resource-details-${branchId}`} className="mt-4 min-w-0">
+        <ResourceCountsCard key={`counts-${branchId}`} branchId={branchId} showTitle={false} />
+        <details key={`resource-details-${branchId}`} className="min-w-0">
           <summary className="min-h-11 cursor-pointer rounded-control py-3 text-sm font-medium text-ink focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand">
             {t('resources.advanced')}
           </summary>
           <ResourcesPanel key={branchId} branchId={branchId} />
         </details>
-      </div>
-      <div
-        id="booking-setup-hours"
-        tabIndex={-1}
-        className="scroll-mt-24 phone:scroll-mt-[calc(80px+env(safe-area-inset-top))]"
-      >
-        <HoursPanel key={`hours-${branchId}`} branchId={branchId} />
-      </div>
-      <div
+      </SetupStep>
+      <SetupStep
+        number={4}
+        title={t('steps.skills.title')}
+        description={t('steps.skills.description')}
         id="booking-setup-skills"
-        tabIndex={-1}
-        className="scroll-mt-24 phone:scroll-mt-[calc(80px+env(safe-area-inset-top))]"
       >
-        <SkillsPanel key={`skills-${branchId}`} branchId={branchId} />
-      </div>
-      {isAll ? <TemplatesCard /> : null}
-    </div>
+        <SkillsPanel key={`skills-${branchId}`} branchId={branchId} showTitle={false} />
+      </SetupStep>
+      {isAll ? (
+        <SetupStep
+          number={5}
+          title={t('steps.enable.title')}
+          description={t('steps.enable.description')}
+          id="booking-setup-enable"
+        >
+          <PublicToggleCard
+            showTitle={false}
+            blocked={missing.length > 0}
+            checking={!checklist.isSuccess}
+            missing={<SetupChecklistItems branchId={branchId} me={me} items={missing} />}
+          />
+        </SetupStep>
+      ) : null}
+      {isAll ? (
+        <details className="min-w-0">
+          <summary className="min-h-11 cursor-pointer rounded-control py-3 text-sm font-medium text-ink focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand">
+            {t('steps.advanced')}
+          </summary>
+          <TemplatesCard />
+        </details>
+      ) : null}
+    </section>
   );
 }

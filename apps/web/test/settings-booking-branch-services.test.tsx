@@ -143,7 +143,7 @@ const selectBranch = () => screen.findByRole('combobox', { name: 'Cơ sở đang
 describe('branch booking services', () => {
   it('loads the selected branch and shows one row per service with spa defaults', async () => {
     const calls = setup({ items: [item(40, 'Chăm sóc da'), item(41, 'Massage')] });
-    const heading = await screen.findByRole('heading', { name: title, level: 2 });
+    const heading = await screen.findByRole('heading', { name: title, level: 3 });
     const first = await row();
     await row('Massage');
     expect(within(heading.closest('[data-slot="card"]')!).getAllByRole('listitem')).toHaveLength(2);
@@ -267,11 +267,11 @@ describe('branch booking services', () => {
     expect(
       calls.filter(({ path }) => !['/me', '/tenant'].includes(path)).map(({ path }) => path),
     ).toEqual([
-      `/branches/${uid(2)}/booking-settings/checklist`,
+      `/branches/${uid(2)}/booking-settings`,
       branch2,
       `/branches/${uid(2)}/resources`,
-      `/branches/${uid(2)}/booking-settings`,
       `/branches/${uid(2)}/staff-skills`,
+      `/branches/${uid(2)}/booking-settings/checklist`,
       putPath,
       branch2,
       `/branches/${uid(2)}/booking-settings/checklist`,

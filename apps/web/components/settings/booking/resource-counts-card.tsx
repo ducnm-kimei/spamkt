@@ -20,7 +20,10 @@ import { useBulkResources, useResources } from '@/lib/booking/resources';
 type Kind = (typeof BOOKING_RESOURCE_KIND_CODES)[number];
 type BulkBody = components['schemas']['SetBookingResourceCountsBodyDto'];
 
-export function ResourceCountsCard({ branchId }: Readonly<{ branchId: string }>) {
+export function ResourceCountsCard({
+  branchId,
+  showTitle = true,
+}: Readonly<{ branchId: string; showTitle?: boolean }>) {
   const t = useTranslations('settings.booking.resources');
   const booking = useTranslations('settings.booking');
   const list = useResources(branchId);
@@ -80,9 +83,11 @@ export function ResourceCountsCard({ branchId }: Readonly<{ branchId: string }>)
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle as="h2">{t('counts.title')}</CardTitle>
-      </CardHeader>
+      {showTitle ? (
+        <CardHeader>
+          <CardTitle as="h2">{t('counts.title')}</CardTitle>
+        </CardHeader>
+      ) : null}
       <CardContent className="flex min-w-0 flex-col gap-4">
         {list.isPending ? (
           <Skeleton role="status" aria-label={t('loading')} className="h-32" />

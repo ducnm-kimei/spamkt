@@ -15,7 +15,10 @@ import { bookingErrorKey } from '@/lib/booking/access';
 import * as hours from '@/lib/booking/hours';
 import { ClosuresEditor, HoursAction, HoursInput } from './closures-editor';
 
-export function HoursPanel({ branchId }: Readonly<{ branchId: string }>) {
+export function HoursPanel({
+  branchId,
+  showTitle = true,
+}: Readonly<{ branchId: string; showTitle?: boolean }>) {
   const t = useTranslations('settings.booking.hours');
   const booking = useTranslations('settings.booking');
   const query = hours.useBranchHours(branchId);
@@ -26,9 +29,11 @@ export function HoursPanel({ branchId }: Readonly<{ branchId: string }>) {
   };
   return (
     <Card>
-      <CardHeader>
-        <CardTitle as="h2">{t('title')}</CardTitle>
-      </CardHeader>
+      {showTitle ? (
+        <CardHeader>
+          <CardTitle as="h2">{t('title')}</CardTitle>
+        </CardHeader>
+      ) : null}
       <CardContent>
         {query.isPending ? (
           <div role="status" aria-label={t('loading')}>

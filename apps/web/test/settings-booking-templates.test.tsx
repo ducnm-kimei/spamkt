@@ -56,7 +56,7 @@ const textarea = () =>
 const choose = (label: string) => fireEvent.click(screen.getByRole('radio', { name: label }));
 const save = () => fireEvent.click(screen.getByRole('button', { name: 'Lưu mẫu' }));
 
-function setup({
+async function setup({
   me = owner,
   data = bookingDefaults,
   onRequest,
@@ -111,13 +111,16 @@ function setup({
     return undefined;
   });
   renderScreen(<BookingSettingsPage />);
+  if (me.permissions['booking.settings'].all) {
+    fireEvent.click(await screen.findByText('Nâng cao: tin nhắn tự động'));
+  }
   return calls;
 }
 const patches = (calls: Call[]) => calls.filter((call) => call.method === 'PATCH');
 
 describe('booking message templates', () => {
   it('loads the owner template settings and pre-fills the received template', async () => {
-    const calls = setup();
+    const calls = await setup();
     await screen.findByRole('radiogroup', { name: 'Chọn mẫu' });
     expect(textarea().value).toBe(DEFAULT_BOOKING_TEMPLATES.received);
     expect(
@@ -126,7 +129,7 @@ describe('booking message templates', () => {
   });
 
   it('shows only variables allowed for the selected template', async () => {
-    setup();
+    await setup();
     const group = await screen.findByRole('group', { name: 'Biến (bấm để chèn)' });
     expect(within(group).getAllByRole('button')).toHaveLength(4);
     expect(within(group).queryByRole('button', { name: '{link}' })).toBeNull();
@@ -138,7 +141,7 @@ describe('booking message templates', () => {
   });
 
   it('inserts a variable at the current caret and retains textarea focus', async () => {
-    setup();
+    await setup();
     const input = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: bookingLabel });
     fireEvent.change(input, { target: { value: 'Dạ , ' } });
     input.focus();
@@ -155,7 +158,7 @@ describe('booking message templates', () => {
     ['phone number', 'gọi 0912345678', 'Mẫu không được chứa số điện thoại.'],
     ['too long text', 'a'.repeat(1001), 'Tối đa 1000 ký tự.'],
   ])('blocks invalid %s without sending a patch', async (_case, value, message) => {
-    const calls = setup();
+    const calls = await setup();
     fireEvent.change(await screen.findByRole('textbox', { name: bookingLabel }), {
       target: { value },
     });
@@ -166,7 +169,7 @@ describe('booking message templates', () => {
   });
 
   it('accepts a template at the 1000-character limit', async () => {
-    const calls = setup();
+    const calls = await setup();
     const value = 'a'.repeat(1000);
     fireEvent.change(await screen.findByRole('textbox', { name: bookingLabel }), {
       target: { value },
@@ -177,7 +180,7 @@ describe('booking message templates', () => {
   });
 
   it('saves the selected template and does not put its text in the toast or title', async () => {
-    const calls = setup();
+    const calls = await setup();
     const secretText = 'Nội dung riêng chỉ dành cho bản mẫu';
     await screen.findByRole('radiogroup', { name: 'Chọn mẫu' });
     choose('Đã xác nhận');
@@ -199,7 +202,7 @@ describe('booking message templates', () => {
         confirmed: { text: 'Lịch của bạn đã chốt.', isDefault: false },
       },
     };
-    const calls = setup({ data: custom });
+    const calls = await setup({ data: custom });
     await screen.findByRole('radiogroup', { name: 'Chọn mẫu' });
     choose('Đã xác nhận');
     fireEvent.click(await screen.findByRole('button', { name: 'Khôi phục mẫu mặc định' }));
@@ -220,7 +223,7 @@ describe('booking message templates', () => {
         confirmed: { text: 'Nội dung tùy chỉnh.', isDefault: false },
       },
     };
-    const calls = setup({ data: custom });
+    const calls = await setup({ data: custom });
     await screen.findByRole('radiogroup', { name: 'Chọn mẫu' });
     choose('Đã xác nhận');
     fireEvent.click(await screen.findByRole('button', { name: 'Khôi phục mẫu mặc định' }));
@@ -231,7 +234,7 @@ describe('booking message templates', () => {
   });
 
   it('keeps a separate draft for each template while switching between them', async () => {
-    setup();
+    await setup();
     fireEvent.change(await screen.findByRole('textbox', { name: bookingLabel }), {
       target: { value: 'Bản nháp đã sửa' },
     });
@@ -242,7 +245,7 @@ describe('booking message templates', () => {
   });
 
   it('shows the specific server template validation error', async () => {
-    setup({
+    await setup({
       onRequest: (call) =>
         call.method === 'PATCH' ? problem(400, 'TEMPLATE_CONTAINS_PHONE') : undefined,
     });
@@ -254,8 +257,8 @@ describe('booking message templates', () => {
   });
 
   it('does not fetch tenant booking settings for a branch manager', async () => {
-    const calls = setup({ me: manager });
-    await screen.findByRole('heading', { name: 'Giờ mở cửa (giờ Việt Nam)' });
+    const calls = await setup({ me: manager });
+    await screen.findByRole('heading', { name: '1 Giờ mở cửa' });
     expect(screen.queryByRole('heading', { name: 'Mẫu tin tự động' })).toBeNull();
     expect(calls.some((call) => call.path === '/tenant/booking')).toBe(false);
   });

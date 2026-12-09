@@ -1,4 +1,5 @@
 'use client';
+import type { BookingSetupChecklist } from '@spamkt/shared';
 import Link from 'next/link';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
@@ -17,12 +18,32 @@ const anchors = {
 const linkClassName =
   'inline-flex min-h-11 max-w-full items-center rounded-control py-2 font-medium text-brand underline-offset-4 hover:underline focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand';
 
-export function SetupChecklist({ branchId, me }: Readonly<{ branchId: string; me: Me }>) {
+type ChecklistProps = Readonly<{ branchId: string; me: Me }>;
+type ChecklistQuery = ReturnType<typeof useSetupChecklist>;
+
+export function SetupChecklist({
+  query,
+  ...props
+}: ChecklistProps & Readonly<{ query?: ChecklistQuery }>) {
+  return query ? (
+    <ChecklistCard {...props} query={query} />
+  ) : (
+    <ConnectedSetupChecklist {...props} />
+  );
+}
+
+function ConnectedSetupChecklist(props: ChecklistProps) {
+  const query = useSetupChecklist(props.branchId);
+  return <ChecklistCard {...props} query={query} />;
+}
+
+function ChecklistCard({
+  branchId,
+  me,
+  query,
+}: ChecklistProps & Readonly<{ query: ChecklistQuery }>) {
   const t = useTranslations('settings.booking.checklist');
   const booking = useTranslations('settings.booking');
-  const query = useSetupChecklist(branchId);
-  const shift = me.permissions['shift.view'];
-  const canViewShifts = shift && (shift.all || shift.branchIds.includes(branchId));
   if (query.isPending) return null;
   if (query.isError && !query.data) {
     return (
@@ -52,38 +73,51 @@ export function SetupChecklist({ branchId, me }: Readonly<{ branchId: string; me
         <CardDescription>{t('description')}</CardDescription>
       </CardHeader>
       <CardContent className="min-w-0">
-        <ul className="flex min-w-0 flex-col gap-4 text-sm">
-          {query.data.items.map((item) => (
-            <li key={`${item.code}-${item.resourceKind ?? ''}`} className="min-w-0">
-              <p>
-                {t(`item.${item.code}`, {
-                  kind: item.resourceKind
-                    ? t(`kind.${item.resourceKind}`)
-                    : `${t('kind.room')}/${t('kind.bed')}/${t('kind.machine')}`,
-                })}
-              </p>
-              {item.services.length ? (
-                <p className="break-words text-ink-muted">
-                  {t('affected', { names: item.services.map(({ name }) => name).join(', ') })}
-                </p>
-              ) : null}
-              {item.code === 'no_shift' ? (
-                canViewShifts ? (
-                  <Link href={`/lich-lam-viec?branch=${branchId}`} className={linkClassName}>
-                    {t('link.no_shift')}
-                  </Link>
-                ) : (
-                  <p className="text-ink-muted">{t('noShiftAccess')}</p>
-                )
-              ) : (
-                <a href={anchors[item.code]} className={linkClassName}>
-                  {t(`link.${item.code}`)}
-                </a>
-              )}
-            </li>
-          ))}
-        </ul>
+        <SetupChecklistItems branchId={branchId} me={me} items={query.data.items} />
       </CardContent>
     </Card>
+  );
+}
+
+export function SetupChecklistItems({
+  branchId,
+  me,
+  items,
+}: ChecklistProps & Readonly<{ items: readonly BookingSetupChecklist['items'][number][] }>) {
+  const t = useTranslations('settings.booking.checklist');
+  const shift = me.permissions['shift.view'];
+  const canViewShifts = shift && (shift.all || shift.branchIds.includes(branchId));
+  return (
+    <ul className="flex min-w-0 flex-col gap-4 text-sm">
+      {items.map((item) => (
+        <li key={`${item.code}-${item.resourceKind ?? ''}`} className="min-w-0">
+          <p>
+            {t(`item.${item.code}`, {
+              kind: item.resourceKind
+                ? t(`kind.${item.resourceKind}`)
+                : `${t('kind.room')}/${t('kind.bed')}/${t('kind.machine')}`,
+            })}
+          </p>
+          {item.services.length ? (
+            <p className="break-words text-ink-muted">
+              {t('affected', { names: item.services.map(({ name }) => name).join(', ') })}
+            </p>
+          ) : null}
+          {item.code === 'no_shift' ? (
+            canViewShifts ? (
+              <Link href={`/lich-lam-viec?branch=${branchId}`} className={linkClassName}>
+                {t('link.no_shift')}
+              </Link>
+            ) : (
+              <p className="text-ink-muted">{t('noShiftAccess')}</p>
+            )
+          ) : (
+            <a href={anchors[item.code]} className={linkClassName}>
+              {t(`link.${item.code}`)}
+            </a>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }

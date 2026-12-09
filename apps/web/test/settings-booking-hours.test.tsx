@@ -34,7 +34,7 @@ const owner = {
   permissions: { ...ownerMe.permissions, 'booking.settings': { ...scope, all: true } },
 };
 const manager = { ...managerMe, permissions: { 'booking.settings': scope } };
-const title = 'Giờ mở cửa (giờ Việt Nam)';
+const title = '1 Giờ mở cửa';
 const path = (branchId = uid(2)) => `/branches/${branchId}/booking-settings`;
 type Hours = components['schemas']['BranchBookingSettingsDto'];
 const defaults: Hours = {
@@ -104,7 +104,7 @@ function setup({
 }
 async function panel() {
   await screen.findByRole('checkbox', { name: 'Mở Thứ Hai' });
-  return within(screen.getByRole('heading', { name: title }).closest('[data-slot="card"]')!);
+  return within(screen.getByRole('region', { name: title }));
 }
 const change = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });

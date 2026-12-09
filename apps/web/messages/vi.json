@@ -1642,6 +1642,29 @@
       "retry": "Thử lại",
       "saved": "Đã lưu",
       "reload": "Tải lại",
+      "steps": {
+        "hours": {
+          "title": "Giờ mở cửa",
+          "description": "Đặt giờ mở cửa và khung giờ khách được đặt theo giờ Việt Nam."
+        },
+        "services": {
+          "title": "Dịch vụ",
+          "description": "Thiết lập dịch vụ của spa và chọn dịch vụ nhận lịch tại cơ sở."
+        },
+        "resources": {
+          "title": "Chỗ làm việc",
+          "description": "Nhập số phòng, giường và máy đang dùng tại cơ sở."
+        },
+        "skills": {
+          "title": "Ai làm được dịch vụ nào",
+          "description": "Gán dịch vụ phù hợp cho từng người tại cơ sở."
+        },
+        "enable": {
+          "title": "Bật nhận lịch",
+          "description": "Kiểm tra các mục còn thiếu trước khi cho khách đặt lịch trực tuyến."
+        },
+        "advanced": "Nâng cao: tin nhắn tự động"
+      },
       "checklist": {
         "title": "Còn thiếu để nhận lịch",
         "description": "Hoàn tất các mục sau để cơ sở có giờ trống.",
@@ -1699,6 +1722,9 @@
       "public": {
         "title": "Cho khách đặt lịch trực tuyến",
         "switch": "Cho khách đặt lịch trực tuyến",
+        "blocked": "Chưa thể bật nhận lịch, còn thiếu:",
+        "checking": "Đang kiểm tra điều kiện…",
+        "branchHint": "Điều kiện nhận lịch được tính cho cơ sở đang chọn.",
         "on": "Đang bật",
         "off": "Đang tắt",
         "warning": "Chưa trừ ca làm và ngày nghỉ của nhân viên (có ở bản sau); Quản lý có thể phải đề xuất giờ khác khi người làm vắng.",
@@ -1816,7 +1842,8 @@
         }
       },
       "skills": {
-        "title": "Kỹ năng",
+        "title": "Ai làm được dịch vụ nào",
+        "hint": "Mỗi người chỉ nhận lịch cho dịch vụ có trong danh sách kỹ năng của họ. Chỉ bác sỹ mới làm được dịch vụ cần bác sỹ.",
         "doctor": "Bác sỹ",
         "accepting": "Nhận lịch",
         "services": "Dịch vụ làm được",
