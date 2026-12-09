@@ -148,5 +148,6 @@ BEGIN
 		JOIN public.shift_templates AS st ON st.branch_id = p_branch_id AND st.preset_key = s.preset_key;
 	PERFORM public.staff_weekly_schedule_apply(p_branch_id, h.user_id)
 		FROM (SELECT DISTINCT r.user_id FROM public.user_branch_roles AS r
+			JOIN public.users AS u ON u.id = r.user_id AND u.status <> 'disabled'
 			WHERE r.branch_id IS NULL OR r.branch_id = p_branch_id) AS h;
 END $$;

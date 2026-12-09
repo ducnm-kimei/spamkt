@@ -7,7 +7,7 @@ DECLARE
  a uuid := gen_random_uuid(); b uuid := gen_random_uuid();
  a1 uuid := gen_random_uuid(); a2 uuid := gen_random_uuid(); a4 uuid := gen_random_uuid();
  u0 uuid := gen_random_uuid(); u1 uuid := gen_random_uuid(); u2 uuid := gen_random_uuid();
- u3 uuid := gen_random_uuid(); u4 uuid := gen_random_uuid(); role_a uuid := gen_random_uuid();
+ u3 uuid := gen_random_uuid(); u4 uuid := gen_random_uuid(); u5 uuid := gen_random_uuid(); role_a uuid := gen_random_uuid();
  tpl uuid; other_tpl uuid := gen_random_uuid();
  r record; got text; n int; actor text; priv text; stmt text; code text; cname text; fp text; fp2 text;
  tbl constant regclass := 'public.staff_weekly_schedules'::regclass;
@@ -120,8 +120,9 @@ BEGIN
  INSERT INTO roles (id,tenant_id,name) VALUES (role_a,a,'Staff');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES
   (u0,a,'Chain staff','chain@spa.vn'), (u1,a,'A2 staff','a2@spa.vn'), (u3,a,'No role','none@spa.vn');
+ INSERT INTO users (id,tenant_id,full_name,email,status,disabled_at) VALUES (u5,a,'Disabled chain staff','off@spa.vn','disabled',now());
  INSERT INTO user_branch_roles (id,tenant_id,user_id,branch_id,role_id) VALUES
-  (gen_random_uuid(),a,u0,NULL,role_a), (gen_random_uuid(),a,u1,a2,role_a);
+  (gen_random_uuid(),a,u0,NULL,role_a), (gen_random_uuid(),a,u1,a2,role_a), (gen_random_uuid(),a,u5,NULL,role_a);
  PERFORM public.branch_booking_defaults_apply(a1, true);
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (u2,a,'Later staff','later@spa.vn');
  INSERT INTO user_branch_roles (id,tenant_id,user_id,branch_id,role_id) VALUES (gen_random_uuid(),a,u2,a1,role_a);
@@ -146,8 +147,8 @@ BEGIN
    OR created_at <> now() OR updated_at <> now())) THEN
   RAISE EXCEPTION 'A1 chain-wide staff defaults differ (% rows)', n;
  END IF;
- IF EXISTS (SELECT 1 FROM staff_weekly_schedules WHERE branch_id = a1 AND user_id IN (u1, u2, u3)) THEN
-  RAISE EXCEPTION 'defaults added staff without a role at A1 when the frame was applied';
+ IF EXISTS (SELECT 1 FROM staff_weekly_schedules WHERE branch_id = a1 AND user_id IN (u1, u2, u3, u5)) THEN
+  RAISE EXCEPTION 'defaults added staff without a role or a disabled user at A1 when the frame was applied';
  END IF;
 
  BEGIN
