@@ -381,7 +381,7 @@ preview-clean: ## Remove the preview stack with its volumes and images
 ui-shots: ## Capture product/demo comparisons locally (ARGS="--routes login"); requires up, migrate and seed
 	$(NEED_PROJECT)
 	@case "$(PROJECT)" in ""|spamkt) echo "ui-shots: refusing Compose project '$(PROJECT)'; set COMPOSE_PROJECT_NAME to a worktree project" >&2; exit 2;; esac
-	@for service in caddy web api postgres; do \
+	@for service in caddy web customer-web api postgres; do \
 	  test -n "$$( $(COMPOSE) ps --status running -q $$service )" || \
 	    { echo "ui-shots: run make up, make migrate, then SEED_ALLOW=dev make seed (see README first-time activation)" >&2; exit 2; }; \
 	done
