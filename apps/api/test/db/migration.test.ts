@@ -669,6 +669,10 @@ describe('migrations 0000-0003: tenant tables', () => {
           'shifts.starts_at',
           'shifts.updated_at',
           'shifts.version',
+          // S16-04a, migration 0089: weekly template only, never the identifying/day fields.
+          'staff_weekly_schedules.template_id',
+          'staff_weekly_schedules.updated_at',
+          'staff_weekly_schedules.version',
           // S5-03a, migration 0063: request decisions only, never identifying/request fields.
           'time_off_requests.decided_at',
           'time_off_requests.decided_by',

@@ -496,6 +496,11 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT', 'INSERT', 'DELETE'],
       columns: { UPDATE: ['ends_at', 'starts_at', 'updated_at', 'version'] },
     },
+    // S16-04a, migration 0089: no DELETE.
+    'public.staff_weekly_schedules': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: ['template_id', 'updated_at', 'version'] },
+    },
     // S5-03a, migration 0063: no DELETE; request state only is mutable, histories are append-only.
     'public.time_off_requests': {
       table: ['SELECT', 'INSERT'],
@@ -1314,8 +1319,9 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // push_subscriptions, user_notification_settings, customer_phone_claims, services,
   // branch_services, resources, branch_opening_hours, branch_closures, branch_booking_settings,
   // branch_performers, staff_skills, appointments, appointment_reminders, appointment_status_history,
-  // booking_links, appointment_holds, shift_templates, shift_template_segments, shifts, time_off_requests,
-  // time_off_request_history, shift_swap_requests, shift_swap_request_history, opt_outs,
+  // booking_links, appointment_holds, shift_templates, shift_template_segments, shifts,
+  // staff_weekly_schedules, time_off_requests, time_off_request_history, shift_swap_requests,
+  // shift_swap_request_history, opt_outs,
   // opt_out_events, segments, campaigns, campaign_enrollments, campaign_status_history,
   // campaign_recipients (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
