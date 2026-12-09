@@ -27,6 +27,7 @@ Story ID cấp theo skill `user-story` (S1…S8 đã có; S9 cấp khi viết st
 | S16 | 5. Hoàn thiện — Thiết lập đặt lịch cho cơ sở mới (08/12/2026, [B1–B5](decisions/2026-12-08-branch-defaults.md)) | Lý do không có giờ trống; chép khung mặc định vào cơ sở mới; checklist thiết lập | BKG, TEN | S4, S5 |
 
 **Đóng S16 (09/12/2026):** 3/3 task `done`; cổng sprint xanh trên `dev` `d8c2ce8` (`make test`, web-check, web-build, build-images, smoke-zalo).
+**Mở lại S16 (09/12/2026):** thêm S16-04…S16-09 theo [C1–C6](decisions/2026-12-09-staff-schedule.md) (lịch làm việc nhân viên, mặc định đi làm, nghỉ phép tự đăng ký, cài đặt theo bước).
 
 **Bổ sung 07/12 (file task S10–S15 đã viết, thay các câu "S10-27 sẽ viết" bên dưới):** [trả lời bổ sung A1–A17](decisions/2026-12-07-customer-app-owner-answers.md) thắng U1–U16; thứ tự app khách: S10 (song song S15) → S11 → S12 → S13 → S14. Hạn mức và liên kết mới chỉ có hiệu lực runtime sau S15-13/14; Q-01 vẫn thiếu số đo an toàn, Q-49 (b) vẫn áp quota chưa kết bạn cho mọi khách campaign.
 
