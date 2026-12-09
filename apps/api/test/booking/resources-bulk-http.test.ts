@@ -10,11 +10,11 @@ import { createLogger } from '@spamkt/logger';
 import { type Permission, resourceSchema } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.module.js';
 import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
-import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
 import { send } from '../support/http.js';
 import {
   codeOf,
@@ -75,12 +75,13 @@ const audits = (tenantId: string, objectId?: string) =>
 async function occupy(
   resourceId: string,
   o: { status: string; hours: number; hold?: 'live' | 'released' | 'expired' },
+  tx?: Tx,
 ) {
   const appt = uuidv7();
   const cust = uuidv7();
   const svc = uuidv7();
   const user = actors.owner.userId;
-  await withTenant(ta, async (tx) => {
+  const insert = async (tx: Tx) => {
     await tx.execute(sql`INSERT INTO customers (id,tenant_id,primary_branch_id,source)
       VALUES (${cust},${ta},${A},'manual')`);
     await tx.execute(sql`INSERT INTO services (id,tenant_id,name,duration_minutes)
@@ -106,7 +107,9 @@ async function occupy(
         await tx.execute(sql`UPDATE appointment_holds SET released_at = now()
           WHERE appointment_id = ${appt}`);
     }
-  });
+  };
+  if (tx === undefined) await withTenant(ta, insert);
+  else await insert(tx);
 }
 
 beforeAll(async () => {
@@ -173,7 +176,7 @@ afterAll(async () => {
 
 let managerRole = '';
 const bulk = (key: Key, branch: string, counts: unknown) =>
-  call(key, 'POST', `${base(branch)}/bulk`, typeof counts === 'object' ? { counts } : counts);
+  call(key, 'POST', `${base(branch)}/bulk`, { counts });
 const itemsOf = (text: string) => resourceSchema.array().parse(json(text).items);
 /** A fresh branch of tenant A so each case counts its own rows and audits. */
 async function freshBranch(): Promise<string> {
@@ -191,6 +194,62 @@ async function freshBranch(): Promise<string> {
 const mgrRole = () => managerRole;
 const auditCount = async (branch: string) =>
   (await audits(ta)).filter((r) => r.after.branchId === branch).length;
+
+/** Start bulk behind a real row lock, then inspect or change data once it is blocked. */
+async function bulkWhileLocked(
+  branch: string,
+  resourceId: string,
+  counts: unknown,
+  o: {
+    change?: (tx: Tx) => Promise<unknown>;
+    whileWaiting?: () => Promise<unknown>;
+  } = {},
+) {
+  let release!: () => void;
+  let ready!: (pid: number) => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const held = new Promise<number>((resolve) => {
+    ready = resolve;
+  });
+  const writer = withTenant(ta, async (tx) => {
+    // Same row lock as lockFrame; no advisory lock, so bulk reaches its row-lock wait.
+    await tx.execute(sql`SELECT id FROM resources WHERE id = ${resourceId}::uuid
+      FOR NO KEY UPDATE`);
+    await o.change?.(tx);
+    ready((await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid);
+    await released;
+  });
+  const pid = await Promise.race([
+    held,
+    writer.then(() => {
+      throw new Error('Writer did not reach barrier');
+    }),
+  ]);
+  const pending = Promise.allSettled([bulk('owner', branch, counts)]);
+  try {
+    await vi.waitFor(
+      async () => {
+        const waiting = await withTenant(ta, async (tx) =>
+          tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE usename = current_user AND wait_event_type = 'Lock'
+              AND ${pid}::int = ANY(pg_blocking_pids(pid))`),
+        );
+        expect(waiting.rows[0]!.n).toBeGreaterThan(0);
+      },
+      { timeout: 5000, interval: 20 },
+    );
+    await o.whileWaiting?.();
+  } finally {
+    release();
+    await writer;
+    await pending;
+  }
+  const result = (await pending)[0]!;
+  if (result.status === 'rejected') throw result.reason;
+  return result.value;
+}
 
 describe('POST /branches/:branchId/resources/bulk', () => {
   it('creates the missing resources, names by kind, one audit each; a repeat changes nothing', async () => {
@@ -237,6 +296,80 @@ describe('POST /branches/:branchId/resources/bulk', () => {
     expect(itemsOf(list.text).filter((i) => i.status === 'archived')).toHaveLength(2);
   });
 
+  it.each(['archive', 'change kind'] as const)(
+    'recalculates active counts after a concurrent %s commits under the row lock',
+    async (change) => {
+      const br = await freshBranch();
+      const older = await created('owner', br);
+      const newer = await created('owner', br);
+      const before = await auditCount(br);
+      const r = await bulkWhileLocked(
+        br,
+        newer.id,
+        { room: 1 },
+        {
+          change: (tx) =>
+            tx.execute(sql`UPDATE resources SET version = version + 1,
+            ${change === 'archive' ? sql`status = 'archived', archived_at = now()` : sql`kind = 'bed'`}
+            WHERE id = ${newer.id}::uuid`),
+        },
+      );
+      expect(r.status, r.text).toBe(201);
+      const active = itemsOf(r.text);
+      expect(active.filter((i) => i.kind === 'room').map((i) => i.id)).toEqual([older.id]);
+      expect(active).toHaveLength(change === 'archive' ? 1 : 2);
+      const all = itemsOf((await call('owner', 'GET', `${base(br)}?includeArchived=true`)).text);
+      expect(all.find((i) => i.id === newer.id)).toMatchObject({
+        status: change === 'archive' ? 'archived' : 'active',
+        kind: change === 'archive' ? 'room' : 'bed',
+        version: newer.version + 1,
+      });
+      expect(await auditCount(br)).toBe(before);
+    },
+  );
+
+  it('counts appointments committed while waiting for the resource row lock', async () => {
+    const busy = await created('owner', A);
+    const before = await auditCount(A);
+    const r = await bulkWhileLocked(
+      A,
+      busy.id,
+      { room: 0 },
+      {
+        change: (tx) => occupy(busy.id, { status: 'confirmed', hours: 24 }, tx),
+      },
+    );
+    expect(codeOf(r), r.text).toBe('409 RESOURCE_IN_USE');
+    const active = itemsOf((await call('owner', 'GET', base(A))).text);
+    expect(active.find((i) => i.id === busy.id)).toMatchObject({
+      status: 'active',
+      version: busy.version,
+    });
+    expect(await auditCount(A)).toBe(before);
+  });
+
+  it('locks resources in ascending id order before archiving newest first', async () => {
+    const br = await freshBranch();
+    const older = await created('owner', br);
+    const newer = await created('owner', br);
+    expect(older.id < newer.id).toBe(true);
+    const r = await bulkWhileLocked(
+      br,
+      older.id,
+      { room: 0 },
+      {
+        whileWaiting: () =>
+          withTenant(ta, (tx) =>
+            tx.execute(sql`SELECT id FROM resources WHERE id = ${newer.id}::uuid
+            FOR NO KEY UPDATE NOWAIT`),
+          ),
+      },
+    );
+    expect(r.status, r.text).toBe(201);
+    expect(itemsOf(r.text)).toHaveLength(0);
+    expect(await auditCount(br)).toBe(4);
+  });
+
   it('RESOURCE_IN_USE: not enough unused resources rolls everything back', async () => {
     // occupy() books on branch A, so this case works on A and on the machine kind only.
     const busy = await created('owner', A, { kind: 'machine' });
@@ -266,15 +399,16 @@ describe('POST /branches/:branchId/resources/bulk', () => {
 
   it.each<[string, unknown]>([
     ['empty body', {}],
+    ['missing counts', { room: 1 }],
     ['empty counts', { counts: {} }],
     ['negative', { counts: { room: -1 } }],
     ['over 100', { counts: { room: 101 } }],
     ['fraction', { counts: { room: 1.5 } }],
     ['unknown kind', { counts: { sofa: 1 } }],
-    ['extra key', { counts: { room: 1 }, extra: 1 }],
+    ['extra outer key', { counts: { room: 1 }, extra: 1 }],
   ])('400 for %s, no audit', async (_, body) => {
     const br = await freshBranch();
-    const r = await bulk('owner', br, body);
+    const r = await call('owner', 'POST', `${base(br)}/bulk`, body);
     expect(codeOf(r), r.text).toBe('400 BAD_REQUEST');
     expect(await auditCount(br)).toBe(0);
   });

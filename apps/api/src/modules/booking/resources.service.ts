@@ -85,6 +85,8 @@ export class ResourcesService {
     const { counts } = parsed(shared.resourceBulkSchema, raw);
     const rows = await this.inBranch(actor, branchId, async (tx) => {
       await repo.lockBranchResources(tx, branchId);
+      // Lock every candidate in lockFrame's order before reading counts or archiving newest first.
+      await repo.lockActiveBranchResources(tx, branchId);
       const active = await repo.listResources(tx, branchId, false);
       const wanted = shared.BOOKING_RESOURCE_KIND_CODES.flatMap((kind) => {
         const want = counts[kind];
@@ -118,9 +120,9 @@ export class ResourcesService {
         // Newest first (uuid v7); a resource in use is kept.
         for (const r of [...mine].sort((a, b) => (a.id < b.id ? 1 : -1))) {
           if (excess <= 0) break;
-          if ((await repo.countInUse(tx, r.id)) > 0) continue;
           const cur = await repo.findResource(tx, branchId, r.id);
-          if (cur === undefined) throw scopedNotFound();
+          if (cur === undefined || cur.status !== 'active' || cur.kind !== kind) continue;
+          if ((await repo.countInUse(tx, cur.id)) > 0) continue;
           const updated = await repo.updateResource(tx, cur.id, cur.version, {
             ...fieldsOf(cur),
             status: 'archived',
