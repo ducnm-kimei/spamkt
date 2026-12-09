@@ -45,6 +45,21 @@ it('offers an update for a waiting worker and disables the button once pressed',
   fireEvent.click(pressed);
   expect(postMessage).toHaveBeenCalledOnce();
 });
+it('re-enables the button for a newer waiting worker and clears the banner when none waits', () => {
+  const first = { postMessage: vi.fn() };
+  const second = { postMessage: vi.fn() };
+  render(<AppStatus />);
+  act(() => waitingStore.set(first as never as ServiceWorker));
+  fireEvent.click(screen.getByRole('button', { name: 'Cập nhật' }));
+  expect(screen.getByRole('button', { name: 'Đang cập nhật…' })).toBeTruthy();
+  act(() => waitingStore.set(second as never as ServiceWorker));
+  const button = screen.getByRole('button', { name: 'Cập nhật' });
+  expect(button.hasAttribute('disabled')).toBe(false);
+  fireEvent.click(button);
+  expect(second.postMessage.mock.calls).toEqual([[{ type: 'SKIP_WAITING' }]]);
+  act(() => waitingStore.set(null));
+  expect(screen.queryByRole('button')).toBeNull();
+});
 it('never writes to browser storage', () => {
   const setItem = vi.spyOn(Storage.prototype, 'setItem');
   render(<AppStatus />);

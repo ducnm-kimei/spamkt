@@ -27,7 +27,9 @@ function useOnline(): boolean {
 export function AppStatus() {
   const online = useOnline();
   const waiting = useWaitingWorker();
-  const [updating, setUpdating] = useState(false);
+  // Keyed to the worker the customer pressed for: a newer waiting worker offers the button again.
+  const [updatingFor, setUpdatingFor] = useState<ServiceWorker | null>(null);
+  const updating = waiting !== null && updatingFor === waiting;
   if (online && !waiting) return null;
   return (
     <div className="khach-status">
@@ -45,7 +47,7 @@ export function AppStatus() {
             className="khach-banner-action"
             disabled={updating}
             onClick={() => {
-              setUpdating(true);
+              setUpdatingFor(waiting);
               applyUpdate(waiting, { window });
             }}
             type="button"

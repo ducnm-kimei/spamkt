@@ -27,8 +27,12 @@ export interface RegistrationEnv {
 }
 
 export interface UpdateHooks {
-  /** A new worker is installed and waiting while an older one controls the page (never on first install). */
-  readonly onUpdate?: (worker: ServiceWorker) => void;
+  /**
+   * A new worker is installed and waiting while an older one controls the page (never on first
+   * install), or null once it no longer waits: it activated (from any tab), turned redundant, or a
+   * new controller took over this page.
+   */
+  readonly onUpdate?: (worker: ServiceWorker | null) => void;
 }
 
 type WatchedRegistration = Pick<ServiceWorkerRegistration, 'update'> &
@@ -48,9 +52,28 @@ export function startServiceWorker(
   let stopped = false;
   let registration: WatchedRegistration | undefined;
   let lastCheck = now();
-  const report = (worker: ServiceWorker) => {
-    if (!stopped && container.controller) hooks.onUpdate?.(worker);
+  let reported: ServiceWorker | undefined;
+  const controlledAtStart = Boolean(container.controller);
+  const onWaitingStateChange = () => {
+    if (!reported || (reported.state !== 'activated' && reported.state !== 'redundant')) return;
+    clear();
   };
+  const clear = () => {
+    if (!reported) return;
+    reported.removeEventListener('statechange', onWaitingStateChange);
+    reported = undefined;
+    if (!stopped) hooks.onUpdate?.(null);
+  };
+  const report = (worker: ServiceWorker) => {
+    if (stopped || !container.controller || worker === reported) return;
+    reported?.removeEventListener('statechange', onWaitingStateChange);
+    reported = worker;
+    worker.addEventListener('statechange', onWaitingStateChange);
+    hooks.onUpdate?.(worker);
+  };
+  // Another tab (or this one) activated the waiting worker: the banner must go. Only applyUpdate reloads.
+  const onControllerChange = () => clear();
+  if (controlledAtStart) container.addEventListener?.('controllerchange', onControllerChange);
   const onUpdateFound = () => {
     const worker = registration?.installing;
     if (!worker) return;
@@ -83,6 +106,9 @@ export function startServiceWorker(
   document.addEventListener('visibilitychange', onVisibilityChange);
   return () => {
     stopped = true;
+    reported?.removeEventListener('statechange', onWaitingStateChange);
+    reported = undefined;
+    container.removeEventListener?.('controllerchange', onControllerChange);
     registration?.removeEventListener?.('updatefound', onUpdateFound);
     window.removeEventListener('load', register);
     document.removeEventListener('visibilitychange', onVisibilityChange);
