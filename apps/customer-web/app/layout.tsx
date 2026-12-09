@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import { t } from '../lib/i18n';
 import { PwaRegistration } from '../lib/pwa-registration';
+import { PortalQueryProvider } from '../lib/portal/public';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -21,7 +22,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="vi">
       <body>
         <PwaRegistration />
-        <div className="khach-column">{children}</div>
+        <PortalQueryProvider>
+          <div className="khach-column">{children}</div>
+        </PortalQueryProvider>
       </body>
     </html>
   );

@@ -1,0 +1,158 @@
+'use client';
+// Browser API client of the customer app (ADR 0002). Only relative /api/portal/* paths: the tenant
+// is the Host of the page (CLAUDE.md invariant 1), and spaId/tenantId are never read or sent. No
+// module state holds a request, a token or a client, so no two renders share one.
+import { PORTAL_ERROR_CODES, problemSchema } from '@spamkt/shared';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import createClient, { type Middleware } from 'openapi-fetch';
+import { useState, type ReactNode } from 'react';
+import type { paths } from '../api/schema';
+import { HOME_API_PATH } from './home-path';
+
+export { HOME_API_PATH };
+
+/** A failed portal call: `code` names the failure; the response body never reaches `message`. */
+export class ApiError extends Error {
+  override readonly name = 'ApiError';
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(`Portal request failed: ${status} ${code}`);
+  }
+}
+
+/** Fetch never answered (offline, captive portal): the request has no HTTP status. */
+export const NETWORK_ERROR = 'NETWORK_ERROR';
+/** A 2xx whose body is not the JSON the operation promises (e.g. a proxy's HTML page). */
+export const INVALID_RESPONSE = 'INVALID_RESPONSE';
+
+/** The published home view of the spa behind the page's Host. */
+export type PublicHome =
+  paths['/portal/public/home']['get']['responses'][200]['content']['application/json'];
+/** One published branch; the branches view is the public source of its contact, the home has none. */
+export type PublicBranch =
+  paths['/portal/public/branches']['get']['responses'][200]['content']['application/json']['branches'][number];
+
+/** What every openapi-fetch call resolves to. */
+interface FetchResult<T> {
+  data?: T;
+  error?: unknown;
+  response: Response;
+}
+
+/**
+ * openapi-fetch parses a 2xx body with JSON.parse, which throws a bare SyntaxError on an HTML page;
+ * that becomes ApiError(INVALID_RESPONSE) here, before `call` can mistake it for a network failure.
+ * The body itself never goes into the error.
+ */
+const rejectNonJsonSuccess: Middleware = {
+  async onResponse({ response }) {
+    if (!response.ok || response.status === 204) return;
+    const text = await response.clone().text();
+    if (text === '') throw new ApiError(response.status, INVALID_RESPONSE);
+    try {
+      JSON.parse(text);
+    } catch {
+      throw new ApiError(response.status, INVALID_RESPONSE);
+    }
+  },
+};
+
+/** A fresh client per call, its base resolved against the page's origin; tests inject their fetch. */
+export function portalClient(fetchImpl?: typeof fetch) {
+  const client = createClient<paths>({
+    baseUrl: new URL('/api', window.location.origin).href,
+    fetch: fetchImpl,
+  });
+  client.use(rejectNonJsonSuccess);
+  return client;
+}
+
+/** The data of a successful call, or an ApiError; a problem body is kept only as its code. */
+export async function call<T>(run: () => Promise<FetchResult<T>>): Promise<T> {
+  let result: FetchResult<T>;
+  try {
+    result = await run();
+  } catch (error) {
+    throw error instanceof ApiError ? error : new ApiError(0, NETWORK_ERROR);
+  }
+  const { data, error, response } = result;
+  if (!response.ok) {
+    const parsed = problemSchema.safeParse(error);
+    throw new ApiError(
+      response.status,
+      parsed.success ? parsed.data.code : `HTTP_${response.status}`,
+    );
+  }
+  if (data === undefined) throw new ApiError(response.status, INVALID_RESPONSE);
+  return data;
+}
+
+/** Cache keys of the public portal: one per view, none per tenant (the Host already decided it). */
+export const PUBLIC_KEYS = {
+  home: ['portal', 'public', 'home'] as const,
+  branches: ['portal', 'public', 'branches'] as const,
+};
+
+export function usePublicHome() {
+  return useQuery({
+    queryKey: PUBLIC_KEYS.home,
+    queryFn: () => call(() => portalClient().GET('/portal/public/home')),
+  });
+}
+
+/** The published branches with their contact; only the home with exactly one branch fetches it. */
+export function usePublicBranches(enabled: boolean) {
+  return useQuery({
+    queryKey: PUBLIC_KEYS.branches,
+    enabled,
+    queryFn: () => call(() => portalClient().GET('/portal/public/branches')),
+  });
+}
+
+/** How the UI answers each failure of a public view. */
+export type PublicErrorKind = 'unavailable' | 'notFound' | 'rateLimited' | 'network' | 'generic';
+
+export function publicErrorKind(error: unknown): PublicErrorKind {
+  if (!(error instanceof ApiError)) return 'generic';
+  if (error.status === 404)
+    return error.code === PORTAL_ERROR_CODES.PORTAL_UNAVAILABLE ? 'unavailable' : 'notFound';
+  if (error.status === 429) return 'rateLimited';
+  if (error.status === 0) return 'network';
+  return 'generic';
+}
+
+/** Retries a query's first failures; a 4xx answers the same way again, so it never retries. */
+export const MAX_QUERY_RETRIES = 2;
+
+export function shouldRetryQuery(failureCount: number, error: unknown): boolean {
+  if (error instanceof ApiError && error.status >= 400 && error.status < 500) return false;
+  return failureCount < MAX_QUERY_RETRIES;
+}
+
+export function createPortalQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      // Public data rendered moments ago is not refetched on every focus or mount, and a retry is
+      // an immediate second try, not a timed backoff.
+      queries: {
+        retry: shouldRetryQuery,
+        retryDelay: () => 0,
+        staleTime: 30_000,
+        refetchOnWindowFocus: false,
+      },
+    },
+  });
+}
+
+/** One QueryClient per mounted provider, never at module level; nothing is persisted. */
+export function PortalQueryProvider({ children }: Readonly<{ children: ReactNode }>) {
+  const [client] = useState(createPortalQueryClient);
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+
+/** 1850000 -> "1.850.000 ₫" (vi-VN groups thousands with dots). */
+export function formatVnd(vnd: number): string {
+  return `${new Intl.NumberFormat('vi-VN').format(vnd)} ₫`;
+}

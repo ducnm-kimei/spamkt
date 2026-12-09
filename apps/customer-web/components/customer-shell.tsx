@@ -9,12 +9,24 @@ import { activeTab, TABS } from '../lib/tabs';
 
 const icons = { home: House, treatments: Sparkles, appointments: CalendarDays, account: UserRound };
 
-export function CustomerShell({ title, children }: { title: string; children: ReactNode }) {
+export function CustomerShell({
+  title,
+  logoUrl,
+  children,
+}: {
+  title: string;
+  /** Published logo of the spa; null or absent keeps the bare title. */
+  logoUrl?: string | null;
+  children: ReactNode;
+}) {
   const current = activeTab(usePathname());
 
   return (
     <>
       <header className="khach-topbar">
+        {logoUrl != null && (
+          <img alt="" className="khach-topbar-logo" height={32} src={logoUrl} width={32} />
+        )}
         <h1>{title}</h1>
       </header>
       <main id="noi-dung" className="khach-main">
