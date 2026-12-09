@@ -1,8 +1,8 @@
 'use client';
 // The public home of the spa behind the page's Host, without login: published brand, at most three
 // branch cards, and published services with category chips. Every state answers without fake data:
-// the skeleton carries no numbers, errors show their kind of failure and a retry, and the
-// unavailable portal shows the notice without the spa's name.
+// the skeleton carries no numbers, errors show their kind of failure and a retry, and an
+// unavailable portal or unknown spa shows the notice without the spa's name.
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../lib/i18n';
 import { formatVnd, publicErrorKind, usePublicBranches, usePublicHome } from '../lib/portal/public';
@@ -46,7 +46,7 @@ export function PublicHome() {
     const kind = publicErrorKind(home.error);
     return (
       <CustomerShell title={t('tabs.home')}>
-        {kind === 'unavailable' ? (
+        {kind === 'unavailable' || kind === 'notFound' ? (
           <UnavailableNotice />
         ) : (
           <section className="khach-card" role="alert">
@@ -111,6 +111,7 @@ export function PublicHome() {
           )}
           {contact.zaloUrl !== null && (
             <a
+              aria-label={`${t('home.zalo')} ${t('home.newTab')}`}
               className="khach-action"
               href={contact.zaloUrl}
               rel="noopener noreferrer"
@@ -143,7 +144,7 @@ export function PublicHome() {
           <h2 className="khach-section-title" id="khach-dich-vu">
             {t('home.services')}
           </h2>
-          <div aria-label={t('home.services')} className="khach-chips" role="group">
+          <div aria-label={t('home.filterServices')} className="khach-chips" role="group">
             <button
               aria-pressed={selected === null}
               className="khach-chip"

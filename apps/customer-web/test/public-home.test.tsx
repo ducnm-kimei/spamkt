@@ -120,7 +120,7 @@ it('links the single branch call and Zalo directly', async () => {
   renderHome();
   const callLink = await screen.findByRole('link', { name: 'Gọi spa' });
   expect(callLink.getAttribute('href')).toBe('tel:+842812345678');
-  const zaloLink = screen.getByRole('link', { name: 'Zalo spa' });
+  const zaloLink = screen.getByRole('link', { name: 'Zalo spa (mở tab mới)' });
   expect(zaloLink.getAttribute('href')).toBe('https://zalo.me/842812345678');
   expect(zaloLink.getAttribute('target')).toBe('_blank');
   expect(zaloLink.getAttribute('rel')).toBe('noopener noreferrer');
@@ -136,7 +136,7 @@ it('caps branch cards at three and hides contact links with several branches', a
   expect(within(region).getByText('Cơ sở 1')).toBeTruthy();
   expect(screen.queryByText('Cơ sở 4')).toBeNull();
   expect(screen.queryByRole('link', { name: 'Gọi spa' })).toBeNull();
-  expect(screen.queryByRole('link', { name: 'Zalo spa' })).toBeNull();
+  expect(screen.queryByRole('link', { name: /^Zalo spa/ })).toBeNull();
 });
 
 it('renders no action links when the only branch has no published contact', async () => {
@@ -147,7 +147,7 @@ it('renders no action links when the only branch has no published contact', asyn
   renderHome();
   await screen.findByRole('heading', { name: 'Lavender Spa' });
   expect(screen.queryByRole('link', { name: 'Gọi spa' })).toBeNull();
-  expect(screen.queryByRole('link', { name: 'Zalo spa' })).toBeNull();
+  expect(screen.queryByRole('link', { name: /^Zalo spa/ })).toBeNull();
 });
 
 it('shows "từ …" only when the API returns a reference price', async () => {
@@ -206,6 +206,24 @@ it('shows the unavailable notice without the spa name on PORTAL_UNAVAILABLE', as
   expect(within(status).getByText('Vui lòng liên hệ trực tiếp spa.')).toBeTruthy();
   expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Trang chủ');
   expect(screen.queryByText('Lavender Spa')).toBeNull();
+});
+
+it('shows the unavailable notice, not a retry, for a 404 other than PORTAL_UNAVAILABLE', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => problemResponse('NOT_FOUND', 404)),
+  );
+  renderHome();
+  await screen.findByText('App của spa chưa mở.');
+  expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('labels the category chips apart from the services heading', async () => {
+  stubPortal(homeFixture());
+  renderHome();
+  await screen.findByText('Làm sạch da sâu');
+  expect(screen.getByRole('group', { name: 'Lọc theo nhóm dịch vụ' })).toBeTruthy();
 });
 
 it('shows a network error and retries on demand', async () => {

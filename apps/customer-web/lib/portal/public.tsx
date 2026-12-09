@@ -123,22 +123,28 @@ export function publicErrorKind(error: unknown): PublicErrorKind {
   return 'generic';
 }
 
-/** Retries a query's first failures; a 4xx answers the same way again, so it never retries. */
+/**
+ * Retries a query's first failures. A 4xx answers the same way again, and an offline device
+ * (status 0) stays offline for seconds, so neither retries: the error shows with a Retry button.
+ */
 export const MAX_QUERY_RETRIES = 2;
 
 export function shouldRetryQuery(failureCount: number, error: unknown): boolean {
-  if (error instanceof ApiError && error.status >= 400 && error.status < 500) return false;
+  if (
+    error instanceof ApiError &&
+    (error.status === 0 || (error.status >= 400 && error.status < 500))
+  )
+    return false;
   return failureCount < MAX_QUERY_RETRIES;
 }
 
 export function createPortalQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
-      // Public data rendered moments ago is not refetched on every focus or mount, and a retry is
-      // an immediate second try, not a timed backoff.
+      // Public data rendered moments ago is not refetched on every focus or mount; a 5xx retries
+      // with TanStack's default exponential backoff so a struggling API is not hit again at once.
       queries: {
         retry: shouldRetryQuery,
-        retryDelay: () => 0,
         staleTime: 30_000,
         refetchOnWindowFocus: false,
       },

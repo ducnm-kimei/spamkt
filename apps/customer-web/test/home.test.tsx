@@ -49,9 +49,10 @@ it('shows the Vietnamese home heading and unavailable status', async () => {
   expect(screen.getByRole('main').id).toBe('noi-dung');
 });
 
-it('ignores tenant selectors in URL and page props', () => {
+it('ignores tenant selectors in URL and page props', async () => {
   stubUnavailable();
   const first = renderHome();
+  await screen.findByText('App của spa chưa mở.');
   const html = first.container.innerHTML;
   first.unmount();
   window.history.replaceState(null, '', '/khach/?spaId=x&tenantId=y');
@@ -59,6 +60,7 @@ it('ignores tenant selectors in URL and page props', () => {
     { searchParams: Promise.resolve({ spaId: 'x', tenantId: 'y' }) },
   ]);
   const second = render(<PortalQueryProvider>{withHints}</PortalQueryProvider>);
+  await screen.findByText('App của spa chưa mở.');
   expect(second.container.innerHTML).toBe(html);
 });
 

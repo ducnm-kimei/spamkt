@@ -3,9 +3,11 @@ import { expect, it } from 'vitest';
 import {
   ApiError,
   INVALID_RESPONSE,
+  MAX_QUERY_RETRIES,
   NETWORK_ERROR,
   call,
   portalClient,
+  shouldRetryQuery,
 } from '../lib/portal/public';
 
 const problem = (code: string) =>
@@ -46,4 +48,18 @@ it('maps a thrown fetch to the network error', async () => {
   });
   expect(failure.status).toBe(0);
   expect(failure.code).toBe(NETWORK_ERROR);
+});
+
+it('never retries a network failure or a 4xx', () => {
+  expect(shouldRetryQuery(0, new ApiError(0, NETWORK_ERROR))).toBe(false);
+  expect(shouldRetryQuery(0, new ApiError(404, 'NOT_FOUND'))).toBe(false);
+  expect(shouldRetryQuery(0, new ApiError(429, 'RATE_LIMITED'))).toBe(false);
+});
+
+it('retries a 5xx up to MAX_QUERY_RETRIES times', () => {
+  const error = new ApiError(503, 'HTTP_503');
+  for (let failures = 0; failures < MAX_QUERY_RETRIES; failures += 1) {
+    expect(shouldRetryQuery(failures, error)).toBe(true);
+  }
+  expect(shouldRetryQuery(MAX_QUERY_RETRIES, error)).toBe(false);
 });
