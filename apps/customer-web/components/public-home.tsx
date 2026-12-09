@@ -3,12 +3,14 @@
 // branch cards, and published services with category chips. Every state answers without fake data:
 // the skeleton carries no numbers, errors show their kind of failure and a retry, and an
 // unavailable portal or unknown spa shows the notice without the spa's name.
+import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../lib/i18n';
 import { formatVnd, publicErrorKind, usePublicBranches, usePublicHome } from '../lib/portal/public';
+import { ContactSheet } from './contact-sheet';
 import { CustomerShell, UnavailableNotice } from './customer-shell';
 
-/** The home lists at most three branch cards; the contact sheet of the next phase shows the rest. */
+/** The home lists at most three branch cards; "Xem ›" opens the full list at /co-so. */
 const BRANCH_CARDS_MAX = 3;
 /** Marked once when published content first renders; the FCP gate reads it in phase g. */
 const HOME_CONTENT_MARK = 'khach:home-content';
@@ -16,11 +18,12 @@ const HOME_CONTENT_MARK = 'khach:home-content';
 export function PublicHome() {
   const home = usePublicHome();
   const data = home.data;
-  // With exactly one published branch, its contact is the spa's contact. The home view carries no
-  // phone or Zalo URL, so the single branch is looked up in the published branches view.
+  // The home view carries no phone or Zalo URL, so contacts come from the published branches view:
+  // one branch is linked directly, several open the contact sheet to choose one.
   const singleBranch = data !== undefined && data.branches.length === 1 ? data.branches[0]! : null;
-  const contacts = usePublicBranches(singleBranch !== null);
+  const contacts = usePublicBranches(data !== undefined && data.branches.length > 0);
   const [selected, setSelected] = useState<string | null>(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
   const marked = useRef(false);
 
   useEffect(() => {
@@ -80,6 +83,9 @@ export function PublicHome() {
     singleBranch === null
       ? null
       : (contacts.data?.branches.find((branch) => branch.id === singleBranch.id) ?? null);
+  const sheetBranches = singleBranch === null ? (contacts.data?.branches ?? []) : [];
+  const sheetHasPhone = sheetBranches.some((branch) => branch.publicPhoneE164 !== null);
+  const sheetHasZalo = sheetBranches.some((branch) => branch.zaloUrl !== null);
   const visibleGroups =
     selected === null
       ? serviceGroups
@@ -122,18 +128,48 @@ export function PublicHome() {
           )}
         </div>
       )}
+      {(sheetHasPhone || sheetHasZalo) && (
+        <>
+          <div className="khach-actions">
+            {sheetHasPhone && (
+              <button className="khach-action" onClick={() => setSheetOpen(true)} type="button">
+                {t('home.call')}
+              </button>
+            )}
+            {sheetHasZalo && (
+              <button className="khach-action" onClick={() => setSheetOpen(true)} type="button">
+                {t('home.zalo')}
+              </button>
+            )}
+          </div>
+          <ContactSheet
+            branches={sheetBranches}
+            onClose={() => setSheetOpen(false)}
+            open={sheetOpen}
+          />
+        </>
+      )}
       {branches.length > 0 && (
         <section aria-labelledby="khach-co-so">
-          <h2 className="khach-section-title" id="khach-co-so">
-            {t('home.branches')}
-          </h2>
+          <div className="khach-section-head">
+            <h2 className="khach-section-title" id="khach-co-so">
+              {t('home.branches')}
+            </h2>
+            {branches.length > BRANCH_CARDS_MAX && (
+              <Link aria-describedby="khach-co-so" href="/co-so">
+                {t('home.seeAll')} <span aria-hidden="true">›</span>
+              </Link>
+            )}
+          </div>
           <ul className="khach-list">
             {branches.slice(0, BRANCH_CARDS_MAX).map((branch) => (
-              <li className="khach-card" key={branch.id}>
-                <p>
-                  <strong>{branch.name}</strong>
-                </p>
-                {branch.address !== null && <p>{branch.address}</p>}
+              <li key={branch.id}>
+                <Link className="khach-card khach-card-link" href={`/co-so/${branch.id}`}>
+                  <p>
+                    <strong>{branch.name}</strong>
+                  </p>
+                  {branch.address !== null && <p>{branch.address}</p>}
+                </Link>
               </li>
             ))}
           </ul>

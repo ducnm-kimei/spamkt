@@ -4,7 +4,7 @@
 // spell the whole absolute URL the browser must request.
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { preload } from 'react-dom';
 import Home from '../app/page';
 import { PublicHome } from '../components/public-home';
@@ -94,6 +94,17 @@ function renderHome() {
   );
 }
 
+// jsdom has no showModal/close; copied from apps/web/test/helpers/api-harness.tsx.
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+    this.setAttribute('open', '');
+  };
+  HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+    this.removeAttribute('open');
+    this.dispatchEvent(new Event('close'));
+  };
+});
+
 afterEach(() => {
   cleanup();
   window.history.replaceState(null, '', '/');
@@ -126,17 +137,47 @@ it('links the single branch call and Zalo directly', async () => {
   expect(zaloLink.getAttribute('rel')).toBe('noopener noreferrer');
 });
 
-it('caps branch cards at three and hides contact links with several branches', async () => {
+it('caps branch cards at three, links "Xem" to /co-so and opens the contact sheet', async () => {
+  const user = userEvent.setup();
   const branches = [1, 2, 3, 4].map((n) => ({ id: uid(n), name: `Cơ sở ${n}`, address: null }));
-  stubPortal(homeFixture({ branches }));
+  stubPortal(homeFixture({ branches }), {
+    branches: branches.map((branch, i) => ({
+      ...branch,
+      publicPhoneE164: i === 0 ? null : `+84281234560${i}`,
+      zaloUrl: i === 0 ? null : `https://zalo.me/84281234560${i}`,
+    })),
+  });
   renderHome();
   await screen.findByRole('heading', { name: 'Lavender Spa' });
   const region = screen.getByRole('region', { name: 'Cơ sở' });
   expect(within(region).getAllByRole('listitem')).toHaveLength(3);
-  expect(within(region).getByText('Cơ sở 1')).toBeTruthy();
-  expect(screen.queryByText('Cơ sở 4')).toBeNull();
+  expect(within(region).getByRole('link', { name: 'Cơ sở 1' }).getAttribute('href')).toBe(
+    `/co-so/${uid(1)}`,
+  );
+  expect(within(region).queryByText('Cơ sở 4')).toBeNull();
+  expect(within(region).getByRole('link', { name: 'Xem' }).getAttribute('href')).toBe('/co-so');
+
+  // Several branches: no direct link, the buttons open the sheet to choose one.
   expect(screen.queryByRole('link', { name: 'Gọi spa' })).toBeNull();
-  expect(screen.queryByRole('link', { name: /^Zalo spa/ })).toBeNull();
+  const callButton = await screen.findByRole('button', { name: 'Gọi spa' });
+  expect(screen.getByRole('button', { name: 'Zalo spa' })).toBeTruthy();
+  await user.click(callButton);
+  const dialog = screen.getByRole('dialog', { name: 'Liên hệ spa' });
+  expect(dialog.hasAttribute('open')).toBe(true);
+  expect(within(dialog).getAllByRole('radio')).toHaveLength(4);
+});
+
+it('shows no contact buttons when none of several branches published a contact', async () => {
+  const branches = [1, 2].map((n) => ({ id: uid(n), name: `Cơ sở ${n}`, address: null }));
+  const { urls } = stubPortal(homeFixture({ branches }), {
+    branches: branches.map((branch) => ({ ...branch, publicPhoneE164: null, zaloUrl: null })),
+  });
+  renderHome();
+  await screen.findByRole('heading', { name: 'Lavender Spa' });
+  await waitFor(() => expect(urls).toContain('http://localhost/api/portal/public/branches'));
+  expect(screen.queryByRole('button', { name: 'Gọi spa' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Zalo spa' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Xem' })).toBeNull();
 });
 
 it('renders no action links when the only branch has no published contact', async () => {
@@ -258,7 +299,13 @@ it('fetches the origin-based home URL and ignores spaId in the page URL', async 
   window.history.replaceState(null, '', '/khach/?spaId=x&tenantId=y');
   renderHome();
   await screen.findByRole('heading', { name: 'Lavender Spa' });
-  expect(urls).toEqual(['http://localhost/api/portal/public/home']);
+  // The fixture has branches, so the published branches view follows the home for contacts.
+  await waitFor(() =>
+    expect(urls).toEqual([
+      'http://localhost/api/portal/public/home',
+      'http://localhost/api/portal/public/branches',
+    ]),
+  );
 });
 
 it('shows the empty message when nothing is published', async () => {
