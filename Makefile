@@ -1,6 +1,12 @@
 # Every command runs inside Docker; the host only needs Docker (OrbStack on macOS).
 SHELL := /bin/sh
 COMPOSE ?= docker compose
+# Machine-wide test queue shared with workshopman-crm (owner 09/12/2026, docs/plan/workflow/resource-diet.md): every
+# test/lint/e2e run of every lane and project takes one of COOK_MEDIUM_SLOTS (default 2) slots, the rest wait their turn.
+# A caller already holding a slot (COOK_MEDIUM_HELD=1: the gate's medium step, a sprint/full gate holding all slots) runs
+# straight through. `env` lets a command start with VAR=value. Slots only, no load guard here: each recipe line is a new
+# process, so a give-up would never carry over.
+Q := COOK_MEDIUM_LOAD_MAX=999999 bash scripts/cook-medium.sh env
 # CPU caps for compose.yaml (owner decision 09/12/2026, docs/plan/workflow/resource-diet.md): tools at most 6 CPUs, web and
 # customer-web (`next dev`) at most 3, never above the Docker engine's CPU count (Docker refuses the container then).
 # Node 24 reads the cgroup quota (os.availableParallelism), so Vitest sizes its workers to it. 0 = no cap.
@@ -160,7 +166,7 @@ test: ## Migrate the test DB, then all tests: Vitest over test/, apps/, packages
 # S3-20g: every @spamkt/api logger is teed to TEST_LOG_DIR (apps/api/test/setup/log-tee.ts), then
 # log-scan.mjs fails on a full phone or skin/health data in those lines (exit 2: nothing was teed).
 test-suite: test-db
-	$(TOOLS) sh -c 'rm -rf .test-tmp/test-logs && TEST_LOG_DIR=/repo/.test-tmp/test-logs npm test && node apps/api/test/support/log-scan.mjs .test-tmp/test-logs'
+	$(Q) $(TOOLS) sh -c 'rm -rf .test-tmp/test-logs && TEST_LOG_DIR=/repo/.test-tmp/test-logs npm test && node apps/api/test/support/log-scan.mjs .test-tmp/test-logs'
 	$(RUN_TEST_SQL)
 	$(MAKE) --no-print-directory test-migrate-gate
 
@@ -176,7 +182,7 @@ sprint-clean: ## End-of-sprint Docker cleanup of the sprint's lane stacks (the g
 # suite (make test) runs once per task at the task gate. Usage: make test-paths P="apps/api/test/push/ apps/api/test/rbac/"
 test-paths: test-db ## Vitest on the given paths only (P="..."); the phase check, not the task gate
 	@test -n "$(P)" || { echo "test-paths: P is empty"; exit 2; }
-	$(TOOLS) npx vitest run $(P)
+	$(Q) $(TOOLS) npx vitest run $(P)
 
 # Gate wiring regression (S1-01c): on a scratch database, a committed violation makes make migrate
 # fail and its removal makes the gate pass again; the scratch database is always dropped.
@@ -260,7 +266,7 @@ test-db: ## Create (once) and migrate the test database TEST_DB (part of make te
 	$(RUN_MIGRATOR_TEST) 'set -e; npm run db:migrate -w @spamkt/api; $(call AUDIT_MAINTENANCE,false)'
 
 lint: hooks-test ## ESLint + Prettier check (workspace typecheck joins with the first workspace), after the hook tests
-	$(TOOLS) npm run lint
+	$(Q) $(TOOLS) npm run lint
 
 hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the workflow-stable helpers (model policy, sprint-report) and phase.test.sh, host python3, no Docker
 	python3 -m unittest discover -s .claude/hooks/test -p 'test_*.py'
@@ -389,11 +395,11 @@ ui-shots: ## Capture product/demo comparisons locally (ARGS="--routes login"); r
 	$(COMPOSE) run --rm --no-deps --build ui-shots $(ARGS)
 
 web-check: ## Web + customer web: no raw colours, tokens up to date
-	$(TOOLS) sh -ec 'npm run check:tokens -w apps/web; npm run check:tokens -w apps/customer-web'
+	$(Q) $(TOOLS) sh -ec 'npm run check:tokens -w apps/web; npm run check:tokens -w apps/customer-web'
 web-test: ## Web workspace tests only (Vitest project @spamkt/web), no database: used by local CI in web-only mode
-	$(TOOLS_NODEPS) npm test -w apps/web
+	$(Q) $(TOOLS_NODEPS) npm test -w apps/web
 customer-web-test: ## Customer web workspace tests only (Vitest project @spamkt/customer-web), no database
-	$(TOOLS_NODEPS) npm test -w apps/customer-web
+	$(Q) $(TOOLS_NODEPS) npm test -w apps/customer-web
 web-build: ## Web + customer web: production Next builds in the tools container (same as CI)
 	$(COMPOSE) run --rm $(TOOLS_BUILD) -e NEXT_TELEMETRY_DISABLED=1 tools sh -ec 'npm run build -w apps/web; npm run build -w apps/customer-web'
 
@@ -409,7 +415,7 @@ build-images: ## Build the production (runtime) images of api, web, customer-web
 # (connect -> QR -> connected -> inbound -> reply -> sent). Refused on project `spamkt`; exit codes in
 # scripts/smoke-zalo.sh. Removes the fake-mode gateway afterwards; leaves the stack up (make down).
 smoke-zalo: ## Full-stack Zalo smoke with the fake zca SDK on this project's stack (connect, QR, inbound, reply; never real Zalo)
-	COMPOSE="$(COMPOSE)" MAKE="$(MAKE)" TOOLS_BUILD="$(TOOLS_BUILD)" sh scripts/smoke-zalo.sh
+	$(Q) COMPOSE="$(COMPOSE)" MAKE="$(MAKE)" TOOLS_BUILD="$(TOOLS_BUILD)" sh scripts/smoke-zalo.sh
 
 # DEV/TEST ONLY (S2-22a, S3-20h): the same stack and fake-SDK gateway as smoke-zalo, the dev worker
 # replaced for the run by a test-only worker whose push transport records to a file (restored
@@ -420,14 +426,14 @@ smoke-zalo: ## Full-stack Zalo smoke with the fake zca SDK on this project's sta
 # 30-39 the S4 setup and booking-flow steps, 40-46 the S5 setup and work-schedule grid steps (S5-13d,
 # no Zalo account connected), S5b codes 50-59 (leave, shifts and booking link), 4 gateway/worker.
 e2e-zalo: ## Browser e2e with the fake zca SDK and a recording push transport (S2 connect/reply, S3 queue/push/assign/mention; never real Zalo)
-	COMPOSE="$(COMPOSE)" MAKE="$(MAKE)" TOOLS_BUILD="$(TOOLS_BUILD)" sh scripts/smoke-zalo.sh --e2e
+	$(Q) COMPOSE="$(COMPOSE)" MAKE="$(MAKE)" TOOLS_BUILD="$(TOOLS_BUILD)" sh scripts/smoke-zalo.sh --e2e
 
 # S10-26a: the PUBLIC customer app (/khach/) in a browser, no login: published branch and service, deep
 # links, tenant B sees nothing of A, spaId / tenantId from the client never switch tenant. Two fresh
 # tenants through the real API (scripts/e2e-khach.sh; refuses the project `spamkt`). Exit codes: 2 refused,
 # 3 stack or migrations, 10 driver setup, 11 browser spec.
 e2e-khach: ## Browser e2e of the public customer app (/khach/): deep links, tenant isolation, spoofed spaId (S10-26a)
-	COMPOSE="$(COMPOSE)" MAKE="$(MAKE)" TOOLS_BUILD="$(TOOLS_BUILD)" sh scripts/e2e-khach.sh
+	$(Q) COMPOSE="$(COMPOSE)" MAKE="$(MAKE)" TOOLS_BUILD="$(TOOLS_BUILD)" sh scripts/e2e-khach.sh
 
 # DEV ONLY, TEST Zalo accounts only (CLAUDE.md invariant 10): the gateway under the Compose profile
 # `zalo`, never started by `make up` or `make test`. Accounts come from ZALO_ACCOUNTS in .env.

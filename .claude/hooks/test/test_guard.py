@@ -183,6 +183,29 @@ class VolumesRule(unittest.TestCase):
         self.assertEqual(bash("docker compose down -v", self.main, {"COMPOSE_PROJECT_NAME": "spa-x"})[0], 0)
 
 
+class TestQueueRule(unittest.TestCase):
+    def test_blocks_unqueued_test_runs(self):
+        for cmd in ("docker compose run --rm tools npx vitest run apps/api/test/x.test.ts",
+                    "docker compose exec -T api npx playwright test",
+                    "docker compose run --rm tools sh -c 'npm run lint && npx eslint .'",
+                    "docker-compose run --rm tools go test ./...",
+                    "FOO=1 docker compose run --rm tools vitest run",
+                    "bash -c 'docker compose run --rm tools npx vitest run'"):
+            rc, err = bash(cmd)
+            self.assertEqual(rc, 2, cmd)
+            self.assertIn("guard[testq]", err)
+
+    def test_allows_queued_and_other_commands(self):
+        for cmd in ("scripts/cook-medium.sh docker compose run --rm tools npx vitest run x",
+                    "bash scripts/cook-medium.sh docker compose run --rm tools npx vitest run x",
+                    "make test-paths P=apps/api/test/x.test.ts", "make lint",
+                    "docker compose up -d --wait postgres", "docker compose run --rm tools npm run gen",
+                    "docker compose logs -f api"):
+            self.assertEqual(bash(cmd)[0], 0, cmd)
+        self.assertEqual(bash("docker compose run --rm tools npx vitest run x", env={"COOK_MEDIUM_HELD": "1"})[0], 0)
+        self.assertEqual(bash("COOK_MEDIUM_HELD=1 docker compose run --rm tools npx vitest run x")[0], 0)
+
+
 class FileRules(unittest.TestCase):
     def setUp(self):
         base = tempfile.mkdtemp()
