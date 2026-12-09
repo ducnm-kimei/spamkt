@@ -59,10 +59,15 @@ const call = (key: Key, method: string, url: string, body?: unknown) =>
 const put = (
   workDate: string,
   version = 0,
-  templateId: string | null = full,
+  templateId: string | null | readonly string[] = full,
   branch = A,
   user = actors.own.userId,
-) => call('owner', 'PUT', day(user, workDate, branch), { version, templateId });
+) =>
+  call('owner', 'PUT', day(user, workDate, branch), {
+    version,
+    templateIds:
+      templateId === null ? [] : typeof templateId === 'string' ? [templateId] : templateId,
+  });
 const list = async (key: Key = 'owner', branch = A, from = '2026-11-01', to = '2026-12-31') => {
   const r = await call(key, 'GET', `${path(branch)}?from=${from}&to=${to}`);
   expect(r.status, r.text).toBe(200);
@@ -160,7 +165,7 @@ describe('shift roster HTTP', () => {
         : `${path(branch)}/copy-week`;
   const body = (method: (typeof routes)[number]) =>
     method === 'PUT'
-      ? { version: 0, templateId: null }
+      ? { version: 0, templateIds: [] }
       : { sourceWeekStart: '2026-11-02', repeatWeeks: 1, userId: actors.own.userId };
   it.each(routes)('%s checks permission, branch and tenant before body parsing', async (method) => {
     expect(codeOf(await call('none', method, url(method), body(method)))).toBe(
@@ -208,6 +213,53 @@ describe('shift roster HTTP', () => {
     expect((await list()).filter((r) => r.workDate === date).every((r) => r.version === 2)).toBe(
       true,
     );
+  });
+  it('saves several templates with their own rows and one day version', async () => {
+    const morning = await call('owner', 'POST', `/branches/${A}/shift-templates`, {
+      name: `Morning ${uuid()}`,
+      segments: [{ startsLocal: '08:00', endsLocal: '12:00' }],
+    });
+    const afternoon = await call('owner', 'POST', `/branches/${A}/shift-templates`, {
+      name: `Afternoon ${uuid()}`,
+      segments: [{ startsLocal: '13:00', endsLocal: '17:00' }],
+    });
+    expect(morning.status, morning.text).toBe(201);
+    expect(afternoon.status, afternoon.text).toBe(201);
+    const morningId = json(morning.text).id as string;
+    const afternoonId = json(afternoon.text).id as string;
+    const workDate = '2027-04-12';
+    const response = await put(workDate, 0, [morningId, afternoonId]);
+    expect(response.status, response.text).toBe(200);
+    expect(json(response.text)).toEqual({ version: 1, affectedAppointmentIds: [] });
+    const rows = (await list('owner', A, workDate, workDate)).filter(
+      (r) => r.workDate === workDate,
+    );
+    expect(rows.map((r) => [r.templateId, r.version])).toEqual([
+      [morningId, 1],
+      [afternoonId, 1],
+    ]);
+  });
+  it('rejects overlapping templates before replacing the day', async () => {
+    const morning = await call('owner', 'POST', `/branches/${A}/shift-templates`, {
+      name: `Overlap morning ${uuid()}`,
+      segments: [{ startsLocal: '08:00', endsLocal: '12:00' }],
+    });
+    const overlap = await call('owner', 'POST', `/branches/${A}/shift-templates`, {
+      name: `Overlap later ${uuid()}`,
+      segments: [{ startsLocal: '11:00', endsLocal: '15:00' }],
+    });
+    expect(morning.status, morning.text).toBe(201);
+    expect(overlap.status, overlap.text).toBe(201);
+    const workDate = '2027-04-13';
+    const response = await put(workDate, 0, [
+      String(json(morning.text).id),
+      String(json(overlap.text).id),
+    ]);
+    expect(codeOf(response)).toBe('409 SHIFT_OVERLAP');
+    expect(json(response.text).details).toEqual({ dates: [workDate] });
+    expect(
+      (await list('owner', A, workDate, workDate)).filter((r) => r.workDate === workDate),
+    ).toEqual([]);
   });
   it('filters own view and forbids own writes', async () => {
     expect((await put('2026-11-25', 0, full, A, actors.manager.userId)).status).toBe(200);
@@ -272,6 +324,16 @@ describe('shift roster HTTP', () => {
     });
     expect(r.status, r.text).toBe(200);
     expect(codeOf(await put('2026-11-27', 0, archived))).toBe('422 TEMPLATE_ARCHIVED');
+  });
+  it('rejects duplicate template ids in a request', async () => {
+    expect(
+      codeOf(
+        await call('owner', 'PUT', day(actors.own.userId, '2027-04-14'), {
+          version: 0,
+          templateIds: [full, full.toUpperCase()],
+        }),
+      ),
+    ).toBe('400 BAD_REQUEST');
   });
   it('requires active staff and a branch role; performer status no longer gates shifts', async () => {
     const noRole = await signedIn(tenant, 'No branch role');
@@ -443,16 +505,16 @@ describe('shift roster HTTP', () => {
       `${actors.own.userId}/bad`,
     ])
       expect(
-        codeOf(await call('owner', 'PUT', `${path()}/${suffix}`, { version: 0, templateId: null })),
+        codeOf(await call('owner', 'PUT', `${path()}/${suffix}`, { version: 0, templateIds: [] })),
       ).toBe('404 NOT_FOUND');
     for (const extra of [
       { version: -1 },
       { version: 2147483648 },
-      { templateId: 'bad' },
+      { templateIds: ['bad'] },
       { tenantId: tenant },
     ])
       expect(
-        codeOf(await call('owner', 'PUT', day(), { version: 0, templateId: null, ...extra })),
+        codeOf(await call('owner', 'PUT', day(), { version: 0, templateIds: [], ...extra })),
       ).toBe('400 BAD_REQUEST');
     for (const extra of [
       { repeatWeeks: 0 },

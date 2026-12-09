@@ -8400,10 +8400,13 @@
       },
       "PutShiftDayBodyDto": {
         "properties": {
-          "templateId": {
-            "format": "uuid",
-            "nullable": true,
-            "type": "string"
+          "templateIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 6,
+            "type": "array"
           },
           "version": {
             "maximum": 2147483647,
@@ -8411,7 +8414,7 @@
             "type": "integer"
           }
         },
-        "required": ["version", "templateId"],
+        "required": ["version", "templateIds"],
         "type": "object"
       },
       "PutShiftTemplateBodyDto": {

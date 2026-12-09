@@ -31,7 +31,7 @@ import { ShiftService } from './shift.service.js';
 
 class PutShiftDayBodyDto {
   @ApiProperty({ type: 'integer', minimum: 0, maximum: 2147483647 }) version!: number;
-  @ApiProperty({ type: String, format: 'uuid', nullable: true }) templateId!: string | null;
+  @ApiProperty({ type: [String], format: 'uuid', maxItems: 6 }) templateIds!: string[];
 }
 class CopyShiftWeekBodyDto {
   @ApiProperty({ format: 'date', description: 'Monday of the source week.' })

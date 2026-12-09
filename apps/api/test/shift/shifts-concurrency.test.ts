@@ -50,7 +50,7 @@ describe('shift roster concurrency', () => {
           'owner',
           'PUT',
           `${path(b === 0 ? f.branch : f.other)}/${user()}/2026-11-23`,
-          { version: 0, templateId: templates[b] },
+          { version: 0, templateIds: [templates[b]] },
         );
       }),
     );
@@ -66,7 +66,7 @@ describe('shift roster concurrency', () => {
   it('serializes two copy-week requests and preserves the first copied row', async () => {
     const source = await f.call('owner', 'PUT', `${path(f.branch)}/${user()}/2026-12-07`, {
       version: 0,
-      templateId: templates[0],
+      templateIds: [templates[0]],
     });
     expect(source.status, source.text).toBe(200);
     const copies = await Promise.all(

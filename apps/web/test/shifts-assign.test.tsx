@@ -106,7 +106,7 @@ describe('assign shift', () => {
     expect(writes(calls)[0]).toMatchObject({
       method: 'PUT',
       path: `/branches/${BRANCH}/shifts/${AN}/${MON}`,
-      body: { version: 0, templateId: morning.id },
+      body: { version: 0, templateIds: [morning.id] },
     });
   });
 
@@ -126,7 +126,7 @@ describe('assign shift', () => {
     fireEvent.click(screen.getByLabelText('Nghỉ (xóa ca)'));
     fireEvent.click(screen.getByRole('button', { name: 'Lưu ca' }));
     await waitFor(() => expect(writes(calls)).toHaveLength(1));
-    expect(writes(calls)[0]?.body).toEqual({ version: 3, templateId: null });
+    expect(writes(calls)[0]?.body).toEqual({ version: 3, templateIds: [] });
   });
 
   it('SHIFT_OVERLAP keeps the dialog open and lists the dates', async () => {

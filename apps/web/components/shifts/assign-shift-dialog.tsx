@@ -75,7 +75,7 @@ export function AssignShiftDialog({
         userId: cell.userId,
         workDate: cell.workDate,
         version: dayVersion(shifts, cell.userId, cell.workDate),
-        templateId: choice === DAY_OFF ? null : choice,
+        templateIds: choice === DAY_OFF ? [] : [choice],
       },
       {
         onSuccess: (result) => {
