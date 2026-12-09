@@ -273,7 +273,7 @@ describe('shift roster HTTP', () => {
     expect(r.status, r.text).toBe(200);
     expect(codeOf(await put('2026-11-27', 0, archived))).toBe('422 TEMPLATE_ARCHIVED');
   });
-  it('requires active staff and a branch role, including clears', async () => {
+  it('requires active staff and a branch role; performer status no longer gates shifts', async () => {
     const noRole = await signedIn(tenant, 'No branch role');
     await withTenant(tenant, (tx) =>
       tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
@@ -282,25 +282,31 @@ describe('shift roster HTTP', () => {
     expect(codeOf(await put('2026-11-27', 0, null, A, noRole.userId))).toBe(
       '422 PERFORMER_NOT_ELIGIBLE',
     );
-    for (const inactive of ['performer', 'user'] as const) {
+    await withTenant(tenant, (tx) =>
+      tx.execute(sql`UPDATE branch_performers SET status = 'inactive'
+        WHERE branch_id = ${A}::uuid AND user_id = ${actors.own.userId}::uuid`),
+    );
+    try {
+      const cleared = await put('2026-11-27', 0, null);
+      expect(cleared.status, cleared.text).toBe(200);
+      expect(json(cleared.text)).toEqual({ version: 0, affectedAppointmentIds: [] });
+    } finally {
       await withTenant(tenant, (tx) =>
-        tx.execute(
-          inactive === 'performer'
-            ? sql`UPDATE branch_performers SET status = 'inactive' WHERE branch_id = ${A}::uuid AND user_id = ${actors.own.userId}::uuid`
-            : sql`UPDATE users SET status = 'disabled', disabled_at = now() WHERE id = ${actors.own.userId}::uuid`,
-        ),
+        tx.execute(sql`UPDATE branch_performers SET status = 'active'
+          WHERE branch_id = ${A}::uuid AND user_id = ${actors.own.userId}::uuid`),
       );
-      try {
-        expect(codeOf(await put('2026-11-27', 0, null))).toBe('422 PERFORMER_NOT_ELIGIBLE');
-      } finally {
-        await withTenant(tenant, (tx) =>
-          tx.execute(
-            inactive === 'performer'
-              ? sql`UPDATE branch_performers SET status = 'active' WHERE branch_id = ${A}::uuid AND user_id = ${actors.own.userId}::uuid`
-              : sql`UPDATE users SET status = 'active', disabled_at = NULL WHERE id = ${actors.own.userId}::uuid`,
-          ),
-        );
-      }
+    }
+    await withTenant(tenant, (tx) =>
+      tx.execute(sql`UPDATE users SET status = 'disabled', disabled_at = now()
+        WHERE id = ${actors.own.userId}::uuid`),
+    );
+    try {
+      expect(codeOf(await put('2026-11-27', 0, null))).toBe('422 PERFORMER_NOT_ELIGIBLE');
+    } finally {
+      await withTenant(tenant, (tx) =>
+        tx.execute(sql`UPDATE users SET status = 'active', disabled_at = NULL
+          WHERE id = ${actors.own.userId}::uuid`),
+      );
     }
   });
   it('reports tenant-wide overlap dates and rolls back a replacement', async () => {

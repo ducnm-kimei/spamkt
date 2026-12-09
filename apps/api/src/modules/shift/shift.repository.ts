@@ -1,4 +1,4 @@
-// S5-05b; RLS via the caller's withTenant. ERD decisions 40/41; no users/advisory locks.
+// S16-06: person key is users; lock users, then branch_performers (decision 40).
 import {
   localDatesCovering,
   type AffectedAppointmentInput,
@@ -27,35 +27,42 @@ export type ShiftRow = {
 export type NewShift = PlannedShift & { templateId: string | null; version: number; id?: string };
 
 /** Callers sort userIds; lock every branch row, not just the destination branch. */
-export const lockPerformers = (tx: Tx, userIds: readonly string[]) =>
-  tx.execute(sql`
+export async function lockStaff(tx: Tx, userIds: readonly string[]) {
+  await tx.execute(sql`
+    SELECT id FROM users WHERE id = ANY(${sql.param(userIds)}::uuid[])
+    ORDER BY id FOR NO KEY UPDATE`);
+  await tx.execute(sql`
   SELECT branch_id FROM branch_performers WHERE user_id = ANY(${sql.param(userIds)}::uuid[])
   ORDER BY user_id, branch_id FOR NO KEY UPDATE`);
+}
 
-export async function eligiblePerformers(tx: Tx, branchId: string, userIds?: readonly string[]) {
+export async function eligibleStaff(tx: Tx, branchId: string, userIds?: readonly string[]) {
   const rows = await rowsOf<{ userId: string }>(
     tx,
     sql`
-    SELECT p.user_id::text AS "userId" FROM branch_performers p
-    JOIN users u ON u.tenant_id = p.tenant_id AND u.id = p.user_id
-    WHERE p.branch_id = ${branchId}::uuid AND p.status = 'active' AND u.status = 'active'
-      AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.tenant_id = p.tenant_id
-        AND r.user_id = p.user_id AND (r.branch_id = p.branch_id OR r.branch_id IS NULL))
-      ${userIds === undefined ? sql`` : sql`AND p.user_id = ANY(${sql.param(userIds)}::uuid[])`}
-    ORDER BY p.user_id LIMIT 201`,
+    SELECT u.id::text AS "userId" FROM users u WHERE u.status = 'active'
+      AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.tenant_id = u.tenant_id
+        AND r.user_id = u.id AND (r.branch_id = ${branchId}::uuid OR r.branch_id IS NULL))
+      ${userIds === undefined ? sql`` : sql`AND u.id = ANY(${sql.param(userIds)}::uuid[])`}
+    ORDER BY u.id LIMIT 201`,
   );
   return rows.map((r) => r.userId);
 }
 
-export type RosterPerformer = { userId: string; displayName: string; isDoctor: boolean };
+export type RosterPerformer = {
+  userId: string;
+  displayName: string;
+  isDoctor: boolean;
+  isPerformer: boolean;
+};
 /** `scheduled` is internal (has a shift in range); the service strips it before responding. */
 export type RosterRow = RosterPerformer & { scheduled: boolean };
 
 /**
- * Names for the schedule grid: eligible performers plus anyone with a shift in the listed range
- * (e.g. a performer set inactive after being scheduled). Never phone/email/role.
+ * Names for the schedule grid: eligible staff plus anyone with a shift in the listed range
+ * (e.g. a user disabled after being scheduled). Never phone/email/role.
  */
-export const rosterPerformers = (
+export const rosterStaff = (
   tx: Tx,
   branchId: string,
   from: string,
@@ -66,15 +73,16 @@ export const rosterPerformers = (
     tx,
     sql`SELECT * FROM (SELECT u.id::text AS "userId", u.full_name AS "displayName",
       COALESCE(p.is_doctor, false) AS "isDoctor",
+      COALESCE(p.status = 'active' AND u.status = 'active', false) AS "isPerformer",
       EXISTS (SELECT 1 FROM shifts s WHERE s.tenant_id = u.tenant_id AND s.user_id = u.id
         AND s.branch_id = ${branchId}::uuid AND s.work_date BETWEEN ${from}::date AND ${to}::date) AS scheduled
     FROM users u
     LEFT JOIN branch_performers p ON p.tenant_id = u.tenant_id AND p.user_id = u.id
       AND p.branch_id = ${branchId}::uuid
     WHERE (
-      (p.user_id IS NOT NULL AND p.status = 'active' AND u.status = 'active'
-        AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.tenant_id = p.tenant_id
-          AND r.user_id = p.user_id AND (r.branch_id = p.branch_id OR r.branch_id IS NULL)))
+      (u.status = 'active'
+        AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.tenant_id = u.tenant_id
+          AND r.user_id = u.id AND (r.branch_id = ${branchId}::uuid OR r.branch_id IS NULL)))
       OR EXISTS (SELECT 1 FROM shifts s WHERE s.tenant_id = u.tenant_id AND s.user_id = u.id
         AND s.branch_id = ${branchId}::uuid AND s.work_date BETWEEN ${from}::date AND ${to}::date)
     )

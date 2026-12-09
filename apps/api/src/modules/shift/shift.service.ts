@@ -59,7 +59,7 @@ export class ShiftService {
       if (!q.success) throw bad();
       const onlyUserId = shiftOnlyUserId(p, branchId, actor.userId);
       const items = await repo.listShifts(tx, branchId, q.data.from, q.data.to, onlyUserId);
-      const roster = await repo.rosterPerformers(tx, branchId, q.data.from, q.data.to, onlyUserId);
+      const roster = await repo.rosterStaff(tx, branchId, q.data.from, q.data.to, onlyUserId);
       const truncated = roster.length > 200;
       if (truncated) {
         // Keep everyone who has a shift in range; drop the last unscheduled name.
@@ -69,10 +69,11 @@ export class ShiftService {
       }
       return {
         items,
-        performers: roster.map(({ userId, displayName, isDoctor }) => ({
+        performers: roster.map(({ userId, displayName, isDoctor, isPerformer }) => ({
           userId,
           displayName,
           isDoctor,
+          isPerformer,
         })),
         performersTruncated: truncated,
       };
@@ -80,7 +81,7 @@ export class ShiftService {
   }
 
   private async eligible(tx: Tx, branchId: string, requested?: readonly string[]) {
-    const ids = await repo.eligiblePerformers(tx, branchId, requested);
+    const ids = await repo.eligibleStaff(tx, branchId, requested);
     if (requested !== undefined && ids.length !== requested.length)
       throw new AppException(422, C.PERFORMER_NOT_ELIGIBLE);
     if (ids.length > 200) throw bad();
@@ -123,8 +124,8 @@ export class ShiftService {
       if (!parsed.success) throw bad();
       const b = parsed.data;
       await this.eligible(tx, branchId, [userId]);
-      await repo.lockPerformers(tx, [userId]);
-      // Eligibility can change while waiting for the performer lock.
+      await repo.lockStaff(tx, [userId]);
+      // Eligibility can change while waiting for the staff lock.
       await this.eligible(tx, branchId, [userId]);
       const version = await repo.dayVersion(tx, branchId, userId, workDate);
       if (b.version !== version) throw new AppException(409, C.VERSION_CONFLICT);
@@ -193,7 +194,7 @@ export class ShiftService {
         throw bad();
       const requested = b.userId === undefined ? undefined : [b.userId.toLowerCase()];
       const ids = await this.eligible(tx, branchId, requested);
-      await repo.lockPerformers(tx, ids);
+      await repo.lockStaff(tx, ids);
       // A whole-branch copy never adds newly eligible users that have not been locked.
       const eligible = await this.eligible(tx, branchId, ids);
       const source = await repo.listShifts(

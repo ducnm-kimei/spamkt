@@ -5350,7 +5350,7 @@ export interface components {
       sourceWeekStart: string;
       /**
        * Format: uuid
-       * @description Omit to copy all eligible branch performers (at most 200).
+       * @description Omit to copy all eligible branch staff (at most 200).
        */
       userId?: string;
     };
@@ -7413,6 +7413,8 @@ export interface components {
     ShiftPerformerDto: {
       displayName: string;
       isDoctor: boolean;
+      /** @description Active service performer at this branch; false for other staff. */
+      isPerformer: boolean;
       /** Format: uuid */
       userId: string;
     };
@@ -11898,7 +11900,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description PERFORMER_NOT_ELIGIBLE or TEMPLATE_ARCHIVED. */
+      /** @description PERFORMER_NOT_ELIGIBLE (not an active user with a role at the branch) or TEMPLATE_ARCHIVED. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -11999,7 +12001,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description PERFORMER_NOT_ELIGIBLE or TEMPLATE_ARCHIVED. */
+      /** @description PERFORMER_NOT_ELIGIBLE (not an active user with a role at the branch) or TEMPLATE_ARCHIVED. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -12102,7 +12104,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description PERFORMER_NOT_ELIGIBLE or TEMPLATE_ARCHIVED. */
+      /** @description PERFORMER_NOT_ELIGIBLE (not an active user with a role at the branch) or TEMPLATE_ARCHIVED. */
       422: {
         headers: {
           [name: string]: unknown;

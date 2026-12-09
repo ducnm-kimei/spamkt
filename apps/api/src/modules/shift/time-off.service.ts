@@ -37,13 +37,13 @@ export class TimeOffService {
       if (targetIsSelf && !access.register) throw new AppException(403, PERMISSION_DENIED);
       if (!targetIsSelf && !access.manage) throw missing();
       const manager = !targetIsSelf;
-      const eligible = await shiftRepo.eligiblePerformers(tx, branchId, [target]);
+      const eligible = await shiftRepo.eligibleStaff(tx, branchId, [target]);
       if (eligible.length === 0) {
         if (manager) throw new AppException(422, shared.SHIFT_ERROR_CODES.PERFORMER_NOT_ELIGIBLE);
         throw missing();
       }
-      await shiftRepo.lockPerformers(tx, [target]);
-      const stillEligible = await shiftRepo.eligiblePerformers(tx, branchId, [target]);
+      await shiftRepo.lockStaff(tx, [target]);
+      const stillEligible = await shiftRepo.eligibleStaff(tx, branchId, [target]);
       if (stillEligible.length === 0) {
         if (manager) throw new AppException(422, shared.SHIFT_ERROR_CODES.PERFORMER_NOT_ELIGIBLE);
         throw missing();
@@ -147,7 +147,7 @@ export class TimeOffService {
       if (!access.register) throw missing();
       const preliminaryUserId = await repo.performerOf(tx, branchId, id);
       if (preliminaryUserId === undefined) throw missing();
-      await shiftRepo.lockPerformers(tx, [preliminaryUserId]);
+      await shiftRepo.lockStaff(tx, [preliminaryUserId]);
       const row = await repo.findForUpdate(tx, branchId, id);
       if (!row || row.userId.toLowerCase() !== actor.userId.toLowerCase()) throw missing();
       if (row.version !== parsed.data.version) throw new AppException(409, C.VERSION_CONFLICT);

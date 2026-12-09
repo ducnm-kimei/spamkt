@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import { afterAll, expect, it, vi } from 'vitest';
 import { HoldService } from '../../src/modules/booking/hold.service.js';
-import { lockPerformers } from '../../src/modules/shift/shift.repository.js';
+import { lockStaff } from '../../src/modules/shift/shift.repository.js';
 import { closeDatabase, withTenant, type Tx } from '../../src/platform/db/index.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
@@ -99,7 +99,7 @@ it.each(['delete', 'insert'] as const)(
       ready = resolve;
     });
     const writer = withTenant(f.tenant, async (tx) => {
-      await lockPerformers(tx, [f.user]);
+      await lockStaff(tx, [f.user]);
       if (change === 'delete') await tx.execute(sql`DELETE FROM shifts WHERE user_id=${f.user}`);
       else await shift(tx, f);
       ready((await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid);
@@ -156,7 +156,7 @@ it('finishes 10 holds and 10 locked shift inserts without overlapping or uncover
       i % 2 === 0
         ? hold(f, 480 + (i / 2) * 60, i / 2)
         : withTenant(f.tenant, async (tx) => {
-            await lockPerformers(tx, [f.user]);
+            await lockStaff(tx, [f.user]);
             await shift(tx, f, 540 + Math.floor(i / 2) * 60, 600 + Math.floor(i / 2) * 60);
           }),
     ),

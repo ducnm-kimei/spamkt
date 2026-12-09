@@ -41,8 +41,8 @@ const appt = (over: Partial<Appointment> = {}): Appointment =>
     ...over,
   }) as Appointment;
 const roster: Performer[] = [
-  { userId: 'u1', displayName: 'An', isDoctor: false },
-  { userId: 'u2', displayName: 'Bình', isDoctor: true },
+  { userId: 'u1', displayName: 'An', isDoctor: false, isPerformer: true },
+  { userId: 'u2', displayName: 'Bình', isDoctor: true, isPerformer: true },
 ];
 
 describe('cellState', () => {

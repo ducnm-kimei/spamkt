@@ -1492,7 +1492,7 @@ export interface components {
       sourceWeekStart: string;
       /**
        * Format: uuid
-       * @description Omit to copy all eligible branch performers (at most 200).
+       * @description Omit to copy all eligible branch staff (at most 200).
        */
       userId?: string;
     };
@@ -3555,6 +3555,8 @@ export interface components {
     ShiftPerformerDto: {
       displayName: string;
       isDoctor: boolean;
+      /** @description Active service performer at this branch; false for other staff. */
+      isPerformer: boolean;
       /** Format: uuid */
       userId: string;
     };

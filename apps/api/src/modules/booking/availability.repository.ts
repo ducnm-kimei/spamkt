@@ -48,7 +48,7 @@ export function loadEligiblePerformers(
 }
 
 /** Six queries, nine when the branch uses shifts; independent of candidate count. DB clock sampled once per load, never Node time. */
-// After lockFrame, shifts/leave share branch_performers locks with shift.repository.ts:lockPerformers; no new lock needed.
+// After lockFrame, shifts/leave share branch_performers locks with shift.repository.ts:lockStaff; no new lock needed.
 // Weekly rows are read after the same performer locks.
 export async function loadAvailabilityInput(
   tx: Tx,

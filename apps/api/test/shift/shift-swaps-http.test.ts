@@ -328,7 +328,7 @@ describe('own shift swap requests HTTP', () => {
     ).toEqual([]);
   });
 
-  it('rejects an extra userId and requires register scope plus active performer membership', async () => {
+  it('rejects an extra userId and requires register scope plus a source shift for branch staff', async () => {
     const source = date(14);
     await seedDay(source);
     await seedDay(source, 'manager');
@@ -337,14 +337,15 @@ describe('own shift swap requests HTTP', () => {
     expect(
       codeOf(await call('own', 'POST', path(), { ...body, userId: actors.other.userId })),
     ).toBe('400 BAD_REQUEST');
-    for (const key of ['manager', 'nonperformer', 'registerB'] as const)
+    for (const key of ['manager', 'registerB'] as const)
       expect(codeOf(await call(key, 'POST', path(), body))).toBe('404 NOT_FOUND');
+    expect(codeOf(await call('nonperformer', 'POST', path(), body))).toBe('422 SWAP_SOURCE_EMPTY');
     await withTenant(tenant, (tx) =>
       tx.execute(sql`UPDATE branch_performers SET status = 'inactive'
       WHERE branch_id = ${A}::uuid AND user_id = ${actors.other.userId}::uuid`),
     );
     try {
-      expect(codeOf(await call('other', 'POST', path(), body))).toBe('404 NOT_FOUND');
+      expect(codeOf(await call('other', 'POST', path(), body))).toBe('422 SWAP_SOURCE_EMPTY');
     } finally {
       await withTenant(tenant, (tx) =>
         tx.execute(sql`UPDATE branch_performers SET status = 'active'
@@ -914,11 +915,11 @@ describe('shift swap review regressions', () => {
     ]);
   });
 
-  it('rejects approval after the performer is suspended and preserves all transaction effects', async () => {
+  it('rejects approval after the user is disabled and preserves all transaction effects', async () => {
     const row = await pending(date(54), date(55));
     await withTenant(tenant, (tx) =>
-      tx.execute(sql`UPDATE branch_performers SET status = 'inactive'
-        WHERE branch_id = ${A}::uuid AND user_id = ${row.userId}::uuid`),
+      tx.execute(sql`UPDATE users SET status = 'disabled', disabled_at = now()
+        WHERE id = ${row.userId}::uuid`),
     );
     try {
       const before = { shifts: await shiftRows(), effects: await requestRows(row.id) };
@@ -929,8 +930,8 @@ describe('shift swap review regressions', () => {
       expect(before.effects.request).toMatchObject({ status: 'pending', version: 1 });
     } finally {
       await withTenant(tenant, (tx) =>
-        tx.execute(sql`UPDATE branch_performers SET status = 'active'
-          WHERE branch_id = ${A}::uuid AND user_id = ${row.userId}::uuid`),
+        tx.execute(sql`UPDATE users SET status = 'active', disabled_at = NULL
+          WHERE id = ${row.userId}::uuid`),
       );
     }
   });
