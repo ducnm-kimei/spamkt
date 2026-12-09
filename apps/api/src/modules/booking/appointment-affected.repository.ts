@@ -1,8 +1,11 @@
 import {
   findAffectedAppointments,
+  localDatesCovering,
+  localDayUtcRange,
   type AffectedAppointmentItem,
   type ShiftSegment,
   type TimeOffWindow,
+  type WeeklyScheduleSegment,
 } from '@spamkt/shared';
 import { sql, type SQL } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
@@ -54,17 +57,30 @@ export async function loadAffected(
     minStart = Math.min(minStart, appointment.startsAt);
     maxEnd = Math.max(maxEnd, appointment.blockedUntil);
   }
+  const dates = localDatesCovering(minStart, maxEnd);
+  // Day exceptions replace weekly hours even when they do not overlap an appointment.
+  const [dayStart] = localDayUtcRange(dates[0]!);
+  const [, dayEnd] = localDayUtcRange(dates.at(-1)!);
   const overlap = sql`user_id = ANY(${sql.param([...users])}::uuid[])
-    AND starts_at < ${new Date(maxEnd).toISOString()}::timestamptz
-    AND ends_at > ${new Date(minStart).toISOString()}::timestamptz`;
+    AND starts_at < ${new Date(dayEnd).toISOString()}::timestamptz
+    AND ends_at > ${new Date(dayStart).toISOString()}::timestamptz`;
   const windowColumns = sql`user_id::text AS "userId",
     extract(epoch FROM starts_at)::double precision * 1000 AS "startMs",
     extract(epoch FROM ends_at)::double precision * 1000 AS "endMs"`;
   const { rows: shifts } = await tx.execute<ShiftSegment & Record<string, unknown>>(sql`
     SELECT branch_id::text AS "branchId", ${windowColumns}
-    FROM shifts WHERE branch_id = ANY(${sql.param([...byBranch.keys()])}::uuid[]) AND ${overlap}`);
+    FROM shifts WHERE ${overlap}`);
   const { rows: timeOff } = await tx.execute<TimeOffWindow & Record<string, unknown>>(sql`
     SELECT status, ${windowColumns} FROM time_off_requests WHERE status = 'approved' AND ${overlap}`);
+  const { rows: weekly } = await tx.execute<WeeklyScheduleSegment & Record<string, unknown>>(sql`
+    SELECT w.user_id::text AS "userId", w.branch_id::text AS "branchId", w.weekday::int AS "weekday",
+      to_char(g.starts_local, 'HH24:MI') AS "startsLocal", to_char(g.ends_local, 'HH24:MI') AS "endsLocal"
+    FROM staff_weekly_schedules w
+    JOIN shift_template_segments g ON g.tenant_id = w.tenant_id AND g.template_id = w.template_id
+      AND g.branch_id = w.branch_id
+    WHERE w.branch_id = ANY(${sql.param([...byBranch.keys()])}::uuid[])
+      AND w.user_id = ANY(${sql.param([...users])}::uuid[])
+    ORDER BY w.branch_id, w.user_id, w.weekday, g.starts_local`);
 
   const reasons = new Map<string, AffectedAppointmentItem['reason']>();
   for (const [branchId, group] of byBranch) {
@@ -73,6 +89,9 @@ export async function loadAffected(
       branchId,
       shifts,
       timeOff,
+      weekly,
+      dates,
+      timeZone: 'Asia/Ho_Chi_Minh',
       appointments: group,
     })) {
       reasons.set(appointmentId, reason);

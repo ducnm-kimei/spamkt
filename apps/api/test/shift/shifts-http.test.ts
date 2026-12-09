@@ -533,4 +533,46 @@ describe('shift roster HTTP', () => {
     expect(ids.every((id) => [appointment, ...additional].includes(id))).toBe(true);
     expect((await audits()).at(-1)!.after.affectedCount).toBe(206);
   });
+  it('falls back to the weekly schedule when a day exception is cleared', async () => {
+    const appointment = uuid(),
+      service = uuid(),
+      customer = uuid(),
+      weeklyTemplate = uuid(),
+      morningTemplate = uuid();
+    const workDate = '2027-03-01';
+    await withTenant(tenant, async (tx) => {
+      await tx.execute(
+        sql`UPDATE branch_booking_settings SET use_shifts=true WHERE branch_id=${A}`,
+      );
+      await tx.execute(sql`INSERT INTO shift_templates(id,tenant_id,branch_id,name) VALUES
+        (${weeklyTemplate},${tenant},${A},'Weekly full day'),
+        (${morningTemplate},${tenant},${A},'Day exception morning')`);
+      await tx.execute(sql`INSERT INTO shift_template_segments
+        (id,tenant_id,template_id,branch_id,position,starts_local,ends_local) VALUES
+        (${uuid()},${tenant},${weeklyTemplate},${A},1,'08:00','20:00'),
+        (${uuid()},${tenant},${morningTemplate},${A},1,'08:00','12:00')`);
+      await tx.execute(sql`INSERT INTO staff_weekly_schedules
+        (id,tenant_id,branch_id,user_id,weekday,template_id)
+        SELECT gen_random_uuid(),${tenant},${A},${actors.own.userId},n,${weeklyTemplate}
+        FROM generate_series(1,7) n`);
+      await tx.execute(sql`INSERT INTO services(id,tenant_id,name,duration_minutes)
+        VALUES (${service},${tenant},'Weekly fallback treatment',30)`);
+      await tx.execute(sql`INSERT INTO branch_services(tenant_id,branch_id,service_id)
+        VALUES (${tenant},${A},${service})`);
+      await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source)
+        VALUES (${customer},${tenant},${A},'manual')`);
+      await tx.execute(sql`INSERT INTO appointments
+        (id,tenant_id,branch_id,customer_id,service_id,performer_user_id,
+          starts_at,ends_at,blocked_until,status,source,created_by)
+        VALUES (${appointment},${tenant},${A},${customer},${service},${actors.own.userId},
+          '2027-03-01T08:00:00Z','2027-03-01T08:30:00Z','2027-03-01T08:35:00Z',
+          'confirmed','staff',${actors.owner.userId})`);
+    });
+    const restricted = await put(workDate, 0, morningTemplate);
+    expect(restricted.status, restricted.text).toBe(200);
+    expect(json(restricted.text).affectedAppointmentIds).toEqual([appointment]);
+    const cleared = await put(workDate, 1, null);
+    expect(cleared.status, cleared.text).toBe(200);
+    expect(json(cleared.text).affectedAppointmentIds).toEqual([]);
+  });
 });
