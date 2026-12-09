@@ -459,6 +459,57 @@ body {
   accent-color: var(--color-brand);
 }
 
+/* Offline / new-version banners above every page; sticky so they stay visible while scrolling. */
+.khach-status {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.khach-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
+  background: var(--color-warning-soft);
+  color: var(--color-ink);
+  font-size: 14px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.khach-status > .khach-banner:first-child {
+  padding-top: calc(10px + env(safe-area-inset-top));
+}
+
+.khach-banner svg {
+  flex: none;
+  color: var(--color-warning);
+}
+
+.khach-banner span {
+  flex: 1;
+}
+
+.khach-banner-action {
+  flex: none;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 999px;
+  background: var(--color-brand);
+  color: var(--color-on-brand);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+
+.khach-banner-action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 :focus-visible {
   outline: 2px solid var(--color-brand);
   outline-offset: 2px;

@@ -100,5 +100,11 @@
     "title": "Không tìm thấy trang",
     "body": "Trang bạn mở không có hoặc đã đổi.",
     "back": "Về Trang chủ"
+  },
+  "status": {
+    "offline": "Bạn đang ngoại tuyến. Lịch hẹn, liệu trình và đặt lịch cần có mạng.",
+    "update": "Đã có phiên bản mới của app.",
+    "updateAction": "Cập nhật",
+    "updating": "Đang cập nhật…"
   }
 }

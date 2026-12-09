@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
+import { AppStatus } from '../components/app-status';
 import { t } from '../lib/i18n';
 import { PwaRegistration } from '../lib/pwa-registration';
 import { PortalQueryProvider } from '../lib/portal/public';
@@ -23,7 +24,10 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body>
         <PwaRegistration />
         <PortalQueryProvider>
-          <div className="khach-column">{children}</div>
+          <div className="khach-column">
+            <AppStatus />
+            {children}
+          </div>
         </PortalQueryProvider>
       </body>
     </html>
