@@ -1753,6 +1753,19 @@
       },
       "resources": {
         "title": "Phòng/giường/máy",
+        "counts": {
+          "title": "Chỗ làm việc",
+          "room": "Phòng",
+          "bed": "Giường",
+          "machine": "Máy",
+          "total": "Tổng {n}/{max}",
+          "save": "Lưu số lượng",
+          "saved": "Đã lưu số lượng.",
+          "shrinkTitle": "Giảm số chỗ làm việc?",
+          "shrinkBody": "Các chỗ dư sẽ được lưu trữ, chỗ đang có lịch được giữ lại",
+          "invalid": "Nhập số nguyên từ 0 đến {max}, tổng không quá {max}."
+        },
+        "advanced": "Chi tiết từng chỗ (nâng cao)",
         "add": "Thêm tài nguyên",
         "edit": "Sửa",
         "archive": "Lưu trữ",

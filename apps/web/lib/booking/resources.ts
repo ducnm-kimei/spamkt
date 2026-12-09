@@ -4,6 +4,7 @@ import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 type CreateBody = components['schemas']['CreateBookingResourceBodyDto'];
 type UpdateBody = components['schemas']['UpdateBookingResourceBodyDto'];
+type BulkBody = components['schemas']['SetBookingResourceCountsBodyDto'];
 export const resourcesKey = (branchId: string) =>
   ['settings', 'booking', 'resources', branchId] as const;
 
@@ -31,6 +32,20 @@ export function useCreateResource(branchId: string) {
         session
           .api()
           .POST('/branches/{branchId}/resources', { params: { path: { branchId } }, body }),
+      ),
+    onSuccess: () => client.invalidateQueries({ queryKey: resourcesKey(branchId) }),
+  });
+}
+export function useBulkResources(branchId: string) {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: BulkBody) =>
+      unwrap(
+        session.api().POST('/branches/{branchId}/resources/bulk', {
+          params: { path: { branchId } },
+          body,
+        }),
       ),
     onSuccess: () => client.invalidateQueries({ queryKey: resourcesKey(branchId) }),
   });

@@ -5,7 +5,7 @@ export function Skeleton({ className, ...props }: ComponentProps<'div'>) {
   return (
     <div
       {...props}
-      aria-hidden="true"
+      aria-hidden={props.role === 'status' ? undefined : true}
       className={cn('h-4 animate-pulse rounded-card bg-line motion-reduce:animate-none', className)}
     />
   );

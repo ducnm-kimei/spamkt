@@ -9,6 +9,7 @@ import { bookingBranches, bookingScope, isBookingAll } from '@/lib/booking/acces
 import { BranchServicesPanel } from './branch-services-panel';
 import { HoursPanel } from './hours-panel';
 import { PublicToggleCard } from './public-toggle-card';
+import { ResourceCountsCard } from './resource-counts-card';
 import { ResourcesPanel } from './resources-panel';
 import { ServicesPanel } from './services-panel';
 import { SetupChecklist } from './setup-checklist';
@@ -80,7 +81,13 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
         tabIndex={-1}
         className="scroll-mt-24 phone:scroll-mt-[calc(80px+env(safe-area-inset-top))]"
       >
-        <ResourcesPanel key={branchId} branchId={branchId} />
+        <ResourceCountsCard key={`counts-${branchId}`} branchId={branchId} />
+        <details key={`resource-details-${branchId}`} className="mt-4 min-w-0">
+          <summary className="min-h-11 cursor-pointer rounded-control py-3 text-sm font-medium text-ink focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand">
+            {t('resources.advanced')}
+          </summary>
+          <ResourcesPanel key={branchId} branchId={branchId} />
+        </details>
       </div>
       <div
         id="booking-setup-hours"
