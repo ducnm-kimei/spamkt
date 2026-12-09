@@ -73,7 +73,7 @@ export const rosterStaff = (
     tx,
     sql`SELECT * FROM (SELECT u.id::text AS "userId", u.full_name AS "displayName",
       COALESCE(p.is_doctor, false) AS "isDoctor",
-      COALESCE(p.status = 'active', false) AS "isPerformer",
+      COALESCE(p.status = 'active' AND u.status = 'active', false) AS "isPerformer",
       EXISTS (SELECT 1 FROM shifts s WHERE s.tenant_id = u.tenant_id AND s.user_id = u.id
         AND s.branch_id = ${branchId}::uuid AND s.work_date BETWEEN ${from}::date AND ${to}::date) AS scheduled
     FROM users u

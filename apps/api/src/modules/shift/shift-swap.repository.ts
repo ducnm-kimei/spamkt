@@ -110,7 +110,7 @@ export const sourceShiftCount = (tx: Tx, branchId: string, userId: string, date:
     AND user_id = ${userId}::uuid AND work_date = ${date}::date`,
   ).then((rows) => rows[0]!.count);
 
-/** Call after lockPerformers so concurrent creates and decisions serialize on this source. */
+/** Call after lockStaff so concurrent creates and decisions serialize on this source. */
 export const hasPendingSource = (tx: Tx, branchId: string, userId: string, workDate: string) =>
   rowsOf<{ id: string }>(
     tx,

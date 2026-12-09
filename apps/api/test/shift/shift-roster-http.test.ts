@@ -190,6 +190,10 @@ describe('shift list roster HTTP', () => {
       expect(Object.keys(p).sort()).toEqual(['displayName', 'isDoctor', 'isPerformer', 'userId']);
     expect(body.performers.find((p) => p.displayName === 'Bravo')?.isDoctor).toBe(true);
     expect(body.performers.find((p) => p.displayName === 'Alpha')?.isDoctor).toBe(false);
+    expect(body.performers.find((p) => p.displayName === 'Inactive user')).toMatchObject({
+      userId: ineligible[1],
+      isPerformer: false,
+    });
     for (const name of ['Inactive performer', 'Staff revoked'])
       expect(body.performers.find((p) => p.displayName === name)?.isPerformer).toBe(false);
     expect(body.performers.find((p) => p.displayName === 'Alpha')?.isPerformer).toBe(true);

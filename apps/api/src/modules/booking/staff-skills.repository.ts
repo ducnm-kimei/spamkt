@@ -1,5 +1,5 @@
 // S4-05e; erd.md §14 (branch_performers, staff_skills); migration 0054. Inside the caller's
-// withTenant (RLS). Lock order is always services, then branch_performers (the triggers of 0054).
+// withTenant (RLS). Lock order: services, users, then branch_performers (decision 40).
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 
@@ -62,8 +62,10 @@ export async function lockServices(tx: Tx, ids: string[]) {
   return new Set(rows.filter((r) => r.status === 'active').map((r) => r.id));
 }
 
-/** Creates the performer row if missing, then locks it; returns its flags. */
+/** Locks the user before creating/locking its performer row; returns the performer flags. */
 export async function lockPerformer(tx: Tx, branchId: string, userId: string) {
+  await tx.execute(sql`SELECT id FROM users WHERE id = ${userId}::uuid
+    ORDER BY id FOR NO KEY UPDATE`);
   await tx.execute(
     sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
       VALUES (current_setting('app.tenant_id')::uuid, ${branchId}::uuid, ${userId}::uuid)
