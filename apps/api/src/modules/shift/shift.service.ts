@@ -129,22 +129,35 @@ export class ShiftService {
       await this.eligible(tx, branchId, [userId]);
       const version = await repo.dayVersion(tx, branchId, userId, workDate);
       if (b.version !== version) throw new AppException(409, C.VERSION_CONFLICT);
-      if (b.templateId === null && version === 0) return { version: 0, affectedAppointmentIds: [] };
-      let rows: repo.NewShift[] = [];
-      if (b.templateId !== null) {
-        const template = await repo.segmentsOfTemplate(tx, branchId, b.templateId);
+      if (b.templateIds.length === 0 && version === 0)
+        return { version: 0, affectedAppointmentIds: [] };
+      const rows: repo.NewShift[] = [];
+      const templateIds = [...b.templateIds].map((templateId) => templateId.toLowerCase()).sort();
+      for (const templateId of templateIds) {
+        const template = await repo.segmentsOfTemplate(tx, branchId, templateId);
         if (template === undefined) throw scopedNotFound();
         if (template.status !== 'active') throw new AppException(422, C.TEMPLATE_ARCHIVED);
-        rows = shared
-          .planShifts({
-            userId,
-            segments: template.segments,
-            dates: [workDate],
-            existingWorkDates: [],
-          })
-          .planned.map((r) => ({ ...r, templateId: b.templateId, version: version + 1 }));
-        rejectOverlap(await repo.overlapDates(tx, rows, { branchId, userId, workDate }));
+        rows.push(
+          ...shared
+            .planShifts({
+              userId,
+              segments: template.segments,
+              dates: [workDate],
+              existingWorkDates: [],
+            })
+            .planned.map((r) => ({ ...r, templateId, version: version + 1 })),
+        );
       }
+      rows.sort((a, b) => a.startsAt - b.startsAt);
+      for (let i = 0; i < rows.length; i += 1)
+        for (let j = i + 1; j < rows.length; j += 1)
+          if (
+            rows[i]!.templateId !== rows[j]!.templateId &&
+            rows[i]!.startsAt < rows[j]!.endsAt &&
+            rows[j]!.startsAt < rows[i]!.endsAt
+          )
+            rejectOverlap([workDate]);
+      rejectOverlap(await repo.overlapDates(tx, rows, { branchId, userId, workDate }));
       const removedCount = await repo.deleteDay(tx, branchId, userId, workDate);
       await repo.insertShifts(tx, branchId, actor.userId, rows);
       const [from, to] = shared.localDayUtcRange(workDate);
@@ -155,7 +168,7 @@ export class ShiftService {
         tx,
         actor,
         branchId,
-        b.templateId === null ? 'clear' : 'set',
+        b.templateIds.length === 0 ? 'clear' : 'set',
         {
           createdCount: rows.length,
           removedCount,

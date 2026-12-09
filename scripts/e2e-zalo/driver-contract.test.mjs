@@ -287,7 +287,7 @@ test('S5 setup builds staff, shifts, own/view roles and four idempotent appointm
   const shifts = calls.filter((c) => c.method === 'PUT' && c.path.includes('/shifts/'));
   assert.equal(shifts.length, 3);
   for (const shift of shifts) assert.equal(shift.body.version, 0);
-  const templateOf = (actor) => shifts.find((c) => c.path.includes(`/shifts/${actor.userId}/`)).body.templateId;
+  const templateOf = (actor) => shifts.find((c) => c.path.includes(`/shifts/${actor.userId}/`)).body.templateIds[0];
   assert.notEqual(templateOf(written.ktvB), templateOf(written.ktvA));
   const appts = calls.filter((c) => c.method === 'POST' && c.path === '/appointments');
   assert.equal(appts.length, 4);

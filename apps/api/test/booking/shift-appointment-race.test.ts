@@ -226,7 +226,7 @@ it('keeps 50 racing holds, creates, approvals, moves, shift edits and leave appr
   const shiftEdit = (performer: string, templateId: string | null) =>
     f.call('owner', 'PUT', `/branches/${f.branch}/shifts/${performer}/${day}`, {
       version: 1,
-      templateId,
+      templateIds: templateId === null ? [] : [templateId],
     });
   const outcomes = await Promise.all([
     ...Array.from({ length: 15 }, (_, i) => viaHold(i)),

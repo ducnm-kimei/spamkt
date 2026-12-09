@@ -56,7 +56,15 @@ export const shiftDateSchema = z.iso.date().refine((date) => {
 }, 'supported calendar date');
 export const shiftPutSchema = z.strictObject({
   version: z.int32().min(0),
-  templateId: z.uuid().nullable(),
+  templateIds: z
+    .array(z.uuid())
+    .max(6)
+    .refine(
+      (templateIds) =>
+        new Set(templateIds.map((templateId) => templateId.toLowerCase())).size ===
+        templateIds.length,
+      'template ids must be unique',
+    ),
 });
 export const shiftCopyWeekSchema = z.strictObject({
   sourceWeekStart: shiftDateSchema,

@@ -91,6 +91,26 @@ describe('shift template contracts', () => {
     ])
       expect(shared.shiftTemplatePutSchema.safeParse({ ...put, ...extra }).success).toBe(false);
   });
+  it('accepts up to six unique template ids and uses an empty list to clear a day', () => {
+    const first = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const second = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    expect(shared.shiftPutSchema.parse({ version: 0, templateIds: [] })).toEqual({
+      version: 0,
+      templateIds: [],
+    });
+    expect(shared.shiftPutSchema.parse({ version: 3, templateIds: [first, second] })).toEqual({
+      version: 3,
+      templateIds: [first, second],
+    });
+    expect(
+      shared.shiftPutSchema.safeParse({ version: 0, templateIds: [first, first.toUpperCase()] })
+        .success,
+    ).toBe(false);
+    expect(
+      shared.shiftPutSchema.safeParse({ version: 0, templateIds: Array(7).fill(first) }).success,
+    ).toBe(false);
+    expect(shared.shiftPutSchema.safeParse({ version: 0, templateId: first }).success).toBe(false);
+  });
   it('provides the four Vietnamese suggestions with valid segments', () => {
     expect(shared.SUGGESTED_SHIFT_TEMPLATES).toEqual([
       { name: 'Sáng', segments: [morning] },

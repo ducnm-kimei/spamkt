@@ -3127,8 +3127,7 @@ export interface components {
       lines: components['schemas']['NormPutLineBodyDto'][];
     };
     PutShiftDayBodyDto: {
-      /** Format: uuid */
-      templateId: string | null;
+      templateIds: string[];
       version: number;
     };
     PutShiftTemplateBodyDto: {

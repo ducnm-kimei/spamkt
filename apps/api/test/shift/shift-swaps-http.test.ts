@@ -812,7 +812,7 @@ describe('shift swap review regressions', () => {
       const row = await pending(source, target);
       const assigned = await call('owner', 'PUT', `/branches/${A}/shifts/${row.userId}/${target}`, {
         version: 0,
-        templateId: previousTemplate,
+        templateIds: [previousTemplate],
       });
       expect(assigned.status, assigned.text).toBe(200);
       const sourceAppointments = await appointments(source, ['09:00']);

@@ -67,7 +67,11 @@ const put = (
   version = 0,
   templateId: string | null = full,
   branch = A,
-) => call(key, 'PUT', `/branches/${branch}/shifts/${userId}/${date}`, { version, templateId });
+) =>
+  call(key, 'PUT', `/branches/${branch}/shifts/${userId}/${date}`, {
+    version,
+    templateIds: templateId === null ? [] : [templateId],
+  });
 const rosterPath = (branch = A) => `/branches/${branch}/shifts?from=${D}&to=${D}`;
 const allDay = (date: string, userId?: string) => ({
   allDay: true,

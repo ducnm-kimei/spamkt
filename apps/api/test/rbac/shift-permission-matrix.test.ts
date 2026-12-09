@@ -107,7 +107,7 @@ async function newTemplate(branch = q1): Promise<string> {
 async function putShift(userKey: Key, date: string, branch = q1, template = templates.q1) {
   const r = await hit('owner', 'PUT', `/branches/${branch}/shifts/${who[userKey].userId}/${date}`, {
     version: 0,
-    templateId: template,
+    templateIds: [template],
   });
   expect(r.status, r.text).toBe(200);
 }
@@ -272,7 +272,7 @@ const CASES: Record<string, Case> = {
     ok: { actor: 'mgrQ1', status: 200 },
     target: async () => ({
       url: `/branches/${q1}/shifts/${who.techA.userId}/${nextDay()}`,
-      body: { version: 0, templateId: templates.q1 },
+      body: { version: 0, templateIds: [templates.q1] },
     }),
   },
   [`POST ${B}/shifts/copy-week`]: {
@@ -522,7 +522,7 @@ describe('scope and state rules', () => {
       `/branches/${q1}/shifts/${who.techA.userId}/${nextDay()}`,
       {
         version: 0,
-        templateId: templates.q1,
+        templateIds: [templates.q1],
       },
     );
     expect(codeOf(put)).toBe(notFound404);
@@ -569,7 +569,7 @@ describe('scope and state rules', () => {
     await holder(key, manager, 'q1', q1);
     try {
       const url = `/branches/${q1}/shifts/${who.techA.userId}`;
-      const body = { version: 0, templateId: templates.q1 };
+      const body = { version: 0, templateIds: [templates.q1] };
       expect((await hit(key, 'PUT', `${url}/${nextDay()}`, body)).status).toBe(200);
       await withTenant(world.a.tenantId, async (tx) => {
         await lockRbacRevision(tx);
