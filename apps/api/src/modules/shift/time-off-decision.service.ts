@@ -9,7 +9,7 @@ import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import { enqueueShiftNotify } from './shift-notify.js';
 import { requireShiftKey, shiftBranchCovered } from './shift-scope.js';
-import { lockPerformers } from './shift.repository.js';
+import { lockStaff } from './shift.repository.js';
 import * as repo from './time-off.repository.js';
 
 type Actor = { tenantId: string; userId: string };
@@ -86,7 +86,7 @@ export class TimeOffDecisionService {
       const preliminaryUserId = await repo.performerOf(tx, branchId, id);
       if (preliminaryUserId === undefined) throw scopedNotFound();
       const { version, reason } = parseDecision(status, raw);
-      await lockPerformers(tx, [preliminaryUserId]);
+      await lockStaff(tx, [preliminaryUserId]);
       const row = await repo.findForUpdate(tx, branchId, id);
       if (!row) throw scopedNotFound();
       if (row.userId.toLowerCase() === actor.userId.toLowerCase())

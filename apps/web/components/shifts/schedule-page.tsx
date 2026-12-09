@@ -122,6 +122,7 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
         userId: a.performerUserId,
         displayName: a.performerName ?? t('performerFallback'),
         isDoctor: false,
+        isPerformer: true,
       });
   const people = [...roster, ...extra.values()];
   // A manager still gets the grid when it is empty: that is where the first shifts are assigned.

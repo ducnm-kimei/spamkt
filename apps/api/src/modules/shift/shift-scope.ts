@@ -3,6 +3,7 @@ import { scopeOf, type EffectivePermissions } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { isUuid, requireAny } from '../booking/booking-access.js';
+import { eligibleStaff } from './shift.repository.js';
 
 type Key = 'shift.manage' | 'shift.register' | 'shift.view';
 export const requireShiftKey = (p: EffectivePermissions, key: Key): void => requireAny(p, [key]);
@@ -52,11 +53,6 @@ export async function timeOffAccess(
     'shift.register',
   );
   const register =
-    registerCovered &&
-    (
-      await tx.execute(sql`SELECT 1 FROM branch_performers p
-      WHERE p.branch_id = ${branchId}::uuid AND p.user_id = ${userId}::uuid
-        AND p.status = 'active'`)
-    ).rows.length > 0;
+    registerCovered && (await eligibleStaff(tx, branchId, [userId.toLowerCase()])).length === 1;
   return { manage, register };
 }

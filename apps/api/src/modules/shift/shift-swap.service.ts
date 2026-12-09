@@ -10,7 +10,7 @@ import { scopedNotFound } from '../rbac/scope-sql.js';
 import { requireShiftKey, shiftBranchCovered, timeOffAccess } from './shift-scope.js';
 import { findTemplate } from './shift-template.repository.js';
 import {
-  lockPerformers,
+  lockStaff,
   dayVersion,
   deleteDay,
   insertShifts,
@@ -18,7 +18,7 @@ import {
   segmentsOfTemplate,
   loadAffectedInputs,
   listShifts,
-  eligiblePerformers,
+  eligibleStaff,
 } from './shift.repository.js';
 import { announceShiftChange } from './shift-notify.js';
 import * as repo from './shift-swap.repository.js';
@@ -100,7 +100,7 @@ export class ShiftSwapService {
       const branchId = rawBranchId.toLowerCase();
       const access = await timeOffAccess(tx, actor.userId, p, branchId);
       if (!access.register) throw missing();
-      await lockPerformers(tx, [actor.userId]);
+      await lockStaff(tx, [actor.userId]);
       if (!(await timeOffAccess(tx, actor.userId, p, branchId)).register) throw missing();
       const today = shared.utcMsToLocal(Date.now()).date;
       if (parsed.data.sourceWorkDate <= today || parsed.data.targetWorkDate <= today)
@@ -171,7 +171,7 @@ export class ShiftSwapService {
       const userId = await repo.performerOf(tx, branchId, id);
       if (userId === undefined || userId.toLowerCase() !== actor.userId.toLowerCase())
         throw missing();
-      await lockPerformers(tx, [userId]);
+      await lockStaff(tx, [userId]);
       const row = await repo.findSwapForUpdate(tx, branchId, id);
       if (!row || row.userId.toLowerCase() !== actor.userId.toLowerCase()) throw missing();
       if (row.version !== parsed.data.version) throw new AppException(409, C.VERSION_CONFLICT);
@@ -229,7 +229,7 @@ export class ShiftSwapService {
       const preliminaryUserId = await repo.performerOf(tx, branchId, id);
       if (preliminaryUserId === undefined) throw missing();
       const { version, reason } = parseDecision(status, raw);
-      await lockPerformers(tx, [preliminaryUserId]);
+      await lockStaff(tx, [preliminaryUserId]);
       const row = await repo.findSwapForUpdate(tx, branchId, id);
       if (!row) throw missing();
       if (row.userId.toLowerCase() === actor.userId.toLowerCase())
@@ -239,7 +239,7 @@ export class ShiftSwapService {
       let planned: import('./shift.repository.js').NewShift[] = [];
       let removedCount = 0;
       if (status === 'approved') {
-        if ((await eligiblePerformers(tx, branchId, [row.userId])).length !== 1)
+        if ((await eligibleStaff(tx, branchId, [row.userId])).length !== 1)
           throw new AppException(422, C.PERFORMER_NOT_ELIGIBLE);
         const today = shared.utcMsToLocal(Date.now()).date;
         if (row.sourceWorkDate <= today || row.targetWorkDate <= today)

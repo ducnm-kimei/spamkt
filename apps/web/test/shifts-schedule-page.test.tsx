@@ -29,8 +29,8 @@ vi.mock('@/lib/realtime/realtime-provider', () => ({ useRealtimeSync: mocks.sync
 const ok = (data: unknown) => ({ data, response: new Response(null, { status: 200 }) });
 const fail = (status: number) => ({ error: {}, response: new Response(null, { status }) });
 
-const AN = { userId: 'u1', displayName: 'An Nguyễn', isDoctor: false };
-const BINH = { userId: 'u2', displayName: 'Bình Trần', isDoctor: true };
+const AN = { userId: 'u1', displayName: 'An Nguyễn', isDoctor: false, isPerformer: true };
+const BINH = { userId: 'u2', displayName: 'Bình Trần', isDoctor: true, isPerformer: true };
 const shift = (userId: string) => ({
   id: `s-${userId}`,
   branchId: 'branch-a',
@@ -181,7 +181,11 @@ describe('schedule page', () => {
   it('labels approved and pending time off, ignores rejected and never shows the reason', async () => {
     // u3 has no shift and no time off, so its cells are the off-shift ones; u1 and u2 are off all day.
     respond({
-      performers: [AN, BINH, { userId: 'u3', displayName: 'Cường Lê', isDoctor: false }],
+      performers: [
+        AN,
+        BINH,
+        { userId: 'u3', displayName: 'Cường Lê', isDoctor: false, isPerformer: true },
+      ],
       timeOff: () =>
         ok({
           items: [

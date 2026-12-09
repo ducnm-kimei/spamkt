@@ -68,7 +68,7 @@ function setup({
     if (call.method === 'GET' && call.path === `/branches/${BRANCH}/shifts`)
       return json({
         items,
-        performers: [{ userId: AN, displayName: 'An Nguyễn', isDoctor: false }],
+        performers: [{ userId: AN, displayName: 'An Nguyễn', isDoctor: false, isPerformer: true }],
         performersTruncated: false,
       });
     if (call.method === 'GET' && call.path === `/branches/${BRANCH}/shift-templates`)

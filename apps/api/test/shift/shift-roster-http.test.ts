@@ -26,7 +26,7 @@ import {
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 type Key = 'owner' | 'manager' | 'none' | 'own' | 'revoked' | 'foreign';
-type Roster = { userId: string; displayName: string; isDoctor: boolean };
+type Roster = { userId: string; displayName: string; isDoctor: boolean; isPerformer: boolean };
 let server: Server;
 let tenant: string;
 let otherTenant: string;
@@ -169,7 +169,7 @@ afterAll(async () => {
 });
 
 describe('shift list roster HTTP', () => {
-  it('owner gets the eligible performers sorted by name with exactly three keys', async () => {
+  it('owner gets branch staff sorted by name with exactly four public keys', async () => {
     const r = await call('owner', url(A));
     expect(r.status, r.text).toBe(200);
     const body = json(r.text) as {
@@ -183,26 +183,31 @@ describe('shift list roster HTTP', () => {
       'Charlie',
       'Inactive performer',
       'Inactive user',
+      'Staff revoked',
     ]);
     expect(body.performersTruncated).toBe(false);
     for (const p of body.performers)
-      expect(Object.keys(p).sort()).toEqual(['displayName', 'isDoctor', 'userId']);
+      expect(Object.keys(p).sort()).toEqual(['displayName', 'isDoctor', 'isPerformer', 'userId']);
     expect(body.performers.find((p) => p.displayName === 'Bravo')?.isDoctor).toBe(true);
     expect(body.performers.find((p) => p.displayName === 'Alpha')?.isDoctor).toBe(false);
+    for (const name of ['Inactive performer', 'Staff revoked'])
+      expect(body.performers.find((p) => p.displayName === name)?.isPerformer).toBe(false);
+    expect(body.performers.find((p) => p.displayName === 'Alpha')?.isPerformer).toBe(true);
     expect(r.text).not.toContain(ineligible[2]!);
   });
 
-  it('lists inactive or disabled users only through a shift in range; never a role-less user without one', async () => {
+  it('keeps staff with inactive performer membership; disabled users need a shift in range', async () => {
     const r = await call('owner', url(A));
     const ids = (json(r.text) as { performers: Roster[] }).performers.map((p) => p.userId);
     expect(ids).toContain(scheduledInactive);
     expect(ids).toContain(ineligible[1]);
     expect(ids).not.toContain(ineligible[2]);
-    expect(ids).toHaveLength(5);
+    expect(ids).toHaveLength(6);
     const other = await call('owner', `/branches/${A}/shifts?from=2026-12-14&to=2026-12-20`);
     const later = (json(other.text) as { performers: Roster[] }).performers.map((p) => p.userId);
-    expect(later).toHaveLength(3);
-    for (const id of ineligible) expect(later).not.toContain(id);
+    expect(later).toHaveLength(5);
+    expect(later).toContain(ineligible[0]);
+    for (const id of ineligible.slice(1)) expect(later).not.toContain(id);
   });
 
   it('own scope sees only the caller as performer and in items', async () => {

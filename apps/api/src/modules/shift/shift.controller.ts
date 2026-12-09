@@ -39,7 +39,7 @@ class CopyShiftWeekBodyDto {
   @ApiProperty({ type: 'integer', minimum: 1, maximum: 12 }) repeatWeeks!: number;
   @ApiPropertyOptional({
     format: 'uuid',
-    description: 'Omit to copy all eligible branch performers (at most 200).',
+    description: 'Omit to copy all eligible branch staff (at most 200).',
   })
   userId?: string;
 }
@@ -71,6 +71,8 @@ class ShiftPerformerDto {
   @ApiProperty({ format: 'uuid' }) userId!: string;
   @ApiProperty({ minLength: 1 }) displayName!: string;
   @ApiProperty() isDoctor!: boolean;
+  @ApiProperty({ description: 'Active service performer at this branch; false for other staff.' })
+  isPerformer!: boolean;
 }
 class ShiftListDto {
   @ApiProperty({ type: [ShiftDto] }) items!: ShiftDto[];
@@ -94,7 +96,10 @@ const problems = () =>
       409,
       'VERSION_CONFLICT, or tenant-wide SHIFT_OVERLAP with details: {dates: [YYYY-MM-DD]}.',
     ),
-    ApiProblemResponse(422, 'PERFORMER_NOT_ELIGIBLE or TEMPLATE_ARCHIVED.'),
+    ApiProblemResponse(
+      422,
+      'PERFORMER_NOT_ELIGIBLE (not an active user with a role at the branch) or TEMPLATE_ARCHIVED.',
+    ),
   );
 
 @ApiTags('shift')
