@@ -20,8 +20,11 @@ DRY=; [ "${2:-}" = --dry-run ] && DRY=1
 docker info >/dev/null 2>&1 || { echo "sprint-clean: docker unavailable, nothing done"; exit 0; }
 s=$(printf '%s' "$S" | tr 'A-Z' 'a-z')
 lane_re="^spamkt-cook2-$s-[0-9]+[a-z0-9]*(-[a-z0-9-]+)?$"
-task_of() { printf '%s' "$1" | sed -E "s/^spamkt-cook2-($s-[0-9]+[a-z0-9]*).*/\1/" | tr 'a-z' 'A-Z'; }
-running() { pgrep -f "cook2-runner\.sh $1([[:space:]]|$)" >/dev/null 2>&1; }
+# Task id from a project name: only the sprint prefix goes upper case (s10-05f -> S10-05f, the id the task table, the
+# runner's command line and .cook2/done use); runner and finished checks also accept an upper-case suffix letter.
+task_of() { printf '%s' "$1" | sed -E "s/^spamkt-cook2-($s-[0-9]+[a-z0-9]*).*/\1/; s/^s/S/"; }
+running() { pgrep -if "cook2-runner\.sh $1([[:space:]]|$)" >/dev/null 2>&1; }
+finished() { bash "$HERE/finished.sh" task "$1" >/dev/null 2>&1 || bash "$HERE/finished.sh" task "$(printf '%s' "$1" | tr 'a-z' 'A-Z')" >/dev/null 2>&1; }
 projects=$({ docker ps -a --format '{{.Label "com.docker.compose.project"}}'
   docker volume ls --format '{{.Label "com.docker.compose.project"}}'
   docker network ls --format '{{.Label "com.docker.compose.project"}}'; } 2>/dev/null | grep -E "$lane_re" | sort -u)
@@ -30,7 +33,7 @@ n=0
 for p in $projects; do
   task=$(task_of "$p")
   if running "$task"; then echo "sprint-clean: $p kept ($task still running)"; continue; fi
-  if [ "$p" = "spamkt-cook2-$(printf '%s' "$task" | tr 'A-Z' 'a-z')" ] && ! bash "$HERE/finished.sh" task "$task" >/dev/null 2>&1; then
+  if [ "$p" = "spamkt-cook2-$(printf '%s' "$task" | tr 'A-Z' 'a-z')" ] && ! finished "$task"; then
     echo "sprint-clean: $p kept ($task not finished: paused or unfinished lane)"; continue
   fi
   label="label=com.docker.compose.project=$p"

@@ -2,7 +2,8 @@
 # Machine-wide "medium" queue for the steps between a quick command and a heavy suite: lint, gen-check, migrate,
 # web-check, web-test (docs/plan/workflow/resource-diet.md). Unlike cook-heavy.sh (ONE suite at a time, a contract shared
 # with workshopman-crm) this one is a counting semaphore plus a load guard, so it never changes that contract.
-# Copied verbatim from workshopman-crm (#3442): both repositories share the slots, keep the two copies identical.
+# Copied from workshopman-crm (#3442), plus the no-flock fallback below (as cook-heavy.sh): both repositories share the
+# slots, keep the two copies in step.
 #
 #   scripts/cook-medium.sh <cmd...>                  # run a command in one of N slots, exit with its status
 #   . scripts/cook-medium.sh; cook_medium <cmd...>   # same as a function
@@ -17,6 +18,8 @@
 cook_medium() {
   [ $# -gt 0 ] || { echo "usage: cook_medium <cmd...>" >&2; return 2; }
   if [ "${COOK_MEDIUM_HELD:-}" = 1 ]; then "$@"; return $?; fi
+  # No flock(1) (macOS without util-linux): run directly, like cook-heavy.sh, never spin on the slots.
+  command -v flock >/dev/null 2>&1 || { echo "cook_medium: flock not found, running without the medium queue" >&2; "$@"; return $?; }
   local dir=${COOK_MEDIUM_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cook-medium}
   local slots=${COOK_MEDIUM_SLOTS:-2} cores max wait_s every=${COOK_MEDIUM_NOTICE_SECS:-60}
   local i fd rc waited=0 last=0 load

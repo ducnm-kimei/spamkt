@@ -349,6 +349,11 @@ sed -i.bak -e "s/^POSTGRES_HOST_PORT=.*/POSTGRES_HOST_PORT=$P1/" -e "s/^REDIS_HO
 printf '\nCOMPOSE_PROJECT_NAME=%s\nCOMPOSE_FILE=compose.yaml:%s\n' "$PROJECT" "$OVERRIDE" >> .env
 export COMPOSE_PROJECT_NAME=$PROJECT
 export COMPOSE_FILE="compose.yaml:$OVERRIDE"
+# CPU caps of compose.yaml (resource-diet.md) also for the direct `docker compose run tools` below and a run started by
+# hand: min(6|3, engine CPUs), unless the caller set them (the Makefile exports the same values).
+engine_cpus=$(docker info --format '{{.NCPU}}' 2>/dev/null | head -n1); [[ "$engine_cpus" =~ ^[0-9]+$ ]] || engine_cpus=0
+cap_cpus() { if [ "$engine_cpus" -gt 0 ]; then [ "$engine_cpus" -lt "$1" ] && echo "$engine_cpus" || echo "$1"; else echo 0; fi; }
+export TOOLS_CPUS=${TOOLS_CPUS:-$(cap_cpus 6)} WEB_CPUS=${WEB_CPUS:-$(cap_cpus 3)}
 
 # Machine-wide heavy lock shared with workshopman-crm (scripts/cook-heavy.sh, owner decision 11/11/2026): one
 # heavy test suite at a time on this server, across both repositories. The helper comes from origin/dev like the
@@ -387,7 +392,8 @@ MEDIUM_SH="$OUT/cook-medium.sh"
 if git -C "$ROOT" show "origin/$BASE_BRANCH:scripts/cook-medium.sh" > "$MEDIUM_SH" 2>/dev/null || cp scripts/cook-medium.sh "$MEDIUM_SH" 2>/dev/null; then
   # shellcheck source=cook-medium.sh
   . "$MEDIUM_SH"
-  medium() { COOK_HEAVY_WHO=${COOK_HEAVY_WHO:-$HEAVY_LABEL} cook_medium "$@"; }
+  # Inside the heavy lock (lane 2 of the two-lane sprint test step) a step never queues: it would hold the lock while it waits.
+  medium() { if [ -n "${COOK_HEAVY_HELD:-}" ]; then "$@"; else COOK_HEAVY_WHO=${COOK_HEAVY_WHO:-$HEAVY_LABEL} cook_medium "$@"; fi; }
 else
   medium() { "$@"; }
 fi
@@ -461,7 +467,9 @@ step_once() {
   case "$1" in
     test) heavy make -f Makefile -f "$WEBTEST_MK" test ;;
     test-fast|test-task) heavy test_fast ;;
-    test-sql|build-images|smoke-zalo) heavy make "$1" ;;
+    test-sql|build-images) heavy make "$1" ;;
+    # The sprint smoke runs on the runtime images build-images just tagged (no `next dev`, owner decision 09/12/2026).
+    smoke-zalo) SMOKE_STACK=runtime heavy make smoke-zalo ;;
     web-build) heavy make -f Makefile -f "$WEBTEST_MK" web-build ;;
     *) medium make -f Makefile -f "$WEBTEST_MK" "$1" ;;
   esac

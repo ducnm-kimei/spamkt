@@ -1,7 +1,7 @@
 #!/bin/sh
 # make smoke-zalo (S2-21d): full-stack Zalo smoke on THIS Compose project, with the gateway's
 # file-driven fake SDK (apps/zalo-gateway/src/testing/smoke-zca.ts). Never real Zalo (invariant 10).
-#   1. the stack (built runtime images by default, SMOKE_STACK below) and its migrations (make migrate);
+#   1. the stack (dev images by default, built runtime images with SMOKE_STACK=runtime: below) and its migrations;
 #   2. zalo-gateway recreated in DB mode with ZALO_SCRIPTED_SDK_DIR (dev/test only; the gateway
 #      refuses it in production and the runtime image has no fake SDK);
 #   3. the driver (apps/api/test/smoke/zalo-smoke.ts) in the `tools` service (DEV database, Redis DB 0,
@@ -80,10 +80,10 @@ fail() { code=$1; shift; printf 'smoke-zalo: FAILED (exit %s): %s\n' "$code" "$*
 # project keeps running the runtime images: the next `make up` brings the dev images back.
 STACK_FILES=${COMPOSE_FILE:-$(sed -n 's/^COMPOSE_FILE=//p' .env 2>/dev/null | tail -n 1)}
 STACK_FILES=${STACK_FILES:-compose.yaml}
-# Default (owner decision 09/12/2026, docs/plan/workflow/resource-diet.md): the plain smoke (the sprint gate's E2E step)
-# on the built images; --e2e (Playwright, verify.sh per PR) stays on the dev stack until its specs are green on the runtime
-# stack (PR #1580: 3 of 10 red there, under load); SMOKE_STACK=runtime opts in.
-if [ -n "$E2E" ]; then SMOKE_STACK=${SMOKE_STACK:-dev}; else SMOKE_STACK=${SMOKE_STACK:-runtime}; fi
+# Default dev (owner decision 09/12/2026, docs/plan/workflow/resource-diet.md: `next build` only when the sprint gate
+# builds the images): verify.sh's per-phase smoke and e2e keep the dev stack, no image build per phase. The sprint gate
+# (cook-local-ci.sh) sets SMOKE_STACK=runtime right after build-images. --e2e on runtime: PR #1580 saw 3 of 10 red.
+SMOKE_STACK=${SMOKE_STACK:-dev}
 case "$SMOKE_STACK" in
   runtime) STACK_FILES="$STACK_FILES:compose.e2e-runtime.yaml"; WORKER_SRC=worker-src ;;
   dev) WORKER_SRC=worker ;;

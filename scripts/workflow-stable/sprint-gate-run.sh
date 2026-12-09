@@ -33,7 +33,14 @@ SELF=$(cook_upper "${3:-${COOK2_SELF:-}}")
 [[ "$SPRINT" =~ ^S[0-9]+$ ]] || { echo "sprint-gate-run: sprint must look like S6, got '$SPRINT'" >&2; exit 2; }
 case "$MODE" in normal|parallel) ;; *) echo "sprint-gate-run: mode must be parallel|normal" >&2; exit 2 ;; esac
 clean_if_green() { [ "$1" = 0 ] && bash "$HERE/sprint-clean.sh" "$SPRINT"; return 0; }
-if [ "$MODE" = normal ]; then bash "$HERE/sprint-gate.sh" "$SPRINT"; rc=$?; clean_if_green "$rc"; exit "$rc"; fi
+if [ "$MODE" = normal ]; then
+  # Waited for in the background, so a TERM/INT here reaches the gate instead of leaving it running orphaned.
+  bash "$HERE/sprint-gate.sh" "$SPRINT" & gpid=$!
+  trap 'kill -TERM "$gpid" 2>/dev/null; wait "$gpid"; exit 143' TERM
+  trap 'kill -INT "$gpid" 2>/dev/null; wait "$gpid"; exit 130' INT
+  wait "$gpid"; rc=$?; trap - TERM INT
+  clean_if_green "$rc"; exit "$rc"
+fi
 case "${COOK_CI_TEST_LANES:-1}" in 2) PAR=1 ;; *) PAR= ;; esac
 
 MAIN=$(cook_main); [ -n "$MAIN" ] || exit 2

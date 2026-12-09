@@ -4,8 +4,8 @@ COMPOSE ?= docker compose
 # CPU caps for compose.yaml (owner decision 09/12/2026, docs/plan/workflow/resource-diet.md): tools at most 6 CPUs, web and
 # customer-web (`next dev`) at most 3, never above the Docker engine's CPU count (Docker refuses the container then).
 # Node 24 reads the cgroup quota (os.availableParallelism), so Vitest sizes its workers to it. 0 = no cap.
-ENGINE_CPUS := $(shell docker info --format '{{.NCPU}}' 2>/dev/null || echo 0)
-cpu_cap = $(shell n=$(ENGINE_CPUS); [ "$${n:-0}" -gt 0 ] 2>/dev/null && { [ "$$n" -lt $(1) ] && echo $$n || echo $(1); } || echo 0)
+ENGINE_CPUS := $(shell docker info --format '{{.NCPU}}' 2>/dev/null | head -n1)
+cpu_cap = $(shell n='$(ENGINE_CPUS)'; [ "$${n:-0}" -gt 0 ] 2>/dev/null && { [ "$$n" -lt $(1) ] && echo $$n || echo $(1); } || echo 0)
 ifeq ($(origin TOOLS_CPUS),undefined)
 TOOLS_CPUS := $(call cpu_cap,6)
 endif
@@ -351,12 +351,14 @@ seed: ## DEV ONLY: SEED_ALLOW=dev make seed -> demo tenant at http://demo.spa.lo
 # `make preview` (owner decision 09/12/2026, resource-diet.md): ONE fixed stack, project spa-preview, for the owner to look
 # at this checkout by hand on the BUILT images (compose.e2e-runtime.yaml: `next build` inside the image build, then
 # `next start`; no `next dev`, no source mounts). http://<tenant>.spa.localhost:$(PREVIEW_PORT). Database, Redis and object
-# storage get random host ports, so it runs beside the dev stack. Demo data once: make preview-admin ARGS="create
+# storage get other host ports (database and Redis random), so it runs beside the dev stack. Demo data once: make preview-admin ARGS="create
 # --email ... --name ..." then make preview-seed (as make platform-admin / make seed, README). Volumes survive
 # preview-down; preview-clean removes them.
+# Object storage keeps a fixed port: presigned URLs (images, media, uploads) point the browser at it.
 PREVIEW_PORT ?= 8088
+PREVIEW_S3_PORT ?= 58088
 PREVIEW_ENV = COMPOSE_PROJECT_NAME=spa-preview COMPOSE_FILE=compose.yaml:compose.e2e-runtime.yaml HTTP_HOST_PORT=$(PREVIEW_PORT) \
-	POSTGRES_HOST_PORT=0 REDIS_HOST_PORT=0 S3_HOST_PORT=0 ZALO_HOST_PORT=0
+	S3_HOST_PORT=$(PREVIEW_S3_PORT) POSTGRES_HOST_PORT=0 REDIS_HOST_PORT=0 ZALO_HOST_PORT=0
 
 preview: ## Build the runtime images of this checkout and start the fixed preview stack (http://demo.spa.localhost:$(PREVIEW_PORT)), then migrate
 	$(PREVIEW_ENV) $(COMPOSE) up -d --build --wait
@@ -364,7 +366,7 @@ preview: ## Build the runtime images of this checkout and start the fixed previe
 	@echo "preview: http://demo.spa.localhost:$(PREVIEW_PORT)  (demo data: make preview-admin ARGS=..., make preview-seed; stop: make preview-down)"
 
 preview-admin: ## Super Admin on the preview stack (as make platform-admin): make preview-admin ARGS="create --email ... --name ..."
-	$(PREVIEW_ENV) $(MAKE) --no-print-directory platform-admin ARGS="$(ARGS)"
+	$(PREVIEW_ENV) $(MAKE) --no-print-directory platform-admin
 
 preview-seed: ## DEV demo data on the preview stack (as SEED_ALLOW=dev make seed)
 	$(PREVIEW_ENV) $(MAKE) --no-print-directory seed SEED_ALLOW=dev
@@ -374,6 +376,7 @@ preview-down: ## Stop the preview stack, keep its volumes and images
 
 preview-clean: ## Remove the preview stack with its volumes and images
 	$(PREVIEW_ENV) $(COMPOSE) down -v --rmi local --remove-orphans
+	docker image rm -f spa-preview-api:runtime spa-preview-web:runtime spa-preview-customer-web:runtime 2>/dev/null || true
 
 ui-shots: ## Capture product/demo comparisons locally (ARGS="--routes login"); requires up, migrate and seed
 	$(NEED_PROJECT)

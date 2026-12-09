@@ -3,6 +3,8 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+# make lint runs this inside a medium slot (cook-local-ci.sh): never inherit that holder or a given-up load guard.
+unset COOK_MEDIUM_HELD COOK_MEDIUM_LOAD_GAVE_UP
 export COOK_MEDIUM_DIR="$T/m" COOK_MEDIUM_SLOTS=2 COOK_MEDIUM_LOAD_MAX=100000 COOK_MEDIUM_NOTICE_SECS=1
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
@@ -20,6 +22,9 @@ check "nested call does not deadlock (got $rc)" '[ "$rc" -eq 0 ]'
 # 4. load guard gives up after COOK_MEDIUM_LOAD_WAIT and still runs
 COOK_MEDIUM_LOAD_MAX=0 COOK_MEDIUM_LOAD_WAIT=2 "$HERE/cook-medium.sh" true 2>"$T/e"; rc=$?
 check "load guard runs anyway after the wait (rc $rc)" '[ "$rc" -eq 0 ] && grep -q "running anyway" "$T/e"'
-# 5. slot file emptied after release
+# 5. slot file emptied after release (checked below); 6. a holder's child runs directly
+COOK_MEDIUM_HELD=1 COOK_MEDIUM_SLOTS=1 "$HERE/cook-medium.sh" sh -c 'exit 3'; rc=$?
+check "held child runs directly, status kept (got $rc)" '[ "$rc" -eq 3 ]'
+# 5.
 check "slot files empty after release" '[ -z "$(cat "$T"/m/medium.*.lock)" ]'
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
