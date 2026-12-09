@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Sprint gate: the HEAVY level (owner decision 12/11/2026). Once per sprint, after its last task's task gate was green,
 # on the current head of origin/$COOK2_BASE: gen-check, lint, migrate, the whole `make test` (Vitest, test-sql,
-# test-migrate-gate), web-check, web-build, build-images (production images) and the end-to-end smoke
-# (`make smoke-zalo`: full stack over real HTTP with the fake zca SDK; there is no Playwright suite yet).
+# test-migrate-gate), web-check, build-images (production images: the only `next build`, owner decision 09/12/2026) and
+# the end-to-end smoke (`make smoke-zalo`: the stack on those built images, no `next dev`, over real HTTP with the fake
+# zca SDK).
 # Levels: PR = fast tests only; task = task-gate.sh (fast tests + SQL tenant-isolation/security checks);
 # sprint = this script. Exit codes and infra rules are the same as task-gate.sh.
 #   scripts/workflow-stable/sprint-gate.sh <sprint>   # e.g. S3
