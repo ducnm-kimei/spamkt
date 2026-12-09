@@ -9,6 +9,7 @@ import { t } from '../lib/i18n';
 import { formatVnd, publicErrorKind, usePublicBranches, usePublicHome } from '../lib/portal/public';
 import { ContactSheet } from './contact-sheet';
 import { CustomerShell, UnavailableNotice } from './customer-shell';
+import { InstallBanner } from './install-banner';
 
 /** The home lists at most three branch cards; "Xem ›" opens the full list at /co-so. */
 const BRANCH_CARDS_MAX = 3;
@@ -231,6 +232,8 @@ export function PublicHome() {
           <p>{t('home.empty')}</p>
         </section>
       )}
+      {/* Only once the published content shows (after the khach:home-content mark). */}
+      <InstallBanner />
     </CustomerShell>
   );
 }

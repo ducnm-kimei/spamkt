@@ -169,7 +169,12 @@ it('scans every registered public portal response for private data and only perm
     }
     if (path === '/portal/public/manifest')
       expect(portalPublicManifestSchema.parse(body).icons).toEqual([
-        expect.objectContaining({ type: 'image/png', purpose: 'any', sizes: '512x512' }),
+        {
+          src: expect.stringMatching(new RegExp(`^${endpoint}/`)),
+          type: 'image/png',
+          purpose: 'any',
+          sizes: '512x512',
+        },
       ]);
     scan(body);
   }
