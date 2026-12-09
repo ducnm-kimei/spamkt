@@ -20,6 +20,14 @@ BEGIN
   AND pg_get_userbyid(relowner) = 'spa_migrator') THEN
   RAISE EXCEPTION 'shifts: owner or ENABLE/FORCE RLS differs';
  END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = tbl
+  AND relacl @> acldefault('r', relowner)) THEN
+  RAISE EXCEPTION 'shifts: migrator owner table privileges differ from the original default ACL';
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint
+  WHERE conrelid = tbl AND conname = 'shifts_user_fk' AND convalidated) THEN
+  RAISE EXCEPTION 'shifts_user_fk: expected a validated constraint';
+ END IF;
  SELECT string_agg(polname || ':' || polcmd::text || ':' || polpermissive::text || ':' ||
   polroles::regrole[]::text || ':' || pg_get_expr(polqual, polrelid) || ':' || pg_get_expr(polwithcheck, polrelid), ';')
   INTO got FROM pg_policy WHERE polrelid = tbl;
@@ -48,10 +56,7 @@ BEGIN
   ('shifts_template_fk', 'FOREIGN KEY (tenant_id, template_id, branch_id) REFERENCES shift_templates(tenant_id, id, branch_id)'),
   ('shifts_created_by_fk', 'FOREIGN KEY (tenant_id, created_by) REFERENCES users(tenant_id, id)')
  ) AS v(name, def) LOOP
-  SELECT CASE WHEN conname = 'shifts_user_fk'
-   THEN regexp_replace(pg_get_constraintdef(oid), ' NOT VALID$', '')
-   ELSE pg_get_constraintdef(oid) END INTO got
-   FROM pg_constraint WHERE conrelid = tbl AND conname = r.name;
+  SELECT pg_get_constraintdef(oid) INTO got FROM pg_constraint WHERE conrelid = tbl AND conname = r.name;
   IF got IS DISTINCT FROM r.def THEN RAISE EXCEPTION '%: definition is %', r.name, got; END IF;
  END LOOP;
  SELECT count(*) INTO n FROM pg_index WHERE indrelid = tbl;

@@ -42,12 +42,20 @@ BEGIN
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '%: table ACL is %', tbl, got; END IF;
  END LOOP;
 
- -- Check the user FK columns and target independently of the validation marker.
+ -- S16-06a: validate existing rows and restore the original migrator owner ACL.
  FOR r IN SELECT * FROM (VALUES
   ('public.time_off_requests'::regclass, 'time_off_requests_user_fk'),
   ('public.shift_swap_requests'::regclass, 'shift_swap_requests_user_fk')
  ) AS v(table_oid, name) LOOP
-  SELECT regexp_replace(pg_get_constraintdef(oid), ' NOT VALID$', '') INTO got
+  IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = r.table_oid
+   AND relacl @> acldefault('r', relowner)) THEN
+   RAISE EXCEPTION '%: migrator owner table privileges differ from the original default ACL', r.table_oid;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+   WHERE conrelid = r.table_oid AND conname = r.name AND convalidated) THEN
+   RAISE EXCEPTION '%: expected a validated constraint', r.name;
+  END IF;
+  SELECT pg_get_constraintdef(oid) INTO got
    FROM pg_constraint WHERE conrelid = r.table_oid AND conname = r.name;
   IF got IS DISTINCT FROM 'FOREIGN KEY (tenant_id, user_id) REFERENCES users(tenant_id, id)' THEN
    RAISE EXCEPTION '%: definition is %', r.name, got;
