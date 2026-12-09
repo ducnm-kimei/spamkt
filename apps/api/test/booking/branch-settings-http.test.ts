@@ -532,6 +532,23 @@ describe('GET /branches/:branchId/booking-settings/shift-coverage', () => {
     });
   });
 
+  it('counts weekly schedules toward performer coverage without opening hours', async () => {
+    const bid = await newBranch();
+    await configureCoverage(bid, 0);
+    const templateId = await seedWeeklyTemplate(bid);
+    for (let i = 0; i < 2; i += 1) await seedWeekly(bid, await newPerformer(bid), templateId);
+    const [, today] = await coverageDates();
+    const reply = await call('owner', 'GET', coveragePath(bid));
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text)).toEqual({
+      windowDays: 14,
+      from: today,
+      activePerformers: 2,
+      performersWithoutShift: 0,
+      uncoveredDays: [],
+    });
+  });
+
   it('still reports a performer whose weekly schedule is empty', async () => {
     const { branchId, days } = await weeklyCoverageFixture();
     await seedWeekly(branchId, await newPerformer(branchId), null);
@@ -587,7 +604,7 @@ describe('GET /branches/:branchId/booking-settings/shift-coverage', () => {
     });
   });
 
-  it('does not count shifts on closed days toward performer coverage', async () => {
+  it('counts shifts on closed days toward performer coverage without uncovering those days', async () => {
     const bid = await newBranch();
     const days = (await coverageDates()).slice(1, -1);
     const closed = days.find((date) => new Date(date).getUTCDay() !== 0)!;
@@ -602,7 +619,7 @@ describe('GET /branches/:branchId/booking-settings/shift-coverage', () => {
       windowDays: 14,
       from: days[0],
       activePerformers: 1,
-      performersWithoutShift: 1,
+      performersWithoutShift: 0,
       uncoveredDays: days
         .filter((date) => date !== closed && new Date(date).getUTCDay() !== 0)
         .map((date) => ({ date, missing: 1 })),

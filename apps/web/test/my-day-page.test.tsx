@@ -181,6 +181,25 @@ describe('my day page', () => {
     expect(await screen.findByText('Chưa xếp ca hôm nay')).toBeTruthy();
   });
 
+  it.each([
+    { name: 'without exception shifts', shifts: [] },
+    { name: 'with an exception tomorrow only', shifts: today().shifts.slice(1) },
+  ])('hides the today shift line on a weekly schedule day $name', async ({ shifts }) => {
+    script(() => json(today({ offToday: null, shifts, appointments: [] })));
+    renderScreen(<MyDayPage />);
+    await screen.findByText('Hôm nay bạn chưa có lịch hẹn.');
+    expect(screen.queryByText(/^Ca hôm nay:/)).toBeNull();
+    expect(screen.queryByText('Bạn nghỉ hôm nay')).toBeNull();
+    expect(screen.queryByText('Chưa xếp ca hôm nay')).toBeNull();
+    if (shifts.length > 0) expect(screen.getByText(/Ngày mai: 13:00–17:00/)).toBeTruthy();
+  });
+
+  it('shows the current shift range when an exception exists', async () => {
+    script(() => json(today()));
+    renderScreen(<MyDayPage />);
+    expect(await screen.findByText(/Ca hôm nay: 08:00–12:00/)).toBeTruthy();
+  });
+
   it('403 shows the forbidden page', async () => {
     script(() => problem(403, 'PERMISSION_DENIED'));
     renderScreen(<MyDayPage />);

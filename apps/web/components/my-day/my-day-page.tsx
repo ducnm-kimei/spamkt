@@ -111,13 +111,15 @@ export function MyDayPage() {
     });
     body = (
       <>
-        <p className="text-sm">
-          {empty.shift === 'timeOff'
-            ? t('timeOff')
-            : empty.shift === 'noShift'
-              ? t('noShift')
-              : t('shiftToday', { range: range(shifts.today) })}
-        </p>
+        {empty.shift !== null || shifts.today.length > 0 ? (
+          <p className="text-sm">
+            {empty.shift === 'timeOff'
+              ? t('timeOff')
+              : empty.shift === 'noShift'
+                ? t('noShift')
+                : t('shiftToday', { range: range(shifts.today) })}
+          </p>
+        ) : null}
         {target === 'missing' ? <Notice live>{t('notVisible')}</Notice> : null}
         {empty.appointments ? <p className="text-sm">{t('noAppointments')}</p> : null}
         <ul className="flex flex-col gap-3">
