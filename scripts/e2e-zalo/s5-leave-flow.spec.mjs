@@ -146,7 +146,7 @@ test('S5 leave flow: roster, use_shifts, slots, leave, approval, affected and my
       const cellLabel = `Xếp ca cho ${h.ktv.name} ngày ${D().slice(8, 10)}/${D().slice(5, 7)}`;
       await page.getByRole('button', { name: cellLabel, exact: true }).click();
       const dialog = page.getByRole('dialog', { name: 'Xếp ca', exact: true });
-      await dialog.getByRole('radio', { name: new RegExp(escapeRe(h.templateName)) }).check();
+      await dialog.getByRole('checkbox', { name: new RegExp(escapeRe(h.templateName)) }).check();
       await dialog.getByRole('button', { name: 'Lưu ca', exact: true }).click();
       await expect(dialog).toHaveCount(0, wait);
       const list = ok(await api(h.host, 'GET', `/branches/${branchId}/shifts?from=${D()}&to=${D()}`, undefined, ownerToken), 200);
