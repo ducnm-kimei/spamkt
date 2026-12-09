@@ -158,6 +158,25 @@ export const resourceCreateSchema = z.strictObject({
 });
 export type ResourceCreateBody = z.input<typeof resourceCreateSchema>;
 
+/** S16-09a: name prefix of a resource made by the bulk count endpoint ("Phòng 1"). */
+export const BOOKING_RESOURCE_DEFAULT_NAMES = {
+  room: 'Phòng',
+  bed: 'Giường',
+  machine: 'Máy',
+} as const satisfies Record<(typeof BOOKING_RESOURCE_KIND_CODES)[number], string>;
+
+const resourceCount = z.int().min(0).max(100);
+export const resourceBulkSchema = z.strictObject({
+  counts: z
+    .strictObject({
+      room: resourceCount.optional(),
+      bed: resourceCount.optional(),
+      machine: resourceCount.optional(),
+    })
+    .refine((c) => Object.values(c).some((n) => n !== undefined), 'one kind required'),
+});
+export type ResourceBulkBody = z.input<typeof resourceBulkSchema>;
+
 export const resourceUpdateSchema = z
   .strictObject({
     version,

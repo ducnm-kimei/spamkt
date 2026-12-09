@@ -11,6 +11,7 @@ import {
   branchBookingSettingsSchema,
   branchServiceSchema,
   branchServiceUpsertSchema,
+  resourceBulkSchema,
   resourceCreateSchema,
   resourceSchema,
   resourceUpdateSchema,
@@ -180,6 +181,25 @@ describe('resourceCreateSchema / resourceUpdateSchema', () => {
     ['unknown key', { version: 1, capacity: 2, branchId: U1 }, false],
   ])('update %s', (_, body, expected) => {
     expect(ok(resourceUpdateSchema, body)).toBe(expected);
+  });
+});
+
+describe('resourceBulkSchema', () => {
+  it.each<[string, unknown, boolean]>([
+    ['one kind', { counts: { room: 5 } }, true],
+    ['all kinds', { counts: { room: 5, bed: 8, machine: 2 } }, true],
+    ['zero', { counts: { room: 0 } }, true],
+    ['max 100', { counts: { bed: 100 } }, true],
+    ['empty body', {}, false],
+    ['empty counts', { counts: {} }, false],
+    ['negative', { counts: { room: -1 } }, false],
+    ['101', { counts: { room: 101 } }, false],
+    ['fraction', { counts: { room: 1.5 } }, false],
+    ['string', { counts: { room: '1' } }, false],
+    ['unknown kind', { counts: { sofa: 1 } }, false],
+    ['extra key', { counts: { room: 1 }, extra: 1 }, false],
+  ])('%s', (_, body, expected) => {
+    expect(resourceBulkSchema.safeParse(body).success).toBe(expected);
   });
 });
 

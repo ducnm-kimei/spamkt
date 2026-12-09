@@ -3501,6 +3501,14 @@ export interface components {
       /** Format: date-time */
       lastSeenAt: string;
     };
+    SetBookingResourceCountsBodyDto: {
+      /** @description Target active count per kind; at least one kind. */
+      counts: {
+        bed?: number;
+        machine?: number;
+        room?: number;
+      };
+    };
     ShiftCopyResultDto: {
       affectedAppointmentIds: string[];
       created: number;

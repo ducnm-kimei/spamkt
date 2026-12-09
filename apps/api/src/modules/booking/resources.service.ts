@@ -80,6 +80,65 @@ export class ResourcesService {
     return toResource(row);
   }
 
+  /** S16-09a: set the active count per kind. lock → cap (409) → create/archive → audit. */
+  async setCounts(actor: Actor, branchId: string, raw: unknown, c?: AuditContext) {
+    const { counts } = parsed(shared.resourceBulkSchema, raw);
+    const rows = await this.inBranch(actor, branchId, async (tx) => {
+      await repo.lockBranchResources(tx, branchId);
+      // Lock every candidate in lockFrame's order before reading counts or archiving newest first.
+      await repo.lockActiveBranchResources(tx, branchId);
+      const active = await repo.listResources(tx, branchId, false);
+      const wanted = shared.BOOKING_RESOURCE_KIND_CODES.flatMap((kind) => {
+        const want = counts[kind];
+        return want === undefined ? [] : [{ kind, want }];
+      });
+      const total = wanted.reduce(
+        (sum, { kind, want }) => sum - active.filter((r) => r.kind === kind).length + want,
+        active.length,
+      );
+      if (total > shared.BOOKING_RESOURCE_MAX_PER_BRANCH) throw fail(409, C.RESOURCE_LIMIT_REACHED);
+      const taken = new Set(active.map((r) => r.name.toLowerCase()));
+      let changed = false;
+      for (const { kind, want } of wanted) {
+        const mine = active.filter((r) => r.kind === kind);
+        for (let i = mine.length; i < want; i += 1) {
+          const prefix = shared.BOOKING_RESOURCE_DEFAULT_NAMES[kind];
+          let n = 1;
+          while (taken.has(`${prefix} ${n}`.toLowerCase())) n += 1;
+          const name = `${prefix} ${n}`;
+          taken.add(name.toLowerCase());
+          const made = await repo.insertResource(tx, branchId, {
+            name,
+            kind,
+            capacity: 1,
+            status: 'active',
+          });
+          await this.record(tx, actor, made, ['name', 'kind', 'capacity'], c);
+          changed = true;
+        }
+        let excess = mine.length - want;
+        // Newest first (uuid v7); a resource in use is kept.
+        for (const r of [...mine].sort((a, b) => (a.id < b.id ? 1 : -1))) {
+          if (excess <= 0) break;
+          const cur = await repo.findResource(tx, branchId, r.id);
+          if (cur === undefined || cur.status !== 'active' || cur.kind !== kind) continue;
+          if ((await repo.countInUse(tx, cur.id)) > 0) continue;
+          const updated = await repo.updateResource(tx, cur.id, cur.version, {
+            ...fieldsOf(cur),
+            status: 'archived',
+          });
+          if (updated === undefined) throw fail(409, C.VERSION_CONFLICT);
+          await this.record(tx, actor, updated, ['status'], c);
+          excess -= 1;
+          changed = true;
+        }
+        if (excess > 0) throw fail(409, C.RESOURCE_IN_USE);
+      }
+      return changed ? repo.listResources(tx, branchId, false) : active;
+    }).catch(mapped);
+    return { items: rows.map(toResource) };
+  }
+
   /** → row lock (404) → stale (409) → in use (409) → update. */
   async update(actor: Actor, branchId: string, id: string, raw: unknown, c?: AuditContext) {
     const { version, ...b } = parsed(shared.resourceUpdateSchema, raw);

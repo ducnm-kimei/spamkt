@@ -150,6 +150,11 @@ export const APPOINTMENT_ROUTE_TABLE: Record<string, AppointmentRouteRow> = {
     kind: 'settings',
     body: () => ({ name: `Matrix ${uuid()}`, kind: 'room' }),
   },
+  'POST /branches/:branchId/resources/bulk': {
+    permission: ['booking.settings'],
+    kind: 'settings',
+    body: () => ({ counts: { room: 1 } }),
+  },
   'PATCH /branches/:branchId/resources/:resourceId': {
     permission: ['booking.settings'],
     kind: 'settings',

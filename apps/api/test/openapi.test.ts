@@ -260,6 +260,7 @@ describe('OpenAPI generation', () => {
       '/branches/{branchId}/booking-settings/checklist', // S16-03a
       '/branches/{branchId}/booking-settings/shift-coverage', // S5-05c
       '/branches/{branchId}/resources', // S4-05d
+      '/branches/{branchId}/resources/bulk', // S16-09a
       '/branches/{branchId}/resources/{resourceId}',
       '/branches/{branchId}/services', // S4-05c
       '/branches/{branchId}/services/{serviceId}',
@@ -927,6 +928,7 @@ describe('pagination schemas', () => {
         'OpeningIntervalDto',
         'PutBranchBookingSettingsBodyDto',
         'PutStaffSkillsBodyDto',
+        'SetBookingResourceCountsBodyDto',
         'StaffSkillsEntryDto',
         'StaffSkillsListDto',
         'StaffSkillsResultDto',
