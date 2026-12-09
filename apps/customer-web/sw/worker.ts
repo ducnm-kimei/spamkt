@@ -3,6 +3,8 @@ export const CACHE_PREFIX = 'khach-';
 export const SCOPE_PATH = '/khach/';
 export const OFFLINE_URL = '/khach/offline.html';
 export const MAX_STATIC_ENTRIES = 200;
+/** Page → worker message asking a waiting worker to activate (lib/pwa-registration.tsx sends it on "Cập nhật"). */
+export const SKIP_WAITING = 'SKIP_WAITING';
 
 type Shell = { url: string; revision: string }[];
 interface Extendable {
@@ -12,10 +14,12 @@ interface WorkerEvents {
   install: Extendable;
   activate: Extendable;
   fetch: { request: Request; respondWith(response: Promise<Response>): void };
+  message: { data: unknown };
 }
 export interface WorkerScope {
   readonly location: { readonly origin: string };
   readonly clients: { claim(): Promise<void> };
+  skipWaiting(): Promise<void>;
   addEventListener<K extends keyof WorkerEvents>(
     type: K,
     listener: (event: WorkerEvents[K]) => void,
@@ -65,6 +69,16 @@ export function installWorker(
         await scope.clients.claim();
       })(),
     );
+  });
+  // Never activate on install: only the customer's explicit "Cập nhật" swaps the running version.
+  scope.addEventListener('message', (event) => {
+    const { data } = event;
+    if (
+      typeof data === 'object' &&
+      data !== null &&
+      (data as { type?: unknown }).type === SKIP_WAITING
+    )
+      void scope.skipWaiting();
   });
   scope.addEventListener('fetch', (event) => {
     const { request } = event;

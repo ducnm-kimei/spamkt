@@ -7,6 +7,7 @@ const listeners = new Map<string, (event: never) => void>();
 const scope = {
   location: { origin },
   clients: { claim: vi.fn().mockResolvedValue(undefined) },
+  skipWaiting: vi.fn().mockResolvedValue(undefined),
   addEventListener: (type: string, listener: (event: never) => void) =>
     listeners.set(type, listener),
   __KHACH_SHELL__: shell,
@@ -81,7 +82,8 @@ it('installs only the shell without forced activation or private browser storage
   expect(caches.open).toHaveBeenCalledWith('khach-shell-b1');
   expect(cache.addAll).toHaveBeenCalledWith(shell.map(({ url }) => url));
   const source = readFileSync(new URL('../sw/worker.ts', import.meta.url), 'utf8');
-  expect(source).not.toMatch(/skipWaiting|localStorage|['"]push['"]|workbox/);
+  expect(source).not.toMatch(/localStorage|['"]push['"]|workbox/);
+  expect(scope.skipWaiting).not.toHaveBeenCalled();
   expect(worker.cacheNamesFor('b1')).toEqual({
     shell: 'khach-shell-b1',
     static: 'khach-static-b1',
@@ -152,3 +154,27 @@ it.each(['/api/portal/me', '/khach/a?signature=x', '/khach/_next/static/a.js?X-A
     expect(caches.open).not.toHaveBeenCalled();
   },
 );
+
+function message(data: unknown) {
+  listeners.get('message')?.({ data } as never);
+}
+it('activates a waiting worker only when the page asks with SKIP_WAITING', () => {
+  message({ type: worker.SKIP_WAITING });
+  expect(worker.SKIP_WAITING).toBe('SKIP_WAITING');
+  expect(scope.skipWaiting).toHaveBeenCalledOnce();
+});
+it.each([[{ type: 'x' }], [null], ['SKIP_WAITING'], [undefined]])(
+  'ignores other messages (%j)',
+  (data) => {
+    message(data);
+    expect(scope.skipWaiting).not.toHaveBeenCalled();
+  },
+);
+it('keeps install passive and API/signed URLs network-only alongside the update message', async () => {
+  await lifecycle('install');
+  expect(scope.skipWaiting).not.toHaveBeenCalled();
+  expect(dispatch(request('/api/portal/public/home', 'cors')).respondWith).not.toHaveBeenCalled();
+  expect(
+    dispatch(request('/khach/a.png?X-Amz-Signature=1', 'no-cors')).respondWith,
+  ).not.toHaveBeenCalled();
+});
