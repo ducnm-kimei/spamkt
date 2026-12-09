@@ -1,5 +1,5 @@
--- S16-02a, migration 0088: catalog of services.sample_key and branch_booking_defaults_apply, the
--- provision_tenant call site, and the frame the function writes (decision 2026-12-08 B2-B4) under
+-- S16-02a / S16-04a, migrations 0088 / 0089: services.sample_key and branch_booking_defaults_apply,
+-- the provision_tenant call site, and the frame the function writes (B2-B4 with C1/C2) under
 -- the caller's RLS; always rolled back.
 \set ON_ERROR_STOP 1
 BEGIN;
@@ -15,7 +15,10 @@ DECLARE
   (SELECT string_agg(row_to_json(x)::text, ',' ORDER BY x.branch_id, x.weekday) FROM branch_opening_hours x),
   (SELECT string_agg(row_to_json(x)::text, ',' ORDER BY x.id) FROM resources x),
   (SELECT string_agg(row_to_json(x)::text, ',' ORDER BY x.id) FROM services x),
-  (SELECT string_agg(row_to_json(x)::text, ',' ORDER BY x.branch_id, x.service_id) FROM branch_services x)))$q$;
+   (SELECT string_agg(row_to_json(x)::text, ',' ORDER BY x.branch_id, x.service_id) FROM branch_services x),
+   (SELECT string_agg(row_to_json(x)::text, ',' ORDER BY x.id) FROM shift_templates x),
+   (SELECT string_agg(row_to_json(x)::text, ',' ORDER BY x.id) FROM shift_template_segments x),
+   (SELECT string_agg(row_to_json(x)::text, ',' ORDER BY x.id) FROM staff_weekly_schedules x)))$q$;
 BEGIN
  IF current_user <> 'spa_migrator' THEN RAISE EXCEPTION 'suite must run as spa_migrator'; END IF;
 
@@ -105,8 +108,23 @@ BEGIN
  IF got IS DISTINCT FROM 'facial_basic' THEN RAISE EXCEPTION 'A2 branch services are %', got; END IF;
  SELECT count(*) INTO n FROM services;
  IF n <> 2 THEN RAISE EXCEPTION '% services after A2', n; END IF;
- SELECT count(*) INTO n FROM resources WHERE branch_id = a2;
- IF n <> 2 THEN RAISE EXCEPTION '% beds in A2', n; END IF;
+  SELECT count(*) INTO n FROM resources WHERE branch_id = a2;
+  IF n <> 2 THEN RAISE EXCEPTION '% beds in A2', n; END IF;
+
+  -- C1: both branches have all three presets, with one segment each. C2: no role holders here.
+  FOR r IN SELECT unnest(ARRAY[a1, a2]) AS branch LOOP
+   SELECT count(*) INTO n FROM shift_templates WHERE branch_id = r.branch;
+   IF n <> 3 THEN RAISE EXCEPTION '% templates in branch %', n, r.branch; END IF;
+   SELECT string_agg(concat_ws(':', st.preset_key, st.name, sg.starts_local || '-' || sg.ends_local,
+     sg.position), ',' ORDER BY st.preset_key) INTO got
+    FROM shift_templates st JOIN shift_template_segments sg ON sg.template_id = st.id
+    WHERE st.branch_id = r.branch;
+   IF got IS DISTINCT FROM 'afternoon:Ca chiều:14:00:00-20:00:00:1,full_day:Cả ngày:08:00:00-20:00:00:1,morning:Ca sáng:08:00:00-14:00:00:1' THEN
+    RAISE EXCEPTION 'branch % presets are %', r.branch, got;
+   END IF;
+  END LOOP;
+  SELECT count(*) INTO n FROM staff_weekly_schedules;
+  IF n <> 0 THEN RAISE EXCEPTION '% weekly rows without role holders', n; END IF;
 
  -- A second call for A1 fails on the settings PK and leaves A unchanged.
  EXECUTE snap INTO fp;
@@ -128,7 +146,8 @@ BEGIN
    RAISE EXCEPTION 'existing services: expected 55000, got % (%)', SQLSTATE, SQLERRM;
   END IF;
  END;
- FOR r IN SELECT unnest(ARRAY['branch_booking_settings', 'branch_opening_hours', 'resources', 'branch_services']) AS t LOOP
+  FOR r IN SELECT unnest(ARRAY['branch_booking_settings', 'branch_opening_hours', 'resources', 'branch_services',
+    'shift_templates', 'shift_template_segments', 'staff_weekly_schedules']) AS t LOOP
   EXECUTE format('SELECT count(*) FROM %I WHERE branch_id = $1', r.t) INTO n USING a3;
   IF n <> 0 THEN RAISE EXCEPTION 'A3: % rows in %', n, r.t; END IF;
  END LOOP;
@@ -168,7 +187,7 @@ BEGIN
   END IF;
  END;
  FOR r IN SELECT unnest(ARRAY['branch_booking_settings', 'branch_opening_hours', 'resources', 'services',
-   'branch_services']) AS t LOOP
+    'branch_services', 'shift_templates', 'shift_template_segments', 'staff_weekly_schedules']) AS t LOOP
   EXECUTE format('SELECT count(*) FROM %I', r.t) INTO n;
   IF n <> 0 THEN RAISE EXCEPTION 'tenant B: % rows in %', n, r.t; END IF;
  END LOOP;

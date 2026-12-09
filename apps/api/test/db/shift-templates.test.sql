@@ -16,8 +16,8 @@ BEGIN
    'id,tenant_id,branch_id,name,status,version,created_at,updated_at',
    'name:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE',
    'no_truncate',
-   'shift_templates_branch_fk,shift_templates_name_length,shift_templates_pkey,shift_templates_status,shift_templates_tenant_id_id_branch_id_key,shift_templates_tenant_id_id_key,shift_templates_version_positive',
-   5),
+    'shift_templates_branch_fk,shift_templates_name_length,shift_templates_pkey,shift_templates_preset_key_value,shift_templates_status,shift_templates_tenant_id_id_branch_id_key,shift_templates_tenant_id_id_key,shift_templates_version_positive',
+    6),
   ('public.shift_template_segments'::regclass, 'spa_app:DELETE,spa_app:INSERT,spa_app:SELECT',
    'id,tenant_id,template_id,branch_id,position,starts_local,ends_local,created_at,updated_at',
    NULL, 'no_overlap,no_truncate',
@@ -39,7 +39,8 @@ BEGIN
   SELECT string_agg(attname, ',' ORDER BY attnum) INTO got FROM pg_attribute
    WHERE attrelid = r.tbl AND attnum > 0 AND NOT attisdropped AND attnotnull;
   IF got IS DISTINCT FROM r.cols OR EXISTS (SELECT 1 FROM pg_attribute
-   WHERE attrelid = r.tbl AND attnum > 0 AND NOT attisdropped AND NOT attnotnull) THEN
+    WHERE attrelid = r.tbl AND attnum > 0 AND NOT attisdropped AND NOT attnotnull
+     AND NOT (attrelid = 'public.shift_templates'::regclass AND attname = 'preset_key')) THEN
    RAISE EXCEPTION '%: NOT NULL columns are %', r.tbl, got;
   END IF;
   SELECT string_agg(e, ',' ORDER BY e COLLATE "C") INTO got
@@ -120,7 +121,7 @@ BEGIN
   ('INSERT INTO shift_templates (id,tenant_id,branch_id,name) VALUES (gen_random_uuid(),$3,$5,''Other'')', '42501'),
   ('INSERT INTO shift_template_segments (id,tenant_id,template_id,branch_id,position,starts_local,ends_local) VALUES (gen_random_uuid(),$3,$4,$5,2,''14:00'',''15:00'')', '42501'),
   ('TRUNCATE shift_template_segments', '42501'),
-  ('TRUNCATE shift_templates, shift_template_segments, shifts, time_off_requests, shift_swap_requests, time_off_request_history, shift_swap_request_history', '42501')
+   ('TRUNCATE shift_templates, shift_template_segments, shifts, time_off_requests, shift_swap_requests, time_off_request_history, shift_swap_request_history, staff_weekly_schedules', '42501')
  ) AS v(s,c) LOOP
   BEGIN
    IF stmt LIKE 'TRUNCATE %' THEN EXECUTE stmt; ELSE EXECUTE stmt USING a, ba, b, tb, bb; END IF;

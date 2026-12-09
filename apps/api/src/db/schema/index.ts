@@ -3483,6 +3483,7 @@ export const staffSkills = pgTable(
 
 // S5-02a, migration 0061: archive templates and replace segments. SQL enforces no_overlap.
 const SHIFT_TEMPLATE_STATUSES = ['active', 'archived'] as const;
+export const SHIFT_TEMPLATE_PRESET_KEYS = ['full_day', 'morning', 'afternoon'] as const;
 
 export const shiftTemplates = pgTable(
   'shift_templates',
@@ -3492,6 +3493,7 @@ export const shiftTemplates = pgTable(
     branchId: uuid('branch_id').notNull(),
     name: text('name').notNull(),
     status: text('status', { enum: SHIFT_TEMPLATE_STATUSES }).notNull().default('active'),
+    presetKey: text('preset_key'),
     version: integer('version').notNull().default(1),
     ...timestamps(),
   },
@@ -3501,11 +3503,18 @@ export const shiftTemplates = pgTable(
     branchFk('shift_templates_branch_fk', t),
     check('shift_templates_name_length', sql`char_length(${t.name}) BETWEEN 1 AND 60`),
     check('shift_templates_status', sql`${t.status} IN (${inList(SHIFT_TEMPLATE_STATUSES)})`),
+    check(
+      'shift_templates_preset_key_value',
+      sql`${t.presetKey} IN (${inList(SHIFT_TEMPLATE_PRESET_KEYS)})`,
+    ),
     check('shift_templates_version_positive', sql`${t.version} >= 1`),
     index('shift_templates_branch_idx').on(t.tenantId, t.branchId),
     uniqueIndex('shift_templates_active_name_key')
       .on(t.tenantId, t.branchId, sql`lower(${t.name})`)
       .where(sql`${t.status} = 'active'`),
+    uniqueIndex('shift_templates_preset_key')
+      .on(t.tenantId, t.branchId, t.presetKey)
+      .where(sql`${t.presetKey} IS NOT NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();
@@ -3603,6 +3612,44 @@ export const shifts = pgTable(
       .on(t.tenantId, t.templateId, t.branchId)
       .where(sql`${t.templateId} IS NOT NULL`),
     index('shifts_created_by_idx').on(t.tenantId, t.createdBy),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S16-04a, migration 0089: seven weekly defaults per branch/user; NULL template is a day off.
+// Membership is checked by staff_weekly_schedule_apply; rows remain when the role is removed.
+export const staffWeeklySchedules = pgTable(
+  'staff_weekly_schedules',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    weekday: smallint('weekday').notNull(),
+    templateId: uuid('template_id'),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('staff_weekly_schedules_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('staff_weekly_schedules_day_key').on(t.tenantId, t.branchId, t.userId, t.weekday),
+    branchFk('staff_weekly_schedules_branch_fk', t),
+    foreignKey({
+      name: 'staff_weekly_schedules_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    foreignKey({
+      name: 'staff_weekly_schedules_template_fk',
+      columns: [t.tenantId, t.templateId, t.branchId],
+      foreignColumns: [shiftTemplates.tenantId, shiftTemplates.id, shiftTemplates.branchId],
+    }),
+    check('staff_weekly_schedules_weekday', sql`${t.weekday} BETWEEN 1 AND 7`),
+    check('staff_weekly_schedules_version_positive', sql`${t.version} >= 1`),
+    index('staff_weekly_schedules_user_idx').on(t.tenantId, t.userId),
+    index('staff_weekly_schedules_template_idx')
+      .on(t.tenantId, t.templateId, t.branchId)
+      .where(sql`${t.templateId} IS NOT NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();

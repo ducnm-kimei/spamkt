@@ -624,6 +624,13 @@
       "when": 1794240000009,
       "tag": "0088_s16_branch_booking_defaults",
       "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1794240000010,
+      "tag": "0089_s16_staff_weekly_schedules",
+      "breakpoints": true
     }
   ]
 }
