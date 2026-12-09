@@ -11,6 +11,10 @@ Rules (each blocked call names the right way to do it):
   push      no force push, no push that deletes a branch, no push straight into `main` or `dev`.
   volumes   no `docker compose down -v`, `docker volume rm/prune`, `make zalo-reset` on the shared `spamkt`
             Compose project (the owner's dev stack and its test Zalo session).
+  testq     a test/lint run through `docker compose run|exec` (vitest, playwright, eslint, go test, golangci-lint) goes
+            through the machine-wide test queue shared with workshopman-crm (owner 09/12/2026, at most 2 runs at
+            once): `scripts/cook-medium.sh docker compose run …` or a make target (which queues itself). Inside a
+            queued command (COOK_MEDIUM_HELD=1) it runs straight through.
   brief     docs/brief/ is read-only (CLAUDE.md "Cấu trúc thư mục").
   migration a migration .sql already on origin/dev is never edited: add a new migration (skill db-migration).
   gate      inside a cook2 session, the merge gate and the hooks themselves are not edited.
@@ -286,6 +290,31 @@ def check_volumes(argv, env, cwd):
             block("volumes", "`make %s` trên project `spamkt` xóa %s của chủ dự án" % (target, what))
 
 
+TESTQ_HELP = (
+    "lệnh test/lint phải xếp hàng chung toàn máy (tối đa 2 lượt cùng lúc, docs/plan/workflow/resource-diet.md): "
+    "thêm tiền tố `scripts/cook-medium.sh`, ví dụ `scripts/cook-medium.sh docker compose run --rm tools npx vitest run <path>`, "
+    "hoặc dùng make (make test, make lint, make test-paths, ... tự xếp hàng)"
+)
+
+TEST_RUN = re.compile(r"(^|[\s;&|('\"/])(vitest\b|playwright\b|eslint\b|go\s+(test|vet)\b|golangci-lint\b)")
+
+
+def check_testq(argv, env):
+    """A test/lint run through `docker compose run|exec` outside the test queue (scripts/cook-medium.sh)."""
+    if not argv or argv[0] not in ("docker", "docker-compose"):
+        return
+    if env.get("COOK_MEDIUM_HELD") == "1" or os.environ.get("COOK_MEDIUM_HELD") == "1":
+        return
+    rest = argv[1:]
+    if rest[:1] == ["compose"]:
+        rest = rest[1:]
+    if not any(a in ("run", "exec") for a in rest):
+        return
+    # words and `sh -c '…'` strings alike: the test may sit inside a shell string run in the container
+    if TEST_RUN.search(" ".join(rest)):
+        block("testq", TESTQ_HELP)
+
+
 OWNER_SCRIPTS = OWNER_MERGE_SCRIPTS + ("finish.sh",)
 
 
@@ -391,6 +420,7 @@ def check_bash(cmd, cwd, exported=None):
         check_merge(argv)
         check_push(argv, cwd)
         check_volumes(argv, env, cwd)
+        check_testq(argv, env)
 
 
 # ---------------------------------------------------------------- rules on file edits

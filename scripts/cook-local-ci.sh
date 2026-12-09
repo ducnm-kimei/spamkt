@@ -384,7 +384,16 @@ fi
 if [[ "$REF" =~ ^[0-9]+$ ]]; then HEAVY_LABEL=${COOK_HEAVY_LABEL:-PR#$REF}; else HEAVY_LABEL=${COOK_HEAVY_LABEL:-ci-$SHORT}; fi
 # The task, sprint and full tiers take the machine-wide lock; only the PR tier runs unlocked. The task gate went back under
 # the lock on 19/11/2026: run beside workshopman-crm's suites it hit 5 s Vitest timeouts on S4-12, went red and froze dev.
-heavy() { case "${COOK_CI_TIER:-}" in task|sprint|full) cook_heavy "$HEAVY_LABEL" "$@" ;; *) "$@" ;; esac; }
+# Inside the heavy lock the suite also holds test-queue slots (owner 09/12/2026, scripts/cook-medium.sh, shared with
+# workshopman-crm): the sprint/full gate takes EVERY slot and the machine runs no other test meanwhile; the task gate takes
+# one slot like any test run, without the load guard (it holds the heavy lock while it waits). The PR tier runs unlocked.
+heavy() {
+  case "${COOK_CI_TIER:-}" in
+    sprint|full) cook_heavy "$HEAVY_LABEL" medium_all "$@" ;;
+    task) cook_heavy "$HEAVY_LABEL" medium_slot "$@" ;;
+    *) "$@" ;;
+  esac
+}
 # Machine-wide "medium" queue shared with workshopman-crm (scripts/cook-medium.sh, owner decision 09/12/2026,
 # docs/plan/workflow/resource-diet.md): the lighter steps (gen-check, lint, migrate, web-check, web-test) of every tier
 # share two slots and wait while load1 is high. From origin/dev like cook-heavy.sh, else the commit under test, else direct.
@@ -394,8 +403,14 @@ if git -C "$ROOT" show "origin/$BASE_BRANCH:scripts/cook-medium.sh" > "$MEDIUM_S
   . "$MEDIUM_SH"
   # Inside the heavy lock (lane 2 of the two-lane sprint test step) a step never queues: it would hold the lock while it waits.
   medium() { if [ -n "${COOK_HEAVY_HELD:-}" ]; then "$@"; else COOK_HEAVY_WHO=${COOK_HEAVY_WHO:-$HEAVY_LABEL} cook_medium "$@"; fi; }
+  # A heavy step's own slot (task gate): taken from inside the heavy lock, so medium() above would skip it.
+  medium_slot() { COOK_HEAVY_WHO=${COOK_HEAVY_WHO:-$HEAVY_LABEL} COOK_MEDIUM_LOAD_MAX=999999 cook_medium "$@"; }
+  # Every slot (sprint/full gate): drains the running test runs of both projects, then runs alone.
+  medium_all() { COOK_HEAVY_WHO=${COOK_HEAVY_WHO:-$HEAVY_LABEL} cook_medium_all "$@"; }
 else
   medium() { "$@"; }
+  medium_slot() { "$@"; }
+  medium_all() { "$@"; }
 fi
 # Fast tier tests: the selection of fast_tests above, on the same migrated test database as make test.
 test_fast() {
