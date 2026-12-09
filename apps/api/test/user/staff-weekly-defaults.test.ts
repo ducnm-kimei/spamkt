@@ -173,6 +173,26 @@ describe('default weekly schedules for new assignments (S16-04)', () => {
     expect(await weekly(fx.tenantId, out.userId)).toEqual(before);
   });
 
+  it('assigning a role to a disabled user creates no weekly rows (same rule as new branches)', async () => {
+    const fx = await fixture();
+    const disabledId = uuidv7();
+    await withTenant(fx.tenantId, (tx) =>
+      tx.insert(users).values({
+        id: disabledId,
+        tenantId: fx.tenantId,
+        fullName: 'khoa',
+        email: `khoa-${disabledId.slice(-8)}@spa.vn`,
+        status: 'disabled',
+        disabledAt: new Date(),
+      }),
+    );
+    await assignments.replace(fx.actor('owner'), disabledId, [
+      { branchId: fx.b1, roleId: fx.sys.technician },
+      { branchId: fx.b3, roleId: fx.sys.technician },
+    ]);
+    expect(await weekly(fx.tenantId, disabledId)).toEqual([]);
+  });
+
   it('403 without user.manage leaves the tenant weekly row count unchanged', async () => {
     const fx = await fixture();
     const before = await weeklyCount(fx.tenantId);

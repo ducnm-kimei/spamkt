@@ -21,7 +21,7 @@
 //   and the permission-cache invalidation (PermissionChanges) in the same transaction.
 // - S16-04 (decision C2): every applied addition gives the user the default weekly schedule at that
 //   branch (chain-wide: every active branch) through staff_weekly_schedule_apply, in the caller's
-//   transaction; existing rows are kept, a branch without an active full_day template gets none.
+//   transaction; existing rows are kept, a disabled user gets none, a branch without an active full_day template gets none.
 // - The owner role exists only chain-wide (the database trigger also refuses it); a role id that is
 //   missing or belongs to another tenant (RLS) is a 404, like a branch.
 import {
@@ -317,7 +317,12 @@ export async function applyAssignmentDiff(
   if (deletedCount !== diff.remove.length || insertedCount !== diff.add.length) {
     throw new AppException(409, 'ASSIGNMENTS_CHANGED');
   }
-  for (const a of diff.add) {
+  // A disabled user gets no weekly rows, like branch_booking_defaults_apply (S16-04 review).
+  const { rows: statusRows } = await tx.execute<{ status: string }>(
+    sql`SELECT status FROM users WHERE id = ${userId}::uuid`,
+  );
+  const skipWeekly = statusRows[0]?.status === 'disabled';
+  for (const a of skipWeekly ? [] : diff.add) {
     if (a.branchId !== null) {
       await tx.execute(
         sql`SELECT public.staff_weekly_schedule_apply(${a.branchId}::uuid, ${userId}::uuid)`,
