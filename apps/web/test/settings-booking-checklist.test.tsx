@@ -124,14 +124,20 @@ describe('booking setup checklist', () => {
       return undefined;
     });
     renderScreen(<BookingSettingsPage />);
-    expect(await screen.findByText(messages[0]!)).toBeTruthy();
+    const checklist = (await screen.findByRole('heading', { name: title })).closest<HTMLElement>(
+      '[data-slot="card"]',
+    )!;
+    expect(await within(checklist).findByText(messages[0]!)).toBeTruthy();
     for (const id of ['services', 'resources', 'hours', 'skills']) {
       expect(document.getElementById(`booking-setup-${id}`)?.getAttribute('tabindex')).toBe('-1');
     }
     fireEvent.change(screen.getByRole('combobox', { name: 'Cơ sở đang cấu hình' }), {
       target: { value: uid(3) },
     });
-    expect(await screen.findByText(messages[1]!)).toBeTruthy();
+    const updatedChecklist = (
+      await screen.findByRole('heading', { name: title })
+    ).closest<HTMLElement>('[data-slot="card"]')!;
+    expect(await within(updatedChecklist).findByText(messages[1]!)).toBeTruthy();
     expect(screen.queryByText(messages[0]!)).toBeNull();
     expect(calls.some((call) => call.path === path(uid(3)) && call.method === 'GET')).toBe(true);
   });

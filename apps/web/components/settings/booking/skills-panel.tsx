@@ -24,7 +24,10 @@ import {
 type Staff = components['schemas']['StaffSkillsEntryDto'];
 type Service = components['schemas']['BookingServiceDto'];
 
-export function SkillsPanel({ branchId }: Readonly<{ branchId: string }>) {
+export function SkillsPanel({
+  branchId,
+  showTitle = true,
+}: Readonly<{ branchId: string; showTitle?: boolean }>) {
   const t = useTranslations('settings.booking.skills');
   const booking = useTranslations('settings.booking');
   const staff = useStaffSkills(branchId);
@@ -37,10 +40,13 @@ export function SkillsPanel({ branchId }: Readonly<{ branchId: string }>) {
   const error = staff.error ?? services.error;
   return (
     <Card>
-      <CardHeader>
-        <CardTitle as="h2">{t('title')}</CardTitle>
-      </CardHeader>
-      <CardContent>
+      {showTitle ? (
+        <CardHeader>
+          <CardTitle as="h2">{t('title')}</CardTitle>
+        </CardHeader>
+      ) : null}
+      <CardContent className="flex min-w-0 flex-col gap-4">
+        <p className="text-sm text-ink-muted">{t('hint')}</p>
         {staff.isError || services.isError ? (
           <Notice tone="danger" live>
             <p>{booking(`errors.${bookingErrorKey(error)}`)}</p>
@@ -57,7 +63,7 @@ export function SkillsPanel({ branchId }: Readonly<{ branchId: string }>) {
             <Skeleton className="h-32" />
           </div>
         ) : staff.data.length === 0 ? (
-          <EmptyState as="h3" title={t('title')} description={t('empty')} />
+          <p className="py-6 text-sm text-ink-muted">{t('empty')}</p>
         ) : (
           <ul className="flex min-w-0 flex-col gap-3">
             {staff.data.map((person) => (

@@ -121,7 +121,7 @@ describe('booking services list', () => {
     await screen.findByText(a.name);
     expect(gets(calls)).toHaveLength(1);
     expect(gets(calls)[0]!.search).toBe('?includeArchived=true');
-    expect(screen.getByRole('heading', { level: 2, name: 'Dịch vụ (2/300)' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 3, name: 'Dịch vụ (2/300)' })).toBeTruthy();
     expect(screen.getByText(b.name)).toBeTruthy();
     expect(screen.queryByText(c.name)).toBeNull();
     expect(within(row(a.name)).getByText('350.000đ')).toBeTruthy();
@@ -170,7 +170,7 @@ describe('booking services list', () => {
     });
     expect(patches(calls)[0]!.body).toEqual({ version: 3, status: 'archived' });
     expect(gets(calls)).toHaveLength(2);
-    expect(screen.getByRole('heading', { level: 2, name: 'Dịch vụ (1/300)' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 3, name: 'Dịch vụ (1/300)' })).toBeTruthy();
     expect(await screen.findByText('Đã lưu')).toBeTruthy();
     expect(
       client.getQueryState(['settings', 'booking', 'branch-services', uid(2)])?.isInvalidated,
@@ -224,7 +224,7 @@ describe('booking services list', () => {
   it('shows an empty state for an empty list', async () => {
     setup({ items: [] });
     expect(await screen.findByText('Chưa có dịch vụ nào.')).toBeTruthy();
-    expect(screen.getByRole('heading', { level: 2, name: 'Dịch vụ (0/300)' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 3, name: 'Dịch vụ (0/300)' })).toBeTruthy();
   });
 
   it('shows a forbidden notice and retries loading', async () => {
@@ -233,7 +233,7 @@ describe('booking services list', () => {
     expect(screen.queryByText('Chưa có dịch vụ nào.')).toBeNull();
     const before = gets(calls).length;
     const servicesCard = screen
-      .getByRole('heading', { level: 2, name: /^Dịch vụ \(/ })
+      .getByRole('heading', { level: 3, name: /^Dịch vụ \(/ })
       .closest<HTMLElement>('[data-slot="card"]')!;
     fireEvent.click(within(servicesCard).getByRole('button', { name: 'Thử lại' }));
     await waitFor(() => expect(gets(calls)).toHaveLength(before + 1));

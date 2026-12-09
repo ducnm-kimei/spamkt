@@ -35,6 +35,7 @@ const manager = {
   },
 };
 const title = 'Cho khách đặt lịch trực tuyến';
+const stepTitle = 'Bật nhận lịch';
 const consentLabel = 'Phiên bản văn bản đồng ý';
 const consentRequired = 'Cần nhập phiên bản văn bản đồng ý trước khi bật.';
 const versionInvalid = 'Chỉ chữ, số, . _ - và tối đa 40 ký tự.';
@@ -82,6 +83,8 @@ function setup({
       if (call.method === 'PATCH') current = { ...current, ...call.body } as Booking;
       return json(current);
     }
+    if (call.path.endsWith('/booking-settings/checklist'))
+      return json({ branchId: call.path.split('/')[2], items: [] });
     if (/\/booking-settings$/.test(call.path))
       return json({
         branchId: uid(2),
@@ -100,7 +103,11 @@ function setup({
   return calls;
 }
 const patches = (calls: Call[]) => calls.filter((c) => c.method === 'PATCH');
-const toggle = () => screen.findByRole('switch', { name: title });
+const toggle = async () => {
+  const control = await screen.findByRole<HTMLButtonElement>('switch', { name: title });
+  await waitFor(() => expect(control.disabled).toBe(false));
+  return control;
+};
 const changeVersion = (value: string) =>
   fireEvent.change(screen.getByLabelText(consentLabel), { target: { value } });
 const saveVersion = () => fireEvent.click(screen.getByRole('button', { name: 'Lưu phiên bản' }));
@@ -274,8 +281,8 @@ describe('public booking toggle', () => {
 
   it('does not mount the card or call the tenant endpoint for a branch manager', async () => {
     const calls = setup({ me: manager });
-    await screen.findByRole('heading', { name: 'Giờ mở cửa (giờ Việt Nam)' });
-    expect(screen.queryByRole('heading', { name: title })).toBeNull();
+    await screen.findByRole('heading', { name: 'Giờ mở cửa' });
+    expect(screen.queryByRole('heading', { name: stepTitle })).toBeNull();
     expect(screen.queryByRole('switch', { name: title })).toBeNull();
     expect(calls.filter((c) => c.path === '/tenant/booking')).toHaveLength(0);
   });
@@ -283,7 +290,7 @@ describe('public booking toggle', () => {
   it('shows the card for a custom role with all-scope booking permission', async () => {
     setup({ me: { ...manager, permissions: { 'booking.settings': all } } });
     expect(await toggle()).toBeTruthy();
-    expect(screen.getByRole('heading', { name: title, level: 2 })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: stepTitle, level: 2 })).toBeTruthy();
   });
 
   it('retries a failed tenant booking load', async () => {
@@ -296,9 +303,7 @@ describe('public booking toggle', () => {
       },
     });
     await screen.findByText('Có lỗi xảy ra. Hãy thử lại.');
-    const card = screen
-      .getByRole('heading', { name: title })
-      .closest<HTMLElement>('[data-slot="card"]')!;
+    const card = screen.getByRole('region', { name: stepTitle });
     fireEvent.click(within(card).getByRole('button', { name: 'Thử lại' }));
     await toggle();
     expect(calls.filter((c) => c.path === '/tenant/booking')).toHaveLength(2);
