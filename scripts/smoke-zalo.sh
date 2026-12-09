@@ -70,7 +70,7 @@ esac
 log() { printf 'smoke-zalo: %s\n' "$*"; }
 fail() { code=$1; shift; printf 'smoke-zalo: FAILED (exit %s): %s\n' "$code" "$*" >&2; exit "$code"; }
 
-# Which stack (owner decision 08/12/2026): `runtime` (default) runs api, worker, web and customer-web
+# Which stack (owner decision 08/12/2026): `runtime` runs api, worker, web and customer-web
 # from their built production images (compose.e2e-runtime.yaml: compiled code, `next start`, no
 # watchers, NODE_ENV=development for the dev keys); `dev` runs the dev images with --watch / `next dev`
 # as before. The gateway keeps its dev image (fake SDK) either way; the e2e recording worker runs on the
@@ -80,7 +80,10 @@ fail() { code=$1; shift; printf 'smoke-zalo: FAILED (exit %s): %s\n' "$code" "$*
 # project keeps running the runtime images: the next `make up` brings the dev images back.
 STACK_FILES=${COMPOSE_FILE:-$(sed -n 's/^COMPOSE_FILE=//p' .env 2>/dev/null | tail -n 1)}
 STACK_FILES=${STACK_FILES:-compose.yaml}
-SMOKE_STACK=${SMOKE_STACK:-runtime}
+# Default (owner decision 09/12/2026, docs/plan/workflow/resource-diet.md): the plain smoke (the sprint gate's E2E step)
+# on the built images; --e2e (Playwright, verify.sh per PR) stays on the dev stack until its specs are green on the runtime
+# stack (PR #1580: 3 of 10 red there, under load); SMOKE_STACK=runtime opts in.
+if [ -n "$E2E" ]; then SMOKE_STACK=${SMOKE_STACK:-dev}; else SMOKE_STACK=${SMOKE_STACK:-runtime}; fi
 case "$SMOKE_STACK" in
   runtime) STACK_FILES="$STACK_FILES:compose.e2e-runtime.yaml"; WORKER_SRC=worker-src ;;
   dev) WORKER_SRC=worker ;;

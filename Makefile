@@ -1,6 +1,18 @@
 # Every command runs inside Docker; the host only needs Docker (OrbStack on macOS).
 SHELL := /bin/sh
 COMPOSE ?= docker compose
+# CPU caps for compose.yaml (owner decision 09/12/2026, docs/plan/workflow/resource-diet.md): tools at most 6 CPUs, web and
+# customer-web (`next dev`) at most 3, never above the Docker engine's CPU count (Docker refuses the container then).
+# Node 24 reads the cgroup quota (os.availableParallelism), so Vitest sizes its workers to it. 0 = no cap.
+ENGINE_CPUS := $(shell docker info --format '{{.NCPU}}' 2>/dev/null || echo 0)
+cpu_cap = $(shell n=$(ENGINE_CPUS); [ "$${n:-0}" -gt 0 ] 2>/dev/null && { [ "$$n" -lt $(1) ] && echo $$n || echo $(1); } || echo 0)
+ifeq ($(origin TOOLS_CPUS),undefined)
+TOOLS_CPUS := $(call cpu_cap,6)
+endif
+ifeq ($(origin WEB_CPUS),undefined)
+WEB_CPUS := $(call cpu_cap,3)
+endif
+export TOOLS_CPUS WEB_CPUS
 # The tools image is rebuilt (layer-cached) on every run; CI prebuilds it with Buildx and sets TOOLS_BUILD= .
 TOOLS_BUILD ?= --build
 TOOLS   := $(COMPOSE) run --rm $(TOOLS_BUILD) tools
@@ -27,7 +39,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (the sprint tier of local CI) runs at once. Phase tests (make test-paths) and the PR/task tiers do not take it (16/11/2026). Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull workflow-stable-fallback ntfy-listen ntfy-listen-bg ntfy-listen-stop cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull workflow-stable-fallback ntfy-listen ntfy-listen-bg ntfy-listen-stop cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 .PHONY: customer-web-test
 
@@ -156,6 +168,10 @@ sprint-gate: ## Heavy level: make sprint-gate S=S3 [MODE=normal|parallel] (whole
 	@test -n "$(S)" || { echo "usage: make sprint-gate S=S3 [MODE=normal|parallel]"; exit 2; }
 	bash scripts/workflow-stable/sprint-gate-run.sh $(S) $(or $(MODE),normal)
 
+sprint-clean: ## End-of-sprint Docker cleanup of the sprint's lane stacks (the green sprint gate runs it): make sprint-clean S=S10 [ARGS=--dry-run]
+	@test -n "$(S)" || { echo "usage: make sprint-clean S=S10 [ARGS=--dry-run]"; exit 2; }
+	@bash scripts/workflow-stable/sprint-clean.sh $(S) $(ARGS)
+
 # Phase check (cook2 verify.sh): only the given test paths, no test-sql, no test-migrate-gate. The whole
 # suite (make test) runs once per task at the task gate. Usage: make test-paths P="apps/api/test/push/ apps/api/test/rbac/"
 test-paths: test-db ## Vitest on the given paths only (P="..."); the phase check, not the task gate
@@ -255,6 +271,7 @@ hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the
 	bash scripts/workflow-stable/leader-tick.test.sh
 	bash scripts/workflow-stable/opencode.test.sh
 	bash scripts/cpuset-guard.test.sh
+	bash scripts/cook-medium.test.sh
 	bash scripts/cook2-result.test.sh
 
 fmt: ## Prettier on maintained code and config
@@ -330,6 +347,33 @@ seed: ## DEV ONLY: SEED_ALLOW=dev make seed -> demo tenant at http://demo.spa.lo
 	@test "$(SEED_ALLOW)" = dev || { echo "make seed: DEV ONLY; run SEED_ALLOW=dev make seed" >&2; exit 2; }
 	$(COMPOSE) run --rm $(TOOLS_BUILD) -e SEED_ALLOW=dev seed
 	$(RUN_MIGRATOR) '$(MIGRATOR_PSQL) -f apps/api/db/dev/seed-domains.sql'
+
+# `make preview` (owner decision 09/12/2026, resource-diet.md): ONE fixed stack, project spa-preview, for the owner to look
+# at this checkout by hand on the BUILT images (compose.e2e-runtime.yaml: `next build` inside the image build, then
+# `next start`; no `next dev`, no source mounts). http://<tenant>.spa.localhost:$(PREVIEW_PORT). Database, Redis and object
+# storage get random host ports, so it runs beside the dev stack. Demo data once: make preview-admin ARGS="create
+# --email ... --name ..." then make preview-seed (as make platform-admin / make seed, README). Volumes survive
+# preview-down; preview-clean removes them.
+PREVIEW_PORT ?= 8088
+PREVIEW_ENV = COMPOSE_PROJECT_NAME=spa-preview COMPOSE_FILE=compose.yaml:compose.e2e-runtime.yaml HTTP_HOST_PORT=$(PREVIEW_PORT) \
+	POSTGRES_HOST_PORT=0 REDIS_HOST_PORT=0 S3_HOST_PORT=0 ZALO_HOST_PORT=0
+
+preview: ## Build the runtime images of this checkout and start the fixed preview stack (http://demo.spa.localhost:$(PREVIEW_PORT)), then migrate
+	$(PREVIEW_ENV) $(COMPOSE) up -d --build --wait
+	$(PREVIEW_ENV) $(MAKE) --no-print-directory migrate
+	@echo "preview: http://demo.spa.localhost:$(PREVIEW_PORT)  (demo data: make preview-admin ARGS=..., make preview-seed; stop: make preview-down)"
+
+preview-admin: ## Super Admin on the preview stack (as make platform-admin): make preview-admin ARGS="create --email ... --name ..."
+	$(PREVIEW_ENV) $(MAKE) --no-print-directory platform-admin ARGS="$(ARGS)"
+
+preview-seed: ## DEV demo data on the preview stack (as SEED_ALLOW=dev make seed)
+	$(PREVIEW_ENV) $(MAKE) --no-print-directory seed SEED_ALLOW=dev
+
+preview-down: ## Stop the preview stack, keep its volumes and images
+	$(PREVIEW_ENV) $(COMPOSE) down --remove-orphans
+
+preview-clean: ## Remove the preview stack with its volumes and images
+	$(PREVIEW_ENV) $(COMPOSE) down -v --rmi local --remove-orphans
 
 ui-shots: ## Capture product/demo comparisons locally (ARGS="--routes login"); requires up, migrate and seed
 	$(NEED_PROJECT)

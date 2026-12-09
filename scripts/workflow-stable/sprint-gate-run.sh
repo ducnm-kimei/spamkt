@@ -16,6 +16,11 @@
 #            <main>/.cook2/prep/<sprint>) keep running: they only read code and plan. Only this repo is touched.
 #            The two test lanes take effect once scripts/cook-local-ci.sh on origin/dev has COOK_CI_PARALLEL (the gate
 #            reads it from there); before that "parallel" only pauses the other runners.
+# Test lanes (owner decision 09/12/2026, docs/plan/workflow/resource-diet.md, as workshopman-crm #3442): parallel mode
+#            still pauses the other runners, but the test step runs as ONE lane by default (cpuset-guard in its normal
+#            split); COOK_CI_TEST_LANES=2 brings the two lanes above back (COOK_CI_PARALLEL=1). The first sprint gate
+#            after the change records its duration: up to 30 min keeps one lane, longer goes back to two.
+# Green gate (both modes): scripts/workflow-stable/sprint-clean.sh <sprint> drops the sprint's leftover lane stacks.
 # Exit code: the one of sprint-gate.sh (0 green, 1 red: the sprint stays open, 2 infra, 3 green but the red mark stays).
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -27,7 +32,9 @@ MODE=${2:?mode: parallel | normal}
 SELF=$(cook_upper "${3:-${COOK2_SELF:-}}")
 [[ "$SPRINT" =~ ^S[0-9]+$ ]] || { echo "sprint-gate-run: sprint must look like S6, got '$SPRINT'" >&2; exit 2; }
 case "$MODE" in normal|parallel) ;; *) echo "sprint-gate-run: mode must be parallel|normal" >&2; exit 2 ;; esac
-[ "$MODE" = normal ] && exec bash "$HERE/sprint-gate.sh" "$SPRINT"
+clean_if_green() { [ "$1" = 0 ] && bash "$HERE/sprint-clean.sh" "$SPRINT"; return 0; }
+if [ "$MODE" = normal ]; then bash "$HERE/sprint-gate.sh" "$SPRINT"; rc=$?; clean_if_green "$rc"; exit "$rc"; fi
+case "${COOK_CI_TEST_LANES:-1}" in 2) PAR=1 ;; *) PAR= ;; esac
 
 MAIN=$(cook_main); [ -n "$MAIN" ] || exit 2
 SELFT=$(cook2_target_of "$(git rev-parse --show-toplevel 2>/dev/null || true)")
@@ -122,12 +129,12 @@ stop_gate() { [ -n "$GATE_PID" ] && { kill -TERM -- "-$GATE_PID" 2>/dev/null || 
 trap 'stop_gate 143' TERM
 trap 'stop_gate 130' INT
 n=$(grep -c . "$RESUME" 2>/dev/null || true); n=${n:-0}
-echo "sprint-gate-run: parallel mode, pausing $n other cook2 runner(s) of this repo, then sprint gate $SPRINT (COOK_CI_PARALLEL=1)"
+echo "sprint-gate-run: parallel mode, pausing $n other cook2 runner(s) of this repo, then sprint gate $SPRINT (test lanes: ${PAR:+2}${PAR:-1})"
 while IFS=$'\t' read -r pid t _ _; do pause_one "$pid" "$t"; done < "$RESUME"
 
 # In the background and waited for: a trapped signal interrupts `wait` at once (not a foreground command).
-if command -v setsid >/dev/null 2>&1; then COOK_CI_PARALLEL=1 setsid bash "$HERE/sprint-gate.sh" "$SPRINT" &
-else COOK_CI_PARALLEL=1 bash "$HERE/sprint-gate.sh" "$SPRINT" & fi
+if command -v setsid >/dev/null 2>&1; then COOK_CI_PARALLEL=$PAR setsid bash "$HERE/sprint-gate.sh" "$SPRINT" &
+else COOK_CI_PARALLEL=$PAR bash "$HERE/sprint-gate.sh" "$SPRINT" & fi
 GATE_PID=$!
 wait "$GATE_PID"; rc=$?
 GATE_PID=""
@@ -135,5 +142,7 @@ GATE_PID=""
 resume_all
 trap - EXIT INT TERM
 rm -f "$RESUME"
+# After resume_all, so a resumed lane of this sprint is running again and sprint-clean.sh keeps its stack.
+clean_if_green "$rc"
 echo "sprint-gate-run: sprint gate $SPRINT exit $rc; $n paused runner(s) resumed."
 exit $rc
