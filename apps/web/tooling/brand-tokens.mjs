@@ -57,14 +57,25 @@ const OKLCH = /^oklch\(\s*([\d.]+)(%?)\s+([\d.]+)\s+([\d.]+)(?:deg)?\s*\)$/;
 export function tokenRgb(css, name, scheme) {
   // Comments could hold braces or a commented-out declaration; neither may affect the result.
   const block = SCHEME_BLOCKS[scheme](css.replace(/\/\*[\s\S]*?\*\//g, '')) ?? '';
+  return tokenRgbFromBlock(block, name, `${scheme}`);
+}
+
+/**
+ * Parses `--color-<name>` from a CSS block body and converts it to sRGB bytes.
+ * @param {string} block
+ * @param {string} name
+ * @param {string} label used in error messages
+ * @returns {[number, number, number]}
+ */
+function tokenRgbFromBlock(block, name, label) {
   const declared = new RegExp(String.raw`--color-${name}\s*:\s*([^;}]+)`).exec(block)?.[1]?.trim();
   if (declared === undefined) {
-    throw new Error(`Colour token --color-${name} (${scheme}) not found in ${TOKEN_FILE}`);
+    throw new Error(`Colour token --color-${name} (${label}) not found in ${TOKEN_FILE}`);
   }
   const match = OKLCH.exec(declared);
   if (!match) {
     throw new Error(
-      `Colour token --color-${name} (${scheme}) = "${declared}" is not supported by ` +
+      `Colour token --color-${name} (${label}) = "${declared}" is not supported by ` +
         'tooling/brand-tokens.mjs: write it as oklch(L% C H) without alpha or none, or extend the parser',
     );
   }
@@ -80,9 +91,41 @@ export function tokenRgb(css, name, scheme) {
  * @param {'light' | 'dark'} scheme
  */
 export function tokenHex(css, name, scheme) {
-  return `#${tokenRgb(css, name, scheme)
-    .map((channel) => channel.toString(16).padStart(2, '0'))
-    .join('')}`;
+  return rgbHex(tokenRgb(css, name, scheme));
+}
+
+/** @param {[number, number, number]} rgb */
+function rgbHex(rgb) {
+  return `#${rgb.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
+ * Brand shade (`--color-brand`) of one tenant colour choice as sRGB hex, read from its own
+ * `:root[data-brand='<brand>']` block (light) and `:root[data-theme='dark'][data-brand='<brand>']`
+ * block (dark). Used at runtime for <meta name="theme-color"> by app/brand-colour.ts, so the values
+ * are generated here and never parsed in the browser.
+ * @param {string} css
+ * @param {string} brand a data-brand value from BRAND_COLORS other than the default pink
+ * @returns {{ light: string, dark: string }}
+ */
+export function brandShadeHex(css, brand) {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const escaped = brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const light = cssBlock(
+    plain,
+    new RegExp(String.raw`:root\[data-brand=['"]${escaped}['"]\]\s*\{`),
+  );
+  const dark = cssBlock(
+    plain,
+    new RegExp(String.raw`:root\[data-theme=['"]dark['"]\]\[data-brand=['"]${escaped}['"]\]\s*\{`),
+  );
+  if (light === undefined || dark === undefined) {
+    throw new Error(`brand ${brand}: missing data-brand block in ${TOKEN_FILE}`);
+  }
+  return {
+    light: rgbHex(tokenRgbFromBlock(light, 'brand', `${brand} (light)`)),
+    dark: rgbHex(tokenRgbFromBlock(dark, 'brand', `${brand} (dark)`)),
+  };
 }
 
 /**
@@ -110,3 +153,7 @@ function oklchToSrgb(lightness, chroma, hueDegrees) {
     encode(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
   ];
 }
+
+// Tenant colour choices with their own token block in app/globals.css (pink is the default and
+// needs none). Must match BRAND_COLORS in packages/shared; test/brand-colour.test.tsx checks it.
+export const BRAND_CHOICES = ['teal', 'emerald', 'blue', 'violet', 'red', 'amber', 'slate'];

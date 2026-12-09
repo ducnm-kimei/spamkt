@@ -1,12 +1,35 @@
 // @vitest-environment jsdom
-import type { BrandColor } from '@spamkt/shared';
+import { BRAND_COLORS, type BrandColor } from '@spamkt/shared';
 import { renderHook } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { brandColors, brandShadeByColour } from '../lib/generated/brand-colors';
+import { BRAND_CHOICES } from '../tooling/brand-tokens.mjs';
 import { useBrandColour } from '../lib/theme/brand-colour';
 
+const LIGHT = '(prefers-color-scheme: light)';
+const DARK = '(prefers-color-scheme: dark)';
+
+function themeColourTags(): { light: HTMLMetaElement; dark: HTMLMetaElement } {
+  const meta = (media: string) => {
+    const tag = document.querySelector<HTMLMetaElement>(
+      `meta[name="theme-color"][media="${media}"]`,
+    );
+    if (!tag) throw new Error(`missing theme-color tag for ${media}`);
+    return tag;
+  };
+  return { light: meta(LIGHT), dark: meta(DARK) };
+}
+
 describe('tenant brand colour', () => {
+  beforeEach(() => {
+    document.head.innerHTML =
+      `<meta name="theme-color" media="${LIGHT}" content="${brandColors.light.brand}">` +
+      `<meta name="theme-color" media="${DARK}" content="${brandColors.dark.brand}">`;
+  });
+
   afterEach(() => {
     delete document.documentElement.dataset.brand;
+    document.head.innerHTML = '';
   });
 
   it('sets data-brand while mounted and removes it on unmount', () => {
@@ -21,5 +44,25 @@ describe('tenant brand colour', () => {
     rerender({ brand: 'violet' });
     unmount();
     expect(document.documentElement.dataset.brand).toBeUndefined();
+  });
+
+  it('sets the theme-color tags to the chosen shade per scheme and restores pink on unmount', () => {
+    const { rerender, unmount } = renderHook(({ brand }) => useBrandColour(brand), {
+      initialProps: { brand: 'teal' as BrandColor | null },
+    });
+    expect(themeColourTags().light.content).toBe(brandShadeByColour.teal.light);
+    expect(themeColourTags().dark.content).toBe(brandShadeByColour.teal.dark);
+    rerender({ brand: 'pink' });
+    expect(themeColourTags().light.content).toBe(brandColors.light.brand);
+    expect(themeColourTags().dark.content).toBe(brandColors.dark.brand);
+    rerender({ brand: 'emerald' });
+    unmount();
+    expect(themeColourTags().light.content).toBe(brandColors.light.brand);
+    expect(themeColourTags().dark.content).toBe(brandColors.dark.brand);
+  });
+
+  it('generates a shade for every non-pink tenant colour, and no other', () => {
+    expect([...BRAND_CHOICES].sort()).toEqual(BRAND_COLORS.filter((c) => c !== 'pink').sort());
+    expect(Object.keys(brandShadeByColour).sort()).toEqual([...BRAND_CHOICES].sort());
   });
 });

@@ -429,6 +429,21 @@ describe('demo sidebar', () => {
     expect(await within(sidebar).findByText('Spa Mới')).toBeTruthy();
   });
 
+  it('marks <html> with the tenant brand colour and clears it when the shell leaves', async () => {
+    mockApi({
+      refresh: 200,
+      me: me([]),
+      extra: (path) =>
+        path === '/api/tenant'
+          ? json({ name: 'Spa Hoa Mai', settings: { loginOtp: 'off', brandColor: 'teal' } })
+          : undefined,
+    });
+    const { unmount } = renderShell();
+    await waitFor(() => expect(document.documentElement.dataset.brand).toBe('teal'));
+    unmount();
+    expect(document.documentElement.dataset.brand).toBeUndefined();
+  });
+
   it('keeps the shell and page available when the tenant request fails', async () => {
     const calls = mockApi({
       refresh: 200,
