@@ -66,6 +66,9 @@ body {
   position: sticky;
   top: 0;
   z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: calc(18px + env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 18px
     max(16px, env(safe-area-inset-left));
   background: var(--color-brand-soft);
@@ -75,6 +78,14 @@ body {
   margin: 0;
   font-size: 19px;
   font-weight: 700;
+}
+
+.khach-topbar-logo {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  object-fit: cover;
 }
 
 .khach-main {
@@ -136,6 +147,143 @@ body {
 .khach-tabbar a[aria-current='page'] {
   color: var(--color-brand);
   font-weight: 600;
+}
+
+.khach-hero {
+  display: grid;
+  gap: 12px;
+}
+
+.khach-hero p {
+  margin: 0;
+}
+
+.khach-hero-cover,
+.khach-hero-fallback {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-hero);
+}
+
+.khach-hero-cover {
+  height: auto;
+  object-fit: cover;
+}
+
+.khach-hero-fallback {
+  background: linear-gradient(135deg, var(--color-brand), var(--color-brand-deep));
+}
+
+.khach-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.khach-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 22px;
+  border: none;
+  border-radius: 999px;
+  background: var(--color-brand);
+  color: var(--color-on-brand);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.khach-section-title {
+  margin: 24px 0 12px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.khach-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.khach-chip {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-ink-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.khach-chip[aria-pressed='true'] {
+  border-color: var(--color-brand);
+  background: var(--color-brand-soft);
+  color: var(--color-brand-deep);
+  font-weight: 600;
+}
+
+.khach-list {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.khach-row {
+  padding: 16px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  box-shadow: 0 10px 30px var(--color-shadow);
+}
+
+.khach-row p {
+  margin: 0;
+}
+
+.khach-row p + p {
+  margin-top: 6px;
+  color: var(--color-ink-muted);
+}
+
+.khach-row .khach-row-price {
+  color: var(--color-brand-deep);
+  font-weight: 600;
+}
+
+.khach-skeleton {
+  display: grid;
+  gap: 12px;
+}
+
+.khach-skeleton-block {
+  height: 120px;
+  border-radius: var(--radius);
+  background: var(--color-brand-softer);
+  animation: khach-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+.khach-skeleton-block:last-child {
+  height: 44px;
+}
+
+@keyframes khach-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
 }
 
 :focus-visible {

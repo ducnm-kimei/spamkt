@@ -7,6 +7,25 @@
     "title": "App của spa chưa mở.",
     "body": "Vui lòng liên hệ trực tiếp spa."
   },
+  "home": {
+    "loading": "Đang tải nội dung spa",
+    "call": "Gọi spa",
+    "zalo": "Zalo spa",
+    "newTab": "(mở tab mới)",
+    "branches": "Cơ sở",
+    "services": "Dịch vụ",
+    "filterServices": "Lọc theo nhóm dịch vụ",
+    "all": "Tất cả",
+    "minutes": "{n} phút",
+    "priceFrom": "từ {price}",
+    "empty": "Spa chưa công bố cơ sở và dịch vụ."
+  },
+  "errors": {
+    "network": "Không kết nối được mạng. Kiểm tra kết nối rồi thử lại.",
+    "rateLimited": "Bạn đang mở quá nhanh. Vui lòng thử lại sau ít phút.",
+    "generic": "Không tải được nội dung của spa.",
+    "retry": "Thử lại"
+  },
   "tabs": {
     "home": "Trang chủ",
     "treatments": "Liệu trình",
