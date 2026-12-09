@@ -679,6 +679,7 @@ describe('route access metadata', () => {
           'PATCH /services/:id': 'permission:booking.settings',
           'PATCH /tenant/booking': 'permission:booking.settings',
           'POST /branches/:branchId/resources': 'permission:booking.settings',
+          'POST /branches/:branchId/resources/bulk': 'permission:booking.settings',
           'POST /branches/:branchId/shift-swaps': 'authenticated',
           'POST /branches/:branchId/shift-swaps/:id/approve': 'permission:shift.manage',
           'POST /branches/:branchId/shift-swaps/:id/cancel': 'authenticated',
