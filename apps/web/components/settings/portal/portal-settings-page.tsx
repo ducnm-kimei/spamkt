@@ -50,6 +50,7 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
   const settings = view?.settings;
   const key = query.isError ? portalErrorKey(query.error) : null;
   const isAll = me.permissions['portal.settings']?.all === true;
+  const empty = ![...(view?.branches ?? []), ...(view?.services ?? [])].some((r) => r.published);
   const handleError = (failure: unknown) => {
     // Reset drafts only after a conflict has reloaded the current server values.
     setError(failure);
@@ -66,11 +67,11 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
       toast({ title: t('copyFailed'), kind: 'error' });
     }
   };
-  const toggle = () => {
+  const toggle = (enabled: boolean) => {
     if (!settings || !isAll || save.isPending) return;
     setError(null);
     save.mutate(
-      { settings, patch: { enabled: !settings.enabled } },
+      { settings, patch: { enabled } },
       {
         onSuccess: () => {
           setConfirmEnable(false);
@@ -107,13 +108,11 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
                   aria-disabled={!isAll || save.isPending}
                   aria-busy={save.isPending || undefined}
                   onClick={() => {
-                    if (!isAll || save.isPending) return;
-                    if (
-                      !settings.enabled &&
-                      ![...view.branches, ...view.services].some((row) => row.published)
-                    )
+                    if (settings.enabled || !empty) toggle(!settings.enabled);
+                    else if (isAll && !save.isPending) {
+                      setError(null);
                       setConfirmEnable(true);
-                    else toggle();
+                    }
                   }}
                 >
                   {t(settings.enabled ? 'toggle.on' : 'toggle.off')}
@@ -149,7 +148,7 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
             confirmLabel={t('publication.enableAnyway')}
             pending={save.isPending}
             error={confirmEnable && error ? t(`errors.${portalErrorKey(error)}`) : null}
-            onConfirm={toggle}
+            onConfirm={() => toggle(true)}
             onClose={() => setConfirmEnable(false)}
           />
         </>

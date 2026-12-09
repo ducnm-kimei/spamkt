@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useState, type ComponentProps } from 'react';
+import { useId, useState, type ComponentProps } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -72,10 +72,11 @@ function BranchRow({
   const { toast } = useToast();
   const [draft, setDraft] = useState(() => branchDraft(row));
   const [error, setError] = useState<string | null>(null);
-  const refreshError = portalReloadError(save.error);
-  useEffect(() => {
+  const [version, setVersion] = useState(row.version);
+  if (version !== row.version) {
+    setVersion(row.version);
     setDraft(branchDraft(row));
-  }, [row, refreshError]);
+  }
   const invalidZalo = draft.zalo !== '' && (draft.zalo.length > 200 || !ZALO_URL.test(draft.zalo));
   const order = Number(draft.order);
   const invalidOrder = draft.order === '' || !Number.isInteger(order) || order < 0 || order > 9999;

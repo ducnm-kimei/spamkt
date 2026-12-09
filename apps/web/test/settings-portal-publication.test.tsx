@@ -124,6 +124,8 @@ function setup(
     phone?: string | null;
     auxiliaryError?: boolean;
     failure?: [number, string];
+    failures?: [number, string][];
+    initial?: PortalView;
     empty?: boolean;
     refreshed?: PortalView;
     refresh?: Promise<Response>;
@@ -133,7 +135,7 @@ function setup(
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let current: PortalView = options.empty
     ? { ...view, branches: [], services: [] }
-    : structuredClone(view);
+    : structuredClone(options.initial ?? view);
   let failed = false;
   const calls = mockApi((c: Call) => {
     if (c.path === '/me')
@@ -163,9 +165,10 @@ function setup(
         ? problem(403, 'PERMISSION_DENIED')
         : json({ items: [{ id: uid(10), description: 'Mô tả nội bộ' }] });
     if (c.method === 'PUT') {
-      if (options.failure) {
+      const failure = options.failures?.shift() ?? options.failure;
+      if (failure) {
         failed = true;
-        return problem(...options.failure);
+        return problem(...failure);
       }
       if (c.path.includes('/branches/'))
         current = {
@@ -402,17 +405,17 @@ describe('portal publication', () => {
     await screen.findByText('Đã lưu cơ sở');
     const serviceFields = within(await serviceRow());
     fireEvent.change(serviceFields.getByLabelText('Thứ tự'), { target: { value: String(order) } });
-    fireEvent.click(serviceFields.getByRole('button', { name: 'Sửa' }));
+    fireEvent.click(serviceFields.getByRole('checkbox'));
     const dialog = within(await screen.findByRole('dialog'));
     fireEvent.change(dialog.getByLabelText('Mô tả công khai'), {
       target: { value: 'Mô tả đã duyệt' },
     });
-    fireEvent.click(dialog.getByRole('button', { name: 'Lưu' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Lưu và công khai' }));
     await screen.findByText('Đã lưu dịch vụ');
     expect(puts(calls).map((c) => c.body.sortOrder)).toEqual([order, order]);
     expect(puts(calls)[1]?.body).toEqual({
       version: 5,
-      published: false,
+      published: true,
       publicDescription: 'Mô tả đã duyệt',
       sortOrder: order,
     });
@@ -460,4 +463,87 @@ describe('portal publication', () => {
       expect(calls.filter((c) => c.path === '/portal-settings').length).toBeGreaterThan(1);
     },
   );
+
+  it('keeps the typed first-publication text after a conflict reload', async () => {
+    const { calls } = setup({
+      failure: [409, 'VERSION_CONFLICT'],
+      refreshed: { ...view, services: [{ ...service, version: 7 }] },
+    });
+    fireEvent.click(within(await serviceRow()).getByRole('checkbox'));
+    const dialog = within(await screen.findByRole('dialog'));
+    const text = dialog.getByLabelText('Mô tả công khai') as HTMLTextAreaElement;
+    fireEvent.change(text, { target: { value: 'Nội dung khách xem' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Lưu và công khai' }));
+    await dialog.findByText('Cài đặt vừa được người khác đổi, tải lại');
+    await waitFor(() =>
+      expect(calls.filter((c) => c.path === '/portal-settings').length).toBeGreaterThan(1),
+    );
+    await waitFor(() => expect(text.disabled).toBe(false));
+    expect(text.value).toBe('Nội dung khách xem');
+    fireEvent.click(dialog.getByRole('button', { name: 'Lưu và công khai' }));
+    await waitFor(() => expect(puts(calls)).toHaveLength(2));
+    expect(puts(calls)[1]?.body).toMatchObject({
+      version: 7,
+      published: true,
+      publicDescription: 'Nội dung khách xem',
+    });
+  });
+
+  it('edits the description without sending the unsaved row draft', async () => {
+    const { calls } = setup({
+      initial: { ...view, services: [{ ...service, publicDescription: 'Cũ' }] },
+    });
+    const row = within(await serviceRow());
+    fireEvent.click(row.getByRole('checkbox'));
+    fireEvent.change(row.getByLabelText('Thứ tự'), { target: { value: '-1' } });
+    fireEvent.click(row.getByRole('button', { name: 'Sửa' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByLabelText('Mô tả công khai'), { target: { value: 'Mới' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Lưu' }));
+    await screen.findByText('Đã lưu dịch vụ');
+    expect(puts(calls)[0]?.body).toEqual({
+      version: 5,
+      published: false,
+      publicDescription: 'Mới',
+      sortOrder: 0,
+    });
+  });
+
+  it('keeps an unsaved service draft when another row is saved', async () => {
+    setup();
+    const services = within(await serviceRow());
+    fireEvent.change(services.getByLabelText('Thứ tự'), { target: { value: '3' } });
+    const branches = within(await branchRow());
+    fireEvent.click(branches.getByRole('checkbox'));
+    fireEvent.click(branches.getByRole('button', { name: 'Lưu' }));
+    await screen.findByText('Đã lưu cơ sở');
+    expect((within(await serviceRow()).getByLabelText('Thứ tự') as HTMLInputElement).value).toBe(
+      '3',
+    );
+  });
+
+  it('keeps typed values when the save after a conflict fails validation', async () => {
+    const { calls } = setup({
+      failures: [
+        [409, 'VERSION_CONFLICT'],
+        [422, 'INVALID_PHONE'],
+      ],
+      refreshed: { ...view, branches: [{ ...branch, version: 8 }] },
+    });
+    const row = within(await branchRow());
+    fireEvent.click(row.getByRole('checkbox'));
+    fireEvent.click(row.getByRole('button', { name: 'Lưu' }));
+    await row.findByText('Cài đặt vừa được người khác đổi, tải lại');
+    await waitFor(() =>
+      expect((row.getByRole('checkbox') as HTMLInputElement).checked).toBe(false),
+    );
+    await waitFor(() =>
+      expect((row.getByLabelText('SĐT công khai') as HTMLInputElement).disabled).toBe(false),
+    );
+    fireEvent.change(row.getByLabelText('SĐT công khai'), { target: { value: '0123' } });
+    fireEvent.click(row.getByRole('button', { name: 'Lưu' }));
+    await row.findByText('SĐT công khai không hợp lệ.');
+    expect(puts(calls)[1]?.body).toMatchObject({ version: 8, publicPhone: '0123' });
+    expect((row.getByLabelText('SĐT công khai') as HTMLInputElement).value).toBe('0123');
+  });
 });

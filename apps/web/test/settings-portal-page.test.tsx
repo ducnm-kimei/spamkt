@@ -225,6 +225,61 @@ describe('customer app settings page', () => {
     expect(screen.getAllByText(message)).toHaveLength(1);
   });
 
+  it('clears a stale error when the empty-publication confirmation opens again', async () => {
+    polyfillDialog();
+    mockApi((c) =>
+      c.path === '/me'
+        ? json(owner)
+        : c.path === '/channel-accounts'
+          ? json({ items: [], nextCursor: null })
+          : c.path === '/portal-settings'
+            ? c.method === 'PUT'
+              ? problem(500, 'INTERNAL_ERROR')
+              : json(view)
+            : undefined,
+    );
+    renderScreen(<PortalSettingsPage />);
+    fireEvent.click(await screen.findByRole('switch'));
+    const dialog = await screen.findByRole('dialog', { name: 'Trang của khách sẽ trống' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Vẫn bật' }));
+    const message = 'Không tải hoặc lưu được cài đặt. Vui lòng thử lại.';
+    await within(dialog).findByText(message);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+    fireEvent.click(screen.getByRole('switch'));
+    const reopened = await screen.findByRole('dialog', { name: 'Trang của khách sẽ trống' });
+    expect(within(reopened).queryByText(message)).toBeNull();
+  });
+
+  it('always enables from the confirmation even after a conflict reload enabled the app', async () => {
+    polyfillDialog();
+    let conflicted = false;
+    const calls = mockApi((c) => {
+      if (c.path === '/me') return json(owner);
+      if (c.path === '/channel-accounts') return json({ items: [], nextCursor: null });
+      if (c.path !== '/portal-settings') return undefined;
+      if (c.method === 'PUT') {
+        conflicted = true;
+        return problem(409, 'VERSION_CONFLICT');
+      }
+      return json(
+        conflicted ? { ...view, settings: { ...view.settings, enabled: true, version: 4 } } : view,
+      );
+    });
+    renderScreen(<PortalSettingsPage />);
+    fireEvent.click(await screen.findByRole('switch'));
+    const dialog = await screen.findByRole('dialog', { name: 'Trang của khách sẽ trống' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Vẫn bật' }));
+    await waitFor(() =>
+      expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true'),
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Vẫn bật' }));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(2));
+    expect(calls.filter((c) => c.method === 'PUT')[1]?.body).toMatchObject({
+      version: 4,
+      enabled: true,
+    });
+  });
+
   it('asks before enabling an empty publication and permits cancel or confirmation', async () => {
     polyfillDialog();
     const calls = mockApi((c) =>

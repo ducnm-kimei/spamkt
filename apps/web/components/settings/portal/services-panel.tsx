@@ -91,11 +91,11 @@ function ServiceEditor({
   const [description, setDescription] = useState('');
   const [error, setError] = useState<string | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
-  const refreshError = portalReloadError(save.error);
-  useEffect(() => {
+  const [version, setVersion] = useState(row.version);
+  if (version !== row.version) {
+    setVersion(row.version);
     setDraft(serviceDraft(row));
-    setDescription(row.publicDescription ?? '');
-  }, [row, refreshError]);
+  }
   useEffect(() => {
     if (first === null && !save.isPending) trigger.current?.focus();
   }, [first, save.isPending]);
@@ -114,16 +114,19 @@ function ServiceEditor({
     );
     setFirst(publish);
   };
+  // The "Sửa" dialog keeps the saved row state; only first publication uses the draft.
+  const dialogBlocked = (invalidOrder && first !== false) || description.length > 1000;
   const submit = async (fromDialog: boolean) => {
-    if (save.isPending || invalidOrder || (fromDialog && description.length > 1000)) return;
+    const keep = fromDialog && first === false;
+    if (save.isPending || (fromDialog ? dialogBlocked : invalidOrder)) return;
     setError(null);
     try {
       await save.mutateAsync({
         serviceId: row.serviceId,
         version: row.version,
-        published: fromDialog && first ? true : draft.published,
+        published: keep ? row.published : fromDialog || draft.published,
         publicDescription: fromDialog ? description : row.publicDescription,
-        sortOrder: order,
+        sortOrder: keep ? row.sortOrder : order,
       });
       setFirst(null);
       toast({ title: t('saved') });
@@ -184,10 +187,7 @@ function ServiceEditor({
             <Button variant="outline" onClick={close}>
               {dialog('cancel')}
             </Button>
-            <Button
-              disabled={save.isPending || invalidOrder || description.length > 1000}
-              onClick={() => void submit(true)}
-            >
+            <Button disabled={save.isPending || dialogBlocked} onClick={() => void submit(true)}>
               {dialog(first ? 'saveAndPublish' : 'save')}
             </Button>
           </>
