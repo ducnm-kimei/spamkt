@@ -33,6 +33,14 @@ export type PublicHome =
 /** One published branch; the branches view is the public source of its contact, the home has none. */
 export type PublicBranch =
   paths['/portal/public/branches']['get']['responses'][200]['content']['application/json']['branches'][number];
+/** One published branch with its hours, closures of the next 30 days and services there. */
+export type PublicBranchDetail =
+  paths['/portal/public/branches/{id}']['get']['responses'][200]['content']['application/json'];
+
+/** '+842812345678' -> '02812345678' for display; any other number is shown unchanged. */
+export function nationalPhone(e164: string): string {
+  return e164.startsWith('+84') ? `0${e164.slice(3)}` : e164;
+}
 
 /** What every openapi-fetch call resolves to. */
 interface FetchResult<T> {
@@ -93,6 +101,7 @@ export async function call<T>(run: () => Promise<FetchResult<T>>): Promise<T> {
 export const PUBLIC_KEYS = {
   home: ['portal', 'public', 'home'] as const,
   branches: ['portal', 'public', 'branches'] as const,
+  branch: (id: string) => ['portal', 'public', 'branch', id] as const,
 };
 
 export function usePublicHome() {
@@ -102,12 +111,26 @@ export function usePublicHome() {
   });
 }
 
-/** The published branches with their contact; only the home with exactly one branch fetches it. */
+/** The published branches with their contact, fetched only while `enabled`. */
 export function usePublicBranches(enabled: boolean) {
   return useQuery({
     queryKey: PUBLIC_KEYS.branches,
     enabled,
     queryFn: () => call(() => portalClient().GET('/portal/public/branches')),
+  });
+}
+
+/** Every published branch with its contact (the branch list and the contact sheet). */
+export function useBranches() {
+  return usePublicBranches(true);
+}
+
+/** One published branch by a lower-case id; the id only travels in the path, never in a query. */
+export function useBranch(id: string) {
+  return useQuery({
+    queryKey: PUBLIC_KEYS.branch(id),
+    queryFn: () =>
+      call(() => portalClient().GET('/portal/public/branches/{id}', { params: { path: { id } } })),
   });
 }
 

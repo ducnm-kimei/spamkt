@@ -18,7 +18,47 @@
     "all": "Tất cả",
     "minutes": "{n} phút",
     "priceFrom": "từ {price}",
-    "empty": "Spa chưa công bố cơ sở và dịch vụ."
+    "empty": "Spa chưa công bố cơ sở và dịch vụ.",
+    "seeAll": "Xem"
+  },
+  "branch": {
+    "title": "Cơ sở",
+    "loading": "Đang tải thông tin cơ sở",
+    "empty": "Spa chưa công bố cơ sở nào.",
+    "back": "Quay lại danh sách cơ sở",
+    "address": "Địa chỉ",
+    "hours": "Giờ mở cửa",
+    "closures": "Ngày nghỉ sắp tới",
+    "servicesHere": "Dịch vụ tại cơ sở",
+    "notFound": "Không tìm thấy cơ sở này",
+    "call": "Gọi",
+    "zalo": "Nhắn Zalo"
+  },
+  "hours": {
+    "weekday": {
+      "1": "T2",
+      "2": "T3",
+      "3": "T4",
+      "4": "T5",
+      "5": "T6",
+      "6": "T7",
+      "7": "CN"
+    },
+    "closed": "Nghỉ",
+    "openNow": "Đang mở",
+    "closedNow": "Đã đóng"
+  },
+  "contact": {
+    "title": "Liên hệ spa",
+    "close": "Đóng",
+    "choose": "Bạn muốn liên hệ cơ sở nào?",
+    "call": "Gọi",
+    "zalo": "Mở Zalo",
+    "copy": "Sao chép liên hệ",
+    "copied": "Đã sao chép",
+    "copyFailed": "Không sao chép được. Hãy ghi lại: {text}",
+    "hint": "Nếu không mở được ứng dụng, hãy sao chép liên hệ.",
+    "none": "Spa chưa công bố liên hệ"
   },
   "errors": {
     "network": "Không kết nối được mạng. Kiểm tra kết nối rồi thử lại.",
