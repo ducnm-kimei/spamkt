@@ -10,7 +10,7 @@ import {
   type NoSlotReason,
 } from './booking-availability.ts';
 import { localDateTimeToUtcMs, localDayUtcRange, utcMsToLocal } from './booking-time.ts';
-import type { ShiftSegment, TimeOffWindow } from './shift-availability.ts';
+import type { ShiftSegment, TimeOffWindow, WeeklyScheduleSegment } from './shift-availability.ts';
 
 const DATE = '2026-11-16';
 const WD = utcMsToLocal(localDateTimeToUtcMs(DATE, 0)).isoWeekday;
@@ -577,6 +577,88 @@ describe('shift-aware availability', () => {
     ],
   ] as const)('%s', (_name, input, from, until, expected, userId) => {
     expect(isPerformerOnShift(input, userId, from, until)).toBe(expected);
+  });
+});
+
+describe('weekly schedule availability', () => {
+  const wk = (startsLocal: string, endsLocal: string, over = {}): WeeklyScheduleSegment => ({
+    userId: 'p1',
+    branchId: 'b1',
+    weekday: WD,
+    startsLocal,
+    endsLocal,
+    ...over,
+  });
+  const seg = (start: number, end: number, branchId = 'b1'): ShiftSegment => ({
+    userId: 'p1',
+    branchId,
+    startMs: start,
+    endMs: end,
+  });
+  const weekly = (over: Partial<AvailabilityInput> = {}) =>
+    base({
+      useShifts: true,
+      branchId: 'b1',
+      shifts: [],
+      timeOff: [],
+      weeklySchedule: [wk('09:00', '12:00')],
+      ...over,
+    });
+
+  it('limits slots to the weekly segment, including its cleanup boundary', () => {
+    const s = starts(weekly());
+    expect(s[0]).toBe(at(9));
+    expect(s.at(-1)).toBe(at(10, 45));
+  });
+
+  it('does not bridge a gap between two weekly segments', () => {
+    const s = starts(weekly({ weeklySchedule: [wk('09:00', '11:00'), wk('13:00', '15:00')] }));
+    expect(s.length).toBeGreaterThan(0);
+    expect(s.some((start) => start + 75 * MIN > at(11) && start < at(13))).toBe(false);
+  });
+
+  it('prefers an exception shift at the branch over the weekly schedule', () => {
+    const s = starts(weekly({ shifts: [seg(at(10), at(11, 15))] }));
+    expect(s).toEqual([at(10)]);
+  });
+
+  it('gives no slots when the exception shift is at another branch', () => {
+    expect(starts(weekly({ shifts: [seg(at(10), at(12), 'b2')] }))).toEqual([]);
+  });
+
+  it('subtracts approved half-day leave', () => {
+    const s = starts(
+      weekly({
+        weeklySchedule: [wk('09:00', '17:00')],
+        timeOff: [{ userId: 'p1', startMs: at(9), endMs: at(13), status: 'approved' }],
+      }),
+    );
+    expect(s[0]).toBe(at(13));
+  });
+
+  it('ignores weeklySchedule unless useShifts is true', () => {
+    expect(computeAvailableSlots(base({ weeklySchedule: [wk('09:00', '10:00')] }))).toEqual(
+      computeAvailableSlots(base()),
+    );
+  });
+
+  it('pins performers by the weekly schedule', () => {
+    const input = weekly();
+    expect(isPerformerOnShift(input, 'p1', at(9), at(10, 15))).toBe(true);
+    expect(isPerformerOnShift(input, 'p1', at(11), at(12, 15))).toBe(false);
+  });
+
+  it('explains no_shift when no weekly segment matches the weekday', () => {
+    const other = wk('09:00', '17:00', { weekday: (WD % 7) + 1 });
+    expect(explainNoSlots(weekly({ weeklySchedule: [other] }))).toBe('no_shift');
+  });
+
+  it('explains fully_booked when the weekly schedule is full of appointments', () => {
+    expect(
+      explainNoSlots(
+        weekly({ weeklySchedule: [wk('09:00', '17:00')], appointments: [appt(at(9), at(17))] }),
+      ),
+    ).toBe('fully_booked');
   });
 });
 
