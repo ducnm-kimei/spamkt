@@ -205,7 +205,11 @@ export function PublicHome() {
             {visibleGroups.map((group) =>
               group.services.map((service) => (
                 <li className="khach-row" key={service.id}>
-                  <p>{service.name}</p>
+                  <p>
+                    <Link className="khach-row-link" href={`/dich-vu/${service.id}`}>
+                      {service.name}
+                    </Link>
+                  </p>
                   <p>
                     {group.category !== null
                       ? `${group.category} · ${t('home.minutes', { n: service.durationMinutes })}`

@@ -84,23 +84,24 @@ describe('openState', () => {
   });
 
   it('ignores a closure on another date', () => {
-    expect(openState(rows, vn('10:00'), [{ date: '2026-12-08' }, { date: '2026-12-06' }])).toEqual(
-      { weekday: 1, open: true },
-    );
+    expect(openState(rows, vn('10:00'), [{ date: '2026-12-08' }, { date: '2026-12-06' }])).toEqual({
+      weekday: 1,
+      open: true,
+    });
   });
 
   it('matches the closure by the Vietnam date, not the UTC one', () => {
     // 02:30 UTC on 07/12 is 09:30 on 07/12 in Vietnam; 17:30 UTC on 07/12 is 00:30 on 08/12.
     const lateRows = [day(1, '09:00', '20:00'), day(2, '00:00', '23:59')];
-    expect(openState(lateRows, Date.parse('2026-12-07T02:30:00Z'), [{ date: '2026-12-07' }])).toEqual(
-      { weekday: 1, open: false },
-    );
-    expect(openState(lateRows, Date.parse('2026-12-07T17:30:00Z'), [{ date: '2026-12-07' }])).toEqual(
-      { weekday: 2, open: true },
-    );
-    expect(openState(lateRows, Date.parse('2026-12-07T17:30:00Z'), [{ date: '2026-12-08' }])).toEqual(
-      { weekday: 2, open: false },
-    );
+    expect(
+      openState(lateRows, Date.parse('2026-12-07T02:30:00Z'), [{ date: '2026-12-07' }]),
+    ).toEqual({ weekday: 1, open: false });
+    expect(
+      openState(lateRows, Date.parse('2026-12-07T17:30:00Z'), [{ date: '2026-12-07' }]),
+    ).toEqual({ weekday: 2, open: true });
+    expect(
+      openState(lateRows, Date.parse('2026-12-07T17:30:00Z'), [{ date: '2026-12-08' }]),
+    ).toEqual({ weekday: 2, open: false });
   });
 });
 

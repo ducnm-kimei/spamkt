@@ -197,7 +197,11 @@ function BranchContent({ branch }: Readonly<{ branch: PublicBranchDetail }>) {
           <ul className="khach-list">
             {branch.services.map((service) => (
               <li className="khach-row" key={service.id}>
-                <p>{service.name}</p>
+                <p>
+                  <Link className="khach-row-link" href={`/dich-vu/${service.id}`}>
+                    {service.name}
+                  </Link>
+                </p>
                 <p>
                   {service.category !== null
                     ? `${service.category} · ${t('home.minutes', { n: service.durationMinutes })}`

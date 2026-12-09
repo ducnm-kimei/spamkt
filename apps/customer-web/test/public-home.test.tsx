@@ -209,6 +209,18 @@ it('shows "từ …" only when the API returns a reference price', async () => {
   expect(screen.queryAllByText(/^từ /)).toHaveLength(1);
 });
 
+it('links each service row to its public page', async () => {
+  stubPortal(homeFixture());
+  renderHome();
+  const link = await screen.findByRole('link', { name: 'Trị nám Melasma' });
+  expect(link.getAttribute('href')).toBe(`/dich-vu/${uid(4)}`);
+  expect(link.closest('li')?.className).toBe('khach-row');
+  expect(screen.getByRole('link', { name: 'Làm sạch da sâu' }).getAttribute('href')).toBe(
+    `/dich-vu/${uid(3)}`,
+  );
+  expect(screen.queryByRole('link', { name: /Đặt lịch/ })).toBeNull();
+});
+
 it('filters services by category chip and restores them with "Tất cả"', async () => {
   const user = userEvent.setup();
   stubPortal(
