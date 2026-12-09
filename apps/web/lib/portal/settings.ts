@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  BRANCH_LIST_MAX_LIMIT,
   LOGO_CONTENT_TYPES,
   PORTAL_ERROR_CODES,
   PORTAL_SETTINGS_FIELDS,
@@ -10,6 +11,7 @@ import {
 } from '@spamkt/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, unwrap } from '@/lib/api/client';
+import type { operations } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, type Me } from '@/lib/auth/use-me';
 
@@ -19,6 +21,92 @@ export const PORTAL_KEYS = {
 };
 export type SettingsPatch = Partial<Omit<PortalSettingsBody, 'version'>>;
 export class AssetStorageError extends Error {}
+
+export function nationalPhone(e164: string | null): string {
+  return (e164 ?? '').replace(/^\+84/, '0');
+}
+
+export function foldVi(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/đ/g, 'd');
+}
+
+// A strict end assertion also rejects a trailing newline (unlike JavaScript's $).
+export const ZALO_URL = /^https:\/\/zalo\.me\/\S+(?![\s\S])/;
+export type PortalView =
+  operations['putPortalBranch']['responses'][200]['content']['application/json'];
+export type PortalBranchRow = PortalView['branches'][number];
+export type PortalServiceRow = PortalView['services'][number];
+type BranchBody = operations['putPortalBranch']['requestBody']['content']['application/json'];
+type ServiceBody = operations['putPortalService']['requestBody']['content']['application/json'];
+
+export const portalReloadError = (error: unknown): ApiError | null =>
+  error instanceof ApiError && (error.status === 409 || error.status === 404) ? error : null;
+
+export function useBranchPhones() {
+  const session = useAuthSession();
+  return useQuery({
+    queryKey: [...PORTAL_KEYS.all, 'branch-phones'],
+    retry: false,
+    queryFn: async () => {
+      const phones = new Map<string, string | null>();
+      let cursor: string | undefined;
+      for (let page = 0; page < 10; page += 1) {
+        const data = await unwrap(
+          session.api().GET('/branches', {
+            params: {
+              query: {
+                status: 'active',
+                limit: BRANCH_LIST_MAX_LIMIT,
+                ...(cursor ? { cursor } : {}),
+              },
+            },
+          }),
+        );
+        data.items.forEach((branch) => phones.set(branch.id, branch.phone));
+        if (!data.nextCursor) break;
+        cursor = data.nextCursor;
+      }
+      return phones;
+    },
+  });
+}
+
+function usePublicationMutation<T>(mutationFn: (variables: T) => Promise<PortalView>) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: (data) => client.setQueryData(PORTAL_KEYS.view, data),
+    onError: async (error) => {
+      if (portalReloadError(error)) await client.invalidateQueries({ queryKey: PORTAL_KEYS.view });
+    },
+  });
+}
+
+export function useUpdatePortalBranch() {
+  const session = useAuthSession();
+  return usePublicationMutation(({ branchId, ...body }: BranchBody & { branchId: string }) =>
+    unwrap(
+      session
+        .api()
+        .PUT('/portal-settings/branches/{branchId}', { params: { path: { branchId } }, body }),
+    ),
+  );
+}
+
+export function useUpdatePortalService() {
+  const session = useAuthSession();
+  return usePublicationMutation(({ serviceId, ...body }: ServiceBody & { serviceId: string }) =>
+    unwrap(
+      session
+        .api()
+        .PUT('/portal-settings/services/{serviceId}', { params: { path: { serviceId } }, body }),
+    ),
+  );
+}
 
 export function usePortalSettingsQuery(enabled: boolean) {
   const session = useAuthSession();
@@ -138,7 +226,9 @@ export function portalErrorKey(
   | 'assetInvalid'
   | 'notUploaded'
   | 'notSaved'
+  | 'phone'
   | 'generic' {
+  if (error instanceof ApiError && error.code === 'INVALID_PHONE') return 'phone';
   if (!(error instanceof ApiError)) return 'generic';
   if (error.code === PORTAL_ERROR_CODES.VERSION_CONFLICT) return 'conflict';
   if (

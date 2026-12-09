@@ -6,7 +6,16 @@ import { PortalSettingsPage } from '../components/settings/portal/portal-setting
 import { SettingsFrame } from '../components/settings/settings-frame';
 import { ME_QUERY_KEY, type Me } from '../lib/auth/use-me';
 import { brandColors } from '../lib/generated/brand-colors';
-import { json, managerMe, mockApi, ownerMe, problem, renderScreen } from './helpers/api-harness';
+import {
+  json,
+  managerMe,
+  mockApi,
+  ownerMe,
+  polyfillDialog,
+  problem,
+  renderScreen,
+  uid,
+} from './helpers/api-harness';
 
 const ALL = { all: true, branchIds: [], assigned: false, own: false };
 const owner: Me = {
@@ -88,7 +97,9 @@ describe('customer app settings page', () => {
     await screen.findByText('Đã sao chép liên kết');
     expect(writeText).toHaveBeenCalledWith(publicLink);
     expect(
-      calls.every((c) => ['/me', '/portal-settings', '/channel-accounts'].includes(c.path)),
+      calls.every((c) =>
+        ['/me', '/portal-settings', '/channel-accounts', '/branches', '/services'].includes(c.path),
+      ),
     ).toBe(true);
   });
 
@@ -148,6 +159,20 @@ describe('customer app settings page', () => {
   });
 
   it('saves the switch independently of a dirty brand draft', async () => {
+    const publishedView = {
+      ...view,
+      branches: [
+        {
+          branchId: uid(2),
+          name: 'Cơ sở Q1',
+          published: true,
+          publicPhoneE164: null,
+          zaloUrl: null,
+          sortOrder: 0,
+          version: 1,
+        },
+      ],
+    };
     const calls = mockApi((c) =>
       c.path === '/me'
         ? json(owner)
@@ -155,7 +180,7 @@ describe('customer app settings page', () => {
           ? json(
               c.method === 'PUT'
                 ? { ...view, settings: { ...view.settings, enabled: true, version: 4 } }
-                : view,
+                : publishedView,
             )
           : c.path === '/channel-accounts'
             ? json({ items: [], nextCursor: null })
@@ -172,6 +197,120 @@ describe('customer app settings page', () => {
         displayName: 'Spa Hoa Mai',
         version: 3,
       }),
+    );
+  });
+
+  it('shows a failed enable error only in the active surface', async () => {
+    polyfillDialog();
+    mockApi((c) =>
+      c.path === '/me'
+        ? json(owner)
+        : c.path === '/channel-accounts'
+          ? json({ items: [], nextCursor: null })
+          : c.path === '/portal-settings'
+            ? c.method === 'PUT'
+              ? problem(500, 'INTERNAL_ERROR')
+              : json(view)
+            : undefined,
+    );
+    renderScreen(<PortalSettingsPage />);
+    fireEvent.click(await screen.findByRole('switch'));
+    const dialog = await screen.findByRole('dialog', { name: 'Trang của khách sẽ trống' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Vẫn bật' }));
+    const message = 'Không tải hoặc lưu được cài đặt. Vui lòng thử lại.';
+    await within(dialog).findByText(message);
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+    expect(within(dialog).queryByText(message)).toBeNull();
+    expect(screen.getAllByText(message)).toHaveLength(1);
+  });
+
+  it('clears a stale error when the empty-publication confirmation opens again', async () => {
+    polyfillDialog();
+    mockApi((c) =>
+      c.path === '/me'
+        ? json(owner)
+        : c.path === '/channel-accounts'
+          ? json({ items: [], nextCursor: null })
+          : c.path === '/portal-settings'
+            ? c.method === 'PUT'
+              ? problem(500, 'INTERNAL_ERROR')
+              : json(view)
+            : undefined,
+    );
+    renderScreen(<PortalSettingsPage />);
+    fireEvent.click(await screen.findByRole('switch'));
+    const dialog = await screen.findByRole('dialog', { name: 'Trang của khách sẽ trống' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Vẫn bật' }));
+    const message = 'Không tải hoặc lưu được cài đặt. Vui lòng thử lại.';
+    await within(dialog).findByText(message);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+    fireEvent.click(screen.getByRole('switch'));
+    const reopened = await screen.findByRole('dialog', { name: 'Trang của khách sẽ trống' });
+    expect(within(reopened).queryByText(message)).toBeNull();
+  });
+
+  it('always enables from the confirmation even after a conflict reload enabled the app', async () => {
+    polyfillDialog();
+    let conflicted = false;
+    const calls = mockApi((c) => {
+      if (c.path === '/me') return json(owner);
+      if (c.path === '/channel-accounts') return json({ items: [], nextCursor: null });
+      if (c.path !== '/portal-settings') return undefined;
+      if (c.method === 'PUT') {
+        conflicted = true;
+        return problem(409, 'VERSION_CONFLICT');
+      }
+      return json(
+        conflicted ? { ...view, settings: { ...view.settings, enabled: true, version: 4 } } : view,
+      );
+    });
+    renderScreen(<PortalSettingsPage />);
+    fireEvent.click(await screen.findByRole('switch'));
+    const dialog = await screen.findByRole('dialog', { name: 'Trang của khách sẽ trống' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Vẫn bật' }));
+    await waitFor(() =>
+      expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true'),
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Vẫn bật' }));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(2));
+    expect(calls.filter((c) => c.method === 'PUT')[1]?.body).toMatchObject({
+      version: 4,
+      enabled: true,
+    });
+  });
+
+  it('asks before enabling an empty publication and permits cancel or confirmation', async () => {
+    polyfillDialog();
+    const calls = mockApi((c) =>
+      c.path === '/me'
+        ? json(owner)
+        : c.path === '/portal-settings'
+          ? json(
+              c.method === 'PUT'
+                ? { ...view, settings: { ...view.settings, enabled: true, version: 4 } }
+                : view,
+            )
+          : undefined,
+    );
+    renderScreen(<PortalSettingsPage />);
+    fireEvent.click(await screen.findByRole('switch'));
+    const dialog = await screen.findByRole('dialog', { name: 'Trang của khách sẽ trống' });
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Vẫn bật' }),
+    );
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'PUT')?.body).toMatchObject({
+        version: 3,
+        enabled: true,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true'),
     );
   });
 });

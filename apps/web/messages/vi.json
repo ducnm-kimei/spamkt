@@ -1350,6 +1350,51 @@
       "title": "App khách hàng",
       "description": "Bật app và thiết lập thương hiệu dành cho khách của spa.",
       "toggle": { "on": "Đang bật", "off": "Đang tắt" },
+      "publication": {
+        "branches": {
+          "title": "Cơ sở công khai",
+          "empty": "Chưa có cơ sở để công khai.",
+          "published": "Công khai",
+          "phone": "SĐT công khai",
+          "usePhone": "Dùng SĐT cơ sở",
+          "zalo": "Link Zalo",
+          "zaloInvalid": "Nhập link HTTPS zalo.me hợp lệ, tối đa 200 ký tự.",
+          "order": "Thứ tự",
+          "save": "Lưu",
+          "saved": "Đã lưu cơ sở",
+          "gone": "Cơ sở không còn"
+        },
+        "services": {
+          "title": "Dịch vụ công khai",
+          "empty": "Chưa có dịch vụ để công khai.",
+          "search": "Tìm dịch vụ",
+          "category": "Nhóm",
+          "published": "Công khai",
+          "hidden": "Ẩn",
+          "description": "Mô tả công khai",
+          "edit": "Sửa",
+          "order": "Thứ tự",
+          "save": "Lưu",
+          "saved": "Đã lưu dịch vụ",
+          "gone": "Dịch vụ không còn",
+          "readOnly": "Bạn chỉ có quyền xem dịch vụ. Cần quyền toàn spa để thay đổi."
+        },
+        "dialog": {
+          "title": "Mô tả công khai",
+          "hint": "Xem lại mô tả dành cho khách trước khi lưu và công khai.",
+          "saveAndPublish": "Lưu và công khai",
+          "save": "Lưu",
+          "cancel": "Hủy",
+          "count": "{count}/1000 ký tự"
+        },
+        "emptyTitle": "Trang của khách sẽ trống",
+        "emptyBody": "Chưa có cơ sở hay dịch vụ nào được công khai. Vẫn bật app?",
+        "enableAnyway": "Vẫn bật",
+        "errors": {
+          "phone": "SĐT công khai không hợp lệ.",
+          "order": "Nhập số nguyên từ 0 đến 9999."
+        }
+      },
       "link": "Link cho khách",
       "copy": "Sao chép",
       "copied": "Đã sao chép liên kết",
@@ -1410,6 +1455,7 @@
       },
       "errors": {
         "disabled": "Gói của spa chưa có App khách hàng.",
+        "phone": "SĐT công khai không hợp lệ.",
         "conflict": "Cài đặt vừa được người khác đổi, tải lại",
         "assetInvalid": "Ảnh không hợp lệ. Vui lòng chọn ảnh khác.",
         "notUploaded": "Không tải được ảnh. Vui lòng thử lại.",
