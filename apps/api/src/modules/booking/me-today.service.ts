@@ -112,9 +112,11 @@ export class MeTodayService {
         ? null
         : hasApprovedLeaveToday
           ? 'time_off'
-          : (await todayRepo.usesShifts(tx, userId))
-            ? 'no_shift'
-            : null;
+          : (await todayRepo.hasWeeklyToday(tx, userId, today))
+            ? null
+            : (await todayRepo.usesShifts(tx, userId))
+              ? 'no_shift'
+              : null;
       return { date: today, appointments, shifts, timeOff, offToday };
     });
   }

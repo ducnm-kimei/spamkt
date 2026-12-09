@@ -117,6 +117,21 @@ const addShift = (branchId: string, userId: string, timing: 'future' | 'past') =
           (((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 2 + time '09:00')
             AT TIME ZONE 'Asia/Ho_Chi_Minh'), ${userId})`),
   );
+const addWeeklySchedule = (branchId: string, userId: string, working: boolean) =>
+  withTenant(ta, async (tx) => {
+    const templateId = working ? uuidv7() : null;
+    if (templateId) {
+      await tx.execute(sql`INSERT INTO shift_templates (id, tenant_id, branch_id, name)
+        VALUES (${templateId}, ${ta}, ${branchId}, 'Weekly full day')`);
+      await tx.execute(sql`INSERT INTO shift_template_segments
+        (id, tenant_id, template_id, branch_id, position, starts_local, ends_local)
+        VALUES (${uuidv7()}, ${ta}, ${templateId}, ${branchId}, 1, '08:00', '20:00')`);
+    }
+    await tx.execute(sql`INSERT INTO staff_weekly_schedules
+      (id, tenant_id, branch_id, user_id, weekday, template_id)
+      SELECT gen_random_uuid(), ${ta}, ${branchId}, ${userId}, n, ${templateId}::uuid
+      FROM generate_series(1, 7) AS days(n)`);
+  });
 
 beforeAll(async () => {
   [ta, tb] = [await createTestTenant(), await createTestTenant()];
@@ -245,6 +260,34 @@ describe('GET /branches/:branchId/booking-settings/checklist', () => {
     const clear = await call('owner', checklistPath(branch));
     expect(clear.status, clear.text).toBe(200);
     expect(json(clear.text).items).toEqual([]);
+  });
+
+  it('does not list no_shift when an eligible performer has a weekly schedule', async () => {
+    const branch = await newBranch();
+    await configureBranch(branch, true);
+    const serviceId = await addService(branch);
+    const performerId = await addPerformer(branch, serviceId);
+    await addWeeklySchedule(branch, performerId, true);
+    const reply = await call('owner', checklistPath(branch));
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text).items).toEqual([]);
+  });
+
+  it('still lists no_shift when all weekly schedule days are empty', async () => {
+    const branch = await newBranch();
+    await configureBranch(branch, true);
+    const serviceId = await addService(branch);
+    const performerId = await addPerformer(branch, serviceId);
+    await addWeeklySchedule(branch, performerId, false);
+    const reply = await call('owner', checklistPath(branch));
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text).items).toEqual([
+      {
+        code: 'no_shift',
+        resourceKind: null,
+        services: [{ id: serviceId, name: expect.any(String) }],
+      },
+    ]);
   });
 
   it('reports an empty branch and excludes disabled, archived and inactive configuration', async () => {

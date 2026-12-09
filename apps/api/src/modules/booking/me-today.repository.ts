@@ -46,6 +46,19 @@ export async function timeOffOf(tx: Tx, userId: string, from: Date, to: Date) {
   ).rows;
 }
 
+export async function hasWeeklyToday(tx: Tx, userId: string, today: string): Promise<boolean> {
+  return (
+    await tx.execute<{ enabled: boolean }>(sql`SELECT EXISTS (
+      SELECT 1 FROM staff_weekly_schedules w JOIN branch_performers p
+        ON p.tenant_id=w.tenant_id AND p.branch_id=w.branch_id AND p.user_id=w.user_id
+      JOIN branch_booking_settings s ON s.tenant_id=p.tenant_id AND s.branch_id=p.branch_id
+      WHERE w.tenant_id=current_setting('app.tenant_id')::uuid AND w.user_id=${userId}::uuid
+        AND w.template_id IS NOT NULL AND w.weekday=extract(isodow FROM ${today}::date)
+        AND p.status='active' AND s.use_shifts
+    ) AS enabled`)
+  ).rows[0]!.enabled;
+}
+
 export async function usesShifts(tx: Tx, userId: string) {
   return (
     await tx.execute<{ enabled: boolean }>(sql`SELECT EXISTS (

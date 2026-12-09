@@ -41,11 +41,13 @@ export async function loadSetupInput(tx: Tx, branchId: string): Promise<BookingS
     sql`SELECT p.is_doctor AS "isDoctor",
         coalesce(array_agg(DISTINCT k.service_id::text ORDER BY k.service_id::text)
           FILTER (WHERE k.service_id IS NOT NULL), ARRAY[]::text[]) AS "serviceIds",
-        EXISTS (SELECT 1 FROM shifts sh
+        (EXISTS (SELECT 1 FROM shifts sh
           WHERE sh.tenant_id = p.tenant_id AND sh.branch_id = p.branch_id
             AND sh.user_id = p.user_id AND sh.ends_at > now()
             AND sh.starts_at < now() + make_interval(days => ${branch.maxAdvanceDays}::int))
-          AS "hasShift"
+          OR EXISTS (SELECT 1 FROM staff_weekly_schedules w
+            WHERE w.tenant_id = p.tenant_id AND w.branch_id = p.branch_id
+              AND w.user_id = p.user_id AND w.template_id IS NOT NULL)) AS "hasShift"
       FROM branch_performers p JOIN users u
         ON u.tenant_id = p.tenant_id AND u.id = p.user_id
       LEFT JOIN staff_skills k

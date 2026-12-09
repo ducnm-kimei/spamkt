@@ -65,7 +65,7 @@ export async function bumpSettings(tx: Tx, branchId: string, s: Scalars) {
   )[0]!;
 }
 
-/** Roster and shifts are branch-scoped. */
+/** Counts scheduled dates across the window; missing dates are limited to branch opening days. */
 export async function shiftCoverage(tx: Tx, branchId: string, fromDate?: string) {
   const [coverage] = await rowsOf<Omit<ShiftCoverage, 'windowDays'>>(
     tx,
@@ -79,23 +79,37 @@ export async function shiftCoverage(tx: Tx, branchId: string, fromDate?: string)
           AND bp.branch_id = ${branchId}::uuid AND bp.status = 'active' AND u.status = 'active'
           AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.tenant_id = bp.tenant_id
             AND r.user_id = bp.user_id AND (r.branch_id = bp.branch_id OR r.branch_id IS NULL))
+      ), window_days AS (
+        SELECT w.day + n AS day
+        FROM window_start w
+        CROSS JOIN generate_series(0, ${SHIFT_COVERAGE_WINDOW_DAYS - 1}::int) AS days(n)
+      ), open_days AS (
+        SELECT d.day FROM window_days d
+        WHERE EXISTS (SELECT 1 FROM branch_opening_hours h
+          WHERE h.tenant_id = current_setting('app.tenant_id')::uuid
+            AND h.branch_id = ${branchId}::uuid AND h.weekday = extract(isodow FROM d.day))
+          AND NOT EXISTS (SELECT 1 FROM branch_closures c
+            WHERE c.tenant_id = current_setting('app.tenant_id')::uuid
+              AND c.branch_id = ${branchId}::uuid AND c.closed_on = d.day)
       ), scheduled AS (
-        SELECT DISTINCT s.user_id, s.work_date
-        FROM performers p
-        JOIN shifts s ON s.tenant_id = p.tenant_id AND s.user_id = p.user_id
-          AND s.branch_id = ${branchId}::uuid
-        CROSS JOIN window_start w
-        WHERE s.starts_at >= (w.day::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
-          AND s.starts_at < ((w.day + ${SHIFT_COVERAGE_WINDOW_DAYS}::int)::timestamp
-            AT TIME ZONE 'Asia/Ho_Chi_Minh')
+        SELECT DISTINCT p.user_id, d.day AS work_date
+        FROM window_days d CROSS JOIN performers p
+        WHERE EXISTS (SELECT 1 FROM shifts s
+          WHERE s.tenant_id = p.tenant_id AND s.user_id = p.user_id
+            AND s.branch_id = ${branchId}::uuid AND s.work_date = d.day)
+          OR (NOT EXISTS (SELECT 1 FROM shifts s
+            WHERE s.tenant_id = p.tenant_id AND s.user_id = p.user_id AND s.work_date = d.day)
+            AND EXISTS (SELECT 1 FROM staff_weekly_schedules w
+              WHERE w.tenant_id = p.tenant_id AND w.branch_id = ${branchId}::uuid
+                AND w.user_id = p.user_id AND w.weekday = extract(isodow FROM d.day)
+                AND w.template_id IS NOT NULL))
       ), totals AS (
         SELECT count(*)::int AS active FROM performers
       ), missing_by_day AS (
-        SELECT w.day + n AS day, t.active - count(s.user_id)::int AS missing
-        FROM window_start w CROSS JOIN totals t
-        CROSS JOIN generate_series(0, ${SHIFT_COVERAGE_WINDOW_DAYS - 1}::int) AS days(n)
-        LEFT JOIN scheduled s ON s.work_date = w.day + n
-        GROUP BY w.day + n, t.active
+        SELECT d.day, t.active - count(s.user_id)::int AS missing
+        FROM open_days d CROSS JOIN totals t
+        LEFT JOIN scheduled s ON s.work_date = d.day
+        GROUP BY d.day, t.active
       )
       SELECT to_char(w.day, 'YYYY-MM-DD') AS "from", t.active AS "activePerformers",
         t.active - (SELECT count(DISTINCT user_id)::int FROM scheduled) AS "performersWithoutShift",
