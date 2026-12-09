@@ -126,7 +126,14 @@ test('the public customer app: deep links, tenant isolation, spoofed tenant hint
     await step('isolation', async () => {
       expect((await api(b, `services/${a.serviceId}`)).status).toBe(404);
       expect((await api(b, `branches/${a.branchId}`)).status).toBe(404);
+      // The page is a client component: wait for its own API call (404 for tenant B) and the not-found
+      // state before reading, or the check would run on the loading skeleton and always pass.
+      const lookup = page.waitForResponse(
+        (r) => r.url().includes(`/api/portal/public/services/${a.serviceId}`),
+      );
       await page.goto(at(b, `/khach/dich-vu/${a.serviceId}`));
+      expect((await lookup).status()).toBe(404);
+      await expect(page.locator('section.khach-card[role="status"]')).toBeVisible();
       const text = await page.locator('body').innerText();
       expect(text).not.toContain(a.serviceName);
       expect(text).not.toContain(a.spaName);
