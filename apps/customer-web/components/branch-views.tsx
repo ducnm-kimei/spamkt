@@ -111,7 +111,7 @@ export function BranchList() {
 function OpeningHours({ branch }: Readonly<{ branch: PublicBranchDetail }>) {
   const now = Date.now();
   const groups = groupOpeningHours(branch.openingHours);
-  const today = openState(branch.openingHours, now);
+  const today = openState(branch.openingHours, now, branch.closures);
 
   return (
     <dl className="khach-hours">

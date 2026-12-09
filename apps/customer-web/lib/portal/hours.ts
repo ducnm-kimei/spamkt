@@ -46,12 +46,17 @@ export function groupOpeningHours(rows: readonly HoursRow[]): HoursGroup[] {
   return groups;
 }
 
-/** Today's ISO weekday in Vietnam and whether a range of today contains the current minute. */
+/**
+ * Today's ISO weekday in Vietnam and whether a range of today contains the current minute; a
+ * closure dated today (Vietnam date) closes the whole day.
+ */
 export function openState(
   rows: readonly HoursRow[],
   nowMs: number,
+  closures: readonly { date: string }[] = [],
 ): { weekday: number; open: boolean } {
-  const { isoWeekday, minutes } = utcMsToLocal(nowMs, DISPLAY_TIME_ZONE);
+  const { date, isoWeekday, minutes } = utcMsToLocal(nowMs, DISPLAY_TIME_ZONE);
+  if (closures.some((closure) => closure.date === date)) return { weekday: isoWeekday, open: false };
   const open = rows.some(
     (row) =>
       row.weekday === isoWeekday &&

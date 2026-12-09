@@ -130,3 +130,23 @@ it('closes from the labelled button, calls onClose and returns focus to the open
   expect(document.activeElement).toBe(opener);
   opener.remove();
 });
+
+it('several branches: the first one with a contact is chosen by default', () => {
+  render(
+    <ContactSheet
+      branches={[
+        branch(1, { publicPhoneE164: null, zaloUrl: null }),
+        branch(2, { publicPhoneE164: null }),
+        branch(3),
+      ]}
+      onClose={() => undefined}
+      open
+    />,
+  );
+  expect((screen.getByRole('radio', { name: 'Cơ sở 1' }) as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole('radio', { name: 'Cơ sở 2' }) as HTMLInputElement).checked).toBe(true);
+  expect(screen.queryByRole('link', { name: 'Gọi' })).toBeNull();
+  expect(screen.getByRole('link', { name: 'Mở Zalo (mở tab mới)' }).getAttribute('href')).toBe(
+    'https://zalo.me/842812345602',
+  );
+});

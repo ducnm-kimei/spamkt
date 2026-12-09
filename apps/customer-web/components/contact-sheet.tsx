@@ -59,7 +59,11 @@ export function ContactSheet({
     return () => dialog.removeEventListener('close', handleClose);
   }, []);
 
-  const selected = branches.find((branch) => branch.id === selectedId) ?? branches[0] ?? null;
+  const selected =
+    branches.find((branch) => branch.id === selectedId) ??
+    branches.find((branch) => branch.publicPhoneE164 !== null || branch.zaloUrl !== null) ??
+    branches[0] ??
+    null;
   const hasContact =
     selected !== null && (selected.publicPhoneE164 !== null || selected.zaloUrl !== null);
 
