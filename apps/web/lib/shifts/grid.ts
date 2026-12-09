@@ -4,6 +4,21 @@ import { localDate, type Appointment } from '@/lib/appointments/model';
 export type ShiftDto = components['schemas']['ShiftDto'];
 export type ShiftListDto = components['schemas']['ShiftListDto'];
 export type Performer = ShiftListDto['performers'][number];
+export const ROSTER_ROLES = ['tat-ca', 'nguoi-lam', 'nhan-vien-khac'] as const;
+export type RosterRole = (typeof ROSTER_ROLES)[number];
+
+export const parseRosterRole = (raw: string | null): RosterRole =>
+  ROSTER_ROLES.find((role) => role === raw) ?? 'tat-ca';
+
+export function filterRoster<T extends Pick<Performer, 'isPerformer'>>(
+  roster: readonly T[],
+  role: RosterRole,
+): T[] {
+  return role === 'tat-ca'
+    ? [...roster]
+    : roster.filter((p) => (role === 'nguoi-lam' ? p.isPerformer : !p.isPerformer));
+}
+
 export type TimeOffItem = Pick<
   components['schemas']['TimeOffItemDto'],
   'userId' | 'startsAt' | 'endsAt' | 'allDay' | 'status'

@@ -4517,6 +4517,13 @@
     },
     "branch": "Cơ sở",
     "person": "Nhân viên",
+    "roleFilter": {
+      "label": "Vai",
+      "all": "Tất cả",
+      "performer": "Người làm dịch vụ",
+      "staff": "Nhân viên khác",
+      "empty": "Không có nhân viên nào thuộc vai này ở cơ sở."
+    },
     "time": "Giờ",
     "unassigned": "Chưa gán",
     "offShift": "Ngoài ca",

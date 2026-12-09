@@ -15,11 +15,14 @@ import { useAppointments } from '@/lib/appointments/queries';
 import { can, type Me } from '@/lib/auth/use-me';
 import {
   activeTimeOff,
+  filterRoster,
   mobileEntries,
   mondayOf,
+  parseRosterRole,
   visibleAppointment,
   weekDates,
   type Performer,
+  type RosterRole,
 } from '@/lib/shifts/grid';
 import {
   useBranchShifts,
@@ -61,6 +64,7 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
   const rawTab = search.get('tab');
   const tab: ScheduleTab = TABS.find((value) => value === rawTab) ?? 'ngay';
   const date = parseDate(search.get('date'), todayInVietnam());
+  const role = parseRosterRole(search.get('vai'));
   const branches = viewBranches(me);
   const branchId = branches.find((b) => b.id === search.get('branch'))?.id ?? branches[0]?.id ?? '';
   const monday = mondayOf(date);
@@ -80,12 +84,13 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
   );
   useScheduleRealtime();
 
-  const roster: Performer[] = shifts.data?.performers ?? [];
-  const segments = shifts.data?.items ?? [];
-  const offItems = activeTimeOff(timeOff.data?.items ?? []);
-  const appts = ((appointments.data?.items ?? []) as Appointment[]).filter(
+  const sourceAppts = ((appointments.data?.items ?? []) as Appointment[]).filter(
     (a) => a.branchId === branchId && visibleAppointment(a),
   );
+  const roster = filterRoster(shifts.data?.performers ?? [], role);
+  const segments = shifts.data?.items ?? [];
+  const offItems = activeTimeOff(timeOff.data?.items ?? []);
+  const appts = role === 'nhan-vien-khac' ? [] : sourceAppts;
   const userId =
     roster.find((p) => p.userId === search.get('user'))?.userId ?? roster[0]?.userId ?? '';
 
@@ -96,7 +101,13 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
   };
   const onAssign = canManage ? setAssignCell : undefined;
 
-  const href = (next: { tab?: ScheduleTab; date?: string; branch?: string; user?: string }) => {
+  const href = (next: {
+    tab?: ScheduleTab;
+    date?: string;
+    branch?: string;
+    user?: string;
+    vai?: RosterRole;
+  }) => {
     const params = new URLSearchParams(search.toString());
     for (const [key, value] of Object.entries(next)) if (value) params.set(key, value);
     return `/lich-lam-viec?${params.toString()}`;
@@ -113,11 +124,16 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
   }).format(new Date(`${date}T12:00:00+07:00`));
 
   const unassignedName = t('unassigned');
-  const hasUnassigned = tab === 'ngay' && appts.some((a) => a.performerUserId === null);
+  const hasUnassigned =
+    role !== 'nhan-vien-khac' && tab === 'ngay' && appts.some((a) => a.performerUserId === null);
   // An appointment whose performer is not in the roster still gets a column rather than vanishing.
   const extra = new Map<string, Performer>();
   for (const a of appts)
-    if (a.performerUserId && !roster.some((p) => p.userId === a.performerUserId))
+    if (
+      role !== 'nhan-vien-khac' &&
+      a.performerUserId &&
+      !(shifts.data?.performers ?? []).some((p) => p.userId === a.performerUserId)
+    )
       extra.set(a.performerUserId, {
         userId: a.performerUserId,
         displayName: a.performerName ?? t('performerFallback'),
@@ -125,6 +141,10 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
         isPerformer: true,
       });
   const people = [...roster, ...extra.values()];
+  const performers = people.filter((p) => p.isPerformer);
+  // Staff keep their grid shifts, but only service performers can receive an appointment move.
+  const moveShifts = segments.filter((s) => performers.some((p) => p.userId === s.userId));
+  const filteredEmpty = (shifts.data?.performers ?? []).length > 0 && roster.length === 0;
   // A manager still gets the grid when it is empty: that is where the first shifts are assigned.
   const empty =
     segments.length === 0 &&
@@ -164,6 +184,10 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
             {t('retry')}
           </Button>
         </Notice>
+      );
+    if (filteredEmpty)
+      return (
+        <EmptyState as="h2" title={t('roleFilter.empty')} description={t('roleFilter.empty')} />
       );
     if (empty)
       return (
@@ -258,12 +282,27 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
                   </select>
                 </label>
               ) : null}
-              {tab === 'nguoi' && roster.length > 0 ? (
+              {(shifts.data?.performers ?? []).length > 0 ? (
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <span>{t('roleFilter.label')}</span>
+                  <select
+                    className={selectClass}
+                    value={role}
+                    onChange={(event) => update({ vai: event.target.value as RosterRole })}
+                  >
+                    <option value="tat-ca">{t('roleFilter.all')}</option>
+                    <option value="nguoi-lam">{t('roleFilter.performer')}</option>
+                    <option value="nhan-vien-khac">{t('roleFilter.staff')}</option>
+                  </select>
+                </label>
+              ) : null}
+              {tab === 'nguoi' && (shifts.data?.performers ?? []).length > 0 ? (
                 <label className="flex items-center gap-2 text-sm font-medium">
                   <span>{t('person')}</span>
                   <select
                     className={selectClass}
                     value={userId}
+                    disabled={roster.length === 0}
                     onChange={(event) => update({ user: event.target.value })}
                   >
                     {roster.map((p) => (
@@ -353,8 +392,8 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
             ) : null}
             <ScheduleMoveProvider
               me={me}
-              roster={people}
-              shifts={segments}
+              roster={performers}
+              shifts={moveShifts}
               timeOff={offItems}
               appts={appts}
             >

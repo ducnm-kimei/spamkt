@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IntlProvider } from 'use-intl';
 import { ToastProvider } from '../components/ui/toast';
 import { SchedulePage } from '../components/shifts/schedule-page';
@@ -13,6 +13,7 @@ const at = (time: string) => `${D}T${time}:00+07:00`;
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
+  patch: vi.fn(),
   sync: vi.fn(),
   replace: vi.fn(),
   search: 'date=2026-11-16',
@@ -22,7 +23,7 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(mocks.search),
 }));
 vi.mock('@/lib/auth/auth-provider', () => ({
-  useAuthSession: () => ({ api: () => ({ GET: mocks.get }) }),
+  useAuthSession: () => ({ api: () => ({ GET: mocks.get, PATCH: mocks.patch }) }),
 }));
 vi.mock('@/lib/realtime/realtime-provider', () => ({ useRealtimeSync: mocks.sync }));
 
@@ -31,6 +32,7 @@ const fail = (status: number) => ({ error: {}, response: new Response(null, { st
 
 const AN = { userId: 'u1', displayName: 'An Nguyễn', isDoctor: false, isPerformer: true };
 const BINH = { userId: 'u2', displayName: 'Bình Trần', isDoctor: true, isPerformer: true };
+const CHI = { userId: 'u4', displayName: 'Chi Sale', isDoctor: false, isPerformer: false };
 const shift = (userId: string) => ({
   id: `s-${userId}`,
   branchId: 'branch-a',
@@ -118,18 +120,186 @@ const show = (me: Me = makeMe()) =>
   );
 const gridTable = () => screen.getByRole('table', { name: 'Lịch làm việc theo giờ' });
 
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+    this.setAttribute('open', '');
+  };
+  HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+    this.removeAttribute('open');
+    this.dispatchEvent(new Event('close'));
+  };
+});
 beforeEach(() => {
   mocks.search = `date=${D}`;
+  mocks.patch.mockResolvedValue(ok({ ...appt(), performerUserId: BINH.userId, version: 2 }));
   respond();
 });
 afterEach(() => {
   cleanup();
   mocks.get.mockReset();
+  mocks.patch.mockReset();
   mocks.sync.mockReset();
   mocks.replace.mockReset();
 });
 
 describe('schedule page', () => {
+  it('shows every staff member by default', async () => {
+    respond({ performers: [AN, CHI], shifts: [shift(AN.userId), shift(CHI.userId)] });
+    show();
+    const table = await waitFor(gridTable);
+    expect(
+      within(table)
+        .getAllByRole('columnheader')
+        .map((h) => h.textContent),
+    ).toEqual(['Giờ', 'An Nguyễn', 'Chi Sale']);
+    expect((screen.getByRole('combobox', { name: 'Vai' }) as HTMLSelectElement).value).toBe(
+      'tat-ca',
+    );
+  });
+
+  it('filters staff through the URL without extra or unassigned appointments', async () => {
+    mocks.search = `date=${D}&vai=nhan-vien-khac`;
+    respond({
+      performers: [AN, CHI],
+      shifts: [shift(AN.userId), shift(CHI.userId)],
+      appts: [
+        appt({ performerUserId: null, performerName: null }),
+        appt({ id: 'a2', performerUserId: 'u9', performerName: 'Ngoài danh sách' }),
+      ],
+    });
+    show();
+    const table = await waitFor(gridTable);
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledWith('/appointments', expect.anything()));
+    expect(
+      within(table)
+        .getAllByRole('columnheader')
+        .map((h) => h.textContent),
+    ).toEqual(['Giờ', 'Chi Sale']);
+    expect(screen.queryByText('Chưa gán')).toBeNull();
+    expect(screen.queryAllByText('Khách Lan')).toHaveLength(0);
+  });
+
+  it('filters to performers by updating the URL', async () => {
+    respond({ performers: [AN, CHI] });
+    show();
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Vai' }), {
+      target: { value: 'nguoi-lam' },
+    });
+    expect(mocks.replace).toHaveBeenCalledWith(`/lich-lam-viec?date=${D}&vai=nguoi-lam`, {
+      scroll: false,
+    });
+  });
+
+  it('shows only service performers for the performer URL filter', async () => {
+    mocks.search = `date=${D}&vai=nguoi-lam`;
+    respond({
+      performers: [AN, CHI],
+      appts: [
+        appt(),
+        appt({ id: 'a2', performerUserId: CHI.userId, performerName: CHI.displayName }),
+      ],
+    });
+    show();
+    const table = await waitFor(gridTable);
+    await within(table).findByRole('link', { name: /Khách Lan/ });
+    expect(
+      within(table)
+        .getAllByRole('columnheader')
+        .map((h) => h.textContent),
+    ).toEqual(['Giờ', 'An Nguyễn']);
+  });
+
+  it.each(['ngay', 'tuan', 'nguoi'])(
+    'keeps filters visible when the %s roster is empty after filtering',
+    async (tab) => {
+      mocks.search = `date=${D}&tab=${tab}&vai=nhan-vien-khac`;
+      respond({ performers: [AN], shifts: [shift(AN.userId)] });
+      show();
+      expect(
+        await screen.findByRole('heading', {
+          name: 'Không có nhân viên nào thuộc vai này ở cơ sở.',
+          level: 2,
+        }),
+      ).toBeTruthy();
+      expect(screen.getByRole('combobox', { name: 'Vai' })).toBeTruthy();
+      expect(screen.queryByRole('table')).toBeNull();
+      if (tab === 'nguoi') {
+        const select = screen.getByRole('combobox', { name: 'Nhân viên' }) as HTMLSelectElement;
+        expect(select.disabled).toBe(true);
+      }
+    },
+  );
+
+  it('the person tab selects only staff within the role filter', async () => {
+    mocks.search = `date=${D}&tab=nguoi&vai=nhan-vien-khac&user=${AN.userId}`;
+    respond({ performers: [AN, CHI], shifts: [shift(AN.userId), shift(CHI.userId)] });
+    show();
+    const select = await screen.findByRole('combobox', { name: 'Nhân viên' });
+    expect(
+      within(select)
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual(['Chi Sale']);
+    expect((select as HTMLSelectElement).value).toBe(CHI.userId);
+    expect(screen.getAllByRole('heading', { name: 'Chi Sale', level: 3 })).toHaveLength(7);
+    expect(screen.queryByRole('heading', { name: 'An Nguyễn', level: 3 })).toBeNull();
+  });
+
+  it('shows Sale shifts but excludes Sale from move destinations', async () => {
+    respond({
+      performers: [AN, CHI],
+      shifts: [shift(AN.userId), shift(CHI.userId)],
+      appts: [appt()],
+    });
+    const me = makeMe();
+    show({ ...me, permissions: { ...me.permissions, 'appointment.approve': scope } });
+    const table = await waitFor(gridTable);
+    await within(table).findByRole('link', { name: /Khách Lan/ });
+    const staffCell = table.querySelector('td[data-user-id="u4"][data-row-min="540"]');
+    expect(staffCell?.textContent).toBe('Trong ca');
+    fireEvent.click(within(table).getByRole('button', { name: /Dời lịch hẹn/ }));
+    const dialog = await screen.findByRole('dialog');
+    const select = within(dialog).getByRole('combobox', { name: 'Người thực hiện' });
+    expect(
+      within(select)
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual(['Chọn', 'An Nguyễn']);
+  });
+
+  it('refuses drops onto Sale shifts and still allows performer targets', async () => {
+    respond({
+      performers: [AN, BINH, CHI],
+      shifts: [shift(AN.userId), shift(BINH.userId), shift(CHI.userId)],
+      appts: [appt()],
+    });
+    const me = makeMe();
+    show({ ...me, permissions: { ...me.permissions, 'appointment.approve': scope } });
+    const table = await waitFor(gridTable);
+    await within(table).findByRole('link', { name: /Khách Lan/ });
+    const card = table.querySelector('[data-appointment-id="a1"]') as HTMLElement;
+    const staffCell = table.querySelector(
+      'td[data-user-id="u4"][data-row-min="540"]',
+    ) as HTMLElement;
+    const serviceCell = table.querySelector(
+      'td[data-user-id="u2"][data-row-min="540"]',
+    ) as HTMLElement;
+    const dataTransfer = { setData: vi.fn(), getData: () => 'a1', effectAllowed: '' };
+    expect(staffCell.textContent).toBe('Trong ca');
+    fireEvent.dragStart(card, { dataTransfer });
+    fireEvent.drop(staffCell, { dataTransfer });
+    expect(staffCell.getAttribute('aria-describedby')).toBeTruthy();
+    expect(mocks.patch).not.toHaveBeenCalled();
+    expect(card.closest('td')?.getAttribute('data-user-id')).toBe(AN.userId);
+    fireEvent.dragStart(card, { dataTransfer });
+    fireEvent.drop(serviceCell, { dataTransfer });
+    await waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+    expect(mocks.patch).toHaveBeenCalledWith('/appointments/{id}', {
+      params: { path: { id: 'a1' } },
+      body: { version: 1, startsAt: `${D}T02:00:00.000Z`, performerUserId: BINH.userId },
+    });
+  });
+
   it('renders one column per roster person plus the time column', async () => {
     show();
     const table = await waitFor(gridTable);
