@@ -18,6 +18,7 @@ import {
 } from '@/lib/auth/branch-selection';
 import { LOGIN_PATH, loginUrl } from '@/lib/auth/safe-next';
 import { useMe, type Me } from '@/lib/auth/use-me';
+import { useBrandColour } from '@/lib/theme/brand-colour';
 import { usePushOpenedReport } from '@/lib/push/opened';
 import { RealtimeProvider } from '@/lib/realtime/realtime-provider';
 import { useTenantProfile } from '@/lib/tenant/queries';
@@ -152,6 +153,7 @@ function Frame({
   // The inbox scrolls inside its own columns: the frame gets a bounded height there only (D2).
   const inbox = isInboxPath(pathname);
   const tenant = useTenantProfile();
+  useBrandColour(tenant.data?.settings.brandColor);
   const [moreOpen, setMoreOpen] = useState(false);
   const [chosen, setChosen] = useState<BranchChoice>(() => resolveBranch(me.user.id, me.branches));
   // Checked against the branches of every /me answer: one that was removed falls back.

@@ -409,7 +409,10 @@ describe('demo sidebar', () => {
     const calls = mockApi({
       refresh: 200,
       me: me([]),
-      extra: (path) => (path === '/api/tenant' ? json({ name: 'Spa Hoa Mai' }) : undefined),
+      extra: (path) =>
+        path === '/api/tenant'
+          ? json({ name: 'Spa Hoa Mai', settings: { loginOtp: 'off', brandColor: null } })
+          : undefined,
     });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderShell(client);
@@ -418,7 +421,10 @@ describe('demo sidebar', () => {
     expect(within(screen.getByRole('contentinfo')).getByText('Spa Hoa Mai')).toBeTruthy();
     expect(calls.filter((c) => c === 'GET /api/tenant')).toHaveLength(1);
     act(() => {
-      client.setQueryData(['tenant'], { name: 'Spa Mới' });
+      client.setQueryData(['tenant'], {
+        name: 'Spa Mới',
+        settings: { loginOtp: 'off', brandColor: null },
+      });
     });
     expect(await within(sidebar).findByText('Spa Mới')).toBeTruthy();
   });
