@@ -84,11 +84,13 @@ it('keeps false and missing settings inputs identical, without shift keys', () =
     const disabled = await input(tx, f);
     expect(disabled).toEqual(absent);
     for (const loaded of [disabled, absent])
-      for (const key of ['useShifts', 'shifts', 'timeOff']) expect(loaded).not.toHaveProperty(key);
+      for (const key of ['useShifts', 'shifts', 'timeOff', 'weeklySchedule'])
+        expect(loaded).not.toHaveProperty(key);
     expect(computeAvailableSlots(disabled)).toEqual(computeAvailableSlots(absent));
     await openingHours(tx, f.tenant, f.branch);
     const open = await input(tx, f);
-    for (const key of ['useShifts', 'shifts', 'timeOff']) expect(open).not.toHaveProperty(key);
+    for (const key of ['useShifts', 'shifts', 'timeOff', 'weeklySchedule'])
+      expect(open).not.toHaveProperty(key);
     expect(computeAvailableSlots(open).length).toBeGreaterThan(0);
   }, false));
 it('fits treatment and cleanup inside 09:00–12:00, including the exact 11:15 boundary', () =>
@@ -137,7 +139,8 @@ it('does not use a shift from another branch', () =>
   scenario(async (tx, f) => {
     await shift(tx, f, f.other);
     const loaded = await input(tx, f);
-    expect(loaded.shifts).toEqual([]);
+    expect(loaded.shifts).toHaveLength(1);
+    expect(loaded.shifts?.every((s) => s.branchId === f.other)).toBe(true);
     expect(computeAvailableSlots(loaded)).toEqual([]);
   }));
 it('normalizes uppercase branch ids before calculating presence', () =>
@@ -163,7 +166,8 @@ it.each(['no performers', 'no resources'])(
       else await tx.execute(sql`UPDATE services SET resource_kind='room' WHERE id=${f.service}`);
       const loaded = await input(tx, f);
       expect(loaded.performers).toEqual([]);
-      for (const key of ['useShifts', 'shifts', 'timeOff']) expect(loaded).not.toHaveProperty(key);
+      for (const key of ['useShifts', 'shifts', 'timeOff', 'weeklySchedule'])
+        expect(loaded).not.toHaveProperty(key);
       expect(computeAvailableSlots(loaded)).toEqual([]);
     }),
 );

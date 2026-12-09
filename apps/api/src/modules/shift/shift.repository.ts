@@ -1,9 +1,11 @@
 // S5-05b; RLS via the caller's withTenant. ERD decisions 40/41; no users/advisory locks.
-import type {
-  AffectedAppointmentInput,
-  PlannedShift,
-  ShiftSegment,
-  TimeOffWindow,
+import {
+  localDatesCovering,
+  type AffectedAppointmentInput,
+  type PlannedShift,
+  type ShiftSegment,
+  type TimeOffWindow,
+  type WeeklyScheduleSegment,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -225,7 +227,7 @@ export async function loadAffectedInputs(
     sql`SELECT user_id::text AS "userId",
     branch_id::text AS "branchId", extract(epoch FROM starts_at)::double precision * 1000 AS "startMs",
     extract(epoch FROM ends_at)::double precision * 1000 AS "endMs" FROM shifts
-    WHERE branch_id = ${branchId}::uuid AND user_id = ${userId}::uuid AND starts_at < ${end}::timestamptz AND ends_at > ${start}::timestamptz`,
+    WHERE user_id = ${userId}::uuid AND starts_at < ${end}::timestamptz AND ends_at > ${start}::timestamptz`,
   );
   const timeOff = await rowsOf<TimeOffWindow & Record<string, unknown>>(
     tx,
@@ -234,5 +236,24 @@ export async function loadAffectedInputs(
     extract(epoch FROM ends_at)::double precision * 1000 AS "endMs" FROM time_off_requests
     WHERE user_id = ${userId}::uuid AND starts_at < ${end}::timestamptz AND ends_at > ${start}::timestamptz AND status = 'approved'`,
   );
-  return { useShifts, branchId, shifts, timeOff, appointments };
+  const weekly = await rowsOf<WeeklyScheduleSegment & Record<string, unknown>>(
+    tx,
+    sql`SELECT w.user_id::text AS "userId", w.branch_id::text AS "branchId", w.weekday::int AS "weekday",
+      to_char(g.starts_local, 'HH24:MI') AS "startsLocal", to_char(g.ends_local, 'HH24:MI') AS "endsLocal"
+    FROM staff_weekly_schedules w
+    JOIN shift_template_segments g ON g.tenant_id = w.tenant_id AND g.template_id = w.template_id
+      AND g.branch_id = w.branch_id
+    WHERE w.branch_id = ${branchId}::uuid AND w.user_id = ${userId}::uuid
+    ORDER BY w.weekday, g.starts_local`,
+  );
+  return {
+    useShifts,
+    branchId,
+    shifts,
+    timeOff,
+    weekly,
+    dates: localDatesCovering(left, right),
+    timeZone: 'Asia/Ho_Chi_Minh',
+    appointments,
+  };
 }
