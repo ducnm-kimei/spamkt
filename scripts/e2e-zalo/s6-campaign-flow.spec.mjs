@@ -207,12 +207,14 @@ test('S6 campaign flow: segment, submit, approve, send, assigned reply and opt-o
       const fixedStartsAt = inside ? new Date(now + leadMs).toISOString() : null;
       const rewrites = inside ? await rewriteStartsAt(manager, fixedStartsAt) : null;
       await manager.goto(at('/campaign/moi'));
+      // S17: the page opens on the template picker; the full wizard is behind "Tự tạo từ đầu".
+      await manager.getByRole('button', { name: 'Tự tạo từ đầu', exact: true }).click();
       await manager.getByLabel('Tên campaign', { exact: true }).fill(campaignName);
-      await manager.getByRole('radio', { name: 'Broadcast', exact: true }).check();
+      await manager.getByRole('radio', { name: 'Gửi một lần', exact: true }).check();
       await manager.getByLabel('Cơ sở', { exact: true }).selectOption(branchId);
       await manager.getByLabel('Tài khoản Zalo gửi', { exact: true }).selectOption(h.accountId);
       await nextStep(manager, 'Đối tượng');
-      await manager.getByLabel('Segment', { exact: true }).selectOption({ label: segmentName });
+      await manager.getByLabel('Nhóm khách', { exact: true }).selectOption({ label: segmentName });
       await expect(manager.getByText('1 khách phù hợp sau loại trừ an toàn', { exact: true })).toBeVisible(wait);
       await nextStep(manager, 'Nội dung');
       await manager.getByLabel('Nội dung tin nhắn', { exact: true })
@@ -225,7 +227,6 @@ test('S6 campaign flow: segment, submit, approve, send, assigned reply and opt-o
       startsAtMs = inside ? Date.parse(fixedStartsAt) : start.ms;
       await manager.getByLabel('Ngày bắt đầu', { exact: true }).fill(start.date);
       await times.selectOption(start.time);
-      await nextStep(manager, 'Hàng rào an toàn');
       await nextStep(manager, 'Xác nhận');
       await expect.poll(async () => {
         if (!new URL(manager.url()).pathname.endsWith('/moi')) return true;

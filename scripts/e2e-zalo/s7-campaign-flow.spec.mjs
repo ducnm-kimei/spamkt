@@ -124,6 +124,8 @@ test('S7 event campaign: submit, approve, complete appointment, send and assigne
     });
     await step('s7-campaign', async () => {
       await manager.goto(at('/campaign/moi'));
+      // S17: the page opens on the template picker; the full wizard is behind "Tự tạo từ đầu".
+      await manager.getByRole('button', { name: 'Tự tạo từ đầu', exact: true }).click();
       await manager.getByRole('textbox', { name: 'Tên campaign', exact: true }).fill(campaignName);
       await manager.getByRole('radio', { name: 'Theo sự kiện', exact: true }).check();
       await manager.getByRole('combobox', { name: 'Cơ sở', exact: true }).selectOption(h.branchId);
@@ -139,7 +141,7 @@ test('S7 event campaign: submit, approve, complete appointment, send and assigne
       await nextStep(manager, 'Lịch gửi');
       const end = new Date(Date.now() + 7 * 3_600_000 + 7 * 86_400_000).toISOString().slice(0, 10);
       await manager.getByLabel('Ngày kết thúc', { exact: true }).fill(end);
-      await nextStep(manager, 'Hàng rào an toàn'); await nextStep(manager, 'Xác nhận');
+      await nextStep(manager, 'Xác nhận');
       let submitState = 'unknown';
       try {
         await expect.poll(async () => {
