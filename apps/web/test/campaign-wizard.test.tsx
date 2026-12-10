@@ -1159,6 +1159,42 @@ describe('campaign wizard: guardrails and confirmation', () => {
     },
   );
 
+  it.each(['draft', 'confirm'])('shares the saving lock while %s is in flight', async (first) => {
+    let release: (r: Response) => void = () => undefined;
+    const pending = new Promise<Response>((r) => {
+      release = r;
+    });
+    const calls = setupConfirm((c) =>
+      c.path === '/campaigns' && c.method === 'POST' ? pending : undefined,
+    );
+    renderScreen(<CampaignWizard me={manager} />);
+    await toConfirm();
+    await userEvent.click(first === 'draft' ? saveButton() : confirmButton());
+    expect(saveButton().getAttribute('aria-disabled')).toBe('true');
+    expect(confirmButton().getAttribute('aria-disabled')).toBe('true');
+    await userEvent.click(first === 'draft' ? confirmButton() : saveButton());
+    await userEvent.click(confirmButton());
+    expect(saves(calls)).toHaveLength(1);
+    release(json({ ...dto(1, 'Chào {ten_khach}'), startsAt: STARTS_AT }, 201));
+    if (first === 'draft') {
+      await screen.findByText('Đã lưu nháp.');
+      expect(calls.filter((c) => c.path.endsWith('/submit'))).toHaveLength(0);
+    } else await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+  });
+
+  it('reaches confirmation with Tab and sends one flow on Enter', async () => {
+    const calls = setupConfirm();
+    renderScreen(<CampaignWizard me={manager} />);
+    await toConfirm();
+    expect(document.activeElement).toBe(await heading('Xác nhận'));
+    for (let i = 0; i < 6 && document.activeElement !== confirmButton(); i += 1)
+      await userEvent.tab();
+    expect(document.activeElement).toBe(confirmButton());
+    await userEvent.keyboard('{Enter}');
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+    expect(saves(calls).map((c) => c.method)).toEqual(['POST', 'POST']);
+  });
+
   it.each(['click', 'keyboard'])(
     'ignores confirm for 500 ms after entering the step, then accepts %s',
     async (input) => {
