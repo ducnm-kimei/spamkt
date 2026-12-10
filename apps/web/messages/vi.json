@@ -4424,7 +4424,13 @@
     "submit": "Gửi yêu cầu",
     "timeOffDialog": "Xin nghỉ",
     "swapDialog": "Xin đổi ca",
-    "allDay": "Nghỉ cả ngày",
+    "period": "Thời gian nghỉ",
+    "periods": {
+      "all-day": "Cả ngày",
+      "morning": "Buổi sáng",
+      "afternoon": "Buổi chiều",
+      "custom": "Khoảng giờ khác"
+    },
     "fromDate": "Từ ngày",
     "toDate": "Đến ngày",
     "day": "Ngày nghỉ",
@@ -4439,6 +4445,7 @@
     "optionsError": "Không tải được ca và mẫu ca. Hãy đóng hộp thoại và thử lại.",
     "fieldErrors": {
       "range": "Ngày kết thúc phải từ ngày bắt đầu trở đi.",
+      "date": "Hãy chọn ngày nghỉ.",
       "time": "Giờ kết thúc phải sau giờ bắt đầu.",
       "past": "Không xin cho ngày đã qua.",
       "reason": "Lý do tối đa 500 ký tự.",

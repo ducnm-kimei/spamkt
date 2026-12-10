@@ -50,7 +50,7 @@ export const windowOf = (today: string) => ({ from: today, to: addDays(today, 61
 export const swapSourceWindow = (today: string) => ({ from: today, to: addDays(today, 13) });
 
 export interface TimeOffDraft {
-  allDay: boolean;
+  period: 'all-day' | 'morning' | 'afternoon' | 'custom';
   fromDate: string;
   toDate: string;
   date: string;
@@ -59,7 +59,7 @@ export interface TimeOffDraft {
   reason: string;
 }
 export const emptyTimeOffDraft = (today: string): TimeOffDraft => ({
-  allDay: true,
+  period: 'all-day',
   fromDate: today,
   toDate: today,
   date: today,
@@ -71,24 +71,39 @@ export const emptyTimeOffDraft = (today: string): TimeOffDraft => ({
 export function buildTimeOffBody(draft: TimeOffDraft): TimeOffBody {
   const reason = draft.reason.trim();
   const extra = reason ? { reason } : {};
-  if (draft.allDay)
+  if (draft.period === 'all-day')
     return { allDay: true, fromDate: draft.fromDate, toDate: draft.toDate, ...extra };
+  let startTime = draft.startTime;
+  let endTime = draft.endTime;
+  let endDate = draft.date;
+  if (draft.period === 'morning') {
+    startTime = '00:00';
+    endTime = '12:00';
+  } else if (draft.period === 'afternoon') {
+    startTime = '12:00';
+    endTime = '00:00';
+    endDate = addDays(draft.date, 1);
+  }
   return {
     allDay: false,
-    startsAt: `${draft.date}T${draft.startTime}:00+07:00`,
-    endsAt: `${draft.date}T${draft.endTime}:00+07:00`,
+    startsAt: `${draft.date}T${startTime}:00+07:00`,
+    endsAt: `${endDate}T${endTime}:00+07:00`,
     ...extra,
   };
 }
 
-export type DraftErrorKey = 'range' | 'time' | 'past' | 'reason';
+export type DraftErrorKey = 'range' | 'date' | 'time' | 'past' | 'reason';
 export function draftError(draft: TimeOffDraft, today: string): DraftErrorKey | null {
   if ([...draft.reason.trim()].length > REASON_MAX) return 'reason';
-  if (draft.allDay) {
+  if (draft.period === 'all-day') {
     if (!draft.fromDate || !draft.toDate || draft.toDate < draft.fromDate) return 'range';
     return draft.fromDate < today ? 'past' : null;
   }
-  if (!draft.date || !draft.startTime || !draft.endTime || draft.endTime <= draft.startTime)
+  if (!draft.date) return 'date';
+  if (
+    draft.period === 'custom' &&
+    (!draft.startTime || !draft.endTime || draft.endTime <= draft.startTime)
+  )
     return 'time';
   return draft.date < today ? 'past' : null;
 }
