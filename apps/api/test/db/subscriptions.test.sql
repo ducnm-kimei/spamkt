@@ -130,6 +130,8 @@ BEGIN
 	PERFORM set_config('app.tenant_id', demo::text, true);
 	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (demo, demo, 'Spa Demo', 'demo') ON CONFLICT DO NOTHING;
 	DELETE FROM subscriptions;
+	-- S16-02: branches carry the default booking frame; its branch_services rows must go before the branches.
+	DELETE FROM branch_services;
 	DELETE FROM branches;
 	INSERT INTO branches (id, tenant_id, name) VALUES (gen_random_uuid(), demo, 'D1'), (gen_random_uuid(), demo, 'D2');
 	INSERT INTO branches (id, tenant_id, name, status, archived_at) VALUES (gen_random_uuid(), demo, 'D3', 'archived', now());
