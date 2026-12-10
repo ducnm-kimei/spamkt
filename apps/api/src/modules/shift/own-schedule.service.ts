@@ -29,7 +29,6 @@ export class OwnScheduleService {
       const branchIds = new Set([
         ...shifts.map((row) => row.branchId),
         ...weekly.map((row) => row.branchId),
-        ...timeOff.map((row) => row.branchId),
       ]);
       const keptBranches = new Set<string>();
       for (const branchId of branchIds) {
@@ -41,11 +40,15 @@ export class OwnScheduleService {
         }
       }
 
-      const days = shared.buildOwnScheduleDays({
-        dates: shared.localDatesCovering(fromMs, toMs),
-        shifts: shifts.filter((row) => keptBranches.has(row.branchId)),
-        weekly: weekly.filter((row) => keptBranches.has(row.branchId)),
-      });
+      // Every shift goes in: an exception in any branch replaces the weekly rows of that
+      // date everywhere (as buildShiftPresence does for booking); only then drop branches.
+      const days = shared
+        .buildOwnScheduleDays({
+          dates: shared.localDatesCovering(fromMs, toMs),
+          shifts,
+          weekly,
+        })
+        .filter((day) => keptBranches.has(day.branchId));
       return {
         days: days.map((day) => ({
           date: day.date,
@@ -56,17 +59,16 @@ export class OwnScheduleService {
             endsAt: new Date(segment.endMs).toISOString(),
           })),
         })),
-        timeOff: timeOff
-          .filter((row) => keptBranches.has(row.branchId))
-          .map((row) => ({
-            id: row.id,
-            branchId: row.branchId,
-            startsAt: new Date(row.startsAt).toISOString(),
-            endsAt: new Date(row.endsAt).toISOString(),
-            allDay: row.allDay,
-            status: row.status,
-            version: row.version,
-          })),
+        // The caller's own leave applies in every branch, so it is never branch-filtered.
+        timeOff: timeOff.map((row) => ({
+          id: row.id,
+          branchId: row.branchId,
+          startsAt: new Date(row.startsAt).toISOString(),
+          endsAt: new Date(row.endsAt).toISOString(),
+          allDay: row.allDay,
+          status: row.status,
+          version: row.version,
+        })),
       };
     });
   }

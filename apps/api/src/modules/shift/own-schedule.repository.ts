@@ -30,6 +30,7 @@ export async function ownShifts(tx: Tx, userId: string, from: string, to: string
   ).rows;
 }
 
+/** Mirrors hasWeeklyToday (/me/today) and booking: active performer at a use_shifts branch. */
 export async function ownWeekly(tx: Tx, userId: string) {
   return (
     await tx.execute<OwnWeeklyRow>(sql`
@@ -40,7 +41,11 @@ export async function ownWeekly(tx: Tx, userId: string) {
       JOIN shift_template_segments g
         ON g.tenant_id = w.tenant_id AND g.template_id = w.template_id
         AND g.branch_id = w.branch_id
-      WHERE w.user_id = ${userId}::uuid
+      JOIN branch_performers p
+        ON p.tenant_id = w.tenant_id AND p.branch_id = w.branch_id AND p.user_id = w.user_id
+      JOIN branch_booking_settings s ON s.tenant_id = p.tenant_id AND s.branch_id = p.branch_id
+      WHERE w.user_id = ${userId}::uuid AND w.template_id IS NOT NULL
+        AND p.status = 'active' AND s.use_shifts
       ORDER BY w.branch_id, w.weekday, g.starts_local`)
   ).rows;
 }

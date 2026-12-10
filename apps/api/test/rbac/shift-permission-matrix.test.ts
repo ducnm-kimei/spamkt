@@ -318,6 +318,14 @@ const CASES: Record<string, Case> = {
     ok: { actor: 'todayUser', status: 200 },
     target: async () => ({ url: '/me/today' }),
   },
+  // S16-08a: own schedule needs shift.view; the reply is only the caller's own rows.
+  'GET /me/schedule': {
+    forbidden: ['apptOnly', 'none'],
+    out: [],
+    foreign: false,
+    ok: { actor: 'todayUser', status: 200 },
+    target: async () => ({ url: `/me/schedule?${range()}` }),
+  },
   'GET /dashboard': {
     forbidden: [],
     out: [],

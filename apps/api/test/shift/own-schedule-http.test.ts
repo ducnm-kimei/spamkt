@@ -25,6 +25,7 @@ const KEYS = [
   'own',
   'colleague',
   'moved',
+  'crossed',
   'registerOnly',
   'revoked',
   'empty',
@@ -51,6 +52,7 @@ let revocableRole: string;
 let actors: Record<Key, SignedIn>;
 const timeOffIds: Record<string, string> = {};
 let colleagueTimeOff: string;
+let crossedTimeOff: string;
 
 const addDays = (date: string, days: number) =>
   new Date(Date.parse(date) + days * 86_400_000).toISOString().slice(0, 10);
@@ -120,6 +122,7 @@ beforeAll(async () => {
       ['own', ownRole, A],
       ['colleague', ownRole, A],
       ['moved', ownRole, B],
+      ['crossed', ownRole, B],
       ['registerOnly', registerRole, A],
       ['revoked', revocableRole, A],
       ['empty', ownRole, A],
@@ -130,9 +133,18 @@ beforeAll(async () => {
         roleId,
         branchId,
       });
-    for (const key of ['own', 'colleague'] as const)
+    for (const [key, branchId] of [
+      ['own', A],
+      ['colleague', A],
+      ['moved', A],
+      ['moved', B],
+      ['crossed', B],
+    ] as const)
       await tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
-        VALUES (${tenant}::uuid, ${A}::uuid, ${actors[key].userId}::uuid)`);
+        VALUES (${tenant}::uuid, ${branchId}::uuid, ${actors[key].userId}::uuid)`);
+    for (const branchId of [A, B])
+      await tx.execute(sql`INSERT INTO branch_booking_settings (tenant_id, branch_id, use_shifts)
+        VALUES (${tenant}::uuid, ${branchId}::uuid, true)`);
     await tx.execute(sql`INSERT INTO shift_templates (id, tenant_id, branch_id, name) VALUES
       (${full}::uuid, ${tenant}::uuid, ${A}::uuid, 'Full day'),
       (${fullB}::uuid, ${tenant}::uuid, ${B}::uuid, 'Full day')`);
@@ -155,6 +167,10 @@ beforeAll(async () => {
     // Left over at A from before the move: the user now only has a role at B.
     await weekly('moved', A, full, 1, 1);
     await weekly('moved', B, fullB, 2, 2);
+    // Weekly at B on Tuesday, but a leftover exception shift at A that same Tuesday.
+    await weekly('crossed', B, fullB, 2, 2);
+    // Not an active performer anywhere: weekly rows must not count (as /me/today, booking).
+    await weekly('empty', A, full, 1, 7);
     const shift = (key: Key, date: string, from: number, to: number) =>
       tx.execute(sql`INSERT INTO shifts
         (id, tenant_id, branch_id, user_id, work_date, starts_at, ends_at, created_by)
@@ -163,6 +179,7 @@ beforeAll(async () => {
           ${actors.owner.userId}::uuid)`);
     await shift('own', addDays(MON, 2), 9, 12);
     await shift('colleague', addDays(MON, 1), 13, 17);
+    await shift('crossed', addDays(MON, 1), 9, 11);
     const leave = async (key: Key, status: string, hour: number) => {
       const id = uuid();
       const decided = status !== 'pending' && status !== 'cancelled';
@@ -173,7 +190,7 @@ beforeAll(async () => {
           ${at(addDays(MON, 5), hour)}::timestamptz, ${at(addDays(MON, 5), hour + 1)}::timestamptz,
           ${status}, ${actors[key].userId}::uuid,
           ${decided ? actors.owner.userId : null}::uuid, ${decided ? new Date() : null},
-          ${CANARY}, ${decided ? DECISION_CANARY : null})`);
+          ${CANARY}, ${status === 'rejected' ? DECISION_CANARY : null})`);
       return id;
     };
     for (const [status, hour] of [
@@ -184,6 +201,7 @@ beforeAll(async () => {
     ] as const)
       timeOffIds[status] = await leave('own', status, hour);
     colleagueTimeOff = await leave('colleague', 'pending', 9);
+    crossedTimeOff = await leave('crossed', 'pending', 9);
   });
 
   await withTenant(foreignTenant, async (tx) => {
@@ -259,6 +277,14 @@ describe('GET /me/schedule', () => {
     expect(text).not.toContain(A);
   });
 
+  it('lets an exception shift in another branch replace the weekly day everywhere', async () => {
+    const { body } = await read('crossed');
+    // The A shift hides the B weekly Tuesday; the A day itself is dropped (no role at A).
+    expect(body.days).toEqual([]);
+    // Own leave is returned in every branch, even one without a role.
+    expect(body.timeOff.map((row) => [row.id, row.branchId])).toEqual([[crossedTimeOff, A]]);
+  });
+
   it('returns nothing of tenant A to a foreign-tenant user', async () => {
     const { body, text } = await read('foreign');
     expect(body).toEqual({ days: [], timeOff: [] });
@@ -291,7 +317,7 @@ describe('GET /me/schedule', () => {
     expect(codeOf(await call('own', 'GET', path))).toBe('400 BAD_REQUEST');
   });
 
-  it('returns empty lists when the caller has no rows', async () => {
+  it('returns empty lists when the caller has no shifts, leave or active performer weekly', async () => {
     expect((await read('empty')).body).toEqual({ days: [], timeOff: [] });
   });
 

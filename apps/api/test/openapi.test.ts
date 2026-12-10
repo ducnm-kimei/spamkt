@@ -975,6 +975,11 @@ describe('pagination schemas', () => {
         'MeTodayDto',
         'MeTodayShiftDto',
         'MeTodayTimeOffDto',
+        // S16-08a: own schedule.
+        'MyScheduleDayDto',
+        'MyScheduleDto',
+        'MyScheduleSegmentDto',
+        'MyScheduleTimeOffDto',
         'ReminderTogglesDto',
         'DashboardCardsDto', // S5-11b
         'DashboardDto',
