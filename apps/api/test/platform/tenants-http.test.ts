@@ -236,7 +236,10 @@ describe('/platform/tenants', () => {
     expect(platformTenantListResponseSchema.parse(json(list)).items.map((t) => t.id)).toEqual([
       created.tenant.id,
     ]);
-    expect(await platformActions(created.tenant.id)).toEqual(['platform.tenant.created']);
+    expect((await platformActions(created.tenant.id)).sort()).toEqual([
+      'platform.tenant.booking_defaults_applied',
+      'platform.tenant.created',
+    ]);
     expect(reply.text).not.toContain('tokenHash');
   });
 

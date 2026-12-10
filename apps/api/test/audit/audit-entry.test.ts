@@ -68,6 +68,7 @@ describe('audit action catalogue', () => {
       'auth.session_revoked',
       'booking_link.created', // S4-09a
       'branch.archived',
+      'branch.booking_defaults_applied', // S16-11b
       'branch.booking_settings_changed', // S4-05d2
       'branch.created',
       'branch.updated',

@@ -68,7 +68,7 @@ const actions = (tenantId: string) =>
     }>(
       sql`SELECT action, actor_kind, after ->> 'reason' AS reason FROM audit_logs
            WHERE action <> 'auth.login_succeeded'
-             AND action <> 'platform.tenant.created' ORDER BY created_at, id`,
+             AND action NOT LIKE 'platform.tenant.%' ORDER BY created_at, id`,
     );
     return rows.map((r) => `${r.action}/${r.actor_kind}/${r.reason ?? ''}`);
   });

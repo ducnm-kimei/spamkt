@@ -268,6 +268,7 @@ describe('platform_record_tenant_audit and the platform actor as other roles', (
         after: { ...CREATED, branchQuota: 4 },
       },
       'platform.tenant.owner_link_issued': { object: uuidv7() },
+      'platform.tenant.booking_defaults_applied': { object: uuidv7() },
     };
     for (const action of PLATFORM_TENANT_AUDIT_ACTIONS) {
       const result = await withPlatformTenant(tenant, (tx) =>
@@ -275,7 +276,7 @@ describe('platform_record_tenant_audit and the platform actor as other roles', (
       );
       expect(result.rows).toHaveLength(1);
     }
-    expect(PLATFORM_TENANT_AUDIT_ACTIONS).toHaveLength(7);
+    expect(PLATFORM_TENANT_AUDIT_ACTIONS).toHaveLength(8);
     // An action outside the list is refused, including a near miss of a listed one.
     for (const action of [
       'platform.tenant.deleted',

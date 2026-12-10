@@ -105,7 +105,10 @@ describe('ProvisionTenantService', () => {
         .from(platformAuditLogs)
         .where(eq(platformAuditLogs.targetTenantId, result.tenantId)),
     );
-    expect(audit.map((a) => a.action)).toEqual(['platform.tenant.created']);
+    expect(audit.map((a) => a.action).sort()).toEqual([
+      'platform.tenant.booking_defaults_applied',
+      'platform.tenant.created',
+    ]);
   });
 
   it('stores wrapped keys that open under the master key, never the raw token or keys', async () => {
