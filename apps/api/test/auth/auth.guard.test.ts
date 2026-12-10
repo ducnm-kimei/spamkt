@@ -611,6 +611,7 @@ describe('route access metadata', () => {
           'GET /appointments/:id': 'authenticated',
           'POST /appointments/:id/ack': 'authenticated', // S5-09a
           'GET /me/today': 'authenticated', // S5-09b
+          'GET /me/schedule': 'permission:shift.view',
           'GET /dashboard': 'authenticated', // S5-11b; each card rechecks its own permission
           // S6: create OR approve, checked in the services (requireCampaignView + campaignViewWhere: 403/404), test/campaign/*-http.test.ts
           'GET /campaigns': 'authenticated',
