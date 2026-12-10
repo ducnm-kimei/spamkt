@@ -278,8 +278,8 @@ oc_budget_rotates() { # $1 cook_result, $2 state step, $3 claim status -> 0: a s
   return 0
 }
 
-# Every session starts fresh: state lives in .cook2/<target>/state.json, so a new session costs about 35k
-# tokens of context, while continuing an old one re-reads everything it has accumulated on every turn.
+# A new session starts from files: state lives in .cook2/<target>/state.json. Lanes always start fresh (one session per phase,
+# SKILL.md §5); a woken leader continues its own session when that is cheaper (wake_leader below).
 start_session() { # no args
   LEADER_IDLE_POLLS=0
   local prompt out
@@ -309,12 +309,68 @@ start_session() { # no args
     printf '0/%s\n' "$OC_MAX_CALLS" > "$DIR/oc-calls"
     log "phiên OpenCode $SHORT: $prompt"; STARTED=$(date +%s); return 0
   fi
-  out=$(claude --bg --model "$COOK_MODEL" --remote-control "cook2-$TARGET" --permission-mode "$MODE" "$prompt" </dev/null 2>&1)
+  launch_claude "$prompt" || return 1
+  RESUME_SIG=""
+  log "phiên $SHORT ($SESSION): $prompt"
+}
+launch_claude() { # $1 prompt, $2 session uuid to resume (optional) -> sets SHORT, SESSION, STARTED
+  local out
+  out=$(claude --bg ${2:+--resume "$2"} --model "$COOK_MODEL" --remote-control "cook2-$TARGET" --permission-mode "$MODE" "$1" </dev/null 2>&1)
   SHORT=$(printf '%s' "$out" | strip_ansi | grep -oE 'claude stop [a-z0-9]+' | awk '{print $3}' | head -1)
-  if [ -z "$SHORT" ]; then log "không khởi động được phiên: $(printf '%s' "$out" | strip_ansi | tail -3)"; return 1; fi
+  if [ -z "$SHORT" ]; then log "không khởi động được phiên: $(printf '%s' "$out" | strip_ansi | tail -3)"; SESSION=""; return 1; fi
   SESSION=$(session_field "$SHORT" sessionId)
   STARTED=$(date +%s)
-  log "phiên $SHORT ($SESSION): $prompt"
+}
+
+# One LEADER session for the whole sprint (owner decision 10/12/2026). A woken leader continues its own conversation
+# (claude --bg --resume) instead of opening a fresh session that re-reads CLAUDE.md and SKILL.md (about 40k tokens written to
+# the cache at twice the input price): the old conversation is read back from the prompt cache at a tenth of the price. A resume
+# only pays off while that cache is warm (one hour) and the conversation is small, so the runner starts fresh instead when the
+# session has been quiet for COOK2_LEADER_RESUME_MIN minutes (55) or its context passed COOK2_LEADER_MAX_CTX tokens (150k);
+# the leader's state lives in files (events, board, task table, OWNER-REPORT), so a fresh session loses nothing.
+# COOK2_LEADER_RESUME=off restores a fresh session per wake. Lanes keep one session per phase (SKILL.md §5): measured on S10/S11,
+# carrying a lane's earlier phases costs more than a new session.
+RESUME_SIG=""
+leader_resume_check() { # -> 0 if the current leader session may be resumed; prints why not on stdout otherwise
+  [ "${COOK2_LEADER_RESUME:-on}" = off ] && { echo "COOK2_LEADER_RESUME=off"; return 1; }
+  cook2_is_sprint "$TARGET" && [ -z "${COOK2_LANE_OF:-}" ] || { echo "không phải leader"; return 1; }
+  [ "$ORCH" = claude ] || { echo "orchestrator $ORCH"; return 1; }
+  case "$SHORT" in ""|oc-*) echo "không có phiên Claude"; return 1 ;; esac
+  [ -n "$SESSION" ] || { echo "không có id phiên"; return 1; }
+  python3 "$SRC/scripts/workflow-stable/resume-check.py" "$PROJDIR/$SESSION.jsonl" "${COOK2_LEADER_RESUME_MIN:-55}" "${COOK2_LEADER_MAX_CTX:-150000}" 2>&1
+}
+# Wake the parked leader with $1: resume its session when worthwhile, else close it and start fresh with the same hint.
+wake_leader() { # $1 hint
+  local why old_sig t0 old_session=$SESSION old_short=$SHORT
+  if why=$(leader_resume_check); then
+    dump_output > "$DIR/last-$SHORT.txt" 2>/dev/null
+    old_sig=$(grep -v '^[[:space:]]*$' "$DIR/last-$SHORT.txt" 2>/dev/null | tail -n 3 | cksum)
+    # Stop the parked process first (no usage line: the resumed conversation carries this one's messages, recorded once at the
+    # end), so the Remote Control name cook2-<sprint> is not held twice. Not "/workflow-stable": that would load SKILL.md again.
+    claude stop "$SHORT" >/dev/null 2>&1 || true
+    t0=$(( $(date +%s) * 1000 ))
+    if launch_claude "Tiếp tục phiên leader $TARGET $MERGE_MODE (không gọi lại /workflow-stable, luật đã có ở trên).$(prep_hint) $1" "$old_session"; then
+      RESUME_SIG=$old_sig LEADER_IDLE_POLLS=0
+      log "đánh thức leader: tiếp tục phiên $old_session → $SHORT ($SESSION)"
+      return 0
+    fi
+    log "không tiếp tục được phiên $old_session; mở phiên mới"
+    SESSION=$old_session SHORT=$old_short
+    # The resume may have started a session whose id the runner could not read: stop the background sessions of this worktree
+    # started since the attempt (never older ones, such as the owner's chat), so two leaders never handle the same events.
+    sleep 5
+    while read -r _orph; do [ -n "$_orph" ] && claude stop "$_orph" >/dev/null 2>&1 && log "dừng phiên không theo dõi được $_orph"; done < <(
+      claude agents --json --all 2>/dev/null | python3 -c '
+import json, os, sys
+for s in json.load(sys.stdin):
+    if s.get("kind") == "background" and s.get("cwd") == os.getcwd() and s.get("id") and (s.get("startedAt") or 0) >= int(sys.argv[1]) - 2000:
+        print(s["id"])' "$t0")
+  else
+    log "đánh thức leader bằng phiên mới: $why"
+  fi
+  close_session "leader-tick"
+  WAKE_HINT=$1
+  start_session
 }
 
 # While parked, a Remote Control server listens for the owner's chat and starts a Claude session only
@@ -640,9 +696,9 @@ while :; do
     elif [ "$_trc" -eq 10 ] && [ "$(session_field "$SHORT" status)" != busy ] && ! other_busy; then
       log "leader-tick: có việc cần phán đoán ($(tr '\n' ';' < "$MAIN/.cook2/boards/$TARGET.events.md" 2>/dev/null | cut -c1-200)); mở phiên leader"
       TICK_REWAKES=$((TICK_REWAKES + 1)); TICK_WOKE=$(date +%s); budget_count=0   # a park in between: no longer "in a row"
-      close_session "leader-tick"; unpark; rm -f "$HANDOFF"; handled="" hoff_wait=0
-      WAKE_HINT="Phiên mở vì leader-tick có việc cần phán đoán: chạy scripts/workflow-stable/leader-tick.sh $TARGET --show, xử lý từng dòng (RESULT/DONE/RED/LANE/SLOT/GATE, và với /workflow-stable: PREP/PLAN/OPEN), rồi scripts/workflow-stable/leader-tick.sh $TARGET --ack và kết thúc bằng COOK_RESULT: stopped. Không chạy scripts/cook2-lanes.sh wait, không lặp vòng chờ."
-      start_session || { notify "Không mở được phiên leader $TARGET"; exit 1; }
+      unpark; rm -f "$HANDOFF"; handled="" hoff_wait=0
+      wake_leader "Phiên mở vì leader-tick có việc cần phán đoán: chạy scripts/workflow-stable/leader-tick.sh $TARGET --show, xử lý từng dòng (RESULT/DONE/RED/LANE/SLOT/GATE, và với /workflow-stable: PREP/PLAN/OPEN), rồi scripts/workflow-stable/leader-tick.sh $TARGET --ack và kết thúc bằng COOK_RESULT: stopped. Không chạy scripts/cook2-lanes.sh wait, không lặp vòng chờ." \
+        || { notify "Không mở được phiên leader $TARGET"; exit 1; }
       continue
     fi
   fi
@@ -704,6 +760,14 @@ while :; do
   out="$DIR/last-$SHORT.txt"
   dump_output > "$out"
   tail_sig=$(grep -v '^[[:space:]]*$' "$out" | tail -n 3 | cksum)
+  # A resumed leader whose transcript still ends with the reply it parked on has not answered yet: wait for the new reply
+  # (at most 10 minutes; after that it is judged like any other idle session).
+  if [ -n "$RESUME_SIG" ]; then
+    # also while the copy has no transcript yet: `claude logs` output never matches RESUME_SIG and may replay the old reply
+    if { [ "$tail_sig" = "$RESUME_SIG" ] || [ -z "$SESSION" ] || [ ! -f "$PROJDIR/$SESSION.jsonl" ]; } \
+      && [ $(( $(date +%s) - STARTED )) -lt 600 ]; then continue; fi
+    RESUME_SIG=""
+  fi
   if [ -n "$parked" ]; then
     wake_start
     # A quick run between two polls: handle it only if it ended with a new message.
