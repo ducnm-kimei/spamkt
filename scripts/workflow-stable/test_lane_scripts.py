@@ -56,7 +56,7 @@ class Sandbox:
         write_exec(os.path.join(self.bin, "docker"), "#!/usr/bin/env bash\nexit 1\n")  # `docker info` fails: no Docker steps
 
     def run(self, script, *args, **env):
-        e = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+        e = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR" and not k.startswith("COOK2_")}
         e.update(PATH=self.bin + ":" + os.environ["PATH"], HOME=self.home, **env)
         return subprocess.run(["bash", script, *args], cwd=self.main, env=e, capture_output=True, text=True, timeout=60)
 
@@ -141,6 +141,75 @@ def _extract(name):
     return "\n".join(lines[start : end + 1])
 
 
+class RememberRulesHash(unittest.TestCase):
+    """remember_leader_session keeps the hash of the rules a resumed conversation loaded; a new conversation takes the current one."""
+
+    def run_seq(self, second_arg):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        wt = os.path.join(tmp.name, "wt")
+        d = os.path.join(wt, ".cook2", "S9", "runner")
+        os.makedirs(os.path.join(wt, ".claude", "skills", "workflow-stable"))
+        os.makedirs(d)
+        for rel in (".claude/skills/workflow-stable/SKILL.md", "CLAUDE.md"):
+            with open(os.path.join(wt, rel), "w") as f:
+                f.write("v1\n")
+        funcs = "\n".join(_extract(n) for n in ("is_leader", "rules_hash", "remember_leader_session"))
+        script = f"""set -u
+WT={wt}; DIR={d}; TARGET=S9; COOK2_LANE_OF=''; SHORT=s1
+cook2_is_sprint() {{ [[ "$1" =~ ^S[0-9]+$ ]]; }}
+{funcs}
+SESSION=A; remember_leader_session; cat $DIR/leader-rules
+echo v2 >> $WT/CLAUDE.md
+SESSION=B; remember_leader_session {second_arg}; cat $DIR/leader-rules
+"""
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.split()
+
+    def test_resumed_session_keeps_the_old_hash(self):
+        h1, h2 = self.run_seq("A")
+        self.assertEqual(h1, h2)
+
+    def test_new_session_takes_the_current_hash(self):
+        h1, h2 = self.run_seq("")
+        self.assertNotEqual(h1, h2)
+
+
+class LeaderLiveSessions(unittest.TestCase):
+    """The real leader_live_sessions with a fake `claude`: only running background sessions of this worktree count."""
+
+    def live(self, state, kind="background"):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        write_exec(
+            os.path.join(sb.bin, "claude"),
+            "#!/usr/bin/env bash\n"
+            f"[ \"$1\" = agents ] && echo '[{{\"id\":\"old1\",\"state\":\"{state}\",\"kind\":\"{kind}\",\"cwd\":\"{sb.main}\"}}]'\n",
+        )
+        script = f"""set -u
+cook_account_dirs() {{ printf '%s\\n' "$HOME/.claude"; }}
+{_extract("leader_live_sessions")}
+leader_live_sessions
+"""
+        e = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+        e.update(PATH=sb.bin + ":" + os.environ["PATH"], HOME=sb.home)
+        r = subprocess.run(["bash", "-c", script], cwd=sb.main, env=e, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_running_sessions_count(self):
+        self.assertEqual(self.live("idle"), "old1")
+        self.assertEqual(self.live("working"), "old1")
+
+    def test_finished_sessions_do_not_count(self):
+        for st in ("stopped", "done", "failed"):
+            self.assertEqual(self.live(st), "", st)
+
+    def test_other_kinds_do_not_count(self):
+        self.assertEqual(self.live("idle", kind="interactive"), "")
+
+
 class StartLeader(unittest.TestCase):
     """start_leader / remember_leader_session / rules_hash from the real runner, with the Claude-facing functions stubbed."""
 
@@ -163,6 +232,8 @@ cook2_is_sprint() {{ [[ "$1" =~ ^S[0-9]+$ ]]; }}
 orch_refresh() {{ :; }}
 prep_hint() {{ :; }}
 stop_orphan_sessions() {{ echo "orphans" >> {calls}; }}
+dump_output() {{ echo "parked reply"; }}
+RESUME_SIG=""
 leader_live_sessions() {{ printf '%s' {live!r}; }}
 leader_resume_check() {{ {"echo cache-warm; return 0" if check_ok else "echo cold; return 1"}; }}
 launch_claude() {{ echo "launch resume='${{2:-}}'" >> {calls}; {"" if resume_ok else '[ -z "${2:-}" ] || { SESSION=""; return 1; };'} SESSION=${{2:+resumed-}}new; SHORT=s1; remember_leader_session "${{2:-}}"; }}
@@ -172,8 +243,9 @@ start_session() {{ echo "start_session" >> {calls}; SESSION=fresh; SHORT=s2; rem
 {"echo 'rules v2' >> $WT/CLAUDE.md" if rules_changed else ""}
 start_leader
 echo "final SESSION=$SESSION" >> {calls}
+echo "resume_sig=$RESUME_SIG" >> {calls}
 """
-        env = {k: v for k, v in os.environ.items() if k != "COOK2_LEADER_RESUME"}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("COOK2_")}
         if resume_env:
             env["COOK2_LEADER_RESUME"] = resume_env
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
@@ -231,6 +303,12 @@ echo "final SESSION=$SESSION" >> {calls}
     def test_other_orchestrator_opens_a_fresh_session(self):
         out, _ = self.harness(prev="prev111", orch="opencode")
         self.assertFresh(out)
+
+    def test_resume_waits_for_a_new_reply(self):
+        # the resumed transcript still ends with the parked reply: RESUME_SIG must be its signature, not empty
+        out, _ = self.harness(prev="prev111")
+        want = subprocess.run("echo 'parked reply' | cksum", shell=True, capture_output=True, text=True).stdout.strip()
+        self.assertIn("resume_sig=" + want, out)
 
     def test_a_lane_never_writes_leader_session(self):
         out, d = self.harness(prev="prev111", lane="S9")

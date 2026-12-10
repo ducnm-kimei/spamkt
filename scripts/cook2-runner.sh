@@ -317,7 +317,7 @@ start_session() { # no args
 # instead of always opening a fresh one: "one leader session per sprint" used to hold only on the wake-up path (S15, 10/12/2026).
 # Only the sprint leader writes it: a lane (COOK2_LANE_OF set) keeps one session per phase and never does.
 is_leader() { [ -z "${COOK2_LANE_OF:-}" ] && cook2_is_sprint "$TARGET"; }
-# Hash of the rules a leader session loaded (SKILL.md + CLAUDE.md): a restart that pulled new rules (sync_worktree) must open a fresh
+# Hash of the rules a leader session loaded (SKILL.md + CLAUDE.md): a restart that pulled new rules from origin/dev must open a fresh
 # session, because the short resume prompt tells the leader not to read them again.
 rules_hash() { cat "$WT/.claude/skills/workflow-stable/SKILL.md" "$WT/CLAUDE.md" 2>/dev/null | sha1sum | cut -d' ' -f1; }
 remember_leader_session() { # $1 = session id this one was resumed from (optional)
@@ -325,7 +325,7 @@ remember_leader_session() { # $1 = session id this one was resumed from (optiona
   case "${SHORT:-}" in ""|oc-*) return 0 ;; esac
   mkdir -p "$DIR" || return 0
   # A resumed session carries the rules of the conversation it continues: keep the hash taken when they were loaded (a hash taken
-  # now would hide rules that sync_worktree pulled in since). Same for the same session id seen again.
+  # now would hide rules that a refresh from origin/dev brought in since). Same for the same session id seen again.
   local saved; saved=$(cat "$DIR/leader-session" 2>/dev/null)
   if [ -s "$DIR/leader-rules" ] && [ -n "$saved" ] && { [ "$saved" = "$SESSION" ] || [ "$saved" = "${1:-}" ]; }; then
     printf '%s\n' "$SESSION" > "$DIR/leader-session"; return 0
@@ -693,11 +693,11 @@ import json, os, sys
 try: data = json.load(sys.stdin)
 except Exception: data = []
 for s in data:
-    if s.get("cwd") == os.getcwd() and s.get("state") != "stopped" and s.get("id"): print(s["id"])'
+    if s.get("cwd") == os.getcwd() and s.get("kind", "background") == "background" and s.get("state") not in ("stopped", "done", "failed") and s.get("id"): print(s["id"])'
   done
 }
 start_leader() {
-  local prev why t0; prev=$(cat "$DIR/leader-session" 2>/dev/null)
+  local prev why t0 old_sig; prev=$(cat "$DIR/leader-session" 2>/dev/null)
   if is_leader && [ -n "$prev" ] && [ "${COOK2_LEADER_RESUME:-on}" != off ]; then
     orch_refresh
     if [ "$ORCH" != claude ]; then log "runner khởi động lại: orchestrator $ORCH, mở phiên mới"
@@ -707,9 +707,11 @@ start_leader() {
     else
       SESSION=$prev SHORT=saved
       if why=$(leader_resume_check); then
+        # The resumed transcript still ends with the reply the leader parked on: the main loop must wait for a new one (as wake_leader does)
+        old_sig=$(dump_output 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 3 | cksum)
         t0=$(( $(date +%s) * 1000 ))
         if launch_claude "Tiếp tục phiên leader $TARGET $MERGE_MODE (không gọi lại /workflow-stable, luật đã có ở trên).$(prep_hint) Runner vừa khởi động lại: chạy scripts/workflow-stable/leader-tick.sh $TARGET --show, xử lý từng dòng, rồi --ack và kết thúc bằng COOK_RESULT: stopped." "$prev"; then
-          RESUME_SIG="" LEADER_IDLE_POLLS=0
+          RESUME_SIG=$old_sig LEADER_IDLE_POLLS=0
           log "runner khởi động lại: tiếp tục phiên leader $prev → $SHORT ($SESSION) ($why)"
           return 0
         fi
@@ -813,7 +815,7 @@ while :; do
     continue
   fi
   empty=0
-  [ -z "$SESSION" ] && SESSION=$(session_field "$SHORT" sessionId)
+  if [ -z "$SESSION" ]; then SESSION=$(session_field "$SHORT" sessionId); remember_leader_session; fi
   if [ "$status" = busy ]; then
     if [ -n "$parked" ]; then log "phiên $SHORT chạy lại sau khi dừng"; unpark; STARTED=$(date +%s); fi
     # A long productive stretch resets the "consecutive" failure counters.
