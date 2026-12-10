@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run one workflow-stable phase: Claude writes the code in a separate `claude -p` process (.claude/skills/workflow-stable/SKILL.md §6.3).
 # Three test levels (owner decision 10/12/2026): a PHASE (one PR) is written, reviewed and merged, with NO Docker check here
-# (no make up, no app image build, no lint/test run; only verify.sh's LIGHT mode, which writes the generated files and the
-# format the PR must carry: make gen, make fmt, and make migrate when a migration or the schema changed); the TASK gate (task-gate.sh, light: gen-check, lint incl. format and
+# (no make up, no app image build, no tests; only verify.sh's LIGHT mode: make gen and make fmt (files the PR must carry),
+# make lint (ESLint, format, typecheck), and make migrate when a migration or the schema changed); the TASK gate (task-gate.sh, light: gen-check, lint incl. format and
 # typecheck, migrate + catalog gate, the task's Vitest, web-check) runs once after the task's last PR and closes the task;
 # the SPRINT gate (sprint-gate.sh) alone builds images and runs the full suite and the E2E.
 #
@@ -15,7 +15,7 @@
 #    origin/<base> or the given base ref). Never resets or rebases an existing branch.
 # 2. One fresh `claude -p` run (the implementer) with <W>/prompt-<code>.md; with COOK2_RESUME set, a follow-up run told that the
 #    working tree already holds the earlier attempt. Output: <W>/claude-<code>.log (appended), <W>/claude-<code>-<n>.json.
-# 3. verify.sh in LIGHT mode (COOK2_VERIFY_LIGHT=1, the default since 10/12/2026: gen, fmt, and migrate when a migration
+# 3. verify.sh in LIGHT mode (COOK2_VERIFY_LIGHT=1, the default since 10/12/2026: gen, fmt, lint, and migrate when a migration
 #    or the schema changed), or the full per-phase check with COOK2_PHASE_VERIFY=1 (make up, migrate, gen, fmt, lint,
 #    phase-scoped tests; COOK2_TEST_CMD picks the tests, "none" skips them). Red results go back to a new implementer run
 #    automatically, up to COOK2_AUTO_FIX (3) rounds, stopping early when nothing changes. COOK2_SKIP_CODEX=1 starts at this step.
@@ -88,7 +88,7 @@ impl_text() {
   if [ "${COOK2_PHASE_VERIFY:-0}" = 1 ]; then
     IMPL_CHECKS="Right after you finish, the helper runs migrate, gen, fmt, lint and the phase's tests and sends any failure back to a new run."
   else
-    IMPL_CHECKS="No lint or test runs before review: right after you finish, the helper only runs gen and fmt (and migrate when a migration changed); the PR then goes to an independent review and merge, and lint (typecheck) and the task's tests run only at the task gate after the task's last PR. So keep the code type-correct (no implicit any, no possibly-undefined access) and write the tests the prompt asks for even though nothing runs them now."
+    IMPL_CHECKS="No test runs before review: right after you finish, the helper runs gen, fmt and lint (ESLint, format, every workspace's typecheck; plus migrate when a migration changed) and sends any failure back to a new run; the PR then goes to an independent review and merge, and the task's tests run only at the task gate after the task's last PR. Write the tests the prompt asks for even though nothing runs them now."
   fi
   text="You are the IMPLEMENTER of one phase (one PR) of a larger task, run by a non-interactive cook3 helper in the worktree $COOK2_ROOT. Read CLAUDE.md, then load the project skills the phase prompt names and follow them (test-driven-development for code; tenant-data, zalo-channel, db-migration when the prompt says so).
 Spend tokens like a budget: read only the files the prompt and the plan point to, do not re-read a file you already have, do not scan the whole repo, do not start sub-agents, stop when the acceptance criteria are met.
@@ -208,7 +208,7 @@ fi
 codex_rc=$rc
 
 # Since 10/12/2026 a phase is reviewed and merged without a Docker check (no make up, no app image build): verify.sh runs in
-# LIGHT mode (gen, fmt, migrate when a migration changed), the task gate runs lint and the task's tests, the sprint gate the
+# LIGHT mode (gen, fmt, lint, migrate when a migration changed), the task gate runs the task's tests, the sprint gate the
 # full suite, the images and the E2E. COOK2_PHASE_VERIFY=1 brings the old per-phase check back. The implementer cannot run
 # Docker, so these run here and red results go straight back to it.
 LIGHT=1; [ "${COOK2_PHASE_VERIFY:-0}" = 1 ] && LIGHT=0
@@ -232,4 +232,4 @@ git status --short | head -40
 [ "$codex_rc" -eq 0 ] || exit "$codex_rc"
 
 [ "${vrc:-1}" -eq 0 ] || { echo "VERIFY: fail after $attempt automatic rounds; excerpt in $W/verify-$CODE.txt"; exit 4; }
-echo "VERIFY: pass after $attempt automatic rounds$( [ "$LIGHT" = 1 ] && echo " (light: gen, fmt, migrate when needed; lint and tests at the task gate, build and E2E at the sprint gate)")"
+echo "VERIFY: pass after $attempt automatic rounds$( [ "$LIGHT" = 1 ] && echo " (light: gen, fmt, lint, migrate when needed; tests at the task gate, build and E2E at the sprint gate)")"
