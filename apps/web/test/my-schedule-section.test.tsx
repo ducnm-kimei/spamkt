@@ -112,6 +112,48 @@ describe('my schedule section', () => {
     expect(screen.getByRole('link', { name: 'Xem tất cả yêu cầu' })).toBeTruthy();
   });
 
+  it('opens the dialog for the single working branch', async () => {
+    const two = {
+      ...me,
+      branches: [
+        { id: B, name: 'A' },
+        { id: uid(3), name: 'B' },
+      ],
+    };
+    script(two, () => json({ days: weeklyDays(), timeOff: [] }));
+    renderScreen(<MyScheduleSection me={two as never} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Xin nghỉ' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('links to the picker page when several branches are worked', async () => {
+    const C = uid(3);
+    const two = {
+      ...me,
+      branches: [
+        { id: B, name: 'A' },
+        { id: C, name: 'B' },
+      ],
+    };
+    const days = [...weeklyDays(), { ...weeklyDays()[0]!, branchId: C }];
+    script(two, () => json({ days, timeOff: [] }));
+    renderScreen(<MyScheduleSection me={two as never} />);
+    const link = await screen.findByRole('link', { name: 'Xin nghỉ' });
+    expect(link.getAttribute('href')).toBe('/lich-lam-viec/nghi');
+    expect(screen.queryByRole('button', { name: 'Xin nghỉ' })).toBeNull();
+  });
+
+  it('refetches the schedule after the dialog closes', async () => {
+    const log = script(me, () => json({ days: [], timeOff: [] }));
+    renderScreen(<MyScheduleSection me={me as never} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Xin nghỉ' }));
+    const before = log.filter((c) => c.path === '/me/schedule').length;
+    fireEvent.click(screen.getByRole('button', { name: 'Hủy' }));
+    await waitFor(() =>
+      expect(log.filter((c) => c.path === '/me/schedule').length).toBeGreaterThan(before),
+    );
+  });
+
   it('hides the button and link with only shift.view', async () => {
     script(viewOnly, () => json({ days: [], timeOff: [] }));
     renderScreen(<MyScheduleSection me={viewOnly as never} />);

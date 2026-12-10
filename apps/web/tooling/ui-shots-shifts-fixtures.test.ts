@@ -38,6 +38,22 @@ describe('ui-shots shifts fixture', () => {
       for (const item of body.timeOff)
         expect(['pending', 'approved', 'rejected']).toContain(item.status);
     });
+
+    it('builds days and leave from the from param', () => {
+      for (const from of ['2026-11-02', '2027-03-01']) {
+        const r = shiftsFixture(`/api/me/schedule?from=${from}&to=x`, 'GET')!;
+        const b = r.body as unknown as {
+          days: { date: string }[];
+          timeOff: { startsAt: string }[];
+        };
+        expect(b.days.length).toBeGreaterThan(0);
+        for (const d of b.days) expect(d.date >= from).toBe(true);
+        expect(b.days[0]!.date <= '2027-03-05' || from === '2026-11-02').toBe(true);
+        expect(b.timeOff).toHaveLength(3);
+        const first = Date.parse(`${from}T00:00:00+07:00`);
+        expect(Date.parse(b.timeOff[0]!.startsAt)).toBe(first + 5 * 86_400_000);
+      }
+    });
   });
 
   describe('me/today', () => {

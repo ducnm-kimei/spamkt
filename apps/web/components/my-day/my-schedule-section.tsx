@@ -38,16 +38,21 @@ export function MyScheduleSection({ me }: Readonly<{ me: Me }>) {
   const t = useTranslations('myDay');
   const client = useQueryClient();
   const [today] = useState(() => utcMsToLocal(Date.now()).date);
-  const window = useMemo(() => scheduleWindow(today), [today]);
-  const query = useMySchedule(window);
+  const range = useMemo(() => scheduleWindow(today), [today]);
+  const query = useMySchedule(range);
   const [dialog, setDialog] = useState(false);
   const data = query.data;
   const rows = useMemo(
     () =>
-      data ? buildScheduleRows({ from: window.from, days: data.days, timeOff: data.timeOff }) : [],
-    [data, window.from],
+      data ? buildScheduleRows({ from: range.from, days: data.days, timeOff: data.timeOff }) : [],
+    [data, range.from],
   );
-  const branch = requestBranches(me)[0];
+  const allBranches = requestBranches(me);
+  const worked = new Set((data?.days ?? []).map((day) => day.branchId));
+  const candidates = allBranches.filter((item) => worked.has(item.id));
+  const branch =
+    candidates.length === 1 ? candidates[0] : allBranches.length === 1 ? allBranches[0] : undefined;
+  const needsPicker = !branch && allBranches.length > 1;
   const canRegister = can(me, 'shift.register');
   const canSeeAll = canRegister || can(me, 'shift.manage');
 
@@ -137,6 +142,14 @@ export function MyScheduleSection({ me }: Readonly<{ me: Me }>) {
           <Button className="min-h-11" onClick={() => setDialog(true)}>
             {t('requestLeave')}
           </Button>
+        ) : null}
+        {canRegister && needsPicker ? (
+          <Link
+            className="inline-flex min-h-11 items-center rounded-md border border-line px-4 text-sm font-medium"
+            href="/lich-lam-viec/nghi"
+          >
+            {t('requestLeave')}
+          </Link>
         ) : null}
         {canSeeAll ? (
           <Link className="min-h-11 content-center text-sm underline" href="/lich-lam-viec/nghi">
