@@ -39,7 +39,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (the sprint tier of local CI) runs at once. Phase tests (make test-paths) and the PR/task tiers do not take it (16/11/2026). Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull workflow-stable-fallback ntfy-listen ntfy-listen-bg ntfy-listen-stop cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull wf wfoc workflow-stable-fallback ntfy-listen ntfy-listen-bg ntfy-listen-stop cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 .PHONY: customer-web-test
 
@@ -483,6 +483,14 @@ workflow-stable-bg: ## make workflow-stable detached from this terminal or tool 
 workflow-stable-oc: ## workflow-stable-bg with OpenCode as the code writer (models by role, models.json "opencode": DeepSeek Flash for sonnet-tier phases, GLM 5.3 for opus-tier): Claude brainstorms, plans, verifies, reviews; T=S6 or S6-11, MERGE=owner, OC_MODEL=<model> + OC_PROVIDER=<provider> to pin one model (owner only)
 	@test -n "$(T)" || (echo "usage: make workflow-stable-oc T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)
 	@COOK2_IMPLEMENTER=opencode $(if $(OC_MODEL),COOK2_OC_MODEL="$(OC_MODEL)" COOK2_OC_PROVIDER="$(or $(OC_PROVIDER),opencode-go)") $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+
+wf: ## Short for the full-Claude flow in the background: make wf T=S6|S6-11 [MERGE=owner]. Forces Claude as orchestrator and code writer (a target that ran OpenCode before switches back)
+	@test -n "$(T)" || (echo "usage: make wf T=S6|S6-11 [MERGE=owner]" && exit 1)
+	@COOK2_ORCH=claude COOK2_IMPLEMENTER=claude $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+
+wfoc: ## Short for Claude + OpenCode in the background (make workflow-stable-oc): OpenCode writes the code, Claude brainstorms, plans, verifies, reviews. make wfoc T=S6|S6-11 [MERGE=owner] [OC_MODEL=..]
+	@test -n "$(T)" || (echo "usage: make wfoc T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)
+	@COOK2_ORCH=claude $(MAKE) --no-print-directory workflow-stable-oc T=$(T) $(if $(MERGE),MERGE=$(MERGE)) $(if $(OC_MODEL),OC_MODEL="$(OC_MODEL)") $(if $(OC_PROVIDER),OC_PROVIDER="$(OC_PROVIDER)")
 
 workflow-stable-ocfull: ## workflow-stable-bg with OpenCode in EVERY role (models by role, models.json "opencode": DeepSeek Flash orchestrates and does sonnet-tier work, GLM 5.3 brainstorms, plans and reviews R3) (orchestrate, brainstorm, plan, code, review); also what a run falls back to when Claude hits its usage limit if the owner switched make workflow-stable-fallback V=on
 	@test -n "$(T)" || (echo "usage: make workflow-stable-ocfull T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)

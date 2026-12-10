@@ -95,5 +95,5 @@ Khi làm trong các vùng sau, phải dùng đúng skill dự án và gắn nhã
 ## 9. Tài liệu
 
 - [ ] Hành vi khác với story/ERD/kiến trúc → cập nhật tài liệu trong cùng PR, hoặc ghi rõ trong PR là cần chủ dự án quyết.
-- [ ] Thêm lệnh `make` mới → cập nhật mục "Lệnh phát triển" trong `CLAUDE.md`.
+- [ ] Thêm lệnh `make` mới → cập nhật `docs/plan/workflow/commands.md`; chỉ sửa tóm tắt "Lệnh phát triển" trong `CLAUDE.md` khi ý chính đổi.
 - [ ] Đánh dấu trạng thái task trong `docs/plan/tasks/<sprint>.md`.
