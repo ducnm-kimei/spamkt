@@ -85,9 +85,8 @@ sys.exit(0 if ok else 1)' "$f" "$need_full" "${2:-}"
 }
 git fetch -q origin dev "pull/$PR/head" 2>/dev/null || true # the head must be local to compare trees
 tree=$(git rev-parse --verify -q "$head^{tree}" 2>/dev/null || true)
-# No local CI per PR (owner decision 10/11/2026): a PR merges on its phase verification in the worktree
-# (cook2 verify.sh: migrate, gen, lint, the phase's tests; the whole make test for DB/permission phases) and
-# review; the light task gate runs once per task (task-gate.sh, red = that task red) and the heavy suite once per sprint (sprint-gate.sh, red = the sprint stays open; no freeze since 07/12/2026).
+# No local CI per PR (owner decision 10/11/2026; since 10/12/2026 a phase runs no Docker check either): a PR merges
+# on review; the light task gate runs once per task (task-gate.sh, red = that task red) and the heavy suite once per sprint (sprint-gate.sh, red = the sprint stays open; no freeze since 07/12/2026).
 # COOK_CI_PER_PR=1 restores the per-PR check below. One case always needs it: a collapsed stack (--collapsed skips the reviewed-content check, so the tip's tree-equal green run is what
 # proves the squashed content; cook-stack-merge.sh asks for it).
 if [ -n "$NO_CI" ] || { [ -z "${COOK_CI_PER_PR:-}" ] && [ -z "$COLLAPSED" ]; }; then

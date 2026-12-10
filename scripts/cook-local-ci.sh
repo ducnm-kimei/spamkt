@@ -214,7 +214,10 @@ case "$MODE" in
   fast) STEPS="gen-check lint migrate test-fast web-check" ;;
   task) STEPS="gen-check lint migrate test-task web-check" ;;
   full) STEPS="gen-check lint migrate test web-check"
-    [ "${COOK_CI_TIER:-}" = sprint ] && STEPS="$STEPS build-images smoke-zalo" ;;
+    # Sprint tier only (owner decision 10/12/2026: images and E2E run at the sprint gate and nowhere else): the production
+    # images, the HTTP smoke on them, then the two browser E2E suites on the dev stack (on runtime images PR #1580 saw
+    # the Playwright run flaky).
+    [ "${COOK_CI_TIER:-}" = sprint ] && STEPS="$STEPS build-images smoke-zalo e2e-zalo e2e-khach" ;;
 esac
 if [ -n "${COOK_CI_PLAN:-}" ]; then
   echo "mode=$MODE sha=$SHORT steps=${STEPS:-none}${FAST_TESTS:+ tests=$FAST_TESTS}"; exit 0
@@ -470,6 +473,9 @@ step_once() {
     test-sql|build-images) heavy make "$1" ;;
     # The sprint smoke runs on the runtime images build-images just tagged (no `next dev`, owner decision 09/12/2026).
     smoke-zalo) SMOKE_STACK=runtime heavy make smoke-zalo ;;
+    # Browser E2E (sprint tier): Zalo inbox flow and the public customer app, each on the dev stack it starts itself.
+    e2e-zalo) SMOKE_STACK=dev heavy make e2e-zalo ;;
+    e2e-khach) heavy make e2e-khach ;;
     web-build) heavy make -f Makefile -f "$WEBTEST_MK" web-build ;;
     *) medium make -f Makefile -f "$WEBTEST_MK" "$1" ;;
   esac

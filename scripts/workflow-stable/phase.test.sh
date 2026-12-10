@@ -39,6 +39,8 @@ chmod +x "$T/bin/claude" "$T/bin/codex"
 mkdir -p "$T/calls"
 export PATH="$T/bin:$PATH" FAKE_LOG="$T/calls.log" FAKE_DIR="$T/calls" COOK2_SPRINT=S9 COMPOSE_PROJECT_NAME=cook3-phase-test
 unset COOK2_IMPLEMENTER COOK2_OC_MODEL COOK2_OC_ENV COOK2_OC_SCRIPT COOK2_AUTO_FIX COOK3_COMPLEXITY COOK3_RISK COOK3_MODEL COOK3_EFFORT COOK3_BUDGET_USD COOK2_RESUME COOK2_RESUME_KIND   # a runner's or lane's own environment must not change what these tests prove
+# The tests below prove the opt-in per-phase check (COOK2_PHASE_VERIFY=1); the default (no check) is tested at the end.
+export COOK2_PHASE_VERIFY=1
 echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01a.md
 echo '{"complexity": "medium"}' > .cook2/S9/state.json
 
@@ -106,5 +108,12 @@ echo '{"openai":{"type":"oauth"}}' > "$T/auth-none.json"
 nl=$(COOK2_OC_AUTH="$T/auth-none.json" bash scripts/workflow-stable/phase.sh S9-01 S9-01f cook2/S9-01f-x 2>&1); nlrc=$?
 check "no opencode-go login: refused (78), OpenCode is not called" '[ "$nlrc" = 78 ] && grep -q "no opencode-go login" <<<"$nl$(cat "$W/opencode-S9-01f.log" 2>/dev/null)" && ! grep -q "^oc " "$FAKE_LOG"'
 check "a bad implementer is refused" '! COOK2_IMPLEMENTER=codex bash scripts/workflow-stable/phase.sh S9-01 S9-01c cook2/S9-01c-z >/dev/null 2>&1'
+
+# Default since 10/12/2026: a phase is reviewed and merged with no Docker check; verify.sh never runs, nothing goes back.
+git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null
+rm -f "$W/verify-count" "$W/fix-rounds-S9-01g" "$T"/calls/*; : > "$FAKE_LOG"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01g.md
+nv=$(COOK2_PHASE_VERIFY= COOK2_IMPLEMENTER=claude bash scripts/workflow-stable/phase.sh S9-01 S9-01g cook2/S9-01g-x 2>&1); nvrc=$?
+check "default: no verify.sh, one implementer run, exit 0" '[ "$nvrc" = 0 ] && [ ! -f "$W/verify-count" ] && [ "$(ls "$T/calls" | wc -l)" = 1 ] && grep -q "VERIFY: skipped" <<<"$nv"'
+check "default: the implementer is told no check runs before review" 'grep -q "No lint or test runs before review" "$T/calls/call-1"'
 
 [ "$fails" = 0 ] && echo "phase.test.sh: all ok" || { echo "phase.test.sh: $fails failed"; exit 1; }
