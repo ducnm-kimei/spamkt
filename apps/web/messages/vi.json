@@ -1688,7 +1688,8 @@
         "noShiftAccess": "Nhờ người quản lý lịch làm việc xếp ca.",
         "affected": "Dịch vụ bị ảnh hưởng: {names}",
         "loadError": "Không tải được danh sách còn thiếu.",
-        "retryLabel": "Thử lại tải mục còn thiếu"
+        "retryLabel": "Thử lại tải mục còn thiếu",
+        "scopeNote": "Danh sách này chỉ cho biết cơ sở đã thiết lập đủ hay chưa, chưa tính ngày nghỉ phép và thời gian đặt trước tối thiểu. Giờ khách đặt được thực tế có thể ít hơn."
       },
       "templates": {
         "title": "Mẫu tin tự động",
