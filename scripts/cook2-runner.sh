@@ -341,13 +341,14 @@ leader_resume_check() { # -> 0 if the current leader session may be resumed; pri
 }
 # Wake the parked leader with $1: resume its session when worthwhile, else close it and start fresh with the same hint.
 wake_leader() { # $1 hint
-  local why old_sig old_session=$SESSION old_short=$SHORT
+  local why old_sig t0 old_session=$SESSION old_short=$SHORT
   if why=$(leader_resume_check); then
     dump_output > "$DIR/last-$SHORT.txt" 2>/dev/null
     old_sig=$(grep -v '^[[:space:]]*$' "$DIR/last-$SHORT.txt" 2>/dev/null | tail -n 3 | cksum)
     # Stop the parked process first (no usage line: the resumed conversation carries this one's messages, recorded once at the
     # end), so the Remote Control name cook2-<sprint> is not held twice. Not "/workflow-stable": that would load SKILL.md again.
     claude stop "$SHORT" >/dev/null 2>&1 || true
+    t0=$(( $(date +%s) * 1000 ))
     if launch_claude "Tiếp tục phiên leader $TARGET $MERGE_MODE (không gọi lại /workflow-stable, luật đã có ở trên).$(prep_hint) $1" "$old_session"; then
       RESUME_SIG=$old_sig LEADER_IDLE_POLLS=0
       log "đánh thức leader: tiếp tục phiên $old_session → $SHORT ($SESSION)"
@@ -355,6 +356,15 @@ wake_leader() { # $1 hint
     fi
     log "không tiếp tục được phiên $old_session; mở phiên mới"
     SESSION=$old_session SHORT=$old_short
+    # The resume may have started a session whose id the runner could not read: stop the background sessions of this worktree
+    # started since the attempt (never older ones, such as the owner's chat), so two leaders never handle the same events.
+    sleep 5
+    while read -r _orph; do [ -n "$_orph" ] && claude stop "$_orph" >/dev/null 2>&1 && log "dừng phiên không theo dõi được $_orph"; done < <(
+      claude agents --json --all 2>/dev/null | python3 -c '
+import json, os, sys
+for s in json.load(sys.stdin):
+    if s.get("kind") == "background" and s.get("cwd") == os.getcwd() and s.get("id") and (s.get("startedAt") or 0) >= int(sys.argv[1]) - 2000:
+        print(s["id"])' "$t0")
   else
     log "đánh thức leader bằng phiên mới: $why"
   fi
@@ -753,7 +763,9 @@ while :; do
   # A resumed leader whose transcript still ends with the reply it parked on has not answered yet: wait for the new reply
   # (at most 10 minutes; after that it is judged like any other idle session).
   if [ -n "$RESUME_SIG" ]; then
-    if [ "$tail_sig" = "$RESUME_SIG" ] && [ $(( $(date +%s) - STARTED )) -lt 600 ]; then continue; fi
+    # also while the copy has no transcript yet: `claude logs` output never matches RESUME_SIG and may replay the old reply
+    if { [ "$tail_sig" = "$RESUME_SIG" ] || [ -z "$SESSION" ] || [ ! -f "$PROJDIR/$SESSION.jsonl" ]; } \
+      && [ $(( $(date +%s) - STARTED )) -lt 600 ]; then continue; fi
     RESUME_SIG=""
   fi
   if [ -n "$parked" ]; then
