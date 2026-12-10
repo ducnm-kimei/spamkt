@@ -696,6 +696,12 @@ describe('ui-shots planner', () => {
     }
   });
 
+  it('uses the trailing-slash portal root so the shot runner sees no redirect', () => {
+    const roots = routes.filter((route) => /^\/khach\/?$/.test(route.productPath));
+    expect(roots.length).toBeGreaterThan(0);
+    for (const route of roots) expect(route.productPath).toBe('/khach/');
+  });
+
   it('plans appointment fixture routes with the expected targets and demo interactions', () => {
     const expected = [
       ['lich-hen-ngay', `/lich-hen?tab=ngay&date=${APPOINTMENTS_FIXTURE_DATE}`, []],

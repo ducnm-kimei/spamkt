@@ -635,7 +635,7 @@ export const routes = Object.freeze(
     },
     {
       id: 'khach-cong-trang-chu',
-      productPath: `/khach`,
+      productPath: `/khach/`,
       demoHash: null,
       auth: 'none',
       fixture: 'portalBrandA',
@@ -644,7 +644,7 @@ export const routes = Object.freeze(
     },
     {
       id: 'khach-trang-chu-mot-co-so',
-      productPath: `/khach`,
+      productPath: `/khach/`,
       demoHash: null,
       auth: 'none',
       fixture: 'portalBrandB',
@@ -698,7 +698,7 @@ export const routes = Object.freeze(
     },
     {
       id: 'khach-trong',
-      productPath: `/khach`,
+      productPath: `/khach/`,
       demoHash: null,
       auth: 'none',
       fixture: 'portalEmpty',
@@ -707,7 +707,7 @@ export const routes = Object.freeze(
     },
     {
       id: 'khach-loi',
-      productPath: `/khach`,
+      productPath: `/khach/`,
       demoHash: null,
       auth: 'none',
       fixture: 'portalError',
@@ -716,7 +716,7 @@ export const routes = Object.freeze(
     },
     {
       id: 'khach-chua-mo',
-      productPath: `/khach`,
+      productPath: `/khach/`,
       demoHash: null,
       auth: 'none',
       fixture: 'portalOff',
