@@ -18,7 +18,7 @@ export const MY_DAY_CONSUMPTION_FIXTURE_PATTERNS = [
   ...CONSUMPTION_FIXTURE_PATTERNS,
   '**/api/me',
   '**/api/me/today',
-  '**/api/me/schedule',
+  '**/api/me/schedule**',
 ];
 
 /** Dedicated consume-only actor and own-schedule provenance; never used by the detail fixture.

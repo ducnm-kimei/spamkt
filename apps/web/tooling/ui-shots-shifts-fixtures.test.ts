@@ -14,7 +14,7 @@ describe('ui-shots shifts fixture', () => {
   it('lists the four patterns', () => {
     expect(SHIFTS_FIXTURE_PATTERNS).toEqual([
       '**/api/me/today',
-      '**/api/me/schedule',
+      '**/api/me/schedule**',
       '**/api/tenant/booking',
       '**/api/branches/*/booking-settings',
       '**/api/branches/*/shift-templates**',
@@ -48,7 +48,8 @@ describe('ui-shots shifts fixture', () => {
         };
         expect(b.days.length).toBeGreaterThan(0);
         for (const d of b.days) expect(d.date >= from).toBe(true);
-        expect(b.days[0]!.date <= '2027-03-05' || from === '2026-11-02').toBe(true);
+        // Both `from` values are Mondays, so the first working day is `from` itself.
+        expect(b.days[0]!.date).toBe(from);
         expect(b.timeOff).toHaveLength(3);
         const first = Date.parse(`${from}T00:00:00+07:00`);
         expect(Date.parse(b.timeOff[0]!.startsAt)).toBe(first + 5 * 86_400_000);

@@ -5,7 +5,7 @@ import { settingsFixture } from './ui-shots-settings-fixtures.mjs';
 export const SHIFTS_FIXTURE_DATE = SCHEDULE_FIXTURE_DATE;
 export const SHIFTS_FIXTURE_PATTERNS = [
   '**/api/me/today',
-  '**/api/me/schedule',
+  '**/api/me/schedule**',
   '**/api/tenant/booking',
   '**/api/branches/*/booking-settings',
   '**/api/branches/*/shift-templates**',

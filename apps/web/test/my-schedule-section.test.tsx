@@ -20,7 +20,11 @@ vi.mock('next/navigation', () => ({
 
 const ALL = { all: true, branchIds: [] as string[], assigned: false, own: false };
 const OWN = { ...ALL, all: false, own: true };
-const me = { ...ownerMe, permissions: { 'shift.view': ALL, 'shift.register': OWN } };
+const me = {
+  ...ownerMe,
+  branches: [{ id: uid(2), name: 'Cơ sở Q1' }],
+  permissions: { 'shift.view': ALL, 'shift.register': OWN },
+};
 const viewOnly = { ...ownerMe, permissions: { 'shift.view': ALL } };
 
 beforeAll(() => polyfillDialog());
